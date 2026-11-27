@@ -198,7 +198,30 @@ PanelWindow {
     // last one's, so the card doesn't shrink to a guess and grow again
     property real pageH: 200
     readonly property real wantPageH: currentPage ? currentPage.implicitHeight : -1
-    onWantPageHChanged: if (wantPageH >= 0) pageH = wantPageH
+    onWantPageHChanged: if (wantPageH >= 0) { pageH = wantPageH; heightOf[HubState.page] = wantPageH; }
+    // each menu's last height: a menu let go (below) and opened again starts the card at its own
+    // height while it's built again, not the last menu's (the card grew to that, then jumped)
+    property var heightOf: ({})
+    Connections {
+        target: HubState
+        function onPageChanged() { if (!win.currentPage && win.heightOf[HubState.page] !== undefined) win.pageH = win.heightOf[HubState.page]; }
+        function onOpenChanged() {
+            if (HubState.open) { letGo.stop(); if (!win.currentPage && win.heightOf[HubState.page] !== undefined) win.pageH = win.heightOf[HubState.page]; }
+            else letGo.restart();
+        }
+    }
+    // The menus opened are let go a while after the hub closes (all but the launcher, kept ready):
+    // kept for good, they added up (Settings 30 MB and more, Wellbeing 24, a few MB each of the
+    // rest: opening each once took the shell from 190 MB to over 320)
+    signal releasePages()
+    Timer {
+        id: letGo
+        interval: Math.max(5, Number(Store.get("hub.pageLinger", 180))) * 1000
+        onTriggered: if (!HubState.open) { win.releasePages(); sweep.restart(); }
+    }
+    // (and what they held collected once they're gone: the hub's own tidy-up after closing ran
+    // while they were still there)
+    Timer { id: sweep; interval: 1500; onTriggered: gc() }
     readonly property real restWant: Theme.barWidth(width, bar.needWidth)
     // (a bar that fits its modules: bigger at once, smaller only once it's stayed so a few seconds.
     // Numbers changing width (a clock, a percentage) made it grow and shrink all the time, and
@@ -379,15 +402,17 @@ PanelWindow {
     // changes as outside modules join it or leave it: that would go round in circles). No room
     // (a bar across the screen, or too long for them beside it): they join the bar's ends
     readonly property real outRoom: (width - Theme.barWidth(width, 0)) / 2 - Theme.islandEar - outGap - 4
-    readonly property bool outFits: (!Theme.fullBar || barShort) && outLeftBar.implicitWidth <= outRoom && outRightBar.implicitWidth <= outRoom
+    readonly property Item outLeftBar: outLeftLoad.item
+    readonly property Item outRightBar: outRightLoad.item
+    readonly property bool outFits: (!Theme.fullBar || barShort) && (outLeftBar ? outLeftBar.implicitWidth : 0) <= outRoom && (outRightBar ? outRightBar.implicitWidth : 0) <= outRoom
     SmoothRect {
         id: outLeft
         readonly property var keys: bar.stored.outLeft || []
-        readonly property bool on: bar.outside && keys.length > 0 && outLeftBar.contentLen > 0
+        readonly property bool on: bar.outside && keys.length > 0 && !!outLeftBar && outLeftBar.contentLen > 0
         visible: on && opacity > 0.01
         opacity: island.opacity
         height: Theme.islandH
-        width: outLeftBar.width
+        width: outLeftBar ? outLeftBar.width : 0
         x: Math.round(Math.max(4, Math.min(win.width - width - 4, island.x - win.outGap - width)))
         y: island.y + (win.bottom ? island.height - Theme.islandH : 0)
         radius: Theme.barRound(height)
@@ -395,22 +420,21 @@ PanelWindow {
         border.width: Math.max(1, Theme.outlineW)
         border.color: Theme.outlineW > 0 ? Theme.outlineColor : Theme.hairline
         CardShadow { visible: Theme.barOpacity > 0.3 }
-        IslandBar {
-            id: outLeftBar
-            only: outLeft.keys
-            screenName: win.modelData.name
-            trayWindow: win
-            width: implicitWidth
+        // (built only with modules in it: two empty bars per screen were memory for nothing)
+        Loader {
+            id: outLeftLoad
+            active: outLeft.keys.length > 0
+            sourceComponent: Component { IslandBar { only: outLeft.keys; screenName: win.modelData.name; trayWindow: win; width: implicitWidth } }
         }
     }
     SmoothRect {
         id: outRight
         readonly property var keys: bar.stored.outRight || []
-        readonly property bool on: bar.outside && keys.length > 0 && outRightBar.contentLen > 0
+        readonly property bool on: bar.outside && keys.length > 0 && !!outRightBar && outRightBar.contentLen > 0
         visible: on && opacity > 0.01
         opacity: island.opacity
         height: Theme.islandH
-        width: outRightBar.width
+        width: outRightBar ? outRightBar.width : 0
         x: Math.round(Math.max(4, Math.min(win.width - width - 4, island.x + island.width + win.outGap)))
         y: island.y + (win.bottom ? island.height - Theme.islandH : 0)
         radius: Theme.barRound(height)
@@ -418,12 +442,11 @@ PanelWindow {
         border.width: Math.max(1, Theme.outlineW)
         border.color: Theme.outlineW > 0 ? Theme.outlineColor : Theme.hairline
         CardShadow { visible: Theme.barOpacity > 0.3 }
-        IslandBar {
-            id: outRightBar
-            only: outRight.keys
-            screenName: win.modelData.name
-            trayWindow: win
-            width: implicitWidth
+        // (built only with modules in it: two empty bars per screen were memory for nothing)
+        Loader {
+            id: outRightLoad
+            active: outRight.keys.length > 0
+            sourceComponent: Component { IslandBar { only: outRight.keys; screenName: win.modelData.name; trayWindow: win; width: implicitWidth } }
         }
     }
 
@@ -1049,6 +1072,7 @@ PanelWindow {
                             readonly property bool keep: modelData === "search"
                             // the launcher ready before it's first needed (when the shell has settled)
                             Timer { interval: 4000; running: pl.keep && win.here; onTriggered: pl.seen = true }
+                            Connections { target: win; function onReleasePages() { if (!pl.keep) pl.seen = false; } }
                         }
                     }
                 }
@@ -1416,7 +1440,7 @@ PanelWindow {
             win.dynK = k; win.dynV = v;
         }
     }
-    function moduleBox(page) { return bar.moduleBox(page) || outLeftBar.moduleBox(page) || outRightBar.moduleBox(page); }
+    function moduleBox(page) { return bar.moduleBox(page) || (outLeftBar && outLeftBar.moduleBox(page)) || (outRightBar && outRightBar.moduleBox(page)); }
     ParallelAnimation {
         id: cardIn
         NumberAnimation { target: win; property: "cardFade"; to: 1; duration: win.dynOn ? win.dynInMs : Theme.menuInMs; easing.type: Easing.OutCubic }

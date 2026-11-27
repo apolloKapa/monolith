@@ -14,12 +14,22 @@ Item {
     // its outlines already set the panels apart)
     opacity: Theme.chamfer ? 0 : 1
     // Liquid glass: the card is a pane of glass (under the card's own faint fill and content)
-    LiquidPane { parent: cs.parent; anchors.fill: parent; radius: cs.radius; z: -0.5; visible: Theme.liquid && cs.visible }
+    // (made only while that style is on: built and hidden in every card, they were much of the
+    // shell's memory, a pane with its pictures, shader and timers for each of dozens of cards)
+    Loader {
+        active: Theme.liquid
+        sourceComponent: Component { LiquidPane { radius: cs.radius; visible: cs.visible } }
+        onLoaded: { item.parent = cs.parent; item.z = -0.5; item.anchors.fill = cs.parent; }
+    }
     // a material (concrete, paper, steel): the card's own colour, textured, over its flat fill
     // and under what's in it (made here, at the start of the card, so it comes before its content)
     // (z: under the card's content whenever it was attached: made inside this, it could land after
     // the content and covered all of it, the welcome card showed only concrete or paper)
-    MaterialPane { parent: cs.parent; anchors.fill: parent; z: -0.5; radius: cs.radius; color: cs.color; visible: Theme.material !== "" && cs.visible && cs.color.a > 0.01 }
+    Loader {
+        active: Theme.material !== ""
+        sourceComponent: Component { MaterialPane { radius: cs.radius; color: cs.color; visible: cs.visible && cs.color.a > 0.01 } }
+        onLoaded: { item.parent = cs.parent; item.z = -0.5; item.anchors.fill = cs.parent; }
+    }
     // how far the shadow falls down (the bar's pills keep it centred: they float on the screen)
     property real offsetY: Theme.shadowY
     property real radius: parent && parent.radius !== undefined ? parent.radius : 0

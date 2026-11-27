@@ -60,10 +60,13 @@ start() {
     # Hyprland config may not)
     # (jemalloc, which Quickshell is usually built with: hand freed memory back in the background.
     # Left alone it keeps it until the shell allocates again, and an idle shell doesn't: tens of MB
-    # stayed after a menu full of pictures had closed. Ignored by other allocators.)
-    export MALLOC_CONF="${MALLOC_CONF:-background_thread:true,dirty_decay_ms:2000,muzzy_decay_ms:2000}"
+    # stayed after a menu full of pictures had closed. Ignored by other allocators.) Two arenas:
+    # one per thread (a render thread per window) held memory in each; measured 190 MB -> 177.
+    # (On niri it has to go into the spawned command: niri starts it with its own environment,
+    # and the setting never reached the shell there.)
+    export MALLOC_CONF="${MALLOC_CONF:-background_thread:true,dirty_decay_ms:1000,muzzy_decay_ms:0,narenas:2}"
     if on_hyprland; then QT_QPA_PLATFORMTHEME="${QT_QPA_PLATFORMTHEME:-qt6ct}" QSG_RHI_BACKEND="$rhi" setsid -f quickshell -p "$qml" >/dev/null 2>&1 < /dev/null
-    else niri msg action spawn -- env QSG_RHI_BACKEND="$rhi" quickshell -p "$qml"; fi
+    else niri msg action spawn -- env QSG_RHI_BACKEND="$rhi" MALLOC_CONF="$MALLOC_CONF" quickshell -p "$qml"; fi
 }
 # any copy of the shell (an installed one, a checkout)
 # (its own helpers first: watchers it started kept running once it had gone, one more each restart)
