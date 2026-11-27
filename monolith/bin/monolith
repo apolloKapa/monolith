@@ -78,6 +78,7 @@ native_ipc() {
         "tasks record") "$(native_bin)" msg record ;;
         "tasks timer") "$(native_bin)" msg "timer ${3:-0}" ;;
         "welcome open") "$(native_bin)" msg welcome ;;
+        "dock edit") "$(native_bin)" msg "dock edit" ;;
         "capture editFile") "$(native_bin)" msg "edit $3" ;;
         "capture pinFile") "$(native_bin)" msg "pin $3" ;;
         "capture start") "$(native_bin)" msg capture "$3" "$4" "$([ "$5" = true ] && echo edit)" ;;

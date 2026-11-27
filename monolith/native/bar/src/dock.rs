@@ -29,6 +29,10 @@ impl Spec {
             exclusive: d["exclusive"].as_bool() == Some(true),
         }
     }
+    /// where a dragged app lands (arranging): its slot, dragged `d` px from slot `f`
+    pub fn drop_index(&self, f: usize, d: f32, pinned_n: usize) -> usize {
+        ((f as f32 + d / (self.cell + self.spacing)).round().max(0.0) as usize).min(pinned_n.saturating_sub(1))
+    }
     /// the capsule's size for this many apps (logical)
     pub fn size(&self, n: usize) -> (u32, u32) {
         let n = n.max(1) as f32;
@@ -40,7 +44,11 @@ pub fn icon_of(a: &App, px: u32) -> Option<Pixmap> { crate::desk::icon_of(a, px)
 
 fn alpha(c: Color, a: f32) -> Color { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
 
-pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &Spec, apps: &[App], hover: Option<usize>) -> Vec<(f32, f32, Hit)> {
+/// arranging (an app held a second, or `monolith dock`): the pinned ones' count, the one dragged and how far
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Edit { pub on: bool, pub pinned_n: usize, pub drag: Option<(usize, f32)> }
+
+pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &Spec, apps: &[App], hover: Option<usize>, ed: Edit) -> Vec<(f32, f32, Hit)> {
     canvas.fill(0);
     let mut hits = Vec::new();
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return hits };
@@ -57,18 +65,50 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &
     let hi = p.colors.m("surface_container_high", (26, 26, 26), 1.0);
     let mut x = 8.0 * s;
     let y = 8.0 * s;
+    let slot = cell + spec.spacing * s;
+    let target = ed.drag.map(|(f, d)| spec.drop_index(f, d / s, ed.pinned_n));
     for (i, a) in apps.iter().enumerate() {
-        if hover == Some(i) { Painter::pill(&mut pm, x, y, cell, cell, (cell / 2.0).min(14.0 * s), hi); }
+        let x_slot = x;
+        // (arranging: the dragged one under the pointer, the others making room)
+        let shift = match (ed.drag, target) {
+            (Some((f, d)), _) if f == i => d,
+            (Some((f, _)), Some(t)) if i < ed.pinned_n && f < t && i > f && i <= t => -slot,
+            (Some((f, _)), Some(t)) if i < ed.pinned_n && f > t && i >= t && i < f => slot,
+            _ => 0.0,
+        };
+        let xs = x_slot + shift;
+        if hover == Some(i) || ed.drag.is_some_and(|(f, _)| f == i) { Painter::pill(&mut pm, xs, y, cell, cell, (cell / 2.0).min(14.0 * s), hi); }
         let isz = (cell * 0.68).round();
         if let Some(ic) = icon_of(a, isz as u32) {
-            pm.draw_pixmap((x + (cell - isz) / 2.0).round() as i32, (y + (cell - isz) / 2.0).round() as i32, ic.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+            pm.draw_pixmap((xs + (cell - isz) / 2.0).round() as i32, (y + (cell - isz) / 2.0).round() as i32, ic.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
         }
-        if spec.dots && a.running {
+        if spec.dots && a.running && !ed.on {
             let dw = if a.focused { 10.0 } else { 5.0 } * s;
-            Painter::pill(&mut pm, x + (cell - dw) / 2.0, y + cell - 7.0 * s, dw, 4.0 * s, 2.0 * s, if a.focused { p.colors.accent } else { p.colors.dim });
+            Painter::pill(&mut pm, xs + (cell - dw) / 2.0, y + cell - 7.0 * s, dw, 4.0 * s, 2.0 * s, if a.focused { p.colors.accent } else { p.colors.dim });
         }
-        hits.push((x / s, (x + cell) / s, Hit::App(i)));
-        x += cell + spec.spacing * s;
+        // arranging: × takes a pinned one off, the pin keeps an open one (top right, 22 px)
+        if ed.on && ed.drag.is_none_or(|(f, _)| f != i) {
+            let pinned = i < ed.pinned_n;
+            let d = 22.0 * s;
+            let (bx, by) = (xs + cell - d + 4.0 * s, y - 4.0 * s);
+            let (bg, fg) = if pinned { (p.colors.m("error", (160, 160, 160), 1.0), p.colors.card()) } else { (p.colors.accent, p.colors.m("on_primary", (0, 0, 0), 1.0)) };
+            Painter::pill(&mut pm, bx, by.max(0.0), d, d, d / 2.0, bg);
+            crate::cc::glyph_f(p, &mut pm, if pinned { "close" } else { "push_pin" }, (bx + d / 2.0) / s, (by.max(0.0) + d / 2.0) / s, 15.0, fg, s, true);
+            hits.push(((x_slot + cell - d) / s - 2.0, (x_slot + cell) / s + 6.0, if pinned { Hit::Unpin(i) } else { Hit::Pin(i) }));
+        }
+        hits.push((x_slot / s, (x_slot + cell) / s, Hit::App(i)));
+        x = x_slot + slot;
+    }
+    // arranging: add apps, and done
+    if ed.on {
+        let text = p.colors.text;
+        crate::cc::glyph_f(p, &mut pm, "add", (x + cell / 2.0) / s, (y + cell / 2.0) / s, 26.0, p.colors.accent, s, false);
+        let _ = text;
+        hits.push((x / s, (x + cell) / s, Hit::Add));
+        x += slot;
+        Painter::pill(&mut pm, x, y, cell, cell, (cell / 2.0).min(14.0 * s), p.colors.accent);
+        crate::cc::glyph_f(p, &mut pm, "check", (x + cell / 2.0) / s, (y + cell / 2.0) / s, 26.0, p.colors.m("on_primary", (0, 0, 0), 1.0), s, true);
+        hits.push((x / s, (x + cell) / s, Hit::Done));
     }
     hits
 }

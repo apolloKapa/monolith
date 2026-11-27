@@ -322,7 +322,7 @@ struct Popups {
     hover: Option<u32>,
 }
 
-enum Ipc { List(launcher::Kind), Hub, Cc(usize), Page(String), WallNext, DeskMax, AutoHide, AppImages, Capture(bool, bool, bool), WidEdit(bool), PinFile(String), EditFile(String), Record, Timer(u32), Welcome, Lock, Brightness(bright::Ask), Wallpapers, Settings }
+enum Ipc { List(launcher::Kind), Hub, Cc(usize), Page(String), WallNext, DeskMax, AutoHide, AppImages, Capture(bool, bool, bool), WidEdit(bool), PinFile(String), EditFile(String), Record, Timer(u32), Welcome, DockEdit, Lock, Brightness(bright::Ask), Wallpapers, Settings }
 
 /// the lock screen while it's up: the lock itself, a surface on each monitor, what's typed
 struct LockWin {
@@ -914,6 +914,7 @@ fn main() {
                 "widgets lock" => Ipc::WidEdit(true),
                 "record" => Ipc::Record,
                 "welcome" => Ipc::Welcome,
+                "dock edit" | "taskbar edit" => Ipc::DockEdit,
                 b if b.starts_with("timer ") => Ipc::Timer(b[6..].trim().parse().unwrap_or(0)),
                 b if b.starts_with("pin ") => Ipc::PinFile(b[4..].to_string()),
                 b if b.starts_with("edit ") => Ipc::EditFile(b[5..].to_string()),
@@ -934,6 +935,7 @@ fn main() {
             if let Ipc::EditFile(f) = &m { if std::path::Path::new(f).is_file() { capture::edit_file(f.clone()); } return; }
             if let Ipc::Record = m { app.toggle_recording(); return; }
             if let Ipc::Timer(min) = m { app.start_timer(min); return; }
+            if let Ipc::DockEdit = m { app.task_edit = !app.task_edit; app.task_drag = None; app.redraw_bars(); return; }
             if let Ipc::Welcome = m { if app.lock.is_none() { app.start_welcome(0); } return; }
             if let Ipc::WidEdit(lock) = m { if app.lock.is_none() { app.start_widedit(lock); } return; }
             if let Ipc::Capture(video, screen, edit) = m { if app.lock.is_none() { app.start_capture(video, screen, edit); } return; }
@@ -1394,10 +1396,12 @@ impl App {
         if !spec.running { apps.truncate(self.pinned.len()); }
         let want = spec.enabled && !spec.hidden.contains(&name) && !apps.is_empty();
         if !want { self.bars[i].dock = None; return; }
-        let size = spec.size(apps.len());
+        // (arranging: room for + and ✓ too)
+        let ed = dock::Edit { on: self.task_edit, pinned_n: self.pinned.len(), drag: self.task_drag.map(|(i, _, d)| (i, d)) };
+        let size = spec.size(apps.len() + if ed.on { 2 } else { 0 });
         let show = settings::get("dock.show").as_str().unwrap_or("always").to_string();
         let (sw, sh) = self.outputs.info(&self.bars[i].output).and_then(|i| i.logical_size).map(|(w, h)| (w as f64, h as f64)).unwrap_or((1920.0, 1080.0));
-        let away = show == "dodge" && self.niri.overlaps(&name, (sw - size.0 as f64) / 2.0, sh - size.1 as f64 - spec.margin as f64, size.0 as f64, size.1 as f64);
+        let away = !ed.on && show == "dodge" && self.niri.overlaps(&name, (sw - size.0 as f64) / 2.0, sh - size.1 as f64 - spec.margin as f64, size.0 as f64, size.1 as f64);
         if self.bars[i].dock.is_none() {
             let surface = self.compositor.create_surface(&self.qh);
             let layer = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Top, Some("monolith-native-dock"), Some(&self.bars[i].output));
@@ -1425,13 +1429,13 @@ impl App {
         if dk.hidden { return; }
         if size != dk.size { dk.size = size; dk.configured = false; dk.layer.set_size(size.0, size.1); dk.layer.commit(); return; }
         if !dk.configured { return; }
-        let key = format!("{apps:?}|{spec:?}|{}", self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default());
+        let key = format!("{apps:?}|{spec:?}|{ed:?}|{}", self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default());
         if dk.drawn == key { return; }
         let (w, h) = (size.0 as i32 * sc, size.1 as i32 * sc);
         if dk.pool.is_none() { dk.pool = SlotPool::new((w * h * 4) as usize * 2, &self.shm).ok(); }
         let Some(pool) = &mut dk.pool else { return };
         let Ok((buffer, canvas)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
-        dk.hits = dock::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, &spec, &apps, None).into_iter().map(|(a, z, h)| (a as f64, z as f64, h)).collect();
+        dk.hits = dock::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, &spec, &apps, None, ed).into_iter().map(|(a, z, h)| (a as f64, z as f64, h)).collect();
         let s = dk.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, h);
@@ -4325,7 +4329,9 @@ impl PointerHandler for App {
                             let hits = if b.layer.wl_surface().id() == id { &b.hits }
                                 else if let Some(d) = b.dock.as_ref().filter(|d| d.layer.wl_surface().id() == id) { &d.hits }
                                 else { &b.minis.iter().find(|m| m.layer.wl_surface().id() == id)?.hits };
-                            hits.iter().find(|(a, z, _)| x >= *a && x <= *z).map(|t| (t.2, b.output.clone()))
+                            // (arranging: an app's × or pin only from its top corner, where it's drawn; under
+                            // it, the app itself: a press there to drag it took it off)
+                            hits.iter().find(|(a, z, h)| x >= *a && x <= *z && (!matches!(h, desk::Hit::Unpin(_) | desk::Hit::Pin(_)) || y <= 24.0)).map(|t| (t.2, b.output.clone()))
                         });
                         // (where on the screen the bell is: the taskbar is centred)
                         let mod_x = |want: desk::Hit| self.bars.iter().find(|b| b.layer.wl_surface().id() == id).and_then(|b| {
@@ -4372,8 +4378,8 @@ impl PointerHandler for App {
                 }
                 PointerEventKind::Release { button: 0x110, .. } => {
                     if let Some(w) = &mut self.settings_win { if w.st.arr.drag.is_some() { w.st.arr.drop_it(); self.draw_settings(); } }
-                    if let Some((f, _, _)) = self.task_drag {
-                        let t = desk::drop_index(&self.bottom());
+                    if let Some((f, _, d)) = self.task_drag {
+                        let t = if self.island.is_some() { Some(self.dock_spec.drop_index(f, d, self.pinned.len())) } else { desk::drop_index(&self.bottom()) };
                         self.task_drag = None;
                         if let Some(t) = t { if t != f { pinned_edit(|l| { if f < l.len() { let it = l.remove(f); l.insert(t.min(l.len()), it); } }); } }
                         self.reload_pinned();
@@ -4410,7 +4416,7 @@ impl PointerHandler for App {
                     for i in 0..self.bars.len() { if let Some(m) = self.bars[i].minis.iter_mut().find(|m| m.layer.wl_surface().id() == id) { m.hovered = true; } self.draw_minis(i); }
                 }
                 PointerEventKind::Motion { .. } | PointerEventKind::Enter { .. } => {
-                    if let Some((i, x0, _)) = self.task_drag { if self.bars.iter().any(|b| b.layer.wl_surface().id() == id) { self.task_drag = Some((i, x0, (x - x0) as f32)); self.redraw_bars(); continue; } }
+                    if let Some((i, x0, _)) = self.task_drag { if self.bars.iter().any(|b| b.layer.wl_surface().id() == id || b.dock.as_ref().is_some_and(|d| d.layer.wl_surface().id() == id)) { self.task_drag = Some((i, x0, (x - x0) as f32)); self.redraw_bars(); continue; } }
                     if on_hub && self.hub.as_ref().is_some_and(|h| h.tab == 8) {
                         let hit = self.hub.as_ref().and_then(|h| h.tl_hits.borrow().iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4));
                         if let Some(h) = &mut self.hub { if h.tl_hover != hit { h.tl_hover = hit; self.draw_hub(); } }
