@@ -71,6 +71,8 @@ native_ipc() {
         "lock lock") "$(native_bin)" msg lock ;;
         "wallpaper next") "$(native_bin)" msg wallpaper next ;;
         "desk maximize") "$(native_bin)" msg desk maximize ;;
+        "profile apply") "$(native_bin)" profile apply "$3" ;;
+        "profile list") "$(native_bin)" profile list ;;
         brightness\ *) case "$2" in up|down) "$(native_bin)" msg "brightness $2" ;; set) "$(native_bin)" msg "brightness $3" ;; *) return 1 ;; esac ;;
         *) notify-send -a Monolith "Not in the native shell yet" "\"$1 $2\" needs the Quickshell shell: monolith native off brings it back"; return 1 ;;
     esac

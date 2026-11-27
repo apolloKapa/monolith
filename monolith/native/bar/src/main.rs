@@ -17,6 +17,7 @@ mod nightlight;
 mod playlist;
 mod polkit;
 mod prefs;
+mod profiles;
 mod prefs_data;
 mod updates;
 mod wellbeing;
@@ -478,6 +479,8 @@ fn main() {
         std::process::exit(if settings::write(k, val) { 0 } else { 1 });
     }
     // `monolith-bar palette --print`: the shell's palette as it would be written (nothing written)
+    // `monolith-bar profile [list | save <name> | apply <name> | remove <name>]`
+    if args.get(1).map(String::as_str) == Some("profile") { std::process::exit(profiles::cli(&args[2..])); }
     if args.get(1).map(String::as_str) == Some("palette") {
         let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         let Some(dir) = makepal::shell_dir() else { eprintln!("no shell folder"); std::process::exit(1) };
@@ -2236,6 +2239,16 @@ impl App {
             prefs::Do::Write(key, value) => {
                 // (with what it changes besides itself)
                 // (niri's own settings go into niri's config; it picks them up by itself)
+                if key == "profile:apply" || key == "profile:save" {
+                    let name = value.as_str().unwrap_or("").to_string();
+                    let r = if key == "profile:apply" { profiles::apply(&name) } else { profiles::save(&name, settings::get("profile.withWallpaper").as_bool() != Some(false)) };
+                    let msg = match &r { Ok(()) if key == "profile:apply" => format!("Switched to “{name}”"), Ok(()) => format!("Saved “{name}”"), Err(e) => e.clone() };
+                    let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Profiles", &msg]).spawn();
+                    self.makepal.request();
+                    if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+                    self.draw_settings();
+                    return;
+                }
                 if key.starts_with("defapp:") { prefs::defapp_write(key, &value); if let Some(w) = &mut self.settings_win { w.st.refresh(); } self.draw_settings(); return; }
                 if prefs::is_niri_key(key) { prefs::niri_write(key, &value); if let Some(w) = &mut self.settings_win { w.st.refresh(); } self.draw_settings(); return; }
                 let more = self.settings_win.as_ref().map(|w| prefs::also(key, &value, &w.st.v)).unwrap_or_default();

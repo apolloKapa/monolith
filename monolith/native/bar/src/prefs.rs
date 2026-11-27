@@ -183,6 +183,9 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "DefaultApps", key: "defapp:pdf", def: Lit::S(""), icon: "picture_as_pdf", title: "PDF viewer", desc: "PDF documents", ctl: Ctl::DynChoice("defapp:pdf"), show: Show::Always },
     Row { page: "DefaultApps", key: "defapp:mail", def: Lit::S(""), icon: "mail", title: "Email", desc: "Email links (mailto:)", ctl: Ctl::DynChoice("defapp:mail"), show: Show::Always },
     Row { page: "DefaultApps", key: "defapp:archives", def: Lit::S(""), icon: "folder_zip", title: "Archive manager", desc: "ZIP, 7z, RAR and tar archives", ctl: Ctl::DynChoice("defapp:archives"), show: Show::Always },
+    Row { page: "Profiles", key: "profile:apply", def: Lit::S(""), icon: "switch_account", title: "Switch to a profile", desc: "Its look; your own things (notes, launch counts, who you are) stay", ctl: Ctl::DynChoice("profiles"), show: Show::Always },
+    Row { page: "Profiles", key: "profile:save", def: Lit::S(""), icon: "add_circle", title: "Save these settings as a profile", desc: "Type a name and press Enter", ctl: Ctl::Field { placeholder: "Gaming" }, show: Show::Always },
+    Row { page: "Profiles", key: "profile.withWallpaper", def: Lit::B(true), icon: "wallpaper", title: "Include the wallpaper", desc: "Off: the profile leaves the wallpaper alone when you switch to it", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "General", key: "lyrics.online", def: Lit::B(true), icon: "lyrics", title: "Lyrics from the internet", desc: "The song's name goes to lrclib.net to find its lyrics", ctl: Ctl::Toggle, show: Show::Always },
 ];
 
@@ -207,6 +210,7 @@ pub fn dyn_opts(src: &str) -> &'static [(Lit, &'static str)] {
             }
             out
         }),
+        "profiles" => defapps().get("profiles").map_or(&[][..], |x| x.1),
         _ => match src.strip_prefix("defapp:") { Some(role) => defapps().get(role).map_or(&[][..], |x| x.1), None => &[] },
     }
 }
@@ -281,6 +285,8 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if let Some(b) = r.key.strip_prefix("niri-on:") { return has(&format!("{b}|on")).into(); }
     if let Some(b) = r.key.strip_prefix("niri-off:") { return (!has(&format!("{b}|off"))).into(); }
     if let Some(b) = r.key.strip_prefix("niri-flat:") { return (raw(&format!("{b}|accel-profile")).as_deref() == Some("flat")).into(); }
+    if r.key == "profile:apply" { return get(v, "profile.current").clone(); }
+    if r.key == "profile:save" { return Value::String(String::new()); }
     if let Some(role) = r.key.strip_prefix("defapp:") { return defapps().get(role).map_or(Value::String(String::new()), |x| Value::String(x.0.clone())); }
     if r.key == "niri-speed:animations" { return raw("animations|slowdown").and_then(|t| t.parse::<f64>().ok()).filter(|x| *x > 0.0).map_or(num(1.0), |x| num((100.0 / x).round() / 100.0)); }
     let x = get(v, r.key); if x.is_null() { r.def.json() } else { x.clone() }
@@ -445,6 +451,13 @@ impl Prefs {
         let all: Vec<&'static Row> = crate::prefs_data::ROWS.iter().chain(CUSTOM.iter()).filter(|r| r.page == self.file()).collect();
         let specs = niri_specs(&all);
         if self.file() == "DefaultApps" { defapps_load(); }
+        // (the profiles there are, as a list to pick from)
+        if self.file() == "Profiles" {
+            let names: Vec<(String, String)> = crate::profiles::list().into_iter().map(|(n, _)| (n.clone(), n)).collect();
+            let names = if names.is_empty() { vec![(String::new(), "None saved yet".to_string())] } else { names };
+            let cur = get(&self.v, "profile.current").as_str().unwrap_or("").to_string();
+            defapps().insert("profiles".into(), (cur, intern_opts(names)));
+        }
         self.niri = niri_read(&specs);
         self.rows = rows_of(&self.v, &self.niri, self.file());
         let q = self.query.trim().to_lowercase();
