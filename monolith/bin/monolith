@@ -34,21 +34,17 @@ ipc() {
     if native_up; then native_ipc "$@"
     else notify-send -a Monolith "Monolith isn't running" "monolith start starts it" 2>/dev/null; return 1; fi
 }
-# Every running copy of the shell (an installed one, a checkout), by pid. Not only by command
-# line: after a crash Quickshell starts itself again as plain "quickshell", with no "-p …", and a
-# search for "quickshell -p …/shell.qml" no longer finds it. `monolith restart` then left that one
-# running and started a second shell next to it: two bars, two docks, everything doubled.
-# Quickshell's own list knows each instance's config, whatever its command line.
+# Every running copy of the shell, by pid: the program and its keeper, and an old Quickshell copy
+# from an older version still running when this one is installed (stopped with the rest)
 shell_pids() {
     {
         pgrep -f 'quickshell -p [^ ]*/shell/shell\.qml'
-        quickshell list --all 2>/dev/null | awk '/Process ID:/ { pid = $3 } /Config path:/ && /\/shell\/shell\.qml$/ { print pid }'
         pgrep -u "$(id -u)" -x monolith-bar
         pgrep -u "$(id -u)" -f '^/bin/sh [^ ]*/monolith native-run$|^sh [^ ]*/monolith native-run$'
     } | sort -un
 }
-# The shell: one program (monolith/native/bar, ~/.local/bin/monolith-bar), the only shell now; the Quickshell shell it replaced is gone (its scripts and data in shell/ stay: the
-# program uses them). Any old Quickshell copy still running is stopped with the rest (shell_pids)
+# The shell: one program (monolith/native/bar, ~/.local/bin/monolith-bar); shell/ holds the scripts
+# and data it uses
 native_flag="${XDG_CONFIG_HOME:-$HOME/.config}/monolith/native"
 native_bin() {
     for b in "$HOME/.local/bin/monolith-bar" "$here/native/bar/target/release/monolith-bar" "$HOME/dotfiles/monolith/native/bar/target/release/monolith-bar"; do
@@ -58,9 +54,8 @@ native_bin() {
 }
 native_on() { native_bin >/dev/null; }
 native_up() { native_on && [ -n "$(pgrep -u "$(id -u)" -x monolith-bar)" ]; }
-# the shell's commands, with the native shell running: Settings and the hub's pages open in the
-# Quickshell shell as its helper (it starts one, gone again when it closes), settings are read and
-# written by it; anything else is said not to be there yet
+# the shell's commands (what the keybinds and scripts call), handed to the running shell; anything
+# else is said not to be something Monolith does
 native_ipc() {
     case "$1 $2" in
         "settings open") "$(native_bin)" msg settings "${3:-appearance}" ;;
@@ -139,7 +134,6 @@ native_msg() {
         music|media) "$(native_bin)" msg media ;;
         wellbeing|screentime) "$(native_bin)" msg wellbeing ;;
         autohide) "$(native_bin)" msg autohide ;;
-        # (the rest of the hub's pages: in the Quickshell shell, as the native shell's helper)
         autostart) "$(native_bin)" msg settings software ;;
         *) "$(native_bin)" msg page "$(page_for "$1")" ;;
     esac
@@ -272,7 +266,7 @@ case "$1" in
         notify-send -a Monolith "Monolith isn't running" "monolith start starts it" 2>/dev/null
         ;;
     hub) ipc hub toggle "$(page_for "${2:-search}")" ;;
-    # Meta+T on niri: maximise or back (core/Desk.qml: in Desktop mode a floating window keeps its
+    # Meta+T on niri: maximise or back (the shell: in Desktop mode a floating window keeps its
     # border and gaps and floats again after); without the shell, niri's own way
     desk) ipc desk "${2:-maximize}" 2>/dev/null \
             || { niri msg -j focused-window | jq -e .is_floating >/dev/null && niri msg action toggle-window-floating; niri msg action maximize-column; } ;;
@@ -303,7 +297,7 @@ case "$1" in
                 rm -f "$native_flag"
                 echo "Restarting into $(native_bin)"
                 exec "$0" restart ;;
-            off) echo "There's no other shell to go back to: the Quickshell one is gone"; exit 1 ;;
+            off) echo "There's no other shell to go back to"; exit 1 ;;
             check) b=$(native_bin) || { echo "Monolith's shell isn't installed"; exit 1; }; exec "$b" check ${3:+"$3"} ;;
             *) if native_bin >/dev/null; then echo "$(native_bin)$(native_up && echo ' (running)')"; else echo "not installed"; exit 1; fi ;;
         esac ;;
