@@ -42,6 +42,7 @@ mod draw;
 mod hub;
 mod hypr;
 mod hyprgs;
+mod hyprmouse;
 mod alttab;
 mod icons;
 mod launcher;
@@ -464,6 +465,8 @@ struct App {
     gs: Vec<hyprgs::client::hyprland_global_shortcut_v1::HyprlandGlobalShortcutV1>,
     alt: alttab::Switch,
     alt_win: Option<AltWin>,
+    /// Hyprland: the window mouse bindings, off while a menu is open
+    hypr_mouse: hyprmouse::HyprMouse,
     /// the tour went to the wallpaper picker: back to it (its look page) when that closes
     welcome_resume: bool,
     welcome_checked: bool,
@@ -730,6 +733,7 @@ fn main() {
         gs: gs_mgr.as_ref().map(|m| ["monolith-alttab", "monolith-alttab-back", "monolith-alttab-done"].iter().map(|id| m.register_shortcut(id.to_string(), "quickshell".into(), format!("Monolith: {id}"), String::new(), &qh, GsShortcut(id.to_string()))).collect()).unwrap_or_default(),
         alt: Default::default(),
         alt_win: None,
+        hypr_mouse: Default::default(),
         welcome_resume: false,
         welcome_checked: false,
         pins: Vec::new(),
@@ -997,6 +1001,8 @@ fn main() {
         });
     }
     ev.handle().insert_source(ipc_rx, |e, _, app: &mut App| {
+        // (Hyprland: once this is handled, a menu it opened or closed: the window bindings off or back)
+        if hypr::here() { app.handle.insert_idle(|app: &mut App| { let want = app.menus_open(); app.hypr_mouse.tick(want); }); }
         if let channel::Event::Msg(m) = e {
             if let Ipc::Lock = m { app.lock_now(); return; }
             if let Ipc::PinFile(f) = &m { app.pin_file(f); return; }
@@ -1098,7 +1104,16 @@ fn main() {
 fn ease_out(t: f32) -> f32 { 1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3) }
 
 impl App {
+    /// Hyprland: a menu of the shell's open (its window bindings off meanwhile)
+    fn menus_open(&self) -> bool {
+        self.hub.as_ref().is_some_and(|h| h.p.closing.is_none()) || self.launcher.as_ref().is_some_and(|l| l.p.closing.is_none())
+            || self.settings_win.as_ref().is_some_and(|w| w.p.closing.is_none()) || self.picker.as_ref().is_some_and(|p| p.p.closing.is_none())
+            || self.appimg_win.as_ref().is_some_and(|w| w.p.closing.is_none()) || self.menu.is_some() || self.notelist.is_some() || self.sysdrop.is_some() || self.sound.is_some()
+            || self.welcome.is_some() || self.widedit.is_some()
+    }
+
     fn refresh(&mut self) {
+        if hypr::here() { let want = self.menus_open(); self.hypr_mouse.tick(want); }
         self.model.workspaces = self.niri.workspaces.clone();
         self.model.title = self.niri.focused_title();
         self.model.cpu = self.stats.cpu;
@@ -4439,6 +4454,8 @@ impl smithay_client_toolkit::seat::relative_pointer::RelativePointerHandler for 
 
 impl PointerHandler for App {
     fn pointer_frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
+        // (Hyprland: a menu opened or closed by this, its window bindings off or back at once)
+        let _menus_before = self.menus_open();
         for e in events {
             let id = e.surface.id();
             // (the capture menu: it has every screen and every click while it's up)
@@ -4794,6 +4811,7 @@ impl PointerHandler for App {
                 _ => {}
             }
         }
+        if hypr::here() && self.menus_open() != _menus_before { let want = self.menus_open(); self.hypr_mouse.tick(want); }
     }
 }
 
