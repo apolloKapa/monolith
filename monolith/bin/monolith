@@ -55,7 +55,10 @@ native_on() { [ "$(cat "$native_flag" 2>/dev/null)" = on ] && native_bin >/dev/n
 # a menu by its keybind name, in the native shell: what it has, and a word about the rest
 native_msg() {
     case "$1" in
-        search|launcher|apps|emoji) "$(native_bin)" msg launcher ;;
+        search|launcher|apps) "$(native_bin)" msg launcher ;;
+        emoji) "$(native_bin)" msg emoji ;;
+        clipboard|clip) "$(native_bin)" msg clipboard ;;
+        power|session|logout|goodbye) "$(native_bin)" msg power ;;
         quick|system|dashboard|volume|audio|sound|network|controlcenter|notifications|notifs|music|media) "$(native_bin)" msg hub ;;
         *) notify-send -a Monolith "Not in the native shell yet" "\"$1\" is still the Quickshell shell's: monolith native off brings it back" ;;
     esac

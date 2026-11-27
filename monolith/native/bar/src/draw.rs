@@ -17,7 +17,9 @@ pub fn c(r: u8, g: u8, b: u8, a: u8) -> Color { Color::from_rgba8(b, g, r, a) }
 pub struct Painter {
     font: Option<Font>,
     icons: Option<Font>,
-    glyphs: HashMap<(char, u32, bool), (Metrics, Vec<u8>)>,
+    /// Noto Emoji (its one-colour outlines: fontdue draws no colour emoji, and one colour suits)
+    emoji: Option<Font>,
+    glyphs: HashMap<(char, u32, u8), (Metrics, Vec<u8>)>,
     pub colors: crate::palette::Colors,
 }
 
@@ -31,6 +33,13 @@ fn font_file(family: &str) -> Option<String> {
     let out = std::process::Command::new("fc-match").args(["-f", "%{file}", family]).output().ok()?;
     let f = String::from_utf8(out.stdout).ok()?;
     (!f.is_empty()).then_some(f)
+}
+
+/// Noto Emoji's one-colour file (fontconfig's pick for the name is the colour one)
+fn emoji_file() -> Option<String> {
+    let out = std::process::Command::new("fc-list").args(["Noto Emoji", "file"]).output().ok()?;
+    let files: Vec<String> = String::from_utf8_lossy(&out.stdout).lines().map(|l| l.trim().trim_end_matches(':').to_string()).filter(|f| !f.contains("Color")).collect();
+    files.iter().find(|f| f.contains("Regular")).or(files.first()).cloned()
 }
 
 /// Monolith's text font (Settings → Theme → Font), else the system's sans
@@ -57,16 +66,20 @@ impl Painter {
         Painter {
             font: font_file(&format!("{}:weight=medium", shell_font())).and_then(|p| load(&p)),
             icons,
+            emoji: emoji_file().and_then(|p| load(&p)),
             glyphs: HashMap::new(),
             colors: crate::palette::load(),
         }
     }
 
-    pub fn glyph(&mut self, ch: char, px: f32, icon: bool) -> Option<&(Metrics, Vec<u8>)> {
-        let key = (ch, (px * 4.0) as u32, icon);
+    pub fn glyph(&mut self, ch: char, px: f32, icon: bool) -> Option<&(Metrics, Vec<u8>)> { self.glyph_k(ch, px, icon as u8) }
+
+    /// a glyph of the text font (0), the icon font (1) or the emoji font (2)
+    fn glyph_k(&mut self, ch: char, px: f32, k: u8) -> Option<&(Metrics, Vec<u8>)> {
+        let key = (ch, (px * 4.0) as u32, k);
         if !self.glyphs.contains_key(&key) {
-            let f = if icon { self.icons.as_ref()? } else { self.font.as_ref()? };
-            if icon && f.lookup_glyph_index(ch) == 0 { return None; }
+            let f = match k { 0 => self.font.as_ref()?, 1 => self.icons.as_ref()?, _ => self.emoji.as_ref()? };
+            if k > 0 && f.lookup_glyph_index(ch) == 0 { return None; }
             self.glyphs.insert(key, f.rasterize(ch, px));
         }
         self.glyphs.get(&key)
@@ -77,16 +90,20 @@ impl Painter {
     }
 
     /// text (or an icon) at x, centred on the bar's middle; returns where it ends
-    pub fn text(&mut self, pm: &mut PixmapMut, s: &str, mut x: f32, mid: f32, px: f32, col: Color, icon: bool) -> f32 {
+    pub fn text(&mut self, pm: &mut PixmapMut, s: &str, x: f32, mid: f32, px: f32, col: Color, icon: bool) -> f32 { self.text_k(pm, s, x, mid, px, col, icon as u8) }
+
+    /// text in the text font (0), the icon font (1) or the emoji font (2)
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_k(&mut self, pm: &mut PixmapMut, s: &str, mut x: f32, mid: f32, px: f32, col: Color, k: u8) -> f32 {
         let (asc, desc) = {
-            let f = if icon { self.icons.as_ref() } else { self.font.as_ref() };
+            let f = match k { 0 => self.font.as_ref(), 1 => self.icons.as_ref(), _ => self.emoji.as_ref() };
             f.and_then(|f| f.horizontal_line_metrics(px)).map_or((px * 0.8, -px * 0.2), |m| (m.ascent, m.descent))
         };
         let base = (mid + (asc + desc) / 2.0).round();
         let (w, h) = (pm.width() as i32, pm.height() as i32);
         let cp = col.premultiply().to_color_u8();
         for ch in s.chars() {
-            let Some((m, bmp)) = self.glyph(ch, px, icon).map(|(m, b)| (*m, b.clone())) else { continue };
+            let Some((m, bmp)) = self.glyph_k(ch, px, k).map(|(m, b)| (*m, b.clone())) else { continue };
             let gx = (x + m.xmin as f32).round() as i32;
             let gy = (base - m.height as f32 - m.ymin as f32).round() as i32;
             let data = pm.data_mut();

@@ -1,5 +1,6 @@
-//! The launcher: your apps (their .desktop files), found as you type, started with Enter or a
-//! click. The list is read when it opens and let go when it closes.
+//! The launcher, and the lists that work the same way: your apps (their .desktop files), the
+//! clipboard's history (cliphist), emojis (the shell's list), the power menu. Found as you type,
+//! picked with Enter or a click. A list is read when it opens and let go when it closes.
 
 use std::collections::HashSet;
 use std::process::Command;
@@ -15,14 +16,22 @@ const FIELD: f32 = 50.0;
 const PAD: f32 = 12.0;
 pub const H: u32 = (PAD * 2.0 + FIELD + 8.0 + ROW * ROWS as f32) as u32;
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Kind { Apps, Clipboard, Emoji, Power }
+
+#[derive(Clone, Debug)]
+pub enum Do { Run { exec: String, terminal: bool }, Clip(String), Copy(String), Cmd(Vec<String>), Lock }
+
 #[derive(Clone, Debug)]
 pub struct Entry {
     pub name: String,
     pub sub: String,
     keywords: String,
-    exec: String,
+    /// an app's icon (a theme name or a path)
     pub icon: String,
-    terminal: bool,
+    /// or a glyph: (text, 1 = Monolith's icon font, 2 = the emoji font)
+    pub glyph: Option<(String, u8)>,
+    pub act: Do,
 }
 
 fn dirs() -> Vec<String> {
@@ -34,8 +43,13 @@ fn dirs() -> Vec<String> {
     v
 }
 
+/// a list's entries
+pub fn load(kind: Kind) -> Vec<Entry> {
+    match kind { Kind::Apps => apps(), Kind::Clipboard => clipboard(), Kind::Emoji => emoji(), Kind::Power => power() }
+}
+
 /// every app to show (the first file of each name wins: yours over the system's)
-pub fn load() -> Vec<Entry> {
+fn apps() -> Vec<Entry> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for d in dirs() {
@@ -74,7 +88,48 @@ fn parse(text: &str) -> Option<Entry> {
         }
     }
     if hidden || !app { return None; }
-    Some(Entry { name: name?, sub: generic.or(comment).unwrap_or_default(), keywords, exec: exec?, terminal, icon })
+    Some(Entry { name: name?, sub: generic.or(comment).unwrap_or_default(), keywords, icon, glyph: None, act: Do::Run { exec: exec?, terminal } })
+}
+
+/// the clipboard's history, newest first (cliphist's; a picture says so)
+fn clipboard() -> Vec<Entry> {
+    let Ok(o) = Command::new("cliphist").arg("list").output() else { return Vec::new() };
+    String::from_utf8_lossy(&o.stdout).lines().take(300).filter_map(|line| {
+        let (_, text) = line.split_once('\t')?;
+        let (name, glyph) = match text.strip_prefix("[[ binary data ").and_then(|t| t.strip_suffix(" ]]")) {
+            Some(what) => (format!("Picture · {what}"), "\u{e3f4}"),
+            None => (text.split_whitespace().collect::<Vec<_>>().join(" "), "\u{e14f}"),
+        };
+        Some(Entry { name, sub: String::new(), keywords: String::new(), icon: String::new(), glyph: Some((glyph.into(), 1)), act: Do::Clip(line.to_string()) })
+    }).collect()
+}
+
+/// the shell's emoji list (core/emoji.js: [emoji, name, group, short names, tags])
+fn emoji() -> Vec<Entry> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let Ok(js) = std::fs::read_to_string(format!("{home}/.local/share/monolith/shell/core/emoji.js")) else { return Vec::new() };
+    let Some(start) = js.find("var list = ") else { return Vec::new() };
+    let rest = &js[start + 11..];
+    let Some(end) = rest.find("];") else { return Vec::new() };
+    let Ok(list) = serde_json::from_str::<Vec<serde_json::Value>>(&rest[..end + 1]) else { return Vec::new() };
+    list.iter().filter_map(|e| {
+        let ch = e[0].as_str()?.to_string();
+        Some(Entry { name: e[1].as_str()?.to_string(), sub: String::new(), icon: String::new(),
+            keywords: format!("{} {}", e[3].as_str().unwrap_or(""), e[4].as_str().unwrap_or("")),
+            glyph: Some((ch.clone(), 2)), act: Do::Copy(ch) })
+    }).collect()
+}
+
+fn power() -> Vec<Entry> {
+    let e = |name: &str, sub: &str, g: &str, act: Do| Entry { name: name.into(), sub: sub.into(), keywords: String::new(), icon: String::new(), glyph: Some((g.into(), 1)), act };
+    let quit = if crate::hypr::here() { vec!["hyprctl".into(), "dispatch".into(), "hl.dsp.exit()".into()] } else { vec!["niri".into(), "msg".into(), "action".into(), "quit".into(), "--skip-confirmation".into()] };
+    vec![
+        e("Lock", "Your session stays as it is", "\u{e897}", Do::Lock),
+        e("Log out", "Back to the login screen", "\u{e9ba}", Do::Cmd(quit)),
+        e("Suspend", "Sleep: back where you were", "\u{ef44}", Do::Cmd(vec!["loginctl".into(), "suspend".into()])),
+        e("Restart", "", "\u{f053}", Do::Cmd(vec!["loginctl".into(), "reboot".into()])),
+        e("Shut down", "", "\u{e8ac}", Do::Cmd(vec!["loginctl".into(), "poweroff".into()])),
+    ]
 }
 
 /// the apps matching `q`, best first (a name starting with it, then a word in it starting with it,
@@ -91,19 +146,44 @@ pub fn search(apps: &[Entry], q: &str) -> Vec<usize> {
             else { return None };
         Some((score, i))
     }).collect();
-    scored.sort_by_key(|&(s, i)| (s, apps[i].name.len()));
+    // (the clipboard keeps its newest-first order; the rest, shortest names first)
+    scored.sort_by_key(|&(s, i)| (s, if matches!(apps[i].act, Do::Clip(_)) { i } else { apps[i].name.len() }));
     scored.into_iter().map(|(_, i)| i).collect()
 }
 
-/// started on its own (not a child of the bar): its Exec line without the %f/%u… codes
-pub fn launch(e: &Entry) {
+/// what an entry does (Lock is the shell's own: false for the rest)
+pub fn launch(e: &Entry) -> bool {
+    let quiet = |c: &mut Command| { c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()); };
+    match &e.act {
+        Do::Run { exec, terminal } => { run(exec, *terminal); false }
+        // (the entry back to the clipboard: cliphist decodes it from its line)
+        Do::Clip(line) => {
+            let line = line.clone();
+            std::thread::spawn(move || {
+                use std::io::Write;
+                let Ok(mut dec) = Command::new("cliphist").arg("decode").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn() else { return };
+                if let Some(mut i) = dec.stdin.take() { let _ = i.write_all(line.as_bytes()); }
+                let Some(out) = dec.stdout.take() else { return };
+                let _ = Command::new("wl-copy").stdin(out).status();
+                let _ = dec.wait();
+            });
+            false
+        }
+        Do::Copy(t) => { let mut c = Command::new("wl-copy"); c.arg("--").arg(t); quiet(&mut c); let _ = c.spawn(); false }
+        Do::Cmd(argv) => { let mut c = Command::new(&argv[0]); c.args(&argv[1..]); quiet(&mut c); let _ = c.spawn(); false }
+        Do::Lock => true,
+    }
+}
+
+/// an app started on its own (not a child of the bar): its Exec line without the %f/%u… codes
+fn run(exec: &str, terminal: bool) {
     let mut cmd: Vec<String> = Vec::new();
-    for part in e.exec.split_whitespace() {
+    for part in exec.split_whitespace() {
         if part.len() == 2 && part.starts_with('%') { continue; }
         cmd.push(part.replace("%%", "%"));
     }
     let line = cmd.join(" ");
-    let line = if e.terminal { format!("kitty -e {line}") } else { line };
+    let line = if terminal { format!("kitty -e {line}") } else { line };
     let _ = Command::new("setsid").args(["-f", "sh", "-c", &format!("exec {line}")])
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
 }
@@ -117,6 +197,7 @@ fn tint(name: &str) -> tiny_skia::Color {
 }
 
 pub struct View<'a> {
+    pub kind: Kind,
     pub apps: &'a [Entry],
     pub results: &'a [usize],
     pub query: &'a str,
@@ -143,7 +224,8 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
     p.text(&mut pm, "\u{e8b6}", fx + 14.0 * s, mid, 22.0 * s, dim, true);
     let tx = fx + 48.0 * s;
     // (the cursor before the hint while nothing's typed, after the text once something is)
-    let end = if v.query.is_empty() { p.text(&mut pm, "Search your apps", tx + 6.0 * s, mid, 15.0 * s, dim, false); tx - 2.0 * s }
+    let hint = match v.kind { Kind::Apps => "Search your apps", Kind::Clipboard => "Search what you copied", Kind::Emoji => "Search emojis", Kind::Power => "Lock, log out, restart…" };
+    let end = if v.query.is_empty() { p.text(&mut pm, hint, tx + 6.0 * s, mid, 15.0 * s, dim, false); tx - 2.0 * s }
               else { p.text(&mut pm, v.query, tx, mid, 15.0 * s, text, false) };
     Painter::pill(&mut pm, end + 2.0 * s, mid - 10.0 * s, 2.0 * s, 20.0 * s, 1.0 * s, p.colors.accent);
     let count = format!("{}", v.results.len());
@@ -160,9 +242,15 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
         if at == v.sel { Painter::pill(&mut pm, fx, ry, fw, (ROW - 4.0) * s, 15.0 * s, p.colors.softer); }
         else if v.hover == Some(at) { Painter::pill(&mut pm, fx, ry, fw, (ROW - 4.0) * s, 15.0 * s, p.colors.soft); }
         let rm = ry + (ROW - 4.0) * s / 2.0;
-        // its icon, else a tile with its first letter
+        // its glyph (an emoji, an icon on a tile), its app icon, else a tile with its first letter
         let isz = (34.0 * s).round() as u32;
-        if let Some(ic) = (!e.icon.is_empty()).then(|| icons.get(&e.icon, isz)).flatten() {
+        if let Some((g, k)) = &e.glyph {
+            if *k == 1 { Painter::pill(&mut pm, fx + 10.0 * s, rm - 17.0 * s, 34.0 * s, 34.0 * s, 12.0 * s, p.colors.soft); }
+            let gx = fx + 27.0 * s - if *k == 2 { 13.0 } else { 11.0 } * s;
+            // (an emoji joined from several, "heart on fire": its first, the renderer joins none)
+            let g: String = if *k == 2 { g.chars().take(1).collect() } else { g.clone() };
+            p.text_k(&mut pm, &g, gx, rm, if *k == 2 { 24.0 } else { 20.0 } * s, text, *k);
+        } else if let Some(ic) = (!e.icon.is_empty()).then(|| icons.get(&e.icon, isz)).flatten() {
             pm.draw_pixmap((fx + 10.0 * s) as i32, (rm - 17.0 * s) as i32, ic.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
         } else {
             Painter::pill(&mut pm, fx + 10.0 * s, rm - 17.0 * s, 34.0 * s, 34.0 * s, 12.0 * s, tint(&e.name));
@@ -183,7 +271,10 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
         }
         rows.push((fx / s, ry / s, fw / s, ROW - 4.0, at));
     }
-    if v.results.is_empty() { p.text(&mut pm, "No app matches that", fx + 14.0 * s, y0 + 24.0 * s, 13.5 * s, dim, false); }
+    if v.results.is_empty() {
+        let none = if v.apps.is_empty() && v.kind == Kind::Clipboard { "Nothing copied yet" } else { "Nothing matches that" };
+        p.text(&mut pm, none, fx + 14.0 * s, y0 + 24.0 * s, 13.5 * s, dim, false);
+    }
 
     if progress < 0.999 {
         let k = (progress.clamp(0.0, 1.0) * 255.0) as u32;

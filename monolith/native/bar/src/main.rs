@@ -136,7 +136,7 @@ struct HubWin { p: Panel, hits: Vec<(f32, f32, f32, f32, hub::Hit)>, hover: Opti
 /// a tray app's menu, open
 struct MenuWin { p: Panel, key: String, entries: Vec<tray::Entry>, rows: Vec<(f32, f32, f32, f32, usize)>, hover: Option<usize> }
 
-struct LauncherWin { p: Panel, icons: icons::Icons, apps: Vec<launcher::Entry>, results: Vec<usize>, query: String, sel: usize, top: usize, hover: Option<usize>, rows: Vec<(f32, f32, f32, f32, usize)> }
+struct LauncherWin { p: Panel, kind: launcher::Kind, icons: icons::Icons, apps: Vec<launcher::Entry>, results: Vec<usize>, query: String, sel: usize, top: usize, hover: Option<usize>, rows: Vec<(f32, f32, f32, f32, usize)> }
 
 /// the notification popups' surface (only while there are some)
 struct Popups {
@@ -151,7 +151,7 @@ struct Popups {
     hover: Option<u32>,
 }
 
-enum Ipc { Launcher, Hub, Lock, Brightness(bright::Ask) }
+enum Ipc { List(launcher::Kind), Hub, Lock, Brightness(bright::Ask) }
 
 /// the lock screen while it's up: the lock itself, a surface on each monitor, what's typed
 struct LockWin {
@@ -367,7 +367,9 @@ fn main() {
             let mut buf = String::new();
             let _ = s.read_to_string(&mut buf);
             let m = match buf.trim() {
-                "launcher" => Ipc::Launcher, "hub" => Ipc::Hub, "lock" => Ipc::Lock,
+                "launcher" => Ipc::List(launcher::Kind::Apps), "clipboard" => Ipc::List(launcher::Kind::Clipboard),
+                "emoji" => Ipc::List(launcher::Kind::Emoji), "power" => Ipc::List(launcher::Kind::Power),
+                "hub" => Ipc::Hub, "lock" => Ipc::Lock,
                 "brightness up" => Ipc::Brightness(bright::Ask::Up), "brightness down" => Ipc::Brightness(bright::Ask::Down),
                 b if b.starts_with("brightness ") => match b[11..].trim().parse() { Ok(n) => Ipc::Brightness(bright::Ask::Set(n)), Err(_) => continue },
                 _ => continue,
@@ -381,7 +383,7 @@ fn main() {
             if let Ipc::Brightness(a) = m { let _ = app.bright.send(a); return; }
             if app.lock.is_some() { return; }
             if let Some(out) = app.focused_output() {
-                match m { Ipc::Launcher => app.toggle_launcher(&out), Ipc::Hub => app.toggle_hub(&out), _ => {} }
+                match m { Ipc::List(k) => app.toggle_launcher(&out, k), Ipc::Hub => app.toggle_hub(&out), _ => {} }
             }
         }
     }).expect("ipc source");
@@ -822,15 +824,17 @@ impl App {
 
     // ── the launcher ──
 
-    fn toggle_launcher(&mut self, output: &wl_output::WlOutput) {
-        if self.launcher.as_ref().is_some_and(|l| l.p.closing.is_none()) { self.close_launcher(); return; }
+    fn toggle_launcher(&mut self, output: &wl_output::WlOutput, kind: launcher::Kind) {
+        // (the same list again closes it; another one takes its place)
+        if self.launcher.as_ref().is_some_and(|l| l.p.closing.is_none() && l.kind == kind) { self.close_launcher(); return; }
+        if let Some(l) = &mut self.launcher { l.p.gone(); }
         self.launcher = None;
         self.close_hub();
         let p = self.make_panel(output, "monolith-native-launcher", Layer::Overlay, Anchor::empty(), (launcher::W, launcher::H), (0, 0), KeyboardInteractivity::Exclusive);
-        let apps = launcher::load();
+        let apps = launcher::load(kind);
         let results = launcher::search(&apps, "");
         let icons = icons::Icons::new(&self.painter.colors.text_hex);
-        self.launcher = Some(LauncherWin { p, icons, apps, results, query: String::new(), sel: 0, top: 0, hover: None, rows: Vec::new() });
+        self.launcher = Some(LauncherWin { p, kind, icons, apps, results, query: String::new(), sel: 0, top: 0, hover: None, rows: Vec::new() });
     }
 
     fn close_launcher(&mut self) {
@@ -847,7 +851,7 @@ impl App {
         let sc = l.p.scale;
         let (w, h) = (launcher::W as i32 * sc, launcher::H as i32 * sc);
         let Ok((buffer, canvas)) = l.p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
-        let view = launcher::View { apps: &l.apps, results: &l.results, query: &l.query, sel: l.sel, top: l.top, hover: l.hover };
+        let view = launcher::View { kind: l.kind, apps: &l.apps, results: &l.results, query: &l.query, sel: l.sel, top: l.top, hover: l.hover };
         l.rows = launcher::paint(&mut self.painter, &mut l.icons, canvas, w as u32, h as u32, sc as f32, progress, &view);
         let s = l.p.layer.wl_surface();
         s.set_buffer_scale(sc);
@@ -862,8 +866,9 @@ impl App {
         match e.keysym {
             Keysym::Escape => { self.close_launcher(); return; }
             Keysym::Return | Keysym::KP_Enter => {
-                if let Some(&i) = l.results.get(l.sel) { launcher::launch(&l.apps[i]); }
+                let lock = l.results.get(l.sel).is_some_and(|&i| launcher::launch(&l.apps[i]));
                 self.close_launcher();
+                if lock { self.lock_now(); }
                 return;
             }
             Keysym::Down | Keysym::Tab => l.sel = (l.sel + 1).min(l.results.len().saturating_sub(1)),
@@ -1151,8 +1156,9 @@ impl PointerHandler for App {
                     else if on_hub { if let Some(hit) = self.hub_hit(x, y) { self.press_hub(hit, x); } }
                     else if on_launcher {
                         if let Some(i) = launcher_row(self) {
-                            if let Some(l) = &self.launcher { if let Some(&a) = l.results.get(i) { launcher::launch(&l.apps[a]); } }
+                            let lock = self.launcher.as_ref().and_then(|l| l.results.get(i).map(|&a| launcher::launch(&l.apps[a]))).unwrap_or(false);
                             self.close_launcher();
+                            if lock { self.lock_now(); }
                         }
                     }
                     else if on_popups { if let Some((nid, act)) = self.popup_hit(x, y) { self.press_popup(nid, act); } }
@@ -1162,7 +1168,7 @@ impl PointerHandler for App {
                         match found {
                             Some((BarHit::Workspace(wid), _)) => if hypr::here() { hypr::focus_workspace(wid) } else { niri::focus_workspace(wid) },
                             Some((BarHit::Hub, out)) => self.toggle_hub(&out),
-                            Some((BarHit::Launcher, out)) => self.toggle_launcher(&out),
+                            Some((BarHit::Launcher, out)) => self.toggle_launcher(&out, launcher::Kind::Apps),
                             Some((BarHit::Tray(i), _)) => self.tray_click(i, false, x, y),
                             None => {}
                         }
