@@ -39,7 +39,26 @@ shell_pids() {
     {
         pgrep -f 'quickshell -p [^ ]*/shell/shell\.qml'
         quickshell list --all 2>/dev/null | awk '/Process ID:/ { pid = $3 } /Config path:/ && /\/shell\/shell\.qml$/ { print pid }'
+        pgrep -u "$(id -u)" -x monolith-bar
     } | sort -un
+}
+# The native shell (experimental: monolith/native/bar, no Quickshell): `monolith native on|off`.
+# On, start/restart run it instead of the Quickshell shell; the keybinds' menus it has go to it
+native_flag="${XDG_CONFIG_HOME:-$HOME/.config}/monolith/native"
+native_bin() {
+    for b in "$HOME/.local/bin/monolith-bar" "$here/native/bar/target/release/monolith-bar" "$HOME/dotfiles/monolith/native/bar/target/release/monolith-bar"; do
+        [ -x "$b" ] && { echo "$b"; return 0; }
+    done
+    return 1
+}
+native_on() { [ "$(cat "$native_flag" 2>/dev/null)" = on ] && native_bin >/dev/null; }
+# a menu by its keybind name, in the native shell: what it has, and a word about the rest
+native_msg() {
+    case "$1" in
+        search|launcher|apps|emoji) "$(native_bin)" msg launcher ;;
+        quick|system|dashboard|volume|audio|sound|network|controlcenter|notifications|notifs|music|media) "$(native_bin)" msg hub ;;
+        *) notify-send -a Monolith "Not in the native shell yet" "\"$1\" is still the Quickshell shell's: monolith native off brings it back" ;;
+    esac
 }
 running() { [ -n "$(shell_pids)" ]; }
 # started by the compositor (so it gets the session's environment): niri, or Hyprland
@@ -53,6 +72,12 @@ on_hyprland() { [ -n "$HYPRLAND_INSTANCE_SIGNATURE" ]; }
 renderer() { echo "${QSG_RHI_BACKEND:-opengl}"; }
 start() {
     running && return
+    if native_on; then
+        b=$(native_bin)
+        if on_hyprland; then setsid -f "$b" >/dev/null 2>&1 < /dev/null
+        else niri msg action spawn -- "$b"; fi
+        return
+    fi
     rhi=$(renderer)
     # (Hyprland: straight from here, detached. Going through `hyprctl dispatch exec` broke on
     # Hyprland 0.55+ with a Lua config, where dispatch takes a Lua expression: nothing started)
@@ -176,6 +201,7 @@ case "$1" in
         ;;
     msg)
         name="$3"
+        if native_on && [ -n "$(pgrep -u "$(id -u)" -x monolith-bar)" ]; then native_msg "$name"; exit; fi
         case "$name" in
             emoji) ipc hub search ":" ;;
             autohide) ipc status toggle ;;
@@ -192,7 +218,25 @@ case "$1" in
     search) ipc hub search "$2" ;;
     settings) ipc settings open "${2:-appearance}" ;;
     appimages) ipc appimages open ;;
-    lock) ipc lock lock ;;
+    # (the native shell has no lock screen yet: swaylock's)
+    lock) if native_on && [ -n "$(pgrep -u "$(id -u)" -x monolith-bar)" ]; then exec swaylock -f -c 000000; else ipc lock lock; fi ;;
+    # the native shell (experimental): on runs it instead of the Quickshell shell, off goes back
+    native)
+        case "$2" in
+            on)
+                src="$here/native/bar/target/release/monolith-bar"
+                [ -x "$src" ] || src="$HOME/dotfiles/monolith/native/bar/target/release/monolith-bar"
+                if [ -x "$src" ]; then mkdir -p "$HOME/.local/bin"; install -m755 "$src" "$HOME/.local/bin/monolith-bar"; fi
+                native_bin >/dev/null || { echo "The native shell isn't built: cd monolith/native/bar && cargo build --release"; exit 1; }
+                mkdir -p "$(dirname "$native_flag")"; echo on > "$native_flag"
+                echo "Native shell on: restarting into it (monolith native off to go back)"
+                exec "$0" restart ;;
+            off)
+                echo off > "$native_flag" 2>/dev/null
+                echo "Native shell off: back to the Quickshell shell"
+                exec "$0" restart ;;
+            *) if native_on; then echo "on ($(native_bin))"; else echo off; fi ;;
+        esac ;;
     welcome) ipc welcome open ;;
     screenshot)
         full=0; edit=0

@@ -13,8 +13,10 @@ mod icons;
 mod launcher;
 mod niri;
 mod notify;
+mod osd;
 mod palette;
 mod stats;
+mod wall;
 
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -77,6 +79,16 @@ struct Bar {
     configured: bool,
     drawn: Option<Model>,
     hits: Vec<(f64, f64, BarHit)>,
+    wall: Wall,
+}
+
+/// a monitor's wallpaper surface (the background layer) and the picture it shows
+struct Wall {
+    layer: LayerSurface,
+    size: (u32, u32),
+    /// what it shows, or is being decoded
+    path: Option<std::path::PathBuf>,
+    pool: Option<SlotPool>,
 }
 
 /// a panel over the screen (the hub, the launcher): its surface, a see-through cover under it that
@@ -127,6 +139,9 @@ struct Popups {
 
 enum Ipc { Launcher, Hub }
 
+/// the volume pop-up (only while it shows)
+struct Osd { output: wl_output::WlOutput, layer: LayerSurface, pool: SlotPool, scale: i32, configured: bool, level: osd::Level, shown: Instant, until: Instant }
+
 struct App {
     registry: RegistryState,
     outputs: OutputState,
@@ -156,6 +171,9 @@ struct App {
     bus: Option<zbus::blocking::Connection>,
     dnd: bool,
     palette_stamp: Option<std::time::SystemTime>,
+    wall_stamp: Option<std::time::SystemTime>,
+    wall_tx: channel::Sender<(String, std::path::PathBuf, u32, u32, Vec<u8>)>,
+    osd: Option<Osd>,
     qh: QueueHandle<App>,
 }
 
@@ -186,6 +204,7 @@ fn main() {
     let pool = SlotPool::new(1920 * HEIGHT as usize * 4 * 2, &shm).expect("shm pool");
     let (hub_tx, hub_rx) = channel::channel::<hub::Data>();
     let (note_tx, note_rx) = channel::channel::<notify::Msg>();
+    let (wall_tx, wall_rx) = channel::channel::<(String, std::path::PathBuf, u32, u32, Vec<u8>)>();
 
     let mut app = App {
         registry: RegistryState::new(&globals),
@@ -212,6 +231,9 @@ fn main() {
         bus: notify::serve(note_tx),
         dnd: false,
         palette_stamp: palette::stamp(),
+        wall_stamp: wall::stamp(),
+        wall_tx,
+        osd: None,
         qh: qh.clone(),
     };
 
@@ -231,6 +253,18 @@ fn main() {
     ev.handle().insert_source(note_rx, |e, _, app: &mut App| {
         if let channel::Event::Msg(m) = e { app.note(m); }
     }).expect("notification source");
+
+    // a wallpaper decoded
+    ev.handle().insert_source(wall_rx, |e, _, app: &mut App| {
+        if let channel::Event::Msg((name, path, w, h, px)) = e { app.show_wall(&name, path, w, h, px); }
+    }).expect("wallpaper source");
+
+    // the volume changed
+    let (osd_tx, osd_rx) = channel::channel::<osd::Level>();
+    osd::watch(osd_tx);
+    ev.handle().insert_source(osd_rx, |e, _, app: &mut App| {
+        if let channel::Event::Msg(l) = e { app.show_osd(l); }
+    }).expect("osd source");
 
     // commands from `monolith-bar msg …`
     let (ipc_tx, ipc_rx) = channel::channel::<Ipc>();
@@ -264,6 +298,12 @@ fn main() {
             for b in &mut app.bars { b.drawn = None; }
             app.draw_hub(); app.draw_launcher(); app.draw_popups();
         }
+        // the wallpaper setting changed: the monitors whose picture is another one
+        let ws = wall::stamp();
+        if ws != app.wall_stamp {
+            app.wall_stamp = ws;
+            for i in 0..app.bars.len() { app.load_wall(i); }
+        }
         app.refresh();
         TimeoutAction::ToDuration(Duration::from_secs(1))
     }).expect("timer");
@@ -272,6 +312,7 @@ fn main() {
         let held = app.popups.as_ref().and_then(|p| p.hover);
         let gone: Vec<u32> = app.notes.iter().filter(|n| n.expires.is_some_and(|t| t <= now) && held != Some(n.id)).map(|n| n.id).collect();
         for id in gone { app.drop_note(id, 1); }
+        if app.osd.as_ref().is_some_and(|o| o.until <= now) { app.osd = None; }
         TimeoutAction::ToDuration(Duration::from_millis(250))
     }).expect("expiry timer");
 
@@ -327,7 +368,81 @@ impl App {
         layer.set_margin(MARGIN, MARGIN, 0, MARGIN);
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
         layer.commit();
-        self.bars.push(Bar { output, name, layer, width: 0, scale, configured: false, drawn: None, hits: Vec::new() });
+        let ws = self.compositor.create_surface(qh);
+        let wl = self.layer_shell.create_layer_surface(qh, ws, Layer::Background, Some("monolith-native-wallpaper"), Some(&output));
+        wl.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+        wl.set_exclusive_zone(-1);
+        wl.set_keyboard_interactivity(KeyboardInteractivity::None);
+        wl.commit();
+        let wall = Wall { layer: wl, size: (0, 0), path: None, pool: None };
+        self.bars.push(Bar { output, name, layer, width: 0, scale, configured: false, drawn: None, hits: Vec::new(), wall });
+    }
+
+    /// a monitor's wallpaper decoded (on a thread) when its picture isn't the one shown
+    fn load_wall(&mut self, i: usize) {
+        let b = &mut self.bars[i];
+        if b.wall.size.0 == 0 { return; }
+        let Some(path) = wall::path_for(&b.name) else { return };
+        if b.wall.path.as_ref() == Some(&path) { return; }
+        b.wall.path = Some(path.clone());
+        let (w, h) = (b.wall.size.0 * b.scale as u32, b.wall.size.1 * b.scale as u32);
+        let (tx, name) = (self.wall_tx.clone(), b.name.clone());
+        std::thread::spawn(move || { if let Some(px) = wall::render(&path, w, h) { let _ = tx.send((name, path, w, h, px)); } });
+    }
+
+    fn show_wall(&mut self, name: &str, path: std::path::PathBuf, w: u32, h: u32, px: Vec<u8>) {
+        let Some(b) = self.bars.iter_mut().find(|b| b.name == name) else { return };
+        // (only the newest wish: a slower decode of an older one doesn't win)
+        if b.wall.path.as_ref() != Some(&path) || w != b.wall.size.0 * b.scale as u32 { return; }
+        let mut pool = match SlotPool::new(px.len(), &self.shm) { Ok(p) => p, Err(_) => return };
+        let Ok((buffer, canvas)) = pool.create_buffer(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Xrgb8888) else { return };
+        canvas.copy_from_slice(&px);
+        drop(px);
+        let s = b.wall.layer.wl_surface();
+        s.set_buffer_scale(b.scale);
+        s.damage_buffer(0, 0, w as i32, h as i32);
+        if buffer.attach_to(s).is_ok() { b.wall.layer.commit(); }
+        if std::env::var_os("MONOLITH_WALL_KEEP").is_some() { b.wall.pool = Some(pool); } else { drop(buffer); drop(pool); }
+        // (the full-size picture was freed after decoding, but glibc keeps freed memory in the
+        // decoding thread's pool: handed back)
+        #[cfg(target_env = "gnu")]
+        unsafe { libc::malloc_trim(0); }
+    }
+
+    /// the volume pop-up, on the monitor you're on, for a moment
+    fn show_osd(&mut self, level: osd::Level) {
+        let now = Instant::now();
+        let until = now + Duration::from_millis(osd::SHOW_MS);
+        if let Some(o) = &mut self.osd { o.level = level; o.until = until; self.draw_osd(); return; }
+        let Some(output) = self.focused_output() else { return };
+        let qh = self.qh.clone();
+        let scale = self.outputs.info(&output).map(|i| i.scale_factor).unwrap_or(1).max(1);
+        let s = self.compositor.create_surface(&qh);
+        // (clicks go through it)
+        if let Ok(r) = Region::new(&self.compositor) { s.set_input_region(Some(r.wl_region())); }
+        let layer = self.layer_shell.create_layer_surface(&qh, s, Layer::Overlay, Some("monolith-native-osd"), Some(&output));
+        layer.set_anchor(Anchor::BOTTOM);
+        layer.set_margin(0, 0, 90, 0);
+        layer.set_size(osd::W, osd::H);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        layer.commit();
+        let pool = SlotPool::new((osd::W * osd::H * 4) as usize * (scale * scale) as usize * 2, &self.shm).expect("osd pool");
+        self.osd = Some(Osd { output, layer, pool, scale, configured: false, level, shown: now, until });
+    }
+
+    fn draw_osd(&mut self) {
+        let Some(o) = &mut self.osd else { return };
+        if !o.configured { return; }
+        let progress = ease_out(o.shown.elapsed().as_secs_f32() * 1000.0 / 120.0);
+        let sc = o.scale;
+        let (w, h) = (osd::W as i32 * sc, osd::H as i32 * sc);
+        let Ok((buffer, canvas)) = o.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
+        osd::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, o.level);
+        let s = o.layer.wl_surface();
+        s.set_buffer_scale(sc);
+        s.damage_buffer(0, 0, w, h);
+        if progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        if buffer.attach_to(s).is_ok() { o.layer.commit(); }
     }
 
     /// a panel and the cover under it (see Panel)
@@ -612,6 +727,7 @@ impl CompositorHandler for App {
         if self.hub.as_ref().is_some_and(|h| h.p.layer.wl_surface() == surface) { self.draw_hub(); }
         else if self.launcher.as_ref().is_some_and(|l| l.p.layer.wl_surface() == surface) { self.draw_launcher(); }
         else if self.popups.as_ref().is_some_and(|p| p.layer.wl_surface() == surface) { self.draw_popups(); }
+        else if self.osd.as_ref().is_some_and(|o| o.layer.wl_surface() == surface) { self.draw_osd(); }
     }
     fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
     fn surface_leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
@@ -630,6 +746,7 @@ impl OutputHandler for App {
         if self.hub.as_ref().is_some_and(|h| h.p.output == output) { self.hub = None; }
         if self.launcher.as_ref().is_some_and(|l| l.p.output == output) { self.launcher = None; }
         if self.popups.as_ref().is_some_and(|p| p.output == output) { self.popups = None; self.draw_popups(); }
+        if self.osd.as_ref().is_some_and(|o| o.output == output) { self.osd = None; }
     }
 }
 
@@ -666,6 +783,15 @@ impl LayerShellHandler for App {
             b.drawn = None;
             self.draw(i);
             return;
+        }
+        if let Some(i) = self.bars.iter().position(|b| &b.wall.layer == layer) {
+            let b = &mut self.bars[i];
+            if c.new_size != b.wall.size { b.wall.size = c.new_size; b.wall.path = None; }
+            self.load_wall(i);
+            return;
+        }
+        if let Some(o) = &mut self.osd {
+            if &o.layer == layer { o.configured = true; self.draw_osd(); return; }
         }
         if let Some(h) = &mut self.hub {
             if &h.p.cover == layer { fill_cover(&mut h.p, &c); return; }
