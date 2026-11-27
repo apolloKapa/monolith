@@ -151,9 +151,12 @@ impl Painter {
         let (dot, long, gap) = (8.0 * scale, 22.0 * scale, 6.0 * scale);
         let ws_w: f32 = m.workspaces.iter().map(|ws| if ws.active { long } else { dot }).sum::<f32>()
             + gap * (m.workspaces.len().saturating_sub(1)) as f32;
-        let left_w = (ws_w + 2.0 * pad).max(hf);
+        let search_w = 30.0 * scale;
+        let left_w = (ws_w + 2.0 * pad + search_w).max(hf);
         Self::pill(&mut pm, 0.0, 0.0, left_w, hf, r, pill);
-        let mut x = pad;
+        self.text(&mut pm, "\u{e8b6}", pad - 2.0 * scale, mid, 18.0 * scale, dim, true);
+        hits.push((0.0, ((pad + search_w - 6.0 * scale) / scale) as f64, crate::BarHit::Launcher));
+        let mut x = pad + search_w;
         for ws in &m.workspaces {
             let ww = if ws.active { long } else { dot };
             let col = if ws.active { accent } else if ws.has_windows { dim } else { faint };

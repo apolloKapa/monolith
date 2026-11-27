@@ -1,13 +1,20 @@
-//! monolith-bar: a native prototype of Monolith's bar and hub, to see what a shell without
-//! Quickshell (Qt, QML) costs. One bar per monitor, drawn on the CPU straight into shared memory
-//! (no GPU context: that alone is tens of MB per process), redrawn only when something on it
-//! changes. The clock pill opens the hub (hub.rs) under it.
+//! monolith-bar: a native prototype of Monolith's shell, to see what one without Quickshell (Qt,
+//! QML) costs. A bar per monitor, the hub (quick settings) under it, notification popups and the
+//! app launcher. Everything is drawn on the CPU straight into shared memory (no GPU context: that
+//! alone is tens of MB), redrawn only when something on it changes; the frosted glass is the
+//! compositor's. Panels exist only while open, their buffers with them.
+//!   monolith-bar                  the shell
+//!   monolith-bar msg launcher|hub  open or close one (for a keybind)
 
 mod draw;
 mod hub;
+mod launcher;
 mod niri;
+mod notify;
 mod stats;
 
+use std::io::{Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -24,9 +31,10 @@ use smithay_client_toolkit::{
         delegate_noop,
         globals::{registry_queue_init, GlobalList},
         protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
-        Connection, Dispatch, Proxy, QueueHandle, WEnum,
+        Connection, Proxy, QueueHandle,
     },
     seat::{
+        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers},
         pointer::{PointerEvent, PointerEventKind, PointerHandler},
         Capability, SeatHandler, SeatState,
     },
@@ -45,7 +53,6 @@ use wayland_protocols::wp::viewporter::client::{wp_viewport::WpViewport, wp_view
 pub const HEIGHT: u32 = 34;
 const MARGIN: i32 = 8;
 
-/// what the bars show (the same on every bar but the workspaces, which are each monitor's own)
 #[derive(Default, Clone, PartialEq)]
 pub struct Model {
     pub workspaces: Vec<niri::Workspace>,
@@ -56,7 +63,7 @@ pub struct Model {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum BarHit { Workspace(u64), Hub }
+pub enum BarHit { Workspace(u64), Hub, Launcher }
 
 struct Bar {
     output: wl_output::WlOutput,
@@ -69,24 +76,53 @@ struct Bar {
     hits: Vec<(f64, f64, BarHit)>,
 }
 
-/// the open hub: its panel, the see-through cover that takes a click outside it, and its own
-/// buffers (let go with it)
-struct HubWin {
+/// a panel over the screen (the hub, the launcher): its surface, a see-through cover under it that
+/// takes a click outside, the compositor's blur, its own buffers. Gone when it closes
+struct Panel {
     output: wl_output::WlOutput,
-    panel: LayerSurface,
+    layer: LayerSurface,
     cover: LayerSurface,
     viewport: Option<WpViewport>,
     blur: Option<ExtBackgroundEffectSurfaceV1>,
     pool: SlotPool,
     scale: i32,
+    size: (u32, u32),
     configured: bool,
     opened: Instant,
     closing: Option<Instant>,
-    hits: Vec<(f32, f32, f32, f32, hub::Hit)>,
-    hover: Option<hub::Hit>,
-    drag: Option<f32>,
-    last_set: Instant,
 }
+
+impl Panel {
+    fn progress(&self, open_ms: f32, close_ms: f32) -> f32 {
+        match self.closing {
+            Some(t) => 1.0 - ease_out(t.elapsed().as_secs_f32() * 1000.0 / close_ms),
+            None => ease_out(self.opened.elapsed().as_secs_f32() * 1000.0 / open_ms),
+        }
+    }
+    fn gone(&mut self) {
+        if let Some(v) = self.viewport.take() { v.destroy(); }
+        if let Some(b) = self.blur.take() { b.destroy(); }
+    }
+}
+
+struct HubWin { p: Panel, hits: Vec<(f32, f32, f32, f32, hub::Hit)>, hover: Option<hub::Hit>, drag: Option<f32>, last_set: Instant }
+
+struct LauncherWin { p: Panel, apps: Vec<launcher::Entry>, results: Vec<usize>, query: String, sel: usize, top: usize, hover: Option<usize>, rows: Vec<(f32, f32, f32, f32, usize)> }
+
+/// the notification popups' surface (only while there are some)
+struct Popups {
+    output: wl_output::WlOutput,
+    layer: LayerSurface,
+    blur: Option<ExtBackgroundEffectSurfaceV1>,
+    pool: SlotPool,
+    scale: i32,
+    height: u32,
+    configured: bool,
+    boxes: Vec<(f32, f32, f32, f32, u32, Option<String>)>,
+    hover: Option<u32>,
+}
+
+enum Ipc { Launcher, Hub }
 
 struct App {
     registry: RegistryState,
@@ -109,11 +145,30 @@ struct App {
     hub_data: hub::Data,
     hub_feed: Arc<AtomicBool>,
     hub_tx: channel::Sender<hub::Data>,
+    launcher: Option<LauncherWin>,
+    notes: Vec<notify::Note>,
+    popups: Option<Popups>,
+    bus: Option<zbus::blocking::Connection>,
     dnd: bool,
     qh: QueueHandle<App>,
 }
 
+fn socket_path() -> String {
+    format!("{}/monolith-native.sock", std::env::var("XDG_RUNTIME_DIR").unwrap_or("/tmp".into()))
+}
+
 fn main() {
+    // `monolith-bar msg launcher`: tell the running one
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("msg") {
+        let what = args.get(2).cloned().unwrap_or_default();
+        match UnixStream::connect(socket_path()) {
+            Ok(mut s) => { let _ = s.write_all(what.as_bytes()); }
+            Err(_) => { eprintln!("monolith-bar isn't running"); std::process::exit(1); }
+        }
+        return;
+    }
+
     let conn = Connection::connect_to_env().expect("no Wayland display");
     let (globals, queue): (GlobalList, _) = registry_queue_init::<App>(&conn).expect("registry");
     let qh = queue.handle();
@@ -124,6 +179,7 @@ fn main() {
     let shm = Shm::bind(&globals, &qh).expect("wl_shm");
     let pool = SlotPool::new(1920 * HEIGHT as usize * 4 * 2, &shm).expect("shm pool");
     let (hub_tx, hub_rx) = channel::channel::<hub::Data>();
+    let (note_tx, note_rx) = channel::channel::<notify::Msg>();
 
     let mut app = App {
         registry: RegistryState::new(&globals),
@@ -131,10 +187,7 @@ fn main() {
         seats: SeatState::new(&globals, &qh),
         viewporter: SimpleGlobal::<WpViewporter, 1>::bind(&globals, &qh).expect("wp_viewporter"),
         blur: globals.bind::<ExtBackgroundEffectManagerV1, _, _>(&qh, 1..=1, ()).ok(),
-        compositor,
-        layer_shell,
-        shm,
-        pool,
+        compositor, layer_shell, shm, pool,
         bars: Vec::new(),
         model: Model::default(),
         niri: niri::State::default(),
@@ -146,6 +199,10 @@ fn main() {
         hub_data: hub::Data::default(),
         hub_feed: Arc::new(AtomicBool::new(false)),
         hub_tx,
+        launcher: None,
+        notes: Vec::new(),
+        popups: None,
+        bus: notify::serve(note_tx),
         dnd: false,
         qh: qh.clone(),
     };
@@ -159,16 +216,47 @@ fn main() {
     }).expect("niri source");
 
     ev.handle().insert_source(hub_rx, |e, _, app: &mut App| {
-        if let channel::Event::Msg(d) = e {
-            if d != app.hub_data { app.hub_data = d; app.draw_hub(); }
-        }
+        if let channel::Event::Msg(d) = e { if d != app.hub_data { app.hub_data = d; app.draw_hub(); } }
     }).expect("hub source");
 
+    ev.handle().insert_source(note_rx, |e, _, app: &mut App| {
+        if let channel::Event::Msg(m) = e { app.note(m); }
+    }).expect("notification source");
+
+    // commands from `monolith-bar msg …`
+    let (ipc_tx, ipc_rx) = channel::channel::<Ipc>();
+    let path = socket_path();
+    let _ = std::fs::remove_file(&path);
+    if let Ok(listener) = UnixListener::bind(&path) {
+        std::thread::spawn(move || for s in listener.incoming().flatten() {
+            let mut s = s;
+            let mut buf = String::new();
+            let _ = s.read_to_string(&mut buf);
+            let m = match buf.trim() { "launcher" => Ipc::Launcher, "hub" => Ipc::Hub, _ => continue };
+            if ipc_tx.send(m).is_err() { return; }
+        });
+    }
+    ev.handle().insert_source(ipc_rx, |e, _, app: &mut App| {
+        if let channel::Event::Msg(m) = e {
+            if let Some(out) = app.focused_output() {
+                match m { Ipc::Launcher => app.toggle_launcher(&out), Ipc::Hub => app.toggle_hub(&out) }
+            }
+        }
+    }).expect("ipc source");
+
+    // the clock and the numbers every second; notifications that run out
     ev.handle().insert_source(Timer::immediate(), |_, _, app: &mut App| {
         app.stats.sample();
         app.refresh();
         TimeoutAction::ToDuration(Duration::from_secs(1))
     }).expect("timer");
+    ev.handle().insert_source(Timer::from_duration(Duration::from_millis(250)), |_, _, app: &mut App| {
+        let now = Instant::now();
+        let held = app.popups.as_ref().and_then(|p| p.hover);
+        let gone: Vec<u32> = app.notes.iter().filter(|n| n.expires.is_some_and(|t| t <= now) && held != Some(n.id)).map(|n| n.id).collect();
+        for id in gone { app.drop_note(id, 1); }
+        TimeoutAction::ToDuration(Duration::from_millis(250))
+    }).expect("expiry timer");
 
     loop { ev.dispatch(None, &mut app).expect("dispatch"); }
 }
@@ -186,6 +274,12 @@ impl App {
         self.model.clock = clock;
         for i in 0..self.bars.len() { self.draw(i); }
         if minute { self.draw_hub(); }
+    }
+
+    /// the monitor you're on (niri's focused workspace's), else the first
+    fn focused_output(&self) -> Option<wl_output::WlOutput> {
+        let name = self.niri.workspaces.iter().find(|w| w.focused).and_then(|w| w.output.clone());
+        self.bars.iter().find(|b| Some(&b.name) == name.as_ref()).or(self.bars.first()).map(|b| b.output.clone())
     }
 
     fn draw(&mut self, i: usize) {
@@ -219,44 +313,42 @@ impl App {
         self.bars.push(Bar { output, name, layer, width: 0, scale, configured: false, drawn: None, hits: Vec::new() });
     }
 
-    // ── the hub ──
-
-    fn toggle_hub(&mut self, qh: &QueueHandle<Self>, output: &wl_output::WlOutput) {
-        match &self.hub {
-            Some(h) if h.closing.is_none() => { let same = &h.output == output; self.close_hub(); if same { return; } }
-            Some(_) => { self.hub = None; }
-            None => {}
-        }
-        self.open_hub(qh, output.clone());
-    }
-
-    fn open_hub(&mut self, qh: &QueueHandle<Self>, output: wl_output::WlOutput) {
-        let scale = self.outputs.info(&output).map(|i| i.scale_factor).unwrap_or(1).max(1);
-        // the cover first, so the panel sits over it
-        let cs = self.compositor.create_surface(qh);
-        let cover = self.layer_shell.create_layer_surface(qh, cs, Layer::Top, Some("monolith-native-cover"), Some(&output));
+    /// a panel and the cover under it (see Panel)
+    #[allow(clippy::too_many_arguments)]
+    fn make_panel(&mut self, output: &wl_output::WlOutput, ns: &str, layer: Layer, anchor: Anchor, size: (u32, u32), margin: (i32, i32), keys: KeyboardInteractivity) -> Panel {
+        let qh = self.qh.clone();
+        let scale = self.outputs.info(output).map(|i| i.scale_factor).unwrap_or(1).max(1);
+        let cs = self.compositor.create_surface(&qh);
+        let cover = self.layer_shell.create_layer_surface(&qh, cs, layer, Some("monolith-native-cover"), Some(output));
         cover.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
         cover.set_exclusive_zone(-1);
         cover.set_keyboard_interactivity(KeyboardInteractivity::None);
         cover.commit();
-        let viewport = self.viewporter.get().ok().map(|v| v.get_viewport(cover.wl_surface(), qh, ()));
-
-        let ps = self.compositor.create_surface(qh);
-        let panel = self.layer_shell.create_layer_surface(qh, ps, Layer::Top, Some("monolith-native-hub"), Some(&output));
-        panel.set_anchor(Anchor::TOP | Anchor::RIGHT);
-        panel.set_size(hub::W, hub::H);
-        panel.set_margin(6, MARGIN, 0, 0);
-        panel.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
-        let blur = self.blur.as_ref().map(|m| m.get_background_effect(panel.wl_surface(), qh, ()));
+        let viewport = self.viewporter.get().ok().map(|v| v.get_viewport(cover.wl_surface(), &qh, ()));
+        let ps = self.compositor.create_surface(&qh);
+        let panel = self.layer_shell.create_layer_surface(&qh, ps, layer, Some(ns), Some(output));
+        panel.set_anchor(anchor);
+        panel.set_size(size.0, size.1);
+        panel.set_margin(margin.0, margin.1, 0, 0);
+        panel.set_keyboard_interactivity(keys);
+        let blur = self.blur.as_ref().map(|m| m.get_background_effect(panel.wl_surface(), &qh, ()));
         panel.commit();
+        let pool = SlotPool::new((size.0 * size.1 * 4) as usize * (scale * scale) as usize + 64, &self.shm).expect("panel pool");
+        Panel { output: output.clone(), layer: panel, cover, viewport, blur, pool, scale, size, configured: false, opened: Instant::now(), closing: None }
+    }
 
-        let pool = SlotPool::new((hub::W * hub::H * 4) as usize * (scale * scale) as usize + 64, &self.shm).expect("hub pool");
-        self.hub = Some(HubWin {
-            output, panel, cover, viewport, blur, pool, scale, configured: false,
-            opened: Instant::now(), closing: None, hits: Vec::new(), hover: None, drag: None,
-            last_set: Instant::now() - Duration::from_secs(1),
-        });
-        // its data, only while it's open
+    // ── the hub ──
+
+    fn toggle_hub(&mut self, output: &wl_output::WlOutput) {
+        if let Some(h) = &self.hub {
+            let same = &h.p.output == output && h.p.closing.is_none();
+            self.close_hub();
+            if same { return; }
+            self.hub = None;
+        }
+        self.close_launcher();
+        let p = self.make_panel(output, "monolith-native-hub", Layer::Top, Anchor::TOP | Anchor::RIGHT, (hub::W, hub::H), (6, MARGIN), KeyboardInteractivity::OnDemand);
+        self.hub = Some(HubWin { p, hits: Vec::new(), hover: None, drag: None, last_set: Instant::now() - Duration::from_secs(1) });
         self.hub_feed.store(false, Ordering::Relaxed);
         self.hub_feed = Arc::new(AtomicBool::new(true));
         hub::watch(self.hub_tx.clone(), self.hub_feed.clone());
@@ -264,42 +356,27 @@ impl App {
 
     fn close_hub(&mut self) {
         if let Some(h) = &mut self.hub {
-            if h.closing.is_none() {
-                h.closing = Some(Instant::now());
-                h.hover = None;
-                self.hub_feed.store(false, Ordering::Relaxed);
-                self.draw_hub();
-            }
+            if h.p.closing.is_none() { h.p.closing = Some(Instant::now()); h.hover = None; self.hub_feed.store(false, Ordering::Relaxed); self.draw_hub(); }
         }
     }
 
-    /// the hub's next picture; while it's opening or closing, it asks for the next frame
     fn draw_hub(&mut self) {
         let Some(h) = &mut self.hub else { return };
-        if !h.configured { return; }
-        let progress = match h.closing {
-            Some(t) => 1.0 - ease_out(t.elapsed().as_secs_f32() * 1000.0 / hub::CLOSE_MS),
-            None => ease_out(h.opened.elapsed().as_secs_f32() * 1000.0 / hub::OPEN_MS),
-        };
-        if h.closing.is_some() && progress <= 0.0 {
-            // gone: its surfaces and buffers with it
-            if let Some(v) = h.viewport.take() { v.destroy(); }
-            if let Some(b) = h.blur.take() { b.destroy(); }
-            self.hub = None;
-            return;
-        }
-        let (w, hh) = (hub::W as i32 * h.scale, hub::H as i32 * h.scale);
-        let Ok((buffer, canvas)) = h.pool.create_buffer(w, hh, w * 4, wl_shm::Format::Argb8888) else { return };
+        if !h.p.configured { return; }
+        let progress = h.p.progress(hub::OPEN_MS, hub::CLOSE_MS);
+        if h.p.closing.is_some() && progress <= 0.0 { h.p.gone(); self.hub = None; return; }
+        let sc = h.p.scale;
+        let (w, hh) = (hub::W as i32 * sc, hub::H as i32 * sc);
+        let Ok((buffer, canvas)) = h.p.pool.create_buffer(w, hh, w * 4, wl_shm::Format::Argb8888) else { return };
         let date = stats::date();
         let view = hub::View { data: &self.hub_data, clock: &self.model.clock, date: &date, dnd: self.dnd, hover: h.hover, drag: h.drag };
-        let hits = hub::paint(&mut self.painter, canvas, w as u32, hh as u32, h.scale as f32, progress, &view);
-        h.hits = hits.into_iter().map(|(x, y, ww, hh2, k)| (x / h.scale as f32, y / h.scale as f32, ww / h.scale as f32, hh2 / h.scale as f32, k)).collect();
-        let s = h.panel.wl_surface();
-        s.set_buffer_scale(h.scale);
+        let hits = hub::paint(&mut self.painter, canvas, w as u32, hh as u32, sc as f32, progress, &view);
+        h.hits = hits.into_iter().map(|(x, y, ww, h2, k)| (x / sc as f32, y / sc as f32, ww / sc as f32, h2 / sc as f32, k)).collect();
+        let s = h.p.layer.wl_surface();
+        s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, hh);
-        let animating = h.closing.is_some() || progress < 1.0;
-        if animating { s.frame(&self.qh, FrameCallbackData(s.clone())); }
-        if buffer.attach_to(s).is_ok() { h.panel.commit(); }
+        if h.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        if buffer.attach_to(s).is_ok() { h.p.layer.commit(); }
     }
 
     fn hub_hit(&self, x: f64, y: f64) -> Option<hub::Hit> {
@@ -308,7 +385,6 @@ impl App {
         h.hits.iter().find(|(hx, hy, hw, hh, _)| x >= *hx && x <= hx + hw && y >= *hy && y <= hy + hh).map(|t| t.4)
     }
 
-    /// where along the volume bar the pointer is (0..1)
     fn volume_at(&self, x: f64) -> Option<f32> {
         let h = self.hub.as_ref()?;
         let (hx, _, hw, _, _) = *h.hits.iter().find(|t| t.4 == hub::Hit::Volume)?;
@@ -335,9 +411,158 @@ impl App {
             Next => hub::act("playerctl", vec!["next".into()]),
             Toggle(0) => if let Some(on) = self.hub_data.wifi { hub::act("nmcli", vec!["radio".into(), "wifi".into(), (if on { "off" } else { "on" }).into()]); self.hub_data.wifi = Some(!on); },
             Toggle(1) => if let Some(on) = self.hub_data.bluetooth { hub::act("bluetoothctl", vec!["power".into(), (if on { "off" } else { "on" }).into()]); self.hub_data.bluetooth = Some(!on); },
-            Toggle(_) => self.dnd = !self.dnd,
+            Toggle(_) => { self.dnd = !self.dnd; if self.dnd { self.hide_popups(); } else { self.draw_popups(); } }
         }
         self.draw_hub();
+    }
+
+    // ── the launcher ──
+
+    fn toggle_launcher(&mut self, output: &wl_output::WlOutput) {
+        if self.launcher.as_ref().is_some_and(|l| l.p.closing.is_none()) { self.close_launcher(); return; }
+        self.launcher = None;
+        self.close_hub();
+        let p = self.make_panel(output, "monolith-native-launcher", Layer::Overlay, Anchor::empty(), (launcher::W, launcher::H), (0, 0), KeyboardInteractivity::Exclusive);
+        let apps = launcher::load();
+        let results = launcher::search(&apps, "");
+        self.launcher = Some(LauncherWin { p, apps, results, query: String::new(), sel: 0, top: 0, hover: None, rows: Vec::new() });
+    }
+
+    fn close_launcher(&mut self) {
+        if let Some(l) = &mut self.launcher {
+            if l.p.closing.is_none() { l.p.closing = Some(Instant::now()); self.draw_launcher(); }
+        }
+    }
+
+    fn draw_launcher(&mut self) {
+        let Some(l) = &mut self.launcher else { return };
+        if !l.p.configured { return; }
+        let progress = l.p.progress(150.0, 110.0);
+        if l.p.closing.is_some() && progress <= 0.0 { l.p.gone(); self.launcher = None; return; }
+        let sc = l.p.scale;
+        let (w, h) = (launcher::W as i32 * sc, launcher::H as i32 * sc);
+        let Ok((buffer, canvas)) = l.p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
+        let view = launcher::View { apps: &l.apps, results: &l.results, query: &l.query, sel: l.sel, top: l.top, hover: l.hover };
+        l.rows = launcher::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, &view);
+        let s = l.p.layer.wl_surface();
+        s.set_buffer_scale(sc);
+        s.damage_buffer(0, 0, w, h);
+        if l.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        if buffer.attach_to(s).is_ok() { l.p.layer.commit(); }
+    }
+
+    fn launcher_key(&mut self, e: &KeyEvent) {
+        let Some(l) = &mut self.launcher else { return };
+        if l.p.closing.is_some() { return; }
+        match e.keysym {
+            Keysym::Escape => { self.close_launcher(); return; }
+            Keysym::Return | Keysym::KP_Enter => {
+                if let Some(&i) = l.results.get(l.sel) { launcher::launch(&l.apps[i]); }
+                self.close_launcher();
+                return;
+            }
+            Keysym::Down | Keysym::Tab => l.sel = (l.sel + 1).min(l.results.len().saturating_sub(1)),
+            Keysym::Up | Keysym::ISO_Left_Tab => l.sel = l.sel.saturating_sub(1),
+            Keysym::BackSpace => { l.query.pop(); l.results = launcher::search(&l.apps, &l.query); l.sel = 0; }
+            _ => {
+                let Some(t) = e.utf8.as_ref().filter(|t| !t.is_empty() && t.chars().all(|c| !c.is_control())) else { return };
+                l.query.push_str(t);
+                l.results = launcher::search(&l.apps, &l.query);
+                l.sel = 0;
+            }
+        }
+        // (the chosen one kept in view)
+        if l.sel < l.top { l.top = l.sel; }
+        if l.sel >= l.top + launcher::ROWS { l.top = l.sel + 1 - launcher::ROWS; }
+        self.draw_launcher();
+    }
+
+    // ── notifications ──
+
+    fn note(&mut self, m: notify::Msg) {
+        match m {
+            notify::Msg::New(n) => {
+                if let Some(old) = self.notes.iter_mut().find(|o| o.id == n.id) { let born = old.born; *old = n; old.born = born; }
+                else { self.notes.insert(0, n); }
+                self.notes.truncate(5);
+                self.draw_popups();
+            }
+            notify::Msg::Close(id) => self.drop_note(id, 3),
+        }
+    }
+
+    fn drop_note(&mut self, id: u32, reason: u32) {
+        let before = self.notes.len();
+        self.notes.retain(|n| n.id != id);
+        if self.notes.len() != before {
+            if let Some(b) = &self.bus { notify::closed(b, id, reason); }
+            self.draw_popups();
+        }
+    }
+
+    fn hide_popups(&mut self) {
+        if let Some(mut p) = self.popups.take() { if let Some(b) = p.blur.take() { b.destroy(); } }
+    }
+
+    /// the popups' surface made, resized or let go as the notes come and go; then drawn
+    fn draw_popups(&mut self) {
+        if self.notes.is_empty() || self.dnd { self.hide_popups(); return; }
+        let hs = notify::heights(&mut self.painter, &self.notes);
+        let height = notify::total(&hs);
+        if self.popups.is_none() {
+            let Some(output) = self.focused_output() else { return };
+            let qh = self.qh.clone();
+            let scale = self.outputs.info(&output).map(|i| i.scale_factor).unwrap_or(1).max(1);
+            let s = self.compositor.create_surface(&qh);
+            let layer = self.layer_shell.create_layer_surface(&qh, s, Layer::Overlay, Some("monolith-native-notifications"), Some(&output));
+            layer.set_anchor(Anchor::TOP | Anchor::RIGHT);
+            layer.set_margin(6, MARGIN, 0, 0);
+            layer.set_size(notify::W, height);
+            layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+            let blur = self.blur.as_ref().map(|m| m.get_background_effect(layer.wl_surface(), &qh, ()));
+            layer.commit();
+            let pool = SlotPool::new((notify::W * 600 * 4) as usize * (scale * scale) as usize, &self.shm).expect("popup pool");
+            self.popups = Some(Popups { output, layer, blur, pool, scale, height, configured: false, boxes: Vec::new(), hover: None });
+            return;
+        }
+        let compositor = &self.compositor;
+        let Some(p) = self.popups.as_mut() else { return };
+        if p.height != height {
+            // a new size: drawn once the compositor says it's taken
+            p.height = height;
+            p.configured = false;
+            p.layer.set_size(notify::W, height);
+            p.layer.commit();
+            return;
+        }
+        if !p.configured { return; }
+        let sc = p.scale;
+        let (w, h) = (notify::W as i32 * sc, height as i32 * sc);
+        let Ok((buffer, canvas)) = p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
+        p.boxes = notify::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, &self.notes, &hs, p.hover);
+        if let (Some(b), Ok(region)) = (&p.blur, Region::new(compositor)) {
+            for (x, y, ww, hh) in notify::blur_rects(&hs) { region.add(x, y, ww, hh); }
+            b.set_blur_region(Some(region.wl_region()));
+        }
+        let s = p.layer.wl_surface();
+        s.set_buffer_scale(sc);
+        s.damage_buffer(0, 0, w, h);
+        if notify::arriving(&self.notes) { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        if buffer.attach_to(s).is_ok() { p.layer.commit(); }
+    }
+
+    fn popup_hit(&self, x: f64, y: f64) -> Option<(u32, Option<String>)> {
+        let p = self.popups.as_ref()?;
+        let (x, y) = (x as f32, y as f32);
+        p.boxes.iter().find(|(bx, by, bw, bh, _, _)| x >= *bx && x <= bx + bw && y >= *by && y <= by + bh).map(|b| (b.4, b.5.clone()))
+    }
+
+    /// a click on a card: its button's action (or "default"), then it goes
+    fn press_popup(&mut self, id: u32, action: Option<String>) {
+        let has_default = self.notes.iter().find(|n| n.id == id).is_some_and(|n| n.actions.iter().any(|a| a.0 == "default"));
+        let key = action.or(has_default.then(|| "default".to_string()));
+        if let (Some(b), Some(k)) = (&self.bus, key) { notify::invoked(b, id, &k); }
+        self.drop_note(id, 2);
     }
 }
 
@@ -351,7 +576,9 @@ impl CompositorHandler for App {
     }
     fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: wl_output::Transform) {}
     fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &wl_surface::WlSurface, _: u32) {
-        if self.hub.as_ref().is_some_and(|h| h.panel.wl_surface() == surface) { self.draw_hub(); }
+        if self.hub.as_ref().is_some_and(|h| h.p.layer.wl_surface() == surface) { self.draw_hub(); }
+        else if self.launcher.as_ref().is_some_and(|l| l.p.layer.wl_surface() == surface) { self.draw_launcher(); }
+        else if self.popups.as_ref().is_some_and(|p| p.layer.wl_surface() == surface) { self.draw_popups(); }
     }
     fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
     fn surface_leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
@@ -359,9 +586,7 @@ impl CompositorHandler for App {
 
 impl OutputHandler for App {
     fn output_state(&mut self) -> &mut OutputState { &mut self.outputs }
-    fn new_output(&mut self, _: &Connection, qh: &QueueHandle<Self>, output: wl_output::WlOutput) {
-        self.add_bar(qh, output);
-    }
+    fn new_output(&mut self, _: &Connection, qh: &QueueHandle<Self>, output: wl_output::WlOutput) { self.add_bar(qh, output); }
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
         let name = self.outputs.info(&output).and_then(|i| i.name).unwrap_or_default();
         if let Some(b) = self.bars.iter_mut().find(|b| b.output == output) { b.name = name; b.drawn = None; }
@@ -369,14 +594,36 @@ impl OutputHandler for App {
     }
     fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
         self.bars.retain(|b| b.output != output);
-        if self.hub.as_ref().is_some_and(|h| h.output == output) { self.hub = None; }
+        if self.hub.as_ref().is_some_and(|h| h.p.output == output) { self.hub = None; }
+        if self.launcher.as_ref().is_some_and(|l| l.p.output == output) { self.launcher = None; }
+        if self.popups.as_ref().is_some_and(|p| p.output == output) { self.popups = None; self.draw_popups(); }
+    }
+}
+
+/// a cover's one see-through pixel, stretched over the screen (it only takes clicks)
+fn fill_cover(p: &mut Panel, c: &LayerSurfaceConfigure) {
+    if let Ok((buffer, canvas)) = p.pool.create_buffer(1, 1, 4, wl_shm::Format::Argb8888) {
+        canvas.fill(0);
+        if let Some(v) = &p.viewport { v.set_destination(c.new_size.0.max(1) as i32, c.new_size.1.max(1) as i32); }
+        let _ = buffer.attach_to(p.cover.wl_surface());
+        p.cover.wl_surface().damage_buffer(0, 0, 1, 1);
+        p.cover.commit();
+    }
+}
+
+fn set_blur(p: &Panel, compositor: &CompositorState, r: i32) {
+    if let (Some(b), Ok(region)) = (&p.blur, Region::new(compositor)) {
+        for (x, y, w, h) in hub::blur_rects(p.size.0 as i32, p.size.1 as i32, r) { region.add(x, y, w, h); }
+        b.set_blur_region(Some(region.wl_region()));
     }
 }
 
 impl LayerShellHandler for App {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
         self.bars.retain(|b| &b.layer != layer);
-        if self.hub.as_ref().is_some_and(|h| &h.panel == layer || &h.cover == layer) { self.hub = None; }
+        if self.hub.as_ref().is_some_and(|h| &h.p.layer == layer || &h.p.cover == layer) { self.hub = None; }
+        if self.launcher.as_ref().is_some_and(|l| &l.p.layer == layer || &l.p.cover == layer) { self.launcher = None; }
+        if self.popups.as_ref().is_some_and(|p| &p.layer == layer) { self.popups = None; }
     }
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface, c: LayerSurfaceConfigure, _: u32) {
         if let Some(i) = self.bars.iter().position(|b| &b.layer == layer) {
@@ -387,24 +634,16 @@ impl LayerShellHandler for App {
             self.draw(i);
             return;
         }
-        let compositor = &self.compositor;
-        let Some(h) = &mut self.hub else { return };
-        if &h.cover == layer {
-            // one see-through pixel, stretched over the screen: it only takes clicks
-            if let Ok((buffer, canvas)) = h.pool.create_buffer(1, 1, 4, wl_shm::Format::Argb8888) {
-                canvas.fill(0);
-                if let Some(v) = &h.viewport { v.set_destination(c.new_size.0.max(1) as i32, c.new_size.1.max(1) as i32); }
-                let _ = buffer.attach_to(h.cover.wl_surface());
-                h.cover.wl_surface().damage_buffer(0, 0, 1, 1);
-                h.cover.commit();
-            }
-        } else if &h.panel == layer {
-            h.configured = true;
-            if let (Some(b), Ok(region)) = (&h.blur, Region::new(compositor)) {
-                for (x, y, w, hh) in hub::blur_rects(hub::W as i32, hub::H as i32, 24) { region.add(x, y, w, hh); }
-                b.set_blur_region(Some(region.wl_region()));
-            }
-            self.draw_hub();
+        if let Some(h) = &mut self.hub {
+            if &h.p.cover == layer { fill_cover(&mut h.p, &c); return; }
+            if &h.p.layer == layer { h.p.configured = true; set_blur(&h.p, &self.compositor, 24); self.draw_hub(); return; }
+        }
+        if let Some(l) = &mut self.launcher {
+            if &l.p.cover == layer { fill_cover(&mut l.p, &c); return; }
+            if &l.p.layer == layer { l.p.configured = true; set_blur(&l.p, &self.compositor, 24); self.draw_launcher(); return; }
+        }
+        if let Some(p) = &mut self.popups {
+            if &p.layer == layer { p.configured = true; self.draw_popups(); }
         }
     }
 }
@@ -414,8 +653,7 @@ impl SeatHandler for App {
     fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
     fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat, cap: Capability) {
         if cap == Capability::Pointer && self.pointer.is_none() { self.pointer = self.seats.get_pointer(qh, &seat).ok(); }
-        // (the keyboard as raw keys: Escape is all the hub needs, no keymap library for that)
-        if cap == Capability::Keyboard && self.keyboard.is_none() { self.keyboard = Some(seat.get_keyboard(qh, ())); }
+        if cap == Capability::Keyboard && self.keyboard.is_none() { self.keyboard = self.seats.get_keyboard(qh, &seat, None).ok(); }
     }
     fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, cap: Capability) {
         if cap == Capability::Pointer { if let Some(p) = self.pointer.take() { p.release(); } }
@@ -424,32 +662,51 @@ impl SeatHandler for App {
     fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
 }
 
-impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
-    fn event(app: &mut Self, _: &wl_keyboard::WlKeyboard, e: wl_keyboard::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
-        // Escape (evdev 1) closes the hub
-        if let wl_keyboard::Event::Key { key: 1, state: WEnum::Value(wl_keyboard::KeyState::Pressed), .. } = e { app.close_hub(); }
+impl KeyboardHandler for App {
+    fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32, _: &[u32], _: &[Keysym]) {}
+    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32) {}
+    fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
+        if self.launcher.is_some() { self.launcher_key(&e); }
+        else if e.keysym == Keysym::Escape { self.close_hub(); }
     }
+    fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
+        if self.launcher.is_some() { self.launcher_key(&e); }
+    }
+    fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: KeyEvent) {}
+    fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: Modifiers, _: RawModifiers, _: u32) {}
 }
 
 impl PointerHandler for App {
-    fn pointer_frame(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
+    fn pointer_frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
         for e in events {
-            let on_panel = self.hub.as_ref().is_some_and(|h| h.panel.wl_surface().id() == e.surface.id());
-            let on_cover = self.hub.as_ref().is_some_and(|h| h.cover.wl_surface().id() == e.surface.id());
-            if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("pointer {:?} panel={on_panel} cover={on_cover} at {:?}", e.kind, e.position); }
+            let id = e.surface.id();
+            let on_hub = self.hub.as_ref().is_some_and(|h| h.p.layer.wl_surface().id() == id);
+            let on_launcher = self.launcher.as_ref().is_some_and(|l| l.p.layer.wl_surface().id() == id);
+            let on_cover = self.hub.as_ref().is_some_and(|h| h.p.cover.wl_surface().id() == id)
+                || self.launcher.as_ref().is_some_and(|l| l.p.cover.wl_surface().id() == id);
+            let on_popups = self.popups.as_ref().is_some_and(|p| p.layer.wl_surface().id() == id);
+            let (x, y) = e.position;
+            let launcher_row = |app: &App| app.launcher.as_ref().and_then(|l| l.rows.iter().find(|r| (y as f32) >= r.1 && (y as f32) <= r.1 + r.3).map(|r| r.4));
             match e.kind {
                 PointerEventKind::Press { button: 0x110, .. } => {
-                    if on_cover { self.close_hub(); continue; }
-                    if on_panel {
-                        if let Some(hit) = self.hub_hit(e.position.0, e.position.1) { self.press_hub(hit, e.position.0); }
-                        continue;
+                    if on_cover { self.close_hub(); self.close_launcher(); }
+                    else if on_hub { if let Some(hit) = self.hub_hit(x, y) { self.press_hub(hit, x); } }
+                    else if on_launcher {
+                        if let Some(i) = launcher_row(self) {
+                            if let Some(l) = &self.launcher { if let Some(&a) = l.results.get(i) { launcher::launch(&l.apps[a]); } }
+                            self.close_launcher();
+                        }
                     }
-                    let found = self.bars.iter().find(|b| b.layer.wl_surface().id() == e.surface.id())
-                        .and_then(|b| b.hits.iter().find(|(a, z, _)| e.position.0 >= *a && e.position.0 <= *z).map(|t| (t.2, b.output.clone())));
-                    match found {
-                        Some((BarHit::Workspace(id), _)) => niri::focus_workspace(id),
-                        Some((BarHit::Hub, out)) => self.toggle_hub(qh, &out),
-                        None => {}
+                    else if on_popups { if let Some((nid, act)) = self.popup_hit(x, y) { self.press_popup(nid, act); } }
+                    else {
+                        let found = self.bars.iter().find(|b| b.layer.wl_surface().id() == id)
+                            .and_then(|b| b.hits.iter().find(|(a, z, _)| x >= *a && x <= *z).map(|t| (t.2, b.output.clone())));
+                        match found {
+                            Some((BarHit::Workspace(wid), _)) => niri::focus_workspace(wid),
+                            Some((BarHit::Hub, out)) => self.toggle_hub(&out),
+                            Some((BarHit::Launcher, out)) => self.toggle_launcher(&out),
+                            None => {}
+                        }
                     }
                 }
                 PointerEventKind::Release { button: 0x110, .. } => {
@@ -460,16 +717,31 @@ impl PointerHandler for App {
                         self.draw_hub();
                     }
                 }
-                PointerEventKind::Motion { .. } | PointerEventKind::Enter { .. } if on_panel => {
-                    if self.hub.as_ref().is_some_and(|h| h.drag.is_some()) {
-                        if let Some(v) = self.volume_at(e.position.0) { self.set_volume(v, false); }
-                        continue;
+                PointerEventKind::Motion { .. } | PointerEventKind::Enter { .. } => {
+                    if on_hub {
+                        if self.hub.as_ref().is_some_and(|h| h.drag.is_some()) { if let Some(v) = self.volume_at(x) { self.set_volume(v, false); } continue; }
+                        let hit = self.hub_hit(x, y);
+                        if let Some(h) = &mut self.hub { if h.hover != hit { h.hover = hit; self.draw_hub(); } }
+                    } else if on_launcher {
+                        let row = launcher_row(self);
+                        if let Some(l) = &mut self.launcher { if l.hover != row { l.hover = row; self.draw_launcher(); } }
+                    } else if on_popups {
+                        let hit = self.popup_hit(x, y).map(|h| h.0);
+                        if let Some(p) = &mut self.popups { if p.hover != hit { p.hover = hit; self.draw_popups(); } }
                     }
-                    let hit = self.hub_hit(e.position.0, e.position.1);
-                    if let Some(h) = &mut self.hub { if h.hover != hit { h.hover = hit; self.draw_hub(); } }
                 }
-                PointerEventKind::Leave { .. } if on_panel => {
-                    if let Some(h) = &mut self.hub { if h.hover.is_some() && h.drag.is_none() { h.hover = None; self.draw_hub(); } }
+                PointerEventKind::Leave { .. } => {
+                    if on_hub { if let Some(h) = &mut self.hub { if h.hover.is_some() && h.drag.is_none() { h.hover = None; self.draw_hub(); } } }
+                    if on_launcher { if let Some(l) = &mut self.launcher { l.hover = None; } self.draw_launcher(); }
+                    if on_popups { if let Some(p) = &mut self.popups { p.hover = None; } self.draw_popups(); }
+                }
+                PointerEventKind::Axis { vertical, .. } if on_launcher => {
+                    if let Some(l) = &mut self.launcher {
+                        let step: i64 = if vertical.absolute > 0.0 { 1 } else if vertical.absolute < 0.0 { -1 } else { 0 };
+                        let max_top = l.results.len().saturating_sub(launcher::ROWS);
+                        l.top = (l.top as i64 + step).clamp(0, max_top as i64) as usize;
+                    }
+                    self.draw_launcher();
                 }
                 _ => {}
             }
