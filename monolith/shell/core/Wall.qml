@@ -326,6 +326,8 @@ Singleton {
     // so after switching quickly the colours were an earlier wallpaper's)
     property string paletteNext: ""
     function makePalette(p) {
+        // (Settings opened from the native shell: it makes the wallpaper's colours itself)
+        if (Helper.hub) return;
         if (paletteProc.running) { paletteNext = p; return; }
         paletteNext = "";
         // videos: the colours of their first frame

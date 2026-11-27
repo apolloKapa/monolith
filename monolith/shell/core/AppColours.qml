@@ -103,7 +103,8 @@ Singleton {
     }
     readonly property string paletteFile: Quickshell.env("HOME") + "/.local/state/monolith/shell-palette.json"
     onShellPaletteChanged: writeLater.restart()
-    Timer { id: writeLater; interval: 400; onTriggered: { palFile.setText(ac.shellPalette + "\n"); ac.apply(); } }
+    // (Settings opened from the native shell: the native shell makes the colours itself, makepal.rs)
+    Timer { id: writeLater; interval: 400; onTriggered: { if (Helper.hub) return; palFile.setText(ac.shellPalette + "\n"); ac.apply(); } }
     FileView { id: palFile; path: ac.paletteFile; printErrors: false }
     Component.onCompleted: writeLater.restart()
     onTargetsChanged: apply()

@@ -105,6 +105,16 @@ pub fn focus_workspace(id: u64) {
     });
 }
 
+/// to a window (its id: its address as a number): classic dispatcher, else Lua
+pub fn focus_window(id: u64) {
+    std::thread::spawn(move || {
+        let a = format!("address:0x{id:x}");
+        if ask(&format!("dispatch focuswindow {a}")).map(|r| r.trim() == "ok") != Some(true) {
+            let _ = ask(&format!("dispatch hl.dsp.focus({{ window = \"{a}\" }})"));
+        }
+    });
+}
+
 /// the monitors off (idle) or on again
 pub fn screens(on: bool) {
     std::thread::spawn(move || {

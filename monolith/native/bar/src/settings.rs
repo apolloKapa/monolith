@@ -15,6 +15,23 @@ fn file() -> std::path::PathBuf { std::path::PathBuf::from(format!("{}/.config/m
 #[derive(Clone, Debug, PartialEq)]
 pub struct Vals { pub idle: bool, pub lock_min: u64, pub off_min: u64, pub sleep_min: u64, pub dnd: bool }
 
+/// one setting taken out (back to its default), as the shell's Store.unset
+pub fn unset(path: &str) -> bool {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let f = file();
+    let Ok(t) = std::fs::read_to_string(&f) else { return false };
+    let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&t) else { return false };
+    let parts: Vec<&str> = path.split('.').collect();
+    let mut at = &mut v;
+    for p in &parts[..parts.len() - 1] { match at.get_mut(*p) { Some(x) => at = x, None => return true } }
+    let Some(o) = at.as_object_mut() else { return true };
+    if o.remove(parts[parts.len() - 1]).is_none() { return true; }
+    let tmp = f.with_extension(format!("json.native-{}", std::process::id()));
+    let Ok(text) = serde_json::to_string_pretty(&v) else { return false };
+    std::fs::write(&tmp, text + "\n").is_ok() && std::fs::rename(&tmp, &f).is_ok()
+}
+
 /// one setting as JSON (`monolith-bar get idle.lockAfter`), null when it isn't set
 pub fn get(path: &str) -> serde_json::Value {
     let v: serde_json::Value = std::fs::read_to_string(file()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();

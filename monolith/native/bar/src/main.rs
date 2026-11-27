@@ -10,6 +10,9 @@ mod balance;
 mod bright;
 mod check;
 mod helper;
+mod makepal;
+mod niriconf;
+mod deskwin;
 mod nightlight;
 mod playlist;
 mod polkit;
@@ -258,7 +261,7 @@ struct Popups {
     hover: Option<u32>,
 }
 
-enum Ipc { List(launcher::Kind), Hub, Cc(usize), Page(String), WallNext, Lock, Brightness(bright::Ask), Wallpapers, Settings }
+enum Ipc { List(launcher::Kind), Hub, Cc(usize), Page(String), WallNext, DeskMax, Lock, Brightness(bright::Ask), Wallpapers, Settings }
 
 /// the lock screen while it's up: the lock itself, a surface on each monitor, what's typed
 struct LockWin {
@@ -344,6 +347,19 @@ struct App {
     services: Option<std::process::Child>,
     services_tries: Vec<Instant>,
     palette_key: String,
+    /// the colours made here (makepal.rs), Desktop mode's windows (deskwin.rs) and its outline
+    makepal: makepal::MakePal,
+    deskwin: deskwin::DeskWin,
+    preview_win: Option<Panel>,
+    desk_timer: Option<calloop::RegistrationToken>,
+    handle: calloop::LoopHandle<'static, App>,
+    /// the taskbar being arranged; an app pressed (held a second: arranging), dragged; an app
+    /// being picked in the launcher to pin
+    task_edit: bool,
+    task_press: Option<(usize, Instant)>,
+    task_held: bool,
+    task_drag: Option<(usize, f64, f32)>,
+    pin_pick: bool,
     wellbeing: wellbeing::Wellbeing,
     /// idle 2 minutes (screen time stops counting)
     wb_idle: bool,
@@ -416,6 +432,13 @@ fn avatar() -> Option<tiny_skia::Pixmap> {
 }
 
 /// your pinned apps and the screens without a taskbar, from the settings
+/// dock.pinned changed by `f` (the full entries: id, name, icon)
+fn pinned_edit(f: impl FnOnce(&mut Vec<serde_json::Value>)) {
+    let mut l = settings::get("dock.pinned").as_array().cloned().unwrap_or_default();
+    f(&mut l);
+    settings::write("dock.pinned", serde_json::Value::Array(l));
+}
+
 fn bar_settings() -> (Vec<(String, String)>, Vec<String>) {
     let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     let pinned = v["dock"]["pinned"].as_array().into_iter().flatten().filter_map(|p| Some((p["id"].as_str()?.to_string(), p["icon"].as_str().unwrap_or("").to_string()))).collect();
@@ -438,6 +461,15 @@ fn main() {
         let val = serde_json::from_str(raw).unwrap_or_else(|_| serde_json::Value::String(raw.clone()));
         std::process::exit(if settings::write(k, val) { 0 } else { 1 });
     }
+    // `monolith-bar palette --print`: the shell's palette as it would be written (nothing written)
+    if args.get(1).map(String::as_str) == Some("palette") {
+        let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let Some(dir) = makepal::shell_dir() else { eprintln!("no shell folder"); std::process::exit(1) };
+        let m = makepal::compute(&v, &dir);
+        println!("{}", serde_json::to_string_pretty(&m.palette).unwrap_or_default());
+        eprintln!("apps: {} login: {:?}", m.apps_mode, m.login);
+        return;
+    }
     if args.get(1).map(String::as_str) == Some("check") { std::process::exit(check::run(args.iter().any(|a| a == "--json"))); }
     if args.get(1).map(String::as_str) == Some("msg") {
         let what = args.get(2..).map(|a| a.join(" ")).unwrap_or_default();
@@ -451,7 +483,7 @@ fn main() {
     let conn = Connection::connect_to_env().expect("no Wayland display");
     let (globals, queue): (GlobalList, _) = registry_queue_init::<App>(&conn).expect("registry");
     let qh = queue.handle();
-    let mut ev: EventLoop<App> = EventLoop::try_new().expect("event loop");
+    let mut ev: EventLoop<'static, App> = EventLoop::try_new().expect("event loop");
 
     let compositor = CompositorState::bind(&globals, &qh).expect("wl_compositor");
     let layer_shell = LayerShell::bind(&globals, &qh).expect("layer shell");
@@ -529,6 +561,16 @@ fn main() {
         services: None,
         services_tries: Vec::new(),
         palette_key: String::new(),
+        makepal: makepal::MakePal::new(),
+        deskwin: deskwin::DeskWin::new(),
+        preview_win: None,
+        desk_timer: None,
+        handle: ev.handle(),
+        task_edit: false,
+        task_press: None,
+        task_held: false,
+        task_drag: None,
+        pin_pick: false,
         wellbeing: wellbeing::Wellbeing::load(),
         wb_idle: false,
         wb_idle_n: None,
@@ -655,6 +697,11 @@ fn main() {
     ev.handle().insert_source(rx, |e, _, app: &mut App| {
         if let channel::Event::Msg(e) = e {
             let before = (app.niri.layout_idx, app.niri.layouts.len());
+            // (Desktop mode's windows, niri: deskwin.rs)
+            if !hypr::here() {
+                app.deskwin.event(&e);
+                app.desk_due();
+            }
             app.niri.apply(e);
             // (the keyboard's layout switched: its name flashed, as the shell does)
             if before.1 > 0 && before != (app.niri.layout_idx, app.niri.layouts.len()) {
@@ -725,6 +772,7 @@ fn main() {
                 "brightness up" => Ipc::Brightness(bright::Ask::Up), "brightness down" => Ipc::Brightness(bright::Ask::Down),
                 // (`msg page <name>`, `msg settings <section>`: the Quickshell helper)
                 "wallpaper next" => Ipc::WallNext,
+                "desk maximize" => Ipc::DeskMax,
                 b if b.starts_with("page ") => Ipc::Page(b[5..].trim().to_string()),
                 b if b.starts_with("settings ") => Ipc::Page(format!("settings {}", b[9..].trim())),
                 b if b.starts_with("brightness ") => match b[11..].trim().parse() { Ok(n) => Ipc::Brightness(bright::Ask::Set(n)), Err(_) => continue },
@@ -736,6 +784,7 @@ fn main() {
     ev.handle().insert_source(ipc_rx, |e, _, app: &mut App| {
         if let channel::Event::Msg(m) = e {
             if let Ipc::Lock = m { app.lock_now(); return; }
+            if let Ipc::DeskMax = m { app.deskwin.toggle_max(); app.desk_due(); return; }
             if let Ipc::WallNext = m { let sc: Vec<String> = app.bars.iter().map(|b| b.name.clone()).collect(); app.playlist.next_now(&sc); return; }
             if let Ipc::Brightness(a) = m { let _ = app.bright.send(a); return; }
             if app.lock.is_some() { return; }
@@ -771,8 +820,11 @@ fn main() {
             // (what the colours depend on changed: made again by the helper; the night light as set)
             let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
             let key = helper::palette_key(&v);
-            if !app.palette_key.is_empty() && key != app.palette_key { app.helpers.palette(); }
             app.palette_key = key;
+            app.makepal.request();
+            app.screens_for_desk();
+            app.deskwin.settings(&v);
+            app.desk_due();
             app.nightlight.tick(app.status.weather.as_ref());
         }
         app.services_tick();
@@ -781,6 +833,8 @@ fn main() {
     }).expect("timer");
     ev.handle().insert_source(Timer::from_duration(Duration::from_millis(250)), |_, _, app: &mut App| {
         let now = Instant::now();
+        // (a taskbar app held a second: arranging)
+        if app.task_press.is_some_and(|(_, t)| t.elapsed() >= Duration::from_millis(1000)) && !app.task_held { app.task_held = true; app.task_edit = true; app.redraw_bars(); }
         let held = app.popups.as_ref().and_then(|p| p.hover);
         let gone: Vec<u32> = app.notes.iter().filter(|n| n.expires.is_some_and(|t| t <= now) && held != Some(n.id)).map(|n| n.id).collect();
         for id in gone { app.drop_note(id, 1); }
@@ -961,7 +1015,8 @@ impl App {
             if !self.pinned.iter().any(|(id, _)| same(o, id)) { apps.push(desk::App { id: o.clone(), icon: o.clone(), running: true, focused: focused.as_deref() == Some(o.as_str()) }); }
         }
         desk::Bottom { cpu: self.stats.cpu, mem: self.stats.mem, gpu: self.stats.gpu, apps, tray: self.tray.iter().filter(|t| !t.passive).count(),
-            notes: self.history.len(), dnd: self.dnd, net: if self.status.net.is_empty() { "signal_disconnected".into() } else { self.status.net.clone() }, volume: self.status.volume }
+            notes: self.history.len(), dnd: self.dnd, net: if self.status.net.is_empty() { "signal_disconnected".into() } else { self.status.net.clone() }, volume: self.status.volume,
+            editing: self.task_edit, pinned_n: self.pinned.len(), drag: self.task_drag.map(|(i, _, d)| (i, d)) }
     }
 
     fn draw(&mut self, i: usize) {
@@ -1799,7 +1854,23 @@ impl App {
         }
         if self.ticks % 60 == 0 { self.wellbeing.save(); }
         if self.ticks % 30 == 0 { self.nightlight.tick(self.status.weather.as_ref()); }
-        if self.ticks == 2 { let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default(); self.palette_key = helper::palette_key(&v); self.nightlight.tick(self.status.weather.as_ref()); }
+        if self.ticks == 2 {
+            let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+            self.palette_key = helper::palette_key(&v);
+            self.nightlight.tick(self.status.weather.as_ref());
+            self.makepal.request();
+            if !hypr::here() { self.screens_for_desk(); self.deskwin.settings(&v); self.desk_due(); }
+        }
+        // the equaliser back on at login, and EasyEffects started again if it went (as core/Eq.qml)
+        if self.ticks == 3 || self.ticks % 30 == 0 {
+            let first = self.ticks == 3;
+            std::thread::spawn(move || {
+                let e = mediapage::eq_read();
+                if !e.enabled || e.missing == "app" { return; }
+                let running = std::process::Command::new("pgrep").args(["-x", "easyeffects"]).stdout(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
+                if first || !running { mediapage::eq_apply(&e); }
+            });
+        }
         // the services helper: up, and again if it went (at most 3 times in 2 minutes)
         let alive = self.services.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)));
         if !alive && self.ticks >= 3 && (self.ticks % 30 == 3 || self.services.is_some()) && helper::services_wanted() {
@@ -1810,6 +1881,88 @@ impl App {
         // a recording that ended by itself
         if self.recording.as_mut().is_some_and(|(c, _)| !matches!(c.try_wait(), Ok(None))) { self.recording = None; self.draw_hub(); }
         if self.recording.is_some() && self.hub.is_some() { self.draw_hub(); }
+    }
+
+    // ── the taskbar, arranged ──
+
+    fn redraw_bars(&mut self) { for b in &mut self.bars { b.drawn.clear(); } self.refresh(); }
+
+    fn reload_pinned(&mut self) { (self.pinned, self.hidden_screens) = bar_settings(); self.redraw_bars(); }
+
+    fn end_task_edit(&mut self) { self.task_edit = false; self.task_drag = None; self.task_press = None; self.redraw_bars(); }
+
+    /// an app picked in the launcher (the taskbar's +): pinned at the end
+    fn pin_entry(&mut self, e: &launcher::Entry) {
+        self.pin_pick = false;
+        if e.id.is_empty() || self.pinned.iter().any(|(id, _)| id == &e.id) { return; }
+        let (id, name, icon) = (e.id.clone(), e.name.clone(), e.icon.clone());
+        pinned_edit(|l| l.push(serde_json::json!({ "id": id, "name": name, "icon": icon })));
+        self.reload_pinned();
+    }
+
+    /// a taskbar app clicked: its windows (deskwin.rs: minimise, the next one), else started
+    fn task_activate(&mut self, i: usize) {
+        let b = self.bottom();
+        let Some(a) = b.apps.get(i).cloned() else { return };
+        if !hypr::here() && (self.deskwin.activate(&a.id) || self.niri.apps().0.iter().find(|o| deskwin::DeskWin::same_app(o, &a.id)).is_some_and(|o| { let o = o.clone(); self.deskwin.activate(&o) })) { return; }
+        match self.niri.window_of(&a.id) {
+            Some(w) if hypr::here() => hypr::focus_window(w),
+            _ => { launcher::start(&a.id); }
+        }
+    }
+
+    /// each screen's logical size, for Desktop mode's windows
+    fn screens_for_desk(&mut self) {
+        let m = self.bars.iter().filter_map(|b| { let (w, h) = self.outputs.info(&b.output)?.logical_size?; Some((b.name.clone(), [w as f64, h as f64])) }).collect();
+        self.deskwin.set_screens(m);
+    }
+
+    /// Desktop mode's windows: their next timer, and the outline shown or gone
+    fn desk_due(&mut self) {
+        if self.deskwin.preview_changed { self.deskwin.preview_changed = false; self.show_preview(); }
+        let Some(next) = self.deskwin.tick() else { return };
+        if let Some(t) = self.desk_timer.take() { self.handle.remove(t); }
+        self.desk_timer = self.handle.insert_source(Timer::from_duration(next), |_, _, app: &mut App| {
+            app.desk_timer = None;
+            app.desk_due();
+            TimeoutAction::Drop
+        }).ok();
+    }
+
+    /// the outline of where a dragged window goes (TilePreview.qml): a card with the accent's edge
+    fn show_preview(&mut self) {
+        if let Some(mut p) = self.preview_win.take() { p.gone(); }
+        let Some((out_name, r)) = self.deskwin.preview.clone() else { return };
+        let Some(out) = self.bars.iter().find(|b| b.name == out_name).map(|b| b.output.clone()) else { return };
+        let p = self.make_panel(&out, "monolith-native-tile-preview", Layer::Overlay, Anchor::TOP | Anchor::LEFT, (r[2].max(1.0) as u32, r[3].max(1.0) as u32), (0, 0), KeyboardInteractivity::None);
+        p.layer.set_margin(r[1].round() as i32, 0, 0, r[0].round() as i32);
+        p.layer.set_exclusive_zone(-1);
+        if let Ok(region) = Region::new(&self.compositor) { p.layer.wl_surface().set_input_region(Some(region.wl_region())); }
+        p.layer.commit();
+        self.preview_win = Some(p);
+    }
+
+    fn draw_preview(&mut self) {
+        let Some(p) = &mut self.preview_win else { return };
+        if !p.configured { return; }
+        let sc = p.scale;
+        let (pw, ph) = (p.size.0 as i32 * sc, p.size.1 as i32 * sc);
+        if p.pool.len() < (pw * ph * 4) as usize { p.pool.resize((pw * ph * 4) as usize).ok(); }
+        let Ok((buffer, canvas)) = p.pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Argb8888) else { return };
+        canvas.fill(0);
+        if let Some(mut pm) = tiny_skia::PixmapMut::from_bytes(canvas, pw as u32, ph as u32) {
+            let s = sc as f32;
+            let r = 16.0 * s;
+            let mut a = self.painter.colors.accent; a.set_alpha(0.9);
+            draw::Painter::pill(&mut pm, 0.0, 0.0, pw as f32, ph as f32, r, a);
+            notify::clear_inside(&mut pm, 2.0 * s, 2.0 * s, pw as f32 - 4.0 * s, ph as f32 - 4.0 * s, r - 2.0 * s);
+            let mut f = self.painter.colors.card(); f.set_alpha(0.35);
+            draw::Painter::pill(&mut pm, 2.0 * s, 2.0 * s, pw as f32 - 4.0 * s, ph as f32 - 4.0 * s, r - 2.0 * s, f);
+        }
+        let surf = p.layer.wl_surface();
+        surf.set_buffer_scale(sc);
+        surf.damage_buffer(0, 0, pw, ph);
+        if buffer.attach_to(surf).is_ok() { p.layer.commit(); }
     }
 
     /// a screen recording: an area picked (slurp), then wf-recorder to ~/Videos/Recordings; again: stopped
@@ -2369,6 +2522,7 @@ impl App {
             Keysym::Escape => { self.close_launcher(); return; }
             Keysym::Return | Keysym::KP_Enter => {
                 if l.start.is_some() && l.query.is_empty() { return; }
+                if self.pin_pick { let e = l.results.get(l.sel).map(|&i| l.apps[i].clone()); self.close_launcher(); if let Some(e) = e { self.pin_entry(&e); } return; }
                 let lock = l.results.get(l.sel).is_some_and(|&i| launcher::launch(&l.apps[i]));
                 self.close_launcher();
                 if lock { self.lock_now(); }
@@ -2627,6 +2781,10 @@ impl LayerShellHandler for App {
         if let Some(p) = &mut self.popups {
             if &p.layer == layer { p.configured = true; self.draw_popups(); return; }
         }
+        if let Some(p) = &mut self.preview_win {
+            if &p.cover == layer { fill_cover(p, &c); return; }
+            if &p.layer == layer { p.configured = true; self.draw_preview(); return; }
+        }
         if let Some(w) = &mut self.polkit_win {
             if &w.p.cover == layer { fill_cover(&mut w.p, &c); return; }
             if &w.p.layer == layer { w.p.configured = true; set_blur(&w.p, &self.compositor, 18); self.draw_polkit(); return; }
@@ -2770,6 +2928,7 @@ impl PointerHandler for App {
                         if let Some(i) = launcher_row(self) {
                             if self.launcher.as_ref().is_some_and(|l| l.start.is_some()) { self.press_start(i); }
                             else {
+                                if self.pin_pick { let e = self.launcher.as_ref().and_then(|l| l.results.get(i).map(|&a| l.apps[a].clone())); self.close_launcher(); if let Some(e) = e { self.pin_entry(&e); } continue; }
                                 let lock = self.launcher.as_ref().and_then(|l| l.results.get(i).map(|&a| launcher::launch(&l.apps[a]))).unwrap_or(false);
                                 self.close_launcher();
                                 if lock { self.lock_now(); }
@@ -2816,22 +2975,36 @@ impl PointerHandler for App {
                             Some((desk::Hit::Media, out)) => { if self.hub.as_ref().is_none_or(|h| h.p.closing.is_some()) { self.toggle_hub(&out); } self.hub_tab(6); }
                             Some((desk::Hit::Start, out)) => self.toggle_launcher(&out, launcher::Kind::Apps),
                             Some((desk::Hit::Tray(i), _)) => self.tray_click(i, false, x, y),
+                            // (an app: opened on release; held a second, arranging. Arranging: a pinned one dragged)
                             Some((desk::Hit::App(i), _)) => {
-                                let b = self.bottom();
-                                if let Some(a) = b.apps.get(i) {
-                                    // (open: to its window, the next one each click; else started)
-                                    match self.niri.window_of(&a.id).or_else(|| self.niri.apps().0.iter().find(|o| o.to_lowercase().ends_with(&a.id.to_lowercase()) || a.id.to_lowercase().ends_with(&o.to_lowercase())).and_then(|o| self.niri.window_of(o))) {
-                                        Some(w) if !hypr::here() => { let _ = std::process::Command::new("niri").args(["msg", "action", "focus-window", "--id", &w.to_string()]).spawn(); }
-                                        _ => { launcher::start(&a.id); }
-                                    }
+                                if self.task_edit { if i < self.pinned.len() { self.task_drag = Some((i, x, 0.0)); self.redraw_bars(); } }
+                                else { self.task_press = Some((i, Instant::now())); self.task_held = false; }
+                            }
+                            Some((desk::Hit::Unpin(i), _)) => { pinned_edit(|l| { if i < l.len() { l.remove(i); } }); self.reload_pinned(); }
+                            Some((desk::Hit::Pin(i), _)) => {
+                                if let Some(a) = self.bottom().apps.get(i).cloned() {
+                                    let name = self.app_names.iter().find(|(k, _)| deskwin::DeskWin::same_app(k, &a.id)).map(|(_, n)| n.clone()).unwrap_or_else(|| a.id.clone());
+                                    let id = self.app_names.iter().find(|(k, _)| deskwin::DeskWin::same_app(k, &a.id)).map(|(k, _)| k.clone()).unwrap_or(a.id.clone());
+                                    pinned_edit(|l| l.push(serde_json::json!({ "id": id, "name": name, "icon": a.icon })));
+                                    self.reload_pinned();
                                 }
                             }
+                            Some((desk::Hit::Add, out)) => { self.pin_pick = true; self.toggle_launcher(&out, launcher::Kind::Apps); self.pin_pick = true; }
+                            Some((desk::Hit::Done, _)) => self.end_task_edit(),
                             Some((desk::Hit::Gaming, out)) => { if self.hub.as_ref().is_none_or(|h| h.p.closing.is_some()) { self.toggle_hub(&out); } self.hub_tab(3); }
-                            None => {}
+                            // (a click beside the apps while arranging: done)
+                            None => { if self.task_edit { self.end_task_edit(); } }
                         }
                     }
                 }
                 PointerEventKind::Release { button: 0x110, .. } => {
+                    if let Some((f, _, _)) = self.task_drag {
+                        let t = desk::drop_index(&self.bottom());
+                        self.task_drag = None;
+                        if let Some(t) = t { if t != f { pinned_edit(|l| { if f < l.len() { let it = l.remove(f); l.insert(t.min(l.len()), it); } }); } }
+                        self.reload_pinned();
+                    }
+                    if let Some((i, _)) = self.task_press.take() { if !std::mem::take(&mut self.task_held) { self.task_activate(i); } }
                     if let Some((lv, v)) = self.sound.as_ref().and_then(|w| w.drag) {
                         self.set_sound(lv, v, true);
                         if let Some(w) = &mut self.sound { w.drag = None; }
@@ -2849,6 +3022,7 @@ impl PointerHandler for App {
                     for i in 0..self.bars.len() { if let Some(m) = self.bars[i].minis.iter_mut().find(|m| m.layer.wl_surface().id() == id) { m.hovered = true; } self.draw_minis(i); }
                 }
                 PointerEventKind::Motion { .. } | PointerEventKind::Enter { .. } => {
+                    if let Some((i, x0, _)) = self.task_drag { if self.bars.iter().any(|b| b.layer.wl_surface().id() == id) { self.task_drag = Some((i, x0, (x - x0) as f32)); self.redraw_bars(); continue; } }
                     if on_polkit { if let Some(w) = &mut self.polkit_win { if w.hover != polkit_hit { w.hover = polkit_hit; self.draw_polkit(); } } }
                     if on_sound {
                         if let Some((lv, _)) = self.sound.as_ref().and_then(|w| w.drag) { if let Some(v) = self.sound_at(lv, x) { self.set_sound(lv, v, false); } continue; }

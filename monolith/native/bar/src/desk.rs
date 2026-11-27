@@ -29,10 +29,22 @@ fn with_alpha(col: Color, a: u8) -> Color { let mut x = col; x.set_alpha(a as f3
 pub struct App { pub id: String, pub icon: String, pub running: bool, pub focused: bool }
 
 #[derive(Clone, PartialEq, Debug, Default)]
-pub struct Bottom { pub cpu: u32, pub mem: u32, pub gpu: u32, pub apps: Vec<App>, pub tray: usize, pub notes: usize, pub dnd: bool, pub net: String, pub volume: Option<(f32, bool)> }
+pub struct Bottom { pub cpu: u32, pub mem: u32, pub gpu: u32, pub apps: Vec<App>, pub tray: usize, pub notes: usize, pub dnd: bool, pub net: String, pub volume: Option<(f32, bool)>,
+    /// arranging (an app held a second): the pinned ones' count, and the one dragged and how far (px)
+    pub editing: bool, pub pinned_n: usize, pub drag: Option<(usize, f32)> }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Hit { Media, Stats, Gaming, Start, App(usize), Tray(usize), Notes, Net, Sound, Power, Workspace(u64), Clock }
+pub enum Hit { Media, Stats, Gaming, Start, App(usize), Tray(usize), Notes, Net, Sound, Power, Workspace(u64), Clock, Unpin(usize), Pin(usize), Add, Done }
+
+/// where the dragged one lands, and how far each other one moves aside (in slots)
+pub fn drop_index(b: &Bottom) -> Option<usize> {
+    let (f, d) = b.drag?;
+    Some(((f as f32 + d / SLOT).round().max(0.0) as usize).min(b.pinned_n.saturating_sub(1)))
+}
+fn shift_of(b: &Bottom, i: usize) -> f32 {
+    let (Some((f, _)), Some(t)) = (b.drag, drop_index(b)) else { return 0.0 };
+    if i == f || i >= b.pinned_n { 0.0 } else if f < t && i > f && i <= t { -1.0 } else if f > t && i >= t && i < f { 1.0 } else { 0.0 }
+}
 
 /// how wide the taskbar is for what's in it (logical)
 pub fn bottom_width(p: &mut Painter, b: &Bottom) -> u32 {
@@ -81,9 +93,16 @@ fn layout(p: &mut Painter, b: &Bottom, s: f32, m: &mut Measure, mut pm: Option<&
     x += SLOT * s;
     // the apps: a cell each, the open ones marked under, the focused one on the selection colour
     let sel = p.colors.m("secondary_container", (79, 79, 79), 1.0);
+    let hi = p.colors.m("surface_container_high", (26, 26, 26), 1.0);
+    let x_apps = x;
     for (i, a) in b.apps.iter().enumerate() {
+        let x_slot = x;
+        // (arranging: the dragged one under the pointer, the others making room)
+        {
+        let x = x + match b.drag { Some((f, d)) if f == i => d * s, _ => shift_of(b, i) * SLOT * s };
         if let Some(pm) = pm.as_deref_mut() {
-            if a.focused { Painter::pill(pm, x, mid - cell / 2.0, cell, cell, 14.0 * s, sel); }
+            if b.editing && b.drag.is_some_and(|(f, _)| f == i) { Painter::pill(pm, x, mid - cell / 2.0, cell, cell, 14.0 * s, hi); }
+            else if a.focused && !b.editing { Painter::pill(pm, x, mid - cell / 2.0, cell, cell, 14.0 * s, sel); }
             if a.running {
                 let along = if a.focused { cell * 0.32 } else { cell * 0.1 };
                 Painter::pill(pm, x + (cell - along) / 2.0, mid + cell / 2.0 - 4.0 * s, along, 3.0 * s, 1.5 * s, if a.focused { p.colors.accent } else { dim });
@@ -92,7 +111,33 @@ fn layout(p: &mut Painter, b: &Bottom, s: f32, m: &mut Measure, mut pm: Option<&
         if let (Some(pm), Some(ic)) = (pm.as_deref_mut(), icon_of(a, (ISZ * s).round() as u32)) {
             pm.draw_pixmap((x + (cell - ISZ * s) / 2.0).round() as i32, (mid - ISZ * s / 2.0).round() as i32, ic.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
         }
-        hits.push((x / s, x / s + SLOT, Hit::App(i)));
+        // arranging: the cross (a pinned one off) or the pin (an open one kept), its top right
+        if b.editing && b.drag.is_none_or(|(f, _)| f != i) {
+            let pinned = i < b.pinned_n;
+            let d = (cell * 0.4).round();
+            let (bx, by) = (x + cell - d + 2.0 * s, mid - cell / 2.0 - 2.0 * s);
+            if let Some(pm) = pm.as_deref_mut() {
+                let (bg, fg) = if pinned { (p.colors.m("error", (160, 160, 160), 1.0), p.colors.card()) } else { (p.colors.accent, p.colors.m("on_primary", (0, 0, 0), 1.0)) };
+                Painter::pill(pm, bx, by, d, d, d / 2.0, bg);
+                crate::cc::glyph_f(p, pm, if pinned { "close" } else { "push_pin" }, bx + d / 2.0, by + d / 2.0, d * 0.7, fg, 1.0, true);
+            }
+            hits.push(((x_slot + cell - d) / s - 2.0, (x_slot + cell) / s + 4.0, if pinned { Hit::Unpin(i) } else { Hit::Pin(i) }));
+        }
+        }
+        hits.push((x_slot / s, x_slot / s + SLOT, Hit::App(i)));
+        x = x_slot + SLOT * s;
+    }
+    let _ = x_apps;
+    // arranging: add apps, and done
+    if b.editing {
+        if let Some(pm) = pm.as_deref_mut() { crate::cc::glyph_f(p, pm, "add", x + cell / 2.0, mid, cell * 0.5, text, 1.0, true); }
+        hits.push((x / s, x / s + SLOT, Hit::Add));
+        x += SLOT * s;
+        if let Some(pm) = pm.as_deref_mut() {
+            Painter::pill(pm, x, mid - cell / 2.0, cell, cell, 14.0 * s, p.colors.accent);
+            crate::cc::glyph_f(p, pm, "check", x + cell / 2.0, mid, cell * 0.5, p.colors.m("on_primary", (0, 0, 0), 1.0), 1.0, true);
+        }
+        hits.push((x / s, x / s + SLOT, Hit::Done));
         x += SLOT * s;
     }
     x += 34.0 * s;
