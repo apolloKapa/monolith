@@ -22,6 +22,7 @@ mod stats;
 mod tray;
 mod wall;
 mod wallpick;
+mod widgets;
 
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -134,6 +135,20 @@ impl Panel {
 
 struct HubWin { p: Panel, hits: Vec<(f32, f32, f32, f32, hub::Hit)>, hover: Option<hub::Hit>, drag: Option<f32>, last_set: Instant }
 
+/// a desktop widget's surface
+struct WidgetWin {
+    spec: widgets::Spec,
+    output: wl_output::WlOutput,
+    layer: LayerSurface,
+    blur: Option<ExtBackgroundEffectSurfaceV1>,
+    pool: Option<SlotPool>,
+    scale: i32,
+    configured: bool,
+    buttons: Vec<(f32, f32, f32, f32, u8)>,
+    hover: Option<u8>,
+    drawn: String,
+}
+
 /// the wallpaper picker, open (its thumbnails made on a thread while it is)
 struct PickWin {
     p: Panel,
@@ -238,6 +253,12 @@ struct App {
     menu_at: Option<(wl_output::WlOutput, f64)>,
     picker: Option<PickWin>,
     thumb_tx: channel::Sender<(usize, Option<tiny_skia::Pixmap>)>,
+    widgets: Vec<WidgetWin>,
+    widget_specs: String,
+    media: widgets::Media,
+    media_art: Option<(String, tiny_skia::Pixmap)>,
+    media_feed: Arc<AtomicBool>,
+    media_tx: channel::Sender<widgets::Media>,
     qh: QueueHandle<App>,
 }
 
@@ -271,6 +292,7 @@ fn main() {
     let (wall_tx, wall_rx) = channel::channel::<(String, std::path::PathBuf, u32, u32, Vec<u8>)>();
     let (auth_tx, auth_rx) = channel::channel::<bool>();
     let (thumb_tx, thumb_rx) = channel::channel::<(usize, Option<tiny_skia::Pixmap>)>();
+    let (media_tx, media_rx) = channel::channel::<widgets::Media>();
     let (bright_tx, bright_asks) = std::sync::mpsc::channel::<bright::Ask>();
     let (bright_lvl_tx, bright_lvl_rx) = channel::channel::<f32>();
     bright::run(bright_asks, bright_lvl_tx);
@@ -317,8 +339,24 @@ fn main() {
         menu_at: None,
         picker: None,
         thumb_tx,
+        widgets: Vec::new(),
+        widget_specs: String::new(),
+        media: widgets::Media::default(),
+        media_art: None,
+        media_feed: Arc::new(AtomicBool::new(false)),
+        media_tx,
         qh: qh.clone(),
     };
+    // the media playing (for a media widget)
+    ev.handle().insert_source(media_rx, |e, _, app: &mut App| {
+        if let channel::Event::Msg(m) = e {
+            if m.art.as_deref() != app.media_art.as_ref().map(|a| a.0.as_str()) {
+                app.media_art = m.art.as_ref().and_then(|a| widgets::art(a, 240).map(|px| (a.clone(), px)));
+            }
+            app.media = m;
+            app.draw_widgets();
+        }
+    }).expect("media source");
     // a wallpaper's thumbnail made
     ev.handle().insert_source(thumb_rx, |e, _, app: &mut App| {
         if let channel::Event::Msg((i, t)) = e { if let Some(pk) = &mut app.picker { pk.thumbs.insert(i, t); } app.draw_picker(); }
@@ -433,6 +471,7 @@ fn main() {
             app.wall_stamp = ws;
             for i in 0..app.bars.len() { app.load_wall(i); }
             app.setup_idle();
+            app.place_widgets();
         }
         app.refresh();
         TimeoutAction::ToDuration(Duration::from_secs(1))
@@ -461,6 +500,7 @@ impl App {
         let minute = clock != self.model.clock;
         self.model.clock = clock;
         for i in 0..self.bars.len() { self.draw(i); }
+        if minute { self.draw_widgets(); }
         if minute { self.draw_hub(); for i in 0..self.lock.as_ref().map_or(0, |l| l.surfaces.len()) { self.draw_lock(i); } }
     }
 
@@ -797,6 +837,73 @@ impl App {
             Note(i) => { if i < self.history.len() { self.history.remove(i); } }
         }
         self.draw_hub();
+    }
+
+    // ── desktop widgets ──
+
+    /// the widgets made on their monitors (again when they changed in the settings)
+    fn place_widgets(&mut self) {
+        let specs = widgets::load();
+        let key = format!("{specs:?}|{}", self.bars.iter().map(|b| format!("{}:{:?}", b.name, b.wall.size)).collect::<Vec<_>>().join(","));
+        if key == self.widget_specs { return; }
+        self.widget_specs = key;
+        for w in self.widgets.drain(..) { if let Some(b) = w.blur { b.destroy(); } }
+        let first = self.bars.first().map(|b| b.name.clone()).unwrap_or_default();
+        for spec in specs {
+            let screen = if spec.screen.is_empty() { first.clone() } else { spec.screen.clone() };
+            let Some(b) = self.bars.iter().find(|b| b.name == screen) else { continue };
+            if b.wall.size.0 == 0 { continue; }
+            let (sw, sh) = b.wall.size;
+            // (kept on the screen, whatever its size now)
+            let x = ((spec.x * sw as f64) as i32).clamp(0, (sw as i32 - spec.w as i32).max(0));
+            let y = ((spec.y * sh as f64) as i32).clamp(0, (sh as i32 - spec.h as i32).max(0));
+            let s = self.compositor.create_surface(&self.qh);
+            let layer = self.layer_shell.create_layer_surface(&self.qh, s, Layer::Bottom, Some("monolith-native-widget"), Some(&b.output));
+            layer.set_anchor(Anchor::TOP | Anchor::LEFT);
+            layer.set_exclusive_zone(-1);
+            layer.set_margin(y, 0, 0, x);
+            layer.set_size(spec.w, spec.h);
+            layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+            let blur = (spec.kind != "clock").then(|| self.blur.as_ref().map(|m| m.get_background_effect(layer.wl_surface(), &self.qh, ()))).flatten();
+            layer.commit();
+            self.widgets.push(WidgetWin { spec, output: b.output.clone(), layer, blur, pool: None, scale: b.scale, configured: false, buttons: Vec::new(), hover: None, drawn: String::new() });
+        }
+        // the media playing read only while a media widget shows it
+        let want = self.widgets.iter().any(|w| w.spec.kind == "media");
+        if want != self.media_feed.load(Ordering::Relaxed) {
+            self.media_feed.store(false, Ordering::Relaxed);
+            self.media_feed = Arc::new(AtomicBool::new(want));
+            if want { widgets::watch_media(self.media_tx.clone(), self.media_feed.clone()); }
+        }
+    }
+
+    fn draw_widgets(&mut self) { for i in 0..self.widgets.len() { self.draw_widget(i); } }
+
+    fn draw_widget(&mut self, i: usize) {
+        let date = stats::date();
+        let Some(w) = self.widgets.get_mut(i) else { return };
+        if !w.configured { return; }
+        // (what it shows: nothing new, no drawing)
+        let key = match w.spec.kind.as_str() {
+            "media" => format!("{:?}|{:?}|{}", self.media, w.hover, (self.media.pos as u64) / 5),
+            "wellbeing" => format!("{}", self.model.clock),
+            "user" => String::from("user"),
+            _ => format!("{}|{date}", self.model.clock),
+        };
+        let key = format!("{key}|{}", self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default());
+        if key == w.drawn { return; }
+        let sc = w.scale;
+        let (pw, ph) = (w.spec.w as i32 * sc, w.spec.h as i32 * sc);
+        if w.pool.is_none() { w.pool = SlotPool::new((pw * ph * 4) as usize * 2, &self.shm).ok(); }
+        let Some(pool) = &mut w.pool else { return };
+        let Ok((buffer, canvas)) = pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Argb8888) else { return };
+        let ctx = widgets::Ctx { clock: &self.model.clock, date: &date, media: &self.media, art: self.media_art.as_ref().map(|a| &a.1), hover: w.hover };
+        w.buttons = widgets::paint(&mut self.painter, canvas, pw as u32, ph as u32, sc as f32, &w.spec, &ctx);
+        let s = w.layer.wl_surface();
+        s.set_buffer_scale(sc);
+        s.damage_buffer(0, 0, pw, ph);
+        if buffer.attach_to(s).is_ok() { w.layer.commit(); }
+        w.drawn = key;
     }
 
     // ── the wallpaper picker ──
@@ -1154,6 +1261,7 @@ impl OutputHandler for App {
     }
     fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
         self.bars.retain(|b| b.output != output);
+        self.widgets.retain(|w| w.output != output);
         if self.hub.as_ref().is_some_and(|h| h.p.output == output) { self.hub = None; }
         if self.launcher.as_ref().is_some_and(|l| l.p.output == output) { self.launcher = None; }
         if self.popups.as_ref().is_some_and(|p| p.output == output) { self.popups = None; self.draw_popups(); }
@@ -1201,6 +1309,18 @@ impl LayerShellHandler for App {
             let b = &mut self.bars[i];
             if c.new_size != b.wall.size { b.wall.size = c.new_size; b.wall.path = None; }
             self.load_wall(i);
+            self.place_widgets();
+            return;
+        }
+        if let Some(i) = self.widgets.iter().position(|w| &w.layer == layer) {
+            let w = &mut self.widgets[i];
+            w.configured = true;
+            w.drawn.clear();
+            if let (Some(b), Ok(region)) = (&w.blur, Region::new(&self.compositor)) {
+                for (x, y, ww, hh) in hub::blur_rects(w.spec.w as i32, w.spec.h as i32, 26) { region.add(x, y, ww, hh); }
+                b.set_blur_region(Some(region.wl_region()));
+            }
+            self.draw_widget(i);
             return;
         }
         if let Some(o) = &mut self.osd {
@@ -1274,6 +1394,7 @@ impl PointerHandler for App {
             let on_picker = self.picker.as_ref().is_some_and(|p| p.p.layer.wl_surface().id() == id);
             let on_cover = on_cover || self.picker.as_ref().is_some_and(|p| p.p.cover.wl_surface().id() == id);
             let on_popups = self.popups.as_ref().is_some_and(|p| p.layer.wl_surface().id() == id);
+            let on_widget = self.widgets.iter().position(|w| w.layer.wl_surface().id() == id);
             let (x, y) = e.position;
             let tile_at = |app: &App| app.picker.as_ref().and_then(|p| p.tiles.iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4));
             let launcher_row = |app: &App| app.launcher.as_ref().and_then(|l| l.rows.iter().find(|r| (y as f32) >= r.1 && (y as f32) <= r.1 + r.3).map(|r| r.4));
@@ -1307,6 +1428,13 @@ impl PointerHandler for App {
                         }
                     }
                     else if on_popups { if let Some((nid, act)) = self.popup_hit(x, y) { self.press_popup(nid, act); } }
+                    else if let Some(wi) = on_widget {
+                        let b = self.widgets[wi].buttons.iter().find(|b| (x as f32) >= b.0 && (x as f32) <= b.0 + b.2 && (y as f32) >= b.1 && (y as f32) <= b.1 + b.3).map(|b| b.4);
+                        if let Some(which) = b {
+                            hub::act("playerctl", vec![["previous", "play-pause", "next"][which as usize].into()]);
+                            if which == 1 { self.media.playing = !self.media.playing; self.draw_widgets(); }
+                        }
+                    }
                     else {
                         let found = self.bars.iter().find(|b| b.layer.wl_surface().id() == id)
                             .and_then(|b| b.hits.iter().find(|(a, z, _)| x >= *a && x <= *z).map(|t| (t.2, b.output.clone())));
@@ -1335,6 +1463,9 @@ impl PointerHandler for App {
                     } else if on_launcher {
                         let row = launcher_row(self);
                         if let Some(l) = &mut self.launcher { if l.hover != row { l.hover = row; self.draw_launcher(); } }
+                    } else if let Some(wi) = on_widget {
+                        let b = self.widgets[wi].buttons.iter().find(|b| (x as f32) >= b.0 && (x as f32) <= b.0 + b.2 && (y as f32) >= b.1 && (y as f32) <= b.1 + b.3).map(|b| b.4);
+                        if self.widgets[wi].hover != b { self.widgets[wi].hover = b; self.draw_widget(wi); }
                     } else if on_picker {
                         let t = tile_at(self);
                         if let Some(pk) = &mut self.picker { if pk.hover != t { pk.hover = t; self.draw_picker(); } }
