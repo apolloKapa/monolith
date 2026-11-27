@@ -22,7 +22,6 @@
 #   monolith native [on | check]                  the shell's program (on: this checkout's build, installed)
 # Works on niri and on Hyprland (start it from hyprland.conf: exec-once = monolith start --login).
 here=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
-qml="$here/shell/shell.qml"
 niri_conf="${XDG_CONFIG_HOME:-$HOME/.config}/niri"
 shots="$HOME/Pictures/Screenshots"
 

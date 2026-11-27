@@ -108,7 +108,7 @@ fn flip(src: &Map<String, Value>) -> Map<String, Value> {
 }
 
 /// the shell's folder (styles.js, themes/, scripts/)
-pub fn shell_dir() -> Option<PathBuf> { crate::helper::shell_qml()?.parent().map(PathBuf::from) }
+pub fn shell_dir() -> Option<PathBuf> { crate::helper::shell_dir() }
 fn home() -> String { std::env::var("HOME").unwrap_or_default() }
 fn state_dir() -> String { format!("{}/monolith", std::env::var("XDG_STATE_HOME").unwrap_or_else(|_| format!("{}/.local/state", home()))) }
 fn read_json(p: impl AsRef<Path>) -> Value { std::fs::read_to_string(p).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null) }

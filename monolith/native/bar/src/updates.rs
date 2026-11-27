@@ -13,7 +13,7 @@ fn settings() -> serde_json::Value {
 }
 
 /// the shell's folder (its scripts and version), next to the entry file the helper uses
-fn shell_dir() -> Option<PathBuf> { crate::helper::shell_qml()?.parent().map(PathBuf::from) }
+fn shell_dir() -> Option<PathBuf> { crate::helper::shell_dir() }
 
 /// the update itself, in a terminal (the script's own update: the installer of the new version)
 pub fn update() {
@@ -44,6 +44,9 @@ impl Updates {
     }
 }
 
+/// Settings is open on its About page (set by the window as it draws)
+pub static ABOUT_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn check(dir: &std::path::Path) {
     let Ok(o) = Command::new("sh").arg(dir.join("scripts/updates.sh")).arg("check").arg(dir).output() else { return };
     let text = String::from_utf8_lossy(&o.stdout).to_string();
@@ -54,6 +57,8 @@ fn check(dir: &std::path::Path) {
     let key = if commit.is_empty() { ver } else { commit };
     if key.is_empty() || settings()["updates"]["announced"].as_str() == Some(key) { return; }
     crate::settings::write("updates.announced", key.into());
+    // (not while you're on Settings → About, which shows it with the Update button: counted as told)
+    if ABOUT_OPEN.load(std::sync::atomic::Ordering::Relaxed) { return; }
     let mine = std::fs::read_to_string(dir.join("../version.txt")).unwrap_or_default().trim().to_string();
     let title = if !ver.is_empty() && !["new", "git"].contains(&ver) && ver != mine { format!("A new version of Monolith ({ver})") } else { "A new version of Monolith".into() };
     let log = &lines[1..];

@@ -1,6 +1,7 @@
 #!/bin/sh
-# Run the new shell inside a nested niri (a window on the current desktop), so it can be
-# tried and screenshotted without touching the real session. Stop with: dev/nested.sh stop
+# Run the shell (this checkout's build, or $BIN) inside a nested niri (a window on the current
+# desktop), so it can be tried and screenshotted without touching the real session. Stop with:
+# dev/nested.sh stop
 set -e
 here=$(cd "$(dirname "$0")/.." && pwd)
 rt=/run/user/$(id -u)/mnext
@@ -13,6 +14,8 @@ if [ "$1" = "stop" ]; then
     exit 0
 fi
 mkdir -p "$rt"; chmod 700 "$rt"
+bin="${BIN:-$here/native/bar/target/release/monolith-bar}"
+[ -x "$bin" ] || { echo "no build at $bin: cd native/bar && cargo build --release"; exit 1; }
 host_wl="/run/user/$(id -u)/${WAYLAND_DISPLAY:-wayland-1}"
 cat > "$rt/niri.kdl" <<KDL
 input {
@@ -22,14 +25,15 @@ input {
         }
     }
 }
-spawn-at-startup "quickshell" "-p" "${SHELL_QML:-$here/shell/shell.qml}"
+spawn-at-startup "$bin"
 spawn-at-startup "kitty"
 prefer-no-csd
 hotkey-overlay {
     skip-at-startup
 }
 binds {
-    Mod+Space { spawn "quickshell" "ipc" "-p" "$here/shell/shell.qml" "call" "hub" "toggle" "search"; }
+    Mod+Space { spawn "$bin" "msg" "launcher"; }
+    Mod+D { spawn "$bin" "msg" "hub"; }
     Mod+Q { close-window; }
 }
 KDL

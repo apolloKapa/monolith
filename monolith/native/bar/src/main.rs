@@ -501,9 +501,6 @@ struct App {
     status: status::Status,
     /// the Quickshell shell as helper (Settings, the colours), and for the services the native
     /// shell has no part of yet (`services`: kept running, started again if it stops, not too often)
-    helpers: helper::Helpers,
-    services: Option<std::process::Child>,
-    services_tries: Vec<Instant>,
     palette_key: String,
     /// the colours made here (makepal.rs), Desktop mode's windows (deskwin.rs) and its outline
     makepal: makepal::MakePal,
@@ -763,9 +760,6 @@ fn main() {
         media_feed: Arc::new(AtomicBool::new(false)),
         media_tx,
         status: status::Status::default(),
-        helpers: helper::Helpers::default(),
-        services: None,
-        services_tries: Vec::new(),
         palette_key: String::new(),
         makepal: makepal::MakePal::new(),
         deskwin: deskwin::DeskWin::new(),
@@ -1072,7 +1066,7 @@ fn main() {
                             "wallpaper" | "wallpapers" => app.toggle_picker(&out),
                             "capture" => app.start_capture(false, false, false),
                             "settings" => app.open_settings(&out, ""),
-                            _ => match p.strip_prefix("settings ") { Some(sec) => app.open_settings(&out, sec), None => { if !app.helpers.open(&p, "") { notify_missing(&p); } } },
+                            _ => match p.strip_prefix("settings ") { Some(sec) => app.open_settings(&out, sec), None => notify_missing(&p) },
                         }
                     }
                     _ => {} }
@@ -2472,7 +2466,6 @@ impl App {
             if self.ticks == 3 { self.hyprdesk.sync(&v, &self.painter.colors, false); }
             if let Some(sizes) = self.hyprdesk.note_sizes(&v) { settings::write("desktop.sizes", sizes); }
         }
-        self.helpers.tick();
         self.updates.tick();
         let screens: Vec<String> = self.bars.iter().map(|b| b.name.clone()).collect();
         self.playlist.tick(&screens, self.game.is_some());
@@ -2504,13 +2497,6 @@ impl App {
                 let running = std::process::Command::new("pgrep").args(["-x", "easyeffects"]).stdout(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
                 if first || !running { mediapage::eq_apply(&e); }
             });
-        }
-        // the services helper: up, and again if it went (at most 3 times in 2 minutes)
-        let alive = self.services.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)));
-        if !alive && self.ticks >= 3 && (self.ticks % 30 == 3 || self.services.is_some()) && helper::services_wanted() {
-            self.services = None;
-            self.services_tries.retain(|t| t.elapsed() < Duration::from_secs(120));
-            if self.services_tries.len() < 3 { self.services_tries.push(Instant::now()); self.services = helper::services(); }
         }
         // a recording that ended by itself
         if self.recording.as_mut().is_some_and(|(c, _)| !matches!(c.try_wait(), Ok(None))) { self.recording = None; self.draw_hub(); }
@@ -3532,10 +3518,12 @@ impl App {
     }
 
     fn close_settings(&mut self) {
+        updates::ABOUT_OPEN.store(false, std::sync::atomic::Ordering::Relaxed);
         if let Some(w) = &mut self.settings_win { if w.p.closing.is_none() { w.p.closing = Some(Instant::now()); self.draw_settings(); } }
     }
 
     fn draw_settings(&mut self) {
+        updates::ABOUT_OPEN.store(self.settings_win.as_ref().is_some_and(|w| w.p.closing.is_none() && w.st.file() == "About"), std::sync::atomic::Ordering::Relaxed);
         let Some(w) = &mut self.settings_win else { return };
         if !w.p.configured { return; }
         let progress = w.p.progress(150.0, 110.0);
@@ -3970,7 +3958,6 @@ impl App {
                 }
             }
             // (not ported yet: that page in the Quickshell shell's Settings)
-            prefs::Do::Classic(tab) => { self.close_settings(); if !self.helpers.open("settings", &tab) { notify_missing("settings"); } return; }
         }
         self.draw_settings();
     }

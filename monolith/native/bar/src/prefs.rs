@@ -873,10 +873,6 @@ pub fn rows_of(v: &Value, niri: &serde_json::Map<String, Value>, page: &str) -> 
 }
 
 /// how many of a page's settings aren't native yet (its rows by title, less those drawn here)
-fn rest_of(_page: &str) -> usize {
-    // (every page is native: there's no old Settings left to send the rest to)
-    0
-}
 
 /// a page's place: (category, its tab: id, title, file)
 fn place(tab: &str) -> Option<(&'static Cat, &'static (&'static str, &'static str, &'static str))> {
@@ -886,10 +882,10 @@ fn place(tab: &str) -> Option<(&'static Cat, &'static (&'static str, &'static st
 // ── the window's state ──
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Hit { Close, Cat(usize), Tab(&'static str), Row(usize), Less(usize), More(usize), Opt(usize, usize), Open(usize), Pick(usize), Field(usize), Act(usize), Classic, Search, Result(usize), Unbind(usize), Replace(usize), Screen(usize), ArrApply, ArrUndo, Multi(usize, usize) }
+pub enum Hit { Close, Cat(usize), Tab(&'static str), Row(usize), Less(usize), More(usize), Opt(usize, usize), Open(usize), Pick(usize), Field(usize), Act(usize), Search, Result(usize), Unbind(usize), Replace(usize), Screen(usize), ArrApply, ArrUndo, Multi(usize, usize) }
 
 /// what a click or a key asks of the shell
-pub enum Do { Nothing, Close, Write(&'static str, Value), Unset(&'static str), Act(&'static str), Classic(String) }
+pub enum Do { Nothing, Close, Write(&'static str, Value), Unset(&'static str), Act(&'static str) }
 
 /// what a setting changes besides itself (the shell's handlers did these): (setting, new value or
 /// taken out)
@@ -1095,7 +1091,6 @@ impl Prefs {
             Hit::Unbind(i) => { self.recording = None; self.bind_msg = None; self.rows.get(i).map_or(Do::Nothing, |r| Do::Unset(r.key)) }
             // (the keys another shortcut has: it gives them up)
             Hit::Replace(i) => match self.bind_msg.take() { Some((j, keys, _, true)) if j == i => self.rows.get(i).map_or(Do::Nothing, |r| Do::Write(r.key, serde_json::json!({ "keys": keys, "replace": true }))), _ => Do::Nothing },
-            Hit::Classic => Do::Classic(self.tab.to_string()),
             Hit::Search => { self.searching = true; Do::Nothing }
             Hit::Result(i) => { if let Some((t, _, _)) = self.results.get(i).cloned() { self.open_cat = crate::prefs_data::CATS.iter().position(|c| c.tabs.iter().any(|x| x.0 == t)); self.go(t); } Do::Nothing }
         }
@@ -1245,7 +1240,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     Painter::pill(&mut pm, (sx + 14.0) * s, y * s, 40.0 * s, 40.0 * s, 20.0 * s, high);
     glyph_f(p, &mut pm, "person", sx + 34.0, y + 20.0, 22.0, sub, s, true);
     p.text_k(&mut pm, &me, (sx + 64.0) * s, (y + 13.0) * s, 13.5 * s, text, 0);
-    let ver = std::fs::read_to_string(crate::helper::shell_qml().and_then(|q| Some(q.parent()?.join("../version.txt"))).unwrap_or_default()).unwrap_or_default();
+    let ver = std::fs::read_to_string(crate::helper::shell_dir().map(|d| d.join("../version.txt")).unwrap_or_default()).unwrap_or_default();
     p.text_k(&mut pm, &format!("Monolith {}", ver.trim()), (sx + 64.0) * s, (y + 30.0) * s, 11.0 * s, sub, 0);
     y += 54.0;
     // the search box
@@ -1504,19 +1499,6 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     hits.push((cx, mid - 18.0, ctl_w, 36.0, Hit::Act(i)));
                 }
             }
-        }
-        y += rh + 6.0;
-    }
-    // what this page still has only in the old Settings
-    let rest = rest_of(st.file());
-    if rest > 0 {
-        let rh = 58.0;
-        if in_view(y, rh) {
-            Painter::pill(&mut pm, px0 * s, y * s, pw * s, rh * s, 14.0 * s, if st.hover == Some(Hit::Classic) { high } else { alpha(card, 0.6) });
-            glyph_f(p, &mut pm, "more_horiz", px0 + 31.0, y + rh / 2.0, 20.0, sub, s, false);
-            p.text_k(&mut pm, &format!("More of this page ({rest} {})", if rest == 1 { "setting" } else { "settings" }), (px0 + 62.0) * s, (y + 21.0) * s, 13.5 * s, text, 0);
-            p.text_k(&mut pm, "Not in the native Settings yet: they open in the old one", (px0 + 62.0) * s, (y + 39.0) * s, 11.5 * s, sub, 0);
-            hits.push((px0, y, pw, rh, Hit::Classic));
         }
         y += rh + 6.0;
     }
