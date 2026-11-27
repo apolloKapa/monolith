@@ -419,3 +419,22 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &
     }
     hits
 }
+
+/// a mini bar with any modules (bar.minis): its width for them (logical; 0: nothing to show)
+pub fn mini_width(p: &mut Painter, spec: &Spec, mods: &[String], d: &Data, tray: &[Option<&Pixmap>]) -> u32 {
+    let mh = spec.height as f32 - 10.0;
+    let w = zone(p, None, mods, 0.0, 0.0, 1.0, mh, spec, d, tray, &[], &mut Vec::new());
+    if w <= 0.0 { 0 } else { (w + 2.0 * 10.0).ceil() as u32 }
+}
+
+/// a mini bar's picture: its pill, its modules from the left
+#[allow(clippy::too_many_arguments)]
+pub fn paint_mini(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &Spec, mods: &[String], d: &Data, tray: &[Option<&Pixmap>], levels: &[f32]) -> Vec<(f32, f32, Hit)> {
+    canvas.fill(0);
+    let mut hits = Vec::new();
+    let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return hits };
+    crate::desk::pill(p, &mut pm, 0.0, 0.0, w as f32, h as f32, s);
+    let mh = (spec.height as f32 - 10.0) * s;
+    zone(p, Some(&mut pm), mods, 10.0 * s, h as f32 / 2.0, s, mh, spec, d, tray, levels, &mut hits);
+    hits
+}

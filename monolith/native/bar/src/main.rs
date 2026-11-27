@@ -160,13 +160,48 @@ struct Bar {
 struct DockSurf { layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32), configured: bool, hidden: bool, hits: Vec<(f64, f64, desk::Hit)>, drawn: String }
 
 /// a mini bar (0: the workspaces, top left; 1: the clock, top right)
-struct Mini { layer: LayerSurface, width: u32, configured: bool, drawn: String, hits: Vec<(f64, f64, desk::Hit)>, pool: Option<SlotPool>,
+/// a mini bar's setting (bar.minis): where, which modules, when it shows
+#[derive(Clone, PartialEq, Debug)]
+struct MiniSpec { place: String, modules: Vec<String>, show: String }
+
+/// the mini bars as set ("bar" follows the bar's own show: dodging when it dodges)
+fn mini_specs() -> Vec<MiniSpec> {
+    let v = prefs::load();
+    let bar_show = v["bar"]["show"].as_str().unwrap_or("always").to_string();
+    v["bar"]["minis"].as_array().into_iter().flatten().filter_map(|m| {
+        let place = m["place"].as_str()?.to_string();
+        let modules: Vec<String> = m["modules"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).filter(|x| x != "start" && x != "taskbar").collect();
+        let show = match m["show"].as_str().unwrap_or("bar") { "bar" => if bar_show == "dodge" { "dodge".to_string() } else { "always".to_string() }, x => x.to_string() };
+        Some(MiniSpec { place, modules, show })
+    }).collect()
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum MiniKind { Workspaces, Clock, Media, Any }
+
+/// the usual three have their own drawing (measured off the shell); any other set, the bar's modules
+fn mini_kind(mods: &[String]) -> MiniKind {
+    let m: Vec<&str> = mods.iter().map(|s| s.as_str()).collect();
+    match m.as_slice() {
+        ["workspaces"] => MiniKind::Workspaces,
+        ["clock"] | ["weather", "clock"] => MiniKind::Clock,
+        ["media"] | ["media", "visualizer"] => MiniKind::Media,
+        _ => MiniKind::Any,
+    }
+}
+
+struct Mini { spec: MiniSpec, layer: LayerSurface, width: u32, configured: bool, drawn: String, hits: Vec<(f64, f64, desk::Hit)>, pool: Option<SlotPool>,
     /// "dodge": out of the way while a window is over it (a 2 px strip left to touch), back while touched
     dodge: bool, tucked: bool, hovered: bool,
-    /// its distance from the top as last set
+    /// its distance from its edge (top or bottom) as last set
     top: i32,
     /// mapped (the media one only while a player has a song)
     shown: bool }
+
+impl Mini {
+    /// its place's numbers only (to work out where it sits), the surface shared
+    fn shallow(&self) -> Mini { Mini { spec: self.spec.clone(), layer: self.layer.clone(), width: self.width, configured: false, drawn: String::new(), hits: Vec::new(), pool: None, dodge: self.dodge, tucked: self.tucked, hovered: false, shown: self.shown, top: self.top } }
+}
 
 /// a monitor's wallpaper surface (the background layer) and the picture it shows
 struct Wall {
@@ -499,14 +534,12 @@ struct App {
     dock_spec: dock::Spec,
     /// the stats the bar shows (bar.stats)
     stat_keys: Vec<String>,
+    /// the mini bars' settings as last made
+    mini_specs: Vec<MiniSpec>,
     qh: QueueHandle<App>,
 }
 
 /// how a mini bar shows (bar.minis: "dodge", "always", …) at its place
-fn mini_show(place: &str) -> String {
-    let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-    v["bar"]["minis"].as_array().into_iter().flatten().find(|m| m["place"].as_str() == Some(place)).and_then(|m| m["show"].as_str().map(String::from)).unwrap_or_else(|| "always".into())
-}
 
 /// a mini bar at this place holds this module (bar.minis)
 fn mini_has(place: &str, module: &str) -> bool {
@@ -738,6 +771,7 @@ fn main() {
         island: { let i = island::on().then(island::Spec::load); desk::set_minis(i.as_ref().map(|s| s.height)); i },
         dock_spec: dock::Spec::load(),
         stat_keys: prefs::multi_on(&prefs::load(), "bar.stats"),
+        mini_specs: mini_specs(),
         qh: qh.clone(),
     };
     // the Media page's player and audio
@@ -1312,6 +1346,7 @@ impl App {
         let was = self.island.is_some();
         self.dock_spec = dock::Spec::load();
         self.stat_keys = prefs::multi_on(&prefs::load(), "bar.stats");
+        self.rebuild_minis();
         if want.is_some() != was {
             for b in &mut self.bars {
                 b.applied.clear();
@@ -1450,58 +1485,94 @@ impl App {
         dk.drawn = key;
     }
 
-    /// the mini bars at the top of a monitor
+    /// a mini bar's place on its screen (logical): x, y for its width
+    fn mini_xy(&self, i: usize, m: &Mini) -> (f64, f64) {
+        let b = &self.bars[i];
+        let (sw, sh) = (b.wall.size.0 as f64, b.wall.size.1 as f64);
+        let p = m.spec.place.as_str();
+        let x = if p.ends_with("left") || p == "left" { desk::MARGIN as f64 } else if p.ends_with("right") || p == "right" { sw - desk::MARGIN as f64 - m.width as f64 } else { (sw - m.width as f64) / 2.0 };
+        let y = if p.starts_with("top") { m.top.max(0) as f64 } else if p.starts_with("bottom") { sh - self.mini_bottom() as f64 - desk::H as f64 } else { (sh - desk::H as f64) / 2.0 };
+        (x, y)
+    }
+
+    /// the room a mini bar along the bottom keeps from it: clear of the taskbar, or a bar there
+    fn mini_bottom(&self) -> i32 {
+        match &self.island {
+            None => desk::MARGIN + desk::H as i32 + desk::DOCK_MARGIN + 6,
+            Some(s) if s.bottom => desk::MARGIN + s.reserve() + 6,
+            Some(_) => desk::MARGIN,
+        }
+    }
+
+    /// the mini bars of a monitor (bar.minis): each its modules, at its place
     fn draw_minis(&mut self, i: usize) {
         let ws: Vec<niri::Workspace> = self.niri.workspaces.iter().filter(|w| w.output.as_deref() == Some(self.bars[i].name.as_str())).cloned().collect();
         let (hms, d1, d2) = stats::clock_parts();
         let weather = self.status.weather.clone();
         let stamp = self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default();
-        // (dodging: a window over where a mini bar sits sends it off the top, a strip left)
         let name = self.bars[i].name.clone();
         let sw = self.bars[i].wall.size.0 as f64;
-        // (Desktop mode off, the bar along the top: a mini bar clear of it sits level with it, one
-        // where the bar is goes under it, as the shell's MiniBars do)
+        // (Desktop mode off, the bar along the top: a top mini bar clear of it sits level with it,
+        // one where the bar is goes under it, as the shell's MiniBars do)
         let bar_box = self.island.as_ref().filter(|s| !s.bottom && !self.bars[i].hidden).map(|s| { let w = self.bars[i].width as f64; ((sw - w) / 2.0, w, s.margin as i32, s.reserve()) });
-        let tops: Vec<i32> = self.bars[i].minis.iter().enumerate().map(|(k, m)| {
-            let x = match k { 0 => desk::MARGIN as f64, 1 => sw - desk::MARGIN as f64 - m.width as f64, _ => (sw - m.width as f64) / 2.0 };
+        let tops: Vec<i32> = self.bars[i].minis.iter().map(|m| {
+            let p = m.spec.place.as_str();
+            let x = if p.ends_with("left") { desk::MARGIN as f64 } else if p.ends_with("right") { sw - desk::MARGIN as f64 - m.width as f64 } else { (sw - m.width as f64) / 2.0 };
             match bar_box {
                 Some((bx, bw, margin, reserve)) => if x + m.width as f64 + 10.0 < bx || x > bx + bw + 10.0 { margin } else { 10 + reserve + 6 },
                 None => desk::mini_top(),
             }
         }).collect();
-        let tucks: Vec<bool> = self.bars[i].minis.iter().enumerate().map(|(k, m)| {
-            let x = match k { 0 => desk::MARGIN as f64, 1 => sw - desk::MARGIN as f64 - m.width as f64, _ => (sw - m.width as f64) / 2.0 };
-            m.dodge && !m.hovered && self.niri.overlaps(&name, x, tops[k] as f64, m.width as f64, desk::H as f64)
+        // (dodging: a window over where it sits sends it off its edge, a strip left; "edge":
+        // away until touched)
+        let tucks: Vec<bool> = (0..self.bars[i].minis.len()).map(|k| {
+            let m = &self.bars[i].minis[k];
+            if m.hovered || m.spec.place == "left" || m.spec.place == "right" { return false; }
+            let mut probe = Mini { top: tops[k], ..m.shallow() };
+            probe.width = m.width;
+            let (x, y) = self.mini_xy(i, &probe);
+            match m.spec.show.as_str() { "edge" => true, "dodge" => self.niri.overlaps(&name, x, y, m.width as f64, desk::H as f64), _ => false }
         }).collect();
         if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("minis on {name} (w {sw}): tucked {tucks:?}; {}", self.niri.debug_tiles()); }
-        let bar = &mut self.bars[i];
-        let sc = bar.scale;
-        for ((m, t), want_top) in bar.minis.iter_mut().zip(&tucks).zip(&tops) {
-            if m.tucked != *t || (!*t && m.top != *want_top) {
-                m.tucked = *t;
-                m.top = *want_top;
-                let top = if *t { 2 - desk::H as i32 } else { *want_top };
-                m.layer.set_margin(top, desk::MARGIN + 1, 0, desk::MARGIN);
-                m.layer.commit();
-            }
-        }
+        let bottom_room = self.mini_bottom();
+        // what the modules show (the shell's module drawing, for mini bars other than the usual three)
+        let isl_spec = { let mut sp = island::Spec::load(); sp.height = desk::H; sp };
+        let data = self.island_data(&name);
+        let tray: Vec<Option<&tiny_skia::Pixmap>> = self.tray.iter().filter(|t| !t.passive).map(|t| t.icon.as_ref()).collect();
         let playing_title = self.media.title.clone();
         let media_mini = self.media_mini;
         let turn = if self.media.playing { (self.started.elapsed().as_secs_f32() * 40.0) % 360.0 } else { 0.0 };
         let media_art = self.media_art.as_ref().map(|a| &a.1);
-        for k in 0..bar.minis.len() {
-            // (the media mini bar: unmapped while there's no song)
-            if k == 2 {
-                let m = &mut bar.minis[k];
-                if playing_title.is_empty() || !media_mini {
-                    if m.shown { m.shown = false; m.configured = false; m.layer.wl_surface().attach(None, 0, 0); m.layer.commit(); m.drawn.clear(); }
-                    continue;
-                }
-                if !m.shown { m.shown = true; m.width = 0; }
+        let levels = self.levels.clone();
+        let bar = &mut self.bars[i];
+        let sc = bar.scale;
+        for ((m, t), want_top) in bar.minis.iter_mut().zip(&tucks).zip(&tops) {
+            let top_edge = m.spec.place.starts_with("top");
+            let bottom_edge = m.spec.place.starts_with("bottom");
+            if m.tucked != *t || (top_edge && !*t && m.top != *want_top) || (bottom_edge && m.top != bottom_room) {
+                m.tucked = *t;
+                if top_edge { m.top = *want_top; } else if bottom_edge { m.top = bottom_room; }
+                let away = 2 - desk::H as i32;
+                if top_edge { m.layer.set_margin(if *t { away } else { m.top }, desk::MARGIN + 1, 0, desk::MARGIN); }
+                else if bottom_edge { m.layer.set_margin(0, desk::MARGIN + 1, if *t { away } else { m.top }, desk::MARGIN); }
+                m.layer.commit();
             }
-            let want = match k { 0 => desk::ws_width(ws.len()), 1 => desk::clock_layout(&mut self.painter, None, 1.0, hms, (&d1, &d2), weather.as_ref()),
-                _ => desk::media_layout(&mut self.painter, None, 1.0, &playing_title, None, 0.0, &[]) };
-            let m = &mut bar.minis[k];
+        }
+        for m in bar.minis.iter_mut() {
+            let mods = m.spec.modules.clone();
+            let kind = mini_kind(&mods);
+            let want = match kind {
+                MiniKind::Workspaces => desk::ws_width(ws.len()),
+                MiniKind::Clock => desk::clock_layout(&mut self.painter, None, 1.0, hms, (&d1, &d2), if mods.iter().any(|x| x == "weather") { weather.as_ref() } else { None }),
+                MiniKind::Media => if playing_title.is_empty() || !media_mini { 0 } else { desk::media_layout(&mut self.painter, None, 1.0, &playing_title, None, 0.0, &[]) },
+                MiniKind::Any => island::mini_width(&mut self.painter, &isl_spec, &mods, &data, &tray),
+            };
+            // (nothing to show, a song gone: away)
+            if want == 0 {
+                if m.shown { m.shown = false; m.configured = false; m.layer.wl_surface().attach(None, 0, 0); m.layer.commit(); m.drawn.clear(); }
+                continue;
+            }
+            if !m.shown { m.shown = true; m.width = 0; }
             if want != m.width {
                 m.width = want;
                 m.configured = false;
@@ -1510,27 +1581,62 @@ impl App {
                 continue;
             }
             if !m.configured { continue; }
-            let key = match k { 0 => format!("{ws:?}|{stamp}"), 1 => format!("{hms:?}{d1}{d2}{weather:?}|{stamp}"),
-                _ => format!("{playing_title}|{turn:.0}|{:?}|{}|{stamp}", self.levels, media_art.is_some()) };
+            let key = match kind {
+                MiniKind::Workspaces => format!("{ws:?}|{stamp}"),
+                MiniKind::Clock => format!("{hms:?}{d1}{d2}{weather:?}|{stamp}"),
+                MiniKind::Media => format!("{playing_title}|{turn:.0}|{:?}|{}|{stamp}", levels, media_art.is_some()),
+                MiniKind::Any => format!("{data:?}|{levels:?}|{stamp}"),
+            };
             if m.drawn == key { continue; }
             let (w, h) = (m.width as i32 * sc, desk::H as i32 * sc);
             if m.pool.is_none() { m.pool = SlotPool::new((w * h * 4) as usize * 2, &self.shm).ok(); }
             let Some(pool) = &mut m.pool else { continue };
             let Ok((buffer, canvas)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { continue };
-            m.hits = if k == 2 {
-                desk::media_layout(&mut self.painter, Some((canvas, w as u32, h as u32)), sc as f32, &playing_title, media_art, turn, &self.levels);
-                vec![(0.0, m.width as f64, desk::Hit::Media)]
-            } else if k == 0 {
-                desk::paint_workspaces(&mut self.painter, canvas, w as u32, h as u32, sc as f32, &ws).into_iter().map(|(a, z, h)| (a as f64, z as f64, h)).collect()
-            } else {
-                desk::clock_layout(&mut self.painter, Some((canvas, w as u32, h as u32)), sc as f32, hms, (&d1, &d2), weather.as_ref());
-                vec![(0.0, m.width as f64, desk::Hit::Clock)]
+            m.hits = match kind {
+                MiniKind::Media => { desk::media_layout(&mut self.painter, Some((canvas, w as u32, h as u32)), sc as f32, &playing_title, media_art, turn, &levels); vec![(0.0, m.width as f64, desk::Hit::Media)] }
+                MiniKind::Workspaces => desk::paint_workspaces(&mut self.painter, canvas, w as u32, h as u32, sc as f32, &ws).into_iter().map(|(a, z, h)| (a as f64, z as f64, h)).collect(),
+                MiniKind::Clock => { desk::clock_layout(&mut self.painter, Some((canvas, w as u32, h as u32)), sc as f32, hms, (&d1, &d2), if mods.iter().any(|x| x == "weather") { weather.as_ref() } else { None }); vec![(0.0, m.width as f64, desk::Hit::Clock)] }
+                MiniKind::Any => island::paint_mini(&mut self.painter, canvas, w as u32, h as u32, sc as f32, &isl_spec, &mods, &data, &tray, &levels).into_iter().map(|(a, z, h)| (a as f64, z as f64, h)).collect(),
             };
             let s = m.layer.wl_surface();
             s.set_buffer_scale(sc);
             s.damage_buffer(0, 0, w, h);
             if buffer.attach_to(s).is_ok() { m.layer.commit(); }
             m.drawn = key;
+        }
+    }
+
+    /// a mini bar's surface at its place (bar.minis)
+    fn make_mini(&self, qh: &QueueHandle<Self>, output: &wl_output::WlOutput, spec: MiniSpec) -> Mini {
+        let p = spec.place.as_str();
+        let mut anchor = Anchor::empty();
+        if p.starts_with("top") { anchor |= Anchor::TOP; }
+        if p.starts_with("bottom") { anchor |= Anchor::BOTTOM; }
+        if p.ends_with("left") { anchor |= Anchor::LEFT; }
+        if p.ends_with("right") { anchor |= Anchor::RIGHT; }
+        let ms = self.compositor.create_surface(qh);
+        let ml = self.layer_shell.create_layer_surface(qh, ms, Layer::Top, Some("monolith-native-mini"), Some(output));
+        ml.set_anchor(anchor);
+        ml.set_size(40, desk::H);
+        ml.set_exclusive_zone(-1);
+        let bottom = self.mini_bottom();
+        if p.starts_with("bottom") { ml.set_margin(0, desk::MARGIN + 1, bottom, desk::MARGIN); } else { ml.set_margin(desk::mini_top(), desk::MARGIN + 1, 0, desk::MARGIN); }
+        ml.set_keyboard_interactivity(KeyboardInteractivity::None);
+        ml.commit();
+        Mini { layer: ml, width: 40, configured: false, drawn: String::new(), hits: Vec::new(), pool: None, dodge: spec.show == "dodge", tucked: false, hovered: false, shown: true,
+            top: if p.starts_with("bottom") { bottom } else { desk::mini_top() }, spec }
+    }
+
+    /// bar.minis changed: every monitor's mini bars made again
+    fn rebuild_minis(&mut self) {
+        let specs = mini_specs();
+        if specs == self.mini_specs { return; }
+        self.mini_specs = specs.clone();
+        let qh = self.qh.clone();
+        for i in 0..self.bars.len() {
+            let out = self.bars[i].output.clone();
+            let made: Vec<Mini> = specs.iter().map(|sp| self.make_mini(&qh, &out, sp.clone())).collect();
+            self.bars[i].minis = made;
         }
     }
 
@@ -1548,21 +1654,9 @@ impl App {
         layer.set_margin(0, 0, desk::DOCK_MARGIN, 0);
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
         layer.commit();
-        // the mini bars: the workspaces top left, the clock top right (over the windows' room)
-        let mut minis = Vec::new();
-        for (anchor, ns) in [(Anchor::TOP | Anchor::LEFT, "monolith-native-workspaces"), (Anchor::TOP | Anchor::RIGHT, "monolith-native-clock"), (Anchor::TOP, "monolith-native-media")] {
-            let ms = self.compositor.create_surface(qh);
-            let ml = self.layer_shell.create_layer_surface(qh, ms, Layer::Top, Some(ns), Some(&output));
-            ml.set_anchor(anchor);
-            ml.set_size(40, desk::H);
-            ml.set_exclusive_zone(-1);
-            ml.set_margin(desk::mini_top(), desk::MARGIN + 1, 0, desk::MARGIN);
-            ml.set_keyboard_interactivity(KeyboardInteractivity::None);
-            ml.commit();
-            let place = if anchor.contains(Anchor::LEFT) { "top-left" } else if anchor.contains(Anchor::RIGHT) { "top-right" } else { "top" };
-            let dodge = mini_show(place) == "dodge";
-            minis.push(Mini { layer: ml, width: 40, configured: false, drawn: String::new(), hits: Vec::new(), pool: None, dodge, tucked: false, hovered: false, shown: place != "top", top: desk::mini_top() });
-        }
+        // the mini bars (bar.minis), each at its place
+        let specs = self.mini_specs.clone();
+        let minis: Vec<Mini> = specs.into_iter().map(|sp| self.make_mini(qh, &output, sp)).collect();
         let ws = self.compositor.create_surface(qh);
         let wl = self.layer_shell.create_layer_surface(qh, ws, Layer::Background, Some("monolith-native-wallpaper"), Some(&output));
         wl.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
@@ -2653,7 +2747,30 @@ impl App {
     }
 
     /// a frame of each effect playing; those that are over go
+    /// where each screen's bar, dock and mini bars are (logical: x, y, w, h, corner)
+    fn bar_boxes(&self) -> Vec<(String, Vec<(f32, f32, f32, f32, f32)>)> {
+        (0..self.bars.len()).map(|i| {
+            let b = &self.bars[i];
+            let (sw, sh) = (b.wall.size.0 as f32, b.wall.size.1 as f32);
+            let mut l = Vec::new();
+            match &self.island {
+                None => { if !b.hidden && !b.tucked && b.configured { let hh = desk::H as f32; l.push(((sw - b.width as f32) / 2.0, sh - hh - desk::DOCK_MARGIN as f32, b.width as f32, hh, hh / 2.0)); } }
+                Some(sp) => {
+                    if !b.hidden && b.configured { let hh = sp.height as f32; let y = if sp.bottom { sh - hh - sp.margin as f32 } else { sp.margin as f32 }; l.push(((sw - b.width as f32) / 2.0, y, b.width as f32, hh, (hh / 2.0).min(16.0))); }
+                    if let Some(d) = b.dock.as_ref().filter(|d| d.configured && !d.hidden) { l.push(((sw - d.size.0 as f32) / 2.0, sh - d.size.1 as f32 - self.dock_spec.margin as f32, d.size.0 as f32, d.size.1 as f32, 22.0)); }
+                }
+            }
+            for m in &b.minis {
+                if !m.shown || m.tucked || !m.configured { continue; }
+                let (x, y) = self.mini_xy(i, m);
+                l.push((x as f32, y as f32, m.width as f32, desk::H as f32, desk::H as f32 / 2.0));
+            }
+            (b.name.clone(), l)
+        }).collect()
+    }
+
     fn draw_ws(&mut self) {
+        let holes_by = self.bar_boxes();
         self.ws_anims.retain(|a| a.start.elapsed().as_millis() < a.ms as u128 + 40);
         for a in &mut self.ws_anims {
             if !a.configured || a.size.0 == 0 { continue; }
@@ -2663,18 +2780,9 @@ impl App {
             let Ok((buffer, canvas)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { continue };
             let el = a.start.elapsed().as_secs_f32() * 1000.0;
             let cover = if a.kind == wsfx::Kind::Sweep { None } else { self.ws_covers.peek(&a.name) };
-            // (the taskbar and mini bars on this screen stay on top)
-            let mut holes = Vec::new();
-            if let Some(b) = self.bars.iter().find(|b| b.name == a.name) {
-                let (sw, sh, k) = (a.size.0 as f32, a.size.1 as f32, a.scale as f32);
-                let hh = desk::H as f32;
-                if !b.hidden && !b.tucked && b.configured { holes.push((((sw - b.width as f32) / 2.0) * k, (sh - hh - desk::DOCK_MARGIN as f32) * k, b.width as f32 * k, hh * k, hh / 2.0 * k)); }
-                for (j, m) in b.minis.iter().enumerate() {
-                    if !m.shown || m.tucked || !m.configured { continue; }
-                    let x = match j { 0 => desk::MARGIN as f32, 1 => sw - desk::MARGIN as f32 - m.width as f32, _ => (sw - m.width as f32) / 2.0 };
-                    holes.push((x * k, m.top.max(0) as f32 * k, m.width as f32 * k, hh * k, hh / 2.0 * k));
-                }
-            }
+            // (the bar, the dock and the mini bars on this screen stay on top)
+            let k = a.scale as f32;
+            let holes: Vec<(f32, f32, f32, f32, f32)> = holes_by.iter().find(|(n, _)| *n == a.name).map(|(_, l)| l.iter().map(|h| (h.0 * k, h.1 * k, h.2 * k, h.3 * k, h.4 * k)).collect()).unwrap_or_default();
             wsfx::paint(canvas, w as u32, h as u32, a.kind, el / a.ms.max(1) as f32, el, a.dir, a.seed, cover, &self.painter.colors, &holes);
             let s = a.layer.wl_surface();
             s.set_buffer_scale(a.scale);
