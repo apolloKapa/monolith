@@ -51,7 +51,7 @@ fn clear(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32) {
     }
 }
 /// a box with the style's 1 px edge
-fn edged(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32, body: Color, edge: Color) {
+pub fn edged(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32, body: Color, edge: Color) {
     Painter::pill(pm, x * s, y * s, w * s, h * s, r * s, edge);
     clear(pm, (x + 1.0) * s, (y + 1.0) * s, (w - 2.0) * s, (h - 2.0) * s, (r - 1.0) * s);
     Painter::pill(pm, (x + 1.0) * s, (y + 1.0) * s, (w - 2.0) * s, (h - 2.0) * s, (r - 1.0) * s, body);
@@ -60,10 +60,10 @@ fn centered(p: &mut Painter, pm: &mut PixmapMut, t: &str, cx: f32, mid: f32, px:
     let w = p.width_k(t, px * s, k);
     p.text_k(pm, t, cx * s - w / 2.0, mid * s, px * s, col, k);
 }
-fn glyph(p: &mut Painter, pm: &mut PixmapMut, name: &str, cx: f32, mid: f32, px: f32, col: Color, s: f32) { glyph_f(p, pm, name, cx, mid, px, col, s, false) }
+pub fn glyph(p: &mut Painter, pm: &mut PixmapMut, name: &str, cx: f32, mid: f32, px: f32, col: Color, s: f32) { glyph_f(p, pm, name, cx, mid, px, col, s, false) }
 /// an icon, filled (the shell's `filled: true`) or not
 #[allow(clippy::too_many_arguments)]
-fn glyph_f(p: &mut Painter, pm: &mut PixmapMut, name: &str, cx: f32, mid: f32, px: f32, col: Color, s: f32, filled: bool) {
+pub fn glyph_f(p: &mut Painter, pm: &mut PixmapMut, name: &str, cx: f32, mid: f32, px: f32, col: Color, s: f32, filled: bool) {
     let g = icon(name).to_string();
     let k = if filled { 6 } else { 1 };
     let w = p.width_k(&g, px * s, k);
@@ -72,7 +72,7 @@ fn glyph_f(p: &mut Painter, pm: &mut PixmapMut, name: &str, cx: f32, mid: f32, p
 
 /// a wavy level (WavyBar + its handle): `to` 0..1 along `len`
 #[allow(clippy::too_many_arguments)]
-fn wavy(pm: &mut PixmapMut, x: f32, mid: f32, len: f32, to: f32, s: f32, col: Color, track: Color) {
+pub fn wavy(pm: &mut PixmapMut, x: f32, mid: f32, len: f32, to: f32, s: f32, col: Color, track: Color) {
     let (thick, gap, amp, wl) = (4.0, 7.0, 3.2f32, 32.0f32);
     let hi = to.clamp(0.0, 1.0) * len;
     let (wa, wb, rb) = (0.0f32, (hi - gap).max(0.0), hi + gap);
@@ -283,4 +283,22 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
 /// how long the computer has been up ("5 h 18 min")
 pub fn uptime() -> String {
     std::fs::read_to_string("/proc/uptime").ok().and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok()).map(|t| crate::faces::fmt(t as u64)).unwrap_or_default()
+}
+
+/// a level as the shell's Slider draws it with wavy lines: its icon in the first `h`, the wave,
+/// the percentage at the right; returns the wave's box (logical: x, y, w, h) for dragging
+#[allow(clippy::too_many_arguments)]
+pub fn slider(p: &mut Painter, pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, s: f32, ic: &str, value: f32, muted: bool) -> (f32, f32, f32, f32) {
+    let mid = y + h / 2.0;
+    let accent = p.colors.accent;
+    let faint = alpha(p.colors.text, 0.45);
+    let control = p.colors.m("surface_container_highest", (42, 42, 42), 1.0);
+    let sub = p.colors.m("on_surface_variant", (160, 160, 160), 1.0);
+    glyph_f(p, pm, ic, x + h / 2.0, mid, 20.0, p.colors.text, s, true);
+    let pct = format!("{}%", (value * 100.0).round());
+    let tw = p.width_k(&pct, 11.0 * s, 0) / s;
+    let line_w = (w - h - tw.max(40.0) - 26.0).max(10.0);
+    wavy(pm, x + h, mid, line_w, value.clamp(0.0, 1.0), s, if muted { faint } else { accent }, control);
+    p.text_k(pm, &pct, (x + w - 14.0 - tw) * s, mid * s, 11.0 * s, sub, 0);
+    (x + h, y, line_w, h)
 }

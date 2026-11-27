@@ -1,0 +1,210 @@
+//! The speaker's drop-down (status/SoundDrop.qml): the output playing now (its name, mute, a wavy
+//! volume), the other outputs to switch to, the microphone, and each app playing with its own
+//! volume. Read from PulseAudio's JSON (pactl, PipeWire's pulse server) while it's open.
+
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use calloop::channel::Sender;
+use tiny_skia::{Color, PixmapMut};
+
+use crate::cc::{edged, glyph, glyph_f, slider};
+use crate::draw::Painter;
+
+pub const W: u32 = 460;
+const PAD: f32 = 12.0;
+
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Dev { pub name: String, pub desc: String, pub vol: f32, pub muted: bool }
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Stream { pub index: u32, pub app: String, pub media: String, pub vol: f32, pub muted: bool }
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Data { pub sinks: Vec<Dev>, pub sink: Option<String>, pub source: Option<Dev>, pub streams: Vec<Stream> }
+
+impl Data {
+    pub fn current(&self) -> Option<&Dev> { self.sink.as_ref().and_then(|n| self.sinks.iter().find(|d| &d.name == n)) }
+}
+
+fn json(args: &[&str]) -> serde_json::Value {
+    Command::new("pactl").arg("-f").arg("json").args(args).output().ok().and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or_default()
+}
+fn text(args: &[&str]) -> String { Command::new("pactl").args(args).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default() }
+fn vol(v: &serde_json::Value) -> f32 {
+    let n: Vec<f32> = v["volume"].as_object().into_iter().flat_map(|o| o.values()).filter_map(|c| c["value_percent"].as_str()?.trim_end_matches('%').parse::<f32>().ok()).collect();
+    if n.is_empty() { 0.0 } else { n.iter().sum::<f32>() / n.len() as f32 / 100.0 }
+}
+
+pub fn read() -> Data {
+    let dev = |v: &serde_json::Value| Dev { name: v["name"].as_str().unwrap_or("").into(), desc: v["description"].as_str().unwrap_or("").into(), vol: vol(v), muted: v["mute"].as_bool() == Some(true) };
+    let sinks: Vec<Dev> = json(&["list", "sinks"]).as_array().into_iter().flatten().map(dev).collect();
+    let src_name = text(&["get-default-source"]);
+    let source = json(&["list", "sources"]).as_array().into_iter().flatten().find(|v| v["name"].as_str() == Some(src_name.as_str())).map(dev);
+    let streams = json(&["list", "sink-inputs"]).as_array().into_iter().flatten().map(|v| {
+        let pr = &v["properties"];
+        Stream { index: v["index"].as_u64().unwrap_or(0) as u32, app: pr["application.name"].as_str().unwrap_or("App").into(), media: pr["media.name"].as_str().unwrap_or("").into(), vol: vol(v), muted: v["mute"].as_bool() == Some(true) }
+    }).collect();
+    let sink = Some(text(&["get-default-sink"])).filter(|s| !s.is_empty());
+    Data { sinks, sink, source, streams }
+}
+
+/// read now and every second while `open`
+pub fn watch(tx: Sender<Data>, open: Arc<AtomicBool>) {
+    std::thread::spawn(move || {
+        while open.load(Ordering::Relaxed) {
+            if tx.send(read()).is_err() { return; }
+            for _ in 0..10 { if !open.load(Ordering::Relaxed) { return; } std::thread::sleep(Duration::from_millis(100)); }
+        }
+    });
+}
+
+/// something set (off the main thread)
+pub fn act(args: Vec<String>) { std::thread::spawn(move || { let _ = Command::new("pactl").args(&args).status(); }); }
+
+/// what a level is: the output, the microphone, an app (its stream)
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Level { Out, Mic, App(u32) }
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Hit { Mute, Level(Level), Icon(Level), Outputs, Device(usize), More }
+
+fn alpha(col: Color, a: f32) -> Color { let mut x = col; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
+
+fn icon_of(desc: &str) -> &'static str {
+    let d = desc.to_lowercase();
+    if d.contains("headphone") || d.contains("headset") { "headphones" } else if d.contains("hdmi") || d.contains("displayport") { "tv" } else { "speaker" }
+}
+
+/// the card's height for these (logical)
+pub fn height(d: &Data, expanded: bool) -> u32 {
+    let mut h = 150.0;
+    if d.sinks.len() > 1 { h += 10.0 + 52.0; if expanded { h += d.sinks.len() as f32 * 50.0 - 2.0; } }
+    if d.source.is_some() { h += 10.0 + 100.0; }
+    if !d.streams.is_empty() { h += 10.0 + 18.0 + d.streams.len() as f32 * 110.0; }
+    h += 10.0 + 40.0;
+    (h + 2.0 * PAD).min(900.0).ceil() as u32
+}
+
+pub struct View<'a> { pub data: &'a Data, pub expanded: bool, pub hover: Option<Hit>, pub drag: Option<(Level, f32)> }
+
+pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progress: f32, v: &View) -> Vec<(f32, f32, f32, f32, Hit)> {
+    canvas.fill(0);
+    let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
+    let pm = &mut pm;
+    let (wf, hf) = (w as f32 / s, h as f32 / s);
+    let d = v.data;
+    let text_c = p.colors.text;
+    let accent = p.colors.accent;
+    let sub = p.colors.m("on_surface_variant", (160, 160, 160), 1.0);
+    let selected = p.colors.m("secondary_container", (79, 79, 79), 1.0);
+    let high = p.colors.m("surface_container_high", (26, 26, 26), 1.0);
+    let container = p.colors.m("surface_container", (5, 5, 5), 1.0);
+    let control = p.colors.m("surface_container_highest", (42, 42, 42), 1.0);
+    let on_accent = p.colors.m("on_primary", (0, 0, 0), 1.0);
+    let edge = alpha(accent, 0.5);
+    let mut hits = Vec::new();
+    edged(pm, 0.0, 0.0, wf, hf, 24.0, s, p.colors.frame(), edge);
+    let (x0, cw) = (PAD, wf - 2.0 * PAD);
+    let mut y = PAD;
+    let level = |lv: Level, now: f32| match v.drag { Some((l, x)) if l == lv => x, _ => now };
+    // the output playing now
+    let cur = d.current();
+    let muted = cur.is_some_and(|c| c.muted);
+    edged(pm, x0, y, cw, 150.0, 20.0, s, selected, edge);
+    let (bx, by) = (x0 + 16.0, y + 16.0);
+    Painter::pill(pm, bx * s, by * s, 50.0 * s, 50.0 * s, 25.0 * s, accent);
+    glyph_f(p, pm, icon_of(cur.map_or("", |c| c.desc.as_str())), bx + 25.0, by + 25.0, 24.0, on_accent, s, true);
+    let name = cur.map(|c| c.desc.clone()).unwrap_or_else(|| "No output".into());
+    let room = (cw - 16.0 - 50.0 - 12.0 - 10.0 - 72.0 - 12.0 - 44.0 - 14.0) * s;
+    let mut nm = name.clone();
+    while p.width_k(&nm, 13.0 * s, 5) > room && nm.chars().count() > 1 { nm.pop(); }
+    if nm != name { nm.push('…'); }
+    p.text_k(pm, &nm, (bx + 62.0) * s, (by + 16.0) * s, 13.0 * s, text_c, 5);
+    p.text_k(pm, if muted { "Muted" } else { "Playing here" }, (bx + 62.0) * s, (by + 34.0) * s, 11.0 * s, sub, 0);
+    // (the sound's bars at rest: short ticks)
+    let mx = x0 + cw - 14.0 - 44.0;
+    let bars_x = mx - 12.0 - 72.0;
+    for i in 0..12 { Painter::pill(pm, (bars_x + i as f32 * 6.25) * s, (by + 25.0 - 1.5) * s, 3.25 * s, 3.0 * s, 1.5 * s, alpha(accent, if muted { 0.25 } else { 1.0 })); }
+    let hov = v.hover == Some(Hit::Mute);
+    Painter::pill(pm, mx * s, (by + 3.0) * s, 44.0 * s, 44.0 * s, 10.0 * s, if muted { accent } else if hov { high } else { control });
+    glyph_f(p, pm, if muted { "volume_off" } else { "volume_up" }, mx + 22.0, by + 25.0, 20.0, if muted { on_accent } else { text_c }, s, true);
+    hits.push((mx, by + 3.0, 44.0, 44.0, Hit::Mute));
+    let ov = level(Level::Out, cur.map_or(0.0, |c| c.vol));
+    let vi = if muted || ov == 0.0 { "volume_off" } else if ov < 0.4 { "volume_down" } else { "volume_up" };
+    let r = slider(p, pm, x0 + 16.0, y + 84.0, cw - 32.0, 50.0, s, vi, ov, muted);
+    hits.push((r.0, r.1, r.2, r.3, Hit::Level(Level::Out)));
+    hits.push((x0 + 16.0, y + 84.0, 50.0, 50.0, Hit::Icon(Level::Out)));
+    y += 150.0;
+    // the other outputs
+    if d.sinks.len() > 1 {
+        y += 10.0;
+        let hov = v.hover == Some(Hit::Outputs);
+        Painter::pill(pm, x0 * s, y * s, cw * s, 52.0 * s, 18.0 * s, if hov || v.expanded { high } else { container });
+        glyph(p, pm, "swap_horiz", x0 + 24.0, y + 26.0, 20.0, sub, s);
+        p.text_k(pm, &format!("Output  ·  {} devices", d.sinks.len()), (x0 + 46.0) * s, (y + 26.0) * s, 13.0 * s, text_c, 0);
+        glyph(p, pm, if v.expanded { "expand_less" } else { "expand_more" }, x0 + cw - 24.0, y + 26.0, 20.0, sub, s);
+        hits.push((x0, y, cw, 52.0, Hit::Outputs));
+        y += 52.0;
+        if v.expanded {
+            for (i, dv) in d.sinks.iter().enumerate() {
+                let on = Some(&dv.name) == d.sink.as_ref();
+                let hov = v.hover == Some(Hit::Device(i));
+                if on || hov { Painter::pill(pm, x0 * s, (y + 2.0) * s, cw * s, 48.0 * s, 18.0 * s, if on { selected } else { container }); }
+                glyph_f(p, pm, icon_of(&dv.desc), x0 + 23.5, y + 26.0, 19.0, if on { accent } else { sub }, s, on);
+                p.text_k(pm, &dv.desc, (x0 + 45.0) * s, (y + 26.0) * s, 11.0 * s, text_c, if on { 5 } else { 0 });
+                if on { glyph_f(p, pm, "check_circle", x0 + cw - 23.0, y + 26.0, 18.0, accent, s, true); }
+                hits.push((x0, y + 2.0, cw, 48.0, Hit::Device(i)));
+                y += 50.0;
+            }
+            y -= 2.0;
+        }
+    }
+    // the microphone
+    if let Some(src) = &d.source {
+        y += 10.0;
+        Painter::pill(pm, x0 * s, y * s, cw * s, 100.0 * s, 20.0 * s, high);
+        p.text_k(pm, &format!("{}{}", src.desc, if src.muted { "  ·  Muted" } else { "" }), (x0 + 14.0) * s, (y + 12.0 + 7.0) * s, 11.0 * s, sub, 0);
+        let r = slider(p, pm, x0 + 14.0, y + 40.0, cw - 28.0, 46.0, s, if src.muted { "mic_off" } else { "mic" }, level(Level::Mic, src.vol), src.muted);
+        hits.push((r.0, r.1, r.2, r.3, Hit::Level(Level::Mic)));
+        hits.push((x0 + 14.0, y + 40.0, 46.0, 46.0, Hit::Icon(Level::Mic)));
+        y += 100.0;
+    }
+    // the apps playing
+    if !d.streams.is_empty() {
+        y += 10.0;
+        p.text_k(pm, "Apps", (x0 + 6.0) * s, (y + 9.0) * s, 11.0 * s, sub, 5);
+        y += 18.0;
+        for st in &d.streams {
+            y += 10.0;
+            if y > hf { break; }
+            Painter::pill(pm, x0 * s, y * s, cw * s, 100.0 * s, 20.0 * s, high);
+            let label = if st.media.is_empty() { st.app.clone() } else { format!("{}  ·  {}", st.app, st.media) };
+            let mut l = label.clone();
+            while p.width_k(&l, 11.0 * s, 0) > (cw - 28.0) * s && l.chars().count() > 1 { l.pop(); }
+            if l != label { l.push('…'); }
+            p.text_k(pm, &l, (x0 + 14.0) * s, (y + 19.0) * s, 11.0 * s, sub, 0);
+            let lv = Level::App(st.index);
+            let r = slider(p, pm, x0 + 14.0, y + 40.0, cw - 28.0, 46.0, s, if st.muted { "volume_off" } else { "volume_up" }, level(lv, st.vol), st.muted);
+            hits.push((r.0, r.1, r.2, r.3, Hit::Level(lv)));
+            hits.push((x0 + 14.0, y + 40.0, 46.0, 46.0, Hit::Icon(lv)));
+            y += 100.0;
+        }
+    }
+    // more sound settings (the full mixer)
+    y += 10.0;
+    if y + 40.0 <= hf {
+        if v.hover == Some(Hit::More) { Painter::pill(pm, x0 * s, y * s, cw * s, 40.0 * s, 10.0 * s, container); }
+        let t = "More sound settings";
+        let tw = p.width_k(t, 11.0 * s, 0) / s;
+        let cx = x0 + (cw - (18.0 + 8.0 + tw)) / 2.0;
+        glyph(p, pm, "tune", cx + 9.0, y + 20.0, 18.0, sub, s);
+        p.text_k(pm, t, (cx + 26.0) * s, (y + 20.0) * s, 11.0 * s, sub, 0);
+        hits.push((x0, y, cw, 40.0, Hit::More));
+    }
+    if progress < 0.999 {
+        let k = (progress.clamp(0.0, 1.0) * 255.0) as u32;
+        for b in pm.data_mut().iter_mut() { *b = (*b as u32 * k / 255) as u8; }
+    }
+    hits
+}

@@ -21,7 +21,10 @@ mod launcher;
 mod lock;
 mod menu;
 mod niri;
+mod notelist;
 mod notify;
+mod sound;
+mod sysdrop;
 mod osd;
 mod palette;
 mod settings;
@@ -193,6 +196,15 @@ struct LauncherWin { p: Panel, kind: launcher::Kind, icons: icons::Icons, apps: 
     /// Desktop mode's start menu (the app search in its place)
     start: Option<startmenu::Start> }
 
+/// the bell's list, open (over the bell; scrolled `scroll`)
+struct NoteListWin { p: Panel, hits: Vec<(f32, f32, f32, f32, notelist::Hit)>, hover: Option<notelist::Hit>, scroll: f32 }
+
+/// the speaker's drop-down, open (its data read while it is)
+struct SoundWin { p: Panel, hits: Vec<(f32, f32, f32, f32, sound::Hit)>, hover: Option<sound::Hit>, drag: Option<(sound::Level, f32)>, expanded: bool, last_set: Instant, feed: Arc<AtomicBool>, data: sound::Data }
+
+/// the stats' drop-down, open
+struct SysWin { p: Panel, hits: Vec<(f32, f32, f32, f32, sysdrop::Hit)>, hover: Option<sysdrop::Hit> }
+
 /// the notification popups' surface (only while there are some)
 struct Popups {
     output: wl_output::WlOutput,
@@ -282,6 +294,10 @@ struct App {
     media_feed: Arc<AtomicBool>,
     media_tx: channel::Sender<widgets::Media>,
     status: status::Status,
+    notelist: Option<NoteListWin>,
+    sysdrop: Option<SysWin>,
+    sound: Option<SoundWin>,
+    sound_tx: channel::Sender<sound::Data>,
     /// the screens' brightness as last set (0..1)
     brightness: Option<f32>,
     /// your picture (Settings → General), for your card
@@ -341,6 +357,7 @@ fn main() {
     let (auth_tx, auth_rx) = channel::channel::<bool>();
     let (thumb_tx, thumb_rx) = channel::channel::<(usize, Option<tiny_skia::Pixmap>)>();
     let (media_tx, media_rx) = channel::channel::<widgets::Media>();
+    let (sound_tx, sound_rx) = channel::channel::<sound::Data>();
     let (bright_tx, bright_asks) = std::sync::mpsc::channel::<bright::Ask>();
     let (bright_lvl_tx, bright_lvl_rx) = channel::channel::<f32>();
     bright::run(bright_asks, bright_lvl_tx);
@@ -395,12 +412,20 @@ fn main() {
         media_feed: Arc::new(AtomicBool::new(false)),
         media_tx,
         status: status::Status::default(),
+        notelist: None,
+        sysdrop: None,
+        sound: None,
+        sound_tx,
         brightness: None,
         avatar: avatar(),
         pinned: bar_settings().0,
         hidden_screens: bar_settings().1,
         qh: qh.clone(),
     };
+    // the speaker's drop-down's data
+    ev.handle().insert_source(sound_rx, |e, _, app: &mut App| {
+        if let channel::Event::Msg(d) = e { if let Some(w) = &mut app.sound { if w.data != d { w.data = d; app.draw_sound(); } } }
+    }).expect("sound source");
     // the network, the volume and the weather
     let (status_tx, status_rx) = channel::channel::<status::Status>();
     status::watch(status_tx);
@@ -572,6 +597,7 @@ impl App {
         self.model.second = second;
         if tick || minute { self.draw_widgets(); }
         if minute { self.draw_hub(); }
+        if tick { self.draw_sys(); }
         if tick { for i in 0..self.lock.as_ref().map_or(0, |l| l.surfaces.len()) { self.draw_lock(i); } }
     }
 
@@ -1022,6 +1048,221 @@ impl App {
             _ => {}
         }
         self.draw_hub();
+    }
+
+    // ── the speaker's drop-down ──
+
+    fn toggle_sound(&mut self, output: &wl_output::WlOutput, cx: f64) {
+        if self.sound.as_ref().is_some_and(|n| n.p.closing.is_none() && &n.p.output == output) { self.close_sound(); return; }
+        if let Some(n) = &mut self.sound { n.p.gone(); n.feed.store(false, Ordering::Relaxed); }
+        self.sound = None;
+        self.close_hub(); self.close_launcher(); self.close_notes(); self.close_sys();
+        // (read once now, so it opens at its size; then every second on a thread)
+        let data = sound::read();
+        let p = self.drop_panel(output, cx, "monolith-native-sound", (sound::W, sound::height(&data, false)));
+        let feed = Arc::new(AtomicBool::new(true));
+        sound::watch(self.sound_tx.clone(), feed.clone());
+        self.sound = Some(SoundWin { p, hits: Vec::new(), hover: None, drag: None, expanded: false, last_set: Instant::now() - Duration::from_secs(1), feed, data });
+    }
+
+    fn close_sound(&mut self) {
+        if let Some(n) = &mut self.sound { if n.p.closing.is_none() { n.p.closing = Some(Instant::now()); n.hover = None; n.feed.store(false, Ordering::Relaxed); self.draw_sound(); } }
+    }
+
+    fn draw_sound(&mut self) {
+        let Some(n) = &mut self.sound else { return };
+        if !n.p.configured { return; }
+        let progress = n.p.progress(hub::OPEN_MS, hub::CLOSE_MS);
+        if n.p.closing.is_some() && progress <= 0.0 { n.p.gone(); self.sound = None; return; }
+        let want = sound::height(&n.data, n.expanded);
+        if want != n.p.size.1 {
+            n.p.size.1 = want;
+            n.p.configured = false;
+            n.p.layer.set_size(sound::W, want);
+            n.p.layer.commit();
+            return;
+        }
+        let sc = n.p.scale;
+        let (w, h) = (sound::W as i32 * sc, want as i32 * sc);
+        if n.p.pool.len() < (w * h * 4) as usize * 2 { n.p.pool.resize((w * h * 4) as usize * 2).ok(); }
+        let Ok((buffer, canvas)) = n.p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
+        let view = sound::View { data: &n.data, expanded: n.expanded, hover: n.hover, drag: n.drag };
+        n.hits = sound::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, &view);
+        let s = n.p.layer.wl_surface();
+        s.set_buffer_scale(sc);
+        s.damage_buffer(0, 0, w, h);
+        if n.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        if buffer.attach_to(s).is_ok() { n.p.layer.commit(); }
+    }
+
+    fn sound_at(&self, lv: sound::Level, x: f64) -> Option<f32> {
+        let w = self.sound.as_ref()?;
+        let (hx, _, hw, _, _) = *w.hits.iter().find(|t| t.4 == sound::Hit::Level(lv))?;
+        Some((((x as f32) - hx) / hw).clamp(0.0, 1.0))
+    }
+
+    /// a level set: shown at once, sent at most every 40 ms
+    fn set_sound(&mut self, lv: sound::Level, v: f32, now: bool) {
+        let Some(w) = &mut self.sound else { return };
+        w.drag = Some((lv, v));
+        if now || w.last_set.elapsed() >= Duration::from_millis(40) {
+            w.last_set = Instant::now();
+            let pct = format!("{}%", (v * 100.0).round());
+            let args: Vec<String> = match lv {
+                sound::Level::Out => vec!["set-sink-volume".into(), "@DEFAULT_SINK@".into(), pct],
+                sound::Level::Mic => vec!["set-source-volume".into(), "@DEFAULT_SOURCE@".into(), pct],
+                sound::Level::App(i) => vec!["set-sink-input-volume".into(), i.to_string(), pct],
+            };
+            sound::act(args);
+            // (the data catches up a moment later: show it set now)
+            match lv {
+                sound::Level::Out => { if let Some(name) = w.data.sink.clone() { if let Some(d) = w.data.sinks.iter_mut().find(|d| d.name == name) { d.vol = v; } } }
+                sound::Level::Mic => { if let Some(src) = &mut w.data.source { src.vol = v; } }
+                sound::Level::App(i) => { if let Some(st) = w.data.streams.iter_mut().find(|t| t.index == i) { st.vol = v; } }
+            }
+        }
+        self.draw_sound();
+    }
+
+    fn press_sound(&mut self, hit: sound::Hit, x: f64) {
+        match hit {
+            sound::Hit::Level(lv) => { if let Some(v) = self.sound_at(lv, x) { self.set_sound(lv, v, true); } return; }
+            sound::Hit::Mute | sound::Hit::Icon(sound::Level::Out) => sound::act(vec!["set-sink-mute".into(), "@DEFAULT_SINK@".into(), "toggle".into()]),
+            sound::Hit::Icon(sound::Level::Mic) => sound::act(vec!["set-source-mute".into(), "@DEFAULT_SOURCE@".into(), "toggle".into()]),
+            sound::Hit::Icon(sound::Level::App(i)) => sound::act(vec!["set-sink-input-mute".into(), i.to_string(), "toggle".into()]),
+            sound::Hit::Outputs => { if let Some(w) = &mut self.sound { w.expanded = !w.expanded; } }
+            sound::Hit::More => {
+                // (the full mixer: the first one installed)
+                self.close_sound();
+                for m in ["pavucontrol", "pwvucontrol", "pavucontrol-qt"] { if std::process::Command::new(m).spawn().is_ok() { break; } }
+                return;
+            }
+            sound::Hit::Device(i) => {
+                if let Some(w) = &mut self.sound { if let Some(d) = w.data.sinks.get(i) { sound::act(vec!["set-default-sink".into(), d.name.clone()]); w.data.sink = Some(d.name.clone()); } }
+            }
+        }
+        // (mutes: flipped here at once; the data confirms it)
+        if let Some(w) = &mut self.sound {
+            match hit {
+                sound::Hit::Mute | sound::Hit::Icon(sound::Level::Out) => { if let Some(name) = w.data.sink.clone() { if let Some(d) = w.data.sinks.iter_mut().find(|d| d.name == name) { d.muted = !d.muted; } } }
+                sound::Hit::Icon(sound::Level::Mic) => { if let Some(src) = &mut w.data.source { src.muted = !src.muted; } }
+                sound::Hit::Icon(sound::Level::App(i)) => { if let Some(st) = w.data.streams.iter_mut().find(|t| t.index == i) { st.muted = !st.muted; } }
+                _ => {}
+            }
+        }
+        self.draw_sound();
+    }
+
+    // ── the stats' drop-down ──
+
+    /// a drop-down's panel over a taskbar module at `cx`: 10 above the taskbar's top (the shell's
+    /// point is inside the module, 6 down), kept 12 from the screen's sides
+    fn drop_panel(&mut self, output: &wl_output::WlOutput, cx: f64, ns: &str, size: (u32, u32)) -> Panel {
+        let screen = self.bars.iter().find(|b| &b.output == output).map(|b| b.wall.size).unwrap_or((1920, 1080));
+        let left = (cx - size.0 as f64 / 2.0).clamp(12.0, (screen.0 as f64 - size.0 as f64 - 12.0).max(12.0)) as i32;
+        let p = self.make_panel(output, ns, Layer::Overlay, Anchor::BOTTOM | Anchor::LEFT, size, (0, 0), KeyboardInteractivity::OnDemand);
+        p.layer.set_exclusive_zone(-1);
+        p.layer.set_margin(0, 0, desk::H as i32 + desk::DOCK_MARGIN + 4, left);
+        p.layer.commit();
+        p
+    }
+
+    fn toggle_sys(&mut self, output: &wl_output::WlOutput, cx: f64) {
+        if self.sysdrop.as_ref().is_some_and(|n| n.p.closing.is_none() && &n.p.output == output) { self.close_sys(); return; }
+        if let Some(n) = &mut self.sysdrop { n.p.gone(); }
+        self.sysdrop = None;
+        self.close_hub(); self.close_launcher(); self.close_notes(); self.close_sound();
+        let p = self.drop_panel(output, cx, "monolith-native-system", (sysdrop::W, sysdrop::H));
+        self.sysdrop = Some(SysWin { p, hits: Vec::new(), hover: None });
+    }
+
+    fn close_sys(&mut self) {
+        if let Some(n) = &mut self.sysdrop { if n.p.closing.is_none() { n.p.closing = Some(Instant::now()); n.hover = None; self.draw_sys(); } }
+    }
+
+    fn draw_sys(&mut self) {
+        let Some(n) = &mut self.sysdrop else { return };
+        if !n.p.configured { return; }
+        let progress = n.p.progress(hub::OPEN_MS, hub::CLOSE_MS);
+        if n.p.closing.is_some() && progress <= 0.0 { n.p.gone(); self.sysdrop = None; return; }
+        let sc = n.p.scale;
+        let (w, h) = (sysdrop::W as i32 * sc, sysdrop::H as i32 * sc);
+        let Ok((buffer, canvas)) = n.p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
+        n.hits = sysdrop::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, &self.stats, n.hover);
+        let s = n.p.layer.wl_surface();
+        s.set_buffer_scale(sc);
+        s.damage_buffer(0, 0, w, h);
+        if n.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        if buffer.attach_to(s).is_ok() { n.p.layer.commit(); }
+    }
+
+    // ── the bell's list ──
+
+    fn toggle_notes(&mut self, output: &wl_output::WlOutput, bell_x: f64) {
+        if self.notelist.as_ref().is_some_and(|n| n.p.closing.is_none() && &n.p.output == output) { self.close_notes(); return; }
+        if let Some(n) = &mut self.notelist { n.p.gone(); }
+        self.notelist = None;
+        self.close_hub(); self.close_launcher();
+        let hs = self.history.clone();
+        let h = notelist::height(&mut self.painter, &hs);
+        self.close_sys(); self.close_sound();
+        let p = self.drop_panel(output, bell_x, "monolith-native-notifications-list", (notelist::W, h));
+        self.notelist = Some(NoteListWin { p, hits: Vec::new(), hover: None, scroll: 0.0 });
+    }
+
+    fn close_notes(&mut self) {
+        if let Some(n) = &mut self.notelist { if n.p.closing.is_none() { n.p.closing = Some(Instant::now()); n.hover = None; self.draw_notes(); } }
+    }
+
+    fn draw_notes(&mut self) {
+        let hs = self.history.clone();
+        let want = notelist::height(&mut self.painter, &hs);
+        let max = notelist::max_scroll(&mut self.painter, &hs);
+        let Some(n) = &mut self.notelist else { return };
+        if !n.p.configured { return; }
+        let progress = n.p.progress(hub::OPEN_MS, hub::CLOSE_MS);
+        if n.p.closing.is_some() && progress <= 0.0 { n.p.gone(); self.notelist = None; return; }
+        // (one came or went: the list grows or shrinks first, drawn once it has)
+        if want != n.p.size.1 {
+            n.p.size.1 = want;
+            n.p.configured = false;
+            n.p.layer.set_size(notelist::W, want);
+            n.p.layer.commit();
+            return;
+        }
+        n.scroll = n.scroll.min(max);
+        let sc = n.p.scale;
+        let (w, h) = (notelist::W as i32 * sc, want as i32 * sc);
+        if n.p.pool.len() < (w * h * 4) as usize { n.p.pool.resize((w * h * 4) as usize * 2).ok(); }
+        let Ok((buffer, canvas)) = n.p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
+        n.hits = notelist::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, &hs, self.dnd, n.hover.as_ref(), n.scroll);
+        let s = n.p.layer.wl_surface();
+        s.set_buffer_scale(sc);
+        s.damage_buffer(0, 0, w, h);
+        if n.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        if buffer.attach_to(s).is_ok() { n.p.layer.commit(); }
+    }
+
+    fn press_notes(&mut self, hit: notelist::Hit) {
+        match hit {
+            notelist::Hit::Dnd => { let on = !self.dnd; self.set_dnd(on); settings::write("notifications.dnd", on.into()); }
+            notelist::Hit::Clear => { self.history.clear(); }
+            notelist::Hit::Close(id) => { self.history.retain(|n| n.id != id); self.drop_note(id, 2); }
+            notelist::Hit::Card(id) => {
+                let has_default = self.history.iter().find(|n| n.id == id).is_some_and(|n| n.actions.iter().any(|a| a.0 == "default"));
+                if let (Some(b), true) = (&self.bus, has_default) { notify::invoked(b, id, "default"); }
+                self.history.retain(|n| n.id != id);
+                self.drop_note(id, 2);
+            }
+            notelist::Hit::Action(id, key) => {
+                if let Some(b) = &self.bus { notify::invoked(b, id, &key); }
+                self.history.retain(|n| n.id != id);
+                self.drop_note(id, 2);
+            }
+        }
+        self.draw_notes();
+        self.draw_widgets();
+        self.refresh();
     }
 
     fn set_dnd(&mut self, on: bool) {
@@ -1544,6 +1785,9 @@ impl CompositorHandler for App {
         else if self.launcher.as_ref().is_some_and(|l| l.p.layer.wl_surface() == surface) { self.draw_launcher(); }
         else if self.popups.as_ref().is_some_and(|p| p.layer.wl_surface() == surface) { self.draw_popups(); }
         else if self.osd.as_ref().is_some_and(|o| o.layer.wl_surface() == surface) { self.draw_osd(); }
+        else if self.notelist.as_ref().is_some_and(|n| n.p.layer.wl_surface() == surface) { self.draw_notes(); }
+        else if self.sysdrop.as_ref().is_some_and(|n| n.p.layer.wl_surface() == surface) { self.draw_sys(); }
+        else if self.sound.as_ref().is_some_and(|n| n.p.layer.wl_surface() == surface) { self.draw_sound(); }
         else if self.menu.as_ref().is_some_and(|m| m.p.layer.wl_surface() == surface) { self.draw_menu(); }
         else if self.settings_win.as_ref().is_some_and(|w| w.p.layer.wl_surface() == surface) { self.draw_settings(); }
         else if let Some(pk) = self.picker.as_mut().filter(|p| p.p.layer.wl_surface() == surface) {
@@ -1658,6 +1902,18 @@ impl LayerShellHandler for App {
         if let Some(p) = &mut self.popups {
             if &p.layer == layer { p.configured = true; self.draw_popups(); return; }
         }
+        if let Some(n) = &mut self.sound {
+            if &n.p.cover == layer { fill_cover(&mut n.p, &c); return; }
+            if &n.p.layer == layer { n.p.configured = true; set_blur(&n.p, &self.compositor, 24); self.draw_sound(); return; }
+        }
+        if let Some(n) = &mut self.sysdrop {
+            if &n.p.cover == layer { fill_cover(&mut n.p, &c); return; }
+            if &n.p.layer == layer { n.p.configured = true; set_blur(&n.p, &self.compositor, 24); self.draw_sys(); return; }
+        }
+        if let Some(n) = &mut self.notelist {
+            if &n.p.cover == layer { fill_cover(&mut n.p, &c); return; }
+            if &n.p.layer == layer { n.p.configured = true; set_blur(&n.p, &self.compositor, 24); self.draw_notes(); return; }
+        }
         if let Some(m) = &mut self.menu {
             if &m.p.cover == layer { fill_cover(&mut m.p, &c); return; }
             if &m.p.layer == layer { m.p.configured = true; set_blur(&m.p, &self.compositor, 16); self.draw_menu(); return; }
@@ -1695,7 +1951,7 @@ impl KeyboardHandler for App {
         if self.lock.is_some() { self.lock_key(&e); }
         else if self.picker.is_some() { self.picker_key(&e); }
         else if self.launcher.is_some() { self.launcher_key(&e); }
-        else if e.keysym == Keysym::Escape { self.close_hub(); self.close_menu(); self.close_settings(); }
+        else if e.keysym == Keysym::Escape { self.close_hub(); self.close_menu(); self.close_settings(); self.close_notes(); self.close_sys(); self.close_sound(); }
     }
     fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
         if self.lock.is_some() { if e.keysym == Keysym::BackSpace { self.lock_key(&e); } }
@@ -1721,8 +1977,17 @@ impl PointerHandler for App {
             let on_cover = on_cover || self.settings_win.as_ref().is_some_and(|w| w.p.cover.wl_surface().id() == id);
             let on_cover = on_cover || self.picker.as_ref().is_some_and(|p| p.p.cover.wl_surface().id() == id);
             let on_popups = self.popups.as_ref().is_some_and(|p| p.layer.wl_surface().id() == id);
+            let on_notes = self.notelist.as_ref().is_some_and(|n| n.p.layer.wl_surface().id() == id);
+            let on_sys = self.sysdrop.as_ref().is_some_and(|n| n.p.layer.wl_surface().id() == id);
+            let on_sound = self.sound.as_ref().is_some_and(|n| n.p.layer.wl_surface().id() == id);
+            let on_cover = on_cover || self.sound.as_ref().is_some_and(|n| n.p.cover.wl_surface().id() == id);
+            let on_cover = on_cover || self.sysdrop.as_ref().is_some_and(|n| n.p.cover.wl_surface().id() == id);
+            let on_cover = on_cover || self.notelist.as_ref().is_some_and(|n| n.p.cover.wl_surface().id() == id);
             let on_widget = self.widgets.iter().position(|w| w.layer.wl_surface().id() == id);
             let (x, y) = e.position;
+            let sound_hit = |app: &App| app.sound.as_ref().and_then(|n| n.hits.iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4));
+            let sys_hit = |app: &App| app.sysdrop.as_ref().and_then(|n| n.hits.iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4));
+            let note_hit = |app: &App| app.notelist.as_ref().and_then(|n| n.hits.iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4.clone()));
             let tile_at = |app: &App| app.picker.as_ref().and_then(|p| p.tiles.iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4));
             let launcher_row = |app: &App| app.launcher.as_ref().and_then(|l| l.rows.iter().find(|r| (x as f32) >= r.0 && (x as f32) <= r.0 + r.2 && (y as f32) >= r.1 && (y as f32) <= r.1 + r.3).map(|r| r.4));
             match e.kind {
@@ -1738,7 +2003,10 @@ impl PointerHandler for App {
                 }
                 PointerEventKind::Press { button: 0x110, .. } => {
                     if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("press at {x:.0},{y:.0} hits {:?}", self.bars.iter().find(|b| b.layer.wl_surface().id() == id).map(|b| &b.hits)); }
-                    if on_cover { self.close_hub(); self.close_launcher(); self.close_menu(); self.close_picker(); self.close_settings(); }
+                    if on_cover { self.close_hub(); self.close_launcher(); self.close_menu(); self.close_picker(); self.close_settings(); self.close_notes(); self.close_sys(); self.close_sound(); }
+                    else if on_notes { if let Some(h) = note_hit(self) { self.press_notes(h); } }
+                    else if on_sound { if let Some(h) = sound_hit(self) { self.press_sound(h, x); } }
+                    else if on_sys { if sys_hit(self) == Some(sysdrop::Hit::More) { let o = self.sysdrop.as_ref().map(|d| d.p.output.clone()); self.close_sys(); if let Some(o) = o { self.toggle_hub(&o); } } }
                     else if on_settings { if let Some(h) = self.settings_hit(x, y) { self.press_settings(h); } }
                     else if on_picker { if let Some(i) = tile_at(self) { self.pick_wall(i); } }
                     else if on_menu {
@@ -1777,10 +2045,18 @@ impl PointerHandler for App {
                             let hits = if b.layer.wl_surface().id() == id { &b.hits } else { &b.minis.iter().find(|m| m.layer.wl_surface().id() == id)?.hits };
                             hits.iter().find(|(a, z, _)| x >= *a && x <= *z).map(|t| (t.2, b.output.clone()))
                         });
+                        // (where on the screen the bell is: the taskbar is centred)
+                        let mod_x = |want: desk::Hit| self.bars.iter().find(|b| b.layer.wl_surface().id() == id).and_then(|b| {
+                            let (a, z, _) = b.hits.iter().find(|t| t.2 == want)?;
+                            Some((b.wall.size.0 as f64 - b.width as f64) / 2.0 + (a + z) / 2.0)
+                        });
+                        if let (Some((desk::Hit::Notes, out)), Some(bx)) = (&found, mod_x(desk::Hit::Notes)) { let out = out.clone(); self.toggle_notes(&out, bx); continue; }
+                        if let (Some((desk::Hit::Stats, out)), Some(bx)) = (&found, mod_x(desk::Hit::Stats)) { let out = out.clone(); self.toggle_sys(&out, bx); continue; }
+                        if let (Some((desk::Hit::Sound, out)), Some(bx)) = (&found, mod_x(desk::Hit::Sound)) { let out = out.clone(); self.toggle_sound(&out, bx); continue; }
                         match found {
                             Some((desk::Hit::Workspace(wid), _)) => if hypr::here() { hypr::focus_workspace(wid) } else { niri::focus_workspace(wid) },
                             Some((desk::Hit::Stats | desk::Hit::Notes | desk::Hit::Net | desk::Hit::Sound | desk::Hit::Clock, out)) => self.toggle_hub(&out),
-                            Some((desk::Hit::Power, out)) => self.toggle_launcher(&out, launcher::Kind::Power),
+                            Some((desk::Hit::Power, out)) => self.toggle_hub(&out),
                             Some((desk::Hit::Start, out)) => self.toggle_launcher(&out, launcher::Kind::Apps),
                             Some((desk::Hit::Tray(i), _)) => self.tray_click(i, false, x, y),
                             Some((desk::Hit::App(i), _)) => {
@@ -1798,6 +2074,11 @@ impl PointerHandler for App {
                     }
                 }
                 PointerEventKind::Release { button: 0x110, .. } => {
+                    if let Some((lv, v)) = self.sound.as_ref().and_then(|w| w.drag) {
+                        self.set_sound(lv, v, true);
+                        if let Some(w) = &mut self.sound { w.drag = None; }
+                        self.draw_sound();
+                    }
                     if let Some((i, v)) = self.hub.as_ref().and_then(|h| h.drag) {
                         self.set_level(i, v, true);
                         match i { 0 => self.hub_data.volume = v, 1 => self.hub_data.mic = v, _ => self.brightness = Some(v) }
@@ -1806,6 +2087,19 @@ impl PointerHandler for App {
                     }
                 }
                 PointerEventKind::Motion { .. } | PointerEventKind::Enter { .. } => {
+                    if on_sound {
+                        if let Some((lv, _)) = self.sound.as_ref().and_then(|w| w.drag) { if let Some(v) = self.sound_at(lv, x) { self.set_sound(lv, v, false); } continue; }
+                        let h = sound_hit(self);
+                        if let Some(n) = &mut self.sound { if n.hover != h { n.hover = h; self.draw_sound(); } }
+                    }
+                    if on_sys {
+                        let h = sys_hit(self);
+                        if let Some(n) = &mut self.sysdrop { if n.hover != h { n.hover = h; self.draw_sys(); } }
+                    }
+                    if on_notes {
+                        let h = note_hit(self);
+                        if let Some(n) = &mut self.notelist { if n.hover != h { n.hover = h; self.draw_notes(); } }
+                    }
                     if on_hub {
                         if let Some((i, _)) = self.hub.as_ref().and_then(|h| h.drag) { if let Some(v) = self.level_at(i, x) { self.set_level(i, v, false); } continue; }
                         let hit = self.hub_hit(x, y);
@@ -1843,6 +2137,14 @@ impl PointerHandler for App {
                         pk.top_row = (pk.top_row as i64 + step).clamp(0, max_top as i64) as usize;
                     }
                     self.draw_picker();
+                }
+                PointerEventKind::Axis { vertical, .. } if on_notes => {
+                    let max = { let hs = self.history.clone(); notelist::max_scroll(&mut self.painter, &hs) };
+                    if let Some(n) = &mut self.notelist {
+                        let step = if vertical.absolute != 0.0 { vertical.absolute as f32 } else { vertical.discrete as f32 * 15.0 };
+                        n.scroll = (n.scroll + step * 2.0).clamp(0.0, max);
+                    }
+                    self.draw_notes();
                 }
                 PointerEventKind::Axis { vertical, .. } if on_launcher => {
                     if let Some(l) = &mut self.launcher {

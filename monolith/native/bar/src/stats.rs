@@ -9,6 +9,16 @@ pub struct Stats {
     pub mem_used: u64,
     pub temp: f32,
     temp_file: Option<Option<std::path::PathBuf>>,
+    /// the GPU (amdgpu): its device folder and sensor folder, found once
+    gpu_dirs: Option<(Option<std::path::PathBuf>, Option<std::path::PathBuf>)>,
+    pub vram_used: u64,
+    pub vram_total: u64,
+    pub gpu_temp: f32,
+    pub gpu_watts: f32,
+    pub gpu_clock: f32,
+    pub mem_total: u64,
+    /// the last minute, a sample a second (0..1): cpu, gpu, mem, temp, vram, gpu temp
+    pub hist: [std::collections::VecDeque<f32>; 6],
     last: (u64, u64),
 }
 
@@ -40,13 +50,34 @@ impl Stats {
         if let Some(Some(f)) = &self.temp_file {
             if let Some(v) = std::fs::read_to_string(f).ok().and_then(|s| s.trim().parse::<f32>().ok()) { self.temp = v / 1000.0; }
         }
+        // the GPU: video memory, its temperature, power draw and clock (the shell's amdgpu readings)
+        if self.gpu_dirs.is_none() {
+            let dev = std::fs::read_dir("/sys/class/drm").ok().and_then(|d| d.flatten().map(|e| e.path().join("device")).find(|p| p.join("gpu_busy_percent").is_file()));
+            let mon = std::fs::read_dir("/sys/class/hwmon").ok().and_then(|d| d.flatten().map(|e| e.path()).find(|p| std::fs::read_to_string(p.join("name")).unwrap_or_default().trim() == "amdgpu"));
+            self.gpu_dirs = Some((dev, mon));
+        }
+        let num = |p: std::path::PathBuf| std::fs::read_to_string(p).ok().and_then(|s| s.trim().parse::<f64>().ok());
+        if let Some((dev, mon)) = &self.gpu_dirs {
+            if let Some(d) = dev {
+                self.vram_used = num(d.join("mem_info_vram_used")).unwrap_or(0.0) as u64;
+                self.vram_total = num(d.join("mem_info_vram_total")).unwrap_or(0.0) as u64;
+            }
+            if let Some(m) = mon {
+                if let Some(v) = num(m.join("temp1_input")) { self.gpu_temp = (v / 1000.0) as f32; }
+                if let Some(v) = num(m.join("power1_average")) { self.gpu_watts = (v / 1e6) as f32; }
+                if let Some(v) = num(m.join("freq1_input")) { self.gpu_clock = (v / 1e6) as f32; }
+            }
+        }
         // memory: what's in use (everything but what's available)
         if let Ok(s) = std::fs::read_to_string("/proc/meminfo") {
             let get = |k: &str| s.lines().find(|l| l.starts_with(k)).and_then(|l| l.split_whitespace().nth(1)).and_then(|v| v.parse::<u64>().ok());
             if let (Some(t), Some(a)) = (get("MemTotal:"), get("MemAvailable:")) {
-                if t > 0 { self.mem = (100 * (t - a.min(t)) / t) as u32; self.mem_used = (t - a.min(t)) * 1024; }
+                if t > 0 { self.mem = (100 * (t - a.min(t)) / t) as u32; self.mem_used = (t - a.min(t)) * 1024; self.mem_total = t * 1024; }
             }
         }
+        let vram = if self.vram_total > 0 { self.vram_used as f32 / self.vram_total as f32 } else { 0.0 };
+        let now = [self.cpu as f32 / 100.0, self.gpu as f32 / 100.0, self.mem as f32 / 100.0, (self.temp / 100.0).min(1.0), vram, (self.gpu_temp / 100.0).min(1.0)];
+        for (h, v) in self.hist.iter_mut().zip(now) { h.push_back(v); while h.len() > 60 { h.pop_front(); } }
     }
 }
 

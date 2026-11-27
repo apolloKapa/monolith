@@ -97,10 +97,10 @@ pub fn invoked(conn: &zbus::blocking::Connection, id: u32, key: &str) {
 }
 
 
-const COL_X: f32 = PAD + 40.0 + 12.0;
-fn col_w() -> f32 { W as f32 - 2.0 * PAD - 52.0 }
 const SUM_LINE: f32 = 17.0;
 const BODY_LINE: f32 = 16.0;
+/// the text column's width in a card `w` wide
+fn col_w(w: f32) -> f32 { w - 2.0 * PAD - 52.0 }
 
 /// up to `max` lines of `text` in `room`
 fn wrap_n(p: &mut Painter, text: &str, px: f32, room: f32, max: usize, k: u8) -> Vec<String> {
@@ -121,15 +121,17 @@ fn wrap_n(p: &mut Painter, text: &str, px: f32, room: f32, max: usize, k: u8) ->
     lines
 }
 
-/// how tall each card is (logical px): its text column (or its icon) and the padding
-pub fn heights(p: &mut Painter, notes: &[Note]) -> Vec<f32> {
-    notes.iter().map(|n| {
-        let sum = wrap_n(p, &n.summary, 13.0, col_w(), 2, 5).len().max(1) as f32;
-        let body = if n.body.is_empty() { 0.0 } else { 3.0 + wrap_n(p, &n.body, 12.0, col_w(), 3, 0).len() as f32 * BODY_LINE };
-        let acts = if n.actions.iter().any(|a| a.0 != "default") { 4.0 + 3.0 + 30.0 } else { 0.0 };
-        (24.0 + 3.0 + sum * SUM_LINE + body + acts).max(40.0) + 2.0 * PAD
-    }).collect()
+/// a card's height (logical px) `w` wide: its text column (or its icon) and the padding; a popup's
+/// body is cut at 3 lines, the list's at 6
+pub fn card_height(p: &mut Painter, n: &Note, w: f32, popup: bool) -> f32 {
+    let sum = wrap_n(p, &n.summary, 13.0, col_w(w), 2, 5).len().max(1) as f32;
+    let body = if n.body.is_empty() { 0.0 } else { 3.0 + wrap_n(p, &n.body, 12.0, col_w(w), if popup { 3 } else { 6 }, 0).len() as f32 * BODY_LINE };
+    let acts = if n.actions.iter().any(|a| a.0 != "default") { 4.0 + 3.0 + 30.0 } else { 0.0 };
+    (24.0 + 3.0 + sum * SUM_LINE + body + acts).max(40.0) + 2.0 * PAD
 }
+
+/// how tall each popup is
+pub fn heights(p: &mut Painter, notes: &[Note]) -> Vec<f32> { notes.iter().map(|n| card_height(p, n, W as f32, true)).collect() }
 
 pub fn total(h: &[f32]) -> u32 { (h.iter().sum::<f32>() + GAP * h.len().saturating_sub(1) as f32).ceil().max(1.0) as u32 }
 
@@ -139,19 +141,94 @@ thread_local! {
 
 fn alpha(col: tiny_skia::Color, a: f32) -> tiny_skia::Color { let mut x = col; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
 
-/// the cards (the shell's notification card), newest first; returns each card's box (logical) and
-/// which action a box is ("close": its ×)
+/// one card (the shell's NotificationCard) at (x, y), `w` x `ch` (logical): a popup is the
+/// see-through card with a hairline, the list's sits on containerHigh; returns its boxes (logical:
+/// x, y, w, h, id, action; "close" is its ×)
+#[allow(clippy::too_many_arguments)]
+pub fn draw_card(p: &mut Painter, pm: &mut PixmapMut, n: &Note, x: f32, y: f32, w: f32, ch: f32, s: f32, popup: bool, hover_close: bool)
+    -> Vec<(f32, f32, f32, f32, u32, Option<String>)> {
+    let text = p.colors.text;
+    let sub = p.colors.m("on_surface_variant", (160, 160, 160), 1.0);
+    let control = p.colors.m("surface_container_highest", (42, 42, 42), 1.0);
+    let danger = p.colors.m("error", (255, 180, 171), 1.0);
+    let selected = p.colors.m("secondary_container", (79, 79, 79), 1.0);
+    let mut boxes = Vec::new();
+    if popup {
+        // (the hairline edge, its inside cleared, then the card: one layer of see-through)
+        let hair = if p.colors.roles.contains_key("outline_variant") { p.colors.m("outline_variant", (58, 58, 58), 0.55) } else { crate::draw::c(255, 255, 255, 20) };
+        Painter::pill(pm, x * s, y * s, w * s, ch * s, 16.0 * s, hair);
+        clear_inside(pm, (x + 1.0) * s, (y + 1.0) * s, (w - 2.0) * s, (ch - 2.0) * s, 15.0 * s);
+        Painter::pill(pm, (x + 1.0) * s, (y + 1.0) * s, (w - 2.0) * s, (ch - 2.0) * s, 15.0 * s, p.colors.card());
+    } else {
+        Painter::pill(pm, x * s, y * s, w * s, ch * s, 16.0 * s, p.colors.m("surface_container_high", (26, 26, 26), 1.0));
+    }
+    let (bx, by) = (x + PAD, y + PAD);
+    // its picture: an image, the app's icon on a tile, or a bell
+    Painter::pill(pm, bx * s, by * s, 40.0 * s, 40.0 * s, 14.0 * s, if n.critical { alpha(danger, 0.3) } else { control });
+    let pic = (!n.icon.is_empty()).then(|| {
+        let image = n.icon.starts_with('/');
+        let px = ((if image { 40.0 } else { 24.0 }) * s).round() as u32;
+        let got = if image { crate::wall::render(&std::path::PathBuf::from(&n.icon), px, px).and_then(|v| tiny_skia::Pixmap::from_vec(v, tiny_skia::IntSize::from_wh(px, px)?)) }
+                  else { ICONS.with(|c| { let mut c = c.borrow_mut(); if c.is_none() { *c = Some(crate::icons::Icons::new("#ffffff")); } c.as_mut()?.get(&n.icon, px).cloned() }) };
+        got.map(|g| (g, image))
+    }).flatten();
+    match pic {
+        Some((g, image)) => {
+            let off = if image { 0.0 } else { 8.0 };
+            let mut mask = tiny_skia::Mask::new(pm.width(), pm.height());
+            if image { if let Some(m) = &mut mask { crate::faces::round_mask(m, bx * s, by * s, 40.0 * s, 40.0 * s, 14.0 * s); } }
+            pm.draw_pixmap(((bx + off) * s).round() as i32, ((by + off) * s).round() as i32, g.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), if image { mask.as_ref() } else { None });
+        }
+        None => {
+            let g = crate::glyphs::icon(if n.critical { "priority_high" } else { "notifications" }).to_string();
+            let gw = p.width_k(&g, 20.0 * s, 1);
+            p.text_k(pm, &g, (bx + 20.0) * s - gw / 2.0, (by + 20.0) * s, 20.0 * s, text, 1);
+        }
+    }
+    // the app's name and the ×
+    let cx = x + PAD + 52.0;
+    let cw = col_w(w);
+    let app = if n.app.is_empty() { "Notification" } else { &n.app };
+    p.text_k(pm, app, cx * s, (by + 12.0) * s, 11.0 * s, sub, 0);
+    let (xx, xy) = (cx + cw - 24.0, by);
+    if hover_close { Painter::pill(pm, xx * s, xy * s, 24.0 * s, 24.0 * s, 8.0 * s, alpha(text, 0.08)); }
+    let g = crate::glyphs::icon("close").to_string();
+    let gw = p.width_k(&g, 16.0 * s, 1);
+    p.text_k(pm, &g, (xx + 12.0) * s - gw / 2.0, (xy + 12.0) * s, 16.0 * s, sub, 1);
+    // the summary, the body
+    let mut ty = by + 24.0 + 3.0;
+    for line in wrap_n(p, &n.summary, 13.0 * s, cw * s, 2, 5) {
+        p.text_k(pm, &line, cx * s, (ty + SUM_LINE / 2.0) * s, 13.0 * s, text, 5);
+        ty += SUM_LINE;
+    }
+    if !n.body.is_empty() {
+        ty += 3.0;
+        for line in wrap_n(p, &n.body, 12.0 * s, cw * s, if popup { 3 } else { 6 }, 0) {
+            p.text_k(pm, &line, cx * s, (ty + BODY_LINE / 2.0) * s, 12.0 * s, sub, 0);
+            ty += BODY_LINE;
+        }
+    }
+    boxes.push((xx, xy, 24.0, 24.0, n.id, Some("close".into())));
+    // its buttons
+    let mut ax = cx;
+    let ay = ty + 3.0 + 4.0;
+    for (key, label) in n.actions.iter().filter(|a| a.0 != "default").take(3) {
+        let lw = p.width_k(label, 11.0 * s, 0) / s;
+        let bw = lw + 24.0;
+        Painter::pill(pm, ax * s, ay * s, bw * s, 30.0 * s, 10.0 * s, selected);
+        p.text_k(pm, label, (ax + 12.0) * s, (ay + 15.0) * s, 11.0 * s, text, 0);
+        boxes.push((ax, ay, bw, 30.0, n.id, Some(key.clone())));
+        ax += bw + 6.0;
+    }
+    boxes.push((x, y, w, ch, n.id, None));
+    boxes
+}
+
+/// the popups, newest first; returns each card's boxes (logical)
 pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, notes: &[Note], hs: &[f32], hover: Option<u32>)
     -> Vec<(f32, f32, f32, f32, u32, Option<String>)> {
     canvas.fill(0);
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
-    let text = p.colors.text;
-    let sub = p.colors.m("on_surface_variant", (160, 160, 160), 1.0);
-    let card = p.colors.card();
-    let hair = if p.colors.roles.contains_key("outline_variant") { p.colors.m("outline_variant", (58, 58, 58), 0.55) } else { crate::draw::c(255, 255, 255, 20) };
-    let control = p.colors.m("surface_container_highest", (42, 42, 42), 1.0);
-    let danger = p.colors.m("error", (255, 180, 171), 1.0);
-    let selected = p.colors.m("secondary_container", (79, 79, 79), 1.0);
     let mut boxes = Vec::new();
     let mut y = 0.0;
     for (n, ch) in notes.iter().zip(hs) {
@@ -159,70 +236,10 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, notes: 
         let t = (n.born.elapsed().as_secs_f32() * 1000.0 / IN_MS).clamp(0.0, 1.0);
         let k = 1.0 - (1.0 - t).powi(3);
         let dy = -(1.0 - k) * (ch * 0.6 + 24.0).min(30.0);
-        let (x0, y0, cw, chh) = (0.0, (y + dy) * s, w as f32, ch * s);
-        // (the hairline edge, its inside cleared, then the card: one layer of see-through)
-        Painter::pill(&mut pm, x0, y0, cw, chh, 16.0 * s, hair);
-        clear_inside(&mut pm, x0 + s, y0 + s, cw - 2.0 * s, chh - 2.0 * s, 15.0 * s);
-        Painter::pill(&mut pm, x0 + s, y0 + s, cw - 2.0 * s, chh - 2.0 * s, 15.0 * s, card);
-        let (bx, by) = (PAD, y + dy + PAD);
-        // its picture: an image, the app's icon on a tile, or a bell
-        Painter::pill(&mut pm, bx * s, by * s, 40.0 * s, 40.0 * s, 14.0 * s, if n.critical { alpha(danger, 0.3) } else { control });
-        let pic = (!n.icon.is_empty()).then(|| {
-            let image = n.icon.starts_with('/');
-            let px = ((if image { 40.0 } else { 24.0 }) * s).round() as u32;
-            let got = if image { crate::wall::render(&std::path::PathBuf::from(&n.icon), px, px).and_then(|v| tiny_skia::Pixmap::from_vec(v, tiny_skia::IntSize::from_wh(px, px)?)) }
-                      else { ICONS.with(|c| { let mut c = c.borrow_mut(); if c.is_none() { *c = Some(crate::icons::Icons::new("#ffffff")); } c.as_mut()?.get(&n.icon, px).cloned() }) };
-            got.map(|g| (g, image))
-        }).flatten();
-        match pic {
-            Some((g, image)) => {
-                let off = if image { 0.0 } else { 8.0 };
-                let mut mask = tiny_skia::Mask::new(w, h);
-                if image { if let Some(m) = &mut mask { crate::faces::round_mask(m, bx * s, by * s, 40.0 * s, 40.0 * s, 14.0 * s); } }
-                pm.draw_pixmap(((bx + off) * s).round() as i32, ((by + off) * s).round() as i32, g.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), if image { mask.as_ref() } else { None });
-            }
-            None => {
-                let g = crate::glyphs::icon(if n.critical { "priority_high" } else { "notifications" }).to_string();
-                let gw = p.width_k(&g, 20.0 * s, 1);
-                p.text_k(&mut pm, &g, (bx + 20.0) * s - gw / 2.0, (by + 20.0) * s, 20.0 * s, text, 1);
-            }
-        }
-        // the app's name and the ×
-        let cx = COL_X;
-        let app = if n.app.is_empty() { "Notification" } else { &n.app };
-        p.text_k(&mut pm, app, cx * s, (by + 12.0) * s, 11.0 * s, sub, 0);
-        let (xx, xy) = (cx + col_w() - 24.0, by);
-        if hover == Some(n.id) { Painter::pill(&mut pm, xx * s, xy * s, 24.0 * s, 24.0 * s, 8.0 * s, alpha(text, 0.08)); }
-        let g = crate::glyphs::icon("close").to_string();
-        let gw = p.width_k(&g, 16.0 * s, 1);
-        p.text_k(&mut pm, &g, (xx + 12.0) * s - gw / 2.0, (xy + 12.0) * s, 16.0 * s, sub, 1);
-        // the summary, the body
-        let mut ty = by + 24.0 + 3.0;
-        for line in wrap_n(p, &n.summary, 13.0 * s, col_w() * s, 2, 5) {
-            p.text_k(&mut pm, &line, cx * s, (ty + SUM_LINE / 2.0) * s, 13.0 * s, text, 5);
-            ty += SUM_LINE;
-        }
-        if !n.body.is_empty() {
-            ty += 3.0;
-            for line in wrap_n(p, &n.body, 12.0 * s, col_w() * s, 3, 0) {
-                p.text_k(&mut pm, &line, cx * s, (ty + BODY_LINE / 2.0) * s, 12.0 * s, sub, 0);
-                ty += BODY_LINE;
-            }
-        }
-        boxes.push((0.0, y, W as f32, *ch, n.id, None));
-        boxes.insert(boxes.len() - 1, (xx, xy, 24.0, 24.0, n.id, Some("close".into())));
-        // its buttons
-        let buttons: Vec<&(String, String)> = n.actions.iter().filter(|a| a.0 != "default").take(3).collect();
-        let mut ax = cx;
-        let ay = ty + 3.0 + 4.0;
-        for (key, label) in buttons {
-            let lw = p.width_k(label, 11.0 * s, 0) / s;
-            let bw = lw + 24.0;
-            Painter::pill(&mut pm, ax * s, ay * s, bw * s, 30.0 * s, 10.0 * s, selected);
-            p.text_k(&mut pm, label, (ax + 12.0) * s, (ay + 15.0) * s, 11.0 * s, text, 0);
-            boxes.insert(boxes.len() - 1, (ax, ay, bw, 30.0, n.id, Some(key.clone())));
-            ax += bw + 6.0;
-        }
+        let mut b = draw_card(p, &mut pm, n, 0.0, y + dy, W as f32, *ch, s, true, hover == Some(n.id));
+        // (the boxes where it ends up)
+        for bx in &mut b { bx.1 -= dy; }
+        boxes.extend(b);
         // fading in with the drop (premultiplied)
         if k < 0.999 {
             let (wi, top, bottom) = (w as usize, (y * s).max(0.0) as usize, (((y + ch) * s) as usize).min(h as usize));
