@@ -3649,6 +3649,23 @@ impl App {
                 self.draw_settings();
                 return;
             }
+            // (a timed wallpaper's time: only a real one, written 07:30)
+            prefs::Do::Write(key, value) if key.starts_with("pltime:") => {
+                let i: usize = key[7..].parse().unwrap_or(usize::MAX);
+                let t = value.as_str().unwrap_or("").trim().to_string();
+                if let Some((h, m)) = t.split_once(':') {
+                    if let (Ok(h), Ok(m)) = (h.parse::<u32>(), m.parse::<u32>()) {
+                        if h < 24 && m < 60 {
+                            let mut l = settings::get("wallpaper.playlist.times").as_array().cloned().unwrap_or_default();
+                            if let Some(e) = l.get_mut(i) { e["at"] = format!("{h:02}:{m:02}").into(); }
+                            settings::write("wallpaper.playlist.times", serde_json::Value::Array(l));
+                        }
+                    }
+                }
+                if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+                self.draw_settings();
+                return;
+            }
             // (your own idle actions: one's after / command / when back, idle.actions)
             prefs::Do::Write(key, value) if key.starts_with("idleact:") => {
                 let rest = &key[8..];
@@ -3789,6 +3806,19 @@ impl App {
                     "lock" => { self.close_settings(); self.lock_now(); return; }
                     "location.ip" => { self.find_place(None); }
                     "welcome" => { self.close_settings(); self.start_welcome(0); return; }
+                    "pl.add" => {
+                        let mut l = settings::get("wallpaper.playlist.times").as_array().cloned().unwrap_or_default();
+                        let ((h, m, _), _, _) = stats::clock_parts();
+                        let path = wallpick::current().unwrap_or_default();
+                        l.push(serde_json::json!({ "at": format!("{h:02}:{m:02}"), "path": path }));
+                        settings::write("wallpaper.playlist.times", serde_json::Value::Array(l));
+                    }
+                    a if a.starts_with("pl.remove:") => {
+                        let i: usize = a[10..].parse().unwrap_or(usize::MAX);
+                        let mut l = settings::get("wallpaper.playlist.times").as_array().cloned().unwrap_or_default();
+                        if i < l.len() { l.remove(i); }
+                        settings::write("wallpaper.playlist.times", serde_json::Value::Array(l));
+                    }
                     "idle.add" => {
                         let mut l = settings::get("idle.actions").as_array().cloned().unwrap_or_default();
                         let n = l.len() + 1;

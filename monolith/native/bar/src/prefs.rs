@@ -390,6 +390,18 @@ fn keys_section(tab: &str) -> &'static str {
 const KEY_SECTIONS: &[&str] = &["Apps", "Monolith", "Windows", "Sizes", "Workspaces", "Monitors", "Media, volume and brightness", "Screenshots", "Zoom", "Session"];
 
 fn dyn_rows(page: &str) -> Vec<&'static Row> {
+    if page == "WallPlaylist" {
+        let v = load();
+        let pl = &v["wallpaper"]["playlist"];
+        if pl["on"].as_bool() != Some(true) || pl["mode"].as_str() != Some("times") { return Vec::new(); }
+        let mut out = vec![intern_row(Row { page: "WallPlaylist", key: "", def: Lit::Null, icon: "add_alarm", title: "Add a time", desc: "Uses the wallpaper you have now; pick another one first to use that", ctl: Ctl::Button { label: "Add", act: "pl.add" }, show: Show::Always })];
+        for (i, e) in pl["times"].as_array().into_iter().flatten().enumerate() {
+            let file = e["path"].as_str().unwrap_or("").rsplit('/').next().unwrap_or("").to_string();
+            out.push(intern_row(Row { page: "WallPlaylist", key: intern(&format!("pltime:{i}")), def: Lit::S(""), icon: "alarm", title: intern(e["at"].as_str().unwrap_or("—")), desc: intern(&file), ctl: Ctl::Field { placeholder: "07:30" }, show: Show::Always }));
+            out.push(intern_row(Row { page: "WallPlaylist", key: "", def: Lit::Null, icon: "delete", title: intern(e["at"].as_str().unwrap_or("—")), desc: "Take this time away", ctl: Ctl::Button { label: "Remove", act: intern(&format!("pl.remove:{i}")) }, show: Show::Always }));
+        }
+        return out;
+    }
     if page == "Idle" {
         let v = load();
         let acts = v["idle"]["actions"].as_array().cloned().unwrap_or_default();
@@ -715,6 +727,9 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if r.key == "desk:nobar" {
         return Value::String(match get(v, "desktop.noBar").as_array() { Some(a) => a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", "), None => "firefox, librewolf, zen, brave-browser, chromium, google-chrome, vivaldi-stable, org.gnome.*, *discord*, *vesktop*, code, codium, *vscodium*, obsidian".into() });
     }
+    if let Some(i) = r.key.strip_prefix("pltime:") {
+        return Value::String(v["wallpaper"]["playlist"]["times"][i.parse::<usize>().unwrap_or(0)]["at"].as_str().unwrap_or("").into());
+    }
     if let Some(rest) = r.key.strip_prefix("idleact:") {
         let (i, what) = rest.split_once(':').unwrap_or(("0", ""));
         let a = &v["idle"]["actions"][i.parse::<usize>().unwrap_or(0)];
@@ -844,7 +859,7 @@ pub fn rows_of(v: &Value, niri: &serde_json::Map<String, Value>, page: &str) -> 
 /// how many of a page's settings aren't native yet (its rows by title, less those drawn here)
 fn rest_of(page: &str) -> usize {
     // (the shortcuts pages are all native: every shortcut is a row of its own)
-    if page == "Keybinds" || page == "Display" || page == "MiniBars" { return 0; }
+    if page == "Keybinds" || page == "Display" || page == "MiniBars" || page == "WallPlaylist" { return 0; }
     let native: Vec<&str> = crate::prefs_data::ROWS.iter().chain(CUSTOM.iter()).filter(|r| r.page == page).map(|r| r.title).collect();
     let mut seen: Vec<&str> = Vec::new();
     crate::prefs_data::INDEX.iter().filter(|(p, t, _)| *p == page && !native.contains(t) && { let new = !seen.contains(t); seen.push(t); new }).count()
