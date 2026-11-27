@@ -2408,6 +2408,25 @@ impl App {
                     self.draw_settings();
                     return;
                 }
+                // (values that are stored another way than as they're shown)
+                let value = match key {
+                    "dock.iconTint" => if value.as_bool() == Some(true) { serde_json::Value::String(makepal::shell_dir().map(|d| makepal::compute(&prefs::load(), &d).accent).unwrap_or_default()) } else { "".into() },
+                    "dock.radius" => if value.as_bool() == Some(true) { 24.into() } else { (-1).into() },
+                    "software.appimages" | "sounds.customDir" => { let h = std::env::var("HOME").unwrap_or_default(); let t = value.as_str().unwrap_or("").trim().to_string(); if let Some(r) = t.strip_prefix('~') { format!("{h}{r}").into() } else { t.into() } }
+                    _ => value,
+                };
+                // (a screen's bar or dock: the list of screens without one)
+                if let Some((which, name)) = key.strip_prefix("hide:").and_then(|k| k.split_once('|')) {
+                    let list_key = if which == "bar" { "bar.hiddenScreens" } else { "dock.hiddenScreens" };
+                    let mut l: Vec<String> = settings::get(list_key).as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
+                    l.retain(|x| x != name);
+                    if value.as_bool() == Some(false) { l.push(name.to_string()); }
+                    settings::write(list_key, serde_json::json!(l));
+                    (self.pinned, self.hidden_screens) = bar_settings();
+                    if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+                    self.draw_settings();
+                    return;
+                }
                 if key.starts_with("defapp:") { prefs::defapp_write(key, &value); if let Some(w) = &mut self.settings_win { w.st.refresh(); } self.draw_settings(); return; }
                 // (the last screen that's on stays on)
                 if key.starts_with("niri-off:output") && value.as_bool() == Some(false) {
@@ -2440,6 +2459,33 @@ impl App {
                     "wallpaper.pick" => { self.close_settings(); if let Some(o) = out { self.toggle_picker(&o); } return; }
                     "wallpaper.next" => { let sc: Vec<String> = self.bars.iter().map(|b| b.name.clone()).collect(); self.playlist.next_now(&sc); }
                     "lock" => { self.close_settings(); self.lock_now(); return; }
+                    "keys" => { self.close_settings(); if let Some(o) = out { self.toggle_launcher(&o, launcher::Kind::Keys); } return; }
+                    "appimages" => { self.close_settings(); if let Some(o) = out { self.toggle_appimages(&o); } return; }
+                    "fastfetch.new" => { if let Some(d) = makepal::shell_dir() { let _ = std::process::Command::new("python3").arg(d.join("scripts/fastfetch.py")).arg("new").spawn(); } }
+                    "quick.drawKeys.reset" => { settings::unset("quick.drawKeys"); }
+                    "colours.reset" => {
+                        // (this colour theme's own colours and adjustments back: Look.resetColours/resetAdjust)
+                        let v = prefs::load();
+                        let picked = v["theme"]["palette"].as_str().unwrap_or("").to_string();
+                        let key = if picked.is_empty() { format!("style:{}", v["theme"]["style"].as_str().unwrap_or("material")) } else { picked };
+                        for k in ["theme.overrides", "theme.adjust"] {
+                            let mut m = settings::get(k);
+                            if let Some(o) = m.as_object_mut() { o.remove(&key); settings::write(k, m); }
+                        }
+                        self.makepal.request();
+                    }
+                    "profile.export" | "profile.import" => {
+                        // (a file picked with the system's file dialog, on a thread: it waits for you)
+                        let export = a == "profile.export";
+                        std::thread::spawn(move || {
+                            let args: Vec<&str> = if export { vec!["--file-selection", "--save", "--confirm-overwrite", "--title=Back up Monolith's settings", "--filename=monolith-backup.json"] } else { vec!["--file-selection", "--title=Bring back Monolith's settings", "--file-filter=*.json"] };
+                            let Ok(o) = std::process::Command::new("zenity").args(&args).output() else { let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Profiles", "That needs zenity (a file dialog)"]).spawn(); return };
+                            let path = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                            if path.is_empty() { return; }
+                            let msg = if export { profiles::export_to(&path) } else { profiles::import_from(&path) };
+                            let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Profiles", &msg.unwrap_or_else(|e| e)]).spawn();
+                        });
+                    }
                     "launches.reset" => { settings::write("launches", serde_json::json!({})); }
                     "search.hidden.reset" => { settings::write("search.hidden", serde_json::json!([])); }
                     "dock.pinned.reset" => { settings::unset("dock.pinned"); (self.pinned, self.hidden_screens) = bar_settings(); self.redraw_bars(); }

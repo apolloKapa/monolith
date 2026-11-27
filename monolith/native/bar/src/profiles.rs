@@ -100,8 +100,37 @@ pub fn cli(args: &[String]) -> i32 {
         (None | Some("list"), _) => { for (n, _) in list() { println!("{n}"); } 0 }
         (Some("save"), Some(n)) => say(save(n, !args.iter().any(|a| a == "--no-wallpaper")), "Saved"),
         (Some("apply"), Some(n)) => say(apply(n), "Switched"),
+        (Some("export"), Some(f)) => match export_to(f) { Ok(m) => { println!("{m}"); 0 } Err(e) => { eprintln!("{e}"); 1 } },
+        (Some("import"), Some(f)) => match import_from(f) { Ok(m) => { println!("{m}"); 0 } Err(e) => { eprintln!("{e}"); 1 } },
         (Some("remove"), Some(n)) => if remove(n) { 0 } else { eprintln!("No profile called {n}"); 1 },
         (Some(n), None) => say(apply(n), "Switched"),
         _ => { eprintln!("monolith-bar profile [list | save <name> | apply <name> | remove <name>]"); 2 }
     }
+}
+
+/// a backup: the look as a profile file of its own, wherever you picked
+pub fn export_to(path: &str) -> Result<String, String> {
+    save("Backup", true)?;
+    let from = file_of("Backup");
+    std::fs::copy(&from, path).map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_file(from);
+    crate::settings::unset("profile.current");
+    Ok(format!("Backed up to {path}"))
+}
+
+/// a backup, a profile or a next.json brought back (what you have now saved as a profile first)
+pub fn import_from(path: &str) -> Result<String, String> {
+    let t = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let v: Value = serde_json::from_str(&t).map_err(|_| "That isn't a Monolith backup".to_string())?;
+    if !v.is_object() { return Err("That isn't a Monolith backup".into()); }
+    save("Before the backup", true)?;
+    // (a profile file has its settings under "data"; a next.json is them)
+    let mut j = if v.get("data").is_some_and(|d| d.is_object()) { v } else { json!({ "wallpaper": true, "data": v }) };
+    j["name"] = ".import".into();
+    let tmp = file_of(".import");
+    if !crate::secure::write_private(&tmp, serde_json::to_string(&j).unwrap_or_default().as_bytes()) { return Err("Couldn't read it in".into()); }
+    let r = apply(".import");
+    let _ = std::fs::remove_file(&tmp);
+    crate::settings::unset("profile.current");
+    r.map(|_| "Brought back; what you had is the profile “Before the backup”".to_string())
 }
