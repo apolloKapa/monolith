@@ -275,6 +275,7 @@ dependencies = [
  "serde_json",
  "smithay-client-toolkit",
  "tiny-skia",
+ "wayland-protocols",
 ]
 
 [[package]]

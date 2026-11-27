@@ -11,15 +11,15 @@ use tiny_skia::{Color, FillRule, Paint, PathBuilder, PixmapMut, Transform};
 use crate::Model;
 
 /// a colour for this buffer (red and blue swapped)
-fn c(r: u8, g: u8, b: u8, a: u8) -> Color { Color::from_rgba8(b, g, r, a) }
+pub fn c(r: u8, g: u8, b: u8, a: u8) -> Color { Color::from_rgba8(b, g, r, a) }
 
-struct Colors { pill: Color, text: Color, dim: Color, faint: Color, accent: Color }
+pub struct Colors { pub pill: Color, pub text: Color, pub dim: Color, pub faint: Color, pub accent: Color }
 
 pub struct Painter {
     font: Option<Font>,
     icons: Option<Font>,
     glyphs: HashMap<(char, u32, bool), (Metrics, Vec<u8>)>,
-    colors: Colors,
+    pub colors: Colors,
 }
 
 fn load(path: &str) -> Option<Font> {
@@ -64,7 +64,7 @@ impl Painter {
         }
     }
 
-    fn glyph(&mut self, ch: char, px: f32, icon: bool) -> Option<&(Metrics, Vec<u8>)> {
+    pub fn glyph(&mut self, ch: char, px: f32, icon: bool) -> Option<&(Metrics, Vec<u8>)> {
         let key = (ch, (px * 4.0) as u32, icon);
         if !self.glyphs.contains_key(&key) {
             let f = if icon { self.icons.as_ref()? } else { self.font.as_ref()? };
@@ -74,12 +74,12 @@ impl Painter {
         self.glyphs.get(&key)
     }
 
-    fn width(&mut self, s: &str, px: f32) -> f32 {
+    pub fn width(&mut self, s: &str, px: f32) -> f32 {
         s.chars().map(|ch| self.glyph(ch, px, false).map_or(0.0, |(m, _)| m.advance_width)).sum()
     }
 
     /// text (or an icon) at x, centred on the bar's middle; returns where it ends
-    fn text(&mut self, pm: &mut PixmapMut, s: &str, mut x: f32, mid: f32, px: f32, col: Color, icon: bool) -> f32 {
+    pub fn text(&mut self, pm: &mut PixmapMut, s: &str, mut x: f32, mid: f32, px: f32, col: Color, icon: bool) -> f32 {
         let (asc, desc) = {
             let f = if icon { self.icons.as_ref() } else { self.font.as_ref() };
             f.and_then(|f| f.horizontal_line_metrics(px)).map_or((px * 0.8, -px * 0.2), |m| (m.ascent, m.descent))
@@ -114,7 +114,7 @@ impl Painter {
         x
     }
 
-    fn pill(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color) {
+    pub fn pill(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color) {
         let k = 0.5523 * r;
         let mut pb = PathBuilder::new();
         pb.move_to(x + r, y);
@@ -136,7 +136,7 @@ impl Painter {
     }
 
     /// the whole bar; returns where each workspace's dot is (in surface coordinates, for clicks)
-    pub fn paint(&mut self, canvas: &mut [u8], w: u32, h: u32, scale: f32, m: &Model) -> Vec<(f64, f64, u64)> {
+    pub fn paint(&mut self, canvas: &mut [u8], w: u32, h: u32, scale: f32, m: &Model) -> Vec<(f64, f64, crate::BarHit)> {
         canvas.fill(0);
         let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
         let (wf, hf) = (w as f32, h as f32);
@@ -158,7 +158,7 @@ impl Painter {
             let ww = if ws.active { long } else { dot };
             let col = if ws.active { accent } else if ws.has_windows { dim } else { faint };
             Self::pill(&mut pm, x, mid - dot / 2.0, ww, dot, dot / 2.0, col);
-            hits.push((((x - gap / 2.0) / scale) as f64, ((x + ww + gap / 2.0) / scale) as f64, ws.id));
+            hits.push((((x - gap / 2.0) / scale) as f64, ((x + ww + gap / 2.0) / scale) as f64, crate::BarHit::Workspace(ws.id)));
             x += ww + gap;
         }
 
@@ -174,6 +174,7 @@ impl Painter {
         for (ic, v, label) in &items { right_w += iw(self, *ic, label) + self.width(v, px) + 14.0 * scale; }
         let rx = wf - right_w;
         Self::pill(&mut pm, rx, 0.0, right_w, hf, r, pill);
+        hits.push(((rx / scale) as f64, (wf / scale) as f64, crate::BarHit::Hub));
         let mut x = rx + pad;
         for (ic, v, label) in &items {
             if self.glyph(*ic, ipx, true).is_some() {
