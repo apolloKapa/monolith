@@ -166,11 +166,10 @@ def write(state):
             out.append("monitor = %s, %s, %s, %s, transform, %d" % (name, s["mode"], pos, s["scale"], s.get("transform", 0)))
     write_underscan(state)
     hf.migrate()
-    new = not os.path.exists(hf.path("monitors"))
     hf.write("monitors", "\n".join(out) + "\n")
-    if new:
-        # (Hyprland watches the files it loaded: a new one is only read on a reload)
-        subprocess.run(["hyprctl", "reload"], capture_output=True, timeout=5)
+    # (a reload every time: Hyprland reads a new file only then, and a changed monitors file wasn't
+    # applied by its own watching, 0.57)
+    subprocess.run(["hyprctl", "reload"], capture_output=True, timeout=5)
 
 
 def write_underscan(state):
@@ -234,7 +233,7 @@ def main():
                 print(json.dumps({"ok": False, "error": "No screen " + name}))
                 return
             s = {"mode": "%dx%d@%.3f" % (m["width"], m["height"], m.get("refreshRate", 60)),
-                 "position": "%d %d" % (m.get("x", 0), m.get("y", 0)), "scale": round(m.get("scale", 1), 2),
+                 "position": "%d %d" % (m.get("x", 0), m.get("y", 0)), "scale": round(m.get("scale", 1), 6),
                  "transform": m.get("transform", 0), "off": bool(m.get("disabled"))}
             if m.get("disabled") and not m.get("width"):
                 s["mode"], s["position"] = "preferred", "auto"
@@ -247,7 +246,7 @@ def main():
             if len(g) >= 2:
                 s["position"] = "%s %s" % (g[0], g[1])
         elif key == "scale":
-            s["scale"] = round(float(value), 2)
+            s["scale"] = round(float(value), 10)  # (Hyprland wants it exact: 1.041667, not 1.04)
         elif key == "mirror":
             if value and value != name and value in live:
                 s["mirror"] = value

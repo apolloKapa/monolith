@@ -1822,7 +1822,7 @@ fn hypr_write(key: &str, val: &Value) -> bool {
         let (k, v) = match (key.starts_with("niri-off:"), what) {
             (true, _) => ("off", if on { "0".to_string() } else { "1".to_string() }),
             (false, "mode") => ("mode", text(val)),
-            (false, "scale") => ("scale", text(val)),
+            (false, "scale") => ("scale", hypr_scale(name, val.as_f64().unwrap_or(1.0))),
             // (niri's "x=10 y=0": Hyprland's "10 0")
             (false, "position") => ("position", text(val).split_whitespace().map(|p| p.split('=').next_back().unwrap_or("0").to_string()).collect::<Vec<_>>().join(" ")),
             _ => return false,
@@ -1838,4 +1838,25 @@ fn hypr_shown(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> bool
         match s { Show::Niri => true, Show::All(l) => l.iter().all(|x| go(v, niri, x)), other => shown(v, niri, other) }
     }
     if is_niri_key(r.key) || r.key.starts_with("border:") { go(v, niri, &r.show) } else { shown(v, niri, &r.show) }
+}
+
+/// a scale Hyprland takes for a screen: a multiple of 1/120 that leaves a whole number of pixels
+/// each way (it puts any other back to one that does: 1.05 on 1600 × 900 stays 1). From where the screen is now, the next such
+/// scale in the direction asked for; written to 6 places
+fn hypr_scale(name: &str, want: f64) -> String {
+    let o = outputs();
+    let m = &o[name];
+    let cur = m["logical"]["scale"].as_f64().unwrap_or(1.0);
+    // (its pixels: the mode's, else its size on screen times its scale, when there's no mode list)
+    let mode = m["current_mode"].as_u64().and_then(|i| m["modes"].get(i as usize));
+    let px = |k: &str| mode.and_then(|x| x[k].as_u64()).or_else(|| m["logical"][k].as_f64().map(|l| (l * cur).round() as u64)).filter(|v| *v > 0);
+    let (Some(w), Some(h)) = (px("width"), px("height")) else { return format!("{want:.2}") };
+    // (Hyprland's own test, in doubles exactly: 125/120 on 1600 × 900 gives 1535.9999…, so it's out)
+    let even = |p: u64, s: f64| { let l = p as f64 / s; l == l.round() };
+    let ok: Vec<f64> = (60..=360u64).map(|n| n as f64 / 120.0).filter(|s| even(w, *s) && even(h, *s)).collect();
+    let pick = if want > cur + 1e-6 { ok.iter().copied().find(|s| *s > cur + 1e-6) }
+        else if want < cur - 1e-6 { ok.iter().copied().rev().find(|s| *s < cur - 1e-6) }
+        else { None };
+    let s = pick.unwrap_or_else(|| ok.iter().copied().min_by(|a, b| (a - want).abs().total_cmp(&(b - want).abs())).unwrap_or(want));
+    format!("{s:.10}")
 }
