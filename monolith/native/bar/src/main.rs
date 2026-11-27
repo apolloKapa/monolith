@@ -2448,6 +2448,16 @@ impl App {
                     if let (Some(d), Some(name)) = (makepal::shell_dir(), value.as_str()) { if !name.is_empty() { let _ = std::process::Command::new("sh").arg(d.join("scripts/icon_theme.sh")).arg(name).status(); } }
                     if let Some(w) = &mut self.settings_win { w.st.refresh(); } self.draw_settings(); return;
                 }
+                // (an app started at login, or not: ~/.config/autostart, scripts/startup.py)
+                if let Some(id) = key.strip_prefix("startup:").map(String::from).or_else(|| (key == "startup-add").then(|| value.as_str().unwrap_or("").to_string())) {
+                    let on = key == "startup-add" || value.as_bool() == Some(true);
+                    if !id.is_empty() && id.chars().all(|c| c.is_alphanumeric() || "._-".contains(c)) {
+                        if let Some(d) = makepal::shell_dir() { let _ = std::process::Command::new("python3").arg(d.join("scripts/startup.py")).args(["set", &id, if on { "on" } else { "off" }]).status(); }
+                    }
+                    if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+                    self.draw_settings();
+                    return;
+                }
                 if key == "weather:city" { if let Some(q) = value.as_str() { self.find_place(Some(q.to_string())); } return; }
                 // (a screen's bar or dock: the list of screens without one)
                 if let Some((which, name)) = key.strip_prefix("hide:").and_then(|k| k.split_once('|')) {
@@ -2508,6 +2518,15 @@ impl App {
                             if let Some(o) = m.as_object_mut() { o.remove(&key); settings::write(k, m); }
                         }
                         self.makepal.request();
+                    }
+                    "profile.share" => {
+                        std::thread::spawn(|| {
+                            let Ok(o) = std::process::Command::new("zenity").args(["--file-selection", "--title=Import a Monolith profile", "--file-filter=*.json"]).output() else { return };
+                            let path = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                            if path.is_empty() { return; }
+                            let msg = profiles::share_in(&path).unwrap_or_else(|e| e);
+                            let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Profiles", &msg]).spawn();
+                        });
                     }
                     "profile.export" | "profile.import" => {
                         // (a file picked with the system's file dialog, on a thread: it waits for you)

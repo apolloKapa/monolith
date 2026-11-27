@@ -250,6 +250,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "BarLayout", key: "bar.vis.colour", def: Lit::S("accent"), icon: "palette", title: "Colour", desc: "", ctl: Ctl::Choice(&[(Lit::S("accent"), "Accent"), (Lit::S("primary"), "Primary"), (Lit::S("secondary"), "Secondary"), (Lit::S("tertiary"), "Tertiary"), (Lit::S("text"), "Text"), (Lit::S("white"), "White")]), show: Show::Always },
     Row { page: "BarLayout", key: "bar.vis.colour2", def: Lit::S(""), icon: "gradient", title: "Blend into", desc: "A second colour across the bars (none: one colour)", ctl: Ctl::Choice(&[(Lit::S(""), "None"), (Lit::S("accent"), "Accent"), (Lit::S("primary"), "Primary"), (Lit::S("secondary"), "Secondary"), (Lit::S("tertiary"), "Tertiary"), (Lit::S("text"), "Text"), (Lit::S("white"), "White")]), show: Show::Always },
     Row { page: "BarLayout", key: "", def: Lit::Null, icon: "tune", title: "What it hears", desc: "Input, sensitivity and frequencies are cava's settings, shared with the visualiser widgets", ctl: Ctl::Info, show: Show::Always },
+    Row { page: "Profiles", key: "", def: Lit::Null, icon: "share", title: "Share a profile", desc: "Someone's profile file into your list (it isn't switched to)", ctl: Ctl::Button { label: "Open…", act: "profile.share" }, show: Show::Always },
     Row { page: "General", key: "lyrics.online", def: Lit::B(true), icon: "lyrics", title: "Lyrics from the internet", desc: "The song's name goes to lrclib.net to find its lyrics", ctl: Ctl::Toggle, show: Show::Always },
 ];
 
@@ -274,7 +275,7 @@ pub fn dyn_opts(src: &str) -> &'static [(Lit, &'static str)] {
             }
             out
         }),
-        "profiles" | "screens" | "icons" => defapps().get(src).map_or(&[][..], |x| x.1),
+        "profiles" | "screens" | "icons" | "startup-add" => defapps().get(src).map_or(&[][..], |x| x.1),
         "fonts" => {
             static FONTS: OnceLock<Vec<(Lit, &'static str)>> = OnceLock::new();
             FONTS.get_or_init(|| {
@@ -346,6 +347,24 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
             out.push(intern_row(Row { page: "BarScreens", key: intern(&format!("hide:bar|{n}")), def: Lit::B(true), icon: "toolbar", title: "Bar on this screen", desc: intern(&n), ctl: Ctl::Toggle, show: Show::Always }));
             out.push(intern_row(Row { page: "BarScreens", key: intern(&format!("hide:dock|{n}")), def: Lit::B(true), icon: "dock_to_bottom", title: "Dock on this screen", desc: intern(&n), ctl: Ctl::Toggle, show: Show::Always }));
         }
+        return out;
+    }
+    if page == "Software" {
+        let Some(dir) = crate::makepal::shell_dir() else { return Vec::new() };
+        let apps: Vec<Value> = std::process::Command::new("python3").arg(dir.join("scripts/startup.py")).arg("apps").stderr(std::process::Stdio::null()).output().ok()
+            .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).and_then(|v| v.as_array().cloned()).unwrap_or_default();
+        let mut out = Vec::new();
+        let mut rest: Vec<(String, String)> = Vec::new();
+        for a in &apps {
+            let (Some(id), Some(name)) = (a["id"].as_str(), a["name"].as_str()) else { continue };
+            if a["on"].as_bool() == Some(true) {
+                out.push(intern_row(Row { page: "Software", key: intern(&format!("startup:{id}")), def: Lit::B(true), icon: "rocket_launch", title: "Startup apps", desc: intern(name), ctl: Ctl::Toggle, show: Show::Always }));
+            } else { rest.push((id.to_string(), name.to_string())); }
+        }
+        rest.sort_by_key(|x| x.1.to_lowercase());
+        rest.insert(0, (String::new(), "Pick one…".to_string()));
+        defapps().insert("startup-add".into(), (String::new(), intern_opts(rest)));
+        out.push(intern_row(Row { page: "Software", key: "startup-add", def: Lit::S(""), icon: "add_circle", title: "Start an app when you log in", desc: "", ctl: Ctl::DynChoice("startup-add"), show: Show::Always }));
         return out;
     }
     if page != "Display" || crate::hypr::here() { return Vec::new(); }
@@ -441,6 +460,8 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if let Some(name) = r.key.strip_prefix("hide:bar|") { return (!get(v, "bar.hiddenScreens").as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(name)))).into(); }
     if let Some(name) = r.key.strip_prefix("hide:dock|") { return (!get(v, "dock.hiddenScreens").as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(name)))).into(); }
     if r.key == "profile:apply" { return get(v, "profile.current").clone(); }
+    if r.key.starts_with("startup:") { return true.into(); }
+    if r.key == "startup-add" { return Value::String(String::new()); }
     if r.key == "icons:theme" { return defapps().get("icons").map_or(Value::String(String::new()), |x| Value::String(x.0.clone())); }
     if r.key == "weather:city" { return get(v, "weather.location.city").as_str().map_or(Value::String(String::new()), |c| Value::String(c.to_string())); }
     if r.key == "wpctl:source" {
@@ -1030,7 +1051,12 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     Painter::pill(&mut pm, cx * s, (mid - 18.0) * s, ctl_w * s, 36.0 * s, 10.0 * s, if editing.is_some() { highest } else { high });
                     if editing.is_some() { Painter::pill(&mut pm, (cx + 4.0) * s, (mid + 16.5) * s, (ctl_w - 8.0) * s, 1.5 * s, 0.0, accent); }
                     let shown_t = editing.clone().unwrap_or_else(|| val.as_str().unwrap_or("").to_string());
-                    let (t, col) = if shown_t.is_empty() { (placeholder.to_string(), sub) } else { (shown_t, text) };
+                    let (mut t, col) = if shown_t.is_empty() { (placeholder.to_string(), sub) } else { (shown_t, text) };
+                    // (longer than the box: its end, which is where you type)
+                    if p.width(&t, 12.5 * s) / s > ctl_w - 26.0 {
+                        while !t.is_empty() && p.width(&format!("…{t}"), 12.5 * s) / s > ctl_w - 26.0 { t.remove(0); }
+                        t = format!("…{t}");
+                    }
                     let end = p.text_k(&mut pm, &t, (cx + 12.0) * s, mid * s, 12.5 * s, col, 0) / s;
                     if editing.is_some() { Painter::pill(&mut pm, (if editing.as_deref() == Some("") { cx + 12.0 } else { end + 1.0 }) * s, (mid - 9.0) * s, 1.5 * s, 18.0 * s, 0.0, text); }
                     hits.push((cx, mid - 18.0, ctl_w, 36.0, Hit::Field(i)));

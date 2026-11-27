@@ -134,3 +134,17 @@ pub fn import_from(path: &str) -> Result<String, String> {
     crate::settings::unset("profile.current");
     r.map(|_| "Brought back; what you had is the profile “Before the backup”".to_string())
 }
+
+/// someone's profile file added to your list (not switched to), under its own name
+pub fn share_in(path: &str) -> Result<String, String> {
+    let t = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let mut v: Value = serde_json::from_str(&t).map_err(|_| "That isn't a Monolith profile".to_string())?;
+    if !v.get("data").is_some_and(|d| d.is_object()) { return Err("That isn't a Monolith profile".into()); }
+    let name = v["name"].as_str().map(|n| n.trim().to_string()).filter(|n| !n.is_empty() && !n.starts_with('.')).unwrap_or_else(|| "Shared".into());
+    // (only the look comes in: whatever personal things it may carry are taken out)
+    for p in PERSONAL.iter().chain(KEEP) { if let Some(d) = v.get_mut("data") { drop_path(d, p); } }
+    v["name"] = name.clone().into();
+    let text = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
+    if !crate::secure::write_private(&file_of(&name), text.as_bytes()) { return Err("Couldn't add it".into()); }
+    Ok(format!("“{name}” is in your profiles"))
+}
