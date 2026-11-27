@@ -14,6 +14,19 @@ pub const MARGIN: i32 = 11;     // the mini bars' distance from the screen's edg
 pub const DOCK_MARGIN: i32 = 9; // the taskbar's from the bottom
 const R: f32 = 16.0;            // their corners
 
+/// the mini bars' distance from the top, and their clock's pills: Desktop mode's, or (Desktop mode
+/// off) from your bar's height as the shell's BarClock makes them, round((height − 14) × 0.78)
+static MINI_TOP: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(MARGIN);
+static MINI_PILL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(38);
+pub fn mini_top() -> i32 { MINI_TOP.load(std::sync::atomic::Ordering::Relaxed) }
+pub fn set_minis(island_h: Option<u32>) {
+    use std::sync::atomic::Ordering::Relaxed;
+    match island_h {
+        Some(h) => { MINI_TOP.store(8, Relaxed); MINI_PILL.store((((h as f32) - 14.0) * 0.78).round().max(16.0) as u32, Relaxed); }
+        None => { MINI_TOP.store(MARGIN, Relaxed); MINI_PILL.store(38, Relaxed); }
+    }
+}
+
 /// a bar's pill: your surface at the panel opacity, a light edge (the shell's "solid" look)
 pub fn pill(p: &Painter, pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, s: f32) {
     // (the surface at the panel opacity; the style's edge, the accent at half; one layer each)
@@ -34,7 +47,7 @@ pub struct Bottom { pub cpu: u32, pub mem: u32, pub gpu: u32, pub apps: Vec<App>
     pub editing: bool, pub pinned_n: usize, pub drag: Option<(usize, f32)> }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Hit { Media, Stats, Gaming, Start, App(usize), Tray(usize), Notes, Net, Sound, Power, Workspace(u64), Clock, Unpin(usize), Pin(usize), Add, Done }
+pub enum Hit { Media, Stats, Gaming, Start, App(usize), Tray(usize), Notes, Net, Sound, Power, Workspace(u64), Clock, Unpin(usize), Pin(usize), Add, Done, Night, Awake, Shuffle, Keyboard }
 
 /// where the dragged one lands, and how far each other one moves aside (in slots)
 pub fn drop_index(b: &Bottom) -> Option<usize> {
@@ -182,7 +195,7 @@ thread_local! {
 }
 
 /// an app's icon (the theme's, a path), kept for the bar
-fn icon_of(a: &App, px: u32) -> Option<Pixmap> {
+pub fn icon_of(a: &App, px: u32) -> Option<Pixmap> {
     ICONS.with(|c| {
         let mut c = c.borrow_mut();
         if c.is_none() { *c = Some(crate::icons::Icons::new("#ffffff")); }
@@ -255,6 +268,9 @@ pub fn clock_layout(p: &mut Painter, canvas: Option<(&mut [u8], u32, u32)>, s: f
     let mid = h / 2.0;
     let (text, dim) = (p.colors.text, p.colors.dim);
     if let Some(pm) = pm.as_mut() { let w = pm.width() as f32; pill(p, pm, 0.0, 0.0, w, h, s); }
+    // (Desktop mode off: the bar's smaller words, as the shell's clock module has them)
+    let compact = MINI_PILL.load(std::sync::atomic::Ordering::Relaxed) < 38;
+    let (wpx, dpx) = if compact { (11.5 * s, 10.5 * s) } else { (13.0 * s, 12.0 * s) };
     let mut x = 22.0 * s;
     if let Some(wt) = weather {
         if let Some(pm) = pm.as_mut() { p.text(pm, &icon(weather_icon(wt.code, wt.day)).to_string(), x, mid, 17.0 * s, dim, true); }
@@ -262,27 +278,32 @@ pub fn clock_layout(p: &mut Painter, canvas: Option<(&mut [u8], u32, u32)>, s: f
         let t = format!("{}°C", wt.temp.round());
         // (cold blue, warm amber: the shell's tint of the temperature)
         let tint = if wt.temp < 18.0 { c(176, 214, 245, 255) } else if wt.temp > 26.0 { c(245, 210, 160, 255) } else { text };
-        if let Some(pm) = pm.as_mut() { p.text(pm, &t, x, mid, 13.0 * s, tint, false); }
-        x += p.width(&t, 13.0 * s) + 7.0 * s;
+        if let Some(pm) = pm.as_mut() { p.text(pm, &t, x, mid, wpx, tint, false); }
+        x += p.width(&t, wpx) + 7.0 * s;
         let d = describe(wt.code);
-        if let Some(pm) = pm.as_mut() { p.text(pm, d, x, mid, 13.0 * s, dim, false); }
-        x += p.width(d, 13.0 * s) + 20.0 * s;
+        if let Some(pm) = pm.as_mut() { p.text(pm, d, x, mid, wpx, dim, false); }
+        x += p.width(d, wpx) + 20.0 * s;
     }
-    let d = 38.0 * s;
+    let pill_px = MINI_PILL.load(std::sync::atomic::Ordering::Relaxed) as f32;
+    let d = pill_px * s;
+    // (Desktop mode's pills are round; the bar's are a little wider than tall, BarClock's)
+    let dw = if pill_px >= 38.0 { d } else { (d * 1.1).round() };
+    let fpx = if pill_px >= 38.0 { 20.0 * s } else { (pill_px * 0.6).round() * s };
     for (i, v) in [hms.0, hms.1, hms.2].iter().enumerate() {
         let t = format!("{v:02}");
         if let Some(pm) = pm.as_mut() {
-            Painter::pill(pm, x, mid - d / 2.0, d, d, d / 2.0, if i == 0 { p.colors.accent } else { p.colors.softer });
-            let tw = p.width(&t, 20.0 * s);
-            p.text(pm, &t, x + (d - tw) / 2.0, mid, 20.0 * s, if i == 0 { p.colors.ink } else { text }, false);
+            Painter::pill(pm, x, mid - d / 2.0, dw, d, d / 2.0, if i == 0 { p.colors.accent } else { p.colors.softer });
+            let tw = p.width(&t, fpx);
+            p.text(pm, &t, x + (dw - tw) / 2.0, mid, fpx, if i == 0 { p.colors.ink } else { text }, false);
         }
-        x += d + 3.0 * s;
+        x += dw + 3.0 * s;
     }
     x += 9.0 * s;
-    let dw = p.width(date.0, 12.0 * s).max(p.width(date.1, 12.0 * s));
+    let dw = p.width(date.0, dpx).max(p.width(date.1, dpx));
+    let off = if compact { 6.0 } else { 8.0 };
     if let Some(pm) = pm.as_mut() {
-        p.text(pm, date.0, x, mid - 8.0 * s, 12.0 * s, dim, false);
-        p.text(pm, date.1, x, mid + 9.0 * s, 12.0 * s, dim, false);
+        p.text(pm, date.0, x, mid - off * s, dpx, dim, false);
+        p.text(pm, date.1, x, mid + (off + 1.0) * s, dpx, dim, false);
     }
     x += dw + 22.0 * s;
     (x / s).ceil() as u32

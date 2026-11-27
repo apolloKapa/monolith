@@ -29,6 +29,8 @@ mod wellpage;
 mod cava;
 mod cc;
 mod desk;
+mod dock;
+mod island;
 mod faces;
 mod glyphs;
 mod startmenu;
@@ -147,7 +149,12 @@ struct Bar {
     left_at: Option<Instant>,
     minis: Vec<Mini>,
     wall: Wall,
+    /// Desktop mode off: the dock (your apps) on a surface of its own
+    dock: Option<DockSurf>,
 }
+
+/// the dock's surface (island.rs's bar has the rest)
+struct DockSurf { layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32), configured: bool, hidden: bool, hits: Vec<(f64, f64, desk::Hit)>, drawn: String }
 
 /// a mini bar (0: the workspaces, top left; 1: the clock, top right)
 struct Mini { layer: LayerSurface, width: u32, configured: bool, drawn: String, hits: Vec<(f64, f64, desk::Hit)>, pool: Option<SlotPool>,
@@ -460,6 +467,9 @@ struct App {
     /// your pinned apps (dock.pinned: id, icon)
     pinned: Vec<(String, String)>,
     hidden_screens: Vec<String>,
+    /// Desktop mode off: the bar's and the dock's settings (None: the taskbar)
+    island: Option<island::Spec>,
+    dock_spec: dock::Spec,
     qh: QueueHandle<App>,
 }
 
@@ -688,6 +698,8 @@ fn main() {
         avatar: avatar(),
         pinned: bar_settings().0,
         hidden_screens: bar_settings().1,
+        island: { let i = island::on().then(island::Spec::load); desk::set_minis(i.as_ref().map(|s| s.height)); i },
+        dock_spec: dock::Spec::load(),
         qh: qh.clone(),
     };
     // the Media page's player and audio
@@ -924,6 +936,7 @@ fn main() {
             app.place_widgets();
             (app.pinned, app.hidden_screens) = bar_settings();
             app.bar_show = settings::get("bar.show").as_str().unwrap_or("always").to_string();
+            app.island_settings();
             // (what the colours depend on changed: made again by the helper; the night light as set)
             let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
             let key = helper::palette_key(&v);
@@ -1144,6 +1157,7 @@ impl App {
     /// the taskbar away or back (auto-hide): "edge" away until touched, "dodge" away while a window
     /// is where it sits, "always" there; away, it keeps no room from the windows
     fn tuck_taskbar(&mut self, i: usize) {
+        if self.island.is_some() { return; }
         let mode = self.bar_show.clone();
         let menus = self.hub.as_ref().is_some_and(|h| h.p.closing.is_none()) || self.launcher.as_ref().is_some_and(|l| l.p.closing.is_none());
         let bar = &self.bars[i];
@@ -1198,6 +1212,7 @@ impl App {
     }
 
     fn draw(&mut self, i: usize) {
+        if self.island.is_some() { self.draw_minis(i); self.draw_island(i); self.draw_dock(i); return; }
         self.tuck_taskbar(i);
         self.draw_minis(i);
         let b = self.bottom();
@@ -1229,6 +1244,150 @@ impl App {
         bar.drawn = key;
     }
 
+    // ── Desktop mode off: the bar (island.rs) and the dock (dock.rs) ──
+
+    /// the settings read again: the bar's mode switched (the taskbar's surface set up the other
+    /// way), or its settings changed
+    fn island_settings(&mut self) {
+        let want = island::on().then(island::Spec::load);
+        let was = self.island.is_some();
+        self.dock_spec = dock::Spec::load();
+        if want.is_some() != was {
+            for b in &mut self.bars {
+                b.applied.clear();
+                b.configured = false;
+                b.drawn.clear();
+                b.dock = None;
+                if want.is_none() {
+                    // (the taskbar again: along the bottom)
+                    b.layer.set_layer(Layer::Top);
+                    b.layer.set_anchor(Anchor::BOTTOM);
+                    b.layer.set_margin(0, 0, desk::DOCK_MARGIN, 0);
+                    b.layer.set_exclusive_zone(if b.hidden { 0 } else { desk::H as i32 + desk::DOCK_MARGIN });
+                    b.layer.set_size(b.width.max(1), desk::H);
+                    b.layer.commit();
+                }
+            }
+        }
+        if want != self.island {
+            desk::set_minis(want.as_ref().map(|s| s.height));
+            for b in &mut self.bars {
+                b.drawn.clear(); b.applied.clear();
+                for m in &mut b.minis { m.drawn.clear(); if !m.tucked { m.layer.set_margin(desk::mini_top(), desk::MARGIN + 1, 0, desk::MARGIN); m.layer.commit(); } }
+            }
+        }
+        self.island = want;
+    }
+
+    fn island_data(&self, output_name: &str) -> island::Data {
+        let (hms, d1, d2) = stats::clock_parts();
+        let b = self.bottom();
+        island::Data {
+            cpu: self.stats.cpu, mem: self.stats.mem, gpu: self.stats.gpu, temp: self.stats.temp,
+            notes: b.notes, dnd: b.dnd, net: b.net, volume: b.volume,
+            game: self.game.is_some(), night: nightlight::NightLight::enabled(), awake: self.awake,
+            hms, date: (d1, d2), weather: self.status.weather.clone(),
+            ws: self.niri.workspaces.iter().filter(|w| w.output.as_deref() == Some(output_name)).cloned().collect(),
+            title: self.niri.focused_title(), media: if self.media.title.is_empty() { String::new() } else { self.media.title.clone() }, layout: self.niri.layout(),
+            battery: None, apps: b.apps, tray: b.tray,
+        }
+    }
+
+    fn draw_island(&mut self, i: usize) {
+        let Some(spec) = self.island.clone() else { return };
+        let name = self.bars[i].name.clone();
+        let hidden = spec.hidden.contains(&name);
+        let d = self.island_data(&name);
+        let tray: Vec<Option<&tiny_skia::Pixmap>> = self.tray.iter().filter(|t| !t.passive).map(|t| t.icon.as_ref()).collect();
+        let content = island::content_width(&mut self.painter, &spec, &d, &tray);
+        let bar = &mut self.bars[i];
+        let sw = self.outputs.info(&bar.output).and_then(|i| i.logical_size).map(|(w, _)| w as f64).unwrap_or(bar.wall.size.0 as f64);
+        let want_w = spec.width(sw, content);
+        // (its place: the edge, the gap, the room kept, its size; set again when one changed)
+        let key = format!("island|{}|{}|{}|{want_w}|{hidden}", spec.bottom, spec.height, spec.margin);
+        if bar.applied != key {
+            bar.applied = key;
+            bar.hidden = hidden;
+            bar.width = want_w;
+            bar.configured = false;
+            bar.drawn.clear();
+            bar.layer.set_layer(Layer::Top);
+            bar.layer.set_anchor(if spec.bottom { Anchor::BOTTOM } else { Anchor::TOP });
+            let m = spec.margin as i32;
+            bar.layer.set_margin(if spec.bottom { 0 } else { m }, 0, if spec.bottom { m } else { 0 }, 0);
+            bar.layer.set_exclusive_zone(if hidden { 0 } else { spec.reserve() });
+            bar.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+            if hidden { bar.layer.wl_surface().attach(None, 0, 0); } else { bar.layer.set_size(want_w, spec.height); }
+            bar.layer.commit();
+            return;
+        }
+        if hidden || !bar.configured { return; }
+        let key = format!("{d:?}|{}|{}", self.model.tray_rev, self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default());
+        if bar.drawn == key { return; }
+        let (w, h) = (bar.width as i32 * bar.scale, spec.height as i32 * bar.scale);
+        let Ok((buffer, canvas)) = self.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
+        let levels = self.levels.clone();
+        bar.hits = island::paint(&mut self.painter, canvas, w as u32, h as u32, bar.scale as f32, &spec, &d, &tray, &levels).into_iter().map(|(a, z, h)| (a as f64, z as f64, h)).collect();
+        let s = bar.layer.wl_surface();
+        s.set_buffer_scale(bar.scale);
+        s.damage_buffer(0, 0, w, h);
+        if buffer.attach_to(s).is_ok() { bar.layer.commit(); }
+        bar.drawn = key;
+    }
+
+    /// the dock: made on a screen that has it, away while a window is where it sits ("dodge")
+    fn draw_dock(&mut self, i: usize) {
+        let spec = self.dock_spec.clone();
+        let name = self.bars[i].name.clone();
+        let mut apps = self.bottom().apps;
+        if !spec.running { apps.truncate(self.pinned.len()); }
+        let want = spec.enabled && !spec.hidden.contains(&name) && !apps.is_empty();
+        if !want { self.bars[i].dock = None; return; }
+        let size = spec.size(apps.len());
+        let show = settings::get("dock.show").as_str().unwrap_or("always").to_string();
+        let (sw, sh) = self.outputs.info(&self.bars[i].output).and_then(|i| i.logical_size).map(|(w, h)| (w as f64, h as f64)).unwrap_or((1920.0, 1080.0));
+        let away = show == "dodge" && self.niri.overlaps(&name, (sw - size.0 as f64) / 2.0, sh - size.1 as f64 - spec.margin as f64, size.0 as f64, size.1 as f64);
+        if self.bars[i].dock.is_none() {
+            let surface = self.compositor.create_surface(&self.qh);
+            let layer = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Top, Some("monolith-native-dock"), Some(&self.bars[i].output));
+            layer.set_anchor(Anchor::BOTTOM);
+            layer.set_margin(0, 0, spec.margin as i32, 0);
+            layer.set_exclusive_zone(if spec.exclusive { (size.1 + spec.margin) as i32 } else { -1 });
+            layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+            layer.set_size(size.0, size.1);
+            layer.commit();
+            self.bars[i].dock = Some(DockSurf { layer, pool: None, size, configured: false, hidden: false, hits: Vec::new(), drawn: String::new() });
+            return;
+        }
+        let sc = self.bars[i].scale;
+        let Some(dk) = &mut self.bars[i].dock else { return };
+        if away != dk.hidden {
+            dk.hidden = away;
+            dk.drawn.clear();
+            if away { dk.layer.wl_surface().attach(None, 0, 0); dk.configured = false; dk.layer.commit(); return; }
+            // (unmapped, niri put it in the background: over the windows again)
+            dk.layer.set_layer(Layer::Top);
+            dk.layer.set_size(size.0, size.1);
+            dk.layer.commit();
+            return;
+        }
+        if dk.hidden { return; }
+        if size != dk.size { dk.size = size; dk.configured = false; dk.layer.set_size(size.0, size.1); dk.layer.commit(); return; }
+        if !dk.configured { return; }
+        let key = format!("{apps:?}|{spec:?}|{}", self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default());
+        if dk.drawn == key { return; }
+        let (w, h) = (size.0 as i32 * sc, size.1 as i32 * sc);
+        if dk.pool.is_none() { dk.pool = SlotPool::new((w * h * 4) as usize * 2, &self.shm).ok(); }
+        let Some(pool) = &mut dk.pool else { return };
+        let Ok((buffer, canvas)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
+        dk.hits = dock::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, &spec, &apps, None).into_iter().map(|(a, z, h)| (a as f64, z as f64, h)).collect();
+        let s = dk.layer.wl_surface();
+        s.set_buffer_scale(sc);
+        s.damage_buffer(0, 0, w, h);
+        if buffer.attach_to(s).is_ok() { dk.layer.commit(); }
+        dk.drawn = key;
+    }
+
     /// the mini bars at the top of a monitor
     fn draw_minis(&mut self, i: usize) {
         let ws: Vec<niri::Workspace> = self.niri.workspaces.iter().filter(|w| w.output.as_deref() == Some(self.bars[i].name.as_str())).cloned().collect();
@@ -1248,7 +1407,7 @@ impl App {
         for (m, t) in bar.minis.iter_mut().zip(&tucks) {
             if m.tucked != *t {
                 m.tucked = *t;
-                let top = if *t { 2 - desk::H as i32 } else { desk::MARGIN };
+                let top = if *t { 2 - desk::H as i32 } else { desk::mini_top() };
                 m.layer.set_margin(top, desk::MARGIN + 1, 0, desk::MARGIN);
                 m.layer.commit();
             }
@@ -1324,7 +1483,7 @@ impl App {
             ml.set_anchor(anchor);
             ml.set_size(40, desk::H);
             ml.set_exclusive_zone(-1);
-            ml.set_margin(desk::MARGIN, desk::MARGIN + 1, 0, desk::MARGIN);
+            ml.set_margin(desk::mini_top(), desk::MARGIN + 1, 0, desk::MARGIN);
             ml.set_keyboard_interactivity(KeyboardInteractivity::None);
             ml.commit();
             let place = if anchor.contains(Anchor::LEFT) { "top-left" } else if anchor.contains(Anchor::RIGHT) { "top-right" } else { "top" };
@@ -1338,7 +1497,7 @@ impl App {
         wl.set_keyboard_interactivity(KeyboardInteractivity::None);
         wl.commit();
         let wall = Wall { layer: wl, size: (0, 0), path: None, pool: None };
-        self.bars.push(Bar { output, name, layer, width: 600, scale, configured: false, drawn: String::new(), hits: Vec::new(), hidden, tucked: false, hovered: false, applied: String::new(), extra: 0, edge: None, edge_hovered: false, left_at: None, minis, wall });
+        self.bars.push(Bar { output, name, layer, width: 600, scale, configured: false, drawn: String::new(), hits: Vec::new(), hidden, tucked: false, hovered: false, applied: String::new(), extra: 0, edge: None, edge_hovered: false, left_at: None, minis, wall, dock: None });
     }
 
     /// a monitor's wallpaper decoded (on a thread) when its picture isn't the one shown
@@ -1982,9 +2141,12 @@ impl App {
     fn drop_panel(&mut self, output: &wl_output::WlOutput, cx: f64, ns: &str, size: (u32, u32)) -> Panel {
         let screen = self.bars.iter().find(|b| &b.output == output).map(|b| b.wall.size).unwrap_or((1920, 1080));
         let left = (cx - size.0 as f64 / 2.0).clamp(12.0, (screen.0 as f64 - size.0 as f64 - 12.0).max(12.0)) as i32;
-        let p = self.make_panel(output, ns, Layer::Overlay, Anchor::BOTTOM | Anchor::LEFT, size, (0, 0), KeyboardInteractivity::OnDemand);
+        // (under the bar at the top, over it at the bottom)
+        let top = self.island.as_ref().is_some_and(|s| !s.bottom);
+        let gap = self.island.as_ref().map_or(desk::H as i32 + desk::DOCK_MARGIN, |s| s.reserve()) + 4;
+        let p = self.make_panel(output, ns, Layer::Overlay, if top { Anchor::TOP | Anchor::LEFT } else { Anchor::BOTTOM | Anchor::LEFT }, size, (0, 0), KeyboardInteractivity::OnDemand);
         p.layer.set_exclusive_zone(-1);
-        p.layer.set_margin(0, 0, desk::H as i32 + desk::DOCK_MARGIN + 4, left);
+        if top { p.layer.set_margin(gap, 0, 0, left); } else { p.layer.set_margin(0, 0, gap, left); }
         p.layer.commit();
         p
     }
@@ -3546,6 +3708,11 @@ impl LayerShellHandler for App {
             self.draw(i);
             return;
         }
+        if let Some(i) = self.bars.iter().position(|b| b.dock.as_ref().is_some_and(|d| &d.layer == layer)) {
+            if let Some(d) = &mut self.bars[i].dock { d.configured = true; d.drawn.clear(); if c.new_size.0 > 0 { d.size = c.new_size; } }
+            self.draw_dock(i);
+            return;
+        }
         if let Some((i, k)) = self.bars.iter().enumerate().find_map(|(i, b)| b.minis.iter().position(|m| &m.layer == layer).map(|k| (i, k))) {
             let m = &mut self.bars[i].minis[k];
             m.configured = true;
@@ -3803,7 +3970,9 @@ impl PointerHandler for App {
                     }
                     else {
                         let found = self.bars.iter().find_map(|b| {
-                            let hits = if b.layer.wl_surface().id() == id { &b.hits } else { &b.minis.iter().find(|m| m.layer.wl_surface().id() == id)?.hits };
+                            let hits = if b.layer.wl_surface().id() == id { &b.hits }
+                                else if let Some(d) = b.dock.as_ref().filter(|d| d.layer.wl_surface().id() == id) { &d.hits }
+                                else { &b.minis.iter().find(|m| m.layer.wl_surface().id() == id)?.hits };
                             hits.iter().find(|(a, z, _)| x >= *a && x <= *z).map(|t| (t.2, b.output.clone()))
                         });
                         // (where on the screen the bell is: the taskbar is centred)
@@ -3839,6 +4008,10 @@ impl PointerHandler for App {
                             }
                             Some((desk::Hit::Add, out)) => { self.pin_pick = true; self.toggle_launcher(&out, launcher::Kind::Apps); self.pin_pick = true; }
                             Some((desk::Hit::Done, _)) => self.end_task_edit(),
+                            Some((desk::Hit::Night, _)) => { nightlight::NightLight::toggle(); self.redraw_bars(); }
+                            Some((desk::Hit::Awake, _)) => { self.awake = !self.awake; self.setup_idle(); self.redraw_bars(); }
+                            Some((desk::Hit::Shuffle, _)) => { let sc: Vec<String> = self.bars.iter().map(|b| b.name.clone()).collect(); self.playlist.next_now(&sc); }
+                            Some((desk::Hit::Keyboard, _)) => { let _ = std::process::Command::new("niri").args(["msg", "action", "switch-layout", "next"]).spawn(); }
                             Some((desk::Hit::Gaming, out)) => { if self.hub.as_ref().is_none_or(|h| h.p.closing.is_some()) { self.toggle_hub(&out); } self.hub_tab(3); }
                             // (a click beside the apps while arranging: done)
                             None => { if self.task_edit { self.end_task_edit(); } }
