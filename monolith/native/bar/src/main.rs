@@ -3403,6 +3403,17 @@ impl App {
                 self.draw_settings();
                 return;
             }
+            // (a mini bar's place, when it shows, its modules: bar.minis)
+            prefs::Do::Write(key, value) if key.starts_with("mini:") => {
+                let rest = &key[5..];
+                let (i, what) = rest.split_once(':').unwrap_or(("0", ""));
+                let mut l = settings::get("bar.minis").as_array().cloned().unwrap_or_default();
+                if let Some(m) = l.get_mut(i.parse::<usize>().unwrap_or(usize::MAX)) { m[what] = value; }
+                settings::write("bar.minis", serde_json::Value::Array(l));
+                if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+                self.draw_settings();
+                return;
+            }
             // (Quick access's edges: kept as a list)
             prefs::Do::Write("quick:edges", value) => {
                 let l: &[&str] = match value.as_str().unwrap_or("all") { "left" => &["left"], "right" => &["right"], "top" => &["top"], "bottom" => &["bottom"], "sides" => &["left", "right"], "topbottom" => &["top", "bottom"], _ => &["left", "right", "top", "bottom"] };
@@ -3523,6 +3534,20 @@ impl App {
                     "lock" => { self.close_settings(); self.lock_now(); return; }
                     "location.ip" => { self.find_place(None); }
                     "welcome" => { self.close_settings(); self.start_welcome(0); return; }
+                    "mini.add" => {
+                        // (a spot no other one has yet, if there is one)
+                        let mut l = settings::get("bar.minis").as_array().cloned().unwrap_or_default();
+                        let used: Vec<String> = l.iter().filter_map(|m| m["place"].as_str().map(String::from)).collect();
+                        let free = ["top-right", "top-left", "bottom-right", "bottom-left", "top", "bottom"].into_iter().find(|p| !used.iter().any(|u| u == p)).unwrap_or("top-right");
+                        l.push(serde_json::json!({ "place": free, "modules": ["clock"] }));
+                        settings::write("bar.minis", serde_json::Value::Array(l));
+                    }
+                    a if a.starts_with("mini.remove:") => {
+                        let i: usize = a[12..].parse().unwrap_or(usize::MAX);
+                        let mut l = settings::get("bar.minis").as_array().cloned().unwrap_or_default();
+                        if i < l.len() { l.remove(i); }
+                        settings::write("bar.minis", serde_json::Value::Array(l));
+                    }
                     "dock.edit" => { self.close_settings(); self.task_edit = true; self.redraw_bars(); return; }
                     "native.off" => { self.close_settings(); let _ = std::process::Command::new("sh").args(["-c", "monolith native off >/dev/null 2>&1 &"]).spawn(); return; }
                     "widgets.desktop" => { self.close_settings(); self.start_widedit(false); return; }

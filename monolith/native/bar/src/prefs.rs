@@ -382,6 +382,21 @@ fn keys_section(tab: &str) -> &'static str {
 const KEY_SECTIONS: &[&str] = &["Apps", "Monolith", "Windows", "Sizes", "Workspaces", "Monitors", "Media, volume and brightness", "Screenshots", "Zoom", "Session"];
 
 fn dyn_rows(page: &str) -> Vec<&'static Row> {
+    if page == "MiniBars" {
+        let v = load();
+        let n = v["bar"]["minis"].as_array().map_or(0, |a| a.len());
+        let mut out = vec![intern_row(Row { page: "MiniBars", key: "", def: Lit::Null, icon: "view_agenda", title: "Mini bars", desc: "Little bars of their own, each with the modules you put in it, in a corner or the middle of an edge", ctl: Ctl::Button { label: "Add a mini bar", act: "mini.add" }, show: Show::Always })];
+        const PLACES: &[(Lit, &str)] = &[(Lit::S("top-left"), "Top left"), (Lit::S("top"), "Top middle"), (Lit::S("top-right"), "Top right"), (Lit::S("bottom-left"), "Bottom left"), (Lit::S("bottom"), "Bottom middle"), (Lit::S("bottom-right"), "Bottom right")];
+        const SHOWS: &[(Lit, &str)] = &[(Lit::S("bar"), "Like the bar"), (Lit::S("always"), "Always"), (Lit::S("dodge"), "Dodge windows"), (Lit::S("edge"), "At the edge")];
+        for i in 0..n {
+            let t = intern(&format!("Mini bar {}", i + 1));
+            out.push(intern_row(Row { page: "MiniBars", key: intern(&format!("mini:{i}:place")), def: Lit::S("top-right"), icon: "picture_in_picture", title: t, desc: "Where it sits", ctl: Ctl::Choice(PLACES), show: Show::Always }));
+            out.push(intern_row(Row { page: "MiniBars", key: intern(&format!("mini:{i}:show")), def: Lit::S("bar"), icon: "visibility", title: t, desc: "When it shows", ctl: Ctl::Choice(SHOWS), show: Show::Always }));
+            out.push(intern_row(Row { page: "MiniBars", key: intern(&format!("mini:{i}:modules")), def: Lit::Null, icon: "widgets", title: t, desc: "What's in it", ctl: Ctl::Multi("minimods"), show: Show::Always }));
+            out.push(intern_row(Row { page: "MiniBars", key: "", def: Lit::Null, icon: "delete", title: t, desc: "Take it away", ctl: Ctl::Button { label: "Remove", act: intern(&format!("mini.remove:{i}")) }, show: Show::Always }));
+        }
+        return out;
+    }
     if page == "Keybinds" {
         let k = keys().lock().unwrap_or_else(|e| e.into_inner());
         let want = keys_section(&k.0);
@@ -586,6 +601,8 @@ pub fn multi_opts(src: &str) -> Vec<(String, String)> {
     match src {
         "stats" => [("cpu", "CPU"), ("mem", "Memory"), ("temp", "CPU °"), ("gpu", "GPU"), ("vram", "VRAM"), ("gtemp", "GPU °")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
         "captools" => [("copy", "Copy (Ctrl+C)"), ("edit", "Edit (E)"), ("pin", "Pin (P)"), ("text", "Text (T)"), ("qr", "QR code (Q)")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
+        m if m.starts_with("minimods") => ["workspaces", "clock", "weather", "media", "visualizer", "stats", "gaming", "tray", "notifications", "network", "sound", "power", "title", "keyboard", "battery", "search", "nightlight", "awake", "shuffle"]
+            .iter().map(|x| (x.to_string(), { let mut c = x.chars(); c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default() })).collect(),
         "ocr" => {
             // (tesseract's language packs, read once)
             static L: OnceLock<Vec<(String, String)>> = OnceLock::new();
@@ -602,6 +619,9 @@ pub fn multi_opts(src: &str) -> Vec<(String, String)> {
 
 /// the ones picked (bar.stats: a list; capture.tools: each on unless false; capture.ocr: "eng+deu")
 pub fn multi_on(v: &Value, key: &str) -> Vec<String> {
+    if let Some(i) = key.strip_prefix("mini:").and_then(|r| r.strip_suffix(":modules")).and_then(|n| n.parse::<usize>().ok()) {
+        return v["bar"]["minis"][i]["modules"].as_array().map(|a| a.iter().filter_map(|t| t.as_str().map(String::from)).collect()).unwrap_or_default();
+    }
     let x = get(v, key);
     match key {
         "capture.tools" => multi_opts("captools").into_iter().filter(|(id, _)| x[id.as_str()].as_bool() != Some(false)).map(|(id, _)| id).collect(),
@@ -617,6 +637,7 @@ pub fn multi_toggle(v: &Value, key: &str, id: &str) -> Value {
     match key {
         "capture.tools" => { let mut m = serde_json::Map::new(); for (t, _) in multi_opts("captools") { m.insert(t.clone(), on.contains(&t).into()); } Value::Object(m) }
         "capture.ocr" => Value::String(if on.is_empty() { "eng".into() } else { on.join("+") }),
+        k if k.starts_with("mini:") => Value::Array(on.into_iter().map(Value::String).collect()),
         _ => Value::Array(on.into_iter().map(Value::String).collect()),
     }
 }
@@ -661,6 +682,11 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if r.key == "profile:apply" { return get(v, "profile.current").clone(); }
     if let Some(k) = r.key.strip_prefix("bind:") { return Value::String(k.to_string()); }
     if r.key == "bind-add" { return Value::String(String::new()); }
+    if let Some(rest) = r.key.strip_prefix("mini:") {
+        let (i, what) = rest.split_once(':').unwrap_or(("0", ""));
+        let m = &v["bar"]["minis"][i.parse::<usize>().unwrap_or(0)];
+        return m[what].clone().as_str().map(|x| Value::String(x.into())).unwrap_or_else(|| Value::String(if what == "show" { "bar".into() } else { String::new() }));
+    }
     if r.key == "quick:edges" {
         let mut have: Vec<String> = get(v, "quick.edges").as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_else(|| vec!["left".into(), "right".into(), "top".into(), "bottom".into()]);
         have.sort();
@@ -778,7 +804,7 @@ pub fn rows_of(v: &Value, niri: &serde_json::Map<String, Value>, page: &str) -> 
 /// how many of a page's settings aren't native yet (its rows by title, less those drawn here)
 fn rest_of(page: &str) -> usize {
     // (the shortcuts pages are all native: every shortcut is a row of its own)
-    if page == "Keybinds" || page == "Display" { return 0; }
+    if page == "Keybinds" || page == "Display" || page == "MiniBars" { return 0; }
     let native: Vec<&str> = crate::prefs_data::ROWS.iter().chain(CUSTOM.iter()).filter(|r| r.page == page).map(|r| r.title).collect();
     let mut seen: Vec<&str> = Vec::new();
     crate::prefs_data::INDEX.iter().filter(|(p, t, _)| *p == page && !native.contains(t) && { let new = !seen.contains(t); seen.push(t); new }).count()
