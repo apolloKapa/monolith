@@ -7,6 +7,7 @@
 //!   monolith-bar msg launcher|hub  open or close one (for a keybind)
 
 mod balance;
+mod appimages;
 mod bright;
 mod check;
 mod helper;
@@ -206,6 +207,8 @@ struct HubWin { p: Panel, hits: Vec<(f32, f32, f32, f32, cc::Hit)>, hover: Optio
     wb_back: i64, wb_data: serde_json::Value, wb_hits: std::cell::RefCell<Vec<(f32, f32, f32, f32, wellpage::Hit)>>, wb_hover: Option<wellpage::Hit> }
 
 /// the settings, open
+struct AppImgWin { p: Panel, st: appimages::State, hits: Vec<(f32, f32, f32, f32, appimages::Hit)> }
+
 struct SetWin { p: Panel, st: prefs::Prefs, hits: Vec<(f32, f32, f32, f32, prefs::Hit)>, h: u32 }
 
 /// a desktop widget's surface
@@ -281,7 +284,7 @@ struct Popups {
     hover: Option<u32>,
 }
 
-enum Ipc { List(launcher::Kind), Hub, Cc(usize), Page(String), WallNext, DeskMax, AutoHide, Lock, Brightness(bright::Ask), Wallpapers, Settings }
+enum Ipc { List(launcher::Kind), Hub, Cc(usize), Page(String), WallNext, DeskMax, AutoHide, AppImages, Lock, Brightness(bright::Ask), Wallpapers, Settings }
 
 /// the lock screen while it's up: the lock itself, a surface on each monitor, what's typed
 struct LockWin {
@@ -356,6 +359,7 @@ struct App {
     widgets: Vec<WidgetWin>,
     widget_specs: String,
     settings_win: Option<SetWin>,
+    appimg_win: Option<AppImgWin>,
     media: widgets::Media,
     media_art: Option<(String, tiny_skia::Pixmap)>,
     media_feed: Arc<AtomicBool>,
@@ -589,6 +593,7 @@ fn main() {
         widgets: Vec::new(),
         widget_specs: String::new(),
         settings_win: None,
+        appimg_win: None,
         media: widgets::Media::default(),
         media_art: None,
         media_feed: Arc::new(AtomicBool::new(false)),
@@ -668,6 +673,8 @@ fn main() {
     }).expect("sound source");
     // the left/right balance, kept on the output it's set for (only when one is set)
     balance::watch();
+    // AppImages put in their folder: set up like installed apps
+    appimages::watch();
     // polkit's password requests (this shell is the session's agent)
     polkit::serve(polkit_tx);
     ev.handle().insert_source(polkit_rx, |e, _, app: &mut App| { if let channel::Event::Msg(m) = e { app.polkit_event(m); } }).expect("polkit source");
@@ -816,6 +823,7 @@ fn main() {
                 "wallpaper next" => Ipc::WallNext,
                 "desk maximize" => Ipc::DeskMax,
                 "autohide" => Ipc::AutoHide,
+                "appimages" => Ipc::AppImages,
                 b if b.starts_with("page ") => Ipc::Page(b[5..].trim().to_string()),
                 b if b.starts_with("settings ") => Ipc::Page(format!("settings {}", b[9..].trim())),
                 b if b.starts_with("brightness ") => match b[11..].trim().parse() { Ok(n) => Ipc::Brightness(bright::Ask::Set(n)), Err(_) => continue },
@@ -843,6 +851,7 @@ fn main() {
             if let Some(out) = app.focused_output() {
                 match m { Ipc::List(k) => app.toggle_launcher(&out, k), Ipc::Hub => app.toggle_hub(&out),
                     Ipc::Cc(t) => { if app.hub.as_ref().is_none_or(|h| h.p.closing.is_some()) { app.toggle_hub(&out); } app.hub_tab(t); }
+                    Ipc::AppImages => app.toggle_appimages(&out),
                     Ipc::Wallpapers => app.toggle_picker(&out), Ipc::Settings => { if app.settings_win.as_ref().is_some_and(|w| w.p.closing.is_none()) { app.close_settings(); } else { app.open_settings(&out, ""); } }
                     Ipc::Page(p) => { match p.strip_prefix("settings ") { Some(sec) => app.open_settings(&out, sec), None => { if !app.helpers.open(&p, "") { notify_missing(&p); } } } }
                     _ => {} }
@@ -2282,6 +2291,57 @@ impl App {
         self.show_settings(output, "");
     }
 
+    // ── AppImages ──
+
+    fn toggle_appimages(&mut self, output: &wl_output::WlOutput) {
+        if self.appimg_win.as_ref().is_some_and(|w| w.p.closing.is_none()) { self.close_appimages(); return; }
+        if let Some(w) = &mut self.appimg_win { w.p.gone(); }
+        self.close_hub(); self.close_launcher(); self.close_settings();
+        let p = self.make_panel(output, "monolith-native-appimages", Layer::Overlay, Anchor::empty(), (appimages::W, appimages::H), (0, 0), KeyboardInteractivity::OnDemand);
+        self.appimg_win = Some(AppImgWin { p, st: appimages::State { items: appimages::list(), scroll: 0.0, max_scroll: 0.0, confirm: None, hover: None }, hits: Vec::new() });
+    }
+
+    fn close_appimages(&mut self) {
+        if let Some(w) = &mut self.appimg_win { if w.p.closing.is_none() { w.p.closing = Some(Instant::now()); self.draw_appimages(); } }
+    }
+
+    fn draw_appimages(&mut self) {
+        let Some(w) = &mut self.appimg_win else { return };
+        if !w.p.configured { return; }
+        let progress = w.p.progress(150.0, 110.0);
+        if w.p.closing.is_some() && progress <= 0.0 { w.p.gone(); self.appimg_win = None; return; }
+        let sc = w.p.scale;
+        let (pw, ph) = (appimages::W as i32 * sc, appimages::H as i32 * sc);
+        if w.p.pool.len() < (pw * ph * 4) as usize { w.p.pool.resize((pw * ph * 4) as usize * 2).ok(); }
+        let Ok((buffer, canvas)) = w.p.pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Argb8888) else { return };
+        w.hits = appimages::paint(&mut self.painter, canvas, pw as u32, ph as u32, sc as f32, progress, &mut w.st);
+        let s = w.p.layer.wl_surface();
+        s.set_buffer_scale(sc);
+        s.damage_buffer(0, 0, pw, ph);
+        if w.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        if buffer.attach_to(s).is_ok() { w.p.layer.commit(); }
+    }
+
+    fn appimages_hit(&self, x: f64, y: f64) -> Option<appimages::Hit> {
+        let w = self.appimg_win.as_ref()?;
+        let (x, y) = (x as f32, y as f32);
+        w.hits.iter().find(|h| x >= h.0 && x <= h.0 + h.2 && y >= h.1 && y <= h.1 + h.3).map(|h| h.4)
+    }
+
+    fn press_appimages(&mut self, hit: appimages::Hit) {
+        use appimages::Hit::*;
+        let Some(w) = &mut self.appimg_win else { return };
+        match hit {
+            Close => { self.close_appimages(); return; }
+            Folder => { let f = appimages::folder(); let _ = std::fs::create_dir_all(&f); let _ = std::process::Command::new("xdg-open").arg(&f).spawn(); }
+            Sync => { appimages::sync(); w.st.items = appimages::list(); }
+            Remove(i) => { w.st.confirm = Some(i); }
+            Keep => { if let Some(i) = w.st.confirm.take() { if let Some(it) = w.st.items.get(i) { appimages::remove(&it.file, false); } w.st.items = appimages::list(); } }
+            Delete(i) => { w.st.confirm = None; if let Some(it) = w.st.items.get(i) { appimages::remove(&it.file, true); } w.st.items = appimages::list(); }
+        }
+        self.draw_appimages();
+    }
+
     /// Settings, native, at a page (a tab id, "" the first)
     fn show_settings(&mut self, output: &wl_output::WlOutput, at: &str) {
         if let Some(w) = &mut self.settings_win { if w.p.closing.is_none() { w.st = prefs::Prefs::new(at); self.draw_settings(); return; } w.p.gone(); }
@@ -2883,6 +2943,7 @@ impl CompositorHandler for App {
         else if self.polkit_win.as_ref().is_some_and(|n| n.p.layer.wl_surface() == surface) { self.draw_polkit(); }
         else if self.menu.as_ref().is_some_and(|m| m.p.layer.wl_surface() == surface) { self.draw_menu(); }
         else if self.settings_win.as_ref().is_some_and(|w| w.p.layer.wl_surface() == surface) { self.draw_settings(); }
+        else if self.appimg_win.as_ref().is_some_and(|w| w.p.layer.wl_surface() == surface) { self.draw_appimages(); }
         else if let Some(pk) = self.picker.as_mut().filter(|p| p.p.layer.wl_surface() == surface) {
             pk.frame_pending = false;
             if pk.dirty { self.draw_picker(); }
@@ -2947,6 +3008,7 @@ impl LayerShellHandler for App {
         if self.menu.as_ref().is_some_and(|m| &m.p.layer == layer || &m.p.cover == layer) { self.menu = None; }
         if self.picker.as_ref().is_some_and(|p| &p.p.layer == layer || &p.p.cover == layer) { self.picker = None; }
         if self.settings_win.as_ref().is_some_and(|w| &w.p.layer == layer || &w.p.cover == layer) { self.settings_win = None; }
+        if self.appimg_win.as_ref().is_some_and(|w| &w.p.layer == layer || &w.p.cover == layer) { self.appimg_win = None; }
     }
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface, c: LayerSurfaceConfigure, _: u32) {
         if let Some(i) = self.bars.iter().position(|b| b.edge.as_ref() == Some(layer)) {
@@ -3008,6 +3070,10 @@ impl LayerShellHandler for App {
         if let Some(p) = &mut self.popups {
             if &p.layer == layer { p.configured = true; self.draw_popups(); return; }
         }
+        if let Some(w) = &mut self.appimg_win {
+            if &w.p.cover == layer { fill_cover(&mut w.p, &c); return; }
+            if &w.p.layer == layer { w.p.configured = true; set_blur(&w.p, &self.compositor, 22); self.draw_appimages(); return; }
+        }
         if let Some(p) = &mut self.preview_win {
             if &p.cover == layer { fill_cover(p, &c); return; }
             if &p.layer == layer { p.configured = true; self.draw_preview(); return; }
@@ -3067,6 +3133,7 @@ impl KeyboardHandler for App {
         else if self.picker.is_some() { self.picker_key(&e); }
         else if self.launcher.is_some() { self.launcher_key(&e); }
         else if self.settings_win.as_ref().is_some_and(|w| w.p.closing.is_none()) { self.settings_key(&e); }
+        else if self.appimg_win.as_ref().is_some_and(|w| w.p.closing.is_none()) { if e.keysym == Keysym::Escape { if let Some(w) = &mut self.appimg_win { if w.st.confirm.take().is_none() { self.close_appimages(); } else { self.draw_appimages(); } } } }
         else if self.hub.as_ref().is_some_and(|h| h.tab == 5 && h.net.asking && h.net.open.is_some()) { self.net_key(&e); }
         else if e.keysym == Keysym::Escape { self.close_hub(); self.close_menu(); self.close_settings(); self.close_notes(); self.close_sys(); self.close_sound(); }
     }
@@ -3096,6 +3163,8 @@ impl PointerHandler for App {
             let on_menu = self.menu.as_ref().is_some_and(|m| m.p.layer.wl_surface().id() == id);
             let on_picker = self.picker.as_ref().is_some_and(|p| p.p.layer.wl_surface().id() == id);
             let on_settings = self.settings_win.as_ref().is_some_and(|w| w.p.layer.wl_surface().id() == id);
+            let on_appimg = self.appimg_win.as_ref().is_some_and(|w| w.p.layer.wl_surface().id() == id);
+            let on_cover = on_cover || self.appimg_win.as_ref().is_some_and(|w| w.p.cover.wl_surface().id() == id);
             let on_cover = on_cover || self.settings_win.as_ref().is_some_and(|w| w.p.cover.wl_surface().id() == id);
             let on_cover = on_cover || self.picker.as_ref().is_some_and(|p| p.p.cover.wl_surface().id() == id);
             let on_popups = self.popups.as_ref().is_some_and(|p| p.layer.wl_surface().id() == id);
@@ -3135,12 +3204,13 @@ impl PointerHandler for App {
                 }
                 PointerEventKind::Press { button: 0x110, .. } => {
                     if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("press at {x:.0},{y:.0} hits {:?}", self.bars.iter().find(|b| b.layer.wl_surface().id() == id).map(|b| &b.hits)); }
-                    if on_cover { self.close_hub(); self.close_launcher(); self.close_menu(); self.close_picker(); self.close_settings(); self.close_notes(); self.close_sys(); self.close_sound(); }
+                    if on_cover { self.close_hub(); self.close_launcher(); self.close_menu(); self.close_picker(); self.close_settings(); self.close_appimages(); self.close_notes(); self.close_sys(); self.close_sound(); }
                     else if on_notes { if let Some(h) = note_hit(self) { self.press_notes(h); } }
                     else if on_polkit { match polkit_hit { Some(polkit::Hit::Cancel) => self.polkit_finish(false), Some(polkit::Hit::Go) => self.polkit_submit(), None => {} } }
                     else if on_sound { if let Some(h) = sound_hit(self) { self.press_sound(h, x); } }
                     else if on_sys { if sys_hit(self) == Some(sysdrop::Hit::More) { let o = self.sysdrop.as_ref().map(|d| d.p.output.clone()); self.close_sys(); if let Some(o) = o { self.toggle_hub(&o); } } }
                     else if on_settings { if let Some(h) = self.settings_hit(x, y) { self.press_settings(h); } }
+                    else if on_appimg { if let Some(h) = self.appimages_hit(x, y) { self.press_appimages(h); } }
                     else if on_picker { if let Some(i) = tile_at(self) { self.pick_wall(i); } }
                     else if on_menu {
                         if let Some(i) = self.menu_row(y) {
@@ -3304,6 +3374,9 @@ impl PointerHandler for App {
                     } else if on_launcher {
                         let row = launcher_row(self);
                         if let Some(l) = &mut self.launcher { if l.hover != row { l.hover = row; self.draw_launcher(); } }
+                    } else if on_appimg {
+                        let h = self.appimages_hit(x, y);
+                        if let Some(w) = &mut self.appimg_win { if w.st.hover != h { w.st.hover = h; self.draw_appimages(); } }
                     } else if on_settings {
                         let h = self.settings_hit(x, y);
                         if let Some(w) = &mut self.settings_win { if w.st.hover != h { w.st.hover = h; self.draw_settings(); } }
@@ -3328,6 +3401,11 @@ impl PointerHandler for App {
                     if on_hub { if let Some(h) = &mut self.hub { if h.hover.is_some() && h.drag.is_none() { h.hover = None; self.draw_hub(); } } }
                     if on_launcher { if let Some(l) = &mut self.launcher { l.hover = None; } self.draw_launcher(); }
                     if on_popups { if let Some(p) = &mut self.popups { p.hover = None; } self.draw_popups(); }
+                }
+                PointerEventKind::Axis { vertical, .. } if on_appimg => {
+                    let dy = if vertical.absolute != 0.0 { vertical.absolute as f32 } else { vertical.discrete as f32 * 15.0 };
+                    if let Some(w) = &mut self.appimg_win { w.st.scroll = (w.st.scroll + dy * 2.0).clamp(0.0, w.st.max_scroll); }
+                    self.draw_appimages();
                 }
                 PointerEventKind::Axis { vertical, .. } if on_settings => {
                     let dy = if vertical.absolute != 0.0 { vertical.absolute as f32 } else { vertical.discrete as f32 * 15.0 };

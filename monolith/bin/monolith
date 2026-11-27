@@ -71,6 +71,7 @@ native_ipc() {
         "lock lock") "$(native_bin)" msg lock ;;
         "wallpaper next") "$(native_bin)" msg wallpaper next ;;
         "desk maximize") "$(native_bin)" msg desk maximize ;;
+        "appimages open") "$(native_bin)" msg appimages ;;
         "profile apply") "$(native_bin)" profile apply "$3" ;;
         "profile list") "$(native_bin)" profile list ;;
         brightness\ *) case "$2" in up|down) "$(native_bin)" msg "brightness $2" ;; set) "$(native_bin)" msg "brightness $3" ;; *) return 1 ;; esac ;;
