@@ -18,6 +18,7 @@ mod niri;
 mod notify;
 mod osd;
 mod palette;
+mod settings;
 mod stats;
 mod tray;
 mod wall;
@@ -135,6 +136,9 @@ impl Panel {
 
 struct HubWin { p: Panel, hits: Vec<(f32, f32, f32, f32, hub::Hit)>, hover: Option<hub::Hit>, drag: Option<f32>, last_set: Instant }
 
+/// the settings, open
+struct SetWin { p: Panel, vals: settings::Vals, hits: Vec<(f32, f32, f32, f32, settings::Hit)>, hover: Option<settings::Hit> }
+
 /// a desktop widget's surface
 struct WidgetWin {
     spec: widgets::Spec,
@@ -185,7 +189,7 @@ struct Popups {
     hover: Option<u32>,
 }
 
-enum Ipc { List(launcher::Kind), Hub, Lock, Brightness(bright::Ask), Wallpapers }
+enum Ipc { List(launcher::Kind), Hub, Lock, Brightness(bright::Ask), Wallpapers, Settings }
 
 /// the lock screen while it's up: the lock itself, a surface on each monitor, what's typed
 struct LockWin {
@@ -255,6 +259,7 @@ struct App {
     thumb_tx: channel::Sender<(usize, Option<tiny_skia::Pixmap>)>,
     widgets: Vec<WidgetWin>,
     widget_specs: String,
+    settings_win: Option<SetWin>,
     media: widgets::Media,
     media_art: Option<(String, tiny_skia::Pixmap)>,
     media_feed: Arc<AtomicBool>,
@@ -320,7 +325,7 @@ fn main() {
         history: Vec::new(),
         popups: None,
         bus: notify::serve(note_tx),
-        dnd: false,
+        dnd: settings::read().dnd,
         palette_stamp: palette::stamp(),
         wall_stamp: wall::stamp(),
         wall_tx,
@@ -341,6 +346,7 @@ fn main() {
         thumb_tx,
         widgets: Vec::new(),
         widget_specs: String::new(),
+        settings_win: None,
         media: widgets::Media::default(),
         media_art: None,
         media_feed: Arc::new(AtomicBool::new(false)),
@@ -435,7 +441,7 @@ fn main() {
             let m = match buf.trim() {
                 "launcher" => Ipc::List(launcher::Kind::Apps), "clipboard" => Ipc::List(launcher::Kind::Clipboard),
                 "emoji" => Ipc::List(launcher::Kind::Emoji), "power" => Ipc::List(launcher::Kind::Power), "keys" => Ipc::List(launcher::Kind::Keys),
-                "hub" => Ipc::Hub, "lock" => Ipc::Lock, "wallpaper" | "wallpapers" => Ipc::Wallpapers,
+                "hub" => Ipc::Hub, "lock" => Ipc::Lock, "wallpaper" | "wallpapers" => Ipc::Wallpapers, "settings" => Ipc::Settings,
                 "brightness up" => Ipc::Brightness(bright::Ask::Up), "brightness down" => Ipc::Brightness(bright::Ask::Down),
                 b if b.starts_with("brightness ") => match b[11..].trim().parse() { Ok(n) => Ipc::Brightness(bright::Ask::Set(n)), Err(_) => continue },
                 _ => continue,
@@ -449,7 +455,7 @@ fn main() {
             if let Ipc::Brightness(a) = m { let _ = app.bright.send(a); return; }
             if app.lock.is_some() { return; }
             if let Some(out) = app.focused_output() {
-                match m { Ipc::List(k) => app.toggle_launcher(&out, k), Ipc::Hub => app.toggle_hub(&out), Ipc::Wallpapers => app.toggle_picker(&out), _ => {} }
+                match m { Ipc::List(k) => app.toggle_launcher(&out, k), Ipc::Hub => app.toggle_hub(&out), Ipc::Wallpapers => app.toggle_picker(&out), Ipc::Settings => app.toggle_settings(&out), _ => {} }
             }
         }
     }).expect("ipc source");
@@ -832,11 +838,74 @@ impl App {
             Next => hub::act("playerctl", vec!["next".into()]),
             Toggle(0) => if let Some(on) = self.hub_data.wifi { hub::act("nmcli", vec!["radio".into(), "wifi".into(), (if on { "off" } else { "on" }).into()]); self.hub_data.wifi = Some(!on); },
             Toggle(1) => if let Some(on) = self.hub_data.bluetooth { hub::act("bluetoothctl", vec!["power".into(), (if on { "off" } else { "on" }).into()]); self.hub_data.bluetooth = Some(!on); },
-            Toggle(_) => { self.dnd = !self.dnd; if self.dnd { self.hide_popups(); } else { self.draw_popups(); } }
+            Toggle(_) => { let on = !self.dnd; self.set_dnd(on); settings::write("notifications.dnd", on.into()); }
             Clear => self.history.clear(),
             Note(i) => { if i < self.history.len() { self.history.remove(i); } }
         }
         self.draw_hub();
+    }
+
+    fn set_dnd(&mut self, on: bool) {
+        self.dnd = on;
+        if on { self.notes.retain(|n| n.critical); }
+        self.draw_popups();
+        self.draw_hub();
+    }
+
+    // ── settings ──
+
+    fn toggle_settings(&mut self, output: &wl_output::WlOutput) {
+        if self.settings_win.as_ref().is_some_and(|w| w.p.closing.is_none()) { self.close_settings(); return; }
+        if let Some(w) = &mut self.settings_win { w.p.gone(); }
+        self.close_hub(); self.close_launcher(); self.close_picker();
+        let p = self.make_panel(output, "monolith-native-settings", Layer::Overlay, Anchor::empty(), (settings::W, settings::H), (0, 0), KeyboardInteractivity::OnDemand);
+        self.settings_win = Some(SetWin { p, vals: settings::read(), hits: Vec::new(), hover: None });
+    }
+
+    fn close_settings(&mut self) {
+        if let Some(w) = &mut self.settings_win { if w.p.closing.is_none() { w.p.closing = Some(Instant::now()); self.draw_settings(); } }
+    }
+
+    fn draw_settings(&mut self) {
+        let Some(w) = &mut self.settings_win else { return };
+        if !w.p.configured { return; }
+        let progress = w.p.progress(150.0, 110.0);
+        if w.p.closing.is_some() && progress <= 0.0 { w.p.gone(); self.settings_win = None; return; }
+        let sc = w.p.scale;
+        let (pw, ph) = (settings::W as i32 * sc, settings::H as i32 * sc);
+        let Ok((buffer, canvas)) = w.p.pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Argb8888) else { return };
+        let view = settings::View { vals: &w.vals, hover: w.hover, memory_mb: settings::memory_mb() };
+        w.hits = settings::paint(&mut self.painter, canvas, pw as u32, ph as u32, sc as f32, progress, &view);
+        let s = w.p.layer.wl_surface();
+        s.set_buffer_scale(sc);
+        s.damage_buffer(0, 0, pw, ph);
+        if w.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        if buffer.attach_to(s).is_ok() { w.p.layer.commit(); }
+    }
+
+    fn settings_hit(&self, x: f64, y: f64) -> Option<settings::Hit> {
+        let w = self.settings_win.as_ref()?;
+        let (x, y) = (x as f32, y as f32);
+        w.hits.iter().find(|h| x >= h.0 && x <= h.0 + h.2 && y >= h.1 && y <= h.1 + h.3).map(|h| h.4)
+    }
+
+    fn press_settings(&mut self, hit: settings::Hit) {
+        use settings::Hit;
+        match hit {
+            Hit::Close => { self.close_settings(); return; }
+            Hit::Wallpaper => { let out = self.settings_win.as_ref().map(|w| w.p.output.clone()); self.close_settings(); if let Some(o) = out { self.toggle_picker(&o); } return; }
+            // (the Quickshell shell again: `monolith native off` restarts into it)
+            Hit::Quickshell => { let _ = std::process::Command::new("setsid").args(["-f", "monolith", "native", "off"]).spawn(); return; }
+            _ => {}
+        }
+        let Some(w) = &mut self.settings_win else { return };
+        if let Some((key, value)) = settings::apply(&mut w.vals, hit) {
+            settings::write(key, value);
+            self.wall_stamp = wall::stamp();
+            if key.starts_with("idle.") { self.setup_idle(); }
+            if key == "notifications.dnd" { let on = self.settings_win.as_ref().is_some_and(|w| w.vals.dnd); self.set_dnd(on); }
+        }
+        self.draw_settings();
     }
 
     // ── desktop widgets ──
@@ -1133,6 +1202,8 @@ impl App {
                 self.history.insert(0, n.clone());
                 self.history.truncate(30);
                 self.draw_hub();
+                // (Do not disturb: only critical ones pop up, the rest wait in the hub)
+                if self.dnd && !n.critical { return; }
                 if let Some(old) = self.notes.iter_mut().find(|o| o.id == n.id) { let born = old.born; *old = n; old.born = born; }
                 else { self.notes.insert(0, n); }
                 self.notes.truncate(5);
@@ -1157,7 +1228,7 @@ impl App {
 
     /// the popups' surface made, resized or let go as the notes come and go; then drawn
     fn draw_popups(&mut self) {
-        if self.notes.is_empty() || self.dnd { self.hide_popups(); return; }
+        if self.notes.is_empty() { self.hide_popups(); return; }
         let hs = notify::heights(&mut self.painter, &self.notes);
         let height = notify::total(&hs);
         if self.popups.is_none() {
@@ -1232,6 +1303,7 @@ impl CompositorHandler for App {
         else if self.popups.as_ref().is_some_and(|p| p.layer.wl_surface() == surface) { self.draw_popups(); }
         else if self.osd.as_ref().is_some_and(|o| o.layer.wl_surface() == surface) { self.draw_osd(); }
         else if self.menu.as_ref().is_some_and(|m| m.p.layer.wl_surface() == surface) { self.draw_menu(); }
+        else if self.settings_win.as_ref().is_some_and(|w| w.p.layer.wl_surface() == surface) { self.draw_settings(); }
         else if let Some(pk) = self.picker.as_mut().filter(|p| p.p.layer.wl_surface() == surface) {
             pk.frame_pending = false;
             if pk.dirty { self.draw_picker(); }
@@ -1295,6 +1367,7 @@ impl LayerShellHandler for App {
         if self.popups.as_ref().is_some_and(|p| &p.layer == layer) { self.popups = None; }
         if self.menu.as_ref().is_some_and(|m| &m.p.layer == layer || &m.p.cover == layer) { self.menu = None; }
         if self.picker.as_ref().is_some_and(|p| &p.p.layer == layer || &p.p.cover == layer) { self.picker = None; }
+        if self.settings_win.as_ref().is_some_and(|w| &w.p.layer == layer || &w.p.cover == layer) { self.settings_win = None; }
     }
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface, c: LayerSurfaceConfigure, _: u32) {
         if let Some(i) = self.bars.iter().position(|b| &b.layer == layer) {
@@ -1343,7 +1416,11 @@ impl LayerShellHandler for App {
         }
         if let Some(pk) = &mut self.picker {
             if &pk.p.cover == layer { fill_cover(&mut pk.p, &c); return; }
-            if &pk.p.layer == layer { pk.p.configured = true; set_blur(&pk.p, &self.compositor, 24); self.draw_picker(); }
+            if &pk.p.layer == layer { pk.p.configured = true; set_blur(&pk.p, &self.compositor, 24); self.draw_picker(); return; }
+        }
+        if let Some(w) = &mut self.settings_win {
+            if &w.p.cover == layer { fill_cover(&mut w.p, &c); return; }
+            if &w.p.layer == layer { w.p.configured = true; set_blur(&w.p, &self.compositor, 24); self.draw_settings(); }
         }
     }
 }
@@ -1370,7 +1447,7 @@ impl KeyboardHandler for App {
         if self.lock.is_some() { self.lock_key(&e); }
         else if self.picker.is_some() { self.picker_key(&e); }
         else if self.launcher.is_some() { self.launcher_key(&e); }
-        else if e.keysym == Keysym::Escape { self.close_hub(); self.close_menu(); }
+        else if e.keysym == Keysym::Escape { self.close_hub(); self.close_menu(); self.close_settings(); }
     }
     fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
         if self.lock.is_some() { if e.keysym == Keysym::BackSpace { self.lock_key(&e); } }
@@ -1392,6 +1469,8 @@ impl PointerHandler for App {
                 || self.menu.as_ref().is_some_and(|m| m.p.cover.wl_surface().id() == id);
             let on_menu = self.menu.as_ref().is_some_and(|m| m.p.layer.wl_surface().id() == id);
             let on_picker = self.picker.as_ref().is_some_and(|p| p.p.layer.wl_surface().id() == id);
+            let on_settings = self.settings_win.as_ref().is_some_and(|w| w.p.layer.wl_surface().id() == id);
+            let on_cover = on_cover || self.settings_win.as_ref().is_some_and(|w| w.p.cover.wl_surface().id() == id);
             let on_cover = on_cover || self.picker.as_ref().is_some_and(|p| p.p.cover.wl_surface().id() == id);
             let on_popups = self.popups.as_ref().is_some_and(|p| p.layer.wl_surface().id() == id);
             let on_widget = self.widgets.iter().position(|w| w.layer.wl_surface().id() == id);
@@ -1411,7 +1490,8 @@ impl PointerHandler for App {
                 }
                 PointerEventKind::Press { button: 0x110, .. } => {
                     if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("press at {x:.0},{y:.0} hits {:?}", self.bars.iter().find(|b| b.layer.wl_surface().id() == id).map(|b| &b.hits)); }
-                    if on_cover { self.close_hub(); self.close_launcher(); self.close_menu(); self.close_picker(); }
+                    if on_cover { self.close_hub(); self.close_launcher(); self.close_menu(); self.close_picker(); self.close_settings(); }
+                    else if on_settings { if let Some(h) = self.settings_hit(x, y) { self.press_settings(h); } }
                     else if on_picker { if let Some(i) = tile_at(self) { self.pick_wall(i); } }
                     else if on_menu {
                         if let Some(i) = self.menu_row(y) {
@@ -1463,6 +1543,9 @@ impl PointerHandler for App {
                     } else if on_launcher {
                         let row = launcher_row(self);
                         if let Some(l) = &mut self.launcher { if l.hover != row { l.hover = row; self.draw_launcher(); } }
+                    } else if on_settings {
+                        let h = self.settings_hit(x, y);
+                        if let Some(w) = &mut self.settings_win { if w.hover != h { w.hover = h; self.draw_settings(); } }
                     } else if let Some(wi) = on_widget {
                         let b = self.widgets[wi].buttons.iter().find(|b| (x as f32) >= b.0 && (x as f32) <= b.0 + b.2 && (y as f32) >= b.1 && (y as f32) <= b.1 + b.3).map(|b| b.4);
                         if self.widgets[wi].hover != b { self.widgets[wi].hover = b; self.draw_widget(wi); }
