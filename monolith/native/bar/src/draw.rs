@@ -66,13 +66,19 @@ impl Painter {
         Painter {
             font: font_file(&format!("{}:weight=medium", shell_font())).and_then(|p| load(&p)),
             icons,
-            emoji: emoji_file().and_then(|p| load(&p)),
+            emoji: None,
             glyphs: HashMap::new(),
             colors: crate::palette::load(),
         }
     }
 
     pub fn glyph(&mut self, ch: char, px: f32, icon: bool) -> Option<&(Metrics, Vec<u8>)> { self.glyph_k(ch, px, icon as u8) }
+
+    /// the emoji font, loaded for the emoji list only (all its outlines are ~20 MB) and let go after
+    pub fn emoji_font(&mut self, on: bool) {
+        if on && self.emoji.is_none() { self.emoji = emoji_file().and_then(|p| load(&p)); }
+        if !on && self.emoji.is_some() { self.emoji = None; self.glyphs.retain(|k, _| k.2 != 2); }
+    }
 
     /// a glyph of the text font (0), the icon font (1) or the emoji font (2)
     fn glyph_k(&mut self, ch: char, px: f32, k: u8) -> Option<&(Metrics, Vec<u8>)> {

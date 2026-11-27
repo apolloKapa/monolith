@@ -21,6 +21,7 @@ mod palette;
 mod stats;
 mod tray;
 mod wall;
+mod wallpick;
 
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -133,6 +134,24 @@ impl Panel {
 
 struct HubWin { p: Panel, hits: Vec<(f32, f32, f32, f32, hub::Hit)>, hover: Option<hub::Hit>, drag: Option<f32>, last_set: Instant }
 
+/// the wallpaper picker, open (its thumbnails made on a thread while it is)
+struct PickWin {
+    p: Panel,
+    list: Vec<std::path::PathBuf>,
+    thumbs: std::collections::HashMap<usize, Option<tiny_skia::Pixmap>>,
+    asked: std::collections::HashSet<usize>,
+    asks: std::sync::mpsc::Sender<(usize, std::path::PathBuf)>,
+    current: Option<String>,
+    sel: usize,
+    top_row: usize,
+    hover: Option<usize>,
+    tiles: Vec<(f32, f32, f32, f32, usize)>,
+    /// a frame asked for and not come yet: changes wait for it (one buffer a frame; drawn on
+    /// every thumbnail, faster than the compositor gave buffers back, the pool grew to 500 MB)
+    frame_pending: bool,
+    dirty: bool,
+}
+
 /// a tray app's menu, open
 struct MenuWin { p: Panel, key: String, entries: Vec<tray::Entry>, rows: Vec<(f32, f32, f32, f32, usize)>, hover: Option<usize> }
 
@@ -151,7 +170,7 @@ struct Popups {
     hover: Option<u32>,
 }
 
-enum Ipc { List(launcher::Kind), Hub, Lock, Brightness(bright::Ask) }
+enum Ipc { List(launcher::Kind), Hub, Lock, Brightness(bright::Ask), Wallpapers }
 
 /// the lock screen while it's up: the lock itself, a surface on each monitor, what's typed
 struct LockWin {
@@ -217,6 +236,8 @@ struct App {
     menu: Option<MenuWin>,
     /// where the last tray icon clicked is (its monitor, its middle along the bar)
     menu_at: Option<(wl_output::WlOutput, f64)>,
+    picker: Option<PickWin>,
+    thumb_tx: channel::Sender<(usize, Option<tiny_skia::Pixmap>)>,
     qh: QueueHandle<App>,
 }
 
@@ -249,6 +270,7 @@ fn main() {
     let (note_tx, note_rx) = channel::channel::<notify::Msg>();
     let (wall_tx, wall_rx) = channel::channel::<(String, std::path::PathBuf, u32, u32, Vec<u8>)>();
     let (auth_tx, auth_rx) = channel::channel::<bool>();
+    let (thumb_tx, thumb_rx) = channel::channel::<(usize, Option<tiny_skia::Pixmap>)>();
     let (bright_tx, bright_asks) = std::sync::mpsc::channel::<bright::Ask>();
     let (bright_lvl_tx, bright_lvl_rx) = channel::channel::<f32>();
     bright::run(bright_asks, bright_lvl_tx);
@@ -293,8 +315,14 @@ fn main() {
         tray_ev: None,
         menu: None,
         menu_at: None,
+        picker: None,
+        thumb_tx,
         qh: qh.clone(),
     };
+    // a wallpaper's thumbnail made
+    ev.handle().insert_source(thumb_rx, |e, _, app: &mut App| {
+        if let channel::Event::Msg((i, t)) = e { if let Some(pk) = &mut app.picker { pk.thumbs.insert(i, t); } app.draw_picker(); }
+    }).expect("thumbnail source");
 
     // the tray (when no one else has it)
     let (tray_tx, tray_rx) = channel::channel::<tray::Out>();
@@ -369,7 +397,7 @@ fn main() {
             let m = match buf.trim() {
                 "launcher" => Ipc::List(launcher::Kind::Apps), "clipboard" => Ipc::List(launcher::Kind::Clipboard),
                 "emoji" => Ipc::List(launcher::Kind::Emoji), "power" => Ipc::List(launcher::Kind::Power),
-                "hub" => Ipc::Hub, "lock" => Ipc::Lock,
+                "hub" => Ipc::Hub, "lock" => Ipc::Lock, "wallpaper" | "wallpapers" => Ipc::Wallpapers,
                 "brightness up" => Ipc::Brightness(bright::Ask::Up), "brightness down" => Ipc::Brightness(bright::Ask::Down),
                 b if b.starts_with("brightness ") => match b[11..].trim().parse() { Ok(n) => Ipc::Brightness(bright::Ask::Set(n)), Err(_) => continue },
                 _ => continue,
@@ -383,7 +411,7 @@ fn main() {
             if let Ipc::Brightness(a) = m { let _ = app.bright.send(a); return; }
             if app.lock.is_some() { return; }
             if let Some(out) = app.focused_output() {
-                match m { Ipc::List(k) => app.toggle_launcher(&out, k), Ipc::Hub => app.toggle_hub(&out), _ => {} }
+                match m { Ipc::List(k) => app.toggle_launcher(&out, k), Ipc::Hub => app.toggle_hub(&out), Ipc::Wallpapers => app.toggle_picker(&out), _ => {} }
             }
         }
     }).expect("ipc source");
@@ -771,6 +799,100 @@ impl App {
         self.draw_hub();
     }
 
+    // ── the wallpaper picker ──
+
+    fn toggle_picker(&mut self, output: &wl_output::WlOutput) {
+        if self.picker.as_ref().is_some_and(|p| p.p.closing.is_none()) { self.close_picker(); return; }
+        if let Some(pk) = &mut self.picker { pk.p.gone(); }
+        self.picker = None;
+        self.close_hub();
+        self.close_launcher();
+        let p = self.make_panel(output, "monolith-native-wallpapers", Layer::Overlay, Anchor::empty(), (wallpick::W, wallpick::H), (0, 0), KeyboardInteractivity::Exclusive);
+        let list = wallpick::list();
+        let current = wallpick::current();
+        // (the one in use chosen, in view)
+        let sel = current.as_ref().and_then(|c| list.iter().position(|p| p.to_string_lossy() == c.as_str())).unwrap_or(0);
+        let top_row = (sel / wallpick::COLS).saturating_sub(wallpick::rows_shown() / 2);
+        let (asks, rx) = std::sync::mpsc::channel();
+        wallpick::worker(rx, self.thumb_tx.clone());
+        self.picker = Some(PickWin { p, list, thumbs: Default::default(), asked: Default::default(), asks, current, sel, top_row, hover: None, tiles: Vec::new(), frame_pending: false, dirty: false });
+    }
+
+    fn close_picker(&mut self) {
+        if let Some(pk) = &mut self.picker { if pk.p.closing.is_none() { pk.p.closing = Some(Instant::now()); self.draw_picker(); } }
+    }
+
+    fn draw_picker(&mut self) {
+        let Some(pk) = &mut self.picker else { return };
+        if !pk.p.configured { return; }
+        if pk.frame_pending { pk.dirty = true; return; }
+        pk.dirty = false;
+        let progress = pk.p.progress(150.0, 110.0);
+        if pk.p.closing.is_some() && progress <= 0.0 {
+            pk.p.gone();
+            self.picker = None;
+            #[cfg(target_env = "gnu")]
+            unsafe { libc::malloc_trim(0); }
+            return;
+        }
+        let sc = pk.p.scale;
+        let (w, h) = (wallpick::W as i32 * sc, wallpick::H as i32 * sc);
+        let Ok((buffer, canvas)) = pk.p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
+        let view = wallpick::View { list: &pk.list, thumbs: &pk.thumbs, current: pk.current.as_deref(), sel: pk.sel, top_row: pk.top_row, hover: pk.hover };
+        let (tiles, shown) = wallpick::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, &view);
+        pk.tiles = tiles;
+        // (the thumbnails in view asked for, the ones a row on either side too)
+        let more = wallpick::COLS;
+        let from = shown.first().copied().unwrap_or(0).saturating_sub(more);
+        let to = (shown.last().copied().unwrap_or(0) + more + 1).min(pk.list.len());
+        for i in (from..to).rev() { if pk.asked.insert(i) { let _ = pk.asks.send((i, pk.list[i].clone())); } }
+        for &i in shown.iter().rev() { if !pk.thumbs.contains_key(&i) { let _ = pk.asks.send((i, pk.list[i].clone())); } }
+        let s = pk.p.layer.wl_surface();
+        s.set_buffer_scale(sc);
+        s.damage_buffer(0, 0, w, h);
+        s.frame(&self.qh, FrameCallbackData(s.clone()));
+        pk.frame_pending = true;
+        if pk.p.closing.is_none() && progress >= 1.0 { pk.dirty = false; } else { pk.dirty = true; }
+        if buffer.attach_to(s).is_ok() { pk.p.layer.commit(); }
+    }
+
+    /// that wallpaper set (both shells read the setting); on every monitor without its own
+    fn pick_wall(&mut self, i: usize) {
+        let Some(pk) = &mut self.picker else { return };
+        let Some(path) = pk.list.get(i).cloned() else { return };
+        if wallpick::set(&path) {
+            pk.current = Some(path.to_string_lossy().to_string());
+            pk.sel = i;
+            self.wall_stamp = wall::stamp();
+            for b in 0..self.bars.len() { self.load_wall(b); }
+        }
+        self.draw_picker();
+    }
+
+    fn picker_key(&mut self, e: &KeyEvent) {
+        let Some(pk) = &mut self.picker else { return };
+        let n = pk.list.len();
+        if n == 0 { if e.keysym == Keysym::Escape { self.close_picker(); } return; }
+        let cols = wallpick::COLS;
+        match e.keysym {
+            Keysym::Escape => { self.close_picker(); return; }
+            Keysym::Return | Keysym::KP_Enter => { let i = pk.sel; self.pick_wall(i); self.close_picker(); return; }
+            Keysym::Right => pk.sel = (pk.sel + 1).min(n - 1),
+            Keysym::Left => pk.sel = pk.sel.saturating_sub(1),
+            Keysym::Down => pk.sel = (pk.sel + cols).min(n - 1),
+            Keysym::Up => pk.sel = pk.sel.saturating_sub(cols),
+            Keysym::Page_Down => pk.sel = (pk.sel + cols * wallpick::rows_shown()).min(n - 1),
+            Keysym::Page_Up => pk.sel = pk.sel.saturating_sub(cols * wallpick::rows_shown()),
+            Keysym::Home => pk.sel = 0,
+            Keysym::End => pk.sel = n - 1,
+            _ => return,
+        }
+        let row = pk.sel / cols;
+        if row < pk.top_row { pk.top_row = row; }
+        if row >= pk.top_row + wallpick::rows_shown() { pk.top_row = row + 1 - wallpick::rows_shown(); }
+        self.draw_picker();
+    }
+
     // ── a tray app's menu ──
 
     fn open_menu(&mut self, key: String, entries: Vec<tray::Entry>) {
@@ -831,6 +953,7 @@ impl App {
         self.launcher = None;
         self.close_hub();
         let p = self.make_panel(output, "monolith-native-launcher", Layer::Overlay, Anchor::empty(), (launcher::W, launcher::H), (0, 0), KeyboardInteractivity::Exclusive);
+        self.painter.emoji_font(kind == launcher::Kind::Emoji);
         let apps = launcher::load(kind);
         let results = launcher::search(&apps, "");
         let icons = icons::Icons::new(&self.painter.colors.text_hex);
@@ -847,7 +970,14 @@ impl App {
         let Some(l) = &mut self.launcher else { return };
         if !l.p.configured { return; }
         let progress = l.p.progress(150.0, 110.0);
-        if l.p.closing.is_some() && progress <= 0.0 { l.p.gone(); self.launcher = None; return; }
+        if l.p.closing.is_some() && progress <= 0.0 {
+            l.p.gone();
+            self.launcher = None;
+            self.painter.emoji_font(false);
+            #[cfg(target_env = "gnu")]
+            unsafe { libc::malloc_trim(0); }
+            return;
+        }
         let sc = l.p.scale;
         let (w, h) = (launcher::W as i32 * sc, launcher::H as i32 * sc);
         let Ok((buffer, canvas)) = l.p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
@@ -995,6 +1125,10 @@ impl CompositorHandler for App {
         else if self.popups.as_ref().is_some_and(|p| p.layer.wl_surface() == surface) { self.draw_popups(); }
         else if self.osd.as_ref().is_some_and(|o| o.layer.wl_surface() == surface) { self.draw_osd(); }
         else if self.menu.as_ref().is_some_and(|m| m.p.layer.wl_surface() == surface) { self.draw_menu(); }
+        else if let Some(pk) = self.picker.as_mut().filter(|p| p.p.layer.wl_surface() == surface) {
+            pk.frame_pending = false;
+            if pk.dirty { self.draw_picker(); }
+        }
     }
     fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
     fn surface_leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
@@ -1052,6 +1186,7 @@ impl LayerShellHandler for App {
         if self.launcher.as_ref().is_some_and(|l| &l.p.layer == layer || &l.p.cover == layer) { self.launcher = None; }
         if self.popups.as_ref().is_some_and(|p| &p.layer == layer) { self.popups = None; }
         if self.menu.as_ref().is_some_and(|m| &m.p.layer == layer || &m.p.cover == layer) { self.menu = None; }
+        if self.picker.as_ref().is_some_and(|p| &p.p.layer == layer || &p.p.cover == layer) { self.picker = None; }
     }
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface, c: LayerSurfaceConfigure, _: u32) {
         if let Some(i) = self.bars.iter().position(|b| &b.layer == layer) {
@@ -1084,7 +1219,11 @@ impl LayerShellHandler for App {
         }
         if let Some(m) = &mut self.menu {
             if &m.p.cover == layer { fill_cover(&mut m.p, &c); return; }
-            if &m.p.layer == layer { m.p.configured = true; set_blur(&m.p, &self.compositor, 16); self.draw_menu(); }
+            if &m.p.layer == layer { m.p.configured = true; set_blur(&m.p, &self.compositor, 16); self.draw_menu(); return; }
+        }
+        if let Some(pk) = &mut self.picker {
+            if &pk.p.cover == layer { fill_cover(&mut pk.p, &c); return; }
+            if &pk.p.layer == layer { pk.p.configured = true; set_blur(&pk.p, &self.compositor, 24); self.draw_picker(); }
         }
     }
 }
@@ -1109,11 +1248,13 @@ impl KeyboardHandler for App {
     fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32) {}
     fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
         if self.lock.is_some() { self.lock_key(&e); }
+        else if self.picker.is_some() { self.picker_key(&e); }
         else if self.launcher.is_some() { self.launcher_key(&e); }
         else if e.keysym == Keysym::Escape { self.close_hub(); self.close_menu(); }
     }
     fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
         if self.lock.is_some() { if e.keysym == Keysym::BackSpace { self.lock_key(&e); } }
+        else if self.picker.is_some() { self.picker_key(&e); }
         else if self.launcher.is_some() { self.launcher_key(&e); }
     }
     fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: KeyEvent) {}
@@ -1130,8 +1271,11 @@ impl PointerHandler for App {
                 || self.launcher.as_ref().is_some_and(|l| l.p.cover.wl_surface().id() == id)
                 || self.menu.as_ref().is_some_and(|m| m.p.cover.wl_surface().id() == id);
             let on_menu = self.menu.as_ref().is_some_and(|m| m.p.layer.wl_surface().id() == id);
+            let on_picker = self.picker.as_ref().is_some_and(|p| p.p.layer.wl_surface().id() == id);
+            let on_cover = on_cover || self.picker.as_ref().is_some_and(|p| p.p.cover.wl_surface().id() == id);
             let on_popups = self.popups.as_ref().is_some_and(|p| p.layer.wl_surface().id() == id);
             let (x, y) = e.position;
+            let tile_at = |app: &App| app.picker.as_ref().and_then(|p| p.tiles.iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4));
             let launcher_row = |app: &App| app.launcher.as_ref().and_then(|l| l.rows.iter().find(|r| (y as f32) >= r.1 && (y as f32) <= r.1 + r.3).map(|r| r.4));
             match e.kind {
                 // a right click on a tray icon: its menu
@@ -1146,7 +1290,8 @@ impl PointerHandler for App {
                 }
                 PointerEventKind::Press { button: 0x110, .. } => {
                     if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("press at {x:.0},{y:.0} hits {:?}", self.bars.iter().find(|b| b.layer.wl_surface().id() == id).map(|b| &b.hits)); }
-                    if on_cover { self.close_hub(); self.close_launcher(); self.close_menu(); }
+                    if on_cover { self.close_hub(); self.close_launcher(); self.close_menu(); self.close_picker(); }
+                    else if on_picker { if let Some(i) = tile_at(self) { self.pick_wall(i); } }
                     else if on_menu {
                         if let Some(i) = self.menu_row(y) {
                             if let (Some(m), Some(tx)) = (&self.menu, &self.tray_ev) { let _ = tx.send(tray::Ev::Click { key: m.key.clone(), id: m.entries[i].id }); }
@@ -1190,6 +1335,9 @@ impl PointerHandler for App {
                     } else if on_launcher {
                         let row = launcher_row(self);
                         if let Some(l) = &mut self.launcher { if l.hover != row { l.hover = row; self.draw_launcher(); } }
+                    } else if on_picker {
+                        let t = tile_at(self);
+                        if let Some(pk) = &mut self.picker { if pk.hover != t { pk.hover = t; self.draw_picker(); } }
                     } else if on_menu {
                         let row = self.menu_row(y);
                         if let Some(m) = &mut self.menu { if m.hover != row { m.hover = row; self.draw_menu(); } }
@@ -1202,6 +1350,15 @@ impl PointerHandler for App {
                     if on_hub { if let Some(h) = &mut self.hub { if h.hover.is_some() && h.drag.is_none() { h.hover = None; self.draw_hub(); } } }
                     if on_launcher { if let Some(l) = &mut self.launcher { l.hover = None; } self.draw_launcher(); }
                     if on_popups { if let Some(p) = &mut self.popups { p.hover = None; } self.draw_popups(); }
+                }
+                PointerEventKind::Axis { vertical, .. } if on_picker => {
+                    if let Some(pk) = &mut self.picker {
+                        let step: i64 = if vertical.absolute > 0.0 { 1 } else if vertical.absolute < 0.0 { -1 } else { 0 };
+                        let rows = pk.list.len().div_ceil(wallpick::COLS);
+                        let max_top = rows.saturating_sub(wallpick::rows_shown());
+                        pk.top_row = (pk.top_row as i64 + step).clamp(0, max_top as i64) as usize;
+                    }
+                    self.draw_picker();
                 }
                 PointerEventKind::Axis { vertical, .. } if on_launcher => {
                     if let Some(l) = &mut self.launcher {
