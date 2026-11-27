@@ -20,7 +20,6 @@ pub struct Now<'a> {
     pub hover: Option<u8>,
     pub avatar: Option<&'a Pixmap>,
     pub volume: f32,
-    pub lyric: Option<&'a str>,
 }
 
 pub type Buttons = Vec<(f32, f32, f32, f32, u8)>;
@@ -552,23 +551,6 @@ pub fn controls(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: 
     out
 }
 
-// ── media: the lyrics ──
-
-pub fn lyrics(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now, center: bool) {
-    // (nothing playing: nothing shown, as the shell does)
-    if n.media.title.is_empty() { return; }
-    let k = (((w / s / 320.0) * (h / s / 100.0)).sqrt().max(0.3)).powf(0.38);
-    let px = (h / s * 0.24).min(15.0 * k).max(11.0) * s;
-    let side = (w * 0.05).max(12.0 * s);
-    let line = n.lyric.unwrap_or("No lyrics for this song");
-    let col = if n.lyric.is_some() { c(255, 255, 255, 255) } else { c(255, 255, 255, 150) };
-    let t = shorten(p, line, px, 3, w - 2.0 * side);
-    let tw = p.width_k(&t, px, 3);
-    let x = if center { (w - tw) / 2.0 } else { side };
-    let (a, d) = p.metrics(px, 3);
-    p.text_shadow(pm, &t, x, h / 2.0 + (a + d) / 2.0, px, col, 3, 0.55, 1.5 * s, 2.0 * s);
-}
-
 // ── system use: three wavy rings (UsageRings) ──
 
 fn lighter_col(col: Color, k: f32) -> Color {
@@ -732,4 +714,111 @@ pub fn round_mask(m: &mut tiny_skia::Mask, x: f32, y: f32, w: f32, h: f32, r: f3
     pb.line_to(x + r, y + h); pb.cubic_to(x + r - k, y + h, x, y + h - r + k, x, y + h - r);
     pb.line_to(x, y + r); pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y); pb.close();
     if let Some(path) = pb.finish() { m.fill_path(&path, FillRule::Winding, true, Transform::identity()); }
+}
+
+// ── media: the lyrics (MusicLyricsSimple + LyricLines, "scroll") ──
+
+pub const PICK: u8 = 7;
+
+/// lines of `t` that fit `room`
+fn wrap_words(p: &mut Painter, t: &str, px: f32, room: f32, k: u8) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for w in t.split_whitespace() {
+        let next = if cur.is_empty() { w.to_string() } else { format!("{cur} {w}") };
+        if p.width_k(&next, px, k) <= room || cur.is_empty() { cur = next; } else { out.push(std::mem::take(&mut cur)); cur = w.to_string(); }
+    }
+    if !cur.is_empty() { out.push(cur); }
+    if out.is_empty() { out.push(String::new()); }
+    out
+}
+
+/// the lines around the one playing (it on the accent, `lines` either side smaller and fainter),
+/// on a soft shadow; or "Looking for lyrics…" / "No lyrics for this song" and "Pick a lyrics file"
+#[allow(clippy::too_many_arguments)]
+pub fn lyric_lines(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now, ly: Option<(&crate::lyrics::Lyrics, Option<usize>)>, align: &str, lines: usize) -> Buttons {
+    let mut out = Vec::new();
+    // (nothing playing: nothing, as the shell does)
+    if n.media.title.is_empty() { return out; }
+    let k = (((w / s / 320.0) * (h / s / 100.0)).sqrt().max(0.3)).powf(0.38);
+    let size = (h / s * 0.24).min(15.0 * k).max(11.0);
+    let side = (w / s * 0.05).max(12.0);
+    let (lw, lh) = (w / s, h / s);
+    let accent = p.colors.accent;
+    let sub = rgb(p, "on_surface_variant", (160, 160, 160), 1.0);
+    let white = c(255, 255, 255, 255);
+    let have = ly.is_some_and(|(l, _)| !l.lines.is_empty());
+    if !have {
+        let loading = ly.is_none_or(|(l, _)| l.state == crate::lyrics::State::Loading);
+        let t = if loading { "Looking for lyrics…" } else { "No lyrics for this song" };
+        let px = (size * 0.8).clamp(11.0, 14.0);
+        let show_pick = !loading && lh > 70.0;
+        let total = 19.0 + if show_pick { 8.0 + 28.0 } else { 0.0 };
+        let top = (lh - total) / 2.0;
+        let tw = p.width_k(t, px * s, 5) / s;
+        p.text_shadow(pm, t, (lw - tw) / 2.0 * s, (top + 14.0) * s, px * s, sub, 5, 0.55, 1.5 * s, 2.0 * s);
+        if show_pick {
+            let l = "Pick a lyrics file";
+            let bw = 15.0 + 6.0 + p.width_k(l, 12.0 * s, 3) / s + 20.0;
+            let (bx, by) = ((lw - bw) / 2.0, top + 19.0 + 8.0);
+            let col = rgb(p, if n.hover == Some(PICK) { "surface_container_high" } else { "surface_container_highest" }, (42, 42, 42), 0.85);
+            Painter::pill(pm, bx * s, by * s, bw * s, 28.0 * s, 14.0 * s, col);
+            p.text_k(pm, &icon("folder_open").to_string(), (bx + 10.0) * s, (by + 14.0) * s, 15.0 * s, accent, 1);
+            p.text_k(pm, l, (bx + 10.0 + 21.0) * s, (by + 14.0) * s, 12.0 * s, p.colors.text, 3);
+            out.push((bx, by, bw, 28.0, PICK));
+        }
+        return out;
+    }
+    let (l, cur) = ly.unwrap();
+    let line_h = (size * 1.4).max(18.0);
+    let gap = (size * 0.25).max(2.0);
+    let cur_i = cur.unwrap_or(0);
+    let room = lw - 2.0 * side;
+    // each line's wrapped rows and height
+    let lo = cur_i.saturating_sub(lines + 1);
+    let hi = (cur_i + lines + 2).min(l.lines.len());
+    let rows: Vec<(usize, Vec<String>, f32)> = (lo..hi).map(|i| {
+        // (a gap between lines: a note, drawn from the icon font below)
+        let t = if l.lines[i].1.is_empty() { "\u{0}".to_string() } else { l.lines[i].1.clone() };
+        let r = wrap_words(p, &t, size * s, room * s, 3);
+        let hgt = (r.len() as f32 * size * 1.32).max(line_h);
+        (i, r, hgt)
+    }).collect();
+    // (the line playing centred at 44 % of the height)
+    let mut y_of = std::collections::HashMap::new();
+    let mut y = 0.0;
+    for (i, _, hgt) in &rows { y_of.insert(*i, (y, *hgt)); y += hgt + gap; }
+    let (cy, ch) = y_of.get(&cur_i).copied().unwrap_or((0.0, line_h));
+    let shift = lh * 0.44 - (cy + ch / 2.0);
+    for (i, r, hgt) in &rows {
+        let dist = (*i as i64 - cur_i as i64).unsigned_abs() as usize;
+        if cur.is_some() && dist > lines { continue; }
+        let on = cur == Some(*i);
+        let (yy, _) = y_of[i];
+        let top = yy + shift;
+        if top + hgt < 0.0 || top > lh { continue; }
+        let sc = if on { 1.0 } else if dist == 1 { 0.88 } else { 0.8 };
+        let op = if on { 1.0 } else if dist == 1 { 0.7 } else { 0.7 * 0.55 };
+        let px = size * sc;
+        let row_h = size * 1.32;
+        let block = r.len() as f32 * row_h * sc;
+        let mut ry = top + (hgt - block) / 2.0;
+        for line in r {
+            if line == "\u{0}" {
+                let g = icon("music_note").to_string();
+                let gw = p.width_k(&g, px * s, 6) / s;
+                let x = match align { "center" => (lw - gw) / 2.0, "right" => lw - side - gw, _ => side };
+                p.text_k(pm, &g, x * s, (ry + row_h * sc / 2.0) * s, px * s, alpha(if on { accent } else { white }, op), 6);
+                ry += row_h * sc;
+                continue;
+            }
+            let tw = p.width_k(line, px * s, 3) / s;
+            let x = match align { "center" => (lw - tw) / 2.0, "right" => lw - side - tw, _ => side };
+            let (a, _) = p.metrics(px * s, 3);
+            let col = alpha(if on { accent } else { white }, op);
+            p.text_shadow(pm, line, x * s, ry * s + a, px * s, col, 3, 0.55 * op, 1.5 * s, 2.0 * s);
+            ry += row_h * sc;
+        }
+    }
+    out
 }

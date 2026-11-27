@@ -18,6 +18,7 @@ mod hub;
 mod hypr;
 mod icons;
 mod launcher;
+mod lyrics;
 mod lock;
 mod menu;
 mod niri;
@@ -300,6 +301,11 @@ struct App {
     media_feed: Arc<AtomicBool>,
     media_tx: channel::Sender<widgets::Media>,
     status: status::Status,
+    lyrics: lyrics::Lyrics,
+    lyrics_tx: channel::Sender<lyrics::Lyrics>,
+    /// when the media's position was read (it moves on from there while playing)
+    media_at: Instant,
+    lyric_line: Option<usize>,
     notelist: Option<NoteListWin>,
     /// stay awake (no idle lock, screens off or sleep), game mode (what it changed, to put back)
     awake: bool,
@@ -368,6 +374,7 @@ fn main() {
     let (auth_tx, auth_rx) = channel::channel::<bool>();
     let (thumb_tx, thumb_rx) = channel::channel::<(usize, Option<tiny_skia::Pixmap>)>();
     let (media_tx, media_rx) = channel::channel::<widgets::Media>();
+    let (lyrics_tx, lyrics_rx) = channel::channel::<lyrics::Lyrics>();
     let (sound_tx, sound_rx) = channel::channel::<sound::Data>();
     let (ping_tx, ping_rx) = channel::channel::<f32>();
     let (bright_tx, bright_asks) = std::sync::mpsc::channel::<bright::Ask>();
@@ -424,6 +431,10 @@ fn main() {
         media_feed: Arc::new(AtomicBool::new(false)),
         media_tx,
         status: status::Status::default(),
+        lyrics: lyrics::Lyrics::default(),
+        lyrics_tx,
+        media_at: Instant::now(),
+        lyric_line: None,
         notelist: None,
         awake: false,
         game: None,
@@ -458,10 +469,22 @@ fn main() {
             if m.art.as_deref() != app.media_art.as_ref().map(|a| a.0.as_str()) {
                 app.media_art = m.art.as_ref().and_then(|a| widgets::art(a, 240).map(|px| (a.clone(), px)));
             }
+            // (a new song, and a lyrics widget showing: its lyrics looked for)
+            let key = format!("{}\u{1}{}", m.artist, m.title);
+            let wants = app.widgets.iter().any(|w| w.spec.kind == "media" && ["lyrics", "simpleLyrics"].contains(&w.spec.face.as_str()));
+            if wants && key != app.lyrics.key {
+                app.lyrics = lyrics::Lyrics { key: key.clone(), state: if m.title.is_empty() { lyrics::State::None } else { lyrics::State::Loading }, ..Default::default() };
+                if !m.title.is_empty() { let (mm, tx) = (m.clone(), app.lyrics_tx.clone()); std::thread::spawn(move || { let _ = tx.send(lyrics::fetch(&mm)); }); }
+            }
             app.media = m;
+            app.media_at = Instant::now();
             app.draw_widgets();
         }
     }).expect("media source");
+    // a song's lyrics found (or not)
+    ev.handle().insert_source(lyrics_rx, |e, _, app: &mut App| {
+        if let channel::Event::Msg(l) = e { if l.key == app.lyrics.key { app.lyrics = l; app.draw_widgets(); } }
+    }).expect("lyrics source");
     // a wallpaper's thumbnail made
     ev.handle().insert_source(thumb_rx, |e, _, app: &mut App| {
         if let channel::Event::Msg((i, t)) = e { if let Some(pk) = &mut app.picker { pk.thumbs.insert(i, t); } app.draw_picker(); }
@@ -595,6 +618,9 @@ fn main() {
         let gone: Vec<u32> = app.notes.iter().filter(|n| n.expires.is_some_and(|t| t <= now) && held != Some(n.id)).map(|n| n.id).collect();
         for id in gone { app.drop_note(id, 1); }
         if app.osd.as_ref().is_some_and(|o| o.until <= now) { app.osd = None; }
+        // (the next lyric line: drawn on time, not at the next second)
+        let line = app.lyric_now();
+        if line != app.lyric_line { app.lyric_line = line; app.draw_widgets(); }
         TimeoutAction::ToDuration(Duration::from_millis(250))
     }).expect("expiry timer");
 
@@ -1492,15 +1518,24 @@ impl App {
         }
     }
 
+    /// the lyric line playing now (the position read last, moved on while playing)
+    fn lyric_now(&self) -> Option<usize> {
+        if self.lyrics.lines.is_empty() { return None; }
+        let pos = self.media.pos + if self.media.playing { self.media_at.elapsed().as_secs_f64() } else { 0.0 };
+        lyrics::index_at(&self.lyrics.lines, pos)
+    }
+
     fn draw_widgets(&mut self) { for i in 0..self.widgets.len() { self.draw_widget(i); } }
 
     fn draw_widget(&mut self, i: usize) {
         let date = stats::date();
+        let line = self.lyric_now();
         let Some(w) = self.widgets.get_mut(i) else { return };
         if !w.configured { return; }
         // (what it shows: nothing new, no drawing)
         let (hms, _, _) = stats::clock_parts();
         let key = match (w.spec.kind.as_str(), w.spec.face.as_str()) {
+            ("media", "lyrics" | "simpleLyrics") => format!("{}|{:?}|{:?}|{:?}|{}", self.media.title, self.lyrics.state, line, w.hover, self.lyrics.lines.len()),
             ("media", _) => format!("{:?}|{:?}|{:?}", self.media, w.hover, self.status.volume),
             ("wellbeing", _) => format!("{}", self.model.clock),
             ("user", _) => format!("user|{:?}|{}", w.hover, self.avatar.is_some()),
@@ -1516,7 +1551,7 @@ impl App {
         let Some(pool) = &mut w.pool else { return };
         let Ok((buffer, canvas)) = pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Argb8888) else { return };
         let vol = self.status.volume.map(|(v, m)| if m { 0.0 } else { v }).unwrap_or(0.0);
-        let ctx = widgets::Ctx { media: &self.media, art: self.media_art.as_ref().map(|a| &a.1), hover: w.hover, notes: self.history.len(), volume: vol, avatar: self.avatar.as_ref(), lyric: None };
+        let ctx = widgets::Ctx { media: &self.media, art: self.media_art.as_ref().map(|a| &a.1), hover: w.hover, notes: self.history.len(), volume: vol, avatar: self.avatar.as_ref(), lyrics: Some((&self.lyrics, line)) };
         w.buttons = widgets::paint(&mut self.painter, canvas, pw as u32, ph as u32, sc as f32, &w.spec, &ctx);
         let s = w.layer.wl_surface();
         s.set_buffer_scale(sc);
@@ -2154,6 +2189,10 @@ impl PointerHandler for App {
                             }
                             Some(faces::MUTE) => hub::act("wpctl", vec!["set-mute".into(), "@DEFAULT_AUDIO_SINK@".into(), "toggle".into()]),
                             Some(faces::LOCK) => self.lock_now(),
+                            Some(faces::PICK) => {
+                                let (m, tx) = (self.media.clone(), self.lyrics_tx.clone());
+                                std::thread::spawn(move || { if lyrics::pick(&m) { let _ = tx.send(lyrics::fetch(&m)); } });
+                            }
                             Some(faces::SETTINGS) => { let out = self.widgets[wi].output.clone(); self.toggle_settings(&out); }
                             _ => {}
                         }

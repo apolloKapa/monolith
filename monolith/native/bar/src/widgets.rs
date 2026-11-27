@@ -44,19 +44,19 @@ fn parse(items: &serde_json::Value, kinds: &[&str]) -> Vec<Spec> {
 }
 
 #[derive(Clone, Default, PartialEq, Debug)]
-pub struct Media { pub playing: bool, pub title: String, pub artist: String, pub art: Option<String>, pub pos: f64, pub len: f64 }
+pub struct Media { pub playing: bool, pub title: String, pub artist: String, pub art: Option<String>, pub pos: f64, pub len: f64, pub album: String, pub url: String }
 
 /// the media playing (playerctl), every 2 s while `on`
 pub fn watch_media(tx: Sender<Media>, on: Arc<AtomicBool>) {
     std::thread::spawn(move || {
         let mut last = None;
         while on.load(Ordering::Relaxed) {
-            let m = Command::new("playerctl").args(["metadata", "--format", "{{status}}\t{{title}}\t{{artist}}\t{{mpris:artUrl}}\t{{position}}\t{{mpris:length}}"]).output().ok()
+            let m = Command::new("playerctl").args(["metadata", "--format", "{{status}}\t{{title}}\t{{artist}}\t{{mpris:artUrl}}\t{{position}}\t{{mpris:length}}\t{{xesam:album}}\t{{xesam:url}}"]).output().ok()
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty()).map(|s| {
                     let p: Vec<&str> = s.split('\t').collect();
                     let g = |i: usize| p.get(i).copied().unwrap_or("").to_string();
                     Media { playing: g(0) == "Playing", title: g(1), artist: g(2), art: Some(g(3)).filter(|a| a.starts_with("file://")).map(|a| a[7..].to_string()),
-                        pos: g(4).parse::<f64>().unwrap_or(0.0) / 1e6, len: g(5).parse::<f64>().unwrap_or(0.0) / 1e6 }
+                        pos: g(4).parse::<f64>().unwrap_or(0.0) / 1e6, len: g(5).parse::<f64>().unwrap_or(0.0) / 1e6, album: g(6), url: g(7) }
                 }).unwrap_or_default();
             if last.as_ref() != Some(&m) { last = Some(m.clone()); if tx.send(m).is_err() { return; } }
             std::thread::sleep(Duration::from_secs(2));
@@ -64,7 +64,9 @@ pub fn watch_media(tx: Sender<Media>, on: Arc<AtomicBool>) {
     });
 }
 
-pub struct Ctx<'a> { pub media: &'a Media, pub art: Option<&'a Pixmap>, pub hover: Option<u8>, pub notes: usize, pub volume: f32, pub avatar: Option<&'a Pixmap>, pub lyric: Option<&'a str> }
+pub struct Ctx<'a> { pub media: &'a Media, pub art: Option<&'a Pixmap>, pub hover: Option<u8>, pub notes: usize, pub volume: f32, pub avatar: Option<&'a Pixmap>,
+    /// the song's lyrics and the line playing
+    pub lyrics: Option<(&'a crate::lyrics::Lyrics, Option<usize>)> }
 
 /// the colour an option names (FaceBase.colorOpt)
 fn color_opt(p: &Painter, v: &serde_json::Value, d: tiny_skia::Color) -> tiny_skia::Color {
@@ -92,7 +94,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
     let (wf, hf) = (w as f32, h as f32);
     let user = std::env::var("USER").unwrap_or_else(|_| crate::lock::user());
-    let now = crate::faces::Now { hms: crate::stats::clock_parts().0, user: &user, notes: c.notes, media: c.media, art: c.art, hover: c.hover, avatar: c.avatar, volume: c.volume, lyric: c.lyric };
+    let now = crate::faces::Now { hms: crate::stats::clock_parts().0, user: &user, notes: c.notes, media: c.media, art: c.art, hover: c.hover, avatar: c.avatar, volume: c.volume };
     let o = &spec.opts;
     match (spec.kind.as_str(), spec.face.as_str()) {
         ("clock", "lumen") => crate::faces::lumen(p, &mut pm, wf, hf, &now),
@@ -100,7 +102,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &
         ("greeting", _) => crate::faces::greeting(p, &mut pm, wf, hf, &now),
         ("user", _) => return crate::faces::user(p, &mut pm, wf, hf, s, &now, o["radius"].as_f64().unwrap_or(24.0) as f32),
         ("media", "round") => return crate::faces::record(p, &mut pm, wf, hf, s, &now),
-        ("media", "simpleLyrics") | ("media", "lyrics") => crate::faces::lyrics(p, &mut pm, wf, hf, s, &now, o["lyricsAlignment"].as_str() == Some("center")),
+        ("media", "simpleLyrics") | ("media", "lyrics") => return crate::faces::lyric_lines(p, &mut pm, wf, hf, s, &now, c.lyrics, o["lyricsAlignment"].as_str().unwrap_or("left"), o["lyricsLines"].as_u64().unwrap_or(1) as usize),
         ("media", _) => return crate::faces::controls(p, &mut pm, wf, hf, s, &now, o["background"].as_str() != Some("clear")),
         ("wellbeing", _) => {
             let d = well();
