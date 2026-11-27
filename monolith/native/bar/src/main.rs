@@ -3030,7 +3030,7 @@ impl App {
             layer.commit();
             surfs.push(CapSurf { name: b.name.clone(), layer, pool: None, size: (0, 0), scale: b.scale, configured: false, hits: Vec::new() });
         }
-        let mut cap = capture::Cap { frozen, screen: String::new(), sel: None, kind: if video { capture::Kind::Video } else { capture::Kind::Photo }, mode: if screen { capture::Mode::Screen } else { capture::Mode::Region }, edit, drag: None, hover: None, focused: focused.clone() };
+        let mut cap = capture::Cap { frozen, screen: String::new(), sel: None, kind: if video { capture::Kind::Video } else { capture::Kind::Photo }, mode: if screen { capture::Mode::Screen } else { capture::Mode::Region }, edit, drag: None, hover: None, focused: focused.clone(), tools: prefs::multi_on(&prefs::load(), "capture.tools") };
         if screen { cap.screen = focused; }
         self.capture = Some(CapWin { cap, surfs });
     }
@@ -3107,11 +3107,12 @@ impl App {
             Keysym::Tab => { c.cap.kind = if photo { capture::Kind::Video } else { capture::Kind::Photo }; }
             _ => match t.as_str() {
                 "f" => { c.cap.mode = if c.cap.mode == capture::Mode::Screen { capture::Mode::Region } else { capture::Mode::Screen }; if c.cap.screen.is_empty() { c.cap.screen = c.cap.focused.clone(); } }
-                "c" if ctrl && photo => { self.finish_capture(Hit::Copy); return; }
-                "e" if photo => { self.finish_capture(Hit::Edit); return; }
-                "p" if photo => { self.finish_capture(Hit::Pin); return; }
-                "t" if photo => { self.finish_capture(Hit::Text); return; }
-                "q" if photo => { self.finish_capture(Hit::Qr); return; }
+                // (a tool switched off loses its key too)
+                k @ ("c" | "e" | "p" | "t" | "q") if photo => {
+                    let (tool, hit) = match k { "c" => ("copy", Hit::Copy), "e" => ("edit", Hit::Edit), "p" => ("pin", Hit::Pin), "t" => ("text", Hit::Text), _ => ("qr", Hit::Qr) };
+                    if (k != "c" || ctrl) && (c.cap.tools.iter().any(|x| x == tool) || (tool == "edit" && c.cap.edit)) { self.finish_capture(hit); }
+                    return;
+                }
                 _ => return,
             },
         }
@@ -3287,6 +3288,24 @@ impl App {
                 self.draw_settings();
                 return;
             }
+            // (Quick access's edges: kept as a list)
+            prefs::Do::Write("quick:edges", value) => {
+                let l: &[&str] = match value.as_str().unwrap_or("all") { "left" => &["left"], "right" => &["right"], "top" => &["top"], "bottom" => &["bottom"], "sides" => &["left", "right"], "topbottom" => &["top", "bottom"], _ => &["left", "right", "top", "bottom"] };
+                settings::write("quick.edges", serde_json::json!(l));
+                if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+                self.draw_settings();
+                return;
+            }
+            // (night light's hours: only a time like 21:00, written 21:00)
+            prefs::Do::Write(key, value) if key == "nightlight.from" || key == "nightlight.to" => {
+                let t = value.as_str().unwrap_or("").trim().to_string();
+                if let Some((h, m)) = t.split_once(':') {
+                    if let (Ok(h), Ok(m)) = (h.parse::<u32>(), m.parse::<u32>()) { if h < 24 && m < 60 { settings::write(key, format!("{h:02}:{m:02}").into()); } }
+                }
+                if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+                self.draw_settings();
+                return;
+            }
             prefs::Do::Write(key, value) if key == "bind-cmd" => { *prefs::bind_cmd().lock().unwrap_or_else(|e| e.into_inner()) = value.as_str().unwrap_or("").trim().to_string(); self.draw_settings(); return; }
             prefs::Do::Write(key, value) if key.starts_with("bind") => {
                 let keys = value["keys"].as_str().unwrap_or("").to_string();
@@ -3389,6 +3408,8 @@ impl App {
                     "lock" => { self.close_settings(); self.lock_now(); return; }
                     "location.ip" => { self.find_place(None); }
                     "welcome" => { self.close_settings(); self.start_welcome(0); return; }
+                    "dock.edit" => { self.close_settings(); self.task_edit = true; self.redraw_bars(); return; }
+                    "native.off" => { self.close_settings(); let _ = std::process::Command::new("sh").args(["-c", "monolith native off >/dev/null 2>&1 &"]).spawn(); return; }
                     "widgets.desktop" => { self.close_settings(); self.start_widedit(false); return; }
                     "widgets.lock" => { self.close_settings(); self.start_widedit(true); return; }
                     "keys" => { self.close_settings(); if let Some(o) = out { self.toggle_launcher(&o, launcher::Kind::Keys); } return; }

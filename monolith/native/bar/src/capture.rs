@@ -78,6 +78,8 @@ pub struct Cap {
     pub hover: Option<Hit>,
     /// the screen with the keyboard (the bar shows there until an area is drawn)
     pub focused: String,
+    /// the tools switched on (Settings → Screenshots; Save is always there)
+    pub tools: Vec<String>,
 }
 
 impl Cap {
@@ -197,10 +199,14 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, cap: &C
     if !bar_here { return hits; }
     let photo = cap.kind == Kind::Photo;
     let tools: Vec<(Hit, &str, &str, &str, bool)> = if photo {
-        let mut t = vec![(Hit::Save, "save", "Save", if cap.edit { "" } else { "Enter" }, !cap.edit), (Hit::Copy, "content_copy", "Copy", "Ctrl+C", false),
-            (Hit::Edit, "edit", "Edit", if cap.edit { "Enter" } else { "E" }, cap.edit), (Hit::Pin, "push_pin", "Pin", "P", false)];
-        if which("tesseract") { t.push((Hit::Text, "document_scanner", "Text", "T", false)); }
-        if which("zbarimg") { t.push((Hit::Qr, "qr_code_scanner", "QR code", "Q", false)); }
+        let on = |t: &str| cap.tools.iter().any(|x| x == t);
+        let mut t = vec![(Hit::Save, "save", "Save", if cap.edit { "" } else { "Enter" }, !cap.edit)];
+        if on("copy") { t.push((Hit::Copy, "content_copy", "Copy", "Ctrl+C", false)); }
+        // (opened to edit: Edit is there, whatever the setting)
+        if on("edit") || cap.edit { t.push((Hit::Edit, "edit", "Edit", if cap.edit { "Enter" } else { "E" }, cap.edit)); }
+        if on("pin") { t.push((Hit::Pin, "push_pin", "Pin", "P", false)); }
+        if on("text") && which("tesseract") { t.push((Hit::Text, "document_scanner", "Text", "T", false)); }
+        if on("qr") && which("zbarimg") { t.push((Hit::Qr, "qr_code_scanner", "QR code", "Q", false)); }
         t
     } else { vec![(Hit::Record, "radio_button_checked", "Record", "Enter", true)] };
     let seg_w = 200.0;

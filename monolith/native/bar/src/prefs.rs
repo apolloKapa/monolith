@@ -50,6 +50,8 @@ pub enum Ctl {
     Info,
     /// the screens drawn where they sit (niri's layout), to drag about; Apply puts them there
     Arrange,
+    /// several picked at once, as chips under the row ("stats", "captools", "ocr": multi_opts)
+    Multi(&'static str),
     /// a keyboard shortcut: its keys (click, then press new ones), × takes it away; the row's key
     /// is "bind:<keys>" (or "bind-add": a new one, its command from the row before)
     Keybind,
@@ -177,7 +179,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "QuickAccess", key: "quick.edgeSize", def: Lit::N(2.0), icon: "border_left", title: "Edge thickness", desc: "", ctl: Ctl::Choice(&[(Lit::N(1.0), "1 px"), (Lit::N(2.0), "2 px"), (Lit::N(3.0), "3 px"), (Lit::N(4.0), "4 px"), (Lit::N(6.0), "6 px"), (Lit::N(8.0), "8 px")]), show: Show::Always },
     Row { page: "Fastfetch", key: "fastfetch.defaultColors", def: Lit::B(false), icon: "palette", title: "Fastfetch's own colours", desc: "Off: its logo in your colours", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Colours", key: "", def: Lit::Null, icon: "refresh", title: "Reapply colours", desc: "Write the apps' colours again (an app reset them)", ctl: Ctl::Button { label: "Reapply", act: "colours.apply" }, show: Show::Always },
-    Row { page: "Styles", key: "theme.style", def: Lit::S("material"), icon: "style", title: "Style", desc: "A whole look: shapes, effects and colours", ctl: Ctl::DynChoice("styles"), show: Show::Always },
+    Row { page: "Styles", key: "theme.style", def: Lit::S("material"), icon: "style", title: "The shell's look", desc: "A whole look: shapes, outlines, shadows and type, with colours to match", ctl: Ctl::DynChoice("styles"), show: Show::Always },
     Row { page: "Styles", key: "theme.palette", def: Lit::S(""), icon: "palette", title: "Where the colours come from", desc: "Where the colours come from: your wallpaper, the style, or a colour theme", ctl: Ctl::DynChoice("palettes"), show: Show::Always },
     Row { page: "Colours", key: "apps.kitty", def: Lit::B(false), icon: "terminal", title: "Kitty", desc: "The terminal's background, text and 16 colours (open windows change at once)", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Colours", key: "apps.gtk", def: Lit::B(false), icon: "web_asset", title: "GTK apps", desc: "GTK 3 and GTK 4 / libadwaita apps: accent, window and card colours", ctl: Ctl::Toggle, show: Show::Always },
@@ -264,6 +266,17 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "WorkspaceSwitch", key: "animations.workspaceSwitch.speed", def: Lit::S("normal"), icon: "speed", title: "Speed", desc: "How quickly a switch is over", ctl: Ctl::Choice(&[(Lit::S("relaxed"), "Relaxed"), (Lit::S("normal"), "Normal"), (Lit::S("fast"), "Fast"), (Lit::S("fastest"), "Fastest")]), show: Show::Not("animations.workspaceSwitch.style", Lit::S("slidevert"), Lit::S("off")) },
     Row { page: "WorkspaceSwitch", key: "animations.workspaceSwitch.feel", def: Lit::S("smooth"), icon: "waves", title: "Feel", desc: "Bouncy goes a little past and settles back", ctl: Ctl::Choice(&[(Lit::S("smooth"), "Smooth"), (Lit::S("bouncy"), "Bouncy")]),
         show: Show::All(&[Show::Not("animations.workspaceSwitch.style", Lit::S("slidevert"), Lit::S("off")), Show::Not("animations.workspaceSwitch.style", Lit::S("slidevert"), Lit::S("fade")), Show::Not("animations.workspaceSwitch.style", Lit::S("slidevert"), Lit::S("slide"))]) },
+    Row { page: "BarLayout", key: "bar.clock.date", def: Lit::B(true), icon: "calendar_today", title: "Date", desc: "The date beside the time", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "BarLayout", key: "bar.stats", def: Lit::Null, icon: "memory", title: "System stats", desc: "Which ones show", ctl: Ctl::Multi("stats"), show: Show::Always },
+    Row { page: "Capture", key: "capture.tools", def: Lit::Null, icon: "handyman", title: "Tools in the capture menu", desc: "Save is always there; the ones switched off lose their key too", ctl: Ctl::Multi("captools"), show: Show::Always },
+    Row { page: "Capture", key: "capture.ocr", def: Lit::S("eng"), icon: "translate", title: "Text languages", desc: "What reading text looks for (more is slower). Others come with tesseract's language packs", ctl: Ctl::Multi("ocr"), show: Show::Always },
+    Row { page: "Capture", key: "", def: Lit::Null, icon: "videocam", title: "Recordings", desc: "Screen recordings go to ~/Videos/Recordings. The capture menu's Video, or the Record tile, starts one; the tile stops it", ctl: Ctl::Info, show: Show::Always },
+    Row { page: "Capture", key: "", def: Lit::Null, icon: "ads_click", title: "In the capture menu", desc: "Drag: an area  ·  drag inside it: move  ·  corners: resize  ·  F: whole screen  ·  Tab: photo / video  ·  Enter: save  ·  Esc: cancel", ctl: Ctl::Info, show: Show::Always },
+    Row { page: "Night", key: "nightlight.from", def: Lit::S("21:00"), icon: "bedtime", title: "Custom hours: from", desc: "24-hour time, like 21:00", ctl: Ctl::Field { placeholder: "21:00" }, show: Show::Is("nightlight.schedule", Lit::S("always"), Lit::S("custom")) },
+    Row { page: "Night", key: "nightlight.to", def: Lit::S("07:00"), icon: "sunny", title: "Custom hours: to", desc: "24-hour time, like 07:00", ctl: Ctl::Field { placeholder: "07:00" }, show: Show::Is("nightlight.schedule", Lit::S("always"), Lit::S("custom")) },
+    Row { page: "Dock", key: "", def: Lit::Null, icon: "edit", title: "Edit the dock", desc: "Rearrange it, add or take away apps (or hold an app a moment)", ctl: Ctl::Button { label: "Edit", act: "dock.edit" }, show: Show::Always },
+    Row { page: "About", key: "", def: Lit::Null, icon: "memory", title: "Native shell (beta)", desc: "On: you're using it. Back to Quickshell, for anything not in it yet", ctl: Ctl::Button { label: "Back to Quickshell", act: "native.off" }, show: Show::Always },
+    Row { page: "QuickAccess", key: "quick:edges", def: Lit::S("all"), icon: "border_outer", title: "Edges", desc: "Where it can come out (not along the bar's own edge; on the dock's edge, only away from the dock)", ctl: Ctl::Choice(&[(Lit::S("all"), "All four"), (Lit::S("left"), "Left"), (Lit::S("right"), "Right"), (Lit::S("top"), "Top"), (Lit::S("bottom"), "Bottom"), (Lit::S("sides"), "Left and right"), (Lit::S("topbottom"), "Top and bottom")]), show: Show::Always },
     Row { page: "General", key: "lyrics.online", def: Lit::B(true), icon: "lyrics", title: "Lyrics from the internet", desc: "The song's name goes to lrclib.net to find its lyrics", ctl: Ctl::Toggle, show: Show::Always },
 ];
 
@@ -568,6 +581,46 @@ pub fn defapp_write(key: &str, val: &Value) -> bool {
 }
 
 /// a row's options (a Choice's own, a DynChoice's read)
+/// a multi-pick's choices: (id, name)
+pub fn multi_opts(src: &str) -> Vec<(String, String)> {
+    match src {
+        "stats" => [("cpu", "CPU"), ("mem", "Memory"), ("temp", "CPU °"), ("gpu", "GPU"), ("vram", "VRAM"), ("gtemp", "GPU °")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
+        "captools" => [("copy", "Copy (Ctrl+C)"), ("edit", "Edit (E)"), ("pin", "Pin (P)"), ("text", "Text (T)"), ("qr", "QR code (Q)")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
+        "ocr" => {
+            // (tesseract's language packs, read once)
+            static L: OnceLock<Vec<(String, String)>> = OnceLock::new();
+            L.get_or_init(|| {
+                let o = std::process::Command::new("tesseract").arg("--list-langs").output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+                let mut l: Vec<(String, String)> = o.lines().skip(1).map(|x| x.trim()).filter(|x| !x.is_empty() && *x != "osd").map(|x| (x.to_string(), x.to_string())).collect();
+                if l.is_empty() { l.push(("eng".into(), "eng".into())); }
+                l
+            }).clone()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// the ones picked (bar.stats: a list; capture.tools: each on unless false; capture.ocr: "eng+deu")
+pub fn multi_on(v: &Value, key: &str) -> Vec<String> {
+    let x = get(v, key);
+    match key {
+        "capture.tools" => multi_opts("captools").into_iter().filter(|(id, _)| x[id.as_str()].as_bool() != Some(false)).map(|(id, _)| id).collect(),
+        "capture.ocr" => x.as_str().unwrap_or("eng").split('+').filter(|t| !t.is_empty()).map(String::from).collect(),
+        _ => x.as_array().map(|a| a.iter().filter_map(|t| t.as_str().map(String::from)).collect()).unwrap_or_else(|| vec!["cpu".into(), "temp".into()]),
+    }
+}
+
+/// one switched: the setting as it's kept
+pub fn multi_toggle(v: &Value, key: &str, id: &str) -> Value {
+    let mut on = multi_on(v, key);
+    if let Some(i) = on.iter().position(|x| x == id) { on.remove(i); } else { on.push(id.to_string()); }
+    match key {
+        "capture.tools" => { let mut m = serde_json::Map::new(); for (t, _) in multi_opts("captools") { m.insert(t.clone(), on.contains(&t).into()); } Value::Object(m) }
+        "capture.ocr" => Value::String(if on.is_empty() { "eng".into() } else { on.join("+") }),
+        _ => Value::Array(on.into_iter().map(Value::String).collect()),
+    }
+}
+
 pub fn opts_of(c: &Ctl) -> Option<&'static [(Lit, &'static str)]> {
     match c { Ctl::Choice(o) => Some(o), Ctl::DynChoice(src) => Some(dyn_opts(src)), _ => None }
 }
@@ -608,6 +661,12 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if r.key == "profile:apply" { return get(v, "profile.current").clone(); }
     if let Some(k) = r.key.strip_prefix("bind:") { return Value::String(k.to_string()); }
     if r.key == "bind-add" { return Value::String(String::new()); }
+    if r.key == "quick:edges" {
+        let mut have: Vec<String> = get(v, "quick.edges").as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_else(|| vec!["left".into(), "right".into(), "top".into(), "bottom".into()]);
+        have.sort();
+        let name = match have.join(",").as_str() { "bottom,left,right,top" => "all", "left" => "left", "right" => "right", "top" => "top", "bottom" => "bottom", "left,right" => "sides", "bottom,top" => "topbottom", _ => "all" };
+        return Value::String(name.into());
+    }
     if let Some(n) = r.key.strip_prefix("underscan:") { return num(underscan().lock().unwrap_or_else(|e| e.into_inner())["outputs"][n]["pct"].as_f64().unwrap_or(0.0)); }
     if r.key == "bind-cmd" { return Value::String(bind_cmd().lock().unwrap_or_else(|e| e.into_inner()).clone()); }
     if r.key.starts_with("startup:") { return true.into(); }
@@ -733,7 +792,7 @@ fn place(tab: &str) -> Option<(&'static Cat, &'static (&'static str, &'static st
 // ── the window's state ──
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Hit { Close, Cat(usize), Tab(&'static str), Row(usize), Less(usize), More(usize), Opt(usize, usize), Open(usize), Pick(usize), Field(usize), Act(usize), Classic, Search, Result(usize), Unbind(usize), Replace(usize), Screen(usize), ArrApply, ArrUndo }
+pub enum Hit { Close, Cat(usize), Tab(&'static str), Row(usize), Less(usize), More(usize), Opt(usize, usize), Open(usize), Pick(usize), Field(usize), Act(usize), Classic, Search, Result(usize), Unbind(usize), Replace(usize), Screen(usize), ArrApply, ArrUndo, Multi(usize, usize) }
 
 /// what a click or a key asks of the shell
 pub enum Do { Nothing, Close, Write(&'static str, Value), Unset(&'static str), Act(&'static str), Classic(String) }
@@ -902,7 +961,7 @@ impl Prefs {
                     Ctl::Field { .. } => { self.editing = Some((i, value(&self.v, &self.niri, r).as_str().unwrap_or("").to_string())); Do::Nothing }
                     Ctl::Button { .. } => return self.press(Hit::Act(i)),
                     Ctl::Keybind => { self.bind_msg = None; self.recording = if self.recording == Some(i) { None } else { Some(i) }; Do::Nothing }
-                    Ctl::Number { .. } | Ctl::Info | Ctl::Arrange => Do::Nothing,
+                    Ctl::Number { .. } | Ctl::Info | Ctl::Arrange | Ctl::Multi(_) => Do::Nothing,
                 }
             }
             Hit::Less(i) | Hit::More(i) => {
@@ -927,6 +986,12 @@ impl Prefs {
                 _ => Do::Nothing,
             },
             Hit::Screen(_) => Do::Nothing,
+            Hit::Multi(i, k) => {
+                let Some(r) = self.rows.get(i).copied() else { return Do::Nothing };
+                let Ctl::Multi(src) = r.ctl else { return Do::Nothing };
+                let Some((id, _)) = multi_opts(src).into_iter().nth(k) else { return Do::Nothing };
+                Do::Write(r.key, multi_toggle(&self.v, r.key, &id))
+            }
             Hit::ArrUndo => { self.arr.load(); Do::Nothing }
             Hit::ArrApply => {
                 let l: Vec<Value> = self.arr.screens.iter().map(|s| serde_json::json!({ "name": s.0, "x": s.1.round() as i64, "y": s.2.round() as i64 })).collect();
@@ -1175,7 +1240,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let mut popup_at: Option<(usize, f32, f32)> = None;
     for (i, r) in rows.iter().enumerate() {
         let val = value(&st.v, &st.niri, r);
-        let ctl_w = match r.ctl { Ctl::Toggle => 56.0, Ctl::Number { .. } => 176.0, Ctl::Choice(o) => choice_w(p, o, s), Ctl::DynChoice(_) => 280.0, Ctl::Field { .. } => 260.0, Ctl::Button { label, .. } => p.width(label, 13.0 * s) / s + 40.0, Ctl::Info => 0.0, Ctl::Keybind => 236.0, Ctl::Arrange => if st.arr.dirty { 190.0 } else { 0.0 } };
+        let ctl_w = match r.ctl { Ctl::Toggle => 56.0, Ctl::Number { .. } => 176.0, Ctl::Choice(o) => choice_w(p, o, s), Ctl::DynChoice(_) => 280.0, Ctl::Field { .. } => 260.0, Ctl::Button { label, .. } => p.width(label, 13.0 * s) / s + 40.0, Ctl::Info => 0.0, Ctl::Keybind => 236.0, Ctl::Arrange => if st.arr.dirty { 190.0 } else { 0.0 }, Ctl::Multi(_) => 0.0 };
         let text_room = pw - 76.0 - ctl_w - 28.0;
         // (what keys.py said of a change here, in place of the description)
         let said = st.bind_msg.as_ref().filter(|m| m.0 == i).map(|m| m.2.clone());
@@ -1183,7 +1248,14 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         let lines = if desc_t.is_empty() { Vec::new() } else { wrap(p, &desc_t, 11.5 * s, text_room * s, 2) };
         let rh = if lines.is_empty() { 58.0 } else { 46.0 + lines.len() as f32 * 15.0 };
         // (the arrangement's preview under its title)
-        let pre = if matches!(r.ctl, Ctl::Arrange) { 230.0 } else { 0.0 };
+        // (a multi-pick: its chips in rows under the words, as many rows as they take)
+        let multi: Vec<(String, String)> = if let Ctl::Multi(src) = r.ctl { multi_opts(src) } else { Vec::new() };
+        let chip_rows = if multi.is_empty() { 0 } else {
+            let (mut x, mut rows) = (0.0, 1);
+            for (_, l) in &multi { let w = p.width(l, 12.0 * s) / s + 26.0; if x + w > pw - 76.0 && x > 0.0 { rows += 1; x = 0.0; } x += w + 6.0; }
+            rows
+        };
+        let pre = if matches!(r.ctl, Ctl::Arrange) { 230.0 } else if chip_rows > 0 { chip_rows as f32 * 38.0 + 6.0 } else { 0.0 };
         let (rh, ctl_mid) = (rh + pre, rh / 2.0);
         if in_view(y, rh) {
             Painter::pill(&mut pm, px0 * s, y * s, pw * s, rh * s, 14.0 * s, if st.hover == Some(Hit::Row(i)) { alpha(high, 0.9) } else { card });
@@ -1195,6 +1267,20 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             let cx = px0 + pw - 16.0 - ctl_w;
             let mid = y + ctl_mid;
             match r.ctl {
+                Ctl::Multi(_) => {
+                    let on = multi_on(&st.v, r.key);
+                    let (mut x, mut yy) = (px0 + 62.0, y + rh - pre);
+                    for (k, (id, l)) in multi.iter().enumerate() {
+                        let w = p.width(l, 12.0 * s) / s + 26.0;
+                        if x + w > px0 + pw - 14.0 && x > px0 + 62.0 { x = px0 + 62.0; yy += 38.0; }
+                        let picked = on.contains(id);
+                        // (picked as the segmented choices are: on the text colour)
+                        Painter::pill(&mut pm, x * s, yy * s, w * s, 32.0 * s, 16.0 * s, if picked { text } else if st.hover == Some(Hit::Multi(i, k)) { highest } else { high });
+                        p.text_k(&mut pm, l, (x + 13.0) * s, (yy + 16.0) * s, 12.0 * s, if picked { card } else { text }, if picked { 5 } else { 0 });
+                        hits.push((x, yy, w, 32.0, Hit::Multi(i, k)));
+                        x += w + 6.0;
+                    }
+                }
                 Ctl::Arrange => {
                     if st.arr.dirty {
                         for (k, (label, hit)) in [("Undo", Hit::ArrUndo), ("Apply", Hit::ArrApply)].into_iter().enumerate() {
