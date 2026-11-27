@@ -1226,6 +1226,14 @@ impl App {
         let Ok((buffer, canvas)) = pool.create_buffer(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Xrgb8888) else { return };
         let (items, at, pass_screen) = widgets::load_lock();
         let name = self.bars.iter().find(|b| b.output == ls.output).map(|b| b.name.clone()).unwrap_or_default();
+        // (each screen its own lock screen: its widgets, its place for the password box)
+        let lv = settings::get("lock");
+        let (items, at) = if lv["perScreen"].as_bool() == Some(true) {
+            let first = self.bars.first().map(|b| b.name.clone()).unwrap_or_default();
+            let mine: Vec<widgets::Spec> = items.into_iter().filter(|i| if i.screen.is_empty() { name == first } else { i.screen == name }).collect();
+            let own = &lv["passwordAt"][name.replace('.', "_").as_str()];
+            (mine, own["x"].as_f64().zip(own["y"].as_f64()).or(at))
+        } else { (items, at) };
         // (the password box on the screen picked for it, or on all when that screen isn't here)
         let here = pass_screen.is_empty() || name == pass_screen || !self.bars.iter().any(|b| b.name == pass_screen);
         let password = here.then(|| at.unwrap_or((0.5, 0.86)));
@@ -3633,6 +3641,33 @@ impl App {
                 self.draw_settings();
                 return;
             }
+            // (each screen its own lock screen, or one for all: as the shell switches it, every screen
+            // starting from a copy of the shared layout; back, the first screen's is the shared one)
+            prefs::Do::Write("lock:perScreen", value) => {
+                let on = value.as_bool() == Some(true);
+                let lv = settings::get("lock");
+                if on != (lv["perScreen"].as_bool() == Some(true)) {
+                    let names: Vec<String> = self.bars.iter().map(|b| b.name.clone()).collect();
+                    let first = names.first().cloned().unwrap_or_default();
+                    let items = lv["items"].as_array().cloned().unwrap_or_default();
+                    if on {
+                        let mut out = Vec::new();
+                        for (k, n) in names.iter().enumerate() { for (j, it) in items.iter().enumerate() { let mut c = it.clone(); c["id"] = format!("{}-{k}-{j}", it["id"].as_str().unwrap_or("w")).into(); c["screen"] = n.clone().into(); out.push(c); } }
+                        settings::write("lock.items", serde_json::Value::Array(out));
+                        if lv["password"].is_object() { for n in &names { settings::write(&format!("lock.passwordAt.{}", n.replace('.', "_")), lv["password"].clone()); } }
+                    } else {
+                        let out: Vec<serde_json::Value> = items.into_iter().filter(|i| { let sc = i["screen"].as_str().unwrap_or(""); sc.is_empty() || sc == first }).map(|mut i| { i["screen"] = "".into(); i }).collect();
+                        settings::write("lock.items", serde_json::Value::Array(out));
+                        let pa = lv["passwordAt"][first.replace('.', "_").as_str()].clone();
+                        if pa.is_object() { settings::write("lock.password", pa); }
+                        settings::unset("lock.passwordAt");
+                    }
+                    settings::write("lock.perScreen", on.into());
+                }
+                if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+                self.draw_settings();
+                return;
+            }
             // (a ready-made set of niri's animations: each one set, or back to niri's own)
             prefs::Do::Write("anim:preset", value) => {
                 if let (Some(set), Some(d)) = (prefs::ANIM_PRESETS.iter().find(|(n, _)| Some(*n) == value.as_str()), makepal::shell_dir()) {
@@ -3833,6 +3868,10 @@ impl App {
                     "lock" => { self.close_settings(); self.lock_now(); return; }
                     "location.ip" => { self.find_place(None); }
                     "welcome" => { self.close_settings(); self.start_welcome(0); return; }
+                    "camera" => {
+                        // (the first camera, in mpv or ffplay: whichever is there)
+                        let _ = std::process::Command::new("sh").args(["-c", "dev=$(ls /dev/video* 2>/dev/null | head -1); [ -n \"$dev\" ] || { notify-send -a Monolith 'No camera found'; exit; }; if command -v mpv >/dev/null; then exec mpv --profile=low-latency --untimed \"av://v4l2:$dev\"; elif command -v ffplay >/dev/null; then exec ffplay -f v4l2 \"$dev\"; else notify-send -a Monolith 'Looking through the camera' 'Needs mpv or ffplay'; fi"]).spawn();
+                    }
                     "pl.add" => {
                         let mut l = settings::get("wallpaper.playlist.times").as_array().cloned().unwrap_or_default();
                         let ((h, m, _), _, _) = stats::clock_parts();

@@ -293,6 +293,8 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Windows", key: "border:inactive:a", def: Lit::S(""), icon: "palette", title: "Other windows' borders", desc: "Its colour (like #ffffff)", ctl: Ctl::Field { placeholder: "#ffffff" }, show: Show::Niri },
     Row { page: "Windows", key: "border:inactive:b", def: Lit::S(""), icon: "gradient", title: "Fades to", desc: "The colour it fades to (like #8888ff)", ctl: Ctl::Field { placeholder: "#8888ff" }, show: Show::All(&[Show::Niri, Show::NiriHas("layout/border|inactive-gradient")]) },
     Row { page: "Windows", key: "border:inactive:angle", def: Lit::N(180.0), icon: "rotate_right", title: "Fades to", desc: "The direction it fades in", ctl: Ctl::Number { from: 0.0, to: 345.0, step: 15.0, scale: 1.0, unit: "°", zero: "" }, show: Show::All(&[Show::Niri, Show::NiriHas("layout/border|inactive-gradient")]) },
+    Row { page: "Idle", key: "lock:perScreen", def: Lit::B(false), icon: "monitor", title: "Each screen its own lock screen", desc: "Every screen its own widgets and its own place for the password box (arranged in the lock screen's editor)", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Devices", key: "", def: Lit::Null, icon: "videocam", title: "Look through the camera", desc: "Opens your camera's picture in a window (mpv or ffplay)", ctl: Ctl::Button { label: "Show", act: "camera" }, show: Show::Always },
     Row { page: "General", key: "lyrics.online", def: Lit::B(true), icon: "lyrics", title: "Lyrics from the internet", desc: "The song's name goes to lrclib.net to find its lyrics", ctl: Ctl::Toggle, show: Show::Always },
 ];
 
@@ -723,6 +725,7 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if r.key == "profile:apply" { return get(v, "profile.current").clone(); }
     if let Some(k) = r.key.strip_prefix("bind:") { return Value::String(k.to_string()); }
     if r.key == "bind-add" { return Value::String(String::new()); }
+    if r.key == "lock:perScreen" { return get(v, "lock.perScreen").as_bool().unwrap_or(false).into(); }
     if let Some(rest) = r.key.strip_prefix("border:") {
         let (side, what) = rest.split_once(':').unwrap_or(("active", "mode"));
         let b = border_side(niri, side);
