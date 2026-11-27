@@ -152,7 +152,9 @@ impl Panel {
     }
 }
 
-struct HubWin { p: Panel, hits: Vec<(f32, f32, f32, f32, cc::Hit)>, hover: Option<cc::Hit>, drag: Option<(usize, f32)>, last_set: Instant, uptime: String }
+struct HubWin { p: Panel, hits: Vec<(f32, f32, f32, f32, cc::Hit)>, hover: Option<cc::Hit>, drag: Option<(usize, f32)>, last_set: Instant, uptime: String,
+    /// its tab, and what the others show (read when they open; the pings every 3 s while Monitor shows)
+    tab: usize, clips: Vec<String>, info: Vec<(String, String)>, disks: Vec<(String, u64, u64)>, pings: Vec<f32>, ping_feed: Arc<AtomicBool> }
 
 /// the settings, open
 struct SetWin { p: Panel, vals: settings::Vals, hits: Vec<(f32, f32, f32, f32, settings::Hit)>, hover: Option<settings::Hit> }
@@ -196,6 +198,10 @@ struct LauncherWin { p: Panel, kind: launcher::Kind, icons: icons::Icons, apps: 
     /// Desktop mode's start menu (the app search in its place)
     start: Option<startmenu::Start> }
 
+/// what game mode changed (put back when it ends; also kept in the settings as gaming.session)
+#[derive(Clone)]
+struct GameBefore { dnd: bool, awake: bool, profile: String }
+
 /// the bell's list, open (over the bell; scrolled `scroll`)
 struct NoteListWin { p: Panel, hits: Vec<(f32, f32, f32, f32, notelist::Hit)>, hover: Option<notelist::Hit>, scroll: f32 }
 
@@ -218,7 +224,7 @@ struct Popups {
     hover: Option<u32>,
 }
 
-enum Ipc { List(launcher::Kind), Hub, Lock, Brightness(bright::Ask), Wallpapers, Settings }
+enum Ipc { List(launcher::Kind), Hub, Cc(usize), Lock, Brightness(bright::Ask), Wallpapers, Settings }
 
 /// the lock screen while it's up: the lock itself, a surface on each monitor, what's typed
 struct LockWin {
@@ -295,9 +301,14 @@ struct App {
     media_tx: channel::Sender<widgets::Media>,
     status: status::Status,
     notelist: Option<NoteListWin>,
+    /// stay awake (no idle lock, screens off or sleep), game mode (what it changed, to put back)
+    awake: bool,
+    game: Option<GameBefore>,
+    kill_armed: Option<Instant>,
     sysdrop: Option<SysWin>,
     sound: Option<SoundWin>,
     sound_tx: channel::Sender<sound::Data>,
+    ping_tx: channel::Sender<f32>,
     /// the screens' brightness as last set (0..1)
     brightness: Option<f32>,
     /// your picture (Settings → General), for your card
@@ -334,7 +345,7 @@ fn main() {
     // `monolith-bar msg launcher`: tell the running one
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("msg") {
-        let what = args.get(2).cloned().unwrap_or_default();
+        let what = args.get(2..).map(|a| a.join(" ")).unwrap_or_default();
         match UnixStream::connect(socket_path()) {
             Ok(mut s) => { let _ = s.write_all(what.as_bytes()); }
             Err(_) => { eprintln!("monolith-bar isn't running"); std::process::exit(1); }
@@ -358,6 +369,7 @@ fn main() {
     let (thumb_tx, thumb_rx) = channel::channel::<(usize, Option<tiny_skia::Pixmap>)>();
     let (media_tx, media_rx) = channel::channel::<widgets::Media>();
     let (sound_tx, sound_rx) = channel::channel::<sound::Data>();
+    let (ping_tx, ping_rx) = channel::channel::<f32>();
     let (bright_tx, bright_asks) = std::sync::mpsc::channel::<bright::Ask>();
     let (bright_lvl_tx, bright_lvl_rx) = channel::channel::<f32>();
     bright::run(bright_asks, bright_lvl_tx);
@@ -413,15 +425,23 @@ fn main() {
         media_tx,
         status: status::Status::default(),
         notelist: None,
+        awake: false,
+        game: None,
+        kill_armed: None,
         sysdrop: None,
         sound: None,
         sound_tx,
+        ping_tx,
         brightness: None,
         avatar: avatar(),
         pinned: bar_settings().0,
         hidden_screens: bar_settings().1,
         qh: qh.clone(),
     };
+    // the control center's pings (Monitor)
+    ev.handle().insert_source(ping_rx, |e, _, app: &mut App| {
+        if let channel::Event::Msg(v) = e { if let Some(h) = &mut app.hub { h.pings.push(v); if h.pings.len() > 24 { h.pings.remove(0); } app.draw_hub(); } }
+    }).expect("ping source");
     // the speaker's drop-down's data
     ev.handle().insert_source(sound_rx, |e, _, app: &mut App| {
         if let channel::Event::Msg(d) = e { if let Some(w) = &mut app.sound { if w.data != d { w.data = d; app.draw_sound(); } } }
@@ -525,7 +545,7 @@ fn main() {
             let m = match buf.trim() {
                 "launcher" => Ipc::List(launcher::Kind::Apps), "clipboard" => Ipc::List(launcher::Kind::Clipboard),
                 "emoji" => Ipc::List(launcher::Kind::Emoji), "power" => Ipc::List(launcher::Kind::Power), "keys" => Ipc::List(launcher::Kind::Keys), "windows" => Ipc::List(launcher::Kind::Windows),
-                "hub" => Ipc::Hub, "lock" => Ipc::Lock, "wallpaper" | "wallpapers" => Ipc::Wallpapers, "settings" => Ipc::Settings,
+                "hub" => Ipc::Hub, "cc controls" => Ipc::Cc(0), "cc overview" => Ipc::Cc(1), "cc monitor" => Ipc::Cc(2), "cc gaming" => Ipc::Cc(3), "lock" => Ipc::Lock, "wallpaper" | "wallpapers" => Ipc::Wallpapers, "settings" => Ipc::Settings,
                 "brightness up" => Ipc::Brightness(bright::Ask::Up), "brightness down" => Ipc::Brightness(bright::Ask::Down),
                 b if b.starts_with("brightness ") => match b[11..].trim().parse() { Ok(n) => Ipc::Brightness(bright::Ask::Set(n)), Err(_) => continue },
                 _ => continue,
@@ -539,7 +559,9 @@ fn main() {
             if let Ipc::Brightness(a) = m { let _ = app.bright.send(a); return; }
             if app.lock.is_some() { return; }
             if let Some(out) = app.focused_output() {
-                match m { Ipc::List(k) => app.toggle_launcher(&out, k), Ipc::Hub => app.toggle_hub(&out), Ipc::Wallpapers => app.toggle_picker(&out), Ipc::Settings => app.toggle_settings(&out), _ => {} }
+                match m { Ipc::List(k) => app.toggle_launcher(&out, k), Ipc::Hub => app.toggle_hub(&out),
+                    Ipc::Cc(t) => { if app.hub.as_ref().is_none_or(|h| h.p.closing.is_some()) { app.toggle_hub(&out); } app.hub_tab(t); }
+                    Ipc::Wallpapers => app.toggle_picker(&out), Ipc::Settings => app.toggle_settings(&out), _ => {} }
             }
         }
     }).expect("ipc source");
@@ -597,7 +619,7 @@ impl App {
         self.model.second = second;
         if tick || minute { self.draw_widgets(); }
         if minute { self.draw_hub(); }
-        if tick { self.draw_sys(); }
+        if tick { self.draw_sys(); if self.hub.as_ref().is_some_and(|h| h.tab == 2) { self.draw_hub(); } }
         if tick { for i in 0..self.lock.as_ref().map_or(0, |l| l.surfaces.len()) { self.draw_lock(i); } }
     }
 
@@ -699,6 +721,8 @@ impl App {
     /// the idle timers as the settings say (idle.enabled, lockAfter, screenOffAfter, suspendAfter, in seconds)
     fn setup_idle(&mut self) {
         for n in self.idle.drain(..) { n.destroy(); }
+        // (staying awake: nothing to watch for)
+        if self.awake { return; }
         let (Some(mgr), Some(seat)) = (&self.idle_mgr, &self.seat) else { return };
         let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default()))
             .ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
@@ -951,7 +975,8 @@ impl App {
             p.layer.commit();
             p
         } else { self.make_panel(output, "monolith-native-hub", Layer::Top, Anchor::empty(), (cc::W, cc::H), (0, 0), KeyboardInteractivity::OnDemand) };
-        self.hub = Some(HubWin { p, hits: Vec::new(), hover: None, drag: None, last_set: Instant::now() - Duration::from_secs(1), uptime: cc::uptime() });
+        self.hub = Some(HubWin { p, hits: Vec::new(), hover: None, drag: None, last_set: Instant::now() - Duration::from_secs(1), uptime: cc::uptime(),
+            tab: 0, clips: Vec::new(), info: Vec::new(), disks: Vec::new(), pings: Vec::new(), ping_feed: Arc::new(AtomicBool::new(false)) });
         self.hub_feed.store(false, Ordering::Relaxed);
         self.hub_feed = Arc::new(AtomicBool::new(true));
         hub::watch(self.hub_tx.clone(), self.hub_feed.clone());
@@ -959,7 +984,7 @@ impl App {
 
     fn close_hub(&mut self) {
         if let Some(h) = &mut self.hub {
-            if h.p.closing.is_none() { h.p.closing = Some(Instant::now()); h.hover = None; self.hub_feed.store(false, Ordering::Relaxed); self.draw_hub(); }
+            if h.p.closing.is_none() { h.p.closing = Some(Instant::now()); h.hover = None; h.ping_feed.store(false, Ordering::Relaxed); self.hub_feed.store(false, Ordering::Relaxed); self.draw_hub(); }
         }
     }
 
@@ -969,18 +994,83 @@ impl App {
         let progress = h.p.progress(hub::OPEN_MS, hub::CLOSE_MS);
         if h.p.closing.is_some() && progress <= 0.0 { h.p.gone(); self.hub = None; return; }
         let sc = h.p.scale;
-        let (w, hh) = (cc::W as i32 * sc, cc::H as i32 * sc);
+        let (w, hh) = (h.p.size.0 as i32 * sc, h.p.size.1 as i32 * sc);
+        if h.p.pool.len() < (w * hh * 4) as usize { h.p.pool.resize((w * hh * 4) as usize * 2).ok(); }
         let Ok((buffer, canvas)) = h.p.pool.create_buffer(w, hh, w * 4, wl_shm::Format::Argb8888) else { return };
         let date = stats::long_date();
         let user = std::env::var("USER").unwrap_or_else(|_| lock::user());
         let layout = self.niri.layout();
-        let view = cc::View { data: &self.hub_data, dnd: self.dnd, hover: h.hover, drag: h.drag, brightness: self.brightness.unwrap_or(0.5), avatar: self.avatar.as_ref(), user: &user, date: &date, uptime: &h.uptime, layout: &layout };
+        let extra = cc::Extra { weather: self.status.weather.as_ref(), clips: &h.clips, info: &h.info, stats: Some(&self.stats), disks: &h.disks, pings: &h.pings };
+        let gv: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let gaming = cc::Gaming { active: self.game.is_some(), overlay: gv["gaming"]["overlay"].as_bool() == Some(true), lean: gv["gaming"]["lean"].as_bool() != Some(false),
+            hide_island: gv["gaming"]["hideIsland"].as_bool() == Some(true), armed: self.kill_armed.is_some_and(|t| t.elapsed() < Duration::from_secs(4)), focused_app: self.niri.apps().1.unwrap_or_default() };
+        let view = cc::View { data: &self.hub_data, dnd: self.dnd, hover: h.hover, drag: h.drag, brightness: self.brightness.unwrap_or(0.5), avatar: self.avatar.as_ref(), user: &user, date: &date, uptime: &h.uptime, layout: &layout, tab: h.tab, extra, gaming: &gaming, awake: self.awake };
         h.hits = cc::paint(&mut self.painter, canvas, w as u32, hh as u32, sc as f32, progress, &view);
         let s = h.p.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, hh);
         if h.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         if buffer.attach_to(s).is_ok() { h.p.layer.commit(); }
+    }
+
+    /// another tab: what it shows read, the panel the tab's height (centred again on the screen)
+    fn hub_tab(&mut self, t: usize) {
+        let Some(h) = &mut self.hub else { return };
+        if h.tab == t { return; }
+        h.tab = t;
+        h.hover = None;
+        match t {
+            1 => { h.clips = cc::clips(); if h.info.is_empty() { h.info = cc::info(); } }
+            2 => { h.disks = cc::disks(); }
+            _ => {}
+        }
+        // (pinging only while Monitor shows)
+        h.ping_feed.store(false, Ordering::Relaxed);
+        if t == 2 {
+            let feed = Arc::new(AtomicBool::new(true));
+            h.ping_feed = feed.clone();
+            let tx = self.ping_tx.clone();
+            std::thread::spawn(move || while feed.load(Ordering::Relaxed) {
+                let v = cc::ping();
+                if !feed.load(Ordering::Relaxed) || tx.send(v).is_err() { return; }
+                std::thread::sleep(Duration::from_secs(3));
+            });
+        }
+        let want = cc::height(t);
+        let ww = if t == 3 { cc::GAME_W } else { cc::W };
+        let screen = self.bars.iter().find(|b| b.output == h.p.output).map(|b| b.wall.size).unwrap_or((0, 0));
+        h.p.size = (ww, want);
+        h.p.configured = false;
+        h.p.layer.set_size(ww, want);
+        if screen.0 > 0 { h.p.layer.set_margin((screen.1 as i32 - want as i32) / 2 + if t == 3 { 0 } else { 4 }, 0, 0, (screen.0 as i32 - ww as i32) / 2 - if t == 3 { 0 } else { 4 }); }
+        h.p.layer.commit();
+    }
+
+    /// game mode on: performance power, Do not disturb, staying awake (what was there kept, also
+    /// as gaming.session for the shell); off: all of it put back
+    fn game_mode(&mut self, on: bool) {
+        if on && self.game.is_none() {
+            let profile = std::process::Command::new("powerprofilesctl").arg("get").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+            let before = GameBefore { dnd: self.dnd, awake: self.awake, profile: profile.clone() };
+            settings::write("gaming.session", serde_json::json!({ "dnd": before.dnd, "awake": before.awake, "profile": profile }));
+            self.game = Some(before);
+            self.set_dnd(true);
+            settings::write("notifications.dnd", true.into());
+            self.awake = true;
+            self.setup_idle();
+            hub::act("powerprofilesctl", vec!["set".into(), "performance".into()]);
+            self.hub_data.profile = "performance".into();
+        } else if !on {
+            if let Some(b) = self.game.take() {
+                self.set_dnd(b.dnd);
+                settings::write("notifications.dnd", b.dnd.into());
+                self.awake = b.awake;
+                self.setup_idle();
+                if !b.profile.is_empty() { hub::act("powerprofilesctl", vec!["set".into(), b.profile.clone()]); self.hub_data.profile = b.profile; }
+            }
+            settings::write("gaming.session", serde_json::Value::Null);
+        }
+        self.draw_hub();
     }
 
     fn hub_hit(&self, x: f64, y: f64) -> Option<cc::Hit> {
@@ -1045,6 +1135,34 @@ impl App {
                 if lock { self.lock_now(); }
             }
             Avatar => { let out = self.hub.as_ref().map(|h| h.p.output.clone()); self.close_hub(); if let Some(o) = out { self.toggle_settings(&o); } }
+            Tab(t) => { self.hub_tab(t); return; }
+            Back => { self.hub_tab(0); return; }
+            Tile(4) => { self.awake = !self.awake; self.setup_idle(); }
+            GameMode => self.game_mode(self.game.is_none()),
+            GameSetting(i) => {
+                let key = ["gaming.overlay", "gaming.lean", "gaming.hideIsland"][i.min(2)];
+                let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+                let now = match i { 1 => v["gaming"]["lean"].as_bool() != Some(false), 0 => v["gaming"]["overlay"].as_bool() == Some(true), _ => v["gaming"]["hideIsland"].as_bool() == Some(true) };
+                settings::write(key, (!now).into());
+            }
+            Kill => {
+                if self.kill_armed.is_some_and(|t| t.elapsed() < Duration::from_secs(4)) {
+                    self.kill_armed = None;
+                    // (the focused window's program, as the shell's GameMode.killFocused)
+                    if let Some(pid) = std::process::Command::new("niri").args(["msg", "-j", "focused-window"]).output().ok()
+                        .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok()).and_then(|v| v["pid"].as_u64()) {
+                        let _ = std::process::Command::new("kill").args(["-9", &pid.to_string()]).spawn();
+                    }
+                } else { self.kill_armed = Some(Instant::now()); }
+            }
+            Lact => { let _ = std::process::Command::new("lact").arg("gui").spawn(); self.close_hub(); }
+            Steam => { let _ = std::process::Command::new("steam").spawn(); self.close_hub(); }
+            Clip(i) => {
+                if let Some(line) = self.hub.as_ref().and_then(|h| h.clips.get(i).cloned()) {
+                    let _ = std::process::Command::new("sh").args(["-c", "printf '%s' \"$1\" | cliphist decode | wl-copy", "_", &line]).spawn();
+                }
+                self.close_hub();
+            }
             _ => {}
         }
         self.draw_hub();
@@ -2069,7 +2187,8 @@ impl PointerHandler for App {
                                     }
                                 }
                             }
-                            Some((desk::Hit::Gaming, _)) | None => {}
+                            Some((desk::Hit::Gaming, out)) => { if self.hub.as_ref().is_none_or(|h| h.p.closing.is_some()) { self.toggle_hub(&out); } self.hub_tab(3); }
+                            None => {}
                         }
                     }
                 }

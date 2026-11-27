@@ -17,8 +17,32 @@ const TILE_H: f32 = 104.0;
 const LEVELS_H: f32 = 3.0 * 36.0 + 2.0 * 8.0 + 28.0;
 pub const H: u32 = (BODY_Y + 3.0 * TILE_H + 2.0 * 8.0 + 10.0 + LEVELS_H + 10.0) as u32;
 
+/// its height on a tab (the shell's page grows and shrinks with what's on it)
+pub fn height(tab: usize) -> u32 {
+    match tab { 3 => 560, 1 => (BODY_Y + 2.0 * 230.0 + 10.0 + 10.0) as u32, 2 => (BODY_Y + 200.0 + 10.0 + 210.0 + 10.0) as u32, _ => H }
+}
+
+/// what the Overview and Monitor tabs show
+#[derive(Default)]
+pub struct Extra<'a> {
+    pub weather: Option<&'a crate::desk::Weather>,
+    pub clips: &'a [String],
+    pub info: &'a [(String, String)],
+    pub stats: Option<&'a crate::stats::Stats>,
+    pub disks: &'a [(String, u64, u64)],
+    pub pings: &'a [f32],
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Hit { Tile(usize), Level(usize), LevelIcon(usize), Tab(usize), Prev, Play, Next, Expand, Power(usize), Avatar }
+pub enum Hit { Tile(usize), Level(usize), LevelIcon(usize), Tab(usize), Prev, Play, Next, Expand, Power(usize), Avatar, Clip(usize), Calendar,
+    Back, GameMode, GameSetting(usize), Kill, Lact, Steam }
+
+/// the Gaming page's width (its own page in the shell, 960 wide)
+pub const GAME_W: u32 = (960.0 + 2.0 * PAD) as u32 + 1;
+
+/// game mode and its settings, as the Gaming page shows them
+#[derive(Clone, Default)]
+pub struct Gaming { pub active: bool, pub overlay: bool, pub lean: bool, pub hide_island: bool, pub armed: bool, pub focused_app: String }
 
 pub struct View<'a> {
     pub data: &'a crate::hub::Data,
@@ -32,6 +56,11 @@ pub struct View<'a> {
     pub date: &'a str,
     pub uptime: &'a str,
     pub layout: &'a str,
+    pub tab: usize,
+    pub extra: Extra<'a>,
+    pub gaming: &'a Gaming,
+    /// the stay-awake tile
+    pub awake: bool,
 }
 
 fn alpha(col: Color, a: f32) -> Color { let mut x = col; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
@@ -133,9 +162,18 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     edged(pm, 0.0, dy, wf, hf - dy, 16.0, s, p.colors.card(), edge);
     let y0 = dy;
     // the header: the page's icon on the accent, its name
+    let gaming_page = v.tab == 3;
     Painter::pill(pm, 19.0 * s, (y0 + 19.0) * s, 32.0 * s, 32.0 * s, 8.0 * s, accent);
-    glyph_f(p, pm, "page_info", 35.0, y0 + 35.0, 20.0, on_accent, s, true);
-    p.text_k(pm, "Control center", 57.0 * s, (y0 + 35.0) * s, 18.0 * s, text, 0);
+    glyph_f(p, pm, if gaming_page { "sports_esports" } else { "page_info" }, 35.0, y0 + 35.0, 20.0, on_accent, s, true);
+    p.text_k(pm, if gaming_page { "Gaming" } else { "Control center" }, 57.0 * s, (y0 + 35.0) * s, 18.0 * s, text, 0);
+    if gaming_page {
+        gaming(p, pm, y0 + NAV_Y, s, wf - 2.0 * PAD, v, &mut hits);
+        if progress < 0.999 {
+            let k = (progress.clamp(0.0, 1.0) * 255.0) as u32;
+            for b in pm.data_mut().iter_mut() { *b = (*b as u32 * k / 255) as u8; }
+        }
+        return hits;
+    }
     // you: your picture, a hello, the date and how long it's been up
     let ny = y0 + NAV_Y;
     let (ax, ay) = (PAD + 4.0, ny + 4.0);
@@ -158,9 +196,9 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let (tx, ty, tw, th) = (PAD + PAGE_W - 580.0, ny + 4.0, 580.0, 44.0);
     Painter::pill(pm, tx * s, ty * s, tw * s, th * s, 10.0 * s, container);
     let seg = (tw - 8.0) / 4.0;
-    Painter::pill(pm, (tx + 4.0) * s, (ty + 4.0) * s, seg * s, (th - 8.0) * s, 10.0 * s, selected);
+    Painter::pill(pm, (tx + 4.0 + seg * v.tab.min(3) as f32) * s, (ty + 4.0) * s, seg * s, (th - 8.0) * s, 10.0 * s, selected);
     for (i, (ic, label)) in [("toggle_on", "Controls"), ("dashboard", "Overview"), ("monitoring", "Monitor"), ("sports_esports", "Gaming")].iter().enumerate() {
-        let on = i == 0;
+        let on = i == v.tab;
         let k = if on { 5 } else { 0 };
         let lw = p.width_k(label, 13.0 * s, k) / s;
         let total = 18.0 + 6.0 + lw;
@@ -169,6 +207,15 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         glyph_f(p, pm, ic, cx + 9.0, mid, 18.0, text, s, on);
         p.text_k(pm, label, (cx + 24.0) * s, mid * s, 13.0 * s, text, k);
         hits.push((tx + 4.0 + seg * i as f32, ty + 4.0, seg, th - 8.0, Hit::Tab(i)));
+    }
+    // the other tabs
+    if v.tab == 1 || v.tab == 2 {
+        if v.tab == 1 { overview(p, pm, y0 + BODY_Y, s, &v.extra, &mut hits); } else { monitor(p, pm, y0 + BODY_Y, s, &v.extra); }
+        if progress < 0.999 {
+            let k = (progress.clamp(0.0, 1.0) * 255.0) as u32;
+            for b in pm.data_mut().iter_mut() { *b = (*b as u32 * k / 255) as u8; }
+        }
+        return hits;
     }
     // the tiles
     let by = y0 + BODY_Y;
@@ -185,7 +232,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         ("bluetooth", "Bluetooth", if d.bluetooth.is_none() { "No adapter".into() } else { String::new() }, bt),
         ("do_not_disturb_on", "Do not disturb", String::new(), v.dnd),
         ("nightlight", "Night light", "Off".into(), false),
-        ("coffee", "Stay awake", String::new(), false),
+        ("coffee", "Stay awake", String::new(), v.awake),
         ("airplanemode_active", "Airplane mode", String::new(), !wifi && !bt),
         (if prof == "performance" { "bolt" } else if prof == "power-saver" { "energy_savings_leaf" } else { "balance" }, "Power mode", prof_name, prof == "performance"),
         ("keyboard", "Keyboard", if !v.layout.is_empty() { v.layout.to_string() } else if d.layout.is_empty() { "—".into() } else { d.layout.clone() }, false),
@@ -301,4 +348,434 @@ pub fn slider(p: &mut Painter, pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f3
     wavy(pm, x + h, mid, line_w, value.clamp(0.0, 1.0), s, if muted { faint } else { accent }, control);
     p.text_k(pm, &pct, (x + w - 14.0 - tw) * s, mid * s, 11.0 * s, sub, 0);
     (x + h, y, line_w, h)
+}
+
+// ── Overview and Monitor ──
+
+/// a card (ui/Card.qml): its icon and title over what's in it; returns where that starts (logical)
+fn card(p: &mut Painter, pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, s: f32, ic: &str, title: &str) -> (f32, f32) {
+    let container = p.colors.m("surface_container", (5, 5, 5), 1.0);
+    edged(pm, x, y, w, h, 20.0, s, container, alpha(p.colors.accent, 0.5));
+    if title.is_empty() { return (x + 14.0, y + 14.0); }
+    glyph_f(p, pm, ic, x + 14.0 + 8.5, y + 12.0 + 8.5, 17.0, p.colors.accent, s, true);
+    p.text_k(pm, title, (x + 14.0 + 17.0 + 7.0) * s, (y + 12.0 + 8.5) * s, 12.0 * s, p.colors.text, 5);
+    (x + 14.0, y + 12.0 + 17.0 + 10.0)
+}
+
+fn overview(p: &mut Painter, pm: &mut PixmapMut, by: f32, s: f32, e: &Extra, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) {
+    let text = p.colors.text;
+    let accent = p.colors.accent;
+    let sub = p.colors.m("on_surface_variant", (160, 160, 160), 1.0);
+    let high = p.colors.m("surface_container_high", (26, 26, 26), 1.0);
+    let cw = (PAGE_W - 10.0) / 2.0;
+    let (lx, rx) = (PAD, PAD + cw + 10.0);
+    let inner = cw - 28.0;
+    // the weather
+    let title = e.weather.map(|w| w.city.clone()).filter(|c| !c.is_empty()).unwrap_or_else(|| "Weather".into());
+    let (x, y) = card(p, pm, lx, by, cw, 230.0, s, "partly_cloudy_day", &title);
+    match e.weather {
+        Some(w) => {
+            // (the row: the icon centred on the temperature over its words, 67 tall)
+            glyph_f(p, pm, crate::desk::weather_icon(w.code, w.day), x + 27.0, y + 33.5, 54.0, accent, s, true);
+            p.text_k(pm, &format!("{}°C", w.temp.round()), (x + 54.0 + 14.0) * s, (y + 27.0) * s, 38.0 * s, text, 3);
+            p.text_k(pm, crate::desk::describe(w.code), (x + 54.0 + 14.0) * s, (y + 58.5) * s, 13.0 * s, sub, 0);
+            let row_y = y + 67.0 + 12.0;
+            let col = inner / 6.0;
+            for (k, h) in w.hours.iter().enumerate().filter(|(i, _)| i % 3 == 0).skip(1).take(6).enumerate().map(|(k, (_, h))| (k, h)) {
+                let cx = x + col * k as f32 + col / 2.0;
+                let tw = p.width_k(&h.0, 11.0 * s, 0) / s;
+                p.text_k(pm, &h.0, (cx - tw / 2.0) * s, (row_y + 7.0) * s, 11.0 * s, sub, 0);
+                glyph(p, pm, crate::desk::weather_icon(h.2, true), cx, row_y + 14.0 + 3.0 + 10.0, 20.0, sub, s);
+                let t = format!("{}°", h.1.round());
+                let tw = p.width_k(&t, 12.0 * s, 5) / s;
+                p.text_k(pm, &t, (cx - tw / 2.0) * s, (row_y + 14.0 + 3.0 + 20.0 + 3.0 + 8.0) * s, 12.0 * s, text, 5);
+            }
+        }
+        None => { p.text_k(pm, "Getting the weather…", x * s, (y + 9.0) * s, 13.0 * s, text, 0); }
+    }
+    // the month
+    let (yy, mo, today, wday, first, days, week) = month();
+    const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    let (x, y) = card(p, pm, rx, by, cw, 230.0, s, "calendar_month", &format!("{} {yy}", MONTHS[mo]));
+    hits.push((rx, by, cw, 230.0, Hit::Calendar));
+    let d = today.to_string();
+    p.text_k(pm, &d, x * s, (y + 37.0) * s, 52.0 * s, accent, 3);
+    p.text_k(pm, DAYS[wday], x * s, (y + 81.5) * s, 13.0 * s, text, 5);
+    p.text_k(pm, &format!("Week {week}"), x * s, (y + 99.0) * s, 11.0 * s, sub, 0);
+    let gx = x + 92.0 + 16.0;
+    let cell = (inner - 92.0 - 16.0) / 7.0;
+    for (i, l) in ["M", "T", "W", "T", "F", "S", "S"].iter().enumerate() {
+        let tw = p.width_k(l, 10.0 * s, 0) / s;
+        p.text_k(pm, l, (gx + cell * i as f32 + (cell - tw) / 2.0) * s, (y + 10.0) * s, 10.0 * s, sub, 0);
+    }
+    for i in 0..(first + days) {
+        let day = i as i32 - first as i32 + 1;
+        if day < 1 { continue; }
+        let (c, r) = (i % 7, i / 7);
+        let (cx, cy) = (gx + cell * c as f32 + cell / 2.0, y + 20.0 + r as f32 * 24.0 + 12.0);
+        let on = day as u32 == today;
+        if on { Painter::pill(pm, (cx - 12.0) * s, (cy - 12.0) * s, 24.0 * s, 24.0 * s, 12.0 * s, accent); }
+        let t = day.to_string();
+        let tw = p.width_k(&t, 11.0 * s, if on { 5 } else { 0 }) / s;
+        p.text_k(pm, &t, (cx - tw / 2.0) * s, cy * s, 11.0 * s, if on { p.colors.m("on_primary", (0, 0, 0), 1.0) } else { text }, if on { 5 } else { 0 });
+    }
+    // the clipboard
+    let by2 = by + 230.0 + 10.0;
+    let (x, y) = card(p, pm, lx, by2, cw, 230.0, s, "content_paste", "Clipboard");
+    if e.clips.is_empty() { p.text_k(pm, "Nothing copied yet", x * s, (y + 9.0) * s, 13.0 * s, sub, 0); }
+    for (i, c) in e.clips.iter().take(4).enumerate() {
+        let ry = y + i as f32 * 42.0;
+        Painter::pill(pm, x * s, ry * s, inner * s, 36.0 * s, 12.0 * s, high);
+        // (cliphist lists "id<TAB>text")
+        let body = c.split_once('\t').map_or(c.as_str(), |(_, t)| t);
+        let shown = if body.starts_with("[[ binary data") { "Image".to_string() } else { body.split_whitespace().collect::<Vec<_>>().join(" ") };
+        let mut t = shown.clone();
+        while p.width_k(&t, 12.0 * s, 0) > (inner - 24.0) * s && t.chars().count() > 1 { t.pop(); }
+        if t != shown { t.push('…'); }
+        p.text_k(pm, &t, (x + 12.0) * s, (ry + 18.0) * s, 12.0 * s, text, 0);
+        hits.push((x, ry, inner, 36.0, Hit::Clip(i)));
+    }
+    // this PC
+    let (x, y) = card(p, pm, rx, by2, cw, 230.0, s, "computer", "This PC");
+    for (i, (ic, label, key)) in [("dns", "Host", "host"), ("deployed_code", "System", "os"), ("memory", "Kernel", "kernel"), ("developer_board", "CPU", "cpu"), ("data_usage", "Memory", "mem")].iter().enumerate() {
+        let mid = y + i as f32 * 28.0 + 13.5;
+        glyph(p, pm, ic, x + 8.5, mid, 17.0, sub, s);
+        p.text_k(pm, label, (x + 27.0) * s, mid * s, 12.0 * s, sub, 0);
+        let val = e.info.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str()).unwrap_or("…");
+        let mut t = val.to_string();
+        while p.width_k(&t, 12.0 * s, 0) > (inner - 107.0) * s && t.chars().count() > 1 { t.pop(); }
+        if t != val { t.push('…'); }
+        p.text_k(pm, &t, (x + 107.0) * s, mid * s, 12.0 * s, text, 0);
+    }
+}
+
+/// this month: (year, month 0-11, today, weekday 0=Sunday, the 1st's column (Monday first), days, ISO-ish week)
+fn month() -> (i32, usize, u32, usize, usize, usize, u32) {
+    unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&now, &mut tm);
+        let (y, m, d, wd, yd) = (tm.tm_year + 1900, tm.tm_mon as usize, tm.tm_mday as u32, tm.tm_wday as usize, tm.tm_yday as u32);
+        let first_wd = ((wd as i32 - (d as i32 - 1)) % 7 + 7) % 7;
+        let first = ((first_wd + 6) % 7) as usize;
+        let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+        let days = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m];
+        // (the shell's: days since the 1st of January plus that day's weekday, over 7, rounded up)
+        let jan1_wd = ((wd as i32 - yd as i32) % 7 + 7) % 7;
+        let week = ((yd as f32 + jan1_wd as f32 + 1.0) / 7.0).ceil() as u32;
+        (y, m, d, wd, first, days, week)
+    }
+}
+
+/// a ring (ui/Ring.qml): the track all round, the value from the top, its number and caption inside
+#[allow(clippy::too_many_arguments)]
+fn ring(p: &mut Painter, pm: &mut PixmapMut, cx: f32, cy: f32, d: f32, thick: f32, value: f32, col: Color, t: &str, cap: &str, s: f32) {
+    let rad = d / 2.0 - thick / 2.0;
+    let track = alpha(p.colors.text, 0.14);
+    let arc = |from: f32, sweep: f32| {
+        let n = ((sweep.abs() / 3.0).ceil() as usize).max(2);
+        let mut pb = PathBuilder::new();
+        for i in 0..=n {
+            let a = (from + sweep * i as f32 / n as f32).to_radians();
+            let (x, y) = ((cx + rad * a.cos()) * s, (cy + rad * a.sin()) * s);
+            if i == 0 { pb.move_to(x, y); } else { pb.line_to(x, y); }
+        }
+        pb.finish()
+    };
+    let mut paint = Paint::default();
+    paint.anti_alias = true;
+    let st = Stroke { width: thick * s, line_cap: LineCap::Round, ..Default::default() };
+    if let Some(path) = arc(0.0, 360.0) { paint.set_color(track); pm.stroke_path(&path, &paint, &st, Transform::identity(), None); }
+    if let Some(path) = arc(-90.0, 360.0 * value.clamp(0.005, 1.0)) { paint.set_color(col); pm.stroke_path(&path, &paint, &st, Transform::identity(), None); }
+    let px = (d * 0.2).round();
+    let tw = p.width_k(t, px * s, 3) / s;
+    let cw = p.width_k(cap, 11.0 * s, 0) / s;
+    let (a, dd) = p.metrics(px * s, 3);
+    let lh = (a - dd) / s;
+    let top = cy - (lh + 15.0) / 2.0;
+    p.text_at(pm, t, (cx - tw / 2.0) * s, (top * s) + a, px * s, p.colors.text, 3);
+    p.text_k(pm, cap, (cx - cw / 2.0) * s, (top + lh + 7.5) * s, 11.0 * s, p.colors.m("on_surface_variant", (160, 160, 160), 1.0), 0);
+}
+
+fn monitor(p: &mut Painter, pm: &mut PixmapMut, by: f32, s: f32, e: &Extra) {
+    let accent = p.colors.accent;
+    let text = p.colors.text;
+    let sub = p.colors.m("on_surface_variant", (160, 160, 160), 1.0);
+    let danger = p.colors.m("error", (255, 180, 171), 1.0);
+    let gb = |b: u64| format!("{:.1} GB", b as f64 / 1073741824.0);
+    // the rings
+    card(p, pm, PAD, by, PAGE_W, 200.0, s, "", "");
+    if let Some(st) = e.stats {
+        let rings = [
+            (st.cpu as f32 / 100.0, format!("{}%", st.cpu), "CPU".to_string(), accent),
+            (st.mem as f32 / 100.0, format!("{}%", st.mem), "Memory".to_string(), p.colors.m("tertiary", (192, 192, 192), 1.0)),
+            (st.gpu as f32 / 100.0, format!("{}%", st.gpu), if st.vram_total > 0 { format!("GPU · {}", gb(st.vram_used)) } else { "GPU".into() }, p.colors.m("secondary", (255, 255, 255), 1.0)),
+            ((st.temp.max(st.gpu_temp) / 100.0).min(1.0), format!("{}°", st.temp.round()), if st.gpu_temp > 0.0 { format!("CPU · GPU {}°", st.gpu_temp.round()) } else { "CPU temp".into() }, if st.temp > 80.0 { danger } else { accent }),
+        ];
+        let inner = PAGE_W - 28.0;
+        let cell = (inner - 30.0) / 4.0;
+        for (i, (v, t, cap, col)) in rings.iter().enumerate() {
+            let cx = PAD + 14.0 + i as f32 * (cell + 10.0) + cell / 2.0;
+            ring(p, pm, cx, by + 100.0, 150.0, 12.0, *v, *col, t, cap, s);
+        }
+    }
+    // the disks
+    let ry = by + 200.0 + 10.0;
+    let dw = (PAGE_W - 10.0) * 640.0 / 1000.0;
+    let (x, y) = card(p, pm, PAD, ry, dw, 210.0, s, "hard_drive", "Disks");
+    let inner = dw - 28.0;
+    let control = alpha(text, 0.14);
+    for (i, (at, size, used)) in e.disks.iter().take(4).enumerate() {
+        let yy = y + i as f32 * 41.0;
+        p.text_k(pm, at, x * s, (yy + 8.0) * s, 12.0 * s, text, 5);
+        let r = format!("{} of {}", gb(*used), gb(*size));
+        let rw = p.width_k(&r, 11.0 * s, 0) / s;
+        p.text_k(pm, &r, (x + inner - rw) * s, (yy + 8.0) * s, 11.0 * s, sub, 0);
+        let frac = *used as f32 / (*size).max(1) as f32;
+        let mut wv = |to: f32| wavy_bar(pm, x, yy + 17.0 + 5.0 + 4.0, inner, to, s, if frac > 0.9 { danger } else { accent }, control);
+        wv(frac);
+    }
+    // the internet
+    let nx = PAD + dw + 10.0;
+    let nw = PAGE_W - dw - 10.0;
+    let (x, y) = card(p, pm, nx, ry, nw, 210.0, s, "network_ping", "Internet");
+    let last = e.pings.last().copied();
+    let big = match last { None => "…".to_string(), Some(v) if v < 0.0 => "Offline".into(), Some(v) => format!("{} ms", v.round()) };
+    p.text_k(pm, &big, x * s, (y + 18.0) * s, 28.0 * s, if last.is_some_and(|v| v < 0.0) { danger } else { text }, 0);
+    let bar_y = y + 37.0 + 13.0;
+    for (i, v) in e.pings.iter().enumerate() {
+        let h = if *v < 0.0 { 54.0 } else { (v / 2.0).clamp(4.0, 54.0) };
+        Painter::pill(pm, (x + i as f32 * 11.0) * s, (bar_y + 54.0 - h) * s, 8.0 * s, h * s, 3.0 * s, alpha(if *v < 0.0 { danger } else { accent }, 0.85));
+    }
+    p.text_k(pm, "To 1.1.1.1, every 3 s", x * s, (bar_y + 54.0 + 8.0 + 7.0) * s, 11.0 * s, sub, 0);
+}
+
+/// a wavy progress line (WavyBar, thick 5) `w` long, `to` filled
+#[allow(clippy::too_many_arguments)]
+fn wavy_bar(pm: &mut PixmapMut, x: f32, mid: f32, w: f32, to: f32, s: f32, col: Color, track: Color) {
+    let (thick, amp, wl) = (5.0f32, 4.0f32, 36.0f32);
+    let hi = to.clamp(0.0, 1.0) * w;
+    let mut paint = Paint::default();
+    paint.anti_alias = true;
+    let st = Stroke { width: thick * s, line_cap: LineCap::Round, ..Default::default() };
+    if w - hi > 1.0 {
+        let mut pb = PathBuilder::new();
+        pb.move_to((x + hi) * s, mid * s); pb.line_to((x + w) * s, mid * s);
+        if let Some(pth) = pb.finish() { paint.set_color(track); pm.stroke_path(&pth, &paint, &st, Transform::identity(), None); }
+    }
+    if hi >= 1.0 {
+        let edge = 10.0f32.min(hi / 2.0);
+        let k2 = std::f32::consts::TAU / wl;
+        let mut pb = PathBuilder::new();
+        let mut xx = 0.0f32;
+        loop {
+            let px = xx.min(hi);
+            let k = 1.0f32.min(px / edge).min((hi - px) / edge);
+            let y = mid + amp * k * (px * k2).sin();
+            if xx == 0.0 { pb.move_to((x + px) * s, y * s); } else { pb.line_to((x + px) * s, y * s); }
+            if px >= hi { break; }
+            xx += 2.0;
+        }
+        if let Some(pth) = pb.finish() { paint.set_color(col); pm.stroke_path(&pth, &paint, &st, Transform::identity(), None); }
+    }
+}
+
+/// the clipboard's newest four (cliphist), the line each is listed by
+pub fn clips() -> Vec<String> {
+    std::process::Command::new("cliphist").arg("list").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).lines().take(4).map(String::from).collect()).unwrap_or_default()
+}
+
+/// this computer: host, system, kernel, CPU, memory
+pub fn info() -> Vec<(String, String)> {
+    let os = std::fs::read_to_string("/etc/os-release").or_else(|_| std::fs::read_to_string("/usr/lib/os-release")).unwrap_or_default();
+    let pretty = os.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=")).map(|v| v.trim_matches(|c| c == '"' || c == '\'').to_string()).unwrap_or_default();
+    let host = std::fs::read_to_string("/etc/hostname").map(|s| s.trim().to_string()).unwrap_or_default();
+    let kernel = std::fs::read_to_string("/proc/sys/kernel/osrelease").map(|s| s.trim().to_string()).unwrap_or_default();
+    let cpu = std::fs::read_to_string("/proc/cpuinfo").ok().and_then(|s| s.lines().find(|l| l.starts_with("model name")).and_then(|l| l.split(':').nth(1)).map(|v| v.trim().to_string())).unwrap_or_default();
+    let mem = std::fs::read_to_string("/proc/meminfo").ok().and_then(|s| s.lines().find(|l| l.starts_with("MemTotal")).and_then(|l| l.split_whitespace().nth(1)?.parse::<f64>().ok())).map(|kb| format!("{:.0} GB", kb / 1048576.0)).unwrap_or_default();
+    vec![("host".into(), host), ("os".into(), pretty), ("kernel".into(), kernel), ("cpu".into(), cpu), ("mem".into(), mem)]
+}
+
+/// the disks (df's real filesystems, 1 GB and up, each once), up to four: (where, size, used)
+pub fn disks() -> Vec<(String, u64, u64)> {
+    let out = std::process::Command::new("df").args(["-B1", "--output=target,size,used", "-x", "tmpfs", "-x", "devtmpfs", "-x", "efivarfs", "-x", "overlay"]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+    let mut seen = std::collections::HashSet::new();
+    out.lines().skip(1).filter_map(|l| {
+        let p: Vec<&str> = l.split_whitespace().collect();
+        if p.len() != 3 { return None; }
+        let (size, used) = (p[1].parse::<u64>().ok()?, p[2].parse::<u64>().ok()?);
+        (size >= 1_000_000_000 && seen.insert((size, used))).then(|| (p[0].to_string(), size, used))
+    }).take(4).collect()
+}
+
+/// one ping to 1.1.1.1 (ms), -1 when there's no answer
+pub fn ping() -> f32 {
+    std::process::Command::new("ping").args(["-c1", "-W2", "1.1.1.1"]).output().ok()
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).split("time=").nth(1).and_then(|t| t.split_whitespace().next()?.parse::<f32>().ok())).unwrap_or(-1.0)
+}
+
+// ── the Gaming page ──
+
+/// a switch (ui/Toggle.qml) at (x, y), 52 x 32
+pub fn toggle(p: &mut Painter, pm: &mut PixmapMut, x: f32, y: f32, on: bool, s: f32) {
+    let accent = p.colors.accent;
+    if on {
+        Painter::pill(pm, x * s, y * s, 52.0 * s, 32.0 * s, 16.0 * s, accent);
+        let d = 24.0;
+        Painter::pill(pm, (x + 52.0 - d - 4.0) * s, (y + 4.0) * s, d * s, d * s, d / 2.0 * s, p.colors.m("on_primary", (0, 0, 0), 1.0));
+        glyph(p, pm, "check", x + 52.0 - 4.0 - d / 2.0, y + 16.0, 16.0, accent, s);
+    } else {
+        let control = p.colors.m("surface_container_highest", (42, 42, 42), 1.0);
+        edged(pm, x, y, 52.0, 32.0, 16.0, s, control, alpha(p.colors.text, 0.45));
+        // (a 2 px edge: the body drawn again 1 px further in)
+        Painter::pill(pm, (x + 2.0) * s, (y + 2.0) * s, 48.0 * s, 28.0 * s, 14.0 * s, control);
+        Painter::pill(pm, (x + 8.0) * s, (y + 8.0) * s, 16.0 * s, 16.0 * s, 8.0 * s, p.colors.m("on_surface_variant", (160, 160, 160), 1.0));
+    }
+}
+
+/// lines of `t` that fit `room` at `px`
+fn wrap(p: &mut Painter, t: &str, px: f32, room: f32, k: u8) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for w in t.split_whitespace() {
+        let next = if cur.is_empty() { w.to_string() } else { format!("{cur} {w}") };
+        if p.width_k(&next, px, k) <= room || cur.is_empty() { cur = next; } else { out.push(std::mem::take(&mut cur)); cur = w.to_string(); }
+    }
+    if !cur.is_empty() { out.push(cur); }
+    out
+}
+
+const GAME_SETTINGS: [(&str, &str, &str); 3] = [("monitoring", "Performance overlay", "CPU and GPU in a corner, over everything"),
+    ("bolt", "Strip the shell down", "In game mode: no animations, blur, transparency or live wallpapers"),
+    ("visibility_off", "Tuck the island away", "While game mode is on")];
+
+fn gaming(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, v: &View, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) {
+    let text = p.colors.text;
+    let accent = p.colors.accent;
+    let sub = p.colors.m("on_surface_variant", (160, 160, 160), 1.0);
+    let high = p.colors.m("surface_container_high", (26, 26, 26), 1.0);
+    let control = p.colors.m("surface_container_highest", (42, 42, 42), 1.0);
+    let on_box = p.colors.m("primary_container", (100, 100, 100), 1.0);
+    let on_text = p.colors.m("on_primary_container", (0, 0, 0), 1.0);
+    let on_accent = p.colors.m("on_primary", (0, 0, 0), 1.0);
+    let edge = alpha(accent, 0.5);
+    let g = v.gaming;
+    let x0 = PAD;
+    let mut y = top;
+    // back to the control center
+    let lw = p.width_k("Control center", 12.0 * s, 5) / s;
+    let bw = 18.0 + 8.0 + lw + 28.0;
+    Painter::pill(pm, x0 * s, y * s, bw * s, 38.0 * s, 19.0 * s, if v.hover == Some(Hit::Back) { control } else { high });
+    glyph(p, pm, "arrow_back", x0 + 14.0 + 9.0, y + 19.0, 18.0, text, s);
+    p.text_k(pm, "Control center", (x0 + 14.0 + 26.0) * s, (y + 19.0) * s, 12.0 * s, text, 5);
+    hits.push((x0, y, bw, 38.0, Hit::Back));
+    y += 38.0 + 10.0;
+    // game mode
+    Painter::pill(pm, x0 * s, y * s, pw * s, 92.0 * s, 20.0 * s, if g.active { on_box } else { high });
+    let r = if g.active { 20.0 } else { 32.0 };
+    Painter::pill(pm, (x0 + 14.0) * s, (y + 14.0) * s, 64.0 * s, 64.0 * s, r * s, if g.active { accent } else { control });
+    glyph_f(p, pm, "sports_esports", x0 + 46.0, y + 46.0, 34.0, if g.active { on_accent } else { text }, s, g.active);
+    let desc = format!("Performance power profile, do not disturb, the screen stays awake{}{}. Off puts it all back.",
+        if g.lean { ", animations, blur and live wallpapers off" } else { "" }, if g.hide_island { ", the island tucked away" } else { "" });
+    let tx = x0 + 14.0 + 64.0 + 16.0;
+    let room = pw - (tx - x0) - 18.0 - 52.0 - 16.0;
+    let lines = wrap(p, &desc, 11.0 * s, room * s, 0);
+    let col_h = 24.0 + 3.0 + lines.len() as f32 * 15.0;
+    let ct = y + (92.0 - col_h) / 2.0;
+    p.text_k(pm, if g.active { "Game mode is on" } else { "Game mode" }, tx * s, (ct + 12.0) * s, 18.0 * s, if g.active { on_text } else { text }, 5);
+    for (i, l) in lines.iter().enumerate() { p.text_k(pm, l, tx * s, (ct + 27.0 + 7.5 + i as f32 * 15.0) * s, 11.0 * s, if g.active { alpha(on_text, 0.8) } else { sub }, 0); }
+    toggle(p, pm, x0 + pw - 18.0 - 52.0, y + 30.0, g.active, s);
+    hits.push((x0, y, pw, 92.0, Hit::GameMode));
+    y += 92.0 + 10.0;
+    // CPU, GPU, memory
+    let cw = (pw - 20.0) / 3.0;
+    if let Some(st) = v.extra.stats {
+        let tertiary = p.colors.m("tertiary", (192, 192, 192), 1.0);
+        for (i, (ic, title, value, detail, hk, tint)) in [("memory", "CPU", format!("{}%", st.cpu), format!("{}°C", st.temp.round()), 0usize, accent),
+            ("videogame_asset", "GPU", format!("{}%", st.gpu), format!("{}°C   ·   {} MHz   ·   {} W", st.gpu_temp.round(), st.gpu_clock.round(), st.gpu_watts.round()), 1, tertiary)].iter().enumerate() {
+            let cx = x0 + i as f32 * (cw + 10.0);
+            let (ix, iy) = card(p, pm, cx, y, cw, 170.0, s, ic, title);
+            p.text_k(pm, value, ix * s, (iy + 21.0) * s, 32.0 * s, text, 3);
+            p.text_k(pm, detail, ix * s, (iy + 40.0 + 7.0) * s, 11.0 * s, sub, 0);
+            let sy = y + 170.0 - 14.0 - 56.0;
+            spark_line(pm, &st.hist[*hk], ix, sy, cw - 28.0, 56.0, *tint, s);
+        }
+        let cx = x0 + 2.0 * (cw + 10.0);
+        let (ix, iy) = card(p, pm, cx, y, cw, 170.0, s, "data_usage", "Memory");
+        let iw = cw - 28.0;
+        let vr = if st.vram_total > 0 { st.vram_used as f32 / st.vram_total as f32 } else { 0.0 };
+        let vtxt = if st.vram_total > 0 { format!("{:.1} / {:.0} GB", st.vram_used as f64 / 1073741824.0, st.vram_total as f64 / 1073741824.0) } else { "—".into() };
+        for (k, (label, val, right)) in [("RAM", st.mem as f32 / 100.0, format!("{}%", st.mem)), ("VRAM", vr, vtxt)].iter().enumerate() {
+            let ry = iy + k as f32 * (17.0 + 5.0 + 10.0 + 12.0);
+            p.text_k(pm, label, ix * s, (ry + 8.0) * s, 12.0 * s, text, 5);
+            let rw = p.width_k(right, 11.0 * s, 0) / s;
+            p.text_k(pm, right, (ix + iw - rw) * s, (ry + 8.0) * s, 11.0 * s, sub, 0);
+            Painter::pill(pm, ix * s, (ry + 22.0) * s, iw * s, 10.0 * s, 5.0 * s, alpha(text, 0.14));
+            Painter::pill(pm, ix * s, (ry + 22.0) * s, (iw * val.clamp(0.0, 1.0)).max(10.0) * s, 10.0 * s, 5.0 * s, accent);
+        }
+    }
+    y += 170.0 + 10.0;
+    // the settings: as tall as their words, side by side
+    let rows: Vec<(Vec<String>, f32)> = GAME_SETTINGS.iter().map(|(_, _, d)| {
+        let l = wrap(p, d, 11.0 * s, (cw - 62.0 - 12.0 - 52.0 - 14.0) * s, 0);
+        let h = (17.0 + 2.0 + l.len() as f32 * 14.5 + 24.0).max(64.0);
+        (l, h)
+    }).collect();
+    let row_h = rows.iter().map(|r| r.1).fold(0.0, f32::max);
+    for (i, ((ic, title, _), (lines, h))) in GAME_SETTINGS.iter().zip(&rows).enumerate() {
+        let cx = x0 + i as f32 * (cw + 10.0);
+        let ry = y + (row_h - h) / 2.0;
+        let hov = v.hover == Some(Hit::GameSetting(i));
+        edged(pm, cx, ry, cw, *h, 12.0, s, if hov { control } else { high }, edge);
+        let mid = ry + h / 2.0;
+        Painter::pill(pm, (cx + 12.0) * s, (mid - 19.0) * s, 38.0 * s, 38.0 * s, 19.0 * s, control);
+        glyph(p, pm, ic, cx + 31.0, mid, 18.0, text, s);
+        let th = 17.0 + 2.0 + lines.len() as f32 * 14.5;
+        let tt = mid - th / 2.0;
+        p.text_k(pm, title, (cx + 62.0) * s, (tt + 8.5) * s, 13.0 * s, text, 5);
+        for (k, l) in lines.iter().enumerate() { p.text_k(pm, l, (cx + 62.0) * s, (tt + 19.0 + 7.25 + k as f32 * 14.5) * s, 11.0 * s, sub, 0); }
+        let on = [g.overlay, g.lean, g.hide_island][i];
+        toggle(p, pm, cx + cw - 14.0 - 52.0, mid - 16.0, on, s);
+        hits.push((cx, ry, cw, *h, Hit::GameSetting(i)));
+    }
+    y += row_h + 10.0;
+    // the buttons, sharing the width as their words do
+    let kill = if g.armed { format!("Sure? Ends {}", if g.focused_app.is_empty() { "it" } else { &g.focused_app }) } else { "End the focused program".into() };
+    let items = [("dangerous", kill, Hit::Kill), ("tune", "GPU settings (LACT)".to_string(), Hit::Lact), ("stadia_controller", "Steam".to_string(), Hit::Steam)];
+    let natural: Vec<f32> = items.iter().map(|(_, t, _)| (18.0 + 6.0 + p.width_k(t, 13.0 * s, 5) / s + 32.0).max(96.0)).collect();
+    let k = (pw - 20.0) / natural.iter().sum::<f32>();
+    let mut bx = x0;
+    for ((ic, t, hit), nat) in items.iter().zip(&natural) {
+        let w = nat * k;
+        Painter::pill(pm, bx * s, y * s, w * s, 40.0 * s, 10.0 * s, if v.hover == Some(*hit) { high } else { control });
+        let tw = p.width_k(t, 13.0 * s, 5) / s;
+        let cx = bx + (w - (18.0 + 6.0 + tw)) / 2.0;
+        glyph(p, pm, ic, cx + 9.0, y + 20.0, 18.0, text, s);
+        p.text_k(pm, t, (cx + 24.0) * s, (y + 20.0) * s, 13.0 * s, text, 5);
+        hits.push((bx, y, w, 40.0, *hit));
+        bx += w + 10.0;
+    }
+}
+
+/// the last minute as a filled line (Spark), unclipped
+#[allow(clippy::too_many_arguments)]
+fn spark_line(pm: &mut PixmapMut, vals: &std::collections::VecDeque<f32>, x: f32, y: f32, w: f32, h: f32, col: Color, s: f32) {
+    let mut v: Vec<f32> = vals.iter().copied().collect();
+    if v.len() > 1 && v[0] == 0.0 { v.remove(0); }
+    if v.len() < 2 { return; }
+    while v.len() < 60 { v.insert(0, v[0]); }
+    let step = w / (v.len() - 1) as f32;
+    let at = |i: usize| ((x + i as f32 * step) * s, (y + h - v[i].clamp(0.0, 1.0) * (h - 2.0) - 1.0) * s);
+    let mut paint = Paint::default();
+    paint.anti_alias = true;
+    let mut area = PathBuilder::new();
+    area.move_to(x * s, (y + h) * s);
+    for i in 0..v.len() { let (a, b) = at(i); area.line_to(a, b); }
+    area.line_to((x + w) * s, (y + h) * s);
+    area.close();
+    if let Some(pth) = area.finish() { paint.set_color(alpha(col, 0.22)); pm.fill_path(&pth, &paint, tiny_skia::FillRule::Winding, Transform::identity(), None); }
+    let mut line = PathBuilder::new();
+    for i in 0..v.len() { let (a, b) = at(i); if i == 0 { line.move_to(a, b); } else { line.line_to(a, b); } }
+    if let Some(pth) = line.finish() { paint.set_color(col); pm.stroke_path(&pth, &paint, &Stroke { width: 2.0 * s, ..Default::default() }, Transform::identity(), None); }
 }
