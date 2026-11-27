@@ -61,6 +61,9 @@ pub struct View<'a> {
     pub gaming: &'a Gaming,
     /// the stay-awake tile
     pub awake: bool,
+    /// a power button held (which, how far: 0..1), or one let go too soon (it says "Hold…")
+    pub hold: Option<(usize, f32)>,
+    pub hint: Option<usize>,
 }
 
 fn alpha(col: Color, a: f32) -> Color { let mut x = col; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
@@ -311,13 +314,31 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let py = by + mh + 10.0;
     let pw = (right_w - 4.0 * 8.0) / 5.0;
     let danger = p.colors.m("error", (255, 180, 171), 1.0);
+    let on_error = p.colors.m("on_error", (255, 255, 255), 1.0);
     for (i, (ic, label)) in [("lock", "Lock"), ("bedtime", "Sleep"), ("logout", "Log out"), ("restart_alt", "Restart"), ("power_settings_new", "Off")].iter().enumerate() {
         let x = right_x + i as f32 * (pw + 8.0);
         let hov = v.hover == Some(Hit::Power(i));
         let body = if i == 4 { alpha(danger, if hov { 0.3 } else { 0.18 }) } else if hov { control } else { high };
         Painter::pill(pm, x * s, py * s, pw * s, 64.0 * s, 14.0 * s, body);
-        glyph(p, pm, ic, x + pw / 2.0, py + 26.0, 20.0, text, s);
-        centered(p, pm, label, x + pw / 2.0, py + 46.0, 11.0, sub, 0, s);
+        let level = v.hold.filter(|h| h.0 == i).map_or(0.0, |h| h.1);
+        let say = if i > 0 && (level > 0.0 || v.hint == Some(i)) && level < 1.0 { "Hold…" } else { label };
+        let ink = if i == 4 { danger } else { text };
+        glyph_f(p, pm, ic, x + pw / 2.0, py + 24.0, 22.0, ink, s, hov);
+        centered(p, pm, say, x + pw / 2.0, py + 46.0, 11.0, if i == 4 { danger } else { sub }, 0, s);
+        // (held: the error colour sweeping across, the face in its ink over it)
+        if level > 0.0 {
+            if let Some(mut layer) = tiny_skia::Pixmap::new(pm.width(), pm.height()) {
+                let mut lm = layer.as_mut();
+                Painter::pill(&mut lm, x * s, py * s, pw * s, 64.0 * s, 14.0 * s, danger);
+                glyph_f(p, &mut lm, ic, x + pw / 2.0, py + 24.0, 22.0, on_error, s, true);
+                centered(p, &mut lm, say, x + pw / 2.0, py + 46.0, 11.0, on_error, 5, s);
+                let mut mask = tiny_skia::Mask::new(pm.width(), pm.height());
+                if let (Some(m), Some(r)) = (&mut mask, tiny_skia::Rect::from_xywh(x * s, py * s, (pw * level).max(0.5) * s, 64.0 * s)) {
+                    m.fill_path(&PathBuilder::from_rect(r), tiny_skia::FillRule::Winding, false, Transform::identity());
+                }
+                pm.draw_pixmap(0, 0, layer.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), mask.as_ref());
+            }
+        }
         hits.push((x, py, pw, 64.0, Hit::Power(i)));
     }
     if progress < 0.999 {

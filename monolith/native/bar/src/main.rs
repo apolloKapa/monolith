@@ -160,7 +160,9 @@ impl Panel {
 
 struct HubWin { p: Panel, hits: Vec<(f32, f32, f32, f32, cc::Hit)>, hover: Option<cc::Hit>, drag: Option<(usize, f32)>, last_set: Instant, uptime: String,
     /// its tab, and what the others show (read when they open; the pings every 3 s while Monitor shows)
-    tab: usize, clips: Vec<String>, info: Vec<(String, String)>, disks: Vec<(String, u64, u64)>, pings: Vec<f32>, ping_feed: Arc<AtomicBool> }
+    tab: usize, clips: Vec<String>, info: Vec<(String, String)>, disks: Vec<(String, u64, u64)>, pings: Vec<f32>, ping_feed: Arc<AtomicBool>,
+    /// a power button being held (which, since), one let go too soon (which, when)
+    hold: Option<(usize, Instant)>, hint: Option<(usize, Instant)> }
 
 /// the settings, open
 struct SetWin { p: Panel, vals: settings::Vals, hits: Vec<(f32, f32, f32, f32, settings::Hit)>, hover: Option<settings::Hit> }
@@ -657,6 +659,8 @@ fn main() {
         let gone: Vec<u32> = app.notes.iter().filter(|n| n.expires.is_some_and(|t| t <= now) && held != Some(n.id)).map(|n| n.id).collect();
         for id in gone { app.drop_note(id, 1); }
         if app.osd.as_ref().is_some_and(|o| o.until <= now) { app.osd = None; }
+        // (a power button's "Hold…" gone again)
+        if app.hub.as_ref().is_some_and(|h| h.hint.is_some_and(|(_, t)| t.elapsed() > Duration::from_millis(1600))) { app.draw_hub(); }
         // (the next lyric line: drawn on time, not at the next second)
         let line = app.lyric_now();
         if line != app.lyric_line { app.lyric_line = line; app.draw_widgets(); }
@@ -1082,7 +1086,7 @@ impl App {
             p
         } else { self.make_panel(output, "monolith-native-hub", Layer::Top, Anchor::empty(), (cc::W, cc::H), (0, 0), KeyboardInteractivity::OnDemand) };
         self.hub = Some(HubWin { p, hits: Vec::new(), hover: None, drag: None, last_set: Instant::now() - Duration::from_secs(1), uptime: cc::uptime(),
-            tab: 0, clips: Vec::new(), info: Vec::new(), disks: Vec::new(), pings: Vec::new(), ping_feed: Arc::new(AtomicBool::new(false)) });
+            tab: 0, clips: Vec::new(), info: Vec::new(), disks: Vec::new(), pings: Vec::new(), ping_feed: Arc::new(AtomicBool::new(false)), hold: None, hint: None });
         self.hub_feed.store(false, Ordering::Relaxed);
         self.hub_feed = Arc::new(AtomicBool::new(true));
         hub::watch(self.hub_tx.clone(), self.hub_feed.clone());
@@ -1110,13 +1114,27 @@ impl App {
         let gv: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         let gaming = cc::Gaming { active: self.game.is_some(), overlay: gv["gaming"]["overlay"].as_bool() == Some(true), lean: gv["gaming"]["lean"].as_bool() != Some(false),
             hide_island: gv["gaming"]["hideIsland"].as_bool() == Some(true), armed: self.kill_armed.is_some_and(|t| t.elapsed() < Duration::from_secs(4)), focused_app: self.niri.apps().1.unwrap_or_default() };
-        let view = cc::View { data: &self.hub_data, dnd: self.dnd, hover: h.hover, drag: h.drag, brightness: self.brightness.unwrap_or(0.5), avatar: self.avatar.as_ref(), user: &user, date: &date, uptime: &h.uptime, layout: &layout, tab: h.tab, extra, gaming: &gaming, awake: self.awake };
+        // (a power button held a whole second: done)
+        let level = h.hold.map(|(i, t)| (i, (t.elapsed().as_secs_f32() / 1.0).min(1.0)));
+        if let Some((i, l)) = level { if l >= 1.0 { h.hold = None; self.power_action(i); return; } }
+        if h.hint.is_some_and(|(_, t)| t.elapsed() > Duration::from_millis(1600)) { h.hint = None; }
+        let hint = h.hint.map(|(i, _)| i);
+        let holding = h.hold.is_some();
+        let view = cc::View { hold: level, hint, data: &self.hub_data, dnd: self.dnd, hover: h.hover, drag: h.drag, brightness: self.brightness.unwrap_or(0.5), avatar: self.avatar.as_ref(), user: &user, date: &date, uptime: &h.uptime, layout: &layout, tab: h.tab, extra, gaming: &gaming, awake: self.awake };
         h.hits = cc::paint(&mut self.painter, canvas, w as u32, hh as u32, sc as f32, progress, &view);
         let s = h.p.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, hh);
-        if h.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        if h.p.closing.is_some() || progress < 1.0 || holding { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         if buffer.attach_to(s).is_ok() { h.p.layer.commit(); }
+    }
+
+    /// lock, sleep, log out, restart, power off (the launcher's power list does them)
+    fn power_action(&mut self, i: usize) {
+        let name = ["Lock", "Suspend", "Log out", "Restart", "Shut down"][i.min(4)];
+        self.close_hub();
+        let lock = launcher::load(launcher::Kind::Power).iter().find(|e| e.name == name).is_some_and(launcher::launch);
+        if lock { self.lock_now(); }
     }
 
     /// another tab: what it shows read, the panel the tab's height (centred again on the screen)
@@ -1234,12 +1252,9 @@ impl App {
                 self.hub_data.profile = next.into();
             }
             Tile(7) => if hypr::here() { hub::act("hyprctl", vec!["switchxkblayout".into(), "all".into(), "next".into()]) } else { hub::act("niri", vec!["msg".into(), "action".into(), "switch-layout".into(), "next".into()]) },
-            Power(i) => {
-                let name = ["Lock", "Suspend", "Log out", "Restart", "Shut down"][i.min(4)];
-                self.close_hub();
-                let lock = launcher::load(launcher::Kind::Power).iter().find(|e| e.name == name).is_some_and(launcher::launch);
-                if lock { self.lock_now(); }
-            }
+            // (Lock at a click; the rest held a second, as the shell asks)
+            Power(0) => self.power_action(0),
+            Power(i) => { if let Some(h) = &mut self.hub { h.hold = Some((i, Instant::now())); h.hint = None; } }
             Avatar => { let out = self.hub.as_ref().map(|h| h.p.output.clone()); self.close_hub(); if let Some(o) = out { self.toggle_settings(&o); } }
             Tab(t) => { self.hub_tab(t); return; }
             Back => { self.hub_tab(0); return; }
@@ -2318,6 +2333,7 @@ impl PointerHandler for App {
                         if let Some(w) = &mut self.sound { w.drag = None; }
                         self.draw_sound();
                     }
+                    if let Some(h) = &mut self.hub { if let Some((i, _)) = h.hold.take() { h.hint = Some((i, Instant::now())); self.draw_hub(); } }
                     if let Some((i, v)) = self.hub.as_ref().and_then(|h| h.drag) {
                         self.set_level(i, v, true);
                         match i { 0 => self.hub_data.volume = v, 1 => self.hub_data.mic = v, _ => self.brightness = Some(v) }
