@@ -274,14 +274,17 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Capture", key: "capture.ocr", def: Lit::S("eng"), icon: "translate", title: "Text languages", desc: "What reading text looks for (more is slower). Others come with tesseract's language packs", ctl: Ctl::Multi("ocr"), show: Show::Always },
     Row { page: "Capture", key: "", def: Lit::Null, icon: "videocam", title: "Recordings", desc: "Screen recordings go to ~/Videos/Recordings. The capture menu's Video, or the Record tile, starts one; the tile stops it", ctl: Ctl::Info, show: Show::Always },
     Row { page: "Capture", key: "", def: Lit::Null, icon: "ads_click", title: "In the capture menu", desc: "Drag: an area  ·  drag inside it: move  ·  corners: resize  ·  F: whole screen  ·  Tab: photo / video  ·  Enter: save  ·  Esc: cancel", ctl: Ctl::Info, show: Show::Always },
-    Row { page: "Night", key: "nightlight.from", def: Lit::S("21:00"), icon: "bedtime", title: "Custom hours: from", desc: "24-hour time, like 21:00", ctl: Ctl::Field { placeholder: "21:00" }, show: Show::Is("nightlight.schedule", Lit::S("always"), Lit::S("custom")) },
-    Row { page: "Night", key: "nightlight.to", def: Lit::S("07:00"), icon: "sunny", title: "Custom hours: to", desc: "24-hour time, like 07:00", ctl: Ctl::Field { placeholder: "07:00" }, show: Show::Is("nightlight.schedule", Lit::S("always"), Lit::S("custom")) },
+    Row { page: "Night", key: "nightlight.from", def: Lit::S("21:00"), icon: "bedtime", title: "Custom hours", desc: "From: a 24-hour time, like 21:00", ctl: Ctl::Field { placeholder: "21:00" }, show: Show::Is("nightlight.schedule", Lit::S("always"), Lit::S("custom")) },
+    Row { page: "Night", key: "nightlight.to", def: Lit::S("07:00"), icon: "sunny", title: "Custom hours", desc: "To: a 24-hour time, like 07:00", ctl: Ctl::Field { placeholder: "07:00" }, show: Show::Is("nightlight.schedule", Lit::S("always"), Lit::S("custom")) },
     Row { page: "Dock", key: "", def: Lit::Null, icon: "edit", title: "Edit the dock", desc: "Rearrange it, add or take away apps (or hold an app a moment)", ctl: Ctl::Button { label: "Edit", act: "dock.edit" }, show: Show::Always },
     Row { page: "About", key: "", def: Lit::Null, icon: "memory", title: "Native shell (beta)", desc: "On: you're using it. Back to Quickshell, for anything not in it yet", ctl: Ctl::Button { label: "Back to Quickshell", act: "native.off" }, show: Show::Always },
     Row { page: "QuickAccess", key: "quick:edges", def: Lit::S("all"), icon: "border_outer", title: "Edges", desc: "Where it can come out (not along the bar's own edge; on the dock's edge, only away from the dock)", ctl: Ctl::Choice(&[(Lit::S("all"), "All four"), (Lit::S("left"), "Left"), (Lit::S("right"), "Right"), (Lit::S("top"), "Top"), (Lit::S("bottom"), "Bottom"), (Lit::S("sides"), "Left and right"), (Lit::S("topbottom"), "Top and bottom")]), show: Show::Always },
     Row { page: "DesktopMode", key: "", def: Lit::Null, icon: "build", title: "Title bars on every window", desc: "Hyprland draws none itself: this builds its hyprbars plugin from Hyprland's own plugins, in a terminal (a minute or so, no password). Build it again after Hyprland updates", ctl: Ctl::Button { label: "Build", act: "desk.buildbars" }, show: Show::Hypr },
     Row { page: "DesktopMode", key: "desktop.doubleClickMs", def: Lit::N(180.0), icon: "ads_click", title: "Double-click speed", desc: "How quick the two clicks on a title bar have to be to maximise the window", ctl: Ctl::Number { from: 100.0, to: 700.0, step: 10.0, scale: 1.0, unit: "ms", zero: "" }, show: Show::Hypr },
     Row { page: "DesktopMode", key: "desk:nobar", def: Lit::S(""), icon: "web_asset_off", title: "No title bar for", desc: "Apps that draw their own bar (browsers, GNOME apps, Discord…), by app id, separated by commas. * matches anything", ctl: Ctl::Field { placeholder: "firefox, org.gnome.*" }, show: Show::Hypr },
+    Row { page: "Animations", key: "anim:preset", def: Lit::S(""), icon: "auto_awesome", title: "Ready-made sets", desc: "One set for every animation at once (the ones below follow)", ctl: Ctl::Choice(&[(Lit::S("monolith"), "Monolith"), (Lit::S("snappy"), "Snappy"), (Lit::S("smooth"), "Smooth"), (Lit::S("bouncy"), "Bouncy"), (Lit::S("niri"), "niri"), (Lit::S(""), "Yours")]), show: Show::All(&[Show::Niri, Show::NiriLacks("animations|off")]) },
+    Row { page: "Capture", key: "", def: Lit::Null, icon: "keyboard", title: "Keybinds", desc: "Print: the capture menu  ·  Ctrl+Print: the whole screen at once  ·  Shift+Print: the menu, Enter opens the editor  ·  Alt+Print: the whole screen in the menu, Enter opens the editor", ctl: Ctl::Info, show: Show::Always },
+    Row { page: "Desktop", key: "", def: Lit::Null, icon: "keyboard", title: "From a keybind", desc: "monolith widgets  ·  monolith widgets lock", ctl: Ctl::Info, show: Show::Always },
     Row { page: "General", key: "lyrics.online", def: Lit::B(true), icon: "lyrics", title: "Lyrics from the internet", desc: "The song's name goes to lrclib.net to find its lyrics", ctl: Ctl::Toggle, show: Show::Always },
 ];
 
@@ -687,6 +690,15 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if r.key == "profile:apply" { return get(v, "profile.current").clone(); }
     if let Some(k) = r.key.strip_prefix("bind:") { return Value::String(k.to_string()); }
     if r.key == "bind-add" { return Value::String(String::new()); }
+    if r.key == "anim:preset" {
+        // (the set that matches niri's config now; "" when they were changed one by one)
+        let norm = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+        let found = ANIM_PRESETS.iter().find(|(_, vals)| ANIM_KINDS.iter().all(|k| {
+            let have = niri.get(&format!("animations|{k}")).and_then(|x| x.as_str()).map(norm);
+            match vals.iter().find(|(n, _)| n == k) { Some((_, want)) => have.as_deref() == Some(norm(want).as_str()), None => have.is_none() }
+        })).map(|(n, _)| *n).unwrap_or("");
+        return Value::String(found.into());
+    }
     if r.key == "desk:nobar" {
         return Value::String(match get(v, "desktop.noBar").as_array() { Some(a) => a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", "), None => "firefox, librewolf, zen, brave-browser, chromium, google-chrome, vivaldi-stable, org.gnome.*, *discord*, *vesktop*, code, codium, *vscodium*, obsidian".into() });
     }
@@ -727,6 +739,7 @@ fn niri_specs(rows: &[&Row]) -> Vec<String> {
             if let Some(b) = k.strip_prefix(pre) { for e in ends { out.push(format!("{b}|{e}")); } }
         }
         if k == "niri-speed:animations" { out.push("animations|slowdown".into()); }
+        if k == "anim:preset" { for a in ANIM_KINDS { out.push(format!("animations|{a}")); } out.push("animations|off".into()); }
         if k == "niri-shotdir" { out.push("-|screenshot-path".into()); }
         if let Some(spec) = k.strip_prefix("niri-str:") { out.push(spec.to_string()); }
         for sh in [r.show].iter().chain(match &r.show { Show::All(l) => l.iter().collect::<Vec<_>>(), _ => Vec::new() }.into_iter()) {
@@ -1565,3 +1578,15 @@ mod arr_tests {
         assert!(!overlap, "{:?}", a.screens);
     }
 }
+
+/// niri's animations a ready-made set covers (the workspace switch has its own page)
+pub const ANIM_KINDS: &[&str] = &["window-open", "window-close", "window-movement", "window-resize", "horizontal-view-movement", "overview-open-close", "recent-windows-close", "screenshot-ui-open", "config-notification-open-close", "exit-confirmation-open-close"];
+
+/// the ready-made sets (Settings → Animations), as the shell has them: each animation's value, the ones left out niri's own
+pub const ANIM_PRESETS: &[(&str, &[(&str, &str)])] = &[
+    ("monolith", &[("window-open", "{ duration-ms 180; curve \"ease-out-expo\"; }"), ("window-close", "{ duration-ms 140; curve \"ease-out-quad\"; }"), ("window-movement", "{ spring damping-ratio=1.0 stiffness=800 epsilon=0.0001; }"), ("window-resize", "{ spring damping-ratio=1.0 stiffness=800 epsilon=0.0001; }"), ("horizontal-view-movement", "{ spring damping-ratio=1.0 stiffness=800 epsilon=0.0001; }"), ("workspace-switch", "{ spring damping-ratio=1.0 stiffness=800 epsilon=0.0001; }"), ("overview-open-close", "{ spring damping-ratio=1.0 stiffness=800 epsilon=0.0001; }"), ("screenshot-ui-open", "{ duration-ms 200; curve \"ease-out-quad\"; }"), ("config-notification-open-close", "{ spring damping-ratio=0.6 stiffness=1000 epsilon=0.001; }"), ("exit-confirmation-open-close", "{ spring damping-ratio=0.6 stiffness=500 epsilon=0.01; }")]),
+    ("snappy", &[("window-open", "{ duration-ms 110; curve \"ease-out-expo\"; }"), ("window-close", "{ duration-ms 90; curve \"ease-out-quad\"; }"), ("window-movement", "{ spring damping-ratio=1.0 stiffness=1500 epsilon=0.0001; }"), ("window-resize", "{ spring damping-ratio=1.0 stiffness=1500 epsilon=0.0001; }"), ("horizontal-view-movement", "{ spring damping-ratio=1.0 stiffness=1500 epsilon=0.0001; }"), ("workspace-switch", "{ spring damping-ratio=1.0 stiffness=1600 epsilon=0.0001; }"), ("overview-open-close", "{ spring damping-ratio=1.0 stiffness=1500 epsilon=0.0001; }"), ("recent-windows-close", "{ spring damping-ratio=1.0 stiffness=1500 epsilon=0.001; }"), ("screenshot-ui-open", "{ duration-ms 120; curve \"ease-out-quad\"; }"), ("config-notification-open-close", "{ spring damping-ratio=0.8 stiffness=1600 epsilon=0.001; }"), ("exit-confirmation-open-close", "{ spring damping-ratio=0.8 stiffness=900 epsilon=0.01; }")]),
+    ("smooth", &[("window-open", "{ duration-ms 300; curve \"ease-out-expo\"; }"), ("window-close", "{ duration-ms 220; curve \"ease-out-cubic\"; }"), ("window-movement", "{ spring damping-ratio=1.0 stiffness=450 epsilon=0.0001; }"), ("window-resize", "{ spring damping-ratio=1.0 stiffness=450 epsilon=0.0001; }"), ("horizontal-view-movement", "{ spring damping-ratio=1.0 stiffness=450 epsilon=0.0001; }"), ("workspace-switch", "{ spring damping-ratio=1.0 stiffness=500 epsilon=0.0001; }"), ("overview-open-close", "{ spring damping-ratio=1.0 stiffness=450 epsilon=0.0001; }"), ("recent-windows-close", "{ spring damping-ratio=1.0 stiffness=450 epsilon=0.001; }"), ("screenshot-ui-open", "{ duration-ms 280; curve \"ease-out-cubic\"; }"), ("config-notification-open-close", "{ spring damping-ratio=0.7 stiffness=700 epsilon=0.001; }"), ("exit-confirmation-open-close", "{ spring damping-ratio=0.7 stiffness=400 epsilon=0.01; }")]),
+    ("bouncy", &[("window-open", "{ duration-ms 260; curve \"ease-out-expo\"; }"), ("window-close", "{ duration-ms 150; curve \"ease-out-quad\"; }"), ("window-movement", "{ spring damping-ratio=0.65 stiffness=700 epsilon=0.0001; }"), ("window-resize", "{ spring damping-ratio=0.7 stiffness=700 epsilon=0.0001; }"), ("horizontal-view-movement", "{ spring damping-ratio=0.7 stiffness=700 epsilon=0.0001; }"), ("workspace-switch", "{ spring damping-ratio=0.75 stiffness=700 epsilon=0.0001; }"), ("overview-open-close", "{ spring damping-ratio=0.75 stiffness=700 epsilon=0.0001; }"), ("recent-windows-close", "{ spring damping-ratio=0.75 stiffness=700 epsilon=0.001; }"), ("screenshot-ui-open", "{ duration-ms 220; curve \"ease-out-expo\"; }"), ("config-notification-open-close", "{ spring damping-ratio=0.5 stiffness=900 epsilon=0.001; }"), ("exit-confirmation-open-close", "{ spring damping-ratio=0.5 stiffness=500 epsilon=0.01; }")]),
+    ("niri", &[]),
+];

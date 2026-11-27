@@ -3606,6 +3606,22 @@ impl App {
                 self.draw_settings();
                 return;
             }
+            // (a ready-made set of niri's animations: each one set, or back to niri's own)
+            prefs::Do::Write("anim:preset", value) => {
+                if let (Some(set), Some(d)) = (prefs::ANIM_PRESETS.iter().find(|(n, _)| Some(*n) == value.as_str()), makepal::shell_dir()) {
+                    let nd = format!("{}/niri", std::env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| format!("{}/.config", std::env::var("HOME").unwrap_or_default())));
+                    let script = d.join("scripts/niri_conf.py");
+                    for k in prefs::ANIM_KINDS {
+                        let mut c = std::process::Command::new("python3");
+                        c.arg(&script);
+                        match set.1.iter().find(|(n, _)| n == k) { Some((_, v)) => { c.args(["set", &nd, "animations", k, v]); } None => { c.args(["unset", &nd, "animations", k]); } }
+                        let _ = c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+                    }
+                }
+                if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+                self.draw_settings();
+                return;
+            }
             // (Hyprland's apps without a title bar: kept as a list)
             prefs::Do::Write("desk:nobar", value) => {
                 let l: Vec<String> = value.as_str().unwrap_or("").split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
