@@ -29,7 +29,7 @@ pub fn path_for(output: &str) -> Option<PathBuf> {
     Some(PathBuf::from(p))
 }
 
-fn decode(path: &PathBuf) -> Option<Pixmap> {
+pub fn decode(path: &PathBuf) -> Option<Pixmap> {
     let bytes = std::fs::read(path).ok()?;
     if bytes.starts_with(&[0x89, b'P', b'N', b'G']) { return Pixmap::decode_png(&bytes).ok(); }
     let opts = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);

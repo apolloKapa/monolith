@@ -11,6 +11,7 @@ mod appimages;
 mod bright;
 mod capture;
 mod widedit;
+mod wsfx;
 mod check;
 mod helper;
 mod makepal;
@@ -217,6 +218,9 @@ struct CapSurf { name: String, layer: LayerSurface, pool: Option<SlotPool>, size
 struct WEditWin { e: widedit::Edit, surfs: Vec<WSurf> }
 struct WSurf { name: String, layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32), scale: i32, configured: bool, hits: Vec<(f32, f32, f32, f32, widedit::Hit)> }
 
+/// a workspace switch's effect playing on a screen (wsfx.rs)
+struct WsAnim { name: String, layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32), scale: i32, configured: bool, start: Instant, ms: u64, kind: wsfx::Kind, dir: f32, seed: f32 }
+
 struct AppImgWin { p: Panel, st: appimages::State, hits: Vec<(f32, f32, f32, f32, appimages::Hit)> }
 
 struct SetWin { p: Panel, st: prefs::Prefs, hits: Vec<(f32, f32, f32, f32, prefs::Hit)>, h: u32 }
@@ -372,6 +376,12 @@ struct App {
     appimg_win: Option<AppImgWin>,
     capture: Option<CapWin>,
     widedit: Option<WEditWin>,
+    /// workspace switching: each screen's workspace, the wallpapers kept for it, what's playing
+    ws_seen: wsfx::Seen,
+    ws_covers: wsfx::Covers,
+    ws_anims: Vec<WsAnim>,
+    ws_ticking: bool,
+    ws_stamp: Option<std::time::SystemTime>,
     /// Ctrl held (the capture menu's Ctrl+C)
     ctrl: bool,
     /// Super, Ctrl, Alt, Shift held (a shortcut being recorded)
@@ -614,6 +624,11 @@ fn main() {
         appimg_win: None,
         capture: None,
         widedit: None,
+        ws_seen: Default::default(),
+        ws_covers: Default::default(),
+        ws_anims: Vec::new(),
+        ws_ticking: false,
+        ws_stamp: None,
         ctrl: false,
         mods4: [false; 4],
         underscan_gen: 0,
@@ -771,6 +786,7 @@ fn main() {
                 app.desk_due();
             }
             app.niri.apply(e);
+            app.ws_switched();
             // (the keyboard's layout switched: its name flashed, as the shell does)
             if before.1 > 0 && before != (app.niri.layout_idx, app.niri.layouts.len()) {
                 let name = app.niri.layout();
@@ -2344,6 +2360,94 @@ impl App {
         self.show_settings(output, "");
     }
 
+    // ── switching workspaces: the effect over the switch (wsfx.rs) ──
+
+    /// the wallpapers made ahead for a style that uses them, once the settings change (so the
+    /// first switch isn't late: a big picture takes a moment to read)
+    fn ws_prepare(&mut self) {
+        let stamp = wall::stamp();
+        if stamp == self.ws_stamp { return; }
+        self.ws_stamp = stamp;
+        let (style, _, _) = wsfx::setting();
+        match wsfx::kind_of(&style, hypr::here()) {
+            Some(k) if k != wsfx::Kind::Sweep => {
+                let screens: Vec<(String, u32, u32)> = self.bars.iter().filter_map(|b| { let (w, h) = self.outputs.info(&b.output)?.logical_size?; Some((b.name.clone(), w as u32 * b.scale as u32, h as u32 * b.scale as u32)) }).collect();
+                for (n, w, h) in screens { self.ws_covers.get(&n, w, h); }
+            }
+            _ => self.ws_covers.clear(),
+        }
+    }
+
+    fn ws_switched(&mut self) {
+        self.ws_prepare();
+        let changed = self.ws_seen.changed(&self.niri.workspaces);
+        if changed.is_empty() { return; }
+        if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("workspace switch: {changed:?} style {:?}", wsfx::setting()); }
+        let (style, speed, _) = wsfx::setting();
+        let Some(kind) = wsfx::kind_of(&style, hypr::here()) else { self.ws_covers.clear(); return; };
+        if kind == wsfx::Kind::Sweep { self.ws_covers.clear(); }
+        let ms = wsfx::ms_of(kind, &speed);
+        for (screen, dir) in changed {
+            let Some(b) = self.bars.iter().find(|b| b.name == screen) else { continue };
+            let seed = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0) % 9700) as f32 / 100.0 + dir;
+            if let Some(a) = self.ws_anims.iter_mut().find(|a| a.name == screen) { a.start = Instant::now(); a.kind = kind; a.ms = ms; a.dir = dir; a.seed = seed; continue; }
+            // (the wallpaper ready before it shows: made now for the first switch, kept after)
+            if kind != wsfx::Kind::Sweep {
+                let (w, h) = self.outputs.info(&b.output).and_then(|i| i.logical_size).map(|(w, h)| (w as u32 * b.scale as u32, h as u32 * b.scale as u32)).unwrap_or((1920, 1080));
+                if self.ws_covers.get(&screen, w, h).is_none() { continue; }
+            }
+            let surface = self.compositor.create_surface(&self.qh);
+            if let Ok(r) = Region::new(&self.compositor) { surface.set_input_region(Some(r.wl_region())); }
+            let layer = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Top, Some("monolith-native-wsfx"), Some(&b.output));
+            layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+            layer.set_exclusive_zone(-1);
+            layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+            layer.commit();
+            if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("workspace effect {kind:?} on {screen} for {ms} ms"); }
+            self.ws_anims.push(WsAnim { name: screen.clone(), layer, pool: None, size: (0, 0), scale: b.scale, configured: false, start: Instant::now(), ms, kind, dir, seed });
+        }
+        if !self.ws_ticking && !self.ws_anims.is_empty() {
+            self.ws_ticking = true;
+            let _ = self.handle.insert_source(calloop::timer::Timer::from_duration(Duration::from_millis(16)), |_, _, app: &mut App| {
+                app.draw_ws();
+                if app.ws_anims.is_empty() { app.ws_ticking = false; calloop::timer::TimeoutAction::Drop } else { calloop::timer::TimeoutAction::ToDuration(Duration::from_millis(16)) }
+            });
+        }
+    }
+
+    /// a frame of each effect playing; those that are over go
+    fn draw_ws(&mut self) {
+        self.ws_anims.retain(|a| a.start.elapsed().as_millis() < a.ms as u128 + 40);
+        for a in &mut self.ws_anims {
+            if !a.configured || a.size.0 == 0 { continue; }
+            let (w, h) = (a.size.0 as i32 * a.scale, a.size.1 as i32 * a.scale);
+            if a.pool.is_none() { a.pool = SlotPool::new((w * h * 4) as usize * 2, &self.shm).ok(); }
+            let Some(pool) = &mut a.pool else { continue };
+            let Ok((buffer, canvas)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { continue };
+            let el = a.start.elapsed().as_secs_f32() * 1000.0;
+            let cover = if a.kind == wsfx::Kind::Sweep { None } else { self.ws_covers.peek(&a.name) };
+            // (the taskbar and mini bars on this screen stay on top)
+            let mut holes = Vec::new();
+            if let Some(b) = self.bars.iter().find(|b| b.name == a.name) {
+                let (sw, sh, k) = (a.size.0 as f32, a.size.1 as f32, a.scale as f32);
+                let hh = desk::H as f32;
+                if !b.hidden && !b.tucked && b.configured { holes.push((((sw - b.width as f32) / 2.0) * k, (sh - hh - desk::DOCK_MARGIN as f32) * k, b.width as f32 * k, hh * k, hh / 2.0 * k)); }
+                for (j, m) in b.minis.iter().enumerate() {
+                    if !m.shown || m.tucked || !m.configured { continue; }
+                    let x = match j { 0 => desk::MARGIN as f32, 1 => sw - desk::MARGIN as f32 - m.width as f32, _ => (sw - m.width as f32) / 2.0 };
+                    holes.push((x * k, desk::MARGIN as f32 * k, m.width as f32 * k, hh * k, hh / 2.0 * k));
+                }
+            }
+            wsfx::paint(canvas, w as u32, h as u32, a.kind, el / a.ms.max(1) as f32, el, a.dir, a.seed, cover, &self.painter.colors, &holes);
+            let s = a.layer.wl_surface();
+            s.set_buffer_scale(a.scale);
+            s.damage_buffer(0, 0, w, h);
+            if buffer.attach_to(s).is_ok() { a.layer.commit(); }
+        }
+        #[cfg(target_env = "gnu")]
+        if self.ws_anims.is_empty() { unsafe { libc::malloc_trim(0); } }
+    }
+
     // ── arranging the widgets ──
 
     fn start_widedit(&mut self, lock: bool) {
@@ -2702,6 +2806,13 @@ impl App {
                     }
                     calloop::timer::TimeoutAction::Drop
                 });
+                self.draw_settings();
+                return;
+            }
+            prefs::Do::Write(key, value) if key.starts_with("animations.workspaceSwitch.") => {
+                settings::write(key, value);
+                wsfx::apply();
+                if let Some(w) = &mut self.settings_win { w.st.refresh(); }
                 self.draw_settings();
                 return;
             }
@@ -3474,6 +3585,7 @@ impl LayerShellHandler for App {
         if let Some(p) = &mut self.popups {
             if &p.layer == layer { p.configured = true; self.draw_popups(); return; }
         }
+        if let Some(a) = self.ws_anims.iter_mut().find(|a| &a.layer == layer) { a.size = c.new_size; a.configured = true; self.draw_ws(); return; }
         if let Some(we) = &mut self.widedit {
             if let Some(sf) = we.surfs.iter_mut().find(|sf| &sf.layer == layer) { sf.size = c.new_size; sf.configured = true; self.draw_widedit(); return; }
         }
