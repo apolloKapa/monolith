@@ -19,7 +19,7 @@ pub const H: u32 = (BODY_Y + 3.0 * TILE_H + 2.0 * 8.0 + 10.0 + LEVELS_H + 10.0) 
 
 /// its height on a tab (the shell's page grows and shrinks with what's on it)
 pub fn height(tab: usize) -> u32 {
-    match tab { 3 => 560, 1 => (BODY_Y + 2.0 * 230.0 + 10.0 + 10.0) as u32, 2 => (BODY_Y + 200.0 + 10.0 + 210.0 + 10.0) as u32, _ => H }
+    match tab { 3 => 560, 4 => (NAV_Y + 490.0 + 10.0) as u32, 1 => (BODY_Y + 2.0 * 230.0 + 10.0 + 10.0) as u32, 2 => (BODY_Y + 200.0 + 10.0 + 210.0 + 10.0) as u32, _ => H }
 }
 
 /// what the Overview and Monitor tabs show
@@ -35,10 +35,13 @@ pub struct Extra<'a> {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Hit { Tile(usize), Level(usize), LevelIcon(usize), Tab(usize), Prev, Play, Next, Expand, Power(usize), Avatar, Clip(usize), Calendar,
-    Back, GameMode, GameSetting(usize), Kill, Lact, Steam }
+    Back, GameMode, GameSetting(usize), Kill, Lact, Steam, MonthPrev, MonthNext }
 
 /// the Gaming page's width (its own page in the shell, 960 wide)
 pub const GAME_W: u32 = (960.0 + 2.0 * PAD) as u32 + 1;
+
+/// a page's width (the shell's hub pages each have theirs): 3 Gaming, 4 Calendar
+pub fn width(tab: usize) -> u32 { match tab { 3 => GAME_W, 4 => (780.0 + 2.0 * PAD) as u32 + 1, _ => W } }
 
 /// game mode and its settings, as the Gaming page shows them
 #[derive(Clone, Default)]
@@ -64,6 +67,8 @@ pub struct View<'a> {
     /// a power button held (which, how far: 0..1), or one let go too soon (it says "Hold…")
     pub hold: Option<(usize, f32)>,
     pub hint: Option<usize>,
+    /// the Calendar page's month (0: this one)
+    pub month: i32,
 }
 
 fn alpha(col: Color, a: f32) -> Color { let mut x = col; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
@@ -166,11 +171,12 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let y0 = dy;
     // the header: the page's icon on the accent, its name
     let gaming_page = v.tab == 3;
+    let (pic, name) = match v.tab { 3 => ("sports_esports", "Gaming"), 4 => ("calendar_month", "Calendar"), _ => ("page_info", "Control center") };
     Painter::pill(pm, 19.0 * s, (y0 + 19.0) * s, 32.0 * s, 32.0 * s, 8.0 * s, accent);
-    glyph_f(p, pm, if gaming_page { "sports_esports" } else { "page_info" }, 35.0, y0 + 35.0, 20.0, on_accent, s, true);
-    p.text_k(pm, if gaming_page { "Gaming" } else { "Control center" }, 57.0 * s, (y0 + 35.0) * s, 18.0 * s, text, 0);
-    if gaming_page {
-        gaming(p, pm, y0 + NAV_Y, s, wf - 2.0 * PAD, v, &mut hits);
+    glyph_f(p, pm, pic, 35.0, y0 + 35.0, 20.0, on_accent, s, true);
+    p.text_k(pm, name, 57.0 * s, (y0 + 35.0) * s, 18.0 * s, text, 0);
+    if gaming_page || v.tab == 4 {
+        if gaming_page { gaming(p, pm, y0 + NAV_Y, s, wf - 2.0 * PAD, v, &mut hits); } else { calendar(p, pm, y0 + NAV_Y, s, wf - 2.0 * PAD, v, &mut hits); }
         if progress < 0.999 {
             let k = (progress.clamp(0.0, 1.0) * 255.0) as u32;
             for b in pm.data_mut().iter_mut() { *b = (*b as u32 * k / 255) as u8; }
@@ -799,4 +805,169 @@ fn spark_line(pm: &mut PixmapMut, vals: &std::collections::VecDeque<f32>, x: f32
     let mut line = PathBuilder::new();
     for i in 0..v.len() { let (a, b) = at(i); if i == 0 { line.move_to(a, b); } else { line.line_to(a, b); } }
     if let Some(pth) = line.finish() { paint.set_color(col); pm.stroke_path(&pth, &paint, &Stroke { width: 2.0 * s, ..Default::default() }, Transform::identity(), None); }
+}
+
+// ── the Calendar page ──
+
+/// the days on a month's page: 42 from the Monday on or before its 1st (y, m 0-11, d), and its name
+fn month_cells(offset: i32) -> (Vec<(i32, i32, i32)>, String, (i32, i32, i32)) {
+    const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    let (ty, tm, td) = unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&now, &mut tm);
+        (tm.tm_year + 1900, tm.tm_mon, tm.tm_mday)
+    };
+    let mi = ty * 12 + tm + offset;
+    let (y, m) = (mi.div_euclid(12), mi.rem_euclid(12));
+    let dim = |y: i32, m: i32| { let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0; [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m as usize] };
+    // (the 1st's weekday, Monday 0: Zeller's way)
+    let (yy, mm) = if m < 2 { (y - 1, m + 13) } else { (y, m + 1) };
+    let h = (1 + 13 * (mm + 1) / 5 + yy + yy / 4 - yy / 100 + yy / 400) % 7; // 0 Saturday
+    let start = (h + 5) % 7;
+    let mut out = Vec::new();
+    for i in 0..42 {
+        let mut d = 1 - start + i;
+        let (mut cy, mut cm) = (y, m);
+        if d < 1 { cm -= 1; if cm < 0 { cm = 11; cy -= 1; } d += dim(cy, cm); }
+        else if d > dim(y, m) { d -= dim(y, m); cm += 1; if cm > 11 { cm = 0; cy += 1; } }
+        out.push((cy, cm, d));
+    }
+    (out, format!("{} {y}", MONTHS[m as usize]), (ty, tm, td))
+}
+
+fn calendar(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, v: &View, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) {
+    let text = p.colors.text;
+    let accent = p.colors.accent;
+    let sub = p.colors.m("on_surface_variant", (160, 160, 160), 1.0);
+    let faint = alpha(text, 0.45);
+    let container = p.colors.m("surface_container", (5, 5, 5), 1.0);
+    let control = p.colors.m("surface_container_highest", (42, 42, 42), 1.0);
+    let high = p.colors.m("surface_container_high", (26, 26, 26), 1.0);
+    let x0 = PAD;
+    // the time and how far the day and the year are
+    Painter::pill(pm, x0 * s, top * s, 300.0 * s, 330.0 * s, 20.0 * s, container);
+    let (hms, _, _) = crate::stats::clock_parts();
+    let (cells, title, today) = month_cells(v.month);
+    const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    let (wday, yday) = unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&now, &mut tm);
+        (tm.tm_wday as usize, tm.tm_yday as u32 + 1)
+    };
+    let (cx, mut cy) = (x0 + 20.0, top + 20.0);
+    p.text_k(pm, DAYS[wday], cx * s, (cy + 8.5) * s, 13.0 * s, sub, 0);
+    cy += 17.0 + 2.0;
+    p.text_k(pm, &format!("{:02}:{:02}", hms.0, hms.1), (cx - 2.0) * s, (cy + 42.0) * s, 64.0 * s, text, 0);
+    cy += 84.0 + 2.0;
+    p.text_k(pm, &format!("{} {} {}", today.2, MONTHS[today.1 as usize], today.0), cx * s, (cy + 10.5) * s, 16.0 * s, text, 0);
+    let leap = (today.0 % 4 == 0 && today.0 % 100 != 0) || today.0 % 400 == 0;
+    let ydays = if leap { 366 } else { 365 };
+    let dayf = (hms.0 * 3600 + hms.1 * 60 + hms.2) as f32 / 86400.0;
+    let bars = [("Day", dayf, format!("{}%", (dayf * 100.0).round())), ("Year", yday as f32 / ydays as f32, format!("{yday} / {ydays}"))];
+    let mut by = top + 330.0 - 20.0 - 2.0 * (6.0 + 14.5 + 4.0 + 6.0) - 6.0;
+    let iw = 300.0 - 40.0;
+    for (label, val, note) in bars.iter() {
+        by += 6.0 + 2.0;
+        p.text_k(pm, label, cx * s, (by + 7.0) * s, 11.0 * s, sub, 0);
+        let nw = p.width_k(note, 11.0 * s, 0) / s;
+        p.text_k(pm, note, (cx + iw - nw) * s, (by + 7.0) * s, 11.0 * s, sub, 0);
+        by += 14.5 + 4.0;
+        Painter::pill(pm, cx * s, by * s, iw * s, 6.0 * s, 3.0 * s, control);
+        Painter::pill(pm, cx * s, by * s, (iw * val).max(1.0) * s, 6.0 * s, 3.0 * s, accent);
+        by += 6.0;
+    }
+    // the month
+    let mx = x0 + 300.0 + 12.0;
+    let mw = pw - 312.0;
+    Painter::pill(pm, mx * s, top * s, mw * s, 330.0 * s, 20.0 * s, container);
+    let (ix, iy, iw) = (mx + 14.0, top + 14.0, mw - 28.0);
+    p.text_k(pm, &title, (ix + 6.0) * s, (iy + 17.0) * s, 16.0 * s, text, 5);
+    for (k, (ic, hit)) in [("chevron_left", Hit::MonthPrev), ("chevron_right", Hit::MonthNext)].iter().enumerate() {
+        let bx = ix + iw - 72.0 + k as f32 * 38.0;
+        Painter::pill(pm, bx * s, iy * s, 34.0 * s, 34.0 * s, 10.0 * s, if v.hover == Some(*hit) { control } else { high });
+        glyph(p, pm, ic, bx + 17.0, iy + 17.0, 20.0, text, s);
+        hits.push((bx, iy, 34.0, 34.0, *hit));
+    }
+    let gy = iy + 34.0 + 6.0;
+    let gh = 330.0 - 28.0 - 34.0 - 6.0;
+    let cw = (iw - 12.0) / 7.0;
+    let head = 14.5;
+    let rh = (gh - head - 6.0 * 2.0) / 6.0;
+    for (i, l) in ["M", "T", "W", "T", "F", "S", "S"].iter().enumerate() {
+        let lw = p.width_k(l, 11.0 * s, 0) / s;
+        p.text_k(pm, l, (ix + i as f32 * (cw + 2.0) + (cw - lw) / 2.0) * s, (gy + head / 2.0) * s, 11.0 * s, sub, 0);
+    }
+    for (i, (y, m, d)) in cells.iter().enumerate() {
+        let (c, r) = (i % 7, i / 7);
+        let (x, yy) = (ix + c as f32 * (cw + 2.0), gy + head + 2.0 + r as f32 * (rh + 2.0));
+        let is_today = (*y, *m, *d) == today;
+        let in_month = *m == cells[15].1;
+        if is_today { Painter::pill(pm, x * s, yy * s, cw * s, rh * s, (rh / 2.0).min(12.0) * s, accent); }
+        let t = d.to_string();
+        let tw = p.width_k(&t, 13.0 * s, if is_today { 5 } else { 0 }) / s;
+        p.text_k(pm, &t, (x + (cw - tw) / 2.0) * s, (yy + rh / 2.0) * s, 13.0 * s, if is_today { p.colors.m("on_primary", (0, 0, 0), 1.0) } else if in_month { text } else { faint }, if is_today { 5 } else { 0 });
+    }
+    // the weather: now, the next hours, the next days
+    let wy = top + 330.0 + 10.0;
+    Painter::pill(pm, x0 * s, wy * s, pw * s, 150.0 * s, 20.0 * s, container);
+    let Some(w) = v.extra.weather else {
+        let t = "Getting the weather…";
+        let tw = p.width_k(t, 13.0 * s, 0) / s;
+        p.text_k(pm, t, (x0 + (pw - tw) / 2.0) * s, (wy + 75.0) * s, 13.0 * s, sub, 0);
+        return;
+    };
+    let (wx, wyy) = (x0 + 16.0, wy + 16.0);
+    let inner_h = 150.0 - 32.0;
+    let col_h = 50.0 + 2.0 + 17.0 + 2.0 + 14.5;
+    let ct = wyy + (inner_h - col_h) / 2.0;
+    glyph_f(p, pm, crate::desk::weather_icon(w.code, w.day), wx + 22.0, ct + 25.0, 44.0, accent, s, true);
+    p.text_k(pm, &format!("{}°C", w.temp.round()), (wx + 44.0 + 8.0) * s, (ct + 25.0) * s, 38.0 * s, text, 0);
+    p.text_k(pm, crate::desk::describe(w.code), wx * s, (ct + 52.0 + 8.5) * s, 13.0 * s, text, 5);
+    p.text_k(pm, &w.city, wx * s, (ct + 52.0 + 19.0 + 7.25) * s, 11.0 * s, sub, 0);
+    let hx = wx + 170.0 + 16.0;
+    let hw = pw - 32.0 - 170.0 - 150.0 - 32.0;
+    let fits = (((hw + 6.0) / 60.0).floor() as usize).clamp(1, 8);
+    for (k, (i, h)) in w.hours.iter().enumerate().filter(|(i, _)| i % 3 == 0).take(fits).enumerate() {
+        let x = hx + k as f32 * 60.0;
+        let y = wyy + (inner_h - 112.0) / 2.0;
+        Painter::pill(pm, x * s, y * s, 54.0 * s, 112.0 * s, 14.0 * s, high);
+        let rain = w.rain.get(i).copied().unwrap_or(0);
+        let col_h = 13.0 + 4.0 + 22.0 + 4.0 + 17.0 + if rain > 0 { 4.0 + 13.0 } else { 0.0 };
+        let mut yy = y + (112.0 - col_h) / 2.0;
+        let mid_x = x + 27.0;
+        let tw = p.width_k(&h.0, 10.0 * s, 0) / s;
+        p.text_k(pm, &h.0, (mid_x - tw / 2.0) * s, (yy + 6.5) * s, 10.0 * s, sub, 0);
+        yy += 13.0 + 4.0;
+        glyph(p, pm, crate::desk::weather_icon(h.2, true), mid_x, yy + 11.0, 22.0, text, s);
+        yy += 22.0 + 4.0;
+        let t = format!("{}°", h.1.round());
+        let tw = p.width_k(&t, 13.0 * s, 5) / s;
+        p.text_k(pm, &t, (mid_x - tw / 2.0) * s, (yy + 8.5) * s, 13.0 * s, text, 5);
+        yy += 17.0 + 4.0;
+        if rain > 0 {
+            let t = format!("{rain}%");
+            let tw = p.width_k(&t, 10.0 * s, 0) / s;
+            p.text_k(pm, &t, (mid_x - tw / 2.0) * s, (yy + 6.5) * s, 10.0 * s, sub, 0);
+        }
+    }
+    let dx = x0 + pw - 16.0 - 150.0;
+    let days_h = 4.0 * 18.0 + 3.0 * 4.0;
+    let mut dy = wyy + (inner_h - days_h) / 2.0;
+    const SHORT: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    for (date, hi, lo, code) in w.days.iter().skip(1).take(4) {
+        // (the weekday of an ISO date: Zeller again)
+        let parts: Vec<i32> = date.split('-').filter_map(|x| x.parse().ok()).collect();
+        let wd = if parts.len() == 3 {
+            let (y, m, d) = (parts[0], parts[1], parts[2]);
+            let (yy, mm) = if m < 3 { (y - 1, m + 12) } else { (y, m) };
+            ((d + 13 * (mm + 1) / 5 + yy + yy / 4 - yy / 100 + yy / 400) % 7 + 6) % 7
+        } else { 0 };
+        p.text_k(pm, SHORT[wd as usize], dx * s, (dy + 9.0) * s, 11.0 * s, sub, 0);
+        glyph(p, pm, crate::desk::weather_icon(*code, true), dx + 44.0 + 9.0, dy + 9.0, 18.0, text, s);
+        p.text_k(pm, &format!("{}° / {}°", hi.round(), lo.round()), (dx + 44.0 + 18.0 + 8.0) * s, (dy + 9.0) * s, 11.0 * s, text, 0);
+        dy += 18.0 + 4.0;
+    }
 }

@@ -162,7 +162,9 @@ struct HubWin { p: Panel, hits: Vec<(f32, f32, f32, f32, cc::Hit)>, hover: Optio
     /// its tab, and what the others show (read when they open; the pings every 3 s while Monitor shows)
     tab: usize, clips: Vec<String>, info: Vec<(String, String)>, disks: Vec<(String, u64, u64)>, pings: Vec<f32>, ping_feed: Arc<AtomicBool>,
     /// a power button being held (which, since), one let go too soon (which, when)
-    hold: Option<(usize, Instant)>, hint: Option<(usize, Instant)> }
+    hold: Option<(usize, Instant)>, hint: Option<(usize, Instant)>,
+    /// the Calendar page's month (0: this one)
+    month: i32 }
 
 /// the settings, open
 struct SetWin { p: Panel, vals: settings::Vals, hits: Vec<(f32, f32, f32, f32, settings::Hit)>, hover: Option<settings::Hit> }
@@ -609,7 +611,7 @@ fn main() {
             let m = match buf.trim() {
                 "launcher" => Ipc::List(launcher::Kind::Apps), "clipboard" => Ipc::List(launcher::Kind::Clipboard),
                 "emoji" => Ipc::List(launcher::Kind::Emoji), "power" => Ipc::List(launcher::Kind::Power), "keys" => Ipc::List(launcher::Kind::Keys), "windows" => Ipc::List(launcher::Kind::Windows),
-                "hub" => Ipc::Hub, "cc controls" => Ipc::Cc(0), "cc overview" => Ipc::Cc(1), "cc monitor" => Ipc::Cc(2), "cc gaming" => Ipc::Cc(3), "lock" => Ipc::Lock, "wallpaper" | "wallpapers" => Ipc::Wallpapers, "settings" => Ipc::Settings,
+                "hub" => Ipc::Hub, "cc controls" => Ipc::Cc(0), "cc overview" => Ipc::Cc(1), "cc monitor" => Ipc::Cc(2), "cc gaming" => Ipc::Cc(3), "calendar" => Ipc::Cc(4), "lock" => Ipc::Lock, "wallpaper" | "wallpapers" => Ipc::Wallpapers, "settings" => Ipc::Settings,
                 "brightness up" => Ipc::Brightness(bright::Ask::Up), "brightness down" => Ipc::Brightness(bright::Ask::Down),
                 b if b.starts_with("brightness ") => match b[11..].trim().parse() { Ok(n) => Ipc::Brightness(bright::Ask::Set(n)), Err(_) => continue },
                 _ => continue,
@@ -1086,7 +1088,7 @@ impl App {
             p
         } else { self.make_panel(output, "monolith-native-hub", Layer::Top, Anchor::empty(), (cc::W, cc::H), (0, 0), KeyboardInteractivity::OnDemand) };
         self.hub = Some(HubWin { p, hits: Vec::new(), hover: None, drag: None, last_set: Instant::now() - Duration::from_secs(1), uptime: cc::uptime(),
-            tab: 0, clips: Vec::new(), info: Vec::new(), disks: Vec::new(), pings: Vec::new(), ping_feed: Arc::new(AtomicBool::new(false)), hold: None, hint: None });
+            tab: 0, clips: Vec::new(), info: Vec::new(), disks: Vec::new(), pings: Vec::new(), ping_feed: Arc::new(AtomicBool::new(false)), hold: None, hint: None, month: 0 });
         self.hub_feed.store(false, Ordering::Relaxed);
         self.hub_feed = Arc::new(AtomicBool::new(true));
         hub::watch(self.hub_tx.clone(), self.hub_feed.clone());
@@ -1120,7 +1122,7 @@ impl App {
         if h.hint.is_some_and(|(_, t)| t.elapsed() > Duration::from_millis(1600)) { h.hint = None; }
         let hint = h.hint.map(|(i, _)| i);
         let holding = h.hold.is_some();
-        let view = cc::View { hold: level, hint, data: &self.hub_data, dnd: self.dnd, hover: h.hover, drag: h.drag, brightness: self.brightness.unwrap_or(0.5), avatar: self.avatar.as_ref(), user: &user, date: &date, uptime: &h.uptime, layout: &layout, tab: h.tab, extra, gaming: &gaming, awake: self.awake };
+        let view = cc::View { month: h.month, hold: level, hint, data: &self.hub_data, dnd: self.dnd, hover: h.hover, drag: h.drag, brightness: self.brightness.unwrap_or(0.5), avatar: self.avatar.as_ref(), user: &user, date: &date, uptime: &h.uptime, layout: &layout, tab: h.tab, extra, gaming: &gaming, awake: self.awake };
         h.hits = cc::paint(&mut self.painter, canvas, w as u32, hh as u32, sc as f32, progress, &view);
         let s = h.p.layer.wl_surface();
         s.set_buffer_scale(sc);
@@ -1146,6 +1148,7 @@ impl App {
         match t {
             1 => { h.clips = cc::clips(); if h.info.is_empty() { h.info = cc::info(); } }
             2 => { h.disks = cc::disks(); }
+            4 => { if h.info.is_empty() { h.info = cc::info(); } }
             _ => {}
         }
         // (pinging only while Monitor shows)
@@ -1161,12 +1164,13 @@ impl App {
             });
         }
         let want = cc::height(t);
-        let ww = if t == 3 { cc::GAME_W } else { cc::W };
+        let ww = cc::width(t);
+        if t == 4 { h.month = 0; }
         let screen = self.bars.iter().find(|b| b.output == h.p.output).map(|b| b.wall.size).unwrap_or((0, 0));
         h.p.size = (ww, want);
         h.p.configured = false;
         h.p.layer.set_size(ww, want);
-        if screen.0 > 0 { h.p.layer.set_margin((screen.1 as i32 - want as i32) / 2 + if t == 3 { 0 } else { 4 }, 0, 0, (screen.0 as i32 - ww as i32) / 2 - if t == 3 { 0 } else { 4 }); }
+        if screen.0 > 0 { h.p.layer.set_margin((screen.1 as i32 - want as i32) / 2 + if t >= 3 { 0 } else { 4 }, 0, 0, (screen.0 as i32 - ww as i32) / 2 - if t >= 3 { 0 } else { 4 }); }
         h.p.layer.commit();
     }
 
@@ -1258,6 +1262,8 @@ impl App {
             Avatar => { let out = self.hub.as_ref().map(|h| h.p.output.clone()); self.close_hub(); if let Some(o) = out { self.toggle_settings(&o); } }
             Tab(t) => { self.hub_tab(t); return; }
             Back => { self.hub_tab(0); return; }
+            MonthPrev => { if let Some(h) = &mut self.hub { h.month -= 1; } }
+            MonthNext => { if let Some(h) = &mut self.hub { h.month += 1; } }
             Tile(4) => { self.awake = !self.awake; self.setup_idle(); }
             GameMode => self.game_mode(self.game.is_none()),
             GameSetting(i) => {
@@ -2308,7 +2314,8 @@ impl PointerHandler for App {
                         if let (Some((desk::Hit::Sound, out)), Some(bx)) = (&found, mod_x(desk::Hit::Sound)) { let out = out.clone(); self.toggle_sound(&out, bx); continue; }
                         match found {
                             Some((desk::Hit::Workspace(wid), _)) => if hypr::here() { hypr::focus_workspace(wid) } else { niri::focus_workspace(wid) },
-                            Some((desk::Hit::Stats | desk::Hit::Notes | desk::Hit::Net | desk::Hit::Sound | desk::Hit::Clock, out)) => self.toggle_hub(&out),
+                            Some((desk::Hit::Clock, out)) => { if self.hub.as_ref().is_none_or(|h| h.p.closing.is_some()) { self.toggle_hub(&out); } self.hub_tab(4); }
+                            Some((desk::Hit::Stats | desk::Hit::Notes | desk::Hit::Net | desk::Hit::Sound, out)) => self.toggle_hub(&out),
                             Some((desk::Hit::Power, out)) | Some((desk::Hit::Media, out)) => self.toggle_hub(&out),
                             Some((desk::Hit::Start, out)) => self.toggle_launcher(&out, launcher::Kind::Apps),
                             Some((desk::Hit::Tray(i), _)) => self.tray_click(i, false, x, y),

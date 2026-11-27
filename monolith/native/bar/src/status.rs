@@ -31,15 +31,20 @@ fn weather() -> Option<crate::desk::Weather> {
     let loc = if next["weather"]["location"].is_object() { next["weather"]["location"].clone() } else { settings("settings.json")["general"]["location"].clone() };
     let (lat, lon) = (loc["latitude"].as_f64()?, loc["longitude"].as_f64()?);
     let tz = loc["timezone"].as_str().unwrap_or("auto").to_string();
-    let url = format!("https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&timezone={}&current=temperature_2m,apparent_temperature,weather_code,is_day&hourly=temperature_2m,weather_code&forecast_hours=24", tz.replace('/', "%2F"));
+    let url = format!("https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&timezone={}&current=temperature_2m,apparent_temperature,weather_code,is_day&hourly=temperature_2m,weather_code,precipitation_probability&forecast_hours=24&daily=temperature_2m_max,temperature_2m_min,weather_code&forecast_days=6", tz.replace('/', "%2F"));
     let o = Command::new("curl").args(["-sf", "--max-time", "15", &url]).output().ok()?;
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).ok()?;
     let h = &v["hourly"];
     let hours = h["time"].as_array().into_iter().flatten().enumerate().filter_map(|(i, t)| {
         Some((t.as_str()?.get(11..16)?.to_string(), h["temperature_2m"][i].as_f64()? as f32, h["weather_code"][i].as_u64().unwrap_or(0) as u32))
     }).collect();
+    let rain = h["precipitation_probability"].as_array().into_iter().flatten().map(|x| x.as_u64().unwrap_or(0) as u32).collect();
+    let d = &v["daily"];
+    let days = d["time"].as_array().into_iter().flatten().enumerate().filter_map(|(i, t)| {
+        Some((t.as_str()?.to_string(), d["temperature_2m_max"][i].as_f64()? as f32, d["temperature_2m_min"][i].as_f64()? as f32, d["weather_code"][i].as_u64().unwrap_or(0) as u32))
+    }).collect();
     Some(crate::desk::Weather { temp: v["current"]["temperature_2m"].as_f64()? as f32, code: v["current"]["weather_code"].as_u64().unwrap_or(0) as u32, day: v["current"]["is_day"].as_u64() == Some(1),
-        feels: v["current"]["apparent_temperature"].as_f64().unwrap_or(0.0) as f32, city: loc["city"].as_str().unwrap_or("").to_string(), hours })
+        feels: v["current"]["apparent_temperature"].as_f64().unwrap_or(0.0) as f32, city: loc["city"].as_str().unwrap_or("").to_string(), hours, rain, days })
 }
 
 pub fn watch(tx: Sender<Status>) {
