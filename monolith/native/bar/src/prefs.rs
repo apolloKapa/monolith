@@ -1345,7 +1345,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let mut popup_at: Option<(usize, f32, f32)> = None;
     for (i, r) in rows.iter().enumerate() {
         let val = value(&st.v, &st.niri, r);
-        let ctl_w = match r.ctl { Ctl::Toggle => 56.0, Ctl::Number { .. } => 176.0, Ctl::Choice(o) => choice_w(p, o, s), Ctl::DynChoice(_) => 280.0, Ctl::Field { .. } => 260.0, Ctl::Button { label, .. } => p.width(label, 13.0 * s) / s + 40.0, Ctl::Info => 0.0, Ctl::Keybind => 236.0, Ctl::Arrange => if st.arr.dirty { 190.0 } else { 0.0 }, Ctl::Multi(_) => 0.0 };
+        let ctl_w = match r.ctl { Ctl::Toggle => 56.0, Ctl::Number { zero, .. } => (p.width(zero, 13.0 * s) / s + 92.0).max(176.0), Ctl::Choice(o) => choice_w(p, o, s), Ctl::DynChoice(_) => 280.0, Ctl::Field { .. } => 260.0, Ctl::Button { label, .. } => p.width(label, 13.0 * s) / s + 40.0, Ctl::Info => 0.0, Ctl::Keybind => 236.0, Ctl::Arrange => if st.arr.dirty { 190.0 } else { 0.0 }, Ctl::Multi(_) => 0.0 };
         let text_room = pw - 76.0 - ctl_w - 28.0;
         // (what keys.py said of a change here, in place of the description)
         let said = st.bind_msg.as_ref().filter(|m| m.0 == i).map(|m| m.2.clone());
