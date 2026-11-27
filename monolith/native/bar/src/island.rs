@@ -29,6 +29,10 @@ pub struct Spec {
     pub zones: [Vec<String>; 7],
     pub free: Vec<(String, f64)>,
     pub gap: f32,
+    /// between the zones when the bar fits them (bar.sectionGap)
+    pub section_gap: f32,
+    /// the visualizer with nothing playing too
+    pub vis_always: bool,
     pub pills: bool,
     pub opacity: f32,
     pub stats: Vec<String>,
@@ -61,6 +65,8 @@ impl Spec {
             margin: if floats { n("margin", 8.0).max(0.0) as u32 } else { 0 },
             zones, free,
             gap: n("gap", 2.0) as f32,
+            section_gap: n("sectionGap", 14.0) as f32,
+            vis_always: b["vis"]["always"].as_bool() == Some(true),
             pills: b["pills"].as_bool() == Some(true),
             opacity: n("opacity", 1.0).clamp(0.0, 1.0) as f32,
             stats: b["stats"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_else(|| vec!["cpu".into(), "temp".into()]),
@@ -179,25 +185,29 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
         }
         "clock" => {
             // the hours, minutes and seconds as round pills (the hours on the accent), the date stacked
-            let dd = (mh - 4.0 * s).min(38.0 * s);
+            // (BarClock: round((height − 14) × 0.78) tall, a little wider)
+            let dd = ((spec.height as f32 - 14.0) * 0.78).round() * s;
+            let dw = (dd * 1.1).round();
+            let _ = mh;
             let mut cx = x + 9.0 * s;
             for (i, v) in [d.hms.0, d.hms.1, d.hms.2].iter().enumerate() {
                 let t = format!("{v:02}");
                 if let Some(pm) = pm.as_deref_mut() {
-                    Painter::pill(pm, cx, mid - dd / 2.0, dd, dd, dd / 2.0, if i == 0 { accent } else { p.colors.softer });
-                    let px = dd * 0.53;
-                    let tw = p.width(&t, px);
-                    p.text(pm, &t, cx + (dd - tw) / 2.0, mid, px, if i == 0 { p.colors.ink } else { text }, false);
+                    Painter::pill(pm, cx, mid - dd / 2.0, dw, dd, dd / 2.0, if i == 0 { accent } else { p.colors.softer });
+                    let px = (dd * 0.6).round();
+                    let tw = p.width_k(&t, px, 5);
+                    p.text_k(pm, &t, cx + (dw - tw) / 2.0, mid, px, if i == 0 { p.colors.ink } else { text }, 5);
                 }
-                cx += dd + 3.0 * s;
+                cx += dw + 3.0 * s;
             }
             cx += 6.0 * s;
-            let dw = p.width(&d.date.0, small).max(p.width(&d.date.1, small));
+            let dpx = 10.5 * s;
+            let tw = p.width(&d.date.0, dpx).max(p.width(&d.date.1, dpx));
             if let Some(pm) = pm.as_deref_mut() {
-                p.text(pm, &d.date.0, cx, mid - 7.0 * s, small, dim, false);
-                p.text(pm, &d.date.1, cx, mid + 8.0 * s, small, dim, false);
+                p.text(pm, &d.date.0, cx, mid - 6.0 * s, dpx, dim, false);
+                p.text(pm, &d.date.1, cx, mid + 7.0 * s, dpx, dim, false);
             }
-            let w = cx + dw + 9.0 * s - x;
+            let w = cx + tw + 9.0 * s - x;
             hits.push((x / s, (x + w) / s, Hit::Clock));
             w
         }
@@ -248,6 +258,7 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
             cx - x
         }
         "visualizer" => {
+            if d.media.is_empty() && !spec.vis_always { return 0.0; }
             if let Some(pm) = pm.as_deref_mut() {
                 let vals = crate::cava::resample(levels, 9);
                 let quiet = vals.iter().all(|v| *v < 0.01);
@@ -259,8 +270,11 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
         "keyboard" => {
             if d.layout.is_empty() { return 0.0; }
             let t: String = d.layout.chars().take(2).collect::<String>().to_uppercase();
-            if let Some(pm) = pm.as_deref_mut() { p.text(pm, &t, x + 9.0 * s, mid, 12.0 * s, text, false); }
-            let w = p.width(&t, 12.0 * s) + 18.0 * s;
+            if let Some(pm) = pm.as_deref_mut() {
+                p.text(pm, &icon("keyboard").to_string(), x + 9.0 * s, mid, 16.0 * s, dim, true);
+                p.text(pm, &t, x + 31.0 * s, mid, small, text, false);
+            }
+            let w = 31.0 * s + p.width(&t, small) + 9.0 * s;
             hits.push((x / s, (x + w) / s, Hit::Keyboard));
             w
         }
@@ -336,7 +350,7 @@ pub fn content_width(p: &mut Painter, spec: &Spec, d: &Data, tray: &[Option<&Pix
     let ws: Vec<f32> = spec.zones.iter().map(|z| zone(p, None, z, 0.0, 0.0, 1.0, mh, spec, d, tray, &[], &mut Vec::new())).collect();
     let free: f32 = spec.free.iter().map(|(m, _)| module(p, None, m, 0.0, 0.0, 1.0, mh, spec, d, tray, &[], &mut Vec::new())).sum();
     let used = ws.iter().filter(|w| **w > 0.0).count();
-    (2.0 * PAD + ws.iter().sum::<f32>() + free + used.saturating_sub(1) as f32 * 24.0) as f64
+    (2.0 * PAD + ws.iter().sum::<f32>() + free + used.saturating_sub(1) as f32 * spec.section_gap) as f64
 }
 
 /// the bar: its background as its style draws it, the zones in their places
@@ -360,8 +374,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &
         }
         "island" => {
             // (hanging from the edge: the corners there square, the others round)
-            Painter::pill(&mut pm, 0.0, 0.0, wf, hf, r, fill);
-            if spec.bottom { Painter::pill(&mut pm, 0.0, hf / 2.0, wf, hf / 2.0, 0.0, fill); } else { Painter::pill(&mut pm, 0.0, 0.0, wf, hf / 2.0, 0.0, fill); }
+            // (one shape, its edge's corners past the surface: drawn twice, a see-through fill darkened)
+            if spec.bottom { Painter::pill(&mut pm, 0.0, 0.0, wf, hf + r, r, fill); } else { Painter::pill(&mut pm, 0.0, -r, wf, hf + r, r, fill); }
         }
         _ => Painter::pill(&mut pm, 0.0, 0.0, wf, hf, 0.0, fill),
     }
@@ -378,7 +392,14 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &
     let rx = wf - pad - rw;
     let lmx = (((lx + lw) + (if cw > 0.0 { cx } else { rx })) / 2.0 - lmw / 2.0).round();
     let mrx = (((if cw > 0.0 { cx + cw } else { lx + lw }) + rx) / 2.0 - mrw / 2.0).round();
-    let places = [(&left, lx, lw), (&z[2], lmx, lmw), (&z[3], cx, cw), (&z[4], mrx, mrw), (&right, rx, rw)];
+    let mut places = [(&left, lx, lw), (&z[2], lmx, lmw), (&z[3], cx, cw), (&z[4], mrx, mrw), (&right, rx, rw)];
+    // (a bar that fits its modules: the zones one after another, the group in the middle)
+    if spec.len_mode == "fit" {
+        let used: Vec<usize> = (0..places.len()).filter(|k| places[*k].2 > 0.0).collect();
+        let total: f32 = used.iter().map(|k| places[*k].2).sum::<f32>() + used.len().saturating_sub(1) as f32 * spec.section_gap * s;
+        let mut x = ((wf - total) / 2.0).round();
+        for k in used { places[k].1 = x; x += places[k].2 + spec.section_gap * s; }
+    }
     for (mods, x, zw) in places {
         if zw <= 0.0 { continue; }
         // (Modular: each zone on its own pill)

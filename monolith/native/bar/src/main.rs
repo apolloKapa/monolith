@@ -160,6 +160,8 @@ struct DockSurf { layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32),
 struct Mini { layer: LayerSurface, width: u32, configured: bool, drawn: String, hits: Vec<(f64, f64, desk::Hit)>, pool: Option<SlotPool>,
     /// "dodge": out of the way while a window is over it (a 2 px strip left to touch), back while touched
     dodge: bool, tucked: bool, hovered: bool,
+    /// its distance from the top as last set
+    top: i32,
     /// mapped (the media one only while a player has a song)
     shown: bool }
 
@@ -1273,7 +1275,7 @@ impl App {
             desk::set_minis(want.as_ref().map(|s| s.height));
             for b in &mut self.bars {
                 b.drawn.clear(); b.applied.clear();
-                for m in &mut b.minis { m.drawn.clear(); if !m.tucked { m.layer.set_margin(desk::mini_top(), desk::MARGIN + 1, 0, desk::MARGIN); m.layer.commit(); } }
+                for m in &mut b.minis { m.drawn.clear(); m.top = -1; }
             }
         }
         self.island = want;
@@ -1397,17 +1399,28 @@ impl App {
         // (dodging: a window over where a mini bar sits sends it off the top, a strip left)
         let name = self.bars[i].name.clone();
         let sw = self.bars[i].wall.size.0 as f64;
+        // (Desktop mode off, the bar along the top: a mini bar clear of it sits level with it, one
+        // where the bar is goes under it, as the shell's MiniBars do)
+        let bar_box = self.island.as_ref().filter(|s| !s.bottom && !self.bars[i].hidden).map(|s| { let w = self.bars[i].width as f64; ((sw - w) / 2.0, w, s.margin as i32, s.reserve()) });
+        let tops: Vec<i32> = self.bars[i].minis.iter().enumerate().map(|(k, m)| {
+            let x = match k { 0 => desk::MARGIN as f64, 1 => sw - desk::MARGIN as f64 - m.width as f64, _ => (sw - m.width as f64) / 2.0 };
+            match bar_box {
+                Some((bx, bw, margin, reserve)) => if x + m.width as f64 + 10.0 < bx || x > bx + bw + 10.0 { margin } else { 10 + reserve + 6 },
+                None => desk::mini_top(),
+            }
+        }).collect();
         let tucks: Vec<bool> = self.bars[i].minis.iter().enumerate().map(|(k, m)| {
             let x = match k { 0 => desk::MARGIN as f64, 1 => sw - desk::MARGIN as f64 - m.width as f64, _ => (sw - m.width as f64) / 2.0 };
-            m.dodge && !m.hovered && self.niri.overlaps(&name, x, desk::MARGIN as f64, m.width as f64, desk::H as f64)
+            m.dodge && !m.hovered && self.niri.overlaps(&name, x, tops[k] as f64, m.width as f64, desk::H as f64)
         }).collect();
         if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("minis on {name} (w {sw}): tucked {tucks:?}; {}", self.niri.debug_tiles()); }
         let bar = &mut self.bars[i];
         let sc = bar.scale;
-        for (m, t) in bar.minis.iter_mut().zip(&tucks) {
-            if m.tucked != *t {
+        for ((m, t), want_top) in bar.minis.iter_mut().zip(&tucks).zip(&tops) {
+            if m.tucked != *t || (!*t && m.top != *want_top) {
                 m.tucked = *t;
-                let top = if *t { 2 - desk::H as i32 } else { desk::mini_top() };
+                m.top = *want_top;
+                let top = if *t { 2 - desk::H as i32 } else { *want_top };
                 m.layer.set_margin(top, desk::MARGIN + 1, 0, desk::MARGIN);
                 m.layer.commit();
             }
@@ -1488,7 +1501,7 @@ impl App {
             ml.commit();
             let place = if anchor.contains(Anchor::LEFT) { "top-left" } else if anchor.contains(Anchor::RIGHT) { "top-right" } else { "top" };
             let dodge = mini_show(place) == "dodge";
-            minis.push(Mini { layer: ml, width: 40, configured: false, drawn: String::new(), hits: Vec::new(), pool: None, dodge, tucked: false, hovered: false, shown: place != "top" });
+            minis.push(Mini { layer: ml, width: 40, configured: false, drawn: String::new(), hits: Vec::new(), pool: None, dodge, tucked: false, hovered: false, shown: place != "top", top: desk::mini_top() });
         }
         let ws = self.compositor.create_surface(qh);
         let wl = self.layer_shell.create_layer_surface(qh, ws, Layer::Background, Some("monolith-native-wallpaper"), Some(&output));
@@ -2597,7 +2610,7 @@ impl App {
                 for (j, m) in b.minis.iter().enumerate() {
                     if !m.shown || m.tucked || !m.configured { continue; }
                     let x = match j { 0 => desk::MARGIN as f32, 1 => sw - desk::MARGIN as f32 - m.width as f32, _ => (sw - m.width as f32) / 2.0 };
-                    holes.push((x * k, desk::MARGIN as f32 * k, m.width as f32 * k, hh * k, hh / 2.0 * k));
+                    holes.push((x * k, m.top.max(0) as f32 * k, m.width as f32 * k, hh * k, hh / 2.0 * k));
                 }
             }
             wsfx::paint(canvas, w as u32, h as u32, a.kind, el / a.ms.max(1) as f32, el, a.dir, a.seed, cover, &self.painter.colors, &holes);

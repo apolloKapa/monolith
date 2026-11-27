@@ -293,8 +293,10 @@ pub fn clock_layout(p: &mut Painter, canvas: Option<(&mut [u8], u32, u32)>, s: f
         let t = format!("{v:02}");
         if let Some(pm) = pm.as_mut() {
             Painter::pill(pm, x, mid - d / 2.0, dw, d, d / 2.0, if i == 0 { p.colors.accent } else { p.colors.softer });
-            let tw = p.width(&t, fpx);
-            p.text(pm, &t, x + (dw - tw) / 2.0, mid, fpx, if i == 0 { p.colors.ink } else { text }, false);
+            // (the bar's pills: BarClock's bold digits)
+            let k = if pill_px >= 38.0 { 0 } else { 5 };
+            let tw = p.width_k(&t, fpx, k);
+            p.text_k(pm, &t, x + (dw - tw) / 2.0, mid, fpx, if i == 0 { p.colors.ink } else { text }, k);
         }
         x += dw + 3.0 * s;
     }
