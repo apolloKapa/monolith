@@ -8,6 +8,13 @@
 
 mod balance;
 mod bright;
+mod check;
+mod helper;
+mod nightlight;
+mod playlist;
+mod polkit;
+mod updates;
+mod wellbeing;
 mod cava;
 mod cc;
 mod desk;
@@ -221,6 +228,14 @@ struct LauncherWin { p: Panel, kind: launcher::Kind, icons: icons::Icons, apps: 
 #[derive(Clone)]
 struct GameBefore { dnd: bool, awake: bool, profile: String }
 
+/// polkit's password dialog, open
+struct PolkitWin { p: Panel, hits: Vec<(f32, f32, f32, f32, polkit::Hit)>, hover: Option<polkit::Hit> }
+
+/// "Not in the native shell yet": a command it doesn't have, and no Quickshell to help
+fn notify_missing(what: &str) {
+    let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Not in the native shell yet", &format!("\"{what}\" needs the Quickshell shell: monolith native off brings it back")]).spawn();
+}
+
 /// the bell's list, open (over the bell; scrolled `scroll`)
 struct NoteListWin { p: Panel, hits: Vec<(f32, f32, f32, f32, notelist::Hit)>, hover: Option<notelist::Hit>, scroll: f32 }
 
@@ -243,7 +258,7 @@ struct Popups {
     hover: Option<u32>,
 }
 
-enum Ipc { List(launcher::Kind), Hub, Cc(usize), Lock, Brightness(bright::Ask), Wallpapers, Settings }
+enum Ipc { List(launcher::Kind), Hub, Cc(usize), Page(String), WallNext, Lock, Brightness(bright::Ask), Wallpapers, Settings }
 
 /// the lock screen while it's up: the lock itself, a surface on each monitor, what's typed
 struct LockWin {
@@ -258,7 +273,7 @@ struct LockSurf { output: wl_output::WlOutput, surface: SessionLockSurface, size
 
 /// what being idle does (Settings → Power: idle.*)
 #[derive(Clone, Copy, Debug)]
-enum IdleWhat { Lock, ScreenOff, Suspend }
+enum IdleWhat { Lock, ScreenOff, Suspend, Quiet }
 
 /// the volume pop-up (only while it shows)
 struct Osd { output: wl_output::WlOutput, layer: LayerSurface, pool: SlotPool, scale: i32, configured: bool, level: osd::Level, shown: Instant, until: Instant, layout: Option<String>, blur: Option<ExtBackgroundEffectSurfaceV1> }
@@ -323,6 +338,27 @@ struct App {
     media_feed: Arc<AtomicBool>,
     media_tx: channel::Sender<widgets::Media>,
     status: status::Status,
+    /// the Quickshell shell as helper (Settings, the colours), and for the services the native
+    /// shell has no part of yet (`services`: kept running, started again if it stops, not too often)
+    helpers: helper::Helpers,
+    services: Option<std::process::Child>,
+    services_tries: Vec<Instant>,
+    palette_key: String,
+    wellbeing: wellbeing::Wellbeing,
+    /// idle 2 minutes (screen time stops counting)
+    wb_idle: bool,
+    wb_idle_n: Option<ExtIdleNotificationV1>,
+    updates: updates::Updates,
+    nightlight: nightlight::NightLight,
+    playlist: playlist::Playlist,
+    ticks: u64,
+    /// app ids → names (the desktop entries), for what screen time says
+    app_names: Vec<(String, String)>,
+    polkit: polkit::Queue,
+    polkit_win: Option<PolkitWin>,
+    polkit_tx: channel::Sender<polkit::Ev>,
+    /// a screen recording under way (wf-recorder), since
+    recording: Option<(std::process::Child, Instant)>,
     /// a media mini bar is set up (bar.minis, "top": media)
     media_mini: bool,
     /// the sound's bars (cava, while something showing needs them)
@@ -394,6 +430,15 @@ fn socket_path() -> String {
 fn main() {
     // `monolith-bar msg launcher`: tell the running one
     let args: Vec<String> = std::env::args().collect();
+    // `monolith-bar check`: whether your settings are ones this shell draws
+    // `monolith-bar set <setting> <json>` / `get <setting>`: the settings file, as `monolith set` does
+    if args.get(1).map(String::as_str) == Some("get") { println!("{}", settings::get(args.get(2).map_or("", |s| s.as_str()))); return; }
+    if args.get(1).map(String::as_str) == Some("set") {
+        let (Some(k), Some(raw)) = (args.get(2), args.get(3)) else { eprintln!("monolith-bar set <setting> <json>"); std::process::exit(2) };
+        let val = serde_json::from_str(raw).unwrap_or_else(|_| serde_json::Value::String(raw.clone()));
+        std::process::exit(if settings::write(k, val) { 0 } else { 1 });
+    }
+    if args.get(1).map(String::as_str) == Some("check") { std::process::exit(check::run(args.iter().any(|a| a == "--json"))); }
     if args.get(1).map(String::as_str) == Some("msg") {
         let what = args.get(2..).map(|a| a.join(" ")).unwrap_or_default();
         match UnixStream::connect(socket_path()) {
@@ -421,6 +466,7 @@ fn main() {
     let (lyrics_tx, lyrics_rx) = channel::channel::<lyrics::Lyrics>();
     let (levels_tx, levels_rx) = channel::channel::<Vec<f32>>();
     let (sound_tx, sound_rx) = channel::channel::<sound::Data>();
+    let (polkit_tx, polkit_rx) = channel::channel::<polkit::Ev>();
     let (ping_tx, ping_rx) = channel::channel::<f32>();
     let (net_tx, net_rx) = channel::channel::<netpage::Data>();
     let (mp_tx, mp_rx) = channel::channel::<(mediapage::Player, sound::Data)>();
@@ -479,6 +525,22 @@ fn main() {
         media_feed: Arc::new(AtomicBool::new(false)),
         media_tx,
         status: status::Status::default(),
+        helpers: helper::Helpers::default(),
+        services: None,
+        services_tries: Vec::new(),
+        palette_key: String::new(),
+        wellbeing: wellbeing::Wellbeing::load(),
+        wb_idle: false,
+        wb_idle_n: None,
+        updates: updates::Updates::new(),
+        nightlight: nightlight::NightLight::default(),
+        playlist: playlist::Playlist::new(),
+        ticks: 0,
+        app_names: launcher::apps().into_iter().map(|e| (e.id, e.name)).collect(),
+        polkit: polkit::Queue::default(),
+        polkit_win: None,
+        polkit_tx: polkit_tx.clone(),
+        recording: None,
         media_mini: mini_has("top", "media"),
         cava: None,
         levels: Vec::new(),
@@ -526,6 +588,9 @@ fn main() {
     }).expect("sound source");
     // the left/right balance, kept on the output it's set for (only when one is set)
     balance::watch();
+    // polkit's password requests (this shell is the session's agent)
+    polkit::serve(polkit_tx);
+    ev.handle().insert_source(polkit_rx, |e, _, app: &mut App| { if let channel::Event::Msg(m) = e { app.polkit_event(m); } }).expect("polkit source");
     // the network, the volume and the weather
     let (status_tx, status_rx) = channel::channel::<status::Status>();
     status::watch(status_tx);
@@ -658,6 +723,10 @@ fn main() {
                 "emoji" => Ipc::List(launcher::Kind::Emoji), "power" => Ipc::List(launcher::Kind::Power), "keys" => Ipc::List(launcher::Kind::Keys), "windows" => Ipc::List(launcher::Kind::Windows),
                 "hub" => Ipc::Hub, "cc controls" => Ipc::Cc(0), "cc overview" => Ipc::Cc(1), "cc monitor" => Ipc::Cc(2), "cc gaming" => Ipc::Cc(3), "calendar" => Ipc::Cc(4), "network" => Ipc::Cc(5), "media" => Ipc::Cc(6), "lock" => Ipc::Lock, "wallpaper" | "wallpapers" => Ipc::Wallpapers, "settings" => Ipc::Settings,
                 "brightness up" => Ipc::Brightness(bright::Ask::Up), "brightness down" => Ipc::Brightness(bright::Ask::Down),
+                // (`msg page <name>`, `msg settings <section>`: the Quickshell helper)
+                "wallpaper next" => Ipc::WallNext,
+                b if b.starts_with("page ") => Ipc::Page(b[5..].trim().to_string()),
+                b if b.starts_with("settings ") => Ipc::Page(format!("settings {}", b[9..].trim())),
                 b if b.starts_with("brightness ") => match b[11..].trim().parse() { Ok(n) => Ipc::Brightness(bright::Ask::Set(n)), Err(_) => continue },
                 _ => continue,
             };
@@ -667,12 +736,15 @@ fn main() {
     ev.handle().insert_source(ipc_rx, |e, _, app: &mut App| {
         if let channel::Event::Msg(m) = e {
             if let Ipc::Lock = m { app.lock_now(); return; }
+            if let Ipc::WallNext = m { let sc: Vec<String> = app.bars.iter().map(|b| b.name.clone()).collect(); app.playlist.next_now(&sc); return; }
             if let Ipc::Brightness(a) = m { let _ = app.bright.send(a); return; }
             if app.lock.is_some() { return; }
             if let Some(out) = app.focused_output() {
                 match m { Ipc::List(k) => app.toggle_launcher(&out, k), Ipc::Hub => app.toggle_hub(&out),
                     Ipc::Cc(t) => { if app.hub.as_ref().is_none_or(|h| h.p.closing.is_some()) { app.toggle_hub(&out); } app.hub_tab(t); }
-                    Ipc::Wallpapers => app.toggle_picker(&out), Ipc::Settings => app.toggle_settings(&out), _ => {} }
+                    Ipc::Wallpapers => app.toggle_picker(&out), Ipc::Settings => app.open_settings(&out, ""),
+                    Ipc::Page(p) => { match p.strip_prefix("settings ") { Some(sec) => app.open_settings(&out, sec), None => { if !app.helpers.open(&p, "") { notify_missing(&p); } } } }
+                    _ => {} }
             }
         }
     }).expect("ipc source");
@@ -696,7 +768,14 @@ fn main() {
             app.setup_idle();
             app.place_widgets();
             (app.pinned, app.hidden_screens) = bar_settings();
+            // (what the colours depend on changed: made again by the helper; the night light as set)
+            let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+            let key = helper::palette_key(&v);
+            if !app.palette_key.is_empty() && key != app.palette_key { app.helpers.palette(); }
+            app.palette_key = key;
+            app.nightlight.tick(app.status.weather.as_ref());
         }
+        app.services_tick();
         app.refresh();
         TimeoutAction::ToDuration(Duration::from_secs(1))
     }).expect("timer");
@@ -843,6 +922,8 @@ impl App {
     /// the idle timers as the settings say (idle.enabled, lockAfter, screenOffAfter, suspendAfter, in seconds)
     fn setup_idle(&mut self) {
         for n in self.idle.drain(..) { n.destroy(); }
+        // (screen time's: 2 minutes without input, whatever the idle settings)
+        if self.wb_idle_n.is_none() { if let (Some(mgr), Some(seat)) = (&self.idle_mgr, &self.seat) { self.wb_idle_n = Some(mgr.get_idle_notification(120_000, seat, &self.qh, IdleWhat::Quiet)); } }
         // (staying awake: nothing to watch for)
         if self.awake { return; }
         let (Some(mgr), Some(seat)) = (&self.idle_mgr, &self.seat) else { return };
@@ -1221,7 +1302,7 @@ impl App {
         let mv = (h.tab == 6).then(|| mediapage::View { media: &self.media, pos: mpos.min(if self.media.len > 0.0 { self.media.len } else { f64::MAX }), art: self.media_art.as_ref().map(|a| &a.1),
             tone: h.mp_tone.as_ref().map_or(self.painter.colors.accent, |t| t.1), player: &h.mp_player, sound: &h.mp_sound, eq: &h.mp_eq, tab: h.mp_tab, lyrics: &self.lyrics, line: mline,
             levels: &self.levels, balance: mbal, out_open: h.mp_out_open, hover: h.mp_hover.as_ref() });
-        let view = cc::View { media: mv.map(|m| (m, &h.mp_hits)), net: (h.tab == 5).then_some((&h.net_data, &h.net, &h.net_hits, h.net_hover.as_ref())), month: h.month, hold: level, hint, data: &self.hub_data, dnd: self.dnd, hover: h.hover, drag: h.drag, brightness: self.brightness.unwrap_or(0.5), avatar: self.avatar.as_ref(), user: &user, date: &date, uptime: &h.uptime, layout: &layout, tab: h.tab, extra, gaming: &gaming, awake: self.awake };
+        let view = cc::View { media: mv.map(|m| (m, &h.mp_hits)), net: (h.tab == 5).then_some((&h.net_data, &h.net, &h.net_hits, h.net_hover.as_ref())), month: h.month, hold: level, hint, data: &self.hub_data, dnd: self.dnd, hover: h.hover, drag: h.drag, brightness: self.brightness.unwrap_or(0.5), avatar: self.avatar.as_ref(), user: &user, date: &date, uptime: &h.uptime, layout: &layout, tab: h.tab, extra, gaming: &gaming, awake: self.awake, night: nightlight::NightLight::enabled(), recording: self.recording.as_ref().map(|(_, t)| t.elapsed().as_secs()) };
         h.hits = cc::paint(&mut self.painter, canvas, w as u32, hh as u32, sc as f32, progress, &view);
         let s = h.p.layer.wl_surface();
         s.set_buffer_scale(sc);
@@ -1511,7 +1592,9 @@ impl App {
             // (Lock at a click; the rest held a second, as the shell asks)
             Power(0) => self.power_action(0),
             Power(i) => { if let Some(h) = &mut self.hub { h.hold = Some((i, Instant::now())); h.hint = None; } }
-            Avatar => { let out = self.hub.as_ref().map(|h| h.p.output.clone()); self.close_hub(); if let Some(o) = out { self.toggle_settings(&o); } }
+            Avatar => { let out = self.hub.as_ref().map(|h| h.p.output.clone()); self.close_hub(); if let Some(o) = out { self.open_settings(&o, "general"); } }
+            Tile(3) => nightlight::NightLight::toggle(),
+            Tile(8) => { self.toggle_recording(); return; }
             Tab(t) => { self.hub_tab(t); return; }
             Back => { self.hub_tab(0); return; }
             MonthPrev => { if let Some(h) = &mut self.hub { h.month -= 1; } }
@@ -1691,6 +1774,139 @@ impl App {
         s.damage_buffer(0, 0, w, h);
         if n.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         if buffer.attach_to(s).is_ok() { n.p.layer.commit(); }
+    }
+
+    // ── the helpers, the services ──
+
+    /// Settings: the Quickshell shell's, as a helper; without one, this shell's own few
+    fn open_settings(&mut self, output: &wl_output::WlOutput, section: &str) {
+        self.close_hub(); self.close_launcher();
+        if !self.helpers.open("settings", section) { self.toggle_settings(output); }
+    }
+
+    /// every second: helpers reaped, the services helper kept, screen time, updates, the playlist
+    fn services_tick(&mut self) {
+        self.ticks += 1;
+        self.helpers.tick();
+        self.updates.tick();
+        let screens: Vec<String> = self.bars.iter().map(|b| b.name.clone()).collect();
+        self.playlist.tick(&screens, self.game.is_some());
+        if self.ticks % 10 == 0 {
+            let app = self.niri.apps().1.unwrap_or_default();
+            let entries = &self.app_names;
+            let name = |id: &str| entries.iter().find(|(k, _)| k.eq_ignore_ascii_case(id)).map(|(_, n)| n.clone()).unwrap_or_else(|| id.to_string());
+            self.wellbeing.tick(&app, self.wb_idle || self.lock.is_some(), &name);
+        }
+        if self.ticks % 60 == 0 { self.wellbeing.save(); }
+        if self.ticks % 30 == 0 { self.nightlight.tick(self.status.weather.as_ref()); }
+        if self.ticks == 2 { let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default(); self.palette_key = helper::palette_key(&v); self.nightlight.tick(self.status.weather.as_ref()); }
+        // the services helper: up, and again if it went (at most 3 times in 2 minutes)
+        let alive = self.services.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)));
+        if !alive && self.ticks >= 3 && (self.ticks % 30 == 3 || self.services.is_some()) && helper::services_wanted() {
+            self.services = None;
+            self.services_tries.retain(|t| t.elapsed() < Duration::from_secs(120));
+            if self.services_tries.len() < 3 { self.services_tries.push(Instant::now()); self.services = helper::services(); }
+        }
+        // a recording that ended by itself
+        if self.recording.as_mut().is_some_and(|(c, _)| !matches!(c.try_wait(), Ok(None))) { self.recording = None; self.draw_hub(); }
+        if self.recording.is_some() && self.hub.is_some() { self.draw_hub(); }
+    }
+
+    /// a screen recording: an area picked (slurp), then wf-recorder to ~/Videos/Recordings; again: stopped
+    fn toggle_recording(&mut self) {
+        if let Some((c, _)) = &self.recording { unsafe { libc::kill(c.id() as i32, libc::SIGINT); } return; }
+        self.close_hub();
+        let dir = format!("{}/Videos/Recordings", std::env::var("HOME").unwrap_or_default());
+        let name = { let (h, m, sec) = stats::clock_parts().0; let d = wellbeing::today(); format!("{dir}/Recording_{}_{h:02}{m:02}{sec:02}.mp4", d.replace('-', "")) };
+        // (the shell starts it a moment later, once the menu is gone)
+        let c = std::process::Command::new("sh").args(["-c", "sleep 0.35; mkdir -p \"$1\" && g=$(slurp) || exit 1; exec wf-recorder -g \"$g\" -f \"$2\"", "_", &dir, &name]).spawn();
+        if let Ok(c) = c { self.recording = Some((c, Instant::now())); }
+    }
+
+    // ── polkit ──
+
+    fn polkit_event(&mut self, e: polkit::Ev) {
+        match e {
+            polkit::Ev::Begin { cookie, action, message, user, reply } => {
+                self.polkit.waiting.push_back(polkit::Request { cookie, action, message, user, reply });
+                self.polkit_next();
+            }
+            polkit::Ev::Cancel(cookie) => {
+                if self.polkit.now.as_ref().is_some_and(|r| r.cookie == cookie) { self.polkit_finish(false); }
+                else { self.polkit.waiting.retain(|r| r.cookie != cookie); }
+            }
+            polkit::Ev::Done { cookie, result } => {
+                if !self.polkit.now.as_ref().is_some_and(|r| r.cookie == cookie) { return; }
+                self.polkit.busy = false;
+                match result {
+                    Ok(()) => self.polkit_finish(true),
+                    Err(m) => { self.polkit.error = m; self.polkit.typed.clear(); self.polkit.shake = Some(Instant::now()); self.draw_polkit(); }
+                }
+            }
+        }
+    }
+
+    /// the next request shown (when none is)
+    fn polkit_next(&mut self) {
+        if self.polkit.now.is_some() { return; }
+        let Some(r) = self.polkit.waiting.pop_front() else { return };
+        self.polkit.now = Some(r);
+        self.polkit.typed.clear();
+        self.polkit.error.clear();
+        self.polkit.busy = false;
+        let Some(out) = self.focused_output() else { return };
+        let h = polkit::height(&mut self.painter, &self.polkit);
+        let p = self.make_panel(&out, "monolith-native-polkit", Layer::Overlay, Anchor::empty(), (polkit::W, h), (0, 0), KeyboardInteractivity::Exclusive);
+        p.layer.set_exclusive_zone(-1);
+        p.layer.commit();
+        self.polkit_win = Some(PolkitWin { p, hits: Vec::new(), hover: None });
+    }
+
+    /// answered (or not): polkit told, the dialog gone, the next one
+    fn polkit_finish(&mut self, ok: bool) {
+        if let Some(r) = self.polkit.now.take() { let _ = r.reply.try_send(ok); }
+        self.polkit.typed.clear();
+        if let Some(w) = &mut self.polkit_win { w.p.gone(); }
+        self.polkit_win = None;
+        self.polkit_next();
+    }
+
+    fn polkit_submit(&mut self) {
+        if self.polkit.busy || self.polkit.typed.is_empty() { return; }
+        let Some(r) = &self.polkit.now else { return };
+        self.polkit.busy = true;
+        self.polkit.error.clear();
+        polkit::check(r.user.clone(), r.cookie.clone(), std::mem::take(&mut self.polkit.typed), self.polkit_tx.clone());
+        self.draw_polkit();
+    }
+
+    fn draw_polkit(&mut self) {
+        let want = polkit::height(&mut self.painter, &self.polkit);
+        let Some(w) = &mut self.polkit_win else { return };
+        if !w.p.configured { return; }
+        if want != w.p.size.1 { w.p.size.1 = want; w.p.configured = false; w.p.layer.set_size(polkit::W, want); w.p.layer.commit(); return; }
+        let sc = w.p.scale;
+        let (pw, ph) = (polkit::W as i32 * sc, want as i32 * sc);
+        if w.p.pool.len() < (pw * ph * 4) as usize { w.p.pool.resize((pw * ph * 4) as usize * 2).ok(); }
+        let progress = w.p.progress(hub::OPEN_MS, hub::CLOSE_MS);
+        let Ok((buffer, canvas)) = w.p.pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Argb8888) else { return };
+        w.hits = polkit::paint(&mut self.painter, canvas, pw as u32, ph as u32, sc as f32, progress, &self.polkit, w.hover);
+        let s = w.p.layer.wl_surface();
+        s.set_buffer_scale(sc);
+        s.damage_buffer(0, 0, pw, ph);
+        let shaking = self.polkit.shake.is_some_and(|t| t.elapsed().as_secs_f32() < 0.45);
+        if progress < 1.0 || shaking { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        if buffer.attach_to(s).is_ok() { w.p.layer.commit(); }
+    }
+
+    fn polkit_key(&mut self, e: &KeyEvent) {
+        match e.keysym {
+            Keysym::Escape => { self.polkit_finish(false); return; }
+            Keysym::Return | Keysym::KP_Enter => { self.polkit_submit(); return; }
+            Keysym::BackSpace => { self.polkit.typed.pop(); }
+            _ => { if let Some(t) = e.utf8.as_ref().filter(|t| !t.is_empty() && t.chars().all(|c| !c.is_control())) { if !self.polkit.busy && self.polkit.typed.len() < 512 { self.polkit.typed.push_str(t); } } }
+        }
+        self.draw_polkit();
     }
 
     // ── the bell's list ──
@@ -2133,7 +2349,8 @@ impl App {
             match i - startmenu::RAIL_BASE {
                 0 => { let _ = std::process::Command::new("xdg-open").arg(std::env::var("HOME").unwrap_or_default()).spawn(); }
                 1 => self.toggle_picker(&out),
-                3 | 10 => self.toggle_settings(&out),
+                3 => self.open_settings(&out, ""),
+                10 => self.open_settings(&out, "general"),
                 4 => self.toggle_launcher(&out, launcher::Kind::Power),
                 _ => {}
             }
@@ -2295,6 +2512,7 @@ impl CompositorHandler for App {
         else if self.notelist.as_ref().is_some_and(|n| n.p.layer.wl_surface() == surface) { self.draw_notes(); }
         else if self.sysdrop.as_ref().is_some_and(|n| n.p.layer.wl_surface() == surface) { self.draw_sys(); }
         else if self.sound.as_ref().is_some_and(|n| n.p.layer.wl_surface() == surface) { self.draw_sound(); }
+        else if self.polkit_win.as_ref().is_some_and(|n| n.p.layer.wl_surface() == surface) { self.draw_polkit(); }
         else if self.menu.as_ref().is_some_and(|m| m.p.layer.wl_surface() == surface) { self.draw_menu(); }
         else if self.settings_win.as_ref().is_some_and(|w| w.p.layer.wl_surface() == surface) { self.draw_settings(); }
         else if let Some(pk) = self.picker.as_mut().filter(|p| p.p.layer.wl_surface() == surface) {
@@ -2409,6 +2627,10 @@ impl LayerShellHandler for App {
         if let Some(p) = &mut self.popups {
             if &p.layer == layer { p.configured = true; self.draw_popups(); return; }
         }
+        if let Some(w) = &mut self.polkit_win {
+            if &w.p.cover == layer { fill_cover(&mut w.p, &c); return; }
+            if &w.p.layer == layer { w.p.configured = true; set_blur(&w.p, &self.compositor, 18); self.draw_polkit(); return; }
+        }
         if let Some(n) = &mut self.sound {
             if &n.p.cover == layer { fill_cover(&mut n.p, &c); return; }
             if &n.p.layer == layer { n.p.configured = true; set_blur(&n.p, &self.compositor, 24); self.draw_sound(); return; }
@@ -2456,6 +2678,7 @@ impl KeyboardHandler for App {
     fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32) {}
     fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
         if self.lock.is_some() { self.lock_key(&e); }
+        else if self.polkit_win.is_some() { self.polkit_key(&e); }
         else if self.picker.is_some() { self.picker_key(&e); }
         else if self.launcher.is_some() { self.launcher_key(&e); }
         else if self.hub.as_ref().is_some_and(|h| h.tab == 5 && h.net.asking && h.net.open.is_some()) { self.net_key(&e); }
@@ -2488,6 +2711,8 @@ impl PointerHandler for App {
             let on_notes = self.notelist.as_ref().is_some_and(|n| n.p.layer.wl_surface().id() == id);
             let on_sys = self.sysdrop.as_ref().is_some_and(|n| n.p.layer.wl_surface().id() == id);
             let on_sound = self.sound.as_ref().is_some_and(|n| n.p.layer.wl_surface().id() == id);
+            let on_polkit = self.polkit_win.as_ref().is_some_and(|n| n.p.layer.wl_surface().id() == id);
+            let polkit_hit = self.polkit_win.as_ref().and_then(|n| n.hits.iter().find(|t| (e.position.0 as f32) >= t.0 && (e.position.0 as f32) <= t.0 + t.2 && (e.position.1 as f32) >= t.1 && (e.position.1 as f32) <= t.1 + t.3).map(|t| t.4));
             let on_cover = on_cover || self.sound.as_ref().is_some_and(|n| n.p.cover.wl_surface().id() == id);
             let on_cover = on_cover || self.sysdrop.as_ref().is_some_and(|n| n.p.cover.wl_surface().id() == id);
             let on_cover = on_cover || self.notelist.as_ref().is_some_and(|n| n.p.cover.wl_surface().id() == id);
@@ -2521,6 +2746,7 @@ impl PointerHandler for App {
                     if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("press at {x:.0},{y:.0} hits {:?}", self.bars.iter().find(|b| b.layer.wl_surface().id() == id).map(|b| &b.hits)); }
                     if on_cover { self.close_hub(); self.close_launcher(); self.close_menu(); self.close_picker(); self.close_settings(); self.close_notes(); self.close_sys(); self.close_sound(); }
                     else if on_notes { if let Some(h) = note_hit(self) { self.press_notes(h); } }
+                    else if on_polkit { match polkit_hit { Some(polkit::Hit::Cancel) => self.polkit_finish(false), Some(polkit::Hit::Go) => self.polkit_submit(), None => {} } }
                     else if on_sound { if let Some(h) = sound_hit(self) { self.press_sound(h, x); } }
                     else if on_sys { if sys_hit(self) == Some(sysdrop::Hit::More) { let o = self.sysdrop.as_ref().map(|d| d.p.output.clone()); self.close_sys(); if let Some(o) = o { self.toggle_hub(&o); } } }
                     else if on_settings { if let Some(h) = self.settings_hit(x, y) { self.press_settings(h); } }
@@ -2623,6 +2849,7 @@ impl PointerHandler for App {
                     for i in 0..self.bars.len() { if let Some(m) = self.bars[i].minis.iter_mut().find(|m| m.layer.wl_surface().id() == id) { m.hovered = true; } self.draw_minis(i); }
                 }
                 PointerEventKind::Motion { .. } | PointerEventKind::Enter { .. } => {
+                    if on_polkit { if let Some(w) = &mut self.polkit_win { if w.hover != polkit_hit { w.hover = polkit_hit; self.draw_polkit(); } } }
                     if on_sound {
                         if let Some((lv, _)) = self.sound.as_ref().and_then(|w| w.drag) { if let Some(v) = self.sound_at(lv, x) { self.set_sound(lv, v, false); } continue; }
                         let h = sound_hit(self);
@@ -2727,6 +2954,8 @@ impl Dispatch<ExtIdleNotificationV1, IdleWhat> for App {
             (ext_idle_notification_v1::Event::Idled, IdleWhat::Lock) => app.lock_now(),
             (ext_idle_notification_v1::Event::Idled, IdleWhat::ScreenOff) => app.screens(false),
             (ext_idle_notification_v1::Event::Resumed, IdleWhat::ScreenOff) => app.screens(true),
+            (ext_idle_notification_v1::Event::Idled, IdleWhat::Quiet) => app.wb_idle = true,
+            (ext_idle_notification_v1::Event::Resumed, IdleWhat::Quiet) => app.wb_idle = false,
             (ext_idle_notification_v1::Event::Idled, IdleWhat::Suspend) => { app.lock_now(); let _ = std::process::Command::new("loginctl").arg("suspend").spawn(); }
             _ => {}
         }

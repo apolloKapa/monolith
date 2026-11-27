@@ -1,0 +1,67 @@
+//! New versions of Monolith, looked for as the shell looks (shell/scripts/updates.sh check, a minute
+//! after starting and then every updates.interval minutes, unless updates.check is off): a newer one
+//! is said once (updates.announced), with Update, which runs the update in your terminal.
+
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+pub struct Updates { next: Instant }
+
+fn settings() -> serde_json::Value {
+    std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+/// the shell's folder (its scripts and version), next to the entry file the helper uses
+fn shell_dir() -> Option<PathBuf> { crate::helper::shell_qml()?.parent().map(PathBuf::from) }
+
+/// the terminal command (Settings → Search's, else the old launcher's, else kitty)
+fn terminal() -> String {
+    let v = settings();
+    let set = v["search"]["terminal"].as_str().filter(|s| !s.is_empty()).map(String::from);
+    let old = std::fs::read_to_string(format!("{}/.config/monolith/settings.json", std::env::var("HOME").unwrap_or_default())).ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).and_then(|v| v["launcher"]["terminalCommand"].as_str().map(String::from)).filter(|s| !s.is_empty());
+    set.or(old).unwrap_or_else(|| "kitty -e".into())
+}
+
+/// the update itself, in a terminal (the script's own update: the installer of the new version)
+pub fn update() {
+    let Some(dir) = shell_dir() else { return };
+    let script = dir.join("scripts/updates.sh");
+    let cmd = "sh \"$1\" update \"$2\"; echo; echo 'Done. You can close this window.'; read -r _";
+    let full = format!("{} sh -c '{}' _ \"$0\" \"$1\"", terminal(), cmd.replace('\'', "'\\''"));
+    let _ = Command::new("sh").args(["-c", &full, &script.to_string_lossy(), &dir.to_string_lossy()]).spawn();
+}
+
+impl Updates {
+    pub fn new() -> Updates { Updates { next: Instant::now() + Duration::from_secs(60) } }
+
+    /// looked at every second: due, it checks on a thread
+    pub fn tick(&mut self) {
+        if Instant::now() < self.next { return; }
+        let v = settings();
+        let every = v["updates"]["interval"].as_u64().unwrap_or(60).clamp(1, 60);
+        self.next = Instant::now() + Duration::from_secs(every * 60);
+        if v["updates"]["check"].as_bool() == Some(false) { return; }
+        let Some(dir) = shell_dir() else { return };
+        std::thread::spawn(move || check(&dir));
+    }
+}
+
+fn check(dir: &std::path::Path) {
+    let Ok(o) = Command::new("sh").arg(dir.join("scripts/updates.sh")).arg("check").arg(dir).output() else { return };
+    let text = String::from_utf8_lossy(&o.stdout).to_string();
+    let lines: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
+    let Some(head) = lines.first().and_then(|l| l.strip_prefix('@')) else { return };
+    let mut parts = head.split(' ');
+    let (ver, commit) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    let key = if commit.is_empty() { ver } else { commit };
+    if key.is_empty() || settings()["updates"]["announced"].as_str() == Some(key) { return; }
+    crate::settings::write("updates.announced", key.into());
+    let mine = std::fs::read_to_string(dir.join("../version.txt")).unwrap_or_default().trim().to_string();
+    let title = if !ver.is_empty() && !["new", "git"].contains(&ver) && ver != mine { format!("A new version of Monolith ({ver})") } else { "A new version of Monolith".into() };
+    let log = &lines[1..];
+    let body = match log.len() { 0 => "Open Settings → About to see it".to_string(), 1 => format!("1 change: {}", log[0]), n => format!("{n} changes, the latest: {}", log[n - 1]) };
+    let answer = Command::new("notify-send").args(["-a", "Monolith", "-i", "system-software-update", "-A", "update=Update", "-A", "later=Later", "--wait", &title, &body]).output();
+    if answer.is_ok_and(|a| String::from_utf8_lossy(&a.stdout).trim() == "update") { update(); }
+}

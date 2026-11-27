@@ -15,6 +15,12 @@ fn file() -> std::path::PathBuf { std::path::PathBuf::from(format!("{}/.config/m
 #[derive(Clone, Debug, PartialEq)]
 pub struct Vals { pub idle: bool, pub lock_min: u64, pub off_min: u64, pub sleep_min: u64, pub dnd: bool }
 
+/// one setting as JSON (`monolith-bar get idle.lockAfter`), null when it isn't set
+pub fn get(path: &str) -> serde_json::Value {
+    let v: serde_json::Value = std::fs::read_to_string(file()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    path.split('.').fold(&v, |at, k| &at[k]).clone()
+}
+
 pub fn read() -> Vals {
     let v: serde_json::Value = std::fs::read_to_string(file()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     let i = &v["idle"];
@@ -24,8 +30,17 @@ pub fn read() -> Vals {
 
 /// one setting written (its place, "idle.lockAfter"), everything else as it was
 pub fn write(path: &str, value: serde_json::Value) -> bool {
+    // (one at a time here: the update check writes from a thread of its own)
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let f = file();
-    let mut v: serde_json::Value = std::fs::read_to_string(&f).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_else(|| serde_json::json!({}));
+    // (a file that's there but can't be read as settings is left alone, not replaced by one key)
+    let mut v: serde_json::Value = match std::fs::read_to_string(&f) {
+        Ok(t) => match serde_json::from_str::<serde_json::Value>(&t) { Ok(x) if x.is_object() => x, _ => return false },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+        Err(_) => return false,
+    };
+    if let Some(dir) = f.parent() { let _ = std::fs::create_dir_all(dir); }
     let parts: Vec<&str> = path.split('.').collect();
     let mut at = &mut v;
     for p in &parts[..parts.len() - 1] {
@@ -33,7 +48,7 @@ pub fn write(path: &str, value: serde_json::Value) -> bool {
         at = &mut at[*p];
     }
     at[parts[parts.len() - 1]] = value;
-    let tmp = f.with_extension("json.native-tmp");
+    let tmp = f.with_extension(format!("json.native-{}", std::process::id()));
     let Ok(text) = serde_json::to_string_pretty(&v) else { return false };
     std::fs::write(&tmp, text + "\n").is_ok() && std::fs::rename(&tmp, &f).is_ok()
 }

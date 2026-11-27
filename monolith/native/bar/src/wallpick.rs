@@ -84,14 +84,8 @@ pub fn worker(asks: Receiver<(usize, PathBuf)>, tx: Sender<(usize, Option<Pixmap
 
 /// set as the wallpaper: wallpaper.path in the settings, everything else as it was
 pub fn set(p: &Path) -> bool {
-    let f = settings();
-    let mut v: serde_json::Value = std::fs::read_to_string(&f).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_else(|| serde_json::json!({}));
-    if !v.is_object() { return false; }
-    if !v["wallpaper"].is_object() { v["wallpaper"] = serde_json::json!({}); }
-    v["wallpaper"]["path"] = serde_json::Value::String(p.to_string_lossy().to_string());
-    let tmp = f.with_extension("json.native-tmp");
-    let Ok(text) = serde_json::to_string_pretty(&v) else { return false };
-    std::fs::write(&tmp, text + "\n").is_ok() && std::fs::rename(&tmp, &f).is_ok()
+    // (every screen: each one's own choice cleared, as the shell's Wall.set)
+    crate::settings::write("wallpaper.path", serde_json::Value::String(p.to_string_lossy().to_string())) && crate::settings::write("wallpaper.screens", serde_json::json!({}))
 }
 
 pub fn rows_shown() -> usize { ((H as f32 - PAD * 2.0 - HEAD + GAP) / (TH as f32 + 28.0 + GAP)).floor() as usize }

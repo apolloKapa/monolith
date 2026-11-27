@@ -70,6 +70,9 @@ pub struct View<'a> {
     pub gaming: &'a Gaming,
     /// the stay-awake tile
     pub awake: bool,
+    /// the night light on, a recording's seconds
+    pub night: bool,
+    pub recording: Option<u64>,
     /// a power button held (which, how far: 0..1), or one let go too soon (it says "Hold…")
     pub hold: Option<(usize, f32)>,
     pub hint: Option<usize>,
@@ -277,12 +280,13 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         ("wifi", "Wi-Fi", String::new(), wifi),
         ("bluetooth", "Bluetooth", if d.bluetooth.is_none() { "No adapter".into() } else { String::new() }, bt),
         ("do_not_disturb_on", "Do not disturb", String::new(), v.dnd),
-        ("nightlight", "Night light", "Off".into(), false),
+        ("nightlight", "Night light", if v.night { "On".into() } else { "Off".into() }, v.night),
         ("coffee", "Stay awake", String::new(), v.awake),
         ("airplanemode_active", "Airplane mode", String::new(), !wifi && !bt),
         (if prof == "performance" { "bolt" } else if prof == "power-saver" { "energy_savings_leaf" } else { "balance" }, "Power mode", prof_name, prof == "performance"),
         ("keyboard", "Keyboard", if !v.layout.is_empty() { v.layout.to_string() } else if d.layout.is_empty() { "—".into() } else { d.layout.clone() }, false),
-        ("screen_record", "Record", "A region".into(), false),
+        (if v.recording.is_some() { "stop_circle" } else { "screen_record" }, if v.recording.is_some() { "Recording" } else { "Record" },
+            v.recording.map_or("A region".into(), |t| format!("{}:{:02} · stop", t / 60, t % 60)), v.recording.is_some()),
     ];
     for (i, (ic, title, status, on)) in tiles.iter().enumerate() {
         let (c, r) = (i % 3, i / 3);

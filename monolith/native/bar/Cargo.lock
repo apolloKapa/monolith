@@ -747,6 +747,7 @@ dependencies = [
 name = "monolith-bar"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "calloop",
  "calloop-wayland-source",
  "fontdue",
