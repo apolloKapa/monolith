@@ -17,10 +17,10 @@ const PAD: f32 = 12.0;
 pub const H: u32 = (PAD * 2.0 + FIELD + 8.0 + ROW * ROWS as f32) as u32;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Kind { Apps, Clipboard, Emoji, Power }
+pub enum Kind { Apps, Clipboard, Emoji, Power, Keys }
 
 #[derive(Clone, Debug)]
-pub enum Do { Run { exec: String, terminal: bool }, Clip(String), Copy(String), Cmd(Vec<String>), Lock }
+pub enum Do { Run { exec: String, terminal: bool }, Clip(String), Copy(String), Cmd(Vec<String>), Lock, Nothing }
 
 #[derive(Clone, Debug)]
 pub struct Entry {
@@ -45,7 +45,62 @@ fn dirs() -> Vec<String> {
 
 /// a list's entries
 pub fn load(kind: Kind) -> Vec<Entry> {
-    match kind { Kind::Apps => apps(), Kind::Clipboard => clipboard(), Kind::Emoji => emoji(), Kind::Power => power() }
+    match kind { Kind::Apps => apps(), Kind::Clipboard => clipboard(), Kind::Emoji => emoji(), Kind::Power => power(), Kind::Keys => keys() }
+}
+
+/// what a keybind does, in words: its own title, else its action made readable
+fn says(action: &str) -> String {
+    let words: Vec<String> = action.split('"').enumerate().filter(|(i, _)| i % 2 == 1).map(|(_, w)| w.to_string()).collect();
+    let first = action.split_whitespace().next().unwrap_or("");
+    let cap = |t: &str| { let mut c = t.chars(); c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default() };
+    if first == "spawn" || first == "spawn-sh" {
+        // (Monolith's own: "Open <menu>"; another program: "Run <it>")
+        if words.first().is_some_and(|w| w.ends_with("/monolith") || w == "monolith") {
+            let rest: Vec<&str> = words.iter().skip(1).map(String::as_str).filter(|w| *w != "msg" && *w != "toggle").collect();
+            return cap(&format!("{} (Monolith)", rest.join(" ")));
+        }
+        return format!("Run {}", words.first().map(|w| w.rsplit('/').next().unwrap_or(w).to_string()).unwrap_or_default());
+    }
+    cap(&first.replace('-', " "))
+}
+
+/// the keybinds: niri's config (keybinds.kdl and config.kdl), Hyprland's from hyprctl
+fn keys() -> Vec<Entry> {
+    let mut out = Vec::new();
+    let mk = |keys: String, what: String| Entry { name: what, sub: keys, keywords: String::new(), icon: String::new(), glyph: Some(("\u{e312}".into(), 1)), act: Do::Nothing };
+    if crate::hypr::here() {
+        if let Ok(o) = Command::new("hyprctl").args(["binds", "-j"]).output() {
+            if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&o.stdout) {
+                for b in v.as_array().into_iter().flatten() {
+                    let m = b["modmask"].as_u64().unwrap_or(0);
+                    let mut k = Vec::new();
+                    for (bit, name) in [(64, "Super"), (4, "Ctrl"), (8, "Alt"), (1, "Shift")] { if m & bit != 0 { k.push(name.to_string()); } }
+                    k.push(b["key"].as_str().unwrap_or("").to_string());
+                    let desc = b["description"].as_str().filter(|d| !d.is_empty()).map(String::from)
+                        .unwrap_or_else(|| format!("{} {}", b["dispatcher"].as_str().unwrap_or(""), b["arg"].as_str().unwrap_or("")).trim().to_string());
+                    out.push(mk(k.join("+"), desc));
+                }
+            }
+        }
+        return out;
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    for f in [format!("{home}/.config/niri/config/keybinds.kdl"), format!("{home}/.config/niri/config.kdl")] {
+        let Ok(text) = std::fs::read_to_string(&f) else { continue };
+        for line in text.lines() {
+            let l = line.trim();
+            if l.starts_with("//") { continue; }
+            // "Mod+T hotkey-overlay-title=\"…\" allow-when-locked=true { action …; }"
+            let (Some(open), Some(close)) = (l.find('{'), l.rfind('}')) else { continue };
+            let head = &l[..open];
+            let keys = head.split_whitespace().next().unwrap_or("");
+            if !keys.contains('+') && !keys.starts_with("XF86") && !keys.starts_with("Print") { continue; }
+            let title = head.split("hotkey-overlay-title=\"").nth(1).and_then(|t| t.split('"').next()).map(String::from);
+            let action = l[open + 1..close].trim().trim_end_matches(';');
+            out.push(mk(keys.to_string(), title.unwrap_or_else(|| says(action))));
+        }
+    }
+    out
 }
 
 /// every app to show (the first file of each name wins: yours over the system's)
@@ -172,6 +227,7 @@ pub fn launch(e: &Entry) -> bool {
         Do::Copy(t) => { let mut c = Command::new("wl-copy"); c.arg("--").arg(t); quiet(&mut c); let _ = c.spawn(); false }
         Do::Cmd(argv) => { let mut c = Command::new(&argv[0]); c.args(&argv[1..]); quiet(&mut c); let _ = c.spawn(); false }
         Do::Lock => true,
+        Do::Nothing => false,
     }
 }
 
@@ -224,7 +280,7 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
     p.text(&mut pm, "\u{e8b6}", fx + 14.0 * s, mid, 22.0 * s, dim, true);
     let tx = fx + 48.0 * s;
     // (the cursor before the hint while nothing's typed, after the text once something is)
-    let hint = match v.kind { Kind::Apps => "Search your apps", Kind::Clipboard => "Search what you copied", Kind::Emoji => "Search emojis", Kind::Power => "Lock, log out, restart…" };
+    let hint = match v.kind { Kind::Apps => "Search your apps", Kind::Clipboard => "Search what you copied", Kind::Emoji => "Search emojis", Kind::Power => "Lock, log out, restart…", Kind::Keys => "Search your keybinds" };
     let end = if v.query.is_empty() { p.text(&mut pm, hint, tx + 6.0 * s, mid, 15.0 * s, dim, false); tx - 2.0 * s }
               else { p.text(&mut pm, v.query, tx, mid, 15.0 * s, text, false) };
     Painter::pill(&mut pm, end + 2.0 * s, mid - 10.0 * s, 2.0 * s, 20.0 * s, 1.0 * s, p.colors.accent);

@@ -59,6 +59,8 @@ native_msg() {
         emoji) "$(native_bin)" msg emoji ;;
         clipboard|clip) "$(native_bin)" msg clipboard ;;
         power|session|logout|goodbye) "$(native_bin)" msg power ;;
+        cheatsheet|keys|keybinds) "$(native_bin)" msg keys ;;
+        wallpaper|wallpapers) "$(native_bin)" msg wallpaper ;;
         quick|system|dashboard|volume|audio|sound|network|controlcenter|notifications|notifs|music|media) "$(native_bin)" msg hub ;;
         *) notify-send -a Monolith "Not in the native shell yet" "\"$1\" is still the Quickshell shell's: monolith native off brings it back" ;;
     esac
