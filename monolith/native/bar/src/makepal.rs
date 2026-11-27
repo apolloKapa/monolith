@@ -114,7 +114,7 @@ fn state_dir() -> String { format!("{}/monolith", std::env::var("XDG_STATE_HOME"
 fn read_json(p: impl AsRef<Path>) -> Value { std::fs::read_to_string(p).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null) }
 
 /// styles.js's list (a JSON array in a JS file)
-fn styles(dir: &Path) -> Vec<Value> {
+pub fn styles(dir: &Path) -> Vec<Value> {
     let t = std::fs::read_to_string(dir.join("core/styles.js")).unwrap_or_default();
     // (`var list = [ … ];`: the comments above it have brackets of their own)
     let Some(start) = t.find("var list") else { return Vec::new() };

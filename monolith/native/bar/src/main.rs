@@ -2241,11 +2241,17 @@ impl App {
                 settings::write(key, value.clone());
                 for (k, v) in more { match v { Some(v) => { settings::write(k, v); } None => { settings::unset(k); } } }
                 if key == "theme.appsFollow" && value.as_bool() == Some(true) { self.makepal.reapply_apps(); }
+                // (an app's colours switched off: its own back, AppColours.switchOff)
+                if let (Some(t), Some(false)) = (key.strip_prefix("apps."), value.as_bool()) {
+                    if let Some(d) = makepal::shell_dir() { let _ = std::process::Command::new("python3").arg(d.join("scripts/app_colours.py")).args(["off", t]).status(); }
+                    if t == "qt" { self.makepal.reapply_apps(); }
+                }
                 // (what needs more than the next look at the settings: now)
                 if key.starts_with("idle.") { self.setup_idle(); }
                 if key == "notifications.dnd" { self.set_dnd(value.as_bool() == Some(true)); }
                 if key.starts_with("nightlight.") { self.nightlight.tick(self.status.weather.as_ref()); }
                 if key.starts_with("theme.") || key.starts_with("apps.") || key.starts_with("wallpaper.") { self.makepal.request(); }
+                if key == "fastfetch.defaultColors" { if let Some(d) = makepal::shell_dir() { let _ = std::process::Command::new("python3").arg(d.join("scripts/fastfetch.py")).arg("render").spawn(); } }
                 if let Some(w) = &mut self.settings_win { w.st.refresh(); }
             }
             prefs::Do::Act(a) => {
@@ -2255,7 +2261,11 @@ impl App {
                     "wallpaper.pick" => { self.close_settings(); if let Some(o) = out { self.toggle_picker(&o); } return; }
                     "wallpaper.next" => { let sc: Vec<String> = self.bars.iter().map(|b| b.name.clone()).collect(); self.playlist.next_now(&sc); }
                     "lock" => { self.close_settings(); self.lock_now(); return; }
-                    "desktop.sizes.reset" => { settings::unset("desktop.sizes"); self.makepal.request(); }
+                    "launches.reset" => { settings::write("launches", serde_json::json!({})); }
+                    "search.hidden.reset" => { settings::write("search.hidden", serde_json::json!([])); }
+                    "dock.pinned.reset" => { settings::unset("dock.pinned"); (self.pinned, self.hidden_screens) = bar_settings(); self.redraw_bars(); }
+                    "colours.apply" => self.makepal.reapply_apps(),
+                    "desktop.sizes.reset" => {  settings::unset("desktop.sizes"); self.makepal.request(); }
                     "notify.test" => { let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "This is how it looks", "Notifications pop up like this."]).spawn(); }
                     _ => {}
                 }

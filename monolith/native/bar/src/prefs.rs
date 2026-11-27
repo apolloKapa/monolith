@@ -40,6 +40,8 @@ pub enum Ctl {
     /// a number: stored ÷ `scale` is what's shown; `zero` names 0 ("Never")
     Number { from: f64, to: f64, step: f64, scale: f64, unit: &'static str, zero: &'static str },
     Choice(&'static [(Lit, &'static str)]),
+    /// a choice whose options are read from the shell's data once ("styles", "palettes")
+    DynChoice(&'static str),
     Field { placeholder: &'static str },
     /// a button: what it does is the shell's (`Act`)
     Button { label: &'static str, act: &'static str },
@@ -141,8 +143,69 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Animations", key: "theme.animSpeed", def: Lit::N(1.0), icon: "speed", title: "Speed", desc: "How fast menus and pop-ups move", ctl: Ctl::Number { from: 0.25, to: 3.0, step: 0.05, scale: 1.0, unit: "×", zero: "" }, show: Show::Not("theme.animations", Lit::B(true), Lit::B(false)) },
     Row { page: "Animations", key: "niri-off:animations", def: Lit::B(true), icon: "animation", title: "Window animations", desc: "Off: windows, workspaces and the overview move at once", ctl: Ctl::Toggle, show: Show::Niri },
     Row { page: "Animations", key: "niri-speed:animations", def: Lit::N(1.0), icon: "speed", title: "Overall speed", desc: "Every window animation at once (higher is faster)", ctl: Ctl::Number { from: 0.1, to: 10.0, step: 0.05, scale: 1.0, unit: "×", zero: "" }, show: Show::All(&[Show::Niri, Show::NiriLacks("animations|off")]) },
+    Row { page: "Capture", key: "capture.quality", def: Lit::N(92.0), icon: "high_quality", title: "Quality", desc: "For JPEG and WebP screenshots", ctl: Ctl::Number { from: 40.0, to: 100.0, step: 1.0, scale: 1.0, unit: "%", zero: "" }, show: Show::Not("capture.format", Lit::S("png"), Lit::S("png")) },
+    Row { page: "Capture", key: "capture.editor", def: Lit::S("builtin"), icon: "edit", title: "Editor", desc: "What edits a screenshot", ctl: Ctl::Choice(&[(Lit::S("builtin"), "Monolith"), (Lit::S("satty"), "Satty"), (Lit::S("swappy"), "Swappy")]), show: Show::Always },
+    Row { page: "Capture", key: "capture.delay", def: Lit::N(0.0), icon: "timer", title: "Delay in the Capture page", desc: "", ctl: Ctl::Choice(&[(Lit::N(0.0), "None"), (Lit::N(3.0), "3 s"), (Lit::N(5.0), "5 s"), (Lit::N(10.0), "10 s")]), show: Show::Always },
+    Row { page: "Search", key: "", def: Lit::Null, icon: "history", title: "Forget what it learned", desc: "The launcher puts the apps you start most first: it starts over", ctl: Ctl::Button { label: "Forget", act: "launches.reset" }, show: Show::Always },
+    Row { page: "Search", key: "search.height", def: Lit::N(0.0), icon: "height", title: "Height", desc: "How tall the launcher is", ctl: Ctl::Number { from: 0.0, to: 1400.0, step: 10.0, scale: 1.0, unit: "px", zero: "Auto" }, show: Show::Always },
+    Row { page: "Search", key: "search.favColumns", def: Lit::N(6.0), icon: "grid_view", title: "Favourites per row", desc: "", ctl: Ctl::Number { from: 2.0, to: 12.0, step: 1.0, scale: 1.0, unit: "", zero: "" }, show: Show::Always },
+    Row { page: "Search", key: "search.favSideColumns", def: Lit::N(2.0), icon: "view_column", title: "Favourites per row (beside the apps)", desc: "", ctl: Ctl::Number { from: 1.0, to: 4.0, step: 1.0, scale: 1.0, unit: "", zero: "" }, show: Show::Always },
+    Row { page: "Apps", key: "", def: Lit::Null, icon: "visibility", title: "Apps in the launcher", desc: "Every app hidden from the launcher shows again", ctl: Ctl::Button { label: "Show all", act: "search.hidden.reset" }, show: Show::Always },
+    Row { page: "Dock", key: "dock.show", def: Lit::S("empty"), icon: "visibility", title: "When it shows", desc: "", ctl: Ctl::Choice(&[(Lit::S("always"), "Always"), (Lit::S("dodge"), "Dodge windows"), (Lit::S("empty"), "On empty workspaces"), (Lit::S("edge"), "Only when you touch the edge")]), show: Show::Always },
+    Row { page: "Dock", key: "", def: Lit::Null, icon: "push_pin", title: "Pinned apps", desc: "Back to the apps it started with", ctl: Ctl::Button { label: "Reset", act: "dock.pinned.reset" }, show: Show::Always },
+    Row { page: "SysMon", key: "sysmon.dropdown", def: Lit::B(true), icon: "monitoring", title: "Clicking the bar's stats", desc: "", ctl: Ctl::Choice(&[(Lit::B(true), "Dropdown"), (Lit::B(false), "Control center")]), show: Show::Always },
+    Row { page: "SysMon", key: "sysmon.warn.on", def: Lit::B(false), icon: "warning", title: "Warn me", desc: "A notification when it runs hot or full", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "SysMon", key: "sysmon.warn.mem", def: Lit::N(95.0), icon: "memory", title: "Memory over", desc: "", ctl: Ctl::Number { from: 50.0, to: 100.0, step: 1.0, scale: 1.0, unit: "%", zero: "" }, show: Show::Is("sysmon.warn.on", Lit::B(false), Lit::B(true)) },
+    Row { page: "SysMon", key: "sysmon.warn.vram", def: Lit::N(95.0), icon: "memory_alt", title: "Video memory over", desc: "", ctl: Ctl::Number { from: 50.0, to: 100.0, step: 1.0, scale: 1.0, unit: "%", zero: "" }, show: Show::Is("sysmon.warn.on", Lit::B(false), Lit::B(true)) },
+    Row { page: "SysMon", key: "sysmon.warn.cpuTemp", def: Lit::N(90.0), icon: "thermostat", title: "CPU hotter than", desc: "", ctl: Ctl::Number { from: 50.0, to: 110.0, step: 1.0, scale: 1.0, unit: "°C", zero: "" }, show: Show::Is("sysmon.warn.on", Lit::B(false), Lit::B(true)) },
+    Row { page: "SysMon", key: "sysmon.warn.gpuTemp", def: Lit::N(90.0), icon: "thermostat", title: "GPU hotter than", desc: "", ctl: Ctl::Number { from: 50.0, to: 110.0, step: 1.0, scale: 1.0, unit: "°C", zero: "" }, show: Show::Is("sysmon.warn.on", Lit::B(false), Lit::B(true)) },
+    Row { page: "MenuOpening", key: "theme.menuInSpeed", def: Lit::N(1.0), icon: "login", title: "Opening speed", desc: "", ctl: Ctl::Number { from: 0.25, to: 4.0, step: 0.05, scale: 1.0, unit: "×", zero: "" }, show: Show::Not("theme.animations", Lit::B(true), Lit::B(false)) },
+    Row { page: "MenuOpening", key: "theme.menuOutSpeed", def: Lit::N(1.0), icon: "logout", title: "Closing speed", desc: "", ctl: Ctl::Number { from: 0.25, to: 4.0, step: 0.05, scale: 1.0, unit: "×", zero: "" }, show: Show::Not("theme.animations", Lit::B(true), Lit::B(false)) },
+    Row { page: "MenuOpening", key: "theme.menuAnim", def: Lit::S("zoom"), icon: "zoom_out_map", title: "How menus open", desc: "", ctl: Ctl::Choice(&[(Lit::S("zoom"), "Zoom"), (Lit::S("pop"), "Pop"), (Lit::S("slide"), "Slide up"), (Lit::S("drop"), "Drop down"), (Lit::S("fade"), "Fade"), (Lit::S("unfold"), "Unfold"), (Lit::S("dynamic"), "Dynamic")]), show: Show::Not("theme.animations", Lit::B(true), Lit::B(false)) },
+    Row { page: "MenuOpening", key: "theme.fxSpeed", def: Lit::N(1.0), icon: "auto_awesome", title: "Style effect speed", desc: "", ctl: Ctl::Number { from: 0.25, to: 3.0, step: 0.05, scale: 1.0, unit: "×", zero: "" }, show: Show::Not("theme.animations", Lit::B(true), Lit::B(false)) },
+    Row { page: "Menus", key: "menus.hangLook", def: Lit::S("same"), icon: "vertical_align_top", title: "Hanging from the bar", desc: "", ctl: Ctl::Choice(&[(Lit::S("same"), "Same colour as the bar"), (Lit::S("under"), "Darker, behind the bar")]), show: Show::Always },
+    Row { page: "Menus", key: "menus.position", def: Lit::S("center"), icon: "picture_in_picture_alt", title: "Floating", desc: "Where a menu not hanging from the bar opens", ctl: Ctl::Choice(&[(Lit::S("center"), "Middle of the screen"), (Lit::S("top-center"), "Top, under the bar"), (Lit::S("bottom"), "Bottom"), (Lit::S("left"), "Left side"), (Lit::S("right"), "Right side")]), show: Show::Always },
+    Row { page: "Menus", key: "menus.scrollSpeed", def: Lit::N(1.0), icon: "menu_open", title: "Menu scroll speed", desc: "How far one notch scrolls Monolith's menus and lists. 1× is normal", ctl: Ctl::Number { from: 0.25, to: 4.0, step: 0.05, scale: 1.0, unit: "×", zero: "" }, show: Show::Always },
+    Row { page: "QuickAccess", key: "quick.edgeSize", def: Lit::N(2.0), icon: "border_left", title: "Edge thickness", desc: "", ctl: Ctl::Choice(&[(Lit::N(1.0), "1 px"), (Lit::N(2.0), "2 px"), (Lit::N(3.0), "3 px"), (Lit::N(4.0), "4 px"), (Lit::N(6.0), "6 px"), (Lit::N(8.0), "8 px")]), show: Show::Always },
+    Row { page: "Fastfetch", key: "fastfetch.defaultColors", def: Lit::B(false), icon: "palette", title: "Fastfetch's own colours", desc: "Off: its logo in your colours", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Colours", key: "", def: Lit::Null, icon: "refresh", title: "Reapply colours", desc: "Write the apps' colours again (an app reset them)", ctl: Ctl::Button { label: "Reapply", act: "colours.apply" }, show: Show::Always },
+    Row { page: "Styles", key: "theme.style", def: Lit::S("material"), icon: "style", title: "Style", desc: "A whole look: shapes, effects and colours", ctl: Ctl::DynChoice("styles"), show: Show::Always },
+    Row { page: "Styles", key: "theme.palette", def: Lit::S(""), icon: "palette", title: "Colours", desc: "Where the colours come from: your wallpaper, the style, or a colour theme", ctl: Ctl::DynChoice("palettes"), show: Show::Always },
+    Row { page: "Colours", key: "apps.kitty", def: Lit::B(false), icon: "terminal", title: "Kitty", desc: "The terminal's background, text and 16 colours (open windows change at once)", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Colours", key: "apps.gtk", def: Lit::B(false), icon: "web_asset", title: "GTK apps", desc: "GTK 3 and GTK 4 / libadwaita apps: accent, window and card colours", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Colours", key: "apps.qt", def: Lit::B(false), icon: "widgets", title: "Qt apps", desc: "Qt apps through qt6ct and qt5ct", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "General", key: "lyrics.online", def: Lit::B(true), icon: "lyrics", title: "Lyrics from the internet", desc: "The song's name goes to lrclib.net to find its lyrics", ctl: Ctl::Toggle, show: Show::Always },
 ];
+
+/// the options of a DynChoice, made once: the styles (core/styles.js), the colour themes (themes/)
+pub fn dyn_opts(src: &str) -> &'static [(Lit, &'static str)] {
+    use std::sync::OnceLock;
+    static STYLES: OnceLock<Vec<(Lit, &'static str)>> = OnceLock::new();
+    static PALETTES: OnceLock<Vec<(Lit, &'static str)>> = OnceLock::new();
+    let leak = |t: String| -> &'static str { Box::leak(t.into_boxed_str()) };
+    match src {
+        "styles" => STYLES.get_or_init(|| {
+            let Some(dir) = crate::makepal::shell_dir() else { return Vec::new() };
+            crate::makepal::styles(&dir).iter().filter_map(|s| Some((Lit::S(leak(s["id"].as_str()?.to_string())), leak(s["name"].as_str()?.to_string())))).collect()
+        }),
+        "palettes" => PALETTES.get_or_init(|| {
+            let mut out = vec![(Lit::S(""), "The wallpaper's (or the style's own)")];
+            if let Some(dir) = crate::makepal::shell_dir() {
+                let mut names: Vec<String> = std::fs::read_dir(dir.join("themes")).into_iter().flatten().flatten()
+                    .filter_map(|e| e.file_name().to_str()?.strip_suffix(".json").map(String::from)).filter(|n| n != "Matugen").collect();
+                names.sort_by_key(|n| n.to_lowercase());
+                for n in names { let n = leak(n); out.push((Lit::S(n), n)); }
+            }
+            out
+        }),
+        _ => &[],
+    }
+}
+
+/// a row's options (a Choice's own, a DynChoice's read)
+pub fn opts_of(c: &Ctl) -> Option<&'static [(Lit, &'static str)]> {
+    match c { Ctl::Choice(o) => Some(o), Ctl::DynChoice(src) => Some(dyn_opts(src)), _ => None }
+}
 
 /// a setting from the file: its place ("idle.lockAfter")
 pub fn get<'a>(v: &'a Value, key: &str) -> &'a Value { key.split('.').fold(v, |at, k| &at[k]) }
@@ -273,6 +336,7 @@ pub fn also(key: &str, val: &Value, v: &Value) -> Vec<(&'static str, Option<Valu
             Some((name, _)) => vec![("theme.paletteFlip", Some(name.into()))],
             None => Vec::new(),
         },
+        "theme.style" => vec![("theme.palette", Some("".into()))],
         _ => Vec::new(),
     }
 }
@@ -290,6 +354,8 @@ pub struct Prefs {
     pub editing: Option<(usize, String)>,
     /// a choice's list open: its row
     pub popup: Option<usize>,
+    /// how far its list is scrolled (a long one: ten at a time)
+    pub popup_top: usize,
     pub query: String,
     pub searching: bool,
     /// niri's config, what this page's rows need of it
@@ -309,7 +375,7 @@ impl Prefs {
         let cats = crate::prefs_data::CATS;
         let tab = place(at).map(|(_, t)| t.0).or_else(|| cats.iter().find(|c| c.id == at).map(|c| c.tabs[0].0)).unwrap_or(cats[0].tabs[0].0);
         let open_cat = cats.iter().position(|c| c.tabs.iter().any(|t| t.0 == tab));
-        let mut p = Prefs { tab, open_cat, scroll: 0.0, side_scroll: 0.0, max_scroll: 0.0, max_side: 0.0, v: load(), hover: None, editing: None, popup: None, query: String::new(), searching: false, niri: Default::default(), rows: Vec::new(), results: Vec::new() };
+        let mut p = Prefs { tab, open_cat, scroll: 0.0, side_scroll: 0.0, max_scroll: 0.0, max_side: 0.0, v: load(), hover: None, editing: None, popup: None, popup_top: 0, query: String::new(), searching: false, niri: Default::default(), rows: Vec::new(), results: Vec::new() };
         p.refresh();
         p
     }
@@ -372,7 +438,13 @@ impl Prefs {
                 let Some(r) = self.rows.get(i).copied() else { return Do::Nothing };
                 match r.ctl {
                     Ctl::Toggle => { let on = value(&self.v, &self.niri, r).as_bool().unwrap_or(false); Do::Write(r.key, (!on).into()) }
-                    Ctl::Choice(_) => { self.popup = if self.popup == Some(i) { None } else { Some(i) }; Do::Nothing }
+                    Ctl::Choice(_) | Ctl::DynChoice(_) => {
+                        // (a long list opens at the one picked)
+                        let cur = value(&self.v, &self.niri, r);
+                        let at = opts_of(&r.ctl).and_then(|o| o.iter().position(|x| matches(&cur, &x.0))).unwrap_or(0);
+                        self.popup = if self.popup == Some(i) { None } else { self.popup_top = at.saturating_sub(3); Some(i) };
+                        Do::Nothing
+                    }
                     Ctl::Field { .. } => { self.editing = Some((i, value(&self.v, &self.niri, r).as_str().unwrap_or("").to_string())); Do::Nothing }
                     Ctl::Button { act, .. } => Do::Act(act),
                     Ctl::Number { .. } => Do::Nothing,
@@ -399,7 +471,7 @@ impl Prefs {
     fn choose(&mut self, i: usize, k: usize) -> Do {
         self.popup = None;
         let Some(r) = self.rows.get(i).copied() else { return Do::Nothing };
-        let Ctl::Choice(opts) = r.ctl else { return Do::Nothing };
+        let Some(opts) = opts_of(&r.ctl) else { return Do::Nothing };
         match opts.get(k) {
             // ("" where the default is "": the setting taken out, back to its default)
             Some((Lit::S(""), _)) if matches!(r.def, Lit::S("")) => Do::Unset(r.key),
@@ -446,6 +518,10 @@ impl Prefs {
 
     /// the wheel: over the sidebar it, else the page
     pub fn wheel(&mut self, x: f32, dy: f32) {
+        if let Some(i) = self.popup {
+            let n = self.rows.get(i).and_then(|r| opts_of(&r.ctl)).map_or(0, |o| o.len());
+            if n > POP_ROWS { self.popup_top = (self.popup_top as i64 + dy.signum() as i64).clamp(0, (n - POP_ROWS) as i64) as usize; return; }
+        }
         if x < SIDE + PAD { self.side_scroll = (self.side_scroll + dy).clamp(0.0, self.max_side); }
         else { self.scroll = (self.scroll + dy).clamp(0.0, self.max_scroll); self.popup = None; }
     }
@@ -611,7 +687,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let mut popup_at: Option<(usize, f32, f32)> = None;
     for (i, r) in rows.iter().enumerate() {
         let val = value(&st.v, &st.niri, r);
-        let ctl_w = match r.ctl { Ctl::Toggle => 56.0, Ctl::Number { .. } => 176.0, Ctl::Choice(o) => choice_w(p, o, s), Ctl::Field { .. } => 260.0, Ctl::Button { label, .. } => p.width(label, 13.0 * s) / s + 40.0 };
+        let ctl_w = match r.ctl { Ctl::Toggle => 56.0, Ctl::Number { .. } => 176.0, Ctl::Choice(o) => choice_w(p, o, s), Ctl::DynChoice(src) => choice_w(p, dyn_opts(src), s).min(300.0), Ctl::Field { .. } => 260.0, Ctl::Button { label, .. } => p.width(label, 13.0 * s) / s + 40.0 };
         let text_room = pw - 76.0 - ctl_w - 28.0;
         let lines = if r.desc.is_empty() { Vec::new() } else { wrap(p, r.desc, 11.5 * s, text_room * s, 2) };
         let rh = if lines.is_empty() { 58.0 } else { 46.0 + lines.len() as f32 * 15.0 };
@@ -648,8 +724,9 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     p.text_k(&mut pm, &t, (cx + (ctl_w - tw) / 2.0) * s, mid * s, 13.0 * s, text, 0);
                     hits.push((cx + 36.0, mid - 18.0, ctl_w - 72.0, 36.0, Hit::Row(i)));
                 }
-                Ctl::Choice(opts) => {
-                    if segmented(p, opts, s) {
+                Ctl::Choice(_) | Ctl::DynChoice(_) => {
+                    let opts = opts_of(&r.ctl).unwrap_or(&[]);
+                    if matches!(r.ctl, Ctl::Choice(_)) && segmented(p, opts, s) {
                         Painter::pill(&mut pm, cx * s, (mid - 18.0) * s, ctl_w * s, 36.0 * s, 10.0 * s, high);
                         let mut ox = cx + 4.0;
                         for (k, o) in opts.iter().enumerate() {
@@ -705,21 +782,30 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     st.max_scroll = (y + st.scroll - page_bottom + 10.0).max(0.0);
     // a choice's list, over the rows
     if let Some((i, x, py)) = popup_at {
-        if let Some(Ctl::Choice(opts)) = st.rows.get(i).map(|r| r.ctl) {
+        if let Some(opts) = st.rows.get(i).and_then(|r| opts_of(&r.ctl)) {
             let val = value(&st.v, &st.niri, st.rows[i]);
-            let lw = opts.iter().map(|o| p.width(o.1, 12.5 * s) / s).fold(160.0f32, f32::max) + 40.0;
-            let lh = opts.len() as f32 * 34.0 + 10.0;
-            let (lx, ly) = ((x + choice_w(p, opts, s) - lw).max(px0), if py + lh > page_bottom { py - lh - 44.0 } else { py });
+            let lw = opts.iter().map(|o| p.width(o.1, 12.5 * s) / s).fold(160.0f32, f32::max).min(340.0) + 40.0;
+            let shown_n = opts.len().min(POP_ROWS);
+            let top_i = st.popup_top.min(opts.len().saturating_sub(shown_n));
+            let lh = shown_n as f32 * 34.0 + 10.0;
+            let cw = if matches!(st.rows[i].ctl, Ctl::DynChoice(_)) { choice_w(p, opts, s).min(300.0) } else { choice_w(p, opts, s) };
+            let (lx, ly) = ((x + cw - lw).max(px0), if py + lh > page_bottom { (py - lh - 44.0).max(top) } else { py });
             Painter::pill(&mut pm, lx * s, ly * s, lw * s, lh * s, 12.0 * s, hair);
             Painter::pill(&mut pm, (lx + 1.0) * s, (ly + 1.0) * s, (lw - 2.0) * s, (lh - 2.0) * s, 11.0 * s, frame);
             // (the list's rows answer first: they're over everything)
             let mut list_hits = Vec::new();
-            for (k, o) in opts.iter().enumerate() {
-                let oy = ly + 5.0 + k as f32 * 34.0;
+            for (k, o) in opts.iter().enumerate().skip(top_i).take(shown_n) {
+                let oy = ly + 5.0 + (k - top_i) as f32 * 34.0;
                 let pick = matches(&val, &o.0);
                 if pick || st.hover == Some(Hit::Pick(k)) { Painter::pill(&mut pm, (lx + 5.0) * s, oy * s, (lw - 10.0) * s, 32.0 * s, 8.0 * s, if pick { sel } else { high }); }
                 p.text_k(&mut pm, o.1, (lx + 16.0) * s, (oy + 16.0) * s, 12.5 * s, text, 0);
                 list_hits.push((lx, oy, lw, 32.0, Hit::Pick(k)));
+            }
+            // (a longer list: a thin bar for where it's scrolled to)
+            if opts.len() > shown_n {
+                let bh = lh * shown_n as f32 / opts.len() as f32;
+                let by = ly + (lh - bh) * top_i as f32 / (opts.len() - shown_n) as f32;
+                Painter::pill(&mut pm, (lx + lw - 6.0) * s, by * s, 3.0 * s, bh * s, 1.5 * s, alpha(text, 0.4));
             }
             list_hits.extend(hits);
             hits = list_hits;
@@ -730,6 +816,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     hits.retain(|h| matches!(h.4, Hit::Close | Hit::Cat(_) | Hit::Tab(_) | Hit::Search | Hit::Pick(_)) || (h.1 + h.3 > top && h.1 < page_bottom));
     hits
 }
+
+const POP_ROWS: usize = 10;
 
 fn segmented(p: &mut Painter, opts: &[(Lit, &str)], s: f32) -> bool {
     opts.len() <= 4 && opts.iter().map(|o| p.width(o.1, 12.0 * s) / s + 28.0).sum::<f32>() <= 380.0
