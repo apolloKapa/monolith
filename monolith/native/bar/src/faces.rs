@@ -20,6 +20,7 @@ pub struct Now<'a> {
     pub hover: Option<u8>,
     pub avatar: Option<&'a Pixmap>,
     pub volume: f32,
+    pub levels: &'a [f32],
 }
 
 pub type Buttons = Vec<(f32, f32, f32, f32, u8)>;
@@ -426,17 +427,20 @@ pub fn record(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &N
     let text = p.colors.text;
     let accent = p.colors.accent;
     let has_art = n.art.is_some() && !n.media.title.is_empty();
-    // the bars around it, at rest (no sound read here): short dashes
+    // the bars around it: the sound's levels, folded so both halves mirror (short dashes at rest)
     let bw = (std::f32::consts::PI * disc_r / 32.0 * 0.6).max(2.2);
-    let bar_col = {
-        let (t, a) = (text, accent);
-        let k = 0.45;
-        Color::from_rgba(t.red() + (a.red() - t.red()) * k, t.green() + (a.green() - t.green()) * k, t.blue() + (a.blue() - t.blue()) * k, 0.4).unwrap_or(t)
-    };
-    for i in 0..64 {
+    let room = (half - disc_r) * 0.92;
+    let bands = n.levels;
+    for i in 0..64usize {
+        let level = if bands.is_empty() || !n.media.playing { 0.0 } else {
+            let fold = i.min(63 - i);
+            bands[((fold as f32 / 32.0 * bands.len() as f32) as usize).min(bands.len() - 1)]
+        };
+        let k = 0.45 + 0.4 * level;
+        let bar_col = Color::from_rgba(text.red() + (accent.red() - text.red()) * k, text.green() + (accent.green() - text.green()) * k, text.blue() + (accent.blue() - text.blue()) * k, 0.4 + 0.6 * level).unwrap_or(text);
         let ang = (i as f32 * 5.625).to_radians();
         let (sx, sy) = (ang.sin(), -ang.cos());
-        let (r0, r1) = (disc_r, disc_r + 2.5);
+        let (r0, r1) = (disc_r, disc_r + level.powf(1.08).mul_add(room, 0.0).max(2.5));
         let mut pb = PathBuilder::new();
         pb.move_to(cx + sx * r0, cy + sy * r0);
         pb.line_to(cx + sx * r1, cy + sy * r1);
@@ -517,8 +521,21 @@ pub fn controls(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: 
     pb.line_to((sx1 - lwid / 2.0) * s, tmid * s);
     if let Some(path) = pb.finish() { stroke(pm, &path, alpha(accent, 0.25), lwid * s); }
     if x > sx0 + 1.0 {
+        // (the part played: a wave while it plays (WavySeek), easing flat at both ends)
+        let amp = if m.playing { tl_h * 0.22 } else { 0.0 };
+        let kk = (tl_h * 0.6).max(4.0);
+        let ease = kk * 1.6;
+        let phase = (crate::stats::clock_parts().0 .2 as f32) * std::f32::consts::TAU / 2.2;
+        let len = x - sx0;
         let mut pb = PathBuilder::new();
-        pb.move_to((sx0 + lwid / 2.0) * s, tmid * s);
+        let mut i = 0.0f32;
+        while i <= len.floor().max(1.0) {
+            let t = (i / ease).min((len - i) / ease).clamp(0.0, 1.0);
+            let env = t * t * (3.0 - 2.0 * t);
+            let y = tmid + amp * env * (i / kk + phase).sin();
+            if i == 0.0 { pb.move_to((sx0 + lwid / 2.0) * s, y * s); } else { pb.line_to((sx0 + i) * s, y * s); }
+            i += 1.0;
+        }
         pb.line_to(x * s, tmid * s);
         if let Some(path) = pb.finish() { stroke(pm, &path, accent, lwid * s); }
     }

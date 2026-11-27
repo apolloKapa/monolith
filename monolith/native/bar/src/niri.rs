@@ -29,6 +29,15 @@ pub struct State {
     /// the keyboard layouts' names, the one in use
     pub layouts: Vec<String>,
     pub layout_idx: usize,
+    /// each window's tile on its workspace's view (x, y, w, h), and whether it floats
+    tiles: HashMap<u64, (Option<[f64; 4]>, bool)>,
+}
+
+fn tile_of(w: &Value) -> (Option<[f64; 4]>, bool) {
+    let l = &w["layout"];
+    let pos = l["tile_pos_in_workspace_view"].as_array().and_then(|p| Some([p.first()?.as_f64()?, p.get(1)?.as_f64()?]));
+    let size = l["tile_size"].as_array().and_then(|p| Some([p.first()?.as_f64()?, p.get(1)?.as_f64()?])).unwrap_or([0.0, 0.0]);
+    (pos.map(|p| [p[0], p[1], size[0], size[1]]), w["is_floating"].as_bool() == Some(true))
 }
 
 impl State {
@@ -57,10 +66,20 @@ impl State {
             }
             "WindowsChanged" => {
                 self.windows.clear();
+                self.tiles.clear();
                 for w in body["windows"].as_array().into_iter().flatten() { self.window(w); }
             }
             "WindowOpenedOrChanged" => self.window(&body["window"]),
-            "WindowClosed" => { if let Some(id) = body["id"].as_u64() { self.windows.remove(&id); } }
+            "WindowClosed" => { if let Some(id) = body["id"].as_u64() { self.windows.remove(&id); self.tiles.remove(&id); } }
+            "WindowLayoutsChanged" => {
+                for c in body["changes"].as_array().into_iter().flatten() {
+                    let (Some(id), Some(l)) = (c.get(0).and_then(|v| v.as_u64()), c.get(1)) else { continue };
+                    let floating = self.tiles.get(&id).is_some_and(|t| t.1);
+                    let (tile, _) = tile_of(&serde_json::json!({ "layout": l }));
+                    self.tiles.insert(id, (tile, floating));
+                }
+                return;
+            }
             "WindowFocusChanged" => self.focused = body["id"].as_u64(),
             "KeyboardLayoutsChanged" => {
                 let k = &body["keyboard_layouts"];
@@ -78,8 +97,23 @@ impl State {
     fn window(&mut self, w: &Value) {
         let Some(id) = w["id"].as_u64() else { return };
         self.windows.insert(id, (w["title"].as_str().unwrap_or("").to_string(), w["workspace_id"].as_u64(), w["app_id"].as_str().unwrap_or("").to_string()));
+        self.tiles.insert(id, tile_of(w));
         if w["is_focused"].as_bool() == Some(true) { self.focused = Some(id); }
     }
+
+    /// a window over this box (logical, on `output`'s active workspace), as the shell's
+    /// Niri.overlaps: within 4 px; a tiled window with no place known counts
+    pub fn overlaps(&self, output: &str, x: f64, y: f64, w: f64, h: f64) -> bool {
+        let Some(ws) = self.workspaces.iter().find(|z| z.output.as_deref() == Some(output) && z.active) else { return false };
+        let t = 4.0;
+        self.windows.iter().filter(|(_, win)| win.1 == Some(ws.id)).any(|(id, _)| match self.tiles.get(id) {
+            Some((Some([px, py, sw, sh]), _)) => *px < x + w + t && px + sw > x - t && *py < y + h + t && py + sh > y - t,
+            Some((None, floating)) => !floating,
+            None => true,
+        })
+    }
+
+    pub fn debug_tiles(&self) -> String { format!("{:?} ws {:?}", self.tiles, self.windows.values().map(|w| w.1).collect::<Vec<_>>()) }
 
     pub fn layout(&self) -> String { self.layouts.get(self.layout_idx).cloned().unwrap_or_default() }
 

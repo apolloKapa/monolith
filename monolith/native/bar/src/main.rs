@@ -7,6 +7,7 @@
 //!   monolith-bar msg launcher|hub  open or close one (for a keybind)
 
 mod bright;
+mod cava;
 mod cc;
 mod desk;
 mod faces;
@@ -113,7 +114,11 @@ struct Bar {
 }
 
 /// a mini bar (0: the workspaces, top left; 1: the clock, top right)
-struct Mini { layer: LayerSurface, width: u32, configured: bool, drawn: String, hits: Vec<(f64, f64, desk::Hit)>, pool: Option<SlotPool> }
+struct Mini { layer: LayerSurface, width: u32, configured: bool, drawn: String, hits: Vec<(f64, f64, desk::Hit)>, pool: Option<SlotPool>,
+    /// "dodge": out of the way while a window is over it (a 2 px strip left to touch), back while touched
+    dodge: bool, tucked: bool, hovered: bool,
+    /// mapped (the media one only while a player has a song)
+    shown: bool }
 
 /// a monitor's wallpaper surface (the background layer) and the picture it shows
 struct Wall {
@@ -301,6 +306,13 @@ struct App {
     media_feed: Arc<AtomicBool>,
     media_tx: channel::Sender<widgets::Media>,
     status: status::Status,
+    /// a media mini bar is set up (bar.minis, "top": media)
+    media_mini: bool,
+    /// the sound's bars (cava, while something showing needs them)
+    cava: Option<cava::Cava>,
+    levels: Vec<f32>,
+    levels_tx: channel::Sender<Vec<f32>>,
+    started: Instant,
     lyrics: lyrics::Lyrics,
     lyrics_tx: channel::Sender<lyrics::Lyrics>,
     /// when the media's position was read (it moves on from there while playing)
@@ -323,6 +335,18 @@ struct App {
     pinned: Vec<(String, String)>,
     hidden_screens: Vec<String>,
     qh: QueueHandle<App>,
+}
+
+/// how a mini bar shows (bar.minis: "dodge", "always", …) at its place
+fn mini_show(place: &str) -> String {
+    let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    v["bar"]["minis"].as_array().into_iter().flatten().find(|m| m["place"].as_str() == Some(place)).and_then(|m| m["show"].as_str().map(String::from)).unwrap_or_else(|| "always".into())
+}
+
+/// a mini bar at this place holds this module (bar.minis)
+fn mini_has(place: &str, module: &str) -> bool {
+    let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    v["bar"]["minis"].as_array().into_iter().flatten().any(|m| m["place"].as_str() == Some(place) && m["modules"].as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(module))))
 }
 
 /// your picture: the one picked in the settings, else ~/.face
@@ -375,6 +399,7 @@ fn main() {
     let (thumb_tx, thumb_rx) = channel::channel::<(usize, Option<tiny_skia::Pixmap>)>();
     let (media_tx, media_rx) = channel::channel::<widgets::Media>();
     let (lyrics_tx, lyrics_rx) = channel::channel::<lyrics::Lyrics>();
+    let (levels_tx, levels_rx) = channel::channel::<Vec<f32>>();
     let (sound_tx, sound_rx) = channel::channel::<sound::Data>();
     let (ping_tx, ping_rx) = channel::channel::<f32>();
     let (bright_tx, bright_asks) = std::sync::mpsc::channel::<bright::Ask>();
@@ -431,6 +456,11 @@ fn main() {
         media_feed: Arc::new(AtomicBool::new(false)),
         media_tx,
         status: status::Status::default(),
+        media_mini: mini_has("top", "media"),
+        cava: None,
+        levels: Vec::new(),
+        levels_tx,
+        started: Instant::now(),
         lyrics: lyrics::Lyrics::default(),
         lyrics_tx,
         media_at: Instant::now(),
@@ -481,6 +511,15 @@ fn main() {
             app.draw_widgets();
         }
     }).expect("media source");
+    // the sound's bars: the media mini bar and the record drawn again with them
+    ev.handle().insert_source(levels_rx, |e, _, app: &mut App| {
+        if let channel::Event::Msg(v) = e {
+            if app.cava.is_none() { return; }
+            app.levels = v;
+            for i in 0..app.bars.len() { app.draw_minis(i); }
+            for i in 0..app.widgets.len() { if app.widgets[i].spec.kind == "media" && app.widgets[i].spec.face == "round" { app.draw_widget(i); } }
+        }
+    }).expect("levels source");
     // a song's lyrics found (or not)
     ev.handle().insert_source(lyrics_rx, |e, _, app: &mut App| {
         if let channel::Event::Msg(l) = e { if l.key == app.lyrics.key { app.lyrics = l; app.draw_widgets(); } }
@@ -638,6 +677,11 @@ impl App {
         let clock = stats::clock();
         let minute = clock != self.model.clock;
         self.model.clock = clock;
+        // (cava: while a song plays and the media mini bar, the record or the sound card shows)
+        let wants = self.media.playing && (!self.media.title.is_empty() && self.bars.iter().any(|b| b.minis.get(2).is_some_and(|m| m.shown && !m.tucked))
+            || self.widgets.iter().any(|w| w.spec.kind == "media" && w.spec.face == "round") || self.sound.is_some());
+        if wants && self.cava.is_none() { self.cava = cava::start(self.levels_tx.clone()); }
+        if !wants && self.cava.is_some() { self.cava = None; self.levels.clear(); }
         for i in 0..self.bars.len() { self.draw(i); }
         // (each new second: the widgets that show it (Lumen's hands), the lock screen's clock)
         let second = stats::clock_parts().0 .2;
@@ -820,10 +864,40 @@ impl App {
         let (hms, d1, d2) = stats::clock_parts();
         let weather = self.status.weather.clone();
         let stamp = self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default();
+        // (dodging: a window over where a mini bar sits sends it off the top, a strip left)
+        let name = self.bars[i].name.clone();
+        let sw = self.bars[i].wall.size.0 as f64;
+        let tucks: Vec<bool> = self.bars[i].minis.iter().enumerate().map(|(k, m)| {
+            let x = match k { 0 => desk::MARGIN as f64, 1 => sw - desk::MARGIN as f64 - m.width as f64, _ => (sw - m.width as f64) / 2.0 };
+            m.dodge && !m.hovered && self.niri.overlaps(&name, x, desk::MARGIN as f64, m.width as f64, desk::H as f64)
+        }).collect();
+        if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("minis on {name} (w {sw}): tucked {tucks:?}; {}", self.niri.debug_tiles()); }
         let bar = &mut self.bars[i];
         let sc = bar.scale;
+        for (m, t) in bar.minis.iter_mut().zip(&tucks) {
+            if m.tucked != *t {
+                m.tucked = *t;
+                let top = if *t { 2 - desk::H as i32 } else { desk::MARGIN };
+                m.layer.set_margin(top, desk::MARGIN + 1, 0, desk::MARGIN);
+                m.layer.commit();
+            }
+        }
+        let playing_title = self.media.title.clone();
+        let media_mini = self.media_mini;
+        let turn = if self.media.playing { (self.started.elapsed().as_secs_f32() * 40.0) % 360.0 } else { 0.0 };
+        let media_art = self.media_art.as_ref().map(|a| &a.1);
         for k in 0..bar.minis.len() {
-            let want = if k == 0 { desk::ws_width(ws.len()) } else { desk::clock_layout(&mut self.painter, None, 1.0, hms, (&d1, &d2), weather.as_ref()) };
+            // (the media mini bar: unmapped while there's no song)
+            if k == 2 {
+                let m = &mut bar.minis[k];
+                if playing_title.is_empty() || !media_mini {
+                    if m.shown { m.shown = false; m.configured = false; m.layer.wl_surface().attach(None, 0, 0); m.layer.commit(); m.drawn.clear(); }
+                    continue;
+                }
+                if !m.shown { m.shown = true; m.width = 0; }
+            }
+            let want = match k { 0 => desk::ws_width(ws.len()), 1 => desk::clock_layout(&mut self.painter, None, 1.0, hms, (&d1, &d2), weather.as_ref()),
+                _ => desk::media_layout(&mut self.painter, None, 1.0, &playing_title, None, 0.0, &[]) };
             let m = &mut bar.minis[k];
             if want != m.width {
                 m.width = want;
@@ -833,13 +907,17 @@ impl App {
                 continue;
             }
             if !m.configured { continue; }
-            let key = if k == 0 { format!("{ws:?}|{stamp}") } else { format!("{hms:?}{d1}{d2}{weather:?}|{stamp}") };
+            let key = match k { 0 => format!("{ws:?}|{stamp}"), 1 => format!("{hms:?}{d1}{d2}{weather:?}|{stamp}"),
+                _ => format!("{playing_title}|{turn:.0}|{:?}|{}|{stamp}", self.levels, media_art.is_some()) };
             if m.drawn == key { continue; }
             let (w, h) = (m.width as i32 * sc, desk::H as i32 * sc);
             if m.pool.is_none() { m.pool = SlotPool::new((w * h * 4) as usize * 2, &self.shm).ok(); }
             let Some(pool) = &mut m.pool else { continue };
             let Ok((buffer, canvas)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { continue };
-            m.hits = if k == 0 {
+            m.hits = if k == 2 {
+                desk::media_layout(&mut self.painter, Some((canvas, w as u32, h as u32)), sc as f32, &playing_title, media_art, turn, &self.levels);
+                vec![(0.0, m.width as f64, desk::Hit::Media)]
+            } else if k == 0 {
                 desk::paint_workspaces(&mut self.painter, canvas, w as u32, h as u32, sc as f32, &ws).into_iter().map(|(a, z, h)| (a as f64, z as f64, h)).collect()
             } else {
                 desk::clock_layout(&mut self.painter, Some((canvas, w as u32, h as u32)), sc as f32, hms, (&d1, &d2), weather.as_ref());
@@ -869,7 +947,7 @@ impl App {
         layer.commit();
         // the mini bars: the workspaces top left, the clock top right (over the windows' room)
         let mut minis = Vec::new();
-        for (anchor, ns) in [(Anchor::TOP | Anchor::LEFT, "monolith-native-workspaces"), (Anchor::TOP | Anchor::RIGHT, "monolith-native-clock")] {
+        for (anchor, ns) in [(Anchor::TOP | Anchor::LEFT, "monolith-native-workspaces"), (Anchor::TOP | Anchor::RIGHT, "monolith-native-clock"), (Anchor::TOP, "monolith-native-media")] {
             let ms = self.compositor.create_surface(qh);
             let ml = self.layer_shell.create_layer_surface(qh, ms, Layer::Top, Some(ns), Some(&output));
             ml.set_anchor(anchor);
@@ -878,7 +956,9 @@ impl App {
             ml.set_margin(desk::MARGIN, desk::MARGIN + 1, 0, desk::MARGIN);
             ml.set_keyboard_interactivity(KeyboardInteractivity::None);
             ml.commit();
-            minis.push(Mini { layer: ml, width: 40, configured: false, drawn: String::new(), hits: Vec::new(), pool: None });
+            let place = if anchor.contains(Anchor::LEFT) { "top-left" } else if anchor.contains(Anchor::RIGHT) { "top-right" } else { "top" };
+            let dodge = mini_show(place) == "dodge";
+            minis.push(Mini { layer: ml, width: 40, configured: false, drawn: String::new(), hits: Vec::new(), pool: None, dodge, tucked: false, hovered: false, shown: place != "top" });
         }
         let ws = self.compositor.create_surface(qh);
         let wl = self.layer_shell.create_layer_surface(qh, ws, Layer::Background, Some("monolith-native-wallpaper"), Some(&output));
@@ -1510,7 +1590,7 @@ impl App {
             self.widgets.push(WidgetWin { spec, output: b.output.clone(), layer, blur, pool: None, scale: b.scale, configured: false, buttons: Vec::new(), hover: None, drawn: String::new() });
         }
         // the media playing read only while a media widget shows it
-        let want = self.widgets.iter().any(|w| w.spec.kind == "media");
+        let want = self.widgets.iter().any(|w| w.spec.kind == "media") || mini_has("top", "media");
         if want != self.media_feed.load(Ordering::Relaxed) {
             self.media_feed.store(false, Ordering::Relaxed);
             self.media_feed = Arc::new(AtomicBool::new(want));
@@ -1536,6 +1616,7 @@ impl App {
         let (hms, _, _) = stats::clock_parts();
         let key = match (w.spec.kind.as_str(), w.spec.face.as_str()) {
             ("media", "lyrics" | "simpleLyrics") => format!("{}|{:?}|{:?}|{:?}|{}", self.media.title, self.lyrics.state, line, w.hover, self.lyrics.lines.len()),
+            ("media", "round") => format!("{:?}|{:?}|{:?}", self.media.title, self.levels, self.media_art.is_some()),
             ("media", _) => format!("{:?}|{:?}|{:?}", self.media, w.hover, self.status.volume),
             ("wellbeing", _) => format!("{}", self.model.clock),
             ("user", _) => format!("user|{:?}|{}", w.hover, self.avatar.is_some()),
@@ -1551,7 +1632,7 @@ impl App {
         let Some(pool) = &mut w.pool else { return };
         let Ok((buffer, canvas)) = pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Argb8888) else { return };
         let vol = self.status.volume.map(|(v, m)| if m { 0.0 } else { v }).unwrap_or(0.0);
-        let ctx = widgets::Ctx { media: &self.media, art: self.media_art.as_ref().map(|a| &a.1), hover: w.hover, notes: self.history.len(), volume: vol, avatar: self.avatar.as_ref(), lyrics: Some((&self.lyrics, line)) };
+        let ctx = widgets::Ctx { media: &self.media, art: self.media_art.as_ref().map(|a| &a.1), hover: w.hover, notes: self.history.len(), volume: vol, avatar: self.avatar.as_ref(), lyrics: Some((&self.lyrics, line)), levels: &self.levels };
         w.buttons = widgets::paint(&mut self.painter, canvas, pw as u32, ph as u32, sc as f32, &w.spec, &ctx);
         let s = w.layer.wl_surface();
         s.set_buffer_scale(sc);
@@ -2213,7 +2294,7 @@ impl PointerHandler for App {
                         match found {
                             Some((desk::Hit::Workspace(wid), _)) => if hypr::here() { hypr::focus_workspace(wid) } else { niri::focus_workspace(wid) },
                             Some((desk::Hit::Stats | desk::Hit::Notes | desk::Hit::Net | desk::Hit::Sound | desk::Hit::Clock, out)) => self.toggle_hub(&out),
-                            Some((desk::Hit::Power, out)) => self.toggle_hub(&out),
+                            Some((desk::Hit::Power, out)) | Some((desk::Hit::Media, out)) => self.toggle_hub(&out),
                             Some((desk::Hit::Start, out)) => self.toggle_launcher(&out, launcher::Kind::Apps),
                             Some((desk::Hit::Tray(i), _)) => self.tray_click(i, false, x, y),
                             Some((desk::Hit::App(i), _)) => {
@@ -2243,6 +2324,9 @@ impl PointerHandler for App {
                         if let Some(h) = &mut self.hub { h.drag = None; }
                         self.draw_hub();
                     }
+                }
+                PointerEventKind::Enter { .. } if self.bars.iter().any(|b| b.minis.iter().any(|m| m.layer.wl_surface().id() == id)) => {
+                    for i in 0..self.bars.len() { if let Some(m) = self.bars[i].minis.iter_mut().find(|m| m.layer.wl_surface().id() == id) { m.hovered = true; } self.draw_minis(i); }
                 }
                 PointerEventKind::Motion { .. } | PointerEventKind::Enter { .. } => {
                     if on_sound {
@@ -2281,6 +2365,9 @@ impl PointerHandler for App {
                         let hit = self.popup_hit(x, y).map(|h| h.0);
                         if let Some(p) = &mut self.popups { if p.hover != hit { p.hover = hit; self.draw_popups(); } }
                     }
+                }
+                PointerEventKind::Leave { .. } if self.bars.iter().any(|b| b.minis.iter().any(|m| m.layer.wl_surface().id() == id)) => {
+                    for i in 0..self.bars.len() { if let Some(m) = self.bars[i].minis.iter_mut().find(|m| m.layer.wl_surface().id() == id) { m.hovered = false; } self.draw_minis(i); }
                 }
                 PointerEventKind::Leave { .. } => {
                     if on_hub { if let Some(h) = &mut self.hub { if h.hover.is_some() && h.drag.is_none() { h.hover = None; self.draw_hub(); } } }

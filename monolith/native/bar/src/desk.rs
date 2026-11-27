@@ -32,7 +32,7 @@ pub struct App { pub id: String, pub icon: String, pub running: bool, pub focuse
 pub struct Bottom { pub cpu: u32, pub mem: u32, pub gpu: u32, pub apps: Vec<App>, pub tray: usize, pub notes: usize, pub dnd: bool, pub net: String, pub volume: Option<(f32, bool)> }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Hit { Stats, Gaming, Start, App(usize), Tray(usize), Notes, Net, Sound, Power, Workspace(u64), Clock }
+pub enum Hit { Media, Stats, Gaming, Start, App(usize), Tray(usize), Notes, Net, Sound, Power, Workspace(u64), Clock }
 
 /// how wide the taskbar is for what's in it (logical)
 pub fn bottom_width(p: &mut Painter, b: &Bottom) -> u32 {
@@ -303,4 +303,50 @@ pub fn distro_logo() -> char {
     let id = field("ID");
     let like = field("ID_LIKE");
     std::iter::once(id.as_str()).chain(like.split_whitespace()).find_map(|i| LOGOS.iter().find(|(k, _)| *k == i).map(|x| x.1)).unwrap_or('\u{f31a}')
+}
+
+// ── the media mini bar (media + visualizer, while a player has something) ──
+
+/// bars (CavaBars, mirrored about the middle): `count` of them in `w`, `minimum` long at rest
+#[allow(clippy::too_many_arguments)]
+pub fn bars(pm: &mut PixmapMut, x: f32, mid: f32, w: f32, h: f32, vals: &[f32], spacing: f32, minimum: f32, col: Color, s: f32) {
+    let n = vals.len().max(1);
+    let bw = ((w - spacing * (n - 1) as f32) / n as f32).max(1.0);
+    for (i, v) in vals.iter().enumerate() {
+        let bh = (v * h * 0.96).clamp(minimum, h);
+        let bx = x + i as f32 * (bw + spacing);
+        Painter::pill(pm, bx * s, (mid - bh / 2.0) * s, bw * s, bh * s, (bw.min(bh) / 2.0) * s, col);
+    }
+}
+
+/// the media mini bar: the cover (turning while it plays), the title, the bars; returns its width
+/// when `canvas` is None
+#[allow(clippy::too_many_arguments)]
+pub fn media_layout(p: &mut Painter, canvas: Option<(&mut [u8], u32, u32)>, s: f32, title: &str, art: Option<&Pixmap>, turn: f32, levels: &[f32]) -> u32 {
+    let mut pm = canvas.and_then(|(cv, w, h)| { cv.fill(0); PixmapMut::from_bytes(cv, w, h) });
+    let mid = H as f32 / 2.0;
+    let mut t = title.to_string();
+    while p.width(&t, 11.0 * s) / s > 360.0 && t.chars().count() > 1 { t.pop(); }
+    if t != title { t.push('…'); }
+    let tw = p.width(&t, 11.0 * s) / s;
+    let w = 20.0 + 22.0 + 6.0 + tw + 20.0 + 46.0 + 21.0;
+    if let Some(pm) = pm.as_mut() {
+        let pw = pm.width() as f32;
+        pill(p, pm, 0.0, 0.0, pw, H as f32 * s, s);
+        let control = p.colors.m("surface_container_highest", (42, 42, 42), 1.0);
+        Painter::pill(pm, 20.0 * s, (mid - 11.0) * s, 22.0 * s, 22.0 * s, 11.0 * s, control);
+        if let Some(a) = art {
+            let mut mask = tiny_skia::Mask::new(pm.width(), pm.height());
+            if let (Some(m), Some(path)) = (&mut mask, tiny_skia::PathBuilder::from_circle(31.0 * s, mid * s, 11.0 * s)) { m.fill_path(&path, tiny_skia::FillRule::Winding, true, tiny_skia::Transform::identity()); }
+            let k = 22.0 * s / a.width().min(a.height()) as f32;
+            let tr = tiny_skia::Transform::from_row(k, 0.0, 0.0, k, 20.0 * s, (mid - 11.0) * s).post_rotate_at(turn, 31.0 * s, mid * s);
+            pm.draw_pixmap(0, 0, a.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, tr, mask.as_ref());
+        }
+        p.text(pm, &t, 48.0 * s, mid * s, 11.0 * s, p.colors.text, false);
+        let vals = crate::cava::resample(levels, 9);
+        let quiet = vals.iter().all(|v| *v < 0.01);
+        let col = with_alpha(p.colors.accent, if quiet { 110 } else { 255 });
+        bars(pm, 48.0 + tw + 20.0, mid, 46.0, 16.0, &vals, 2.0, 2.0, col, s);
+    }
+    w.ceil() as u32
 }

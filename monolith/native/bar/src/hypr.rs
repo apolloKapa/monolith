@@ -52,7 +52,12 @@ fn look() -> Option<Vec<Value>> {
         let id = addr(&c["address"]);
         let f = c["focusHistoryID"].as_i64() == Some(0);
         if f { focus = json!(id); }
-        json!({ "id": id, "title": c["title"], "workspace_id": c["workspace"]["id"], "is_focused": f, "app_id": c["class"] })
+        // (its box on its monitor, as niri's tile on the workspace's view; scaled monitors count in logical px)
+        let mon = mons.iter().find(|m| m["id"] == c["monitor"]);
+        let (mx, my) = mon.map_or((0.0, 0.0), |m| (m["x"].as_f64().unwrap_or(0.0), m["y"].as_f64().unwrap_or(0.0)));
+        let at = (c["at"][0].as_f64().unwrap_or(0.0) - mx, c["at"][1].as_f64().unwrap_or(0.0) - my);
+        let layout = json!({ "tile_pos_in_workspace_view": [at.0, at.1], "tile_size": c["size"] });
+        json!({ "id": id, "title": c["title"], "workspace_id": c["workspace"]["id"], "is_focused": f, "app_id": c["class"], "layout": layout, "is_floating": c["floating"] })
     }).collect();
     Some(vec![
         json!({ "WorkspacesChanged": { "workspaces": workspaces } }),
