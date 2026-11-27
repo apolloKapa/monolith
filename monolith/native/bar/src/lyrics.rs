@@ -64,11 +64,14 @@ pub fn fetch(m: &crate::widgets::Media) -> Lyrics {
             return out;
         }
     }
+    // (the song's name goes to lrclib.net: not when Settings has online lyrics off)
+    let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    if v["lyrics"]["online"].as_bool() == Some(false) { out.state = State::Missing; return out; }
     let enc = |s: &str| s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>();
     let mut u = format!("https://lrclib.net/api/get?artist_name={}&track_name={}", enc(&m.artist), enc(&m.title));
     if !m.album.is_empty() { u += &format!("&album_name={}", enc(&m.album)); }
     if m.len > 0.0 { u += &format!("&duration={}", m.len.round()); }
-    let Some(o) = Command::new("curl").args(["-sf", "--max-time", "12", "-A", "monolith (https://github.com/apolloKapa/monolith)", &u]).output().ok() else { return out };
+    let Some(o) = Command::new("curl").args(["-sf", "--proto", "=https", "--tlsv1.2", "--max-time", "12", "-A", "monolith (https://github.com/apolloKapa/monolith)", &u]).output().ok() else { return out };
     let Ok(v) = serde_json::from_slice::<serde_json::Value>(&o.stdout) else { return out };
     out.lines = v["syncedLyrics"].as_str().map(parse).unwrap_or_default();
     out.plain = v["plainLyrics"].as_str().unwrap_or("").to_string();

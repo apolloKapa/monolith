@@ -27,9 +27,9 @@ pub fn unset(path: &str) -> bool {
     for p in &parts[..parts.len() - 1] { match at.get_mut(*p) { Some(x) => at = x, None => return true } }
     let Some(o) = at.as_object_mut() else { return true };
     if o.remove(parts[parts.len() - 1]).is_none() { return true; }
-    let tmp = f.with_extension(format!("json.native-{}", std::process::id()));
     let Ok(text) = serde_json::to_string_pretty(&v) else { return false };
-    std::fs::write(&tmp, text + "\n").is_ok() && std::fs::rename(&tmp, &f).is_ok()
+    // (your settings, your location among them: readable by you alone)
+    crate::secure::write_private(&f, (text + "\n").as_bytes())
 }
 
 /// one setting as JSON (`monolith-bar get idle.lockAfter`), null when it isn't set
@@ -65,9 +65,9 @@ pub fn write(path: &str, value: serde_json::Value) -> bool {
         at = &mut at[*p];
     }
     at[parts[parts.len() - 1]] = value;
-    let tmp = f.with_extension(format!("json.native-{}", std::process::id()));
     let Ok(text) = serde_json::to_string_pretty(&v) else { return false };
-    std::fs::write(&tmp, text + "\n").is_ok() && std::fs::rename(&tmp, &f).is_ok()
+    // (your settings, your location among them: readable by you alone)
+    crate::secure::write_private(&f, (text + "\n").as_bytes())
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]

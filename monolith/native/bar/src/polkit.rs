@@ -47,8 +47,10 @@ fn name_of(uid: u32) -> Option<String> {
 
 #[zbus::interface(name = "org.freedesktop.PolicyKit1.AuthenticationAgent")]
 impl Agent {
-    async fn begin_authentication(&self, action_id: String, message: String, _icon_name: String, _details: HashMap<String, String>, cookie: String,
+    async fn begin_authentication(&self, #[zbus(header)] hdr: zbus::message::Header<'_>, #[zbus(connection)] conn: &zbus::Connection, action_id: String, message: String, _icon_name: String, _details: HashMap<String, String>, cookie: String,
                                   identities: Vec<(String, HashMap<String, OwnedValue>)>) -> Result<(), PkError> {
+        // (only polkit itself may ask: anyone else on the system bus is turned away)
+        if !from_polkit(&hdr, conn).await { return Err(PkError::Cancelled("Not from polkit".into())); }
         // (whose password: yours when you're one of those asked for, else the first user named)
         let me = unsafe { libc::getuid() };
         let uids: Vec<u32> = identities.iter().filter(|(k, _)| k == "unix-user").filter_map(|(_, d)| u32::try_from(d.get("uid")?).ok()).collect();
@@ -59,7 +61,17 @@ impl Agent {
         match rrx.recv().await { Ok(true) => Ok(()), _ => Err(PkError::Cancelled("Cancelled".into())) }
     }
 
-    async fn cancel_authentication(&self, cookie: String) { let _ = self.tx.send(Ev::Cancel(cookie)); }
+    async fn cancel_authentication(&self, #[zbus(header)] hdr: zbus::message::Header<'_>, #[zbus(connection)] conn: &zbus::Connection, cookie: String) {
+        if from_polkit(&hdr, conn).await { let _ = self.tx.send(Ev::Cancel(cookie)); }
+    }
+}
+
+/// whether a call came from polkit's daemon (the owner of org.freedesktop.PolicyKit1)
+async fn from_polkit(hdr: &zbus::message::Header<'_>, conn: &zbus::Connection) -> bool {
+    let Some(sender) = hdr.sender() else { return false };
+    let Ok(dbus) = zbus::fdo::DBusProxy::new(conn).await else { return false };
+    let Ok(name) = zbus::names::BusName::try_from("org.freedesktop.PolicyKit1") else { return false };
+    dbus.get_name_owner(name).await.is_ok_and(|o| o.as_str() == sender.as_str())
 }
 
 /// the agent served on the system bus and registered for this session, tried again every 30 s
@@ -110,9 +122,9 @@ pub fn serve(tx: Sender<Ev>) {
     });
 }
 
-/// polkit's helper (MONOLITH_POLKIT_HELPER for tests): where the distribution keeps it
+/// polkit's helper, where the distribution keeps it (only there: the password goes to it, so no
+/// setting or environment variable can name another program)
 fn helper_path() -> Option<String> {
-    if let Ok(p) = std::env::var("MONOLITH_POLKIT_HELPER") { return Some(p); }
     ["/usr/lib/polkit-1/polkit-agent-helper-1", "/usr/libexec/polkit-agent-helper-1", "/usr/lib64/polkit-1/polkit-agent-helper-1", "/usr/libexec/polkit-1/polkit-agent-helper-1"]
         .into_iter().find(|p| std::path::Path::new(p).exists()).map(String::from)
 }
@@ -120,10 +132,13 @@ fn helper_path() -> Option<String> {
 /// the password checked by polkit's helper (on a thread): it says SUCCESS or FAILURE, and tells
 /// polkit itself; what PAM says on the way comes back as the failure's words
 pub fn check(user: String, cookie: String, password: String, tx: Sender<Ev>) {
+    // (wiped from memory when this is done with it, whatever happens)
+    let password = crate::secure::Secret(password);
     std::thread::spawn(move || {
+        let password = &password.0;
         if std::env::var_os("MONOLITH_POLKIT_DEMO").is_some() {
             std::thread::sleep(std::time::Duration::from_millis(500));
-            let _ = (user, password);
+            let _ = (&user, password);
             let _ = tx.send(Ev::Done { cookie, result: Err("That password didn't work (demo: nothing was checked)".into()) });
             return;
         }

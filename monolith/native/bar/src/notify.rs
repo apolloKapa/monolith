@@ -64,11 +64,15 @@ impl Server {
         let critical = hints.get("urgency").and_then(|v| u8::try_from(v).ok()) == Some(2);
         let ms = match expire_timeout { t if t < 0 => 5000, 0 => 0, t => t as u64 };
         let expires = (!critical && ms > 0).then(|| Instant::now() + Duration::from_millis(ms));
-        let actions = actions.chunks(2).filter(|p| p.len() == 2).map(|p| (p[0].clone(), p[1].clone())).collect();
+        // (sizes kept sensible: an app sending megabytes, or hundreds of buttons, can't swell the shell)
+        let actions = actions.chunks(2).filter(|p| p.len() == 2).take(8).map(|p| (crate::secure::cap(p[0].clone(), 64), crate::secure::cap(p[1].clone(), 64))).collect();
+        let (app_name, summary, body) = (crate::secure::cap(app_name, 80), crate::secure::cap(summary, 400), crate::secure::cap(body, 3000));
         // (its picture: the image hint, else the app's icon, else its desktop entry's)
         let hint = |k: &str| hints.get(k).and_then(|v| String::try_from(v.try_clone().ok()?).ok()).filter(|x| !x.is_empty());
         let icon = hint("image-path").or(hint("image_path")).or(Some(app_icon).filter(|x| !x.is_empty())).or(hint("desktop-entry")).unwrap_or_default();
         let icon = icon.strip_prefix("file://").map(String::from).unwrap_or(icon);
+        // (a picture by path only if it's an ordinary file of a sane size: /dev/zero never ends)
+        let icon = if icon.starts_with('/') && !crate::secure::safe_image(&icon) { String::new() } else { crate::secure::cap(icon, 512) };
         let _ = self.tx.send(Msg::New(Note { id, app: app_name, summary: plain(&summary), body: plain(&body), actions, critical, icon, expires, born: Instant::now() }));
         id
     }

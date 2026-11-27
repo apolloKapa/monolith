@@ -42,6 +42,7 @@ mod sound;
 mod sysdrop;
 mod osd;
 mod palette;
+mod secure;
 mod settings;
 mod stats;
 mod tray;
@@ -447,7 +448,20 @@ fn bar_settings() -> (Vec<(String, String)>, Vec<String>) {
 }
 
 fn socket_path() -> String {
-    format!("{}/monolith-native.sock", std::env::var("XDG_RUNTIME_DIR").unwrap_or("/tmp".into()))
+    crate::secure::runtime_dir().join("monolith-native.sock").to_string_lossy().to_string()
+}
+
+/// the lock was up when the shell last ran (a crash while locked): locked again at the start
+fn lock_marker() -> std::path::PathBuf { crate::secure::runtime_dir().join("monolith-native.locked") }
+
+/// whether the program at the other end of the socket runs as you (only you can tell the shell
+/// what to do: lock, open things, change the brightness)
+fn peer_is_me(s: &UnixStream) -> bool {
+    use std::os::unix::io::AsRawFd;
+    let mut cred = libc::ucred { pid: 0, uid: u32::MAX, gid: 0 };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    let r = unsafe { libc::getsockopt(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, &mut cred as *mut _ as *mut libc::c_void, &mut len) };
+    r == 0 && cred.uid == unsafe { libc::getuid() }
 }
 
 fn main() {
@@ -761,10 +775,14 @@ fn main() {
     let path = socket_path();
     let _ = std::fs::remove_file(&path);
     if let Ok(listener) = UnixListener::bind(&path) {
+        { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)); }
         std::thread::spawn(move || for s in listener.incoming().flatten() {
             let mut s = s;
+            if !peer_is_me(&s) { continue; }
+            // (a short message, read with a time limit: one that never ends can't hold it up)
+            let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
             let mut buf = String::new();
-            let _ = s.read_to_string(&mut buf);
+            let _ = (&mut s).take(4096).read_to_string(&mut buf);
             let m = match buf.trim() {
                 "launcher" => Ipc::List(launcher::Kind::Apps), "clipboard" => Ipc::List(launcher::Kind::Clipboard),
                 "emoji" => Ipc::List(launcher::Kind::Emoji), "power" => Ipc::List(launcher::Kind::Power), "keys" => Ipc::List(launcher::Kind::Keys), "windows" => Ipc::List(launcher::Kind::Windows),
@@ -886,7 +904,15 @@ impl App {
         self.close_launcher();
         self.hub = None;
         self.launcher = None;
-        let session = match self.lock_state.lock(&self.qh) { Ok(s) => s, Err(_) => { eprintln!("lock: the compositor has no ext-session-lock"); return; } };
+        let session = match self.lock_state.lock(&self.qh) {
+            Ok(s) => s,
+            Err(_) => {
+                // (said, not only logged: an idle lock or one before sleep would leave you unlocked)
+                eprintln!("lock: the compositor has no ext-session-lock");
+                let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "-u", "critical", "The screen couldn't be locked", "This compositor doesn't let Monolith lock the screen"]).spawn();
+                return;
+            }
+        };
         let mut surfaces = Vec::new();
         for b in &self.bars {
             let s = self.compositor.create_surface(&self.qh);
@@ -937,12 +963,13 @@ impl App {
                 l.checking = true;
                 l.wrong = false;
                 l.message.clear();
-                let (pw, tx, user) = (std::mem::take(&mut l.password), self.auth_tx.clone(), lock::user());
-                let n = pw.chars().count();
+                let (pw, tx, user) = (crate::secure::Secret(std::mem::take(&mut l.password)), self.auth_tx.clone(), lock::user());
+                let n = pw.0.chars().count();
                 l.password = "\u{0}".repeat(n); // (the dots stay while it's checked)
-                std::thread::spawn(move || { let ok = lock::check(&user, &pw); drop(pw); let _ = tx.send(ok); });
+                // (the password wiped from memory once PAM has it: Secret's drop)
+                std::thread::spawn(move || { let ok = lock::check(&user, &pw.0); drop(pw); let _ = tx.send(ok); });
             }
-            Keysym::Escape => { l.password.clear(); l.wrong = false; l.message.clear(); }
+            Keysym::Escape => { crate::secure::wipe(&mut l.password); l.wrong = false; l.message.clear(); }
             Keysym::BackSpace => { l.password.pop(); }
             _ => {
                 if let Some(t) = e.utf8.as_ref().filter(|t| !t.is_empty() && t.chars().all(|c| !c.is_control())) {
@@ -959,6 +986,8 @@ impl App {
         if ok {
             // unlocked: the lock, its surfaces and buffers go
             if let Some(s) = l.session.take() { s.unlock(); }
+            crate::secure::wipe(&mut l.password);
+            let _ = std::fs::remove_file(lock_marker());
             self.lock = None;
             #[cfg(target_env = "gnu")]
             unsafe { libc::malloc_trim(0); }
@@ -966,7 +995,7 @@ impl App {
         }
         l.checking = false;
         l.wrong = true;
-        l.password.clear();
+        crate::secure::wipe(&mut l.password);
         l.message = "Wrong password".into();
         self.redraw_lock();
     }
@@ -1854,6 +1883,10 @@ impl App {
         }
         if self.ticks % 60 == 0 { self.wellbeing.save(); }
         if self.ticks % 30 == 0 { self.nightlight.tick(self.status.weather.as_ref()); }
+        // (Monolith's state folder: screen time, palettes; yours alone)
+        if self.ticks == 1 { crate::secure::private_dir(std::path::Path::new(&format!("{}/.local/state/monolith", std::env::var("HOME").unwrap_or_default()))); }
+        // (it was locked when the shell went away: locked again before anything else)
+        if self.ticks == 1 && lock_marker().exists() && self.lock.is_none() { self.lock_now(); }
         if self.ticks == 2 {
             let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
             self.palette_key = helper::palette_key(&v);
@@ -1993,7 +2026,7 @@ impl App {
                 self.polkit.busy = false;
                 match result {
                     Ok(()) => self.polkit_finish(true),
-                    Err(m) => { self.polkit.error = m; self.polkit.typed.clear(); self.polkit.shake = Some(Instant::now()); self.draw_polkit(); }
+                    Err(m) => { self.polkit.error = m; crate::secure::wipe(&mut self.polkit.typed); self.polkit.shake = Some(Instant::now()); self.draw_polkit(); }
                 }
             }
         }
@@ -2018,7 +2051,7 @@ impl App {
     /// answered (or not): polkit told, the dialog gone, the next one
     fn polkit_finish(&mut self, ok: bool) {
         if let Some(r) = self.polkit.now.take() { let _ = r.reply.try_send(ok); }
-        self.polkit.typed.clear();
+        crate::secure::wipe(&mut self.polkit.typed);
         if let Some(w) = &mut self.polkit_win { w.p.gone(); }
         self.polkit_win = None;
         self.polkit_next();
@@ -2560,6 +2593,12 @@ impl App {
                 self.refresh();
                 // (Do not disturb: only critical ones pop up, the rest wait in the hub)
                 if self.dnd && !n.critical { return; }
+                // (at most five on screen: a flood from one app can't fill it, or the shell's memory)
+                while self.notes.len() >= 5 && !self.notes.iter().any(|o| o.id == n.id) {
+                    // (the oldest goes)
+                    let Some(id) = self.notes.iter().min_by_key(|o| o.born).map(|o| o.id) else { break };
+                    self.drop_note(id, 1);
+                }
                 if let Some(old) = self.notes.iter_mut().find(|o| o.id == n.id) { let born = old.born; *old = n; old.born = born; }
                 else { self.notes.insert(0, n); }
                 self.notes.truncate(5);
@@ -3109,6 +3148,8 @@ impl PointerHandler for App {
 impl SessionLockHandler for App {
     fn locked(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
         if let Some(t) = &self.locked_tx { let _ = t.send(()); }
+        // (noted: the shell crashing now and coming back locks again at once)
+        let _ = crate::secure::write_private(&lock_marker(), b"locked\n");
     }
     fn finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
         // (the compositor wouldn't lock: another locker has it)

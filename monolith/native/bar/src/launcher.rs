@@ -60,9 +60,11 @@ fn windows() -> Vec<Entry> {
             list.retain(|c| c["workspace"]["id"].as_i64().is_some_and(|i| i > 0));
             list.sort_by_key(|c| c["focusHistoryID"].as_i64().unwrap_or(99));
             for c in list {
+                // (an address is hex, nothing else: it goes into a command)
                 let addr = c["address"].as_str().unwrap_or("").to_string();
+                let Some(id) = addr.strip_prefix("0x").and_then(|h| u64::from_str_radix(h, 16).ok()) else { continue };
                 out.push(mk(c["title"].as_str().unwrap_or("").into(), c["class"].as_str().unwrap_or("").into(),
-                    Do::Cmd(vec!["sh".into(), "-c".into(), format!("hyprctl dispatch 'hl.dsp.focus({{ window = \"address:{addr}\" }})' | grep -q ok || hyprctl dispatch focuswindow address:{addr}")])));
+                    Do::Cmd(vec!["sh".into(), "-c".into(), "hyprctl dispatch \"hl.dsp.focus({ window = 'address:$1' })\" | grep -q ok || hyprctl dispatch focuswindow \"address:$1\"".into(), "_".into(), format!("0x{id:x}")])));
             }
         }
         return out;
@@ -262,16 +264,50 @@ pub fn launch(e: &Entry) -> bool {
     }
 }
 
-/// an app started on its own (not a child of the bar): its Exec line without the %f/%u… codes
-fn run(exec: &str, terminal: bool) {
-    let mut cmd: Vec<String> = Vec::new();
-    for part in exec.split_whitespace() {
-        if part.len() == 2 && part.starts_with('%') { continue; }
-        cmd.push(part.replace("%%", "%"));
+/// an Exec line split as the desktop entry spec says (quoted arguments, \\ escapes inside them),
+/// the field codes (%f, %U, %i…) left out and %% made %; never handed to a shell, so a ; or a $
+/// in it is only a character
+pub fn exec_argv(exec: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let (mut cur, mut quoted, mut any) = (String::new(), false, false);
+    let mut chars = exec.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => { quoted = !quoted; any = true; }
+            '\\' if quoted => { if let Some(n) = chars.next() { cur.push(n); } }
+            c if c.is_whitespace() && !quoted => { if any || !cur.is_empty() { out.push(std::mem::take(&mut cur)); any = false; } }
+            '%' => match chars.next() {
+                Some('%') => cur.push('%'),
+                Some(_) => { any = true; }   // (a field code: nothing for it, the app opens with no file)
+                None => cur.push('%'),
+            },
+            c => cur.push(c),
+        }
     }
-    let line = cmd.join(" ");
-    let line = if terminal { format!("kitty -e {line}") } else { line };
-    let _ = Command::new("setsid").args(["-f", "sh", "-c", &format!("exec {line}")])
+    if any || !cur.is_empty() { out.push(cur); }
+    out.retain(|a| !a.is_empty());
+    out
+}
+
+/// the terminal command (Settings → Search's, else the old launcher's, else kitty), as words
+pub fn terminal_argv() -> Vec<String> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let read = |f: &str| std::fs::read_to_string(format!("{home}/.config/monolith/{f}")).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).unwrap_or_default();
+    let t = read("next.json")["search"]["terminal"].as_str().filter(|s| !s.is_empty()).map(String::from)
+        .or_else(|| read("settings.json")["launcher"]["terminalCommand"].as_str().filter(|s| !s.is_empty()).map(String::from))
+        .unwrap_or_else(|| "kitty -e".into());
+    let mut v = exec_argv(&t);
+    // ("kitty" alone: it needs -e before the program)
+    if v.len() == 1 && v[0] == "kitty" { v.push("-e".into()); }
+    v
+}
+
+/// an app started on its own (not a child of the bar)
+fn run(exec: &str, terminal: bool) {
+    let mut argv = exec_argv(exec);
+    if argv.is_empty() { return; }
+    if terminal { let mut t = terminal_argv(); t.append(&mut argv); argv = t; }
+    let _ = Command::new("setsid").arg("-f").args(&argv)
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
 }
 
@@ -373,4 +409,18 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
 /// an app started by its desktop file's name (a pinned app); false when there's none
 pub fn start(id: &str) -> bool {
     match apps().into_iter().find(|e| e.id.eq_ignore_ascii_case(id)) { Some(e) => { launch(&e); true } None => false }
+}
+
+#[cfg(test)]
+mod exec_tests {
+    use super::exec_argv;
+    #[test]
+    fn splits_like_the_spec() {
+        assert_eq!(exec_argv("firefox %u"), vec!["firefox"]);
+        assert_eq!(exec_argv("app --open=%f -x"), vec!["app", "--open=", "-x"]);
+        assert_eq!(exec_argv(r#""/opt/My App/run" --name "a \"b\"""#), vec!["/opt/My App/run", "--name", r#"a "b""#]);
+        assert_eq!(exec_argv("echo 100%%"), vec!["echo", "100%"]);
+        assert_eq!(exec_argv("sh -c 'x'; rm -rf ~"), vec!["sh", "-c", "'x';", "rm", "-rf", "~"]);
+        assert_eq!(exec_argv("   "), Vec::<String>::new());
+    }
 }

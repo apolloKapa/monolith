@@ -33,8 +33,10 @@ fn config() -> String {
 
 /// cava started (its levels to `tx`); stopped when the handle drops
 pub fn start(tx: Sender<Vec<f32>>) -> Option<Cava> {
-    let conf = format!("{}/monolith-native-cava.conf", std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into()));
-    std::fs::write(&conf, config()).ok()?;
+    // (in a folder only you can write to: a fixed name in a shared /tmp could be someone's link)
+    let conf = crate::secure::runtime_dir().join("monolith-native-cava.conf");
+    if !crate::secure::write_private(&conf, config().as_bytes()) { return None; }
+    let conf = conf.to_string_lossy().to_string();
     let mut child = Command::new("cava").args(["-p", &conf]).stdout(Stdio::piped()).stderr(Stdio::null()).stdin(Stdio::null()).spawn().ok()?;
     let out = child.stdout.take()?;
     std::thread::spawn(move || {

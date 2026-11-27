@@ -80,8 +80,8 @@ impl Wellbeing {
         let mut out = self.data.clone();
         out["v"] = 2.into();
         let f = file();
-        let tmp = format!("{f}.native-{}", std::process::id());
-        if let Some(dir) = std::path::Path::new(&f).parent() { let _ = std::fs::create_dir_all(dir); }
-        if std::fs::write(&tmp, out.to_string()).is_ok() { let _ = std::fs::rename(&tmp, &f); }
+        // (which apps you used and when: readable by you alone, in a folder only you can open)
+        if let Some(dir) = std::path::Path::new(&f).parent() { crate::secure::private_dir(dir); }
+        crate::secure::write_private(std::path::Path::new(&f), out.to_string().as_bytes());
     }
 }

@@ -9,21 +9,27 @@ use tiny_skia::{FilterQuality, Pixmap, PixmapMut, PixmapPaint, Transform};
 
 use crate::draw::Painter;
 
-/// your login name
+/// your login name, from who this process really runs as ($USER can be someone else's: a session
+/// started through su keeps it, and that user's password would have unlocked your screen)
 pub fn user() -> String {
-    std::env::var("USER").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| {
-        unsafe {
-            let pw = libc::getpwuid(libc::getuid());
-            if pw.is_null() { return String::new(); }
-            std::ffi::CStr::from_ptr((*pw).pw_name).to_string_lossy().to_string()
-        }
-    })
+    unsafe {
+        let pw = libc::getpwuid(libc::getuid());
+        if pw.is_null() { return String::new(); }
+        std::ffi::CStr::from_ptr((*pw).pw_name).to_string_lossy().to_string()
+    }
+}
+
+/// the PAM service: Monolith's own ("monolith", made by the installer), else the system's login
+/// (without one PAM refused every password and the screen could never be unlocked)
+fn service() -> &'static str {
+    if ["/etc/pam.d/monolith", "/usr/lib/pam.d/monolith", "/usr/etc/pam.d/monolith"].iter().any(|p| std::path::Path::new(p).is_file()) { "monolith" } else { "login" }
 }
 
 /// the password right? (blocking: call it off the main thread)
 pub fn check(user: &str, password: &str) -> bool {
     use pam_client::{conv_mock::Conversation, Context, Flag};
-    let Ok(mut ctx) = Context::new("monolith", Some(user), Conversation::with_credentials(user, password)) else { return false };
+    if user.is_empty() { return false; }
+    let Ok(mut ctx) = Context::new(service(), Some(user), Conversation::with_credentials(user, password)) else { return false };
     ctx.authenticate(Flag::NONE).is_ok() && ctx.acct_mgmt(Flag::NONE).is_ok()
 }
 

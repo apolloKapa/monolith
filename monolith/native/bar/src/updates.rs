@@ -15,22 +15,15 @@ fn settings() -> serde_json::Value {
 /// the shell's folder (its scripts and version), next to the entry file the helper uses
 fn shell_dir() -> Option<PathBuf> { crate::helper::shell_qml()?.parent().map(PathBuf::from) }
 
-/// the terminal command (Settings → Search's, else the old launcher's, else kitty)
-fn terminal() -> String {
-    let v = settings();
-    let set = v["search"]["terminal"].as_str().filter(|s| !s.is_empty()).map(String::from);
-    let old = std::fs::read_to_string(format!("{}/.config/monolith/settings.json", std::env::var("HOME").unwrap_or_default())).ok()
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).and_then(|v| v["launcher"]["terminalCommand"].as_str().map(String::from)).filter(|s| !s.is_empty());
-    set.or(old).unwrap_or_else(|| "kitty -e".into())
-}
-
 /// the update itself, in a terminal (the script's own update: the installer of the new version)
 pub fn update() {
     let Some(dir) = shell_dir() else { return };
     let script = dir.join("scripts/updates.sh");
     let cmd = "sh \"$1\" update \"$2\"; echo; echo 'Done. You can close this window.'; read -r _";
-    let full = format!("{} sh -c '{}' _ \"$0\" \"$1\"", terminal(), cmd.replace('\'', "'\\''"));
-    let _ = Command::new("sh").args(["-c", &full, &script.to_string_lossy(), &dir.to_string_lossy()]).spawn();
+    // (your terminal as words, the script and folder as arguments: nothing built into a shell line)
+    let t = crate::launcher::terminal_argv();
+    let Some((first, rest)) = t.split_first() else { return };
+    let _ = Command::new(first).args(rest).args(["sh", "-c", cmd, "_"]).arg(&script).arg(&dir).spawn();
 }
 
 impl Updates {

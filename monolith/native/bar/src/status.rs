@@ -29,10 +29,11 @@ fn settings(name: &str) -> serde_json::Value {
 fn weather() -> Option<crate::desk::Weather> {
     let next = settings("next.json");
     let loc = if next["weather"]["location"].is_object() { next["weather"]["location"].clone() } else { settings("settings.json")["general"]["location"].clone() };
-    let (lat, lon) = (loc["latitude"].as_f64()?, loc["longitude"].as_f64()?);
+    // (to about a kilometre: all a forecast needs, and not where exactly you live)
+    let (lat, lon) = ((loc["latitude"].as_f64()? * 100.0).round() / 100.0, (loc["longitude"].as_f64()? * 100.0).round() / 100.0);
     let tz = loc["timezone"].as_str().unwrap_or("auto").to_string();
     let url = format!("https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&timezone={}&current=temperature_2m,apparent_temperature,weather_code,is_day&hourly=temperature_2m,weather_code,precipitation_probability&forecast_hours=24&daily=temperature_2m_max,temperature_2m_min,weather_code&forecast_days=6", tz.replace('/', "%2F"));
-    let o = Command::new("curl").args(["-sf", "--max-time", "15", &url]).output().ok()?;
+    let o = Command::new("curl").args(["-sf", "--proto", "=https", "--tlsv1.2", "--max-time", "15", &url]).output().ok()?;
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).ok()?;
     let h = &v["hourly"];
     let hours = h["time"].as_array().into_iter().flatten().enumerate().filter_map(|(i, t)| {
