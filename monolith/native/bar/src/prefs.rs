@@ -48,6 +48,8 @@ pub enum Ctl {
     Button { label: &'static str, act: &'static str },
     /// words only (how to do something, from a keybind…)
     Info,
+    /// the screens drawn where they sit (niri's layout), to drag about; Apply puts them there
+    Arrange,
     /// a keyboard shortcut: its keys (click, then press new ones), × takes it away; the row's key
     /// is "bind:<keys>" (or "bind-add": a new one, its command from the row before)
     Keybind,
@@ -411,6 +413,11 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
         return out;
     }
     if page != "Display" || crate::hypr::here() { return Vec::new(); }
+    let mut first = Vec::new();
+    if Arr::count_on() > 1 {
+        first.push(intern_row(Row { page: "Display", key: "arrange", def: Lit::Null, icon: "drag_pan", title: "Arrangement", desc: "Drag a screen to move it: it settles against the others", ctl: Ctl::Arrange, show: Show::Always }));
+        first.push(intern_row(Row { page: "Display", key: "", def: Lit::Null, icon: "screen_share", title: "Mirror", desc: "niri can't mirror screens yet", ctl: Ctl::Info, show: Show::Always }));
+    }
     let Ok(o) = std::process::Command::new("niri").args(["msg", "-j", "outputs"]).stderr(std::process::Stdio::null()).output() else { return Vec::new() };
     let Ok(v) = serde_json::from_slice::<Value>(&o.stdout) else { return Vec::new() };
     let mut names: Vec<&String> = v.as_object().map(|m| m.keys().collect()).unwrap_or_default();
@@ -430,9 +437,100 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
         defapps().insert(format!("modes:{name}"), (cur.clone(), intern_opts(modes)));
         out.push(intern_row(Row { page: "Display", key: intern(&format!("niri-off:{block}")), def: Lit::B(true), icon: "monitor", title: "Display", desc: intern(&label), ctl: Ctl::Toggle, show: on }));
         out.push(intern_row(Row { page: "Display", key: intern(&format!("niri:{block}|mode")), def: Lit::S(intern(&cur)), icon: "aspect_ratio", title: "Resolution", desc: intern(&format!("{name}: and refresh rate")), ctl: Ctl::DynChoice(intern(&format!("modes:{name}"))), show: on }));
+        // (HDMI: the picture drawn smaller for a TV that zooms in; niri with Monolith's patch)
+        if name.starts_with("HDMI") && o["current_mode"].is_u64() {
+            let us = underscan().lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let me = &us["outputs"][name.as_str()];
+            let driver = me["driver"].as_str().unwrap_or("");
+            let most = me["max"].as_f64().unwrap_or(0.0);
+            let driver_ok = driver.is_empty() || ["amdgpu", "radeon", "nouveau"].contains(&driver);
+            if driver_ok && us["patched"].as_bool() == Some(true) && most > 0.0 {
+                out.push(intern_row(Row { page: "Display", key: intern(&format!("underscan:{name}")), def: Lit::N(0.0), icon: "fit_screen", title: "HDMI scaling", desc: intern(&format!("{name}: smaller, so a TV that zooms in shows the edges (it goes dark for a moment)")),
+                    ctl: Ctl::Number { from: 0.0, to: (most * 2.0).round() / 2.0, step: 0.5, scale: 1.0, unit: "%", zero: "Off" }, show: on }));
+            } else {
+                let why = if !driver_ok { format!("Edges cut off on a TV? This graphics driver ({driver}) can't draw the picture smaller, so turn the zoom off on the TV (e.g. Picture Size → Fit to Screen)") }
+                    else if us["restart"].as_bool() == Some(true) { "Installed: log out and in to start using it (niri is still running the version from before)".to_string() }
+                    else { "Edges cut off on a TV? This needs niri with Monolith's HDMI scaling patch: turn on \"HDMI scaling\" in the installer's menu".to_string() };
+                out.push(intern_row(Row { page: "Display", key: "", def: Lit::Null, icon: "fit_screen", title: "HDMI scaling", desc: intern(&why), ctl: Ctl::Info, show: on }));
+            }
+        }
         out.push(intern_row(Row { page: "Display", key: intern(&format!("niri:{block}|scale")), def: Lit::N(scale), icon: "zoom_in", title: "Scale", desc: intern(&format!("{name}: bigger makes everything on it bigger")), ctl: Ctl::Number { from: 0.5, to: 3.0, step: 0.05, scale: 1.0, unit: "×", zero: "" }, show: on }));
     }
-    out
+    first.extend(out);
+    first
+}
+
+/// HDMI scaling's state (scripts/underscan.py read), read with the Display page
+pub fn underscan() -> &'static Mutex<Value> { static U: OnceLock<Mutex<Value>> = OnceLock::new(); U.get_or_init(|| Mutex::new(Value::Null)) }
+fn underscan_load() {
+    let v = crate::makepal::shell_dir().and_then(|d| std::process::Command::new("python3").arg(d.join("scripts/underscan.py")).arg("read").stderr(std::process::Stdio::null()).output().ok())
+        .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).unwrap_or_default();
+    *underscan().lock().unwrap_or_else(|e| e.into_inner()) = v;
+}
+
+/// the screens being arranged: (name, x, y, w, h) in the layout's logical pixels
+#[derive(Default, Clone, Debug)]
+pub struct Arr {
+    pub screens: Vec<(String, f32, f32, f32, f32)>,
+    /// the one being dragged, and where in it it was taken
+    pub drag: Option<(usize, f32, f32)>,
+    /// moved since it was read (Apply shows)
+    pub dirty: bool,
+    /// how the preview was drawn: logical → window (k, x0, y0)
+    pub view: (f32, f32, f32),
+}
+
+impl Arr {
+    fn outputs() -> Value {
+        std::process::Command::new("niri").args(["msg", "-j", "outputs"]).stderr(std::process::Stdio::null()).output().ok().and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).unwrap_or_default()
+    }
+    fn count_on() -> usize { Self::outputs().as_object().map_or(0, |m| m.values().filter(|o| o["logical"].is_object()).count()) }
+    pub fn load(&mut self) {
+        let v = Self::outputs();
+        let mut l: Vec<(String, f32, f32, f32, f32)> = v.as_object().into_iter().flatten().filter_map(|(n, o)| {
+            let g = &o["logical"];
+            Some((n.clone(), g["x"].as_f64()? as f32, g["y"].as_f64()? as f32, g["width"].as_f64()? as f32, g["height"].as_f64()? as f32))
+        }).collect();
+        l.sort_by(|a, b| a.0.cmp(&b.0));
+        *self = Arr { screens: l, ..Default::default() };
+    }
+    pub fn grab(&mut self, k: usize, wx: f32, wy: f32) {
+        let (sc, x0, y0) = self.view;
+        let Some(s) = self.screens.get(k) else { return };
+        if sc <= 0.0 { return; }
+        self.drag = Some((k, (wx - x0) / sc - s.1, (wy - y0) / sc - s.2));
+    }
+    pub fn moved(&mut self, wx: f32, wy: f32) {
+        let Some((k, dx, dy)) = self.drag else { return };
+        let (sc, x0, y0) = self.view;
+        if let Some(s) = self.screens.get_mut(k) { s.1 = (wx - x0) / sc - dx; s.2 = (wy - y0) / sc - dy; self.dirty = true; }
+    }
+    /// let go: it settles against another screen (lined up with its edge or middle when near),
+    /// overlapping none; then the top-left one is at 0, 0
+    pub fn drop_it(&mut self) {
+        let Some((k, _, _)) = self.drag.take() else { return };
+        let me = self.screens[k].clone();
+        let (mx, my, mw, mh) = (me.1, me.2, me.3, me.4);
+        let overlaps = |x: f32, y: f32, l: &[(String, f32, f32, f32, f32)]| l.iter().enumerate().any(|(j, o)| j != k && x < o.1 + o.3 - 0.5 && x + mw > o.1 + 0.5 && y < o.2 + o.4 - 0.5 && y + mh > o.2 + 0.5);
+        let mut best: Option<(f32, f32, f32)> = None;
+        for (j, o) in self.screens.iter().enumerate() {
+            if j == k { continue; }
+            let snap = |free: f32, lined: [f32; 3], size: f32| -> f32 { lined.iter().copied().min_by(|a, b| (a - free).abs().total_cmp(&(b - free).abs())).filter(|l| (l - free).abs() < size * 0.08).unwrap_or(free) };
+            // side by side: y slides along (keeping 200 px of shared edge), stacked: x does
+            let ylo = o.2 - mh + 200.0_f32.min(mh); let yhi = o.2 + o.4 - 200.0_f32.min(mh);
+            let xlo = o.1 - mw + 200.0_f32.min(mw); let xhi = o.1 + o.3 - 200.0_f32.min(mw);
+            let y_side = snap(my.clamp(ylo.min(yhi), yhi.max(ylo)), [o.2, o.2 + o.4 - mh, o.2 + (o.4 - mh) / 2.0], o.4);
+            let x_stack = snap(mx.clamp(xlo.min(xhi), xhi.max(xlo)), [o.1, o.1 + o.3 - mw, o.1 + (o.3 - mw) / 2.0], o.3);
+            for (x, y) in [(o.1 + o.3, y_side), (o.1 - mw, y_side), (x_stack, o.2 + o.4), (x_stack, o.2 - mh)] {
+                if overlaps(x, y, &self.screens) { continue; }
+                let d = (x - mx).hypot(y - my);
+                if best.is_none_or(|b| d < b.0) { best = Some((d, x, y)); }
+            }
+        }
+        if let Some((_, x, y)) = best { self.screens[k].1 = x.round(); self.screens[k].2 = y.round(); }
+        let (minx, miny) = self.screens.iter().fold((f32::MAX, f32::MAX), |a, s| (a.0.min(s.1), a.1.min(s.2)));
+        for s in &mut self.screens { s.1 -= minx; s.2 -= miny; }
+    }
 }
 
 /// the default apps (scripts/default_apps.py list): role → (the app now, the apps that can)
@@ -505,6 +603,7 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if r.key == "profile:apply" { return get(v, "profile.current").clone(); }
     if let Some(k) = r.key.strip_prefix("bind:") { return Value::String(k.to_string()); }
     if r.key == "bind-add" { return Value::String(String::new()); }
+    if let Some(n) = r.key.strip_prefix("underscan:") { return num(underscan().lock().unwrap_or_else(|e| e.into_inner())["outputs"][n]["pct"].as_f64().unwrap_or(0.0)); }
     if r.key == "bind-cmd" { return Value::String(bind_cmd().lock().unwrap_or_else(|e| e.into_inner()).clone()); }
     if r.key.starts_with("startup:") { return true.into(); }
     if r.key == "startup-add" { return Value::String(String::new()); }
@@ -615,7 +714,7 @@ pub fn rows_of(v: &Value, niri: &serde_json::Map<String, Value>, page: &str) -> 
 /// how many of a page's settings aren't native yet (its rows by title, less those drawn here)
 fn rest_of(page: &str) -> usize {
     // (the shortcuts pages are all native: every shortcut is a row of its own)
-    if page == "Keybinds" { return 0; }
+    if page == "Keybinds" || page == "Display" { return 0; }
     let native: Vec<&str> = crate::prefs_data::ROWS.iter().chain(CUSTOM.iter()).filter(|r| r.page == page).map(|r| r.title).collect();
     let mut seen: Vec<&str> = Vec::new();
     crate::prefs_data::INDEX.iter().filter(|(p, t, _)| *p == page && !native.contains(t) && { let new = !seen.contains(t); seen.push(t); new }).count()
@@ -629,7 +728,7 @@ fn place(tab: &str) -> Option<(&'static Cat, &'static (&'static str, &'static st
 // ── the window's state ──
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Hit { Close, Cat(usize), Tab(&'static str), Row(usize), Less(usize), More(usize), Opt(usize, usize), Open(usize), Pick(usize), Field(usize), Act(usize), Classic, Search, Result(usize), Unbind(usize), Replace(usize) }
+pub enum Hit { Close, Cat(usize), Tab(&'static str), Row(usize), Less(usize), More(usize), Opt(usize, usize), Open(usize), Pick(usize), Field(usize), Act(usize), Classic, Search, Result(usize), Unbind(usize), Replace(usize), Screen(usize), ArrApply, ArrUndo }
 
 /// what a click or a key asks of the shell
 pub enum Do { Nothing, Close, Write(&'static str, Value), Unset(&'static str), Act(&'static str), Classic(String) }
@@ -669,6 +768,8 @@ pub struct Prefs {
     /// what keys.py said of a change on a row: (row, the keys asked for, its words, whether
     /// another shortcut has them and could give them up)
     pub bind_msg: Option<(usize, String, String, bool)>,
+    /// the screens' layout being arranged (Display)
+    pub arr: Arr,
     /// a choice's list open: its row
     pub popup: Option<usize>,
     /// how far its list is scrolled (a long one: ten at a time)
@@ -692,7 +793,7 @@ impl Prefs {
         let cats = crate::prefs_data::CATS;
         let tab = place(at).map(|(_, t)| t.0).or_else(|| cats.iter().find(|c| c.id == at).map(|c| c.tabs[0].0)).unwrap_or(cats[0].tabs[0].0);
         let open_cat = cats.iter().position(|c| c.tabs.iter().any(|t| t.0 == tab));
-        let mut p = Prefs { tab, open_cat, scroll: 0.0, side_scroll: 0.0, max_scroll: 0.0, max_side: 0.0, v: load(), hover: None, editing: None, recording: None, bind_msg: None, popup: None, popup_top: 0, query: String::new(), searching: false, niri: Default::default(), rows: Vec::new(), results: Vec::new() };
+        let mut p = Prefs { tab, open_cat, scroll: 0.0, side_scroll: 0.0, max_scroll: 0.0, max_side: 0.0, v: load(), hover: None, editing: None, recording: None, bind_msg: None, arr: Arr::default(), popup: None, popup_top: 0, query: String::new(), searching: false, niri: Default::default(), rows: Vec::new(), results: Vec::new() };
         p.refresh();
         p
     }
@@ -706,10 +807,11 @@ impl Prefs {
         let all: Vec<&'static Row> = crate::prefs_data::ROWS.iter().chain(CUSTOM.iter()).filter(|r| r.page == self.file()).collect();
         let mut all = all;
         if self.file() == "Keybinds" { keys_load(self.tab); }
+        if self.file() == "Display" && !self.arr.dirty { self.arr.load(); }
+        if self.file() == "Display" { underscan_load(); }
         all.extend(dyn_rows(self.file()));
         let specs = niri_specs(&all);
         if self.file() == "DefaultApps" { defapps_load(); }
-        if self.file() == "Keybinds" { keys_load(self.tab); }
         if self.file() == "Idle" {
             let names: Vec<String> = std::process::Command::new("niri").args(["msg", "-j", "outputs"]).output().ok().and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
                 .and_then(|v| v.as_object().map(|m| { let mut k: Vec<String> = m.keys().cloned().collect(); k.sort(); k })).unwrap_or_default();
@@ -795,7 +897,7 @@ impl Prefs {
                     Ctl::Field { .. } => { self.editing = Some((i, value(&self.v, &self.niri, r).as_str().unwrap_or("").to_string())); Do::Nothing }
                     Ctl::Button { .. } => return self.press(Hit::Act(i)),
                     Ctl::Keybind => { self.bind_msg = None; self.recording = if self.recording == Some(i) { None } else { Some(i) }; Do::Nothing }
-                    Ctl::Number { .. } | Ctl::Info => Do::Nothing,
+                    Ctl::Number { .. } | Ctl::Info | Ctl::Arrange => Do::Nothing,
                 }
             }
             Hit::Less(i) | Hit::More(i) => {
@@ -819,6 +921,13 @@ impl Prefs {
                 Some(Ctl::Button { act, .. }) => Do::Act(act),
                 _ => Do::Nothing,
             },
+            Hit::Screen(_) => Do::Nothing,
+            Hit::ArrUndo => { self.arr.load(); Do::Nothing }
+            Hit::ArrApply => {
+                let l: Vec<Value> = self.arr.screens.iter().map(|s| serde_json::json!({ "name": s.0, "x": s.1.round() as i64, "y": s.2.round() as i64 })).collect();
+                self.arr.dirty = false;
+                Do::Write("arrange", Value::Array(l))
+            }
             Hit::Unbind(i) => { self.recording = None; self.bind_msg = None; self.rows.get(i).map_or(Do::Nothing, |r| Do::Unset(r.key)) }
             // (the keys another shortcut has: it gives them up)
             Hit::Replace(i) => match self.bind_msg.take() { Some((j, keys, _, true)) if j == i => self.rows.get(i).map_or(Do::Nothing, |r| Do::Write(r.key, serde_json::json!({ "keys": keys, "replace": true }))), _ => Do::Nothing },
@@ -1061,23 +1170,65 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let mut popup_at: Option<(usize, f32, f32)> = None;
     for (i, r) in rows.iter().enumerate() {
         let val = value(&st.v, &st.niri, r);
-        let ctl_w = match r.ctl { Ctl::Toggle => 56.0, Ctl::Number { .. } => 176.0, Ctl::Choice(o) => choice_w(p, o, s), Ctl::DynChoice(_) => 280.0, Ctl::Field { .. } => 260.0, Ctl::Button { label, .. } => p.width(label, 13.0 * s) / s + 40.0, Ctl::Info => 0.0, Ctl::Keybind => 236.0 };
+        let ctl_w = match r.ctl { Ctl::Toggle => 56.0, Ctl::Number { .. } => 176.0, Ctl::Choice(o) => choice_w(p, o, s), Ctl::DynChoice(_) => 280.0, Ctl::Field { .. } => 260.0, Ctl::Button { label, .. } => p.width(label, 13.0 * s) / s + 40.0, Ctl::Info => 0.0, Ctl::Keybind => 236.0, Ctl::Arrange => if st.arr.dirty { 190.0 } else { 0.0 } };
         let text_room = pw - 76.0 - ctl_w - 28.0;
         // (what keys.py said of a change here, in place of the description)
         let said = st.bind_msg.as_ref().filter(|m| m.0 == i).map(|m| m.2.clone());
         let desc_t = said.clone().unwrap_or_else(|| r.desc.to_string());
         let lines = if desc_t.is_empty() { Vec::new() } else { wrap(p, &desc_t, 11.5 * s, text_room * s, 2) };
         let rh = if lines.is_empty() { 58.0 } else { 46.0 + lines.len() as f32 * 15.0 };
+        // (the arrangement's preview under its title)
+        let pre = if matches!(r.ctl, Ctl::Arrange) { 230.0 } else { 0.0 };
+        let (rh, ctl_mid) = (rh + pre, rh / 2.0);
         if in_view(y, rh) {
             Painter::pill(&mut pm, px0 * s, y * s, pw * s, rh * s, 14.0 * s, if st.hover == Some(Hit::Row(i)) { alpha(high, 0.9) } else { card });
-            Painter::pill(&mut pm, (px0 + 14.0) * s, (y + rh / 2.0 - 17.0) * s, 34.0 * s, 34.0 * s, 17.0 * s, high);
-            glyph_f(p, &mut pm, r.icon, px0 + 31.0, y + rh / 2.0, 19.0, text, s, false);
-            let ty = if lines.is_empty() { y + rh / 2.0 } else { y + 20.0 };
+            Painter::pill(&mut pm, (px0 + 14.0) * s, (y + ctl_mid - 17.0) * s, 34.0 * s, 34.0 * s, 17.0 * s, high);
+            glyph_f(p, &mut pm, r.icon, px0 + 31.0, y + ctl_mid, 19.0, text, s, false);
+            let ty = if lines.is_empty() { y + ctl_mid } else { y + 20.0 };
             p.text_k(&mut pm, r.title, (px0 + 62.0) * s, ty * s, 13.5 * s, text, 0);
             for (k, l) in lines.iter().enumerate() { p.text_k(&mut pm, l, (px0 + 62.0) * s, (y + 38.0 + k as f32 * 15.0) * s, 11.5 * s, if said.is_some() { danger } else { sub }, 0); }
             let cx = px0 + pw - 16.0 - ctl_w;
-            let mid = y + rh / 2.0;
+            let mid = y + ctl_mid;
             match r.ctl {
+                Ctl::Arrange => {
+                    if st.arr.dirty {
+                        for (k, (label, hit)) in [("Undo", Hit::ArrUndo), ("Apply", Hit::ArrApply)].into_iter().enumerate() {
+                            let bx = cx + k as f32 * 96.0;
+                            let prim = hit == Hit::ArrApply;
+                            Painter::pill(&mut pm, bx * s, (mid - 18.0) * s, 90.0 * s, 36.0 * s, 10.0 * s, if prim { accent } else if st.hover == Some(hit.clone()) { text } else { highest });
+                            let tw = p.width(label, 13.0 * s) / s;
+                            p.text_k(&mut pm, label, (bx + (90.0 - tw) / 2.0) * s, mid * s, 13.0 * s, if prim { on_accent } else if st.hover == Some(hit.clone()) { card } else { text }, 0);
+                            hits.push((bx, mid - 18.0, 90.0, 36.0, hit));
+                        }
+                    }
+                    // the screens, fitted into the area under the title
+                    let (ax, ay, aw, ah) = (px0 + 20.0, y + rh - pre - 4.0, pw - 40.0, pre - 16.0);
+                    Painter::pill(&mut pm, ax * s, ay * s, aw * s, ah * s, 12.0 * s, alpha(high, 0.7));
+                    let l = st.arr.screens.clone();
+                    if !l.is_empty() {
+                        let (minx, miny, maxx, maxy) = l.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |a, s| (a.0.min(s.1), a.1.min(s.2), a.2.max(s.1 + s.3), a.3.max(s.2 + s.4)));
+                        // (while dragging the view stays put)
+                        if st.arr.drag.is_none() {
+                            let k = ((aw - 40.0) / (maxx - minx).max(1.0)).min((ah - 30.0) / (maxy - miny).max(1.0));
+                            st.arr.view = (k, ax + (aw - (maxx - minx) * k) / 2.0 - minx * k, ay + (ah - (maxy - miny) * k) / 2.0 - miny * k);
+                        }
+                        let (k, x0, y0) = st.arr.view;
+                        for (j, sc) in l.iter().enumerate() {
+                            let (rx, ry, rw, rh2) = (x0 + sc.1 * k, y0 + sc.2 * k, sc.3 * k, sc.4 * k);
+                            let held = st.arr.drag.is_some_and(|d| d.0 == j);
+                            let hov = st.hover == Some(Hit::Screen(j));
+                            Painter::pill(&mut pm, rx * s, ry * s, rw * s, rh2 * s, 8.0 * s, if held { accent } else if hov { highest } else { high });
+                            Painter::pill(&mut pm, (rx + 2.0) * s, (ry + 2.0) * s, (rw - 4.0) * s, (rh2 - 4.0) * s, 6.0 * s, if held { alpha(accent, 0.85) } else { card });
+                            let fg = if held { on_accent } else { text };
+                            let tw = p.width(&sc.0, 13.0 * s) / s;
+                            p.text_k(&mut pm, &sc.0, (rx + (rw - tw) / 2.0) * s, (ry + rh2 / 2.0 - 7.0) * s, 13.0 * s, fg, 5);
+                            let dims = format!("{} × {}", sc.3.round(), sc.4.round());
+                            let dw = p.width(&dims, 10.5 * s) / s;
+                            p.text_k(&mut pm, &dims, (rx + (rw - dw) / 2.0) * s, (ry + rh2 / 2.0 + 10.0) * s, 10.5 * s, if held { on_accent } else { sub }, 0);
+                            hits.insert(0, (rx, ry, rw, rh2, Hit::Screen(j)));
+                        }
+                    }
+                }
                 Ctl::Toggle => {
                     let on = val.as_bool().unwrap_or(false);
                     Painter::pill(&mut pm, cx * s, (mid - 15.0) * s, 52.0 * s, 30.0 * s, 15.0 * s, if on { accent } else { highest });
@@ -1258,4 +1409,33 @@ fn key_name(code: u32, sym: smithay_client_toolkit::seat::keyboard::Keysym) -> O
     let n = sym.name()?;
     let n = if let Some(x) = n.strip_prefix("XF86XK_") { format!("XF86{x}") } else { n.strip_prefix("XK_").unwrap_or(n).to_string() };
     (!n.is_empty()).then_some(n)
+}
+
+#[cfg(test)]
+mod arr_tests {
+    use super::Arr;
+    fn two() -> Arr { Arr { screens: vec![("A".into(), 0.0, 0.0, 2560.0, 1440.0), ("B".into(), 2560.0, 0.0, 1920.0, 1080.0)], view: (0.1, 0.0, 0.0), ..Default::default() } }
+    #[test]
+    fn settles_beside_lined_up() {
+        // B dragged to the left of A, a little low: it lands touching A's left edge, tops level
+        let mut a = two();
+        a.grab(1, 260.0, 10.0);
+        a.moved(-150.0, 14.0);
+        a.drop_it();
+        let (b, aa) = (&a.screens[1], &a.screens[0]);
+        assert_eq!(b.1 + b.3, aa.1, "touching: {:?}", a.screens);
+        assert_eq!(b.2, aa.2);
+        assert_eq!(a.screens.iter().map(|s| s.1).fold(f32::MAX, f32::min), 0.0);
+    }
+    #[test]
+    fn settles_below_never_overlapping() {
+        // B dropped right on top of A: it goes to the nearest free side
+        let mut a = two();
+        a.grab(1, 260.0, 10.0);
+        a.moved(50.0, 60.0);
+        a.drop_it();
+        let (b, aa) = (&a.screens[1], &a.screens[0]);
+        let overlap = b.1 < aa.1 + aa.3 && b.1 + b.3 > aa.1 && b.2 < aa.2 + aa.4 && b.2 + b.4 > aa.2;
+        assert!(!overlap, "{:?}", a.screens);
+    }
 }

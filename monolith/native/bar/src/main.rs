@@ -376,6 +376,8 @@ struct App {
     ctrl: bool,
     /// Super, Ctrl, Alt, Shift held (a shortcut being recorded)
     mods4: [bool; 4],
+    /// HDMI scaling changes asked for (only the last one, once they stop, is put in)
+    underscan_gen: u64,
     media: widgets::Media,
     media_art: Option<(String, tiny_skia::Pixmap)>,
     media_feed: Arc<AtomicBool>,
@@ -614,6 +616,7 @@ fn main() {
         widedit: None,
         ctrl: false,
         mods4: [false; 4],
+        underscan_gen: 0,
         media: widgets::Media::default(),
         media_art: None,
         media_feed: Arc::new(AtomicBool::new(false)),
@@ -2643,7 +2646,6 @@ impl App {
         self.settings_do(d);
     }
 
-    /// what the native Settings asked for: a setting written (and acted on), a button's action
     /// a shortcut changed, added or taken away (scripts/keys.py: it checks with niri or Hyprland and
     /// undoes what they don't take); what went wrong said on its row. Whether it went
     fn keys_py(&mut self, key: &str, args: &[&str]) -> bool {
@@ -2670,11 +2672,39 @@ impl App {
         self.draw_settings();
     }
 
+    /// what the native Settings asked for: a setting written (and acted on), a button's action
     fn settings_do(&mut self, d: prefs::Do) {
         match d {
             prefs::Do::Nothing => {}
             prefs::Do::Close => { self.close_settings(); return; }
             prefs::Do::Unset(key) if key.starts_with("bind:") => { self.keys_py(key, &["remove", &key[5..]]); return; }
+            // (the screens where they were dragged: each one's position in niri's config)
+            prefs::Do::Write("arrange", value) => {
+                for s in value.as_array().into_iter().flatten() {
+                    let (Some(n), Some(x), Some(y)) = (s["name"].as_str(), s["x"].as_i64(), s["y"].as_i64()) else { continue };
+                    if n.contains('"') || n.contains('\\') { continue; }
+                    prefs::niri_write(&format!("niri:output \"{n}\"|position"), &serde_json::Value::String(format!("x={x} y={y}")));
+                }
+                if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+                self.draw_settings();
+                return;
+            }
+            // (HDMI scaling: once the clicks stop, since every change turns the screen off and on)
+            prefs::Do::Write(key, value) if key.starts_with("underscan:") => {
+                let name = key[10..].to_string();
+                let pct = value.as_f64().unwrap_or(0.0);
+                if let Ok(mut u) = prefs::underscan().lock() { u["outputs"][name.as_str()]["pct"] = pct.into(); }
+                self.underscan_gen += 1;
+                let n_gen = self.underscan_gen;
+                let _ = self.handle.insert_source(calloop::timer::Timer::from_duration(Duration::from_millis(900)), move |_, _, app: &mut App| {
+                    if app.underscan_gen == n_gen {
+                        if let Some(d) = makepal::shell_dir() { let _ = std::process::Command::new("python3").arg(d.join("scripts/underscan.py")).args(["set", &name, &format!("{pct:.1}")]).spawn(); }
+                    }
+                    calloop::timer::TimeoutAction::Drop
+                });
+                self.draw_settings();
+                return;
+            }
             prefs::Do::Write(key, value) if key == "bind-cmd" => { *prefs::bind_cmd().lock().unwrap_or_else(|e| e.into_inner()) = value.as_str().unwrap_or("").trim().to_string(); self.draw_settings(); return; }
             prefs::Do::Write(key, value) if key.starts_with("bind") => {
                 let keys = value["keys"].as_str().unwrap_or("").to_string();
@@ -3600,7 +3630,12 @@ impl PointerHandler for App {
                     else if on_polkit { match polkit_hit { Some(polkit::Hit::Cancel) => self.polkit_finish(false), Some(polkit::Hit::Go) => self.polkit_submit(), None => {} } }
                     else if on_sound { if let Some(h) = sound_hit(self) { self.press_sound(h, x); } }
                     else if on_sys { if sys_hit(self) == Some(sysdrop::Hit::More) { let o = self.sysdrop.as_ref().map(|d| d.p.output.clone()); self.close_sys(); if let Some(o) = o { self.toggle_hub(&o); } } }
-                    else if on_settings { if let Some(h) = self.settings_hit(x, y) { self.press_settings(h); } }
+                    else if on_settings {
+                        if let Some(h) = self.settings_hit(x, y) {
+                            if let (prefs::Hit::Screen(k), Some(w)) = (&h, &mut self.settings_win) { w.st.arr.grab(*k, x as f32, y as f32); self.draw_settings(); }
+                            else { self.press_settings(h); }
+                        }
+                    }
                     else if on_appimg { if let Some(h) = self.appimages_hit(x, y) { self.press_appimages(h); } }
                     else if on_picker { if let Some(i) = tile_at(self) { self.pick_wall(i); } }
                     else if on_menu {
@@ -3699,6 +3734,7 @@ impl PointerHandler for App {
                     }
                 }
                 PointerEventKind::Release { button: 0x110, .. } => {
+                    if let Some(w) = &mut self.settings_win { if w.st.arr.drag.is_some() { w.st.arr.drop_it(); self.draw_settings(); } }
                     if let Some((f, _, _)) = self.task_drag {
                         let t = desk::drop_index(&self.bottom());
                         self.task_drag = None;
@@ -3768,6 +3804,9 @@ impl PointerHandler for App {
                     } else if on_appimg {
                         let h = self.appimages_hit(x, y);
                         if let Some(w) = &mut self.appimg_win { if w.st.hover != h { w.st.hover = h; self.draw_appimages(); } }
+                    } else if on_settings && self.settings_win.as_ref().is_some_and(|w| w.st.arr.drag.is_some()) {
+                        if let Some(w) = &mut self.settings_win { w.st.arr.moved(x as f32, y as f32); }
+                        self.draw_settings();
                     } else if on_settings {
                         let h = self.settings_hit(x, y);
                         if let Some(w) = &mut self.settings_win { if w.st.hover != h { w.st.hover = h; self.draw_settings(); } }
