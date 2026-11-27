@@ -6,6 +6,7 @@
 //!   monolith-bar                  the shell
 //!   monolith-bar msg launcher|hub  open or close one (for a keybind)
 
+mod balance;
 mod bright;
 mod cava;
 mod cc;
@@ -25,6 +26,7 @@ mod menu;
 mod niri;
 mod notelist;
 mod netpage;
+mod mediapage;
 mod notify;
 mod sound;
 mod sysdrop;
@@ -167,7 +169,11 @@ struct HubWin { p: Panel, hits: Vec<(f32, f32, f32, f32, cc::Hit)>, hover: Optio
     /// the Calendar page's month (0: this one)
     month: i32,
     /// the Network page: its data (read every 5 s while it shows), state, controls, the one hovered
-    net: netpage::State, net_data: netpage::Data, net_feed: Arc<AtomicBool>, net_hits: std::cell::RefCell<Vec<(f32, f32, f32, f32, netpage::Hit)>>, net_hover: Option<netpage::Hit> }
+    net: netpage::State, net_data: netpage::Data, net_feed: Arc<AtomicBool>, net_hits: std::cell::RefCell<Vec<(f32, f32, f32, f32, netpage::Hit)>>, net_hover: Option<netpage::Hit>,
+    /// the Media page: its tab, the player's extras, the audio, the equaliser, the output list open,
+    /// its controls and the one hovered, the cover's colour
+    mp_tab: usize, mp_player: mediapage::Player, mp_sound: sound::Data, mp_eq: mediapage::Eq, mp_out_open: bool, mp_feed: Arc<AtomicBool>,
+    mp_hits: std::cell::RefCell<Vec<(f32, f32, f32, f32, mediapage::Hit)>>, mp_hover: Option<mediapage::Hit>, mp_tone: Option<(String, tiny_skia::Color)> }
 
 /// the settings, open
 struct SetWin { p: Panel, vals: settings::Vals, hits: Vec<(f32, f32, f32, f32, settings::Hit)>, hover: Option<settings::Hit> }
@@ -339,6 +345,7 @@ struct App {
     sound_tx: channel::Sender<sound::Data>,
     ping_tx: channel::Sender<f32>,
     net_tx: channel::Sender<netpage::Data>,
+    mp_tx: channel::Sender<(mediapage::Player, sound::Data)>,
     net_done_tx: channel::Sender<(String, bool, bool, i32, String)>,
     /// the screens' brightness as last set (0..1)
     brightness: Option<f32>,
@@ -416,6 +423,7 @@ fn main() {
     let (sound_tx, sound_rx) = channel::channel::<sound::Data>();
     let (ping_tx, ping_rx) = channel::channel::<f32>();
     let (net_tx, net_rx) = channel::channel::<netpage::Data>();
+    let (mp_tx, mp_rx) = channel::channel::<(mediapage::Player, sound::Data)>();
     let (net_done_tx, net_done_rx) = channel::channel::<(String, bool, bool, i32, String)>();
     let (bright_tx, bright_asks) = std::sync::mpsc::channel::<bright::Ask>();
     let (bright_lvl_tx, bright_lvl_rx) = channel::channel::<f32>();
@@ -489,6 +497,7 @@ fn main() {
         sound_tx,
         ping_tx,
         net_tx,
+        mp_tx,
         net_done_tx,
         brightness: None,
         avatar: avatar(),
@@ -496,6 +505,10 @@ fn main() {
         hidden_screens: bar_settings().1,
         qh: qh.clone(),
     };
+    // the Media page's player and audio
+    ev.handle().insert_source(mp_rx, |e, _, app: &mut App| {
+        if let channel::Event::Msg((pl, sd)) = e { if let Some(h) = &mut app.hub { if h.tab == 6 { h.mp_player = pl; h.mp_sound = sd; app.draw_hub(); } } }
+    }).expect("media page source");
     // the Network page's data, and a connection's end
     ev.handle().insert_source(net_rx, |e, _, app: &mut App| {
         if let channel::Event::Msg(d) = e { if let Some(h) = &mut app.hub { if h.tab == 5 && h.net_data != d { h.net_data = d; app.draw_hub(); } } }
@@ -511,6 +524,8 @@ fn main() {
     ev.handle().insert_source(sound_rx, |e, _, app: &mut App| {
         if let channel::Event::Msg(d) = e { if let Some(w) = &mut app.sound { if w.data != d { w.data = d; app.draw_sound(); } } }
     }).expect("sound source");
+    // the left/right balance, kept on the output it's set for (only when one is set)
+    balance::watch();
     // the network, the volume and the weather
     let (status_tx, status_rx) = channel::channel::<status::Status>();
     status::watch(status_tx);
@@ -542,6 +557,7 @@ fn main() {
             app.levels = v;
             for i in 0..app.bars.len() { app.draw_minis(i); }
             for i in 0..app.widgets.len() { if app.widgets[i].spec.kind == "media" && app.widgets[i].spec.face == "round" { app.draw_widget(i); } }
+            if app.hub.as_ref().is_some_and(|h| h.tab == 6 && h.mp_tab == 0) { app.draw_hub(); }
         }
     }).expect("levels source");
     // a song's lyrics found (or not)
@@ -640,7 +656,7 @@ fn main() {
             let m = match buf.trim() {
                 "launcher" => Ipc::List(launcher::Kind::Apps), "clipboard" => Ipc::List(launcher::Kind::Clipboard),
                 "emoji" => Ipc::List(launcher::Kind::Emoji), "power" => Ipc::List(launcher::Kind::Power), "keys" => Ipc::List(launcher::Kind::Keys), "windows" => Ipc::List(launcher::Kind::Windows),
-                "hub" => Ipc::Hub, "cc controls" => Ipc::Cc(0), "cc overview" => Ipc::Cc(1), "cc monitor" => Ipc::Cc(2), "cc gaming" => Ipc::Cc(3), "calendar" => Ipc::Cc(4), "network" => Ipc::Cc(5), "lock" => Ipc::Lock, "wallpaper" | "wallpapers" => Ipc::Wallpapers, "settings" => Ipc::Settings,
+                "hub" => Ipc::Hub, "cc controls" => Ipc::Cc(0), "cc overview" => Ipc::Cc(1), "cc monitor" => Ipc::Cc(2), "cc gaming" => Ipc::Cc(3), "calendar" => Ipc::Cc(4), "network" => Ipc::Cc(5), "media" => Ipc::Cc(6), "lock" => Ipc::Lock, "wallpaper" | "wallpapers" => Ipc::Wallpapers, "settings" => Ipc::Settings,
                 "brightness up" => Ipc::Brightness(bright::Ask::Up), "brightness down" => Ipc::Brightness(bright::Ask::Down),
                 b if b.starts_with("brightness ") => match b[11..].trim().parse() { Ok(n) => Ipc::Brightness(bright::Ask::Set(n)), Err(_) => continue },
                 _ => continue,
@@ -714,7 +730,8 @@ impl App {
         self.model.clock = clock;
         // (cava: while a song plays and the media mini bar, the record or the sound card shows)
         let wants = self.media.playing && (!self.media.title.is_empty() && self.bars.iter().any(|b| b.minis.get(2).is_some_and(|m| m.shown && !m.tucked))
-            || self.widgets.iter().any(|w| w.spec.kind == "media" && w.spec.face == "round") || self.sound.is_some());
+            || self.widgets.iter().any(|w| w.spec.kind == "media" && w.spec.face == "round") || self.sound.is_some()
+            || self.hub.as_ref().is_some_and(|h| h.tab == 6 && h.mp_tab == 0 && h.p.closing.is_none()));
         if wants && self.cava.is_none() { self.cava = cava::start(self.levels_tx.clone()); }
         if !wants && self.cava.is_some() { self.cava = None; self.levels.clear(); }
         for i in 0..self.bars.len() { self.draw(i); }
@@ -724,7 +741,7 @@ impl App {
         self.model.second = second;
         if tick || minute { self.draw_widgets(); }
         if minute { self.draw_hub(); }
-        if tick { self.draw_sys(); if self.hub.as_ref().is_some_and(|h| h.tab == 2) { self.draw_hub(); } }
+        if tick { self.draw_sys(); if self.hub.as_ref().is_some_and(|h| h.tab == 2 || h.tab == 6) { self.draw_hub(); } }
         if tick { for i in 0..self.lock.as_ref().map_or(0, |l| l.surfaces.len()) { self.draw_lock(i); } }
     }
 
@@ -1131,7 +1148,9 @@ impl App {
         } else { self.make_panel(output, "monolith-native-hub", Layer::Top, Anchor::empty(), (cc::W, cc::H), (0, 0), KeyboardInteractivity::OnDemand) };
         self.hub = Some(HubWin { p, hits: Vec::new(), hover: None, drag: None, last_set: Instant::now() - Duration::from_secs(1), uptime: cc::uptime(),
             tab: 0, clips: Vec::new(), info: Vec::new(), disks: Vec::new(), pings: Vec::new(), ping_feed: Arc::new(AtomicBool::new(false)), hold: None, hint: None, month: 0,
-            net: netpage::State::default(), net_data: netpage::Data::default(), net_feed: Arc::new(AtomicBool::new(false)), net_hits: std::cell::RefCell::new(Vec::new()), net_hover: None });
+            net: netpage::State::default(), net_data: netpage::Data::default(), net_feed: Arc::new(AtomicBool::new(false)), net_hits: std::cell::RefCell::new(Vec::new()), net_hover: None,
+            mp_tab: 0, mp_player: mediapage::Player::default(), mp_sound: sound::Data::default(), mp_eq: mediapage::Eq::default(), mp_out_open: false, mp_feed: Arc::new(AtomicBool::new(false)),
+            mp_hits: std::cell::RefCell::new(Vec::new()), mp_hover: None, mp_tone: None });
         self.hub_feed.store(false, Ordering::Relaxed);
         self.hub_feed = Arc::new(AtomicBool::new(true));
         hub::watch(self.hub_tx.clone(), self.hub_feed.clone());
@@ -1139,11 +1158,13 @@ impl App {
 
     fn close_hub(&mut self) {
         if let Some(h) = &mut self.hub {
-            if h.p.closing.is_none() { h.p.closing = Some(Instant::now()); h.hover = None; h.ping_feed.store(false, Ordering::Relaxed); h.net_feed.store(false, Ordering::Relaxed); self.hub_feed.store(false, Ordering::Relaxed); self.draw_hub(); }
+            if h.p.closing.is_none() { h.p.closing = Some(Instant::now()); h.hover = None; h.ping_feed.store(false, Ordering::Relaxed); h.net_feed.store(false, Ordering::Relaxed); h.mp_feed.store(false, Ordering::Relaxed); self.hub_feed.store(false, Ordering::Relaxed); self.draw_hub(); }
         }
     }
 
     fn draw_hub(&mut self) {
+        let mline = self.lyric_now();
+        let mbal = self.mp_balance();
         let Some(h) = &mut self.hub else { return };
         if !h.p.configured { return; }
         let progress = h.p.progress(hub::OPEN_MS, hub::CLOSE_MS);
@@ -1180,7 +1201,27 @@ impl App {
             }
             h.net_hits.borrow_mut().clear();
         }
-        let view = cc::View { net: (h.tab == 5).then_some((&h.net_data, &h.net, &h.net_hits, h.net_hover.as_ref())), month: h.month, hold: level, hint, data: &self.hub_data, dnd: self.dnd, hover: h.hover, drag: h.drag, brightness: self.brightness.unwrap_or(0.5), avatar: self.avatar.as_ref(), user: &user, date: &date, uptime: &h.uptime, layout: &layout, tab: h.tab, extra, gaming: &gaming, awake: self.awake };
+        if h.tab == 6 {
+            // (with a song or without: the page's size; the cover's colour worked out once a cover)
+            let want = cc::media_height(!self.media.title.is_empty());
+            if want != h.p.size.1 {
+                let screen = self.bars.iter().find(|b| b.output == h.p.output).map(|b| b.wall.size).unwrap_or((0, 0));
+                h.p.size.1 = want;
+                h.p.configured = false;
+                h.p.layer.set_size(h.p.size.0, want);
+                if screen.0 > 0 { h.p.layer.set_margin((screen.1 as i32 - want as i32) / 2, 0, 0, (screen.0 as i32 - h.p.size.0 as i32) / 2); }
+                h.p.layer.commit();
+                return;
+            }
+            let art_key = self.media_art.as_ref().map(|a| a.0.clone()).unwrap_or_default();
+            if h.mp_tone.as_ref().is_none_or(|t| t.0 != art_key) { h.mp_tone = Some((art_key, mediapage::tone(self.media_art.as_ref().map(|a| &a.1), self.painter.colors.accent))); }
+            h.mp_hits.borrow_mut().clear();
+        }
+        let mpos = self.media.pos + if self.media.playing { self.media_at.elapsed().as_secs_f64() } else { 0.0 };
+        let mv = (h.tab == 6).then(|| mediapage::View { media: &self.media, pos: mpos.min(if self.media.len > 0.0 { self.media.len } else { f64::MAX }), art: self.media_art.as_ref().map(|a| &a.1),
+            tone: h.mp_tone.as_ref().map_or(self.painter.colors.accent, |t| t.1), player: &h.mp_player, sound: &h.mp_sound, eq: &h.mp_eq, tab: h.mp_tab, lyrics: &self.lyrics, line: mline,
+            levels: &self.levels, balance: mbal, out_open: h.mp_out_open, hover: h.mp_hover.as_ref() });
+        let view = cc::View { media: mv.map(|m| (m, &h.mp_hits)), net: (h.tab == 5).then_some((&h.net_data, &h.net, &h.net_hits, h.net_hover.as_ref())), month: h.month, hold: level, hint, data: &self.hub_data, dnd: self.dnd, hover: h.hover, drag: h.drag, brightness: self.brightness.unwrap_or(0.5), avatar: self.avatar.as_ref(), user: &user, date: &date, uptime: &h.uptime, layout: &layout, tab: h.tab, extra, gaming: &gaming, awake: self.awake };
         h.hits = cc::paint(&mut self.painter, canvas, w as u32, hh as u32, sc as f32, progress, &view);
         let s = h.p.layer.wl_surface();
         s.set_buffer_scale(sc);
@@ -1221,15 +1262,27 @@ impl App {
                 std::thread::sleep(Duration::from_secs(3));
             });
         }
-        // (the Network page: its data read while it shows)
+        // (the Network page: its data read while it shows; the Media page's, a second apart)
         h.net_feed.store(false, Ordering::Relaxed);
+        h.mp_feed.store(false, Ordering::Relaxed);
+        if t == 6 {
+            h.mp_eq = mediapage::eq_read();
+            h.mp_out_open = false;
+            let feed = Arc::new(AtomicBool::new(true));
+            h.mp_feed = feed.clone();
+            let tx = self.mp_tx.clone();
+            std::thread::spawn(move || while feed.load(Ordering::Relaxed) {
+                if tx.send((mediapage::player_read(), sound::read())).is_err() { return; }
+                for _ in 0..10 { if !feed.load(Ordering::Relaxed) { return; } std::thread::sleep(Duration::from_millis(100)); }
+            });
+        }
         if t == 5 {
             h.net = netpage::State::default();
             let feed = Arc::new(AtomicBool::new(true));
             h.net_feed = feed.clone();
             netpage::watch(self.net_tx.clone(), feed);
         }
-        let want = if t == 5 { cc::net_height(200.0) } else { cc::height(t) };
+        let want = match t { 5 => cc::net_height(200.0), 6 => cc::media_height(!self.media.title.is_empty()), _ => cc::height(t) };
         let ww = cc::width(t);
         if t == 4 { h.month = 0; }
         let screen = self.bars.iter().find(|b| b.output == h.p.output).map(|b| b.wall.size).unwrap_or((0, 0));
@@ -1263,6 +1316,52 @@ impl App {
                 if !b.profile.is_empty() { hub::act("powerprofilesctl", vec!["set".into(), b.profile.clone()]); self.hub_data.profile = b.profile; }
             }
             settings::write("gaming.session", serde_json::Value::Null);
+        }
+        self.draw_hub();
+    }
+
+    // ── the Media page ──
+
+    fn mp_balance(&self) -> f64 {
+        self.hub.as_ref().and_then(|h| h.mp_sound.sink.clone()).map_or(0.0, |n| balance::value(&n))
+    }
+
+    fn press_media(&mut self, hit: mediapage::Hit, r: (f32, f32, f32, f32), x: f64, y: f64) {
+        use mediapage::Hit::*;
+        let frac = (((x as f32) - r.0) / r.2).clamp(0.0, 1.0);
+        let Some(h) = &mut self.hub else { return };
+        let pc = |a: &[&str]| hub::act("playerctl", a.iter().map(|x| x.to_string()).collect());
+        match hit {
+            Tab(t) => { h.mp_tab = t; h.mp_out_open = false; }
+            Shuffle => { pc(&["shuffle", "toggle"]); if let Some(sh) = &mut h.mp_player.shuffle { *sh = !*sh; } }
+            Prev => pc(&["previous"]),
+            Next => pc(&["next"]),
+            Play => { pc(&["play-pause"]); self.media.playing = !self.media.playing; self.media_at = Instant::now(); }
+            Repeat => {
+                let next = match h.mp_player.looping.as_deref() { Some("None") => "Playlist", Some("Playlist") => "Track", _ => "None" };
+                pc(&["loop", next]);
+                h.mp_player.looping = Some(next.into());
+            }
+            Seek => { if self.media.len > 0.0 { let t = self.media.len * frac as f64; pc(&["position", &format!("{t:.1}")]); self.media.pos = t; self.media_at = Instant::now(); } }
+            Output => { if h.mp_tab == 1 { h.mp_out_open = !h.mp_out_open; } else { h.mp_tab = 1; } }
+            Player => {}
+            EqToggle => { h.mp_eq.enabled = !h.mp_eq.enabled; mediapage::eq_apply(&h.mp_eq); }
+            Preset(i) => { let (name, g) = mediapage::PRESETS[i]; h.mp_eq.gains = g; h.mp_eq.preset = name.into(); h.mp_eq.enabled = true; mediapage::eq_apply(&h.mp_eq); }
+            Band(i) => {
+                // (from the band's middle: up to +12, down to −12, half steps)
+                let mid = r.1 + r.3 / 2.0;
+                let g = (((mid - y as f32) / (r.3 / 2.0) * 12.0 * 2.0).round() / 2.0).clamp(-12.0, 12.0);
+                h.mp_eq.gains[i] = g;
+                h.mp_eq.preset = "Custom".into();
+                h.mp_eq.enabled = true;
+                mediapage::eq_apply(&h.mp_eq);
+            }
+            OutPick(i) => { if let Some(d) = h.mp_sound.sinks.get(i).cloned() { sound::act(vec!["set-default-sink".into(), d.name.clone()]); h.mp_sound.sink = Some(d.name); } h.mp_out_open = false; }
+            Volume => { sound::act(vec!["set-sink-volume".into(), "@DEFAULT_SINK@".into(), format!("{}%", (frac * 100.0).round())]); if let Some(n) = h.mp_sound.sink.clone() { if let Some(d) = h.mp_sound.sinks.iter_mut().find(|d| d.name == n) { d.vol = frac; d.muted = false; } } }
+            VolIcon => { sound::act(vec!["set-sink-mute".into(), "@DEFAULT_SINK@".into(), "toggle".into()]); }
+            Balance => { if let Some(n) = h.mp_sound.sink.clone() { let b = frac as f64 * 2.0 - 1.0; balance::set(&n, if (frac - 0.5).abs() < 0.03 { 0.0 } else { b }); } }
+            BalIcon => { if let Some(n) = h.mp_sound.sink.clone() { balance::set(&n, 0.0); } }
+            PickLyrics => { let (m, tx) = (self.media.clone(), self.lyrics_tx.clone()); std::thread::spawn(move || { if lyrics::pick(&m) { let _ = tx.send(lyrics::fetch(&m)); } }); }
         }
         self.draw_hub();
     }
@@ -2432,6 +2531,10 @@ impl PointerHandler for App {
                             self.close_menu();
                         }
                     }
+                    else if on_hub && self.hub.as_ref().is_some_and(|h| h.tab == 6) {
+                        let hit = self.hub.as_ref().and_then(|h| h.mp_hits.borrow().iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| (t.4.clone(), (t.0, t.1, t.2, t.3))));
+                        match hit { Some((m, r)) => self.press_media(m, r, x, y), None => { if self.hub.as_ref().is_some_and(|h| h.mp_out_open) { if let Some(h) = &mut self.hub { h.mp_out_open = false; } self.draw_hub(); } else if let Some(hit) = self.hub_hit(x, y) { self.press_hub(hit, x); } } }
+                    }
                     else if on_hub && self.hub.as_ref().is_some_and(|h| h.tab == 5) {
                         let hit = self.hub.as_ref().and_then(|h| h.net_hits.borrow().iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4.clone()));
                         match hit { Some(n) => self.press_net(n), None => { if let Some(hit) = self.hub_hit(x, y) { self.press_hub(hit, x); } } }
@@ -2483,7 +2586,8 @@ impl PointerHandler for App {
                             Some((desk::Hit::Clock, out)) => { if self.hub.as_ref().is_none_or(|h| h.p.closing.is_some()) { self.toggle_hub(&out); } self.hub_tab(4); }
                             Some((desk::Hit::Net, out)) => { if self.hub.as_ref().is_none_or(|h| h.p.closing.is_some()) { self.toggle_hub(&out); } self.hub_tab(5); }
                             Some((desk::Hit::Stats | desk::Hit::Notes | desk::Hit::Sound, out)) => self.toggle_hub(&out),
-                            Some((desk::Hit::Power, out)) | Some((desk::Hit::Media, out)) => self.toggle_hub(&out),
+                            Some((desk::Hit::Power, out)) => self.toggle_hub(&out),
+                            Some((desk::Hit::Media, out)) => { if self.hub.as_ref().is_none_or(|h| h.p.closing.is_some()) { self.toggle_hub(&out); } self.hub_tab(6); }
                             Some((desk::Hit::Start, out)) => self.toggle_launcher(&out, launcher::Kind::Apps),
                             Some((desk::Hit::Tray(i), _)) => self.tray_click(i, false, x, y),
                             Some((desk::Hit::App(i), _)) => {
@@ -2536,7 +2640,8 @@ impl PointerHandler for App {
                         if let Some((i, _)) = self.hub.as_ref().and_then(|h| h.drag) { if let Some(v) = self.level_at(i, x) { self.set_level(i, v, false); } continue; }
                         let hit = self.hub_hit(x, y);
                         let nh = self.hub.as_ref().filter(|h| h.tab == 5).and_then(|h| h.net_hits.borrow().iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4.clone()));
-                        if let Some(h) = &mut self.hub { if h.hover != hit || h.net_hover != nh { h.hover = hit; h.net_hover = nh; self.draw_hub(); } }
+                        let mh = self.hub.as_ref().filter(|h| h.tab == 6).and_then(|h| h.mp_hits.borrow().iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4.clone()));
+                        if let Some(h) = &mut self.hub { if h.hover != hit || h.net_hover != nh || h.mp_hover != mh { h.hover = hit; h.net_hover = nh; h.mp_hover = mh; self.draw_hub(); } }
                     } else if on_launcher {
                         let row = launcher_row(self);
                         if let Some(l) = &mut self.launcher { if l.hover != row { l.hover = row; self.draw_launcher(); } }

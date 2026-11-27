@@ -41,7 +41,10 @@ pub enum Hit { Tile(usize), Level(usize), LevelIcon(usize), Tab(usize), Prev, Pl
 pub const GAME_W: u32 = (960.0 + 2.0 * PAD) as u32 + 1;
 
 /// a page's width (the shell's hub pages each have theirs): 3 Gaming, 4 Calendar
-pub fn width(tab: usize) -> u32 { match tab { 3 => GAME_W, 4 => (780.0 + 2.0 * PAD) as u32 + 1, 5 => crate::netpage::W, _ => W } }
+pub fn width(tab: usize) -> u32 { match tab { 3 => GAME_W, 4 => (780.0 + 2.0 * PAD) as u32 + 1, 5 => crate::netpage::W, 6 => crate::mediapage::W, _ => W } }
+
+/// the Media page's height (with a song, or not)
+pub fn media_height(playing: bool) -> u32 { (NAV_Y + crate::mediapage::page_h(playing) + 10.0).ceil() as u32 }
 
 /// the Network page's height for its content (the shell caps the page at 600)
 pub fn net_height(content: f32) -> u32 { (NAV_Y + content.min(600.0) + 10.0).ceil() as u32 }
@@ -73,6 +76,8 @@ pub struct View<'a> {
     /// the Calendar page's month (0: this one)
     pub month: i32,
     /// the Network page: its data, state, where its controls went, the one hovered
+    /// the Media page: what it shows, where its controls went
+    pub media: Option<(crate::mediapage::View<'a>, &'a std::cell::RefCell<Vec<(f32, f32, f32, f32, crate::mediapage::Hit)>>)>,
     pub net: Option<(&'a crate::netpage::Data, &'a crate::netpage::State, &'a std::cell::RefCell<Vec<(f32, f32, f32, f32, crate::netpage::Hit)>>, Option<&'a crate::netpage::Hit>)>,
 }
 
@@ -176,10 +181,18 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let y0 = dy;
     // the header: the page's icon on the accent, its name
     let gaming_page = v.tab == 3;
-    let (pic, name) = match v.tab { 3 => ("sports_esports", "Gaming"), 4 => ("calendar_month", "Calendar"), 5 => ("wifi", "Network"), _ => ("page_info", "Control center") };
+    let (pic, name) = match v.tab { 3 => ("sports_esports", "Gaming"), 4 => ("calendar_month", "Calendar"), 5 => ("wifi", "Network"), 6 => ("music_note", "Media"), _ => ("page_info", "Control center") };
     Painter::pill(pm, 19.0 * s, (y0 + 19.0) * s, 32.0 * s, 32.0 * s, 8.0 * s, accent);
     glyph_f(p, pm, pic, 35.0, y0 + 35.0, 20.0, on_accent, s, true);
     p.text_k(pm, name, 57.0 * s, (y0 + 35.0) * s, 18.0 * s, text, 0);
+    if v.tab == 6 {
+        if let Some((mv, mh)) = &v.media { crate::mediapage::draw(p, pm, y0 + NAV_Y, s, (wf, hf), mv, &mut mh.borrow_mut()); }
+        if progress < 0.999 {
+            let k = (progress.clamp(0.0, 1.0) * 255.0) as u32;
+            for b in pm.data_mut().iter_mut() { *b = (*b as u32 * k / 255) as u8; }
+        }
+        return hits;
+    }
     if v.tab == 5 {
         // (the Network page draws itself, into its own hits; cut at the page's bottom)
         if let Some((d, st, nh, nhov)) = v.net {

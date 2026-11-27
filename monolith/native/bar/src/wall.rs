@@ -51,3 +51,12 @@ pub fn render(path: &PathBuf, w: u32, h: u32) -> Option<Vec<u8>> {
     for px in v.chunks_exact_mut(4) { px.swap(0, 2); }
     Some(v)
 }
+
+/// a picture drawn small (`w` x `h`, cropped to fill): the blurred washes are these drawn big
+pub fn render_pixmap(src: &Pixmap, w: u32, h: u32) -> Option<Pixmap> {
+    let mut out = Pixmap::new(w, h)?;
+    let k = (w as f32 / src.width() as f32).max(h as f32 / src.height() as f32);
+    let (dx, dy) = ((w as f32 - src.width() as f32 * k) / 2.0, (h as f32 - src.height() as f32 * k) / 2.0);
+    out.draw_pixmap(0, 0, src.as_ref(), &PixmapPaint { quality: FilterQuality::Bicubic, ..Default::default() }, Transform::from_row(k, 0.0, 0.0, k, dx, dy), None);
+    Some(out)
+}
