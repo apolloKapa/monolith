@@ -16,6 +16,8 @@ mod deskwin;
 mod nightlight;
 mod playlist;
 mod polkit;
+mod prefs;
+mod prefs_data;
 mod updates;
 mod wellbeing;
 mod cava;
@@ -187,7 +189,7 @@ struct HubWin { p: Panel, hits: Vec<(f32, f32, f32, f32, cc::Hit)>, hover: Optio
     mp_hits: std::cell::RefCell<Vec<(f32, f32, f32, f32, mediapage::Hit)>>, mp_hover: Option<mediapage::Hit>, mp_tone: Option<(String, tiny_skia::Color)> }
 
 /// the settings, open
-struct SetWin { p: Panel, vals: settings::Vals, hits: Vec<(f32, f32, f32, f32, settings::Hit)>, hover: Option<settings::Hit> }
+struct SetWin { p: Panel, st: prefs::Prefs, hits: Vec<(f32, f32, f32, f32, prefs::Hit)>, h: u32 }
 
 /// a desktop widget's surface
 struct WidgetWin {
@@ -1865,7 +1867,7 @@ impl App {
     /// Settings: the Quickshell shell's, as a helper; without one, this shell's own few
     fn open_settings(&mut self, output: &wl_output::WlOutput, section: &str) {
         self.close_hub(); self.close_launcher();
-        if !self.helpers.open("settings", section) { self.toggle_settings(output); }
+        self.show_settings(output, section);
     }
 
     /// every second: helpers reaped, the services helper kept, screen time, updates, the playlist
@@ -2175,10 +2177,17 @@ impl App {
 
     fn toggle_settings(&mut self, output: &wl_output::WlOutput) {
         if self.settings_win.as_ref().is_some_and(|w| w.p.closing.is_none()) { self.close_settings(); return; }
-        if let Some(w) = &mut self.settings_win { w.p.gone(); }
+        self.show_settings(output, "");
+    }
+
+    /// Settings, native, at a page (a tab id, "" the first)
+    fn show_settings(&mut self, output: &wl_output::WlOutput, at: &str) {
+        if let Some(w) = &mut self.settings_win { if w.p.closing.is_none() { w.st = prefs::Prefs::new(at); self.draw_settings(); return; } w.p.gone(); }
         self.close_hub(); self.close_launcher(); self.close_picker();
-        let p = self.make_panel(output, "monolith-native-settings", Layer::Overlay, Anchor::empty(), (settings::W, settings::H), (0, 0), KeyboardInteractivity::OnDemand);
-        self.settings_win = Some(SetWin { p, vals: settings::read(), hits: Vec::new(), hover: None });
+        let sh = self.outputs.info(output).and_then(|i| i.logical_size).map_or(1080, |(_, h)| h.max(400) as u32);
+        let h = prefs::H.min(sh.saturating_sub(120)).max(360);
+        let p = self.make_panel(output, "monolith-native-settings", Layer::Overlay, Anchor::empty(), (prefs::W, h), (0, 0), KeyboardInteractivity::OnDemand);
+        self.settings_win = Some(SetWin { p, st: prefs::Prefs::new(at), hits: Vec::new(), h });
     }
 
     fn close_settings(&mut self) {
@@ -2191,10 +2200,10 @@ impl App {
         let progress = w.p.progress(150.0, 110.0);
         if w.p.closing.is_some() && progress <= 0.0 { w.p.gone(); self.settings_win = None; return; }
         let sc = w.p.scale;
-        let (pw, ph) = (settings::W as i32 * sc, settings::H as i32 * sc);
+        let (pw, ph) = (prefs::W as i32 * sc, w.h as i32 * sc);
+        if w.p.pool.len() < (pw * ph * 4) as usize { w.p.pool.resize((pw * ph * 4) as usize * 2).ok(); }
         let Ok((buffer, canvas)) = w.p.pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Argb8888) else { return };
-        let view = settings::View { vals: &w.vals, hover: w.hover, memory_mb: settings::memory_mb() };
-        w.hits = settings::paint(&mut self.painter, canvas, pw as u32, ph as u32, sc as f32, progress, &view);
+        w.hits = prefs::paint(&mut self.painter, canvas, pw as u32, ph as u32, sc as f32, progress, &mut w.st);
         let s = w.p.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, pw, ph);
@@ -2202,28 +2211,52 @@ impl App {
         if buffer.attach_to(s).is_ok() { w.p.layer.commit(); }
     }
 
-    fn settings_hit(&self, x: f64, y: f64) -> Option<settings::Hit> {
+    fn settings_hit(&self, x: f64, y: f64) -> Option<prefs::Hit> {
         let w = self.settings_win.as_ref()?;
         let (x, y) = (x as f32, y as f32);
-        w.hits.iter().find(|h| x >= h.0 && x <= h.0 + h.2 && y >= h.1 && y <= h.1 + h.3).map(|h| h.4)
+        w.hits.iter().find(|h| x >= h.0 && x <= h.0 + h.2 && y >= h.1 && y <= h.1 + h.3).map(|h| h.4.clone())
     }
 
-    fn press_settings(&mut self, hit: settings::Hit) {
-        use settings::Hit;
-        match hit {
-            Hit::Close => { self.close_settings(); return; }
-            Hit::Wallpaper => { let out = self.settings_win.as_ref().map(|w| w.p.output.clone()); self.close_settings(); if let Some(o) = out { self.toggle_picker(&o); } return; }
-            // (the Quickshell shell again: `monolith native off` restarts into it)
-            Hit::Quickshell => { let _ = std::process::Command::new("setsid").args(["-f", "monolith", "native", "off"]).spawn(); return; }
-            _ => {}
-        }
+    fn press_settings(&mut self, hit: prefs::Hit) {
         let Some(w) = &mut self.settings_win else { return };
-        if let Some((key, value)) = settings::apply(&mut w.vals, hit) {
-            settings::write(key, value);
-            self.wall_stamp = wall::stamp();
-            if key.starts_with("idle.") { self.setup_idle(); }
-            if key == "notifications.dnd" { let on = self.settings_win.as_ref().is_some_and(|w| w.vals.dnd); self.set_dnd(on); }
+        let d = w.st.press(hit);
+        self.settings_do(d);
+    }
+
+    /// what the native Settings asked for: a setting written (and acted on), a button's action
+    fn settings_do(&mut self, d: prefs::Do) {
+        match d {
+            prefs::Do::Nothing => {}
+            prefs::Do::Close => { self.close_settings(); return; }
+            prefs::Do::Write(key, value) => {
+                settings::write(key, value.clone());
+                // (what needs more than the next look at the settings: now)
+                if key.starts_with("idle.") { self.setup_idle(); }
+                if key == "notifications.dnd" { self.set_dnd(value.as_bool() == Some(true)); }
+                if key.starts_with("nightlight.") { self.nightlight.tick(self.status.weather.as_ref()); }
+                if key.starts_with("theme.") || key.starts_with("apps.") || key.starts_with("wallpaper.") { self.makepal.request(); }
+                if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+            }
+            prefs::Do::Act(a) => {
+                let out = self.settings_win.as_ref().map(|w| w.p.output.clone());
+                match a {
+                    "updates.check" => self.updates.check_now(),
+                    "wallpaper.pick" => { self.close_settings(); if let Some(o) = out { self.toggle_picker(&o); } return; }
+                    "wallpaper.next" => { let sc: Vec<String> = self.bars.iter().map(|b| b.name.clone()).collect(); self.playlist.next_now(&sc); }
+                    "lock" => { self.close_settings(); self.lock_now(); return; }
+                    _ => {}
+                }
+            }
+            // (not ported yet: that page in the Quickshell shell's Settings)
+            prefs::Do::Classic(tab) => { self.close_settings(); if !self.helpers.open("settings", &tab) { notify_missing("settings"); } return; }
         }
+        self.draw_settings();
+    }
+
+    fn settings_key(&mut self, e: &KeyEvent) {
+        let Some(w) = &mut self.settings_win else { return };
+        let d = w.st.key(e.keysym, e.utf8.as_deref());
+        self.settings_do(d);
         self.draw_settings();
     }
 
@@ -2878,6 +2911,7 @@ impl KeyboardHandler for App {
         else if self.polkit_win.is_some() { self.polkit_key(&e); }
         else if self.picker.is_some() { self.picker_key(&e); }
         else if self.launcher.is_some() { self.launcher_key(&e); }
+        else if self.settings_win.as_ref().is_some_and(|w| w.p.closing.is_none()) { self.settings_key(&e); }
         else if self.hub.as_ref().is_some_and(|h| h.tab == 5 && h.net.asking && h.net.open.is_some()) { self.net_key(&e); }
         else if e.keysym == Keysym::Escape { self.close_hub(); self.close_menu(); self.close_settings(); self.close_notes(); self.close_sys(); self.close_sound(); }
     }
@@ -2885,6 +2919,7 @@ impl KeyboardHandler for App {
         if self.lock.is_some() { if e.keysym == Keysym::BackSpace { self.lock_key(&e); } }
         else if self.picker.is_some() { self.picker_key(&e); }
         else if self.launcher.is_some() { self.launcher_key(&e); }
+        else if self.settings_win.as_ref().is_some_and(|w| w.p.closing.is_none()) && e.keysym == Keysym::BackSpace { self.settings_key(&e); }
     }
     fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: KeyEvent) {}
     fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: Modifiers, _: RawModifiers, _: u32) {}
@@ -3087,7 +3122,7 @@ impl PointerHandler for App {
                         if let Some(l) = &mut self.launcher { if l.hover != row { l.hover = row; self.draw_launcher(); } }
                     } else if on_settings {
                         let h = self.settings_hit(x, y);
-                        if let Some(w) = &mut self.settings_win { if w.hover != h { w.hover = h; self.draw_settings(); } }
+                        if let Some(w) = &mut self.settings_win { if w.st.hover != h { w.st.hover = h; self.draw_settings(); } }
                     } else if let Some(wi) = on_widget {
                         let b = self.widgets[wi].buttons.iter().find(|b| (x as f32) >= b.0 && (x as f32) <= b.0 + b.2 && (y as f32) >= b.1 && (y as f32) <= b.1 + b.3).map(|b| b.4);
                         if self.widgets[wi].hover != b { self.widgets[wi].hover = b; self.draw_widget(wi); }
@@ -3109,6 +3144,16 @@ impl PointerHandler for App {
                     if on_hub { if let Some(h) = &mut self.hub { if h.hover.is_some() && h.drag.is_none() { h.hover = None; self.draw_hub(); } } }
                     if on_launcher { if let Some(l) = &mut self.launcher { l.hover = None; } self.draw_launcher(); }
                     if on_popups { if let Some(p) = &mut self.popups { p.hover = None; } self.draw_popups(); }
+                }
+                PointerEventKind::Axis { vertical, .. } if on_settings => {
+                    let dy = if vertical.absolute != 0.0 { vertical.absolute as f32 } else { vertical.discrete as f32 * 15.0 };
+                    let over = self.settings_hit(x, y);
+                    if let Some(w) = &mut self.settings_win {
+                        // (over a number: a step; else the list scrolls)
+                        let d = match &over { Some(h @ (prefs::Hit::Less(_) | prefs::Hit::More(_))) => w.st.wheel_number(h, dy < 0.0), _ => { w.st.wheel(x as f32, dy * 2.0); prefs::Do::Nothing } };
+                        self.settings_do(d);
+                    }
+                    self.draw_settings();
                 }
                 PointerEventKind::Axis { vertical, .. } if on_picker => {
                     if let Some(pk) = &mut self.picker {

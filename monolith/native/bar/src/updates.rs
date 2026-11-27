@@ -27,6 +27,9 @@ pub fn update() {
 }
 
 impl Updates {
+    /// looked for now (Settings → Updates & about: Check)
+    pub fn check_now(&mut self) { self.next = Instant::now(); self.tick(); }
+
     pub fn new() -> Updates { Updates { next: Instant::now() + Duration::from_secs(60) } }
 
     /// looked at every second: due, it checks on a thread

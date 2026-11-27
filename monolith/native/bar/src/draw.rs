@@ -65,10 +65,10 @@ fn shell_font() -> String {
 impl Painter {
     pub fn new() -> Self {
         let home = std::env::var("HOME").unwrap_or_default();
-        let icons = [
-            std::env::var("MONOLITH_ICON_FONT").unwrap_or_default(),
-            format!("{home}/.local/share/monolith/shell/fonts/MonolithSymbols-Rounded.ttf"),
-        ].into_iter().find_map(|p| load(&p));
+        // (the icon font is part of the program: it needs nothing of the Quickshell shell's)
+        let _ = &home;
+        let icons = std::env::var("MONOLITH_ICON_FONT").ok().and_then(|p| load(&p))
+            .or_else(|| Font::from_bytes(&include_bytes!("../fonts/MonolithSymbols-Rounded.ttf")[..], FontSettings::default()).ok());
         Painter {
             font: font_file(&format!("{}:weight=medium", shell_font())).and_then(|p| load(&p)),
             icons,
