@@ -287,11 +287,11 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Windows", key: "border:active:mode", def: Lit::S("solid"), icon: "border_color", title: "The focused window's border", desc: "One colour, or fading from one to another", ctl: Ctl::Choice(&[(Lit::S("solid"), "Solid"), (Lit::S("fade"), "Fade")]), show: Show::Niri },
     Row { page: "Windows", key: "border:active:a", def: Lit::S(""), icon: "palette", title: "The focused window's border", desc: "Its colour (like #ffffff)", ctl: Ctl::Field { placeholder: "#ffffff" }, show: Show::Niri },
     Row { page: "Windows", key: "border:active:b", def: Lit::S(""), icon: "gradient", title: "Fades to", desc: "The colour it fades to (like #8888ff)", ctl: Ctl::Field { placeholder: "#8888ff" }, show: Show::All(&[Show::Niri, Show::NiriHas("layout/border|active-gradient")]) },
-    Row { page: "Windows", key: "border:active:angle", def: Lit::N(180.0), icon: "rotate_right", title: "Fades to", desc: "The direction it fades in", ctl: Ctl::Number { from: 0.0, to: 345.0, step: 15.0, scale: 1.0, unit: "°", zero: "" }, show: Show::All(&[Show::Niri, Show::NiriHas("layout/border|active-gradient")]) },
+    Row { page: "Windows", key: "border:active:angle", def: Lit::N(180.0), icon: "rotate_right", title: "Fade direction", desc: "The direction it fades in", ctl: Ctl::Number { from: 0.0, to: 345.0, step: 15.0, scale: 1.0, unit: "°", zero: "" }, show: Show::All(&[Show::Niri, Show::NiriHas("layout/border|active-gradient")]) },
     Row { page: "Windows", key: "border:inactive:mode", def: Lit::S("solid"), icon: "border_color", title: "Other windows' borders", desc: "One colour, or fading from one to another", ctl: Ctl::Choice(&[(Lit::S("solid"), "Solid"), (Lit::S("fade"), "Fade")]), show: Show::Niri },
     Row { page: "Windows", key: "border:inactive:a", def: Lit::S(""), icon: "palette", title: "Other windows' borders", desc: "Its colour (like #ffffff)", ctl: Ctl::Field { placeholder: "#ffffff" }, show: Show::Niri },
     Row { page: "Windows", key: "border:inactive:b", def: Lit::S(""), icon: "gradient", title: "Fades to", desc: "The colour it fades to (like #8888ff)", ctl: Ctl::Field { placeholder: "#8888ff" }, show: Show::All(&[Show::Niri, Show::NiriHas("layout/border|inactive-gradient")]) },
-    Row { page: "Windows", key: "border:inactive:angle", def: Lit::N(180.0), icon: "rotate_right", title: "Fades to", desc: "The direction it fades in", ctl: Ctl::Number { from: 0.0, to: 345.0, step: 15.0, scale: 1.0, unit: "°", zero: "" }, show: Show::All(&[Show::Niri, Show::NiriHas("layout/border|inactive-gradient")]) },
+    Row { page: "Windows", key: "border:inactive:angle", def: Lit::N(180.0), icon: "rotate_right", title: "Fade direction", desc: "The direction it fades in", ctl: Ctl::Number { from: 0.0, to: 345.0, step: 15.0, scale: 1.0, unit: "°", zero: "" }, show: Show::All(&[Show::Niri, Show::NiriHas("layout/border|inactive-gradient")]) },
     Row { page: "Idle", key: "lock:perScreen", def: Lit::B(false), icon: "monitor", title: "Each screen its own lock screen", desc: "Every screen its own widgets and its own place for the password box (arranged in the lock screen's editor)", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Devices", key: "", def: Lit::Null, icon: "videocam", title: "Look through the camera", desc: "Opens your camera's picture in a window (mpv or ffplay)", ctl: Ctl::Button { label: "Show", act: "camera" }, show: Show::Always },
     Row { page: "General", key: "lyrics.online", def: Lit::B(true), icon: "lyrics", title: "Lyrics from the internet", desc: "The song's name goes to lrclib.net to find its lyrics", ctl: Ctl::Toggle, show: Show::Always },
@@ -474,7 +474,7 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
     }
     if page == "BarScreens" {
         // (each screen: the bar on it, the dock on it)
-        let names: Vec<String> = std::process::Command::new("niri").args(["msg", "-j", "outputs"]).output().ok().and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
+        let names: Vec<String> = Some(outputs())
             .and_then(|v| v.as_object().map(|m| { let mut k: Vec<String> = m.keys().cloned().collect(); k.sort(); k })).unwrap_or_default();
         let mut out = Vec::new();
         for n in names {
@@ -505,14 +505,14 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
         }
         return out;
     }
-    if page != "Display" || crate::hypr::here() { return Vec::new(); }
+    if page != "Display" { return Vec::new(); }
     let mut first = Vec::new();
     if Arr::count_on() > 1 {
         first.push(intern_row(Row { page: "Display", key: "arrange", def: Lit::Null, icon: "drag_pan", title: "Arrangement", desc: "Drag a screen to move it: it settles against the others", ctl: Ctl::Arrange, show: Show::Always }));
-        first.push(intern_row(Row { page: "Display", key: "", def: Lit::Null, icon: "screen_share", title: "Mirror", desc: "niri can't mirror screens yet", ctl: Ctl::Info, show: Show::Always }));
+        if !crate::hypr::here() { first.push(intern_row(Row { page: "Display", key: "", def: Lit::Null, icon: "screen_share", title: "Mirror", desc: "niri can't mirror screens yet", ctl: Ctl::Info, show: Show::Always })); }
     }
-    let Ok(o) = std::process::Command::new("niri").args(["msg", "-j", "outputs"]).stderr(std::process::Stdio::null()).output() else { return Vec::new() };
-    let Ok(v) = serde_json::from_slice::<Value>(&o.stdout) else { return Vec::new() };
+    let v = outputs();
+    if !v.is_object() { return Vec::new(); }
     let mut names: Vec<&String> = v.as_object().map(|m| m.keys().collect()).unwrap_or_default();
     names.sort();
     let mut out = Vec::new();
@@ -575,7 +575,7 @@ pub struct Arr {
 
 impl Arr {
     fn outputs() -> Value {
-        std::process::Command::new("niri").args(["msg", "-j", "outputs"]).stderr(std::process::Stdio::null()).output().ok().and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).unwrap_or_default()
+        outputs()
     }
     fn count_on() -> usize { Self::outputs().as_object().map_or(0, |m| m.values().filter(|o| o["logical"].is_object()).count()) }
     pub fn load(&mut self) {
@@ -827,7 +827,8 @@ fn niri_dir() -> String { format!("{}/niri", std::env::var("XDG_CONFIG_HOME").un
 
 /// niri's config read (scripts/niri_conf.py: the values named, null for those it doesn't have)
 pub fn niri_read(specs: &[String]) -> serde_json::Map<String, Value> {
-    if specs.is_empty() || crate::hypr::here() { return Default::default(); }
+    if specs.is_empty() { return Default::default(); }
+    if crate::hypr::here() { return hypr_read(specs); }
     let Some(dir) = crate::makepal::shell_dir() else { return Default::default() };
     std::process::Command::new("python3").arg(dir.join("scripts/niri_conf.py")).arg("json").arg(niri_dir()).args(specs)
         .stderr(std::process::Stdio::null()).output().ok().and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default()
@@ -835,6 +836,7 @@ pub fn niri_read(specs: &[String]) -> serde_json::Map<String, Value> {
 
 /// a niri row written into niri's config (niri reads it again by itself)
 pub fn niri_write(key: &str, val: &Value) -> bool {
+    if crate::hypr::here() { return hypr_write(key, val); }
     let Some(dir) = crate::makepal::shell_dir() else { return false };
     let script = dir.join("scripts/niri_conf.py");
     let nd = niri_dir();
@@ -893,7 +895,7 @@ fn shown(v: &Value, niri: &serde_json::Map<String, Value>, s: &Show) -> bool {
 pub fn rows_of(v: &Value, niri: &serde_json::Map<String, Value>, page: &str) -> Vec<&'static Row> {
     let made: Vec<&'static Row> = crate::prefs_data::ROWS.iter().filter(|r| r.page == page).collect();
     let extra: Vec<&'static Row> = CUSTOM.iter().filter(|r| r.page == page && (r.key.is_empty() || !made.iter().any(|g| g.key == r.key))).collect();
-    made.into_iter().chain(extra).chain(dyn_rows(page)).filter(|r| shown(v, niri, &r.show)).collect()
+    made.into_iter().chain(extra).chain(dyn_rows(page)).filter(|r| if crate::hypr::here() { hypr_has(r.key) && hypr_shown(v, niri, r) } else { shown(v, niri, &r.show) }).collect()
 }
 
 /// how many of a page's settings aren't native yet (its rows by title, less those drawn here)
@@ -993,7 +995,7 @@ impl Prefs {
         let specs = niri_specs(&all);
         if self.file() == "DefaultApps" { defapps_load(); }
         if self.file() == "Idle" {
-            let names: Vec<String> = std::process::Command::new("niri").args(["msg", "-j", "outputs"]).output().ok().and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
+            let names: Vec<String> = Some(outputs())
                 .and_then(|v| v.as_object().map(|m| { let mut k: Vec<String> = m.keys().cloned().collect(); k.sort(); k })).unwrap_or_default();
             let mut opts = vec![(String::new(), "Every screen".to_string())];
             opts.extend(names.into_iter().map(|n| (n.clone(), n)));
@@ -1686,3 +1688,154 @@ pub fn workspaces_load() {
 
 /// a switch's value in the settings file now (dyn rows that come and go with it)
 fn prefs_on(key: &str) -> bool { get(&load(), key).as_bool() == Some(true) }
+
+/// the screens, in `niri msg -j outputs`' shape (Hyprland's by scripts/hypr_monitors.py)
+pub fn outputs() -> Value {
+    let out = if crate::hypr::here() {
+        crate::makepal::shell_dir().and_then(|d| std::process::Command::new("python3").arg(d.join("scripts/hypr_monitors.py")).arg("read").stderr(std::process::Stdio::null()).output().ok())
+    } else {
+        std::process::Command::new("niri").args(["msg", "-j", "outputs"]).stderr(std::process::Stdio::null()).output().ok()
+    };
+    out.and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).unwrap_or_default()
+}
+
+// ── Hyprland: the niri rows read and written as Hyprland's options ──
+// (niri_read gives what Hyprland has in niri's shape, so the rows, the border colours and the
+// screens work as they are; niri_write writes Hyprland's: scripts/hypr_input.py, hypr_borders.py,
+// hypr_cursor.sh, hypr_monitors.py)
+
+/// a niri setting's Hyprland option (hypr_input.py)
+fn hypr_opt(spec: &str) -> Option<&'static str> {
+    Some(match spec {
+        "layout|gaps" => "general:gaps_out",
+        "window-rule|geometry-corner-radius" => "decoration:rounding",
+        "input/keyboard|repeat-delay" => "input:repeat_delay",
+        "input/keyboard|repeat-rate" => "input:repeat_rate",
+        "input/keyboard|numlock" => "input:numlock_by_default",
+        "input/keyboard/xkb|layout" => "input:kb_layout",
+        "input/mouse|accel-speed" => "input:sensitivity",
+        "input/mouse|accel-profile" => "input:accel_profile",
+        "input/mouse|scroll-factor" => "input:scroll_factor",
+        "input/mouse|natural-scroll" => "input:natural_scroll",
+        "input/touchpad|tap" => "input:touchpad:tap-to-click",
+        "input/touchpad|natural-scroll" => "input:touchpad:natural_scroll",
+        "input/touchpad|dwt" => "input:touchpad:disable_while_typing",
+        _ => return None,
+    })
+}
+
+/// whether a row means something on Hyprland (a niri one only if Hyprland has its like)
+fn hypr_has(key: &str) -> bool {
+    if !is_niri_key(key) && key != "anim:preset" { return true; }
+    let spec = key.split_once(':').map_or("", |x| x.1);
+    hypr_opt(spec).is_some() || spec.starts_with("output \"") || key == "niri-flat:input/mouse" || key == "niri-off:animations"
+        || matches!(key, "niri:layout/border|width" | "niri-onoff:layout/border" | "niri:cursor|xcursor-size")
+}
+
+fn hypr_script(name: &str, args: &[&str]) -> Option<String> {
+    let d = crate::makepal::shell_dir()?;
+    let mut c = if name.ends_with(".sh") { std::process::Command::new("sh") } else { std::process::Command::new("python3") };
+    let o = c.arg(d.join("scripts").join(name)).args(args).stderr(std::process::Stdio::null()).output().ok()?;
+    o.status.success().then(|| String::from_utf8_lossy(&o.stdout).to_string())
+}
+
+fn hypr_read(specs: &[String]) -> serde_json::Map<String, Value> {
+    let mut m = serde_json::Map::new();
+    let need = |pre: &str| specs.iter().any(|s| s.starts_with(pre));
+    let opts: Value = if specs.iter().any(|s| hypr_opt(s).is_some() || s == "animations|off") { hypr_script("hypr_input.py", &["read"]).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default() } else { Value::Null };
+    let borders: Value = if need("layout/border") { hypr_script("hypr_borders.py", &["read"]).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default() } else { Value::Null };
+    let outs = if need("output \"") { outputs() } else { Value::Null };
+    for spec in specs {
+        let x = if let Some(o) = hypr_opt(spec) {
+            let v = &opts[o];
+            match v {
+                Value::Bool(true) => Value::Bool(true),
+                Value::Bool(false) | Value::Null => Value::Null,
+                Value::Number(n) => Value::String(n.to_string()),
+                Value::String(t) if t.is_empty() => Value::Null,
+                Value::String(t) => Value::String(format!("\"{t}\"")),
+                _ => Value::Null,
+            }
+        } else {
+            match spec.as_str() {
+                "animations|off" => if opts["animations:enabled"] == Value::Bool(false) { Value::Bool(true) } else { Value::Null },
+                // (no border: width 0, read as off)
+                "layout/border|width" => match borders["width"].as_i64().unwrap_or(2) { 0 => Value::Null, w => Value::String(w.to_string()) },
+                "layout/border|on" => if borders["width"].as_i64().unwrap_or(2) > 0 { Value::Bool(true) } else { Value::Null },
+                "layout/border|active-color" | "layout/border|inactive-color" | "layout/border|active-gradient" | "layout/border|inactive-gradient" => {
+                    let (side, kind) = spec[14..].split_once('-').unwrap_or(("active", "color"));
+                    let b = &borders[side];
+                    let (a, to, angle) = (b["a"].as_str().unwrap_or(""), b["b"].as_str().unwrap_or(""), b["angle"].as_f64().unwrap_or(45.0));
+                    match kind {
+                        "color" if !a.is_empty() => Value::String(format!("\"{a}\"")),
+                        "gradient" if !a.is_empty() && !to.is_empty() => Value::String(format!("from=\"{a}\" to=\"{to}\" angle={angle}")),
+                        _ => Value::Null,
+                    }
+                }
+                "cursor|xcursor-size" => hypr_script("hypr_cursor.sh", &["read"]).and_then(|t| t.split_whitespace().last().map(String::from)).map_or(Value::Null, Value::String),
+                s if s.starts_with("output \"") => {
+                    let (name, what) = s[8..].split_once("\"|").unwrap_or(("", ""));
+                    // (off: a screen there that isn't drawn; its mode and scale: what it has now, the rows' own)
+                    if what == "off" && outs[name].is_object() && !outs[name]["logical"].is_object() { Value::Bool(true) } else { Value::Null }
+                }
+                _ => Value::Null,
+            }
+        };
+        m.insert(spec.clone(), x);
+    }
+    m
+}
+
+fn hypr_write(key: &str, val: &Value) -> bool {
+    let on = val.as_bool() == Some(true);
+    let text = |v: &Value| match v { Value::Number(n) => n.to_string(), Value::String(t) => t.clone(), Value::Bool(b) => (if *b { "1" } else { "0" }).into(), _ => String::new() };
+    let set = |pairs: &[(&str, String)]| { let mut a = vec!["set"]; for (k, v) in pairs { a.push(k); a.push(v); } hypr_script("hypr_input.py", &a).is_some_and(|o| o.contains("\"ok\": true")) };
+    let spec = key.split_once(':').map_or("", |x| x.1);
+    match key {
+        // (niri's gaps are between windows and round the edge alike: Hyprland's in-between half of each side)
+        "niri:layout|gaps" => { let n = val.as_f64().unwrap_or(16.0).round(); return set(&[("general:gaps_out", format!("{n}")), ("general:gaps_in", format!("{}", (n / 2.0).round()))]); }
+        "niri-flat:input/mouse" => return set(&[("input:accel_profile", if on { "flat".into() } else { "adaptive".into() })]),
+        "niri-off:animations" => return set(&[("animations:enabled", if on { "1".into() } else { "0".into() })]),
+        "niri:layout/border|width" | "niri-onoff:layout/border" => {
+            let mut b: Value = hypr_script("hypr_borders.py", &["read"]).and_then(|t| serde_json::from_str(&t).ok()).filter(|x: &Value| x.is_object()).unwrap_or_else(|| serde_json::json!({}));
+            let w = if key.ends_with("width") { val.as_f64().unwrap_or(2.0).round() as i64 } else if on { b["width"].as_i64().filter(|w| *w > 0).unwrap_or(2) } else { 0 };
+            b["width"] = w.into();
+            return hypr_script("hypr_borders.py", &["apply", &b.to_string()]).is_some();
+        }
+        "niri:cursor|xcursor-size" => {
+            let now = hypr_script("hypr_cursor.sh", &["read"]).unwrap_or_default();
+            let theme = now.split_whitespace().next().filter(|t| *t != now.split_whitespace().last().unwrap_or("")).map(String::from).or_else(|| std::env::var("XCURSOR_THEME").ok()).unwrap_or_else(|| "Adwaita".into());
+            return hypr_script("hypr_cursor.sh", &[&theme, &format!("{}", val.as_f64().unwrap_or(24.0).round())]).is_some();
+        }
+        _ => {}
+    }
+    if let Some(o) = hypr_opt(spec) {
+        let t = if o == "input:kb_layout" {
+            val.as_str().unwrap_or("").split(',').map(|x| x.trim()).filter(|x| !x.is_empty() && x.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).collect::<Vec<_>>().join(",")
+        } else { text(val) };
+        if t.is_empty() { return false; }
+        return set(&[(o, t)]);
+    }
+    // the screens: hypr_monitors.py set NAME KEY VALUE
+    if let Some(rest) = spec.strip_prefix("output \"") {
+        let (name, what) = rest.split_once("\"|").unwrap_or((rest.trim_end_matches('"'), "off"));
+        let (k, v) = match (key.starts_with("niri-off:"), what) {
+            (true, _) => ("off", if on { "0".to_string() } else { "1".to_string() }),
+            (false, "mode") => ("mode", text(val)),
+            (false, "scale") => ("scale", text(val)),
+            // (niri's "x=10 y=0": Hyprland's "10 0")
+            (false, "position") => ("position", text(val).split_whitespace().map(|p| p.split('=').next_back().unwrap_or("0").to_string()).collect::<Vec<_>>().join(" ")),
+            _ => return false,
+        };
+        return hypr_script("hypr_monitors.py", &["set", name, k, &v]).is_some_and(|o| !o.contains("\"ok\": false"));
+    }
+    false
+}
+
+/// a row shown on Hyprland: a niri row Hyprland has the like of (or a border colour) as if it were niri
+fn hypr_shown(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> bool {
+    fn go(v: &Value, niri: &serde_json::Map<String, Value>, s: &Show) -> bool {
+        match s { Show::Niri => true, Show::All(l) => l.iter().all(|x| go(v, niri, x)), other => shown(v, niri, other) }
+    }
+    if is_niri_key(r.key) || r.key.starts_with("border:") { go(v, niri, &r.show) } else { shown(v, niri, &r.show) }
+}

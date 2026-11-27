@@ -3714,7 +3714,13 @@ impl App {
                     _ => { angle = value.as_f64().unwrap_or(angle); }
                 }
                 let nd = format!("{}/niri", std::env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| format!("{}/.config", std::env::var("HOME").unwrap_or_default())));
-                if let Some(d) = makepal::shell_dir() {
+                // (Hyprland: its own borders file, scripts/hypr_borders.py, the width kept)
+                if let (true, Some(d)) = (hypr::here(), makepal::shell_dir()) {
+                    let script = d.join("scripts/hypr_borders.py");
+                    let mut cur: serde_json::Value = std::process::Command::new("python3").arg(&script).arg("read").output().ok().and_then(|o| serde_json::from_slice(&o.stdout).ok()).filter(|x: &serde_json::Value| x.is_object()).unwrap_or_else(|| serde_json::json!({}));
+                    cur[side] = serde_json::json!({ "a": a, "b": b, "angle": angle.round() });
+                    let _ = std::process::Command::new("python3").arg(&script).arg("apply").arg(cur.to_string()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+                } else if let Some(d) = makepal::shell_dir() {
                     let script = d.join("scripts/niri_conf.py");
                     let run = |args: &[&str]| { let _ = std::process::Command::new("python3").arg(&script).args(args).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status(); };
                     if b.is_empty() { run(&["unset", &nd, "layout/border", &format!("{side}-gradient")]); }
