@@ -277,7 +277,6 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Night", key: "nightlight.from", def: Lit::S("21:00"), icon: "bedtime", title: "Custom hours", desc: "From: a 24-hour time, like 21:00", ctl: Ctl::Field { placeholder: "21:00" }, show: Show::Is("nightlight.schedule", Lit::S("always"), Lit::S("custom")) },
     Row { page: "Night", key: "nightlight.to", def: Lit::S("07:00"), icon: "sunny", title: "Custom hours", desc: "To: a 24-hour time, like 07:00", ctl: Ctl::Field { placeholder: "07:00" }, show: Show::Is("nightlight.schedule", Lit::S("always"), Lit::S("custom")) },
     Row { page: "Dock", key: "", def: Lit::Null, icon: "edit", title: "Edit the dock", desc: "Rearrange it, add or take away apps (or hold an app a moment)", ctl: Ctl::Button { label: "Edit", act: "dock.edit" }, show: Show::Always },
-    Row { page: "About", key: "", def: Lit::Null, icon: "memory", title: "Native shell (beta)", desc: "On: you're using it. Back to Quickshell, for anything not in it yet", ctl: Ctl::Button { label: "Back to Quickshell", act: "native.off" }, show: Show::Always },
     Row { page: "QuickAccess", key: "quick:edges", def: Lit::S("all"), icon: "border_outer", title: "Edges", desc: "Where it can come out (not along the bar's own edge; on the dock's edge, only away from the dock)", ctl: Ctl::Choice(&[(Lit::S("all"), "All four"), (Lit::S("left"), "Left"), (Lit::S("right"), "Right"), (Lit::S("top"), "Top"), (Lit::S("bottom"), "Bottom"), (Lit::S("sides"), "Left and right"), (Lit::S("topbottom"), "Top and bottom")]), show: Show::Always },
     Row { page: "DesktopMode", key: "", def: Lit::Null, icon: "build", title: "Title bars on every window", desc: "Hyprland draws none itself: this builds its hyprbars plugin from Hyprland's own plugins, in a terminal (a minute or so, no password). Build it again after Hyprland updates", ctl: Ctl::Button { label: "Build", act: "desk.buildbars" }, show: Show::Hypr },
     Row { page: "DesktopMode", key: "desktop.doubleClickMs", def: Lit::N(180.0), icon: "ads_click", title: "Double-click speed", desc: "How quick the two clicks on a title bar have to be to maximise the window", ctl: Ctl::Number { from: 100.0, to: 700.0, step: 10.0, scale: 1.0, unit: "ms", zero: "" }, show: Show::Hypr },
@@ -875,6 +874,9 @@ pub fn rows_of(v: &Value, niri: &serde_json::Map<String, Value>, page: &str) -> 
 
 /// how many of a page's settings aren't native yet (its rows by title, less those drawn here)
 fn rest_of(page: &str) -> usize {
+    // (every page is native now: the old Settings it opened is gone)
+    let _ = page;
+    if true { return 0; }
     // (the shortcuts pages are all native: every shortcut is a row of its own)
     if page == "Keybinds" || page == "Display" || page == "MiniBars" || page == "WallPlaylist" { return 0; }
     let native: Vec<&str> = crate::prefs_data::ROWS.iter().chain(CUSTOM.iter()).filter(|r| r.page == page).map(|r| r.title).collect();

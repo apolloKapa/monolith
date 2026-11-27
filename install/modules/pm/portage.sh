@@ -4,7 +4,7 @@
 # no -bin packages, and the two tools Gentoo doesn't package (wooz, wl-gammarelay-rs) are
 # compiled into ~/.local.
 #
-# Overlays: ::guru (niri, quickshell, matugen, ...) and ::librewolf (the browser bind).
+# Overlays: ::guru (niri, matugen, ...) and ::librewolf (the browser bind).
 # Portage config Monolith writes lives in files named "monolith" / "zz-monolith-autounmask"
 # under /etc/portage/package.*, so it's easy to see and to remove.
 
@@ -130,15 +130,12 @@ portage_write_conf() {
             "# setpriv, which Monolith starts its idle/lock, clipboard and file watchers with" \
             "sys-apps/util-linux caps" \
             "gui-wm/niri screencast dbus" \
-            "gui-apps/quickshell pipewire mpris pam policykit upower notifications bluetooth networkmanager" \
             "media-gfx/imagemagick jpeg png webp svg" \
             "app-text/tessdata_fast l10n_en" \
             "media-sound/cava pipewire" \
             "# pictures as fastfetch's logo (Settings → Terminal greeting)" \
             "app-misc/fastfetch imagemagick" \
-            "dev-qt/qtmultimedia ffmpeg" \
-            "# quickshell's crash handler, Thunar's panel bits, LibreWolf's system libvpx" \
-            "dev-cpp/cpptrace unwind" \
+            "# Thunar's panel bits, LibreWolf's system libvpx" \
             "dev-libs/libdbusmenu gtk3" \
             "media-libs/libvpx postproc" \
             "# no manual: its doc flag pulls in GNOME's help viewer and with it webkit-gtk, a browser" \
@@ -161,9 +158,6 @@ portage_write_conf() {
                 | awk -v k="~$arch" '{print $2, k}' | sort -u
             # (LibreWolf picked as Binary comes as the overlay's librewolf-bin)
             echo "www-client/librewolf-bin ~$arch"
-            # quickshell's crash handler (its crash-handler flag): testing only, like quickshell
-            echo "dev-cpp/cpptrace ~$arch"
-            echo "dev-libs/libdwarf ~$arch"
         } | sudo tee "$f" >/dev/null
     fi
     # autounmask writes into the last file of each folder: give it ours
@@ -356,10 +350,6 @@ portage_build_src() {
     return $rc
 }
 
-pm_upgrade_quickshell() {
-    sudo emerge --ask=n --update --oneshot gui-apps/quickshell && quickshell_is_current
-    return 0
-}
 
 pm_remove_pkg() {
     local a
@@ -369,5 +359,5 @@ pm_remove_pkg() {
     sudo emerge --ask=n --depclean $a >/dev/null 2>&1 || true
 }
 
-# quickshell-git is an AUR name; nothing like it to replace on Gentoo
+# (a package another would conflict with: an AUR thing; nothing like it on Gentoo)
 pm_remove_conflicting_pkg() { return 0; }

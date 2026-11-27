@@ -3,7 +3,7 @@ MONOLITH IS IN BETA AT THE MOMENT!
 
 **really good desktop :3**
 
-My Linux desktop (Arch or Gentoo): [niri](https://github.com/YaLTeR/niri) running **Monolith**, my [Quickshell](https://quickshell.org) desktop shell, plus my niri/hyprland config, keybinds and helper scripts.
+My Linux desktop (Arch or Gentoo): [niri](https://github.com/YaLTeR/niri) running **Monolith**, my desktop shell (one Rust program, `monolith-bar`; it replaced the earlier Quickshell shell), plus my niri/hyprland config, keybinds and helper scripts.
 
 ---
 
@@ -34,7 +34,7 @@ Then it:
 
 1. installs the packages, plus the Iosevka Nerd Font:
    - **Arch**: official repos via pacman, AUR via yay/paru (it builds yay if you have neither)
-   - **Gentoo**: Portage, all built from source. It enables the `::guru` overlay (niri, Quickshell, matugen, ...) and `::librewolf`, and keeps its Portage settings in `/etc/portage/package.use/monolith`, `package.accept_keywords/monolith` and `zz-monolith-autounmask` files. Those `monolith` files are rewritten on every update, so put your own lines in other files. Installed packages whose USE flags Monolith changes are rebuilt (util-linux gets `caps` for `setpriv`), and LibreWolf is pinned to the LLVM your Rust was built with, so it doesn't drag in a chain of older Rust versions. wooz and wl-gammarelay-rs have no ebuild, so they're built from source into `~/.local`. A fresh install syncs Portage but doesn't run a full `@world` update; run `sudo emerge -avuDN @world` yourself when you like.
+   - **Gentoo**: Portage, all built from source. It enables the `::guru` overlay (niri, matugen, ...) and `::librewolf`, and keeps its Portage settings in `/etc/portage/package.use/monolith`, `package.accept_keywords/monolith` and `zz-monolith-autounmask` files. Those `monolith` files are rewritten on every update, so put your own lines in other files. Installed packages whose USE flags Monolith changes are rebuilt (util-linux gets `caps` for `setpriv`), and LibreWolf is pinned to the LLVM your Rust was built with, so it doesn't drag in a chain of older Rust versions. wooz and wl-gammarelay-rs have no ebuild, so they're built from source into `~/.local`. A fresh install syncs Portage but doesn't run a full `@world` update; run `sudo emerge -avuDN @world` yourself when you like.
 2. installs the shell into `~/.local/share/monolith` and links `monolith` into `~/.local/bin` (an older install's classic shell and `monolithd` are replaced)
 3. puts the bundled icon packs (YAMIS) into `~/.local/share/icons`, keeping any of the same name you added yourself
 4. adds `/etc/pam.d/monolith`, so the lock screen can check your password
@@ -174,7 +174,7 @@ The installer reads displays from the running niri. If you install from a TTY, n
 
 ## Running on Hyprland
 
-The shell also runs on [Hyprland](https://hyprland.org). It notices by itself (Hyprland sets `HYPRLAND_INSTANCE_SIGNATURE`) and reads workspaces, windows, the focused screen and the keyboard layout from Quickshell's Hyprland module instead of niri. Window switching and closing, workspaces, layout switching, turning screens off when idle and logging out use Hyprland's dispatchers.
+The shell also runs on [Hyprland](https://hyprland.org). It notices by itself (Hyprland sets `HYPRLAND_INSTANCE_SIGNATURE`) and reads workspaces, windows, the focused screen and the keyboard layout from Hyprland's sockets instead of niri. Window switching and closing, workspaces, layout switching, turning screens off when idle and logging out use Hyprland's dispatchers.
 
 The installer's first menu line, **Desktop**, picks niri or Hyprland (it starts on Hyprland when you run it from a Hyprland session). With Hyprland it doesn't install or set up niri; instead Monolith becomes Hyprland's shell. On niri you can still do that later with `monolith hyprland on`. Either way it:
 
@@ -336,7 +336,7 @@ If you install from a private fork, the update check goes through the GitHub CLI
 
 ## Troubleshooting
 
-- **Nothing on screen:** run `quickshell -p ~/.local/share/monolith/shell/shell.qml` in a terminal to see errors.
+- **Nothing on screen:** run `monolith-bar` in a terminal to see what it says (`monolith stop` first if it's half running). Not installed: `monolith installer --update`.
 - **No weather:** set your city in Settings → General → You & weather (or use your connection's location there).
 - **A setting you can't find:** the search box at the top of Settings.
 - **Wrong monitor layout:** Settings → Displays, or run `monolith installer` from inside niri, or edit `~/.config/niri/config/output.kdl`, then `niri validate`.

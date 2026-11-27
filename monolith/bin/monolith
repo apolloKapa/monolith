@@ -19,7 +19,7 @@
 #   monolith set <setting> <json> | get <setting>
 #   monolith installer [--update]                 update Monolith, or change the install's choices
 #   monolith migrate                              point an older niri config at this shell
-#   monolith native on [--force] | off | check    the native shell (beta) instead of Quickshell
+#   monolith native [on | check]                  the shell's program (on: this checkout's build, installed)
 # Works on niri and on Hyprland (start it from hyprland.conf: exec-once = monolith start --login).
 here=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 qml="$here/shell/shell.qml"
@@ -30,9 +30,11 @@ shots="$HOME/Pictures/Screenshots"
 # (niri started without systemd, from a bash whose .bashrc stops at its first line when not interactive)
 case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) PATH="$HOME/.local/bin:$PATH"; export PATH ;; esac
 
-qs_ipc() { quickshell ipc -p "$qml" call "$@"; }
-# (with the native shell running, what's meant for the shell goes to it: see native_ipc)
-ipc() { if native_up; then native_ipc "$@"; else qs_ipc "$@"; fi; }
+# (what's meant for the shell goes to it: see native_ipc. Not running: said)
+ipc() {
+    if native_up; then native_ipc "$@"
+    else notify-send -a Monolith "Monolith isn't running" "monolith start starts it" 2>/dev/null; return 1; fi
+}
 # Every running copy of the shell (an installed one, a checkout), by pid. Not only by command
 # line: after a crash Quickshell starts itself again as plain "quickshell", with no "-p …", and a
 # search for "quickshell -p …/shell.qml" no longer finds it. `monolith restart` then left that one
@@ -46,8 +48,8 @@ shell_pids() {
         pgrep -u "$(id -u)" -f '^/bin/sh [^ ]*/monolith native-run$|^sh [^ ]*/monolith native-run$'
     } | sort -un
 }
-# The native shell (experimental: monolith/native/bar, no Quickshell): `monolith native on|off`.
-# On, start/restart run it instead of the Quickshell shell; the keybinds' menus it has go to it
+# The shell: one program (monolith/native/bar, ~/.local/bin/monolith-bar), the only shell now; the Quickshell shell it replaced is gone (its scripts and data in shell/ stay: the
+# program uses them). Any old Quickshell copy still running is stopped with the rest (shell_pids)
 native_flag="${XDG_CONFIG_HOME:-$HOME/.config}/monolith/native"
 native_bin() {
     for b in "$HOME/.local/bin/monolith-bar" "$here/native/bar/target/release/monolith-bar" "$HOME/dotfiles/monolith/native/bar/target/release/monolith-bar"; do
@@ -55,7 +57,7 @@ native_bin() {
     done
     return 1
 }
-native_on() { [ "$(cat "$native_flag" 2>/dev/null)" = on ] && native_bin >/dev/null; }
+native_on() { native_bin >/dev/null; }
 native_up() { native_on && [ -n "$(pgrep -u "$(id -u)" -x monolith-bar)" ]; }
 # the shell's commands, with the native shell running: Settings and the hub's pages open in the
 # Quickshell shell as its helper (it starts one, gone again when it closes), settings are read and
@@ -86,12 +88,12 @@ native_ipc() {
         "profile apply") "$(native_bin)" profile apply "$3" ;;
         "profile list") "$(native_bin)" profile list ;;
         brightness\ *) case "$2" in up|down) "$(native_bin)" msg "brightness $2" ;; set) "$(native_bin)" msg "brightness $3" ;; *) return 1 ;; esac ;;
-        *) notify-send -a Monolith "Not in the native shell yet" "\"$1 $2\" needs the Quickshell shell: monolith native off brings it back"; return 1 ;;
+        *) notify-send -a Monolith "Not something Monolith does" "\"$1 $2\"" 2>/dev/null; return 1 ;;
     esac
 }
-# The native shell, kept running: it crashing three times in two minutes (the compositor still
-# there) brings the Quickshell shell back, says so, and leaves the native shell off until
-# `monolith native on`. A stop (monolith stop/restart) ends this first, so it isn't taken for one
+# The shell, kept running: a crash starts it again. Three in two minutes (the compositor still
+# there) say so, and it waits a little before the next try, so a crash at start doesn't spin.
+# A stop (monolith stop/restart) ends this first, so it isn't taken for one
 native_run() {
     b=$(native_bin) || exit 1
     child=""
@@ -108,9 +110,10 @@ native_run() {
         now=$(date +%s)
         fails=$(for f in $fails $now; do [ $((now - f)) -lt 120 ] && echo "$f"; done)
         if [ "$(echo "$fails" | wc -w)" -ge 3 ]; then
-            echo crashed > "$native_flag"
-            notify-send -a Monolith -u critical "The native shell stopped working" "Monolith went back to the Quickshell shell. monolith native on tries the native one again" 2>/dev/null
-            exec "$0" start
+            notify-send -a Monolith -u critical "Monolith keeps stopping" "It crashed $(echo "$fails" | wc -w) times in two minutes; trying again in a moment. Its log: monolith-bar 2>&1 | tail, from a terminal" 2>/dev/null
+            fails=""
+            sleep 10
+            continue
         fi
         # (a crash at once again: a moment before the next try)
         [ $((now - t0)) -lt 5 ] && sleep 2
@@ -145,35 +148,16 @@ native_msg() {
 running() { [ -n "$(shell_pids)" ]; }
 # started by the compositor (so it gets the session's environment): niri, or Hyprland
 on_hyprland() { [ -n "$HYPRLAND_INSTANCE_SIGNATURE" ]; }
-# Qt's renderer for the shell: OpenGL. Qt gives every window its own GPU device on Vulkan, and
-# each one starts at about 80 MB of video memory and 33 MB of system RAM (GTT) before it draws
-# anything; the shell has about a dozen windows. Measured on two screens (2560x1440 + 1920x1080):
-# Vulkan 994 MB VRAM + 194 MB GTT + 188 MB of its own; OpenGL 455 MB VRAM + 20 MB GTT + 248 MB.
-# (2.9.28 went to Vulkan on the process's own memory alone, which missed the GTT.) A
-# QSG_RHI_BACKEND already set (vulkan, to try it) is left alone.
-renderer() { echo "${QSG_RHI_BACKEND:-opengl}"; }
 start() {
     running && return
-    if native_on; then
-        self=$(readlink -f "$0")
-        if on_hyprland; then setsid -f sh "$self" native-run >/dev/null 2>&1 < /dev/null
-        else niri msg action spawn -- sh "$self" native-run; fi
-        return
+    if ! native_on; then
+        notify-send -a Monolith -u critical "Monolith's shell isn't installed" "monolith installer --update installs it" 2>/dev/null
+        echo "Monolith's shell (monolith-bar) isn't installed: monolith installer --update" >&2
+        return 1
     fi
-    rhi=$(renderer)
-    # (Hyprland: straight from here, detached. Going through `hyprctl dispatch exec` broke on
-    # Hyprland 0.55+ with a Lua config, where dispatch takes a Lua expression: nothing started)
-    # (Qt reads the icon theme from qt6ct only with this set: niri's config sets it, a
-    # Hyprland config may not)
-    # (jemalloc, which Quickshell is usually built with: hand freed memory back in the background.
-    # Left alone it keeps it until the shell allocates again, and an idle shell doesn't: tens of MB
-    # stayed after a menu full of pictures had closed. Ignored by other allocators.) Two arenas:
-    # one per thread (a render thread per window) held memory in each; measured 190 MB -> 177.
-    # (On niri it has to go into the spawned command: niri starts it with its own environment,
-    # and the setting never reached the shell there.)
-    export MALLOC_CONF="${MALLOC_CONF:-background_thread:true,dirty_decay_ms:1000,muzzy_decay_ms:0,narenas:2}"
-    if on_hyprland; then QT_QPA_PLATFORMTHEME="${QT_QPA_PLATFORMTHEME:-qt6ct}" QSG_RHI_BACKEND="$rhi" setsid -f quickshell -p "$qml" >/dev/null 2>&1 < /dev/null
-    else niri msg action spawn -- env QSG_RHI_BACKEND="$rhi" MALLOC_CONF="$MALLOC_CONF" quickshell -p "$qml"; fi
+    self=$(readlink -f "$0")
+    if on_hyprland; then setsid -f sh "$self" native-run >/dev/null 2>&1 < /dev/null
+    else niri msg action spawn -- sh "$self" native-run; fi
 }
 # any copy of the shell (an installed one, a checkout)
 # (its own helpers first: watchers it started kept running once it had gone, one more each restart)
@@ -286,13 +270,7 @@ case "$1" in
     msg)
         name="$3"
         if native_up; then native_msg "$name"; exit; fi
-        case "$name" in
-            emoji) ipc hub search ":" ;;
-            autohide) ipc status toggle ;;
-            autostart) ipc settings open software ;;
-            appimages) ipc appimages open ;;
-            *) ipc hub "${2:-toggle}" "$(page_for "$name")" ;;
-        esac
+        notify-send -a Monolith "Monolith isn't running" "monolith start starts it" 2>/dev/null
         ;;
     hub) ipc hub toggle "$(page_for "${2:-search}")" ;;
     # Meta+T on niri: maximise or back (core/Desk.qml: in Desktop mode a floating window keeps its
@@ -305,7 +283,8 @@ case "$1" in
     # (the native shell's own lock screen when it's the one running)
     lock) ipc lock lock ;;
     native-run) native_run ;;
-    # the native shell (experimental): on runs it instead of the Quickshell shell, off goes back
+    # the shell's program: on installs this checkout's build (or this version's release build) and
+    # restarts into it; check lists what of your settings it doesn't draw
     native)
         case "$2" in
             on)
@@ -316,68 +295,45 @@ case "$1" in
                 if ! native_bin >/dev/null; then
                     mods="$here/install/modules"; [ -f "$mods/native.sh" ] || mods="$here/../install/modules"
                     if [ -f "$mods/native.sh" ]; then
-                        echo "Downloading the native shell..."
+                        echo "Downloading Monolith's shell..."
                         bash -c '. "$1/../source.env" 2>/dev/null; REPO_SLUG="${REPO_SLUG:-apolloKapa/monolith}"; BIN_DIR="$HOME/.local/bin"
                             . "$1/native.sh"; native_download "$(xargs < "$2/version.txt")"' _ "$mods" "$here"
                     fi
                 fi
-                native_bin >/dev/null || { echo "The native shell isn't installed and there's no build of it for this version: cd monolith/native/bar && cargo build --release"; exit 1; }
-                # (your settings, checked: what it doesn't draw yet is listed; --force goes anyway)
-                if ! "$(native_bin)" check; then
-                    case " $* " in *" --force "*) echo "(--force: on all the same)" ;; *) echo "Not switched: monolith native on --force switches anyway"; exit 1 ;; esac
-                fi
-                mkdir -p "$(dirname "$native_flag")"; echo on > "$native_flag"
-                echo "Native shell on: restarting into it (monolith native off to go back)"
+                native_bin >/dev/null || { echo "Monolith's shell isn't installed and there's no build of it for this version: monolith installer --update (or cd monolith/native/bar && cargo build --release)"; exit 1; }
+                rm -f "$native_flag"
+                echo "Restarting into $(native_bin)"
                 exec "$0" restart ;;
-            off)
-                echo off > "$native_flag" 2>/dev/null
-                echo "Native shell off: back to the Quickshell shell"
-                exec "$0" restart ;;
-            check) b=$(native_bin) || { echo "The native shell isn't installed"; exit 1; }; exec "$b" check ${3:+"$3"} ;;
-            *) if native_on; then echo "on ($(native_bin))"
-               elif [ "$(cat "$native_flag" 2>/dev/null)" = crashed ]; then echo "off (it crashed; monolith native on tries again)"
-               else echo off; fi ;;
+            off) echo "There's no other shell to go back to: the Quickshell one is gone"; exit 1 ;;
+            check) b=$(native_bin) || { echo "Monolith's shell isn't installed"; exit 1; }; exec "$b" check ${3:+"$3"} ;;
+            *) if native_bin >/dev/null; then echo "$(native_bin)$(native_up && echo ' (running)')"; else echo "not installed"; exit 1; fi ;;
         esac ;;
     welcome) ipc welcome open ;;
     screenshot)
-        # (the native shell has no capture overlay: niri's own screenshot tool, Hyprland's grim and slurp)
-        if native_up; then
-            case " $* " in *" --full "*) full=1 ;; *) full=0 ;; esac
-            case " $* " in *" --edit "*) edit=1 ;; *) edit=0 ;; esac
-            # the native capture menu (freeze, pick, then save, copy, edit, text, QR or record);
-            # --full alone: the whole screen saved at once, as niri's (Hyprland: grim) does
-            if [ $full = 0 ] || [ $edit = 1 ]; then
-                exec "$(native_bin)" msg capture photo "$([ $full = 1 ] && echo screen || echo region)" "$([ $edit = 1 ] && echo edit)"
-            fi
-            if ! on_hyprland; then exec niri msg action screenshot-screen; fi
-            mkdir -p "$shots"; f="$shots/Screenshot from $(date '+%Y-%m-%d %H-%M-%S').png"
-            if [ $full = 1 ]; then grim "$f"; else area=$(slurp) || exit 0; grim -g "$area" "$f"; fi
-            wl-copy < "$f" && notify-send -a Monolith -i "$f" "Screenshot saved" "$(basename "$f")"
-            exit
-        fi
         full=0; edit=0
         for a in "$@"; do case "$a" in --full) full=1 ;; --edit) edit=1 ;; esac; done
-        # the whole screen straight away; otherwise the capture overlay (its menu: photo/video,
-        # save, copy, edit, text, QR), on the whole screen with --full --edit
-        if [ $full = 1 ] && [ $edit = 0 ]; then
-            on_hyprland || exec niri msg action screenshot-screen
-            # Hyprland: the focused monitor through grim, saved and copied (as niri's does)
-            mkdir -p "$shots"
-            f="$shots/Screenshot from $(date '+%Y-%m-%d %H-%M-%S').png"
-            mon=$(hyprctl monitors -j | python3 -c 'import json,sys; print(next(m["name"] for m in json.load(sys.stdin) if m.get("focused")))')
-            grim -o "$mon" "$f" && wl-copy < "$f" && notify-send -a Monolith -i "$f" "Screenshot saved" "$(basename "$f")"
-            exit
+        # the capture menu (freeze, pick, then save, copy, edit, pin, text, QR or record); the whole
+        # screen there with --full --edit
+        if native_up && { [ $full = 0 ] || [ $edit = 1 ]; }; then
+            exec "$(native_bin)" msg capture photo "$([ $full = 1 ] && echo screen || echo region)" "$([ $edit = 1 ] && echo edit)"
         fi
-        edit_b=$([ $edit = 1 ] && echo true || echo false)
-        ipc capture start photo "$([ $full = 1 ] && echo screen || echo region)" "$edit_b"
+        # --full alone (or the shell not running): the compositor's own, saved and copied
+        if ! on_hyprland; then [ $full = 1 ] && exec niri msg action screenshot-screen; exec niri msg action screenshot; fi
+        mkdir -p "$shots"; f="$shots/Screenshot from $(date '+%Y-%m-%d %H-%M-%S').png"
+        if [ $full = 1 ]; then
+            mon=$(hyprctl monitors -j | python3 -c 'import json,sys; print(next(m["name"] for m in json.load(sys.stdin) if m.get("focused")))')
+            grim -o "$mon" "$f" || exit 1
+        else area=$(slurp) || exit 0; grim -g "$area" "$f" || exit 1; fi
+        wl-copy < "$f" && notify-send -a Monolith -i "$f" "Screenshot saved" "$(basename "$f")"
         ;;
     # screen brightness: a laptop's backlight, or each monitor's own over DDC/CI (core/Brightness)
     brightness)
         if native_up; then "$(native_bin)" msg "brightness ${2:-up}"; exit; fi
+        # (the shell not running: a backlight, at least)
         case "$2" in
-            up|down) ipc brightness "$2" ;;
-            ''|get) ipc brightness get ;;
-            *) ipc brightness set "$2" ;;
+            up) brightnessctl -q set 5%+ ;; down) brightnessctl -q set 5%- ;;
+            ''|get) brightnessctl -m | cut -d, -f4 ;;
+            *) brightnessctl -q set "${2%%%}%" ;;
         esac
         ;;
     zoom)
@@ -433,10 +389,9 @@ case "$1" in
     edit-image) ipc capture editFile "$(realpath "$2")" ;;
     pin-image) ipc capture pinFile "$(realpath "$2")" ;;
     record) ipc tasks record "$([ "$2" = region ] && echo true || echo false)" ;;
-    # (a leading space: quickshell's command line reads a value in [brackets] as a list of its
-    # own and takes the brackets off, so ["DP-2"] arrived as "DP-2" and [] as nothing)
-    set) case "$3" in \[*) ipc store set "$2" " $3" ;; *) ipc store set "$2" "$3" ;; esac ;;
-    get) ipc store get "$2" ;;
+    # (straight to the settings file, the shell running or not; it picks the change up itself)
+    set) b=$(native_bin) || { echo "Monolith's shell isn't installed" >&2; exit 1; }; exec "$b" set "$2" "$3" ;;
+    get) b=$(native_bin) || { echo "Monolith's shell isn't installed" >&2; exit 1; }; exec "$b" get "$2" ;;
     installer)
         shift
         # the copy installed with Monolith, else this checkout's

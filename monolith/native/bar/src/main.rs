@@ -357,7 +357,7 @@ struct PolkitWin { p: Panel, hits: Vec<(f32, f32, f32, f32, polkit::Hit)>, hover
 
 /// "Not in the native shell yet": a command it doesn't have, and no Quickshell to help
 fn notify_missing(what: &str) {
-    let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Not in the native shell yet", &format!("\"{what}\" needs the Quickshell shell: monolith native off brings it back")]).spawn();
+    let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Not something Monolith has", &format!("\"{what}\"")]).spawn();
 }
 
 /// the bell's list, open (over the bell; scrolled `scroll`)
@@ -3922,7 +3922,6 @@ impl App {
                         }
                     }
                     "dock.edit" => { self.close_settings(); self.task_edit = true; self.redraw_bars(); return; }
-                    "native.off" => { self.close_settings(); let _ = std::process::Command::new("sh").args(["-c", "monolith native off >/dev/null 2>&1 &"]).spawn(); return; }
                     "widgets.desktop" => { self.close_settings(); self.start_widedit(false); return; }
                     "widgets.lock" => { self.close_settings(); self.start_widedit(true); return; }
                     "keys" => { self.close_settings(); if let Some(o) = out { self.toggle_launcher(&o, launcher::Kind::Keys); } return; }

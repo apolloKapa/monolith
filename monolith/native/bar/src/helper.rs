@@ -15,7 +15,9 @@ pub fn shell_qml() -> Option<PathBuf> {
         .into_iter().flatten().find(|p| p.is_file())
 }
 
-fn quickshell() -> bool { Command::new("sh").args(["-c", "command -v quickshell"]).stdout(Stdio::null()).status().is_ok_and(|s| s.success()) }
+/// (the Quickshell shell as a helper: never now. Everything it did is this program's own; one
+/// still installed isn't started)
+fn quickshell() -> bool { false }
 
 #[derive(Default)]
 pub struct Helpers { hub: Option<Child>, palette: Option<Child>, palette_again: bool }

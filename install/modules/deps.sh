@@ -47,12 +47,12 @@ SUPPORTED_DISTROS=(
 
 REQUIRED_PKGS=(
     "kitty" "cava" "zbar" "tesseract" "tesseract-data-eng" "songrec" "pavucontrol" "alsa-utils"
-    "wl-clipboard" "fd" "qt6-multimedia" "qt6-5compat" "ripgrep"
+    "wl-clipboard" "fd" "ripgrep"
     "cliphist" "wl-clip-persist" "jq" "socat" "inotify-tools" "pamixer" "brightnessctl" "ddcutil" "acpi" "iw"
     "bluez" "bluez-utils" "libnotify" "networkmanager" "lm_sensors" "bc" "matugen"
     "pipewire" "wireplumber" "pipewire-pulse" "pipewire-alsa" "libpulse" "python"
     "imagemagick" "wget" "file" "git" "psmisc"
-    "ffmpeg" "quickshell" "unzip" "python-websockets" "python-jeepney" "python-pillow" "qt6-websockets"
+    "ffmpeg" "unzip" "python-websockets" "python-jeepney" "python-pillow"
     "grim" "playerctl" "satty" "xdg-desktop-portal-gtk" "slurp" "wmctrl" "power-profiles-daemon" "easyeffects" "lsp-plugins-lv2" "qt5-wayland" "qt5-quickcontrols" "qt5-quickcontrols2" "qt5-graphicaleffects" "qt6-wayland"
     "qt5ct" "qt6ct" "adwaita-icon-theme" "gpu-screen-recorder" "wf-recorder" "adw-gtk-theme" "wl-gammarelay-rs"
     "wlsunset" "upower"   # night light, and batteries (the battery widgets, a mouse's or headset's)
@@ -132,18 +132,18 @@ pick_of_r() {
     return 0
 }
 pick_of() { pick_of_r "$1"; echo "$REPLY"; }
-# the important ones: what the shell needs to come up working the first time (Qt's Wayland and
-# multimedia modules, quickshell, the scripts' python, the palette's matugen, the audio, the
-# clipboard, niri on niri). Never off, and on Gentoo binaries (with their dependencies), so a
-# compile failure can't leave a grey screen. Where Gentoo has no binary (quickshell, niri), they
-# compile on binaries of everything under them
+# the important ones: what the shell needs to come up working the first time (the scripts'
+# python, the palette's matugen, the audio, the clipboard, niri on niri; Qt's Wayland module for
+# your Qt apps). Never off, and on Gentoo binaries (with their dependencies), so a compile failure
+# can't leave a grey screen. Where Gentoo has no binary (niri), it compiles on binaries of
+# everything under it. (The shell itself is one program: modules/native.sh)
 # (the list worked out once per desktop choice: this is asked many times, and a subshell each
 # time made the overview slow to redraw)
 PKG_NEEDED_LIST=""; PKG_NEEDED_FOR="-"
 pkg_needed() {
     if [ "$PKG_NEEDED_FOR" != "${DESKTOP:-}" ]; then
         PKG_NEEDED_FOR="${DESKTOP:-}"
-        PKG_NEEDED_LIST=" quickshell qt6-wayland qt6-multimedia python matugen jq git wl-clipboard pipewire wireplumber "
+        PKG_NEEDED_LIST=" qt6-wayland python matugen jq git wl-clipboard pipewire wireplumber grim "
         [ "${DESKTOP:-}" = hyprland ] || PKG_NEEDED_LIST+="niri xwayland-satellite "
     fi
     [[ "$PKG_NEEDED_LIST" == *" $1 "* ]]
@@ -320,36 +320,9 @@ sddm_packages() {
     fi
 }
 
-MIN_QUICKSHELL_VERSION="0.3.0"
-
-quickshell_version() {
-    quickshell --version 2>/dev/null | sed -n 's/^Quickshell \([0-9][0-9.]*\).*/\1/p' | head -n 1
-}
-
-quickshell_is_current() {
-    local version
-    version="$(quickshell_version)"
-    [ -n "$version" ] && [ "$(printf '%s\n%s\n' "$MIN_QUICKSHELL_VERSION" "$version" | sort -V | head -n 1)" = "$MIN_QUICKSHELL_VERSION" ]
-}
-
-ensure_quickshell_version() {
-    command -v quickshell >/dev/null 2>&1 || return 0
-    quickshell_is_current && return 0
-
-    echo -e "\n\e[33m  $(t "installer.deps.quickshell_outdated" "version=$(quickshell_version)" "minimum=$MIN_QUICKSHELL_VERSION")\e[0m"
-    if declare -f pm_upgrade_quickshell >/dev/null; then pm_upgrade_quickshell || true; fi
-    hash -r
-
-    if ! quickshell_is_current; then
-        echo -e "\n\e[31m  $(t "installer.deps.quickshell_still_old" "minimum=$MIN_QUICKSHELL_VERSION")\e[0m"
-    fi
-}
-
 install_dependencies() {
     local project_root="$1"
     local install_state="$2"
-
-    pm_remove_conflicting_pkg "quickshell-git"
 
     local target_list=()
     mapfile -t target_list < <(target_packages "$project_root" | awk '!seen[$0]++')
@@ -404,7 +377,6 @@ install_dependencies() {
         done
     fi
 
-    ensure_quickshell_version
     install_fonts
     configure_qt_icon_theme
 }

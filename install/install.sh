@@ -162,7 +162,8 @@ fi
 
 step "Monolith shell"
 SHELL_WAS_RUNNING=false
-# this shell, or (on an older install) the classic one
+# the shell (on older installs the Quickshell one, older still the classic one: stopped too, and the
+# program started in their place at the end)
 pgrep -f 'quickshell -p [^ ]*/shell/shell\.qml' >/dev/null && SHELL_WAS_RUNNING=true
 pgrep -f 'quickshell -p [^ ]*/quickshell/Shell\.qml' >/dev/null && SHELL_WAS_RUNNING=true
 # the native shell (beta) too: its keeper first, so its going isn't taken for a crash; started

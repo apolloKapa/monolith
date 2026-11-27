@@ -1,15 +1,13 @@
 #!/usr/bin/env bash
-# The native shell (beta; monolith/native/bar): one program instead of Quickshell, switched on with
-# `monolith native on`. Installed to ~/.local/bin/monolith-bar from the release's own build
-# (monolith-bar-x86_64-linux, checked against its .sha256), else built here with cargo, but only
-# for someone who has it on (a build takes a few minutes and needs Rust). Without it on, a
-# download is cheap and done anyway, so switching it on later is instant.
+# Monolith's shell (monolith/native/bar): one program, the only shell (it replaced the
+# Quickshell one). Installed to ~/.local/bin/monolith-bar from the release's own build
+# (monolith-bar-x86_64-linux, checked against its .sha256), else built here with cargo (a few
+# minutes; Rust and clang are installed for it).
 
 NATIVE_FLAG="${XDG_CONFIG_HOME:-$HOME/.config}/monolith/native"
 NATIVE_BIN="$BIN_DIR/monolith-bar"
 NATIVE_ASSET="monolith-bar-x86_64-linux"
 
-native_wanted() { [ "$(cat "$NATIVE_FLAG" 2>/dev/null)" = on ]; }
 native_running() { pgrep -u "$(id -u)" -x monolith-bar >/dev/null 2>&1; }
 
 # (a running copy keeps going on the old file: the new one goes next to it and is renamed over)
@@ -100,29 +98,27 @@ native_build() {
     return 1
 }
 
-# the step: the release's build, else (for someone with it on) a build; neither: the Quickshell
-# shell, said so
+# the step: the release's build, else a build here. Neither: a build already there is kept (an
+# older shell beats none), and it's said loudly
 install_native() {
     local project_root="$1" version
     version="$(repo_version "$project_root")"
+    # (the old switch: there's nothing to switch between now)
+    rm -f "$NATIVE_FLAG"
     if native_download "$version"; then
-        echo -e "  ${C_GREEN:-}native shell:${RESET:-} installed ($version)"
+        echo -e "  ${C_GREEN:-}shell:${RESET:-} installed ($version)"
         return 0
     fi
-    if native_wanted; then
-        if native_build "$project_root"; then
-            echo -e "  ${C_GREEN:-}native shell:${RESET:-} built and installed"
-            return 0
-        fi
-        # (on, but there's no program for this version: back to the Quickshell shell, not a
-        # session without one, or an old build that doesn't match the rest)
-        echo "off" > "$NATIVE_FLAG"
-        rm -f "$NATIVE_BIN"
-        echo -e "  ${C_RED:-}native shell:${RESET:-} couldn't install it; the Quickshell shell runs instead (monolith native on to try again)"
-        command -v notify-send >/dev/null 2>&1 && notify-send -a Monolith "The native shell couldn't be installed" "Monolith runs the Quickshell shell instead. monolith native on tries again" 2>/dev/null
+    if native_build "$project_root"; then
+        echo -e "  ${C_GREEN:-}shell:${RESET:-} built and installed"
+        return 0
+    fi
+    if [ -x "$NATIVE_BIN" ]; then
+        echo -e "  ${C_RED:-}shell:${RESET:-} couldn't install this version's; the one already there stays"
+        command -v notify-send >/dev/null 2>&1 && notify-send -a Monolith -u critical "Monolith's shell wasn't updated" "This version's couldn't be downloaded or built; the one you had stays. monolith installer --update tries again" 2>/dev/null
         return 1
     fi
-    # (not on and no download for this version: an older build left there would be the wrong one)
-    rm -f "$NATIVE_BIN"
-    return 0
+    echo -e "  ${C_RED:-}shell:${RESET:-} couldn't download or build it: Monolith has no shell until it's installed (monolith installer --update tries again)"
+    command -v notify-send >/dev/null 2>&1 && notify-send -a Monolith -u critical "Monolith's shell couldn't be installed" "It couldn't be downloaded or built. monolith installer --update tries again" 2>/dev/null
+    return 1
 }
