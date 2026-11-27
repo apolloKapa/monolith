@@ -72,6 +72,8 @@ native_ipc() {
         "wallpaper next") "$(native_bin)" msg wallpaper next ;;
         "desk maximize") "$(native_bin)" msg desk maximize ;;
         "appimages open") "$(native_bin)" msg appimages ;;
+        "capture start") "$(native_bin)" msg capture "$3" "$4" "$([ "$5" = true ] && echo edit)" ;;
+        "capture delayed") ( sleep "${3:-3}"; "$(native_bin)" msg capture "${4:-photo}" "${5:-region}" ) & ;;
         "profile apply") "$(native_bin)" profile apply "$3" ;;
         "profile list") "$(native_bin)" profile list ;;
         brightness\ *) case "$2" in up|down) "$(native_bin)" msg "brightness $2" ;; set) "$(native_bin)" msg "brightness $3" ;; *) return 1 ;; esac ;;
@@ -332,23 +334,13 @@ case "$1" in
         # (the native shell has no capture overlay: niri's own screenshot tool, Hyprland's grim and slurp)
         if native_up; then
             case " $* " in *" --full "*) full=1 ;; *) full=0 ;; esac
-            # --edit: the shot opened in an editor (Settings → Screenshots → Editor; Monolith's own
-            # isn't in the native shell yet: Satty, else Swappy), saved and copied from there
-            case " $* " in *" --edit "*)
-                ed=$("$(native_bin)" get capture.editor | tr -d '"')
-                case "$ed" in satty|swappy) ;; *) ed=$(command -v satty >/dev/null && echo satty || { command -v swappy >/dev/null && echo swappy; }) ;; esac
-                if [ -n "$ed" ] && command -v grim >/dev/null; then
-                    mkdir -p "$shots"
-                    tmp=$(mktemp --suffix=.png "${XDG_RUNTIME_DIR:-/tmp}/monolith-shot-XXXXXX") || exit 1
-                    if [ $full = 1 ]; then grim "$tmp"; else area=$(slurp) || { rm -f "$tmp"; exit 0; }; grim -g "$area" "$tmp"; fi
-                    out="$shots/Screenshot from $(date '+%Y-%m-%d %H-%M-%S').png"
-                    if [ "$ed" = satty ]; then satty --filename "$tmp" --output-filename "$out" --copy-command wl-copy --early-exit
-                    else swappy -f "$tmp" -o "$out"; fi
-                    rm -f "$tmp"
-                    exit
-                fi ;;
-            esac
-            if ! on_hyprland; then [ $full = 1 ] && exec niri msg action screenshot-screen; exec niri msg action screenshot; fi
+            case " $* " in *" --edit "*) edit=1 ;; *) edit=0 ;; esac
+            # the native capture menu (freeze, pick, then save, copy, edit, text, QR or record);
+            # --full alone: the whole screen saved at once, as niri's (Hyprland: grim) does
+            if [ $full = 0 ] || [ $edit = 1 ]; then
+                exec "$(native_bin)" msg capture photo "$([ $full = 1 ] && echo screen || echo region)" "$([ $edit = 1 ] && echo edit)"
+            fi
+            if ! on_hyprland; then exec niri msg action screenshot-screen; fi
             mkdir -p "$shots"; f="$shots/Screenshot from $(date '+%Y-%m-%d %H-%M-%S').png"
             if [ $full = 1 ]; then grim "$f"; else area=$(slurp) || exit 0; grim -g "$area" "$f"; fi
             wl-copy < "$f" && notify-send -a Monolith -i "$f" "Screenshot saved" "$(basename "$f")"

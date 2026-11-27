@@ -9,6 +9,7 @@
 mod balance;
 mod appimages;
 mod bright;
+mod capture;
 mod check;
 mod helper;
 mod makepal;
@@ -207,6 +208,10 @@ struct HubWin { p: Panel, hits: Vec<(f32, f32, f32, f32, cc::Hit)>, hover: Optio
     wb_back: i64, wb_data: serde_json::Value, wb_hits: std::cell::RefCell<Vec<(f32, f32, f32, f32, wellpage::Hit)>>, wb_hover: Option<wellpage::Hit> }
 
 /// the settings, open
+/// the capture menu: what's frozen and picked, a full-screen surface on every monitor
+struct CapWin { cap: capture::Cap, surfs: Vec<CapSurf> }
+struct CapSurf { name: String, layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32), scale: i32, configured: bool, hits: Vec<(f32, f32, f32, f32, capture::Hit)> }
+
 struct AppImgWin { p: Panel, st: appimages::State, hits: Vec<(f32, f32, f32, f32, appimages::Hit)> }
 
 struct SetWin { p: Panel, st: prefs::Prefs, hits: Vec<(f32, f32, f32, f32, prefs::Hit)>, h: u32 }
@@ -284,7 +289,7 @@ struct Popups {
     hover: Option<u32>,
 }
 
-enum Ipc { List(launcher::Kind), Hub, Cc(usize), Page(String), WallNext, DeskMax, AutoHide, AppImages, Lock, Brightness(bright::Ask), Wallpapers, Settings }
+enum Ipc { List(launcher::Kind), Hub, Cc(usize), Page(String), WallNext, DeskMax, AutoHide, AppImages, Capture(bool, bool, bool), Lock, Brightness(bright::Ask), Wallpapers, Settings }
 
 /// the lock screen while it's up: the lock itself, a surface on each monitor, what's typed
 struct LockWin {
@@ -360,6 +365,9 @@ struct App {
     widget_specs: String,
     settings_win: Option<SetWin>,
     appimg_win: Option<AppImgWin>,
+    capture: Option<CapWin>,
+    /// Ctrl held (the capture menu's Ctrl+C)
+    ctrl: bool,
     media: widgets::Media,
     media_art: Option<(String, tiny_skia::Pixmap)>,
     media_feed: Arc<AtomicBool>,
@@ -594,6 +602,8 @@ fn main() {
         widget_specs: String::new(),
         settings_win: None,
         appimg_win: None,
+        capture: None,
+        ctrl: false,
         media: widgets::Media::default(),
         media_art: None,
         media_feed: Arc::new(AtomicBool::new(false)),
@@ -824,6 +834,8 @@ fn main() {
                 "desk maximize" => Ipc::DeskMax,
                 "autohide" => Ipc::AutoHide,
                 "appimages" => Ipc::AppImages,
+                // (`msg capture photo|video region|screen [edit]`)
+                b if b.starts_with("capture") => { let w: Vec<&str> = b.split_whitespace().collect(); Ipc::Capture(w.contains(&"video"), w.contains(&"screen"), w.contains(&"edit")) }
                 b if b.starts_with("page ") => Ipc::Page(b[5..].trim().to_string()),
                 b if b.starts_with("settings ") => Ipc::Page(format!("settings {}", b[9..].trim())),
                 b if b.starts_with("brightness ") => match b[11..].trim().parse() { Ok(n) => Ipc::Brightness(bright::Ask::Set(n)), Err(_) => continue },
@@ -835,6 +847,7 @@ fn main() {
     ev.handle().insert_source(ipc_rx, |e, _, app: &mut App| {
         if let channel::Event::Msg(m) = e {
             if let Ipc::Lock = m { app.lock_now(); return; }
+            if let Ipc::Capture(video, screen, edit) = m { if app.lock.is_none() { app.start_capture(video, screen, edit); } return; }
             // (Mod+A: away until touched, or there again; as the shell's status toggle)
             if let Ipc::AutoHide = m {
                 let away = app.bar_show != "always" && !app.bar_show.is_empty();
@@ -2141,12 +2154,9 @@ impl App {
     /// a screen recording: an area picked (slurp), then wf-recorder to ~/Videos/Recordings; again: stopped
     fn toggle_recording(&mut self) {
         if let Some((c, _)) = &self.recording { unsafe { libc::kill(c.id() as i32, libc::SIGINT); } return; }
+        // (not recording: the capture menu, set to video, once the control center is gone)
         self.close_hub();
-        let dir = format!("{}/Videos/Recordings", std::env::var("HOME").unwrap_or_default());
-        let name = { let (h, m, sec) = stats::clock_parts().0; let d = wellbeing::today(); format!("{dir}/Recording_{}_{h:02}{m:02}{sec:02}.mp4", d.replace('-', "")) };
-        // (the shell starts it a moment later, once the menu is gone)
-        let c = std::process::Command::new("sh").args(["-c", "sleep 0.35; mkdir -p \"$1\" && g=$(slurp) || exit 1; exec wf-recorder -g \"$g\" -f \"$2\"", "_", &dir, &name]).spawn();
-        if let Ok(c) = c { self.recording = Some((c, Instant::now())); }
+        self.start_capture(true, false, false);
     }
 
     // ── polkit ──
@@ -2316,6 +2326,134 @@ impl App {
     fn toggle_settings(&mut self, output: &wl_output::WlOutput) {
         if self.settings_win.as_ref().is_some_and(|w| w.p.closing.is_none()) { self.close_settings(); return; }
         self.show_settings(output, "");
+    }
+
+    // ── the capture menu ──
+
+    fn capture_pointer(&mut self, i: usize, e: &PointerEvent) {
+        let Some(c) = &mut self.capture else { return };
+        let (x, y) = (e.position.0 as f32, e.position.1 as f32);
+        let name = c.surfs[i].name.clone();
+        let hit = c.surfs[i].hits.iter().find(|h| x >= h.0 && x <= h.0 + h.2 && y >= h.1 && y <= h.1 + h.3).map(|h| h.4);
+        match e.kind {
+            PointerEventKind::Press { button: 0x110, .. } => match hit { Some(h) => { self.press_capture(h); return; } None => c.cap.press(&name, x, y) },
+            PointerEventKind::Press { button: 0x111, .. } => { self.close_capture(); return; }
+            PointerEventKind::Motion { .. } => { if c.cap.drag.is_some() { c.cap.motion(&name, x, y); } else if c.cap.hover != hit { c.cap.hover = hit; } else { return; } }
+            PointerEventKind::Release { button: 0x110, .. } => c.cap.release(),
+            _ => return,
+        }
+        self.draw_capture();
+    }
+
+    /// every screen frozen, then the menu over them all (the focused one takes the keys)
+    fn start_capture(&mut self, video: bool, screen: bool, edit: bool) {
+        if self.capture.is_some() { return; }
+        self.close_hub(); self.close_launcher(); self.close_settings(); self.close_appimages();
+        let screens: Vec<(String, (u32, u32), (i32, i32))> = self.bars.iter().filter_map(|b| {
+            let i = self.outputs.info(&b.output)?;
+            let (w, h) = i.logical_size?;
+            Some((b.name.clone(), (w as u32, h as u32), i.logical_position.unwrap_or((0, 0))))
+        }).collect();
+        let frozen = capture::freeze(&screens);
+        if frozen.is_empty() { let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Couldn't take a screenshot", "grim didn't work"]).spawn(); return; }
+        let focused = self.focused_output().and_then(|o| self.bars.iter().find(|b| b.output == o).map(|b| b.name.clone())).unwrap_or_default();
+        let mut surfs = Vec::new();
+        for b in &self.bars {
+            let surface = self.compositor.create_surface(&self.qh);
+            let layer = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Overlay, Some("monolith-native-capture"), Some(&b.output));
+            layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+            layer.set_exclusive_zone(-1);
+            layer.set_keyboard_interactivity(if b.name == focused { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None });
+            layer.commit();
+            surfs.push(CapSurf { name: b.name.clone(), layer, pool: None, size: (0, 0), scale: b.scale, configured: false, hits: Vec::new() });
+        }
+        let mut cap = capture::Cap { frozen, screen: String::new(), sel: None, kind: if video { capture::Kind::Video } else { capture::Kind::Photo }, mode: if screen { capture::Mode::Screen } else { capture::Mode::Region }, edit, drag: None, hover: None, focused: focused.clone() };
+        if screen { cap.screen = focused; }
+        self.capture = Some(CapWin { cap, surfs });
+    }
+
+    fn draw_capture(&mut self) {
+        let Some(c) = &mut self.capture else { return };
+        for sf in &mut c.surfs {
+            if !sf.configured || sf.size.0 == 0 { continue; }
+            let (w, h) = (sf.size.0 as i32 * sf.scale, sf.size.1 as i32 * sf.scale);
+            if sf.pool.is_none() { sf.pool = SlotPool::new((w * h * 4) as usize * 2, &self.shm).ok(); }
+            let Some(pool) = &mut sf.pool else { continue };
+            let Ok((buffer, canvas)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { continue };
+            sf.hits = capture::paint(&mut self.painter, canvas, w as u32, h as u32, sf.scale as f32, &c.cap, &sf.name);
+            let s = sf.layer.wl_surface();
+            s.set_buffer_scale(sf.scale);
+            s.damage_buffer(0, 0, w, h);
+            if buffer.attach_to(s).is_ok() { sf.layer.commit(); }
+        }
+    }
+
+    /// the menu gone (its frozen screens let go)
+    fn close_capture(&mut self) {
+        self.capture = None;
+        #[cfg(target_env = "gnu")]
+        unsafe { libc::malloc_trim(0); }
+    }
+
+    /// what was picked done: the picture cut and handed on, or the area recorded
+    fn finish_capture(&mut self, action: capture::Hit) {
+        let Some(c) = &self.capture else { return };
+        let live = c.cap.has_sel() || (c.cap.mode == capture::Mode::Screen && !c.cap.screen.is_empty());
+        if !live { return; }
+        if action == capture::Hit::Record || c.cap.kind == capture::Kind::Video {
+            let g = c.cap.geometry();
+            self.close_capture();
+            if let Some(g) = g { self.record_area(&g); }
+            return;
+        }
+        let shot = c.cap.crop();
+        self.close_capture();
+        if let Some(shot) = shot { capture::finish(shot, action); }
+    }
+
+    fn press_capture(&mut self, hit: capture::Hit) {
+        use capture::Hit::*;
+        let Some(c) = &mut self.capture else { return };
+        match hit {
+            Photo => c.cap.kind = capture::Kind::Photo,
+            Video => c.cap.kind = capture::Kind::Video,
+            Region => { c.cap.mode = capture::Mode::Region; }
+            Screen => { c.cap.mode = capture::Mode::Screen; if c.cap.screen.is_empty() { c.cap.screen = c.cap.focused.clone(); } }
+            Close => { self.close_capture(); return; }
+            a => { self.finish_capture(a); return; }
+        }
+        self.draw_capture();
+    }
+
+    fn capture_key(&mut self, e: &KeyEvent) {
+        use capture::Hit;
+        let Some(c) = &mut self.capture else { return };
+        let ctrl = self.ctrl;
+        let photo = c.cap.kind == capture::Kind::Photo;
+        let t = e.utf8.as_deref().unwrap_or("").to_lowercase();
+        match e.keysym {
+            Keysym::Escape => { self.close_capture(); return; }
+            Keysym::Return | Keysym::KP_Enter => { let a = if !photo { Hit::Record } else if c.cap.edit { Hit::Edit } else { Hit::Save }; self.finish_capture(a); return; }
+            Keysym::Tab => { c.cap.kind = if photo { capture::Kind::Video } else { capture::Kind::Photo }; }
+            _ => match t.as_str() {
+                "f" => { c.cap.mode = if c.cap.mode == capture::Mode::Screen { capture::Mode::Region } else { capture::Mode::Screen }; if c.cap.screen.is_empty() { c.cap.screen = c.cap.focused.clone(); } }
+                "c" if ctrl && photo => { self.finish_capture(Hit::Copy); return; }
+                "e" if photo => { self.finish_capture(Hit::Edit); return; }
+                "t" if photo => { self.finish_capture(Hit::Text); return; }
+                "q" if photo => { self.finish_capture(Hit::Qr); return; }
+                _ => return,
+            },
+        }
+        self.draw_capture();
+    }
+
+    /// an area recorded (wf-recorder, to ~/Videos/Recordings); the Record tile stops it
+    fn record_area(&mut self, geometry: &str) {
+        if self.recording.is_some() { return; }
+        let dir = format!("{}/Videos/Recordings", std::env::var("HOME").unwrap_or_default());
+        let name = { let (h, m, sec) = stats::clock_parts().0; let d = wellbeing::today(); format!("{dir}/Recording_{}_{h:02}{m:02}{sec:02}.mp4", d.replace('-', "")) };
+        let c = std::process::Command::new("sh").args(["-c", "mkdir -p \"$1\" && exec wf-recorder -g \"$3\" -f \"$2\"", "_", &dir, &name, geometry]).spawn();
+        if let Ok(c) = c { self.recording = Some((c, Instant::now())); }
     }
 
     // ── AppImages ──
@@ -3170,6 +3308,9 @@ impl LayerShellHandler for App {
         if let Some(p) = &mut self.popups {
             if &p.layer == layer { p.configured = true; self.draw_popups(); return; }
         }
+        if let Some(cw) = &mut self.capture {
+            if let Some(sf) = cw.surfs.iter_mut().find(|sf| &sf.layer == layer) { sf.size = c.new_size; sf.configured = true; self.draw_capture(); return; }
+        }
         if let Some(w) = &mut self.appimg_win {
             if &w.p.cover == layer { fill_cover(&mut w.p, &c); return; }
             if &w.p.layer == layer { w.p.configured = true; set_blur(&w.p, &self.compositor, 22); self.draw_appimages(); return; }
@@ -3229,6 +3370,7 @@ impl KeyboardHandler for App {
     fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32) {}
     fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
         if self.lock.is_some() { self.lock_key(&e); }
+        else if self.capture.is_some() { self.capture_key(&e); }
         else if self.polkit_win.is_some() { self.polkit_key(&e); }
         else if self.picker.is_some() { self.picker_key(&e); }
         else if self.launcher.is_some() { self.launcher_key(&e); }
@@ -3244,13 +3386,18 @@ impl KeyboardHandler for App {
         else if self.settings_win.as_ref().is_some_and(|w| w.p.closing.is_none()) && e.keysym == Keysym::BackSpace { self.settings_key(&e); }
     }
     fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: KeyEvent) {}
-    fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: Modifiers, _: RawModifiers, _: u32) {}
+    fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, m: Modifiers, _: RawModifiers, _: u32) { self.ctrl = m.ctrl; }
 }
 
 impl PointerHandler for App {
     fn pointer_frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
         for e in events {
             let id = e.surface.id();
+            // (the capture menu: it has every screen and every click while it's up)
+            if let Some(i) = self.capture.as_ref().and_then(|c| c.surfs.iter().position(|sf| sf.layer.wl_surface().id() == id)) {
+                self.capture_pointer(i, e);
+                continue;
+            }
             if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() && matches!(e.kind, PointerEventKind::Enter { .. }) {
                 let what = if self.bars.iter().any(|b| b.layer.wl_surface().id() == id) { "taskbar" } else if self.bars.iter().any(|b| b.edge.as_ref().is_some_and(|x| x.wl_surface().id() == id)) { "edge" } else if self.widgets.iter().any(|w| w.layer.wl_surface().id() == id) { "a widget" } else { "something else" };
                 eprintln!("pointer enters {what} at {:.0},{:.0}", e.position.0, e.position.1);
