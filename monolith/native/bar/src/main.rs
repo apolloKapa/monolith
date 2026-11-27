@@ -6,6 +6,7 @@
 //!   monolith-bar                  the shell
 //!   monolith-bar msg launcher|hub  open or close one (for a keybind)
 
+mod bright;
 mod draw;
 mod hub;
 mod hypr;
@@ -143,7 +144,7 @@ struct Popups {
     hover: Option<u32>,
 }
 
-enum Ipc { Launcher, Hub, Lock }
+enum Ipc { Launcher, Hub, Lock, Brightness(bright::Ask) }
 
 /// the lock screen while it's up: the lock itself, a surface on each monitor, what's typed
 struct LockWin {
@@ -203,6 +204,7 @@ struct App {
     seat: Option<wl_seat::WlSeat>,
     /// told when the lock is up (the sleep delay taken from logind can go then)
     locked_tx: Option<std::sync::mpsc::Sender<()>>,
+    bright: std::sync::mpsc::Sender<bright::Ask>,
     qh: QueueHandle<App>,
 }
 
@@ -235,6 +237,9 @@ fn main() {
     let (note_tx, note_rx) = channel::channel::<notify::Msg>();
     let (wall_tx, wall_rx) = channel::channel::<(String, std::path::PathBuf, u32, u32, Vec<u8>)>();
     let (auth_tx, auth_rx) = channel::channel::<bool>();
+    let (bright_tx, bright_asks) = std::sync::mpsc::channel::<bright::Ask>();
+    let (bright_lvl_tx, bright_lvl_rx) = channel::channel::<f32>();
+    bright::run(bright_asks, bright_lvl_tx);
 
     let mut app = App {
         registry: RegistryState::new(&globals),
@@ -271,6 +276,7 @@ fn main() {
         idle: Vec::new(),
         seat: None,
         locked_tx: None,
+        bright: bright_tx,
         qh: qh.clone(),
     };
 
@@ -310,6 +316,11 @@ fn main() {
         if let channel::Event::Msg((name, path, w, h, px)) = e { app.show_wall(&name, path, w, h, px); }
     }).expect("wallpaper source");
 
+    // the brightness changed (the keys, through `monolith brightness`)
+    ev.handle().insert_source(bright_lvl_rx, |e, _, app: &mut App| {
+        if let channel::Event::Msg(v) = e { app.show_osd(osd::Level { volume: v, muted: false, brightness: true }); }
+    }).expect("brightness source");
+
     // the volume changed
     let (osd_tx, osd_rx) = channel::channel::<osd::Level>();
     osd::watch(osd_tx);
@@ -326,16 +337,22 @@ fn main() {
             let mut s = s;
             let mut buf = String::new();
             let _ = s.read_to_string(&mut buf);
-            let m = match buf.trim() { "launcher" => Ipc::Launcher, "hub" => Ipc::Hub, "lock" => Ipc::Lock, _ => continue };
+            let m = match buf.trim() {
+                "launcher" => Ipc::Launcher, "hub" => Ipc::Hub, "lock" => Ipc::Lock,
+                "brightness up" => Ipc::Brightness(bright::Ask::Up), "brightness down" => Ipc::Brightness(bright::Ask::Down),
+                b if b.starts_with("brightness ") => match b[11..].trim().parse() { Ok(n) => Ipc::Brightness(bright::Ask::Set(n)), Err(_) => continue },
+                _ => continue,
+            };
             if ipc_tx.send(m).is_err() { return; }
         });
     }
     ev.handle().insert_source(ipc_rx, |e, _, app: &mut App| {
         if let channel::Event::Msg(m) = e {
             if let Ipc::Lock = m { app.lock_now(); return; }
+            if let Ipc::Brightness(a) = m { let _ = app.bright.send(a); return; }
             if app.lock.is_some() { return; }
             if let Some(out) = app.focused_output() {
-                match m { Ipc::Launcher => app.toggle_launcher(&out), Ipc::Hub => app.toggle_hub(&out), Ipc::Lock => {} }
+                match m { Ipc::Launcher => app.toggle_launcher(&out), Ipc::Hub => app.toggle_hub(&out), _ => {} }
             }
         }
     }).expect("ipc source");

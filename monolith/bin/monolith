@@ -257,6 +257,7 @@ case "$1" in
         ;;
     # screen brightness: a laptop's backlight, or each monitor's own over DDC/CI (core/Brightness)
     brightness)
+        if native_on && [ -n "$(pgrep -u "$(id -u)" -x monolith-bar)" ]; then "$(native_bin)" msg "brightness ${2:-up}"; exit; fi
         case "$2" in
             up|down) ipc brightness "$2" ;;
             ''|get) ipc brightness get ;;

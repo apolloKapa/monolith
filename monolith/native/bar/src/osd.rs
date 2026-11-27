@@ -16,12 +16,12 @@ pub const H: u32 = 56;
 pub const SHOW_MS: u64 = 1400;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Level { pub volume: f32, pub muted: bool }
+pub struct Level { pub volume: f32, pub muted: bool, pub brightness: bool }
 
 fn read() -> Option<Level> {
     let o = Command::new("wpctl").args(["get-volume", "@DEFAULT_AUDIO_SINK@"]).output().ok()?;
     let s = String::from_utf8_lossy(&o.stdout);
-    Some(Level { volume: s.split_whitespace().nth(1)?.parse().ok()?, muted: s.contains("MUTED") })
+    Some(Level { volume: s.split_whitespace().nth(1)?.parse().ok()?, muted: s.contains("MUTED"), brightness: false })
 }
 
 /// a Level each time the output's volume or mute changes (not at the start: that's no change)
@@ -58,7 +58,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     Painter::pill(&mut pm, 0.0, 0.0, wf, hf, hf / 2.0, p.colors.edge);
     Painter::pill(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, hf / 2.0 - s, p.colors.panel);
     let mid = hf / 2.0;
-    let icon = if l.muted || l.volume <= 0.001 { '\u{e04f}' } else if l.volume < 0.5 { '\u{e04d}' } else { '\u{e050}' };
+    let icon = if l.brightness { if l.volume < 0.5 { '\u{e1ad}' } else { '\u{e1ac}' } }   // brightness_low / brightness_high
+        else if l.muted || l.volume <= 0.001 { '\u{e04f}' } else if l.volume < 0.5 { '\u{e04d}' } else { '\u{e050}' };
     p.text(&mut pm, &icon.to_string(), 18.0 * s, mid, 22.0 * s, if l.muted { p.colors.dim } else { p.colors.text }, true);
     let (bx, bw) = (54.0 * s, wf - 54.0 * s - 66.0 * s);
     let v = l.volume.clamp(0.0, 1.0);
