@@ -3699,6 +3699,18 @@ impl App {
                 self.draw_settings();
                 return;
             }
+            // (a screen's workspaces: every screen's written at once, in order, scripts/workspaces.py)
+            prefs::Do::Write(key, value) if key.starts_with("wscount:") => {
+                let name = &key[8..];
+                let (screens, counts) = prefs::workspaces().lock().map(|w| w.clone()).unwrap_or_default();
+                let list: Vec<serde_json::Value> = screens.iter().map(|n| { let c = if n == name { value.as_f64().unwrap_or(0.0) } else { counts[n.as_str()].as_f64().unwrap_or(0.0) }; serde_json::json!([n, c.round() as i64]) }).collect();
+                if let Some(d) = makepal::shell_dir() {
+                    let _ = std::process::Command::new("python3").arg(d.join("scripts/workspaces.py")).arg("apply").arg(serde_json::json!({ "screens": list }).to_string()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+                }
+                if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+                self.draw_settings();
+                return;
+            }
             // (a timed wallpaper's time: only a real one, written 07:30)
             prefs::Do::Write(key, value) if key.starts_with("pltime:") => {
                 let i: usize = key[7..].parse().unwrap_or(usize::MAX);
@@ -3856,6 +3868,18 @@ impl App {
                     "lock" => { self.close_settings(); self.lock_now(); return; }
                     "location.ip" => { self.find_place(None); }
                     "welcome" => { self.close_settings(); self.start_welcome(0); return; }
+                    a if a.starts_with("cleanup:") => {
+                        // (in a terminal: every step asks first)
+                        let id = a[8..].to_string();
+                        if id.chars().all(|c| c.is_ascii_alphanumeric()) {
+                            if let Some(d) = makepal::shell_dir() {
+                                let script = d.join("scripts/cleanup.sh").to_string_lossy().to_string();
+                                let mut argv = launcher::terminal_argv();
+                                argv.extend(["sh".into(), "-c".into(), "sh \"$1\" run \"$2\"; echo; echo 'You can close this window.'; read -r _".into(), "_".into(), script, id]);
+                                if let Some((cmd, rest)) = argv.split_first() { let _ = std::process::Command::new(cmd).args(rest).spawn(); }
+                            }
+                        }
+                    }
                     "camera" => {
                         // (the first camera, in mpv or ffplay: whichever is there)
                         let _ = std::process::Command::new("sh").args(["-c", "dev=$(ls /dev/video* 2>/dev/null | head -1); [ -n \"$dev\" ] || { notify-send -a Monolith 'No camera found'; exit; }; if command -v mpv >/dev/null; then exec mpv --profile=low-latency --untimed \"av://v4l2:$dev\"; elif command -v ffplay >/dev/null; then exec ffplay -f v4l2 \"$dev\"; else notify-send -a Monolith 'Looking through the camera' 'Needs mpv or ffplay'; fi"]).spawn();

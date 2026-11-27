@@ -399,6 +399,15 @@ fn keys_section(tab: &str) -> &'static str {
 const KEY_SECTIONS: &[&str] = &["Apps", "Monolith", "Windows", "Sizes", "Workspaces", "Monitors", "Media, volume and brightness", "Screenshots", "Zoom", "Session"];
 
 fn dyn_rows(page: &str) -> Vec<&'static Row> {
+    if page == "Workspaces" {
+        let w = workspaces().lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let mut out = Vec::new();
+        for (i, name) in w.0.iter().enumerate() {
+            out.push(intern_row(Row { page: "Workspaces", key: intern(&format!("wscount:{name}")), def: Lit::N(0.0), icon: if i == 0 { "desktop_windows" } else { "monitor" }, title: intern(name),
+                desc: if i == 0 { "The main screen: workspaces 1, 2, 3…" } else { "Its own workspaces" }, ctl: Ctl::Number { from: 0.0, to: 20.0, step: 1.0, scale: 1.0, unit: "", zero: "As many as you use" }, show: Show::Always }));
+        }
+        return out;
+    }
     if page == "WallPlaylist" {
         let v = load();
         let pl = &v["wallpaper"]["playlist"];
@@ -485,6 +494,10 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
         rest.insert(0, (String::new(), "Pick one…".to_string()));
         defapps().insert("startup-add".into(), (String::new(), intern_opts(rest)));
         out.push(intern_row(Row { page: "Software", key: "startup-add", def: Lit::S(""), icon: "add_circle", title: "Start an app when you log in", desc: "", ctl: Ctl::DynChoice("startup-add"), show: Show::Always }));
+        // (package cleanup: each check that applies here, what it found, and cleaning it in a terminal that asks)
+        for (id, title, found) in cleanup().lock().unwrap_or_else(|e| e.into_inner()).iter() {
+            out.push(intern_row(Row { page: "Software", key: "", def: Lit::Null, icon: "cleaning_services", title: intern(title), desc: intern(found), ctl: Ctl::Button { label: "Clean", act: intern(&format!("cleanup:{id}")) }, show: Show::Always }));
+        }
         return out;
     }
     if page != "Display" || crate::hypr::here() { return Vec::new(); }
@@ -742,6 +755,7 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if r.key == "desk:nobar" {
         return Value::String(match get(v, "desktop.noBar").as_array() { Some(a) => a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", "), None => "firefox, librewolf, zen, brave-browser, chromium, google-chrome, vivaldi-stable, org.gnome.*, *discord*, *vesktop*, code, codium, *vscodium*, obsidian".into() });
     }
+    if let Some(n) = r.key.strip_prefix("wscount:") { return num(workspaces().lock().unwrap_or_else(|e| e.into_inner()).1[n].as_f64().unwrap_or(0.0)); }
     if let Some(i) = r.key.strip_prefix("pltime:") {
         return Value::String(v["wallpaper"]["playlist"]["times"][i.parse::<usize>().unwrap_or(0)]["at"].as_str().unwrap_or("").into());
     }
@@ -961,6 +975,8 @@ impl Prefs {
         let all: Vec<&'static Row> = crate::prefs_data::ROWS.iter().chain(CUSTOM.iter()).filter(|r| r.page == self.file()).collect();
         let mut all = all;
         if self.file() == "Keybinds" { keys_load(self.tab); }
+        if self.file() == "Software" { cleanup_load(); }
+        if self.file() == "Workspaces" { workspaces_load(); }
         if self.file() == "Display" && !self.arr.dirty { self.arr.load(); }
         if self.file() == "Display" { underscan_load(); }
         all.extend(dyn_rows(self.file()));
@@ -1630,4 +1646,30 @@ pub fn border_side(niri: &serde_json::Map<String, Value>, side: &str) -> (String
     }
     let c = raw("color").trim_matches('"').to_string();
     (if c.is_empty() { if side == "active" { "#ffffff".into() } else { "#505050".into() } } else { c }, String::new(), 180.0)
+}
+
+/// package cleanup's checks (scripts/cleanup.sh status): (id, title, what it found)
+fn cleanup() -> &'static Mutex<Vec<(String, String, String)>> { static C: OnceLock<Mutex<Vec<(String, String, String)>>> = OnceLock::new(); C.get_or_init(|| Mutex::new(Vec::new())) }
+fn cleanup_load() {
+    let out = crate::makepal::shell_dir().and_then(|d| std::process::Command::new("sh").arg(d.join("scripts/cleanup.sh")).arg("status").stderr(std::process::Stdio::null()).output().ok())
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+    let l = out.lines().filter_map(|l| { let mut p = l.splitn(3, '\t'); Some((p.next()?.to_string(), p.next()?.to_string(), p.next().unwrap_or("").to_string())) }).collect();
+    *cleanup().lock().unwrap_or_else(|e| e.into_inner()) = l;
+}
+
+/// the screens in order (the main one first) and each one's workspaces (scripts/workspaces.py read)
+pub fn workspaces() -> &'static Mutex<(Vec<String>, Value)> { static W: OnceLock<Mutex<(Vec<String>, Value)>> = OnceLock::new(); W.get_or_init(|| Mutex::new((Vec::new(), Value::Null))) }
+pub fn workspaces_load() {
+    // (the screens left to right: the leftmost is the main one, as the installer has it)
+    let mut screens: Vec<(i64, String)> = if crate::hypr::here() {
+        std::process::Command::new("hyprctl").args(["monitors", "-j"]).output().ok().and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
+            .and_then(|v| v.as_array().cloned()).unwrap_or_default().iter().filter_map(|m| Some((m["x"].as_i64().unwrap_or(0), m["name"].as_str()?.to_string()))).collect()
+    } else {
+        std::process::Command::new("niri").args(["msg", "-j", "outputs"]).output().ok().and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
+            .and_then(|v| v.as_object().cloned()).unwrap_or_default().iter().map(|(n, o)| (o["logical"]["x"].as_i64().unwrap_or(i64::MAX), n.clone())).collect()
+    };
+    screens.sort();
+    let counts = crate::makepal::shell_dir().and_then(|d| std::process::Command::new("python3").arg(d.join("scripts/workspaces.py")).arg("read").stderr(std::process::Stdio::null()).output().ok())
+        .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).unwrap_or(Value::Null);
+    *workspaces().lock().unwrap_or_else(|e| e.into_inner()) = (screens.into_iter().map(|s| s.1).collect(), counts);
 }
