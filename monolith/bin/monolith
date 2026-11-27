@@ -73,6 +73,11 @@ native_ipc() {
         "desk maximize") "$(native_bin)" msg desk maximize ;;
         "appimages open") "$(native_bin)" msg appimages ;;
         "widgets edit") "$(native_bin)" msg widgets "${3:-desktop}" ;;
+        "status toggle") "$(native_bin)" msg autohide ;;
+        "hub toggle") "$(native_bin)" msg page "${3:-search}" ;;
+        "tasks record") "$(native_bin)" msg record ;;
+        "capture editFile") "$(native_bin)" msg "edit $3" ;;
+        "capture pinFile") "$(native_bin)" msg "pin $3" ;;
         "capture start") "$(native_bin)" msg capture "$3" "$4" "$([ "$5" = true ] && echo edit)" ;;
         "capture delayed") ( sleep "${3:-3}"; "$(native_bin)" msg capture "${4:-photo}" "${5:-region}" ) & ;;
         "profile apply") "$(native_bin)" profile apply "$3" ;;

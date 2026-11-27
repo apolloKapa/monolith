@@ -60,7 +60,7 @@ pub enum Kind { Photo, Video }
 pub enum Mode { Region, Screen }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Hit { Photo, Video, Region, Screen, Save, Copy, Edit, Text, Qr, Record, Close }
+pub enum Hit { Photo, Video, Region, Screen, Save, Copy, Edit, Pin, Text, Qr, Record, Close }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Drag { New(f32, f32), Move(f32, f32), Corner(u8) }
@@ -198,7 +198,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, cap: &C
     let photo = cap.kind == Kind::Photo;
     let tools: Vec<(Hit, &str, &str, &str, bool)> = if photo {
         let mut t = vec![(Hit::Save, "save", "Save", if cap.edit { "" } else { "Enter" }, !cap.edit), (Hit::Copy, "content_copy", "Copy", "Ctrl+C", false),
-            (Hit::Edit, "edit", "Edit", if cap.edit { "Enter" } else { "E" }, cap.edit)];
+            (Hit::Edit, "edit", "Edit", if cap.edit { "Enter" } else { "E" }, cap.edit), (Hit::Pin, "push_pin", "Pin", "P", false)];
         if which("tesseract") { t.push((Hit::Text, "document_scanner", "Text", "T", false)); }
         if which("zbarimg") { t.push((Hit::Qr, "qr_code_scanner", "QR code", "Q", false)); }
         t
@@ -272,6 +272,21 @@ pub fn folder() -> String {
     let p = crate::prefs::niri_read(&["-|screenshot-path".to_string()]).get("-|screenshot-path").and_then(|x| x.as_str()).map(|x| x.trim_matches('"').to_string()).unwrap_or_default();
     let d = std::path::Path::new(&p).parent().map(|d| d.to_string_lossy().to_string()).filter(|d| !d.is_empty()).unwrap_or_else(|| format!("{home}/Pictures/Screenshots"));
     if let Some(r) = d.strip_prefix('~') { format!("{home}{r}") } else { d }
+}
+
+/// a file opened in the editor (Satty or Swappy), saved next to the screenshots
+pub fn edit_file(path: String) {
+    std::thread::spawn(move || {
+        let v = crate::prefs::load();
+        let ed = v["capture"]["editor"].as_str().unwrap_or("builtin").to_string();
+        let ed = if ed == "satty" || ed == "swappy" { ed } else if which("satty") { "satty".into() } else { "swappy".into() };
+        let dir = folder();
+        let _ = std::fs::create_dir_all(&dir);
+        let date = Command::new("date").arg("+%Y%m%d_%H%M%S").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+        let out = format!("{dir}/Screenshot_{date}_edited.png");
+        let _ = if ed == "satty" { Command::new("satty").args(["--filename", &path, "--output-filename", &out, "--copy-command", "wl-copy", "--early-exit"]).status() }
+            else { Command::new("swappy").args(["-f", &path, "-o", &out]).status() };
+    });
 }
 
 /// what's done with the picture: saved (as png, or the format set: magick), copied, edited (Satty

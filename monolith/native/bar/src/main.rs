@@ -10,6 +10,7 @@ mod balance;
 mod appimages;
 mod bright;
 mod capture;
+mod pin;
 mod widedit;
 mod wsfx;
 mod check;
@@ -230,6 +231,13 @@ struct WSurf { name: String, layer: LayerSurface, pool: Option<SlotPool>, size: 
 /// a workspace switch's effect playing on a screen (wsfx.rs)
 struct WsAnim { name: String, layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32), scale: i32, configured: bool, start: Instant, ms: u64, kind: wsfx::Kind, dir: f32, seed: f32 }
 
+/// a pinned screenshot (pin.rs)
+struct PinWin { img: tiny_skia::Pixmap, output: wl_output::WlOutput, x: i32, y: i32, w: u32, h: u32, see: f32, hover: bool, hit: Option<pin::Hit>,
+    /// held: how far the pointer has gone since (its own movements), whether it has moved yet; the
+    /// last click (double-click)
+    grab: Option<(f64, f64, bool)>, last: Option<Instant>,
+    layer: LayerSurface, pool: Option<SlotPool>, configured: bool, scale: i32, hits: Vec<(f32, f32, f32, f32, pin::Hit)> }
+
 struct AppImgWin { p: Panel, st: appimages::State, hits: Vec<(f32, f32, f32, f32, appimages::Hit)> }
 
 struct SetWin { p: Panel, st: prefs::Prefs, hits: Vec<(f32, f32, f32, f32, prefs::Hit)>, h: u32 }
@@ -307,7 +315,7 @@ struct Popups {
     hover: Option<u32>,
 }
 
-enum Ipc { List(launcher::Kind), Hub, Cc(usize), Page(String), WallNext, DeskMax, AutoHide, AppImages, Capture(bool, bool, bool), WidEdit(bool), Lock, Brightness(bright::Ask), Wallpapers, Settings }
+enum Ipc { List(launcher::Kind), Hub, Cc(usize), Page(String), WallNext, DeskMax, AutoHide, AppImages, Capture(bool, bool, bool), WidEdit(bool), PinFile(String), EditFile(String), Record, Lock, Brightness(bright::Ask), Wallpapers, Settings }
 
 /// the lock screen while it's up: the lock itself, a surface on each monitor, what's typed
 struct LockWin {
@@ -347,6 +355,9 @@ struct App {
     stats: stats::Stats,
     painter: draw::Painter,
     pointer: Option<wl_pointer::WlPointer>,
+    /// the pointer's own movements (a pin dragged: the surface moves under it, its positions don't say how far)
+    rel: smithay_client_toolkit::seat::relative_pointer::RelativePointerState,
+    rel_ptr: Option<smithay_client_toolkit::reexports::protocols::wp::relative_pointer::zv1::client::zwp_relative_pointer_v1::ZwpRelativePointerV1>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     hub: Option<HubWin>,
     hub_data: hub::Data,
@@ -384,6 +395,7 @@ struct App {
     settings_win: Option<SetWin>,
     appimg_win: Option<AppImgWin>,
     capture: Option<CapWin>,
+    pins: Vec<PinWin>,
     widedit: Option<WEditWin>,
     /// workspace switching: each screen's workspace, the wallpapers kept for it, what's playing
     ws_seen: wsfx::Seen,
@@ -568,6 +580,7 @@ fn main() {
 
     let compositor = CompositorState::bind(&globals, &qh).expect("wl_compositor");
     let layer_shell = LayerShell::bind(&globals, &qh).expect("layer shell");
+    let rel = smithay_client_toolkit::seat::relative_pointer::RelativePointerState::bind(&globals, &qh);
     let shm = Shm::bind(&globals, &qh).expect("wl_shm");
     let pool = SlotPool::new(1920 * HEIGHT as usize * 4 * 2, &shm).expect("shm pool");
     let (hub_tx, hub_rx) = channel::channel::<hub::Data>();
@@ -601,6 +614,8 @@ fn main() {
         stats: stats::Stats::default(),
         painter: draw::Painter::new(),
         pointer: None,
+        rel,
+        rel_ptr: None,
         keyboard: None,
         hub: None,
         hub_data: hub::Data::default(),
@@ -635,6 +650,7 @@ fn main() {
         settings_win: None,
         appimg_win: None,
         capture: None,
+        pins: Vec::new(),
         widedit: None,
         ws_seen: Default::default(),
         ws_covers: Default::default(),
@@ -879,6 +895,9 @@ fn main() {
                 "appimages" => Ipc::AppImages,
                 "widgets" | "widgets desktop" => Ipc::WidEdit(false),
                 "widgets lock" => Ipc::WidEdit(true),
+                "record" => Ipc::Record,
+                b if b.starts_with("pin ") => Ipc::PinFile(b[4..].to_string()),
+                b if b.starts_with("edit ") => Ipc::EditFile(b[5..].to_string()),
                 // (`msg capture photo|video region|screen [edit]`)
                 b if b.starts_with("capture") => { let w: Vec<&str> = b.split_whitespace().collect(); Ipc::Capture(w.contains(&"video"), w.contains(&"screen"), w.contains(&"edit")) }
                 b if b.starts_with("page ") => Ipc::Page(b[5..].trim().to_string()),
@@ -892,6 +911,9 @@ fn main() {
     ev.handle().insert_source(ipc_rx, |e, _, app: &mut App| {
         if let channel::Event::Msg(m) = e {
             if let Ipc::Lock = m { app.lock_now(); return; }
+            if let Ipc::PinFile(f) = &m { app.pin_file(f); return; }
+            if let Ipc::EditFile(f) = &m { if std::path::Path::new(f).is_file() { capture::edit_file(f.clone()); } return; }
+            if let Ipc::Record = m { app.toggle_recording(); return; }
             if let Ipc::WidEdit(lock) = m { if app.lock.is_none() { app.start_widedit(lock); } return; }
             if let Ipc::Capture(video, screen, edit) = m { if app.lock.is_none() { app.start_capture(video, screen, edit); } return; }
             // (Mod+A: away until touched, or there again; as the shell's status toggle)
@@ -2703,6 +2725,86 @@ impl App {
         }
     }
 
+    // ── pinned screenshots ──
+
+    fn add_pin(&mut self, img: tiny_skia::Pixmap, output: &wl_output::WlOutput, at: Option<(f32, f32)>, pw: f32, ph: f32) {
+        let Some(b) = self.bars.iter().find(|b| &b.output == output) else { return };
+        let (sw, sh) = self.outputs.info(output).and_then(|i| i.logical_size).map(|(w, h)| (w as f32, h as f32)).unwrap_or((1920.0, 1080.0));
+        let (x, y, w, h) = pin::place(at, pw, ph, sw, sh);
+        let surface = self.compositor.create_surface(&self.qh);
+        let layer = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Top, Some("monolith-pin"), Some(output));
+        layer.set_anchor(Anchor::TOP | Anchor::LEFT);
+        layer.set_exclusive_zone(-1);
+        layer.set_margin(y, 0, 0, x);
+        layer.set_size(w, h);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        layer.commit();
+        self.pins.push(PinWin { img, output: output.clone(), x, y, w, h, see: 1.0, hover: false, hit: None, grab: None, last: None, layer, pool: None, configured: false, scale: b.scale, hits: Vec::new() });
+    }
+
+    /// a picture file pinned, its own size, centred on the focused screen
+    fn pin_file(&mut self, f: &str) {
+        let Some(img) = wall::decode(&std::path::PathBuf::from(f)) else { return };
+        let Some(o) = self.focused_output().or_else(|| self.bars.first().map(|b| b.output.clone())) else { return };
+        let k = self.bars.iter().find(|b| b.output == o).map_or(1, |b| b.scale) as f32;
+        let (w, h) = (img.width() as f32 / k, img.height() as f32 / k);
+        self.add_pin(img, &o, None, w, h);
+    }
+
+    fn draw_pin(&mut self, i: usize) {
+        let Some(pw) = self.pins.get_mut(i) else { return };
+        if !pw.configured { return; }
+        let (w, h) = (pw.w as i32 * pw.scale, pw.h as i32 * pw.scale);
+        if pw.pool.is_none() { pw.pool = SlotPool::new((w * h * 4) as usize * 2, &self.shm).ok(); }
+        let Some(pool) = &mut pw.pool else { return };
+        let Ok((buffer, canvas)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
+        pw.hits = pin::paint(&mut self.painter, canvas, w as u32, h as u32, pw.scale as f32, &pw.img, pw.see, pw.hover, pw.hit);
+        let s = pw.layer.wl_surface();
+        s.set_buffer_scale(pw.scale);
+        s.damage_buffer(0, 0, w, h);
+        if buffer.attach_to(s).is_ok() { pw.layer.commit(); }
+    }
+
+    fn pin_pointer(&mut self, i: usize, e: &PointerEvent) {
+        let (x, y) = e.position;
+        let Some(pw) = self.pins.get_mut(i) else { return };
+        let hit = pw.hits.iter().find(|h| x as f32 >= h.0 && x as f32 <= h.0 + h.2 && y as f32 >= h.1 && y as f32 <= h.1 + h.3).map(|h| h.4);
+        match e.kind {
+            PointerEventKind::Enter { .. } => { pw.hover = true; pw.hit = hit; }
+            PointerEventKind::Leave { .. } => { if pw.grab.is_none() { pw.hover = false; pw.hit = None; } }
+            PointerEventKind::Motion { .. } => {
+                // (held: moved by the pointer's own movements, relative_pointer_motion)
+                if pw.grab.is_some() { return; }
+                if pw.hit == hit { return; }
+                pw.hit = hit;
+            }
+            PointerEventKind::Press { button: 0x110, .. } => {
+                match hit {
+                    Some(pin::Hit::Close) => { self.pins.remove(i); return; }
+                    Some(pin::Hit::Copy) => { if let Ok(png) = pw.img.encode_png() { std::thread::spawn(move || { if let Ok(mut c) = std::process::Command::new("wl-copy").args(["--type", "image/png"]).stdin(std::process::Stdio::piped()).spawn() { use std::io::Write; if let Some(si) = c.stdin.as_mut() { let _ = si.write_all(&png); } drop(c.stdin.take()); let _ = c.wait(); } }); } return; }
+                    Some(pin::Hit::Edit) => {
+                        let f = crate::secure::runtime_dir().join(format!("monolith-pin-{}.png", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)));
+                        if let Ok(png) = pw.img.encode_png() { if crate::secure::write_private(&f, &png) { capture::edit_file(f.to_string_lossy().to_string()); } }
+                        return;
+                    }
+                    _ => {}
+                }
+                if pw.last.is_some_and(|t| t.elapsed() < Duration::from_millis(400)) { self.pins.remove(i); return; }
+                pw.last = Some(Instant::now());
+                pw.grab = Some((0.0, 0.0, false));
+                return;
+            }
+            PointerEventKind::Release { button: 0x110, .. } => { pw.grab = None; return; }
+            PointerEventKind::Axis { vertical, .. } => {
+                let d = if vertical.discrete != 0 { vertical.discrete as f64 } else { vertical.absolute };
+                if d == 0.0 { return; }
+                pw.see = (pw.see + if d < 0.0 { 0.1 } else { -0.1 }).clamp(0.2, 1.0);
+            }
+            _ => return,
+        }
+        self.draw_pin(i);
+    }
+
     // ── the capture menu ──
 
     fn capture_pointer(&mut self, i: usize, e: &PointerEvent) {
@@ -2782,8 +2884,15 @@ impl App {
             return;
         }
         let shot = c.cap.crop();
+        // (pinned: where it was taken, on that screen)
+        let at = c.cap.area().map(|(f, a)| (f.name.clone(), a));
         self.close_capture();
-        if let Some(shot) = shot { capture::finish(shot, action); }
+        let Some(shot) = shot else { return };
+        if action == capture::Hit::Pin {
+            if let Some((screen, a)) = at { if let Some(o) = self.bars.iter().find(|b| b.name == screen).map(|b| b.output.clone()) { self.add_pin(shot, &o, Some((a[0], a[1])), a[2], a[3]); } }
+            return;
+        }
+        capture::finish(shot, action);
     }
 
     fn press_capture(&mut self, hit: capture::Hit) {
@@ -2814,6 +2923,7 @@ impl App {
                 "f" => { c.cap.mode = if c.cap.mode == capture::Mode::Screen { capture::Mode::Region } else { capture::Mode::Screen }; if c.cap.screen.is_empty() { c.cap.screen = c.cap.focused.clone(); } }
                 "c" if ctrl && photo => { self.finish_capture(Hit::Copy); return; }
                 "e" if photo => { self.finish_capture(Hit::Edit); return; }
+                "p" if photo => { self.finish_capture(Hit::Pin); return; }
                 "t" if photo => { self.finish_capture(Hit::Text); return; }
                 "q" if photo => { self.finish_capture(Hit::Qr); return; }
                 _ => return,
@@ -3765,6 +3875,7 @@ impl LayerShellHandler for App {
         if let Some(p) = &mut self.popups {
             if &p.layer == layer { p.configured = true; self.draw_popups(); return; }
         }
+        if let Some(i) = self.pins.iter().position(|p| &p.layer == layer) { self.pins[i].configured = true; self.draw_pin(i); return; }
         if let Some(a) = self.ws_anims.iter_mut().find(|a| &a.layer == layer) { a.size = c.new_size; a.configured = true; self.draw_ws(); return; }
         if let Some(we) = &mut self.widedit {
             if let Some(sf) = we.surfs.iter_mut().find(|sf| &sf.layer == layer) { sf.size = c.new_size; sf.configured = true; self.draw_widedit(); return; }
@@ -3816,7 +3927,10 @@ impl SeatHandler for App {
     fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
     fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat, cap: Capability) {
         if self.seat.is_none() { self.seat = Some(seat.clone()); self.setup_idle(); }
-        if cap == Capability::Pointer && self.pointer.is_none() { self.pointer = self.seats.get_pointer(qh, &seat).ok(); }
+        if cap == Capability::Pointer && self.pointer.is_none() {
+            self.pointer = self.seats.get_pointer(qh, &seat).ok();
+            if let Some(p) = &self.pointer { self.rel_ptr = self.rel.get_relative_pointer(p, qh).ok(); }
+        }
         if cap == Capability::Keyboard && self.keyboard.is_none() { self.keyboard = self.seats.get_keyboard(qh, &seat, None).ok(); }
     }
     fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, cap: Capability) {
@@ -3851,11 +3965,31 @@ impl KeyboardHandler for App {
     fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, m: Modifiers, _: RawModifiers, _: u32) { self.ctrl = m.ctrl; self.mods4 = [m.logo, m.ctrl, m.alt, m.shift]; }
 }
 
+impl smithay_client_toolkit::seat::relative_pointer::RelativePointerHandler for App {
+    fn relative_pointer_motion(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &smithay_client_toolkit::reexports::protocols::wp::relative_pointer::zv1::client::zwp_relative_pointer_v1::ZwpRelativePointerV1, _: &wl_pointer::WlPointer, e: smithay_client_toolkit::seat::relative_pointer::RelativeMotionEvent) {
+        // a pin held: it follows (once past a few pixels, so a click or double-click doesn't nudge it)
+        let Some(i) = self.pins.iter().position(|p| p.grab.is_some()) else { return };
+        let pw = &mut self.pins[i];
+        let Some((ax, ay, moved)) = pw.grab else { return };
+        let (ax, ay) = (ax + e.delta.0, ay + e.delta.1);
+        if !moved && ax.abs() + ay.abs() <= 4.0 { pw.grab = Some((ax, ay, false)); return; }
+        let (sw, sh) = self.outputs.info(&pw.output).and_then(|i| i.logical_size).unwrap_or((1920, 1080));
+        let (nx, ny) = ((pw.x as f64 + ax).round(), (pw.y as f64 + ay).round());
+        // (the part not used yet, a fraction of a pixel, carried on)
+        pw.grab = Some((pw.x as f64 + ax - nx, pw.y as f64 + ay - ny, true));
+        pw.x = (nx as i32).clamp(0, (sw - 40).max(0));
+        pw.y = (ny as i32).clamp(0, (sh - 40).max(0));
+        pw.layer.set_margin(pw.y, 0, 0, pw.x);
+        pw.layer.commit();
+    }
+}
+
 impl PointerHandler for App {
     fn pointer_frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
         for e in events {
             let id = e.surface.id();
             // (the capture menu: it has every screen and every click while it's up)
+            if let Some(i) = self.pins.iter().position(|p| p.layer.wl_surface().id() == id) { self.pin_pointer(i, e); continue; }
             if let Some(i) = self.widedit.as_ref().and_then(|c| c.surfs.iter().position(|sf| sf.layer.wl_surface().id() == id)) {
                 self.widedit_pointer(i, e);
                 continue;
