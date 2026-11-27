@@ -2228,8 +2228,19 @@ impl App {
         match d {
             prefs::Do::Nothing => {}
             prefs::Do::Close => { self.close_settings(); return; }
+            prefs::Do::Unset(key) => {
+                settings::unset(key);
+                if key.starts_with("theme.") { self.makepal.request(); }
+                if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+            }
             prefs::Do::Write(key, value) => {
+                // (with what it changes besides itself)
+                // (niri's own settings go into niri's config; it picks them up by itself)
+                if prefs::is_niri_key(key) { prefs::niri_write(key, &value); if let Some(w) = &mut self.settings_win { w.st.refresh(); } self.draw_settings(); return; }
+                let more = self.settings_win.as_ref().map(|w| prefs::also(key, &value, &w.st.v)).unwrap_or_default();
                 settings::write(key, value.clone());
+                for (k, v) in more { match v { Some(v) => { settings::write(k, v); } None => { settings::unset(k); } } }
+                if key == "theme.appsFollow" && value.as_bool() == Some(true) { self.makepal.reapply_apps(); }
                 // (what needs more than the next look at the settings: now)
                 if key.starts_with("idle.") { self.setup_idle(); }
                 if key == "notifications.dnd" { self.set_dnd(value.as_bool() == Some(true)); }
@@ -2244,6 +2255,8 @@ impl App {
                     "wallpaper.pick" => { self.close_settings(); if let Some(o) = out { self.toggle_picker(&o); } return; }
                     "wallpaper.next" => { let sc: Vec<String> = self.bars.iter().map(|b| b.name.clone()).collect(); self.playlist.next_now(&sc); }
                     "lock" => { self.close_settings(); self.lock_now(); return; }
+                    "desktop.sizes.reset" => { settings::unset("desktop.sizes"); self.makepal.request(); }
+                    "notify.test" => { let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "This is how it looks", "Notifications pop up like this."]).spawn(); }
                     _ => {}
                 }
             }

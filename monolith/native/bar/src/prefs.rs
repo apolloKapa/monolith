@@ -29,7 +29,10 @@ impl Lit {
 fn num(n: f64) -> Value { if n.fract() == 0.0 && n.abs() < 1e15 { (n as i64).into() } else { n.into() } }
 
 #[derive(Clone, Copy, Debug)]
-pub enum Show { Always, Is(&'static str, Lit, Lit), Not(&'static str, Lit, Lit), All(&'static [Show]) }
+#[allow(dead_code)]
+pub enum Show { Always, Is(&'static str, Lit, Lit), Not(&'static str, Lit, Lit), All(&'static [Show]),
+    /// only on niri; a value in niri's config there or not ("animations|off")
+    Niri, NiriHas(&'static str), NiriLacks(&'static str) }
 
 #[derive(Clone, Copy, Debug)]
 pub enum Ctl {
@@ -60,6 +63,84 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Night", key: "nightlight.from", def: Lit::S("21:00"), icon: "bedtime", title: "From", desc: "HH:MM", ctl: Ctl::Field { placeholder: "21:00" }, show: Show::All(&[Show::Is("nightlight.enabled", Lit::B(false), Lit::B(true)), Show::Is("nightlight.schedule", Lit::S("always"), Lit::S("custom"))]) },
     Row { page: "Night", key: "nightlight.to", def: Lit::S("07:00"), icon: "wb_sunny", title: "To", desc: "HH:MM", ctl: Ctl::Field { placeholder: "07:00" }, show: Show::All(&[Show::Is("nightlight.enabled", Lit::B(false), Lit::B(true)), Show::Is("nightlight.schedule", Lit::S("always"), Lit::S("custom"))]) },
     Row { page: "Search", key: "search.terminal", def: Lit::S(""), icon: "terminal", title: "Terminal", desc: "The command apps that run in a terminal start in (kitty -e when empty)", ctl: Ctl::Field { placeholder: "kitty -e" }, show: Show::Always },
+    Row { page: "Styles", key: "theme.radius", def: Lit::N(12.0), icon: "rounded_corner", title: "Roundness", desc: "How round corners are everywhere", ctl: Ctl::Number { from: 0.0, to: 60.0, step: 1.0, scale: 1.0, unit: "px", zero: "" }, show: Show::Always },
+    Row { page: "Styles", key: "theme.wavyLines", def: Lit::B(false), icon: "waves", title: "Wavy lines", desc: "Separators and progress drawn as waves", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Styles", key: "theme.continuousCorners", def: Lit::B(true), icon: "crop_square", title: "Smooth corners", desc: "Corners that ease into the sides (like iOS) instead of plain arcs", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Styles", key: "theme.cornerSmoothing", def: Lit::N(0.6), icon: "blur_circular", title: "Corner smoothing", desc: "", ctl: Ctl::Number { from: 10.0, to: 100.0, step: 1.0, scale: 0.01, unit: "%", zero: "" }, show: Show::Not("theme.continuousCorners", Lit::B(true), Lit::B(false)) },
+    Row { page: "Appearance", key: "theme.mode", def: Lit::S("dark"), icon: "dark_mode", title: "Dark or light", desc: "The shell's colours in dark or light", ctl: Ctl::Choice(&[(Lit::S("dark"), "Dark"), (Lit::S("light"), "Light")]), show: Show::Always },
+    Row { page: "Appearance", key: "theme.appsFollow", def: Lit::B(true), icon: "apps", title: "Apps follow dark or light", desc: "GTK apps, browsers and Qt apps switch with the shell", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Effects", key: "theme.transparency", def: Lit::B(true), icon: "opacity", title: "Transparency", desc: "Panels let the wallpaper show through", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Effects", key: "theme.panelOpacity", def: Lit::N(1.0), icon: "gradient", title: "Panel opacity", desc: "", ctl: Ctl::Number { from: 0.2, to: 1.0, step: 0.05, scale: 1.0, unit: "%", zero: "" }, show: Show::Not("theme.transparency", Lit::B(true), Lit::B(false)) },
+    Row { page: "Effects", key: "theme.blur", def: Lit::B(false), icon: "blur_on", title: "Blur behind panels", desc: "The wallpaper and windows blurred behind menus and the bar", ctl: Ctl::Toggle, show: Show::Not("theme.transparency", Lit::B(true), Lit::B(false)) },
+    Row { page: "Effects", key: "theme.blurOverFullscreen", def: Lit::B(true), icon: "fullscreen", title: "Blur over fullscreen apps", desc: "Off: no blur while a game or video is fullscreen", ctl: Ctl::Toggle, show: Show::All(&[Show::Not("theme.transparency", Lit::B(true), Lit::B(false)), Show::Is("theme.blur", Lit::B(false), Lit::B(true))]) },
+    Row { page: "Effects", key: "theme.blurStrength", def: Lit::N(3.0), icon: "deblur", title: "Blur strength", desc: "", ctl: Ctl::Number { from: 1.0, to: 8.0, step: 1.0, scale: 1.0, unit: "", zero: "" }, show: Show::All(&[Show::Not("theme.transparency", Lit::B(true), Lit::B(false)), Show::Is("theme.blur", Lit::B(false), Lit::B(true))]) },
+    Row { page: "Effects", key: "theme.material", def: Lit::S(""), icon: "texture", title: "Material", desc: "A texture under the panels", ctl: Ctl::Choice(&[(Lit::S(""), "The style's own"), (Lit::S("none"), "None (flat)"), (Lit::S("concrete"), "Concrete"), (Lit::S("paper"), "Paper"), (Lit::S("steel"), "Brushed steel"), (Lit::S("lacquer"), "Black lacquer")]), show: Show::Always },
+    Row { page: "Effects", key: "theme.materialStrength", def: Lit::N(1.0), icon: "grain", title: "Texture", desc: "How strong the material is", ctl: Ctl::Number { from: 0.2, to: 1.5, step: 0.1, scale: 1.0, unit: "%", zero: "" }, show: Show::Always },
+    Row { page: "Effects", key: "theme.effects.grain", def: Lit::B(false), icon: "grain", title: "Film grain", desc: "A fine noise over the panels", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Effects", key: "theme.effects.edge", def: Lit::B(false), icon: "border_style", title: "Light edge", desc: "A thin light line along the panels' top edge", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Effects", key: "theme.shadow.on", def: Lit::B(true), icon: "shadow", title: "Shadows", desc: "Under menus, cards and the bar", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Effects", key: "theme.shadow.strength", def: Lit::N(1.0), icon: "contrast", title: "Shadow strength", desc: "", ctl: Ctl::Number { from: 0.1, to: 2.0, step: 0.05, scale: 1.0, unit: "%", zero: "" }, show: Show::Not("theme.shadow.on", Lit::B(true), Lit::B(false)) },
+    Row { page: "Effects", key: "theme.shadow.softness", def: Lit::N(0.9), icon: "blur_linear", title: "Softness", desc: "", ctl: Ctl::Number { from: 0.0, to: 1.0, step: 0.05, scale: 1.0, unit: "%", zero: "" }, show: Show::Not("theme.shadow.on", Lit::B(true), Lit::B(false)) },
+    Row { page: "Effects", key: "theme.shadow.distance", def: Lit::N(6.0), icon: "south", title: "Distance", desc: "How far down it falls", ctl: Ctl::Number { from: -20.0, to: 30.0, step: 1.0, scale: 1.0, unit: "px", zero: "" }, show: Show::Not("theme.shadow.on", Lit::B(true), Lit::B(false)) },
+    Row { page: "Effects", key: "theme.shadow.sideways", def: Lit::N(0.0), icon: "east", title: "Sideways", desc: "", ctl: Ctl::Number { from: -20.0, to: 20.0, step: 1.0, scale: 1.0, unit: "px", zero: "" }, show: Show::Not("theme.shadow.on", Lit::B(true), Lit::B(false)) },
+    Row { page: "Effects", key: "theme.shadow.colour", def: Lit::S("black"), icon: "palette", title: "Colour", desc: "", ctl: Ctl::Choice(&[(Lit::S("black"), "Black"), (Lit::S("accent"), "Accent"), (Lit::S("ink"), "Text")]), show: Show::Not("theme.shadow.on", Lit::B(true), Lit::B(false)) },
+    Row { page: "Wallpaper", key: "wallpaper.dir", def: Lit::S(""), icon: "folder", title: "Wallpaper folder", desc: "Where your wallpapers are (pictures and videos)", ctl: Ctl::Field { placeholder: "~/Pictures/Wallpapers" }, show: Show::Always },
+    Row { page: "WallPlaylist", key: "wallpaper.playlist.on", def: Lit::B(false), icon: "autoplay", title: "Change the wallpaper by itself", desc: "A new wallpaper every few minutes, or at set times of day", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "WallPlaylist", key: "wallpaper.playlist.mode", def: Lit::S("every"), icon: "schedule", title: "When", desc: "", ctl: Ctl::Choice(&[(Lit::S("every"), "Every few minutes"), (Lit::S("times"), "Times of day")]), show: Show::Is("wallpaper.playlist.on", Lit::B(false), Lit::B(true)) },
+    Row { page: "WallPlaylist", key: "wallpaper.playlist.minutes", def: Lit::N(30.0), icon: "timer", title: "Every", desc: "", ctl: Ctl::Number { from: 1.0, to: 1440.0, step: 1.0, scale: 1.0, unit: "min", zero: "" }, show: Show::All(&[Show::Is("wallpaper.playlist.on", Lit::B(false), Lit::B(true)), Show::Not("wallpaper.playlist.mode", Lit::S("every"), Lit::S("times"))]) },
+    Row { page: "WallPlaylist", key: "wallpaper.playlist.from", def: Lit::S("pictures"), icon: "photo_library", title: "From", desc: "", ctl: Ctl::Choice(&[(Lit::S("pictures"), "Pictures"), (Lit::S("live"), "Live wallpapers"), (Lit::S("all"), "Pictures and live"), (Lit::S("favourites"), "Favourites")]), show: Show::All(&[Show::Is("wallpaper.playlist.on", Lit::B(false), Lit::B(true)), Show::Not("wallpaper.playlist.mode", Lit::S("every"), Lit::S("times"))]) },
+    Row { page: "WallPlaylist", key: "wallpaper.playlist.order", def: Lit::S("random"), icon: "shuffle", title: "Order", desc: "", ctl: Ctl::Choice(&[(Lit::S("random"), "Shuffled"), (Lit::S("order"), "In order")]), show: Show::All(&[Show::Is("wallpaper.playlist.on", Lit::B(false), Lit::B(true)), Show::Not("wallpaper.playlist.mode", Lit::S("every"), Lit::S("times"))]) },
+    Row { page: "WallPlaylist", key: "wallpaper.playlist.perScreen", def: Lit::B(false), icon: "monitor", title: "A different one on each screen", desc: "", ctl: Ctl::Toggle, show: Show::All(&[Show::Is("wallpaper.playlist.on", Lit::B(false), Lit::B(true)), Show::Not("wallpaper.playlist.mode", Lit::S("every"), Lit::S("times"))]) },
+    Row { page: "Notifications", key: "notifications.style", def: Lit::S("island"), icon: "notifications_active", title: "Style", desc: "Island: they drop out of the bar. Side: cards stack at an edge of the screen", ctl: Ctl::Choice(&[(Lit::S("island"), "Island"), (Lit::S("corner"), "Side")]), show: Show::Always },
+    Row { page: "Notifications", key: "notifications.position", def: Lit::S("top-right"), icon: "picture_in_picture", title: "Where at the side", desc: "On the screen you're using", ctl: Ctl::Choice(&[(Lit::S("top-left"), "Top left"), (Lit::S("top"), "Top"), (Lit::S("top-right"), "Top right"), (Lit::S("left"), "Left"), (Lit::S("right"), "Right"), (Lit::S("bottom-left"), "Bottom left"), (Lit::S("bottom"), "Bottom"), (Lit::S("bottom-right"), "Bottom right")]), show: Show::Is("notifications.style", Lit::S("island"), Lit::S("corner")) },
+    Row { page: "Notifications", key: "", def: Lit::Null, icon: "send", title: "Try it", desc: "A notification, to see how they look", ctl: Ctl::Button { label: "Send", act: "notify.test" }, show: Show::Always },
+    Row { page: "SoundEffects", key: "sounds.enabled", def: Lit::B(false), icon: "music_note", title: "Sound effects", desc: "Clicks, switches and chimes for what Monolith does", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "SoundEffects", key: "sounds.volume", def: Lit::N(0.5), icon: "volume_up", title: "Volume", desc: "", ctl: Ctl::Number { from: 0.0, to: 1.0, step: 0.05, scale: 1.0, unit: "%", zero: "" }, show: Show::Is("sounds.enabled", Lit::B(false), Lit::B(true)) },
+    Row { page: "SoundEffects", key: "sounds.player", def: Lit::S("auto"), icon: "speaker", title: "How they're played", desc: "", ctl: Ctl::Choice(&[(Lit::S("auto"), "Automatic"), (Lit::S("qt"), "Qt's audio"), (Lit::S("system"), "System player")]), show: Show::Always },
+    Row { page: "SoundEffects", key: "sounds.followStyle", def: Lit::B(true), icon: "style", title: "Use the style's sounds", desc: "", ctl: Ctl::Toggle, show: Show::Is("sounds.enabled", Lit::B(false), Lit::B(true)) },
+    Row { page: "SoundEffects", key: "notifications.sound", def: Lit::B(true), icon: "notifications", title: "A notification arriving", desc: "A sound when one pops up", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "SoundEffects", key: "notifications.soundStyle", def: Lit::S("tone"), icon: "graphic_eq", title: "Its sound", desc: "", ctl: Ctl::Choice(&[(Lit::S("tone"), "Monolith"), (Lit::S("pack"), "Pack"), (Lit::S("system"), "System"), (Lit::S("file"), "Your file")]), show: Show::Not("notifications.sound", Lit::B(true), Lit::B(false)) },
+    Row { page: "SoundEffects", key: "notifications.soundFile", def: Lit::S(""), icon: "audio_file", title: "Your own sound", desc: "A sound file", ctl: Ctl::Field { placeholder: "~/Music/ding.ogg" }, show: Show::All(&[Show::Not("notifications.sound", Lit::B(true), Lit::B(false)), Show::Is("notifications.soundStyle", Lit::S("tone"), Lit::S("file"))]) },
+    Row { page: "SoundEffects", key: "notifications.soundVolume", def: Lit::N(0.8), icon: "volume_down", title: "Its volume", desc: "", ctl: Ctl::Number { from: 0.05, to: 1.0, step: 0.05, scale: 1.0, unit: "%", zero: "" }, show: Show::Not("notifications.sound", Lit::B(true), Lit::B(false)) },
+    Row { page: "SoundEffects", key: "notifications.fullscreenSound", def: Lit::B(false), icon: "fullscreen", title: "Sound while fullscreen", desc: "Off: quiet during a game or video", ctl: Ctl::Toggle, show: Show::Not("notifications.sound", Lit::B(true), Lit::B(false)) },
+    Row { page: "Osd", key: "osd.x", def: Lit::N(0.5), icon: "swap_horiz", title: "Across", desc: "Where it shows, left to right", ctl: Ctl::Number { from: 0.0, to: 1.0, step: 0.01, scale: 1.0, unit: "%", zero: "" }, show: Show::Always },
+    Row { page: "Osd", key: "osd.y", def: Lit::N(0.88), icon: "swap_vert", title: "Up and down", desc: "Where it shows, top to bottom", ctl: Ctl::Number { from: 0.0, to: 1.0, step: 0.01, scale: 1.0, unit: "%", zero: "" }, show: Show::Always },
+    Row { page: "Osd", key: "osd.orientation", def: Lit::S("horizontal"), icon: "screen_rotation", title: "Its shape", desc: "", ctl: Ctl::Choice(&[(Lit::S("horizontal"), "Across"), (Lit::S("vertical"), "Upright")]), show: Show::Always },
+    Row { page: "Osd", key: "osd.show.volume", def: Lit::B(true), icon: "volume_up", title: "For the volume", desc: "", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Osd", key: "osd.show.brightness", def: Lit::B(true), icon: "brightness_6", title: "For the brightness", desc: "", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Osd", key: "osd.show.layout", def: Lit::B(true), icon: "keyboard", title: "For the keyboard layout", desc: "", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "General", key: "weather.unit", def: Lit::S("metric"), icon: "thermostat", title: "Temperature units", desc: "", ctl: Ctl::Choice(&[(Lit::S("metric"), "°C, km/h"), (Lit::S("imperial"), "°F, mph")]), show: Show::Always },
+    Row { page: "General", key: "weather.interval", def: Lit::N(20.0), icon: "update", title: "Weather refresh", desc: "How often the weather is fetched", ctl: Ctl::Number { from: 1.0, to: 60.0, step: 1.0, scale: 1.0, unit: "min", zero: "" }, show: Show::Always },
+    Row { page: "General", key: "general.avatar", def: Lit::S(""), icon: "account_circle", title: "Your picture", desc: "A picture file (the lock screen and the menus show it)", ctl: Ctl::Field { placeholder: "~/.face" }, show: Show::Always },
+    Row { page: "Desktop", key: "widgets.github.user", def: Lit::S(""), icon: "code", title: "GitHub widget", desc: "Whose contributions it shows", ctl: Ctl::Field { placeholder: "your GitHub name" }, show: Show::Always },
+    Row { page: "Desktop", key: "widgets.imagePath", def: Lit::S(""), icon: "image", title: "Picture widget's picture", desc: "A picture file", ctl: Ctl::Field { placeholder: "~/Pictures/photo.jpg" }, show: Show::Always },
+    Row { page: "Desktop", key: "widgets.shadow", def: Lit::S("off"), icon: "shadow", title: "Widget shadows", desc: "", ctl: Ctl::Choice(&[(Lit::S("off"), "Off"), (Lit::S("soft"), "Soft"), (Lit::S("strong"), "Strong")]), show: Show::Always },
+    Row { page: "DesktopMode", key: "", def: Lit::Null, icon: "aspect_ratio", title: "Remembered window sizes", desc: "Each app opens at the size you last gave it", ctl: Ctl::Button { label: "Forget them", act: "desktop.sizes.reset" }, show: Show::Always },
+    Row { page: "About", key: "experimental.enabled", def: Lit::B(false), icon: "science", title: "Experimental features", desc: "Things still being made, like Desktop mode", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Windows", key: "niri:layout|gaps", def: Lit::N(16.0), icon: "padding", title: "Gaps", desc: "Space between windows and around them", ctl: Ctl::Number { from: 0.0, to: 200.0, step: 1.0, scale: 1.0, unit: "px", zero: "" }, show: Show::Niri },
+    Row { page: "Windows", key: "niri-onoff:layout/border", def: Lit::B(false), icon: "border_outer", title: "Borders", desc: "A line around each window, brighter on the focused one", ctl: Ctl::Toggle, show: Show::Niri },
+    Row { page: "Windows", key: "niri:layout/border|width", def: Lit::N(2.0), icon: "line_weight", title: "Border width", desc: "", ctl: Ctl::Number { from: 1.0, to: 50.0, step: 1.0, scale: 1.0, unit: "px", zero: "" }, show: Show::Niri },
+    Row { page: "Windows", key: "niri-on:layout/focus-ring", def: Lit::B(false), icon: "center_focus_strong", title: "Focus ring", desc: "A ring outside the focused window (on top of the border)", ctl: Ctl::Toggle, show: Show::Niri },
+    Row { page: "Windows", key: "niri:window-rule|geometry-corner-radius", def: Lit::N(0.0), icon: "rounded_corner", title: "Window corners", desc: "How round the windows are", ctl: Ctl::Number { from: 0.0, to: 100.0, step: 1.0, scale: 1.0, unit: "px", zero: "" }, show: Show::Niri },
+    Row { page: "Windows", key: "niri-off:recent-windows", def: Lit::B(true), icon: "tab", title: "Window switcher", desc: "Alt+Tab shows your windows, most recent first, with live previews; let go of Alt to switch", ctl: Ctl::Toggle, show: Show::Niri },
+    Row { page: "Windows", key: "alttab.theme", def: Lit::B(true), icon: "palette", title: "In the theme's look", desc: "The chosen window is outlined in your accent colour, with your corners", ctl: Ctl::Toggle, show: Show::All(&[Show::Niri, Show::NiriLacks("recent-windows|off")]) },
+    Row { page: "Windows", key: "niri:recent-windows/previews|max-height", def: Lit::N(480.0), icon: "photo_size_select_large", title: "Preview size", desc: "How big each window's preview is", ctl: Ctl::Choice(&[(Lit::N(320.0), "Small"), (Lit::N(480.0), "Medium"), (Lit::N(640.0), "Large")]), show: Show::All(&[Show::Niri, Show::NiriLacks("recent-windows|off")]) },
+    Row { page: "Windows", key: "niri:recent-windows|open-delay-ms", def: Lit::N(150.0), icon: "timer", title: "Show after", desc: "A quick Alt+Tab just switches to the last window; held this long, the switcher shows", ctl: Ctl::Number { from: 0.0, to: 1000.0, step: 10.0, scale: 1.0, unit: "ms", zero: "" }, show: Show::All(&[Show::Niri, Show::NiriLacks("recent-windows|off")]) },
+    Row { page: "Input", key: "niri:input/keyboard|repeat-delay", def: Lit::N(600.0), icon: "timer", title: "Repeat delay", desc: "How long a key is held before it repeats", ctl: Ctl::Number { from: 50.0, to: 3000.0, step: 25.0, scale: 1.0, unit: "ms", zero: "" }, show: Show::Niri },
+    Row { page: "Input", key: "niri:input/keyboard|repeat-rate", def: Lit::N(25.0), icon: "fast_forward", title: "Repeat rate", desc: "", ctl: Ctl::Number { from: 1.0, to: 200.0, step: 1.0, scale: 1.0, unit: "/s", zero: "" }, show: Show::Niri },
+    Row { page: "Input", key: "niri-flag:input/keyboard|numlock", def: Lit::B(false), icon: "dialpad", title: "Num Lock on at login", desc: "", ctl: Ctl::Toggle, show: Show::Niri },
+    Row { page: "Input", key: "niri:input/mouse|accel-speed", def: Lit::N(0.0), icon: "mouse", title: "Mouse speed", desc: "0 is normal; down to −1 slower, up to 1 faster", ctl: Ctl::Number { from: -1.0, to: 1.0, step: 0.05, scale: 1.0, unit: "", zero: "" }, show: Show::Niri },
+    Row { page: "Input", key: "niri-flat:input/mouse", def: Lit::B(false), icon: "trending_flat", title: "No acceleration", desc: "The pointer moves exactly as far as the mouse (good for games)", ctl: Ctl::Toggle, show: Show::Niri },
+    Row { page: "Input", key: "niri:input/mouse|scroll-factor", def: Lit::N(1.0), icon: "unfold_more", title: "Mouse scroll speed", desc: "How far one notch of the wheel scrolls, everywhere. 1× is normal", ctl: Ctl::Number { from: 0.1, to: 5.0, step: 0.05, scale: 1.0, unit: "×", zero: "" }, show: Show::Niri },
+    Row { page: "Input", key: "niri-flag:input/mouse|natural-scroll", def: Lit::B(false), icon: "swap_vert", title: "Natural scrolling (mouse)", desc: "", ctl: Ctl::Toggle, show: Show::Niri },
+    Row { page: "Input", key: "niri-flag:input/touchpad|tap", def: Lit::B(false), icon: "touch_app", title: "Tap to click", desc: "", ctl: Ctl::Toggle, show: Show::Niri },
+    Row { page: "Input", key: "niri-flag:input/touchpad|natural-scroll", def: Lit::B(false), icon: "swap_vert", title: "Natural scrolling (touchpad)", desc: "", ctl: Ctl::Toggle, show: Show::Niri },
+    Row { page: "Input", key: "niri-flag:input/touchpad|dwt", def: Lit::B(false), icon: "keyboard_hide", title: "Off while typing", desc: "The touchpad stops while you type", ctl: Ctl::Toggle, show: Show::Niri },
+    Row { page: "Input", key: "niri:input/touchpad|accel-speed", def: Lit::N(0.0), icon: "speed", title: "Touchpad speed", desc: "", ctl: Ctl::Number { from: -1.0, to: 1.0, step: 0.05, scale: 1.0, unit: "", zero: "" }, show: Show::Niri },
+    Row { page: "Animations", key: "theme.smoothSailing", def: Lit::B(false), icon: "sailing", title: "Smooth sailing", desc: "Menus glide a little longer and settle softly", ctl: Ctl::Toggle, show: Show::Not("theme.animations", Lit::B(true), Lit::B(false)) },
+    Row { page: "Animations", key: "theme.animSpeed", def: Lit::N(1.0), icon: "speed", title: "Speed", desc: "How fast menus and pop-ups move", ctl: Ctl::Number { from: 0.25, to: 3.0, step: 0.05, scale: 1.0, unit: "×", zero: "" }, show: Show::Not("theme.animations", Lit::B(true), Lit::B(false)) },
+    Row { page: "Animations", key: "niri-off:animations", def: Lit::B(true), icon: "animation", title: "Window animations", desc: "Off: windows, workspaces and the overview move at once", ctl: Ctl::Toggle, show: Show::Niri },
+    Row { page: "Animations", key: "niri-speed:animations", def: Lit::N(1.0), icon: "speed", title: "Overall speed", desc: "Every window animation at once (higher is faster)", ctl: Ctl::Number { from: 0.1, to: 10.0, step: 0.05, scale: 1.0, unit: "×", zero: "" }, show: Show::All(&[Show::Niri, Show::NiriLacks("animations|off")]) },
     Row { page: "General", key: "lyrics.online", def: Lit::B(true), icon: "lyrics", title: "Lyrics from the internet", desc: "The song's name goes to lrclib.net to find its lyrics", ctl: Ctl::Toggle, show: Show::Always },
 ];
 
@@ -70,27 +151,101 @@ fn matches(v: &Value, l: &Lit) -> bool {
     match l { Lit::B(b) => v.as_bool() == Some(*b), Lit::N(n) => v.as_f64().is_some_and(|x| (x - n).abs() < 1e-9), Lit::S(s) => v.as_str() == Some(*s), Lit::Null => v.is_null() }
 }
 
-/// a row's value: the file's, or its default
-pub fn value(v: &Value, r: &Row) -> Value { let x = get(v, r.key); if x.is_null() { r.def.json() } else { x.clone() } }
+/// a row's value: the settings file's (or niri's config's), or its default
+pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value {
+    let has = |k: &str| niri.get(k).is_some_and(|x| !x.is_null());
+    let raw = |k: &str| niri.get(k).and_then(|x| x.as_str()).map(|x| x.trim_matches('"').to_string());
+    if let Some(spec) = r.key.strip_prefix("niri:") {
+        return match raw(spec) { Some(t) => t.parse::<f64>().map(num).unwrap_or(Value::String(t)), None => r.def.json() };
+    }
+    if let Some(spec) = r.key.strip_prefix("niri-flag:") { return has(spec).into(); }
+    if let Some(b) = r.key.strip_prefix("niri-onoff:") { return (has(&format!("{b}|on")) || (!has(&format!("{b}|off")) && has(&format!("{b}|width")))).into(); }
+    if let Some(b) = r.key.strip_prefix("niri-on:") { return has(&format!("{b}|on")).into(); }
+    if let Some(b) = r.key.strip_prefix("niri-off:") { return (!has(&format!("{b}|off"))).into(); }
+    if let Some(b) = r.key.strip_prefix("niri-flat:") { return (raw(&format!("{b}|accel-profile")).as_deref() == Some("flat")).into(); }
+    if r.key == "niri-speed:animations" { return raw("animations|slowdown").and_then(|t| t.parse::<f64>().ok()).filter(|x| *x > 0.0).map_or(num(1.0), |x| num((100.0 / x).round() / 100.0)); }
+    let x = get(v, r.key); if x.is_null() { r.def.json() } else { x.clone() }
+}
 
-fn shown(v: &Value, s: &Show) -> bool {
+/// the niri config's values a page's rows need ("layout|gaps", "layout/border|on"…)
+fn niri_specs(rows: &[&Row]) -> Vec<String> {
+    let mut out = Vec::new();
+    for r in rows {
+        let k = r.key;
+        if let Some(spec) = k.strip_prefix("niri:").or_else(|| k.strip_prefix("niri-flag:")) { out.push(spec.to_string()); }
+        for (pre, ends) in [("niri-onoff:", &["on", "off", "width"][..]), ("niri-on:", &["on"][..]), ("niri-off:", &["off"][..]), ("niri-flat:", &["accel-profile"][..])] {
+            if let Some(b) = k.strip_prefix(pre) { for e in ends { out.push(format!("{b}|{e}")); } }
+        }
+        if k == "niri-speed:animations" { out.push("animations|slowdown".into()); }
+        for sh in [r.show].iter().chain(match &r.show { Show::All(l) => l.iter().collect::<Vec<_>>(), _ => Vec::new() }.into_iter()) {
+            if let Show::NiriHas(x) | Show::NiriLacks(x) = sh { out.push(x.to_string()); }
+        }
+    }
+    out.sort(); out.dedup();
+    out
+}
+
+fn niri_dir() -> String { format!("{}/niri", std::env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| format!("{}/.config", std::env::var("HOME").unwrap_or_default()))) }
+
+/// niri's config read (scripts/niri_conf.py: the values named, null for those it doesn't have)
+pub fn niri_read(specs: &[String]) -> serde_json::Map<String, Value> {
+    if specs.is_empty() || crate::hypr::here() { return Default::default(); }
+    let Some(dir) = crate::makepal::shell_dir() else { return Default::default() };
+    std::process::Command::new("python3").arg(dir.join("scripts/niri_conf.py")).arg("json").arg(niri_dir()).args(specs)
+        .stderr(std::process::Stdio::null()).output().ok().and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default()
+}
+
+/// a niri row written into niri's config (niri reads it again by itself)
+pub fn niri_write(key: &str, val: &Value) -> bool {
+    let Some(dir) = crate::makepal::shell_dir() else { return false };
+    let script = dir.join("scripts/niri_conf.py");
+    let nd = niri_dir();
+    let run = |args: &[&str]| std::process::Command::new("python3").arg(&script).args(args).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
+    let on = val.as_bool() == Some(true);
+    let text = |v: &Value| match v { Value::Number(n) => { let f = n.as_f64().unwrap_or(0.0); if f.fract() == 0.0 { format!("{}", f as i64) } else { format!("{f:.3}").trim_end_matches('0').to_string() } } Value::String(t) => t.clone(), x => x.to_string() };
+    if let Some(spec) = key.strip_prefix("niri:") {
+        let Some((block, k)) = spec.split_once('|') else { return false };
+        let ok = run(&["set", &nd, block, k, &text(val)]);
+        // (rounded windows are cut to that shape too)
+        if spec == "window-rule|geometry-corner-radius" { run(&["set", &nd, "window-rule", "clip-to-geometry", "true"]); }
+        return ok;
+    }
+    if let Some(spec) = key.strip_prefix("niri-flag:") { let Some((b, k)) = spec.split_once('|') else { return false }; return run(&["flag", &nd, b, k, if on { "on" } else { "off" }]); }
+    if let Some(b) = key.strip_prefix("niri-onoff:").or_else(|| key.strip_prefix("niri-on:")) { return run(&["flag", &nd, b, "off", if on { "off" } else { "on" }]) && run(&["flag", &nd, b, "on", if on { "on" } else { "off" }]); }
+    if let Some(b) = key.strip_prefix("niri-off:") { return run(&["flag", &nd, b, "off", if on { "off" } else { "on" }]); }
+    if let Some(b) = key.strip_prefix("niri-flat:") { return run(&["set", &nd, b, "accel-profile", if on { "\"flat\"" } else { "\"adaptive\"" }]); }
+    if key == "niri-speed:animations" { let x = val.as_f64().unwrap_or(1.0).max(0.05); return run(&["set", &nd, "animations", "slowdown", &format!("{:.3}", 1.0 / x)]); }
+    false
+}
+
+pub fn is_niri_key(k: &str) -> bool { k.starts_with("niri") }
+
+fn shown(v: &Value, niri: &serde_json::Map<String, Value>, s: &Show) -> bool {
     let cur = |k: &str, d: &Lit| { let x = get(v, k); if x.is_null() { d.json() } else { x.clone() } };
     match s {
         Show::Always => true,
         Show::Is(k, d, l) => matches(&cur(k, d), l),
         Show::Not(k, d, l) => !matches(&cur(k, d), l),
-        Show::All(l) => l.iter().all(|x| shown(v, x)),
+        Show::All(l) => l.iter().all(|x| shown(v, niri, x)),
+        Show::Niri => !crate::hypr::here(),
+        Show::NiriHas(k) => niri.get(*k).is_some_and(|x| !x.is_null()),
+        Show::NiriLacks(k) => niri.get(*k).is_none_or(|x| x.is_null()),
     }
 }
 
 /// the rows of a page (by its file name), shown ones only
-pub fn rows_of(v: &Value, page: &str) -> Vec<&'static Row> {
+pub fn rows_of(v: &Value, niri: &serde_json::Map<String, Value>, page: &str) -> Vec<&'static Row> {
     let made: Vec<&'static Row> = crate::prefs_data::ROWS.iter().filter(|r| r.page == page).collect();
     let extra: Vec<&'static Row> = CUSTOM.iter().filter(|r| r.page == page && (r.key.is_empty() || !made.iter().any(|g| g.key == r.key))).collect();
-    made.into_iter().chain(extra).filter(|r| shown(v, &r.show)).collect()
+    made.into_iter().chain(extra).filter(|r| shown(v, niri, &r.show)).collect()
 }
 
-fn rest_of(page: &str) -> usize { crate::prefs_data::REST.iter().find(|(p, _)| *p == page).map_or(0, |x| x.1) }
+/// how many of a page's settings aren't native yet (its rows by title, less those drawn here)
+fn rest_of(page: &str) -> usize {
+    let native: Vec<&str> = crate::prefs_data::ROWS.iter().chain(CUSTOM.iter()).filter(|r| r.page == page).map(|r| r.title).collect();
+    let mut seen: Vec<&str> = Vec::new();
+    crate::prefs_data::INDEX.iter().filter(|(p, t, _)| *p == page && !native.contains(t) && { let new = !seen.contains(t); seen.push(t); new }).count()
+}
 
 /// a page's place: (category, its tab: id, title, file)
 fn place(tab: &str) -> Option<(&'static Cat, &'static (&'static str, &'static str, &'static str))> {
@@ -103,7 +258,24 @@ fn place(tab: &str) -> Option<(&'static Cat, &'static (&'static str, &'static st
 pub enum Hit { Close, Cat(usize), Tab(&'static str), Row(usize), Less(usize), More(usize), Opt(usize, usize), Open(usize), Pick(usize), Field(usize), Act(usize), Classic, Search, Result(usize) }
 
 /// what a click or a key asks of the shell
-pub enum Do { Nothing, Close, Write(&'static str, Value), Act(&'static str), Classic(String) }
+pub enum Do { Nothing, Close, Write(&'static str, Value), Unset(&'static str), Act(&'static str), Classic(String) }
+
+/// what a setting changes besides itself (the shell's handlers did these): (setting, new value or
+/// taken out)
+pub fn also(key: &str, val: &Value, v: &Value) -> Vec<(&'static str, Option<Value>)> {
+    let opacity = get(v, "theme.panelOpacity").as_f64().unwrap_or(1.0);
+    match key {
+        // (transparent or blurred at full opacity shows nothing: a little see-through)
+        "theme.transparency" | "theme.blur" if val.as_bool() == Some(true) && opacity > 0.95 => vec![("theme.panelOpacity", Some(0.75.into()))],
+        // (a colour theme that's dark of its own: light is it flipped, as Look.setMode)
+        "theme.mode" => match crate::makepal::palette_mode(v) {
+            Some((name, native)) if val.as_str() == Some(native.as_str()) => { let _ = name; vec![("theme.paletteFlip", None)] }
+            Some((name, _)) => vec![("theme.paletteFlip", Some(name.into()))],
+            None => Vec::new(),
+        },
+        _ => Vec::new(),
+    }
+}
 
 pub struct Prefs {
     pub tab: &'static str,
@@ -120,6 +292,8 @@ pub struct Prefs {
     pub popup: Option<usize>,
     pub query: String,
     pub searching: bool,
+    /// niri's config, what this page's rows need of it
+    pub niri: serde_json::Map<String, Value>,
     rows: Vec<&'static Row>,
     /// what the search found: (its page's tab, title, where/what)
     results: Vec<(&'static str, &'static str, String)>,
@@ -135,7 +309,7 @@ impl Prefs {
         let cats = crate::prefs_data::CATS;
         let tab = place(at).map(|(_, t)| t.0).or_else(|| cats.iter().find(|c| c.id == at).map(|c| c.tabs[0].0)).unwrap_or(cats[0].tabs[0].0);
         let open_cat = cats.iter().position(|c| c.tabs.iter().any(|t| t.0 == tab));
-        let mut p = Prefs { tab, open_cat, scroll: 0.0, side_scroll: 0.0, max_scroll: 0.0, max_side: 0.0, v: load(), hover: None, editing: None, popup: None, query: String::new(), searching: false, rows: Vec::new(), results: Vec::new() };
+        let mut p = Prefs { tab, open_cat, scroll: 0.0, side_scroll: 0.0, max_scroll: 0.0, max_side: 0.0, v: load(), hover: None, editing: None, popup: None, query: String::new(), searching: false, niri: Default::default(), rows: Vec::new(), results: Vec::new() };
         p.refresh();
         p
     }
@@ -145,7 +319,11 @@ impl Prefs {
     /// the settings read again (after a write, or from elsewhere)
     pub fn refresh(&mut self) {
         self.v = load();
-        self.rows = rows_of(&self.v, self.file());
+        // (niri's config: read for a page that has rows of it)
+        let all: Vec<&'static Row> = crate::prefs_data::ROWS.iter().chain(CUSTOM.iter()).filter(|r| r.page == self.file()).collect();
+        let specs = niri_specs(&all);
+        self.niri = niri_read(&specs);
+        self.rows = rows_of(&self.v, &self.niri, self.file());
         let q = self.query.trim().to_lowercase();
         self.results = if q.is_empty() { Vec::new() } else {
             let words: Vec<&str> = q.split_whitespace().collect();
@@ -193,9 +371,9 @@ impl Prefs {
             Hit::Row(i) | Hit::Open(i) => {
                 let Some(r) = self.rows.get(i).copied() else { return Do::Nothing };
                 match r.ctl {
-                    Ctl::Toggle => { let on = value(&self.v, r).as_bool().unwrap_or(false); Do::Write(r.key, (!on).into()) }
+                    Ctl::Toggle => { let on = value(&self.v, &self.niri, r).as_bool().unwrap_or(false); Do::Write(r.key, (!on).into()) }
                     Ctl::Choice(_) => { self.popup = if self.popup == Some(i) { None } else { Some(i) }; Do::Nothing }
-                    Ctl::Field { .. } => { self.editing = Some((i, value(&self.v, r).as_str().unwrap_or("").to_string())); Do::Nothing }
+                    Ctl::Field { .. } => { self.editing = Some((i, value(&self.v, &self.niri, r).as_str().unwrap_or("").to_string())); Do::Nothing }
                     Ctl::Button { act, .. } => Do::Act(act),
                     Ctl::Number { .. } => Do::Nothing,
                 }
@@ -203,14 +381,14 @@ impl Prefs {
             Hit::Less(i) | Hit::More(i) => {
                 let Some(r) = self.rows.get(i).copied() else { return Do::Nothing };
                 let Ctl::Number { from, to, step, scale, .. } = r.ctl else { return Do::Nothing };
-                let cur = value(&self.v, r).as_f64().unwrap_or(from * scale) / scale;
+                let cur = value(&self.v, &self.niri, r).as_f64().unwrap_or(from * scale) / scale;
                 let next = if matches!(hit, Hit::More(_)) { cur + step } else { cur - step };
                 let next = ((next / step).round() * step).clamp(from, to);
                 Do::Write(r.key, num((next * scale * 1e6).round() / 1e6))
             }
             Hit::Opt(i, k) => self.choose(i, k),
             Hit::Pick(k) => match self.popup.take() { Some(i) => self.choose(i, k), None => Do::Nothing },
-            Hit::Field(i) => { if let Some(r) = self.rows.get(i) { self.editing = Some((i, value(&self.v, r).as_str().unwrap_or("").to_string())); } Do::Nothing }
+            Hit::Field(i) => { if let Some(r) = self.rows.get(i) { self.editing = Some((i, value(&self.v, &self.niri, r).as_str().unwrap_or("").to_string())); } Do::Nothing }
             Hit::Act(i) => match self.rows.get(i).map(|r| r.ctl) { Some(Ctl::Button { act, .. }) => Do::Act(act), _ => Do::Nothing },
             Hit::Classic => Do::Classic(self.tab.to_string()),
             Hit::Search => { self.searching = true; Do::Nothing }
@@ -222,7 +400,12 @@ impl Prefs {
         self.popup = None;
         let Some(r) = self.rows.get(i).copied() else { return Do::Nothing };
         let Ctl::Choice(opts) = r.ctl else { return Do::Nothing };
-        opts.get(k).map_or(Do::Nothing, |o| Do::Write(r.key, o.0.json()))
+        match opts.get(k) {
+            // ("" where the default is "": the setting taken out, back to its default)
+            Some((Lit::S(""), _)) if matches!(r.def, Lit::S("")) => Do::Unset(r.key),
+            Some(o) => Do::Write(r.key, o.0.json()),
+            None => Do::Nothing,
+        }
     }
 
     /// a text box's value kept when it loses its focus (Enter, or a click elsewhere)
@@ -231,7 +414,7 @@ impl Prefs {
         if matches!(hit, Hit::Field(j) | Hit::Row(j) if j == i) { return None; }
         let (i, text) = self.editing.take()?;
         let r = self.rows.get(i)?;
-        (value(&self.v, r).as_str() != Some(text.as_str())).then(|| Do::Write(r.key, text.into()))
+        (value(&self.v, &self.niri, r).as_str() != Some(text.as_str())).then(|| Do::Write(r.key, text.into()))
     }
 
     /// a key: typing in a text box or the search; Escape closes what's open, then the window
@@ -427,7 +610,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let rows = st.rows.clone();
     let mut popup_at: Option<(usize, f32, f32)> = None;
     for (i, r) in rows.iter().enumerate() {
-        let val = value(&st.v, r);
+        let val = value(&st.v, &st.niri, r);
         let ctl_w = match r.ctl { Ctl::Toggle => 56.0, Ctl::Number { .. } => 176.0, Ctl::Choice(o) => choice_w(p, o, s), Ctl::Field { .. } => 260.0, Ctl::Button { label, .. } => p.width(label, 13.0 * s) / s + 40.0 };
         let text_room = pw - 76.0 - ctl_w - 28.0;
         let lines = if r.desc.is_empty() { Vec::new() } else { wrap(p, r.desc, 11.5 * s, text_room * s, 2) };
@@ -523,7 +706,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     // a choice's list, over the rows
     if let Some((i, x, py)) = popup_at {
         if let Some(Ctl::Choice(opts)) = st.rows.get(i).map(|r| r.ctl) {
-            let val = value(&st.v, st.rows[i]);
+            let val = value(&st.v, &st.niri, st.rows[i]);
             let lw = opts.iter().map(|o| p.width(o.1, 12.5 * s) / s).fold(160.0f32, f32::max) + 40.0;
             let lh = opts.len() as f32 * 34.0 + 10.0;
             let (lx, ly) = ((x + choice_w(p, opts, s) - lw).max(px0), if py + lh > page_bottom { py - lh - 44.0 } else { py });

@@ -240,6 +240,21 @@ pub fn compute(v: &Value, dir: &Path) -> Made {
     Made { accent: accent.hex(), danger: danger.hex(), corner, palette, apps_mode, login: { let mut l = login; l.insert(0, if dark { "dark".into() } else { "light".into() }); l } }
 }
 
+/// a colour theme picked (a file's or the style's own): its name and whether it's dark or light of
+/// its own (Look.paletteName, Look.nativeMode); None with the wallpaper's colours
+pub fn palette_mode(v: &Value) -> Option<(String, String)> {
+    let dir = shell_dir()?;
+    let theme = &v["theme"];
+    let list = styles(&dir);
+    let sid = theme["style"].as_str().unwrap_or("material");
+    let style = list.iter().find(|s| s["id"].as_str() == Some(sid)).or_else(|| list.iter().find(|s| s["id"] == "material")).cloned().unwrap_or(Value::Null);
+    let picked = theme["palette"].as_str().unwrap_or("");
+    let name = if !picked.is_empty() { picked.to_string() } else if style["colors"].is_object() && style["matugen"].as_bool() != Some(true) { "style".into() } else { return None };
+    let base = if name == "style" { style["colors"].clone() } else { read_json(dir.join(format!("themes/{name}.json")))["colors"].clone() };
+    let lum = C::of(&base["base"]).map(|c| c.lum())?;
+    Some((name, if lum < 0.5 { "dark".into() } else { "light".into() }))
+}
+
 /// AppColours.rolesFrom: a colour theme's own colours for the apps
 fn roles_from(p: &Map<String, Value>) -> Vec<(&'static str, C)> {
     let q = |n: &str, f: C| p.get(n).and_then(C::of).unwrap_or(f);
@@ -284,6 +299,9 @@ pub struct MakePal { busy: Arc<AtomicBool>, again: Arc<AtomicBool>, last: Arc<Mu
 
 impl MakePal {
     pub fn new() -> MakePal { MakePal { busy: Arc::new(AtomicBool::new(false)), again: Arc::new(AtomicBool::new(false)), last: Arc::new(Mutex::new(Last { first: true, ..Default::default() })) } }
+
+    /// dark or light told to the apps again on the next run (Apps follow dark or light switched on)
+    pub fn reapply_apps(&self) { self.last.lock().unwrap_or_else(|e| e.into_inner()).apps_mode.clear(); self.request(); }
 
     pub fn request(&self) {
         if self.busy.swap(true, Ordering::SeqCst) { self.again.store(true, Ordering::SeqCst); return; }

@@ -1,6 +1,6 @@
 //! The native Settings' pages as data: generated from the Quickshell shell's hub/settings/*.qml
 //! (scratchpad gen_prefs.py), then kept here. Rows that do more than store a value are ported by
-//! hand in prefs.rs (`custom`); `REST` counts what each page still has only in the old Settings.
+//! hand in prefs.rs (CUSTOM); what a page still has only in the old Settings is counted from INDEX.
 
 use crate::prefs::{Cat, Ctl, Lit, Row, Show};
 
@@ -436,46 +436,4 @@ pub static INDEX: &[(&str, &str, &str)] = &[
     ("WorkspaceSwitch", "Style", "How the workspaces move"),
     ("WorkspaceSwitch", "Speed", "How quickly a switch is over"),
     ("WorkspaceSwitch", "Feel", ""),
-];
-
-/// rows per page still only in the old Settings (until ported)
-pub static REST: &[(&str, usize)] = &[
-    ("About", 6),
-    ("Animations", 5),
-    ("Appearance", 5),
-    ("Apps", 1),
-    ("BarLayout", 33),
-    ("BarScreens", 2),
-    ("Capture", 9),
-    ("Colours", 3),
-    ("DefaultApps", 9),
-    ("Desktop", 4),
-    ("DesktopMode", 6),
-    ("Devices", 2),
-    ("Display", 8),
-    ("Dock", 7),
-    ("Effects", 8),
-    ("Fastfetch", 2),
-    ("General", 3),
-    ("Idle", 6),
-    ("Input", 12),
-    ("Keybinds", 2),
-    ("MenuOpening", 4),
-    ("Menus", 5),
-    ("MiniBars", 1),
-    ("Night", 1),
-    ("Notifications", 5),
-    ("Osd", 2),
-    ("Profiles", 7),
-    ("QuickAccess", 5),
-    ("Search", 7),
-    ("Software", 4),
-    ("SoundEffects", 12),
-    ("Styles", 5),
-    ("SysMon", 7),
-    ("WallPlaylist", 10),
-    ("Wallpaper", 3),
-    ("Windows", 16),
-    ("WorkspaceSwitch", 3),
-    ("Workspaces", 1),
 ];
