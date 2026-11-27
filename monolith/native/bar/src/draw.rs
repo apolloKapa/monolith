@@ -246,3 +246,34 @@ impl Painter {
     }
 
 }
+
+/// How an animation frame is drawn. A menu fading (and sliding) in or out shows the same thing
+/// all the way, so it's drawn once, finished (Make), and every frame after is that picture faded
+/// (Use): a copy, not a whole menu drawn again (at 240 Hz a frame has 4 ms). A menu that isn't
+/// moving is drawn whole (Paint).
+#[derive(Clone, Copy, PartialEq)]
+pub enum Still { Use, Make, Paint }
+
+pub fn still_mode(still: &Option<Vec<u8>>, len: usize, progress: f32, _in_frame: bool) -> Still {
+    // (whatever asked for the draw while it moves, the picture is reused: something that changed
+    // meanwhile shows on its last frame, drawn whole, a fifth of a second later at most)
+    if progress >= 0.999 { return Still::Paint; }
+    if still.as_ref().is_some_and(|v| v.len() == len) { Still::Use } else { Still::Make }
+}
+
+/// the finished picture at `progress`: faded, and (slide > 0) come down from `slide` pixels
+/// higher, squeezed into the rest so its edges stay whole
+pub fn still_apply(src: &[u8], dst: &mut [u8], w: u32, h: u32, progress: f32, slide: f32) {
+    let (w, h) = (w as usize, h as usize);
+    if src.len() < w * h * 4 || dst.len() < w * h * 4 || h == 0 { return; }
+    let k = (progress.clamp(0.0, 1.0) * 256.0) as u32;
+    let dy = (((1.0 - progress.clamp(0.0, 1.0)) * slide).round() as usize).min(h - 1);
+    let row = w * 4;
+    for y in 0..h {
+        let d = &mut dst[y * row..(y + 1) * row];
+        if y < dy { d.fill(0); continue; }
+        let sy = if dy == 0 { y } else { (((y - dy) * h) / (h - dy)).min(h - 1) };
+        let s = &src[sy * row..(sy + 1) * row];
+        for (o, i) in d.iter_mut().zip(s) { *o = ((*i as u32 * k) >> 8) as u8; }
+    }
+}

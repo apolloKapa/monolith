@@ -36,8 +36,27 @@ pub struct Icons {
     found: HashMap<String, Option<Pixmap>>,
 }
 
+// (kept between one launcher and the next: reading the theme and decoding every icon again was
+// most of a 200 ms first frame each time it opened. Same theme and colour only)
+thread_local! { static KEPT: std::cell::RefCell<Option<Icons>> = const { std::cell::RefCell::new(None) }; }
+
+impl Drop for Icons {
+    fn drop(&mut self) {
+        if self.order.is_empty() { return; }
+        let me = Icons { themes: std::mem::take(&mut self.themes), order: std::mem::take(&mut self.order), style: std::mem::take(&mut self.style), found: std::mem::take(&mut self.found) };
+        // (one kept at most: the one already there is let go once the slot is free, emptied so
+        // it doesn't try to keep itself)
+        if let Ok(Some(mut old)) = KEPT.try_with(|k| k.borrow_mut().replace(me)) { old.order.clear(); }
+    }
+}
+
 impl Icons {
     pub fn new(text_hex: &str) -> Self {
+        let style = format!("svg {{ color: {text_hex}; }} .ColorScheme-Text, .ColorScheme-ButtonText {{ color: {text_hex}; }}");
+        let theme = current();
+        if let Some(k) = KEPT.with(|k| k.borrow_mut().take()) {
+            if k.style == style && k.order.first() == Some(&theme) { return k; }
+        }
         let mut me = Icons { themes: HashMap::new(), order: Vec::new(), found: HashMap::new(),
             style: format!("svg {{ color: {text_hex}; }} .ColorScheme-Text, .ColorScheme-ButtonText {{ color: {text_hex}; }}") };
         // the theme, what it inherits (in order, each once), hicolor last

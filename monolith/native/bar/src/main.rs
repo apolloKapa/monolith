@@ -59,6 +59,7 @@ mod mediapage;
 mod notify;
 mod sound;
 mod sounds;
+mod prof;
 mod sysdrop;
 mod osd;
 mod palette;
@@ -87,7 +88,7 @@ use smithay_client_toolkit::{
     reexports::client::{
         delegate_noop,
         globals::{registry_queue_init, GlobalList},
-        protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
+        protocol::{wl_callback, wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
         Connection, Dispatch, Proxy, QueueHandle,
     },
     seat::{
@@ -233,6 +234,8 @@ struct Panel {
     configured: bool,
     opened: Instant,
     closing: Option<Instant>,
+    /// the menu drawn finished, for its animation's frames (draw::Still)
+    still: Option<Vec<u8>>,
 }
 
 impl Panel {
@@ -268,7 +271,9 @@ struct HubWin { p: Panel, hits: Vec<(f32, f32, f32, f32, cc::Hit)>, hover: Optio
 /// the settings, open
 /// the capture menu: what's frozen and picked, a full-screen surface on every monitor
 struct CapWin { cap: capture::Cap, surfs: Vec<CapSurf> }
-struct CapSurf { name: String, layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32), scale: i32, configured: bool, hits: Vec<(f32, f32, f32, f32, capture::Hit)> }
+struct CapSurf { name: String, layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32), scale: i32, configured: bool, hits: Vec<(f32, f32, f32, f32, capture::Hit)>,
+    /// the frozen picture at the buffer's size, plain and dimmed (made once), and what was drawn last
+    base: Option<capture::Base>, drawn: String }
 
 /// arranging the widgets: a full-screen surface on every monitor
 struct WEditWin { e: widedit::Edit, surfs: Vec<WSurf> }
@@ -477,6 +482,13 @@ struct App {
     gs: Vec<hyprgs::client::hyprland_global_shortcut_v1::HyprlandGlobalShortcutV1>,
     alt: alttab::Switch,
     alt_win: Option<AltWin>,
+    /// each surface's frame pacing: when its last frame was asked to be told about (until the
+    /// compositor shows it), whether another draw was asked for meanwhile, the surface
+    pace: std::collections::HashMap<wayland_client::backend::ObjectId, (Option<Instant>, bool, wl_surface::WlSurface)>,
+    /// drawing for an animation's frame (never held)
+    in_frame: bool,
+    /// the apps' icons loaded once after starting
+    icons_warm: bool,
     /// Hyprland: the toplevel list and its mapping to windows; window address → its identifier
     /// (`grim -T`); toplevel object → identifier; Alt+Tab's window pictures, by address
     #[allow(dead_code)] // (kept: the list lives as long as the shell)
@@ -760,6 +772,9 @@ fn main() {
         gs: gs_mgr.as_ref().map(|m| ["monolith-alttab", "monolith-alttab-back", "monolith-alttab-done"].iter().map(|id| m.register_shortcut(id.to_string(), "quickshell".into(), format!("Monolith: {id}"), String::new(), &qh, GsShortcut(id.to_string()))).collect()).unwrap_or_default(),
         alt: Default::default(),
         alt_win: None,
+        pace: Default::default(),
+        in_frame: false,
+        icons_warm: false,
         tl_list,
         tl_map,
         tl_addr: Default::default(),
@@ -1080,12 +1095,12 @@ fn main() {
             if app.lock.is_some() { return; }
             if let Some(out) = app.focused_output() {
                 match m { Ipc::List(k) => app.toggle_launcher(&out, k), Ipc::Hub => app.toggle_hub(&out),
-                    Ipc::Cc(t) => { if app.hub.as_ref().is_none_or(|h| h.p.closing.is_some()) { app.toggle_hub(&out); } app.hub_tab(t); }
+                    Ipc::Cc(t) => app.toggle_hub_tab(&out, t),
                     Ipc::AppImages => app.toggle_appimages(&out),
                     Ipc::Wallpapers => app.toggle_picker(&out), Ipc::Settings => { if app.settings_win.as_ref().is_some_and(|w| w.p.closing.is_none()) { app.close_settings(); } else { app.open_settings(&out, ""); } }
                     Ipc::Page(p) => {
                         // (the shell's page names: their native places; only one it doesn't know goes to the helper)
-                        let cc = |app: &mut App, t: usize| { if app.hub.as_ref().is_none_or(|h| h.p.closing.is_some()) { app.toggle_hub(&out); } app.hub_tab(t); };
+                        let cc = |app: &mut App, t: usize| app.toggle_hub_tab(&out, t);
                         match p.as_str() {
                             "search" | "launcher" | "apps" => app.toggle_launcher(&out, launcher::Kind::Apps),
                             "clipboard" => app.toggle_launcher(&out, launcher::Kind::Clipboard),
@@ -1112,6 +1127,18 @@ fn main() {
         app.stats.sample();
         app.timer_tick();
         // (the first start: the welcome tour, a moment after everything is up, as the shell does)
+        // (the apps' icons found and drawn once, a few seconds in: the launcher's first opening
+        // otherwise spent 200 ms on them and its animation was over before it showed)
+        if !app.icons_warm && app.started.elapsed() > Duration::from_secs(4) {
+            app.icons_warm = true;
+            if app.launcher.is_none() {
+                let mut ic = icons::Icons::new(&app.painter.colors.text_hex);
+                // (the launcher's rows and the start menu's list at 34, the start menu's grid at 40)
+                let sc = app.bars.iter().map(|b| b.scale.max(1) as u32).max().unwrap_or(1);
+                for e in launcher::load(launcher::Kind::Apps) { if !e.icon.is_empty() { for px in [34, 40] { let _ = ic.get(&e.icon, px * sc); } } }
+                for px in [34, 40] { let _ = ic.get("application-x-executable", px * sc); }
+            }
+        }
         if !app.welcome_checked && app.started.elapsed() > Duration::from_millis(1800) {
             app.welcome_checked = true;
             if settings::get("welcome.done").as_bool() != Some(true) && app.lock.is_none() { app.start_welcome(0); }
@@ -1154,6 +1181,7 @@ fn main() {
     }).expect("timer");
     ev.handle().insert_source(Timer::from_duration(Duration::from_millis(250)), |_, _, app: &mut App| {
         let now = Instant::now();
+        app.pace_flush();
         // (the charger going in or out: its sound, laptops)
         if app.mains_at.elapsed() >= Duration::from_secs(1) {
             app.mains_at = now;
@@ -1245,6 +1273,7 @@ impl App {
     }
 
     fn draw_lock(&mut self, i: usize) {
+        let _prof = prof::Span::new("draw_lock");
         let Some(l) = &mut self.lock else { return };
         let (typed, checking, wrong, message) = (l.password.chars().count(), l.checking, l.wrong, l.message.clone());
         let Some(ls) = l.surfaces.get_mut(i) else { return };
@@ -1531,6 +1560,7 @@ impl App {
     }
 
     fn draw_island(&mut self, i: usize) {
+        let _prof = prof::Span::new("draw_island");
         let Some(spec) = self.island.clone() else { return };
         let name = self.bars[i].name.clone();
         let hidden = spec.hidden.contains(&name);
@@ -1574,6 +1604,7 @@ impl App {
 
     /// the dock: made on a screen that has it, away while a window is where it sits ("dodge")
     fn draw_dock(&mut self, i: usize) {
+        let _prof = prof::Span::new("draw_dock");
         let spec = self.dock_spec.clone();
         let name = self.bars[i].name.clone();
         let mut apps = self.bottom().apps;
@@ -1648,6 +1679,7 @@ impl App {
 
     /// the mini bars of a monitor (bar.minis): each its modules, at its place
     fn draw_minis(&mut self, i: usize) {
+        let _prof = prof::Span::new("draw_minis");
         let ws: Vec<niri::Workspace> = self.niri.workspaces.iter().filter(|w| w.output.as_deref() == Some(self.bars[i].name.as_str())).cloned().collect();
         let (hms, d1, d2) = stats::clock_parts();
         let weather = self.status.weather.clone();
@@ -1876,6 +1908,9 @@ impl App {
     }
 
     fn draw_osd(&mut self) {
+        let _prof = prof::Span::new("draw_osd");
+        // (at most one frame at a time: asked again before it's shown, it's drawn once it is)
+        if let Some(s) = self.osd.as_ref().filter(|h| h.configured).map(|h| h.layer.wl_surface().clone()) { if self.hold(&s) { return; } }
         let Some(o) = &mut self.osd else { return };
         if !o.configured { return; }
         let progress = ease_out(o.shown.elapsed().as_secs_f32() * 1000.0 / 120.0);
@@ -1911,7 +1946,7 @@ impl App {
         let blur = self.blur.as_ref().map(|m| m.get_background_effect(panel.wl_surface(), &qh, ()));
         panel.commit();
         let pool = SlotPool::new((size.0 * size.1 * 4) as usize * (scale * scale) as usize + 64, &self.shm).expect("panel pool");
-        Panel { output: output.clone(), layer: panel, cover, viewport, blur, pool, scale, size, configured: false, opened: Instant::now(), closing: None }
+        Panel { output: output.clone(), layer: panel, cover, viewport, blur, pool, scale, size, configured: false, opened: Instant::now(), closing: None, still: None }
     }
 
     // ── the hub ──
@@ -1954,6 +1989,9 @@ impl App {
     }
 
     fn draw_hub(&mut self) {
+        let _prof = prof::Span::new("draw_hub");
+        // (at most one frame at a time: asked again before it's shown, it's drawn once it is)
+        if let Some(s) = self.hub.as_ref().filter(|h| h.p.configured).map(|h| h.p.layer.wl_surface().clone()) { if self.hold(&s) { return; } }
         let mline = self.lyric_now();
         let mbal = self.mp_balance();
         let Some(h) = &mut self.hub else { return };
@@ -2013,7 +2051,13 @@ impl App {
             tone: h.mp_tone.as_ref().map_or(self.painter.colors.accent, |t| t.1), player: &h.mp_player, sound: &h.mp_sound, eq: &h.mp_eq, tab: h.mp_tab, lyrics: &self.lyrics, line: mline,
             levels: &self.levels, balance: mbal, out_open: h.mp_out_open, hover: h.mp_hover.as_ref() });
         let view = cc::View { tools: (h.tab == 8).then_some((&h.tl, self.timer, &h.tl_notes[..], h.tl_hover, &h.tl_hits)), well: (h.tab == 7).then_some((&h.wb_data, h.wb_back, &self.app_names[..], h.wb_hover, &h.wb_hits)), media: mv.map(|m| (m, &h.mp_hits)), net: (h.tab == 5).then_some((&h.net_data, &h.net, &h.net_hits, h.net_hover.as_ref())), month: h.month, hold: level, hint, data: &self.hub_data, dnd: self.dnd, hover: h.hover, drag: h.drag, brightness: self.brightness.unwrap_or(0.5), avatar: self.avatar.as_ref(), user: &user, date: &date, uptime: &h.uptime, layout: &layout, tab: h.tab, extra, gaming: &gaming, awake: self.awake, night: nightlight::NightLight::enabled(), recording: self.recording.as_ref().map(|(_, t)| t.elapsed().as_secs()) };
+        let still_mode = draw::still_mode(&h.p.still, canvas.len(), progress, self.in_frame);
+        if still_mode == draw::Still::Use { if let Some(v) = &h.p.still { draw::still_apply(v, canvas, w as u32, hh as u32, progress, 14.0 * sc as f32); } } else {
+        let progress_now = progress;
+        let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
         h.hits = cc::paint(&mut self.painter, canvas, w as u32, hh as u32, sc as f32, progress, &view);
+        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, w as u32, hh as u32, progress_now, 14.0 * sc as f32); h.p.still = Some(v); } else { h.p.still = None; }
+        }
         let s = h.p.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, hh);
@@ -2030,6 +2074,13 @@ impl App {
     }
 
     /// another tab: what it shows read, the panel the tab's height (centred again on the screen)
+    /// a hub page's key: opens the hub there; pressed again with that page showing, closes it
+    fn toggle_hub_tab(&mut self, out: &wl_output::WlOutput, t: usize) {
+        if self.hub.as_ref().is_some_and(|h| h.p.closing.is_none() && h.tab == t) { self.close_hub(); return; }
+        if self.hub.as_ref().is_none_or(|h| h.p.closing.is_some()) { self.toggle_hub(out); }
+        self.hub_tab(t);
+    }
+
     fn hub_tab(&mut self, t: usize) {
         let Some(h) = &mut self.hub else { return };
         if h.tab == t { return; }
@@ -2363,6 +2414,9 @@ impl App {
     }
 
     fn draw_sound(&mut self) {
+        let _prof = prof::Span::new("draw_sound");
+        // (at most one frame at a time: asked again before it's shown, it's drawn once it is)
+        if let Some(s) = self.sound.as_ref().filter(|h| h.p.configured).map(|h| h.p.layer.wl_surface().clone()) { if self.hold(&s) { return; } }
         let Some(n) = &mut self.sound else { return };
         if !n.p.configured { return; }
         let progress = n.p.progress(hub::OPEN_MS, hub::CLOSE_MS);
@@ -2380,7 +2434,13 @@ impl App {
         if n.p.pool.len() < (w * h * 4) as usize * 2 { n.p.pool.resize((w * h * 4) as usize * 2).ok(); }
         let Ok((buffer, canvas)) = n.p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
         let view = sound::View { data: &n.data, expanded: n.expanded, hover: n.hover, drag: n.drag };
+        let still_mode = draw::still_mode(&n.p.still, canvas.len(), progress, self.in_frame);
+        if still_mode == draw::Still::Use { if let Some(v) = &n.p.still { draw::still_apply(v, canvas, w as u32, h as u32, progress, 0.0); } } else {
+        let progress_now = progress;
+        let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
         n.hits = sound::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, &view);
+        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, w as u32, h as u32, progress_now, 0.0); n.p.still = Some(v); } else { n.p.still = None; }
+        }
         let s = n.p.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, h);
@@ -2477,6 +2537,9 @@ impl App {
     }
 
     fn draw_sys(&mut self) {
+        let _prof = prof::Span::new("draw_sys");
+        // (at most one frame at a time: asked again before it's shown, it's drawn once it is)
+        if let Some(s) = self.sysdrop.as_ref().filter(|h| h.p.configured).map(|h| h.p.layer.wl_surface().clone()) { if self.hold(&s) { return; } }
         let Some(n) = &mut self.sysdrop else { return };
         if !n.p.configured { return; }
         let progress = n.p.progress(hub::OPEN_MS, hub::CLOSE_MS);
@@ -2484,7 +2547,13 @@ impl App {
         let sc = n.p.scale;
         let (w, h) = (sysdrop::W as i32 * sc, sysdrop::H as i32 * sc);
         let Ok((buffer, canvas)) = n.p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
+        let still_mode = draw::still_mode(&n.p.still, canvas.len(), progress, self.in_frame);
+        if still_mode == draw::Still::Use { if let Some(v) = &n.p.still { draw::still_apply(v, canvas, w as u32, h as u32, progress, 0.0); } } else {
+        let progress_now = progress;
+        let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
         n.hits = sysdrop::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, &self.stats, n.hover);
+        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, w as u32, h as u32, progress_now, 0.0); n.p.still = Some(v); } else { n.p.still = None; }
+        }
         let s = n.p.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, h);
@@ -2607,6 +2676,7 @@ impl App {
     }
 
     fn draw_preview(&mut self) {
+        let _prof = prof::Span::new("draw_preview");
         let Some(p) = &mut self.preview_win else { return };
         if !p.configured { return; }
         let sc = p.scale;
@@ -2722,6 +2792,9 @@ impl App {
     }
 
     fn draw_polkit(&mut self) {
+        let _prof = prof::Span::new("draw_polkit");
+        // (at most one frame at a time: asked again before it's shown, it's drawn once it is)
+        if let Some(s) = self.polkit_win.as_ref().filter(|h| h.p.configured).map(|h| h.p.layer.wl_surface().clone()) { if self.hold(&s) { return; } }
         let want = polkit::height(&mut self.painter, &self.polkit);
         let Some(w) = &mut self.polkit_win else { return };
         if !w.p.configured { return; }
@@ -2731,7 +2804,13 @@ impl App {
         if w.p.pool.len() < (pw * ph * 4) as usize { w.p.pool.resize((pw * ph * 4) as usize * 2).ok(); }
         let progress = w.p.progress(hub::OPEN_MS, hub::CLOSE_MS);
         let Ok((buffer, canvas)) = w.p.pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Argb8888) else { return };
+        let still_mode = draw::still_mode(&w.p.still, canvas.len(), progress, self.in_frame);
+        if still_mode == draw::Still::Use { if let Some(v) = &w.p.still { draw::still_apply(v, canvas, pw as u32, ph as u32, progress, 0.0); } } else {
+        let progress_now = progress;
+        let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
         w.hits = polkit::paint(&mut self.painter, canvas, pw as u32, ph as u32, sc as f32, progress, &self.polkit, w.hover);
+        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, pw as u32, ph as u32, progress_now, 0.0); w.p.still = Some(v); } else { w.p.still = None; }
+        }
         let s = w.p.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, pw, ph);
@@ -2769,6 +2848,9 @@ impl App {
     }
 
     fn draw_notes(&mut self) {
+        let _prof = prof::Span::new("draw_notes");
+        // (at most one frame at a time: asked again before it's shown, it's drawn once it is)
+        if let Some(s) = self.notelist.as_ref().filter(|h| h.p.configured).map(|h| h.p.layer.wl_surface().clone()) { if self.hold(&s) { return; } }
         let hs = self.history.clone();
         let want = notelist::height(&mut self.painter, &hs);
         let max = notelist::max_scroll(&mut self.painter, &hs);
@@ -2789,7 +2871,13 @@ impl App {
         let (w, h) = (notelist::W as i32 * sc, want as i32 * sc);
         if n.p.pool.len() < (w * h * 4) as usize { n.p.pool.resize((w * h * 4) as usize * 2).ok(); }
         let Ok((buffer, canvas)) = n.p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
+        let still_mode = draw::still_mode(&n.p.still, canvas.len(), progress, self.in_frame);
+        if still_mode == draw::Still::Use { if let Some(v) = &n.p.still { draw::still_apply(v, canvas, w as u32, h as u32, progress, 0.0); } } else {
+        let progress_now = progress;
+        let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
         n.hits = notelist::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, &hs, self.dnd, n.hover.as_ref(), n.scroll);
+        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, w as u32, h as u32, progress_now, 0.0); n.p.still = Some(v); } else { n.p.still = None; }
+        }
         let s = n.p.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, h);
@@ -2913,6 +3001,7 @@ impl App {
     }
 
     fn draw_ws(&mut self) {
+        let _prof = prof::Span::new("draw_ws");
         let holes_by = self.bar_boxes();
         self.ws_anims.retain(|a| a.start.elapsed().as_millis() < a.ms as u128 + 40);
         for a in &mut self.ws_anims {
@@ -2960,6 +3049,7 @@ impl App {
     }
 
     fn draw_widedit(&mut self) {
+        let _prof = prof::Span::new("draw_widedit");
         let Some(we) = &mut self.widedit else { return };
         let vol = self.status.volume.map(|(v, m)| if m { 0.0 } else { v }).unwrap_or(0.0);
         let ctx = widgets::Ctx { media: &self.media, art: self.media_art.as_ref().map(|a| &a.1), hover: None, notes: self.history.len(), volume: vol, avatar: self.avatar.as_ref(), lyrics: None, levels: &[] };
@@ -3131,6 +3221,7 @@ impl App {
     }
 
     fn draw_winmenu(&mut self) {
+        let _prof = prof::Span::new("draw_winmenu");
         let Some(w) = &mut self.winmenu else { return };
         if !w.p.configured { return; }
         let sc = w.p.scale;
@@ -3208,6 +3299,7 @@ impl App {
     }
 
     fn draw_alt(&mut self) {
+        let _prof = prof::Span::new("draw_alt");
         let Some(aw) = &mut self.alt_win else { return };
         if !aw.configured { return; }
         let (w, h) = (aw.size.0 as i32 * aw.scale, aw.size.1 as i32 * aw.scale);
@@ -3243,6 +3335,7 @@ impl App {
     }
 
     fn draw_welcome(&mut self) {
+        let _prof = prof::Span::new("draw_welcome");
         let v = prefs::load();
         let Some(w) = &mut self.welcome else { return };
         if !w.configured || w.size.0 == 0 { return; }
@@ -3326,6 +3419,7 @@ impl App {
     }
 
     fn draw_pin(&mut self, i: usize) {
+        let _prof = prof::Span::new("draw_pin");
         let Some(pw) = self.pins.get_mut(i) else { return };
         if !pw.configured { return; }
         let (w, h) = (pw.w as i32 * pw.scale, pw.h as i32 * pw.scale);
@@ -3416,7 +3510,7 @@ impl App {
             layer.set_exclusive_zone(-1);
             layer.set_keyboard_interactivity(if b.name == focused { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None });
             layer.commit();
-            surfs.push(CapSurf { name: b.name.clone(), layer, pool: None, size: (0, 0), scale: b.scale, configured: false, hits: Vec::new() });
+            surfs.push(CapSurf { name: b.name.clone(), layer, pool: None, size: (0, 0), scale: b.scale, configured: false, hits: Vec::new(), base: None, drawn: String::new() });
         }
         let mut cap = capture::Cap { frozen, screen: String::new(), sel: None, kind: if video { capture::Kind::Video } else { capture::Kind::Photo }, mode: if screen { capture::Mode::Screen } else { capture::Mode::Region }, edit, drag: None, hover: None, focused: focused.clone(), tools: prefs::multi_on(&prefs::load(), "capture.tools") };
         if screen { cap.screen = focused; }
@@ -3424,14 +3518,22 @@ impl App {
     }
 
     fn draw_capture(&mut self) {
-        let Some(c) = &mut self.capture else { return };
-        for sf in &mut c.surfs {
-            if !sf.configured || sf.size.0 == 0 { continue; }
+        let _prof = prof::Span::new("draw_capture");
+        let Some(c) = &self.capture else { return };
+        // (only a screen whose picture changed: the other one stays as it is; and at most a frame at a time)
+        let due: Vec<(usize, String, wl_surface::WlSurface)> = c.surfs.iter().enumerate().filter(|(_, sf)| sf.configured && sf.size.0 > 0)
+            .map(|(i, sf)| (i, c.cap.state_for(&sf.name), sf.layer.wl_surface().clone())).filter(|(i, key, _)| *key != c.surfs[*i].drawn).collect();
+        for (i, key, surface) in due {
+            if self.hold(&surface) { continue; }
+            let Some(c) = &mut self.capture else { return };
+            let sf = &mut c.surfs[i];
             let (w, h) = (sf.size.0 as i32 * sf.scale, sf.size.1 as i32 * sf.scale);
             if sf.pool.is_none() { sf.pool = SlotPool::new((w * h * 4) as usize * 2, &self.shm).ok(); }
+            if sf.base.as_ref().is_none_or(|b| b.w != w as u32 || b.h != h as u32) { sf.base = capture::Base::new(&c.cap, &sf.name, w as u32, h as u32); }
             let Some(pool) = &mut sf.pool else { continue };
             let Ok((buffer, canvas)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { continue };
-            sf.hits = capture::paint(&mut self.painter, canvas, w as u32, h as u32, sf.scale as f32, &c.cap, &sf.name);
+            sf.hits = capture::paint(&mut self.painter, canvas, w as u32, h as u32, sf.scale as f32, &c.cap, &sf.name, sf.base.as_ref());
+            sf.drawn = key;
             let s = sf.layer.wl_surface();
             s.set_buffer_scale(sf.scale);
             s.damage_buffer(0, 0, w, h);
@@ -3532,6 +3634,9 @@ impl App {
     }
 
     fn draw_appimages(&mut self) {
+        let _prof = prof::Span::new("draw_appimages");
+        // (at most one frame at a time: asked again before it's shown, it's drawn once it is)
+        if let Some(s) = self.appimg_win.as_ref().filter(|h| h.p.configured).map(|h| h.p.layer.wl_surface().clone()) { if self.hold(&s) { return; } }
         let Some(w) = &mut self.appimg_win else { return };
         if !w.p.configured { return; }
         let progress = w.p.progress(150.0, 110.0);
@@ -3540,7 +3645,13 @@ impl App {
         let (pw, ph) = (appimages::W as i32 * sc, appimages::H as i32 * sc);
         if w.p.pool.len() < (pw * ph * 4) as usize { w.p.pool.resize((pw * ph * 4) as usize * 2).ok(); }
         let Ok((buffer, canvas)) = w.p.pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Argb8888) else { return };
+        let still_mode = draw::still_mode(&w.p.still, canvas.len(), progress, self.in_frame);
+        if still_mode == draw::Still::Use { if let Some(v) = &w.p.still { draw::still_apply(v, canvas, pw as u32, ph as u32, progress, 0.0); } } else {
+        let progress_now = progress;
+        let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
         w.hits = appimages::paint(&mut self.painter, canvas, pw as u32, ph as u32, sc as f32, progress, &mut w.st);
+        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, pw as u32, ph as u32, progress_now, 0.0); w.p.still = Some(v); } else { w.p.still = None; }
+        }
         let s = w.p.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, pw, ph);
@@ -3584,6 +3695,9 @@ impl App {
     }
 
     fn draw_settings(&mut self) {
+        let _prof = prof::Span::new("draw_settings");
+        // (at most one frame at a time: asked again before it's shown, it's drawn once it is)
+        if let Some(s) = self.settings_win.as_ref().filter(|h| h.p.configured).map(|h| h.p.layer.wl_surface().clone()) { if self.hold(&s) { return; } }
         updates::ABOUT_OPEN.store(self.settings_win.as_ref().is_some_and(|w| w.p.closing.is_none() && w.st.file() == "About"), std::sync::atomic::Ordering::Relaxed);
         let Some(w) = &mut self.settings_win else { return };
         if !w.p.configured { return; }
@@ -3593,7 +3707,13 @@ impl App {
         let (pw, ph) = (prefs::W as i32 * sc, w.h as i32 * sc);
         if w.p.pool.len() < (pw * ph * 4) as usize { w.p.pool.resize((pw * ph * 4) as usize * 2).ok(); }
         let Ok((buffer, canvas)) = w.p.pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Argb8888) else { return };
+        let still_mode = draw::still_mode(&w.p.still, canvas.len(), progress, self.in_frame);
+        if still_mode == draw::Still::Use { if let Some(v) = &w.p.still { draw::still_apply(v, canvas, pw as u32, ph as u32, progress, 0.0); } } else {
+        let progress_now = progress;
+        let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
         w.hits = prefs::paint(&mut self.painter, canvas, pw as u32, ph as u32, sc as f32, progress, &mut w.st);
+        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, pw as u32, ph as u32, progress_now, 0.0); w.p.still = Some(v); } else { w.p.still = None; }
+        }
         let s = w.p.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, pw, ph);
@@ -4127,9 +4247,11 @@ impl App {
         lyrics::index_at(&self.lyrics.lines, pos)
     }
 
-    fn draw_widgets(&mut self) { for i in 0..self.widgets.len() { self.draw_widget(i); } }
+    fn draw_widgets(&mut self) {
+        let _prof = prof::Span::new("draw_widgets"); for i in 0..self.widgets.len() { self.draw_widget(i); } }
 
     fn draw_widget(&mut self, i: usize) {
+        let _prof = prof::Span::new("draw_widget");
         let date = stats::date();
         let line = self.lyric_now();
         let Some(w) = self.widgets.get_mut(i) else { return };
@@ -4189,6 +4311,7 @@ impl App {
     }
 
     fn draw_picker(&mut self) {
+        let _prof = prof::Span::new("draw_picker");
         let Some(pk) = &mut self.picker else { return };
         if !pk.p.configured { return; }
         if pk.frame_pending { pk.dirty = true; return; }
@@ -4282,6 +4405,9 @@ impl App {
     }
 
     fn draw_menu(&mut self) {
+        let _prof = prof::Span::new("draw_menu");
+        // (at most one frame at a time: asked again before it's shown, it's drawn once it is)
+        if let Some(s) = self.menu.as_ref().filter(|h| h.p.configured).map(|h| h.p.layer.wl_surface().clone()) { if self.hold(&s) { return; } }
         let Some(m) = &mut self.menu else { return };
         if !m.p.configured { return; }
         let progress = m.p.progress(120.0, 90.0);
@@ -4289,7 +4415,13 @@ impl App {
         let sc = m.p.scale;
         let (w, h) = (m.p.size.0 as i32 * sc, m.p.size.1 as i32 * sc);
         let Ok((buffer, canvas)) = m.p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
+        let still_mode = draw::still_mode(&m.p.still, canvas.len(), progress, self.in_frame);
+        if still_mode == draw::Still::Use { if let Some(v) = &m.p.still { draw::still_apply(v, canvas, w as u32, h as u32, progress, 0.0); } } else {
+        let progress_now = progress;
+        let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
         m.rows = menu::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, &m.entries, m.hover);
+        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, w as u32, h as u32, progress_now, 0.0); m.p.still = Some(v); } else { m.p.still = None; }
+        }
         let s = m.p.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, h);
@@ -4345,6 +4477,9 @@ impl App {
     }
 
     fn draw_launcher(&mut self) {
+        let _prof = prof::Span::new("draw_launcher");
+        // (at most one frame at a time: asked again before it's shown, it's drawn once it is)
+        if let Some(s) = self.launcher.as_ref().filter(|h| h.p.configured).map(|h| h.p.layer.wl_surface().clone()) { if self.hold(&s) { return; } }
         let Some(l) = &mut self.launcher else { return };
         if !l.p.configured { return; }
         let progress = l.p.progress(150.0, 110.0);
@@ -4359,6 +4494,10 @@ impl App {
         let sc = l.p.scale;
         let (w, h) = (l.p.size.0 as i32 * sc, l.p.size.1 as i32 * sc);
         let Ok((buffer, canvas)) = l.p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
+        let still_mode = draw::still_mode(&l.p.still, canvas.len(), progress, self.in_frame);
+        let progress_now = progress;
+        if still_mode == draw::Still::Use { if let Some(v) = &l.p.still { draw::still_apply(v, canvas, w as u32, h as u32, progress, 14.0 * sc as f32); } } else {
+        let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
         l.rows = match &l.start {
             Some(st) => {
                 let view = startmenu::View { st, apps: &l.apps, results: &l.results, query: &l.query, sel: l.sel, top: l.top, hover: l.hover, avatar: self.avatar.as_ref() };
@@ -4369,6 +4508,8 @@ impl App {
                 launcher::paint(&mut self.painter, &mut l.icons, canvas, w as u32, h as u32, sc as f32, progress, &view)
             }
         };
+        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, w as u32, h as u32, progress_now, 14.0 * sc as f32); l.p.still = Some(v); } else { l.p.still = None; }
+        }
         let s = l.p.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, h);
@@ -4476,6 +4617,9 @@ impl App {
 
     /// the popups' surface made, resized or let go as the notes come and go; then drawn
     fn draw_popups(&mut self) {
+        let _prof = prof::Span::new("draw_popups");
+        // (at most one frame at a time: asked again before it's shown, it's drawn once it is)
+        if let Some(s) = self.popups.as_ref().filter(|h| h.configured).map(|h| h.layer.wl_surface().clone()) { if self.hold(&s) { return; } }
         if self.notes.is_empty() { self.hide_popups(); return; }
         let hs = notify::heights(&mut self.painter, &self.notes);
         let height = notify::total(&hs);
@@ -4551,6 +4695,17 @@ impl CompositorHandler for App {
     }
     fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: wl_output::Transform) {}
     fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &wl_surface::WlSurface, _: u32) {
+        self.in_frame = true;
+        self.redraw_surface(surface);
+        self.in_frame = false;
+    }
+    fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
+    fn surface_leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
+}
+
+impl App {
+    /// the surface drawn again (an animation's next frame, or a draw that waited for its turn)
+    fn redraw_surface(&mut self, surface: &wl_surface::WlSurface) {
         if self.hub.as_ref().is_some_and(|h| h.p.layer.wl_surface() == surface) { self.draw_hub(); }
         else if self.launcher.as_ref().is_some_and(|l| l.p.layer.wl_surface() == surface) { self.draw_launcher(); }
         else if self.popups.as_ref().is_some_and(|p| p.layer.wl_surface() == surface) { self.draw_popups(); }
@@ -4566,9 +4721,35 @@ impl CompositorHandler for App {
             pk.frame_pending = false;
             if pk.dirty { self.draw_picker(); }
         }
+        else if self.capture.as_ref().is_some_and(|c| c.surfs.iter().any(|f| f.layer.wl_surface() == surface)) { self.draw_capture(); }
     }
-    fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
-    fn surface_leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
+
+    /// whether to wait with this draw: the surface's last frame isn't on screen yet (it's drawn
+    /// once that frame is, by pace_done). Otherwise the compositor is asked to tell when this one is
+    fn hold(&mut self, s: &wl_surface::WlSurface) -> bool {
+        if self.in_frame { return false; }
+        let e = self.pace.entry(s.id()).or_insert_with(|| (None, false, s.clone()));
+        // (no answer in a while, a surface not on screen: not waited for)
+        if e.0.is_some_and(|t| t.elapsed() < Duration::from_millis(100)) { e.1 = true; return true; }
+        e.0 = Some(Instant::now());
+        e.1 = false;
+        s.frame(&self.qh, PaceFrame(s.clone()));
+        false
+    }
+
+    /// a frame on screen: the draw that waited for it, if any
+    fn pace_done(&mut self, s: &wl_surface::WlSurface) {
+        let Some(e) = self.pace.get_mut(&s.id()) else { return };
+        e.0 = None;
+        if std::mem::take(&mut e.1) { self.redraw_surface(s); }
+    }
+
+    /// draws still waiting on frames that never came (a surface off screen); gone surfaces forgotten
+    fn pace_flush(&mut self) {
+        self.pace.retain(|_, e| e.2.is_alive());
+        let late: Vec<wl_surface::WlSurface> = self.pace.values_mut().filter(|e| e.1 && e.0.is_none_or(|t| t.elapsed() >= Duration::from_millis(100))).map(|e| { e.0 = None; e.1 = false; e.2.clone() }).collect();
+        for s in late { self.redraw_surface(&s); }
+    }
 }
 
 impl OutputHandler for App {
@@ -5323,5 +5504,13 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<tl_mapping::HyprlandToplevelWi
     fn event(&self, app: &mut App, m: &tl_mapping::HyprlandToplevelWindowMappingHandleV1, e: tl_mapping::Event, _: &Connection, _: &QueueHandle<App>) {
         if let tl_mapping::Event::WindowAddress { address_hi, address } = e { app.tl_addr.insert(((address_hi as u64) << 32) | address as u64, self.0.clone()); }
         m.destroy();
+    }
+}
+
+/// a frame on screen, for pacing (App::hold)
+struct PaceFrame(wl_surface::WlSurface);
+impl smithay_client_toolkit::dispatch2::Dispatch2<wl_callback::WlCallback, App> for PaceFrame {
+    fn event(&self, app: &mut App, _: &wl_callback::WlCallback, e: wl_callback::Event, _: &Connection, _: &QueueHandle<App>) {
+        if let wl_callback::Event::Done { .. } = e { app.pace_done(&self.0); }
     }
 }

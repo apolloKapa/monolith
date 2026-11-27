@@ -147,30 +147,64 @@ impl Cap {
 fn alpha(c: tiny_skia::Color, a: f32) -> tiny_skia::Color { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
 
 /// a screen's overlay: its frozen picture, dimmed but for the area; the bar where it belongs
-pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, cap: &Cap, name: &str) -> Vec<(f32, f32, f32, f32, Hit)> {
+/// a screen's frozen picture at its buffer's size, plain and dimmed: made once, so drawing the
+/// area as it's dragged is two copies (the dimmed picture, then the area's rows of the plain one)
+pub struct Base { pub w: u32, pub h: u32, lit: Vec<u8>, dim: Vec<u8> }
+
+impl Base {
+    pub fn new(cap: &Cap, name: &str, w: u32, h: u32) -> Option<Base> {
+        let f = cap.frozen.iter().find(|f| f.name == name)?;
+        let mut px = Pixmap::new(w, h)?;
+        if f.px.width() == w && f.px.height() == h { px.data_mut().copy_from_slice(f.px.data()); }
+        else {
+            px.fill(tiny_skia::Color::BLACK);
+            let k = w as f32 / f.px.width() as f32;
+            px.draw_pixmap(0, 0, f.px.as_ref(), &PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, Transform::from_scale(k, k), None);
+        }
+        let lit = px.take();
+        // (black at half over it: every channel halved, the picture being opaque)
+        let dim = lit.chunks_exact(4).flat_map(|p| [p[0] / 2, p[1] / 2, p[2] / 2, p[3]]).collect();
+        Some(Base { w, h, lit, dim })
+    }
+}
+
+impl Cap {
+    /// what a screen shows, as text: the same text, the same picture (nothing to draw again)
+    pub fn state_for(&self, name: &str) -> String {
+        let here = self.screen == name;
+        let bar_here = if self.screen.is_empty() { self.focused == name } else { here };
+        if !here && !bar_here { return "idle".into(); }
+        format!("{here} {bar_here} {:?} {:?} {:?} {:?} {:?} {} {}", self.sel, self.mode, self.kind, self.hover, self.drag.is_some(), self.edit, self.screen)
+    }
+}
+
+pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, cap: &Cap, name: &str, base: Option<&Base>) -> Vec<(f32, f32, f32, f32, Hit)> {
     let mut hits = Vec::new();
-    let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return hits };
-    let Some(f) = cap.frozen.iter().find(|f| f.name == name) else { pm.fill(tiny_skia::Color::BLACK); return hits };
-    // the frozen picture, the buffer's size
-    let k = w as f32 / f.px.width() as f32;
-    pm.fill(tiny_skia::Color::BLACK);
-    pm.draw_pixmap(0, 0, f.px.as_ref(), &PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, Transform::from_scale(k, k), None);
     let (lw, lh) = (w as f32 / s, h as f32 / s);
-    let dim = crate::draw::c(0, 0, 0, 128);
+    let here = cap.screen == name;
+    let hole = if here { match cap.mode { Mode::Screen => Some([0.0, 0.0, lw, lh]), Mode::Region => cap.sel } } else { None };
+    // the frozen picture dimmed, and the area as it was (rows copied: no blending)
+    match base {
+        Some(b) if b.dim.len() == canvas.len() => {
+            canvas.copy_from_slice(&b.dim);
+            if let Some(r) = hole.filter(|r| r[2] > 0.0 && r[3] > 0.0) {
+                let (x0, y0) = (((r[0] * s).floor().max(0.0) as usize).min(w as usize), ((r[1] * s).floor().max(0.0) as usize).min(h as usize));
+                let (x1, y1) = ((((r[0] + r[2]) * s).ceil() as usize).min(w as usize), (((r[1] + r[3]) * s).ceil() as usize).min(h as usize));
+                for y in y0..y1 { let a = (y * w as usize + x0) * 4; let z = (y * w as usize + x1) * 4; canvas[a..z].copy_from_slice(&b.lit[a..z]); }
+            }
+        }
+        _ => canvas.chunks_exact_mut(4).for_each(|p| p.copy_from_slice(&[0, 0, 0, 255])),
+    }
+    let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return hits };
     let c = &p.colors;
     let (accent, text, sub) = (c.accent, c.text, c.m("on_surface_variant", (160, 160, 160), 1.0));
     let on_accent = c.m("on_primary", (0, 0, 0), 1.0);
     let frame = c.frame();
     let high = c.m("surface_container_high", (26, 26, 26), 1.0);
     let ring = alpha(text, 0.14);
-    // the area (on its screen): everything else dimmed
-    let here = cap.screen == name;
-    let hole = if here { match cap.mode { Mode::Screen => Some([0.0, 0.0, lw, lh]), Mode::Region => cap.sel } } else { None };
+    // the area's edge and size (the dimming is in the picture already)
     match hole {
         Some(r) if r[2] > 0.0 && r[3] > 0.0 => {
-            for (x, y, ww, hh) in [(0.0, 0.0, lw, r[1]), (0.0, r[1] + r[3], lw, lh - r[1] - r[3]), (0.0, r[1], r[0], r[3]), (r[0] + r[2], r[1], lw - r[0] - r[2], r[3])] {
-                if ww > 0.0 && hh > 0.0 { Painter::pill(&mut pm, x * s, y * s, ww * s, hh * s, 0.0, dim); }
-            }
             if cap.mode == Mode::Region {
                 // its edge in the accent, its corners to drag, its size
                 for (x, y, ww, hh) in [(r[0] - 1.0, r[1] - 1.0, r[2] + 2.0, 2.0), (r[0] - 1.0, r[1] + r[3] - 1.0, r[2] + 2.0, 2.0), (r[0] - 1.0, r[1] - 1.0, 2.0, r[3] + 2.0), (r[0] + r[2] - 1.0, r[1] - 1.0, 2.0, r[3] + 2.0)] {
@@ -192,7 +226,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, cap: &C
                 Painter::pill(&mut pm, 0.0, (lh - 3.0) * s, lw * s, 3.0 * s, 0.0, accent);
             }
         }
-        _ => Painter::pill(&mut pm, 0.0, 0.0, lw * s, lh * s, 0.0, dim),
+        _ => {}
     }
     // the bar: on the area's screen, else the focused one
     let bar_here = if cap.screen.is_empty() { cap.focused == name } else { here };
