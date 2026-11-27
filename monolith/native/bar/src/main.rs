@@ -41,6 +41,8 @@ mod status;
 mod draw;
 mod hub;
 mod hypr;
+mod hyprgs;
+mod alttab;
 mod icons;
 mod launcher;
 mod lyrics;
@@ -280,6 +282,23 @@ struct PinWin { img: tiny_skia::Pixmap, output: wl_output::WlOutput, x: i32, y: 
 /// the welcome tour (welcome.rs), full screen on the focused monitor
 struct WelcomeWin { tour: welcome::Tour, output: wl_output::WlOutput, layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32), scale: i32, configured: bool, hits: Vec<(f32, f32, f32, f32, welcome::Hit)>, hover: Option<welcome::Hit> }
 
+/// Alt+Tab's card on Hyprland (alttab.rs)
+struct AltWin { layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32), scale: i32, configured: bool, across: usize, hits: Vec<(f32, f32, f32, f32, usize)> }
+
+/// a global shortcut's name (its events), and the manager's (none)
+struct GsShortcut(String);
+struct GsManager;
+impl smithay_client_toolkit::dispatch2::Dispatch2<hyprgs::client::hyprland_global_shortcuts_manager_v1::HyprlandGlobalShortcutsManagerV1, App> for GsManager {
+    fn event(&self, _: &mut App, _: &hyprgs::client::hyprland_global_shortcuts_manager_v1::HyprlandGlobalShortcutsManagerV1, _: hyprgs::client::hyprland_global_shortcuts_manager_v1::Event, _: &Connection, _: &QueueHandle<App>) {}
+}
+impl smithay_client_toolkit::dispatch2::Dispatch2<hyprgs::client::hyprland_global_shortcut_v1::HyprlandGlobalShortcutV1, App> for GsShortcut {
+    fn event(&self, app: &mut App, _: &hyprgs::client::hyprland_global_shortcut_v1::HyprlandGlobalShortcutV1, e: hyprgs::client::hyprland_global_shortcut_v1::Event, _: &Connection, _: &QueueHandle<App>) {
+        use hyprgs::client::hyprland_global_shortcut_v1::Event;
+        let pressed = matches!(e, Event::Pressed { .. });
+        app.global_key(&self.0, pressed);
+    }
+}
+
 struct AppImgWin { p: Panel, st: appimages::State, hits: Vec<(f32, f32, f32, f32, appimages::Hit)> }
 
 struct SetWin { p: Panel, st: prefs::Prefs, hits: Vec<(f32, f32, f32, f32, prefs::Hit)>, h: u32 }
@@ -440,6 +459,11 @@ struct App {
     /// Tools' timer
     timer: toolspage::Timer,
     welcome: Option<WelcomeWin>,
+    /// Hyprland's global shortcuts (Alt+Tab), and the switcher
+    #[allow(dead_code)] // (kept for as long as the shell runs: they're the shortcuts' objects)
+    gs: Vec<hyprgs::client::hyprland_global_shortcut_v1::HyprlandGlobalShortcutV1>,
+    alt: alttab::Switch,
+    alt_win: Option<AltWin>,
     /// the tour went to the wallpaper picker: back to it (its look page) when that closes
     welcome_resume: bool,
     welcome_checked: bool,
@@ -629,6 +653,9 @@ fn main() {
     let compositor = CompositorState::bind(&globals, &qh).expect("wl_compositor");
     let layer_shell = LayerShell::bind(&globals, &qh).expect("layer shell");
     let rel = smithay_client_toolkit::seat::relative_pointer::RelativePointerState::bind(&globals, &qh);
+    // (Hyprland: the shell's global shortcuts, Alt+Tab; registered under the shell's app id so
+    // Monolith's Hyprland keys reach this shell)
+    let gs_mgr: Option<hyprgs::client::hyprland_global_shortcuts_manager_v1::HyprlandGlobalShortcutsManagerV1> = if hypr::here() { globals.bind(&qh, 1..=1, GsManager).ok() } else { None };
     let shm = Shm::bind(&globals, &qh).expect("wl_shm");
     let pool = SlotPool::new(1920 * HEIGHT as usize * 4 * 2, &shm).expect("shm pool");
     let (hub_tx, hub_rx) = channel::channel::<hub::Data>();
@@ -700,6 +727,9 @@ fn main() {
         capture: None,
         timer: Default::default(),
         welcome: None,
+        gs: gs_mgr.as_ref().map(|m| ["monolith-alttab", "monolith-alttab-back", "monolith-alttab-done"].iter().map(|id| m.register_shortcut(id.to_string(), "quickshell".into(), format!("Monolith: {id}"), String::new(), &qh, GsShortcut(id.to_string()))).collect()).unwrap_or_default(),
+        alt: Default::default(),
+        alt_win: None,
         welcome_resume: false,
         welcome_checked: false,
         pins: Vec::new(),
@@ -871,6 +901,7 @@ fn main() {
             }
             app.niri.apply(e);
             app.ws_switched();
+            if hypr::here() { let f = app.niri.focused_id(); app.alt.touch(f); }
             // (the keyboard's layout switched: its name flashed, as the shell does)
             if before.1 > 0 && before != (app.niri.layout_idx, app.niri.layouts.len()) {
                 let name = app.niri.layout();
@@ -2954,6 +2985,73 @@ impl App {
         self.draw_hub();
     }
 
+    // ── Alt+Tab on Hyprland ──
+
+    fn global_key(&mut self, name: &str, pressed: bool) {
+        match (name, pressed) {
+            ("monolith-alttab", true) => self.alt_step(1),
+            ("monolith-alttab-back", true) => self.alt_step(-1),
+            ("monolith-alttab-done", _) => self.alt_done(),
+            _ => {}
+        }
+    }
+
+    fn alt_step(&mut self, d: i32) {
+        let wl = self.niri.window_list();
+        self.alt.prune(&wl.iter().map(|w| (w.0, w.3)).collect::<Vec<_>>());
+        let wins: Vec<alttab::Win> = wl.into_iter().map(|w| alttab::Win { id: w.0, app: w.1, title: w.2 }).collect();
+        let was = self.alt.active;
+        let f = self.niri.focused_id();
+        self.alt.step(d, wins, f);
+        if !was && self.alt.active {
+            // (shown after a moment: a quick Alt+Tab just goes back to the last window)
+            let delay = settings::get("alttab.hyprDelay").as_u64().unwrap_or(150);
+            let show = settings::get("alttab.hyprShow").as_bool() != Some(false);
+            if show {
+                let _ = self.handle.insert_source(calloop::timer::Timer::from_duration(Duration::from_millis(delay)), |_, _, app: &mut App| { if app.alt.active { app.alt_show(); } calloop::timer::TimeoutAction::Drop });
+            }
+            // (a lost release, say Alt let go while a game had the keyboard: not left open)
+            let _ = self.handle.insert_source(calloop::timer::Timer::from_duration(Duration::from_secs(15)), |_, _, app: &mut App| { if app.alt.since.is_some_and(|t| t.elapsed() >= Duration::from_secs(15)) { app.alt.active = false; app.alt.list.clear(); app.alt_win = None; } calloop::timer::TimeoutAction::Drop });
+        }
+        self.draw_alt();
+    }
+
+    fn alt_done(&mut self) {
+        let f = self.niri.focused_id();
+        let pick = self.alt.done(f);
+        self.alt_win = None;
+        if let Some(id) = pick { hypr::focus_window(id); }
+    }
+
+    fn alt_show(&mut self) {
+        if self.alt_win.is_some() { return; }
+        let Some(o) = self.focused_output().or_else(|| self.bars.first().map(|b| b.output.clone())) else { return };
+        let Some(b) = self.bars.iter().find(|b| b.output == o) else { return };
+        let sw = self.outputs.info(&o).and_then(|i| i.logical_size).map(|(w, _)| w as f32).unwrap_or(1920.0);
+        let (w, h, across) = alttab::size(self.alt.list.len(), sw);
+        let surface = self.compositor.create_surface(&self.qh);
+        let layer = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Overlay, Some("monolith-native-alttab"), Some(&o));
+        layer.set_size(w, h);
+        layer.set_exclusive_zone(-1);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        layer.commit();
+        self.alt_win = Some(AltWin { layer, pool: None, size: (w, h), scale: b.scale, configured: false, across, hits: Vec::new() });
+    }
+
+    fn draw_alt(&mut self) {
+        let Some(aw) = &mut self.alt_win else { return };
+        if !aw.configured { return; }
+        let (w, h) = (aw.size.0 as i32 * aw.scale, aw.size.1 as i32 * aw.scale);
+        if aw.pool.is_none() { aw.pool = SlotPool::new((w * h * 4) as usize * 2, &self.shm).ok(); }
+        let Some(pool) = &mut aw.pool else { return };
+        let Ok((buffer, canvas)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
+        aw.hits = alttab::paint(&mut self.painter, canvas, w as u32, h as u32, aw.scale as f32, &self.alt, aw.across);
+        let s = aw.layer.wl_surface();
+        s.set_buffer_scale(aw.scale);
+        s.damage_buffer(0, 0, w, h);
+        if buffer.attach_to(s).is_ok() { aw.layer.commit(); }
+    }
+
     // ── the welcome tour ──
 
     fn start_welcome(&mut self, step: usize) {
@@ -4225,6 +4323,7 @@ impl LayerShellHandler for App {
         if let Some(p) = &mut self.popups {
             if &p.layer == layer { p.configured = true; self.draw_popups(); return; }
         }
+        if let Some(aw) = self.alt_win.as_mut().filter(|a| &a.layer == layer) { aw.configured = true; self.draw_alt(); return; }
         if let Some(w) = self.welcome.as_mut().filter(|w| &w.layer == layer) { w.size = c.new_size; w.configured = true; self.draw_welcome(); return; }
         if let Some(i) = self.pins.iter().position(|p| &p.layer == layer) { self.pins[i].configured = true; self.draw_pin(i); return; }
         if let Some(a) = self.ws_anims.iter_mut().find(|a| &a.layer == layer) { a.size = c.new_size; a.configured = true; self.draw_ws(); return; }
@@ -4343,6 +4442,13 @@ impl PointerHandler for App {
         for e in events {
             let id = e.surface.id();
             // (the capture menu: it has every screen and every click while it's up)
+            if self.alt_win.as_ref().is_some_and(|a| a.layer.wl_surface().id() == id) {
+                if let PointerEventKind::Press { button: 0x110, .. } = e.kind {
+                    let (x, y) = (e.position.0 as f32, e.position.1 as f32);
+                    if let Some(i) = self.alt_win.as_ref().and_then(|a| a.hits.iter().find(|h| x >= h.0 && x <= h.0 + h.2 && y >= h.1 && y <= h.1 + h.3).map(|h| h.4)) { self.alt.index = i; self.alt_done(); }
+                }
+                continue;
+            }
             if self.welcome.as_ref().is_some_and(|w| w.layer.wl_surface().id() == id) {
                 let (x, y) = (e.position.0 as f32, e.position.1 as f32);
                 let hit = self.welcome.as_ref().and_then(|w| w.hits.iter().find(|h| x >= h.0 && x <= h.0 + h.2 && y >= h.1 && y <= h.1 + h.3).map(|h| h.4.clone()));

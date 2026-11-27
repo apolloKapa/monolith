@@ -57,7 +57,7 @@ fn look() -> Option<Vec<Value>> {
         let (mx, my) = mon.map_or((0.0, 0.0), |m| (m["x"].as_f64().unwrap_or(0.0), m["y"].as_f64().unwrap_or(0.0)));
         let at = (c["at"][0].as_f64().unwrap_or(0.0) - mx, c["at"][1].as_f64().unwrap_or(0.0) - my);
         let layout = json!({ "tile_pos_in_workspace_view": [at.0, at.1], "tile_size": c["size"] });
-        json!({ "id": id, "title": c["title"], "workspace_id": c["workspace"]["id"], "is_focused": f, "app_id": c["class"], "layout": layout, "is_floating": c["floating"] })
+        json!({ "id": id, "title": c["title"], "workspace_id": c["workspace"]["id"], "is_focused": f, "app_id": c["class"], "layout": layout, "is_floating": c["floating"], "focus_history": c["focusHistoryID"] })
     }).collect();
     Some(vec![
         json!({ "WorkspacesChanged": { "workspaces": workspaces } }),

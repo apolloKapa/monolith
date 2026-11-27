@@ -26,6 +26,8 @@ pub struct State {
     /// window id -> (title, its workspace, its app id)
     windows: HashMap<u64, (String, Option<u64>, String)>,
     focused: Option<u64>,
+    /// Hyprland: each window's place in its focus history (0: the one focused)
+    hist: HashMap<u64, i64>,
     /// the keyboard layouts' names, the one in use
     pub layouts: Vec<String>,
     pub layout_idx: usize,
@@ -98,6 +100,7 @@ impl State {
         let Some(id) = w["id"].as_u64() else { return };
         self.windows.insert(id, (w["title"].as_str().unwrap_or("").to_string(), w["workspace_id"].as_u64(), w["app_id"].as_str().unwrap_or("").to_string()));
         self.tiles.insert(id, tile_of(w));
+        if let Some(h) = w["focus_history"].as_i64() { self.hist.insert(id, h); }
         if w["is_focused"].as_bool() == Some(true) { self.focused = Some(id); }
     }
 
@@ -116,6 +119,12 @@ impl State {
     pub fn debug_tiles(&self) -> String { format!("{:?} ws {:?}", self.tiles, self.windows.values().map(|w| w.1).collect::<Vec<_>>()) }
 
     pub fn layout(&self) -> String { self.layouts.get(self.layout_idx).cloned().unwrap_or_default() }
+
+    /// the windows on workspaces (id, app, title), and their place in the focus history
+    pub fn window_list(&self) -> Vec<(u64, String, String, i64)> {
+        self.windows.iter().filter(|(_, w)| w.1.is_some()).map(|(id, w)| (*id, w.2.clone(), w.0.clone(), self.hist.get(id).copied().unwrap_or(1_000_000))).collect()
+    }
+    pub fn focused_id(&self) -> Option<u64> { self.focused }
 
     pub fn focused_title(&self) -> String {
         self.focused.and_then(|id| self.windows.get(&id)).map(|(t, _, _)| t.clone()).unwrap_or_default()

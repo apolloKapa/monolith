@@ -17,6 +17,9 @@ serde_json = { version = "1.0.154", features = ["preserve_order"] }
 smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop", "xkbcommon"] }
 tiny-skia = "0.12.0"
 wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
+wayland-client = "0.31.15"
+wayland-backend = "0.3.17"
+wayland-scanner = "0.31.11"
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
 zune-core = "0.5"
 zune-jpeg = "0.5.15"

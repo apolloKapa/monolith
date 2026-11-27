@@ -90,8 +90,16 @@ Singleton {
     // (a lost release, say Alt let go while a game had grabbed the keyboard: don't stay open)
     Timer { interval: 15000; running: sw.active; onTriggered: sw.cancel() }
 
-    GlobalShortcut { appid: "quickshell"; name: "monolith-alttab"; description: "Alt+Tab: next window"; onPressed: sw.step(1) }
-    GlobalShortcut { appid: "quickshell"; name: "monolith-alttab-back"; description: "Alt+Shift+Tab: previous window"; onPressed: sw.step(-1) }
-    // (a release bind: whichever of the two Hyprland sends, it means Alt was let go)
-    GlobalShortcut { appid: "quickshell"; name: "monolith-alttab-done"; description: "Alt let go: switch"; onPressed: sw.done(); onReleased: sw.done() }
+    // (registered only by the shell itself: as the native shell's helper, the native shell has
+    // these ids, and Hyprland refuses a second registration with an error that ends the client)
+    Variants {
+        model: Helper.services ? [] : [0]
+        Scope {
+            required property var modelData
+            GlobalShortcut { appid: "quickshell"; name: "monolith-alttab"; description: "Alt+Tab: next window"; onPressed: sw.step(1) }
+            GlobalShortcut { appid: "quickshell"; name: "monolith-alttab-back"; description: "Alt+Shift+Tab: previous window"; onPressed: sw.step(-1) }
+            // (a release bind: whichever of the two Hyprland sends, it means Alt was let go)
+            GlobalShortcut { appid: "quickshell"; name: "monolith-alttab-done"; description: "Alt let go: switch"; onPressed: sw.done(); onReleased: sw.done() }
+        }
+    }
 }
