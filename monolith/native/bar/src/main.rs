@@ -12,6 +12,7 @@ mod bright;
 mod capture;
 mod pin;
 mod toolspage;
+mod welcome;
 mod widedit;
 mod wsfx;
 mod check;
@@ -241,6 +242,9 @@ struct PinWin { img: tiny_skia::Pixmap, output: wl_output::WlOutput, x: i32, y: 
     grab: Option<(f64, f64, bool)>, last: Option<Instant>,
     layer: LayerSurface, pool: Option<SlotPool>, configured: bool, scale: i32, hits: Vec<(f32, f32, f32, f32, pin::Hit)> }
 
+/// the welcome tour (welcome.rs), full screen on the focused monitor
+struct WelcomeWin { tour: welcome::Tour, output: wl_output::WlOutput, layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32), scale: i32, configured: bool, hits: Vec<(f32, f32, f32, f32, welcome::Hit)>, hover: Option<welcome::Hit> }
+
 struct AppImgWin { p: Panel, st: appimages::State, hits: Vec<(f32, f32, f32, f32, appimages::Hit)> }
 
 struct SetWin { p: Panel, st: prefs::Prefs, hits: Vec<(f32, f32, f32, f32, prefs::Hit)>, h: u32 }
@@ -318,7 +322,7 @@ struct Popups {
     hover: Option<u32>,
 }
 
-enum Ipc { List(launcher::Kind), Hub, Cc(usize), Page(String), WallNext, DeskMax, AutoHide, AppImages, Capture(bool, bool, bool), WidEdit(bool), PinFile(String), EditFile(String), Record, Timer(u32), Lock, Brightness(bright::Ask), Wallpapers, Settings }
+enum Ipc { List(launcher::Kind), Hub, Cc(usize), Page(String), WallNext, DeskMax, AutoHide, AppImages, Capture(bool, bool, bool), WidEdit(bool), PinFile(String), EditFile(String), Record, Timer(u32), Welcome, Lock, Brightness(bright::Ask), Wallpapers, Settings }
 
 /// the lock screen while it's up: the lock itself, a surface on each monitor, what's typed
 struct LockWin {
@@ -400,6 +404,10 @@ struct App {
     capture: Option<CapWin>,
     /// Tools' timer
     timer: toolspage::Timer,
+    welcome: Option<WelcomeWin>,
+    /// the tour went to the wallpaper picker: back to it (its look page) when that closes
+    welcome_resume: bool,
+    welcome_checked: bool,
     pins: Vec<PinWin>,
     widedit: Option<WEditWin>,
     /// workspace switching: each screen's workspace, the wallpapers kept for it, what's playing
@@ -656,6 +664,9 @@ fn main() {
         appimg_win: None,
         capture: None,
         timer: Default::default(),
+        welcome: None,
+        welcome_resume: false,
+        welcome_checked: false,
         pins: Vec::new(),
         widedit: None,
         ws_seen: Default::default(),
@@ -902,6 +913,7 @@ fn main() {
                 "widgets" | "widgets desktop" => Ipc::WidEdit(false),
                 "widgets lock" => Ipc::WidEdit(true),
                 "record" => Ipc::Record,
+                "welcome" => Ipc::Welcome,
                 b if b.starts_with("timer ") => Ipc::Timer(b[6..].trim().parse().unwrap_or(0)),
                 b if b.starts_with("pin ") => Ipc::PinFile(b[4..].to_string()),
                 b if b.starts_with("edit ") => Ipc::EditFile(b[5..].to_string()),
@@ -922,6 +934,7 @@ fn main() {
             if let Ipc::EditFile(f) = &m { if std::path::Path::new(f).is_file() { capture::edit_file(f.clone()); } return; }
             if let Ipc::Record = m { app.toggle_recording(); return; }
             if let Ipc::Timer(min) = m { app.start_timer(min); return; }
+            if let Ipc::Welcome = m { if app.lock.is_none() { app.start_welcome(0); } return; }
             if let Ipc::WidEdit(lock) = m { if app.lock.is_none() { app.start_widedit(lock); } return; }
             if let Ipc::Capture(video, screen, edit) = m { if app.lock.is_none() { app.start_capture(video, screen, edit); } return; }
             // (Mod+A: away until touched, or there again; as the shell's status toggle)
@@ -952,6 +965,11 @@ fn main() {
     ev.handle().insert_source(Timer::immediate(), |_, _, app: &mut App| {
         app.stats.sample();
         app.timer_tick();
+        // (the first start: the welcome tour, a moment after everything is up, as the shell does)
+        if !app.welcome_checked && app.started.elapsed() > Duration::from_millis(1800) {
+            app.welcome_checked = true;
+            if settings::get("welcome.done").as_bool() != Some(true) && app.lock.is_none() { app.start_welcome(0); }
+        }
         // the shell's colours changed (a new wallpaper, style or colour theme): everything again
         let stamp = palette::stamp();
         if stamp != app.palette_stamp {
@@ -2816,6 +2834,78 @@ impl App {
         self.draw_hub();
     }
 
+    // ── the welcome tour ──
+
+    fn start_welcome(&mut self, step: usize) {
+        if let Some(w) = &mut self.welcome { w.tour.step = step.min(welcome::STEPS - 1); self.draw_welcome(); return; }
+        self.close_hub(); self.close_launcher(); self.close_settings();
+        let Some(o) = self.focused_output().or_else(|| self.bars.first().map(|b| b.output.clone())) else { return };
+        let Some(b) = self.bars.iter().find(|b| b.output == o) else { return };
+        let mut tour = welcome::Tour::new();
+        tour.step = step.min(welcome::STEPS - 1);
+        tour.back = welcome::backdrop(&b.name);
+        let surface = self.compositor.create_surface(&self.qh);
+        let layer = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Overlay, Some("monolith-native-welcome"), Some(&o));
+        layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+        layer.set_exclusive_zone(-1);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+        layer.commit();
+        self.welcome = Some(WelcomeWin { tour, output: o, layer, pool: None, size: (0, 0), scale: b.scale, configured: false, hits: Vec::new(), hover: None });
+    }
+
+    fn draw_welcome(&mut self) {
+        let v = prefs::load();
+        let Some(w) = &mut self.welcome else { return };
+        if !w.configured || w.size.0 == 0 { return; }
+        let (pw, ph) = (w.size.0 as i32 * w.scale, w.size.1 as i32 * w.scale);
+        if w.pool.is_none() { w.pool = SlotPool::new((pw * ph * 4) as usize * 2, &self.shm).ok(); }
+        let Some(pool) = &mut w.pool else { return };
+        let Ok((buffer, canvas)) = pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Argb8888) else { return };
+        w.hits = welcome::paint(&mut self.painter, canvas, pw as u32, ph as u32, w.scale as f32, &w.tour, &v, w.hover.as_ref());
+        let s = w.layer.wl_surface();
+        s.set_buffer_scale(w.scale);
+        s.damage_buffer(0, 0, pw, ph);
+        if buffer.attach_to(s).is_ok() { w.layer.commit(); }
+    }
+
+    /// done or skipped: not shown again at start
+    fn end_welcome(&mut self) {
+        settings::write("welcome.done", true.into());
+        self.welcome = None;
+        #[cfg(target_env = "gnu")]
+        unsafe { libc::malloc_trim(0); }
+    }
+
+    fn press_welcome(&mut self, hit: welcome::Hit) {
+        use welcome::Hit::*;
+        let Some(w) = &mut self.welcome else { return };
+        match hit {
+            Skip | Done => { self.end_welcome(); return; }
+            Next => { if w.tour.step + 1 >= welcome::STEPS { self.end_welcome(); return; } w.tour.step += 1; }
+            Back => w.tour.step = w.tour.step.saturating_sub(1),
+            Dot(k) => w.tour.step = k,
+            Settings => { let o = w.output.clone(); self.end_welcome(); self.open_settings(&o, ""); return; }
+            Wallpaper => { let o = w.output.clone(); self.welcome = None; self.welcome_resume = true; self.toggle_picker(&o); return; }
+            Mode(m) => self.settings_do(prefs::Do::Write("theme.mode", m.into())),
+            Style(id) => { let id: &'static str = Box::leak(id.into_boxed_str()); self.settings_do(prefs::Do::Write("theme.style", id.into())); }
+            Bar(b) => { settings::write("bar.style", b.into()); }
+            DockOn => { let on = settings::get("dock.enabled").as_bool() != Some(false); settings::write("dock.enabled", (!on).into()); }
+            DockShow(m) => { settings::write("dock.show", m.into()); }
+        }
+        self.draw_welcome();
+    }
+
+    fn welcome_key(&mut self, e: &KeyEvent) {
+        let Some(w) = &self.welcome else { return };
+        let step = w.tour.step;
+        match e.keysym {
+            Keysym::Escape => self.end_welcome(),
+            Keysym::Return | Keysym::KP_Enter | Keysym::Right => self.press_welcome(welcome::Hit::Next),
+            Keysym::Left if step > 0 => self.press_welcome(welcome::Hit::Back),
+            _ => {}
+        }
+    }
+
     // ── pinned screenshots ──
 
     fn add_pin(&mut self, img: tiny_skia::Pixmap, output: &wl_output::WlOutput, at: Option<(f32, f32)>, pw: f32, ph: f32) {
@@ -3293,6 +3383,7 @@ impl App {
                     "wallpaper.next" => { let sc: Vec<String> = self.bars.iter().map(|b| b.name.clone()).collect(); self.playlist.next_now(&sc); }
                     "lock" => { self.close_settings(); self.lock_now(); return; }
                     "location.ip" => { self.find_place(None); }
+                    "welcome" => { self.close_settings(); self.start_welcome(0); return; }
                     "widgets.desktop" => { self.close_settings(); self.start_widedit(false); return; }
                     "widgets.lock" => { self.close_settings(); self.start_widedit(true); return; }
                     "keys" => { self.close_settings(); if let Some(o) = out { self.toggle_launcher(&o, launcher::Kind::Keys); } return; }
@@ -3463,6 +3554,8 @@ impl App {
 
     fn close_picker(&mut self) {
         if let Some(pk) = &mut self.picker { if pk.p.closing.is_none() { pk.p.closing = Some(Instant::now()); self.draw_picker(); } }
+        // (the welcome sent you here: back to its look page)
+        if std::mem::take(&mut self.welcome_resume) { self.start_welcome(1); }
     }
 
     fn draw_picker(&mut self) {
@@ -3966,6 +4059,7 @@ impl LayerShellHandler for App {
         if let Some(p) = &mut self.popups {
             if &p.layer == layer { p.configured = true; self.draw_popups(); return; }
         }
+        if let Some(w) = self.welcome.as_mut().filter(|w| &w.layer == layer) { w.size = c.new_size; w.configured = true; self.draw_welcome(); return; }
         if let Some(i) = self.pins.iter().position(|p| &p.layer == layer) { self.pins[i].configured = true; self.draw_pin(i); return; }
         if let Some(a) = self.ws_anims.iter_mut().find(|a| &a.layer == layer) { a.size = c.new_size; a.configured = true; self.draw_ws(); return; }
         if let Some(we) = &mut self.widedit {
@@ -4037,6 +4131,7 @@ impl KeyboardHandler for App {
     fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
         if self.lock.is_some() { self.lock_key(&e); }
         else if self.capture.is_some() { self.capture_key(&e); }
+        else if self.welcome.is_some() { self.welcome_key(&e); }
         else if self.widedit.is_some() { self.widedit_key(&e); }
         else if self.polkit_win.is_some() { self.polkit_key(&e); }
         else if self.picker.is_some() { self.picker_key(&e); }
@@ -4082,6 +4177,16 @@ impl PointerHandler for App {
         for e in events {
             let id = e.surface.id();
             // (the capture menu: it has every screen and every click while it's up)
+            if self.welcome.as_ref().is_some_and(|w| w.layer.wl_surface().id() == id) {
+                let (x, y) = (e.position.0 as f32, e.position.1 as f32);
+                let hit = self.welcome.as_ref().and_then(|w| w.hits.iter().find(|h| x >= h.0 && x <= h.0 + h.2 && y >= h.1 && y <= h.1 + h.3).map(|h| h.4.clone()));
+                match e.kind {
+                    PointerEventKind::Press { button: 0x110, .. } => { if let Some(h) = hit { self.press_welcome(h); } }
+                    PointerEventKind::Motion { .. } => { if let Some(w) = &mut self.welcome { if w.hover != hit { w.hover = hit; self.draw_welcome(); } } }
+                    _ => {}
+                }
+                continue;
+            }
             if let Some(i) = self.pins.iter().position(|p| p.layer.wl_surface().id() == id) { self.pin_pointer(i, e); continue; }
             if let Some(i) = self.widedit.as_ref().and_then(|c| c.surfs.iter().position(|sf| sf.layer.wl_surface().id() == id)) {
                 self.widedit_pointer(i, e);
