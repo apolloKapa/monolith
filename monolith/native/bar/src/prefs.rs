@@ -174,6 +174,15 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Colours", key: "apps.kitty", def: Lit::B(false), icon: "terminal", title: "Kitty", desc: "The terminal's background, text and 16 colours (open windows change at once)", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Colours", key: "apps.gtk", def: Lit::B(false), icon: "web_asset", title: "GTK apps", desc: "GTK 3 and GTK 4 / libadwaita apps: accent, window and card colours", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Colours", key: "apps.qt", def: Lit::B(false), icon: "widgets", title: "Qt apps", desc: "Qt apps through qt6ct and qt5ct", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "DefaultApps", key: "defapp:browser", def: Lit::S(""), icon: "language", title: "Web browser", desc: "Links and web pages", ctl: Ctl::DynChoice("defapp:browser"), show: Show::Always },
+    Row { page: "DefaultApps", key: "defapp:files", def: Lit::S(""), icon: "folder_open", title: "File manager", desc: "Folders, and Show in folder", ctl: Ctl::DynChoice("defapp:files"), show: Show::Always },
+    Row { page: "DefaultApps", key: "defapp:editor", def: Lit::S(""), icon: "edit_note", title: "Text editor", desc: "Plain text, notes, logs, scripts and settings files", ctl: Ctl::DynChoice("defapp:editor"), show: Show::Always },
+    Row { page: "DefaultApps", key: "defapp:video", def: Lit::S(""), icon: "movie", title: "Video player", desc: "MP4, MKV, WebM and other videos", ctl: Ctl::DynChoice("defapp:video"), show: Show::Always },
+    Row { page: "DefaultApps", key: "defapp:music", def: Lit::S(""), icon: "music_note", title: "Music player", desc: "MP3, FLAC, Ogg and other audio files", ctl: Ctl::DynChoice("defapp:music"), show: Show::Always },
+    Row { page: "DefaultApps", key: "defapp:images", def: Lit::S(""), icon: "image", title: "Image viewer", desc: "PNG, JPEG, WebP, GIF and other pictures", ctl: Ctl::DynChoice("defapp:images"), show: Show::Always },
+    Row { page: "DefaultApps", key: "defapp:pdf", def: Lit::S(""), icon: "picture_as_pdf", title: "PDF viewer", desc: "PDF documents", ctl: Ctl::DynChoice("defapp:pdf"), show: Show::Always },
+    Row { page: "DefaultApps", key: "defapp:mail", def: Lit::S(""), icon: "mail", title: "Email", desc: "Email links (mailto:)", ctl: Ctl::DynChoice("defapp:mail"), show: Show::Always },
+    Row { page: "DefaultApps", key: "defapp:archives", def: Lit::S(""), icon: "folder_zip", title: "Archive manager", desc: "ZIP, 7z, RAR and tar archives", ctl: Ctl::DynChoice("defapp:archives"), show: Show::Always },
     Row { page: "General", key: "lyrics.online", def: Lit::B(true), icon: "lyrics", title: "Lyrics from the internet", desc: "The song's name goes to lrclib.net to find its lyrics", ctl: Ctl::Toggle, show: Show::Always },
 ];
 
@@ -198,8 +207,54 @@ pub fn dyn_opts(src: &str) -> &'static [(Lit, &'static str)] {
             }
             out
         }),
-        _ => &[],
+        _ => match src.strip_prefix("defapp:") { Some(role) => defapps().get(role).map_or(&[][..], |x| x.1), None => &[] },
     }
+}
+
+/// a list of options made 'static once per distinct content (an app list read again is the same
+/// list: nothing more is kept)
+fn intern_opts(list: Vec<(String, String)>) -> &'static [(Lit, &'static str)] {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    static SEEN: Mutex<Option<HashMap<String, &'static [(Lit, &'static str)]>>> = Mutex::new(None);
+    let key = list.iter().map(|(a, b)| format!("{a}\u{1}{b}")).collect::<Vec<_>>().join("\u{2}");
+    let mut g = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let m = g.get_or_insert_with(HashMap::new);
+    if let Some(x) = m.get(&key) { return x; }
+    let leak = |t: String| -> &'static str { Box::leak(t.into_boxed_str()) };
+    let v: Vec<(Lit, &'static str)> = list.into_iter().map(|(a, b)| (Lit::S(leak(a)), leak(b))).collect();
+    let out: &'static [(Lit, &'static str)] = Box::leak(v.into_boxed_slice());
+    m.insert(key, out);
+    out
+}
+
+/// the default apps (scripts/default_apps.py list): role → (the app now, the apps that can)
+fn defapps() -> std::sync::MutexGuard<'static, std::collections::HashMap<String, (String, &'static [(Lit, &'static str)])>> {
+    use std::sync::{Mutex, OnceLock};
+    static M: OnceLock<Mutex<std::collections::HashMap<String, (String, &'static [(Lit, &'static str)])>>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(Default::default())).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn defapps_load() {
+    let Some(dir) = crate::makepal::shell_dir() else { return };
+    let Ok(o) = std::process::Command::new("python3").arg(dir.join("scripts/default_apps.py")).arg("list").stderr(std::process::Stdio::null()).output() else { return };
+    let Ok(v) = serde_json::from_slice::<Value>(&o.stdout) else { return };
+    let mut m = defapps();
+    m.clear();
+    for r in v.as_array().into_iter().flatten() {
+        let Some(id) = r["id"].as_str() else { continue };
+        let apps: Vec<(String, String)> = r["apps"].as_array().into_iter().flatten().filter_map(|a| Some((a["id"].as_str()?.to_string(), a["name"].as_str()?.to_string()))).collect();
+        let apps = if apps.is_empty() { vec![(String::new(), "None installed".to_string())] } else { apps };
+        m.insert(id.to_string(), (r["current"].as_str().unwrap_or("").to_string(), intern_opts(apps)));
+    }
+}
+
+/// a default app set (scripts/default_apps.py set)
+pub fn defapp_write(key: &str, val: &Value) -> bool {
+    let (Some(role), Some(app)) = (key.strip_prefix("defapp:"), val.as_str()) else { return false };
+    if app.is_empty() { return false; }
+    let Some(dir) = crate::makepal::shell_dir() else { return false };
+    std::process::Command::new("python3").arg(dir.join("scripts/default_apps.py")).args(["set", role, app]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
 }
 
 /// a row's options (a Choice's own, a DynChoice's read)
@@ -226,6 +281,7 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if let Some(b) = r.key.strip_prefix("niri-on:") { return has(&format!("{b}|on")).into(); }
     if let Some(b) = r.key.strip_prefix("niri-off:") { return (!has(&format!("{b}|off"))).into(); }
     if let Some(b) = r.key.strip_prefix("niri-flat:") { return (raw(&format!("{b}|accel-profile")).as_deref() == Some("flat")).into(); }
+    if let Some(role) = r.key.strip_prefix("defapp:") { return defapps().get(role).map_or(Value::String(String::new()), |x| Value::String(x.0.clone())); }
     if r.key == "niri-speed:animations" { return raw("animations|slowdown").and_then(|t| t.parse::<f64>().ok()).filter(|x| *x > 0.0).map_or(num(1.0), |x| num((100.0 / x).round() / 100.0)); }
     let x = get(v, r.key); if x.is_null() { r.def.json() } else { x.clone() }
 }
@@ -388,6 +444,7 @@ impl Prefs {
         // (niri's config: read for a page that has rows of it)
         let all: Vec<&'static Row> = crate::prefs_data::ROWS.iter().chain(CUSTOM.iter()).filter(|r| r.page == self.file()).collect();
         let specs = niri_specs(&all);
+        if self.file() == "DefaultApps" { defapps_load(); }
         self.niri = niri_read(&specs);
         self.rows = rows_of(&self.v, &self.niri, self.file());
         let q = self.query.trim().to_lowercase();
@@ -687,7 +744,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let mut popup_at: Option<(usize, f32, f32)> = None;
     for (i, r) in rows.iter().enumerate() {
         let val = value(&st.v, &st.niri, r);
-        let ctl_w = match r.ctl { Ctl::Toggle => 56.0, Ctl::Number { .. } => 176.0, Ctl::Choice(o) => choice_w(p, o, s), Ctl::DynChoice(src) => choice_w(p, dyn_opts(src), s).min(300.0), Ctl::Field { .. } => 260.0, Ctl::Button { label, .. } => p.width(label, 13.0 * s) / s + 40.0 };
+        let ctl_w = match r.ctl { Ctl::Toggle => 56.0, Ctl::Number { .. } => 176.0, Ctl::Choice(o) => choice_w(p, o, s), Ctl::DynChoice(_) => 280.0, Ctl::Field { .. } => 260.0, Ctl::Button { label, .. } => p.width(label, 13.0 * s) / s + 40.0 };
         let text_room = pw - 76.0 - ctl_w - 28.0;
         let lines = if r.desc.is_empty() { Vec::new() } else { wrap(p, r.desc, 11.5 * s, text_room * s, 2) };
         let rh = if lines.is_empty() { 58.0 } else { 46.0 + lines.len() as f32 * 15.0 };
@@ -788,7 +845,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             let shown_n = opts.len().min(POP_ROWS);
             let top_i = st.popup_top.min(opts.len().saturating_sub(shown_n));
             let lh = shown_n as f32 * 34.0 + 10.0;
-            let cw = if matches!(st.rows[i].ctl, Ctl::DynChoice(_)) { choice_w(p, opts, s).min(300.0) } else { choice_w(p, opts, s) };
+            let cw = if matches!(st.rows[i].ctl, Ctl::DynChoice(_)) { 280.0 } else { choice_w(p, opts, s) };
             let (lx, ly) = ((x + cw - lw).max(px0), if py + lh > page_bottom { (py - lh - 44.0).max(top) } else { py });
             Painter::pill(&mut pm, lx * s, ly * s, lw * s, lh * s, 12.0 * s, hair);
             Painter::pill(&mut pm, (lx + 1.0) * s, (ly + 1.0) * s, (lw - 2.0) * s, (lh - 2.0) * s, 11.0 * s, frame);

@@ -2236,6 +2236,7 @@ impl App {
             prefs::Do::Write(key, value) => {
                 // (with what it changes besides itself)
                 // (niri's own settings go into niri's config; it picks them up by itself)
+                if key.starts_with("defapp:") { prefs::defapp_write(key, &value); if let Some(w) = &mut self.settings_win { w.st.refresh(); } self.draw_settings(); return; }
                 if prefs::is_niri_key(key) { prefs::niri_write(key, &value); if let Some(w) = &mut self.settings_win { w.st.refresh(); } self.draw_settings(); return; }
                 let more = self.settings_win.as_ref().map(|w| prefs::also(key, &value, &w.st.v)).unwrap_or_default();
                 settings::write(key, value.clone());
