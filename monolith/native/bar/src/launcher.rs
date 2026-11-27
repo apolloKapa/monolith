@@ -21,6 +21,7 @@ pub struct Entry {
     pub sub: String,
     keywords: String,
     exec: String,
+    pub icon: String,
     terminal: bool,
 }
 
@@ -52,7 +53,7 @@ pub fn load() -> Vec<Entry> {
 
 fn parse(text: &str) -> Option<Entry> {
     let mut in_entry = false;
-    let (mut name, mut generic, mut comment, mut exec, mut keywords) = (None, None, None, None, String::new());
+    let (mut name, mut generic, mut comment, mut exec, mut keywords, mut icon) = (None, None, None, None, String::new(), String::new());
     let (mut hidden, mut terminal, mut app) = (false, false, false);
     for line in text.lines() {
         let line = line.trim();
@@ -65,6 +66,7 @@ fn parse(text: &str) -> Option<Entry> {
             "Comment" => comment = Some(v.to_string()),
             "Exec" => exec = Some(v.to_string()),
             "Keywords" => keywords = v.replace(';', " "),
+            "Icon" => icon = v.trim().to_string(),
             "NoDisplay" | "Hidden" => hidden |= v == "true",
             "Terminal" => terminal = v == "true",
             "Type" => app = v == "Application",
@@ -72,7 +74,7 @@ fn parse(text: &str) -> Option<Entry> {
         }
     }
     if hidden || !app { return None; }
-    Some(Entry { name: name?, sub: generic.or(comment).unwrap_or_default(), keywords, exec: exec?, terminal })
+    Some(Entry { name: name?, sub: generic.or(comment).unwrap_or_default(), keywords, exec: exec?, terminal, icon })
 }
 
 /// the apps matching `q`, best first (a name starting with it, then a word in it starting with it,
@@ -124,19 +126,19 @@ pub struct View<'a> {
 }
 
 /// the panel at `progress` (0..1, it fades and grows in); returns each row's box (logical) and index
-pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progress: f32, v: &View) -> Vec<(f32, f32, f32, f32, usize)> {
+pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8], w: u32, h: u32, s: f32, progress: f32, v: &View) -> Vec<(f32, f32, f32, f32, usize)> {
     canvas.fill(0);
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
     let (text, dim) = (p.colors.text, p.colors.dim);
-    let ink = c(29, 26, 46, 255);
+    let ink = c(29, 26, 46, 255);   // (on the letter tiles' own colours)
     let (wf, hf) = (w as f32, h as f32);
     let dy = (1.0 - progress) * 14.0 * s;
-    Painter::pill(&mut pm, 0.0, dy, wf, hf - dy, 24.0 * s, c(255, 255, 255, 22));
-    Painter::pill(&mut pm, s, dy + s, wf - 2.0 * s, hf - dy - 2.0 * s, 23.0 * s, c(16, 16, 21, 210));
+    Painter::pill(&mut pm, 0.0, dy, wf, hf - dy, 24.0 * s, p.colors.edge);
+    Painter::pill(&mut pm, s, dy + s, wf - 2.0 * s, hf - dy - 2.0 * s, 23.0 * s, p.colors.panel);
 
     // the search field
     let (fx, fy, fw) = (PAD * s, dy + PAD * s, wf - 2.0 * PAD * s);
-    Painter::pill(&mut pm, fx, fy, fw, FIELD * s, 18.0 * s, c(255, 255, 255, 18));
+    Painter::pill(&mut pm, fx, fy, fw, FIELD * s, 18.0 * s, p.colors.soft);
     let mid = fy + FIELD * s / 2.0;
     p.text(&mut pm, "\u{e8b6}", fx + 14.0 * s, mid, 22.0 * s, dim, true);
     let tx = fx + 48.0 * s;
@@ -155,13 +157,19 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         let e = &v.apps[i];
         let ry = y0 + k as f32 * ROW * s;
         let at = v.top + k;
-        if at == v.sel { Painter::pill(&mut pm, fx, ry, fw, (ROW - 4.0) * s, 15.0 * s, c(255, 255, 255, 30)); }
-        else if v.hover == Some(at) { Painter::pill(&mut pm, fx, ry, fw, (ROW - 4.0) * s, 15.0 * s, c(255, 255, 255, 14)); }
+        if at == v.sel { Painter::pill(&mut pm, fx, ry, fw, (ROW - 4.0) * s, 15.0 * s, p.colors.softer); }
+        else if v.hover == Some(at) { Painter::pill(&mut pm, fx, ry, fw, (ROW - 4.0) * s, 15.0 * s, p.colors.soft); }
         let rm = ry + (ROW - 4.0) * s / 2.0;
-        Painter::pill(&mut pm, fx + 10.0 * s, rm - 17.0 * s, 34.0 * s, 34.0 * s, 12.0 * s, tint(&e.name));
-        let letter: String = e.name.chars().next().map(|ch| ch.to_uppercase().collect()).unwrap_or_default();
-        let lw = p.width(&letter, 15.0 * s);
-        p.text(&mut pm, &letter, fx + 27.0 * s - lw / 2.0, rm, 15.0 * s, ink, false);
+        // its icon, else a tile with its first letter
+        let isz = (34.0 * s).round() as u32;
+        if let Some(ic) = (!e.icon.is_empty()).then(|| icons.get(&e.icon, isz)).flatten() {
+            pm.draw_pixmap((fx + 10.0 * s) as i32, (rm - 17.0 * s) as i32, ic.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+        } else {
+            Painter::pill(&mut pm, fx + 10.0 * s, rm - 17.0 * s, 34.0 * s, 34.0 * s, 12.0 * s, tint(&e.name));
+            let letter: String = e.name.chars().next().map(|ch| ch.to_uppercase().collect()).unwrap_or_default();
+            let lw = p.width(&letter, 15.0 * s);
+            p.text(&mut pm, &letter, fx + 27.0 * s - lw / 2.0, rm, 15.0 * s, ink, false);
+        }
         let room = fw - 70.0 * s;
         let cut = |p: &mut Painter, t: &str, px: f32| { let mut t = t.to_string(); while p.width(&t, px) > room && t.chars().count() > 2 { t.pop(); t.pop(); t.push('…'); } t };
         if e.sub.is_empty() {

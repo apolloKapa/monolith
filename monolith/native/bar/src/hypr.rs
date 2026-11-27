@@ -1,0 +1,101 @@
+//! Hyprland: its event socket says something changed; a fresh look at its workspaces, monitors and
+//! windows then goes out as niri's events would (niri::State reads both), so the rest of the
+//! shell doesn't care which it's on. Workspaces switched through its command socket.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use calloop::channel::Sender;
+use serde_json::{json, Value};
+
+fn dir() -> Option<String> {
+    let sig = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?;
+    let rt = std::env::var("XDG_RUNTIME_DIR").ok()?;
+    Some(format!("{rt}/hypr/{sig}"))
+}
+
+pub fn here() -> bool { dir().is_some() }
+
+/// one request to Hyprland's command socket, its answer
+fn ask(cmd: &str) -> Option<String> {
+    let mut s = UnixStream::connect(format!("{}/.socket.sock", dir()?)).ok()?;
+    s.write_all(cmd.as_bytes()).ok()?;
+    let mut out = String::new();
+    s.read_to_string(&mut out).ok()?;
+    Some(out)
+}
+
+fn addr(a: &Value) -> u64 { a.as_str().and_then(|s| u64::from_str_radix(s.trim_start_matches("0x"), 16).ok()).unwrap_or(0) }
+
+/// what Hyprland has now, as niri's events
+fn look() -> Option<Vec<Value>> {
+    let ws: Value = serde_json::from_str(&ask("j/workspaces")?).ok()?;
+    let mons: Value = serde_json::from_str(&ask("j/monitors")?).ok()?;
+    let clients: Value = serde_json::from_str(&ask("j/clients")?).ok()?;
+    let mons = mons.as_array().cloned().unwrap_or_default();
+    let focused_mon = mons.iter().find(|m| m["focused"].as_bool() == Some(true)).and_then(|m| m["name"].as_str()).map(String::from);
+    let active = |out: &str| mons.iter().find(|m| m["name"].as_str() == Some(out)).and_then(|m| m["activeWorkspace"]["id"].as_i64());
+    let workspaces: Vec<Value> = ws.as_array().into_iter().flatten()
+        // (special workspaces, the scratchpads and minimised windows, have negative ids)
+        .filter(|w| w["id"].as_i64().is_some_and(|i| i > 0))
+        .map(|w| {
+            let id = w["id"].as_i64().unwrap_or(0);
+            let out = w["monitor"].as_str().unwrap_or("").to_string();
+            let act = active(&out) == Some(id);
+            json!({ "id": id, "idx": id, "output": out, "is_active": act, "is_focused": act && focused_mon.as_deref() == Some(out.as_str()) })
+        }).collect();
+    let mut focus = Value::Null;
+    let windows: Vec<Value> = clients.as_array().into_iter().flatten().map(|c| {
+        let id = addr(&c["address"]);
+        let f = c["focusHistoryID"].as_i64() == Some(0);
+        if f { focus = json!(id); }
+        json!({ "id": id, "title": c["title"], "workspace_id": c["workspace"]["id"], "is_focused": f })
+    }).collect();
+    Some(vec![
+        json!({ "WorkspacesChanged": { "workspaces": workspaces } }),
+        json!({ "WindowsChanged": { "windows": windows } }),
+        json!({ "WindowFocusChanged": { "id": focus } }),
+    ])
+}
+
+pub fn listen(tx: Sender<Value>) {
+    let dirty = Arc::new(AtomicBool::new(true));
+    // (events come in bursts: one fresh look at most every 40 ms)
+    let d = dirty.clone();
+    let tx2 = tx.clone();
+    std::thread::spawn(move || loop {
+        if d.swap(false, Ordering::Relaxed) {
+            if let Some(evs) = look() { for e in evs { if tx2.send(e).is_err() { return; } } }
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    });
+    std::thread::spawn(move || loop {
+        if let Some(s) = dir().and_then(|d| UnixStream::connect(format!("{d}/.socket2.sock")).ok()) {
+            for line in BufReader::new(s).lines() {
+                let Ok(line) = line else { break };
+                let ev = line.split(">>").next().unwrap_or("");
+                if matches!(ev, "workspace" | "workspacev2" | "focusedmon" | "focusedmonv2" | "activewindow" | "activewindowv2" | "openwindow"
+                    | "closewindow" | "movewindow" | "movewindowv2" | "createworkspace" | "createworkspacev2" | "destroyworkspace"
+                    | "destroyworkspacev2" | "monitoradded" | "monitoraddedv2" | "monitorremoved" | "windowtitle" | "windowtitlev2") {
+                    dirty.store(true, Ordering::Relaxed);
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    });
+}
+
+/// to a workspace: the classic dispatcher, and if a Lua config (Hyprland 0.55+) refuses it, Lua
+pub fn focus_workspace(id: u64) {
+    std::thread::spawn(move || {
+        let classic = ask(&format!("dispatch workspace {id}"));
+        if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("hypr classic: {classic:?}"); }
+        if classic.map(|r| r.trim() == "ok") != Some(true) {
+            let lua = ask(&format!("dispatch hl.dsp.focus({{ workspace = {id} }})"));
+            if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("hypr lua: {lua:?}"); }
+        }
+    });
+}

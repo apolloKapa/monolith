@@ -11,7 +11,7 @@ use calloop::channel::Sender;
 use tiny_skia::PixmapMut;
 use zbus::zvariant::OwnedValue;
 
-use crate::draw::{c, Painter};
+use crate::draw::Painter;
 
 pub const W: u32 = 360;
 const PAD: f32 = 14.0;
@@ -137,8 +137,9 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, notes: 
         let dx = (1.0 - k) * 40.0 * s;
         let (x0, y0, cw, chh) = (dx, y * s, w as f32, ch * s);
         let hov = hover == Some(n.id);
-        Painter::pill(&mut pm, x0, y0, cw, chh, 18.0 * s, c(255, 255, 255, if n.critical { 60 } else { 22 }));
-        Painter::pill(&mut pm, x0 + s, y0 + s, cw - 2.0 * s, chh - 2.0 * s, 17.0 * s, if hov { c(28, 28, 36, 225) } else { c(16, 16, 21, 215) });
+        Painter::pill(&mut pm, x0, y0, cw, chh, 18.0 * s, if n.critical { p.colors.accent } else { p.colors.edge });
+        Painter::pill(&mut pm, x0 + s, y0 + s, cw - 2.0 * s, chh - 2.0 * s, 17.0 * s, p.colors.panel);
+        if hov { Painter::pill(&mut pm, x0 + s, y0 + s, cw - 2.0 * s, chh - 2.0 * s, 17.0 * s, p.colors.soft); }
         let mut ty = y0 + PAD * s;
         let app = if n.app.is_empty() { "Notification" } else { &n.app };
         p.text(&mut pm, app, x0 + PAD * s, ty + 7.0 * s, 11.5 * s, if n.critical { accent } else { dim }, false);
@@ -159,7 +160,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, notes: 
             let by = ty + 6.0 * s;
             for (i, (key, label)) in buttons.iter().enumerate() {
                 let bx = x0 + PAD * s + i as f32 * (bw + 8.0 * s);
-                Painter::pill(&mut pm, bx, by, bw, 30.0 * s, 15.0 * s, c(255, 255, 255, 22));
+                Painter::pill(&mut pm, bx, by, bw, 30.0 * s, 15.0 * s, p.colors.softer);
                 let lw = p.width(label, 13.0 * s);
                 p.text(&mut pm, label, bx + (bw - lw) / 2.0, by + 15.0 * s, 13.0 * s, text, false);
                 boxes.insert(boxes.len() - 1, (bx / s, by / s, bw / s, 30.0, n.id, Some(key.clone())));

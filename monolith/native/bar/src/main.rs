@@ -8,9 +8,12 @@
 
 mod draw;
 mod hub;
+mod hypr;
+mod icons;
 mod launcher;
 mod niri;
 mod notify;
+mod palette;
 mod stats;
 
 use std::io::{Read, Write};
@@ -107,7 +110,7 @@ impl Panel {
 
 struct HubWin { p: Panel, hits: Vec<(f32, f32, f32, f32, hub::Hit)>, hover: Option<hub::Hit>, drag: Option<f32>, last_set: Instant }
 
-struct LauncherWin { p: Panel, apps: Vec<launcher::Entry>, results: Vec<usize>, query: String, sel: usize, top: usize, hover: Option<usize>, rows: Vec<(f32, f32, f32, f32, usize)> }
+struct LauncherWin { p: Panel, icons: icons::Icons, apps: Vec<launcher::Entry>, results: Vec<usize>, query: String, sel: usize, top: usize, hover: Option<usize>, rows: Vec<(f32, f32, f32, f32, usize)> }
 
 /// the notification popups' surface (only while there are some)
 struct Popups {
@@ -147,9 +150,12 @@ struct App {
     hub_tx: channel::Sender<hub::Data>,
     launcher: Option<LauncherWin>,
     notes: Vec<notify::Note>,
+    /// every notification that came, newest first (the hub lists them)
+    history: Vec<notify::Note>,
     popups: Option<Popups>,
     bus: Option<zbus::blocking::Connection>,
     dnd: bool,
+    palette_stamp: Option<std::time::SystemTime>,
     qh: QueueHandle<App>,
 }
 
@@ -201,16 +207,19 @@ fn main() {
         hub_tx,
         launcher: None,
         notes: Vec::new(),
+        history: Vec::new(),
         popups: None,
         bus: notify::serve(note_tx),
         dnd: false,
+        palette_stamp: palette::stamp(),
         qh: qh.clone(),
     };
 
     WaylandSource::new(conn, queue).insert(ev.handle()).expect("wayland source");
 
+    // the compositor's workspaces and windows: Hyprland's when it's Hyprland, else niri's
     let (tx, rx) = channel::channel::<niri::Event>();
-    niri::listen(tx);
+    if hypr::here() { hypr::listen(tx); } else { niri::listen(tx); }
     ev.handle().insert_source(rx, |e, _, app: &mut App| {
         if let channel::Event::Msg(e) = e { app.niri.apply(e); app.refresh(); }
     }).expect("niri source");
@@ -247,6 +256,14 @@ fn main() {
     // the clock and the numbers every second; notifications that run out
     ev.handle().insert_source(Timer::immediate(), |_, _, app: &mut App| {
         app.stats.sample();
+        // the shell's colours changed (a new wallpaper, style or colour theme): everything again
+        let stamp = palette::stamp();
+        if stamp != app.palette_stamp {
+            app.palette_stamp = stamp;
+            app.painter.colors = palette::load();
+            for b in &mut app.bars { b.drawn = None; }
+            app.draw_hub(); app.draw_launcher(); app.draw_popups();
+        }
         app.refresh();
         TimeoutAction::ToDuration(Duration::from_secs(1))
     }).expect("timer");
@@ -347,7 +364,7 @@ impl App {
             self.hub = None;
         }
         self.close_launcher();
-        let p = self.make_panel(output, "monolith-native-hub", Layer::Top, Anchor::TOP | Anchor::RIGHT, (hub::W, hub::H), (6, MARGIN), KeyboardInteractivity::OnDemand);
+        let p = self.make_panel(output, "monolith-native-hub", Layer::Top, Anchor::TOP | Anchor::RIGHT, (hub::W, hub::height(self.history.len())), (6, MARGIN), KeyboardInteractivity::OnDemand);
         self.hub = Some(HubWin { p, hits: Vec::new(), hover: None, drag: None, last_set: Instant::now() - Duration::from_secs(1) });
         self.hub_feed.store(false, Ordering::Relaxed);
         self.hub_feed = Arc::new(AtomicBool::new(true));
@@ -365,11 +382,20 @@ impl App {
         if !h.p.configured { return; }
         let progress = h.p.progress(hub::OPEN_MS, hub::CLOSE_MS);
         if h.p.closing.is_some() && progress <= 0.0 { h.p.gone(); self.hub = None; return; }
+        // (notifications came or went: the panel grows or shrinks first, drawn once it has)
+        let want = hub::height(self.history.len());
+        if want != h.p.size.1 {
+            h.p.size.1 = want;
+            h.p.configured = false;
+            h.p.layer.set_size(hub::W, want);
+            h.p.layer.commit();
+            return;
+        }
         let sc = h.p.scale;
-        let (w, hh) = (hub::W as i32 * sc, hub::H as i32 * sc);
+        let (w, hh) = (hub::W as i32 * sc, want as i32 * sc);
         let Ok((buffer, canvas)) = h.p.pool.create_buffer(w, hh, w * 4, wl_shm::Format::Argb8888) else { return };
         let date = stats::date();
-        let view = hub::View { data: &self.hub_data, clock: &self.model.clock, date: &date, dnd: self.dnd, hover: h.hover, drag: h.drag };
+        let view = hub::View { data: &self.hub_data, clock: &self.model.clock, date: &date, dnd: self.dnd, hover: h.hover, drag: h.drag, notes: &self.history };
         let hits = hub::paint(&mut self.painter, canvas, w as u32, hh as u32, sc as f32, progress, &view);
         h.hits = hits.into_iter().map(|(x, y, ww, h2, k)| (x / sc as f32, y / sc as f32, ww / sc as f32, h2 / sc as f32, k)).collect();
         let s = h.p.layer.wl_surface();
@@ -412,6 +438,8 @@ impl App {
             Toggle(0) => if let Some(on) = self.hub_data.wifi { hub::act("nmcli", vec!["radio".into(), "wifi".into(), (if on { "off" } else { "on" }).into()]); self.hub_data.wifi = Some(!on); },
             Toggle(1) => if let Some(on) = self.hub_data.bluetooth { hub::act("bluetoothctl", vec!["power".into(), (if on { "off" } else { "on" }).into()]); self.hub_data.bluetooth = Some(!on); },
             Toggle(_) => { self.dnd = !self.dnd; if self.dnd { self.hide_popups(); } else { self.draw_popups(); } }
+            Clear => self.history.clear(),
+            Note(i) => { if i < self.history.len() { self.history.remove(i); } }
         }
         self.draw_hub();
     }
@@ -425,7 +453,8 @@ impl App {
         let p = self.make_panel(output, "monolith-native-launcher", Layer::Overlay, Anchor::empty(), (launcher::W, launcher::H), (0, 0), KeyboardInteractivity::Exclusive);
         let apps = launcher::load();
         let results = launcher::search(&apps, "");
-        self.launcher = Some(LauncherWin { p, apps, results, query: String::new(), sel: 0, top: 0, hover: None, rows: Vec::new() });
+        let icons = icons::Icons::new(&self.painter.colors.text_hex);
+        self.launcher = Some(LauncherWin { p, icons, apps, results, query: String::new(), sel: 0, top: 0, hover: None, rows: Vec::new() });
     }
 
     fn close_launcher(&mut self) {
@@ -443,7 +472,7 @@ impl App {
         let (w, h) = (launcher::W as i32 * sc, launcher::H as i32 * sc);
         let Ok((buffer, canvas)) = l.p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
         let view = launcher::View { apps: &l.apps, results: &l.results, query: &l.query, sel: l.sel, top: l.top, hover: l.hover };
-        l.rows = launcher::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, &view);
+        l.rows = launcher::paint(&mut self.painter, &mut l.icons, canvas, w as u32, h as u32, sc as f32, progress, &view);
         let s = l.p.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, h);
@@ -482,6 +511,10 @@ impl App {
     fn note(&mut self, m: notify::Msg) {
         match m {
             notify::Msg::New(n) => {
+                self.history.retain(|o| o.id != n.id);
+                self.history.insert(0, n.clone());
+                self.history.truncate(30);
+                self.draw_hub();
                 if let Some(old) = self.notes.iter_mut().find(|o| o.id == n.id) { let born = old.born; *old = n; old.born = born; }
                 else { self.notes.insert(0, n); }
                 self.notes.truncate(5);
@@ -689,6 +722,7 @@ impl PointerHandler for App {
             let launcher_row = |app: &App| app.launcher.as_ref().and_then(|l| l.rows.iter().find(|r| (y as f32) >= r.1 && (y as f32) <= r.1 + r.3).map(|r| r.4));
             match e.kind {
                 PointerEventKind::Press { button: 0x110, .. } => {
+                    if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("press at {x:.0},{y:.0} hits {:?}", self.bars.iter().find(|b| b.layer.wl_surface().id() == id).map(|b| &b.hits)); }
                     if on_cover { self.close_hub(); self.close_launcher(); }
                     else if on_hub { if let Some(hit) = self.hub_hit(x, y) { self.press_hub(hit, x); } }
                     else if on_launcher {
@@ -702,7 +736,7 @@ impl PointerHandler for App {
                         let found = self.bars.iter().find(|b| b.layer.wl_surface().id() == id)
                             .and_then(|b| b.hits.iter().find(|(a, z, _)| x >= *a && x <= *z).map(|t| (t.2, b.output.clone())));
                         match found {
-                            Some((BarHit::Workspace(wid), _)) => niri::focus_workspace(wid),
+                            Some((BarHit::Workspace(wid), _)) => if hypr::here() { hypr::focus_workspace(wid) } else { niri::focus_workspace(wid) },
                             Some((BarHit::Hub, out)) => self.toggle_hub(&out),
                             Some((BarHit::Launcher, out)) => self.toggle_launcher(&out),
                             None => {}

@@ -13,13 +13,12 @@ use crate::Model;
 /// a colour for this buffer (red and blue swapped)
 pub fn c(r: u8, g: u8, b: u8, a: u8) -> Color { Color::from_rgba8(b, g, r, a) }
 
-pub struct Colors { pub pill: Color, pub text: Color, pub dim: Color, pub faint: Color, pub accent: Color }
 
 pub struct Painter {
     font: Option<Font>,
     icons: Option<Font>,
     glyphs: HashMap<(char, u32, bool), (Metrics, Vec<u8>)>,
-    pub colors: Colors,
+    pub colors: crate::palette::Colors,
 }
 
 fn load(path: &str) -> Option<Font> {
@@ -59,8 +58,7 @@ impl Painter {
             font: font_file(&format!("{}:weight=medium", shell_font())).and_then(|p| load(&p)),
             icons,
             glyphs: HashMap::new(),
-            // Monolith's dark look
-            colors: Colors { pill: c(19, 19, 24, 235), text: c(229, 225, 233, 255), dim: c(229, 225, 233, 150), faint: c(229, 225, 233, 70), accent: c(198, 191, 255, 255) },
+            colors: crate::palette::load(),
         }
     }
 
@@ -155,7 +153,8 @@ impl Painter {
         let left_w = (ws_w + 2.0 * pad + search_w).max(hf);
         Self::pill(&mut pm, 0.0, 0.0, left_w, hf, r, pill);
         self.text(&mut pm, "\u{e8b6}", pad - 2.0 * scale, mid, 18.0 * scale, dim, true);
-        hits.push((0.0, ((pad + search_w - 6.0 * scale) / scale) as f64, crate::BarHit::Launcher));
+        // (the button's area runs up to the first dot's: no dead gap between them)
+        hits.push((0.0, ((pad + search_w - gap / 2.0) / scale) as f64, crate::BarHit::Launcher));
         let mut x = pad + search_w;
         for ws in &m.workspaces {
             let ww = if ws.active { long } else { dot };
