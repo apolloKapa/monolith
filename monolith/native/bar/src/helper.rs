@@ -79,10 +79,11 @@ fn spawn(qml: &PathBuf, mode: &str, extra: &[(&str, &str)]) -> Option<Child> {
 /// equaliser put back at login (it costs ~120 MB, so not when none of that is)
 pub fn services_wanted() -> bool {
     let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-    // (niri: the native shell does all of it itself now: deskwin.rs, niriconf.rs, the equaliser.
-    // Hyprland's window handling, title bars and Alt+Tab are still the Quickshell shell's)
+    // (none: the native shell does all of it itself now. niri: deskwin.rs, niriconf.rs, the
+    // equaliser; Hyprland: hyprdesk.rs (Desktop mode's windows, title bars, the window menu),
+    // alttab.rs, hyprmouse.rs. Left running it would send its own Desktop mode to Hyprland too)
     let _ = &v;
-    crate::hypr::here()
+    false
 }
 
 /// the services helper (kept running by the native shell): what it has no part of yet

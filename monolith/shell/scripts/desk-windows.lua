@@ -5,7 +5,8 @@
 --     where it will go once the pointer has been there 75 ms, and letting go puts it there
 --   · dragging a tiled window away gives it back the size it had, under the pointer where you hold it
 --   · a right click on a title bar opens the window's menu (the shell's status/WindowMenu.qml)
--- Loaded by core/Desk.qml (hyprctl eval, dofile) with MonolithDesk.kdeCfg set: { ipc, bars, noBar }.
+-- Loaded by core/Desk.qml or the native shell (hyprctl eval, dofile) with MonolithDesk.kdeCfg set:
+-- { ipc (the shell's) or cmd (the native shell's "… msg desk"), bars, noBar }.
 -- Hyprland tells Lua nothing while a window is dragged: two binds on the left button that pass every
 -- click on (non_consuming) say when it goes down and up, and a timer runs only between the two.
 
@@ -73,8 +74,11 @@ local function zoneBox(z, m)
 end
 
 local function ipc(...)
-  if not cfg.ipc or cfg.ipc == "" then return end
-  local a = { "quickshell", "ipc", "-p", string.format("%q", cfg.ipc), "call", "desk" }
+  -- (the native shell: cfg.cmd, its "monolith-bar msg desk"; the Quickshell shell: its ipc)
+  local a
+  if cfg.cmd and cfg.cmd ~= "" then a = { cfg.cmd }
+  elseif cfg.ipc and cfg.ipc ~= "" then a = { "quickshell", "ipc", "-p", string.format("%q", cfg.ipc), "call", "desk" }
+  else return end
   for _, v in ipairs({ ... }) do a[#a + 1] = string.format("%q", tostring(v)) end
   hl.exec_cmd(table.concat(a, " "))
 end

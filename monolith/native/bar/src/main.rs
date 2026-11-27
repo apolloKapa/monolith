@@ -43,6 +43,8 @@ mod hub;
 mod hypr;
 mod hyprgs;
 mod hyprmouse;
+mod hyprdesk;
+mod winmenu;
 mod alttab;
 mod icons;
 mod launcher;
@@ -300,6 +302,9 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<hyprgs::client::hyprland_globa
     }
 }
 
+/// a window's menu (Desktop mode on Hyprland, winmenu.rs)
+struct WinMenuWin { m: winmenu::Menu, p: Panel, hits: Vec<(f32, f32, f32, f32, &'static str, i64)>, hover: Option<usize> }
+
 struct AppImgWin { p: Panel, st: appimages::State, hits: Vec<(f32, f32, f32, f32, appimages::Hit)> }
 
 struct SetWin { p: Panel, st: prefs::Prefs, hits: Vec<(f32, f32, f32, f32, prefs::Hit)>, h: u32 }
@@ -377,7 +382,7 @@ struct Popups {
     hover: Option<u32>,
 }
 
-enum Ipc { List(launcher::Kind), Hub, Cc(usize), Page(String), WallNext, DeskMax, AutoHide, AppImages, Capture(bool, bool, bool), WidEdit(bool), PinFile(String), EditFile(String), Record, Timer(u32), Welcome, DockEdit, Lock, Brightness(bright::Ask), Wallpapers, Settings }
+enum Ipc { List(launcher::Kind), Hub, Cc(usize), Page(String), WallNext, DeskMax, AutoHide, AppImages, Capture(bool, bool, bool), WidEdit(bool), PinFile(String), EditFile(String), Record, Timer(u32), Welcome, DockEdit, DeskPreview(Option<(i32, i32, i32, i32)>), DeskMenu(String, i32, i32, bool, bool, String), Lock, Brightness(bright::Ask), Wallpapers, Settings }
 
 /// the lock screen while it's up: the lock itself, a surface on each monitor, what's typed
 struct LockWin {
@@ -467,6 +472,9 @@ struct App {
     alt_win: Option<AltWin>,
     /// Hyprland: the window mouse bindings, off while a menu is open
     hypr_mouse: hyprmouse::HyprMouse,
+    /// Desktop mode on Hyprland: what's sent to it, the window menu
+    hyprdesk: hyprdesk::HyprDesk,
+    winmenu: Option<WinMenuWin>,
     /// the tour went to the wallpaper picker: back to it (its look page) when that closes
     welcome_resume: bool,
     welcome_checked: bool,
@@ -734,6 +742,8 @@ fn main() {
         alt: Default::default(),
         alt_win: None,
         hypr_mouse: Default::default(),
+        hyprdesk: Default::default(),
+        winmenu: None,
         welcome_resume: false,
         welcome_checked: false,
         pins: Vec::new(),
@@ -903,8 +913,10 @@ fn main() {
                 app.deskwin.event(&e);
                 app.desk_due();
             }
+            let reloaded = e.get("HyprConfigReloaded").is_some();
             app.niri.apply(e);
             app.ws_switched();
+            if reloaded { let v = prefs::load(); app.hyprdesk.sync(&v, &app.painter.colors, true); }
             if hypr::here() { let f = app.niri.focused_id(); app.alt.touch(f); }
             // (the keyboard's layout switched: its name flashed, as the shell does)
             if before.1 > 0 && before != (app.niri.layout_idx, app.niri.layouts.len()) {
@@ -987,6 +999,15 @@ fn main() {
                 "record" => Ipc::Record,
                 "welcome" => Ipc::Welcome,
                 "dock edit" | "taskbar edit" => Ipc::DockEdit,
+                // (scripts/desk-windows.lua, Desktop mode on Hyprland: the outline of where a
+                // window lands, and a title bar's right click)
+                "desk previewOff" => Ipc::DeskPreview(None),
+                b if b.starts_with("desk preview ") => { let n: Vec<i32> = b[13..].split_whitespace().filter_map(|x| x.trim_matches('"').parse().ok()).collect(); if n.len() == 4 { Ipc::DeskPreview(Some((n[0], n[1], n[2], n[3]))) } else { Ipc::DeskPreview(None) } }
+                b if b.starts_with("desk windowMenu ") => {
+                    let w: Vec<&str> = b[16..].splitn(6, ' ').collect();
+                    let g = |i: usize| w.get(i).map(|x| x.trim_matches('"')).unwrap_or("");
+                    Ipc::DeskMenu(g(0).to_string(), g(1).parse().unwrap_or(0), g(2).parse().unwrap_or(0), g(3) == "true", g(4) == "true", g(5).to_string())
+                }
                 b if b.starts_with("timer ") => Ipc::Timer(b[6..].trim().parse().unwrap_or(0)),
                 b if b.starts_with("pin ") => Ipc::PinFile(b[4..].to_string()),
                 b if b.starts_with("edit ") => Ipc::EditFile(b[5..].to_string()),
@@ -1009,6 +1030,8 @@ fn main() {
             if let Ipc::EditFile(f) = &m { if std::path::Path::new(f).is_file() { capture::edit_file(f.clone()); } return; }
             if let Ipc::Record = m { app.toggle_recording(); return; }
             if let Ipc::Timer(min) = m { app.start_timer(min); return; }
+            if let Ipc::DeskPreview(r) = m { app.hypr_preview(r); return; }
+            if let Ipc::DeskMenu(a, x, y, max, pin, title) = m { app.open_winmenu(a, x, y, max, pin, title); return; }
             if let Ipc::DockEdit = m { app.task_edit = !app.task_edit; app.task_drag = None; app.redraw_bars(); return; }
             if let Ipc::Welcome = m { if app.lock.is_none() { app.start_welcome(0); } return; }
             if let Ipc::WidEdit(lock) = m { if app.lock.is_none() { app.start_widedit(lock); } return; }
@@ -1051,6 +1074,7 @@ fn main() {
         if stamp != app.palette_stamp {
             app.palette_stamp = stamp;
             app.painter.colors = palette::load();
+            if hypr::here() { let v = prefs::load(); app.hyprdesk.sync(&v, &app.painter.colors, false); }
             for b in &mut app.bars { b.drawn.clear(); for m in &mut b.minis { m.drawn.clear(); } }
             app.draw_hub(); app.draw_launcher(); app.draw_popups();
         }
@@ -1064,6 +1088,7 @@ fn main() {
             (app.pinned, app.hidden_screens) = bar_settings();
             app.bar_show = settings::get("bar.show").as_str().unwrap_or("always").to_string();
             app.island_settings();
+            if hypr::here() { let v = prefs::load(); app.hyprdesk.sync(&v, &app.painter.colors, false); }
             // (what the colours depend on changed: made again by the helper; the night light as set)
             let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
             let key = helper::palette_key(&v);
@@ -2406,6 +2431,12 @@ impl App {
     /// every second: helpers reaped, the services helper kept, screen time, updates, the playlist
     fn services_tick(&mut self) {
         self.ticks += 1;
+        // (Desktop mode on Hyprland: the first sync, and each app's window size noted)
+        if hypr::here() {
+            let v = prefs::load();
+            if self.ticks == 3 { self.hyprdesk.sync(&v, &self.painter.colors, false); }
+            if let Some(sizes) = self.hyprdesk.note_sizes(&v) { settings::write("desktop.sizes", sizes); }
+        }
         self.helpers.tick();
         self.updates.tick();
         let screens: Vec<String> = self.bars.iter().map(|b| b.name.clone()).collect();
@@ -2473,6 +2504,7 @@ impl App {
         let b = self.bottom();
         let Some(a) = b.apps.get(i).cloned() else { return };
         if !hypr::here() && (self.deskwin.activate(&a.id) || self.niri.apps().0.iter().find(|o| deskwin::DeskWin::same_app(o, &a.id)).is_some_and(|o| { let o = o.clone(); self.deskwin.activate(&o) })) { return; }
+        if hypr::here() && hyprdesk::want(&prefs::load()).on && hyprdesk::activate(&a.id) { return; }
         match self.niri.window_of(&a.id) {
             Some(w) if hypr::here() => hypr::focus_window(w),
             _ => { launcher::start(&a.id); }
@@ -2998,6 +3030,53 @@ impl App {
         if text != n.content { n.content = text.clone(); toolspage::set_content(&id, &text); }
         h.tl.cursor = cur2;
         self.draw_hub();
+    }
+
+    // ── Desktop mode on Hyprland: the outline, a window's menu ──
+
+    /// the outline of where a dragged window lands (desktop coordinates), or gone
+    fn hypr_preview(&mut self, r: Option<(i32, i32, i32, i32)>) {
+        let Some((x, y, w, h)) = r else { self.deskwin.preview = None; self.show_preview(); return; };
+        // (on the screen it's on, in that screen's own coordinates)
+        let found = self.bars.iter().find_map(|b| {
+            let i = self.outputs.info(&b.output)?;
+            let ((ox, oy), (ow, oh)) = (i.logical_position?, i.logical_size?);
+            (x >= ox && x < ox + ow && y >= oy && y < oy + oh).then(|| (b.name.clone(), ox, oy))
+        });
+        let Some((name, ox, oy)) = found else { return };
+        self.deskwin.preview = Some((name, [(x - ox) as f64, (y - oy) as f64, w as f64, h as f64]));
+        self.show_preview();
+    }
+
+    fn open_winmenu(&mut self, addr: String, x: i32, y: i32, max: bool, pin: bool, title: String) {
+        if let Some(mut w) = self.winmenu.take() { w.p.gone(); }
+        let m = winmenu::Menu { addr, max, pin, title };
+        let found = self.bars.iter().find_map(|b| {
+            let i = self.outputs.info(&b.output)?;
+            let ((ox, oy), (ow, oh)) = (i.logical_position?, i.logical_size?);
+            (x >= ox && x < ox + ow && y >= oy && y < oy + oh).then(|| (b.output.clone(), x - ox, y - oy, ow, oh))
+        });
+        let Some((out, lx, ly, ow, oh)) = found else { return };
+        let (mw, mh) = (winmenu::W as i32, winmenu::height(&m) as i32);
+        let p = self.make_panel(&out, "monolith-native-window-menu", Layer::Overlay, Anchor::TOP | Anchor::LEFT, (mw as u32, mh as u32), (0, 0), KeyboardInteractivity::OnDemand);
+        p.layer.set_margin(ly.clamp(0, (oh - mh).max(0)), 0, 0, lx.clamp(0, (ow - mw).max(0)));
+        p.layer.set_exclusive_zone(-1);
+        p.layer.commit();
+        self.winmenu = Some(WinMenuWin { m, p, hits: Vec::new(), hover: None });
+    }
+
+    fn draw_winmenu(&mut self) {
+        let Some(w) = &mut self.winmenu else { return };
+        if !w.p.configured { return; }
+        let sc = w.p.scale;
+        let (pw, ph) = (w.p.size.0 as i32 * sc, w.p.size.1 as i32 * sc);
+        if w.p.pool.len() < (pw * ph * 4) as usize { w.p.pool.resize((pw * ph * 4) as usize).ok(); }
+        let Ok((buffer, canvas)) = w.p.pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Argb8888) else { return };
+        w.hits = winmenu::paint(&mut self.painter, canvas, pw as u32, ph as u32, sc as f32, &w.m, w.hover);
+        let s = w.p.layer.wl_surface();
+        s.set_buffer_scale(sc);
+        s.damage_buffer(0, 0, pw, ph);
+        if buffer.attach_to(s).is_ok() { w.p.layer.commit(); }
     }
 
     // ── Alt+Tab on Hyprland ──
@@ -4364,6 +4443,10 @@ impl LayerShellHandler for App {
             if &n.p.cover == layer { fill_cover(&mut n.p, &c); return; }
             if &n.p.layer == layer { n.p.configured = true; set_blur(&n.p, &self.compositor, 24); self.draw_sound(); return; }
         }
+        if let Some(n) = &mut self.winmenu {
+            if &n.p.cover == layer { fill_cover(&mut n.p, &c); return; }
+            if &n.p.layer == layer { n.p.configured = true; set_blur(&n.p, &self.compositor, 16); self.draw_winmenu(); return; }
+        }
         if let Some(n) = &mut self.sysdrop {
             if &n.p.cover == layer { fill_cover(&mut n.p, &c); return; }
             if &n.p.layer == layer { n.p.configured = true; set_blur(&n.p, &self.compositor, 24); self.draw_sys(); return; }
@@ -4459,6 +4542,29 @@ impl PointerHandler for App {
         for e in events {
             let id = e.surface.id();
             // (the capture menu: it has every screen and every click while it's up)
+            // (a window's menu: a click outside closes it)
+            if self.winmenu.as_ref().is_some_and(|w| w.p.cover.wl_surface().id() == id) {
+                if let PointerEventKind::Press { .. } = e.kind { if let Some(mut w) = self.winmenu.take() { w.p.gone(); } }
+                continue;
+            }
+            if self.winmenu.as_ref().is_some_and(|w| w.p.layer.wl_surface().id() == id) {
+                let (x, y) = (e.position.0 as f32, e.position.1 as f32);
+                let hit = self.winmenu.as_ref().and_then(|w| w.hits.iter().position(|h| x >= h.0 && x <= h.0 + h.2 && y >= h.1 && y <= h.1 + h.3));
+                match e.kind {
+                    PointerEventKind::Press { button: 0x110, .. } => {
+                        if let Some(i) = hit {
+                            if let Some(mut w) = self.winmenu.take() { let (_, _, _, _, act, arg) = w.hits[i]; let addr = w.m.addr.clone(); w.p.gone(); hyprdesk::act(act, &addr, arg); }
+                        }
+                    }
+                    PointerEventKind::Motion { .. } => {
+                        // (the workspace numbers' hover is their own: 100 + n)
+                        let hv = hit.map(|i| { let h = &self.winmenu.as_ref().unwrap().hits[i]; if h.4 == "ws" { 100 + h.5 as usize } else { i } });
+                        if let Some(w) = &mut self.winmenu { if w.hover != hv { w.hover = hv; self.draw_winmenu(); } }
+                    }
+                    _ => {}
+                }
+                continue;
+            }
             if self.alt_win.as_ref().is_some_and(|a| a.layer.wl_surface().id() == id) {
                 if let PointerEventKind::Press { button: 0x110, .. } = e.kind {
                     let (x, y) = (e.position.0 as f32, e.position.1 as f32);

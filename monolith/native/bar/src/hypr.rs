@@ -82,6 +82,8 @@ pub fn listen(tx: Sender<Value>) {
             for line in BufReader::new(s).lines() {
                 let Ok(line) = line else { break };
                 let ev = line.split(">>").next().unwrap_or("");
+                // (a config reload forgets what Desktop mode sent at runtime: said, to send it again)
+                if ev == "configreloaded" { let _ = tx.send(json!({ "HyprConfigReloaded": {} })); }
                 if matches!(ev, "workspace" | "workspacev2" | "focusedmon" | "focusedmonv2" | "activewindow" | "activewindowv2" | "openwindow"
                     | "closewindow" | "movewindow" | "movewindowv2" | "createworkspace" | "createworkspacev2" | "destroyworkspace"
                     | "destroyworkspacev2" | "monitoradded" | "monitoraddedv2" | "monitorremoved" | "windowtitle" | "windowtitlev2") {

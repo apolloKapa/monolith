@@ -1,0 +1,275 @@
+//! Desktop mode on Hyprland (the Hyprland half of the shell's core/Desk.qml), sent to Hyprland as
+//! Lua (`hyprctl eval`) while Desktop mode is on:
+//! - title bars on every window (the hyprbars plugin, built once by scripts/hyprbars.sh for this
+//!   Hyprland, loaded once): the theme's colours, minimise / maximise / close on the right, a
+//!   double click maximising; apps that draw their own bar left without (desktop.noBar);
+//! - a rule that floats every window as it opens; an app's own minimise sending it to the
+//!   minimised workspace (never shown: hidden at once, a window focused from it comes back);
+//!   fullscreen left back to maximised when it was (Electron apps asked for the opposite);
+//! - each app's window size, remembered (desktop.sizes) and given back when it opens again;
+//! - KDE-like windows (scripts/desk-windows.lua): snapping, tiling by dragging to an edge with an
+//!   outline, a right click on a title bar for its menu (both drawn here, called back through
+//!   `monolith-bar msg desk …`).
+//! A config reload forgets what was sent at runtime: it's sent again then.
+
+use serde_json::Value;
+
+pub const MIN: &str = "monolith-min";
+
+const NO_BAR_DEFAULT: &[&str] = &["firefox", "librewolf", "zen", "brave-browser", "chromium", "google-chrome", "vivaldi-stable", "org.gnome.*", "*discord*", "*vesktop*", "code", "codium", "*vscodium*", "obsidian"];
+
+fn hyprctl_eval(lua: &str) { let _ = std::process::Command::new("hyprctl").args(["eval", lua]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn(); }
+fn q(s: &str) -> String { serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into()) }
+
+/// a colour as Hyprland's rgba(rrggbbaa)
+fn hex(c: tiny_skia::Color) -> String {
+    let h = |x: f32| format!("{:02x}", (x.clamp(0.0, 1.0) * 255.0).round() as u8);
+    format!("rgba({}{}{}{})", h(c.red()), h(c.green()), h(c.blue()), h(c.alpha()))
+}
+fn alpha(c: tiny_skia::Color, a: f32) -> tiny_skia::Color { let mut x = c; x.set_alpha(a.clamp(0.0, 1.0)); x }
+
+#[derive(Default)]
+pub struct HyprDesk {
+    /// what was last sent (so it's sent once per change)
+    sent: String,
+    bars_loaded: bool,
+    last_sizes: Option<std::time::Instant>,
+}
+
+/// Desktop mode's settings that matter here
+pub struct Want { pub on: bool, pub floating: bool, pub titlebars: bool, pub no_bar: Vec<String>, pub sizes: Vec<(String, u64, u64)>, pub double_ms: u64 }
+
+pub fn want(v: &Value) -> Want {
+    let d = &v["desktop"];
+    let mut no_bar: Vec<String> = d["noBar"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_else(|| NO_BAR_DEFAULT.iter().map(|s| s.to_string()).collect());
+    // (Vesktop with its system title bar gets ours)
+    let home = std::env::var("HOME").unwrap_or_default();
+    let vesktop_native = [format!("{home}/.config/vesktop/settings.json"), format!("{home}/.var/app/dev.vencord.Vesktop/config/vesktop/settings.json")].iter()
+        .any(|f| std::fs::read_to_string(f).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).is_some_and(|j| j["nativeTitleBar"].as_bool() == Some(true)));
+    if vesktop_native { no_bar.retain(|x| !x.to_lowercase().contains("vesktop")); }
+    let sizes = d["sizes"].as_object().map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v[0].as_f64()? as u64, v[1].as_f64()? as u64))).collect()).unwrap_or_default();
+    Want {
+        on: d["enabled"].as_bool() == Some(true) && v["experimental"]["enabled"].as_bool() != Some(false),
+        floating: d["floating"].as_bool() != Some(false),
+        titlebars: d["titlebars"].as_bool() != Some(false),
+        no_bar, sizes,
+        double_ms: d["doubleClickMs"].as_u64().unwrap_or(180).clamp(100, 700),
+    }
+}
+
+fn plugins_dir() -> String {
+    format!("{}/monolith/plugins", std::env::var("XDG_DATA_HOME").unwrap_or_else(|_| format!("{}/.local/share", std::env::var("HOME").unwrap_or_default())))
+}
+
+/// the title bars' plugin is built for the Hyprland that's running
+pub fn bars_ready() -> bool {
+    let built = std::fs::read_to_string(format!("{}/hyprbars.for", plugins_dir())).unwrap_or_default().trim().to_string();
+    if built.is_empty() { return false; }
+    let v: Value = std::process::Command::new("hyprctl").args(["version", "-j"]).output().ok().and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or_default();
+    v["commit"].as_str().is_some_and(|c| c == built)
+}
+
+pub fn sizes_lua(sizes: &[(String, u64, u64)]) -> String {
+    let parts: Vec<String> = sizes.iter().map(|(id, w, h)| format!("[{}] = {{ {w}, {h} }}", q(id))).collect();
+    format!("MonolithDesk.sizes = {{ {} }};", parts.join(", "))
+}
+
+fn bars_lua(w: &Want, c: &crate::palette::Colors, font: &str, blur: bool) -> String {
+    let act = |k: &str| format!("[[hyprctl eval 'MonolithDesk.barAct(\"{k}\")']]");
+    let frame = c.frame();
+    let bg = alpha(frame, frame.alpha().max(0.55));
+    let pat: Vec<String> = w.no_bar.iter().filter(|x| x.chars().all(|ch| ch.is_ascii_alphanumeric() || "_.*+-".contains(ch))).map(|x| x.replace('.', "\\.").replace('*', ".*")).collect();
+    let pat = pat.join("|");
+    let sub = c.m("on_surface_variant", (160, 160, 160), 1.0);
+    let danger = c.m("error", (255, 180, 171), 1.0);
+    let mut s = String::from("MonolithDesk = MonolithDesk or {}; ");
+    s += &format!("hl.config({{ plugin = {{ hyprbars = {{ enabled = true, bar_height = 34, bar_color = \"{}\", col = {{ text = \"{}\" }}, bar_text_size = 12, bar_text_weight = \"medium\", bar_text_font = {}, bar_text_align = \"center\", bar_blur = {}, bar_part_of_window = true, bar_precedence_over_border = true, bar_padding = 10, bar_button_padding = 6, inactive_button_color = \"{}\", on_double_click = {} }} }} }}); ",
+        hex(bg), hex(c.text), q(&format!("{font}, Material Symbols Rounded")), blur, hex(alpha(sub, 0.35)), act("max"));
+    s += &format!("if hl.get_config(\"plugin:hyprbars:double_click_ms\") ~= nil then hl.config({{ plugin = {{ hyprbars = {{ double_click_ms = {} }} }} }}) end; ", w.double_ms);
+    s += "MonolithDesk.barAct = function(kind) local c = hl.get_cursor_pos(); if not c then return end; local cx, cy = c.x or c[1], c.y or c[2]; \
+local bh = tonumber(hl.get_config(\"plugin:hyprbars:bar_height\")) or 34; \
+local function xy(v) if type(v) == \"table\" then return (v.x or v[1] or 0), (v.y or v[2] or 0) end return 0, 0 end; \
+local function hit(w) if not w then return false end; local ax, ay = xy(w.at); local zw, zh = xy(w.size); return cx >= ax and cx <= ax + zw and cy >= ay - bh - 6 and cy <= ay + zh end; \
+local win = hl.get_active_window(); \
+if not hit(win) then win = nil; for _, w in ipairs(hl.get_windows()) do if w.mapped and w.visible and hit(w) then win = w; break end end end; \
+if not win then return end; \
+local a = tostring(win.address); if a:sub(1, 2) ~= \"0x\" then a = \"0x\" .. a end; local s = \"address:\" .. a; \
+if kind == \"close\" then hl.dispatch(hl.dsp.window.close({ window = s })) \
+elseif kind == \"max\" then hl.dispatch(hl.dsp.window.fullscreen({ mode = \"maximized\", action = \"toggle\", window = s })) \
+elseif kind == \"min\" then MonolithDesk.minimizeWin(s) end end; ";
+    s += "if not MonolithDesk.reloadHook then MonolithDesk.reloadHook = hl.on(\"config.reloaded\", function() MonolithDesk.barButtons = nil end) end; ";
+    s += &format!("if MonolithDesk.barButtons ~= 2 then MonolithDesk.barButtons = 2; \
+hl.plugin.hyprbars.add_button({{ bg_color = \"{}\", fg_color = \"{}\", size = 22, icon = \"\u{e5cd}\", action = {} }}); \
+hl.plugin.hyprbars.add_button({{ bg_color = \"{}\", fg_color = \"{}\", size = 22, icon = \"\u{e3c6}\", action = {} }}); \
+hl.plugin.hyprbars.add_button({{ bg_color = \"{}\", fg_color = \"{}\", size = 22, icon = \"\u{e15b}\", action = {} }}) end; ",
+        hex(alpha(danger, 0.92)), hex(c.card()), act("close"), hex(alpha(c.text, 0.12)), hex(c.text), act("max"), hex(alpha(c.text, 0.12)), hex(c.text), act("min"));
+    if pat.is_empty() { s += "if MonolithDesk.noBar then MonolithDesk.noBar:set_enabled(false); MonolithDesk.noBar = nil end"; }
+    else {
+        let tag: String = format!("{:x}", md5::compute(pat.as_bytes())).chars().take(8).collect();
+        s += &format!("if MonolithDesk.noBar then MonolithDesk.noBar:set_enabled(false) end; MonolithDesk.noBar = hl.window_rule({{ name = \"monolith-nobar-{tag}\", match = {{ class = [[(?i)^({pat})$]] }}, [\"hyprbars:no_bar\"] = true }})");
+    }
+    s
+}
+
+fn rules_lua(w: &Want, bars: bool, cmd: &str, script: &str) -> String {
+    let fl = if w.floating { "true" } else { "false" };
+    let mut s = String::from("MonolithDesk = MonolithDesk or {}; ");
+    s += if w.on { "if MonolithDesk.dragWas == nil then MonolithDesk.dragWas = hl.get_config(\"binds.drag_center_window\") end; hl.config({ binds = { drag_center_window = false } }); " }
+         else { "if MonolithDesk.dragWas ~= nil then hl.config({ binds = { drag_center_window = MonolithDesk.dragWas } }); MonolithDesk.dragWas = nil end; " };
+    s += "if MonolithDesk.hv ~= 9 then for _, k in ipairs({ \"min\", \"open\", \"reloadHook\", \"spHook\", \"fsHook\" }) do if MonolithDesk[k] then pcall(function() MonolithDesk[k]:remove() end); MonolithDesk[k] = nil end end; MonolithDesk.hv = 9 end; ";
+    // out of fullscreen, back to maximised when it was (Electron asks for the opposite as it leaves)
+    s += "if not MonolithDesk.fsHook then MonolithDesk.fsMode = { }; MonolithDesk.fsBack = { }; \
+for _, v in ipairs(hl.get_windows() or { }) do local a = tostring(v.address); if a:sub(1, 2) ~= \"0x\" then a = \"0x\" .. a end; MonolithDesk.fsMode[a] = v.fullscreen or 0 end; \
+MonolithDesk.fsFix = function(a) local b = MonolithDesk.fsBack[a]; if not b then return end; local s = \"address:\" .. a; local v = hl.get_window(s); \
+if not v then MonolithDesk.fsBack[a] = nil; return end; local m = v.fullscreen or 0; if b.want ~= 1 or m ~= 0 then return end; \
+hl.dispatch(hl.dsp.window.fullscreen({ mode = \"maximized\", action = \"set\", window = s })) end; \
+MonolithDesk.fsHook = hl.on(\"window.fullscreen\", function(w) \
+if not MonolithDesk.on or not w then return end; \
+local a = tostring(w.address); if a:sub(1, 2) ~= \"0x\" then a = \"0x\" .. a end; \
+local m = w.fullscreen or 0; local was = MonolithDesk.fsMode[a] or 0; MonolithDesk.fsMode[a] = m; \
+if m >= 2 then if was < 2 then MonolithDesk.fsBack[a] = { want = was } end; return end; \
+if was >= 2 and not MonolithDesk.fsBack[a] then MonolithDesk.fsBack[a] = { want = 1 } end; \
+local b = MonolithDesk.fsBack[a]; if not b then return end; if m == 1 then b.want = 1 end; \
+if was >= 2 then b.out = true; b.n = (b.n or 0) + 1; local n = b.n; \
+hl.timer(function() MonolithDesk.fsFix(a) end, { timeout = 120, type = \"oneshot\" }); \
+hl.timer(function() MonolithDesk.fsFix(a) end, { timeout = 700, type = \"oneshot\" }); \
+hl.timer(function() if MonolithDesk.fsBack[a] and MonolithDesk.fsBack[a].n == n then MonolithDesk.fsFix(a); MonolithDesk.fsBack[a] = nil end end, { timeout = 1600, type = \"oneshot\" }); \
+end; \
+if m == 0 and b.out and b.want == 1 then hl.dispatch(hl.dsp.window.fullscreen({ mode = \"maximized\", action = \"set\", window = \"address:\" .. a })) end \
+end) end; ";
+    s += &format!("MonolithDesk.minimizeWin = function(s) MonolithDesk.justMin = true; \
+hl.dispatch(hl.dsp.window.move({{ workspace = \"special:{MIN}\", follow = false, window = s }})); \
+hl.timer(function() MonolithDesk.justMin = false end, {{ timeout = 700, type = \"oneshot\" }}) end; ");
+    s += &format!("if not MonolithDesk.spHook then MonolithDesk.spHook = hl.on(\"workspace.special_active\", function() \
+for _, m in ipairs(hl.get_monitors()) do local sp = hl.get_active_special_workspace(m); \
+if sp and sp.name == \"special:{MIN}\" then \
+local w = hl.get_active_window(); local ws = m.active_workspace; \
+hl.dispatch(hl.dsp.workspace.toggle_special(\"{MIN}\")); \
+if not MonolithDesk.justMin and w and w.workspace and w.workspace.name == \"special:{MIN}\" and ws then \
+local a = tostring(w.address); if a:sub(1, 2) ~= \"0x\" then a = \"0x\" .. a end; \
+hl.dispatch(hl.dsp.window.move({{ workspace = ws.id, window = \"address:\" .. a }})); hl.dispatch(hl.dsp.focus({{ window = \"address:\" .. a }})) end \
+end end end) end; ");
+    s += &format!("MonolithDesk.on = {}; ", w.on);
+    s += &format!("if MonolithDesk.rule then MonolithDesk.rule:set_enabled(MonolithDesk.on and {fl}) \
+elseif MonolithDesk.on and {fl} then MonolithDesk.rule = hl.window_rule({{ name = \"monolith-desktop\", match = {{ class = \".*\" }}, float = true }}) end; ");
+    s += "if not MonolithDesk.min then MonolithDesk.min = hl.on(\"window.minimize\", function(w, m) \
+if not MonolithDesk.on or not w or not (m == true or m == 1) then return end; \
+local a = tostring(w.address); if a:sub(1, 2) ~= \"0x\" then a = \"0x\" .. a end; \
+MonolithDesk.minimizeWin(\"address:\" .. a) end) end; ";
+    s += &sizes_lua(&w.sizes);
+    s += " if not MonolithDesk.open then MonolithDesk.open = hl.on(\"window.open\", function(w) \
+if not MonolithDesk.on or not w or not w.floating then return end; \
+local m = w.monitor; local z = w.size; local ww, wh = 0, 0; \
+if type(z) == \"table\" then ww = z[1] or z.x or 0; wh = z[2] or z.y or 0 end; \
+if ww < 300 or wh < 200 then return end; \
+local cls = string.lower(tostring(w.class)); local me = tostring(w.address); \
+for _, o in ipairs(hl.get_windows()) do if tostring(o.address) ~= me and string.lower(tostring(o.class)) == cls and o.pid == w.pid then return end end; \
+local s = MonolithDesk.sizes and MonolithDesk.sizes[string.lower(tostring(w.class))]; \
+if not s and m and ww >= m.width * 0.8 and wh >= m.height * 0.8 then s = { math.floor(m.width * 0.62), math.floor(m.height * 0.68) } end; \
+if not s then return end; \
+local sw, sh = s[1], s[2]; if m then sw = math.min(sw, m.width - 40); sh = math.min(sh, m.height - 80) end; \
+local a = tostring(w.address); if a:sub(1, 2) ~= \"0x\" then a = \"0x\" .. a end; \
+hl.dispatch(hl.dsp.window.resize({ x = sw, y = sh, window = \"address:\" .. a })); \
+hl.dispatch(hl.dsp.window.center({ window = \"address:\" .. a })) end) end";
+    if w.on {
+        let nb: Vec<String> = w.no_bar.iter().filter(|x| x.chars().all(|ch| ch.is_ascii_alphanumeric() || "_.+-".contains(ch))).map(|x| q(&x.to_lowercase())).collect();
+        s += &format!("; MonolithDesk.kdeCfg = {{ cmd = {}, bars = {}, noBar = {{ {} }} }}; dofile({})", q(cmd), w.titlebars && bars, nb.join(", "), q(script));
+    }
+    s
+}
+
+impl HyprDesk {
+    /// Desktop mode's state handed to Hyprland, once per change (`force`: after a config reload)
+    pub fn sync(&mut self, v: &Value, c: &crate::palette::Colors, force: bool) {
+        let w = want(v);
+        let Some(dir) = crate::makepal::shell_dir() else { return };
+        let script = dir.join("scripts/desk-windows.lua").to_string_lossy().to_string();
+        let me = std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|_| "monolith-bar".into());
+        let cmd = format!("{me} msg desk");
+        let ready = w.on && w.titlebars && bars_ready();
+        let font = v["theme"]["font"].as_str().filter(|f| !f.is_empty()).unwrap_or("Google Sans").to_string();
+        let blur = v["theme"]["blur"].as_bool() == Some(true);
+        let rules = rules_lua(&w, ready, &cmd, &script);
+        let bars = if ready { bars_lua(&w, c, &font, blur) } else { String::new() };
+        let key = format!("{}|{rules}|{bars}|{}", w.on, w.titlebars);
+        if key == self.sent && !force { return; }
+        // (off and never on: nothing to undo)
+        if !w.on && self.sent.is_empty() { self.sent = key; return; }
+        self.sent = key;
+        hyprctl_eval(&rules);
+        if ready {
+            // (loaded once: taking a plugin out of a running Hyprland isn't safe)
+            let so = format!("{}/hyprbars.so", plugins_dir());
+            if !self.bars_loaded || force {
+                let _ = std::process::Command::new("sh").args(["-c", "hyprctl plugin list 2>/dev/null | grep -q hyprbars || hyprctl plugin load \"$1\"", "_", &so]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+                self.bars_loaded = true;
+            }
+            hyprctl_eval(&bars);
+        } else if !w.on || !w.titlebars {
+            hyprctl_eval("hl.config({ plugin = { hyprbars = { enabled = false } } })");
+        }
+    }
+
+    /// Hyprland says nothing when a window is resized: read every couple of seconds while windows
+    /// float, the focused one's size noted for its app (not a little window, nor one as big as the screen)
+    pub fn note_sizes(&mut self, v: &Value) -> Option<Value> {
+        let w = want(v);
+        if !w.on || !w.floating { return None; }
+        if self.last_sizes.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(2)) { return None; }
+        self.last_sizes = Some(std::time::Instant::now());
+        let clients: Value = std::process::Command::new("hyprctl").args(["clients", "-j"]).output().ok().and_then(|o| serde_json::from_slice(&o.stdout).ok())?;
+        let mons: Value = std::process::Command::new("hyprctl").args(["monitors", "-j"]).output().ok().and_then(|o| serde_json::from_slice(&o.stdout).ok())?;
+        let c = clients.as_array()?.iter().find(|c| c["focusHistoryID"].as_i64() == Some(0))?;
+        if c["floating"].as_bool() != Some(true) || c["fullscreen"].as_i64().unwrap_or(0) != 0 || c["workspace"]["name"].as_str().is_some_and(|n| n.starts_with("special:")) { return None; }
+        let id = c["class"].as_str()?.to_lowercase();
+        let (sw, sh) = (c["size"][0].as_f64()?, c["size"][1].as_f64()?);
+        if id.is_empty() || sw < 480.0 || sh < 360.0 { return None; }
+        let m = mons.as_array()?.iter().find(|m| m["id"] == c["monitor"])?;
+        let k = m["scale"].as_f64().unwrap_or(1.0).max(0.1);
+        let (mw, mh) = (m["width"].as_f64().unwrap_or(1920.0) / k, m["height"].as_f64().unwrap_or(1080.0) / k);
+        if sw >= mw * 0.95 || sh >= mh * 0.88 { return None; }
+        let (sw, sh) = (sw.round() as u64, sh.round() as u64);
+        if w.sizes.iter().any(|(k, a, b)| *k == id && *a == sw && *b == sh) { return None; }
+        let mut all = v["desktop"]["sizes"].as_object().cloned().unwrap_or_default();
+        all.insert(id, serde_json::json!([sw, sh]));
+        Some(Value::Object(all))
+    }
+}
+
+/// a window's actions (the taskbar, the window menu): Hyprland's address "0x…"
+pub fn act(kind: &str, addr: &str, arg: i64) {
+    if !addr.starts_with("0x") || !addr[2..].chars().all(|c| c.is_ascii_hexdigit()) { return; }
+    let s = format!("address:{addr}");
+    let lua = match kind {
+        "min" => format!("if MonolithDesk and MonolithDesk.minimizeWin then MonolithDesk.minimizeWin('{s}') else hl.dispatch(hl.dsp.window.move({{ workspace = 'special:{MIN}', follow = false, window = '{s}' }})) end"),
+        "max" => format!("hl.dispatch(hl.dsp.window.fullscreen({{ mode = 'maximized', action = 'toggle', window = '{s}' }}))"),
+        "full" => format!("hl.dispatch(hl.dsp.window.fullscreen({{ mode = 'fullscreen', action = 'toggle', window = '{s}' }}))"),
+        "left" | "right" => format!("MonolithDesk.tileWin('{s}', '{kind}')"),
+        "pin" => format!("hl.dispatch(hl.dsp.window.pin({{ action = 'toggle', window = '{s}' }}))"),
+        "ws" => format!("hl.dispatch(hl.dsp.window.move({{ workspace = {arg}, follow = false, window = '{s}' }}))"),
+        "close" => format!("hl.dispatch(hl.dsp.window.close({{ window = '{s}' }}))"),
+        "restore" => format!("hl.dispatch(hl.dsp.window.move({{ workspace = {arg}, window = '{s}' }})); hl.dispatch(hl.dsp.focus({{ window = '{s}' }}))"),
+        "focus" => format!("hl.dispatch(hl.dsp.focus({{ window = '{s}' }}))"),
+        _ => return,
+    };
+    hyprctl_eval(&lua);
+}
+
+/// the taskbar's click on an app (Hyprland, Desktop mode): its window you're in minimised, a
+/// minimised one back onto the workspace you're on, else its most recent window focused. Whether
+/// it had a window
+pub fn activate(app_id: &str) -> bool {
+    let clients: Value = std::process::Command::new("hyprctl").args(["clients", "-j"]).output().ok().and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or_default();
+    let mut mine: Vec<&Value> = clients.as_array().into_iter().flatten().filter(|c| c["class"].as_str().is_some_and(|k| crate::deskwin::DeskWin::same_app(k, app_id))).collect();
+    if mine.is_empty() { return false; }
+    mine.sort_by_key(|c| c["focusHistoryID"].as_i64().unwrap_or(999));
+    let w = mine[0];
+    let addr = w["address"].as_str().unwrap_or("").to_string();
+    let minimised = w["workspace"]["name"].as_str() == Some(&format!("special:{MIN}"));
+    if minimised {
+        let ws: Value = std::process::Command::new("hyprctl").args(["activeworkspace", "-j"]).output().ok().and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or_default();
+        act("restore", &addr, ws["id"].as_i64().unwrap_or(1));
+    } else if w["focusHistoryID"].as_i64() == Some(0) { act("min", &addr, 0); }
+    else { act("focus", &addr, 0); }
+    true
+}
