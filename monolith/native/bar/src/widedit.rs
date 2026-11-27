@@ -30,10 +30,13 @@ pub const KINDS: &[(&str, &str, &str, u32, u32)] = &[
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Hit { Item(usize), Remove(usize), Resize(usize), Add, Kind(usize), Done, Cancel }
+pub enum Hit { Item(usize), Remove(usize), Resize(usize), Add, Kind(usize), Done, Cancel, Password }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Drag { Move(usize, f32, f32), Resize(usize) }
+pub enum Drag { Move(usize, f32, f32), Resize(usize), Password(f32, f32) }
+
+/// the lock screen's password box (its size; lock.password is its middle, as shares of the screen)
+const PW: (f32, f32) = (420.0, 122.0);
 
 pub struct Edit {
     /// the lock screen's widgets (lock.items), not the desktop's
@@ -48,6 +51,8 @@ pub struct Edit {
     /// the screen the toolbar and new widgets go on
     pub focused: String,
     pub selected: Option<usize>,
+    /// the lock screen's password box: its screen ("": the first) and its middle (shares)
+    pub pw: Option<(String, f32, f32)>,
     /// each item's picture, at the size it was drawn
     cache: Vec<Option<(u32, u32, Pixmap)>>,
 }
@@ -73,7 +78,9 @@ impl Edit {
     pub fn new(screens: Vec<(String, (f32, f32))>, focused: String, lock: bool) -> Edit {
         let items = load_items(lock);
         let n = items.len();
-        Edit { lock, items, screens, drag: None, hover: None, adding: false, focused, selected: None, cache: (0..n).map(|_| None).collect() }
+        let v = crate::prefs::load();
+        let pw = lock.then(|| (v["lock"]["passwordScreen"].as_str().unwrap_or("").to_string(), v["lock"]["password"]["x"].as_f64().unwrap_or(0.5) as f32, v["lock"]["password"]["y"].as_f64().unwrap_or(0.86) as f32));
+        Edit { lock, pw, items, screens, drag: None, hover: None, adding: false, focused, selected: None, cache: (0..n).map(|_| None).collect() }
     }
 
     fn size_of(&self, screen: &str) -> (f32, f32) { self.screens.iter().find(|s| s.0 == screen).map(|s| s.1).or(self.screens.first().map(|s| s.1)).unwrap_or((1920.0, 1080.0)) }
@@ -105,6 +112,13 @@ impl Edit {
                 self.selected = Some(self.items.len() - 1);
                 self.adding = false;
             }
+            Some(Hit::Password) => {
+                if let Some((_, fx, fy)) = &self.pw {
+                    let (w, h) = self.size_of(screen);
+                    self.drag = Some(Drag::Password(x - fx * w, y - fy * h));
+                    self.selected = None;
+                }
+            }
             Some(Hit::Done) | Some(Hit::Cancel) => return true,
             None => { self.selected = None; self.adding = false; }
         }
@@ -130,14 +144,31 @@ impl Edit {
                 it["h"] = ((nh / k).round().clamp(60.0, 1200.0) as u32).into();
                 if let Some(c) = self.cache.get_mut(i) { *c = None; }
             }
+            Some(Drag::Password(dx, dy)) => {
+                // (kept on the screen; dragged across, it's on this screen now)
+                let (cx, cy) = ((x - dx).clamp(PW.0 / 2.0, sw - PW.0 / 2.0), (y - dy).clamp(PW.1 / 2.0, sh - PW.1 / 2.0));
+                self.pw = Some((screen.to_string(), cx / sw, cy / sh));
+            }
             None => {}
         }
+    }
+
+    /// the screen the password box is on
+    fn pw_screen(&self) -> Option<String> {
+        let (n, _, _) = self.pw.as_ref()?;
+        Some(if self.screens.iter().any(|s| &s.0 == n) { n.clone() } else { self.screens.first().map(|s| s.0.clone()).unwrap_or_default() })
     }
 
     pub fn release(&mut self) { self.drag = None; }
 
     /// kept: the items as they are now
-    pub fn save(&self) -> bool { crate::settings::write(if self.lock { "lock.items" } else { "widgets.items" }, Value::Array(self.items.clone())) }
+    pub fn save(&self) -> bool {
+        if let Some((n, x, y)) = &self.pw {
+            crate::settings::write("lock.password", json!({ "x": x, "y": y }));
+            if !n.is_empty() { crate::settings::write("lock.passwordScreen", n.clone().into()); }
+        }
+        crate::settings::write(if self.lock { "lock.items" } else { "widgets.items" }, Value::Array(self.items.clone()))
+    }
 
 }
 
@@ -200,6 +231,24 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, e: &mut
             glyph_f(p, &mut pm, "open_in_full", cx + 12.0, cy + 12.0, 14.0, on_accent, s, true);
             hits.insert(0, (bx, by, 28.0, 28.0, Hit::Remove(i)));
             hits.insert(0, (cx, cy, 24.0, 24.0, Hit::Resize(i)));
+        }
+    }
+    // the lock screen's password box: drag it where it goes
+    if e.pw_screen().as_deref() == Some(name) {
+        if let Some((_, fx, fy)) = &e.pw {
+            let (bx, by) = (fx * lw - PW.0 / 2.0, fy * lh - PW.1 / 2.0);
+            let on = matches!(e.drag, Some(Drag::Password(..))) || e.hover == Some(Hit::Password);
+            Painter::pill(&mut pm, bx * s, by * s, PW.0 * s, PW.1 * s, 16.0 * s, alpha(frame, 0.85));
+            Painter::pill(&mut pm, (bx + PW.0 / 2.0 - 32.0) * s, (by + 4.0) * s, 64.0 * s, 64.0 * s, 32.0 * s, high);
+            glyph_f(p, &mut pm, "person", bx + PW.0 / 2.0, by + 36.0, 30.0, sub, s, true);
+            Painter::pill(&mut pm, (bx + 20.0) * s, (by + 78.0) * s, (PW.0 - 40.0) * s, 40.0 * s, 12.0 * s, high);
+            glyph_f(p, &mut pm, "lock", bx + 42.0, by + 98.0, 17.0, accent, s, true);
+            p.text_k(&mut pm, "Password", (bx + 62.0) * s, (by + 98.0) * s, 12.5 * s, sub, 0);
+            let edge = if on { accent } else { alpha(text, 0.35) };
+            for (x, y, ww, hh) in [(bx, by, PW.0, 2.0), (bx, by + PW.1 - 2.0, PW.0, 2.0), (bx, by, 2.0, PW.1), (bx + PW.0 - 2.0, by, 2.0, PW.1)] {
+                Painter::pill(&mut pm, x * s, y * s, ww * s, hh * s, 0.0, edge);
+            }
+            hits.insert(0, (bx, by, PW.0, PW.1, Hit::Password));
         }
     }
     if name != e.focused { return hits; }

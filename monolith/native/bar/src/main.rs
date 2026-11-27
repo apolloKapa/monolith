@@ -2696,8 +2696,9 @@ impl App {
             surfs.push(WSurf { name: b.name.clone(), layer, pool: None, size: (0, 0), scale: b.scale, configured: false, hits: Vec::new() });
         }
         self.widedit = Some(WEditWin { e: widedit::Edit::new(screens, focused, lock), surfs });
-        // (the desktop's own widgets away meanwhile: the editor draws them)
-        if !lock { self.widget_specs.clear(); self.place_widgets(); }
+        // (the desktop's own widgets away meanwhile: the editor draws the ones being arranged)
+        self.widget_specs.clear();
+        self.place_widgets();
     }
 
     fn draw_widedit(&mut self) {
@@ -3452,7 +3453,7 @@ impl App {
 
     /// the widgets made on their monitors (again when they changed in the settings)
     fn place_widgets(&mut self) {
-        let specs = if self.widedit.as_ref().is_some_and(|w| !w.e.lock) { Vec::new() } else { widgets::load() };
+        let specs = if self.widedit.is_some() { Vec::new() } else { widgets::load() };
         let key = format!("{specs:?}|{}", self.bars.iter().map(|b| format!("{}:{:?}", b.name, b.wall.size)).collect::<Vec<_>>().join(","));
         if key == self.widget_specs { return; }
         self.widget_specs = key;
