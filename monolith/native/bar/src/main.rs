@@ -3238,6 +3238,8 @@ impl App {
         layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         layer.commit();
         self.welcome = Some(WelcomeWin { tour, output: o, layer, pool: None, size: (0, 0), scale: b.scale, configured: false, hits: Vec::new(), hover: None });
+        // (its intro chime; not when coming back from the wallpaper picker)
+        if !self.welcome_resume { sounds::welcome("intro"); }
     }
 
     fn draw_welcome(&mut self) {
@@ -3257,6 +3259,7 @@ impl App {
 
     /// done or skipped: not shown again at start
     fn end_welcome(&mut self) {
+        sounds::welcome_stop();
         settings::write("welcome.done", true.into());
         self.welcome = None;
         #[cfg(target_env = "gnu")]
@@ -3266,6 +3269,7 @@ impl App {
     fn press_welcome(&mut self, hit: welcome::Hit) {
         use welcome::Hit::*;
         let Some(w) = &mut self.welcome else { return };
+        let before = w.tour.step;
         match hit {
             Skip | Done => { self.end_welcome(); return; }
             Next => { if w.tour.step + 1 >= welcome::STEPS { self.end_welcome(); return; } w.tour.step += 1; }
@@ -3279,6 +3283,8 @@ impl App {
             DockOn => { let on = settings::get("dock.enabled").as_bool() != Some(false); settings::write("dock.enabled", (!on).into()); }
             DockShow(m) => { settings::write("dock.show", m.into()); }
         }
+        // (a page turning has its sound; the last page its own)
+        if let Some(w) = &self.welcome { if w.tour.step != before { sounds::welcome(if w.tour.step + 1 >= welcome::STEPS { "done" } else { "step" }); } }
         self.draw_welcome();
     }
 
@@ -4179,7 +4185,7 @@ impl App {
     fn close_picker(&mut self) {
         if let Some(pk) = &mut self.picker { if pk.p.closing.is_none() { pk.p.closing = Some(Instant::now()); self.draw_picker(); } }
         // (the welcome sent you here: back to its look page)
-        if std::mem::take(&mut self.welcome_resume) { self.start_welcome(1); }
+        if self.welcome_resume { self.start_welcome(1); self.welcome_resume = false; }
     }
 
     fn draw_picker(&mut self) {

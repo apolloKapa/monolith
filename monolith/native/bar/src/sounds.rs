@@ -42,6 +42,8 @@ pub struct Sounds {
     base: String,
     last: HashMap<String, Instant>,
     notif: Value,
+    /// the welcome tour's intro while it plays (stopped when you move on)
+    intro: Option<std::process::Child>,
     /// next.json's time when read (read again when it changes)
     stamp: Option<SystemTime>,
     born: Option<Instant>,
@@ -61,6 +63,20 @@ pub fn key(erase: bool) { with(|s| s.play(if erase { "erase" } else { "type" }))
 pub fn ambient(name: &str) { with(|s| if s.born.is_some_and(|b| b.elapsed().as_secs() >= 4) { s.play(name) }); }
 /// a notification's sound: its style's (urgent ones an alert)
 pub fn notify(urgent: bool) { with(|s| s.notify(urgent)); }
+/// the welcome tour's sounds (sounds/welcome: intro, step, done): heard even with the effects off,
+/// at their volume when they're on
+pub fn welcome(name: &str) {
+    with(|s| {
+        if let Some(mut c) = s.intro.take() { let _ = c.kill(); let _ = c.wait(); }
+        let v = if s.on { s.volume } else { 0.6 };
+        if v <= 0.0 || s.script.is_empty() { return; }
+        let c = std::process::Command::new("sh").arg(&s.script).arg(format!("{v:.2}")).arg(format!("{}/welcome/{name}.wav", s.base))
+            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().ok();
+        if name == "intro" { s.intro = c; }
+    });
+}
+/// the intro stopped (the tour skipped or closed)
+pub fn welcome_stop() { with(|s| if let Some(mut c) = s.intro.take() { let _ = c.kill(); let _ = c.wait(); }); }
 /// a pack heard (Settings)
 pub fn demo() { with(|s| s.demo()); }
 /// whether a notification arriving makes a sound (and while something's fullscreen)
