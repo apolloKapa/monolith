@@ -255,7 +255,11 @@ struct LockSurf { output: wl_output::WlOutput, surface: SessionLockSurface, size
 enum IdleWhat { Lock, ScreenOff, Suspend }
 
 /// the volume pop-up (only while it shows)
-struct Osd { output: wl_output::WlOutput, layer: LayerSurface, pool: SlotPool, scale: i32, configured: bool, level: osd::Level, shown: Instant, until: Instant }
+struct Osd { output: wl_output::WlOutput, layer: LayerSurface, pool: SlotPool, scale: i32, configured: bool, level: osd::Level, shown: Instant, until: Instant, layout: Option<String>, blur: Option<ExtBackgroundEffectSurfaceV1> }
+
+impl Drop for Osd {
+    fn drop(&mut self) { if let Some(b) = self.blur.take() { b.destroy(); } }
+}
 
 struct App {
     registry: RegistryState,
@@ -568,7 +572,16 @@ fn main() {
     let (tx, rx) = channel::channel::<niri::Event>();
     if hypr::here() { hypr::listen(tx); } else { niri::listen(tx); }
     ev.handle().insert_source(rx, |e, _, app: &mut App| {
-        if let channel::Event::Msg(e) = e { app.niri.apply(e); app.refresh(); }
+        if let channel::Event::Msg(e) = e {
+            let before = (app.niri.layout_idx, app.niri.layouts.len());
+            app.niri.apply(e);
+            // (the keyboard's layout switched: its name flashed, as the shell does)
+            if before.1 > 0 && before != (app.niri.layout_idx, app.niri.layouts.len()) {
+                let name = app.niri.layout();
+                app.flash_osd(osd::Level { volume: 0.0, muted: false, brightness: false }, Some(name));
+            }
+            app.refresh();
+        }
     }).expect("niri source");
 
     ev.handle().insert_source(hub_rx, |e, _, app: &mut App| {
@@ -1024,10 +1037,14 @@ impl App {
     }
 
     /// the volume pop-up, on the monitor you're on, for a moment
-    fn show_osd(&mut self, level: osd::Level) {
+    fn show_osd(&mut self, level: osd::Level) { self.flash_osd(level, None); }
+
+    /// the OSD a moment: a level, or (the keyboard's layout switched) its name
+    fn flash_osd(&mut self, level: osd::Level, layout: Option<String>) {
+        if !osd::wanted(if layout.is_some() { "layout" } else if level.brightness { "brightness" } else { "volume" }) { return; }
         let now = Instant::now();
         let until = now + Duration::from_millis(osd::SHOW_MS);
-        if let Some(o) = &mut self.osd { o.level = level; o.until = until; self.draw_osd(); return; }
+        if let Some(o) = &mut self.osd { o.level = level; o.layout = layout; o.until = until; self.draw_osd(); return; }
         let Some(output) = self.focused_output() else { return };
         let qh = self.qh.clone();
         let scale = self.outputs.info(&output).map(|i| i.scale_factor).unwrap_or(1).max(1);
@@ -1035,13 +1052,22 @@ impl App {
         // (clicks go through it)
         if let Ok(r) = Region::new(&self.compositor) { s.set_input_region(Some(r.wl_region())); }
         let layer = self.layer_shell.create_layer_surface(&qh, s, Layer::Overlay, Some("monolith-native-osd"), Some(&output));
-        layer.set_anchor(Anchor::BOTTOM);
-        layer.set_margin(0, 0, 90, 0);
+        // (where the shell's sits: a share of the room left on the screen, over everything)
+        let screen = self.bars.iter().find(|b| b.output == output).map(|b| b.wall.size).unwrap_or((1920, 1080));
+        let (fx, fy) = osd::place();
+        layer.set_anchor(Anchor::TOP | Anchor::LEFT);
+        layer.set_exclusive_zone(-1);
+        layer.set_margin((fy * (screen.1 as f32 - osd::H as f32)).round() as i32, 0, 0, (fx * (screen.0 as f32 - osd::W as f32)).round() as i32);
         layer.set_size(osd::W, osd::H);
+        let blur = self.blur.as_ref().map(|m| m.get_background_effect(layer.wl_surface(), &qh, ()));
+        if let (Some(b), Ok(r)) = (&blur, Region::new(&self.compositor)) {
+            for (x, y, w, h) in hub::blur_rects(osd::W as i32, osd::H as i32, 18) { r.add(x, y, w, h); }
+            b.set_blur_region(Some(r.wl_region()));
+        }
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
         layer.commit();
         let pool = SlotPool::new((osd::W * osd::H * 4) as usize * (scale * scale) as usize * 2, &self.shm).expect("osd pool");
-        self.osd = Some(Osd { output, layer, pool, scale, configured: false, level, shown: now, until });
+        self.osd = Some(Osd { output, layer, pool, scale, configured: false, level, shown: now, until, layout, blur });
     }
 
     fn draw_osd(&mut self) {
@@ -1051,7 +1077,7 @@ impl App {
         let sc = o.scale;
         let (w, h) = (osd::W as i32 * sc, osd::H as i32 * sc);
         let Ok((buffer, canvas)) = o.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
-        osd::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, o.level);
+        osd::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, o.level, o.layout.as_deref());
         let s = o.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, h);

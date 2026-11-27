@@ -584,7 +584,7 @@ fn monitor(p: &mut Painter, pm: &mut PixmapMut, by: f32, s: f32, e: &Extra) {
         let rw = p.width_k(&r, 11.0 * s, 0) / s;
         p.text_k(pm, &r, (x + inner - rw) * s, (yy + 8.0) * s, 11.0 * s, sub, 0);
         let frac = *used as f32 / (*size).max(1) as f32;
-        let mut wv = |to: f32| wavy_bar(pm, x, yy + 17.0 + 5.0 + 4.0, inner, to, s, if frac > 0.9 { danger } else { accent }, control);
+        let mut wv = |to: f32| wavy_line(pm, x, yy + 17.0 + 5.0 + 4.0, inner, to, s, if frac > 0.9 { danger } else { accent }, control);
         wv(frac);
     }
     // the internet
@@ -604,7 +604,7 @@ fn monitor(p: &mut Painter, pm: &mut PixmapMut, by: f32, s: f32, e: &Extra) {
 
 /// a wavy progress line (WavyBar, thick 5) `w` long, `to` filled
 #[allow(clippy::too_many_arguments)]
-fn wavy_bar(pm: &mut PixmapMut, x: f32, mid: f32, w: f32, to: f32, s: f32, col: Color, track: Color) {
+pub fn wavy_line(pm: &mut PixmapMut, x: f32, mid: f32, w: f32, to: f32, s: f32, col: Color, track: Color) {
     let (thick, amp, wl) = (5.0f32, 4.0f32, 36.0f32);
     let hi = to.clamp(0.0, 1.0) * w;
     let mut paint = Paint::default();
