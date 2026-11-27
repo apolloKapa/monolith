@@ -3606,6 +3606,14 @@ impl App {
                 self.draw_settings();
                 return;
             }
+            // (Hyprland's apps without a title bar: kept as a list)
+            prefs::Do::Write("desk:nobar", value) => {
+                let l: Vec<String> = value.as_str().unwrap_or("").split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+                settings::write("desktop.noBar", serde_json::json!(l));
+                if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+                self.draw_settings();
+                return;
+            }
             // (Quick access's edges: kept as a list)
             prefs::Do::Write("quick:edges", value) => {
                 let l: &[&str] = match value.as_str().unwrap_or("all") { "left" => &["left"], "right" => &["right"], "top" => &["top"], "bottom" => &["bottom"], "sides" => &["left", "right"], "topbottom" => &["top", "bottom"], _ => &["left", "right", "top", "bottom"] };
@@ -3739,6 +3747,15 @@ impl App {
                         let mut l = settings::get("bar.minis").as_array().cloned().unwrap_or_default();
                         if i < l.len() { l.remove(i); }
                         settings::write("bar.minis", serde_json::Value::Array(l));
+                    }
+                    "desk.buildbars" => {
+                        // (in a terminal, so you see it happen)
+                        if let Some(d) = makepal::shell_dir() {
+                            let script = d.join("scripts/hyprbars.sh").to_string_lossy().to_string();
+                            let mut argv = launcher::terminal_argv();
+                            argv.extend(["sh".into(), "-c".into(), "sh \"$1\"; echo; echo 'You can close this window.'; read -r _".into(), "_".into(), script]);
+                            if let Some((cmd, rest)) = argv.split_first() { let _ = std::process::Command::new(cmd).args(rest).spawn(); }
+                        }
                     }
                     "dock.edit" => { self.close_settings(); self.task_edit = true; self.redraw_bars(); return; }
                     "native.off" => { self.close_settings(); let _ = std::process::Command::new("sh").args(["-c", "monolith native off >/dev/null 2>&1 &"]).spawn(); return; }

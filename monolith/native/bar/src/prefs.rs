@@ -33,7 +33,9 @@ fn num(n: f64) -> Value { if n.fract() == 0.0 && n.abs() < 1e15 { (n as i64).int
 #[allow(dead_code)]
 pub enum Show { Always, Is(&'static str, Lit, Lit), Not(&'static str, Lit, Lit), All(&'static [Show]),
     /// only on niri; a value in niri's config there or not ("animations|off")
-    Niri, NiriHas(&'static str), NiriLacks(&'static str) }
+    Niri, NiriHas(&'static str), NiriLacks(&'static str),
+    /// on Hyprland only
+    Hypr }
 
 #[derive(Clone, Copy, Debug)]
 pub enum Ctl {
@@ -277,6 +279,9 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Dock", key: "", def: Lit::Null, icon: "edit", title: "Edit the dock", desc: "Rearrange it, add or take away apps (or hold an app a moment)", ctl: Ctl::Button { label: "Edit", act: "dock.edit" }, show: Show::Always },
     Row { page: "About", key: "", def: Lit::Null, icon: "memory", title: "Native shell (beta)", desc: "On: you're using it. Back to Quickshell, for anything not in it yet", ctl: Ctl::Button { label: "Back to Quickshell", act: "native.off" }, show: Show::Always },
     Row { page: "QuickAccess", key: "quick:edges", def: Lit::S("all"), icon: "border_outer", title: "Edges", desc: "Where it can come out (not along the bar's own edge; on the dock's edge, only away from the dock)", ctl: Ctl::Choice(&[(Lit::S("all"), "All four"), (Lit::S("left"), "Left"), (Lit::S("right"), "Right"), (Lit::S("top"), "Top"), (Lit::S("bottom"), "Bottom"), (Lit::S("sides"), "Left and right"), (Lit::S("topbottom"), "Top and bottom")]), show: Show::Always },
+    Row { page: "DesktopMode", key: "", def: Lit::Null, icon: "build", title: "Title bars on every window", desc: "Hyprland draws none itself: this builds its hyprbars plugin from Hyprland's own plugins, in a terminal (a minute or so, no password). Build it again after Hyprland updates", ctl: Ctl::Button { label: "Build", act: "desk.buildbars" }, show: Show::Hypr },
+    Row { page: "DesktopMode", key: "desktop.doubleClickMs", def: Lit::N(180.0), icon: "ads_click", title: "Double-click speed", desc: "How quick the two clicks on a title bar have to be to maximise the window", ctl: Ctl::Number { from: 100.0, to: 700.0, step: 10.0, scale: 1.0, unit: "ms", zero: "" }, show: Show::Hypr },
+    Row { page: "DesktopMode", key: "desk:nobar", def: Lit::S(""), icon: "web_asset_off", title: "No title bar for", desc: "Apps that draw their own bar (browsers, GNOME apps, Discord…), by app id, separated by commas. * matches anything", ctl: Ctl::Field { placeholder: "firefox, org.gnome.*" }, show: Show::Hypr },
     Row { page: "General", key: "lyrics.online", def: Lit::B(true), icon: "lyrics", title: "Lyrics from the internet", desc: "The song's name goes to lrclib.net to find its lyrics", ctl: Ctl::Toggle, show: Show::Always },
 ];
 
@@ -682,6 +687,9 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if r.key == "profile:apply" { return get(v, "profile.current").clone(); }
     if let Some(k) = r.key.strip_prefix("bind:") { return Value::String(k.to_string()); }
     if r.key == "bind-add" { return Value::String(String::new()); }
+    if r.key == "desk:nobar" {
+        return Value::String(match get(v, "desktop.noBar").as_array() { Some(a) => a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", "), None => "firefox, librewolf, zen, brave-browser, chromium, google-chrome, vivaldi-stable, org.gnome.*, *discord*, *vesktop*, code, codium, *vscodium*, obsidian".into() });
+    }
     if let Some(rest) = r.key.strip_prefix("mini:") {
         let (i, what) = rest.split_once(':').unwrap_or(("0", ""));
         let m = &v["bar"]["minis"][i.parse::<usize>().unwrap_or(0)];
@@ -789,6 +797,7 @@ fn shown(v: &Value, niri: &serde_json::Map<String, Value>, s: &Show) -> bool {
         Show::Not(k, d, l) => !matches(&cur(k, d), l),
         Show::All(l) => l.iter().all(|x| shown(v, niri, x)),
         Show::Niri => !crate::hypr::here(),
+        Show::Hypr => crate::hypr::here(),
         Show::NiriHas(k) => niri.get(*k).is_some_and(|x| !x.is_null()),
         Show::NiriLacks(k) => niri.get(*k).is_none_or(|x| x.is_null()),
     }
