@@ -42,3 +42,4 @@ singleton AudioBalance 1.0 AudioBalance.qml
 singleton Desk 1.0 Desk.qml
 singleton Distro 1.0 Distro.qml
 singleton LoginSync 1.0 LoginSync.qml
+singleton Helper 1.0 Helper.qml

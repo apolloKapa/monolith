@@ -48,7 +48,8 @@ Singleton {
             proc.running = false;
             if (nl.useHyprsunset) { nl.applyHypr(); return; }
             hypr.running = false;
-            if (nl.enabled) startLater.restart();
+            // (the native shell's helper leaves the night light to the native shell)
+            if (nl.enabled && Helper.full) startLater.restart();
         }
     }
     Timer { id: startLater; interval: 200; onTriggered: { proc.command = nl.args; proc.running = true; } }
@@ -72,7 +73,7 @@ Singleton {
         }
         return true;
     }
-    onWarmNowChanged: if (useHyprsunset) applyHypr()
+    onWarmNowChanged: if (useHyprsunset && Helper.full) applyHypr()
     // a new warmth while it's on: told to the running hyprsunset (no restart, no flash)
     onTempChanged: if (useHyprsunset && hypr.running) tempLater.restart()
     Timer { id: tempLater; interval: 250; onTriggered: Quickshell.execDetached(["hyprctl", "hyprsunset", "temperature", String(nl.temp)]) }
@@ -83,5 +84,6 @@ Singleton {
     Process { id: hypr }
 
     // a wlsunset / hyprsunset started some other way (the old shell, a keybind) would fight with this one
-    Component.onCompleted: { Quickshell.execDetached(["pkill", "-x", "wlsunset"]); Quickshell.execDetached(["pkill", "-x", "hyprsunset"]); tick(); restart.restart(); }
+    // (not as the native shell's helper: the night light is the native shell's then)
+    Component.onCompleted: { if (!Helper.full) return; Quickshell.execDetached(["pkill", "-x", "wlsunset"]); Quickshell.execDetached(["pkill", "-x", "hyprsunset"]); tick(); restart.restart(); }
 }

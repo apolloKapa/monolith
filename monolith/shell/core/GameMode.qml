@@ -68,7 +68,8 @@ Singleton {
         target: Store
         function onLoadedChanged() { gm.resume(); }
     }
-    Component.onCompleted: resume()
+    // (not as the native shell's helper: game mode is the native shell's then)
+    Component.onCompleted: if (Helper.full) resume()
     function resume() {
         if (!Store.loaded || active) return;
         const b = Store.get("gaming.session", null);

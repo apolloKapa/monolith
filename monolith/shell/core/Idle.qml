@@ -17,7 +17,8 @@ Singleton {
     readonly property int suspendAfter: Store.get("idle.suspendAfter", 0)     // 0: never
     readonly property bool mediaPauses: Store.get("idle.mediaPauses", true) !== false
     readonly property bool playing: Mpris.players.values.some(p => p.isPlaying)
-    readonly property bool on: enabled && !(mediaPauses && playing)
+    // (never in the native shell's helper: the native shell watches for idle itself)
+    readonly property bool on: enabled && !(mediaPauses && playing) && Helper.full
     // the screens are dimmed (status/Dim.qml), until you move or lock
     readonly property bool dimming: dimMon.isIdle && on && !LockState.locked
 

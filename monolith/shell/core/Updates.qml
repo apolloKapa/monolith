@@ -76,10 +76,11 @@ Singleton {
     // minute after the shell starts; after that, every so often
     readonly property int everyMin: Math.max(1, Math.min(60, Math.round(Number(Store.get("updates.interval", 60)) || 60)))
     Timer {
-        interval: up.everyMin * 60 * 1000; repeat: true; running: Store.get("updates.check", true) !== false
+        interval: up.everyMin * 60 * 1000; repeat: true; running: Store.get("updates.check", true) !== false && Helper.full
         onTriggered: up.check()
     }
-    Timer { id: startDelay; interval: 60000; running: Store.get("updates.check", true) !== false; onTriggered: up.check() }
+    // (as the native shell's helper: the native shell looks for updates itself)
+    Timer { id: startDelay; interval: 60000; running: Store.get("updates.check", true) !== false && Helper.full; onTriggered: up.check() }
 
     IpcHandler {
         target: "updates"

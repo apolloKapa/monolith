@@ -265,7 +265,7 @@ Singleton {
     }
     Timer {
         interval: 20000; repeat: true
-        running: wall.playlistOn && Store.loaded
+        running: wall.playlistOn && Store.loaded && Helper.full
         triggeredOnStart: true
         onTriggered: {
             // not during a game (it'd wake the wallpaper up)
@@ -337,6 +337,7 @@ Singleton {
         paletteProc.running = true;
     }
     Process { id: paletteProc; onExited: if (wall.paletteNext !== "") wall.makePalette(wall.paletteNext) }
+    readonly property bool paletteBusy: paletteProc.running || paletteNext !== ""
     onModeChanged: if (Store.loaded) { makePalette(path); followApps(); }
     // other apps go dark or light with the shell (Appearance → Apps follow dark or light), from
     // wherever it's changed (Settings, the picker, the welcome tour)

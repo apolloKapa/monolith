@@ -45,7 +45,8 @@ Singleton {
         while (keys.length > n) delete map[keys.shift()];
     }
     function tick() {
-        if (!loaded || idleMon.isIdle || !tracking) return;
+        // (the native shell's helper doesn't count or write: the native shell does)
+        if (!loaded || idleMon.isIdle || !tracking || Helper.on) return;
         const app = Niri.focusedAppId;
         if (app === "") return;
         const h = new Date().getHours();
@@ -83,7 +84,7 @@ Singleton {
     }
     Timer { interval: 10000; repeat: true; running: true; onTriggered: wb.tick() }
     Timer { interval: 60000; repeat: true; running: true; onTriggered: wb.save() }
-    function save() { if (loaded) fv.setText(JSON.stringify({ v: 2, days: days, hours: hours, appHours: appHours })); }
+    function save() { if (loaded && Helper.full) fv.setText(JSON.stringify({ v: 2, days: days, hours: hours, appHours: appHours })); }
 
     FileView {
         id: fv

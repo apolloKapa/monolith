@@ -35,6 +35,8 @@ PanelWindow {
     exclusionMode: ExclusionMode.Ignore
     anchors { top: true; bottom: true; left: true; right: true }
     color: "transparent"
+    // (the native shell's helper: only the hub, only while it's open; no bar of its own)
+    visible: Helper.full || shown || wasOpen
     // collapsed only the island takes the mouse; open, a click anywhere else closes it
     mask: win.pinned ? pinnedMask : plainMask
     // (no bar on this screen: nothing takes clicks there, unless a notification is showing)
@@ -531,6 +533,8 @@ PanelWindow {
     // ── the island ──
     IslandShape {
         id: island
+        // (the native shell's helper: no bar shape of its own, only the island grown into a menu)
+        visible: Helper.full || win.grown
         bodyW: win.grown ? win.openW : (win.toastGrows ? Math.max(win.restW, 520) : win.restW)
         height: win.grown ? win.openH : (win.toastGrows ? Theme.islandH + toastArea.implicitHeight + win.pad : Theme.islandH)
         // grown, it hangs where the menu is set to come out (the bar's start, middle or end)
@@ -632,6 +636,7 @@ PanelWindow {
             // the bar row, centred at the top
             IslandBar {
                 id: bar
+                visible: Helper.full
                 screenName: win.modelData.name
                 trayWindow: win
                 // (a bar that reaches the screen's sides has no room beside it: its outside

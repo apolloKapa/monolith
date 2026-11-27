@@ -19,6 +19,40 @@ Singleton {
     // the file has been read, before anything reads it (Desktop mode puts what it needs in first,
     // so the bar starts out at the taskbar's edge instead of moving there)
     signal loading()
+    // (as the native shell's helper, the native shell writes the file too: it's followed as it
+    // changes, and a save puts only the changes made here into what's on disk now, so neither
+    // undoes the other's)
+    property var pending: []
+    property bool replaced: false
+    function note(op) { if (Helper.on && !replaced) pending = pending.concat([op]); }
+    function applyOps(base, ops) {
+        const copy = JSON.parse(JSON.stringify(base || {}));
+        for (const op of ops) {
+            const keys = op.path.split(".");
+            let cur = copy;
+            let ok = true;
+            for (let i = 0; i < keys.length - 1; i++) {
+                if (typeof cur[keys[i]] !== "object" || cur[keys[i]] === null) { if (op.unset) { ok = false; break; } cur[keys[i]] = {}; }
+                cur = cur[keys[i]];
+            }
+            if (!ok) continue;
+            if (op.unset) delete cur[keys[keys.length - 1]]; else cur[keys[keys.length - 1]] = JSON.parse(JSON.stringify(op.value));
+        }
+        return copy;
+    }
+    function save() {
+        let out = data;
+        if (Helper.on && !replaced) {
+            disk.reload();
+            disk.waitForJob();
+            let now = null;
+            try { now = JSON.parse(disk.text()); } catch (e) { now = null; }
+            if (now && typeof now === "object") { out = applyOps(now, pending); data = out; revision++; }
+        }
+        pending = [];
+        replaced = false;
+        fv.setText(JSON.stringify(out, null, 2) + "\n");
+    }
     function get(path, fallback) {
         const o = over;
         if (o[path] !== undefined) return o[path];
@@ -51,6 +85,7 @@ Singleton {
         let cur = copy;
         for (let i = 0; i < keys.length - 1; i++) cur = cur[keys[i]];
         delete cur[keys[keys.length - 1]];
+        note({ path: path, unset: true });
         data = copy;
         revision++;
         saveLater.restart();
@@ -64,6 +99,7 @@ Singleton {
             cur = cur[keys[i]];
         }
         cur[keys[keys.length - 1]] = value;
+        note({ path: path, value: value });
         data = copy;
         revision++;
         saveLater.restart();
@@ -82,21 +118,35 @@ Singleton {
             }
             if (v === undefined) delete cur[keys[keys.length - 1]]; else cur[keys[keys.length - 1]] = v;
         }
+        // (everything at once: the whole file is this)
+        replaced = true;
+        pending = [];
         data = copy;
         revision++;
         saveLater.restart();
     }
-    Timer { id: saveLater; interval: 500; onTriggered: fv.setText(JSON.stringify(store.data, null, 2) + "\n") }
+    Timer { id: saveLater; interval: 500; onTriggered: store.save() }
     // (the shell going away, a reload or a restart, with a change not saved yet: saved now. A
     // setting changed in the last half second before it was lost)
-    Component.onDestruction: if (saveLater.running) { saveLater.stop(); fv.blockWrites = true; fv.setText(JSON.stringify(store.data, null, 2) + "\n"); }
+    Component.onDestruction: if (saveLater.running) { saveLater.stop(); fv.blockWrites = true; store.save(); }
 
+    // (the file as it is right now, read when a helper saves)
+    FileView { id: disk; path: Helper.on ? store.file : ""; blockLoading: true; printErrors: false }
     FileView {
         id: fv
         path: store.file
         atomicWrites: true
         printErrors: false
-        onLoaded: { try { store.data = JSON.parse(text()); } catch (e) { store.data = {}; } store.loading(); store.revision++; store.loaded = true; }
+        watchChanges: Helper.on
+        onFileChanged: reload()
+        onLoaded: {
+            let d = {};
+            try { d = JSON.parse(text()); } catch (e) { if (store.loaded) return; d = {}; }
+            // (read again after the native shell wrote it: the changes not saved yet stay on top)
+            store.data = store.loaded && store.pending.length ? store.applyOps(d, store.pending) : d;
+            if (!store.loaded) store.loading();
+            store.revision++; store.loaded = true;
+        }
         onLoadFailed: { store.data = {}; store.loaded = true; }
     }
 

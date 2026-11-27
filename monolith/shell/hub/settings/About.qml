@@ -192,6 +192,74 @@ ColumnLayout {
             }
         }
     }
+    // ── the native shell (beta): one program instead of Quickshell (monolith/native/bar). Your
+    // settings are checked first (`monolith native check`): what it doesn't draw yet is listed,
+    // and switching anyway is up to you. Switching restarts the shell
+    readonly property string monolithCmd: Quickshell.env("HOME") + "/.local/bin/monolith"
+    property var nativeCheck: null           // { ok, issues } once checked; null: not yet / not installed
+    property bool nativeAsking: false
+    FileView { id: nativeFlag; path: Quickshell.env("HOME") + "/.config/monolith/native"; watchChanges: true; onFileChanged: reload(); printErrors: false }
+    readonly property bool nativeOn: Helper.on || nativeFlag.text().trim() === "on"
+    Process {
+        id: nativeChecker
+        running: Desk.experimental
+        command: ["sh", "-c", "b=$HOME/.local/bin/monolith-bar; [ -x \"$b\" ] || exit 3; exec \"$b\" check --json"]
+        stdout: StdioCollector { onStreamFinished: { try { sec.nativeCheck = JSON.parse(text); } catch (e) { sec.nativeCheck = null; } } }
+    }
+    function nativeSwitch(args) { Quickshell.execDetached(["sh", "-c", "\"$0\" native \"$@\" > ${XDG_RUNTIME_DIR:-/tmp}/monolith-native.log 2>&1 || notify-send -a Monolith \"The native shell\" \"$(tail -n 4 ${XDG_RUNTIME_DIR:-/tmp}/monolith-native.log)\"", sec.monolithCmd].concat(args)); }
+    SettingRow {
+        show: Desk.experimental || sec.nativeOn
+        icon: "memory"; title: "Native shell (beta)"
+        desc: sec.nativeOn ? (Helper.on ? "On: this Settings opens from it. Off goes back to the Quickshell shell" : "On")
+            : sec.nativeCheck === null ? "One program instead of Quickshell, a fraction of the memory. Switching on downloads it"
+            : sec.nativeCheck.ok ? "One program instead of Quickshell, a fraction of the memory. Everything you use is in it"
+            : "One program instead of Quickshell. Not everything you use is in it yet"
+        Toggle {
+            checked: sec.nativeOn || sec.nativeAsking
+            onToggled: on => {
+                if (!on) { sec.nativeAsking = false; if (sec.nativeOn) sec.nativeSwitch(["off"]); return; }
+                if (sec.nativeCheck && sec.nativeCheck.ok) sec.nativeSwitch(["on"]);
+                else sec.nativeAsking = true;
+            }
+        }
+    }
+    // (what it doesn't draw yet, before it's on)
+    SmoothRect {
+        visible: sec.nativeAsking && !sec.nativeOn
+        Layout.fillWidth: true
+        implicitHeight: nativeCol.implicitHeight + 32
+        readonly property color warn: "#e8a33d"
+        radius: Theme.corner(80, 12)
+        color: Qt.alpha(warn, 0.12)
+        border.width: 1; border.color: Qt.alpha(warn, 0.5)
+        Column {
+            id: nativeCol
+            x: 16; y: 16
+            width: parent.width - 32
+            spacing: 10
+            Row {
+                spacing: 10
+                Icon { anchors.verticalCenter: parent.verticalCenter; name: "warning"; size: 20; filled: true; color: parent.parent.parent.warn }
+                Label { anchors.verticalCenter: parent.verticalCenter; text: sec.nativeCheck ? "Not in the native shell yet" : "It isn't installed yet"; strong: true }
+            }
+            Repeater {
+                model: sec.nativeCheck ? sec.nativeCheck.issues : []
+                Label { required property var modelData; width: nativeCol.width; wrapMode: Text.WordWrap; text: "• " + modelData; muted: true }
+            }
+            Label {
+                width: nativeCol.width
+                wrapMode: Text.WordWrap
+                muted: true
+                text: sec.nativeCheck ? "Those look different or aren't there while it runs. Settings, the colours and a few others still come from the Quickshell shell, which it opens when they're needed. Turning it off brings everything back."
+                    : "Switching on downloads it for this version of Monolith, checks your settings, and restarts into it."
+            }
+            Row {
+                spacing: 8
+                Button { text: sec.nativeCheck ? "Switch anyway" : "Download and switch"; icon: "memory"; primary: true; onClicked: { sec.nativeAsking = false; sec.nativeSwitch(sec.nativeCheck ? ["on", "--force"] : ["on"]); } }
+                Button { text: "Cancel"; onClicked: sec.nativeAsking = false }
+            }
+        }
+    }
     SettingRow {
         icon: "waving_hand"; title: "Welcome tour"; desc: "The first-launch setup again"
         Button { text: "Show it"; onClicked: HubState.openWelcome() }

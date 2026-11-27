@@ -11,7 +11,7 @@ Singleton {
     property bool dnd: Store.get("notifications.dnd", false)
     onDndChanged: if (Store.loaded && Store.get("notifications.dnd", false) !== dnd) Store.set("notifications.dnd", dnd)
     // newest first
-    readonly property var list: server.trackedNotifications.values.slice().reverse()
+    readonly property var list: serverL.item ? serverL.item.trackedNotifications.values.slice().reverse() : []
     property var popups: []
     property var _until: ({})          // notification id -> when its popup leaves (ms)
     // the pointer is on the popups: nobody leaves. One entry per place showing them (each screen's
@@ -199,7 +199,7 @@ Singleton {
         if (Throw.scattered > 0) clearLater.restart(); else clearNow();
     }
     function clearNow() {
-        for (const n of server.trackedNotifications.values.slice()) n.dismiss();
+        for (const n of (serverL.item ? serverL.item.trackedNotifications.values.slice() : [])) n.dismiss();
         popups = [];
     }
     Timer { id: clearLater; interval: 260; onTriggered: notifs.clearNow() }
@@ -209,6 +209,10 @@ Singleton {
         function clear(): void { notifs.clearAll(); }
     }
 
+    // (not in the native shell's helper: the native shell is the notification server)
+    LazyLoader {
+    id: serverL
+    active: Helper.full
     NotificationServer {
         id: server
         keepOnReload: true
@@ -237,5 +241,6 @@ Singleton {
             }
             n.closed.connect(() => notifs.dismissPopup(n, true));
         }
+    }
     }
 }
