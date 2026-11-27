@@ -127,6 +127,20 @@ struct Bar {
     hits: Vec<(f64, f64, desk::Hit)>,
     /// no taskbar here (bar.hiddenScreens)
     hidden: bool,
+    /// tucked away below the screen's edge (auto-hide: bar.show "edge" or "dodge"), the pointer on it,
+    /// and the show mode last put on its surface
+    tucked: bool,
+    hovered: bool,
+    applied: String,
+    /// rows under the bar that are its surface's too (auto-hide), logical
+    extra: u32,
+    /// auto-hide: a thin strip along the bottom edge to touch (the bar hides fully below the
+    /// screen); the pointer on it
+    edge: Option<LayerSurface>,
+    edge_hovered: bool,
+    /// when the pointer last left the bar or its strip (a moment's grace before it goes: from the
+    /// strip onto the bar is a leave and an enter)
+    left_at: Option<Instant>,
     minis: Vec<Mini>,
     wall: Wall,
 }
@@ -267,7 +281,7 @@ struct Popups {
     hover: Option<u32>,
 }
 
-enum Ipc { List(launcher::Kind), Hub, Cc(usize), Page(String), WallNext, DeskMax, Lock, Brightness(bright::Ask), Wallpapers, Settings }
+enum Ipc { List(launcher::Kind), Hub, Cc(usize), Page(String), WallNext, DeskMax, AutoHide, Lock, Brightness(bright::Ask), Wallpapers, Settings }
 
 /// the lock screen while it's up: the lock itself, a surface on each monitor, what's typed
 struct LockWin {
@@ -362,6 +376,8 @@ struct App {
     /// the taskbar being arranged; an app pressed (held a second: arranging), dragged; an app
     /// being picked in the launcher to pin
     task_edit: bool,
+    /// how the taskbar shows (bar.show: always, edge, dodge)
+    bar_show: String,
     task_press: Option<(usize, Instant)>,
     task_held: bool,
     task_drag: Option<(usize, f64, f32)>,
@@ -588,6 +604,7 @@ fn main() {
         desk_timer: None,
         handle: ev.handle(),
         task_edit: false,
+        bar_show: settings::get("bar.show").as_str().unwrap_or("always").to_string(),
         task_press: None,
         task_held: false,
         task_drag: None,
@@ -798,6 +815,7 @@ fn main() {
                 // (`msg page <name>`, `msg settings <section>`: the Quickshell helper)
                 "wallpaper next" => Ipc::WallNext,
                 "desk maximize" => Ipc::DeskMax,
+                "autohide" => Ipc::AutoHide,
                 b if b.starts_with("page ") => Ipc::Page(b[5..].trim().to_string()),
                 b if b.starts_with("settings ") => Ipc::Page(format!("settings {}", b[9..].trim())),
                 b if b.starts_with("brightness ") => match b[11..].trim().parse() { Ok(n) => Ipc::Brightness(bright::Ask::Set(n)), Err(_) => continue },
@@ -809,6 +827,15 @@ fn main() {
     ev.handle().insert_source(ipc_rx, |e, _, app: &mut App| {
         if let channel::Event::Msg(m) = e {
             if let Ipc::Lock = m { app.lock_now(); return; }
+            // (Mod+A: away until touched, or there again; as the shell's status toggle)
+            if let Ipc::AutoHide = m {
+                let away = app.bar_show != "always" && !app.bar_show.is_empty();
+                app.bar_show = if away { "always".into() } else { "edge".into() };
+                settings::write("bar.show", app.bar_show.clone().into());
+                settings::write("status.autohide", (!away).into());
+                for i in 0..app.bars.len() { app.tuck_taskbar(i); }
+                return;
+            }
             if let Ipc::DeskMax = m { app.deskwin.toggle_max(); app.desk_due(); return; }
             if let Ipc::WallNext = m { let sc: Vec<String> = app.bars.iter().map(|b| b.name.clone()).collect(); app.playlist.next_now(&sc); return; }
             if let Ipc::Brightness(a) = m { let _ = app.bright.send(a); return; }
@@ -816,7 +843,7 @@ fn main() {
             if let Some(out) = app.focused_output() {
                 match m { Ipc::List(k) => app.toggle_launcher(&out, k), Ipc::Hub => app.toggle_hub(&out),
                     Ipc::Cc(t) => { if app.hub.as_ref().is_none_or(|h| h.p.closing.is_some()) { app.toggle_hub(&out); } app.hub_tab(t); }
-                    Ipc::Wallpapers => app.toggle_picker(&out), Ipc::Settings => app.open_settings(&out, ""),
+                    Ipc::Wallpapers => app.toggle_picker(&out), Ipc::Settings => { if app.settings_win.as_ref().is_some_and(|w| w.p.closing.is_none()) { app.close_settings(); } else { app.open_settings(&out, ""); } }
                     Ipc::Page(p) => { match p.strip_prefix("settings ") { Some(sec) => app.open_settings(&out, sec), None => { if !app.helpers.open(&p, "") { notify_missing(&p); } } } }
                     _ => {} }
             }
@@ -842,6 +869,7 @@ fn main() {
             app.setup_idle();
             app.place_widgets();
             (app.pinned, app.hidden_screens) = bar_settings();
+            app.bar_show = settings::get("bar.show").as_str().unwrap_or("always").to_string();
             // (what the colours depend on changed: made again by the helper; the night light as set)
             let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
             let key = helper::palette_key(&v);
@@ -853,11 +881,15 @@ fn main() {
             app.nightlight.tick(app.status.weather.as_ref());
         }
         app.services_tick();
+        // (a menu closed, a window moved: the taskbar away or back as its setting says)
+        for i in 0..app.bars.len() { app.tuck_taskbar(i); }
         app.refresh();
         TimeoutAction::ToDuration(Duration::from_secs(1))
     }).expect("timer");
     ev.handle().insert_source(Timer::from_duration(Duration::from_millis(250)), |_, _, app: &mut App| {
         let now = Instant::now();
+        // (the pointer gone from the taskbar a moment ago: away now, if its setting says so)
+        for i in 0..app.bars.len() { if app.bars[i].left_at.is_some_and(|t| t.elapsed() >= Duration::from_millis(500)) { app.bars[i].left_at = None; app.tuck_taskbar(i); } }
         // (a taskbar app held a second: arranging)
         if app.task_press.is_some_and(|(_, t)| t.elapsed() >= Duration::from_millis(1000)) && !app.task_held { app.task_held = true; app.task_edit = true; app.redraw_bars(); }
         let held = app.popups.as_ref().and_then(|p| p.hover);
@@ -1055,7 +1087,64 @@ impl App {
             editing: self.task_edit, pinned_n: self.pinned.len(), drag: self.task_drag.map(|(i, _, d)| (i, d)) }
     }
 
+    /// the taskbar away or back (auto-hide): "edge" away until touched, "dodge" away while a window
+    /// is where it sits, "always" there; away, it keeps no room from the windows
+    fn tuck_taskbar(&mut self, i: usize) {
+        let mode = self.bar_show.clone();
+        let menus = self.hub.as_ref().is_some_and(|h| h.p.closing.is_none()) || self.launcher.as_ref().is_some_and(|l| l.p.closing.is_none());
+        let bar = &self.bars[i];
+        let (sw, sh) = (bar.wall.size.0 as f64, bar.wall.size.1 as f64);
+        let grace = bar.left_at.is_some_and(|t| t.elapsed() < Duration::from_millis(500));
+        let want = !bar.hovered && !bar.edge_hovered && !grace && !menus && !self.task_edit && match mode.as_str() {
+            "edge" => true,
+            "dodge" => self.niri.overlaps(&bar.name, (sw - bar.width as f64) / 2.0, sh - desk::H as f64 - desk::DOCK_MARGIN as f64, bar.width as f64, desk::H as f64),
+            _ => false,
+        };
+        let bar = &mut self.bars[i];
+        if bar.hidden || (bar.tucked == want && bar.applied == mode) { return; }
+        if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("taskbar: {} (mode {mode}, configured {})", if want { "away" } else { "back" }, bar.configured); }
+        let always = mode == "always" || mode.is_empty();
+        // (auto-hide: the surface reaches down to the screen's edge, the gap under the bar its own,
+        // so a pointer at the very edge stays on it: off the bar, it tucked away under the pointer,
+        // came back, and so on)
+        let extra = if always { 0 } else { desk::DOCK_MARGIN.max(0) as u32 };
+        if extra != bar.extra { bar.extra = extra; bar.layer.set_size(bar.width, desk::H + extra); bar.configured = false; bar.drawn.clear(); }
+        bar.tucked = want;
+        bar.applied = mode.clone();
+        bar.layer.set_exclusive_zone(if always { desk::H as i32 + desk::DOCK_MARGIN } else { 0 });
+        // (away: taken off the screen altogether, niri keeps a row of a surface pushed below it, and
+        // that row was over the edge strip; back: mapped again, drawn once it's configured)
+        bar.layer.set_margin(0, 0, if always { desk::DOCK_MARGIN } else { 0 }, 0);
+        if want {
+            bar.layer.wl_surface().attach(None, 0, 0);
+            bar.configured = false;
+            bar.drawn.clear();
+            bar.hovered = false;
+        } else if !bar.configured {
+            // (unmapped, a layer surface starts over: niri put it back in the background layer,
+            // behind the wallpaper. Over the windows again)
+            bar.layer.set_layer(Layer::Top);
+            bar.layer.set_anchor(Anchor::BOTTOM);
+            bar.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+            bar.layer.set_size(bar.width, desk::H + extra);
+        }
+        bar.layer.commit();
+        // the strip: there while auto-hide is on, as wide as the bar
+        if always { if let Some(e) = bar.edge.take() { drop(e); } bar.edge_hovered = false; }
+        else if bar.edge.is_none() {
+            let surface = self.compositor.create_surface(&self.qh);
+            let e = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Top, Some("monolith-native-taskbar-edge"), Some(&bar.output));
+            e.set_anchor(Anchor::BOTTOM);
+            e.set_size(bar.width.max(200), 3);
+            e.set_exclusive_zone(-1);
+            e.set_keyboard_interactivity(KeyboardInteractivity::None);
+            e.commit();
+            bar.edge = Some(e);
+        } else if let Some(e) = &bar.edge { e.set_size(bar.width.max(200), 3); e.commit(); }
+    }
+
     fn draw(&mut self, i: usize) {
+        self.tuck_taskbar(i);
         self.draw_minis(i);
         let b = self.bottom();
         let bar = &mut self.bars[i];
@@ -1065,19 +1154,23 @@ impl App {
         if want != bar.width {
             bar.width = want;
             bar.configured = false;
-            bar.layer.set_size(want, desk::H);
+            bar.layer.set_size(want, desk::H + bar.extra);
             bar.layer.commit();
             return;
         }
-        let key = format!("{b:?}|{}|{}", self.model.tray_rev, self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default());
+        let key = format!("{b:?}|{}|{}|{}", self.model.tray_rev, self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default(), bar.extra);
         if bar.drawn == key { return; }
         let (w, h) = (bar.width as i32 * bar.scale, desk::H as i32 * bar.scale);
-        let Ok((buffer, canvas)) = self.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
+        let full = (desk::H + bar.extra) as i32 * bar.scale;
+        let Ok((buffer, canvas)) = self.pool.create_buffer(w, full, w * 4, wl_shm::Format::Argb8888) else { return };
         let tray: Vec<Option<&tiny_skia::Pixmap>> = self.tray.iter().filter(|t| !t.passive).map(|t| t.icon.as_ref()).collect();
-        bar.hits = desk::paint_bottom(&mut self.painter, canvas, w as u32, h as u32, bar.scale as f32, &b, &tray).into_iter().map(|(a, z, h)| (a as f64, z as f64, h)).collect();
+        // (the bar in the top rows; the rows under it, auto-hide's, see-through)
+        let (top_rows, below) = canvas.split_at_mut((w * h * 4) as usize);
+        below.fill(0);
+        bar.hits = desk::paint_bottom(&mut self.painter, top_rows, w as u32, h as u32, bar.scale as f32, &b, &tray).into_iter().map(|(a, z, h)| (a as f64, z as f64, h)).collect();
         let s = bar.layer.wl_surface();
         s.set_buffer_scale(bar.scale);
-        s.damage_buffer(0, 0, w, h);
+        s.damage_buffer(0, 0, w, full);
         if buffer.attach_to(s).is_ok() { bar.layer.commit(); }
         bar.drawn = key;
     }
@@ -1191,7 +1284,7 @@ impl App {
         wl.set_keyboard_interactivity(KeyboardInteractivity::None);
         wl.commit();
         let wall = Wall { layer: wl, size: (0, 0), path: None, pool: None };
-        self.bars.push(Bar { output, name, layer, width: 600, scale, configured: false, drawn: String::new(), hits: Vec::new(), hidden, minis, wall });
+        self.bars.push(Bar { output, name, layer, width: 600, scale, configured: false, drawn: String::new(), hits: Vec::new(), hidden, tucked: false, hovered: false, applied: String::new(), extra: 0, edge: None, edge_hovered: false, left_at: None, minis, wall });
     }
 
     /// a monitor's wallpaper decoded (on a thread) when its picture isn't the one shown
@@ -2856,7 +2949,20 @@ impl LayerShellHandler for App {
         if self.settings_win.as_ref().is_some_and(|w| &w.p.layer == layer || &w.p.cover == layer) { self.settings_win = None; }
     }
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface, c: LayerSurfaceConfigure, _: u32) {
+        if let Some(i) = self.bars.iter().position(|b| b.edge.as_ref() == Some(layer)) {
+            let (w, h) = (c.new_size.0.max(1) as i32, c.new_size.1.max(1) as i32);
+            if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("taskbar edge: configured {w}x{h}"); }
+            if let Ok((buffer, canvas)) = self.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) {
+                canvas.fill(0);
+                let s = layer.wl_surface();
+                s.damage_buffer(0, 0, w, h);
+                if buffer.attach_to(s).is_ok() { layer.commit(); }
+            }
+            let _ = i;
+            return;
+        }
         if let Some(i) = self.bars.iter().position(|b| &b.layer == layer) {
+            if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("taskbar: configured {:?}", c.new_size); }
             let b = &mut self.bars[i];
             b.configured = true;
             b.drawn.clear();
@@ -2978,6 +3084,10 @@ impl PointerHandler for App {
     fn pointer_frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
         for e in events {
             let id = e.surface.id();
+            if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() && matches!(e.kind, PointerEventKind::Enter { .. }) {
+                let what = if self.bars.iter().any(|b| b.layer.wl_surface().id() == id) { "taskbar" } else if self.bars.iter().any(|b| b.edge.as_ref().is_some_and(|x| x.wl_surface().id() == id)) { "edge" } else if self.widgets.iter().any(|w| w.layer.wl_surface().id() == id) { "a widget" } else { "something else" };
+                eprintln!("pointer enters {what} at {:.0},{:.0}", e.position.0, e.position.1);
+            }
             let on_hub = self.hub.as_ref().is_some_and(|h| h.p.layer.wl_surface().id() == id);
             let on_launcher = self.launcher.as_ref().is_some_and(|l| l.p.layer.wl_surface().id() == id);
             let on_cover = self.hub.as_ref().is_some_and(|h| h.p.cover.wl_surface().id() == id)
@@ -3147,6 +3257,20 @@ impl PointerHandler for App {
                         if let Some(h) = &mut self.hub { h.drag = None; }
                         self.draw_hub();
                     }
+                }
+                PointerEventKind::Enter { .. } if self.bars.iter().any(|b| b.edge.as_ref().is_some_and(|e| e.wl_surface().id() == id)) => {
+                    if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("taskbar edge: pointer in"); }
+                    for i in 0..self.bars.len() { if self.bars[i].edge.as_ref().is_some_and(|e| e.wl_surface().id() == id) { self.bars[i].edge_hovered = true; self.tuck_taskbar(i); } }
+                }
+                PointerEventKind::Leave { .. } if self.bars.iter().any(|b| b.edge.as_ref().is_some_and(|e| e.wl_surface().id() == id)) => {
+                    for i in 0..self.bars.len() { if self.bars[i].edge.as_ref().is_some_and(|e| e.wl_surface().id() == id) { self.bars[i].edge_hovered = false; self.bars[i].left_at = Some(Instant::now()); } }
+                }
+                PointerEventKind::Enter { .. } if self.bars.iter().any(|b| b.layer.wl_surface().id() == id) => {
+                    if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("taskbar: pointer in at {x:.0},{y:.0}"); }
+                    for i in 0..self.bars.len() { if self.bars[i].layer.wl_surface().id() == id { self.bars[i].hovered = true; self.tuck_taskbar(i); } }
+                }
+                PointerEventKind::Leave { .. } if self.bars.iter().any(|b| b.layer.wl_surface().id() == id) => {
+                    for i in 0..self.bars.len() { if self.bars[i].layer.wl_surface().id() == id { self.bars[i].hovered = false; self.bars[i].left_at = Some(Instant::now()); } }
                 }
                 PointerEventKind::Enter { .. } if self.bars.iter().any(|b| b.minis.iter().any(|m| m.layer.wl_surface().id() == id)) => {
                     for i in 0..self.bars.len() { if let Some(m) = self.bars[i].minis.iter_mut().find(|m| m.layer.wl_surface().id() == id) { m.hovered = true; } self.draw_minis(i); }
