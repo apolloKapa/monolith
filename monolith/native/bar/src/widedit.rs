@@ -30,7 +30,31 @@ pub const KINDS: &[(&str, &str, &str, u32, u32)] = &[
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Hit { Item(usize), Remove(usize), Resize(usize), Add, Kind(usize), Done, Cancel, Password }
+pub enum Hit { Item(usize), Remove(usize), Resize(usize), Add, Kind(usize), Done, Cancel, Password, OptPick(usize, usize), OptLess(usize), OptMore(usize), Panel }
+
+/// one of a widget's options: its key (in its opts; "face": its look), its name, what it takes
+pub struct Opt { pub key: &'static str, pub label: &'static str, pub kind: OptKind }
+pub enum OptKind { Pick(&'static [(&'static str, &'static str)], &'static str), Num { from: f64, to: f64, step: f64, def: f64 } }
+
+/// the options this shell honours for a widget (its look among the faces drawn here, its opacity,
+/// and what each face reads)
+pub fn options(kind: &str, face: &str) -> Vec<Opt> {
+    let mut o = Vec::new();
+    match kind {
+        "clock" => o.push(Opt { key: "face", label: "Look", kind: OptKind::Pick(&[("stretched", "Tall digits"), ("lumen", "Dial")], "stretched") }),
+        "media" => o.push(Opt { key: "face", label: "Look", kind: OptKind::Pick(&[("round", "Record"), ("controls", "Controls"), ("simpleLyrics", "Lyrics")], "controls") }),
+        _ => {}
+    }
+    o.push(Opt { key: "opacity", label: "Opacity", kind: OptKind::Num { from: 0.15, to: 1.0, step: 0.05, def: 1.0 } });
+    if kind == "clock" && face != "lumen" { o.push(Opt { key: "mainColor", label: "Main colour", kind: OptKind::Pick(&[("", "The theme's"), ("accent", "Accent"), ("white", "White"), ("black", "Black"), ("primary", "Primary"), ("tertiary", "Tertiary")], "") }); }
+    if kind == "user" { o.push(Opt { key: "radius", label: "Rounding", kind: OptKind::Num { from: 0.0, to: 60.0, step: 2.0, def: 24.0 } }); }
+    if kind == "wellbeing" || (kind == "media" && face == "controls") { o.push(Opt { key: "background", label: "Background", kind: OptKind::Pick(&[("blur", "Frosted"), ("normal", "Solid"), ("clear", "None")], "blur") }); }
+    if kind == "media" && (face == "simpleLyrics" || face == "lyrics") {
+        o.push(Opt { key: "lyricsLines", label: "Lines before and after", kind: OptKind::Num { from: 0.0, to: 4.0, step: 1.0, def: 1.0 } });
+        o.push(Opt { key: "lyricsAlignment", label: "Alignment", kind: OptKind::Pick(&[("left", "Left"), ("center", "Centre"), ("right", "Right")], "left") });
+    }
+    o
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Drag { Move(usize, f32, f32), Resize(usize), Password(f32, f32) }
@@ -119,6 +143,10 @@ impl Edit {
                     self.selected = None;
                 }
             }
+            Some(Hit::Panel) => {}
+            Some(Hit::OptPick(k, j)) => self.set_opt(k, Some(j), 0.0),
+            Some(Hit::OptLess(k)) => self.set_opt(k, None, -1.0),
+            Some(Hit::OptMore(k)) => self.set_opt(k, None, 1.0),
             Some(Hit::Done) | Some(Hit::Cancel) => return true,
             None => { self.selected = None; self.adding = false; }
         }
@@ -151,6 +179,31 @@ impl Edit {
             }
             None => {}
         }
+    }
+
+    /// the chosen widget's option `k`: a pick (its j-th choice), or a number a step up or down
+    fn set_opt(&mut self, k: usize, pick: Option<usize>, dir: f64) {
+        let Some(i) = self.selected else { return };
+        let Some(it) = self.items.get_mut(i) else { return };
+        let kind = it["type"].as_str().unwrap_or("").to_string();
+        let face = it["face"].as_str().unwrap_or("").to_string();
+        let opts = options(&kind, &face);
+        let Some(o) = opts.get(k) else { return };
+        let v: Value = match (&o.kind, pick) {
+            (OptKind::Pick(ch, _), Some(j)) => match ch.get(j) { Some((id, _)) => Value::String(id.to_string()), None => return },
+            (OptKind::Num { from, to, step, def }, None) => {
+                let cur = it["opts"][o.key].as_f64().unwrap_or(*def);
+                json!(((((cur + dir * step) / step).round() * step).clamp(*from, *to) * 1000.0).round() / 1000.0)
+            }
+            _ => return,
+        };
+        if o.key == "face" { it["face"] = v; }
+        else {
+            if !it["opts"].is_object() { it["opts"] = json!({}); }
+            // ("" for a pick: the setting taken out, the widget's own)
+            if v.as_str() == Some("") { if let Some(m) = it["opts"].as_object_mut() { m.remove(o.key); } } else { it["opts"][o.key] = v; }
+        }
+        if let Some(c) = self.cache.get_mut(i) { *c = None; }
     }
 
     /// the screen the password box is on
@@ -249,6 +302,59 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, e: &mut
                 Painter::pill(&mut pm, x * s, y * s, ww * s, hh * s, 0.0, edge);
             }
             hits.insert(0, (bx, by, PW.0, PW.1, Hit::Password));
+        }
+    }
+    // the chosen widget's options, beside it
+    if let Some(i) = e.selected.filter(|_| e.drag.is_none()) {
+        let mine = e.on(name);
+        if let Some((_, r)) = mine.iter().find(|(j, _)| *j == i) {
+            let it = &e.items[i];
+            let (kind, face) = (it["type"].as_str().unwrap_or("").to_string(), it["face"].as_str().unwrap_or("").to_string());
+            let opts = options(&kind, &face);
+            let pw = 300.0;
+            // (rows: a name, then chips or − value +)
+            let rows_h: f32 = opts.iter().map(|o| match &o.kind { OptKind::Pick(ch, _) => { let mut x = 0.0; let mut n = 1; for (_, l) in ch.iter() { let w = p.width(l, 11.5 * s) / s + 22.0; if x + w > pw - 28.0 && x > 0.0 { n += 1; x = 0.0; } x += w + 6.0; } 24.0 + n as f32 * 34.0 } OptKind::Num { .. } => 24.0 + 34.0 }).sum();
+            let ph = 16.0 + rows_h + 6.0;
+            let px = if r[0] + r[2] + 16.0 + pw < lw { r[0] + r[2] + 16.0 } else { (r[0] - 16.0 - pw).max(8.0) };
+            let py = r[1].clamp(96.0, (lh - ph - 8.0).max(96.0));
+            Painter::pill(&mut pm, px * s, py * s, pw * s, ph * s, 16.0 * s, frame);
+            let mut y = py + 14.0;
+            let mut local: Vec<(f32, f32, f32, f32, Hit)> = Vec::new();
+            for (k, o) in opts.iter().enumerate() {
+                p.text_k(&mut pm, o.label, (px + 14.0) * s, (y + 9.0) * s, 11.0 * s, sub, 0);
+                y += 22.0;
+                match &o.kind {
+                    OptKind::Pick(ch, def) => {
+                        let cur = if o.key == "face" { it["face"].as_str().filter(|x| !x.is_empty()).unwrap_or(def).to_string() } else { it["opts"][o.key].as_str().unwrap_or(def).to_string() };
+                        let mut x = px + 14.0;
+                        for (j, (id, l)) in ch.iter().enumerate() {
+                            let w = p.width(l, 11.5 * s) / s + 22.0;
+                            if x + w > px + pw - 14.0 && x > px + 14.0 { x = px + 14.0; y += 34.0; }
+                            let on = cur == *id;
+                            Painter::pill(&mut pm, x * s, y * s, w * s, 28.0 * s, 14.0 * s, if on { text } else if e.hover == Some(Hit::OptPick(k, j)) { alpha(high, 1.0) } else { alpha(high, 0.7) });
+                            p.text_k(&mut pm, l, (x + 11.0) * s, (y + 14.0) * s, 11.5 * s, if on { card } else { text }, if on { 5 } else { 0 });
+                            local.push((x, y, w, 28.0, Hit::OptPick(k, j)));
+                            x += w + 6.0;
+                        }
+                        y += 34.0;
+                    }
+                    OptKind::Num { def, step, .. } => {
+                        let cur = it["opts"][o.key].as_f64().unwrap_or(*def);
+                        let t = if *step < 1.0 { format!("{:.0} %", cur * 100.0) } else { format!("{}", cur.round()) };
+                        for (dx, ic, h) in [(0.0, "remove", Hit::OptLess(k)), (110.0, "add", Hit::OptMore(k))] {
+                            Painter::pill(&mut pm, (px + 14.0 + dx) * s, y * s, 28.0 * s, 28.0 * s, 14.0 * s, if e.hover == Some(h) { high } else { alpha(high, 0.7) });
+                            glyph_f(p, &mut pm, ic, px + 28.0 + dx, y + 14.0, 15.0, text, s, false);
+                            local.push((px + 14.0 + dx, y, 28.0, 28.0, h));
+                        }
+                        let tw = p.width(&t, 12.0 * s) / s;
+                        p.text_k(&mut pm, &t, (px + 14.0 + 69.0 - tw / 2.0) * s, (y + 14.0) * s, 12.0 * s, text, 0);
+                        y += 34.0;
+                    }
+                }
+            }
+            // (its chips first, then the panel itself: a click on it reaches no widget behind)
+            hits.insert(0, (px, py, pw, ph, Hit::Panel));
+            for h in local.into_iter().rev() { hits.insert(0, h); }
         }
     }
     if name != e.focused { return hits; }

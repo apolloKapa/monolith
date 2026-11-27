@@ -92,6 +92,14 @@ fn color_opt(p: &Painter, v: &serde_json::Value, d: tiny_skia::Color) -> tiny_sk
 
 /// a widget's picture; returns its buttons' boxes (logical: x, y, w, h, which)
 pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &Spec, c: &Ctx) -> Vec<(f32, f32, f32, f32, u8)> {
+    let hits = paint_face(p, canvas, w, h, s, spec, c);
+    // (its opacity, set in the widget editor: the whole picture, premultiplied, times it)
+    let a = spec.opts["opacity"].as_f64().unwrap_or(1.0).clamp(0.05, 1.0);
+    if a < 0.999 { let k = (a * 256.0) as u16; for b in canvas.iter_mut() { *b = ((*b as u16 * k) >> 8) as u8; } }
+    hits
+}
+
+fn paint_face(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &Spec, c: &Ctx) -> Vec<(f32, f32, f32, f32, u8)> {
     canvas.fill(0);
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
     let (wf, hf) = (w as f32, h as f32);
