@@ -123,6 +123,7 @@ native_msg() {
         calendar|clock) "$(native_bin)" msg calendar ;;
         network|wifi) "$(native_bin)" msg network ;;
         music|media) "$(native_bin)" msg media ;;
+        wellbeing|screentime) "$(native_bin)" msg wellbeing ;;
         # (the rest of the hub's pages: in the Quickshell shell, as the native shell's helper)
         autostart) "$(native_bin)" msg settings software ;;
         *) "$(native_bin)" msg page "$(page_for "$1")" ;;

@@ -30,6 +30,9 @@ fn keep_last(m: &mut Map<String, Value>, n: usize) {
 fn fmt(s: u64) -> String { let (h, m) = (s / 3600, s % 3600 / 60); if h > 0 { format!("{h} h {m} min") } else { format!("{m} min") } }
 
 impl Wellbeing {
+    /// what's been counted (days, hours, apps' hours), up to now
+    pub fn data(&self) -> &Value { &self.data }
+
     pub fn load() -> Wellbeing {
         let data = std::fs::read_to_string(file()).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).filter(|v| v.is_object()).unwrap_or_else(|| json!({ "v": 2, "days": {}, "hours": {}, "appHours": {} }));
         Wellbeing { data, loaded: true, warned: Vec::new(), dirty: false }

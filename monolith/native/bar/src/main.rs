@@ -21,6 +21,7 @@ mod profiles;
 mod prefs_data;
 mod updates;
 mod wellbeing;
+mod wellpage;
 mod cava;
 mod cc;
 mod desk;
@@ -187,7 +188,8 @@ struct HubWin { p: Panel, hits: Vec<(f32, f32, f32, f32, cc::Hit)>, hover: Optio
     /// the Media page: its tab, the player's extras, the audio, the equaliser, the output list open,
     /// its controls and the one hovered, the cover's colour
     mp_tab: usize, mp_player: mediapage::Player, mp_sound: sound::Data, mp_eq: mediapage::Eq, mp_out_open: bool, mp_feed: Arc<AtomicBool>,
-    mp_hits: std::cell::RefCell<Vec<(f32, f32, f32, f32, mediapage::Hit)>>, mp_hover: Option<mediapage::Hit>, mp_tone: Option<(String, tiny_skia::Color)> }
+    mp_hits: std::cell::RefCell<Vec<(f32, f32, f32, f32, mediapage::Hit)>>, mp_hover: Option<mediapage::Hit>, mp_tone: Option<(String, tiny_skia::Color)>,
+    wb_back: i64, wb_data: serde_json::Value, wb_hits: std::cell::RefCell<Vec<(f32, f32, f32, f32, wellpage::Hit)>>, wb_hover: Option<wellpage::Hit> }
 
 /// the settings, open
 struct SetWin { p: Panel, st: prefs::Prefs, hits: Vec<(f32, f32, f32, f32, prefs::Hit)>, h: u32 }
@@ -791,7 +793,7 @@ fn main() {
             let m = match buf.trim() {
                 "launcher" => Ipc::List(launcher::Kind::Apps), "clipboard" => Ipc::List(launcher::Kind::Clipboard),
                 "emoji" => Ipc::List(launcher::Kind::Emoji), "power" => Ipc::List(launcher::Kind::Power), "keys" => Ipc::List(launcher::Kind::Keys), "windows" => Ipc::List(launcher::Kind::Windows),
-                "hub" => Ipc::Hub, "cc controls" => Ipc::Cc(0), "cc overview" => Ipc::Cc(1), "cc monitor" => Ipc::Cc(2), "cc gaming" => Ipc::Cc(3), "calendar" => Ipc::Cc(4), "network" => Ipc::Cc(5), "media" => Ipc::Cc(6), "lock" => Ipc::Lock, "wallpaper" | "wallpapers" => Ipc::Wallpapers, "settings" => Ipc::Settings,
+                "hub" => Ipc::Hub, "cc controls" => Ipc::Cc(0), "cc overview" => Ipc::Cc(1), "cc monitor" => Ipc::Cc(2), "cc gaming" => Ipc::Cc(3), "calendar" => Ipc::Cc(4), "network" => Ipc::Cc(5), "media" => Ipc::Cc(6), "wellbeing" => Ipc::Cc(7), "page wellbeing" => Ipc::Cc(7), "lock" => Ipc::Lock, "wallpaper" | "wallpapers" => Ipc::Wallpapers, "settings" => Ipc::Settings,
                 "brightness up" => Ipc::Brightness(bright::Ask::Up), "brightness down" => Ipc::Brightness(bright::Ask::Down),
                 // (`msg page <name>`, `msg settings <section>`: the Quickshell helper)
                 "wallpaper next" => Ipc::WallNext,
@@ -1299,6 +1301,8 @@ impl App {
     // ── the hub ──
 
     fn toggle_hub(&mut self, output: &wl_output::WlOutput) {
+        // (one or the other: Settings goes when the hub comes)
+        self.close_settings();
         if let Some(h) = &self.hub {
             let same = &h.p.output == output && h.p.closing.is_none();
             self.close_hub();
@@ -1320,7 +1324,7 @@ impl App {
             tab: 0, clips: Vec::new(), info: Vec::new(), disks: Vec::new(), pings: Vec::new(), ping_feed: Arc::new(AtomicBool::new(false)), hold: None, hint: None, month: 0,
             net: netpage::State::default(), net_data: netpage::Data::default(), net_feed: Arc::new(AtomicBool::new(false)), net_hits: std::cell::RefCell::new(Vec::new()), net_hover: None,
             mp_tab: 0, mp_player: mediapage::Player::default(), mp_sound: sound::Data::default(), mp_eq: mediapage::Eq::default(), mp_out_open: false, mp_feed: Arc::new(AtomicBool::new(false)),
-            mp_hits: std::cell::RefCell::new(Vec::new()), mp_hover: None, mp_tone: None });
+            mp_hits: std::cell::RefCell::new(Vec::new()), mp_hover: None, mp_tone: None , wb_back: 0, wb_data: serde_json::Value::Null, wb_hits: Default::default(), wb_hover: None });
         self.hub_feed.store(false, Ordering::Relaxed);
         self.hub_feed = Arc::new(AtomicBool::new(true));
         hub::watch(self.hub_tx.clone(), self.hub_feed.clone());
@@ -1391,7 +1395,7 @@ impl App {
         let mv = (h.tab == 6).then(|| mediapage::View { media: &self.media, pos: mpos.min(if self.media.len > 0.0 { self.media.len } else { f64::MAX }), art: self.media_art.as_ref().map(|a| &a.1),
             tone: h.mp_tone.as_ref().map_or(self.painter.colors.accent, |t| t.1), player: &h.mp_player, sound: &h.mp_sound, eq: &h.mp_eq, tab: h.mp_tab, lyrics: &self.lyrics, line: mline,
             levels: &self.levels, balance: mbal, out_open: h.mp_out_open, hover: h.mp_hover.as_ref() });
-        let view = cc::View { media: mv.map(|m| (m, &h.mp_hits)), net: (h.tab == 5).then_some((&h.net_data, &h.net, &h.net_hits, h.net_hover.as_ref())), month: h.month, hold: level, hint, data: &self.hub_data, dnd: self.dnd, hover: h.hover, drag: h.drag, brightness: self.brightness.unwrap_or(0.5), avatar: self.avatar.as_ref(), user: &user, date: &date, uptime: &h.uptime, layout: &layout, tab: h.tab, extra, gaming: &gaming, awake: self.awake, night: nightlight::NightLight::enabled(), recording: self.recording.as_ref().map(|(_, t)| t.elapsed().as_secs()) };
+        let view = cc::View { well: (h.tab == 7).then_some((&h.wb_data, h.wb_back, &self.app_names[..], h.wb_hover, &h.wb_hits)), media: mv.map(|m| (m, &h.mp_hits)), net: (h.tab == 5).then_some((&h.net_data, &h.net, &h.net_hits, h.net_hover.as_ref())), month: h.month, hold: level, hint, data: &self.hub_data, dnd: self.dnd, hover: h.hover, drag: h.drag, brightness: self.brightness.unwrap_or(0.5), avatar: self.avatar.as_ref(), user: &user, date: &date, uptime: &h.uptime, layout: &layout, tab: h.tab, extra, gaming: &gaming, awake: self.awake, night: nightlight::NightLight::enabled(), recording: self.recording.as_ref().map(|(_, t)| t.elapsed().as_secs()) };
         h.hits = cc::paint(&mut self.painter, canvas, w as u32, hh as u32, sc as f32, progress, &view);
         let s = h.p.layer.wl_surface();
         s.set_buffer_scale(sc);
@@ -1452,6 +1456,8 @@ impl App {
             h.net_feed = feed.clone();
             netpage::watch(self.net_tx.clone(), feed);
         }
+        // (Wellbeing: the screen time as counted till now, the day before…)
+        if t == 7 { h.wb_back = 0; h.wb_data = self.wellbeing.data().clone(); }
         let want = match t { 5 => cc::net_height(200.0), 6 => cc::media_height(!self.media.title.is_empty()), _ => cc::height(t) };
         let ww = cc::width(t);
         if t == 4 { h.month = 0; }
@@ -3032,6 +3038,13 @@ impl PointerHandler for App {
                             self.close_menu();
                         }
                     }
+                    else if on_hub && self.hub.as_ref().is_some_and(|h| h.tab == 7) {
+                        let hit = self.hub.as_ref().and_then(|h| h.wb_hits.borrow().iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4));
+                        match hit {
+                            Some(w) => { if let Some(h) = &mut self.hub { h.wb_back = match w { wellpage::Hit::Prev => (h.wb_back + 1).min(41), wellpage::Hit::Next => (h.wb_back - 1).max(0), wellpage::Hit::Today => 0 }; } self.draw_hub(); }
+                            None => { if let Some(hit) = self.hub_hit(x, y) { self.press_hub(hit, x); } }
+                        }
+                    }
                     else if on_hub && self.hub.as_ref().is_some_and(|h| h.tab == 6) {
                         let hit = self.hub.as_ref().and_then(|h| h.mp_hits.borrow().iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| (t.4.clone(), (t.0, t.1, t.2, t.3))));
                         match hit { Some((m, r)) => self.press_media(m, r, x, y), None => { if self.hub.as_ref().is_some_and(|h| h.mp_out_open) { if let Some(h) = &mut self.hub { h.mp_out_open = false; } self.draw_hub(); } else if let Some(hit) = self.hub_hit(x, y) { self.press_hub(hit, x); } } }
@@ -3140,6 +3153,10 @@ impl PointerHandler for App {
                 }
                 PointerEventKind::Motion { .. } | PointerEventKind::Enter { .. } => {
                     if let Some((i, x0, _)) = self.task_drag { if self.bars.iter().any(|b| b.layer.wl_surface().id() == id) { self.task_drag = Some((i, x0, (x - x0) as f32)); self.redraw_bars(); continue; } }
+                    if on_hub && self.hub.as_ref().is_some_and(|h| h.tab == 7) {
+                        let hit = self.hub.as_ref().and_then(|h| h.wb_hits.borrow().iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4));
+                        if let Some(h) = &mut self.hub { if h.wb_hover != hit { h.wb_hover = hit; self.draw_hub(); } }
+                    }
                     if on_polkit { if let Some(w) = &mut self.polkit_win { if w.hover != polkit_hit { w.hover = polkit_hit; self.draw_polkit(); } } }
                     if on_sound {
                         if let Some((lv, _)) = self.sound.as_ref().and_then(|w| w.drag) { if let Some(v) = self.sound_at(lv, x) { self.set_sound(lv, v, false); } continue; }
