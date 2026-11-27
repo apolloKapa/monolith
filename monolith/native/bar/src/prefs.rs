@@ -873,15 +873,9 @@ pub fn rows_of(v: &Value, niri: &serde_json::Map<String, Value>, page: &str) -> 
 }
 
 /// how many of a page's settings aren't native yet (its rows by title, less those drawn here)
-fn rest_of(page: &str) -> usize {
-    // (every page is native now: the old Settings it opened is gone)
-    let _ = page;
-    if true { return 0; }
-    // (the shortcuts pages are all native: every shortcut is a row of its own)
-    if page == "Keybinds" || page == "Display" || page == "MiniBars" || page == "WallPlaylist" { return 0; }
-    let native: Vec<&str> = crate::prefs_data::ROWS.iter().chain(CUSTOM.iter()).filter(|r| r.page == page).map(|r| r.title).collect();
-    let mut seen: Vec<&str> = Vec::new();
-    crate::prefs_data::INDEX.iter().filter(|(p, t, _)| *p == page && !native.contains(t) && { let new = !seen.contains(t); seen.push(t); new }).count()
+fn rest_of(_page: &str) -> usize {
+    // (every page is native: there's no old Settings left to send the rest to)
+    0
 }
 
 /// a page's place: (category, its tab: id, title, file)
