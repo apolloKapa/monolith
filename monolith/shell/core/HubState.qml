@@ -192,6 +192,8 @@ Singleton {
 
     // the dock editor, on a screen (Settings → Dock, `monolith dock`)
     property string dockEdit: ""
+    // Desktop mode's taskbar being arranged (hold an app a second): the screen it's on
+    property string taskEdit: ""
     function editDock(screen) { open = false; dockEdit = ""; dockEdit = target(screen); }
 
     // the control center's tab: controls | overview | monitor

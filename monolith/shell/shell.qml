@@ -50,6 +50,8 @@ ShellRoot {
     // (the start button's logo, picked: holding it, island/TaskStrip.qml)
     Lazy { id: logoL; when: HubState.dropScreen !== "" && HubState.dropKind === "logo"; linger: 400 }
     Variants { model: Helper.full ? (logoL.on ? Quickshell.screens : []) : []; LogoMenu {} }
+    Lazy { id: pinL; when: HubState.dropScreen !== "" && HubState.dropKind === "pinapps"; linger: 400 }
+    Variants { model: Helper.full ? (pinL.on ? Quickshell.screens : []) : []; PinMenu {} }
     Lazy { id: sysL; when: HubState.dropScreen !== "" && HubState.dropKind === "system"; linger: 400 }
     Variants { model: Helper.full ? (sysL.on ? Quickshell.screens : []) : []; SysDrop {} }
     Variants { model: Helper.full ? (Quickshell.screens) : []; Osd {} }

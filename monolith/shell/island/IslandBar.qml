@@ -104,6 +104,8 @@ Item {
         onPressAndHold: mouse => { if (bar.miniIndex >= 0 && mouse.button === Qt.LeftButton) HubState.miniEdit = bar.screenName; }
         onClicked: mouse => {
             if (HubState.open) { HubState.close(); return; }
+            // (arranging the taskbar: a click beside it is done, not the bar's menu)
+            if (HubState.taskEdit === bar.screenName) { if (HubState.dropKind === "pinapps") HubState.closeDrop(); HubState.taskEdit = ""; return; }
             const p = mapToItem(null, mouse.x, mouse.y);
             HubState.openBarMenu(bar.screenName, p.x, p.y, bar.miniIndex);
         }

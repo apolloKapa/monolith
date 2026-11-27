@@ -31,7 +31,7 @@ Grid {
     // its buttons: the bar's height, smaller when there are more apps than room (they'd run under
     // the bar's other modules)
     readonly property real fullCell: Math.max(28, Theme.islandH - 6)
-    readonly property real wantCell: { const n = Math.max(1, (withApps ? apps.length : 0) + (withStart ? 1 : 0)); return Math.floor(Math.max(24, Math.min(fullCell, ((host ? host.taskRoom : 1e6) - spacing * (n - 1)) / n))); }
+    readonly property real wantCell: { const n = Math.max(1, (withApps ? apps.length : 0) + (withStart ? 1 : 0) + (editing ? 2 : 0)); return Math.floor(Math.max(24, Math.min(fullCell, ((host ? host.taskRoom : 1e6) - spacing * (n - 1)) / n))); }
     // (smaller at once when there's no room, bigger only once there's clearly more: the room
     // changes by a pixel or two whenever a module's text does, the CPU's, the clock's, and the
     // icons resized with it)
@@ -43,6 +43,37 @@ Grid {
 
     // the dock's pinned apps, then the open ones that aren't
     readonly property var pinned: Store.get("dock.pinned", null) || Prefs.dockApps.map(a => ({ id: a.desktop_id, name: a.name, icon: a.icon }))
+
+    // ── arranging (hold an app a second): drag the pinned ones into another order, the cross takes
+    // one off, the pin keeps an open one, + adds apps (status/PinMenu.qml), the tick is done. (The
+    // dock's own editor can't be used here: the dock is inside the taskbar, with no input of its own)
+    readonly property bool editing: withApps && !!host && HubState.taskEdit !== "" && HubState.taskEdit === host.screenName
+    property int dragIndex: -1
+    property real dragD: 0
+    readonly property real step: cell + spacing
+    readonly property int dropIndex: dragIndex < 0 ? -1 : Math.max(0, Math.min(pinned.length - 1, Math.round(dragIndex + dragD / step)))
+    function shiftOf(i) {
+        const f = dragIndex, t = dropIndex;
+        if (f < 0 || i === f || i >= pinned.length) return 0;
+        if (f < t && i > f && i <= t) return -1;
+        if (f > t && i >= t && i < f) return 1;
+        return 0;
+    }
+    function savePinned(l) { Store.set("dock.pinned", l.map(a => ({ id: a.id, name: a.name, icon: a.icon }))); }
+    function movePinned(from, to) {
+        if (from < 0 || to < 0 || from === to) return;
+        const l = pinned.slice();
+        const it = l.splice(from, 1)[0];
+        l.splice(to, 0, it);
+        savePinned(l);
+    }
+    function unpin(app) { savePinned(pinned.filter(p => p.id !== app.id)); }
+    function pinApp(app) { if (!pinned.some(p => p.id === app.id)) savePinned(pinned.concat([app])); }
+    function startEdit() { HubState.closeDrop(); HubState.taskEdit = host.screenName; }
+    function endEdit() { dragIndex = -1; if (HubState.dropKind === "pinapps") HubState.closeDrop(); HubState.taskEdit = ""; }
+    // (Desktop mode going off, or the hub opening: done)
+    Connections { target: HubState; function onOpenChanged() { if (HubState.open && strip.editing) strip.endEdit(); } }
+    Connections { target: Desk; function onOnChanged() { if (!Desk.on && strip.editing) strip.endEdit(); } }
     readonly property var apps: {
         const out = pinned.map(a => ({ id: a.id, name: a.name, icon: a.icon, pinned: true }));
         const known = out.map(a => Desk.appKey(a.id));
@@ -145,12 +176,55 @@ Grid {
             readonly property var wins: strip.windowsOf(modelData.id)
             readonly property bool focused: wins.some(w => w.id === Niri.focusedWindowId)
             readonly property bool allMin: wins.length > 0 && wins.every(w => Desk.isMin(w))
+            required property int index
+            readonly property bool isPinned: modelData.pinned === true
             width: strip.cell; height: strip.cell
             radius: Theme.corner(height, 4)
-            color: focused ? Theme.selected : (hovered ? Theme.containerHigh : "transparent")
+            color: strip.editing && strip.dragIndex === index ? Theme.containerHigh : (focused && !strip.editing ? Theme.selected : (hovered ? Theme.containerHigh : "transparent"))
             Behavior on color { ColorAnimation { duration: Theme.fastMs } }
-            onClicked: strip.activate(modelData)
+            z: strip.dragIndex === index ? 10 : 0
+            // (while arranging: the one dragged follows the pointer, the others make room)
+            transform: Translate {
+                readonly property real d: strip.dragIndex === app.index ? strip.dragD : strip.shiftOf(app.index) * strip.step
+                x: strip.vertical ? 0 : d
+                y: strip.vertical ? d : 0
+                Behavior on x { enabled: strip.dragIndex !== app.index; NumberAnimation { duration: Theme.ms(160); easing.type: Easing.OutCubic } }
+                Behavior on y { enabled: strip.dragIndex !== app.index; NumberAnimation { duration: Theme.ms(160); easing.type: Easing.OutCubic } }
+            }
+            // held a second: arranging (the press that did it isn't a click as well)
+            property bool held: false
+            Timer { id: appHold; interval: 1000; onTriggered: { if (!app.pressed) return; app.held = true; strip.startEdit(); } }
+            onPressedChanged: { if (pressed && !strip.editing) { held = false; appHold.restart(); } else appHold.stop(); }
+            onClicked: { if (held) { held = false; return; } if (!strip.editing) strip.activate(modelData); }
+            // arranging: drag a pinned one along the bar
+            MouseArea {
+                z: 4
+                anchors.fill: parent
+                enabled: strip.editing && app.isPinned
+                preventStealing: true
+                cursorShape: strip.dragIndex === app.index ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                property real from: 0
+                onPressed: mouse => { const p = mapToItem(strip, mouse.x, mouse.y); from = strip.vertical ? p.y : p.x; strip.dragD = 0; strip.dragIndex = app.index; }
+                onPositionChanged: mouse => { if (!pressed) return; const p = mapToItem(strip, mouse.x, mouse.y); strip.dragD = (strip.vertical ? p.y : p.x) - from; }
+                onReleased: { const f = strip.dragIndex, t = strip.dropIndex; strip.dragIndex = -1; strip.dragD = 0; strip.movePinned(f, t); }
+                onCanceled: { strip.dragIndex = -1; strip.dragD = 0; }
+            }
+            // arranging: the cross (a pinned one off the bar) or the pin (an open one kept)
+            SmoothRect {
+                smoothing: 0
+                z: 6
+                visible: scale > 0.01
+                scale: strip.editing && strip.dragIndex !== app.index ? 1 : 0
+                Behavior on scale { NumberAnimation { duration: Theme.shortMs; easing.type: Easing.OutBack; easing.overshoot: 2 } }
+                width: Math.round(strip.cell * 0.4); height: width
+                x: app.width - width + 2; y: -2
+                radius: Theme.rnd(width / 2)
+                color: app.isPinned ? Theme.danger : Theme.accent
+                Icon { anchors.centerIn: parent; name: app.isPinned ? "close" : "push_pin"; size: Math.round(parent.width * 0.7); filled: true; color: app.isPinned ? Theme.card : Theme.onAccent }
+                MouseArea { anchors.fill: parent; anchors.margins: -3; cursorShape: Qt.PointingHandCursor; onClicked: app.isPinned ? strip.unpin(app.modelData) : strip.pinApp({ id: app.modelData.id, name: app.modelData.name, icon: app.modelData.icon }) }
+            }
             onRightClicked: {
+                if (strip.editing) return;
                 const p = strip.host.edgePoint(app);
                 HubState.toggleTask(modelData, strip.host.screenName, p.x, p.y);
             }
@@ -192,5 +266,24 @@ Grid {
                 }
             }
         }
+    }
+
+    // arranging: add apps, and done
+    Pressable {
+        id: addBtn
+        visible: strip.editing
+        width: strip.cell; height: strip.cell
+        radius: Theme.corner(height, 4)
+        color: HubState.dropKind === "pinapps" && HubState.dropScreen !== "" ? Theme.accentContainer : (hovered ? Theme.containerHigh : "transparent")
+        onClicked: { const p = strip.host.edgePoint(addBtn); HubState.toggleDrop("pinapps", strip.host.screenName, p.x, p.y); }
+        Icon { anchors.centerIn: parent; name: "add"; size: Math.round(strip.cell * 0.5); color: Theme.text }
+    }
+    Pressable {
+        visible: strip.editing
+        width: strip.cell; height: strip.cell
+        radius: Theme.corner(height, 4)
+        color: Theme.accent; ink: Theme.onAccent
+        onClicked: strip.endEdit()
+        Icon { anchors.centerIn: parent; name: "check"; size: Math.round(strip.cell * 0.5); color: Theme.onAccent }
     }
 }
