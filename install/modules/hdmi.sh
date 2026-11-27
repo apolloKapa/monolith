@@ -89,6 +89,7 @@ _arch_patched_build() {
     pkgver_inst="${full%-*}"; pkgver_inst="${pkgver_inst#*:}"
     tag="$pkgver_inst-${rel%%.*}"
     build="${XDG_CACHE_HOME:-"$HOME/.cache"}/monolith-$pn"
+    local cargo_cache="${XDG_CACHE_HOME:-"$HOME/.cache"}/monolith-build/$pn-target"
     log="$HOME/.local/state/monolith/$pn-patched-build.log"
     rm -rf "$build"
     echo -e "\n\e[36m[ INFO ]\e[0m Building $pn $full with $what (the log: $log)"
@@ -122,7 +123,10 @@ done
 [ "\$pkgver" = "$pkgver_inst" ] && pkgrel="$rel"
 prepare() {
 	if declare -f _arch_prepare >/dev/null; then (cd "\$srcdir" && _arch_prepare) || return 1; fi
-	cd "\$srcdir/\${_archive:-\$pkgname-\$pkgver}"$applies
+	cd "\$srcdir/\${_archive:-\$pkgname-\$pkgver}"$applies || return 1
+	# (a Rust package's build folder kept between builds: an update, or patching again, compiles
+	# only what changed instead of every crate)
+	if [ -f Cargo.toml ]; then mkdir -p "$cargo_cache" && rm -rf target && ln -s "$cargo_cache" target; fi
 }
 PKGBUILD_END
     # (--nocheck: niri's test suite takes long and isn't what changed; no --needed: it's the
@@ -134,7 +138,19 @@ PKGBUILD_END
     local need=() f pkgs=()
     mapfile -t need < <(cd "$build" && makepkg --printsrcinfo 2>/dev/null | awk -F' = ' '/^\t(make|check)?depends = /{print $2}' | sed 's/[<>=].*//' | sort -u)
     [ ${#need[@]} -gt 0 ] && { pm_pacman_install "${need[@]}" || true; }
-    if (set -o pipefail; cd "$build" && makepkg --noconfirm --nocheck -f 2>&1 | tee "$log"); then
+    # Faster than Arch's own settings (the build is for this PC, not a repo): no debug package or
+    # debug info, every core, no link-time optimisation. Rust's release profile likewise (niri's own
+    # has thin LTO and line tables: the final link was most of the wait)
+    cat > "$build/monolith-makepkg.conf" <<'CONF_END'
+source /etc/makepkg.conf
+[ -f "$HOME/.makepkg.conf" ] && source "$HOME/.makepkg.conf"
+_o=(); for _x in "${OPTIONS[@]}"; do case "$_x" in debug|!debug|lto|!lto) ;; *) _o+=("$_x") ;; esac; done
+OPTIONS=("${_o[@]}" !debug !lto)
+MAKEFLAGS="-j$(nproc)"
+DEBUG_RUSTFLAGS=""
+CONF_END
+    if (set -o pipefail; cd "$build" && CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_DEBUG=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
+            makepkg --config "$build/monolith-makepkg.conf" --noconfirm --nocheck -f 2>&1 | tee "$log"); then
         for f in "$build"/*.pkg.tar.*; do
             case "$f" in *-debug-*|*.sig) ;; *) [ -f "$f" ] && pkgs+=("$f") ;; esac
         done

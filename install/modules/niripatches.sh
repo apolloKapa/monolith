@@ -62,6 +62,23 @@ install_niri_patches() {
         [ -f "$p" ] || { echo -e "  ${C_YELLOW}niri patches:${RESET} ${p##*/} is missing from this copy of Monolith"; missing=1; }
     done
     [ "$missing" = 0 ] || return 0
+    # what they're for, and that it takes a while (it's a build of niri from source)
+    echo -e "\n  ${C_CYAN:-}Monolith's niri patches${RESET:-} add what niri doesn't do by itself:"
+    for p in "${patches[@]}"; do
+        case "${p##*/}" in
+            niri-minimize.patch) echo "    • minimise buttons work (an app's own, and the taskbar's), X11 apps' too" ;;
+            niri-move-across-monitors.patch) echo "    • a window dragged from one screen to another shows on both on the way" ;;
+            niri-drag-edges.patch) echo "    • a window dragged to a screen's edge or corner is tiled there (Desktop mode)" ;;
+            niri-move-shrink.patch) echo "    • a window shrinks a little while it's dragged, and grows back as it's let go" ;;
+            niri-underscan.patch) echo "    • HDMI scaling: the picture shrunk to fit a TV that cuts off its edges" ;;
+        esac
+    done
+    echo -e "  ${C_YELLOW:-}niri is built from source with them: this can take a while (10 minutes or more"
+    if [ "$PM_NAME" = pacman ]; then
+        echo -e "  the first time, longer on a slower PC; later rebuilds reuse what's built and are quicker).${RESET:-}"
+    else
+        echo -e "  on a fast PC, longer on a slower one).${RESET:-}"
+    fi
     # (niri only when it's missing some: the satellite can be the one left)
     if ! { { [ "${OPT_NIRI_EXTRAS:-false}" != true ] || niri_extras_patched; } && { ! niri_hdmi_wanted || hdmi_patched; }; }; then
         case "$PM_NAME" in
@@ -108,6 +125,15 @@ _gentoo_user_patch_build() {
             added+=("$dir/${p##*/}")
         fi
     done
+    # (faster than its own release profile: no link-time optimisation or debug info; the build is
+    # for this PC. Portage's per-package environment, so only these packages get it)
+    local envf pkgenv
+    if envf="$(portage_conf_file env monolith-fast-rust.conf)" && pkgenv="$(portage_conf_file package.env monolith)"; then
+        printf '%s\n' "# Written by the Monolith installer: its patched Rust packages built faster (no LTO or debug info)." \
+            'CARGO_PROFILE_RELEASE_LTO="false"' 'CARGO_PROFILE_RELEASE_DEBUG="false"' 'CARGO_PROFILE_RELEASE_CODEGEN_UNITS="16"' | sudo tee "$envf" >/dev/null
+        sudo touch "$pkgenv"
+        sudo grep -qx "$cat/$pn monolith-fast-rust.conf" "$pkgenv" 2>/dev/null || echo "$cat/$pn monolith-fast-rust.conf" | sudo tee -a "$pkgenv" >/dev/null
+    fi
     # (~: that version at any revision, the installed one being -r1 say)
     if ! sudo emerge --oneshot --ask=n "~$cat/$pn-$ver"; then
         # (patches that don't fit this version: the ones put there now taken out again)

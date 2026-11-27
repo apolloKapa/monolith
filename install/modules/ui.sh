@@ -614,6 +614,9 @@ run_installer_ui() {
         menu_add item "HDMI scaling for TVs" "$(v_on "$OPT_HDMI")" \
             "For a TV that cuts off the edges of the picture: rebuilds $(hdmi_target) with Monolith's patch, then Settings → Displays can shrink the picture to fit." hdmi
         if [ "$DESKTOP" != hyprland ]; then
+            menu_add text "  niri extras add what niri lacks for Desktop mode: minimise buttons, windows"
+            menu_add text "  tiled when dragged to an edge, shown on both screens while dragged across."
+            menu_add text "  niri is built from source for them: the first build can take 10+ minutes."
             menu_add item "niri extras" "$(v_on "$OPT_NIRI_EXTRAS")" \
                 "Minimise buttons (X11 apps' too), windows tiled when dragged to a screen's edge, drawn on both screens while dragged across: rebuilds niri and xwayland-satellite with Monolith's patches." niriextras
         fi
