@@ -218,8 +218,8 @@ case "$1" in
     search) ipc hub search "$2" ;;
     settings) ipc settings open "${2:-appearance}" ;;
     appimages) ipc appimages open ;;
-    # (the native shell has no lock screen yet: swaylock's)
-    lock) if native_on && [ -n "$(pgrep -u "$(id -u)" -x monolith-bar)" ]; then exec swaylock -f -c 000000; else ipc lock lock; fi ;;
+    # (the native shell's own lock screen when it's the one running)
+    lock) if native_on && [ -n "$(pgrep -u "$(id -u)" -x monolith-bar)" ]; then "$(native_bin)" msg lock; else ipc lock lock; fi ;;
     # the native shell (experimental): on runs it instead of the Quickshell shell, off goes back
     native)
         case "$2" in

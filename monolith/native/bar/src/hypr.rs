@@ -99,3 +99,13 @@ pub fn focus_workspace(id: u64) {
         }
     });
 }
+
+/// the monitors off (idle) or on again
+pub fn screens(on: bool) {
+    std::thread::spawn(move || {
+        let classic = ask(if on { "dispatch dpms on" } else { "dispatch dpms off" });
+        if classic.map(|r| r.trim() == "ok") != Some(true) {
+            let _ = ask(&format!("dispatch hl.dsp.dpms({{ action = \"{}\" }})", if on { "enable" } else { "disable" }));
+        }
+    });
+}
