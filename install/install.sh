@@ -75,6 +75,7 @@ source "$MODULES_DIR/pm.sh"
 source "$MODULES_DIR/deps.sh"
 source "$MODULES_DIR/service.sh"
 source "$MODULES_DIR/deploy.sh"
+source "$MODULES_DIR/native.sh"
 source "$MODULES_DIR/niri.sh"
 source "$MODULES_DIR/pam.sh"
 source "$MODULES_DIR/sddm.sh"
@@ -164,9 +165,17 @@ SHELL_WAS_RUNNING=false
 # this shell, or (on an older install) the classic one
 pgrep -f 'quickshell -p [^ ]*/shell/shell\.qml' >/dev/null && SHELL_WAS_RUNNING=true
 pgrep -f 'quickshell -p [^ ]*/quickshell/Shell\.qml' >/dev/null && SHELL_WAS_RUNNING=true
+# the native shell (beta) too: its keeper first, so its going isn't taken for a crash; started
+# again at the end, the new build
+if native_running; then
+    SHELL_WAS_RUNNING=true
+    pkill -u "$(id -u)" -f '^(/bin/)?sh [^ ]*/monolith native-run$' 2>/dev/null || true
+    pkill -u "$(id -u)" -x monolith-bar 2>/dev/null || true
+fi
 pkill -f 'quickshell -p [^ ]*/shell/shell\.qml' 2>/dev/null || true
 command -v monolithd >/dev/null 2>&1 && monolithd stop >/dev/null 2>&1 || true
 deploy_shell "$PROJECT_ROOT"
+install_native "$PROJECT_ROOT" || true
 ensure_local_bin_path
 install_desktop_entry "$PROJECT_ROOT"
 deploy_dotfiles_extras "$PROJECT_ROOT"

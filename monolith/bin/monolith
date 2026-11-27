@@ -19,6 +19,7 @@
 #   monolith set <setting> <json> | get <setting>
 #   monolith installer [--update]                 update Monolith, or change the install's choices
 #   monolith migrate                              point an older niri config at this shell
+#   monolith native on [--force] | off | check    the native shell (beta) instead of Quickshell
 # Works on niri and on Hyprland (start it from hyprland.conf: exec-once = monolith start --login).
 here=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 qml="$here/shell/shell.qml"
@@ -29,7 +30,9 @@ shots="$HOME/Pictures/Screenshots"
 # (niri started without systemd, from a bash whose .bashrc stops at its first line when not interactive)
 case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) PATH="$HOME/.local/bin:$PATH"; export PATH ;; esac
 
-ipc() { quickshell ipc -p "$qml" call "$@"; }
+qs_ipc() { quickshell ipc -p "$qml" call "$@"; }
+# (with the native shell running, what's meant for the shell goes to it: see native_ipc)
+ipc() { if native_up; then native_ipc "$@"; else qs_ipc "$@"; fi; }
 # Every running copy of the shell (an installed one, a checkout), by pid. Not only by command
 # line: after a crash Quickshell starts itself again as plain "quickshell", with no "-p …", and a
 # search for "quickshell -p …/shell.qml" no longer finds it. `monolith restart` then left that one
@@ -40,6 +43,7 @@ shell_pids() {
         pgrep -f 'quickshell -p [^ ]*/shell/shell\.qml'
         quickshell list --all 2>/dev/null | awk '/Process ID:/ { pid = $3 } /Config path:/ && /\/shell\/shell\.qml$/ { print pid }'
         pgrep -u "$(id -u)" -x monolith-bar
+        pgrep -u "$(id -u)" -f '^/bin/sh [^ ]*/monolith native-run$|^sh [^ ]*/monolith native-run$'
     } | sort -un
 }
 # The native shell (experimental: monolith/native/bar, no Quickshell): `monolith native on|off`.
@@ -52,6 +56,54 @@ native_bin() {
     return 1
 }
 native_on() { [ "$(cat "$native_flag" 2>/dev/null)" = on ] && native_bin >/dev/null; }
+native_up() { native_on && [ -n "$(pgrep -u "$(id -u)" -x monolith-bar)" ]; }
+# the shell's commands, with the native shell running: Settings and the hub's pages open in the
+# Quickshell shell as its helper (it starts one, gone again when it closes), settings are read and
+# written by it; anything else is said not to be there yet
+native_ipc() {
+    case "$1 $2" in
+        "settings open") "$(native_bin)" msg settings "${3:-appearance}" ;;
+        "hub toggle"|"hub open") "$(native_bin)" msg page "${3:-search}" ;;
+        "hub search") "$(native_bin)" msg launcher ;;
+        "hub close") ;;
+        "store set") "$(native_bin)" set "$3" "$4" ;;
+        "store get") "$(native_bin)" get "$3" ;;
+        "lock lock") "$(native_bin)" msg lock ;;
+        "wallpaper next") "$(native_bin)" msg wallpaper next ;;
+        brightness\ *) case "$2" in up|down) "$(native_bin)" msg "brightness $2" ;; set) "$(native_bin)" msg "brightness $3" ;; *) return 1 ;; esac ;;
+        *) notify-send -a Monolith "Not in the native shell yet" "\"$1 $2\" needs the Quickshell shell: monolith native off brings it back"; return 1 ;;
+    esac
+}
+# The native shell, kept running: it crashing three times in two minutes (the compositor still
+# there) brings the Quickshell shell back, says so, and leaves the native shell off until
+# `monolith native on`. A stop (monolith stop/restart) ends this first, so it isn't taken for one
+native_run() {
+    b=$(native_bin) || exit 1
+    child=""
+    trap '[ -n "$child" ] && kill "$child" 2>/dev/null; exit 0' TERM INT HUP
+    fails=""
+    while :; do
+        t0=$(date +%s)
+        "$b" & child=$!
+        wait "$child"; code=$?
+        child=""
+        # (the session ending: nothing to come back to)
+        compositor_alive || exit 0
+        [ "$code" = 0 ] && exit 0
+        now=$(date +%s)
+        fails=$(for f in $fails $now; do [ $((now - f)) -lt 120 ] && echo "$f"; done)
+        if [ "$(echo "$fails" | wc -w)" -ge 3 ]; then
+            echo crashed > "$native_flag"
+            notify-send -a Monolith -u critical "The native shell stopped working" "Monolith went back to the Quickshell shell. monolith native on tries the native one again" 2>/dev/null
+            exec "$0" start
+        fi
+        # (a crash at once again: a moment before the next try)
+        [ $((now - t0)) -lt 5 ] && sleep 2
+    done
+}
+compositor_alive() {
+    if on_hyprland; then hyprctl version >/dev/null 2>&1; else niri msg version >/dev/null 2>&1; fi
+}
 # a menu by its keybind name, in the native shell: what it has, and a word about the rest
 native_msg() {
     case "$1" in
@@ -63,8 +115,14 @@ native_msg() {
         settings) "$(native_bin)" msg settings ;;
         switcher|overview|windows) "$(native_bin)" msg windows ;;
         wallpaper|wallpapers) "$(native_bin)" msg wallpaper ;;
-        quick|system|dashboard|volume|audio|sound|network|controlcenter|notifications|notifs|music|media) "$(native_bin)" msg hub ;;
-        *) notify-send -a Monolith "Not in the native shell yet" "\"$1\" is still the Quickshell shell's: monolith native off brings it back" ;;
+        quick|system|dashboard|controlcenter) "$(native_bin)" msg hub ;;
+        volume|audio|sound|notifications|notifs) "$(native_bin)" msg hub ;;
+        calendar|clock) "$(native_bin)" msg calendar ;;
+        network|wifi) "$(native_bin)" msg network ;;
+        music|media) "$(native_bin)" msg media ;;
+        # (the rest of the hub's pages: in the Quickshell shell, as the native shell's helper)
+        autostart) "$(native_bin)" msg settings software ;;
+        *) "$(native_bin)" msg page "$(page_for "$1")" ;;
     esac
 }
 running() { [ -n "$(shell_pids)" ]; }
@@ -80,9 +138,9 @@ renderer() { echo "${QSG_RHI_BACKEND:-opengl}"; }
 start() {
     running && return
     if native_on; then
-        b=$(native_bin)
-        if on_hyprland; then setsid -f "$b" >/dev/null 2>&1 < /dev/null
-        else niri msg action spawn -- "$b"; fi
+        self=$(readlink -f "$0")
+        if on_hyprland; then setsid -f sh "$self" native-run >/dev/null 2>&1 < /dev/null
+        else niri msg action spawn -- sh "$self" native-run; fi
         return
     fi
     rhi=$(renderer)
@@ -103,6 +161,8 @@ start() {
 # any copy of the shell (an installed one, a checkout)
 # (its own helpers first: watchers it started kept running once it had gone, one more each restart)
 stop() {
+    # (the native shell's keeper first, so the native shell's going isn't taken for a crash)
+    pkill -u "$(id -u)" -f '^(/bin/)?sh [^ ]*/monolith native-run$' 2>/dev/null
     for p in $(shell_pids); do pkill -P "$p" 2>/dev/null; kill "$p" 2>/dev/null; done
 }
 
@@ -208,7 +268,7 @@ case "$1" in
         ;;
     msg)
         name="$3"
-        if native_on && [ -n "$(pgrep -u "$(id -u)" -x monolith-bar)" ]; then native_msg "$name"; exit; fi
+        if native_up; then native_msg "$name"; exit; fi
         case "$name" in
             emoji) ipc hub search ":" ;;
             autohide) ipc status toggle ;;
@@ -223,10 +283,11 @@ case "$1" in
     desk) ipc desk "${2:-maximize}" 2>/dev/null \
             || { niri msg -j focused-window | jq -e .is_floating >/dev/null && niri msg action toggle-window-floating; niri msg action maximize-column; } ;;
     search) ipc hub search "$2" ;;
-    settings) if native_on && [ -n "$(pgrep -u "$(id -u)" -x monolith-bar)" ]; then "$(native_bin)" msg settings; else ipc settings open "${2:-appearance}"; fi ;;
+    settings) ipc settings open "${2:-appearance}" ;;
     appimages) ipc appimages open ;;
     # (the native shell's own lock screen when it's the one running)
-    lock) if native_on && [ -n "$(pgrep -u "$(id -u)" -x monolith-bar)" ]; then "$(native_bin)" msg lock; else ipc lock lock; fi ;;
+    lock) ipc lock lock ;;
+    native-run) native_run ;;
     # the native shell (experimental): on runs it instead of the Quickshell shell, off goes back
     native)
         case "$2" in
@@ -234,7 +295,20 @@ case "$1" in
                 src="$here/native/bar/target/release/monolith-bar"
                 [ -x "$src" ] || src="$HOME/dotfiles/monolith/native/bar/target/release/monolith-bar"
                 if [ -x "$src" ]; then mkdir -p "$HOME/.local/bin"; install -m755 "$src" "$HOME/.local/bin/monolith-bar"; fi
-                native_bin >/dev/null || { echo "The native shell isn't built: cd monolith/native/bar && cargo build --release"; exit 1; }
+                # (not there yet: this version's release build, as the installer gets it)
+                if ! native_bin >/dev/null; then
+                    mods="$here/install/modules"; [ -f "$mods/native.sh" ] || mods="$here/../install/modules"
+                    if [ -f "$mods/native.sh" ]; then
+                        echo "Downloading the native shell..."
+                        bash -c '. "$1/../source.env" 2>/dev/null; REPO_SLUG="${REPO_SLUG:-apolloKapa/monolith}"; BIN_DIR="$HOME/.local/bin"
+                            . "$1/native.sh"; native_download "$(xargs < "$2/version.txt")"' _ "$mods" "$here"
+                    fi
+                fi
+                native_bin >/dev/null || { echo "The native shell isn't installed and there's no build of it for this version: cd monolith/native/bar && cargo build --release"; exit 1; }
+                # (your settings, checked: what it doesn't draw yet is listed; --force goes anyway)
+                if ! "$(native_bin)" check; then
+                    case " $* " in *" --force "*) echo "(--force: on all the same)" ;; *) echo "Not switched: monolith native on --force switches anyway"; exit 1 ;; esac
+                fi
                 mkdir -p "$(dirname "$native_flag")"; echo on > "$native_flag"
                 echo "Native shell on: restarting into it (monolith native off to go back)"
                 exec "$0" restart ;;
@@ -242,12 +316,15 @@ case "$1" in
                 echo off > "$native_flag" 2>/dev/null
                 echo "Native shell off: back to the Quickshell shell"
                 exec "$0" restart ;;
-            *) if native_on; then echo "on ($(native_bin))"; else echo off; fi ;;
+            check) b=$(native_bin) || { echo "The native shell isn't installed"; exit 1; }; exec "$b" check ${3:+"$3"} ;;
+            *) if native_on; then echo "on ($(native_bin))"
+               elif [ "$(cat "$native_flag" 2>/dev/null)" = crashed ]; then echo "off (it crashed; monolith native on tries again)"
+               else echo off; fi ;;
         esac ;;
     welcome) ipc welcome open ;;
     screenshot)
         # (the native shell has no capture overlay: niri's own screenshot tool, Hyprland's grim and slurp)
-        if native_on && [ -n "$(pgrep -u "$(id -u)" -x monolith-bar)" ]; then
+        if native_up; then
             case " $* " in *" --full "*) full=1 ;; *) full=0 ;; esac
             if ! on_hyprland; then [ $full = 1 ] && exec niri msg action screenshot-screen; exec niri msg action screenshot; fi
             mkdir -p "$shots"; f="$shots/Screenshot from $(date '+%Y-%m-%d %H-%M-%S').png"
@@ -273,7 +350,7 @@ case "$1" in
         ;;
     # screen brightness: a laptop's backlight, or each monitor's own over DDC/CI (core/Brightness)
     brightness)
-        if native_on && [ -n "$(pgrep -u "$(id -u)" -x monolith-bar)" ]; then "$(native_bin)" msg "brightness ${2:-up}"; exit; fi
+        if native_up; then "$(native_bin)" msg "brightness ${2:-up}"; exit; fi
         case "$2" in
             up|down) ipc brightness "$2" ;;
             ''|get) ipc brightness get ;;
