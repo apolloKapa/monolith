@@ -2111,6 +2111,33 @@ impl App {
         if buffer.attach_to(surf).is_ok() { p.layer.commit(); }
     }
 
+    /// the weather's place: a city by name (Open-Meteo's geocoding, its first match), or (None) from
+    /// your connection (ipwho.is): on a thread, said when found
+    fn find_place(&mut self, city: Option<String>) {
+        std::thread::spawn(move || {
+            let url = match &city {
+                Some(q) if !q.trim().is_empty() => {
+                    let enc: String = q.trim().bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+                    format!("https://geocoding-api.open-meteo.com/v1/search?count=1&language=en&name={enc}")
+                }
+                Some(_) => return,
+                None => "https://ipwho.is/?fields=city,latitude,longitude,timezone".to_string(),
+            };
+            let out = std::process::Command::new("curl").args(["-sf", "--proto", "=https", "--tlsv1.2", "--max-time", "10", &url]).output().map(|o| o.stdout).unwrap_or_default();
+            let v: serde_json::Value = serde_json::from_slice(&out).unwrap_or_default();
+            let place = if city.is_some() {
+                v["results"].get(0).map(|r| serde_json::json!({ "city": r["name"], "latitude": r["latitude"], "longitude": r["longitude"], "timezone": r["timezone"].as_str().unwrap_or("auto") }))
+            } else {
+                v.get("latitude").map(|_| serde_json::json!({ "city": v["city"], "latitude": v["latitude"], "longitude": v["longitude"], "timezone": v["timezone"]["id"].as_str().unwrap_or("auto") }))
+            };
+            let msg = match place {
+                Some(p) => { let name = p["city"].as_str().unwrap_or("").to_string(); settings::write("weather.location", p); format!("The weather's place: {name}") }
+                None => "Couldn't find that place".into(),
+            };
+            let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Weather", &msg]).spawn();
+        });
+    }
+
     /// a screen recording: an area picked (slurp), then wf-recorder to ~/Videos/Recordings; again: stopped
     fn toggle_recording(&mut self) {
         if let Some((c, _)) = &self.recording { unsafe { libc::kill(c.id() as i32, libc::SIGINT); } return; }
@@ -2415,6 +2442,13 @@ impl App {
                     "software.appimages" | "sounds.customDir" => { let h = std::env::var("HOME").unwrap_or_default(); let t = value.as_str().unwrap_or("").trim().to_string(); if let Some(r) = t.strip_prefix('~') { format!("{h}{r}").into() } else { t.into() } }
                     _ => value,
                 };
+                // (the microphone's level, an icon pack, a city: not settings of Monolith's own)
+                if key == "wpctl:source" { let _ = std::process::Command::new("wpctl").args(["set-volume", "@DEFAULT_AUDIO_SOURCE@", &format!("{:.2}", value.as_f64().unwrap_or(1.0))]).status(); if let Some(w) = &mut self.settings_win { w.st.refresh(); } self.draw_settings(); return; }
+                if key == "icons:theme" {
+                    if let (Some(d), Some(name)) = (makepal::shell_dir(), value.as_str()) { if !name.is_empty() { let _ = std::process::Command::new("sh").arg(d.join("scripts/icon_theme.sh")).arg(name).status(); } }
+                    if let Some(w) = &mut self.settings_win { w.st.refresh(); } self.draw_settings(); return;
+                }
+                if key == "weather:city" { if let Some(q) = value.as_str() { self.find_place(Some(q.to_string())); } return; }
                 // (a screen's bar or dock: the list of screens without one)
                 if let Some((which, name)) = key.strip_prefix("hide:").and_then(|k| k.split_once('|')) {
                     let list_key = if which == "bar" { "bar.hiddenScreens" } else { "dock.hiddenScreens" };
@@ -2459,6 +2493,7 @@ impl App {
                     "wallpaper.pick" => { self.close_settings(); if let Some(o) = out { self.toggle_picker(&o); } return; }
                     "wallpaper.next" => { let sc: Vec<String> = self.bars.iter().map(|b| b.name.clone()).collect(); self.playlist.next_now(&sc); }
                     "lock" => { self.close_settings(); self.lock_now(); return; }
+                    "location.ip" => { self.find_place(None); }
                     "keys" => { self.close_settings(); if let Some(o) = out { self.toggle_launcher(&o, launcher::Kind::Keys); } return; }
                     "appimages" => { self.close_settings(); if let Some(o) = out { self.toggle_appimages(&o); } return; }
                     "fastfetch.new" => { if let Some(d) = makepal::shell_dir() { let _ = std::process::Command::new("python3").arg(d.join("scripts/fastfetch.py")).arg("new").spawn(); } }

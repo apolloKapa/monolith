@@ -45,6 +45,8 @@ pub enum Ctl {
     Field { placeholder: &'static str },
     /// a button: what it does is the shell's (`Act`)
     Button { label: &'static str, act: &'static str },
+    /// words only (how to do something, from a keybind…)
+    Info,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -230,6 +232,17 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Appearance", key: "niri:cursor|xcursor-size", def: Lit::N(24.0), icon: "mouse", title: "Cursor", desc: "Its size", ctl: Ctl::Number { from: 16.0, to: 96.0, step: 4.0, scale: 1.0, unit: "px", zero: "" }, show: Show::Niri },
     Row { page: "Profiles", key: "", def: Lit::Null, icon: "upload_file", title: "Back up to a file", desc: "All your Monolith settings in one .json (to keep, or to take to another PC)", ctl: Ctl::Button { label: "Save…", act: "profile.export" }, show: Show::Always },
     Row { page: "Profiles", key: "", def: Lit::Null, icon: "restore_page", title: "Bring back from a file", desc: "A backup, a profile or a next.json. What you have now is saved as a profile first", ctl: Ctl::Button { label: "Open…", act: "profile.import" }, show: Show::Always },
+    Row { page: "DesktopMode", key: "", def: Lit::Null, icon: "minimize", title: "Minimising", desc: "Click an app on the taskbar to minimise its window, and again to bring it back", ctl: Ctl::Info, show: Show::Always },
+    Row { page: "DesktopMode", key: "", def: Lit::Null, icon: "info", title: "Your bar and dock", desc: "Desktop mode doesn't change their settings: they're as you left them when it's off", ctl: Ctl::Info, show: Show::Always },
+    Row { page: "Profiles", key: "", def: Lit::Null, icon: "keyboard", title: "From a keybind", desc: "monolith profile <name>   (e.g. in niri: Mod+F9 { spawn \"monolith\" \"profile\" \"Gaming\"; })", ctl: Ctl::Info, show: Show::Always },
+    Row { page: "Search", key: "", def: Lit::Null, icon: "keyboard", title: "What you can type", desc: "Search: apps.  > runs a command.  : emojis.  / or ~ files.", ctl: Ctl::Info, show: Show::Always },
+    Row { page: "Appearance", key: "theme.font", def: Lit::S(""), icon: "text_fields", title: "Font", desc: "Used everywhere in the shell", ctl: Ctl::DynChoice("fonts"), show: Show::Always },
+    Row { page: "Appearance", key: "icons:theme", def: Lit::S(""), icon: "apps", title: "Icons", desc: "The icon pack apps and the shell use", ctl: Ctl::DynChoice("icons"), show: Show::Always },
+    Row { page: "Devices", key: "wpctl:source", def: Lit::N(1.0), icon: "mic", title: "Microphone level", desc: "How loud you are to others", ctl: Ctl::Number { from: 0.0, to: 1.5, step: 0.05, scale: 1.0, unit: "%", zero: "" }, show: Show::Always },
+    Row { page: "SoundEffects", key: "notifications.tone", def: Lit::S("chime"), icon: "music_note", title: "Tone", desc: "", ctl: Ctl::Choice(&[(Lit::S("chime"), "Chime"), (Lit::S("glass"), "Glass"), (Lit::S("bubble"), "Bubble"), (Lit::S("marimba"), "Marimba"), (Lit::S("soft"), "Soft")]), show: Show::All(&[Show::Not("notifications.sound", Lit::B(true), Lit::B(false)), Show::Is("notifications.soundStyle", Lit::S("tone"), Lit::S("tone"))]) },
+    Row { page: "Idle", key: "lock.passwordScreen", def: Lit::S(""), icon: "password", title: "Password box on", desc: "You can type on any screen: the others show the dots and point you to it", ctl: Ctl::DynChoice("screens"), show: Show::Always },
+    Row { page: "General", key: "weather:city", def: Lit::S(""), icon: "location_on", title: "Location", desc: "Type a city and press Enter (looked up by name at Open-Meteo)", ctl: Ctl::Field { placeholder: "City" }, show: Show::Always },
+    Row { page: "General", key: "", def: Lit::Null, icon: "my_location", title: "From my connection", desc: "Your city from your internet address (asks ipwho.is: only when you press it)", ctl: Ctl::Button { label: "Find", act: "location.ip" }, show: Show::Always },
     Row { page: "General", key: "lyrics.online", def: Lit::B(true), icon: "lyrics", title: "Lyrics from the internet", desc: "The song's name goes to lrclib.net to find its lyrics", ctl: Ctl::Toggle, show: Show::Always },
 ];
 
@@ -254,7 +267,19 @@ pub fn dyn_opts(src: &str) -> &'static [(Lit, &'static str)] {
             }
             out
         }),
-        "profiles" => defapps().get("profiles").map_or(&[][..], |x| x.1),
+        "profiles" | "screens" | "icons" => defapps().get(src).map_or(&[][..], |x| x.1),
+        "fonts" => {
+            static FONTS: OnceLock<Vec<(Lit, &'static str)>> = OnceLock::new();
+            FONTS.get_or_init(|| {
+                let out = std::process::Command::new("fc-list").args([":", "family"]).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+                let mut names: Vec<String> = out.lines().filter_map(|l| l.split(',').next()).map(|x| x.trim().to_string()).filter(|x| !x.is_empty() && !x.starts_with('.')).collect();
+                names.sort_by_key(|n| n.to_lowercase());
+                names.dedup();
+                let mut v = vec![(Lit::S(""), "The style's (or Google Sans)")];
+                for n in names { let n: &'static str = Box::leak(n.into_boxed_str()); v.push((Lit::S(n), n)); }
+                v
+            })
+        }
         _ => match src.strip_prefix("defapp:").or_else(|| src.strip_prefix("modes:").map(|_| src)) { Some(role) => defapps().get(role).map_or(&[][..], |x| x.1), None => &[] },
     }
 }
@@ -311,8 +336,8 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
             .and_then(|v| v.as_object().map(|m| { let mut k: Vec<String> = m.keys().cloned().collect(); k.sort(); k })).unwrap_or_default();
         let mut out = Vec::new();
         for n in names {
-            out.push(intern_row(Row { page: "BarScreens", key: intern(&format!("hide:bar|{n}")), def: Lit::B(true), icon: "toolbar", title: intern(&format!("Bar on {n}")), desc: "", ctl: Ctl::Toggle, show: Show::Always }));
-            out.push(intern_row(Row { page: "BarScreens", key: intern(&format!("hide:dock|{n}")), def: Lit::B(true), icon: "dock_to_bottom", title: intern(&format!("Dock on {n}")), desc: "", ctl: Ctl::Toggle, show: Show::Always }));
+            out.push(intern_row(Row { page: "BarScreens", key: intern(&format!("hide:bar|{n}")), def: Lit::B(true), icon: "toolbar", title: "Bar on this screen", desc: intern(&n), ctl: Ctl::Toggle, show: Show::Always }));
+            out.push(intern_row(Row { page: "BarScreens", key: intern(&format!("hide:dock|{n}")), def: Lit::B(true), icon: "dock_to_bottom", title: "Dock on this screen", desc: intern(&n), ctl: Ctl::Toggle, show: Show::Always }));
         }
         return out;
     }
@@ -334,9 +359,9 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
         let scale = o["logical"]["scale"].as_f64().unwrap_or(1.0);
         let on = Show::Always;
         defapps().insert(format!("modes:{name}"), (cur.clone(), intern_opts(modes)));
-        out.push(intern_row(Row { page: "Display", key: intern(&format!("niri-off:{block}")), def: Lit::B(true), icon: "monitor", title: intern(&label), desc: "On or off", ctl: Ctl::Toggle, show: on }));
-        out.push(intern_row(Row { page: "Display", key: intern(&format!("niri:{block}|mode")), def: Lit::S(intern(&cur)), icon: "aspect_ratio", title: intern(&format!("{name}: resolution and refresh")), desc: "", ctl: Ctl::DynChoice(intern(&format!("modes:{name}"))), show: on }));
-        out.push(intern_row(Row { page: "Display", key: intern(&format!("niri:{block}|scale")), def: Lit::N(scale), icon: "zoom_in", title: intern(&format!("{name}: scale")), desc: "Bigger makes everything on it bigger", ctl: Ctl::Number { from: 0.5, to: 3.0, step: 0.05, scale: 1.0, unit: "×", zero: "" }, show: on }));
+        out.push(intern_row(Row { page: "Display", key: intern(&format!("niri-off:{block}")), def: Lit::B(true), icon: "monitor", title: "Display", desc: intern(&label), ctl: Ctl::Toggle, show: on }));
+        out.push(intern_row(Row { page: "Display", key: intern(&format!("niri:{block}|mode")), def: Lit::S(intern(&cur)), icon: "aspect_ratio", title: "Resolution", desc: intern(&format!("{name}: and refresh rate")), ctl: Ctl::DynChoice(intern(&format!("modes:{name}"))), show: on }));
+        out.push(intern_row(Row { page: "Display", key: intern(&format!("niri:{block}|scale")), def: Lit::N(scale), icon: "zoom_in", title: "Scale", desc: intern(&format!("{name}: bigger makes everything on it bigger")), ctl: Ctl::Number { from: 0.5, to: 3.0, step: 0.05, scale: 1.0, unit: "×", zero: "" }, show: on }));
     }
     out
 }
@@ -409,6 +434,12 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if let Some(name) = r.key.strip_prefix("hide:bar|") { return (!get(v, "bar.hiddenScreens").as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(name)))).into(); }
     if let Some(name) = r.key.strip_prefix("hide:dock|") { return (!get(v, "dock.hiddenScreens").as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(name)))).into(); }
     if r.key == "profile:apply" { return get(v, "profile.current").clone(); }
+    if r.key == "icons:theme" { return defapps().get("icons").map_or(Value::String(String::new()), |x| Value::String(x.0.clone())); }
+    if r.key == "weather:city" { return get(v, "weather.location.city").as_str().map_or(Value::String(String::new()), |c| Value::String(c.to_string())); }
+    if r.key == "wpctl:source" {
+        let o = std::process::Command::new("wpctl").args(["get-volume", "@DEFAULT_AUDIO_SOURCE@"]).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+        return o.split_whitespace().nth(1).and_then(|x| x.parse::<f64>().ok()).map_or(num(1.0), |x| num((x * 100.0).round() / 100.0));
+    }
     if r.key == "profile:save" { return Value::String(String::new()); }
     if let Some(role) = r.key.strip_prefix("defapp:") { return defapps().get(role).map_or(Value::String(String::new()), |x| Value::String(x.0.clone())); }
     if r.key == "niri-speed:animations" { return raw("animations|slowdown").and_then(|t| t.parse::<f64>().ok()).filter(|x| *x > 0.0).map_or(num(1.0), |x| num((100.0 / x).round() / 100.0)); }
@@ -596,6 +627,22 @@ impl Prefs {
         all.extend(dyn_rows(self.file()));
         let specs = niri_specs(&all);
         if self.file() == "DefaultApps" { defapps_load(); }
+        if self.file() == "Idle" {
+            let names: Vec<String> = std::process::Command::new("niri").args(["msg", "-j", "outputs"]).output().ok().and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
+                .and_then(|v| v.as_object().map(|m| { let mut k: Vec<String> = m.keys().cloned().collect(); k.sort(); k })).unwrap_or_default();
+            let mut opts = vec![(String::new(), "Every screen".to_string())];
+            opts.extend(names.into_iter().map(|n| (n.clone(), n)));
+            defapps().insert("screens".into(), (String::new(), intern_opts(opts)));
+        }
+        if self.file() == "Appearance" {
+            // (the icon packs: scripts/themes.py icons; the one in use from gsettings)
+            let dir = crate::makepal::shell_dir();
+            let list: Vec<(String, String)> = dir.and_then(|d| std::process::Command::new("python3").arg(d.join("scripts/themes.py")).arg("icons").stderr(std::process::Stdio::null()).output().ok())
+                .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).and_then(|v| v.as_array().cloned()).unwrap_or_default()
+                .iter().filter_map(|t| { let n = t["name"].as_str()?.to_string(); Some((n.clone(), n)) }).collect();
+            let cur = std::process::Command::new("gsettings").args(["get", "org.gnome.desktop.interface", "icon-theme"]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().trim_matches('\'').to_string()).unwrap_or_default();
+            defapps().insert("icons".into(), (cur, intern_opts(list)));
+        }
         // (the profiles there are, as a list to pick from)
         if self.file() == "Profiles" {
             let names: Vec<(String, String)> = crate::profiles::list().into_iter().map(|(n, _)| (n.clone(), n)).collect();
@@ -662,7 +709,7 @@ impl Prefs {
                     }
                     Ctl::Field { .. } => { self.editing = Some((i, value(&self.v, &self.niri, r).as_str().unwrap_or("").to_string())); Do::Nothing }
                     Ctl::Button { .. } => return self.press(Hit::Act(i)),
-                    Ctl::Number { .. } => Do::Nothing,
+                    Ctl::Number { .. } | Ctl::Info => Do::Nothing,
                 }
             }
             Hit::Less(i) | Hit::More(i) => {
@@ -911,7 +958,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let mut popup_at: Option<(usize, f32, f32)> = None;
     for (i, r) in rows.iter().enumerate() {
         let val = value(&st.v, &st.niri, r);
-        let ctl_w = match r.ctl { Ctl::Toggle => 56.0, Ctl::Number { .. } => 176.0, Ctl::Choice(o) => choice_w(p, o, s), Ctl::DynChoice(_) => 280.0, Ctl::Field { .. } => 260.0, Ctl::Button { label, .. } => p.width(label, 13.0 * s) / s + 40.0 };
+        let ctl_w = match r.ctl { Ctl::Toggle => 56.0, Ctl::Number { .. } => 176.0, Ctl::Choice(o) => choice_w(p, o, s), Ctl::DynChoice(_) => 280.0, Ctl::Field { .. } => 260.0, Ctl::Button { label, .. } => p.width(label, 13.0 * s) / s + 40.0, Ctl::Info => 0.0 };
         let text_room = pw - 76.0 - ctl_w - 28.0;
         let lines = if r.desc.is_empty() { Vec::new() } else { wrap(p, r.desc, 11.5 * s, text_room * s, 2) };
         let rh = if lines.is_empty() { 58.0 } else { 46.0 + lines.len() as f32 * 15.0 };
@@ -981,6 +1028,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     if editing.is_some() { Painter::pill(&mut pm, (if editing.as_deref() == Some("") { cx + 12.0 } else { end + 1.0 }) * s, (mid - 9.0) * s, 1.5 * s, 18.0 * s, 0.0, text); }
                     hits.push((cx, mid - 18.0, ctl_w, 36.0, Hit::Field(i)));
                 }
+                Ctl::Info => {}
                 Ctl::Button { label, .. } => {
                     Painter::pill(&mut pm, cx * s, (mid - 18.0) * s, ctl_w * s, 36.0 * s, 10.0 * s, if st.hover == Some(Hit::Act(i)) { text } else { highest });
                     p.text_k(&mut pm, label, (cx + 20.0) * s, mid * s, 13.0 * s, if st.hover == Some(Hit::Act(i)) { card } else { text }, 0);
