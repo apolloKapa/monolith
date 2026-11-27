@@ -2250,6 +2250,12 @@ impl App {
                     return;
                 }
                 if key.starts_with("defapp:") { prefs::defapp_write(key, &value); if let Some(w) = &mut self.settings_win { w.st.refresh(); } self.draw_settings(); return; }
+                // (the last screen that's on stays on)
+                if key.starts_with("niri-off:output") && value.as_bool() == Some(false) {
+                    let on = std::process::Command::new("niri").args(["msg", "-j", "outputs"]).output().ok().and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
+                        .map_or(1, |v| v.as_object().map_or(1, |m| m.values().filter(|o| !o["current_mode"].is_null()).count()));
+                    if on <= 1 { let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Displays", "That's the only screen that's on: it stays on"]).spawn(); return; }
+                }
                 if prefs::is_niri_key(key) { prefs::niri_write(key, &value); if let Some(w) = &mut self.settings_win { w.st.refresh(); } self.draw_settings(); return; }
                 let more = self.settings_win.as_ref().map(|w| prefs::also(key, &value, &w.st.v)).unwrap_or_default();
                 settings::write(key, value.clone());

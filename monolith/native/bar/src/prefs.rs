@@ -211,7 +211,7 @@ pub fn dyn_opts(src: &str) -> &'static [(Lit, &'static str)] {
             out
         }),
         "profiles" => defapps().get("profiles").map_or(&[][..], |x| x.1),
-        _ => match src.strip_prefix("defapp:") { Some(role) => defapps().get(role).map_or(&[][..], |x| x.1), None => &[] },
+        _ => match src.strip_prefix("defapp:").or_else(|| src.strip_prefix("modes:").map(|_| src)) { Some(role) => defapps().get(role).map_or(&[][..], |x| x.1), None => &[] },
     }
 }
 
@@ -229,6 +229,60 @@ fn intern_opts(list: Vec<(String, String)>) -> &'static [(Lit, &'static str)] {
     let v: Vec<(Lit, &'static str)> = list.into_iter().map(|(a, b)| (Lit::S(leak(a)), leak(b))).collect();
     let out: &'static [(Lit, &'static str)] = Box::leak(v.into_boxed_slice());
     m.insert(key, out);
+    out
+}
+
+/// a string made 'static once (screen names, their modes: a small set)
+fn intern(t: &str) -> &'static str {
+    use std::collections::HashSet;
+    use std::sync::Mutex;
+    static SEEN: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
+    let mut g = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let set = g.get_or_insert_with(HashSet::new);
+    if let Some(x) = set.get(t) { return x; }
+    let x: &'static str = Box::leak(t.to_string().into_boxed_str());
+    set.insert(x);
+    x
+}
+
+/// a row made 'static once per distinct content
+fn intern_row(r: Row) -> &'static Row {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    static SEEN: Mutex<Option<HashMap<String, &'static Row>>> = Mutex::new(None);
+    let key = format!("{r:?}");
+    let mut g = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let m = g.get_or_insert_with(HashMap::new);
+    if let Some(x) = m.get(&key) { return x; }
+    let x: &'static Row = Box::leak(Box::new(r));
+    m.insert(key, x);
+    x
+}
+
+/// rows made from what's there now: each screen's on/off, mode and scale (niri)
+fn dyn_rows(page: &str) -> Vec<&'static Row> {
+    if page != "Display" || crate::hypr::here() { return Vec::new(); }
+    let Ok(o) = std::process::Command::new("niri").args(["msg", "-j", "outputs"]).stderr(std::process::Stdio::null()).output() else { return Vec::new() };
+    let Ok(v) = serde_json::from_slice::<Value>(&o.stdout) else { return Vec::new() };
+    let mut names: Vec<&String> = v.as_object().map(|m| m.keys().collect()).unwrap_or_default();
+    names.sort();
+    let mut out = Vec::new();
+    for name in names {
+        let o = &v[name.as_str()];
+        let label = format!("{} {} ({name})", o["make"].as_str().unwrap_or(""), o["model"].as_str().unwrap_or("")).trim().to_string();
+        let block = format!("output \"{name}\"");
+        let modes: Vec<(String, String)> = o["modes"].as_array().into_iter().flatten().filter_map(|m| {
+            let (w, h, r) = (m["width"].as_u64()?, m["height"].as_u64()?, m["refresh_rate"].as_u64()?);
+            Some((format!("{w}x{h}@{:.3}", r as f64 / 1000.0), format!("{w} × {h}, {:.0} Hz", r as f64 / 1000.0)))
+        }).collect();
+        let cur = o["current_mode"].as_u64().and_then(|i| modes.get(i as usize)).map(|m| m.0.clone()).unwrap_or_default();
+        let scale = o["logical"]["scale"].as_f64().unwrap_or(1.0);
+        let on = Show::Always;
+        defapps().insert(format!("modes:{name}"), (cur.clone(), intern_opts(modes)));
+        out.push(intern_row(Row { page: "Display", key: intern(&format!("niri-off:{block}")), def: Lit::B(true), icon: "monitor", title: intern(&label), desc: "On or off", ctl: Ctl::Toggle, show: on }));
+        out.push(intern_row(Row { page: "Display", key: intern(&format!("niri:{block}|mode")), def: Lit::S(intern(&cur)), icon: "aspect_ratio", title: intern(&format!("{name}: resolution and refresh")), desc: "", ctl: Ctl::DynChoice(intern(&format!("modes:{name}"))), show: on }));
+        out.push(intern_row(Row { page: "Display", key: intern(&format!("niri:{block}|scale")), def: Lit::N(scale), icon: "zoom_in", title: intern(&format!("{name}: scale")), desc: "Bigger makes everything on it bigger", ctl: Ctl::Number { from: 0.5, to: 3.0, step: 0.05, scale: 1.0, unit: "×", zero: "" }, show: on }));
+    }
     out
 }
 
@@ -330,7 +384,8 @@ pub fn niri_write(key: &str, val: &Value) -> bool {
     let text = |v: &Value| match v { Value::Number(n) => { let f = n.as_f64().unwrap_or(0.0); if f.fract() == 0.0 { format!("{}", f as i64) } else { format!("{f:.3}").trim_end_matches('0').to_string() } } Value::String(t) => t.clone(), x => x.to_string() };
     if let Some(spec) = key.strip_prefix("niri:") {
         let Some((block, k)) = spec.split_once('|') else { return false };
-        let ok = run(&["set", &nd, block, k, &text(val)]);
+        let t = if k == "mode" { format!("\"{}\"", text(val)) } else { text(val) };
+        let ok = run(&["set", &nd, block, k, &t]);
         // (rounded windows are cut to that shape too)
         if spec == "window-rule|geometry-corner-radius" { run(&["set", &nd, "window-rule", "clip-to-geometry", "true"]); }
         return ok;
@@ -362,7 +417,7 @@ fn shown(v: &Value, niri: &serde_json::Map<String, Value>, s: &Show) -> bool {
 pub fn rows_of(v: &Value, niri: &serde_json::Map<String, Value>, page: &str) -> Vec<&'static Row> {
     let made: Vec<&'static Row> = crate::prefs_data::ROWS.iter().filter(|r| r.page == page).collect();
     let extra: Vec<&'static Row> = CUSTOM.iter().filter(|r| r.page == page && (r.key.is_empty() || !made.iter().any(|g| g.key == r.key))).collect();
-    made.into_iter().chain(extra).filter(|r| shown(v, niri, &r.show)).collect()
+    made.into_iter().chain(extra).chain(dyn_rows(page)).filter(|r| shown(v, niri, &r.show)).collect()
 }
 
 /// how many of a page's settings aren't native yet (its rows by title, less those drawn here)
@@ -449,6 +504,8 @@ impl Prefs {
         self.v = load();
         // (niri's config: read for a page that has rows of it)
         let all: Vec<&'static Row> = crate::prefs_data::ROWS.iter().chain(CUSTOM.iter()).filter(|r| r.page == self.file()).collect();
+        let mut all = all;
+        all.extend(dyn_rows(self.file()));
         let specs = niri_specs(&all);
         if self.file() == "DefaultApps" { defapps_load(); }
         // (the profiles there are, as a list to pick from)
