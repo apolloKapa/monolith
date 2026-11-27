@@ -390,6 +390,19 @@ fn keys_section(tab: &str) -> &'static str {
 const KEY_SECTIONS: &[&str] = &["Apps", "Monolith", "Windows", "Sizes", "Workspaces", "Monitors", "Media, volume and brightness", "Screenshots", "Zoom", "Session"];
 
 fn dyn_rows(page: &str) -> Vec<&'static Row> {
+    if page == "Idle" {
+        let v = load();
+        let acts = v["idle"]["actions"].as_array().cloned().unwrap_or_default();
+        let mut out = vec![intern_row(Row { page: "Idle", key: "", def: Lit::Null, icon: "terminal", title: "Run a command when you're away", desc: "After the time you set; the second command runs when you're back (optional)", ctl: Ctl::Button { label: "Add", act: "idle.add" }, show: Show::Always })];
+        for (i, a) in acts.iter().enumerate() {
+            let t = intern(a["name"].as_str().filter(|x| !x.is_empty()).unwrap_or("Action"));
+            out.push(intern_row(Row { page: "Idle", key: intern(&format!("idleact:{i}:after")), def: Lit::N(600.0), icon: "bolt", title: t, desc: "After this long away", ctl: Ctl::Number { from: 5.0, to: 86400.0, step: 5.0, scale: 1.0, unit: "s", zero: "" }, show: Show::Always }));
+            out.push(intern_row(Row { page: "Idle", key: intern(&format!("idleact:{i}:command")), def: Lit::S(""), icon: "terminal", title: t, desc: "The command", ctl: Ctl::Field { placeholder: "e.g. playerctl pause" }, show: Show::Always }));
+            out.push(intern_row(Row { page: "Idle", key: intern(&format!("idleact:{i}:resume")), def: Lit::S(""), icon: "login", title: t, desc: "When you're back (optional)", ctl: Ctl::Field { placeholder: "e.g. playerctl play" }, show: Show::Always }));
+            out.push(intern_row(Row { page: "Idle", key: "", def: Lit::Null, icon: "delete", title: t, desc: "Take it away", ctl: Ctl::Button { label: "Remove", act: intern(&format!("idle.remove:{i}")) }, show: Show::Always }));
+        }
+        return out;
+    }
     if page == "MiniBars" {
         let v = load();
         let n = v["bar"]["minis"].as_array().map_or(0, |a| a.len());
@@ -701,6 +714,11 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     }
     if r.key == "desk:nobar" {
         return Value::String(match get(v, "desktop.noBar").as_array() { Some(a) => a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", "), None => "firefox, librewolf, zen, brave-browser, chromium, google-chrome, vivaldi-stable, org.gnome.*, *discord*, *vesktop*, code, codium, *vscodium*, obsidian".into() });
+    }
+    if let Some(rest) = r.key.strip_prefix("idleact:") {
+        let (i, what) = rest.split_once(':').unwrap_or(("0", ""));
+        let a = &v["idle"]["actions"][i.parse::<usize>().unwrap_or(0)];
+        return if what == "after" { num(a["after"].as_f64().unwrap_or(600.0)) } else { Value::String(a[what].as_str().unwrap_or("").into()) };
     }
     if let Some(rest) = r.key.strip_prefix("mini:") {
         let (i, what) = rest.split_once(':').unwrap_or(("0", ""));

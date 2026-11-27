@@ -396,8 +396,10 @@ struct LockWin {
 struct LockSurf { output: wl_output::WlOutput, surface: SessionLockSurface, size: (u32, u32), scale: i32, pool: Option<SlotPool>, back: Option<tiny_skia::Pixmap> }
 
 /// what being idle does (Settings → Power: idle.*)
-#[derive(Clone, Copy, Debug)]
-enum IdleWhat { Lock, ScreenOff, Suspend, Quiet }
+#[derive(Clone, Debug)]
+enum IdleWhat { Lock, ScreenOff, Suspend, Quiet,
+    /// your own (idle.actions): its command when you're away, the other when you're back
+    Action(String, String) }
 
 /// the volume pop-up (only while it shows)
 struct Osd { output: wl_output::WlOutput, layer: LayerSurface, pool: SlotPool, scale: i32, configured: bool, level: osd::Level, shown: Instant, until: Instant, layout: Option<String>, blur: Option<ExtBackgroundEffectSurfaceV1> }
@@ -1302,6 +1304,13 @@ impl App {
         let secs = |k: &str, d: u64| i[k].as_u64().unwrap_or(d);
         for (what, t) in [(IdleWhat::Lock, secs("lockAfter", 300)), (IdleWhat::ScreenOff, secs("screenOffAfter", 450)), (IdleWhat::Suspend, secs("suspendAfter", 0))] {
             if t > 0 { self.idle.push(mgr.get_idle_notification((t * 1000).min(u32::MAX as u64) as u32, seat, &self.qh, what)); }
+        }
+        // (your own: after so many seconds, a command; another when you're back)
+        for a in i["actions"].as_array().into_iter().flatten() {
+            let (after, cmd) = (a["after"].as_f64().unwrap_or(0.0) as u64, a["command"].as_str().unwrap_or("").to_string());
+            if after == 0 || cmd.trim().is_empty() { continue; }
+            let what = IdleWhat::Action(cmd, a["resume"].as_str().unwrap_or("").to_string());
+            self.idle.push(mgr.get_idle_notification((after * 1000).min(u32::MAX as u64) as u32, seat, &self.qh, what));
         }
     }
 
@@ -3640,6 +3649,18 @@ impl App {
                 self.draw_settings();
                 return;
             }
+            // (your own idle actions: one's after / command / when back, idle.actions)
+            prefs::Do::Write(key, value) if key.starts_with("idleact:") => {
+                let rest = &key[8..];
+                let (i, what) = rest.split_once(':').unwrap_or(("0", ""));
+                let mut l = settings::get("idle.actions").as_array().cloned().unwrap_or_default();
+                if let Some(a) = l.get_mut(i.parse::<usize>().unwrap_or(usize::MAX)) { a[what] = value; }
+                settings::write("idle.actions", serde_json::Value::Array(l));
+                self.setup_idle();
+                if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+                self.draw_settings();
+                return;
+            }
             // (Hyprland's apps without a title bar: kept as a list)
             prefs::Do::Write("desk:nobar", value) => {
                 let l: Vec<String> = value.as_str().unwrap_or("").split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
@@ -3768,6 +3789,19 @@ impl App {
                     "lock" => { self.close_settings(); self.lock_now(); return; }
                     "location.ip" => { self.find_place(None); }
                     "welcome" => { self.close_settings(); self.start_welcome(0); return; }
+                    "idle.add" => {
+                        let mut l = settings::get("idle.actions").as_array().cloned().unwrap_or_default();
+                        let n = l.len() + 1;
+                        l.push(serde_json::json!({ "name": format!("Action {n}"), "after": 600, "command": "", "resume": "" }));
+                        settings::write("idle.actions", serde_json::Value::Array(l));
+                    }
+                    a if a.starts_with("idle.remove:") => {
+                        let i: usize = a[12..].parse().unwrap_or(usize::MAX);
+                        let mut l = settings::get("idle.actions").as_array().cloned().unwrap_or_default();
+                        if i < l.len() { l.remove(i); }
+                        settings::write("idle.actions", serde_json::Value::Array(l));
+                        self.setup_idle();
+                    }
                     "mini.add" => {
                         // (a spot no other one has yet, if there is one)
                         let mut l = settings::get("bar.minis").as_array().cloned().unwrap_or_default();
@@ -4993,6 +5027,8 @@ impl SessionLockHandler for App {
 impl Dispatch<ExtIdleNotificationV1, IdleWhat> for App {
     fn event(app: &mut Self, _: &ExtIdleNotificationV1, e: ext_idle_notification_v1::Event, what: &IdleWhat, _: &Connection, _: &QueueHandle<Self>) {
         match (e, what) {
+            (ext_idle_notification_v1::Event::Idled, IdleWhat::Action(cmd, _)) => { let _ = std::process::Command::new("sh").args(["-c", cmd]).spawn(); }
+            (ext_idle_notification_v1::Event::Resumed, IdleWhat::Action(_, back)) => { if !back.trim().is_empty() { let _ = std::process::Command::new("sh").args(["-c", back]).spawn(); } }
             (ext_idle_notification_v1::Event::Idled, IdleWhat::Lock) => app.lock_now(),
             (ext_idle_notification_v1::Event::Idled, IdleWhat::ScreenOff) => app.screens(false),
             (ext_idle_notification_v1::Event::Resumed, IdleWhat::ScreenOff) => app.screens(true),
