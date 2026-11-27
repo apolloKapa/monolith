@@ -5,6 +5,7 @@
 //! rows ported by hand below; what a page still has only in the old Settings is one row at its
 //! end ("More of this page") until it's ported. A search finds any row on any page.
 
+use std::sync::{Mutex, OnceLock};
 use serde_json::Value;
 use tiny_skia::PixmapMut;
 
@@ -47,6 +48,9 @@ pub enum Ctl {
     Button { label: &'static str, act: &'static str },
     /// words only (how to do something, from a keybind…)
     Info,
+    /// a keyboard shortcut: its keys (click, then press new ones), × takes it away; the row's key
+    /// is "bind:<keys>" (or "bind-add": a new one, its command from the row before)
+    Keybind,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -339,7 +343,44 @@ fn intern_row(r: Row) -> &'static Row {
 }
 
 /// rows made from what's there now: each screen's on/off, mode and scale (niri)
+/// the shortcuts there are (scripts/keys.py list), and the page's tab they're read for
+fn keys() -> &'static Mutex<(String, Vec<Value>)> { static K: OnceLock<Mutex<(String, Vec<Value>)>> = OnceLock::new(); K.get_or_init(|| Mutex::new((String::new(), Vec::new()))) }
+/// the command a new shortcut will run (typed on the Add page)
+pub fn bind_cmd() -> &'static Mutex<String> { static C: OnceLock<Mutex<String>> = OnceLock::new(); C.get_or_init(|| Mutex::new(String::new())) }
+
+fn keys_load(tab: &str) {
+    let items = crate::makepal::shell_dir().and_then(|d| std::process::Command::new("python3").arg(d.join("scripts/keys.py")).arg("list").stderr(std::process::Stdio::null()).output().ok())
+        .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).and_then(|v| v["items"].as_array().cloned()).unwrap_or_default();
+    *keys().lock().unwrap_or_else(|e| e.into_inner()) = (tab.to_string(), items);
+}
+
+/// a tab of the shortcuts: the section it shows ("" every one, "-" the ones in no other)
+fn keys_section(tab: &str) -> &'static str {
+    match tab { "keys-apps" => "Apps", "keys-monolith" => "Monolith", "keys-windows" => "Windows", "keys-sizes" => "Sizes", "keys-workspaces" => "Workspaces", "keys-monitors" => "Monitors",
+        "keys-media" => "Media, volume and brightness", "keys-screenshots" => "Screenshots", "keys-zoom" => "Zoom", "keys-session" => "Session", "keys-other" => "-", _ => "" }
+}
+const KEY_SECTIONS: &[&str] = &["Apps", "Monolith", "Windows", "Sizes", "Workspaces", "Monitors", "Media, volume and brightness", "Screenshots", "Zoom", "Session"];
+
 fn dyn_rows(page: &str) -> Vec<&'static Row> {
+    if page == "Keybinds" {
+        let k = keys().lock().unwrap_or_else(|e| e.into_inner());
+        let want = keys_section(&k.0);
+        let mut out = Vec::new();
+        if want.is_empty() {
+            out.push(intern_row(Row { page: "Keybinds", key: "bind-cmd", def: Lit::S(""), icon: "terminal", title: "Add a shortcut", desc: "What it runs: a program or a command", ctl: Ctl::Field { placeholder: "e.g. firefox" }, show: Show::Always }));
+            out.push(intern_row(Row { page: "Keybinds", key: "bind-add", def: Lit::S(""), icon: "add_circle", title: "Its keys", desc: "Click, then press the keys (with Super, Ctrl, Alt or Shift)", ctl: Ctl::Keybind, show: Show::Always }));
+        }
+        for it in &k.1 {
+            let (Some(key), Some(title)) = (it["key"].as_str(), it["title"].as_str()) else { continue };
+            let sec = it["section"].as_str().unwrap_or("");
+            let fits = want.is_empty() || sec == want || (want == "-" && !KEY_SECTIONS.contains(&sec));
+            if !fits { continue; }
+            let icon = match sec { "Apps" => "apps", "Monolith" => "dashboard", "Windows" => "select_window", "Sizes" => "aspect_ratio", "Workspaces" => "view_carousel", "Monitors" => "monitor",
+                "Media, volume and brightness" => "volume_up", "Screenshots" => "screenshot_monitor", "Zoom" => "zoom_in", "Session" => "power_settings_new", _ => "keyboard" };
+            out.push(intern_row(Row { page: "Keybinds", key: intern(&format!("bind:{key}")), def: Lit::S(""), icon, title: intern(title), desc: if want.is_empty() { intern(sec) } else { "" }, ctl: Ctl::Keybind, show: Show::Always }));
+        }
+        return out;
+    }
     if page == "BarScreens" {
         // (each screen: the bar on it, the dock on it)
         let names: Vec<String> = std::process::Command::new("niri").args(["msg", "-j", "outputs"]).output().ok().and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
@@ -462,6 +503,9 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if let Some(name) = r.key.strip_prefix("hide:bar|") { return (!get(v, "bar.hiddenScreens").as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(name)))).into(); }
     if let Some(name) = r.key.strip_prefix("hide:dock|") { return (!get(v, "dock.hiddenScreens").as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(name)))).into(); }
     if r.key == "profile:apply" { return get(v, "profile.current").clone(); }
+    if let Some(k) = r.key.strip_prefix("bind:") { return Value::String(k.to_string()); }
+    if r.key == "bind-add" { return Value::String(String::new()); }
+    if r.key == "bind-cmd" { return Value::String(bind_cmd().lock().unwrap_or_else(|e| e.into_inner()).clone()); }
     if r.key.starts_with("startup:") { return true.into(); }
     if r.key == "startup-add" { return Value::String(String::new()); }
     if r.key == "icons:theme" { return defapps().get("icons").map_or(Value::String(String::new()), |x| Value::String(x.0.clone())); }
@@ -570,6 +614,8 @@ pub fn rows_of(v: &Value, niri: &serde_json::Map<String, Value>, page: &str) -> 
 
 /// how many of a page's settings aren't native yet (its rows by title, less those drawn here)
 fn rest_of(page: &str) -> usize {
+    // (the shortcuts pages are all native: every shortcut is a row of its own)
+    if page == "Keybinds" { return 0; }
     let native: Vec<&str> = crate::prefs_data::ROWS.iter().chain(CUSTOM.iter()).filter(|r| r.page == page).map(|r| r.title).collect();
     let mut seen: Vec<&str> = Vec::new();
     crate::prefs_data::INDEX.iter().filter(|(p, t, _)| *p == page && !native.contains(t) && { let new = !seen.contains(t); seen.push(t); new }).count()
@@ -583,7 +629,7 @@ fn place(tab: &str) -> Option<(&'static Cat, &'static (&'static str, &'static st
 // ── the window's state ──
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Hit { Close, Cat(usize), Tab(&'static str), Row(usize), Less(usize), More(usize), Opt(usize, usize), Open(usize), Pick(usize), Field(usize), Act(usize), Classic, Search, Result(usize) }
+pub enum Hit { Close, Cat(usize), Tab(&'static str), Row(usize), Less(usize), More(usize), Opt(usize, usize), Open(usize), Pick(usize), Field(usize), Act(usize), Classic, Search, Result(usize), Unbind(usize), Replace(usize) }
 
 /// what a click or a key asks of the shell
 pub enum Do { Nothing, Close, Write(&'static str, Value), Unset(&'static str), Act(&'static str), Classic(String) }
@@ -618,6 +664,11 @@ pub struct Prefs {
     pub hover: Option<Hit>,
     /// a text box being typed in: its row (on this page) and what's typed
     pub editing: Option<(usize, String)>,
+    /// a shortcut row waiting for its new keys
+    pub recording: Option<usize>,
+    /// what keys.py said of a change on a row: (row, the keys asked for, its words, whether
+    /// another shortcut has them and could give them up)
+    pub bind_msg: Option<(usize, String, String, bool)>,
     /// a choice's list open: its row
     pub popup: Option<usize>,
     /// how far its list is scrolled (a long one: ten at a time)
@@ -626,7 +677,7 @@ pub struct Prefs {
     pub searching: bool,
     /// niri's config, what this page's rows need of it
     pub niri: serde_json::Map<String, Value>,
-    rows: Vec<&'static Row>,
+    pub rows: Vec<&'static Row>,
     /// what the search found: (its page's tab, title, where/what)
     results: Vec<(&'static str, &'static str, String)>,
 }
@@ -641,7 +692,7 @@ impl Prefs {
         let cats = crate::prefs_data::CATS;
         let tab = place(at).map(|(_, t)| t.0).or_else(|| cats.iter().find(|c| c.id == at).map(|c| c.tabs[0].0)).unwrap_or(cats[0].tabs[0].0);
         let open_cat = cats.iter().position(|c| c.tabs.iter().any(|t| t.0 == tab));
-        let mut p = Prefs { tab, open_cat, scroll: 0.0, side_scroll: 0.0, max_scroll: 0.0, max_side: 0.0, v: load(), hover: None, editing: None, popup: None, popup_top: 0, query: String::new(), searching: false, niri: Default::default(), rows: Vec::new(), results: Vec::new() };
+        let mut p = Prefs { tab, open_cat, scroll: 0.0, side_scroll: 0.0, max_scroll: 0.0, max_side: 0.0, v: load(), hover: None, editing: None, recording: None, bind_msg: None, popup: None, popup_top: 0, query: String::new(), searching: false, niri: Default::default(), rows: Vec::new(), results: Vec::new() };
         p.refresh();
         p
     }
@@ -654,9 +705,11 @@ impl Prefs {
         // (niri's config: read for a page that has rows of it)
         let all: Vec<&'static Row> = crate::prefs_data::ROWS.iter().chain(CUSTOM.iter()).filter(|r| r.page == self.file()).collect();
         let mut all = all;
+        if self.file() == "Keybinds" { keys_load(self.tab); }
         all.extend(dyn_rows(self.file()));
         let specs = niri_specs(&all);
         if self.file() == "DefaultApps" { defapps_load(); }
+        if self.file() == "Keybinds" { keys_load(self.tab); }
         if self.file() == "Idle" {
             let names: Vec<String> = std::process::Command::new("niri").args(["msg", "-j", "outputs"]).output().ok().and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
                 .and_then(|v| v.as_object().map(|m| { let mut k: Vec<String> = m.keys().cloned().collect(); k.sort(); k })).unwrap_or_default();
@@ -703,6 +756,8 @@ impl Prefs {
         self.tab = tab;
         self.scroll = 0.0;
         self.editing = None;
+        self.recording = None;
+        self.bind_msg = None;
         self.popup = None;
         self.searching = false;
         self.query.clear();
@@ -739,6 +794,7 @@ impl Prefs {
                     }
                     Ctl::Field { .. } => { self.editing = Some((i, value(&self.v, &self.niri, r).as_str().unwrap_or("").to_string())); Do::Nothing }
                     Ctl::Button { .. } => return self.press(Hit::Act(i)),
+                    Ctl::Keybind => { self.bind_msg = None; self.recording = if self.recording == Some(i) { None } else { Some(i) }; Do::Nothing }
                     Ctl::Number { .. } | Ctl::Info => Do::Nothing,
                 }
             }
@@ -763,6 +819,9 @@ impl Prefs {
                 Some(Ctl::Button { act, .. }) => Do::Act(act),
                 _ => Do::Nothing,
             },
+            Hit::Unbind(i) => { self.recording = None; self.bind_msg = None; self.rows.get(i).map_or(Do::Nothing, |r| Do::Unset(r.key)) }
+            // (the keys another shortcut has: it gives them up)
+            Hit::Replace(i) => match self.bind_msg.take() { Some((j, keys, _, true)) if j == i => self.rows.get(i).map_or(Do::Nothing, |r| Do::Write(r.key, serde_json::json!({ "keys": keys, "replace": true }))), _ => Do::Nothing },
             Hit::Classic => Do::Classic(self.tab.to_string()),
             Hit::Search => { self.searching = true; Do::Nothing }
             Hit::Result(i) => { if let Some((t, _, _)) = self.results.get(i).cloned() { self.open_cat = crate::prefs_data::CATS.iter().position(|c| c.tabs.iter().any(|x| x.0 == t)); self.go(t); } Do::Nothing }
@@ -788,6 +847,19 @@ impl Prefs {
         let (i, text) = self.editing.take()?;
         let r = self.rows.get(i)?;
         (value(&self.v, &self.niri, r).as_str() != Some(text.as_str())).then(|| Do::Write(r.key, text.into()))
+    }
+
+    /// the keys pressed for a shortcut being recorded (evdev code, its keysym, Super/Ctrl/Alt/Shift)
+    pub fn record(&mut self, code: u32, sym: smithay_client_toolkit::seat::keyboard::Keysym, mods: [bool; 4]) -> Do {
+        use smithay_client_toolkit::seat::keyboard::Keysym;
+        let Some(i) = self.recording else { return Do::Nothing };
+        if sym == Keysym::Escape && mods == [false; 4] { self.recording = None; return Do::Nothing; }
+        let Some(k) = key_name(code, sym) else { return Do::Nothing };
+        let mut parts: Vec<&str> = ["Super", "Ctrl", "Alt", "Shift"].iter().zip(mods).filter(|(_, on)| *on).map(|(n, _)| *n).collect();
+        parts.push(&k);
+        let keys = parts.join("+");
+        self.recording = None;
+        self.rows.get(i).map_or(Do::Nothing, |r| Do::Write(r.key, serde_json::json!({ "keys": keys, "replace": false })))
     }
 
     /// a key: typing in a text box or the search; Escape closes what's open, then the window
@@ -873,6 +945,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let card = c.card();
     let high = c.m("surface_container_high", (26, 26, 26), 1.0);
     let highest = c.m("surface_container_highest", (42, 42, 42), 1.0);
+    let danger = c.m("error", (255, 180, 171), 1.0);
     let frame = c.frame();
     let hair = if c.roles.contains_key("outline_variant") { c.m("outline_variant", (58, 58, 58), 0.55) } else { crate::draw::c(255, 255, 255, 20) };
     let sel = c.m("secondary_container", (79, 79, 79), 1.0);
@@ -988,9 +1061,12 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let mut popup_at: Option<(usize, f32, f32)> = None;
     for (i, r) in rows.iter().enumerate() {
         let val = value(&st.v, &st.niri, r);
-        let ctl_w = match r.ctl { Ctl::Toggle => 56.0, Ctl::Number { .. } => 176.0, Ctl::Choice(o) => choice_w(p, o, s), Ctl::DynChoice(_) => 280.0, Ctl::Field { .. } => 260.0, Ctl::Button { label, .. } => p.width(label, 13.0 * s) / s + 40.0, Ctl::Info => 0.0 };
+        let ctl_w = match r.ctl { Ctl::Toggle => 56.0, Ctl::Number { .. } => 176.0, Ctl::Choice(o) => choice_w(p, o, s), Ctl::DynChoice(_) => 280.0, Ctl::Field { .. } => 260.0, Ctl::Button { label, .. } => p.width(label, 13.0 * s) / s + 40.0, Ctl::Info => 0.0, Ctl::Keybind => 236.0 };
         let text_room = pw - 76.0 - ctl_w - 28.0;
-        let lines = if r.desc.is_empty() { Vec::new() } else { wrap(p, r.desc, 11.5 * s, text_room * s, 2) };
+        // (what keys.py said of a change here, in place of the description)
+        let said = st.bind_msg.as_ref().filter(|m| m.0 == i).map(|m| m.2.clone());
+        let desc_t = said.clone().unwrap_or_else(|| r.desc.to_string());
+        let lines = if desc_t.is_empty() { Vec::new() } else { wrap(p, &desc_t, 11.5 * s, text_room * s, 2) };
         let rh = if lines.is_empty() { 58.0 } else { 46.0 + lines.len() as f32 * 15.0 };
         if in_view(y, rh) {
             Painter::pill(&mut pm, px0 * s, y * s, pw * s, rh * s, 14.0 * s, if st.hover == Some(Hit::Row(i)) { alpha(high, 0.9) } else { card });
@@ -998,7 +1074,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             glyph_f(p, &mut pm, r.icon, px0 + 31.0, y + rh / 2.0, 19.0, text, s, false);
             let ty = if lines.is_empty() { y + rh / 2.0 } else { y + 20.0 };
             p.text_k(&mut pm, r.title, (px0 + 62.0) * s, ty * s, 13.5 * s, text, 0);
-            for (k, l) in lines.iter().enumerate() { p.text_k(&mut pm, l, (px0 + 62.0) * s, (y + 38.0 + k as f32 * 15.0) * s, 11.5 * s, sub, 0); }
+            for (k, l) in lines.iter().enumerate() { p.text_k(&mut pm, l, (px0 + 62.0) * s, (y + 38.0 + k as f32 * 15.0) * s, 11.5 * s, if said.is_some() { danger } else { sub }, 0); }
             let cx = px0 + pw - 16.0 - ctl_w;
             let mid = y + rh / 2.0;
             match r.ctl {
@@ -1064,6 +1140,28 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     hits.push((cx, mid - 18.0, ctl_w, 36.0, Hit::Field(i)));
                 }
                 Ctl::Info => {}
+                Ctl::Keybind => {
+                    let rec = st.recording == Some(i);
+                    let adding = r.key == "bind-add";
+                    let conflict = st.bind_msg.as_ref().filter(|m| m.0 == i && m.3).map(|m| m.1.clone());
+                    let chip_w = if adding { ctl_w } else { ctl_w - 40.0 };
+                    let label = if rec { "Press the keys…".to_string() } else if conflict.is_some() { "Replace".to_string() }
+                        else if adding { "Set the keys".to_string() } else { val.as_str().unwrap_or("").replace('+', " + ") };
+                    let bg = if rec || conflict.is_some() { accent } else if st.hover == Some(Hit::Open(i)) || st.hover == Some(Hit::Replace(i)) { highest } else { high };
+                    Painter::pill(&mut pm, cx * s, (mid - 18.0) * s, chip_w * s, 36.0 * s, 10.0 * s, bg);
+                    let fg = if rec || conflict.is_some() { on_accent } else { text };
+                    let mut t = label;
+                    while !t.is_empty() && p.width(&t, 12.5 * s) / s > chip_w - 24.0 { t.pop(); }
+                    let tw = p.width(&t, 12.5 * s) / s;
+                    p.text_k(&mut pm, &t, (cx + (chip_w - tw) / 2.0) * s, mid * s, 12.5 * s, fg, if rec { 5 } else { 0 });
+                    hits.push((cx, mid - 18.0, chip_w, 36.0, if conflict.is_some() { Hit::Replace(i) } else { Hit::Open(i) }));
+                    if !adding {
+                        let bx = cx + chip_w + 4.0;
+                        Painter::pill(&mut pm, bx * s, (mid - 18.0) * s, 36.0 * s, 36.0 * s, 10.0 * s, if st.hover == Some(Hit::Unbind(i)) { alpha(danger, 0.25) } else { tiny_skia::Color::TRANSPARENT });
+                        glyph_f(p, &mut pm, "close", bx + 18.0, mid, 18.0, if st.hover == Some(Hit::Unbind(i)) { danger } else { sub }, s, false);
+                        hits.push((bx, mid - 18.0, 36.0, 36.0, Hit::Unbind(i)));
+                    }
+                }
                 Ctl::Button { label, .. } => {
                     Painter::pill(&mut pm, cx * s, (mid - 18.0) * s, ctl_w * s, 36.0 * s, 10.0 * s, if st.hover == Some(Hit::Act(i)) { text } else { highest });
                     p.text_k(&mut pm, label, (cx + 20.0) * s, mid * s, 13.0 * s, if st.hover == Some(Hit::Act(i)) { card } else { text }, 0);
@@ -1139,4 +1237,25 @@ fn finish(pm: &mut PixmapMut, progress: f32) {
         let k = (progress.clamp(0.0, 1.0) * 255.0) as u32;
         for b in pm.data_mut().iter_mut() { *b = (*b as u32 * k / 255) as u8; }
     }
+}
+
+/// a key in niri's (and keys.py's) words, by where it is on the keyboard (so Shift+1 is 1, not !),
+/// else by its keysym; a modifier alone is none
+fn key_name(code: u32, sym: smithay_client_toolkit::seat::keyboard::Keysym) -> Option<String> {
+    const SCAN: &[(u32, &str)] = &[
+        (10, "1"), (11, "2"), (12, "3"), (13, "4"), (14, "5"), (15, "6"), (16, "7"), (17, "8"), (18, "9"), (19, "0"), (20, "Minus"), (21, "Equal"),
+        (24, "Q"), (25, "W"), (26, "E"), (27, "R"), (28, "T"), (29, "Y"), (30, "U"), (31, "I"), (32, "O"), (33, "P"), (34, "BracketLeft"), (35, "BracketRight"),
+        (38, "A"), (39, "S"), (40, "D"), (41, "F"), (42, "G"), (43, "H"), (44, "J"), (45, "K"), (46, "L"), (47, "Semicolon"), (48, "Apostrophe"), (49, "Grave"),
+        (51, "Backslash"), (52, "Z"), (53, "X"), (54, "C"), (55, "V"), (56, "B"), (57, "N"), (58, "M"), (59, "Comma"), (60, "Period"), (61, "Slash"),
+        (9, "Escape"), (22, "BackSpace"), (23, "Tab"), (36, "Return"), (65, "Space"), (104, "Return"), (107, "Print"),
+        (67, "F1"), (68, "F2"), (69, "F3"), (70, "F4"), (71, "F5"), (72, "F6"), (73, "F7"), (74, "F8"), (75, "F9"), (76, "F10"), (95, "F11"), (96, "F12"),
+        (110, "Home"), (111, "Up"), (112, "Page_Up"), (113, "Left"), (114, "Right"), (115, "End"), (116, "Down"), (117, "Page_Down"), (118, "Insert"), (119, "Delete"),
+    ];
+    // (the modifiers themselves: Shift, Control, Alt, Super, AltGr…)
+    let raw = sym.raw();
+    if (0xffe1..=0xffee).contains(&raw) || raw == 0xfe03 { return None; }
+    if let Some((_, n)) = SCAN.iter().find(|(c, _)| *c == code + 8) { return Some(n.to_string()); }
+    let n = sym.name()?;
+    let n = if let Some(x) = n.strip_prefix("XF86XK_") { format!("XF86{x}") } else { n.strip_prefix("XK_").unwrap_or(n).to_string() };
+    (!n.is_empty()).then_some(n)
 }

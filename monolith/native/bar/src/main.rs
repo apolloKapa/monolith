@@ -374,6 +374,8 @@ struct App {
     widedit: Option<WEditWin>,
     /// Ctrl held (the capture menu's Ctrl+C)
     ctrl: bool,
+    /// Super, Ctrl, Alt, Shift held (a shortcut being recorded)
+    mods4: [bool; 4],
     media: widgets::Media,
     media_art: Option<(String, tiny_skia::Pixmap)>,
     media_feed: Arc<AtomicBool>,
@@ -611,6 +613,7 @@ fn main() {
         capture: None,
         widedit: None,
         ctrl: false,
+        mods4: [false; 4],
         media: widgets::Media::default(),
         media_art: None,
         media_feed: Arc::new(AtomicBool::new(false)),
@@ -2641,10 +2644,51 @@ impl App {
     }
 
     /// what the native Settings asked for: a setting written (and acted on), a button's action
+    /// a shortcut changed, added or taken away (scripts/keys.py: it checks with niri or Hyprland and
+    /// undoes what they don't take); what went wrong said on its row. Whether it went
+    fn keys_py(&mut self, key: &str, args: &[&str]) -> bool {
+        let Some(d) = makepal::shell_dir() else { return false };
+        let out = std::process::Command::new("python3").arg(d.join("scripts/keys.py")).args(args).stderr(std::process::Stdio::null()).output().map(|o| o.stdout).unwrap_or_default();
+        let v: serde_json::Value = serde_json::from_slice(&out).unwrap_or_default();
+        if v["ok"].as_bool() == Some(true) {
+            if let Some(w) = &mut self.settings_win { w.st.bind_msg = None; w.st.refresh(); }
+            self.draw_settings();
+            return true;
+        }
+        let err = v["error"].as_str().unwrap_or("That didn't work").to_string();
+        // (another shortcut has those keys: it can give them up, unless it's in your own config)
+        let can = err.contains("is already used in") && !err.contains("your own config");
+        let keys = args.get(if args.first() == Some(&"change") { 2 } else { 1 }).copied().unwrap_or("").to_string();
+        self.bind_said(key, &keys, err, can);
+        false
+    }
+
+    fn bind_said(&mut self, key: &str, keys: &str, msg: String, can_replace: bool) {
+        if let Some(w) = &mut self.settings_win {
+            if let Some(i) = w.st.rows.iter().position(|r| r.key == key) { w.st.bind_msg = Some((i, keys.to_string(), msg, can_replace)); }
+        }
+        self.draw_settings();
+    }
+
     fn settings_do(&mut self, d: prefs::Do) {
         match d {
             prefs::Do::Nothing => {}
             prefs::Do::Close => { self.close_settings(); return; }
+            prefs::Do::Unset(key) if key.starts_with("bind:") => { self.keys_py(key, &["remove", &key[5..]]); return; }
+            prefs::Do::Write(key, value) if key == "bind-cmd" => { *prefs::bind_cmd().lock().unwrap_or_else(|e| e.into_inner()) = value.as_str().unwrap_or("").trim().to_string(); self.draw_settings(); return; }
+            prefs::Do::Write(key, value) if key.starts_with("bind") => {
+                let keys = value["keys"].as_str().unwrap_or("").to_string();
+                let replace = value["replace"].as_bool() == Some(true);
+                let mut args: Vec<String> = if key == "bind-add" {
+                    let cmd = prefs::bind_cmd().lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    if cmd.is_empty() { self.bind_said(key, &keys, "Type what it runs first (the row above)".into(), false); return; }
+                    vec!["add".into(), keys.clone(), serde_json::json!({ "type": "app", "cmd": cmd }).to_string()]
+                } else { vec!["change".into(), key[5..].to_string(), keys.clone()] };
+                if replace { args.push("--replace".into()); }
+                let a: Vec<&str> = args.iter().map(|x| x.as_str()).collect();
+                if self.keys_py(key, &a) && key == "bind-add" { prefs::bind_cmd().lock().unwrap_or_else(|e| e.into_inner()).clear(); }
+                return;
+            }
             prefs::Do::Unset(key) => {
                 settings::unset(key);
                 if key.starts_with("theme.") { self.makepal.request(); }
@@ -2787,7 +2831,7 @@ impl App {
 
     fn settings_key(&mut self, e: &KeyEvent) {
         let Some(w) = &mut self.settings_win else { return };
-        let d = w.st.key(e.keysym, e.utf8.as_deref());
+        let d = if w.st.recording.is_some() { w.st.record(e.raw_code, e.keysym, self.mods4) } else { w.st.key(e.keysym, e.utf8.as_deref()) };
         self.settings_do(d);
         self.draw_settings();
     }
@@ -3482,7 +3526,7 @@ impl KeyboardHandler for App {
         else if self.settings_win.as_ref().is_some_and(|w| w.p.closing.is_none()) && e.keysym == Keysym::BackSpace { self.settings_key(&e); }
     }
     fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: KeyEvent) {}
-    fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, m: Modifiers, _: RawModifiers, _: u32) { self.ctrl = m.ctrl; }
+    fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, m: Modifiers, _: RawModifiers, _: u32) { self.ctrl = m.ctrl; self.mods4 = [m.logo, m.ctrl, m.alt, m.shift]; }
 }
 
 impl PointerHandler for App {
