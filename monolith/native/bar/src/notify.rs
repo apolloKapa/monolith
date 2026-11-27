@@ -13,8 +13,8 @@ use zbus::zvariant::OwnedValue;
 
 use crate::draw::Painter;
 
-pub const W: u32 = 360;
-const PAD: f32 = 14.0;
+pub const W: u32 = 390;
+const PAD: f32 = 12.0;
 const GAP: f32 = 8.0;
 pub const IN_MS: f32 = 200.0;
 
@@ -27,6 +27,8 @@ pub struct Note {
     /// (key, label); "default" is a click on the card
     pub actions: Vec<(String, String)>,
     pub critical: bool,
+    /// its icon (the app's, a theme name or a file)
+    pub icon: String,
     /// when it goes by itself (None: stays until closed)
     pub expires: Option<Instant>,
     pub born: Instant,
@@ -56,14 +58,18 @@ impl Server {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn notify(&self, app_name: String, replaces_id: u32, _app_icon: String, summary: String, body: String,
+    fn notify(&self, app_name: String, replaces_id: u32, app_icon: String, summary: String, body: String,
               actions: Vec<String>, hints: HashMap<String, OwnedValue>, expire_timeout: i32) -> u32 {
         let id = if replaces_id != 0 { replaces_id } else { self.next.fetch_add(1, Ordering::Relaxed) };
         let critical = hints.get("urgency").and_then(|v| u8::try_from(v).ok()) == Some(2);
         let ms = match expire_timeout { t if t < 0 => 5000, 0 => 0, t => t as u64 };
         let expires = (!critical && ms > 0).then(|| Instant::now() + Duration::from_millis(ms));
         let actions = actions.chunks(2).filter(|p| p.len() == 2).map(|p| (p[0].clone(), p[1].clone())).collect();
-        let _ = self.tx.send(Msg::New(Note { id, app: app_name, summary: plain(&summary), body: plain(&body), actions, critical, expires, born: Instant::now() }));
+        // (its picture: the image hint, else the app's icon, else its desktop entry's)
+        let hint = |k: &str| hints.get(k).and_then(|v| String::try_from(v.try_clone().ok()?).ok()).filter(|x| !x.is_empty());
+        let icon = hint("image-path").or(hint("image_path")).or(Some(app_icon).filter(|x| !x.is_empty())).or(hint("desktop-entry")).unwrap_or_default();
+        let icon = icon.strip_prefix("file://").map(String::from).unwrap_or(icon);
+        let _ = self.tx.send(Msg::New(Note { id, app: app_name, summary: plain(&summary), body: plain(&body), actions, critical, icon, expires, born: Instant::now() }));
         id
     }
 
@@ -90,87 +96,138 @@ pub fn invoked(conn: &zbus::blocking::Connection, id: u32, key: &str) {
     let _ = conn.emit_signal(None::<&str>, PATH, IFACE, "ActionInvoked", &(id, key));
 }
 
-/// a body in lines that fit `room` (at most three; the last cut short)
-fn wrap(p: &mut Painter, text: &str, px: f32, room: f32) -> Vec<String> {
-    let mut lines = Vec::new();
+
+const COL_X: f32 = PAD + 40.0 + 12.0;
+fn col_w() -> f32 { W as f32 - 2.0 * PAD - 52.0 }
+const SUM_LINE: f32 = 17.0;
+const BODY_LINE: f32 = 16.0;
+
+/// up to `max` lines of `text` in `room`
+fn wrap_n(p: &mut Painter, text: &str, px: f32, room: f32, max: usize, k: u8) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
     let mut cur = String::new();
-    for word in text.split_whitespace() {
-        let next = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
-        if p.width(&next, px) <= room || cur.is_empty() { cur = next; } else { lines.push(std::mem::take(&mut cur)); cur = word.to_string(); }
-        if lines.len() == 3 { break; }
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let mut i = 0;
+    while i < words.len() {
+        let next = if cur.is_empty() { words[i].to_string() } else { format!("{cur} {}", words[i]) };
+        if p.width_k(&next, px, k) <= room || cur.is_empty() { cur = next; i += 1; } else { lines.push(std::mem::take(&mut cur)); if lines.len() == max { break; } }
     }
-    if !cur.is_empty() && lines.len() < 3 { lines.push(cur); }
-    if lines.len() == 3 {
-        // (more than fits: the last line cut short)
-        let more = text.len() > lines.iter().map(|x| x.len() + 1).sum::<usize>();
-        let l = &mut lines[2];
-        if more {
-            while p.width(&format!("{l}…"), px) > room && l.chars().count() > 1 { l.pop(); }
-            l.push('…');
-        }
+    if !cur.is_empty() && lines.len() < max { lines.push(cur); }
+    else if lines.len() == max && i < words.len() {
+        let l = &mut lines[max - 1];
+        while p.width_k(&format!("{l}…"), px, k) > room && l.chars().count() > 1 { l.pop(); }
+        l.push('…');
     }
     lines
 }
 
-/// how tall each card is (logical px)
+/// how tall each card is (logical px): its text column (or its icon) and the padding
 pub fn heights(p: &mut Painter, notes: &[Note]) -> Vec<f32> {
     notes.iter().map(|n| {
-        let lines = if n.body.is_empty() { 0 } else { wrap(p, &n.body, 13.0, W as f32 - 2.0 * PAD).len() };
-        PAD + 16.0 + 22.0 + lines as f32 * 18.0 + if n.actions.iter().any(|a| a.0 != "default") { 40.0 } else { 0.0 } + PAD
+        let sum = wrap_n(p, &n.summary, 13.0, col_w(), 2, 5).len().max(1) as f32;
+        let body = if n.body.is_empty() { 0.0 } else { 3.0 + wrap_n(p, &n.body, 12.0, col_w(), 3, 0).len() as f32 * BODY_LINE };
+        let acts = if n.actions.iter().any(|a| a.0 != "default") { 4.0 + 3.0 + 30.0 } else { 0.0 };
+        (24.0 + 3.0 + sum * SUM_LINE + body + acts).max(40.0) + 2.0 * PAD
     }).collect()
 }
 
 pub fn total(h: &[f32]) -> u32 { (h.iter().sum::<f32>() + GAP * h.len().saturating_sub(1) as f32).ceil().max(1.0) as u32 }
 
-/// the cards, newest first; returns each card's box (logical) and which action a box is
+thread_local! {
+    static ICONS: std::cell::RefCell<Option<crate::icons::Icons>> = const { std::cell::RefCell::new(None) };
+}
+
+fn alpha(col: tiny_skia::Color, a: f32) -> tiny_skia::Color { let mut x = col; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
+
+/// the cards (the shell's notification card), newest first; returns each card's box (logical) and
+/// which action a box is ("close": its ×)
 pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, notes: &[Note], hs: &[f32], hover: Option<u32>)
     -> Vec<(f32, f32, f32, f32, u32, Option<String>)> {
     canvas.fill(0);
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
-    let (text, dim, accent) = (p.colors.text, p.colors.dim, p.colors.accent);
+    let text = p.colors.text;
+    let sub = p.colors.m("on_surface_variant", (160, 160, 160), 1.0);
+    let card = p.colors.card();
+    let hair = if p.colors.roles.contains_key("outline_variant") { p.colors.m("outline_variant", (58, 58, 58), 0.55) } else { crate::draw::c(255, 255, 255, 20) };
+    let control = p.colors.m("surface_container_highest", (42, 42, 42), 1.0);
+    let danger = p.colors.m("error", (255, 180, 171), 1.0);
+    let selected = p.colors.m("secondary_container", (79, 79, 79), 1.0);
     let mut boxes = Vec::new();
     let mut y = 0.0;
     for (n, ch) in notes.iter().zip(hs) {
-        // sliding in from the side as it arrives
+        // dropping in from above as it arrives
         let t = (n.born.elapsed().as_secs_f32() * 1000.0 / IN_MS).clamp(0.0, 1.0);
         let k = 1.0 - (1.0 - t).powi(3);
-        let dx = (1.0 - k) * 40.0 * s;
-        let (x0, y0, cw, chh) = (dx, y * s, w as f32, ch * s);
-        let hov = hover == Some(n.id);
-        Painter::pill(&mut pm, x0, y0, cw, chh, 18.0 * s, if n.critical { p.colors.accent } else { p.colors.edge });
-        Painter::pill(&mut pm, x0 + s, y0 + s, cw - 2.0 * s, chh - 2.0 * s, 17.0 * s, p.colors.panel);
-        if hov { Painter::pill(&mut pm, x0 + s, y0 + s, cw - 2.0 * s, chh - 2.0 * s, 17.0 * s, p.colors.soft); }
-        let mut ty = y0 + PAD * s;
-        let app = if n.app.is_empty() { "Notification" } else { &n.app };
-        p.text(&mut pm, app, x0 + PAD * s, ty + 7.0 * s, 11.5 * s, if n.critical { accent } else { dim }, false);
-        ty += 16.0 * s;
-        let mut sum = n.summary.clone();
-        while p.width(&sum, 14.5 * s) > cw - 2.0 * PAD * s && sum.chars().count() > 2 { sum.pop(); sum.pop(); sum.push('…'); }
-        p.text(&mut pm, &sum, x0 + PAD * s, ty + 11.0 * s, 14.5 * s, text, false);
-        ty += 22.0 * s;
-        for line in wrap(p, &n.body, 13.0 * s, cw - 2.0 * PAD * s) {
-            p.text(&mut pm, &line, x0 + PAD * s, ty + 9.0 * s, 13.0 * s, dim, false);
-            ty += 18.0 * s;
-        }
-        boxes.push((0.0, y, W as f32, *ch, n.id, None));
-        // its buttons
-        let buttons: Vec<&(String, String)> = n.actions.iter().filter(|a| a.0 != "default").take(3).collect();
-        if !buttons.is_empty() {
-            let bw = (cw - 2.0 * PAD * s - 8.0 * s * (buttons.len() - 1) as f32) / buttons.len() as f32;
-            let by = ty + 6.0 * s;
-            for (i, (key, label)) in buttons.iter().enumerate() {
-                let bx = x0 + PAD * s + i as f32 * (bw + 8.0 * s);
-                Painter::pill(&mut pm, bx, by, bw, 30.0 * s, 15.0 * s, p.colors.softer);
-                let lw = p.width(label, 13.0 * s);
-                p.text(&mut pm, label, bx + (bw - lw) / 2.0, by + 15.0 * s, 13.0 * s, text, false);
-                boxes.insert(boxes.len() - 1, (bx / s, by / s, bw / s, 30.0, n.id, Some(key.clone())));
+        let dy = -(1.0 - k) * (ch * 0.6 + 24.0).min(30.0);
+        let (x0, y0, cw, chh) = (0.0, (y + dy) * s, w as f32, ch * s);
+        // (the hairline edge, its inside cleared, then the card: one layer of see-through)
+        Painter::pill(&mut pm, x0, y0, cw, chh, 16.0 * s, hair);
+        clear_inside(&mut pm, x0 + s, y0 + s, cw - 2.0 * s, chh - 2.0 * s, 15.0 * s);
+        Painter::pill(&mut pm, x0 + s, y0 + s, cw - 2.0 * s, chh - 2.0 * s, 15.0 * s, card);
+        let (bx, by) = (PAD, y + dy + PAD);
+        // its picture: an image, the app's icon on a tile, or a bell
+        Painter::pill(&mut pm, bx * s, by * s, 40.0 * s, 40.0 * s, 14.0 * s, if n.critical { alpha(danger, 0.3) } else { control });
+        let pic = (!n.icon.is_empty()).then(|| {
+            let image = n.icon.starts_with('/');
+            let px = ((if image { 40.0 } else { 24.0 }) * s).round() as u32;
+            let got = if image { crate::wall::render(&std::path::PathBuf::from(&n.icon), px, px).and_then(|v| tiny_skia::Pixmap::from_vec(v, tiny_skia::IntSize::from_wh(px, px)?)) }
+                      else { ICONS.with(|c| { let mut c = c.borrow_mut(); if c.is_none() { *c = Some(crate::icons::Icons::new("#ffffff")); } c.as_mut()?.get(&n.icon, px).cloned() }) };
+            got.map(|g| (g, image))
+        }).flatten();
+        match pic {
+            Some((g, image)) => {
+                let off = if image { 0.0 } else { 8.0 };
+                let mut mask = tiny_skia::Mask::new(w, h);
+                if image { if let Some(m) = &mut mask { crate::faces::round_mask(m, bx * s, by * s, 40.0 * s, 40.0 * s, 14.0 * s); } }
+                pm.draw_pixmap(((bx + off) * s).round() as i32, ((by + off) * s).round() as i32, g.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), if image { mask.as_ref() } else { None });
+            }
+            None => {
+                let g = crate::glyphs::icon(if n.critical { "priority_high" } else { "notifications" }).to_string();
+                let gw = p.width_k(&g, 20.0 * s, 1);
+                p.text_k(&mut pm, &g, (bx + 20.0) * s - gw / 2.0, (by + 20.0) * s, 20.0 * s, text, 1);
             }
         }
-        // fading in with the slide (premultiplied)
+        // the app's name and the ×
+        let cx = COL_X;
+        let app = if n.app.is_empty() { "Notification" } else { &n.app };
+        p.text_k(&mut pm, app, cx * s, (by + 12.0) * s, 11.0 * s, sub, 0);
+        let (xx, xy) = (cx + col_w() - 24.0, by);
+        if hover == Some(n.id) { Painter::pill(&mut pm, xx * s, xy * s, 24.0 * s, 24.0 * s, 8.0 * s, alpha(text, 0.08)); }
+        let g = crate::glyphs::icon("close").to_string();
+        let gw = p.width_k(&g, 16.0 * s, 1);
+        p.text_k(&mut pm, &g, (xx + 12.0) * s - gw / 2.0, (xy + 12.0) * s, 16.0 * s, sub, 1);
+        // the summary, the body
+        let mut ty = by + 24.0 + 3.0;
+        for line in wrap_n(p, &n.summary, 13.0 * s, col_w() * s, 2, 5) {
+            p.text_k(&mut pm, &line, cx * s, (ty + SUM_LINE / 2.0) * s, 13.0 * s, text, 5);
+            ty += SUM_LINE;
+        }
+        if !n.body.is_empty() {
+            ty += 3.0;
+            for line in wrap_n(p, &n.body, 12.0 * s, col_w() * s, 3, 0) {
+                p.text_k(&mut pm, &line, cx * s, (ty + BODY_LINE / 2.0) * s, 12.0 * s, sub, 0);
+                ty += BODY_LINE;
+            }
+        }
+        boxes.push((0.0, y, W as f32, *ch, n.id, None));
+        boxes.insert(boxes.len() - 1, (xx, xy, 24.0, 24.0, n.id, Some("close".into())));
+        // its buttons
+        let buttons: Vec<&(String, String)> = n.actions.iter().filter(|a| a.0 != "default").take(3).collect();
+        let mut ax = cx;
+        let ay = ty + 3.0 + 4.0;
+        for (key, label) in buttons {
+            let lw = p.width_k(label, 11.0 * s, 0) / s;
+            let bw = lw + 24.0;
+            Painter::pill(&mut pm, ax * s, ay * s, bw * s, 30.0 * s, 10.0 * s, selected);
+            p.text_k(&mut pm, label, (ax + 12.0) * s, (ay + 15.0) * s, 11.0 * s, text, 0);
+            boxes.insert(boxes.len() - 1, (ax, ay, bw, 30.0, n.id, Some(key.clone())));
+            ax += bw + 6.0;
+        }
+        // fading in with the drop (premultiplied)
         if k < 0.999 {
-            let (wi, top, bottom) = (w as usize, y0.max(0.0) as usize, ((y0 + chh) as usize).min(h as usize));
+            let (wi, top, bottom) = (w as usize, (y * s).max(0.0) as usize, (((y + ch) * s) as usize).min(h as usize));
             let data = pm.data_mut();
-            let a = (k * 255.0) as u32;
+            let a = ((k * 1.6).min(1.0) * 255.0) as u32;
             for b in &mut data[top * wi * 4..bottom * wi * 4] { *b = (*b as u32 * a / 255) as u8; }
         }
         y += ch + GAP;
@@ -186,8 +243,24 @@ pub fn blur_rects(hs: &[f32]) -> Vec<(i32, i32, i32, i32)> {
     let mut out = Vec::new();
     let mut y = 0.0f32;
     for h in hs {
-        for (x, ry, w, rh) in crate::hub::blur_rects(W as i32, *h as i32, 18) { out.push((x, ry + y as i32, w, rh)); }
+        for (x, ry, w, rh) in crate::hub::blur_rects(W as i32, *h as i32, 16) { out.push((x, ry + y as i32, w, rh)); }
         y += h + GAP;
     }
     out
+}
+
+/// a rounded box cleared to nothing (an edge's inside, before the fill over it)
+pub fn clear_inside(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32) {
+    let k = 0.5523 * r;
+    let mut pb = tiny_skia::PathBuilder::new();
+    pb.move_to(x + r, y); pb.line_to(x + w - r, y); pb.cubic_to(x + w - r + k, y, x + w, y + r - k, x + w, y + r);
+    pb.line_to(x + w, y + h - r); pb.cubic_to(x + w, y + h - r + k, x + w - r + k, y + h, x + w - r, y + h);
+    pb.line_to(x + r, y + h); pb.cubic_to(x + r - k, y + h, x, y + h - r + k, x, y + h - r);
+    pb.line_to(x, y + r); pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y); pb.close();
+    if let Some(p) = pb.finish() {
+        let mut paint = tiny_skia::Paint::default();
+        paint.blend_mode = tiny_skia::BlendMode::Clear;
+        paint.anti_alias = true;
+        pm.fill_path(&p, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
+    }
 }

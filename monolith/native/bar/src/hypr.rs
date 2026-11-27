@@ -52,7 +52,7 @@ fn look() -> Option<Vec<Value>> {
         let id = addr(&c["address"]);
         let f = c["focusHistoryID"].as_i64() == Some(0);
         if f { focus = json!(id); }
-        json!({ "id": id, "title": c["title"], "workspace_id": c["workspace"]["id"], "is_focused": f })
+        json!({ "id": id, "title": c["title"], "workspace_id": c["workspace"]["id"], "is_focused": f, "app_id": c["class"] })
     }).collect();
     Some(vec![
         json!({ "WorkspacesChanged": { "workspaces": workspaces } }),

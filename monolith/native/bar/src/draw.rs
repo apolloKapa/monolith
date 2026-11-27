@@ -1,5 +1,6 @@
-//! The bar's picture: three pills (workspaces, the focused window, the numbers and the clock),
-//! drawn with tiny-skia straight into the shared-memory buffer, the text with fontdue.
+//! The painter every surface uses: tiny-skia straight into the shared-memory buffers, text with
+//! fontdue (Monolith's font in its weights, its icon font outlined and filled, the distribution
+//! logos, emoji).
 //! The buffer is ARGB8888 (B, G, R, A in memory); tiny-skia writes R, G, B, A, so every colour is
 //! given with red and blue swapped (`c`). Both are premultiplied, as Wayland wants.
 
@@ -8,7 +9,6 @@ use std::collections::HashMap;
 use fontdue::{Font, FontSettings, Metrics};
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, PixmapMut, Transform};
 
-use crate::Model;
 
 /// a colour for this buffer (red and blue swapped)
 pub fn c(r: u8, g: u8, b: u8, a: u8) -> Color { Color::from_rgba8(b, g, r, a) }
@@ -19,6 +19,16 @@ pub struct Painter {
     icons: Option<Font>,
     /// Noto Emoji (its one-colour outlines: fontdue draws no colour emoji, and one colour suits)
     emoji: Option<Font>,
+    /// the text font's heaviest weight (the shell's Font.Black / Bold text)
+    bold: Option<Font>,
+    /// the text font's semi-bold (the shell's "strong" labels)
+    semi: Option<Font>,
+    /// the icon font filled (its FILL=1 instance, made with fontTools; in the binary), when first wanted
+    filled: Option<Option<Font>>,
+    /// Symbols Nerd Font (the distribution logos), loaded when first wanted
+    nerd: Option<Option<Font>>,
+    /// its ascent and descent per pixel (kept, the font isn't)
+    nerd_metrics: Option<(f32, f32)>,
     glyphs: HashMap<(char, u32, u8), (Metrics, Vec<u8>)>,
     pub colors: crate::palette::Colors,
 }
@@ -52,10 +62,6 @@ fn shell_font() -> String {
         .unwrap_or_else(|| "sans-serif".into())
 }
 
-const ICON_CPU: char = '\u{e30d}';   // developer_board
-const ICON_MEM: char = '\u{e322}';   // memory
-const ICON_TIME: char = '\u{e8b5}';  // schedule
-
 impl Painter {
     pub fn new() -> Self {
         let home = std::env::var("HOME").unwrap_or_default();
@@ -67,6 +73,11 @@ impl Painter {
             font: font_file(&format!("{}:weight=medium", shell_font())).and_then(|p| load(&p)),
             icons,
             emoji: None,
+            bold: font_file(&format!("{}:weight=black", shell_font())).and_then(|p| load(&p)),
+            nerd: None,
+            nerd_metrics: None,
+            filled: None,
+            semi: font_file(&format!("{}:weight=demibold", shell_font())).and_then(|p| load(&p)),
             glyphs: HashMap::new(),
             colors: crate::palette::load(),
         }
@@ -83,9 +94,20 @@ impl Painter {
     /// a glyph of the text font (0), the icon font (1) or the emoji font (2)
     fn glyph_k(&mut self, ch: char, px: f32, k: u8) -> Option<&(Metrics, Vec<u8>)> {
         let key = (ch, (px * 4.0) as u32, k);
+        // (the logos' font has 10 000 glyphs, ~20 MB of outlines: loaded for the one glyph, then let go)
+        if k == 4 && !self.glyphs.contains_key(&key) {
+            let f = font_file("Symbols Nerd Font Mono").and_then(|p| load(&p))?;
+            if f.lookup_glyph_index(ch) == 0 { return None; }
+            self.glyphs.insert(key, f.rasterize(ch, px));
+            if self.nerd.is_none() { self.nerd = Some(None); self.nerd_metrics = f.horizontal_line_metrics(px).map(|m| (m.ascent / px, m.descent / px)); }
+            drop(f);
+            #[cfg(target_env = "gnu")]
+            unsafe { libc::malloc_trim(0); }
+        }
+        if k == 6 && self.filled.is_none() { self.filled = Some(Font::from_bytes(&include_bytes!("../fonts/MonolithSymbols-Rounded-Filled.ttf")[..], FontSettings::default()).ok()); }
         if !self.glyphs.contains_key(&key) {
-            let f = match k { 0 => self.font.as_ref()?, 1 => self.icons.as_ref()?, _ => self.emoji.as_ref()? };
-            if k > 0 && f.lookup_glyph_index(ch) == 0 { return None; }
+            let f = match k { 0 => self.font.as_ref()?, 1 => self.icons.as_ref()?, 3 => self.bold.as_ref().or(self.font.as_ref())?, 4 => self.nerd.as_ref()?.as_ref()?, 5 => self.semi.as_ref().or(self.font.as_ref())?, 6 => self.filled.as_ref()?.as_ref()?, _ => self.emoji.as_ref()? };
+            if k > 0 && k != 3 && k != 5 && f.lookup_glyph_index(ch) == 0 { return None; }
             self.glyphs.insert(key, f.rasterize(ch, px));
         }
         self.glyphs.get(&key)
@@ -95,6 +117,73 @@ impl Painter {
         s.chars().map(|ch| self.glyph(ch, px, false).map_or(0.0, |(m, _)| m.advance_width)).sum()
     }
 
+    pub fn width_k(&mut self, s: &str, px: f32, k: u8) -> f32 {
+        s.chars().map(|ch| self.glyph_k(ch, px, k).map_or(0.0, |(m, _)| m.advance_width)).sum()
+    }
+
+    /// the font's ascent and descent (negative) at `px`
+    pub fn metrics(&self, px: f32, k: u8) -> (f32, f32) {
+        let f = match k { 0 => self.font.as_ref(), 1 => self.icons.as_ref(), 3 => self.bold.as_ref().or(self.font.as_ref()), 4 => self.nerd.as_ref().and_then(|n| n.as_ref()), 5 => self.semi.as_ref().or(self.font.as_ref()), 6 => self.filled.as_ref().and_then(|n| n.as_ref()), _ => self.emoji.as_ref() };
+        match (k, self.nerd_metrics) { (4, Some((a, d))) => (a * px, d * px), _ => f.and_then(|f| f.horizontal_line_metrics(px)).map_or((px * 0.8, -px * 0.2), |m| (m.ascent, m.descent)) }
+    }
+
+    /// text with its baseline at `base`
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_at(&mut self, pm: &mut PixmapMut, s: &str, x: f32, base: f32, px: f32, col: Color, k: u8) -> f32 {
+        let (a, d) = self.metrics(px, k);
+        self.text_k(pm, s, x, base - (a + d) / 2.0, px, col, k)
+    }
+
+    /// text over a soft dark shadow (the shell's "inked" text on the wallpaper): the shadow `dy`
+    /// lower, blurred `blur` px, at `alpha`
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_shadow(&mut self, pm: &mut PixmapMut, s: &str, x: f32, base: f32, px: f32, col: Color, k: u8, alpha: f32, dy: f32, blur: f32) -> f32 {
+        let (asc, desc) = self.metrics(px, k);
+        let (w, h) = (pm.width() as i32, pm.height() as i32);
+        let r = blur.max(1.0).round() as i32;
+        let wid = self.width_k(s, px, k);
+        let (x0, x1) = ((x as i32 - 3 * r - 2).max(0), ((x + wid) as i32 + 3 * r + 2).min(w));
+        let (y0, y1) = (((base - asc + dy) as i32 - 3 * r - 2).max(0), ((base - desc + dy) as i32 + 3 * r + 2).min(h));
+        if x1 > x0 && y1 > y0 {
+            let (bw, bh) = ((x1 - x0) as usize, (y1 - y0) as usize);
+            let mut a = vec![0f32; bw * bh];
+            let mut cx = x;
+            for ch in s.chars() {
+                let Some((m, bmp)) = self.glyph_k(ch, px, k).map(|(m, b)| (*m, b.clone())) else { continue };
+                let gx = (cx + m.xmin as f32).round() as i32 - x0;
+                let gy = (base + dy - m.height as f32 - m.ymin as f32).round() as i32 - y0;
+                for row in 0..m.height as i32 {
+                    for col in 0..m.width as i32 {
+                        let (px_, py_) = (gx + col, gy + row);
+                        if px_ < 0 || py_ < 0 || px_ >= bw as i32 || py_ >= bh as i32 { continue; }
+                        let v = bmp[row as usize * m.width + col as usize] as f32 / 255.0;
+                        let i = py_ as usize * bw + px_ as usize;
+                        a[i] = a[i].max(v);
+                    }
+                }
+                cx += m.advance_width;
+            }
+            // (three box blurs: near enough a gaussian)
+            let rr = (r / 2).max(1) as usize;
+            let mut tmp = vec![0f32; bw * bh];
+            for _ in 0..3 {
+                for y in 0..bh { let mut acc = 0.0; let row = y * bw;
+                    for xx in 0..bw + rr { if xx < bw { acc += a[row + xx]; } if xx >= 2 * rr + 1 && xx - 2 * rr - 1 < bw { acc -= a[row + xx - 2 * rr - 1]; } if xx >= rr && xx - rr < bw { tmp[row + xx - rr] = acc / (2 * rr + 1) as f32; } } }
+                for xx in 0..bw { let mut acc = 0.0;
+                    for y in 0..bh + rr { if y < bh { acc += tmp[y * bw + xx]; } if y >= 2 * rr + 1 && y - 2 * rr - 1 < bh { acc -= tmp[(y - 2 * rr - 1) * bw + xx]; } if y >= rr && y - rr < bh { a[(y - rr) * bw + xx] = acc / (2 * rr + 1) as f32; } } }
+            }
+            let data = pm.data_mut();
+            for y in 0..bh { for xx in 0..bw {
+                let v = a[y * bw + xx] * alpha;
+                if v <= 0.002 { continue; }
+                let i = (((y0 as usize + y) * w as usize) + x0 as usize + xx) * 4;
+                for c in 0..4 { data[i + c] = (data[i + c] as f32 * (1.0 - v)) as u8; }
+                data[i + 3] = (data[i + 3] as f32 + 255.0 * v).min(255.0) as u8;
+            } }
+        }
+        self.text_at(pm, s, x, base, px, col, k)
+    }
+
     /// text (or an icon) at x, centred on the bar's middle; returns where it ends
     pub fn text(&mut self, pm: &mut PixmapMut, s: &str, x: f32, mid: f32, px: f32, col: Color, icon: bool) -> f32 { self.text_k(pm, s, x, mid, px, col, icon as u8) }
 
@@ -102,8 +191,8 @@ impl Painter {
     #[allow(clippy::too_many_arguments)]
     pub fn text_k(&mut self, pm: &mut PixmapMut, s: &str, mut x: f32, mid: f32, px: f32, col: Color, k: u8) -> f32 {
         let (asc, desc) = {
-            let f = match k { 0 => self.font.as_ref(), 1 => self.icons.as_ref(), _ => self.emoji.as_ref() };
-            f.and_then(|f| f.horizontal_line_metrics(px)).map_or((px * 0.8, -px * 0.2), |m| (m.ascent, m.descent))
+            let f = match k { 0 => self.font.as_ref(), 1 => self.icons.as_ref(), 3 => self.bold.as_ref().or(self.font.as_ref()), 4 => self.nerd.as_ref().and_then(|n| n.as_ref()), 5 => self.semi.as_ref().or(self.font.as_ref()), 6 => self.filled.as_ref().and_then(|n| n.as_ref()), _ => self.emoji.as_ref() };
+            match (k, self.nerd_metrics) { (4, Some((a, d))) => (a * px, d * px), _ => f.and_then(|f| f.horizontal_line_metrics(px)).map_or((px * 0.8, -px * 0.2), |m| (m.ascent, m.descent)) }
         };
         let base = (mid + (asc + desc) / 2.0).round();
         let (w, h) = (pm.width() as i32, pm.height() as i32);
@@ -156,98 +245,4 @@ impl Painter {
         }
     }
 
-    /// the whole bar; returns where each workspace's dot is (in surface coordinates, for clicks)
-    pub fn paint(&mut self, canvas: &mut [u8], w: u32, h: u32, scale: f32, m: &Model, tray: &[Option<&tiny_skia::Pixmap>]) -> Vec<(f64, f64, crate::BarHit)> {
-        canvas.fill(0);
-        let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
-        let (wf, hf) = (w as f32, h as f32);
-        let mid = hf / 2.0;
-        let px = 13.5 * scale;
-        let pad = 14.0 * scale;
-        let r = hf / 2.0;
-        let (pill, text, dim, faint, accent) = (self.colors.pill, self.colors.text, self.colors.dim, self.colors.faint, self.colors.accent);
-        let mut hits = Vec::new();
-
-        // workspaces: the active one a long pill, the others dots (brighter with windows on them)
-        let (dot, long, gap) = (8.0 * scale, 22.0 * scale, 6.0 * scale);
-        let ws_w: f32 = m.workspaces.iter().map(|ws| if ws.active { long } else { dot }).sum::<f32>()
-            + gap * (m.workspaces.len().saturating_sub(1)) as f32;
-        let search_w = 30.0 * scale;
-        let left_w = (ws_w + 2.0 * pad + search_w).max(hf);
-        Self::pill(&mut pm, 0.0, 0.0, left_w, hf, r, pill);
-        self.text(&mut pm, "\u{e8b6}", pad - 2.0 * scale, mid, 18.0 * scale, dim, true);
-        // (the button's area runs up to the first dot's: no dead gap between them)
-        hits.push((0.0, ((pad + search_w - gap / 2.0) / scale) as f64, crate::BarHit::Launcher));
-        let mut x = pad + search_w;
-        for ws in &m.workspaces {
-            let ww = if ws.active { long } else { dot };
-            let col = if ws.active { accent } else if ws.has_windows { dim } else { faint };
-            Self::pill(&mut pm, x, mid - dot / 2.0, ww, dot, dot / 2.0, col);
-            hits.push((((x - gap / 2.0) / scale) as f64, ((x + ww + gap / 2.0) / scale) as f64, crate::BarHit::Workspace(ws.id)));
-            x += ww + gap;
-        }
-
-        // the numbers and the clock, on the right
-        let items: [(char, String, &str); 3] = [
-            (ICON_CPU, format!("{}%", m.cpu), "CPU"),
-            (ICON_MEM, format!("{}%", m.mem), "RAM"),
-            (ICON_TIME, m.clock.clone(), ""),
-        ];
-        let ipx = 17.0 * scale;
-        let iw = |p: &mut Self, ic: char, label: &str| if p.glyph(ic, ipx, true).is_some() { ipx + 5.0 * scale } else if label.is_empty() { 0.0 } else { p.width(label, px) + 5.0 * scale };
-        let mut right_w = pad * 2.0 - 14.0 * scale;
-        for (ic, v, label) in &items { right_w += iw(self, *ic, label) + self.width(v, px) + 14.0 * scale; }
-        let rx = wf - right_w;
-        Self::pill(&mut pm, rx, 0.0, right_w, hf, r, pill);
-        hits.push(((rx / scale) as f64, (wf / scale) as f64, crate::BarHit::Hub));
-        let mut x = rx + pad;
-        for (ic, v, label) in &items {
-            if self.glyph(*ic, ipx, true).is_some() {
-                self.text(&mut pm, &ic.to_string(), x, mid, ipx, dim, true);
-                x += ipx + 5.0 * scale;
-            } else if !label.is_empty() {
-                x = self.text(&mut pm, label, x, mid, px, dim, false) + 5.0 * scale;
-            }
-            x = self.text(&mut pm, v, x, mid, px, text, false) + 14.0 * scale;
-        }
-
-        // the tray: the apps' icons, a pill of their own beside it (a click opens one, a right
-        // click its menu)
-        let mut rx = rx;
-        if !tray.is_empty() {
-            let (isz, tgap) = (18.0 * scale, 9.0 * scale);
-            let tw = 2.0 * (pad - 2.0 * scale) + tray.len() as f32 * isz + (tray.len() - 1) as f32 * tgap;
-            let tx = rx - 8.0 * scale - tw;
-            Self::pill(&mut pm, tx, 0.0, tw, hf, r, pill);
-            let mut x = tx + pad - 2.0 * scale;
-            for (i, icon) in tray.iter().enumerate() {
-                match icon {
-                    Some(ic) => {
-                        let k = isz / ic.width() as f32;
-                        pm.draw_pixmap(0, 0, ic.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, Transform::from_row(k, 0.0, 0.0, k, x.round(), (mid - isz / 2.0).round()), None);
-                    }
-                    None => Self::pill(&mut pm, x + isz * 0.25, mid - isz * 0.25, isz * 0.5, isz * 0.5, isz * 0.25, dim),
-                }
-                hits.push((((x - tgap / 2.0) / scale) as f64, ((x + isz + tgap / 2.0) / scale) as f64, crate::BarHit::Tray(i)));
-                x += isz + tgap;
-            }
-            rx = tx;
-        }
-
-        // the focused window, in the middle (cut short to fit)
-        if !m.title.is_empty() {
-            let room = (rx - left_w - 4.0 * pad).min(wf * 0.4);
-            let mut t = m.title.clone();
-            while self.width(&t, px) > room - 2.0 * pad && t.chars().count() > 1 {
-                t.pop();
-                while t.ends_with(' ') { t.pop(); }
-                if !t.ends_with('…') { t.pop(); t.push('…'); }
-            }
-            let tw = self.width(&t, px) + 2.0 * pad;
-            let tx = ((wf - tw) / 2.0).round();
-            Self::pill(&mut pm, tx, 0.0, tw, hf, r, pill);
-            self.text(&mut pm, &t, tx + pad, mid, px, text, false);
-        }
-        hits
-    }
 }

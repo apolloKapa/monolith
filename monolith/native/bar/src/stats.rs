@@ -4,6 +4,11 @@
 pub struct Stats {
     pub cpu: u32,
     pub mem: u32,
+    pub gpu: u32,
+    /// memory in use (bytes), the CPU's temperature (°C)
+    pub mem_used: u64,
+    pub temp: f32,
+    temp_file: Option<Option<std::path::PathBuf>>,
     last: (u64, u64),
 }
 
@@ -24,11 +29,22 @@ impl Stats {
                 }
             }
         }
+        // the GPU's busy share (AMD's gpu_busy_percent; the busiest card)
+        self.gpu = std::fs::read_dir("/sys/class/drm").ok().map(|d| d.flatten().filter_map(|e| std::fs::read_to_string(e.path().join("device/gpu_busy_percent")).ok()?.trim().parse::<u32>().ok()).max().unwrap_or(0)).unwrap_or(0);
+        // the CPU package sensor (k10temp / zenpower on AMD, coretemp on Intel), found once
+        if self.temp_file.is_none() {
+            self.temp_file = Some(std::fs::read_dir("/sys/class/hwmon").ok().and_then(|d| d.flatten().find(|e| {
+                matches!(std::fs::read_to_string(e.path().join("name")).unwrap_or_default().trim(), "k10temp" | "zenpower" | "coretemp")
+            }).map(|e| e.path().join("temp1_input"))));
+        }
+        if let Some(Some(f)) = &self.temp_file {
+            if let Some(v) = std::fs::read_to_string(f).ok().and_then(|s| s.trim().parse::<f32>().ok()) { self.temp = v / 1000.0; }
+        }
         // memory: what's in use (everything but what's available)
         if let Ok(s) = std::fs::read_to_string("/proc/meminfo") {
             let get = |k: &str| s.lines().find(|l| l.starts_with(k)).and_then(|l| l.split_whitespace().nth(1)).and_then(|v| v.parse::<u64>().ok());
             if let (Some(t), Some(a)) = (get("MemTotal:"), get("MemAvailable:")) {
-                if t > 0 { self.mem = (100 * (t - a.min(t)) / t) as u32; }
+                if t > 0 { self.mem = (100 * (t - a.min(t)) / t) as u32; self.mem_used = (t - a.min(t)) * 1024; }
             }
         }
     }
@@ -55,3 +71,18 @@ pub fn date() -> String {
         format!("{}, {} {}", DAYS[tm.tm_wday.clamp(0, 6) as usize], tm.tm_mday, MONTHS[tm.tm_mon.clamp(0, 11) as usize])
     }
 }
+
+/// the time as (hours, minutes, seconds) and the date stacked ("Friday", "27 Nov")
+pub fn clock_parts() -> ((u32, u32, u32), String, String) {
+    const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    const MON: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&now, &mut tm);
+        ((tm.tm_hour as u32, tm.tm_min as u32, tm.tm_sec as u32), DAYS[tm.tm_wday.clamp(0, 6) as usize].into(), format!("{} {}", tm.tm_mday, MON[tm.tm_mon.clamp(0, 11) as usize]))
+    }
+}
+
+/// the date as the control center writes it ("Friday 27 November")
+pub fn long_date() -> String { date().replacen(", ", " ", 1) }

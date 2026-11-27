@@ -24,6 +24,8 @@ pub enum Do { Run { exec: String, terminal: bool }, Clip(String), Copy(String), 
 
 #[derive(Clone, Debug)]
 pub struct Entry {
+    /// its desktop file's name ("org.gnome.Nautilus"; apps only)
+    pub id: String,
     pub name: String,
     pub sub: String,
     keywords: String,
@@ -51,7 +53,7 @@ pub fn load(kind: Kind) -> Vec<Entry> {
 /// your open windows (the focused one first), their app's icon; picking one goes to it
 fn windows() -> Vec<Entry> {
     let mut out = Vec::new();
-    let mk = |title: String, app: String, act: Do| Entry { name: if title.is_empty() { app.clone() } else { title }, sub: app.clone(), keywords: String::new(), icon: app.to_lowercase(), glyph: None, act };
+    let mk = |title: String, app: String, act: Do| Entry { id: String::new(), name: if title.is_empty() { app.clone() } else { title }, sub: app.clone(), keywords: String::new(), icon: app.to_lowercase(), glyph: None, act };
     if crate::hypr::here() {
         if let Ok(o) = Command::new("hyprctl").args(["clients", "-j"]).output() {
             let mut list: Vec<serde_json::Value> = serde_json::from_slice(&o.stdout).unwrap_or_default();
@@ -96,7 +98,7 @@ fn says(action: &str) -> String {
 /// the keybinds: niri's config (keybinds.kdl and config.kdl), Hyprland's from hyprctl
 fn keys() -> Vec<Entry> {
     let mut out = Vec::new();
-    let mk = |keys: String, what: String| Entry { name: what, sub: keys, keywords: String::new(), icon: String::new(), glyph: Some(("\u{e312}".into(), 1)), act: Do::Nothing };
+    let mk = |keys: String, what: String| Entry { id: String::new(), name: what, sub: keys, keywords: String::new(), icon: String::new(), glyph: Some(("\u{e312}".into(), 1)), act: Do::Nothing };
     if crate::hypr::here() {
         if let Ok(o) = Command::new("hyprctl").args(["binds", "-j"]).output() {
             if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&o.stdout) {
@@ -133,7 +135,7 @@ fn keys() -> Vec<Entry> {
 }
 
 /// every app to show (the first file of each name wins: yours over the system's)
-fn apps() -> Vec<Entry> {
+pub fn apps() -> Vec<Entry> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for d in dirs() {
@@ -142,7 +144,7 @@ fn apps() -> Vec<Entry> {
             let path = f.path();
             let id = f.file_name().to_string_lossy().to_string();
             if !id.ends_with(".desktop") || !seen.insert(id) { continue; }
-            if let Some(e) = parse(&std::fs::read_to_string(&path).unwrap_or_default()) { out.push(e); }
+            if let Some(mut e) = parse(&std::fs::read_to_string(&path).unwrap_or_default()) { e.id = f.file_name().to_string_lossy().trim_end_matches(".desktop").to_string(); out.push(e); }
         }
     }
     out.sort_by_key(|e| e.name.to_lowercase());
@@ -172,7 +174,7 @@ fn parse(text: &str) -> Option<Entry> {
         }
     }
     if hidden || !app { return None; }
-    Some(Entry { name: name?, sub: generic.or(comment).unwrap_or_default(), keywords, icon, glyph: None, act: Do::Run { exec: exec?, terminal } })
+    Some(Entry { id: String::new(), name: name?, sub: generic.or(comment).unwrap_or_default(), keywords, icon, glyph: None, act: Do::Run { exec: exec?, terminal } })
 }
 
 /// the clipboard's history, newest first (cliphist's; a picture says so)
@@ -184,7 +186,7 @@ fn clipboard() -> Vec<Entry> {
             Some(what) => (format!("Picture · {what}"), "\u{e3f4}"),
             None => (text.split_whitespace().collect::<Vec<_>>().join(" "), "\u{e14f}"),
         };
-        Some(Entry { name, sub: String::new(), keywords: String::new(), icon: String::new(), glyph: Some((glyph.into(), 1)), act: Do::Clip(line.to_string()) })
+        Some(Entry { id: String::new(), name, sub: String::new(), keywords: String::new(), icon: String::new(), glyph: Some((glyph.into(), 1)), act: Do::Clip(line.to_string()) })
     }).collect()
 }
 
@@ -198,14 +200,14 @@ fn emoji() -> Vec<Entry> {
     let Ok(list) = serde_json::from_str::<Vec<serde_json::Value>>(&rest[..end + 1]) else { return Vec::new() };
     list.iter().filter_map(|e| {
         let ch = e[0].as_str()?.to_string();
-        Some(Entry { name: e[1].as_str()?.to_string(), sub: String::new(), icon: String::new(),
+        Some(Entry { id: String::new(), name: e[1].as_str()?.to_string(), sub: String::new(), icon: String::new(),
             keywords: format!("{} {}", e[3].as_str().unwrap_or(""), e[4].as_str().unwrap_or("")),
             glyph: Some((ch.clone(), 2)), act: Do::Copy(ch) })
     }).collect()
 }
 
 fn power() -> Vec<Entry> {
-    let e = |name: &str, sub: &str, g: &str, act: Do| Entry { name: name.into(), sub: sub.into(), keywords: String::new(), icon: String::new(), glyph: Some((g.into(), 1)), act };
+    let e = |name: &str, sub: &str, g: &str, act: Do| Entry { id: String::new(), name: name.into(), sub: sub.into(), keywords: String::new(), icon: String::new(), glyph: Some((g.into(), 1)), act };
     let quit = if crate::hypr::here() { vec!["hyprctl".into(), "dispatch".into(), "hl.dsp.exit()".into()] } else { vec!["niri".into(), "msg".into(), "action".into(), "quit".into(), "--skip-confirmation".into()] };
     vec![
         e("Lock", "Your session stays as it is", "\u{e897}", Do::Lock),
@@ -366,4 +368,9 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
         for b in pm.data_mut().iter_mut() { *b = (*b as u32 * k / 255) as u8; }
     }
     rows
+}
+
+/// an app started by its desktop file's name (a pinned app); false when there's none
+pub fn start(id: &str) -> bool {
+    match apps().into_iter().find(|e| e.id.eq_ignore_ascii_case(id)) { Some(e) => { launch(&e); true } None => false }
 }

@@ -86,13 +86,20 @@ Singleton {
         for (const k in map) out[k] = hex(Qt.color(map[k]));
         return out;
     }
+    // the shell's own fills as it draws them (opaque, and how see-through panels are), for the
+    // native shell to match: a picked palette mixes these from its colours, not from the roles
+    readonly property var shellFills: {
+        const hex = c => { const q = Qt.color(c); const h = v => ("0" + Math.round(v * 255).toString(16)).slice(-2); return "#" + h(q.r) + h(q.g) + h(q.b); };
+        return { frame: hex(Theme.frame), card: hex(Theme.card), container: hex(Theme.container), containerHigh: hex(Theme.containerHigh),
+                 control: hex(Theme.control), selected: hex(Theme.selected), accentContainer: hex(Theme.accentContainer), see: Theme.see };
+    }
     readonly property string shellPalette: {
         // the wallpaper's roles go through as they are (with their dark and light variants)
-        if (!Look.colors && Object.keys(Theme.roles).length > 0) return JSON.stringify({ colors: Theme.roles }, null, 1);
+        if (!Look.colors && Object.keys(Theme.roles).length > 0) return JSON.stringify({ colors: Theme.roles, shell: shellFills }, null, 1);
         const colors = {};
         for (const k in shellRoles) { const v = { color: shellRoles[k] }; colors[k] = { default: v, dark: v, light: v }; }
         // (mode: whether these colours are dark or light, for the terminal's bright colours)
-        return JSON.stringify({ mode: Look.appsMode, colors: colors }, null, 1);
+        return JSON.stringify({ mode: Look.appsMode, colors: colors, shell: shellFills }, null, 1);
     }
     readonly property string paletteFile: Quickshell.env("HOME") + "/.local/state/monolith/shell-palette.json"
     onShellPaletteChanged: writeLater.restart()

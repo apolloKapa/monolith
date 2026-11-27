@@ -23,9 +23,12 @@ pub struct Workspace {
 #[derive(Default)]
 pub struct State {
     pub workspaces: Vec<Workspace>,
-    /// window id -> (title, its workspace)
-    windows: HashMap<u64, (String, Option<u64>)>,
+    /// window id -> (title, its workspace, its app id)
+    windows: HashMap<u64, (String, Option<u64>, String)>,
     focused: Option<u64>,
+    /// the keyboard layouts' names, the one in use
+    pub layouts: Vec<String>,
+    pub layout_idx: usize,
 }
 
 impl State {
@@ -59,20 +62,47 @@ impl State {
             "WindowOpenedOrChanged" => self.window(&body["window"]),
             "WindowClosed" => { if let Some(id) = body["id"].as_u64() { self.windows.remove(&id); } }
             "WindowFocusChanged" => self.focused = body["id"].as_u64(),
+            "KeyboardLayoutsChanged" => {
+                let k = &body["keyboard_layouts"];
+                self.layouts = k["names"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(String::from)).collect();
+                self.layout_idx = k["current_idx"].as_u64().unwrap_or(0) as usize;
+                return;
+            }
+            "KeyboardLayoutSwitched" => { self.layout_idx = body["idx"].as_u64().unwrap_or(0) as usize; return; }
             _ => return,
         }
         // (a workspace with a window on it shows brighter)
-        for w in &mut self.workspaces { w.has_windows = self.windows.values().any(|(_, ws)| *ws == Some(w.id)); }
+        for w in &mut self.workspaces { w.has_windows = self.windows.values().any(|(_, ws, _)| *ws == Some(w.id)); }
     }
 
     fn window(&mut self, w: &Value) {
         let Some(id) = w["id"].as_u64() else { return };
-        self.windows.insert(id, (w["title"].as_str().unwrap_or("").to_string(), w["workspace_id"].as_u64()));
+        self.windows.insert(id, (w["title"].as_str().unwrap_or("").to_string(), w["workspace_id"].as_u64(), w["app_id"].as_str().unwrap_or("").to_string()));
         if w["is_focused"].as_bool() == Some(true) { self.focused = Some(id); }
     }
 
+    pub fn layout(&self) -> String { self.layouts.get(self.layout_idx).cloned().unwrap_or_default() }
+
     pub fn focused_title(&self) -> String {
-        self.focused.and_then(|id| self.windows.get(&id)).map(|(t, _)| t.clone()).unwrap_or_default()
+        self.focused.and_then(|id| self.windows.get(&id)).map(|(t, _, _)| t.clone()).unwrap_or_default()
+    }
+
+    /// the open windows' app ids (each once), and the focused window's
+    pub fn apps(&self) -> (Vec<String>, Option<String>) {
+        let mut ids: Vec<(u64, String)> = self.windows.iter().map(|(id, w)| (*id, w.2.clone())).filter(|(_, a)| !a.is_empty()).collect();
+        ids.sort();
+        let mut out: Vec<String> = Vec::new();
+        for (_, a) in ids { if !out.contains(&a) { out.push(a); } }
+        (out, self.focused.and_then(|id| self.windows.get(&id)).map(|w| w.2.clone()))
+    }
+
+    /// a window of this app (to go to it)
+    pub fn window_of(&self, app: &str) -> Option<u64> {
+        let a = app.to_lowercase();
+        let mut ids: Vec<u64> = self.windows.iter().filter(|(_, w)| w.2.to_lowercase() == a).map(|(id, _)| *id).collect();
+        ids.sort();
+        // (the focused one's next, else the first)
+        match self.focused.and_then(|f| ids.iter().position(|i| *i == f)) { Some(p) => ids.get(p + 1).or(ids.first()).copied(), None => ids.first().copied() }
     }
 }
 

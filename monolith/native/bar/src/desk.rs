@@ -1,0 +1,306 @@
+//! Desktop mode, as Monolith draws it with your settings (measured off the Quickshell shell): the
+//! taskbar along the bottom (the stats, game mode, your pinned and open apps, the tray, the
+//! notifications, network, sound and power), and the mini bars at the top: the workspaces
+//! ("lines": a stroke each, the active one tall) on the left, the weather and the clock (the hours,
+//! minutes and seconds as round pills, the hours on the accent; the date stacked) on the right.
+
+use tiny_skia::{Color, Pixmap, PixmapMut};
+
+use crate::draw::{c, Painter};
+use crate::glyphs::icon;
+
+pub const H: u32 = 51;          // bar.height
+pub const MARGIN: i32 = 11;     // the mini bars' distance from the screen's edges
+pub const DOCK_MARGIN: i32 = 9; // the taskbar's from the bottom
+const R: f32 = 16.0;            // their corners
+
+/// a bar's pill: your surface at the panel opacity, a light edge (the shell's "solid" look)
+pub fn pill(p: &Painter, pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, s: f32) {
+    // (the surface at the panel opacity; the style's edge, the accent at half; one layer each)
+    let (fill, edge) = (p.colors.frame(), with_alpha(p.colors.accent, 128));
+    Painter::pill(pm, x, y, w, h, R * s, edge);
+    crate::notify::clear_inside(pm, x + s, y + s, w - 2.0 * s, h - 2.0 * s, R * s - s);
+    Painter::pill(pm, x + s, y + s, w - 2.0 * s, h - 2.0 * s, R * s - s, fill);
+}
+
+fn with_alpha(col: Color, a: u8) -> Color { let mut x = col; x.set_alpha(a as f32 / 255.0); x }
+
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct App { pub id: String, pub icon: String, pub running: bool, pub focused: bool }
+
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Bottom { pub cpu: u32, pub mem: u32, pub gpu: u32, pub apps: Vec<App>, pub tray: usize, pub notes: usize, pub dnd: bool, pub net: String, pub volume: Option<(f32, bool)> }
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Hit { Stats, Gaming, Start, App(usize), Tray(usize), Notes, Net, Sound, Power, Workspace(u64), Clock }
+
+/// how wide the taskbar is for what's in it (logical)
+pub fn bottom_width(p: &mut Painter, b: &Bottom) -> u32 {
+    let mut m = Measure::default();
+    layout(p, b, 1.0, &mut m, None, &[]);
+    m.w.ceil() as u32
+}
+
+#[derive(Default)]
+struct Measure { w: f32 }
+
+const PAD: f32 = 27.0;
+const CELL: f32 = 46.0;   // desktop.height 52 less 6
+const SLOT: f32 = 50.0;
+const ISZ: f32 = 29.0;
+
+/// the taskbar's layout, drawn when `pm` is given; returns its controls (logical x ranges)
+fn layout(p: &mut Painter, b: &Bottom, s: f32, m: &mut Measure, mut pm: Option<&mut PixmapMut>, tray: &[Option<&Pixmap>]) -> Vec<(f32, f32, Hit)> {
+    let mut hits = Vec::new();
+    let mid = H as f32 * s / 2.0;
+    let (text, dim) = (p.colors.text, p.colors.dim);
+    let tpx = 11.0 * s;
+    let mut x = PAD * s;
+    // the stats: an icon and a number each
+    let x_stats = x;
+    for (ic, v) in [("memory", b.cpu), ("data_usage", b.mem), ("videogame_asset", b.gpu)] {
+        if let Some(pm) = pm.as_deref_mut() { p.text(pm, &icon(ic).to_string(), x, mid, 14.0 * s, dim, true); }
+        x += 18.0 * s;
+        let t = format!("{v}%");
+        if let Some(pm) = pm.as_deref_mut() { p.text(pm, &t, x, mid, tpx, text, false); }
+        x += p.width(&t, tpx) + 10.0 * s;
+    }
+    hits.push((x_stats / s, x / s, Hit::Stats));
+    x += 7.0 * s;
+    if let Some(pm) = pm.as_deref_mut() { p.text(pm, &icon("sports_esports").to_string(), x, mid, 18.0 * s, text, true); }
+    hits.push((x / s - 6.0, x / s + 24.0, Hit::Gaming));
+    x += 18.0 * s + 23.0 * s;
+    // the start button: your distribution's logo
+    let cell = CELL * s;
+    if let Some(pm) = pm.as_deref_mut() {
+        let g = distro_logo().to_string();
+        let gw = p.width_k(&g, 27.0 * s, 4);
+        p.text_k(pm, &g, x + (cell - gw) / 2.0, mid, 27.0 * s, p.colors.accent, 4);
+    }
+    hits.push((x / s, x / s + SLOT, Hit::Start));
+    x += SLOT * s;
+    // the apps: a cell each, the open ones marked under, the focused one on the selection colour
+    let sel = p.colors.m("secondary_container", (79, 79, 79), 1.0);
+    for (i, a) in b.apps.iter().enumerate() {
+        if let Some(pm) = pm.as_deref_mut() {
+            if a.focused { Painter::pill(pm, x, mid - cell / 2.0, cell, cell, 14.0 * s, sel); }
+            if a.running {
+                let along = if a.focused { cell * 0.32 } else { cell * 0.1 };
+                Painter::pill(pm, x + (cell - along) / 2.0, mid + cell / 2.0 - 4.0 * s, along, 3.0 * s, 1.5 * s, if a.focused { p.colors.accent } else { dim });
+            }
+        }
+        if let (Some(pm), Some(ic)) = (pm.as_deref_mut(), icon_of(a, (ISZ * s).round() as u32)) {
+            pm.draw_pixmap((x + (cell - ISZ * s) / 2.0).round() as i32, (mid - ISZ * s / 2.0).round() as i32, ic.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+        }
+        hits.push((x / s, x / s + SLOT, Hit::App(i)));
+        x += SLOT * s;
+    }
+    x += 34.0 * s;
+    // the tray's icons, then the notifications, network, sound and power
+    for (i, t) in tray.iter().enumerate() {
+        if let (Some(pm), Some(ic)) = (pm.as_deref_mut(), t) {
+            let k = 18.0 * s / ic.width() as f32;
+            pm.draw_pixmap(0, 0, ic.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, tiny_skia::Transform::from_row(k, 0.0, 0.0, k, x, mid - 9.0 * s), None);
+        }
+        hits.push((x / s - 6.0, x / s + 24.0, Hit::Tray(i)));
+        x += 18.0 * s + 16.0 * s;
+    }
+    let _ = b.tray;
+    let bell = if b.dnd { "notifications_paused" } else if b.notes > 0 { "notifications_unread" } else { "notifications" };
+    let unread = b.notes > 0;
+    for (name, hit, extra) in [(bell, Hit::Notes, if unread { b.notes.to_string() } else { String::new() }), (b.net.as_str(), Hit::Net, String::new()),
+        (match b.volume { Some((_, true)) | Some((0.0, _)) | None => "volume_off", Some((v, _)) if v < 0.4 => "volume_down", _ => "volume_up" }, Hit::Sound, b.volume.map(|(v, _)| format!("{}", (v * 100.0).round())).unwrap_or_default())] {
+        let x0 = x;
+        // (unread notifications: the bell filled, on the accent unless Do not disturb is on)
+        let lit = hit == Hit::Notes && unread;
+        let col = if lit && !b.dnd { p.colors.accent } else { text };
+        if let Some(pm) = pm.as_deref_mut() { p.text_k(pm, &icon(name).to_string(), x, mid, 18.0 * s, col, if lit { 6 } else { 1 }); }
+        x += 18.0 * s;
+        if !extra.is_empty() {
+            x += 7.0 * s;
+            if let Some(pm) = pm.as_deref_mut() { p.text(pm, &extra, x, mid, tpx, dim, false); }
+            x += p.width(&extra, tpx);
+        }
+        hits.push((x0 / s - 6.0, x / s + 6.0, hit));
+        x += 15.5 * s;
+    }
+    x += 5.5 * s;
+    if let Some(pm) = pm.as_deref_mut() { p.text(pm, &icon("power_settings_new").to_string(), x, mid, 18.0 * s, dim, true); }
+    hits.push((x / s - 6.0, x / s + 24.0, Hit::Power));
+    x += 18.0 * s + 18.5 * s;
+    m.w = x / s;
+    hits
+}
+
+thread_local! {
+    static ICONS: std::cell::RefCell<Option<crate::icons::Icons>> = const { std::cell::RefCell::new(None) };
+}
+
+/// an app's icon (the theme's, a path), kept for the bar
+fn icon_of(a: &App, px: u32) -> Option<Pixmap> {
+    ICONS.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.is_none() { *c = Some(crate::icons::Icons::new("#ffffff")); }
+        let ic = c.as_mut()?;
+        ic.get(&a.icon, px).cloned().or_else(|| ic.get(&a.id.to_lowercase(), px).cloned()).or_else(|| ic.get("application-x-executable", px).cloned())
+    })
+}
+
+pub fn paint_bottom(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, b: &Bottom, tray: &[Option<&Pixmap>]) -> Vec<(f32, f32, Hit)> {
+    canvas.fill(0);
+    let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
+    pill(p, &mut pm, 0.0, 0.0, w as f32, h as f32, s);
+    let mut m = Measure::default();
+    layout(p, b, s, &mut m, Some(&mut pm), tray)
+}
+
+// ── the mini bars ──
+
+/// the workspaces mini bar's width
+pub fn ws_width(n: usize) -> u32 { (24.0 + n.max(1) as f32 * 4.0 + (n.max(1) - 1) as f32 * 9.0).max(40.0) as u32 }
+
+pub fn paint_workspaces(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, ws: &[crate::niri::Workspace]) -> Vec<(f32, f32, Hit)> {
+    canvas.fill(0);
+    let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
+    pill(p, &mut pm, 0.0, 0.0, w as f32, h as f32, s);
+    let mid = h as f32 / 2.0;
+    let n = ws.len().max(1);
+    let total = n as f32 * 4.0 * s + (n - 1) as f32 * 9.0 * s;
+    let mut x = (w as f32 - total) / 2.0;
+    let mut hits = Vec::new();
+    for wsp in ws {
+        let (lh, col) = if wsp.active { (22.0, p.colors.text) } else if wsp.has_windows { (12.0, p.colors.dim) } else { (8.0, p.colors.faint) };
+        Painter::pill(&mut pm, x, mid - lh * s / 2.0, 4.0 * s, lh * s, 2.0 * s, col);
+        hits.push((x / s - 4.0, x / s + 8.0, Hit::Workspace(wsp.id)));
+        x += 13.0 * s;
+    }
+    hits
+}
+
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Weather { pub temp: f32, pub code: u32, pub day: bool, pub feels: f32, pub city: String,
+    /// the next hours: ("15:00", temperature, code)
+    pub hours: Vec<(String, f32, u32)> }
+
+pub fn weather_icon(code: u32, day: bool) -> &'static str {
+    match code {
+        0 => if day { "clear_day" } else { "clear_night" },
+        1 | 2 => if day { "partly_cloudy_day" } else { "partly_cloudy_night" },
+        3 => "cloud",
+        4..=48 => "foggy",
+        49..=57 => "rainy_light",
+        58..=67 => "rainy",
+        68..=77 => "weather_snowy",
+        78..=82 => "rainy_heavy",
+        83..=86 => "snowing_heavy",
+        _ => "thunderstorm",
+    }
+}
+pub fn describe(code: u32) -> &'static str {
+    match code { 0 => "Clear", 1 | 2 => "Partly cloudy", 3 => "Cloudy", 4..=48 => "Fog", 49..=57 => "Drizzle", 58..=67 => "Rain", 68..=77 => "Snow", 78..=82 => "Showers", 83..=86 => "Snow showers", _ => "Thunderstorm" }
+}
+
+/// the clock mini bar: [weather] [hh][mm][ss] date; returns its width when `canvas` is None
+pub fn clock_layout(p: &mut Painter, canvas: Option<(&mut [u8], u32, u32)>, s: f32, hms: (u32, u32, u32), date: (&str, &str), weather: Option<&Weather>) -> u32 {
+    let mut pm = canvas.and_then(|(cv, w, h)| { cv.fill(0); PixmapMut::from_bytes(cv, w, h) });
+    let h = H as f32 * s;
+    let mid = h / 2.0;
+    let (text, dim) = (p.colors.text, p.colors.dim);
+    if let Some(pm) = pm.as_mut() { let w = pm.width() as f32; pill(p, pm, 0.0, 0.0, w, h, s); }
+    let mut x = 22.0 * s;
+    if let Some(wt) = weather {
+        if let Some(pm) = pm.as_mut() { p.text(pm, &icon(weather_icon(wt.code, wt.day)).to_string(), x, mid, 17.0 * s, dim, true); }
+        x += 22.0 * s;
+        let t = format!("{}°C", wt.temp.round());
+        // (cold blue, warm amber: the shell's tint of the temperature)
+        let tint = if wt.temp < 18.0 { c(176, 214, 245, 255) } else if wt.temp > 26.0 { c(245, 210, 160, 255) } else { text };
+        if let Some(pm) = pm.as_mut() { p.text(pm, &t, x, mid, 13.0 * s, tint, false); }
+        x += p.width(&t, 13.0 * s) + 7.0 * s;
+        let d = describe(wt.code);
+        if let Some(pm) = pm.as_mut() { p.text(pm, d, x, mid, 13.0 * s, dim, false); }
+        x += p.width(d, 13.0 * s) + 20.0 * s;
+    }
+    let d = 38.0 * s;
+    for (i, v) in [hms.0, hms.1, hms.2].iter().enumerate() {
+        let t = format!("{v:02}");
+        if let Some(pm) = pm.as_mut() {
+            Painter::pill(pm, x, mid - d / 2.0, d, d, d / 2.0, if i == 0 { p.colors.accent } else { p.colors.softer });
+            let tw = p.width(&t, 20.0 * s);
+            p.text(pm, &t, x + (d - tw) / 2.0, mid, 20.0 * s, if i == 0 { p.colors.ink } else { text }, false);
+        }
+        x += d + 3.0 * s;
+    }
+    x += 9.0 * s;
+    let dw = p.width(date.0, 12.0 * s).max(p.width(date.1, 12.0 * s));
+    if let Some(pm) = pm.as_mut() {
+        p.text(pm, date.0, x, mid - 8.0 * s, 12.0 * s, dim, false);
+        p.text(pm, date.1, x, mid + 9.0 * s, 12.0 * s, dim, false);
+    }
+    x += dw + 22.0 * s;
+    (x / s).ceil() as u32
+}
+
+/// your distribution's logo (Symbols Nerd Font, as the shell's start button shows it)
+pub fn distro_logo() -> char {
+    static LOGOS: &[(&str, char)] = &[
+    ("gentoo", '\u{f30d}'),
+    ("funtoo", '\u{f30d}'),
+    ("calculate", '\u{f30d}'),
+    ("arch", '\u{f303}'),
+    ("archarm", '\u{f303}'),
+    ("cachyos", '\u{f385}'),
+    ("endeavouros", '\u{f322}'),
+    ("manjaro", '\u{f312}'),
+    ("garuda", '\u{f337}'),
+    ("artix", '\u{f31f}'),
+    ("arcolinux", '\u{f346}'),
+    ("archcraft", '\u{f345}'),
+    ("biglinux", '\u{f347}'),
+    ("crystal", '\u{f348}'),
+    ("hyperbola", '\u{f33a}'),
+    ("parabola", '\u{f340}'),
+    ("debian", '\u{f306}'),
+    ("raspbian", '\u{f315}'),
+    ("ubuntu", '\u{f31b}'),
+    ("kubuntu", '\u{f333}'),
+    ("neon", '\u{f331}'),
+    ("linuxmint", '\u{f30e}'),
+    ("pop", '\u{f32a}'),
+    ("elementary", '\u{f309}'),
+    ("zorin", '\u{f32f}'),
+    ("kali", '\u{f327}'),
+    ("parrot", '\u{f329}'),
+    ("deepin", '\u{f321}'),
+    ("mx", '\u{f33f}'),
+    ("tails", '\u{f343}'),
+    ("trisquel", '\u{f344}'),
+    ("vanilla", '\u{f366}'),
+    ("puppy", '\u{f341}'),
+    ("fedora", '\u{f30a}'),
+    ("nobara", '\u{f380}'),
+    ("rhel", '\u{f316}'),
+    ("centos", '\u{f304}'),
+    ("rocky", '\u{f32b}'),
+    ("almalinux", '\u{f31d}'),
+    ("qubes", '\u{f342}'),
+    ("opensuse", '\u{f314}'),
+    ("opensuse-tumbleweed", '\u{f314}'),
+    ("opensuse-leap", '\u{f314}'),
+    ("suse", '\u{f314}'),
+    ("nixos", '\u{f313}'),
+    ("guix", '\u{f325}'),
+    ("void", '\u{f32e}'),
+    ("alpine", '\u{f300}'),
+    ("postmarketos", '\u{f374}'),
+    ("slackware", '\u{f318}'),
+    ("mageia", '\u{f310}'),
+    ("solus", '\u{f32d}'),
+    ("sabayon", '\u{f317}'),
+    ("freebsd", '\u{f30c}')
+    ];
+    let os = std::fs::read_to_string("/etc/os-release").or_else(|_| std::fs::read_to_string("/usr/lib/os-release")).unwrap_or_default();
+    let field = |k: &str| os.lines().find_map(|l| l.strip_prefix(&format!("{k}="))).map(|v| v.trim_matches(|c| c == '"' || c == '\'').to_string()).unwrap_or_default();
+    let id = field("ID");
+    let like = field("ID_LIKE");
+    std::iter::once(id.as_str()).chain(like.split_whitespace()).find_map(|i| LOGOS.iter().find(|(k, _)| *k == i).map(|x| x.1)).unwrap_or('\u{f31a}')
+}

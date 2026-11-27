@@ -7,6 +7,12 @@
 //!   monolith-bar msg launcher|hub  open or close one (for a keybind)
 
 mod bright;
+mod cc;
+mod desk;
+mod faces;
+mod glyphs;
+mod startmenu;
+mod status;
 mod draw;
 mod hub;
 mod hypr;
@@ -72,6 +78,7 @@ const MARGIN: i32 = 8;
 
 #[derive(Default, Clone, PartialEq)]
 pub struct Model {
+    pub second: u32,
     pub workspaces: Vec<niri::Workspace>,
     pub title: String,
     pub cpu: u32,
@@ -84,6 +91,8 @@ pub struct Model {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum BarHit { Workspace(u64), Hub, Launcher, Tray(usize) }
 
+/// a monitor's bars (Desktop mode, as your Monolith is): the taskbar along the bottom (`layer`,
+/// as wide as what's in it) and the mini bars at the top (the workspaces, the clock)
 struct Bar {
     output: wl_output::WlOutput,
     name: String,
@@ -91,10 +100,16 @@ struct Bar {
     width: u32,
     scale: i32,
     configured: bool,
-    drawn: Option<Model>,
-    hits: Vec<(f64, f64, BarHit)>,
+    drawn: String,
+    hits: Vec<(f64, f64, desk::Hit)>,
+    /// no taskbar here (bar.hiddenScreens)
+    hidden: bool,
+    minis: Vec<Mini>,
     wall: Wall,
 }
+
+/// a mini bar (0: the workspaces, top left; 1: the clock, top right)
+struct Mini { layer: LayerSurface, width: u32, configured: bool, drawn: String, hits: Vec<(f64, f64, desk::Hit)>, pool: Option<SlotPool> }
 
 /// a monitor's wallpaper surface (the background layer) and the picture it shows
 struct Wall {
@@ -134,7 +149,7 @@ impl Panel {
     }
 }
 
-struct HubWin { p: Panel, hits: Vec<(f32, f32, f32, f32, hub::Hit)>, hover: Option<hub::Hit>, drag: Option<f32>, last_set: Instant }
+struct HubWin { p: Panel, hits: Vec<(f32, f32, f32, f32, cc::Hit)>, hover: Option<cc::Hit>, drag: Option<(usize, f32)>, last_set: Instant, uptime: String }
 
 /// the settings, open
 struct SetWin { p: Panel, vals: settings::Vals, hits: Vec<(f32, f32, f32, f32, settings::Hit)>, hover: Option<settings::Hit> }
@@ -174,7 +189,9 @@ struct PickWin {
 /// a tray app's menu, open
 struct MenuWin { p: Panel, key: String, entries: Vec<tray::Entry>, rows: Vec<(f32, f32, f32, f32, usize)>, hover: Option<usize> }
 
-struct LauncherWin { p: Panel, kind: launcher::Kind, icons: icons::Icons, apps: Vec<launcher::Entry>, results: Vec<usize>, query: String, sel: usize, top: usize, hover: Option<usize>, rows: Vec<(f32, f32, f32, f32, usize)> }
+struct LauncherWin { p: Panel, kind: launcher::Kind, icons: icons::Icons, apps: Vec<launcher::Entry>, results: Vec<usize>, query: String, sel: usize, top: usize, hover: Option<usize>, rows: Vec<(f32, f32, f32, f32, usize)>,
+    /// Desktop mode's start menu (the app search in its place)
+    start: Option<startmenu::Start> }
 
 /// the notification popups' surface (only while there are some)
 struct Popups {
@@ -264,7 +281,33 @@ struct App {
     media_art: Option<(String, tiny_skia::Pixmap)>,
     media_feed: Arc<AtomicBool>,
     media_tx: channel::Sender<widgets::Media>,
+    status: status::Status,
+    /// the screens' brightness as last set (0..1)
+    brightness: Option<f32>,
+    /// your picture (Settings → General), for your card
+    avatar: Option<tiny_skia::Pixmap>,
+    /// your pinned apps (dock.pinned: id, icon)
+    pinned: Vec<(String, String)>,
+    hidden_screens: Vec<String>,
     qh: QueueHandle<App>,
+}
+
+/// your picture: the one picked in the settings, else ~/.face
+fn avatar() -> Option<tiny_skia::Pixmap> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let read = |f: &str| std::fs::read_to_string(format!("{home}/.config/monolith/{f}")).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).unwrap_or_default();
+    let path = [read("next.json")["general"]["avatar"].as_str().map(String::from), read("settings.json")["general"]["avatarPath"].as_str().map(String::from), Some(format!("{home}/.face"))]
+        .into_iter().flatten().find(|p| !p.is_empty() && std::path::Path::new(p).is_file())?;
+    let px = wall::render(&std::path::PathBuf::from(path.trim_start_matches("file://")), 168, 168)?;
+    tiny_skia::Pixmap::from_vec(px, tiny_skia::IntSize::from_wh(168, 168)?)
+}
+
+/// your pinned apps and the screens without a taskbar, from the settings
+fn bar_settings() -> (Vec<(String, String)>, Vec<String>) {
+    let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let pinned = v["dock"]["pinned"].as_array().into_iter().flatten().filter_map(|p| Some((p["id"].as_str()?.to_string(), p["icon"].as_str().unwrap_or("").to_string()))).collect();
+    let hidden = v["bar"]["hiddenScreens"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
+    (pinned, hidden)
 }
 
 fn socket_path() -> String {
@@ -351,8 +394,19 @@ fn main() {
         media_art: None,
         media_feed: Arc::new(AtomicBool::new(false)),
         media_tx,
+        status: status::Status::default(),
+        brightness: None,
+        avatar: avatar(),
+        pinned: bar_settings().0,
+        hidden_screens: bar_settings().1,
         qh: qh.clone(),
     };
+    // the network, the volume and the weather
+    let (status_tx, status_rx) = channel::channel::<status::Status>();
+    status::watch(status_tx);
+    ev.handle().insert_source(status_rx, |e, _, app: &mut App| {
+        if let channel::Event::Msg(st) = e { app.status = st; app.refresh(); }
+    }).expect("status source");
     // the media playing (for a media widget)
     ev.handle().insert_source(media_rx, |e, _, app: &mut App| {
         if let channel::Event::Msg(m) = e {
@@ -419,14 +473,19 @@ fn main() {
 
     // the brightness changed (the keys, through `monolith brightness`)
     ev.handle().insert_source(bright_lvl_rx, |e, _, app: &mut App| {
-        if let channel::Event::Msg(v) = e { app.show_osd(osd::Level { volume: v, muted: false, brightness: true }); }
+        if let channel::Event::Msg(v) = e {
+            app.brightness = Some(v);
+            // (dragged in the control center: no pop-up over it)
+            if app.hub.is_none() { app.show_osd(osd::Level { volume: v, muted: false, brightness: true }); }
+            app.draw_hub();
+        }
     }).expect("brightness source");
 
     // the volume changed
     let (osd_tx, osd_rx) = channel::channel::<osd::Level>();
     osd::watch(osd_tx);
     ev.handle().insert_source(osd_rx, |e, _, app: &mut App| {
-        if let channel::Event::Msg(l) = e { app.show_osd(l); }
+        if let channel::Event::Msg(l) = e { app.status.volume = Some((l.volume, l.muted)); app.show_osd(l); app.refresh(); }
     }).expect("osd source");
 
     // commands from `monolith-bar msg …`
@@ -468,7 +527,7 @@ fn main() {
         if stamp != app.palette_stamp {
             app.palette_stamp = stamp;
             app.painter.colors = palette::load();
-            for b in &mut app.bars { b.drawn = None; }
+            for b in &mut app.bars { b.drawn.clear(); for m in &mut b.minis { m.drawn.clear(); } }
             app.draw_hub(); app.draw_launcher(); app.draw_popups();
         }
         // the wallpaper setting changed: the monitors whose picture is another one
@@ -478,6 +537,7 @@ fn main() {
             for i in 0..app.bars.len() { app.load_wall(i); }
             app.setup_idle();
             app.place_widgets();
+            (app.pinned, app.hidden_screens) = bar_settings();
         }
         app.refresh();
         TimeoutAction::ToDuration(Duration::from_secs(1))
@@ -506,8 +566,13 @@ impl App {
         let minute = clock != self.model.clock;
         self.model.clock = clock;
         for i in 0..self.bars.len() { self.draw(i); }
-        if minute { self.draw_widgets(); }
-        if minute { self.draw_hub(); for i in 0..self.lock.as_ref().map_or(0, |l| l.surfaces.len()) { self.draw_lock(i); } }
+        // (each new second: the widgets that show it (Lumen's hands), the lock screen's clock)
+        let second = stats::clock_parts().0 .2;
+        let tick = second != self.model.second;
+        self.model.second = second;
+        if tick || minute { self.draw_widgets(); }
+        if minute { self.draw_hub(); }
+        if tick { for i in 0..self.lock.as_ref().map_or(0, |l| l.surfaces.len()) { self.draw_lock(i); } }
     }
 
     // ── the lock screen ──
@@ -529,8 +594,6 @@ impl App {
     }
 
     fn draw_lock(&mut self, i: usize) {
-        let date = stats::date();
-        let clock = self.model.clock.clone();
         let Some(l) = &mut self.lock else { return };
         let (typed, checking, wrong, message) = (l.password.chars().count(), l.checking, l.wrong, l.message.clone());
         let Some(ls) = l.surfaces.get_mut(i) else { return };
@@ -539,13 +602,20 @@ impl App {
         let (w, h) = (ls.size.0 * sc as u32, ls.size.1 * sc as u32);
         if ls.back.as_ref().is_none_or(|b| b.width() != w || b.height() != h) {
             let name = self.bars.iter().find(|b| b.output == ls.output).map(|b| b.name.clone()).unwrap_or_default();
-            ls.back = lock::backdrop(wall::path_for(&name).as_ref(), w, h);
+            ls.back = lock::backdrop(wall::path_for(&name).as_ref(), w, h, self.painter.colors.frame);
         }
         let Some(back) = &ls.back else { return };
         if ls.pool.is_none() { ls.pool = SlotPool::new((w * h * 4) as usize * 2, &self.shm).ok(); }
         let Some(pool) = &mut ls.pool else { return };
         let Ok((buffer, canvas)) = pool.create_buffer(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Xrgb8888) else { return };
-        let view = lock::View { clock: &clock, date: &date, typed, message: &message, checking, wrong };
+        let (items, at, pass_screen) = widgets::load_lock();
+        let name = self.bars.iter().find(|b| b.output == ls.output).map(|b| b.name.clone()).unwrap_or_default();
+        // (the password box on the screen picked for it, or on all when that screen isn't here)
+        let here = pass_screen.is_empty() || name == pass_screen || !self.bars.iter().any(|b| b.name == pass_screen);
+        let password = here.then(|| at.unwrap_or((0.5, 0.86)));
+        let user = std::env::var("USER").unwrap_or_else(|_| lock::user());
+        let stats = (self.stats.cpu as f32 / 100.0, self.stats.mem as f32 / 100.0, self.stats.mem_used, self.stats.temp);
+        let view = lock::View { typed, message: &message, checking, wrong, items: &items, password, avatar: self.avatar.as_ref(), weather: self.status.weather.as_ref(), stats, user: &user };
         lock::paint(&mut self.painter, canvas, w, h, sc as f32, back, &view);
         let s = ls.surface.wl_surface();
         s.set_buffer_scale(sc);
@@ -625,35 +695,115 @@ impl App {
         self.bars.iter().find(|b| Some(&b.name) == name.as_ref()).or(self.bars.first()).map(|b| b.output.clone())
     }
 
+    /// what the taskbar shows now
+    fn bottom(&self) -> desk::Bottom {
+        let (open, focused) = self.niri.apps();
+        let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b) || a.to_lowercase().ends_with(&format!(".{}", b.to_lowercase())) || b.to_lowercase().ends_with(&format!(".{}", a.to_lowercase()));
+        let mut apps: Vec<desk::App> = self.pinned.iter().map(|(id, ic)| desk::App {
+            id: id.clone(), icon: ic.clone(),
+            running: open.iter().any(|o| same(o, id)),
+            focused: focused.as_deref().is_some_and(|f| same(f, id)),
+        }).collect();
+        for o in &open {
+            if !self.pinned.iter().any(|(id, _)| same(o, id)) { apps.push(desk::App { id: o.clone(), icon: o.clone(), running: true, focused: focused.as_deref() == Some(o.as_str()) }); }
+        }
+        desk::Bottom { cpu: self.stats.cpu, mem: self.stats.mem, gpu: self.stats.gpu, apps, tray: self.tray.iter().filter(|t| !t.passive).count(),
+            notes: self.history.len(), dnd: self.dnd, net: if self.status.net.is_empty() { "signal_disconnected".into() } else { self.status.net.clone() }, volume: self.status.volume }
+    }
+
     fn draw(&mut self, i: usize) {
+        self.draw_minis(i);
+        let b = self.bottom();
         let bar = &mut self.bars[i];
-        if !bar.configured || bar.width == 0 { return; }
-        let mut m = self.model.clone();
-        m.workspaces.retain(|w| w.output.as_deref() == Some(bar.name.as_str()));
-        if bar.drawn.as_ref() == Some(&m) { return; }
-        let (w, h) = (bar.width as i32 * bar.scale, HEIGHT as i32 * bar.scale);
+        if bar.hidden || !bar.configured { return; }
+        // (as wide as what's in it: a new size first, drawn once the compositor has it)
+        let want = desk::bottom_width(&mut self.painter, &b);
+        if want != bar.width {
+            bar.width = want;
+            bar.configured = false;
+            bar.layer.set_size(want, desk::H);
+            bar.layer.commit();
+            return;
+        }
+        let key = format!("{b:?}|{}|{}", self.model.tray_rev, self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default());
+        if bar.drawn == key { return; }
+        let (w, h) = (bar.width as i32 * bar.scale, desk::H as i32 * bar.scale);
         let Ok((buffer, canvas)) = self.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
         let tray: Vec<Option<&tiny_skia::Pixmap>> = self.tray.iter().filter(|t| !t.passive).map(|t| t.icon.as_ref()).collect();
-        bar.hits = self.painter.paint(canvas, w as u32, h as u32, bar.scale as f32, &m, &tray);
+        bar.hits = desk::paint_bottom(&mut self.painter, canvas, w as u32, h as u32, bar.scale as f32, &b, &tray).into_iter().map(|(a, z, h)| (a as f64, z as f64, h)).collect();
         let s = bar.layer.wl_surface();
         s.set_buffer_scale(bar.scale);
         s.damage_buffer(0, 0, w, h);
         if buffer.attach_to(s).is_ok() { bar.layer.commit(); }
-        bar.drawn = Some(m);
+        bar.drawn = key;
+    }
+
+    /// the mini bars at the top of a monitor
+    fn draw_minis(&mut self, i: usize) {
+        let ws: Vec<niri::Workspace> = self.niri.workspaces.iter().filter(|w| w.output.as_deref() == Some(self.bars[i].name.as_str())).cloned().collect();
+        let (hms, d1, d2) = stats::clock_parts();
+        let weather = self.status.weather.clone();
+        let stamp = self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default();
+        let bar = &mut self.bars[i];
+        let sc = bar.scale;
+        for k in 0..bar.minis.len() {
+            let want = if k == 0 { desk::ws_width(ws.len()) } else { desk::clock_layout(&mut self.painter, None, 1.0, hms, (&d1, &d2), weather.as_ref()) };
+            let m = &mut bar.minis[k];
+            if want != m.width {
+                m.width = want;
+                m.configured = false;
+                m.layer.set_size(want, desk::H);
+                m.layer.commit();
+                continue;
+            }
+            if !m.configured { continue; }
+            let key = if k == 0 { format!("{ws:?}|{stamp}") } else { format!("{hms:?}{d1}{d2}{weather:?}|{stamp}") };
+            if m.drawn == key { continue; }
+            let (w, h) = (m.width as i32 * sc, desk::H as i32 * sc);
+            if m.pool.is_none() { m.pool = SlotPool::new((w * h * 4) as usize * 2, &self.shm).ok(); }
+            let Some(pool) = &mut m.pool else { continue };
+            let Ok((buffer, canvas)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { continue };
+            m.hits = if k == 0 {
+                desk::paint_workspaces(&mut self.painter, canvas, w as u32, h as u32, sc as f32, &ws).into_iter().map(|(a, z, h)| (a as f64, z as f64, h)).collect()
+            } else {
+                desk::clock_layout(&mut self.painter, Some((canvas, w as u32, h as u32)), sc as f32, hms, (&d1, &d2), weather.as_ref());
+                vec![(0.0, m.width as f64, desk::Hit::Clock)]
+            };
+            let s = m.layer.wl_surface();
+            s.set_buffer_scale(sc);
+            s.damage_buffer(0, 0, w, h);
+            if buffer.attach_to(s).is_ok() { m.layer.commit(); }
+            m.drawn = key;
+        }
     }
 
     fn add_bar(&mut self, qh: &QueueHandle<Self>, output: wl_output::WlOutput) {
         let info = self.outputs.info(&output);
         let name = info.as_ref().and_then(|i| i.name.clone()).unwrap_or_default();
         let scale = info.as_ref().map(|i| i.scale_factor).unwrap_or(1).max(1);
+        // the taskbar: along the bottom, the room it takes kept from windows
+        let hidden = self.hidden_screens.contains(&name);
         let surface = self.compositor.create_surface(qh);
-        let layer = self.layer_shell.create_layer_surface(qh, surface, Layer::Top, Some("monolith-native-bar"), Some(&output));
-        layer.set_anchor(Anchor::TOP | Anchor::LEFT | Anchor::RIGHT);
-        layer.set_size(0, HEIGHT);
-        layer.set_exclusive_zone(HEIGHT as i32 + MARGIN);
-        layer.set_margin(MARGIN, MARGIN, 0, MARGIN);
+        let layer = self.layer_shell.create_layer_surface(qh, surface, Layer::Top, Some("monolith-native-taskbar"), Some(&output));
+        layer.set_anchor(Anchor::BOTTOM);
+        layer.set_size(600, desk::H);
+        layer.set_exclusive_zone(if hidden { 0 } else { desk::H as i32 + desk::DOCK_MARGIN });
+        layer.set_margin(0, 0, desk::DOCK_MARGIN, 0);
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
         layer.commit();
+        // the mini bars: the workspaces top left, the clock top right (over the windows' room)
+        let mut minis = Vec::new();
+        for (anchor, ns) in [(Anchor::TOP | Anchor::LEFT, "monolith-native-workspaces"), (Anchor::TOP | Anchor::RIGHT, "monolith-native-clock")] {
+            let ms = self.compositor.create_surface(qh);
+            let ml = self.layer_shell.create_layer_surface(qh, ms, Layer::Top, Some(ns), Some(&output));
+            ml.set_anchor(anchor);
+            ml.set_size(40, desk::H);
+            ml.set_exclusive_zone(-1);
+            ml.set_margin(desk::MARGIN, desk::MARGIN + 1, 0, desk::MARGIN);
+            ml.set_keyboard_interactivity(KeyboardInteractivity::None);
+            ml.commit();
+            minis.push(Mini { layer: ml, width: 40, configured: false, drawn: String::new(), hits: Vec::new(), pool: None });
+        }
         let ws = self.compositor.create_surface(qh);
         let wl = self.layer_shell.create_layer_surface(qh, ws, Layer::Background, Some("monolith-native-wallpaper"), Some(&output));
         wl.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
@@ -661,7 +811,7 @@ impl App {
         wl.set_keyboard_interactivity(KeyboardInteractivity::None);
         wl.commit();
         let wall = Wall { layer: wl, size: (0, 0), path: None, pool: None };
-        self.bars.push(Bar { output, name, layer, width: 0, scale, configured: false, drawn: None, hits: Vec::new(), wall });
+        self.bars.push(Bar { output, name, layer, width: 600, scale, configured: false, drawn: String::new(), hits: Vec::new(), hidden, minis, wall });
     }
 
     /// a monitor's wallpaper decoded (on a thread) when its picture isn't the one shown
@@ -765,8 +915,17 @@ impl App {
             self.hub = None;
         }
         self.close_launcher();
-        let p = self.make_panel(output, "monolith-native-hub", Layer::Top, Anchor::TOP | Anchor::RIGHT, (hub::W, hub::height(self.history.len())), (6, MARGIN), KeyboardInteractivity::OnDemand);
-        self.hub = Some(HubWin { p, hits: Vec::new(), hover: None, drag: None, last_set: Instant::now() - Duration::from_secs(1) });
+        // (the control center, in the middle of the screen)
+        // (over the whole screen, not the room the taskbar leaves: where the shell puts it)
+        let screen = self.bars.iter().find(|b| &b.output == output).map(|b| b.wall.size).unwrap_or((0, 0));
+        let p = if screen.0 > 0 {
+            let p = self.make_panel(output, "monolith-native-hub", Layer::Top, Anchor::TOP | Anchor::LEFT, (cc::W, cc::H), (0, 0), KeyboardInteractivity::OnDemand);
+            p.layer.set_exclusive_zone(-1);
+            p.layer.set_margin((screen.1 as i32 - cc::H as i32) / 2 + 4, 0, 0, (screen.0 as i32 - cc::W as i32) / 2 - 4);
+            p.layer.commit();
+            p
+        } else { self.make_panel(output, "monolith-native-hub", Layer::Top, Anchor::empty(), (cc::W, cc::H), (0, 0), KeyboardInteractivity::OnDemand) };
+        self.hub = Some(HubWin { p, hits: Vec::new(), hover: None, drag: None, last_set: Instant::now() - Duration::from_secs(1), uptime: cc::uptime() });
         self.hub_feed.store(false, Ordering::Relaxed);
         self.hub_feed = Arc::new(AtomicBool::new(true));
         hub::watch(self.hub_tx.clone(), self.hub_feed.clone());
@@ -783,22 +942,14 @@ impl App {
         if !h.p.configured { return; }
         let progress = h.p.progress(hub::OPEN_MS, hub::CLOSE_MS);
         if h.p.closing.is_some() && progress <= 0.0 { h.p.gone(); self.hub = None; return; }
-        // (notifications came or went: the panel grows or shrinks first, drawn once it has)
-        let want = hub::height(self.history.len());
-        if want != h.p.size.1 {
-            h.p.size.1 = want;
-            h.p.configured = false;
-            h.p.layer.set_size(hub::W, want);
-            h.p.layer.commit();
-            return;
-        }
         let sc = h.p.scale;
-        let (w, hh) = (hub::W as i32 * sc, want as i32 * sc);
+        let (w, hh) = (cc::W as i32 * sc, cc::H as i32 * sc);
         let Ok((buffer, canvas)) = h.p.pool.create_buffer(w, hh, w * 4, wl_shm::Format::Argb8888) else { return };
-        let date = stats::date();
-        let view = hub::View { data: &self.hub_data, clock: &self.model.clock, date: &date, dnd: self.dnd, hover: h.hover, drag: h.drag, notes: &self.history };
-        let hits = hub::paint(&mut self.painter, canvas, w as u32, hh as u32, sc as f32, progress, &view);
-        h.hits = hits.into_iter().map(|(x, y, ww, h2, k)| (x / sc as f32, y / sc as f32, ww / sc as f32, h2 / sc as f32, k)).collect();
+        let date = stats::long_date();
+        let user = std::env::var("USER").unwrap_or_else(|_| lock::user());
+        let layout = self.niri.layout();
+        let view = cc::View { data: &self.hub_data, dnd: self.dnd, hover: h.hover, drag: h.drag, brightness: self.brightness.unwrap_or(0.5), avatar: self.avatar.as_ref(), user: &user, date: &date, uptime: &h.uptime, layout: &layout };
+        h.hits = cc::paint(&mut self.painter, canvas, w as u32, hh as u32, sc as f32, progress, &view);
         let s = h.p.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, hh);
@@ -806,41 +957,69 @@ impl App {
         if buffer.attach_to(s).is_ok() { h.p.layer.commit(); }
     }
 
-    fn hub_hit(&self, x: f64, y: f64) -> Option<hub::Hit> {
+    fn hub_hit(&self, x: f64, y: f64) -> Option<cc::Hit> {
         let h = self.hub.as_ref()?;
         let (x, y) = (x as f32, y as f32);
         h.hits.iter().find(|(hx, hy, hw, hh, _)| x >= *hx && x <= hx + hw && y >= *hy && y <= hy + hh).map(|t| t.4)
     }
 
-    fn volume_at(&self, x: f64) -> Option<f32> {
+    /// where along a level the pointer is (0..1)
+    fn level_at(&self, i: usize, x: f64) -> Option<f32> {
         let h = self.hub.as_ref()?;
-        let (hx, _, hw, _, _) = *h.hits.iter().find(|t| t.4 == hub::Hit::Volume)?;
-        Some((((x as f32) - (hx + 8.0)) / (hw - 16.0)).clamp(0.0, 1.0))
+        let (hx, _, hw, _, _) = *h.hits.iter().find(|t| t.4 == cc::Hit::Level(i))?;
+        Some((((x as f32) - hx) / hw).clamp(0.0, 1.0))
     }
 
-    fn set_volume(&mut self, v: f32, now: bool) {
+    /// a level set (volume, microphone, brightness): shown at once, sent at most every 40 ms
+    fn set_level(&mut self, i: usize, v: f32, now: bool) {
         let Some(h) = &mut self.hub else { return };
-        h.drag = Some(v);
+        h.drag = Some((i, v));
         if now || h.last_set.elapsed() >= Duration::from_millis(40) {
             h.last_set = Instant::now();
-            hub::act("wpctl", vec!["set-volume".into(), "@DEFAULT_AUDIO_SINK@".into(), format!("{v:.2}")]);
+            match i {
+                0 => hub::act("wpctl", vec!["set-volume".into(), "@DEFAULT_AUDIO_SINK@".into(), format!("{v:.2}")]),
+                1 => hub::act("wpctl", vec!["set-volume".into(), "@DEFAULT_AUDIO_SOURCE@".into(), format!("{v:.2}")]),
+                _ => { let _ = self.bright.send(bright::Ask::Set((v * 100.0).round() as u32)); }
+            }
         }
         self.draw_hub();
     }
 
-    fn press_hub(&mut self, hit: hub::Hit, x: f64) {
-        use hub::Hit::*;
+    fn press_hub(&mut self, hit: cc::Hit, x: f64) {
+        use cc::Hit::*;
+        let radio = |on: bool| (if on { "on" } else { "off" }).to_string();
         match hit {
-            Volume => { if let Some(v) = self.volume_at(x) { self.set_volume(v, true); } }
-            Mute => { hub::act("wpctl", vec!["set-mute".into(), "@DEFAULT_AUDIO_SINK@".into(), "toggle".into()]); self.hub_data.muted = !self.hub_data.muted; }
+            Level(i) => { if let Some(v) = self.level_at(i, x) { self.set_level(i, v, true); } }
+            LevelIcon(0) => { hub::act("wpctl", vec!["set-mute".into(), "@DEFAULT_AUDIO_SINK@".into(), "toggle".into()]); self.hub_data.muted = !self.hub_data.muted; }
+            LevelIcon(1) => { hub::act("wpctl", vec!["set-mute".into(), "@DEFAULT_AUDIO_SOURCE@".into(), "toggle".into()]); self.hub_data.mic_muted = !self.hub_data.mic_muted; }
             Prev => hub::act("playerctl", vec!["previous".into()]),
             Play => { hub::act("playerctl", vec!["play-pause".into()]); if let Some(m) = &mut self.hub_data.media { m.0 = !m.0; } }
             Next => hub::act("playerctl", vec!["next".into()]),
-            Toggle(0) => if let Some(on) = self.hub_data.wifi { hub::act("nmcli", vec!["radio".into(), "wifi".into(), (if on { "off" } else { "on" }).into()]); self.hub_data.wifi = Some(!on); },
-            Toggle(1) => if let Some(on) = self.hub_data.bluetooth { hub::act("bluetoothctl", vec!["power".into(), (if on { "off" } else { "on" }).into()]); self.hub_data.bluetooth = Some(!on); },
-            Toggle(_) => { let on = !self.dnd; self.set_dnd(on); settings::write("notifications.dnd", on.into()); }
-            Clear => self.history.clear(),
-            Note(i) => { if i < self.history.len() { self.history.remove(i); } }
+            Tile(0) => { let on = !self.hub_data.wifi.unwrap_or(false); hub::act("nmcli", vec!["radio".into(), "wifi".into(), radio(on)]); self.hub_data.wifi = Some(on); }
+            Tile(1) => if let Some(on) = self.hub_data.bluetooth { hub::act("bluetoothctl", vec!["power".into(), radio(!on)]); self.hub_data.bluetooth = Some(!on); },
+            Tile(2) => { let on = !self.dnd; self.set_dnd(on); settings::write("notifications.dnd", on.into()); }
+            Tile(5) => {
+                // (airplane mode: everything off, or back on)
+                let off = self.hub_data.wifi.unwrap_or(false) || self.hub_data.bluetooth.unwrap_or(false);
+                hub::act("nmcli", vec!["radio".into(), "wifi".into(), radio(!off)]);
+                self.hub_data.wifi = Some(!off);
+                if self.hub_data.bluetooth.is_some() { hub::act("bluetoothctl", vec!["power".into(), radio(!off)]); self.hub_data.bluetooth = Some(!off); }
+            }
+            Tile(6) => {
+                let order = ["power-saver", "balanced", "performance"];
+                let next = order[(order.iter().position(|p| *p == self.hub_data.profile).map_or(0, |i| i + 1)) % 3];
+                hub::act("powerprofilesctl", vec!["set".into(), next.into()]);
+                self.hub_data.profile = next.into();
+            }
+            Tile(7) => if hypr::here() { hub::act("hyprctl", vec!["switchxkblayout".into(), "all".into(), "next".into()]) } else { hub::act("niri", vec!["msg".into(), "action".into(), "switch-layout".into(), "next".into()]) },
+            Power(i) => {
+                let name = ["Lock", "Suspend", "Log out", "Restart", "Shut down"][i.min(4)];
+                self.close_hub();
+                let lock = launcher::load(launcher::Kind::Power).iter().find(|e| e.name == name).is_some_and(launcher::launch);
+                if lock { self.lock_now(); }
+            }
+            Avatar => { let out = self.hub.as_ref().map(|h| h.p.output.clone()); self.close_hub(); if let Some(o) = out { self.toggle_settings(&o); } }
+            _ => {}
         }
         self.draw_hub();
     }
@@ -918,11 +1097,19 @@ impl App {
         self.widget_specs = key;
         for w in self.widgets.drain(..) { if let Some(b) = w.blur { b.destroy(); } }
         let first = self.bars.first().map(|b| b.name.clone()).unwrap_or_default();
-        for spec in specs {
+        let first_h = self.bars.first().map(|b| b.wall.size.1).unwrap_or(0);
+        for mut spec in specs {
             let screen = if spec.screen.is_empty() { first.clone() } else { spec.screen.clone() };
             let Some(b) = self.bars.iter().find(|b| b.name == screen) else { continue };
             if b.wall.size.0 == 0 { continue; }
             let (sw, sh) = b.wall.size;
+            // (sized on a taller screen (`dh`): shown smaller in proportion, as the shell does)
+            let refh = if spec.dh > 0.0 { spec.dh } else { first_h as f64 };
+            if refh > 0.0 && (sh as f64) < refh {
+                let k = sh as f64 / refh;
+                spec.w = ((spec.w as f64 * k).round() as u32).max(1);
+                spec.h = ((spec.h as f64 * k).round() as u32).max(1);
+            }
             // (kept on the screen, whatever its size now)
             let x = ((spec.x * sw as f64) as i32).clamp(0, (sw as i32 - spec.w as i32).max(0));
             let y = ((spec.y * sh as f64) as i32).clamp(0, (sh as i32 - spec.h as i32).max(0));
@@ -933,7 +1120,7 @@ impl App {
             layer.set_margin(y, 0, 0, x);
             layer.set_size(spec.w, spec.h);
             layer.set_keyboard_interactivity(KeyboardInteractivity::None);
-            let blur = (spec.kind != "clock").then(|| self.blur.as_ref().map(|m| m.get_background_effect(layer.wl_surface(), &self.qh, ()))).flatten();
+            let blur = widgets::glass(&spec).then(|| self.blur.as_ref().map(|m| m.get_background_effect(layer.wl_surface(), &self.qh, ()))).flatten();
             layer.commit();
             self.widgets.push(WidgetWin { spec, output: b.output.clone(), layer, blur, pool: None, scale: b.scale, configured: false, buttons: Vec::new(), hover: None, drawn: String::new() });
         }
@@ -953,10 +1140,13 @@ impl App {
         let Some(w) = self.widgets.get_mut(i) else { return };
         if !w.configured { return; }
         // (what it shows: nothing new, no drawing)
-        let key = match w.spec.kind.as_str() {
-            "media" => format!("{:?}|{:?}|{}", self.media, w.hover, (self.media.pos as u64) / 5),
-            "wellbeing" => format!("{}", self.model.clock),
-            "user" => String::from("user"),
+        let (hms, _, _) = stats::clock_parts();
+        let key = match (w.spec.kind.as_str(), w.spec.face.as_str()) {
+            ("media", _) => format!("{:?}|{:?}|{:?}", self.media, w.hover, self.status.volume),
+            ("wellbeing", _) => format!("{}", self.model.clock),
+            ("user", _) => format!("user|{:?}|{}", w.hover, self.avatar.is_some()),
+            ("clock", "lumen") => format!("{hms:?}"),
+            ("greeting", _) => format!("{}|{}", hms.0, self.history.len()),
             _ => format!("{}|{date}", self.model.clock),
         };
         let key = format!("{key}|{}", self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default());
@@ -966,7 +1156,8 @@ impl App {
         if w.pool.is_none() { w.pool = SlotPool::new((pw * ph * 4) as usize * 2, &self.shm).ok(); }
         let Some(pool) = &mut w.pool else { return };
         let Ok((buffer, canvas)) = pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Argb8888) else { return };
-        let ctx = widgets::Ctx { clock: &self.model.clock, date: &date, media: &self.media, art: self.media_art.as_ref().map(|a| &a.1), hover: w.hover };
+        let vol = self.status.volume.map(|(v, m)| if m { 0.0 } else { v }).unwrap_or(0.0);
+        let ctx = widgets::Ctx { media: &self.media, art: self.media_art.as_ref().map(|a| &a.1), hover: w.hover, notes: self.history.len(), volume: vol, avatar: self.avatar.as_ref(), lyric: None };
         w.buttons = widgets::paint(&mut self.painter, canvas, pw as u32, ph as u32, sc as f32, &w.spec, &ctx);
         let s = w.layer.wl_surface();
         s.set_buffer_scale(sc);
@@ -1128,12 +1319,23 @@ impl App {
         if let Some(l) = &mut self.launcher { l.p.gone(); }
         self.launcher = None;
         self.close_hub();
-        let p = self.make_panel(output, "monolith-native-launcher", Layer::Overlay, Anchor::empty(), (launcher::W, launcher::H), (0, 0), KeyboardInteractivity::Exclusive);
         self.painter.emoji_font(kind == launcher::Kind::Emoji);
         let apps = launcher::load(kind);
         let results = launcher::search(&apps, "");
+        // (Desktop mode: the start menu, over the taskbar)
+        let start = (kind == launcher::Kind::Apps && startmenu::wanted()).then(|| startmenu::Start::new(&apps));
+        let p = match &start {
+            Some(st) => {
+                let p = self.make_panel(output, "monolith-native-launcher", Layer::Overlay, Anchor::BOTTOM, st.size(), (0, 0), KeyboardInteractivity::Exclusive);
+                // (over the taskbar: the margin counts from the room it keeps)
+                p.layer.set_margin(0, 0, 14, 0);
+                p.layer.commit();
+                p
+            }
+            None => self.make_panel(output, "monolith-native-launcher", Layer::Overlay, Anchor::empty(), (launcher::W, launcher::H), (0, 0), KeyboardInteractivity::Exclusive),
+        };
         let icons = icons::Icons::new(&self.painter.colors.text_hex);
-        self.launcher = Some(LauncherWin { p, kind, icons, apps, results, query: String::new(), sel: 0, top: 0, hover: None, rows: Vec::new() });
+        self.launcher = Some(LauncherWin { p, kind, icons, apps, results, query: String::new(), sel: 0, top: 0, hover: None, rows: Vec::new(), start });
     }
 
     fn close_launcher(&mut self) {
@@ -1155,15 +1357,44 @@ impl App {
             return;
         }
         let sc = l.p.scale;
-        let (w, h) = (launcher::W as i32 * sc, launcher::H as i32 * sc);
+        let (w, h) = (l.p.size.0 as i32 * sc, l.p.size.1 as i32 * sc);
         let Ok((buffer, canvas)) = l.p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
-        let view = launcher::View { kind: l.kind, apps: &l.apps, results: &l.results, query: &l.query, sel: l.sel, top: l.top, hover: l.hover };
-        l.rows = launcher::paint(&mut self.painter, &mut l.icons, canvas, w as u32, h as u32, sc as f32, progress, &view);
+        l.rows = match &l.start {
+            Some(st) => {
+                let view = startmenu::View { st, apps: &l.apps, results: &l.results, query: &l.query, sel: l.sel, top: l.top, hover: l.hover, avatar: self.avatar.as_ref() };
+                startmenu::paint(&mut self.painter, &mut l.icons, canvas, w as u32, h as u32, sc as f32, progress, &view)
+            }
+            None => {
+                let view = launcher::View { kind: l.kind, apps: &l.apps, results: &l.results, query: &l.query, sel: l.sel, top: l.top, hover: l.hover };
+                launcher::paint(&mut self.painter, &mut l.icons, canvas, w as u32, h as u32, sc as f32, progress, &view)
+            }
+        };
         let s = l.p.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, h);
         if l.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         if buffer.attach_to(s).is_ok() { l.p.layer.commit(); }
+    }
+
+    /// a click in the start menu: an app started, or a rail button
+    fn press_start(&mut self, i: usize) {
+        let Some(l) = &self.launcher else { return };
+        let out = l.p.output.clone();
+        if i >= startmenu::RAIL_BASE {
+            self.close_launcher();
+            match i - startmenu::RAIL_BASE {
+                0 => { let _ = std::process::Command::new("xdg-open").arg(std::env::var("HOME").unwrap_or_default()).spawn(); }
+                1 => self.toggle_picker(&out),
+                3 | 10 => self.toggle_settings(&out),
+                4 => self.toggle_launcher(&out, launcher::Kind::Power),
+                _ => {}
+            }
+            return;
+        }
+        let i = if i >= startmenu::FAV_BASE { i - startmenu::FAV_BASE } else { i };
+        let lock = l.apps.get(i).is_some_and(launcher::launch);
+        self.close_launcher();
+        if lock { self.lock_now(); }
     }
 
     fn launcher_key(&mut self, e: &KeyEvent) {
@@ -1172,6 +1403,7 @@ impl App {
         match e.keysym {
             Keysym::Escape => { self.close_launcher(); return; }
             Keysym::Return | Keysym::KP_Enter => {
+                if l.start.is_some() && l.query.is_empty() { return; }
                 let lock = l.results.get(l.sel).is_some_and(|&i| launcher::launch(&l.apps[i]));
                 self.close_launcher();
                 if lock { self.lock_now(); }
@@ -1179,17 +1411,19 @@ impl App {
             }
             Keysym::Down | Keysym::Tab => l.sel = (l.sel + 1).min(l.results.len().saturating_sub(1)),
             Keysym::Up | Keysym::ISO_Left_Tab => l.sel = l.sel.saturating_sub(1),
-            Keysym::BackSpace => { l.query.pop(); l.results = launcher::search(&l.apps, &l.query); l.sel = 0; }
+            Keysym::BackSpace => { l.query.pop(); l.results = launcher::search(&l.apps, &l.query); l.sel = 0; l.top = 0; }
             _ => {
                 let Some(t) = e.utf8.as_ref().filter(|t| !t.is_empty() && t.chars().all(|c| !c.is_control())) else { return };
                 l.query.push_str(t);
                 l.results = launcher::search(&l.apps, &l.query);
                 l.sel = 0;
+                l.top = 0;
             }
         }
         // (the chosen one kept in view)
+        let rows = l.start.as_ref().map_or(launcher::ROWS, |st| st.list_rows());
         if l.sel < l.top { l.top = l.sel; }
-        if l.sel >= l.top + launcher::ROWS { l.top = l.sel + 1 - launcher::ROWS; }
+        if l.sel >= l.top + rows { l.top = l.sel + 1 - rows; }
         self.draw_launcher();
     }
 
@@ -1202,6 +1436,9 @@ impl App {
                 self.history.insert(0, n.clone());
                 self.history.truncate(30);
                 self.draw_hub();
+                // (the greeting counts them, the bell shows them)
+                self.draw_widgets();
+                self.refresh();
                 // (Do not disturb: only critical ones pop up, the rest wait in the hub)
                 if self.dnd && !n.critical { return; }
                 if let Some(old) = self.notes.iter_mut().find(|o| o.id == n.id) { let born = old.born; *old = n; old.born = born; }
@@ -1237,11 +1474,14 @@ impl App {
             let scale = self.outputs.info(&output).map(|i| i.scale_factor).unwrap_or(1).max(1);
             let s = self.compositor.create_surface(&qh);
             let layer = self.layer_shell.create_layer_surface(&qh, s, Layer::Overlay, Some("monolith-native-notifications"), Some(&output));
+            // (top right, over everything: the shell's corner popups, 16 down and 12 in)
             layer.set_anchor(Anchor::TOP | Anchor::RIGHT);
-            layer.set_margin(6, MARGIN, 0, 0);
+            layer.set_exclusive_zone(-1);
+            layer.set_margin(16, 12, 0, 0);
             layer.set_size(notify::W, height);
             layer.set_keyboard_interactivity(KeyboardInteractivity::None);
-            let blur = self.blur.as_ref().map(|m| m.get_background_effect(layer.wl_surface(), &qh, ()));
+            // (no frost behind them: the shell's popups are plain see-through cards)
+            let blur: Option<ExtBackgroundEffectSurfaceV1> = None;
             layer.commit();
             let pool = SlotPool::new((notify::W * 600 * 4) as usize * (scale * scale) as usize, &self.shm).expect("popup pool");
             self.popups = Some(Popups { output, layer, blur, pool, scale, height, configured: false, boxes: Vec::new(), hover: None });
@@ -1281,6 +1521,8 @@ impl App {
 
     /// a click on a card: its button's action (or "default"), then it goes
     fn press_popup(&mut self, id: u32, action: Option<String>) {
+        // (its ×: gone, nothing invoked)
+        if action.as_deref() == Some("close") { self.drop_note(id, 2); return; }
         let has_default = self.notes.iter().find(|n| n.id == id).is_some_and(|n| n.actions.iter().any(|a| a.0 == "default"));
         let key = action.or(has_default.then(|| "default".to_string()));
         if let (Some(b), Some(k)) = (&self.bus, key) { notify::invoked(b, id, &k); }
@@ -1292,7 +1534,7 @@ impl CompositorHandler for App {
     fn scale_factor_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &wl_surface::WlSurface, factor: i32) {
         if let Some(i) = self.bars.iter().position(|b| b.layer.wl_surface() == surface) {
             self.bars[i].scale = factor.max(1);
-            self.bars[i].drawn = None;
+            self.bars[i].drawn.clear();
             self.draw(i);
         }
     }
@@ -1328,7 +1570,7 @@ impl OutputHandler for App {
     }
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
         let name = self.outputs.info(&output).and_then(|i| i.name).unwrap_or_default();
-        if let Some(b) = self.bars.iter_mut().find(|b| b.output == output) { b.name = name; b.drawn = None; }
+        if let Some(b) = self.bars.iter_mut().find(|b| b.output == output) { b.name = name; b.drawn.clear(); }
         self.refresh();
     }
     fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
@@ -1372,10 +1614,16 @@ impl LayerShellHandler for App {
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface, c: LayerSurfaceConfigure, _: u32) {
         if let Some(i) = self.bars.iter().position(|b| &b.layer == layer) {
             let b = &mut self.bars[i];
-            if c.new_size.0 > 0 { b.width = c.new_size.0; }
             b.configured = true;
-            b.drawn = None;
+            b.drawn.clear();
             self.draw(i);
+            return;
+        }
+        if let Some((i, k)) = self.bars.iter().enumerate().find_map(|(i, b)| b.minis.iter().position(|m| &m.layer == layer).map(|k| (i, k))) {
+            let m = &mut self.bars[i].minis[k];
+            m.configured = true;
+            m.drawn.clear();
+            self.draw_minis(i);
             return;
         }
         if let Some(i) = self.bars.iter().position(|b| &b.wall.layer == layer) {
@@ -1390,7 +1638,7 @@ impl LayerShellHandler for App {
             w.configured = true;
             w.drawn.clear();
             if let (Some(b), Ok(region)) = (&w.blur, Region::new(&self.compositor)) {
-                for (x, y, ww, hh) in hub::blur_rects(w.spec.w as i32, w.spec.h as i32, 26) { region.add(x, y, ww, hh); }
+                for (x, y, ww, hh) in hub::blur_rects(w.spec.w as i32, w.spec.h as i32, widgets::radius(&w.spec)) { region.add(x, y, ww, hh); }
                 b.set_blur_region(Some(region.wl_region()));
             }
             self.draw_widget(i);
@@ -1476,13 +1724,13 @@ impl PointerHandler for App {
             let on_widget = self.widgets.iter().position(|w| w.layer.wl_surface().id() == id);
             let (x, y) = e.position;
             let tile_at = |app: &App| app.picker.as_ref().and_then(|p| p.tiles.iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4));
-            let launcher_row = |app: &App| app.launcher.as_ref().and_then(|l| l.rows.iter().find(|r| (y as f32) >= r.1 && (y as f32) <= r.1 + r.3).map(|r| r.4));
+            let launcher_row = |app: &App| app.launcher.as_ref().and_then(|l| l.rows.iter().find(|r| (x as f32) >= r.0 && (x as f32) <= r.0 + r.2 && (y as f32) >= r.1 && (y as f32) <= r.1 + r.3).map(|r| r.4));
             match e.kind {
                 // a right click on a tray icon: its menu
                 PointerEventKind::Press { button: 0x111, .. } => {
                     let found = self.bars.iter().find(|b| b.layer.wl_surface().id() == id)
                         .and_then(|b| b.hits.iter().find(|(a, z, _)| x >= *a && x <= *z).map(|t| t.2));
-                    if let Some(BarHit::Tray(i)) = found {
+                    if let Some(desk::Hit::Tray(i)) = found {
                         if let Some(b) = self.bars.iter().find(|b| b.layer.wl_surface().id() == id) { self.menu_at = Some((b.output.clone(), x)); }
                         self.tray_click(i, true, x, y);
                     }
@@ -1502,42 +1750,64 @@ impl PointerHandler for App {
                     else if on_hub { if let Some(hit) = self.hub_hit(x, y) { self.press_hub(hit, x); } }
                     else if on_launcher {
                         if let Some(i) = launcher_row(self) {
-                            let lock = self.launcher.as_ref().and_then(|l| l.results.get(i).map(|&a| launcher::launch(&l.apps[a]))).unwrap_or(false);
-                            self.close_launcher();
-                            if lock { self.lock_now(); }
+                            if self.launcher.as_ref().is_some_and(|l| l.start.is_some()) { self.press_start(i); }
+                            else {
+                                let lock = self.launcher.as_ref().and_then(|l| l.results.get(i).map(|&a| launcher::launch(&l.apps[a]))).unwrap_or(false);
+                                self.close_launcher();
+                                if lock { self.lock_now(); }
+                            }
                         }
                     }
                     else if on_popups { if let Some((nid, act)) = self.popup_hit(x, y) { self.press_popup(nid, act); } }
                     else if let Some(wi) = on_widget {
                         let b = self.widgets[wi].buttons.iter().find(|b| (x as f32) >= b.0 && (x as f32) <= b.0 + b.2 && (y as f32) >= b.1 && (y as f32) <= b.1 + b.3).map(|b| b.4);
-                        if let Some(which) = b {
-                            hub::act("playerctl", vec![["previous", "play-pause", "next"][which as usize].into()]);
-                            if which == 1 { self.media.playing = !self.media.playing; self.draw_widgets(); }
+                        match b {
+                            Some(which @ (faces::PREV | faces::PLAY | faces::NEXT)) => {
+                                hub::act("playerctl", vec![["previous", "play-pause", "next"][which as usize].into()]);
+                                if which == faces::PLAY { self.media.playing = !self.media.playing; self.draw_widgets(); }
+                            }
+                            Some(faces::MUTE) => hub::act("wpctl", vec!["set-mute".into(), "@DEFAULT_AUDIO_SINK@".into(), "toggle".into()]),
+                            Some(faces::LOCK) => self.lock_now(),
+                            Some(faces::SETTINGS) => { let out = self.widgets[wi].output.clone(); self.toggle_settings(&out); }
+                            _ => {}
                         }
                     }
                     else {
-                        let found = self.bars.iter().find(|b| b.layer.wl_surface().id() == id)
-                            .and_then(|b| b.hits.iter().find(|(a, z, _)| x >= *a && x <= *z).map(|t| (t.2, b.output.clone())));
+                        let found = self.bars.iter().find_map(|b| {
+                            let hits = if b.layer.wl_surface().id() == id { &b.hits } else { &b.minis.iter().find(|m| m.layer.wl_surface().id() == id)?.hits };
+                            hits.iter().find(|(a, z, _)| x >= *a && x <= *z).map(|t| (t.2, b.output.clone()))
+                        });
                         match found {
-                            Some((BarHit::Workspace(wid), _)) => if hypr::here() { hypr::focus_workspace(wid) } else { niri::focus_workspace(wid) },
-                            Some((BarHit::Hub, out)) => self.toggle_hub(&out),
-                            Some((BarHit::Launcher, out)) => self.toggle_launcher(&out, launcher::Kind::Apps),
-                            Some((BarHit::Tray(i), _)) => self.tray_click(i, false, x, y),
-                            None => {}
+                            Some((desk::Hit::Workspace(wid), _)) => if hypr::here() { hypr::focus_workspace(wid) } else { niri::focus_workspace(wid) },
+                            Some((desk::Hit::Stats | desk::Hit::Notes | desk::Hit::Net | desk::Hit::Sound | desk::Hit::Clock, out)) => self.toggle_hub(&out),
+                            Some((desk::Hit::Power, out)) => self.toggle_launcher(&out, launcher::Kind::Power),
+                            Some((desk::Hit::Start, out)) => self.toggle_launcher(&out, launcher::Kind::Apps),
+                            Some((desk::Hit::Tray(i), _)) => self.tray_click(i, false, x, y),
+                            Some((desk::Hit::App(i), _)) => {
+                                let b = self.bottom();
+                                if let Some(a) = b.apps.get(i) {
+                                    // (open: to its window, the next one each click; else started)
+                                    match self.niri.window_of(&a.id).or_else(|| self.niri.apps().0.iter().find(|o| o.to_lowercase().ends_with(&a.id.to_lowercase()) || a.id.to_lowercase().ends_with(&o.to_lowercase())).and_then(|o| self.niri.window_of(o))) {
+                                        Some(w) if !hypr::here() => { let _ = std::process::Command::new("niri").args(["msg", "action", "focus-window", "--id", &w.to_string()]).spawn(); }
+                                        _ => { launcher::start(&a.id); }
+                                    }
+                                }
+                            }
+                            Some((desk::Hit::Gaming, _)) | None => {}
                         }
                     }
                 }
                 PointerEventKind::Release { button: 0x110, .. } => {
-                    if let Some(v) = self.hub.as_ref().and_then(|h| h.drag) {
-                        self.set_volume(v, true);
-                        self.hub_data.volume = v;
+                    if let Some((i, v)) = self.hub.as_ref().and_then(|h| h.drag) {
+                        self.set_level(i, v, true);
+                        match i { 0 => self.hub_data.volume = v, 1 => self.hub_data.mic = v, _ => self.brightness = Some(v) }
                         if let Some(h) = &mut self.hub { h.drag = None; }
                         self.draw_hub();
                     }
                 }
                 PointerEventKind::Motion { .. } | PointerEventKind::Enter { .. } => {
                     if on_hub {
-                        if self.hub.as_ref().is_some_and(|h| h.drag.is_some()) { if let Some(v) = self.volume_at(x) { self.set_volume(v, false); } continue; }
+                        if let Some((i, _)) = self.hub.as_ref().and_then(|h| h.drag) { if let Some(v) = self.level_at(i, x) { self.set_level(i, v, false); } continue; }
                         let hit = self.hub_hit(x, y);
                         if let Some(h) = &mut self.hub { if h.hover != hit { h.hover = hit; self.draw_hub(); } }
                     } else if on_launcher {
@@ -1577,7 +1847,11 @@ impl PointerHandler for App {
                 PointerEventKind::Axis { vertical, .. } if on_launcher => {
                     if let Some(l) = &mut self.launcher {
                         let step: i64 = if vertical.absolute > 0.0 { 1 } else if vertical.absolute < 0.0 { -1 } else { 0 };
-                        let max_top = l.results.len().saturating_sub(launcher::ROWS);
+                        let max_top = match &l.start {
+                            Some(st) if l.query.is_empty() => st.grid_rows().saturating_sub(st.rows_shown().saturating_sub(1)),
+                            Some(st) => l.results.len().saturating_sub(st.list_rows()),
+                            None => l.results.len().saturating_sub(launcher::ROWS),
+                        };
                         l.top = (l.top as i64 + step).clamp(0, max_top as i64) as usize;
                     }
                     self.draw_launcher();

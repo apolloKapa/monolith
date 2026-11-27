@@ -100,7 +100,7 @@ fn parse(text: &str) -> Theme {
     for line in text.lines() {
         let line = line.trim();
         if line.starts_with('[') {
-            if let Some(d) = cur.take() { if listed.contains(&d.path) { dirs.push(d); } }
+            if let Some(d) = cur.take() { if listed.contains(&d.path) || std::path::Path::new(&d.path).components().count() >= 2 { dirs.push(d); } }
             sect = line.trim_matches(|c| c == '[' || c == ']').to_string();
             if sect != "Icon Theme" { cur = Some(Dir { path: sect.clone(), size: 48, min: 0, max: 0, scalable: false }); }
             continue;
@@ -120,7 +120,7 @@ fn parse(text: &str) -> Theme {
             }
         }
     }
-    if let Some(d) = cur.take() { if listed.contains(&d.path) { dirs.push(d); } }
+    if let Some(d) = cur.take() { if listed.contains(&d.path) || std::path::Path::new(&d.path).components().count() >= 2 { dirs.push(d); } }
     for d in &mut dirs { if d.min == 0 { d.min = d.size; } if d.max == 0 { d.max = if d.scalable { 512 } else { d.size }; } }
     Theme { dirs, inherits }
 }
