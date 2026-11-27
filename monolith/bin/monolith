@@ -72,6 +72,7 @@ native_ipc() {
         "wallpaper next") "$(native_bin)" msg wallpaper next ;;
         "desk maximize") "$(native_bin)" msg desk maximize ;;
         "appimages open") "$(native_bin)" msg appimages ;;
+        "widgets edit") "$(native_bin)" msg widgets "${3:-desktop}" ;;
         "capture start") "$(native_bin)" msg capture "$3" "$4" "$([ "$5" = true ] && echo edit)" ;;
         "capture delayed") ( sleep "${3:-3}"; "$(native_bin)" msg capture "${4:-photo}" "${5:-region}" ) & ;;
         "profile apply") "$(native_bin)" profile apply "$3" ;;

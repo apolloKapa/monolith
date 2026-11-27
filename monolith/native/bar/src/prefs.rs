@@ -251,6 +251,8 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "BarLayout", key: "bar.vis.colour2", def: Lit::S(""), icon: "gradient", title: "Blend into", desc: "A second colour across the bars (none: one colour)", ctl: Ctl::Choice(&[(Lit::S(""), "None"), (Lit::S("accent"), "Accent"), (Lit::S("primary"), "Primary"), (Lit::S("secondary"), "Secondary"), (Lit::S("tertiary"), "Tertiary"), (Lit::S("text"), "Text"), (Lit::S("white"), "White")]), show: Show::Always },
     Row { page: "BarLayout", key: "", def: Lit::Null, icon: "tune", title: "What it hears", desc: "Input, sensitivity and frequencies are cava's settings, shared with the visualiser widgets", ctl: Ctl::Info, show: Show::Always },
     Row { page: "Profiles", key: "", def: Lit::Null, icon: "share", title: "Share a profile", desc: "Someone's profile file into your list (it isn't switched to)", ctl: Ctl::Button { label: "Open…", act: "profile.share" }, show: Show::Always },
+    Row { page: "Desktop", key: "", def: Lit::Null, icon: "dashboard_customize", title: "Desktop widgets", desc: "Drag, resize, add or take away the widgets on your desktops", ctl: Ctl::Button { label: "Edit the desktop", act: "widgets.desktop" }, show: Show::Always },
+    Row { page: "Idle", key: "", def: Lit::Null, icon: "dashboard_customize", title: "Arrange the lock screen", desc: "Its widgets: drag, resize, add or take away", ctl: Ctl::Button { label: "Edit", act: "widgets.lock" }, show: Show::Always },
     Row { page: "General", key: "lyrics.online", def: Lit::B(true), icon: "lyrics", title: "Lyrics from the internet", desc: "The song's name goes to lrclib.net to find its lyrics", ctl: Ctl::Toggle, show: Show::Always },
 ];
 

@@ -10,6 +10,7 @@ mod balance;
 mod appimages;
 mod bright;
 mod capture;
+mod widedit;
 mod check;
 mod helper;
 mod makepal;
@@ -212,6 +213,10 @@ struct HubWin { p: Panel, hits: Vec<(f32, f32, f32, f32, cc::Hit)>, hover: Optio
 struct CapWin { cap: capture::Cap, surfs: Vec<CapSurf> }
 struct CapSurf { name: String, layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32), scale: i32, configured: bool, hits: Vec<(f32, f32, f32, f32, capture::Hit)> }
 
+/// arranging the widgets: a full-screen surface on every monitor
+struct WEditWin { e: widedit::Edit, surfs: Vec<WSurf> }
+struct WSurf { name: String, layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32), scale: i32, configured: bool, hits: Vec<(f32, f32, f32, f32, widedit::Hit)> }
+
 struct AppImgWin { p: Panel, st: appimages::State, hits: Vec<(f32, f32, f32, f32, appimages::Hit)> }
 
 struct SetWin { p: Panel, st: prefs::Prefs, hits: Vec<(f32, f32, f32, f32, prefs::Hit)>, h: u32 }
@@ -289,7 +294,7 @@ struct Popups {
     hover: Option<u32>,
 }
 
-enum Ipc { List(launcher::Kind), Hub, Cc(usize), Page(String), WallNext, DeskMax, AutoHide, AppImages, Capture(bool, bool, bool), Lock, Brightness(bright::Ask), Wallpapers, Settings }
+enum Ipc { List(launcher::Kind), Hub, Cc(usize), Page(String), WallNext, DeskMax, AutoHide, AppImages, Capture(bool, bool, bool), WidEdit(bool), Lock, Brightness(bright::Ask), Wallpapers, Settings }
 
 /// the lock screen while it's up: the lock itself, a surface on each monitor, what's typed
 struct LockWin {
@@ -366,6 +371,7 @@ struct App {
     settings_win: Option<SetWin>,
     appimg_win: Option<AppImgWin>,
     capture: Option<CapWin>,
+    widedit: Option<WEditWin>,
     /// Ctrl held (the capture menu's Ctrl+C)
     ctrl: bool,
     media: widgets::Media,
@@ -603,6 +609,7 @@ fn main() {
         settings_win: None,
         appimg_win: None,
         capture: None,
+        widedit: None,
         ctrl: false,
         media: widgets::Media::default(),
         media_art: None,
@@ -834,6 +841,8 @@ fn main() {
                 "desk maximize" => Ipc::DeskMax,
                 "autohide" => Ipc::AutoHide,
                 "appimages" => Ipc::AppImages,
+                "widgets" | "widgets desktop" => Ipc::WidEdit(false),
+                "widgets lock" => Ipc::WidEdit(true),
                 // (`msg capture photo|video region|screen [edit]`)
                 b if b.starts_with("capture") => { let w: Vec<&str> = b.split_whitespace().collect(); Ipc::Capture(w.contains(&"video"), w.contains(&"screen"), w.contains(&"edit")) }
                 b if b.starts_with("page ") => Ipc::Page(b[5..].trim().to_string()),
@@ -847,6 +856,7 @@ fn main() {
     ev.handle().insert_source(ipc_rx, |e, _, app: &mut App| {
         if let channel::Event::Msg(m) = e {
             if let Ipc::Lock = m { app.lock_now(); return; }
+            if let Ipc::WidEdit(lock) = m { if app.lock.is_none() { app.start_widedit(lock); } return; }
             if let Ipc::Capture(video, screen, edit) = m { if app.lock.is_none() { app.start_capture(video, screen, edit); } return; }
             // (Mod+A: away until touched, or there again; as the shell's status toggle)
             if let Ipc::AutoHide = m {
@@ -2328,6 +2338,86 @@ impl App {
         self.show_settings(output, "");
     }
 
+    // ── arranging the widgets ──
+
+    fn start_widedit(&mut self, lock: bool) {
+        if self.widedit.is_some() { self.close_widedit(false); return; }
+        self.close_hub(); self.close_launcher(); self.close_settings(); self.close_appimages();
+        let focused = self.focused_output().and_then(|o| self.bars.iter().find(|b| b.output == o).map(|b| b.name.clone())).or_else(|| self.bars.first().map(|b| b.name.clone())).unwrap_or_default();
+        let screens: Vec<(String, (f32, f32))> = self.bars.iter().filter_map(|b| { let (w, h) = self.outputs.info(&b.output)?.logical_size?; Some((b.name.clone(), (w as f32, h as f32))) }).collect();
+        let mut surfs = Vec::new();
+        for b in &self.bars {
+            let surface = self.compositor.create_surface(&self.qh);
+            let layer = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Overlay, Some("monolith-native-widgets"), Some(&b.output));
+            layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+            layer.set_exclusive_zone(-1);
+            layer.set_keyboard_interactivity(if b.name == focused { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None });
+            layer.commit();
+            surfs.push(WSurf { name: b.name.clone(), layer, pool: None, size: (0, 0), scale: b.scale, configured: false, hits: Vec::new() });
+        }
+        self.widedit = Some(WEditWin { e: widedit::Edit::new(screens, focused, lock), surfs });
+        // (the desktop's own widgets away meanwhile: the editor draws them)
+        if !lock { self.widget_specs.clear(); self.place_widgets(); }
+    }
+
+    fn draw_widedit(&mut self) {
+        let Some(we) = &mut self.widedit else { return };
+        let vol = self.status.volume.map(|(v, m)| if m { 0.0 } else { v }).unwrap_or(0.0);
+        let ctx = widgets::Ctx { media: &self.media, art: self.media_art.as_ref().map(|a| &a.1), hover: None, notes: self.history.len(), volume: vol, avatar: self.avatar.as_ref(), lyrics: None, levels: &[] };
+        for sf in &mut we.surfs {
+            if !sf.configured || sf.size.0 == 0 { continue; }
+            let (w, h) = (sf.size.0 as i32 * sf.scale, sf.size.1 as i32 * sf.scale);
+            if sf.pool.is_none() { sf.pool = SlotPool::new((w * h * 4) as usize * 2, &self.shm).ok(); }
+            let Some(pool) = &mut sf.pool else { continue };
+            let Ok((buffer, canvas)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { continue };
+            canvas.fill(0);
+            sf.hits = widedit::paint(&mut self.painter, canvas, w as u32, h as u32, sf.scale as f32, &mut we.e, &sf.name, &ctx);
+            let s = sf.layer.wl_surface();
+            s.set_buffer_scale(sf.scale);
+            s.damage_buffer(0, 0, w, h);
+            if buffer.attach_to(s).is_ok() { sf.layer.commit(); }
+        }
+    }
+
+    /// done (kept) or cancelled; the desktop's widgets back as they are now
+    fn close_widedit(&mut self, keep: bool) {
+        let Some(we) = self.widedit.take() else { return };
+        if keep && !we.e.save() { let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Couldn't save the widgets"]).spawn(); }
+        drop(we);
+        self.widget_specs.clear();
+        self.place_widgets();
+        self.draw_widgets();
+    }
+
+    fn widedit_pointer(&mut self, i: usize, e: &PointerEvent) {
+        let Some(we) = &mut self.widedit else { return };
+        let (x, y) = (e.position.0 as f32, e.position.1 as f32);
+        let name = we.surfs[i].name.clone();
+        let hit = we.surfs[i].hits.iter().find(|h| x >= h.0 && x <= h.0 + h.2 && y >= h.1 && y <= h.1 + h.3).map(|h| h.4);
+        match e.kind {
+            PointerEventKind::Press { button: 0x110, .. } => {
+                if we.e.press(&name, hit, x, y) { let keep = hit == Some(widedit::Hit::Done); self.close_widedit(keep); return; }
+            }
+            PointerEventKind::Motion { .. } => { if we.e.drag.is_some() { we.e.motion(&name, x, y); } else if we.e.hover != hit { we.e.hover = hit; } else { return; } }
+            PointerEventKind::Release { button: 0x110, .. } => we.e.release(),
+            _ => return,
+        }
+        self.draw_widedit();
+    }
+
+    fn widedit_key(&mut self, e: &KeyEvent) {
+        match e.keysym {
+            Keysym::Escape => self.close_widedit(false),
+            Keysym::Return | Keysym::KP_Enter => self.close_widedit(true),
+            Keysym::Delete | Keysym::BackSpace => {
+                let Some(we) = &mut self.widedit else { return };
+                if let Some(i) = we.e.selected { we.e.press("", Some(widedit::Hit::Remove(i)), 0.0, 0.0); }
+                self.draw_widedit();
+            }
+            _ => {}
+        }
+    }
+
     // ── the capture menu ──
 
     fn capture_pointer(&mut self, i: usize, e: &PointerEvent) {
@@ -2642,6 +2732,8 @@ impl App {
                     "wallpaper.next" => { let sc: Vec<String> = self.bars.iter().map(|b| b.name.clone()).collect(); self.playlist.next_now(&sc); }
                     "lock" => { self.close_settings(); self.lock_now(); return; }
                     "location.ip" => { self.find_place(None); }
+                    "widgets.desktop" => { self.close_settings(); self.start_widedit(false); return; }
+                    "widgets.lock" => { self.close_settings(); self.start_widedit(true); return; }
                     "keys" => { self.close_settings(); if let Some(o) = out { self.toggle_launcher(&o, launcher::Kind::Keys); } return; }
                     "appimages" => { self.close_settings(); if let Some(o) = out { self.toggle_appimages(&o); } return; }
                     "fastfetch.new" => { if let Some(d) = makepal::shell_dir() { let _ = std::process::Command::new("python3").arg(d.join("scripts/fastfetch.py")).arg("new").spawn(); } }
@@ -2704,7 +2796,7 @@ impl App {
 
     /// the widgets made on their monitors (again when they changed in the settings)
     fn place_widgets(&mut self) {
-        let specs = widgets::load();
+        let specs = if self.widedit.as_ref().is_some_and(|w| !w.e.lock) { Vec::new() } else { widgets::load() };
         let key = format!("{specs:?}|{}", self.bars.iter().map(|b| format!("{}:{:?}", b.name, b.wall.size)).collect::<Vec<_>>().join(","));
         if key == self.widget_specs { return; }
         self.widget_specs = key;
@@ -3308,6 +3400,9 @@ impl LayerShellHandler for App {
         if let Some(p) = &mut self.popups {
             if &p.layer == layer { p.configured = true; self.draw_popups(); return; }
         }
+        if let Some(we) = &mut self.widedit {
+            if let Some(sf) = we.surfs.iter_mut().find(|sf| &sf.layer == layer) { sf.size = c.new_size; sf.configured = true; self.draw_widedit(); return; }
+        }
         if let Some(cw) = &mut self.capture {
             if let Some(sf) = cw.surfs.iter_mut().find(|sf| &sf.layer == layer) { sf.size = c.new_size; sf.configured = true; self.draw_capture(); return; }
         }
@@ -3371,6 +3466,7 @@ impl KeyboardHandler for App {
     fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
         if self.lock.is_some() { self.lock_key(&e); }
         else if self.capture.is_some() { self.capture_key(&e); }
+        else if self.widedit.is_some() { self.widedit_key(&e); }
         else if self.polkit_win.is_some() { self.polkit_key(&e); }
         else if self.picker.is_some() { self.picker_key(&e); }
         else if self.launcher.is_some() { self.launcher_key(&e); }
@@ -3394,6 +3490,10 @@ impl PointerHandler for App {
         for e in events {
             let id = e.surface.id();
             // (the capture menu: it has every screen and every click while it's up)
+            if let Some(i) = self.widedit.as_ref().and_then(|c| c.surfs.iter().position(|sf| sf.layer.wl_surface().id() == id)) {
+                self.widedit_pointer(i, e);
+                continue;
+            }
             if let Some(i) = self.capture.as_ref().and_then(|c| c.surfs.iter().position(|sf| sf.layer.wl_surface().id() == id)) {
                 self.capture_pointer(i, e);
                 continue;
