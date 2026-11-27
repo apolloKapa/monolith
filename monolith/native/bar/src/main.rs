@@ -42,6 +42,7 @@ mod draw;
 mod hub;
 mod hypr;
 mod hyprgs;
+mod hyprmap;
 mod hyprmouse;
 mod hyprdesk;
 mod winmenu;
@@ -476,6 +477,15 @@ struct App {
     gs: Vec<hyprgs::client::hyprland_global_shortcut_v1::HyprlandGlobalShortcutV1>,
     alt: alttab::Switch,
     alt_win: Option<AltWin>,
+    /// Hyprland: the toplevel list and its mapping to windows; window address → its identifier
+    /// (`grim -T`); toplevel object → identifier; Alt+Tab's window pictures, by address
+    #[allow(dead_code)] // (kept: the list lives as long as the shell)
+    tl_list: Option<wayland_protocols::ext::foreign_toplevel_list::v1::client::ext_foreign_toplevel_list_v1::ExtForeignToplevelListV1>,
+    tl_map: Option<hyprmap::client::hyprland_toplevel_mapping_manager_v1::HyprlandToplevelMappingManagerV1>,
+    tl_addr: std::collections::HashMap<u64, String>,
+    tl_ids: std::collections::HashMap<u32, String>,
+    alt_thumbs: std::collections::HashMap<u64, tiny_skia::Pixmap>,
+    shot_tx: channel::Sender<(u64, tiny_skia::Pixmap)>,
     /// Hyprland: the window mouse bindings, off while a menu is open
     hypr_mouse: hyprmouse::HyprMouse,
     /// Desktop mode on Hyprland: what's sent to it, the window menu
@@ -670,6 +680,10 @@ fn main() {
     // (Hyprland: the shell's global shortcuts, Alt+Tab; registered under the shell's app id so
     // Monolith's Hyprland keys reach this shell)
     let gs_mgr: Option<hyprgs::client::hyprland_global_shortcuts_manager_v1::HyprlandGlobalShortcutsManagerV1> = if hypr::here() { globals.bind(&qh, 1..=1, GsManager).ok() } else { None };
+    // (Hyprland: each window's identifier for a capture, by its address: Alt+Tab's previews)
+    let tl_map: Option<hyprmap::client::hyprland_toplevel_mapping_manager_v1::HyprlandToplevelMappingManagerV1> = if hypr::here() { globals.bind(&qh, 1..=1, TlMapMgr).ok() } else { None };
+    let tl_list: Option<wayland_protocols::ext::foreign_toplevel_list::v1::client::ext_foreign_toplevel_list_v1::ExtForeignToplevelListV1> = if tl_map.is_some() { globals.bind(&qh, 1..=1, TlList).ok() } else { None };
+    let (shot_tx, shot_rx) = channel::channel::<(u64, tiny_skia::Pixmap)>();
     let shm = Shm::bind(&globals, &qh).expect("wl_shm");
     let pool = SlotPool::new(1920 * HEIGHT as usize * 4 * 2, &shm).expect("shm pool");
     let (hub_tx, hub_rx) = channel::channel::<hub::Data>();
@@ -746,6 +760,12 @@ fn main() {
         gs: gs_mgr.as_ref().map(|m| ["monolith-alttab", "monolith-alttab-back", "monolith-alttab-done"].iter().map(|id| m.register_shortcut(id.to_string(), "quickshell".into(), format!("Monolith: {id}"), String::new(), &qh, GsShortcut(id.to_string()))).collect()).unwrap_or_default(),
         alt: Default::default(),
         alt_win: None,
+        tl_list,
+        tl_map,
+        tl_addr: Default::default(),
+        tl_ids: Default::default(),
+        alt_thumbs: Default::default(),
+        shot_tx,
         hypr_mouse: Default::default(),
         hyprdesk: Default::default(),
         winmenu: None,
@@ -955,6 +975,10 @@ fn main() {
     }).expect("sleep source");
 
     // a wallpaper decoded
+    ev.handle().insert_source(shot_rx, |e, _, app: &mut App| {
+        if let channel::Event::Msg((id, px)) = e { if app.alt_win.is_some() { app.alt_thumbs.insert(id, px); app.draw_alt(); } }
+    }).expect("alt+tab picture source");
+
     ev.handle().insert_source(wall_rx, |e, _, app: &mut App| {
         if let channel::Event::Msg((name, path, w, h, px)) = e { app.show_wall(&name, path, w, h, px); }
     }).expect("wallpaper source");
@@ -3155,6 +3179,7 @@ impl App {
         let f = self.niri.focused_id();
         let pick = self.alt.done(f);
         self.alt_win = None;
+        self.alt_thumbs.clear();
         if let Some(id) = pick { hypr::focus_window(id); }
     }
 
@@ -3171,6 +3196,15 @@ impl App {
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
         layer.commit();
         self.alt_win = Some(AltWin { layer, pool: None, size: (w, h), scale: b.scale, configured: false, across, hits: Vec::new() });
+        // (each window's picture, taken in the background: the icon until it comes)
+        self.alt_thumbs.clear();
+        let (fw, fh) = (((alttab::TW - 6.0) * b.scale as f32) as u32, ((alttab::TH - 42.0) * b.scale as f32) as u32);
+        for win in self.alt.list.iter().take(3 * across) {
+            let Some(ident) = self.tl_addr.get(&win.id).cloned() else { continue };
+            let (tx, id) = (self.shot_tx.clone(), win.id);
+            let r = 10.0 * b.scale as f32;
+            std::thread::spawn(move || { if let Some(px) = alttab::shot(&ident, fw, fh, r) { let _ = tx.send((id, px)); } });
+        }
     }
 
     fn draw_alt(&mut self) {
@@ -3180,7 +3214,7 @@ impl App {
         if aw.pool.is_none() { aw.pool = SlotPool::new((w * h * 4) as usize * 2, &self.shm).ok(); }
         let Some(pool) = &mut aw.pool else { return };
         let Ok((buffer, canvas)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
-        aw.hits = alttab::paint(&mut self.painter, canvas, w as u32, h as u32, aw.scale as f32, &self.alt, aw.across);
+        aw.hits = alttab::paint(&mut self.painter, canvas, w as u32, h as u32, aw.scale as f32, &self.alt, aw.across, &self.alt_thumbs);
         let s = aw.layer.wl_surface();
         s.set_buffer_scale(aw.scale);
         s.damage_buffer(0, 0, w, h);
@@ -5248,4 +5282,40 @@ fn fullscreen_now() -> bool {
     }
     std::process::Command::new("niri").args(["msg", "-j", "focused-window"]).output().ok().and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
         .is_some_and(|w| w["is_fullscreen"].as_bool() == Some(true) || w["layout"]["is_fullscreen"].as_bool() == Some(true))
+}
+
+// ── Hyprland's toplevels: each window's identifier, by its address (Alt+Tab's pictures) ──
+struct TlList;
+struct TlHandle;
+struct TlMapMgr;
+struct TlMapping(String);
+use wayland_protocols::ext::foreign_toplevel_list::v1::client::{ext_foreign_toplevel_handle_v1 as tl_handle, ext_foreign_toplevel_list_v1 as tl_list};
+use hyprmap::client::{hyprland_toplevel_mapping_manager_v1 as tl_mapmgr, hyprland_toplevel_window_mapping_handle_v1 as tl_mapping};
+impl smithay_client_toolkit::dispatch2::Dispatch2<tl_list::ExtForeignToplevelListV1, App> for TlList {
+    fn event(&self, _: &mut App, _: &tl_list::ExtForeignToplevelListV1, _: tl_list::Event, _: &Connection, _: &QueueHandle<App>) {}
+    fn event_created_child(_: u16, qh: &QueueHandle<App>) -> std::sync::Arc<dyn wayland_client::backend::ObjectData> { qh.make_data::<tl_handle::ExtForeignToplevelHandleV1, TlHandle>(TlHandle) }
+}
+impl smithay_client_toolkit::dispatch2::Dispatch2<tl_handle::ExtForeignToplevelHandleV1, App> for TlHandle {
+    fn event(&self, app: &mut App, h: &tl_handle::ExtForeignToplevelHandleV1, e: tl_handle::Event, _: &Connection, qh: &QueueHandle<App>) {
+        match e {
+            tl_handle::Event::Identifier { identifier } => {
+                app.tl_ids.insert(h.id().protocol_id(), identifier.clone());
+                if let Some(m) = &app.tl_map { m.get_window_for_toplevel(h, qh, TlMapping(identifier)); }
+            }
+            tl_handle::Event::Closed => {
+                if let Some(ident) = app.tl_ids.remove(&h.id().protocol_id()) { app.tl_addr.retain(|_, v| *v != ident); }
+                h.destroy();
+            }
+            _ => {}
+        }
+    }
+}
+impl smithay_client_toolkit::dispatch2::Dispatch2<tl_mapmgr::HyprlandToplevelMappingManagerV1, App> for TlMapMgr {
+    fn event(&self, _: &mut App, _: &tl_mapmgr::HyprlandToplevelMappingManagerV1, _: tl_mapmgr::Event, _: &Connection, _: &QueueHandle<App>) {}
+}
+impl smithay_client_toolkit::dispatch2::Dispatch2<tl_mapping::HyprlandToplevelWindowMappingHandleV1, App> for TlMapping {
+    fn event(&self, app: &mut App, m: &tl_mapping::HyprlandToplevelWindowMappingHandleV1, e: tl_mapping::Event, _: &Connection, _: &QueueHandle<App>) {
+        if let tl_mapping::Event::WindowAddress { address_hi, address } = e { app.tl_addr.insert(((address_hi as u64) << 32) | address as u64, self.0.clone()); }
+        m.destroy();
+    }
 }

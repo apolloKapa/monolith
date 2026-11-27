@@ -17,7 +17,7 @@ use crate::draw::Painter;
 pub struct Frozen { pub name: String, pub px: Pixmap, pub logical: (u32, u32), pub at: (i32, i32) }
 
 /// a PPM (P6, 8 bits) into an opaque pixmap
-fn ppm(b: &[u8]) -> Option<Pixmap> {
+pub fn ppm(b: &[u8]) -> Option<Pixmap> {
     let mut i = 0usize;
     let mut tok = || -> Option<String> {
         loop {
