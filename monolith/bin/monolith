@@ -61,6 +61,7 @@ native_msg() {
         power|session|logout|goodbye) "$(native_bin)" msg power ;;
         cheatsheet|keys|keybinds) "$(native_bin)" msg keys ;;
         settings) "$(native_bin)" msg settings ;;
+        switcher|overview|windows) "$(native_bin)" msg windows ;;
         wallpaper|wallpapers) "$(native_bin)" msg wallpaper ;;
         quick|system|dashboard|volume|audio|sound|network|controlcenter|notifications|notifs|music|media) "$(native_bin)" msg hub ;;
         *) notify-send -a Monolith "Not in the native shell yet" "\"$1\" is still the Quickshell shell's: monolith native off brings it back" ;;
@@ -245,6 +246,15 @@ case "$1" in
         esac ;;
     welcome) ipc welcome open ;;
     screenshot)
+        # (the native shell has no capture overlay: niri's own screenshot tool, Hyprland's grim and slurp)
+        if native_on && [ -n "$(pgrep -u "$(id -u)" -x monolith-bar)" ]; then
+            case " $* " in *" --full "*) full=1 ;; *) full=0 ;; esac
+            if ! on_hyprland; then [ $full = 1 ] && exec niri msg action screenshot-screen; exec niri msg action screenshot; fi
+            mkdir -p "$shots"; f="$shots/Screenshot from $(date '+%Y-%m-%d %H-%M-%S').png"
+            if [ $full = 1 ]; then grim "$f"; else area=$(slurp) || exit 0; grim -g "$area" "$f"; fi
+            wl-copy < "$f" && notify-send -a Monolith -i "$f" "Screenshot saved" "$(basename "$f")"
+            exit
+        fi
         full=0; edit=0
         for a in "$@"; do case "$a" in --full) full=1 ;; --edit) edit=1 ;; esac; done
         # the whole screen straight away; otherwise the capture overlay (its menu: photo/video,

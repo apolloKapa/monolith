@@ -17,7 +17,7 @@ const PAD: f32 = 12.0;
 pub const H: u32 = (PAD * 2.0 + FIELD + 8.0 + ROW * ROWS as f32) as u32;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Kind { Apps, Clipboard, Emoji, Power, Keys }
+pub enum Kind { Apps, Clipboard, Emoji, Power, Keys, Windows }
 
 #[derive(Clone, Debug)]
 pub enum Do { Run { exec: String, terminal: bool }, Clip(String), Copy(String), Cmd(Vec<String>), Lock, Nothing }
@@ -45,7 +45,36 @@ fn dirs() -> Vec<String> {
 
 /// a list's entries
 pub fn load(kind: Kind) -> Vec<Entry> {
-    match kind { Kind::Apps => apps(), Kind::Clipboard => clipboard(), Kind::Emoji => emoji(), Kind::Power => power(), Kind::Keys => keys() }
+    match kind { Kind::Apps => apps(), Kind::Clipboard => clipboard(), Kind::Emoji => emoji(), Kind::Power => power(), Kind::Keys => keys(), Kind::Windows => windows() }
+}
+
+/// your open windows (the focused one first), their app's icon; picking one goes to it
+fn windows() -> Vec<Entry> {
+    let mut out = Vec::new();
+    let mk = |title: String, app: String, act: Do| Entry { name: if title.is_empty() { app.clone() } else { title }, sub: app.clone(), keywords: String::new(), icon: app.to_lowercase(), glyph: None, act };
+    if crate::hypr::here() {
+        if let Ok(o) = Command::new("hyprctl").args(["clients", "-j"]).output() {
+            let mut list: Vec<serde_json::Value> = serde_json::from_slice(&o.stdout).unwrap_or_default();
+            list.retain(|c| c["workspace"]["id"].as_i64().is_some_and(|i| i > 0));
+            list.sort_by_key(|c| c["focusHistoryID"].as_i64().unwrap_or(99));
+            for c in list {
+                let addr = c["address"].as_str().unwrap_or("").to_string();
+                out.push(mk(c["title"].as_str().unwrap_or("").into(), c["class"].as_str().unwrap_or("").into(),
+                    Do::Cmd(vec!["sh".into(), "-c".into(), format!("hyprctl dispatch 'hl.dsp.focus({{ window = \"address:{addr}\" }})' | grep -q ok || hyprctl dispatch focuswindow address:{addr}")])));
+            }
+        }
+        return out;
+    }
+    if let Ok(o) = Command::new("niri").args(["msg", "-j", "windows"]).output() {
+        let mut list: Vec<serde_json::Value> = serde_json::from_slice(&o.stdout).unwrap_or_default();
+        list.sort_by_key(|w| !w["is_focused"].as_bool().unwrap_or(false));
+        for w in list {
+            let id = w["id"].as_u64().unwrap_or(0);
+            out.push(mk(w["title"].as_str().unwrap_or("").into(), w["app_id"].as_str().unwrap_or("").into(),
+                Do::Cmd(vec!["niri".into(), "msg".into(), "action".into(), "focus-window".into(), "--id".into(), id.to_string()])));
+        }
+    }
+    out
 }
 
 /// what a keybind does, in words: its own title, else its action made readable
@@ -280,7 +309,7 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
     p.text(&mut pm, "\u{e8b6}", fx + 14.0 * s, mid, 22.0 * s, dim, true);
     let tx = fx + 48.0 * s;
     // (the cursor before the hint while nothing's typed, after the text once something is)
-    let hint = match v.kind { Kind::Apps => "Search your apps", Kind::Clipboard => "Search what you copied", Kind::Emoji => "Search emojis", Kind::Power => "Lock, log out, restart…", Kind::Keys => "Search your keybinds" };
+    let hint = match v.kind { Kind::Apps => "Search your apps", Kind::Clipboard => "Search what you copied", Kind::Emoji => "Search emojis", Kind::Power => "Lock, log out, restart…", Kind::Keys => "Search your keybinds", Kind::Windows => "Go to a window" };
     let end = if v.query.is_empty() { p.text(&mut pm, hint, tx + 6.0 * s, mid, 15.0 * s, dim, false); tx - 2.0 * s }
               else { p.text(&mut pm, v.query, tx, mid, 15.0 * s, text, false) };
     Painter::pill(&mut pm, end + 2.0 * s, mid - 10.0 * s, 2.0 * s, 20.0 * s, 1.0 * s, p.colors.accent);
