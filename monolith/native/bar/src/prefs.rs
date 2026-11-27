@@ -285,6 +285,14 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Animations", key: "anim:preset", def: Lit::S(""), icon: "auto_awesome", title: "Ready-made sets", desc: "One set for every animation at once (the ones below follow)", ctl: Ctl::Choice(&[(Lit::S("monolith"), "Monolith"), (Lit::S("snappy"), "Snappy"), (Lit::S("smooth"), "Smooth"), (Lit::S("bouncy"), "Bouncy"), (Lit::S("niri"), "niri"), (Lit::S(""), "Yours")]), show: Show::All(&[Show::Niri, Show::NiriLacks("animations|off")]) },
     Row { page: "Capture", key: "", def: Lit::Null, icon: "keyboard", title: "Keybinds", desc: "Print: the capture menu  ·  Ctrl+Print: the whole screen at once  ·  Shift+Print: the menu, Enter opens the editor  ·  Alt+Print: the whole screen in the menu, Enter opens the editor", ctl: Ctl::Info, show: Show::Always },
     Row { page: "Desktop", key: "", def: Lit::Null, icon: "keyboard", title: "From a keybind", desc: "monolith widgets  ·  monolith widgets lock", ctl: Ctl::Info, show: Show::Always },
+    Row { page: "Windows", key: "border:active:mode", def: Lit::S("solid"), icon: "border_color", title: "The focused window's border", desc: "One colour, or fading from one to another", ctl: Ctl::Choice(&[(Lit::S("solid"), "Solid"), (Lit::S("fade"), "Fade")]), show: Show::Niri },
+    Row { page: "Windows", key: "border:active:a", def: Lit::S(""), icon: "palette", title: "The focused window's border", desc: "Its colour (like #ffffff)", ctl: Ctl::Field { placeholder: "#ffffff" }, show: Show::Niri },
+    Row { page: "Windows", key: "border:active:b", def: Lit::S(""), icon: "gradient", title: "Fades to", desc: "The colour it fades to (like #8888ff)", ctl: Ctl::Field { placeholder: "#8888ff" }, show: Show::All(&[Show::Niri, Show::NiriHas("layout/border|active-gradient")]) },
+    Row { page: "Windows", key: "border:active:angle", def: Lit::N(180.0), icon: "rotate_right", title: "Fades to", desc: "The direction it fades in", ctl: Ctl::Number { from: 0.0, to: 345.0, step: 15.0, scale: 1.0, unit: "°", zero: "" }, show: Show::All(&[Show::Niri, Show::NiriHas("layout/border|active-gradient")]) },
+    Row { page: "Windows", key: "border:inactive:mode", def: Lit::S("solid"), icon: "border_color", title: "Other windows' borders", desc: "One colour, or fading from one to another", ctl: Ctl::Choice(&[(Lit::S("solid"), "Solid"), (Lit::S("fade"), "Fade")]), show: Show::Niri },
+    Row { page: "Windows", key: "border:inactive:a", def: Lit::S(""), icon: "palette", title: "Other windows' borders", desc: "Its colour (like #ffffff)", ctl: Ctl::Field { placeholder: "#ffffff" }, show: Show::Niri },
+    Row { page: "Windows", key: "border:inactive:b", def: Lit::S(""), icon: "gradient", title: "Fades to", desc: "The colour it fades to (like #8888ff)", ctl: Ctl::Field { placeholder: "#8888ff" }, show: Show::All(&[Show::Niri, Show::NiriHas("layout/border|inactive-gradient")]) },
+    Row { page: "Windows", key: "border:inactive:angle", def: Lit::N(180.0), icon: "rotate_right", title: "Fades to", desc: "The direction it fades in", ctl: Ctl::Number { from: 0.0, to: 345.0, step: 15.0, scale: 1.0, unit: "°", zero: "" }, show: Show::All(&[Show::Niri, Show::NiriHas("layout/border|inactive-gradient")]) },
     Row { page: "General", key: "lyrics.online", def: Lit::B(true), icon: "lyrics", title: "Lyrics from the internet", desc: "The song's name goes to lrclib.net to find its lyrics", ctl: Ctl::Toggle, show: Show::Always },
 ];
 
@@ -715,6 +723,11 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if r.key == "profile:apply" { return get(v, "profile.current").clone(); }
     if let Some(k) = r.key.strip_prefix("bind:") { return Value::String(k.to_string()); }
     if r.key == "bind-add" { return Value::String(String::new()); }
+    if let Some(rest) = r.key.strip_prefix("border:") {
+        let (side, what) = rest.split_once(':').unwrap_or(("active", "mode"));
+        let b = border_side(niri, side);
+        return match what { "mode" => Value::String(if b.1.is_empty() { "solid" } else { "fade" }.into()), "a" => Value::String(b.0), "b" => Value::String(b.1), _ => num(b.2) };
+    }
     if r.key == "anim:preset" {
         // (the set that matches niri's config now; "" when they were changed one by one)
         let norm = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -772,6 +785,7 @@ fn niri_specs(rows: &[&Row]) -> Vec<String> {
             if let Some(b) = k.strip_prefix(pre) { for e in ends { out.push(format!("{b}|{e}")); } }
         }
         if k == "niri-speed:animations" { out.push("animations|slowdown".into()); }
+        if let Some(side) = k.strip_prefix("border:").and_then(|r| r.split(':').next()) { out.push(format!("layout/border|{side}-color")); out.push(format!("layout/border|{side}-gradient")); }
         if k == "anim:preset" { for a in ANIM_KINDS { out.push(format!("animations|{a}")); } out.push("animations|off".into()); }
         if k == "niri-shotdir" { out.push("-|screenshot-path".into()); }
         if let Some(spec) = k.strip_prefix("niri-str:") { out.push(spec.to_string()); }
@@ -1623,3 +1637,16 @@ pub const ANIM_PRESETS: &[(&str, &[(&str, &str)])] = &[
     ("bouncy", &[("window-open", "{ duration-ms 260; curve \"ease-out-expo\"; }"), ("window-close", "{ duration-ms 150; curve \"ease-out-quad\"; }"), ("window-movement", "{ spring damping-ratio=0.65 stiffness=700 epsilon=0.0001; }"), ("window-resize", "{ spring damping-ratio=0.7 stiffness=700 epsilon=0.0001; }"), ("horizontal-view-movement", "{ spring damping-ratio=0.7 stiffness=700 epsilon=0.0001; }"), ("workspace-switch", "{ spring damping-ratio=0.75 stiffness=700 epsilon=0.0001; }"), ("overview-open-close", "{ spring damping-ratio=0.75 stiffness=700 epsilon=0.0001; }"), ("recent-windows-close", "{ spring damping-ratio=0.75 stiffness=700 epsilon=0.001; }"), ("screenshot-ui-open", "{ duration-ms 220; curve \"ease-out-expo\"; }"), ("config-notification-open-close", "{ spring damping-ratio=0.5 stiffness=900 epsilon=0.001; }"), ("exit-confirmation-open-close", "{ spring damping-ratio=0.5 stiffness=500 epsilon=0.01; }")]),
     ("niri", &[]),
 ];
+
+/// a border side as niri's config has it: its colour, the colour it fades to ("": one colour), the angle
+pub fn border_side(niri: &serde_json::Map<String, Value>, side: &str) -> (String, String, f64) {
+    let raw = |k: &str| niri.get(&format!("layout/border|{side}-{k}")).and_then(|x| x.as_str()).map(String::from).unwrap_or_default();
+    let g = raw("gradient");
+    let grab = |pat: &str| g.split(pat).nth(1).and_then(|r| r.split('"').next()).map(String::from);
+    if let (Some(a), Some(b)) = (grab("from=\""), grab("to=\"")) {
+        let angle = g.split("angle=").nth(1).and_then(|r| r.split_whitespace().next()).and_then(|x| x.parse().ok()).unwrap_or(180.0);
+        return (a, b, angle);
+    }
+    let c = raw("color").trim_matches('"').to_string();
+    (if c.is_empty() { if side == "active" { "#ffffff".into() } else { "#505050".into() } } else { c }, String::new(), 180.0)
+}

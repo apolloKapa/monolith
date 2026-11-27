@@ -3649,6 +3649,33 @@ impl App {
                 self.draw_settings();
                 return;
             }
+            // (a window border's colours, niri: one colour, or a gradient from it to another at an angle)
+            prefs::Do::Write(key, value) if key.starts_with("border:") => {
+                let rest = &key[7..];
+                let (side, what) = rest.split_once(':').unwrap_or(("active", "mode"));
+                if side != "active" && side != "inactive" { return; }
+                let niri = prefs::niri_read(&[format!("layout/border|{side}-color"), format!("layout/border|{side}-gradient")]);
+                let (mut a, mut b, mut angle) = prefs::border_side(&niri, side);
+                let hex = |v: &serde_json::Value| v.as_str().map(|t| t.trim().to_string()).filter(|t| t.starts_with('#') && (t.len() == 7 || t.len() == 9) && t[1..].chars().all(|c| c.is_ascii_hexdigit()));
+                let acc = { let c = self.painter.colors.accent; format!("#{:02x}{:02x}{:02x}", (c.blue() * 255.0) as u8, (c.green() * 255.0) as u8, (c.red() * 255.0) as u8) };
+                match what {
+                    "mode" => { if value.as_str() == Some("fade") { if b.is_empty() { b = acc; } } else { b.clear(); } }
+                    "a" => { if let Some(h) = hex(&value) { a = h; } }
+                    "b" => { if let Some(h) = hex(&value) { b = h; } }
+                    _ => { angle = value.as_f64().unwrap_or(angle); }
+                }
+                let nd = format!("{}/niri", std::env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| format!("{}/.config", std::env::var("HOME").unwrap_or_default())));
+                if let Some(d) = makepal::shell_dir() {
+                    let script = d.join("scripts/niri_conf.py");
+                    let run = |args: &[&str]| { let _ = std::process::Command::new("python3").arg(&script).args(args).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status(); };
+                    if b.is_empty() { run(&["unset", &nd, "layout/border", &format!("{side}-gradient")]); }
+                    else { run(&["set", &nd, "layout/border", &format!("{side}-gradient"), &format!("from=\"{a}\" to=\"{b}\" angle={}", angle.round())]); }
+                    run(&["set", &nd, "layout/border", &format!("{side}-color"), &format!("\"{a}\"")]);
+                }
+                if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+                self.draw_settings();
+                return;
+            }
             // (a timed wallpaper's time: only a real one, written 07:30)
             prefs::Do::Write(key, value) if key.starts_with("pltime:") => {
                 let i: usize = key[7..].parse().unwrap_or(usize::MAX);
