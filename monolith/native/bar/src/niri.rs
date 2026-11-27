@@ -125,6 +125,7 @@ impl State {
         self.windows.iter().filter(|(_, w)| w.1.is_some()).map(|(id, w)| (*id, w.2.clone(), w.0.clone(), self.hist.get(id).copied().unwrap_or(1_000_000))).collect()
     }
     pub fn focused_id(&self) -> Option<u64> { self.focused }
+    pub fn window_count(&self) -> usize { self.windows.len() }
 
     pub fn focused_title(&self) -> String {
         self.focused.and_then(|id| self.windows.get(&id)).map(|(t, _, _)| t.clone()).unwrap_or_default()

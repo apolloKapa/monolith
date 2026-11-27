@@ -27,6 +27,8 @@ pub struct Note {
     /// (key, label); "default" is a click on the card
     pub actions: Vec<(String, String)>,
     pub critical: bool,
+    /// the app asked for no sound (the suppress-sound hint)
+    pub quiet: bool,
     /// its icon (the app's, a theme name or a file)
     pub icon: String,
     /// when it goes by itself (None: stays until closed)
@@ -62,6 +64,7 @@ impl Server {
               actions: Vec<String>, hints: HashMap<String, OwnedValue>, expire_timeout: i32) -> u32 {
         let id = if replaces_id != 0 { replaces_id } else { self.next.fetch_add(1, Ordering::Relaxed) };
         let critical = hints.get("urgency").and_then(|v| u8::try_from(v).ok()) == Some(2);
+        let quiet = hints.get("suppress-sound").and_then(|v| bool::try_from(v).ok()) == Some(true);
         let ms = match expire_timeout { t if t < 0 => 5000, 0 => 0, t => t as u64 };
         let expires = (!critical && ms > 0).then(|| Instant::now() + Duration::from_millis(ms));
         // (sizes kept sensible: an app sending megabytes, or hundreds of buttons, can't swell the shell)
@@ -73,7 +76,7 @@ impl Server {
         let icon = icon.strip_prefix("file://").map(String::from).unwrap_or(icon);
         // (a picture by path only if it's an ordinary file of a sane size: /dev/zero never ends)
         let icon = if icon.starts_with('/') && !crate::secure::safe_image(&icon) { String::new() } else { crate::secure::cap(icon, 512) };
-        let _ = self.tx.send(Msg::New(Note { id, app: app_name, summary: plain(&summary), body: plain(&body), actions, critical, icon, expires, born: Instant::now() }));
+        let _ = self.tx.send(Msg::New(Note { id, app: app_name, summary: plain(&summary), body: plain(&body), actions, critical, quiet, icon, expires, born: Instant::now() }));
         id
     }
 

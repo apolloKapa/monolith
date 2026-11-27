@@ -241,6 +241,7 @@ pub fn search(apps: &[Entry], q: &str) -> Vec<usize> {
 
 /// what an entry does (Lock is the shell's own: false for the rest)
 pub fn launch(e: &Entry) -> bool {
+    if matches!(e.act, Do::Run { .. }) { crate::sounds::play("launch"); }
     let quiet = |c: &mut Command| { c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()); };
     match &e.act {
         Do::Run { exec, terminal } => { run(exec, *terminal); false }

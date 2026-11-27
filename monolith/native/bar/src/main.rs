@@ -57,6 +57,7 @@ mod netpage;
 mod mediapage;
 mod notify;
 mod sound;
+mod sounds;
 mod sysdrop;
 mod osd;
 mod palette;
@@ -439,6 +440,9 @@ struct App {
     popups: Option<Popups>,
     bus: Option<zbus::blocking::Connection>,
     dnd: bool,
+    /// the charger: in or not (None: no charger), read at mains_at
+    mains: Option<bool>,
+    mains_at: Instant,
     palette_stamp: Option<std::time::SystemTime>,
     wall_stamp: Option<std::time::SystemTime>,
     wall_tx: channel::Sender<(String, std::path::PathBuf, u32, u32, Vec<u8>)>,
@@ -712,6 +716,8 @@ fn main() {
         popups: None,
         bus: notify::serve(note_tx),
         dnd: settings::read().dnd,
+        mains: { sounds::start(); sounds::on_mains() },
+        mains_at: Instant::now(),
         palette_stamp: palette::stamp(),
         wall_stamp: wall::stamp(),
         wall_tx,
@@ -910,7 +916,10 @@ fn main() {
                 app.desk_due();
             }
             let reloaded = e.get("HyprConfigReloaded").is_some();
+            let wins = app.niri.window_count();
             app.niri.apply(e);
+            // (its sound; a whole list changing at once is the compositor reconnecting, not windows)
+            match app.niri.window_count() as i64 - wins as i64 { 1 | 2 => sounds::ambient("window-open"), -2 | -1 => sounds::ambient("window-close"), _ => {} }
             app.ws_switched();
             if reloaded { let v = prefs::load(); app.hyprdesk.sync(&v, &app.painter.colors, true); }
             if hypr::here() { let f = app.niri.focused_id(); app.alt.touch(f); }
@@ -1121,6 +1130,13 @@ fn main() {
     }).expect("timer");
     ev.handle().insert_source(Timer::from_duration(Duration::from_millis(250)), |_, _, app: &mut App| {
         let now = Instant::now();
+        // (the charger going in or out: its sound, laptops)
+        if app.mains_at.elapsed() >= Duration::from_secs(1) {
+            app.mains_at = now;
+            let m = sounds::on_mains();
+            if let (Some(was), Some(is)) = (app.mains, m) { if was != is { sounds::play(if is { "plug" } else { "unplug" }); } }
+            app.mains = m;
+        }
         // (the pointer gone from the taskbar a moment ago: away now, if its setting says so)
         for i in 0..app.bars.len() { if app.bars[i].left_at.is_some_and(|t| t.elapsed() >= Duration::from_millis(500)) { app.bars[i].left_at = None; app.tuck_taskbar(i); } }
         // (a taskbar app held a second: arranging)
@@ -1181,6 +1197,7 @@ impl App {
 
     fn lock_now(&mut self) {
         if self.lock.is_some() { return; }
+        sounds::play("lock");
         self.close_hub();
         self.close_launcher();
         self.hub = None;
@@ -1272,6 +1289,7 @@ impl App {
 
     fn checked(&mut self, ok: bool) {
         let Some(l) = &mut self.lock else { return };
+        sounds::play(if ok { "unlock" } else { "error" });
         if ok {
             // unlocked: the lock, its surfaces and buffers go
             if let Some(s) = l.session.take() { s.unlock(); }
@@ -1803,6 +1821,7 @@ impl App {
 
     /// the OSD a moment: a level, or (the keyboard's layout switched) its name
     fn flash_osd(&mut self, level: osd::Level, layout: Option<String>) {
+        if layout.is_none() { sounds::play("tick"); }
         if !osd::wanted(if layout.is_some() { "layout" } else if level.brightness { "brightness" } else { "volume" }) { return; }
         let now = Instant::now();
         let until = now + Duration::from_millis(osd::SHOW_MS);
@@ -1906,7 +1925,7 @@ impl App {
 
     fn close_hub(&mut self) {
         if let Some(h) = &mut self.hub {
-            if h.p.closing.is_none() { h.p.closing = Some(Instant::now()); h.hover = None; h.ping_feed.store(false, Ordering::Relaxed); h.net_feed.store(false, Ordering::Relaxed); h.mp_feed.store(false, Ordering::Relaxed); self.hub_feed.store(false, Ordering::Relaxed); self.draw_hub(); }
+            if h.p.closing.is_none() { h.p.closing = Some(Instant::now()); sounds::play("close"); h.hover = None; h.ping_feed.store(false, Ordering::Relaxed); h.net_feed.store(false, Ordering::Relaxed); h.mp_feed.store(false, Ordering::Relaxed); self.hub_feed.store(false, Ordering::Relaxed); self.draw_hub(); }
         }
     }
 
@@ -2812,6 +2831,7 @@ impl App {
         self.ws_prepare();
         let changed = self.ws_seen.changed(&self.niri.workspaces);
         if changed.is_empty() { return; }
+        sounds::ambient("workspace");
         if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("workspace switch: {changed:?} style {:?}", wsfx::setting()); }
         let (style, speed, _) = wsfx::setting();
         let Some(kind) = wsfx::kind_of(&style, hypr::here()) else { self.ws_covers.clear(); return; };
@@ -3391,6 +3411,7 @@ impl App {
         let Some(c) = &self.capture else { return };
         let live = c.cap.has_sel() || (c.cap.mode == capture::Mode::Screen && !c.cap.screen.is_empty());
         if !live { return; }
+        if !(action == capture::Hit::Record || c.cap.kind == capture::Kind::Video) { sounds::play("shutter"); }
         if action == capture::Hit::Record || c.cap.kind == capture::Kind::Video {
             let g = c.cap.geometry();
             self.close_capture();
@@ -3580,6 +3601,11 @@ impl App {
 
     /// what the native Settings asked for: a setting written (and acted on), a button's action
     fn settings_do(&mut self, d: prefs::Do) {
+        match &d {
+            prefs::Do::Write(_, serde_json::Value::Bool(b)) => sounds::play(if *b { "toggle-on" } else { "toggle-off" }),
+            prefs::Do::Write(..) | prefs::Do::Act(_) | prefs::Do::Unset(_) => sounds::play("click"),
+            _ => {}
+        }
         match d {
             prefs::Do::Nothing => {}
             prefs::Do::Close => { self.close_settings(); return; }
@@ -3707,6 +3733,13 @@ impl App {
                 if let Some(d) = makepal::shell_dir() {
                     let _ = std::process::Command::new("python3").arg(d.join("scripts/workspaces.py")).arg("apply").arg(serde_json::json!({ "screens": list }).to_string()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
                 }
+                if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+                self.draw_settings();
+                return;
+            }
+            // (a sound effect's switch: sounds.events, each event by name)
+            prefs::Do::Write(key, value) if key.starts_with("sndev:") => {
+                settings::write(&format!("sounds.events.{}", &key[6..]), value);
                 if let Some(w) = &mut self.settings_win { w.st.refresh(); }
                 self.draw_settings();
                 return;
@@ -3880,6 +3913,7 @@ impl App {
                             }
                         }
                     }
+                    "sounds:demo" => sounds::demo(),
                     "camera" => {
                         // (the first camera, in mpv or ffplay: whichever is there)
                         let _ = std::process::Command::new("sh").args(["-c", "dev=$(ls /dev/video* 2>/dev/null | head -1); [ -n \"$dev\" ] || { notify-send -a Monolith 'No camera found'; exit; }; if command -v mpv >/dev/null; then exec mpv --profile=low-latency --untimed \"av://v4l2:$dev\"; elif command -v ffplay >/dev/null; then exec ffplay -f v4l2 \"$dev\"; else notify-send -a Monolith 'Looking through the camera' 'Needs mpv or ffplay'; fi"]).spawn();
@@ -3988,6 +4022,7 @@ impl App {
 
     fn settings_key(&mut self, e: &KeyEvent) {
         let Some(w) = &mut self.settings_win else { return };
+        if w.st.recording.is_none() { key_sound(e, self.mods4[0] || self.mods4[1]); }
         let d = if w.st.recording.is_some() { w.st.record(e.raw_code, e.keysym, self.mods4) } else { w.st.key(e.keysym, e.utf8.as_deref()) };
         self.settings_do(d);
         self.draw_settings();
@@ -4237,6 +4272,7 @@ impl App {
         if let Some(l) = &mut self.launcher { l.p.gone(); }
         self.launcher = None;
         self.close_hub();
+        sounds::play("open");
         self.painter.emoji_font(kind == launcher::Kind::Emoji);
         let apps = launcher::load(kind);
         let results = launcher::search(&apps, "");
@@ -4258,7 +4294,7 @@ impl App {
 
     fn close_launcher(&mut self) {
         if let Some(l) = &mut self.launcher {
-            if l.p.closing.is_none() { l.p.closing = Some(Instant::now()); self.draw_launcher(); }
+            if l.p.closing.is_none() { l.p.closing = Some(Instant::now()); sounds::play("close"); self.draw_launcher(); }
         }
     }
 
@@ -4319,6 +4355,7 @@ impl App {
     fn launcher_key(&mut self, e: &KeyEvent) {
         let Some(l) = &mut self.launcher else { return };
         if l.p.closing.is_some() { return; }
+        key_sound(e, self.mods4[0] || self.mods4[1]);
         match e.keysym {
             Keysym::Escape => { self.close_launcher(); return; }
             Keysym::Return | Keysym::KP_Enter => {
@@ -4361,6 +4398,7 @@ impl App {
                 self.refresh();
                 // (Do not disturb: only critical ones pop up, the rest wait in the hub)
                 if self.dnd && !n.critical { return; }
+                if !n.quiet && sounds::notify_on(fullscreen_now()) { sounds::notify(n.critical); }
                 // (at most five on screen: a flood from one app can't fill it, or the shell's memory)
                 while self.notes.len() >= 5 && !self.notes.iter().any(|o| o.id == n.id) {
                     // (the oldest goes)
@@ -4377,6 +4415,7 @@ impl App {
     }
 
     fn drop_note(&mut self, id: u32, reason: u32) {
+        if reason == 2 { sounds::play("dismiss"); }
         let before = self.notes.len();
         self.notes.retain(|n| n.id != id);
         if self.notes.len() != before {
@@ -5188,3 +5227,19 @@ delegate_noop!(App: ExtBackgroundEffectSurfaceV1);
 delegate_noop!(App: ExtIdleNotifierV1);
 delegate_registry!(App);
 smithay_client_toolkit::delegate_dispatch2!(App);
+
+/// a key typed in one of Monolith's fields: its sound (printable keys, and Backspace/Delete)
+fn key_sound(e: &KeyEvent, mods: bool) {
+    if matches!(e.keysym, Keysym::BackSpace | Keysym::Delete) { sounds::key(true); }
+    else if !mods && e.utf8.as_deref().is_some_and(|t| t.chars().next().is_some_and(|c| !c.is_control())) { sounds::key(false); }
+}
+
+/// whether the focused window is fullscreen (notifications quiet then, if their setting says so)
+fn fullscreen_now() -> bool {
+    if hypr::here() {
+        return std::process::Command::new("hyprctl").args(["activewindow", "-j"]).output().ok().and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
+            .is_some_and(|w| w["fullscreen"].as_i64().unwrap_or(0) > 0 || w["fullscreen"].as_bool() == Some(true));
+    }
+    std::process::Command::new("niri").args(["msg", "-j", "focused-window"]).output().ok().and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
+        .is_some_and(|w| w["is_fullscreen"].as_bool() == Some(true) || w["layout"]["is_fullscreen"].as_bool() == Some(true))
+}

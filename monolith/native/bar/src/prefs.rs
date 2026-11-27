@@ -110,10 +110,12 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Notifications", key: "", def: Lit::Null, icon: "send", title: "Try it", desc: "A notification, to see how they look", ctl: Ctl::Button { label: "Send", act: "notify.test" }, show: Show::Always },
     Row { page: "SoundEffects", key: "sounds.enabled", def: Lit::B(false), icon: "music_note", title: "Sound effects", desc: "Clicks, switches and chimes for what Monolith does", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "SoundEffects", key: "sounds.volume", def: Lit::N(0.5), icon: "volume_up", title: "Volume", desc: "", ctl: Ctl::Number { from: 0.0, to: 1.0, step: 0.05, scale: 1.0, unit: "%", zero: "" }, show: Show::Is("sounds.enabled", Lit::B(false), Lit::B(true)) },
-    Row { page: "SoundEffects", key: "sounds.player", def: Lit::S("auto"), icon: "speaker", title: "How they're played", desc: "", ctl: Ctl::Choice(&[(Lit::S("auto"), "Automatic"), (Lit::S("qt"), "Qt's audio"), (Lit::S("system"), "System player")]), show: Show::Always },
-    Row { page: "SoundEffects", key: "sounds.followStyle", def: Lit::B(true), icon: "style", title: "Use the style's sounds", desc: "", ctl: Ctl::Toggle, show: Show::Is("sounds.enabled", Lit::B(false), Lit::B(true)) },
+    Row { page: "SoundEffects", key: "sounds.pack", def: Lit::S("soft"), icon: "library_music", title: "Sound pack", desc: "", ctl: Ctl::Choice(&[(Lit::S("soft"), "Soft"), (Lit::S("glass"), "Glass"), (Lit::S("pop"), "Pop"), (Lit::S("wood"), "Wood"), (Lit::S("custom"), "Your own")]), show: Show::Is("sounds.enabled", Lit::B(false), Lit::B(true)) },
+    Row { page: "SoundEffects", key: "sounds.customDir", def: Lit::S(""), icon: "folder_special", title: "Your sounds folder", desc: "Files named like the packs' (click.wav, open.wav…)", ctl: Ctl::Field { placeholder: "~/Music/sounds" }, show: Show::All(&[Show::Is("sounds.enabled", Lit::B(false), Lit::B(true)), Show::Is("sounds.pack", Lit::S("soft"), Lit::S("custom"))]) },
+    Row { page: "SoundEffects", key: "", def: Lit::Null, icon: "play_circle", title: "Hear the pack", desc: "A little tune of its sounds", ctl: Ctl::Button { label: "Hear it", act: "sounds:demo" }, show: Show::Is("sounds.enabled", Lit::B(false), Lit::B(true)) },
     Row { page: "SoundEffects", key: "notifications.sound", def: Lit::B(true), icon: "notifications", title: "A notification arriving", desc: "A sound when one pops up", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "SoundEffects", key: "notifications.soundStyle", def: Lit::S("tone"), icon: "graphic_eq", title: "Its sound", desc: "", ctl: Ctl::Choice(&[(Lit::S("tone"), "Monolith"), (Lit::S("pack"), "Pack"), (Lit::S("system"), "System"), (Lit::S("file"), "Your file")]), show: Show::Not("notifications.sound", Lit::B(true), Lit::B(false)) },
+    Row { page: "SoundEffects", key: "notifications.tone", def: Lit::S("chime"), icon: "music_note", title: "Tone", desc: "", ctl: Ctl::Choice(&[(Lit::S("chime"), "Chime"), (Lit::S("glass"), "Glass"), (Lit::S("bubble"), "Bubble"), (Lit::S("marimba"), "Marimba"), (Lit::S("soft"), "Soft")]), show: Show::All(&[Show::Not("notifications.sound", Lit::B(true), Lit::B(false)), Show::Is("notifications.soundStyle", Lit::S("tone"), Lit::S("tone"))]) },
     Row { page: "SoundEffects", key: "notifications.soundFile", def: Lit::S(""), icon: "audio_file", title: "Your own sound", desc: "A sound file", ctl: Ctl::Field { placeholder: "~/Music/ding.ogg" }, show: Show::All(&[Show::Not("notifications.sound", Lit::B(true), Lit::B(false)), Show::Is("notifications.soundStyle", Lit::S("tone"), Lit::S("file"))]) },
     Row { page: "SoundEffects", key: "notifications.soundVolume", def: Lit::N(0.8), icon: "volume_down", title: "Its volume", desc: "", ctl: Ctl::Number { from: 0.05, to: 1.0, step: 0.05, scale: 1.0, unit: "%", zero: "" }, show: Show::Not("notifications.sound", Lit::B(true), Lit::B(false)) },
     Row { page: "SoundEffects", key: "notifications.fullscreenSound", def: Lit::B(false), icon: "fullscreen", title: "Sound while fullscreen", desc: "Off: quiet during a game or video", ctl: Ctl::Toggle, show: Show::Not("notifications.sound", Lit::B(true), Lit::B(false)) },
@@ -233,7 +235,6 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Search", key: "", def: Lit::Null, icon: "visibility_off", title: "Hide apps from the launcher", desc: "In Apps in the launcher", ctl: Ctl::Button { label: "Open", act: "go:apps" }, show: Show::Always },
     Row { page: "Software", key: "software.appimages", def: Lit::S(""), icon: "folder", title: "AppImage folder", desc: "Where AppImages are kept and watched", ctl: Ctl::Field { placeholder: "~/Appimages" }, show: Show::Always },
     Row { page: "Software", key: "", def: Lit::Null, icon: "deployed_code", title: "The AppImages window", desc: "Every AppImage, to add or remove", ctl: Ctl::Button { label: "Open", act: "appimages" }, show: Show::Always },
-    Row { page: "SoundEffects", key: "sounds.customDir", def: Lit::S(""), icon: "folder_special", title: "Your sounds folder", desc: "Your own sound files", ctl: Ctl::Field { placeholder: "~/Music/sounds" }, show: Show::Is("sounds.enabled", Lit::B(false), Lit::B(true)) },
     Row { page: "Styles", key: "", def: Lit::Null, icon: "restart_alt", title: "Edit colours", desc: "Your changes to this colour theme undone", ctl: Ctl::Button { label: "Reset", act: "colours.reset" }, show: Show::Always },
     Row { page: "SysMon", key: "", def: Lit::Null, icon: "toolbar", title: "What the bar shows", desc: "In Bar → Layout & modules", ctl: Ctl::Button { label: "Open", act: "go:bar" }, show: Show::Always },
     Row { page: "WallPlaylist", key: "", def: Lit::Null, icon: "star", title: "Favourites", desc: "Star wallpapers in the picker", ctl: Ctl::Button { label: "Open", act: "wallpaper.pick" }, show: Show::Always },
@@ -250,7 +251,6 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Appearance", key: "theme.font", def: Lit::S(""), icon: "text_fields", title: "Font", desc: "Used everywhere in the shell", ctl: Ctl::DynChoice("fonts"), show: Show::Always },
     Row { page: "Appearance", key: "icons:theme", def: Lit::S(""), icon: "apps", title: "Icons", desc: "The icon pack apps and the shell use", ctl: Ctl::DynChoice("icons"), show: Show::Always },
     Row { page: "Devices", key: "wpctl:source", def: Lit::N(1.0), icon: "mic", title: "Microphone level", desc: "How loud you are to others", ctl: Ctl::Number { from: 0.0, to: 1.5, step: 0.05, scale: 1.0, unit: "%", zero: "" }, show: Show::Always },
-    Row { page: "SoundEffects", key: "notifications.tone", def: Lit::S("chime"), icon: "music_note", title: "Tone", desc: "", ctl: Ctl::Choice(&[(Lit::S("chime"), "Chime"), (Lit::S("glass"), "Glass"), (Lit::S("bubble"), "Bubble"), (Lit::S("marimba"), "Marimba"), (Lit::S("soft"), "Soft")]), show: Show::All(&[Show::Not("notifications.sound", Lit::B(true), Lit::B(false)), Show::Is("notifications.soundStyle", Lit::S("tone"), Lit::S("tone"))]) },
     Row { page: "Idle", key: "lock.passwordScreen", def: Lit::S(""), icon: "password", title: "Password box on", desc: "You can type on any screen: the others show the dots and point you to it", ctl: Ctl::DynChoice("screens"), show: Show::Always },
     Row { page: "General", key: "weather:city", def: Lit::S(""), icon: "location_on", title: "Location", desc: "Type a city and press Enter (looked up by name at Open-Meteo)", ctl: Ctl::Field { placeholder: "City" }, show: Show::Always },
     Row { page: "General", key: "", def: Lit::Null, icon: "my_location", title: "From my connection", desc: "Your city from your internet address (asks ipwho.is: only when you press it)", ctl: Ctl::Button { label: "Find", act: "location.ip" }, show: Show::Always },
@@ -399,6 +399,11 @@ fn keys_section(tab: &str) -> &'static str {
 const KEY_SECTIONS: &[&str] = &["Apps", "Monolith", "Windows", "Sizes", "Workspaces", "Monitors", "Media, volume and brightness", "Screenshots", "Zoom", "Session"];
 
 fn dyn_rows(page: &str) -> Vec<&'static Row> {
+    if page == "SoundEffects" {
+        // (every event its own switch, under the effects)
+        let on = prefs_on("sounds.enabled");
+        return if on { crate::sounds::EVENTS.iter().map(|(id, name)| intern_row(Row { page: "SoundEffects", key: intern(&format!("sndev:{id}")), def: Lit::B(true), icon: "graphic_eq", title: name, desc: "", ctl: Ctl::Toggle, show: Show::Always })).collect() } else { Vec::new() };
+    }
     if page == "Workspaces" {
         let w = workspaces().lock().unwrap_or_else(|e| e.into_inner()).clone();
         let mut out = Vec::new();
@@ -754,6 +759,11 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     }
     if r.key == "desk:nobar" {
         return Value::String(match get(v, "desktop.noBar").as_array() { Some(a) => a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", "), None => "firefox, librewolf, zen, brave-browser, chromium, google-chrome, vivaldi-stable, org.gnome.*, *discord*, *vesktop*, code, codium, *vscodium*, obsidian".into() });
+    }
+    if let Some(e) = r.key.strip_prefix("sndev:") {
+        // (the switches before there was one for every event: a kind covered a few)
+        let ev = &v["sounds"]["events"];
+        return Value::Bool(ev[e].as_bool().unwrap_or_else(|| crate::sounds::legacy(e).is_none_or(|k| ev[k].as_bool() != Some(false))));
     }
     if let Some(n) = r.key.strip_prefix("wscount:") { return num(workspaces().lock().unwrap_or_else(|e| e.into_inner()).1[n].as_f64().unwrap_or(0.0)); }
     if let Some(i) = r.key.strip_prefix("pltime:") {
@@ -1673,3 +1683,6 @@ pub fn workspaces_load() {
         .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).unwrap_or(Value::Null);
     *workspaces().lock().unwrap_or_else(|e| e.into_inner()) = (screens.into_iter().map(|s| s.1).collect(), counts);
 }
+
+/// a switch's value in the settings file now (dyn rows that come and go with it)
+fn prefs_on(key: &str) -> bool { get(&load(), key).as_bool() == Some(true) }
