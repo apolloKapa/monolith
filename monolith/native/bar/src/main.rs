@@ -497,6 +497,8 @@ struct App {
     /// Desktop mode off: the bar's and the dock's settings (None: the taskbar)
     island: Option<island::Spec>,
     dock_spec: dock::Spec,
+    /// the stats the bar shows (bar.stats)
+    stat_keys: Vec<String>,
     qh: QueueHandle<App>,
 }
 
@@ -735,6 +737,7 @@ fn main() {
         hidden_screens: bar_settings().1,
         island: { let i = island::on().then(island::Spec::load); desk::set_minis(i.as_ref().map(|s| s.height)); i },
         dock_spec: dock::Spec::load(),
+        stat_keys: prefs::multi_on(&prefs::load(), "bar.stats"),
         qh: qh.clone(),
     };
     // the Media page's player and audio
@@ -1202,7 +1205,10 @@ impl App {
         for o in &open {
             if !self.pinned.iter().any(|(id, _)| same(o, id)) { apps.push(desk::App { id: o.clone(), icon: o.clone(), running: true, focused: focused.as_deref() == Some(o.as_str()) }); }
         }
-        desk::Bottom { cpu: self.stats.cpu, mem: self.stats.mem, gpu: self.stats.gpu, apps, tray: self.tray.iter().filter(|t| !t.passive).count(),
+        let which = &self.stat_keys;
+        let stats = [("cpu", "memory", format!("{}%", self.stats.cpu)), ("mem", "data_usage", format!("{}%", self.stats.mem)), ("temp", "thermostat", format!("{}°", self.stats.temp.round())), ("gpu", "videogame_asset", format!("{}%", self.stats.gpu))]
+            .into_iter().filter(|(k, _, _)| which.iter().any(|w| w == k)).map(|(_, ic, t)| (ic, t)).collect();
+        desk::Bottom { stats, cpu: self.stats.cpu, mem: self.stats.mem, gpu: self.stats.gpu, apps, tray: self.tray.iter().filter(|t| !t.passive).count(),
             notes: self.history.len(), dnd: self.dnd, net: if self.status.net.is_empty() { "signal_disconnected".into() } else { self.status.net.clone() }, volume: self.status.volume,
             editing: self.task_edit, pinned_n: self.pinned.len(), drag: self.task_drag.map(|(i, _, d)| (i, d)) }
     }
@@ -1305,6 +1311,7 @@ impl App {
         let want = island::on().then(island::Spec::load);
         let was = self.island.is_some();
         self.dock_spec = dock::Spec::load();
+        self.stat_keys = prefs::multi_on(&prefs::load(), "bar.stats");
         if want.is_some() != was {
             for b in &mut self.bars {
                 b.applied.clear();

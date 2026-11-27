@@ -42,7 +42,9 @@ fn with_alpha(col: Color, a: u8) -> Color { let mut x = col; x.set_alpha(a as f3
 pub struct App { pub id: String, pub icon: String, pub running: bool, pub focused: bool }
 
 #[derive(Clone, PartialEq, Debug, Default)]
-pub struct Bottom { pub cpu: u32, pub mem: u32, pub gpu: u32, pub apps: Vec<App>, pub tray: usize, pub notes: usize, pub dnd: bool, pub net: String, pub volume: Option<(f32, bool)>,
+pub struct Bottom { pub cpu: u32, pub mem: u32, pub gpu: u32,
+    /// the stats shown (bar.stats): icon and text each
+    pub stats: Vec<(&'static str, String)>, pub apps: Vec<App>, pub tray: usize, pub notes: usize, pub dnd: bool, pub net: String, pub volume: Option<(f32, bool)>,
     /// arranging (an app held a second): the pinned ones' count, and the one dragged and how far (px)
     pub editing: bool, pub pinned_n: usize, pub drag: Option<(usize, f32)> }
 
@@ -83,10 +85,10 @@ fn layout(p: &mut Painter, b: &Bottom, s: f32, m: &mut Measure, mut pm: Option<&
     let mut x = PAD * s;
     // the stats: an icon and a number each
     let x_stats = x;
-    for (ic, v) in [("memory", b.cpu), ("data_usage", b.mem), ("videogame_asset", b.gpu)] {
+    for (ic, t) in &b.stats {
         if let Some(pm) = pm.as_deref_mut() { p.text(pm, &icon(ic).to_string(), x, mid, 14.0 * s, dim, true); }
         x += 18.0 * s;
-        let t = format!("{v}%");
+        let t = t.clone();
         if let Some(pm) = pm.as_deref_mut() { p.text(pm, &t, x, mid, tpx, text, false); }
         x += p.width(&t, tpx) + 10.0 * s;
     }
