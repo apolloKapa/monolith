@@ -13,11 +13,13 @@ mod hypr;
 mod icons;
 mod launcher;
 mod lock;
+mod menu;
 mod niri;
 mod notify;
 mod osd;
 mod palette;
 mod stats;
+mod tray;
 mod wall;
 
 use std::io::{Read, Write};
@@ -72,10 +74,12 @@ pub struct Model {
     pub cpu: u32,
     pub mem: u32,
     pub clock: String,
+    /// (the tray changed: drawn again)
+    pub tray_rev: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum BarHit { Workspace(u64), Hub, Launcher }
+pub enum BarHit { Workspace(u64), Hub, Launcher, Tray(usize) }
 
 struct Bar {
     output: wl_output::WlOutput,
@@ -128,6 +132,9 @@ impl Panel {
 }
 
 struct HubWin { p: Panel, hits: Vec<(f32, f32, f32, f32, hub::Hit)>, hover: Option<hub::Hit>, drag: Option<f32>, last_set: Instant }
+
+/// a tray app's menu, open
+struct MenuWin { p: Panel, key: String, entries: Vec<tray::Entry>, rows: Vec<(f32, f32, f32, f32, usize)>, hover: Option<usize> }
 
 struct LauncherWin { p: Panel, icons: icons::Icons, apps: Vec<launcher::Entry>, results: Vec<usize>, query: String, sel: usize, top: usize, hover: Option<usize>, rows: Vec<(f32, f32, f32, f32, usize)> }
 
@@ -205,6 +212,11 @@ struct App {
     /// told when the lock is up (the sleep delay taken from logind can go then)
     locked_tx: Option<std::sync::mpsc::Sender<()>>,
     bright: std::sync::mpsc::Sender<bright::Ask>,
+    tray: Vec<tray::Item>,
+    tray_ev: Option<std::sync::mpsc::Sender<tray::Ev>>,
+    menu: Option<MenuWin>,
+    /// where the last tray icon clicked is (its monitor, its middle along the bar)
+    menu_at: Option<(wl_output::WlOutput, f64)>,
     qh: QueueHandle<App>,
 }
 
@@ -277,8 +289,25 @@ fn main() {
         seat: None,
         locked_tx: None,
         bright: bright_tx,
+        tray: Vec::new(),
+        tray_ev: None,
+        menu: None,
+        menu_at: None,
         qh: qh.clone(),
     };
+
+    // the tray (when no one else has it)
+    let (tray_tx, tray_rx) = channel::channel::<tray::Out>();
+    let (tray_ev_tx, tray_ev_rx) = std::sync::mpsc::channel::<tray::Ev>();
+    if tray::run(tray_tx, tray_ev_tx.clone(), tray_ev_rx, app.painter.colors.text_hex.clone()) { app.tray_ev = Some(tray_ev_tx); }
+    ev.handle().insert_source(tray_rx, |e, _, app: &mut App| {
+        if let channel::Event::Msg(m) = e {
+            match m {
+                tray::Out::Items(items) => { app.tray = items; app.model.tray_rev += 1; app.refresh(); }
+                tray::Out::Menu { key, entries } => app.open_menu(key, entries),
+            }
+        }
+    }).expect("tray source");
 
     WaylandSource::new(conn, queue).insert(ev.handle()).expect("wayland source");
 
@@ -528,7 +557,8 @@ impl App {
         if bar.drawn.as_ref() == Some(&m) { return; }
         let (w, h) = (bar.width as i32 * bar.scale, HEIGHT as i32 * bar.scale);
         let Ok((buffer, canvas)) = self.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
-        bar.hits = self.painter.paint(canvas, w as u32, h as u32, bar.scale as f32, &m);
+        let tray: Vec<Option<&tiny_skia::Pixmap>> = self.tray.iter().filter(|t| !t.passive).map(|t| t.icon.as_ref()).collect();
+        bar.hits = self.painter.paint(canvas, w as u32, h as u32, bar.scale as f32, &m, &tray);
         let s = bar.layer.wl_surface();
         s.set_buffer_scale(bar.scale);
         s.damage_buffer(0, 0, w, h);
@@ -739,6 +769,57 @@ impl App {
         self.draw_hub();
     }
 
+    // ── a tray app's menu ──
+
+    fn open_menu(&mut self, key: String, entries: Vec<tray::Entry>) {
+        if entries.is_empty() || self.lock.is_some() { return; }
+        self.menu = None;
+        // under the icon clicked (kept on the screen)
+        let (output, right) = match &self.menu_at {
+            Some((o, x)) => {
+                let bw = self.bars.iter().find(|b| &b.output == o).map_or(0.0, |b| b.width as f64);
+                (o.clone(), (bw + MARGIN as f64 - x - menu::W as f64 / 2.0).max(MARGIN as f64) as i32)
+            }
+            None => match self.focused_output() { Some(o) => (o, MARGIN), None => return },
+        };
+        let h = menu::height(&entries);
+        let p = self.make_panel(&output, "monolith-native-menu", Layer::Top, Anchor::TOP | Anchor::RIGHT, (menu::W, h), (6, right), KeyboardInteractivity::OnDemand);
+        self.menu = Some(MenuWin { p, key, entries, rows: Vec::new(), hover: None });
+    }
+
+    fn close_menu(&mut self) {
+        if let Some(m) = &mut self.menu { if m.p.closing.is_none() { m.p.closing = Some(Instant::now()); self.draw_menu(); } }
+    }
+
+    fn draw_menu(&mut self) {
+        let Some(m) = &mut self.menu else { return };
+        if !m.p.configured { return; }
+        let progress = m.p.progress(120.0, 90.0);
+        if m.p.closing.is_some() && progress <= 0.0 { m.p.gone(); self.menu = None; return; }
+        let sc = m.p.scale;
+        let (w, h) = (m.p.size.0 as i32 * sc, m.p.size.1 as i32 * sc);
+        let Ok((buffer, canvas)) = m.p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
+        m.rows = menu::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, &m.entries, m.hover);
+        let s = m.p.layer.wl_surface();
+        s.set_buffer_scale(sc);
+        s.damage_buffer(0, 0, w, h);
+        if m.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        if buffer.attach_to(s).is_ok() { m.p.layer.commit(); }
+    }
+
+    fn menu_row(&self, y: f64) -> Option<usize> {
+        let m = self.menu.as_ref()?;
+        m.rows.iter().find(|r| (y as f32) >= r.1 && (y as f32) <= r.1 + r.3).map(|r| r.4)
+    }
+
+    /// a tray icon clicked (left: the app, right: its menu)
+    fn tray_click(&mut self, i: usize, right: bool, x: f64, y: f64) {
+        let shown: Vec<&tray::Item> = self.tray.iter().filter(|t| !t.passive).collect();
+        let (Some(it), Some(tx)) = (shown.get(i), &self.tray_ev) else { return };
+        let key = it.key.clone();
+        let _ = tx.send(if right { tray::Ev::OpenMenu { key } } else { tray::Ev::Activate { key, x: x as i32, y: y as i32 } });
+    }
+
     // ── the launcher ──
 
     fn toggle_launcher(&mut self, output: &wl_output::WlOutput) {
@@ -908,6 +989,7 @@ impl CompositorHandler for App {
         else if self.launcher.as_ref().is_some_and(|l| l.p.layer.wl_surface() == surface) { self.draw_launcher(); }
         else if self.popups.as_ref().is_some_and(|p| p.layer.wl_surface() == surface) { self.draw_popups(); }
         else if self.osd.as_ref().is_some_and(|o| o.layer.wl_surface() == surface) { self.draw_osd(); }
+        else if self.menu.as_ref().is_some_and(|m| m.p.layer.wl_surface() == surface) { self.draw_menu(); }
     }
     fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
     fn surface_leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
@@ -964,6 +1046,7 @@ impl LayerShellHandler for App {
         if self.hub.as_ref().is_some_and(|h| &h.p.layer == layer || &h.p.cover == layer) { self.hub = None; }
         if self.launcher.as_ref().is_some_and(|l| &l.p.layer == layer || &l.p.cover == layer) { self.launcher = None; }
         if self.popups.as_ref().is_some_and(|p| &p.layer == layer) { self.popups = None; }
+        if self.menu.as_ref().is_some_and(|m| &m.p.layer == layer || &m.p.cover == layer) { self.menu = None; }
     }
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface, c: LayerSurfaceConfigure, _: u32) {
         if let Some(i) = self.bars.iter().position(|b| &b.layer == layer) {
@@ -992,7 +1075,11 @@ impl LayerShellHandler for App {
             if &l.p.layer == layer { l.p.configured = true; set_blur(&l.p, &self.compositor, 24); self.draw_launcher(); return; }
         }
         if let Some(p) = &mut self.popups {
-            if &p.layer == layer { p.configured = true; self.draw_popups(); }
+            if &p.layer == layer { p.configured = true; self.draw_popups(); return; }
+        }
+        if let Some(m) = &mut self.menu {
+            if &m.p.cover == layer { fill_cover(&mut m.p, &c); return; }
+            if &m.p.layer == layer { m.p.configured = true; set_blur(&m.p, &self.compositor, 16); self.draw_menu(); }
         }
     }
 }
@@ -1018,7 +1105,7 @@ impl KeyboardHandler for App {
     fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
         if self.lock.is_some() { self.lock_key(&e); }
         else if self.launcher.is_some() { self.launcher_key(&e); }
-        else if e.keysym == Keysym::Escape { self.close_hub(); }
+        else if e.keysym == Keysym::Escape { self.close_hub(); self.close_menu(); }
     }
     fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
         if self.lock.is_some() { if e.keysym == Keysym::BackSpace { self.lock_key(&e); } }
@@ -1035,14 +1122,32 @@ impl PointerHandler for App {
             let on_hub = self.hub.as_ref().is_some_and(|h| h.p.layer.wl_surface().id() == id);
             let on_launcher = self.launcher.as_ref().is_some_and(|l| l.p.layer.wl_surface().id() == id);
             let on_cover = self.hub.as_ref().is_some_and(|h| h.p.cover.wl_surface().id() == id)
-                || self.launcher.as_ref().is_some_and(|l| l.p.cover.wl_surface().id() == id);
+                || self.launcher.as_ref().is_some_and(|l| l.p.cover.wl_surface().id() == id)
+                || self.menu.as_ref().is_some_and(|m| m.p.cover.wl_surface().id() == id);
+            let on_menu = self.menu.as_ref().is_some_and(|m| m.p.layer.wl_surface().id() == id);
             let on_popups = self.popups.as_ref().is_some_and(|p| p.layer.wl_surface().id() == id);
             let (x, y) = e.position;
             let launcher_row = |app: &App| app.launcher.as_ref().and_then(|l| l.rows.iter().find(|r| (y as f32) >= r.1 && (y as f32) <= r.1 + r.3).map(|r| r.4));
             match e.kind {
+                // a right click on a tray icon: its menu
+                PointerEventKind::Press { button: 0x111, .. } => {
+                    let found = self.bars.iter().find(|b| b.layer.wl_surface().id() == id)
+                        .and_then(|b| b.hits.iter().find(|(a, z, _)| x >= *a && x <= *z).map(|t| t.2));
+                    if let Some(BarHit::Tray(i)) = found {
+                        if let Some(b) = self.bars.iter().find(|b| b.layer.wl_surface().id() == id) { self.menu_at = Some((b.output.clone(), x)); }
+                        self.tray_click(i, true, x, y);
+                    }
+                    else if on_cover { self.close_hub(); self.close_launcher(); self.close_menu(); }
+                }
                 PointerEventKind::Press { button: 0x110, .. } => {
                     if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("press at {x:.0},{y:.0} hits {:?}", self.bars.iter().find(|b| b.layer.wl_surface().id() == id).map(|b| &b.hits)); }
-                    if on_cover { self.close_hub(); self.close_launcher(); }
+                    if on_cover { self.close_hub(); self.close_launcher(); self.close_menu(); }
+                    else if on_menu {
+                        if let Some(i) = self.menu_row(y) {
+                            if let (Some(m), Some(tx)) = (&self.menu, &self.tray_ev) { let _ = tx.send(tray::Ev::Click { key: m.key.clone(), id: m.entries[i].id }); }
+                            self.close_menu();
+                        }
+                    }
                     else if on_hub { if let Some(hit) = self.hub_hit(x, y) { self.press_hub(hit, x); } }
                     else if on_launcher {
                         if let Some(i) = launcher_row(self) {
@@ -1058,6 +1163,7 @@ impl PointerHandler for App {
                             Some((BarHit::Workspace(wid), _)) => if hypr::here() { hypr::focus_workspace(wid) } else { niri::focus_workspace(wid) },
                             Some((BarHit::Hub, out)) => self.toggle_hub(&out),
                             Some((BarHit::Launcher, out)) => self.toggle_launcher(&out),
+                            Some((BarHit::Tray(i), _)) => self.tray_click(i, false, x, y),
                             None => {}
                         }
                     }
@@ -1078,6 +1184,9 @@ impl PointerHandler for App {
                     } else if on_launcher {
                         let row = launcher_row(self);
                         if let Some(l) = &mut self.launcher { if l.hover != row { l.hover = row; self.draw_launcher(); } }
+                    } else if on_menu {
+                        let row = self.menu_row(y);
+                        if let Some(m) = &mut self.menu { if m.hover != row { m.hover = row; self.draw_menu(); } }
                     } else if on_popups {
                         let hit = self.popup_hit(x, y).map(|h| h.0);
                         if let Some(p) = &mut self.popups { if p.hover != hit { p.hover = hit; self.draw_popups(); } }

@@ -134,7 +134,7 @@ impl Painter {
     }
 
     /// the whole bar; returns where each workspace's dot is (in surface coordinates, for clicks)
-    pub fn paint(&mut self, canvas: &mut [u8], w: u32, h: u32, scale: f32, m: &Model) -> Vec<(f64, f64, crate::BarHit)> {
+    pub fn paint(&mut self, canvas: &mut [u8], w: u32, h: u32, scale: f32, m: &Model, tray: &[Option<&tiny_skia::Pixmap>]) -> Vec<(f64, f64, crate::BarHit)> {
         canvas.fill(0);
         let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
         let (wf, hf) = (w as f32, h as f32);
@@ -186,6 +186,29 @@ impl Painter {
                 x = self.text(&mut pm, label, x, mid, px, dim, false) + 5.0 * scale;
             }
             x = self.text(&mut pm, v, x, mid, px, text, false) + 14.0 * scale;
+        }
+
+        // the tray: the apps' icons, a pill of their own beside it (a click opens one, a right
+        // click its menu)
+        let mut rx = rx;
+        if !tray.is_empty() {
+            let (isz, tgap) = (18.0 * scale, 9.0 * scale);
+            let tw = 2.0 * (pad - 2.0 * scale) + tray.len() as f32 * isz + (tray.len() - 1) as f32 * tgap;
+            let tx = rx - 8.0 * scale - tw;
+            Self::pill(&mut pm, tx, 0.0, tw, hf, r, pill);
+            let mut x = tx + pad - 2.0 * scale;
+            for (i, icon) in tray.iter().enumerate() {
+                match icon {
+                    Some(ic) => {
+                        let k = isz / ic.width() as f32;
+                        pm.draw_pixmap(0, 0, ic.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, Transform::from_row(k, 0.0, 0.0, k, x.round(), (mid - isz / 2.0).round()), None);
+                    }
+                    None => Self::pill(&mut pm, x + isz * 0.25, mid - isz * 0.25, isz * 0.5, isz * 0.5, isz * 0.25, dim),
+                }
+                hits.push((((x - tgap / 2.0) / scale) as f64, ((x + isz + tgap / 2.0) / scale) as f64, crate::BarHit::Tray(i)));
+                x += isz + tgap;
+            }
+            rx = tx;
         }
 
         // the focused window, in the middle (cut short to fit)
