@@ -1054,7 +1054,25 @@ fn main() {
                     Ipc::Cc(t) => { if app.hub.as_ref().is_none_or(|h| h.p.closing.is_some()) { app.toggle_hub(&out); } app.hub_tab(t); }
                     Ipc::AppImages => app.toggle_appimages(&out),
                     Ipc::Wallpapers => app.toggle_picker(&out), Ipc::Settings => { if app.settings_win.as_ref().is_some_and(|w| w.p.closing.is_none()) { app.close_settings(); } else { app.open_settings(&out, ""); } }
-                    Ipc::Page(p) => { match p.strip_prefix("settings ") { Some(sec) => app.open_settings(&out, sec), None => { if !app.helpers.open(&p, "") { notify_missing(&p); } } } }
+                    Ipc::Page(p) => {
+                        // (the shell's page names: their native places; only one it doesn't know goes to the helper)
+                        let cc = |app: &mut App, t: usize| { if app.hub.as_ref().is_none_or(|h| h.p.closing.is_some()) { app.toggle_hub(&out); } app.hub_tab(t); };
+                        match p.as_str() {
+                            "search" | "launcher" | "apps" => app.toggle_launcher(&out, launcher::Kind::Apps),
+                            "clipboard" => app.toggle_launcher(&out, launcher::Kind::Clipboard),
+                            "emoji" => app.toggle_launcher(&out, launcher::Kind::Emoji),
+                            "keys" | "cheatsheet" => app.toggle_launcher(&out, launcher::Kind::Keys),
+                            "windows" | "switcher" | "overview" => app.toggle_launcher(&out, launcher::Kind::Windows),
+                            "power" | "session" => app.toggle_launcher(&out, launcher::Kind::Power),
+                            "quick" | "system" | "dashboard" | "sound" | "notifications" => app.toggle_hub(&out),
+                            "gaming" => cc(app, 3), "calendar" | "clock" => cc(app, 4), "network" => cc(app, 5), "media" | "music" => cc(app, 6),
+                            "wellbeing" => cc(app, 7), "tools" | "notes" => cc(app, 8),
+                            "wallpaper" | "wallpapers" => app.toggle_picker(&out),
+                            "capture" => app.start_capture(false, false, false),
+                            "settings" => app.open_settings(&out, ""),
+                            _ => match p.strip_prefix("settings ") { Some(sec) => app.open_settings(&out, sec), None => { if !app.helpers.open(&p, "") { notify_missing(&p); } } },
+                        }
+                    }
                     _ => {} }
             }
         }
