@@ -24,6 +24,7 @@ mod lock;
 mod menu;
 mod niri;
 mod notelist;
+mod netpage;
 mod notify;
 mod sound;
 mod sysdrop;
@@ -164,7 +165,9 @@ struct HubWin { p: Panel, hits: Vec<(f32, f32, f32, f32, cc::Hit)>, hover: Optio
     /// a power button being held (which, since), one let go too soon (which, when)
     hold: Option<(usize, Instant)>, hint: Option<(usize, Instant)>,
     /// the Calendar page's month (0: this one)
-    month: i32 }
+    month: i32,
+    /// the Network page: its data (read every 5 s while it shows), state, controls, the one hovered
+    net: netpage::State, net_data: netpage::Data, net_feed: Arc<AtomicBool>, net_hits: std::cell::RefCell<Vec<(f32, f32, f32, f32, netpage::Hit)>>, net_hover: Option<netpage::Hit> }
 
 /// the settings, open
 struct SetWin { p: Panel, vals: settings::Vals, hits: Vec<(f32, f32, f32, f32, settings::Hit)>, hover: Option<settings::Hit> }
@@ -331,6 +334,8 @@ struct App {
     sound: Option<SoundWin>,
     sound_tx: channel::Sender<sound::Data>,
     ping_tx: channel::Sender<f32>,
+    net_tx: channel::Sender<netpage::Data>,
+    net_done_tx: channel::Sender<(String, bool, bool, i32, String)>,
     /// the screens' brightness as last set (0..1)
     brightness: Option<f32>,
     /// your picture (Settings → General), for your card
@@ -406,6 +411,8 @@ fn main() {
     let (levels_tx, levels_rx) = channel::channel::<Vec<f32>>();
     let (sound_tx, sound_rx) = channel::channel::<sound::Data>();
     let (ping_tx, ping_rx) = channel::channel::<f32>();
+    let (net_tx, net_rx) = channel::channel::<netpage::Data>();
+    let (net_done_tx, net_done_rx) = channel::channel::<(String, bool, bool, i32, String)>();
     let (bright_tx, bright_asks) = std::sync::mpsc::channel::<bright::Ask>();
     let (bright_lvl_tx, bright_lvl_rx) = channel::channel::<f32>();
     bright::run(bright_asks, bright_lvl_tx);
@@ -477,12 +484,21 @@ fn main() {
         sound: None,
         sound_tx,
         ping_tx,
+        net_tx,
+        net_done_tx,
         brightness: None,
         avatar: avatar(),
         pinned: bar_settings().0,
         hidden_screens: bar_settings().1,
         qh: qh.clone(),
     };
+    // the Network page's data, and a connection's end
+    ev.handle().insert_source(net_rx, |e, _, app: &mut App| {
+        if let channel::Event::Msg(d) = e { if let Some(h) = &mut app.hub { if h.tab == 5 && h.net_data != d { h.net_data = d; app.draw_hub(); } } }
+    }).expect("net source");
+    ev.handle().insert_source(net_done_rx, |e, _, app: &mut App| {
+        if let channel::Event::Msg((ssid, had_pw, was_saved, code, said)) = e { app.net_connected(ssid, had_pw, was_saved, code, said); }
+    }).expect("net done source");
     // the control center's pings (Monitor)
     ev.handle().insert_source(ping_rx, |e, _, app: &mut App| {
         if let channel::Event::Msg(v) = e { if let Some(h) = &mut app.hub { h.pings.push(v); if h.pings.len() > 24 { h.pings.remove(0); } app.draw_hub(); } }
@@ -611,7 +627,7 @@ fn main() {
             let m = match buf.trim() {
                 "launcher" => Ipc::List(launcher::Kind::Apps), "clipboard" => Ipc::List(launcher::Kind::Clipboard),
                 "emoji" => Ipc::List(launcher::Kind::Emoji), "power" => Ipc::List(launcher::Kind::Power), "keys" => Ipc::List(launcher::Kind::Keys), "windows" => Ipc::List(launcher::Kind::Windows),
-                "hub" => Ipc::Hub, "cc controls" => Ipc::Cc(0), "cc overview" => Ipc::Cc(1), "cc monitor" => Ipc::Cc(2), "cc gaming" => Ipc::Cc(3), "calendar" => Ipc::Cc(4), "lock" => Ipc::Lock, "wallpaper" | "wallpapers" => Ipc::Wallpapers, "settings" => Ipc::Settings,
+                "hub" => Ipc::Hub, "cc controls" => Ipc::Cc(0), "cc overview" => Ipc::Cc(1), "cc monitor" => Ipc::Cc(2), "cc gaming" => Ipc::Cc(3), "calendar" => Ipc::Cc(4), "network" => Ipc::Cc(5), "lock" => Ipc::Lock, "wallpaper" | "wallpapers" => Ipc::Wallpapers, "settings" => Ipc::Settings,
                 "brightness up" => Ipc::Brightness(bright::Ask::Up), "brightness down" => Ipc::Brightness(bright::Ask::Down),
                 b if b.starts_with("brightness ") => match b[11..].trim().parse() { Ok(n) => Ipc::Brightness(bright::Ask::Set(n)), Err(_) => continue },
                 _ => continue,
@@ -1088,7 +1104,8 @@ impl App {
             p
         } else { self.make_panel(output, "monolith-native-hub", Layer::Top, Anchor::empty(), (cc::W, cc::H), (0, 0), KeyboardInteractivity::OnDemand) };
         self.hub = Some(HubWin { p, hits: Vec::new(), hover: None, drag: None, last_set: Instant::now() - Duration::from_secs(1), uptime: cc::uptime(),
-            tab: 0, clips: Vec::new(), info: Vec::new(), disks: Vec::new(), pings: Vec::new(), ping_feed: Arc::new(AtomicBool::new(false)), hold: None, hint: None, month: 0 });
+            tab: 0, clips: Vec::new(), info: Vec::new(), disks: Vec::new(), pings: Vec::new(), ping_feed: Arc::new(AtomicBool::new(false)), hold: None, hint: None, month: 0,
+            net: netpage::State::default(), net_data: netpage::Data::default(), net_feed: Arc::new(AtomicBool::new(false)), net_hits: std::cell::RefCell::new(Vec::new()), net_hover: None });
         self.hub_feed.store(false, Ordering::Relaxed);
         self.hub_feed = Arc::new(AtomicBool::new(true));
         hub::watch(self.hub_tx.clone(), self.hub_feed.clone());
@@ -1096,7 +1113,7 @@ impl App {
 
     fn close_hub(&mut self) {
         if let Some(h) = &mut self.hub {
-            if h.p.closing.is_none() { h.p.closing = Some(Instant::now()); h.hover = None; h.ping_feed.store(false, Ordering::Relaxed); self.hub_feed.store(false, Ordering::Relaxed); self.draw_hub(); }
+            if h.p.closing.is_none() { h.p.closing = Some(Instant::now()); h.hover = None; h.ping_feed.store(false, Ordering::Relaxed); h.net_feed.store(false, Ordering::Relaxed); self.hub_feed.store(false, Ordering::Relaxed); self.draw_hub(); }
         }
     }
 
@@ -1122,7 +1139,22 @@ impl App {
         if h.hint.is_some_and(|(_, t)| t.elapsed() > Duration::from_millis(1600)) { h.hint = None; }
         let hint = h.hint.map(|(i, _)| i);
         let holding = h.hold.is_some();
-        let view = cc::View { month: h.month, hold: level, hint, data: &self.hub_data, dnd: self.dnd, hover: h.hover, drag: h.drag, brightness: self.brightness.unwrap_or(0.5), avatar: self.avatar.as_ref(), user: &user, date: &date, uptime: &h.uptime, layout: &layout, tab: h.tab, extra, gaming: &gaming, awake: self.awake };
+        if h.tab == 5 {
+            // (the page as tall as what's on it, centred again when that changes)
+            let content = netpage::height(&mut self.painter, &h.net_data, &h.net, netpage::W as f32 - 23.0);
+            let want = cc::net_height(content);
+            if want != h.p.size.1 {
+                let screen = self.bars.iter().find(|b| b.output == h.p.output).map(|b| b.wall.size).unwrap_or((0, 0));
+                h.p.size.1 = want;
+                h.p.configured = false;
+                h.p.layer.set_size(h.p.size.0, want);
+                if screen.0 > 0 { h.p.layer.set_margin((screen.1 as i32 - want as i32) / 2, 0, 0, (screen.0 as i32 - h.p.size.0 as i32) / 2); }
+                h.p.layer.commit();
+                return;
+            }
+            h.net_hits.borrow_mut().clear();
+        }
+        let view = cc::View { net: (h.tab == 5).then_some((&h.net_data, &h.net, &h.net_hits, h.net_hover.as_ref())), month: h.month, hold: level, hint, data: &self.hub_data, dnd: self.dnd, hover: h.hover, drag: h.drag, brightness: self.brightness.unwrap_or(0.5), avatar: self.avatar.as_ref(), user: &user, date: &date, uptime: &h.uptime, layout: &layout, tab: h.tab, extra, gaming: &gaming, awake: self.awake };
         h.hits = cc::paint(&mut self.painter, canvas, w as u32, hh as u32, sc as f32, progress, &view);
         let s = h.p.layer.wl_surface();
         s.set_buffer_scale(sc);
@@ -1163,7 +1195,15 @@ impl App {
                 std::thread::sleep(Duration::from_secs(3));
             });
         }
-        let want = cc::height(t);
+        // (the Network page: its data read while it shows)
+        h.net_feed.store(false, Ordering::Relaxed);
+        if t == 5 {
+            h.net = netpage::State::default();
+            let feed = Arc::new(AtomicBool::new(true));
+            h.net_feed = feed.clone();
+            netpage::watch(self.net_tx.clone(), feed);
+        }
+        let want = if t == 5 { cc::net_height(200.0) } else { cc::height(t) };
         let ww = cc::width(t);
         if t == 4 { h.month = 0; }
         let screen = self.bars.iter().find(|b| b.output == h.p.output).map(|b| b.wall.size).unwrap_or((0, 0));
@@ -1197,6 +1237,93 @@ impl App {
                 if !b.profile.is_empty() { hub::act("powerprofilesctl", vec!["set".into(), b.profile.clone()]); self.hub_data.profile = b.profile; }
             }
             settings::write("gaming.session", serde_json::Value::Null);
+        }
+        self.draw_hub();
+    }
+
+    // ── the Network page ──
+
+    fn press_net(&mut self, hit: netpage::Hit) {
+        use netpage::Hit::*;
+        let Some(h) = &mut self.hub else { return };
+        let st = &mut h.net;
+        let d = &h.net_data;
+        match hit {
+            Tab(t) => { st.tab = t; st.open = None; st.error = None; }
+            Switch | TurnOn => { let on = !d.wifi_on || matches!(hit, TurnOn); hub::act("nmcli", vec!["radio".into(), "wifi".into(), (if on { "on" } else { "off" }).into()]); h.net_data.wifi_on = on; if !on { h.net_data.nets.clear(); st.open = None; } }
+            Rescan => { if !st.scanning { st.scanning = true; let tx = self.net_tx.clone(); std::thread::spawn(move || { let _ = std::process::Command::new("nmcli").args(["dev", "wifi", "rescan"]).status(); let _ = tx.send(netpage::read()); }); } }
+            Row(ssid) => {
+                if st.busy.as_deref() == Some(ssid.as_str()) { return; }
+                let n = d.nets.iter().find(|n| n.ssid == ssid).cloned().unwrap_or_default();
+                if st.open.as_deref() == Some(ssid.as_str()) { st.open = None; st.error = None; }
+                else if n.active { st.open = Some(ssid); st.asking = false; }
+                else if n.secure && !n.saved { st.open = Some(ssid); st.asking = true; st.pw.clear(); st.reveal = false; st.error = None; }
+                else { st.open = None; self.net_connect(ssid, String::new()); return; }
+            }
+            Expand(ssid) => { if st.open.as_deref() == Some(ssid.as_str()) { st.open = None; } else { st.open = Some(ssid); st.asking = false; } }
+            Eye => st.reveal = !st.reveal,
+            Connect(ssid) => { let pw = if st.asking { st.pw.clone() } else { String::new() }; if !st.asking { st.open = None; } self.net_connect(ssid, pw); return; }
+            Forget(ssid) => { st.open = None; std::thread::spawn(move || { let _ = std::process::Command::new("sh").args(["-c", "if [ \"$(nmcli -g connection.type connection show id \"$1\" 2>/dev/null)\" = 802-11-wireless ]; then nmcli connection delete id \"$1\"; fi", "sh", &ssid]).status(); }); }
+            Disconnect => { if let Some(dev) = d.wifi_dev() { hub::act("nmcli", vec!["dev".into(), "disconnect".into(), dev.name.clone()]); } st.open = None; }
+            Wired(dev, on) => hub::act("nmcli", vec!["dev".into(), (if on { "connect" } else { "disconnect" }).into(), dev]),
+            BtSwitch => { let on = !d.bt_on; hub::act("bluetoothctl", vec!["power".into(), (if on { "on" } else { "off" }).into()]); h.net_data.bt_on = on; }
+            Discover => { st.discovering = !st.discovering; if st.discovering { hub::act("bluetoothctl", vec!["--timeout".into(), "20".into(), "scan".into(), "on".into()]); } else { hub::act("bluetoothctl", vec!["scan".into(), "off".into()]); } }
+            BtRow(a) => {
+                if let Some(b) = d.bt.iter().find(|b| b.addr == a) {
+                    let verb = if b.connected { "disconnect" } else if b.paired { "connect" } else { "pair" };
+                    hub::act("bluetoothctl", vec![verb.into(), a]);
+                }
+            }
+        }
+        self.draw_hub();
+    }
+
+    /// a connection to a Wi-Fi network (on a thread; its end comes back to net_connected)
+    fn net_connect(&mut self, ssid: String, pw: String) {
+        let Some(h) = &mut self.hub else { return };
+        if h.net.busy.is_some() { return; }
+        h.net.busy = Some(ssid.clone());
+        h.net.error = None;
+        let was_saved = h.net_data.nets.iter().any(|n| n.ssid == ssid && n.saved);
+        let tx = self.net_done_tx.clone();
+        std::thread::spawn(move || { let (code, said) = netpage::connect(&ssid, &pw); let _ = tx.send((ssid, !pw.is_empty(), was_saved, code, said)); });
+        self.draw_hub();
+    }
+
+    fn net_connected(&mut self, ssid: String, had_pw: bool, was_saved: bool, code: i32, said: String) {
+        let Some(h) = &mut self.hub else { return };
+        h.net.busy = None;
+        if code == 0 {
+            if h.net.open.as_deref() == Some(ssid.as_str()) { h.net.open = None; }
+        } else {
+            let secure = h.net_data.nets.iter().any(|n| n.ssid == ssid && n.secure);
+            // (a password that didn't work isn't kept, as the shell does)
+            if !was_saved || had_pw { let s2 = ssid.clone(); std::thread::spawn(move || { let _ = std::process::Command::new("sh").args(["-c", "if [ \"$(nmcli -g connection.type connection show id \"$1\" 2>/dev/null)\" = 802-11-wireless ]; then nmcli connection delete id \"$1\"; fi", "sh", &s2]).status(); }); }
+            let (msg, ask) = netpage::trouble(&said, secure, had_pw, was_saved);
+            h.net.error = Some((ssid.clone(), msg));
+            if ask { h.net.open = Some(ssid); h.net.asking = true; h.net.pw.clear(); }
+        }
+        let tx = self.net_tx.clone();
+        std::thread::spawn(move || { let _ = tx.send(netpage::read()); });
+        self.draw_hub();
+    }
+
+    fn net_key(&mut self, e: &KeyEvent) {
+        let Some(h) = &mut self.hub else { return };
+        match e.keysym {
+            Keysym::Escape => { h.net.open = None; h.net.error = None; }
+            Keysym::Return | Keysym::KP_Enter => {
+                let Some(ssid) = h.net.open.clone() else { return };
+                let min = h.net_data.nets.iter().find(|n| n.ssid == ssid).map_or(1, |n| if ["WPA", "SAE", "RSN"].iter().any(|k| n.security.contains(k)) { 8 } else { 1 });
+                if h.net.pw.chars().count() >= min && h.net.busy.is_none() { let pw = h.net.pw.clone(); self.net_connect(ssid, pw); return; }
+            }
+            Keysym::BackSpace => { h.net.pw.pop(); }
+            _ => {
+                if let Some(t) = e.utf8.as_ref().filter(|t| !t.is_empty() && t.chars().all(|c| !c.is_control())) {
+                    if h.net.pw.chars().count() < 64 { h.net.pw.push_str(t); }
+                    if h.net.error.as_ref().is_some_and(|(s2, _)| Some(s2) == h.net.open.as_ref()) { h.net.error = None; }
+                }
+            }
         }
         self.draw_hub();
     }
@@ -2206,6 +2333,7 @@ impl KeyboardHandler for App {
         if self.lock.is_some() { self.lock_key(&e); }
         else if self.picker.is_some() { self.picker_key(&e); }
         else if self.launcher.is_some() { self.launcher_key(&e); }
+        else if self.hub.as_ref().is_some_and(|h| h.tab == 5 && h.net.asking && h.net.open.is_some()) { self.net_key(&e); }
         else if e.keysym == Keysym::Escape { self.close_hub(); self.close_menu(); self.close_settings(); self.close_notes(); self.close_sys(); self.close_sound(); }
     }
     fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
@@ -2255,6 +2383,14 @@ impl PointerHandler for App {
                         self.tray_click(i, true, x, y);
                     }
                     else if on_cover { self.close_hub(); self.close_launcher(); self.close_menu(); }
+                    else if on_hub {
+                        let hit = self.hub.as_ref().filter(|h| h.tab == 5).and_then(|h| h.net_hits.borrow().iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4.clone()));
+                        match hit {
+                            Some(netpage::Hit::BtRow(a)) => hub::act("bluetoothctl", vec!["remove".into(), a]),
+                            Some(netpage::Hit::Row(ssid)) => { if let Some(h) = &mut self.hub { h.net.open = Some(ssid); h.net.asking = false; } self.draw_hub(); }
+                            _ => {}
+                        }
+                    }
                 }
                 PointerEventKind::Press { button: 0x110, .. } => {
                     if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("press at {x:.0},{y:.0} hits {:?}", self.bars.iter().find(|b| b.layer.wl_surface().id() == id).map(|b| &b.hits)); }
@@ -2269,6 +2405,10 @@ impl PointerHandler for App {
                             if let (Some(m), Some(tx)) = (&self.menu, &self.tray_ev) { let _ = tx.send(tray::Ev::Click { key: m.key.clone(), id: m.entries[i].id }); }
                             self.close_menu();
                         }
+                    }
+                    else if on_hub && self.hub.as_ref().is_some_and(|h| h.tab == 5) {
+                        let hit = self.hub.as_ref().and_then(|h| h.net_hits.borrow().iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4.clone()));
+                        match hit { Some(n) => self.press_net(n), None => { if let Some(hit) = self.hub_hit(x, y) { self.press_hub(hit, x); } } }
                     }
                     else if on_hub { if let Some(hit) = self.hub_hit(x, y) { self.press_hub(hit, x); } }
                     else if on_launcher {
@@ -2315,7 +2455,8 @@ impl PointerHandler for App {
                         match found {
                             Some((desk::Hit::Workspace(wid), _)) => if hypr::here() { hypr::focus_workspace(wid) } else { niri::focus_workspace(wid) },
                             Some((desk::Hit::Clock, out)) => { if self.hub.as_ref().is_none_or(|h| h.p.closing.is_some()) { self.toggle_hub(&out); } self.hub_tab(4); }
-                            Some((desk::Hit::Stats | desk::Hit::Notes | desk::Hit::Net | desk::Hit::Sound, out)) => self.toggle_hub(&out),
+                            Some((desk::Hit::Net, out)) => { if self.hub.as_ref().is_none_or(|h| h.p.closing.is_some()) { self.toggle_hub(&out); } self.hub_tab(5); }
+                            Some((desk::Hit::Stats | desk::Hit::Notes | desk::Hit::Sound, out)) => self.toggle_hub(&out),
                             Some((desk::Hit::Power, out)) | Some((desk::Hit::Media, out)) => self.toggle_hub(&out),
                             Some((desk::Hit::Start, out)) => self.toggle_launcher(&out, launcher::Kind::Apps),
                             Some((desk::Hit::Tray(i), _)) => self.tray_click(i, false, x, y),
@@ -2368,7 +2509,8 @@ impl PointerHandler for App {
                     if on_hub {
                         if let Some((i, _)) = self.hub.as_ref().and_then(|h| h.drag) { if let Some(v) = self.level_at(i, x) { self.set_level(i, v, false); } continue; }
                         let hit = self.hub_hit(x, y);
-                        if let Some(h) = &mut self.hub { if h.hover != hit { h.hover = hit; self.draw_hub(); } }
+                        let nh = self.hub.as_ref().filter(|h| h.tab == 5).and_then(|h| h.net_hits.borrow().iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4.clone()));
+                        if let Some(h) = &mut self.hub { if h.hover != hit || h.net_hover != nh { h.hover = hit; h.net_hover = nh; self.draw_hub(); } }
                     } else if on_launcher {
                         let row = launcher_row(self);
                         if let Some(l) = &mut self.launcher { if l.hover != row { l.hover = row; self.draw_launcher(); } }

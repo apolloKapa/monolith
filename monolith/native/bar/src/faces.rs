@@ -839,3 +839,6 @@ pub fn lyric_lines(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, 
     }
     out
 }
+
+/// lines of `t` that fit `room` (for other modules)
+pub fn wrap_pub(p: &mut Painter, t: &str, px: f32, room: f32, k: u8) -> Vec<String> { wrap_words(p, t, px, room, k) }
