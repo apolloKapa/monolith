@@ -76,6 +76,7 @@ native_ipc() {
         "status toggle") "$(native_bin)" msg autohide ;;
         "hub toggle") "$(native_bin)" msg page "${3:-search}" ;;
         "tasks record") "$(native_bin)" msg record ;;
+        "tasks timer") "$(native_bin)" msg "timer ${3:-0}" ;;
         "capture editFile") "$(native_bin)" msg "edit $3" ;;
         "capture pinFile") "$(native_bin)" msg "pin $3" ;;
         "capture start") "$(native_bin)" msg capture "$3" "$4" "$([ "$5" = true ] && echo edit)" ;;

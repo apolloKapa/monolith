@@ -11,6 +11,7 @@ mod appimages;
 mod bright;
 mod capture;
 mod pin;
+mod toolspage;
 mod widedit;
 mod wsfx;
 mod check;
@@ -217,7 +218,9 @@ struct HubWin { p: Panel, hits: Vec<(f32, f32, f32, f32, cc::Hit)>, hover: Optio
     /// its controls and the one hovered, the cover's colour
     mp_tab: usize, mp_player: mediapage::Player, mp_sound: sound::Data, mp_eq: mediapage::Eq, mp_out_open: bool, mp_feed: Arc<AtomicBool>,
     mp_hits: std::cell::RefCell<Vec<(f32, f32, f32, f32, mediapage::Hit)>>, mp_hover: Option<mediapage::Hit>, mp_tone: Option<(String, tiny_skia::Color)>,
-    wb_back: i64, wb_data: serde_json::Value, wb_hits: std::cell::RefCell<Vec<(f32, f32, f32, f32, wellpage::Hit)>>, wb_hover: Option<wellpage::Hit> }
+    wb_back: i64, wb_data: serde_json::Value, wb_hits: std::cell::RefCell<Vec<(f32, f32, f32, f32, wellpage::Hit)>>, wb_hover: Option<wellpage::Hit>,
+    /// Tools: the page's state, its notes, what's under the pointer, its controls
+    tl: toolspage::Tools, tl_notes: Vec<toolspage::Note>, tl_hover: Option<toolspage::Hit>, tl_hits: std::cell::RefCell<Vec<(f32, f32, f32, f32, toolspage::Hit)>> }
 
 /// the settings, open
 /// the capture menu: what's frozen and picked, a full-screen surface on every monitor
@@ -315,7 +318,7 @@ struct Popups {
     hover: Option<u32>,
 }
 
-enum Ipc { List(launcher::Kind), Hub, Cc(usize), Page(String), WallNext, DeskMax, AutoHide, AppImages, Capture(bool, bool, bool), WidEdit(bool), PinFile(String), EditFile(String), Record, Lock, Brightness(bright::Ask), Wallpapers, Settings }
+enum Ipc { List(launcher::Kind), Hub, Cc(usize), Page(String), WallNext, DeskMax, AutoHide, AppImages, Capture(bool, bool, bool), WidEdit(bool), PinFile(String), EditFile(String), Record, Timer(u32), Lock, Brightness(bright::Ask), Wallpapers, Settings }
 
 /// the lock screen while it's up: the lock itself, a surface on each monitor, what's typed
 struct LockWin {
@@ -395,6 +398,8 @@ struct App {
     settings_win: Option<SetWin>,
     appimg_win: Option<AppImgWin>,
     capture: Option<CapWin>,
+    /// Tools' timer
+    timer: toolspage::Timer,
     pins: Vec<PinWin>,
     widedit: Option<WEditWin>,
     /// workspace switching: each screen's workspace, the wallpapers kept for it, what's playing
@@ -650,6 +655,7 @@ fn main() {
         settings_win: None,
         appimg_win: None,
         capture: None,
+        timer: Default::default(),
         pins: Vec::new(),
         widedit: None,
         ws_seen: Default::default(),
@@ -886,7 +892,7 @@ fn main() {
             let m = match buf.trim() {
                 "launcher" => Ipc::List(launcher::Kind::Apps), "clipboard" => Ipc::List(launcher::Kind::Clipboard),
                 "emoji" => Ipc::List(launcher::Kind::Emoji), "power" => Ipc::List(launcher::Kind::Power), "keys" => Ipc::List(launcher::Kind::Keys), "windows" => Ipc::List(launcher::Kind::Windows),
-                "hub" => Ipc::Hub, "cc controls" => Ipc::Cc(0), "cc overview" => Ipc::Cc(1), "cc monitor" => Ipc::Cc(2), "cc gaming" => Ipc::Cc(3), "calendar" => Ipc::Cc(4), "network" => Ipc::Cc(5), "media" => Ipc::Cc(6), "wellbeing" => Ipc::Cc(7), "page wellbeing" => Ipc::Cc(7), "lock" => Ipc::Lock, "wallpaper" | "wallpapers" => Ipc::Wallpapers, "settings" => Ipc::Settings,
+                "hub" => Ipc::Hub, "cc controls" => Ipc::Cc(0), "cc overview" => Ipc::Cc(1), "cc monitor" => Ipc::Cc(2), "cc gaming" => Ipc::Cc(3), "calendar" => Ipc::Cc(4), "network" => Ipc::Cc(5), "media" => Ipc::Cc(6), "wellbeing" => Ipc::Cc(7), "page wellbeing" => Ipc::Cc(7), "tools" | "page tools" | "notes" | "page notes" => Ipc::Cc(8), "lock" => Ipc::Lock, "wallpaper" | "wallpapers" => Ipc::Wallpapers, "settings" => Ipc::Settings,
                 "brightness up" => Ipc::Brightness(bright::Ask::Up), "brightness down" => Ipc::Brightness(bright::Ask::Down),
                 // (`msg page <name>`, `msg settings <section>`: the Quickshell helper)
                 "wallpaper next" => Ipc::WallNext,
@@ -896,6 +902,7 @@ fn main() {
                 "widgets" | "widgets desktop" => Ipc::WidEdit(false),
                 "widgets lock" => Ipc::WidEdit(true),
                 "record" => Ipc::Record,
+                b if b.starts_with("timer ") => Ipc::Timer(b[6..].trim().parse().unwrap_or(0)),
                 b if b.starts_with("pin ") => Ipc::PinFile(b[4..].to_string()),
                 b if b.starts_with("edit ") => Ipc::EditFile(b[5..].to_string()),
                 // (`msg capture photo|video region|screen [edit]`)
@@ -914,6 +921,7 @@ fn main() {
             if let Ipc::PinFile(f) = &m { app.pin_file(f); return; }
             if let Ipc::EditFile(f) = &m { if std::path::Path::new(f).is_file() { capture::edit_file(f.clone()); } return; }
             if let Ipc::Record = m { app.toggle_recording(); return; }
+            if let Ipc::Timer(min) = m { app.start_timer(min); return; }
             if let Ipc::WidEdit(lock) = m { if app.lock.is_none() { app.start_widedit(lock); } return; }
             if let Ipc::Capture(video, screen, edit) = m { if app.lock.is_none() { app.start_capture(video, screen, edit); } return; }
             // (Mod+A: away until touched, or there again; as the shell's status toggle)
@@ -943,6 +951,7 @@ fn main() {
     // the clock and the numbers every second; notifications that run out
     ev.handle().insert_source(Timer::immediate(), |_, _, app: &mut App| {
         app.stats.sample();
+        app.timer_tick();
         // the shell's colours changed (a new wallpaper, style or colour theme): everything again
         let stamp = palette::stamp();
         if stamp != app.palette_stamp {
@@ -1665,7 +1674,8 @@ impl App {
             tab: 0, clips: Vec::new(), info: Vec::new(), disks: Vec::new(), pings: Vec::new(), ping_feed: Arc::new(AtomicBool::new(false)), hold: None, hint: None, month: 0,
             net: netpage::State::default(), net_data: netpage::Data::default(), net_feed: Arc::new(AtomicBool::new(false)), net_hits: std::cell::RefCell::new(Vec::new()), net_hover: None,
             mp_tab: 0, mp_player: mediapage::Player::default(), mp_sound: sound::Data::default(), mp_eq: mediapage::Eq::default(), mp_out_open: false, mp_feed: Arc::new(AtomicBool::new(false)),
-            mp_hits: std::cell::RefCell::new(Vec::new()), mp_hover: None, mp_tone: None , wb_back: 0, wb_data: serde_json::Value::Null, wb_hits: Default::default(), wb_hover: None });
+            mp_hits: std::cell::RefCell::new(Vec::new()), mp_hover: None, mp_tone: None , wb_back: 0, wb_data: serde_json::Value::Null, wb_hits: Default::default(), wb_hover: None,
+            tl: Default::default(), tl_notes: Vec::new(), tl_hover: None, tl_hits: Default::default() });
         self.hub_feed.store(false, Ordering::Relaxed);
         self.hub_feed = Arc::new(AtomicBool::new(true));
         hub::watch(self.hub_tx.clone(), self.hub_feed.clone());
@@ -1736,7 +1746,7 @@ impl App {
         let mv = (h.tab == 6).then(|| mediapage::View { media: &self.media, pos: mpos.min(if self.media.len > 0.0 { self.media.len } else { f64::MAX }), art: self.media_art.as_ref().map(|a| &a.1),
             tone: h.mp_tone.as_ref().map_or(self.painter.colors.accent, |t| t.1), player: &h.mp_player, sound: &h.mp_sound, eq: &h.mp_eq, tab: h.mp_tab, lyrics: &self.lyrics, line: mline,
             levels: &self.levels, balance: mbal, out_open: h.mp_out_open, hover: h.mp_hover.as_ref() });
-        let view = cc::View { well: (h.tab == 7).then_some((&h.wb_data, h.wb_back, &self.app_names[..], h.wb_hover, &h.wb_hits)), media: mv.map(|m| (m, &h.mp_hits)), net: (h.tab == 5).then_some((&h.net_data, &h.net, &h.net_hits, h.net_hover.as_ref())), month: h.month, hold: level, hint, data: &self.hub_data, dnd: self.dnd, hover: h.hover, drag: h.drag, brightness: self.brightness.unwrap_or(0.5), avatar: self.avatar.as_ref(), user: &user, date: &date, uptime: &h.uptime, layout: &layout, tab: h.tab, extra, gaming: &gaming, awake: self.awake, night: nightlight::NightLight::enabled(), recording: self.recording.as_ref().map(|(_, t)| t.elapsed().as_secs()) };
+        let view = cc::View { tools: (h.tab == 8).then_some((&h.tl, self.timer, &h.tl_notes[..], h.tl_hover, &h.tl_hits)), well: (h.tab == 7).then_some((&h.wb_data, h.wb_back, &self.app_names[..], h.wb_hover, &h.wb_hits)), media: mv.map(|m| (m, &h.mp_hits)), net: (h.tab == 5).then_some((&h.net_data, &h.net, &h.net_hits, h.net_hover.as_ref())), month: h.month, hold: level, hint, data: &self.hub_data, dnd: self.dnd, hover: h.hover, drag: h.drag, brightness: self.brightness.unwrap_or(0.5), avatar: self.avatar.as_ref(), user: &user, date: &date, uptime: &h.uptime, layout: &layout, tab: h.tab, extra, gaming: &gaming, awake: self.awake, night: nightlight::NightLight::enabled(), recording: self.recording.as_ref().map(|(_, t)| t.elapsed().as_secs()) };
         h.hits = cc::paint(&mut self.painter, canvas, w as u32, hh as u32, sc as f32, progress, &view);
         let s = h.p.layer.wl_surface();
         s.set_buffer_scale(sc);
@@ -1763,6 +1773,7 @@ impl App {
             1 => { h.clips = cc::clips(); if h.info.is_empty() { h.info = cc::info(); } }
             2 => { h.disks = cc::disks(); }
             4 => { if h.info.is_empty() { h.info = cc::info(); } }
+            8 => { h.tl_notes = toolspage::notes(); if h.tl.sel.is_none() { h.tl.sel = h.tl_notes.first().map(|n| n.id.clone()); } }
             _ => {}
         }
         // (pinging only while Monitor shows)
@@ -2723,6 +2734,86 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    // ── Tools: the timer, notes, the converter ──
+
+    fn start_timer(&mut self, min: u32) {
+        if min == 0 { return; }
+        self.timer = toolspage::Timer { total: min as u64 * 60, remaining: min as u64 * 60, timing: true };
+        self.draw_hub();
+    }
+
+    /// a second gone: the timer counts down; done, a notification (and its sound)
+    fn timer_tick(&mut self) {
+        if !self.timer.timing || self.timer.remaining == 0 { return; }
+        self.timer.remaining -= 1;
+        if self.timer.remaining == 0 {
+            self.timer.timing = false;
+            let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "-u", "critical", "Timer done", &format!("{} min are up", (self.timer.total as f64 / 60.0).round())]).spawn();
+        }
+        if self.hub.as_ref().is_some_and(|h| h.tab == 8) { self.draw_hub(); }
+    }
+
+    fn press_tools(&mut self, hit: toolspage::Hit) {
+        use toolspage::Hit::*;
+        let Some(h) = &mut self.hub else { return };
+        // (a click elsewhere: writing in a note or the amount stops)
+        if hit != Editor { h.tl.editing = false; }
+        if hit != Amount { h.tl.amount_on = false; }
+        match hit {
+            Preset(m) => { let m = m; self.start_timer(m); return; }
+            Less => h.tl.custom = h.tl.custom.saturating_sub(5).max(1),
+            More => h.tl.custom = (h.tl.custom + 5).min(600),
+            Start => { let m = h.tl.custom; self.start_timer(m); return; }
+            Pause => { if self.timer.remaining == 0 { self.timer = Default::default(); } else { self.timer.timing = !self.timer.timing; } }
+            NewNote => { let id = toolspage::create(); h.tl_notes = toolspage::notes(); h.tl.sel = Some(id); h.tl.editing = true; h.tl.cursor = 0; }
+            Note(i) => { if let Some(n) = h.tl_notes.get(i) { h.tl.sel = Some(n.id.clone()); h.tl.cursor = n.content.chars().count(); } }
+            Editor => { if !h.tl.editing { h.tl.editing = true; if let Some(n) = h.tl.sel.as_ref().and_then(|id| h.tl_notes.iter().find(|n| &n.id == id)) { h.tl.cursor = n.content.chars().count(); } } }
+            Pin => { if let Some(id) = h.tl.sel.clone() { toolspage::toggle_pin(&id); h.tl_notes = toolspage::notes(); } }
+            Delete => { if let Some(id) = h.tl.sel.take() { toolspage::remove(&id); h.tl_notes = toolspage::notes(); h.tl.sel = h.tl_notes.first().map(|n| n.id.clone()); } }
+            Kind(k) => { h.tl.kind = k; h.tl.from = 0; h.tl.to = 1; }
+            From(i) => h.tl.from = i,
+            To(i) => h.tl.to = i,
+            Amount => h.tl.amount_on = true,
+        }
+        self.draw_hub();
+    }
+
+    /// typing in a note (saved as you type) or in the converter's amount
+    fn tools_key(&mut self, e: &KeyEvent) {
+        let Some(h) = &mut self.hub else { return };
+        let t = e.utf8.clone().unwrap_or_default();
+        let printable = !t.is_empty() && t.chars().all(|c| !c.is_control());
+        if h.tl.amount_on {
+            match e.keysym {
+                Keysym::Escape | Keysym::Return | Keysym::KP_Enter => h.tl.amount_on = false,
+                Keysym::BackSpace => { h.tl.amount.pop(); }
+                _ => if printable && t.chars().all(|c| c.is_ascii_digit() || ".,-eE".contains(c)) && h.tl.amount.len() < 24 { h.tl.amount.push_str(&t); },
+            }
+            self.draw_hub();
+            return;
+        }
+        let Some(id) = h.tl.sel.clone() else { return };
+        let Some(n) = h.tl_notes.iter_mut().find(|n| n.id == id) else { return };
+        let mut chars: Vec<char> = n.content.chars().collect();
+        let cur = h.tl.cursor.min(chars.len());
+        let mut cur2 = cur;
+        match e.keysym {
+            Keysym::Escape => { h.tl.editing = false; self.draw_hub(); return; }
+            Keysym::BackSpace => { if cur > 0 { chars.remove(cur - 1); cur2 = cur - 1; } }
+            Keysym::Delete => { if cur < chars.len() { chars.remove(cur); } }
+            Keysym::Left => cur2 = cur.saturating_sub(1),
+            Keysym::Right => cur2 = (cur + 1).min(chars.len()),
+            Keysym::Home => { while cur2 > 0 && chars[cur2 - 1] != '\n' { cur2 -= 1; } }
+            Keysym::End => { while cur2 < chars.len() && chars[cur2] != '\n' { cur2 += 1; } }
+            Keysym::Return | Keysym::KP_Enter => { chars.insert(cur, '\n'); cur2 = cur + 1; }
+            _ => if printable && chars.len() < 20000 { for (k, ch) in t.chars().enumerate() { chars.insert(cur + k, ch); } cur2 = cur + t.chars().count(); } else { return },
+        }
+        let text: String = chars.into_iter().collect();
+        if text != n.content { n.content = text.clone(); toolspage::set_content(&id, &text); }
+        h.tl.cursor = cur2;
+        self.draw_hub();
     }
 
     // ── pinned screenshots ──
@@ -3953,6 +4044,7 @@ impl KeyboardHandler for App {
         else if self.settings_win.as_ref().is_some_and(|w| w.p.closing.is_none()) { self.settings_key(&e); }
         else if self.appimg_win.as_ref().is_some_and(|w| w.p.closing.is_none()) { if e.keysym == Keysym::Escape { if let Some(w) = &mut self.appimg_win { if w.st.confirm.take().is_none() { self.close_appimages(); } else { self.draw_appimages(); } } } }
         else if self.hub.as_ref().is_some_and(|h| h.tab == 5 && h.net.asking && h.net.open.is_some()) { self.net_key(&e); }
+        else if self.hub.as_ref().is_some_and(|h| h.tab == 8 && (h.tl.editing || h.tl.amount_on)) { self.tools_key(&e); }
         else if e.keysym == Keysym::Escape { self.close_hub(); self.close_menu(); self.close_settings(); self.close_notes(); self.close_sys(); self.close_sound(); }
     }
     fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
@@ -3960,6 +4052,7 @@ impl KeyboardHandler for App {
         else if self.picker.is_some() { self.picker_key(&e); }
         else if self.launcher.is_some() { self.launcher_key(&e); }
         else if self.settings_win.as_ref().is_some_and(|w| w.p.closing.is_none()) && e.keysym == Keysym::BackSpace { self.settings_key(&e); }
+        else if self.hub.as_ref().is_some_and(|h| h.tab == 8 && (h.tl.editing || h.tl.amount_on)) { self.tools_key(&e); }
     }
     fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: KeyEvent) {}
     fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, m: Modifiers, _: RawModifiers, _: u32) { self.ctrl = m.ctrl; self.mods4 = [m.logo, m.ctrl, m.alt, m.shift]; }
@@ -4068,6 +4161,13 @@ impl PointerHandler for App {
                         if let Some(i) = self.menu_row(y) {
                             if let (Some(m), Some(tx)) = (&self.menu, &self.tray_ev) { let _ = tx.send(tray::Ev::Click { key: m.key.clone(), id: m.entries[i].id }); }
                             self.close_menu();
+                        }
+                    }
+                    else if on_hub && self.hub.as_ref().is_some_and(|h| h.tab == 8) {
+                        let hit = self.hub.as_ref().and_then(|h| h.tl_hits.borrow().iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4));
+                        match hit {
+                            Some(t) => self.press_tools(t),
+                            None => { if let Some(h) = &mut self.hub { h.tl.editing = false; h.tl.amount_on = false; } if let Some(hit) = self.hub_hit(x, y) { self.press_hub(hit, x); } else { self.draw_hub(); } }
                         }
                     }
                     else if on_hub && self.hub.as_ref().is_some_and(|h| h.tab == 7) {
@@ -4206,6 +4306,10 @@ impl PointerHandler for App {
                 }
                 PointerEventKind::Motion { .. } | PointerEventKind::Enter { .. } => {
                     if let Some((i, x0, _)) = self.task_drag { if self.bars.iter().any(|b| b.layer.wl_surface().id() == id) { self.task_drag = Some((i, x0, (x - x0) as f32)); self.redraw_bars(); continue; } }
+                    if on_hub && self.hub.as_ref().is_some_and(|h| h.tab == 8) {
+                        let hit = self.hub.as_ref().and_then(|h| h.tl_hits.borrow().iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4));
+                        if let Some(h) = &mut self.hub { if h.tl_hover != hit { h.tl_hover = hit; self.draw_hub(); } }
+                    }
                     if on_hub && self.hub.as_ref().is_some_and(|h| h.tab == 7) {
                         let hit = self.hub.as_ref().and_then(|h| h.wb_hits.borrow().iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4));
                         if let Some(h) = &mut self.hub { if h.wb_hover != hit { h.wb_hover = hit; self.draw_hub(); } }
