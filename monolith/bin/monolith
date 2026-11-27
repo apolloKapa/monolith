@@ -332,6 +332,22 @@ case "$1" in
         # (the native shell has no capture overlay: niri's own screenshot tool, Hyprland's grim and slurp)
         if native_up; then
             case " $* " in *" --full "*) full=1 ;; *) full=0 ;; esac
+            # --edit: the shot opened in an editor (Settings → Screenshots → Editor; Monolith's own
+            # isn't in the native shell yet: Satty, else Swappy), saved and copied from there
+            case " $* " in *" --edit "*)
+                ed=$("$(native_bin)" get capture.editor | tr -d '"')
+                case "$ed" in satty|swappy) ;; *) ed=$(command -v satty >/dev/null && echo satty || { command -v swappy >/dev/null && echo swappy; }) ;; esac
+                if [ -n "$ed" ] && command -v grim >/dev/null; then
+                    mkdir -p "$shots"
+                    tmp=$(mktemp --suffix=.png "${XDG_RUNTIME_DIR:-/tmp}/monolith-shot-XXXXXX") || exit 1
+                    if [ $full = 1 ]; then grim "$tmp"; else area=$(slurp) || { rm -f "$tmp"; exit 0; }; grim -g "$area" "$tmp"; fi
+                    out="$shots/Screenshot from $(date '+%Y-%m-%d %H-%M-%S').png"
+                    if [ "$ed" = satty ]; then satty --filename "$tmp" --output-filename "$out" --copy-command wl-copy --early-exit
+                    else swappy -f "$tmp" -o "$out"; fi
+                    rm -f "$tmp"
+                    exit
+                fi ;;
+            esac
             if ! on_hyprland; then [ $full = 1 ] && exec niri msg action screenshot-screen; exec niri msg action screenshot; fi
             mkdir -p "$shots"; f="$shots/Screenshot from $(date '+%Y-%m-%d %H-%M-%S').png"
             if [ $full = 1 ]; then grim "$f"; else area=$(slurp) || exit 0; grim -g "$area" "$f"; fi
