@@ -425,3 +425,333 @@ mod exec_tests {
         assert_eq!(exec_argv("   "), Vec::<String>::new());
     }
 }
+
+// ── the app launcher as the shell's search page (hub/SearchPage.qml) ──
+// The search field with its hints, the favourites (above, below, or a column beside), and the apps:
+// a grid of icons while nothing's typed (Settings → Launcher → Grid), a list of rows once you type.
+// `>` runs a command in your terminal, `:` finds emojis, `/` or `~` files, and sums are worked out.
+
+/// a favourite's hit: its app's index plus this
+pub const FAV_BASE: usize = 1_000_000;
+const LPAD: f32 = 11.0;
+const LFIELD: f32 = 45.0;
+const LGAP: f32 = 9.0;
+const LROW: f32 = 52.0;
+const GRID_H: f32 = 92.0;
+const FAV_CELL: f32 = 88.0;
+
+#[derive(Clone, Debug)]
+pub struct Lay {
+    pub w: u32, pub h: u32, page_w: f32, page_h: f32,
+    pub grid: bool, pub cols: usize, place: String, fav_cols: usize,
+    /// the favourites, as indexes into the apps
+    pub favs: Vec<usize>,
+}
+
+impl Lay {
+    pub fn new(apps: &[Entry]) -> Lay {
+        let v = crate::prefs::load();
+        let s = &v["search"];
+        let n = |k: &str, d: f64| s[k].as_f64().unwrap_or(d);
+        let page_w = n("width", 640.0).clamp(400.0, 1400.0) as f32;
+        let rows = n("rows", 7.0).clamp(1.0, 30.0) as usize;
+        let grid = s["grid"].as_bool() == Some(true);
+        let cols = n("gridColumns", 6.0).clamp(3.0, 12.0) as usize;
+        let place = s["favPlace"].as_str().filter(|p| ["top", "bottom", "left", "right"].contains(p)).unwrap_or("top").to_string();
+        let side = place == "left" || place == "right";
+        let fav_cols = (if side { n("favSideColumns", 2.0) } else { n("favColumns", 6.0) }).clamp(1.0, 12.0) as usize;
+        let favs: Vec<usize> = if s["showFavorites"].as_bool() == Some(false) { Vec::new() } else {
+            s["favorites"].as_array().into_iter().flatten().filter_map(|x| x.as_str())
+                .filter_map(|id| apps.iter().position(|a| a.id == id || a.id == id.trim_end_matches(".desktop"))).collect()
+        };
+        let mut l = Lay { w: 0, h: 0, page_w, page_h: 0.0, grid, cols, place, fav_cols, favs };
+        let fav_block = l.fav_block();
+        let list_h = if grid { (rows as f32 * GRID_H).min(apps.len().div_ceil(cols).max(1) as f32 * GRID_H) } else { rows.min(apps.len()).max(1) as f32 * LROW };
+        let fixed = n("height", 0.0) as f32;
+        l.page_h = if fixed > 0.0 { fixed } else if side { list_h.max(fav_block) } else { fav_block + list_h };
+        l.w = (page_w + 2.0 * LPAD).round() as u32;
+        l.h = (LPAD + LFIELD + LGAP + l.page_h + LPAD).round() as u32;
+        l
+    }
+    fn side(&self) -> bool { self.place == "left" || self.place == "right" }
+    fn side_w(&self) -> f32 { self.fav_cols as f32 * FAV_CELL }
+    fn fav_block(&self) -> f32 { if self.favs.is_empty() { 0.0 } else { self.favs.len().div_ceil(self.fav_cols) as f32 * FAV_CELL - 4.0 + 12.0 } }
+    /// the favourites' box and the apps' box, in the page (x, y, w, h)
+    fn boxes(&self) -> ((f32, f32, f32, f32), (f32, f32, f32, f32)) {
+        let (pw, ph) = (self.page_w, self.page_h);
+        if self.favs.is_empty() { return ((0.0, 0.0, 0.0, 0.0), (0.0, 0.0, pw, ph)); }
+        let (sw, fb) = (self.side_w(), self.fav_block());
+        match self.place.as_str() {
+            "left" => ((0.0, 0.0, sw, ph), (sw + 8.0, 0.0, pw - sw - 8.0, ph)),
+            "right" => ((pw - sw, 0.0, sw, ph), (0.0, 0.0, pw - sw - 8.0, ph)),
+            "bottom" => ((0.0, ph - fb, pw, fb), (0.0, 0.0, pw, ph - fb)),
+            _ => ((0.0, 0.0, pw, fb), (0.0, fb, pw, ph - fb)),
+        }
+    }
+    /// rows of the list that fit, and rows of the grid
+    pub fn list_rows(&self) -> usize { ((self.boxes().1 .3 / LROW).floor() as usize).max(1) }
+    pub fn grid_rows(&self) -> usize { ((self.boxes().1 .3 / GRID_H).floor() as usize).max(1) }
+}
+
+/// the apps in their order (the ones you open most first, unless ranking is off), the hidden ones left out
+pub fn rank_apps(apps: &mut Vec<Entry>) {
+    let v = crate::prefs::load();
+    let hidden: HashSet<String> = v["search"]["hidden"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(|s| s.trim_end_matches(".desktop").to_string())).collect();
+    apps.retain(|a| !hidden.contains(&a.id));
+    if v["search"]["ranking"].as_bool() == Some(false) { return; }
+    let uses = |a: &Entry| v["launches"][a.id.replace('.', "_")].as_f64().unwrap_or(0.0) as i64;
+    apps.sort_by(|a, b| uses(b).cmp(&uses(a)).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+}
+
+/// an app opened from the launcher: counted, for its place in the order
+pub fn count_launch(e: &Entry) {
+    if e.id.is_empty() || !matches!(e.act, Do::Run { .. }) { return; }
+    let k = format!("launches.{}", e.id.replace('.', "_"));
+    let n = crate::settings::get(&k).as_f64().unwrap_or(0.0);
+    crate::settings::write(&k, (n + 1.0).into());
+}
+
+/// what was typed: the matching apps (indexes into the first `base` of `apps`), or after them the
+/// command, emojis, files or the sum's answer, added to `apps` for as long as they're shown
+pub fn query_apps(apps: &mut Vec<Entry>, base: usize, emojis: &mut Option<Vec<Entry>>, q: &str) -> Vec<usize> {
+    apps.truncate(base);
+    let t = q.trim();
+    let mk = |name: String, sub: String, g: &str, act: Do| Entry { id: String::new(), name, sub, keywords: String::new(), icon: String::new(), glyph: Some((crate::glyphs::icon(g).to_string(), 1)), act };
+    if let Some(cmd) = t.strip_prefix('>') {
+        let cmd = cmd.trim().to_string();
+        let act = if cmd.is_empty() { Do::Nothing } else {
+            let mut a = vec!["setsid".to_string(), "-f".into()];
+            a.extend(terminal_argv());
+            a.extend(["sh".into(), "-c".into(), "eval \"$1\"; exec \"${SHELL:-sh}\"".into(), "_".into(), cmd.clone()]);
+            Do::Cmd(a)
+        };
+        apps.push(mk(if cmd.is_empty() { "Type a command".into() } else { cmd }, "Run in a terminal".into(), "terminal", act));
+        return vec![base];
+    }
+    if let Some(e) = t.strip_prefix(':') {
+        let list = emojis.get_or_insert_with(emoji);
+        let e = e.trim().trim_end_matches(':');
+        let hits: Vec<usize> = search(list, e).into_iter().take(60).collect();
+        for i in hits { let mut x = list[i].clone(); x.sub = "Enter copies".into(); apps.push(x); }
+        return (base..apps.len()).collect();
+    }
+    if t.starts_with('/') || t.starts_with('~') {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let path = if let Some(r) = t.strip_prefix('~') { format!("{home}{r}") } else { t.to_string() };
+        let mut found: Vec<String> = Vec::new();
+        let p = std::path::Path::new(&path);
+        if p.is_dir() {
+            if let Ok(rd) = std::fs::read_dir(p) {
+                let mut names: Vec<(String, bool)> = rd.flatten().map(|f| (f.file_name().to_string_lossy().to_string(), f.path().is_dir())).collect();
+                names.sort_by_key(|n| n.0.to_lowercase());
+                for (n, d) in names.into_iter().take(40) { found.push(format!("{}/{n}{}", path.trim_end_matches('/'), if d { "/" } else { "" })); }
+            }
+        } else if let (Some(dir), Some(b)) = (p.parent(), p.file_name()) {
+            let b = b.to_string_lossy().to_lowercase();
+            let mut stack = vec![(dir.to_path_buf(), 0)];
+            while let Some((d, depth)) = stack.pop() {
+                let Ok(rd) = std::fs::read_dir(&d) else { continue };
+                for f in rd.flatten() {
+                    let name = f.file_name().to_string_lossy().to_string();
+                    if name.starts_with('.') { continue; }
+                    let is_dir = f.path().is_dir();
+                    if name.to_lowercase().contains(&b) { found.push(format!("{}{}", f.path().display(), if is_dir { "/" } else { "" })); }
+                    if is_dir && depth < 2 { stack.push((f.path(), depth + 1)); }
+                    if found.len() >= 40 { break; }
+                }
+                if found.len() >= 40 { break; }
+            }
+        }
+        for f in found {
+            let name = f.trim_end_matches('/').rsplit('/').next().unwrap_or("").to_string();
+            let sub = f.replacen(&home, "~", 1);
+            let icon = if f.ends_with('/') { "folder" } else { "draft" };
+            apps.push(mk(name, sub, icon, Do::Cmd(vec!["xdg-open".into(), f.trim_end_matches('/').to_string()])));
+        }
+        return (base..apps.len()).collect();
+    }
+    let mut out = Vec::new();
+    if let Some(r) = calc(t) { apps.push(mk(r.clone(), "Copy the result".into(), "calculate", Do::Copy(r))); out.push(base); }
+    out.extend(search(&apps[..base], t));
+    out
+}
+
+/// a sum typed in the launcher ("12*4+2", "2^10", "15%4"), worked out; None when it isn't one
+fn calc(q: &str) -> Option<String> {
+    if q.is_empty() || !q.chars().all(|c| c.is_ascii_digit() || " +-*/().,%^".contains(c)) || !q.chars().any(|c| "+-*/%^".contains(c)) { return None; }
+    let s: Vec<char> = q.replace(',', ".").chars().filter(|c| !c.is_whitespace()).collect();
+    fn expr(s: &[char], i: &mut usize) -> Option<f64> {
+        let mut v = term(s, i)?;
+        while *i < s.len() && (s[*i] == '+' || s[*i] == '-') { let o = s[*i]; *i += 1; let r = term(s, i)?; v = if o == '+' { v + r } else { v - r }; }
+        Some(v)
+    }
+    fn term(s: &[char], i: &mut usize) -> Option<f64> {
+        let mut v = power(s, i)?;
+        while *i < s.len() && "*/%".contains(s[*i]) { let o = s[*i]; *i += 1; let r = power(s, i)?; v = match o { '*' => v * r, '/' => v / r, _ => v % r }; }
+        Some(v)
+    }
+    fn power(s: &[char], i: &mut usize) -> Option<f64> {
+        let b = unary(s, i)?;
+        if *i < s.len() && s[*i] == '^' { *i += 1; let e = power(s, i)?; return Some(b.powf(e)); }
+        Some(b)
+    }
+    fn unary(s: &[char], i: &mut usize) -> Option<f64> {
+        if *i < s.len() && s[*i] == '-' { *i += 1; return Some(-unary(s, i)?); }
+        if *i < s.len() && s[*i] == '+' { *i += 1; return unary(s, i); }
+        if *i < s.len() && s[*i] == '(' { *i += 1; let v = expr(s, i)?; if *i < s.len() && s[*i] == ')' { *i += 1; } return Some(v); }
+        let st = *i;
+        while *i < s.len() && (s[*i].is_ascii_digit() || s[*i] == '.') { *i += 1; }
+        s[st..*i].iter().collect::<String>().parse().ok()
+    }
+    let mut i = 0;
+    let v = expr(&s, &mut i)?;
+    if i != s.len() || !v.is_finite() { return None; }
+    let r = (v * 1e10).round() / 1e10;
+    Some(if r.fract() == 0.0 && r.abs() < 1e15 { format!("{}", r as i64) } else { format!("{r}") })
+}
+
+pub struct AppsView<'a> {
+    pub apps: &'a [Entry],
+    pub results: &'a [usize],
+    pub query: &'a str,
+    pub sel: usize,
+    /// the selection shown in the grid (once the arrows moved it)
+    pub keyed: bool,
+    pub top: usize,
+    pub hover: Option<usize>,
+    pub lay: &'a Lay,
+}
+
+fn cut_to(p: &mut Painter, t: &str, px: f32, room: f32) -> String {
+    let mut t = t.to_string();
+    if p.width(&t, px) <= room { return t; }
+    while t.chars().count() > 1 && p.width(&format!("{t}…"), px) > room { t.pop(); }
+    format!("{}…", t.trim_end())
+}
+
+/// an app's icon, centred at (cx, cy), `px` across; a letter tile without one
+fn app_icon(p: &mut Painter, icons: &mut crate::icons::Icons, pm: &mut PixmapMut, e: &Entry, cx: f32, cy: f32, px: f32, s: f32) {
+    let isz = px.round() as u32;
+    if let Some((g, k)) = &e.glyph {
+        let size = if *k == 2 { px * 0.9 } else { px * 0.8 };
+        let g: String = if *k == 2 { g.chars().take(1).collect() } else { g.clone() };
+        let w = p.width_k(&g, size, *k);
+        let col = if *k == 1 { p.colors.accent } else { p.colors.text };
+        p.text_k(pm, &g, cx - w / 2.0, cy, size, col, *k);
+    } else if let Some(ic) = (!e.icon.is_empty()).then(|| icons.get(&e.icon, isz)).flatten() {
+        crate::draw::blit_over(pm, ic, (cx - px / 2.0).round() as i32, (cy - px / 2.0).round() as i32, None);
+    } else {
+        Painter::pill(pm, cx - px / 2.0, cy - px / 2.0, px, px, px * 0.3, tint(&e.name));
+        let letter: String = e.name.chars().next().map(|ch| ch.to_uppercase().collect()).unwrap_or_default();
+        let lw = p.width(&letter, px * 0.45);
+        p.text(pm, &letter, cx - lw / 2.0, cy, px * 0.45, c(29, 26, 46, 255), false);
+    }
+    let _ = s;
+}
+
+/// the launcher; returns each thing's box (logical) and what it is (a result's place, or a favourite: FAV_BASE + its app)
+pub fn paint_apps(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8], w: u32, h: u32, s: f32, progress: f32, v: &AppsView) -> Vec<(f32, f32, f32, f32, usize)> {
+    canvas.fill(0);
+    let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
+    let (text, dim) = (p.colors.text, p.colors.dim);
+    // (the shell's colours: the card with its outline, the field and a pointed-at tile in the
+    // high container, the chosen row in the selected colour, icon boxes in the control colour)
+    let hi = p.colors.m("surface_container_high", (40, 40, 46), 1.0);
+    let sel_col = p.colors.m("secondary_container", (79, 79, 79), 1.0);
+    let control = p.colors.m("surface_container_highest", (42, 42, 42), 1.0);
+    let (wf, hf) = (w as f32, h as f32);
+    let dy = (1.0 - progress) * 14.0 * s;
+    let edge = { let (ow, oc) = crate::draw::outline(text, p.colors.accent); if ow > 0.0 { oc } else { p.colors.hair } };
+    crate::cc::edged(&mut pm, 0.0, dy / s, wf / s, (hf - dy) / s, 16.0, s, p.colors.card(), edge);
+    let mut hits = Vec::new();
+
+    // the search field, its hints while it's empty
+    let (fx, fy, fw) = (LPAD * s, dy + LPAD * s, wf - 2.0 * LPAD * s);
+    Painter::pill(&mut pm, fx, fy, fw, LFIELD * s, 12.0 * s, hi);
+    let mid = fy + LFIELD * s / 2.0;
+    crate::cc::glyph_f(p, &mut pm, "search", fx + 26.0 * s, mid, 20.0, p.colors.accent, s, false);
+    let tx = fx + 46.0 * s;
+    let end = if v.query.is_empty() { p.text(&mut pm, "Search apps   ·   > run   ·   : emoji   ·   / files", tx, mid, 16.0 * s, dim, false); tx - 3.0 * s }
+              else { p.text(&mut pm, v.query, tx, mid, 16.0 * s, text, false) };
+    Painter::pill(&mut pm, end + 1.0 * s, mid - 10.0 * s, 2.0 * s, 20.0 * s, 1.0 * s, p.colors.accent);
+
+    let (px0, py0) = (LPAD * s, dy + (LPAD + LFIELD + LGAP) * s);
+    let (fb, ab) = v.lay.boxes();
+    let fav_ids: HashSet<usize> = v.lay.favs.iter().copied().collect();
+
+    // the favourites, and the line between them and the apps
+    if !v.lay.favs.is_empty() {
+        let cw = fb.2 / v.lay.fav_cols as f32;
+        for (k, &ai) in v.lay.favs.iter().enumerate() {
+            let (col, row) = (k % v.lay.fav_cols, k / v.lay.fav_cols);
+            let (tx, ty) = (fb.0 + col as f32 * cw, fb.1 + row as f32 * FAV_CELL);
+            if ty + 60.0 > fb.1 + fb.3 { break; }
+            let (x, y, tw) = (px0 + tx * s, py0 + ty * s, (cw - 4.0) * s);
+            if v.hover == Some(FAV_BASE + ai) { Painter::pill(&mut pm, x, y, tw, 84.0 * s, 12.0 * s, hi); }
+            let e = &v.apps[ai];
+            app_icon(p, icons, &mut pm, e, x + tw / 2.0, y + 31.5 * s, 40.0 * s, s);
+            let name = cut_to(p, &e.name, 11.5 * s, tw - 8.0 * s);
+            let nw = p.width(&name, 11.5 * s);
+            p.text(&mut pm, &name, x + (tw - nw) / 2.0, y + 66.0 * s, 11.5 * s, text, false);
+            hits.push((tx + LPAD, ty + LPAD + LFIELD + LGAP, cw - 4.0, 84.0, FAV_BASE + ai));
+        }
+        let line = p.colors.hair;
+        let (lx, ly, lw, lh) = match v.lay.place.as_str() {
+            "left" => (fb.0 + fb.2 - 4.0, fb.1, 1.0, fb.3),
+            "right" => (fb.0 + 3.0, fb.1, 1.0, fb.3),
+            "bottom" => (fb.0, fb.1 + 5.0, fb.2, 1.0),
+            _ => (fb.0, fb.1 + fb.3 - 6.0, fb.2, 1.0),
+        };
+        Painter::pill(&mut pm, px0 + lx * s, py0 + ly * s, (lw * s).max(1.0), (lh * s).max(1.0), 0.0, line);
+    }
+
+    // the apps: a grid while nothing's typed (when it's on), else the list
+    let (ax, ay, aw, ah) = (px0 + ab.0 * s, py0 + ab.1 * s, ab.2 * s, ab.3 * s);
+    if v.lay.grid && v.query.trim().is_empty() {
+        let cols = v.lay.cols;
+        let cw = aw / cols as f32;
+        for (k, &i) in v.results.iter().enumerate().skip(v.top * cols) {
+            let rk = k / cols - v.top;
+            let (x, y) = (ax + (k % cols) as f32 * cw, ay + rk as f32 * GRID_H * s);
+            if y + 70.0 * s > ay + ah { break; }
+            let tw = cw - 4.0 * s;
+            if v.hover == Some(k) { Painter::pill(&mut pm, x, y, tw, 88.0 * s, 12.0 * s, hi); }
+            else if v.keyed && v.sel == k { Painter::pill(&mut pm, x, y, tw, 88.0 * s, 12.0 * s, sel_col); }
+            let e = &v.apps[i];
+            app_icon(p, icons, &mut pm, e, x + tw / 2.0, y + 33.5 * s, 40.0 * s, s);
+            let name = cut_to(p, &e.name, 11.5 * s, tw - 8.0 * s);
+            let nw = p.width(&name, 11.5 * s);
+            p.text(&mut pm, &name, x + (tw - nw) / 2.0, y + 68.0 * s, 11.5 * s, text, false);
+            hits.push((x / s, (y - dy) / s, tw / s, 88.0, k));
+        }
+    } else {
+        let rows = v.lay.list_rows();
+        for (k, &i) in v.results.iter().enumerate().skip(v.top).take(rows) {
+            let e = &v.apps[i];
+            let ry = ay + (k - v.top) as f32 * LROW * s;
+            if k == v.sel { Painter::pill(&mut pm, ax, ry, aw, LROW * s, 14.0 * s, sel_col); }
+            else if v.hover == Some(k) { Painter::pill(&mut pm, ax, ry, aw, LROW * s, 14.0 * s, hi); }
+            let rm = ry + LROW * s / 2.0;
+            Painter::pill(&mut pm, ax + 8.0 * s, rm - 18.0 * s, 36.0 * s, 36.0 * s, 10.0 * s, control);
+            app_icon(p, icons, &mut pm, e, ax + 26.0 * s, rm, if e.glyph.is_some() { 26.0 * s } else { 24.0 * s }, s);
+            let tx = ax + 56.0 * s;
+            let room = aw - 56.0 * s - 38.0 * s;
+            let name = cut_to(p, &e.name, 14.0 * s, room);
+            if e.sub.is_empty() { p.text(&mut pm, &name, tx, rm, 14.0 * s, text, false); }
+            else {
+                p.text(&mut pm, &name, tx, rm - 8.0 * s, 14.0 * s, text, false);
+                let sb = cut_to(p, &e.sub, 12.0 * s, room + 24.0 * s);
+                p.text(&mut pm, &sb, tx, rm + 10.0 * s, 12.0 * s, dim, false);
+            }
+            if i < v.apps.len() && fav_ids.contains(&i) { crate::cc::glyph_f(p, &mut pm, "star", ax + aw - 22.0 * s, rm, 16.0, p.colors.accent, s, true); }
+            hits.push((ax / s, (ry - dy) / s, aw / s, LROW, k));
+        }
+        if v.results.is_empty() { p.text(&mut pm, "Nothing matches that", ax + 14.0 * s, ay + 26.0 * s, 13.5 * s, dim, false); }
+    }
+
+    if progress < 0.999 {
+        let k = (progress.clamp(0.0, 1.0) * 255.0) as u32;
+        for b in pm.data_mut().iter_mut() { *b = (*b as u32 * k / 255) as u8; }
+    }
+    hits
+}

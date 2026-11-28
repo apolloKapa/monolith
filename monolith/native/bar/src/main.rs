@@ -531,7 +531,11 @@ struct MenuWin { p: Panel, key: String, entries: Vec<tray::Entry>, rows: Vec<(f3
 
 struct LauncherWin { p: Panel, kind: launcher::Kind, icons: icons::Icons, apps: Vec<launcher::Entry>, results: Vec<usize>, query: String, sel: usize, top: usize, hover: Option<usize>, rows: Vec<(f32, f32, f32, f32, usize)>,
     /// Desktop mode's start menu (the app search in its place)
-    start: Option<startmenu::Start> }
+    start: Option<startmenu::Start>,
+    /// the app launcher laid out as the shell's search page (favourites, the grid); how many of
+    /// `apps` are apps (after them: a command, emojis, files or a sum's answer while typed), the
+    /// emojis once `:` was typed, and whether the arrows moved the grid's selection
+    lay: Option<launcher::Lay>, base: usize, emojis: Option<Vec<launcher::Entry>>, keyed: bool }
 
 /// what game mode changed (put back when it ends; also kept in the settings as gaming.session)
 #[derive(Clone)]
@@ -6003,13 +6007,16 @@ impl App {
         self.close_hub();
         sounds::play("open");
         self.painter.emoji_font(kind == launcher::Kind::Emoji);
-        let apps = launcher::load(kind);
-        let results = launcher::search(&apps, "");
+        let mut apps = launcher::load(kind);
+        let mut results = launcher::search(&apps, "");
         // (Desktop mode: the start menu, over the taskbar)
         // (the start menu on every screen, one with the bar off too, bar.hiddenScreens: the same
         // menu everywhere)
         let bar_here = self.bars.iter().find(|b| &b.output == output).is_none_or(|b| !b.hidden);
         let start = (kind == launcher::Kind::Apps && startmenu::wanted()).then(|| startmenu::Start::new(&apps));
+        // (the apps as the shell's search page: in their order, hidden ones left out, its own size)
+        let lay = (kind == launcher::Kind::Apps && start.is_none()).then(|| { launcher::rank_apps(&mut apps); results = launcher::search(&apps, ""); launcher::Lay::new(&apps) });
+        let size = lay.as_ref().map_or((launcher::W, launcher::H), |l| (l.w, l.h));
         let p = match &start {
             Some(st) => {
                 let mut p = self.make_panel(output, "monolith-native-launcher", Layer::Overlay, Anchor::BOTTOM, st.size(), (0, 0), KeyboardInteractivity::Exclusive);
@@ -6028,19 +6035,20 @@ impl App {
                 // (in the middle, or where you dragged it to: menus.moved.<its name>)
                 let screen = self.bars.iter().find(|b| &b.output == output).map(|b| b.wall.size).unwrap_or((0, 0));
                 if screen.0 > 0 {
-                    let p = self.make_panel(output, "monolith-native-launcher", Layer::Overlay, Anchor::TOP | Anchor::LEFT, (launcher::W, launcher::H), (0, 0), KeyboardInteractivity::Exclusive);
+                    let p = self.make_panel(output, "monolith-native-launcher", Layer::Overlay, Anchor::TOP | Anchor::LEFT, size, (0, 0), KeyboardInteractivity::Exclusive);
                     p.layer.set_exclusive_zone(-1);
                     // (each list its own place, as each was its own menu)
                     let page = match kind { launcher::Kind::Clipboard => "clipboard", launcher::Kind::Emoji => "emoji", launcher::Kind::Keys => "keys", launcher::Kind::Windows => "windows", launcher::Kind::Power => "power", _ => "search" };
-                    let (top, left) = menu_place(screen, (launcher::W, launcher::H), page, (0, 0));
+                    let (top, left) = menu_place(screen, size, page, (0, 0));
                     p.layer.set_margin(top, 0, 0, left);
                     p.layer.commit();
                     p
-                } else { self.make_panel(output, "monolith-native-launcher", Layer::Overlay, Anchor::empty(), (launcher::W, launcher::H), (0, 0), KeyboardInteractivity::Exclusive) }
+                } else { self.make_panel(output, "monolith-native-launcher", Layer::Overlay, Anchor::empty(), size, (0, 0), KeyboardInteractivity::Exclusive) }
             }
         };
         let icons = icons::Icons::new(&self.painter.colors.text_hex);
-        self.launcher = Some(LauncherWin { p, kind, icons, apps, results, query: String::new(), sel: 0, top: 0, hover: None, rows: Vec::new(), start });
+        let base = apps.len();
+        self.launcher = Some(LauncherWin { p, kind, icons, apps, results, query: String::new(), sel: 0, top: 0, hover: None, rows: Vec::new(), start, lay, base, emojis: None, keyed: false });
     }
 
     fn close_launcher(&mut self) {
@@ -6080,10 +6088,16 @@ impl App {
                 let view = startmenu::View { st, apps: &l.apps, results: &l.results, query: &l.query, sel: l.sel, top: l.top, hover: l.hover, avatar: self.avatar.as_ref() };
                 startmenu::paint(&mut self.painter, &mut l.icons, canvas, w as u32, h as u32, sc as f32, progress, &view)
             }
-            None => {
-                let view = launcher::View { kind: l.kind, apps: &l.apps, results: &l.results, query: &l.query, sel: l.sel, top: l.top, hover: l.hover };
-                launcher::paint(&mut self.painter, &mut l.icons, canvas, w as u32, h as u32, sc as f32, progress, &view)
-            }
+            None => match &l.lay {
+                Some(lay) => {
+                    let view = launcher::AppsView { apps: &l.apps, results: &l.results, query: &l.query, sel: l.sel, keyed: l.keyed, top: l.top, hover: l.hover, lay };
+                    launcher::paint_apps(&mut self.painter, &mut l.icons, canvas, w as u32, h as u32, sc as f32, progress, &view)
+                }
+                None => {
+                    let view = launcher::View { kind: l.kind, apps: &l.apps, results: &l.results, query: &l.query, sel: l.sel, top: l.top, hover: l.hover };
+                    launcher::paint(&mut self.painter, &mut l.icons, canvas, w as u32, h as u32, sc as f32, progress, &view)
+                }
+            },
         };
         if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, w as u32, h as u32, progress_now, fade_a, l.p.anim, sc as f32); l.p.still = Some(v); l.p.fade.reset(); } else { l.p.still = None; if still_mode == draw::Still::Paint { l.p.more = l.p.fade.present(canvas, w as usize, l.p.timing.0 > 0.0 && self.snap_at.elapsed() > Duration::from_millis(150), draw::fade_ms()); } }
         }
@@ -6125,26 +6139,46 @@ impl App {
             Keysym::Return | Keysym::KP_Enter => {
                 if l.start.is_some() && l.query.is_empty() { return; }
                 if self.pin_pick { let e = l.results.get(l.sel).map(|&i| l.apps[i].clone()); self.close_launcher(); if let Some(e) = e { self.pin_entry(&e); } return; }
-                let lock = l.results.get(l.sel).is_some_and(|&i| launcher::launch(&l.apps[i]));
+                let lock = l.results.get(l.sel).is_some_and(|&i| { if l.lay.is_some() { launcher::count_launch(&l.apps[i]); } launcher::launch(&l.apps[i]) });
                 self.close_launcher();
                 if lock { self.lock_now(); }
                 return;
             }
+            // (the grid: the arrows move in it, a row up or down by its columns)
+            Keysym::Left if l.lay.as_ref().is_some_and(|y| y.grid) && l.query.trim().is_empty() => { l.keyed = true; l.sel = l.sel.saturating_sub(1); }
+            Keysym::Right if l.lay.as_ref().is_some_and(|y| y.grid) && l.query.trim().is_empty() => { l.keyed = true; l.sel = (l.sel + 1).min(l.results.len().saturating_sub(1)); }
+            Keysym::Down if l.lay.as_ref().is_some_and(|y| y.grid) && l.query.trim().is_empty() => { let c = l.lay.as_ref().map_or(1, |y| y.cols); if l.keyed { l.sel = (l.sel + c).min(l.results.len().saturating_sub(1)); } l.keyed = true; }
+            Keysym::Up if l.lay.as_ref().is_some_and(|y| y.grid) && l.query.trim().is_empty() => { let c = l.lay.as_ref().map_or(1, |y| y.cols); l.keyed = true; l.sel = l.sel.saturating_sub(c); }
             Keysym::Down | Keysym::Tab => l.sel = (l.sel + 1).min(l.results.len().saturating_sub(1)),
             Keysym::Up | Keysym::ISO_Left_Tab => l.sel = l.sel.saturating_sub(1),
-            Keysym::BackSpace => { l.query.pop(); l.results = launcher::search(&l.apps, &l.query); l.sel = 0; l.top = 0; }
+            Keysym::BackSpace => { l.query.pop(); l.sel = 0; l.top = 0; l.keyed = false; }
             _ => {
                 let Some(t) = e.utf8.as_ref().filter(|t| !t.is_empty() && t.chars().all(|c| !c.is_control())) else { return };
                 l.query.push_str(t);
-                l.results = launcher::search(&l.apps, &l.query);
                 l.sel = 0;
                 l.top = 0;
+                l.keyed = false;
             }
         }
+        if matches!(e.keysym, Keysym::BackSpace) || e.utf8.as_ref().is_some_and(|t| !t.is_empty() && t.chars().all(|c| !c.is_control())) {
+            if l.lay.is_some() {
+                l.results = launcher::query_apps(&mut l.apps, l.base, &mut l.emojis, &l.query);
+                self.painter.emoji_font(l.query.trim_start().starts_with(':'));
+            } else { l.results = launcher::search(&l.apps, &l.query); }
+        }
         // (the chosen one kept in view)
-        let rows = l.start.as_ref().map_or(launcher::ROWS, |st| st.list_rows());
-        if l.sel < l.top { l.top = l.sel; }
-        if l.sel >= l.top + rows { l.top = l.sel + 1 - rows; }
+        match &l.lay {
+            Some(y) if y.grid && l.query.trim().is_empty() => {
+                let (row, rows) = (l.sel / y.cols, y.grid_rows());
+                if row < l.top { l.top = row; }
+                if row >= l.top + rows { l.top = row + 1 - rows; }
+            }
+            _ => {
+                let rows = match (&l.start, &l.lay) { (Some(st), _) => st.list_rows(), (None, Some(y)) => y.list_rows(), _ => launcher::ROWS };
+                if l.sel < l.top { l.top = l.sel; }
+                if l.sel >= l.top + rows { l.top = l.sel + 1 - rows; }
+            }
+        }
         self.draw_launcher();
     }
 
@@ -6939,8 +6973,11 @@ impl PointerHandler for App {
                         if let Some(i) = launcher_row(self) {
                             if self.launcher.as_ref().is_some_and(|l| l.start.is_some()) { self.press_start(i); }
                             else {
-                                if self.pin_pick { let e = self.launcher.as_ref().and_then(|l| l.results.get(i).map(|&a| l.apps[a].clone())); self.close_launcher(); if let Some(e) = e { self.pin_entry(&e); } continue; }
-                                let lock = self.launcher.as_ref().and_then(|l| l.results.get(i).map(|&a| launcher::launch(&l.apps[a]))).unwrap_or(false);
+                                // (a favourite: its app; else the result there)
+                                let picked = self.launcher.as_ref().and_then(|l| if i >= launcher::FAV_BASE { l.apps.get(i - launcher::FAV_BASE).cloned() } else { l.results.get(i).map(|&a| l.apps[a].clone()) });
+                                if self.pin_pick { self.close_launcher(); if let Some(e) = picked { self.pin_entry(&e); } continue; }
+                                let shell_page = self.launcher.as_ref().is_some_and(|l| l.lay.is_some());
+                                let lock = picked.as_ref().is_some_and(|e| { if shell_page { launcher::count_launch(e); } launcher::launch(e) });
                                 self.close_launcher();
                                 if lock { self.lock_now(); }
                             }
@@ -7252,7 +7289,11 @@ impl PointerHandler for App {
                         let max_top = match &l.start {
                             Some(st) if l.query.is_empty() => st.grid_rows().saturating_sub(st.rows_shown().saturating_sub(1)),
                             Some(st) => l.results.len().saturating_sub(st.list_rows()),
-                            None => l.results.len().saturating_sub(launcher::ROWS),
+                            None => match &l.lay {
+                                Some(y) if y.grid && l.query.trim().is_empty() => l.results.len().div_ceil(y.cols).saturating_sub(y.grid_rows()),
+                                Some(y) => l.results.len().saturating_sub(y.list_rows()),
+                                None => l.results.len().saturating_sub(launcher::ROWS),
+                            },
                         };
                         l.top = (l.top as i64 + step).clamp(0, max_top as i64) as usize;
                     }
