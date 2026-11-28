@@ -21,7 +21,7 @@ pub static ORDER: &[(&str, &[&str])] = &[
     ("Idle", &["When you're away", "Lock after", "Screens off after", "Dim first", "Suspend after", "Not while playing", "@small:Lock screen", "Each screen its own lock screen", "Password box on", "Arrange the lock screen", "Media on the lock screen", "Lock now", "@small:Your own actions", "Run a command when you're away"]),
     ("Input", &["@small:Keyboard", "Keyboard languages", "Repeat delay", "Repeat rate", "Num Lock on at login", "@small:Mouse", "Mouse speed", "No acceleration", "Mouse scroll speed", "Natural scrolling (mouse)", "@small:Touchpad", "Tap to click", "Natural scrolling (touchpad)", "Off while typing", "Touchpad speed"]),
     ("MenuOpening", &["@menu:intro", "@menu:stage", "Opening speed", "Closing speed", "How menus open", "Style effect speed"]),
-    ("Menus", &["Menus share one window with tabs", "Hanging from the bar", "Floating", "Open by hovering the edge", "Menu scroll speed", "@small:Each menu", "~Two choices for each, like the defaults above: out of the bar (first), and where it floats when it isn't (second)"]),
+    ("Menus", &["Menus share one window with tabs", "*Out of the bar", "Hanging from the bar", "Floating", "Open by hovering the edge", "Menu scroll speed", "@small:Each menu", "~Two choices for each, like the defaults above: out of the bar (first), and where it floats when it isn't (second)", "…"]),
     ("Night", &["Night light", "Warmth", "Schedule", "Custom hours"]),
     ("Notifications", &["Do not disturb", "How long they stay", "While an app is fullscreen", "Thrown away", "Try it", "Style", "Where at the side"]),
     ("Osd", &["Show a pop-up", "Horizontal position", "Vertical position", "Direction", "Volume", "Brightness", "Keyboard layout", "Caps Lock", "Num Lock", "Airplane mode"]),
@@ -43,6 +43,8 @@ pub fn of(page: &str) -> &'static [&'static str] { ORDER.iter().find(|o| o.0 == 
 /// Each row's control as the old page had it: (page, title, b'S' a segmented control / b'D' a
 /// dropdown / b'F' a text box, its width, and what each dropdown choice says under its name).
 pub static CTLS: &[(&str, &str, u8, f32, &[(&str, &str)])] = &[
+    ("Menus", "Out of the bar or a side", b'D', 260.0, &[]),
+    ("Menus", "Out of the bar or the frame", b'D', 260.0, &[]),
     ("Display", "Resolution", b'D', 200.0, &[]),
     ("Display", "Refresh rate", b'D', 200.0, &[]),
     ("Software", "Startup apps", b'F', 200.0, &[]),

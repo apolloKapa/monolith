@@ -116,6 +116,16 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
             let what = format!("{}'s own effect (how its menus appear and go)", style_name());
             if (x - 1.0).abs() < 1e-9 { format!("{what}. 1 × is normal") } else { format!("{what} takes {} × as long{}", times(x), if x > 1.0 { " (faster)" } else { " (slower)" }) }
         }
+        ("Menus", "Floating") => if bar_default(v) == "off" { "Where every menu appears, unless you give it its own place below".into() } else { "Used when Out of the bar is off (and by menus you set to float)".into() },
+        ("Menus", t) if t.starts_with("Out of the bar") => { let b = bar_default(v); if b == "off" { "Off: menus float, where the setting below says".into() } else if ["left", "right", "bottom"].contains(&b.as_str()) { format!("{}, all one shape with it", bar_places(v).into_iter().find(|p| p.0 == b).map(|p| p.2).unwrap_or_default()) } else { "Menus grow out of the bar, all one shape with it, and move with a little spring".into() } }
+        ("Menus", t) if MENUS.iter().any(|m| m.1 == t) => {
+            let id = MENUS.iter().find(|m| m.1 == t).map(|m| m.0).unwrap_or("");
+            let (b, f) = menu_own(v, id);
+            let bar_now = if b == "same" { bar_default(v) } else { b.clone() };
+            if b == "same" && f.is_empty() { "Follows the defaults".into() }
+            else if bar_now != "off" { "Out of the bar".into() }
+            else { format!("Floats: {}", FLOAT_PLACES.iter().find(|p| p.0 == if f.is_empty() { word(v, "menus.position", "center") } else { f.clone() }).map_or("the default place".to_string(), |p| p.1.to_lowercase())) }
+        }
         ("Apps", "Apps in the launcher") => { let n = get(v, "search.hidden").as_array().map_or(0, |a| a.len()); if n == 0 { "All shown. Switch one off to hide it (it stays installed), or right-click it in the launcher → Hide".into() } else { format!("{n} {}: still installed, just not in the launcher", if n == 1 { "app hidden" } else { "apps hidden" }) } }
         ("Software", "Startup apps") => { let n = startup_count(); format!("{} when you log in. Search for an app (or show them all) and switch it on", match n { 0 => "Nothing starts".to_string(), 1 => "1 app starts".to_string(), n => format!("{n} apps start") }) }
         ("SoundEffects", "How they're played") => format!("Now with {}{}", which_player(), if word(v, "sounds.player", "auto") == "auto" { ". Automatic: Qt's own audio, or the system's player when there's no sound server for Qt" } else { "" }),
@@ -620,6 +630,42 @@ fn edit_colours(p: &mut Painter, pm: Option<&mut PixmapMut>, apps: bool, x: f32,
         hits.push((cx, cy, cw, ch, hit));
     }
     top + list.len().div_ceil(cols) as f32 * (ch + 8.0) - 8.0
+}
+
+// ── Where menus open (Menus.qml) ──
+
+pub const MENUS: &[(&str, &str, &str)] = &[("search", "Launcher (Search)", "search"), ("quick", "Control center", "page_info"), ("notifications", "Notifications", "notifications"),
+    ("media", "Media", "music_note"), ("calendar", "Calendar & weather", "calendar_month"), ("sound", "Sound", "volume_up"), ("network", "Network", "wifi"), ("clipboard", "Clipboard", "content_paste"),
+    ("windows", "Windows", "select_window"), ("capture", "Capture", "screenshot_region"), ("gaming", "Gaming", "sports_esports"), ("tools", "Tools", "construction"),
+    ("wellbeing", "Wellbeing", "self_improvement"), ("keys", "Keybinds", "keyboard_command_key"), ("settings", "Settings", "settings")];
+pub const FLOAT_PLACES: &[(&str, &str)] = &[("center", "Middle of the screen"), ("top-center", "Top, under the bar"), ("bottom", "Bottom"), ("left", "Left side"), ("right", "Right side"), ("top-left", "Top left corner"), ("top-right", "Top right corner"), ("bottom-left", "Bottom left corner"), ("bottom-right", "Bottom right corner")];
+/// the bar's places for a menu (the bar's own edge left out of the screen's sides)
+pub fn bar_places(v: &Value) -> Vec<(&'static str, String, String)> {
+    let side = matches!(word(v, "bar.position", "top").as_str(), "left" | "right");
+    let grows = if word(v, "bar.position", "top") == "bottom" { "up" } else if side { "in" } else { "down" };
+    let edge = word(v, "bar.position", "top");
+    let frame = if word(v, "bar.style", "") == "frame" { ", through the frame" } else { "" };
+    let mut out = vec![("off", "Off: float (below)".to_string(), "Menus open where the floating setting below says".to_string()),
+        ("start", (if side { "Top of the bar" } else { "Left of the bar" }).to_string(), format!("Grows {grows} out of the bar at its {} end", if side { "top" } else { "left" })),
+        ("center", "Middle of the bar".to_string(), format!("Grows {grows} out of the bar, in the middle")),
+        ("end", (if side { "Bottom of the bar" } else { "Right of the bar" }).to_string(), format!("Grows {grows} out of the bar at its {} end", if side { "bottom" } else { "right" }))];
+    for (id, name, what) in [("left", "Left side of the screen", "Slides out of the screen's left side"), ("right", "Right side of the screen", "Slides out of the screen's right side"), ("bottom", "Bottom of the screen", "Slides up out of the screen's bottom")] {
+        if id != edge { out.push((id, name.to_string(), format!("{what}{frame}"))); }
+    }
+    out
+}
+/// a menu's own two choices as kept (out of the bar, where it floats): "same" / "" when it follows the defaults
+pub fn menu_own(v: &Value, id: &str) -> (String, String) {
+    let outs = ["off", "start", "center", "end", "left", "right", "bottom"];
+    let own = v["menus"]["positions"][id].as_str().unwrap_or("").to_string();
+    let own_bar = v["menus"]["barPlaces"][id].as_str().unwrap_or("").to_string();
+    let fl = if !own.is_empty() && own != "top" && !own.starts_with("bar-") { own.clone() } else { String::new() };
+    let bar = if own_bar == "same" || outs.contains(&own_bar.as_str()) { own_bar } else if own == "top" { "center".into() } else if let Some(b) = own.strip_prefix("bar-") { b.to_string() } else if !fl.is_empty() { "off".into() } else { "same".into() };
+    (bar, fl)
+}
+pub fn bar_default(v: &Value) -> String {
+    let b = word(v, "menus.barPlace", "");
+    if ["off", "start", "center", "end", "left", "right", "bottom"].contains(&b.as_str()) { b } else if word(v, "menus.position", "top") == "top" { "center".into() } else { "off".into() }
 }
 
 // ── Apps in the launcher (Apps.qml) ──
@@ -1130,6 +1176,8 @@ pub struct Place {
     pub dy: f32,
 }
 pub fn place(key: &str, niri: &serde_json::Map<String, Value>, pw: f32) -> Option<Place> {
+    // (a menu's floating place: on its row's line, beside its other choice)
+    if key.starts_with("menufloat:") { return Some(Place { head: false, x: pw - 14.0 - 210.0, w: 210.0, h: 40.0, top: 0.0, advance: 0.0, card: 0.0, label: "", dim: false, dy: -60.0 }); }
     // (a mini bar's controls: inside its card, which was drawn just before them)
     if let Some((i, what)) = mini_key(key) {
         let g = MINI_GEO.with(|g| g.borrow().get(&i).copied()).unwrap_or_default();

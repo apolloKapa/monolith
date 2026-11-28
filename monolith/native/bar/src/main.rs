@@ -4842,6 +4842,25 @@ impl App {
                 return;
             }
             // (Startup apps: what's typed to find one; an app switched on or off; an AppImage run, set up or taken off)
+            // (Where menus open: the default out of the bar; a menu's own two choices, as Menus.qml setOwn)
+            prefs::Do::Write("menus:barplace", value) => {
+                settings::write("menus.barPlace", value);
+                if settings::get("menus.position").as_str() == Some("top") { settings::write("menus.position", "center".into()); }
+                if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+                self.draw_settings();
+                return;
+            }
+            prefs::Do::Write(key, value) if key.starts_with("menuown:") || key.starts_with("menufloat:") => {
+                let (id, is_bar) = match key.strip_prefix("menuown:") { Some(i) => (i, true), None => (&key[10..], false) };
+                let (mut bar, mut fl) = pages::menu_own(&prefs::load(), id);
+                if is_bar { bar = value.as_str().unwrap_or("same").to_string(); } else { fl = value.as_str().unwrap_or("").to_string(); }
+                let (bk, pk) = (format!("menus.barPlaces.{id}"), format!("menus.positions.{id}"));
+                if bar == "same" { if fl.is_empty() { settings::unset(&bk); } else { settings::write(&bk, "same".into()); } } else { settings::write(&bk, bar.into()); }
+                if fl.is_empty() { settings::unset(&pk); } else { settings::write(&pk, fl.into()); }
+                if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+                self.draw_settings();
+                return;
+            }
             prefs::Do::Write("apps:find", value) => { if let Ok(mut f) = pages::APPS_FIND.lock() { *f = value.as_str().unwrap_or("").to_string(); } self.draw_settings(); return; }
             prefs::Do::Write("app:toggle", value) => {
                 let id = value.as_str().unwrap_or("").to_string();
@@ -7365,9 +7384,54 @@ fn hub_page(tab: usize) -> &'static str {
 fn menu_place(screen: (u32, u32), size: (u32, u32), page: &str, nudge: (i32, i32)) -> (i32, i32) {
     let m = settings::get(&format!("menus.moved.{page}"));
     let (mx, my) = (m["x"].as_f64().unwrap_or(0.0).round() as i32, m["y"].as_f64().unwrap_or(0.0).round() as i32);
-    let left = ((screen.0 as i32 - size.0 as i32) / 2 + nudge.0 + mx).clamp(0, (screen.0 as i32 - size.0 as i32).max(0));
-    let top = ((screen.1 as i32 - size.1 as i32) / 2 + nudge.1 + my).clamp(0, (screen.1 as i32 - size.1 as i32).max(0));
+    // (Where menus open: its own place, else the default; out of the bar it hangs under the bar at
+    // its place, floating it goes where the floating place says)
+    let v = prefs::load();
+    let (bar_place, float_place) = menu_where(&v, page);
+    let (sw, sh, w, h) = (screen.0 as i32, screen.1 as i32, size.0 as i32, size.1 as i32);
+    let isl = island::Spec::of(&v);
+    let bar_on = v["desktop"]["enabled"].as_bool() != Some(true);
+    let bar_room = if bar_on { (isl.height + isl.margin) as i32 + 8 } else { 0 };
+    let gap = 12;
+    let (bx, by) = match bar_place.as_str() {
+        "start" | "center" | "end" if bar_on => {
+            let bar_w = isl.width(sw as f64, 0.0) as i32;
+            let x0 = (sw - bar_w) / 2;
+            let x = match bar_place.as_str() { "start" => x0, "end" => x0 + bar_w - w, _ => (sw - w) / 2 };
+            (x, if isl.bottom { sh - bar_room - h } else { bar_room })
+        }
+        "left" => (gap, (sh - h) / 2),
+        "right" => (sw - w - gap, (sh - h) / 2),
+        "bottom" => ((sw - w) / 2, sh - h - gap),
+        _ => match float_place.as_str() {
+            "top-center" => ((sw - w) / 2, bar_room.max(gap)),
+            "bottom" => ((sw - w) / 2, sh - h - gap),
+            "left" => (gap, (sh - h) / 2),
+            "right" => (sw - w - gap, (sh - h) / 2),
+            "top-left" => (gap, bar_room.max(gap)),
+            "top-right" => (sw - w - gap, bar_room.max(gap)),
+            "bottom-left" => (gap, sh - h - gap),
+            "bottom-right" => (sw - w - gap, sh - h - gap),
+            _ => ((sw - w) / 2 + nudge.0, (sh - h) / 2 + nudge.1),
+        },
+    };
+    let left = (bx + mx).clamp(0, (sw - w).max(0));
+    let top = (by + my).clamp(0, (sh - h).max(0));
     (top, left)
+}
+
+/// where a menu opens (Settings → Where menus open): out of the bar ("off", "start", "center",
+/// "end", "left", "right", "bottom") and where it floats ("center", "top-center", …), its own or the default
+fn menu_where(v: &serde_json::Value, page: &str) -> (String, String) {
+    let m = &v["menus"];
+    let outs = ["off", "start", "center", "end", "left", "right", "bottom"];
+    let def_bar = m["barPlace"].as_str().filter(|b| outs.contains(b)).map(String::from).unwrap_or_else(|| if m["position"].as_str().unwrap_or("top") == "top" { "off".into() } else { "off".into() });
+    let def_float = { let p = m["position"].as_str().unwrap_or("center"); if p == "top" { "center".to_string() } else { p.to_string() } };
+    let own = m["positions"][page].as_str().unwrap_or("").to_string();
+    let own_bar = m["barPlaces"][page].as_str().unwrap_or("").to_string();
+    let fl = if !own.is_empty() && own != "top" && !own.starts_with("bar-") { own.clone() } else { String::new() };
+    let bar = if outs.contains(&own_bar.as_str()) { own_bar } else if own == "top" { "center".into() } else if let Some(b) = own.strip_prefix("bar-") { b.to_string() } else if !fl.is_empty() { "off".into() } else { def_bar };
+    (bar, if fl.is_empty() { def_float } else { fl })
 }
 
 /// an adjustment of the whole theme following the pointer along its track (near the middle: none)

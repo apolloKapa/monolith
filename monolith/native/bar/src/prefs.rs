@@ -350,6 +350,7 @@ pub fn dyn_opts(src: &str) -> &'static [(Lit, &'static str)] {
                 v
             })
         }
+        _ if src.starts_with("menus:") => defapps().get(src).map_or(&[][..], |x| x.1),
         _ if src == "displays" || ["sizes:", "rates:", "mirror:"].iter().any(|p| src.starts_with(p)) => defapps().get(src).map_or(&[][..], |x| x.1),
         _ => match src.strip_prefix("defapp:").or_else(|| src.strip_prefix("modes:").map(|_| src)) { Some(role) => defapps().get(role).map_or(&[][..], |x| x.1), None => &[] },
     }
@@ -644,6 +645,27 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
         for n in names {
             out.push(intern_row(Row { page: "BarScreens", key: intern(&format!("hide:bar|{n}")), def: Lit::B(true), icon: "toolbar", title: "Bar on this screen", desc: intern(&n), ctl: Ctl::Toggle, show: Show::Always }));
             out.push(intern_row(Row { page: "BarScreens", key: intern(&format!("hide:dock|{n}")), def: Lit::B(true), icon: "dock_to_bottom", title: "Dock on this screen", desc: intern(&n), ctl: Ctl::Toggle, show: Show::Always }));
+        }
+        return out;
+    }
+    if page == "Menus" {
+        // (out of the bar or a side; then each menu's own two places)
+        let v = load();
+        let leak_opts = |l: Vec<(String, String)>| intern_opts(l);
+        let bp = crate::pages::bar_places(&v);
+        defapps().insert("menus:bar".into(), (crate::pages::bar_default(&v), leak_opts(bp.iter().map(|p| (p.0.to_string(), p.1.clone())).collect())));
+        let mut own_bar: Vec<(String, String)> = vec![("same".into(), "Same as the default".into()), ("off".into(), "Off: float".into())];
+        own_bar.extend(bp.iter().skip(1).map(|p| (p.0.to_string(), p.1.clone())));
+        let mut own_float: Vec<(String, String)> = vec![(String::new(), "Same as the default".into())];
+        own_float.extend(crate::pages::FLOAT_PLACES.iter().map(|p| (p.0.to_string(), p.1.to_string())));
+        let (ob, of) = (leak_opts(own_bar), leak_opts(own_float));
+        let mut out = vec![intern_row(Row { page: "Menus", key: "menus:barplace", def: Lit::Null, icon: if v["bar"]["position"].as_str() == Some("bottom") { "vertical_align_top" } else { "vertical_align_bottom" }, title: if v["bar"]["style"].as_str() == Some("frame") { "Out of the bar or the frame" } else { "Out of the bar or a side" }, desc: "", ctl: Ctl::DynChoice("menus:bar"), show: Show::Always })];
+        for (id, title, icon) in crate::pages::MENUS {
+            let (b, f) = crate::pages::menu_own(&v, id);
+            defapps().insert(format!("menus:ob:{id}"), (b, ob));
+            defapps().insert(format!("menus:of:{id}"), (f, of));
+            out.push(intern_row(Row { page: "Menus", key: intern(&format!("menuown:{id}")), def: Lit::Null, icon, title, desc: "", ctl: Ctl::DynChoice(intern(&format!("menus:ob:{id}"))), show: Show::Always }));
+            out.push(intern_row(Row { page: "Menus", key: intern(&format!("menufloat:{id}")), def: Lit::Null, icon: "", title: "", desc: "", ctl: Ctl::DynChoice(intern(&format!("menus:of:{id}"))), show: Show::Always }));
         }
         return out;
     }
@@ -998,6 +1020,9 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if r.key == "display:pick" { return Value::String(defapps().get("displays").map_or(String::new(), |x| x.0.clone())); }
     if let Some(n) = r.key.strip_prefix("dispsize:").and_then(|b| b.strip_prefix("output \"")).and_then(|b| b.strip_suffix('"')) { return Value::String(defapps().get(&format!("sizes:{n}")).map_or(String::new(), |x| x.0.clone())); }
     if let Some(n) = r.key.strip_prefix("hyprmirror:") { return Value::String(defapps().get(&format!("mirror:{n}")).map_or(String::new(), |x| x.0.clone())); }
+    if r.key == "menus:barplace" { return Value::String(defapps().get("menus:bar").map_or(String::new(), |x| x.0.clone())); }
+    if let Some(id) = r.key.strip_prefix("menuown:") { return Value::String(defapps().get(&format!("menus:ob:{id}")).map_or(String::new(), |x| x.0.clone())); }
+    if let Some(id) = r.key.strip_prefix("menufloat:") { return Value::String(defapps().get(&format!("menus:of:{id}")).map_or(String::new(), |x| x.0.clone())); }
     if r.key == "apps:find" { return Value::String(crate::pages::APPS_FIND.lock().map(|f| f.clone()).unwrap_or_default()); }
     if r.key == "startup:find" { return Value::String(crate::pages::STARTUP_FIND.lock().map(|f| f.clone()).unwrap_or_default()); }
     if let Some(k) = r.key.strip_prefix("ovr:") { return Value::String(crate::pages::edit_theme(v).and_then(|t| t.2.get(k).and_then(|x| x.as_str()).map(String::from)).unwrap_or_default()); }
@@ -2121,7 +2146,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             Ctl::Toggle => 52.0,
             Ctl::Number { .. } => was_w.unwrap_or(300.0),
             Ctl::Choice(o) => was_w.unwrap_or(if seg { segmented_w(p, o, s) } else { 240.0 }),
-            Ctl::DynChoice(_) => was_w.unwrap_or(240.0),
+            Ctl::DynChoice(_) => if r.key.starts_with("menuown:") { 196.0 } else { was_w.unwrap_or(240.0) },
             Ctl::Field { .. } => was_w.unwrap_or(240.0) + if r.key == "general.avatar" { 50.0 } else { 0.0 },
             Ctl::FieldBtn { label, icon, .. } => 200.0 + 6.0 + button_w(p, label, icon, s),
             Ctl::Button { label, .. } => { let b = crate::prefs_order::btn(r.page, r.title); button_w(p, b.map_or(label, |b| b.2), b.map_or("", |b| b.3), s) }
@@ -2136,7 +2161,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         let plus = crate::pages::plus(r.page, r.title);
         let colour = crate::pages::colour_slot(r.key);
         let bare = crate::pages::before(r.key);
-        let slot_left = match &place { Some(pl) => px0 + pl.x, None => px0 + pw - 14.0 - ctl_w - if plus.is_some() { 48.0 } else { 0.0 } - if colour.is_some() { 130.0 } else { 0.0 } - if bare.is_some() { 42.0 } else { 0.0 } };
+        let slot_left = match &place { Some(pl) => px0 + pl.x, None => px0 + pw - 14.0 - ctl_w - if plus.is_some() { 48.0 } else { 0.0 } - if colour.is_some() { 130.0 } else { 0.0 } - if bare.is_some() { 42.0 } else { 0.0 } - if r.key.starts_with("menuown:") { 216.0 } else { 0.0 } };
         let text_right = (if changed { slot_left - 40.0 } else { slot_left }) - 12.0;
         let text_room = (text_right - (px0 + 62.0)).max(80.0);
         // (what keys.py said of a change here, in place of the description)
