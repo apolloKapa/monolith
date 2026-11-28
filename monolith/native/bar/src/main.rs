@@ -68,6 +68,7 @@ mod netpage;
 mod mediapage;
 mod notify;
 mod thrown;
+mod quick;
 mod sound;
 mod sounds;
 mod prof;
@@ -577,6 +578,15 @@ struct PopPress { id: u32, act: Option<String>, x0: f64, last_x: f64, last_t: In
     /// on a card in the notifications' list (what a click there does), not a popup
     list: Option<notelist::Hit> }
 
+/// a screen's Quick access: a thin strip along each of its edges that's on (resting the pointer
+/// there brings the bar out), the edge and place the pointer rests at and its wait, and the bar
+struct QuickScreen { output: wl_output::WlOutput, name: String, strips: Vec<(String, LayerSurface)>, resting: Option<(String, f64)>, wait: u64, bar: Option<QuickBar> }
+/// the bar while it's out: one surface along its whole edge (so opening never resizes it), the bar
+/// drawn where it is; how far out (0..1), how far open (0..1), and what's pressed or pointed at
+struct QuickBar { layer: LayerSurface, pool: SlotPool, scale: i32, size: (u32, u32), configured: bool, edge: String, pos: f32,
+    shown: draw::Tween, open: draw::Tween, expanded: bool, pinned: bool, tool: usize, hover: Option<quick::Hit>, hits: Vec<(f32, f32, f32, f32, quick::Hit)>,
+    on_it: bool, by_edge: bool, pull: f32, drag: Option<f64>, frame_asked: bool, turn: u64 }
+
 struct Popups {
     output: wl_output::WlOutput,
     layer: LayerSurface,
@@ -644,6 +654,9 @@ struct App {
     /// every notification that came, newest first (the hub lists them)
     history: Vec<notify::Note>,
     popups: Option<Popups>,
+    /// Quick access (quick.rs): its settings, and each screen's strips along its edges and its bar
+    quick_spec: quick::Spec,
+    quick: Vec<QuickScreen>,
     /// popups being swiped away (thrown.rs): their full-screen layer, and the press that may become
     /// a swipe
     thrown: Option<ThrowWin>,
@@ -991,6 +1004,8 @@ fn main() {
         notes: Vec::new(),
         history: Vec::new(),
         popups: None,
+        quick_spec: quick::Spec::load(),
+        quick: Vec::new(),
         thrown: None,
         pop_press: None,
         bus: notify::serve(note_tx),
@@ -1981,6 +1996,10 @@ impl App {
     /// the settings read again: the bar's mode switched (the taskbar's surface set up the other
     /// way), or its settings changed
     fn island_settings(&mut self) {
+        // (Quick access's settings, and its strips as they say: the bar's edge may have moved too)
+        let qs = quick::Spec::load();
+        if qs != self.quick_spec { self.quick_spec = qs; }
+        if self.ticks >= 2 { self.quick_sync(); }
         let want = island::on().then(island::Spec::load);
         let was = self.island.is_some();
         self.dock_spec = dock::Spec::load();
@@ -3476,6 +3495,7 @@ impl App {
         if self.ticks == 1 { crate::secure::private_dir(std::path::Path::new(&format!("{}/.local/state/monolith", std::env::var("HOME").unwrap_or_default()))); }
         // (it was locked when the shell went away: locked again before anything else)
         if self.ticks == 1 && lock_marker().exists() && self.lock.is_none() { self.lock_now(); }
+        if self.ticks == 2 { self.quick_sync(); }
         if self.ticks == 2 {
             let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
             self.palette_key = helper::palette_key(&v);
@@ -5005,7 +5025,7 @@ impl App {
         // (the colours' settings: made again at once, not on the next look at the settings file)
         let colours = matches!(&d, prefs::Do::Write(k, _) | prefs::Do::Unset(k) if k.starts_with("theme.") || k.starts_with("apps."));
         // (the bar's and the mini bars' settings: at once too, not on the next look a second later)
-        let bar_now = matches!(&d, prefs::Do::Write(k, _) | prefs::Do::Unset(k) if k.starts_with("bar."));
+        let bar_now = matches!(&d, prefs::Do::Write(k, _) | prefs::Do::Unset(k) if k.starts_with("bar.") || k.starts_with("quick.") || k.starts_with("dock."));
         self.settings_do_inner(d);
         if colours { self.makepal.request(); }
         if bar_now && self.lock.is_none() { self.island_settings(); for i in 0..self.bars.len() { self.draw_minis(i); } self.redraw_bars(); }
@@ -6503,6 +6523,311 @@ impl App {
         self.draw_popups();
     }
 
+    // ── Quick access (quick.rs) ──
+
+    /// room kept along the left and right edges' ends for the bar (top, bottom)
+    fn quick_rooms(&self) -> (f32, f32) {
+        match &self.island {
+            Some(sp) if !sp.hidden.is_empty() && false => (0.0, 0.0),
+            Some(sp) => { let r = (sp.height + sp.margin) as f32 + 6.0; if sp.bottom { (0.0, r) } else { (r, 0.0) } }
+            None => (0.0, desk::H as f32 + desk::DOCK_MARGIN as f32 + 6.0),
+        }
+    }
+    /// the edge the bar is along (no strip there), and the dock's (its middle left to it)
+    fn quick_bar_edge(&self) -> &'static str { match &self.island { Some(sp) => if sp.bottom { "bottom" } else { "top" }, None => "bottom" } }
+
+    /// it may come out on this screen now (not in Game mode, not over a fullscreen window, maybe
+    /// only on an empty workspace)
+    fn quick_allowed(&self, name: &str) -> bool {
+        let sp = &self.quick_spec;
+        if !sp.enabled || self.lock.is_some() { return false; }
+        if sp.off_in_game && self.game.is_some() { return false; }
+        if !sp.over_fullscreen && self.quick_fullscreen(name) { return false; }
+        if sp.empty_only && self.niri.workspaces.iter().any(|w| w.output.as_deref() == Some(name) && w.active && w.has_windows) { return false; }
+        true
+    }
+
+    /// a window covers this whole screen (fullscreen) on its workspace now
+    fn quick_fullscreen(&self, name: &str) -> bool {
+        let Some(size) = self.bars.iter().find(|b| b.name == name).map(|b| b.wall.size) else { return false };
+        self.niri.covers(name, size.0 as f64, size.1 as f64)
+    }
+
+    /// each screen's strips as the settings say (made, or let go of)
+    fn quick_sync(&mut self) {
+        let outs: Vec<(wl_output::WlOutput, String)> = self.bars.iter().map(|b| (b.output.clone(), b.name.clone())).collect();
+        self.quick.retain(|q| outs.iter().any(|(o, _)| *o == q.output));
+        let (top_room, bottom_room) = self.quick_rooms();
+        let bar_edge = self.quick_bar_edge();
+        for (out, name) in outs {
+            if !self.quick.iter().any(|q| q.output == out) { self.quick.push(QuickScreen { output: out.clone(), name: name.clone(), strips: Vec::new(), resting: None, wait: 0, bar: None }); }
+            let allowed = self.quick_allowed(&name);
+            let want: Vec<String> = if allowed { self.quick_spec.edges.iter().filter(|e| e.as_str() != bar_edge).cloned().collect() } else { Vec::new() };
+            let hit = self.quick_spec.hit;
+            let qi = self.quick.iter().position(|q| q.output == out).expect("quick screen");
+            // (a strip whose edge went, or whose place changed with the bar: made again)
+            let key = |e: &str| format!("{e}|{hit}|{top_room}|{bottom_room}");
+            self.quick[qi].strips.retain(|(k, _)| want.iter().any(|e| key(e) == *k));
+            for e in want {
+                if self.quick[qi].strips.iter().any(|(k, _)| *k == key(&e)) { continue; }
+                let surface = self.compositor.create_surface(&self.qh);
+                let layer = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Overlay, Some("monolith-quick-edge"), Some(&out));
+                match e.as_str() {
+                    "left" | "right" => {
+                        layer.set_anchor(if e == "left" { Anchor::LEFT } else { Anchor::RIGHT } | Anchor::TOP | Anchor::BOTTOM);
+                        layer.set_size(hit, 0);
+                        layer.set_margin(top_room as i32, 0, bottom_room as i32, 0);
+                    }
+                    _ => {
+                        layer.set_anchor(if e == "top" { Anchor::TOP } else { Anchor::BOTTOM } | Anchor::LEFT | Anchor::RIGHT);
+                        layer.set_size(0, hit);
+                    }
+                }
+                layer.set_exclusive_zone(-1);
+                layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+                layer.commit();
+                self.quick[qi].strips.push((key(&e), layer));
+            }
+        }
+    }
+
+    /// the pointer on a strip or on the bar: handled here (true), or not Quick access's
+    fn quick_pointer(&mut self, id: &wayland_client::backend::ObjectId, e: &PointerEvent, kind: &PointerEventKind) -> bool {
+        let (x, y) = e.position;
+        // a strip: resting on it a moment brings the bar out there
+        if let Some((qi, edge)) = self.quick.iter().enumerate().find_map(|(i, q)| q.strips.iter().find(|(_, l)| l.wl_surface().id() == *id).map(|(k, _)| (i, k.split('|').next().unwrap_or("").to_string()))) {
+            let (top_room, _) = self.quick_rooms();
+            let along = if edge == "left" || edge == "right" { y + top_room as f64 } else { x };
+            let screen = self.bars.iter().find(|b| b.output == self.quick[qi].output).map(|b| b.wall.size).unwrap_or((1920, 1080));
+            let ext = if edge == "left" || edge == "right" { screen.1 as f64 } else { screen.0 as f64 };
+            // (the middle of the dock's edge is left to the dock)
+            let dock_edge = if self.dock_spec.enabled && self.island.is_some() { self.dock_spec.edge.clone() } else { String::new() };
+            let in_gap = dock_edge == edge && (along - ext / 2.0).abs() < ext * 0.25;
+            match kind {
+                PointerEventKind::Leave { .. } => { self.quick[qi].resting = None; self.quick[qi].wait += 1; }
+                PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                    if in_gap { self.quick[qi].resting = None; self.quick[qi].wait += 1; return true; }
+                    let was = self.quick[qi].resting.is_some();
+                    self.quick[qi].resting = Some((edge.clone(), along));
+                    if !was && self.quick[qi].bar.is_none() {
+                        self.quick[qi].wait += 1;
+                        let turn = self.quick[qi].wait;
+                        let delay = self.quick_spec.show_delay;
+                        let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(delay)), move |_, _, app: &mut App| {
+                            if let Some(q) = app.quick.get(qi) {
+                                if q.wait == turn { if let Some((e, at)) = q.resting.clone() { let full = app.quick_spec.opens_full; app.quick_show(qi, &e, at as f32, full, true); } }
+                            }
+                            TimeoutAction::Drop
+                        });
+                    }
+                }
+                _ => {}
+            }
+            return true;
+        }
+        // the bar
+        let Some(qi) = self.quick.iter().position(|q| q.bar.as_ref().is_some_and(|b| b.layer.wl_surface().id() == *id)) else { return false };
+        let hit = self.quick[qi].bar.as_ref().and_then(|b| b.hits.iter().rev().find(|h| (x as f32) >= h.0 && (x as f32) <= h.0 + h.2 && (y as f32) >= h.1 && (y as f32) <= h.1 + h.3).map(|h| h.4));
+        let Some(b) = self.quick[qi].bar.as_mut() else { return true };
+        let vertical = b.edge == "left" || b.edge == "right";
+        let outward = |b: &QuickBar, from: f64, now: f64| -> f32 { let d = (now - from) as f32; match b.edge.as_str() { "left" | "top" => d, _ => -d } };
+        match kind {
+            PointerEventKind::Enter { .. } => { b.on_it = true; }
+            PointerEventKind::Leave { .. } => {
+                b.on_it = false;
+                if b.drag.is_none() { self.quick_hide_later(qi); }
+            }
+            PointerEventKind::Motion { .. } => {
+                if let Some(from) = b.drag {
+                    let now = if vertical { x } else { y };
+                    b.pull = outward(b, from, now);
+                    self.draw_quick(qi);
+                } else if b.hover != hit { b.hover = hit; self.draw_quick(qi); }
+            }
+            PointerEventKind::Press { button: 0x110, .. } => {
+                let n_tools = self.quick_spec.tools.len();
+                match hit {
+                    Some(quick::Hit::Tool(i)) if i < n_tools => { b.tool = i; b.expanded = true; sounds::play("click"); }
+                    Some(quick::Hit::Big) => { let (big, maxed) = (self.quick_spec.big, self.quick_spec.maxed); if maxed { settings::write("quick.max", false.into()); settings::write("quick.big", true.into()); } else { settings::write("quick.big", (!big).into()); } b.expanded = true; self.quick_spec = quick::Spec::load(); }
+                    Some(quick::Hit::Max) => { settings::write("quick.max", (!self.quick_spec.maxed).into()); b.expanded = true; self.quick_spec = quick::Spec::load(); }
+                    Some(quick::Hit::Pin) => { b.pinned = !b.pinned; sounds::play(if b.pinned { "toggle-on" } else { "toggle-off" }); }
+                    Some(quick::Hit::Rail) => { b.drag = Some(if vertical { x } else { y }); b.pull = 0.0; }
+                    _ => {}
+                }
+                self.draw_quick(qi);
+            }
+            PointerEventKind::Release { button: 0x110, .. } => {
+                if b.drag.take().is_some() {
+                    if b.pull > 30.0 && !b.expanded { b.expanded = true; }
+                    else if b.pull < -30.0 { self.quick_fold(qi); }
+                    if let Some(b) = self.quick[qi].bar.as_mut() { b.pull = 0.0; if !b.on_it { self.quick_hide_later(qi); } }
+                    self.draw_quick(qi);
+                }
+            }
+            PointerEventKind::Axis { vertical: v, horizontal: h, .. } => {
+                if matches!(hit, Some(quick::Hit::Rail) | Some(quick::Hit::Tool(_)) | Some(quick::Hit::Big) | Some(quick::Hit::Max) | Some(quick::Hit::Pin)) {
+                    let d = if v.absolute != 0.0 { v.absolute } else { h.absolute };
+                    if d != 0.0 { self.quick_step(qi, if d > 0.0 { 1 } else { -1 }); }
+                }
+            }
+            _ => {}
+        }
+        true
+    }
+
+    /// the bar out (at `pos` along `edge`), the tool open too when `full`
+    fn quick_show(&mut self, qi: usize, edge: &str, pos: f32, full: bool, by_edge: bool) {
+        let name = self.quick[qi].name.clone();
+        if !self.quick_allowed(&name) { return; }
+        if let Some(b) = &mut self.quick[qi].bar {
+            // (going away: it comes back from where it is)
+            b.turn += 1;
+            b.shown.go(1.0, self.quick_spec.slide_s(), draw::SPRING);
+            if full { b.expanded = true; }
+            self.draw_quick(qi);
+            return;
+        }
+        let out = self.quick[qi].output.clone();
+        let scale = self.outputs.info(&out).map(|i| i.scale_factor).unwrap_or(1).max(1);
+        let screen = self.bars.iter().find(|b| b.output == out).map(|b| b.wall.size).unwrap_or((1920, 1080));
+        let vertical = edge == "left" || edge == "right";
+        let (top_room, bottom_room) = self.quick_rooms();
+        let (cw, ch) = quick::content_size(&self.quick_spec, vertical, (screen.0 as f32, screen.1 as f32), top_room, bottom_room);
+        // (deep enough for it open, a little more for its spring)
+        let deep = (quick::RAIL + if vertical { cw } else { ch } + 16.0 + 48.0).ceil() as u32;
+        let surface = self.compositor.create_surface(&self.qh);
+        let layer = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Overlay, Some("monolith-quick"), Some(&out));
+        match edge {
+            "left" | "right" => { layer.set_anchor(if edge == "left" { Anchor::LEFT } else { Anchor::RIGHT } | Anchor::TOP | Anchor::BOTTOM); layer.set_size(deep, 0); }
+            _ => { layer.set_anchor(if edge == "top" { Anchor::TOP } else { Anchor::BOTTOM } | Anchor::LEFT | Anchor::RIGHT); layer.set_size(0, deep); }
+        }
+        layer.set_exclusive_zone(-1);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+        // (no clicks until it's drawn: then only where it is)
+        if let Ok(r) = Region::new(&self.compositor) { layer.wl_surface().set_input_region(Some(r.wl_region())); }
+        layer.commit();
+        let Ok(pool) = SlotPool::new((deep * screen.0.max(screen.1) * 4) as usize * (scale * scale) as usize, &self.shm) else { return };
+        let tool = if self.quick_spec.remember { settings::get("quick.lastTool").as_str().and_then(|t| self.quick_spec.tools.iter().position(|x| x == t)).unwrap_or(0) } else { 0 };
+        let mut shown = draw::Tween::at(0.0);
+        shown.go(1.0, self.quick_spec.slide_s(), draw::SPRING);
+        self.quick[qi].bar = Some(QuickBar { layer, pool, scale, size: (0, 0), configured: false, edge: edge.to_string(), pos, shown, open: draw::Tween::at(0.0), expanded: full, pinned: false, tool,
+            hover: None, hits: Vec::new(), on_it: false, by_edge, pull: 0.0, drag: None, frame_asked: false, turn: 0 });
+        sounds::play("open");
+        // (brought out by the edge and the pointer already gone by the time it's out: it goes again)
+        if by_edge {
+            let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(900)), move |_, _, app: &mut App| {
+                if app.quick.get(qi).and_then(|q| q.bar.as_ref()).is_some_and(|b| !b.on_it && !b.pinned && b.drag.is_none()) && app.quick.get(qi).is_some_and(|q| q.resting.is_none()) { app.quick_hide_later(qi); }
+                TimeoutAction::Drop
+            });
+        }
+    }
+
+    /// the pointer gone from it: put away after its moment (unless pinned or back on it)
+    fn quick_hide_later(&mut self, qi: usize) {
+        let Some(b) = self.quick.get_mut(qi).and_then(|q| q.bar.as_mut()) else { return };
+        if b.pinned { return; }
+        b.turn += 1;
+        let turn = b.turn;
+        let delay = self.quick_spec.hide_delay;
+        let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(delay)), move |_, _, app: &mut App| {
+            let go = app.quick.get(qi).and_then(|q| q.bar.as_ref()).is_some_and(|b| b.turn == turn && !b.on_it && !b.pinned && b.drag.is_none());
+            if go && app.quick.get(qi).is_some_and(|q| q.resting.is_none()) { app.quick_hide(qi); }
+            TimeoutAction::Drop
+        });
+    }
+
+    /// put away: an open one folds first, then it slides into the edge
+    fn quick_hide(&mut self, qi: usize) {
+        let slide = self.quick_spec.slide_s();
+        let Some(b) = self.quick.get_mut(qi).and_then(|q| q.bar.as_mut()) else { return };
+        b.pinned = false;
+        b.expanded = false;
+        b.shown.go(0.0, slide, draw::EXIT);
+        sounds::play("close");
+        self.draw_quick(qi);
+    }
+    /// Escape, or dragged in: an open one folds, a folded one goes
+    fn quick_fold(&mut self, qi: usize) {
+        let Some(b) = self.quick.get_mut(qi).and_then(|q| q.bar.as_mut()) else { return };
+        if b.expanded { b.expanded = false; self.draw_quick(qi); } else { self.quick_hide(qi); }
+    }
+    fn quick_step(&mut self, qi: usize, d: i32) {
+        let n = self.quick_spec.tools.len() as i32;
+        let Some(b) = self.quick.get_mut(qi).and_then(|q| q.bar.as_mut()) else { return };
+        b.tool = (b.tool as i32 + d).clamp(0, n - 1) as usize;
+        self.draw_quick(qi);
+    }
+    fn quick_key(&mut self, e: &KeyEvent) {
+        let Some(qi) = self.quick.iter().position(|q| q.bar.as_ref().is_some_and(|b| self.kb_on.as_ref() == Some(b.layer.wl_surface()))) else { return };
+        match e.keysym {
+            Keysym::Escape => self.quick_fold(qi),
+            Keysym::Tab | Keysym::Down | Keysym::Right => self.quick_step(qi, 1),
+            Keysym::ISO_Left_Tab | Keysym::Up | Keysym::Left => self.quick_step(qi, -1),
+            Keysym::Return | Keysym::KP_Enter => { if let Some(b) = self.quick[qi].bar.as_mut() { b.expanded = true; } self.draw_quick(qi); }
+            _ => {}
+        }
+    }
+
+    /// the bar a frame on: out or going, folded or open
+    fn draw_quick(&mut self, qi: usize) {
+        let spec = self.quick_spec.clone();
+        let (top_room, bottom_room) = self.quick_rooms();
+        let Some(q) = self.quick.get_mut(qi) else { return };
+        let Some(b) = q.bar.as_mut() else { return };
+        if !b.configured { return; }
+        // (the open tool's room easing in or out as it opens or folds)
+        let slide = spec.slide_s();
+        let want_open = if b.expanded { 1.0 } else { 0.0 };
+        if (b.open.goal() - want_open).abs() > 0.001 { b.open.go(want_open, slide, if b.expanded { draw::SPRING } else { [0.3, 0.0, 0.1, 1.0] }); }
+        let k_out = b.shown.now();
+        let k_open = b.open.now();
+        // gone into the edge: let go of
+        if b.shown.goal() <= 0.0 && !b.shown.moving() { q.bar = None; return; }
+        let vertical = b.edge == "left" || b.edge == "right";
+        let (sw, sh) = (b.size.0 as f32, b.size.1 as f32);
+        let long_s = if vertical { sh } else { sw };
+        let deep = if vertical { sw } else { sh };
+        let screen_h = if vertical { long_s } else { 0.0 };
+        let (cw, ch) = quick::content_size(&spec, vertical, if vertical { (1920.0f32.max(deep * 3.0), screen_h) } else { (long_s, 1080.0) }, top_room, bottom_room);
+        let (cw, ch) = (cw.min(if vertical { deep - quick::RAIL - 64.0 } else { long_s - 48.0 }), ch.min(if vertical { long_s - top_room - bottom_room - 48.0 } else { deep - quick::RAIL - 64.0 }));
+        let rail_l = quick::rail_long(spec.tools.len());
+        let across = if vertical { cw } else { ch };
+        let along = if vertical { ch } else { cw };
+        let thick = quick::RAIL + (across + 16.0) * k_open;
+        let long = rail_l + ((rail_l.max(along + 24.0)) - rail_l) * k_open;
+        let e = quick::ear();
+        let (lo, hi) = if vertical { (top_room + 8.0, long_s - bottom_room - 8.0) } else { (8.0, long_s - 8.0) };
+        let mid = b.pos.clamp(lo + long / 2.0 + e, (hi - long / 2.0 - e).max(lo + long / 2.0 + e));
+        let out_by = b.pull.clamp(-quick::RAIL, 40.0) - (quick::RAIL + e + 30.0) * (1.0 - k_out);
+        let g = quick::Geo { long_s, deep, mid, long, thick, out_by, cw, ch, opening: k_open };
+        let sc = b.scale;
+        let (w, h) = (b.size.0 as i32 * sc, b.size.1 as i32 * sc);
+        let Ok((buffer, canvas)) = b.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
+        canvas.fill(0);
+        if let Some(mut pm) = tiny_skia::PixmapMut::from_bytes(canvas, w as u32, h as u32) {
+            b.hits = quick::paint(&mut self.painter, &mut pm, sc as f32, &b.edge, &g, &spec, b.tool, b.expanded, b.pinned, b.hover);
+            // the open tool (in once it's most of the way open)
+            let a = ((k_open - 0.7) / 0.3).clamp(0.0, 1.0);
+            if a > 0.01 { if let Some(t) = spec.tools.get(b.tool) { quick::paint_placeholder(&mut self.painter, &mut pm, sc as f32, quick::content_box(&b.edge, &g), t, a); } }
+        }
+        let s = b.layer.wl_surface();
+        // (it takes the pointer only where it is: the bar and its curves, and the edge beside it)
+        if let Ok(region) = Region::new(&self.compositor) {
+            let bb = quick::body_box(&b.edge, &g);
+            let (x0, y0, x1, y1) = if vertical { (bb.0.min(if b.edge == "left" { 0.0 } else { sw - 4.0 }), bb.1 - e, (bb.0 + bb.2).max(if b.edge == "left" { 4.0 } else { sw }), bb.1 + bb.3 + e) }
+                                   else { (bb.0 - e, bb.1.min(if b.edge == "top" { 0.0 } else { sh - 4.0 }), bb.0 + bb.2 + e, (bb.1 + bb.3).max(if b.edge == "top" { 4.0 } else { sh })) };
+            if k_out > 0.05 { region.add(x0.floor().max(0.0) as i32, y0.floor().max(0.0) as i32, (x1 - x0).ceil() as i32, (y1 - y0).ceil() as i32); }
+            s.set_input_region(Some(region.wl_region()));
+        }
+        s.set_buffer_scale(sc);
+        s.damage_buffer(0, 0, w, h);
+        let moving = b.shown.moving() || b.open.moving() || b.drag.is_some();
+        if moving && !b.frame_asked { b.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        if buffer.attach_to(s).is_ok() { b.layer.commit(); }
+        // (the tool open: remembered for the next time)
+        if b.expanded && spec.remember { if let Some(t) = spec.tools.get(b.tool) { if settings::get("quick.lastTool").as_str() != Some(t.as_str()) { settings::write("quick.lastTool", t.clone().into()); } } }
+    }
+
     // ── popups swiped away (thrown.rs) ──
 
     /// how a swiped popup goes (Settings → Notifications → Thrown away): "fall", "slide", or the
@@ -6839,6 +7164,7 @@ impl App {
         if self.hub.as_ref().is_some_and(|h| h.p.layer.wl_surface() == surface) { self.draw_hub(); }
         else if self.launcher.as_ref().is_some_and(|l| l.p.layer.wl_surface() == surface) { self.draw_launcher(); }
         else if self.popups.as_ref().is_some_and(|p| p.layer.wl_surface() == surface) { self.draw_popups(); }
+        else if let Some(i) = self.quick.iter().position(|q| q.bar.as_ref().is_some_and(|b| b.layer.wl_surface() == surface)) { if let Some(b) = &mut self.quick[i].bar { b.frame_asked = false; } self.draw_quick(i); }
         else if self.thrown.as_ref().is_some_and(|t| t.layer.wl_surface() == surface) { if let Some(t) = &mut self.thrown { t.frame_asked = false; } self.draw_thrown(); }
         else if self.osd.as_ref().is_some_and(|o| o.layer.wl_surface() == surface) { self.draw_osd(); }
         else if self.notelist.as_ref().is_some_and(|n| n.p.layer.wl_surface() == surface) { self.draw_notes(); }
@@ -7031,6 +7357,22 @@ impl LayerShellHandler for App {
         if self.shot_prev.as_ref().is_some_and(|w| &w.layer == layer) { self.shot_prev = None; }
     }
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface, c: LayerSurfaceConfigure, _: u32) {
+        // (a Quick access strip: clear, it only takes the pointer)
+        if self.quick.iter().any(|q| q.strips.iter().any(|(_, l)| l == layer)) {
+            let (w, h) = (c.new_size.0.max(1) as i32, c.new_size.1.max(1) as i32);
+            if let Ok((buffer, canvas)) = self.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) {
+                canvas.fill(0);
+                let s = layer.wl_surface();
+                s.damage_buffer(0, 0, w, h);
+                if buffer.attach_to(s).is_ok() { layer.commit(); }
+            }
+            return;
+        }
+        if let Some(i) = self.quick.iter().position(|q| q.bar.as_ref().is_some_and(|b| &b.layer == layer)) {
+            if let Some(b) = &mut self.quick[i].bar { b.size = (c.new_size.0.max(1), c.new_size.1.max(1)); b.configured = true; }
+            self.draw_quick(i);
+            return;
+        }
         if self.bars.iter().any(|b| b.dock.as_ref().is_some_and(|d| d.edge.as_ref() == Some(layer))) {
             let (w, h) = (c.new_size.0.max(1) as i32, c.new_size.1.max(1) as i32);
             if let Ok((buffer, canvas)) = self.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) {
@@ -7193,6 +7535,7 @@ impl KeyboardHandler for App {
         else if self.capture.is_some() { self.capture_key(&e); }
         // (the editor's window has the keyboard: its keys)
         else if self.editor.as_ref().is_some_and(|w| self.kb_on.as_ref() == Some(w.win.wl_surface())) { self.editor_key(&e); }
+        else if self.quick.iter().any(|q| q.bar.as_ref().is_some_and(|b| self.kb_on.as_ref() == Some(b.layer.wl_surface()))) { self.quick_key(&e); }
         else if self.welcome.is_some() { self.welcome_key(&e); }
         else if self.widedit.is_some() { self.widedit_key(&e); }
         else if self.polkit_win.is_some() { self.polkit_key(&e); }
@@ -7367,6 +7710,8 @@ impl PointerHandler for App {
             let on_cover = on_cover || self.notelist.as_ref().is_some_and(|n| n.p.cover.wl_surface().id() == id);
             let on_widget = self.widgets.iter().position(|w| w.layer.wl_surface().id() == id);
             let (x, y) = e.position;
+            // (Quick access: its edge strips and its bar)
+            if self.quick_pointer(&id, e, &e.kind) { continue; }
             // (a popup: a click lets go in place, a swipe sideways takes it away; the press keeps
             // the pointer on the popups' surface, so it's followed past its edge)
             if on_popups {

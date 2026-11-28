@@ -116,6 +116,12 @@ impl State {
         })
     }
 
+    /// a window as big as the whole screen (w × h) on `output`'s workspace now: fullscreen there
+    pub fn covers(&self, output: &str, w: f64, h: f64) -> bool {
+        let Some(ws) = self.workspaces.iter().find(|z| z.output.as_deref() == Some(output) && z.active) else { return false };
+        self.windows.iter().filter(|(_, win)| win.1 == Some(ws.id)).any(|(id, _)| matches!(self.tiles.get(id), Some((Some([x, y, tw, th]), _)) if *x <= 1.0 && *y <= 1.0 && *tw >= w - 1.0 && *th >= h - 1.0))
+    }
+
     /// every window: the workspace it's on and its app
     pub fn window_apps(&self) -> Vec<(Option<u64>, String)> { self.windows.values().map(|w| (w.1, w.2.clone())).collect() }
 
