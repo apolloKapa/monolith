@@ -431,11 +431,13 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         if level > 0.0 {
             if let Some(mut layer) = tiny_skia::Pixmap::new(pm.width(), pm.height()) {
                 let mut lm = layer.as_mut();
-                crate::draw::capped(crate::draw::theme_corner(56.0, 4.0) * s, || Painter::pill(&mut lm, x * s, py * s, pw * s, 64.0 * s, 14.0 * s, danger));
+                // (the red in the button's shape as it is: pressed, it's a little smaller)
+                let (fx, fy, fw, fh) = (x + pw * (1.0 - sc) / 2.0, py + 32.0 * (1.0 - sc), pw * sc, 64.0 * sc);
+                crate::draw::capped(crate::draw::theme_corner(56.0, 4.0) * s, || Painter::pill(&mut lm, fx * s, fy * s, fw * s, fh * s, 14.0 * s, danger));
                 glyph_f(p, &mut lm, ic, x + pw / 2.0, py + 24.0, 22.0, on_error, s, true);
                 centered(p, &mut lm, say, x + pw / 2.0, py + 46.0, 11.0, on_error, 5, s);
                 let mut mask = tiny_skia::Mask::new(pm.width(), pm.height());
-                if let (Some(m), Some(r)) = (&mut mask, tiny_skia::Rect::from_xywh(x * s, py * s, (pw * level).max(0.5) * s, 64.0 * s)) {
+                if let (Some(m), Some(r)) = (&mut mask, tiny_skia::Rect::from_xywh(fx * s, fy * s, (fw * level).max(0.5) * s, fh * s)) {
                     m.fill_path(&PathBuilder::from_rect(r), tiny_skia::FillRule::Winding, false, Transform::identity());
                 }
                 pm.draw_pixmap(0, 0, layer.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), mask.as_ref());

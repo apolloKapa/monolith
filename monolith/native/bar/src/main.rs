@@ -82,6 +82,7 @@ mod secure;
 mod settings;
 mod stats;
 mod tray;
+mod goodbye;
 mod wall;
 mod wallpick;
 mod widgets;
@@ -451,6 +452,10 @@ struct WEditWin { e: widedit::Edit, surfs: Vec<WSurf> }
 struct WSurf { name: String, layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32), scale: i32, configured: bool, hits: Vec<(f32, f32, f32, f32, widedit::Hit)> }
 
 /// a workspace switch's effect playing on a screen (wsfx.rs)
+/// shutting down, restarting, logging out, going to sleep: the goodbye that plays first (goodbye.rs)
+struct ByeWin { action: String, began: Instant, shown: Option<Instant>, closing: Option<Instant>, acted: Option<Instant>,
+    shots: Arc<std::sync::Mutex<(usize, Vec<(String, goodbye::Shot)>)>>, want: usize, surfs: Vec<ByeSurf> }
+struct ByeSurf { name: String, layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32), scale: i32, configured: bool, shot: Option<goodbye::Shot>, back: Option<Vec<u8>> }
 struct WsAnim { name: String, layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32), scale: i32, configured: bool, start: Instant, ms: u64, kind: wsfx::Kind, dir: f32, seed: f32 }
 
 /// a pinned screenshot (pin.rs)
@@ -769,6 +774,7 @@ struct App {
     ws_seen: wsfx::Seen,
     ws_covers: wsfx::Covers,
     ws_anims: Vec<WsAnim>,
+    bye: Option<ByeWin>,
     ws_ticking: bool,
     ws_stamp: Option<std::time::SystemTime>,
     /// Ctrl held (the capture menu's Ctrl+C)
@@ -1089,6 +1095,7 @@ fn main() {
         ws_seen: Default::default(),
         ws_covers: Default::default(),
         ws_anims: Vec::new(),
+        bye: None,
         ws_ticking: false,
         ws_stamp: None,
         ctrl: false,
@@ -2981,10 +2988,116 @@ impl App {
 
     /// lock, sleep, log out, restart, power off (the launcher's power list does them)
     fn power_action(&mut self, i: usize) {
+        // (sleep, log out, restart and off: the goodbye first, the action as it ends)
+        if (1..=4).contains(&i) { self.goodbye_start(["", "suspend", "logout", "reboot", "poweroff"][i]); return; }
         let name = ["Lock", "Suspend", "Log out", "Restart", "Shut down"][i.min(4)];
         self.close_hub();
         let lock = launcher::load(launcher::Kind::Power).iter().find(|e| e.name == name).is_some_and(launcher::launch);
         if lock { self.lock_now(); }
+    }
+
+    /// the goodbye: each screen pictured first (grim, all at once), then shown once they're in (or
+    /// after 0.7 s without them, dimmed instead); it plays 1.7 s, fades to black in 0.45 s and the
+    /// action runs; if nothing happened (or after sleep) it goes again
+    fn goodbye_start(&mut self, action: &str) {
+        if self.bye.is_some() { return; }
+        let names: Vec<String> = self.bars.iter().map(|b| b.name.clone()).collect();
+        let shots = Arc::new(std::sync::Mutex::new((0usize, Vec::new())));
+        for n in &names {
+            let (n, shots) = (n.clone(), shots.clone());
+            std::thread::spawn(move || {
+                let got = goodbye::grab(&n).and_then(|px| { let (w, h) = (px.width(), px.height()); goodbye::shot(&px, w, h) });
+                if let Ok(mut g) = shots.lock() { g.0 += 1; if let Some(sh) = got { g.1.push((n, sh)); } }
+            });
+        }
+        self.bye = Some(ByeWin { action: action.into(), began: Instant::now(), shown: None, closing: None, acted: None, shots, want: names.len(), surfs: Vec::new() });
+        let _ = self.handle.insert_source(calloop::timer::Timer::from_duration(Duration::from_millis(16)), |_, _, app: &mut App| {
+            if app.goodbye_tick() { calloop::timer::TimeoutAction::ToDuration(Duration::from_millis(16)) } else { calloop::timer::TimeoutAction::Drop }
+        });
+    }
+
+    /// a step of the goodbye; false once it's over
+    fn goodbye_tick(&mut self) -> bool {
+        let speed = crate::draw::anim_speed();
+        let (fire, act_after) = if speed > 0.0 { (1700, 450) } else { (350, 0) };
+        let Some(b) = &mut self.bye else { return false };
+        if b.shown.is_none() {
+            let ready = b.shots.lock().map(|g| g.0 >= b.want).unwrap_or(true);
+            if !ready && b.began.elapsed() < Duration::from_millis(700) { return true; }
+            let mut got = b.shots.lock().map(|mut g| std::mem::take(&mut g.1)).unwrap_or_default();
+            let mut surfs = Vec::new();
+            for bar in &self.bars {
+                let surface = self.compositor.create_surface(&self.qh);
+                let layer = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Overlay, Some("monolith-goodbye"), Some(&bar.output));
+                layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+                layer.set_exclusive_zone(-1);
+                layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+                layer.commit();
+                let shot = got.iter().position(|(n, _)| *n == bar.name).map(|i| got.swap_remove(i).1);
+                surfs.push(ByeSurf { name: bar.name.clone(), layer, pool: None, size: (0, 0), scale: bar.scale, configured: false, shot, back: None });
+            }
+            b.surfs = surfs;
+            b.shown = Some(Instant::now());
+            self.close_hub();
+            self.close_launcher();
+            return true;
+        }
+        let since = b.shown.map_or(0, |t| t.elapsed().as_millis() as u64);
+        if b.closing.is_none() && since >= fire { b.closing = Some(Instant::now()); }
+        if b.acted.is_none() && b.closing.is_some_and(|c| c.elapsed() >= Duration::from_millis(act_after)) {
+            b.acted = Some(Instant::now());
+            let name = match b.action.as_str() { "suspend" => "Suspend", "logout" => "Log out", "reboot" => "Restart", _ => "Shut down" };
+            // (MONOLITH_POWER=off: test sessions say what they'd do instead of doing it)
+            if std::env::var("MONOLITH_POWER").as_deref() == Ok("off") { eprintln!("goodbye: would {name} now"); }
+            else { launcher::load(launcher::Kind::Power).iter().find(|e| e.name == name).map(launcher::launch); }
+        }
+        let back_in = if b.action == "suspend" { 2500 } else { 12000 };
+        if b.acted.is_some_and(|t| t.elapsed() >= Duration::from_millis(back_in)) {
+            self.bye = None;
+            #[cfg(target_env = "gnu")]
+            unsafe { libc::malloc_trim(0); }
+            return false;
+        }
+        // (black all over once it's done: nothing more to draw)
+        if b.closing.is_none_or(|c| c.elapsed() < Duration::from_millis(act_after + 600)) { self.draw_goodbye(); }
+        true
+    }
+
+    fn draw_goodbye(&mut self) {
+        let _prof = prof::Span::new("draw_goodbye");
+        let speed = crate::draw::anim_speed();
+        let square = { let lk = crate::draw::look(); lk.square || lk.chamfer };
+        let Some(b) = &self.bye else { return };
+        let ms_in = b.shown.map_or(0.0, |t| t.elapsed().as_secs_f32() * 1000.0);
+        let at = goodbye::At::new(ms_in, b.closing.map(|c| c.elapsed().as_secs_f32() * 1000.0), speed);
+        let action = b.action.clone();
+        for i in 0..self.bye.as_ref().map_or(0, |b| b.surfs.len()) {
+            let surface = { let sf = &self.bye.as_ref().unwrap().surfs[i]; if !sf.configured || sf.size.0 == 0 { continue; } sf.layer.wl_surface().clone() };
+            if self.hold(&surface) { continue; }
+            let Some(b) = &mut self.bye else { return };
+            let sf = &mut b.surfs[i];
+            let (w, h) = (sf.size.0 as i32 * sf.scale, sf.size.1 as i32 * sf.scale);
+            if sf.pool.is_none() { sf.pool = SlotPool::new((w * h * 4) as usize * 2, &self.shm).ok(); }
+            // (a picture of another size, fractional scaling: made to this one's, once)
+            if sf.shot.as_ref().is_some_and(|sh| (sh.sharp.width(), sh.sharp.height()) != (w as u32, h as u32)) {
+                sf.shot = sf.shot.take().and_then(|sh| goodbye::shot(&sh.sharp, w as u32, h as u32));
+            }
+            let Some(pool) = &mut sf.pool else { continue };
+            let Ok((buffer, canvas)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { continue };
+            // (the background stops changing once blurred: kept and copied from then on)
+            match &sf.back {
+                Some(bk) if bk.len() == canvas.len() => canvas.copy_from_slice(bk),
+                _ => {
+                    goodbye::back(canvas, sf.shot.as_ref(), at.bg);
+                    if at.bg >= 1.0 { sf.back = Some(canvas.to_vec()); sf.shot = None; }
+                }
+            }
+            goodbye::paint(&mut self.painter, canvas, w as u32, h as u32, sf.scale as f32, &action, &at, square);
+            let s = sf.layer.wl_surface();
+            s.set_buffer_scale(sf.scale);
+            s.damage_buffer(0, 0, w, h);
+            if buffer.attach_to(s).is_ok() { sf.layer.commit(); }
+        }
     }
 
     /// another tab: what it shows read, the panel the tab's height (centred again on the screen)
@@ -7753,6 +7866,7 @@ impl LayerShellHandler for App {
         if let Some(i) = self.pins.iter().position(|p| &p.layer == layer) { self.pins[i].configured = true; self.draw_pin(i); return; }
         if let Some(w) = self.shot_prev.as_mut().filter(|w| &w.layer == layer) { w.configured = true; self.draw_shot(); return; }
         if let Some(a) = self.ws_anims.iter_mut().find(|a| &a.layer == layer) { a.size = c.new_size; a.configured = true; self.draw_ws(); return; }
+        if let Some(sf) = self.bye.as_mut().and_then(|b| b.surfs.iter_mut().find(|sf| &sf.layer == layer)) { sf.size = c.new_size; sf.configured = true; self.draw_goodbye(); return; }
         if let Some(we) = &mut self.widedit {
             if let Some(sf) = we.surfs.iter_mut().find(|sf| &sf.layer == layer) { sf.size = c.new_size; sf.configured = true; self.draw_widedit(); return; }
         }
