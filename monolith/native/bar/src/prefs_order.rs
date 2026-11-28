@@ -30,7 +30,7 @@ pub static ORDER: &[(&str, &[&str])] = &[
     ("Search", &["Terminal app", "Usage ranking", "Forget what it learned", "Width", "Height", "All apps as a grid", "Grid columns", "Category tabs", "Results shown", "What you can type", "Favourite apps", "Where the favourites are", "Favourites per row", "Favourites per row (beside the apps)", "Hide apps from the launcher"]),
     ("Software", &["Startup apps", "The AppImages window", "AppImage folder", "Set up AppImages put in the folder"]),
     ("SoundEffects", &["Sound effects", "Volume", "How they're played", "#Sound pack", "Use the style's sounds", "Your sounds folder", "A notification arriving", "Its sound", "Tone", "Your own sound", "Its volume", "Sound while fullscreen"]),
-    ("Styles", &["The shell's look", "Roundness", "Wavy lines", "Continuous corners", "Corner smoothing", "Where the colours come from", "Edit colours"]),
+    ("Styles", &["##Style", "The shell's look", "@look:styles", "Roundness", "Wavy lines", "Continuous corners", "Corner smoothing", "##^Colours", "Where the colours come from", "Edit colours", "=look:themefilter", "@look:themes"]),
     ("SysMon", &["Clicking the bar's stats", "What the bar shows", "#Warnings", "Warn me", "Video memory over", "Memory over", "CPU hotter than", "GPU hotter than"]),
     ("Wallpaper", &["Wallpaper folder", "Pick a wallpaper"]),
     ("WallPlaylist", &["Change the wallpaper by itself", "When", "Every", "From", "Order", "A different one on each screen", "Next wallpaper", "Add a time", "Favourites"]),

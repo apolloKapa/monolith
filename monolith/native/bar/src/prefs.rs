@@ -201,8 +201,8 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "QuickAccess", key: "quick.edgeSize", def: Lit::N(2.0), icon: "line_weight", title: "Edge thickness", desc: "How wide the strip along the edge is that brings it out", ctl: Ctl::Choice(&[(Lit::N(1.0), "1 px"), (Lit::N(2.0), "2 px"), (Lit::N(3.0), "3 px"), (Lit::N(4.0), "4 px"), (Lit::N(6.0), "6 px"), (Lit::N(8.0), "8 px")]), show: Show::Always },
     Row { page: "Fastfetch", key: "fastfetch.defaultColors", def: Lit::B(false), icon: "format_color_reset", title: "Fastfetch's own colours", desc: "Off: its logo in your colours", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Colours", key: "", def: Lit::Null, icon: "refresh", title: "Reapply colours", desc: "If an app lost its colours", ctl: Ctl::Button { label: "Reapply", act: "colours.apply" }, show: Show::Always },
-    Row { page: "Styles", key: "theme.style", def: Lit::S("material"), icon: "style", title: "The shell's look", desc: "A whole look: shapes, outlines, shadows and type, with colours to match", ctl: Ctl::Gallery("styles"), show: Show::Always },
-    Row { page: "Styles", key: "theme.palette", def: Lit::S(""), icon: "palette", title: "Where the colours come from", desc: "Where the colours come from: your wallpaper, the style, or a colour theme", ctl: Ctl::Gallery("palettes"), show: Show::Always },
+    Row { page: "Styles", key: "theme.style", def: Lit::S("material"), icon: "style", title: "The shell's look", desc: "", ctl: Ctl::Info, show: Show::Always },
+    Row { page: "Styles", key: "look:themefilter", def: Lit::S(""), icon: "", title: "", desc: "", ctl: Ctl::Field { placeholder: "Find a colour theme" }, show: Show::Always },
     Row { page: "Colours", key: "apps.kitty", def: Lit::B(false), icon: "terminal", title: "Kitty", desc: "The terminal's background, text and 16 colours (open windows change at once)", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Colours", key: "apps.gtk", def: Lit::B(false), icon: "web_asset", title: "GTK apps", desc: "GTK 3 and GTK 4 / libadwaita apps: accent, window and card colours", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Colours", key: "apps.qt", def: Lit::B(false), icon: "widgets", title: "Qt apps", desc: "Qt apps through qt6ct and qt5ct", ctl: Ctl::Toggle, show: Show::Always },
@@ -376,6 +376,20 @@ pub(crate) fn intern(t: &str) -> &'static str {
 }
 
 /// a row made 'static once per distinct content
+/// a row's buttons kept for good (the same set once)
+pub(crate) fn intern_btns(b: Vec<Btn>) -> &'static [Btn] {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    static SEEN: Mutex<Option<HashMap<String, &'static [Btn]>>> = Mutex::new(None);
+    let key = format!("{b:?}");
+    let mut g = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let m = g.get_or_insert_with(HashMap::new);
+    if let Some(x) = m.get(&key) { return x; }
+    let x: &'static [Btn] = Box::leak(b.into_boxed_slice());
+    m.insert(key, x);
+    x
+}
+
 pub(crate) fn intern_row(r: Row) -> &'static Row {
     use std::collections::HashMap;
     use std::sync::Mutex;
@@ -505,6 +519,14 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
             out.push(intern_row(Row { page: "Idle", key: "", def: Lit::Null, icon: "delete", title: t, desc: "Take it away", ctl: Ctl::Button { label: "Remove", act: intern(&format!("idle.remove:{i}")) }, show: Show::Always }));
         }
         return out;
+    }
+    if page == "Styles" {
+        let v = load();
+        let now = crate::pages::palette_name(&v);
+        let st = crate::draw::style_now();
+        let mut b = vec![Btn { label: "From the wallpaper", icon: "wallpaper", act: "palette:wallpaper", primary: now == "wallpaper", danger: false }];
+        if st["colors"].is_object() { b.push(Btn { label: intern(&format!("{}'s colours", st["name"].as_str().unwrap_or("The style"))), icon: "", act: "palette:style", primary: now == "style", danger: false }); }
+        return vec![intern_row(Row { page: "Styles", key: "theme.palette", def: Lit::Null, icon: "palette", title: "Where the colours come from", desc: "", ctl: Ctl::Buttons(intern_btns(b)), show: Show::Always })];
     }
     if page == "About" {
         let a = crate::pages::about_now();
@@ -875,6 +897,7 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if r.key == "icons:theme" { return defapps().get("icons").map_or(Value::String(String::new()), |x| Value::String(x.0.clone())); }
     // (a box to look a city up in: what was found is listed under it)
     if r.key == "weather:city" { return Value::String(String::new()); }
+    if r.key == "look:themefilter" { return Value::String(crate::pages::THEME_FILTER.lock().map(|f| f.clone()).unwrap_or_default()); }
     if r.key == "wpctl:source" {
         let o = std::process::Command::new("wpctl").args(["get-volume", "@DEFAULT_AUDIO_SOURCE@"]).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
         return o.split_whitespace().nth(1).and_then(|x| x.parse::<f64>().ok()).map_or(num(1.0), |x| num((x * 100.0).round() / 100.0));
@@ -1027,9 +1050,10 @@ fn in_order(page: &str, mut have: Vec<&'static Row>) -> Vec<&'static Row> {
         // (what the page has beyond the list: here)
         if *o == "…" { if !have.is_empty() { if let Some(h) = head.take() { out.push(h); } } out.append(&mut have); continue; }
         let starts = o.strip_prefix('*');
+        let by_key = o.strip_prefix('=');
         let mut k = 0;
         while k < have.len() {
-            if (have[k].title == *o || starts.is_some_and(|st| have[k].title.starts_with(st))) && !matches!(have[k].ctl, Ctl::Head) {
+            if (have[k].title == *o || starts.is_some_and(|st| have[k].title.starts_with(st)) || by_key.is_some_and(|key| have[k].key == key)) && !matches!(have[k].ctl, Ctl::Head) {
                 if let Some(h) = head.take() { out.push(h); }
                 out.push(have.remove(k));
             } else { k += 1; }
@@ -1330,7 +1354,7 @@ impl Prefs {
             }
             Hit::Me => { self.go("general"); Do::Nothing }
             Hit::FindClear => { self.query.clear(); self.searching = true; self.res_gen += 1; self.refresh(); Do::Nothing }
-            Hit::Revert(i) => self.rows.get(i).map_or(Do::Nothing, |r| Do::Unset(r.key)),
+            Hit::Revert(i) => self.rows.get(i).map_or(Do::Nothing, |r| if r.title == "The shell's look" { Do::Act("look.revert") } else { Do::Unset(r.key) }),
             Hit::NumEdit(i) => {
                 if let Some(r) = self.rows.get(i).copied() {
                     if let Ctl::Number { from, scale, step, .. } = r.ctl {
@@ -1592,6 +1616,8 @@ pub(crate) fn button_w(p: &mut Painter, label: &str, icon: &str, s: f32) -> f32 
 
 /// a row's setting isn't its default (the dot by its title, the button that puts it back)
 fn row_changed(v: &Value, r: &Row) -> bool {
+    if r.title == "The shell's look" { return !get(v, "theme.style").is_null() || !get(v, "theme.palette").is_null(); }
+    if r.key == "theme.palette" { return !get(v, "theme.palette").is_null(); }
     if r.key.is_empty() || r.key.contains(':') || r.key.starts_with("niri") || matches!(r.ctl, Ctl::Button { .. } | Ctl::Buttons(_) | Ctl::Info | Ctl::Head | Ctl::Keybind | Ctl::Arrange | Ctl::Custom(_)) { return false; }
     // (settings Settings keeps for itself, and ones other things answer for)
     if matches!(r.key, "profile.withWallpaper" | "lock.now" | "notifications.dnd" | "nightlight.enabled") { return false; }
@@ -1833,6 +1859,25 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                 if e < 0.999 { rising = true; }
             } else { st.motion.to(id("rise", rid), 1.0, 0.0, OUT_CUBIC); }
             y += 32.0 + 8.0;
+            continue;
+        }
+        // a text box by itself across the page (Style & colours: Find a colour theme)
+        if let (true, Ctl::Field { placeholder }) = (r.title.is_empty(), r.ctl) {
+            if in_view(y, 40.0) {
+                let val = value(&st.v, &st.niri, r);
+                let editing = st.editing.as_ref().filter(|(j, _)| *j == i).map(|(_, t)| t.clone());
+                let fk = st.motion.to(id("fld", rid), editing.is_some() as u8 as f32, 160.0, OUT_CUBIC);
+                let yy = y + shift_all;
+                boxed(&mut pm, px0, yy, pw, 40.0, 10.0, container, ow + (2.0 - ow) * fk, lerp(oc, accent, fk), s);
+                let shown_t = editing.clone().unwrap_or_else(|| val.as_str().unwrap_or("").to_string());
+                let empty = shown_t.is_empty();
+                let ph = if r.key == "look:themefilter" { format!("{placeholder} ({})", crate::pages::theme_count()) } else { placeholder.to_string() };
+                let (t, col, px) = if empty { (ph, sub, 11.0) } else { (shown_t, text, 12.0) };
+                let end = p.text_k(&mut pm, &t, (px0 + 14.0) * s, (yy + 20.0) * s, px * s, col, 0) / s;
+                if editing.is_some() { Painter::pill(&mut pm, (if empty { px0 + 14.0 } else { end + 1.0 }) * s, (yy + 11.0) * s, 1.5 * s, 18.0 * s, 0.0, accent); }
+                hits.push((px0, y, pw, 40.0, Hit::Field(i)));
+            }
+            y += 48.0;
             continue;
         }
         // a part of the page drawn by itself (the Bar page's cards, zones, previews)

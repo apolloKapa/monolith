@@ -40,8 +40,8 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
         ("Appearance", "Cursor") => { let now = themes_now().cursor_theme; format!("Theme and size, for {} and apps{}. + adds one from a folder", if crate::hypr::here() { "Hyprland" } else { "niri" }, if now.is_empty() { String::new() } else { format!(" (now {now})") }) }
         ("Styles", "The shell's look") => format!("Shapes, outlines, shadows and type, with colours to match. Now {}. You can still pick other colours below", style_name()),
         ("Styles", "Where the colours come from") => {
-            let pal = word(v, "theme.palette", "");
-            let now = match pal.as_str() { "" | "wallpaper" => "your wallpaper".to_string(), "style" => format!("the {} style", style_name()), x => format!("the {x} theme") };
+            let pal = palette_name(v);
+            let now = match pal.as_str() { "wallpaper" => "your wallpaper".to_string(), "style" => format!("the {} style", style_name()), x => format!("the {x} theme") };
             format!("Now: {now}. A colour theme below works with any style")
         }
         ("Effects", "Transparency") => if liquid() { "Liquid glass is glass: it's always see-through".into() } else if transparent { "The bar, menus, dock and pop-ups are see-through. Off: plain, solid panels".into() } else { "Off: the bar, menus, dock and pop-ups are plain and solid, with no blur".into() },
@@ -350,6 +350,186 @@ fn theme_cards(p: &mut Painter, pm: Option<&mut PixmapMut>, cursors: bool, x: f3
     list.len().div_ceil(2) as f32 * 104.0 - 8.0
 }
 
+// ── Style & colours (Styles.qml) ──
+
+/// what's typed in "Find a colour theme"
+pub static THEME_FILTER: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+fn hexc(v: &Value) -> Option<tiny_skia::Color> {
+    let t = v.as_str()?.trim_start_matches('#');
+    if t.len() < 6 { return None; }
+    Some(crate::draw::c(u8::from_str_radix(&t[0..2], 16).ok()?, u8::from_str_radix(&t[2..4], 16).ok()?, u8::from_str_radix(&t[4..6], 16).ok()?, 255))
+}
+fn lum_of(v: &Value) -> f32 {
+    let t = v.as_str().unwrap_or("#000000").trim_start_matches('#');
+    let ch = |i: usize| t.get(i..i + 2).and_then(|x| u8::from_str_radix(x, 16).ok()).unwrap_or(0) as f32 / 255.0;
+    0.2126 * ch(0) + 0.7152 * ch(2) + 0.0722 * ch(4)
+}
+/// a plain rounded box, whatever the shell's own corners are (a style's or a theme's little picture)
+fn rrect(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: tiny_skia::Color) {
+    if w <= 0.0 || h <= 0.0 { return; }
+    let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
+    let mut pb = tiny_skia::PathBuilder::new();
+    if r <= 0.01 { pb.push_rect(tiny_skia::Rect::from_xywh(x, y, w, h).unwrap_or(tiny_skia::Rect::from_xywh(0.0, 0.0, 1.0, 1.0).unwrap())); }
+    else {
+        let k = 0.5523 * r;
+        pb.move_to(x + r, y); pb.line_to(x + w - r, y); pb.cubic_to(x + w - r + k, y, x + w, y + r - k, x + w, y + r);
+        pb.line_to(x + w, y + h - r); pb.cubic_to(x + w, y + h - r + k, x + w - r + k, y + h, x + w - r, y + h);
+        pb.line_to(x + r, y + h); pb.cubic_to(x + r - k, y + h, x, y + h - r + k, x, y + h - r);
+        pb.line_to(x, y + r); pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y); pb.close();
+    }
+    if let Some(path) = pb.finish() {
+        let mut paint = tiny_skia::Paint::default();
+        paint.set_color(col);
+        paint.anti_alias = true;
+        pm.fill_path(&path, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
+    }
+}
+
+/// the styles, as their files say (read once)
+fn style_list() -> Vec<Value> {
+    use std::cell::RefCell;
+    thread_local! { static L: RefCell<Option<Vec<Value>>> = const { RefCell::new(None) }; }
+    L.with(|l| l.borrow_mut().get_or_insert_with(|| crate::helper::shell_dir().map(|d| crate::makepal::styles(&d)).unwrap_or_default()).clone())
+}
+/// the colour themes: (name, what it's like, its colours, its apps' colours), read once
+fn theme_list() -> Vec<(String, String, Value, Value)> {
+    use std::cell::RefCell;
+    thread_local! { static L: RefCell<Option<Vec<(String, String, Value, Value)>>> = const { RefCell::new(None) }; }
+    L.with(|l| l.borrow_mut().get_or_insert_with(|| {
+        let Some(dir) = crate::helper::shell_dir() else { return Vec::new() };
+        let mut names: Vec<String> = std::fs::read_dir(dir.join("themes")).into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.strip_suffix(".json").map(String::from)).filter(|n| n != "Matugen").collect();
+        names.sort();
+        names.into_iter().filter_map(|n| {
+            let d: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("themes").join(format!("{n}.json"))).ok()?).ok()?;
+            Some((n, d["desc"].as_str().unwrap_or("").to_string(), d["colors"].clone(), d["apps"].clone()))
+        }).collect()
+    }).clone())
+}
+/// (Look.paletteName: the one picked, else the style's own colours or the wallpaper's)
+pub fn palette_name(v: &Value) -> String {
+    let p = word(v, "theme.palette", "");
+    if !p.is_empty() { return p; }
+    let st = crate::draw::style_now();
+    if st["colors"].is_object() && st["matugen"].as_bool() != Some(true) { "style".into() } else { "wallpaper".into() }
+}
+
+/// every style as a card: a little window as it draws things, its name and what it's like
+fn style_cards(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32, s: f32, st: &Prefs, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> f32 {
+    let list = style_list();
+    let cur = { let v = word(&st.v, "theme.style", "material"); if list.iter().any(|x| x["id"].as_str() == Some(v.as_str())) { v } else { "material".into() } };
+    let named = palette_name(&st.v) != "wallpaper";
+    let cw = (w - 16.0) / 3.0;
+    let mut pm = pm;
+    let (_, high, highest, text, sub, accent) = tones(p);
+    let acc_box = p.colors.m("primary_container", (60, 60, 80), 1.0);
+    // (Theme.m: the wallpaper's role, or its stand-in while a style's or a theme's colours are in use)
+    let role = |p: &Painter, name: &str, d: (u8, u8, u8)| if named { crate::draw::c(d.0, d.1, d.2, 255) } else { p.colors.m(name, d, 1.0) };
+    for (i, sty) in list.iter().enumerate() {
+        let (cx, cy) = (x + (i % 3) as f32 * (cw + 8.0), y + (i / 3) as f32 * 146.0);
+        let id = sty["id"].as_str().unwrap_or("");
+        let on = id == cur;
+        let hit = Hit::Set("theme.style", crate::prefs::intern(id));
+        if let Some(pm) = pm.as_deref_mut() {
+            let hov = st.hover.as_ref() == Some(&hit);
+            Painter::pill(pm, cx * s, cy * s, cw * s, 138.0 * s, 16.0 * s, if on { acc_box } else if hov { highest } else { high });
+            let pc = &sty["colors"];
+            let oled = sty["oled"].as_bool() == Some(true);
+            let bg = if oled { crate::draw::c(0, 0, 0, 255) } else { hexc(&pc["base"]).unwrap_or_else(|| role(p, "surface", (0x16, 0x16, 0x1c))) };
+            let panel = if oled { crate::draw::c(0x14, 0x14, 0x14, 255) } else { hexc(&pc["surface0"]).unwrap_or_else(|| role(p, "surface_container_high", (0x26, 0x26, 0x2e))) };
+            let acc = hexc(&pc["mauve"]).unwrap_or_else(|| role(p, "primary", (0xb6, 0xc4, 0xff)));
+            let sink = hexc(&pc["text"]).unwrap_or_else(|| role(p, "on_surface", (0xe6, 0xe6, 0xee)));
+            let rad = if sty["square"].as_bool() == Some(true) { 0.0 } else { (6.0 * sty["radiusScale"].as_f64().unwrap_or(1.0) as f32).min(14.0) };
+            let (bx, by, bw, bh) = (cx + 10.0, cy + 10.0, cw - 20.0, 74.0);
+            let see = if sty["opaque"].as_bool() == Some(false) { 0.8 } else { 1.0 };
+            let hs = sty["hardShadow"].as_f64().unwrap_or(0.0) as f32;
+            if hs > 0.0 { rrect(pm, (bx + hs) * s, (by + hs) * s, bw * s, bh * s, (rad + 4.0) * s, fade(sink, see)); }
+            let ow = sty["outline"][0].as_f64().unwrap_or(0.0) as f32;
+            if ow > 0.0 {
+                let oc = match sty["outlineRole"].as_str().unwrap_or("") { "accent" | "accentSoft" => acc, "ink" | "text" => sink, _ => fade(sink, 0.25) };
+                rrect(pm, bx * s, by * s, bw * s, bh * s, (rad + 4.0) * s, fade(oc, see));
+                rrect(pm, (bx + ow) * s, (by + ow) * s, (bw - 2.0 * ow) * s, (bh - 2.0 * ow) * s, (rad + 4.0 - ow).max(0.0) * s, bg);
+            } else { rrect(pm, bx * s, by * s, bw * s, bh * s, (rad + 4.0) * s, fade(bg, see)); }
+            // (a tile with "Aa" in the accent, three lines beside it)
+            let rx = bx + (bw - 132.0) / 2.0;
+            let my = by + bh / 2.0;
+            rrect(pm, rx * s, (my - 22.0) * s, 44.0 * s, 44.0 * s, (rad * 1.5).min(22.0) * s, acc);
+            let aw = p.width_k("Aa", 17.0 * s, 3) / s;
+            p.text_k(pm, "Aa", (rx + (44.0 - aw) / 2.0) * s, my * s, 17.0 * s, bg, 3);
+            let lx = rx + 52.0;
+            rrect(pm, lx * s, (my - 21.0) * s, 80.0 * s, 10.0 * s, rad.min(5.0) * s, panel);
+            rrect(pm, lx * s, (my - 5.0) * s, 56.0 * s, 10.0 * s, rad.min(5.0) * s, panel);
+            rrect(pm, lx * s, (my + 11.0) * s, 68.0 * s, 10.0 * s, rad.min(5.0) * s, fade(acc, 0.6));
+            p.text_k(pm, sty["name"].as_str().unwrap_or(id), (cx + 10.0) * s, (cy + 92.0 + 8.5) * s, 13.0 * s, text, 5);
+            let mut d = sty["desc"].as_str().unwrap_or("").to_string();
+            let room = (cw - 20.0) * s;
+            if p.width(&d, 10.0 * s) > room { while !d.is_empty() && p.width(&format!("{d}…"), 10.0 * s) > room { d.pop(); } d.push('…'); }
+            p.text_k(pm, &d, (cx + 10.0) * s, (cy + 110.0 + 7.0) * s, 10.0 * s, sub, 0);
+            if on { crate::cc::glyph_f(p, pm, "check_circle", cx + cw - 10.0 - 18.0 + 9.0, cy + 92.0 + 9.0, 18.0, accent, s, true); }
+        }
+        hits.push((cx, cy, cw, 138.0, hit));
+    }
+    list.len().div_ceil(3) as f32 * 146.0 - 8.0
+}
+
+/// the colour themes, dark ones then light ones, each a little window in its colours (ThemeCard)
+fn theme_cards_all(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32, s: f32, st: &Prefs, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> f32 {
+    let all = theme_list();
+    // (what's typed, while it's being typed too)
+    let typed = st.rows.iter().position(|r| r.key == "look:themefilter").and_then(|i| st.editing.as_ref().filter(|e| e.0 == i).map(|e| e.1.clone()));
+    let filter = typed.unwrap_or_else(|| THEME_FILTER.lock().map(|f| f.clone()).unwrap_or_default()).to_lowercase();
+    let words: Vec<&str> = filter.split_whitespace().collect();
+    let shown: Vec<&(String, String, Value, Value)> = all.iter().filter(|t| {
+        let hay = format!("{} {} {}", t.0, t.1, if lum_of(&t.2["base"]) < 0.5 { "dark" } else { "light" }).to_lowercase();
+        words.iter().all(|w| hay.contains(w))
+    }).collect();
+    let cur = palette_name(&st.v);
+    let (_, high, _, text, sub, accent) = tones(p);
+    let mut pm = pm;
+    let mut yy = y;
+    if shown.is_empty() && !words.is_empty() {
+        if let Some(pm) = pm.as_deref_mut() { p.text_k(pm, &format!("No colour theme matches \u{201c}{}\u{201d}", filter.trim()), (x + 6.0) * s, (yy + 9.0) * s, 13.0 * s, sub, 0); }
+        return 18.0;
+    }
+    let cw = (w - 24.0) / 4.0;
+    for (part, label) in [(true, "Dark themes"), (false, "Light themes")] {
+        let list: Vec<&&(String, String, Value, Value)> = shown.iter().filter(|t| (lum_of(&t.2["base"]) < 0.5) == part).collect();
+        if list.is_empty() { continue; }
+        if !part && yy > y { yy += 6.0; }
+        if let Some(pm) = pm.as_deref_mut() { p.text_k(pm, &format!("{label}  ·  {}", list.len()), (x + 6.0) * s, (yy + 7.0) * s, 11.0 * s, sub, 0); }
+        yy += 14.0 + 8.0;
+        for (i, t) in list.iter().enumerate() {
+            let (cx, cy) = (x + (i % 4) as f32 * (cw + 8.0), yy + (i / 4) as f32 * 100.0);
+            let on = t.0 == cur;
+            let hit = Hit::Set("theme.palette", crate::prefs::intern(&t.0));
+            if let Some(pm) = pm.as_deref_mut().filter(|_| cy + 92.0 > 0.0 && cy < 1200.0) {
+                let k = &t.2;
+                let ink = hexc(&k["text"]).unwrap_or(text);
+                let hov = st.hover.as_ref() == Some(&hit);
+                crate::prefs::boxed(pm, cx, cy, cw, 92.0, 14.0, hexc(&k["base"]).unwrap_or(high), if on { 3.0 } else { 1.0 }, if on { accent } else { fade(ink, if hov { 0.4 } else { 0.15 }) }, s);
+                let pad = 12.0;
+                let mut name = t.0.clone();
+                let room = (cw - 2.0 * pad - 30.0) * s;
+                if p.width_k(&name, 13.0 * s, 5) > room { while !name.is_empty() && p.width_k(&format!("{name}…"), 13.0 * s, 5) > room { name.pop(); } name.push('…'); }
+                p.text_k(pm, &name, (cx + pad) * s, (cy + 10.0 + 9.0) * s, 13.0 * s, ink, 5);
+                if on { crate::cc::glyph_f(p, pm, "check_circle", cx + cw - pad - 9.0, cy + 10.0 + 9.0, 18.0, hexc(&k["mauve"]).unwrap_or(accent), s, true); }
+                let a = if t.3.is_object() { &t.3 } else { k };
+                let (rx, ry, rw) = (cx + pad, cy + 10.0 + 18.0 + 6.0, cw - 2.0 * pad);
+                rrect(pm, rx * s, ry * s, rw * s, 26.0 * s, 6.0 * s, hexc(if t.3.is_object() { &a["base"] } else { &a["surface0"] }).unwrap_or(tones(p).0));
+                rrect(pm, (rx + 6.0) * s, (ry + 6.0) * s, 34.0 * s, 14.0 * s, 7.0 * s, hexc(&a["mauve"]).unwrap_or(accent));
+                rrect(pm, (rx + 48.0) * s, (ry + 10.5) * s, rw * 0.4 * s, 5.0 * s, 2.5 * s, fade(hexc(&a["text"]).unwrap_or(text), 0.6));
+                for (n, name) in ["red", "peach", "yellow", "green", "teal", "blue", "pink"].iter().enumerate() {
+                    if let Some(c) = hexc(&k[*name]) { rrect(pm, (rx + n as f32 * 16.0) * s, (ry + 26.0 + 6.0) * s, 12.0 * s, 12.0 * s, 6.0 * s, c); }
+                }
+            }
+            hits.push((cx, cy, cw, 92.0, hit));
+        }
+        yy += list.len().div_ceil(4) as f32 * 100.0;
+    }
+    (yy - y - 8.0).max(0.0)
+}
+pub fn theme_count() -> usize { theme_list().len() }
+
 /// a part of a page drawn by itself: its height (drawn too when there's a picture to draw on)
 pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: f32, _w: f32, s: f32, _st: &mut Prefs, _hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> Option<f32> {
     // a few words in small type over a group (a muted Label, 6 in and 8 down)
@@ -359,8 +539,9 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
     }
     // a group's title in big type (a Label with Theme.sizeTitle, strong)
     if let Some(t) = kind.strip_prefix("title:") {
-        if let Some(pm) = pm { let c = p.colors.text; p.text_k(pm, t, (x + 4.0) * s, (y + 12.0) * s, 17.0 * s, c, 5); }
-        return Some(24.0);
+        let (t, top) = match t.strip_prefix('^') { Some(t) => (t, 10.0), None => (t, 0.0) };
+        if let Some(pm) = pm { let c = p.colors.text; p.text_k(pm, t, (x + 4.0) * s, (y + top + 10.0) * s, 16.0 * s, c, 5); }
+        return Some(top + 20.0);
     }
     let (x, y, w) = (x, y, _w);
     let (st, hits) = (_st, _hits);
@@ -378,6 +559,8 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             }
             return Some(104.0);
         }
+        "look:styles" => return Some(style_cards(p, pm, x, y, w, s, st, hits)),
+        "look:themes" => return Some(theme_cards_all(p, pm, x, y, w, s, st, hits)),
         "look:icons" => return Some(theme_cards(p, pm, false, x, y, w, s, st, hits)),
         "look:cursors" => return Some(theme_cards(p, pm, true, x, y, w, s, st, hits)),
         // this PC: what it is, line by line (a Card, 214 high)

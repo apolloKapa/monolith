@@ -4748,6 +4748,14 @@ impl App {
                     return;
                 }
                 if key == "weather:city" { if let Some(q) = value.as_str() { self.find_place(Some(q.to_string())); } return; }
+                // (a style picked: its own colours with it, as Look.pickStyle did)
+                if key == "theme.style" { settings::write("theme.palette", "".into()); }
+                // (Style & colours: what's typed to find a colour theme)
+                if key == "look:themefilter" {
+                    if let Ok(mut f) = pages::THEME_FILTER.lock() { *f = value.as_str().unwrap_or("").to_string(); }
+                    self.draw_settings();
+                    return;
+                }
                 // (Appearance: an icon pack or a cursor theme picked from its card)
                 if key == "look:icons" {
                     if let (Some(d), Some(name)) = (makepal::shell_dir(), value.as_str()) {
@@ -4841,6 +4849,9 @@ impl App {
                 let out = self.settings_win.as_ref().map(|w| w.p.output.clone());
                 match a {
                     "updates.check" => self.updates.check_now(),
+                    "palette:wallpaper" => { self.settings_do(prefs::Do::Write("theme.palette", "wallpaper".into())); return; }
+                    "palette:style" => { self.settings_do(prefs::Do::Write("theme.palette", "style".into())); return; }
+                    "look.revert" => { self.settings_do(prefs::Do::Unset("theme.palette")); self.settings_do(prefs::Do::Unset("theme.style")); return; }
                     "look.addfonts" => pages::themes_add("fonts"),
                     "look.addicons" => pages::themes_add("icons"),
                     "look.addcursors" => pages::themes_add("cursors"),
