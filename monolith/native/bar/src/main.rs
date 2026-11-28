@@ -208,6 +208,8 @@ impl ClickPulse {
 }
 
 struct Bar {
+    /// changing style: the style it was, its width then, and when it started (a moment's morph)
+    morph: Option<(island::Spec, u32, Instant)>,
     /// the size last asked of the compositor (bar width, height, at the bottom, hidden)
     size_set: Option<(u32, u32, bool, bool)>,
     click: ClickPulse,
@@ -1960,6 +1962,13 @@ impl App {
                 }
             }
         }
+        // (another style, height, gap or length: the bar morphs from the old one, as the shell's did)
+        if let (Some(old), Some(new)) = (&self.island, &want) {
+            let shape = |x: &island::Spec| (x.style.clone(), x.height, x.margin, x.len_mode.clone(), (x.len * 1000.0) as i64, x.len_px as i64, x.bottom);
+            if shape(old) != shape(new) && old.bottom == new.bottom && draw::anim_speed() > 0.0 {
+                for b in &mut self.bars { if b.configured && !b.tucked { b.morph = Some((old.clone(), b.width, Instant::now())); } }
+            }
+        }
         if want != self.island {
             desk::set_minis(want.as_ref().map(|s| s.height));
             for b in &mut self.bars {
@@ -2034,6 +2043,88 @@ impl App {
             bar.drawn.clear();
         }
         let away = bar.tucked && !bar.slide.moving();
+        // (changing style: the background moving from the old shape to the new over a moment, what's
+        // on the bar crossfading; the surface as big as both meanwhile)
+        if let Some((from, fw, t0)) = bar.morph.clone() {
+            let speed = draw::anim_speed();
+            let t = if speed > 0.0 { t0.elapsed().as_secs_f32() / (0.38 / speed) } else { 1.0 };
+            if t < 1.0 && !hidden && !away {
+                let k = draw::curve(draw::OUT_CUBIC, t.clamp(0.0, 1.0));
+                let (w0, h0, m0, w1, h1, m1) = (fw.max(1), from.height.max(1), from.margin, want_w.max(1), spec.height.max(1), spec.margin);
+                let (uw, uh) = (w0.max(w1), (m0 + h0).max(m1 + h1));
+                let mkey = format!("morph|{uw}|{uh}|{}", spec.bottom);
+                if bar.applied != mkey {
+                    let resized = !bar.configured || bar.size_set != Some((uw, uh, spec.bottom, false));
+                    bar.size_set = Some((uw, uh, spec.bottom, false));
+                    bar.applied = mkey;
+                    bar.width = uw;
+                    if resized { bar.configured = false; }
+                    bar.layer.set_anchor(if spec.bottom { Anchor::BOTTOM } else { Anchor::TOP });
+                    bar.layer.set_margin(0, 0, 0, 0);
+                    bar.layer.set_exclusive_zone(if always { spec.reserve() } else { 0 });
+                    bar.layer.set_size(uw, uh);
+                    bar.layer.wl_surface().set_input_region(None);
+                    bar.layer.commit();
+                    if resized { return; }
+                }
+                if !bar.configured { return; }
+                let sc = bar.scale;
+                let (cw, ch) = (uw as i32 * sc, uh as i32 * sc);
+                let levels = self.levels.clone();
+                let Ok((buffer, canvas)) = self.pool.create_buffer(cw, ch, cw * 4, wl_shm::Format::Argb8888) else { return };
+                canvas.fill(0);
+                let scf = sc as f32;
+                // (each style's place in the surface, and the one in between)
+                let place = |w: u32, h: u32, m: u32| -> (f32, f32, f32, f32) { let x = (uw - w) as f32 / 2.0; let y = if spec.bottom { (uh - m - h) as f32 } else { m as f32 }; (x * scf, y * scf, w as f32 * scf, h as f32 * scf) };
+                let (a, b) = (place(w0, h0, m0), place(w1, h1, m1));
+                let lerp = |x: f32, y: f32| x + (y - x) * k;
+                let (ix, iy, iw, ih) = (lerp(a.0, b.0), lerp(a.1, b.1), lerp(a.2, b.2), lerp(a.3, b.3));
+                let (f0, r0, e0, on0) = island::bg_look(&self.painter, &from, scf);
+                let (f1, r1, e1, on1) = island::bg_look(&self.painter, &spec, scf);
+                let (r, e) = (lerp(r0, r1), lerp(e0, e1));
+                let on = lerp(on0 as u8 as f32, on1 as u8 as f32, );
+                let mix = |c0: tiny_skia::Color, c1: tiny_skia::Color| tiny_skia::Color::from_rgba(lerp(c0.red(), c1.red()), lerp(c0.green(), c1.green()), lerp(c0.blue(), c1.blue()), lerp(c0.alpha(), c1.alpha()) * on).unwrap_or(c1);
+                if let Some(mut pm) = tiny_skia::PixmapMut::from_bytes(canvas, cw as u32, ch as u32) {
+                    let ey = if spec.bottom { 0.0 } else { e };
+                    draw::Painter::pill(&mut pm, ix, iy - ey, iw, ih + e, r, mix(f0, f1));
+                }
+                // (what's on each, faded across, kept in the middle of the moving background)
+                for (sp, w, h, fade) in [(&from, w0, h0, 1.0 - k), (&spec, w1, h1, k)] {
+                    if fade <= 0.01 { continue; }
+                    let (pw, ph) = (w as i32 * sc, h as i32 * sc);
+                    let mut layer = vec![0u8; (pw * ph * 4) as usize];
+                    let _ = island::paint_with(&mut self.painter, &mut layer, pw as u32, ph as u32, scf, sp, &d, &tray, &levels, false);
+                    let (ox, oy) = ((ix + (iw - pw as f32) / 2.0).round() as i32, (iy + (ih - ph as f32) / 2.0).round() as i32);
+                    let fa = (fade * 256.0) as u32;
+                    for row in 0..ph {
+                        let ty = oy + row;
+                        if ty < 0 || ty >= ch { continue; }
+                        for col in 0..pw {
+                            let tx = ox + col;
+                            if tx < 0 || tx >= cw { continue; }
+                            let si = ((row * pw + col) * 4) as usize;
+                            let sa = layer[si + 3] as u32 * fa >> 8;
+                            if sa == 0 { continue; }
+                            let di = ((ty * cw + tx) * 4) as usize;
+                            for c in 0..4 { canvas[di + c] = ((layer[si + c] as u32 * fa >> 8) + (canvas[di + c] as u32 * (255 - sa) / 255)).min(255) as u8; }
+                        }
+                    }
+                }
+                let bar = &mut self.bars[i];
+                bar.hits.clear();
+                let s = bar.layer.wl_surface();
+                s.set_buffer_scale(sc);
+                s.damage_buffer(0, 0, cw, ch);
+                if !bar.frame_asked { bar.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
+                bar.blur.update(&self.compositor, self.bar_blur, canvas, cw, sc);
+                if buffer.attach_to(s).is_ok() { bar.layer.commit(); }
+                bar.drawn.clear();
+                return;
+            }
+            bar.morph = None;
+            bar.applied.clear();
+            bar.frame_asked = false;
+        }
         if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("island: away {away} want {want_away} hov {} edge {} k {:.2} conf {} applied {}", bar.hovered, bar.edge_hovered, bar.slide.now(), bar.configured, bar.applied); }
         // (its place: the edge, the gap, the room kept, its size; set again when one changed)
         let key = format!("island|{}|{}|{}|{want_w}|{hidden}|{always}|{away}", spec.bottom, spec.height, spec.margin);
@@ -2489,7 +2580,7 @@ impl App {
         wl.set_keyboard_interactivity(KeyboardInteractivity::None);
         wl.commit();
         let wall = Wall { layer: wl, size: (0, 0), path: None, pool: None };
-        self.bars.push(Bar { size_set: None, click: ClickPulse::default(), blur: BarBlur::new(self.blur.as_ref(), &layer, qh), output, name, layer, width: 600, scale, configured: false, drawn: String::new(), hover_x: None, frame_asked: false, drawn_at: Instant::now(), fade: Default::default(), hits: Vec::new(), hidden, tucked: false, hovered: false, applied: String::new(), slide: draw::Tween::at(1.0), away_set: false, extra: 0, edge: None, edge_hovered: false, left_at: None, minis, wall, dock: None });
+        self.bars.push(Bar { morph: None, size_set: None, click: ClickPulse::default(), blur: BarBlur::new(self.blur.as_ref(), &layer, qh), output, name, layer, width: 600, scale, configured: false, drawn: String::new(), hover_x: None, frame_asked: false, drawn_at: Instant::now(), fade: Default::default(), hits: Vec::new(), hidden, tucked: false, hovered: false, applied: String::new(), slide: draw::Tween::at(1.0), away_set: false, extra: 0, edge: None, edge_hovered: false, left_at: None, minis, wall, dock: None });
     }
 
     /// a monitor's wallpaper decoded (on a thread) when its picture isn't the one shown

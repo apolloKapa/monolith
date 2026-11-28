@@ -606,6 +606,28 @@ pub fn content_width(p: &mut Painter, spec: &Spec, d: &Data, tray: &[Option<&Pix
 /// the bar: its background as its style draws it, the zones in their places
 #[allow(clippy::too_many_arguments)]
 pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &Spec, d: &Data, tray: &[Option<&Pixmap>], levels: &[f32]) -> Vec<(f32, f32, Hit)> {
+    paint_with(p, canvas, w, h, s, spec, d, tray, levels, true)
+}
+
+/// the bar's background as its style draws it: its fill, its corner, how far its corners reach past
+/// the edge it hangs from (the island's), and whether it has one at all (modular: each zone's own)
+pub fn bg_look(p: &Painter, spec: &Spec, s: f32) -> (Color, f32, f32, bool) {
+    let frame = p.colors.frame();
+    let look_solid = spec.word("look", if spec.style == "frame" { "solid" } else { "glass" }) == "solid";
+    let fill = alpha(if look_solid { Color::from_rgba(frame.red(), frame.green(), frame.blue(), 1.0).unwrap_or(frame) } else { frame }, spec.opacity);
+    let r = (spec.height as f32 * s / 2.0).min(16.0 * s);
+    match spec.style.as_str() {
+        "modular" => (fill, r, 0.0, false),
+        "solid" => (fill, r, 0.0, true),
+        "island" => (fill, r, r, true),
+        _ => (fill, 0.0, 0.0, true),
+    }
+}
+
+/// the bar, with its background or (`bg` false) only what's on it: a style change crossfades
+/// what's on the bar over a background moving from one shape to the other
+#[allow(clippy::too_many_arguments)]
+pub fn paint_with(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &Spec, d: &Data, tray: &[Option<&Pixmap>], levels: &[f32], bg: bool) -> Vec<(f32, f32, Hit)> {
     canvas.fill(0);
     let mut hits = Vec::new();
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return hits };
@@ -622,6 +644,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &
     let edge = if ow > 0.0 { alpha(oc, spec.opacity.max(0.4)) } else { Color::TRANSPARENT };
     let r = (hf / 2.0).min(16.0 * s);
     match spec.style.as_str() {
+        _ if !bg => {}
         "modular" => {}
         "solid" => {
             Painter::pill(&mut pm, 0.0, 0.0, wf, hf, r, edge);
