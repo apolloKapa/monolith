@@ -29,6 +29,8 @@ pub struct DeskWin {
     pub on: bool,
     floating: bool,
     titlebars: bool,
+    /// the apps' title bars as last switched (on only in Desktop mode with Title bars on)
+    bars_on: bool,
     started: bool,
     float_pending: bool,
     min_ids: HashSet<u64>,
@@ -112,10 +114,18 @@ impl DeskWin {
         if !self.started {
             self.started = true;
             self.on = want;
+            self.bars_on = want && self.titlebars;
             if want { self.windows_for(true); self.float_pending = self.wins.is_empty(); }
+            else if let Some(dir) = crate::makepal::shell_dir() {
+                // (Desktop mode off: title bars only ever come with it)
+                let niri_dir = format!("{}/niri", std::env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| format!("{}/.config", std::env::var("HOME").unwrap_or_default())));
+                std::thread::spawn(move || no_csd(&dir.join("scripts/niri_conf.py"), &niri_dir));
+            }
             return;
         }
         if want != self.on { self.on = want; self.windows_for(want); }
+        else if want && self.titlebars != self.bars_on { bars(self.titlebars); }
+        self.bars_on = want && self.titlebars;
     }
 
     fn output_of(&self, w: &Value) -> String {
@@ -528,9 +538,19 @@ fn bars(want: bool) {
                 crate::settings::write("desktop.was.noCsd", true.into());
                 let _ = Command::new("python3").arg(&conf).args(["flag", &niri_dir, "-", "prefer-no-csd", "off"]).status();
             }
-        } else if noted_csd {
-            let _ = Command::new("python3").arg(&conf).args(["flag", &niri_dir, "-", "prefer-no-csd", "on"]).status();
+        } else {
+            // (off: no app draws a title bar of its own, whether or not prefer-no-csd was there before)
+            let _ = noted_csd;
+            no_csd(&conf, &niri_dir);
             crate::settings::unset("desktop.was.noCsd");
         }
     });
+}
+
+/// niri's prefer-no-csd on (apps leave out their own title bars), written only when it isn't there
+fn no_csd(conf: &std::path::Path, niri_dir: &str) {
+    if crate::hypr::here() { return; }
+    let r = Command::new("python3").arg(conf).args(["json", niri_dir, "-|prefer-no-csd"]).output();
+    let has = r.ok().and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).is_some_and(|j| !j["-|prefer-no-csd"].is_null());
+    if !has { let _ = Command::new("python3").arg(conf).args(["flag", niri_dir, "-", "prefer-no-csd", "on"]).status(); }
 }
