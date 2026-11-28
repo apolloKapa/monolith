@@ -85,6 +85,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &
         crate::notify::clear_inside(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, r - s);
         Painter::pill(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, r - s, card);
     } else if spec.opacity > 0.0 { Painter::pill(&mut pm, 0.0, 0.0, wf, hf, r, card); }
+    if spec.opacity > 0.02 { crate::finish::panel(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, (r - s).max(0.0), s, p.colors.accent); }
     let cell = spec.cell * s;
     let hi = p.colors.m("surface_container_high", (26, 26, 26), 1.0);
     let mut x = 8.0 * s;

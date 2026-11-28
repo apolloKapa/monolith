@@ -695,9 +695,12 @@ pub fn paint_with(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, sp
         _ if !bg => {}
         "modular" => {}
         "solid" => {
-            rbox(&mut pm, 0.0, 0.0, wf, hf, r, edge);
-            crate::notify::clear_inside(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, (r - s).max(0.0));
-            rbox(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, (r - s).max(0.0), fill);
+            if edge.alpha() <= 0.003 { rbox(&mut pm, 0.0, 0.0, wf, hf, r, fill); } else {
+                rbox(&mut pm, 0.0, 0.0, wf, hf, r, edge);
+                crate::notify::clear_inside(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, (r - s).max(0.0));
+                rbox(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, (r - s).max(0.0), fill);
+            }
+            crate::draw::capped(r.max(0.0), || crate::finish::panel(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, wf.min(hf) / 2.0, s, p.colors.accent));
         }
         "island" => {
             // (hanging from the edge: the corners there square, the others round)
@@ -738,9 +741,11 @@ pub fn paint_with(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, sp
         // (Modular: each zone on its own pill)
         if spec.style == "modular" {
             let (px0, pw) = (x - 8.0 * s, zw + 16.0 * s);
-            rbox(&mut pm, px0, 0.0, pw, hf, r, edge);
-            crate::notify::clear_inside(&mut pm, px0 + s, s, pw - 2.0 * s, hf - 2.0 * s, (r - s).max(0.0));
-            rbox(&mut pm, px0 + s, s, pw - 2.0 * s, hf - 2.0 * s, (r - s).max(0.0), fill);
+            if edge.alpha() <= 0.003 { rbox(&mut pm, px0, 0.0, pw, hf, r, fill); } else {
+                rbox(&mut pm, px0, 0.0, pw, hf, r, edge);
+                crate::notify::clear_inside(&mut pm, px0 + s, s, pw - 2.0 * s, hf - 2.0 * s, (r - s).max(0.0));
+                rbox(&mut pm, px0 + s, s, pw - 2.0 * s, hf - 2.0 * s, (r - s).max(0.0), fill);
+            }
         }
         zone(p, Some(&mut pm), mods, x, mid, s, mh, spec, d, tray, levels, &mut hits);
     }

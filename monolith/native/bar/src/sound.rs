@@ -105,6 +105,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let edge = { let (ow, oc) = crate::draw::outline(p.colors.text, accent); if ow > 0.0 { oc } else { tiny_skia::Color::TRANSPARENT } };
     let mut hits = Vec::new();
     edged(pm, 0.0, 0.0, wf, hf, 24.0, s, p.colors.frame(), edge);
+    crate::finish::panel(pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, 23.0 * s, s, accent);
     let (x0, cw) = (PAD, wf - 2.0 * PAD);
     let mut y = PAD;
     let level = |lv: Level, now: f32| match v.drag { Some((l, x)) if l == lv => x, _ => now };

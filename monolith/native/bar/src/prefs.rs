@@ -1915,6 +1915,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         Painter::pill(&mut pm, 0.0, 0.0, wl * s, hl * s, 22.0 * s, if ow > 0.0 { oc } else { hair });
         crate::notify::clear_inside(&mut pm, fw * s, fw * s, (wl - 2.0 * fw) * s, (hl - 2.0 * fw) * s, (22.0 - fw) * s);
         Painter::pill(&mut pm, fw * s, fw * s, (wl - 2.0 * fw) * s, (hl - 2.0 * fw) * s, (22.0 - fw) * s, frame);
+        crate::finish::panel(&mut pm, fw * s, fw * s, (wl - 2.0 * fw) * s, (hl - 2.0 * fw) * s, (22.0 - fw) * s, s, accent);
         // the title
         Painter::pill(&mut pm, 18.0 * s, 18.0 * s, 32.0 * s, 32.0 * s, 9.0 * s, accent);
         glyph_f(p, &mut pm, "settings", 34.0, 34.0, 20.0, on_accent, s, true);

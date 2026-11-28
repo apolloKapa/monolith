@@ -71,6 +71,7 @@ mod thrown;
 mod quick;
 mod quicktools;
 mod quickdraw;
+mod finish;
 mod sound;
 mod sounds;
 mod prof;

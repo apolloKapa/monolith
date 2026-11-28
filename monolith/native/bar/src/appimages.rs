@@ -167,6 +167,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     Painter::pill(&mut pm, 0.0, 0.0, wl * s, hl * s, 22.0 * s, c.hair);
     crate::notify::clear_inside(&mut pm, s, s, (wl - 2.0) * s, (hl - 2.0) * s, 21.0 * s);
     Painter::pill(&mut pm, s, s, (wl - 2.0) * s, (hl - 2.0) * s, 21.0 * s, frame);
+    crate::finish::panel(&mut pm, s, s, (wl - 2.0) * s, (hl - 2.0) * s, 21.0 * s, s, accent);
     let m = 18.0;
     // the header
     Painter::pill(&mut pm, m * s, m * s, 44.0 * s, 44.0 * s, 22.0 * s, accent);

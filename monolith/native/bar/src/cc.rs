@@ -98,6 +98,9 @@ fn clear(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32) {
 }
 /// a box with the style's 1 px edge
 pub fn edged(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32, body: Color, edge: Color) {
+    // (no outline in this style: the body right to the edge. Inset under a see-through outline it
+    // left a 1 px ring the blur showed through, a light line along the window's straight edges)
+    if edge.alpha() <= 0.003 { Painter::pill(pm, x * s, y * s, w * s, h * s, r * s, body); return; }
     Painter::pill(pm, x * s, y * s, w * s, h * s, r * s, edge);
     clear(pm, (x + 1.0) * s, (y + 1.0) * s, (w - 2.0) * s, (h - 2.0) * s, (r - 1.0) * s);
     Painter::pill(pm, (x + 1.0) * s, (y + 1.0) * s, (w - 2.0) * s, (h - 2.0) * s, (r - 1.0) * s, body);
@@ -178,6 +181,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let dy = (1.0 - progress) * 14.0;
     // the panel
     edged(pm, 0.0, dy, wf, hf - dy, 16.0, s, p.colors.card(), edge);
+    crate::finish::panel(pm, s, (dy + 1.0) * s, (wf - 2.0) * s, (hf - dy - 2.0) * s, 15.0 * s, s, accent);
     let y0 = dy;
     // the header: the page's icon on the accent, its name
     let gaming_page = v.tab == 3;

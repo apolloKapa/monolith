@@ -403,7 +403,10 @@ pub struct Look { pub round: f32, pub square: bool, pub chamfer: bool, pub wavy:
     /// its own effect for menus coming and going ("fjord"…; "": the usual way), how long it takes (ms)
     pub fx: &'static str, pub fx_in: f32, pub fx_out: f32,
     /// a shadow with a hard edge, this far down and across (Doodle, Concrete; 0: the soft one)
-    pub hard_shadow: f32 }
+    pub hard_shadow: f32,
+    /// the panels' finishes (Settings → Effects): their material ("concrete", "paper", "steel",
+    /// "lacquer"; "": a flat fill) and how much of it shows, film grain, the edge light
+    pub material: &'static str, pub mat_strength: f32, pub grain: bool, pub edge_light: bool }
 
 /// the look now (read again when the settings file changes, looked at four times a second at most)
 /// the style in use, as its file says (themes/styles: name, material, fonts…); read once a second at most
@@ -427,7 +430,7 @@ pub fn style_value(key: &str) -> serde_json::Value { style_now()[key].clone() }
 pub fn look() -> Look {
     use std::cell::Cell;
     thread_local! {
-        static L: Cell<(Look, Option<std::time::Instant>, Option<std::time::SystemTime>)> = const { Cell::new((Look { round: 0.0, square: false, chamfer: false, wavy: false, outline: 0.0, outline_role: "rule", fx: "", fx_in: 420.0, fx_out: 560.0, hard_shadow: 0.0 }, None, None)) };
+        static L: Cell<(Look, Option<std::time::Instant>, Option<std::time::SystemTime>)> = const { Cell::new((Look { round: 0.0, square: false, chamfer: false, wavy: false, outline: 0.0, outline_role: "rule", fx: "", fx_in: 420.0, fx_out: 560.0, hard_shadow: 0.0, material: "", mat_strength: 1.0, grain: false, edge_light: false }, None, None)) };
     }
     L.with(|l| {
         let (mut look, at, stamp) = l.get();
@@ -447,7 +450,16 @@ pub fn look() -> Look {
                 outline: style["outline"][0].as_f64().unwrap_or(0.0) as f32, outline_role: { let r = name(style["outlineRole"].as_str().unwrap_or("rule"), &["accent", "accentSoft", "ink", "text", "rule"]); if r.is_empty() { "rule" } else { r } },
                 fx: name(fx, &["liquid", "terminal", "paper", "fjord", "doodle", "cyber", "concrete", "industrial", "luxe"]),
                 fx_in: style["fxIn"].as_f64().unwrap_or(420.0) as f32, fx_out: style["fxOut"].as_f64().unwrap_or(560.0) as f32,
-                hard_shadow: style["hardShadow"].as_f64().unwrap_or(0.0) as f32 };
+                hard_shadow: style["hardShadow"].as_f64().unwrap_or(0.0) as f32,
+                material: {
+                    // (the one picked, else the style's own; none for the see-through Liquid glass)
+                    let picked = th["material"].as_str().unwrap_or("");
+                    let m = if picked == "none" || style["liquid"].as_bool() == Some(true) { "" } else if !picked.is_empty() { picked } else { style["material"].as_str().unwrap_or("") };
+                    name(m, &["concrete", "paper", "steel", "lacquer"])
+                },
+                mat_strength: th["materialStrength"].as_f64().unwrap_or(1.0).clamp(0.0, 1.5) as f32,
+                grain: th["effects"]["grain"].as_bool() == Some(true),
+                edge_light: th["effects"]["edge"].as_bool() == Some(true) };
         }
         l.set((look, Some(std::time::Instant::now()), t));
         look

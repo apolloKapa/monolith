@@ -50,9 +50,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let high = p.colors.m("surface_container_high", (26, 26, 26), 1.0);
     let danger = p.colors.m("error", (255, 180, 171), 1.0);
     let edge = { let (ow, oc) = crate::draw::outline(text, accent); if ow > 0.0 { oc } else { tiny_skia::Color::TRANSPARENT } };
-    Painter::pill(&mut pm, 0.0, 0.0, wf * s, hf * s, 24.0 * s, edge);
-    crate::notify::clear_inside(&mut pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, 23.0 * s);
-    Painter::pill(&mut pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, 23.0 * s, p.colors.frame());
+    crate::cc::edged(&mut pm, 0.0, 0.0, wf, hf, 24.0, s, p.colors.frame(), edge);
+    crate::finish::panel(&mut pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, 23.0 * s, s, accent);
     let vram = if st.vram_total > 0 { st.vram_used as f32 / st.vram_total as f32 } else { 0.0 };
     let tiles: [(&str, &str, String, String, usize, f32, f32); 6] = [
         ("memory", "CPU", format!("{}%", st.cpu), String::new(), 0, st.cpu as f32 / 100.0, 0.95),

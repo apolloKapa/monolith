@@ -1,0 +1,200 @@
+//! The panels' finishes (Settings → Effects), as the shell's ui/MaterialPane + shaders/material.frag
+//! and ui/PanelFx + shaders/panelfx.frag drew them, here in software: a material (concrete, paper,
+//! brushed steel, black lacquer) in place of a flat fill, film grain over it, and a light along its
+//! top edge. Laid on a panel after its fill and before what's in it.
+//!
+//! The material's noise is costly, so it's worked out once per panel size (at half size, softened
+//! back up) as how much lighter or darker each pixel is, and kept; drawing it then is one pass.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use tiny_skia::{Color, PixmapMut};
+
+thread_local! {
+    /// each size's material: (kind, w, h) → per pixel, how much the fill is multiplied by and added to
+    static TONES: RefCell<HashMap<(u8, u32, u32), std::rc::Rc<Vec<(f32, f32)>>>> = RefCell::new(HashMap::new());
+}
+
+fn h21(x: f32, y: f32, seed: f32) -> f32 {
+    let (mut px, mut py) = ((x * 123.34 + seed * 0.137).fract(), (y * 456.21 + seed * 0.137).fract());
+    let d = px * (px + 45.32) + py * (py + 45.32);
+    px += d; py += d;
+    (px * py).fract().abs()
+}
+fn vnoise(x: f32, y: f32, seed: f32) -> f32 {
+    let (ix, iy) = (x.floor(), y.floor());
+    let (fx, fy) = (x - ix, y - iy);
+    let (ux, uy) = (fx * fx * (3.0 - 2.0 * fx), fy * fy * (3.0 - 2.0 * fy));
+    let a = h21(ix, iy, seed); let b = h21(ix + 1.0, iy, seed);
+    let c = h21(ix, iy + 1.0, seed); let d = h21(ix + 1.0, iy + 1.0, seed);
+    (a + (b - a) * ux) + ((c + (d - c) * ux) - (a + (b - a) * ux)) * uy
+}
+fn fbm(mut x: f32, mut y: f32, seed: f32, oct: u32) -> f32 {
+    let (mut v, mut a) = (0.0, 0.5);
+    for _ in 0..oct { v += a * vnoise(x, y, seed); x = x * 2.03 + 17.1; y = y * 2.03 + 17.1; a *= 0.5; }
+    v
+}
+
+/// the tone at (x, y) of a `w` × `h` panel (logical px): (times, plus) on its colour
+fn tone(kind: u8, x: f32, y: f32, w: f32, h: f32, seed: f32) -> (f32, f32) {
+    let (u, v) = (x / w, y / h);
+    let edge_d = x.min(w - x).min(y).min(h - y);
+    match kind {
+        // concrete: the pour's cloudy patches and stains, the board form's grain, sand, specks
+        0 => {
+            let wx = fbm(x / 160.0 + 3.1, y / 160.0 + 3.1, seed, 4);
+            let wy = fbm(x / 160.0 + 8.7, y / 160.0 + 8.7, seed, 4);
+            let pour = fbm(x / 120.0 + wx * 1.6, y / 120.0 + wy * 1.6, seed, 4);
+            let stain = smooth(0.58, 0.78, fbm(x / 260.0 + 21.0, y / 260.0 + 21.0, seed, 3));
+            let grain = vnoise(x / 90.0, y / 2.2 + fbm(x / 70.0, y / 70.0, seed, 3) * 3.0, seed);
+            let sand = vnoise(x / 1.1, y / 1.1, seed) * 0.55 + vnoise(x / 2.7, y / 2.7, seed) * 0.45;
+            let mut t = 0.9 + 0.26 * (pour - 0.5) - 0.09 * stain + 0.03 * (grain - 0.5) + 0.08 * (sand - 0.5);
+            let (cx, cy) = ((x / 5.0).floor(), (y / 5.0).floor());
+            let pick = h21(cx + 7.3, cy + 7.3, seed);
+            if pick > 0.92 {
+                let (ox, oy) = ((cx + 0.2 + 0.6 * h21(cx + 1.7, cy + 1.7, seed)) * 5.0, (cy + 0.2 + 0.6 * h21(cx + 4.1, cy + 4.1, seed)) * 5.0);
+                let rad = 0.5 + 1.3 * h21(cx + 6.6, cy + 6.6, seed);
+                let m = smooth(rad + 0.6, rad - 0.3, ((x - ox).powi(2) + (y - oy).powi(2)).sqrt());
+                t *= 1.0 + if pick > 0.965 { 0.13 } else { -0.15 } * m;
+            }
+            t *= (1.03 - 0.06 * v) * (0.94 + 0.06 * smooth(0.0, 18.0, edge_d));
+            (t, 0.0)
+        }
+        // paper: fibres running mostly one way, a fine tooth, the edges a touch darker
+        1 => {
+            let fibres = fbm(x / 60.0, y / 5.0, seed, 4);
+            let tooth = vnoise(x / 1.3, y / 1.3, seed);
+            let t = (0.985 + 0.035 * (fibres - 0.5) + 0.02 * (tooth - 0.5)) * (1.0 - 0.04 * smooth(26.0, 0.0, edge_d));
+            (t, 0.0)
+        }
+        // brushed steel: long streaks along, finer ones on top, a broad sheen lighter at the top
+        2 => {
+            let streaks = fbm(x / 260.0, y / 1.2, seed, 4);
+            let fine = vnoise(x / 40.0, y / 0.7, seed);
+            let sheen = (-((u - v * 0.6 - 0.25) * 2.4).powi(2)).exp();
+            (0.88 + 0.2 * streaks + 0.06 * (fine - 0.5), 0.09 * sheen * (1.0 - v * 0.6) + 0.03 * (1.0 - v))
+        }
+        // black lacquer: deep and even, lifted in the middle, a soft gloss along the top, a gold hairline
+        _ => {
+            let lift = 1.0 + 0.10 * (-((u - 0.5) * 1.6).powi(2) - ((v - 0.45) * 1.4).powi(2)).exp();
+            let gloss = (-(v * 5.0).powi(2)).exp() * (0.6 + 0.4 * (-((u - 0.35) * 2.2).powi(2)).exp());
+            (lift, 0.055 * gloss + (vnoise(x / 1.3, y / 1.3, seed) - 0.5) * 0.012)
+        }
+    }
+}
+fn smooth(a: f32, b: f32, x: f32) -> f32 { let t = ((x - a) / (b - a)).clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) }
+
+/// a size's tones, worked out (half size, then filled in between) and kept
+fn tones(kind: u8, w: u32, h: u32) -> std::rc::Rc<Vec<(f32, f32)>> {
+    if let Some(t) = TONES.with(|t| t.borrow().get(&(kind, w, h)).cloned()) { return t; }
+    let seed = ((w as f32).round() * 7.0 + (h as f32).round() * 13.0) % 97.0;
+    let (hw, hh) = (w.div_ceil(2) + 1, h.div_ceil(2) + 1);
+    let mut half = vec![(1.0f32, 0.0f32); (hw * hh) as usize];
+    for j in 0..hh { for i in 0..hw { half[(j * hw + i) as usize] = tone(kind, i as f32 * 2.0, j as f32 * 2.0, w as f32, h as f32, seed); } }
+    let mut out = vec![(1.0f32, 0.0f32); (w * h) as usize];
+    for y in 0..h {
+        let (fy, j) = ((y % 2) as f32 * 0.5, (y / 2).min(hh - 2));
+        for x in 0..w {
+            let (fx, i) = ((x % 2) as f32 * 0.5, (x / 2).min(hw - 2));
+            let at = |a: u32, b: u32| half[(b * hw + a) as usize];
+            let (a, b, c, d) = (at(i, j), at(i + 1, j), at(i, j + 1), at(i + 1, j + 1));
+            let l = |p: f32, q: f32, t: f32| p + (q - p) * t;
+            out[(y * w + x) as usize] = (l(l(a.0, b.0, fx), l(c.0, d.0, fx), fy), l(l(a.1, b.1, fx), l(c.1, d.1, fx), fy));
+        }
+    }
+    let rc = std::rc::Rc::new(out);
+    TONES.with(|t| { let mut t = t.borrow_mut(); if t.len() > 12 { t.clear(); } t.insert((kind, w, h), rc.clone()); });
+    rc
+}
+
+/// the corner a pixel is inside of (the panel's rounded shape, with Roundness and the style)
+fn inside(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32, r: f32) -> bool {
+    let (cx, cy) = ((px - (x + w / 2.0)).abs() - (w / 2.0 - r), (py - (y + h / 2.0)).abs() - (h / 2.0 - r));
+    let (ox, oy) = (cx.max(0.0), cy.max(0.0));
+    (ox * ox + oy * oy).sqrt() + cx.max(cy).min(0.0) - r <= -0.5
+}
+
+/// the finishes on a panel at (x, y), `w` × `h` pixels, its corner `r` (as passed to Painter::pill),
+/// at scale `s`; `accent` for the edge light. Only on what's already drawn there (its fill).
+#[allow(clippy::too_many_arguments)]
+pub fn panel(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32, accent: Color) {
+    let lk = crate::draw::look();
+    if lk.material.is_empty() && !lk.grain && !lk.edge_light { return; }
+    let r = crate::draw::corner_now(r, w, h);
+    let (cw, ch) = (pm.width() as i32, pm.height() as i32);
+    let (x0, y0, x1, y1) = ((x.floor() as i32).max(0), (y.floor() as i32).max(0), ((x + w).ceil() as i32).min(cw), ((y + h).ceil() as i32).min(ch));
+    if x0 >= x1 || y0 >= y1 { return; }
+    let kind = match lk.material { "concrete" => Some(0u8), "paper" => Some(1), "steel" => Some(2), "lacquer" => Some(3), _ => None };
+    let (lw, lh) = (((w / s).round() as u32).max(1), ((h / s).round() as u32).max(1));
+    let tn = kind.map(|k| tones(k, lw, lh));
+    let strength = lk.mat_strength;
+    let grain = if lk.grain { 0.07 } else { 0.0 };
+    let data = pm.data_mut();
+    for py in y0..y1 {
+        for px in x0..x1 {
+            let (fx, fy) = (px as f32 + 0.5, py as f32 + 0.5);
+            if !inside(fx, fy, x, y, w, h, r) { continue; }
+            let k = ((py * cw + px) * 4) as usize;
+            let a = data[k + 3] as f32;
+            if a < 1.0 { continue; }
+            let mut c = [data[k] as f32, data[k + 1] as f32, data[k + 2] as f32];
+            if let Some(t) = &tn {
+                let (lx, ly) = ((((fx - x) / s) as u32).min(lw - 1), (((fy - y) / s) as u32).min(lh - 1));
+                let (m, add) = t[(ly * lw + lx) as usize];
+                // (as much of it as Texture says)
+                let (m, add) = (1.0 + (m - 1.0) * strength, add * strength);
+                for v in c.iter_mut() { *v = *v * m + add * a; }
+            }
+            if grain > 0.0 {
+                // (a light grey speckle, on a 128 px tile)
+                let (gx, gy) = (((px - x0) % 128) as f32 + 0.5, ((py - y0) % 128) as f32 + 0.5);
+                let (mut hx, mut hy) = ((gx * 443.897).fract(), (gy * 441.423).fract());
+                let d = hx * (hy + 19.19) + hy * (hx + 19.19);
+                hx += d; hy += d;
+                // (speckle round the panel's own shade, not over it: lifting the background, as a layer
+                // on top did, made it as light as the tiles drawn on it after)
+                let g = (((hx + hy) * hx).fract().abs() - 0.5) * 2.0;
+                for v in c.iter_mut() { *v = (*v + g * grain * 0.55 * a).max(0.0); }
+            }
+            for (i, v) in c.iter().enumerate() { data[k + i] = v.round().clamp(0.0, a) as u8; }
+        }
+    }
+    // the edge light: a thin line along the top, brightest in the middle, and its glow under it
+    if lk.edge_light {
+        let mut pmm = PixmapMut::from_bytes(data, cw as u32, ch as u32).expect("canvas");
+        let line_y = y + 0.5 * s;
+        let lx0 = x + r * 0.6;
+        let lw2 = w - 2.0 * r * 0.6;
+        let steps = 48;
+        for i in 0..steps {
+            let t = (i as f32 + 0.5) / steps as f32;
+            let a = 0.85 * (1.0 - (t - 0.5).abs() * 2.0);
+            let mut col = accent; col.set_alpha(col.alpha() * a);
+            crate::draw::Painter::pill(&mut pmm, lx0 + lw2 * i as f32 / steps as f32, line_y, lw2 / steps as f32 + 0.5, s.max(1.0), 0.0, col);
+        }
+        let gh = (28.0 * s).min(h / 3.0).max(r);
+        let rows = (gh / s).ceil() as i32;
+        for j in 0..rows {
+            let a = 0.10 * (1.0 - j as f32 / rows as f32);
+            let mut col = accent; col.set_alpha(col.alpha() * a);
+            let yy = y + s + j as f32 * s;
+            // (as wide as the panel is at that height: inside its rounded top corners)
+            let dy = (r - (yy - y)).max(0.0);
+            let inset = if dy > 0.0 { r - (r * r - dy * dy).max(0.0).sqrt() } else { 0.0 };
+            crate::draw::Painter::pill(&mut pmm, x + inset + s, yy, w - 2.0 * (inset + s), s, 0.0, col);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn tones_stay_near_the_fill() {
+        for k in 0..4u8 {
+            let t = super::tones(k, 120, 80);
+            assert_eq!(t.len(), 120 * 80);
+            assert!(t.iter().all(|(m, a)| *m > 0.6 && *m < 1.4 && a.abs() < 0.2), "kind {k}");
+        }
+    }
+}
