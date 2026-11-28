@@ -2098,8 +2098,8 @@ impl App {
                 let (uw, uh) = (w0.max(w1), (m0 + h0).max(m1 + h1));
                 let mkey = format!("morph|{uw}|{uh}|{}", spec.bottom);
                 if bar.applied != mkey {
-                    let resized = !bar.configured || bar.size_set != Some((uw, uh, spec.bottom, false));
-                    bar.size_set = Some((uw, uh, spec.bottom, false));
+                    let resized = !bar.configured || bar.size_set != Some((uw, uh, false, false));
+                    bar.size_set = Some((uw, uh, false, false));
                     bar.applied = mkey;
                     bar.width = uw;
                     if resized { bar.configured = false; }
@@ -2177,7 +2177,9 @@ impl App {
             // (only a new size waits for the compositor's answer: a move alone gets none)
             // (an emptied record alone is no resize: a settings reload clears it, and waiting then for an
             // answer that never comes left the bar away for good)
-            let size_now = (want_w.max(1), spec.height.max(1), spec.bottom, hidden);
+            // (the edge it's on isn't its size: moved from the top to the bottom, no answer comes, and
+            // waiting for one left the bar never drawn again, menus going to where it had been)
+            let size_now = (want_w.max(1), spec.height.max(1), false, hidden);
             let resized = !bar.configured || bar.size_set != Some(size_now);
             bar.size_set = Some(size_now);
             bar.applied = key.clone();
@@ -2892,7 +2894,10 @@ impl App {
                 let screen = self.bars.iter().find(|b| b.output == h.p.output).map(|b| b.wall.size).unwrap_or((0, 0));
                 let (top, left) = hub_place(screen, h.p.size, h.tab);
                 let card = [left as f32, top as f32, h.p.size.0 as f32, h.p.size.1 as f32];
-                let from = if closing { h.dyn_from } else { module_box(&self.bars, &h.p.output, h.tab, self.island.as_ref()) };
+                // (where its module is now: the bar may have moved since it opened, another place,
+                // style or size; where it came out of only when the module isn't there any more)
+                let from = module_box(&self.bars, &h.p.output, h.tab, self.island.as_ref()).or(if closing { h.dyn_from } else { None });
+                if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("dyn {} from {from:?} (opened from {:?})", if closing { "close" } else { "open" }, h.dyn_from); }
                 match from.filter(|_| screen.0 > 0) {
                     Some(f) => {
                         let bb = dynmenu::bbox(f, card, screen.0 as f32, screen.1 as f32);
