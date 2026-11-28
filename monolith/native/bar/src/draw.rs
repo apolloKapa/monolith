@@ -393,14 +393,15 @@ pub fn still_apply(src: &[u8], dst: &mut [u8], w: u32, h: u32, progress: f32, an
         let fy = cy + (y as f32 + 0.5 - dy - cy) / sy;
         if fy < 0.0 || fy >= h as f32 { d.fill(0); continue; }
         let sr = &src[fy as usize * row..(fy as usize + 1) * row];
+        // (a whole pixel at once: its four bytes faded two by two in one multiply)
+        let fade = |p: u32| -> u32 { (((p & 0x00ff_00ff) * k >> 8) & 0x00ff_00ff) | ((((p >> 8) & 0x00ff_00ff) * k) & 0xff00_ff00) };
+        let px = |b: &[u8], i: usize| u32::from_ne_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
         if plain {
-            for (o, i) in d.iter_mut().zip(sr) { *o = ((*i as u32 * k) >> 8) as u8; }
+            for (o, i) in d.chunks_exact_mut(4).zip(sr.chunks_exact(4)) { o.copy_from_slice(&fade(u32::from_ne_bytes([i[0], i[1], i[2], i[3]])).to_ne_bytes()); }
         } else {
             for (x, &c) in cols.iter().enumerate() {
-                let o = &mut d[x * 4..x * 4 + 4];
-                if c < 0 { o.fill(0); continue; }
-                let i = &sr[c as usize * 4..c as usize * 4 + 4];
-                for j in 0..4 { o[j] = ((i[j] as u32 * k) >> 8) as u8; }
+                let v = if c < 0 { 0 } else { fade(px(sr, c as usize * 4)) };
+                d[x * 4..x * 4 + 4].copy_from_slice(&v.to_ne_bytes());
             }
         }
     }
@@ -428,5 +429,24 @@ pub fn blit_over(pm: &mut PixmapMut, src: &tiny_skia::Pixmap, x: i32, y: i32, cl
             if ia == 0 { dp.copy_from_slice(sp); continue; }
             for c in 0..4 { dp[c] = (sp[c] as u32 + (dp[c] as u32 * ia + 127) / 255) as u8; }
         }
+    }
+}
+
+#[cfg(test)]
+mod still_test {
+    // cargo test --release still_frame -- --nocapture: an animation frame of a Settings-sized menu
+    #[test]
+    fn still_frame() {
+        let (w, h) = (1160u32, 860u32);
+        let src: Vec<u8> = (0..w * h * 4).map(|i| (i % 251) as u8).collect();
+        let mut dst = vec![0u8; src.len()];
+        for anim in [super::Anim::Zoom, super::Anim::Fade, super::Anim::Slide] {
+            let t = std::time::Instant::now();
+            for i in 0..50 { super::still_apply(&src, &mut dst, w, h, i as f32 / 50.0, anim, 1.0); }
+            eprintln!("{anim:?} frame: {:.2} ms", t.elapsed().as_secs_f64() * 1000.0 / 50.0);
+        }
+        // (fully open, a plain copy: every byte as it was)
+        super::still_apply(&src, &mut dst, w, h, 1.0, super::Anim::Fade, 1.0);
+        assert!(dst.iter().zip(&src).all(|(a, b)| (*a as i32 - *b as i32).abs() <= 1));
     }
 }
