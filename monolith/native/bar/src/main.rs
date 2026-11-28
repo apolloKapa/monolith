@@ -6341,14 +6341,20 @@ impl App {
                 if self.dnd && !n.critical { return; }
                 if !n.quiet && sounds::notify_on(fullscreen_now()) { sounds::notify(n.critical); }
                 // (at most five on screen: a flood from one app can't fill it, or the shell's memory)
-                while self.notes.len() >= 5 && !self.notes.iter().any(|o| o.id == n.id) {
+                // (the ones sliding off don't count: they're on their way out already)
+                let live = |notes: &[notify::Note]| notes.iter().filter(|o| !notify::leaving(o.id)).count();
+                while live(&self.notes) >= 5 && !self.notes.iter().any(|o| o.id == n.id) {
                     // (the oldest goes)
-                    let Some(id) = self.notes.iter().min_by_key(|o| o.born).map(|o| o.id) else { break };
+                    let Some(id) = self.notes.iter().filter(|o| !notify::leaving(o.id)).min_by_key(|o| o.born).map(|o| o.id) else { break };
+                    let before = live(&self.notes);
                     self.drop_note(id, 1);
+                    if live(&self.notes) >= before { break; }
                 }
-                if let Some(old) = self.notes.iter_mut().find(|o| o.id == n.id) { let born = old.born; *old = n; old.born = born; }
-                else { self.notes.insert(0, n); }
-                self.notes.truncate(5);
+                // (replaced by its app: the same card, its new words, staying if it was sliding off;
+                // a new one, even under an id used before, starts afresh)
+                if let Some(old) = self.notes.iter_mut().find(|o| o.id == n.id) { let born = old.born; let id = n.id; *old = n; old.born = born; notify::revive(id); }
+                else { notify::forget(n.id); self.notes.insert(0, n); }
+                self.notes.truncate(10);
                 self.draw_popups();
             }
             notify::Msg::Close(id) => self.drop_note(id, 3),
@@ -6361,7 +6367,9 @@ impl App {
         if reason == 2 { sounds::play("dismiss"); }
         if let Some(b) = &self.bus { notify::closed(b, id, reason); }
         // (it slides off first, then it's let go of: draw_popups)
-        if self.popups.as_ref().is_some_and(|p| p.configured) && draw::anim_speed() > 0.0 { notify::leave(id); } else { self.notes.retain(|n| n.id != id); }
+        // (one never drawn has nothing to slide: gone at once)
+        let slides = self.popups.as_ref().is_some_and(|p| p.configured) && draw::anim_speed() > 0.0 && notify::leave(id);
+        if !slides { self.notes.retain(|n| n.id != id); notify::forget(id); }
         self.draw_popups();
     }
 
@@ -6376,8 +6384,8 @@ impl App {
         if let Some(s) = self.popups.as_ref().filter(|h| h.configured).map(|h| h.layer.wl_surface().clone()) { if self.hold(&s) { return; } }
         // (the dismissed ones that have slid off: let go of now)
         let gone = notify::gone(&self.notes);
-        if !gone.is_empty() { self.notes.retain(|n| !gone.contains(&n.id)); }
-        if self.notes.is_empty() { self.hide_popups(); return; }
+        if !gone.is_empty() { self.notes.retain(|n| !gone.contains(&n.id)); for id in &gone { notify::forget(*id); } }
+        if self.notes.is_empty() { notify::reset(); self.hide_popups(); return; }
         let hs = notify::heights(&mut self.painter, &self.notes);
         // (and room over them for one dropping in; kept as tall while cards are still gliding up
         // into the room a gone one left, then made shorter)
@@ -6426,6 +6434,11 @@ impl App {
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, h);
         if notify::arriving(&self.notes) || height > need { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        // (the pointer only on the cards: not on the room over them, nor where a gone one was)
+        if let Ok(region) = Region::new(compositor) {
+            for (x, y, ww, hh) in notify::rests(&self.notes, &hs) { region.add(x, y, ww, hh); }
+            s.set_input_region(Some(region.wl_region()));
+        }
         if buffer.attach_to(s).is_ok() { p.layer.commit(); }
     }
 

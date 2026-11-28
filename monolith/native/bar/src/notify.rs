@@ -30,8 +30,31 @@ thread_local! {
     static MOTION: std::cell::RefCell<(HashMap<u32, Motion>, Option<Instant>)> = std::cell::RefCell::new((HashMap::new(), None));
     static MOVING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
-/// a card dismissed: it slides off first (the note's kept until then)
-pub fn leave(id: u32) { MOTION.with(|m| { if let Some(x) = m.borrow_mut().0.get_mut(&id) { if x.gone.is_none() { x.gone = Some(Instant::now()); } } }); }
+/// a card dismissed: it slides off first (the note's kept until then). False when it was never
+/// drawn (nothing to slide: the note goes at once)
+pub fn leave(id: u32) -> bool {
+    MOTION.with(|m| match m.borrow_mut().0.get_mut(&id) {
+        Some(x) => { if x.gone.is_none() { x.gone = Some(Instant::now()); } true }
+        None => false,
+    })
+}
+/// a note let go of, or a new one under an id used before (apps reuse theirs): nothing kept of the
+/// old card's motion, or the new one took over "already slid off" and never showed
+pub fn forget(id: u32) { MOTION.with(|m| { m.borrow_mut().0.remove(&id); }); }
+/// a card replaced by its app while it was sliding off: it stays after all
+pub fn revive(id: u32) { MOTION.with(|m| { if let Some(x) = m.borrow_mut().0.get_mut(&id) { x.gone = None; } }); }
+/// no popups left: nothing kept
+pub fn reset() { MOTION.with(|m| { let mut m = m.borrow_mut(); m.0.clear(); m.1 = None; }); MOVING.with(|c| c.set(false)); }
+/// where each card ends up (logical: x, y, w, h), the ones sliding off left out: what takes the pointer
+pub fn rests(notes: &[Note], hs: &[f32]) -> Vec<(i32, i32, i32, i32)> {
+    let mut out = Vec::new();
+    let mut y = 0.0;
+    for (n, ch) in notes.iter().zip(hs) {
+        if !leaving(n.id) { out.push((0, (HEAD + y).floor() as i32, W as i32, ch.ceil() as i32)); }
+        y += ch + GAP;
+    }
+    out
+}
 pub fn leaving(id: u32) -> bool { MOTION.with(|m| m.borrow().0.get(&id).is_some_and(|x| x.gone.is_some())) }
 /// the dismissed cards that have slid off by now (to let go of); a card never drawn goes at once
 pub fn gone(notes: &[Note]) -> Vec<u32> {
@@ -285,6 +308,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, notes: 
             let dx = away * W as f32 * 0.5;
             let a = (drop * 1.6).clamp(0.0, 1.0) * (1.0 - away);
             let (cy, cw, chh) = (HEAD + e.y + dy, W as f32, *ch);
+            if std::env::var_os("MONOLITH_NOTE_DEBUG").is_some() { eprintln!("note {} y {:.1} (to {:.1}) dy {:.1} dx {:.1} a {:.2} drop {:.2} away {:.2}", n.id, e.y, y, dy, dx, a, drop, away); }
             // (drawn on its own, then laid on at its place, as faint as it is)
             let (lw, lh) = ((cw * s).ceil() as u32, (chh * s).ceil() as u32 + 2);
             if let Some(mut layer) = tiny_skia::Pixmap::new(lw.max(1), lh.max(1)) {
