@@ -93,18 +93,26 @@ native_run() {
     child=""
     trap '[ -n "$child" ] && kill "$child" 2>/dev/null; exit 0' TERM INT HUP
     fails=""
+    # what it says (a crash's reason above all) kept in a log, the last ~1 MB; draw times too while
+    # $XDG_RUNTIME_DIR/monolith-profile exists (MONOLITH_BAR_PROFILE)
+    log="${XDG_STATE_HOME:-$HOME/.local/state}/monolith/shell.log"
+    mkdir -p "${log%/*}"
     while :; do
         t0=$(date +%s)
-        "$b" & child=$!
+        [ -f "$log" ] && [ "$(wc -c < "$log")" -gt 1000000 ] && mv -f "$log" "$log.old"
+        echo "--- started $(date '+%F %T')" >> "$log"
+        if [ -f "${XDG_RUNTIME_DIR:-/tmp}/monolith-profile" ]; then MONOLITH_BAR_PROFILE=1 "$b" >> "$log" 2>&1 & child=$!
+        else "$b" >> "$log" 2>&1 & child=$!; fi
         wait "$child"; code=$?
         child=""
+        [ "$code" = 0 ] || echo "--- stopped with code $code at $(date '+%F %T')" >> "$log"
         # (the session ending: nothing to come back to)
         compositor_alive || exit 0
         [ "$code" = 0 ] && exit 0
         now=$(date +%s)
         fails=$(for f in $fails $now; do [ $((now - f)) -lt 120 ] && echo "$f"; done)
         if [ "$(echo "$fails" | wc -w)" -ge 3 ]; then
-            notify-send -a Monolith -u critical "Monolith keeps stopping" "It crashed $(echo "$fails" | wc -w) times in two minutes; trying again in a moment. Its log: monolith-bar 2>&1 | tail, from a terminal" 2>/dev/null
+            notify-send -a Monolith -u critical "Monolith keeps stopping" "It crashed $(echo "$fails" | wc -w) times in two minutes; trying again in a moment. Why: ~/.local/state/monolith/shell.log" 2>/dev/null
             fails=""
             sleep 10
             continue

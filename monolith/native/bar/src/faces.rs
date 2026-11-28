@@ -11,6 +11,9 @@ use crate::draw::{c, Painter};
 use crate::glyphs::icon;
 
 /// what the faces show
+/// the record's turn in degrees (f32 bits), set by the shell each frame it turns
+pub static SPIN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 pub struct Now<'a> {
     pub hms: (u32, u32, u32),
     pub user: &'a str,
@@ -431,55 +434,54 @@ pub fn record(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &N
     let bw = (std::f32::consts::PI * disc_r / 32.0 * 0.6).max(2.2);
     let room = (half - disc_r) * 0.92;
     let bands = n.levels;
+    // (bars of the same height-shade go in one stroke: 16 shades, so a frame strokes a few paths,
+    // not 64)
+    let mut shades: Vec<Option<PathBuilder>> = (0..17).map(|_| None).collect();
     for i in 0..64usize {
         let level = if bands.is_empty() || !n.media.playing { 0.0 } else {
             let fold = i.min(63 - i);
             bands[((fold as f32 / 32.0 * bands.len() as f32) as usize).min(bands.len() - 1)]
         };
-        let k = 0.45 + 0.4 * level;
-        let bar_col = Color::from_rgba(text.red() + (accent.red() - text.red()) * k, text.green() + (accent.green() - text.green()) * k, text.blue() + (accent.blue() - text.blue()) * k, 0.4 + 0.6 * level).unwrap_or(text);
         let ang = (i as f32 * 5.625).to_radians();
         let (sx, sy) = (ang.sin(), -ang.cos());
         let (r0, r1) = (disc_r, disc_r + level.powf(1.08).mul_add(room, 0.0).max(2.5));
-        let mut pb = PathBuilder::new();
+        let pb = shades[((level.clamp(0.0, 1.0) * 16.0).round() as usize).min(16)].get_or_insert_with(PathBuilder::new);
         pb.move_to(cx + sx * r0, cy + sy * r0);
         pb.line_to(cx + sx * r1, cy + sy * r1);
-        if let Some(path) = pb.finish() {
-            let mut paint = Paint::default();
-            paint.set_color(bar_col);
-            paint.anti_alias = true;
-            pm.stroke_path(&path, &paint, &Stroke { width: bw, line_cap: LineCap::Butt, ..Default::default() }, Transform::identity(), None);
-        }
+    }
+    for (q, pb) in shades.into_iter().enumerate() {
+        let Some(path) = pb.and_then(|pb| pb.finish()) else { continue };
+        let level = q as f32 / 16.0;
+        let k = 0.45 + 0.4 * level;
+        let bar_col = Color::from_rgba(text.red() + (accent.red() - text.red()) * k, text.green() + (accent.green() - text.green()) * k, text.blue() + (accent.blue() - text.blue()) * k, 0.4 + 0.6 * level).unwrap_or(text);
+        let mut paint = Paint::default();
+        paint.set_color(bar_col);
+        paint.anti_alias = true;
+        pm.stroke_path(&path, &paint, &Stroke { width: bw, line_cap: LineCap::Butt, ..Default::default() }, Transform::identity(), None);
     }
     let d = disc_r * 2.0;
-    circle(pm, cx, cy, disc_r, rgb(p, "surface_container_highest", (42, 42, 42), 1.0));
-    if has_art {
-        let a = n.art.unwrap();
-        let mut mask = tiny_skia::Mask::new(pm.width(), pm.height());
-        if let (Some(m), Some(path)) = (&mut mask, PathBuilder::from_circle(cx, cy, disc_r)) { m.fill_path(&path, FillRule::Winding, true, Transform::identity()); }
-        let sc = d / a.width().min(a.height()) as f32;
-        pm.draw_pixmap(0, 0, a.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, Transform::from_row(sc, 0.0, 0.0, sc, cx - disc_r, cy - disc_r), mask.as_ref());
-        circle(pm, cx, cy, disc_r, alpha(accent, 0.08));
-    } else {
-        circle(pm, cx, cy, disc_r, c(16, 16, 20, 255));
-        let isz = d * 0.16;
-        let sub = rgb(p, "on_surface_variant", (160, 160, 160), 1.0);
-        p.text(pm, &icon("music_note").to_string(), cx - isz / 2.0, cy - d * 0.24, isz, sub, true);
+    // the disc (its cover, round) and what lies on it (grooves, label) are drawn once and kept: a
+    // frame of the turning record is the bars, the disc turned, the rest laid over
+    let (cover, top) = record_layers(p, n, disc_r, has_art);
+    let turn = f32::from_bits(SPIN.load(std::sync::atomic::Ordering::Relaxed));
+    let paint = tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() };
+    let (x0, y0) = ((cx - disc_r).round() as i32, (cy - disc_r).round() as i32);
+    if let Some(cv) = &cover {
+        // (turned only when it's moved half a degree: kept between, so most frames copy it)
+        if has_art && turn != 0.0 {
+            let q = ((turn * 2.0).round() / 2.0) % 360.0;
+            let turned = TURNED.with(|t| t.borrow().as_ref().filter(|k| k.0 == q && k.1.width() == cv.width()).map(|k| k.1.clone()));
+            let turned = turned.or_else(|| {
+                let mut out = Pixmap::new(cv.width(), cv.height())?;
+                let r = cv.width() as f32 / 2.0;
+                out.draw_pixmap(0, 0, cv.as_ref(), &paint, Transform::from_rotate_at(q, r, r), None);
+                TURNED.with(|t| *t.borrow_mut() = Some((q, out.clone())));
+                Some(out)
+            });
+            if let Some(tv) = &turned { blit_over(pm, tv, x0, y0); }
+        } else { blit_over(pm, cv, x0, y0); }
     }
-    // the grooves
-    for i in 0..7 {
-        let light = i % 2 == 0;
-        let rr = d * (0.92 - i as f32 * 0.08) / 2.0;
-        ring(pm, cx, cy, rr, 1.0, if light { c(255, 255, 255, (0.035 * 255.0) as u8) } else { c(0, 0, 0, (0.06 * 255.0) as u8) });
-    }
-    // the label
-    let lr = d * 0.28 / 2.0;
-    circle(pm, cx, cy, lr, c(17, 17, 27, 245));
-    ring(pm, cx, cy, lr, 1.5, alpha(accent, 0.45));
-    let ir = lr * 0.68;
-    circle(pm, cx, cy, ir, rgb(p, "surface_container_highest", (42, 42, 42), 1.0));
-    ring(pm, cx, cy, ir, 1.0, c(255, 255, 255, 46));
-    circle(pm, cx, cy, ir * 0.38, c(13, 14, 21, 255));
+    if let Some(tp) = &top { blit_over(pm, tp, x0, y0); }
     vec![((cx - disc_r) / s, (cy - disc_r) / s, d / s, d / s, PLAY)]
 }
 
@@ -842,3 +844,117 @@ pub fn lyric_lines(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, 
 
 /// lines of `t` that fit `room` (for other modules)
 pub fn wrap_pub(p: &mut Painter, t: &str, px: f32, room: f32, k: u8) -> Vec<String> { wrap_words(p, t, px, room, k) }
+
+/// a premultiplied picture laid over at whole pixels (tiny-skia's draw_pixmap costs 0.4 ms for a
+/// 280 px picture even unscaled; this is a few hundredths)
+fn blit_over(pm: &mut PixmapMut, src: &Pixmap, x: i32, y: i32) {
+    let (dw, dh) = (pm.width() as i32, pm.height() as i32);
+    let (sw, sh) = (src.width() as i32, src.height() as i32);
+    let dst = pm.data_mut();
+    let sd = src.data();
+    for row in 0..sh {
+        let dy = y + row;
+        if dy < 0 || dy >= dh { continue; }
+        let (a, b) = ((-x).max(0), sw.min(dw - x));
+        if a >= b { continue; }
+        let s = &sd[((row * sw + a) * 4) as usize..((row * sw + b) * 4) as usize];
+        let d = &mut dst[((dy * dw + x + a) * 4) as usize..((dy * dw + x + b) * 4) as usize];
+        for (dp, sp) in d.chunks_exact_mut(4).zip(s.chunks_exact(4)) {
+            let ia = 255 - sp[3] as u32;
+            if ia == 255 { continue; }
+            if ia == 0 { dp.copy_from_slice(sp); continue; }
+            for c in 0..4 { dp[c] = (sp[c] as u32 + (dp[c] as u32 * ia + 127) / 255) as u8; }
+        }
+    }
+}
+
+thread_local! {
+    /// the cover turned last: (its angle, the picture)
+    static TURNED: std::cell::RefCell<Option<(f32, Pixmap)>> = const { std::cell::RefCell::new(None) };
+    /// the record's kept layers: (what they were made for, the disc, what's on it)
+    static RECORD: std::cell::RefCell<Option<(String, Option<Pixmap>, Option<Pixmap>)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// the record's disc (the cover cut round, or the empty one) and its grooves and label, each a
+/// picture the disc's size, made again only when the cover, size or colours change
+fn record_layers(p: &mut Painter, n: &Now, disc_r: f32, has_art: bool) -> (Option<Pixmap>, Option<Pixmap>) {
+    let key = format!("{} {:?} {:?} {:?}", disc_r, n.art.map(|a| (a.data().as_ptr() as usize, a.width(), a.height())).unwrap_or_default(), p.colors.accent, p.colors.text);
+    if let Some(hit) = RECORD.with(|r| r.borrow().as_ref().filter(|k| k.0 == key).map(|k| (k.1.clone(), k.2.clone()))) { return hit; }
+    let size = (disc_r * 2.0).ceil().max(1.0) as u32;
+    let d = disc_r * 2.0;
+    let (cx, cy) = (disc_r, disc_r);
+    let accent = p.colors.accent;
+    let mut cover = Pixmap::new(size, size);
+    if let Some(cv) = &mut cover {
+        let mut pm = cv.as_mut();
+        let pm = &mut pm;
+        circle(pm, cx, cy, disc_r, rgb(p, "surface_container_highest", (42, 42, 42), 1.0));
+        if has_art {
+            let a = n.art.unwrap();
+            let mut mask = tiny_skia::Mask::new(size, size);
+            if let (Some(m), Some(path)) = (&mut mask, PathBuilder::from_circle(cx, cy, disc_r)) { m.fill_path(&path, FillRule::Winding, true, Transform::identity()); }
+            let sc = d / a.width().min(a.height()) as f32;
+            let (aw, ah) = (a.width() as f32 * sc, a.height() as f32 * sc);
+            pm.draw_pixmap(0, 0, a.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bicubic, ..Default::default() }, Transform::from_row(sc, 0.0, 0.0, sc, cx - aw / 2.0, cy - ah / 2.0), mask.as_ref());
+            circle(pm, cx, cy, disc_r, alpha(accent, 0.08));
+        } else {
+            circle(pm, cx, cy, disc_r, c(16, 16, 20, 255));
+            let isz = d * 0.16;
+            let sub = rgb(p, "on_surface_variant", (160, 160, 160), 1.0);
+            p.text(pm, &icon("music_note").to_string(), cx - isz / 2.0, cy - d * 0.24, isz, sub, true);
+        }
+    }
+    let mut top = Pixmap::new(size, size);
+    if let Some(tp) = &mut top {
+        let mut pm = tp.as_mut();
+        let pm = &mut pm;
+        // the grooves
+        for i in 0..7 {
+            let light = i % 2 == 0;
+            let rr = d * (0.92 - i as f32 * 0.08) / 2.0;
+            ring(pm, cx, cy, rr, 1.0, if light { c(255, 255, 255, (0.035 * 255.0) as u8) } else { c(0, 0, 0, (0.06 * 255.0) as u8) });
+        }
+        // the label
+        let lr = d * 0.28 / 2.0;
+        circle(pm, cx, cy, lr, c(17, 17, 27, 245));
+        ring(pm, cx, cy, lr, 1.5, alpha(accent, 0.45));
+        let ir = lr * 0.68;
+        circle(pm, cx, cy, ir, rgb(p, "surface_container_highest", (42, 42, 42), 1.0));
+        ring(pm, cx, cy, ir, 1.0, c(255, 255, 255, 46));
+        circle(pm, cx, cy, ir * 0.38, c(13, 14, 21, 255));
+    }
+    RECORD.with(|r| *r.borrow_mut() = Some((key, cover.clone(), top.clone())));
+    (cover, top)
+}
+
+#[cfg(test)]
+mod bench {
+    // cargo test --release record_frame -- --nocapture: what one frame of the turning record costs
+    #[test]
+    fn record_frame() {
+        let mut p = crate::draw::Painter::new();
+        let mut art = tiny_skia::Pixmap::new(640, 640).unwrap();
+        art.fill(tiny_skia::Color::from_rgba8(120, 60, 200, 255));
+        let media = crate::widgets::Media { playing: true, title: "x".into(), artist: String::new(), art: None, pos: 0.0, len: 0.0, album: String::new(), url: String::new() };
+        let levels: Vec<f32> = (0..36).map(|i| (i as f32 / 36.0).sin().abs()).collect();
+        let now = super::Now { hms: (1, 2, 3), user: "u", notes: 0, media: &media, art: Some(&art), hover: None, avatar: None, volume: 0.5, levels: &levels };
+        let mut px = tiny_skia::Pixmap::new(360, 360).unwrap();
+        let t = std::time::Instant::now();
+        for i in 0..200 {
+            super::SPIN.store((i as f32 * 0.06).to_bits(), std::sync::atomic::Ordering::Relaxed);
+            px.fill(tiny_skia::Color::TRANSPARENT);
+            let mut pm = px.as_mut();
+            super::record(&mut p, &mut pm, 360.0, 360.0, 1.0, &now);
+        }
+        eprintln!("record frame: {:.2} ms", t.elapsed().as_secs_f64() * 1000.0 / 200.0);
+        let quiet = vec![0.0f32; 36];
+        let now2 = super::Now { levels: &quiet, ..now };
+        let t = std::time::Instant::now();
+        for _ in 0..200 { px.fill(tiny_skia::Color::TRANSPARENT); let mut pm = px.as_mut(); super::record(&mut p, &mut pm, 360.0, 360.0, 1.0, &now2); }
+        eprintln!("record frame, bars at rest: {:.2} ms", t.elapsed().as_secs_f64() * 1000.0 / 200.0);
+        let now3 = super::Now { art: None, ..now };
+        let t = std::time::Instant::now();
+        for _ in 0..200 { px.fill(tiny_skia::Color::TRANSPARENT); let mut pm = px.as_mut(); super::record(&mut p, &mut pm, 360.0, 360.0, 1.0, &now3); }
+        eprintln!("record frame, no cover: {:.2} ms", t.elapsed().as_secs_f64() * 1000.0 / 200.0);
+    }
+}

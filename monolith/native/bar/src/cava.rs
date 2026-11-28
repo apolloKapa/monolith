@@ -3,7 +3,7 @@
 
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+
 
 use calloop::channel::Sender;
 
@@ -40,11 +40,9 @@ pub fn start(tx: Sender<Vec<f32>>) -> Option<Cava> {
     let mut child = Command::new("cava").args(["-p", &conf]).stdout(Stdio::piped()).stderr(Stdio::null()).stdin(Stdio::null()).spawn().ok()?;
     let out = child.stdout.take()?;
     std::thread::spawn(move || {
-        let mut last = Instant::now() - Duration::from_secs(1);
         for line in BufReader::new(out).lines() {
             let Ok(line) = line else { return };
-            if last.elapsed() < Duration::from_millis(33) { continue; }
-            last = Instant::now();
+            // (every one cava sends, at its framerate: the shell glides between them each frame)
             let v: Vec<f32> = line.split(';').filter_map(|x| x.trim().parse::<f32>().ok()).map(|x| x / 1000.0).collect();
             if tx.send(v).is_err() { return; }
         }

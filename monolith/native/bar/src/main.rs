@@ -328,6 +328,9 @@ struct WidgetWin {
     buttons: Vec<(f32, f32, f32, f32, u8)>,
     hover: Option<u8>,
     drawn: String,
+    /// a frame asked for (the record, animating): one at a time; when it was last drawn
+    frame_asked: bool,
+    drawn_at: Instant,
 }
 
 /// the wallpaper picker, open (its thumbnails made on a thread while it is)
@@ -563,6 +566,11 @@ struct App {
     /// the sound's bars (cava, while something showing needs them)
     cava: Option<cava::Cava>,
     levels: Vec<f32>,
+    /// the levels cava sent last (`levels` glides to them, by the time gone: advance_levels), and
+    /// when they last moved; the record's turn (degrees)
+    levels_target: Vec<f32>,
+    levels_at: Instant,
+    spin: f32,
     levels_tx: channel::Sender<Vec<f32>>,
     started: Instant,
     lyrics: lyrics::Lyrics,
@@ -828,6 +836,9 @@ fn main() {
         media_mini: mini_has("top", "media"),
         cava: None,
         levels: Vec::new(),
+        levels_target: Vec::new(),
+        levels_at: Instant::now(),
+        spin: 0.0,
         levels_tx,
         started: Instant::now(),
         lyrics: lyrics::Lyrics::default(),
@@ -909,7 +920,8 @@ fn main() {
     ev.handle().insert_source(levels_rx, |e, _, app: &mut App| {
         if let channel::Event::Msg(v) = e {
             if app.cava.is_none() { return; }
-            app.levels = v;
+            app.levels_target = v;
+            app.advance_levels();
             for i in 0..app.bars.len() { app.draw_minis(i); }
             for i in 0..app.widgets.len() { if app.widgets[i].spec.kind == "media" && app.widgets[i].spec.face == "round" { app.draw_widget(i); } }
             if app.hub.as_ref().is_some_and(|h| h.tab == 6 && h.mp_tab == 0) { app.draw_hub(); }
@@ -4229,7 +4241,7 @@ impl App {
             layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             let blur = widgets::glass(&spec).then(|| self.blur.as_ref().map(|m| m.get_background_effect(layer.wl_surface(), &self.qh, ()))).flatten();
             layer.commit();
-            self.widgets.push(WidgetWin { spec, output: b.output.clone(), layer, blur, pool: None, scale: b.scale, configured: false, buttons: Vec::new(), hover: None, drawn: String::new() });
+            self.widgets.push(WidgetWin { spec, output: b.output.clone(), layer, blur, pool: None, scale: b.scale, configured: false, buttons: Vec::new(), hover: None, drawn: String::new(), frame_asked: false, drawn_at: Instant::now() });
         }
         // the media playing read only while a media widget shows it
         let want = self.widgets.iter().any(|w| w.spec.kind == "media") || mini_has("top", "media");
@@ -4250,8 +4262,28 @@ impl App {
     fn draw_widgets(&mut self) {
         let _prof = prof::Span::new("draw_widgets"); for i in 0..self.widgets.len() { self.draw_widget(i); } }
 
+    /// the shown levels a step nearer cava's (as the old record's bars did, over ~70 ms), the
+    /// record turned (once in 24 s while playing): by the time gone, so every frame moves it right.
+    /// Whether it's still moving
+    fn advance_levels(&mut self) -> bool {
+        let dt = self.levels_at.elapsed().as_secs_f32().min(0.25);
+        self.levels_at = Instant::now();
+        if self.levels.len() != self.levels_target.len() { self.levels = self.levels_target.clone(); }
+        let k = 1.0 - (-dt / 0.045).exp();
+        let mut moving = false;
+        for (l, t) in self.levels.iter_mut().zip(&self.levels_target) {
+            *l += (t - *l) * k;
+            if (t - *l).abs() > 0.002 { moving = true; } else { *l = *t; }
+        }
+        if self.media.playing { self.spin = (self.spin + dt * 15.0) % 360.0; }
+        faces::SPIN.store(self.spin.to_bits(), std::sync::atomic::Ordering::Relaxed);
+        moving || self.media.playing
+    }
+
     fn draw_widget(&mut self, i: usize) {
         let _prof = prof::Span::new("draw_widget");
+        // (the record: drawn every frame while it turns or its bars move)
+        let live = self.widgets.get(i).is_some_and(|w| w.spec.kind == "media" && w.spec.face == "round") && self.advance_levels();
         let date = stats::date();
         let line = self.lyric_now();
         let Some(w) = self.widgets.get_mut(i) else { return };
@@ -4260,7 +4292,7 @@ impl App {
         let (hms, _, _) = stats::clock_parts();
         let key = match (w.spec.kind.as_str(), w.spec.face.as_str()) {
             ("media", "lyrics" | "simpleLyrics") => format!("{}|{:?}|{:?}|{:?}|{}", self.media.title, self.lyrics.state, line, w.hover, self.lyrics.lines.len()),
-            ("media", "round") => format!("{:?}|{:?}|{:?}", self.media.title, self.levels, self.media_art.is_some()),
+            ("media", "round") => format!("{:?}|{:?}|{:?}|{:.2}", self.media.title, self.levels, self.media_art.is_some(), self.spin),
             ("media", _) => format!("{:?}|{:?}|{:?}", self.media, w.hover, self.status.volume),
             ("wellbeing", _) => format!("{}", self.model.clock),
             ("user", _) => format!("user|{:?}|{}", w.hover, self.avatar.is_some()),
@@ -4281,6 +4313,8 @@ impl App {
         let s = w.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, pw, ph);
+        w.drawn_at = Instant::now();
+        if live && !w.frame_asked { w.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
         if buffer.attach_to(s).is_ok() { w.layer.commit(); }
         w.drawn = key;
     }
@@ -4328,14 +4362,25 @@ impl App {
         let (w, h) = (wallpick::W as i32 * sc, wallpick::H as i32 * sc);
         let Ok((buffer, canvas)) = pk.p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
         let view = wallpick::View { list: &pk.list, thumbs: &pk.thumbs, current: pk.current.as_deref(), sel: pk.sel, top_row: pk.top_row, hover: pk.hover };
-        let (tiles, shown) = wallpick::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, &view);
-        pk.tiles = tiles;
+        // (fading in or out: the finished picture faded, draw::Still; thumbnails that come meanwhile show on the last frame)
+        let still_mode = draw::still_mode(&pk.p.still, canvas.len(), progress, true);
+        let shown = if still_mode == draw::Still::Use {
+            if let Some(v) = &pk.p.still { draw::still_apply(v, canvas, w as u32, h as u32, progress, 0.0); }
+            Vec::new()
+        } else {
+            let (tiles, shown) = wallpick::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, if still_mode == draw::Still::Make { 1.0 } else { progress }, &view);
+            if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, w as u32, h as u32, progress, 0.0); pk.p.still = Some(v); } else { pk.p.still = None; }
+            pk.tiles = tiles;
+            shown
+        };
         // (the thumbnails in view asked for, the ones a row on either side too)
         let more = wallpick::COLS;
+        if !shown.is_empty() {
         let from = shown.first().copied().unwrap_or(0).saturating_sub(more);
         let to = (shown.last().copied().unwrap_or(0) + more + 1).min(pk.list.len());
         for i in (from..to).rev() { if pk.asked.insert(i) { let _ = pk.asks.send((i, pk.list[i].clone())); } }
         for &i in shown.iter().rev() { if !pk.thumbs.contains_key(&i) { let _ = pk.asks.send((i, pk.list[i].clone())); } }
+        }
         let s = pk.p.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, h);
@@ -4722,6 +4767,14 @@ impl App {
             if pk.dirty { self.draw_picker(); }
         }
         else if self.capture.as_ref().is_some_and(|c| c.surfs.iter().any(|f| f.layer.wl_surface() == surface)) { self.draw_capture(); }
+        else if let Some(i) = self.widgets.iter().position(|w| w.layer.wl_surface() == surface) {
+            // (the record at 60 frames a second at most: a quarter of a degree a frame is smooth,
+            // and a 240 Hz screen would otherwise draw it four times as often for nothing)
+            let w = &mut self.widgets[i];
+            if w.drawn_at.elapsed() < Duration::from_millis(15) { let s = w.layer.wl_surface().clone(); s.frame(&self.qh, FrameCallbackData(s.clone())); s.commit(); return; }
+            w.frame_asked = false;
+            self.draw_widget(i);
+        }
     }
 
     /// whether to wait with this draw: the surface's last frame isn't on screen yet (it's drawn
