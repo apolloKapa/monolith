@@ -193,8 +193,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "SysMon", key: "sysmon.warn.gpuTemp", def: Lit::N(90.0), icon: "device_thermostat", title: "GPU hotter than", desc: "", ctl: Ctl::Number { from: 50.0, to: 110.0, step: 1.0, scale: 1.0, unit: "°C", zero: "" }, show: Show::Is("sysmon.warn.on", Lit::B(false), Lit::B(true)) },
     Row { page: "MenuOpening", key: "theme.menuInSpeed", def: Lit::N(1.0), icon: "open_in_full", title: "Opening speed", desc: "", ctl: Ctl::Number { from: 0.25, to: 4.0, step: 0.05, scale: 1.0, unit: "×", zero: "" }, show: Show::Not("theme.animations", Lit::B(true), Lit::B(false)) },
     Row { page: "MenuOpening", key: "theme.menuOutSpeed", def: Lit::N(1.0), icon: "close_fullscreen", title: "Closing speed", desc: "", ctl: Ctl::Number { from: 0.25, to: 4.0, step: 0.05, scale: 1.0, unit: "×", zero: "" }, show: Show::Not("theme.animations", Lit::B(true), Lit::B(false)) },
-    Row { page: "MenuOpening", key: "theme.menuAnim", def: Lit::S("zoom"), icon: "zoom_out_map", title: "How menus open", desc: "", ctl: Ctl::Choice(&[(Lit::S("zoom"), "Zoom"), (Lit::S("pop"), "Pop"), (Lit::S("slide"), "Slide up"), (Lit::S("drop"), "Drop down"), (Lit::S("fade"), "Fade"), (Lit::S("unfold"), "Unfold"), (Lit::S("dynamic"), "Dynamic")]), show: Show::Not("theme.animations", Lit::B(true), Lit::B(false)) },
-    Row { page: "MenuOpening", key: "theme.fxSpeed", def: Lit::N(1.0), icon: "auto_awesome", title: "Style effect speed", desc: "", ctl: Ctl::Number { from: 0.25, to: 3.0, step: 0.05, scale: 1.0, unit: "×", zero: "" }, show: Show::Not("theme.animations", Lit::B(true), Lit::B(false)) },
+    Row { page: "MenuOpening", key: "theme.fxSpeed", def: Lit::N(1.0), icon: "auto_awesome", title: "Style effect speed", desc: "", ctl: Ctl::Number { from: 0.25, to: 3.0, step: 0.05, scale: 1.0, unit: "×", zero: "" }, show: Show::All(&[Show::Not("theme.animations", Lit::B(true), Lit::B(false)), Show::When(crate::pages::has_fx)]) },
     Row { page: "Menus", key: "menus.hangLook", def: Lit::S("same"), icon: "layers", title: "Hanging from the bar", desc: "", ctl: Ctl::Choice(&[(Lit::S("same"), "Same colour as the bar"), (Lit::S("under"), "Darker, behind the bar")]), show: Show::When(bar_hangs) },
     Row { page: "Menus", key: "menus.position", def: Lit::S("center"), icon: "open_in_new", title: "Floating", desc: "Where a menu not hanging from the bar opens", ctl: Ctl::Choice(&[(Lit::S("center"), "Middle of the screen"), (Lit::S("top-center"), "Top, under the bar"), (Lit::S("bottom"), "Bottom"), (Lit::S("left"), "Left side"), (Lit::S("right"), "Right side")]), show: Show::Always },
     Row { page: "Menus", key: "menus.scrollSpeed", def: Lit::N(1.0), icon: "menu_open", title: "Menu scroll speed", desc: "How far one notch scrolls Monolith's menus, Settings and lists, on top of the mouse scroll speed. 1× is normal", ctl: Ctl::Number { from: 0.25, to: 4.0, step: 0.05, scale: 1.0, unit: "×", zero: "" }, show: Show::Always },
@@ -274,7 +273,6 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "BarLayout", key: "", def: Lit::Null, icon: "tune", title: "What it hears", desc: "Input, sensitivity, frequencies and the equaliser are cava's settings, shared with the desktop visualiser widgets (their settings in the widget editor)", ctl: Ctl::Info, show: Show::Always },
     Row { page: "Desktop", key: "", def: Lit::Null, icon: "dashboard_customize", title: "Desktop widgets", desc: "Drag, resize, add or take away the widgets on your desktops", ctl: Ctl::Button { label: "Edit the desktop", act: "widgets.desktop" }, show: Show::Always },
     Row { page: "Idle", key: "", def: Lit::Null, icon: "dashboard_customize", title: "Arrange the lock screen", desc: "Widgets and where the password box sits (drag them in the editor)", ctl: Ctl::Button { label: "Edit", act: "widgets.lock" }, show: Show::When(arrange_one) },
-    Row { page: "WorkspaceSwitch", key: "animations.workspaceSwitch.style", def: Lit::S("slidevert"), icon: "swap_vert", title: "Style", desc: "How the workspaces move", ctl: Ctl::Choice(&[(Lit::S("slidevert"), "Slide up and down"), (Lit::S("slide"), "Slide sideways"), (Lit::S("slidefadevert"), "Slide and fade"), (Lit::S("fade"), "Fade"), (Lit::S("fx"), "The style's effect"), (Lit::S("glitch"), "Glitch"), (Lit::S("off"), "Off")]), show: Show::Always },
     Row { page: "WorkspaceSwitch", key: "animations.workspaceSwitch.speed", def: Lit::S("normal"), icon: "speed", title: "Speed", desc: "How quickly a switch is over", ctl: Ctl::Choice(&[(Lit::S("relaxed"), "Relaxed"), (Lit::S("normal"), "Normal"), (Lit::S("fast"), "Fast"), (Lit::S("fastest"), "Fastest")]), show: Show::Not("animations.workspaceSwitch.style", Lit::S("slidevert"), Lit::S("off")) },
     Row { page: "WorkspaceSwitch", key: "animations.workspaceSwitch.feel", def: Lit::S("smooth"), icon: "waves", title: "Feel", desc: "Bouncy goes a little past and settles back", ctl: Ctl::Choice(&[(Lit::S("smooth"), "Smooth"), (Lit::S("bouncy"), "Bouncy")]),
         show: Show::All(&[Show::Not("animations.workspaceSwitch.style", Lit::S("slidevert"), Lit::S("off")), Show::Not("animations.workspaceSwitch.style", Lit::S("slidevert"), Lit::S("fade")), Show::Not("animations.workspaceSwitch.style", Lit::S("slidevert"), Lit::S("slide"))]) },
@@ -521,6 +519,26 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
         return out;
     }
     if page == "Animations" { return crate::pages::anim_rows(); }
+    if page == "MenuOpening" || page == "WorkspaceSwitch" {
+        let v = load();
+        let opts = |list: Vec<(&'static str, String)>| -> &'static [(Lit, &'static str)] {
+            use std::collections::HashMap;
+            use std::sync::Mutex;
+            static SEEN: Mutex<Option<HashMap<String, &'static [(Lit, &'static str)]>>> = Mutex::new(None);
+            let key = format!("{list:?}");
+            let mut g = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+            let m = g.get_or_insert_with(HashMap::new);
+            if let Some(x) = m.get(&key) { return x; }
+            let x: &'static [(Lit, &'static str)] = Box::leak(list.into_iter().map(|(k, l)| (Lit::S(k), intern(&l))).collect::<Vec<_>>().into_boxed_slice());
+            m.insert(key, x);
+            x
+        };
+        if page == "MenuOpening" {
+            let (list, icon) = crate::pages::menu_anims(&v);
+            return vec![intern_row(Row { page: "MenuOpening", key: "menu:anim", def: Lit::Null, icon, title: "How menus open", desc: "", ctl: Ctl::Choice(opts(list)), show: Show::Not("theme.animations", Lit::B(true), Lit::B(false)) })];
+        }
+        return vec![intern_row(Row { page: "WorkspaceSwitch", key: "animations.workspaceSwitch.style", def: Lit::S("slidevert"), icon: "swap_vert", title: "Style", desc: "How the workspaces move", ctl: Ctl::Choice(opts(crate::pages::ws_styles(&v))), show: Show::Always })];
+    }
     if page == "Wallpaper" {
         let v = load();
         let screens = crate::pages::screens();
@@ -912,6 +930,8 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if r.key == "icons:theme" { return defapps().get("icons").map_or(Value::String(String::new()), |x| Value::String(x.0.clone())); }
     // (a box to look a city up in: what was found is listed under it)
     if r.key == "weather:city" { return Value::String(String::new()); }
+    // (How menus open: with a style that has its own way, that or Dynamic)
+    if r.key == "menu:anim" { let a = get(v, "theme.menuAnim"); let a = a.as_str().unwrap_or("zoom"); return Value::String(if opts_of(&r.ctl).is_some_and(|o| o.len() == 2) { if a == "dynamic" { "dynamic" } else { "style" } } else { a }.to_string()); }
     if r.key == "look:themefilter" { return Value::String(crate::pages::THEME_FILTER.lock().map(|f| f.clone()).unwrap_or_default()); }
     if r.key == "wpctl:source" {
         let o = std::process::Command::new("wpctl").args(["get-volume", "@DEFAULT_AUDIO_SOURCE@"]).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
@@ -1025,6 +1045,8 @@ fn has_material(v: &Value) -> bool {
         _ => true,
     }
 }
+/// (the feel is the compositor's spring: not for the switches Monolith draws itself on niri, nor when it's off)
+fn ws_feel(v: &Value) -> bool { let st = get(v, "animations.workspaceSwitch.style"); let st = st.as_str().unwrap_or("slidevert"); st != "off" && (crate::hypr::here() || (st != "fade" && st != "slide")) }
 fn fav_beside(v: &Value) -> bool { matches!(get(v, "search.favPlace").as_str(), Some("left" | "right")) }
 fn fav_above(v: &Value) -> bool { !fav_beside(v) }
 fn bar_hangs(v: &Value) -> bool { matches!(get(v, "bar.style").as_str().unwrap_or("solid"), "solid" | "fill") }
@@ -1370,7 +1392,7 @@ impl Prefs {
             }
             Hit::Me => { self.go("general"); Do::Nothing }
             Hit::FindClear => { self.query.clear(); self.searching = true; self.res_gen += 1; self.refresh(); Do::Nothing }
-            Hit::Revert(i) => self.rows.get(i).map_or(Do::Nothing, |r| if r.title == "The shell's look" { Do::Act("look.revert") } else { Do::Unset(r.key) }),
+            Hit::Revert(i) => self.rows.get(i).map_or(Do::Nothing, |r| if r.title == "The shell's look" { Do::Act("look.revert") } else if r.key == "menu:anim" { Do::Unset("theme.menuAnim") } else { Do::Unset(r.key) }),
             Hit::NumEdit(i) => {
                 if let Some(r) = self.rows.get(i).copied() {
                     if let Ctl::Number { from, scale, step, .. } = r.ctl {
@@ -1634,6 +1656,7 @@ pub(crate) fn button_w(p: &mut Painter, label: &str, icon: &str, s: f32) -> f32 
 /// a row's setting isn't its default (the dot by its title, the button that puts it back)
 fn row_changed(v: &Value, r: &Row) -> bool {
     if r.title == "The shell's look" { return !get(v, "theme.style").is_null() || !get(v, "theme.palette").is_null(); }
+    if r.key == "menu:anim" { return !get(v, "theme.menuAnim").is_null(); }
     if r.key == "theme.palette" { return !get(v, "theme.palette").is_null(); }
     if r.key.is_empty() || r.key.contains(':') || r.key.starts_with("niri") || matches!(r.ctl, Ctl::Button { .. } | Ctl::Buttons(_) | Ctl::Info | Ctl::Head | Ctl::Keybind | Ctl::Arrange | Ctl::Custom(_)) { return false; }
     // (settings Settings keeps for itself, and ones other things answer for)

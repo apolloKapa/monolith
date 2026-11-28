@@ -86,6 +86,7 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
             let what = format!("{}'s own effect (how its menus appear and go)", style_name());
             if (x - 1.0).abs() < 1e-9 { format!("{what}. 1 × is normal") } else { format!("{what} takes {} × as long{}", times(x), if x > 1.0 { " (faster)" } else { " (slower)" }) }
         }
+        ("WorkspaceSwitch", "Feel") => if word(v, "animations.workspaceSwitch.feel", "smooth") == "bouncy" { "Goes a little past and settles back".into() } else { "Eases in and stops, no bounce".into() },
         ("Menus", "Hanging from the bar") => if word(v, "menus.hangLook", "same") == "under" { "A darker shade than the bar, as if the menu hung from behind it".into() } else { "The bar's own shade: the bar and the menu read as one piece".into() },
         ("Capture", "File type") => match word(v, "capture.format", "png").as_str() { "png" => "PNG: exact, bigger files", "jpg" => "JPEG: small, slightly blurry text", _ => "WebP: small and sharp" }.into(),
         ("Capture", "Editor") => { let e = word(v, "capture.editor", "builtin"); if e == "builtin" { "Monolith's own: pen, highlighter, arrows, boxes, text, numbered steps, pixelate and crop".into() } else { format!("Opens in {e}") } }
@@ -488,10 +489,60 @@ pub fn place(key: &str, niri: &serde_json::Map<String, Value>, pw: f32) -> Optio
         _ => { let w = if part == "curve" { 220.0 } else { (line - 120.0 - 36.0) / 2.0 }; Place { head: false, x: pw - 16.0 - w, w, h: 36.0, top: 0.0, advance: 56.0, card: 0.0, label: if part == "curve" { "Curve" } else { "Bounce" }, dim } }
     })
 }
+/// how menus open, as the page offers it: a style with an effect of its own opens menus its way,
+/// so the choice is that or Dynamic; else every way there is. (options, the icon of the one in use)
+pub fn menu_anims(v: &Value) -> (Vec<(&'static str, String)>, &'static str) {
+    let now = word(v, "theme.menuAnim", "zoom");
+    let icon = match now.as_str() { "pop" => "bubble_chart", "slide" => "north", "drop" => "south", "fade" => "gradient", "unfold" => "unfold_more", "dynamic" => "open_in_full", _ => "zoom_out_map" };
+    if cyber() { return (vec![("style", format!("{}'s own", style_name())), ("dynamic", "Dynamic".to_string())], icon); }
+    (vec![("zoom", "Zoom".into()), ("pop", "Pop".into()), ("slide", "Slide up".into()), ("drop", "Drop down".into()), ("fade", "Fade".into()), ("unfold", "Unfold".into()), ("dynamic", "Dynamic".into())], icon)
+}
+pub fn has_fx(_: &Value) -> bool { cyber() }
+/// the ways workspaces can switch, with the style's own effect when it has one (or it's the one picked)
+pub fn ws_styles(v: &Value) -> Vec<(&'static str, String)> {
+    let st = crate::draw::style_now();
+    let fx = st["fx"].as_str().unwrap_or("");
+    let style_fx = !fx.is_empty() && st["glitch"].as_bool() != Some(true);
+    let mut out: Vec<(&'static str, String)> = vec![("slidevert", "Slide up and down".into()), ("slide", "Slide sideways".into()), ("slidefadevert", "Slide and fade".into()), ("fade", "Fade".into())];
+    if style_fx || word(v, "animations.workspaceSwitch.style", "slidevert") == "fx" {
+        let w = match fx { "fjord" => "frost", "doodle" => "pencil", "terminal" => "phosphor line", "paper" => "fold", "concrete" => "dust", "industrial" => "shutter", "liquid" => "ripples", "luxe" => "sheen", _ => "effect" };
+        out.push(("fx", if style_fx { format!("{}'s {w}", style_name()) } else { "The style's effect (this style has none)".into() }));
+    }
+    out.push(("glitch", "Glitch".into()));
+    out.push(("off", "Off".into()));
+    out
+}
+
 /// a slider that reaches only part of its range (the rest by typing): where it ends
 pub fn slide_end(key: &str) -> Option<f64> {
     match key { "niri-speed:animations" => Some(5.0), "niri:cursor|xcursor-size" => Some(96.0), _ => match anim_key(key) { Some((_, "stiffness")) => Some(2500.0), Some((_, "ms")) => Some(1000.0), _ => None } }
 }
+
+// ── Menu opening, Workspace switching (their previews) ──
+
+/// a picture drawn onto the page inside rounded corners (a preview's stage: what's in it is cut off at its edge)
+fn blit_round(pm: &mut PixmapMut, pic: &tiny_skia::Pixmap, x0: f32, y0: f32, r: f32) {
+    let (w0, h0) = (pic.width() as f32, pic.height() as f32);
+    let r = r.min(w0 / 2.0).min(h0 / 2.0);
+    let k = 0.5523 * r;
+    let mut pb = tiny_skia::PathBuilder::new();
+    pb.move_to(x0 + r, y0); pb.line_to(x0 + w0 - r, y0); pb.cubic_to(x0 + w0 - r + k, y0, x0 + w0, y0 + r - k, x0 + w0, y0 + r);
+    pb.line_to(x0 + w0, y0 + h0 - r); pb.cubic_to(x0 + w0, y0 + h0 - r + k, x0 + w0 - r + k, y0 + h0, x0 + w0 - r, y0 + h0);
+    pb.line_to(x0 + r, y0 + h0); pb.cubic_to(x0 + r - k, y0 + h0, x0, y0 + h0 - r + k, x0, y0 + h0 - r);
+    pb.line_to(x0, y0 + r); pb.cubic_to(x0, y0 + r - k, x0 + r - k, y0, x0 + r, y0); pb.close();
+    if let Some(path) = pb.finish() {
+        let mut paint = tiny_skia::Paint::default();
+        paint.anti_alias = true;
+        paint.shader = tiny_skia::Pattern::new(pic.as_ref(), tiny_skia::SpreadMode::Pad, tiny_skia::FilterQuality::Nearest, 1.0, tiny_skia::Transform::from_translate(x0, y0));
+        pm.fill_path(&path, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
+    }
+}
+/// (Theme.m("surface_container_lowest", "#101014"): the stand-in while a style's or a theme's colours are in use)
+fn stage_fill(p: &Painter, v: &Value) -> tiny_skia::Color { if palette_name(v) != "wallpaper" { crate::draw::c(0x10, 0x10, 0x14, 255) } else { p.colors.m("surface_container_lowest", (0x10, 0x10, 0x14), 1.0) } }
+
+/// the workspace switch's spring, stepped as the page's timer did: (where it is, how fast, where it's going, when it last moved, when it last turned)
+#[derive(Clone, Copy)]
+struct Swing { p: f32, v: f32, target: f32, last: Option<std::time::Instant>, turned: Option<std::time::Instant> }
 
 // ── Wallpaper (Wallpaper.qml) ──
 
@@ -727,6 +778,116 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                 p.text_k(pm, "Settings  ·  21:47  ·  Wi-Fi on  ·  0123456789  ·  Àéîõü", (x + 18.0) * s, (y + 81.0) * s, 15.0 * s, sub, 0);
             }
             return Some(104.0);
+        }
+        "menu:intro" => {
+            let t = if on(&st.v, "theme.animations", true) { "How fast a Monolith menu (the launcher, Settings, the control centre…) opens and closes. Everything else keeps the speed in Speeds & windows. Opening never takes less than 130 ms, closing 100 ms: shorter than that it stops looking like movement. Point at the preview to play it." } else { "Animations are off (Speeds & windows), so menus appear at once." };
+            return part(p, pm, &format!("text:{t}"), x, y, w, s, st, hits);
+        }
+        "ws:intro" => {
+            let t = format!("How workspaces move when you switch between them. Point at the preview to play it.{} Glitch: the workspaces slide as usual with a neon scan line sweeping over them the same way (the Cyberpunk style picks it). A style with an effect of its own (Fjord's frost, Doodle's pencil…) has that here too, and picking the style picks it.",
+                if crate::hypr::here() { "" } else { " niri itself only slides workspaces up and down, so the others are drawn by Monolith over your wallpaper: Fade (the new workspace fades in), Slide and fade (it fades in as niri slides it) and Slide sideways (it's uncovered from one side to the other; the old workspace can't be shown leaving). niri's other animations are in Speeds & windows." });
+            return part(p, pm, &format!("text:{t}"), x, y, w, s, st, hits);
+        }
+        // a paragraph in quiet type across the page (what a page is about)
+        k if k.starts_with("text:") => {
+            let lines = wrap(p, &k[5..], 13.0 * s, w * s);
+            if let Some(pm) = pm { let sub = tones(p).4; for (i, l) in lines.iter().enumerate() { p.text_k(pm, l, x * s, (y + 9.0 + i as f32 * 18.0) * s, 13.0 * s, sub, 0); } }
+            return Some(lines.len() as f32 * 18.0);
+        }
+        // a menu opening and closing at your speeds, while the pointer's on it
+        "menu:stage" => {
+            use std::cell::Cell;
+            thread_local! { static SINCE: Cell<Option<std::time::Instant>> = const { Cell::new(None) }; }
+            if !on(&st.v, "theme.animations", true) { return Some(0.0); }
+            let hit = Hit::Set("noop", "menustage");
+            let hov = st.hover.as_ref() == Some(&hit);
+            let (tin, tout) = crate::draw::menu_timing();
+            let (mut pk, mut opening) = (0.0f32, true);
+            if hov {
+                let t0 = SINCE.with(|c| { if c.get().is_none() { c.set(Some(std::time::Instant::now())); } c.get().unwrap() });
+                let t = t0.elapsed().as_secs_f32() * 1000.0 % (tin + 700.0 + tout + 500.0);
+                if t < tin { pk = crate::draw::curve(crate::draw::ENTER, t / tin.max(1.0)); }
+                else if t < tin + 700.0 { pk = 1.0; }
+                else if t < tin + 700.0 + tout { pk = 1.0 - crate::draw::curve(crate::draw::EXIT, (t - tin - 700.0) / tout.max(1.0)); opening = false; }
+                else { pk = 0.0; opening = false; }
+                st.motion.moving = true;
+            } else { SINCE.with(|c| c.set(None)); }
+            if let Some(pm) = pm {
+                let (_, high, highest, text, sub, accent) = tones(p);
+                let bottom = word(&st.v, "bar.position", "top") == "bottom";
+                crate::prefs::boxed(pm, x, y, w, 170.0, 20.0, stage_fill(p, &st.v), 1.0, fade(text, 0.06), s);
+                let by = if bottom { y + 170.0 - 12.0 - 10.0 } else { y + 10.0 };
+                Painter::pill(pm, (x + (w - 150.0) / 2.0) * s, by * s, 150.0 * s, 12.0 * s, 6.0 * s, highest);
+                let op = (pk * 1.6).min(1.0);
+                if op > 0.004 {
+                    let sc = 0.9 + 0.1 * pk;
+                    let (cw, ch) = (230.0 * sc, 108.0 * sc);
+                    let cx = x + (w - cw) / 2.0;
+                    let cy = if bottom { by - 8.0 - ch } else { by + 12.0 + 8.0 };
+                    let (ow, oc) = crate::draw::outline(text, accent);
+                    crate::prefs::boxed(pm, cx, cy, cw, ch, 14.0 * sc, fade(high, op), ow, fade(oc, op), s);
+                    let (ix, iw) = (cx + 14.0 * sc, cw - 28.0 * sc);
+                    Painter::pill(pm, ix * s, (cy + 14.0 * sc) * s, iw * 0.5 * s, 9.0 * sc * s, 4.0 * s, fade(accent, op));
+                    for (i, k) in [0.9f32, 0.7, 0.8, 0.55].iter().enumerate() { Painter::pill(pm, ix * s, (cy + (14.0 + 9.0 + 9.0 + i as f32 * 16.0) * sc) * s, iw * k * s, 7.0 * sc * s, 3.0 * s, fade(highest, op)); }
+                }
+                let label = format!("{}: {} ms", if opening { "Opening" } else { "Closing" }, (if opening { tin } else { tout }).round() as i64);
+                let lw = p.width(&label, 11.0 * s) / s;
+                p.text_k(pm, &label, (x + w - 14.0 - lw) * s, (if bottom { y + 12.0 + 7.0 } else { y + 170.0 - 12.0 - 7.0 }) * s, 11.0 * s, sub, 0);
+            }
+            hits.push((x, y, w, 170.0, hit));
+            return Some(170.0);
+        }
+        // two workspaces switching the way you've set it, while the pointer's on it
+        "ws:stage" => {
+            use std::cell::Cell;
+            thread_local! { static SW: Cell<Swing> = const { Cell::new(Swing { p: 0.0, v: 0.0, target: 0.0, last: None, turned: None }) }; }
+            let hit = Hit::Set("noop", "wsstage");
+            let hov = st.hover.as_ref() == Some(&hit);
+            let style = word(&st.v, "animations.workspaceSwitch.style", "slidevert");
+            let (speed, feel) = (word(&st.v, "animations.workspaceSwitch.speed", "normal"), word(&st.v, "animations.workspaceSwitch.feel", "smooth"));
+            let mut sw = SW.with(|c| c.get());
+            let now = std::time::Instant::now();
+            if hov && sw.turned.is_none_or(|t| t.elapsed().as_millis() >= 1500) { sw.target = 1.0 - sw.target; sw.turned = Some(now); sw.last = Some(now); if style == "off" { sw.p = sw.target; sw.v = 0.0; } }
+            if !hov { sw.turned = None; }
+            let busy = style != "off" && ((sw.p - sw.target).abs() > 0.0005 || sw.v.abs() > 0.0005);
+            if busy {
+                let k = match speed.as_str() { "relaxed" => 450.0f32, "fast" => 1500.0, "fastest" => 2500.0, _ => 900.0 };
+                let c = (if feel == "bouncy" { 0.6 } else { 1.0 }) * 2.0 * k.sqrt();
+                let mut t = sw.last.map_or(0.008, |l| now.duration_since(l).as_secs_f32()).min(0.05);
+                sw.last = Some(now);
+                while t > 0.0 { let dt = t.min(0.002); sw.v += (-k * (sw.p - sw.target) - c * sw.v) * dt; sw.p += sw.v * dt; t -= dt; }
+            }
+            SW.with(|c| c.set(sw));
+            if hov || busy { st.motion.moving = true; }
+            if let Some(pm) = pm {
+                let (_, _, _, text, sub, accent) = tones(p);
+                let (sw_, sh_) = ((w * s).round() as u32, (150.0 * s).round() as u32);
+                if let Some(mut tmp) = tiny_skia::Pixmap::new(sw_.max(1), sh_.max(1)) {
+                    tmp.fill(stage_fill(p, &st.v));
+                    let mut t = tmp.as_mut();
+                    let vert = matches!(style.as_str(), "slidevert" | "slidefadevert" | "glitch" | "fx");
+                    let fades = matches!(style.as_str(), "fade" | "slidefadevert" | "slidefade");
+                    let slides = style != "fade" && style != "off";
+                    let jumps = style == "off";
+                    let dist = (if vert { 150.0 } else { w }) * if fades { 0.2 } else { 1.0 };
+                    for (num, off, fd, tint, seen) in [("1", -sw.p * dist, 1.0 - sw.p, accent, !(jumps && sw.p > 0.5)), ("2", (1.0 - sw.p) * dist, sw.p, text, !(jumps && sw.p < 0.5))] {
+                        if !seen { continue; }
+                        let (ox, oy) = (if vert || !slides { 0.0 } else { off }, if vert && slides { off } else { 0.0 });
+                        let a = if fades { fd.clamp(0.0, 1.0) } else { 1.0 };
+                        if a < 0.004 { continue; }
+                        crate::prefs::boxed(&mut t, ox + 14.0, oy + 14.0, w * 0.55 - 20.0, 150.0 - 28.0, 6.0, fade(tint, 0.22 * a), 1.0, fade(tint, 0.5 * a), s);
+                        for (i, c) in [(0xffu8, 0x61u8, 0x59u8), (0xff, 0xbd, 0x2e), (0x28, 0xc9, 0x41)].iter().enumerate() { Painter::pill(&mut t, (ox + 14.0 + 8.0 + i as f32 * 8.0) * s, (oy + 14.0 + 7.0) * s, 5.0 * s, 5.0 * s, 2.5 * s, fade(crate::draw::c(c.0, c.1, c.2, 255), 0.8 * a)); }
+                        crate::prefs::boxed(&mut t, ox + w * 0.55 + 2.0, oy + 14.0, w * 0.45 - 16.0, 150.0 - 28.0, 6.0, fade(tint, 0.12 * a), 1.0, fade(tint, 0.3 * a), s);
+                        let nw = p.width_k(num, 54.0 * s, 5) / s;
+                        p.text_k(&mut t, num, (ox + (w - nw) / 2.0) * s, (oy + 75.0) * s, 54.0 * s, fade(text, 0.85 * a), 5);
+                    }
+                    let lw = p.width("Preview", 9.0 * s) / s;
+                    p.text_k(&mut t, "Preview", (w - 8.0 - lw) * s, (150.0 - 8.0 - 6.0) * s, 9.0 * s, sub, 0);
+                    blit_round(pm, &tmp, (x * s).round(), (y * s).round(), 20.0 * s);
+                }
+            }
+            hits.push((x, y, w, 150.0, hit));
+            return Some(150.0);
         }
         // the shell's speed, shown: a pill that glides along its track while the pointer's on it
         "anim:preview" => {

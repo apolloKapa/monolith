@@ -4766,6 +4766,12 @@ impl App {
                     return;
                 }
                 if key == "weather:city" { if let Some(q) = value.as_str() { self.find_place(Some(q.to_string())); } return; }
+                // (How menus open: the style's own way is "zoom" in the settings, as the page kept it)
+                if key == "menu:anim" {
+                    let a = value.as_str().unwrap_or("zoom");
+                    self.settings_do(prefs::Do::Write("theme.menuAnim", (if a == "style" { "zoom" } else { a }).into()));
+                    return;
+                }
                 // (a style picked: its own colours with it, as Look.pickStyle did)
                 if key == "theme.style" { settings::write("theme.palette", "".into()); }
                 // (Style & colours: what's typed to find a colour theme)

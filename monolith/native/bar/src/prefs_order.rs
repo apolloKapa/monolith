@@ -13,7 +13,7 @@ pub static ORDER: &[(&str, &[&str])] = &[
     ("DefaultApps", &["Web browser", "File manager", "Text editor", "Video player", "Music player", "Image viewer", "PDF viewer", "Email", "Archive manager"]),
     ("DesktopMode", &["Desktop mode", "Where the taskbar goes", "Apps on the taskbar", "Start button", "Taskbar size", "Windows float", "Remembered window sizes", "Title bars", "Title bars on every window", "Double-click speed", "No title bar for", "Minimising", "Your bar and dock"]),
     ("Desktop", &["Desktop widgets", "GitHub widget", "Picture widget's picture", "Shadows under widgets", "From a keybind"]),
-    ("Devices", &["Look through the camera"]),
+    ("Devices", &["Microphone level", "Look through the camera"]),
     ("Display", &["Arrangement", "Display", "Resolution", "Refresh rate", "Scale", "HDMI scaling", "Mirror"]),
     ("Dock", &["Desktop mode is on", "#Where it sits", "Dock", "Position", "#When it shows", "When it shows", "Hides after", "Keep windows clear of it", "Above fullscreen apps", "#Apps", "Open apps that aren't pinned", "Unpinned open apps", "Open apps only on their screen", "Most apps shown", "Edit the dock", "Pinned apps", "#Size and look", "Size", "Space between apps", "Magnify on hover", "Open-window dots", "Glass", "Icons", "Tint colour", "Dock opacity", "Outline", "Its own roundness"]),
     ("Effects", &["#See-through panels", "Transparency", "Panel opacity", "Blur behind panels", "Blur over fullscreen apps", "Blur strength", "#Finishes", "Material", "Texture", "Film grain", "Edge light", "#Shadows", "Shadows", "Strength", "Softness", "Distance", "Direction", "Colour"]),
@@ -21,10 +21,10 @@ pub static ORDER: &[(&str, &[&str])] = &[
     ("General", &["Your picture", "Location", "@found", "Temperature units", "Weather refresh"]),
     ("Idle", &["When you're away", "Lock after", "Screens off after", "Dim first", "Suspend after", "Not while playing", "Each screen its own lock screen", "Password box on", "Arrange the lock screen", "Media on the lock screen", "Lock now", "Run a command when you're away"]),
     ("Input", &["Keyboard languages", "Repeat delay", "Repeat rate", "Num Lock on at login", "Mouse speed", "No acceleration", "Mouse scroll speed", "Natural scrolling (mouse)", "Tap to click", "Natural scrolling (touchpad)", "Off while typing", "Touchpad speed"]),
-    ("MenuOpening", &["Opening speed", "Closing speed", "Style effect speed"]),
+    ("MenuOpening", &["@menu:intro", "@menu:stage", "Opening speed", "Closing speed", "How menus open", "Style effect speed"]),
     ("Menus", &["Menus share one window with tabs", "Hanging from the bar", "Floating", "Open by hovering the edge", "Menu scroll speed"]),
     ("Night", &["Night light", "Warmth", "Schedule", "Custom hours"]),
-    ("Notifications", &["Do not disturb", "How long they stay", "While an app is fullscreen", "Try it", "Style", "Where at the side"]),
+    ("Notifications", &["Do not disturb", "How long they stay", "While an app is fullscreen", "Thrown away", "Try it", "Style", "Where at the side"]),
     ("Osd", &["Show a pop-up", "Horizontal position", "Vertical position", "Direction", "Volume"]),
     ("QuickAccess", &["Quick access", "Edges", "Touching the edge", "Size when open", "Open on the last tool", "Edge thickness", "Wait before it shows", "Wait before it goes", "Slide speed", "Off in Game mode", "Over fullscreen windows", "Only on an empty workspace", "#Whiteboard keys", "All whiteboard keys"]),
     ("Search", &["Terminal app", "Usage ranking", "Forget what it learned", "Width", "Height", "All apps as a grid", "Grid columns", "Category tabs", "Results shown", "What you can type", "Favourite apps", "Where the favourites are", "Favourites per row", "Favourites per row (beside the apps)", "Hide apps from the launcher"]),
@@ -35,7 +35,7 @@ pub static ORDER: &[(&str, &[&str])] = &[
     ("Wallpaper", &["@wall:now", "Wallpaper folder", "Pick a wallpaper", "…"]),
     ("WallPlaylist", &["Change the wallpaper by itself", "When", "Every", "From", "Order", "A different one on each screen", "Next wallpaper", "Add a time", "Favourites"]),
     ("Windows", &["Fades to", "Border width", "Gaps", "Borders", "Border width", "Focus ring", "Window corners", "Window animations", "#Alt+Tab", "Window switcher", "In the theme's look", "Preview size", "Show after", "Window switcher", "Preview size", "Show after"]),
-    ("WorkspaceSwitch", &["Style", "Speed", "Feel"]),
+    ("WorkspaceSwitch", &["@ws:intro", "@ws:stage", "Style", "Speed", "Feel"]),
 ];
 
 pub fn of(page: &str) -> &'static [&'static str] { ORDER.iter().find(|o| o.0 == page).map_or(&[], |o| o.1) }
