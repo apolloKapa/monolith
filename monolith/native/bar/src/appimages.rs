@@ -112,7 +112,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let high = c.m("surface_container_high", (26, 26, 26), 1.0);
     let highest = c.m("surface_container_highest", (42, 42, 42), 1.0);
     let danger = c.m("error", (255, 180, 171), 1.0);
-    let hair = if c.roles.contains_key("outline_variant") { c.m("outline_variant", (58, 58, 58), 0.55) } else { crate::draw::c(255, 255, 255, 20) };
+    let hair = c.hair;
     let (card, frame, on_primary) = (c.card(), c.frame(), c.m("on_primary", (0, 0, 0), 1.0));
     let mut hits = Vec::new();
     Painter::pill(&mut pm, 0.0, 0.0, wl * s, hl * s, 22.0 * s, hair);

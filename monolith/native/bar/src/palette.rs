@@ -26,6 +26,8 @@ pub struct Colors {
     pub frame: (u8, u8, u8),
     pub card: (u8, u8, u8),
     pub see: f32,
+    /// thin lines (dividers, a list's rail, a tooltip's edge): Theme.hairline
+    pub hair: Color,
 }
 
 impl Colors {
@@ -83,6 +85,10 @@ pub fn load() -> Colors {
         frame: v["shell"]["frame"].as_str().and_then(hex).unwrap_or_else(|| mix(surface, role("surface_container_high", (26, 26, 26)), 0.35)),
         card: v["shell"]["card"].as_str().and_then(hex).unwrap_or_else(|| mix(surface, role("surface_container_high", (26, 26, 26)), 0.55)),
         see: v["shell"]["see"].as_f64().unwrap_or(0.75) as f32,
+        hair: match v["shell"]["hairline"].as_str().and_then(hex) {
+            Some((r, g, b)) => c(r, g, b, (v["shell"]["hairlineAlpha"].as_f64().unwrap_or(0.55).clamp(0.0, 1.0) * 255.0).round() as u8),
+            None => match v["colors"]["outline_variant"]["default"]["color"].as_str().and_then(hex) { Some((r, g, b)) => c(r, g, b, 140), None => c(255, 255, 255, 20) },
+        },
         roles: v["colors"].as_object().map(|o| o.iter().filter_map(|(k, x)| Some((k.clone(), hex(x["default"]["color"].as_str()?)?))).collect()).unwrap_or_default(),
     }
 }

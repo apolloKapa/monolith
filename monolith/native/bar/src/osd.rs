@@ -71,7 +71,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     canvas.fill(0);
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return };
     let (wf, hf) = (w as f32 / s, h as f32 / s);
-    let hair = if p.colors.roles.contains_key("outline_variant") { p.colors.m("outline_variant", (58, 58, 58), 0.55) } else { crate::draw::c(255, 255, 255, 20) };
+    let hair = p.colors.hair;
     Painter::pill(&mut pm, 0.0, 0.0, wf * s, hf * s, 18.0 * s, hair);
     crate::notify::clear_inside(&mut pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, 17.0 * s);
     Painter::pill(&mut pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, 17.0 * s, p.colors.card());

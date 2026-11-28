@@ -32,6 +32,7 @@ mod polkit;
 mod prefs;
 mod profiles;
 mod prefs_data;
+mod prefs_order;
 mod updates;
 mod wellbeing;
 mod wellpage;
@@ -193,7 +194,9 @@ struct DockSurf { layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32),
 /// a mini bar (0: the workspaces, top left; 1: the clock, top right)
 /// a mini bar's setting (bar.minis): where, which modules, when it shows
 #[derive(Clone, PartialEq, Debug)]
-struct MiniSpec { place: String, modules: Vec<String>, show: String }
+struct MiniSpec { place: String, modules: Vec<String>, show: String,
+    /// its size (Mini bars → Size: 0.6 to 1.6 of its own)
+    scale: f32 }
 
 /// the mini bars as set ("bar" follows the bar's own show: dodging when it dodges)
 fn mini_specs() -> Vec<MiniSpec> {
@@ -203,7 +206,7 @@ fn mini_specs() -> Vec<MiniSpec> {
         let place = m["place"].as_str()?.to_string();
         let modules: Vec<String> = m["modules"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).filter(|x| x != "start" && x != "taskbar").collect();
         let show = match m["show"].as_str().unwrap_or("bar") { "bar" => if bar_show == "dodge" { "dodge".to_string() } else { "always".to_string() }, x => x.to_string() };
-        Some(MiniSpec { place, modules, show })
+        Some(MiniSpec { place, modules, show, scale: m["scale"].as_f64().filter(|k| *k > 0.0).map_or(1.0, |k| k.clamp(0.6, 1.6)) as f32 })
     }).collect()
 }
 
@@ -801,6 +804,8 @@ fn main() {
         eprintln!("apps: {} login: {:?}", m.apps_mode, m.login);
         return;
     }
+    // (every Settings page's rows as it lays them out: to hold against the old shell's pages)
+    if args.get(1).map(String::as_str) == Some("rows") { prefs::dump_rows(); return; }
     if args.get(1).map(String::as_str) == Some("check") { std::process::exit(check::run(args.iter().any(|a| a == "--json"))); }
     if args.get(1).map(String::as_str) == Some("msg") {
         let what = args.get(2..).map(|a| a.join(" ")).unwrap_or_default();
@@ -2121,10 +2126,13 @@ impl App {
                 continue;
             }
             if !m.shown { m.shown = true; m.width = 0; }
+            // (its own size: everything on it bigger or smaller)
+            let k = m.spec.scale;
+            let surf = ((want as f32 * k).round() as u32, (desk::H as f32 * k).round() as u32);
             if want != m.width {
                 m.width = want;
                 m.configured = false;
-                m.layer.set_size(want, desk::H);
+                m.layer.set_size(surf.0, surf.1);
                 m.layer.commit();
                 continue;
             }
@@ -2136,15 +2144,17 @@ impl App {
                 MiniKind::Any => format!("{data:?}|{levels:?}|{stamp}"),
             };
             if m.drawn == key { continue; }
-            let (w, h) = (m.width as i32 * sc, desk::H as i32 * sc);
-            if m.pool.is_none() { m.pool = SlotPool::new((w * h * 4) as usize * 2, &self.shm).ok(); }
+            let (w, h) = (surf.0 as i32 * sc, surf.1 as i32 * sc);
+            if m.pool.as_ref().is_none_or(|p| p.len() < (w * h * 4) as usize) { m.pool = SlotPool::new((w * h * 4) as usize * 2, &self.shm).ok(); }
             let Some(pool) = &mut m.pool else { continue };
             let Ok((buffer, canvas)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { continue };
+            let ps = sc as f32 * k;
+            let kk = k as f64;
             m.hits = match kind {
-                MiniKind::Media => { desk::media_layout(&mut self.painter, Some((canvas, w as u32, h as u32)), sc as f32, &playing_title, media_art, turn, &levels); vec![(0.0, m.width as f64, desk::Hit::Media)] }
-                MiniKind::Workspaces => desk::paint_workspaces(&mut self.painter, canvas, w as u32, h as u32, sc as f32, &ws, &looks).into_iter().map(|(a, z, h)| (a as f64, z as f64, h)).collect(),
-                MiniKind::Clock => { desk::clock_layout(&mut self.painter, Some((canvas, w as u32, h as u32)), sc as f32, hms, (&d1, &d2), if mods.iter().any(|x| x == "weather") { weather.as_ref() } else { None }); vec![(0.0, m.width as f64, desk::Hit::Clock)] }
-                MiniKind::Any => island::paint_mini(&mut self.painter, canvas, w as u32, h as u32, sc as f32, &isl_spec, &mods, &data, &tray, &levels).into_iter().map(|(a, z, h)| (a as f64, z as f64, h)).collect(),
+                MiniKind::Media => { desk::media_layout(&mut self.painter, Some((canvas, w as u32, h as u32)), ps, &playing_title, media_art, turn, &levels); vec![(0.0, surf.0 as f64, desk::Hit::Media)] }
+                MiniKind::Workspaces => desk::paint_workspaces(&mut self.painter, canvas, w as u32, h as u32, ps, &ws, &looks).into_iter().map(|(a, z, h)| (a as f64 * kk, z as f64 * kk, h)).collect(),
+                MiniKind::Clock => { desk::clock_layout(&mut self.painter, Some((canvas, w as u32, h as u32)), ps, hms, (&d1, &d2), if mods.iter().any(|x| x == "weather") { weather.as_ref() } else { None }); vec![(0.0, surf.0 as f64, desk::Hit::Clock)] }
+                MiniKind::Any => island::paint_mini(&mut self.painter, canvas, w as u32, h as u32, ps, &isl_spec, &mods, &data, &tray, &levels).into_iter().map(|(a, z, h)| (a as f64 * kk, z as f64 * kk, h)).collect(),
             };
             let s = m.layer.wl_surface();
             s.set_buffer_scale(sc);

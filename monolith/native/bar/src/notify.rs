@@ -162,7 +162,7 @@ pub fn draw_card(p: &mut Painter, pm: &mut PixmapMut, n: &Note, x: f32, y: f32, 
     let mut boxes = Vec::new();
     if popup {
         // (the hairline edge, its inside cleared, then the card: one layer of see-through)
-        let hair = if p.colors.roles.contains_key("outline_variant") { p.colors.m("outline_variant", (58, 58, 58), 0.55) } else { crate::draw::c(255, 255, 255, 20) };
+        let hair = p.colors.hair;
         Painter::pill(pm, x * s, y * s, w * s, ch * s, 16.0 * s, hair);
         clear_inside(pm, (x + 1.0) * s, (y + 1.0) * s, (w - 2.0) * s, (ch - 2.0) * s, 15.0 * s);
         Painter::pill(pm, (x + 1.0) * s, (y + 1.0) * s, (w - 2.0) * s, (ch - 2.0) * s, 15.0 * s, p.colors.card());

@@ -193,7 +193,9 @@ pub fn compute(v: &Value, dir: &Path) -> Made {
     let selected = m("secondary_container", s1.mix(accent, 0.22));
     let danger = m("error", c("red", hx("#ffb4ab")));
     let fills = json!({ "frame": frame.hex(), "card": card.hex(), "container": container.hex(), "containerHigh": container_high.hex(),
-        "control": control.hex(), "selected": selected.hex(), "accentContainer": accent_container.hex(), "see": see });
+        "control": control.hex(), "selected": selected.hex(), "accentContainer": accent_container.hex(), "see": see,
+        // (thin lines: the shell's quirk kept, white or black at 0.55 when a style's or a theme's colours are in use)
+        "hairline": hairline.hex(), "hairlineAlpha": hairline.a });
     // AppColours: the roles
     let palette = if colors.is_none() && !roles.is_empty() {
         json!({ "colors": roles, "shell": fills })

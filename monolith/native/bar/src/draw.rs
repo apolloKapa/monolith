@@ -401,7 +401,7 @@ fn box_sdf(px: f32, py: f32, mx: f32, my: f32, hx: f32, hy: f32, r: f32, chamfer
 /// a thin line across, waving when wavy lines are on (a divider)
 pub fn divider(pm: &mut PixmapMut, x: f32, y: f32, w: f32, s: f32, col: Color) {
     if !look().wavy || w < 24.0 * s { Painter::pill(pm, x, y, w, s.max(1.0), 0.0, col); return; }
-    let (amp, wl) = (1.6 * s, 14.0 * s);
+    let (amp, wl) = (1.5 * s, 18.0 * s);
     let mut pb = tiny_skia::PathBuilder::new();
     let mut xx = 0.0f32;
     while xx <= w {
@@ -413,7 +413,7 @@ pub fn divider(pm: &mut PixmapMut, x: f32, y: f32, w: f32, s: f32, col: Color) {
         let mut paint = tiny_skia::Paint::default();
         paint.set_color(col);
         paint.anti_alias = true;
-        pm.stroke_path(&path, &paint, &tiny_skia::Stroke { width: 1.2 * s, line_cap: tiny_skia::LineCap::Round, ..Default::default() }, tiny_skia::Transform::identity(), None);
+        pm.stroke_path(&path, &paint, &tiny_skia::Stroke { width: 1.5 * s, line_cap: tiny_skia::LineCap::Round, ..Default::default() }, tiny_skia::Transform::identity(), None);
     }
 }
 

@@ -70,7 +70,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &
     let (wf, hf) = (w as f32, h as f32);
     let r = if spec.radius >= 0.0 { (spec.radius * s).min(wf.min(hf) / 2.0) } else { (hf / 2.0).min(22.0 * s) };
     let card = alpha(p.colors.card(), spec.opacity);
-    let edge = if p.colors.roles.contains_key("outline_variant") { p.colors.m("outline_variant", (58, 58, 58), 0.55) } else { crate::draw::c(255, 255, 255, 20) };
+    let edge = p.colors.hair;
     if spec.border && spec.opacity > 0.02 {
         Painter::pill(&mut pm, 0.0, 0.0, wf, hf, r, edge);
         crate::notify::clear_inside(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, r - s);
