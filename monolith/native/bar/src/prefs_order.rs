@@ -3,12 +3,11 @@
 //! title, "~…" a note in small type. Rows a page has beyond these come after.
 
 pub static ORDER: &[(&str, &[&str])] = &[
-    ("About", &["Check automatically", "Check every", "Experimental features", "Native shell (beta)", "Welcome tour", "Keybinds"]),
+    ("About", &["*Monolith ", "@about:pc", "@about:update", "Check automatically", "Check every", "Experimental features", "@about:exp", "Welcome tour", "Keybinds", "@small:Clean up", "…", "@about:recheck"]),
     ("Animations", &["#The shell (menus, the bar, pop-ups)", "Animations", "Smooth sailing", "Speed", "#Windows (niri)", "Window animations", "Overall speed", "Ready-made sets"]),
-    ("Appearance", &["Dark or light", "Apps follow dark or light", "Font", "Icons", "Cursor"]),
+    ("Appearance", &["Dark or light", "Apps follow dark or light", "Font", "@look:fontpreview", "Icons", "@look:icons", "Cursor", "@look:cursors"]),
     ("Apps", &["Apps in the launcher"]),
     ("BarLayout", &["Desktop mode is on", "#Style and place", "Position", "#When it shows", "When it shows", "#Size and spacing", "Space from the edge", "Border width", "Border's inside corners", "Frame outline", "Outline width", "Height", "Length", "Share of the screen", "Length in pixels", "At least this long", "#Look", "Bar opacity", "Modules on their own pills", "Space between modules", "Space between left, middle and right", "Screens with a bar", "Seconds", "Hours over minutes", "12-hour time", "Date", "Date layout", "Day of the week", "Switching animation", "Space between them", "Look", "Bars", "Width", "Height", "Gap between bars", "Grows from", "Bar ends", "How tall loud parts get", "Height when silent", "Movement", "Fade towards the edges", "Quiet bars are dimmer", "Colour", "Blend into", "Show with nothing playing", "What it hears", "System stats", "A click opens", "Now playing peek", "Volume number"]),
-    ("BarScreens", &["Bar on this screen", "Dock on this screen"]),
     ("Capture", &["Save and copy as soon as you let go", "Screenshot folder", "Preview after a shot", "Preview corner", "Preview stays for", "Copy when saving", "File type", "Quality", "Editor", "Tools in the capture menu", "Delay in the Capture page", "Text languages", "Recordings", "Keybinds", "In the capture menu"]),
     ("Colours", &["Dark or light apps", "Reapply colours"]),
     ("DefaultApps", &["Web browser", "File manager", "Text editor", "Video player", "Music player", "Image viewer", "PDF viewer", "Email", "Archive manager"]),
@@ -22,14 +21,11 @@ pub static ORDER: &[(&str, &[&str])] = &[
     ("General", &["Your picture", "Location", "@found", "Temperature units", "Weather refresh"]),
     ("Idle", &["When you're away", "Lock after", "Screens off after", "Dim first", "Suspend after", "Not while playing", "Each screen its own lock screen", "Password box on", "Arrange the lock screen", "Media on the lock screen", "Lock now", "Run a command when you're away"]),
     ("Input", &["Keyboard languages", "Repeat delay", "Repeat rate", "Num Lock on at login", "Mouse speed", "No acceleration", "Mouse scroll speed", "Natural scrolling (mouse)", "Tap to click", "Natural scrolling (touchpad)", "Off while typing", "Touchpad speed"]),
-    ("Keybinds", &["Add a shortcut"]),
     ("MenuOpening", &["Opening speed", "Closing speed", "Style effect speed"]),
     ("Menus", &["Menus share one window with tabs", "Hanging from the bar", "Floating", "Open by hovering the edge", "Menu scroll speed"]),
-    ("MiniBars", &["Mini bars"]),
     ("Night", &["Night light", "Warmth", "Schedule", "Custom hours"]),
     ("Notifications", &["Do not disturb", "How long they stay", "While an app is fullscreen", "Try it", "Style", "Where at the side"]),
     ("Osd", &["Show a pop-up", "Horizontal position", "Vertical position", "Direction", "Volume"]),
-    ("Profiles", &["Save these settings as a profile", "Include the wallpaper", "Share a profile", "From a keybind", "#Backup", "Back up to a file", "Bring back from a file"]),
     ("QuickAccess", &["Quick access", "Edges", "Touching the edge", "Size when open", "Open on the last tool", "Edge thickness", "Wait before it shows", "Wait before it goes", "Slide speed", "Off in Game mode", "Over fullscreen windows", "Only on an empty workspace", "#Whiteboard keys", "All whiteboard keys"]),
     ("Search", &["Terminal app", "Usage ranking", "Forget what it learned", "Width", "Height", "All apps as a grid", "Grid columns", "Category tabs", "Results shown", "What you can type", "Favourite apps", "Where the favourites are", "Favourites per row", "Favourites per row (beside the apps)", "Hide apps from the launcher"]),
     ("Software", &["Startup apps", "The AppImages window", "AppImage folder", "Set up AppImages put in the folder"]),
@@ -47,6 +43,7 @@ pub fn of(page: &str) -> &'static [&'static str] { ORDER.iter().find(|o| o.0 == 
 /// Each row's control as the old page had it: (page, title, b'S' a segmented control / b'D' a
 /// dropdown / b'F' a text box, its width, and what each dropdown choice says under its name).
 pub static CTLS: &[(&str, &str, u8, f32, &[(&str, &str)])] = &[
+    ("Appearance", "Font", b'D', 300.0, &[]),
     ("Animations", "Ready-made sets", b'D', 220.0, &[]),
     ("Appearance", "Dark or light", b'S', 220.0, &[]),
     ("Capture", "Screenshot folder", b'F', 240.0, &[]),
@@ -113,3 +110,6 @@ pub static CTLS: &[(&str, &str, u8, f32, &[(&str, &str)])] = &[
 ];
 
 pub fn ctl(page: &str, title: &str) -> Option<&'static (&'static str, &'static str, u8, f32, &'static [(&'static str, &'static str)])> { CTLS.iter().find(|c| c.0 == page && c.1 == title) }
+
+/// Settings the old pages gave no default for: their row shows as changed whenever they're set at all.
+pub static NODEF: &[&str] = &["bar.clock.date", "bar.clock.dateLayout", "bar.clock.hour12", "bar.clock.seconds", "bar.clock.stackTime", "bar.clock.weekday", "bar.frameRadius", "bar.height", "bar.length", "bar.lengthMode", "bar.lengthPx", "bar.look", "bar.margin", "bar.minWidth", "bar.minis", "bar.opacity", "bar.pills", "bar.show", "bar.vis.colour", "bar.vis.colour2", "bar.vis.rest", "bar.vis.roundness", "bar.vis.scale", "bar.vis.smoothing", "capture.tools", "desktop.noBar", "desktop.sizes", "dock.show", "idle.actions", "idle.dimBefore", "idle.enabled", "idle.lockAfter", "idle.mediaPauses", "idle.screenOffAfter", "idle.suspendAfter", "launches", "nightlight.enabled", "nightlight.schedule", "nightlight.temp", "osd.y", "quick.drawKeys", "quick.tools", "search.hidden", "search.terminal", "software.appimages", "software.appimagesAuto", "theme.animations", "theme.mode", "theme.palette", "theme.panelOpacity", "theme.radius", "wallpaper.dir", "wallpaper.playlist", "weather.unit"];

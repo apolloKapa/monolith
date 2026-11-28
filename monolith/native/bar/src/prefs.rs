@@ -85,7 +85,6 @@ pub struct Cat { pub id: &'static str, pub title: &'static str, pub icon: &'stat
 
 /// rows ported by hand: buttons for what the shell does, and settings the generator couldn't read
 pub static CUSTOM: &[Row] = &[
-    Row { page: "About", key: "", def: Lit::Null, icon: "system_update_alt", title: "Look for a new version now", desc: "Monolith checks GitHub and says if there's one", ctl: Ctl::Button { label: "Check", act: "updates.check" }, show: Show::Always },
     Row { page: "Wallpaper", key: "", def: Lit::Null, icon: "wallpaper", title: "Pick a wallpaper", desc: "Every picture and video in your wallpapers folder", ctl: Ctl::Button { label: "Open", act: "wallpaper.pick" }, show: Show::Always },
     Row { page: "WallPlaylist", key: "", def: Lit::Null, icon: "skip_next", title: "Next wallpaper", desc: "Move on now (the timer starts again)", ctl: Ctl::Button { label: "Next", act: "wallpaper.next" }, show: Show::When(playlist_every) },
     Row { page: "Idle", key: "lock.now", def: Lit::Null, icon: "lock", title: "Lock now", desc: "", ctl: Ctl::Button { label: "Lock", act: "lock" }, show: Show::Always },
@@ -239,7 +238,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "BarLayout", key: "bar.clock.dateLayout", def: Lit::S("stacked"), icon: "splitscreen", title: "Date layout", desc: "", ctl: Ctl::Choice(&[(Lit::S("stacked"), "Stacked"), (Lit::S("inline"), "One line")]), show: Show::Is("bar.clock.date", Lit::B(false), Lit::B(true)) },
     Row { page: "BarLayout", key: "bar.clock.weekday", def: Lit::B(false), icon: "event", title: "Day of the week", desc: "Its name with the date", ctl: Ctl::Toggle, show: Show::Is("bar.clock.date", Lit::B(false), Lit::B(true)) },
     Row { page: "BarLayout", key: "sysmon.dropdown", def: Lit::B(true), icon: "monitoring", title: "A click opens", desc: "The system monitor under it, or the control center's Monitor tab", ctl: Ctl::Choice(&[(Lit::B(true), "Dropdown"), (Lit::B(false), "Control center")]), show: Show::Always },
-    Row { page: "About", key: "", def: Lit::Null, icon: "waving_hand", title: "Welcome tour", desc: "The first-launch setup again", ctl: Ctl::Button { label: "Open", act: "welcome" }, show: Show::Always },
+    Row { page: "About", key: "", def: Lit::Null, icon: "waving_hand", title: "Welcome tour", desc: "The first-launch setup again", ctl: Ctl::Button { label: "Show it", act: "welcome" }, show: Show::Always },
     Row { page: "About", key: "", def: Lit::Null, icon: "keyboard_command_key", title: "Keybinds", desc: "Every keybind is on the Keys page", ctl: Ctl::Button { label: "Open", act: "keys" }, show: Show::Always },
     Row { page: "Colours", key: "", def: Lit::Null, icon: "dark_mode", title: "Dark or light apps", desc: "Apps that only follow dark or light: Appearance → Dark mode, font & icons", ctl: Ctl::Button { label: "Open", act: "go:appearance" }, show: Show::Always },
     Row { page: "Dock", key: "", def: Lit::Null, icon: "desktop_windows", title: "Desktop mode is on", desc: "The dock is the taskbar's apps while it's on (pinned apps and the icons' look still come from here)", ctl: Ctl::Button { label: "Open", act: "go:desktopmode" }, show: Show::Is("desktop.enabled", Lit::B(false), Lit::B(true)) },
@@ -257,12 +256,12 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Windows", key: "", def: Lit::Null, icon: "animation", title: "Window animations", desc: "How fast windows, workspaces and the overview move: in Animations → Speeds & windows", ctl: Ctl::Button { label: "Open", act: "go:animations" }, show: Show::Always },
     Row { page: "Capture", key: "niri-shotdir", def: Lit::S(""), icon: "folder", title: "Screenshot folder", desc: "Where screenshots are saved (Monolith's and niri's own)", ctl: Ctl::Field { placeholder: "~/Pictures/Screenshots" }, show: Show::Niri },
     Row { page: "Input", key: "niri-str:input/keyboard/xkb|layout", def: Lit::S(""), icon: "language", title: "Keyboard languages", desc: "Layouts, comma separated (us,gr): Mod+Space switches", ctl: Ctl::Field { placeholder: "us" }, show: Show::Niri },
-    Row { page: "Appearance", key: "niri:cursor|xcursor-size", def: Lit::N(24.0), icon: "arrow_selector_tool", title: "Cursor", desc: "Its size", ctl: Ctl::Number { from: 16.0, to: 96.0, step: 4.0, scale: 1.0, unit: "px", zero: "" }, show: Show::Niri },
+    Row { page: "Appearance", key: "niri:cursor|xcursor-size", def: Lit::N(24.0), icon: "arrow_selector_tool", title: "Cursor", desc: "Its size", ctl: Ctl::Number { from: 8.0, to: 128.0, step: 2.0, scale: 1.0, unit: "px", zero: "" }, show: Show::Niri },
     Row { page: "DesktopMode", key: "", def: Lit::Null, icon: "minimize", title: "Minimising", desc: "Click an app on the taskbar to minimise its window, and again to bring it back. Right-click it for its windows, maximise and close", ctl: Ctl::Info, show: Show::Always },
     Row { page: "DesktopMode", key: "", def: Lit::Null, icon: "info", title: "Your bar and dock", desc: "Desktop mode doesn't change their settings: the taskbar keeps your bar's style (Bar → Style), and it only stands in for where the bar is, how tall it is and its middle while it's on. They're as you left them when it's off", ctl: Ctl::Info, show: Show::Always },
     Row { page: "Search", key: "", def: Lit::Null, icon: "keyboard", title: "What you can type", desc: "Search: apps.  > runs a command.  : emojis.  / or ~ files.  Any page: just type to search.", ctl: Ctl::Info, show: Show::Always },
     Row { page: "Appearance", key: "theme.font", def: Lit::S(""), icon: "font_download", title: "Font", desc: "Used everywhere in the shell", ctl: Ctl::DynChoice("fonts"), show: Show::Always },
-    Row { page: "Appearance", key: "icons:theme", def: Lit::S(""), icon: "interests", title: "Icons", desc: "The icon pack apps and the shell use", ctl: Ctl::DynChoice("icons"), show: Show::Always },
+    Row { page: "Appearance", key: "", def: Lit::Null, icon: "interests", title: "Icons", desc: "", ctl: Ctl::Buttons(&[Btn { label: "", icon: "add", act: "look.addicons", primary: false, danger: false }]), show: Show::Always },
     Row { page: "Devices", key: "wpctl:source", def: Lit::N(1.0), icon: "mic", title: "Microphone level", desc: "How loud you are to others", ctl: Ctl::Number { from: 0.0, to: 1.5, step: 0.05, scale: 1.0, unit: "%", zero: "" }, show: Show::Always },
     Row { page: "Idle", key: "lock.passwordScreen", def: Lit::S(""), icon: "password", title: "Password box on", desc: "You can type on any screen: the others show the dots and point you to it", ctl: Ctl::DynChoice("screens"), show: Show::When(many_screens) },
     Row { page: "General", key: "weather:city", def: Lit::S(""), icon: "location_on", title: "Location", desc: "", ctl: Ctl::FieldBtn { placeholder: "Find a city", label: "From my connection", icon: "my_location" }, show: Show::Always },
@@ -504,6 +503,16 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
             out.push(intern_row(Row { page: "Idle", key: intern(&format!("idleact:{i}:command")), def: Lit::S(""), icon: "terminal", title: t, desc: "The command", ctl: Ctl::Field { placeholder: "e.g. playerctl pause" }, show: Show::Always }));
             out.push(intern_row(Row { page: "Idle", key: intern(&format!("idleact:{i}:resume")), def: Lit::S(""), icon: "login", title: t, desc: "When you're back (optional)", ctl: Ctl::Field { placeholder: "e.g. playerctl play" }, show: Show::Always }));
             out.push(intern_row(Row { page: "Idle", key: "", def: Lit::Null, icon: "delete", title: t, desc: "Take it away", ctl: Ctl::Button { label: "Remove", act: intern(&format!("idle.remove:{i}")) }, show: Show::Always }));
+        }
+        return out;
+    }
+    if page == "About" {
+        let a = crate::pages::about_now();
+        let mut out = vec![intern_row(Row { page: "About", key: "", def: Lit::Null, icon: "deployed_code", title: intern(&format!("Monolith {}", crate::pages::version())), desc: "A desktop shell for niri and Hyprland. GPL-3.0. Its settings are in ~/.config/monolith/next.json",
+            ctl: Ctl::Buttons(&[Btn { label: "GitHub", icon: "open_in_new", act: "open:github", primary: false, danger: false }]), show: Show::Always })];
+        for (id, title, what) in &a.checks {
+            let icon = match id.as_str() { "world" => "list_alt", "depclean" | "orphans" => "account_tree", "distfiles" => "download", "pkgcache" => "inventory_2", "aurcache" => "build", "flatunused" => "deployed_code", "flatdata" => "folder_delete", _ => "cleaning_services" };
+            out.push(intern_row(Row { page: "About", key: "", def: Lit::Null, icon, title: intern(title), desc: intern(what), ctl: Ctl::Button { label: if id == "world" { "Show" } else { "Clean…" }, act: intern(&format!("clean:{id}")) }, show: Show::Always }));
         }
         return out;
     }
@@ -1015,9 +1024,12 @@ fn in_order(page: &str, mut have: Vec<&'static Row>) -> Vec<&'static Row> {
             head = Some(intern_row(Row { page, key: "", def: Lit::Null, icon: "", title: intern(t), desc: "", ctl: Ctl::Head, show: Show::Always }));
             continue;
         }
+        // (what the page has beyond the list: here)
+        if *o == "…" { if !have.is_empty() { if let Some(h) = head.take() { out.push(h); } } out.append(&mut have); continue; }
+        let starts = o.strip_prefix('*');
         let mut k = 0;
         while k < have.len() {
-            if have[k].title == *o && !matches!(have[k].ctl, Ctl::Head) {
+            if (have[k].title == *o || starts.is_some_and(|st| have[k].title.starts_with(st))) && !matches!(have[k].ctl, Ctl::Head) {
                 if let Some(h) = head.take() { out.push(h); }
                 out.push(have.remove(k));
             } else { k += 1; }
@@ -1331,6 +1343,7 @@ impl Prefs {
                 Do::Nothing
             }
             Hit::Slide(_) | Hit::Over(_) | Hit::Chip(..) => Do::Nothing,
+            Hit::Set("act", act) => Do::Act(act),
             Hit::Set(key, value) => Do::Write(key, value.into()),
             // (the button after a text box: what's typed is taken, as Enter does; commit_field did it)
             Hit::FieldGo(i) => if self.rows.get(i).is_some_and(|r| r.key == "weather:city") { Do::Act("location.ip") } else { Do::Nothing },
@@ -1583,7 +1596,7 @@ fn row_changed(v: &Value, r: &Row) -> bool {
     // (settings Settings keeps for itself, and ones other things answer for)
     if matches!(r.key, "profile.withWallpaper" | "lock.now" | "notifications.dnd" | "nightlight.enabled") { return false; }
     let x = get(v, r.key);
-    !x.is_null() && (matches!(r.def, Lit::Null) || *x != r.def.json())
+    !x.is_null() && (matches!(r.def, Lit::Null) || crate::prefs_order::NODEF.contains(&r.key) || *x != r.def.json())
 }
 
 /// part of the canvas shown only `k` of the way (0: what was there before, `bg`; 1: what's drawn)
@@ -1858,7 +1871,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         };
         let changed = row_changed(&st.v, r);
         let chk = st.motion.to(id("chg", rid), changed as u8 as f32, 260.0, OUT_BACK);
-        let slot_left = px0 + pw - 14.0 - ctl_w;
+        let plus = crate::pages::plus(r.page, r.title);
+        let slot_left = px0 + pw - 14.0 - ctl_w - if plus.is_some() { 48.0 } else { 0.0 };
         let text_right = (if changed { slot_left - 40.0 } else { slot_left }) - 12.0;
         let text_room = (text_right - (px0 + 62.0)).max(80.0);
         // (what keys.py said of a change here, in place of the description)
@@ -1910,6 +1924,14 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             for (k, l) in lines.iter().enumerate() { p.text_k(&mut pm, l, (px0 + 62.0) * s, (t0 + 17.0 + 2.0 + 7.5 + k as f32 * 15.0) * s, 11.0 * s, if said.is_some() { danger } else { sub }, 0); }
             let cx = slot_left;
             let mid = y + ctl_mid;
+            if let Some(act) = plus {
+                let hit = Hit::Set("act", act);
+                let bx = px0 + pw - 14.0 - 40.0;
+                let hk = st.motion.to(id("plush", rid), (st.hover == Some(hit.clone())) as u8 as f32, 150.0, OUT_CUBIC);
+                let dn = st.motion.to(id("plusd", rid), (st.pressed == Some(hit.clone())) as u8 as f32, 160.0, OUT_CUBIC);
+                button(p, &mut pm, bx, mid, 40.0, "", "add", highest, text, hk, dn, s);
+                hits.push((bx, mid - 20.0, 40.0, 40.0, hit));
+            }
             match r.ctl {
                 Ctl::Gallery(src) => {
                     let cur = val.as_str().unwrap_or("").to_string();
@@ -2138,7 +2160,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                         let hit = Hit::Btn(i, k);
                         let hk = st.motion.to(id("btnh", rid * 8 + k), (st.hover == Some(hit.clone())) as u8 as f32, 150.0, OUT_CUBIC);
                         let dn = st.motion.to(id("btnd", rid * 8 + k), (st.pressed == Some(hit.clone())) as u8 as f32, 160.0, OUT_CUBIC);
-                        if b.label.is_empty() {
+                        if b.label.is_empty() && b.icon == "add" { button(p, &mut pm, bx, mid, 40.0, "", b.icon, highest, text, hk, dn, s); }
+                        else if b.label.is_empty() {
                             // (an icon alone: bare, the danger's tint under the pointer)
                             if hk > 0.003 { Painter::pill(&mut pm, bx * s, (mid - 20.0) * s, 40.0 * s, 40.0 * s, 10.0 * s, alpha(if b.danger { danger } else { text }, if b.danger { 0.2 } else { 0.08 } * hk)); }
                             glyph_f(p, &mut pm, b.icon, bx + 20.0, mid, 20.0, text, s, false);

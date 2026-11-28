@@ -144,6 +144,9 @@ fn parse(text: &str) -> Theme {
     Theme { dirs, inherits }
 }
 
+/// a picture file (an icon, a cursor's preview) at `px`, whole, in the buffers' order
+pub fn file(path: &PathBuf, px: u32) -> Option<Pixmap> { render(path, px, "") }
+
 fn render(path: &PathBuf, px: u32, style: &str) -> Option<Pixmap> {
     let bytes = std::fs::read(path).ok()?;
     let mut pm = if path.extension().is_some_and(|e| e == "svg") {

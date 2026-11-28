@@ -4748,6 +4748,49 @@ impl App {
                     return;
                 }
                 if key == "weather:city" { if let Some(q) = value.as_str() { self.find_place(Some(q.to_string())); } return; }
+                // (Appearance: an icon pack or a cursor theme picked from its card)
+                if key == "look:icons" {
+                    if let (Some(d), Some(name)) = (makepal::shell_dir(), value.as_str()) {
+                        if !name.is_empty() && pages::themes_now().icon_theme != name { pages::themes_set(Some(name), None); let _ = std::process::Command::new("sh").arg(d.join("scripts/icon_theme.sh")).arg(name).spawn(); }
+                    }
+                    self.draw_settings();
+                    return;
+                }
+                if key == "look:cursor" {
+                    if let Some(name) = value.as_str().filter(|n| !n.is_empty() && n.chars().all(|c| c.is_alphanumeric() || " ._-+".contains(c))) {
+                        pages::themes_set(None, Some(name));
+                        let size = prefs::niri_read(&["cursor|xcursor-size".to_string()]).get("cursor|xcursor-size").and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|t| t.parse().ok()))).unwrap_or(24.0).round() as i64;
+                        if hypr::here() { if let Some(d) = makepal::shell_dir() { let _ = std::process::Command::new("sh").arg(d.join("scripts/hypr_cursor.sh")).arg(name).arg(size.to_string()).spawn(); } }
+                        else {
+                            prefs::niri_write("niri:cursor|xcursor-theme", &serde_json::Value::String(format!("\"{name}\"")));
+                            let _ = std::process::Command::new("gsettings").args(["set", "org.gnome.desktop.interface", "cursor-theme", name]).spawn();
+                            let _ = std::process::Command::new("gsettings").args(["set", "org.gnome.desktop.interface", "cursor-size", &size.to_string()]).spawn();
+                        }
+                    }
+                    if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+                    self.draw_settings();
+                    return;
+                }
+                // (Updates & about: the version's card, the warning before Experimental features, cleaning up)
+                if key == "about:do" {
+                    match value.as_str().unwrap_or("") {
+                        "check" => pages::about_check(),
+                        "update" => { updates::update(); self.close_settings(); return; }
+                        "exp-on" => { pages::about_ask(false); settings::write("experimental.enabled", true.into()); }
+                        "exp-cancel" => pages::about_ask(false),
+                        "clean-check" => pages::about_clean(),
+                        _ => {}
+                    }
+                    if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+                    self.draw_settings();
+                    return;
+                }
+                // (Experimental features switched on: asked first, as the page did)
+                if key == "experimental.enabled" && value.as_bool() == Some(true) {
+                    pages::about_ask(true);
+                    self.draw_settings();
+                    return;
+                }
                 // (one of the places found, picked)
                 if key == "weather:pick" {
                     let place = value.as_str().and_then(|i| i.parse::<usize>().ok()).and_then(|i| pages::FOUND.lock().ok().and_then(|f| f.get(i).map(|x| x.1.clone())));
@@ -4798,6 +4841,19 @@ impl App {
                 let out = self.settings_win.as_ref().map(|w| w.p.output.clone());
                 match a {
                     "updates.check" => self.updates.check_now(),
+                    "look.addfonts" => pages::themes_add("fonts"),
+                    "look.addicons" => pages::themes_add("icons"),
+                    "look.addcursors" => pages::themes_add("cursors"),
+                    "open:github" => { let _ = std::process::Command::new("xdg-open").arg("https://github.com/apolloKapa/monolith").spawn(); }
+                    a if a.starts_with("clean:") => {
+                        // (in your terminal: what it'd remove is shown and asked about there)
+                        if let Some(script) = helper::shell_dir().map(|d| d.join("scripts/cleanup.sh")) {
+                            let t = launcher::terminal_argv();
+                            if let Some((first, rest)) = t.split_first() { let _ = std::process::Command::new(first).args(rest).arg("sh").arg(&script).arg("run").arg(&a[6..]).spawn(); }
+                        }
+                        self.close_settings();
+                        return;
+                    }
                     "wallpaper.pick" => { self.close_settings(); if let Some(o) = out { self.toggle_picker(&o); } return; }
                     "wallpaper.next" => { let sc: Vec<String> = self.bars.iter().map(|b| b.name.clone()).collect(); self.playlist.next_now(&sc); }
                     "lock" => { self.close_settings(); self.lock_now(); return; }
