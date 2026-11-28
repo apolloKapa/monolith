@@ -433,15 +433,12 @@ struct WidgetWin {
 /// the wallpaper picker, open (its thumbnails made on a thread while it is)
 struct PickWin {
     p: Panel,
-    list: Vec<std::path::PathBuf>,
-    thumbs: std::collections::HashMap<usize, Option<tiny_skia::Pixmap>>,
+    st: wallpick::State,
     asked: std::collections::HashSet<usize>,
     asks: std::sync::mpsc::Sender<(usize, std::path::PathBuf)>,
-    current: Option<String>,
-    sel: usize,
-    top_row: usize,
-    hover: Option<usize>,
-    tiles: Vec<(f32, f32, f32, f32, usize)>,
+    hits: Vec<(f32, f32, f32, f32, wallpick::Hit)>,
+    /// the full-screen dim behind it can be drawn (its surface configured)
+    cover_ok: bool,
     /// a frame asked for and not come yet: changes wait for it (one buffer a frame; drawn on
     /// every thumbnail, faster than the compositor gave buffers back, the pool grew to 500 MB)
     frame_pending: bool,
@@ -1095,7 +1092,7 @@ fn main() {
     }).expect("lyrics source");
     // a wallpaper's thumbnail made
     ev.handle().insert_source(thumb_rx, |e, _, app: &mut App| {
-        if let channel::Event::Msg((i, t)) = e { if let Some(pk) = &mut app.picker { pk.thumbs.insert(i, t); } app.draw_picker(); }
+        if let channel::Event::Msg((i, t)) = e { if let Some(pk) = &mut app.picker { pk.st.thumbs.insert(i, t); } app.draw_picker(); }
     }).expect("thumbnail source");
 
     // the tray (when no one else has it)
@@ -5228,15 +5225,29 @@ impl App {
         self.picker = None;
         self.close_hub();
         self.close_launcher();
-        let p = self.make_panel(output, "monolith-native-wallpapers", Layer::Overlay, Anchor::empty(), (wallpick::W, wallpick::H), (0, 0), KeyboardInteractivity::Exclusive);
-        let list = wallpick::list();
-        let current = wallpick::current();
-        // (the one in use chosen, in view)
-        let sel = current.as_ref().and_then(|c| list.iter().position(|p| p.to_string_lossy() == c.as_str())).unwrap_or(0);
-        let top_row = (sel / wallpick::COLS).saturating_sub(wallpick::rows_shown() / 2);
+        let (sw, sh) = self.outputs.info(output).and_then(|i| i.logical_size).map(|(w, h)| (w.max(0) as u32, h.max(0) as u32)).unwrap_or((1920, 1080));
+        let size = wallpick::size_for(sw, sh);
+        let p = self.make_panel(output, "monolith-native-wallpapers", Layer::Overlay, Anchor::empty(), size, (0, 0), KeyboardInteractivity::Exclusive);
+        // (in the middle of the whole screen, over the bar, as it was)
+        p.layer.set_exclusive_zone(-1);
+        p.layer.commit();
+        let v = prefs::load();
+        let tab = match v["wallpaper"]["tab"].as_str() { Some("live") => 1, Some("favs") => 2, _ => 0 };
+        let flow = v["wallpaper"]["view"].as_str().unwrap_or("flow") == "flow";
+        let favs: Vec<String> = v["wallpaper"]["favourites"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
+        let current = self.picker_current(output);
+        let st = wallpick::State::new(wallpick::list(), current.as_deref(), favs, tab, flow);
         let (asks, rx) = std::sync::mpsc::channel();
         wallpick::worker(rx, self.thumb_tx.clone());
-        self.picker = Some(PickWin { p, list, thumbs: Default::default(), asked: Default::default(), asks, current, sel, top_row, hover: None, tiles: Vec::new(), frame_pending: false, dirty: false });
+        self.picker = Some(PickWin { p, st, asked: Default::default(), asks, hits: Vec::new(), cover_ok: false, frame_pending: false, dirty: false });
+    }
+
+    /// the wallpaper on the screen picks go to (the one set in "Set on", else the screen it's on)
+    fn picker_current(&self, output: &wl_output::WlOutput) -> Option<String> {
+        let aim = wallpick::AIM.lock().map(|a| a.clone()).unwrap_or_default();
+        let name = if aim.is_empty() { self.bars.iter().find(|b| &b.output == output).map(|b| b.name.clone()).unwrap_or_default() } else { aim };
+        let v = prefs::load();
+        v["wallpaper"]["screens"][name.replace('.', "_")].as_str().filter(|x| !x.is_empty()).or(v["wallpaper"]["path"].as_str()).map(String::from)
     }
 
     fn close_picker(&mut self) {
@@ -5247,6 +5258,9 @@ impl App {
 
     fn draw_picker(&mut self) {
         let _prof = prof::Span::new("draw_picker");
+        let screens: Vec<String> = self.bars.iter().map(|b| b.name.clone()).collect();
+        let Some(out) = self.picker.as_ref().map(|p| p.p.output.clone()) else { return };
+        let current = self.picker_current(&out);
         let Some(pk) = &mut self.picker else { return };
         if !pk.p.configured { return; }
         if pk.frame_pending { pk.dirty = true; return; }
@@ -5260,72 +5274,141 @@ impl App {
             return;
         }
         let sc = pk.p.scale;
-        let (w, h) = (wallpick::W as i32 * sc, wallpick::H as i32 * sc);
+        let (w, h) = (pk.p.size.0 as i32 * sc, pk.p.size.1 as i32 * sc);
         let fx_anim = pk.p.anim.or_fade(); let fade_a = pk.p.alpha(); blur_follow(&mut pk.p, &self.compositor, progress, fade_a, fx_anim);
+        // (the screen behind it dimmed, as much as it's open)
+        if pk.cover_ok {
+            if let Ok((cb, cc)) = pk.p.pool.create_buffer(1, 1, 4, wl_shm::Format::Argb8888) {
+                let a = (0.38 * progress.clamp(0.0, 1.0) * 255.0).round() as u8;
+                cc[..4].copy_from_slice(&[0, 0, 0, a]);
+                let cs = pk.p.cover.wl_surface();
+                cs.damage_buffer(0, 0, 1, 1);
+                if cb.attach_to(cs).is_ok() { pk.p.cover.commit(); }
+            }
+        }
+        let _c = prof::Span::new("wp_buffer");
         let Ok((buffer, canvas)) = pk.p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
-        let view = wallpick::View { list: &pk.list, thumbs: &pk.thumbs, current: pk.current.as_deref(), sel: pk.sel, top_row: pk.top_row, hover: pk.hover };
-        // (fading in or out: the finished picture faded, draw::Still; thumbnails that come meanwhile show on the last frame)
+        drop(_c);
+        let _d = prof::Span::new("wp_prefs");
+        let v = prefs::load();
+        drop(_d);
+        let aim_name = wallpick::AIM.lock().map(|a| a.clone()).unwrap_or_default();
+        let home = std::env::var("HOME").unwrap_or_default();
+        let dir = v["wallpaper"]["dir"].as_str().map(String::from).unwrap_or_else(|| format!("{home}/Pictures/Wallpapers"));
+        let cx = wallpick::Ctx {
+            current: current.as_deref(), screens: &screens, aim: screens.iter().position(|n| *n == aim_name).map_or(0, |i| i + 1),
+            dark: v["theme"]["mode"].as_str() != Some("light"), live_sound: v["wallpaper"]["liveSound"].as_bool() == Some(true), live_pause: v["wallpaper"]["livePause"].as_bool() != Some(false),
+            dir: if !home.is_empty() && dir.starts_with(&home) { format!("~{}", &dir[home.len()..]) } else { dir }, speed: draw::anim_speed(),
+        };
         let still_mode = draw::still_mode(&pk.p.still, canvas.len(), progress, true);
-        let shown = if still_mode == draw::Still::Use {
+        let want = if still_mode == draw::Still::Use {
             if let Some(v) = &pk.p.still { draw::still_apply(v, canvas, w as u32, h as u32, progress, fade_a, fx_anim, 1.0); }
             Vec::new()
         } else {
-            let (tiles, shown) = wallpick::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, if still_mode == draw::Still::Make { 1.0 } else { progress }, &view);
+            let (hits, want) = wallpick::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, if still_mode == draw::Still::Make { 1.0 } else { progress }, &mut pk.st, &cx);
             if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, w as u32, h as u32, progress, fade_a, fx_anim, 1.0); pk.p.still = Some(v); } else { pk.p.still = None; }
-            pk.tiles = tiles;
-            shown
+            pk.hits = hits;
+            want
         };
-        // (the thumbnails in view asked for, the ones a row on either side too)
-        let more = wallpick::COLS;
-        if !shown.is_empty() {
-        let from = shown.first().copied().unwrap_or(0).saturating_sub(more);
-        let to = (shown.last().copied().unwrap_or(0) + more + 1).min(pk.list.len());
-        for i in (from..to).rev() { if pk.asked.insert(i) { let _ = pk.asks.send((i, pk.list[i].clone())); } }
-        for &i in shown.iter().rev() { if !pk.thumbs.contains_key(&i) { let _ = pk.asks.send((i, pk.list[i].clone())); } }
+        // (thumbnails asked for once each; ones let go asked again when they're back in view)
+        pk.asked.retain(|k| pk.st.thumbs.contains_key(k) || want.contains(k));
+        for k in want.into_iter().rev() {
+            if pk.asked.insert(k) { if let Some(path) = pk.st.list.get(k & !wallpick::BIG_KEY) { let _ = pk.asks.send((k, path.clone())); } }
         }
         let s = pk.p.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, h);
         s.frame(&self.qh, FrameCallbackData(s.clone()));
         pk.frame_pending = true;
-        if pk.p.closing.is_none() && progress >= 1.0 { pk.dirty = false; } else { pk.dirty = true; }
+        pk.dirty = !(pk.p.closing.is_none() && progress >= 1.0 && !pk.st.moving());
         if buffer.attach_to(s).is_ok() { pk.p.layer.commit(); }
     }
 
-    /// that wallpaper set (both shells read the setting); on every monitor without its own
-    fn pick_wall(&mut self, i: usize) {
+    /// that wallpaper set (both shells read the setting): on every screen, or the one in "Set on";
+    /// `here`: on the screen the picker is on (a right click)
+    fn pick_wall(&mut self, i: usize, here: bool) {
         let Some(pk) = &mut self.picker else { return };
-        let Some(path) = pk.list.get(i).cloned() else { return };
-        if wallpick::set(&path) {
-            pk.current = Some(path.to_string_lossy().to_string());
-            pk.sel = i;
+        let Some(path) = pk.st.list.get(i).cloned() else { return };
+        let ok = if here { let o = pk.p.output.clone(); self.bars.iter().find(|b| b.output == o).is_some_and(|b| wallpick::set_for(&b.name, &path.to_string_lossy())) } else { wallpick::set(&path) };
+        if ok {
             self.wall_stamp = wall::stamp();
             for b in 0..self.bars.len() { self.load_wall(b); }
         }
         self.draw_picker();
     }
 
-    fn picker_key(&mut self, e: &KeyEvent) {
+    /// a part of the picker clicked (`right`: the right button)
+    fn picker_press(&mut self, hit: wallpick::Hit, right: bool) {
+        use wallpick::Hit;
+        let speed = draw::anim_speed();
+        match hit {
+            Hit::Panel => return,
+            Hit::Close => { self.close_picker(); return; }
+            Hit::Card(i) => { self.pick_wall(i, right); return; }
+            Hit::Step(k) => { if let Some(pk) = &mut self.picker { pk.st.go(k, speed); } }
+            Hit::Tab(t) => { if let Some(pk) = &mut self.picker { pk.st.set_tab(t, speed); } settings::write("wallpaper.tab", ["pictures", "live", "favs"][t].into()); }
+            Hit::View(f) => { if let Some(pk) = &mut self.picker { pk.st.flow = f; } settings::write("wallpaper.view", (if f { "flow" } else { "grid" }).into()); }
+            Hit::Mode(d) => { self.settings_do(prefs::Do::Write("theme.mode", (if d { "dark" } else { "light" }).into())); }
+            Hit::Aim(a) => {
+                let name = if a == 0 { String::new() } else { self.bars.get(a - 1).map(|b| b.name.clone()).unwrap_or_default() };
+                if let Ok(mut aim) = wallpick::AIM.lock() { *aim = name; }
+            }
+            Hit::Star(i) => self.picker_fav(i),
+            Hit::Wallhaven => { let _ = std::process::Command::new("xdg-open").arg("https://wallhaven.cc").spawn(); }
+            Hit::LiveSound => { let on = prefs::load()["wallpaper"]["liveSound"].as_bool() == Some(true); settings::write("wallpaper.liveSound", (!on).into()); }
+            Hit::LivePause => { let on = prefs::load()["wallpaper"]["livePause"].as_bool() != Some(false); settings::write("wallpaper.livePause", (!on).into()); }
+            Hit::LiveOpen => {
+                let d = format!("{}/Live", prefs::load()["wallpaper"]["dir"].as_str().map(String::from).unwrap_or_else(|| format!("{}/Pictures/Wallpapers", std::env::var("HOME").unwrap_or_default())));
+                let _ = std::fs::create_dir_all(&d);
+                let _ = std::process::Command::new("xdg-open").arg(&d).spawn();
+            }
+            Hit::LiveAdd => {
+                // (a video or a GIF picked, copied into the Live folder and put on; the list read again)
+                let d = format!("{}/Live", prefs::load()["wallpaper"]["dir"].as_str().map(String::from).unwrap_or_else(|| format!("{}/Pictures/Wallpapers", std::env::var("HOME").unwrap_or_default())));
+                std::thread::spawn(move || {
+                    let Ok(o) = std::process::Command::new("zenity").args(["--file-selection", "--title=Add a live wallpaper", "--file-filter=Videos and GIFs | *.mp4 *.webm *.mkv *.mov *.gif *.MP4 *.WEBM *.MKV *.MOV *.GIF"]).output() else { return };
+                    let f = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                    if f.is_empty() { return; }
+                    let _ = std::fs::create_dir_all(&d);
+                    let to = std::path::Path::new(&d).join(std::path::Path::new(&f).file_name().unwrap_or_default());
+                    if !to.exists() { let _ = std::fs::copy(&f, &to); }
+                    wallpick::set(&to);
+                });
+            }
+        }
+        self.draw_picker();
+    }
+
+    /// a wallpaper starred or not (wallpaper.favourites, as the shell kept them)
+    fn picker_fav(&mut self, i: usize) {
         let Some(pk) = &mut self.picker else { return };
-        let n = pk.list.len();
-        if n == 0 { if e.keysym == Keysym::Escape { self.close_picker(); } return; }
-        let cols = wallpick::COLS;
+        let Some(path) = pk.st.list.get(i).map(|p| p.to_string_lossy().to_string()) else { return };
+        if let Some(k) = pk.st.favs.iter().position(|f| *f == path) { pk.st.favs.remove(k); } else { pk.st.favs.push(path); }
+        settings::write("wallpaper.favourites", serde_json::Value::Array(pk.st.favs.iter().cloned().map(serde_json::Value::String).collect()));
+    }
+
+    fn picker_key(&mut self, e: &KeyEvent) {
+        let speed = draw::anim_speed();
+        let Some(pk) = &mut self.picker else { return };
+        let st = &mut pk.st;
+        let flow = st.tab == 0 && st.flow;
+        let n = st.of(st.tab).len();
+        let cols: usize = match st.tab { 1 => 3, 2 => 4, _ => 5 };
+        let tab = st.tab;
         match e.keysym {
             Keysym::Escape => { self.close_picker(); return; }
-            Keysym::Return | Keysym::KP_Enter => { let i = pk.sel; self.pick_wall(i); self.close_picker(); return; }
-            Keysym::Right => pk.sel = (pk.sel + 1).min(n - 1),
-            Keysym::Left => pk.sel = pk.sel.saturating_sub(1),
-            Keysym::Down => pk.sel = (pk.sel + cols).min(n - 1),
-            Keysym::Up => pk.sel = pk.sel.saturating_sub(cols),
-            Keysym::Page_Down => pk.sel = (pk.sel + cols * wallpick::rows_shown()).min(n - 1),
-            Keysym::Page_Up => pk.sel = pk.sel.saturating_sub(cols * wallpick::rows_shown()),
-            Keysym::Home => pk.sel = 0,
-            Keysym::End => pk.sel = n - 1,
+            Keysym::Return | Keysym::KP_Enter => { if let Some(i) = st.chosen() { self.pick_wall(i, false); } return; }
+            Keysym::Tab => { let t = (st.tab + 1) % 3; st.set_tab(t, speed); settings::write("wallpaper.tab", ["pictures", "live", "favs"][t].into()); }
+            Keysym::s | Keysym::S => { if let Some(i) = st.chosen() { self.picker_fav(i); } }
+            Keysym::Left if flow => st.go(-1, speed),
+            Keysym::Right if flow => st.go(1, speed),
+            Keysym::Left | Keysym::Right | Keysym::Up | Keysym::Down if !flow && n > 0 => {
+                let c = st.sel[tab].min(n - 1);
+                st.sel[tab] = match e.keysym { Keysym::Left => c.saturating_sub(1), Keysym::Right => (c + 1).min(n - 1), Keysym::Up => c.saturating_sub(cols), _ => (c + cols).min(n - 1) };
+                st.keyed = true;
+            }
             _ => return,
         }
-        let row = pk.sel / cols;
-        if row < pk.top_row { pk.top_row = row; }
-        if row >= pk.top_row + wallpick::rows_shown() { pk.top_row = row + 1 - wallpick::rows_shown(); }
         self.draw_picker();
     }
 
@@ -5995,7 +6078,7 @@ impl LayerShellHandler for App {
             if &m.p.layer == layer { m.p.configured = true; set_blur(&mut m.p, &self.compositor, 16); self.draw_menu(); return; }
         }
         if let Some(pk) = &mut self.picker {
-            if &pk.p.cover == layer { fill_cover(&mut pk.p, &c); return; }
+            if &pk.p.cover == layer { fill_cover(&mut pk.p, &c); pk.cover_ok = true; self.draw_picker(); return; }
             if &pk.p.layer == layer { pk.p.configured = true; set_blur(&mut pk.p, &self.compositor, 24); self.draw_picker(); return; }
         }
         if let Some(w) = &mut self.settings_win {
@@ -6195,7 +6278,7 @@ impl PointerHandler for App {
             let sound_hit = |app: &App| app.sound.as_ref().and_then(|n| n.hits.iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4));
             let sys_hit = |app: &App| app.sysdrop.as_ref().and_then(|n| n.hits.iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4));
             let note_hit = |app: &App| app.notelist.as_ref().and_then(|n| n.hits.iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4.clone()));
-            let tile_at = |app: &App| app.picker.as_ref().and_then(|p| p.tiles.iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4));
+            let tile_at = |app: &App| app.picker.as_ref().and_then(|p| p.hits.iter().rev().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4));
             let launcher_row = |app: &App| app.launcher.as_ref().and_then(|l| l.rows.iter().find(|r| (x as f32) >= r.0 && (x as f32) <= r.0 + r.2 && (y as f32) >= r.1 && (y as f32) <= r.1 + r.3).map(|r| r.4));
             match e.kind {
                 // a right click on a tray icon: its menu
@@ -6206,6 +6289,8 @@ impl PointerHandler for App {
                         if let Some(b) = self.bars.iter().find(|b| b.layer.wl_surface().id() == id) { self.menu_at = Some((b.output.clone(), x)); }
                         self.tray_click(i, true, x, y);
                     }
+                    // (a wallpaper right-clicked: on this screen only, as the shell did)
+                    else if on_picker { if let Some(h @ wallpick::Hit::Card(_)) = tile_at(self) { self.picker_press(h, true); } }
                     else if on_cover { self.close_hub(); self.close_launcher(); self.close_menu(); }
                     else if on_hub {
                         let hit = self.hub.as_ref().filter(|h| h.tab == 5).and_then(|h| h.net_hits.borrow().iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4.clone()));
@@ -6243,7 +6328,7 @@ impl PointerHandler for App {
                         }
                     }
                     else if on_appimg { if let Some(h) = self.appimages_hit(x, y) { self.press_appimages(h); } }
-                    else if on_picker { if let Some(i) = tile_at(self) { self.pick_wall(i); } }
+                    else if on_picker { if let Some(h) = tile_at(self) { self.picker_press(h, false); } }
                     else if on_menu {
                         if let Some(i) = self.menu_row(y) {
                             if let (Some(m), Some(tx)) = (&self.menu, &self.tray_ev) { let _ = tx.send(tray::Ev::Click { key: m.key.clone(), id: m.entries[i].id }); }
@@ -6472,8 +6557,8 @@ impl PointerHandler for App {
                         let b = self.widgets[wi].buttons.iter().find(|b| (x as f32) >= b.0 && (x as f32) <= b.0 + b.2 && (y as f32) >= b.1 && (y as f32) <= b.1 + b.3).map(|b| b.4);
                         if self.widgets[wi].hover != b { self.widgets[wi].hover = b; self.draw_widget(wi); }
                     } else if on_picker {
-                        let t = tile_at(self);
-                        if let Some(pk) = &mut self.picker { if pk.hover != t { pk.hover = t; self.draw_picker(); } }
+                        let t = tile_at(self).filter(|h| *h != wallpick::Hit::Panel);
+                        if let Some(pk) = &mut self.picker { if pk.st.hover != t { pk.st.hover = t; self.draw_picker(); } }
                     } else if on_menu {
                         let row = self.menu_row(y);
                         if let Some(m) = &mut self.menu { if m.hover != row { m.hover = row; self.draw_menu(); } }
@@ -6538,11 +6623,19 @@ impl PointerHandler for App {
                     self.draw_settings();
                 }
                 PointerEventKind::Axis { vertical, .. } if on_picker => {
+                    let speed = draw::anim_speed();
                     if let Some(pk) = &mut self.picker {
-                        let step: i64 = if vertical.absolute > 0.0 { 1 } else if vertical.absolute < 0.0 { -1 } else { 0 };
-                        let rows = pk.list.len().div_ceil(wallpick::COLS);
-                        let max_top = rows.saturating_sub(wallpick::rows_shown());
-                        pk.top_row = (pk.top_row as i64 + step).clamp(0, max_top as i64) as usize;
+                        let st = &mut pk.st;
+                        if st.tab == 0 && st.flow {
+                            // (a notch, or a touchpad's swipe a step at a time)
+                            let d = if vertical.discrete != 0 { vertical.discrete as f64 } else { vertical.absolute / 15.0 };
+                            if d.abs() >= 0.5 { st.go(if d > 0.0 { 1 } else { -1 }, speed); }
+                        } else {
+                            let d = if vertical.discrete != 0 { vertical.discrete as f32 * 110.0 } else { vertical.absolute as f32 * 2.0 };
+                            let t = st.tab;
+                            st.scroll_to[t] = (st.scroll_to[t] + d).max(0.0);
+                            st.keyed = false;
+                        }
                     }
                     self.draw_picker();
                 }
