@@ -6356,13 +6356,13 @@ impl App {
     }
 
     fn drop_note(&mut self, id: u32, reason: u32) {
+        // (already on its way out)
+        if notify::leaving(id) || !self.notes.iter().any(|n| n.id == id) { return; }
         if reason == 2 { sounds::play("dismiss"); }
-        let before = self.notes.len();
-        self.notes.retain(|n| n.id != id);
-        if self.notes.len() != before {
-            if let Some(b) = &self.bus { notify::closed(b, id, reason); }
-            self.draw_popups();
-        }
+        if let Some(b) = &self.bus { notify::closed(b, id, reason); }
+        // (it slides off first, then it's let go of: draw_popups)
+        if self.popups.as_ref().is_some_and(|p| p.configured) && draw::anim_speed() > 0.0 { notify::leave(id); } else { self.notes.retain(|n| n.id != id); }
+        self.draw_popups();
     }
 
     fn hide_popups(&mut self) {
@@ -6374,9 +6374,16 @@ impl App {
         let _prof = prof::Span::new("draw_popups");
         // (at most one frame at a time: asked again before it's shown, it's drawn once it is)
         if let Some(s) = self.popups.as_ref().filter(|h| h.configured).map(|h| h.layer.wl_surface().clone()) { if self.hold(&s) { return; } }
+        // (the dismissed ones that have slid off: let go of now)
+        let gone = notify::gone(&self.notes);
+        if !gone.is_empty() { self.notes.retain(|n| !gone.contains(&n.id)); }
         if self.notes.is_empty() { self.hide_popups(); return; }
         let hs = notify::heights(&mut self.painter, &self.notes);
-        let height = notify::total(&hs);
+        // (and room over them for one dropping in; kept as tall while cards are still gliding up
+        // into the room a gone one left, then made shorter)
+        let need = notify::total(&hs) + notify::HEAD as u32;
+        let moving = notify::arriving(&self.notes);
+        let height = match &self.popups { Some(p) if moving && need < p.height => p.height, _ => need };
         if self.popups.is_none() {
             let Some(output) = self.focused_output() else { return };
             let qh = self.qh.clone();
@@ -6386,7 +6393,7 @@ impl App {
             // (top right, over everything: the shell's corner popups, 16 down and 12 in)
             layer.set_anchor(Anchor::TOP | Anchor::RIGHT);
             layer.set_exclusive_zone(-1);
-            layer.set_margin(16, 12, 0, 0);
+            layer.set_margin(16 - notify::HEAD as i32, 12, 0, 0);
             layer.set_size(notify::W, height);
             layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             // (no frost behind them: the shell's popups are plain see-through cards)
@@ -6418,7 +6425,7 @@ impl App {
         let s = p.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, h);
-        if notify::arriving(&self.notes) { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        if notify::arriving(&self.notes) || height > need { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         if buffer.attach_to(s).is_ok() { p.layer.commit(); }
     }
 

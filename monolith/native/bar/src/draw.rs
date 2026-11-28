@@ -686,6 +686,8 @@ fn anim_prefs() -> (bool, f32, f32) {
     (c.1, c.2, c.4)
 }
 /// how fast things move (Animations → Speed: 1 as made, 3 three times as fast); 0 with animations off
+/// how much longer animations take (1 normal, 0 when they're off): durations are multiplied by it
+pub fn anim_scale() -> f32 { let s = anim_speed(); if s > 0.0 { 1.0 / s } else { 0.0 } }
 pub fn anim_speed() -> f32 { let a = anim_prefs(); if a.0 { a.2 } else { 0.0 } }
 
 /// part of a picture faded from what it was to what it is: the columns from `x0` on of `canvas`

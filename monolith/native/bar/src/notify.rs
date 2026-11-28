@@ -16,7 +16,28 @@ use crate::draw::Painter;
 pub const W: u32 = 390;
 const PAD: f32 = 12.0;
 const GAP: f32 = 8.0;
-pub const IN_MS: f32 = 200.0;
+pub const IN_MS: f32 = 420.0;
+/// how long a dismissed card takes to slide off (Notifs.leaveMs)
+pub const LEAVE_MS: f32 = 240.0;
+/// room over the cards for one dropping in from above (the surface starts that far up)
+pub const HEAD: f32 = 40.0;
+
+// ── the popups' motion, as the shell's Popups.qml: a card drops in from above with a little
+// overshoot and fades in, a dismissed one slides off towards the screen's edge and fades, and the
+// others glide to their new places ──
+struct Motion { born: Instant, y: f32, gone: Option<Instant> }
+thread_local! {
+    static MOTION: std::cell::RefCell<(HashMap<u32, Motion>, Option<Instant>)> = std::cell::RefCell::new((HashMap::new(), None));
+    static MOVING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// a card dismissed: it slides off first (the note's kept until then)
+pub fn leave(id: u32) { MOTION.with(|m| { if let Some(x) = m.borrow_mut().0.get_mut(&id) { if x.gone.is_none() { x.gone = Some(Instant::now()); } } }); }
+pub fn leaving(id: u32) -> bool { MOTION.with(|m| m.borrow().0.get(&id).is_some_and(|x| x.gone.is_some())) }
+/// the dismissed cards that have slid off by now (to let go of); a card never drawn goes at once
+pub fn gone(notes: &[Note]) -> Vec<u32> {
+    MOTION.with(|m| { let m = m.borrow(); notes.iter().filter(|n| m.0.get(&n.id).is_some_and(|x| x.gone.is_some_and(|g| g.elapsed().as_secs_f32() * 1000.0 >= LEAVE_MS * crate::draw::anim_scale()))).map(|n| n.id).collect() })
+}
+fn out_back(t: f32) -> f32 { let c1 = 1.2f32; let c3 = c1 + 1.0; 1.0 + c3 * (t - 1.0).powi(3) + c1 * (t - 1.0).powi(2) }
 
 #[derive(Clone, Debug)]
 pub struct Note {
@@ -237,30 +258,52 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, notes: 
     canvas.fill(0);
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
     let mut boxes = Vec::new();
-    let mut y = 0.0;
-    for (n, ch) in notes.iter().zip(hs) {
-        // dropping in from above as it arrives
-        let t = (n.born.elapsed().as_secs_f32() * 1000.0 / IN_MS).clamp(0.0, 1.0);
-        let k = 1.0 - (1.0 - t).powi(3);
-        let dy = -(1.0 - k) * (ch * 0.6 + 24.0).min(30.0);
-        let mut b = draw_card(p, &mut pm, n, 0.0, y + dy, W as f32, *ch, s, true, hover == Some(n.id));
-        // (the boxes where it ends up)
-        for bx in &mut b { bx.1 -= dy; }
-        boxes.extend(b);
-        // fading in with the drop (premultiplied)
-        if k < 0.999 {
-            let (wi, top, bottom) = (w as usize, (y * s).max(0.0) as usize, (((y + ch) * s) as usize).min(h as usize));
-            let data = pm.data_mut();
-            let a = ((k * 1.6).min(1.0) * 255.0) as u32;
-            for b in &mut data[top * wi * 4..bottom * wi * 4] { *b = (*b as u32 * a / 255) as u8; }
+    let scale = crate::draw::anim_scale();
+    let (in_ms, out_ms) = (IN_MS * scale, LEAVE_MS * scale);
+    MOTION.with(|m| {
+        let mut m = m.borrow_mut();
+        let (mo, last) = &mut *m;
+        mo.retain(|id, _| notes.iter().any(|n| n.id == *id));
+        // (the glide: each card eased towards its place, frame by frame)
+        let dt = last.map_or(0.0, |t| t.elapsed().as_secs_f32()).min(0.05);
+        *last = Some(Instant::now());
+        let k_glide = if scale > 0.0 { 1.0 - (-dt / (0.075 * scale)).exp() } else { 1.0 };
+        let mut y = 0.0;
+        let mut moving = false;
+        for (n, ch) in notes.iter().zip(hs) {
+            let e = mo.entry(n.id).or_insert(Motion { born: Instant::now(), y, gone: None });
+            e.y += (y - e.y) * k_glide;
+            if (y - e.y).abs() < 0.3 { e.y = y; } else { moving = true; }
+            if e.gone.is_some() || e.born.elapsed().as_secs_f32() * 1000.0 < in_ms { moving = true; }
+            // arriving: down from above, a little past and back, fading in
+            let t = if in_ms > 0.0 { (e.born.elapsed().as_secs_f32() * 1000.0 / in_ms).clamp(0.0, 1.0) } else { 1.0 };
+            let drop = out_back(t);
+            let dy = -(1.0 - drop) * (ch * 0.6 + 24.0);
+            // leaving: off towards the screen's edge (the right), fading
+            let away = e.gone.map_or(0.0, |g| if out_ms > 0.0 { (g.elapsed().as_secs_f32() * 1000.0 / out_ms).clamp(0.0, 1.0) } else { 1.0 });
+            let away = away * away * away;
+            let dx = away * W as f32 * 0.5;
+            let a = (drop * 1.6).clamp(0.0, 1.0) * (1.0 - away);
+            let (cy, cw, chh) = (HEAD + e.y + dy, W as f32, *ch);
+            // (drawn on its own, then laid on at its place, as faint as it is)
+            let (lw, lh) = ((cw * s).ceil() as u32, (chh * s).ceil() as u32 + 2);
+            if let Some(mut layer) = tiny_skia::Pixmap::new(lw.max(1), lh.max(1)) {
+                let mut b = draw_card(p, &mut layer.as_mut(), n, 0.0, 0.0, cw, chh, s, true, hover == Some(n.id));
+                let paint = tiny_skia::PixmapPaint { opacity: a, ..Default::default() };
+                pm.draw_pixmap((dx * s).round() as i32, (cy * s).round() as i32, layer.as_ref(), &paint, tiny_skia::Transform::identity(), None);
+                if e.gone.is_none() { for bx in &mut b { bx.0 += dx; bx.1 += cy; } boxes.extend(b); }
+            }
+            y += ch + GAP;
         }
-        y += ch + GAP;
-    }
+        MOVING.with(|c| c.set(moving));
+    });
     boxes
 }
 
-/// any card still sliding in (the next frame wanted)
-pub fn arriving(notes: &[Note]) -> bool { notes.iter().any(|n| n.born.elapsed().as_secs_f32() * 1000.0 < IN_MS) }
+/// any card still moving (arriving, leaving or gliding): the next frame wanted
+pub fn arriving(notes: &[Note]) -> bool {
+    MOVING.with(|c| c.get()) || MOTION.with(|m| { let m = m.borrow(); notes.iter().any(|n| !m.0.contains_key(&n.id)) })
+}
 
 /// the cards' frosted area: each card's rounded shape
 pub fn blur_rects(hs: &[f32]) -> Vec<(i32, i32, i32, i32)> {
