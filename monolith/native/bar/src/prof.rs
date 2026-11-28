@@ -12,8 +12,16 @@ impl Span {
 }
 impl Drop for Span {
     fn drop(&mut self) {
-        if let Some(t) = self.t { let ms = t.elapsed().as_secs_f64() * 1000.0; if ms >= 2.0 || all() { eprintln!("prof {:>7.1} ms {} at {:.3}", ms, self.name, start().elapsed().as_secs_f64()); } }
+        if let Some(t) = self.t { let ms = t.elapsed().as_secs_f64() * 1000.0; let (t, p) = (TEXT_NS.swap(0, std::sync::atomic::Ordering::Relaxed), PILL_NS.swap(0, std::sync::atomic::Ordering::Relaxed));
+                if ms >= 2.0 || all() { eprintln!("prof {:>7.1} ms {} at {:.3} (text {:.1}, boxes {:.1})", ms, self.name, start().elapsed().as_secs_f64(), t as f64 / 1e6, p as f64 / 1e6); } }
     }
 }
 
 fn start() -> Instant { static T: std::sync::OnceLock<Instant> = std::sync::OnceLock::new(); *T.get_or_init(Instant::now) }
+
+/// time spent in the drawing primitives since the last report (ns): text, rounded boxes
+pub static TEXT_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static PILL_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub struct Part(&'static std::sync::atomic::AtomicU64, Option<Instant>);
+impl Part { pub fn new(c: &'static std::sync::atomic::AtomicU64) -> Part { Part(c, on().then(Instant::now)) } }
+impl Drop for Part { fn drop(&mut self) { if let Some(t) = self.1 { self.0.fetch_add(t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed); } } }

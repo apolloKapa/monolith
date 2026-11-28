@@ -212,6 +212,10 @@ fn lighter(col: (u8, u8, u8), k: f32) -> (f32, f32, f32) {
     (r / v * nv, g / v * nv, b / v * nv)
 }
 
+struct LumenPx { i: u32, dist: f32, hour: u8, shape: f32, col: (f32, f32, f32) }
+struct LumenCache { key: String, inside: Vec<u8>, edge: Vec<LumenPx> }
+thread_local! { static LUMEN: std::cell::RefCell<Option<LumenCache>> = const { std::cell::RefCell::new(None) }; }
+
 pub fn lumen(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, n: &Now) {
     let side = w.min(h);
     let (cx, cy) = (w / 2.0, h / 2.0);
@@ -231,38 +235,66 @@ pub fn lumen(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, n: &Now) {
     let rim_w = (side * 0.0035).max(1.0);
     let big_r = base + swell;
     let (pw, ph) = (pm.width() as i32, pm.height() as i32);
-    let data = pm.data_mut();
-    let (y0, y1) = (((cy - big_r - 2.0) as i32).max(0), ((cy + big_r + 2.0) as i32).min(ph));
-    let (x0, x1) = (((cx - big_r - 2.0) as i32).max(0), ((cx + big_r + 2.0) as i32).min(pw));
-    for py in y0..y1 {
-        for px in x0..x1 {
-            let (dx, dy) = (px as f32 + 0.5 - cx, py as f32 + 0.5 - cy);
-            let dist = (dx * dx + dy * dy).sqrt();
-            if dist > big_r + 1.5 { continue; }
-            let mut deg = dx.atan2(-dy).to_degrees();
-            if deg < 0.0 { deg += 360.0; }
-            let hour = ((deg / 30.0 + 0.5).floor() as i32).rem_euclid(12) as usize;
-            let mut off = (deg - hour as f32 * 30.0).abs();
-            off = off.min(360.0 - off);
-            let r = base + swell * (0.28 + 0.72 * lit[hour]) * (1.0 + (off / 15.0 * std::f32::consts::PI).cos()) * 0.5;
-            let (ddx, ddy) = (dx - lx, dy - ly);
-            let a = lx * lx + ly * ly - big_r * big_r;
-            let b = 2.0 * (ddx * lx + ddy * ly);
-            let cc = ddx * ddx + ddy * ddy;
-            let disc = (b * b - 4.0 * a * cc).max(0.0);
-            let t = ((-b - disc.sqrt()) / (2.0 * a)).clamp(0.0, 1.0);
-            let mix = |p: (f32, f32, f32), q: (f32, f32, f32), k: f32| (p.0 + (q.0 - p.0) * k, p.1 + (q.1 - p.1) * k, p.2 + (q.2 - p.2) * k);
-            let col = if t < 0.6 { mix(il, ik, t / 0.6) } else { mix(ik, id, (t - 0.6) / 0.4) };
-            let fa = (r - dist + 0.5).clamp(0.0, 1.0);
-            let ra = (rim_w * 0.5 - (dist - r).abs() + 0.5).clamp(0.0, 1.0) * 0.12;
-            let pre = (ra + col.0 * fa * (1.0 - ra), ra + col.1 * fa * (1.0 - ra), ra + col.2 * fa * (1.0 - ra));
+    // (what doesn't move is worked out once and kept: the disc's inside, the same every second,
+    // and for each pixel of its edge, where the swells move, its distance, hour, swell shape and
+    // shade. A second's drawing is the inside copied and the edge's few pixels: from 10 ms to under 1)
+    let key = format!("{pw}x{ph} {side} {il:?} {ik:?} {id:?}");
+    LUMEN.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.as_ref().is_none_or(|c| c.key != key) {
+            let mut inside = vec![0u8; (pw * ph * 4) as usize];
+            let mut edge = Vec::new();
+            let (y0, y1) = (((cy - big_r - 2.0) as i32).max(0), ((cy + big_r + 2.0) as i32).min(ph));
+            let (x0, x1) = (((cx - big_r - 2.0) as i32).max(0), ((cx + big_r + 2.0) as i32).min(pw));
+            for py in y0..y1 {
+                for px in x0..x1 {
+                    let (dx, dy) = (px as f32 + 0.5 - cx, py as f32 + 0.5 - cy);
+                    let dist = (dx * dx + dy * dy).sqrt();
+                    if dist > big_r + 1.5 { continue; }
+                    let mut deg = dx.atan2(-dy).to_degrees();
+                    if deg < 0.0 { deg += 360.0; }
+                    let hour = ((deg / 30.0 + 0.5).floor() as i32).rem_euclid(12) as u8;
+                    let mut off = (deg - hour as f32 * 30.0).abs();
+                    off = off.min(360.0 - off);
+                    let shape = (1.0 + (off / 15.0 * std::f32::consts::PI).cos()) * 0.5;
+                    let (ddx, ddy) = (dx - lx, dy - ly);
+                    let a = lx * lx + ly * ly - big_r * big_r;
+                    let b = 2.0 * (ddx * lx + ddy * ly);
+                    let cc = ddx * ddx + ddy * ddy;
+                    let disc = (b * b - 4.0 * a * cc).max(0.0);
+                    let t = ((-b - disc.sqrt()) / (2.0 * a)).clamp(0.0, 1.0);
+                    let mix = |p: (f32, f32, f32), q: (f32, f32, f32), k: f32| (p.0 + (q.0 - p.0) * k, p.1 + (q.1 - p.1) * k, p.2 + (q.2 - p.2) * k);
+                    let col = if t < 0.6 { mix(il, ik, t / 0.6) } else { mix(ik, id, (t - 0.6) / 0.4) };
+                    let i = ((py * pw + px) * 4) as usize;
+                    // (the smallest the edge gets is base; anything a pixel and a rim inside is solid)
+                    if dist < base - rim_w - 1.0 {
+                        inside[i] = (col.2 * 255.0) as u8; inside[i + 1] = (col.1 * 255.0) as u8; inside[i + 2] = (col.0 * 255.0) as u8; inside[i + 3] = 255;
+                    } else {
+                        edge.push(LumenPx { i: i as u32, dist, hour, shape, col });
+                    }
+                }
+            }
+            *cache = Some(LumenCache { key: key.clone(), inside, edge });
+        }
+        let Some(c) = cache.as_ref() else { return };
+        let data = pm.data_mut();
+        if c.inside.len() == data.len() {
+            // (laid over what's there: the inside is opaque or empty)
+            for (d, s) in data.chunks_exact_mut(4).zip(c.inside.chunks_exact(4)) { if s[3] != 0 { d.copy_from_slice(s); } }
+        }
+        for e in &c.edge {
+            let r = base + swell * (0.28 + 0.72 * lit[e.hour as usize]) * e.shape;
+            let fa = (r - e.dist + 0.5).clamp(0.0, 1.0);
+            let ra = (rim_w * 0.5 - (e.dist - r).abs() + 0.5).clamp(0.0, 1.0) * 0.12;
             let oa = ra + fa * (1.0 - ra);
             if oa <= 0.0 { continue; }
-            let i = ((py * pw + px) * 4) as usize;
+            let col = e.col;
+            let pre = (ra + col.0 * fa * (1.0 - ra), ra + col.1 * fa * (1.0 - ra), ra + col.2 * fa * (1.0 - ra));
+            let i = e.i as usize;
             // (the buffer is B, G, R, A)
             data[i] = (pre.2 * 255.0) as u8; data[i + 1] = (pre.1 * 255.0) as u8; data[i + 2] = (pre.0 * 255.0) as u8; data[i + 3] = (oa * 255.0) as u8;
         }
-    }
+    });
     let hour_ink = rgb(p, "secondary", (255, 255, 255), 1.0);
     let minute_ink = rgb(p, "primary", (208, 208, 208), 1.0);
     let second_ink = rgb(p, "tertiary", (192, 192, 192), 1.0);
@@ -845,28 +877,7 @@ pub fn lyric_lines(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, 
 /// lines of `t` that fit `room` (for other modules)
 pub fn wrap_pub(p: &mut Painter, t: &str, px: f32, room: f32, k: u8) -> Vec<String> { wrap_words(p, t, px, room, k) }
 
-/// a premultiplied picture laid over at whole pixels (tiny-skia's draw_pixmap costs 0.4 ms for a
-/// 280 px picture even unscaled; this is a few hundredths)
-fn blit_over(pm: &mut PixmapMut, src: &Pixmap, x: i32, y: i32) {
-    let (dw, dh) = (pm.width() as i32, pm.height() as i32);
-    let (sw, sh) = (src.width() as i32, src.height() as i32);
-    let dst = pm.data_mut();
-    let sd = src.data();
-    for row in 0..sh {
-        let dy = y + row;
-        if dy < 0 || dy >= dh { continue; }
-        let (a, b) = ((-x).max(0), sw.min(dw - x));
-        if a >= b { continue; }
-        let s = &sd[((row * sw + a) * 4) as usize..((row * sw + b) * 4) as usize];
-        let d = &mut dst[((dy * dw + x + a) * 4) as usize..((dy * dw + x + b) * 4) as usize];
-        for (dp, sp) in d.chunks_exact_mut(4).zip(s.chunks_exact(4)) {
-            let ia = 255 - sp[3] as u32;
-            if ia == 255 { continue; }
-            if ia == 0 { dp.copy_from_slice(sp); continue; }
-            for c in 0..4 { dp[c] = (sp[c] as u32 + (dp[c] as u32 * ia + 127) / 255) as u8; }
-        }
-    }
-}
+fn blit_over(pm: &mut PixmapMut, src: &Pixmap, x: i32, y: i32) { crate::draw::blit_over(pm, src, x, y, None); }
 
 thread_local! {
     /// the cover turned last: (its angle, the picture)
@@ -947,6 +958,15 @@ mod bench {
             super::record(&mut p, &mut pm, 360.0, 360.0, 1.0, &now);
         }
         eprintln!("record frame: {:.2} ms", t.elapsed().as_secs_f64() * 1000.0 / 200.0);
+        let mut lp = tiny_skia::Pixmap::new(512, 512).unwrap();
+        let t = std::time::Instant::now();
+        for i in 0..60u32 {
+            lp.fill(tiny_skia::Color::TRANSPARENT);
+            let mut pm = lp.as_mut();
+            let n2 = super::Now { hms: (1, 2, i), ..now };
+            super::lumen(&mut p, &mut pm, 512.0, 512.0, &n2);
+        }
+        eprintln!("lumen second: {:.2} ms", t.elapsed().as_secs_f64() * 1000.0 / 60.0);
         let quiet = vec![0.0f32; 36];
         let now2 = super::Now { levels: &quiet, ..now };
         let t = std::time::Instant::now();

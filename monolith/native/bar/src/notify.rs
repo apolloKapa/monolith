@@ -275,16 +275,5 @@ pub fn blur_rects(hs: &[f32]) -> Vec<(i32, i32, i32, i32)> {
 
 /// a rounded box cleared to nothing (an edge's inside, before the fill over it)
 pub fn clear_inside(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32) {
-    let k = 0.5523 * r;
-    let mut pb = tiny_skia::PathBuilder::new();
-    pb.move_to(x + r, y); pb.line_to(x + w - r, y); pb.cubic_to(x + w - r + k, y, x + w, y + r - k, x + w, y + r);
-    pb.line_to(x + w, y + h - r); pb.cubic_to(x + w, y + h - r + k, x + w - r + k, y + h, x + w - r, y + h);
-    pb.line_to(x + r, y + h); pb.cubic_to(x + r - k, y + h, x, y + h - r + k, x, y + h - r);
-    pb.line_to(x, y + r); pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y); pb.close();
-    if let Some(p) = pb.finish() {
-        let mut paint = tiny_skia::Paint::default();
-        paint.blend_mode = tiny_skia::BlendMode::Clear;
-        paint.anti_alias = true;
-        pm.fill_path(&p, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
-    }
+    crate::draw::Painter::clear_box(pm, x, y, w, h, r);
 }

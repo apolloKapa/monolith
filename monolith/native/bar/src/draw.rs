@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use fontdue::{Font, FontSettings, Metrics};
-use tiny_skia::{Color, FillRule, Paint, PathBuilder, PixmapMut, Transform};
+use tiny_skia::{Color, PixmapMut};
 
 
 /// a colour for this buffer (red and blue swapped)
@@ -190,6 +190,7 @@ impl Painter {
     /// text in the text font (0), the icon font (1) or the emoji font (2)
     #[allow(clippy::too_many_arguments)]
     pub fn text_k(&mut self, pm: &mut PixmapMut, s: &str, mut x: f32, mid: f32, px: f32, col: Color, k: u8) -> f32 {
+        let _part = crate::prof::Part::new(&crate::prof::TEXT_NS);
         let (asc, desc) = {
             let f = match k { 0 => self.font.as_ref(), 1 => self.icons.as_ref(), 3 => self.bold.as_ref().or(self.font.as_ref()), 4 => self.nerd.as_ref().and_then(|n| n.as_ref()), 5 => self.semi.as_ref().or(self.font.as_ref()), 6 => self.filled.as_ref().and_then(|n| n.as_ref()), _ => self.emoji.as_ref() };
             match (k, self.nerd_metrics) { (4, Some((a, d))) => (a * px, d * px), _ => f.and_then(|f| f.horizontal_line_metrics(px)).map_or((px * 0.8, -px * 0.2), |m| (m.ascent, m.descent)) }
@@ -224,24 +225,105 @@ impl Painter {
         x
     }
 
+    /// a rounded box's inside made see-through (what's under it gone, its edge pixels by their
+    /// share): the middle of each row zeroed outright, not through tiny-skia's path filler
+    pub fn clear_box(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32) {
+        let _part = crate::prof::Part::new(&crate::prof::PILL_NS);
+        if !(w > 0.0 && h > 0.0) { return; }
+        let r = r.max(0.0).min(w / 2.0).min(h / 2.0);
+        let (cw, ch) = (pm.width() as i32, pm.height() as i32);
+        let (hx, hy) = (w / 2.0, h / 2.0);
+        let (mx, my) = (x + hx, y + hy);
+        let sdf = |px: f32, py: f32| -> f32 {
+            let (qx, qy) = ((px - mx).abs() - (hx - r), (py - my).abs() - (hy - r));
+            let (ox, oy) = (qx.max(0.0), qy.max(0.0));
+            (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r
+        };
+        let (y0, y1) = ((y.floor() as i32).max(0), ((y + h).ceil() as i32).min(ch));
+        let (x0, x1) = ((x.floor() as i32).max(0), ((x + w).ceil() as i32).min(cw));
+        if x0 >= x1 || y0 >= y1 { return; }
+        let data = pm.data_mut();
+        let fade = |d: &mut [u8], cov: f32| { let keep = ((1.0 - cov) * 256.0) as u32; for v in d.iter_mut() { *v = ((*v as u32 * keep) >> 8) as u8; } };
+        for py in y0..y1 {
+            let yc = py as f32 + 0.5;
+            let row = &mut data[(py * cw * 4) as usize..((py + 1) * cw * 4) as usize];
+            let mut l = x0;
+            while l < x1 {
+                let d = sdf(l as f32 + 0.5, yc);
+                if d <= -0.5 { break; }
+                let cov = (0.5 - d).clamp(0.0, 1.0);
+                if cov > 0.0 { fade(&mut row[(l * 4) as usize..(l * 4 + 4) as usize], cov); }
+                l += 1;
+            }
+            let mut rr = x1 - 1;
+            while rr >= l {
+                let d = sdf(rr as f32 + 0.5, yc);
+                if d <= -0.5 { break; }
+                let cov = (0.5 - d).clamp(0.0, 1.0);
+                if cov > 0.0 { fade(&mut row[(rr * 4) as usize..(rr * 4 + 4) as usize], cov); }
+                rr -= 1;
+            }
+            if l <= rr { row[(l * 4) as usize..((rr + 1) * 4) as usize].fill(0); }
+        }
+    }
+
+    /// a rounded box, filled. Drawn here, not by tiny-skia's path filler (that was 5 of a hub's
+    /// 7.5 ms): each row's solid middle blended straight, only the pixels at its edge given their
+    /// share of coverage (from the distance to the rounded edge)
     pub fn pill(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color) {
-        let k = 0.5523 * r;
-        let mut pb = PathBuilder::new();
-        pb.move_to(x + r, y);
-        pb.line_to(x + w - r, y);
-        pb.cubic_to(x + w - r + k, y, x + w, y + r - k, x + w, y + r);
-        pb.line_to(x + w, y + h - r);
-        pb.cubic_to(x + w, y + h - r + k, x + w - r + k, y + h, x + w - r, y + h);
-        pb.line_to(x + r, y + h);
-        pb.cubic_to(x + r - k, y + h, x, y + h - r + k, x, y + h - r);
-        pb.line_to(x, y + r);
-        pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
-        pb.close();
-        if let Some(p) = pb.finish() {
-            let mut paint = Paint::default();
-            paint.set_color(col);
-            paint.anti_alias = true;
-            pm.fill_path(&p, &paint, FillRule::Winding, Transform::identity(), None);
+        let _part = crate::prof::Part::new(&crate::prof::PILL_NS);
+        if !(w > 0.0 && h > 0.0) || col.alpha() <= 0.0 { return; }
+        let r = r.max(0.0).min(w / 2.0).min(h / 2.0);
+        let (cw, ch) = (pm.width() as i32, pm.height() as i32);
+        let cp = col.premultiply().to_color_u8();
+        let src = [cp.red(), cp.green(), cp.blue(), cp.alpha()];
+        let sa = cp.alpha() as u32;
+        let (hx, hy) = (w / 2.0, h / 2.0);
+        let (mx, my) = (x + hx, y + hy);
+        // the signed distance from a pixel's middle to the box's edge (< 0 inside)
+        let sdf = |px: f32, py: f32| -> f32 {
+            let (qx, qy) = ((px - mx).abs() - (hx - r), (py - my).abs() - (hy - r));
+            let (ox, oy) = (qx.max(0.0), qy.max(0.0));
+            (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r
+        };
+        let blend = |d: &mut [u8], cov: u32| {
+            if cov >= 255 && sa == 255 { d.copy_from_slice(&src); return; }
+            let a = sa * cov / 255;
+            for k in 0..4 { d[k] = ((src[k] as u32 * cov / 255) + (d[k] as u32 * (255 - a) + 127) / 255) as u8; }
+        };
+        let (y0, y1) = ((y.floor() as i32).max(0), ((y + h).ceil() as i32).min(ch));
+        let (x0, x1) = ((x.floor() as i32).max(0), ((x + w).ceil() as i32).min(cw));
+        if x0 >= x1 || y0 >= y1 { return; }
+        let data = pm.data_mut();
+        let mut keep: Option<[u8; 256]> = None;
+        for py in y0..y1 {
+            let yc = py as f32 + 0.5;
+            let row = &mut data[(py * cw * 4) as usize..((py + 1) * cw * 4) as usize];
+            // from the left until a pixel is wholly in, then the same from the right; between, solid
+            let mut l = x0;
+            while l < x1 {
+                let d = sdf(l as f32 + 0.5, yc);
+                if d <= -0.5 { break; }
+                let cov = ((0.5 - d).clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+                if cov > 0 { blend(&mut row[(l * 4) as usize..(l * 4 + 4) as usize], cov); }
+                l += 1;
+            }
+            let mut rr = x1 - 1;
+            while rr >= l {
+                let d = sdf(rr as f32 + 0.5, yc);
+                if d <= -0.5 { break; }
+                let cov = ((0.5 - d).clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+                if cov > 0 { blend(&mut row[(rr * 4) as usize..(rr * 4 + 4) as usize], cov); }
+                rr -= 1;
+            }
+            if l > rr { continue; }
+            let span = &mut row[(l * 4) as usize..((rr + 1) * 4) as usize];
+            if sa == 255 { for d in span.chunks_exact_mut(4) { d.copy_from_slice(&src); } }
+            else {
+                // (what's under, kept by the colour's see-through part: one table for the box)
+                let lut = keep.get_or_insert_with(|| { let ia = 255 - sa; std::array::from_fn::<u8, 256, _>(|v| ((v as u32 * ia + 127) / 255) as u8) });
+                for d in span.chunks_exact_mut(4) { for k in 0..4 { d[k] = src[k].saturating_add(lut[d[k] as usize]); } }
+            }
         }
     }
 
@@ -275,5 +357,30 @@ pub fn still_apply(src: &[u8], dst: &mut [u8], w: u32, h: u32, progress: f32, sl
         let sy = if dy == 0 { y } else { (((y - dy) * h) / (h - dy)).min(h - 1) };
         let s = &src[sy * row..(sy + 1) * row];
         for (o, i) in d.iter_mut().zip(s) { *o = ((*i as u32 * k) >> 8) as u8; }
+    }
+}
+
+/// a premultiplied picture laid over at whole pixels, only inside `clip` (x0, y0, x1, y1) if given.
+/// tiny-skia's draw_pixmap costs 0.4 ms for a 280 px picture even unscaled, and more with a mask;
+/// this is a few hundredths
+pub fn blit_over(pm: &mut PixmapMut, src: &tiny_skia::Pixmap, x: i32, y: i32, clip: Option<(i32, i32, i32, i32)>) {
+    let (dw, dh) = (pm.width() as i32, pm.height() as i32);
+    let (cx0, cy0, cx1, cy1) = clip.map_or((0, 0, dw, dh), |c| (c.0.max(0), c.1.max(0), c.2.min(dw), c.3.min(dh)));
+    let (sw, sh) = (src.width() as i32, src.height() as i32);
+    let dst = pm.data_mut();
+    let sd = src.data();
+    for row in 0..sh {
+        let dy = y + row;
+        if dy < cy0 || dy >= cy1 { continue; }
+        let (a, b) = ((cx0 - x).max(0), sw.min(cx1 - x));
+        if a >= b { continue; }
+        let s = &sd[((row * sw + a) * 4) as usize..((row * sw + b) * 4) as usize];
+        let d = &mut dst[((dy * dw + x + a) * 4) as usize..((dy * dw + x + b) * 4) as usize];
+        for (dp, sp) in d.chunks_exact_mut(4).zip(s.chunks_exact(4)) {
+            let ia = 255 - sp[3] as u32;
+            if ia == 255 { continue; }
+            if ia == 0 { dp.copy_from_slice(sp); continue; }
+            for c in 0..4 { dp[c] = (sp[c] as u32 + (dp[c] as u32 * ia + 127) / 255) as u8; }
+        }
     }
 }

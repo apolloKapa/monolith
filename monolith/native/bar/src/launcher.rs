@@ -375,7 +375,7 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
             let g: String = if *k == 2 { g.chars().take(1).collect() } else { g.clone() };
             p.text_k(&mut pm, &g, gx, rm, if *k == 2 { 24.0 } else { 20.0 } * s, text, *k);
         } else if let Some(ic) = (!e.icon.is_empty()).then(|| icons.get(&e.icon, isz)).flatten() {
-            pm.draw_pixmap((fx + 10.0 * s) as i32, (rm - 17.0 * s) as i32, ic.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+            crate::draw::blit_over(&mut pm, ic, (fx + 10.0 * s) as i32, (rm - 17.0 * s) as i32, None);
         } else {
             Painter::pill(&mut pm, fx + 10.0 * s, rm - 17.0 * s, 34.0 * s, 34.0 * s, 12.0 * s, tint(&e.name));
             let letter: String = e.name.chars().next().map(|ch| ch.to_uppercase().collect()).unwrap_or_default();

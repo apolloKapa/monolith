@@ -95,7 +95,7 @@ fn tile(p: &mut Painter, icons: &mut crate::icons::Icons, pm: &mut PixmapMut, e:
     let isz = (40.0 * s).round() as u32;
     let ic = (!e.icon.is_empty()).then(|| icons.get(&e.icon, isz).cloned()).flatten().or_else(|| icons.get("application-x-executable", isz).cloned());
     if let Some(ic) = ic {
-        pm.draw_pixmap(((x + (w - 40.0) / 2.0) * s).round() as i32, (iy * s).round() as i32, ic.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), None);
+        crate::draw::blit_over(pm, &ic, ((x + (w - 40.0) / 2.0) * s).round() as i32, (iy * s).round() as i32, None);
     }
     let room = (w - 8.0) * s;
     let mut name = e.name.clone();
@@ -212,7 +212,7 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
                 if let Some((g, gk)) = &e.glyph {
                     p.text_k(&mut lm, &g.chars().take(1).collect::<String>(), (x + 14.0) * s, rm * s, 22.0 * s, text, *gk);
                 } else if let Some(ic) = (!e.icon.is_empty()).then(|| icons.get(&e.icon, isz).cloned()).flatten().or_else(|| icons.get("application-x-executable", isz).cloned()) {
-                    lm.draw_pixmap(((x + 9.0) * s) as i32, ((rm - 17.0) * s) as i32, ic.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), None);
+                    crate::draw::blit_over(&mut lm, &ic, ((x + 9.0) * s) as i32, ((rm - 17.0) * s) as i32, None);
                 }
                 let room = (tw - 70.0) * s;
                 let cut = |p: &mut Painter, t: &str, px: f32| { let mut t = t.to_string(); while p.width(&t, px) > room && t.chars().count() > 2 { t.pop(); t.pop(); t.push('…'); } t };
@@ -227,11 +227,9 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
         }
         if v.query.trim().is_empty() && page.is_empty() { p.text(&mut lm, "No apps", gx * s, (py + 20.0) * s, 13.0 * s, sub, false); }
         if !v.query.is_empty() && page.is_empty() { p.text(&mut lm, "Nothing matches that", (gx + 14.0) * s, (py + 24.0) * s, 13.0 * s, sub, false); }
-        let mut mask = tiny_skia::Mask::new(pw, phh);
-        if let (Some(m), Some(r)) = (&mut mask, tiny_skia::Rect::from_xywh(gx * s, py * s, gw * s, ph * s)) {
-            m.fill_path(&tiny_skia::PathBuilder::from_rect(r), tiny_skia::FillRule::Winding, false, Transform::identity());
-        }
-        pm.draw_pixmap(0, 0, layer.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), mask.as_ref());
+        // (cut to the page: a plain copy of that part, not a masked draw of the whole layer)
+        let clip = ((gx * s).round() as i32, (py * s).round() as i32, ((gx + gw) * s).round() as i32, ((py + ph) * s).round() as i32);
+        crate::draw::blit_over(&mut pm, &layer, 0, 0, Some(clip));
     }
     for r in page { if r.1 + r.3 > clip.0 && r.1 < clip.1 { out.push(r); } }
     if progress < 0.999 {
@@ -242,16 +240,5 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
 }
 
 fn clear(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32) {
-    let k = 0.5523 * r;
-    let mut pb = tiny_skia::PathBuilder::new();
-    pb.move_to(x + r, y); pb.line_to(x + w - r, y); pb.cubic_to(x + w - r + k, y, x + w, y + r - k, x + w, y + r);
-    pb.line_to(x + w, y + h - r); pb.cubic_to(x + w, y + h - r + k, x + w - r + k, y + h, x + w - r, y + h);
-    pb.line_to(x + r, y + h); pb.cubic_to(x + r - k, y + h, x, y + h - r + k, x, y + h - r);
-    pb.line_to(x, y + r); pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y); pb.close();
-    if let Some(p) = pb.finish() {
-        let mut paint = tiny_skia::Paint::default();
-        paint.blend_mode = tiny_skia::BlendMode::Clear;
-        paint.anti_alias = true;
-        pm.fill_path(&p, &paint, tiny_skia::FillRule::Winding, Transform::identity(), None);
-    }
+    crate::draw::Painter::clear_box(pm, x, y, w, h, r);
 }
