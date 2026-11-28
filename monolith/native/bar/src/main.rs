@@ -4702,7 +4702,10 @@ impl App {
         let apps = launcher::load(kind);
         let results = launcher::search(&apps, "");
         // (Desktop mode: the start menu, over the taskbar)
-        let start = (kind == launcher::Kind::Apps && startmenu::wanted()).then(|| startmenu::Start::new(&apps));
+        // (not on a screen with the bar off, bar.hiddenScreens: there's no taskbar for it to rise
+        // out of there; the search launcher, in its own place)
+        let bar_here = self.bars.iter().find(|b| &b.output == output).is_none_or(|b| !b.hidden);
+        let start = (kind == launcher::Kind::Apps && startmenu::wanted() && bar_here).then(|| startmenu::Start::new(&apps));
         let p = match &start {
             Some(st) => {
                 let mut p = self.make_panel(output, "monolith-native-launcher", Layer::Overlay, Anchor::BOTTOM, st.size(), (0, 0), KeyboardInteractivity::Exclusive);
