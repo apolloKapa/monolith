@@ -4800,6 +4800,34 @@ impl App {
                 return;
             }
             // (a window border's colours, niri: one colour, or a gradient from it to another at an angle)
+            // (Fastfetchlings: a preset used, copied, deleted (asked twice), edited, given a picture or its size)
+            prefs::Do::Write(key, value) if key.starts_with("ff:") => {
+                let name = value.as_str().unwrap_or("").to_string();
+                match key {
+                    "ff:use" => pages::ff_run(vec!["apply".into(), name]),
+                    "ff:copy" => pages::ff_run(vec!["duplicate".into(), name]),
+                    "ff:text" => pages::ff_run(vec!["text".into(), name]),
+                    "ff:delete" => { if pages::ff_arm(&name) { pages::ff_run(vec!["delete".into(), name]); } }
+                    "ff:size" => { if let Some((n, sz)) = name.split_once('\u{1f}') { pages::ff_run(vec!["picsize".into(), n.into(), sz.into()]); } }
+                    "ff:edit" => {
+                        let f = format!("{}/.config/monolith/fastfetch/{name}.jsonc", std::env::var("HOME").unwrap_or_default());
+                        let t = launcher::terminal_argv();
+                        if let Some((first, rest)) = t.split_first() { let _ = std::process::Command::new(first).args(rest).args(["sh", "-c", "${EDITOR:-nano} \"$1\"", "_"]).arg(&f).spawn(); }
+                        self.close_settings();
+                        return;
+                    }
+                    "ff:picture" => {
+                        std::thread::spawn(move || {
+                            let Ok(o) = std::process::Command::new("zenity").args(["--file-selection", &format!("--title=A picture for {name}"), "--file-filter=Pictures | *.png *.jpg *.jpeg *.webp *.gif *.PNG *.JPG *.JPEG"]).output() else { return };
+                            let f = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                            if !f.is_empty() { pages::ff_run(vec!["picture".into(), name, f]); }
+                        });
+                    }
+                    _ => {}
+                }
+                self.draw_settings();
+                return;
+            }
             // (Monitors: the screen to set up; a resolution (at its fastest rate); a Hyprland mirror)
             prefs::Do::Write("display:pick", value) => { if let Ok(mut p) = prefs::DISPLAY_PICK.lock() { *p = value.as_str().unwrap_or("").to_string(); } if let Some(w) = &mut self.settings_win { w.st.refresh(); } self.draw_settings(); return; }
             prefs::Do::Write(key, value) if key.starts_with("dispsize:") => {
@@ -5278,7 +5306,8 @@ impl App {
                     "widgets.lock" => { self.close_settings(); self.start_widedit(true); return; }
                     "keys" => { self.close_settings(); if let Some(o) = out { self.toggle_launcher(&o, launcher::Kind::Keys); } return; }
                     "appimages" => { self.close_settings(); if let Some(o) = out { self.toggle_appimages(&o); } return; }
-                    "fastfetch.new" => { if let Some(d) = makepal::shell_dir() { let _ = std::process::Command::new("python3").arg(d.join("scripts/fastfetch.py")).arg("new").spawn(); } }
+                    "fastfetch.new" => pages::ff_run(vec!["new".into()]),
+                    "ff.reload" => pages::ff_load(),
                     "quick.drawKeys.reset" => { settings::unset("quick.drawKeys"); }
                     "colours.reset" => {
                         // (this colour theme's own colours and adjustments back: Look.resetColours/resetAdjust)

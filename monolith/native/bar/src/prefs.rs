@@ -260,7 +260,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Dock", key: "", def: Lit::Null, icon: "desktop_windows", title: "Desktop mode is on", desc: "The dock is the taskbar's apps while it's on (pinned apps and the icons' look still come from here)", ctl: Ctl::Button { label: "Open", act: "go:desktopmode" }, show: Show::Is("desktop.enabled", Lit::B(false), Lit::B(true)) },
     Row { page: "Dock", key: "dock.iconTint", def: Lit::B(false), icon: "format_color_fill", title: "Tint colour", desc: "Off: the theme's accent colour", ctl: Ctl::Toggle, show: Show::Is("dock.iconStyle", Lit::S("normal"), Lit::S("tinted")) },
     Row { page: "Dock", key: "dock.radius", def: Lit::B(false), icon: "rounded_corner", title: "Its own roundness", desc: "Off: the theme's", ctl: Ctl::Toggle, show: Show::Always },
-    Row { page: "Fastfetch", key: "", def: Lit::Null, icon: "terminal", title: "Fastfetchlings", desc: "The system info a new terminal shows (fastfetch). Pick a preset below; New makes your own. It takes the wallpaper's colours unless you keep fastfetch's own", ctl: Ctl::Button { label: "New", act: "fastfetch.new" }, show: Show::Always },
+    Row { page: "Fastfetch", key: "", def: Lit::Null, icon: "terminal", title: "Fastfetchlings", desc: "The system info a new terminal shows (fastfetch). Pick a preset below; New makes your own. It takes the wallpaper's colours unless you keep fastfetch's own", ctl: Ctl::Buttons(&[Btn { label: "New", icon: "add", act: "fastfetch.new", primary: false, danger: false }, Btn { label: "Reload", icon: "refresh", act: "ff.reload", primary: false, danger: false }]), show: Show::Always },
     Row { page: "Osd", key: "osd.enabled", def: Lit::B(true), icon: "featured_video", title: "Show a pop-up", desc: "A small pill when you change the volume, keyboard layout, Caps Lock or Num Lock", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "QuickAccess", key: "", def: Lit::Null, icon: "keyboard", title: "All whiteboard keys", desc: "Put every key back to its default", ctl: Ctl::Button { label: "Reset", act: "quick.drawKeys.reset" }, show: Show::Always },
     Row { page: "Search", key: "", def: Lit::Null, icon: "visibility_off", title: "Hide apps from the launcher", desc: "In Apps in the launcher", ctl: Ctl::Button { label: "Open", act: "go:apps" }, show: Show::Always },
@@ -1364,6 +1364,7 @@ impl Prefs {
         let mut all = all;
         if self.file() == "Keybinds" { keys_load(self.tab); }
         if self.file() == "Software" { crate::pages::software_load(); }
+        if self.file() == "Fastfetch" { crate::pages::ff_load(); }
         if self.file() == "Workspaces" { workspaces_load(); }
         if self.file() == "Display" && !self.arr.dirty { self.arr.load(); }
         if self.file() == "Display" { underscan_load(); }

@@ -296,6 +296,164 @@ pub fn before(key: &str) -> Option<(&'static str, &'static str)> {
     None
 }
 
+// ── Fastfetchlings (Fastfetch.qml): each preset a card with what a terminal would show ──
+
+/// a run of text in a preview line: its words, its colour (None: the text colour), bold
+type Run = (String, Option<(u8, u8, u8)>, bool);
+#[derive(Clone)]
+pub struct FfPreset { pub name: String, pub active: bool, pub image: bool, pub size: String, pub lines: Vec<Vec<Run>> }
+#[derive(Default, Clone)]
+pub struct Ff { asked: bool, pub loaded: bool, pub list: Vec<FfPreset>, pub pictures: bool, pub armed: Option<(String, std::time::Instant)> }
+pub static FF: std::sync::Mutex<Option<Ff>> = std::sync::Mutex::new(None);
+fn ff<R>(f: impl FnOnce(&mut Ff) -> R) -> R { let mut g = FF.lock().unwrap_or_else(|e| e.into_inner()); f(g.get_or_insert_with(|| Ff { pictures: true, ..Default::default() })) }
+/// the preview's coloured text out of fastfetch.py's HTML (<span style="color:#…"><b>…</b></span>)
+fn ff_parse(html: &str) -> Vec<Vec<Run>> {
+    let unesc = |t: &str| t.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&");
+    let mut lines: Vec<Vec<Run>> = vec![Vec::new()];
+    let (mut colours, mut bold): (Vec<Option<(u8, u8, u8)>>, u32) = (Vec::new(), 0);
+    let mut rest = html;
+    while !rest.is_empty() {
+        if let Some(r) = rest.strip_prefix('<') {
+            let end = r.find('>').unwrap_or(r.len());
+            let tag = &r[..end];
+            if tag.starts_with("span") {
+                let c = tag.find("color:#").and_then(|i| tag.get(i + 7..i + 13)).and_then(|h| Some((u8::from_str_radix(&h[0..2], 16).ok()?, u8::from_str_radix(&h[2..4], 16).ok()?, u8::from_str_radix(&h[4..6], 16).ok()?)));
+                colours.push(c);
+            } else if tag == "/span" { colours.pop(); }
+            else if tag == "b" { bold += 1; } else if tag == "/b" { bold = bold.saturating_sub(1); }
+            rest = &r[(end + 1).min(r.len())..];
+            continue;
+        }
+        let end = rest.find('<').unwrap_or(rest.len());
+        let text = unesc(&rest[..end]);
+        let colour = colours.iter().rev().flatten().next().copied();
+        for (k, part) in text.split('\n').enumerate() {
+            if k > 0 { lines.push(Vec::new()); }
+            if !part.is_empty() { if let Some(l) = lines.last_mut() { l.push((part.to_string(), colour, bold > 0)); } }
+        }
+        rest = &rest[end..];
+    }
+    while lines.last().is_some_and(|l| l.is_empty()) { lines.pop(); }
+    while lines.first().is_some_and(|l| l.is_empty()) { lines.remove(0); }
+    lines
+}
+pub fn ff_load() {
+    std::thread::spawn(|| {
+        let Some(d) = crate::helper::shell_dir() else { return };
+        let own = crate::prefs::load()["fastfetch"]["defaultColors"].as_bool() == Some(true);
+        let out = std::process::Command::new("python3").arg(d.join("scripts/fastfetch.py")).arg("list").env("MONOLITH_FF_DEFAULTS", if own { "1" } else { "0" }).stderr(std::process::Stdio::null()).output().map(|o| o.stdout).unwrap_or_default();
+        let v: Value = serde_json::from_slice(&out).unwrap_or_default();
+        let list = v.as_array().into_iter().flatten().filter_map(|x| Some(FfPreset { name: x["name"].as_str()?.to_string(), active: x["active"].as_bool() == Some(true), image: x["image"].as_str().is_some_and(|i| !i.is_empty()), size: x["size"].as_str().unwrap_or("").to_string(), lines: ff_parse(x["html"].as_str().unwrap_or("")) })).collect();
+        let pics = std::process::Command::new("python3").arg(d.join("scripts/fastfetch.py")).arg("support").output().map(|o| String::from_utf8_lossy(&o.stdout).trim() != "no").unwrap_or(true);
+        ff(|f| { f.list = list; f.loaded = true; f.pictures = pics; });
+        redraw();
+    });
+}
+/// fastfetch.py with these words, then the presets read again
+pub fn ff_run(args: Vec<String>) {
+    std::thread::spawn(move || {
+        if let Some(d) = crate::helper::shell_dir() {
+            let own = crate::prefs::load()["fastfetch"]["defaultColors"].as_bool() == Some(true);
+            let _ = std::process::Command::new("python3").arg(d.join("scripts/fastfetch.py")).args(&args).env("MONOLITH_FF_DEFAULTS", if own { "1" } else { "0" }).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+        }
+        ff_load();
+    });
+}
+/// Delete pressed once: it asks "Sure?" for four seconds
+pub fn ff_arm(name: &str) -> bool {
+    ff(|f| {
+        if f.armed.as_ref().is_some_and(|a| a.0 == name && a.1.elapsed().as_secs() < 4) { f.armed = None; true }
+        else { f.armed = Some((name.to_string(), std::time::Instant::now())); false }
+    })
+}
+fn ff_now() -> Ff { if !ff(|f| std::mem::replace(&mut f.asked, true)) { ff_load(); } ff(|f| f.clone()) }
+
+/// the presets as cards: its name and buttons, a picture's size, then what a terminal shows
+fn ff_cards(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32, s: f32, st: &Prefs, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> f32 {
+    let f = ff_now();
+    let mut pm = pm;
+    let (container, _, highest, text, sub, accent) = tones(p);
+    let acc_box = p.colors.m("primary_container", (60, 60, 80), 1.0);
+    let on_accent = p.colors.m("on_primary", (0, 0, 0), 1.0);
+    let lowest = stage_fill(p, &st.v);
+    if f.list.is_empty() {
+        if let Some(pm) = pm { p.text_k(pm, if f.loaded { "No presets yet: New makes one" } else { "Loading the previews…" }, (x + 6.0) * s, (y + 9.0) * s, 13.0 * s, sub, 0); }
+        return 18.0;
+    }
+    let mut yy = y;
+    let lh = 15.0;
+    for pr in &f.list {
+        let pic_row = if pr.image { 44.0 } else { 0.0 };
+        let pv_h = (pr.lines.len() as f32 * lh + 24.0).min(360.0);
+        let card_h = 10.0 + 40.0 + pic_row + 8.0 + pv_h + 12.0;
+        let name = crate::prefs::intern(&pr.name);
+        if let Some(pm) = pm.as_deref_mut() {
+            crate::prefs::boxed(pm, x, yy, w, card_h, 16.0, if pr.active { acc_box } else { container }, if pr.active { 2.0 } else { 0.0 }, accent, s);
+            p.text_k(pm, &pr.name, (x + 14.0) * s, (yy + 10.0 + 20.0) * s, 16.0 * s, text, 5);
+        }
+        // (its buttons, from the right: Delete, Copy, Edit, Picture…, Use)
+        let armed = f.armed.as_ref().is_some_and(|a| a.0 == pr.name && a.1.elapsed().as_secs() < 4);
+        let mut btns: Vec<(&str, &str, bool, Hit)> = Vec::new();
+        if !pr.active { btns.push(("Use", "", true, Hit::Set("ff:use", name))); }
+        btns.push((if pr.image { "Change picture" } else { "Picture…" }, "image", false, Hit::Set("ff:picture", name)));
+        btns.push(("Edit", "edit", false, Hit::Set("ff:edit", name)));
+        btns.push(("Copy", "content_copy", false, Hit::Set("ff:copy", name)));
+        if !pr.active { btns.push((if armed { "Sure?" } else { "Delete" }, "", false, Hit::Set("ff:delete", name))); }
+        let mut bx = x + w - 14.0;
+        for (label, icon, primary, hit) in btns.iter().rev() {
+            let bw = crate::prefs::button_w(p, label, icon, s);
+            bx -= bw;
+            if let Some(pm) = pm.as_deref_mut() {
+                let hk = (st.hover.as_ref() == Some(hit)) as u8 as f32;
+                crate::prefs::button(p, pm, bx, yy + 10.0 + 20.0, bw, label, icon, if *primary { accent } else { highest }, if *primary { on_accent } else { text }, hk, 0.0, s);
+            }
+            hits.push((bx, yy + 10.0, bw, 40.0, hit.clone()));
+            bx -= 6.0;
+        }
+        // (a picture logo: its size, and back to the text one)
+        if pr.image {
+            let ry = yy + 10.0 + 40.0 + 4.0 + 20.0;
+            if let Some(pm) = pm.as_deref_mut() {
+                crate::cc::glyph_f(p, pm, "image", x + 14.0 + 9.0, ry, 18.0, sub, s, false);
+                p.text_k(pm, "Picture logo", (x + 14.0 + 26.0) * s, ry * s, 12.0 * s, sub, 0);
+            }
+            let bw = crate::prefs::button_w(p, "Back to text", "text_fields", s);
+            let bx = x + w - 14.0 - bw;
+            if let Some(pm) = pm.as_deref_mut() { crate::prefs::button(p, pm, bx, ry, bw, "Back to text", "text_fields", highest, text, (st.hover.as_ref() == Some(&Hit::Set("ff:text", name))) as u8 as f32, 0.0, s); }
+            hits.push((bx, ry - 20.0, bw, 40.0, Hit::Set("ff:text", name)));
+            for (k, (id, label)) in [("small", "Small"), ("medium", "Medium"), ("large", "Large")].iter().enumerate() {
+                let cw = 72.0;
+                let cx = bx - 10.0 - (3 - k) as f32 * (cw + 4.0);
+                let on = pr.size == *id;
+                let hit = Hit::Set("ff:size", crate::prefs::intern(&format!("{}\u{1f}{id}", pr.name)));
+                if let Some(pm) = pm.as_deref_mut() {
+                    Painter::pill(pm, cx * s, (ry - 16.0) * s, cw * s, 32.0 * s, 10.0 * s, if on { accent } else { highest });
+                    let tw = p.width(label, 11.0 * s) / s;
+                    p.text_k(pm, label, (cx + (cw - tw) / 2.0) * s, ry * s, 11.0 * s, if on { on_accent } else { text }, 0);
+                }
+                hits.push((cx, ry - 16.0, cw, 32.0, hit));
+            }
+        }
+        // what a terminal would show, in its colours
+        if let Some(pm) = pm.as_deref_mut() {
+            let (vx, vy, vw) = (x + 14.0, yy + 10.0 + 40.0 + pic_row + 8.0, w - 28.0);
+            crate::prefs::boxed(pm, vx, vy, vw, pv_h, 10.0, lowest, 0.0, lowest, s);
+            for (k, line) in pr.lines.iter().enumerate() {
+                let ly = vy + 12.0 + k as f32 * lh + lh / 2.0;
+                if ly + lh / 2.0 > vy + pv_h - 6.0 { break; }
+                let mut lx = vx + 12.0;
+                for (t, c, b) in line {
+                    let col = c.map_or(text, |(r, g, b)| crate::draw::c(r, g, b, 255));
+                    if lx > vx + vw - 12.0 { break; }
+                    lx = p.text_k(pm, t, lx * s, ly * s, 11.0 * s, col, if *b { 3 } else { 0 }) / s;
+                }
+            }
+        }
+        yy += card_h + 8.0;
+    }
+    yy - y - 8.0
+}
+
 // ── Startup apps & AppImages (Software.qml) ──
 
 /// the apps (id, name, icon, starts at login) and the AppImages, read on a thread when the page opens
@@ -1378,6 +1536,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
         k if k.starts_with("mini:card:") => { let i: usize = k[10..].parse().unwrap_or(0); return Some(mini_card(p, pm, i, x, y, w, s, st, hits)); }
         "snd:packs" => return Some(sound_packs(p, pm, x, y, w, s, st, hits)),
         "su:list" => return Some(startup_list(p, pm, x, y, w, s, st, hits)),
+        "ff:cards" => return Some(ff_cards(p, pm, x, y, w, s, st, hits)),
         // (Monitors: the ends of the chosen screen's card; prefs.rs draws it behind its rows)
         "disp:card:start" => return Some(4.0),
         "disp:card:end" => return Some(-4.0),
