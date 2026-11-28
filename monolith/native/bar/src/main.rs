@@ -322,11 +322,13 @@ struct Mini { click: ClickPulse, blur: BarBlur, spec: MiniSpec, layer: LayerSurf
     /// its distance from its edge (top or bottom) as last set
     top: i32,
     /// mapped (the media one only while a player has a song)
-    shown: bool }
+    shown: bool,
+    /// taken out of bar.minis: sliding away, then gone
+    leaving: bool }
 
 impl Mini {
     /// its place's numbers only (to work out where it sits), the surface shared
-    fn shallow(&self) -> Mini { Mini { click: ClickPulse::default(), blur: BarBlur::default(), spec: self.spec.clone(), layer: self.layer.clone(), width: self.width, configured: false, drawn: String::new(), frame_asked: false, hits: Vec::new(), pool: None, dodge: self.dodge, tucked: self.tucked, hovered: false, shown: self.shown, top: self.top, slide: draw::Tween::at(1.0), away_set: false } }
+    fn shallow(&self) -> Mini { Mini { leaving: self.leaving, click: ClickPulse::default(), blur: BarBlur::default(), spec: self.spec.clone(), layer: self.layer.clone(), width: self.width, configured: false, drawn: String::new(), frame_asked: false, hits: Vec::new(), pool: None, dodge: self.dodge, tucked: self.tucked, hovered: false, shown: self.shown, top: self.top, slide: draw::Tween::at(1.0), away_set: false } }
 }
 
 /// a monitor's wallpaper surface (the background layer) and the picture it shows
@@ -2009,7 +2011,8 @@ impl App {
         let content = island::content_width(&mut self.painter, &spec, &d, &tray);
         let bar = &mut self.bars[i];
         let sw = self.outputs.info(&bar.output).and_then(|i| i.logical_size).map(|(w, _)| w as f64).unwrap_or(bar.wall.size.0 as f64);
-        let want_w = spec.width(sw, content);
+        // (the island's ears each side, past its body)
+        let want_w = spec.width(sw, content) + (2.0 * island::ear(&spec)).round() as u32;
         // (auto-hide, "When it shows": away when it's only to come at the edge, or while a window is
         // where it sits; never while the pointer's on it (a moment's grace after) or a menu's open)
         let sh = self.outputs.info(&bar.output).and_then(|i| i.logical_size).map(|(_, h)| h as f64).unwrap_or(bar.wall.size.1 as f64);
@@ -2086,7 +2089,8 @@ impl App {
                 let mix = |c0: tiny_skia::Color, c1: tiny_skia::Color| tiny_skia::Color::from_rgba(lerp(c0.red(), c1.red()), lerp(c0.green(), c1.green()), lerp(c0.blue(), c1.blue()), lerp(c0.alpha(), c1.alpha()) * on).unwrap_or(c1);
                 if let Some(mut pm) = tiny_skia::PixmapMut::from_bytes(canvas, cw as u32, ch as u32) {
                     let ey = if spec.bottom { 0.0 } else { e };
-                    draw::Painter::pill(&mut pm, ix, iy - ey, iw, ih + e, r, mix(f0, f1));
+                    let c = mix(f0, f1);
+                    draw::capped(r.max(0.0), || draw::Painter::pill(&mut pm, ix, iy - ey, iw, ih + e, iw.min(ih + e) / 2.0, c));
                 }
                 // (what's on each, faded across, kept in the middle of the moving background)
                 for (sp, w, h, fade) in [(&from, w0, h0, 1.0 - k), (&spec, w1, h1, k)] {
@@ -2409,6 +2413,7 @@ impl App {
         // away until touched)
         let tucks: Vec<bool> = (0..self.bars[i].minis.len()).map(|k| {
             let m = &self.bars[i].minis[k];
+            if m.leaving { return true; }
             if m.hovered || m.spec.place == "left" || m.spec.place == "right" { return false; }
             let mut probe = Mini { top: tops[k], ..m.shallow() };
             probe.width = m.width;
@@ -2520,6 +2525,8 @@ impl App {
             if buffer.attach_to(s).is_ok() { m.layer.commit(); }
             m.drawn = key;
         }
+        // (taken out of bar.minis and slid away now: gone)
+        self.bars[i].minis.retain(|m| !(m.leaving && m.away_set));
     }
 
     /// a mini bar's surface at its place (bar.minis)
@@ -2540,18 +2547,34 @@ impl App {
         ml.set_keyboard_interactivity(KeyboardInteractivity::None);
         ml.commit();
         Mini { click: ClickPulse::default(), blur: BarBlur::new(self.blur.as_ref(), &ml, qh), layer: ml, width: 40, configured: false, drawn: String::new(), frame_asked: false, hits: Vec::new(), pool: None, dodge: spec.show == "dodge", tucked: false, hovered: false, shown: true,
-            top: if p.starts_with("bottom") { bottom } else { desk::mini_top() }, slide: draw::Tween::at(1.0), away_set: false, spec }
+            top: if p.starts_with("bottom") { bottom } else { desk::mini_top() }, slide: draw::Tween::at(1.0), away_set: false, leaving: false, spec }
     }
 
-    /// bar.minis changed: every monitor's mini bars made again
+    /// bar.minis changed: the ones still there kept as they are, new ones sliding in, the ones
+    /// taken out sliding away first (they were all made again at once: the others blinked, the
+    /// gone one just vanished)
     fn rebuild_minis(&mut self) {
         let specs = mini_specs();
         if specs == self.mini_specs { return; }
         self.mini_specs = specs.clone();
         let qh = self.qh.clone();
+        let anim = draw::anim_speed() > 0.0;
         for i in 0..self.bars.len() {
             let out = self.bars[i].output.clone();
-            let made: Vec<Mini> = specs.iter().map(|sp| self.make_mini(&qh, &out, sp.clone())).collect();
+            let mut old: Vec<Mini> = std::mem::take(&mut self.bars[i].minis);
+            let mut made: Vec<Mini> = Vec::new();
+            for sp in &specs {
+                if let Some(k) = old.iter().position(|m| !m.leaving && m.spec == *sp) { made.push(old.remove(k)); continue; }
+                let mut m = self.make_mini(&qh, &out, sp.clone());
+                if anim { m.slide = draw::Tween::at(0.0); m.tucked = true; }
+                made.push(m);
+            }
+            for mut m in old {
+                if !anim || !m.configured { continue; }
+                m.leaving = true;
+                m.drawn.clear();
+                made.push(m);
+            }
             self.bars[i].minis = made;
         }
     }
@@ -4851,8 +4874,11 @@ impl App {
     fn settings_do(&mut self, d: prefs::Do) {
         // (the colours' settings: made again at once, not on the next look at the settings file)
         let colours = matches!(&d, prefs::Do::Write(k, _) | prefs::Do::Unset(k) if k.starts_with("theme.") || k.starts_with("apps."));
+        // (the bar's and the mini bars' settings: at once too, not on the next look a second later)
+        let bar_now = matches!(&d, prefs::Do::Write(k, _) | prefs::Do::Unset(k) if k.starts_with("bar."));
         self.settings_do_inner(d);
         if colours { self.makepal.request(); }
+        if bar_now && self.lock.is_none() { self.island_settings(); for i in 0..self.bars.len() { self.draw_minis(i); } self.redraw_bars(); }
     }
 
     fn settings_do_inner(&mut self, d: prefs::Do) {

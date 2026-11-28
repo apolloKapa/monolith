@@ -184,6 +184,49 @@ fn ws_look(st: &str, active: bool, busy: bool, accent: Color, mid: Color, text: 
 
 const PAD: f32 = 12.0; // Theme.islandPad
 
+// ── the shapes as the shell's Theme has them (Roundness and the style) ──
+/// Theme.islandRadius: an island's lower corners when open, a short full bar's (half of it)
+fn island_radius() -> f32 { let r = crate::draw::radius(); if crate::draw::look().square { 0.0 } else { r + r.min(12.0) } }
+/// Theme.barRound: a floating bar's or the island's corners at height `h`
+fn bar_round(h: f32) -> f32 { let r = crate::draw::radius(); if crate::draw::look().square { 0.0 } else { (h / 2.0).min(r + 8f32.min(r * 2.0 / 3.0)) } }
+/// the room inside the bar: more as its corners get rounder (Theme.inset(islandRadius, islandPad))
+fn pad() -> f32 { crate::draw::inset(island_radius(), PAD) }
+/// the island's ears: the concave curve each side joining it to the screen's edge (logical; none in
+/// the other styles, square or cut corners)
+pub fn ear(spec: &Spec) -> f32 {
+    let l = crate::draw::look();
+    if spec.style != "island" || l.square || l.chamfer { return 0.0; }
+    (crate::draw::radius() * 5.0 / 3.0).clamp(4.0, 20.0).min(spec.height as f32 / 2.0)
+}
+/// a full-width style that doesn't reach the screen's sides (its lower corners round then)
+fn short(spec: &Spec) -> bool { !(spec.len_mode == "percent" && spec.len >= 0.999) }
+/// a box with exactly corner `r` (pixels), whatever Roundness adds elsewhere
+fn rbox(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color) {
+    crate::draw::capped(r.max(0.0), || Painter::pill(pm, x, y, w, h, w.min(h) / 2.0, col));
+}
+/// an ear: the corner square at (x, y), `e` across, less the quarter circle that curves the bar's
+/// side into the edge (`right` the right one, `up` hanging from the top)
+fn ear_px(pm: &mut PixmapMut, x: f32, y0: f32, e: f32, right: bool, up: bool, col: Color) {
+    if e < 0.5 { return; }
+    let (cw, ch) = (pm.width() as i32, pm.height() as i32);
+    let cp = col.premultiply().to_color_u8();
+    let src = [cp.red() as u32, cp.green() as u32, cp.blue() as u32, cp.alpha() as u32];
+    // (the circle's middle: away from the body, on the far side from the edge)
+    let (mx, my) = (if right { x + e } else { x }, if up { y0 + e } else { y0 });
+    let data = pm.data_mut();
+    for py in (y0.floor() as i32).max(0)..((y0 + e).ceil() as i32).min(ch) {
+        for px in (x.floor() as i32).max(0)..((x + e).ceil() as i32).min(cw) {
+            let (fx, fy) = (px as f32 + 0.5, py as f32 + 0.5);
+            let d = ((fx - mx).powi(2) + (fy - my).powi(2)).sqrt() - e;
+            let cov = (d + 0.5).clamp(0.0, 1.0);
+            if cov <= 0.0 { continue; }
+            let k = ((py * cw + px) * 4) as usize;
+            let a = (src[3] as f32 * cov) as u32;
+            for c in 0..4 { data[k + c] = ((src[c] as f32 * cov) as u32 + data[k + c] as u32 * (255 - a) / 255).min(255) as u8; }
+        }
+    }
+}
+
 fn alpha(c: Color, a: f32) -> Color { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
 
 /// one module at x (its left end), drawn when `pm` is given; its width. `hits` gets its range
@@ -600,7 +643,7 @@ pub fn content_width(p: &mut Painter, spec: &Spec, d: &Data, tray: &[Option<&Pix
     let ws: Vec<f32> = spec.zones.iter().map(|z| zone(p, None, z, 0.0, 0.0, 1.0, mh, spec, d, tray, &[], &mut Vec::new())).collect();
     let free: f32 = spec.free.iter().map(|(m, _)| module(p, None, m, 0.0, 0.0, 1.0, mh, spec, d, tray, &[], &mut Vec::new())).sum();
     let used = ws.iter().filter(|w| **w > 0.0).count();
-    (2.0 * PAD + ws.iter().sum::<f32>() + free + used.saturating_sub(1) as f32 * spec.section_gap) as f64
+    (2.0 * pad() + ws.iter().sum::<f32>() + free + used.saturating_sub(1) as f32 * spec.section_gap) as f64
 }
 
 /// the bar: its background as its style draws it, the zones in their places
@@ -615,11 +658,12 @@ pub fn bg_look(p: &Painter, spec: &Spec, s: f32) -> (Color, f32, f32, bool) {
     let frame = p.colors.frame();
     let look_solid = spec.word("look", if spec.style == "frame" { "solid" } else { "glass" }) == "solid";
     let fill = alpha(if look_solid { Color::from_rgba(frame.red(), frame.green(), frame.blue(), 1.0).unwrap_or(frame) } else { frame }, spec.opacity);
-    let r = (spec.height as f32 * s / 2.0).min(16.0 * s);
+    let r = bar_round(spec.height as f32) * s;
     match spec.style.as_str() {
         "modular" => (fill, r, 0.0, false),
         "solid" => (fill, r, 0.0, true),
         "island" => (fill, r, r, true),
+        "fill" if short(spec) => { let r = island_radius() / 2.0 * s; (fill, r, r, true) }
         _ => (fill, 0.0, 0.0, true),
     }
 }
@@ -642,19 +686,29 @@ pub fn paint_with(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, sp
     // (the style's own outline round it: none in Material)
     let (ow, oc) = crate::draw::outline(p.colors.text, p.colors.accent);
     let edge = if ow > 0.0 { alpha(oc, spec.opacity.max(0.4)) } else { Color::TRANSPARENT };
-    let r = (hf / 2.0).min(16.0 * s);
+    // (the corners as the shell's: Theme.barRound for the island, Solid and Modular's pills; a
+    // short Fill bar half the island's radius; the island's ears joining it to the edge)
+    let r = bar_round(hf / s) * s;
+    let e = ear(spec) * s;
+    let (bx, bw) = (e, wf - 2.0 * e);
     match spec.style.as_str() {
         _ if !bg => {}
         "modular" => {}
         "solid" => {
-            Painter::pill(&mut pm, 0.0, 0.0, wf, hf, r, edge);
-            crate::notify::clear_inside(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, r - s);
-            Painter::pill(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, r - s, fill);
+            rbox(&mut pm, 0.0, 0.0, wf, hf, r, edge);
+            crate::notify::clear_inside(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, (r - s).max(0.0));
+            rbox(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, (r - s).max(0.0), fill);
         }
         "island" => {
             // (hanging from the edge: the corners there square, the others round)
             // (one shape, its edge's corners past the surface: drawn twice, a see-through fill darkened)
-            if spec.bottom { Painter::pill(&mut pm, 0.0, 0.0, wf, hf + r, r, fill); } else { Painter::pill(&mut pm, 0.0, -r, wf, hf + r, r, fill); }
+            if spec.bottom { rbox(&mut pm, bx, 0.0, bw, hf + r, r, fill); } else { rbox(&mut pm, bx, -r, bw, hf + r, r, fill); }
+            ear_px(&mut pm, 0.0, if spec.bottom { hf - e } else { 0.0 }, e.ceil(), false, !spec.bottom, fill);
+            ear_px(&mut pm, wf - e.ceil(), if spec.bottom { hf - e } else { 0.0 }, e.ceil(), true, !spec.bottom, fill);
+        }
+        "fill" if short(spec) => {
+            let r = island_radius() / 2.0 * s;
+            if spec.bottom { rbox(&mut pm, 0.0, 0.0, wf, hf + r, r, fill); } else { rbox(&mut pm, 0.0, -r, wf, hf + r, r, fill); }
         }
         _ => Painter::pill(&mut pm, 0.0, 0.0, wf, hf, 0.0, fill),
     }
@@ -665,10 +719,10 @@ pub fn paint_with(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, sp
     let right: Vec<String> = z[5].iter().chain(z[6].iter()).cloned().collect();
     let mut measure = |mods: &[String]| zone(p, None, mods, 0.0, mid, s, mh, spec, d, tray, levels, &mut Vec::new());
     let (lw, cw, rw, lmw, mrw) = (measure(&left), measure(&z[3]), measure(&right), measure(&z[2]), measure(&z[4]));
-    let pad = PAD * s;
-    let lx = pad;
-    let cx = ((wf - cw) / 2.0).round();
-    let rx = wf - pad - rw;
+    let pad = pad() * s;
+    let lx = bx + pad;
+    let cx = (bx + (bw - cw) / 2.0).round();
+    let rx = bx + bw - pad - rw;
     let lmx = (((lx + lw) + (if cw > 0.0 { cx } else { rx })) / 2.0 - lmw / 2.0).round();
     let mrx = (((if cw > 0.0 { cx + cw } else { lx + lw }) + rx) / 2.0 - mrw / 2.0).round();
     let mut places = [(&left, lx, lw), (&z[2], lmx, lmw), (&z[3], cx, cw), (&z[4], mrx, mrw), (&right, rx, rw)];
@@ -676,7 +730,7 @@ pub fn paint_with(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, sp
     if spec.len_mode == "fit" {
         let used: Vec<usize> = (0..places.len()).filter(|k| places[*k].2 > 0.0).collect();
         let total: f32 = used.iter().map(|k| places[*k].2).sum::<f32>() + used.len().saturating_sub(1) as f32 * spec.section_gap * s;
-        let mut x = ((wf - total) / 2.0).round();
+        let mut x = (bx + (bw - total) / 2.0).round();
         for k in used { places[k].1 = x; x += places[k].2 + spec.section_gap * s; }
     }
     for (mods, x, zw) in places {
@@ -684,16 +738,16 @@ pub fn paint_with(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, sp
         // (Modular: each zone on its own pill)
         if spec.style == "modular" {
             let (px0, pw) = (x - 8.0 * s, zw + 16.0 * s);
-            Painter::pill(&mut pm, px0, 0.0, pw, hf, r, edge);
-            crate::notify::clear_inside(&mut pm, px0 + s, s, pw - 2.0 * s, hf - 2.0 * s, r - s);
-            Painter::pill(&mut pm, px0 + s, s, pw - 2.0 * s, hf - 2.0 * s, r - s, fill);
+            rbox(&mut pm, px0, 0.0, pw, hf, r, edge);
+            crate::notify::clear_inside(&mut pm, px0 + s, s, pw - 2.0 * s, hf - 2.0 * s, (r - s).max(0.0));
+            rbox(&mut pm, px0 + s, s, pw - 2.0 * s, hf - 2.0 * s, (r - s).max(0.0), fill);
         }
         zone(p, Some(&mut pm), mods, x, mid, s, mh, spec, d, tray, levels, &mut hits);
     }
     for (m, at) in &spec.free {
         let mw = module(p, None, m, 0.0, mid, s, mh, spec, d, tray, levels, &mut Vec::new());
         if mw <= 0.0 { continue; }
-        let x = (wf * *at as f32 - mw / 2.0).clamp(pad, (wf - pad - mw).max(pad)).round();
+        let x = (bx + bw * *at as f32 - mw / 2.0).clamp(bx + pad, (bx + bw - pad - mw).max(bx + pad)).round();
         hover_pill(p, &mut pm, d, m, x, mid, mw, mh, s);
         module(p, Some(&mut pm), m, x, mid, s, mh, spec, d, tray, levels, &mut hits);
     }
