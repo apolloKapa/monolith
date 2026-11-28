@@ -1025,3 +1025,26 @@ fn calendar(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, v: &
         dy += 18.0 + 4.0;
     }
 }
+
+/// a thin wave `w` long from `x` (a time running out: the screenshot preview's line)
+pub fn wavy_thin(pm: &mut PixmapMut, x: f32, mid: f32, w: f32, s: f32, col: Color) {
+    if w < 2.0 { return; }
+    let (amp, wl) = (2.0f32, 18.0f32);
+    let mut pb = PathBuilder::new();
+    let mut xx = 0.0f32;
+    loop {
+        let px = xx.min(w);
+        let edge = 6.0f32.min(w / 2.0);
+        let k = 1.0f32.min(px / edge).min((w - px) / edge).max(0.0);
+        let py = mid + (px / wl * std::f32::consts::TAU).sin() * amp * k;
+        if xx == 0.0 { pb.move_to((x + px) * s, py * s); } else { pb.line_to((x + px) * s, py * s); }
+        if xx >= w { break; }
+        xx += 1.5;
+    }
+    if let Some(path) = pb.finish() {
+        let mut paint = Paint::default();
+        paint.set_color(col);
+        paint.anti_alias = true;
+        pm.stroke_path(&path, &paint, &Stroke { width: 3.0 * s, line_cap: LineCap::Round, ..Default::default() }, Transform::identity(), None);
+    }
+}

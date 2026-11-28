@@ -1110,6 +1110,8 @@ impl Prefs {
     pub fn press(&mut self, hit: Hit) -> Do {
         // (anywhere else than its list: the list closes; a text box loses its focus, kept)
         let commit = self.commit_field(&hit);
+        // (its own row pressed again closes it too: what was open is remembered for that)
+        let was_open = self.popup;
         if !matches!(hit, Hit::Pick(_)) { self.popup = None; }
         if !matches!(hit, Hit::Search) && self.searching && !matches!(hit, Hit::Result(_)) { self.searching = false; }
         if let Some(d) = commit { return d; }
@@ -1132,7 +1134,7 @@ impl Prefs {
                         // (a long list opens at the one picked)
                         let cur = value(&self.v, &self.niri, r);
                         let at = opts_of(&r.ctl).and_then(|o| o.iter().position(|x| matches(&cur, &x.0))).unwrap_or(0);
-                        self.popup = if self.popup == Some(i) { None } else { self.popup_top = at.saturating_sub(3); Some(i) };
+                        self.popup = if was_open == Some(i) { None } else { self.popup_top = at.saturating_sub(3); Some(i) };
                         Do::Nothing
                     }
                     Ctl::Field { .. } => { self.editing = Some((i, value(&self.v, &self.niri, r).as_str().unwrap_or("").to_string())); Do::Nothing }
@@ -1321,6 +1323,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let (sx, sw) = (PAD, SIDE - PAD);
     Painter::pill(&mut pm, sx * s, top * s, sw * s, (hl - top - PAD) * s, 18.0 * s, alpha(card, 1.0));
     let side_h = hl - top - PAD;
+    // (the list scrolls inside its card: what's above and below is kept, and put back after)
+    let side_out = crate::draw::Outside::keep(&pm, (top + 3.0) * s, (top + side_h - 3.0) * s);
     let mut y = top + 14.0 - st.side_scroll;
     // you: your name and the version
     let me = crate::lock::user();
@@ -1395,12 +1399,15 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         }
     }
     st.max_side = (y + st.side_scroll - (top + side_h) + 14.0).max(0.0);
+    side_out.back(&mut pm, 0.0, SIDE * s);
 
     // ── the page ──
     let (px0, pw) = (SIDE + 8.0, wl - SIDE - 8.0 - PAD);
     let mut y = top - st.scroll;
     let page_bottom = hl - PAD;
     let in_view = |y: f32, h: f32| y + h > top && y < page_bottom;
+    // (the page scrolls between the title and the window's edge: a row half out never shows over them)
+    let page_out = crate::draw::Outside::keep(&pm, top * s, page_bottom * s);
     if st.searching || !st.query.is_empty() {
         p.text_k(&mut pm, &format!("{} found", st.results.len()), (px0 + 8.0) * s, (y + 16.0) * s, 13.0 * s, sub, 0);
         y += 34.0;
@@ -1417,6 +1424,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             y += 62.0;
         }
         st.max_scroll = (y + st.scroll - page_bottom + 10.0).max(0.0);
+        page_out.back(&mut pm, 0.0, wl * s);
         finish(&mut pm, progress);
         return hits;
     }
@@ -1644,6 +1652,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         y += rh + 6.0;
     }
     st.max_scroll = (y + st.scroll - page_bottom + 10.0).max(0.0);
+    page_out.back(&mut pm, 0.0, wl * s);
     // a choice's list, over the rows
     if let Some((i, x, py)) = popup_at {
         if let Some(opts) = st.rows.get(i).and_then(|r| opts_of(&r.ctl)) {

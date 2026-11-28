@@ -315,8 +315,23 @@ pub fn folder() -> String {
     if let Some(r) = d.strip_prefix('~') { format!("{home}{r}") } else { d }
 }
 
-/// a file opened in the editor (Satty or Swappy), saved next to the screenshots
-pub fn edit_file(path: String) {
+/// a screenshot done: for its card in the corner (shotprev.rs)
+pub struct Done { pub file: String, pub screen: String, pub saved: bool, pub thumb: Option<Pixmap> }
+/// where a finished shot is told to the shell (set at its start)
+pub static DONE: std::sync::OnceLock<std::sync::Mutex<calloop::channel::Sender<Done>>> = std::sync::OnceLock::new();
+
+/// the picture small, for the card (640 × 360 at most, as the shell loaded it)
+fn thumb(shot: &Pixmap) -> Option<Pixmap> {
+    let k = (640.0 / shot.width() as f32).min(360.0 / shot.height() as f32).min(1.0);
+    let (w, h) = (((shot.width() as f32 * k).round() as u32).max(1), ((shot.height() as f32 * k).round() as u32).max(1));
+    let mut out = Pixmap::new(w, h)?;
+    out.draw_pixmap(0, 0, shot.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, tiny_skia::Transform::from_scale(k, k), None);
+    Some(out)
+}
+
+/// a file opened in the editor (Satty or Swappy), saved where `out` says (a saved shot: over
+/// itself), else next to the screenshots
+pub fn edit_file(path: String, out: Option<String>) {
     std::thread::spawn(move || {
         let v = crate::prefs::load();
         let ed = v["capture"]["editor"].as_str().unwrap_or("builtin").to_string();
@@ -324,7 +339,7 @@ pub fn edit_file(path: String) {
         let dir = folder();
         let _ = std::fs::create_dir_all(&dir);
         let date = Command::new("date").arg("+%Y%m%d_%H%M%S").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
-        let out = format!("{dir}/Screenshot_{date}_edited.png");
+        let out = out.unwrap_or_else(|| format!("{dir}/Screenshot_{date}_edited.png"));
         let _ = if ed == "satty" { Command::new("satty").args(["--filename", &path, "--output-filename", &out, "--copy-command", "wl-copy", "--early-exit"]).status() }
             else { Command::new("swappy").args(["-f", &path, "-o", &out]).status() };
     });
@@ -332,9 +347,20 @@ pub fn edit_file(path: String) {
 
 /// what's done with the picture: saved (as png, or the format set: magick), copied, edited (Satty
 /// or Swappy), its text or QR code read and copied. On a thread; said by notification
-pub fn finish(shot: Pixmap, action: Hit) {
+pub fn finish(shot: Pixmap, action: Hit, screen: String) {
     std::thread::spawn(move || {
         let run_dir = crate::secure::runtime_dir();
+        // (yesterday's shots go: a copied one is kept a day for its card and for pins)
+        if let Ok(rd) = std::fs::read_dir(&run_dir) {
+            for e in rd.flatten() {
+                if e.file_name().to_string_lossy().starts_with("monolith-shot-") && e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a.as_secs() > 86400) { let _ = std::fs::remove_file(e.path()); }
+            }
+        }
+        let preview = crate::shotprev::on();
+        // the card in the corner (Settings → Screenshots → Preview), or a notification
+        let card = |file: &str, saved: bool, shot: &Pixmap| {
+            if let Some(tx) = DONE.get() { if let Ok(tx) = tx.lock() { let _ = tx.send(Done { file: file.to_string(), screen: screen.clone(), saved, thumb: thumb(shot) }); } }
+        };
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
         let tmp = run_dir.join(format!("monolith-shot-{stamp}.png"));
         let Ok(png) = shot.encode_png() else { return };
@@ -356,10 +382,12 @@ pub fn finish(shot: Pixmap, action: Hit) {
                 if ok {
                     if copy_on_save { copy(&t); }
                     let home = std::env::var("HOME").unwrap_or_default();
-                    notify("Screenshot saved", &format!("{}In {}", if copy_on_save { "Copied too. " } else { "" }, dir.replacen(&home, "~", 1)), &out);
+                    if preview { card(&out, true, &shot); }
+                    else { notify("Screenshot saved", &format!("{}In {}", if copy_on_save { "Copied too. " } else { "" }, dir.replacen(&home, "~", 1)), &out); }
                 } else { notify("Couldn't save the screenshot", &dir, "dialog-error"); }
             }
-            Hit::Copy => { copy(&t); notify("Screenshot copied", "", &t); }
+            // (its file's kept: the card edits, pins and copies it)
+            Hit::Copy => { copy(&t); if preview { card(&t, false, &shot); return; } notify("Screenshot copied", "", &t); }
             Hit::Edit => {
                 let _ = std::fs::create_dir_all(&dir);
                 let ed = v["capture"]["editor"].as_str().unwrap_or("builtin").to_string();

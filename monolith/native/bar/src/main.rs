@@ -11,6 +11,7 @@ mod appimages;
 mod bright;
 mod capture;
 mod pin;
+mod shotprev;
 mod toolspage;
 mod welcome;
 mod widedit;
@@ -257,9 +258,19 @@ struct Panel {
     /// a change on it while open fades in (draw::Fade); another frame wanted for that
     fade: draw::Fade,
     more: bool,
+    /// how it takes the keyboard (given up while a screenshot's being taken over it, then taken back)
+    keys: KeyboardInteractivity,
 }
 
 impl Panel {
+    /// the keyboard let go (a screenshot over it) or taken back
+    fn hold_keys(&self, on: bool) {
+        // (taken back for good: a menu that takes the keyboard when it's clicked isn't given it back
+        // by the compositor once the capture's gone, and Escape did nothing)
+        let back = if self.keys == KeyboardInteractivity::None { KeyboardInteractivity::None } else { KeyboardInteractivity::Exclusive };
+        self.layer.set_keyboard_interactivity(if on { back } else { KeyboardInteractivity::None });
+        self.layer.commit();
+    }
     /// how far through its opening (or closing: true) it is, by the clock (0..1)
     fn lin(&self) -> (f32, bool) {
         let (i, o) = self.timing;
@@ -328,6 +339,11 @@ struct PinWin { img: tiny_skia::Pixmap, output: wl_output::WlOutput, x: i32, y: 
     /// last click (double-click)
     grab: Option<(f64, f64, bool)>, last: Option<Instant>,
     layer: LayerSurface, pool: Option<SlotPool>, configured: bool, scale: i32, hits: Vec<(f32, f32, f32, f32, pin::Hit)> }
+
+/// the card after a screenshot (shotprev.rs): its file and whether that was saved, its picture small,
+/// since when its time runs (the pointer on it holds it), when it began to show and to go
+struct ShotWin { file: String, saved: bool, img: Option<tiny_skia::Pixmap>, output: wl_output::WlOutput, layer: LayerSurface, pool: Option<SlotPool>, scale: i32, configured: bool,
+    hits: Vec<(f32, f32, f32, f32, shotprev::Hit)>, hover: Option<shotprev::Hit>, over: bool, since: Instant, stay: f32, shown: Instant, closing: Option<Instant> }
 
 /// the welcome tour (welcome.rs), full screen on the focused monitor
 struct WelcomeWin { tour: welcome::Tour, output: wl_output::WlOutput, layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32), scale: i32, configured: bool, hits: Vec<(f32, f32, f32, f32, welcome::Hit)>, hover: Option<welcome::Hit> }
@@ -557,6 +573,7 @@ struct App {
     welcome_resume: bool,
     welcome_checked: bool,
     pins: Vec<PinWin>,
+    shot_prev: Option<ShotWin>,
     widedit: Option<WEditWin>,
     /// workspace switching: each screen's workspace, the wallpapers kept for it, what's playing
     ws_seen: wsfx::Seen,
@@ -859,6 +876,7 @@ fn main() {
         welcome_resume: false,
         welcome_checked: false,
         pins: Vec::new(),
+        shot_prev: None,
         widedit: None,
         ws_seen: Default::default(),
         ws_covers: Default::default(),
@@ -1079,6 +1097,13 @@ fn main() {
         if let channel::Event::Msg((id, px)) = e { if app.alt_win.is_some() { app.alt_thumbs.insert(id, px); app.draw_alt(); } }
     }).expect("alt+tab picture source");
 
+    // a screenshot done: its card in the corner
+    let (prev_tx, prev_rx) = channel::channel::<capture::Done>();
+    let _ = capture::DONE.set(std::sync::Mutex::new(prev_tx));
+    ev.handle().insert_source(prev_rx, |e, _, app: &mut App| {
+        if let channel::Event::Msg(d) = e { app.show_shot(d); }
+    }).expect("screenshot preview source");
+
     ev.handle().insert_source(wall_rx, |e, _, app: &mut App| {
         if let channel::Event::Msg((name, path, w, h, px)) = e { app.show_wall(&name, path, w, h, px); }
     }).expect("wallpaper source");
@@ -1156,7 +1181,7 @@ fn main() {
         if let channel::Event::Msg(m) = e {
             if let Ipc::Lock = m { app.lock_now(); return; }
             if let Ipc::PinFile(f) = &m { app.pin_file(f); return; }
-            if let Ipc::EditFile(f) = &m { if std::path::Path::new(f).is_file() { capture::edit_file(f.clone()); } return; }
+            if let Ipc::EditFile(f) = &m { if std::path::Path::new(f).is_file() { capture::edit_file(f.clone(), None); } return; }
             if let Ipc::Record = m { app.toggle_recording(); return; }
             if let Ipc::Timer(min) = m { app.start_timer(min); return; }
             if let Ipc::DeskPreview(r) = m { app.hypr_preview(r); return; }
@@ -2128,7 +2153,7 @@ impl App {
         let blur = self.blur.as_ref().map(|m| m.get_background_effect(panel.wl_surface(), &qh, ()));
         panel.commit();
         let pool = SlotPool::new((size.0 * size.1 * 4) as usize * (scale * scale) as usize + 64, &self.shm).expect("panel pool");
-        Panel { output: output.clone(), layer: panel, cover, viewport, blur, pool, scale, size, configured: false, opened: Instant::now(), closing: None, still: None, anim: draw::menu_anim(), timing: draw::menu_timing(), blur_r: 24, blur_state: 2, fade: Default::default(), more: false }
+        Panel { output: output.clone(), layer: panel, cover, viewport, blur, pool, scale, size, configured: false, opened: Instant::now(), closing: None, still: None, anim: draw::menu_anim(), timing: draw::menu_timing(), blur_r: 24, blur_state: 2, fade: Default::default(), more: false, keys }
     }
 
     // ── the hub ──
@@ -3669,6 +3694,86 @@ impl App {
         self.add_pin(img, &o, None, w, h);
     }
 
+    // ── the card after a screenshot ──
+
+    fn show_shot(&mut self, d: capture::Done) {
+        let Some(out) = self.bars.iter().find(|b| b.name == d.screen).or_else(|| self.bars.first()).map(|b| (b.output.clone(), b.scale)) else { return };
+        // (one already there, on that screen: the new picture in it, its time again)
+        if let Some(w) = self.shot_prev.as_mut().filter(|w| w.output == out.0) {
+            w.file = d.file; w.saved = d.saved; w.img = d.thumb; w.since = Instant::now(); w.stay = shotprev::stay();
+            if w.closing.take().is_some() { w.shown = Instant::now(); }
+            self.draw_shot();
+            return;
+        }
+        let (right, top) = shotprev::corner();
+        let surface = self.compositor.create_surface(&self.qh);
+        let layer = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Overlay, Some("monolith-shot-preview"), Some(&out.0));
+        layer.set_anchor((if top { Anchor::TOP } else { Anchor::BOTTOM }) | (if right { Anchor::RIGHT } else { Anchor::LEFT }));
+        layer.set_exclusive_zone(-1);
+        layer.set_margin(64, 24, 24, 24);
+        layer.set_size(shotprev::W, shotprev::H);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        layer.commit();
+        self.shot_prev = Some(ShotWin { file: d.file, saved: d.saved, img: d.thumb, output: out.0, layer, pool: None, scale: out.1, configured: false, hits: Vec::new(), hover: None, over: false,
+            since: Instant::now(), stay: shotprev::stay(), shown: Instant::now(), closing: None });
+    }
+
+    fn draw_shot(&mut self) {
+        let Some(w) = &mut self.shot_prev else { return };
+        if !w.configured { return; }
+        let speed = draw::anim_speed();
+        let (tin, tout) = if speed > 0.0 { (320.0 / speed, 260.0 / speed) } else { (0.0, 0.0) };
+        // its time: held while the pointer's on it, run out: it goes
+        let remain = if w.over { 1.0 } else { 1.0 - w.since.elapsed().as_secs_f32() / w.stay };
+        if remain <= 0.0 && w.closing.is_none() { w.closing = Some(Instant::now()); }
+        let see = match w.closing {
+            Some(t) => { let k = if tout > 0.0 { t.elapsed().as_secs_f32() * 1000.0 / tout } else { 1.0 }; if k >= 1.0 { self.shot_prev = None; return; } 1.0 - draw::curve(draw::EXIT, k) }
+            None => if tin > 0.0 { draw::curve(draw::ENTER, (w.shown.elapsed().as_secs_f32() * 1000.0 / tin).min(1.0)) } else { 1.0 },
+        };
+        let (bw, bh) = (shotprev::W as i32 * w.scale, shotprev::H as i32 * w.scale);
+        if w.pool.is_none() { w.pool = SlotPool::new((bw * bh * 4) as usize * 2, &self.shm).ok(); }
+        let Some(pool) = &mut w.pool else { return };
+        let Ok((buffer, canvas)) = pool.create_buffer(bw, bh, bw * 4, wl_shm::Format::Argb8888) else { return };
+        w.hits = shotprev::paint(&mut self.painter, canvas, bw as u32, bh as u32, w.scale as f32, w.img.as_ref(), w.saved, see, remain, w.hover);
+        let s = w.layer.wl_surface();
+        s.set_buffer_scale(w.scale);
+        s.damage_buffer(0, 0, bw, bh);
+        // (its line runs out and it fades: a frame after this one, as long as it's there)
+        s.frame(&self.qh, FrameCallbackData(s.clone()));
+        if buffer.attach_to(s).is_ok() { w.layer.commit(); }
+    }
+
+    fn shot_pointer(&mut self, e: &PointerEvent) {
+        let Some(w) = &mut self.shot_prev else { return };
+        let (x, y) = (e.position.0 as f32, e.position.1 as f32);
+        let hit = w.hits.iter().find(|h| x >= h.0 && x <= h.0 + h.2 && y >= h.1 && y <= h.1 + h.3).map(|h| h.4);
+        match e.kind {
+            PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => { w.over = true; w.hover = hit; }
+            // (the pointer gone from it: its time again, from the start)
+            PointerEventKind::Leave { .. } => { w.over = false; w.hover = None; w.since = Instant::now(); }
+            PointerEventKind::Release { button: 0x110, .. } => {
+                let Some(h) = hit else { return };
+                if w.closing.is_some() { return; }
+                sounds::play("click");
+                let (file, saved, out, scale) = (w.file.clone(), w.saved, w.output.clone(), w.scale);
+                // (Delete stays for a moment on the old shell too: the card goes with its file)
+                w.closing = Some(Instant::now());
+                match h {
+                    shotprev::Hit::Picture | shotprev::Hit::Edit => capture::edit_file(file.clone(), if saved { Some(file) } else { None }),
+                    shotprev::Hit::Pin => {
+                        if let Some(img) = wall::decode(&std::path::PathBuf::from(&file)) {
+                            let (pw, ph) = (img.width() as f32 / scale as f32, img.height() as f32 / scale as f32);
+                            self.add_pin(img, &out, None, pw, ph);
+                        }
+                    }
+                    shotprev::Hit::Close => {}
+                    other => shotprev::act(other, &file),
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn draw_pin(&mut self, i: usize) {
         let _prof = prof::Span::new("draw_pin");
         let Some(pw) = self.pins.get_mut(i) else { return };
@@ -3703,7 +3808,7 @@ impl App {
                     Some(pin::Hit::Copy) => { if let Ok(png) = pw.img.encode_png() { std::thread::spawn(move || { if let Ok(mut c) = std::process::Command::new("wl-copy").args(["--type", "image/png"]).stdin(std::process::Stdio::piped()).spawn() { use std::io::Write; if let Some(si) = c.stdin.as_mut() { let _ = si.write_all(&png); } drop(c.stdin.take()); let _ = c.wait(); } }); } return; }
                     Some(pin::Hit::Edit) => {
                         let f = crate::secure::runtime_dir().join(format!("monolith-pin-{}.png", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)));
-                        if let Ok(png) = pw.img.encode_png() { if crate::secure::write_private(&f, &png) { capture::edit_file(f.to_string_lossy().to_string()); } }
+                        if let Ok(png) = pw.img.encode_png() { if crate::secure::write_private(&f, &png) { capture::edit_file(f.to_string_lossy().to_string(), None); } }
                         return;
                     }
                     _ => {}
@@ -3744,19 +3849,15 @@ impl App {
     /// every screen frozen, then the menu over them all (the focused one takes the keys)
     fn start_capture(&mut self, video: bool, screen: bool, edit: bool) {
         if self.capture.is_some() { return; }
-        self.close_hub(); self.close_launcher(); self.close_settings(); self.close_appimages();
         let screens: Vec<(String, (u32, u32), (i32, i32))> = self.bars.iter().filter_map(|b| {
             let i = self.outputs.info(&b.output)?;
             let (w, h) = i.logical_size?;
             Some((b.name.clone(), (w as u32, h as u32), i.logical_position.unwrap_or((0, 0))))
         }).collect();
         let frozen = capture::freeze(&screens);
-        // (the menus that were open are in the picture now: gone at once, not fading out under the
-        // capture and holding the keyboard meanwhile)
-        if let Some(mut l) = self.launcher.take() { l.p.gone(); self.painter.emoji_font(false); }
-        if let Some(mut h) = self.hub.take() { h.p.gone(); }
-        if let Some(mut w) = self.settings_win.take() { w.p.gone(); }
-        if let Some(mut pk) = self.picker.take() { pk.p.gone(); }
+        // (open menus stay open and are in the picture, as the shell did it: a screenshot of a menu
+        // is often the point. They let the keyboard go while the capture's over them)
+        self.menus_keys(false);
         if frozen.is_empty() { let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Couldn't take a screenshot", "grim didn't work"]).spawn(); return; }
         let focused = self.focused_output().and_then(|o| self.bars.iter().find(|b| b.output == o).map(|b| b.name.clone())).unwrap_or_default();
         let mut surfs = Vec::new();
@@ -3775,6 +3876,15 @@ impl App {
         let mut cap = capture::Cap { frozen, screen: String::new(), sel: None, kind: if video { capture::Kind::Video } else { capture::Kind::Photo }, mode: if screen { capture::Mode::Screen } else { capture::Mode::Region }, edit, drag: None, hover: None, focused: focused.clone(), tools: prefs::multi_on(&prefs::load(), "capture.tools") };
         if screen { cap.screen = focused; }
         self.capture = Some(CapWin { cap, surfs });
+    }
+
+    /// the open menus' hold on the keyboard: let go for a capture, taken back after
+    fn menus_keys(&mut self, on: bool) {
+        if let Some(x) = &self.hub { x.p.hold_keys(on); }
+        if let Some(x) = &self.launcher { x.p.hold_keys(on); }
+        if let Some(x) = &self.settings_win { x.p.hold_keys(on); }
+        if let Some(x) = &self.picker { x.p.hold_keys(on); }
+        if let Some(x) = &self.appimg_win { x.p.hold_keys(on); }
     }
 
     fn draw_capture(&mut self) {
@@ -3804,6 +3914,7 @@ impl App {
     /// the menu gone (its frozen screens let go)
     fn close_capture(&mut self) {
         self.capture = None;
+        self.menus_keys(true);
         #[cfg(target_env = "gnu")]
         unsafe { libc::malloc_trim(0); }
     }
@@ -3829,7 +3940,7 @@ impl App {
             if let Some((screen, a)) = at { if let Some(o) = self.bars.iter().find(|b| b.name == screen).map(|b| b.output.clone()) { self.add_pin(shot, &o, Some((a[0], a[1])), a[2], a[3]); } }
             return;
         }
-        capture::finish(shot, action);
+        capture::finish(shot, action, at.map(|a| a.0).unwrap_or_default());
     }
 
     fn press_capture(&mut self, hit: capture::Hit) {
@@ -5091,6 +5202,7 @@ impl App {
             if pk.dirty { self.draw_picker(); }
         }
         else if self.capture.as_ref().is_some_and(|c| c.surfs.iter().any(|f| f.layer.wl_surface() == surface)) { self.draw_capture(); }
+        else if self.shot_prev.as_ref().is_some_and(|w| w.layer.wl_surface() == surface) { self.draw_shot(); }
         else if let Some(i) = self.bars.iter().position(|b| b.layer.wl_surface() == surface) {
             // (arranging with nothing sliding: the wiggle alone, 30 frames a second is plenty)
             let was = std::mem::take(&mut self.bars[i].frame_asked);
@@ -5238,6 +5350,7 @@ impl LayerShellHandler for App {
         if self.picker.as_ref().is_some_and(|p| &p.p.layer == layer || &p.p.cover == layer) { self.picker = None; }
         if self.settings_win.as_ref().is_some_and(|w| &w.p.layer == layer || &w.p.cover == layer) { self.settings_win = None; }
         if self.appimg_win.as_ref().is_some_and(|w| &w.p.layer == layer || &w.p.cover == layer) { self.appimg_win = None; }
+        if self.shot_prev.as_ref().is_some_and(|w| &w.layer == layer) { self.shot_prev = None; }
     }
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface, c: LayerSurfaceConfigure, _: u32) {
         if let Some(i) = self.bars.iter().position(|b| b.edge.as_ref() == Some(layer)) {
@@ -5308,6 +5421,7 @@ impl LayerShellHandler for App {
         if let Some(aw) = self.alt_win.as_mut().filter(|a| &a.layer == layer) { aw.configured = true; self.draw_alt(); return; }
         if let Some(w) = self.welcome.as_mut().filter(|w| &w.layer == layer) { w.size = c.new_size; w.configured = true; self.draw_welcome(); return; }
         if let Some(i) = self.pins.iter().position(|p| &p.layer == layer) { self.pins[i].configured = true; self.draw_pin(i); return; }
+        if let Some(w) = self.shot_prev.as_mut().filter(|w| &w.layer == layer) { w.configured = true; self.draw_shot(); return; }
         if let Some(a) = self.ws_anims.iter_mut().find(|a| &a.layer == layer) { a.size = c.new_size; a.configured = true; self.draw_ws(); return; }
         if let Some(we) = &mut self.widedit {
             if let Some(sf) = we.surfs.iter_mut().find(|sf| &sf.layer == layer) { sf.size = c.new_size; sf.configured = true; self.draw_widedit(); return; }
@@ -5491,6 +5605,7 @@ impl PointerHandler for App {
                 continue;
             }
             if let Some(i) = self.pins.iter().position(|p| p.layer.wl_surface().id() == id) { self.pin_pointer(i, e); continue; }
+            if self.shot_prev.as_ref().is_some_and(|w| w.layer.wl_surface().id() == id) { self.shot_pointer(e); continue; }
             if let Some(i) = self.widedit.as_ref().and_then(|c| c.surfs.iter().position(|sf| sf.layer.wl_surface().id() == id)) {
                 self.widedit_pointer(i, e);
                 continue;

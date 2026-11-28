@@ -438,6 +438,32 @@ pub fn frame_line(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, thick: f32
     }
 }
 
+/// what's above and below a list that scrolls, kept while the list is drawn and put back after:
+/// a row half out of its list never shows over what's around it (a clip, for everything drawn)
+pub struct Outside { y0: usize, y1: usize, top: Vec<u8>, bottom: Vec<u8> }
+
+impl Outside {
+    /// the canvas's rows above `y0` and from `y1` down (pixels), as they are now
+    pub fn keep(pm: &PixmapMut, y0: f32, y1: f32) -> Outside {
+        let (w, h) = (pm.width() as usize, pm.height() as usize);
+        let (y0, y1) = ((y0.round().max(0.0) as usize).min(h), (y1.round().max(0.0) as usize).min(h));
+        let d = pm.as_ref();
+        let d = d.data();
+        Outside { y0, y1, top: d[..y0 * w * 4].to_vec(), bottom: d[y1 * w * 4..].to_vec() }
+    }
+    /// put back (only between `x0` and `x1`: what else was drawn beside the list since stays)
+    pub fn back(&self, pm: &mut PixmapMut, x0: f32, x1: f32) {
+        let (w, h) = (pm.width() as usize, pm.height() as usize);
+        let (a, b) = ((x0.floor().max(0.0) as usize).min(w), (x1.ceil().max(0.0) as usize).min(w));
+        if a >= b { return; }
+        let d = pm.data_mut();
+        for y in (0..self.y0).chain(self.y1..h) {
+            let src = if y < self.y0 { &self.top[y * w * 4..] } else { &self.bottom[(y - self.y1) * w * 4..] };
+            d[(y * w + a) * 4..(y * w + b) * 4].copy_from_slice(&src[a * 4..b * 4]);
+        }
+    }
+}
+
 // ── motion, as the shell had it (core/Theme.qml): every curve and length from here ──
 /// coming in: fast out with a long settle
 pub const ENTER: [f32; 4] = [0.05, 0.7, 0.1, 1.0];
