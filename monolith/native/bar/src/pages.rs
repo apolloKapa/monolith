@@ -566,6 +566,28 @@ fn stage_fill(p: &Painter, v: &Value) -> tiny_skia::Color { if palette_name(v) !
 #[derive(Clone, Copy)]
 struct Swing { p: f32, v: f32, target: f32, last: Option<std::time::Instant>, turned: Option<std::time::Instant> }
 
+// ── Bar → Layout & modules: the live preview (BarPreview.qml) ──
+
+/// the bar as it's drawn now, at `scale` (kept until the settings or the colours change): (its picture, its width in px)
+fn bar_picture(p: &mut Painter, v: &Value, screen_w: f64, scale: f32) -> Option<tiny_skia::Pixmap> {
+    use std::cell::RefCell;
+    thread_local! { static KEPT: RefCell<Vec<(String, Option<tiny_skia::Pixmap>)>> = const { RefCell::new(Vec::new()) }; }
+    let key = format!("{}|{screen_w}|{scale}|{}", v["bar"], p.colors.text_hex);
+    if let Some(x) = KEPT.with(|k| k.borrow().iter().find(|x| x.0 == key).map(|x| x.1.clone())) { return x; }
+    let spec = crate::island::Spec::of(v);
+    let d = crate::island::Data::sample();
+    let content = crate::island::content_width(p, &spec, &d, &[]);
+    let (w, h) = (((spec.width(screen_w, content) as f32) * scale).round() as u32, ((spec.height as f32) * scale).round() as u32);
+    let pic = if w == 0 || h == 0 { None } else {
+        let mut canvas = vec![0u8; (w * h * 4) as usize];
+        let levels = [0.3, 0.6, 0.9, 0.5, 0.7, 0.4, 0.8, 0.35, 0.55, 0.75, 0.45, 0.65];
+        crate::island::paint(p, &mut canvas, w, h, scale, &spec, &d, &[], &levels);
+        tiny_skia::Pixmap::from_vec(canvas, tiny_skia::IntSize::from_wh(w, h)?)
+    };
+    KEPT.with(|k| { let mut k = k.borrow_mut(); if k.len() >= 4 { k.remove(0); } k.push((key, pic.clone())); });
+    pic
+}
+
 // ── Mini bars (MiniBars.qml): a card for each ──
 
 /// where a card's own controls sit, from its top: (its height, the place picker, When it shows, Size, Windows keep clear)
@@ -922,6 +944,116 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             let t = format!("How workspaces move when you switch between them. Point at the preview to play it.{} Glitch: the workspaces slide as usual with a neon scan line sweeping over them the same way (the Cyberpunk style picks it). A style with an effect of its own (Fjord's frost, Doodle's pencil…) has that here too, and picking the style picks it.",
                 if crate::hypr::here() { "" } else { " niri itself only slides workspaces up and down, so the others are drawn by Monolith over your wallpaper: Fade (the new workspace fades in), Slide and fade (it fades in as niri slides it) and Slide sideways (it's uncovered from one side to the other; the old workspace can't be shown leaving). niri's other animations are in Speeds & windows." });
             return part(p, pm, &format!("text:{t}"), x, y, w, s, st, hits);
+        }
+        // "Style", and Back to default once another than Island is picked
+        "bar:stylehead" => {
+            let set = st.v["bar"]["style"].as_str().is_some_and(|x| !x.is_empty() && x != "island");
+            let mut pm = pm;
+            let (_, _, highest, text, _, accent) = tones(p);
+            if let Some(pm) = pm.as_deref_mut() { p.text_k(pm, "Style", (x + 6.0) * s, (y + 13.0) * s, 13.0 * s, text, 5); }
+            if set {
+                let hit = Hit::Set("act", "bar.style.reset");
+                let lw = p.width("Back to default", 11.0 * s) / s;
+                let (bx, bw) = (x + 6.0 + p.width_k("Style", 13.0 * s, 5) / s + 10.0, lw + 34.0);
+                if let Some(pm) = pm.as_deref_mut() {
+                    if st.hover.as_ref() == Some(&hit) { Painter::pill(pm, bx * s, y * s, bw * s, 26.0 * s, 10.0 * s, highest); }
+                    crate::cc::glyph_f(p, pm, "settings_backup_restore", bx + 17.0 - 2.0 - 7.5 + 7.5, y + 13.0, 15.0, accent, s, false);
+                    p.text_k(pm, "Back to default", (bx + 17.0 + 9.0) * s, (y + 13.0) * s, 11.0 * s, accent, 0);
+                }
+                hits.push((bx, y, bw, 26.0, hit));
+            }
+            return Some(26.0);
+        }
+        // the bar as it is, on a little monitor with your wallpaper and at its real size under it
+        "bar:preview" => {
+            let (sw, sh) = screens().first().map(|x| (x.1.max(1) as f32, x.2.max(1) as f32)).unwrap_or((1920.0, 1080.0));
+            let spec = crate::island::Spec::of(&st.v);
+            let ih = spec.height as f32;
+            let bezel = 7.0;
+            let inner_w = (w - 48.0).min((250.0 * sw / sh).round());
+            let (mw, mh) = (inner_w + 2.0 * bezel, (inner_w * sh / sw).round() + 2.0 * bezel);
+            let close_h = ih + 40.0;
+            let total = 18.0 + mh + 19.0 + 14.0 + close_h + 6.0 + 14.0 + 12.0;
+            if let Some(pm) = pm {
+                let (container, high, _, text, sub, accent) = tones(p);
+                let (ow, oc) = crate::draw::outline(text, accent);
+                crate::prefs::boxed(pm, x, y, w, total, 24.0, container, ow, oc, s);
+                // the monitor
+                let (mx, my) = (x + (w - mw) / 2.0, y + 18.0);
+                rrect(pm, mx * s, my * s, mw * s, mh * s, 23.5 * s, crate::draw::c(0x0c, 0x0c, 0x10, 255));
+                let (bx, by, bw, bh) = (mx + bezel, my + bezel, mw - 2.0 * bezel, mh - 2.0 * bezel);
+                let k = bw / sw;
+                let wall = crate::wall::still_of(&word(&st.v, "wallpaper.path", ""));
+                let (tw, th) = ((bw * s).round() as u32, (bh * s).round() as u32);
+                if let Some(mut tmp) = tiny_skia::Pixmap::new(tw.max(1), th.max(1)) {
+                    tmp.fill(container);
+                    if let Some(pic) = picture(&wall, tw.max(1), th.max(1)) { tmp.draw_pixmap(0, 0, pic.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None); }
+                    let mut t = tmp.as_mut();
+                    let bottom = spec.bottom;
+                    let margin = spec.margin as f32;
+                    let bar_room = (ih + 2.0 * margin) * k;
+                    let (top_room, bottom_room) = if bottom { (0.0, bar_room) } else { (bar_room, 0.0) };
+                    let dock_on = on(&st.v, "dock.enabled", true) && word(&st.v, "dock.position", "bottom") == "bottom";
+                    let lowest = stage_fill(p, &st.v);
+                    for (fx_, fw_) in [(0.03f32, 0.6f32), (0.65, 0.32)] {
+                        let (wx, wy, ww) = (bw * fx_, top_room + 8.0, bw * fw_);
+                        let wh = bh - wy - bottom_room - if dock_on && !bottom { 26.0 } else { 10.0 };
+                        crate::prefs::boxed(&mut t, wx, wy, ww, wh, (12.0 * k).max(4.0), fade(lowest, 0.9), 1.0, fade(text, 0.12), s);
+                        for (i, c) in [(0xffu8, 0x61u8, 0x59u8), (0xff, 0xbd, 0x2e), (0x28, 0xc9, 0x41)].iter().enumerate() { rrect(&mut t, (wx + 7.0 + i as f32 * 8.0) * s, (wy + 6.0) * s, 5.0 * s, 5.0 * s, 2.5 * s, fade(crate::draw::c(c.0, c.1, c.2, 255), 0.85)); }
+                        for i in 0..5 {
+                            let lw = (if i == 0 { 0.45 } else if i % 2 == 1 { 0.7 } else { 0.55 }) * (ww - 16.0);
+                            rrect(&mut t, (wx + 8.0) * s, (wy + 18.0 + i as f32 * 8.0 + if i > 0 { 2.0 } else { 0.0 }) * s, lw * s, (if i == 0 { 5.0 } else { 3.0 }) * s, 1.5 * s, fade(if i == 0 { accent } else { text }, if i == 0 { 0.7 } else { 0.2 }));
+                        }
+                    }
+                    if dock_on && !bottom {
+                        let dw = 7.0 * 8.0 + 6.0 * 3.0 + 8.0;
+                        let dy = bh - 4.0 - num(&st.v, "dock.margin", 12.0) as f32 * k - 14.0;
+                        crate::prefs::boxed(&mut t, (bw - dw) / 2.0, dy, dw, 14.0, 7.0, fade(p.colors.card(), (num(&st.v, "dock.opacity", 1.0) as f32).max(0.35)), 1.0, fade(text, 0.1), s);
+                        for i in 0..7 { rrect(&mut t, ((bw - dw) / 2.0 + 4.0 + i as f32 * 11.0) * s, (dy + 3.0) * s, 8.0 * s, 8.0 * s, 4.0 * s, fade(if i == 2 { accent } else { text }, if i == 2 { 0.9 } else { 0.35 })); }
+                    }
+                    // (the bar itself, as small as the screen is)
+                    if let Some(bar) = bar_picture(p, &st.v, sw as f64, s * k) {
+                        let bxp = ((tw as f32 - bar.width() as f32) / 2.0).round() as i32;
+                        let byp = if bottom { (th as f32 - (ih + margin) * k * s).round() as i32 } else { (margin * k * s).round() as i32 };
+                        t.draw_pixmap(bxp, byp, bar.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+                    }
+                    let show = word(&st.v, "bar.show", "always");
+                    if show != "always" {
+                        let label = if show == "dodge" { "Steps aside while a window is where it sits" } else { "Hides until the pointer reaches the edge" };
+                        let lw = p.width(label, 10.0 * s) / s + 16.0;
+                        Painter::pill(&mut t, (bw - 8.0 - lw) * s, (bh - 8.0 - 22.0) * s, lw * s, 22.0 * s, 11.0 * s, fade(p.colors.frame(), 0.85));
+                        p.text_k(&mut t, label, (bw - 8.0 - lw + 8.0) * s, (bh - 8.0 - 11.0) * s, 10.0 * s, text, 0);
+                    }
+                    blit_round(pm, &tmp, (bx * s).round(), (by * s).round(), 18.0 * s);
+                }
+                // its stand
+                let sx = x + w / 2.0;
+                rrect(pm, (sx - 17.0) * s, (my + mh) * s, 34.0 * s, 14.0 * s, 0.0, crate::draw::c(0x12, 0x12, 0x18, 255));
+                rrect(pm, (sx - 48.0) * s, (my + mh + 14.0) * s, 96.0 * s, 5.0 * s, 2.5 * s, crate::draw::c(0x1c, 0x1c, 0x24, 255));
+                // the bar at its real size, on a strip of the wallpaper
+                let (cx, cy, cw) = (x + 12.0, my + mh + 19.0 + 14.0, w - 24.0);
+                let (tw, th) = ((cw * s).round() as u32, (close_h * s).round() as u32);
+                if let Some(mut tmp) = tiny_skia::Pixmap::new(tw.max(1), th.max(1)) {
+                    tmp.fill(high);
+                    // (the wallpaper as wide as the strip: its top, or its bottom under a bar at the bottom)
+                    let full_h = ((cw * sh / sw) * s).round() as u32;
+                    if let Some(pic) = picture(&wall, tw.max(1), full_h.max(1)) { tmp.draw_pixmap(0, if spec.bottom { th as i32 - full_h as i32 } else { 0 }, pic.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None); }
+                    let mut t = tmp.as_mut();
+                    if let Some(bar) = bar_picture(p, &st.v, sw as f64, s) {
+                        let fit = if bar.width() as f32 > (cw - 16.0) * s { (cw - 16.0) * s / bar.width() as f32 } else { 1.0 };
+                        let bxp = (tw as f32 - bar.width() as f32 * fit) / 2.0;
+                        let byp = (spec.margin as f32).min(12.0) * s;
+                        t.draw_pixmap(0, 0, bar.as_ref(), &tiny_skia::PixmapPaint { quality: if fit < 1.0 { tiny_skia::FilterQuality::Bilinear } else { tiny_skia::FilterQuality::Nearest }, ..Default::default() }, tiny_skia::Transform::from_scale(fit, fit).post_translate(bxp.round(), byp.round()), None);
+                    }
+                    let lw = p.width("Real size", 9.0 * s) / s + 12.0;
+                    Painter::pill(&mut t, 5.0 * s, (close_h - 5.0 - 16.0) * s, lw * s, 16.0 * s, 8.0 * s, fade(p.colors.frame(), 0.8));
+                    p.text_k(&mut t, "Real size", 11.0 * s, (close_h - 5.0 - 8.0) * s, 9.0 * s, sub, 0);
+                    blit_round(pm, &tmp, (cx * s).round(), (cy * s).round(), 20.0 * s);
+                }
+                crate::cc::glyph_f(p, pm, "visibility", cx + 7.0, cy + close_h + 6.0 + 7.0, 14.0, sub, s, false);
+                p.text_k(pm, "A live preview: it changes as you change the settings below", (cx + 20.0) * s, (cy + close_h + 6.0 + 7.0) * s, 10.0 * s, sub, 0);
+            }
+            return Some(total);
         }
         k if k.starts_with("mini:card:") => { let i: usize = k[10..].parse().unwrap_or(0); return Some(mini_card(p, pm, i, x, y, w, s, st, hits)); }
         // a paragraph in quiet type across the page (what a page is about)

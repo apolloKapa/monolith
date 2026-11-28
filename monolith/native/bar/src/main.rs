@@ -1027,7 +1027,13 @@ fn main() {
     let (page_tx, page_rx) = channel::channel::<()>();
     let _ = pages::REDRAW.set(page_tx);
     ev.handle().insert_source(page_rx, |e, _, app: &mut App| {
-        if let channel::Event::Msg(()) = e { if let Some(w) = &mut app.settings_win { w.st.refresh(); } app.draw_settings(); }
+        if let channel::Event::Msg(()) = e {
+            if let Some(w) = &mut app.settings_win { w.st.refresh(); }
+            app.draw_settings();
+            // (and once more a moment later: a frame asked for while one was on its way, or while the
+            // window was still opening, wasn't always drawn)
+            let _ = app.handle.insert_source(Timer::from_duration(Duration::from_millis(180)), |_, _, app: &mut App| { app.draw_settings(); TimeoutAction::Drop });
+        }
     }).expect("page source");
     ev.handle().insert_source(ping_rx, |e, _, app: &mut App| {
         if let channel::Event::Msg(v) = e { if let Some(h) = &mut app.hub { h.pings.push(v); if h.pings.len() > 24 { h.pings.remove(0); } app.draw_hub(); } }
@@ -4897,6 +4903,7 @@ impl App {
                 let out = self.settings_win.as_ref().map(|w| w.p.output.clone());
                 match a {
                     "updates.check" => self.updates.check_now(),
+                    "bar.style.reset" => { self.settings_do(prefs::Do::Unset("bar.shape")); self.settings_do(prefs::Do::Unset("bar.style")); return; }
                     "palette:wallpaper" => { self.settings_do(prefs::Do::Write("theme.palette", "wallpaper".into())); return; }
                     "palette:style" => { self.settings_do(prefs::Do::Write("theme.palette", "style".into())); return; }
                     "look.revert" => { self.settings_do(prefs::Do::Unset("theme.palette")); self.settings_do(prefs::Do::Unset("theme.style")); return; }

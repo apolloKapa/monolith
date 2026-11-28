@@ -60,6 +60,9 @@ pub fn rows() -> Vec<&'static Row> {
     let mut out: Vec<&'static Row> = Vec::new();
     let mut put = |r: Option<&'static Row>| if let Some(r) = r { out.push(r); };
     if desk { put(crate::prefs_data::ROWS.iter().chain(crate::prefs::CUSTOM.iter()).find(|r| r.page == "BarLayout" && r.title == "Desktop mode is on")); }
+    put(Some(bare("bar:preview")));
+    put(Some(head("Style and place")));
+    put(Some(bare("bar:stylehead")));
     put(Some(bare("barstyles")));
     put(have(if desk { "desktop.edge" } else { "bar.position" }));
     put(Some(head("When it shows")));
