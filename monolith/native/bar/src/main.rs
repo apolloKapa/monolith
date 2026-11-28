@@ -305,6 +305,8 @@ struct HubWin {
     /// Dynamic (How menus open): wanted for this opening or closing; the bar's module it came out
     /// of (it goes back into it); the journey's own surface while it lasts (dynmenu.rs)
     dyn_want: bool, dyn_from: Option<[f32; 4]>, dynm: Option<dynmenu::Dyn>,
+    /// what moves by itself on it (draw::Motion), what's held under the pointer
+    motion: std::cell::RefCell<draw::Motion>, pressed: Option<cc::Hit>,
     p: Panel, hits: Vec<(f32, f32, f32, f32, cc::Hit)>, hover: Option<cc::Hit>, drag: Option<(usize, f32)>, last_set: Instant, uptime: String,
     /// its tab, and what the others show (read when they open; the pings every 3 s while Monitor shows)
     tab: usize, clips: Vec<String>, info: Vec<(String, String)>, disks: Vec<(String, u64, u64)>, pings: Vec<f32>, ping_feed: Arc<AtomicBool>,
@@ -2190,7 +2192,7 @@ impl App {
             p.layer.commit();
             p
         } else { self.make_panel(output, "monolith-native-hub", Layer::Top, Anchor::empty(), (cc::W, cc::H), (0, 0), KeyboardInteractivity::OnDemand) };
-        self.hub = Some(HubWin { dyn_want: draw::menu_dynamic() && draw::animations_on() && !self.by_key, dyn_from: None, dynm: None, p, hits: Vec::new(), hover: None, drag: None, last_set: Instant::now() - Duration::from_secs(1), uptime: cc::uptime(),
+        self.hub = Some(HubWin { dyn_want: draw::menu_dynamic() && draw::animations_on() && !self.by_key, dyn_from: None, dynm: None, motion: Default::default(), pressed: None, p, hits: Vec::new(), hover: None, drag: None, last_set: Instant::now() - Duration::from_secs(1), uptime: cc::uptime(),
             tab: 0, clips: Vec::new(), info: Vec::new(), disks: Vec::new(), pings: Vec::new(), ping_feed: Arc::new(AtomicBool::new(false)), hold: None, hint: None, month: 0,
             net: netpage::State::default(), net_data: netpage::Data::default(), net_feed: Arc::new(AtomicBool::new(false)), net_hits: std::cell::RefCell::new(Vec::new()), net_hover: None,
             mp_tab: 0, mp_player: mediapage::Player::default(), mp_sound: sound::Data::default(), mp_eq: mediapage::Eq::default(), mp_out_open: false, mp_feed: Arc::new(AtomicBool::new(false)),
@@ -2276,11 +2278,13 @@ impl App {
         let mv = (h.tab == 6).then(|| mediapage::View { media: &self.media, pos: mpos.min(if self.media.len > 0.0 { self.media.len } else { f64::MAX }), art: self.media_art.as_ref().map(|a| &a.1),
             tone: h.mp_tone.as_ref().map_or(self.painter.colors.accent, |t| t.1), player: &h.mp_player, sound: &h.mp_sound, eq: &h.mp_eq, tab: h.mp_tab, lyrics: &self.lyrics, line: mline,
             levels: &self.levels, balance: mbal, out_open: h.mp_out_open, hover: h.mp_hover.as_ref() });
-        let view = cc::View { tools: (h.tab == 8).then_some((&h.tl, self.timer, &h.tl_notes[..], h.tl_hover, &h.tl_hits)), well: (h.tab == 7).then_some((&h.wb_data, h.wb_back, &self.app_names[..], h.wb_hover, &h.wb_hits)), media: mv.map(|m| (m, &h.mp_hits)), net: (h.tab == 5).then_some((&h.net_data, &h.net, &h.net_hits, h.net_hover.as_ref())), month: h.month, hold: level, hint, data: &self.hub_data, dnd: self.dnd, hover: h.hover, drag: h.drag, brightness: self.brightness.unwrap_or(0.5), avatar: self.avatar.as_ref(), user: &user, date: &date, uptime: &h.uptime, layout: &layout, tab: h.tab, extra, gaming: &gaming, awake: self.awake, night: nightlight::NightLight::enabled(), recording: self.recording.as_ref().map(|(_, t)| t.elapsed().as_secs()) };
+        let view = cc::View { motion: &h.motion, pressed: h.pressed, tools: (h.tab == 8).then_some((&h.tl, self.timer, &h.tl_notes[..], h.tl_hover, &h.tl_hits)), well: (h.tab == 7).then_some((&h.wb_data, h.wb_back, &self.app_names[..], h.wb_hover, &h.wb_hits)), media: mv.map(|m| (m, &h.mp_hits)), net: (h.tab == 5).then_some((&h.net_data, &h.net, &h.net_hits, h.net_hover.as_ref())), month: h.month, hold: level, hint, data: &self.hub_data, dnd: self.dnd, hover: h.hover, drag: h.drag, brightness: self.brightness.unwrap_or(0.5), avatar: self.avatar.as_ref(), user: &user, date: &date, uptime: &h.uptime, layout: &layout, tab: h.tab, extra, gaming: &gaming, awake: self.awake, night: nightlight::NightLight::enabled(), recording: self.recording.as_ref().map(|(_, t)| t.elapsed().as_secs()) };
         let still_mode = draw::still_mode(&h.p.still, canvas.len(), progress, self.in_frame);
         // (open and something on it changed: a short fade there; its frames are that blend alone)
         h.p.more = false;
-        let fading = still_mode == draw::Still::Paint && self.in_frame && match h.p.fade.frame(canvas, w as usize, draw::fade_ms()) { Some(more) => { h.p.more = more; true } None => false };
+        // (while something on it moves by itself it's drawn each frame: no fade laid over that)
+        let lively = h.motion.borrow().moving;
+        let fading = !lively && still_mode == draw::Still::Paint && self.in_frame && match h.p.fade.frame(canvas, w as usize, draw::fade_ms()) { Some(more) => { h.p.more = more; true } None => false };
         if still_mode == draw::Still::Use { if let Some(v) = &h.p.still {
             if !dynamic { draw::still_apply(v, canvas, w as u32, hh as u32, progress, fade_a, h.p.anim, sc as f32); }
             // (Dynamic: the journey is on its own surface; this one clear meanwhile. Going, it
@@ -2290,8 +2294,10 @@ impl App {
         } } else if fading {} else {
         let progress_now = progress;
         let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
+        h.motion.borrow_mut().instant = still_mode == draw::Still::Make;
         h.hits = cc::paint(&mut self.painter, canvas, w as u32, hh as u32, sc as f32, progress, &view);
-        if still_mode == draw::Still::Make { let v = canvas.to_vec(); if !dynamic { draw::still_apply(&v, canvas, w as u32, hh as u32, progress_now, fade_a, h.p.anim, sc as f32); } else if !closing { canvas.fill(0); } h.p.still = Some(v); h.p.fade.reset(); } else { h.p.still = None; if still_mode == draw::Still::Paint { h.p.more = h.p.fade.present(canvas, w as usize, h.p.timing.0 > 0.0 && self.snap_at.elapsed() > Duration::from_millis(150), draw::fade_ms()); } }
+        h.motion.borrow_mut().instant = false;
+        if still_mode == draw::Still::Make { let v = canvas.to_vec(); if !dynamic { draw::still_apply(&v, canvas, w as u32, hh as u32, progress_now, fade_a, h.p.anim, sc as f32); } else if !closing { canvas.fill(0); } h.p.still = Some(v); h.p.fade.reset(); } else { h.p.still = None; if still_mode == draw::Still::Paint { h.p.more = h.p.fade.present(canvas, w as usize, !h.motion.borrow().moving && h.tab != 0 && h.p.timing.0 > 0.0 && self.snap_at.elapsed() > Duration::from_millis(150), draw::fade_ms()); } }
         }
         if dynamic {
             if h.dynm.is_none() {
@@ -2330,6 +2336,7 @@ impl App {
         let s = h.p.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, hh);
+        if h.motion.borrow().moving { h.p.more = true; }
         if h.p.more || h.p.closing.is_some() || progress < 1.0 || holding { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         if buffer.attach_to(s).is_ok() { h.p.layer.commit(); }
         // (there: the menu's own surface has it now, the journey's goes)
@@ -2599,6 +2606,7 @@ impl App {
     }
 
     fn press_hub(&mut self, hit: cc::Hit, x: f64) {
+        if let Some(h) = &mut self.hub { h.pressed = Some(hit); }
         use cc::Hit::*;
         let radio = |on: bool| (if on { "on" } else { "off" }).to_string();
         match hit {
@@ -5848,6 +5856,7 @@ impl PointerHandler for App {
                 }
                 PointerEventKind::Release { button: 0x110, .. } => {
                     if let Some(w) = &mut self.settings_win { if w.st.arr.drag.is_some() { w.st.arr.drop_it(); self.draw_settings(); } }
+                    if self.hub.as_ref().is_some_and(|h| h.pressed.is_some()) { if let Some(h) = &mut self.hub { h.pressed = None; } self.draw_hub(); }
                     if self.settings_win.as_ref().is_some_and(|w| w.st.pressed.is_some() || w.st.slide.is_some()) {
                         if let Some(w) = &mut self.settings_win { w.st.pressed = None; w.st.slide = None; }
                         self.draw_settings();

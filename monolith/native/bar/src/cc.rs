@@ -54,6 +54,9 @@ pub fn net_height(content: f32) -> u32 { (NAV_Y + content.min(600.0) + 10.0).cei
 pub struct Gaming { pub active: bool, pub overlay: bool, pub lean: bool, pub hide_island: bool, pub armed: bool, pub focused_app: String }
 
 pub struct View<'a> {
+    /// what moves by itself on it (tiles, tabs, buttons: the shell's Behaviors), and what's held
+    pub motion: &'a std::cell::RefCell<crate::draw::Motion>,
+    pub pressed: Option<Hit>,
     pub data: &'a crate::hub::Data,
     pub dnd: bool,
     pub hover: Option<Hit>,
@@ -258,7 +261,12 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let (tx, ty, tw, th) = (PAD + PAGE_W - 580.0, ny + 4.0, 580.0, 44.0);
     Painter::pill(pm, tx * s, ty * s, tw * s, th * s, 10.0 * s, container);
     let seg = (tw - 8.0) / 4.0;
-    Painter::pill(pm, (tx + 4.0 + seg * v.tab.min(3) as f32) * s, (ty + 4.0) * s, seg * s, (th - 8.0) * s, 10.0 * s, selected);
+    use crate::draw::{lerp, mid as id, OUT_BACK, OUT_CUBIC, SPRING, STANDARD};
+    let mo = &mut *v.motion.borrow_mut();
+    mo.begin();
+    // (the picked tab's tile glides to where you pick, ui/IconTabs.qml)
+    let gx = mo.to(id("cctab", 0), seg * v.tab.min(3) as f32, 380.0, STANDARD);
+    Painter::pill(pm, (tx + 4.0 + gx) * s, (ty + 4.0) * s, seg * s, (th - 8.0) * s, 10.0 * s, selected);
     for (i, (ic, label)) in [("toggle_on", "Controls"), ("dashboard", "Overview"), ("monitoring", "Monitor"), ("sports_esports", "Gaming")].iter().enumerate() {
         let on = i == v.tab;
         let k = if on { 5 } else { 0 };
@@ -266,6 +274,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         let total = 18.0 + 6.0 + lw;
         let cx = tx + 4.0 + seg * i as f32 + (seg - total) / 2.0;
         let mid = ty + th / 2.0;
+        let hk = mo.to(id("cctabh", i), (v.hover == Some(Hit::Tab(i))) as u8 as f32, 150.0, OUT_CUBIC);
+        if hk > 0.003 { Painter::pill(pm, (tx + 4.0 + seg * i as f32) * s, (ty + 4.0) * s, seg * s, (th - 8.0) * s, 10.0 * s, alpha(text, 0.08 * hk)); }
         glyph_f(p, pm, ic, cx + 9.0, mid, 18.0, text, s, on);
         p.text_k(pm, label, (cx + 24.0) * s, mid * s, 13.0 * s, text, k);
         hits.push((tx + 4.0 + seg * i as f32, ty + 4.0, seg, th - 8.0, Hit::Tab(i)));
@@ -301,20 +311,34 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         (if v.recording.is_some() { "stop_circle" } else { "screen_record" }, if v.recording.is_some() { "Recording" } else { "Record" },
             v.recording.map_or("A region".into(), |t| format!("{}:{:02} · stop", t / 60, t % 60)), v.recording.is_some()),
     ];
+    // (ui: hub/cc/Controls.qml's Tile. Its ink under the pointer, it gives when held; the icon's
+    // bubble grows a little, goes from round to a squircle in the accent as it goes on; the dot
+    // by it stretches)
+    let tint = |c: Color, ink: Color, k: f32| lerp(c, Color::from_rgba(ink.red(), ink.green(), ink.blue(), 1.0).unwrap_or(ink), k);
     for (i, (ic, title, status, on)) in tiles.iter().enumerate() {
         let (c, r) = (i % 3, i / 3);
         let (x, y) = (PAD + c as f32 * (tile_w + 8.0), by + r as f32 * (TILE_H + 8.0));
-        Painter::pill(pm, x * s, y * s, tile_w * s, TILE_H * s, 18.0 * s, if *on { on_box } else { high });
         let hov = v.hover == Some(Hit::Tile(i));
-        let bs = if hov { 43.2 } else { 40.0 };
+        let down = v.pressed == Some(Hit::Tile(i));
+        let hk = mo.to(id("tileh", i), hov as u8 as f32, 150.0, OUT_CUBIC);
+        let dk = mo.to(id("tiled", i), down as u8 as f32, 160.0, OUT_CUBIC);
+        let ok = mo.to(id("tileo", i), *on as u8 as f32, 200.0, OUT_CUBIC);
+        // (about 6 px smaller held)
+        let sc = 1.0 - dk * (6.0 / tile_w).min(0.08);
+        let (tw_, th_) = (tile_w * sc, TILE_H * sc);
+        let (tx_, ty_) = (x + (tile_w - tw_) / 2.0, y + (TILE_H - th_) / 2.0);
+        let ink = lerp(text, on_text, ok);
+        Painter::pill(pm, tx_ * s, ty_ * s, tw_ * s, th_ * s, 18.0 * s, tint(lerp(high, on_box, ok), ink, 0.08 * hk + 0.04 * dk));
+        let bs = 40.0 * mo.to(id("tileb", i), if down { 0.9 } else if hov { 1.08 } else { 1.0 }, 260.0, OUT_BACK);
+        let br = mo.to(id("tiler", i), if *on { 13.0 } else { 20.0 }, 520.0, SPRING);
         let (bx, byy) = (x + 14.0 + (40.0 - bs) / 2.0, y + 14.0 + (40.0 - bs) / 2.0);
-        Painter::pill(pm, bx * s, byy * s, bs * s, bs * s, (if *on { 13.0 } else { 20.0 }) * bs / 40.0 * s, if *on { accent } else { control });
-        glyph_f(p, pm, ic, x + 34.0, y + 34.0, 21.0, if *on { on_accent } else { text }, s, *on);
-        let dw = if *on { 22.0 } else { 8.0 };
-        Painter::pill(pm, (x + tile_w - 16.0 - dw) * s, (y + 18.0) * s, dw * s, 8.0 * s, 4.0 * s, if *on { accent } else { faint });
-        p.text_k(pm, title, (x + 16.0) * s, (y + 67.5) * s, 13.0 * s, if *on { on_text } else { text }, 5);
+        Painter::pill(pm, bx * s, byy * s, bs * s, bs * s, br * bs / 40.0 * s, lerp(control, accent, ok));
+        glyph_f(p, pm, ic, x + 34.0, y + 34.0, 21.0, lerp(text, on_accent, ok), s, *on);
+        let dw = mo.to(id("tilew", i), if *on { 22.0 } else { 8.0 }, 260.0, OUT_BACK);
+        Painter::pill(pm, (x + tile_w - 16.0 - dw) * s, (y + 18.0) * s, dw * s, 8.0 * s, 4.0 * s, lerp(faint, accent, ok));
+        p.text_k(pm, title, (x + 16.0) * s, (y + 67.5) * s, 13.0 * s, ink, 5);
         let st = if status.is_empty() { if *on { "On" } else { "Off" } } else { status.as_str() };
-        p.text_k(pm, st, (x + 16.0) * s, (y + 84.0) * s, 11.0 * s, if *on { alpha(on_text, 0.8) } else { sub }, 0);
+        p.text_k(pm, st, (x + 16.0) * s, (y + 84.0) * s, 11.0 * s, lerp(sub, alpha(on_text, 0.8), ok), 0);
         hits.push((x, y, tile_w, TILE_H, Hit::Tile(i)));
     }
     // the levels
@@ -364,8 +388,12 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                                           ("skip_next", 44.0, Hit::Next, false, has), ("open_in_full", 44.0, Hit::Expand, false, true)] {
         let a = if enabled { 1.0 } else { 0.4 };
         let hov = v.hover == Some(hit) && enabled;
-        let body = if lead { accent } else if hov { control } else { high };
-        Painter::pill(pm, bx * s, btn_y * s, bw * s, 44.0 * s, 10.0 * s, alpha(body, a));
+        let hk = mo.to(id("ccmb", bx as usize), hov as u8 as f32, 150.0, OUT_CUBIC);
+        let dk = mo.to(id("ccmd", bx as usize), (v.pressed == Some(hit) && enabled) as u8 as f32, 160.0, OUT_CUBIC);
+        let body = tint(if lead { accent } else { high }, if lead { on_accent } else { text }, 0.08 * hk + 0.04 * dk);
+        let bw: f32 = bw;
+        let sc = 1.0 - dk * (6.0 / bw).min(0.08);
+        Painter::pill(pm, (bx + bw * (1.0 - sc) / 2.0) * s, (btn_y + 22.0 * (1.0 - sc)) * s, bw * sc * s, 44.0 * sc * s, 10.0 * s, alpha(body, a));
         glyph_f(p, pm, ic, bx + bw / 2.0, btn_y + 22.0, if lead { 24.0 } else { 20.0 }, alpha(if lead { on_accent } else { text }, a), s, lead);
         if enabled { hits.push((bx, btn_y, bw, 44.0, hit)); }
         bx += bw + 8.0;
@@ -378,8 +406,11 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     for (i, (ic, label)) in [("lock", "Lock"), ("bedtime", "Sleep"), ("logout", "Log out"), ("restart_alt", "Restart"), ("power_settings_new", "Off")].iter().enumerate() {
         let x = right_x + i as f32 * (pw + 8.0);
         let hov = v.hover == Some(Hit::Power(i));
-        let body = if i == 4 { alpha(danger, if hov { 0.3 } else { 0.18 }) } else if hov { control } else { high };
-        Painter::pill(pm, x * s, py * s, pw * s, 64.0 * s, 14.0 * s, body);
+        let hk = mo.to(id("ccpw", i), hov as u8 as f32, 150.0, OUT_CUBIC);
+        let dk = mo.to(id("ccpd", i), (v.pressed == Some(Hit::Power(i))) as u8 as f32, 160.0, OUT_CUBIC);
+        let body = if i == 4 { alpha(danger, 0.18 + 0.12 * hk) } else { tint(high, text, 0.08 * hk + 0.04 * dk) };
+        let sc = 1.0 - dk * (6.0 / pw).min(0.08);
+        Painter::pill(pm, (x + pw * (1.0 - sc) / 2.0) * s, (py + 32.0 * (1.0 - sc)) * s, pw * sc * s, 64.0 * sc * s, 14.0 * s, body);
         let level = v.hold.filter(|h| h.0 == i).map_or(0.0, |h| h.1);
         let say = if i > 0 && (level > 0.0 || v.hint == Some(i)) && level < 1.0 { "Hold…" } else { label };
         let ink = if i == 4 { danger } else { text };
