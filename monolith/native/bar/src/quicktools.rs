@@ -23,10 +23,11 @@ pub enum Hit {
     Preset(u32), Add(u32), Less, More, Start, Pause, Stop,
     // usage
     Graph(usize), CopyReport,
+    // the drawing pad
+    DTool(&'static str), Ink(usize), Size, Undo, Redo, Clear, CopyDrawing, SaveDrawing, Grid, Snap, ZoomOut, Zoom100, ZoomIn, Fit, Pad,
 }
 
 /// each tool's own state, kept while the shell runs (what's typed, what's picked)
-#[derive(Clone, Debug)]
 pub struct State {
     pub expr: String, pub result: String, pub sci: bool, pub deg: bool, pub ans: String,
     pub kind: usize, pub from: usize, pub to: usize, pub amount: String,
@@ -36,13 +37,15 @@ pub struct State {
     pub graph: usize,
     /// something was typed in the open tool (leaving the bar doesn't put it away then)
     pub typing: bool,
+    /// the drawing pad's drawing and what it's drawing with
+    pub draw: crate::quickdraw::Sketch,
 }
 
 impl Default for State {
     fn default() -> State {
         let v = crate::prefs::load();
         State { expr: String::new(), result: String::new(), sci: v["quick"]["calcSci"].as_bool() == Some(true), deg: true, ans: "0".into(),
-            kind: 0, from: 0, to: 1, amount: "1".into(), note: None, cursor: 0, mins: 20, graph: 0, typing: false }
+            kind: 0, from: 0, to: 1, amount: "1".into(), note: None, cursor: 0, mins: 20, graph: 0, typing: false, draw: Default::default() }
     }
 }
 
@@ -271,6 +274,7 @@ pub fn paint(p: &mut Painter, pm: &mut PixmapMut, s: f32, tool: &str, cb: (f32, 
             "notes" => notes(p, &mut lm, s, room, st, d, hover, &mut hits),
             "timer" => timer(p, &mut lm, s, room, st, d, hover, &mut hits),
             "usage" => usage(p, &mut lm, s, room, st, d, hover, &mut hits),
+            "draw" => draw(p, &mut lm, s, room, st, hover, &mut hits),
             _ => {}
         }
     }
@@ -659,4 +663,151 @@ mod tests {
         assert_eq!(nice(convert(2, 0, 1, 100.0)), "212");
         assert_eq!(nice(convert(0, 1, 0, 1.5)), "1500");
     }
+}
+
+/// the theme's colours as they really are (the drawing keeps names for them): the accent, the text's, the error colour, the pad's
+pub fn real_tones(p: &Painter) -> ((u8, u8, u8), (u8, u8, u8), (u8, u8, u8), (u8, u8, u8)) {
+    let r = &p.colors.roles;
+    (r.get("primary").copied().unwrap_or((198, 191, 255)), r.get("on_surface").copied().unwrap_or((229, 225, 233)), r.get("error").copied().unwrap_or((255, 180, 171)), r.get("surface_container").copied().unwrap_or((30, 30, 36)))
+}
+
+/// the drawing pad's room: the pad, then its tools, colours, size and Clear / Copy / Save
+pub fn pad_box((x, y, w, h): (f32, f32, f32, f32)) -> (f32, f32, f32, f32) { (x, y + 40.0, w, (h - 40.0 - 8.0 - 36.0 - 8.0 - 26.0 - 8.0 - 36.0).max(80.0)) }
+
+fn draw(p: &mut Painter, pm: &mut PixmapMut, s: f32, room: (f32, f32, f32, f32), st: &State, hover: Option<&Hit>, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) {
+    use crate::quickdraw as qd;
+    let ik = ink(p);
+    let (x, y, w, _h) = room;
+    let sk = &st.draw;
+    let v = crate::prefs::load();
+    let grid = v["quick"]["drawGrid"].as_str().unwrap_or("dots").to_string();
+    let snap = v["quick"]["drawSnap"].as_bool() == Some(true) && grid != "off";
+    title(p, pm, x, y + 4.0, "Draw", &ik, s);
+    // the top: the grid (off → dots → lines), snapping to it, the zoom
+    let tb = |p: &mut Painter, pm: &mut PixmapMut, bx: f32, icon: &str, hh: Hit, on: bool, hits: &mut Vec<(f32, f32, f32, f32, Hit)>| {
+        if on || hover == Some(&hh) { rbox(pm, bx, y, 32.0, 32.0, -2.0, if on { ik.acc_box } else { ik.high }, s); }
+        glyph_f(p, pm, icon, bx + 16.0, y + 16.0, 18.0, if on { ik.on_acc_box } else { ik.text }, s, on);
+        hits.push((bx, y, 32.0, 32.0, hh));
+    };
+    let mut bx = x + w - 32.0;
+    tb(p, pm, bx, "fit_screen", Hit::Fit, false, hits); bx -= 34.0;
+    tb(p, pm, bx, "zoom_in", Hit::ZoomIn, false, hits);
+    let zl = if sk.z >= 10.0 { format!("{} %", (sk.z * 100.0).round()) } else { format!("{} %", (sk.z * 1000.0).round() / 10.0) };
+    let zw = text_w(p, &zl, 12.0, 5, s) + 16.0;
+    bx -= zw + 2.0;
+    if hover == Some(&Hit::Zoom100) { rbox(pm, bx, y, zw, 32.0, -2.0, ik.high, s); }
+    p.text_k(pm, &zl, (bx + 8.0) * s, (y + 16.0) * s, 12.0 * s, ik.text, 5);
+    hits.push((bx, y, zw, 32.0, Hit::Zoom100));
+    bx -= 34.0;
+    tb(p, pm, bx, "zoom_out", Hit::ZoomOut, false, hits);
+    bx -= 10.0;
+    if grid != "off" {
+        let sw = text_w(p, "Snap", 12.0, 0, s) + 40.0;
+        bx -= sw;
+        rbox(pm, bx, y, sw, 32.0, -2.0, if snap { ik.acc_box } else if hover == Some(&Hit::Snap) { ik.high } else { Color::TRANSPARENT }, s);
+        glyph_f(p, pm, "grid_guides", bx + 15.0, y + 16.0, 17.0, if snap { ik.on_acc_box } else { ik.text }, s, false);
+        p.text_k(pm, "Snap", (bx + 28.0) * s, (y + 16.0) * s, 12.0 * s, if snap { ik.on_acc_box } else { ik.text }, 0);
+        hits.push((bx, y, sw, 32.0, Hit::Snap));
+        bx -= 4.0;
+    }
+    let gl = match grid.as_str() { "off" => "No grid", "lines" => "Grid", _ => "Dots" };
+    let gw = text_w(p, gl, 12.0, 0, s) + 40.0;
+    bx -= gw;
+    let gon = grid != "off";
+    rbox(pm, bx, y, gw, 32.0, -2.0, if gon { ik.acc_box } else if hover == Some(&Hit::Grid) { ik.high } else { Color::TRANSPARENT }, s);
+    glyph_f(p, pm, match grid.as_str() { "off" => "grid_off", "lines" => "grid_on", _ => "blur_on" }, bx + 15.0, y + 16.0, 17.0, if gon { ik.on_acc_box } else { ik.text }, s, false);
+    p.text_k(pm, gl, (bx + 28.0) * s, (y + 16.0) * s, 12.0 * s, if gon { ik.on_acc_box } else { ik.text }, 0);
+    hits.push((bx, y, gw, 32.0, Hit::Grid));
+
+    // the pad: the grid and the drawing, cut to its rounded box
+    let pb = pad_box(room);
+    rbox(pm, pb.0, pb.1, pb.2, pb.3, 4.0, ik.container, s);
+    let (accent, text, danger, _) = real_tones(p);
+    let (pw, ph) = ((pb.2 * s).round() as u32, (pb.3 * s).round() as u32);
+    if let Some(pic) = qd::paint_pad(sk, pw, ph, s, &grid, alpha(ik.text, 0.22), accent, text, danger) {
+        let r = crate::draw::theme_corner(pb.3.min(pb.2), 4.0);
+        let mut mask = tiny_skia::Mask::new(pm.width(), pm.height());
+        if let Some(m) = &mut mask {
+            let mut b = PathBuilder::new();
+            if let Some(rect) = tiny_skia::Rect::from_xywh(pb.0 * s, pb.1 * s, pb.2 * s, pb.3 * s) {
+                let rr = (r * s).min(rect.width() / 2.0).min(rect.height() / 2.0);
+                let k = 0.5523 * rr;
+                let (x0, y0, x1, y1) = (rect.left(), rect.top(), rect.right(), rect.bottom());
+                b.move_to(x0 + rr, y0); b.line_to(x1 - rr, y0); b.cubic_to(x1 - rr + k, y0, x1, y0 + rr - k, x1, y0 + rr);
+                b.line_to(x1, y1 - rr); b.cubic_to(x1, y1 - rr + k, x1 - rr + k, y1, x1 - rr, y1);
+                b.line_to(x0 + rr, y1); b.cubic_to(x0 + rr - k, y1, x0, y1 - rr + k, x0, y1 - rr);
+                b.line_to(x0, y0 + rr); b.cubic_to(x0, y0 + rr - k, x0 + rr - k, y0, x0 + rr, y0); b.close();
+            }
+            if let Some(path) = b.finish() { m.fill_path(&path, tiny_skia::FillRule::Winding, true, Transform::identity()); }
+        }
+        pm.draw_pixmap((pb.0 * s).round() as i32, (pb.1 * s).round() as i32, pic.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), mask.as_ref());
+    }
+    if sk.lines.is_empty() && !sk.busy() {
+        let t = "Draw anywhere: the wheel zooms, the right button moves around";
+        let tw = text_w(p, t, 11.5, 0, s);
+        p.text_k(pm, t, (pb.0 + (pb.2 - tw) / 2.0) * s, (pb.1 + pb.3 / 2.0) * s, 11.5 * s, ik.sub, 0);
+    }
+    hits.push((pb.0, pb.1, pb.2, pb.3, Hit::Pad));
+
+    // the tools, then undo and redo
+    let mut ty = pb.1 + pb.3 + 8.0;
+    let mut tx = x;
+    for (id, icon, _) in qd::TOOLS {
+        let hh = Hit::DTool(id);
+        let on = sk.tool == *id;
+        if on || hover == Some(&hh) { rbox(pm, tx, ty, 34.0, 34.0, -2.0, if on { ik.acc_box } else { ik.high }, s); }
+        glyph_f(p, pm, icon, tx + 17.0, ty + 17.0, 19.0, if on { ik.on_acc_box } else { ik.text }, s, on);
+        hits.push((tx, ty, 34.0, 34.0, hh));
+        tx += 37.0;
+    }
+    for (k, (icon, hh, ok)) in [("undo", Hit::Undo, sk.can_undo()), ("redo", Hit::Redo, sk.can_redo())].into_iter().enumerate() {
+        let ux = x + w - 34.0 * (2 - k) as f32 - 3.0 * (1 - k) as f32;
+        if ok && hover == Some(&hh) { rbox(pm, ux, ty, 34.0, 34.0, -2.0, ik.high, s); }
+        glyph_f(p, pm, icon, ux + 17.0, ty + 17.0, 19.0, if ok { ik.text } else { alpha(ik.text, 0.35) }, s, false);
+        if ok { hits.push((ux, ty, 34.0, 34.0, hh)); }
+    }
+    ty += 34.0 + 8.0;
+    // the colours
+    let mut cx = x + 2.0;
+    for i in 0..qd::INKS.len() {
+        let (r, g, b) = qd::ink_rgb(i, accent, text, danger);
+        let on = sk.ink == i;
+        let hh = Hit::Ink(i);
+        let col = crate::draw::c(r, g, b, 255);
+        Painter::pill(pm, cx * s, ty * s, 24.0 * s, 24.0 * s, 12.0 * s, if on { ik.accent } else { alpha(ik.text, 0.25) });
+        Painter::pill(pm, (cx + if on { 3.0 } else { 1.0 }) * s, (ty + if on { 3.0 } else { 1.0 }) * s, (if on { 18.0 } else { 22.0 }) * s, (if on { 18.0 } else { 22.0 }) * s, (if on { 9.0 } else { 11.0 }) * s, col);
+        hits.push((cx, ty, 24.0, 24.0, hh));
+        cx += 28.0;
+        if cx + 24.0 > x + w { break; }
+    }
+    ty += 26.0 + 8.0;
+    // the size, then Clear (twice), Copy and Save
+    let armed = sk.clear_armed.is_some_and(|t| t.elapsed().as_millis() < 2500);
+    let clear_w = if armed { text_w(p, "Clear?", 12.0, 0, s) + 50.0 } else { 34.0 };
+    let tail = clear_w + 34.0 + 34.0 + 3.0 * 6.0;
+    let sw = w - tail;
+    rbox(pm, x, ty, sw, 34.0, 0.0, ik.control, s);
+    let frac = (sk.size - 1.0) / 39.0;
+    rbox(pm, x, ty, (sw * frac).max(34.0), 34.0, 0.0, ik.accent, s);
+    glyph_f(p, pm, "line_weight", x + 17.0, ty + 17.0, 18.0, if frac > 0.08 { ik.on_accent } else { ik.text }, s, false);
+    let lbl = format!("{} px", sk.size.round());
+    let lw = text_w(p, &lbl, 11.0, 0, s);
+    p.text_k(pm, &lbl, (x + sw - 12.0 - lw) * s, (ty + 17.0) * s, 11.0 * s, if frac > 0.9 { ik.on_accent } else { ik.sub }, 0);
+    hits.push((x, ty, sw, 34.0, Hit::Size));
+    let mut bx = x + sw + 6.0;
+    let has = !sk.lines.is_empty();
+    let dim = |c: Color| if has { c } else { alpha(c, 0.4) };
+    let danger_c = p.colors.m("error", (255, 180, 171), 1.0);
+    rbox(pm, bx, ty, clear_w, 34.0, 0.0, dim(if armed { danger_c } else { ik.control }), s);
+    glyph_f(p, pm, "delete", bx + 17.0, ty + 17.0, 18.0, dim(if armed { ik.on_accent } else { ik.text }), s, false);
+    if armed { p.text_k(pm, "Clear?", (bx + 32.0) * s, (ty + 17.0) * s, 12.0 * s, ik.on_accent, 0); }
+    if has { hits.push((bx, ty, clear_w, 34.0, Hit::Clear)); }
+    bx += clear_w + 6.0;
+    rbox(pm, bx, ty, 34.0, 34.0, 0.0, dim(if hover == Some(&Hit::CopyDrawing) { ik.high } else { ik.control }), s);
+    glyph_f(p, pm, "content_copy", bx + 17.0, ty + 17.0, 17.0, dim(ik.text), s, false);
+    if has { hits.push((bx, ty, 34.0, 34.0, Hit::CopyDrawing)); }
+    bx += 40.0;
+    rbox(pm, bx, ty, 34.0, 34.0, 0.0, dim(if hover == Some(&Hit::SaveDrawing) { alpha(ik.accent, 0.85) } else { ik.accent }), s);
+    glyph_f(p, pm, "save", bx + 17.0, ty + 17.0, 18.0, dim(ik.on_accent), s, false);
+    if has { hits.push((bx, ty, 34.0, 34.0, Hit::SaveDrawing)); }
 }

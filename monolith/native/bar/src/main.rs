@@ -70,6 +70,7 @@ mod notify;
 mod thrown;
 mod quick;
 mod quicktools;
+mod quickdraw;
 mod sound;
 mod sounds;
 mod prof;
@@ -590,7 +591,9 @@ struct QuickBar { layer: LayerSurface, pool: SlotPool, scale: i32, size: (u32, u
     /// the open tool's buttons and the one pointed at
     tool_hits: Vec<(f32, f32, f32, f32, quicktools::Hit)>, tool_hover: Option<quicktools::Hit>,
     /// switching tools: the one being left and when, and the highlight's place on the rail (gliding)
-    shown_tool: usize, leaving: Option<(usize, Instant)>, sel: draw::Tween }
+    shown_tool: usize, leaving: Option<(usize, Instant)>, sel: draw::Tween,
+    /// the drawing pad held: the pad's (or the size slider's) box in the surface
+    draw_drag: Option<(f32, f32, f32, f32, bool)> }
 
 struct Popups {
     output: wl_output::WlOutput,
@@ -6652,13 +6655,52 @@ impl App {
                 b.on_it = false;
                 if b.drag.is_none() { self.quick_hide_later(qi); }
             }
-            PointerEventKind::Motion { .. } => {
+            PointerEventKind::Motion { .. } if b.draw_drag.is_none() => {
                 let th = b.tool_hits.iter().rev().find(|h| (x as f32) >= h.0 && (x as f32) <= h.0 + h.2 && (y as f32) >= h.1 && (y as f32) <= h.1 + h.3).map(|h| h.4.clone());
                 if let Some(from) = b.drag {
                     let now = if vertical { x } else { y };
                     b.pull = outward(b, from, now);
                     self.draw_quick(qi);
                 } else if b.hover != hit || b.tool_hover != th { b.hover = hit; b.tool_hover = th; self.draw_quick(qi); }
+            }
+            // the drawing pad: drawing (the left button), moving around (the right or middle one); the size slider held
+            PointerEventKind::Press { button, .. } if matches!(*button, 0x110 | 0x111 | 0x112) && b.tool_hits.iter().any(|h| matches!(h.4, quicktools::Hit::Pad | quicktools::Hit::Size) && (x as f32) >= h.0 && (x as f32) <= h.0 + h.2 && (y as f32) >= h.1 && (y as f32) <= h.1 + h.3) => {
+                let h = b.tool_hits.iter().find(|h| matches!(h.4, quicktools::Hit::Pad | quicktools::Hit::Size) && (x as f32) >= h.0 && (x as f32) <= h.0 + h.2 && (y as f32) >= h.1 && (y as f32) <= h.1 + h.3).cloned();
+                if let Some((hx, hy, hw, hh, kind)) = h {
+                    let pad = kind == quicktools::Hit::Pad;
+                    b.draw_drag = Some((hx, hy, hw, hh, pad));
+                    let sk = &mut self.quick_tools.draw;
+                    if pad {
+                        let v = prefs::load();
+                        let snap = v["quick"]["drawSnap"].as_bool() == Some(true) && v["quick"]["drawGrid"].as_str() != Some("off");
+                        sk.press(x as f32 - hx, y as f32 - hy, if *button == 0x110 { 0 } else { 1 }, quickdraw::ink_name(sk.ink), snap);
+                    } else if *button == 0x110 { sk.sliding = true; sk.size = (1.0 + ((x as f32 - hx) / hw).clamp(0.0, 1.0) * 39.0).round(); }
+                }
+                self.draw_quick(qi);
+            }
+            PointerEventKind::Motion { .. } if b.draw_drag.is_some() => {
+                if let Some((hx, hy, hw, _, pad)) = b.draw_drag {
+                    let sk = &mut self.quick_tools.draw;
+                    let changed = if pad {
+                        let v = prefs::load();
+                        let snap = v["quick"]["drawSnap"].as_bool() == Some(true) && v["quick"]["drawGrid"].as_str() != Some("off");
+                        sk.motion(x as f32 - hx, y as f32 - hy, snap)
+                    } else { let ns = (1.0 + ((x as f32 - hx) / hw).clamp(0.0, 1.0) * 39.0).round(); let ch = ns != sk.size; sk.size = ns; ch };
+                    if changed { self.draw_quick(qi); }
+                }
+            }
+            PointerEventKind::Release { button, .. } if matches!(*button, 0x110 | 0x111 | 0x112) && b.draw_drag.is_some() => {
+                b.draw_drag = None;
+                let sk = &mut self.quick_tools.draw;
+                sk.release();
+                sk.sliding = false;
+                self.draw_quick(qi);
+            }
+            PointerEventKind::Axis { vertical: v, .. } if b.tool_hits.iter().any(|h| h.4 == quicktools::Hit::Pad && (x as f32) >= h.0 && (x as f32) <= h.0 + h.2 && (y as f32) >= h.1 && (y as f32) <= h.1 + h.3) => {
+                if let Some(h) = b.tool_hits.iter().find(|h| h.4 == quicktools::Hit::Pad).cloned() {
+                    let steps = if v.discrete != 0 { v.discrete as f32 } else { (v.absolute / 15.0) as f32 };
+                    if steps != 0.0 { self.quick_tools.draw.zoom_at(x as f32 - h.0, y as f32 - h.1, 1.15f32.powf(-steps)); self.draw_quick(qi); }
+                }
             }
             PointerEventKind::Press { button: 0x110, .. } if b.tool_hits.iter().any(|h| (x as f32) >= h.0 && (x as f32) <= h.0 + h.2 && (y as f32) >= h.1 && (y as f32) <= h.1 + h.3) => {
                 let th = b.tool_hits.iter().rev().find(|h| (x as f32) >= h.0 && (x as f32) <= h.0 + h.2 && (y as f32) >= h.1 && (y as f32) <= h.1 + h.3).map(|h| h.4.clone());
@@ -6732,7 +6774,7 @@ impl App {
         shown.go(1.0, self.quick_spec.slide_s(), draw::SPRING);
         self.quick[qi].bar = Some(QuickBar { layer, pool, scale, size: (0, 0), configured: false, edge: edge.to_string(), pos, shown, open: draw::Tween::at(0.0), expanded: full, pinned: false, tool,
             hover: None, hits: Vec::new(), on_it: false, by_edge, pull: 0.0, drag: None, frame_asked: false, turn: 0, tool_hits: Vec::new(), tool_hover: None,
-            shown_tool: tool, leaving: None, sel: draw::Tween::at(tool as f32) });
+            shown_tool: tool, leaving: None, sel: draw::Tween::at(tool as f32), draw_drag: None });
         self.quick_notes = toolspage::notes();
         sounds::play("open");
         // (brought out by the edge and the pointer already gone by the time it's out: it goes again)
@@ -6752,7 +6794,7 @@ impl App {
         let turn = b.turn;
         let delay = self.quick_spec.hide_delay;
         let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(delay)), move |_, _, app: &mut App| {
-            let go = app.quick.get(qi).and_then(|q| q.bar.as_ref()).is_some_and(|b| b.turn == turn && !b.on_it && !b.pinned && b.drag.is_none() && !(b.expanded && app.quick_tools.typing));
+            let go = app.quick.get(qi).and_then(|q| q.bar.as_ref()).is_some_and(|b| b.turn == turn && !b.on_it && !b.pinned && b.drag.is_none() && b.draw_drag.is_none() && !(b.expanded && app.quick_tools.typing));
             if go && app.quick.get(qi).is_some_and(|q| q.resting.is_none()) { app.quick_hide(qi); }
             TimeoutAction::Drop
         });
@@ -6805,6 +6847,11 @@ impl App {
                 Keysym::BackSpace => { st.expr.pop(); st.typing = true; true }
                 Keysym::Return | Keysym::KP_Enter => { if let Some(r) = quicktools::press(st, "=") { let e2 = st.expr.clone(); quick_calc_keep(&e2, &r); } true }
                 _ => match typed { Some(t) if t.chars().all(|c| c.is_ascii_alphanumeric() || "+-*/^%().,×÷−π√ ".contains(c)) => { st.expr.push_str(&t); st.typing = true; true } _ => false },
+            },
+            "draw" if self.ctrl => match e.keysym {
+                Keysym::z => { st.draw.undo(); true }
+                Keysym::Z | Keysym::y => { st.draw.redo(); true }
+                _ => false,
             },
             "convert" => match e.keysym {
                 Keysym::BackSpace => { st.amount.pop(); st.typing = true; true }
@@ -6871,6 +6918,49 @@ impl App {
             Stop => { self.timer = Default::default(); }
             Graph(i) => st.graph = i,
             CopyReport => { let r = quicktools::report(&self.stats); copy(&r); }
+            DTool(t) => st.draw.tool = t,
+            Ink(i) => { st.draw.ink = i; if matches!(st.draw.tool, "eraser" | "hand") { st.draw.tool = "pen"; } }
+            Undo => st.draw.undo(),
+            Redo => st.draw.redo(),
+            Clear => {
+                if st.draw.clear_armed.is_some_and(|t| t.elapsed().as_millis() < 2500) { st.draw.clear(); st.draw.clear_armed = None; sounds::play("dismiss"); }
+                else {
+                    st.draw.clear_armed = Some(Instant::now());
+                    let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(2550)), move |_, _, app: &mut App| { app.draw_quick(qi); TimeoutAction::Drop });
+                }
+            }
+            CopyDrawing | SaveDrawing => {
+                let (a, t, d, bg) = quicktools::real_tones(&self.painter);
+                if let Some(png) = st.draw.png(a, t, d, Some(bg)) {
+                    let save = hit == SaveDrawing;
+                    std::thread::spawn(move || {
+                        use std::io::Write;
+                        if let Ok(mut c) = std::process::Command::new("wl-copy").args(["-t", "image/png"]).stdin(std::process::Stdio::piped()).spawn() {
+                            if let Some(mut i) = c.stdin.take() { let _ = i.write_all(&png); }
+                            let _ = c.wait();
+                        }
+                        if save {
+                            let home = std::env::var("HOME").unwrap_or_default();
+                            let dir = format!("{home}/Pictures/Drawings");
+                            let _ = std::fs::create_dir_all(&dir);
+                            let when = std::process::Command::new("date").arg("+%Y-%m-%d %H.%M.%S").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+                            let f = format!("{dir}/Drawing {when}.png");
+                            if std::fs::write(&f, &png).is_ok() { let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Drawing saved", &format!("{} (copied too)", f.replacen(&home, "~", 1))]).spawn(); }
+                        }
+                    });
+                    sounds::play(if save { "shutter" } else { "click" });
+                }
+            }
+            Grid => { let g = settings::get("quick.drawGrid"); let next = match g.as_str().unwrap_or("dots") { "off" => "dots", "dots" => "lines", _ => "off" }; settings::write("quick.drawGrid", next.into()); }
+            Snap => { let on = settings::get("quick.drawSnap").as_bool() == Some(true); settings::write("quick.drawSnap", (!on).into()); }
+            ZoomOut | ZoomIn | Zoom100 | Fit => {
+                if let Some(h) = self.quick.get(qi).and_then(|q| q.bar.as_ref()).and_then(|b| b.tool_hits.iter().find(|h| h.4 == Pad).cloned()) {
+                    let sk = &mut self.quick_tools.draw;
+                    let (cx, cy) = (h.2 / 2.0, h.3 / 2.0);
+                    match hit { ZoomOut => sk.zoom_at(cx, cy, 1.0 / 1.25), ZoomIn => sk.zoom_at(cx, cy, 1.25), Zoom100 => { let z = sk.z; sk.zoom_at(cx, cy, 1.0 / z) } _ => sk.fit(h.2, h.3) }
+                }
+            }
+            Pad | Size => {}
         }
         self.draw_quick(qi);
         self.draw_hub();
@@ -6887,6 +6977,8 @@ impl App {
         let slide = spec.slide_s();
         let want_open = if b.expanded { 1.0 } else { 0.0 };
         if (b.open.goal() - want_open).abs() > 0.001 { b.open.go(want_open, slide, if b.expanded { draw::SPRING } else { [0.3, 0.0, 0.1, 1.0] }); }
+        // (the drawing pad: its drawing as it was left, the first time)
+        if spec.tools.get(b.tool).is_some_and(|t| t == "draw") { self.quick_tools.draw.load(); }
         // (another tool picked: the old one goes as the new one comes, the highlight glides to it)
         if b.tool != b.shown_tool {
             let was = b.shown_tool;
@@ -6940,7 +7032,7 @@ impl App {
                 let shift = |cb: (f32, f32, f32, f32), d: f32| if vertical { (cb.0, cb.1 + d, cb.2, cb.3) } else { (cb.0 + d, cb.1, cb.2, cb.3) };
                 let d = quicktools::Data { timer: self.timer, notes: &self.quick_notes, stats: &self.stats };
                 let mut draw_tool = |painter: &mut draw::Painter, pm: &mut tiny_skia::PixmapMut, t: &str, cb: (f32, f32, f32, f32), alpha: f32, hover: Option<&quicktools::Hit>| -> Vec<(f32, f32, f32, f32, quicktools::Hit)> {
-                    if ["calc", "convert", "notes", "timer", "usage"].contains(&t) {
+                    if ["calc", "convert", "notes", "timer", "usage", "draw"].contains(&t) {
                         quicktools::paint(painter, pm, sc as f32, t, (cb.0 + 4.0, cb.1 + 4.0, cb.2 - 8.0, cb.3 - 8.0), &self.quick_tools, &d, hover, alpha)
                     } else { quick::paint_placeholder(painter, pm, sc as f32, cb, t, alpha); Vec::new() }
                 };
@@ -6965,6 +7057,7 @@ impl App {
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, h);
         let moving = b.shown.moving() || b.open.moving() || b.drag.is_some() || b.sel.moving() || b.leaving.is_some();
+        // (the pad held: it's drawn as the pointer moves, not on a clock)
         if moving && !b.frame_asked { b.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
         if buffer.attach_to(s).is_ok() { b.layer.commit(); }
         // (the tool open: remembered for the next time)
