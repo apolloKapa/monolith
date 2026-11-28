@@ -34,7 +34,7 @@ pub static ORDER: &[(&str, &[&str])] = &[
     ("SysMon", &["Clicking the bar's stats", "What the bar shows", "#Warnings", "Warn me", "Video memory over", "Memory over", "CPU hotter than", "GPU hotter than"]),
     ("Wallpaper", &["@wall:now", "Wallpaper folder", "Pick a wallpaper", "…"]),
     ("WallPlaylist", &["Change the wallpaper by itself", "When", "Every", "From", "Order", "A different one on each screen", "Next wallpaper", "Add a time", "Favourites"]),
-    ("Windows", &["Fades to", "Border width", "Gaps", "Borders", "Border width", "Focus ring", "Window corners", "Window animations", "#Alt+Tab", "Window switcher", "In the theme's look", "Preview size", "Show after", "Window switcher", "Preview size", "Show after"]),
+    ("Windows", &["Gaps", "Borders", "Border width", "=border:active:mode", "=border:active:a", "=border:active:b", "=border:active:angle", "=border:inactive:mode", "=border:inactive:a", "=border:inactive:b", "=border:inactive:angle", "Focus ring", "Window corners", "Window animations", "#Alt+Tab", "Window switcher", "In the theme's look", "Preview size", "Show after"]),
     ("Workspaces", &["@text:How many workspaces each screen keeps. They're always there, even when empty, and go back to their screen when it's turned off and on. 0: as many as you use (they come and go).", "…"]),
     ("WorkspaceSwitch", &["@ws:intro", "@ws:stage", "Style", "Speed", "Feel"]),
 ];
