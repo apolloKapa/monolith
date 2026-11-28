@@ -61,7 +61,10 @@ impl Spec {
         let full = style != "island";
         let len_mode = if style == "frame" { "percent".to_string() } else { b["lengthMode"].as_str().filter(|x| !x.is_empty()).map(String::from).unwrap_or_else(|| if full { "percent".into() } else { "fit".into() }) };
         let list = |k: &str| -> Vec<String> { b["modules"][k].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect() };
-        let zones = ["outLeft", "left", "leftMid", "center", "midRight", "right", "outRight"].map(list);
+        // (nothing set, a fresh install: the shell's default modules, as Settings → Bar shows them;
+        // without them the bar was empty)
+        let zones: [Vec<String>; 7] = if b["modules"].is_object() { ["outLeft", "left", "leftMid", "center", "midRight", "right", "outRight"].map(list) }
+            else { let z = crate::barpage::zones(v); std::array::from_fn(|i| z.get(i).cloned().unwrap_or_default()) };
         let free = list("free").into_iter().map(|m| { let at = b["freeAt"][m.as_str()].as_f64().unwrap_or(0.5); (m, at) }).collect();
         let floats = style == "solid" || style == "modular";
         Spec {

@@ -18,9 +18,7 @@ fn face_ok(kind: &str, face: &str, lock: bool) -> bool {
 /// what this shell doesn't do as your settings ask, in words (empty: all of it)
 pub fn issues(v: &Value) -> Vec<String> {
     let mut out = Vec::new();
-    if v["desktop"]["enabled"].as_bool() != Some(true) {
-        out.push("it draws Desktop mode's taskbar only: your bar (Settings → Bar) isn't there yet".into());
-    } else {
+    if v["desktop"]["enabled"].as_bool() == Some(true) {
         if v["desktop"]["edge"].as_str().is_some_and(|e| e != "dock" && e != "bottom") { out.push(format!("the taskbar at the {} edge (only at the bottom so far)", v["desktop"]["edge"].as_str().unwrap_or(""))); }
         if v["desktop"]["appsAt"].as_str() == Some("start") { out.push("the taskbar's apps at its start (only in the middle so far)".into()); }
     }
@@ -45,7 +43,6 @@ pub fn issues(v: &Value) -> Vec<String> {
             }
         }
     }
-    if v["dock"]["enabled"].as_bool() == Some(true) && v["desktop"]["enabled"].as_bool() != Some(true) { out.push("the dock (not here yet)".into()); }
     out
 }
 

@@ -913,16 +913,27 @@ fn avatar() -> Option<tiny_skia::Pixmap> {
 /// your pinned apps and the screens without a taskbar, from the settings
 /// dock.pinned changed by `f` (the full entries: id, name, icon)
 fn pinned_edit(f: impl FnOnce(&mut Vec<serde_json::Value>)) {
-    let mut l = settings::get("dock.pinned").as_array().cloned().unwrap_or_default();
+    let mut l = settings::get("dock.pinned").as_array().cloned().unwrap_or_else(default_pinned);
     f(&mut l);
     settings::write("dock.pinned", serde_json::Value::Array(l));
 }
 
 fn bar_settings() -> (Vec<(String, String)>, Vec<String>) {
     let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-    let pinned = v["dock"]["pinned"].as_array().into_iter().flatten().filter_map(|p| Some((p["id"].as_str()?.to_string(), p["icon"].as_str().unwrap_or("").to_string()))).collect();
+    let list = v["dock"]["pinned"].as_array().cloned().unwrap_or_else(default_pinned);
+    let pinned = list.iter().filter_map(|p| Some((p["id"].as_str()?.to_string(), p["icon"].as_str().unwrap_or("").to_string()))).collect();
     let hidden = v["bar"]["hiddenScreens"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
     (pinned, hidden)
+}
+
+/// the dock's apps when none are pinned yet (a fresh install): the ones the installer picked, in
+/// settings.json's dock.apps, as the shell's dock took them
+fn default_pinned() -> Vec<serde_json::Value> {
+    let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/settings.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    v["dock"]["apps"].as_array().into_iter().flatten().filter_map(|a| {
+        let id = a["desktop_id"].as_str().filter(|x| !x.is_empty())?;
+        Some(serde_json::json!({ "id": id, "name": a["name"].as_str().unwrap_or(id), "icon": a["icon"].as_str().unwrap_or("") }))
+    }).collect()
 }
 
 fn socket_path() -> String {
