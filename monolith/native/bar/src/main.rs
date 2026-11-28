@@ -589,7 +589,11 @@ struct App {
     in_frame: bool,
     /// a menu being moved with Super held: (which: 0 hub, 1 Settings, 2 launcher; its name; where
     /// it was pressed on it; its top and left; moved yet), and the last Super-press (page, when)
-    moving: Option<(u8, String, f64, f64, i32, i32, bool)>,
+    /// a menu held with Super: (which, its page, how far the pointer has gone since the press,
+    /// where it was then, where it is now, moved yet). The pointer's own movements are added up
+    /// (relative_pointer_motion): the surface's coordinates move with it, so measuring against them
+    /// added each step again and again and threw the menu across the screen
+    moving: Option<(u8, String, (f64, f64), (i32, i32), (i32, i32), bool)>,
     move_last: Option<(String, Instant)>,
     /// the apps' icons loaded once after starting
     icons_warm: bool,
@@ -6055,6 +6059,8 @@ impl KeyboardHandler for App {
 
 impl smithay_client_toolkit::seat::relative_pointer::RelativePointerHandler for App {
     fn relative_pointer_motion(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &smithay_client_toolkit::reexports::protocols::wp::relative_pointer::zv1::client::zwp_relative_pointer_v1::ZwpRelativePointerV1, _: &wl_pointer::WlPointer, e: smithay_client_toolkit::seat::relative_pointer::RelativeMotionEvent) {
+        // a menu held with Super: it follows
+        if self.moving.is_some() { self.menu_move_by(e.delta); return; }
         // a pin held: it follows (once past a few pixels, so a click or double-click doesn't nudge it)
         let Some(i) = self.pins.iter().position(|p| p.grab.is_some()) else { return };
         let pw = &mut self.pins[i];
@@ -6787,6 +6793,25 @@ impl App {
     /// Super + drag on the hub, Settings or a launcher list moves it, and it opens there after
     /// (menus.moved.<page>, as the shell kept it); Super + double-click puts it back in the middle.
     /// Whether the event was that
+    /// the held menu follows the pointer's own movement (`d`: how far it just went)
+    fn menu_move_by(&mut self, d: (f64, f64)) {
+        let Some((which, page, (sx, sy), (l0, t0), _, moved)) = self.moving.clone() else { return };
+        let (sx, sy) = (sx + d.0, sy + d.1);
+        if !moved && sx.abs() + sy.abs() < 6.0 { self.moving = Some((which, page, (sx, sy), (l0, t0), (l0, t0), false)); return; }
+        let found = match which {
+            0 => self.hub.as_ref().map(|h| (h.p.layer.clone(), h.p.size, h.p.output.clone())),
+            1 => self.settings_win.as_ref().map(|w| (w.p.layer.clone(), w.p.size, w.p.output.clone())),
+            _ => self.launcher.as_ref().map(|l| (l.p.layer.clone(), l.p.size, l.p.output.clone())),
+        };
+        let Some((layer, size, out)) = found else { self.moving = None; return };
+        let screen = self.bars.iter().find(|b| b.output == out).map(|b| b.wall.size).unwrap_or((0, 0));
+        let nl = (l0 + sx.round() as i32).clamp(0, (screen.0 as i32 - size.0 as i32).max(0));
+        let nt = (t0 + sy.round() as i32).clamp(0, (screen.1 as i32 - size.1 as i32).max(0));
+        layer.set_margin(nt, 0, 0, nl);
+        layer.commit();
+        self.moving = Some((which, page, (sx, sy), (l0, t0), (nl, nt), true));
+    }
+
     fn menu_move(&mut self, e: &PointerEvent) -> bool {
         let id = e.surface.id();
         let (x, y) = e.position;
@@ -6804,23 +6829,13 @@ impl App {
                 }
                 self.move_last = Some((page.clone(), Instant::now()));
                 let (top, left) = menu_place(screen, size, &page, nudge);
-                self.moving = Some((which, page, x, y, top, left, false));
+                let _ = (x, y);
+                self.moving = Some((which, page, (0.0, 0.0), (left, top), (left, top), false));
                 true
             }
-            PointerEventKind::Motion { .. } if self.moving.is_some() => {
-                let Some((which, page, px, py, top, left, moved)) = self.moving.clone() else { return false };
-                let (dx, dy) = ((x - px).round() as i32, (y - py).round() as i32);
-                if !moved && dx.abs() + dy.abs() < 6 { return true; }
-                let Some((_, _, layer, size, screen, _)) = self.movable(&id) else { return true };
-                // (the surface moves under the pointer: the press point stays where it was on it)
-                let (nl, nt) = ((left + dx).clamp(0, (screen.0 as i32 - size.0 as i32).max(0)), (top + dy).clamp(0, (screen.1 as i32 - size.1 as i32).max(0)));
-                layer.set_margin(nt, 0, 0, nl);
-                layer.commit();
-                self.moving = Some((which, page, px, py, nt, nl, true));
-                true
-            }
+            PointerEventKind::Motion { .. } if self.moving.is_some() => true,
             PointerEventKind::Release { button: 0x110, .. } if self.moving.is_some() => {
-                let Some((_, page, _, _, top, left, moved)) = self.moving.take() else { return false };
+                let Some((_, page, _, _, (left, top), moved)) = self.moving.take() else { return false };
                 if moved {
                     if let Some((_, _, _, size, screen, nudge)) = self.movable(&id) {
                         let (cl, ct) = ((screen.0 as i32 - size.0 as i32) / 2 + nudge.0, (screen.1 as i32 - size.1 as i32) / 2 + nudge.1);
