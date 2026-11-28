@@ -492,7 +492,7 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
         ]);
         return out;
     }
-    if page == "SoundEffects" {
+    if page == "SoundEffects" && false {
         // (every event its own switch, under the effects)
         let on = prefs_on("sounds.enabled");
         return if on { crate::sounds::EVENTS.iter().map(|(id, name)| intern_row(Row { page: "SoundEffects", key: intern(&format!("sndev:{id}")), def: Lit::B(true), icon: "graphic_eq", title: name, desc: "", ctl: Ctl::Toggle, show: Show::Always })).collect() } else { Vec::new() };
@@ -1084,6 +1084,11 @@ pub fn rows_of(v: &Value, niri: &serde_json::Map<String, Value>, page: &str) -> 
     // (the Bar page is laid out by hand: barpage.rs)
     if page == "BarLayout" { return crate::barpage::rows(); }
     let made: Vec<&'static Row> = crate::prefs_data::ROWS.iter().filter(|r| r.page == page).collect();
+    if page == "SoundEffects" {
+        let extra: Vec<&'static Row> = CUSTOM.iter().filter(|r| r.page == page && !made.iter().any(|g| g.key == r.key)).collect();
+        let all: Vec<&'static Row> = made.into_iter().chain(extra).collect();
+        return crate::pages::sound_rows(&all, v).into_iter().filter(|r| shown(v, niri, &r.show)).collect();
+    }
     let extra: Vec<&'static Row> = CUSTOM.iter().filter(|r| r.page == page && (r.key.is_empty() || !made.iter().any(|g| g.key == r.key))).collect();
     let have: Vec<&'static Row> = made.into_iter().chain(extra).chain(dyn_rows(page)).filter(|r| if crate::hypr::here() { hypr_has(r.key) && hypr_shown(v, niri, r) } else { shown(v, niri, &r.show) }).filter(|r| crate::pages::keep(r.key, niri)).collect();
     in_order(page, have)
@@ -2041,7 +2046,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         let chk = st.motion.to(id("chg", rid), changed as u8 as f32, 260.0, OUT_BACK);
         let plus = crate::pages::plus(r.page, r.title);
         let colour = crate::pages::colour_slot(r.key);
-        let slot_left = match &place { Some(pl) => px0 + pl.x, None => px0 + pw - 14.0 - ctl_w - if plus.is_some() { 48.0 } else { 0.0 } - if colour.is_some() { 130.0 } else { 0.0 } };
+        let bare = crate::pages::before(r.key);
+        let slot_left = match &place { Some(pl) => px0 + pl.x, None => px0 + pw - 14.0 - ctl_w - if plus.is_some() { 48.0 } else { 0.0 } - if colour.is_some() { 130.0 } else { 0.0 } - if bare.is_some() { 42.0 } else { 0.0 } };
         let text_right = (if changed { slot_left - 40.0 } else { slot_left }) - 12.0;
         let text_room = (text_right - (px0 + 62.0)).max(80.0);
         // (what keys.py said of a change here, in place of the description)
@@ -2117,6 +2123,14 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                 if open { if let Some(c) = &mut st.cpick { c.at = (bx, mid - 18.0, 120.0, 36.0); } }
                 if before { slot_left + 130.0 } else { slot_left }
             } else { slot_left };
+            let cx = if let Some((icon, act)) = bare {
+                let hit = Hit::Set("act", act);
+                let hk = st.motion.to(id("bareh", rid), (st.hover == Some(hit.clone())) as u8 as f32, 150.0, OUT_CUBIC);
+                if hk > 0.003 { Painter::pill(&mut pm, cx * s, (mid - 18.0) * s, 36.0 * s, 36.0 * s, 10.0 * s, alpha(high, hk)); }
+                glyph_f(p, &mut pm, icon, cx + 18.0, mid, 20.0, text, s, false);
+                hits.push((cx, mid - 18.0, 36.0, 36.0, hit));
+                cx + 42.0
+            } else { cx };
             if let Some(act) = plus {
                 let hit = Hit::Set("act", act);
                 let bx = px0 + pw - 14.0 - 40.0;

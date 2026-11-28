@@ -22,6 +22,12 @@ fn style_name() -> String { crate::draw::style_value("name").as_str().unwrap_or(
 fn liquid() -> bool { crate::draw::style_value("id").as_str() == Some("liquid") }
 fn cyber() -> bool { !crate::draw::look().fx.is_empty() }
 
+/// the first sound player there is (as scripts/play.sh picks)
+fn which_player() -> &'static str {
+    static P: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    P.get_or_init(|| ["pw-play", "paplay", "ffplay", "aplay"].into_iter().find(|b| std::process::Command::new("sh").args(["-c", &format!("command -v {b}")]).output().is_ok_and(|o| o.status.success())).unwrap_or("nothing"))
+}
+
 /// a row's icon when it follows what's picked (else the row's own)
 pub fn icon(page: &str, title: &str, v: &Value) -> Option<&'static str> {
     match (page, title) {
@@ -96,6 +102,14 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
             let what = format!("{}'s own effect (how its menus appear and go)", style_name());
             if (x - 1.0).abs() < 1e-9 { format!("{what}. 1 × is normal") } else { format!("{what} takes {} × as long{}", times(x), if x > 1.0 { " (faster)" } else { " (slower)" }) }
         }
+        ("SoundEffects", "How they're played") => format!("Now with {}{}", which_player(), if word(v, "sounds.player", "auto") == "auto" { ". Automatic: Qt's own audio, or the system's player when there's no sound server for Qt" } else { "" }),
+        ("SoundEffects", "Your sounds folder") => format!("One .wav for each sound; missing ones are silent. Names: {}, notify", SOUND_EVENTS.iter().map(|e| e.0).collect::<Vec<_>>().join(", ")),
+        ("SoundEffects", "Its sound") => match word(v, "notifications.soundStyle", if word(v, "notifications.soundFile", "").is_empty() { "tone" } else { "file" }).as_str() {
+            "tone" => "One of Monolith's tones (urgent ones get an alert)".to_string(),
+            "pack" => format!("The sound pack's chime ({})", SOUND_PACKS.iter().find(|p| p.0 == word(v, "sounds.pack", "soft")).map_or("Soft", |p| p.1)),
+            "file" => "A sound file of your own".to_string(),
+            _ => "The system's message sound (Monolith's tone when it has none)".to_string(),
+        },
         ("Notifications", "While an app is fullscreen") => match word(v, "notifications.fullscreen", "other").as_str() { "show" => "They pop up over it as usual", "other" => "They pop up on another screen (with one screen, or all fullscreen: they wait). Urgent ones always show", _ => "They wait, then one summary comes up when you leave fullscreen. Urgent ones always show" }.into(),
         ("Notifications", "Thrown away") => match word(v, "notifications.throw", "theme").as_str() { "fall" => "Swipe one away and it falls down the screen like a thrown ball: as fast as you flicked it, spinning, bouncing off the sides".to_string(), "slide" => "Swipe one away and it slides off to the side".to_string(), _ => if cyber() { "Swipe one away and it goes the way your style makes things go".to_string() } else { "Swipe one away and it goes the way your style makes things go (this one has no effect of its own, so it slides off)".to_string() } },
         ("Notifications", "Style") => if matches!(word(v, "bar.position", "top").as_str(), "left" | "right") { "With the bar down the side there's no bar to drop out of: they come up at the side".into() } else if matches!(word(v, "notifications.style", "island").as_str(), "side" | "corner") { "Side: cards stack at an edge or corner of the screen, like before".into() } else { "Island: they drop out of the bar at the top (a card under a floating bar)".into() },
@@ -275,6 +289,123 @@ pub fn colour_slot(key: &str) -> Option<(&'static str, bool, bool)> {
 pub fn plus(page: &str, title: &str) -> Option<&'static str> {
     match (page, title) { ("Appearance", "Font") => Some("look.addfonts"), ("Appearance", "Cursor") => Some("look.addcursors"), _ => None }
 }
+/// a row with a small bare button before its control (a sound's Play): its icon and what it does
+pub fn before(key: &str) -> Option<(&'static str, &'static str)> {
+    if let Some(e) = key.strip_prefix("sndev:") { return SOUND_EVENTS.iter().find(|x| x.0 == e).map(|x| ("play_arrow", crate::prefs::intern(&format!("snd.hear:{}", x.0)))); }
+    None
+}
+
+// ── Sound effects (SoundEffects.qml) ──
+
+/// the packs: (id, name, what they're like)
+pub const SOUND_PACKS: &[(&str, &str, &str)] = &[("soft", "Soft", "Felt ticks and warm, round tones"), ("glass", "Glass", "A struck wine glass, ringing on"), ("pop", "Pop", "Bubbles that rise as they pop"), ("wood", "Wood", "Woodblock knocks and marimba notes, dry"), ("custom", "Your own folder", "Your own .wav files")];
+/// the groups of sounds: (id, title)
+pub const SOUND_GROUPS: &[(&str, &str)] = &[("clicking", "Clicking around"), ("menus", "Menus and typing"), ("windows", "Windows and apps"), ("notifications", "Notifications"), ("system", "The system")];
+/// every sound: (id, group, title, icon, what it's for)
+pub const SOUND_EVENTS: &[(&str, &str, &str, &str, &str)] = &[
+    ("click", "clicking", "Clicks", "ads_click", "Buttons, rows and tiles in Monolith"),
+    ("toggle-on", "clicking", "Switching on", "toggle_on", "A switch going on"),
+    ("toggle-off", "clicking", "Switching off", "toggle_off", "A switch going off"),
+    ("drop", "clicking", "Dropping", "drag_pan", "Dropping a widget in the widget editor"),
+    ("open", "menus", "Opening a menu", "menu_open", "The control center, search, Settings…"),
+    ("close", "menus", "Closing a menu", "close", "Any of them going away"),
+    ("type", "menus", "Typing", "keyboard", "Each key in Monolith's fields: search, Settings, notes, the lock screen…"),
+    ("erase", "menus", "Erasing", "backspace", "Backspace and Delete in those fields"),
+    ("window-open", "windows", "A window opening", "open_in_new", "Any app's window appearing"),
+    ("window-close", "windows", "A window closing", "close_fullscreen", "Any app's window going away"),
+    ("launch", "windows", "Starting an app", "rocket_launch", "From search or the dock"),
+    ("workspace", "windows", "Switching workspaces", "view_carousel", "Moving to another workspace"),
+    ("dismiss", "notifications", "Dismissing a notification", "notifications_off", "Closing or swiping one away"),
+    ("tick", "system", "Volume and brightness steps", "volume_up", "Each step of the keys"),
+    ("shutter", "system", "Screenshots", "screenshot_region", "Taking a picture of the screen"),
+    ("lock", "system", "Locking", "lock", "The lock screen coming up"),
+    ("unlock", "system", "Unlocking", "lock_open", "The right password"),
+    ("error", "system", "Something went wrong", "error", "A wrong password, a switch that couldn't change"),
+    ("wallpaper", "system", "Wallpaper changes", "wallpaper", "A new wallpaper"),
+    ("plug", "system", "Charger plugged in", "power", "Laptops: the charger going in"),
+    ("unplug", "system", "Charger unplugged", "power_off", "Laptops: the charger coming out"),
+];
+fn sound_on(v: &Value, id: &str) -> bool { get(v, &format!("sounds.events.{id}")).as_bool() != Some(false) }
+
+/// the page's rows, in the old page's order (the effects, the pack, then each group of sounds)
+pub fn sound_rows(have: &[&'static crate::prefs::Row], v: &Value) -> Vec<&'static crate::prefs::Row> {
+    use crate::prefs::{intern, intern_row, Ctl, Lit, Row, Show};
+    let pick = |key: &str| have.iter().find(|r| r.key == key).copied();
+    let on = on(v, "sounds.enabled", false);
+    let mut out: Vec<&'static Row> = Vec::new();
+    let part = |k: String| intern_row(Row { page: "SoundEffects", key: "", def: Lit::Null, icon: "", title: "", desc: "", ctl: Ctl::Custom(intern(&k)), show: Show::Always });
+    out.extend(pick("sounds.enabled"));
+    if on { out.extend(pick("sounds.volume")); }
+    out.push(intern_row(Row { page: "SoundEffects", key: "sounds.player", def: Lit::S("auto"), icon: "speaker", title: "How they're played", desc: "", ctl: Ctl::Choice(&[(Lit::S("auto"), "Automatic"), (Lit::S("qt"), "Qt's audio"), (Lit::S("system"), "System player")]), show: Show::Always }));
+    if on {
+        out.push(intern_row(Row { page: "SoundEffects", key: "", def: Lit::Null, icon: "", title: "Sound pack", desc: "", ctl: Ctl::Head, show: Show::Always }));
+        out.push(part("snd:packs".into()));
+        if word(v, "sounds.pack", "soft") == "custom" { out.extend(pick("sounds.customDir")); }
+    }
+    for (g, title) in SOUND_GROUPS {
+        if !on && *g != "notifications" { continue; }
+        out.push(part(format!("snd:head:{g}:{title}")));
+        if *g == "notifications" {
+            for k in ["notifications.sound", "notifications.soundStyle", "notifications.tone", "notifications.soundFile", "notifications.soundVolume", "notifications.fullscreenSound"] { out.extend(pick(k)); }
+        }
+        if on {
+            for (id, grp, t, icon, what) in SOUND_EVENTS { if grp == g { out.push(intern_row(Row { page: "SoundEffects", key: intern(&format!("sndev:{id}")), def: Lit::B(true), icon, title: t, desc: what, ctl: Ctl::Toggle, show: Show::Always })); } }
+        }
+    }
+    out
+}
+
+/// the packs as cards, three across
+fn sound_packs(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32, s: f32, st: &Prefs, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> f32 {
+    let cur = word(&st.v, "sounds.pack", "soft");
+    let cw = (w - 16.0) / 3.0;
+    let mut pm = pm;
+    let (_, high, highest, text, sub, accent) = tones(p);
+    let acc_box = p.colors.m("primary_container", (60, 60, 80), 1.0);
+    for (i, (id, name, what)) in SOUND_PACKS.iter().enumerate() {
+        let (cx, cy) = (x + (i % 3) as f32 * (cw + 8.0), y + (i / 3) as f32 * 82.0);
+        let on = cur == *id;
+        let hit = Hit::Set("snd:pack", id);
+        if let Some(pm) = pm.as_deref_mut() {
+            let hov = st.hover.as_ref() == Some(&hit);
+            let (ow, oc) = crate::draw::outline(text, accent);
+            crate::prefs::boxed(pm, cx, cy, cw, 74.0, 14.0, if on { acc_box } else if hov { crate::draw::lerp(high, highest, 0.55) } else { high }, if on { 2.0 } else { ow }, if on { accent } else { oc }, s);
+            crate::cc::glyph_f(p, pm, if on { "check_circle" } else { "graphic_eq" }, cx + 14.0 + 12.0, cy + 37.0, 24.0, if on { accent } else { sub }, s, on);
+            p.text_k(pm, name, (cx + 14.0 + 24.0 + 12.0) * s, (cy + 28.0) * s, 13.0 * s, text, 5);
+            let mut d = what.to_string();
+            let room = (cw - 14.0 - 24.0 - 12.0 - 10.0) * s;
+            if p.width(&d, 11.0 * s) > room { while !d.is_empty() && p.width(&format!("{d}…"), 11.0 * s) > room { d.pop(); } d.push('…'); }
+            p.text_k(pm, &d, (cx + 14.0 + 24.0 + 12.0) * s, (cy + 47.0) * s, 11.0 * s, sub, 0);
+        }
+        hits.push((cx, cy, cw, 74.0, hit));
+    }
+    SOUND_PACKS.len().div_ceil(3) as f32 * 82.0 - 8.0
+}
+
+/// a group's heading, with All on / All off at its right while the effects are on
+fn sound_head(p: &mut Painter, pm: Option<&mut PixmapMut>, g: &str, title: &str, x: f32, y: f32, w: f32, s: f32, st: &Prefs, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> f32 {
+    let sub = tones(p).4;
+    let mut pm = pm;
+    if let Some(pm) = pm.as_deref_mut() { p.text_k(pm, title, (x + 8.0) * s, (y + 4.0 + 16.0) * s, 12.0 * s, sub, 5); }
+    if on(&st.v, "sounds.enabled", false) && SOUND_EVENTS.iter().any(|e| e.1 == g) {
+        let any = SOUND_EVENTS.iter().filter(|e| e.1 == g).any(|e| sound_on(&st.v, e.0));
+        let hint = if any { "All off" } else { "All on" };
+        let hit = Hit::Set("act", crate::prefs::intern(&format!("snd.group:{g}")));
+        let tw = p.width(hint, 12.0 * s) / s;
+        let bw = tw + 6.0 + 20.0 + 20.0;
+        let bx = x + w - bw;
+        if let Some(pm) = pm.as_deref_mut() {
+            if st.hover.as_ref() == Some(&hit) { Painter::pill(pm, bx * s, (y + 5.0) * s, bw * s, 30.0 * s, 10.0 * s, fade(p.colors.text, 0.06)); }
+            p.text_k(pm, hint, (bx + 10.0) * s, (y + 20.0) * s, 12.0 * s, sub, 0);
+            crate::cc::glyph_f(p, pm, if any { "toggle_on" } else { "toggle_off" }, bx + 10.0 + tw + 6.0 + 10.0, y + 20.0, 20.0, if any { p.colors.accent } else { sub }, s, false);
+        }
+        hits.push((bx, y + 5.0, bw, 30.0, hit));
+    }
+    36.0
+}
+
+ 
+
 
 #[derive(Default, Clone)]
 pub struct Themes {
@@ -1149,6 +1280,8 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             return Some(d.mics.len() as f32 * 56.0 - 8.0);
         }
         k if k.starts_with("mini:card:") => { let i: usize = k[10..].parse().unwrap_or(0); return Some(mini_card(p, pm, i, x, y, w, s, st, hits)); }
+        "snd:packs" => return Some(sound_packs(p, pm, x, y, w, s, st, hits)),
+        k if k.starts_with("snd:head:") => { let rest = &k[9..]; let (g, t) = rest.split_once(':').unwrap_or((rest, "")); return Some(sound_head(p, pm, g, t, x, y, w, s, st, hits)); }
         // a paragraph in quiet type across the page (what a page is about)
         k if k.starts_with("text:") => {
             let lines = wrap(p, &k[5..], 13.0 * s, w * s);

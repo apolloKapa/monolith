@@ -77,6 +77,10 @@ pub fn welcome(name: &str) {
 }
 /// the intro stopped (the tour skipped or closed)
 pub fn welcome_stop() { with(|s| if let Some(mut c) = s.intro.take() { let _ = c.kill(); let _ = c.wait(); }); }
+/// an event's sound heard from Settings (its Play button), whether or not it's switched on
+pub fn hear(name: &str) { with(|s| { let gain = match name { "type" | "erase" => 0.45, "tick" => 0.8, _ => 1.0 }; let f = format!("{}/{name}.wav", s.dir); s.file(&f, s.volume.max(0.15) * gain, ""); }); }
+/// a notification's sound heard from Settings (Play, Urgent)
+pub fn hear_notify(urgent: bool) { with(|s| s.notify(urgent)); }
 /// a pack heard (Settings)
 pub fn demo() { with(|s| s.demo()); }
 /// whether a notification arriving makes a sound (and while something's fullscreen)

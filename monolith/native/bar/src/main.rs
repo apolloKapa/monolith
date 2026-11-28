@@ -4800,6 +4800,15 @@ impl App {
                 return;
             }
             // (a window border's colours, niri: one colour, or a gradient from it to another at an angle)
+            // (a sound pack picked: heard at once, the style's own sounds off then)
+            prefs::Do::Write("snd:pack", value) => {
+                settings::write("sounds.pack", value);
+                settings::write("sounds.followStyle", false.into());
+                sounds::demo();
+                if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+                self.draw_settings();
+                return;
+            }
             prefs::Do::Write(key, value) if key.starts_with("colour:") => {
                 settings::write(&key[7..], value);
                 if let Some(w) = &mut self.settings_win { w.st.refresh(); }
@@ -5175,6 +5184,14 @@ impl App {
                         }
                     }
                     "sounds:demo" => sounds::demo(),
+                    a if a.starts_with("snd.hear:") => sounds::hear(&a[9..]),
+                    a if a.starts_with("snd.group:") => {
+                        // (a group's sounds all on, or all off when any is on)
+                        let g = &a[10..];
+                        let v = prefs::load();
+                        let any = pages::SOUND_EVENTS.iter().filter(|e| e.1 == g).any(|e| v["sounds"]["events"][e.0].as_bool() != Some(false));
+                        for e in pages::SOUND_EVENTS.iter().filter(|e| e.1 == g) { settings::write(&format!("sounds.events.{}", e.0), (!any).into()); }
+                    }
                     "camera" => {
                         // (the first camera, in mpv or ffplay: whichever is there)
                         let _ = std::process::Command::new("sh").args(["-c", "dev=$(ls /dev/video* 2>/dev/null | head -1); [ -n \"$dev\" ] || { notify-send -a Monolith 'No camera found'; exit; }; if command -v mpv >/dev/null; then exec mpv --profile=low-latency --untimed \"av://v4l2:$dev\"; elif command -v ffplay >/dev/null; then exec ffplay -f v4l2 \"$dev\"; else notify-send -a Monolith 'Looking through the camera' 'Needs mpv or ffplay'; fi"]).spawn();
