@@ -309,14 +309,10 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Animations", key: "anim:preset", def: Lit::S(""), icon: "auto_awesome", title: "Ready-made sets", desc: "One set for every animation at once (the ones below follow)", ctl: Ctl::Choice(&[(Lit::S("monolith"), "Monolith"), (Lit::S("snappy"), "Snappy"), (Lit::S("smooth"), "Smooth"), (Lit::S("bouncy"), "Bouncy"), (Lit::S("niri"), "niri"), (Lit::S(""), "Yours")]), show: Show::All(&[Show::Niri, Show::NiriLacks("animations|off")]) },
     Row { page: "Capture", key: "", def: Lit::Null, icon: "keyboard", title: "Keybinds", desc: "Print: the capture menu (freezes the screen; pick an area, then save, copy, edit, read the text or a QR code, or record it)  ·  Ctrl+Print: the whole screen at once  ·  Shift+Print: the menu, Enter opens the editor  ·  Alt+Print: the whole screen in the menu, Enter opens the editor", ctl: Ctl::Info, show: Show::Always },
     Row { page: "Desktop", key: "", def: Lit::Null, icon: "keyboard", title: "From a keybind", desc: "monolith widgets  ·  monolith widgets lock", ctl: Ctl::Info, show: Show::Always },
-    Row { page: "Windows", key: "border:active:mode", def: Lit::S("solid"), icon: "border_color", title: "The focused window's border", desc: "One colour, or fading from one to another", ctl: Ctl::Choice(&[(Lit::S("solid"), "Solid"), (Lit::S("fade"), "Fade")]), show: Show::Niri },
-    Row { page: "Windows", key: "border:active:a", def: Lit::S(""), icon: "palette", title: "The focused window's border", desc: "Its colour (like #ffffff)", ctl: Ctl::Field { placeholder: "#ffffff" }, show: Show::Niri },
-    Row { page: "Windows", key: "border:active:b", def: Lit::S(""), icon: "gradient", title: "Fades to", desc: "And the direction it fades in", ctl: Ctl::Field { placeholder: "#8888ff" }, show: Show::All(&[Show::Niri, Show::NiriHas("layout/border|active-gradient")]) },
-    Row { page: "Windows", key: "border:active:angle", def: Lit::N(180.0), icon: "rotate_right", title: "Fade direction", desc: "The direction it fades in", ctl: Ctl::Number { from: 0.0, to: 345.0, step: 15.0, scale: 1.0, unit: "°", zero: "" }, show: Show::All(&[Show::Niri, Show::NiriHas("layout/border|active-gradient")]) },
-    Row { page: "Windows", key: "border:inactive:mode", def: Lit::S("solid"), icon: "border_color", title: "Other windows' borders", desc: "One colour, or fading from one to another", ctl: Ctl::Choice(&[(Lit::S("solid"), "Solid"), (Lit::S("fade"), "Fade")]), show: Show::Niri },
-    Row { page: "Windows", key: "border:inactive:a", def: Lit::S(""), icon: "palette", title: "Other windows' borders", desc: "Its colour (like #ffffff)", ctl: Ctl::Field { placeholder: "#ffffff" }, show: Show::Niri },
-    Row { page: "Windows", key: "border:inactive:b", def: Lit::S(""), icon: "gradient", title: "Fades to", desc: "And the direction it fades in", ctl: Ctl::Field { placeholder: "#8888ff" }, show: Show::All(&[Show::Niri, Show::NiriHas("layout/border|inactive-gradient")]) },
-    Row { page: "Windows", key: "border:inactive:angle", def: Lit::N(180.0), icon: "rotate_right", title: "Fade direction", desc: "The direction it fades in", ctl: Ctl::Number { from: 0.0, to: 345.0, step: 15.0, scale: 1.0, unit: "°", zero: "" }, show: Show::All(&[Show::Niri, Show::NiriHas("layout/border|inactive-gradient")]) },
+    Row { page: "Windows", key: "border:active:mode", def: Lit::S("solid"), icon: "select_window", title: "Focused window's border", desc: "One colour, or fading from one to another", ctl: Ctl::Choice(&[(Lit::S("solid"), "Solid"), (Lit::S("fade"), "Fade")]), show: Show::Niri },
+    Row { page: "Windows", key: "border:active:angle", def: Lit::N(180.0), icon: "gradient", title: "Fades to", desc: "And the direction it fades in", ctl: Ctl::Number { from: 0.0, to: 359.0, step: 1.0, scale: 1.0, unit: "°", zero: "" }, show: Show::All(&[Show::Niri, Show::NiriHas("layout/border|active-gradient")]) },
+    Row { page: "Windows", key: "border:inactive:mode", def: Lit::S("solid"), icon: "tab_unselected", title: "Other windows' border", desc: "One colour, or fading from one to another", ctl: Ctl::Choice(&[(Lit::S("solid"), "Solid"), (Lit::S("fade"), "Fade")]), show: Show::Niri },
+    Row { page: "Windows", key: "border:inactive:angle", def: Lit::N(180.0), icon: "gradient", title: "Fades to", desc: "And the direction it fades in", ctl: Ctl::Number { from: 0.0, to: 359.0, step: 1.0, scale: 1.0, unit: "°", zero: "" }, show: Show::All(&[Show::Niri, Show::NiriHas("layout/border|inactive-gradient")]) },
     Row { page: "Idle", key: "lock:perScreen", def: Lit::B(false), icon: "monitor", title: "Each screen its own lock screen", desc: "Every screen its own widgets and its own place for the password box (arranged in the lock screen's editor)", ctl: Ctl::Toggle, show: Show::When(many_screens) },
     Row { page: "Devices", key: "", def: Lit::Null, icon: "videocam", title: "Look through the camera", desc: "Opens your camera's picture in a window (mpv or ffplay)", ctl: Ctl::Button { label: "Show", act: "camera" }, show: Show::Always },
     Row { page: "General", key: "lyrics.online", def: Lit::B(true), icon: "lyrics", title: "Lyrics from the internet", desc: "The song's name goes to lrclib.net to find its lyrics", ctl: Ctl::Toggle, show: Show::Always },
@@ -957,6 +953,7 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if r.key == "icons:theme" { return defapps().get("icons").map_or(Value::String(String::new()), |x| Value::String(x.0.clone())); }
     // (a box to look a city up in: what was found is listed under it)
     if r.key == "weather:city" { return Value::String(String::new()); }
+    if let Some(k) = r.key.strip_prefix("colour:") { return Value::String(get(v, k).as_str().unwrap_or("").to_string()); }
     // (How menus open: with a style that has its own way, that or Dynamic)
     if r.key == "menu:anim" { let a = get(v, "theme.menuAnim"); let a = a.as_str().unwrap_or("zoom"); return Value::String(if opts_of(&r.ctl).is_some_and(|o| o.len() == 2) { if a == "dynamic" { "dynamic" } else { "style" } } else { a }.to_string()); }
     if r.key == "look:themefilter" { return Value::String(crate::pages::THEME_FILTER.lock().map(|f| f.clone()).unwrap_or_default()); }
@@ -1158,7 +1155,9 @@ pub enum Hit { Close, Cat(usize), Tab(&'static str), Row(usize), Less(usize), Mo
     /// the pointer on a row, off its control (the row lights up, its icon tilts)
     Over(usize),
     /// a card or a chip that sets a setting to a value; a module's chip in the bar's zones (zone, place)
-    Set(&'static str, &'static str), Chip(usize, usize) }
+    Set(&'static str, &'static str), Chip(usize, usize),
+    /// a colour picker's button (its row), a part of its card (1 square, 2 hue, 3 opacity, 4 code, 10 + n a colour)
+    CpOpen(usize), CpPart(u8) }
 
 impl Hit {
     /// the row it's on (the page's rows: the pointer on any part of one is on it)
@@ -1251,6 +1250,11 @@ pub struct Prefs {
     res_gen: usize,
     /// the bar's modules being arranged: the one dragged, the zones as last drawn (barpage.rs)
     pub zdrag: Option<crate::barpage::ZDrag>,
+    /// a colour picker open, the part held (1 square, 2 hue, 3 opacity), its buttons' places, its card's room
+    pub cpick: Option<crate::cpick::CPick>,
+    pub cdrag: Option<u8>,
+    pub cp_rects: std::collections::HashMap<usize, (f32, f32, f32, f32)>,
+    pub cp_bounds: (f32, f32, f32, f32),
     pub zgeo: Vec<crate::barpage::ZBox>,
     /// the window's background as last drawn (what it was drawn for, its picture)
     chrome: Option<(String, Vec<u8>)>,
@@ -1305,7 +1309,7 @@ impl Prefs {
         let cats = cats_now();
         let tab = place(at).map(|(_, t)| t.0).or_else(|| cats.iter().find(|c| c.id == at).map(|c| c.tabs[0].0)).unwrap_or(cats[0].tabs[0].0);
         let open_cat = cats.iter().position(|c| c.tabs.iter().any(|t| t.0 == tab));
-        let mut p = Prefs { side: SideAnim::default(), tab, open_cat, scroll: 0.0, side_scroll: 0.0, max_scroll: 0.0, max_side: 0.0, v: load(), hover: None, editing: None, recording: None, bind_msg: None, arr: Arr::default(), popup: None, popup_top: 0, query: String::new(), searching: false, niri: Default::default(), rows: Vec::new(), results: Vec::new(), motion: Default::default(), pressed: None, slide: None, slide_geo: Default::default(), pgen: 0, page_dir: 1.0, rising: true, popup_drawn: None, res_gen: 0, zdrag: None, zgeo: Vec::new(), chrome: None };
+        let mut p = Prefs { side: SideAnim::default(), tab, open_cat, scroll: 0.0, side_scroll: 0.0, max_scroll: 0.0, max_side: 0.0, v: load(), hover: None, editing: None, recording: None, bind_msg: None, arr: Arr::default(), popup: None, popup_top: 0, query: String::new(), searching: false, niri: Default::default(), rows: Vec::new(), results: Vec::new(), motion: Default::default(), pressed: None, slide: None, slide_geo: Default::default(), pgen: 0, page_dir: 1.0, rising: true, popup_drawn: None, res_gen: 0, zdrag: None, cpick: None, cdrag: None, cp_rects: Default::default(), cp_bounds: (0.0, 0.0, 0.0, 0.0), zgeo: Vec::new(), chrome: None };
         p.refresh();
         p
     }
@@ -1405,6 +1409,23 @@ impl Prefs {
 
     /// a click on `hit`
     pub fn press(&mut self, hit: Hit) -> Do {
+        // (a colour picker: its button opens or closes it, its parts change the colour, a press
+        // anywhere else closes it)
+        match &hit {
+            Hit::CpOpen(i) => {
+                if self.cpick.as_ref().is_some_and(|c| c.row == *i) { self.cpick = None; return Do::Nothing; }
+                let Some(r) = self.rows.get(*i).copied() else { return Do::Nothing };
+                let Some((key, _, alpha)) = crate::pages::colour_slot(r.key) else { return Do::Nothing };
+                let cur = value(&self.v, &self.niri, &Row { key, ..*r }).as_str().unwrap_or("").to_string();
+                let at = self.cp_rects.get(i).copied().unwrap_or((0.0, 0.0, 120.0, 36.0));
+                self.cpick = Some(crate::cpick::CPick::new(key, *i, if cur.is_empty() { "#ffffff" } else { &cur }, alpha, at));
+                self.popup = None;
+                return Do::Nothing;
+            }
+            Hit::CpPart(4) => { if let Some(c) = &mut self.cpick { c.typing = Some(c.code()); } return Do::Nothing; }
+            Hit::CpPart(_) => return Do::Nothing,
+            _ => { if self.cpick.take().is_some_and(|c| c.typing.is_some()) {} }
+        }
         // (anywhere else than its list: the list closes; a text box loses its focus, kept)
         let commit = self.commit_field(&hit);
         // (its own row pressed again closes it too: what was open is remembered for that)
@@ -1434,7 +1455,7 @@ impl Prefs {
                 }
                 Do::Nothing
             }
-            Hit::Slide(_) | Hit::Over(_) | Hit::Chip(..) => Do::Nothing,
+            Hit::Slide(_) | Hit::Over(_) | Hit::Chip(..) | Hit::CpOpen(_) | Hit::CpPart(_) => Do::Nothing,
             Hit::Set("act", act) => Do::Act(act),
             Hit::Set("noop", _) => Do::Nothing,
             Hit::Set(key, value) => Do::Write(key, value.into()),
@@ -1547,6 +1568,18 @@ impl Prefs {
     /// a key: typing in a text box or the search; Escape closes what's open, then the window
     pub fn key(&mut self, sym: smithay_client_toolkit::seat::keyboard::Keysym, utf8: Option<&str>) -> Do {
         use smithay_client_toolkit::seat::keyboard::Keysym;
+        if let Some(c) = &mut self.cpick {
+            if let Some(text) = &mut c.typing {
+                match sym {
+                    Keysym::Escape => { c.typing = None; }
+                    Keysym::Return | Keysym::KP_Enter => { let t = text.clone(); c.typing = None; if c.set_code(&t) { return Do::Write(c.key, Value::String(c.code())); } }
+                    Keysym::BackSpace => { text.pop(); }
+                    _ => if let Some(t) = utf8.filter(|t| !t.is_empty() && t.chars().all(|ch| ch.is_ascii_hexdigit() || ch == '#')) { if text.len() < 9 { text.push_str(t); } },
+                }
+                return Do::Nothing;
+            }
+            if sym == Keysym::Escape { self.cpick = None; return Do::Nothing; }
+        }
         if let Some((_, text)) = &mut self.editing {
             match sym {
                 Keysym::Escape => { self.editing = None; }
@@ -1571,6 +1604,21 @@ impl Prefs {
                 Do::Nothing
             }
         }
+    }
+
+    /// one of the card's colours picked: written at once
+    pub fn cp_preset(&mut self, code: String) -> Do {
+        let Some(c) = &mut self.cpick else { return Do::Nothing };
+        if c.set_code(&code) { Do::Write(c.key, Value::String(c.code())) } else { Do::Nothing }
+    }
+    /// the square, the hue or the opacity held at `x`, `y`: the colour follows (written when let go)
+    pub fn cp_drag(&mut self, x: f32, y: f32) {
+        let (Some(part), Some(c)) = (self.cdrag, &mut self.cpick) else { return };
+        c.drag(part, x, y, self.cp_bounds);
+    }
+    pub fn cp_release(&mut self) -> Do {
+        if self.cdrag.take().is_none() { return Do::Nothing; }
+        self.cpick.as_ref().map_or(Do::Nothing, |c| Do::Write(c.key, Value::String(c.code())))
     }
 
     /// the wheel: over the sidebar it, else the page
@@ -1977,7 +2025,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         let ctl_w = match r.ctl {
             Ctl::Gallery(_) | Ctl::Info | Ctl::Head | Ctl::Multi(_) | Ctl::Custom(_) => 0.0,
             Ctl::Toggle => 52.0,
-            Ctl::Number { .. } => 300.0,
+            Ctl::Number { .. } => was_w.unwrap_or(300.0),
             Ctl::Choice(o) => was_w.unwrap_or(if seg { segmented_w(p, o, s) } else { 240.0 }),
             Ctl::DynChoice(_) => was_w.unwrap_or(240.0),
             Ctl::Field { .. } => was_w.unwrap_or(240.0) + if r.key == "general.avatar" { 50.0 } else { 0.0 },
@@ -1992,7 +2040,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         let changed = place.is_none() && row_changed(&st.v, r);
         let chk = st.motion.to(id("chg", rid), changed as u8 as f32, 260.0, OUT_BACK);
         let plus = crate::pages::plus(r.page, r.title);
-        let slot_left = match &place { Some(pl) => px0 + pl.x, None => px0 + pw - 14.0 - ctl_w - if plus.is_some() { 48.0 } else { 0.0 } };
+        let colour = crate::pages::colour_slot(r.key);
+        let slot_left = match &place { Some(pl) => px0 + pl.x, None => px0 + pw - 14.0 - ctl_w - if plus.is_some() { 48.0 } else { 0.0 } - if colour.is_some() { 130.0 } else { 0.0 } };
         let text_right = (if changed { slot_left - 40.0 } else { slot_left }) - 12.0;
         let text_room = (text_right - (px0 + 62.0)).max(80.0);
         // (what keys.py said of a change here, in place of the description)
@@ -2056,8 +2105,18 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             }
             for (k, l) in lines.iter().enumerate() { p.text_k(&mut pm, l, (px0 + 62.0) * s, (t0 + 17.0 + 2.0 + 7.5 + k as f32 * 15.0) * s, 11.0 * s, if said.is_some() { danger } else { sub }, 0); }
             }
-            let cx = slot_left;
             let mid = y + ctl_mid;
+            // (a colour picker's button beside the control: before it, or after)
+            let cx = if let Some((ck, before, _)) = colour {
+                let bx = if before { slot_left } else { slot_left + ctl_w + 10.0 };
+                let code = st.cpick.as_ref().filter(|c| c.key == ck).map(|c| c.code()).unwrap_or_else(|| value(&st.v, &st.niri, &Row { key: ck, ..**r }).as_str().unwrap_or("#ffffff").to_string());
+                let open = st.cpick.as_ref().is_some_and(|c| c.row == i);
+                crate::cpick::button(p, &mut pm, bx, mid, if code.is_empty() { "#ffffff" } else { &code }, st.hover == Some(Hit::CpOpen(i)), open, s);
+                hits.push((bx, mid - 18.0, 120.0, 36.0, Hit::CpOpen(i)));
+                st.cp_rects.insert(i, (bx, mid - 18.0, 120.0, 36.0));
+                if open { if let Some(c) = &mut st.cpick { c.at = (bx, mid - 18.0, 120.0, 36.0); } }
+                if before { slot_left + 130.0 } else { slot_left }
+            } else { slot_left };
             if let Some(act) = plus {
                 let hit = Hit::Set("act", act);
                 let bx = px0 + pw - 14.0 - 40.0;
@@ -2416,9 +2475,19 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             }
         }
     }
+    // (an open colour picker's card, over everything; its parts answer first)
+    st.cp_bounds = (px0, ptop, px0 + pw, page_bottom);
+    if let Some(c) = st.cpick.clone() {
+        let parts = crate::cpick::card(p, &mut pm, &c, st.cp_bounds, s);
+        let (cx0, cy0, cw0, ch0) = c.card(st.cp_bounds);
+        let mut first: Vec<(f32, f32, f32, f32, Hit)> = parts.into_iter().map(|(x, y, w, h, k)| (x, y, w, h, Hit::CpPart(k))).collect();
+        first.push((cx0, cy0, cw0, ch0, Hit::CpPart(0)));
+        first.extend(hits);
+        hits = first;
+    }
     finish(&mut pm, progress);
     // (the page's controls only where the page is: not under the banner or the sidebar)
-    hits.retain(|h| matches!(h.4, Hit::Close | Hit::Cat(_) | Hit::Tab(_) | Hit::Search | Hit::FindClear | Hit::Me | Hit::Result(_) | Hit::Pick(_)) || (h.1 + h.3 > ptop && h.1 < page_bottom));
+    hits.retain(|h| matches!(h.4, Hit::Close | Hit::Cat(_) | Hit::Tab(_) | Hit::Search | Hit::FindClear | Hit::Me | Hit::Result(_) | Hit::Pick(_) | Hit::CpPart(_)) || (h.1 + h.3 > ptop && h.1 < page_bottom));
     // (cards and chips answer before the rows they sit among)
     hits.sort_by_key(|h| !matches!(h.4, Hit::Pick(_)) as u8);
     for h in hits.iter_mut() {

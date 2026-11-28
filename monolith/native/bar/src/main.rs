@@ -34,6 +34,7 @@ mod profiles;
 mod prefs_data;
 mod prefs_order;
 mod pages;
+mod cpick;
 mod updates;
 mod wellbeing;
 mod wellpage;
@@ -4799,6 +4800,12 @@ impl App {
                 return;
             }
             // (a window border's colours, niri: one colour, or a gradient from it to another at an angle)
+            prefs::Do::Write(key, value) if key.starts_with("colour:") => {
+                settings::write(&key[7..], value);
+                if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+                self.draw_settings();
+                return;
+            }
             prefs::Do::Write(key, value) if key.starts_with("border:") => {
                 let rest = &key[7..];
                 let (side, what) = rest.split_once(':').unwrap_or(("active", "mode"));
@@ -6648,6 +6655,9 @@ impl PointerHandler for App {
                             if let (prefs::Hit::Screen(k), Some(w)) = (&h, &mut self.settings_win) { w.st.arr.grab(*k, x as f32, y as f32); self.draw_settings(); }
                             // (a module's chip in the bar's zones: held, maybe dragged)
                             else if let (prefs::Hit::Chip(z, k), Some(w)) = (&h, &mut self.settings_win) { barpage::zone_press(&mut w.st, *z, *k, x as f32, y as f32); self.draw_settings(); }
+                            // (a colour picker's square, hue or opacity: held, the colour follows)
+                            else if let (prefs::Hit::CpPart(k @ 1..=3), Some(w)) = (&h, &mut self.settings_win) { w.st.cdrag = Some(*k); w.st.cp_drag(x as f32, y as f32); self.draw_settings(); }
+                            else if let (prefs::Hit::CpPart(k @ 10..), Some(w)) = (&h, &mut self.settings_win) { let code = cpick::preset(&self.painter, (*k - 10) as usize); let d = w.st.cp_preset(code); self.settings_do(d); self.draw_settings(); }
                             // (a number's track: held, it follows the pointer)
                             else if let (prefs::Hit::Slide(k), Some(w)) = (&h, &mut self.settings_win) {
                                 // (leaving a text box as any other click does)
@@ -6782,6 +6792,7 @@ impl PointerHandler for App {
                         if let Some(d) = d { self.settings_do(d); }
                         self.draw_settings();
                     }
+                    if let Some(d) = self.settings_win.as_mut().filter(|w| w.st.cdrag.is_some()).map(|w| w.st.cp_release()) { self.settings_do(d); }
                     if self.settings_win.as_ref().is_some_and(|w| w.st.pressed.is_some() || w.st.slide.is_some()) {
                         if let Some(w) = &mut self.settings_win { w.st.pressed = None; w.st.slide = None; }
                         self.draw_settings();
@@ -6892,6 +6903,9 @@ impl PointerHandler for App {
                         self.draw_settings();
                     } else if on_settings && self.settings_win.as_ref().is_some_and(|w| w.st.zdrag.is_some()) {
                         if self.settings_win.as_mut().is_some_and(|w| barpage::zone_move(&mut w.st, x as f32, y as f32)) { self.draw_settings(); }
+                    } else if on_settings && self.settings_win.as_ref().is_some_and(|w| w.st.cdrag.is_some()) {
+                        if let Some(w) = &mut self.settings_win { w.st.cp_drag(x as f32, y as f32); }
+                        self.draw_settings();
                     } else if on_settings && self.settings_win.as_ref().is_some_and(|w| w.st.slide.is_some()) {
                         let d = self.settings_win.as_mut().map(|w| { let k = w.st.slide.unwrap_or(0); w.st.slide_to(k, x as f32) });
                         if let Some(d) = d { if !matches!(d, prefs::Do::Nothing) { self.settings_do(d); self.draw_settings(); } }

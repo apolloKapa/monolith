@@ -44,6 +44,9 @@ pub fn of(page: &str) -> &'static [&'static str] { ORDER.iter().find(|o| o.0 == 
 /// Each row's control as the old page had it: (page, title, b'S' a segmented control / b'D' a
 /// dropdown / b'F' a text box, its width, and what each dropdown choice says under its name).
 pub static CTLS: &[(&str, &str, u8, f32, &[(&str, &str)])] = &[
+    ("Windows", "Focused window's border", b'S', 170.0, &[]),
+    ("Windows", "Other windows' border", b'S', 170.0, &[]),
+    ("Windows", "Fades to", b'N', 190.0, &[]),
     ("BarLayout", "Position", b'D', 220.0, &[("top", "Along the top edge"), ("bottom", "Along the bottom edge"), ("left", "Down the left side"), ("right", "Down the right side")]),
     ("BarLayout", "When it shows", b'D', 250.0, &[("always", "Windows keep clear of it"), ("dodge", "Out of the way while a window is where it sits"), ("edge", "Auto-hide: away until you touch its edge")]),
     ("MiniBars", "When it shows", b'D', 250.0, &[("bar", "Goes away and comes back with the bar"), ("always", "There all the time"), ("dodge", "Out of the way while a window is where it sits"), ("edge", "Away until you touch its edge")]),

@@ -34,6 +34,7 @@ pub fn icon(page: &str, title: &str, v: &Value) -> Option<&'static str> {
 /// a row's description from what it's set to now (rows whose value isn't in the settings file)
 pub fn desc_of(key: &str, val: &Value) -> Option<String> {
     match key {
+        "border:active:mode" | "border:inactive:mode" => Some(if val.as_str() == Some("fade") { "Fades from one colour to the other" } else { "One colour" }.into()),
         "anim:preset" => Some(match val.as_str().unwrap_or("") { "monolith" => "Monolith's: quick and calm", "snappy" => "Snappy: short and fast", "smooth" => "Smooth: slower and gliding", "bouncy" => "Bouncy: things overshoot a little and settle", "niri" => "niri's own defaults", _ => "Yours: changed one by one below" }.into()),
         _ => None,
     }
@@ -256,6 +257,19 @@ fn press(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, mid: f32, label: &
 }
 
 // ── Dark mode, font & icons (Appearance.qml) ──
+
+/// a colour picker beside a row's control: the setting it changes, before the control (else
+/// after), whether see-through can be picked
+pub fn colour_slot(key: &str) -> Option<(&'static str, bool, bool)> {
+    match key {
+        "border:active:mode" => Some(("border:active:a", false, true)),
+        "border:inactive:mode" => Some(("border:inactive:a", false, true)),
+        "border:active:angle" => Some(("border:active:b", true, true)),
+        "border:inactive:angle" => Some(("border:inactive:b", true, true)),
+        "dock.iconTint" => Some(("colour:dock.iconTint", false, false)),
+        _ => None,
+    }
+}
 
 /// a row with a + after its control (a font from files, an icon pack or a cursor theme from a folder): what it does
 pub fn plus(page: &str, title: &str) -> Option<&'static str> {
