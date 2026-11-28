@@ -8,7 +8,14 @@ use crate::desk::{App, Hit};
 use crate::draw::Painter;
 
 #[derive(Clone, PartialEq, Debug)]
-pub struct Spec { pub enabled: bool, pub cell: f32, pub spacing: f32, pub opacity: f32, pub border: bool, pub dots: bool, pub margin: u32, pub radius: f32, pub running: bool, pub hidden: Vec<String>, pub exclusive: bool }
+pub struct Spec { pub enabled: bool, pub cell: f32, pub spacing: f32, pub opacity: f32, pub border: bool, pub dots: bool, pub margin: u32, pub radius: f32, pub running: bool, pub hidden: Vec<String>, pub exclusive: bool,
+    /// when it shows ("always", "dodge", "empty", "edge"), how long it stays once the pointer's gone (ms)
+    pub show: String, pub hide_delay: u64,
+    /// over fullscreen apps too; along the top instead of the bottom
+    pub on_top: bool, pub top: bool,
+    /// which open apps it lists beside the pinned ones ("all", "workspace", "screen"), only those on
+    /// its own screen, and how many at most (0: all)
+    pub scope: String, pub own_screen: bool, pub max_apps: usize }
 
 impl Spec {
     pub fn load() -> Spec {
@@ -27,6 +34,13 @@ impl Spec {
             running: d["running"].as_bool() != Some(false),
             hidden: d["hiddenScreens"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect(),
             exclusive: d["exclusive"].as_bool() == Some(true),
+            show: d["show"].as_str().filter(|x| ["always", "dodge", "empty", "edge"].contains(x)).map(String::from).unwrap_or_else(|| if d["onEmpty"].as_bool() != Some(false) { "empty".into() } else { "edge".into() }),
+            hide_delay: n("hideDelay", 400.0).clamp(0.0, 10000.0) as u64,
+            on_top: d["onTop"].as_bool() == Some(true),
+            top: d["position"].as_str() == Some("top"),
+            scope: d["runningScope"].as_str().unwrap_or("all").to_string(),
+            own_screen: d["ownScreen"].as_bool() == Some(true),
+            max_apps: n("maxApps", 0.0).max(0.0) as usize,
         }
     }
     /// where a dragged app lands (arranging): its slot, dragged `d` px from slot `f`

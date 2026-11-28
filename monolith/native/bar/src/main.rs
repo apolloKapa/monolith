@@ -181,7 +181,14 @@ struct Bar {
 /// the dock's surface (island.rs's bar has the rest)
 struct DockSurf { layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32), configured: bool, hidden: bool, hits: Vec<(f64, f64, desk::Hit)>, drawn: String,
     /// a frame asked for (an icon growing or settling)
-    frame_asked: bool }
+    frame_asked: bool,
+    /// the strip along the screen's edge that brings it back while it's away; the pointer on the
+    /// dock or on that strip, and when it last left (it stays a moment: dock.hideDelay)
+    edge: Option<LayerSurface>, hovering: bool, edge_hover: bool, left_at: Option<Instant>,
+    /// how far in it is (0 away past the edge … 1 in its place), sliding
+    show: draw::Tween,
+    /// its capsule's size (the surface is that and the room to the edge)
+    cap: (u32, u32) }
 
 /// a mini bar (0: the workspaces, top left; 1: the clock, top right)
 /// a mini bar's setting (bar.minis): where, which modules, when it shows
@@ -1866,62 +1873,161 @@ impl App {
     }
 
     /// the dock: made on a screen that has it, away while a window is where it sits ("dodge")
+    /// the dock's apps on a screen: the pinned ones, then the open ones that aren't (all of them, the
+    /// ones on this workspace or on this screen: dock.runningScope), without those that are only
+    /// on another screen's dock (dock.ownScreen), cut to dock.maxApps. With each, its place in the
+    /// taskbar's own list (what a click, a hover and the arranging go by)
+    fn dock_apps(&self, i: usize) -> Vec<(usize, desk::App)> {
+        let spec = &self.dock_spec;
+        let all = self.bottom().apps;
+        let name = &self.bars[i].name;
+        let low = |s: &str| s.to_lowercase();
+        let wins = self.niri.window_apps();
+        let ws_on: Vec<u64> = self.niri.workspaces.iter().filter(|w| w.output.as_deref() == Some(name.as_str())).map(|w| w.id).collect();
+        let active = self.niri.workspaces.iter().find(|w| w.output.as_deref() == Some(name.as_str()) && w.active).map(|w| w.id);
+        // (apps whose windows are all on another screen that has a dock: left to that one)
+        let mut elsewhere: Vec<String> = Vec::new();
+        if spec.own_screen {
+            let docked: Vec<&str> = self.bars.iter().map(|b| b.name.as_str()).filter(|n| !spec.hidden.iter().any(|h| h == n)).collect();
+            if docked.len() >= 2 && docked.contains(&name.as_str()) {
+                let out_of = |ws: Option<u64>| ws.and_then(|id| self.niri.workspaces.iter().find(|w| w.id == id)).and_then(|w| w.output.clone());
+                let here: Vec<String> = wins.iter().filter(|(ws, _)| out_of(*ws).as_deref() == Some(name.as_str())).map(|(_, a)| low(a)).collect();
+                for (ws, a) in &wins {
+                    let Some(o) = out_of(*ws) else { continue };
+                    if o != *name && docked.contains(&o.as_str()) && !here.contains(&low(a)) && !elsewhere.contains(&low(a)) { elsewhere.push(low(a)); }
+                }
+            }
+        }
+        let n_pinned = self.pinned.len();
+        let in_scope = |id: &str| match spec.scope.as_str() {
+            "workspace" => wins.iter().any(|(ws, a)| low(a) == low(id) && *ws == active && active.is_some()),
+            "screen" => wins.iter().any(|(ws, a)| low(a) == low(id) && ws.is_some_and(|w| ws_on.contains(&w))),
+            _ => true,
+        };
+        let mut out: Vec<(usize, desk::App)> = all.into_iter().enumerate().filter(|(k, a)| {
+            if elsewhere.contains(&low(&a.id)) { return false; }
+            *k < n_pinned || (spec.running && in_scope(&a.id))
+        }).collect();
+        if spec.max_apps > 0 { out.truncate(spec.max_apps); }
+        out
+    }
+
+    /// the dock: on a screen that has it; in its place or slid away past the edge as "When it
+    /// shows" says (always, out of a window's way, on an empty workspace, or only when the edge is
+    /// touched), coming back while the pointer's on the edge or on it
     fn draw_dock(&mut self, i: usize) {
         let _prof = prof::Span::new("draw_dock");
         let spec = self.dock_spec.clone();
         let name = self.bars[i].name.clone();
-        let mut apps = self.bottom().apps;
-        if !spec.running { apps.truncate(self.pinned.len()); }
+        // (arranging: every pinned one, and room for + and ✓ too)
+        let ed = dock::Edit { on: self.task_edit, pinned_n: self.pinned.len(), drag: self.task_drag.map(|(i, _, d)| (i, d)) };
+        let listed: Vec<(usize, desk::App)> = if ed.on { self.bottom().apps.into_iter().enumerate().collect() } else { self.dock_apps(i) };
+        let apps: Vec<desk::App> = listed.iter().map(|x| x.1.clone()).collect();
         let want = spec.enabled && !spec.hidden.contains(&name) && !apps.is_empty();
         if !want { self.bars[i].dock = None; return; }
-        // (arranging: room for + and ✓ too)
-        let ed = dock::Edit { on: self.task_edit, pinned_n: self.pinned.len(), drag: self.task_drag.map(|(i, _, d)| (i, d)) };
-        let size = spec.size(apps.len() + if ed.on { 2 } else { 0 });
-        let show = settings::get("dock.show").as_str().unwrap_or("always").to_string();
+        let cap = spec.size(apps.len() + if ed.on { 2 } else { 0 });
+        // (on the bar's own edge it sits past the bar)
+        let past_bar = match &self.island { Some(b) if !spec.exclusive && b.bottom != spec.top && !b.hidden.contains(&name) => b.height + b.margin, _ => 0 };
+        let room = spec.margin + past_bar;
+        let size = (cap.0, cap.1 + room);
+        let layer_kind = if spec.on_top { Layer::Overlay } else { Layer::Top };
         let (sw, sh) = self.outputs.info(&self.bars[i].output).and_then(|i| i.logical_size).map(|(w, h)| (w as f64, h as f64)).unwrap_or((1920.0, 1080.0));
-        let away = !ed.on && show == "dodge" && self.niri.overlaps(&name, (sw - size.0 as f64) / 2.0, sh - size.1 as f64 - spec.margin as f64, size.0 as f64, size.1 as f64);
+        let cap_y = if spec.top { room as f64 } else { sh - cap.1 as f64 - room as f64 };
+        let covered = spec.show == "dodge" && self.niri.overlaps(&name, (sw - cap.0 as f64) / 2.0, cap_y, cap.0 as f64, cap.1 as f64);
+        let empty_ws = self.niri.workspaces.iter().find(|w| w.output.as_deref() == Some(name.as_str()) && w.active).is_some_and(|w| !w.has_windows);
+        let base = ed.on || spec.exclusive || match spec.show.as_str() { "always" => true, "empty" => empty_ws, "dodge" => !covered, _ => false };
+        let anchor = if spec.top { Anchor::TOP } else { Anchor::BOTTOM };
         if self.bars[i].dock.is_none() {
             let surface = self.compositor.create_surface(&self.qh);
-            let layer = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Top, Some("monolith-native-dock"), Some(&self.bars[i].output));
-            layer.set_anchor(Anchor::BOTTOM);
-            layer.set_margin(0, 0, spec.margin as i32, 0);
-            layer.set_exclusive_zone(if spec.exclusive { (size.1 + spec.margin) as i32 } else { -1 });
+            let layer = self.layer_shell.create_layer_surface(&self.qh, surface, layer_kind, Some("monolith-native-dock"), Some(&self.bars[i].output));
+            layer.set_anchor(anchor);
+            layer.set_exclusive_zone(if spec.exclusive { size.1 as i32 } else { -1 });
             layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             layer.set_size(size.0, size.1);
             layer.commit();
-            self.bars[i].dock = Some(DockSurf { layer, pool: None, size, configured: false, hidden: false, hits: Vec::new(), drawn: String::new(), frame_asked: false });
+            self.bars[i].dock = Some(DockSurf { layer, pool: None, size, configured: false, hidden: false, hits: Vec::new(), drawn: String::new(), frame_asked: false,
+                edge: None, hovering: false, edge_hover: false, left_at: None, show: draw::Tween::at(if base { 1.0 } else { 0.0 }), cap });
             return;
         }
         let zooming = self.zoom_step();
-        let zoom = self.task_zoom.clone();
+        // (each one's size under the pointer, by its place in the taskbar's list)
+        let zoom: Vec<f32> = listed.iter().map(|(k, _)| self.task_zoom.get(*k).copied().unwrap_or(1.0)).collect();
         let sc = self.bars[i].scale;
+        let speed = draw::anim_speed();
+        let out = self.bars[i].output.clone();
         let Some(dk) = &mut self.bars[i].dock else { return };
+        // the strip along the edge: there unless the dock always is
+        let strip = !(spec.show == "always" || spec.exclusive);
+        if !strip { dk.edge = None; dk.edge_hover = false; }
+        else if dk.edge.is_none() {
+            let surface = self.compositor.create_surface(&self.qh);
+            let e = self.layer_shell.create_layer_surface(&self.qh, surface, layer_kind, Some("monolith-native-dock-edge"), Some(&out));
+            e.set_anchor(anchor | Anchor::LEFT | Anchor::RIGHT);
+            e.set_size(0, 3);
+            e.set_exclusive_zone(-1);
+            e.set_keyboard_interactivity(KeyboardInteractivity::None);
+            e.commit();
+            dk.edge = Some(e);
+        }
+        let stay = dk.hovering || dk.edge_hover || dk.left_at.is_some_and(|t| t.elapsed() < Duration::from_millis(spec.hide_delay));
+        let shown = base || stay;
+        // (in over half a second, out in a fifth, on the shell's curves)
+        dk.show.go(if shown { 1.0 } else { 0.0 }, if speed > 0.0 { (if shown { 0.5 } else { 0.2 }) / speed } else { 0.0 }, if shown { draw::ENTER } else { draw::EXIT });
+        let k = dk.show.now();
+        let sliding = dk.show.moving();
+        let away = !shown && !sliding;
+        if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("dock: base {base} covered {covered} hover {} edge {} shown {shown} k {k:.2} sliding {sliding} hidden {} configured {}", dk.hovering, dk.edge_hover, dk.hidden, dk.configured); }
+        // (away, it stays where it is, clear, and lets every click through: taken off the screen and
+        // put back, it didn't come back)
         if away != dk.hidden {
             dk.hidden = away;
             dk.drawn.clear();
-            if away { dk.layer.wl_surface().attach(None, 0, 0); dk.configured = false; dk.layer.commit(); return; }
-            // (unmapped, niri put it in the background: over the windows again)
-            dk.layer.set_layer(Layer::Top);
-            dk.layer.set_size(size.0, size.1);
-            dk.layer.commit();
-            return;
+            if away { if let Ok(r) = Region::new(&self.compositor) { dk.layer.wl_surface().set_input_region(Some(r.wl_region())); } }
+            else { dk.layer.wl_surface().set_input_region(None); }
         }
-        if dk.hidden { return; }
-        if size != dk.size { dk.size = size; dk.configured = false; dk.layer.set_size(size.0, size.1); dk.layer.commit(); return; }
+        if size != dk.size { dk.size = size; dk.cap = cap; dk.configured = false; dk.layer.set_size(size.0, size.1); dk.layer.commit(); return; }
         if !dk.configured { return; }
-        let key = format!("{apps:?}|{spec:?}|{ed:?}|{zoom:?}|{}", self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default());
+        let key = format!("{apps:?}|{spec:?}|{ed:?}|{zoom:?}|{k}|{away}|{}", self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default());
         if dk.drawn == key { return; }
         let (w, h) = (size.0 as i32 * sc, size.1 as i32 * sc);
+        let (cw, ch) = (cap.0 as i32 * sc, cap.1 as i32 * sc);
         if dk.pool.is_none() { dk.pool = SlotPool::new((w * h * 4) as usize * 2, &self.shm).ok(); }
         let Some(pool) = &mut dk.pool else { return };
         let Ok((buffer, canvas)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
-        dk.hits = dock::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, &spec, &apps, None, ed, &zoom).into_iter().map(|(a, z, h)| (a as f64, z as f64, h)).collect();
+        // the capsule drawn by itself, then set where it is on its way (and as faint as it's far)
+        let mut face = vec![0u8; (cw * ch * 4) as usize];
+        let hits = dock::paint(&mut self.painter, &mut face, cw as u32, ch as u32, sc as f32, &spec, &apps, None, ed, &zoom);
+        dk.hits = if away { Vec::new() } else { hits }.into_iter().map(|(a, z, h)| (a as f64, z as f64, match h { desk::Hit::App(n) => desk::Hit::App(listed.get(n).map_or(n, |x| x.0)), o => o })).collect();
+        canvas.fill(0);
+        let travel = (h as f32 + 8.0 * sc as f32) * (1.0 - k);
+        let y0 = if spec.top { (room as i32 * sc) as f32 - travel } else { travel };
+        let fade = ((if shown { (k * 1.5).min(1.0) } else { k }) * 256.0) as u32;
+        let y0 = y0.round() as i32;
+        for row in 0..ch {
+            let ty = y0 + row;
+            if ty < 0 || ty >= h { continue; }
+            let (src, dst) = (&face[(row * cw * 4) as usize..((row + 1) * cw * 4) as usize], &mut canvas[(ty * w * 4) as usize..(ty * w * 4 + cw * 4) as usize]);
+            if fade >= 256 { dst.copy_from_slice(src); } else { for (o, v) in dst.iter_mut().zip(src) { *o = (*v as u32 * fade >> 8) as u8; } }
+        }
         let s = dk.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, h);
-        if zooming && !dk.frame_asked { dk.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        if (zooming || sliding) && !dk.frame_asked { dk.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
         if buffer.attach_to(s).is_ok() { dk.layer.commit(); }
-        dk.drawn = key;
+        dk.drawn = if sliding { String::new() } else { key };
+    }
+
+    /// the pointer came onto the dock (or the strip that brings it back), or left it
+    fn dock_hover(&mut self, i: usize, on_edge: bool, inside: bool) {
+        let delay = self.dock_spec.hide_delay;
+        let Some(dk) = &mut self.bars[i].dock else { return };
+        if on_edge { dk.edge_hover = inside; } else { dk.hovering = inside; }
+        if !inside {
+            dk.left_at = Some(Instant::now());
+            // (looked at again once its moment is up)
+            let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(delay + 30)), move |_, _, app: &mut App| { if i < app.bars.len() { app.draw_dock(i); } TimeoutAction::Drop });
+        }
+        self.draw_dock(i);
     }
 
     /// a mini bar's place on its screen (logical): x, y for its width
@@ -5588,6 +5694,16 @@ impl LayerShellHandler for App {
         if self.shot_prev.as_ref().is_some_and(|w| &w.layer == layer) { self.shot_prev = None; }
     }
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface, c: LayerSurfaceConfigure, _: u32) {
+        if self.bars.iter().any(|b| b.dock.as_ref().is_some_and(|d| d.edge.as_ref() == Some(layer))) {
+            let (w, h) = (c.new_size.0.max(1) as i32, c.new_size.1.max(1) as i32);
+            if let Ok((buffer, canvas)) = self.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) {
+                canvas.fill(0);
+                let s = layer.wl_surface();
+                s.damage_buffer(0, 0, w, h);
+                if buffer.attach_to(s).is_ok() { layer.commit(); }
+            }
+            return;
+        }
         if let Some(i) = self.bars.iter().position(|b| b.edge.as_ref() == Some(layer)) {
             let (w, h) = (c.new_size.0.max(1) as i32, c.new_size.1.max(1) as i32);
             if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("taskbar edge: configured {w}x{h}"); }
@@ -5787,6 +5903,10 @@ impl PointerHandler for App {
             let id = e.surface.id();
             // (a scroll shows at once: no fade trailing behind the wheel)
             if matches!(e.kind, PointerEventKind::Axis { .. }) { self.snap_at = Instant::now(); }
+            // (the pointer on the dock keeps it there; gone, it stays its moment)
+            if matches!(e.kind, PointerEventKind::Enter { .. } | PointerEventKind::Leave { .. }) {
+                if let Some(i) = self.bars.iter().position(|b| b.dock.as_ref().is_some_and(|d| d.layer.wl_surface().id() == id)) { self.dock_hover(i, false, matches!(e.kind, PointerEventKind::Enter { .. })); }
+            }
             // (the taskbar's app under the pointer: lit)
             if let Some(i) = self.bars.iter().position(|b| b.layer.wl_surface().id() == id || b.dock.as_ref().is_some_and(|d| d.layer.wl_surface().id() == id)) {
                 let hits = match self.bars[i].dock.as_ref().filter(|d| d.layer.wl_surface().id() == id) { Some(d) => &d.hits, None => &self.bars[i].hits };
@@ -6093,6 +6213,10 @@ impl PointerHandler for App {
                         if let Some(h) = &mut self.hub { h.drag = None; }
                         self.draw_hub();
                     }
+                }
+                PointerEventKind::Enter { .. } | PointerEventKind::Leave { .. } if self.bars.iter().any(|b| b.dock.as_ref().is_some_and(|d| d.edge.as_ref().is_some_and(|e| e.wl_surface().id() == id))) => {
+                    let inside = matches!(e.kind, PointerEventKind::Enter { .. });
+                    if let Some(i) = self.bars.iter().position(|b| b.dock.as_ref().is_some_and(|d| d.edge.as_ref().is_some_and(|e| e.wl_surface().id() == id))) { self.dock_hover(i, true, inside); }
                 }
                 PointerEventKind::Enter { .. } if self.bars.iter().any(|b| b.edge.as_ref().is_some_and(|e| e.wl_surface().id() == id)) => {
                     if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("taskbar edge: pointer in"); }

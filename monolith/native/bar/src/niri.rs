@@ -116,6 +116,9 @@ impl State {
         })
     }
 
+    /// every window: the workspace it's on and its app
+    pub fn window_apps(&self) -> Vec<(Option<u64>, String)> { self.windows.values().map(|w| (w.1, w.2.clone())).collect() }
+
     pub fn debug_tiles(&self) -> String { format!("{:?} ws {:?}", self.tiles, self.windows.values().map(|w| w.1).collect::<Vec<_>>()) }
 
     pub fn layout(&self) -> String { self.layouts.get(self.layout_idx).cloned().unwrap_or_default() }
