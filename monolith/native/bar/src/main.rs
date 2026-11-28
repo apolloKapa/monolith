@@ -263,7 +263,10 @@ struct DockSurf { click: ClickPulse, blur: BarBlur, layer: LayerSurface, pool: O
     /// how far in it is (0 away past the edge … 1 in its place), sliding
     show: draw::Tween,
     /// its capsule's size (the surface is that and the room to the edge)
-    cap: (u32, u32) }
+    cap: (u32, u32),
+    /// along a side (pointer positions on it are read with x and y swapped, as it's laid out), and
+    /// how far its capsule is from the surface's start across (the room to the edge, on the left)
+    vert: bool, cross0: f64, anchor: Anchor }
 
 /// a mini bar (0: the workspaces, top left; 1: the clock, top right)
 /// a mini bar's setting (bar.minis): where, which modules, when it shows
@@ -2147,26 +2150,36 @@ impl App {
         if !want { self.bars[i].dock = None; return; }
         let cap = spec.size(apps.len() + if ed.on { 2 } else { 0 });
         // (on the bar's own edge it sits past the bar)
-        let past_bar = match &self.island { Some(b) if !spec.exclusive && b.bottom != spec.top && !b.hidden.contains(&name) => b.height + b.margin, _ => 0 };
+        let vert = spec.vert();
+        let past_bar = match &self.island { Some(b) if !vert && !spec.exclusive && b.bottom != spec.top && !b.hidden.contains(&name) => b.height + b.margin, _ => 0 };
         let room = spec.margin + past_bar;
-        let size = (cap.0, cap.1 + room);
+        // (the surface: the capsule and the room between it and the edge; across a side, turned)
+        let size = if vert { (cap.1 + room, cap.0) } else { (cap.0, cap.1 + room) };
+        let cross0 = if spec.edge == "left" || spec.edge == "top" { room as f64 } else { 0.0 };
         let layer_kind = if spec.on_top { Layer::Overlay } else { Layer::Top };
         let (sw, sh) = self.outputs.info(&self.bars[i].output).and_then(|i| i.logical_size).map(|(w, h)| (w as f64, h as f64)).unwrap_or((1920.0, 1080.0));
-        let cap_y = if spec.top { room as f64 } else { sh - cap.1 as f64 - room as f64 };
-        let covered = spec.show == "dodge" && self.niri.overlaps(&name, (sw - cap.0 as f64) / 2.0, cap_y, cap.0 as f64, cap.1 as f64);
+        let (cx, cy, cw_, ch_) = match spec.edge.as_str() {
+            "top" => ((sw - cap.0 as f64) / 2.0, room as f64, cap.0 as f64, cap.1 as f64),
+            "left" => (room as f64, (sh - cap.0 as f64) / 2.0, cap.1 as f64, cap.0 as f64),
+            "right" => (sw - cap.1 as f64 - room as f64, (sh - cap.0 as f64) / 2.0, cap.1 as f64, cap.0 as f64),
+            _ => ((sw - cap.0 as f64) / 2.0, sh - cap.1 as f64 - room as f64, cap.0 as f64, cap.1 as f64),
+        };
+        let covered = spec.show == "dodge" && self.niri.overlaps(&name, cx, cy, cw_, ch_);
         let empty_ws = self.niri.workspaces.iter().find(|w| w.output.as_deref() == Some(name.as_str()) && w.active).is_some_and(|w| !w.has_windows);
         let base = ed.on || spec.exclusive || match spec.show.as_str() { "always" => true, "empty" => empty_ws, "dodge" => !covered, _ => false };
-        let anchor = if spec.top { Anchor::TOP } else { Anchor::BOTTOM };
+        let anchor = match spec.edge.as_str() { "top" => Anchor::TOP, "left" => Anchor::LEFT, "right" => Anchor::RIGHT, _ => Anchor::BOTTOM };
+        // (moved to another edge: made again there)
+        if self.bars[i].dock.as_ref().is_some_and(|d| d.vert != vert || d.cross0 != cross0 || d.anchor != anchor) { self.bars[i].dock = None; }
         if self.bars[i].dock.is_none() {
             let surface = self.compositor.create_surface(&self.qh);
             let layer = self.layer_shell.create_layer_surface(&self.qh, surface, layer_kind, Some("monolith-native-dock"), Some(&self.bars[i].output));
             layer.set_anchor(anchor);
-            layer.set_exclusive_zone(if spec.exclusive { size.1 as i32 } else { -1 });
+            layer.set_exclusive_zone(if spec.exclusive { (if vert { size.0 } else { size.1 }) as i32 } else { -1 });
             layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             layer.set_size(size.0, size.1);
             layer.commit();
             self.bars[i].dock = Some(DockSurf { click: ClickPulse::default(), blur: BarBlur::new(self.blur.as_ref(), &layer, &self.qh), layer, pool: None, size, configured: false, hidden: false, hits: Vec::new(), drawn: String::new(), frame_asked: false,
-                edge: None, hovering: false, edge_hover: false, left_at: None, show: draw::Tween::at(if base { 1.0 } else { 0.0 }), cap });
+                edge: None, hovering: false, edge_hover: false, left_at: None, show: draw::Tween::at(if base { 1.0 } else { 0.0 }), cap, vert, cross0, anchor });
             return;
         }
         let zooming = self.zoom_step();
@@ -2182,8 +2195,8 @@ impl App {
         else if dk.edge.is_none() {
             let surface = self.compositor.create_surface(&self.qh);
             let e = self.layer_shell.create_layer_surface(&self.qh, surface, layer_kind, Some("monolith-native-dock-edge"), Some(&out));
-            e.set_anchor(anchor | Anchor::LEFT | Anchor::RIGHT);
-            e.set_size(0, 3);
+            if vert { e.set_anchor(anchor | Anchor::TOP | Anchor::BOTTOM); e.set_size(3, 0); }
+            else { e.set_anchor(anchor | Anchor::LEFT | Anchor::RIGHT); e.set_size(0, 3); }
             e.set_exclusive_zone(-1);
             e.set_keyboard_interactivity(KeyboardInteractivity::None);
             e.commit();
@@ -2210,7 +2223,7 @@ impl App {
         let key = format!("{apps:?}|{spec:?}|{ed:?}|{zoom:?}|{k}|{away}|{}", self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default());
         if dk.drawn == key && dk.click.0.is_none() { return; }
         let (w, h) = (size.0 as i32 * sc, size.1 as i32 * sc);
-        let (cw, ch) = (cap.0 as i32 * sc, cap.1 as i32 * sc);
+        let (cw, ch) = if vert { (cap.1 as i32 * sc, cap.0 as i32 * sc) } else { (cap.0 as i32 * sc, cap.1 as i32 * sc) };
         if dk.pool.is_none() { dk.pool = SlotPool::new((w * h * 4) as usize * 2, &self.shm).ok(); }
         let Some(pool) = &mut dk.pool else { return };
         let Ok((buffer, canvas)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
@@ -2219,15 +2232,21 @@ impl App {
         let hits = dock::paint(&mut self.painter, &mut face, cw as u32, ch as u32, sc as f32, &spec, &apps, None, ed, &zoom);
         dk.hits = if away { Vec::new() } else { hits }.into_iter().map(|(a, z, h)| (a as f64, z as f64, match h { desk::Hit::App(n) => desk::Hit::App(listed.get(n).map_or(n, |x| x.0)), o => o })).collect();
         canvas.fill(0);
-        let travel = (h as f32 + 8.0 * sc as f32) * (1.0 - k);
-        let y0 = if spec.top { (room as i32 * sc) as f32 - travel } else { travel };
+        // (slid in from its edge, across: as far as the surface is deep, and a little more)
+        let deep = if vert { w } else { h };
+        let travel = ((deep as f32 + 8.0 * sc as f32) * (1.0 - k)).round() as i32;
+        let start = (room as i32 * sc) - travel;
+        let (x0, y0) = match spec.edge.as_str() { "top" => (0, start), "left" => (start, 0), "right" => (travel, 0), _ => (0, travel) };
         let fade = ((if shown { (k * 1.5).min(1.0) } else { k }) * 256.0) as u32;
-        let y0 = y0.round() as i32;
-        for row in 0..ch {
-            let ty = y0 + row;
-            if ty < 0 || ty >= h { continue; }
-            let (src, dst) = (&face[(row * cw * 4) as usize..((row + 1) * cw * 4) as usize], &mut canvas[(ty * w * 4) as usize..(ty * w * 4 + cw * 4) as usize]);
-            if fade >= 256 { dst.copy_from_slice(src); } else { for (o, v) in dst.iter_mut().zip(src) { *o = (*v as u32 * fade >> 8) as u8; } }
+        let (cx0, cx1) = (x0.max(0), (x0 + cw).min(w));
+        if cx1 > cx0 {
+            for row in 0..ch {
+                let ty = y0 + row;
+                if ty < 0 || ty >= h { continue; }
+                let src = &face[((row * cw + (cx0 - x0)) * 4) as usize..((row * cw + (cx1 - x0)) * 4) as usize];
+                let dst = &mut canvas[((ty * w + cx0) * 4) as usize..((ty * w + cx1) * 4) as usize];
+                if fade >= 256 { dst.copy_from_slice(src); } else { for (o, v) in dst.iter_mut().zip(src) { *o = (*v as u32 * fade >> 8) as u8; } }
+            }
         }
         let s = dk.layer.wl_surface();
         s.set_buffer_scale(sc);
@@ -3706,7 +3725,17 @@ impl App {
                 None => { if !b.hidden && !b.tucked && b.configured { let hh = desk::H as f32; l.push(((sw - b.width as f32) / 2.0, sh - hh - desk::DOCK_MARGIN as f32, b.width as f32, hh, hh / 2.0)); } }
                 Some(sp) => {
                     if !b.hidden && b.configured { let hh = sp.height as f32; let y = if sp.bottom { sh - hh - sp.margin as f32 } else { sp.margin as f32 }; l.push(((sw - b.width as f32) / 2.0, y, b.width as f32, hh, (hh / 2.0).min(16.0))); }
-                    if let Some(d) = b.dock.as_ref().filter(|d| d.configured && !d.hidden) { l.push(((sw - d.size.0 as f32) / 2.0, sh - d.size.1 as f32 - self.dock_spec.margin as f32, d.size.0 as f32, d.size.1 as f32, 22.0)); }
+                    if let Some(d) = b.dock.as_ref().filter(|d| d.configured && !d.hidden) {
+                        let (cw, ch) = if d.vert { (d.cap.1 as f32, d.cap.0 as f32) } else { (d.cap.0 as f32, d.cap.1 as f32) };
+                        let (dw, dh) = (d.size.0 as f32, d.size.1 as f32);
+                        let r = (cw.min(ch) / 2.0).min(22.0);
+                        l.push(match self.dock_spec.edge.as_str() {
+                            "top" => ((sw - cw) / 2.0, dh - ch, cw, ch, r),
+                            "left" => (dw - cw, (sh - ch) / 2.0, cw, ch, r),
+                            "right" => (sw - dw, (sh - ch) / 2.0, cw, ch, r),
+                            _ => ((sw - cw) / 2.0, sh - dh, cw, ch, r),
+                        });
+                    }
                 }
             }
             for m in &b.minis {
@@ -6663,6 +6692,14 @@ impl PointerHandler for App {
         let _menus_before = self.menus_open();
         for e in events {
             let id = e.surface.id();
+            // (a dock along a side is laid out turned: its positions read with x and y swapped, along
+            // it then across, so the dock's own handling below stays the same)
+            let raw_pos = e.position;
+            let turned;
+            let e = match self.bars.iter().find_map(|b| b.dock.as_ref().filter(|d| d.vert && d.layer.wl_surface().id() == id)) {
+                Some(d) => { turned = PointerEvent { position: (e.position.1, e.position.0 - d.cross0), ..e.clone() }; &turned }
+                None => e,
+            };
             // (a scroll shows at once: no fade trailing behind the wheel)
             if matches!(e.kind, PointerEventKind::Axis { .. }) { self.snap_at = Instant::now(); }
             // (the pointer on the dock keeps it there; gone, it stays its moment)
@@ -6782,6 +6819,8 @@ impl PointerHandler for App {
                     let (hits, pulse) = if bar.layer.wl_surface().id() == id {
                         (&bar.hits, &mut bar.click)
                     } else if let Some(dock) = bar.dock.as_mut().filter(|d| d.layer.wl_surface().id() == id) {
+                        // (the ripple is drawn where the click was on the surface, not turned)
+                        if dock.vert && dock.hits.iter().any(|(left, right, _)| x >= *left && x <= *right) { dock.click.0 = Some((raw_pos.0, raw_pos.1, Instant::now())); clicked_icon = true; break; }
                         (&dock.hits, &mut dock.click)
                     } else if let Some(mini) = bar.minis.iter_mut().find(|m| m.layer.wl_surface().id() == id) {
                         (&mini.hits, &mut mini.click)

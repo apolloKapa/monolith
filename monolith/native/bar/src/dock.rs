@@ -13,6 +13,8 @@ pub struct Spec { pub enabled: bool, pub cell: f32, pub spacing: f32, pub opacit
     pub show: String, pub hide_delay: u64,
     /// over fullscreen apps too; along the top instead of the bottom
     pub on_top: bool, pub top: bool,
+    /// the screen edge it sits along: "bottom", "top", "left" or "right" (dock.position)
+    pub edge: String,
     /// which open apps it lists beside the pinned ones ("all", "workspace", "screen"), only those on
     /// its own screen, and how many at most (0: all)
     pub scope: String, pub own_screen: bool, pub max_apps: usize }
@@ -38,6 +40,7 @@ impl Spec {
             hide_delay: n("hideDelay", 400.0).clamp(0.0, 10000.0) as u64,
             on_top: d["onTop"].as_bool() == Some(true),
             top: d["position"].as_str() == Some("top"),
+            edge: d["position"].as_str().filter(|x| ["bottom", "top", "left", "right"].contains(x)).unwrap_or("bottom").to_string(),
             scope: d["runningScope"].as_str().unwrap_or("all").to_string(),
             own_screen: d["ownScreen"].as_bool() == Some(true),
             max_apps: n("maxApps", 0.0).max(0.0) as usize,
@@ -47,7 +50,9 @@ impl Spec {
     pub fn drop_index(&self, f: usize, d: f32, pinned_n: usize) -> usize {
         ((f as f32 + d / (self.cell + self.spacing)).round().max(0.0) as usize).min(pinned_n.saturating_sub(1))
     }
-    /// the capsule's size for this many apps (logical)
+    /// along the left or right edge: the apps one under another
+    pub fn vert(&self) -> bool { self.edge == "left" || self.edge == "right" }
+    /// the capsule's size for this many apps (logical): along its edge, then across
     pub fn size(&self, n: usize) -> (u32, u32) {
         let n = n.max(1) as f32;
         ((n * self.cell + (n - 1.0) * self.spacing + 16.0).ceil() as u32, (self.cell + 16.0).ceil() as u32)
@@ -68,7 +73,11 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &
     let mut hits = Vec::new();
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return hits };
     let (wf, hf) = (w as f32, h as f32);
-    let r = if spec.radius >= 0.0 { (spec.radius * s).min(wf.min(hf) / 2.0) } else { (hf / 2.0).min(22.0 * s) };
+    // (along a side: laid out the same way, along and across swapped)
+    let vert = spec.vert();
+    let at = |a: f32, c: f32| if vert { (c, a) } else { (a, c) };
+    let sz = |a: f32, c: f32| if vert { (c, a) } else { (a, c) };
+    let r = if spec.radius >= 0.0 { (spec.radius * s).min(wf.min(hf) / 2.0) } else { (wf.min(hf) / 2.0).min(22.0 * s) };
     let card = alpha(p.colors.card(), spec.opacity);
     let edge = p.colors.hair;
     if spec.border && spec.opacity > 0.02 {
@@ -92,19 +101,24 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &
             _ => 0.0,
         };
         let xs = x_slot + shift;
-        if hover == Some(i) || ed.drag.is_some_and(|(f, _)| f == i) { Painter::pill(&mut pm, xs, y, cell, cell, (cell / 2.0).min(14.0 * s), hi); }
+        if hover == Some(i) || ed.drag.is_some_and(|(f, _)| f == i) { let (px, py) = at(xs, y); Painter::pill(&mut pm, px, py, cell, cell, (cell / 2.0).min(14.0 * s), hi); }
         let isz = (cell * 0.68).round();
         // (it grows under the pointer and gives when pressed: `zoom`)
-        crate::desk::draw_app_icon(&mut pm, a, xs + cell / 2.0, y + cell / 2.0, isz, zoom.get(i).copied().unwrap_or(1.0), 0.0);
+        { let (cx, cy) = at(xs + cell / 2.0, y + cell / 2.0); crate::desk::draw_app_icon(&mut pm, a, cx, cy, isz, zoom.get(i).copied().unwrap_or(1.0), 0.0); }
         if spec.dots && a.running && !ed.on {
             let dw = if a.focused { 10.0 } else { 5.0 } * s;
-            Painter::pill(&mut pm, xs + (cell - dw) / 2.0, y + cell - 7.0 * s, dw, 4.0 * s, 2.0 * s, if a.focused { p.colors.accent } else { p.colors.dim });
+            // (on the screen's side of the icon)
+            let c = if spec.edge == "left" || spec.edge == "top" { y + 3.0 * s } else { y + cell - 7.0 * s };
+            let (px, py) = at(xs + (cell - dw) / 2.0, c);
+            let (pw, ph) = sz(dw, 4.0 * s);
+            Painter::pill(&mut pm, px, py, pw, ph, 2.0 * s, if a.focused { p.colors.accent } else { p.colors.dim });
         }
         // arranging: × takes a pinned one off, the pin keeps an open one (top right, 22 px)
         if ed.on && ed.drag.is_none_or(|(f, _)| f != i) {
             let pinned = i < ed.pinned_n;
             let d = 22.0 * s;
-            let (bx, by) = (xs + cell - d + 4.0 * s, y - 4.0 * s);
+            let (bx, by) = at(xs + cell - d + 4.0 * s, y - 4.0 * s);
+            let (bx, by) = (bx.max(0.0), by);
             let (bg, fg) = if pinned { (p.colors.m("error", (160, 160, 160), 1.0), p.colors.card()) } else { (p.colors.accent, p.colors.m("on_primary", (0, 0, 0), 1.0)) };
             Painter::pill(&mut pm, bx, by.max(0.0), d, d, d / 2.0, bg);
             crate::cc::glyph_f(p, &mut pm, if pinned { "close" } else { "push_pin" }, (bx + d / 2.0) / s, (by.max(0.0) + d / 2.0) / s, 15.0, fg, s, true);
@@ -116,12 +130,13 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &
     // arranging: add apps, and done
     if ed.on {
         let text = p.colors.text;
-        crate::cc::glyph_f(p, &mut pm, "add", (x + cell / 2.0) / s, (y + cell / 2.0) / s, 26.0, p.colors.accent, s, false);
+        { let (cx, cy) = at(x + cell / 2.0, y + cell / 2.0); crate::cc::glyph_f(p, &mut pm, "add", cx / s, cy / s, 26.0, p.colors.accent, s, false); }
         let _ = text;
         hits.push((x / s, (x + cell) / s, Hit::Add));
         x += slot;
-        Painter::pill(&mut pm, x, y, cell, cell, (cell / 2.0).min(14.0 * s), p.colors.accent);
-        crate::cc::glyph_f(p, &mut pm, "check", (x + cell / 2.0) / s, (y + cell / 2.0) / s, 26.0, p.colors.m("on_primary", (0, 0, 0), 1.0), s, true);
+        { let (px, py) = at(x, y); Painter::pill(&mut pm, px, py, cell, cell, (cell / 2.0).min(14.0 * s), p.colors.accent); }
+        let (cx, cy) = at(x + cell / 2.0, y + cell / 2.0);
+        crate::cc::glyph_f(p, &mut pm, "check", cx / s, cy / s, 26.0, p.colors.m("on_primary", (0, 0, 0), 1.0), s, true);
         hits.push((x / s, (x + cell) / s, Hit::Done));
     }
     hits
