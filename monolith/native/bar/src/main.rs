@@ -141,6 +141,9 @@ struct Bar {
     scale: i32,
     configured: bool,
     drawn: String,
+    /// a frame asked for (arranging: the icons wiggle, slide and settle), and when it was last drawn
+    frame_asked: bool,
+    drawn_at: Instant,
     hits: Vec<(f64, f64, desk::Hit)>,
     /// no taskbar here (bar.hiddenScreens)
     hidden: bool,
@@ -198,7 +201,9 @@ fn mini_kind(mods: &[String]) -> MiniKind {
     }
 }
 
-struct Mini { spec: MiniSpec, layer: LayerSurface, width: u32, configured: bool, drawn: String, hits: Vec<(f64, f64, desk::Hit)>, pool: Option<SlotPool>,
+struct Mini { spec: MiniSpec, layer: LayerSurface, width: u32, configured: bool, drawn: String,
+    /// a frame asked for (the workspaces' marks gliding)
+    frame_asked: bool, hits: Vec<(f64, f64, desk::Hit)>, pool: Option<SlotPool>,
     /// "dodge": out of the way while a window is over it (a 2 px strip left to touch), back while touched
     dodge: bool, tucked: bool, hovered: bool,
     /// its distance from its edge (top or bottom) as last set
@@ -208,7 +213,7 @@ struct Mini { spec: MiniSpec, layer: LayerSurface, width: u32, configured: bool,
 
 impl Mini {
     /// its place's numbers only (to work out where it sits), the surface shared
-    fn shallow(&self) -> Mini { Mini { spec: self.spec.clone(), layer: self.layer.clone(), width: self.width, configured: false, drawn: String::new(), hits: Vec::new(), pool: None, dodge: self.dodge, tucked: self.tucked, hovered: false, shown: self.shown, top: self.top } }
+    fn shallow(&self) -> Mini { Mini { spec: self.spec.clone(), layer: self.layer.clone(), width: self.width, configured: false, drawn: String::new(), frame_asked: false, hits: Vec::new(), pool: None, dodge: self.dodge, tucked: self.tucked, hovered: false, shown: self.shown, top: self.top } }
 }
 
 /// a monitor's wallpaper surface (the background layer) and the picture it shows
@@ -560,6 +565,12 @@ struct App {
     task_press: Option<(usize, Instant)>,
     task_held: bool,
     task_drag: Option<(usize, f64, f32)>,
+    /// arranging, animated: how far each pinned app is from its slot now (px), when that was last
+    /// stepped; the workspaces' marks: each one's (height, its speed, how lit), and when stepped
+    task_offs: Vec<f32>,
+    task_anim_at: Instant,
+    ws_look: std::collections::HashMap<u64, (f32, f32, f32)>,
+    ws_look_at: Instant,
     pin_pick: bool,
     wellbeing: wellbeing::Wellbeing,
     /// idle 2 minutes (screen time stops counting)
@@ -837,6 +848,10 @@ fn main() {
         task_press: None,
         task_held: false,
         task_drag: None,
+        task_offs: Vec::new(),
+        task_anim_at: Instant::now(),
+        ws_look: Default::default(),
+        ws_look_at: Instant::now(),
         pin_pick: false,
         wellbeing: wellbeing::Wellbeing::load(),
         wb_idle: false,
@@ -1222,7 +1237,14 @@ fn main() {
         // (the pointer gone from the taskbar a moment ago: away now, if its setting says so)
         for i in 0..app.bars.len() { if app.bars[i].left_at.is_some_and(|t| t.elapsed() >= Duration::from_millis(500)) { app.bars[i].left_at = None; app.tuck_taskbar(i); } }
         // (a taskbar app held a second: arranging)
-        if app.task_press.is_some_and(|(_, t)| t.elapsed() >= Duration::from_millis(1000)) && !app.task_held { app.task_held = true; app.task_edit = true; app.redraw_bars(); }
+        if app.task_press.is_some_and(|(_, t)| t.elapsed() >= Duration::from_millis(1000)) && !app.task_held {
+            app.task_held = true;
+            app.task_edit = true;
+            // (the app still held is the one carried: no letting go and picking it up again. Where
+            // it's held from is taken once the taskbar has its arranging width)
+            if let Some((i, _)) = app.task_press { if i < app.pinned.len() { app.task_drag = Some((i, f64::NAN, 0.0)); } }
+            app.redraw_bars();
+        }
         let held = app.popups.as_ref().and_then(|p| p.hover);
         let gone: Vec<u32> = app.notes.iter().filter(|n| n.expires.is_some_and(|t| t <= now) && held != Some(n.id)).map(|n| n.id).collect();
         for id in gone { app.drop_note(id, 1); }
@@ -1445,7 +1467,48 @@ impl App {
             .into_iter().filter(|(k, _, _)| which.iter().any(|w| w == k)).map(|(_, ic, t)| (ic, t)).collect();
         desk::Bottom { stats, cpu: self.stats.cpu, mem: self.stats.mem, gpu: self.stats.gpu, apps, tray: self.tray.iter().filter(|t| !t.passive).count(),
             notes: self.history.len(), dnd: self.dnd, net: if self.status.net.is_empty() { "signal_disconnected".into() } else { self.status.net.clone() }, volume: self.status.volume,
-            editing: self.task_edit, pinned_n: self.pinned.len(), drag: self.task_drag.map(|(i, _, d)| (i, d)) }
+            editing: self.task_edit, pinned_n: self.pinned.len(), drag: self.task_drag.map(|(i, _, d)| (i, d)),
+            offs: self.task_offs.clone(), wiggle: (self.task_edit && draw::animations_on()).then(|| self.started.elapsed().as_secs_f32() % 3600.0) }
+    }
+
+    /// arranging: the apps making room for the one carried slide there (and back, and a dropped
+    /// one settles into its slot), a step nearer by the time gone. Whether anything's still moving
+    fn task_step(&mut self) -> bool {
+        let n = self.pinned.len();
+        if self.task_offs.len() != n { self.task_offs = vec![0.0; n]; }
+        let dt = self.task_anim_at.elapsed().as_secs_f32().min(0.05);
+        self.task_anim_at = Instant::now();
+        let drag = self.task_drag.map(|(i, _, d)| (i, d));
+        let k = if draw::animations_on() { 1.0 - (-dt / 0.055).exp() } else { 1.0 };
+        let mut moving = false;
+        for i in 0..n {
+            if drag.is_some_and(|(f, _)| f == i) { self.task_offs[i] = 0.0; continue; }
+            let target = desk::shift_for(drag, n, i) * desk::SLOT_W;
+            let o = &mut self.task_offs[i];
+            *o += (target - *o) * k;
+            if (target - *o).abs() < 0.3 { *o = target; } else { moving = true; }
+        }
+        moving || drag.is_some()
+    }
+
+    /// the workspaces' marks a step nearer their look (the one you're on tall and bright, the rest
+    /// short): the height on a spring, the colour gliding, as the shell's did. Whether they move still
+    fn ws_step(&mut self) -> bool {
+        let dt = self.ws_look_at.elapsed().as_secs_f32().min(0.05);
+        self.ws_look_at = Instant::now();
+        let anim = draw::animations_on();
+        let want: Vec<(u64, (f32, f32))> = self.niri.workspaces.iter().map(|w| (w.id, desk::ws_look(w))).collect();
+        self.ws_look.retain(|id, _| want.iter().any(|(i, _)| i == id));
+        let mut moving = false;
+        for (id, (th, tt)) in want {
+            let e = self.ws_look.entry(id).or_insert((th, 0.0, tt));
+            if !anim { *e = (th, 0.0, tt); continue; }
+            e.1 += (420.0 * (th - e.0) - 26.0 * e.1) * dt;
+            e.0 += e.1 * dt;
+            e.2 += (tt - e.2) * (1.0 - (-dt / 0.07).exp());
+            if (th - e.0).abs() < 0.05 && e.1.abs() < 0.5 && (tt - e.2).abs() < 0.01 { *e = (th, 0.0, tt); } else { moving = true; }
+        }
+        moving
     }
 
     /// the taskbar away or back (auto-hide): "edge" away until touched, "dodge" away while a window
@@ -1506,9 +1569,11 @@ impl App {
     }
 
     fn draw(&mut self, i: usize) {
+        let _prof = prof::Span::new("draw_taskbar");
         if self.island.is_some() { self.draw_minis(i); self.draw_island(i); self.draw_dock(i); return; }
         self.tuck_taskbar(i);
         self.draw_minis(i);
+        let moving = self.task_step();
         let b = self.bottom();
         let bar = &mut self.bars[i];
         if bar.hidden || !bar.configured { return; }
@@ -1523,6 +1588,10 @@ impl App {
         }
         let key = format!("{b:?}|{}|{}|{}", self.model.tray_rev, self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default(), bar.extra);
         if bar.drawn == key { return; }
+        // (one frame at a time: dragging an app drew the taskbar for every move of the mouse)
+        let surf = bar.layer.wl_surface().clone();
+        if self.hold(&surf) { return; }
+        let bar = &mut self.bars[i];
         let (w, h) = (bar.width as i32 * bar.scale, desk::H as i32 * bar.scale);
         let full = (desk::H + bar.extra) as i32 * bar.scale;
         let Ok((buffer, canvas)) = self.pool.create_buffer(w, full, w * 4, wl_shm::Format::Argb8888) else { return };
@@ -1534,6 +1603,9 @@ impl App {
         let s = bar.layer.wl_surface();
         s.set_buffer_scale(bar.scale);
         s.damage_buffer(0, 0, w, full);
+        // (arranging: drawn again next frame while anything wiggles or slides)
+        bar.drawn_at = Instant::now();
+        if (moving || b.wiggle.is_some()) && !bar.frame_asked { bar.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
         if buffer.attach_to(s).is_ok() { bar.layer.commit(); }
         bar.drawn = key;
     }
@@ -1710,7 +1782,9 @@ impl App {
     /// the mini bars of a monitor (bar.minis): each its modules, at its place
     fn draw_minis(&mut self, i: usize) {
         let _prof = prof::Span::new("draw_minis");
+        let ws_moving = self.ws_step();
         let ws: Vec<niri::Workspace> = self.niri.workspaces.iter().filter(|w| w.output.as_deref() == Some(self.bars[i].name.as_str())).cloned().collect();
+        let looks: Vec<(f32, f32)> = ws.iter().map(|w| self.ws_look.get(&w.id).map_or(desk::ws_look(w), |l| (l.0, l.2))).collect();
         let (hms, d1, d2) = stats::clock_parts();
         let weather = self.status.weather.clone();
         let stamp = self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default();
@@ -1786,7 +1860,7 @@ impl App {
             }
             if !m.configured { continue; }
             let key = match kind {
-                MiniKind::Workspaces => format!("{ws:?}|{stamp}"),
+                MiniKind::Workspaces => format!("{ws:?}|{looks:?}|{stamp}"),
                 MiniKind::Clock => format!("{hms:?}{d1}{d2}{weather:?}|{stamp}"),
                 MiniKind::Media => format!("{playing_title}|{turn:.0}|{:?}|{}|{stamp}", levels, media_art.is_some()),
                 MiniKind::Any => format!("{data:?}|{levels:?}|{stamp}"),
@@ -1798,13 +1872,15 @@ impl App {
             let Ok((buffer, canvas)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { continue };
             m.hits = match kind {
                 MiniKind::Media => { desk::media_layout(&mut self.painter, Some((canvas, w as u32, h as u32)), sc as f32, &playing_title, media_art, turn, &levels); vec![(0.0, m.width as f64, desk::Hit::Media)] }
-                MiniKind::Workspaces => desk::paint_workspaces(&mut self.painter, canvas, w as u32, h as u32, sc as f32, &ws).into_iter().map(|(a, z, h)| (a as f64, z as f64, h)).collect(),
+                MiniKind::Workspaces => desk::paint_workspaces(&mut self.painter, canvas, w as u32, h as u32, sc as f32, &ws, &looks).into_iter().map(|(a, z, h)| (a as f64, z as f64, h)).collect(),
                 MiniKind::Clock => { desk::clock_layout(&mut self.painter, Some((canvas, w as u32, h as u32)), sc as f32, hms, (&d1, &d2), if mods.iter().any(|x| x == "weather") { weather.as_ref() } else { None }); vec![(0.0, m.width as f64, desk::Hit::Clock)] }
                 MiniKind::Any => island::paint_mini(&mut self.painter, canvas, w as u32, h as u32, sc as f32, &isl_spec, &mods, &data, &tray, &levels).into_iter().map(|(a, z, h)| (a as f64, z as f64, h)).collect(),
             };
             let s = m.layer.wl_surface();
             s.set_buffer_scale(sc);
             s.damage_buffer(0, 0, w, h);
+            // (the workspaces' marks still gliding: drawn again next frame)
+            if matches!(kind, MiniKind::Workspaces) && ws_moving && !m.frame_asked { m.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
             if buffer.attach_to(s).is_ok() { m.layer.commit(); }
             m.drawn = key;
         }
@@ -1827,7 +1903,7 @@ impl App {
         if p.starts_with("bottom") { ml.set_margin(0, desk::MARGIN + 1, bottom, desk::MARGIN); } else { ml.set_margin(desk::mini_top(), desk::MARGIN + 1, 0, desk::MARGIN); }
         ml.set_keyboard_interactivity(KeyboardInteractivity::None);
         ml.commit();
-        Mini { layer: ml, width: 40, configured: false, drawn: String::new(), hits: Vec::new(), pool: None, dodge: spec.show == "dodge", tucked: false, hovered: false, shown: true,
+        Mini { layer: ml, width: 40, configured: false, drawn: String::new(), frame_asked: false, hits: Vec::new(), pool: None, dodge: spec.show == "dodge", tucked: false, hovered: false, shown: true,
             top: if p.starts_with("bottom") { bottom } else { desk::mini_top() }, spec }
     }
 
@@ -1868,7 +1944,7 @@ impl App {
         wl.set_keyboard_interactivity(KeyboardInteractivity::None);
         wl.commit();
         let wall = Wall { layer: wl, size: (0, 0), path: None, pool: None };
-        self.bars.push(Bar { output, name, layer, width: 600, scale, configured: false, drawn: String::new(), hits: Vec::new(), hidden, tucked: false, hovered: false, applied: String::new(), extra: 0, edge: None, edge_hovered: false, left_at: None, minis, wall, dock: None });
+        self.bars.push(Bar { output, name, layer, width: 600, scale, configured: false, drawn: String::new(), frame_asked: false, drawn_at: Instant::now(), hits: Vec::new(), hidden, tucked: false, hovered: false, applied: String::new(), extra: 0, edge: None, edge_hovered: false, left_at: None, minis, wall, dock: None });
     }
 
     /// a monitor's wallpaper decoded (on a thread) when its picture isn't the one shown
@@ -2655,7 +2731,7 @@ impl App {
 
     fn reload_pinned(&mut self) { (self.pinned, self.hidden_screens) = bar_settings(); self.redraw_bars(); }
 
-    fn end_task_edit(&mut self) { self.task_edit = false; self.task_drag = None; self.task_press = None; self.redraw_bars(); }
+    fn end_task_edit(&mut self) { self.task_edit = false; self.task_drag = None; self.task_press = None; self.task_offs.clear(); self.redraw_bars(); }
 
     /// an app picked in the launcher (the taskbar's +): pinned at the end
     fn pin_entry(&mut self, e: &launcher::Entry) {
@@ -4840,6 +4916,23 @@ impl App {
             if pk.dirty { self.draw_picker(); }
         }
         else if self.capture.as_ref().is_some_and(|c| c.surfs.iter().any(|f| f.layer.wl_surface() == surface)) { self.draw_capture(); }
+        else if let Some(i) = self.bars.iter().position(|b| b.layer.wl_surface() == surface) {
+            // (arranging with nothing sliding: the wiggle alone, 30 frames a second is plenty)
+            let was = std::mem::take(&mut self.bars[i].frame_asked);
+            if was && self.task_drag.is_none() && self.task_offs.iter().all(|o| *o == 0.0) && self.bars[i].drawn_at.elapsed() < Duration::from_millis(30) {
+                let s = self.bars[i].layer.wl_surface().clone();
+                self.bars[i].frame_asked = true;
+                s.frame(&self.qh, FrameCallbackData(s.clone()));
+                s.commit();
+                return;
+            }
+            self.bars[i].drawn.clear();
+            self.draw(i);
+        }
+        else if let Some(i) = self.bars.iter().position(|b| b.minis.iter().any(|m| m.layer.wl_surface() == surface)) {
+            for m in &mut self.bars[i].minis { if m.layer.wl_surface() == surface { m.frame_asked = false; } }
+            self.draw_minis(i);
+        }
         else if let Some(i) = self.widgets.iter().position(|w| w.layer.wl_surface() == surface) {
             // (the record at 60 frames a second at most: a quarter of a degree a frame is smooth,
             // and a 240 Hz screen would otherwise draw it four times as often for nothing)
@@ -5389,6 +5482,16 @@ impl PointerHandler for App {
                     if let Some((f, _, d)) = self.task_drag {
                         let t = if self.island.is_some() { Some(self.dock_spec.drop_index(f, d, self.pinned.len())) } else { desk::drop_index(&self.bottom()) };
                         self.task_drag = None;
+                        // (each stays where it is on screen as the order changes under it: the one
+                        // let go settles into its slot from there, no jump)
+                        let n = self.pinned.len();
+                        if let (Some(t), true) = (t, self.task_offs.len() == n && f < n) {
+                            let mut at: Vec<f32> = (0..n).map(|i| i as f32 * desk::SLOT_W + if i == f { d } else { self.task_offs[i] }).collect();
+                            let it = at.remove(f);
+                            at.insert(t.min(at.len()), it);
+                            self.task_offs = at.iter().enumerate().map(|(k, v)| v - k as f32 * desk::SLOT_W).collect();
+                            self.task_anim_at = Instant::now();
+                        }
                         if let Some(t) = t { if t != f { pinned_edit(|l| { if f < l.len() { let it = l.remove(f); l.insert(t.min(l.len()), it); } }); } }
                         self.reload_pinned();
                     }
@@ -5424,7 +5527,10 @@ impl PointerHandler for App {
                     for i in 0..self.bars.len() { if let Some(m) = self.bars[i].minis.iter_mut().find(|m| m.layer.wl_surface().id() == id) { m.hovered = true; } self.draw_minis(i); }
                 }
                 PointerEventKind::Motion { .. } | PointerEventKind::Enter { .. } => {
-                    if let Some((i, x0, _)) = self.task_drag { if self.bars.iter().any(|b| b.layer.wl_surface().id() == id || b.dock.as_ref().is_some_and(|d| d.layer.wl_surface().id() == id)) { self.task_drag = Some((i, x0, (x - x0) as f32)); self.redraw_bars(); continue; } }
+                    if let Some((i, x0, _)) = self.task_drag { if self.bars.iter().any(|b| b.layer.wl_surface().id() == id || b.dock.as_ref().is_some_and(|d| d.layer.wl_surface().id() == id)) {
+                        if x0.is_nan() { if self.bars.iter().all(|b| b.configured || b.hidden) { self.task_drag = Some((i, x, 0.0)); } continue; }
+                        self.task_drag = Some((i, x0, (x - x0) as f32)); self.redraw_bars(); continue;
+                    } }
                     if on_hub && self.hub.as_ref().is_some_and(|h| h.tab == 8) {
                         let hit = self.hub.as_ref().and_then(|h| h.tl_hits.borrow().iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4));
                         if let Some(h) = &mut self.hub { if h.tl_hover != hit { h.tl_hover = hit; self.draw_hub(); } }

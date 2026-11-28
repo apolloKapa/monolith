@@ -46,7 +46,10 @@ pub struct Bottom { pub cpu: u32, pub mem: u32, pub gpu: u32,
     /// the stats shown (bar.stats): icon and text each
     pub stats: Vec<(&'static str, String)>, pub apps: Vec<App>, pub tray: usize, pub notes: usize, pub dnd: bool, pub net: String, pub volume: Option<(f32, bool)>,
     /// arranging (an app held a second): the pinned ones' count, and the one dragged and how far (px)
-    pub editing: bool, pub pinned_n: usize, pub drag: Option<(usize, f32)> }
+    pub editing: bool, pub pinned_n: usize, pub drag: Option<(usize, f32)>,
+    /// arranging, animated: how far each app is from its slot (px: the ones making room slide
+    /// there, a dropped one settles), and how long it's been arranging (s: the icons wiggle)
+    pub offs: Vec<f32>, pub wiggle: Option<f32> }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Hit { Media, Stats, Gaming, Start, App(usize), Tray(usize), Notes, Net, Sound, Power, Workspace(u64), Clock, Unpin(usize), Pin(usize), Add, Done, Night, Awake, Shuffle, Keyboard }
@@ -56,10 +59,14 @@ pub fn drop_index(b: &Bottom) -> Option<usize> {
     let (f, d) = b.drag?;
     Some(((f as f32 + d / SLOT).round().max(0.0) as usize).min(b.pinned_n.saturating_sub(1)))
 }
-fn shift_of(b: &Bottom, i: usize) -> f32 {
-    let (Some((f, _)), Some(t)) = (b.drag, drop_index(b)) else { return 0.0 };
-    if i == f || i >= b.pinned_n { 0.0 } else if f < t && i > f && i <= t { -1.0 } else if f > t && i >= t && i < f { 1.0 } else { 0.0 }
+/// how many slots app `i` stands aside for the one dragged (`f`, `d` px from its slot)
+pub fn shift_for(drag: Option<(usize, f32)>, pinned_n: usize, i: usize) -> f32 {
+    let Some((f, d)) = drag else { return 0.0 };
+    let t = ((f as f32 + d / SLOT).round().max(0.0) as usize).min(pinned_n.saturating_sub(1));
+    if i == f || i >= pinned_n { 0.0 } else if f < t && i > f && i <= t { -1.0 } else if f > t && i >= t && i < f { 1.0 } else { 0.0 }
 }
+/// a slot's width (logical)
+pub const SLOT_W: f32 = SLOT;
 
 /// how wide the taskbar is for what's in it (logical)
 pub fn bottom_width(p: &mut Painter, b: &Bottom) -> u32 {
@@ -114,7 +121,7 @@ fn layout(p: &mut Painter, b: &Bottom, s: f32, m: &mut Measure, mut pm: Option<&
         let x_slot = x;
         // (arranging: the dragged one under the pointer, the others making room)
         {
-        let x = x + match b.drag { Some((f, d)) if f == i => d * s, _ => shift_of(b, i) * SLOT * s };
+        let x = x + match b.drag { Some((f, d)) if f == i => d * s, _ => b.offs.get(i).copied().unwrap_or(0.0) * s };
         if let Some(pm) = pm.as_deref_mut() {
             if b.editing && b.drag.is_some_and(|(f, _)| f == i) { Painter::pill(pm, x, mid - cell / 2.0, cell, cell, 14.0 * s, hi); }
             else if a.focused && !b.editing { Painter::pill(pm, x, mid - cell / 2.0, cell, cell, 14.0 * s, sel); }
@@ -124,7 +131,18 @@ fn layout(p: &mut Painter, b: &Bottom, s: f32, m: &mut Measure, mut pm: Option<&
             }
         }
         if let (Some(pm), Some(ic)) = (pm.as_deref_mut(), icon_of(a, (ISZ * s).round() as u32)) {
-            pm.draw_pixmap((x + (cell - ISZ * s) / 2.0).round() as i32, (mid - ISZ * s / 2.0).round() as i32, ic.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+            let (ix, iy) = ((x + (cell - ISZ * s) / 2.0).round(), (mid - ISZ * s / 2.0).round());
+            // (arranging: each icon rocks a little, each a moment after the last, as the shell's
+            // did: 2.4 degrees either way, about twice a second; the one carried hangs still)
+            match b.wiggle.filter(|_| b.drag.is_none_or(|(f, _)| f != i)) {
+                Some(t) => {
+                    let phase = ((i * 53) % 140) as f32 / 1000.0;
+                    let deg = 2.4 * ((t - phase) / 0.52 * std::f32::consts::TAU).sin();
+                    let tr = tiny_skia::Transform::from_translate(ix, iy).post_rotate_at(deg, ix + ISZ * s / 2.0, iy + ISZ * s / 2.0);
+                    pm.draw_pixmap(0, 0, ic.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, tr, None);
+                }
+                None => crate::draw::blit_over(pm, &ic, ix as i32, iy as i32, None),
+            }
         }
         // arranging: the cross (a pinned one off) or the pin (an open one kept), its top right
         if b.editing && b.drag.is_none_or(|(f, _)| f != i) {
@@ -219,7 +237,14 @@ pub fn paint_bottom(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, 
 /// the workspaces mini bar's width
 pub fn ws_width(n: usize) -> u32 { (24.0 + n.max(1) as f32 * 4.0 + (n.max(1) - 1) as f32 * 9.0).max(40.0) as u32 }
 
-pub fn paint_workspaces(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, ws: &[crate::niri::Workspace]) -> Vec<(f32, f32, Hit)> {
+/// a workspace's mark at rest: its height and how lit it is
+pub fn ws_look(w: &crate::niri::Workspace) -> (f32, f32) {
+    if w.active { (22.0, 1.0) } else if w.has_windows { (12.0, 0.5) } else { (8.0, 0.0) }
+}
+
+/// the workspaces' marks; `looks`: each one's height now and how lit it is (0 empty, 0.5 with
+/// windows, 1 the one you're on), which glide to where they belong when you switch
+pub fn paint_workspaces(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, ws: &[crate::niri::Workspace], looks: &[(f32, f32)]) -> Vec<(f32, f32, Hit)> {
     canvas.fill(0);
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
     pill(p, &mut pm, 0.0, 0.0, w as f32, h as f32, s);
@@ -228,8 +253,11 @@ pub fn paint_workspaces(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f
     let total = n as f32 * 4.0 * s + (n - 1) as f32 * 9.0 * s;
     let mut x = (w as f32 - total) / 2.0;
     let mut hits = Vec::new();
-    for wsp in ws {
-        let (lh, col) = if wsp.active { (22.0, p.colors.text) } else if wsp.has_windows { (12.0, p.colors.dim) } else { (8.0, p.colors.faint) };
+    let mix = |a: Color, b: Color, k: f32| Color::from_rgba(a.red() + (b.red() - a.red()) * k, a.green() + (b.green() - a.green()) * k, a.blue() + (b.blue() - a.blue()) * k, a.alpha() + (b.alpha() - a.alpha()) * k).unwrap_or(b);
+    for (k, wsp) in ws.iter().enumerate() {
+        let (lh, tone) = looks.get(k).copied().unwrap_or(ws_look(wsp));
+        let col = if tone <= 0.5 { mix(p.colors.faint, p.colors.dim, (tone * 2.0).clamp(0.0, 1.0)) } else { mix(p.colors.dim, p.colors.text, ((tone - 0.5) * 2.0).clamp(0.0, 1.0)) };
+        let lh = lh.max(3.0);
         Painter::pill(&mut pm, x, mid - lh * s / 2.0, 4.0 * s, lh * s, 2.0 * s, col);
         hits.push((x / s - 4.0, x / s + 8.0, Hit::Workspace(wsp.id)));
         x += 13.0 * s;

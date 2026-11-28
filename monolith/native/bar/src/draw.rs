@@ -365,6 +365,18 @@ pub fn menu_timing() -> (f32, f32) {
     ((320.0 / speed / i).round().max(130.0), (260.0 / speed / o).round().max(100.0))
 }
 
+/// whether animations are on (Settings → Animations; read again when the settings file changes:
+/// asked every frame by what's moving)
+pub fn animations_on() -> bool {
+    use std::sync::Mutex;
+    static C: Mutex<(Option<std::time::SystemTime>, bool, bool)> = Mutex::new((None, true, false));
+    let path = format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default());
+    let t = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+    let mut c = C.lock().unwrap_or_else(|e| e.into_inner());
+    if !c.2 || c.0 != t { *c = (t, crate::prefs::load()["theme"]["animations"].as_bool() != Some(false), true); }
+    c.1
+}
+
 /// how solid a menu is at `t` of its way in: all there by 60 %, so the blur behind it (which
 /// can't fade: it's there or it isn't) joins under a menu that's nearly whole, BLUR_FROM
 pub fn menu_alpha(t: f32) -> f32 { (t / 0.6).clamp(0.0, 1.0) }
