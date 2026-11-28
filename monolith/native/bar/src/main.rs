@@ -4864,6 +4864,32 @@ impl App {
                 self.draw_settings();
                 return;
             }
+            // (Edit colours: one colour set or put back; the whole theme turned)
+            prefs::Do::Write(key, value) if key.starts_with("ovr:") || key == "ovr:reset" || key == "adj:reset" || key == "adj:set" => {
+                let v = prefs::load();
+                let Some((tkey, _, _)) = makepal::shell_dir().and_then(|d| makepal::editing(&v, &d)) else { return };
+                if key == "adj:reset" || key == "adj:set" {
+                    let (what, x) = if key == "adj:reset" { (value.as_str().unwrap_or("").to_string(), 0.0) } else { (value["k"].as_str().unwrap_or("").to_string(), value["v"].as_f64().unwrap_or(0.0)) };
+                    if ["hue", "saturation", "brightness", "contrast"].contains(&what.as_str()) {
+                        let mut all = settings::get("theme.adjust"); if !all.is_object() { all = serde_json::json!({}); }
+                        let mut mine = all[&tkey].clone(); if !mine.is_object() { mine = serde_json::json!({}); }
+                        if let Some(o) = mine.as_object_mut() { if x != 0.0 { o.insert(what, x.round().into()); } else { o.remove(&what); } }
+                        if let Some(o) = all.as_object_mut() { if mine.as_object().is_some_and(|m| m.is_empty()) { o.remove(&tkey); } else { o.insert(tkey.clone(), mine); } }
+                        settings::write("theme.adjust", all);
+                    }
+                } else {
+                    let (k, x) = if key == "ovr:reset" { (value.as_str().unwrap_or("").to_string(), None) } else { (key[4..].to_string(), value.as_str().map(String::from)) };
+                    let mut all = settings::get("theme.overrides"); if !all.is_object() { all = serde_json::json!({}); }
+                    let mut mine = all[&tkey].clone(); if !mine.is_object() { mine = serde_json::json!({}); }
+                    if let Some(o) = mine.as_object_mut() { match x { Some(c) => { o.insert(k, c.into()); } None => { o.remove(&k); } } }
+                    if let Some(o) = all.as_object_mut() { if mine.as_object().is_some_and(|m| m.is_empty()) { o.remove(&tkey); } else { o.insert(tkey.clone(), mine); } }
+                    settings::write("theme.overrides", all);
+                }
+                self.makepal.request();
+                if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+                self.draw_settings();
+                return;
+            }
             prefs::Do::Write(key, value) if key.starts_with("colour:") => {
                 settings::write(&key[7..], value);
                 if let Some(w) = &mut self.settings_win { w.st.refresh(); }
@@ -5309,6 +5335,14 @@ impl App {
                     "fastfetch.new" => pages::ff_run(vec!["new".into()]),
                     "ff.reload" => pages::ff_load(),
                     "quick.drawKeys.reset" => { settings::unset("quick.drawKeys"); }
+                    "colours.edit" => { let on = pages::EDITING.load(std::sync::atomic::Ordering::Relaxed); pages::EDITING.store(!on, std::sync::atomic::Ordering::Relaxed); if let Some(w) = &mut self.settings_win { w.st.refresh(); } }
+                    "colours.resetadjust" => {
+                        if let Some((key, _, _)) = makepal::shell_dir().and_then(|d| makepal::editing(&prefs::load(), &d)) {
+                            let mut m = settings::get("theme.adjust");
+                            if let Some(o) = m.as_object_mut() { o.remove(&key); settings::write("theme.adjust", m); }
+                            self.makepal.request();
+                        }
+                    }
                     "colours.reset" => {
                         // (this colour theme's own colours and adjustments back: Look.resetColours/resetAdjust)
                         let v = prefs::load();
@@ -6729,6 +6763,27 @@ impl PointerHandler for App {
                             if let (prefs::Hit::Screen(k), Some(w)) = (&h, &mut self.settings_win) { w.st.arr.grab(*k, x as f32, y as f32); self.draw_settings(); }
                             // (a module's chip in the bar's zones: held, maybe dragged)
                             else if let (prefs::Hit::Chip(z, k), Some(w)) = (&h, &mut self.settings_win) { barpage::zone_press(&mut w.st, *z, *k, x as f32, y as f32); self.draw_settings(); }
+                            // (Edit colours: a colour's card opens a picker for it; an adjustment's track is held)
+                            else if let (prefs::Hit::Set("ovr:open", t), Some(w)) = (&h, &mut self.settings_win) {
+                                let p: Vec<&str> = t.split('\u{1f}').collect();
+                                if p.len() == 5 {
+                                    let k: &'static str = prefs::intern(&format!("ovr:{}", p[0]));
+                                    let at = (p[1].parse().unwrap_or(0.0), p[2].parse().unwrap_or(0.0), p[3].parse().unwrap_or(120.0), p[4].parse().unwrap_or(36.0));
+                                    let cur = pages::edit_theme(&w.st.v).and_then(|t| t.2.get(p[0]).and_then(|x| x.as_str()).map(String::from)).unwrap_or_else(|| "#ffffff".into());
+                                    if w.st.cpick.as_ref().is_some_and(|c| c.key == k) { w.st.cpick = None; } else { w.st.cpick = Some(cpick::CPick::new(k, usize::MAX, &cur, false, at)); }
+                                }
+                                self.draw_settings();
+                            }
+                            else if let (prefs::Hit::Set("adj:track", t), Some(w)) = (&h, &mut self.settings_win) {
+                                let p: Vec<&str> = t.split('\u{1f}').collect();
+                                if p.len() == 4 {
+                                    let what: &'static str = match p[0] { "hue" => "hue", "saturation" => "saturation", "brightness" => "brightness", _ => "contrast" };
+                                    let (tx, tw, most) = (p[1].parse().unwrap_or(0.0), p[2].parse().unwrap_or(1.0), p[3].parse().unwrap_or(100.0));
+                                    w.st.adrag = Some((what, 0.0, tx, tw, most));
+                                    adj_follow(&mut w.st, x as f32);
+                                }
+                                self.draw_settings();
+                            }
                             // (a colour picker's square, hue or opacity: held, the colour follows)
                             else if let (prefs::Hit::CpPart(k @ 1..=3), Some(w)) = (&h, &mut self.settings_win) { w.st.cdrag = Some(*k); w.st.cp_drag(x as f32, y as f32); self.draw_settings(); }
                             else if let (prefs::Hit::CpPart(k @ 10..), Some(w)) = (&h, &mut self.settings_win) { let code = cpick::preset(&self.painter, (*k - 10) as usize); let d = w.st.cp_preset(code); self.settings_do(d); self.draw_settings(); }
@@ -6867,6 +6922,7 @@ impl PointerHandler for App {
                         self.draw_settings();
                     }
                     if let Some(d) = self.settings_win.as_mut().filter(|w| w.st.cdrag.is_some()).map(|w| w.st.cp_release()) { self.settings_do(d); }
+                    if let Some((what, v, ..)) = self.settings_win.as_mut().and_then(|w| w.st.adrag.take()) { self.settings_do(prefs::Do::Write("adj:set", serde_json::json!({ "k": what, "v": v }))); }
                     if self.settings_win.as_ref().is_some_and(|w| w.st.pressed.is_some() || w.st.slide.is_some()) {
                         if let Some(w) = &mut self.settings_win { w.st.pressed = None; w.st.slide = None; }
                         self.draw_settings();
@@ -6977,6 +7033,9 @@ impl PointerHandler for App {
                         self.draw_settings();
                     } else if on_settings && self.settings_win.as_ref().is_some_and(|w| w.st.zdrag.is_some()) {
                         if self.settings_win.as_mut().is_some_and(|w| barpage::zone_move(&mut w.st, x as f32, y as f32)) { self.draw_settings(); }
+                    } else if on_settings && self.settings_win.as_ref().is_some_and(|w| w.st.adrag.is_some()) {
+                        if let Some(w) = &mut self.settings_win { adj_follow(&mut w.st, x as f32); }
+                        self.draw_settings();
                     } else if on_settings && self.settings_win.as_ref().is_some_and(|w| w.st.cdrag.is_some()) {
                         if let Some(w) = &mut self.settings_win { w.st.cp_drag(x as f32, y as f32); }
                         self.draw_settings();
@@ -7295,6 +7354,15 @@ fn menu_place(screen: (u32, u32), size: (u32, u32), page: &str, nudge: (i32, i32
     let left = ((screen.0 as i32 - size.0 as i32) / 2 + nudge.0 + mx).clamp(0, (screen.0 as i32 - size.0 as i32).max(0));
     let top = ((screen.1 as i32 - size.1 as i32) / 2 + nudge.1 + my).clamp(0, (screen.1 as i32 - size.1 as i32).max(0));
     (top, left)
+}
+
+/// an adjustment of the whole theme following the pointer along its track (near the middle: none)
+fn adj_follow(st: &mut prefs::Prefs, x: f32) {
+    let Some((what, _, tx, tw, most)) = st.adrag else { return };
+    let mut v = (((x - tx) / tw.max(1.0)) * 2.0 - 1.0) * most;
+    v = v.clamp(-most, most).round();
+    if v.abs() <= most * 0.03 { v = 0.0; }
+    st.adrag = Some((what, v, tx, tw, most));
 }
 
 /// Wallhaven's search as last set (Settings keeps it)

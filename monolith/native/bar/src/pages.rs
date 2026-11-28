@@ -64,6 +64,20 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
         ("Appearance", "Cursor") => { let now = themes_now().cursor_theme; format!("Theme and size, for {} and apps{}. + adds one from a folder", if crate::hypr::here() { "Hyprland" } else { "niri" }, if now.is_empty() { String::new() } else { format!(" (now {now})") }) }
         ("Animations", "Speed") => { let x = num(v, "theme.animSpeed", 1.0); if (x - 1.0).abs() < 1e-9 { "1 × is normal. Higher is faster, lower is slower".into() } else { format!("Animations take {} × as long as normal ({})", times(x), if x > 1.0 { "faster" } else { "slower" }) } }
         ("Wallpaper", "Pick a wallpaper") => format!("{} pictures and videos, for every screen", crate::wallpick::list().len()),
+        ("Styles", "Edit colours") => {
+            let Some((key, _, _)) = edit_theme(v) else { return None };
+            let n = v["theme"]["overrides"][&key].as_object().map_or(0, |o| o.len());
+            let adj = ["hue", "saturation", "brightness", "contrast"].iter().any(|a| adjust_of(v, &key, a) != 0.0);
+            let pal = palette_name(v);
+            let name = if pal == "style" { format!("{}'s colours", style_name()) } else { format!("the {pal} theme") };
+            let what = if n > 0 || adj {
+                let parts: Vec<String> = [if adj { "the whole theme adjusted".to_string() } else { String::new() }, if n > 0 { format!("{n} {} changed", if n == 1 { "colour" } else { "colours" }) } else { String::new() }].into_iter().filter(|x| !x.is_empty()).collect();
+                let t = parts.join(", ");
+                let mut c = t.chars();
+                format!("{}{} in {name}", c.next().map(|f| f.to_uppercase().collect::<String>()).unwrap_or_default(), c.as_str())
+            } else { format!("Change {name}: its hue, saturation, brightness and contrast, or any single colour") };
+            format!("{what}. Each theme keeps its own changes")
+        }
         ("Styles", "The shell's look") => format!("Shapes, outlines, shadows and type, with colours to match. Now {}. You can still pick other colours below", style_name()),
         ("Styles", "Where the colours come from") => {
             let pal = palette_name(v);
@@ -452,6 +466,159 @@ fn ff_cards(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32,
         yy += card_h + 8.0;
     }
     yy - y - 8.0
+}
+
+// ── Style & colours → Edit colours ──
+
+/// the editor open (Edit pressed)
+pub static EDITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub const SHELL_KEYS: &[(&str, &str)] = &[("base", "Background"), ("mantle", "Cards and panels"), ("surface0", "Rows and tiles"), ("surface1", "Buttons and tracks"), ("surface2", "Raised buttons"), ("text", "Text"), ("subtext0", "Quieter text"), ("mauve", "Accent"), ("red", "Warnings and errors")];
+pub const APP_KEYS: &[(&str, &str)] = &[("crust", "Darkest shade"), ("overlay0", "Outlines"), ("overlay1", "Dim lines"), ("overlay2", "Faint text"), ("subtext1", "Second text"), ("maroon", "Deep red"), ("peach", "Orange"), ("yellow", "Yellow"), ("green", "Green"), ("teal", "Teal"), ("sky", "Sky"), ("sapphire", "Sapphire"), ("blue", "Blue"), ("lavender", "Lavender"), ("pink", "Pink"), ("flamingo", "Flamingo"), ("rosewater", "Rosewater")];
+/// what the editor edits (kept until the settings change)
+pub fn edit_theme(v: &Value) -> Option<(String, serde_json::Map<String, Value>, serde_json::Map<String, Value>)> {
+    use std::cell::RefCell;
+    thread_local! { static K: RefCell<(String, Option<(String, serde_json::Map<String, Value>, serde_json::Map<String, Value>)>)> = const { RefCell::new((String::new(), None)) }; }
+    let stamp = format!("{}{}{}{}", v["theme"]["style"], v["theme"]["palette"], v["theme"]["overrides"], v["theme"]["adjust"]);
+    K.with(|k| {
+        let mut k = k.borrow_mut();
+        if k.0 != stamp { *k = (stamp, crate::helper::shell_dir().and_then(|d| crate::makepal::editing(v, &d))); }
+        k.1.clone()
+    })
+}
+fn hexc3(t: &str) -> Option<tiny_skia::Color> { let (r, g, b, _) = crate::cpick::parse(t)?; Some(crate::draw::c((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8, 255)) }
+pub fn adjust_of(v: &Value, key: &str, what: &str) -> f32 { v["theme"]["adjust"][key][what].as_f64().unwrap_or(0.0) as f32 }
+
+/// the whole theme turned at once: the colours as a strip, and hue, saturation, brightness and contrast
+fn edit_whole(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32, s: f32, st: &Prefs, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> f32 {
+    let Some((key, base, raw)) = edit_theme(&st.v) else { return 0.0 };
+    let mut pm = pm;
+    let (_, high, highest, text, sub, accent) = tones(p);
+    let adjusted = ["hue", "saturation", "brightness", "contrast"].iter().any(|a| adjust_of(&st.v, &key, a) != 0.0);
+    let total = 14.0 + 40.0 + 12.0 + 26.0 + 12.0 + 2.0 * 62.0 + 6.0 + 14.0;
+    if let Some(pm) = pm.as_deref_mut() {
+        let (ow, oc) = crate::draw::outline(text, accent);
+        crate::prefs::boxed(pm, x, y, w, total, 22.0, high, ow, oc, s);
+        crate::cc::glyph_f(p, pm, "tune", x + 16.0 + 10.0, y + 14.0 + 20.0, 20.0, accent, s, false);
+        p.text_k(pm, "The whole theme", (x + 16.0 + 30.0) * s, (y + 14.0 + 12.0) * s, 13.0 * s, text, 5);
+        p.text_k(pm, "Turns every colour at once. A colour you set yourself below stays as you set it", (x + 16.0 + 30.0) * s, (y + 14.0 + 30.0) * s, 11.0 * s, sub, 0);
+    }
+    if adjusted {
+        let bw = crate::prefs::button_w(p, "Reset", "undo", s);
+        let bx = x + w - 16.0 - bw;
+        let hit = Hit::Set("act", "colours.resetadjust");
+        if let Some(pm) = pm.as_deref_mut() { crate::prefs::button(p, pm, bx, y + 14.0 + 20.0, bw, "Reset", "undo", highest, text, (st.hover.as_ref() == Some(&hit)) as u8 as f32, 0.0, s); }
+        hits.push((bx, y + 14.0, bw, 40.0, hit));
+    }
+    // (every colour, as a strip)
+    let sy = y + 14.0 + 40.0 + 12.0;
+    let keys: Vec<&str> = SHELL_KEYS.iter().chain(APP_KEYS.iter()).map(|k| k.0).filter(|k| raw.get(*k).and_then(|x| x.as_str()).is_some()).collect();
+    if let Some(pm) = pm.as_deref_mut() {
+        let n = keys.len().max(1) as f32;
+        let cw = (w - 32.0) / n;
+        for (i, k) in keys.iter().enumerate() {
+            if let Some(c) = raw.get(*k).and_then(|x| x.as_str()).and_then(hexc3) { Painter::pill(pm, (x + 16.0 + i as f32 * cw) * s, sy * s, (cw + 0.6) * s, 26.0 * s, 0.0, c); }
+        }
+    }
+    // (the four, two across)
+    let acc = raw.get("mauve").and_then(|x| x.as_str()).and_then(crate::cpick::parse).map(|(r, g, b, _)| crate::cpick::to_hsv(r, g, b).0).unwrap_or(0.66);
+    let colw = (w - 32.0 - 28.0) / 2.0;
+    let _ = base;
+    for (k, (what, label, icon, most, unit)) in [("hue", "Hue", "palette", 180.0f32, "°"), ("saturation", "Saturation", "water_drop", 100.0, "%"), ("brightness", "Brightness", "light_mode", 100.0, "%"), ("contrast", "Contrast", "contrast", 100.0, "%")].iter().enumerate() {
+        let (ax, ay) = (x + 16.0 + (k % 2) as f32 * (colw + 28.0), sy + 26.0 + 12.0 + (k / 2) as f32 * 62.0);
+        let held = st.adrag.as_ref().filter(|d| d.0 == *what).map(|d| d.1);
+        let val = held.unwrap_or_else(|| adjust_of(&st.v, &key, what));
+        let on = val != 0.0;
+        if let Some(pm) = pm.as_deref_mut() {
+            crate::cc::glyph_f(p, pm, icon, ax + 2.0 + 9.0, ay + 4.0 + 9.0, 18.0, if on { accent } else { sub }, s, false);
+            p.text_k(pm, label, (ax + 30.0) * s, (ay + 13.0) * s, 13.0 * s, text, if on { 5 } else { 0 });
+            let vt = format!("{}{}{}", if val > 0.0 { "+" } else { "" }, val.round() as i64, if *unit == "°" { "°".to_string() } else { format!(" {unit}") });
+            let vw = p.width(&vt, 12.0 * s) / s;
+            p.text_k(pm, &vt, (ax + colw - 2.0 - vw - if on { 30.0 } else { 0.0 }) * s, (ay + 13.0) * s, 12.0 * s, if on { accent } else { sub }, 0);
+            if on { crate::cc::glyph_f(p, pm, "undo", ax + colw - 13.0, ay + 13.0, 16.0, accent, s, false); }
+            // (its track: the change it makes, from one end to the other)
+            let (tx, ty, tw) = (ax + 2.0, ay + 34.0, colw - 4.0);
+            let stops: Vec<tiny_skia::GradientStop> = (0..7).map(|i| {
+                let f = i as f32 / 6.0;
+                let (r, g, b) = match *what {
+                    "hue" => crate::cpick::from_hsv((acc + (f - 0.5)).rem_euclid(1.0), 0.75, 0.75),
+                    "saturation" => crate::cpick::from_hsv(acc, f, 0.75),
+                    "brightness" => { let l = 0.04 + 0.92 * f; (l, l, l) }
+                    _ => { let l = [0.5, 0.47, 0.55, 0.4, 0.68, 0.2, 0.96][i]; (l, l, l) }
+                };
+                tiny_skia::GradientStop::new(f, crate::draw::c((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8, 255))
+            }).collect();
+            if let (Some(path), Some(sh)) = (tiny_skia::PathBuilder::from_rect(tiny_skia::Rect::from_xywh(tx * s, (ty + 3.0) * s, tw * s, 12.0 * s).unwrap()).into(), tiny_skia::LinearGradient::new(tiny_skia::Point::from_xy(tx * s, 0.0), tiny_skia::Point::from_xy((tx + tw) * s, 0.0), stops, tiny_skia::SpreadMode::Pad, tiny_skia::Transform::identity())) {
+                let path: tiny_skia::Path = path;
+                let mut paint = tiny_skia::Paint::default(); paint.shader = sh; paint.anti_alias = true;
+                let _ = &path;
+                if let Some(rp) = round_rect_path(tx * s, (ty + 3.0) * s, tw * s, 12.0 * s, 6.0 * s) { pm.fill_path(&rp, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None); }
+            }
+            Painter::pill(pm, (tx + tw / 2.0 - 0.5) * s, (ty - 3.0) * s, 1.0 * s, 24.0 * s, 0.0, fade(text, 0.35));
+            let kx = ((val + most) / (2.0 * most) * tw - 5.0).clamp(0.0, tw - 10.0);
+            Painter::pill(pm, (tx + kx) * s, (ty - 2.0) * s, 10.0 * s, 22.0 * s, 5.0 * s, tiny_skia::Color::BLACK);
+            Painter::pill(pm, (tx + kx + 1.0) * s, (ty - 1.0) * s, 8.0 * s, 20.0 * s, 4.0 * s, tiny_skia::Color::WHITE);
+        }
+        if on { hits.push((ax + colw - 26.0, ay, 26.0, 26.0, Hit::Set("adj:reset", what))); }
+        hits.push((ax - 4.0, ay + 28.0, colw + 8.0, 30.0, Hit::Set("adj:track", crate::prefs::intern(&format!("{what}\u{1f}{}\u{1f}{}\u{1f}{}", ax + 2.0, colw - 4.0, most)))));
+    }
+    total
+}
+fn round_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
+    let r = r.min(w / 2.0).min(h / 2.0);
+    let k = 0.5523 * r;
+    let mut pb = tiny_skia::PathBuilder::new();
+    pb.move_to(x + r, y); pb.line_to(x + w - r, y); pb.cubic_to(x + w - r + k, y, x + w, y + r - k, x + w, y + r);
+    pb.line_to(x + w, y + h - r); pb.cubic_to(x + w, y + h - r + k, x + w - r + k, y + h, x + w - r, y + h);
+    pb.line_to(x + r, y + h); pb.cubic_to(x + r - k, y + h, x, y + h - r + k, x, y + h - r);
+    pb.line_to(x, y + r); pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y); pb.close();
+    pb.finish()
+}
+
+/// each colour as a card (its swatch, its name and code; changed: ringed, with an undo), `cols` across
+fn edit_colours(p: &mut Painter, pm: Option<&mut PixmapMut>, apps: bool, x: f32, y: f32, w: f32, s: f32, st: &Prefs, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> f32 {
+    let Some((key, base, raw)) = edit_theme(&st.v) else { return 0.0 };
+    let overrides = st.v["theme"]["overrides"][&key].clone();
+    let ok = |k: &str| base.get(k).and_then(|x| x.as_str()).is_some_and(|t| crate::cpick::parse(t).is_some());
+    let list: Vec<(String, String)> = if apps {
+        let mut l: Vec<(String, String)> = APP_KEYS.iter().filter(|k| ok(k.0)).map(|k| (k.0.to_string(), k.1.to_string())).collect();
+        let known: Vec<&str> = SHELL_KEYS.iter().chain(APP_KEYS.iter()).map(|k| k.0).collect();
+        let mut extra: Vec<String> = base.keys().filter(|k| !known.contains(&k.as_str()) && ok(k)).cloned().collect();
+        extra.sort();
+        l.extend(extra.into_iter().map(|k| (k.clone(), k)));
+        l
+    } else { SHELL_KEYS.iter().filter(|k| ok(k.0)).map(|k| (k.0.to_string(), k.1.to_string())).collect() };
+    if list.is_empty() { return 0.0; }
+    let (cols, ch, sw) = if apps { (4usize, 50.0, 28.0) } else { (3, 58.0, 36.0) };
+    let cw = (w - 8.0 * (cols - 1) as f32) / cols as f32;
+    let mut pm = pm;
+    let (_, high, highest, text, sub, accent) = tones(p);
+    let top = 26.0;
+    if let Some(pm) = pm.as_deref_mut() { p.text_k(pm, if apps { "Other apps: the terminal, GTK and Qt apps" } else { "The shell" }, (x + 6.0) * s, (y + 6.0 + 10.0) * s, 12.0 * s, sub, 5); }
+    for (i, (k, label)) in list.iter().enumerate() {
+        let (cx, cy) = (x + (i % cols) as f32 * (cw + 8.0), y + top + (i / cols) as f32 * (ch + 8.0));
+        let now = raw.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let changed = !overrides[k.as_str()].is_null();
+        let open = st.cpick.as_ref().is_some_and(|c| c.key == crate::prefs::intern(&format!("ovr:{k}")));
+        let hit = Hit::Set("ovr:open", crate::prefs::intern(&format!("{k}\u{1f}{cx}\u{1f}{cy}\u{1f}{cw}\u{1f}{ch}")));
+        if let Some(pm) = pm.as_deref_mut() {
+            let (ow, oc) = crate::draw::outline(text, accent);
+            crate::prefs::boxed(pm, cx, cy, cw, ch, 12.0, if open || st.hover.as_ref() == Some(&hit) { highest } else { high }, if changed { ow.max(1.0) } else { ow }, if changed { accent } else { oc }, s);
+            let sx = cx + if apps { 10.0 } else { 11.0 };
+            if let Some(c) = hexc3(&now) {
+                Painter::pill(pm, sx * s, (cy + (ch - sw) / 2.0) * s, sw * s, sw * s, (sw / 3.4).min(10.0) * s, c);
+            }
+            let tx = sx + sw + if apps { 10.0 } else { 12.0 };
+            let room = (cx + cw - tx - if changed { 40.0 } else { 10.0 }) * s;
+            let mut l = label.clone();
+            if p.width_k(&l, 12.0 * s, 5) > room { while !l.is_empty() && p.width_k(&format!("{l}…"), 12.0 * s, 5) > room { l.pop(); } l.push('…'); }
+            p.text_k(pm, &l, tx * s, (cy + ch / 2.0 - 8.0) * s, if apps { 12.0 } else { 13.0 } * s, text, if changed { 5 } else { 0 });
+            p.text_k(pm, &now.to_uppercase(), tx * s, (cy + ch / 2.0 + 9.0) * s, 11.0 * s, if changed { accent } else { sub }, 0);
+            if changed { crate::cc::glyph_f(p, pm, "undo", cx + cw - 6.0 - 15.0, cy + ch / 2.0, 17.0, accent, s, false); }
+        }
+        if changed { hits.push((cx + cw - 36.0, cy + ch / 2.0 - 15.0, 30.0, 30.0, Hit::Set("ovr:reset", crate::prefs::intern(k)))); }
+        hits.push((cx, cy, cw, ch, hit));
+    }
+    top + list.len().div_ceil(cols) as f32 * (ch + 8.0) - 8.0
 }
 
 // ── Startup apps & AppImages (Software.qml) ──
@@ -1537,6 +1704,9 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
         "snd:packs" => return Some(sound_packs(p, pm, x, y, w, s, st, hits)),
         "su:list" => return Some(startup_list(p, pm, x, y, w, s, st, hits)),
         "ff:cards" => return Some(ff_cards(p, pm, x, y, w, s, st, hits)),
+        "edit:whole" => return Some(if EDITING.load(std::sync::atomic::Ordering::Relaxed) { edit_whole(p, pm, x, y, w, s, st, hits) } else { 0.0 }),
+        "edit:shell" => return Some(if EDITING.load(std::sync::atomic::Ordering::Relaxed) { edit_colours(p, pm, false, x, y, w, s, st, hits) } else { 0.0 }),
+        "edit:apps" => return Some(if EDITING.load(std::sync::atomic::Ordering::Relaxed) { edit_colours(p, pm, true, x, y, w, s, st, hits) } else { 0.0 }),
         // (Monitors: the ends of the chosen screen's card; prefs.rs draws it behind its rows)
         "disp:card:start" => return Some(4.0),
         "disp:card:end" => return Some(-4.0),

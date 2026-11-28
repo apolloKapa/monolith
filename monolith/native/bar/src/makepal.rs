@@ -125,6 +125,24 @@ pub fn styles(dir: &Path) -> Vec<Value> {
 /// what the shell's palette is made from, and what came of it
 pub struct Made { pub palette: Value, pub apps_mode: String, pub login: Vec<String>, pub accent: String, pub danger: String, pub corner: i64 }
 
+/// the theme being edited (Settings → Edit colours): its key in theme.overrides / theme.adjust,
+/// its colours as they come, and as they are with the changes (None: the wallpaper's, not editable)
+pub fn editing(v: &Value, dir: &Path) -> Option<(String, Map<String, Value>, Map<String, Value>)> {
+    let theme = &v["theme"];
+    let list = styles(dir);
+    let sid = theme["style"].as_str().unwrap_or("material");
+    let style = list.iter().find(|s| s["id"].as_str() == Some(sid)).cloned().unwrap_or(Value::Null);
+    let style_id = style["id"].as_str().unwrap_or("material").to_string();
+    let picked = theme["palette"].as_str().unwrap_or("");
+    let name = if !picked.is_empty() { picked.to_string() } else if style["colors"].is_object() && style["matugen"].as_bool() != Some(true) { "style".into() } else { "wallpaper".into() };
+    let base: Map<String, Value> = match name.as_str() { "style" => style["colors"].as_object().cloned()?, "wallpaper" => return None, _ => read_json(dir.join(format!("themes/{name}.json")))["colors"].as_object().cloned()? };
+    let key = if name == "style" { format!("style:{style_id}") } else { name };
+    let overrides = theme["overrides"][&key].as_object().cloned().unwrap_or_default();
+    let mut raw = tune(&base, Adjust::of(&theme["adjust"][&key]));
+    for (k, x) in &overrides { raw.insert(k.clone(), x.clone()); }
+    Some((key, base, raw))
+}
+
 /// the shell's palette from the settings (Look + Theme + AppColours.shellPalette)
 pub fn compute(v: &Value, dir: &Path) -> Made {
     let theme = &v["theme"];

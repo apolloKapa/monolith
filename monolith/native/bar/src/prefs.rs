@@ -266,7 +266,6 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Search", key: "", def: Lit::Null, icon: "visibility_off", title: "Hide apps from the launcher", desc: "In Apps in the launcher", ctl: Ctl::Button { label: "Open", act: "go:apps" }, show: Show::Always },
     Row { page: "Software", key: "software.appimages", def: Lit::S(""), icon: "folder", title: "AppImage folder", desc: "Where dropped AppImages go", ctl: Ctl::Field { placeholder: "~/Appimages" }, show: Show::Always },
     Row { page: "Software", key: "", def: Lit::Null, icon: "upload_file", title: "The AppImages window", desc: "Drop an AppImage on it and it's set up like an installed app (Mod+I, or AppImages in the launcher)", ctl: Ctl::Button { label: "Open", act: "appimages" }, show: Show::Always },
-    Row { page: "Styles", key: "", def: Lit::Null, icon: "format_color_fill", title: "Edit colours", desc: "Your changes to this colour theme undone", ctl: Ctl::Button { label: "Reset", act: "colours.reset" }, show: Show::When(named_colours) },
     Row { page: "SysMon", key: "", def: Lit::Null, icon: "toolbar", title: "What the bar shows", desc: "CPU, memory, temperatures, GPU and video memory: Bar → Layout & modules → System stats", ctl: Ctl::Button { label: "Open", act: "go:bar" }, show: Show::Always },
     Row { page: "WallPlaylist", key: "", def: Lit::Null, icon: "star", title: "Favourites", desc: "Star wallpapers in the picker", ctl: Ctl::Button { label: "Open", act: "wallpaper.pick" }, show: Show::Always },
     Row { page: "Windows", key: "", def: Lit::Null, icon: "animation", title: "Window animations", desc: "How fast windows, workspaces and the overview move: in Animations → Speeds & windows", ctl: Ctl::Button { label: "Open", act: "go:animations" }, show: Show::Always },
@@ -580,11 +579,18 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
     }
     if page == "Styles" {
         let v = load();
+        let editing = crate::pages::EDITING.load(std::sync::atomic::Ordering::Relaxed);
+        let changed = crate::pages::edit_theme(&v).is_some_and(|(k, _, _)| v["theme"]["overrides"][&k].as_object().is_some_and(|o| !o.is_empty()) || ["hue", "saturation", "brightness", "contrast"].iter().any(|a| crate::pages::adjust_of(&v, &k, a) != 0.0));
+        let mut eb = Vec::new();
+        if changed { eb.push(Btn { label: "Reset all", icon: "undo", act: "colours.reset", primary: false, danger: false }); }
+        eb.push(if editing { Btn { label: "Done", icon: "check", act: "colours.edit", primary: true, danger: false } } else { Btn { label: "Edit", icon: "edit", act: "colours.edit", primary: false, danger: false } });
+        let edit_row = intern_row(Row { page: "Styles", key: "", def: Lit::Null, icon: "format_color_fill", title: "Edit colours", desc: "", ctl: Ctl::Buttons(intern_btns(eb)), show: Show::When(named_colours) });
         let now = crate::pages::palette_name(&v);
         let st = crate::draw::style_now();
         let mut b = vec![Btn { label: "From the wallpaper", icon: "wallpaper", act: "palette:wallpaper", primary: now == "wallpaper", danger: false }];
         if st["colors"].is_object() { b.push(Btn { label: intern(&format!("{}'s colours", st["name"].as_str().unwrap_or("The style"))), icon: "", act: "palette:style", primary: now == "style", danger: false }); }
-        return vec![intern_row(Row { page: "Styles", key: "theme.palette", def: Lit::Null, icon: "palette", title: "Where the colours come from", desc: "", ctl: Ctl::Buttons(intern_btns(b)), show: Show::Always })];
+        let part = |k: &'static str| intern_row(Row { page: "Styles", key: "", def: Lit::Null, icon: "", title: "", desc: "", ctl: Ctl::Custom(k), show: Show::Always });
+        return vec![intern_row(Row { page: "Styles", key: "theme.palette", def: Lit::Null, icon: "palette", title: "Where the colours come from", desc: "", ctl: Ctl::Buttons(intern_btns(b)), show: Show::Always }), edit_row, part("edit:whole"), part("edit:shell"), part("edit:apps")];
     }
     if page == "About" {
         let a = crate::pages::about_now();
@@ -985,6 +991,7 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if let Some(n) = r.key.strip_prefix("dispsize:").and_then(|b| b.strip_prefix("output \"")).and_then(|b| b.strip_suffix('"')) { return Value::String(defapps().get(&format!("sizes:{n}")).map_or(String::new(), |x| x.0.clone())); }
     if let Some(n) = r.key.strip_prefix("hyprmirror:") { return Value::String(defapps().get(&format!("mirror:{n}")).map_or(String::new(), |x| x.0.clone())); }
     if r.key == "startup:find" { return Value::String(crate::pages::STARTUP_FIND.lock().map(|f| f.clone()).unwrap_or_default()); }
+    if let Some(k) = r.key.strip_prefix("ovr:") { return Value::String(crate::pages::edit_theme(v).and_then(|t| t.2.get(k).and_then(|x| x.as_str()).map(String::from)).unwrap_or_default()); }
     if let Some(k) = r.key.strip_prefix("colour:") { return Value::String(get(v, k).as_str().unwrap_or("").to_string()); }
     // (How menus open: with a style that has its own way, that or Dynamic)
     if r.key == "menu:anim" { let a = get(v, "theme.menuAnim"); let a = a.as_str().unwrap_or("zoom"); return Value::String(if opts_of(&r.ctl).is_some_and(|o| o.len() == 2) { if a == "dynamic" { "dynamic" } else { "style" } } else { a }.to_string()); }
@@ -1107,7 +1114,7 @@ fn fav_beside(v: &Value) -> bool { matches!(get(v, "search.favPlace").as_str(), 
 fn fav_above(v: &Value) -> bool { !fav_beside(v) }
 fn bar_hangs(v: &Value) -> bool { matches!(get(v, "bar.style").as_str().unwrap_or("solid"), "solid" | "fill") }
 /// (Look.baseColors: a style's or a theme's colours, not the wallpaper's)
-fn named_colours(v: &Value) -> bool { get(v, "theme.palette").as_str().is_some_and(|p| !p.is_empty() && p != "wallpaper") }
+fn named_colours(v: &Value) -> bool { crate::pages::palette_name(v) != "wallpaper" }
 fn playlist_every(v: &Value) -> bool { get(v, "wallpaper.playlist.on").as_bool() == Some(true) && get(v, "wallpaper.playlist.mode").as_str() != Some("times") }
 fn arrange_one(v: &Value) -> bool { get(v, "lock.perScreen").as_bool() != Some(true) || !many_screens(v) }
 
@@ -1289,6 +1296,8 @@ pub struct Prefs {
     pub zdrag: Option<crate::barpage::ZDrag>,
     /// a colour picker open, the part held (1 square, 2 hue, 3 opacity), its buttons' places, its card's room
     pub cpick: Option<crate::cpick::CPick>,
+    /// the whole theme's adjustment held: which, its value as it's dragged, its track (x, w, most)
+    pub adrag: Option<(&'static str, f32, f32, f32, f32)>,
     pub cdrag: Option<u8>,
     pub cp_rects: std::collections::HashMap<usize, (f32, f32, f32, f32)>,
     pub cp_bounds: (f32, f32, f32, f32),
@@ -1346,7 +1355,7 @@ impl Prefs {
         let cats = cats_now();
         let tab = place(at).map(|(_, t)| t.0).or_else(|| cats.iter().find(|c| c.id == at).map(|c| c.tabs[0].0)).unwrap_or(cats[0].tabs[0].0);
         let open_cat = cats.iter().position(|c| c.tabs.iter().any(|t| t.0 == tab));
-        let mut p = Prefs { side: SideAnim::default(), tab, open_cat, scroll: 0.0, side_scroll: 0.0, max_scroll: 0.0, max_side: 0.0, v: load(), hover: None, editing: None, recording: None, bind_msg: None, arr: Arr::default(), popup: None, popup_top: 0, query: String::new(), searching: false, niri: Default::default(), rows: Vec::new(), results: Vec::new(), motion: Default::default(), pressed: None, slide: None, slide_geo: Default::default(), pgen: 0, page_dir: 1.0, rising: true, popup_drawn: None, res_gen: 0, zdrag: None, cpick: None, cdrag: None, cp_rects: Default::default(), cp_bounds: (0.0, 0.0, 0.0, 0.0), zgeo: Vec::new(), chrome: None };
+        let mut p = Prefs { side: SideAnim::default(), tab, open_cat, scroll: 0.0, side_scroll: 0.0, max_scroll: 0.0, max_side: 0.0, v: load(), hover: None, editing: None, recording: None, bind_msg: None, arr: Arr::default(), popup: None, popup_top: 0, query: String::new(), searching: false, niri: Default::default(), rows: Vec::new(), results: Vec::new(), motion: Default::default(), pressed: None, slide: None, slide_geo: Default::default(), pgen: 0, page_dir: 1.0, rising: true, popup_drawn: None, res_gen: 0, zdrag: None, cpick: None, adrag: None, cdrag: None, cp_rects: Default::default(), cp_bounds: (0.0, 0.0, 0.0, 0.0), zgeo: Vec::new(), chrome: None };
         p.refresh();
         p
     }
@@ -1450,6 +1459,7 @@ impl Prefs {
         // (a colour picker: its button opens or closes it, its parts change the colour, a press
         // anywhere else closes it)
         match &hit {
+            Hit::Set("ovr:open", _) => return Do::Nothing,
             Hit::CpOpen(i) => {
                 if self.cpick.as_ref().is_some_and(|c| c.row == *i) { self.cpick = None; return Do::Nothing; }
                 let Some(r) = self.rows.get(*i).copied() else { return Do::Nothing };
@@ -1462,7 +1472,7 @@ impl Prefs {
             }
             Hit::CpPart(4) => { if let Some(c) = &mut self.cpick { c.typing = Some(c.code()); } return Do::Nothing; }
             Hit::CpPart(_) => return Do::Nothing,
-            _ => { if self.cpick.take().is_some_and(|c| c.typing.is_some()) {} }
+            _ => { self.cpick = None; }
         }
         // (anywhere else than its list: the list closes; a text box loses its focus, kept)
         let commit = self.commit_field(&hit);
@@ -1496,6 +1506,7 @@ impl Prefs {
             Hit::Slide(_) | Hit::Over(_) | Hit::Chip(..) | Hit::CpOpen(_) | Hit::CpPart(_) => Do::Nothing,
             Hit::Set("act", act) => Do::Act(act),
             Hit::Set("noop", _) => Do::Nothing,
+            Hit::Set("ovr:open" | "adj:track", _) => Do::Nothing,
             Hit::Set(key, value) => Do::Write(key, value.into()),
             // (the button after a text box: what's typed is taken, as Enter does; commit_field did it)
             Hit::FieldGo(i) => match self.rows.get(i).map(|r| r.key) { Some("weather:city") => Do::Act("location.ip"), Some("startup:find") => Do::Act("su.all"), _ => Do::Nothing },
