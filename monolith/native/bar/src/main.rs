@@ -6671,8 +6671,7 @@ impl App {
                     b.draw_drag = Some((hx, hy, hw, hh, pad));
                     let sk = &mut self.quick_tools.draw;
                     if pad {
-                        let v = prefs::load();
-                        let snap = v["quick"]["drawSnap"].as_bool() == Some(true) && v["quick"]["drawGrid"].as_str() != Some("off");
+                        let snap = sk.snap && sk.grid != "off";
                         sk.press(x as f32 - hx, y as f32 - hy, if *button == 0x110 { 0 } else { 1 }, quickdraw::ink_name(sk.ink), snap);
                     } else if *button == 0x110 { sk.sliding = true; sk.size = (1.0 + ((x as f32 - hx) / hw).clamp(0.0, 1.0) * 39.0).round(); }
                 }
@@ -6682,8 +6681,7 @@ impl App {
                 if let Some((hx, hy, hw, _, pad)) = b.draw_drag {
                     let sk = &mut self.quick_tools.draw;
                     let changed = if pad {
-                        let v = prefs::load();
-                        let snap = v["quick"]["drawSnap"].as_bool() == Some(true) && v["quick"]["drawGrid"].as_str() != Some("off");
+                        let snap = sk.snap && sk.grid != "off";
                         sk.motion(x as f32 - hx, y as f32 - hy, snap)
                     } else { let ns = (1.0 + ((x as f32 - hx) / hw).clamp(0.0, 1.0) * 39.0).round(); let ch = ns != sk.size; sk.size = ns; ch };
                     if changed { self.draw_quick(qi); }
@@ -6699,7 +6697,11 @@ impl App {
             PointerEventKind::Axis { vertical: v, .. } if b.tool_hits.iter().any(|h| h.4 == quicktools::Hit::Pad && (x as f32) >= h.0 && (x as f32) <= h.0 + h.2 && (y as f32) >= h.1 && (y as f32) <= h.1 + h.3) => {
                 if let Some(h) = b.tool_hits.iter().find(|h| h.4 == quicktools::Hit::Pad).cloned() {
                     let steps = if v.discrete != 0 { v.discrete as f32 } else { (v.absolute / 15.0) as f32 };
-                    if steps != 0.0 { self.quick_tools.draw.zoom_at(x as f32 - h.0, y as f32 - h.1, 1.15f32.powf(-steps)); self.draw_quick(qi); }
+                    if steps != 0.0 {
+                        self.quick_tools.draw.zoom_at(x as f32 - h.0, y as f32 - h.1, 1.15f32.powf(-steps));
+                        let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(600)), |_, _, app: &mut App| { app.quick_tools.draw.save_view(); TimeoutAction::Drop });
+                        self.draw_quick(qi);
+                    }
                 }
             }
             PointerEventKind::Press { button: 0x110, .. } if b.tool_hits.iter().any(|h| (x as f32) >= h.0 && (x as f32) <= h.0 + h.2 && (y as f32) >= h.1 && (y as f32) <= h.1 + h.3) => {
@@ -6951,13 +6953,14 @@ impl App {
                     sounds::play(if save { "shutter" } else { "click" });
                 }
             }
-            Grid => { let g = settings::get("quick.drawGrid"); let next = match g.as_str().unwrap_or("dots") { "off" => "dots", "dots" => "lines", _ => "off" }; settings::write("quick.drawGrid", next.into()); }
-            Snap => { let on = settings::get("quick.drawSnap").as_bool() == Some(true); settings::write("quick.drawSnap", (!on).into()); }
+            Grid => { let next = match st.draw.grid.as_str() { "off" => "dots", "dots" => "lines", _ => "off" }; st.draw.grid = next.into(); settings::write("quick.drawGrid", next.into()); }
+            Snap => { st.draw.snap = !st.draw.snap; settings::write("quick.drawSnap", st.draw.snap.into()); }
             ZoomOut | ZoomIn | Zoom100 | Fit => {
                 if let Some(h) = self.quick.get(qi).and_then(|q| q.bar.as_ref()).and_then(|b| b.tool_hits.iter().find(|h| h.4 == Pad).cloned()) {
                     let sk = &mut self.quick_tools.draw;
                     let (cx, cy) = (h.2 / 2.0, h.3 / 2.0);
                     match hit { ZoomOut => sk.zoom_at(cx, cy, 1.0 / 1.25), ZoomIn => sk.zoom_at(cx, cy, 1.25), Zoom100 => { let z = sk.z; sk.zoom_at(cx, cy, 1.0 / z) } _ => sk.fit(h.2, h.3) }
+                    sk.save_view();
                 }
             }
             Pad | Size => {}
@@ -6968,6 +6971,8 @@ impl App {
 
     /// the bar a frame on: out or going, folded or open
     fn draw_quick(&mut self, qi: usize) {
+        let _prof = prof::Span::new("draw_quick");
+        if let Some(s) = self.quick.get(qi).and_then(|q| q.bar.as_ref()).filter(|b| b.configured).map(|b| b.layer.wl_surface().clone()) { if self.hold(&s) { return; } }
         let spec = self.quick_spec.clone();
         let (top_room, bottom_room) = self.quick_rooms();
         let Some(q) = self.quick.get_mut(qi) else { return };

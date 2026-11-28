@@ -679,9 +679,8 @@ fn draw(p: &mut Painter, pm: &mut PixmapMut, s: f32, room: (f32, f32, f32, f32),
     let ik = ink(p);
     let (x, y, w, _h) = room;
     let sk = &st.draw;
-    let v = crate::prefs::load();
-    let grid = v["quick"]["drawGrid"].as_str().unwrap_or("dots").to_string();
-    let snap = v["quick"]["drawSnap"].as_bool() == Some(true) && grid != "off";
+    let grid = sk.grid.clone();
+    let snap = sk.snap && grid != "off";
     title(p, pm, x, y + 4.0, "Draw", &ik, s);
     // the top: the grid (off → dots → lines), snapping to it, the zoom
     let tb = |p: &mut Painter, pm: &mut PixmapMut, bx: f32, icon: &str, hh: Hit, on: bool, hits: &mut Vec<(f32, f32, f32, f32, Hit)>| {

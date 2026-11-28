@@ -34,10 +34,13 @@ pub struct Sketch {
     cur: Option<Line>, pan: Option<(f32, f32)>, erasing: Option<Vec<Line>>, pub sliding: bool,
     /// Clear pressed once ("Clear?"), when
     pub clear_armed: Option<Instant>,
+    /// the grid (off, dots, lines) and snapping to it: read once, written when they're changed here
+    pub grid: String, pub snap: bool,
+    dirty_view: bool,
 }
 
 impl Default for Sketch {
-    fn default() -> Sketch { Sketch { lines: Vec::new(), ox: 0.0, oy: 0.0, z: 1.0, past: Vec::new(), future: Vec::new(), loaded: false, tool: "pen", ink: 0, size: 4.0, cur: None, pan: None, erasing: None, sliding: false, clear_armed: None } }
+    fn default() -> Sketch { Sketch { lines: Vec::new(), ox: 0.0, oy: 0.0, z: 1.0, past: Vec::new(), future: Vec::new(), loaded: false, tool: "pen", ink: 0, size: 4.0, cur: None, pan: None, erasing: None, sliding: false, clear_armed: None, grid: "dots".into(), snap: false, dirty_view: false } }
 }
 
 fn file() -> String { format!("{}/monolith/quick-draw.json", std::env::var("XDG_STATE_HOME").unwrap_or_else(|_| format!("{}/.local/state", std::env::var("HOME").unwrap_or_default()))) }
@@ -47,6 +50,9 @@ impl Sketch {
     pub fn load(&mut self) {
         if self.loaded { return; }
         self.loaded = true;
+        let v = crate::prefs::load();
+        self.grid = v["quick"]["drawGrid"].as_str().unwrap_or("dots").to_string();
+        self.snap = v["quick"]["drawSnap"].as_bool() == Some(true);
         let Ok(t) = std::fs::read_to_string(file()) else { return };
         let Ok(v) = serde_json::from_str::<Value>(&t) else { return };
         self.lines = v["strokes"].as_array().into_iter().flatten().filter_map(|s| {
@@ -89,8 +95,10 @@ impl Sketch {
         let w = self.world(px, py);
         let nz = (self.z * f).clamp(MIN_Z, MAX_Z);
         self.ox = w.0 - px / nz; self.oy = w.1 - py / nz; self.z = nz;
-        self.save();
+        self.dirty_view = true;
     }
+    /// the view, saved (a while after the wheel stops: main.rs)
+    pub fn save_view(&mut self) { if self.dirty_view { self.dirty_view = false; self.save(); } }
     /// everything in view (a pad `w` × `h` big)
     pub fn fit(&mut self, w: f32, h: f32) {
         let Some((x0, y0, x1, y1)) = self.bounds() else { self.ox = -w / 2.0; self.oy = -h / 2.0; self.z = 1.0; self.save(); return };
@@ -141,6 +149,7 @@ impl Sketch {
     /// let go: the stroke goes into the drawing (or the move or erase ends)
     pub fn release(&mut self) {
         if self.pan.take().is_some() { self.save(); return; }
+        if self.sliding { return; }
         if let Some(before) = self.erasing.take() {
             if before != self.lines { let now = std::mem::replace(&mut self.lines, before); self.commit(now); }
             return;
