@@ -28,7 +28,7 @@ pub static ORDER: &[(&str, &[&str])] = &[
     ("Osd", &["Show a pop-up", "Horizontal position", "Vertical position", "Direction", "Volume", "Brightness", "Keyboard layout", "Caps Lock", "Num Lock", "Airplane mode"]),
     ("QuickAccess", &["Quick access", "Edges", "Touching the edge", "Size when open", "Open on the last tool", "Edge thickness", "Wait before it shows", "Wait before it goes", "Slide speed", "Off in Game mode", "Over fullscreen windows", "Only on an empty workspace", "@small:Tools (in this order)", "#Whiteboard keys", "All whiteboard keys"]),
     ("Search", &["Terminal app", "Usage ranking", "Forget what it learned", "Width", "Height", "All apps as a grid", "Grid columns", "Category tabs", "Results shown", "What you can type", "@small:Favourites", "Favourite apps", "Where the favourites are", "Favourites per row", "Favourites per row (beside the apps)", "@small:Hidden apps", "Hide apps from the launcher"]),
-    ("Software", &["@small:Start at login", "Startup apps", "@small:AppImages", "The AppImages window", "AppImage folder", "Set up AppImages put in the folder"]),
+    ("Software", &["@small:Start at login", "=startup:find", "@su:list", "@small:AppImages", "The AppImages window", "AppImage folder", "Set up AppImages put in the folder", "@ai:list"]),
     ("SoundEffects", &["Sound effects", "Volume", "How they're played", "#Sound pack", "Use the style's sounds", "Your sounds folder", "A notification arriving", "Its sound", "Tone", "Your own sound", "Its volume", "Sound while fullscreen"]),
     ("Styles", &["##Style", "The shell's look", "@look:styles", "Roundness", "Wavy lines", "Continuous corners", "Corner smoothing", "##^Colours", "Where the colours come from", "Edit colours", "=look:themefilter", "@look:themes"]),
     ("SysMon", &["Clicking the bar's stats", "What the bar shows", "#Warnings", "Warn me", "Video memory over", "Memory over", "CPU hotter than", "GPU hotter than"]),
@@ -44,6 +44,7 @@ pub fn of(page: &str) -> &'static [&'static str] { ORDER.iter().find(|o| o.0 == 
 /// Each row's control as the old page had it: (page, title, b'S' a segmented control / b'D' a
 /// dropdown / b'F' a text box, its width, and what each dropdown choice says under its name).
 pub static CTLS: &[(&str, &str, u8, f32, &[(&str, &str)])] = &[
+    ("Software", "Startup apps", b'F', 200.0, &[]),
     ("Windows", "Focused window's border", b'S', 170.0, &[]),
     ("Windows", "Other windows' border", b'S', 170.0, &[]),
     ("Windows", "Fades to", b'N', 190.0, &[]),

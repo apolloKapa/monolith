@@ -89,6 +89,9 @@ pub fn list() -> Vec<Item> {
     })).collect()
 }
 
+/// one set up like an installed app (kept where it is)
+pub fn add(file: &str) -> bool { run(&["add", file, &folder(), "--keep"]).is_some() }
+
 /// its entry away (`delete`: the file too)
 pub fn remove(file: &str, delete: bool) -> bool {
     let mut a = vec!["remove", file];

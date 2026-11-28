@@ -4800,6 +4800,20 @@ impl App {
                 return;
             }
             // (a window border's colours, niri: one colour, or a gradient from it to another at an angle)
+            // (Startup apps: what's typed to find one; an app switched on or off; an AppImage run, set up or taken off)
+            prefs::Do::Write("startup:find", value) => { if let Ok(mut f) = pages::STARTUP_FIND.lock() { *f = value.as_str().unwrap_or("").to_string(); } self.draw_settings(); return; }
+            prefs::Do::Write("su:toggle", value) => {
+                let id = value.as_str().unwrap_or("").to_string();
+                let on = pages::SOFTWARE.lock().ok().and_then(|g| g.as_ref().and_then(|s| s.apps.iter().find(|a| a.0 == id).map(|a| a.3))).unwrap_or(false);
+                if !id.is_empty() && id.chars().all(|c| c.is_alphanumeric() || " ._-".contains(c)) {
+                    if let Some(d) = makepal::shell_dir() { let _ = std::process::Command::new("python3").arg(d.join("scripts/startup.py")).args(["set", &id, if on { "off" } else { "on" }]).status(); }
+                }
+                pages::software_load();
+                return;
+            }
+            prefs::Do::Write("ai:run", value) => { if let Some(f) = value.as_str() { let _ = std::process::Command::new(f).spawn(); } return; }
+            prefs::Do::Write("ai:add", value) => { if let Some(f) = value.as_str() { appimages::add(f); } pages::software_load(); return; }
+            prefs::Do::Write("ai:remove", value) => { if let Some(f) = value.as_str() { appimages::remove(f, false); } pages::software_load(); return; }
             // (a sound pack picked: heard at once, the style's own sounds off then)
             prefs::Do::Write("snd:pack", value) => {
                 settings::write("sounds.pack", value);
@@ -5185,6 +5199,7 @@ impl App {
                     }
                     "sounds:demo" => sounds::demo(),
                     a if a.starts_with("snd.hear:") => sounds::hear(&a[9..]),
+                    "su.all" => { let on = pages::STARTUP_ALL.load(std::sync::atomic::Ordering::Relaxed); pages::STARTUP_ALL.store(!on, std::sync::atomic::Ordering::Relaxed); }
                     a if a.starts_with("snd.group:") => {
                         // (a group's sounds all on, or all off when any is on)
                         let g = &a[10..];

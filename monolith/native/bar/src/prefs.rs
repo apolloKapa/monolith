@@ -642,22 +642,14 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
         return out;
     }
     if page == "Software" {
-        let Some(dir) = crate::makepal::shell_dir() else { return Vec::new() };
-        let apps: Vec<Value> = std::process::Command::new("python3").arg(dir.join("scripts/startup.py")).arg("apps").stderr(std::process::Stdio::null()).output().ok()
-            .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).and_then(|v| v.as_array().cloned()).unwrap_or_default();
-        let mut out = Vec::new();
-        let mut rest: Vec<(String, String)> = Vec::new();
-        for a in &apps {
-            let (Some(id), Some(name)) = (a["id"].as_str(), a["name"].as_str()) else { continue };
-            if a["on"].as_bool() == Some(true) {
-                out.push(intern_row(Row { page: "Software", key: intern(&format!("startup:{id}")), def: Lit::B(true), icon: "rocket_launch", title: "Startup apps", desc: intern(name), ctl: Ctl::Toggle, show: Show::Always }));
-            } else { rest.push((id.to_string(), name.to_string())); }
-        }
-        rest.sort_by_key(|x| x.1.to_lowercase());
-        rest.insert(0, (String::new(), "Pick one…".to_string()));
-        defapps().insert("startup-add".into(), (String::new(), intern_opts(rest)));
-        out.push(intern_row(Row { page: "Software", key: "startup-add", def: Lit::S(""), icon: "add_circle", title: "Start an app when you log in", desc: "", ctl: Ctl::DynChoice("startup-add"), show: Show::Always }));
-        return out;
+        // (Start at login: a box to find an app, the apps found under it; the AppImages after)
+        let all = crate::pages::STARTUP_ALL.load(std::sync::atomic::Ordering::Relaxed);
+        let part = |k: &'static str| intern_row(Row { page: "Software", key: "", def: Lit::Null, icon: "", title: "", desc: "", ctl: Ctl::Custom(k), show: Show::Always });
+        return vec![
+            intern_row(Row { page: "Software", key: "startup:find", def: Lit::S(""), icon: "rocket_launch", title: "Startup apps", desc: "", ctl: Ctl::FieldBtn { placeholder: "Find an app", label: if all { "Only these" } else { "All apps" }, icon: "" }, show: Show::Always }),
+            part("su:list"),
+            part("ai:list"),
+        ];
     }
     if page != "Display" { return Vec::new(); }
     let mut first = Vec::new();
@@ -953,6 +945,7 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if r.key == "icons:theme" { return defapps().get("icons").map_or(Value::String(String::new()), |x| Value::String(x.0.clone())); }
     // (a box to look a city up in: what was found is listed under it)
     if r.key == "weather:city" { return Value::String(String::new()); }
+    if r.key == "startup:find" { return Value::String(crate::pages::STARTUP_FIND.lock().map(|f| f.clone()).unwrap_or_default()); }
     if let Some(k) = r.key.strip_prefix("colour:") { return Value::String(get(v, k).as_str().unwrap_or("").to_string()); }
     // (How menus open: with a style that has its own way, that or Dynamic)
     if r.key == "menu:anim" { let a = get(v, "theme.menuAnim"); let a = a.as_str().unwrap_or("zoom"); return Value::String(if opts_of(&r.ctl).is_some_and(|o| o.len() == 2) { if a == "dynamic" { "dynamic" } else { "style" } } else { a }.to_string()); }
@@ -1331,7 +1324,7 @@ impl Prefs {
         let all: Vec<&'static Row> = crate::prefs_data::ROWS.iter().chain(CUSTOM.iter()).filter(|r| r.page == self.file()).collect();
         let mut all = all;
         if self.file() == "Keybinds" { keys_load(self.tab); }
-        if self.file() == "Software" { cleanup_load(); }
+        if self.file() == "Software" { crate::pages::software_load(); }
         if self.file() == "Workspaces" { workspaces_load(); }
         if self.file() == "Display" && !self.arr.dirty { self.arr.load(); }
         if self.file() == "Display" { underscan_load(); }
@@ -1465,7 +1458,7 @@ impl Prefs {
             Hit::Set("noop", _) => Do::Nothing,
             Hit::Set(key, value) => Do::Write(key, value.into()),
             // (the button after a text box: what's typed is taken, as Enter does; commit_field did it)
-            Hit::FieldGo(i) => if self.rows.get(i).is_some_and(|r| r.key == "weather:city") { Do::Act("location.ip") } else { Do::Nothing },
+            Hit::FieldGo(i) => match self.rows.get(i).map(|r| r.key) { Some("weather:city") => Do::Act("location.ip"), Some("startup:find") => Do::Act("su.all"), _ => Do::Nothing },
             Hit::Btn(i, k) => match self.rows.get(i).map(|r| r.ctl) { Some(Ctl::Buttons(list)) => list.get(k).map_or(Do::Nothing, |b| Do::Act(b.act)), _ => Do::Nothing },
             Hit::Tab(t) => { self.go(t); Do::Nothing }
             Hit::Row(i) | Hit::Open(i) => {
@@ -2346,7 +2339,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                         let hit = Hit::FieldGo(i);
                         let k = st.motion.to(id("btnh", rid), (st.hover == Some(hit.clone())) as u8 as f32, 150.0, OUT_CUBIC);
                         let dn = st.motion.to(id("btnd", rid), (st.pressed == Some(hit.clone())) as u8 as f32, 160.0, OUT_CUBIC);
-                        let (fill, ink) = if r.key == "weather:city" { (highest, text) } else { (accent, on_accent) };
+                        let (fill, ink) = if r.key == "weather:city" || r.key == "startup:find" { (highest, text) } else { (accent, on_accent) };
                         button(p, &mut pm, bx, mid, bw, label, icon, fill, ink, k, dn, s);
                         hits.push((bx, mid - 20.0, bw, 40.0, hit));
                     }

@@ -102,6 +102,7 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
             let what = format!("{}'s own effect (how its menus appear and go)", style_name());
             if (x - 1.0).abs() < 1e-9 { format!("{what}. 1 × is normal") } else { format!("{what} takes {} × as long{}", times(x), if x > 1.0 { " (faster)" } else { " (slower)" }) }
         }
+        ("Software", "Startup apps") => { let n = startup_count(); format!("{} when you log in. Search for an app (or show them all) and switch it on", match n { 0 => "Nothing starts".to_string(), 1 => "1 app starts".to_string(), n => format!("{n} apps start") }) }
         ("SoundEffects", "How they're played") => format!("Now with {}{}", which_player(), if word(v, "sounds.player", "auto") == "auto" { ". Automatic: Qt's own audio, or the system's player when there's no sound server for Qt" } else { "" }),
         ("SoundEffects", "Your sounds folder") => format!("One .wav for each sound; missing ones are silent. Names: {}, notify", SOUND_EVENTS.iter().map(|e| e.0).collect::<Vec<_>>().join(", ")),
         ("SoundEffects", "Its sound") => match word(v, "notifications.soundStyle", if word(v, "notifications.soundFile", "").is_empty() { "tone" } else { "file" }).as_str() {
@@ -293,6 +294,101 @@ pub fn plus(page: &str, title: &str) -> Option<&'static str> {
 pub fn before(key: &str) -> Option<(&'static str, &'static str)> {
     if let Some(e) = key.strip_prefix("sndev:") { return SOUND_EVENTS.iter().find(|x| x.0 == e).map(|x| ("play_arrow", crate::prefs::intern(&format!("snd.hear:{}", x.0)))); }
     None
+}
+
+// ── Startup apps & AppImages (Software.qml) ──
+
+/// the apps (id, name, icon, starts at login) and the AppImages, read on a thread when the page opens
+#[derive(Default, Clone)]
+pub struct Software { asked: bool, pub apps: Vec<(String, String, String, bool)>, pub images: Vec<crate::appimages::Item> }
+pub static SOFTWARE: std::sync::Mutex<Option<Software>> = std::sync::Mutex::new(None);
+/// all the apps listed, not only the ones that start; what's typed to find one
+pub static STARTUP_ALL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static STARTUP_FIND: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+fn software<R>(f: impl FnOnce(&mut Software) -> R) -> R { let mut g = SOFTWARE.lock().unwrap_or_else(|e| e.into_inner()); f(g.get_or_insert_with(Software::default)) }
+pub fn software_load() {
+    std::thread::spawn(|| {
+        let apps: Vec<(String, String, String, bool)> = crate::helper::shell_dir().and_then(|d| std::process::Command::new("python3").arg(d.join("scripts/startup.py")).arg("apps").stderr(std::process::Stdio::null()).output().ok())
+            .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).and_then(|v| v.as_array().cloned()).unwrap_or_default().iter()
+            .filter_map(|a| Some((a["id"].as_str()?.to_string(), a["name"].as_str()?.to_string(), a["icon"].as_str().unwrap_or("").to_string(), a["on"].as_bool() == Some(true)))).collect();
+        let images = crate::appimages::list();
+        software(|s| { s.apps = apps; s.images = images; });
+        redraw();
+    });
+}
+fn software_now() -> Software { if !software(|s| std::mem::replace(&mut s.asked, true)) { software_load(); } software(|s| s.clone()) }
+pub fn startup_count() -> usize { software_now().apps.iter().filter(|a| a.3).count() }
+
+/// an app's icon `px` big (from the icon theme, kept)
+fn app_icon(p: &Painter, name: &str, px: u32) -> Option<tiny_skia::Pixmap> {
+    use std::cell::RefCell;
+    thread_local! { static IC: RefCell<Option<crate::icons::Icons>> = const { RefCell::new(None) }; }
+    IC.with(|c| { let mut c = c.borrow_mut(); let ic = c.get_or_insert_with(|| crate::icons::Icons::new(&p.colors.text_hex)); if let Some(x) = ic.get(name, px).cloned() { return Some(x); } ic.get("application-x-executable", px).cloned() })
+}
+
+/// the apps found (or all of them, or the ones that start), each a row with its icon and its switch
+fn startup_list(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32, s: f32, st: &Prefs, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> f32 {
+    let sw = software_now();
+    // (what's typed: as it's typed)
+    let typed = st.rows.iter().position(|r| r.key == "startup:find").and_then(|i| st.editing.as_ref().filter(|e| e.0 == i).map(|e| e.1.clone()));
+    let f = typed.unwrap_or_else(|| STARTUP_FIND.lock().map(|x| x.clone()).unwrap_or_default()).trim().to_lowercase();
+    let all = STARTUP_ALL.load(std::sync::atomic::Ordering::Relaxed);
+    let matching: Vec<&(String, String, String, bool)> = sw.apps.iter().filter(|a| if f.is_empty() { all || a.3 } else { a.1.to_lowercase().contains(&f) }).collect();
+    let shown = matching.len().min(40);
+    let mut pm = pm;
+    let (_, high, highest, text, sub, accent) = tones(p);
+    let on_accent = p.colors.m("on_primary", (0, 0, 0), 1.0);
+    for (k, a) in matching.iter().take(shown).enumerate() {
+        let yy = y + k as f32 * 60.0;
+        let hit = Hit::Set("su:toggle", crate::prefs::intern(&a.0));
+        if let Some(pm) = pm.as_deref_mut() {
+            crate::prefs::boxed(pm, x, yy, w, 52.0, 12.0, high, 0.0, high, s);
+            if let Some(ic) = app_icon(p, &a.2, (28.0 * s).round() as u32) { pm.draw_pixmap(((x + 14.0) * s).round() as i32, ((yy + 12.0) * s).round() as i32, ic.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None); }
+            p.text_k(pm, &a.1, (x + 54.0) * s, (yy + 26.0) * s, 13.0 * s, text, if a.3 { 5 } else { 0 });
+            // (its switch)
+            let (tx, mid) = (x + w - 14.0 - 52.0, yy + 26.0);
+            Painter::pill(pm, tx * s, (mid - 16.0) * s, 52.0 * s, 32.0 * s, 16.0 * s, if a.3 { accent } else { highest });
+            let (d, kx) = if a.3 { (24.0, tx + 52.0 - 4.0 - 24.0) } else { (16.0, tx + 8.0) };
+            Painter::pill(pm, kx * s, (mid - d / 2.0) * s, d * s, d * s, d / 2.0 * s, if a.3 { on_accent } else { sub });
+        }
+        hits.push((x, yy, w, 52.0, hit));
+    }
+    let mut h = shown as f32 * 60.0;
+    if matching.len() > shown {
+        if let Some(pm) = pm.as_deref_mut() { p.text_k(pm, &format!("{} more: type part of a name to find them", matching.len() - shown), (x + 6.0) * s, (y + h + 7.0) * s, 11.0 * s, sub, 0); }
+        h += 18.0;
+    }
+    (h - 8.0).max(0.0)
+}
+
+/// the AppImages there are: each with its size, Run, and Add to apps or Remove
+fn appimage_list(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32, s: f32, st: &Prefs, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> f32 {
+    let sw = software_now();
+    let mut pm = pm;
+    let (_, high, highest, text, sub, accent) = tones(p);
+    let on_accent = p.colors.m("on_primary", (0, 0, 0), 1.0);
+    for (k, it) in sw.images.iter().enumerate() {
+        let yy = y + k as f32 * 72.0;
+        let file = crate::prefs::intern(&it.file);
+        let (run, act) = (Hit::Set("ai:run", file), Hit::Set(if it.added { "ai:remove" } else { "ai:add" }, file));
+        let label = if it.added { "Remove" } else { "Add to apps" };
+        let (bw1, bw2) = (crate::prefs::button_w(p, "Run", "", s), crate::prefs::button_w(p, label, "", s));
+        if let Some(pm) = pm.as_deref_mut() {
+            let (ow, oc) = crate::draw::outline(text, accent);
+            crate::prefs::boxed(pm, x, yy, w, 64.0, 12.0, high, ow, oc, s);
+            crate::prefs::bubble(p, pm, "deployed_code", x + 31.0, yy + 32.0, 38.0, 14.0, highest, text, s, 0.0, 1.0);
+            p.text_k(pm, &it.name, (x + 62.0) * s, (yy + 24.0) * s, 13.0 * s, text, 5);
+            p.text_k(pm, &format!("{:.0} MB  ·  {}", it.size as f64 / 1048576.0, if it.added { "in your apps" } else { "not in your apps" }), (x + 62.0) * s, (yy + 42.0) * s, 11.0 * s, sub, 0);
+            let bx2 = x + w - 14.0 - bw2;
+            let bx1 = bx2 - 6.0 - bw1;
+            crate::prefs::button(p, pm, bx1, yy + 32.0, bw1, "Run", "", highest, text, (st.hover.as_ref() == Some(&run)) as u8 as f32, 0.0, s);
+            crate::prefs::button(p, pm, bx2, yy + 32.0, bw2, label, "", if it.added { highest } else { accent }, if it.added { text } else { on_accent }, (st.hover.as_ref() == Some(&act)) as u8 as f32, 0.0, s);
+        }
+        let bx2 = x + w - 14.0 - bw2;
+        hits.push((bx2 - 6.0 - bw1, yy + 12.0, bw1, 40.0, run));
+        hits.push((bx2, yy + 12.0, bw2, 40.0, act));
+    }
+    (sw.images.len() as f32 * 72.0 - 8.0).max(0.0)
 }
 
 // ── Sound effects (SoundEffects.qml) ──
@@ -1281,6 +1377,8 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
         }
         k if k.starts_with("mini:card:") => { let i: usize = k[10..].parse().unwrap_or(0); return Some(mini_card(p, pm, i, x, y, w, s, st, hits)); }
         "snd:packs" => return Some(sound_packs(p, pm, x, y, w, s, st, hits)),
+        "su:list" => return Some(startup_list(p, pm, x, y, w, s, st, hits)),
+        "ai:list" => return Some(appimage_list(p, pm, x, y, w, s, st, hits)),
         k if k.starts_with("snd:head:") => { let rest = &k[9..]; let (g, t) = rest.split_once(':').unwrap_or((rest, "")); return Some(sound_head(p, pm, g, t, x, y, w, s, st, hits)); }
         // a paragraph in quiet type across the page (what a page is about)
         k if k.starts_with("text:") => {
