@@ -4436,7 +4436,8 @@ impl App {
     // ── the welcome tour ──
 
     fn start_welcome(&mut self, step: usize) {
-        if let Some(w) = &mut self.welcome { w.tour.step = step.min(welcome::STEPS - 1); self.draw_welcome(); return; }
+        if let Some(w) = &mut self.welcome { if w.tour.closing.is_none() { w.tour.go_to(step); self.draw_welcome(); return; } }
+        self.welcome = None;
         self.close_hub(); self.close_launcher(); self.close_settings();
         let Some(o) = self.focused_output().or_else(|| self.bars.first().map(|b| b.output.clone())) else { return };
         let Some(b) = self.bars.iter().find(|b| b.output == o) else { return };
@@ -4449,21 +4450,31 @@ impl App {
         layer.set_exclusive_zone(-1);
         layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         layer.commit();
+        // (its intro, in time with its chime; not when coming back from the wallpaper picker)
+        if !self.welcome_resume && step == 0 { tour.play_intro(); }
         self.welcome = Some(WelcomeWin { tour, output: o, layer, pool: None, size: (0, 0), scale: b.scale, configured: false, hits: Vec::new(), hover: None });
-        // (its intro chime; not when coming back from the wallpaper picker)
         if !self.welcome_resume { sounds::welcome("intro"); }
+        // (it moves all the time it's open: motes drifting, the slab floating; drawn each frame
+        // that comes, a gone one let go of once it's faded out)
+        let _ = self.handle.insert_source(calloop::timer::Timer::from_duration(Duration::from_millis(16)), |_, _, app: &mut App| {
+            if app.welcome.as_ref().is_some_and(|w| w.tour.gone()) { app.welcome = None; #[cfg(target_env = "gnu")] unsafe { libc::malloc_trim(0); } }
+            if app.welcome.is_none() { return calloop::timer::TimeoutAction::Drop; }
+            app.draw_welcome();
+            calloop::timer::TimeoutAction::ToDuration(Duration::from_millis(16))
+        });
     }
 
     fn draw_welcome(&mut self) {
         let _prof = prof::Span::new("draw_welcome");
         let v = prefs::load();
+        let Some(surf) = self.welcome.as_ref().filter(|w| w.configured && w.size.0 > 0).map(|w| w.layer.wl_surface().clone()) else { return };
+        if self.hold(&surf) { return; }
         let Some(w) = &mut self.welcome else { return };
-        if !w.configured || w.size.0 == 0 { return; }
         let (pw, ph) = (w.size.0 as i32 * w.scale, w.size.1 as i32 * w.scale);
         if w.pool.is_none() { w.pool = SlotPool::new((pw * ph * 4) as usize * 2, &self.shm).ok(); }
         let Some(pool) = &mut w.pool else { return };
         let Ok((buffer, canvas)) = pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Argb8888) else { return };
-        w.hits = welcome::paint(&mut self.painter, canvas, pw as u32, ph as u32, w.scale as f32, &w.tour, &v, w.hover.as_ref());
+        w.hits = welcome::paint(&mut self.painter, canvas, pw as u32, ph as u32, w.scale as f32, &mut w.tour, &v, w.hover.as_ref());
         let s = w.layer.wl_surface();
         s.set_buffer_scale(w.scale);
         s.damage_buffer(0, 0, pw, ph);
@@ -4474,20 +4485,22 @@ impl App {
     fn end_welcome(&mut self) {
         sounds::welcome_stop();
         settings::write("welcome.done", true.into());
-        self.welcome = None;
-        #[cfg(target_env = "gnu")]
-        unsafe { libc::malloc_trim(0); }
+        // (it fades out, then goes: the frame timer lets go of it)
+        if let Some(w) = &mut self.welcome { w.tour.close(); w.hits.clear(); w.layer.set_keyboard_interactivity(KeyboardInteractivity::None); w.layer.commit(); }
     }
 
     fn press_welcome(&mut self, hit: welcome::Hit) {
         use welcome::Hit::*;
         let Some(w) = &mut self.welcome else { return };
+        if w.tour.closing.is_some() { return; }
+        // (a click in the intro only skips it)
+        if w.tour.in_intro() { w.tour.skip_intro(); return; }
         let before = w.tour.step;
         match hit {
             Skip | Done => { self.end_welcome(); return; }
-            Next => { if w.tour.step + 1 >= welcome::STEPS { self.end_welcome(); return; } w.tour.step += 1; }
-            Back => w.tour.step = w.tour.step.saturating_sub(1),
-            Dot(k) => w.tour.step = k,
+            Next => { if w.tour.step + 1 >= welcome::STEPS { self.end_welcome(); return; } let n = w.tour.step + 1; w.tour.go_to(n); }
+            Back => { let n = w.tour.step.saturating_sub(1); w.tour.go_to(n); }
+            Dot(k) => w.tour.go_to(k),
             Settings => { let o = w.output.clone(); self.end_welcome(); self.open_settings(&o, ""); return; }
             Wallpaper => { let o = w.output.clone(); self.welcome = None; self.welcome_resume = true; self.toggle_picker(&o); return; }
             Mode(m) => self.settings_do(prefs::Do::Write("theme.mode", m.into())),
@@ -4502,7 +4515,10 @@ impl App {
     }
 
     fn welcome_key(&mut self, e: &KeyEvent) {
-        let Some(w) = &self.welcome else { return };
+        let Some(w) = &mut self.welcome else { return };
+        if w.tour.closing.is_some() { return; }
+        // (any key in the intro only skips it)
+        if w.tour.in_intro() { w.tour.skip_intro(); return; }
         let step = w.tour.step;
         match e.keysym {
             Keysym::Escape => self.end_welcome(),
@@ -8158,8 +8174,11 @@ impl PointerHandler for App {
                 let (x, y) = (e.position.0 as f32, e.position.1 as f32);
                 let hit = self.welcome.as_ref().and_then(|w| w.hits.iter().find(|h| x >= h.0 && x <= h.0 + h.2 && y >= h.1 && y <= h.1 + h.3).map(|h| h.4.clone()));
                 match e.kind {
-                    PointerEventKind::Press { button: 0x110, .. } => { if let Some(h) = hit { self.press_welcome(h); } }
-                    PointerEventKind::Motion { .. } => { if let Some(w) = &mut self.welcome { if w.hover != hit { w.hover = hit; self.draw_welcome(); } } }
+                    PointerEventKind::Press { button: 0x110, .. } => {
+                        if let Some(w) = self.welcome.as_mut().filter(|w| w.tour.in_intro()) { w.tour.skip_intro(); }
+                        else if let Some(h) = hit { self.press_welcome(h); }
+                    }
+                    PointerEventKind::Motion { .. } => { if let Some(w) = &mut self.welcome { if w.hover != hit { w.hover = hit; } } }
                     _ => {}
                 }
                 continue;
