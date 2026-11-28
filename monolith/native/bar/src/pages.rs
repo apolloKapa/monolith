@@ -116,6 +116,7 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
             let what = format!("{}'s own effect (how its menus appear and go)", style_name());
             if (x - 1.0).abs() < 1e-9 { format!("{what}. 1 × is normal") } else { format!("{what} takes {} × as long{}", times(x), if x > 1.0 { " (faster)" } else { " (slower)" }) }
         }
+        ("Apps", "Apps in the launcher") => { let n = get(v, "search.hidden").as_array().map_or(0, |a| a.len()); if n == 0 { "All shown. Switch one off to hide it (it stays installed), or right-click it in the launcher → Hide".into() } else { format!("{n} {}: still installed, just not in the launcher", if n == 1 { "app hidden" } else { "apps hidden" }) } }
         ("Software", "Startup apps") => { let n = startup_count(); format!("{} when you log in. Search for an app (or show them all) and switch it on", match n { 0 => "Nothing starts".to_string(), 1 => "1 app starts".to_string(), n => format!("{n} apps start") }) }
         ("SoundEffects", "How they're played") => format!("Now with {}{}", which_player(), if word(v, "sounds.player", "auto") == "auto" { ". Automatic: Qt's own audio, or the system's player when there's no sound server for Qt" } else { "" }),
         ("SoundEffects", "Your sounds folder") => format!("One .wav for each sound; missing ones are silent. Names: {}, notify", SOUND_EVENTS.iter().map(|e| e.0).collect::<Vec<_>>().join(", ")),
@@ -619,6 +620,62 @@ fn edit_colours(p: &mut Painter, pm: Option<&mut PixmapMut>, apps: bool, x: f32,
         hits.push((cx, cy, cw, ch, hit));
     }
     top + list.len().div_ceil(cols) as f32 * (ch + 8.0) - 8.0
+}
+
+// ── Apps in the launcher (Apps.qml) ──
+
+/// what's typed to find an app, the hidden ones only
+pub static APPS_FIND: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+pub static APPS_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+fn all_apps() -> Vec<crate::launcher::Entry> {
+    use std::cell::RefCell;
+    thread_local! { static A: RefCell<Option<(std::time::Instant, Vec<crate::launcher::Entry>)>> = const { RefCell::new(None) }; }
+    A.with(|a| { let mut a = a.borrow_mut(); if a.as_ref().is_none_or(|x| x.0.elapsed().as_secs() > 20) { *a = Some((std::time::Instant::now(), crate::launcher::apps())); } a.as_ref().map(|x| x.1.clone()).unwrap_or_default() })
+}
+/// every app, each with its icon, what it is, a button to open it and its switch (on: in the launcher)
+fn apps_list(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32, s: f32, st: &Prefs, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> f32 {
+    let hidden: Vec<String> = get(&st.v, "search.hidden").as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
+    let typed = st.rows.iter().position(|r| r.key == "apps:find").and_then(|i| st.editing.as_ref().filter(|e| e.0 == i).map(|e| e.1.clone()));
+    let q = typed.unwrap_or_else(|| APPS_FIND.lock().map(|x| x.clone()).unwrap_or_default()).trim().to_lowercase();
+    let only = APPS_HIDDEN.load(std::sync::atomic::Ordering::Relaxed);
+    let list: Vec<crate::launcher::Entry> = all_apps().into_iter().filter(|a| (q.is_empty() || a.name.to_lowercase().contains(&q)) && (!only || hidden.contains(&a.id))).collect();
+    let mut pm = pm;
+    let (_, high, highest, text, sub, accent) = tones(p);
+    let on_accent = p.colors.m("on_primary", (0, 0, 0), 1.0);
+    if list.is_empty() {
+        if let Some(pm) = pm { p.text_k(pm, if only { "No hidden apps" } else { "No app matches" }, (x + 6.0) * s, (y + 9.0) * s, 13.0 * s, sub, 0); }
+        return 18.0;
+    }
+    // (only the rows in view are drawn: the list can be long)
+    let (view0, view1) = (st.scroll + 60.0, st.scroll + 1400.0);
+    for (k, a) in list.iter().enumerate() {
+        let yy = y + k as f32 * 60.0;
+        let shown = !hidden.contains(&a.id);
+        let id = crate::prefs::intern(&a.id);
+        hits.push((x + w - 10.0 - 52.0 - 6.0 - 32.0, yy + 10.0, 32.0, 32.0, Hit::Set("app:open", id)));
+        hits.push((x, yy, w, 52.0, Hit::Set("app:toggle", id)));
+        if yy + 52.0 < view0 - 400.0 || yy > view1 { continue; }
+        if let Some(pm) = pm.as_deref_mut() {
+            let op = if shown { 1.0 } else { 0.6 };
+            crate::prefs::boxed(pm, x, yy, w, 52.0, 12.0, high, 0.0, high, s);
+            if let Some(ic) = app_icon(p, &a.icon, (26.0 * s).round() as u32) { pm.draw_pixmap(((x + 12.0) * s).round() as i32, ((yy + 13.0) * s).round() as i32, ic.as_ref(), &tiny_skia::PixmapPaint { opacity: op, ..Default::default() }, tiny_skia::Transform::identity(), None); }
+            let room = (w - 50.0 - 110.0) * s;
+            let mut n = a.name.clone();
+            if p.width(&n, 13.0 * s) > room { while !n.is_empty() && p.width(&format!("{n}…"), 13.0 * s) > room { n.pop(); } n.push('…'); }
+            p.text_k(pm, &n, (x + 50.0) * s, (yy + 19.0) * s, 13.0 * s, fade(text, op), 0);
+            let mut d = format!("{}{}", if shown { "" } else { "Hidden · " }, if a.sub.is_empty() { a.id.clone() } else { a.sub.clone() });
+            if p.width(&d, 10.0 * s) > room { while !d.is_empty() && p.width(&format!("{d}…"), 10.0 * s) > room { d.pop(); } d.push('…'); }
+            p.text_k(pm, &d, (x + 50.0) * s, (yy + 35.0) * s, 10.0 * s, fade(sub, op), 0);
+            let ob = x + w - 10.0 - 52.0 - 6.0 - 32.0;
+            if st.hover.as_ref() == Some(&Hit::Set("app:open", id)) { Painter::pill(pm, ob * s, (yy + 10.0) * s, 32.0 * s, 32.0 * s, 10.0 * s, highest); }
+            crate::cc::glyph_f(p, pm, "open_in_new", ob + 16.0, yy + 26.0, 17.0, fade(sub, op), s, false);
+            let (tx, mid) = (x + w - 10.0 - 52.0, yy + 26.0);
+            Painter::pill(pm, tx * s, (mid - 16.0) * s, 52.0 * s, 32.0 * s, 16.0 * s, if shown { accent } else { highest });
+            let (dd, kx) = if shown { (24.0, tx + 52.0 - 4.0 - 24.0) } else { (16.0, tx + 8.0) };
+            Painter::pill(pm, kx * s, (mid - dd / 2.0) * s, dd * s, dd * s, dd / 2.0 * s, if shown { on_accent } else { sub });
+        }
+    }
+    list.len() as f32 * 60.0 - 8.0
 }
 
 // ── Startup apps & AppImages (Software.qml) ──
@@ -1703,6 +1760,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
         k if k.starts_with("mini:card:") => { let i: usize = k[10..].parse().unwrap_or(0); return Some(mini_card(p, pm, i, x, y, w, s, st, hits)); }
         "snd:packs" => return Some(sound_packs(p, pm, x, y, w, s, st, hits)),
         "su:list" => return Some(startup_list(p, pm, x, y, w, s, st, hits)),
+        "apps:list" => return Some(apps_list(p, pm, x, y, w, s, st, hits)),
         "ff:cards" => return Some(ff_cards(p, pm, x, y, w, s, st, hits)),
         "edit:whole" => return Some(if EDITING.load(std::sync::atomic::Ordering::Relaxed) { edit_whole(p, pm, x, y, w, s, st, hits) } else { 0.0 }),
         "edit:shell" => return Some(if EDITING.load(std::sync::atomic::Ordering::Relaxed) { edit_colours(p, pm, false, x, y, w, s, st, hits) } else { 0.0 }),

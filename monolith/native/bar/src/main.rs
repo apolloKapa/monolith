@@ -4842,6 +4842,20 @@ impl App {
                 return;
             }
             // (Startup apps: what's typed to find one; an app switched on or off; an AppImage run, set up or taken off)
+            prefs::Do::Write("apps:find", value) => { if let Ok(mut f) = pages::APPS_FIND.lock() { *f = value.as_str().unwrap_or("").to_string(); } self.draw_settings(); return; }
+            prefs::Do::Write("app:toggle", value) => {
+                let id = value.as_str().unwrap_or("").to_string();
+                let mut l: Vec<serde_json::Value> = settings::get("search.hidden").as_array().cloned().unwrap_or_default();
+                if let Some(k) = l.iter().position(|x| x.as_str() == Some(id.as_str())) { l.remove(k); } else if !id.is_empty() { l.push(id.into()); }
+                settings::write("search.hidden", serde_json::Value::Array(l));
+                if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+                self.draw_settings();
+                return;
+            }
+            prefs::Do::Write("app:open", value) => {
+                if let Some(e) = launcher::apps().into_iter().find(|e| Some(e.id.as_str()) == value.as_str()) { sounds::play("launch"); launcher::launch(&e); }
+                return;
+            }
             prefs::Do::Write("startup:find", value) => { if let Ok(mut f) = pages::STARTUP_FIND.lock() { *f = value.as_str().unwrap_or("").to_string(); } self.draw_settings(); return; }
             prefs::Do::Write("su:toggle", value) => {
                 let id = value.as_str().unwrap_or("").to_string();

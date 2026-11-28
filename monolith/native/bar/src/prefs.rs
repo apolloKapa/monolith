@@ -199,7 +199,6 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Search", key: "search.height", def: Lit::N(0.0), icon: "height", title: "Height", desc: "How tall the launcher is", ctl: Ctl::Number { from: 0.0, to: 1400.0, step: 10.0, scale: 1.0, unit: "px", zero: "Auto" }, show: Show::Always },
     Row { page: "Search", key: "search.favColumns", def: Lit::N(6.0), icon: "grid_view", title: "Favourites per row", desc: "", ctl: Ctl::Number { from: 2.0, to: 12.0, step: 1.0, scale: 1.0, unit: "", zero: "" }, show: Show::When(fav_above) },
     Row { page: "Search", key: "search.favSideColumns", def: Lit::N(2.0), icon: "view_column", title: "Favourites per row (beside the apps)", desc: "How wide their column is", ctl: Ctl::Number { from: 1.0, to: 4.0, step: 1.0, scale: 1.0, unit: "", zero: "" }, show: Show::When(fav_beside) },
-    Row { page: "Apps", key: "", def: Lit::Null, icon: "visibility_off", title: "Apps in the launcher", desc: "Every app hidden from the launcher shows again", ctl: Ctl::Button { label: "Show all", act: "search.hidden.reset" }, show: Show::Always },
     Row { page: "Dock", key: "dock.show", def: Lit::S("empty"), icon: "visibility", title: "When it shows", desc: "Dodge windows: out of the way while a window is where it sits. Touching its edge always brings it (the bar has the same choices: Bar → When it shows)", ctl: Ctl::Choice(&[(Lit::S("always"), "Always"), (Lit::S("dodge"), "Dodge windows"), (Lit::S("empty"), "On empty workspaces"), (Lit::S("edge"), "Only when you touch the edge")]), show: Show::Always },
     Row { page: "Dock", key: "", def: Lit::Null, icon: "push_pin", title: "Pinned apps", desc: "Right-click an app in the dock to pin or unpin it. Reset puts back the default list", ctl: Ctl::Button { label: "Reset", act: "dock.pinned.reset" }, show: Show::Always },
     Row { page: "SysMon", key: "sysmon.dropdown", def: Lit::B(true), icon: "monitoring", title: "Clicking the bar's stats", desc: "", ctl: Ctl::Choice(&[(Lit::B(true), "Dropdown"), (Lit::B(false), "Control center")]), show: Show::Always },
@@ -648,6 +647,15 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
         }
         return out;
     }
+    if page == "Apps" {
+        let n = load()["search"]["hidden"].as_array().map_or(0, |a| a.len());
+        let part = |k: &'static str| intern_row(Row { page: "Apps", key: "", def: Lit::Null, icon: "", title: "", desc: "", ctl: Ctl::Custom(k), show: Show::Always });
+        return vec![
+            intern_row(Row { page: "Apps", key: "", def: Lit::Null, icon: "visibility_off", title: "Apps in the launcher", desc: "", ctl: Ctl::Buttons(if n > 0 { &[Btn { label: "Show all", icon: "", act: "search.hidden.reset", primary: false, danger: false }] } else { &[] }), show: Show::Always }),
+            intern_row(Row { page: "Apps", key: "apps:find", def: Lit::S(""), icon: "", title: "", desc: "", ctl: Ctl::Field { placeholder: "Find an app" }, show: Show::Always }),
+            part("apps:list"),
+        ];
+    }
     if page == "Software" {
         // (Start at login: a box to find an app, the apps found under it; the AppImages after)
         let all = crate::pages::STARTUP_ALL.load(std::sync::atomic::Ordering::Relaxed);
@@ -990,6 +998,7 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if r.key == "display:pick" { return Value::String(defapps().get("displays").map_or(String::new(), |x| x.0.clone())); }
     if let Some(n) = r.key.strip_prefix("dispsize:").and_then(|b| b.strip_prefix("output \"")).and_then(|b| b.strip_suffix('"')) { return Value::String(defapps().get(&format!("sizes:{n}")).map_or(String::new(), |x| x.0.clone())); }
     if let Some(n) = r.key.strip_prefix("hyprmirror:") { return Value::String(defapps().get(&format!("mirror:{n}")).map_or(String::new(), |x| x.0.clone())); }
+    if r.key == "apps:find" { return Value::String(crate::pages::APPS_FIND.lock().map(|f| f.clone()).unwrap_or_default()); }
     if r.key == "startup:find" { return Value::String(crate::pages::STARTUP_FIND.lock().map(|f| f.clone()).unwrap_or_default()); }
     if let Some(k) = r.key.strip_prefix("ovr:") { return Value::String(crate::pages::edit_theme(v).and_then(|t| t.2.get(k).and_then(|x| x.as_str()).map(String::from)).unwrap_or_default()); }
     if let Some(k) = r.key.strip_prefix("colour:") { return Value::String(get(v, k).as_str().unwrap_or("").to_string()); }
@@ -1507,6 +1516,7 @@ impl Prefs {
             Hit::Set("act", act) => Do::Act(act),
             Hit::Set("noop", _) => Do::Nothing,
             Hit::Set("ovr:open" | "adj:track", _) => Do::Nothing,
+            Hit::Set("apps:only", v) => { crate::pages::APPS_HIDDEN.store(v == "1", std::sync::atomic::Ordering::Relaxed); Do::Nothing }
             Hit::Set(key, value) => Do::Write(key, value.into()),
             // (the button after a text box: what's typed is taken, as Enter does; commit_field did it)
             Hit::FieldGo(i) => match self.rows.get(i).map(|r| r.key) { Some("weather:city") => Do::Act("location.ip"), Some("startup:find") => Do::Act("su.all"), _ => Do::Nothing },
@@ -2058,14 +2068,29 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                 let editing = st.editing.as_ref().filter(|(j, _)| *j == i).map(|(_, t)| t.clone());
                 let fk = st.motion.to(id("fld", rid), editing.is_some() as u8 as f32, 160.0, OUT_CUBIC);
                 let yy = y + shift_all;
-                boxed(&mut pm, px0, yy, pw, 40.0, 10.0, container, ow + (2.0 - ow) * fk, lerp(oc, accent, fk), s);
+                boxed(&mut pm, px0, yy, pw.max(40.0), 40.0, 10.0, container, ow + (2.0 - ow) * fk, lerp(oc, accent, fk), s);
                 let shown_t = editing.clone().unwrap_or_else(|| val.as_str().unwrap_or("").to_string());
                 let empty = shown_t.is_empty();
                 let ph = if r.key == "look:themefilter" { format!("{placeholder} ({})", crate::pages::theme_count()) } else { placeholder.to_string() };
+                // (Apps: All apps / Hidden beside the box)
+                let pw = if r.key == "apps:find" {
+                    let only = crate::pages::APPS_HIDDEN.load(std::sync::atomic::Ordering::Relaxed);
+                    let sx = px0 + pw - 220.0;
+                    boxed(&mut pm, sx, yy, 220.0, 40.0, 10.0, container, ow, oc, s);
+                    let cell = (220.0 - 8.0) / 2.0;
+                    for (k, (label, hit)) in [("All apps", Hit::Set("apps:only", "0")), ("Hidden", Hit::Set("apps:only", "1"))].into_iter().enumerate() {
+                        let cx = sx + 4.0 + k as f32 * cell;
+                        if (k == 1) == only { Painter::pill(&mut pm, cx * s, (yy + 4.0) * s, cell * s, 32.0 * s, 8.0 * s, sel); }
+                        let tw = p.width_k(label, 11.0 * s, 5) / s;
+                        p.text_k(&mut pm, label, (cx + (cell - tw) / 2.0) * s, (yy + 20.0) * s, 11.0 * s, text, if (k == 1) == only { 5 } else { 0 });
+                        hits.push((cx, y, cell, 40.0, hit));
+                    }
+                    pw - 228.0
+                } else { pw };
                 let (t, col, px) = if empty { (ph, sub, 11.0) } else { (shown_t, text, 12.0) };
                 let end = p.text_k(&mut pm, &t, (px0 + 14.0) * s, (yy + 20.0) * s, px * s, col, 0) / s;
                 if editing.is_some() { Painter::pill(&mut pm, (if empty { px0 + 14.0 } else { end + 1.0 }) * s, (yy + 11.0) * s, 1.5 * s, 18.0 * s, 0.0, accent); }
-                hits.push((px0, y, pw, 40.0, Hit::Field(i)));
+                hits.push((px0, y, pw.max(40.0), 40.0, Hit::Field(i)));
             }
             y += 48.0;
             continue;
