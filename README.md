@@ -56,9 +56,9 @@ before anything is touched, then:
 - removes the shell and the `monolith` command, its state, caches, fonts, icon packs and launcher
   entries, and the lines it added to your shell's startup files
 - takes its colours out of GTK, Qt and kitty, and puts back fastfetch's config from before it
-- puts back your niri config from before Monolith (`~/.config/niri_backup/`), or, when there's no
-  backup, takes Monolith's startup line and keybinds out of yours; on Hyprland it puts
-  `~/.config/hypr` back as it was
+- keeps your niri and Hyprland configs as they are now: only Monolith's startup line and keybinds
+  come out (on Hyprland, its part, and the lines it turned off are turned on again); the backups
+  from before Monolith stay in `~/.config/niri_backup/` and `~/.config/hypr.before-monolith`
 - asks for your password to remove the login screen theme and `/etc/pam.d/monolith` (SDDM goes
   back to its own theme)
 
