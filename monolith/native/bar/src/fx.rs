@@ -9,21 +9,30 @@
 use std::cell::RefCell;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Kind { Fjord }
+pub enum Kind { Fjord, Paper, Terminal, Liquid, Industrial, Luxe, Concrete, Cyber, Doodle }
 
 /// the style's effect, when it has one drawn here and animations are on
 pub fn kind() -> Option<Kind> {
     if !crate::draw::animations_on() { return None; }
-    match crate::draw::look().fx { "fjord" => Some(Kind::Fjord), _ => None }
+    match crate::draw::look().fx { "fjord" => Some(Kind::Fjord), "paper" => Some(Kind::Paper), "terminal" => Some(Kind::Terminal), "liquid" => Some(Kind::Liquid),
+        "industrial" => Some(Kind::Industrial), "luxe" => Some(Kind::Luxe), "concrete" => Some(Kind::Concrete), "cyber" => Some(Kind::Cyber), "doodle" => Some(Kind::Doodle), _ => None }
+}
+
+/// when the blur behind a menu comes on as it arrives (how far along), and until when it stays as
+/// it goes, as the shell timed each effect: the ones that cover the whole card from their first
+/// frame have it from the start, the ones that bring it in a piece at a time wait
+pub fn blur_moments(k: Kind) -> (f32, f32) {
+    match k { Kind::Cyber => (0.7, 0.75), Kind::Fjord => (0.16, 0.25), Kind::Industrial => (0.1, 0.3), Kind::Doodle => (0.15, 0.5), Kind::Liquid => (0.45, 0.55),
+        Kind::Paper => (0.5, 0.55), Kind::Terminal => (0.55, 0.7), Kind::Concrete => (0.55, 0.6), Kind::Luxe => (0.5, 0.55) }
 }
 
 /// the colours an effect draws with (canvas order, 0..1): the panels' own, the accent; and how
 /// solid panels are (Theme.see)
 #[derive(Clone, Copy)]
-pub struct Colors { pub panel: [f32; 3], pub accent: [f32; 3], pub see: f32 }
+pub struct Colors { pub panel: [f32; 3], pub accent: [f32; 3], pub text: [f32; 3], pub danger: [f32; 3], pub see: f32 }
 
 thread_local! {
-    static COLORS: RefCell<Colors> = const { RefCell::new(Colors { panel: [0.1, 0.1, 0.1], accent: [0.6, 0.7, 0.9], see: 1.0 }) };
+    static COLORS: RefCell<Colors> = const { RefCell::new(Colors { panel: [0.1, 0.1, 0.1], accent: [0.6, 0.7, 0.9], text: [0.9, 0.9, 0.9], danger: [0.3, 0.3, 1.0], see: 1.0 }) };
     static CACHE: RefCell<Option<Cache>> = const { RefCell::new(None) };
 }
 
@@ -32,15 +41,17 @@ pub fn set_colors(c: Colors) { COLORS.with(|x| *x.borrow_mut() = c); }
 /// what's worked out once for a menu's picture: it frosted over whole, and the frost's pattern
 struct Cache { key: (usize, usize, usize, u64), frosted: Vec<u8>, n: Vec<u8>, hw: usize, hh: usize }
 
-fn smooth(a: f32, b: f32, x: f32) -> f32 { let t = ((x - a) / (b - a)).clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) }
+pub fn colors() -> Colors { COLORS.with(|c| *c.borrow()) }
+
+pub fn smooth(a: f32, b: f32, x: f32) -> f32 { let t = ((x - a) / (b - a)).clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) }
 
 /// a quick hash to 0..1 (the shader's sin hash: any even noise does)
-fn hash(x: i32, y: i32, seed: u32) -> f32 {
+pub fn hash(x: i32, y: i32, seed: u32) -> f32 {
     let mut h = (x as u32).wrapping_mul(0x85EB_CA6B) ^ (y as u32).wrapping_mul(0xC2B2_AE35) ^ seed.wrapping_mul(0x27D4_EB2F);
     h ^= h >> 15; h = h.wrapping_mul(0x2C1B_3C6D); h ^= h >> 12; h = h.wrapping_mul(0x297A_2D39); h ^= h >> 15;
     (h & 0xffff) as f32 / 65535.0
 }
-fn vnoise(x: f32, y: f32, seed: u32) -> f32 {
+pub fn vnoise(x: f32, y: f32, seed: u32) -> f32 {
     let (ix, iy) = (x.floor(), y.floor());
     let (fx, fy) = (x - ix, y - iy);
     let (ux, uy) = (fx * fx * (3.0 - 2.0 * fx), fy * fy * (3.0 - 2.0 * fy));
@@ -173,7 +184,17 @@ fn build_fjord(src: &[u8], w: usize, h: usize, s: f32, seed: u32) -> Cache {
 /// the menu's picture `src` drawn `p` of its way (0..1 by the clock) into `dst`, coming or `going`
 pub fn apply(kind: Kind, src: &[u8], dst: &mut [u8], w: usize, h: usize, p: f32, going: bool, s: f32) {
     if src.len() < w * h * 4 || dst.len() < w * h * 4 || w == 0 || h == 0 { return; }
-    let Kind::Fjord = kind;
+    match kind {
+        Kind::Fjord => {}
+        Kind::Paper => return paper(src, dst, w, h, p.clamp(0.0, 1.0), going),
+        Kind::Terminal => return terminal(src, dst, w, h, p.clamp(0.0, 1.0), going, s),
+        Kind::Liquid => return liquid(src, dst, w, h, p.clamp(0.0, 1.0), going, s),
+        Kind::Industrial => return crate::fx2::industrial(src, dst, w, h, p.clamp(0.0, 1.0), going, s),
+        Kind::Luxe => return crate::fx2::luxe(src, dst, w, h, p.clamp(0.0, 1.0), going, s),
+        Kind::Concrete => return crate::fx2::concrete(src, dst, w, h, p.clamp(0.0, 1.0), going, s),
+        Kind::Cyber => return crate::fx2::cyber(src, dst, w, h, p.clamp(0.0, 1.0), going, s),
+        Kind::Doodle => return crate::fx2::doodle(src, dst, w, h, p.clamp(0.0, 1.0), going, s),
+    }
     CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
         // (a new picture: its frost made once; a fresh pattern each time)
@@ -270,4 +291,150 @@ pub fn timing(v: &serde_json::Value) -> Option<(f32, f32)> {
     let fx_speed = t["fxSpeed"].as_f64().unwrap_or(1.0).clamp(0.25, 3.0) as f32;
     let (i, o) = (t["menuInSpeed"].as_f64().unwrap_or(1.0).clamp(0.25, 4.0) as f32, t["menuOutSpeed"].as_f64().unwrap_or(1.0).clamp(0.25, 4.0) as f32);
     Some((((l.fx_in * scale / fx_speed).round() / i).round().max(130.0), ((l.fx_out * scale / fx_speed).round() / o).round().max(100.0)))
+}
+
+/// a whole pixel times k/256 (its four bytes two by two in one multiply)
+#[inline]
+pub fn mul(v: u32, k: u32) -> u32 { (((v & 0x00ff_00ff) * k >> 8) & 0x00ff_00ff) | ((((v >> 8) & 0x00ff_00ff) * k) & 0xff00_ff00) }
+/// a row copied at k/256 of itself
+pub fn row_mul(d: &mut [u8], s: &[u8], k: u32) {
+    if k >= 256 { d.copy_from_slice(s); return; }
+    if k == 0 { d.fill(0); return; }
+    for (o, i) in d.chunks_exact_mut(4).zip(s.chunks_exact(4)) { o.copy_from_slice(&mul(u32::from_ne_bytes([i[0], i[1], i[2], i[3]]), k).to_ne_bytes()); }
+}
+
+/// Paper (fx_paper.frag): it unfolds downwards, the part not open yet folded under a crease and
+/// turned away from the light; going, it folds back up and fades at the end
+fn paper(src: &[u8], dst: &mut [u8], w: usize, h: usize, p: f32, going: bool) {
+    let hf = h as f32;
+    let e = if going { 1.0 - p * p * (3.0 - 2.0 * p) } else { 1.0 - (1.0 - p).powi(3) };
+    let open = e * hf;
+    let flap = (1.0 - e) * hf * 0.32;
+    let fade = if going { 1.0 - smooth(0.85, 1.0, p) } else { 1.0 };
+    let row = w * 4;
+    for y in 0..h {
+        let d = &mut dst[y * row..(y + 1) * row];
+        let yf = y as f32 + 0.5;
+        // (the crease: a fine dark line, gone once it's flat)
+        let crease = 1.0 - 0.35 * (1.0 - smooth(0.0, 2.0, (yf - open).abs())) * (1.0 - e);
+        if yf <= open { row_mul(d, &src[y * row..(y + 1) * row], (crease * fade * 256.0) as u32); }
+        else if yf <= open + flap {
+            let k = (yf - open) / flap.max(0.001);
+            let sy = ((open + k * (hf - open)) as usize).min(h - 1);
+            let light = (0.55 + 0.4 * e + 0.15 * k).min(1.0) * crease;
+            // (darker, as solid as it was: its colours alone)
+            let (kc, ka) = ((light * fade * 256.0) as u32, (fade * 256.0) as u32);
+            for (o, i) in d.chunks_exact_mut(4).zip(src[sy * row..(sy + 1) * row].chunks_exact(4)) {
+                o[0] = (i[0] as u32 * kc >> 8) as u8; o[1] = (i[1] as u32 * kc >> 8) as u8; o[2] = (i[2] as u32 * kc >> 8) as u8; o[3] = (i[3] as u32 * ka >> 8) as u8;
+            }
+        } else { d.fill(0); }
+    }
+}
+
+/// Terminal (fx_terminal.frag): typed in line by line behind a block cursor, faintly tinted and
+/// scanlined until it settles; going, it collapses like an old CRT: squashed to a bright line,
+/// then to a dot, then dark
+fn terminal(src: &[u8], dst: &mut [u8], w: usize, h: usize, p: f32, going: bool, s: f32) {
+    let col = COLORS.with(|c| *c.borrow());
+    let ink = col.accent;
+    let row = w * 4;
+    if !going {
+        let row_h = 16.0 * s;
+        let rows = (h as f32 / row_h).ceil();
+        let rp = p * (rows + 3.0);
+        let settle = 1.0 - p;
+        let tint = (0.3 * settle * 256.0) as u32;
+        let ink8 = [0, 1, 2].map(|c| (ink[c] * 255.0) as u32);
+        for y in 0..h {
+            let d = &mut dst[y * row..(y + 1) * row];
+            let r = (y as f32 / row_h).floor();
+            if r > rp { d.fill(0); continue; }
+            let k = (rp - r).clamp(0.0, 1.0);
+            let end = ((k * w as f32) as usize).min(w);
+            // (scanlines: every third line a little darker until it settles)
+            let line = if (y as f32 / s / 3.0).fract() >= 0.5 { 1.0 - 0.18 * settle } else { 1.0 };
+            let (keep, lk) = (256 - tint, (line * 256.0) as u32);
+            let sr = &src[y * row..(y + 1) * row];
+            for x in 0..end {
+                let i = x * 4;
+                let a = sr[i + 3] as u32;
+                for c in 0..3 { d[i + c] = (((sr[i + c] as u32 * keep + (ink8[c] * a >> 8) * tint) >> 8) * lk >> 8) as u8; }
+                d[i + 3] = a as u8;
+            }
+            d[end * 4..].fill(0);
+            // the cursor at the typing head, on the line being typed
+            if r == rp.floor() && k < 1.0 {
+                for x in end..(end + (9.0 * s) as usize).min(w) {
+                    if sr[x * 4 + 3] > 0 { let i = x * 4; for c in 0..3 { d[i + c] = (ink8[c] * 230 >> 8) as u8; } d[i + 3] = 230; }
+                }
+            }
+        }
+        return;
+    }
+    let sy = 1.0 + (0.006 - 1.0) * smooth(0.0, 0.55, p);
+    let sx = (1.0 - smooth(0.55, 0.92, p)).max(0.002);
+    let glow = smooth(0.1, 0.55, p) * 0.8;
+    let fade = 1.0 - smooth(0.88, 1.0, p);
+    // (brightening to the phosphor's white)
+    let white = [0, 1, 2].map(|c| ((1.0 + (ink[c] - 1.0) * 0.35) * 255.0) as u32);
+    let (gk, keep, fk) = ((glow * 256.0) as u32, ((1.0 - glow) * 256.0) as u32, (fade * 256.0) as u32);
+    let cols: Vec<i32> = (0..w).map(|x| { let q = ((x as f32 + 0.5) / w as f32 - 0.5) / sx + 0.5; if !(0.0..1.0).contains(&q) { -1 } else { (q * w as f32) as i32 } }).collect();
+    for y in 0..h {
+        let d = &mut dst[y * row..(y + 1) * row];
+        let q = ((y as f32 + 0.5) / h as f32 - 0.5) / sy + 0.5;
+        if !(0.0..1.0).contains(&q) { d.fill(0); continue; }
+        let sr = &src[(q * h as f32) as usize * row..];
+        for (x, &cx) in cols.iter().enumerate() {
+            let o = &mut d[x * 4..x * 4 + 4];
+            if cx < 0 { o.fill(0); continue; }
+            let i = cx as usize * 4;
+            let a = sr[i + 3] as u32;
+            for c in 0..3 { o[c] = (((sr[i + c] as u32 * keep + (white[c] * a >> 8) * gk) >> 8) * fk >> 8) as u8; }
+            o[3] = (a * fk >> 8) as u8;
+        }
+    }
+}
+
+/// Liquid glass (fx_liquid.frag): a ripple. It spreads out from the middle, the menu bending at
+/// the ring as it passes with a pale glint on it; going, the ring closes back in
+fn liquid(src: &[u8], dst: &mut [u8], w: usize, h: usize, p: f32, going: bool, s: f32) {
+    let col = COLORS.with(|c| *c.borrow());
+    let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+    let max_r = (cx * cx + cy * cy).sqrt() + 24.0 * s;
+    let e = if going { 1.0 - p * p } else { 1.0 - (1.0 - p).powi(3) };
+    let r = e * max_r;
+    let band = 42.0 * s;
+    let strength = if going { p } else { 1.0 - p };
+    let fade = if going { 1.0 - smooth(0.9, 1.0, p) } else { 1.0 };
+    let fk = (fade * 256.0) as u32;
+    let glint = [0, 1, 2].map(|c| (1.0 + (col.accent[c] - 1.0) * 0.35) * 0.18 * 255.0);
+    let row = w * 4;
+    for y in 0..h {
+        let d = &mut dst[y * row..(y + 1) * row];
+        let vy = y as f32 + 0.5 - cy;
+        // (inside the ring's inner edge the menu is as it is: that stretch is copied whole)
+        let inner = r - band;
+        let half = if inner > vy.abs() { (inner * inner - vy * vy).sqrt() } else { 0.0 };
+        let (x0, x1) = (((cx - half).ceil().max(0.0) as usize).min(w), ((cx + half).floor().max(0.0) as usize).min(w));
+        let plain = half > 0.0 && x1 > x0;
+        for x in 0..w {
+            if plain && x == x0 { row_mul(&mut d[x0 * 4..x1 * 4], &src[y * row + x0 * 4..y * row + x1 * 4], fk); }
+            if plain && x >= x0 && x < x1 { continue; }
+            let vx = x as f32 + 0.5 - cx;
+            let dist = (vx * vx + vy * vy).sqrt();
+            let o = &mut d[x * 4..x * 4 + 4];
+            if dist > r + 2.0 * s { o.fill(0); continue; }
+            let t = (dist - r) / band;
+            let ring = (1.0 - smooth(0.0, 1.0, t.abs())) * strength;
+            let bend = (t * std::f32::consts::PI).sin() * 14.0 * s * ring;
+            let (sx, sy) = if dist > 0.5 { (x as f32 + 0.5 - vx / dist * bend, y as f32 + 0.5 - vy / dist * bend) } else { (x as f32, y as f32) };
+            if sx < 0.0 || sy < 0.0 || sx >= w as f32 || sy >= h as f32 { o.fill(0); continue; }
+            let i = sy as usize * row + sx as usize * 4;
+            let edge = (1.0 - smooth(r - 8.0 * s, r + 2.0 * s, dist)) * fade;
+            let a = src[i + 3] as f32 * edge;
+            let shine = ring * (1.0 - t.abs()).max(0.0) * a / 255.0;
+            for c in 0..3 { o[c] = (src[i + c] as f32 * edge + glint[c] * shine).min(255.0) as u8; }
+            o[3] = a as u8;
+        }
+    }
 }

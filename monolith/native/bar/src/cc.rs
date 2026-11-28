@@ -174,7 +174,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let on_text = p.colors.m("on_primary_container", (0, 0, 0), 1.0);
     let on_accent = p.colors.m("on_primary", (0, 0, 0), 1.0);
     let selected = p.colors.m("secondary_container", (79, 79, 79), 1.0);
-    let edge = alpha(accent, 0.5);
+    let edge = { let (ow, oc) = crate::draw::outline(text, accent); if ow > 0.0 { oc } else { tiny_skia::Color::TRANSPARENT } };
     let dy = (1.0 - progress) * 14.0;
     // the panel
     edged(pm, 0.0, dy, wf, hf - dy, 16.0, s, p.colors.card(), edge);
@@ -771,7 +771,7 @@ fn gaming(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, v: &Vi
     let on_box = p.colors.m("primary_container", (100, 100, 100), 1.0);
     let on_text = p.colors.m("on_primary_container", (0, 0, 0), 1.0);
     let on_accent = p.colors.m("on_primary", (0, 0, 0), 1.0);
-    let edge = alpha(accent, 0.5);
+    let edge = { let (ow, oc) = crate::draw::outline(text, accent); if ow > 0.0 { oc } else { tiny_skia::Color::TRANSPARENT } };
     let g = v.gaming;
     let x0 = PAD;
     let mut y = top;

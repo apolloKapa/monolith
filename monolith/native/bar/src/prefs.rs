@@ -406,6 +406,22 @@ fn keys_section(tab: &str) -> &'static str {
 const KEY_SECTIONS: &[&str] = &["Apps", "Monolith", "Windows", "Sizes", "Workspaces", "Monitors", "Media, volume and brightness", "Screenshots", "Zoom", "Session"];
 
 fn dyn_rows(page: &str) -> Vec<&'static Row> {
+    // Bar → Bar & dock per screen (hub/settings/BarScreens.qml): each screen, its bar and its dock
+    if page == "BarScreens" {
+        let mut out = vec![intern_row(Row { page: "BarScreens", key: "", def: Lit::Null, icon: "", title: "Pick where the bar and the dock show. Menus and notifications still open on every screen.", desc: "", ctl: Ctl::Head, show: Show::Always })];
+        let o = outputs();
+        let mut names: Vec<String> = o.as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default();
+        names.sort();
+        for n in names {
+            let i = &o[&n];
+            let model = format!("{} {}", i["make"].as_str().unwrap_or(""), i["model"].as_str().unwrap_or("")).trim().to_string();
+            let size = match (i["logical"]["width"].as_f64(), i["logical"]["height"].as_f64()) { (Some(w), Some(h)) => format!("  ·  {} × {}", w.round(), h.round()), _ => String::new() };
+            out.push(intern_row(Row { page: "BarScreens", key: "", def: Lit::Null, icon: "", title: intern(&format!("{n}{}{size}", if model.is_empty() { String::new() } else { format!("  ·  {model}") })), desc: "", ctl: Ctl::Head, show: Show::Always }));
+            out.push(intern_row(Row { page: "BarScreens", key: intern(&format!("scrbar:{n}")), def: Lit::B(true), icon: "toolbar", title: "Bar on this screen", desc: "", ctl: Ctl::Toggle, show: Show::Always }));
+            out.push(intern_row(Row { page: "BarScreens", key: intern(&format!("scrdock:{n}")), def: Lit::B(true), icon: "dock_to_bottom", title: "Dock on this screen", desc: "", ctl: Ctl::Toggle, show: Show::Always }));
+        }
+        return out;
+    }
     // General → Profiles & backup, as hub/settings/Profiles.qml laid it out
     if page == "Profiles" {
         let v = load();
@@ -809,6 +825,9 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if r.key == "desk:nobar" {
         return Value::String(match get(v, "desktop.noBar").as_array() { Some(a) => a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", "), None => "firefox, librewolf, zen, brave-browser, chromium, google-chrome, vivaldi-stable, org.gnome.*, *discord*, *vesktop*, code, codium, *vscodium*, obsidian".into() });
     }
+    // (the bar and the dock on a screen: on unless it's in their list of hidden ones)
+    if let Some(n) = r.key.strip_prefix("scrbar:") { return Value::Bool(!get(v, "bar.hiddenScreens").as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(n)))); }
+    if let Some(n) = r.key.strip_prefix("scrdock:") { return Value::Bool(!get(v, "dock.hiddenScreens").as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(n)))); }
     if let Some(e) = r.key.strip_prefix("sndev:") {
         // (the switches before there was one for every event: a kind covered a few)
         let ev = &v["sounds"]["events"];

@@ -13,6 +13,7 @@ mod capture;
 mod pin;
 mod shotprev;
 mod fx;
+mod fx2;
 mod toolspage;
 mod welcome;
 mod widedit;
@@ -3902,7 +3903,7 @@ impl App {
     fn fx_colors(&self) {
         let c = &self.painter.colors;
         let (card, acc) = (c.card(), c.accent);
-        fx::set_colors(fx::Colors { panel: [card.red(), card.green(), card.blue()], accent: [acc.red(), acc.green(), acc.blue()], see: card.alpha() });
+        fx::set_colors(fx::Colors { panel: [card.red(), card.green(), card.blue()], accent: [acc.red(), acc.green(), acc.blue()], text: [c.text.red(), c.text.green(), c.text.blue()], danger: { let d = c.m("error", (255, 180, 171), 1.0); [d.red(), d.green(), d.blue()] }, see: card.alpha() });
     }
 
     /// the open menus' hold on the keyboard: let go for a capture, taken back after
@@ -4330,6 +4331,19 @@ impl App {
                 if let Some(d) = makepal::shell_dir() {
                     let _ = std::process::Command::new("python3").arg(d.join("scripts/workspaces.py")).arg("apply").arg(serde_json::json!({ "screens": list }).to_string()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
                 }
+                if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+                self.draw_settings();
+                return;
+            }
+            // (the bar or the dock on a screen: in or out of the list of screens without it)
+            prefs::Do::Write(key, value) if key.starts_with("scrbar:") || key.starts_with("scrdock:") => {
+                let (list, name) = if let Some(n) = key.strip_prefix("scrbar:") { ("bar.hiddenScreens", n) } else { ("dock.hiddenScreens", &key[8..]) };
+                let mut l: Vec<String> = settings::get(list).as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
+                l.retain(|x| x != name);
+                if value.as_bool() == Some(false) { l.push(name.to_string()); }
+                settings::write(list, serde_json::json!(l));
+                (self.pinned, self.hidden_screens) = bar_settings();
+                self.redraw_bars();
                 if let Some(w) = &mut self.settings_win { w.st.refresh(); }
                 self.draw_settings();
                 return;
@@ -5367,8 +5381,9 @@ fn blur_follow(p: &mut Panel, compositor: &CompositorState, progress: f32, alpha
     let Some(b) = &p.blur else { return };
     let t = progress.clamp(0.0, 1.0);
     // (a style's own effect: the blur comes on once the menu's there enough, as the shell timed it)
-    if let draw::Anim::Fx(_) = anim {
-        let on = t >= 0.999 || if alpha >= 0.0 { alpha >= 0.16 } else { -alpha < 0.75 };
+    if let draw::Anim::Fx(kind) = anim {
+        let (come, go) = fx::blur_moments(kind);
+        let on = t >= 0.999 || if alpha >= 0.0 { alpha >= come } else { 1.0 + alpha > go };
         if on { if p.blur_state != 2 { let r = p.blur_r; set_blur(p, compositor, r); } }
         else if p.blur_state != 0 { b.set_blur_region(None); p.blur_state = 0; }
         return;

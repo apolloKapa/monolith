@@ -49,7 +49,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let sub = p.colors.m("on_surface_variant", (160, 160, 160), 1.0);
     let high = p.colors.m("surface_container_high", (26, 26, 26), 1.0);
     let danger = p.colors.m("error", (255, 180, 171), 1.0);
-    let edge = alpha(accent, 0.5);
+    let edge = { let (ow, oc) = crate::draw::outline(text, accent); if ow > 0.0 { oc } else { tiny_skia::Color::TRANSPARENT } };
     Painter::pill(&mut pm, 0.0, 0.0, wf * s, hf * s, 24.0 * s, edge);
     crate::notify::clear_inside(&mut pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, 23.0 * s);
     Painter::pill(&mut pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, 23.0 * s, p.colors.frame());

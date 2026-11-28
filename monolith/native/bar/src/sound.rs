@@ -102,7 +102,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let container = p.colors.m("surface_container", (5, 5, 5), 1.0);
     let control = p.colors.m("surface_container_highest", (42, 42, 42), 1.0);
     let on_accent = p.colors.m("on_primary", (0, 0, 0), 1.0);
-    let edge = alpha(accent, 0.5);
+    let edge = { let (ow, oc) = crate::draw::outline(p.colors.text, accent); if ow > 0.0 { oc } else { tiny_skia::Color::TRANSPARENT } };
     let mut hits = Vec::new();
     edged(pm, 0.0, 0.0, wf, hf, 24.0, s, p.colors.frame(), edge);
     let (x0, cw) = (PAD, wf - 2.0 * PAD);
