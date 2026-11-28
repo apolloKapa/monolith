@@ -83,6 +83,7 @@ mod settings;
 mod stats;
 mod tray;
 mod goodbye;
+mod dockpick;
 mod wall;
 mod wallpick;
 mod widgets;
@@ -500,6 +501,8 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<hyprgs::client::hyprland_globa
 /// a window's menu (Desktop mode on Hyprland, winmenu.rs)
 struct WinMenuWin { m: winmenu::Menu, p: Panel, hits: Vec<(f32, f32, f32, f32, &'static str, i64)>, hover: Option<usize> }
 
+/// adding apps to the dock: the picker over it (dockpick.rs)
+struct DockPickWin { p: Panel, st: dockpick::State, hits: Vec<(f32, f32, f32, f32, dockpick::Hit)> }
 struct AppImgWin { p: Panel, st: appimages::State, hits: Vec<(f32, f32, f32, f32, appimages::Hit)> }
 
 struct SetWin { p: Panel, st: prefs::Prefs, hits: Vec<(f32, f32, f32, f32, prefs::Hit)>, h: u32,
@@ -720,6 +723,7 @@ struct App {
     widget_specs: String,
     settings_win: Option<SetWin>,
     appimg_win: Option<AppImgWin>,
+    dock_pick: Option<DockPickWin>,
     /// drag and drop (an AppImage dropped on its window): the seat's data device, the drop being
     /// read, and the setting-up jobs' answers coming back
     ddm: Option<smithay_client_toolkit::data_device_manager::DataDeviceManagerState>,
@@ -1081,6 +1085,7 @@ fn main() {
         widget_specs: String::new(),
         settings_win: None,
         appimg_win: None,
+        dock_pick: None,
         ddm: smithay_client_toolkit::data_device_manager::DataDeviceManagerState::bind(&globals, &qh).ok(),
         data_dev: None,
         appimg_tx: None,
@@ -1618,15 +1623,7 @@ fn main() {
         }
         // (the pointer gone from the taskbar a moment ago: away now, if its setting says so)
         for i in 0..app.bars.len() { if app.bars[i].left_at.is_some_and(|t| t.elapsed() >= Duration::from_millis(500)) { app.bars[i].left_at = None; app.tuck_taskbar(i); } }
-        // (a taskbar app held a second: arranging)
-        if app.task_press.is_some_and(|(_, t)| t.elapsed() >= Duration::from_millis(1000)) && !app.task_held {
-            app.task_held = true;
-            app.task_edit = true;
-            // (the app still held is the one carried: no letting go and picking it up again. Where
-            // it's held from is taken once the taskbar has its arranging width)
-            if let Some((i, _)) = app.task_press { if i < app.pinned.len() { app.task_drag = Some((i, f64::NAN, 0.0)); } }
-            app.redraw_bars();
-        }
+        app.task_hold_check();
         let held = app.popups.as_ref().and_then(|p| p.hover);
         let swiped = app.pop_press.as_ref().map(|p| p.id);
         let gone: Vec<u32> = app.notes.iter().filter(|n| n.expires.is_some_and(|t| t <= now) && held != Some(n.id) && swiped != Some(n.id)
@@ -1680,7 +1677,7 @@ impl App {
     fn menus_open(&self) -> bool {
         self.hub.as_ref().is_some_and(|h| h.p.closing.is_none()) || self.launcher.as_ref().is_some_and(|l| l.p.closing.is_none())
             || self.settings_win.as_ref().is_some_and(|w| w.p.closing.is_none()) || self.picker.as_ref().is_some_and(|p| p.p.closing.is_none())
-            || self.appimg_win.as_ref().is_some_and(|w| w.p.closing.is_none()) || self.menu.is_some() || self.notelist.is_some() || self.sysdrop.is_some() || self.sound.is_some()
+            || self.appimg_win.as_ref().is_some_and(|w| w.p.closing.is_none()) || self.dock_pick.as_ref().is_some_and(|w| w.p.closing.is_none()) || self.menu.is_some() || self.notelist.is_some() || self.sysdrop.is_some() || self.sound.is_some()
             || self.welcome.is_some() || self.widedit.is_some()
     }
 
@@ -4849,6 +4846,7 @@ impl App {
         if let Some(x) = &self.settings_win { x.p.hold_keys(on); }
         if let Some(x) = &self.picker { x.p.hold_keys(on); }
         if let Some(x) = &self.appimg_win { x.p.hold_keys(on); }
+        if let Some(x) = &self.dock_pick { x.p.hold_keys(on); }
     }
 
     fn draw_capture(&mut self) {
@@ -4976,6 +4974,101 @@ impl App {
             p
         } else { self.make_panel(output, "monolith-native-appimages", Layer::Overlay, Anchor::empty(), (appimages::W, appimages::H), (0, 0), KeyboardInteractivity::OnDemand) };
         self.appimg_win = Some(AppImgWin { p, st: appimages::State::new(), hits: Vec::new() });
+    }
+
+    /// the dock's + : the picker, over the dock (on the dock's side of the screen)
+    fn open_dock_pick(&mut self, output: &wl_output::WlOutput) {
+        if self.dock_pick.as_ref().is_some_and(|w| w.p.closing.is_none()) { return; }
+        if let Some(w) = &mut self.dock_pick { w.p.gone(); }
+        self.close_launcher(); self.close_hub();
+        let edge = self.dock_spec.edge.clone();
+        let deep = (self.dock_spec.cell + 16.0) as i32 + desk::DOCK_MARGIN as i32 + 12;
+        let anchor = match edge.as_str() { "top" => Anchor::TOP, "left" => Anchor::LEFT, "right" => Anchor::RIGHT, _ => Anchor::BOTTOM };
+        let p = self.make_panel(output, "monolith-native-dock-pick", Layer::Overlay, anchor, (dockpick::W, dockpick::H), (0, 0), KeyboardInteractivity::Exclusive);
+        p.layer.set_exclusive_zone(-1);
+        match edge.as_str() { "top" => p.layer.set_margin(deep, 0, 0, 0), "left" => p.layer.set_margin(0, 0, 0, deep), "right" => p.layer.set_margin(0, deep, 0, 0), _ => p.layer.set_margin(0, 0, deep, 0) }
+        p.layer.commit();
+        self.dock_pick = Some(DockPickWin { p, st: dockpick::State::new(&self.painter.colors.text_hex), hits: Vec::new() });
+        // (the caret blinks: drawn again now and then while it's open)
+        let _ = self.handle.insert_source(calloop::timer::Timer::from_duration(Duration::from_millis(265)), |_, _, app: &mut App| {
+            if app.dock_pick.is_none() { return calloop::timer::TimeoutAction::Drop; }
+            app.draw_dock_pick();
+            calloop::timer::TimeoutAction::ToDuration(Duration::from_millis(265))
+        });
+    }
+
+    /// a taskbar or dock app held a second: arranging (the app still held is the one carried: no
+    /// letting go and picking it up again; where it's held from is taken once it has its arranging width)
+    fn task_hold_check(&mut self) {
+        if self.task_press.is_some_and(|(_, t)| t.elapsed() >= Duration::from_millis(1000)) && !self.task_held {
+            self.task_held = true;
+            self.task_edit = true;
+            if let Some((i, _)) = self.task_press { if i < self.pinned.len() { self.task_drag = Some((i, f64::NAN, 0.0)); } }
+            self.redraw_bars();
+        }
+    }
+
+    fn close_dock_pick(&mut self) {
+        if let Some(w) = &mut self.dock_pick { if w.p.closing.is_none() { w.p.closing = Some(Instant::now()); self.draw_dock_pick(); } }
+    }
+
+    fn draw_dock_pick(&mut self) {
+        let _prof = prof::Span::new("draw_dock_pick");
+        if let Some(s) = self.dock_pick.as_ref().filter(|h| h.p.configured).map(|h| h.p.layer.wl_surface().clone()) { if self.hold(&s) { return; } }
+        let pinned: Vec<String> = self.pinned.iter().map(|(id, _)| id.clone()).collect();
+        let Some(w) = &mut self.dock_pick else { return };
+        if !w.p.configured { return; }
+        let progress = w.p.progress(150.0, 110.0);
+        if w.p.closing.is_some() && progress <= 0.0 { w.p.gone(); self.dock_pick = None; return; }
+        let sc = w.p.scale;
+        let (pw, ph) = (dockpick::W as i32 * sc, dockpick::H as i32 * sc);
+        if w.p.pool.len() < (pw * ph * 4) as usize { w.p.pool.resize((pw * ph * 4) as usize * 2).ok(); }
+        let fx_anim = w.p.anim.or_fade(); let fade_a = w.p.alpha(); blur_follow(&mut w.p, &self.compositor, progress, fade_a, fx_anim);
+        let Ok((buffer, canvas)) = w.p.pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Argb8888) else { return };
+        w.hits = dockpick::paint(&mut self.painter, canvas, pw as u32, ph as u32, sc as f32, &mut w.st, &pinned);
+        // (opening and closing: grown in from the dock, as the other menus)
+        if progress < 1.0 { let v = canvas.to_vec(); draw::still_apply(&v, canvas, pw as u32, ph as u32, progress, fade_a, fx_anim, 1.0); }
+        let s = w.p.layer.wl_surface();
+        s.set_buffer_scale(sc);
+        s.damage_buffer(0, 0, pw, ph);
+        if w.st.moving() || w.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        if buffer.attach_to(s).is_ok() { w.p.layer.commit(); }
+    }
+
+    fn dock_pick_hit(&self, x: f64, y: f64) -> Option<dockpick::Hit> {
+        let (x, y) = (x as f32, y as f32);
+        self.dock_pick.as_ref()?.hits.iter().rev().find(|h| x >= h.0 && x <= h.0 + h.2 && y >= h.1 && y <= h.1 + h.3).map(|h| h.4.clone())
+    }
+
+    fn press_dock_pick(&mut self, h: dockpick::Hit) {
+        match h {
+            dockpick::Hit::Close => self.close_dock_pick(),
+            dockpick::Hit::Clear => { if let Some(w) = &mut self.dock_pick { w.st.query.clear(); w.st.typed(); } self.draw_dock_pick(); }
+            dockpick::Hit::App(app) => {
+                let e = self.dock_pick.as_ref().and_then(|w| w.st.entry(&app));
+                if let Some(e) = e { sounds::play("click"); self.pin_entry(&e); self.redraw_bars(); }
+                if let Some(w) = &mut self.dock_pick { w.st.hover = None; }
+                self.draw_dock_pick();
+            }
+        }
+    }
+
+    fn dock_pick_key(&mut self, e: &KeyEvent) {
+        match e.keysym {
+            Keysym::Escape => { self.close_dock_pick(); return; }
+            Keysym::Return | Keysym::KP_Enter => {
+                let pinned: Vec<String> = self.pinned.iter().map(|(id, _)| id.clone()).collect();
+                let first = self.dock_pick.as_ref().and_then(|w| w.st.first(&pinned));
+                if let Some(f) = first { self.pin_entry(&f); self.redraw_bars(); }
+            }
+            Keysym::BackSpace => { if let Some(w) = &mut self.dock_pick { w.st.query.pop(); w.st.typed(); } }
+            _ => {
+                if let Some(t) = e.utf8.as_ref().filter(|t| !t.is_empty() && t.chars().all(|c| !c.is_control())) {
+                    if let Some(w) = &mut self.dock_pick { w.st.query.push_str(t); w.st.typed(); }
+                }
+            }
+        }
+        self.draw_dock_pick();
     }
 
     fn close_appimages(&mut self) {
@@ -7700,6 +7793,7 @@ impl App {
         else if self.menu.as_ref().is_some_and(|m| m.p.layer.wl_surface() == surface) { self.draw_menu(); }
         else if self.settings_win.as_ref().is_some_and(|w| w.p.layer.wl_surface() == surface) { self.draw_settings(); }
         else if self.appimg_win.as_ref().is_some_and(|w| w.p.layer.wl_surface() == surface) { self.draw_appimages(); }
+        else if self.dock_pick.as_ref().is_some_and(|w| w.p.layer.wl_surface() == surface) { self.draw_dock_pick(); }
         else if let Some(pk) = self.picker.as_mut().filter(|p| p.p.layer.wl_surface() == surface) {
             pk.frame_pending = false;
             if pk.dirty { self.draw_picker(); }
@@ -7880,6 +7974,7 @@ impl LayerShellHandler for App {
         if self.picker.as_ref().is_some_and(|p| &p.p.layer == layer || &p.p.cover == layer) { self.picker = None; }
         if self.settings_win.as_ref().is_some_and(|w| &w.p.layer == layer || &w.p.cover == layer) { self.settings_win = None; }
         if self.appimg_win.as_ref().is_some_and(|w| &w.p.layer == layer || &w.p.cover == layer) { self.appimg_win = None; }
+        if self.dock_pick.as_ref().is_some_and(|w| &w.p.layer == layer || &w.p.cover == layer) { self.dock_pick = None; }
         if self.shot_prev.as_ref().is_some_and(|w| &w.layer == layer) { self.shot_prev = None; }
     }
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface, c: LayerSurfaceConfigure, _: u32) {
@@ -7993,6 +8088,10 @@ impl LayerShellHandler for App {
         if let Some(cw) = &mut self.capture {
             if let Some(sf) = cw.surfs.iter_mut().find(|sf| &sf.layer == layer) { sf.size = c.new_size; sf.configured = true; self.draw_capture(); return; }
         }
+        if let Some(w) = &mut self.dock_pick {
+            if &w.p.cover == layer { fill_cover(&mut w.p, &c); return; }
+            if &w.p.layer == layer { w.p.configured = true; set_blur(&mut w.p, &self.compositor, 22); self.draw_dock_pick(); return; }
+        }
         if let Some(w) = &mut self.appimg_win {
             if &w.p.cover == layer { fill_cover(&mut w.p, &c); return; }
             if &w.p.layer == layer { w.p.configured = true; set_blur(&mut w.p, &self.compositor, 22); self.draw_appimages(); return; }
@@ -8069,6 +8168,7 @@ impl KeyboardHandler for App {
         else if self.welcome.is_some() { self.welcome_key(&e); }
         else if self.widedit.is_some() { self.widedit_key(&e); }
         else if self.polkit_win.is_some() { self.polkit_key(&e); }
+        else if self.dock_pick.as_ref().is_some_and(|w| w.p.closing.is_none()) { self.dock_pick_key(&e); }
         else if self.picker.is_some() { self.picker_key(&e); }
         else if self.launcher.is_some() { self.launcher_key(&e); }
         else if self.settings_win.as_ref().is_some_and(|w| w.p.closing.is_none()) { self.settings_key(&e); }
@@ -8230,6 +8330,8 @@ impl PointerHandler for App {
             let on_settings = self.settings_win.as_ref().is_some_and(|w| w.p.layer.wl_surface().id() == id);
             let on_appimg = self.appimg_win.as_ref().is_some_and(|w| w.p.layer.wl_surface().id() == id);
             let on_cover = on_cover || self.appimg_win.as_ref().is_some_and(|w| w.p.cover.wl_surface().id() == id);
+            let on_cover = on_cover || self.dock_pick.as_ref().is_some_and(|w| w.p.cover.wl_surface().id() == id);
+            let on_dock_pick = self.dock_pick.as_ref().is_some_and(|w| w.p.layer.wl_surface().id() == id && w.p.closing.is_none());
             let on_cover = on_cover || self.settings_win.as_ref().is_some_and(|w| w.p.cover.wl_surface().id() == id);
             let on_cover = on_cover || self.picker.as_ref().is_some_and(|p| p.p.cover.wl_surface().id() == id);
             let on_popups = self.popups.as_ref().is_some_and(|p| p.layer.wl_surface().id() == id);
@@ -8321,7 +8423,8 @@ impl PointerHandler for App {
                 }
                 PointerEventKind::Press { button: 0x110, .. } => {
                     if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("press at {x:.0},{y:.0} hits {:?}", self.bars.iter().find(|b| b.layer.wl_surface().id() == id).map(|b| &b.hits)); }
-                    if on_cover { self.close_hub(); self.close_launcher(); self.close_menu(); self.close_picker(); self.close_settings(); self.close_appimages(); self.close_notes(); self.close_sys(); self.close_sound(); }
+                    if on_dock_pick { if let Some(h) = self.dock_pick_hit(x, y) { self.press_dock_pick(h); } continue; }
+                    if on_cover { self.close_dock_pick(); self.close_hub(); self.close_launcher(); self.close_menu(); self.close_picker(); self.close_settings(); self.close_appimages(); self.close_notes(); self.close_sys(); self.close_sound(); }
                     else if on_notes { if let Some(h) = note_hit(self) { self.press_notes(h); } }
                     else if on_polkit { match polkit_hit { Some(polkit::Hit::Cancel) => self.polkit_finish(false), Some(polkit::Hit::Go) => self.polkit_submit(), None => {} } }
                     else if on_sound { if let Some(h) = sound_hit(self) { self.press_sound(h, x); } }
@@ -8465,7 +8568,12 @@ impl PointerHandler for App {
                             // (an app: opened on release; held a second, arranging. Arranging: a pinned one dragged)
                             Some((desk::Hit::App(i), _)) => {
                                 if self.task_edit { if i < self.pinned.len() { self.task_drag = Some((i, x, 0.0)); self.redraw_bars(); } }
-                                else { self.task_press = Some((i, Instant::now())); self.task_held = false; self.redraw_bars(); }
+                                else {
+                                    self.task_press = Some((i, Instant::now())); self.task_held = false; self.redraw_bars();
+                                    // (right at the second, not at the next quarter-second tick: it was late, and let go
+                                    // at just over a second the app opened instead)
+                                    let _ = self.handle.insert_source(calloop::timer::Timer::from_duration(Duration::from_millis(1000)), |_, _, app: &mut App| { app.task_hold_check(); calloop::timer::TimeoutAction::Drop });
+                                }
                             }
                             Some((desk::Hit::Unpin(i), _)) => { pinned_edit(|l| { if i < l.len() { l.remove(i); } }); self.reload_pinned(); }
                             Some((desk::Hit::Pin(i), _)) => {
@@ -8476,7 +8584,7 @@ impl PointerHandler for App {
                                     self.reload_pinned();
                                 }
                             }
-                            Some((desk::Hit::Add, out)) => { self.pin_pick = true; self.toggle_launcher(&out, launcher::Kind::Apps); self.pin_pick = true; }
+                            Some((desk::Hit::Add, out)) => self.open_dock_pick(&out),
                             Some((desk::Hit::Done, _)) => self.end_task_edit(),
                             Some((desk::Hit::Night, _)) => { nightlight::NightLight::toggle(); self.redraw_bars(); }
                             Some((desk::Hit::Awake, _)) => { self.awake = !self.awake; self.setup_idle(); self.redraw_bars(); }
@@ -8601,6 +8709,9 @@ impl PointerHandler for App {
                     } else if on_launcher {
                         let row = launcher_row(self);
                         if let Some(l) = &mut self.launcher { if l.hover != row { l.hover = row; self.draw_launcher(); } }
+                    } else if on_dock_pick {
+                        let h = self.dock_pick_hit(x, y);
+                        if let Some(w) = &mut self.dock_pick { if w.st.hover != h { w.st.hover = h; self.draw_dock_pick(); } }
                     } else if on_appimg {
                         let h = self.appimages_hit(x, y);
                         if let Some(w) = &mut self.appimg_win { if w.st.hover != h { w.st.hover = h; self.draw_appimages(); } }
@@ -8674,6 +8785,11 @@ impl PointerHandler for App {
                         }
                         _ => {}
                     }
+                }
+                PointerEventKind::Axis { vertical, .. } if on_dock_pick => {
+                    let dy = if vertical.absolute != 0.0 { vertical.absolute as f32 } else { vertical.discrete as f32 * 15.0 };
+                    if let Some(w) = &mut self.dock_pick { w.st.scroll_by(dy * 2.0); }
+                    self.draw_dock_pick();
                 }
                 PointerEventKind::Axis { vertical, .. } if on_appimg => {
                     let dy = if vertical.absolute != 0.0 { vertical.absolute as f32 } else { vertical.discrete as f32 * 15.0 };

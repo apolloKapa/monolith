@@ -28,7 +28,7 @@ pub struct Entry {
     pub id: String,
     pub name: String,
     pub sub: String,
-    keywords: String,
+    pub keywords: String,
     /// an app's icon (a theme name or a path)
     pub icon: String,
     /// or a glyph: (text, 1 = Monolith's icon font, 2 = the emoji font)
@@ -631,7 +631,7 @@ fn cut_to(p: &mut Painter, t: &str, px: f32, room: f32) -> String {
 }
 
 /// an app's icon, centred at (cx, cy), `px` across; a letter tile without one
-fn app_icon(p: &mut Painter, icons: &mut crate::icons::Icons, pm: &mut PixmapMut, e: &Entry, cx: f32, cy: f32, px: f32, s: f32) {
+pub fn app_icon(p: &mut Painter, icons: &mut crate::icons::Icons, pm: &mut PixmapMut, e: &Entry, cx: f32, cy: f32, px: f32, s: f32) {
     let isz = px.round() as u32;
     if let Some((g, k)) = &e.glyph {
         let size = if *k == 2 { px * 0.9 } else { px * 0.8 };
