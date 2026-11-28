@@ -783,6 +783,8 @@ struct App {
     ws_seen: wsfx::Seen,
     ws_covers: wsfx::Covers,
     ws_anims: Vec<WsAnim>,
+    /// the dock's easing values: each app's place, held one's size, arranging's badges popping in
+    dock_mo: draw::Motion,
     bye: Option<ByeWin>,
     ws_ticking: bool,
     ws_stamp: Option<std::time::SystemTime>,
@@ -1116,6 +1118,7 @@ fn main() {
         ws_seen: Default::default(),
         ws_covers: Default::default(),
         ws_anims: Vec::new(),
+        dock_mo: draw::Motion::default(),
         bye: None,
         ws_ticking: false,
         ws_stamp: None,
@@ -2437,7 +2440,11 @@ impl App {
         let mut face = vec![0u8; (cw * ch * 4) as usize];
         // (the app under the pointer: its tile lit, as the shell's dock)
         let hover = self.task_hover.and_then(|h| listed.iter().position(|(k, _)| *k == h));
-        let hits = dock::paint(&mut self.painter, &mut face, cw as u32, ch as u32, sc as f32, &spec, &apps, hover, ed, &zoom);
+        self.dock_mo.begin();
+        let t = self.started.elapsed().as_secs_f32();
+        let hits = dock::paint(&mut self.painter, &mut face, cw as u32, ch as u32, sc as f32, &spec, &apps, hover, ed, &zoom, &mut self.dock_mo, t);
+        // (arranging, the icons wiggle the whole time; something easing: frames until it's there)
+        let animating = ed.on || self.dock_mo.moving;
         dk.hits = if away { Vec::new() } else { hits }.into_iter().map(|(a, z, h)| (a as f64, z as f64, match h { desk::Hit::App(n) => desk::Hit::App(listed.get(n).map_or(n, |x| x.0)), o => o })).collect();
         canvas.fill(0);
         // (slid in from its edge, across: as far as the surface is deep, and a little more)
@@ -2460,10 +2467,10 @@ impl App {
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, h);
         let clicked = dk.click.paint(canvas, w, h, sc);
-        if (clicked || zooming || sliding) && !dk.frame_asked { dk.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        if (clicked || zooming || sliding || animating) && !dk.frame_asked { dk.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
         dk.blur.update(&self.compositor, self.bar_blur && !away, canvas, w, sc);
         if buffer.attach_to(s).is_ok() { dk.layer.commit(); }
-        dk.drawn = if sliding { String::new() } else { key };
+        dk.drawn = if sliding || animating { String::new() } else { key };
     }
 
     /// the pointer came onto the dock (or the strip that brings it back), or left it

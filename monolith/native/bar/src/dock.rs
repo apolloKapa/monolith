@@ -68,7 +68,10 @@ fn alpha(c: Color, a: f32) -> Color { let mut x = c; x.set_alpha((x.alpha() * a)
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Edit { pub on: bool, pub pinned_n: usize, pub drag: Option<(usize, f32)> }
 
-pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &Spec, apps: &[App], hover: Option<usize>, ed: Edit, zoom: &[f32]) -> Vec<(f32, f32, Hit)> {
+#[allow(clippy::too_many_arguments)]
+pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &Spec, apps: &[App], hover: Option<usize>, ed: Edit, zoom: &[f32], mo: &mut crate::draw::Motion, t: f32) -> Vec<(f32, f32, Hit)> {
+    use crate::draw::{mid as id, OUT_BACK, OUT_CUBIC};
+    let moving = crate::draw::anim_speed() > 0.0;
     canvas.fill(0);
     let mut hits = Vec::new();
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return hits };
@@ -92,6 +95,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &
     let y = 8.0 * s;
     let slot = cell + spec.spacing * s;
     let target = ed.drag.map(|(f, d)| spec.drop_index(f, d / s, ed.pinned_n));
+    let mut held: Option<(usize, f32, f32)> = None;
     for (i, a) in apps.iter().enumerate() {
         let x_slot = x;
         // (arranging: the dragged one under the pointer, the others making room)
@@ -101,14 +105,23 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &
             (Some((f, _)), Some(t)) if i < ed.pinned_n && f > t && i >= t && i < f => slot,
             _ => 0.0,
         };
-        let xs = x_slot + shift;
+        // (each app's place eases there, kept by the app: the others slide aside as one's dragged
+        // past them, and the one let go glides into its new place)
+        let key = id(&format!("dkx {}", a.id), 0);
+        let dragged = ed.drag.is_some_and(|(f, _)| f == i);
+        let xs = if dragged { mo.set(key, (x_slot + shift) / s); x_slot + shift } else { mo.to(key, (x_slot + shift) / s, 220.0, OUT_CUBIC) * s };
+        // (held: a little bigger; arranging: each wiggling, a little out of step with the others)
+        let grow = mo.to(id(&format!("dkg {}", a.id), 0), if dragged { 1.12 } else { 1.0 }, 220.0, OUT_CUBIC);
+        let wig = if ed.on && !dragged && moving { let ph = ((i * 53) % 140) as f32 / 1000.0; 2.4 * ((t + ph) / 0.52 * std::f32::consts::TAU).sin() } else { 0.0 };
         // (the focused app's tile in the selected colour, the one pointed at in the high container)
         let sel = p.colors.m("secondary_container", (79, 79, 79), 1.0);
+        // (the one held: drawn last, over the others it passes)
+        if dragged { held = Some((i, xs, grow)); hits.push((x_slot / s, (x_slot + cell) / s, Hit::App(i))); x = x_slot + slot; continue; }
         if a.focused && !ed.on && hover != Some(i) { let (px, py) = at(xs, y); Painter::pill(&mut pm, px, py, cell, cell, (cell / 2.0).min(14.0 * s), sel); }
         if hover == Some(i) || ed.drag.is_some_and(|(f, _)| f == i) { let (px, py) = at(xs, y); Painter::pill(&mut pm, px, py, cell, cell, (cell / 2.0).min(14.0 * s), if a.focused && !ed.on { sel } else { hi }); }
         let isz = (cell * 0.68).round();
         // (it grows under the pointer and gives when pressed: `zoom`)
-        { let (cx, cy) = at(xs + cell / 2.0, y + cell / 2.0); crate::desk::draw_app_icon(&mut pm, a, cx, cy, isz, zoom.get(i).copied().unwrap_or(1.0), 0.0); }
+        { let (cx, cy) = at(xs + cell / 2.0, y + cell / 2.0); crate::desk::draw_app_icon(&mut pm, a, cx, cy, isz, zoom.get(i).copied().unwrap_or(1.0) * grow, wig); }
         if spec.dots && a.running && !ed.on {
             let dw = if a.focused { 10.0 } else { 5.0 } * s;
             // (on the screen's side of the icon)
@@ -118,29 +131,42 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &
             Painter::pill(&mut pm, px, py, pw, ph, 2.0 * s, if a.focused { p.colors.accent } else { p.colors.dim });
         }
         // arranging: × takes a pinned one off, the pin keeps an open one (top right, 22 px)
-        if ed.on && ed.drag.is_none_or(|(f, _)| f != i) {
+        // (popping in as arranging starts)
+        let bk = if ed.on && !dragged { mo.to(id(&format!("dkb {}", a.id), 0), 1.0, 260.0, OUT_BACK) } else { mo.set(id(&format!("dkb {}", a.id), 0), 0.0); 0.0 };
+        if ed.on && ed.drag.is_none_or(|(f, _)| f != i) && bk > 0.02 {
             let pinned = i < ed.pinned_n;
-            let d = 22.0 * s;
+            let d = 22.0 * s * bk;
             let (bx, by) = at(xs + cell - d + 4.0 * s, y - 4.0 * s);
             let (bx, by) = (bx.max(0.0), by);
             let (bg, fg) = if pinned { (p.colors.m("error", (160, 160, 160), 1.0), p.colors.card()) } else { (p.colors.accent, p.colors.m("on_primary", (0, 0, 0), 1.0)) };
             Painter::pill(&mut pm, bx, by.max(0.0), d, d, d / 2.0, bg);
-            crate::cc::glyph_f(p, &mut pm, if pinned { "close" } else { "push_pin" }, (bx + d / 2.0) / s, (by.max(0.0) + d / 2.0) / s, 15.0, fg, s, true);
+            crate::cc::glyph_f(p, &mut pm, if pinned { "close" } else { "push_pin" }, (bx + d / 2.0) / s, (by.max(0.0) + d / 2.0) / s, 15.0 * bk, fg, s, true);
             hits.push(((x_slot + cell - d) / s - 2.0, (x_slot + cell) / s + 6.0, if pinned { Hit::Unpin(i) } else { Hit::Pin(i) }));
         }
         hits.push((x_slot / s, (x_slot + cell) / s, Hit::App(i)));
         x = x_slot + slot;
     }
     // arranging: add apps, and done
+    if let Some((i, xs, grow)) = held {
+        if let Some(a) = apps.get(i) {
+            let (px, py) = at(xs, y);
+            Painter::pill(&mut pm, px, py, cell, cell, (cell / 2.0).min(14.0 * s), hi);
+            let (cx, cy) = at(xs + cell / 2.0, y + cell / 2.0);
+            crate::desk::draw_app_icon(&mut pm, a, cx, cy, (cell * 0.68).round(), zoom.get(i).copied().unwrap_or(1.0) * grow, 0.0);
+        }
+    }
+    // (popping in as arranging starts)
+    let tail = if ed.on { mo.to(id("dktail", 0), 1.0, 300.0, OUT_BACK) } else { mo.set(id("dktail", 0), 0.0); 0.0 };
     if ed.on {
         let text = p.colors.text;
-        { let (cx, cy) = at(x + cell / 2.0, y + cell / 2.0); crate::cc::glyph_f(p, &mut pm, "add", cx / s, cy / s, 26.0, p.colors.accent, s, false); }
+        { let (cx, cy) = at(x + cell / 2.0, y + cell / 2.0); crate::cc::glyph_f(p, &mut pm, "add", cx / s, cy / s, 26.0 * tail, p.colors.accent, s, false); }
         let _ = text;
         hits.push((x / s, (x + cell) / s, Hit::Add));
         x += slot;
-        { let (px, py) = at(x, y); Painter::pill(&mut pm, px, py, cell, cell, (cell / 2.0).min(14.0 * s), p.colors.accent); }
+        let dc = cell * tail;
+        { let (px, py) = at(x + (cell - dc) / 2.0, y + (cell - dc) / 2.0); Painter::pill(&mut pm, px, py, dc, dc, (dc / 2.0).min(14.0 * s), p.colors.accent); }
         let (cx, cy) = at(x + cell / 2.0, y + cell / 2.0);
-        crate::cc::glyph_f(p, &mut pm, "check", cx / s, cy / s, 26.0, p.colors.m("on_primary", (0, 0, 0), 1.0), s, true);
+        crate::cc::glyph_f(p, &mut pm, "check", cx / s, cy / s, 26.0 * tail, p.colors.m("on_primary", (0, 0, 0), 1.0), s, true);
         hits.push((x / s, (x + cell) / s, Hit::Done));
     }
     hits
