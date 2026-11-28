@@ -22,6 +22,15 @@ fn style_name() -> String { crate::draw::style_value("name").as_str().unwrap_or(
 fn liquid() -> bool { crate::draw::style_value("id").as_str() == Some("liquid") }
 fn cyber() -> bool { !crate::draw::look().fx.is_empty() }
 
+/// a row's icon when it follows what's picked (else the row's own)
+pub fn icon(page: &str, title: &str, v: &Value) -> Option<&'static str> {
+    match (page, title) {
+        ("Notifications", "Thrown away") => Some(match word(v, "notifications.throw", "theme").as_str() { "fall" => "sports_baseball", "slide" => "swipe_right", _ => "auto_awesome" }),
+        ("Menus", "Out of the bar or a side") | ("Menus", "Out of the bar or the frame") => Some(if word(v, "bar.position", "top") == "bottom" { "vertical_align_top" } else { "vertical_align_bottom" }),
+        _ => None,
+    }
+}
+
 /// a row's description from what it's set to now (rows whose value isn't in the settings file)
 pub fn desc_of(key: &str, val: &Value) -> Option<String> {
     match key {
@@ -86,16 +95,19 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
             let what = format!("{}'s own effect (how its menus appear and go)", style_name());
             if (x - 1.0).abs() < 1e-9 { format!("{what}. 1 × is normal") } else { format!("{what} takes {} × as long{}", times(x), if x > 1.0 { " (faster)" } else { " (slower)" }) }
         }
+        ("Notifications", "While an app is fullscreen") => match word(v, "notifications.fullscreen", "other").as_str() { "show" => "They pop up over it as usual", "other" => "They pop up on another screen (with one screen, or all fullscreen: they wait). Urgent ones always show", _ => "They wait, then one summary comes up when you leave fullscreen. Urgent ones always show" }.into(),
+        ("Notifications", "Thrown away") => match word(v, "notifications.throw", "theme").as_str() { "fall" => "Swipe one away and it falls down the screen like a thrown ball: as fast as you flicked it, spinning, bouncing off the sides".to_string(), "slide" => "Swipe one away and it slides off to the side".to_string(), _ => if cyber() { "Swipe one away and it goes the way your style makes things go".to_string() } else { "Swipe one away and it goes the way your style makes things go (this one has no effect of its own, so it slides off)".to_string() } },
+        ("Notifications", "Style") => if matches!(word(v, "bar.position", "top").as_str(), "left" | "right") { "With the bar down the side there's no bar to drop out of: they come up at the side".into() } else if matches!(word(v, "notifications.style", "island").as_str(), "side" | "corner") { "Side: cards stack at an edge or corner of the screen, like before".into() } else { "Island: they drop out of the bar at the top (a card under a floating bar)".into() },
         ("Dock", "Glass") => if liquid() { "The Liquid glass style makes everything glass, the dock too".into() } else { "Liquid glass: the dock as a pane of glass that bends and frosts what's behind it, whatever the style".into() },
         ("Dock", "Icons") => match word(v, "dock.iconStyle", "normal").as_str() { "tinted" => "Every icon in shades of one colour, on dark tiles", "clear" => "Pale, see-through icons on clear glass tiles", "dark" => "A little dimmer, on dark tiles", _ => "As each app made them" }.into(),
         ("WorkspaceSwitch", "Feel") => if word(v, "animations.workspaceSwitch.feel", "smooth") == "bouncy" { "Goes a little past and settles back".into() } else { "Eases in and stops, no bounce".into() },
         ("Menus", "Hanging from the bar") => if word(v, "menus.hangLook", "same") == "under" { "A darker shade than the bar, as if the menu hung from behind it".into() } else { "The bar's own shade: the bar and the menu read as one piece".into() },
         ("Capture", "File type") => match word(v, "capture.format", "png").as_str() { "png" => "PNG: exact, bigger files", "jpg" => "JPEG: small, slightly blurry text", _ => "WebP: small and sharp" }.into(),
         ("Capture", "Editor") => { let e = word(v, "capture.editor", "builtin"); if e == "builtin" { "Monolith's own: pen, highlighter, arrows, boxes, text, numbered steps, pixelate and crop".into() } else { format!("Opens in {e}") } }
-        ("Idle", "When you're away") => if on(v, "idle.enabled", true) { "Lock, dim, turn the screens off and sleep after the times below (playing media and Stay awake hold it off)".into() } else { "Off: nothing happens when you're away (no lock, the screens stay on, no sleep)".into() },
+        ("Idle", "When you're away") => if on(v, "idle.enabled", false) { "Lock, dim, turn the screens off and sleep after the times below (playing media and Stay awake hold it off)".into() } else { "Off: nothing happens when you're away (no lock, the screens stay on, no sleep)".into() },
         ("Idle", "Each screen its own lock screen") => if on(v, "lock.perScreen", false) { "Every screen has its own widgets and its own place for the password box (e.g. the clock on one, the password and news on the other)".into() } else { "Off: every screen shows the same lock screen".into() },
         ("Idle", "Password box on") => { let s = word(v, "lock.passwordScreen", ""); if s.is_empty() { "Every screen".into() } else { format!("Only {s}. You can type on any screen: the others show the dots and point you to it") } }
-        ("Idle", "Run a command when you're away") => if on(v, "idle.enabled", true) { "After the time you set; the second command runs when you're back (optional)".into() } else { "These run only while When you're away is on".into() },
+        ("Idle", "Run a command when you're away") => if on(v, "idle.enabled", false) { "After the time you set; the second command runs when you're back (optional)".into() } else { "These run only while When you're away is on".into() },
         ("Night", "Schedule") => match word(v, "nightlight.schedule", "always").as_str() {
             "sun" => if get(v, "weather.location").is_object() { "From sunset to sunrise where you are" } else { "Sunset to sunrise needs your location (General → You & weather)" },
             "custom" => "Between the two times below",
@@ -756,8 +768,8 @@ pub fn theme_count() -> usize { theme_list().len() }
 pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: f32, _w: f32, s: f32, _st: &mut Prefs, _hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> Option<f32> {
     // a few words in small type over a group (a muted Label, 6 in and 8 down)
     if let Some(t) = kind.strip_prefix("small:") {
-        if let Some(pm) = pm { let c = p.colors.m("on_surface_variant", (160, 160, 160), 1.0); p.text_k(pm, t, (x + 6.0) * s, (y + 16.0) * s, 11.0 * s, c, 0); }
-        return Some(24.0);
+        if let Some(pm) = pm { let c = p.colors.m("on_surface_variant", (160, 160, 160), 1.0); p.text_k(pm, t, (x + 6.0) * s, (y + 11.0) * s, 11.0 * s, c, 0); }
+        return Some(19.0);
     }
     // a group's title in big type (a Label with Theme.sizeTitle, strong)
     if let Some(t) = kind.strip_prefix("title:") {

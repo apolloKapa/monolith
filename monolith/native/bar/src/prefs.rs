@@ -83,6 +83,21 @@ pub struct Row { pub page: &'static str, pub key: &'static str, pub def: Lit, pu
 
 pub struct Cat { pub id: &'static str, pub title: &'static str, pub icon: &'static str, pub desc: &'static str, pub gap: bool, pub tabs: &'static [(&'static str, &'static str, &'static str)] }
 
+/// Experimental features are on (Desktop mode's tab is only there then), as last read
+static EXPERIMENTAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// the sections and their pages as they are now: Desktop mode only with Experimental features on
+/// (Updates & about), as hub/SettingsPage.qml had it
+fn cats_now() -> &'static [Cat] {
+    static PLAIN: OnceLock<Vec<Cat>> = OnceLock::new();
+    static READ: std::sync::Once = std::sync::Once::new();
+    READ.call_once(|| EXPERIMENTAL.store(load()["experimental"]["enabled"].as_bool() == Some(true), std::sync::atomic::Ordering::Relaxed));
+    if EXPERIMENTAL.load(std::sync::atomic::Ordering::Relaxed) { return crate::prefs_data::CATS; }
+    PLAIN.get_or_init(|| crate::prefs_data::CATS.iter().map(|c| {
+        let tabs: &'static [(&'static str, &'static str, &'static str)] = if c.tabs.iter().any(|t| t.0 == "desktopmode") { Box::leak(c.tabs.iter().filter(|t| t.0 != "desktopmode").copied().collect::<Vec<_>>().into_boxed_slice()) } else { c.tabs };
+        Cat { id: c.id, title: c.title, icon: c.icon, desc: c.desc, gap: c.gap, tabs }
+    }).collect())
+}
+
 /// rows ported by hand: buttons for what the shell does, and settings the generator couldn't read
 pub static CUSTOM: &[Row] = &[
     Row { page: "Wallpaper", key: "", def: Lit::Null, icon: "wallpaper", title: "Pick a wallpaper", desc: "Every picture and video in your wallpapers folder", ctl: Ctl::Button { label: "Open", act: "wallpaper.pick" }, show: Show::Always },
@@ -141,8 +156,11 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Osd", key: "osd.y", def: Lit::N(0.88), icon: "swap_vert", title: "Vertical position", desc: "0 %: the top, 100 %: the bottom", ctl: Ctl::Number { from: 0.0, to: 1.0, step: 0.01, scale: 1.0, unit: "%", zero: "" }, show: Show::Always },
     Row { page: "Osd", key: "osd.orientation", def: Lit::S("horizontal"), icon: "screen_rotation", title: "Direction", desc: "", ctl: Ctl::Choice(&[(Lit::S("horizontal"), "Across"), (Lit::S("vertical"), "Upright")]), show: Show::Always },
     Row { page: "Osd", key: "osd.show.volume", def: Lit::B(true), icon: "volume_up", title: "For the volume", desc: "", ctl: Ctl::Toggle, show: Show::Always },
-    Row { page: "Osd", key: "osd.show.brightness", def: Lit::B(true), icon: "brightness_6", title: "For the brightness", desc: "", ctl: Ctl::Toggle, show: Show::Always },
-    Row { page: "Osd", key: "osd.show.layout", def: Lit::B(true), icon: "keyboard", title: "For the keyboard layout", desc: "", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Osd", key: "osd.show.brightness", def: Lit::B(true), icon: "brightness_medium", title: "Brightness", desc: "", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Osd", key: "osd.show.layout", def: Lit::B(true), icon: "keyboard", title: "Keyboard layout", desc: "", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Osd", key: "osd.show.caps", def: Lit::B(true), icon: "keyboard_capslock", title: "Caps Lock", desc: "", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Osd", key: "osd.show.num", def: Lit::B(true), icon: "pin", title: "Num Lock", desc: "", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Osd", key: "osd.show.airplane", def: Lit::B(true), icon: "airplanemode_active", title: "Airplane mode", desc: "", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "General", key: "weather.unit", def: Lit::S("metric"), icon: "thermostat", title: "Temperature units", desc: "", ctl: Ctl::Choice(&[(Lit::S("metric"), "°C, km/h"), (Lit::S("imperial"), "°F, mph")]), show: Show::Always },
     Row { page: "General", key: "weather.interval", def: Lit::N(20.0), icon: "update", title: "Weather refresh", desc: "How often the weather is fetched", ctl: Ctl::Number { from: 1.0, to: 60.0, step: 1.0, scale: 1.0, unit: "min", zero: "" }, show: Show::Always },
     Row { page: "General", key: "general.avatar", def: Lit::S(""), icon: "account_circle", title: "Your picture", desc: "On the lock screen. An image file", ctl: Ctl::Field { placeholder: "~/.face" }, show: Show::Always },
@@ -799,7 +817,7 @@ pub fn defapp_write(key: &str, val: &Value) -> bool {
 pub fn multi_opts(src: &str) -> Vec<(String, String)> {
     match src {
         "stats" => [("cpu", "CPU"), ("mem", "Memory"), ("temp", "CPU °"), ("gpu", "GPU"), ("vram", "VRAM"), ("gtemp", "GPU °")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
-        "captools" => [("copy", "Copy (Ctrl+C)"), ("edit", "Edit (E)"), ("pin", "Pin (P)"), ("text", "Text (T)"), ("qr", "QR code (Q)")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
+        "captools" => [("copy", "Copy  (Ctrl+C)"), ("edit", "Edit  (E)"), ("pin", "Pin on screen  (P)"), ("text", "Read text  (T)"), ("qr", "QR code  (Q)")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
         m if m.starts_with("minimods") => ["workspaces", "clock", "weather", "media", "visualizer", "stats", "gaming", "tray", "notifications", "network", "sound", "power", "title", "keyboard", "battery", "search", "nightlight", "awake", "shuffle"]
             .iter().map(|x| (x.to_string(), { let mut c = x.chars(); c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default() })).collect(),
         "ocr" => {
@@ -1076,7 +1094,7 @@ pub fn rows_of(v: &Value, niri: &serde_json::Map<String, Value>, page: &str) -> 
 fn in_order(page: &str, mut have: Vec<&'static Row>) -> Vec<&'static Row> {
     let order = crate::prefs_order::of(page);
     if order.is_empty() { return have; }
-    let page: &'static str = crate::prefs_data::CATS.iter().flat_map(|c| c.tabs.iter()).find(|t| t.2 == page).map_or("", |t| t.2);
+    let page: &'static str = cats_now().iter().flat_map(|c| c.tabs.iter()).find(|t| t.2 == page).map_or("", |t| t.2);
     let mut out: Vec<&'static Row> = Vec::new();
     let mut head: Option<&'static Row> = None;
     for o in order {
@@ -1110,7 +1128,7 @@ fn in_order(page: &str, mut have: Vec<&'static Row>) -> Vec<&'static Row> {
 
 /// every page's rows in order, shown or not (`monolith-bar rows`)
 pub fn dump_rows() {
-    for c in crate::prefs_data::CATS { for t in c.tabs {
+    for c in cats_now() { for t in c.tabs {
         println!("=== {} ({}: {} › {})", t.2, t.0, c.title, t.1);
         let page = t.2;
         let rows: Vec<&'static Row> = if page == "BarLayout" { crate::barpage::rows() } else {
@@ -1127,7 +1145,7 @@ pub fn dump_rows() {
 
 /// a page's place: (category, its tab: id, title, file)
 fn place(tab: &str) -> Option<(&'static Cat, &'static (&'static str, &'static str, &'static str))> {
-    crate::prefs_data::CATS.iter().find_map(|c| c.tabs.iter().find(|t| t.0 == tab).map(|t| (c, t)))
+    cats_now().iter().find_map(|c| c.tabs.iter().find(|t| t.0 == tab).map(|t| (c, t)))
 }
 
 // ── the window's state ──
@@ -1243,7 +1261,7 @@ impl Prefs {
     /// open at a page (a tab id: "idle", "nightlight"…, or a category's id); "" the first
     /// where the list of sections wants to be: each section open or not, the highlight's section and slot
     fn side_want(&self) -> (Vec<f32>, Option<(usize, f32)>) {
-        let cats = crate::prefs_data::CATS;
+        let cats = cats_now();
         let open = cats.iter().enumerate().map(|(ci, c)| if self.open_cat == Some(ci) && c.tabs.len() > 1 { 1.0 } else { 0.0 }).collect();
         let at = cats.iter().enumerate().find_map(|(ci, c)| if c.tabs.len() > 1 { c.tabs.iter().position(|t| t.0 == self.tab).map(|i| (ci, i as f32 * 36.0)) } else { None });
         (open, at)
@@ -1281,7 +1299,7 @@ impl Prefs {
     }
 
     pub fn new(at: &str) -> Prefs {
-        let cats = crate::prefs_data::CATS;
+        let cats = cats_now();
         let tab = place(at).map(|(_, t)| t.0).or_else(|| cats.iter().find(|c| c.id == at).map(|c| c.tabs[0].0)).unwrap_or(cats[0].tabs[0].0);
         let open_cat = cats.iter().position(|c| c.tabs.iter().any(|t| t.0 == tab));
         let mut p = Prefs { side: SideAnim::default(), tab, open_cat, scroll: 0.0, side_scroll: 0.0, max_scroll: 0.0, max_side: 0.0, v: load(), hover: None, editing: None, recording: None, bind_msg: None, arr: Arr::default(), popup: None, popup_top: 0, query: String::new(), searching: false, niri: Default::default(), rows: Vec::new(), results: Vec::new(), motion: Default::default(), pressed: None, slide: None, slide_geo: Default::default(), pgen: 0, page_dir: 1.0, rising: true, popup_drawn: None, res_gen: 0, zdrag: None, zgeo: Vec::new(), chrome: None };
@@ -1294,6 +1312,9 @@ impl Prefs {
     /// the settings read again (after a write, or from elsewhere)
     pub fn refresh(&mut self) {
         self.v = load();
+        EXPERIMENTAL.store(self.v["experimental"]["enabled"].as_bool() == Some(true), std::sync::atomic::Ordering::Relaxed);
+        // (the page you're on went away with Experimental features: to the section's first)
+        if place(self.tab).is_none() { self.tab = cats_now().iter().find(|c| c.id == "desktop").map_or("general", |c| c.tabs[0].0); }
         // (niri's config: read for a page that has rows of it)
         let all: Vec<&'static Row> = crate::prefs_data::ROWS.iter().chain(CUSTOM.iter()).filter(|r| r.page == self.file()).collect();
         let mut all = all;
@@ -1336,10 +1357,10 @@ impl Prefs {
             let hit = |t: &str| { let t = t.to_lowercase(); words.iter().all(|w| t.contains(w)) };
             let mut out: Vec<(&'static str, &'static str, String)> = Vec::new();
             // (pages first)
-            for c in crate::prefs_data::CATS { for t in c.tabs { if hit(&format!("{} {} {}", c.title, t.1, c.desc)) { out.push((t.0, t.1, c.title.to_string())); } } }
+            for c in cats_now() { for t in c.tabs { if hit(&format!("{} {} {}", c.title, t.1, c.desc)) { out.push((t.0, t.1, c.title.to_string())); } } }
             let rows = crate::prefs_data::INDEX.iter().map(|(p, t, d)| (*p, *t, *d)).chain(CUSTOM.iter().map(|r| (r.page, r.title, r.desc)));
             for (page, title, desc) in rows {
-                let Some((c, t)) = crate::prefs_data::CATS.iter().find_map(|c| c.tabs.iter().find(|t| t.2 == page).map(|t| (c, t))) else { continue };
+                let Some((c, t)) = cats_now().iter().find_map(|c| c.tabs.iter().find(|t| t.2 == page).map(|t| (c, t))) else { continue };
                 if hit(&format!("{title} {desc}")) && !out.iter().any(|o| o.1 == title && o.0 == t.0) { out.push((t.0, title, format!("{} › {}", c.title, t.1))); }
             }
             out.truncate(40);
@@ -1350,14 +1371,14 @@ impl Prefs {
     fn go(&mut self, tab: &'static str) {
         if tab != self.tab {
             // (which way it came from in the list: the new page slides in from there)
-            let order: Vec<&str> = crate::prefs_data::CATS.iter().flat_map(|c| c.tabs.iter().map(|t| t.0)).collect();
+            let order: Vec<&str> = cats_now().iter().flat_map(|c| c.tabs.iter().map(|t| t.0)).collect();
             let at = |t: &str| order.iter().position(|x| *x == t).unwrap_or(0);
             self.page_dir = if at(tab) >= at(self.tab) { 1.0 } else { -1.0 };
             self.pgen += 1;
             self.rising = true;
         }
         self.tab = tab;
-        self.open_cat = crate::prefs_data::CATS.iter().position(|c| c.tabs.iter().any(|t| t.0 == tab));
+        self.open_cat = cats_now().iter().position(|c| c.tabs.iter().any(|t| t.0 == tab));
         self.scroll = 0.0;
         self.editing = None;
         self.recording = None;
@@ -1392,7 +1413,7 @@ impl Prefs {
             Hit::Close => Do::Close,
             // (a section: its first page, as the shell's list did)
             Hit::Cat(i) => {
-                let c = &crate::prefs_data::CATS[i];
+                let c = &cats_now()[i];
                 if !c.tabs.iter().any(|t| t.0 == self.tab) { self.go(c.tabs[0].0); }
                 Do::Nothing
             }
@@ -1451,7 +1472,7 @@ impl Prefs {
                 // ("go:<page>": another page of Settings)
                 Some(Ctl::Button { act, .. }) if act.starts_with("go:") => {
                     let t = &act[3..];
-                    if let Some((_, tab)) = place(t) { self.open_cat = crate::prefs_data::CATS.iter().position(|c| c.tabs.iter().any(|x| x.0 == tab.0)); self.go(tab.0); }
+                    if let Some((_, tab)) = place(t) { self.open_cat = cats_now().iter().position(|c| c.tabs.iter().any(|x| x.0 == tab.0)); self.go(tab.0); }
                     Do::Nothing
                 }
                 Some(Ctl::Button { act, .. }) => Do::Act(act),
@@ -1797,8 +1818,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         }
     } else {
         st.side_step();
-        let cur_cat = crate::prefs_data::CATS.iter().position(|c| c.tabs.iter().any(|t| t.0 == st.tab));
-        for (ci, cat) in crate::prefs_data::CATS.iter().enumerate() {
+        let cur_cat = cats_now().iter().position(|c| c.tabs.iter().any(|t| t.0 == st.tab));
+        for (ci, cat) in cats_now().iter().enumerate() {
             if cat.gap { crate::draw::divider(&mut pm, (lx + 10.0) * s, (y + 5.5) * s, (lw - 20.0) * s, s, hair); y += 13.0; }
             let cur = cur_cat == Some(ci);
             let many = cat.tabs.len() > 1;
@@ -1976,12 +1997,16 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         let rh = (texts_h + 24.0).max(64.0);
         // (a multi-pick: its chips in rows under the words, as many rows as they take)
         let multi: Vec<(String, String)> = if let Ctl::Multi(src) = r.ctl { multi_opts(src) } else { Vec::new() };
+        // (the capture menu's tools: chips with icons in a box of their own under the row, as Capture.qml)
+        let boxed_chips = matches!(r.ctl, Ctl::Multi("captools"));
+        let chip_w = |p: &mut Painter, l: &str| if boxed_chips { p.width(l, 11.0 * s) / s + 17.0 + 6.0 + 28.0 } else { p.width(l, 12.0 * s) / s + 26.0 };
         let chip_rows = if multi.is_empty() { 0 } else {
             let (mut x, mut rows) = (0.0, 1);
-            for (_, l) in &multi { let w = p.width(l, 12.0 * s) / s + 26.0; if x + w > pw - 76.0 && x > 0.0 { rows += 1; x = 0.0; } x += w + 6.0; }
+            let room = if boxed_chips { pw - 20.0 } else { pw - 76.0 };
+            for (_, l) in &multi { let w = chip_w(p, l); if x + w > room && x > 0.0 { rows += 1; x = 0.0; } x += w + 6.0; }
             rows
         };
-        let pre = if matches!(r.ctl, Ctl::Arrange) { 230.0 } else if chip_rows > 0 { chip_rows as f32 * 38.0 + 6.0 } else if let Ctl::Gallery(src) = r.ctl { gallery_height(src) } else { 0.0 };
+        let pre = if matches!(r.ctl, Ctl::Arrange) { 230.0 } else if chip_rows > 0 && boxed_chips { 8.0 + chip_rows as f32 * 42.0 - 6.0 + 20.0 } else if chip_rows > 0 { chip_rows as f32 * 38.0 + 6.0 } else if let Ctl::Gallery(src) = r.ctl { gallery_height(src) } else { 0.0 };
         let (rh, ctl_mid) = match &place { Some(pl) => (pl.top + pl.h, pl.top + pl.h / 2.0), None => (rh + pre, rh / 2.0) };
         let row_y = y;
         if in_view(row_y - 30.0, rh + 60.0) {
@@ -2001,9 +2026,9 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     p.text_k(&mut pm, r.desc, (px0 + 16.0) * s, (y + pl.top + 29.0) * s, 11.0 * s, sub, 0);
                 } else { p.text_k(&mut pm, pl.label, (slot_left - 72.0) * s, (y + ctl_mid) * s, 11.0 * s, sub, 0); }
             } else {
-            boxed(&mut pm, px0, y, pw, rh, 12.0, lerp(high, highest, 0.55 * hk), ow, oc, s);
+            boxed(&mut pm, px0, y, pw, if boxed_chips { rh - pre } else { rh }, 12.0, lerp(high, highest, 0.55 * hk), ow, oc, s);
             let bk = st.motion.to(id("rowb", rid), hov as u8 as f32, 260.0, OUT_BACK);
-            bubble(p, &mut pm, r.icon, px0 + 31.0, y + ctl_mid, 38.0, 14.0, highest, text, s, -6.0 * bk, 1.0 + 0.1 * bk);
+            bubble(p, &mut pm, crate::pages::icon(r.page, r.title, &st.v).unwrap_or(r.icon), px0 + 31.0, y + ctl_mid, 38.0, 14.0, highest, text, s, -6.0 * bk, 1.0 + 0.1 * bk);
             let t0 = y + (rh - pre - texts_h) / 2.0;
             let mut title = r.title.to_string();
             let title_room = (text_room - if changed { 14.0 } else { 0.0 }) * s;
@@ -2066,6 +2091,24 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                         }
                     });
                     for (k, bx, by, bw, bh) in boxes { if in_view(by, bh) { hits.push((bx, by, bw, bh, Hit::Opt(i, k))); } }
+                }
+                Ctl::Multi(_) if boxed_chips => {
+                    let on = multi_on(&st.v, r.key);
+                    let by = y + rh - pre + 8.0;
+                    Painter::pill(&mut pm, px0 * s, by * s, pw * s, (pre - 8.0) * s, 12.0 * s, high);
+                    let (mut x, mut yy) = (px0 + 10.0, by + 10.0);
+                    for (k, (id, l)) in multi.iter().enumerate() {
+                        let w = chip_w(p, l);
+                        if x + w > px0 + pw - 10.0 && x > px0 + 10.0 { x = px0 + 10.0; yy += 42.0; }
+                        let picked = on.contains(id);
+                        let hovc = st.hover == Some(Hit::Multi(i, k));
+                        Painter::pill(&mut pm, x * s, yy * s, w * s, 36.0 * s, 10.0 * s, if picked { acc_box } else if hovc { crate::draw::lerp(highest, text, 0.08) } else { highest });
+                        let icon = if picked { "check" } else { match id.as_str() { "copy" => "content_copy", "edit" => "edit", "pin" => "push_pin", "text" => "document_scanner", _ => "qr_code_scanner" } };
+                        glyph_f(p, &mut pm, icon, x + 14.0 + 8.5, yy + 18.0, 17.0, if picked { on_acc_box } else { text }, s, false);
+                        p.text_k(&mut pm, l, (x + 14.0 + 17.0 + 6.0) * s, (yy + 18.0) * s, 11.0 * s, if picked { on_acc_box } else { text }, if picked { 5 } else { 0 });
+                        hits.push((x, yy, w, 36.0, Hit::Multi(i, k)));
+                        x += w + 6.0;
+                    }
                 }
                 Ctl::Multi(_) => {
                     let on = multi_on(&st.v, r.key);
