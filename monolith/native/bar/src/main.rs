@@ -266,6 +266,8 @@ struct DockSurf { click: ClickPulse, blur: BarBlur, layer: LayerSurface, pool: O
     /// the strip along the screen's edge that brings it back while it's away; the pointer on the
     /// dock or on that strip, and when it last left (it stays a moment: dock.hideDelay)
     edge: Option<LayerSurface>, hovering: bool, edge_hover: bool, left_at: Option<Instant>,
+    /// how long it stays after the pointer last left (ms): Hides after, or longer off the edge strip
+    grace: u64,
     /// how far in it is (0 away past the edge … 1 in its place), sliding
     show: draw::Tween,
     /// its capsule's size (the surface is that and the room to the edge)
@@ -2100,6 +2102,7 @@ impl App {
             "edge" => true,
             _ => self.niri.overlaps(&name, (sw - want_w as f64) / 2.0, by, want_w as f64, spec.height as f64),
         };
+        let edge_t = self.edge_thickness(&self.bars[i].output, if spec.bottom { "bottom" } else { "top" });
         let bar = &mut self.bars[i];
         let speed = draw::anim_speed();
         // (auto-hide: a strip along the screen's edge, as wide as the bar, to touch: the bar floats a
@@ -2109,7 +2112,7 @@ impl App {
             let surface = self.compositor.create_surface(&self.qh);
             let e = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Top, Some("monolith-native-bar-edge"), Some(&bar.output));
             e.set_anchor(if spec.bottom { Anchor::BOTTOM } else { Anchor::TOP });
-            e.set_size(want_w.max(200), 3);
+            e.set_size(want_w.max(200), edge_t);
             e.set_exclusive_zone(-1);
             e.set_keyboard_interactivity(KeyboardInteractivity::None);
             e.commit();
@@ -2351,7 +2354,7 @@ impl App {
             layer.set_size(size.0, size.1);
             layer.commit();
             self.bars[i].dock = Some(DockSurf { click: ClickPulse::default(), blur: BarBlur::new(self.blur.as_ref(), &layer, &self.qh), layer, pool: None, size, configured: false, hidden: false, hits: Vec::new(), drawn: String::new(), frame_asked: false,
-                edge: None, hovering: false, edge_hover: false, left_at: None, show: draw::Tween::at(if base { 1.0 } else { 0.0 }), cap, vert, cross0, anchor });
+                edge: None, hovering: false, edge_hover: false, left_at: None, grace: 0, show: draw::Tween::at(if base { 1.0 } else { 0.0 }), cap, vert, cross0, anchor });
             return;
         }
         let zooming = self.zoom_step();
@@ -2360,6 +2363,7 @@ impl App {
         let sc = self.bars[i].scale;
         let speed = draw::anim_speed();
         let out = self.bars[i].output.clone();
+        let dock_edge_t = self.edge_thickness(&out, &spec.edge);
         let Some(dk) = &mut self.bars[i].dock else { return };
         // the strip along the edge: there unless the dock always is
         let strip = !(spec.show == "always" || spec.exclusive);
@@ -2367,14 +2371,14 @@ impl App {
         else if dk.edge.is_none() {
             let surface = self.compositor.create_surface(&self.qh);
             let e = self.layer_shell.create_layer_surface(&self.qh, surface, layer_kind, Some("monolith-native-dock-edge"), Some(&out));
-            if vert { e.set_anchor(anchor | Anchor::TOP | Anchor::BOTTOM); e.set_size(3, 0); }
-            else { e.set_anchor(anchor | Anchor::LEFT | Anchor::RIGHT); e.set_size(0, 3); }
+            if vert { e.set_anchor(anchor | Anchor::TOP | Anchor::BOTTOM); e.set_size(dock_edge_t, 0); }
+            else { e.set_anchor(anchor | Anchor::LEFT | Anchor::RIGHT); e.set_size(0, dock_edge_t); }
             e.set_exclusive_zone(-1);
             e.set_keyboard_interactivity(KeyboardInteractivity::None);
             e.commit();
             dk.edge = Some(e);
         }
-        let stay = dk.hovering || dk.edge_hover || dk.left_at.is_some_and(|t| t.elapsed() < Duration::from_millis(spec.hide_delay));
+        let stay = dk.hovering || dk.edge_hover || dk.left_at.is_some_and(|t| t.elapsed() < Duration::from_millis(dk.grace.max(spec.hide_delay)));
         let shown = base || stay;
         // (in over half a second, out in a fifth, on the shell's curves)
         dk.show.go(if shown { 1.0 } else { 0.0 }, if speed > 0.0 { (if shown { 0.5 } else { 0.2 }) / speed } else { 0.0 }, if shown { draw::ENTER } else { draw::EXIT });
@@ -2434,11 +2438,14 @@ impl App {
 
     /// the pointer came onto the dock (or the strip that brings it back), or left it
     fn dock_hover(&mut self, i: usize, on_edge: bool, inside: bool) {
-        let delay = self.dock_spec.hide_delay;
+        // (off its strip along the edge: a moment to get onto the dock, whatever Hides after says;
+        // at 0 the dock went the instant the pointer left the strip, before it could reach it)
+        let delay = if on_edge && !inside { self.dock_spec.hide_delay.max(600) } else { self.dock_spec.hide_delay };
         let Some(dk) = &mut self.bars[i].dock else { return };
         if on_edge { dk.edge_hover = inside; } else { dk.hovering = inside; }
         if !inside {
             dk.left_at = Some(Instant::now());
+            dk.grace = delay;
             // (looked at again once its moment is up)
             let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(delay + 30)), move |_, _, app: &mut App| { if i < app.bars.len() { app.draw_dock(i); } TimeoutAction::Drop });
         }
@@ -6541,6 +6548,25 @@ impl App {
         let slides = self.popups.as_ref().is_some_and(|p| p.configured) && draw::anim_speed() > 0.0 && notify::leave(id);
         if !slides { self.notes.retain(|n| n.id != id); notify::forget(id); }
         self.draw_popups();
+    }
+
+    /// how thick a strip along this screen's edge has to be to be touched: 3 px on a real edge
+    /// (the pointer stops there), 8 where another screen joins it (the pointer goes on into that
+    /// one, a few pixels a step: a thinner strip was mostly stepped over)
+    fn edge_thickness(&self, output: &wl_output::WlOutput, edge: &str) -> u32 {
+        let Some(me) = self.outputs.info(output) else { return 3 };
+        let (Some((x, y)), Some((w, h))) = (me.logical_position, me.logical_size) else { return 3 };
+        let shared = self.outputs.outputs().filter(|o| o != output).filter_map(|o| self.outputs.info(&o)).any(|i| {
+            let (Some((ox, oy)), Some((ow, oh))) = (i.logical_position, i.logical_size) else { return false };
+            let along = |a0: i32, a1: i32, b0: i32, b1: i32| a0.max(b0) < a1.min(b1);
+            match edge {
+                "top" => oy + oh == y && along(x, x + w, ox, ox + ow),
+                "bottom" => oy == y + h && along(x, x + w, ox, ox + ow),
+                "left" => ox + ow == x && along(y, y + h, oy, oy + oh),
+                _ => ox == x + w && along(y, y + h, oy, oy + oh),
+            }
+        });
+        if shared { 8 } else { 3 }
     }
 
     // ── Quick access (quick.rs) ──
