@@ -192,7 +192,7 @@ if [ -d "$SHELL_HOME/replaced" ] && [ -n "$(ls -A "$SHELL_HOME/replaced" 2>/dev/
     note "the shells Monolith replaced were backed up; their files are now in ~/monolith-replaced-shells"
 fi
 rm -f "$BIN/monolith" "$BIN/monolith-bar" "$BIN/monolithd" "$BIN/monolith-next" "$BIN"/.monolith-bar.*
-rm -rf "$SHELL_HOME" "$DATA/monolith-next" "$STATE/monolith" "$CACHE/monolith"
+rm -rf "$SHELL_HOME" "$DATA/monolith-next" "$STATE/monolith" "$CACHE/monolith" "$CACHE/monolith-installer"
 done_ "shell, command, state and caches removed"
 rm -rf "$DATA/fonts/monolith"
 command -v fc-cache >/dev/null && fc-cache -f >/dev/null 2>&1

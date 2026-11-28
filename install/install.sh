@@ -50,6 +50,8 @@ if [ ! -d "$PROJECT_ROOT/monolith/shell" ]; then
     fi
     if [ -d "$CACHE_REPO/.git" ]; then
         echo "Updating $REPO_SLUG ($MONOLITH_BRANCH)..."
+        # (the copy from last time may come from another repo: Monolith v2 after the public one)
+        git -C "$CACHE_REPO" remote set-url origin "https://github.com/$REPO_SLUG.git" 2>/dev/null
         gitx -C "$CACHE_REPO" fetch --depth 1 origin "$MONOLITH_BRANCH" 2>/dev/null \
             && git -C "$CACHE_REPO" reset --hard FETCH_HEAD >/dev/null \
             || echo "Couldn't update, using the copy from last time."
