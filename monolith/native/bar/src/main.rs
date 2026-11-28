@@ -677,6 +677,12 @@ struct App {
     widget_specs: String,
     settings_win: Option<SetWin>,
     appimg_win: Option<AppImgWin>,
+    /// drag and drop (an AppImage dropped on its window): the seat's data device, the drop being
+    /// read, and the setting-up jobs' answers coming back
+    ddm: Option<smithay_client_toolkit::data_device_manager::DataDeviceManagerState>,
+    data_dev: Option<smithay_client_toolkit::data_device_manager::data_device::DataDevice>,
+    appimg_tx: Option<calloop::channel::Sender<(String, serde_json::Value)>>,
+    drop_tx: Option<calloop::channel::Sender<String>>,
     capture: Option<CapWin>,
     /// Tools' timer
     timer: toolspage::Timer,
@@ -1013,6 +1019,10 @@ fn main() {
         widget_specs: String::new(),
         settings_win: None,
         appimg_win: None,
+        ddm: smithay_client_toolkit::data_device_manager::DataDeviceManagerState::bind(&globals, &qh).ok(),
+        data_dev: None,
+        appimg_tx: None,
+        drop_tx: None,
         capture: None,
         timer: Default::default(),
         welcome: None,
@@ -1517,6 +1527,15 @@ fn main() {
         app.refresh();
         TimeoutAction::ToDuration(Duration::from_secs(1))
     }).expect("timer");
+    // (an AppImage set up: its job's answer; a drop read: its files)
+    {
+        let (tx, rx) = calloop::channel::channel::<(String, serde_json::Value)>();
+        app.appimg_tx = Some(tx);
+        let _ = ev.handle().insert_source(rx, |e, _, app: &mut App| if let calloop::channel::Event::Msg((file, v)) = e { app.appimg_done(file, v); });
+        let (tx, rx) = calloop::channel::channel::<String>();
+        app.drop_tx = Some(tx);
+        let _ = ev.handle().insert_source(rx, |e, _, app: &mut App| if let calloop::channel::Event::Msg(uris) = e { let files = appimages::dropped(&uris); app.add_appimages(files); });
+    }
     // (new colours written by the palette maker: taken at once)
     if let Ok((ping, src)) = calloop::ping::make_ping() {
         app.makepal.set_wake(ping);
@@ -4736,7 +4755,7 @@ impl App {
         if let Some(w) = &mut self.appimg_win { w.p.gone(); }
         self.close_hub(); self.close_launcher(); self.close_settings();
         let p = self.make_panel(output, "monolith-native-appimages", Layer::Overlay, Anchor::empty(), (appimages::W, appimages::H), (0, 0), KeyboardInteractivity::OnDemand);
-        self.appimg_win = Some(AppImgWin { p, st: appimages::State { items: appimages::list(), scroll: 0.0, max_scroll: 0.0, confirm: None, hover: None }, hits: Vec::new() });
+        self.appimg_win = Some(AppImgWin { p, st: appimages::State::new(), hits: Vec::new() });
     }
 
     fn close_appimages(&mut self) {
@@ -4779,16 +4798,72 @@ impl App {
         w.hits.iter().find(|h| x >= h.0 && x <= h.0 + h.2 && y >= h.1 && y <= h.1 + h.3).map(|h| h.4)
     }
 
+    /// AppImages dropped (or added): each set up in the background, a row saying how it's going
+    fn add_appimages(&mut self, files: Vec<String>) { self.add_appimages_keep(files, appimages::keep_files()); }
+    fn add_appimages_keep(&mut self, files: Vec<String>, keep: bool) {
+        let Some(tx) = self.appimg_tx.clone() else { return };
+        let mut any = false;
+        for f in files {
+            if !f.to_lowercase().ends_with(".appimage") && !std::path::Path::new(&f).is_file() { continue; }
+            let name = std::path::Path::new(&f).file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| f.clone());
+            if let Some(w) = &mut self.appimg_win {
+                w.st.jobs.retain(|j| j.file != f);
+                w.st.jobs.push(appimages::Job { name, file: f.clone(), state: 0, error: String::new() });
+            }
+            let tx = tx.clone();
+            std::thread::spawn(move || { let v = appimages::add(&f, keep); let _ = tx.send((f, v)); });
+            any = true;
+        }
+        if any { self.draw_appimages(); self.appimg_spin(); }
+    }
+
+    /// the jobs' spinner turning while any is working
+    fn appimg_spin(&mut self) {
+        let working = self.appimg_win.as_ref().is_some_and(|w| w.st.jobs.iter().any(|j| j.state == 0));
+        if !working { return; }
+        let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(120)), |_, _, app: &mut App| { app.draw_appimages(); app.appimg_spin(); TimeoutAction::Drop });
+    }
+
+    /// one set up (or not): its row says so, and the list has it now
+    fn appimg_done(&mut self, file: String, v: serde_json::Value) {
+        let ok = v["ok"].as_bool() == Some(true);
+        if ok { sounds::play("done"); } else { sounds::play("error"); }
+        if let Some(w) = &mut self.appimg_win {
+            if let Some(j) = w.st.jobs.iter_mut().find(|j| j.file == file) {
+                j.state = if ok { 1 } else { 2 };
+                if let Some(n) = v["name"].as_str().filter(|n| !n.is_empty()) { j.name = n.to_string(); }
+                if let Some(f) = v["file"].as_str() { j.file = f.to_string(); }
+                j.error = v["error"].as_str().unwrap_or("it couldn't be set up").to_string();
+            }
+            w.st.items = appimages::list();
+        }
+        pages::software_load();
+        self.draw_appimages();
+    }
+
     fn press_appimages(&mut self, hit: appimages::Hit) {
         use appimages::Hit::*;
         let Some(w) = &mut self.appimg_win else { return };
+        let run = |file: &str| { let _ = std::process::Command::new("setsid").arg("-f").arg(file).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn(); };
         match hit {
             Close => { self.close_appimages(); return; }
             Folder => { let f = appimages::folder(); let _ = std::fs::create_dir_all(&f); let _ = std::process::Command::new("xdg-open").arg(&f).spawn(); }
-            Sync => { appimages::sync(); w.st.items = appimages::list(); }
-            Remove(i) => { w.st.confirm = Some(i); }
-            Keep => { if let Some(i) = w.st.confirm.take() { if let Some(it) = w.st.items.get(i) { appimages::remove(&it.file, false); } w.st.items = appimages::list(); } }
-            Delete(i) => { w.st.confirm = None; if let Some(it) = w.st.items.get(i) { appimages::remove(&it.file, true); } w.st.items = appimages::list(); }
+            KeepFiles => { settings::write("software.appimagesKeep", (!appimages::keep_files()).into()); }
+            Run(i) => { if let Some(it) = w.st.items.get(i) { sounds::play("launch"); run(&it.file); } }
+            OpenJob(k) => { if let Some(j) = w.st.jobs.get(k) { sounds::play("launch"); run(&j.file); } }
+            Add(i) => { if let Some(f) = w.st.items.get(i).map(|it| it.file.clone()) { self.add_appimages_keep(vec![f], true); return; } }
+            Remove(i) => { if let Some(it) = w.st.items.get(i) { appimages::remove(&it.file, false); } w.st.items = appimages::list(); }
+            // (twice: the first press asks, for 4 seconds)
+            Delete(i) => {
+                if w.st.confirm.is_some_and(|(k, t)| k == i && t.elapsed().as_secs() < 4) {
+                    w.st.confirm = None;
+                    if let Some(it) = w.st.items.get(i) { appimages::remove(&it.file, true); }
+                    w.st.items = appimages::list();
+                } else {
+                    w.st.confirm = Some((i, Instant::now()));
+                    let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(4050)), |_, _, app: &mut App| { app.draw_appimages(); TimeoutAction::Drop });
+                }
+            }
         }
         self.draw_appimages();
     }
@@ -5144,7 +5219,7 @@ impl App {
                 return;
             }
             prefs::Do::Write("ai:run", value) => { if let Some(f) = value.as_str() { let _ = std::process::Command::new(f).spawn(); } return; }
-            prefs::Do::Write("ai:add", value) => { if let Some(f) = value.as_str() { appimages::add(f); } pages::software_load(); return; }
+            prefs::Do::Write("ai:add", value) => { if let Some(f) = value.as_str() { appimages::add(f, true); } pages::software_load(); return; }
             prefs::Do::Write("ai:remove", value) => { if let Some(f) = value.as_str() { appimages::remove(f, false); } pages::software_load(); return; }
             // (a sound pack picked: heard at once, the style's own sounds off then)
             prefs::Do::Write("snd:pack", value) => {
@@ -7089,6 +7164,7 @@ impl SeatHandler for App {
     fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
     fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat, cap: Capability) {
         if self.seat.is_none() { self.seat = Some(seat.clone()); self.setup_idle(); }
+        if self.data_dev.is_none() { if let Some(m) = &self.ddm { self.data_dev = Some(m.get_data_device(qh, &seat)); } }
         if cap == Capability::Pointer && self.pointer.is_none() {
             self.pointer = self.seats.get_pointer(qh, &seat).ok();
             if let Some(p) = &self.pointer { self.rel_ptr = self.rel.get_relative_pointer(p, qh).ok(); }
@@ -7832,6 +7908,63 @@ fn sleep_watch(tx: channel::Sender<()>, locked: std::sync::mpsc::Receiver<()>) {
         }
     }
     drop(hold);
+}
+
+// ── drag and drop: AppImages dropped on their window (text/uri-list) ──
+use smithay_client_toolkit::data_device_manager::{data_device::DataDeviceHandler, data_offer::{DataOfferHandler, DragOffer}};
+use smithay_client_toolkit::reexports::client::protocol::{wl_data_device, wl_data_device_manager::DndAction};
+impl DataDeviceHandler for App {
+    fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, dev: &wl_data_device::WlDataDevice, _: f64, _: f64, surface: &wl_surface::WlSurface) {
+        let Some(offer) = self.data_dev.as_ref().filter(|d| d.inner() == dev).and_then(|d| d.data().drag_offer()) else { return };
+        let on_win = self.appimg_win.as_ref().is_some_and(|w| w.p.layer.wl_surface() == surface && w.p.closing.is_none());
+        let files = offer.with_mime_types(|m| m.iter().any(|t| t == "text/uri-list"));
+        if on_win && files {
+            offer.accept_mime_type(offer.serial, Some("text/uri-list".into()));
+            offer.set_actions(DndAction::Copy | DndAction::Move, DndAction::Copy);
+            if let Some(w) = &mut self.appimg_win { w.st.drop_hover = true; }
+            self.draw_appimages();
+        } else {
+            offer.accept_mime_type(offer.serial, None);
+            offer.set_actions(DndAction::empty(), DndAction::empty());
+        }
+    }
+    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_data_device::WlDataDevice) {
+        if let Some(w) = &mut self.appimg_win { if w.st.drop_hover { w.st.drop_hover = false; self.draw_appimages(); } }
+    }
+    fn motion(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_data_device::WlDataDevice, _: f64, _: f64) {}
+    fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_data_device::WlDataDevice) {}
+    fn drop_performed(&mut self, conn: &Connection, _: &QueueHandle<Self>, dev: &wl_data_device::WlDataDevice) {
+        if let Some(w) = &mut self.appimg_win { w.st.drop_hover = false; }
+        let Some(offer) = self.data_dev.as_ref().filter(|d| d.inner() == dev).and_then(|d| d.data().drag_offer()) else { return };
+        let on_win = self.appimg_win.as_ref().is_some_and(|w| w.p.layer.wl_surface() == &offer.surface);
+        if !on_win { return; }
+        // (what was dropped, read off the pipe on a thread: the other app writes it once asked)
+        if let Ok(pipe) = offer.receive("text/uri-list".into()) {
+            let _ = conn.flush();
+            use std::os::unix::io::{AsRawFd, FromRawFd};
+            let fd = unsafe { libc::dup(pipe.as_raw_fd()) };
+            drop(pipe);
+            if fd >= 0 {
+                let tx = self.drop_tx.clone();
+                std::thread::spawn(move || {
+                    use std::io::Read;
+                    let mut f = unsafe { std::fs::File::from_raw_fd(fd) };
+                    let mut text = String::new();
+                    let _ = f.read_to_string(&mut text);
+                    if let Some(tx) = tx { let _ = tx.send(text); }
+                });
+            }
+        }
+        offer.finish();
+        offer.destroy();
+        self.draw_appimages();
+    }
+}
+impl DataOfferHandler for App {
+    fn source_actions(&mut self, _: &Connection, _: &QueueHandle<Self>, offer: &mut DragOffer, _: DndAction) {
+        if self.appimg_win.as_ref().is_some_and(|w| w.p.layer.wl_surface() == &offer.surface) { offer.set_actions(DndAction::Copy | DndAction::Move, DndAction::Copy); }
+    }
+    fn selected_action(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &mut DragOffer, _: DndAction) {}
 }
 
 impl ShmHandler for App {

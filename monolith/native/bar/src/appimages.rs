@@ -1,7 +1,8 @@
 //! AppImages (Mod+I), as the shell's core/AppImages.qml and apps/AppImagesWindow.qml: the folder
 //! (software.appimages, ~/Appimages) watched, and an AppImage put there set up like an installed app
 //! (its entry in the launcher and the dock, its icon: scripts/appimages.py sync); a window listing
-//! them, each with Remove (its entry taken away; the file kept, or deleted too).
+//! them, each to run, add to your apps, take out of them or delete; an AppImage dropped on the
+//! window (from the file manager, the browser's downloads) is set up the same way.
 
 use std::io::{BufRead, BufReader};
 use std::os::unix::process::CommandExt;
@@ -15,7 +16,7 @@ use crate::cc::glyph_f;
 use crate::draw::Painter;
 
 pub const W: u32 = 760;
-pub const H: u32 = 640;
+pub const H: u32 = 680;
 
 fn settings() -> Value { crate::prefs::load() }
 
@@ -78,19 +79,26 @@ pub fn watch() {
 }
 
 #[derive(Clone, Debug)]
-pub struct Item { pub file: String, pub name: String, pub comment: String, pub added: bool, pub size: u64 }
+pub struct Item { pub file: String, pub name: String, pub comment: String, pub icon: String, pub added: bool, pub in_folder: bool, pub size: u64 }
 
 pub fn list() -> Vec<Item> {
     let Some(out) = run(&["list", &folder()]) else { return Vec::new() };
     let v: Value = serde_json::from_slice(&out).unwrap_or_default();
     v["items"].as_array().into_iter().flatten().filter_map(|i| Some(Item {
         file: i["file"].as_str()?.to_string(), name: i["name"].as_str().unwrap_or("").to_string(), comment: i["comment"].as_str().unwrap_or("").to_string(),
-        added: i["added"].as_bool() == Some(true), size: i["size"].as_u64().unwrap_or(0),
+        icon: i["icon"].as_str().unwrap_or("").to_string(), added: i["added"].as_bool() == Some(true), in_folder: i["inFolder"].as_bool() != Some(false), size: i["size"].as_u64().unwrap_or(0),
     })).collect()
 }
 
-/// one set up like an installed app (kept where it is)
-pub fn add(file: &str) -> bool { run(&["add", file, &folder(), "--keep"]).is_some() }
+/// one set up like an installed app: moved into the folder, or (`keep`) left where it is. The
+/// helper's answer: {ok, file, name} or {ok: false, error}
+pub fn add(file: &str, keep: bool) -> Value {
+    let f = folder();
+    let _ = std::fs::create_dir_all(&f);
+    let mut a = vec!["add", f.as_str(), file];
+    if keep { a.push("--keep"); }
+    match run(&a) { Some(out) => serde_json::from_slice(&out).unwrap_or_default(), None => serde_json::json!({ "ok": false, "error": "It couldn't be set up" }) }
+}
 
 /// its entry away (`delete`: the file too)
 pub fn remove(file: &str, delete: bool) -> bool {
@@ -99,90 +107,215 @@ pub fn remove(file: &str, delete: bool) -> bool {
     run(&a).is_some()
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Hit { Close, Folder, Remove(usize), Delete(usize), Keep, Sync }
+/// the files in a drop (text/uri-list): the local ones, as paths
+pub fn dropped(uris: &str) -> Vec<String> {
+    let unescape = |s: &str| -> String {
+        let b = s.as_bytes();
+        let mut out = Vec::with_capacity(b.len());
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] == b'%' && i + 2 < b.len() {
+                if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) { out.push(v); i += 3; continue; }
+            }
+            out.push(b[i]);
+            i += 1;
+        }
+        String::from_utf8_lossy(&out).to_string()
+    };
+    uris.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|l| l.strip_prefix("file://")).map(|r| unescape(r.strip_prefix("localhost").unwrap_or(r))).collect()
+}
 
-pub struct State { pub items: Vec<Item>, pub scroll: f32, pub max_scroll: f32, pub confirm: Option<usize>, pub hover: Option<Hit> }
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Hit { Close, Folder, KeepFiles, Run(usize), Add(usize), Remove(usize), Delete(usize), OpenJob(usize) }
+
+/// one being set up: its name, its file, working / done / failed, and why it failed
+#[derive(Clone, Debug)]
+pub struct Job { pub name: String, pub file: String, pub state: u8, pub error: String }
+
+pub struct State {
+    pub items: Vec<Item>, pub scroll: f32, pub max_scroll: f32,
+    /// the row whose Delete was pressed once ("Delete the file?"), and when
+    pub confirm: Option<(usize, std::time::Instant)>,
+    pub hover: Option<Hit>,
+    /// something being dragged over the window, and what's being set up
+    pub drop_hover: bool, pub jobs: Vec<Job>,
+    pub icons: Option<crate::icons::Icons>,
+}
+
+impl State {
+    pub fn new() -> State { State { items: list(), scroll: 0.0, max_scroll: 0.0, confirm: None, hover: None, drop_hover: false, jobs: Vec::new(), icons: None } }
+}
 
 fn alpha(c: tiny_skia::Color, a: f32) -> tiny_skia::Color { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
+
+/// leave dropped files where they are (software.appimagesKeep)
+pub fn keep_files() -> bool { settings()["software"]["appimagesKeep"].as_bool() == Some(true) }
 
 pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progress: f32, st: &mut State) -> Vec<(f32, f32, f32, f32, Hit)> {
     canvas.fill(0);
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
     let (wl, hl) = (w as f32 / s, h as f32 / s);
-    let c = &p.colors;
+    let c = p.colors.clone();
     let (text, sub, accent) = (c.text, c.m("on_surface_variant", (160, 160, 160), 1.0), c.accent);
+    let container = c.m("surface_container", (5, 5, 5), 1.0);
     let high = c.m("surface_container_high", (26, 26, 26), 1.0);
     let highest = c.m("surface_container_highest", (42, 42, 42), 1.0);
     let danger = c.m("error", (255, 180, 171), 1.0);
-    let hair = c.hair;
-    let (card, frame, on_primary) = (c.card(), c.frame(), c.m("on_primary", (0, 0, 0), 1.0));
+    let (frame, on_primary) = (c.m("surface", (19, 19, 24), 1.0), c.m("on_primary", (0, 0, 0), 1.0));
     let mut hits = Vec::new();
-    Painter::pill(&mut pm, 0.0, 0.0, wl * s, hl * s, 22.0 * s, hair);
+    Painter::pill(&mut pm, 0.0, 0.0, wl * s, hl * s, 22.0 * s, c.hair);
     crate::notify::clear_inside(&mut pm, s, s, (wl - 2.0) * s, (hl - 2.0) * s, 21.0 * s);
     Painter::pill(&mut pm, s, s, (wl - 2.0) * s, (hl - 2.0) * s, 21.0 * s, frame);
+    let m = 18.0;
     // the header
-    Painter::pill(&mut pm, 18.0 * s, 18.0 * s, 44.0 * s, 44.0 * s, 13.0 * s, accent);
-    glyph_f(p, &mut pm, "deployed_code", 40.0, 40.0, 24.0, on_primary, s, true);
-    p.text_k(&mut pm, "AppImages", 74.0 * s, 32.0 * s, 18.0 * s, text, 5);
+    Painter::pill(&mut pm, m * s, m * s, 44.0 * s, 44.0 * s, 22.0 * s, accent);
+    glyph_f(p, &mut pm, "deployed_code", m + 22.0, m + 22.0, 24.0, on_primary, s, true);
+    p.text_k(&mut pm, "AppImages", (m + 56.0) * s, (m + 12.0) * s, 20.0 * s, text, 5);
     let home = std::env::var("HOME").unwrap_or_default();
     let fol = folder().replacen(&home, "~", 1);
-    p.text_k(&mut pm, &format!("Put one in {fol} and it's set up like an installed app: in the launcher and the dock"), 74.0 * s, 52.0 * s, 11.5 * s, sub, 0);
+    p.text_k(&mut pm, &format!("Drop one here and it's ready to go: in {fol}, in the launcher and the dock, with its own icon"), (m + 56.0) * s, (m + 33.0) * s, 11.5 * s, sub, 0);
     glyph_f(p, &mut pm, "close", wl - 34.0, 34.0, 22.0, if st.hover == Some(Hit::Close) { text } else { sub }, s, false);
     hits.push((wl - 52.0, 16.0, 36.0, 36.0, Hit::Close));
-    // the folder: open it, look again
-    let y = 80.0;
-    Painter::pill(&mut pm, 18.0 * s, y * s, (wl - 36.0) * s, 56.0 * s, 14.0 * s, high);
-    glyph_f(p, &mut pm, "folder_open", 44.0, y + 28.0, 20.0, text, s, false);
-    p.text_k(&mut pm, "Drop AppImages into the folder", 68.0 * s, (y + 20.0) * s, 13.5 * s, text, 0);
-    p.text_k(&mut pm, "They're added a moment later; one that's already set up stays as it is", 68.0 * s, (y + 38.0) * s, 11.0 * s, sub, 0);
-    let mut bx = wl - 18.0 - 16.0;
-    for (label, hit) in [("Open the folder", Hit::Folder), ("Look again", Hit::Sync)] {
-        let bw = p.width(label, 12.5 * s) / s + 32.0;
-        bx -= bw;
-        Painter::pill(&mut pm, bx * s, (y + 11.0) * s, bw * s, 34.0 * s, 10.0 * s, if st.hover == Some(hit) { text } else { highest });
-        p.text_k(&mut pm, label, (bx + 16.0) * s, (y + 28.0) * s, 12.5 * s, if st.hover == Some(hit) { card } else { text }, 0);
-        hits.push((bx, y + 11.0, bw, 34.0, hit));
-        bx -= 8.0;
+    // the drop zone: a dashed outline, lit while something's dragged over it
+    let (zx, zy, zw, zh) = (m, m + 44.0 + 14.0, wl - 2.0 * m, 170.0);
+    let on = st.drop_hover;
+    let zr = crate::draw::theme_corner(170.0, 14.0);
+    crate::draw::capped(zr * s, || Painter::pill(&mut pm, zx * s, zy * s, zw * s, zh * s, zh / 2.0 * s, if on { alpha(accent, 0.14) } else { container }));
+    {
+        // (the outline: 2 px, dashes of 8 with gaps of 7 along a rounded rectangle; solid when lit)
+        let r = if crate::draw::look().square { 0.0 } else { zr };
+        let mut pb = tiny_skia::PathBuilder::new();
+        if let Some(rr) = tiny_skia::Rect::from_xywh((zx + 1.0) * s, (zy + 1.0) * s, (zw - 2.0) * s, (zh - 2.0) * s) {
+            let k = 0.5523;
+            let (x0, y0, x1, y1, rr_) = (rr.left(), rr.top(), rr.right(), rr.bottom(), r * s);
+            pb.move_to(x0 + rr_, y0);
+            pb.line_to(x1 - rr_, y0); pb.cubic_to(x1 - rr_ + rr_ * k, y0, x1, y0 + rr_ - rr_ * k, x1, y0 + rr_);
+            pb.line_to(x1, y1 - rr_); pb.cubic_to(x1, y1 - rr_ + rr_ * k, x1 - rr_ + rr_ * k, y1, x1 - rr_, y1);
+            pb.line_to(x0 + rr_, y1); pb.cubic_to(x0 + rr_ - rr_ * k, y1, x0, y1 - rr_ + rr_ * k, x0, y1 - rr_);
+            pb.line_to(x0, y0 + rr_); pb.cubic_to(x0, y0 + rr_ - rr_ * k, x0 + rr_ - rr_ * k, y0, x0 + rr_, y0);
+            pb.close();
+        }
+        if let Some(path) = pb.finish() {
+            let mut paint = tiny_skia::Paint::default();
+            paint.set_color(if on { accent } else { alpha(text, 0.35) });
+            paint.anti_alias = true;
+            let stroke = tiny_skia::Stroke { width: 2.0 * s, dash: if on { None } else { tiny_skia::StrokeDash::new(vec![8.0 * s, 7.0 * s], 0.0) }, ..Default::default() };
+            pm.stroke_path(&path, &paint, &stroke, tiny_skia::Transform::identity(), None);
+        }
     }
-    // the list
-    let top = y + 70.0;
-    let bottom = hl - 18.0;
-    p.text_k(&mut pm, &format!("{} {}", st.items.len(), if st.items.len() == 1 { "AppImage" } else { "AppImages" }), 24.0 * s, (top + 8.0) * s, 12.0 * s, sub, 0);
-    let mut ry = top + 24.0 - st.scroll;
+    let cx = zx + zw / 2.0;
+    glyph_f(p, &mut pm, if on { "download" } else { "upload_file" }, cx, zy + 50.0, if on { 52.0 } else { 46.0 }, if on { accent } else { sub }, s, on);
+    let t1 = if on { "Let go to set it up" } else { "Drop AppImages here" };
+    let tw = p.width_k(t1, 16.0 * s, 5) / s;
+    p.text_k(&mut pm, t1, (cx - tw / 2.0) * s, (zy + 100.0) * s, 16.0 * s, text, 5);
+    let t2 = "from your file manager, the browser's downloads, anywhere";
+    let tw = p.width_k(t2, 11.5 * s, 0) / s;
+    p.text_k(&mut pm, t2, (cx - tw / 2.0) * s, (zy + 124.0) * s, 11.5 * s, sub, 0);
+    // leave dropped files where they are
+    let ky = zy + zh + 12.0;
+    let keep = keep_files();
+    let (tx, ty) = (m, ky);
+    Painter::pill(&mut pm, tx * s, ty * s, 52.0 * s, 32.0 * s, 16.0 * s, if keep { accent } else { highest });
+    let d = if keep { 24.0 } else { 16.0 };
+    Painter::pill(&mut pm, (tx + if keep { 52.0 - d - 4.0 } else { 8.0 }) * s, (ty + 16.0 - d / 2.0) * s, d * s, d * s, d / 2.0 * s, if keep { on_primary } else { sub });
+    p.text_k(&mut pm, "Leave dropped files where they are (don't move them into the folder)", (tx + 64.0) * s, (ty + 16.0) * s, 11.5 * s, text, 0);
+    hits.push((tx, ty, 52.0, 32.0, Hit::KeepFiles));
+    // what's being set up
+    let mut y = ky + 32.0 + 12.0;
+    for (k, j) in st.jobs.iter().enumerate() {
+        let col = match j.state { 2 => alpha(danger, 0.14), 1 => alpha(accent, 0.12), _ => high };
+        Painter::pill(&mut pm, m * s, y * s, (wl - 2.0 * m) * s, 50.0 * s, 14.0 * s, col);
+        let g = match j.state { 0 => "progress_activity", 1 => "check_circle", _ => "error" };
+        glyph_f(p, &mut pm, g, m + 25.0, y + 25.0, 22.0, if j.state == 2 { danger } else { accent }, s, j.state != 0);
+        let say = match j.state { 0 => format!("Setting up {}…", j.name), 1 => format!("{} is in your apps", j.name), _ => format!("{}: {}", j.name, j.error) };
+        p.text_k(&mut pm, &crate::secure::cap(say, 80), (m + 48.0) * s, (y + 25.0) * s, 13.0 * s, text, 5);
+        if j.state == 1 {
+            let bw = 80.0;
+            let bx = wl - m - 12.0 - bw;
+            Painter::pill(&mut pm, bx * s, (y + 8.0) * s, bw * s, 34.0 * s, 10.0 * s, if st.hover == Some(Hit::OpenJob(k)) { highest } else { high });
+            let lw = p.width_k("Open", 12.5 * s, 0) / s;
+            p.text_k(&mut pm, "Open", (bx + (bw - lw) / 2.0) * s, (y + 25.0) * s, 12.5 * s, text, 0);
+            hits.push((bx, y + 8.0, bw, 34.0, Hit::OpenJob(k)));
+        }
+        y += 56.0;
+    }
+    // every AppImage
+    let head = y + 4.0;
+    p.text_k(&mut pm, "Your AppImages", (m + 4.0) * s, (head + 17.0) * s, 11.5 * s, sub, 0);
+    let fl = "Open folder";
+    let fw = p.width_k(fl, 12.5 * s, 0) / s + 30.0 + 20.0;
+    let fx = wl - m - fw;
+    Painter::pill(&mut pm, fx * s, head * s, fw * s, 34.0 * s, 10.0 * s, if st.hover == Some(Hit::Folder) { highest } else { high });
+    glyph_f(p, &mut pm, "folder_open", fx + 22.0, head + 17.0, 18.0, text, s, false);
+    p.text_k(&mut pm, fl, (fx + 38.0) * s, (head + 17.0) * s, 12.5 * s, text, 0);
+    hits.push((fx, head, fw, 34.0, Hit::Folder));
+    let count = format!("{} {}", st.items.len(), if st.items.len() == 1 { "app" } else { "apps" });
+    let cw = p.width_k(&count, 11.5 * s, 0) / s;
+    p.text_k(&mut pm, &count, (fx - 12.0 - cw) * s, (head + 17.0) * s, 11.5 * s, sub, 0);
+    let top = head + 34.0 + 8.0;
+    let bottom = hl - m;
+    // (the rows in a layer cut to the list, so one half scrolled away is cut cleanly)
+    let Some(mut layer) = tiny_skia::Pixmap::new(w, h) else { return hits };
+    let mut ry = top - st.scroll;
     let items = st.items.clone();
-    for (i, it) in items.iter().enumerate() {
-        let rh = 60.0;
-        if ry + rh > top + 20.0 && ry < bottom {
-            Painter::pill(&mut pm, 18.0 * s, ry * s, (wl - 36.0) * s, rh * s, 14.0 * s, card);
-            glyph_f(p, &mut pm, if it.added { "check_circle" } else { "pending" }, 44.0, ry + rh / 2.0, 20.0, if it.added { accent } else { sub }, s, it.added);
-            p.text_k(&mut pm, &crate::secure::cap(it.name.clone(), 40), 68.0 * s, (ry + 21.0) * s, 13.5 * s, text, 5);
-            let meta = format!("{} · {:.0} MB", if it.comment.is_empty() { std::path::Path::new(&it.file).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default() } else { crate::secure::cap(it.comment.clone(), 60) }, it.size as f64 / 1e6);
-            p.text_k(&mut pm, &meta, 68.0 * s, (ry + 40.0) * s, 11.0 * s, sub, 0);
-            if st.confirm == Some(i) {
-                // (remove it: the entry only, or the file too)
-                let mut bx = wl - 18.0 - 14.0;
-                for (label, hit, col) in [("Delete the file too", Hit::Delete(i), danger), ("Keep the file", Hit::Keep, highest)] {
-                    let bw = p.width(label, 12.0 * s) / s + 28.0;
+    if st.icons.is_none() { st.icons = Some(crate::icons::Icons::new(&c.text_hex)); }
+    {
+        let mut lm = layer.as_mut();
+        if items.is_empty() { p.text_k(&mut lm, "None yet. Drop one above.", (m + 4.0) * s, (top + 20.0) * s, 13.0 * s, sub, 0); }
+        for (i, it) in items.iter().enumerate() {
+            let rh = 62.0;
+            if ry + rh > top && ry < bottom {
+                let hov = st.hover.is_some_and(|hh| matches!(hh, Hit::Run(k) | Hit::Add(k) | Hit::Remove(k) | Hit::Delete(k) if k == i));
+                crate::draw::capped(crate::draw::theme_corner(62.0, 10.0) * s, || Painter::pill(&mut lm, m * s, ry * s, (wl - 2.0 * m) * s, rh * s, rh / 2.0 * s, if hov { high } else { container }));
+                // its icon (the app's own, from its entry), else a plain one
+                let isz = (38.0 * s).round() as u32;
+                let icons = st.icons.as_mut().expect("icons");
+                let name = if !it.icon.is_empty() && icons.get(&it.icon, isz).is_some() { it.icon.as_str() } else { "application-x-executable" };
+                let pic = icons.get(name, isz);
+                if let Some(pic) = pic { crate::draw::blit_over(&mut lm, pic, ((m + 12.0) * s).round() as i32, ((ry + (rh - 38.0) / 2.0) * s).round() as i32, None); }
+                else { glyph_f(p, &mut lm, "deployed_code", m + 31.0, ry + rh / 2.0, 26.0, sub, s, false); }
+                // its buttons, from the right: Delete, Add to apps / Remove, Run
+                let mut bx = wl - m - 10.0;
+                let confirming = st.confirm.is_some_and(|(k, t)| k == i && t.elapsed().as_secs() < 4);
+                let mut btns: Vec<(String, &str, Hit, bool)> = Vec::new();
+                btns.push((if confirming { "Delete the file?".into() } else { "Delete".into() }, "delete", Hit::Delete(i), false));
+                if it.added { btns.push(("Remove".into(), "", Hit::Remove(i), false)); } else { btns.push(("Add to apps".into(), "", Hit::Add(i), true)); }
+                btns.push(("Run".into(), "play_arrow", Hit::Run(i), false));
+                for (label, ic, hit, primary) in btns {
+                    let lw = p.width_k(&label, 12.5 * s, 0) / s;
+                    let bw = lw + 32.0 + if ic.is_empty() { 0.0 } else { 24.0 };
                     bx -= bw;
-                    Painter::pill(&mut pm, bx * s, (ry + 13.0) * s, bw * s, 34.0 * s, 10.0 * s, if st.hover == Some(hit) { alpha(col, 0.8) } else { col });
-                    p.text_k(&mut pm, label, (bx + 14.0) * s, (ry + 30.0) * s, 12.0 * s, if col == danger { card } else { text }, 0);
-                    hits.push((bx, ry + 13.0, bw, 34.0, hit));
+                    let lit = st.hover == Some(hit);
+                    let (bg, fg) = if primary { (if lit { alpha(accent, 0.85) } else { accent }, on_primary) } else if matches!(hit, Hit::Delete(_)) && confirming { (alpha(danger, if lit { 0.3 } else { 0.2 }), danger) } else { (if lit { highest } else { high }, text) };
+                    Painter::pill(&mut lm, bx * s, (ry + 14.0) * s, bw * s, 34.0 * s, 10.0 * s, bg);
+                    let mut lx = bx + 16.0;
+                    if !ic.is_empty() { glyph_f(p, &mut lm, ic, lx + 9.0, ry + 31.0, 18.0, fg, s, false); lx += 24.0; }
+                    p.text_k(&mut lm, &label, lx * s, (ry + 31.0) * s, 12.5 * s, fg, 0);
+                    let (t0, b0) = ((ry + 14.0).max(top), (ry + 48.0).min(bottom));
+                    if b0 > t0 { hits.push((bx, t0, bw, b0 - t0, hit)); }
                     bx -= 8.0;
                 }
-            } else {
-                let bw = 92.0;
-                let bx = wl - 18.0 - 14.0 - bw;
-                Painter::pill(&mut pm, bx * s, (ry + 13.0) * s, bw * s, 34.0 * s, 10.0 * s, if st.hover == Some(Hit::Remove(i)) { highest } else { high });
-                p.text_k(&mut pm, "Remove", (bx + 20.0) * s, (ry + 30.0) * s, 12.5 * s, text, 0);
-                hits.push((bx, ry + 13.0, bw, 34.0, Hit::Remove(i)));
+                // its name, and how big it is, whether it's in your apps, where it is
+                let room = (bx - (m + 62.0) - 8.0) * s;
+                let cut = |p: &mut Painter, t: &str, px: f32, k: u8| { let mut t = t.to_string(); while t.chars().count() > 2 && p.width_k(&t, px, k) > room { t.pop(); t.pop(); t.push('…'); } t };
+                let name = cut(p, &it.name, 13.5 * s, 5);
+                p.text_k(&mut lm, &name, (m + 62.0) * s, (ry + 22.0) * s, 13.5 * s, text, 5);
+                let mut meta = format!("{:.0} MB", it.size as f64 / 1_048_576.0);
+                if !it.added { meta.push_str("  ·  not in your apps yet"); }
+                if !it.in_folder { meta.push_str(&format!("  ·  {}", it.file.replacen(&home, "~", 1))); }
+                let meta = cut(p, &meta, 11.0 * s, 0);
+                p.text_k(&mut lm, &meta, (m + 62.0) * s, (ry + 41.0) * s, 11.0 * s, sub, 0);
             }
+            ry += rh + 6.0;
         }
-        ry += rh + 6.0;
     }
-    if items.is_empty() { p.text_k(&mut pm, "None yet: put an AppImage in the folder", 24.0 * s, (top + 50.0) * s, 13.0 * s, sub, 0); }
+    let mut mask = tiny_skia::Mask::new(w, h);
+    if let (Some(mk), Some(r)) = (&mut mask, tiny_skia::Rect::from_xywh(0.0, top * s, w as f32, (bottom - top).max(1.0) * s)) {
+        mk.fill_path(&tiny_skia::PathBuilder::from_rect(r), tiny_skia::FillRule::Winding, false, tiny_skia::Transform::identity());
+    }
+    pm.draw_pixmap(0, 0, layer.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), mask.as_ref());
     st.max_scroll = (ry + st.scroll - bottom).max(0.0);
-    hits.retain(|h| h.1 < top + 20.0 || (h.1 + h.3 > top + 20.0 && h.1 < bottom));
     if progress < 0.999 {
         let k = (progress.clamp(0.0, 1.0) * 255.0) as u32;
         for b in pm.data_mut().iter_mut() { *b = (*b as u32 * k / 255) as u8; }
