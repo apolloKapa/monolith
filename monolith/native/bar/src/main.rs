@@ -4958,7 +4958,16 @@ impl App {
         if self.appimg_win.as_ref().is_some_and(|w| w.p.closing.is_none()) { self.close_appimages(); return; }
         if let Some(w) = &mut self.appimg_win { w.p.gone(); }
         self.close_hub(); self.close_launcher(); self.close_settings();
-        let p = self.make_panel(output, "monolith-native-appimages", Layer::Overlay, Anchor::empty(), (appimages::W, appimages::H), (0, 0), KeyboardInteractivity::OnDemand);
+        // (in the middle, or where you dragged it to: menus.moved.appimages)
+        let screen = self.bars.iter().find(|b| &b.output == output).map(|b| b.wall.size).unwrap_or((0, 0));
+        let p = if screen.0 > 0 {
+            let p = self.make_panel(output, "monolith-native-appimages", Layer::Overlay, Anchor::TOP | Anchor::LEFT, (appimages::W, appimages::H), (0, 0), KeyboardInteractivity::OnDemand);
+            p.layer.set_exclusive_zone(-1);
+            let (top, left) = menu_place(screen, (appimages::W, appimages::H), "appimages", (0, 0));
+            p.layer.set_margin(top, 0, 0, left);
+            p.layer.commit();
+            p
+        } else { self.make_panel(output, "monolith-native-appimages", Layer::Overlay, Anchor::empty(), (appimages::W, appimages::H), (0, 0), KeyboardInteractivity::OnDemand) };
         self.appimg_win = Some(AppImgWin { p, st: appimages::State::new(), hits: Vec::new() });
     }
 
@@ -8347,7 +8356,11 @@ impl PointerHandler for App {
                             else { self.press_settings(h); }
                         }
                     }
-                    else if on_appimg { if let Some(h) = self.appimages_hit(x, y) { self.press_appimages(h); } }
+                    else if on_appimg {
+                        if let Some(h) = self.appimages_hit(x, y) { self.press_appimages(h); }
+                        // (its header, off its buttons: held to move it, like a window's title bar)
+                        else if y < 76.0 { self.start_move(&id); }
+                    }
                     else if on_picker { if let Some(h) = tile_at(self) { self.picker_press(h, false); } }
                     else if on_menu {
                         if let Some(i) = self.menu_row(y) {
@@ -9069,6 +9082,9 @@ impl App {
             let page = match l.kind { launcher::Kind::Clipboard => "clipboard", launcher::Kind::Emoji => "emoji", launcher::Kind::Keys => "keys", launcher::Kind::Windows => "windows", launcher::Kind::Power => "power", _ => "search" };
             return Some((2, page.into(), l.p.layer.clone(), l.p.size, screen_of(&l.p.output), (0, 0)));
         }
+        if let Some(w) = self.appimg_win.as_ref().filter(|w| w.p.layer.wl_surface().id() == *id && w.p.closing.is_none()) {
+            return Some((3, "appimages".into(), w.p.layer.clone(), w.p.size, screen_of(&w.p.output), (0, 0)));
+        }
         None
     }
 
@@ -9083,6 +9099,7 @@ impl App {
         let found = match which {
             0 => self.hub.as_ref().map(|h| (h.p.layer.clone(), h.p.size, h.p.output.clone())),
             1 => self.settings_win.as_ref().map(|w| (w.p.layer.clone(), w.p.size, w.p.output.clone())),
+            3 => self.appimg_win.as_ref().map(|w| (w.p.layer.clone(), w.p.size, w.p.output.clone())),
             _ => self.launcher.as_ref().map(|l| (l.p.layer.clone(), l.p.size, l.p.output.clone())),
         };
         let Some((layer, size, out)) = found else { self.moving = None; return };
@@ -9092,6 +9109,14 @@ impl App {
         layer.set_margin(nt, 0, 0, nl);
         layer.commit();
         self.moving = Some((which, page, (sx, sy), (l0, t0), (nl, nt), true));
+    }
+
+    /// a panel held to move: it follows the pointer's own movement from where it is
+    fn start_move(&mut self, id: &wayland_client::backend::ObjectId) {
+        let Some((which, page, _, size, screen, nudge)) = self.movable(id) else { return };
+        if screen.0 == 0 { return; }
+        let (top, left) = menu_place(screen, size, &page, nudge);
+        self.moving = Some((which, page, (0.0, 0.0), (left, top), (left, top), false));
     }
 
     fn menu_move(&mut self, e: &PointerEvent) -> bool {
@@ -9109,10 +9134,9 @@ impl App {
                     self.move_last = None;
                     return true;
                 }
-                self.move_last = Some((page.clone(), Instant::now()));
-                let (top, left) = menu_place(screen, size, &page, nudge);
-                let _ = (x, y);
-                self.moving = Some((which, page, (0.0, 0.0), (left, top), (left, top), false));
+                let _ = (x, y, layer, which, nudge);
+                self.move_last = Some((page, Instant::now()));
+                self.start_move(&id);
                 true
             }
             PointerEventKind::Motion { .. } if self.moving.is_some() => true,
