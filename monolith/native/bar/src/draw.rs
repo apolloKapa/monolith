@@ -367,18 +367,36 @@ pub fn menu_timing() -> (f32, f32) {
 
 /// (animations on, how long a change's fade takes in ms): from the settings, read again when
 /// the file changes (asked every frame by what's moving)
-fn anim_prefs() -> (bool, f32) {
+fn anim_prefs() -> (bool, f32, f32) {
     use std::sync::Mutex;
-    static C: Mutex<(Option<std::time::SystemTime>, bool, f32, bool)> = Mutex::new((None, true, 140.0, false));
+    static C: Mutex<(Option<std::time::SystemTime>, bool, f32, bool, f32)> = Mutex::new((None, true, 140.0, false, 1.0));
     let path = format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default());
     let t = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
     let mut c = C.lock().unwrap_or_else(|e| e.into_inner());
     if !c.3 || c.0 != t {
         let v = crate::prefs::load();
         let speed = v["theme"]["animSpeed"].as_f64().unwrap_or(1.0).max(0.2) as f32;
-        *c = (t, v["theme"]["animations"].as_bool() != Some(false), (140.0 / speed).clamp(70.0, 300.0), true);
+        *c = (t, v["theme"]["animations"].as_bool() != Some(false), (140.0 / speed).clamp(70.0, 300.0), true, speed);
     }
-    (c.1, c.2)
+    (c.1, c.2, c.4)
+}
+/// how fast things move (Animations → Speed: 1 as made, 3 three times as fast); 0 with animations off
+pub fn anim_speed() -> f32 { let a = anim_prefs(); if a.0 { a.2 } else { 0.0 } }
+
+/// part of a picture faded from what it was to what it is: the columns from `x0` on of `canvas`
+/// (the new picture) mixed with the same of `from` (the old), `k` of 256 the new
+pub fn mix_cols(from: &[u8], canvas: &mut [u8], w: usize, x0: usize, k: u32) {
+    if w == 0 || from.len() != canvas.len() || x0 >= w { return; }
+    let (row, ik) = (w * 4, 256 - k.min(256));
+    let k = k.min(256);
+    for (old, new) in from.chunks_exact(row).zip(canvas.chunks_exact_mut(row)) {
+        for (o, x) in new[x0 * 4..].chunks_exact_mut(4).zip(old[x0 * 4..].chunks_exact(4)) {
+            let (p, q) = (u32::from_ne_bytes([x[0], x[1], x[2], x[3]]), u32::from_ne_bytes([o[0], o[1], o[2], o[3]]));
+            let lo = (((p & 0x00ff_00ff) * ik + (q & 0x00ff_00ff) * k) >> 8) & 0x00ff_00ff;
+            let hi = (((p >> 8) & 0x00ff_00ff) * ik + ((q >> 8) & 0x00ff_00ff) * k) & 0xff00_ff00;
+            o.copy_from_slice(&(lo | hi).to_ne_bytes());
+        }
+    }
 }
 /// whether animations are on (Settings → Animations)
 pub fn animations_on() -> bool { anim_prefs().0 }
@@ -511,6 +529,8 @@ fn mix_rows(a: &[u8], b: &[u8], out: &mut [u8], k: u32) {
 
 impl Fade {
     pub fn reset(&mut self) { self.shown.clear(); self.from = None; }
+    /// what it shows now (the last picture given to it)
+    pub fn shown(&self) -> &[u8] { &self.shown }
 
     fn blend(&self, canvas: &mut [u8], row: usize, ms: f32) -> bool {
         let Some((from, at, y0, y1)) = &self.from else { return false };

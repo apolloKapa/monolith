@@ -14,7 +14,7 @@ use crate::draw::Painter;
 
 pub const W: u32 = 1160;
 pub const H: u32 = 860;
-const SIDE: f32 = 268.0;
+pub const SIDE: f32 = 268.0;
 const PAD: f32 = 14.0;
 
 // ── the data's types ──
@@ -932,7 +932,22 @@ pub fn also(key: &str, val: &Value, v: &Value) -> Vec<(&'static str, Option<Valu
     }
 }
 
+/// the list of sections moving, as the shell's did: a section's pages unfold under it (and fold
+/// away), the open page's highlight glides to the page you pick, its mark on the line stretching
+/// on the way (its head there first, its tail catching up)
+#[derive(Default)]
+pub struct SideAnim {
+    /// how far open each section is (0..1)
+    open: Vec<f32>,
+    /// the section the highlight is in, and where its head and tail are (px down its pages)
+    glide: Option<(usize, f32, f32)>,
+    at: Option<std::time::Instant>,
+    /// still moving after the last step (another frame wanted)
+    pub moving: bool,
+}
+
 pub struct Prefs {
+    pub side: SideAnim,
     pub tab: &'static str,
     pub open_cat: Option<usize>,
     pub scroll: f32,
@@ -969,11 +984,51 @@ pub fn load() -> Value {
 
 impl Prefs {
     /// open at a page (a tab id: "idle", "nightlight"…, or a category's id); "" the first
+    /// where the list of sections wants to be: each section open or not, the highlight's section and slot
+    fn side_want(&self) -> (Vec<f32>, Option<(usize, f32)>) {
+        let cats = crate::prefs_data::CATS;
+        let open = cats.iter().enumerate().map(|(ci, c)| if self.open_cat == Some(ci) && c.tabs.len() > 1 { 1.0 } else { 0.0 }).collect();
+        let at = cats.iter().enumerate().find_map(|(ci, c)| if c.tabs.len() > 1 { c.tabs.iter().position(|t| t.0 == self.tab).map(|i| (ci, i as f32 * 36.0)) } else { None });
+        (open, at)
+    }
+
+    /// whether the list is on its way somewhere (it's drawn each frame then, no fade over it)
+    pub fn side_pending(&self) -> bool {
+        if self.side.at.is_none() { return false; }
+        let (open, at) = self.side_want();
+        self.side.open != open || match (self.side.glide, at) { (Some((c, h, t)), Some((wc, w))) => c != wc || h != w || t != w, (None, None) => false, _ => true }
+    }
+
+    /// the list a step nearer where it wants to be, by the time gone (at once the first time, and
+    /// with animations off)
+    fn side_step(&mut self) {
+        let (open, at) = self.side_want();
+        let speed = crate::draw::anim_speed();
+        let dt = self.side.at.map_or(0.0, |t| t.elapsed().as_secs_f32().min(0.05));
+        let first = self.side.at.is_none() || self.side.open.len() != open.len() || speed <= 0.0;
+        self.side.at = Some(std::time::Instant::now());
+        if first { self.side.open = open; self.side.glide = at.map(|(c, y)| (c, y, y)); self.side.moving = false; return; }
+        let near = |cur: &mut f32, want: f32, secs: f32, eps: f32| -> bool {
+            *cur += (want - *cur) * (1.0 - (-dt / (secs / speed / 4.0)).exp());
+            if (want - *cur).abs() < eps { *cur = want; false } else { true }
+        };
+        let mut moving = false;
+        // (unfolding: 380 ms at speed 1)
+        for (cur, want) in self.side.open.iter_mut().zip(&open) { moving |= near(cur, *want, 0.38, 0.004); }
+        // (the highlight: its head in 260 ms, its tail in 520; into another section, it's there)
+        self.side.glide = match (self.side.glide, at) {
+            (Some((c, mut h, mut t)), Some((wc, w))) if c == wc => { moving |= near(&mut h, w, 0.26, 0.3); moving |= near(&mut t, w, 0.52, 0.3); Some((c, h, t)) }
+            (_, Some((wc, w))) => Some((wc, w, w)),
+            (_, None) => None,
+        };
+        self.side.moving = moving;
+    }
+
     pub fn new(at: &str) -> Prefs {
         let cats = crate::prefs_data::CATS;
         let tab = place(at).map(|(_, t)| t.0).or_else(|| cats.iter().find(|c| c.id == at).map(|c| c.tabs[0].0)).unwrap_or(cats[0].tabs[0].0);
         let open_cat = cats.iter().position(|c| c.tabs.iter().any(|t| t.0 == tab));
-        let mut p = Prefs { tab, open_cat, scroll: 0.0, side_scroll: 0.0, max_scroll: 0.0, max_side: 0.0, v: load(), hover: None, editing: None, recording: None, bind_msg: None, arr: Arr::default(), popup: None, popup_top: 0, query: String::new(), searching: false, niri: Default::default(), rows: Vec::new(), results: Vec::new() };
+        let mut p = Prefs { side: SideAnim::default(), tab, open_cat, scroll: 0.0, side_scroll: 0.0, max_scroll: 0.0, max_side: 0.0, v: load(), hover: None, editing: None, recording: None, bind_msg: None, arr: Arr::default(), popup: None, popup_top: 0, query: String::new(), searching: false, niri: Default::default(), rows: Vec::new(), results: Vec::new() };
         p.refresh();
         p
     }
@@ -1281,9 +1336,11 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     hits.push((sx + 10.0, y, sw - 20.0, 38.0, Hit::Search));
     y += 52.0;
     let side_top = y;
+    st.side_step();
     for (ci, cat) in crate::prefs_data::CATS.iter().enumerate() {
         if cat.gap { Painter::pill(&mut pm, (sx + 18.0) * s, (y + 2.0) * s, (sw - 36.0) * s, 1.0 * s, 0.0, hair); y += 10.0; }
-        let open = st.open_cat == Some(ci) && cat.tabs.len() > 1;
+        // (how far open its pages are: unfolding, folding away)
+        let k = st.side.open.get(ci).copied().unwrap_or(0.0);
         let here = cat.tabs.iter().any(|t| t.0 == st.tab);
         if y + 46.0 > side_top && y < top + side_h {
             if here && cat.tabs.len() == 1 { Painter::pill(&mut pm, (sx + 8.0) * s, y * s, (sw - 16.0) * s, 42.0 * s, 12.0 * s, sel); }
@@ -1291,25 +1348,46 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             if here { Painter::pill(&mut pm, (sx + 18.0) * s, (y + 7.0) * s, 28.0 * s, 28.0 * s, 8.0 * s, text); }
             glyph_f(p, &mut pm, cat.icon, sx + 32.0, y + 21.0, 18.0, if here { card } else { text }, s, here);
             p.text_k(&mut pm, cat.title, (sx + 58.0) * s, (y + 21.0) * s, 13.0 * s, text, 0);
-            if cat.tabs.len() > 1 { glyph_f(p, &mut pm, if open { "expand_more" } else { "chevron_right" }, sx + sw - 30.0, y + 21.0, 18.0, sub, s, false); }
+            // (the arrow turning down as it opens: one fading into the other)
+            if cat.tabs.len() > 1 {
+                if k < 0.999 { glyph_f(p, &mut pm, "chevron_right", sx + sw - 30.0, y + 21.0, 18.0, alpha(sub, 1.0 - k), s, false); }
+                if k > 0.001 { glyph_f(p, &mut pm, "expand_more", sx + sw - 30.0, y + 21.0, 18.0, alpha(sub, k), s, false); }
+            }
             hits.push((sx + 8.0, y, sw - 16.0, 42.0, Hit::Cat(ci)));
         }
         y += 46.0;
-        if open {
+        if k > 0.001 && cat.tabs.len() > 1 {
             let y_tabs = y;
+            let full = 36.0 * cat.tabs.len() as f32;
+            // (as much of its pages as it's open: each page shows as the fold passes it)
+            let room = full * k;
+            let seen = |ry: f32, hh: f32| ((y_tabs + room - ry) / hh).clamp(0.0, 1.0);
+            // the open page's highlight, where it's gliding
+            let glide = st.side.glide.filter(|g| g.0 == ci);
+            if let Some((_, _, tail)) = glide {
+                let gy = y_tabs + tail;
+                let a = seen(gy, 34.0);
+                if a > 0.0 && gy + 36.0 > side_top && gy < top + side_h { Painter::pill(&mut pm, (sx + 30.0) * s, gy * s, (sw - 40.0) * s, 34.0 * s, 10.0 * s, alpha(sel, a)); }
+            }
             for t in cat.tabs.iter() {
                 let cur = t.0 == st.tab;
-                if y + 36.0 > side_top && y < top + side_h {
-                    if cur { Painter::pill(&mut pm, (sx + 30.0) * s, y * s, (sw - 40.0) * s, 34.0 * s, 10.0 * s, sel); }
-                    else if st.hover == Some(Hit::Tab(t.0)) { Painter::pill(&mut pm, (sx + 30.0) * s, y * s, (sw - 40.0) * s, 34.0 * s, 10.0 * s, high); }
-                    p.text_k(&mut pm, t.1, (sx + 42.0) * s, (y + 17.0) * s, 12.0 * s, if cur { text } else { sub }, 0);
-                    hits.push((sx + 30.0, y, sw - 40.0, 34.0, Hit::Tab(t.0)));
+                let a = seen(y, 34.0);
+                if a > 0.0 && y + 36.0 > side_top && y < top + side_h {
+                    if !cur && st.hover == Some(Hit::Tab(t.0)) { Painter::pill(&mut pm, (sx + 30.0) * s, y * s, (sw - 40.0) * s, 34.0 * s, 10.0 * s, alpha(high, a)); }
+                    p.text_k(&mut pm, t.1, (sx + 42.0) * s, (y + 17.0) * s, 12.0 * s, alpha(if cur { text } else { sub }, a), 0);
+                    if a > 0.6 { hits.push((sx + 30.0, y, sw - 40.0, 34.0, Hit::Tab(t.0))); }
                 }
                 y += 36.0;
             }
-            Painter::pill(&mut pm, (sx + 22.0) * s, (y_tabs + 4.0) * s, 1.5 * s, (y - y_tabs - 8.0) * s, 0.0, hair);
-            if let Some(i) = cat.tabs.iter().position(|t| t.0 == st.tab) { Painter::pill(&mut pm, (sx + 21.0) * s, (y_tabs + 36.0 * i as f32 + 8.0) * s, 3.5 * s, 18.0 * s, 1.5 * s, text); }
-            y += 4.0;
+            if room > 12.0 { Painter::pill(&mut pm, (sx + 22.0) * s, (y_tabs + 4.0) * s, 1.5 * s, (room - 8.0) * s, 0.0, hair); }
+            // its mark on the line, stretched between where it's coming from and going
+            if let Some((_, head, tail)) = glide {
+                let (my, mh) = (y_tabs + head.min(tail) + 8.0, 18.0 + (head - tail).abs());
+                let a = seen(my, mh);
+                if a > 0.0 { Painter::pill(&mut pm, (sx + 21.0) * s, my * s, 3.5 * s, mh * s, 1.5 * s, alpha(text, a)); }
+            }
+            // (what's under it sits as far down as it's open)
+            y = y_tabs + room + 4.0 * k;
         }
     }
     st.max_side = (y + st.side_scroll - (top + side_h) + 14.0).max(0.0);

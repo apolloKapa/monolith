@@ -337,7 +337,10 @@ struct WinMenuWin { m: winmenu::Menu, p: Panel, hits: Vec<(f32, f32, f32, f32, &
 
 struct AppImgWin { p: Panel, st: appimages::State, hits: Vec<(f32, f32, f32, f32, appimages::Hit)> }
 
-struct SetWin { p: Panel, st: prefs::Prefs, hits: Vec<(f32, f32, f32, f32, prefs::Hit)>, h: u32 }
+struct SetWin { p: Panel, st: prefs::Prefs, hits: Vec<(f32, f32, f32, f32, prefs::Hit)>, h: u32,
+    /// the page shown (a new one fades in over the old: what the old looked like, since when)
+    page_tab: &'static str,
+    page_from: Option<(Vec<u8>, Instant)> }
 
 /// a desktop widget's surface
 struct WidgetWin {
@@ -3887,7 +3890,8 @@ impl App {
             p.layer.commit();
             p
         } else { self.make_panel(output, "monolith-native-settings", Layer::Overlay, Anchor::empty(), (prefs::W, h), (0, 0), KeyboardInteractivity::OnDemand) };
-        self.settings_win = Some(SetWin { p, st: prefs::Prefs::new(at), hits: Vec::new(), h });
+        let st = prefs::Prefs::new(at);
+        self.settings_win = Some(SetWin { p, page_tab: st.tab, st, hits: Vec::new(), h, page_from: None });
     }
 
     fn close_settings(&mut self) {
@@ -3912,12 +3916,30 @@ impl App {
         let still_mode = draw::still_mode(&w.p.still, canvas.len(), progress, self.in_frame);
         // (open and something on it changed: a short fade there; its frames are that blend alone)
         w.p.more = false;
-        let fading = still_mode == draw::Still::Paint && self.in_frame && match w.p.fade.frame(canvas, pw as usize, draw::fade_ms()) { Some(more) => { w.p.more = more; true } None => false };
+        // (the list of sections on its way somewhere, or a page fading in: drawn each frame, no fade over it)
+        let live = w.st.side_pending() || w.page_from.is_some() || w.st.tab != w.page_tab;
+        let fading = !live && still_mode == draw::Still::Paint && self.in_frame && match w.p.fade.frame(canvas, pw as usize, draw::fade_ms()) { Some(more) => { w.p.more = more; true } None => false };
         if still_mode == draw::Still::Use { if let Some(v) = &w.p.still { draw::still_apply(v, canvas, pw as u32, ph as u32, progress, w.p.anim, sc as f32); } } else if fading {} else {
         let progress_now = progress;
         let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
         w.hits = prefs::paint(&mut self.painter, canvas, pw as u32, ph as u32, sc as f32, progress, &mut w.st);
-        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, pw as u32, ph as u32, progress_now, w.p.anim, sc as f32); w.p.still = Some(v); w.p.fade.reset(); } else { w.p.still = None; if still_mode == draw::Still::Paint { w.p.more = w.p.fade.present(canvas, pw as usize, w.p.timing.0 > 0.0 && self.snap_at.elapsed() > Duration::from_millis(150), draw::fade_ms()); } }
+        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, pw as u32, ph as u32, progress_now, w.p.anim, sc as f32); w.p.still = Some(v); w.p.fade.reset(); } else { w.p.still = None; if still_mode == draw::Still::Paint {
+            // (another page: it fades in over the one before, 170 ms at speed 1, as the shell's did)
+            let speed = draw::anim_speed();
+            if w.st.tab != w.page_tab {
+                w.page_tab = w.st.tab;
+                w.page_from = (speed > 0.0 && w.p.fade.shown().len() == canvas.len()).then(|| (w.p.fade.shown().to_vec(), Instant::now()));
+            }
+            let mut turning = false;
+            if let Some((old, at)) = &w.page_from {
+                let t = at.elapsed().as_secs_f32() / (0.17 / speed.max(0.2)).max(0.07);
+                if t < 1.0 { draw::mix_cols(old, canvas, pw as usize, ((prefs::SIDE + 8.0) * sc as f32) as usize, ((1.0 - (1.0 - t) * (1.0 - t)) * 256.0) as u32); turning = true; }
+            }
+            if !turning { w.page_from = None; }
+            let moving = w.st.side.moving || turning;
+            let more = w.p.fade.present(canvas, pw as usize, !live && !moving && w.p.timing.0 > 0.0 && self.snap_at.elapsed() > Duration::from_millis(150), draw::fade_ms());
+            w.p.more = more || moving;
+        } }
         }
         let s = w.p.layer.wl_surface();
         s.set_buffer_scale(sc);
