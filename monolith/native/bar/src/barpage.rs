@@ -385,6 +385,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                     // the little screen: a window, and the bar
                     let (mx, my, mw, mh) = (cx + 10.0, cy + 10.0, cw - 20.0, 78.0);
                     Painter::pill(pm, mx * s, my * s, mw * s, mh * s, 18.0 * s, t.low);
+                    crate::pages::wall_thumb(pm, &st.v, mx, my, mw, mh, 14.0, s);
                     let (wx, wy) = (if *id == "frame" { 9.0 } else { 8.0 }, if *id == "island" { 18.0 } else { 22.0 });
                     edged(pm, mx + wx, my + wy, mw - 2.0 * wx, mh - wy - if *id == "frame" { 9.0 } else { 7.0 }, 4.0, alpha(t.low, 0.85), 1.0, alpha(t.text, 0.1), s);
                     for (k, c) in [(255u8, 97u8, 89u8), (255, 189, 46), (40, 201, 65)].iter().enumerate() { Painter::pill(pm, (mx + wx + 5.0 + k as f32 * 6.0) * s, (my + wy + 4.0) * s, 4.0 * s, 4.0 * s, 2.0 * s, crate::draw::c(c.0, c.1, c.2, 204)); }

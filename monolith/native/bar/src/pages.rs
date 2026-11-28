@@ -588,6 +588,13 @@ fn bar_picture(p: &mut Painter, v: &Value, screen_w: f64, scale: f32) -> Option<
     pic
 }
 
+/// the wallpaper in a rounded box (a little screen on a card); nothing until its picture is ready
+pub(crate) fn wall_thumb(pm: &mut PixmapMut, v: &Value, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32) {
+    let wall = crate::wall::still_of(&word(v, "wallpaper.path", ""));
+    if wall.is_empty() { return; }
+    if let Some(pic) = picture(&wall, (w * s).round().max(1.0) as u32, (h * s).round().max(1.0) as u32) { blit_round(pm, &pic, (x * s).round(), (y * s).round(), r * s); }
+}
+
 // ── Mini bars (MiniBars.qml): a card for each ──
 
 /// where a card's own controls sit, from its top: (its height, the place picker, When it shows, Size, Windows keep clear)
@@ -715,7 +722,7 @@ fn picture(path: &str, w: u32, h: u32) -> Option<tiny_skia::Pixmap> {
     let key: Key = (path.to_string(), w, h);
     let mut c = PICS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(x) = c.iter().find(|x| x.0 == key) { return x.1.clone().flatten(); }
-    if c.len() >= 4 { c.remove(0); }
+    if c.len() >= 8 { c.remove(0); }
     c.push((key.clone(), None));
     drop(c);
     std::thread::spawn(move || {
