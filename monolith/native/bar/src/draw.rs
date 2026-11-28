@@ -621,6 +621,8 @@ pub struct Tween { from: f32, to: f32, at: std::time::Instant, secs: f32, curve:
 impl Tween {
     pub fn at(v: f32) -> Tween { Tween { from: v, to: v, at: std::time::Instant::now(), secs: 0.0, curve: STANDARD } }
     pub fn goal(&self) -> f32 { self.to }
+    /// where it set off from
+    pub fn start(&self) -> f32 { self.from }
     pub fn now(&self) -> f32 {
         if self.secs <= 0.0 { return self.to; }
         let t = self.at.elapsed().as_secs_f32() / self.secs;

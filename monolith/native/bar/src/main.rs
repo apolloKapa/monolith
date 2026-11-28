@@ -603,7 +603,14 @@ struct QuickBar { layer: LayerSurface, pool: SlotPool, scale: i32, size: (u32, u
     /// the drawing pad held: the pad's (or the size slider's) box in the surface
     draw_drag: Option<(f32, f32, f32, f32, bool)>,
     /// the screen it's on (logical), and the open tool's size gliding to what's picked (normal, Bigger, Fullscreen)
-    screen: (f32, f32), cw: draw::Tween, ch: draw::Tween }
+    screen: (f32, f32), cw: draw::Tween, ch: draw::Tween,
+    /// while its size glides: the bigger size's tool drawn once (tool, w, h), shown through the box
+    snap: Option<(String, u32, u32, tiny_skia::Pixmap)>,
+    /// the part drawn last time (buffer pixels), for what changed
+    dmg: Option<(i32, i32, i32, i32)>,
+    /// a still tool (calculator, converter, notes) as drawn last, kept while nothing about it changes:
+    /// what it was drawn for, the picture, its buttons
+    kept: Option<(String, tiny_skia::Pixmap, Vec<(f32, f32, f32, f32, quicktools::Hit)>)> }
 
 struct Popups {
     output: wl_output::WlOutput,
@@ -678,6 +685,8 @@ struct App {
     /// its tools' own state (what's typed and picked: kept while the shell runs) and the notes
     quick_tools: quicktools::State,
     quick_notes: Vec<toolspage::Note>,
+    /// counts the quick tools' changes (typed, pressed, notes read again): a kept drawing of one is stale after
+    quick_gen: u64,
     /// popups being swiped away (thrown.rs): their full-screen layer, and the press that may become
     /// a swipe
     thrown: Option<ThrowWin>,
@@ -1030,6 +1039,7 @@ fn main() {
         quick: Vec::new(),
         quick_tools: quicktools::State::default(),
         quick_notes: Vec::new(),
+        quick_gen: 0,
         thrown: None,
         pop_press: None,
         bus: notify::serve(note_tx),
@@ -6921,8 +6931,9 @@ impl App {
         self.quick[qi].bar = Some(QuickBar { layer, pool, scale, size: (0, 0), configured: false, edge: edge.to_string(), pos, shown, open: draw::Tween::at(0.0), expanded: full, pinned: false, tool,
             hover: None, hits: Vec::new(), on_it: false, by_edge, pull: 0.0, drag: None, frame_asked: false, turn: 0, tool_hits: Vec::new(), tool_hover: None,
             shown_tool: tool, leaving: None, sel: draw::Tween::at(tool as f32), draw_drag: None,
-            screen: (screen.0 as f32, screen.1 as f32), cw: draw::Tween::at(cw), ch: draw::Tween::at(ch) });
+            screen: (screen.0 as f32, screen.1 as f32), cw: draw::Tween::at(cw), ch: draw::Tween::at(ch), snap: None, dmg: None, kept: None });
         self.quick_notes = toolspage::notes();
+        self.quick_gen += 1;
         sounds::play("open");
         // (brought out by the edge and the pointer already gone by the time it's out: it goes again)
         if by_edge {
@@ -6985,6 +6996,7 @@ impl App {
 
     /// a key for the open tool: true when it took it
     fn quick_tool_key(&mut self, _qi: usize, tool: &str, e: &KeyEvent) -> bool {
+        self.quick_gen += 1;
         let st = &mut self.quick_tools;
         let typed = e.utf8.as_ref().filter(|t| !t.is_empty() && t.chars().all(|c| !c.is_control())).cloned();
         key_sound(e, false);
@@ -7032,6 +7044,7 @@ impl App {
 
     /// something pressed in the open tool
     fn quick_tool_press(&mut self, qi: usize, hit: quicktools::Hit) {
+        self.quick_gen += 1;
         use quicktools::Hit::*;
         let copy = |t: &str| { if !t.is_empty() && t != "Error" { let _ = std::process::Command::new("wl-copy").arg("--").arg(t).stdin(std::process::Stdio::null()).spawn(); sounds::play("click"); } };
         let st = &mut self.quick_tools;
@@ -7147,18 +7160,20 @@ impl App {
         let deep = if vertical { sw } else { sh };
         // the open tool's size: normal, Bigger or Fullscreen, for the real screen; a new one glides there
         let (gw, gh) = quick::content_size(&spec, vertical, b.screen, top_room, bottom_room);
-        if (b.cw.goal() - gw).abs() > 0.5 || (b.ch.goal() - gh).abs() > 0.5 {
-            let t = slide.max(0.001) * 1.2;
-            b.cw.go(gw, t, draw::SPRING); b.ch.go(gh, t, draw::SPRING);
-        }
+        let new_goal = (b.cw.goal() - gw).abs() > 0.5 || (b.ch.goal() - gh).abs() > 0.5;
         let (cw, ch) = (b.cw.now().max(1.0), b.ch.now().max(1.0));
         // (the surface as deep as the biggest it is on the way: made deeper at once, shallower once it's settled)
         let across_max = if vertical { cw.max(gw) } else { ch.max(gh) };
         // (folded and settled: only the rail's room; open or on its way: the tool's)
         let room_open = b.expanded || b.open.moving() || b.open.now() > 0.001;
-        let need = if room_open { (quick::RAIL + across_max * 1.06 + 16.0 + 48.0).ceil().min(if vertical { b.screen.0 } else { b.screen.1 }) } else { quick::folded_deep() };
+        // (open: as deep as the screen, so Bigger and Fullscreen never wait on the compositor for a
+        // new size, a good 100 ms; only what changed is sent each frame)
+        let _ = across_max;
+        let need = if room_open { (if vertical { b.screen.0 } else { b.screen.1 }).ceil() } else { quick::folded_deep() };
         let resizing = b.cw.moving() || b.ch.moving() || b.open.moving();
-        if need > deep + 0.5 || (!resizing && need < deep - 0.5) {
+        // (made deeper first and the glide started once it is: started before, it ran on through
+        // the resize and jumped)
+        if need > deep + 0.5 || (!resizing && !new_goal && need < deep - 0.5) {
             let n = need as u32;
             if vertical { b.layer.set_size(n, 0); } else { b.layer.set_size(0, n); }
             let bytes = (n as f32 * long_s * 4.0) as usize * (b.scale * b.scale) as usize * 2;
@@ -7166,6 +7181,10 @@ impl App {
             b.layer.commit();
             b.configured = false;
             return;
+        }
+        if new_goal {
+            let t = slide.max(0.001) * 1.2;
+            b.cw.go(gw, t, draw::SPRING); b.ch.go(gh, t, draw::SPRING);
         }
         let rail_l = quick::rail_long(spec.tools.len());
         let across = if vertical { cw } else { ch };
@@ -7209,7 +7228,52 @@ impl App {
                 if let (Some(was), true) = (old, k < 1.0) {
                     if let Some(t) = spec.tools.get(was) { let _ = draw_tool(&mut self.painter, &mut pm, t, shift(cb, -dir * travel * k), a * (1.0 - k), None); }
                 }
-                if let Some(t) = spec.tools.get(b.tool) {
+                let sizing = (b.cw.moving() || b.ch.moving()) && old.is_none();
+                if !sizing { b.snap = None; }
+                if let (Some(t), true) = (spec.tools.get(b.tool), sizing) {
+                    // its size gliding (normal, Bigger, Fullscreen): the bigger size's tool is drawn
+                    // once and shown through the box as it grows or shrinks; the smaller size's,
+                    // cheap, live, crossfading with it at the small end (drawn whole each frame, a
+                    // big one cost far more than a frame)
+                    let (from, to) = ((b.cw.start(), b.ch.start()), (b.cw.goal(), b.ch.goal()));
+                    let growing = to.0 * to.1 >= from.0 * from.1;
+                    let (big, small) = if growing { (to, from) } else { (from, to) };
+                    let p = if (to.0 - from.0).abs() > 1.0 { (cw - from.0) / (to.0 - from.0) } else { (ch - from.1) / (to.1 - from.1).abs().max(1.0) * (to.1 - from.1).signum() };
+                    let p = p.clamp(0.0, 1.0);
+                    let ss = |x: f32| { let x = x.clamp(0.0, 1.0); x * x * (3.0 - 2.0 * x) };
+                    let big_a = if growing { ss(p / 0.35) } else { 1.0 - ss((p - 0.65) / 0.35) };
+                    let (bw, bh) = ((big.0 * sc as f32).ceil() as u32, (big.1 * sc as f32).ceil() as u32);
+                    if !b.snap.as_ref().is_some_and(|sn| sn.0 == *t && sn.1 == bw && sn.2 == bh) {
+                        b.snap = tiny_skia::Pixmap::new(bw.max(1), bh.max(1)).map(|mut px| { let _ = draw_tool(&mut self.painter, &mut px.as_mut(), t, (0.0, 0.0, big.0, big.1), 1.0, None); (t.clone(), bw, bh, px) });
+                    }
+                    if big_a * a > 0.01 {
+                        if let Some(sn) = &b.snap {
+                            let k = (big_a * a * 256.0) as u32;
+                            let (ox, oy) = ((cb.0 * sc as f32).round() as i32, (cb.1 * sc as f32).round() as i32);
+                            let (cw_px, ch_px) = ((cb.2 * sc as f32) as i32, (cb.3 * sc as f32) as i32);
+                            snap_over(pm.data_mut(), w, h, &sn.3, ox, oy, cw_px.min(sn.1 as i32), ch_px.min(sn.2 as i32), k);
+                        }
+                    }
+                    if (1.0 - big_a) * a > 0.01 {
+                        let _ = draw_tool(&mut self.painter, &mut pm, t, (cb.0, cb.1, small.0.min(cb.2), small.1.min(cb.3)), a * (1.0 - big_a), None);
+                    }
+                } else if let Some(t) = spec.tools.get(b.tool).filter(|t| ["calc", "convert", "notes"].contains(&t.as_str()) && old.is_none() && a >= 1.0 && k >= 1.0) {
+                    // (still: drawn again only when something about it changed, else the kept one;
+                    // the rail's hover alone redrew a full-screen calculator every frame)
+                    let lk = draw::look();
+                    let key = format!("{t} {:?} {:?} {} {:?} {:?} {} {} {}", cb, b.tool_hover, self.quick_gen, self.painter.colors.accent, self.painter.colors.text, lk.round, lk.square, lk.chamfer);
+                    let (ox, oy) = ((cb.0 * sc as f32).round() as i32, (cb.1 * sc as f32).round() as i32);
+                    if b.kept.as_ref().is_none_or(|kp| kp.0 != key) {
+                        let (pw, ph) = ((cb.2 * sc as f32).ceil() as u32, (cb.3 * sc as f32).ceil() as u32);
+                        b.kept = tiny_skia::Pixmap::new(pw.max(1), ph.max(1)).map(|mut px| { let hits = draw_tool(&mut self.painter, &mut px.as_mut(), t, (0.0, 0.0, cb.2, cb.3), 1.0, b.tool_hover.as_ref()); (key, px, hits) });
+                    }
+                    if let Some(kp) = &b.kept {
+                        snap_over(pm.data_mut(), w, h, &kp.1, ox, oy, kp.1.width() as i32, kp.1.height() as i32, 256);
+                        let (dx, dy) = (ox as f32 / sc as f32, oy as f32 / sc as f32);
+                        b.tool_hits = kp.2.iter().map(|hh| (hh.0 + dx, hh.1 + dy, hh.2, hh.3, hh.4.clone())).collect();
+                    }
+                } else if let Some(t) = spec.tools.get(b.tool) {
+                    b.kept = None;
                     let hits = draw_tool(&mut self.painter, &mut pm, t, shift(cb, dir * travel * (1.0 - k)), a * k, b.tool_hover.as_ref());
                     if a > 0.9 && k > 0.9 { b.tool_hits = hits; }
                 }
@@ -7225,7 +7289,14 @@ impl App {
             s.set_input_region(Some(region.wl_region()));
         }
         s.set_buffer_scale(sc);
-        s.damage_buffer(0, 0, w, h);
+        // (what changed: where it's drawn now and where it was; all of it on a new size)
+        let bb = quick::body_box(&b.edge, &g);
+        let pad = e + 24.0;
+        let now_r = { let (x0, y0) = (((bb.0 - pad) * sc as f32).floor().max(0.0) as i32, ((bb.1 - pad) * sc as f32).floor().max(0.0) as i32);
+            let (x1, y1) = ((((bb.0 + bb.2 + pad) * sc as f32).ceil() as i32).min(w), (((bb.1 + bb.3 + pad) * sc as f32).ceil() as i32).min(h)); (x0, y0, x1, y1) };
+        let r = match b.dmg { Some(p) if p.2 <= w && p.3 <= h => (p.0.min(now_r.0), p.1.min(now_r.1), p.2.max(now_r.2), p.3.max(now_r.3)), _ => (0, 0, w, h) };
+        b.dmg = Some(now_r);
+        s.damage_buffer(r.0, r.1, (r.2 - r.0).max(1), (r.3 - r.1).max(1));
         let moving = b.shown.moving() || b.open.moving() || b.drag.is_some() || b.sel.moving() || b.leaving.is_some() || b.cw.moving() || b.ch.moving();
         // (the pad held: it's drawn as the pointer moves, not on a clock)
         if moving && !b.frame_asked { b.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
@@ -9058,4 +9129,26 @@ fn module_box(bars: &[Bar], output: &wl_output::WlOutput, tab: usize, island: Op
         return Some([x, y, m.width as f32, desk::H as f32]);
     }
     None
+}
+
+/// a picture laid over the canvas (both premultiplied, 4 bytes a pixel) at `ox`,`oy`, only its
+/// first `cw`×`ch`, at `k`/256: its empty pixels skipped, its solid ones copied when whole
+#[allow(clippy::too_many_arguments)]
+fn snap_over(dst: &mut [u8], w: i32, h: i32, src: &tiny_skia::Pixmap, ox: i32, oy: i32, cw: i32, ch: i32, k: u32) {
+    let sw = src.width() as i32;
+    let sd = src.data();
+    let (x0, x1) = (ox.max(0), (ox + cw).min(w));
+    if x1 <= x0 { return; }
+    for y in oy.max(0)..(oy + ch).min(h) {
+        let sy = y - oy;
+        let srow = &sd[(sy * sw + (x0 - ox)) as usize * 4..(sy * sw + (x1 - ox)) as usize * 4];
+        let drow = &mut dst[(y * w + x0) as usize * 4..(y * w + x1) as usize * 4];
+        for (d, s) in drow.chunks_exact_mut(4).zip(srow.chunks_exact(4)) {
+            let sa = s[3] as u32;
+            if sa == 0 { continue; }
+            if sa == 255 && k >= 256 { d.copy_from_slice(s); continue; }
+            let a = sa * k >> 8;
+            for c in 0..4 { d[c] = ((s[c] as u32 * k >> 8) + (d[c] as u32 * (255 - a) / 255)).min(255) as u8; }
+        }
+    }
 }
