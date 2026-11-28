@@ -496,6 +496,10 @@ struct App {
     pace: std::collections::HashMap<wayland_client::backend::ObjectId, (Option<Instant>, bool, wl_surface::WlSurface)>,
     /// drawing for an animation's frame (never held)
     in_frame: bool,
+    /// a menu being moved with Super held: (which: 0 hub, 1 Settings, 2 launcher; its name; where
+    /// it was pressed on it; its top and left; moved yet), and the last Super-press (page, when)
+    moving: Option<(u8, String, f64, f64, i32, i32, bool)>,
+    move_last: Option<(String, Instant)>,
     /// the apps' icons loaded once after starting
     icons_warm: bool,
     /// Hyprland: the toplevel list and its mapping to windows; window address → its identifier
@@ -788,6 +792,8 @@ fn main() {
         alt_win: None,
         pace: Default::default(),
         in_frame: false,
+        moving: None,
+        move_last: None,
         icons_warm: false,
         tl_list,
         tl_map,
@@ -5082,6 +5088,8 @@ impl PointerHandler for App {
         let _menus_before = self.menus_open();
         for e in events {
             let id = e.surface.id();
+            // (Super + drag: a menu moved, and kept there; Super + double-click: back in the middle)
+            if self.menu_move(e) { continue; }
             // (the capture menu: it has every screen and every click while it's up)
             // (a window's menu: a click outside closes it)
             if self.winmenu.as_ref().is_some_and(|w| w.p.cover.wl_surface().id() == id) {
@@ -5618,4 +5626,71 @@ fn menu_place(screen: (u32, u32), size: (u32, u32), page: &str, nudge: (i32, i32
 /// the hub's place for a tab (the control center's pages sit 4 px off the middle, as they did)
 fn hub_place(screen: (u32, u32), size: (u32, u32), tab: usize) -> (i32, i32) {
     menu_place(screen, size, hub_page(tab), if tab >= 3 { (0, 0) } else { (-4, 4) })
+}
+
+impl App {
+    /// the menu under a pointer event that can be moved: (which, its name, its layer, size, screen, nudge)
+    fn movable(&self, id: &wayland_client::backend::ObjectId) -> Option<(u8, String, LayerSurface, (u32, u32), (u32, u32), (i32, i32))> {
+        let screen_of = |o: &wl_output::WlOutput| self.bars.iter().find(|b| &b.output == o).map(|b| b.wall.size).unwrap_or((0, 0));
+        if let Some(h) = self.hub.as_ref().filter(|h| h.p.layer.wl_surface().id() == *id && h.p.closing.is_none()) {
+            return Some((0, hub_page(h.tab).into(), h.p.layer.clone(), h.p.size, screen_of(&h.p.output), if h.tab >= 3 { (0, 0) } else { (-4, 4) }));
+        }
+        if let Some(w) = self.settings_win.as_ref().filter(|w| w.p.layer.wl_surface().id() == *id && w.p.closing.is_none()) {
+            return Some((1, "settings".into(), w.p.layer.clone(), w.p.size, screen_of(&w.p.output), (0, 0)));
+        }
+        if let Some(l) = self.launcher.as_ref().filter(|l| l.p.layer.wl_surface().id() == *id && l.p.closing.is_none() && l.start.is_none()) {
+            let page = match l.kind { launcher::Kind::Clipboard => "clipboard", launcher::Kind::Emoji => "emoji", launcher::Kind::Keys => "keys", launcher::Kind::Windows => "windows", launcher::Kind::Power => "power", _ => "search" };
+            return Some((2, page.into(), l.p.layer.clone(), l.p.size, screen_of(&l.p.output), (0, 0)));
+        }
+        None
+    }
+
+    /// Super + drag on the hub, Settings or a launcher list moves it, and it opens there after
+    /// (menus.moved.<page>, as the shell kept it); Super + double-click puts it back in the middle.
+    /// Whether the event was that
+    fn menu_move(&mut self, e: &PointerEvent) -> bool {
+        let id = e.surface.id();
+        let (x, y) = e.position;
+        match e.kind {
+            PointerEventKind::Press { button: 0x110, .. } if self.mods4[0] => {
+                let Some((which, page, layer, size, screen, nudge)) = self.movable(&id) else { return false };
+                if screen.0 == 0 { return false; }
+                if self.move_last.as_ref().is_some_and(|(p, t)| *p == page && t.elapsed() < Duration::from_millis(400)) {
+                    settings::unset(&format!("menus.moved.{page}"));
+                    let (top, left) = menu_place(screen, size, &page, nudge);
+                    layer.set_margin(top, 0, 0, left);
+                    layer.commit();
+                    self.move_last = None;
+                    return true;
+                }
+                self.move_last = Some((page.clone(), Instant::now()));
+                let (top, left) = menu_place(screen, size, &page, nudge);
+                self.moving = Some((which, page, x, y, top, left, false));
+                true
+            }
+            PointerEventKind::Motion { .. } if self.moving.is_some() => {
+                let Some((which, page, px, py, top, left, moved)) = self.moving.clone() else { return false };
+                let (dx, dy) = ((x - px).round() as i32, (y - py).round() as i32);
+                if !moved && dx.abs() + dy.abs() < 6 { return true; }
+                let Some((_, _, layer, size, screen, _)) = self.movable(&id) else { return true };
+                // (the surface moves under the pointer: the press point stays where it was on it)
+                let (nl, nt) = ((left + dx).clamp(0, (screen.0 as i32 - size.0 as i32).max(0)), (top + dy).clamp(0, (screen.1 as i32 - size.1 as i32).max(0)));
+                layer.set_margin(nt, 0, 0, nl);
+                layer.commit();
+                self.moving = Some((which, page, px, py, nt, nl, true));
+                true
+            }
+            PointerEventKind::Release { button: 0x110, .. } if self.moving.is_some() => {
+                let Some((_, page, _, _, top, left, moved)) = self.moving.take() else { return false };
+                if moved {
+                    if let Some((_, _, _, size, screen, nudge)) = self.movable(&id) {
+                        let (cl, ct) = ((screen.0 as i32 - size.0 as i32) / 2 + nudge.0, (screen.1 as i32 - size.1 as i32) / 2 + nudge.1);
+                        settings::write(&format!("menus.moved.{page}"), serde_json::json!({ "x": left - cl, "y": top - ct }));
+                    }
+                }
+                true
+            }
+            _ => false,
+        }
+    }
 }
