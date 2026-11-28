@@ -356,8 +356,15 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         p.text_k(pm, name, rx * s, mid * s, 12.0 * s, sub, 0);
         let sx = rx + 84.0 + 12.0;
         let sw = left_w - 32.0 - 84.0 - 12.0;
-        glyph_f(p, pm, ic, sx + 18.0, mid, 20.0, text, s, true);
         let pct = format!("{}%", (val * 100.0).round());
+        // (wavy lines off: the shell's thick slider, the whole width to drag)
+        if !crate::draw::look().wavy {
+            thick(p, pm, sx, mid - 18.0, sw, 36.0, s, ic, *val, *muted, &pct);
+            hits.push((sx, mid - 18.0, 36.0, 36.0, Hit::LevelIcon(i)));
+            hits.push((sx, mid - 18.0, sw, 36.0, Hit::Level(i)));
+            continue;
+        }
+        glyph_f(p, pm, ic, sx + 18.0, mid, 20.0, text, s, true);
         let pw = (p.width_k(&pct, 11.0 * s, 0) / s).max(40.0);
         let line_w = (sw - 36.0 - pw - 26.0).max(10.0);
         wavy(pm, sx + 36.0, mid, line_w, *val, s, if *muted { faint } else { accent }, control);
@@ -444,8 +451,28 @@ pub fn uptime() -> String {
     std::fs::read_to_string("/proc/uptime").ok().and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok()).map(|t| crate::faces::fmt(t as u64)).unwrap_or_default()
 }
 
+/// a level with wavy lines off, as the shell's Slider: a thick track in the control colour, filled
+/// with the accent up to the value (never less than its height), the icon inside at the left and
+/// the percentage at the right, both on the accent's own colour where the fill is under them
+#[allow(clippy::too_many_arguments)]
+pub fn thick(p: &mut Painter, pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, s: f32, ic: &str, value: f32, muted: bool, label: &str) {
+    let mid = y + h / 2.0;
+    let v = value.clamp(0.0, 1.0);
+    let control = p.colors.m("surface_container_highest", (42, 42, 42), 1.0);
+    let on_accent = p.colors.m("on_primary", (0, 0, 0), 1.0);
+    let sub = p.colors.m("on_surface_variant", (160, 160, 160), 1.0);
+    let fill = if muted { alpha(p.colors.text, 0.45) } else { p.colors.accent };
+    let r = h / 2.0;
+    Painter::pill(pm, x * s, y * s, w * s, h * s, r * s, control);
+    Painter::pill(pm, x * s, y * s, (w * v).max(h) * s, h * s, r * s, fill);
+    glyph_f(p, pm, ic, x + h / 2.0, mid, 20.0, if v > 0.08 && !muted { on_accent } else { p.colors.text }, s, true);
+    let tw = p.width_k(label, 11.0 * s, 0) / s;
+    p.text_k(pm, label, (x + w - 14.0 - tw) * s, mid * s, 11.0 * s, if v > 0.9 && !muted { on_accent } else { sub }, 0);
+}
+
 /// a level as the shell's Slider draws it with wavy lines: its icon in the first `h`, the wave,
-/// the percentage at the right; returns the wave's box (logical: x, y, w, h) for dragging
+/// the percentage at the right; returns the wave's box (logical: x, y, w, h) for dragging (with
+/// wavy lines off: the thick track, the whole of it)
 #[allow(clippy::too_many_arguments)]
 pub fn slider(p: &mut Painter, pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, s: f32, ic: &str, value: f32, muted: bool) -> (f32, f32, f32, f32) {
     let mid = y + h / 2.0;
@@ -453,8 +480,9 @@ pub fn slider(p: &mut Painter, pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f3
     let faint = alpha(p.colors.text, 0.45);
     let control = p.colors.m("surface_container_highest", (42, 42, 42), 1.0);
     let sub = p.colors.m("on_surface_variant", (160, 160, 160), 1.0);
-    glyph_f(p, pm, ic, x + h / 2.0, mid, 20.0, p.colors.text, s, true);
     let pct = format!("{}%", (value * 100.0).round());
+    if !crate::draw::look().wavy { thick(p, pm, x, y, w, h, s, ic, value, muted, &pct); return (x, y, w, h); }
+    glyph_f(p, pm, ic, x + h / 2.0, mid, 20.0, p.colors.text, s, true);
     let tw = p.width_k(&pct, 11.0 * s, 0) / s;
     let line_w = (w - h - tw.max(40.0) - 26.0).max(10.0);
     wavy(pm, x + h, mid, line_w, value.clamp(0.0, 1.0), s, if muted { faint } else { accent }, control);
