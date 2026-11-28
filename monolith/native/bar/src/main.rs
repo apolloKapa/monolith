@@ -6760,7 +6760,8 @@ impl App {
         let (top_room, bottom_room) = self.quick_rooms();
         let (cw, ch) = quick::content_size(&self.quick_spec, vertical, (screen.0 as f32, screen.1 as f32), top_room, bottom_room);
         // (deep enough for it open, a little more for its spring)
-        let deep = (quick::RAIL + if vertical { cw } else { ch } + 16.0 + 48.0).ceil() as u32;
+        // (folded it's only the rail: the surface grows when a tool opens, quick::folded_deep)
+        let deep = if full { (quick::RAIL + if vertical { cw } else { ch } * 1.06 + 16.0 + 48.0).ceil() as u32 } else { quick::folded_deep() as u32 };
         let surface = self.compositor.create_surface(&self.qh);
         let layer = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Overlay, Some("monolith-quick"), Some(&out));
         match edge {
@@ -6996,6 +6997,7 @@ impl App {
         }
         let k_out = b.shown.now();
         let k_open = b.open.now();
+        if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("quick draw: out {k_out:.3} open {k_open:.3} in_frame {} size {:?}", self.in_frame, b.size); }
         // gone into the edge: let go of
         if b.shown.goal() <= 0.0 && !b.shown.moving() { q.bar = None; return; }
         let vertical = b.edge == "left" || b.edge == "right";
@@ -7011,8 +7013,10 @@ impl App {
         let (cw, ch) = (b.cw.now().max(1.0), b.ch.now().max(1.0));
         // (the surface as deep as the biggest it is on the way: made deeper at once, shallower once it's settled)
         let across_max = if vertical { cw.max(gw) } else { ch.max(gh) };
-        let need = (quick::RAIL + across_max * 1.06 + 16.0 + 48.0).ceil().min(if vertical { b.screen.0 } else { b.screen.1 });
-        let resizing = b.cw.moving() || b.ch.moving();
+        // (folded and settled: only the rail's room; open or on its way: the tool's)
+        let room_open = b.expanded || b.open.moving() || b.open.now() > 0.001;
+        let need = if room_open { (quick::RAIL + across_max * 1.06 + 16.0 + 48.0).ceil().min(if vertical { b.screen.0 } else { b.screen.1 }) } else { quick::folded_deep() };
+        let resizing = b.cw.moving() || b.ch.moving() || b.open.moving();
         if need > deep + 0.5 || (!resizing && need < deep - 0.5) {
             let n = need as u32;
             if vertical { b.layer.set_size(n, 0); } else { b.layer.set_size(0, n); }
@@ -7631,6 +7635,9 @@ impl LayerShellHandler for App {
         }
         if let Some(i) = self.quick.iter().position(|q| q.bar.as_ref().is_some_and(|b| &b.layer == layer)) {
             if let Some(b) = &mut self.quick[i].bar { b.size = (c.new_size.0.max(1), c.new_size.1.max(1)); b.configured = true; }
+            // (its new size: drawn now, not held for a frame that won't come before it's drawn)
+            if let Some(id) = self.quick[i].bar.as_ref().map(|b| b.layer.wl_surface().id()) { self.pace.remove(&id); }
+            if let Some(b) = &mut self.quick[i].bar { b.frame_asked = false; }
             self.draw_quick(i);
             return;
         }

@@ -95,6 +95,9 @@ pub struct Geo {
     pub opening: f32,
 }
 
+/// the surface's depth while the bar's folded (the rail, its spring, room for the pull)
+pub fn folded_deep() -> f32 { RAIL + 40.0 + 48.0 }
+
 /// the tools' rail length (the tools, then bigger, maximize and the pin)
 pub fn rail_long(n: usize) -> f32 { (n + 3) as f32 * (TAB + 6.0) + 24.0 }
 
