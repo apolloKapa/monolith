@@ -85,6 +85,38 @@ native_ipc() {
         *) notify-send -a Monolith "Not something Monolith does" "\"$1 $2\"" 2>/dev/null; return 1 ;;
     esac
 }
+# Something you have to see when there may be nothing to show it: the shell is what shows
+# notifications, so with it missing or crashing a notification goes nowhere and the screen just
+# stays empty (a black screen after logging in). Then it's a terminal window, saying what and
+# showing the end of the shell's log.
+#   tell TITLE BODY
+notifications_shown() {
+    dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner string:org.freedesktop.Notifications 2>/dev/null | grep -q 'boolean true'
+}
+tell() {
+    if notifications_shown; then notify-send -a Monolith -u critical "$1" "$2" 2>/dev/null; return; fi
+    log="${XDG_STATE_HOME:-$HOME/.local/state}/monolith/shell.log"
+    msg="Monolith: $1
+
+$2"
+    [ -s "$log" ] && msg="$msg
+
+The end of its log ($log):
+$(tail -n 15 "$log")"
+    for t in "${TERMINAL:-}" kitty foot alacritty wezterm ghostty konsole gnome-terminal xfce4-terminal xterm; do
+        [ -n "$t" ] && command -v "$t" >/dev/null 2>&1 || continue
+        case "$t" in
+            gnome-terminal) set -- "$t" -- ;;
+            *) set -- "$t" -e ;;
+        esac
+        # (started by the compositor, so it's a window there whatever started this)
+        if on_hyprland; then setsid -f "$@" sh -c 'printf "%s\n\n" "$1"; exec "${SHELL:-/bin/sh}" -i' _ "$msg" >/dev/null 2>&1 < /dev/null
+        else niri msg action spawn -- "$@" sh -c 'printf "%s\n\n" "$1"; exec "${SHELL:-/bin/sh}" -i' _ "$msg" 2>/dev/null; fi
+        return
+    done
+    echo "$msg" >&2
+}
+
 # The shell, kept running: a crash starts it again. Three in two minutes (the compositor still
 # there) say so, and it waits a little before the next try, so a crash at start doesn't spin.
 # A stop (monolith stop/restart) ends this first, so it isn't taken for one
@@ -112,7 +144,7 @@ native_run() {
         now=$(date +%s)
         fails=$(for f in $fails $now; do [ $((now - f)) -lt 120 ] && echo "$f"; done)
         if [ "$(echo "$fails" | wc -w)" -ge 3 ]; then
-            notify-send -a Monolith -u critical "Monolith keeps stopping" "It crashed $(echo "$fails" | wc -w) times in two minutes; trying again in a moment. Why: ~/.local/state/monolith/shell.log" 2>/dev/null
+            tell "the shell keeps stopping" "It crashed $(echo "$fails" | wc -w) times in two minutes; it's tried again in a moment. Please report it with the log below (github.com/apolloKapa/monolith/issues)."
             fails=""
             sleep 10
             continue
@@ -152,7 +184,7 @@ on_hyprland() { [ -n "$HYPRLAND_INSTANCE_SIGNATURE" ]; }
 start() {
     running && return
     if ! native_on; then
-        notify-send -a Monolith -u critical "Monolith's shell isn't installed" "monolith installer --update installs it" 2>/dev/null
+        tell "the shell isn't installed" "Its program (monolith-bar) isn't in ~/.local/bin: the installer couldn't download or build it. Run \`monolith installer --update\` in this terminal to install it."
         echo "Monolith's shell (monolith-bar) isn't installed: monolith installer --update" >&2
         return 1
     fi
