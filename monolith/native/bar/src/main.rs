@@ -170,7 +170,9 @@ struct Bar {
 }
 
 /// the dock's surface (island.rs's bar has the rest)
-struct DockSurf { layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32), configured: bool, hidden: bool, hits: Vec<(f64, f64, desk::Hit)>, drawn: String }
+struct DockSurf { layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32), configured: bool, hidden: bool, hits: Vec<(f64, f64, desk::Hit)>, drawn: String,
+    /// a frame asked for (an icon growing or settling)
+    frame_asked: bool }
 
 /// a mini bar (0: the workspaces, top left; 1: the clock, top right)
 /// a mini bar's setting (bar.minis): where, which modules, when it shows
@@ -577,6 +579,11 @@ struct App {
     /// the taskbar's app under the pointer; the last scroll or key (changes then show at once, no fade)
     task_hover: Option<usize>,
     snap_at: Instant,
+    /// each taskbar/dock app's icon size now (1: its own; it grows under the pointer, gives when
+    /// pressed, gliding), when that was last stepped, and whether "magnify" is on (1.3, else 1.08)
+    task_zoom: Vec<f32>,
+    zoom_at: Instant,
+    zoom_big: bool,
     ws_look: std::collections::HashMap<u64, (f32, f32, f32)>,
     ws_look_at: Instant,
     pin_pick: bool,
@@ -860,6 +867,9 @@ fn main() {
         task_anim_at: Instant::now(),
         task_hover: None,
         snap_at: Instant::now(),
+        task_zoom: Vec::new(),
+        zoom_at: Instant::now(),
+        zoom_big: false,
         ws_look: Default::default(),
         ws_look_at: Instant::now(),
         pin_pick: false,
@@ -1478,7 +1488,7 @@ impl App {
         desk::Bottom { stats, cpu: self.stats.cpu, mem: self.stats.mem, gpu: self.stats.gpu, apps, tray: self.tray.iter().filter(|t| !t.passive).count(),
             notes: self.history.len(), dnd: self.dnd, net: if self.status.net.is_empty() { "signal_disconnected".into() } else { self.status.net.clone() }, volume: self.status.volume,
             editing: self.task_edit, pinned_n: self.pinned.len(), drag: self.task_drag.map(|(i, _, d)| (i, d)),
-            hover: self.task_hover, offs: self.task_offs.clone(), wiggle: (self.task_edit && draw::animations_on()).then(|| self.started.elapsed().as_secs_f32() % 3600.0) }
+            zoom: self.task_zoom.clone(), offs: self.task_offs.clone(), wiggle: (self.task_edit && draw::animations_on()).then(|| self.started.elapsed().as_secs_f32() % 3600.0) }
     }
 
     /// arranging: the apps making room for the one carried slide there (and back, and a dropped
@@ -1499,6 +1509,27 @@ impl App {
             if (target - *o).abs() < 0.3 { *o = target; } else { moving = true; }
         }
         moving || drag.is_some()
+    }
+
+    /// the apps' icons a step nearer their size: the one under the pointer grows (1.08, or 1.3 with
+    /// the dock's "magnify"), the one pressed gives (0.9), the rest their own, over 220 ms, as the
+    /// shell's did. Whether any is still changing
+    fn zoom_step(&mut self) -> bool {
+        let pressed = self.task_press.map(|(i, _)| i);
+        let n = self.task_zoom.len().max(self.task_hover.map_or(0, |i| i + 1)).max(pressed.map_or(0, |i| i + 1));
+        self.task_zoom.resize(n, 1.0);
+        let dt = self.zoom_at.elapsed().as_secs_f32().min(0.05);
+        self.zoom_at = Instant::now();
+        let k = if draw::animations_on() { 1.0 - (-dt / 0.055).exp() } else { 1.0 };
+        let big = if self.zoom_big { 1.3 } else { 1.08 };
+        let mut moving = false;
+        for i in 0..n {
+            let target = if self.task_edit { 1.0 } else if pressed == Some(i) { 0.9 } else if self.task_hover == Some(i) { big } else { 1.0 };
+            let z = &mut self.task_zoom[i];
+            *z += (target - *z) * k;
+            if (target - *z).abs() < 0.003 { *z = target; } else { moving = true; }
+        }
+        moving
     }
 
     /// the workspaces' marks a step nearer their look (the one you're on tall and bright, the rest
@@ -1583,7 +1614,7 @@ impl App {
         if self.island.is_some() { self.draw_minis(i); self.draw_island(i); self.draw_dock(i); return; }
         self.tuck_taskbar(i);
         self.draw_minis(i);
-        let moving = self.task_step();
+        let moving = self.task_step() | self.zoom_step();
         let b = self.bottom();
         let bar = &mut self.bars[i];
         if bar.hidden || !bar.configured { return; }
@@ -1741,9 +1772,11 @@ impl App {
             layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             layer.set_size(size.0, size.1);
             layer.commit();
-            self.bars[i].dock = Some(DockSurf { layer, pool: None, size, configured: false, hidden: false, hits: Vec::new(), drawn: String::new() });
+            self.bars[i].dock = Some(DockSurf { layer, pool: None, size, configured: false, hidden: false, hits: Vec::new(), drawn: String::new(), frame_asked: false });
             return;
         }
+        let zooming = self.zoom_step();
+        let zoom = self.task_zoom.clone();
         let sc = self.bars[i].scale;
         let Some(dk) = &mut self.bars[i].dock else { return };
         if away != dk.hidden {
@@ -1759,16 +1792,17 @@ impl App {
         if dk.hidden { return; }
         if size != dk.size { dk.size = size; dk.configured = false; dk.layer.set_size(size.0, size.1); dk.layer.commit(); return; }
         if !dk.configured { return; }
-        let key = format!("{apps:?}|{spec:?}|{ed:?}|{}", self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default());
+        let key = format!("{apps:?}|{spec:?}|{ed:?}|{zoom:?}|{}", self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default());
         if dk.drawn == key { return; }
         let (w, h) = (size.0 as i32 * sc, size.1 as i32 * sc);
         if dk.pool.is_none() { dk.pool = SlotPool::new((w * h * 4) as usize * 2, &self.shm).ok(); }
         let Some(pool) = &mut dk.pool else { return };
         let Ok((buffer, canvas)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
-        dk.hits = dock::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, &spec, &apps, None, ed).into_iter().map(|(a, z, h)| (a as f64, z as f64, h)).collect();
+        dk.hits = dock::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, &spec, &apps, None, ed, &zoom).into_iter().map(|(a, z, h)| (a as f64, z as f64, h)).collect();
         let s = dk.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, h);
+        if zooming && !dk.frame_asked { dk.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
         if buffer.attach_to(s).is_ok() { dk.layer.commit(); }
         dk.drawn = key;
     }
@@ -4969,6 +5003,10 @@ impl App {
             self.bars[i].drawn.clear();
             self.draw(i);
         }
+        else if let Some(i) = self.bars.iter().position(|b| b.dock.as_ref().is_some_and(|d| d.layer.wl_surface() == surface)) {
+            if let Some(d) = &mut self.bars[i].dock { d.frame_asked = false; }
+            self.draw_dock(i);
+        }
         else if let Some(i) = self.bars.iter().position(|b| b.minis.iter().any(|m| m.layer.wl_surface() == surface)) {
             for m in &mut self.bars[i].minis { if m.layer.wl_surface() == surface { m.frame_asked = false; } }
             self.draw_minis(i);
@@ -5295,12 +5333,17 @@ impl PointerHandler for App {
             // (a scroll shows at once: no fade trailing behind the wheel)
             if matches!(e.kind, PointerEventKind::Axis { .. }) { self.snap_at = Instant::now(); }
             // (the taskbar's app under the pointer: lit)
-            if let Some(i) = self.bars.iter().position(|b| b.layer.wl_surface().id() == id) {
+            if let Some(i) = self.bars.iter().position(|b| b.layer.wl_surface().id() == id || b.dock.as_ref().is_some_and(|d| d.layer.wl_surface().id() == id)) {
+                let hits = match self.bars[i].dock.as_ref().filter(|d| d.layer.wl_surface().id() == id) { Some(d) => &d.hits, None => &self.bars[i].hits };
                 let hv = match e.kind {
                     PointerEventKind::Leave { .. } => None,
-                    _ => { let x = e.position.0; self.bars[i].hits.iter().find(|(a, z, h)| x >= *a && x <= *z && matches!(h, desk::Hit::App(_))).and_then(|(_, _, h)| if let desk::Hit::App(k) = h { Some(*k) } else { None }) }
+                    _ => { let x = e.position.0; hits.iter().find(|(a, z, h)| x >= *a && x <= *z && matches!(h, desk::Hit::App(_))).and_then(|(_, _, h)| if let desk::Hit::App(k) = h { Some(*k) } else { None }) }
                 };
-                if hv != self.task_hover { self.task_hover = hv; self.redraw_bars(); }
+                if hv != self.task_hover {
+                    self.task_hover = hv;
+                    if hv.is_some() { self.zoom_big = settings::get("dock.magnify").as_bool() == Some(true); }
+                    self.redraw_bars();
+                }
             }
             // (Super + drag: a menu moved, and kept there; Super + double-click: back in the middle)
             if self.menu_move(e) { continue; }

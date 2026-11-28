@@ -50,8 +50,9 @@ pub struct Bottom { pub cpu: u32, pub mem: u32, pub gpu: u32,
     /// arranging, animated: how far each app is from its slot (px: the ones making room slide
     /// there, a dropped one settles), and how long it's been arranging (s: the icons wiggle)
     pub offs: Vec<f32>, pub wiggle: Option<f32>,
-    /// the app under the pointer (lit a little)
-    pub hover: Option<usize> }
+    /// each app's icon size now, of its own (1: as it is; it grows under the pointer and gives
+    /// when pressed, gliding there)
+    pub zoom: Vec<f32> }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Hit { Media, Stats, Gaming, Start, App(usize), Tray(usize), Notes, Net, Sound, Power, Workspace(u64), Clock, Unpin(usize), Pin(usize), Add, Done, Night, Awake, Shuffle, Keyboard }
@@ -127,25 +128,19 @@ fn layout(p: &mut Painter, b: &Bottom, s: f32, m: &mut Measure, mut pm: Option<&
         if let Some(pm) = pm.as_deref_mut() {
             if b.editing && b.drag.is_some_and(|(f, _)| f == i) { Painter::pill(pm, x, mid - cell / 2.0, cell, cell, 14.0 * s, hi); }
             else if a.focused && !b.editing { Painter::pill(pm, x, mid - cell / 2.0, cell, cell, 14.0 * s, sel); }
-            else if b.hover == Some(i) && !b.editing { Painter::pill(pm, x, mid - cell / 2.0, cell, cell, 14.0 * s, hi); }
             if a.running {
                 let along = if a.focused { cell * 0.32 } else { cell * 0.1 };
                 Painter::pill(pm, x + (cell - along) / 2.0, mid + cell / 2.0 - 4.0 * s, along, 3.0 * s, 1.5 * s, if a.focused { p.colors.accent } else { dim });
             }
         }
-        if let (Some(pm), Some(ic)) = (pm.as_deref_mut(), icon_of(a, (ISZ * s).round() as u32)) {
-            let (ix, iy) = ((x + (cell - ISZ * s) / 2.0).round(), (mid - ISZ * s / 2.0).round());
+        if let Some(pm) = pm.as_deref_mut() {
             // (arranging: each icon rocks a little, each a moment after the last, as the shell's
             // did: 2.4 degrees either way, about twice a second; the one carried hangs still)
-            match b.wiggle.filter(|_| b.drag.is_none_or(|(f, _)| f != i)) {
-                Some(t) => {
-                    let phase = ((i * 53) % 140) as f32 / 1000.0;
-                    let deg = 2.4 * ((t - phase) / 0.52 * std::f32::consts::TAU).sin();
-                    let tr = tiny_skia::Transform::from_translate(ix, iy).post_rotate_at(deg, ix + ISZ * s / 2.0, iy + ISZ * s / 2.0);
-                    pm.draw_pixmap(0, 0, ic.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, tr, None);
-                }
-                None => crate::draw::blit_over(pm, &ic, ix as i32, iy as i32, None),
-            }
+            let deg = match b.wiggle.filter(|_| b.drag.is_none_or(|(f, _)| f != i)) {
+                Some(t) => 2.4 * ((t - ((i * 53) % 140) as f32 / 1000.0) / 0.52 * std::f32::consts::TAU).sin(),
+                None => 0.0,
+            };
+            draw_app_icon(pm, a, x + cell / 2.0, mid, ISZ * s, b.zoom.get(i).copied().unwrap_or(1.0), deg);
         }
         // arranging: the cross (a pinned one off) or the pin (an open one kept), its top right
         if b.editing && b.drag.is_none_or(|(f, _)| f != i) {
@@ -218,6 +213,21 @@ thread_local! {
 }
 
 /// an app's icon (the theme's, a path), kept for the bar
+/// an app's icon, its middle at (cx, cy), `px` across times `zoom` (it grows under the pointer:
+/// taken from a bigger picture then, so it stays sharp), turned `deg` degrees
+pub fn draw_app_icon(pm: &mut PixmapMut, a: &App, cx: f32, cy: f32, px: f32, zoom: f32, deg: f32) {
+    if (zoom - 1.0).abs() < 0.004 && deg == 0.0 {
+        if let Some(ic) = icon_of(a, px.round() as u32) { crate::draw::blit_over(pm, &ic, (cx - px / 2.0).round() as i32, (cy - px / 2.0).round() as i32, None); }
+        return;
+    }
+    let src = if zoom > 1.0 { (px * 1.3).ceil() } else { px.round() };
+    let Some(ic) = icon_of(a, src as u32) else { return };
+    let k = px * zoom / ic.width().max(1) as f32;
+    let half = ic.width() as f32 * k / 2.0;
+    let tr = tiny_skia::Transform::from_scale(k, k).post_translate(cx - half, cy - half).post_rotate_at(deg, cx, cy);
+    pm.draw_pixmap(0, 0, ic.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, tr, None);
+}
+
 pub fn icon_of(a: &App, px: u32) -> Option<Pixmap> {
     ICONS.with(|c| {
         let mut c = c.borrow_mut();

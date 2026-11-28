@@ -48,7 +48,7 @@ fn alpha(c: Color, a: f32) -> Color { let mut x = c; x.set_alpha((x.alpha() * a)
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Edit { pub on: bool, pub pinned_n: usize, pub drag: Option<(usize, f32)> }
 
-pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &Spec, apps: &[App], hover: Option<usize>, ed: Edit) -> Vec<(f32, f32, Hit)> {
+pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &Spec, apps: &[App], hover: Option<usize>, ed: Edit, zoom: &[f32]) -> Vec<(f32, f32, Hit)> {
     canvas.fill(0);
     let mut hits = Vec::new();
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return hits };
@@ -79,9 +79,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &
         let xs = x_slot + shift;
         if hover == Some(i) || ed.drag.is_some_and(|(f, _)| f == i) { Painter::pill(&mut pm, xs, y, cell, cell, (cell / 2.0).min(14.0 * s), hi); }
         let isz = (cell * 0.68).round();
-        if let Some(ic) = icon_of(a, isz as u32) {
-            pm.draw_pixmap((xs + (cell - isz) / 2.0).round() as i32, (y + (cell - isz) / 2.0).round() as i32, ic.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
-        }
+        // (it grows under the pointer and gives when pressed: `zoom`)
+        crate::desk::draw_app_icon(&mut pm, a, xs + cell / 2.0, y + cell / 2.0, isz, zoom.get(i).copied().unwrap_or(1.0), 0.0);
         if spec.dots && a.running && !ed.on {
             let dw = if a.focused { 10.0 } else { 5.0 } * s;
             Painter::pill(&mut pm, xs + (cell - dw) / 2.0, y + cell - 7.0 * s, dw, 4.0 * s, 2.0 * s, if a.focused { p.colors.accent } else { p.colors.dim });
