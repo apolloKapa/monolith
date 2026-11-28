@@ -1091,6 +1091,31 @@ fn calendar(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, v: &
     }
 }
 
+/// a divider as a gentle wave (wavy lines on): `len` pixels from `x`,`y`, down when `vertical`,
+/// fading flat at its ends
+pub fn wavy_divider(pm: &mut PixmapMut, x: f32, y: f32, len: f32, vertical: bool, s: f32, col: Color) {
+    if len < 4.0 { return; }
+    let (amp, wl) = (2.0 * s, 16.0 * s);
+    let edge = (8.0 * s).min(len / 2.0);
+    let mut pb = PathBuilder::new();
+    let mut d = 0.0f32;
+    loop {
+        let at = d.min(len);
+        let k = (at / edge).min((len - at) / edge).clamp(0.0, 1.0);
+        let off = (at / wl * std::f32::consts::TAU).sin() * amp * k;
+        let (px, py) = if vertical { (x + 0.5 + off, y + at) } else { (x + at, y + 0.5 + off) };
+        if d == 0.0 { pb.move_to(px, py); } else { pb.line_to(px, py); }
+        if d >= len { break; }
+        d += 1.5 * s;
+    }
+    if let Some(path) = pb.finish() {
+        let mut paint = Paint::default();
+        paint.set_color(col);
+        paint.anti_alias = true;
+        pm.stroke_path(&path, &paint, &Stroke { width: 1.5 * s, line_cap: LineCap::Round, ..Default::default() }, Transform::identity(), None);
+    }
+}
+
 /// a thin wave `w` long from `x` (a time running out: the screenshot preview's line)
 pub fn wavy_thin(pm: &mut PixmapMut, x: f32, mid: f32, w: f32, s: f32, col: Color) {
     if w < 2.0 { return; }

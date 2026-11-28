@@ -704,7 +704,9 @@ pub fn paint_apps(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut
             "bottom" => (fb.0, fb.1 + 5.0, fb.2, 1.0),
             _ => (fb.0, fb.1 + fb.3 - 6.0, fb.2, 1.0),
         };
-        Painter::pill(&mut pm, px0 + lx * s, py0 + ly * s, (lw * s).max(1.0), (lh * s).max(1.0), 0.0, line);
+        // (wavy lines on: a gentle wave, as the sliders and progress lines)
+        if crate::draw::look().wavy { crate::cc::wavy_divider(&mut pm, px0 + lx * s, py0 + ly * s, (if lh > lw { lh } else { lw }) * s, lh > lw, s, line); }
+        else { Painter::pill(&mut pm, px0 + lx * s, py0 + ly * s, (lw * s).max(1.0), (lh * s).max(1.0), 0.0, line); }
     }
 
     // the apps: a grid while nothing's typed (when it's on), else the list
