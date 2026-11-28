@@ -219,7 +219,8 @@ pub struct About {
     asked: bool,
     /// "idle", "checking", "offline"
     pub state: String,
-    pub newer: bool, pub new_version: String, pub log: Vec<String>, pub checked: String,
+    /// the changes since yours: each one's title and the rest of its description ("" when none)
+    pub newer: bool, pub new_version: String, pub log: Vec<(String, String)>, pub checked: String,
     /// what could be cleaned up: (id, title, what it'd free)
     pub checks: Vec<(String, String, String)>,
     /// Experimental features asked for: the warning's up
@@ -243,13 +244,45 @@ pub fn about_check() {
         about(|a| {
             a.newer = head.is_some();
             a.new_version = head.as_ref().and_then(|h| h.first().cloned()).unwrap_or_default();
-            a.log = if head.is_some() { lines[1..].to_vec() } else { Vec::new() };
+            // (a line: the title, then a tab and the rest with its line breaks written \n)
+            a.log = if head.is_some() { lines[1..].iter().map(|l| {
+                let (t, b) = l.split_once('\t').unwrap_or((l.as_str(), ""));
+                let mut body = String::new();
+                let mut it = b.chars();
+                while let Some(c) = it.next() { if c == '\\' { match it.next() { Some('n') => body.push('\n'), Some(o) => body.push(o), None => {} } } else { body.push(c); } }
+                (t.to_string(), body)
+            }).collect() } else { Vec::new() };
+            if let Ok(mut u) = LOG_UI.lock() { *u = (Default::default(), false); }
             a.checked = now;
             a.state = if code == 2 { "offline".into() } else { "idle".into() };
         });
         redraw();
     });
 }
+/// What's new: the changes opened (by place, newest first), and whether all are shown
+static LOG_UI: std::sync::Mutex<(std::collections::BTreeSet<usize>, bool)> = std::sync::Mutex::new((std::collections::BTreeSet::new(), false));
+/// a change pressed (its number): open or closed; "all": every change shown, or the newest few
+pub fn log_toggle(what: &str) {
+    let Ok(mut u) = LOG_UI.lock() else { return };
+    if what == "all" { u.1 = !u.1; return; }
+    if let Ok(i) = what.parse::<usize>() { if !u.0.remove(&i) { u.0.insert(i); } }
+}
+/// a small arrow, up or down (the icon font has no "less" one)
+fn chevron(pm: &mut tiny_skia::PixmapMut, cx: f32, cy: f32, up: bool, col: tiny_skia::Color, s: f32) {
+    let d = if up { -1.0 } else { 1.0 };
+    let mut pb = tiny_skia::PathBuilder::new();
+    pb.move_to((cx - 5.0) * s, (cy - 2.5 * d) * s);
+    pb.line_to(cx * s, (cy + 2.5 * d) * s);
+    pb.line_to((cx + 5.0) * s, (cy - 2.5 * d) * s);
+    if let Some(path) = pb.finish() {
+        let mut paint = tiny_skia::Paint::default(); paint.anti_alias = true; paint.set_color(col);
+        pm.stroke_path(&path, &paint, &tiny_skia::Stroke { width: 1.8 * s, line_cap: tiny_skia::LineCap::Round, line_join: tiny_skia::LineJoin::Round, ..Default::default() }, tiny_skia::Transform::identity(), None);
+    }
+}
+
+/// how many changes show before "Show all"
+const LOG_FEW: usize = 5;
+
 /// what could be cleaned up, asked again (scripts/cleanup.sh status)
 pub fn about_clean() {
     std::thread::spawn(|| {
@@ -2037,11 +2070,35 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             let on_accent = p.colors.m("on_primary", (0, 0, 0), 1.0);
             let ink = text;
             let mine = version();
-            let log_h = if a.newer && !a.log.is_empty() {
-                let mut h = 20.0 + 16.0 + 6.0;
-                for l in &a.log { h += wrap(p, l, 11.0 * s, (w - 36.0 - 20.0 - 14.0) * s).len() as f32 * 15.0 + 6.0; }
-                (h - 6.0f32).min(220.0)
-            } else { 0.0 };
+            // What's new: a row per change, newest first, its title wrapped; pressed, it opens to the
+            // rest of its description. The newest few, then "Show all"
+            let (open, all) = LOG_UI.lock().map(|u| (u.0.clone(), u.1)).unwrap_or_default();
+            let (lx, lw_) = (x + 18.0, w - 36.0);
+            let tw_room = (lw_ - 16.0 - 18.0 - 40.0) * s;
+            struct Row { i: usize, title: Vec<String>, body: Vec<Option<String>>, h: f32, has_body: bool, open: bool }
+            let mut rows: Vec<Row> = Vec::new();
+            if a.newer {
+                for (i, (t, b)) in a.log.iter().rev().enumerate() {
+                    if !all && i >= LOG_FEW { break; }
+                    let title = wrap(p, t, 13.0 * s, tw_room);
+                    let has_body = !b.trim().is_empty();
+                    let is_open = has_body && open.contains(&i);
+                    // (the description: its paragraphs, each wrapped; None between them)
+                    let mut body: Vec<Option<String>> = Vec::new();
+                    if is_open {
+                        for (k, para) in b.split("\n\n").enumerate() {
+                            if k > 0 { body.push(None); }
+                            let para = para.split('\n').map(str::trim).collect::<Vec<_>>().join(" ");
+                            for l in wrap(p, &para, 12.0 * s, (lw_ - 16.0 - 18.0 - 16.0) * s) { body.push(Some(l)); }
+                        }
+                    }
+                    let bh: f32 = body.iter().map(|l| if l.is_some() { 18.0 } else { 8.0 }).sum();
+                    let h = 14.0 + title.len() as f32 * 19.0 + if is_open { 8.0 + bh } else { 0.0 } + 10.0;
+                    rows.push(Row { i, title, body, h, has_body, open: is_open });
+                }
+            }
+            let more = a.newer && a.log.len() > LOG_FEW;
+            let log_h = if rows.is_empty() { 0.0 } else { 44.0 + rows.iter().map(|r| r.h + 4.0).sum::<f32>() + if more { 44.0 } else { 6.0 } };
             let total = 36.0 + 52.0 + if log_h > 0.0 { 12.0 + log_h } else { 0.0 };
             // (the buttons: from the right)
             let check_label = if a.state == "checking" { "Checking…" } else if a.newer { "Check again" } else { "Check for updates" };
@@ -2066,22 +2123,50 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                 let tx = x + 18.0 + 52.0 + 14.0;
                 p.text_k(pm, &head, tx * s, (mid - 10.0) * s, 19.0 * s, ink, 3);
                 p.text_k(pm, &sub_t, tx * s, (mid + 13.0) * s, 12.0 * s, fade(ink, 0.75), 0);
-                if log_h > 0.0 {
-                    let (bx, by, bw) = (x + 18.0, y + 18.0 + 52.0 + 12.0, w - 36.0);
+            }
+            if log_h > 0.0 {
+                let (bx, by, bw) = (lx, y + 18.0 + 52.0 + 12.0, lw_);
+                let sub = fade(ink, 0.72);
+                let hair = fade(ink, 0.1);
+                if let Some(pm) = pm.as_deref_mut() {
                     Painter::pill(pm, bx * s, by * s, bw * s, log_h * s, 16.0 * s, fade(p.colors.frame(), 0.55));
-                    p.text_k(pm, "What's new", (bx + 10.0) * s, (by + 10.0 + 7.0) * s, 11.0 * s, ink, 5);
-                    let mut ly = by + 10.0 + 16.0 + 6.0;
-                    'all: for l in a.log.iter().rev() {
-                        let lines = wrap(p, l, 11.0 * s, (bw - 20.0 - 14.0) * s);
-                        if ly + 15.0 > by + log_h - 6.0 { break 'all; }
-                        Painter::pill(pm, (bx + 10.0) * s, (ly + 5.0) * s, 6.0 * s, 6.0 * s, 3.0 * s, accent);
-                        for t in &lines {
-                            if ly + 15.0 > by + log_h - 6.0 { break 'all; }
-                            p.text_k(pm, t, (bx + 10.0 + 14.0) * s, (ly + 7.5) * s, 11.0 * s, ink, 0);
-                            ly += 15.0;
+                    crate::cc::glyph_f(p, pm, "new_releases", bx + 22.0, by + 22.0, 18.0, accent, s, true);
+                    p.text_k(pm, "What's new", (bx + 38.0) * s, (by + 22.0) * s, 14.0 * s, ink, 5);
+                    let n = format!("{} {}", a.log.len(), if a.log.len() == 1 { "change" } else { "changes" });
+                    let nw = p.width(&n, 11.5 * s) / s;
+                    p.text_k(pm, &n, (bx + bw - 16.0 - nw) * s, (by + 22.0) * s, 11.5 * s, sub, 0);
+                }
+                let mut ry = by + 44.0;
+                for r in &rows {
+                    let hit = Hit::Set("about:log", crate::prefs::intern(&r.i.to_string()));
+                    let hov = st.hover.as_ref() == Some(&hit) && r.has_body;
+                    if let Some(pm) = pm.as_deref_mut() {
+                        if r.open || hov { Painter::pill(pm, (bx + 6.0) * s, ry * s, (bw - 12.0) * s, r.h * s, 12.0 * s, if r.open { fade(highest, 0.8) } else { fade(high, 0.9) }); }
+                        else if r.i > 0 { Painter::pill(pm, (bx + 16.0) * s, (ry - 2.0) * s, (bw - 32.0) * s, 1.0 * s, 0.0, hair); }
+                        Painter::pill(pm, (bx + 16.0) * s, (ry + 14.0 + 6.0) * s, 6.0 * s, 6.0 * s, 3.0 * s, accent);
+                        let mut ty = ry + 14.0 + 9.0;
+                        for t in &r.title { p.text_k(pm, t, (bx + 16.0 + 18.0) * s, ty * s, 13.0 * s, ink, if r.open { 5 } else { 0 }); ty += 19.0; }
+                        if r.has_body { chevron(pm, bx + bw - 30.0, ry + 14.0 + 9.0, r.open, if hov || r.open { ink } else { sub }, s); }
+                        if r.open {
+                            let mut by2 = ry + 14.0 + r.title.len() as f32 * 19.0 + 8.0 + 9.0;
+                            for l in &r.body { match l { Some(t) => { p.text_k(pm, t, (bx + 16.0 + 18.0) * s, by2 * s, 12.0 * s, sub, 0); by2 += 18.0; } None => by2 += 8.0 } }
                         }
-                        ly += 6.0;
                     }
+                    if r.has_body { hits.push((bx + 6.0, ry, bw - 12.0, r.h, hit)); }
+                    ry += r.h + 4.0;
+                }
+                if more {
+                    let label = if all { "Show fewer".to_string() } else { format!("Show all {} changes", a.log.len()) };
+                    let hit = Hit::Set("about:log", "all");
+                    let hov = st.hover.as_ref() == Some(&hit);
+                    if let Some(pm) = pm.as_deref_mut() {
+                        let lw2 = p.width(&label, 12.5 * s) / s + 40.0;
+                        let lx2 = bx + (bw - lw2) / 2.0;
+                        Painter::pill(pm, lx2 * s, (ry + 4.0) * s, lw2 * s, 30.0 * s, 15.0 * s, if hov { highest } else { high });
+                        chevron(pm, lx2 + 16.0, ry + 19.0, all, ink, s);
+                        p.text_k(pm, &label, (lx2 + 28.0) * s, (ry + 19.0) * s, 12.5 * s, ink, 5);
+                    }
+                    hits.push((bx + 6.0, ry, bw - 12.0, 40.0, hit));
                 }
             }
             press(p, pm.as_deref_mut(), bx1, mid, check_label, "refresh", false, Hit::Set("about:do", "check"), st, hits, s);

@@ -61,7 +61,8 @@ fn check(dir: &std::path::Path) {
     if ABOUT_OPEN.load(std::sync::atomic::Ordering::Relaxed) { return; }
     let mine = std::fs::read_to_string(dir.join("../version.txt")).unwrap_or_default().trim().to_string();
     let title = if !ver.is_empty() && !["new", "git"].contains(&ver) && ver != mine { format!("A new version of Monolith ({ver})") } else { "A new version of Monolith".into() };
-    let log = &lines[1..];
+    // (each change's title: the line up to its tab, the rest of its description after it)
+    let log: Vec<&str> = lines[1..].iter().map(|l| l.split('\t').next().unwrap_or(l)).collect();
     let body = match log.len() { 0 => "Open Settings → About to see it".to_string(), 1 => format!("1 change: {}", log[0]), n => format!("{n} changes, the latest: {}", log[n - 1]) };
     let answer = Command::new("notify-send").args(["-a", "Monolith", "-i", "system-software-update", "-A", "update=Update", "-A", "later=Later", "--wait", &title, &body]).output();
     if answer.is_ok_and(|a| String::from_utf8_lossy(&a.stdout).trim() == "update") { update(); }

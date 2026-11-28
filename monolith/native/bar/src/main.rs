@@ -5728,6 +5728,12 @@ impl App {
                     return;
                 }
                 // (Updates & about: the version's card, the warning before Experimental features, cleaning up)
+                // (What's new: a change opened or closed, all of them shown or the newest few)
+                if key == "about:log" {
+                    pages::log_toggle(value.as_str().unwrap_or(""));
+                    self.draw_settings();
+                    return;
+                }
                 if key == "about:do" {
                     match value.as_str().unwrap_or("") {
                         "check" => pages::about_check(),
