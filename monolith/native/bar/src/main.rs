@@ -4861,6 +4861,17 @@ impl App {
                 self.draw_settings();
                 return;
             }
+            // (a keyboard language picked: in, or out when it's in; four at most)
+            prefs::Do::Write("kb:layouts", value) => {
+                let code = value.as_str().unwrap_or("").to_string();
+                let cur = prefs::niri_read(&["input/keyboard/xkb|layout".to_string()]).get("input/keyboard/xkb|layout").and_then(|x| x.as_str()).map(|t| t.trim_matches('"').to_string()).unwrap_or_default();
+                let mut l: Vec<String> = cur.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+                if let Some(k) = l.iter().position(|x| *x == code) { if l.len() > 1 { l.remove(k); } } else if l.len() < 4 && !code.is_empty() { l.push(code); }
+                prefs::niri_write("niri-str:input/keyboard/xkb|layout", &serde_json::Value::String(l.join(",")));
+                if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+                self.draw_settings();
+                return;
+            }
             prefs::Do::Write("apps:find", value) => { if let Ok(mut f) = pages::APPS_FIND.lock() { *f = value.as_str().unwrap_or("").to_string(); } self.draw_settings(); return; }
             prefs::Do::Write("app:toggle", value) => {
                 let id = value.as_str().unwrap_or("").to_string();

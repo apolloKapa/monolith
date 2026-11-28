@@ -269,7 +269,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "WallPlaylist", key: "", def: Lit::Null, icon: "star", title: "Favourites", desc: "Star wallpapers in the picker", ctl: Ctl::Button { label: "Open", act: "wallpaper.pick" }, show: Show::Always },
     Row { page: "Windows", key: "", def: Lit::Null, icon: "animation", title: "Window animations", desc: "How fast windows, workspaces and the overview move: in Animations → Speeds & windows", ctl: Ctl::Button { label: "Open", act: "go:animations" }, show: Show::Always },
     Row { page: "Capture", key: "niri-shotdir", def: Lit::S(""), icon: "folder", title: "Screenshot folder", desc: "Where screenshots are saved (Monolith's and niri's own)", ctl: Ctl::Field { placeholder: "~/Pictures/Screenshots" }, show: Show::Niri },
-    Row { page: "Input", key: "niri-str:input/keyboard/xkb|layout", def: Lit::S(""), icon: "language", title: "Keyboard languages", desc: "Layouts, comma separated (us,gr): Mod+Space switches", ctl: Ctl::Field { placeholder: "us" }, show: Show::Niri },
+    Row { page: "Input", key: "kb:layouts", def: Lit::Null, icon: "language", title: "Keyboard languages", desc: "", ctl: Ctl::DynChoice("kblayouts"), show: Show::Always },
     Row { page: "Appearance", key: "niri:cursor|xcursor-size", def: Lit::N(24.0), icon: "arrow_selector_tool", title: "Cursor", desc: "Its size", ctl: Ctl::Number { from: 8.0, to: 128.0, step: 2.0, scale: 1.0, unit: "px", zero: "" }, show: Show::Niri },
     Row { page: "DesktopMode", key: "", def: Lit::Null, icon: "minimize", title: "Minimising", desc: "Click an app on the taskbar to minimise its window, and again to bring it back. Right-click it for its windows, maximise and close", ctl: Ctl::Info, show: Show::Always },
     Row { page: "DesktopMode", key: "", def: Lit::Null, icon: "info", title: "Your bar and dock", desc: "Desktop mode doesn't change their settings: the taskbar keeps your bar's style (Bar → Style), and it only stands in for where the bar is, how tall it is and its middle while it's on. They're as you left them when it's off", ctl: Ctl::Info, show: Show::Always },
@@ -351,6 +351,24 @@ pub fn dyn_opts(src: &str) -> &'static [(Lit, &'static str)] {
             })
         }
         _ if src.starts_with("menus:") => defapps().get(src).map_or(&[][..], |x| x.1),
+        // (xkb's own list of layouts, by name: a pick adds the layout, or takes it out when it's in)
+        "kblayouts" => {
+            static L: OnceLock<Vec<(Lit, &'static str)>> = OnceLock::new();
+            L.get_or_init(|| {
+                let text = ["/usr/share/X11/xkb/rules/evdev.lst", "/usr/share/X11/xkb/rules/base.lst", "/usr/share/xkeyboard-config-2/rules/evdev.lst"].iter().find_map(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+                let mut on = false;
+                let mut out: Vec<(String, String)> = Vec::new();
+                for l in text.lines() {
+                    if l.starts_with('!') { on = l.trim() == "! layout"; continue; }
+                    if !on { continue; }
+                    let t = l.trim();
+                    let Some((code, name)) = t.split_once(char::is_whitespace) else { continue };
+                    if code != "custom" { out.push((code.to_string(), name.trim().to_string())); }
+                }
+                out.sort_by(|a, b| a.1.cmp(&b.1));
+                out.into_iter().map(|(c, n)| (Lit::S(leak(c)), leak(n))).collect()
+            })
+        }
         _ if src == "displays" || ["sizes:", "rates:", "mirror:"].iter().any(|p| src.starts_with(p)) => defapps().get(src).map_or(&[][..], |x| x.1),
         _ => match src.strip_prefix("defapp:").or_else(|| src.strip_prefix("modes:").map(|_| src)) { Some(role) => defapps().get(role).map_or(&[][..], |x| x.1), None => &[] },
     }
@@ -501,8 +519,11 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
         let w = workspaces().lock().unwrap_or_else(|e| e.into_inner()).clone();
         let mut out = Vec::new();
         for (i, name) in w.0.iter().enumerate() {
-            out.push(intern_row(Row { page: "Workspaces", key: intern(&format!("wscount:{name}")), def: Lit::N(0.0), icon: if i == 0 { "desktop_windows" } else { "monitor" }, title: intern(name),
-                desc: if i == 0 { "The main screen: workspaces 1, 2, 3…" } else { "Its own workspaces" }, ctl: Ctl::Number { from: 0.0, to: 20.0, step: 1.0, scale: 1.0, unit: "", zero: "As many as you use" }, show: Show::Always }));
+            // (as Workspaces.qml: its name (the main one marked), what it is and its size; 0 is Auto)
+            let o = &outputs()[name.as_str()];
+            let what = format!("{}  ·  {} × {}", format!("{} {}", o["make"].as_str().unwrap_or(""), o["model"].as_str().unwrap_or("")).trim(), o["logical"]["width"].as_u64().or(o["modes"][o["current_mode"].as_u64().unwrap_or(0) as usize]["width"].as_u64()).unwrap_or(0), o["logical"]["height"].as_u64().or(o["modes"][o["current_mode"].as_u64().unwrap_or(0) as usize]["height"].as_u64()).unwrap_or(0));
+            out.push(intern_row(Row { page: "Workspaces", key: intern(&format!("wscount:{name}")), def: Lit::N(0.0), icon: "monitor", title: intern(&format!("{name}{}", if i == 0 && w.0.len() > 1 { "  (main)" } else { "" })),
+                desc: intern(&what), ctl: Ctl::Number { from: 0.0, to: 20.0, step: 1.0, scale: 1.0, unit: "", zero: "Auto" }, show: Show::Always }));
         }
         return out;
     }
@@ -1005,7 +1026,7 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
         return m[what].clone().as_str().map(|x| Value::String(x.into())).unwrap_or_else(|| Value::String(if what == "show" { "bar".into() } else { String::new() }));
     }
     if r.key == "quick:edges" {
-        let mut have: Vec<String> = get(v, "quick.edges").as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_else(|| vec!["left".into(), "right".into(), "top".into(), "bottom".into()]);
+        let mut have: Vec<String> = get(v, "quick.edges").as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_else(|| vec![get(v, "quick.edge").as_str().unwrap_or("right").to_string()]);
         have.sort();
         let name = match have.join(",").as_str() { "bottom,left,right,top" => "all", "left" => "left", "right" => "right", "top" => "top", "bottom" => "bottom", "left,right" => "sides", "bottom,top" => "topbottom", _ => "all" };
         return Value::String(name.into());
@@ -1020,6 +1041,8 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if r.key == "display:pick" { return Value::String(defapps().get("displays").map_or(String::new(), |x| x.0.clone())); }
     if let Some(n) = r.key.strip_prefix("dispsize:").and_then(|b| b.strip_prefix("output \"")).and_then(|b| b.strip_suffix('"')) { return Value::String(defapps().get(&format!("sizes:{n}")).map_or(String::new(), |x| x.0.clone())); }
     if let Some(n) = r.key.strip_prefix("hyprmirror:") { return Value::String(defapps().get(&format!("mirror:{n}")).map_or(String::new(), |x| x.0.clone())); }
+    // (the keyboard languages in use, by code: shown as their names; the dropdown shows the first)
+    if r.key == "kb:layouts" { let raw = niri.get("input/keyboard/xkb|layout").and_then(|x| x.as_str()).map(|t| t.trim_matches('"').to_string()).unwrap_or_default(); return Value::String(raw); }
     if r.key == "menus:barplace" { return Value::String(defapps().get("menus:bar").map_or(String::new(), |x| x.0.clone())); }
     if let Some(id) = r.key.strip_prefix("menuown:") { return Value::String(defapps().get(&format!("menus:ob:{id}")).map_or(String::new(), |x| x.0.clone())); }
     if let Some(id) = r.key.strip_prefix("menufloat:") { return Value::String(defapps().get(&format!("menus:of:{id}")).map_or(String::new(), |x| x.0.clone())); }
@@ -1050,6 +1073,7 @@ fn niri_specs(rows: &[&Row]) -> Vec<String> {
             if let Some(b) = k.strip_prefix(pre) { for e in ends { out.push(format!("{b}|{e}")); } }
         }
         if k == "niri-speed:animations" { out.push("animations|slowdown".into()); }
+        if k == "kb:layouts" { out.push("input/keyboard/xkb|layout".into()); }
         if let Some(side) = k.strip_prefix("border:").and_then(|r| r.split(':').next()) { out.push(format!("layout/border|{side}-color")); out.push(format!("layout/border|{side}-gradient")); }
         if k == "anim:preset" { for a in ANIM_KINDS { out.push(format!("animations|{a}")); } out.push("animations|off".into()); }
         if k == "niri-shotdir" { out.push("-|screenshot-path".into()); }
@@ -2421,7 +2445,12 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     } else {
                         // ui/Dropdown.qml: its arrow turns over while its list is open
                         let open = st.popup == Some(i);
-                        let label = opts.iter().find(|o| matches(&val, &o.0)).map(|o| o.1).unwrap_or("Choose…");
+                        let multi_label;
+                        let label = if r.key == "kb:layouts" {
+                            let codes: Vec<String> = val.as_str().unwrap_or("").split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+                            multi_label = if codes.is_empty() { "Choose…".to_string() } else { codes.iter().map(|c| opts.iter().find(|o| matches!(o.0, Lit::S(x) if x == c)).map_or(c.clone(), |o| o.1.to_string())).collect::<Vec<_>>().join(", ") };
+                            multi_label.as_str()
+                        } else { opts.iter().find(|o| matches(&val, &o.0)).map(|o| o.1).unwrap_or("Choose…") };
                         let hk = st.motion.to(id("ddh", rid), (open || st.hover == Some(Hit::Open(i))) as u8 as f32, 160.0, OUT_CUBIC);
                         boxed(&mut pm, cx, mid - 20.0, ctl_w, 40.0, 10.0, lerp(container, high, hk), if open { 2.0 } else { ow.max(1.0) }, if open { accent } else if ow > 0.0 { oc } else { ring }, s);
                         let mut t = label.to_string();
