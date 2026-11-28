@@ -5253,6 +5253,7 @@ impl App {
         let (asks, rx) = std::sync::mpsc::channel();
         wallpick::worker(rx, self.thumb_tx.clone());
         self.picker = Some(PickWin { p, st, asked: Default::default(), asks, hits: Vec::new(), cover_ok: false, hold: None, hold_gen: 0, frame_pending: false, dirty: false });
+        self.wh_prefetch();
     }
 
     /// the wallpaper on the screen picks go to (the one set in "Set on", else the screen it's on)
@@ -5374,10 +5375,7 @@ impl App {
                     pk.st.online = !pk.st.online;
                     pk.st.wh_typing = None;
                     if pk.st.online {
-                        let v = prefs::load();
-                        let w = &v["wallpaper"];
-                        pk.st.wh = wallpick::WhSearch { query: w["whQuery"].as_str().unwrap_or("").into(), sort: w["whSort"].as_str().unwrap_or("toplist").into(),
-                            cats: w["whCats"].as_str().filter(|c| ["100", "010", "110"].contains(c)).unwrap_or("100").into(), fit: w["whFit"].as_bool() != Some(false), screen };
+                        pk.st.wh = wh_saved(screen);
                         if wallpick::wh(|d| d.items.is_empty() && d.phase != "loading") { wallpick::wh_load(true, pk.st.wh.clone()); }
                         // (straight to the search, as the old view did)
                         pk.st.wh_typing = Some(pk.st.wh.query.clone());
@@ -5414,6 +5412,15 @@ impl App {
             }
         }
         self.draw_picker();
+    }
+
+    /// (Wallhaven's last search started as the picker opens: its slow answer is often there by the
+    /// time the button's pressed)
+    fn wh_prefetch(&mut self) {
+        let screen = self.biggest_screen();
+        let Some(pk) = &mut self.picker else { return };
+        pk.st.wh = wh_saved(screen);
+        if wallpick::wh(|d| d.items.is_empty() && d.phase != "loading") { wallpick::wh_load(true, pk.st.wh.clone()); }
     }
 
     /// the biggest screen in pixels ("2560x1440"): what Wallhaven's "sharp on my screen" asks for
@@ -6980,6 +6987,14 @@ fn menu_place(screen: (u32, u32), size: (u32, u32), page: &str, nudge: (i32, i32
     let left = ((screen.0 as i32 - size.0 as i32) / 2 + nudge.0 + mx).clamp(0, (screen.0 as i32 - size.0 as i32).max(0));
     let top = ((screen.1 as i32 - size.1 as i32) / 2 + nudge.1 + my).clamp(0, (screen.1 as i32 - size.1 as i32).max(0));
     (top, left)
+}
+
+/// Wallhaven's search as last set (Settings keeps it)
+fn wh_saved(screen: String) -> wallpick::WhSearch {
+    let v = prefs::load();
+    let w = &v["wallpaper"];
+    wallpick::WhSearch { query: w["whQuery"].as_str().unwrap_or("").into(), sort: w["whSort"].as_str().unwrap_or("toplist").into(),
+        cats: w["whCats"].as_str().filter(|c| ["100", "010", "110"].contains(c)).unwrap_or("100").into(), fit: w["whFit"].as_bool() != Some(false), screen }
 }
 
 /// the hub's place for a tab (the control center's pages sit 4 px off the middle, as they did)

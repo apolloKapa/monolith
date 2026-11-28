@@ -166,12 +166,21 @@ pub struct State {
     pub wh_typing: Option<String>,
     pub wh_scroll: f32, pub wh_scroll_to: f32,
     pub wh_more: bool,
+    /// when each result first showed (it rises in), their cards as drawn, still animating
+    pub wh_seen: std::collections::HashMap<String, std::time::Instant>,
+    pub wh_tiles: std::collections::HashMap<String, Pixmap>,
+    pub wh_anim: bool,
+    /// a waiting card and its sweep, drawn once
+    pub skel: Option<(u32, u32, Pixmap, Pixmap)>,
+    /// when the picker opened (the spinner and the shimmer turn by it)
+    pub born: std::time::Instant,
 }
 
 impl State {
     pub fn new(list: Vec<PathBuf>, current: Option<&str>, favs: Vec<String>, tab: usize, flow: bool) -> State {
         let mut st = State { list, tab, flow, flow_to: 0.0, flow_at: crate::draw::Tween::at(0.0), scroll: [0.0; 3], scroll_to: [0.0; 3], sel: [0; 3], keyed: false, hover: None, favs, thumbs: Default::default(), cards: Default::default(), tiles: Default::default(), tab_k: crate::draw::Tween::at(1.0), tab_from: tab,
-            online: false, wh: WhSearch { query: String::new(), sort: "toplist".into(), cats: "100".into(), fit: true, screen: String::new() }, wh_typing: None, wh_scroll: 0.0, wh_scroll_to: 0.0, wh_more: false };
+            online: false, wh: WhSearch { query: String::new(), sort: "toplist".into(), cats: "100".into(), fit: true, screen: String::new() }, wh_typing: None, wh_scroll: 0.0, wh_scroll_to: 0.0, wh_more: false,
+            wh_seen: Default::default(), wh_tiles: Default::default(), wh_anim: false, skel: None, born: std::time::Instant::now() };
         let pics = st.of(0);
         if let Some(c) = current {
             if let Some(i) = pics.iter().position(|&k| st.list[k].to_string_lossy() == c) { st.flow_to = i as f32; st.flow_at = crate::draw::Tween::at(i as f32); st.sel[0] = i; }
@@ -203,7 +212,7 @@ impl State {
         self.of(self.tab).get(self.sel[self.tab]).copied()
     }
     /// still moving (frames wanted)
-    pub fn moving(&self) -> bool { self.flow_at.moving() || self.tab_k.moving() || (0..3).any(|t| (self.scroll[t] - self.scroll_to[t]).abs() > 0.5) || (self.wh_scroll - self.wh_scroll_to).abs() > 0.5 }
+    pub fn moving(&self) -> bool { self.flow_at.moving() || self.tab_k.moving() || (0..3).any(|t| (self.scroll[t] - self.scroll_to[t]).abs() > 0.5) || (self.wh_scroll - self.wh_scroll_to).abs() > 0.5 || (self.online && self.wh_anim) }
 }
 
 fn fade(c: Color, a: f32) -> Color { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
@@ -832,7 +841,10 @@ pub struct WhData {
     pub error: String,
     /// a picture's download: "loading", "done", "failed"
     pub downloads: std::collections::HashMap<String, &'static str>,
-    pub thumbs: std::collections::HashMap<String, Option<Pixmap>>,
+    /// each one's thumbnail and when it came (it fades in)
+    pub thumbs: std::collections::HashMap<String, (Option<Pixmap>, std::time::Instant)>,
+    /// results shown from the last time while the new ones come
+    pub stale: bool,
     /// a search on its way
     busy: bool,
     /// what's been asked for, to know a newer search came
@@ -850,63 +862,96 @@ pub struct WhSearch { pub query: String, pub sort: String, pub cats: String, pub
 
 fn enc(q: &str) -> String { q.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect() }
 
-/// the first page (`fresh`) or the next
+fn wh_url(q: &WhSearch, page: u32) -> String {
+    let sort = if !q.query.trim().is_empty() && q.sort == "toplist" { "relevance".to_string() } else { q.sort.clone() };
+    let mut url = format!("https://wallhaven.cc/api/v1/search?q={}&categories={}&purity=100&sorting={sort}&order=desc&page={page}", enc(q.query.trim()), q.cats);
+    if q.sort == "toplist" { url.push_str("&topRange=1y"); }
+    if q.fit && !q.screen.is_empty() { url.push_str(&format!("&atleast={}", q.screen)); }
+    url
+}
+fn wh_dir() -> String { format!("{}/.cache/monolith/wallhaven", std::env::var("HOME").unwrap_or_default()) }
+/// a page's results read into the list; the ones new to it (id, thumbnail address)
+fn wh_take(d: &mut WhData, v: &serde_json::Value, page: u32) -> Vec<(String, String)> {
+    let mut fresh = Vec::new();
+    for r in v["data"].as_array().into_iter().flatten() {
+        let id = r["id"].as_str().unwrap_or("").to_string();
+        let path = r["path"].as_str().unwrap_or("").to_string();
+        if id.is_empty() || !id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()) || !path.starts_with("https://w.wallhaven.cc/") || d.items.iter().any(|x| x.id == id) { continue; }
+        let thumb = r["thumbs"]["large"].as_str().unwrap_or("").to_string();
+        if thumb.starts_with("https://th.wallhaven.cc/") { fresh.push((id.clone(), thumb.clone())); }
+        d.items.push(WhItem { id, path, thumb, res: r["resolution"].as_str().unwrap_or("").to_string() });
+    }
+    d.page = v["meta"]["current_page"].as_u64().unwrap_or(page as u64) as u32;
+    d.last = v["meta"]["last_page"].as_u64().unwrap_or(d.page as u64) as u32;
+    fresh
+}
+/// thumbnails fetched six at a time (kept in the cache folder), each shown as it comes
+fn wh_thumbs(list: Vec<(String, String)>, n: u64) {
+    let list = std::sync::Arc::new(std::sync::Mutex::new(list));
+    for _ in 0..6 {
+        let list = list.clone();
+        std::thread::spawn(move || loop {
+            let Some((id, url)) = list.lock().ok().and_then(|mut l| if l.is_empty() { None } else { Some(l.remove(0)) }) else { return };
+            if wh(|d| d.asked != n || d.thumbs.contains_key(&id)) { continue; }
+            let f = format!("{}/{id}.jpg", wh_dir());
+            if !std::path::Path::new(&f).is_file() {
+                let part = format!("{f}.part");
+                let ok = std::process::Command::new("curl").args(["-fsSL", "--proto", "=https", "--max-time", "20", "-A", "Monolith", "-o", &part, &url]).status().is_ok_and(|s| s.success());
+                if ok { let _ = std::fs::rename(&part, &f); } else { let _ = std::fs::remove_file(&part); }
+            }
+            let pic = crate::wall::render(&PathBuf::from(&f), SMALL.0, SMALL.1).and_then(|px| Pixmap::from_vec(px, IntSize::from_wh(SMALL.0, SMALL.1)?));
+            wh(|d| { d.thumbs.insert(id, (pic, std::time::Instant::now())); });
+            redraw();
+        });
+    }
+}
+
+/// the first page (`fresh`) or the next. A fresh search shows what the same search found last time
+/// at once (kept on disk) while it asks again
 pub fn wh_load(fresh: bool, q: WhSearch) {
-    let (page, n) = {
+    let first_url = wh_url(&q, 1);
+    let kept = format!("{}/last-{:x}.json", wh_dir(), md5::compute(first_url.as_bytes()));
+    let (page, n, shown) = {
         let mut g = WH.lock().unwrap_or_else(|e| e.into_inner());
         let d = g.get_or_insert_with(|| WhData { phase: "idle", last: 1, ..Default::default() });
         if d.busy && !fresh { return; }
-        if fresh { d.items.clear(); d.page = 0; d.last = 1; d.asked += 1; }
-        if d.page >= d.last { return; }
+        if fresh { d.items.clear(); d.page = 0; d.last = 1; d.asked += 1; d.stale = false; }
+        if d.page >= d.last && !fresh { return; }
         d.busy = true;
         d.phase = if fresh { "loading" } else { "more" };
-        (d.page + 1, d.asked)
+        let mut shown = Vec::new();
+        if fresh {
+            if let Some(v) = std::fs::read(&kept).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()) { shown = wh_take(d, &v, 1); d.stale = true; d.phase = "done"; }
+        }
+        (if fresh { 1 } else { d.page + 1 }, d.asked, shown)
     };
+    if !shown.is_empty() { wh_thumbs(shown, n); }
     redraw();
     std::thread::spawn(move || {
-        let sort = if !q.query.trim().is_empty() && q.sort == "toplist" { "relevance".to_string() } else { q.sort.clone() };
-        let mut url = format!("https://wallhaven.cc/api/v1/search?q={}&categories={}&purity=100&sorting={sort}&order=desc&page={page}", enc(q.query.trim()), q.cats);
-        if q.sort == "toplist" { url.push_str("&topRange=1y"); }
-        if q.fit && !q.screen.is_empty() { url.push_str(&format!("&atleast={}", q.screen)); }
-        let out = std::process::Command::new("curl").args(["-fsS", "--proto", "=https", "--max-time", "20", "-A", "Monolith", &url]).output();
+        let url = wh_url(&q, page);
+        let out = std::process::Command::new("curl").args(["-fsS", "--proto", "=https", "--max-time", "25", "-A", "Monolith", &url]).output();
         let (code, body) = out.map(|o| (o.status.code().unwrap_or(1), o.stdout)).unwrap_or((1, Vec::new()));
         if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("wallhaven {url} -> curl {code}, {} bytes", body.len()); }
         let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-        let mut fresh_items: Vec<(String, String)> = Vec::new();
+        let ok = code == 0 && v["data"].is_array();
+        if ok && page == 1 { let _ = std::fs::create_dir_all(wh_dir()); let _ = std::fs::write(&kept, &body); }
+        let mut fresh_items = Vec::new();
         wh(|d| {
-            if d.asked != n { d.busy = false; return; }
+            if d.asked != n { return; }
             d.busy = false;
-            if code != 0 || !v["data"].is_array() {
+            if !ok {
+                // (what was kept stays up; else why it failed)
+                if d.stale { d.phase = "done"; return; }
                 d.phase = "error";
                 d.error = if code == 22 { "Wallhaven is busy or limiting searches. Try again in a minute.".into() } else if code == 0 { "Wallhaven sent something unexpected. Try again in a moment.".into() } else { "Couldn't reach Wallhaven. Check your connection.".into() };
                 return;
             }
-            for r in v["data"].as_array().into_iter().flatten() {
-                let id = r["id"].as_str().unwrap_or("").to_string();
-                let path = r["path"].as_str().unwrap_or("").to_string();
-                if id.is_empty() || !id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()) || !path.starts_with("https://w.wallhaven.cc/") || d.items.iter().any(|x| x.id == id) { continue; }
-                let thumb = r["thumbs"]["large"].as_str().unwrap_or("").to_string();
-                if thumb.starts_with("https://th.wallhaven.cc/") { fresh_items.push((id.clone(), thumb.clone())); }
-                d.items.push(WhItem { id, path, thumb, res: r["resolution"].as_str().unwrap_or("").to_string() });
-            }
-            d.page = v["meta"]["current_page"].as_u64().unwrap_or(page as u64) as u32;
-            d.last = v["meta"]["last_page"].as_u64().unwrap_or(d.page as u64) as u32;
+            if page == 1 && d.stale { d.items.clear(); d.stale = false; }
+            fresh_items = wh_take(d, &v, page);
             d.phase = "done";
         });
         redraw();
-        // (their thumbnails, kept in the cache folder, one after another)
-        let dir = format!("{}/.cache/monolith/wallhaven", std::env::var("HOME").unwrap_or_default());
-        let _ = std::fs::create_dir_all(&dir);
-        for (id, url) in fresh_items {
-            if wh(|d| d.asked != n) { return; }
-            let f = format!("{dir}/{id}.jpg");
-            if !std::path::Path::new(&f).is_file() {
-                let _ = std::process::Command::new("curl").args(["-fsSL", "--proto", "=https", "--max-time", "20", "-A", "Monolith", "-o", &f, &url]).status();
-            }
-            let pic = crate::wall::render(&PathBuf::from(&f), SMALL.0, SMALL.1).and_then(|px| Pixmap::from_vec(px, IntSize::from_wh(SMALL.0, SMALL.1)?));
-            wh(|d| { d.thumbs.insert(id, pic); });
-            redraw();
-        }
+        wh_thumbs(fresh_items, n);
     });
 }
 
@@ -973,11 +1018,31 @@ fn wh_view(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, ox: f
     // the results
     let top = 40.0 + 14.0;
     let gh = h - top;
+    let now = std::time::Instant::now();
+    let spin = (st.born.elapsed().as_secs_f32() * 360.0) % 360.0;
+    let shimmer = (st.born.elapsed().as_secs_f32() / 1.4).fract();
+    let cw = w / 4.0;
+    let chh = cw * 0.62;
     let g = WH.lock().unwrap_or_else(|e| e.into_inner());
     let Some(d) = g.as_ref() else { return };
+    let mut anim = d.phase == "loading" || d.phase == "more" || d.downloads.values().any(|x| *x == "loading");
     if d.items.is_empty() {
+        if d.phase == "loading" || d.phase == "idle" {
+            // (cards waiting, shimmering, and the spinner over them)
+            for n in 0..((gh / chh).ceil() as usize * 4).min(16) {
+                let (x, y) = (ox + (n % 4) as f32 * cw + 6.0, top + (n / 4) as f32 * chh + 6.0);
+                if y > h { break; }
+                skeleton(pm, t, &mut st.skel, x, y, cw - 12.0, chh - 12.0, shimmer, n, s);
+            }
+            spinner(pm, t.accent, ox + w / 2.0, top + gh / 2.0 - 18.0, 30.0, spin, s);
+            let lw = p.width_k("Searching Wallhaven…", 13.0 * s, 5) / s;
+            if let Some(bp) = round_rect((ox + w / 2.0 - lw / 2.0 - 14.0) * s, (top + gh / 2.0 + 8.0) * s, (lw + 28.0) * s, 30.0 * s, 15.0 * s) { fill(pm, &bp, fade(t.frame, 0.9)); }
+            p.text_k(pm, "Searching Wallhaven…", (ox + w / 2.0 - lw / 2.0) * s, (top + gh / 2.0 + 23.0) * s, 13.0 * s, t.text, 5);
+            drop(g);
+            st.wh_anim = true;
+            return;
+        }
         let (icon, title, sub) = match d.phase {
-            "loading" | "idle" => ("progress_activity", "Searching Wallhaven…", String::new()),
             "error" => ("cloud_off", "Wallhaven didn't answer", d.error.clone()),
             _ => ("image_search", "Nothing found", if st.wh.fit { "Try other words, or turn off \"Sharp on my screen\" to see smaller pictures too.".into() } else { "Try other words.".into() }),
         };
@@ -989,10 +1054,9 @@ fn wh_view(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, ox: f
             crate::prefs::button(p, pm, ox + (w - bw) / 2.0, by, bw, "Try again", "refresh", t.accent, t.on_accent, (st.hover == Some(Hit::WhRetry)) as u8 as f32, 0.0, s);
             hits.push(((w - bw) / 2.0, by - 20.0, bw, 40.0, Hit::WhRetry));
         }
+        st.wh_anim = false;
         return;
     }
-    let cw = w / 4.0;
-    let chh = cw * 0.62;
     let rows = d.items.len().div_ceil(4);
     let foot = if d.phase == "more" { 60.0 } else { 10.0 };
     let max = (rows as f32 * chh + foot - gh).max(0.0);
@@ -1000,34 +1064,112 @@ fn wh_view(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, ox: f
     let dd = st.wh_scroll_to - st.wh_scroll;
     st.wh_scroll += if dd.abs() < 0.5 { dd } else { dd * 0.3 };
     let sc = st.wh_scroll;
-    // (near the end: the next page)
-    st.wh_more = d.phase == "done" && d.page < d.last && sc + gh > rows as f32 * chh - chh * 1.5;
+    st.wh_more = d.phase == "done" && !d.stale && d.page < d.last && sc + gh > rows as f32 * chh - chh * 1.5;
     let first = ((sc / chh).floor().max(0.0) as usize) * 4;
     let last = ((((sc + gh) / chh).ceil() as usize + 1) * 4).min(d.items.len());
+    let speed = crate::draw::anim_speed().max(0.05);
     for n in first..last {
         let it = &d.items[n];
+        // (each one rises in as it first shows, one after another; its picture fades in as it comes)
+        let born = *st.wh_seen.entry(it.id.clone()).or_insert_with(|| now + std::time::Duration::from_millis(((n % 12) as u64 * 35).min(400)));
+        let e = if now < born { 0.0 } else { (now.duration_since(born).as_secs_f32() * speed / 0.38).min(1.0) };
+        let e = 1.0 - (1.0 - e).powi(3);
         let (gx, gy) = ((n % 4) as f32 * cw, top + (n / 4) as f32 * chh - sc);
-        let (x, y, ww, hh) = (gx + 6.0, gy + 6.0, cw - 12.0, chh - 12.0);
-        if y + hh < top { continue; }
+        let (x, y, ww, hh) = (gx + 6.0, gy + 6.0 + 18.0 * (1.0 - e), cw - 12.0, chh - 12.0);
+        if gy + chh < top { continue; }
+        if e < 1.0 { anim = true; }
+        if e <= 0.0 { hits.push((gx, gy, cw, chh, Hit::WhGet(n))); continue; }
         let r = (hh / 2.0).min(22.0);
-        let pic = d.thumbs.get(&it.id).and_then(|x| x.as_ref());
-        card(pm, t, pic, (ox + x) * s, y * s, ww * s, hh * s, r * s, false);
+        let hov = st.hover == Some(Hit::WhGet(n));
+        let thumb = d.thumbs.get(&it.id);
+        let te = thumb.filter(|x| x.0.is_some()).map_or(0.0, |x| (now.duration_since(x.1).as_secs_f32() * speed / 0.3).min(1.0));
+        if te < 1.0 { anim = true; }
+        if te < 1.0 { skeleton_op(pm, t, &mut st.skel, ox + x, y, ww, hh, shimmer, n, e, s); }
+        if let Some(pic) = thumb.and_then(|x| x.0.as_ref()) {
+            let key = format!("{}|{}x{}", it.id, (ww * s) as u32, (hh * s) as u32);
+            if !st.wh_tiles.contains_key(&key) {
+                if let Some(mut tp) = Pixmap::new((ww * s).round() as u32, (hh * s).round() as u32) {
+                    let (tw, th) = (tp.width() as f32, tp.height() as f32);
+                    card(&mut tp.as_mut(), t, Some(pic), 0.0, 0.0, tw, th, r * s, false);
+                    st.wh_tiles.insert(key.clone(), tp);
+                }
+            }
+            if let Some(tp) = st.wh_tiles.get(&key) { blit(pm, tp, ((ox + x) * s).round() as i32, (y * s).round() as i32, e * te, (0, i32::MAX)); }
+        }
+        if hov { if let Some(path) = round_rect((ox + x) * s + 1.0, y * s + 1.0, ww * s - 2.0, hh * s - 2.0, r * s - 1.0) { stroke(pm, &path, fade(t.accent, 0.9), 2.0 * s); } }
         // (its size, bottom left; the download button, bottom right)
         let res = it.res.replace('x', " × ");
         let rw = p.width(&res, 10.0 * s) / s + 16.0;
-        if let Some(bp) = round_rect((ox + x + 10.0) * s, (y + hh - 10.0 - 24.0) * s, rw * s, 24.0 * s, 10.0 * s) { fill(pm, &bp, Color::from_rgba8(0, 0, 0, 140)); }
-        p.text_k(pm, &res, (ox + x + 18.0) * s, (y + hh - 10.0 - 12.0) * s, 10.0 * s, Color::WHITE, 0);
+        if let Some(bp) = round_rect((ox + x + 10.0) * s, (y + hh - 10.0 - 24.0) * s, rw * s, 24.0 * s, 10.0 * s) { fill(pm, &bp, Color::from_rgba8(0, 0, 0, (140.0 * e) as u8)); }
+        p.text_k(pm, &res, (ox + x + 18.0) * s, (y + hh - 10.0 - 12.0) * s, 10.0 * s, fade(Color::WHITE, e), 0);
         let state = d.downloads.get(&it.id).copied().unwrap_or("");
         let (bx, by) = (x + ww - 8.0 - 40.0, y + hh - 8.0 - 40.0);
-        let fillc = match state { "done" => t.accent, "failed" => p.colors.m("error", (255, 180, 171), 1.0), _ => Color::from_rgba8(0, 0, 0, 153) };
-        if let Some(bp) = round_rect((ox + bx) * s, by * s, 40.0 * s, 40.0 * s, 10.0 * s) { fill(pm, &bp, fillc); }
-        let icon = match state { "loading" => "progress_activity", "done" => "check", "failed" => "refresh", _ => "download" };
-        crate::cc::glyph_f(p, pm, icon, ox + bx + 20.0, by + 20.0, 22.0, if state == "done" { t.on_accent } else { Color::WHITE }, s, false);
+        let fillc = match state { "done" => t.accent, "failed" => p.colors.m("error", (255, 180, 171), 1.0), _ => if hov { t.accent } else { Color::from_rgba8(0, 0, 0, 153) } };
+        if let Some(bp) = round_rect((ox + bx) * s, by * s, 40.0 * s, 40.0 * s, 12.0 * s) { fill(pm, &bp, fade(fillc, e)); }
+        let ink = if state == "done" || (hov && state.is_empty()) { t.on_accent } else { Color::WHITE };
+        if state == "loading" { spinner(pm, fade(Color::WHITE, e), ox + bx + 20.0, by + 20.0, 18.0, spin, s); }
+        else { crate::cc::glyph_f(p, pm, match state { "done" => "check", "failed" => "refresh", _ => "download" }, ox + bx + 20.0, by + 20.0, 22.0, fade(ink, e), s, false); }
         hits.push((gx, gy, cw, chh, Hit::WhGet(n)));
     }
-    if d.phase == "more" { crate::cc::glyph_f(p, pm, "progress_activity", ox + w / 2.0, top + rows as f32 * chh - sc + 30.0, 26.0, t.accent, s, false); }
-    // (the bar over the results scrolled under it)
+    if d.phase == "more" { spinner(pm, t.accent, ox + w / 2.0, top + rows as f32 * chh - sc + 30.0, 24.0, spin, s); }
+    if d.stale || d.phase == "loading" {
+        // (old results up while new ones come: a small spinner by the search)
+        spinner(pm, t.accent, ox + w - 14.0, top - 7.0 - 14.0 + 7.0, 12.0, spin, s);
+        anim = true;
+    }
     drop(g);
+    st.wh_anim = anim;
+    // (tiles far from view let go)
+    if st.wh_tiles.len() > 120 { st.wh_tiles.clear(); }
+}
+
+/// a turning arc (the loading mark), `d` across, `deg` round
+fn spinner(pm: &mut PixmapMut, c: Color, cx: f32, cy: f32, d: f32, deg: f32, s: f32) {
+    let r = d / 2.0 * s;
+    let mut pb = tiny_skia::PathBuilder::new();
+    let steps = 40;
+    for i in 0..=steps {
+        let a = (deg + i as f32 / steps as f32 * 270.0).to_radians();
+        let (x, y) = (cx * s + r * a.cos(), cy * s + r * a.sin());
+        if i == 0 { pb.move_to(x, y); } else { pb.line_to(x, y); }
+    }
+    if let Some(path) = pb.finish() {
+        let mut paint = tiny_skia::Paint::default();
+        paint.set_color(c);
+        paint.anti_alias = true;
+        pm.stroke_path(&path, &paint, &tiny_skia::Stroke { width: (d * 0.12).max(2.0) * s, line_cap: tiny_skia::LineCap::Round, ..Default::default() }, Transform::identity(), None);
+    }
+}
+
+/// a card waiting for its picture: the container's colour with a soft light sweeping across
+/// (both drawn once and copied: a gradient filled each frame cost 11 ms)
+#[allow(clippy::too_many_arguments)]
+fn skeleton(pm: &mut PixmapMut, t: &Tones, cache: &mut Option<(u32, u32, Pixmap, Pixmap)>, x: f32, y: f32, w: f32, h: f32, phase: f32, n: usize, s: f32) { skeleton_op(pm, t, cache, x, y, w, h, phase, n, 1.0, s); }
+#[allow(clippy::too_many_arguments)]
+fn skeleton_op(pm: &mut PixmapMut, t: &Tones, cache: &mut Option<(u32, u32, Pixmap, Pixmap)>, x: f32, y: f32, w: f32, h: f32, phase: f32, n: usize, op: f32, s: f32) {
+    let r = (h / 2.0).min(22.0);
+    let (pw, ph) = ((w * s).round() as u32, (h * s).round() as u32);
+    if cache.as_ref().is_none_or(|c| c.0 != pw || c.1 != ph) {
+        let (Some(mut base), Some(mut band)) = (Pixmap::new(pw.max(1), ph.max(1)), Pixmap::new(((w * 0.9 * s).round() as u32).max(1), ph.max(1))) else { return };
+        if let Some(path) = round_rect(0.0, 0.0, pw as f32, ph as f32, r * s) { fill(&mut base.as_mut(), &path, t.container); }
+        let bw = band.width() as f32;
+        if let (Some(shader), Some(rect)) = (tiny_skia::LinearGradient::new(tiny_skia::Point::from_xy(0.0, 0.0), tiny_skia::Point::from_xy(bw, 0.0),
+            vec![tiny_skia::GradientStop::new(0.0, Color::from_rgba(1.0, 1.0, 1.0, 0.0).unwrap()), tiny_skia::GradientStop::new(0.5, fade(t.text, 0.07)), tiny_skia::GradientStop::new(1.0, Color::from_rgba(1.0, 1.0, 1.0, 0.0).unwrap())],
+            tiny_skia::SpreadMode::Pad, Transform::identity()), tiny_skia::Rect::from_xywh(0.0, 0.0, bw, ph as f32)) {
+            let mut paint = tiny_skia::Paint::default();
+            paint.shader = shader;
+            band.fill_rect(rect, &paint, Transform::identity(), None);
+        }
+        *cache = Some((pw, ph, base, band));
+    }
+    let Some((_, _, base, band)) = cache.as_ref() else { return };
+    let (dx, dy) = ((x * s).round() as i32, (y * s).round() as i32);
+    blit(pm, base, dx, dy, op, (0, i32::MAX));
+    // (the sweep, a little later for each card along; kept off the round corners)
+    let ph_ = (phase + (n % 4) as f32 * 0.08 + (n / 4) as f32 * 0.05).fract();
+    let bx = dx as f32 + (ph_ * 2.0 - 0.5) * pw as f32 - band.width() as f32 / 2.0;
+    let rr = (r * s) as i32;
+    blit(pm, band, bx.round() as i32, dy, op, (dx + rr, dx + pw as i32 - rr));
 }
 
 /// a segmented choice `hh` high
