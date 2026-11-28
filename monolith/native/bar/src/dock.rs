@@ -101,7 +101,10 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &
             _ => 0.0,
         };
         let xs = x_slot + shift;
-        if hover == Some(i) || ed.drag.is_some_and(|(f, _)| f == i) { let (px, py) = at(xs, y); Painter::pill(&mut pm, px, py, cell, cell, (cell / 2.0).min(14.0 * s), hi); }
+        // (the focused app's tile in the selected colour, the one pointed at in the high container)
+        let sel = p.colors.m("secondary_container", (79, 79, 79), 1.0);
+        if a.focused && !ed.on && hover != Some(i) { let (px, py) = at(xs, y); Painter::pill(&mut pm, px, py, cell, cell, (cell / 2.0).min(14.0 * s), sel); }
+        if hover == Some(i) || ed.drag.is_some_and(|(f, _)| f == i) { let (px, py) = at(xs, y); Painter::pill(&mut pm, px, py, cell, cell, (cell / 2.0).min(14.0 * s), if a.focused && !ed.on { sel } else { hi }); }
         let isz = (cell * 0.68).round();
         // (it grows under the pointer and gives when pressed: `zoom`)
         { let (cx, cy) = at(xs + cell / 2.0, y + cell / 2.0); crate::desk::draw_app_icon(&mut pm, a, cx, cy, isz, zoom.get(i).copied().unwrap_or(1.0), 0.0); }

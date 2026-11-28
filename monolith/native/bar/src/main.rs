@@ -2220,7 +2220,7 @@ impl App {
         }
         if size != dk.size { dk.size = size; dk.cap = cap; dk.configured = false; dk.layer.set_size(size.0, size.1); dk.layer.commit(); return; }
         if !dk.configured { return; }
-        let key = format!("{apps:?}|{spec:?}|{ed:?}|{zoom:?}|{k}|{away}|{}", self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default());
+        let key = format!("{apps:?}|{spec:?}|{ed:?}|{zoom:?}|{k}|{away}|{:?}|{}", self.task_hover, self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default());
         if dk.drawn == key && dk.click.0.is_none() { return; }
         let (w, h) = (size.0 as i32 * sc, size.1 as i32 * sc);
         let (cw, ch) = if vert { (cap.1 as i32 * sc, cap.0 as i32 * sc) } else { (cap.0 as i32 * sc, cap.1 as i32 * sc) };
@@ -2229,7 +2229,9 @@ impl App {
         let Ok((buffer, canvas)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
         // the capsule drawn by itself, then set where it is on its way (and as faint as it's far)
         let mut face = vec![0u8; (cw * ch * 4) as usize];
-        let hits = dock::paint(&mut self.painter, &mut face, cw as u32, ch as u32, sc as f32, &spec, &apps, None, ed, &zoom);
+        // (the app under the pointer: its tile lit, as the shell's dock)
+        let hover = self.task_hover.and_then(|h| listed.iter().position(|(k, _)| *k == h));
+        let hits = dock::paint(&mut self.painter, &mut face, cw as u32, ch as u32, sc as f32, &spec, &apps, hover, ed, &zoom);
         dk.hits = if away { Vec::new() } else { hits }.into_iter().map(|(a, z, h)| (a as f64, z as f64, match h { desk::Hit::App(n) => desk::Hit::App(listed.get(n).map_or(n, |x| x.0)), o => o })).collect();
         canvas.fill(0);
         // (slid in from its edge, across: as far as the surface is deep, and a little more)
@@ -6745,7 +6747,6 @@ impl PointerHandler for App {
             let id = e.surface.id();
             // (a dock along a side is laid out turned: its positions read with x and y swapped, along
             // it then across, so the dock's own handling below stays the same)
-            let raw_pos = e.position;
             let turned;
             let e = match self.bars.iter().find_map(|b| b.dock.as_ref().filter(|d| d.vert && d.layer.wl_surface().id() == id)) {
                 Some(d) => { turned = PointerEvent { position: (e.position.1, e.position.0 - d.cross0), ..e.clone() }; &turned }
@@ -6869,10 +6870,9 @@ impl PointerHandler for App {
                 for bar in &mut self.bars {
                     let (hits, pulse) = if bar.layer.wl_surface().id() == id {
                         (&bar.hits, &mut bar.click)
-                    } else if let Some(dock) = bar.dock.as_mut().filter(|d| d.layer.wl_surface().id() == id) {
-                        // (the ripple is drawn where the click was on the surface, not turned)
-                        if dock.vert && dock.hits.iter().any(|(left, right, _)| x >= *left && x <= *right) { dock.click.0 = Some((raw_pos.0, raw_pos.1, Instant::now())); clicked_icon = true; break; }
-                        (&dock.hits, &mut dock.click)
+                    } else if bar.dock.as_ref().is_some_and(|d| d.layer.wl_surface().id() == id) {
+                        // (no ripple on the dock: its icons shrink under the press instead)
+                        break;
                     } else if let Some(mini) = bar.minis.iter_mut().find(|m| m.layer.wl_surface().id() == id) {
                         (&mini.hits, &mut mini.click)
                     } else { continue };
@@ -7047,7 +7047,7 @@ impl PointerHandler for App {
                             // (an app: opened on release; held a second, arranging. Arranging: a pinned one dragged)
                             Some((desk::Hit::App(i), _)) => {
                                 if self.task_edit { if i < self.pinned.len() { self.task_drag = Some((i, x, 0.0)); self.redraw_bars(); } }
-                                else { self.task_press = Some((i, Instant::now())); self.task_held = false; }
+                                else { self.task_press = Some((i, Instant::now())); self.task_held = false; self.redraw_bars(); }
                             }
                             Some((desk::Hit::Unpin(i), _)) => { pinned_edit(|l| { if i < l.len() { l.remove(i); } }); self.reload_pinned(); }
                             Some((desk::Hit::Pin(i), _)) => {

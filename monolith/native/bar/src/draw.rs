@@ -400,8 +400,6 @@ pub fn theme_corner(h: f32, extra: f32) -> f32 { if look().square { 0.0 } else {
 /// once they're round enough to cut into what sits near them (text and controls stay clear of the curve)
 pub fn inset(r: f32, base: f32) -> f32 { base.max((r * 0.3 + base * 0.4).round()) }
 
-/// a corner as the look has it: `r` as drawn here, of a box `w` × `h` (pixels, `s` the scale).
-/// A pill's end (r half its height) stays one; square goes square
 thread_local! { static CAP: std::cell::Cell<f32> = const { std::cell::Cell::new(f32::MAX) }; }
 /// what's drawn in `f` keeps its corners to at most `cap` pixels: a big box the shell rounded as a
 /// smaller one (Theme.corner(56) on a tall panel), so turned-up Roundness doesn't make it a blob
@@ -411,6 +409,8 @@ pub fn capped<R>(cap: f32, f: impl FnOnce() -> R) -> R {
     CAP.with(|c| c.set(was));
     out
 }
+/// a corner as the look has it: `r` as drawn here, of a box `w` × `h` (pixels, `s` the scale).
+/// A pill's end (r half its height) stays one; square goes square
 fn corner(r: f32, w: f32, h: f32, l: &Look) -> f32 {
     if l.square { return 0.0; }
     let cap = CAP.with(|c| c.get());
