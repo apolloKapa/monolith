@@ -14,7 +14,6 @@ pub static ORDER: &[(&str, &[&str])] = &[
     ("DesktopMode", &["Desktop mode", "Where the taskbar goes", "Apps on the taskbar", "Start button", "Taskbar size", "Windows float", "Remembered window sizes", "Title bars", "Title bars on every window", "Double-click speed", "No title bar for", "Minimising", "Your bar and dock"]),
     ("Desktop", &["Desktop widgets", "GitHub widget", "Picture widget's picture", "Shadows under widgets", "From a keybind"]),
     ("Devices", &["@small:Microphone", "Microphone level", "@dev:mics", "@small:Camera", "Look through the camera"]),
-    ("Display", &["Arrangement", "Display", "Resolution", "Refresh rate", "Scale", "HDMI scaling", "Mirror"]),
     ("Dock", &["Desktop mode is on", "#Where it sits", "Dock", "Position", "=dock.margin", "#When it shows", "When it shows", "Hides after", "Keep windows clear of it", "Above fullscreen apps", "#Apps", "Open apps that aren't pinned", "Unpinned open apps", "Open apps only on their screen", "Most apps shown", "Edit the dock", "Pinned apps", "#Size and look", "Size", "Space between apps", "Magnify on hover", "Open-window dots", "Glass", "Icons", "Tint colour", "Dock opacity", "Outline", "Its own roundness"]),
     ("Effects", &["#See-through panels", "Transparency", "Panel opacity", "Blur behind panels", "Blur over fullscreen apps", "Blur strength", "#Finishes", "Material", "Texture", "Film grain", "Edge light", "#Shadows", "Shadows", "Strength", "Softness", "Distance", "Direction", "Colour"]),
     ("Fastfetch", &["Fastfetchlings", "Fastfetch's own colours"]),
@@ -44,6 +43,8 @@ pub fn of(page: &str) -> &'static [&'static str] { ORDER.iter().find(|o| o.0 == 
 /// Each row's control as the old page had it: (page, title, b'S' a segmented control / b'D' a
 /// dropdown / b'F' a text box, its width, and what each dropdown choice says under its name).
 pub static CTLS: &[(&str, &str, u8, f32, &[(&str, &str)])] = &[
+    ("Display", "Resolution", b'D', 200.0, &[]),
+    ("Display", "Refresh rate", b'D', 200.0, &[]),
     ("Software", "Startup apps", b'F', 200.0, &[]),
     ("Windows", "Focused window's border", b'S', 170.0, &[]),
     ("Windows", "Other windows' border", b'S', 170.0, &[]),

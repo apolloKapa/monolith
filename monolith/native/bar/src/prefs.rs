@@ -352,6 +352,7 @@ pub fn dyn_opts(src: &str) -> &'static [(Lit, &'static str)] {
                 v
             })
         }
+        _ if src == "displays" || ["sizes:", "rates:", "mirror:"].iter().any(|p| src.starts_with(p)) => defapps().get(src).map_or(&[][..], |x| x.1),
         _ => match src.strip_prefix("defapp:").or_else(|| src.strip_prefix("modes:").map(|_| src)) { Some(role) => defapps().get(role).map_or(&[][..], |x| x.1), None => &[] },
     }
 }
@@ -652,52 +653,85 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
         ];
     }
     if page != "Display" { return Vec::new(); }
-    let mut first = Vec::new();
-    if Arr::count_on() > 1 {
-        first.push(intern_row(Row { page: "Display", key: "arrange", def: Lit::Null, icon: "drag_pan", title: "Arrangement", desc: "Drag a screen to move it: it settles against the others", ctl: Ctl::Arrange, show: Show::Always }));
-        if !crate::hypr::here() { first.push(intern_row(Row { page: "Display", key: "", def: Lit::Null, icon: "screen_share", title: "Mirror", desc: "niri can't mirror screens yet", ctl: Ctl::Info, show: Show::Always })); }
-    }
+    // (as Display.qml: the arrangement, the screen to set up, then that screen's card)
+    let mut out = vec![intern_row(Row { page: "Display", key: "arrange", def: Lit::Null, icon: "drag_pan", title: "Arrangement", desc: "Drag a screen: it snaps against the others, lined up with their edges or middles (no gaps, no overlaps)", ctl: Ctl::Arrange, show: Show::Always })];
     let v = outputs();
-    if !v.is_object() { return Vec::new(); }
-    let mut names: Vec<&String> = v.as_object().map(|m| m.keys().collect()).unwrap_or_default();
+    if !v.is_object() { return out; }
+    let mut names: Vec<String> = v.as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default();
     names.sort();
-    let mut out = Vec::new();
-    for name in names {
-        let o = &v[name.as_str()];
-        let label = format!("{} {} ({name})", o["make"].as_str().unwrap_or(""), o["model"].as_str().unwrap_or("")).trim().to_string();
-        let block = format!("output \"{name}\"");
-        let modes: Vec<(String, String)> = o["modes"].as_array().into_iter().flatten().filter_map(|m| {
-            let (w, h, r) = (m["width"].as_u64()?, m["height"].as_u64()?, m["refresh_rate"].as_u64()?);
-            Some((format!("{w}x{h}@{:.3}", r as f64 / 1000.0), format!("{w} × {h}, {:.0} Hz", r as f64 / 1000.0)))
-        }).collect();
-        let cur = o["current_mode"].as_u64().and_then(|i| modes.get(i as usize)).map(|m| m.0.clone()).unwrap_or_default();
-        let scale = o["logical"]["scale"].as_f64().unwrap_or(1.0);
-        let on = Show::Always;
-        defapps().insert(format!("modes:{name}"), (cur.clone(), intern_opts(modes)));
-        out.push(intern_row(Row { page: "Display", key: intern(&format!("niri-off:{block}")), def: Lit::B(true), icon: "desktop_windows", title: "Display", desc: intern(&label), ctl: Ctl::Toggle, show: on }));
-        out.push(intern_row(Row { page: "Display", key: intern(&format!("niri:{block}|mode")), def: Lit::S(intern(&cur)), icon: "aspect_ratio", title: "Resolution", desc: intern(&format!("{name}: and refresh rate")), ctl: Ctl::DynChoice(intern(&format!("modes:{name}"))), show: on }));
+    if names.is_empty() { return out; }
+    let label = |n: &str| { let o = &v[n]; format!("{n}  ·  {}", format!("{} {}", o["make"].as_str().unwrap_or(""), o["model"].as_str().unwrap_or("")).trim()) };
+    let picked = { let p = DISPLAY_PICK.lock().map(|x| x.clone()).unwrap_or_default(); if names.contains(&p) { p } else { names[0].clone() } };
+    defapps().insert("displays".into(), (picked.clone(), intern_opts(names.iter().map(|n| (n.clone(), label(n))).collect())));
+    out.push(intern_row(Row { page: "Display", key: "display:pick", def: Lit::Null, icon: "desktop_windows", title: "Display", desc: "The screen to set up", ctl: Ctl::DynChoice("displays"), show: Show::Always }));
+    let name = picked;
+    let o = &v[name.as_str()];
+    let block = format!("output \"{name}\"");
+    let on = o["current_mode"].is_u64();
+    let modes: Vec<(u64, u64, u64)> = o["modes"].as_array().into_iter().flatten().filter_map(|m| Some((m["width"].as_u64()?, m["height"].as_u64()?, m["refresh_rate"].as_u64()?))).collect();
+    let cur = o["current_mode"].as_u64().and_then(|i| modes.get(i as usize)).copied();
+    let scale = o["logical"]["scale"].as_f64().unwrap_or(1.0);
+    let mirror = o["mirror_of"].as_str().unwrap_or("").to_string();
+    let card = |t: &'static str| intern_row(Row { page: "Display", key: "", def: Lit::Null, icon: "", title: "", desc: "", ctl: Ctl::Custom(t), show: Show::Always });
+    out.push(card("disp:card:start"));
+    let state = if !mirror.is_empty() && on { format!("Showing the same as {mirror}") } else if let Some((w, h, r)) = cur { format!("{w} × {h} at {} Hz, scale {}", (r as f64 / 1000.0).round(), (scale * 100.0).round() / 100.0) } else { "Off".into() };
+    out.push(intern_row(Row { page: "Display", key: intern(&format!("niri-off:{block}")), def: Lit::B(true), icon: "monitor", title: intern(&label(&name)), desc: intern(&state), ctl: Ctl::Toggle, show: Show::Always }));
+    if let Some((cw, ch, cr)) = cur {
+        // (the sizes, biggest first; the rates at this size, fastest first)
+        let mut sizes: Vec<(u64, u64)> = Vec::new();
+        for m in &modes { if !sizes.contains(&(m.0, m.1)) { sizes.push((m.0, m.1)); } }
+        sizes.sort_by_key(|z| std::cmp::Reverse(z.0 * z.1));
+        let best = |w: u64, h: u64| modes.iter().filter(|m| m.0 == w && m.1 == h).max_by_key(|m| m.2).copied();
+        defapps().insert(format!("sizes:{name}"), (format!("{cw}x{ch}@{:.3}", best(cw, ch).map_or(cr, |m| m.2) as f64 / 1000.0), intern_opts(sizes.iter().filter_map(|z| { let m = best(z.0, z.1)?; Some((format!("{}x{}@{:.3}", m.0, m.1, m.2 as f64 / 1000.0), format!("{} × {}", z.0, z.1))) }).collect())));
+        out.push(intern_row(Row { page: "Display", key: intern(&format!("dispsize:{block}")), def: Lit::Null, icon: "aspect_ratio", title: "Resolution", desc: "", ctl: Ctl::DynChoice(intern(&format!("sizes:{name}"))), show: Show::Always }));
+        let mut rates: Vec<u64> = Vec::new();
+        let mut seen: Vec<u64> = Vec::new();
+        let mut at_size: Vec<u64> = modes.iter().filter(|m| m.0 == cw && m.1 == ch).map(|m| m.2).collect();
+        at_size.sort_by(|a, b| b.cmp(a));
+        for r in at_size { let hz = (r as f64 / 1000.0).round() as u64; if seen.contains(&hz) { continue; } seen.push(hz); rates.push(if (cr as f64 / 1000.0).round() as u64 == hz { cr } else { r }); }
+        if rates.len() > 1 {
+            defapps().insert(format!("rates:{name}"), (format!("{cw}x{ch}@{:.3}", cr as f64 / 1000.0), intern_opts(rates.iter().map(|r| (format!("{cw}x{ch}@{:.3}", *r as f64 / 1000.0), format!("{:.0} Hz", *r as f64 / 1000.0))).collect())));
+            out.push(intern_row(Row { page: "Display", key: intern(&format!("niri:{block}|mode")), def: Lit::Null, icon: "speed", title: "Refresh rate", desc: "", ctl: Ctl::DynChoice(intern(&format!("rates:{name}"))), show: Show::Always }));
+        }
+        out.push(intern_row(Row { page: "Display", key: intern(&format!("niri:{block}|scale")), def: Lit::N(scale), icon: "zoom_in", title: "Scale", desc: "Bigger text and controls on this screen", ctl: Ctl::Number { from: 0.5, to: 4.0, step: 0.05, scale: 1.0, unit: "%", zero: "" }, show: Show::Always }));
         // (HDMI: the picture drawn smaller for a TV that zooms in; niri with Monolith's patch)
-        if name.starts_with("HDMI") && o["current_mode"].is_u64() {
+        if name.starts_with("HDMI") {
             let us = underscan().lock().unwrap_or_else(|e| e.into_inner()).clone();
             let me = &us["outputs"][name.as_str()];
             let driver = me["driver"].as_str().unwrap_or("");
             let most = me["max"].as_f64().unwrap_or(0.0);
             let driver_ok = driver.is_empty() || ["amdgpu", "radeon", "nouveau"].contains(&driver);
             if driver_ok && us["patched"].as_bool() == Some(true) && most > 0.0 {
-                out.push(intern_row(Row { page: "Display", key: intern(&format!("underscan:{name}")), def: Lit::N(0.0), icon: "fit_screen", title: "HDMI scaling", desc: intern(&format!("{name}: smaller, so a TV that zooms in shows the edges (it goes dark for a moment)")),
-                    ctl: Ctl::Number { from: 0.0, to: (most * 2.0).round() / 2.0, step: 0.5, scale: 1.0, unit: "%", zero: "Off" }, show: on }));
+                out.push(intern_row(Row { page: "Display", key: intern(&format!("underscan:{name}")), def: Lit::N(0.0), icon: "fit_screen", title: "HDMI scaling", desc: "Makes the picture smaller so a TV that zooms in shows the edges. The screen goes dark for a moment when it changes",
+                    ctl: Ctl::Number { from: 0.0, to: most.max(0.5), step: 0.5, scale: 1.0, unit: "%", zero: "" }, show: Show::Always }));
             } else {
-                let why = if !driver_ok { format!("Edges cut off on a TV? This graphics driver ({driver}) can't draw the picture smaller, so turn the zoom off on the TV (e.g. Picture Size → Fit to Screen)") }
-                    else if us["restart"].as_bool() == Some(true) { "Installed: log out and in to start using it (niri is still running the version from before)".to_string() }
-                    else { "Edges cut off on a TV? This needs niri with Monolith's HDMI scaling patch: turn on \"HDMI scaling\" in the installer's menu".to_string() };
-                out.push(intern_row(Row { page: "Display", key: "", def: Lit::Null, icon: "fit_screen", title: "HDMI scaling", desc: intern(&why), ctl: Ctl::Info, show: on }));
+                let why = if !driver_ok { format!("Edges cut off on a TV? This graphics driver ({driver}) can't draw the picture smaller (only AMD's and nouveau can), so turn the zoom off on the TV: Samsung, Picture Size → Fit to Screen; LG, Just Scan; Sony, Full Pixel") }
+                    else if us["restart"].as_bool() == Some(true) { format!("Installed: log out and in to start using it ({} is still running the version from before)", if crate::hypr::here() { "Hyprland" } else { "niri" }) }
+                    else { format!("Edges cut off on a TV? This needs {} with Monolith's HDMI scaling patch: turn on \"HDMI scaling\" in the installer's menu (monolith installer). Until then, on the TV: Samsung, Picture Size → Fit to Screen; LG, Just Scan; Sony, Full Pixel", if crate::hypr::here() { "Hyprland's display library" } else { "niri" }) };
+                out.push(intern_row(Row { page: "Display", key: "", def: Lit::Null, icon: "fit_screen", title: "HDMI scaling", desc: intern(&why), ctl: Ctl::Info, show: Show::Always }));
             }
         }
-        out.push(intern_row(Row { page: "Display", key: intern(&format!("niri:{block}|scale")), def: Lit::N(scale), icon: "zoom_in", title: "Scale", desc: intern(&format!("{name}: bigger makes everything on it bigger")), ctl: Ctl::Number { from: 0.5, to: 3.0, step: 0.05, scale: 1.0, unit: "×", zero: "" }, show: on }));
+        // (another screen to show the same as)
+        let others: Vec<String> = names.iter().filter(|n| **n != name && v[n.as_str()]["current_mode"].is_u64() && v[n.as_str()]["mirror_of"].as_str().unwrap_or("").is_empty()).cloned().collect();
+        if !others.is_empty() || !mirror.is_empty() {
+            if crate::hypr::here() {
+                let mut opts = vec![(String::new(), "Off (its own screen)".to_string())];
+                opts.extend(others.iter().map(|n| (n.clone(), format!("Same as {n}"))));
+                defapps().insert(format!("mirror:{name}"), (mirror.clone(), intern_opts(opts)));
+                out.push(intern_row(Row { page: "Display", key: intern(&format!("hyprmirror:{name}")), def: Lit::S(""), icon: "screen_share", title: "Mirror", desc: if mirror.is_empty() { "Show the same picture as another screen, say on a TV or projector" } else { "Shows the same as another screen (turns on with it)" }, ctl: Ctl::DynChoice(intern(&format!("mirror:{name}"))), show: Show::Always }));
+            } else {
+                out.push(intern_row(Row { page: "Display", key: "", def: Lit::Null, icon: "screen_share", title: "Mirror", desc: "niri can't mirror screens yet", ctl: Ctl::Info, show: Show::Always }));
+            }
+        }
     }
-    first.extend(out);
-    first
+    out.push(card("disp:card:end"));
+    out
 }
+
+thread_local! { static CARD_H: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) }; }
+
+/// the screen Monitors sets up (picked from its list)
+pub static DISPLAY_PICK: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 /// HDMI scaling's state (scripts/underscan.py read), read with the Display page
 pub fn underscan() -> &'static Mutex<Value> { static U: OnceLock<Mutex<Value>> = OnceLock::new(); U.get_or_init(|| Mutex::new(Value::Null)) }
@@ -861,6 +895,8 @@ fn matches(v: &Value, l: &Lit) -> bool {
 
 /// a row's value: the settings file's (or niri's config's), or its default
 pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value {
+    // (Monitors: a screen's refresh rate and resolution, as niri runs it now)
+    if let Some(n) = r.key.strip_prefix("niri:output \"").and_then(|b| b.strip_suffix("\"|mode")) { return Value::String(defapps().get(&format!("rates:{n}")).map_or(String::new(), |x| x.0.clone())); }
     let has = |k: &str| niri.get(k).is_some_and(|x| !x.is_null());
     let raw = |k: &str| niri.get(k).and_then(|x| x.as_str()).map(|x| x.trim_matches('"').to_string());
     if let Some(spec) = r.key.strip_prefix("niri:") {
@@ -945,6 +981,9 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if r.key == "icons:theme" { return defapps().get("icons").map_or(Value::String(String::new()), |x| Value::String(x.0.clone())); }
     // (a box to look a city up in: what was found is listed under it)
     if r.key == "weather:city" { return Value::String(String::new()); }
+    if r.key == "display:pick" { return Value::String(defapps().get("displays").map_or(String::new(), |x| x.0.clone())); }
+    if let Some(n) = r.key.strip_prefix("dispsize:").and_then(|b| b.strip_prefix("output \"")).and_then(|b| b.strip_suffix('"')) { return Value::String(defapps().get(&format!("sizes:{n}")).map_or(String::new(), |x| x.0.clone())); }
+    if let Some(n) = r.key.strip_prefix("hyprmirror:") { return Value::String(defapps().get(&format!("mirror:{n}")).map_or(String::new(), |x| x.0.clone())); }
     if r.key == "startup:find" { return Value::String(crate::pages::STARTUP_FIND.lock().map(|f| f.clone()).unwrap_or_default()); }
     if let Some(k) = r.key.strip_prefix("colour:") { return Value::String(get(v, k).as_str().unwrap_or("").to_string()); }
     // (How menus open: with a style that has its own way, that or Dynamic)
@@ -1967,8 +2006,28 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let mut popup_at: Option<(usize, f32, f32, f32, f32)> = None;
     let mut tip: Option<(f32, f32)> = None;
     st.slide_geo.clear();
+    // (Monitors: the screen's rows on a card of their own, inset 12: drawn behind them first)
+    let card_span = rows.iter().position(|r| matches!(r.ctl, Ctl::Custom("disp:card:start"))).zip(rows.iter().position(|r| matches!(r.ctl, Ctl::Custom("disp:card:end"))));
+    let (pxo, pwo) = (px0, pw);
+    let mut card_from: Option<f32> = None;
     for (i, r) in rows.iter().enumerate() {
         let rid = pgen.wrapping_mul(4096) + i;
+        // (inside the card: the rows 12 in on each side)
+        let inside = card_span.is_some_and(|(a, b)| i > a && i < b);
+        let (px0, pw) = if inside { (pxo + 12.0, pwo - 24.0) } else { (pxo, pwo) };
+        // (its fill drawn at its first row, as tall as it came out last time; its height noted at its end)
+        if card_span.is_some_and(|(a, _)| a == i) {
+            card_from = Some(y);
+            let h = CARD_H.with(|c| c.get());
+            if h > 0.0 && in_view(y, h) { boxed(&mut pm, pxo, y + shift_all, pwo, h, 18.0, container, 0.0, container, s); }
+        }
+        if let (Some(top), Some((_, b))) = (card_from, card_span) {
+            if b == i {
+                let h = y - top + 8.0;
+                if (CARD_H.with(|c| c.get()) - h).abs() > 0.5 { CARD_H.with(|c| c.set(h)); st.motion.moving = true; }
+                card_from = None;
+            }
+        }
         // a heading between groups of rows (ui/SectionHead.qml)
         if matches!(r.ctl, Ctl::Head) {
             y += 4.0;
@@ -2002,7 +2061,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         // a part of the page drawn by itself (the Bar page's cards, zones, previews)
         if let Ctl::Custom(kind) = r.ctl {
             let ph = crate::barpage::part(p, None, kind, px0, y, pw, s, st, &mut Vec::new());
-            if ph <= 0.0 { continue; }
+            if ph <= 0.0 { y += ph; continue; }
             if in_view(y - 20.0, ph + 40.0) {
                 let e = st.motion.arrive(id("rise", rid), 0.0, 1.0, ((y + st.scroll - ptop).max(0.0) * 0.18).min(140.0), 240.0, OUT_CUBIC);
                 let yy = y + (1.0 - e) * 16.0 + shift_all;

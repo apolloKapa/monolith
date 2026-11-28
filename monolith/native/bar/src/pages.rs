@@ -1378,6 +1378,9 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
         k if k.starts_with("mini:card:") => { let i: usize = k[10..].parse().unwrap_or(0); return Some(mini_card(p, pm, i, x, y, w, s, st, hits)); }
         "snd:packs" => return Some(sound_packs(p, pm, x, y, w, s, st, hits)),
         "su:list" => return Some(startup_list(p, pm, x, y, w, s, st, hits)),
+        // (Monitors: the ends of the chosen screen's card; prefs.rs draws it behind its rows)
+        "disp:card:start" => return Some(4.0),
+        "disp:card:end" => return Some(-4.0),
         "ai:list" => return Some(appimage_list(p, pm, x, y, w, s, st, hits)),
         k if k.starts_with("snd:head:") => { let rest = &k[9..]; let (g, t) = rest.split_once(':').unwrap_or((rest, "")); return Some(sound_head(p, pm, g, t, x, y, w, s, st, hits)); }
         // a paragraph in quiet type across the page (what a page is about)

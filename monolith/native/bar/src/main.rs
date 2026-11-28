@@ -4800,6 +4800,19 @@ impl App {
                 return;
             }
             // (a window border's colours, niri: one colour, or a gradient from it to another at an angle)
+            // (Monitors: the screen to set up; a resolution (at its fastest rate); a Hyprland mirror)
+            prefs::Do::Write("display:pick", value) => { if let Ok(mut p) = prefs::DISPLAY_PICK.lock() { *p = value.as_str().unwrap_or("").to_string(); } if let Some(w) = &mut self.settings_win { w.st.refresh(); } self.draw_settings(); return; }
+            prefs::Do::Write(key, value) if key.starts_with("dispsize:") => {
+                prefs::niri_write(&format!("niri:{}|mode", &key[9..]), &value);
+                let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(1200)), |_, _, app: &mut App| { if let Some(w) = &mut app.settings_win { w.st.refresh(); } app.draw_settings(); TimeoutAction::Drop });
+                return;
+            }
+            prefs::Do::Write(key, value) if key.starts_with("hyprmirror:") => {
+                if let Some(d) = makepal::shell_dir() { let _ = std::process::Command::new("python3").arg(d.join("scripts/hypr_monitors.py")).args(["set", &key[11..], "mirror", value.as_str().unwrap_or("")]).status(); }
+                if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+                self.draw_settings();
+                return;
+            }
             // (Startup apps: what's typed to find one; an app switched on or off; an AppImage run, set up or taken off)
             prefs::Do::Write("startup:find", value) => { if let Ok(mut f) = pages::STARTUP_FIND.lock() { *f = value.as_str().unwrap_or("").to_string(); } self.draw_settings(); return; }
             prefs::Do::Write("su:toggle", value) => {
