@@ -69,6 +69,7 @@ mod mediapage;
 mod notify;
 mod thrown;
 mod quick;
+mod quicktools;
 mod sound;
 mod sounds;
 mod prof;
@@ -585,7 +586,9 @@ struct QuickScreen { output: wl_output::WlOutput, name: String, strips: Vec<(Str
 /// drawn where it is; how far out (0..1), how far open (0..1), and what's pressed or pointed at
 struct QuickBar { layer: LayerSurface, pool: SlotPool, scale: i32, size: (u32, u32), configured: bool, edge: String, pos: f32,
     shown: draw::Tween, open: draw::Tween, expanded: bool, pinned: bool, tool: usize, hover: Option<quick::Hit>, hits: Vec<(f32, f32, f32, f32, quick::Hit)>,
-    on_it: bool, by_edge: bool, pull: f32, drag: Option<f64>, frame_asked: bool, turn: u64 }
+    on_it: bool, by_edge: bool, pull: f32, drag: Option<f64>, frame_asked: bool, turn: u64,
+    /// the open tool's buttons and the one pointed at
+    tool_hits: Vec<(f32, f32, f32, f32, quicktools::Hit)>, tool_hover: Option<quicktools::Hit> }
 
 struct Popups {
     output: wl_output::WlOutput,
@@ -657,6 +660,9 @@ struct App {
     /// Quick access (quick.rs): its settings, and each screen's strips along its edges and its bar
     quick_spec: quick::Spec,
     quick: Vec<QuickScreen>,
+    /// its tools' own state (what's typed and picked: kept while the shell runs) and the notes
+    quick_tools: quicktools::State,
+    quick_notes: Vec<toolspage::Note>,
     /// popups being swiped away (thrown.rs): their full-screen layer, and the press that may become
     /// a swipe
     thrown: Option<ThrowWin>,
@@ -1006,6 +1012,8 @@ fn main() {
         popups: None,
         quick_spec: quick::Spec::load(),
         quick: Vec::new(),
+        quick_tools: quicktools::State::default(),
+        quick_notes: Vec::new(),
         thrown: None,
         pop_press: None,
         bus: notify::serve(note_tx),
@@ -3496,6 +3504,11 @@ impl App {
         // (it was locked when the shell went away: locked again before anything else)
         if self.ticks == 1 && lock_marker().exists() && self.lock.is_none() { self.lock_now(); }
         if self.ticks == 2 { self.quick_sync(); }
+        // (Quick access's timer and usage: their numbers move every second)
+        for qi in 0..self.quick.len() {
+            let live = self.quick[qi].bar.as_ref().filter(|b| b.expanded).and_then(|b| self.quick_spec.tools.get(b.tool)).is_some_and(|t| t == "timer" || t == "usage");
+            if live { self.draw_quick(qi); }
+        }
         if self.ticks == 2 {
             let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
             self.palette_key = helper::palette_key(&v);
@@ -6638,11 +6651,16 @@ impl App {
                 if b.drag.is_none() { self.quick_hide_later(qi); }
             }
             PointerEventKind::Motion { .. } => {
+                let th = b.tool_hits.iter().rev().find(|h| (x as f32) >= h.0 && (x as f32) <= h.0 + h.2 && (y as f32) >= h.1 && (y as f32) <= h.1 + h.3).map(|h| h.4.clone());
                 if let Some(from) = b.drag {
                     let now = if vertical { x } else { y };
                     b.pull = outward(b, from, now);
                     self.draw_quick(qi);
-                } else if b.hover != hit { b.hover = hit; self.draw_quick(qi); }
+                } else if b.hover != hit || b.tool_hover != th { b.hover = hit; b.tool_hover = th; self.draw_quick(qi); }
+            }
+            PointerEventKind::Press { button: 0x110, .. } if b.tool_hits.iter().any(|h| (x as f32) >= h.0 && (x as f32) <= h.0 + h.2 && (y as f32) >= h.1 && (y as f32) <= h.1 + h.3) => {
+                let th = b.tool_hits.iter().rev().find(|h| (x as f32) >= h.0 && (x as f32) <= h.0 + h.2 && (y as f32) >= h.1 && (y as f32) <= h.1 + h.3).map(|h| h.4.clone());
+                if let Some(th) = th { self.quick_tool_press(qi, th); }
             }
             PointerEventKind::Press { button: 0x110, .. } => {
                 let n_tools = self.quick_spec.tools.len();
@@ -6711,7 +6729,8 @@ impl App {
         let mut shown = draw::Tween::at(0.0);
         shown.go(1.0, self.quick_spec.slide_s(), draw::SPRING);
         self.quick[qi].bar = Some(QuickBar { layer, pool, scale, size: (0, 0), configured: false, edge: edge.to_string(), pos, shown, open: draw::Tween::at(0.0), expanded: full, pinned: false, tool,
-            hover: None, hits: Vec::new(), on_it: false, by_edge, pull: 0.0, drag: None, frame_asked: false, turn: 0 });
+            hover: None, hits: Vec::new(), on_it: false, by_edge, pull: 0.0, drag: None, frame_asked: false, turn: 0, tool_hits: Vec::new(), tool_hover: None });
+        self.quick_notes = toolspage::notes();
         sounds::play("open");
         // (brought out by the edge and the pointer already gone by the time it's out: it goes again)
         if by_edge {
@@ -6730,7 +6749,7 @@ impl App {
         let turn = b.turn;
         let delay = self.quick_spec.hide_delay;
         let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(delay)), move |_, _, app: &mut App| {
-            let go = app.quick.get(qi).and_then(|q| q.bar.as_ref()).is_some_and(|b| b.turn == turn && !b.on_it && !b.pinned && b.drag.is_none());
+            let go = app.quick.get(qi).and_then(|q| q.bar.as_ref()).is_some_and(|b| b.turn == turn && !b.on_it && !b.pinned && b.drag.is_none() && !(b.expanded && app.quick_tools.typing));
             if go && app.quick.get(qi).is_some_and(|q| q.resting.is_none()) { app.quick_hide(qi); }
             TimeoutAction::Drop
         });
@@ -6743,6 +6762,7 @@ impl App {
         b.pinned = false;
         b.expanded = false;
         b.shown.go(0.0, slide, draw::EXIT);
+        self.quick_tools.typing = false;
         sounds::play("close");
         self.draw_quick(qi);
     }
@@ -6759,6 +6779,9 @@ impl App {
     }
     fn quick_key(&mut self, e: &KeyEvent) {
         let Some(qi) = self.quick.iter().position(|q| q.bar.as_ref().is_some_and(|b| self.kb_on.as_ref() == Some(b.layer.wl_surface()))) else { return };
+        // (the open tool takes what it types: the calculator, the converter's amount, a note)
+        let tool = self.quick[qi].bar.as_ref().filter(|b| b.expanded).and_then(|b| self.quick_spec.tools.get(b.tool).cloned()).unwrap_or_default();
+        if self.quick_tool_key(qi, &tool, e) { self.draw_quick(qi); return; }
         match e.keysym {
             Keysym::Escape => self.quick_fold(qi),
             Keysym::Tab | Keysym::Down | Keysym::Right => self.quick_step(qi, 1),
@@ -6766,6 +6789,88 @@ impl App {
             Keysym::Return | Keysym::KP_Enter => { if let Some(b) = self.quick[qi].bar.as_mut() { b.expanded = true; } self.draw_quick(qi); }
             _ => {}
         }
+    }
+
+    /// a key for the open tool: true when it took it
+    fn quick_tool_key(&mut self, _qi: usize, tool: &str, e: &KeyEvent) -> bool {
+        let st = &mut self.quick_tools;
+        let typed = e.utf8.as_ref().filter(|t| !t.is_empty() && t.chars().all(|c| !c.is_control())).cloned();
+        key_sound(e, false);
+        match tool {
+            "calc" => match e.keysym {
+                Keysym::Escape if !st.expr.is_empty() => { st.expr.clear(); st.result.clear(); true }
+                Keysym::BackSpace => { st.expr.pop(); st.typing = true; true }
+                Keysym::Return | Keysym::KP_Enter => { if let Some(r) = quicktools::press(st, "=") { let e2 = st.expr.clone(); quick_calc_keep(&e2, &r); } true }
+                _ => match typed { Some(t) if t.chars().all(|c| c.is_ascii_alphanumeric() || "+-*/^%().,×÷−π√ ".contains(c)) => { st.expr.push_str(&t); st.typing = true; true } _ => false },
+            },
+            "convert" => match e.keysym {
+                Keysym::BackSpace => { st.amount.pop(); st.typing = true; true }
+                _ => match typed { Some(t) if t.chars().all(|c| c.is_ascii_digit() || ".,-".contains(c)) => { st.amount.push_str(&t); st.typing = true; true } _ => false },
+            },
+            "notes" => {
+                let Some(id) = st.note.clone() else { return false };
+                let mut text = self.quick_notes.iter().find(|n| n.id == id).map(|n| n.content.clone()).unwrap_or_default();
+                let len = text.chars().count();
+                st.cursor = st.cursor.min(len);
+                let at = |t: &str, c: usize| t.char_indices().nth(c).map_or(t.len(), |(i, _)| i);
+                let mut changed = false;
+                match e.keysym {
+                    Keysym::Escape => { st.note = None; st.typing = false; return true; }
+                    Keysym::BackSpace => { if st.cursor > 0 { let (a, b) = (at(&text, st.cursor - 1), at(&text, st.cursor)); text.replace_range(a..b, ""); st.cursor -= 1; changed = true; } }
+                    Keysym::Delete => { if st.cursor < len { let (a, b) = (at(&text, st.cursor), at(&text, st.cursor + 1)); text.replace_range(a..b, ""); changed = true; } }
+                    Keysym::Return | Keysym::KP_Enter => { let a = at(&text, st.cursor); text.insert(a, '\n'); st.cursor += 1; changed = true; }
+                    Keysym::Left => { st.cursor = st.cursor.saturating_sub(1); }
+                    Keysym::Right => { st.cursor = (st.cursor + 1).min(len); }
+                    Keysym::Home => { st.cursor = 0; }
+                    Keysym::End => { st.cursor = len; }
+                    _ => match typed { Some(t) => { let a = at(&text, st.cursor); text.insert_str(a, &t); st.cursor += t.chars().count(); changed = true; } None => return false },
+                }
+                if changed { toolspage::set_content(&id, &text); self.quick_notes = toolspage::notes(); }
+                self.quick_tools.typing = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// something pressed in the open tool
+    fn quick_tool_press(&mut self, qi: usize, hit: quicktools::Hit) {
+        use quicktools::Hit::*;
+        let copy = |t: &str| { if !t.is_empty() && t != "Error" { let _ = std::process::Command::new("wl-copy").arg("--").arg(t).stdin(std::process::Stdio::null()).spawn(); sounds::play("click"); } };
+        let st = &mut self.quick_tools;
+        if !matches!(hit, NoteText | Note(_) | NewNote) && st.note.is_none() { st.typing = matches!(hit, Key(_) | Amount); }
+        match hit {
+            Key(k) => { if let Some(r) = quicktools::press(st, k) { let e = st.expr.clone(); quick_calc_keep(&e, &r); } st.typing = true; }
+            Sci => { st.sci = !st.sci; settings::write("quick.calcSci", st.sci.into()); }
+            Deg => st.deg = !st.deg,
+            CopyAnswer => { let live = quicktools::compute(&st.expr, st.deg, &st.ans); copy(if !live.is_empty() && live != "Error" { &live } else { &st.result }); }
+            CalcHist(i) => { if let Some(h) = quicktools::calc_history().get(i) { st.expr = h.0.clone(); st.typing = true; } }
+            CopyHist(i) => { if let Some(h) = quicktools::calc_history().get(i) { copy(&h.1); } }
+            Kind(i) => { st.kind = i; st.from = 0; st.to = 1; }
+            From(i) => st.from = i,
+            To(i) => st.to = i,
+            Swap => std::mem::swap(&mut st.from, &mut st.to),
+            Amount => st.typing = true,
+            CopyResult => { let v: f64 = st.amount.replace(',', ".").parse().unwrap_or(0.0); copy(&quicktools::nice(quicktools::convert(st.kind, st.from, st.to, v))); }
+            Other(i) => { let v: f64 = st.amount.replace(',', ".").parse().unwrap_or(0.0); copy(&quicktools::nice(quicktools::convert(st.kind, st.from, i, v))); }
+            NewNote => { let id = toolspage::create(); st.note = Some(id); st.cursor = 0; st.typing = true; self.quick_notes = toolspage::notes(); }
+            Note(i) => { if let Some(n) = self.quick_notes.get(i) { st.note = Some(n.id.clone()); st.cursor = n.content.chars().count(); st.typing = true; } }
+            NoteBack => { st.note = None; st.typing = false; self.quick_notes = toolspage::notes(); }
+            NotePin => { if let Some(id) = st.note.clone() { toolspage::toggle_pin(&id); self.quick_notes = toolspage::notes(); } }
+            NoteDelete => { if let Some(id) = st.note.take() { toolspage::remove(&id); st.typing = false; self.quick_notes = toolspage::notes(); sounds::play("dismiss"); } }
+            NoteText => { st.typing = true; if let Some(n) = st.note.as_ref().and_then(|id| self.quick_notes.iter().find(|n| &n.id == id)) { st.cursor = n.content.chars().count(); } }
+            Preset(m) => { self.start_timer(m); }
+            Add(m) => { self.timer.total += m as u64 * 60; self.timer.remaining += m as u64 * 60; }
+            Less => st.mins = if st.mins <= 5 { st.mins.saturating_sub(1).max(1) } else { st.mins - 5 },
+            More => st.mins = if st.mins < 5 { st.mins + 1 } else { (st.mins + 5).min(600) },
+            Start => { let m = st.mins; self.start_timer(m); }
+            Pause => { if self.timer.remaining == 0 { self.timer = Default::default(); } else { self.timer.timing = !self.timer.timing; } }
+            Stop => { self.timer = Default::default(); }
+            Graph(i) => st.graph = i,
+            CopyReport => { let r = quicktools::report(&self.stats); copy(&r); }
+        }
+        self.draw_quick(qi);
+        self.draw_hub();
     }
 
     /// the bar a frame on: out or going, folded or open
@@ -6808,7 +6913,17 @@ impl App {
             b.hits = quick::paint(&mut self.painter, &mut pm, sc as f32, &b.edge, &g, &spec, b.tool, b.expanded, b.pinned, b.hover);
             // the open tool (in once it's most of the way open)
             let a = ((k_open - 0.7) / 0.3).clamp(0.0, 1.0);
-            if a > 0.01 { if let Some(t) = spec.tools.get(b.tool) { quick::paint_placeholder(&mut self.painter, &mut pm, sc as f32, quick::content_box(&b.edge, &g), t, a); } }
+            b.tool_hits.clear();
+            if a > 0.01 {
+                if let Some(t) = spec.tools.get(b.tool) {
+                    let cb = quick::content_box(&b.edge, &g);
+                    if ["calc", "convert", "notes", "timer", "usage"].contains(&t.as_str()) {
+                        let d = quicktools::Data { timer: self.timer, notes: &self.quick_notes, stats: &self.stats };
+                        let hits = quicktools::paint(&mut self.painter, &mut pm, sc as f32, t, (cb.0 + 4.0, cb.1 + 4.0, cb.2 - 8.0, cb.3 - 8.0), &self.quick_tools, &d, b.tool_hover.as_ref(), a);
+                        if a > 0.9 { b.tool_hits = hits; }
+                    } else { quick::paint_placeholder(&mut self.painter, &mut pm, sc as f32, cb, t, a); }
+                }
+            }
         }
         let s = b.layer.wl_surface();
         // (it takes the pointer only where it is: the bar and its curves, and the edge beside it)
@@ -8448,6 +8563,15 @@ fn hub_page(tab: usize) -> &'static str {
 /// where a menu goes on its screen (its top and left margins): in the middle, moved by where you
 /// dragged that menu to (menus.moved.<page>: pixels from the middle, as the shell kept it), kept
 /// on the screen
+/// a sum worked out with = in Quick access's calculator: kept in its history (newest first, 60 at most)
+fn quick_calc_keep(e: &str, r: &str) {
+    let mut l: Vec<serde_json::Value> = settings::get("quick.calcHistory").as_array().cloned().unwrap_or_default();
+    l.retain(|h| h["e"].as_str() != Some(e));
+    l.insert(0, serde_json::json!({ "e": e, "r": r }));
+    l.truncate(60);
+    settings::write("quick.calcHistory", serde_json::Value::Array(l));
+}
+
 /// where Settings was left (its page and how far down), kept in Monolith's state folder so it opens
 /// there again, after a restart too
 fn settings_last_file() -> String { format!("{}/.local/state/monolith/settings-last", std::env::var("HOME").unwrap_or_default()) }
