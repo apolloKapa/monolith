@@ -189,8 +189,8 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "SysMon", key: "sysmon.warn.on", def: Lit::B(false), icon: "warning", title: "Warn me", desc: "A notification (it shows even over games) when one of these stays over its line for ten seconds", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "SysMon", key: "sysmon.warn.mem", def: Lit::N(95.0), icon: "data_usage", title: "Memory over", desc: "", ctl: Ctl::Number { from: 50.0, to: 100.0, step: 1.0, scale: 1.0, unit: "%", zero: "" }, show: Show::Is("sysmon.warn.on", Lit::B(false), Lit::B(true)) },
     Row { page: "SysMon", key: "sysmon.warn.vram", def: Lit::N(95.0), icon: "developer_board", title: "Video memory over", desc: "", ctl: Ctl::Number { from: 50.0, to: 100.0, step: 1.0, scale: 1.0, unit: "%", zero: "" }, show: Show::Is("sysmon.warn.on", Lit::B(false), Lit::B(true)) },
-    Row { page: "SysMon", key: "sysmon.warn.cpuTemp", def: Lit::N(90.0), icon: "thermostat", title: "CPU hotter than", desc: "", ctl: Ctl::Number { from: 50.0, to: 110.0, step: 1.0, scale: 1.0, unit: "°C", zero: "" }, show: Show::Is("sysmon.warn.on", Lit::B(false), Lit::B(true)) },
-    Row { page: "SysMon", key: "sysmon.warn.gpuTemp", def: Lit::N(90.0), icon: "device_thermostat", title: "GPU hotter than", desc: "", ctl: Ctl::Number { from: 50.0, to: 110.0, step: 1.0, scale: 1.0, unit: "°C", zero: "" }, show: Show::Is("sysmon.warn.on", Lit::B(false), Lit::B(true)) },
+    Row { page: "SysMon", key: "sysmon.warn.cpuTemp", def: Lit::N(90.0), icon: "thermostat", title: "CPU hotter than", desc: "", ctl: Ctl::Number { from: 60.0, to: 110.0, step: 1.0, scale: 1.0, unit: "°C", zero: "" }, show: Show::Is("sysmon.warn.on", Lit::B(false), Lit::B(true)) },
+    Row { page: "SysMon", key: "sysmon.warn.gpuTemp", def: Lit::N(90.0), icon: "device_thermostat", title: "GPU hotter than", desc: "", ctl: Ctl::Number { from: 60.0, to: 110.0, step: 1.0, scale: 1.0, unit: "°C", zero: "" }, show: Show::Is("sysmon.warn.on", Lit::B(false), Lit::B(true)) },
     Row { page: "MenuOpening", key: "theme.menuInSpeed", def: Lit::N(1.0), icon: "open_in_full", title: "Opening speed", desc: "", ctl: Ctl::Number { from: 0.25, to: 4.0, step: 0.05, scale: 1.0, unit: "×", zero: "" }, show: Show::Not("theme.animations", Lit::B(true), Lit::B(false)) },
     Row { page: "MenuOpening", key: "theme.menuOutSpeed", def: Lit::N(1.0), icon: "close_fullscreen", title: "Closing speed", desc: "", ctl: Ctl::Number { from: 0.25, to: 4.0, step: 0.05, scale: 1.0, unit: "×", zero: "" }, show: Show::Not("theme.animations", Lit::B(true), Lit::B(false)) },
     Row { page: "MenuOpening", key: "theme.fxSpeed", def: Lit::N(1.0), icon: "auto_awesome", title: "Style effect speed", desc: "", ctl: Ctl::Number { from: 0.25, to: 3.0, step: 0.05, scale: 1.0, unit: "×", zero: "" }, show: Show::All(&[Show::Not("theme.animations", Lit::B(true), Lit::B(false)), Show::When(crate::pages::has_fx)]) },
@@ -519,6 +519,12 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
         return out;
     }
     if page == "Animations" { return crate::pages::anim_rows(); }
+    if page == "Dock" {
+        // (how far from its edge: named for the edge it's on)
+        let side = load()["dock"]["position"].as_str().unwrap_or("bottom").to_string();
+        let (icon, title) = match side.as_str() { "top" => ("vertical_align_top", "How low it sits"), "bottom" => ("vertical_align_bottom", "How high it sits"), _ => ("width", "Distance from the edge") };
+        return vec![intern_row(Row { page: "Dock", key: "dock.margin", def: Lit::N(12.0), icon, title, desc: "How far it is from the edge of the screen. You can also hold the dock for a second and drag it by its background", ctl: Ctl::Number { from: 0.0, to: 400.0, step: 1.0, scale: 1.0, unit: "px", zero: "" }, show: Show::Always })];
+    }
     if page == "MenuOpening" || page == "WorkspaceSwitch" {
         let v = load();
         let opts = |list: Vec<(&'static str, String)>| -> &'static [(Lit, &'static str)] {
@@ -1366,7 +1372,7 @@ impl Prefs {
         let (Some(r), Some((tx, tw))) = (self.rows.get(i).copied(), self.slide_geo.get(&i).copied()) else { return Do::Nothing };
         let Ctl::Number { from, to, step, scale, .. } = r.ctl else { return Do::Nothing };
         let f = ((x - tx) / tw.max(1.0)).clamp(0.0, 1.0) as f64;
-        let end = crate::pages::slide_end(r.key).unwrap_or(to);
+        let end = crate::pages::slide_end(r.key).or_else(|| crate::prefs_order::slide(r.page, r.title)).unwrap_or(to);
         let v = (((from + f * (end - from) - from) / step).round() * step + from).clamp(from, to);
         let cur = value(&self.v, &self.niri, r).as_f64().unwrap_or(from * scale) / scale;
         if (v - cur).abs() < 1e-9 { return Do::Nothing; }
@@ -2140,7 +2146,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     if editing.is_some() { Painter::pill(&mut pm, (end + 1.0) * s, (mid - 8.0) * s, 1.5 * s, 16.0 * s, 0.0, accent); }
                     hits.push((vbx, mid - 16.0, vbw, 32.0, Hit::NumEdit(i)));
                     let (tx, tw_) = (cx, vbx - 8.0 - cx);
-                    let end = crate::pages::slide_end(r.key).unwrap_or(to);
+                    let end = crate::pages::slide_end(r.key).or_else(|| crate::prefs_order::slide(r.page, r.title)).unwrap_or(to);
                     let frac = if end > from { ((cur.clamp(from, end) - from) / (end - from)) as f32 } else { 0.0 };
                     let held = st.slide == Some(i);
                     let hx_goal = (tw_ * frac - 3.0).clamp(0.0, tw_ - 6.0);
