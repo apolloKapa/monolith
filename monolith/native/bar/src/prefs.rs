@@ -809,6 +809,8 @@ pub struct Arr {
     pub dirty: bool,
     /// how the preview was drawn: logical → window (k, x0, y0)
     pub view: (f32, f32, f32),
+    /// while dragging: where it would land (logical x, y), and whether it's snapped there now
+    pub ghost: Option<(f32, f32, bool)>,
 }
 
 impl Arr {
@@ -831,34 +833,55 @@ impl Arr {
         if sc <= 0.0 { return; }
         self.drag = Some((k, (wx - x0) / sc - s.1, (wy - y0) / sc - s.2));
     }
+    /// dragging: it follows the pointer and snaps onto the nearest spot it can go once that's
+    /// within 26 px of the preview (the outline shows where it lands)
     pub fn moved(&mut self, wx: f32, wy: f32) {
         let Some((k, dx, dy)) = self.drag else { return };
         let (sc, x0, y0) = self.view;
-        if let Some(s) = self.screens.get_mut(k) { s.1 = (wx - x0) / sc - dx; s.2 = (wy - y0) / sc - dy; self.dirty = true; }
+        if sc <= 0.0 { return; }
+        let (rx, ry) = ((wx - x0) / sc - dx, (wy - y0) / sc - dy);
+        let (sx, sy) = self.settle(k, rx, ry);
+        let near = ((sx - rx) * sc).hypot((sy - ry) * sc) < 26.0;
+        if let Some(s) = self.screens.get_mut(k) { (s.1, s.2) = if near { (sx, sy) } else { (rx, ry) }; self.dirty = true; }
+        self.ghost = Some((sx, sy, near));
     }
-    /// let go: it settles against another screen (lined up with its edge or middle when near),
-    /// overlapping none; then the top-left one is at 0, 0
+    /// where screen `k` can go near (x, y): touching another along at least 200 px of edge,
+    /// overlapping none; the closest such spot, lined up (top, bottom or middle; left, right or
+    /// middle) when one is within about 8 % of the screen (as Display.qml's settle)
+    fn settle(&self, k: usize, x: f32, y: f32) -> (f32, f32) {
+        let Some(me) = self.screens.get(k) else { return (x, y) };
+        let (w, h) = (me.3, me.4);
+        let others: Vec<&(String, f32, f32, f32, f32)> = self.screens.iter().enumerate().filter(|(j, _)| *j != k).map(|(_, o)| o).collect();
+        if others.is_empty() { return (x, y); }
+        let share = 200.0f32;
+        let mut cands: Vec<(f32, f32, bool)> = Vec::new();
+        for o in &others {
+            let (ox, oy, ow, oh) = (o.1, o.2, o.3, o.4);
+            for cy in [oy, oy + oh - h, oy + (oh - h) / 2.0] { cands.push((ox - w, cy, true)); cands.push((ox + ow, cy, true)); }
+            let (lo, hi) = (oy - h + share, oy + oh - share);
+            let fy = y.clamp(lo.min(hi), hi.max(lo));
+            cands.push((ox - w, fy, false)); cands.push((ox + ow, fy, false));
+            for cx in [ox, ox + ow - w, ox + (ow - w) / 2.0] { cands.push((cx, oy - h, true)); cands.push((cx, oy + oh, true)); }
+            let (lo, hi) = (ox - w + share, ox + ow - share);
+            let fx = x.clamp(lo.min(hi), hi.max(lo));
+            cands.push((fx, oy - h, false)); cands.push((fx, oy + oh, false));
+        }
+        let overlaps = |cx: f32, cy: f32| others.iter().any(|o| cx < o.1 + o.3 - 0.5 && cx + w > o.1 + 0.5 && cy < o.2 + o.4 - 0.5 && cy + h > o.2 + 0.5);
+        let ok: Vec<(f32, f32, bool)> = cands.into_iter().filter(|c| !overlaps(c.0, c.1)).collect();
+        let Some(mut best) = ok.iter().copied().min_by(|a, b| ((a.0 - x).powi(2) + (a.1 - y).powi(2)).total_cmp(&((b.0 - x).powi(2) + (b.1 - y).powi(2)))) else { return (x, y) };
+        if !best.2 {
+            let reach = 60.0f32.max(0.08 * w.max(h));
+            if let Some(sn) = ok.iter().copied().filter(|c| c.2 && (c.0 - best.0).hypot(c.1 - best.1) < reach).min_by(|a, b| (a.0 - best.0).hypot(a.1 - best.1).total_cmp(&(b.0 - best.0).hypot(b.1 - best.1))) { best = sn; }
+        }
+        (best.0.round(), best.1.round())
+    }
+    /// let go: it settles where the outline was; then the top-left one is at 0, 0
     pub fn drop_it(&mut self) {
         let Some((k, _, _)) = self.drag.take() else { return };
-        let me = self.screens[k].clone();
-        let (mx, my, mw, mh) = (me.1, me.2, me.3, me.4);
-        let overlaps = |x: f32, y: f32, l: &[(String, f32, f32, f32, f32)]| l.iter().enumerate().any(|(j, o)| j != k && x < o.1 + o.3 - 0.5 && x + mw > o.1 + 0.5 && y < o.2 + o.4 - 0.5 && y + mh > o.2 + 0.5);
-        let mut best: Option<(f32, f32, f32)> = None;
-        for (j, o) in self.screens.iter().enumerate() {
-            if j == k { continue; }
-            let snap = |free: f32, lined: [f32; 3], size: f32| -> f32 { lined.iter().copied().min_by(|a, b| (a - free).abs().total_cmp(&(b - free).abs())).filter(|l| (l - free).abs() < size * 0.08).unwrap_or(free) };
-            // side by side: y slides along (keeping 200 px of shared edge), stacked: x does
-            let ylo = o.2 - mh + 200.0_f32.min(mh); let yhi = o.2 + o.4 - 200.0_f32.min(mh);
-            let xlo = o.1 - mw + 200.0_f32.min(mw); let xhi = o.1 + o.3 - 200.0_f32.min(mw);
-            let y_side = snap(my.clamp(ylo.min(yhi), yhi.max(ylo)), [o.2, o.2 + o.4 - mh, o.2 + (o.4 - mh) / 2.0], o.4);
-            let x_stack = snap(mx.clamp(xlo.min(xhi), xhi.max(xlo)), [o.1, o.1 + o.3 - mw, o.1 + (o.3 - mw) / 2.0], o.3);
-            for (x, y) in [(o.1 + o.3, y_side), (o.1 - mw, y_side), (x_stack, o.2 + o.4), (x_stack, o.2 - mh)] {
-                if overlaps(x, y, &self.screens) { continue; }
-                let d = (x - mx).hypot(y - my);
-                if best.is_none_or(|b| d < b.0) { best = Some((d, x, y)); }
-            }
-        }
-        if let Some((_, x, y)) = best { self.screens[k].1 = x.round(); self.screens[k].2 = y.round(); }
+        self.ghost = None;
+        let (x, y) = { let me = &self.screens[k]; self.settle(k, me.1, me.2) };
+        self.screens[k].1 = x;
+        self.screens[k].2 = y;
         let (minx, miny) = self.screens.iter().fold((f32::MAX, f32::MAX), |a, s| (a.0.min(s.1), a.1.min(s.2)));
         for s in &mut self.screens { s.1 -= minx; s.2 -= miny; }
     }
@@ -2373,8 +2396,22 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                             st.arr.view = (k, ax + (aw - (maxx - minx) * k) / 2.0 - minx * k, ay + (ah - (maxy - miny) * k) / 2.0 - miny * k);
                         }
                         let (k, x0, y0) = st.arr.view;
+                        // where the one dragged will land: an outline, brighter once it's snapped there
+                        if let (Some((gx, gy, near)), Some((dj, _, _))) = (st.arr.ghost, st.arr.drag) {
+                            if let Some(g) = l.get(dj) {
+                                let (gx, gy, gw, gh) = (x0 + gx * k, y0 + gy * k, g.3 * k, g.4 * k);
+                                Painter::pill(&mut pm, gx * s, gy * s, gw * s, gh * s, 8.0 * s, alpha(accent, if near { 0.9 } else { 0.45 }));
+                                Painter::pill(&mut pm, (gx + 2.0) * s, (gy + 2.0) * s, (gw - 4.0) * s, (gh - 4.0) * s, 6.0 * s, container);
+                                Painter::pill(&mut pm, (gx + 2.0) * s, (gy + 2.0) * s, (gw - 4.0) * s, (gh - 4.0) * s, 6.0 * s, alpha(accent, if near { 0.16 } else { 0.08 }));
+                            }
+                        }
+                        let dragging = st.arr.drag.is_some();
                         for (j, sc) in l.iter().enumerate() {
                             let (rx, ry, rw, rh2) = (x0 + sc.1 * k, y0 + sc.2 * k, sc.3 * k, sc.4 * k);
+                            // (let go, or the view fitted again: each glides to its place; while
+                            // dragging they're where they are)
+                            let (rx, ry) = if dragging { st.motion.set(id("arrx", j), rx); st.motion.set(id("arry", j), ry); (rx, ry) }
+                                else { (st.motion.to(id("arrx", j), rx, 250.0, STANDARD), st.motion.to(id("arry", j), ry, 250.0, STANDARD)) };
                             let held = st.arr.drag.is_some_and(|d| d.0 == j);
                             let hov = st.hover == Some(Hit::Screen(j));
                             Painter::pill(&mut pm, rx * s, ry * s, rw * s, rh2 * s, 8.0 * s, if held { accent } else if hov { highest } else { high });
@@ -3137,5 +3174,42 @@ fn gallery_card(p: &mut Painter, pm: &mut PixmapMut, c: &Card, x: f32, y: f32, w
                 pm.fill_path(&path, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod arr_snap_tests {
+    use super::Arr;
+    fn two() -> Arr {
+        // DP-1 2560×1440 below, DP-2 1920×1080 above it (as this PC), view 0.1 px per px
+        Arr { screens: vec![("DP-1".into(), 0.0, 1080.0, 2560.0, 1440.0), ("DP-2".into(), 320.0, 0.0, 1920.0, 1080.0)], view: (0.1, 0.0, 0.0), ..Default::default() }
+    }
+    #[test]
+    fn snaps_near_and_lines_up() {
+        let mut a = two();
+        a.grab(1, 32.0 + 5.0, 0.0 + 5.0);
+        // dragged a little off (preview px): snaps back level, centred over DP-1
+        a.moved(32.0 + 5.0 + 1.5, 5.0 - 1.0);
+        let g = a.ghost.unwrap();
+        assert_eq!((g.0, g.1), (320.0, 0.0));
+        assert!(g.2, "within reach: snapped");
+        assert_eq!((a.screens[1].1, a.screens[1].2), (320.0, 0.0));
+    }
+    #[test]
+    fn far_follows_then_settles_on_drop() {
+        let mut a = two();
+        a.grab(1, 37.0, 5.0);
+        // far to the right of DP-1, half way down it: follows the pointer
+        a.moved(37.0 + 300.0, 5.0 + 150.0);
+        let g = a.ghost.unwrap();
+        assert!(!g.2);
+        assert_eq!(g.0, 2560.0, "beside DP-1");
+        a.drop_it();
+        // let go: beside DP-1 and lined up with one of its edges or its middle; top-left at 0,0
+        let (m, d) = (&a.screens[0], &a.screens[1]);
+        assert_eq!(d.1 - m.1, 2560.0);
+        assert!([0.0, 1440.0 - 1080.0, (1440.0 - 1080.0) / 2.0].contains(&(d.2 - m.2)), "lined up: {}", d.2 - m.2);
+        assert_eq!(a.screens.iter().map(|s| s.1).fold(f32::MAX, f32::min), 0.0);
+        assert_eq!(a.screens.iter().map(|s| s.2).fold(f32::MAX, f32::min), 0.0);
     }
 }
