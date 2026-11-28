@@ -45,6 +45,9 @@ pub enum Ctl {
     Choice(&'static [(Lit, &'static str)]),
     /// a choice whose options are read from the shell's data once ("styles", "palettes")
     DynChoice(&'static str),
+    /// the same choice shown whole: a card for each under the row (the styles as little windows
+    /// in their own colours and corners, the colour themes with their colours' dots)
+    Gallery(&'static str),
     Field { placeholder: &'static str },
     /// a button: what it does is the shell's (`Act`)
     Button { label: &'static str, act: &'static str },
@@ -183,8 +186,8 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "QuickAccess", key: "quick.edgeSize", def: Lit::N(2.0), icon: "border_left", title: "Edge thickness", desc: "", ctl: Ctl::Choice(&[(Lit::N(1.0), "1 px"), (Lit::N(2.0), "2 px"), (Lit::N(3.0), "3 px"), (Lit::N(4.0), "4 px"), (Lit::N(6.0), "6 px"), (Lit::N(8.0), "8 px")]), show: Show::Always },
     Row { page: "Fastfetch", key: "fastfetch.defaultColors", def: Lit::B(false), icon: "palette", title: "Fastfetch's own colours", desc: "Off: its logo in your colours", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Colours", key: "", def: Lit::Null, icon: "refresh", title: "Reapply colours", desc: "Write the apps' colours again (an app reset them)", ctl: Ctl::Button { label: "Reapply", act: "colours.apply" }, show: Show::Always },
-    Row { page: "Styles", key: "theme.style", def: Lit::S("material"), icon: "style", title: "The shell's look", desc: "A whole look: shapes, outlines, shadows and type, with colours to match", ctl: Ctl::DynChoice("styles"), show: Show::Always },
-    Row { page: "Styles", key: "theme.palette", def: Lit::S(""), icon: "palette", title: "Where the colours come from", desc: "Where the colours come from: your wallpaper, the style, or a colour theme", ctl: Ctl::DynChoice("palettes"), show: Show::Always },
+    Row { page: "Styles", key: "theme.style", def: Lit::S("material"), icon: "style", title: "The shell's look", desc: "A whole look: shapes, outlines, shadows and type, with colours to match", ctl: Ctl::Gallery("styles"), show: Show::Always },
+    Row { page: "Styles", key: "theme.palette", def: Lit::S(""), icon: "palette", title: "Where the colours come from", desc: "Where the colours come from: your wallpaper, the style, or a colour theme", ctl: Ctl::Gallery("palettes"), show: Show::Always },
     Row { page: "Colours", key: "apps.kitty", def: Lit::B(false), icon: "terminal", title: "Kitty", desc: "The terminal's background, text and 16 colours (open windows change at once)", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Colours", key: "apps.gtk", def: Lit::B(false), icon: "web_asset", title: "GTK apps", desc: "GTK 3 and GTK 4 / libadwaita apps: accent, window and card colours", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Colours", key: "apps.qt", def: Lit::B(false), icon: "widgets", title: "Qt apps", desc: "Qt apps through qt6ct and qt5ct", ctl: Ctl::Toggle, show: Show::Always },
@@ -703,7 +706,7 @@ pub fn multi_toggle(v: &Value, key: &str, id: &str) -> Value {
 }
 
 pub fn opts_of(c: &Ctl) -> Option<&'static [(Lit, &'static str)]> {
-    match c { Ctl::Choice(o) => Some(o), Ctl::DynChoice(src) => Some(dyn_opts(src)), _ => None }
+    match c { Ctl::Choice(o) => Some(o), Ctl::DynChoice(src) | Ctl::Gallery(src) => Some(dyn_opts(src)), _ => None }
 }
 
 /// a setting from the file: its place ("idle.lockAfter")
@@ -1123,6 +1126,7 @@ impl Prefs {
             Hit::Row(i) | Hit::Open(i) => {
                 let Some(r) = self.rows.get(i).copied() else { return Do::Nothing };
                 match r.ctl {
+                    Ctl::Gallery(_) => Do::Nothing,
                     Ctl::Toggle => { let on = value(&self.v, &self.niri, r).as_bool().unwrap_or(false); Do::Write(r.key, (!on).into()) }
                     Ctl::Choice(_) | Ctl::DynChoice(_) => {
                         // (a long list opens at the one picked)
@@ -1338,7 +1342,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let side_top = y;
     st.side_step();
     for (ci, cat) in crate::prefs_data::CATS.iter().enumerate() {
-        if cat.gap { Painter::pill(&mut pm, (sx + 18.0) * s, (y + 2.0) * s, (sw - 36.0) * s, 1.0 * s, 0.0, hair); y += 10.0; }
+        if cat.gap { crate::draw::divider(&mut pm, (sx + 18.0) * s, (y + 2.0) * s, (sw - 36.0) * s, s, hair); y += 10.0; }
         // (how far open its pages are: unfolding, folding away)
         let k = st.side.open.get(ci).map_or(0.0, |t| t.now()).clamp(0.0, 1.0);
         let here = cat.tabs.iter().any(|t| t.0 == st.tab);
@@ -1435,7 +1439,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let mut popup_at: Option<(usize, f32, f32)> = None;
     for (i, r) in rows.iter().enumerate() {
         let val = value(&st.v, &st.niri, r);
-        let ctl_w = match r.ctl { Ctl::Toggle => 56.0, Ctl::Number { zero, .. } => (p.width(zero, 13.0 * s) / s + 92.0).max(176.0), Ctl::Choice(o) => choice_w(p, o, s), Ctl::DynChoice(_) => 280.0, Ctl::Field { .. } => 260.0, Ctl::Button { label, .. } => p.width(label, 13.0 * s) / s + 40.0, Ctl::Info => 0.0, Ctl::Keybind => 236.0, Ctl::Arrange => if st.arr.dirty { 190.0 } else { 0.0 }, Ctl::Multi(_) => 0.0 };
+        let ctl_w = match r.ctl { Ctl::Gallery(_) => 0.0, Ctl::Toggle => 56.0, Ctl::Number { zero, .. } => (p.width(zero, 13.0 * s) / s + 92.0).max(176.0), Ctl::Choice(o) => choice_w(p, o, s), Ctl::DynChoice(_) => 280.0, Ctl::Field { .. } => 260.0, Ctl::Button { label, .. } => p.width(label, 13.0 * s) / s + 40.0, Ctl::Info => 0.0, Ctl::Keybind => 236.0, Ctl::Arrange => if st.arr.dirty { 190.0 } else { 0.0 }, Ctl::Multi(_) => 0.0 };
         let text_room = pw - 76.0 - ctl_w - 28.0;
         // (what keys.py said of a change here, in place of the description)
         let said = st.bind_msg.as_ref().filter(|m| m.0 == i).map(|m| m.2.clone());
@@ -1450,7 +1454,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             for (_, l) in &multi { let w = p.width(l, 12.0 * s) / s + 26.0; if x + w > pw - 76.0 && x > 0.0 { rows += 1; x = 0.0; } x += w + 6.0; }
             rows
         };
-        let pre = if matches!(r.ctl, Ctl::Arrange) { 230.0 } else if chip_rows > 0 { chip_rows as f32 * 38.0 + 6.0 } else { 0.0 };
+        let pre = if matches!(r.ctl, Ctl::Arrange) { 230.0 } else if chip_rows > 0 { chip_rows as f32 * 38.0 + 6.0 } else if let Ctl::Gallery(src) = r.ctl { gallery_height(src) } else { 0.0 };
         let (rh, ctl_mid) = (rh + pre, rh / 2.0);
         if in_view(y, rh) {
             Painter::pill(&mut pm, px0 * s, y * s, pw * s, rh * s, 14.0 * s, if st.hover == Some(Hit::Row(i)) { alpha(high, 0.9) } else { card });
@@ -1462,6 +1466,37 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             let cx = px0 + pw - 16.0 - ctl_w;
             let mid = y + ctl_mid;
             match r.ctl {
+                Ctl::Gallery(src) => {
+                    let cur = val.as_str().unwrap_or("").to_string();
+                    let now = (p.colors.card(), p.colors.m("surface_container_high", (26, 26, 26), 1.0), text, sub, accent);
+                    let (gx, gy, gw) = (px0 + 14.0, y + rh - pre, pw - 28.0);
+                    let boxes = gallery_boxes(src, gx, gy, gw);
+                    // (its cards drawn once and kept, until another is picked or the colours change:
+                    // drawing all of them again for every move of the pointer made the page drag)
+                    let key = format!("{src} {gw} {s} {cur} {} {:?}", p.colors.text_hex, accent);
+                    let m = 4.0;
+                    GALLERY.with(|g| {
+                        let mut g = g.borrow_mut();
+                        if g.as_ref().is_none_or(|c| c.0 != key) {
+                            let (cw, ch) = (((gw + 2.0 * m) * s).ceil() as u32, ((pre + 2.0 * m) * s).ceil() as u32);
+                            if let Some(mut px) = tiny_skia::Pixmap::new(cw.max(1), ch.max(1)) {
+                                let mut cpm = px.as_mut();
+                                for (k, bx, by, bw, bh) in &boxes {
+                                    let Some(card_) = gallery(src).get(*k) else { continue };
+                                    let picked = matches!(opts_of(&r.ctl).and_then(|o| o.get(*k)), Some((Lit::S(id), _)) if *id == cur);
+                                    gallery_card(p, &mut cpm, card_, bx - gx + m, by - gy + m, *bw, *bh, s, picked, false, now);
+                                }
+                                for (label, ly) in gallery_labels(src, gy) { p.text_k(&mut cpm, label, (2.0 + m) * s, (ly - gy + m) * s, 11.5 * s, sub, 5); }
+                                *g = Some((key.clone(), px));
+                            }
+                        }
+                        if let Some((_, px)) = g.as_ref() {
+                            let clip = ((px0 * s) as i32, (top * s) as i32, ((px0 + pw) * s) as i32, (page_bottom * s) as i32);
+                            crate::draw::blit_over(&mut pm, px, ((gx - m) * s).round() as i32, ((gy - m) * s).round() as i32, Some(clip));
+                        }
+                    });
+                    for (k, bx, by, bw, bh) in boxes { if in_view(by, bh) { hits.push((bx, by, bw, bh, Hit::Opt(i, k))); } }
+                }
                 Ctl::Multi(_) => {
                     let on = multi_on(&st.v, r.key);
                     let (mut x, mut yy) = (px0 + 62.0, y + rh - pre);
@@ -1937,4 +1972,177 @@ fn hypr_scale(name: &str, want: f64) -> String {
         else { None };
     let s = pick.unwrap_or_else(|| ok.iter().copied().min_by(|a, b| (a - want).abs().total_cmp(&(b - want).abs())).unwrap_or(want));
     format!("{s:.10}")
+}
+
+thread_local! {
+    /// the gallery last drawn: what it was drawn for, its picture (one at a time: the one in view)
+    static GALLERY: std::cell::RefCell<Option<(String, tiny_skia::Pixmap)>> = const { std::cell::RefCell::new(None) };
+}
+
+// ── the galleries: every style and every colour theme as a card (Settings → Appearance → Style & colours) ──
+
+/// a card of a gallery: a style or a colour theme, with what it looks like
+pub struct Card {
+    name: &'static str, desc: String,
+    /// its own colours (base, a raised surface, text, quieter text, accent); None: the wallpaper's (as they are now)
+    own: Option<[(u8, u8, u8); 5]>,
+    dots: Vec<(u8, u8, u8)>,
+    /// its corners (the style's factor on Roundness; 0 square), cut straight across, its outline's width
+    round: f32, chamfer: bool, outline: f32,
+    light: bool,
+}
+
+fn hex(v: &Value) -> Option<(u8, u8, u8)> {
+    let t = v.as_str()?.trim_start_matches('#');
+    if t.len() < 6 { return None; }
+    Some((u8::from_str_radix(&t[0..2], 16).ok()?, u8::from_str_radix(&t[2..4], 16).ok()?, u8::from_str_radix(&t[4..6], 16).ok()?))
+}
+
+fn card_of(name: &'static str, desc: &str, colors: &Value, style: &Value) -> Card {
+    let own = (|| Some([hex(&colors["base"])?, hex(&colors["surface0"]).or(hex(&colors["mantle"]))?, hex(&colors["text"])?, hex(&colors["subtext0"]).or(hex(&colors["text"]))?, hex(&colors["blue"]).or(hex(&colors["mauve"]))?]))();
+    let dots = ["red", "peach", "yellow", "green", "teal", "blue", "pink"].iter().filter_map(|k| hex(&colors[*k])).collect();
+    let light = own.is_some_and(|c| (c[0].0 as u32 * 3 + c[0].1 as u32 * 6 + c[0].2 as u32) > 1400);
+    Card { name, desc: desc.to_string(), own, dots,
+        round: if style["square"].as_bool() == Some(true) { 0.0 } else { style["radiusScale"].as_f64().unwrap_or(1.0) as f32 },
+        chamfer: style["chamfer"].as_bool() == Some(true), outline: style["outline"][0].as_f64().unwrap_or(0.0) as f32, light }
+}
+
+/// a gallery's cards, in its options' order (dyn_opts): made once
+pub fn gallery(src: &str) -> &'static [Card] {
+    use std::sync::OnceLock;
+    static STYLES: OnceLock<Vec<Card>> = OnceLock::new();
+    static PALETTES: OnceLock<Vec<Card>> = OnceLock::new();
+    let dir = crate::makepal::shell_dir();
+    match src {
+        "styles" => STYLES.get_or_init(|| {
+            let list = dir.as_ref().map(|d| crate::makepal::styles(d)).unwrap_or_default();
+            dyn_opts("styles").iter().map(|(id, name)| {
+                let st = list.iter().find(|s| matches!(id, Lit::S(i) if s["id"].as_str() == Some(*i))).cloned().unwrap_or_default();
+                card_of(name, st["desc"].as_str().unwrap_or(""), &st["colors"], &st)
+            }).collect()
+        }),
+        _ => PALETTES.get_or_init(|| {
+            dyn_opts("palettes").iter().map(|(id, name)| {
+                let file = match id { Lit::S(n) if !n.is_empty() => dir.as_ref().map(|d| d.join("themes").join(format!("{n}.json"))), _ => None };
+                let t: Value = file.and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+                let mut c = card_of(if t.is_null() { "Wallpaper or style" } else { name }, t["desc"].as_str().unwrap_or(""), &t["colors"], &Value::Null);
+                c.round = 1.0;
+                c
+            }).collect()
+        }),
+    }
+}
+
+/// a gallery's shape: how many across, a card's height
+fn gallery_grid(src: &str) -> (usize, f32) { if src == "styles" { (3, 124.0) } else { (4, 62.0) } }
+
+/// the order its cards are shown in: the styles as they come; the colour themes dark first, then
+/// the light ones under their own heading
+fn gallery_order(src: &str) -> (Vec<usize>, usize) {
+    let cards = gallery(src);
+    if src == "styles" { return ((0..cards.len()).collect(), cards.len()); }
+    let dark: Vec<usize> = (0..cards.len()).filter(|k| !cards[*k].light).collect();
+    let n = dark.len();
+    (dark.into_iter().chain((0..cards.len()).filter(|k| cards[*k].light)).collect(), n)
+}
+
+/// where each card goes: (its option, x, y, w, h), from the gallery's top-left corner `x`, `y`, `w` wide
+fn gallery_boxes(src: &str, x: f32, y: f32, w: f32) -> Vec<(usize, f32, f32, f32, f32)> {
+    let (cols, ch) = gallery_grid(src);
+    let cw = (w - 8.0 * (cols as f32 - 1.0)) / cols as f32;
+    let (order, dark) = gallery_order(src);
+    let mut out = Vec::new();
+    let mut yy = y + 4.0;
+    for (part, list) in [&order[..dark], &order[dark..]].into_iter().enumerate() {
+        if list.is_empty() { continue; }
+        if part == 1 { yy += 30.0; }
+        for (n, k) in list.iter().enumerate() { out.push((*k, x + (n % cols) as f32 * (cw + 8.0), yy + (n / cols) as f32 * (ch + 8.0), cw, ch)); }
+        yy += list.len().div_ceil(cols) as f32 * (ch + 8.0);
+    }
+    out
+}
+
+/// its headings ("Light themes") and where
+fn gallery_labels(src: &str, y: f32) -> Vec<(&'static str, f32)> {
+    let (cols, ch) = gallery_grid(src);
+    let (order, dark) = gallery_order(src);
+    if src == "styles" || dark == order.len() || dark == 0 { return Vec::new(); }
+    vec![("Light themes", y + 4.0 + dark.div_ceil(cols) as f32 * (ch + 8.0) + 14.0)]
+}
+
+fn gallery_height(src: &str) -> f32 {
+    let (cols, ch) = gallery_grid(src);
+    let (order, dark) = gallery_order(src);
+    let rows = dark.div_ceil(cols) + (order.len() - dark).div_ceil(cols);
+    rows as f32 * (ch + 8.0) + if dark < order.len() && dark > 0 { 30.0 } else { 0.0 } + 10.0
+}
+
+/// a card: a little window in its own colours (the wallpaper's, `now`, when it has none), with
+/// its corners and outline; the one picked ringed in the accent
+#[allow(clippy::too_many_arguments)]
+fn gallery_card(p: &mut Painter, pm: &mut PixmapMut, c: &Card, x: f32, y: f32, w: f32, h: f32, s: f32, picked: bool, hover: bool, now: (tiny_skia::Color, tiny_skia::Color, tiny_skia::Color, tiny_skia::Color, tiny_skia::Color)) {
+    let col = |v: (u8, u8, u8)| crate::draw::c(v.0, v.1, v.2, 255);
+    let (base, surf, text, sub, acc) = match c.own { Some(o) => (col(o[0]), col(o[1]), col(o[2]), col(o[3]), col(o[4])), None => now };
+    // (its own corners, whatever the shell's are now: drawn as a path here, not through the look)
+    let r = if c.round <= 0.0 { 0.0 } else { (7.0 * c.round).clamp(2.0, 18.0) };
+    let shape = |pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: tiny_skia::Color| {
+        let (x, y, w, h, r) = (x * s, y * s, w * s, h * s, (r * s).min(w * s / 2.0).min(h * s / 2.0));
+        let mut pb = tiny_skia::PathBuilder::new();
+        if c.chamfer && r > 0.0 {
+            let k = r.max(6.0 * s).min(h / 3.0);
+            pb.move_to(x + k, y); pb.line_to(x + w, y); pb.line_to(x + w, y + h - k); pb.line_to(x + w - k, y + h); pb.line_to(x, y + h); pb.line_to(x, y + k); pb.close();
+        } else if r <= 0.0 {
+            pb.move_to(x, y); pb.line_to(x + w, y); pb.line_to(x + w, y + h); pb.line_to(x, y + h); pb.close();
+        } else {
+            let k = 0.5523 * r;
+            pb.move_to(x + r, y); pb.line_to(x + w - r, y); pb.cubic_to(x + w - r + k, y, x + w, y + r - k, x + w, y + r);
+            pb.line_to(x + w, y + h - r); pb.cubic_to(x + w, y + h - r + k, x + w - r + k, y + h, x + w - r, y + h);
+            pb.line_to(x + r, y + h); pb.cubic_to(x + r - k, y + h, x, y + h - r + k, x, y + h - r);
+            pb.line_to(x, y + r); pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y); pb.close();
+        }
+        if let Some(path) = pb.finish() {
+            let mut paint = tiny_skia::Paint::default();
+            paint.set_color(col);
+            paint.anti_alias = true;
+            pm.fill_path(&path, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
+        }
+    };
+    // the ring round the one picked (or under the pointer), then its outline, then itself
+    if picked { shape(pm, x - 3.0, y - 3.0, w + 6.0, h + 6.0, r + 3.0, now.4); }
+    else if hover { shape(pm, x - 2.0, y - 2.0, w + 4.0, h + 4.0, r + 2.0, alpha(now.2, 0.35)); }
+    let o = c.outline;
+    if o > 0.0 { shape(pm, x, y, w, h, r, alpha(acc, 0.7)); shape(pm, x + o, y + o, w - 2.0 * o, h - 2.0 * o, (r - o).max(0.0), base); }
+    else { shape(pm, x, y, w, h, r, base); }
+    let pad = 12.0 + if r > 12.0 { 3.0 } else { 0.0 };
+    if h > 100.0 {
+        // a style: a raised bar with two lines and a button, then its name and what it's like
+        shape(pm, x + pad, y + pad, w - 2.0 * pad, 40.0, (r * 0.6).min(12.0), surf);
+        shape(pm, x + pad + 10.0, y + pad + 12.0, (w - 2.0 * pad) * 0.34, 5.0, 2.5f32.min(r), text);
+        shape(pm, x + pad + 10.0, y + pad + 23.0, (w - 2.0 * pad) * 0.22, 5.0, 2.5f32.min(r), sub);
+        shape(pm, x + w - pad - 58.0, y + pad + 10.0, 48.0, 20.0, (r * 0.5).min(10.0), acc);
+        p.text_k(pm, c.name, (x + pad) * s, (y + pad + 60.0) * s, 13.5 * s, text, 5);
+        let mut d = c.desc.clone();
+        while p.width(&d, 11.0 * s) / s > w - 2.0 * pad && d.chars().count() > 3 { d.pop(); }
+        if d.chars().count() < c.desc.chars().count() { d.push('…'); }
+        p.text_k(pm, &d, (x + pad) * s, (y + pad + 79.0) * s, 11.0 * s, sub, 0);
+    } else {
+        // a colour theme: its name in its own text colour, its colours as dots
+        let mut n = c.name.to_string();
+        while p.width(&n, 12.5 * s) / s > w - 2.0 * pad && n.chars().count() > 3 { n.pop(); }
+        if n.chars().count() < c.name.chars().count() { n.push('…'); }
+        p.text_k(pm, &n, (x + pad) * s, (y + 20.0) * s, 12.5 * s, text, 5);
+        if c.dots.is_empty() { p.text_k(pm, "its own colours", (x + pad) * s, (y + 42.0) * s, 10.5 * s, sub, 0); }
+        for (k, d) in c.dots.iter().enumerate() {
+            let cx = x + pad + 5.0 + k as f32 * 15.0;
+            if cx + 6.0 > x + w - pad { break; }
+            let mut pb = tiny_skia::PathBuilder::new();
+            pb.push_circle(cx * s, (y + 42.0) * s, 5.0 * s);
+            if let Some(path) = pb.finish() {
+                let mut paint = tiny_skia::Paint::default();
+                paint.set_color(col(*d));
+                paint.anti_alias = true;
+                pm.fill_path(&path, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
+            }
+        }
+    }
 }

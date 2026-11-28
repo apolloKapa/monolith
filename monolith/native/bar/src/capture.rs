@@ -209,10 +209,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, cap: &C
     match hole {
         Some(r) if r[2] > 0.0 && r[3] > 0.0 => {
             if cap.mode == Mode::Region {
-                // its edge in the accent, its corners to drag, its size
-                for (x, y, ww, hh) in [(r[0] - 1.0, r[1] - 1.0, r[2] + 2.0, 2.0), (r[0] - 1.0, r[1] + r[3] - 1.0, r[2] + 2.0, 2.0), (r[0] - 1.0, r[1] - 1.0, 2.0, r[3] + 2.0), (r[0] + r[2] - 1.0, r[1] - 1.0, 2.0, r[3] + 2.0)] {
-                    Painter::pill(&mut pm, x * s, y * s, ww * s, hh * s, 0.0, accent);
-                }
+                // its edge in the accent (waving with wavy lines on), its corners to drag, its size
+                crate::draw::frame_line(&mut pm, r[0] * s, r[1] * s, r[2] * s, r[3] * s, 2.0 * s, s, accent);
                 if cap.drag.is_none() {
                     for (cx, cy) in [(r[0], r[1]), (r[0] + r[2], r[1]), (r[0], r[1] + r[3]), (r[0] + r[2], r[1] + r[3])] {
                         Painter::pill(&mut pm, (cx - 7.0) * s, (cy - 7.0) * s, 14.0 * s, 14.0 * s, 7.0 * s, on_accent);

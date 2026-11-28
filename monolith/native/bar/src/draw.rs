@@ -230,15 +230,14 @@ impl Painter {
     pub fn clear_box(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32) {
         let _part = crate::prof::Part::new(&crate::prof::PILL_NS);
         if !(w > 0.0 && h > 0.0) { return; }
-        let r = r.max(0.0).min(w / 2.0).min(h / 2.0);
+        let lk = look();
+        let r = corner(r.max(0.0).min(w / 2.0).min(h / 2.0), w, h, &lk);
         let (cw, ch) = (pm.width() as i32, pm.height() as i32);
         let (hx, hy) = (w / 2.0, h / 2.0);
         let (mx, my) = (x + hx, y + hy);
-        let sdf = |px: f32, py: f32| -> f32 {
-            let (qx, qy) = ((px - mx).abs() - (hx - r), (py - my).abs() - (hy - r));
-            let (ox, oy) = (qx.max(0.0), qy.max(0.0));
-            (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r
-        };
+        let cut = lk.chamfer && r > 1.5;
+        let r = if cut { (w.min(h) * 0.24).clamp(4.0, 18.0).min(r * 1.4) } else { r };
+        let sdf = |px: f32, py: f32| -> f32 { box_sdf(px, py, mx, my, hx, hy, r, cut) };
         let (y0, y1) = ((y.floor() as i32).max(0), ((y + h).ceil() as i32).min(ch));
         let (x0, x1) = ((x.floor() as i32).max(0), ((x + w).ceil() as i32).min(cw));
         if x0 >= x1 || y0 >= y1 { return; }
@@ -273,19 +272,19 @@ impl Painter {
     pub fn pill(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color) {
         let _part = crate::prof::Part::new(&crate::prof::PILL_NS);
         if !(w > 0.0 && h > 0.0) || col.alpha() <= 0.0 { return; }
-        let r = r.max(0.0).min(w / 2.0).min(h / 2.0);
+        // (the look's own corners: rounder or less with Roundness and the style, square, or cut)
+        let lk = look();
+        let r = corner(r.max(0.0).min(w / 2.0).min(h / 2.0), w, h, &lk);
         let (cw, ch) = (pm.width() as i32, pm.height() as i32);
         let cp = col.premultiply().to_color_u8();
         let src = [cp.red(), cp.green(), cp.blue(), cp.alpha()];
         let sa = cp.alpha() as u32;
         let (hx, hy) = (w / 2.0, h / 2.0);
         let (mx, my) = (x + hx, y + hy);
+        let cut = lk.chamfer && r > 1.5;
+        let r = if cut { (w.min(h) * 0.24).clamp(4.0, 18.0).min(r * 1.4) } else { r };
         // the signed distance from a pixel's middle to the box's edge (< 0 inside)
-        let sdf = |px: f32, py: f32| -> f32 {
-            let (qx, qy) = ((px - mx).abs() - (hx - r), (py - my).abs() - (hy - r));
-            let (ox, oy) = (qx.max(0.0), qy.max(0.0));
-            (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r
-        };
+        let sdf = |px: f32, py: f32| -> f32 { box_sdf(px, py, mx, my, hx, hy, r, cut) };
         let blend = |d: &mut [u8], cov: u32| {
             if cov >= 255 && sa == 255 { d.copy_from_slice(&src); return; }
             let a = sa * cov / 255;
@@ -327,6 +326,116 @@ impl Painter {
         }
     }
 
+}
+
+// ── the look's shapes (Settings → Appearance → Style & colours), as core/Theme.qml had them ──
+/// what the style and the settings say of shapes: how much rounder (or less) every corner is
+/// than it's drawn here (the sizes in this program are the shell's at Roundness 10: the style's
+/// factor times your Roundness, less that 10), square corners (Terminal, Concrete, or Roundness
+/// 0), corners cut straight across (Cyberpunk), and wavy lines
+#[derive(Clone, Copy)]
+pub struct Look { pub round: f32, pub square: bool, pub chamfer: bool, pub wavy: bool }
+
+/// the look now (read again when the settings file changes, looked at four times a second at most)
+pub fn look() -> Look {
+    use std::cell::Cell;
+    thread_local! {
+        static L: Cell<(Look, Option<std::time::Instant>, Option<std::time::SystemTime>)> = const { Cell::new((Look { round: 0.0, square: false, chamfer: false, wavy: false }, None, None)) };
+    }
+    L.with(|l| {
+        let (mut look, at, stamp) = l.get();
+        if at.is_some_and(|t| t.elapsed().as_millis() < 250) { return look; }
+        let path = format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default());
+        let t = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        if at.is_none() || t != stamp {
+            let v = crate::prefs::load();
+            let th = &v["theme"];
+            let id = th["style"].as_str().unwrap_or("material");
+            let style = crate::helper::shell_dir().map(|d| crate::makepal::styles(&d)).unwrap_or_default().into_iter().find(|s| s["id"].as_str() == Some(id)).unwrap_or_default();
+            let setting = th["radius"].as_f64().unwrap_or(12.0) as f32;
+            let square = style["square"].as_bool() == Some(true) || setting <= 0.0;
+            look = Look { round: setting * style["radiusScale"].as_f64().unwrap_or(1.0) as f32 - 10.0, square, chamfer: style["chamfer"].as_bool() == Some(true), wavy: th["wavyLines"].as_bool() == Some(true) };
+        }
+        l.set((look, Some(std::time::Instant::now()), t));
+        look
+    })
+}
+
+/// a corner as the look has it: `r` as drawn here, of a box `w` × `h` (pixels, `s` the scale).
+/// A pill's end (r half its height) stays one; square goes square
+fn corner(r: f32, w: f32, h: f32, l: &Look) -> f32 {
+    if l.square { return 0.0; }
+    let half = w.min(h) / 2.0;
+    // (small fixed corners, a mark's, a handle's, stay as they are: the shell's Theme.rnd; the
+    // rest are Roundness and a little, the shell's Theme.corner)
+    if r < 6.0 || r >= half - 0.75 { return r.min(half); }
+    (r + l.round).clamp(2.0, half)
+}
+
+/// how far from a box's edge a point is (under 0: inside), its corners round (r) or cut straight
+/// across (chamfer: `r` is then how big the cut is)
+#[inline]
+fn box_sdf(px: f32, py: f32, mx: f32, my: f32, hx: f32, hy: f32, r: f32, chamfer: bool) -> f32 {
+    if chamfer {
+        let (dx, dy) = ((px - mx).abs(), (py - my).abs());
+        return (dx - hx).max(dy - hy).max((dx + dy - (hx + hy - r)) * std::f32::consts::FRAC_1_SQRT_2);
+    }
+    let (qx, qy) = ((px - mx).abs() - (hx - r), (py - my).abs() - (hy - r));
+    let (ox, oy) = (qx.max(0.0), qy.max(0.0));
+    (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r
+}
+
+/// a thin line across, waving when wavy lines are on (a divider)
+pub fn divider(pm: &mut PixmapMut, x: f32, y: f32, w: f32, s: f32, col: Color) {
+    if !look().wavy || w < 24.0 * s { Painter::pill(pm, x, y, w, s.max(1.0), 0.0, col); return; }
+    let (amp, wl) = (1.6 * s, 14.0 * s);
+    let mut pb = tiny_skia::PathBuilder::new();
+    let mut xx = 0.0f32;
+    while xx <= w {
+        let yy = y + (xx / wl * std::f32::consts::TAU).sin() * amp;
+        if xx == 0.0 { pb.move_to(x, yy); } else { pb.line_to(x + xx, yy); }
+        xx += 2.0;
+    }
+    if let Some(path) = pb.finish() {
+        let mut paint = tiny_skia::Paint::default();
+        paint.set_color(col);
+        paint.anti_alias = true;
+        pm.stroke_path(&path, &paint, &tiny_skia::Stroke { width: 1.2 * s, line_cap: tiny_skia::LineCap::Round, ..Default::default() }, tiny_skia::Transform::identity(), None);
+    }
+}
+
+/// a frame you drag (a screenshot's area): its outline, waving when wavy lines are on
+pub fn frame_line(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, thick: f32, s: f32, col: Color) {
+    if !look().wavy || w < 40.0 * s || h < 40.0 * s {
+        for (a, b, c, d) in [(x - thick / 2.0, y - thick / 2.0, w + thick, thick), (x - thick / 2.0, y + h - thick / 2.0, w + thick, thick), (x - thick / 2.0, y - thick / 2.0, thick, h + thick), (x + w - thick / 2.0, y - thick / 2.0, thick, h + thick)] {
+            Painter::pill(pm, a, b, c, d, 0.0, col);
+        }
+        return;
+    }
+    let (amp, wl) = (2.2 * s, 22.0 * s);
+    let mut pb = tiny_skia::PathBuilder::new();
+    // (whole waves along each side, so they meet at the corners)
+    let side = |pb: &mut tiny_skia::PathBuilder, x0: f32, y0: f32, dx: f32, dy: f32, len: f32, first: bool| {
+        let waves = (len / wl).round().max(1.0);
+        let n = (len / 3.0).ceil().max(2.0) as usize;
+        for i in 0..=n {
+            let t = i as f32 / n as f32;
+            let off = (t * waves * std::f32::consts::TAU).sin() * amp;
+            let (px, py) = (x0 + dx * len * t - dy * off, y0 + dy * len * t + dx * off);
+            if first && i == 0 { pb.move_to(px, py); } else { pb.line_to(px, py); }
+        }
+    };
+    side(&mut pb, x, y, 1.0, 0.0, w, true);
+    side(&mut pb, x + w, y, 0.0, 1.0, h, false);
+    side(&mut pb, x + w, y + h, -1.0, 0.0, w, false);
+    side(&mut pb, x, y + h, 0.0, -1.0, h, false);
+    pb.close();
+    if let Some(path) = pb.finish() {
+        let mut paint = tiny_skia::Paint::default();
+        paint.set_color(col);
+        paint.anti_alias = true;
+        pm.stroke_path(&path, &paint, &tiny_skia::Stroke { width: thick, line_join: tiny_skia::LineJoin::Round, ..Default::default() }, tiny_skia::Transform::identity(), None);
+    }
 }
 
 // ── motion, as the shell had it (core/Theme.qml): every curve and length from here ──

@@ -603,6 +603,8 @@ struct App {
     /// pressed, gliding), when that was last stepped, and whether "magnify" is on (1.3, else 1.08)
     task_zoom: Vec<f32>,
     zoom_at: Instant,
+    /// the look's shapes as last drawn with (draw::look): changed, everything's drawn again
+    look_seen: (f32, bool, bool, bool),
     zoom_big: bool,
     ws_look: std::collections::HashMap<u64, (draw::Tween, draw::Tween)>,
     pin_pick: bool,
@@ -888,6 +890,7 @@ fn main() {
         snap_at: Instant::now(),
         task_zoom: Vec::new(),
         zoom_at: Instant::now(),
+        look_seen: (0.0, false, false, false),
         zoom_big: false,
         ws_look: Default::default(),
         pin_pick: false,
@@ -1234,6 +1237,16 @@ fn main() {
             if hypr::here() { let v = prefs::load(); app.hyprdesk.sync(&v, &app.painter.colors, false); }
             for b in &mut app.bars { b.drawn.clear(); for m in &mut b.minis { m.drawn.clear(); } }
             app.draw_hub(); app.draw_launcher(); app.draw_popups();
+        }
+        // the look's shapes changed (Roundness, the style's corners, wavy lines): everything again too
+        let lk = draw::look();
+        let lk = (lk.round, lk.square, lk.chamfer, lk.wavy);
+        if lk != app.look_seen {
+            app.look_seen = lk;
+            for b in &mut app.bars { b.drawn.clear(); if let Some(d) = &mut b.dock { d.drawn.clear(); } for m in &mut b.minis { m.drawn.clear(); } }
+            for w in &mut app.widgets { w.drawn.clear(); }
+            app.refresh();
+            app.draw_widgets(); app.draw_hub(); app.draw_launcher(); app.draw_popups(); app.draw_settings();
         }
         // the wallpaper setting changed: the monitors whose picture is another one
         let ws = wall::stamp();

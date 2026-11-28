@@ -116,7 +116,8 @@ pub fn glyph_f(p: &mut Painter, pm: &mut PixmapMut, name: &str, cx: f32, mid: f3
 /// a wavy level (WavyBar + its handle): `to` 0..1 along `len`
 #[allow(clippy::too_many_arguments)]
 pub fn wavy(pm: &mut PixmapMut, x: f32, mid: f32, len: f32, to: f32, s: f32, col: Color, track: Color) {
-    let (thick, gap, amp, wl) = (4.0, 7.0, 3.2f32, 32.0f32);
+    // (wavy lines off, Settings → Appearance: it runs straight)
+    let (thick, gap, amp, wl) = (4.0, 7.0, if crate::draw::look().wavy { 3.2f32 } else { 0.0 }, 32.0f32);
     let hi = to.clamp(0.0, 1.0) * len;
     let (wa, wb, rb) = (0.0f32, (hi - gap).max(0.0), hi + gap);
     let stroke = |pm: &mut PixmapMut, pb: PathBuilder, col: Color| {
@@ -634,7 +635,7 @@ fn monitor(p: &mut Painter, pm: &mut PixmapMut, by: f32, s: f32, e: &Extra) {
 /// a wavy progress line (WavyBar, thick 5) `w` long, `to` filled
 #[allow(clippy::too_many_arguments)]
 pub fn wavy_line(pm: &mut PixmapMut, x: f32, mid: f32, w: f32, to: f32, s: f32, col: Color, track: Color) {
-    let (thick, amp, wl) = (5.0f32, 4.0f32, 36.0f32);
+    let (thick, amp, wl) = (5.0f32, if crate::draw::look().wavy { 4.0f32 } else { 0.0 }, 36.0f32);
     let hi = to.clamp(0.0, 1.0) * w;
     let mut paint = Paint::default();
     paint.anti_alias = true;
