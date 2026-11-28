@@ -234,15 +234,21 @@ struct Panel {
     configured: bool,
     opened: Instant,
     closing: Option<Instant>,
-    /// the menu drawn finished, for its animation's frames (draw::Still)
+    /// the menu drawn finished, for its animation's frames (draw::Still); how it opens
     still: Option<Vec<u8>>,
+    anim: draw::Anim,
+    /// how long it takes to open and close (ms; 0: at once), from the settings when it opened
+    timing: (f32, f32),
 }
 
 impl Panel {
-    fn progress(&self, open_ms: f32, close_ms: f32) -> f32 {
+    /// how far it's opened (or, closing, how much is left), eased, over the settings' lengths
+    /// (Panel::timing; the lengths each menu passes are what it had before those were read)
+    fn progress(&self, _open_ms: f32, _close_ms: f32) -> f32 {
+        let (i, o) = self.timing;
         match self.closing {
-            Some(t) => 1.0 - ease_out(t.elapsed().as_secs_f32() * 1000.0 / close_ms),
-            None => ease_out(self.opened.elapsed().as_secs_f32() * 1000.0 / open_ms),
+            Some(t) => if o <= 0.0 { 0.0 } else { 1.0 - ease_out(t.elapsed().as_secs_f32() * 1000.0 / o) },
+            None => if i <= 0.0 { 1.0 } else { ease_out(self.opened.elapsed().as_secs_f32() * 1000.0 / i) },
         }
     }
     fn gone(&mut self) {
@@ -1958,7 +1964,7 @@ impl App {
         let blur = self.blur.as_ref().map(|m| m.get_background_effect(panel.wl_surface(), &qh, ()));
         panel.commit();
         let pool = SlotPool::new((size.0 * size.1 * 4) as usize * (scale * scale) as usize + 64, &self.shm).expect("panel pool");
-        Panel { output: output.clone(), layer: panel, cover, viewport, blur, pool, scale, size, configured: false, opened: Instant::now(), closing: None, still: None }
+        Panel { output: output.clone(), layer: panel, cover, viewport, blur, pool, scale, size, configured: false, opened: Instant::now(), closing: None, still: None, anim: draw::menu_anim(), timing: draw::menu_timing() }
     }
 
     // ── the hub ──
@@ -1979,7 +1985,8 @@ impl App {
         let p = if screen.0 > 0 {
             let p = self.make_panel(output, "monolith-native-hub", Layer::Top, Anchor::TOP | Anchor::LEFT, (cc::W, cc::H), (0, 0), KeyboardInteractivity::OnDemand);
             p.layer.set_exclusive_zone(-1);
-            p.layer.set_margin((screen.1 as i32 - cc::H as i32) / 2 + 4, 0, 0, (screen.0 as i32 - cc::W as i32) / 2 - 4);
+            let (top, left) = hub_place(screen, (cc::W, cc::H), 0);
+            p.layer.set_margin(top, 0, 0, left);
             p.layer.commit();
             p
         } else { self.make_panel(output, "monolith-native-hub", Layer::Top, Anchor::empty(), (cc::W, cc::H), (0, 0), KeyboardInteractivity::OnDemand) };
@@ -2036,7 +2043,7 @@ impl App {
                 h.p.size.1 = want;
                 h.p.configured = false;
                 h.p.layer.set_size(h.p.size.0, want);
-                if screen.0 > 0 { h.p.layer.set_margin((screen.1 as i32 - want as i32) / 2, 0, 0, (screen.0 as i32 - h.p.size.0 as i32) / 2); }
+                if screen.0 > 0 { let (top, left) = hub_place(screen, (h.p.size.0, want), h.tab); h.p.layer.set_margin(top, 0, 0, left); }
                 h.p.layer.commit();
                 return;
             }
@@ -2050,7 +2057,7 @@ impl App {
                 h.p.size.1 = want;
                 h.p.configured = false;
                 h.p.layer.set_size(h.p.size.0, want);
-                if screen.0 > 0 { h.p.layer.set_margin((screen.1 as i32 - want as i32) / 2, 0, 0, (screen.0 as i32 - h.p.size.0 as i32) / 2); }
+                if screen.0 > 0 { let (top, left) = hub_place(screen, (h.p.size.0, want), h.tab); h.p.layer.set_margin(top, 0, 0, left); }
                 h.p.layer.commit();
                 return;
             }
@@ -2064,11 +2071,11 @@ impl App {
             levels: &self.levels, balance: mbal, out_open: h.mp_out_open, hover: h.mp_hover.as_ref() });
         let view = cc::View { tools: (h.tab == 8).then_some((&h.tl, self.timer, &h.tl_notes[..], h.tl_hover, &h.tl_hits)), well: (h.tab == 7).then_some((&h.wb_data, h.wb_back, &self.app_names[..], h.wb_hover, &h.wb_hits)), media: mv.map(|m| (m, &h.mp_hits)), net: (h.tab == 5).then_some((&h.net_data, &h.net, &h.net_hits, h.net_hover.as_ref())), month: h.month, hold: level, hint, data: &self.hub_data, dnd: self.dnd, hover: h.hover, drag: h.drag, brightness: self.brightness.unwrap_or(0.5), avatar: self.avatar.as_ref(), user: &user, date: &date, uptime: &h.uptime, layout: &layout, tab: h.tab, extra, gaming: &gaming, awake: self.awake, night: nightlight::NightLight::enabled(), recording: self.recording.as_ref().map(|(_, t)| t.elapsed().as_secs()) };
         let still_mode = draw::still_mode(&h.p.still, canvas.len(), progress, self.in_frame);
-        if still_mode == draw::Still::Use { if let Some(v) = &h.p.still { draw::still_apply(v, canvas, w as u32, hh as u32, progress, 14.0 * sc as f32); } } else {
+        if still_mode == draw::Still::Use { if let Some(v) = &h.p.still { draw::still_apply(v, canvas, w as u32, hh as u32, progress, h.p.anim, sc as f32); } } else {
         let progress_now = progress;
         let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
         h.hits = cc::paint(&mut self.painter, canvas, w as u32, hh as u32, sc as f32, progress, &view);
-        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, w as u32, hh as u32, progress_now, 14.0 * sc as f32); h.p.still = Some(v); } else { h.p.still = None; }
+        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, w as u32, hh as u32, progress_now, h.p.anim, sc as f32); h.p.still = Some(v); } else { h.p.still = None; }
         }
         let s = h.p.layer.wl_surface();
         s.set_buffer_scale(sc);
@@ -2146,7 +2153,7 @@ impl App {
         h.p.size = (ww, want);
         h.p.configured = false;
         h.p.layer.set_size(ww, want);
-        if screen.0 > 0 { h.p.layer.set_margin((screen.1 as i32 - want as i32) / 2 + if t >= 3 { 0 } else { 4 }, 0, 0, (screen.0 as i32 - ww as i32) / 2 - if t >= 3 { 0 } else { 4 }); }
+        if screen.0 > 0 { let (top, left) = hub_place(screen, (ww, want), t); h.p.layer.set_margin(top, 0, 0, left); }
         h.p.layer.commit();
     }
 
@@ -2447,11 +2454,11 @@ impl App {
         let Ok((buffer, canvas)) = n.p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
         let view = sound::View { data: &n.data, expanded: n.expanded, hover: n.hover, drag: n.drag };
         let still_mode = draw::still_mode(&n.p.still, canvas.len(), progress, self.in_frame);
-        if still_mode == draw::Still::Use { if let Some(v) = &n.p.still { draw::still_apply(v, canvas, w as u32, h as u32, progress, 0.0); } } else {
+        if still_mode == draw::Still::Use { if let Some(v) = &n.p.still { draw::still_apply(v, canvas, w as u32, h as u32, progress, draw::Anim::Fade, 1.0); } } else {
         let progress_now = progress;
         let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
         n.hits = sound::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, &view);
-        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, w as u32, h as u32, progress_now, 0.0); n.p.still = Some(v); } else { n.p.still = None; }
+        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, w as u32, h as u32, progress_now, draw::Anim::Fade, 1.0); n.p.still = Some(v); } else { n.p.still = None; }
         }
         let s = n.p.layer.wl_surface();
         s.set_buffer_scale(sc);
@@ -2560,11 +2567,11 @@ impl App {
         let (w, h) = (sysdrop::W as i32 * sc, sysdrop::H as i32 * sc);
         let Ok((buffer, canvas)) = n.p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
         let still_mode = draw::still_mode(&n.p.still, canvas.len(), progress, self.in_frame);
-        if still_mode == draw::Still::Use { if let Some(v) = &n.p.still { draw::still_apply(v, canvas, w as u32, h as u32, progress, 0.0); } } else {
+        if still_mode == draw::Still::Use { if let Some(v) = &n.p.still { draw::still_apply(v, canvas, w as u32, h as u32, progress, draw::Anim::Fade, 1.0); } } else {
         let progress_now = progress;
         let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
         n.hits = sysdrop::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, &self.stats, n.hover);
-        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, w as u32, h as u32, progress_now, 0.0); n.p.still = Some(v); } else { n.p.still = None; }
+        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, w as u32, h as u32, progress_now, draw::Anim::Fade, 1.0); n.p.still = Some(v); } else { n.p.still = None; }
         }
         let s = n.p.layer.wl_surface();
         s.set_buffer_scale(sc);
@@ -2817,11 +2824,11 @@ impl App {
         let progress = w.p.progress(hub::OPEN_MS, hub::CLOSE_MS);
         let Ok((buffer, canvas)) = w.p.pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Argb8888) else { return };
         let still_mode = draw::still_mode(&w.p.still, canvas.len(), progress, self.in_frame);
-        if still_mode == draw::Still::Use { if let Some(v) = &w.p.still { draw::still_apply(v, canvas, pw as u32, ph as u32, progress, 0.0); } } else {
+        if still_mode == draw::Still::Use { if let Some(v) = &w.p.still { draw::still_apply(v, canvas, pw as u32, ph as u32, progress, draw::Anim::Fade, 1.0); } } else {
         let progress_now = progress;
         let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
         w.hits = polkit::paint(&mut self.painter, canvas, pw as u32, ph as u32, sc as f32, progress, &self.polkit, w.hover);
-        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, pw as u32, ph as u32, progress_now, 0.0); w.p.still = Some(v); } else { w.p.still = None; }
+        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, pw as u32, ph as u32, progress_now, draw::Anim::Fade, 1.0); w.p.still = Some(v); } else { w.p.still = None; }
         }
         let s = w.p.layer.wl_surface();
         s.set_buffer_scale(sc);
@@ -2884,11 +2891,11 @@ impl App {
         if n.p.pool.len() < (w * h * 4) as usize { n.p.pool.resize((w * h * 4) as usize * 2).ok(); }
         let Ok((buffer, canvas)) = n.p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
         let still_mode = draw::still_mode(&n.p.still, canvas.len(), progress, self.in_frame);
-        if still_mode == draw::Still::Use { if let Some(v) = &n.p.still { draw::still_apply(v, canvas, w as u32, h as u32, progress, 0.0); } } else {
+        if still_mode == draw::Still::Use { if let Some(v) = &n.p.still { draw::still_apply(v, canvas, w as u32, h as u32, progress, draw::Anim::Fade, 1.0); } } else {
         let progress_now = progress;
         let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
         n.hits = notelist::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, &hs, self.dnd, n.hover.as_ref(), n.scroll);
-        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, w as u32, h as u32, progress_now, 0.0); n.p.still = Some(v); } else { n.p.still = None; }
+        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, w as u32, h as u32, progress_now, draw::Anim::Fade, 1.0); n.p.still = Some(v); } else { n.p.still = None; }
         }
         let s = n.p.layer.wl_surface();
         s.set_buffer_scale(sc);
@@ -3658,11 +3665,11 @@ impl App {
         if w.p.pool.len() < (pw * ph * 4) as usize { w.p.pool.resize((pw * ph * 4) as usize * 2).ok(); }
         let Ok((buffer, canvas)) = w.p.pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Argb8888) else { return };
         let still_mode = draw::still_mode(&w.p.still, canvas.len(), progress, self.in_frame);
-        if still_mode == draw::Still::Use { if let Some(v) = &w.p.still { draw::still_apply(v, canvas, pw as u32, ph as u32, progress, 0.0); } } else {
+        if still_mode == draw::Still::Use { if let Some(v) = &w.p.still { draw::still_apply(v, canvas, pw as u32, ph as u32, progress, draw::Anim::Fade, 1.0); } } else {
         let progress_now = progress;
         let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
         w.hits = appimages::paint(&mut self.painter, canvas, pw as u32, ph as u32, sc as f32, progress, &mut w.st);
-        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, pw as u32, ph as u32, progress_now, 0.0); w.p.still = Some(v); } else { w.p.still = None; }
+        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, pw as u32, ph as u32, progress_now, draw::Anim::Fade, 1.0); w.p.still = Some(v); } else { w.p.still = None; }
         }
         let s = w.p.layer.wl_surface();
         s.set_buffer_scale(sc);
@@ -3697,7 +3704,16 @@ impl App {
         self.close_hub(); self.close_launcher(); self.close_picker();
         let sh = self.outputs.info(output).and_then(|i| i.logical_size).map_or(1080, |(_, h)| h.max(400) as u32);
         let h = prefs::H.min(sh.saturating_sub(120)).max(360);
-        let p = self.make_panel(output, "monolith-native-settings", Layer::Overlay, Anchor::empty(), (prefs::W, h), (0, 0), KeyboardInteractivity::OnDemand);
+        // (in the middle, or where you dragged Settings to: menus.moved.settings)
+        let screen = self.bars.iter().find(|b| &b.output == output).map(|b| b.wall.size).unwrap_or((0, 0));
+        let p = if screen.0 > 0 {
+            let p = self.make_panel(output, "monolith-native-settings", Layer::Overlay, Anchor::TOP | Anchor::LEFT, (prefs::W, h), (0, 0), KeyboardInteractivity::OnDemand);
+            p.layer.set_exclusive_zone(-1);
+            let (top, left) = menu_place(screen, (prefs::W, h), "settings", (0, 0));
+            p.layer.set_margin(top, 0, 0, left);
+            p.layer.commit();
+            p
+        } else { self.make_panel(output, "monolith-native-settings", Layer::Overlay, Anchor::empty(), (prefs::W, h), (0, 0), KeyboardInteractivity::OnDemand) };
         self.settings_win = Some(SetWin { p, st: prefs::Prefs::new(at), hits: Vec::new(), h });
     }
 
@@ -3720,11 +3736,11 @@ impl App {
         if w.p.pool.len() < (pw * ph * 4) as usize { w.p.pool.resize((pw * ph * 4) as usize * 2).ok(); }
         let Ok((buffer, canvas)) = w.p.pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Argb8888) else { return };
         let still_mode = draw::still_mode(&w.p.still, canvas.len(), progress, self.in_frame);
-        if still_mode == draw::Still::Use { if let Some(v) = &w.p.still { draw::still_apply(v, canvas, pw as u32, ph as u32, progress, 0.0); } } else {
+        if still_mode == draw::Still::Use { if let Some(v) = &w.p.still { draw::still_apply(v, canvas, pw as u32, ph as u32, progress, w.p.anim, sc as f32); } } else {
         let progress_now = progress;
         let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
         w.hits = prefs::paint(&mut self.painter, canvas, pw as u32, ph as u32, sc as f32, progress, &mut w.st);
-        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, pw as u32, ph as u32, progress_now, 0.0); w.p.still = Some(v); } else { w.p.still = None; }
+        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, pw as u32, ph as u32, progress_now, w.p.anim, sc as f32); w.p.still = Some(v); } else { w.p.still = None; }
         }
         let s = w.p.layer.wl_surface();
         s.set_buffer_scale(sc);
@@ -4365,11 +4381,11 @@ impl App {
         // (fading in or out: the finished picture faded, draw::Still; thumbnails that come meanwhile show on the last frame)
         let still_mode = draw::still_mode(&pk.p.still, canvas.len(), progress, true);
         let shown = if still_mode == draw::Still::Use {
-            if let Some(v) = &pk.p.still { draw::still_apply(v, canvas, w as u32, h as u32, progress, 0.0); }
+            if let Some(v) = &pk.p.still { draw::still_apply(v, canvas, w as u32, h as u32, progress, draw::Anim::Fade, 1.0); }
             Vec::new()
         } else {
             let (tiles, shown) = wallpick::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, if still_mode == draw::Still::Make { 1.0 } else { progress }, &view);
-            if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, w as u32, h as u32, progress, 0.0); pk.p.still = Some(v); } else { pk.p.still = None; }
+            if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, w as u32, h as u32, progress, draw::Anim::Fade, 1.0); pk.p.still = Some(v); } else { pk.p.still = None; }
             pk.tiles = tiles;
             shown
         };
@@ -4461,11 +4477,11 @@ impl App {
         let (w, h) = (m.p.size.0 as i32 * sc, m.p.size.1 as i32 * sc);
         let Ok((buffer, canvas)) = m.p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
         let still_mode = draw::still_mode(&m.p.still, canvas.len(), progress, self.in_frame);
-        if still_mode == draw::Still::Use { if let Some(v) = &m.p.still { draw::still_apply(v, canvas, w as u32, h as u32, progress, 0.0); } } else {
+        if still_mode == draw::Still::Use { if let Some(v) = &m.p.still { draw::still_apply(v, canvas, w as u32, h as u32, progress, draw::Anim::Fade, 1.0); } } else {
         let progress_now = progress;
         let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
         m.rows = menu::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, &m.entries, m.hover);
-        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, w as u32, h as u32, progress_now, 0.0); m.p.still = Some(v); } else { m.p.still = None; }
+        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, w as u32, h as u32, progress_now, draw::Anim::Fade, 1.0); m.p.still = Some(v); } else { m.p.still = None; }
         }
         let s = m.p.layer.wl_surface();
         s.set_buffer_scale(sc);
@@ -4503,13 +4519,28 @@ impl App {
         let start = (kind == launcher::Kind::Apps && startmenu::wanted()).then(|| startmenu::Start::new(&apps));
         let p = match &start {
             Some(st) => {
-                let p = self.make_panel(output, "monolith-native-launcher", Layer::Overlay, Anchor::BOTTOM, st.size(), (0, 0), KeyboardInteractivity::Exclusive);
+                let mut p = self.make_panel(output, "monolith-native-launcher", Layer::Overlay, Anchor::BOTTOM, st.size(), (0, 0), KeyboardInteractivity::Exclusive);
+                // (the start menu rises out of the taskbar, as it did)
+                p.anim = draw::Anim::Rise;
                 // (over the taskbar: the margin counts from the room it keeps)
                 p.layer.set_margin(0, 0, 14, 0);
                 p.layer.commit();
                 p
             }
-            None => self.make_panel(output, "monolith-native-launcher", Layer::Overlay, Anchor::empty(), (launcher::W, launcher::H), (0, 0), KeyboardInteractivity::Exclusive),
+            None => {
+                // (in the middle, or where you dragged it to: menus.moved.<its name>)
+                let screen = self.bars.iter().find(|b| &b.output == output).map(|b| b.wall.size).unwrap_or((0, 0));
+                if screen.0 > 0 {
+                    let p = self.make_panel(output, "monolith-native-launcher", Layer::Overlay, Anchor::TOP | Anchor::LEFT, (launcher::W, launcher::H), (0, 0), KeyboardInteractivity::Exclusive);
+                    p.layer.set_exclusive_zone(-1);
+                    // (each list its own place, as each was its own menu)
+                    let page = match kind { launcher::Kind::Clipboard => "clipboard", launcher::Kind::Emoji => "emoji", launcher::Kind::Keys => "keys", launcher::Kind::Windows => "windows", launcher::Kind::Power => "power", _ => "search" };
+                    let (top, left) = menu_place(screen, (launcher::W, launcher::H), page, (0, 0));
+                    p.layer.set_margin(top, 0, 0, left);
+                    p.layer.commit();
+                    p
+                } else { self.make_panel(output, "monolith-native-launcher", Layer::Overlay, Anchor::empty(), (launcher::W, launcher::H), (0, 0), KeyboardInteractivity::Exclusive) }
+            }
         };
         let icons = icons::Icons::new(&self.painter.colors.text_hex);
         self.launcher = Some(LauncherWin { p, kind, icons, apps, results, query: String::new(), sel: 0, top: 0, hover: None, rows: Vec::new(), start });
@@ -4541,7 +4572,7 @@ impl App {
         let Ok((buffer, canvas)) = l.p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
         let still_mode = draw::still_mode(&l.p.still, canvas.len(), progress, self.in_frame);
         let progress_now = progress;
-        if still_mode == draw::Still::Use { if let Some(v) = &l.p.still { draw::still_apply(v, canvas, w as u32, h as u32, progress, 14.0 * sc as f32); } } else {
+        if still_mode == draw::Still::Use { if let Some(v) = &l.p.still { draw::still_apply(v, canvas, w as u32, h as u32, progress, l.p.anim, sc as f32); } } else {
         let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
         l.rows = match &l.start {
             Some(st) => {
@@ -4553,7 +4584,7 @@ impl App {
                 launcher::paint(&mut self.painter, &mut l.icons, canvas, w as u32, h as u32, sc as f32, progress, &view)
             }
         };
-        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, w as u32, h as u32, progress_now, 14.0 * sc as f32); l.p.still = Some(v); } else { l.p.still = None; }
+        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, w as u32, h as u32, progress_now, l.p.anim, sc as f32); l.p.still = Some(v); } else { l.p.still = None; }
         }
         let s = l.p.layer.wl_surface();
         s.set_buffer_scale(sc);
@@ -5566,4 +5597,25 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<wl_callback::WlCallback, App> 
     fn event(&self, app: &mut App, _: &wl_callback::WlCallback, e: wl_callback::Event, _: &Connection, _: &QueueHandle<App>) {
         if let wl_callback::Event::Done { .. } = e { app.pace_done(&self.0); }
     }
+}
+
+/// a hub tab's menu name, as the shell's settings call it (menus.moved.<name>)
+fn hub_page(tab: usize) -> &'static str {
+    match tab { 3 => "gaming", 4 => "calendar", 5 => "network", 6 => "media", 7 => "wellbeing", 8 => "tools", _ => "quick" }
+}
+
+/// where a menu goes on its screen (its top and left margins): in the middle, moved by where you
+/// dragged that menu to (menus.moved.<page>: pixels from the middle, as the shell kept it), kept
+/// on the screen
+fn menu_place(screen: (u32, u32), size: (u32, u32), page: &str, nudge: (i32, i32)) -> (i32, i32) {
+    let m = settings::get(&format!("menus.moved.{page}"));
+    let (mx, my) = (m["x"].as_f64().unwrap_or(0.0).round() as i32, m["y"].as_f64().unwrap_or(0.0).round() as i32);
+    let left = ((screen.0 as i32 - size.0 as i32) / 2 + nudge.0 + mx).clamp(0, (screen.0 as i32 - size.0 as i32).max(0));
+    let top = ((screen.1 as i32 - size.1 as i32) / 2 + nudge.1 + my).clamp(0, (screen.1 as i32 - size.1 as i32).max(0));
+    (top, left)
+}
+
+/// the hub's place for a tab (the control center's pages sit 4 px off the middle, as they did)
+fn hub_place(screen: (u32, u32), size: (u32, u32), tab: usize) -> (i32, i32) {
+    menu_place(screen, size, hub_page(tab), if tab >= 3 { (0, 0) } else { (-4, 4) })
 }

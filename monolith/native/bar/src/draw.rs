@@ -343,20 +343,66 @@ pub fn still_mode(still: &Option<Vec<u8>>, len: usize, progress: f32, _in_frame:
     if still.as_ref().is_some_and(|v| v.len() == len) { Still::Use } else { Still::Make }
 }
 
-/// the finished picture at `progress`: faded, and (slide > 0) come down from `slide` pixels
-/// higher, squeezed into the rest so its edges stay whole
-pub fn still_apply(src: &[u8], dst: &mut [u8], w: u32, h: u32, progress: f32, slide: f32) {
+/// how menus open (Settings → Menus → How menus open, theme.menuAnim), as the shell's did:
+/// zoom from 92 %, pop from 84 % past full and back, slide up or drop down 40 px, fade, unfold
+/// (opening top to bottom from the middle). Dynamic, out of the module it came from, zooms here
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Anim { Zoom, Pop, Slide, Drop, Fade, Unfold, Rise }
+
+pub fn menu_anim() -> Anim {
+    match crate::settings::get("theme.menuAnim").as_str().unwrap_or("zoom") { "pop" => Anim::Pop, "slide" => Anim::Slide, "drop" => Anim::Drop, "fade" => Anim::Fade, "unfold" => Anim::Unfold, _ => Anim::Zoom }
+}
+
+/// how long menus take to open and close (ms), as the shell worked it out: 320 and 260 ms over
+/// the speed (Animations → Speed) and the opening/closing speeds, at least 130 and 100 (faster
+/// is a jump, not an animation); animations off: none
+pub fn menu_timing() -> (f32, f32) {
+    let v = crate::prefs::load();
+    let t = &v["theme"];
+    if t["animations"].as_bool() == Some(false) { return (0.0, 0.0); }
+    let speed = t["animSpeed"].as_f64().unwrap_or(1.0).max(0.2) as f32;
+    let (i, o) = (t["menuInSpeed"].as_f64().unwrap_or(1.0).clamp(0.25, 4.0) as f32, t["menuOutSpeed"].as_f64().unwrap_or(1.0).clamp(0.25, 4.0) as f32);
+    ((320.0 / speed / i).round().max(130.0), (260.0 / speed / o).round().max(100.0))
+}
+
+/// the finished picture at `progress` (0..1), faded and moved as `anim` says; `s` the screen's
+/// scale (for the slides' 40 px)
+pub fn still_apply(src: &[u8], dst: &mut [u8], w: u32, h: u32, progress: f32, anim: Anim, s: f32) {
     let (w, h) = (w as usize, h as usize);
-    if src.len() < w * h * 4 || dst.len() < w * h * 4 || h == 0 { return; }
-    let k = (progress.clamp(0.0, 1.0) * 256.0) as u32;
-    let dy = (((1.0 - progress.clamp(0.0, 1.0)) * slide).round() as usize).min(h - 1);
+    if src.len() < w * h * 4 || dst.len() < w * h * 4 || h == 0 || w == 0 { return; }
+    let t = progress.clamp(0.0, 1.0);
+    let k = (t * 256.0) as u32;
+    let back_out = |t: f32| { let (c1, c3, u) = (1.5f32, 2.5f32, t - 1.0); 1.0 + c3 * u * u * u + c1 * u * u };
+    let (sx, sy, dy) = match anim {
+        Anim::Zoom => { let z = 0.92 + 0.08 * t; (z, z, 0.0) }
+        Anim::Pop => { let z = 0.84 + 0.16 * back_out(t); (z, z, 0.0) }
+        Anim::Slide => (1.0, 1.0, (1.0 - t) * 40.0 * s),
+        Anim::Drop => (1.0, 1.0, -(1.0 - t) * 40.0 * s),
+        Anim::Fade => (1.0, 1.0, 0.0),
+        Anim::Unfold => (0.96 + 0.04 * t, t.max(0.006), 0.0),
+        // (the start menu: up out of the taskbar)
+        Anim::Rise => { let z = 0.95 + 0.05 * t; (z, z, (1.0 - t) * 56.0 * s) }
+    };
     let row = w * 4;
+    let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+    // (each destination pixel from the source pixel it shows: the columns worked out once a frame)
+    let cols: Vec<i32> = (0..w).map(|x| { let f = cx + (x as f32 + 0.5 - cx) / sx; if f < 0.0 || f >= w as f32 { -1 } else { f as i32 } }).collect();
+    let plain = sx == 1.0;
     for y in 0..h {
         let d = &mut dst[y * row..(y + 1) * row];
-        if y < dy { d.fill(0); continue; }
-        let sy = if dy == 0 { y } else { (((y - dy) * h) / (h - dy)).min(h - 1) };
-        let s = &src[sy * row..(sy + 1) * row];
-        for (o, i) in d.iter_mut().zip(s) { *o = ((*i as u32 * k) >> 8) as u8; }
+        let fy = cy + (y as f32 + 0.5 - dy - cy) / sy;
+        if fy < 0.0 || fy >= h as f32 { d.fill(0); continue; }
+        let sr = &src[fy as usize * row..(fy as usize + 1) * row];
+        if plain {
+            for (o, i) in d.iter_mut().zip(sr) { *o = ((*i as u32 * k) >> 8) as u8; }
+        } else {
+            for (x, &c) in cols.iter().enumerate() {
+                let o = &mut d[x * 4..x * 4 + 4];
+                if c < 0 { o.fill(0); continue; }
+                let i = &sr[c as usize * 4..c as usize * 4 + 4];
+                for j in 0..4 { o[j] = ((i[j] as u32 * k) >> 8) as u8; }
+            }
+        }
     }
 }
 
