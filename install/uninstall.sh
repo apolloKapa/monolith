@@ -89,7 +89,7 @@ echo
 echo "Kept: your wallpapers, your AppImages and the packages Monolith installed (niri, kitty, …)."
 echo "Your settings (~/.config/monolith) are kept unless you say otherwise below."
 if [ -n "${NIRI_SOCKET:-}" ] || [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
-    if pgrep -u "$(id -u)" -x monolith-bar >/dev/null 2>&1; then
+    if pgrep -u "$(id -u)" -f 'quickshell -p [^ ]*/shell/shell\.qml' >/dev/null 2>&1 || pgrep -u "$(id -u)" -x monolith-bar >/dev/null 2>&1; then
         echo
         warn "You're using Monolith right now: its bar, dock and menus close when it's removed."
         warn "Log out afterwards and pick another desktop (Plasma, GNOME, …) at the login screen."
@@ -159,6 +159,22 @@ elif [ -d "$NIRI_DIR" ]; then
 fi
 echo
 
+# other shells the installer kept out of niri and Hyprland sessions: let back in
+n=0
+for f in "$CONF"/systemd/user/*.d/monolith-off.conf; do
+    [ -f "$f" ] || continue
+    rm -f "$f"; rmdir "$(dirname "$f")" 2>/dev/null; n=$((n + 1))
+done
+[ "$n" -gt 0 ] && { command -v systemctl >/dev/null && systemctl --user daemon-reload 2>/dev/null; done_ "$n other shell service(s) start in niri and Hyprland again"; }
+n=0
+for f in "$CONF"/autostart/*.desktop; do
+    [ -f "$f" ] || continue
+    grep -q '^NotShowIn=.*niri;Niri;Hyprland;' "$f" || continue
+    sed -i -e 's/niri;Niri;Hyprland;//' -e '/^NotShowIn=$/d' "$f"; n=$((n + 1))
+done
+[ "$n" -gt 0 ] && done_ "$n other shell autostart entr$([ "$n" = 1 ] && echo y || echo ies) start in niri and Hyprland again"
+echo
+
 echo "${B}Monolith itself${X}"
 # (its colours out of the apps it coloured, while its scripts are still here)
 if [ -f "$SHELL_HOME/shell/scripts/app_colours.py" ] && command -v python3 >/dev/null; then
@@ -168,8 +184,11 @@ fi
 if head -n 1 "$CONF/kitty/colors.conf" 2>/dev/null | grep -q '^# Monolith'; then
     : > "$CONF/kitty/colors.conf" && done_ "its colours taken out of kitty"
 fi
-# the shell stops (only this user's)
-pkill -u "$(id -u)" -x monolith-bar 2>/dev/null && done_ "shell stopped"
+# the shell stops (only this user's: the Quickshell one, or the native one)
+stopped=false
+for p in $(pgrep -u "$(id -u)" -f 'quickshell -p [^ ]*/shell/shell\.qml' 2>/dev/null); do pkill -P "$p" 2>/dev/null; kill "$p" 2>/dev/null && stopped=true; done
+pkill -u "$(id -u)" -x monolith-bar 2>/dev/null && stopped=true
+[ "$stopped" = true ] && done_ "shell stopped"
 # shells it replaced were backed up inside its folder: moved out before that goes
 if [ -d "$SHELL_HOME/replaced" ] && [ -n "$(ls -A "$SHELL_HOME/replaced" 2>/dev/null)" ]; then
     mkdir -p "$HOME/monolith-replaced-shells"
