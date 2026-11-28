@@ -302,8 +302,38 @@ fn roles_from(p: &Map<String, Value>) -> Vec<(&'static str, C)> {
 }
 
 /// the wallpaper's colours (matugen; a video's first frame), into next-palette.json
-fn matugen(path: &str, mode: &str) -> bool {
-    let out = format!("{}/next-palette.json", state_dir());
+fn matugen(path: &str, mode: &str) -> bool { matugen_to(path, mode, &format!("{}/next-palette.json", state_dir())) }
+
+/// the wallpaper's colours kept for each picture and dark or light (made once: matugen takes about
+/// a second on a big picture, so switching dark and light, or back to a wallpaper, waited for it)
+fn kept(path: &str, mode: &str) -> String {
+    let m = std::fs::metadata(path).ok();
+    let stamp = m.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+    let key = format!("{:x}", md5::compute(format!("{path}|{stamp}|{}", m.map_or(0, |m| m.len()))));
+    format!("{}/matugen/{key}-{mode}.json", state_dir())
+}
+fn matugen_kept(path: &str, mode: &str) -> bool {
+    let (k, out) = (kept(path, mode), format!("{}/next-palette.json", state_dir()));
+    if std::fs::metadata(&k).is_ok_and(|m| m.len() > 0) {
+        let tmp = format!("{out}.kept");
+        if std::fs::copy(&k, &tmp).is_ok() && std::fs::rename(&tmp, &out).is_ok() { return true; }
+    }
+    let ok = matugen(path, mode);
+    if ok { let _ = std::fs::create_dir_all(format!("{}/matugen", state_dir())); let _ = std::fs::copy(&out, &k); }
+    ok
+}
+/// the other of dark and light made ahead, in the background, so a switch to it is at once
+fn warm(path: String, mode: String) {
+    std::thread::spawn(move || {
+        let k = kept(&path, &mode);
+        if std::fs::metadata(&k).is_ok_and(|m| m.len() > 0) { return; }
+        let _ = std::fs::create_dir_all(format!("{}/matugen", state_dir()));
+        let _ = matugen_to(&path, &mode, &k);
+    });
+}
+
+fn matugen_to(path: &str, mode: &str, out: &str) -> bool {
+    let out = out.to_string();
     Command::new("sh").args(["-c",
         "mkdir -p \"$(dirname \"$2\")\"; src=\"$1\"; \
          case \"$src\" in *.mp4|*.webm|*.mkv|*.mov|*.MP4|*.WEBM) ffmpeg -loglevel error -y -i \"$src\" -frames:v 1 \"$2.frame.png\" && src=\"$2.frame.png\";; esac; \
@@ -315,20 +345,23 @@ fn matugen(path: &str, mode: &str) -> bool {
 struct Last { wall: String, written: String, apps_mode: String, login: String, targets: String, first: bool }
 
 /// the colours kept up to date (`request` when a setting changed; cheap when nothing did)
-pub struct MakePal { busy: Arc<AtomicBool>, again: Arc<AtomicBool>, last: Arc<Mutex<Last>> }
+pub struct MakePal { busy: Arc<AtomicBool>, again: Arc<AtomicBool>, last: Arc<Mutex<Last>>, wake: Arc<Mutex<Option<calloop::ping::Ping>>> }
 
 impl MakePal {
-    pub fn new() -> MakePal { MakePal { busy: Arc::new(AtomicBool::new(false)), again: Arc::new(AtomicBool::new(false)), last: Arc::new(Mutex::new(Last { first: true, ..Default::default() })) } }
+    pub fn new() -> MakePal { MakePal { busy: Arc::new(AtomicBool::new(false)), again: Arc::new(AtomicBool::new(false)), last: Arc::new(Mutex::new(Last { first: true, ..Default::default() })), wake: Arc::new(Mutex::new(None)) } }
+    /// told the moment new colours are written (the shell takes them at once, not on its next look)
+    pub fn set_wake(&self, p: calloop::ping::Ping) { *self.wake.lock().unwrap_or_else(|e| e.into_inner()) = Some(p); }
 
     /// dark or light told to the apps again on the next run (Apps follow dark or light switched on)
     pub fn reapply_apps(&self) { self.last.lock().unwrap_or_else(|e| e.into_inner()).apps_mode.clear(); self.request(); }
 
     pub fn request(&self) {
         if self.busy.swap(true, Ordering::SeqCst) { self.again.store(true, Ordering::SeqCst); return; }
-        let (busy, again, last) = (self.busy.clone(), self.again.clone(), self.last.clone());
+        let (busy, again, last, wake) = (self.busy.clone(), self.again.clone(), self.last.clone(), self.wake.clone());
         std::thread::spawn(move || loop {
             again.store(false, Ordering::SeqCst);
-            run(&last);
+            let w = wake.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            run(&last, w.as_ref());
             if again.load(Ordering::SeqCst) { continue; }
             busy.store(false, Ordering::SeqCst);
             // (asked just as it let go: on again, unless that ask started a run of its own)
@@ -337,7 +370,7 @@ impl MakePal {
     }
 }
 
-fn run(last: &Mutex<Last>) {
+fn run(last: &Mutex<Last>, wake: Option<&calloop::ping::Ping>) {
     let Some(dir) = shell_dir() else { return };
     let v = read_json(format!("{}/.config/monolith/next.json", home()));
     if !v.is_object() { return; }
@@ -351,11 +384,12 @@ fn run(last: &Mutex<Last>) {
         l.first = false;
         l.wall = key.clone();
         let empty = std::fs::metadata(&pal_file).map(|m| m.len() == 0).unwrap_or(true);
-        if empty && !path.is_empty() { matugen(&path, &mode); }
+        if empty && !path.is_empty() { matugen_kept(&path, &mode); }
     } else if key != l.wall && !path.is_empty() {
         l.wall = key.clone();
-        matugen(&path, &mode);
+        matugen_kept(&path, &mode);
     }
+    if !path.is_empty() { warm(path.clone(), if mode == "light" { "dark".into() } else { "light".into() }); }
     let made = compute(&v, &dir);
     let text = serde_json::to_string_pretty(&made.palette).unwrap_or_default() + "\n";
     let file = format!("{}/shell-palette.json", state_dir());
@@ -369,6 +403,7 @@ fn run(last: &Mutex<Last>) {
         let tmp = format!("{file}.native-{}", std::process::id());
         if std::fs::write(&tmp, &text).is_ok() { let _ = std::fs::rename(&tmp, &file); }
         l.written.clear();
+        if let Some(p) = wake { p.ping(); }
     }
     if l.written != text || l.targets != tkey {
         l.written = text.clone();

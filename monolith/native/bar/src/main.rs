@@ -1446,16 +1446,7 @@ fn main() {
             app.welcome_checked = true;
             if settings::get("welcome.done").as_bool() != Some(true) && app.lock.is_none() { app.start_welcome(0); }
         }
-        // the shell's colours changed (a new wallpaper, style or colour theme): everything again
-        let stamp = palette::stamp();
-        if stamp != app.palette_stamp {
-            app.palette_stamp = stamp;
-            app.painter.colors = palette::load();
-            app.fx_colors();
-            if hypr::here() { let v = prefs::load(); app.hyprdesk.sync(&v, &app.painter.colors, false); }
-            for b in &mut app.bars { b.drawn.clear(); for m in &mut b.minis { m.drawn.clear(); } }
-            app.draw_hub(); app.draw_launcher(); app.draw_popups();
-        }
+        app.palette_check();
         // the look's shapes changed (Roundness, the style's corners, wavy lines): everything again too
         let lk = draw::look();
         let lk = (lk.round, lk.square, lk.chamfer, lk.wavy);
@@ -1502,6 +1493,11 @@ fn main() {
         app.refresh();
         TimeoutAction::ToDuration(Duration::from_secs(1))
     }).expect("timer");
+    // (new colours written by the palette maker: taken at once)
+    if let Ok((ping, src)) = calloop::ping::make_ping() {
+        app.makepal.set_wake(ping);
+        let _ = ev.handle().insert_source(src, |_, _, app: &mut App| app.palette_check());
+    }
     ev.handle().insert_source(Timer::from_duration(Duration::from_millis(250)), |_, _, app: &mut App| {
         let now = Instant::now();
         app.pace_flush();
@@ -4738,7 +4734,28 @@ impl App {
     }
 
     /// what the native Settings asked for: a setting written (and acted on), a button's action
+    /// the shell's colours changed (a new wallpaper, style or colour theme): everything again
+    fn palette_check(&mut self) {
+        let stamp = palette::stamp();
+        if stamp == self.palette_stamp { return; }
+        self.palette_stamp = stamp;
+        self.painter.colors = palette::load();
+        self.fx_colors();
+        if hypr::here() { let v = prefs::load(); self.hyprdesk.sync(&v, &self.painter.colors, false); }
+        for b in &mut self.bars { b.drawn.clear(); if let Some(d) = &mut b.dock { d.drawn.clear(); } for m in &mut b.minis { m.drawn.clear(); } }
+        for w in &mut self.widgets { w.drawn.clear(); }
+        self.refresh();
+        self.draw_widgets(); self.draw_hub(); self.draw_launcher(); self.draw_popups(); self.draw_settings();
+    }
+
     fn settings_do(&mut self, d: prefs::Do) {
+        // (the colours' settings: made again at once, not on the next look at the settings file)
+        let colours = matches!(&d, prefs::Do::Write(k, _) | prefs::Do::Unset(k) if k.starts_with("theme.") || k.starts_with("apps."));
+        self.settings_do_inner(d);
+        if colours { self.makepal.request(); }
+    }
+
+    fn settings_do_inner(&mut self, d: prefs::Do) {
         match &d {
             prefs::Do::Write(_, serde_json::Value::Bool(b)) => sounds::play(if *b { "toggle-on" } else { "toggle-off" }),
             prefs::Do::Write(..) | prefs::Do::Act(_) | prefs::Do::Unset(_) => sounds::play("click"),
