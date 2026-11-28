@@ -208,6 +208,8 @@ impl ClickPulse {
 }
 
 struct Bar {
+    /// the size last asked of the compositor (bar width, height, at the bottom, hidden)
+    size_set: Option<(u32, u32, bool, bool)>,
     click: ClickPulse,
     blur: BarBlur,
     output: wl_output::WlOutput,
@@ -277,7 +279,7 @@ fn mini_specs() -> Vec<MiniSpec> {
     v["bar"]["minis"].as_array().into_iter().flatten().filter_map(|m| {
         let place = m["place"].as_str()?.to_string();
         let modules: Vec<String> = m["modules"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).filter(|x| x != "start" && x != "taskbar").collect();
-        let show = match m["show"].as_str().unwrap_or("bar") { "bar" => if bar_show == "dodge" { "dodge".to_string() } else { "always".to_string() }, x => x.to_string() };
+        let show = match m["show"].as_str().unwrap_or("bar") { "bar" => if bar_show == "dodge" || bar_show == "edge" { bar_show.clone() } else { "always".to_string() }, x => x.to_string() };
         Some(MiniSpec { place, modules, show, scale: m["scale"].as_f64().filter(|k| *k > 0.0).map_or(1.0, |k| k.clamp(0.6, 1.6)) as f32 })
     }).collect()
 }
@@ -1360,11 +1362,23 @@ fn main() {
             if let Ipc::Capture(video, screen, edit) = m { if app.lock.is_none() { app.start_capture(video, screen, edit); } return; }
             // (Mod+A: away until touched, or there again; as the shell's status toggle)
             if let Ipc::AutoHide = m {
-                let away = app.bar_show != "always" && !app.bar_show.is_empty();
-                app.bar_show = if away { "always".into() } else { "edge".into() };
-                settings::write("bar.show", app.bar_show.clone().into());
+                // (the bar in use: the top bar's own setting, or the taskbar's in Desktop mode)
+                let cur = match &app.island { Some(sp) => sp.show.clone(), None => app.bar_show.clone() };
+                let away = cur != "always" && !cur.is_empty();
+                let next = if away { "always" } else { "edge" };
+                app.bar_show = next.into();
+                settings::write("bar.show", next.into());
                 settings::write("status.autohide", (!away).into());
-                for i in 0..app.bars.len() { app.tuck_taskbar(i); }
+                if let Some(sp) = &mut app.island { sp.show = next.into(); }
+                // (mini bars that follow the bar go with it, as the shell's side pieces did)
+                let specs = mini_specs();
+                for b in &mut app.bars { for (m, sp) in b.minis.iter_mut().zip(specs.iter()) { m.spec.show = sp.show.clone(); m.drawn.clear(); } }
+                app.mini_specs = specs;
+                for i in 0..app.bars.len() {
+                    // (straight away: the pointer is likely on the bar from the keyboard's side)
+                    app.bars[i].hovered = false; app.bars[i].edge_hovered = false; app.bars[i].left_at = None;
+                    if app.island.is_some() { app.draw_minis(i); app.draw_island(i); } else { app.tuck_taskbar(i); }
+                }
                 return;
             }
             if let Ipc::DeskMax = m { app.deskwin.toggle_max(); app.desk_due(); return; }
@@ -2022,7 +2036,11 @@ impl App {
         let key = format!("island|{}|{}|{}|{want_w}|{hidden}|{always}|{away}", spec.bottom, spec.height, spec.margin);
         if bar.applied != key {
             // (only a new size waits for the compositor's answer: a move alone gets none)
-            let resized = bar.applied.is_empty() || bar.width != want_w || !bar.applied.starts_with(&format!("island|{}|{}|", spec.bottom, spec.height)) || bar.hidden != hidden;
+            // (an emptied record alone is no resize: a settings reload clears it, and waiting then for an
+            // answer that never comes left the bar away for good)
+            let size_now = (want_w.max(1), spec.height.max(1), spec.bottom, hidden);
+            let resized = !bar.configured || bar.size_set != Some(size_now);
+            bar.size_set = Some(size_now);
             bar.applied = key.clone();
             bar.hidden = hidden;
             bar.width = want_w;
@@ -2034,6 +2052,8 @@ impl App {
             let m = if away { -(spec.height as i32) - 4 } else { spec.margin as i32 };
             bar.layer.set_margin(if spec.bottom { 0 } else { m }, 0, if spec.bottom { m } else { 0 }, 0);
             bar.away_set = away;
+            // (a frame asked for while it went off screen never comes: ask again from here)
+            bar.frame_asked = false;
             bar.layer.set_exclusive_zone(if hidden || !always { 0 } else { spec.reserve() });
             bar.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             bar.layer.set_size(want_w.max(1), spec.height.max(1));
@@ -2309,7 +2329,7 @@ impl App {
             }
             let away = m.tucked && !m.slide.moving();
             if away != m.away_set || (top_edge && !m.tucked && m.top != *want_top) || (bottom_edge && m.top != bottom_room) {
-                m.away_set = away;
+                m.away_set = away; m.frame_asked = false;
                 if top_edge { m.top = *want_top; } else if bottom_edge { m.top = bottom_room; }
                 let off = 2 - desk::H as i32;
                 if top_edge { m.layer.set_margin(if away { off } else { m.top }, desk::MARGIN + 1, 0, desk::MARGIN); }
@@ -2448,7 +2468,7 @@ impl App {
         wl.set_keyboard_interactivity(KeyboardInteractivity::None);
         wl.commit();
         let wall = Wall { layer: wl, size: (0, 0), path: None, pool: None };
-        self.bars.push(Bar { click: ClickPulse::default(), blur: BarBlur::new(self.blur.as_ref(), &layer, qh), output, name, layer, width: 600, scale, configured: false, drawn: String::new(), hover_x: None, frame_asked: false, drawn_at: Instant::now(), fade: Default::default(), hits: Vec::new(), hidden, tucked: false, hovered: false, applied: String::new(), slide: draw::Tween::at(1.0), away_set: false, extra: 0, edge: None, edge_hovered: false, left_at: None, minis, wall, dock: None });
+        self.bars.push(Bar { size_set: None, click: ClickPulse::default(), blur: BarBlur::new(self.blur.as_ref(), &layer, qh), output, name, layer, width: 600, scale, configured: false, drawn: String::new(), hover_x: None, frame_asked: false, drawn_at: Instant::now(), fade: Default::default(), hits: Vec::new(), hidden, tucked: false, hovered: false, applied: String::new(), slide: draw::Tween::at(1.0), away_set: false, extra: 0, edge: None, edge_hovered: false, left_at: None, minis, wall, dock: None });
     }
 
     /// a monitor's wallpaper decoded (on a thread) when its picture isn't the one shown
