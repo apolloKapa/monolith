@@ -121,7 +121,16 @@ pub struct Data {
     pub artist: String, pub art: bool, pub app: (String, String),
     /// Bluetooth: on, how many devices are connected (None: no adapter)
     pub bt: Option<(bool, usize)>,
+    /// which bar this is (a number of its own), and where the pointer is along it (logical; None: not on it)
+    pub bar_id: usize, pub hover: Option<f32>,
 }
+
+thread_local! {
+    /// the modules' lighting up under the pointer, on its way in or out (the shell's Pressable: 220 ms)
+    static HOVER: std::cell::RefCell<crate::draw::Motion> = std::cell::RefCell::new(Default::default());
+}
+/// whether a module's highlight is still fading (another frame wanted)
+pub fn hover_moving() -> bool { HOVER.with(|h| h.borrow().moving) }
 
 impl Data {
     /// something of everything, for Settings' previews: four workspaces (the second open, the first
@@ -132,7 +141,7 @@ impl Data {
             weather: Some(Weather { temp: 18.0, code: 2, day: true, feels: 16.0, city: String::new(), hours: Vec::new(), rain: Vec::new(), days: Vec::new() }),
             ws: (1..=4u64).map(|i| crate::niri::Workspace { id: 1_000_000 + i, idx: i, output: None, active: i == 2, focused: i == 2, has_windows: i <= 3 }).collect(),
             title: "Notes — Text editor".into(), media: "Song title".into(), layout: "English (US)".into(), battery: Some((0.72, false)), apps: Vec::new(), tray: 0, vram: 24, gtemp: 55.0,
-            artist: "Artist".into(), art: false, app: ("Text editor".into(), "org.gnome.TextEditor".into()), bt: Some((true, 1)) }
+            artist: "Artist".into(), art: false, app: ("Text editor".into(), "org.gnome.TextEditor".into()), bt: Some((true, 1)), bar_id: usize::MAX, hover: None }
     }
 }
 
@@ -552,6 +561,15 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
     w
 }
 
+/// a module lit under the pointer (the shell's Mod: the raised colour, fading in and out)
+#[allow(clippy::too_many_arguments)]
+fn hover_pill(p: &mut Painter, pm: &mut PixmapMut, d: &Data, name: &str, cx: f32, mid: f32, w: f32, mh: f32, s: f32) {
+    if d.bar_id == usize::MAX || matches!(name, "workspaces" | "tray" | "taskbar") { return; }
+    let inside = d.hover.is_some_and(|x| x * s >= cx && x * s <= cx + w);
+    let k = HOVER.with(|h| h.borrow_mut().to(crate::draw::mid("barmod", d.bar_id * 100_000 + cx as usize), inside as u8 as f32, 220.0, crate::draw::OUT_CUBIC));
+    if k > 0.003 { Painter::pill(pm, cx, mid - mh / 2.0, w, mh, 10.0 * s, alpha(p.colors.m("surface_container_high", (26, 26, 26), 1.0), k)); }
+}
+
 /// a zone's modules side by side from x; their width (drawn when `pm` is given)
 #[allow(clippy::too_many_arguments)]
 fn zone(p: &mut Painter, mut pm: Option<&mut PixmapMut>, mods: &[String], x: f32, mid: f32, s: f32, mh: f32, spec: &Spec, d: &Data, tray: &[Option<&Pixmap>], levels: &[f32], hits: &mut Vec<(f32, f32, Hit)>) -> f32 {
@@ -565,6 +583,7 @@ fn zone(p: &mut Painter, mut pm: Option<&mut PixmapMut>, mods: &[String], x: f32
         first = false;
         if let Some(pm) = pm.as_deref_mut() {
             if spec.pills { Painter::pill(pm, cx, mid - mh / 2.0, w, mh, mh / 2.0, alpha(p.colors.frame(), 0.9)); }
+            hover_pill(p, pm, d, m, cx, mid, w, mh, s);
             module(p, Some(pm), m, cx, mid, s, mh, spec, d, tray, levels, hits);
         }
         cx += w;
@@ -590,8 +609,14 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &
     let (wf, hf) = (w as f32, h as f32);
     let mh = (spec.height as f32 - 10.0) * s;
     let mid = hf / 2.0;
-    let fill = alpha(p.colors.frame(), spec.opacity);
-    let edge = alpha(p.colors.accent, 0.5 * spec.opacity.max(0.4));
+    HOVER.with(|h| h.borrow_mut().begin());
+    // (Bar background: solid is the theme's colour as it is, see-through follows the menus)
+    let frame = p.colors.frame();
+    let look_solid = spec.word("look", if spec.style == "frame" { "solid" } else { "glass" }) == "solid";
+    let fill = alpha(if look_solid { Color::from_rgba(frame.red(), frame.green(), frame.blue(), 1.0).unwrap_or(frame) } else { frame }, spec.opacity);
+    // (the style's own outline round it: none in Material)
+    let (ow, oc) = crate::draw::outline(p.colors.text, p.colors.accent);
+    let edge = if ow > 0.0 { alpha(oc, spec.opacity.max(0.4)) } else { Color::TRANSPARENT };
     let r = (hf / 2.0).min(16.0 * s);
     match spec.style.as_str() {
         "modular" => {}
@@ -643,6 +668,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &
         let mw = module(p, None, m, 0.0, mid, s, mh, spec, d, tray, levels, &mut Vec::new());
         if mw <= 0.0 { continue; }
         let x = (wf * *at as f32 - mw / 2.0).clamp(pad, (wf - pad - mw).max(pad)).round();
+        hover_pill(p, &mut pm, d, m, x, mid, mw, mh, s);
         module(p, Some(&mut pm), m, x, mid, s, mh, spec, d, tray, levels, &mut hits);
     }
     hits

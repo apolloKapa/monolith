@@ -149,6 +149,8 @@ struct Bar {
     configured: bool,
     drawn: String,
     /// a frame asked for (arranging: the icons wiggle, slide and settle), and when it was last drawn
+    /// where the pointer is along the bar (None: not on it): its module lights up
+    hover_x: Option<f32>,
     frame_asked: bool,
     drawn_at: Instant,
     /// a change on it (the focused app, a number, the app under the pointer) fades in
@@ -1798,6 +1800,7 @@ impl App {
     }
 
     fn island_data(&self, output_name: &str) -> island::Data {
+        let at = self.bars.iter().position(|b| b.name == output_name);
         let (hms, d1, d2) = stats::clock_parts();
         let b = self.bottom();
         island::Data {
@@ -1811,6 +1814,7 @@ impl App {
             vram: if self.stats.vram_total > 0 { (self.stats.vram_used as f64 * 100.0 / self.stats.vram_total as f64).round() as u32 } else { 0 }, gtemp: self.stats.gpu_temp,
             artist: self.media.artist.clone(), art: self.media_art.is_some(),
             app: { let id = self.niri.apps().1.unwrap_or_default(); (self.app_names.iter().find(|(k, _)| k.eq_ignore_ascii_case(&id) || k.to_lowercase().ends_with(&format!(".{}", id.to_lowercase()))).map(|(_, n)| n.clone()).unwrap_or_else(|| id.clone()), id) },
+            bar_id: at.unwrap_or(0), hover: at.and_then(|i| self.bars[i].hover_x),
             bt: if self.island.as_ref().is_some_and(|sp| sp.zones.iter().flatten().chain(sp.free.iter().map(|f| &f.0)).any(|m| m == "bluetooth")) || self.mini_specs.iter().any(|m| m.modules.iter().any(|x| x == "bluetooth")) { bluetooth_now() } else { None },
         }
     }
@@ -1854,8 +1858,11 @@ impl App {
         let s = bar.layer.wl_surface();
         s.set_buffer_scale(bar.scale);
         s.damage_buffer(0, 0, w, h);
+        // (a module's highlight still fading: a frame after this one)
+        let fading = island::hover_moving();
+        if fading && !bar.frame_asked { bar.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
         if buffer.attach_to(s).is_ok() { bar.layer.commit(); }
-        bar.drawn = key;
+        bar.drawn = if fading { String::new() } else { key };
     }
 
     /// the dock: made on a screen that has it, away while a window is where it sits ("dodge")
@@ -2101,7 +2108,7 @@ impl App {
         wl.set_keyboard_interactivity(KeyboardInteractivity::None);
         wl.commit();
         let wall = Wall { layer: wl, size: (0, 0), path: None, pool: None };
-        self.bars.push(Bar { output, name, layer, width: 600, scale, configured: false, drawn: String::new(), frame_asked: false, drawn_at: Instant::now(), fade: Default::default(), hits: Vec::new(), hidden, tucked: false, hovered: false, applied: String::new(), extra: 0, edge: None, edge_hovered: false, left_at: None, minis, wall, dock: None });
+        self.bars.push(Bar { output, name, layer, width: 600, scale, configured: false, drawn: String::new(), hover_x: None, frame_asked: false, drawn_at: Instant::now(), fade: Default::default(), hits: Vec::new(), hidden, tucked: false, hovered: false, applied: String::new(), extra: 0, edge: None, edge_hovered: false, left_at: None, minis, wall, dock: None });
     }
 
     /// a monitor's wallpaper decoded (on a thread) when its picture isn't the one shown
@@ -5787,6 +5794,14 @@ impl PointerHandler for App {
                     PointerEventKind::Leave { .. } => None,
                     _ => { let x = e.position.0; hits.iter().find(|(a, z, h)| x >= *a && x <= *z && matches!(h, desk::Hit::App(_))).and_then(|(_, _, h)| if let desk::Hit::App(k) = h { Some(*k) } else { None }) }
                 };
+                // (the bar's module under the pointer lights up)
+                if self.island.is_some() && self.bars[i].layer.wl_surface().id() == id {
+                    let hx = match e.kind { PointerEventKind::Leave { .. } => None, _ => Some(e.position.0 as f32) };
+                    let over = |x: Option<f32>| x.and_then(|x| self.bars[i].hits.iter().position(|(a, z, _)| x as f64 >= *a && x as f64 <= *z));
+                    let changed = over(hx) != over(self.bars[i].hover_x);
+                    self.bars[i].hover_x = hx;
+                    if changed { self.bars[i].drawn.clear(); self.draw_island(i); }
+                }
                 if hv != self.task_hover {
                     self.task_hover = hv;
                     if hv.is_some() { self.zoom_big = settings::get("dock.magnify").as_bool() == Some(true); }
