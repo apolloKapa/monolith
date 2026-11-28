@@ -161,7 +161,10 @@ impl Base {
             let k = w as f32 / f.px.width() as f32;
             px.draw_pixmap(0, 0, f.px.as_ref(), &PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, Transform::from_scale(k, k), None);
         }
-        let lit = px.take();
+        // (the frozen picture is red, green, blue; the screen's buffer blue, green, red: shown as
+        // it was, red and blue were the wrong way round under the capture)
+        let mut lit = px.take();
+        for p in lit.chunks_exact_mut(4) { p.swap(0, 2); }
         // (black at half over it: every channel halved, the picture being opaque)
         let dim = lit.chunks_exact(4).flat_map(|p| [p[0] / 2, p[1] / 2, p[2] / 2, p[3]]).collect();
         Some(Base { w, h, lit, dim })

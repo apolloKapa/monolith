@@ -365,6 +365,13 @@ pub fn menu_timing() -> (f32, f32) {
     ((320.0 / speed / i).round().max(130.0), (260.0 / speed / o).round().max(100.0))
 }
 
+/// how solid a menu is at `t` of its way in: all there by 60 %, so the blur behind it (which
+/// can't fade: it's there or it isn't) joins under a menu that's nearly whole, BLUR_FROM
+pub fn menu_alpha(t: f32) -> f32 { (t / 0.6).clamp(0.0, 1.0) }
+/// the blur behind a menu is there from this far in, and gone again below it going out. Before
+/// that the menu is too faint to cover it: a bright blurred box flashed up with nothing on it
+pub const BLUR_FROM: f32 = 0.54;
+
 /// a menu's shape at `t` of its way in: how wide and tall it is (of its full size, about its
 /// middle) and how far down it's moved (pixels at scale `s`). The picture and the blur behind it
 /// both go by this, so the blur doesn't stand out around a menu still growing
@@ -388,7 +395,7 @@ pub fn still_apply(src: &[u8], dst: &mut [u8], w: u32, h: u32, progress: f32, an
     let (w, h) = (w as usize, h as usize);
     if src.len() < w * h * 4 || dst.len() < w * h * 4 || h == 0 || w == 0 { return; }
     let t = progress.clamp(0.0, 1.0);
-    let k = (t * 256.0) as u32;
+    let k = (menu_alpha(t) * 256.0) as u32;
     let (sx, sy, dy) = anim_box(anim, t, s);
     let row = w * 4;
     let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);

@@ -242,7 +242,8 @@ struct Panel {
     /// its corners' radius for the blur behind it, and whether that blur is at the animation's
     /// shape now (put back to the whole menu once it's open)
     blur_r: i32,
-    blur_moved: bool,
+    /// what the blur is now: 0 none (the menu still faint), 1 the animation's shape, 2 the whole menu
+    blur_state: u8,
 }
 
 impl Panel {
@@ -1975,7 +1976,7 @@ impl App {
         let blur = self.blur.as_ref().map(|m| m.get_background_effect(panel.wl_surface(), &qh, ()));
         panel.commit();
         let pool = SlotPool::new((size.0 * size.1 * 4) as usize * (scale * scale) as usize + 64, &self.shm).expect("panel pool");
-        Panel { output: output.clone(), layer: panel, cover, viewport, blur, pool, scale, size, configured: false, opened: Instant::now(), closing: None, still: None, anim: draw::menu_anim(), timing: draw::menu_timing(), blur_r: 24, blur_moved: false }
+        Panel { output: output.clone(), layer: panel, cover, viewport, blur, pool, scale, size, configured: false, opened: Instant::now(), closing: None, still: None, anim: draw::menu_anim(), timing: draw::menu_timing(), blur_r: 24, blur_state: 2 }
     }
 
     // ── the hub ──
@@ -2031,7 +2032,7 @@ impl App {
         let sc = h.p.scale;
         let (w, hh) = (h.p.size.0 as i32 * sc, h.p.size.1 as i32 * sc);
         if h.p.pool.len() < (w * hh * 4) as usize { h.p.pool.resize((w * hh * 4) as usize * 2).ok(); }
-        blur_follow(&mut h.p, &self.compositor, progress);
+        { let anim = h.p.anim; blur_follow(&mut h.p, &self.compositor, progress, anim); }
         let Ok((buffer, canvas)) = h.p.pool.create_buffer(w, hh, w * 4, wl_shm::Format::Argb8888) else { return };
         let date = stats::long_date();
         let user = std::env::var("USER").unwrap_or_else(|_| lock::user());
@@ -2463,6 +2464,7 @@ impl App {
         let sc = n.p.scale;
         let (w, h) = (sound::W as i32 * sc, want as i32 * sc);
         if n.p.pool.len() < (w * h * 4) as usize * 2 { n.p.pool.resize((w * h * 4) as usize * 2).ok(); }
+        blur_follow(&mut n.p, &self.compositor, progress, draw::Anim::Fade);
         let Ok((buffer, canvas)) = n.p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
         let view = sound::View { data: &n.data, expanded: n.expanded, hover: n.hover, drag: n.drag };
         let still_mode = draw::still_mode(&n.p.still, canvas.len(), progress, self.in_frame);
@@ -2577,6 +2579,7 @@ impl App {
         if n.p.closing.is_some() && progress <= 0.0 { n.p.gone(); self.sysdrop = None; return; }
         let sc = n.p.scale;
         let (w, h) = (sysdrop::W as i32 * sc, sysdrop::H as i32 * sc);
+        blur_follow(&mut n.p, &self.compositor, progress, draw::Anim::Fade);
         let Ok((buffer, canvas)) = n.p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
         let still_mode = draw::still_mode(&n.p.still, canvas.len(), progress, self.in_frame);
         if still_mode == draw::Still::Use { if let Some(v) = &n.p.still { draw::still_apply(v, canvas, w as u32, h as u32, progress, draw::Anim::Fade, 1.0); } } else {
@@ -2834,6 +2837,7 @@ impl App {
         let (pw, ph) = (polkit::W as i32 * sc, want as i32 * sc);
         if w.p.pool.len() < (pw * ph * 4) as usize { w.p.pool.resize((pw * ph * 4) as usize * 2).ok(); }
         let progress = w.p.progress(hub::OPEN_MS, hub::CLOSE_MS);
+        blur_follow(&mut w.p, &self.compositor, progress, draw::Anim::Fade);
         let Ok((buffer, canvas)) = w.p.pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Argb8888) else { return };
         let still_mode = draw::still_mode(&w.p.still, canvas.len(), progress, self.in_frame);
         if still_mode == draw::Still::Use { if let Some(v) = &w.p.still { draw::still_apply(v, canvas, pw as u32, ph as u32, progress, draw::Anim::Fade, 1.0); } } else {
@@ -2901,6 +2905,7 @@ impl App {
         let sc = n.p.scale;
         let (w, h) = (notelist::W as i32 * sc, want as i32 * sc);
         if n.p.pool.len() < (w * h * 4) as usize { n.p.pool.resize((w * h * 4) as usize * 2).ok(); }
+        blur_follow(&mut n.p, &self.compositor, progress, draw::Anim::Fade);
         let Ok((buffer, canvas)) = n.p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
         let still_mode = draw::still_mode(&n.p.still, canvas.len(), progress, self.in_frame);
         if still_mode == draw::Still::Use { if let Some(v) = &n.p.still { draw::still_apply(v, canvas, w as u32, h as u32, progress, draw::Anim::Fade, 1.0); } } else {
@@ -3689,6 +3694,7 @@ impl App {
         let sc = w.p.scale;
         let (pw, ph) = (appimages::W as i32 * sc, appimages::H as i32 * sc);
         if w.p.pool.len() < (pw * ph * 4) as usize { w.p.pool.resize((pw * ph * 4) as usize * 2).ok(); }
+        blur_follow(&mut w.p, &self.compositor, progress, draw::Anim::Fade);
         let Ok((buffer, canvas)) = w.p.pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Argb8888) else { return };
         let still_mode = draw::still_mode(&w.p.still, canvas.len(), progress, self.in_frame);
         if still_mode == draw::Still::Use { if let Some(v) = &w.p.still { draw::still_apply(v, canvas, pw as u32, ph as u32, progress, draw::Anim::Fade, 1.0); } } else {
@@ -3760,7 +3766,7 @@ impl App {
         let sc = w.p.scale;
         let (pw, ph) = (prefs::W as i32 * sc, w.h as i32 * sc);
         if w.p.pool.len() < (pw * ph * 4) as usize { w.p.pool.resize((pw * ph * 4) as usize * 2).ok(); }
-        blur_follow(&mut w.p, &self.compositor, progress);
+        { let anim = w.p.anim; blur_follow(&mut w.p, &self.compositor, progress, anim); }
         let Ok((buffer, canvas)) = w.p.pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Argb8888) else { return };
         let still_mode = draw::still_mode(&w.p.still, canvas.len(), progress, self.in_frame);
         if still_mode == draw::Still::Use { if let Some(v) = &w.p.still { draw::still_apply(v, canvas, pw as u32, ph as u32, progress, w.p.anim, sc as f32); } } else {
@@ -4407,6 +4413,7 @@ impl App {
         }
         let sc = pk.p.scale;
         let (w, h) = (wallpick::W as i32 * sc, wallpick::H as i32 * sc);
+        blur_follow(&mut pk.p, &self.compositor, progress, draw::Anim::Fade);
         let Ok((buffer, canvas)) = pk.p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
         let view = wallpick::View { list: &pk.list, thumbs: &pk.thumbs, current: pk.current.as_deref(), sel: pk.sel, top_row: pk.top_row, hover: pk.hover };
         // (fading in or out: the finished picture faded, draw::Still; thumbnails that come meanwhile show on the last frame)
@@ -4506,6 +4513,7 @@ impl App {
         if m.p.closing.is_some() && progress <= 0.0 { m.p.gone(); self.menu = None; return; }
         let sc = m.p.scale;
         let (w, h) = (m.p.size.0 as i32 * sc, m.p.size.1 as i32 * sc);
+        blur_follow(&mut m.p, &self.compositor, progress, draw::Anim::Fade);
         let Ok((buffer, canvas)) = m.p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
         let still_mode = draw::still_mode(&m.p.still, canvas.len(), progress, self.in_frame);
         if still_mode == draw::Still::Use { if let Some(v) = &m.p.still { draw::still_apply(v, canvas, w as u32, h as u32, progress, draw::Anim::Fade, 1.0); } } else {
@@ -4602,7 +4610,7 @@ impl App {
         }
         let sc = l.p.scale;
         let (w, h) = (l.p.size.0 as i32 * sc, l.p.size.1 as i32 * sc);
-        blur_follow(&mut l.p, &self.compositor, progress);
+        { let anim = l.p.anim; blur_follow(&mut l.p, &self.compositor, progress, anim); }
         let Ok((buffer, canvas)) = l.p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
         let still_mode = draw::still_mode(&l.p.still, canvas.len(), progress, self.in_frame);
         let progress_now = progress;
@@ -4914,31 +4922,37 @@ fn fill_cover(p: &mut Panel, c: &LayerSurfaceConfigure) {
 
 fn set_blur(p: &mut Panel, compositor: &CompositorState, r: i32) {
     p.blur_r = r;
-    p.blur_moved = false;
+    p.blur_state = 2;
     if let (Some(b), Ok(region)) = (&p.blur, Region::new(compositor)) {
         for (x, y, w, h) in hub::blur_rects(p.size.0 as i32, p.size.1 as i32, r) { region.add(x, y, w, h); }
         b.set_blur_region(Some(region.wl_region()));
     }
 }
 
-/// the blur behind a menu at its animation's shape (as the picture is, draw::anim_box): the whole
-/// menu's blur stood out around one still growing or sliding in. Once open, the whole menu's again
-fn blur_follow(p: &mut Panel, compositor: &CompositorState, progress: f32) {
-    if p.blur.is_none() { return; }
-    if progress >= 0.999 {
-        if p.blur_moved { let r = p.blur_r; set_blur(p, compositor, r); }
+/// the blur behind a menu, by how far it's opened. None until the menu is nearly whole
+/// (draw::BLUR_FROM): a blur can't fade, so under a menu still faint it was a bright blurred box
+/// flashing up with nothing on it. Then at the animation's shape (`anim`, as the picture is,
+/// draw::anim_box), and the whole menu's once it's open
+fn blur_follow(p: &mut Panel, compositor: &CompositorState, progress: f32, anim: draw::Anim) {
+    let Some(b) = &p.blur else { return };
+    let t = progress.clamp(0.0, 1.0);
+    if t < draw::BLUR_FROM {
+        if p.blur_state != 0 { b.set_blur_region(None); p.blur_state = 0; }
         return;
     }
-    let (sx, sy, dy) = draw::anim_box(p.anim, progress.clamp(0.0, 1.0), 1.0);
-    if (sx, sy, dy) == (1.0, 1.0, 0.0) { return; }
+    let (sx, sy, dy) = draw::anim_box(anim, t, 1.0);
+    if t >= 0.999 || (sx, sy, dy) == (1.0, 1.0, 0.0) {
+        if p.blur_state != 2 { let r = p.blur_r; set_blur(p, compositor, r); }
+        return;
+    }
     let (w, h) = (p.size.0 as f32, p.size.1 as f32);
     let (bw, bh) = ((w * sx).round() as i32, (h * sy).round() as i32);
     let (bx, by) = (((w - bw as f32) / 2.0).round() as i32, ((h - bh as f32) / 2.0 + dy).round() as i32);
-    if let (Some(b), Ok(region)) = (&p.blur, Region::new(compositor)) {
+    if let Ok(region) = Region::new(compositor) {
         let r = ((p.blur_r as f32 * sx.min(sy)) as i32).min(bh / 2).max(0);
         for (x, y, rw, rh) in hub::blur_rects(bw, bh, r) { if rw > 0 && rh > 0 { region.add(bx + x, by + y, rw, rh); } }
         b.set_blur_region(Some(region.wl_region()));
-        p.blur_moved = true;
+        p.blur_state = 1;
     }
 }
 
