@@ -1880,6 +1880,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     // (the window's own background, the same every frame: kept and copied, not drawn again)
     let lk = crate::draw::look();
     let bg_key = format!("{w} {h} {s} {:?} {:?} {} {} {} {}", p.colors.frame(), p.colors.m("surface_container", (20, 20, 20), 1.0), p.colors.text_hex, lk.round, lk.square, lk.chamfer) + &format!(" {} {} {:?}", lk.outline, lk.outline_role, p.colors.accent);
+    // (and its finishes: Material, Film grain and Edge light are on its background too)
+    let bg_key = format!("{bg_key} {} {} {} {}", lk.material, lk.mat_strength, lk.grain, lk.edge_light);
     let cached = st.chrome.as_ref().is_some_and(|c| c.0 == bg_key && c.1.len() == canvas.len());
     if cached { if let Some(c) = &st.chrome { canvas.copy_from_slice(&c.1); } } else { canvas.fill(0); }
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };

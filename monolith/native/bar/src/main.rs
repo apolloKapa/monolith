@@ -812,7 +812,7 @@ struct App {
     task_zoom: Vec<f32>,
     zoom_at: Instant,
     /// the look's shapes as last drawn with (draw::look): changed, everything's drawn again
-    look_seen: (f32, bool, bool, bool),
+    look_seen: (f32, bool, bool, bool, &'static str, i32, bool, bool),
     zoom_big: bool,
     ws_look: std::collections::HashMap<u64, (draw::Tween, draw::Tween)>,
     pin_pick: bool,
@@ -1117,7 +1117,7 @@ fn main() {
         snap_at: Instant::now(),
         task_zoom: Vec::new(),
         zoom_at: Instant::now(),
-        look_seen: (0.0, false, false, false),
+        look_seen: (0.0, false, false, false, "", 100, false, false),
         zoom_big: false,
         ws_look: Default::default(),
         pin_pick: false,
@@ -1516,7 +1516,8 @@ fn main() {
         app.palette_check();
         // the look's shapes changed (Roundness, the style's corners, wavy lines): everything again too
         let lk = draw::look();
-        let lk = (lk.round, lk.square, lk.chamfer, lk.wavy);
+        // (and the finishes: Material, its strength, Film grain, Edge light)
+        let lk = (lk.round, lk.square, lk.chamfer, lk.wavy, lk.material, (lk.mat_strength * 100.0) as i32, lk.grain, lk.edge_light);
         if lk != app.look_seen {
             app.look_seen = lk;
             for b in &mut app.bars { b.drawn.clear(); if let Some(d) = &mut b.dock { d.drawn.clear(); } for m in &mut b.minis { m.drawn.clear(); } }
