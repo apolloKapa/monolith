@@ -98,6 +98,19 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
         ("Notifications", "While an app is fullscreen") => match word(v, "notifications.fullscreen", "other").as_str() { "show" => "They pop up over it as usual", "other" => "They pop up on another screen (with one screen, or all fullscreen: they wait). Urgent ones always show", _ => "They wait, then one summary comes up when you leave fullscreen. Urgent ones always show" }.into(),
         ("Notifications", "Thrown away") => match word(v, "notifications.throw", "theme").as_str() { "fall" => "Swipe one away and it falls down the screen like a thrown ball: as fast as you flicked it, spinning, bouncing off the sides".to_string(), "slide" => "Swipe one away and it slides off to the side".to_string(), _ => if cyber() { "Swipe one away and it goes the way your style makes things go".to_string() } else { "Swipe one away and it goes the way your style makes things go (this one has no effect of its own, so it slides off)".to_string() } },
         ("Notifications", "Style") => if matches!(word(v, "bar.position", "top").as_str(), "left" | "right") { "With the bar down the side there's no bar to drop out of: they come up at the side".into() } else if matches!(word(v, "notifications.style", "island").as_str(), "side" | "corner") { "Side: cards stack at an edge or corner of the screen, like before".into() } else { "Island: they drop out of the bar at the top (a card under a floating bar)".into() },
+        ("Desktop", "Desktop widgets") => { let it = get(v, "widgets.items"); let n = it.as_array().map(|a| a.len()).or_else(|| it.as_object().map(|o| o.len())).unwrap_or(5); format!("{n} on your desktops. Opens the editor on the screen you're on") }
+        ("Desktop", "Picture widget's picture") => { let f = word(v, "widgets.imagePath", ""); let home = std::env::var("HOME").unwrap_or_default(); format!("{}. For picture widgets without their own (pick one per widget in the editor, or drop a picture on it)", if f.is_empty() { "None yet".to_string() } else if !home.is_empty() && f.starts_with(&home) { format!("~{}", &f[home.len()..]) } else { f }) }
+        ("WallPlaylist", "Change the wallpaper by itself") | ("WallPlaylist", "From") | ("WallPlaylist", "Favourites") => {
+            let favs = get(v, "wallpaper.favourites").as_array().map_or(0, |a| a.len());
+            if title == "Favourites" { return Some(format!("{favs} starred. Star wallpapers in the picker: the star on a card (on hover), or S on the one in the middle")); }
+            let from = word(v, "wallpaper.playlist.from", "pictures");
+            let pool = match from.as_str() { "favourites" => favs, f => { let all = crate::wallpick::list(); all.iter().filter(|p| { let live = crate::wall::is_live(&p.to_string_lossy()); match f { "live" => live, "all" => true, _ => !live } }).count() } };
+            if title == "From" { return Some(if from == "favourites" && favs == 0 { "No favourites yet: star wallpapers in the picker (the star on a card, or S)".into() } else { format!("{pool} wallpapers") }); }
+            if !on(v, "wallpaper.playlist.on", false) { "Off".into() }
+            else { format!("{}   ·   not during Game mode", if word(v, "wallpaper.playlist.mode", "every") == "times" { "At the times below".to_string() } else { format!("Every {} min, from {pool} wallpapers", num(v, "wallpaper.playlist.minutes", 30.0).round() as i64) }) }
+        }
+        ("Devices", "Microphone level") => { let d = devices_now(); d.mics.iter().find(|m| m.2).or(d.mics.first()).map(|m| m.1.clone()).unwrap_or_else(|| "No microphone".into()) }
+        ("Devices", "Look through the camera") => { let c = devices_now().camera; if c.is_empty() { "No camera found".into() } else { c } }
         ("Dock", "Glass") => if liquid() { "The Liquid glass style makes everything glass, the dock too".into() } else { "Liquid glass: the dock as a pane of glass that bends and frosts what's behind it, whatever the style".into() },
         ("Dock", "Icons") => match word(v, "dock.iconStyle", "normal").as_str() { "tinted" => "Every icon in shades of one colour, on dark tiles", "clear" => "Pale, see-through icons on clear glass tiles", "dark" => "A little dimmer, on dark tiles", _ => "As each app made them" }.into(),
         ("WorkspaceSwitch", "Feel") => if word(v, "animations.workspaceSwitch.feel", "smooth") == "bouncy" { "Goes a little past and settles back".into() } else { "Eases in and stops, no bounce".into() },
@@ -708,6 +721,45 @@ fn mini_card(p: &mut Painter, pm: Option<&mut PixmapMut>, i: usize, x: f32, y: f
     total
 }
 
+// ── Microphone & camera (Devices.qml) ──
+
+/// the microphones (id, name, the one in use) and the first camera's name, read when the page opens
+#[derive(Default, Clone)]
+pub struct Devices { asked: bool, pub mics: Vec<(String, String, bool)>, pub camera: String }
+pub static DEVICES: std::sync::Mutex<Option<Devices>> = std::sync::Mutex::new(None);
+fn devices<R>(f: impl FnOnce(&mut Devices) -> R) -> R { let mut g = DEVICES.lock().unwrap_or_else(|e| e.into_inner()); f(g.get_or_insert_with(Devices::default)) }
+pub fn devices_load() {
+    std::thread::spawn(|| {
+        let out = std::process::Command::new("wpctl").arg("status").output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+        let mut mics = Vec::new();
+        let (mut audio, mut inside) = (false, false);
+        for l in out.lines() {
+            if l.starts_with("Audio") { audio = true; continue; }
+            if l.starts_with("Video") || l.starts_with("Settings") { audio = false; }
+            if !audio { continue; }
+            if l.contains("Sources:") { inside = true; continue; }
+            if inside {
+                let t = l.trim_start_matches(|c: char| c == '│' || c == '├' || c == '└' || c == '─' || c.is_whitespace());
+                let (star, t) = match t.strip_prefix('*') { Some(r) => (true, r.trim_start()), None => (false, t) };
+                let Some((id, rest)) = t.split_once('.') else { inside = false; continue };
+                if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) { inside = false; continue; }
+                let name = rest.split('[').next().unwrap_or("").trim().to_string();
+                if !name.is_empty() { mics.push((id.to_string(), name, star)); }
+            }
+        }
+        // (no star: the one PipeWire uses by default)
+        if !mics.iter().any(|m| m.2) {
+            let def = std::process::Command::new("wpctl").args(["inspect", "@DEFAULT_AUDIO_SOURCE@"]).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+            let id = def.lines().next().and_then(|l| l.trim().strip_prefix("id ")).and_then(|r| r.split(',').next()).unwrap_or("").to_string();
+            for m in &mut mics { m.2 = m.0 == id; }
+        }
+        let camera = std::fs::read_dir("/sys/class/video4linux").into_iter().flatten().flatten().filter_map(|e| std::fs::read_to_string(e.path().join("name")).ok()).map(|n| n.trim().to_string()).find(|n| !n.is_empty()).unwrap_or_default();
+        devices(|d| { d.mics = mics; d.camera = camera; });
+        redraw();
+    });
+}
+fn devices_now() -> Devices { if !devices(|d| std::mem::replace(&mut d.asked, true)) { devices_load(); } devices(|d| d.clone()) }
+
 // ── Wallpaper (Wallpaper.qml) ──
 
 /// the screens: (name, width, height), set by the shell as it draws Settings
@@ -1061,6 +1113,26 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                 p.text_k(pm, "A live preview: it changes as you change the settings below", (cx + 20.0) * s, (cy + close_h + 6.0 + 7.0) * s, 10.0 * s, sub, 0);
             }
             return Some(total);
+        }
+        // the microphones, to pick the one in use
+        "dev:mics" => {
+            let d = devices_now();
+            if d.mics.is_empty() { return Some(0.0); }
+            let mut pm = pm;
+            let (_, high, highest, text, sub, accent) = tones(p);
+            let acc_box = p.colors.m("primary_container", (60, 60, 80), 1.0);
+            for (i, (id, name, on_)) in d.mics.iter().enumerate() {
+                let yy = y + i as f32 * 56.0;
+                let hit = Hit::Set("dev:mic", crate::prefs::intern(id));
+                if let Some(pm) = pm.as_deref_mut() {
+                    let hov = st.hover.as_ref() == Some(&hit);
+                    Painter::pill(pm, x * s, yy * s, w * s, 48.0 * s, 10.0 * s, if *on_ { acc_box } else if hov { highest } else { high });
+                    crate::cc::glyph_f(p, pm, if *on_ { "radio_button_checked" } else { "radio_button_unchecked" }, x + 16.0 + 9.5, yy + 24.0, 19.0, if *on_ { accent } else { sub }, s, false);
+                    p.text_k(pm, name, (x + 16.0 + 19.0 + 10.0) * s, (yy + 24.0) * s, 13.0 * s, text, if *on_ { 5 } else { 0 });
+                }
+                hits.push((x, yy, w, 48.0, hit));
+            }
+            return Some(d.mics.len() as f32 * 56.0 - 8.0);
         }
         k if k.starts_with("mini:card:") => { let i: usize = k[10..].parse().unwrap_or(0); return Some(mini_card(p, pm, i, x, y, w, s, st, hits)); }
         // a paragraph in quiet type across the page (what a page is about)

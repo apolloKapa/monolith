@@ -9,11 +9,11 @@ pub static ORDER: &[(&str, &[&str])] = &[
     ("Apps", &["Apps in the launcher"]),
     ("BarLayout", &["Desktop mode is on", "#Style and place", "Position", "#When it shows", "When it shows", "#Size and spacing", "Space from the edge", "Border width", "Border's inside corners", "Frame outline", "Outline width", "Height", "Length", "Share of the screen", "Length in pixels", "At least this long", "#Look", "Bar opacity", "Modules on their own pills", "Space between modules", "Space between left, middle and right", "Screens with a bar", "Seconds", "Hours over minutes", "12-hour time", "Date", "Date layout", "Day of the week", "Switching animation", "Space between them", "Look", "Bars", "Width", "Height", "Gap between bars", "Grows from", "Bar ends", "How tall loud parts get", "Height when silent", "Movement", "Fade towards the edges", "Quiet bars are dimmer", "Colour", "Blend into", "Show with nothing playing", "What it hears", "System stats", "A click opens", "Now playing peek", "Volume number"]),
     ("Capture", &["Save and copy as soon as you let go", "Screenshot folder", "Preview after a shot", "Preview corner", "Preview stays for", "Copy when saving", "File type", "Quality", "Editor", "Tools in the capture menu", "Delay in the Capture page", "Text languages", "Recordings", "Keybinds", "In the capture menu"]),
-    ("Colours", &["Dark or light apps", "Reapply colours"]),
+    ("Colours", &["Kitty", "GTK apps", "Qt apps", "Dark or light apps", "Reapply colours"]),
     ("DefaultApps", &["@text:The app that opens each kind of file or link, for every app and the file manager. Only apps that say they can open it are listed.", "Web browser", "File manager", "Text editor", "Video player", "Music player", "Image viewer", "PDF viewer", "Email", "Archive manager"]),
     ("DesktopMode", &["Desktop mode", "Where the taskbar goes", "Apps on the taskbar", "Start button", "Taskbar size", "Windows float", "Remembered window sizes", "Title bars", "Title bars on every window", "Double-click speed", "No title bar for", "Minimising", "Your bar and dock"]),
     ("Desktop", &["Desktop widgets", "GitHub widget", "Picture widget's picture", "Shadows under widgets", "From a keybind"]),
-    ("Devices", &["@small:Microphone", "Microphone level", "@small:Camera", "Look through the camera"]),
+    ("Devices", &["@small:Microphone", "Microphone level", "@dev:mics", "@small:Camera", "Look through the camera"]),
     ("Display", &["Arrangement", "Display", "Resolution", "Refresh rate", "Scale", "HDMI scaling", "Mirror"]),
     ("Dock", &["Desktop mode is on", "#Where it sits", "Dock", "Position", "=dock.margin", "#When it shows", "When it shows", "Hides after", "Keep windows clear of it", "Above fullscreen apps", "#Apps", "Open apps that aren't pinned", "Unpinned open apps", "Open apps only on their screen", "Most apps shown", "Edit the dock", "Pinned apps", "#Size and look", "Size", "Space between apps", "Magnify on hover", "Open-window dots", "Glass", "Icons", "Tint colour", "Dock opacity", "Outline", "Its own roundness"]),
     ("Effects", &["#See-through panels", "Transparency", "Panel opacity", "Blur behind panels", "Blur over fullscreen apps", "Blur strength", "#Finishes", "Material", "Texture", "Film grain", "Edge light", "#Shadows", "Shadows", "Strength", "Softness", "Distance", "Direction", "Colour"]),
@@ -122,6 +122,7 @@ pub static NODEF: &[&str] = &["bar.clock.date", "bar.clock.dateLayout", "bar.clo
 
 /// A row's one button as the old page had it: (page, title, its words, its icon, in the accent).
 pub static BTNS: &[(&str, &str, &str, &str, bool)] = &[
+    ("Devices", "Look through the camera", "Show", "", true),
     ("About", "Welcome tour", "Show it", "", false),
     ("About", "Keybinds", "Open", "", false),
     ("Apps", "Apps in the launcher", "Show all", "", false),

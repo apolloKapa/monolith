@@ -165,7 +165,6 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "General", key: "weather.interval", def: Lit::N(20.0), icon: "update", title: "Weather refresh", desc: "How often the weather is fetched", ctl: Ctl::Number { from: 1.0, to: 60.0, step: 1.0, scale: 1.0, unit: "min", zero: "" }, show: Show::Always },
     Row { page: "General", key: "general.avatar", def: Lit::S(""), icon: "account_circle", title: "Your picture", desc: "On the lock screen. An image file", ctl: Ctl::Field { placeholder: "~/.face" }, show: Show::Always },
     Row { page: "Desktop", key: "widgets.github.user", def: Lit::S(""), icon: "commit", title: "GitHub widget", desc: "Whose contributions it shows (a GitHub username)", ctl: Ctl::Field { placeholder: "your GitHub name" }, show: Show::Always },
-    Row { page: "Desktop", key: "widgets.imagePath", def: Lit::S(""), icon: "image", title: "Picture widget's picture", desc: "A picture file", ctl: Ctl::Field { placeholder: "~/Pictures/photo.jpg" }, show: Show::Always },
     Row { page: "Desktop", key: "widgets.shadow", def: Lit::S("off"), icon: "shadow", title: "Widget shadows", desc: "", ctl: Ctl::Choice(&[(Lit::S("off"), "Off"), (Lit::S("soft"), "Soft"), (Lit::S("strong"), "Strong")]), show: Show::Always },
     Row { page: "DesktopMode", key: "", def: Lit::Null, icon: "aspect_ratio", title: "Remembered window sizes", desc: "Each app opens at the size you last gave it", ctl: Ctl::Button { label: "Forget them", act: "desktop.sizes.reset" }, show: Show::Always },
     Row { page: "About", key: "experimental.enabled", def: Lit::B(false), icon: "science", title: "Experimental features", desc: "Things still being made, like Desktop mode", ctl: Ctl::Toggle, show: Show::Always },
@@ -221,8 +220,8 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Styles", key: "theme.style", def: Lit::S("material"), icon: "style", title: "The shell's look", desc: "", ctl: Ctl::Info, show: Show::Always },
     Row { page: "Styles", key: "look:themefilter", def: Lit::S(""), icon: "", title: "", desc: "", ctl: Ctl::Field { placeholder: "Find a colour theme" }, show: Show::Always },
     Row { page: "Colours", key: "apps.kitty", def: Lit::B(false), icon: "terminal", title: "Kitty", desc: "The terminal's background, text and 16 colours (open windows change at once)", ctl: Ctl::Toggle, show: Show::Always },
-    Row { page: "Colours", key: "apps.gtk", def: Lit::B(false), icon: "web_asset", title: "GTK apps", desc: "GTK 3 and GTK 4 / libadwaita apps: accent, window and card colours", ctl: Ctl::Toggle, show: Show::Always },
-    Row { page: "Colours", key: "apps.qt", def: Lit::B(false), icon: "widgets", title: "Qt apps", desc: "Qt apps through qt6ct and qt5ct", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Colours", key: "apps.gtk", def: Lit::B(false), icon: "web_asset", title: "GTK apps", desc: "GTK 3 and GTK 4 / libadwaita apps: accent, window and card colours (apps pick it up when they open)", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Colours", key: "apps.qt", def: Lit::B(false), icon: "widgets", title: "Qt apps", desc: "Qt apps through qt6ct and qt5ct (needs QT_QPA_PLATFORMTHEME=qt6ct, which Monolith's niri config sets)", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "DefaultApps", key: "defapp:browser", def: Lit::S(""), icon: "language", title: "Web browser", desc: "Links and web pages", ctl: Ctl::DynChoice("defapp:browser"), show: Show::Always },
     Row { page: "DefaultApps", key: "defapp:files", def: Lit::S(""), icon: "folder_open", title: "File manager", desc: "Folders, and \"Show in folder\"", ctl: Ctl::DynChoice("defapp:files"), show: Show::Always },
     Row { page: "DefaultApps", key: "defapp:editor", def: Lit::S(""), icon: "edit_note", title: "Text editor", desc: "Plain text, notes, logs, scripts and settings files", ctl: Ctl::DynChoice("defapp:editor"), show: Show::Always },
@@ -537,6 +536,12 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
         return out;
     }
     if page == "Animations" { return crate::pages::anim_rows(); }
+    if page == "Desktop" {
+        let set = !load()["widgets"]["imagePath"].as_str().unwrap_or("").is_empty();
+        let mut b = vec![Btn { label: "Choose…", icon: "folder_open", act: "widgets.pickimage", primary: true, danger: false }];
+        if set { b.push(Btn { label: "Clear", icon: "", act: "widgets.clearimage", primary: false, danger: false }); }
+        return vec![intern_row(Row { page: "Desktop", key: "widgets.imagePath", def: Lit::S(""), icon: "image", title: "Picture widget's picture", desc: "", ctl: Ctl::Buttons(intern_btns(b)), show: Show::Always })];
+    }
     if page == "Dock" {
         // (how far from its edge: named for the edge it's on)
         let side = load()["dock"]["position"].as_str().unwrap_or("bottom").to_string();
@@ -656,10 +661,6 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
         rest.insert(0, (String::new(), "Pick one…".to_string()));
         defapps().insert("startup-add".into(), (String::new(), intern_opts(rest)));
         out.push(intern_row(Row { page: "Software", key: "startup-add", def: Lit::S(""), icon: "add_circle", title: "Start an app when you log in", desc: "", ctl: Ctl::DynChoice("startup-add"), show: Show::Always }));
-        // (package cleanup: each check that applies here, what it found, and cleaning it in a terminal that asks)
-        for (id, title, found) in cleanup().lock().unwrap_or_else(|e| e.into_inner()).iter() {
-            out.push(intern_row(Row { page: "Software", key: "", def: Lit::Null, icon: "cleaning_services", title: intern(title), desc: intern(found), ctl: Ctl::Button { label: "Clean", act: intern(&format!("cleanup:{id}")) }, show: Show::Always }));
-        }
         return out;
     }
     if page != "Display" { return Vec::new(); }
@@ -1687,6 +1688,9 @@ fn row_changed(v: &Value, r: &Row) -> bool {
     if r.title == "The shell's look" { return !get(v, "theme.style").is_null() || !get(v, "theme.palette").is_null(); }
     if r.key == "menu:anim" { return !get(v, "theme.menuAnim").is_null(); }
     if r.key == "theme.palette" { return !get(v, "theme.palette").is_null(); }
+    if r.key == "widgets.imagePath" { return get(v, "widgets.imagePath").as_str().is_some_and(|x| !x.is_empty()); }
+    // (rows the old pages built from a list had no dot)
+    if r.key.starts_with("apps.") || r.key.starts_with("osd.show.") { return false; }
     if r.key.is_empty() || r.key.contains(':') || r.key.starts_with("niri") || matches!(r.ctl, Ctl::Button { .. } | Ctl::Buttons(_) | Ctl::Info | Ctl::Head | Ctl::Keybind | Ctl::Arrange | Ctl::Custom(_)) { return false; }
     // (settings Settings keeps for itself, and ones other things answer for)
     if matches!(r.key, "profile.withWallpaper" | "lock.now" | "notifications.dnd" | "nightlight.enabled") { return false; }
@@ -2251,7 +2255,9 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     let editing = st.editing.as_ref().filter(|(j, _)| *j == i).map(|(_, t)| t.clone());
                     let fk = st.motion.to(id("fld", rid), editing.is_some() as u8 as f32, 160.0, OUT_CUBIC);
                     boxed(&mut pm, cx, mid - 20.0, fw, 40.0, 10.0, container, ow + (2.0 - ow) * fk, lerp(oc, accent, fk), s);
-                    let shown_t = editing.clone().unwrap_or_else(|| val.as_str().unwrap_or("").to_string());
+                    // (a folder under your home: shown from ~, as the pages did)
+                    let home = std::env::var("HOME").unwrap_or_default();
+                    let shown_t = editing.clone().unwrap_or_else(|| { let t = val.as_str().unwrap_or("").to_string(); if !home.is_empty() && t.starts_with(&format!("{home}/")) { format!("~{}", &t[home.len()..]) } else { t } });
                     let empty = shown_t.is_empty();
                     let (mut t, col, px) = if empty { (placeholder.to_string(), sub, 11.0) } else { (shown_t, text, 12.0) };
                     // (longer than the box: its end, which is where you type)

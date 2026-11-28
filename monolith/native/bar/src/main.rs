@@ -4772,6 +4772,13 @@ impl App {
                     return;
                 }
                 if key == "weather:city" { if let Some(q) = value.as_str() { self.find_place(Some(q.to_string())); } return; }
+                // (Microphone & camera: the microphone to use, picked from the list)
+                if key == "dev:mic" {
+                    if let Some(id) = value.as_str().filter(|i| !i.is_empty() && i.chars().all(|c| c.is_ascii_digit())) { let _ = std::process::Command::new("wpctl").args(["set-default", id]).status(); }
+                    pages::devices_load();
+                    self.draw_settings();
+                    return;
+                }
                 // (a mini bar's modules: one added, taken out or moved along, from its card's chips)
                 if key == "mini:mod" {
                     let t = value.as_str().unwrap_or("").to_string();
@@ -4903,6 +4910,16 @@ impl App {
                 let out = self.settings_win.as_ref().map(|w| w.p.output.clone());
                 match a {
                     "updates.check" => self.updates.check_now(),
+                    "widgets.clearimage" => { self.settings_do(prefs::Do::Unset("widgets.imagePath")); return; }
+                    "widgets.pickimage" => {
+                        // (a picture chosen in the file dialog, on a thread: the page shows it once it's set)
+                        std::thread::spawn(|| {
+                            let home = std::env::var("HOME").unwrap_or_default();
+                            let Ok(o) = std::process::Command::new("zenity").args(["--file-selection", "--title=Choose a picture for the picture widget", &format!("--filename={home}/Pictures/"), "--file-filter=Pictures | *.png *.jpg *.jpeg *.webp *.gif *.bmp *.PNG *.JPG *.JPEG"]).output() else { return };
+                            let f = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                            if !f.is_empty() { settings::write("widgets.imagePath", f.into()); pages::redraw(); }
+                        });
+                    }
                     "bar.style.reset" => { self.settings_do(prefs::Do::Unset("bar.shape")); self.settings_do(prefs::Do::Unset("bar.style")); return; }
                     "palette:wallpaper" => { self.settings_do(prefs::Do::Write("theme.palette", "wallpaper".into())); return; }
                     "palette:style" => { self.settings_do(prefs::Do::Write("theme.palette", "style".into())); return; }
