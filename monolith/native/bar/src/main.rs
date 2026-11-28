@@ -555,7 +555,10 @@ fn notify_missing(what: &str) {
 }
 
 /// the bell's list, open (over the bell; scrolled `scroll`)
-struct NoteListWin { p: Panel, hits: Vec<(f32, f32, f32, f32, notelist::Hit)>, hover: Option<notelist::Hit>, scroll: f32 }
+struct NoteListWin { p: Panel, hits: Vec<(f32, f32, f32, f32, notelist::Hit)>, hover: Option<notelist::Hit>, scroll: f32,
+    /// where it sits on its screen: its left, how far from its edge, and whether that's the top
+    /// (its cards are thrown from there); the card's height as drawn in its surface, and from where
+    left: i32, gap: i32, top: bool, shown: (f32, f32) }
 
 /// the speaker's drop-down, open (its data read while it is)
 struct SoundWin { p: Panel, hits: Vec<(f32, f32, f32, f32, sound::Hit)>, hover: Option<sound::Hit>, drag: Option<(sound::Level, f32)>, expanded: bool, last_set: Instant, feed: Arc<AtomicBool>, data: sound::Data }
@@ -570,7 +573,9 @@ struct ThrowWin { output: wl_output::WlOutput, layer: LayerSurface, pool: SlotPo
     cards: Vec<thrown::Card>, last: Instant, frame_asked: bool, prev: Option<(i32, i32, i32, i32)> }
 /// a press on a popup: a click if let go in place, a swipe once it's moved sideways (its speed kept,
 /// px/ms, for the flick)
-struct PopPress { id: u32, act: Option<String>, x0: f64, last_x: f64, last_t: Instant, speed: f64, dragging: bool }
+struct PopPress { id: u32, act: Option<String>, x0: f64, last_x: f64, last_t: Instant, speed: f64, dragging: bool,
+    /// on a card in the notifications' list (what a click there does), not a popup
+    list: Option<notelist::Hit> }
 
 struct Popups {
     output: wl_output::WlOutput,
@@ -3706,7 +3711,13 @@ impl App {
         let h = notelist::height(&mut self.painter, &hs);
         self.close_sys(); self.close_sound();
         let p = self.drop_panel(output, bell_x, "monolith-native-notifications-list", (notelist::W, h));
-        self.notelist = Some(NoteListWin { p, hits: Vec::new(), hover: None, scroll: 0.0 });
+        // (as drop_panel placed it)
+        let screen = self.bars.iter().find(|b| &b.output == output).map(|b| b.wall.size).unwrap_or((1920, 1080));
+        let left = (bell_x - notelist::W as f64 / 2.0).clamp(12.0, (screen.0 as f64 - notelist::W as f64 - 12.0).max(12.0)) as i32;
+        let top = self.island.as_ref().is_some_and(|s| !s.bottom);
+        let gap = self.island.as_ref().map_or(desk::H as i32 + desk::DOCK_MARGIN, |s| s.reserve()) + 4;
+        notelist::reset();
+        self.notelist = Some(NoteListWin { p, hits: Vec::new(), hover: None, scroll: 0.0, left, gap, top, shown: (h as f32, 0.0) });
     }
 
     fn close_notes(&mut self) {
@@ -3724,14 +3735,18 @@ impl App {
         if !n.p.configured { return; }
         let progress = n.p.progress(hub::OPEN_MS, hub::CLOSE_MS);
         if n.p.closing.is_some() && progress <= 0.0 { n.p.gone(); self.notelist = None; return; }
-        // (one came or went: the list grows or shrinks first, drawn once it has)
-        if want != n.p.size.1 {
-            n.p.size.1 = want;
+        // (one came or went: the list grows first, drawn once it has; shorter only once everything
+        // on it has settled, its card easing to its new height meanwhile)
+        let (ph, busy) = notelist::tick(want as f32, &hs);
+        let surf = if busy { want.max(n.p.size.1) } else { want };
+        if surf != n.p.size.1 {
+            n.p.size.1 = surf;
             n.p.configured = false;
-            n.p.layer.set_size(notelist::W, want);
+            n.p.layer.set_size(notelist::W, surf);
             n.p.layer.commit();
             return;
         }
+        let want = surf;
         n.scroll = n.scroll.min(max);
         let sc = n.p.scale;
         let (w, h) = (notelist::W as i32 * sc, want as i32 * sc);
@@ -3745,20 +3760,38 @@ impl App {
         if still_mode == draw::Still::Use { if let Some(v) = &n.p.still { draw::still_apply(v, canvas, w as u32, h as u32, progress, fade_a, fx_anim, 1.0); } } else if fading {} else {
         let progress_now = progress;
         let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
-        n.hits = notelist::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, &hs, self.dnd, n.hover.as_ref(), n.scroll);
-        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, w as u32, h as u32, progress_now, fade_a, fx_anim, 1.0); n.p.still = Some(v); n.p.fade.reset(); } else { n.p.still = None; if still_mode == draw::Still::Paint { n.p.more = n.p.fade.present(canvas, w as usize, n.p.timing.0 > 0.0 && self.snap_at.elapsed() > Duration::from_millis(150), draw::fade_ms()); } }
+        // (its card as tall as it is now, at the edge the surface hangs from)
+        let ph_px = ((ph * sc as f32).round() as i32).clamp(1, h);
+        let oy_px = if n.top { 0 } else { h - ph_px };
+        canvas.fill(0);
+        let oy = oy_px as f32 / sc as f32;
+        n.shown = (ph_px as f32 / sc as f32, oy);
+        n.hits = notelist::paint(&mut self.painter, &mut canvas[(oy_px * w * 4) as usize..((oy_px + ph_px) * w * 4) as usize], w as u32, ph_px as u32, sc as f32, progress, &hs, self.dnd, n.hover.as_ref(), n.scroll)
+            .into_iter().map(|(x, y, ww, hh, hit)| (x, y + oy, ww, hh, hit)).collect();
+        // (the blur behind it follows the card while it's not as tall as its surface)
+        if ph_px != h && progress >= 0.999 {
+            if let (Some(b), Ok(region)) = (&n.p.blur, Region::new(&self.compositor)) {
+                let r = draw::corner_now(n.p.blur_r as f32, notelist::W as f32, ph).round() as i32;
+                for (x, y, ww, hh) in hub::blur_rects(notelist::W as i32, ph.round() as i32, r) { region.add(x, oy.round() as i32 + y, ww, hh); }
+                b.set_blur_region(Some(region.wl_region()));
+                n.p.blur_state = 1;
+            }
+        }
+        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, w as u32, h as u32, progress_now, fade_a, fx_anim, 1.0); n.p.still = Some(v); n.p.fade.reset(); } else { n.p.still = None; n.p.fade.reset(); }
         }
         let s = n.p.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, h);
-        if n.p.more || n.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        // (cards still moving, or the surface taller than it needs to be now: a frame more)
+        let settle = notelist::moving() || notelist::height(&mut self.painter, &hs) != n.p.size.1;
+        if n.p.more || n.p.closing.is_some() || progress < 1.0 || settle { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         if buffer.attach_to(s).is_ok() { n.p.layer.commit(); }
     }
 
     fn press_notes(&mut self, hit: notelist::Hit) {
         match hit {
             notelist::Hit::Dnd => { let on = !self.dnd; self.set_dnd(on); settings::write("notifications.dnd", on.into()); }
-            notelist::Hit::Clear => { self.history.clear(); }
+            notelist::Hit::Clear => { self.clear_notes(); return; }
             notelist::Hit::Close(id) => { self.history.retain(|n| n.id != id); self.drop_note(id, 2); }
             notelist::Hit::Card(id) => {
                 let has_default = self.history.iter().find(|n| n.id == id).is_some_and(|n| n.actions.iter().any(|a| a.0 == "default"));
@@ -6410,11 +6443,13 @@ impl App {
         let ms = now.duration_since(pp.last_t).as_secs_f64() * 1000.0;
         if ms > 0.0 { pp.speed = (x - pp.last_x) / ms; }
         pp.last_x = x; pp.last_t = now;
-        let (id, dx) = (pp.id, (x - pp.x0) as f32);
+        let (id, dx, list) = (pp.id, (x - pp.x0) as f32, pp.list.is_some());
         if !pp.dragging {
             if dx.abs() <= 8.0 { return; }
             pp.dragging = true;
-            if draw::anim_speed() > 0.0 { self.throw_start(id); }
+            if draw::anim_speed() > 0.0 {
+                if let Some((output, scale, card)) = if list { self.list_card(id) } else { self.popup_card(id) } { self.throw_add(output, scale, card); }
+            }
         }
         if let Some(t) = &mut self.thrown {
             if let Some(c) = t.cards.iter_mut().find(|c| c.id == id && c.phase == thrown::Phase::Held) { c.drag(dx); }
@@ -6422,23 +6457,43 @@ impl App {
         self.draw_thrown();
     }
 
-    /// the swipe begins: the card's picture, where it is on its screen, handed to the throw layer
-    /// (made now if it isn't there)
-    fn throw_start(&mut self, id: u32) {
-        let Some(p) = &self.popups else { return };
+    /// a popup's copy for the throw layer: its picture, where it is on its screen
+    fn popup_card(&mut self, id: u32) -> Option<(wl_output::WlOutput, i32, thrown::Card)> {
+        let p = self.popups.as_ref()?;
         let (output, scale) = (p.output.clone(), p.scale);
-        let Some(note) = self.notes.iter().find(|n| n.id == id).cloned() else { return };
-        let Some(y) = notify::card_y(id) else { return };
-        let (sw, _) = self.outputs.info(&output).and_then(|i| i.logical_size).map(|(w, h)| (w as f32, h as f32)).unwrap_or((1920.0, 1080.0));
+        let note = self.notes.iter().find(|n| n.id == id).cloned()?;
+        let y = notify::card_y(id)?;
+        let sw = self.outputs.info(&output).and_then(|i| i.logical_size).map_or(1920.0, |(w, _)| w as f32);
         let ch = notify::card_height(&mut self.painter, &note, notify::W as f32, true);
         let s = scale as f32;
-        let Some(mut pic) = tiny_skia::Pixmap::new((notify::W as f32 * s).ceil() as u32, (ch * s).ceil() as u32 + 2) else { return };
+        let mut pic = tiny_skia::Pixmap::new((notify::W as f32 * s).ceil() as u32, (ch * s).ceil() as u32 + 2)?;
         notify::draw_card(&mut self.painter, &mut pic.as_mut(), &note, 0.0, 0.0, notify::W as f32, ch, s, true, false);
         // (the popups sit 12 in from the right, their first card 16 down)
-        let card = thrown::Card::new(id, pic, notify::W as f32, ch, (sw - 12.0 - notify::W as f32, 16.0 + y));
+        Some((output, scale, thrown::Card::new(id, pic, notify::W as f32, ch, (sw - 12.0 - notify::W as f32, 16.0 + y))))
+    }
+
+    /// the same for a card in the notifications' list (one that shows)
+    fn list_card(&mut self, id: u32) -> Option<(wl_output::WlOutput, i32, thrown::Card)> {
+        let n = self.notelist.as_ref()?;
+        let (output, scale) = (n.p.output.clone(), n.p.scale);
+        let (rx, ry, rw, rh) = notelist::rect_of(id)?;
+        let note = self.history.iter().find(|h| h.id == id).cloned()?;
+        let sh = self.outputs.info(&output).and_then(|i| i.logical_size).map_or(1080.0, |(_, h)| h as f32);
+        let surf_y = if n.top { n.gap as f32 } else { sh - n.gap as f32 - n.p.size.1 as f32 };
+        let home = (n.left as f32 + rx, surf_y + n.shown.1 + ry);
+        let s = scale as f32;
+        let mut pic = tiny_skia::Pixmap::new((rw * s).ceil() as u32, (rh * s).ceil() as u32 + 2)?;
+        notify::draw_card(&mut self.painter, &mut pic.as_mut(), &note, 0.0, 0.0, rw, rh, s, false, false);
+        let mut card = thrown::Card::new(id, pic, rw, rh, home);
+        card.from_list = true;
+        Some((output, scale, card))
+    }
+
+    /// a card onto the throw layer (made now if it isn't there)
+    fn throw_add(&mut self, output: wl_output::WlOutput, scale: i32, card: thrown::Card) {
         if self.thrown.as_ref().is_some_and(|t| t.output != output) { self.thrown = None; }
         match &mut self.thrown {
-            Some(t) => { t.cards.retain(|c| c.id != id); t.cards.push(card); }
+            Some(t) => { let (id, list) = (card.id, card.from_list); t.cards.retain(|c| !(c.id == id && c.from_list == list && c.hanging())); t.cards.push(card); }
             None => {
                 let qh = self.qh.clone();
                 let surface = self.compositor.create_surface(&qh);
@@ -6455,15 +6510,58 @@ impl App {
         }
     }
 
+    /// Clear: every notification gone. With animations on, the cards that show (in the list, and
+    /// the popups) are thrown all over first, each its own way; the real ones go a moment later,
+    /// once the copies are up
+    fn clear_notes(&mut self) {
+        sounds::play("dismiss");
+        let mut n = 0;
+        if draw::anim_speed() > 0.0 {
+            let mode = Self::throw_mode();
+            let mut seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.subsec_nanos() as u64) | 1;
+            let mut rnd = move || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed % 10_000) as f32 / 10_000.0 };
+            let list: Vec<u32> = notelist::shown().into_iter().map(|r| r.0).collect();
+            let pops: Vec<u32> = self.notes.iter().filter(|o| !notify::leaving(o.id)).map(|o| o.id).collect();
+            for (id, from_list) in list.into_iter().map(|i| (i, true)).chain(pops.into_iter().map(|i| (i, false))) {
+                let Some((output, scale, mut card)) = (if from_list { self.list_card(id) } else { self.popup_card(id) }) else { continue };
+                // (falling: tossed up and to a side, spinning; sliding: off to a side)
+                let dir = if rnd() < 0.5 { -1.0 } else { 1.0 };
+                let vx = dir * if mode == "fall" { 300.0 + rnd() * 1700.0 } else { 1100.0 + rnd() * 1600.0 };
+                let vy = -(500.0 + rnd() * 1100.0);
+                card.scattered = true;
+                card.let_go(vx, vy, mode);
+                self.throw_add(output, scale, card);
+                n += 1;
+            }
+        }
+        if n == 0 { self.clear_now(); return; }
+        self.draw_thrown();
+        let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(260)), |_, _, app: &mut App| { app.clear_now(); TimeoutAction::Drop });
+    }
+
+    fn clear_now(&mut self) {
+        for h in &self.history { notelist::taken(h.id); }
+        for o in &self.notes { notelist::taken(o.id); if let Some(b) = &self.bus { notify::closed(b, o.id, 2); } }
+        self.history.clear();
+        self.notes.clear();
+        self.draw_popups();
+        self.draw_notes();
+        self.draw_hub();
+        self.draw_widgets();
+        self.refresh();
+    }
+
     /// the popup let go: a click where it wasn't moved; swiped far or fast enough it's thrown (and
     /// its notification dismissed for good), else it springs back
     fn pop_release(&mut self) {
         let Some(pp) = self.pop_press.take() else { return };
-        if !pp.dragging { self.press_popup(pp.id, pp.act); return; }
+        let list = pp.list.is_some();
+        if !pp.dragging { match pp.list { Some(h) => self.press_notes(h), None => self.press_popup(pp.id, pp.act) } return; }
         let dx = (pp.last_x - pp.x0) as f32;
         // (a hand that stopped before letting go isn't flicking)
         let speed = if pp.last_t.elapsed() > Duration::from_millis(90) { 0.0 } else { pp.speed as f32 };
-        let go = dx.abs() > notify::W as f32 / 3.0 || speed.abs() > 1.2;
+        let card_w = self.thrown.as_ref().and_then(|t| t.cards.iter().find(|c| c.id == pp.id && c.phase == thrown::Phase::Held)).map_or(notify::W as f32, |c| c.w);
+        let go = dx.abs() > card_w / 3.0 || speed.abs() > 1.2;
         let dir = if dx != 0.0 { dx.signum() } else if speed != 0.0 { speed.signum() } else { 1.0 };
         let mode = Self::throw_mode();
         let held = self.thrown.as_mut().and_then(|t| t.cards.iter_mut().find(|c| c.id == pp.id && c.phase == thrown::Phase::Held));
@@ -6472,11 +6570,12 @@ impl App {
                 let fast = speed.abs() * 1000.0;
                 let vx = dir * if mode == "fall" { fast.clamp(380.0, 2600.0) } else { fast.clamp(1100.0, 3200.0) };
                 c.let_go(vx, -520.0, mode);
+                if list { notelist::taken(pp.id); }
                 self.note_thrown(pp.id);
             }
             Some(c) => c.spring_back(),
             // (no copy: animations off, or it couldn't be made)
-            None => if go { self.drop_note(pp.id, 2); },
+            None => if go { if list { self.press_notes(notelist::Hit::Close(pp.id)); } else { self.drop_note(pp.id, 2); } },
         }
         self.draw_thrown();
     }
@@ -6489,6 +6588,7 @@ impl App {
         notify::forget(id);
         self.history.retain(|n| n.id != id);
         self.draw_popups();
+        self.draw_notes();
         self.draw_hub();
         self.draw_widgets();
         self.refresh();
@@ -6504,7 +6604,10 @@ impl App {
         let screen = (t.size.0 as f32, t.size.1 as f32);
         let (scale, fx_ms) = (draw::anim_scale(), draw::look().fx_out);
         // (a card held whose notification went meanwhile: it fades away where it is)
-        for c in &mut t.cards { if c.hanging() && (!self.notes.iter().any(|n| n.id == c.id) || notify::leaving(c.id)) { c.drop_now(); } }
+        for c in &mut t.cards {
+            let there = if c.from_list { self.history.iter().any(|n| n.id == c.id) } else { self.notes.iter().any(|n| n.id == c.id) && !notify::leaving(c.id) };
+            if c.hanging() && !there { c.drop_now(); }
+        }
         let mut home: Vec<u32> = Vec::new();
         let mut hide: Vec<u32> = Vec::new();
         t.cards.retain_mut(|c| match c.step(dt, screen, scale, fx_ms) {
@@ -6524,7 +6627,7 @@ impl App {
                 touched = Some(match touched { Some(a) => { let (x0, y0) = (a.0.min(b.0), a.1.min(b.1)); (x0, y0, (a.0 + a.2).max(b.0 + b.2) - x0, (a.1 + a.3).max(b.1 + b.3) - y0) } None => b });
                 c.frames += 1;
                 // (its copy is on screen: the real card hides now, no gap between the two)
-                if c.frames == 2 && c.hanging() { hide.push(c.id); }
+                if c.frames == 2 && (c.hanging() || c.scattered) { hide.push(c.id); }
             }
         }
         let s = t.layer.wl_surface();
@@ -6538,9 +6641,10 @@ impl App {
         // (nothing left on it: the layer goes, a full screen of buffers isn't kept for nothing)
         if !more { self.thrown = None; }
         if !home.is_empty() || !hide.is_empty() {
-            for id in home { notify::hold(id, false); }
-            for id in hide { notify::hold(id, true); }
+            for id in home { notify::hold(id, false); notelist::hold(id, false); }
+            for id in hide { notify::hold(id, true); notelist::hold(id, true); }
             self.draw_popups();
+            self.draw_notes();
         }
     }
 
@@ -7187,11 +7291,27 @@ impl PointerHandler for App {
             if on_popups {
                 match e.kind {
                     PointerEventKind::Press { button: 0x110, .. } => {
-                        if let Some((nid, act)) = self.popup_hit(x, y) { self.pop_press = Some(PopPress { id: nid, act, x0: x, last_x: x, last_t: Instant::now(), speed: 0.0, dragging: false }); }
+                        if let Some((nid, act)) = self.popup_hit(x, y) { self.pop_press = Some(PopPress { id: nid, act, x0: x, last_x: x, last_t: Instant::now(), speed: 0.0, dragging: false, list: None }); }
                         continue;
                     }
                     PointerEventKind::Motion { .. } if self.pop_press.is_some() => { self.pop_drag(x); continue; }
                     PointerEventKind::Release { button: 0x110, .. } if self.pop_press.is_some() => { self.pop_release(); continue; }
+                    _ => {}
+                }
+            }
+            // (a card in the notifications' list: the same, a click or a swipe)
+            if self.notelist.as_ref().is_some_and(|n| n.p.layer.wl_surface().id() == id && n.p.closing.is_none()) {
+                match e.kind {
+                    PointerEventKind::Press { button: 0x110, .. } => {
+                        let hit = self.notelist.as_ref().and_then(|n| n.hits.iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4.clone()));
+                        if let Some(h @ (notelist::Hit::Card(_) | notelist::Hit::Close(_) | notelist::Hit::Action(..))) = hit {
+                            let nid = match &h { notelist::Hit::Card(i) | notelist::Hit::Close(i) | notelist::Hit::Action(i, _) => *i, _ => 0 };
+                            self.pop_press = Some(PopPress { id: nid, act: None, x0: x, last_x: x, last_t: Instant::now(), speed: 0.0, dragging: false, list: Some(h) });
+                            continue;
+                        }
+                    }
+                    PointerEventKind::Motion { .. } if self.pop_press.as_ref().is_some_and(|p| p.list.is_some()) => { self.pop_drag(x); continue; }
+                    PointerEventKind::Release { button: 0x110, .. } if self.pop_press.as_ref().is_some_and(|p| p.list.is_some()) => { self.pop_release(); continue; }
                     _ => {}
                 }
             }
