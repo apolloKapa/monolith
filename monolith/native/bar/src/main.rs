@@ -11,6 +11,8 @@ mod appimages;
 mod bright;
 mod capture;
 mod pin;
+mod barclock;
+mod barpage;
 mod editor;
 mod shotprev;
 mod fx;
@@ -200,12 +202,21 @@ fn mini_specs() -> Vec<MiniSpec> {
 enum MiniKind { Workspaces, Clock, Media, Any }
 
 /// the usual three have their own drawing (measured off the shell); any other set, the bar's modules
-fn mini_kind(mods: &[String]) -> MiniKind {
+fn mini_kind(mods: &[String], sp: &island::Spec) -> MiniKind {
     let m: Vec<&str> = mods.iter().map(|s| s.as_str()).collect();
+    // (their own drawing is for the looks it was made for: lines for the workspaces, the pill clock
+    // with its seconds and its date under it, the weather with its unit and what it's like, the
+    // cover and the title. Set another way, the bar's own modules draw them, with every option)
+    let ws_plain = sp.ws_style() == "lines" && !sp.on("ws.hideEmpty", false) && sp.num("ws.gap", -1.0) < 0.0;
+    let clock_plain = sp.word("clock.theme", "digital") == "pill" && sp.on("clock.seconds", false) && sp.on("clock.date", true) && sp.word("clock.dateLayout", "stacked") == "stacked"
+        && sp.on("clock.weekday", true) && !sp.on("clock.hour12", false) && !sp.on("clock.stackTime", false);
+    let weather_plain = sp.on("weather.icon", true) && !sp.on("weather.feels", false) && sp.on("weather.unit", false) && sp.on("weather.desc", false) && sp.unit == "°C";
+    let media_plain = sp.on("media.art", true) && sp.on("media.round", true) && sp.word("media.text", "title") == "title";
     match m.as_slice() {
-        ["workspaces"] => MiniKind::Workspaces,
-        ["clock"] | ["weather", "clock"] => MiniKind::Clock,
-        ["media"] | ["media", "visualizer"] => MiniKind::Media,
+        ["workspaces"] if ws_plain => MiniKind::Workspaces,
+        ["clock"] if clock_plain => MiniKind::Clock,
+        ["weather", "clock"] if clock_plain && weather_plain => MiniKind::Clock,
+        ["media"] | ["media", "visualizer"] if media_plain => MiniKind::Media,
         _ => MiniKind::Any,
     }
 }
@@ -595,6 +606,8 @@ struct App {
     kb_on: Option<wl_surface::WlSurface>,
     /// a menu's being opened by a key (the shell's IPC), not by a click on the bar
     by_key: bool,
+    /// the wheel over the bar, gathered until it's a notch's worth
+    bar_wheel: f64,
     widedit: Option<WEditWin>,
     /// workspace switching: each screen's workspace, the wallpapers kept for it, what's playing
     ws_seen: wsfx::Seen,
@@ -902,6 +915,7 @@ fn main() {
         editor: None,
         kb_on: None,
         by_key: false,
+        bar_wheel: 0.0,
         widedit: None,
         ws_seen: Default::default(),
         ws_covers: Default::default(),
@@ -1019,6 +1033,7 @@ fn main() {
         if let channel::Event::Msg(m) = e {
             if m.art.as_deref() != app.media_art.as_ref().map(|a| a.0.as_str()) {
                 app.media_art = m.art.as_ref().and_then(|a| widgets::art(a, 240).map(|px| (a.clone(), px)));
+                island::set_art(app.media_art.as_ref().map(|a| &a.1));
             }
             // (a new song, and a lyrics widget showing: its lyrics looked for)
             let key = format!("{}\u{1}{}", m.artist, m.title);
@@ -1792,7 +1807,11 @@ impl App {
             hms, date: (d1, d2), weather: self.status.weather.clone(),
             ws: self.niri.workspaces.iter().filter(|w| w.output.as_deref() == Some(output_name)).cloned().collect(),
             title: self.niri.focused_title(), media: if self.media.title.is_empty() { String::new() } else { self.media.title.clone() }, layout: self.niri.layout(),
-            battery: None, apps: b.apps, tray: b.tray,
+            battery: battery_now(), apps: b.apps, tray: b.tray,
+            vram: if self.stats.vram_total > 0 { (self.stats.vram_used as f64 * 100.0 / self.stats.vram_total as f64).round() as u32 } else { 0 }, gtemp: self.stats.gpu_temp,
+            artist: self.media.artist.clone(), art: self.media_art.is_some(),
+            app: { let id = self.niri.apps().1.unwrap_or_default(); (self.app_names.iter().find(|(k, _)| k.eq_ignore_ascii_case(&id) || k.to_lowercase().ends_with(&format!(".{}", id.to_lowercase()))).map(|(_, n)| n.clone()).unwrap_or_else(|| id.clone()), id) },
+            bt: if self.island.as_ref().is_some_and(|sp| sp.zones.iter().flatten().chain(sp.free.iter().map(|f| &f.0)).any(|m| m == "bluetooth")) || self.mini_specs.iter().any(|m| m.modules.iter().any(|x| x == "bluetooth")) { bluetooth_now() } else { None },
         }
     }
 
@@ -1976,7 +1995,7 @@ impl App {
         }
         for m in bar.minis.iter_mut() {
             let mods = m.spec.modules.clone();
-            let kind = mini_kind(&mods);
+            let kind = mini_kind(&mods, &isl_spec);
             let want = match kind {
                 MiniKind::Workspaces => desk::ws_width(ws.len()),
                 MiniKind::Clock => desk::clock_layout(&mut self.painter, None, 1.0, hms, (&d1, &d2), if mods.iter().any(|x| x == "weather") { weather.as_ref() } else { None }),
@@ -2100,6 +2119,7 @@ impl App {
     fn show_wall(&mut self, name: &str, path: std::path::PathBuf, w: u32, h: u32, px: Vec<u8>) {
         let Some(b) = self.bars.iter_mut().find(|b| b.name == name) else { return };
         // (only the newest wish: a slower decode of an older one doesn't win)
+        if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("wall decoded {w}x{h}, surface {:?} scale {}", b.wall.size, b.scale); }
         if b.wall.path.as_ref() != Some(&path) || w != b.wall.size.0 * b.scale as u32 { return; }
         let mut pool = match SlotPool::new(px.len(), &self.shm) { Ok(p) => p, Err(_) => return };
         let Ok((buffer, canvas)) = pool.create_buffer(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Xrgb8888) else { return };
@@ -4448,6 +4468,15 @@ impl App {
                 self.draw_settings();
                 return;
             }
+            // (the bar's modules arranged: its zones, and where the free ones sit along it)
+            prefs::Do::Write("bar:zones", value) => {
+                settings::write("bar.modules", value["modules"].clone());
+                settings::write("bar.freeAt", value["freeAt"].clone());
+                if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+                self.refresh();
+                self.draw_settings();
+                return;
+            }
             // (the bar or the dock on a screen: in or out of the list of screens without it)
             prefs::Do::Write(key, value) if key.starts_with("scrbar:") || key.starts_with("scrdock:") => {
                 let (list, name) = if let Some(n) = key.strip_prefix("scrbar:") { ("bar.hiddenScreens", n) } else { ("dock.hiddenScreens", &key[8..]) };
@@ -4757,6 +4786,7 @@ impl App {
                             let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Profiles", &msg.unwrap_or_else(|e| e)]).spawn();
                         });
                     }
+                    "bar.modules.reset" => { settings::unset("bar.modules"); settings::unset("bar.freeAt"); self.refresh(); }
                     "launches.reset" => { settings::write("launches", serde_json::json!({})); }
                     "search.hidden.reset" => { settings::write("search.hidden", serde_json::json!([])); }
                     "dock.pinned.reset" => { settings::unset("dock.pinned"); (self.pinned, self.hidden_screens) = bar_settings(); self.redraw_bars(); }
@@ -5585,6 +5615,7 @@ impl LayerShellHandler for App {
         }
         if let Some(i) = self.bars.iter().position(|b| &b.wall.layer == layer) {
             let b = &mut self.bars[i];
+            if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("wall configure {:?} (was {:?}) scale {}", c.new_size, b.wall.size, b.scale); }
             if c.new_size != b.wall.size { b.wall.size = c.new_size; b.wall.path = None; }
             self.load_wall(i);
             self.place_widgets();
@@ -5878,6 +5909,8 @@ impl PointerHandler for App {
                         if let Some(h) = self.settings_hit(x, y) {
                             if let Some(w) = &mut self.settings_win { w.st.pressed = Some(h.clone()); }
                             if let (prefs::Hit::Screen(k), Some(w)) = (&h, &mut self.settings_win) { w.st.arr.grab(*k, x as f32, y as f32); self.draw_settings(); }
+                            // (a module's chip in the bar's zones: held, maybe dragged)
+                            else if let (prefs::Hit::Chip(z, k), Some(w)) = (&h, &mut self.settings_win) { barpage::zone_press(&mut w.st, *z, *k, x as f32, y as f32); self.draw_settings(); }
                             // (a number's track: held, it follows the pointer)
                             else if let (prefs::Hit::Slide(k), Some(w)) = (&h, &mut self.settings_win) {
                                 // (leaving a text box as any other click does)
@@ -5996,6 +6029,7 @@ impl PointerHandler for App {
                             Some((desk::Hit::Night, _)) => { nightlight::NightLight::toggle(); self.redraw_bars(); }
                             Some((desk::Hit::Awake, _)) => { self.awake = !self.awake; self.setup_idle(); self.redraw_bars(); }
                             Some((desk::Hit::Shuffle, _)) => { let sc: Vec<String> = self.bars.iter().map(|b| b.name.clone()).collect(); self.playlist.next_now(&sc); }
+                            Some((desk::Hit::Title, out)) => self.toggle_launcher(&out, launcher::Kind::Windows),
                             Some((desk::Hit::Keyboard, _)) => { let _ = std::process::Command::new("niri").args(["msg", "action", "switch-layout", "next"]).spawn(); }
                             Some((desk::Hit::Gaming, out)) => { if self.hub.as_ref().is_none_or(|h| h.p.closing.is_some()) { self.toggle_hub(&out); } self.hub_tab(3); }
                             // (a click beside the apps while arranging: done)
@@ -6006,6 +6040,11 @@ impl PointerHandler for App {
                 PointerEventKind::Release { button: 0x110, .. } => {
                     if let Some(w) = &mut self.settings_win { if w.st.arr.drag.is_some() { w.st.arr.drop_it(); self.draw_settings(); } }
                     if self.hub.as_ref().is_some_and(|h| h.pressed.is_some()) { if let Some(h) = &mut self.hub { h.pressed = None; } self.draw_hub(); }
+                    if self.settings_win.as_ref().is_some_and(|w| w.st.zdrag.is_some()) {
+                        let d = self.settings_win.as_mut().map(|w| barpage::zone_release(&mut w.st));
+                        if let Some(d) = d { self.settings_do(d); }
+                        self.draw_settings();
+                    }
                     if self.settings_win.as_ref().is_some_and(|w| w.st.pressed.is_some() || w.st.slide.is_some()) {
                         if let Some(w) = &mut self.settings_win { w.st.pressed = None; w.st.slide = None; }
                         self.draw_settings();
@@ -6099,6 +6138,8 @@ impl PointerHandler for App {
                     } else if on_settings && self.settings_win.as_ref().is_some_and(|w| w.st.arr.drag.is_some()) {
                         if let Some(w) = &mut self.settings_win { w.st.arr.moved(x as f32, y as f32); }
                         self.draw_settings();
+                    } else if on_settings && self.settings_win.as_ref().is_some_and(|w| w.st.zdrag.is_some()) {
+                        if self.settings_win.as_mut().is_some_and(|w| barpage::zone_move(&mut w.st, x as f32, y as f32)) { self.draw_settings(); }
                     } else if on_settings && self.settings_win.as_ref().is_some_and(|w| w.st.slide.is_some()) {
                         let d = self.settings_win.as_mut().map(|w| { let k = w.st.slide.unwrap_or(0); w.st.slide_to(k, x as f32) });
                         if let Some(d) = d { if !matches!(d, prefs::Do::Nothing) { self.settings_do(d); self.draw_settings(); } }
@@ -6127,6 +6168,37 @@ impl PointerHandler for App {
                     if on_launcher { if let Some(l) = &mut self.launcher { l.hover = None; } self.draw_launcher(); }
                     if on_popups { if let Some(p) = &mut self.popups { p.hover = None; } self.draw_popups(); }
                     if on_settings { if let Some(w) = &mut self.settings_win { if w.st.hover.is_some() && w.st.slide.is_none() { w.st.hover = None; self.draw_settings(); } } }
+                }
+                // the wheel over the bar (or a mini bar): the next or previous workspace over the
+                // workspaces, the volume over the sound module (Bar → Workspaces / Sound: on unless switched off)
+                PointerEventKind::Axis { vertical, .. } if self.bars.iter().any(|b| b.layer.wl_surface().id() == id || b.minis.iter().any(|m| m.layer.wl_surface().id() == id)) => {
+                    let dy = if vertical.discrete != 0 { vertical.discrete as f64 * 15.0 } else { vertical.absolute };
+                    self.bar_wheel += dy;
+                    if self.bar_wheel.abs() < 15.0 { continue; }
+                    let up = self.bar_wheel < 0.0;
+                    self.bar_wheel = 0.0;
+                    let found = self.bars.iter().find_map(|b| {
+                        let hits = if b.layer.wl_surface().id() == id { &b.hits } else { &b.minis.iter().find(|m| m.layer.wl_surface().id() == id)?.hits };
+                        hits.iter().find(|(a, z, _)| x >= *a && x <= *z).map(|t| (t.2, b.name.clone()))
+                    });
+                    let sp = island::Spec::load();
+                    match found {
+                        Some((desk::Hit::Workspace(_), screen)) if sp.on("ws.scroll", true) => {
+                            let l: Vec<&niri::Workspace> = self.niri.workspaces.iter().filter(|w| w.output.as_deref() == Some(screen.as_str())).collect();
+                            if let Some(i) = l.iter().position(|w| w.active) {
+                                let to = i as i64 + if up { -1 } else { 1 };
+                                if to >= 0 && (to as usize) < l.len() { let wid = l[to as usize].id; if hypr::here() { hypr::focus_workspace(wid) } else { niri::focus_workspace(wid) } }
+                            }
+                        }
+                        Some((desk::Hit::Sound, _)) if sp.on("sound.scroll", true) => {
+                            if let Some((v, _)) = self.bottom().volume {
+                                let step = (sp.num("sound.step", 5.0) / 100.0).clamp(0.01, 0.2);
+                                let to = (((v + if up { step } else { -step }) * 100.0).round() / 100.0).clamp(0.0, 1.0);
+                                hub::act("wpctl", vec!["set-volume".into(), "@DEFAULT_AUDIO_SINK@".into(), format!("{to:.2}")]);
+                            }
+                        }
+                        _ => {}
+                    }
                 }
                 PointerEventKind::Axis { vertical, .. } if on_appimg => {
                     let dy = if vertical.absolute != 0.0 { vertical.absolute as f32 } else { vertical.discrete as f32 * 15.0 };
@@ -6255,6 +6327,48 @@ delegate_noop!(App: ExtBackgroundEffectSurfaceV1);
 delegate_noop!(App: ExtIdleNotifierV1);
 delegate_registry!(App);
 smithay_client_toolkit::delegate_dispatch2!(App);
+
+/// Bluetooth for the bar's module: on, and how many devices are connected (None: no adapter).
+/// Asked of bluetoothctl on a thread every 5 s once something wants it; the last answer meanwhile
+fn bluetooth_now() -> Option<(bool, usize)> {
+    use std::sync::{Mutex, OnceLock};
+    static LAST: Mutex<Option<(bool, usize)>> = Mutex::new(None);
+    static GOING: OnceLock<()> = OnceLock::new();
+    GOING.get_or_init(|| {
+        std::thread::spawn(|| loop {
+            let adapter = std::fs::read_dir("/sys/class/bluetooth").map(|mut d| d.next().is_some()).unwrap_or(false);
+            let run = |args: &[&str]| std::process::Command::new("timeout").arg("2").arg("bluetoothctl").args(args).stderr(std::process::Stdio::null()).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).to_string());
+            let v = if !adapter { None } else {
+                run(&["show"]).filter(|s| s.contains("Powered:")).map(|s| {
+                    let on = s.contains("Powered: yes");
+                    (on, if on { run(&["devices", "Connected"]).map_or(0, |l| l.lines().filter(|x| x.starts_with("Device ")).count()) } else { 0 })
+                })
+            };
+            *LAST.lock().unwrap_or_else(|e| e.into_inner()) = v;
+            std::thread::sleep(Duration::from_secs(5));
+        });
+    });
+    *LAST.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// the laptop's battery: how full (0..1) and whether it's charging; None without one
+fn battery_now() -> Option<(f32, bool)> {
+    use std::sync::Mutex;
+    // (read again every 20 s: asked for with every drawing of the bar)
+    static LAST: Mutex<Option<(Instant, Option<(f32, bool)>)>> = Mutex::new(None);
+    let mut g = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, v)) = g.as_ref() { if at.elapsed() < Duration::from_secs(20) { return *v; } }
+    let v = std::fs::read_dir("/sys/class/power_supply").ok().and_then(|rd| rd.flatten().find_map(|e| {
+        let p = e.path();
+        if std::fs::read_to_string(p.join("type")).ok()?.trim() != "Battery" { return None; }
+        // (a mouse's or a headset's battery isn't the laptop's)
+        if std::fs::read_to_string(p.join("scope")).is_ok_and(|s| s.trim() == "Device") { return None; }
+        let lv: f32 = std::fs::read_to_string(p.join("capacity")).ok()?.trim().parse().ok()?;
+        Some((lv / 100.0, std::fs::read_to_string(p.join("status")).is_ok_and(|s| s.trim() == "Charging")))
+    }));
+    *g = Some((Instant::now(), v));
+    v
+}
 
 /// a key typed in one of Monolith's fields: its sound (printable keys, and Backspace/Delete)
 fn key_sound(e: &KeyEvent, mods: bool) {

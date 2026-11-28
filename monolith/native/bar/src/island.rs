@@ -37,14 +37,20 @@ pub struct Spec {
     pub opacity: f32,
     pub stats: Vec<String>,
     pub hidden: Vec<String>,
+    /// the bar's settings whole: each module's own options (Settings → Bar → its modules)
+    pub opts: serde_json::Value,
+    /// "°C" or "°F" (General → Temperature units)
+    pub unit: &'static str,
 }
 
 /// Desktop mode is off: this bar is the one
 pub fn on() -> bool { crate::prefs::load()["desktop"]["enabled"].as_bool() != Some(true) }
 
 impl Spec {
-    pub fn load() -> Spec {
-        let v = crate::prefs::load();
+    pub fn load() -> Spec { Spec::of(&crate::prefs::load()) }
+
+    /// the bar's settings out of the settings file's contents
+    pub fn of(v: &serde_json::Value) -> Spec {
         let b = &v["bar"];
         let s = |k: &str, d: &str| b[k].as_str().filter(|x| !x.is_empty()).unwrap_or(d).to_string();
         let n = |k: &str, d: f64| b[k].as_f64().unwrap_or(d);
@@ -71,6 +77,8 @@ impl Spec {
             opacity: n("opacity", 1.0).clamp(0.0, 1.0) as f32,
             stats: b["stats"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_else(|| vec!["cpu".into(), "temp".into()]),
             hidden: b["hiddenScreens"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect(),
+            opts: b.clone(),
+            unit: if v["weather"]["unit"].as_str() == Some("imperial") { "°F" } else { "°C" },
             len_mode, style,
         }
     }
@@ -81,6 +89,14 @@ impl Spec {
         let want = match self.len_mode.as_str() { "px" => self.len_px, "percent" => room * self.len, _ => self.min_w.max(content) };
         want.max(content).min(room).round() as u32
     }
+
+    /// a module's option ("ws.hideEmpty", "media.maxWidth"): bar.<that>
+    pub fn opt(&self, k: &str) -> &serde_json::Value { k.split('.').fold(&self.opts, |at, part| &at[part]) }
+    pub fn on(&self, k: &str, d: bool) -> bool { self.opt(k).as_bool().unwrap_or(d) }
+    pub fn num(&self, k: &str, d: f64) -> f32 { self.opt(k).as_f64().unwrap_or(d) as f32 }
+    pub fn word(&self, k: &str, d: &str) -> String { self.opt(k).as_str().filter(|x| !x.is_empty()).unwrap_or(d).to_string() }
+    /// the workspaces' style (bar.workspaces)
+    pub fn ws_style(&self) -> String { self.word("workspaces", "pills") }
 
     /// the room it keeps from the windows
     pub fn reserve(&self) -> i32 { (self.height + self.margin) as i32 }
@@ -99,6 +115,59 @@ pub struct Data {
     pub battery: Option<(f32, bool)>,
     pub apps: Vec<crate::desk::App>,
     pub tray: usize,
+    /// the graphics memory in use (%), the graphics card's temperature
+    pub vram: u32, pub gtemp: f32,
+    /// the song's artist, whether it has a cover; the focused window's app (its name, its id)
+    pub artist: String, pub art: bool, pub app: (String, String),
+    /// Bluetooth: on, how many devices are connected (None: no adapter)
+    pub bt: Option<(bool, usize)>,
+}
+
+impl Data {
+    /// something of everything, for Settings' previews: four workspaces (the second open, the first
+    /// three with windows), a song, a battery at 72 %…
+    pub fn sample() -> Data {
+        let (hms, d1, d2) = crate::stats::clock_parts();
+        Data { cpu: 12, mem: 48, gpu: 30, temp: 52.0, notes: 2, dnd: false, net: "wifi".into(), volume: Some((0.6, false)), game: false, night: false, awake: false, hms, date: (d1, d2),
+            weather: Some(Weather { temp: 18.0, code: 2, day: true, feels: 16.0, city: String::new(), hours: Vec::new(), rain: Vec::new(), days: Vec::new() }),
+            ws: (1..=4u64).map(|i| crate::niri::Workspace { id: 1_000_000 + i, idx: i, output: None, active: i == 2, focused: i == 2, has_windows: i <= 3 }).collect(),
+            title: "Notes — Text editor".into(), media: "Song title".into(), layout: "English (US)".into(), battery: Some((0.72, false)), apps: Vec::new(), tray: 0, vram: 24, gtemp: 55.0,
+            artist: "Artist".into(), art: false, app: ("Text editor".into(), "org.gnome.TextEditor".into()), bt: Some((true, 1)) }
+    }
+}
+
+/// one module by itself, for Settings' previews: drawn from `x` when `pm` is given; its width
+#[allow(clippy::too_many_arguments)]
+pub fn sample(p: &mut Painter, pm: Option<&mut PixmapMut>, name: &str, x: f32, mid: f32, s: f32, spec: &Spec, d: &Data) -> f32 {
+    let levels = [0.3, 0.6, 0.9, 0.5, 0.7, 0.4, 0.8, 0.35, 0.55, 0.75, 0.45, 0.65];
+    let mut sp = spec.clone();
+    sp.vis_always = true;
+    module(p, pm, name, x, mid, s, (spec.height as f32 - 10.0) * s, &sp, d, &[], &levels, &mut Vec::new())
+}
+
+thread_local! {
+    /// the playing song's cover, for the media module (set when it changes)
+    static ART: std::cell::RefCell<Option<Pixmap>> = const { std::cell::RefCell::new(None) };
+}
+pub fn set_art(px: Option<&Pixmap>) { ART.with(|a| *a.borrow_mut() = px.cloned()); }
+
+/// a workspace's mark in a style (the shell's wsLook): how long along the bar, how thick across,
+/// how round (1: a pill), its fill, its edge's width, whether it's numbered
+struct WsLook { along: f32, across: f32, round: f32, fill: Color, edge: f32, num: bool }
+fn ws_look(st: &str, active: bool, busy: bool, accent: Color, mid: Color, text: Color, high: Color) -> WsLook {
+    let faint = alpha(text, 0.22);
+    let none = Color::TRANSPARENT;
+    let l = |along: f32, across: f32, round: f32, fill: Color, edge: f32, num: bool| WsLook { along, across, round, fill, edge, num };
+    match st {
+        "dots" => l(if active { 11.0 } else { 9.0 }, if active { 11.0 } else { 9.0 }, 1.0, if active { accent } else if busy { mid } else { faint }, 0.0, false),
+        "numbers" => l(22.0, 22.0, 1.0, if active { accent } else { none }, 0.0, true),
+        "numberPills" => l(if active { 34.0 } else { 20.0 }, 20.0, 1.0, if active { accent } else if busy { high } else { none }, 0.0, true),
+        "lines" => l(4.0, if active { 22.0 } else { 14.0 }, 1.0, if active { accent } else if busy { mid } else { faint }, 0.0, false),
+        "squares" => l(13.0, 13.0, 0.3, if active { accent } else if busy { mid } else { none }, if active || busy { 0.0 } else { 1.5 }, false),
+        "rings" => l(if active { 13.0 } else { 11.0 }, if active { 13.0 } else { 11.0 }, 1.0, if active { accent } else { none }, if active { 0.0 } else if busy { 3.0 } else { 1.5 }, false),
+        "bubbles" => l(22.0, 22.0, 1.0, if active { accent } else if busy { high } else { alpha(text, 0.04) }, 0.0, true),
+        _ => l(if active { 26.0 } else { 9.0 }, 9.0, 1.0, if active { accent } else if busy { mid } else { faint }, 0.0, false),
+    }
 }
 
 const PAD: f32 = 12.0; // Theme.islandPad
@@ -119,17 +188,18 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
     };
     let w = match name {
         "stats" => {
-            // each: its icon (15 px, dimmed) and number, room kept for "99%" so it doesn't jitter
-            let all = [("cpu", "memory", format!("{}%", d.cpu)), ("mem", "data_usage", format!("{}%", d.mem)), ("temp", "thermostat", format!("{}°", d.temp.round())), ("gpu", "videogame_asset", format!("{}%", d.gpu))];
+            // each: its icon (15 px, dimmed; Bar → System stats → Icons) and number, room kept for
+            // "99%" so it doesn't jitter
+            let all = [("cpu", "memory", format!("{}%", d.cpu)), ("mem", "data_usage", format!("{}%", d.mem)), ("temp", "thermostat", format!("{}°", d.temp.round())), ("gpu", "videogame_asset", format!("{}%", d.gpu)),
+                ("vram", "developer_board", format!("{}%", d.vram)), ("gtemp", "device_thermostat", format!("{}°", d.gtemp.round()))];
             let items: Vec<_> = all.iter().filter(|a| spec.stats.iter().any(|w| w == a.0)).collect();
+            let (icons, gap) = (spec.on("stats.icons", true), spec.num("stats.gap", 6.0) * s);
             let mut cx = x + 7.0 * s;
             for (k, (_, ic, t)) in items.iter().enumerate() {
-                let room = p.width(&format!("99{}", t.chars().last().unwrap_or('%')), small).max(p.width(t, small));
-                if let Some(pm) = pm.as_deref_mut() {
-                    p.text(pm, &icon(ic).to_string(), cx, mid, 15.0 * s, dim, true);
-                    p.text(pm, t, cx + 18.0 * s, mid, small, text, false);
-                }
-                cx += 18.0 * s + room + if k + 1 < items.len() { 6.0 * s } else { 0.0 };
+                let room = p.width(&format!("99{}", t.chars().last().unwrap_or('%')), small).max(p.width(t, small)).ceil();
+                if icons { if let Some(pm) = pm.as_deref_mut() { p.text(pm, &icon(ic).to_string(), cx, mid, 15.0 * s, dim, true); } cx += 18.0 * s; }
+                if let Some(pm) = pm.as_deref_mut() { p.text(pm, t, cx, mid, small, text, false); }
+                cx += room + if k + 1 < items.len() { gap } else { 0.0 };
             }
             let w = cx - x + 7.0 * s;
             hits.push((x / s, (x + w) / s, Hit::Stats));
@@ -142,16 +212,33 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
         "nightlight" => glyph(p, pm, "nightlight", d.night, if d.night { accent } else { text }, Hit::Night, hits),
         "awake" => glyph(p, pm, "coffee", d.awake, if d.awake { accent } else { text }, Hit::Awake, hits),
         "shuffle" => glyph(p, pm, "shuffle", false, text, Hit::Shuffle, hits),
-        "bluetooth" => glyph(p, pm, "bluetooth", false, text, Hit::Net, hits),
+        "bluetooth" => {
+            // (hidden while Bluetooth's off when asked; how many are connected beside it)
+            let (on, n) = d.bt.unwrap_or((false, 0));
+            if spec.on("bt.hideOff", false) && !on { return 0.0; }
+            let ic = if !on { "bluetooth_disabled" } else if n > 0 { "bluetooth_connected" } else { "bluetooth" };
+            let mut w = 7.0 * s + 18.0 * s;
+            if let Some(pm) = pm.as_deref_mut() { p.text_k(pm, &icon(ic).to_string(), x + 7.0 * s, mid, 18.0 * s, if on { text } else { dim }, 6); }
+            if n > 0 && spec.on("bt.count", true) {
+                let t = n.to_string();
+                if let Some(pm) = pm.as_deref_mut() { p.text(pm, &t, x + w + 6.0 * s, mid, small, text, false); }
+                w += 6.0 * s + p.width(&t, small);
+            }
+            w += 7.0 * s;
+            hits.push((x / s, (x + w) / s, Hit::Net));
+            w
+        }
         "updates" => glyph(p, pm, "system_update_alt", false, text, Hit::Power, hits),
         "notifications" => {
             let unread = d.notes > 0;
+            // (Bar → Notifications: hidden when there are none; the number beside the bell)
+            if spec.on("notif.hideEmpty", false) && !unread { return 0.0; }
             let bell = if d.dnd { "notifications_paused" } else if unread { "notifications_unread" } else { "notifications" };
             let mut w = 7.0 * s + 18.0 * s;
             if let Some(pm) = pm.as_deref_mut() { p.text_k(pm, &icon(bell).to_string(), x + 7.0 * s, mid, 18.0 * s, if unread && !d.dnd { accent } else { text }, if unread { 6 } else { 1 }); }
-            if unread {
+            if unread && spec.on("notif.count", true) {
                 let t = d.notes.to_string();
-                if let Some(pm) = pm.as_deref_mut() { p.text(pm, &t, x + w + 6.0 * s, mid, small, dim, false); }
+                if let Some(pm) = pm.as_deref_mut() { p.text(pm, &t, x + w + 6.0 * s, mid, small, text, false); }
                 w += 6.0 * s + p.width(&t, small);
             }
             w += 7.0 * s;
@@ -161,132 +248,273 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
         "sound" => {
             let (v, muted) = d.volume.unwrap_or((0.0, true));
             let ic = if muted || v == 0.0 { "volume_off" } else if v < 0.4 { "volume_down" } else { "volume_up" };
-            let t = format!("{}", (v * 100.0).round());
+            // (its number: shown unless switched off, with a % after it when asked)
+            let (shown, sign) = (spec.opt("soundPercent").as_bool() != Some(false), if spec.on("sound.sign", false) { "%" } else { "" });
+            let t = format!("{}{sign}", (v * 100.0).round());
             if let Some(pm) = pm.as_deref_mut() {
                 p.text_k(pm, &icon(ic).to_string(), x + 7.0 * s, mid, 18.0 * s, if muted { dim } else { text }, 6);
-                p.text(pm, &t, x + 31.0 * s, mid, small, dim, false);
+                if shown { p.text(pm, &t, x + 31.0 * s, mid, small, text, false); }
             }
-            let w = 7.0 * s + 18.0 * s + 6.0 * s + p.width("100", small).max(p.width(&t, small)) + 7.0 * s;
+            let w = 7.0 * s + 18.0 * s + if shown { 6.0 * s + p.width(&format!("100{sign}"), small).max(p.width(&t, small)).ceil() } else { 0.0 } + 7.0 * s;
             hits.push((x / s, (x + w) / s, Hit::Sound));
             w
         }
         "tray" => {
-            // (16 px icons in 28 px cells, 2 apart)
+            // (icons 16 px in cells 12 bigger, 2 apart: Bar → Tray → Icon size, Space between icons)
+            let (size, gap) = (spec.num("tray.size", 16.0).clamp(10.0, 40.0), spec.num("tray.gap", 2.0));
+            let cell = (size + 12.0) * s;
             let mut cx = x;
             for (i, t) in tray.iter().enumerate() {
                 if let (Some(pm), Some(ic)) = (pm.as_deref_mut(), t) {
-                    let k = 16.0 * s / ic.width() as f32;
-                    pm.draw_pixmap(0, 0, ic.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, tiny_skia::Transform::from_row(k, 0.0, 0.0, k, cx + 6.0 * s, mid - 8.0 * s), None);
+                    let k = size * s / ic.width() as f32;
+                    pm.draw_pixmap(0, 0, ic.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, tiny_skia::Transform::from_row(k, 0.0, 0.0, k, cx + 6.0 * s, mid - size * s / 2.0), None);
                 }
-                hits.push((cx / s, (cx + 28.0 * s) / s, Hit::Tray(i)));
-                cx += 28.0 * s + if i + 1 < tray.len() { 2.0 * s } else { 0.0 };
+                hits.push((cx / s, (cx + cell) / s, Hit::Tray(i)));
+                cx += cell + if i + 1 < tray.len() { gap * s } else { 0.0 };
             }
             cx - x
         }
         "clock" => {
-            // the hours, minutes and seconds as round pills (the hours on the accent), the date stacked
-            // (BarClock: round((height − 14) × 0.78) tall, a little wider)
-            let dd = ((spec.height as f32 - 14.0) * 0.78).round() * s;
-            let dw = (dd * 1.1).round();
+            // (barclock.rs: the theme and the parts picked in Bar → Clock)
             let _ = mh;
-            let mut cx = x + 9.0 * s;
-            for (i, v) in [d.hms.0, d.hms.1, d.hms.2].iter().enumerate() {
-                let t = format!("{v:02}");
-                if let Some(pm) = pm.as_deref_mut() {
-                    Painter::pill(pm, cx, mid - dd / 2.0, dw, dd, dd / 2.0, if i == 0 { accent } else { p.colors.softer });
-                    let px = (dd * 0.6).round();
-                    let tw = p.width_k(&t, px, 5);
-                    p.text_k(pm, &t, cx + (dw - tw) / 2.0, mid, px, if i == 0 { p.colors.ink } else { text }, 5);
-                }
-                cx += dw + 3.0 * s;
-            }
-            cx += 6.0 * s;
-            let dpx = 10.5 * s;
-            let tw = p.width(&d.date.0, dpx).max(p.width(&d.date.1, dpx));
-            if let Some(pm) = pm.as_deref_mut() {
-                p.text(pm, &d.date.0, cx, mid - 6.0 * s, dpx, dim, false);
-                p.text(pm, &d.date.1, cx, mid + 7.0 * s, dpx, dim, false);
-            }
-            let w = cx + tw + 9.0 * s - x;
+            let o = crate::barclock::Opts::load(&spec.opts);
+            let w = crate::barclock::draw(p, pm.as_deref_mut(), x + 9.0 * s, mid, s, spec.height as f32 - 14.0, &o, d.hms, (&d.date.0, &d.date.1)) + 18.0 * s;
             hits.push((x / s, (x + w) / s, Hit::Clock));
             w
         }
         "weather" => {
+            // (Bar → Weather: its icon, the temperature it feels like, °C / °F after it, what it's like)
             let Some(wt) = &d.weather else { return 0.0 };
             let mut cx = x + 9.0 * s;
-            if let Some(pm) = pm.as_deref_mut() { p.text(pm, &icon(crate::desk::weather_icon(wt.code, wt.day)).to_string(), cx, mid, 17.0 * s, dim, true); }
-            cx += 23.0 * s;
-            let t = format!("{}°C", wt.temp.round());
-            if let Some(pm) = pm.as_deref_mut() { p.text(pm, &t, cx, mid, 12.0 * s, text, false); }
-            cx += p.width(&t, 12.0 * s) + 6.0 * s;
-            let dsc = crate::desk::describe(wt.code);
-            if let Some(pm) = pm.as_deref_mut() { p.text(pm, dsc, cx, mid, 12.0 * s, dim, false); }
-            cx += p.width(dsc, 12.0 * s) + 9.0 * s;
+            if spec.on("weather.icon", true) {
+                if let Some(pm) = pm.as_deref_mut() { p.text(pm, &icon(crate::desk::weather_icon(wt.code, wt.day)).to_string(), cx, mid, 16.0 * s, accent, true); }
+                cx += 22.0 * s;
+            }
+            let t = format!("{}{}", (if spec.on("weather.feels", false) { wt.feels } else { wt.temp }).round(), if spec.on("weather.unit", false) { spec.unit } else { "°" });
+            if let Some(pm) = pm.as_deref_mut() { p.text(pm, &t, cx, mid, small, text, false); }
+            cx += p.width(&t, small);
+            if spec.on("weather.desc", false) {
+                let dsc = crate::desk::describe(wt.code);
+                if let Some(pm) = pm.as_deref_mut() { p.text(pm, dsc, cx + 6.0 * s, mid, small, dim, false); }
+                cx += 6.0 * s + p.width(dsc, small);
+            }
+            cx += 9.0 * s;
             hits.push((x / s, cx / s, Hit::Clock));
             cx - x
         }
         "workspaces" => {
-            // "lines": a stroke each, the active one tall
-            let mut cx = x + 9.0 * s;
-            for (k, wsp) in d.ws.iter().enumerate() {
-                let (lh, col) = if wsp.active { (22.0, text) } else if wsp.has_windows { (12.0, dim) } else { (8.0, p.colors.faint) };
-                if let Some(pm) = pm.as_deref_mut() { Painter::pill(pm, cx, mid - lh * s / 2.0, 4.0 * s, lh * s, 2.0 * s, col); }
-                hits.push((cx / s - 4.0, cx / s + 8.0, Hit::Workspace(wsp.id)));
-                cx += 4.0 * s + if k + 1 < d.ws.len() { 9.0 * s } else { 0.0 };
+            // each workspace in the style picked (Bar → Workspaces): pills, dots, numbers, numbered
+            // pills, lines, squares, rings or bubbles; the empty ones left out when asked
+            let st = spec.ws_style();
+            let hide = spec.on("ws.hideEmpty", false);
+            let list: Vec<&crate::niri::Workspace> = d.ws.iter().filter(|w| !hide || w.active || w.has_windows).collect();
+            let numbered = matches!(st.as_str(), "numbers" | "numberPills" | "bubbles");
+            let gap = { let g = spec.num("ws.gap", -1.0); if g >= 0.0 { g } else if numbered { 3.0 } else { 5.0 } } * s;
+            let high = p.colors.m("surface_container_high", (26, 26, 26), 1.0);
+            let on_accent = p.colors.m("on_primary", (0, 0, 0), 1.0);
+            let mut cx = x + 7.0 * s;
+            for (k, wsp) in list.iter().enumerate() {
+                let l = ws_look(&st, wsp.active, wsp.has_windows, accent, dim, text, high);
+                let (lw, lh) = (l.along * s, l.across * s);
+                if let Some(pm) = pm.as_deref_mut() {
+                    let r = if l.round >= 1.0 { lw.min(lh) / 2.0 } else { (lw.min(lh) / 2.0).min(10.0 * s * l.round) };
+                    if l.edge > 0.0 {
+                        Painter::pill(pm, cx, mid - lh / 2.0, lw, lh, r, if wsp.has_windows { dim } else { alpha(text, 0.3) });
+                        let e = l.edge * s;
+                        Painter::clear_box(pm, cx + e, mid - lh / 2.0 + e, lw - 2.0 * e, lh - 2.0 * e, (r - e).max(0.0));
+                        if l.fill.alpha() > 0.003 { Painter::pill(pm, cx + e, mid - lh / 2.0 + e, lw - 2.0 * e, lh - 2.0 * e, (r - e).max(0.0), l.fill); }
+                    } else if l.fill.alpha() > 0.003 { Painter::pill(pm, cx, mid - lh / 2.0, lw, lh, r, l.fill); }
+                    if l.num {
+                        let t = wsp.idx.to_string();
+                        let tw = p.width_k(&t, small, 5);
+                        p.text_k(pm, &t, cx + (lw - tw) / 2.0, mid, small, if wsp.active { on_accent } else if wsp.has_windows { text } else { p.colors.faint }, 5);
+                    }
+                }
+                hits.push(((cx - 4.0 * s) / s, (cx + lw + 4.0 * s) / s, Hit::Workspace(wsp.id)));
+                cx += lw + if k + 1 < list.len() { gap } else { 0.0 };
             }
-            cx + 9.0 * s - x
+            cx + 7.0 * s - x
         }
         "title" => {
+            // (Bar → Window title: its icon, the title, the app's name or both, and how long)
             if d.title.is_empty() { return 0.0; }
-            let mut t = d.title.clone();
-            while p.width(&t, 12.0 * s) > 320.0 * s && t.chars().count() > 1 { t.pop(); }
-            if t != d.title { t.push('…'); }
-            if let Some(pm) = pm.as_deref_mut() { p.text(pm, &t, x + 9.0 * s, mid, 12.0 * s, text, false); }
-            p.width(&t, 12.0 * s) + 18.0 * s
+            let what = spec.word("title.text", "title");
+            let full = match what.as_str() { "app" => d.app.0.clone(), "both" => format!("{}  ·  {}", d.app.0, d.title), _ => d.title.clone() };
+            let max = spec.num("title.maxWidth", 220.0) * s;
+            let mut t = full.clone();
+            if p.width(&t, small) > max { while p.width(&format!("{t}…"), small) > max && t.chars().count() > 1 { t.pop(); } t.push('…'); }
+            let mut cx = x + 9.0 * s;
+            match spec.word("title.icon", "generic").as_str() {
+                "none" => {}
+                "app" => {
+                    if let Some(pm) = pm.as_deref_mut() {
+                        if let Some(ic) = crate::dock::icon_by_id(&d.app.1, (16.0 * s) as u32) { pm.draw_pixmap(cx.round() as i32, (mid - 8.0 * s).round() as i32, ic.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None); }
+                    }
+                    cx += 22.0 * s;
+                }
+                _ => { if let Some(pm) = pm.as_deref_mut() { p.text(pm, &icon("select_window").to_string(), cx, mid, 16.0 * s, dim, true); } cx += 22.0 * s; }
+            }
+            if let Some(pm) = pm.as_deref_mut() { p.text(pm, &t, cx, mid, small, dim, false); }
+            cx += p.width(&t, small) + 9.0 * s;
+            hits.push((x / s, cx / s, Hit::Title));
+            cx - x
         }
         "media" => {
+            // (Bar → Media: the cover, round or not; the title, the artist, both or nothing; how long)
             if d.media.is_empty() { return 0.0; }
-            let mut t = d.media.clone();
-            while p.width(&t, small) > 260.0 * s && t.chars().count() > 1 { t.pop(); }
-            if t != d.media { t.push('…'); }
+            let what = spec.word("media.text", "title");
+            let full = match what.as_str() { "artist" => d.artist.clone(), "both" => if d.artist.is_empty() { d.media.clone() } else { format!("{}  ·  {}", d.media, d.artist) }, "none" => String::new(), _ => d.media.clone() };
+            let max = spec.num("media.maxWidth", 200.0) * s;
+            let mut t = full.clone();
+            if p.width(&t, small) > max { while p.width(&format!("{t}…"), small) > max && t.chars().count() > 1 { t.pop(); } t.push('…'); }
             let mut cx = x + 9.0 * s;
-            if let Some(pm) = pm.as_deref_mut() { p.text(pm, &icon("music_note").to_string(), cx, mid, 16.0 * s, dim, true); }
-            cx += 22.0 * s;
-            if let Some(pm) = pm.as_deref_mut() { p.text(pm, &t, cx, mid, small, text, false); }
-            cx += p.width(&t, small) + 9.0 * s;
+            let mut first = true;
+            if spec.on("media.art", true) {
+                if let Some(pm) = pm.as_deref_mut() {
+                    let r = if spec.on("media.round", true) { 11.0 } else { 5.0 } * s;
+                    Painter::pill(pm, cx, mid - 11.0 * s, 22.0 * s, 22.0 * s, r, p.colors.m("surface_container_highest", (42, 42, 42), 1.0));
+                    ART.with(|a| if let Some(art) = a.borrow().as_ref() {
+                        // (cropped to fill, inside the same corners)
+                        let side = (22.0 * s).round() as u32;
+                        if let (Some(mut m), Some(mut tile)) = (tiny_skia::Mask::new(pm.width(), pm.height()), Pixmap::new(side.max(1), side.max(1))) {
+                            let k = side as f32 / art.width().min(art.height()) as f32;
+                            tile.draw_pixmap(0, 0, art.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() },
+                                tiny_skia::Transform::from_row(k, 0.0, 0.0, k, (side as f32 - art.width() as f32 * k) / 2.0, (side as f32 - art.height() as f32 * k) / 2.0), None);
+                            let mut bytes = vec![0u8; (pm.width() * pm.height() * 4) as usize];
+                            if let Some(mut mp) = PixmapMut::from_bytes(&mut bytes, pm.width(), pm.height()) { Painter::pill(&mut mp, cx, mid - 11.0 * s, 22.0 * s, 22.0 * s, r, Color::WHITE); }
+                            for (o, px) in m.data_mut().iter_mut().zip(bytes.chunks_exact(4)) { *o = px[3]; }
+                            pm.draw_pixmap(cx.round() as i32, (mid - 11.0 * s).round() as i32, tile.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), Some(&m));
+                        }
+                    });
+                }
+                cx += 22.0 * s;
+                first = false;
+            }
+            if !t.is_empty() {
+                if !first { cx += 6.0 * s; }
+                if let Some(pm) = pm.as_deref_mut() { p.text(pm, &t, cx, mid, small, text, false); }
+                cx += p.width(&t, small);
+            }
+            cx += 9.0 * s;
             hits.push((x / s, cx / s, Hit::Media));
             cx - x
         }
         "visualizer" => {
+            // (Bar → Visualiser: how wide and tall, how many bars and how far apart, its resting
+            // height, where the bars grow from, its colour)
             if d.media.is_empty() && !spec.vis_always { return 0.0; }
+            let n = (spec.num("vis.bars", 9.0) as usize).clamp(3, 64);
+            let gap = spec.num("vis.spacing", 2.0).max(0.0);
+            let vw = spec.num("vis.width", 46.0).max(n as f32 * 2.0 + (n - 1) as f32 * gap);
+            let vh = spec.num("vis.height", 16.0).min(spec.height as f32 - 14.0).max(4.0);
             if let Some(pm) = pm.as_deref_mut() {
-                let vals = crate::cava::resample(levels, 9);
+                let vals: Vec<f32> = crate::cava::resample(levels, n).iter().map(|v| (v * spec.num("vis.scale", 1.0)).min(1.0)).collect();
                 let quiet = vals.iter().all(|v| *v < 0.01);
-                crate::desk::bars(pm, x / s + 9.0, mid / s, 46.0, 16.0, &vals, 2.0, 2.0, alpha(accent, if quiet { 0.45 } else { 1.0 }), s);
+                let col = match spec.word("vis.colour", "accent").as_str() {
+                    "text" => text, "white" => Color::WHITE, "black" => Color::BLACK,
+                    "secondary" => p.colors.m("secondary", (160, 160, 160), 1.0), "tertiary" => p.colors.m("tertiary", (160, 160, 160), 1.0),
+                    _ => accent,
+                };
+                crate::desk::bars_at(pm, x / s + 9.0, mid / s, vw, vh, &vals, gap, spec.num("vis.rest", 2.0), alpha(col, if quiet && spec.on("vis.fade", true) { 0.45 } else { 1.0 }), s, spec.word("vis.anchor", "bottom").as_str());
             }
-            hits.push((x / s, (x + 64.0 * s) / s, Hit::Media));
-            64.0 * s
+            hits.push((x / s, (x + (vw + 18.0) * s) / s, Hit::Media));
+            (vw + 18.0) * s
         }
         "keyboard" => {
+            // (Bar → Keyboard: its icon; EN, or the layout's whole name)
             if d.layout.is_empty() { return 0.0; }
-            let t: String = d.layout.chars().take(2).collect::<String>().to_uppercase();
-            if let Some(pm) = pm.as_deref_mut() {
-                p.text(pm, &icon("keyboard").to_string(), x + 9.0 * s, mid, 16.0 * s, dim, true);
-                p.text(pm, &t, x + 31.0 * s, mid, small, text, false);
-            }
-            let w = 31.0 * s + p.width(&t, small) + 9.0 * s;
+            let t: String = if spec.on("kb.full", false) { d.layout.clone() } else { d.layout.chars().take(2).collect::<String>().to_uppercase() };
+            let mut cx = x + 9.0 * s;
+            if spec.on("kb.icon", true) { if let Some(pm) = pm.as_deref_mut() { p.text(pm, &icon("keyboard").to_string(), cx, mid, 16.0 * s, dim, true); } cx += 22.0 * s; }
+            if let Some(pm) = pm.as_deref_mut() { p.text_k(pm, &t, cx, mid, small, text, 5); }
+            let w = cx + p.width_k(&t, small, 5) + 9.0 * s - x;
             hits.push((x / s, (x + w) / s, Hit::Keyboard));
             w
         }
         "battery" => {
+            // (Bar → Battery: an icon, a cell, a ring or the number alone; its percentage beside it
+            // or inside; red under "Low at")
             let Some((lv, charging)) = d.battery else { return 0.0 };
-            let ic = if charging { "battery_charging_full" } else if lv > 0.9 { "battery_full" } else if lv > 0.5 { "battery_5_bar" } else if lv > 0.2 { "battery_3_bar" } else { "battery_alert" };
-            let t = format!("{}%", (lv * 100.0).round());
-            if let Some(pm) = pm.as_deref_mut() {
-                p.text(pm, &icon(ic).to_string(), x + 9.0 * s, mid, 18.0 * s, if lv < 0.2 && !charging { danger } else { text }, true);
-                p.text(pm, &t, x + 33.0 * s, mid, small, text, false);
+            let low = lv < spec.num("battery.low", 20.0) / 100.0;
+            let look = spec.word("battery.look", "icon");
+            let tone = if low && !charging { danger } else if charging { accent } else { text };
+            let show_pct = look == "text" || spec.on("battery.percent", true);
+            let inside = show_pct && (look == "cell" || look == "ring") && spec.word("battery.pctPlace", "beside") == "inside";
+            let pct = format!("{}", (lv * 100.0).round());
+            let frame = { let f = p.colors.frame(); if f.alpha() > 0.5 { Color::from_rgba(f.red(), f.green(), f.blue(), 1.0).unwrap_or(f) } else { Color::BLACK } };
+            let mut cx = x + 7.0 * s;
+            let mut first = true;
+            match look.as_str() {
+                "cell" => {
+                    let (cw, ch) = (if inside { 32.0 } else { 23.0 } * s, if inside { 17.0 } else { 14.0 } * s);
+                    if let Some(pm) = pm.as_deref_mut() {
+                        Painter::pill(pm, cx, mid - ch / 2.0, cw, ch, 4.0 * s, alpha(tone, 0.85));
+                        Painter::clear_box(pm, cx + 1.6 * s, mid - ch / 2.0 + 1.6 * s, cw - 3.2 * s, ch - 3.2 * s, 2.4 * s);
+                        let fw = ((cw - 5.0 * s) * lv.clamp(0.0, 1.0)).max(2.0 * s);
+                        Painter::pill(pm, cx + 2.5 * s, mid - ch / 2.0 + 2.5 * s, fw, ch - 5.0 * s, 2.0 * s, tone);
+                        Painter::pill(pm, cx + cw + 1.0 * s, mid - 3.0 * s, 2.0 * s, 6.0 * s, 1.0 * s, alpha(tone, 0.85));
+                        if inside {
+                            // (its number in the tone, and over the filled part in the bar's own colour)
+                            let px = 10.0 * s;
+                            let tw = p.width_k(&pct, px, 3);
+                            let tx = cx + (cw - tw) / 2.0;
+                            p.text_k(pm, &pct, tx, mid, px, tone, 3);
+                            if let (Some(mut m), Some(r)) = (tiny_skia::Mask::new(pm.width(), pm.height()), tiny_skia::Rect::from_xywh(cx + 2.5 * s, mid - ch / 2.0 + 2.5 * s, fw, ch - 5.0 * s)) {
+                                m.fill_path(&tiny_skia::PathBuilder::from_rect(r), tiny_skia::FillRule::Winding, false, tiny_skia::Transform::identity());
+                                if let Some(mut layer) = Pixmap::new(pm.width(), pm.height()) {
+                                    p.text_k(&mut layer.as_mut(), &pct, tx, mid, px, frame, 3);
+                                    pm.draw_pixmap(0, 0, layer.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), Some(&m));
+                                }
+                            }
+                        } else if charging { p.text_k(pm, &icon("bolt").to_string(), cx + cw / 2.0 - 6.0 * s, mid, 12.0 * s, frame, 6); }
+                    }
+                    cx += cw + 3.0 * s;
+                    first = false;
+                }
+                "ring" => {
+                    let dd = if inside { 24.0 } else { 18.0 } * s;
+                    if let Some(pm) = pm.as_deref_mut() {
+                        let (rx, ry, r) = (cx + dd / 2.0, mid, dd / 2.0 - 1.8 * s);
+                        let stroke = tiny_skia::Stroke { width: 2.6 * s, line_cap: tiny_skia::LineCap::Round, ..Default::default() };
+                        let mut paint = tiny_skia::Paint::default();
+                        paint.anti_alias = true;
+                        let mut pb = tiny_skia::PathBuilder::new();
+                        pb.push_circle(rx, ry, r);
+                        if let Some(path) = pb.finish() { paint.set_color(alpha(text, 0.18)); pm.stroke_path(&path, &paint, &stroke, tiny_skia::Transform::identity(), None); }
+                        // (the level: an arc from the top, clockwise)
+                        let sweep = std::f32::consts::TAU * lv.clamp(0.02, 1.0);
+                        let mut pb = tiny_skia::PathBuilder::new();
+                        let steps = (sweep / 0.1).ceil().max(2.0) as usize;
+                        for i in 0..=steps {
+                            let a = -std::f32::consts::FRAC_PI_2 + sweep * i as f32 / steps as f32;
+                            let (px_, py_) = (rx + r * a.cos(), ry + r * a.sin());
+                            if i == 0 { pb.move_to(px_, py_); } else { pb.line_to(px_, py_); }
+                        }
+                        if let Some(path) = pb.finish() { paint.set_color(tone); pm.stroke_path(&path, &paint, &stroke, tiny_skia::Transform::identity(), None); }
+                        if inside {
+                            let px = if pct.len() > 2 { 7.0 } else { 9.0 } * s;
+                            let tw = p.width_k(&pct, px, 3);
+                            p.text_k(pm, &pct, rx - tw / 2.0, mid, px, tone, 3);
+                        } else if charging { p.text_k(pm, &icon("bolt").to_string(), rx - 5.5 * s, mid, 11.0 * s, tone, 6); }
+                    }
+                    cx += dd;
+                    first = false;
+                }
+                "text" => {}
+                _ => {
+                    let ic = if charging { "battery_charging_full" } else if low { "battery_alert" } else { "battery_full" };
+                    if let Some(pm) = pm.as_deref_mut() { p.text_k(pm, &icon(ic).to_string(), cx, mid, 18.0 * s, if low && !charging { danger } else { text }, 6); }
+                    cx += 18.0 * s;
+                    first = false;
+                }
             }
-            let w = 33.0 * s + p.width(&t, small) + 9.0 * s;
+            if show_pct && !inside {
+                let t = format!("{pct}%");
+                if !first { cx += 6.0 * s; }
+                if let Some(pm) = pm.as_deref_mut() { p.text(pm, &t, cx, mid, small, if look == "text" { tone } else { text }, false); }
+                cx += p.width(&t, small);
+            }
+            let w = cx + 7.0 * s - x;
             hits.push((x / s, (x + w) / s, Hit::Power));
             w
         }

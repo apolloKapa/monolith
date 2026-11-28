@@ -55,7 +55,7 @@ pub struct Bottom { pub cpu: u32, pub mem: u32, pub gpu: u32,
     pub zoom: Vec<f32> }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Hit { Media, Stats, Gaming, Start, App(usize), Tray(usize), Notes, Net, Sound, Power, Workspace(u64), Clock, Unpin(usize), Pin(usize), Add, Done, Night, Awake, Shuffle, Keyboard }
+pub enum Hit { Media, Stats, Gaming, Start, App(usize), Tray(usize), Notes, Net, Sound, Power, Workspace(u64), Clock, Unpin(usize), Pin(usize), Add, Done, Night, Awake, Shuffle, Keyboard, Title }
 
 /// where the dragged one lands, and how far each other one moves aside (in slots)
 pub fn drop_index(b: &Bottom) -> Option<usize> {
@@ -432,6 +432,22 @@ pub fn bars(pm: &mut PixmapMut, x: f32, mid: f32, w: f32, h: f32, vals: &[f32], 
         Painter::pill(pm, bx * s, (mid - bh / 2.0) * s, bw * s, bh * s, (bw.min(bh) / 2.0) * s, col);
     }
 }
+
+/// the same bars growing from where they're asked to: the bottom, the top, or the middle both ways
+#[allow(clippy::too_many_arguments)]
+pub fn bars_at(pm: &mut PixmapMut, x: f32, mid: f32, w: f32, h: f32, vals: &[f32], spacing: f32, minimum: f32, col: Color, s: f32, anchor: &str) {
+    let n = vals.len().max(1);
+    let bw = ((w - spacing * (n - 1) as f32) / n as f32).max(1.0);
+    for (i, v) in vals.iter().enumerate() {
+        let bh = (v * h * 0.96).clamp(minimum.min(h), h);
+        let bx = x + i as f32 * (bw + spacing);
+        let by = match anchor { "top" => mid - h / 2.0, "middle" => mid - bh / 2.0, _ => mid + h / 2.0 - bh };
+        Painter::pill(pm, bx * s, by * s, bw * s, bh * s, (bw.min(bh) / 2.0) * s, col);
+    }
+}
+
+/// an app's icon by its id alone (a window's app)
+pub fn icon_by_id(id: &str, px: u32) -> Option<Pixmap> { icon_of(&App { id: id.to_string(), icon: id.to_lowercase(), running: false, focused: false }, px) }
 
 /// the media mini bar: the cover (turning while it plays), the title, the bars; returns its width
 /// when `canvas` is None

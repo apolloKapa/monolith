@@ -57,6 +57,9 @@ pub enum Ctl {
     FieldBtn { placeholder: &'static str, label: &'static str, icon: &'static str },
     /// a heading between groups of rows (its title alone)
     Head,
+    /// a part of a page drawn by itself, with no row round it (barpage.rs: the bar's styles as
+    /// cards, the modules' arrangement, a module's preview…)
+    Custom(&'static str),
     /// words only (how to do something, from a keybind…)
     Info,
     /// the screens drawn where they sit (niri's layout), to drag about; Apply puts them there
@@ -360,7 +363,7 @@ fn intern_opts(list: Vec<(String, String)>) -> &'static [(Lit, &'static str)] {
 }
 
 /// a string made 'static once (screen names, their modes: a small set)
-fn intern(t: &str) -> &'static str {
+pub(crate) fn intern(t: &str) -> &'static str {
     use std::collections::HashSet;
     use std::sync::Mutex;
     static SEEN: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
@@ -373,7 +376,7 @@ fn intern(t: &str) -> &'static str {
 }
 
 /// a row made 'static once per distinct content
-fn intern_row(r: Row) -> &'static Row {
+pub(crate) fn intern_row(r: Row) -> &'static Row {
     use std::collections::HashMap;
     use std::sync::Mutex;
     static SEEN: Mutex<Option<HashMap<String, &'static Row>>> = Mutex::new(None);
@@ -961,6 +964,8 @@ fn shown(v: &Value, niri: &serde_json::Map<String, Value>, s: &Show) -> bool {
 
 /// the rows of a page (by its file name), shown ones only
 pub fn rows_of(v: &Value, niri: &serde_json::Map<String, Value>, page: &str) -> Vec<&'static Row> {
+    // (the Bar page is laid out by hand: barpage.rs)
+    if page == "BarLayout" { return crate::barpage::rows(); }
     let made: Vec<&'static Row> = crate::prefs_data::ROWS.iter().filter(|r| r.page == page).collect();
     let extra: Vec<&'static Row> = CUSTOM.iter().filter(|r| r.page == page && (r.key.is_empty() || !made.iter().any(|g| g.key == r.key))).collect();
     made.into_iter().chain(extra).chain(dyn_rows(page)).filter(|r| if crate::hypr::here() { hypr_has(r.key) && hypr_shown(v, niri, r) } else { shown(v, niri, &r.show) }).collect()
@@ -978,7 +983,9 @@ fn place(tab: &str) -> Option<(&'static Cat, &'static (&'static str, &'static st
 #[derive(Clone, Debug, PartialEq)]
 pub enum Hit { Close, Cat(usize), Tab(&'static str), Row(usize), Less(usize), More(usize), Opt(usize, usize), Open(usize), Pick(usize), Field(usize), Act(usize), Search, Result(usize), Unbind(usize), Replace(usize), Screen(usize), ArrApply, ArrUndo, Multi(usize, usize), Me, FindClear, Revert(usize), NumEdit(usize), Slide(usize), FieldGo(usize), Btn(usize, usize),
     /// the pointer on a row, off its control (the row lights up, its icon tilts)
-    Over(usize) }
+    Over(usize),
+    /// a card or a chip that sets a setting to a value; a module's chip in the bar's zones (zone, place)
+    Set(&'static str, &'static str), Chip(usize, usize) }
 
 impl Hit {
     /// the row it's on (the page's rows: the pointer on any part of one is on it)
@@ -1069,6 +1076,9 @@ pub struct Prefs {
     rising: bool,
     popup_drawn: Option<usize>,
     res_gen: usize,
+    /// the bar's modules being arranged: the one dragged, the zones as last drawn (barpage.rs)
+    pub zdrag: Option<crate::barpage::ZDrag>,
+    pub zgeo: Vec<crate::barpage::ZBox>,
     /// the window's background as last drawn (what it was drawn for, its picture)
     chrome: Option<(String, Vec<u8>)>,
 }
@@ -1122,7 +1132,7 @@ impl Prefs {
         let cats = crate::prefs_data::CATS;
         let tab = place(at).map(|(_, t)| t.0).or_else(|| cats.iter().find(|c| c.id == at).map(|c| c.tabs[0].0)).unwrap_or(cats[0].tabs[0].0);
         let open_cat = cats.iter().position(|c| c.tabs.iter().any(|t| t.0 == tab));
-        let mut p = Prefs { side: SideAnim::default(), tab, open_cat, scroll: 0.0, side_scroll: 0.0, max_scroll: 0.0, max_side: 0.0, v: load(), hover: None, editing: None, recording: None, bind_msg: None, arr: Arr::default(), popup: None, popup_top: 0, query: String::new(), searching: false, niri: Default::default(), rows: Vec::new(), results: Vec::new(), motion: Default::default(), pressed: None, slide: None, slide_geo: Default::default(), pgen: 0, page_dir: 1.0, rising: true, popup_drawn: None, res_gen: 0, chrome: None };
+        let mut p = Prefs { side: SideAnim::default(), tab, open_cat, scroll: 0.0, side_scroll: 0.0, max_scroll: 0.0, max_side: 0.0, v: load(), hover: None, editing: None, recording: None, bind_msg: None, arr: Arr::default(), popup: None, popup_top: 0, query: String::new(), searching: false, niri: Default::default(), rows: Vec::new(), results: Vec::new(), motion: Default::default(), pressed: None, slide: None, slide_geo: Default::default(), pgen: 0, page_dir: 1.0, rising: true, popup_drawn: None, res_gen: 0, zdrag: None, zgeo: Vec::new(), chrome: None };
         p.refresh();
         p
     }
@@ -1247,7 +1257,8 @@ impl Prefs {
                 }
                 Do::Nothing
             }
-            Hit::Slide(_) | Hit::Over(_) => Do::Nothing,
+            Hit::Slide(_) | Hit::Over(_) | Hit::Chip(..) => Do::Nothing,
+            Hit::Set(key, value) => Do::Write(key, value.into()),
             // (the button after a text box: what's typed is taken, as Enter does; commit_field did it)
             Hit::FieldGo(_) => Do::Nothing,
             Hit::Btn(i, k) => match self.rows.get(i).map(|r| r.ctl) { Some(Ctl::Buttons(list)) => list.get(k).map_or(Do::Nothing, |b| Do::Act(b.act)), _ => Do::Nothing },
@@ -1264,7 +1275,7 @@ impl Prefs {
                         Do::Nothing
                     }
                     Ctl::Field { .. } | Ctl::FieldBtn { .. } => { self.editing = Some((i, value(&self.v, &self.niri, r).as_str().unwrap_or("").to_string())); Do::Nothing }
-                    Ctl::Gallery(_) | Ctl::Head | Ctl::Buttons(_) => Do::Nothing,
+                    Ctl::Gallery(_) | Ctl::Head | Ctl::Buttons(_) | Ctl::Custom(_) => Do::Nothing,
                     Ctl::Button { .. } => return self.press(Hit::Act(i)),
                     Ctl::Keybind => { self.bind_msg = None; self.recording = if self.recording == Some(i) { None } else { Some(i) }; Do::Nothing }
                     Ctl::Number { .. } | Ctl::Info | Ctl::Arrange | Ctl::Multi(_) => Do::Nothing,
@@ -1495,7 +1506,7 @@ fn button_w(p: &mut Painter, label: &str, icon: &str, s: f32) -> f32 {
 
 /// a row's setting isn't its default (the dot by its title, the button that puts it back)
 fn row_changed(v: &Value, r: &Row) -> bool {
-    if r.key.is_empty() || r.key.contains(':') || r.key.starts_with("niri") || matches!(r.ctl, Ctl::Button { .. } | Ctl::Buttons(_) | Ctl::Info | Ctl::Head | Ctl::Keybind | Ctl::Arrange) { return false; }
+    if r.key.is_empty() || r.key.contains(':') || r.key.starts_with("niri") || matches!(r.ctl, Ctl::Button { .. } | Ctl::Buttons(_) | Ctl::Info | Ctl::Head | Ctl::Keybind | Ctl::Arrange | Ctl::Custom(_)) { return false; }
     // (settings Settings keeps for itself, and ones other things answer for)
     if matches!(r.key, "profile.withWallpaper" | "lock.now" | "notifications.dnd" | "nightlight.enabled") { return false; }
     let x = get(v, r.key);
@@ -1743,10 +1754,25 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             y += 32.0 + 8.0;
             continue;
         }
+        // a part of the page drawn by itself (the Bar page's cards, zones, previews)
+        if let Ctl::Custom(kind) = r.ctl {
+            let ph = crate::barpage::part(p, None, kind, px0, y, pw, s, st, &mut Vec::new());
+            if in_view(y - 20.0, ph + 40.0) {
+                let e = st.motion.arrive(id("rise", rid), 0.0, 1.0, ((y + st.scroll - ptop).max(0.0) * 0.18).min(140.0), 240.0, OUT_CUBIC);
+                let yy = y + (1.0 - e) * 16.0 + shift_all;
+                crate::barpage::part(p, Some(&mut pm), kind, px0, yy, pw, s, st, &mut hits);
+                if e * page_op < 0.999 {
+                    if let Some(b) = &before { blend_back(&mut pm, b, (px0 - 4.0) * s, (yy - 4.0) * s, (pw + 8.0) * s, (ph + 8.0) * s, e * page_op); }
+                    if e < 0.999 { rising = true; }
+                }
+            } else { st.motion.to(id("rise", rid), 1.0, 0.0, OUT_CUBIC); }
+            y += ph + 8.0;
+            continue;
+        }
         let val = value(&st.v, &st.niri, r);
         let seg = matches!(r.ctl, Ctl::Choice(o) if segmented(p, o, s));
         let ctl_w = match r.ctl {
-            Ctl::Gallery(_) | Ctl::Info | Ctl::Head | Ctl::Multi(_) => 0.0,
+            Ctl::Gallery(_) | Ctl::Info | Ctl::Head | Ctl::Multi(_) | Ctl::Custom(_) => 0.0,
             Ctl::Toggle => 52.0,
             Ctl::Number { .. } => 300.0,
             Ctl::Choice(o) => if seg { segmented_w(p, o, s) } else { 240.0 },
@@ -1895,7 +1921,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                         }
                     }
                 }
-                Ctl::Head | Ctl::Info => {}
+                Ctl::Head | Ctl::Info | Ctl::Custom(_) => {}
                 // ui/Toggle.qml: 52 × 32, its knob growing and sliding over as it goes on
                 Ctl::Toggle => {
                     let on = val.as_bool().unwrap_or(false);
@@ -2058,6 +2084,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     st.max_scroll = (y + st.scroll - page_bottom + 8.0).max(0.0);
     // (the rows that were only drawn to rise in don't answer yet; a row half under the banner neither)
     page_out.back(&mut pm, 0.0, wl * s);
+    // a module being dragged between the bar's zones: its chip at the pointer, over everything
+    crate::barpage::drag_chip(p, &mut pm, s, st);
     // "Back to default", over the button
     if let Some((tx, ty)) = tip {
         let t = "Back to default";
@@ -2115,6 +2143,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     finish(&mut pm, progress);
     // (the page's controls only where the page is: not under the banner or the sidebar)
     hits.retain(|h| matches!(h.4, Hit::Close | Hit::Cat(_) | Hit::Tab(_) | Hit::Search | Hit::FindClear | Hit::Me | Hit::Result(_) | Hit::Pick(_)) || (h.1 + h.3 > ptop && h.1 < page_bottom));
+    // (cards and chips answer before the rows they sit among)
+    hits.sort_by_key(|h| !matches!(h.4, Hit::Pick(_)) as u8);
     for h in hits.iter_mut() {
         if matches!(h.4, Hit::Close | Hit::Search | Hit::FindClear | Hit::Me | Hit::Pick(_)) { continue; }
         let (lo, hi) = if matches!(h.4, Hit::Cat(_) | Hit::Tab(_) | Hit::Result(_)) { (list_top, list_bottom) } else { (ptop, page_bottom) };

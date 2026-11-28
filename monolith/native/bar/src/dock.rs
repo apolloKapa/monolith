@@ -41,6 +41,7 @@ impl Spec {
 }
 
 pub fn icon_of(a: &App, px: u32) -> Option<Pixmap> { crate::desk::icon_of(a, px) }
+pub fn icon_by_id(id: &str, px: u32) -> Option<Pixmap> { crate::desk::icon_by_id(id, px) }
 
 fn alpha(c: Color, a: f32) -> Color { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
 
