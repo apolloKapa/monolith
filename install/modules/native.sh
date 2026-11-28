@@ -72,6 +72,11 @@ native_build() {
     if ! command -v cargo >/dev/null 2>&1; then
         [ -x "$HOME/.cargo/bin/cargo" ] && PATH="$HOME/.cargo/bin:$PATH"
     fi
+    # (rustup there with no toolchain chosen: its cargo is only a stub that fails; stable it is)
+    if command -v cargo >/dev/null 2>&1 && ! cargo --version >/dev/null 2>&1 && command -v rustup >/dev/null 2>&1; then
+        echo "  native shell: rustup has no Rust chosen yet; using stable"
+        rustup default stable >/dev/null 2>&1 || rustup toolchain install stable --profile minimal || return 1
+    fi
     if ! command -v cargo >/dev/null 2>&1; then
         echo "  native shell: Rust is needed to build it; installing it"
         # (as the installer gets Rust elsewhere: pacman's rust, Portage's virtual/rust)
