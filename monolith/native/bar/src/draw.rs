@@ -392,11 +392,29 @@ pub fn look() -> Look {
     })
 }
 
+/// the shell's Theme.radius: Roundness as the style takes it (0 when square)
+pub fn radius() -> f32 { let l = look(); if l.square { 0.0 } else { (l.round + 10.0).max(0.0) } }
+/// the shell's Theme.corner: a box `h` tall's corner, Roundness and a little, at most half of it
+pub fn theme_corner(h: f32, extra: f32) -> f32 { if look().square { 0.0 } else { (h / 2.0).min(radius() + extra).max(0.0) } }
+/// the shell's Theme.inset: room inside a shape with corners of radius `r`, at least `base`, more
+/// once they're round enough to cut into what sits near them (text and controls stay clear of the curve)
+pub fn inset(r: f32, base: f32) -> f32 { base.max((r * 0.3 + base * 0.4).round()) }
+
 /// a corner as the look has it: `r` as drawn here, of a box `w` × `h` (pixels, `s` the scale).
 /// A pill's end (r half its height) stays one; square goes square
+thread_local! { static CAP: std::cell::Cell<f32> = const { std::cell::Cell::new(f32::MAX) }; }
+/// what's drawn in `f` keeps its corners to at most `cap` pixels: a big box the shell rounded as a
+/// smaller one (Theme.corner(56) on a tall panel), so turned-up Roundness doesn't make it a blob
+pub fn capped<R>(cap: f32, f: impl FnOnce() -> R) -> R {
+    let was = CAP.with(|c| c.replace(cap));
+    let out = f();
+    CAP.with(|c| c.set(was));
+    out
+}
 fn corner(r: f32, w: f32, h: f32, l: &Look) -> f32 {
     if l.square { return 0.0; }
-    let half = w.min(h) / 2.0;
+    let cap = CAP.with(|c| c.get());
+    let half = (w.min(h) / 2.0).min(cap);
     // (small fixed corners, a mark's, a handle's, stay as they are: the shell's Theme.rnd; the
     // rest are Roundness and a little, the shell's Theme.corner)
     if r < 6.0 || r >= half - 0.75 { return r.min(half); }

@@ -1918,7 +1918,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         glyph_f(p, &mut pm, "settings", 34.0, 34.0, 20.0, on_accent, s, true);
         p.text_k(&mut pm, "Settings", 56.0 * s, 34.0 * s, 17.0 * s, text, 0);
         // the list of sections' card
-        boxed(&mut pm, sx, top, sw, side_h, 16.0, container, ow, oc, s);
+        // (rounded as the shell's sidebar: Theme.corner(56, 6), however tall it is)
+        crate::draw::capped(crate::draw::theme_corner(56.0, 6.0) * s, || boxed(&mut pm, sx, top, sw, side_h, 16.0, container, ow, oc, s));
         st.chrome = Some((bg_key, pm.as_ref().data().to_vec()));
     }
 

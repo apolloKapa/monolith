@@ -1037,8 +1037,9 @@ fn theme_cards(p: &mut Painter, pm: Option<&mut PixmapMut>, cursors: bool, x: f3
             let hov = st.hover.as_ref() == Some(&hit);
             let fill = if on { acc_box } else if hov { tones(p).2 } else { high };
             crate::prefs::boxed(pm, cx, cy, cw, 96.0, 14.0, fill, if on { 2.0 } else { 0.0 }, accent, s);
-            p.text_k(pm, title, (cx + 14.0) * s, (cy + 10.0 + 8.5) * s, 13.0 * s, text, 5);
-            if on { crate::cc::glyph_f(p, pm, "check_circle", cx + cw - 14.0 - 16.0 + 9.0, cy + 9.0 + 9.0, 18.0, accent, s, true); }
+            let pad = crate::draw::inset(crate::draw::theme_corner(96.0, 4.0), 14.0);
+            p.text_k(pm, title, (cx + pad) * s, (cy + 10.0 + 8.5) * s, 13.0 * s, text, 5);
+            if on { crate::cc::glyph_f(p, pm, "check_circle", cx + cw - pad - 16.0 + 9.0, cy + 9.0 + 9.0, 18.0, accent, s, true); }
             // (cursors on a light grey, so a dark and a light one both show)
             let tile = if cursors { let (h, g) = (high, (0xa4 as f32 / 255.0, 0xa4 as f32 / 255.0, 0xac as f32 / 255.0)); tiny_skia::Color::from_rgba(h.red() + (g.2 - h.red()) * 0.6, h.green() + (g.1 - h.green()) * 0.6, h.blue() + (g.0 - h.blue()) * 0.6, 1.0).unwrap_or(h) } else { container };
             Painter::pill(pm, (cx + 10.0) * s, (cy + 36.0) * s, (cw - 20.0) * s, 50.0 * s, 12.0 * s, tile);
@@ -1551,7 +1552,9 @@ fn style_cards(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f
             let acc = hexc(&pc["mauve"]).unwrap_or_else(|| role(p, "primary", (0xb6, 0xc4, 0xff)));
             let sink = hexc(&pc["text"]).unwrap_or_else(|| role(p, "on_surface", (0xe6, 0xe6, 0xee)));
             let rad = if sty["square"].as_bool() == Some(true) { 0.0 } else { (6.0 * sty["radiusScale"].as_f64().unwrap_or(1.0) as f32).min(14.0) };
-            let (bx, by, bw, bh) = (cx + 10.0, cy + 10.0, cw - 20.0, 74.0);
+            // (in from the corners as far as their roundness needs, as the shell's StyleCard)
+            let pad = crate::draw::inset(crate::draw::theme_corner(138.0, 6.0), 10.0);
+            let (bx, by, bw, bh) = (cx + pad, cy + pad.min(14.0), cw - 2.0 * pad, 74.0);
             let see = if sty["opaque"].as_bool() == Some(false) { 0.8 } else { 1.0 };
             let hs = sty["hardShadow"].as_f64().unwrap_or(0.0) as f32;
             if hs > 0.0 { rrect(pm, (bx + hs) * s, (by + hs) * s, bw * s, bh * s, (rad + 4.0) * s, fade(sink, see)); }
@@ -1571,12 +1574,12 @@ fn style_cards(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f
             rrect(pm, lx * s, (my - 21.0) * s, 80.0 * s, 10.0 * s, rad.min(5.0) * s, panel);
             rrect(pm, lx * s, (my - 5.0) * s, 56.0 * s, 10.0 * s, rad.min(5.0) * s, panel);
             rrect(pm, lx * s, (my + 11.0) * s, 68.0 * s, 10.0 * s, rad.min(5.0) * s, fade(acc, 0.6));
-            p.text_k(pm, sty["name"].as_str().unwrap_or(id), (cx + 10.0) * s, (cy + 92.0 + 8.5) * s, 13.0 * s, text, 5);
+            p.text_k(pm, sty["name"].as_str().unwrap_or(id), (cx + pad) * s, (cy + 92.0 + 8.5) * s, 13.0 * s, text, 5);
             let mut d = sty["desc"].as_str().unwrap_or("").to_string();
-            let room = (cw - 20.0) * s;
+            let room = (cw - 2.0 * pad) * s;
             if p.width(&d, 10.0 * s) > room { while !d.is_empty() && p.width(&format!("{d}…"), 10.0 * s) > room { d.pop(); } d.push('…'); }
-            p.text_k(pm, &d, (cx + 10.0) * s, (cy + 110.0 + 7.0) * s, 10.0 * s, sub, 0);
-            if on { crate::cc::glyph_f(p, pm, "check_circle", cx + cw - 10.0 - 18.0 + 9.0, cy + 92.0 + 9.0, 18.0, accent, s, true); }
+            p.text_k(pm, &d, (cx + pad) * s, (cy + 110.0 + 7.0) * s, 10.0 * s, sub, 0);
+            if on { crate::cc::glyph_f(p, pm, "check_circle", cx + cw - pad - 18.0 + 9.0, cy + 92.0 + 9.0, 18.0, accent, s, true); }
         }
         hits.push((cx, cy, cw, 138.0, hit));
     }
@@ -1618,7 +1621,7 @@ fn theme_cards_all(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, 
                 let ink = hexc(&k["text"]).unwrap_or(text);
                 let hov = st.hover.as_ref() == Some(&hit);
                 crate::prefs::boxed(pm, cx, cy, cw, 92.0, 14.0, hexc(&k["base"]).unwrap_or(high), if on { 3.0 } else { 1.0 }, if on { accent } else { fade(ink, if hov { 0.4 } else { 0.15 }) }, s);
-                let pad = 12.0;
+                let pad = crate::draw::inset(crate::draw::theme_corner(92.0, 4.0), 12.0);
                 let mut name = t.0.clone();
                 let room = (cw - 2.0 * pad - 30.0) * s;
                 if p.width_k(&name, 13.0 * s, 5) > room { while !name.is_empty() && p.width_k(&format!("{name}…"), 13.0 * s, 5) > room { name.pop(); } name.push('…'); }
@@ -1931,7 +1934,8 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             let hov = st.hover.as_ref() == Some(&hit);
             let anim_on = on(&st.v, "theme.animations", true);
             let speed = num(&st.v, "theme.animSpeed", 1.0).max(0.05) as f32;
-            let (pad, pw_, far) = (12.0, 104.0, w - 104.0 - 12.0);
+            let pad = crate::draw::inset(crate::draw::theme_corner(72.0, 6.0), 12.0);
+            let (pw_, far) = (104.0, w - 104.0 - pad);
             let (mut px, mut sc) = (pad, 1.0f32);
             if !anim_on { px = (w - pw_) / 2.0; SINCE.with(|c| c.set(None)); }
             else if hov {

@@ -328,7 +328,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         let (tw_, th_) = (tile_w * sc, TILE_H * sc);
         let (tx_, ty_) = (x + (tile_w - tw_) / 2.0, y + (TILE_H - th_) / 2.0);
         let ink = lerp(text, on_text, ok);
-        Painter::pill(pm, tx_ * s, ty_ * s, tw_ * s, th_ * s, 18.0 * s, tint(lerp(high, on_box, ok), ink, 0.08 * hk + 0.04 * dk));
+        crate::draw::capped(crate::draw::theme_corner(56.0, 8.0) * s, || Painter::pill(pm, tx_ * s, ty_ * s, tw_ * s, th_ * s, 18.0 * s, tint(lerp(high, on_box, ok), ink, 0.08 * hk + 0.04 * dk)));
         let bs = 40.0 * mo.to(id("tileb", i), if down { 0.9 } else if hov { 1.08 } else { 1.0 }, 260.0, OUT_BACK);
         let br = mo.to(id("tiler", i), if *on { 13.0 } else { 20.0 }, 520.0, SPRING);
         let (bx, byy) = (x + 14.0 + (40.0 - bs) / 2.0, y + 14.0 + (40.0 - bs) / 2.0);
@@ -343,7 +343,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     }
     // the levels
     let ly = by + 3.0 * TILE_H + 2.0 * 8.0 + 10.0;
-    edged(pm, PAD, ly, left_w, LEVELS_H, 18.0, s, container, edge);
+    crate::draw::capped(crate::draw::theme_corner(56.0, 8.0) * s, || edged(pm, PAD, ly, left_w, LEVELS_H, 18.0, s, container, edge));
     let vol = match v.drag { Some((0, x)) => x, _ => d.volume.min(1.0) };
     let mic = match v.drag { Some((1, x)) => x, _ => d.mic.min(1.0) };
     let bri = match v.drag { Some((2, x)) => x, _ => v.brightness };
@@ -375,10 +375,10 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     }
     // the media card
     let mh = 3.0 * TILE_H + 2.0 * 8.0 + 10.0 + LEVELS_H - 64.0 - 10.0;
-    edged(pm, right_x, by, right_w, mh, 18.0, s, container, edge);
+    crate::draw::capped(crate::draw::theme_corner(56.0, 8.0) * s, || edged(pm, right_x, by, right_w, mh, 18.0, s, container, edge));
     let cw = (right_w - 36.0).min(mh - 190.0).max(80.0);
     let cx = right_x + (right_w - cw) / 2.0;
-    Painter::pill(pm, cx * s, (by + 18.0) * s, cw * s, cw * s, 16.0 * s, control);
+    crate::draw::capped(crate::draw::theme_corner(56.0, 6.0) * s, || Painter::pill(pm, cx * s, (by + 18.0) * s, cw * s, cw * s, 16.0 * s, control));
     let playing = d.media.as_ref();
     glyph(p, pm, if playing.is_some() { "music_note" } else { "music_off" }, cx + cw / 2.0, by + 18.0 + cw / 2.0, 48.0, faint, s);
     let title = playing.map(|m| if m.1.is_empty() { "Unknown".to_string() } else { m.1.clone() }).unwrap_or_else(|| "Nothing playing".into());
@@ -417,7 +417,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         let dk = mo.to(id("ccpd", i), (v.pressed == Some(Hit::Power(i))) as u8 as f32, 160.0, OUT_CUBIC);
         let body = if i == 4 { alpha(danger, 0.18 + 0.12 * hk) } else { tint(high, text, 0.08 * hk + 0.04 * dk) };
         let sc = 1.0 - dk * (6.0 / pw).min(0.08);
-        Painter::pill(pm, (x + pw * (1.0 - sc) / 2.0) * s, (py + 32.0 * (1.0 - sc)) * s, pw * sc * s, 64.0 * sc * s, 14.0 * s, body);
+        crate::draw::capped(crate::draw::theme_corner(56.0, 4.0) * s, || Painter::pill(pm, (x + pw * (1.0 - sc) / 2.0) * s, (py + 32.0 * (1.0 - sc)) * s, pw * sc * s, 64.0 * sc * s, 14.0 * s, body));
         let level = v.hold.filter(|h| h.0 == i).map_or(0.0, |h| h.1);
         let say = if i > 0 && (level > 0.0 || v.hint == Some(i)) && level < 1.0 { "Hold…" } else { label };
         let ink = if i == 4 { danger } else { text };
@@ -427,7 +427,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         if level > 0.0 {
             if let Some(mut layer) = tiny_skia::Pixmap::new(pm.width(), pm.height()) {
                 let mut lm = layer.as_mut();
-                Painter::pill(&mut lm, x * s, py * s, pw * s, 64.0 * s, 14.0 * s, danger);
+                crate::draw::capped(crate::draw::theme_corner(56.0, 4.0) * s, || Painter::pill(&mut lm, x * s, py * s, pw * s, 64.0 * s, 14.0 * s, danger));
                 glyph_f(p, &mut lm, ic, x + pw / 2.0, py + 24.0, 22.0, on_error, s, true);
                 centered(p, &mut lm, say, x + pw / 2.0, py + 46.0, 11.0, on_error, 5, s);
                 let mut mask = tiny_skia::Mask::new(pm.width(), pm.height());
