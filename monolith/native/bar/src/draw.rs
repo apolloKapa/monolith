@@ -507,6 +507,63 @@ impl Tween {
     }
 }
 
+/// Easing.OutBack as a curve (it goes a little past and comes back), and a bouncier one
+pub const OUT_BACK: [f32; 4] = [0.34, 1.56, 0.64, 1.0];
+pub const OUT_BACK_BIG: [f32; 4] = [0.34, 2.2, 0.64, 1.0];
+
+/// Theme.ms: a length at the animation speed set (0: animations off, at once), in seconds
+pub fn ms(x: f32) -> f32 { let k = anim_speed(); if k > 0.0 { x / k / 1000.0 } else { 0.0 } }
+
+/// Things that move by themselves, as the shell's `Behavior on …` did: every value that animates
+/// (a switch's knob, a hover's tint, a row rising in) is asked for by name each time it's drawn,
+/// with where it should be; it goes there over its time. `moving` says another frame is wanted.
+#[derive(Default)]
+pub struct Motion { vals: std::collections::HashMap<u64, (Tween, std::time::Instant)>, pub moving: bool,
+    /// everything where it's going at once, for this drawing (a menu's picture for its opening:
+    /// the menu itself is what moves then)
+    pub instant: bool }
+
+/// a name for a moving value: what it is and which one
+pub fn mid(kind: &str, i: usize) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in kind.bytes() { h = (h ^ b as u64).wrapping_mul(0x100000001b3); }
+    (h ^ (i as u64).wrapping_mul(0x9E3779B97F4A7C15)).wrapping_mul(0x100000001b3)
+}
+
+impl Motion {
+    /// before a drawing: nothing known to be moving yet
+    pub fn begin(&mut self) { self.moving = false; }
+    /// the value `id` on its way to `goal` (`ms` long at speed 1); one not seen before is there already
+    pub fn to(&mut self, id: u64, goal: f32, ms_: f32, curve: [f32; 4]) -> f32 {
+        if self.instant { self.set(id, goal); return goal; }
+        let e = self.vals.entry(id).or_insert_with(|| (Tween::at(goal), std::time::Instant::now()));
+        e.0.go(goal, ms(ms_), curve);
+        if e.0.moving() { self.moving = true; }
+        e.0.now()
+    }
+    /// the same for something arriving: new, it starts at `from` after `delay` ms and goes to `goal`
+    pub fn arrive(&mut self, id: u64, from: f32, goal: f32, delay: f32, ms_: f32, curve: [f32; 4]) -> f32 {
+        if self.instant { self.set(id, goal); return goal; }
+        let now = std::time::Instant::now();
+        let e = self.vals.entry(id).or_insert_with(|| (Tween::at(from), now + std::time::Duration::from_secs_f32(ms(delay))));
+        if now < e.1 { self.moving = true; return e.0.now(); }
+        e.0.go(goal, ms(ms_), curve);
+        if e.0.moving() { self.moving = true; }
+        e.0.now()
+    }
+    /// put where it is at once (no way there)
+    pub fn set(&mut self, id: u64, v: f32) { self.vals.insert(id, (Tween::at(v), std::time::Instant::now())); }
+    /// forgotten: what's drawn next arrives anew (another page)
+    pub fn clear(&mut self) { self.vals.clear(); }
+    pub fn forget(&mut self, id: u64) { self.vals.remove(&id); }
+}
+
+/// one colour on its way to another (a ColorAnimation): `k` from 0 (a) to 1 (b)
+pub fn lerp(a: Color, b: Color, k: f32) -> Color {
+    let k = k.clamp(0.0, 1.0);
+    Color::from_rgba(a.red() + (b.red() - a.red()) * k, a.green() + (b.green() - a.green()) * k, a.blue() + (b.blue() - a.blue()) * k, a.alpha() + (b.alpha() - a.alpha()) * k).unwrap_or(b)
+}
+
 /// How an animation frame is drawn. A menu fading (and sliding) in or out shows the same thing
 /// all the way, so it's drawn once, finished (Make), and every frame after is that picture faded
 /// (Use): a copy, not a whole menu drawn again (at 240 Hz a frame has 4 ms). A menu that isn't

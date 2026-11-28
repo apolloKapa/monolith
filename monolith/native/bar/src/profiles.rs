@@ -51,15 +51,37 @@ pub fn list() -> Vec<(String, std::path::PathBuf)> {
     out
 }
 
-/// your settings now saved as a profile (the look only)
-pub fn save(name: &str, with_wall: bool) -> Result<(), String> {
-    let name = name.trim();
-    if name.is_empty() { return Err("A profile needs a name".into()); }
+/// the profiles with what Settings says of each: (name, when it was saved, whether it carries a wallpaper)
+pub fn info() -> Vec<(String, String, bool)> {
+    list().into_iter().map(|(n, p)| {
+        let v: Value = std::fs::read_to_string(&p).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        (n, v["saved"].as_str().unwrap_or("").to_string(), v["wallpaper"].as_bool() != Some(false))
+    }).collect()
+}
+
+/// your settings as a profile keeps them: the look only, your home folder written as ~
+fn snapshot(with_wall: bool) -> Value {
     let mut d = crate::prefs::load();
     for p in KEEP.iter().chain(PERSONAL) { drop_path(&mut d, p); }
     if !with_wall { drop_path(&mut d, "wallpaper.path"); drop_path(&mut d, "wallpaper.screens"); }
     let h = home();
-    let d = map_text(&d, &|t| if !h.is_empty() && (t == h || t.starts_with(&format!("{h}/"))) { format!("~{}", &t[h.len()..]) } else { t.to_string() });
+    map_text(&d, &|t| if !h.is_empty() && (t == h || t.starts_with(&format!("{h}/"))) { format!("~{}", &t[h.len()..]) } else { t.to_string() })
+}
+
+/// the look you're on written to a file for someone (Share a profile → Export)
+pub fn share_out(name: &str, path: &str) -> Result<String, String> {
+    let saved = std::process::Command::new("date").arg("-Iseconds").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    let out = json!({ "monolith": "profile", "name": name, "saved": saved, "wallpaper": true, "data": snapshot(true) });
+    let text = serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?;
+    std::fs::write(path, text).map_err(|_| format!("Couldn't write {path}"))?;
+    Ok(format!("Exported “{name}” to {}", path.replacen(&home(), "~", 1)))
+}
+
+/// your settings now saved as a profile (the look only)
+pub fn save(name: &str, with_wall: bool) -> Result<(), String> {
+    let name = name.trim();
+    if name.is_empty() { return Err("A profile needs a name".into()); }
+    let d = snapshot(with_wall);
     let saved = std::process::Command::new("date").arg("-Iseconds").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
     let out = json!({ "name": name, "saved": saved, "wallpaper": with_wall, "data": d });
     let text = serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?;

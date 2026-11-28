@@ -14,7 +14,7 @@ use crate::draw::Painter;
 
 pub const W: u32 = 1160;
 pub const H: u32 = 860;
-pub const SIDE: f32 = 268.0;
+pub const SIDE: f32 = 278.0;
 const PAD: f32 = 14.0;
 
 // ── the data's types ──
@@ -51,6 +51,12 @@ pub enum Ctl {
     Field { placeholder: &'static str },
     /// a button: what it does is the shell's (`Act`)
     Button { label: &'static str, act: &'static str },
+    /// several buttons side by side (each with its own `act`)
+    Buttons(&'static [Btn]),
+    /// a text box with a button after it that takes what's typed (Enter does too)
+    FieldBtn { placeholder: &'static str, label: &'static str, icon: &'static str },
+    /// a heading between groups of rows (its title alone)
+    Head,
     /// words only (how to do something, from a keybind…)
     Info,
     /// the screens drawn where they sit (niri's layout), to drag about; Apply puts them there
@@ -61,6 +67,11 @@ pub enum Ctl {
     /// is "bind:<keys>" (or "bind-add": a new one, its command from the row before)
     Keybind,
 }
+
+/// one of a row's buttons: its words (none: its icon alone), what it does; filled with the accent
+/// (primary), or tinted with the danger colour under the pointer
+#[derive(Clone, Copy, Debug)]
+pub struct Btn { pub label: &'static str, pub icon: &'static str, pub act: &'static str, pub primary: bool, pub danger: bool }
 
 #[derive(Clone, Copy, Debug)]
 pub struct Row { pub page: &'static str, pub key: &'static str, pub def: Lit, pub icon: &'static str, pub title: &'static str, pub desc: &'static str, pub ctl: Ctl, pub show: Show }
@@ -200,9 +211,6 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "DefaultApps", key: "defapp:pdf", def: Lit::S(""), icon: "picture_as_pdf", title: "PDF viewer", desc: "PDF documents", ctl: Ctl::DynChoice("defapp:pdf"), show: Show::Always },
     Row { page: "DefaultApps", key: "defapp:mail", def: Lit::S(""), icon: "mail", title: "Email", desc: "Email links (mailto:)", ctl: Ctl::DynChoice("defapp:mail"), show: Show::Always },
     Row { page: "DefaultApps", key: "defapp:archives", def: Lit::S(""), icon: "folder_zip", title: "Archive manager", desc: "ZIP, 7z, RAR and tar archives", ctl: Ctl::DynChoice("defapp:archives"), show: Show::Always },
-    Row { page: "Profiles", key: "profile:apply", def: Lit::S(""), icon: "switch_account", title: "Switch to a profile", desc: "Its look; your own things (notes, launch counts, who you are) stay", ctl: Ctl::DynChoice("profiles"), show: Show::Always },
-    Row { page: "Profiles", key: "profile:save", def: Lit::S(""), icon: "add_circle", title: "Save these settings as a profile", desc: "Type a name and press Enter", ctl: Ctl::Field { placeholder: "Gaming" }, show: Show::Always },
-    Row { page: "Profiles", key: "profile.withWallpaper", def: Lit::B(true), icon: "wallpaper", title: "Include the wallpaper", desc: "Off: the profile leaves the wallpaper alone when you switch to it", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "BarLayout", key: "", def: Lit::Null, icon: "desktop_windows", title: "Desktop mode is on", desc: "Where the taskbar sits and how tall it is are Desktop mode's own", ctl: Ctl::Button { label: "Open", act: "go:desktopmode" }, show: Show::Is("desktop.enabled", Lit::B(false), Lit::B(true)) },
     Row { page: "BarLayout", key: "bar.position", def: Lit::S("top"), icon: "vertical_split", title: "Position", desc: "", ctl: Ctl::Choice(&[(Lit::S("top"), "Up (top)"), (Lit::S("bottom"), "Down (bottom)"), (Lit::S("left"), "Left"), (Lit::S("right"), "Right")]), show: Show::Not("desktop.enabled", Lit::B(false), Lit::B(true)) },
     Row { page: "BarLayout", key: "desktop.edge", def: Lit::S("dock"), icon: "vertical_split", title: "Position", desc: "The taskbar's edge", ctl: Ctl::Choice(&[(Lit::S("dock"), "Where the dock is"), (Lit::S("bar"), "Where the bar is"), (Lit::S("bottom"), "Bottom"), (Lit::S("top"), "Top"), (Lit::S("left"), "Left side"), (Lit::S("right"), "Right side")]), show: Show::Is("desktop.enabled", Lit::B(false), Lit::B(true)) },
@@ -245,11 +253,8 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Capture", key: "niri-shotdir", def: Lit::S(""), icon: "folder", title: "Screenshot folder", desc: "Where screenshots are saved (Monolith's and niri's own)", ctl: Ctl::Field { placeholder: "~/Pictures/Screenshots" }, show: Show::Niri },
     Row { page: "Input", key: "niri-str:input/keyboard/xkb|layout", def: Lit::S(""), icon: "language", title: "Keyboard languages", desc: "Layouts, comma separated (us,gr): Mod+Space switches", ctl: Ctl::Field { placeholder: "us" }, show: Show::Niri },
     Row { page: "Appearance", key: "niri:cursor|xcursor-size", def: Lit::N(24.0), icon: "mouse", title: "Cursor", desc: "Its size", ctl: Ctl::Number { from: 16.0, to: 96.0, step: 4.0, scale: 1.0, unit: "px", zero: "" }, show: Show::Niri },
-    Row { page: "Profiles", key: "", def: Lit::Null, icon: "upload_file", title: "Back up to a file", desc: "All your Monolith settings in one .json (to keep, or to take to another PC)", ctl: Ctl::Button { label: "Save…", act: "profile.export" }, show: Show::Always },
-    Row { page: "Profiles", key: "", def: Lit::Null, icon: "restore_page", title: "Bring back from a file", desc: "A backup, a profile or a next.json. What you have now is saved as a profile first", ctl: Ctl::Button { label: "Open…", act: "profile.import" }, show: Show::Always },
     Row { page: "DesktopMode", key: "", def: Lit::Null, icon: "minimize", title: "Minimising", desc: "Click an app on the taskbar to minimise its window, and again to bring it back", ctl: Ctl::Info, show: Show::Always },
     Row { page: "DesktopMode", key: "", def: Lit::Null, icon: "info", title: "Your bar and dock", desc: "Desktop mode doesn't change their settings: they're as you left them when it's off", ctl: Ctl::Info, show: Show::Always },
-    Row { page: "Profiles", key: "", def: Lit::Null, icon: "keyboard", title: "From a keybind", desc: "monolith profile <name>   (e.g. in niri: Mod+F9 { spawn \"monolith\" \"profile\" \"Gaming\"; })", ctl: Ctl::Info, show: Show::Always },
     Row { page: "Search", key: "", def: Lit::Null, icon: "keyboard", title: "What you can type", desc: "Search: apps.  > runs a command.  : emojis.  / or ~ files.", ctl: Ctl::Info, show: Show::Always },
     Row { page: "Appearance", key: "theme.font", def: Lit::S(""), icon: "text_fields", title: "Font", desc: "Used everywhere in the shell", ctl: Ctl::DynChoice("fonts"), show: Show::Always },
     Row { page: "Appearance", key: "icons:theme", def: Lit::S(""), icon: "apps", title: "Icons", desc: "The icon pack apps and the shell use", ctl: Ctl::DynChoice("icons"), show: Show::Always },
@@ -264,7 +269,6 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "BarLayout", key: "bar.vis.colour", def: Lit::S("accent"), icon: "palette", title: "Colour", desc: "", ctl: Ctl::Choice(&[(Lit::S("accent"), "Accent"), (Lit::S("primary"), "Primary"), (Lit::S("secondary"), "Secondary"), (Lit::S("tertiary"), "Tertiary"), (Lit::S("text"), "Text"), (Lit::S("white"), "White")]), show: Show::Always },
     Row { page: "BarLayout", key: "bar.vis.colour2", def: Lit::S(""), icon: "gradient", title: "Blend into", desc: "A second colour across the bars (none: one colour)", ctl: Ctl::Choice(&[(Lit::S(""), "None"), (Lit::S("accent"), "Accent"), (Lit::S("primary"), "Primary"), (Lit::S("secondary"), "Secondary"), (Lit::S("tertiary"), "Tertiary"), (Lit::S("text"), "Text"), (Lit::S("white"), "White")]), show: Show::Always },
     Row { page: "BarLayout", key: "", def: Lit::Null, icon: "tune", title: "What it hears", desc: "Input, sensitivity and frequencies are cava's settings, shared with the visualiser widgets", ctl: Ctl::Info, show: Show::Always },
-    Row { page: "Profiles", key: "", def: Lit::Null, icon: "share", title: "Share a profile", desc: "Someone's profile file into your list (it isn't switched to)", ctl: Ctl::Button { label: "Open…", act: "profile.share" }, show: Show::Always },
     Row { page: "Desktop", key: "", def: Lit::Null, icon: "dashboard_customize", title: "Desktop widgets", desc: "Drag, resize, add or take away the widgets on your desktops", ctl: Ctl::Button { label: "Edit the desktop", act: "widgets.desktop" }, show: Show::Always },
     Row { page: "Idle", key: "", def: Lit::Null, icon: "dashboard_customize", title: "Arrange the lock screen", desc: "Its widgets: drag, resize, add or take away", ctl: Ctl::Button { label: "Edit", act: "widgets.lock" }, show: Show::Always },
     Row { page: "WorkspaceSwitch", key: "animations.workspaceSwitch.style", def: Lit::S("slidevert"), icon: "swap_vert", title: "Style", desc: "How the workspaces move", ctl: Ctl::Choice(&[(Lit::S("slidevert"), "Slide up and down"), (Lit::S("slide"), "Slide sideways"), (Lit::S("slidefadevert"), "Slide and fade"), (Lit::S("fade"), "Fade"), (Lit::S("fx"), "The style's effect"), (Lit::S("glitch"), "Glitch"), (Lit::S("off"), "Off")]), show: Show::Always },
@@ -402,6 +406,48 @@ fn keys_section(tab: &str) -> &'static str {
 const KEY_SECTIONS: &[&str] = &["Apps", "Monolith", "Windows", "Sizes", "Workspaces", "Monitors", "Media, volume and brightness", "Screenshots", "Zoom", "Session"];
 
 fn dyn_rows(page: &str) -> Vec<&'static Row> {
+    // General → Profiles & backup, as hub/settings/Profiles.qml laid it out
+    if page == "Profiles" {
+        let v = load();
+        let with_wall = get(&v, "profile.withWallpaper").as_bool() != Some(false);
+        let cur = get(&v, "profile.current").as_str().unwrap_or("").to_string();
+        let list = crate::profiles::info();
+        let row = |r: Row| intern_row(r);
+        let btns = |b: Vec<Btn>| -> &'static [Btn] { Box::leak(b.into_boxed_slice()) };
+        let mut out = vec![
+            row(Row { page: "Profiles", key: "profile:save", def: Lit::S(""), icon: "add_circle", title: "Save these settings as a profile",
+                desc: if with_wall { "Everything: style, bar, dock, widgets, menus, sounds… and the wallpaper" } else { "Everything: style, bar, dock, widgets, menus, sounds… but not the wallpaper (switching keeps yours)" },
+                ctl: Ctl::FieldBtn { placeholder: "Gaming, Clean, Work…", label: "Save", icon: "save" }, show: Show::Always }),
+            row(Row { page: "Profiles", key: "profile.withWallpaper", def: Lit::B(true), icon: "wallpaper", title: "Include the wallpaper", desc: "Off: the profile leaves the wallpaper alone when you switch to it", ctl: Ctl::Toggle, show: Show::Always }),
+            row(Row { page: "Profiles", key: "", def: Lit::Null, icon: "", title: if list.is_empty() { "No profiles yet" } else { "Your profiles" }, desc: "", ctl: Ctl::Head, show: Show::Always }),
+        ];
+        for (name, saved, wall) in &list {
+            let on = *name == cur;
+            // ("Saved 28 Nov 2026, 10:41")
+            let when = std::process::Command::new("date").args(["-d", saved, "+%-d %b %Y, %H:%M"]).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+            let desc = format!("Saved {when}{}", if *wall { "" } else { "   ·   keeps your wallpaper" });
+            // (made once for each state of a profile: these are kept for the program's life)
+            static SEEN: std::sync::Mutex<Option<std::collections::HashMap<String, &'static [Btn]>>> = std::sync::Mutex::new(None);
+            let key = format!("{name}\u{1}{on}");
+            let b = *SEEN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).entry(key).or_insert_with(|| btns(vec![
+                Btn { label: "Switch", icon: "", act: intern(&format!("profile.apply:{name}")), primary: !on, danger: false },
+                Btn { label: "Update", icon: "", act: intern(&format!("profile.update:{name}")), primary: false, danger: false },
+                Btn { label: "", icon: "delete", act: intern(&format!("profile.remove:{name}")), primary: false, danger: true },
+            ]));
+            out.push(row(Row { page: "Profiles", key: "", def: Lit::Null, icon: if on { "check_circle" } else { "person_pin" }, title: intern(&if on { format!("{name}  (the one you're on)") } else { name.clone() }), desc: intern(&desc), ctl: Ctl::Buttons(b), show: Show::Always }));
+        }
+        static SHARE: &[Btn] = &[Btn { label: "Import…", icon: "file_open", act: "profile.shareimport", primary: false, danger: false }, Btn { label: "Export…", icon: "ios_share", act: "profile.shareexport", primary: true, danger: false }];
+        static BACKUP: &[Btn] = &[Btn { label: "Back up…", icon: "download", act: "profile.export", primary: false, danger: false }];
+        static RESTORE: &[Btn] = &[Btn { label: "Open…", icon: "folder_open", act: "profile.import", primary: false, danger: false }];
+        out.extend([
+            row(Row { page: "Profiles", key: "", def: Lit::Null, icon: "share", title: "Share a profile", desc: "Export the look you're on to a file for someone, or import theirs into your profiles. Only the look goes in: nothing about who you are", ctl: Ctl::Buttons(SHARE), show: Show::Always }),
+            row(Row { page: "Profiles", key: "", def: Lit::Null, icon: "keyboard", title: "From a keybind", desc: "monolith profile <name>   (e.g. in niri: Mod+F9 { spawn \"monolith\" \"profile\" \"Gaming\"; })", ctl: Ctl::Info, show: Show::Always }),
+            row(Row { page: "Profiles", key: "", def: Lit::Null, icon: "", title: "Backup", desc: "", ctl: Ctl::Head, show: Show::Always }),
+            row(Row { page: "Profiles", key: "", def: Lit::Null, icon: "upload_file", title: "Back up to a file", desc: "All your Monolith settings in one .json (to keep, or to take to another PC)", ctl: Ctl::Buttons(BACKUP), show: Show::Always }),
+            row(Row { page: "Profiles", key: "", def: Lit::Null, icon: "restore_page", title: "Bring back from a file", desc: "A backup, a profile or a next.json. What you have now is saved as a profile first", ctl: Ctl::Buttons(RESTORE), show: Show::Always }),
+        ]);
+        return out;
+    }
     if page == "SoundEffects" {
         // (every event its own switch, under the effects)
         let on = prefs_on("sounds.enabled");
@@ -911,7 +957,16 @@ fn place(tab: &str) -> Option<(&'static Cat, &'static (&'static str, &'static st
 // ── the window's state ──
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Hit { Close, Cat(usize), Tab(&'static str), Row(usize), Less(usize), More(usize), Opt(usize, usize), Open(usize), Pick(usize), Field(usize), Act(usize), Search, Result(usize), Unbind(usize), Replace(usize), Screen(usize), ArrApply, ArrUndo, Multi(usize, usize) }
+pub enum Hit { Close, Cat(usize), Tab(&'static str), Row(usize), Less(usize), More(usize), Opt(usize, usize), Open(usize), Pick(usize), Field(usize), Act(usize), Search, Result(usize), Unbind(usize), Replace(usize), Screen(usize), ArrApply, ArrUndo, Multi(usize, usize), Me, FindClear, Revert(usize), NumEdit(usize), Slide(usize), FieldGo(usize), Btn(usize, usize),
+    /// the pointer on a row, off its control (the row lights up, its icon tilts)
+    Over(usize) }
+
+impl Hit {
+    /// the row it's on (the page's rows: the pointer on any part of one is on it)
+    pub fn row(&self) -> Option<usize> {
+        match self { Hit::Row(i) | Hit::Less(i) | Hit::More(i) | Hit::Opt(i, _) | Hit::Open(i) | Hit::Field(i) | Hit::Act(i) | Hit::Unbind(i) | Hit::Replace(i) | Hit::Multi(i, _) | Hit::Revert(i) | Hit::NumEdit(i) | Hit::Slide(i) | Hit::FieldGo(i) | Hit::Btn(i, _) | Hit::Over(i) => Some(*i), _ => None }
+    }
+}
 
 /// what a click or a key asks of the shell
 pub enum Do { Nothing, Close, Write(&'static str, Value), Unset(&'static str), Act(&'static str) }
@@ -980,6 +1035,23 @@ pub struct Prefs {
     pub rows: Vec<&'static Row>,
     /// what the search found: (its page's tab, title, where/what)
     results: Vec<(&'static str, &'static str, String)>,
+    /// what moves by itself (a switch's knob, a hover's tint, rows rising in): draw::Motion
+    pub motion: crate::draw::Motion,
+    /// what's held under the pointer (a button gives a little)
+    pub pressed: Option<Hit>,
+    /// a number's track being dragged: its row
+    pub slide: Option<usize>,
+    /// where each number's track is (row: its left edge and width), for dragging it
+    slide_geo: std::collections::HashMap<usize, (f32, f32)>,
+    /// counts the pages shown (a page's rows arrive anew each time), and which way the last one
+    /// came from in the list (1: from above), and whether rows are still rising
+    pgen: usize,
+    page_dir: f32,
+    rising: bool,
+    popup_drawn: Option<usize>,
+    res_gen: usize,
+    /// the window's background as last drawn (what it was drawn for, its picture)
+    chrome: Option<(String, Vec<u8>)>,
 }
 
 pub fn load() -> Value {
@@ -1031,7 +1103,7 @@ impl Prefs {
         let cats = crate::prefs_data::CATS;
         let tab = place(at).map(|(_, t)| t.0).or_else(|| cats.iter().find(|c| c.id == at).map(|c| c.tabs[0].0)).unwrap_or(cats[0].tabs[0].0);
         let open_cat = cats.iter().position(|c| c.tabs.iter().any(|t| t.0 == tab));
-        let mut p = Prefs { side: SideAnim::default(), tab, open_cat, scroll: 0.0, side_scroll: 0.0, max_scroll: 0.0, max_side: 0.0, v: load(), hover: None, editing: None, recording: None, bind_msg: None, arr: Arr::default(), popup: None, popup_top: 0, query: String::new(), searching: false, niri: Default::default(), rows: Vec::new(), results: Vec::new() };
+        let mut p = Prefs { side: SideAnim::default(), tab, open_cat, scroll: 0.0, side_scroll: 0.0, max_scroll: 0.0, max_side: 0.0, v: load(), hover: None, editing: None, recording: None, bind_msg: None, arr: Arr::default(), popup: None, popup_top: 0, query: String::new(), searching: false, niri: Default::default(), rows: Vec::new(), results: Vec::new(), motion: Default::default(), pressed: None, slide: None, slide_geo: Default::default(), pgen: 0, page_dir: 1.0, rising: true, popup_drawn: None, res_gen: 0, chrome: None };
         p.refresh();
         p
     }
@@ -1095,15 +1167,34 @@ impl Prefs {
     }
 
     fn go(&mut self, tab: &'static str) {
+        if tab != self.tab {
+            // (which way it came from in the list: the new page slides in from there)
+            let order: Vec<&str> = crate::prefs_data::CATS.iter().flat_map(|c| c.tabs.iter().map(|t| t.0)).collect();
+            let at = |t: &str| order.iter().position(|x| *x == t).unwrap_or(0);
+            self.page_dir = if at(tab) >= at(self.tab) { 1.0 } else { -1.0 };
+            self.pgen += 1;
+            self.rising = true;
+        }
         self.tab = tab;
+        self.open_cat = crate::prefs_data::CATS.iter().position(|c| c.tabs.iter().any(|t| t.0 == tab));
         self.scroll = 0.0;
         self.editing = None;
         self.recording = None;
         self.bind_msg = None;
         self.popup = None;
-        self.searching = false;
-        self.query.clear();
+        self.slide = None;
         self.refresh();
+    }
+
+    /// a number's track dragged to `x` (the window's): its value there
+    pub fn slide_to(&mut self, i: usize, x: f32) -> Do {
+        let (Some(r), Some((tx, tw))) = (self.rows.get(i).copied(), self.slide_geo.get(&i).copied()) else { return Do::Nothing };
+        let Ctl::Number { from, to, step, scale, .. } = r.ctl else { return Do::Nothing };
+        let f = ((x - tx) / tw.max(1.0)).clamp(0.0, 1.0) as f64;
+        let v = (((from + f * (to - from) - from) / step).round() * step + from).clamp(from, to);
+        let cur = value(&self.v, &self.niri, r).as_f64().unwrap_or(from * scale) / scale;
+        if (v - cur).abs() < 1e-9 { return Do::Nothing; }
+        Do::Write(r.key, num((v * scale * 1e6).round() / 1e6))
     }
 
     /// a click on `hit`
@@ -1117,18 +1208,34 @@ impl Prefs {
         if let Some(d) = commit { return d; }
         match hit {
             Hit::Close => Do::Close,
+            // (a section: its first page, as the shell's list did)
             Hit::Cat(i) => {
                 let c = &crate::prefs_data::CATS[i];
-                if c.tabs.len() == 1 { self.open_cat = Some(i); self.go(c.tabs[0].0); }
-                else if self.open_cat == Some(i) { self.open_cat = None; }
-                else { self.open_cat = Some(i); self.go(c.tabs[0].0); }
+                if !c.tabs.iter().any(|t| t.0 == self.tab) { self.go(c.tabs[0].0); }
                 Do::Nothing
             }
+            Hit::Me => { self.go("general"); Do::Nothing }
+            Hit::FindClear => { self.query.clear(); self.searching = true; self.res_gen += 1; self.refresh(); Do::Nothing }
+            Hit::Revert(i) => self.rows.get(i).map_or(Do::Nothing, |r| Do::Unset(r.key)),
+            Hit::NumEdit(i) => {
+                if let Some(r) = self.rows.get(i).copied() {
+                    if let Ctl::Number { from, scale, step, .. } = r.ctl {
+                        let cur = value(&self.v, &self.niri, r).as_f64().unwrap_or(from * scale) / scale;
+                        // (the bare number: what's typed over)
+                        let t = number_text(cur, "", "", step, f64::MIN);
+                        self.editing = Some((i, if matches!(r.ctl, Ctl::Number { unit: "%", step, .. } if step < 1.0) { format!("{}", (cur * 100.0).round()) } else { t }));
+                    }
+                }
+                Do::Nothing
+            }
+            Hit::Slide(_) | Hit::Over(_) => Do::Nothing,
+            // (the button after a text box: what's typed is taken, as Enter does; commit_field did it)
+            Hit::FieldGo(_) => Do::Nothing,
+            Hit::Btn(i, k) => match self.rows.get(i).map(|r| r.ctl) { Some(Ctl::Buttons(list)) => list.get(k).map_or(Do::Nothing, |b| Do::Act(b.act)), _ => Do::Nothing },
             Hit::Tab(t) => { self.go(t); Do::Nothing }
             Hit::Row(i) | Hit::Open(i) => {
                 let Some(r) = self.rows.get(i).copied() else { return Do::Nothing };
                 match r.ctl {
-                    Ctl::Gallery(_) => Do::Nothing,
                     Ctl::Toggle => { let on = value(&self.v, &self.niri, r).as_bool().unwrap_or(false); Do::Write(r.key, (!on).into()) }
                     Ctl::Choice(_) | Ctl::DynChoice(_) => {
                         // (a long list opens at the one picked)
@@ -1137,7 +1244,8 @@ impl Prefs {
                         self.popup = if was_open == Some(i) { None } else { self.popup_top = at.saturating_sub(3); Some(i) };
                         Do::Nothing
                     }
-                    Ctl::Field { .. } => { self.editing = Some((i, value(&self.v, &self.niri, r).as_str().unwrap_or("").to_string())); Do::Nothing }
+                    Ctl::Field { .. } | Ctl::FieldBtn { .. } => { self.editing = Some((i, value(&self.v, &self.niri, r).as_str().unwrap_or("").to_string())); Do::Nothing }
+                    Ctl::Gallery(_) | Ctl::Head | Ctl::Buttons(_) => Do::Nothing,
                     Ctl::Button { .. } => return self.press(Hit::Act(i)),
                     Ctl::Keybind => { self.bind_msg = None; self.recording = if self.recording == Some(i) { None } else { Some(i) }; Do::Nothing }
                     Ctl::Number { .. } | Ctl::Info | Ctl::Arrange | Ctl::Multi(_) => Do::Nothing,
@@ -1181,7 +1289,7 @@ impl Prefs {
             // (the keys another shortcut has: it gives them up)
             Hit::Replace(i) => match self.bind_msg.take() { Some((j, keys, _, true)) if j == i => self.rows.get(i).map_or(Do::Nothing, |r| Do::Write(r.key, serde_json::json!({ "keys": keys, "replace": true }))), _ => Do::Nothing },
             Hit::Search => { self.searching = true; Do::Nothing }
-            Hit::Result(i) => { if let Some((t, _, _)) = self.results.get(i).cloned() { self.open_cat = crate::prefs_data::CATS.iter().position(|c| c.tabs.iter().any(|x| x.0 == t)); self.go(t); } Do::Nothing }
+            Hit::Result(i) => { if let Some((t, _, _)) = self.results.get(i).cloned() { self.go(t); } Do::Nothing }
         }
     }
 
@@ -1200,9 +1308,17 @@ impl Prefs {
     /// a text box's value kept when it loses its focus (Enter, or a click elsewhere)
     fn commit_field(&mut self, hit: &Hit) -> Option<Do> {
         let (i, _) = self.editing.as_ref()?;
-        if matches!(hit, Hit::Field(j) | Hit::Row(j) if j == i) { return None; }
+        if matches!(hit, Hit::Field(j) | Hit::Row(j) | Hit::NumEdit(j) if j == i) { return None; }
         let (i, text) = self.editing.take()?;
-        let r = self.rows.get(i)?;
+        let r = self.rows.get(i).copied()?;
+        // (a number typed: within its range, on its steps)
+        if let Ctl::Number { from, to, step, scale, unit, .. } = r.ctl {
+            let typed: f64 = text.trim().replace(',', ".").parse().ok()?;
+            let shown = if unit == "%" && step < 1.0 { typed / 100.0 } else { typed };
+            let v = (((shown - from) / step).round() * step + from).clamp(from, to);
+            let cur = value(&self.v, &self.niri, r).as_f64().unwrap_or(from * scale) / scale;
+            return ((v - cur).abs() > 1e-9).then(|| Do::Write(r.key, num((v * scale * 1e6).round() / 1e6)));
+        }
         (value(&self.v, &self.niri, r).as_str() != Some(text.as_str())).then(|| Do::Write(r.key, text.into()))
     }
 
@@ -1234,10 +1350,12 @@ impl Prefs {
         match sym {
             Keysym::Escape => {
                 if self.popup.is_some() { self.popup = None; return Do::Nothing; }
-                if self.searching || !self.query.is_empty() { self.searching = false; self.query.clear(); self.refresh(); return Do::Nothing; }
+                if self.searching || !self.query.is_empty() { self.searching = false; self.query.clear(); self.res_gen += 1; self.refresh(); return Do::Nothing; }
                 Do::Close
             }
-            Keysym::BackSpace => { self.query.pop(); self.searching = !self.query.is_empty(); self.refresh(); Do::Nothing }
+            Keysym::BackSpace => { self.query.pop(); if self.query.is_empty() { self.res_gen += 1; } self.refresh(); Do::Nothing }
+            // (Enter in the search: the first thing found)
+            Keysym::Return | Keysym::KP_Enter if !self.query.trim().is_empty() => { if let Some((t, _, _)) = self.results.first().cloned() { self.go(t); } Do::Nothing }
             _ => {
                 // (typing anywhere searches)
                 if let Some(t) = utf8.filter(|t| !t.is_empty() && t.chars().all(|c| !c.is_control())) { self.query.push_str(t); self.searching = true; self.refresh(); }
@@ -1258,7 +1376,7 @@ impl Prefs {
 
     /// the wheel over a number: one step
     pub fn wheel_number(&mut self, hit: &Hit, up: bool) -> Do {
-        match hit { Hit::Less(i) | Hit::More(i) | Hit::Row(i) if matches!(self.rows.get(*i).map(|r| r.ctl), Some(Ctl::Number { .. })) => self.press(if up { Hit::More(*i) } else { Hit::Less(*i) }), _ => Do::Nothing }
+        match hit { Hit::Less(i) | Hit::More(i) | Hit::Row(i) | Hit::Slide(i) | Hit::NumEdit(i) if matches!(self.rows.get(*i).map(|r| r.ctl), Some(Ctl::Number { .. })) => self.press(if up { Hit::More(*i) } else { Hit::Less(*i) }), _ => Do::Nothing }
     }
 }
 
@@ -1291,170 +1409,344 @@ fn wrap(p: &mut Painter, t: &str, px: f32, room: f32, max: usize) -> Vec<String>
     out
 }
 
-/// the window at `progress`; where its controls are (logical boxes)
+/// a glyph turned and sized about its middle (an arrow turning over, an icon tilting under the pointer)
+#[allow(clippy::too_many_arguments)]
+fn glyph_turn(p: &mut Painter, pm: &mut PixmapMut, name: &str, cx: f32, cy: f32, px: f32, col: tiny_skia::Color, s: f32, filled: bool, deg: f32, scale: f32) {
+    if deg.abs() < 0.4 && (scale - 1.0).abs() < 0.005 { glyph_f(p, pm, name, cx, cy, px, col, s, filled); return; }
+    let side = (px * s * 1.6).ceil().max(4.0) as u32;
+    let Some(mut tmp) = tiny_skia::Pixmap::new(side, side) else { return };
+    let c = side as f32 / 2.0;
+    glyph_f(p, &mut tmp.as_mut(), name, c / s, c / s, px, col, s, filled);
+    let t = tiny_skia::Transform::from_translate(-c, -c).post_scale(scale, scale).post_concat(tiny_skia::Transform::from_rotate(deg)).post_translate(cx * s, cy * s);
+    pm.draw_pixmap(0, 0, tmp.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, t, None);
+}
+
+/// a row's icon in its bubble (ui/Bubble.qml), a little bigger and tilted while the pointer's on its row
+#[allow(clippy::too_many_arguments)]
+fn bubble(p: &mut Painter, pm: &mut PixmapMut, icon: &str, cx: f32, cy: f32, size: f32, r: f32, bg: tiny_skia::Color, fg: tiny_skia::Color, s: f32, deg: f32, scale: f32) {
+    if deg.abs() < 0.2 && (scale - 1.0).abs() < 0.004 {
+        Painter::pill(pm, (cx - size / 2.0) * s, (cy - size / 2.0) * s, size * s, size * s, r * s, bg);
+        glyph_f(p, pm, icon, cx, cy, (size * 0.56).round(), fg, s, false);
+        return;
+    }
+    let side = (size * s * 1.5).ceil().max(4.0) as u32;
+    let Some(mut tmp) = tiny_skia::Pixmap::new(side, side) else { return };
+    let c = side as f32 / 2.0;
+    {
+        let mut t = tmp.as_mut();
+        Painter::pill(&mut t, c - size * s / 2.0, c - size * s / 2.0, size * s, size * s, r * s, bg);
+        glyph_f(p, &mut t, icon, c / s, c / s, (size * 0.56).round(), fg, s, false);
+    }
+    let t = tiny_skia::Transform::from_translate(-c, -c).post_scale(scale, scale).post_concat(tiny_skia::Transform::from_rotate(deg)).post_translate(cx * s, cy * s);
+    pm.draw_pixmap(0, 0, tmp.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, t, None);
+}
+
+/// a box with a line round it (a control's outline): `bw` thick, inside the box
+#[allow(clippy::too_many_arguments)]
+fn boxed(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, fill: tiny_skia::Color, bw: f32, line: tiny_skia::Color, s: f32) {
+    if bw > 0.0 && line.alpha() > 0.003 {
+        Painter::pill(pm, x * s, y * s, w * s, h * s, r * s, line);
+        Painter::clear_box(pm, (x + bw) * s, (y + bw) * s, (w - 2.0 * bw) * s, (h - 2.0 * bw) * s, (r - bw).max(0.0) * s);
+        Painter::pill(pm, (x + bw) * s, (y + bw) * s, (w - 2.0 * bw) * s, (h - 2.0 * bw) * s, (r - bw).max(0.0) * s, fill);
+    } else { Painter::pill(pm, x * s, y * s, w * s, h * s, r * s, fill); }
+}
+
+/// a button (ui/Button.qml): 40 tall, its words semi-bold, an icon before them; `k` how much the
+/// pointer's on it (its ink over it), `down` held (it gives a little)
+#[allow(clippy::too_many_arguments)]
+fn button(p: &mut Painter, pm: &mut PixmapMut, x: f32, mid: f32, w: f32, label: &str, icon: &str, fill: tiny_skia::Color, ink: tiny_skia::Color, k: f32, down: f32, s: f32) {
+    // (about 6 px smaller held, whatever its size)
+    let sc = 1.0 - down * (6.0 / w.max(40.0)).min(0.08);
+    let (bw, bh) = (w * sc, 40.0 * sc);
+    let (bx, by) = (x + (w - bw) / 2.0, mid - bh / 2.0);
+    let col = if fill.alpha() < 0.01 { alpha(ink, 0.08 * k + 0.04 * down) } else { crate::draw::lerp(fill, tiny_skia::Color::from_rgba(ink.red(), ink.green(), ink.blue(), 1.0).unwrap_or(ink), (0.08 * k + 0.04 * down) * ink.alpha()) };
+    Painter::pill(pm, bx * s, by * s, bw * s, bh * s, 10.0 * s, col);
+    let tw = if label.is_empty() { 0.0 } else { p.width_k(label, 13.0 * s, 5) / s };
+    let iw = if icon.is_empty() { 0.0 } else { 18.0 + if label.is_empty() { 0.0 } else { 6.0 } };
+    let mut tx = x + (w - tw - iw) / 2.0;
+    if !icon.is_empty() { glyph_f(p, pm, icon, tx + 9.0, mid, if label.is_empty() { 20.0 } else { 18.0 }, ink, s, false); tx += iw; }
+    if !label.is_empty() { p.text_k(pm, label, tx * s, mid * s, 13.0 * s, ink, 5); }
+}
+
+/// how wide a button is: 96 at least, its words and icon with 16 each side
+fn button_w(p: &mut Painter, label: &str, icon: &str, s: f32) -> f32 {
+    if label.is_empty() { return 40.0; }
+    (p.width_k(label, 13.0 * s, 5) / s + if icon.is_empty() { 0.0 } else { 24.0 } + 32.0).max(96.0)
+}
+
+/// a row's setting isn't its default (the dot by its title, the button that puts it back)
+fn row_changed(v: &Value, r: &Row) -> bool {
+    if r.key.is_empty() || r.key.contains(':') || r.key.starts_with("niri") || matches!(r.ctl, Ctl::Button { .. } | Ctl::Buttons(_) | Ctl::Info | Ctl::Head | Ctl::Keybind | Ctl::Arrange) { return false; }
+    // (settings Settings keeps for itself, and ones other things answer for)
+    if matches!(r.key, "profile.withWallpaper" | "lock.now" | "notifications.dnd" | "nightlight.enabled") { return false; }
+    let x = get(v, r.key);
+    !x.is_null() && (matches!(r.def, Lit::Null) || *x != r.def.json())
+}
+
+/// part of the canvas shown only `k` of the way (0: what was there before, `bg`; 1: what's drawn)
+fn blend_back(pm: &mut PixmapMut, bg: &[u8], x: f32, y: f32, w: f32, h: f32, k: f32) {
+    let (cw, ch) = (pm.width() as i32, pm.height() as i32);
+    let (x0, x1) = ((x.floor() as i32).clamp(0, cw), ((x + w).ceil() as i32).clamp(0, cw));
+    let (y0, y1) = ((y.floor() as i32).clamp(0, ch), ((y + h).ceil() as i32).clamp(0, ch));
+    let a = (k.clamp(0.0, 1.0) * 256.0) as i32;
+    let d = pm.data_mut();
+    if bg.len() != d.len() { return; }
+    for yy in y0..y1 {
+        let (i0, i1) = ((yy * cw + x0) as usize * 4, (yy * cw + x1) as usize * 4);
+        for (o, b) in d[i0..i1].iter_mut().zip(&bg[i0..i1]) { *o = (*b as i32 + ((*o as i32 - *b as i32) * a >> 8)) as u8; }
+    }
+}
+
+/// the window at `progress`; where its controls are (logical boxes). Drawn as the shell's
+/// hub/SettingsPage.qml and its ui/ parts were, to their sizes, with what moved moving (st.motion)
 pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progress: f32, st: &mut Prefs) -> Vec<(f32, f32, f32, f32, Hit)> {
-    canvas.fill(0);
+    use crate::draw::{lerp, mid as id, ENTER, OUT_BACK, OUT_CUBIC, STANDARD};
+    // (the window's own background, the same every frame: kept and copied, not drawn again)
+    let lk = crate::draw::look();
+    let bg_key = format!("{w} {h} {s} {:?} {:?} {} {} {} {}", p.colors.frame(), p.colors.m("surface_container", (20, 20, 20), 1.0), p.colors.text_hex, lk.round, lk.square, lk.chamfer);
+    let cached = st.chrome.as_ref().is_some_and(|c| c.0 == bg_key && c.1.len() == canvas.len());
+    if cached { if let Some(c) = &st.chrome { canvas.copy_from_slice(&c.1); } } else { canvas.fill(0); }
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
+    st.motion.begin();
     let (wl, hl) = (w as f32 / s, h as f32 / s);
     let c = &p.colors;
     let (text, sub, accent) = (c.text, c.m("on_surface_variant", (160, 160, 160), 1.0), c.accent);
     let on_accent = c.m("on_primary", (0, 0, 0), 1.0);
     let card = c.card();
+    // (Theme.container, containerHigh, control)
+    let container = c.m("surface_container", (20, 20, 20), 1.0);
     let high = c.m("surface_container_high", (26, 26, 26), 1.0);
     let highest = c.m("surface_container_highest", (42, 42, 42), 1.0);
     let danger = c.m("error", (255, 180, 171), 1.0);
     let frame = c.frame();
     let hair = if c.roles.contains_key("outline_variant") { c.m("outline_variant", (58, 58, 58), 0.55) } else { crate::draw::c(255, 255, 255, 20) };
     let sel = c.m("secondary_container", (79, 79, 79), 1.0);
+    let acc_box = c.m("primary_container", (60, 60, 80), 1.0);
+    let on_acc_box = if c.roles.contains_key("on_primary_container") { c.m("on_primary_container", (230, 230, 230), 1.0) } else { text };
+    let faint = alpha(text, 0.45);
+    let ring = alpha(text, 0.14);
+    let wavy = crate::draw::look().wavy;
+    let pgen = st.pgen;
     let mut hits: Vec<(f32, f32, f32, f32, Hit)> = Vec::new();
-    // the window: the frame's fill with a hairline
-    Painter::pill(&mut pm, 0.0, 0.0, wl * s, hl * s, 22.0 * s, hair);
-    crate::notify::clear_inside(&mut pm, s, s, (wl - 2.0) * s, (hl - 2.0) * s, 21.0 * s);
-    Painter::pill(&mut pm, s, s, (wl - 2.0) * s, (hl - 2.0) * s, 21.0 * s, frame);
-    // the title
-    Painter::pill(&mut pm, 18.0 * s, 18.0 * s, 32.0 * s, 32.0 * s, 9.0 * s, text);
-    glyph_f(p, &mut pm, "settings", 34.0, 34.0, 20.0, card, s, true);
-    p.text_k(&mut pm, "Settings", 60.0 * s, 34.0 * s, 17.0 * s, text, 0);
-    glyph_f(p, &mut pm, "close", wl - 36.0, 34.0, 22.0, if st.hover == Some(Hit::Close) { text } else { sub }, s, false);
-    hits.push((wl - 54.0, 16.0, 36.0, 36.0, Hit::Close));
     let top = 64.0;
-
-    // ── the sidebar ──
     let (sx, sw) = (PAD, SIDE - PAD);
-    Painter::pill(&mut pm, sx * s, top * s, sw * s, (hl - top - PAD) * s, 18.0 * s, alpha(card, 1.0));
     let side_h = hl - top - PAD;
-    // (the list scrolls inside its card: what's above and below is kept, and put back after)
-    let side_out = crate::draw::Outside::keep(&pm, (top + 3.0) * s, (top + side_h - 3.0) * s);
-    let mut y = top + 14.0 - st.side_scroll;
-    // you: your name and the version
-    let me = crate::lock::user();
-    Painter::pill(&mut pm, (sx + 14.0) * s, y * s, 40.0 * s, 40.0 * s, 20.0 * s, high);
-    glyph_f(p, &mut pm, "person", sx + 34.0, y + 20.0, 22.0, sub, s, true);
-    p.text_k(&mut pm, &me, (sx + 64.0) * s, (y + 13.0) * s, 13.5 * s, text, 0);
-    let ver = std::fs::read_to_string(crate::helper::shell_dir().map(|d| d.join("../version.txt")).unwrap_or_default()).unwrap_or_default();
-    p.text_k(&mut pm, &format!("Monolith {}", ver.trim()), (sx + 64.0) * s, (y + 30.0) * s, 11.0 * s, sub, 0);
-    y += 54.0;
-    // the search box
-    Painter::pill(&mut pm, (sx + 10.0) * s, y * s, (sw - 20.0) * s, 38.0 * s, 10.0 * s, if st.searching { highest } else { high });
-    if st.searching { Painter::pill(&mut pm, (sx + 10.0) * s, (y + 36.5) * s, (sw - 20.0) * s, 1.5 * s, 0.0, accent); }
-    let qt = if st.query.is_empty() { "Search settings".to_string() } else { st.query.clone() };
-    let qe = p.text_k(&mut pm, &qt, (sx + 24.0) * s, (y + 19.0) * s, 12.5 * s, if st.query.is_empty() { sub } else { text }, 0) / s;
-    if st.searching { Painter::pill(&mut pm, (if st.query.is_empty() { sx + 24.0 } else { qe + 1.0 }) * s, (y + 10.0) * s, 1.5 * s, 18.0 * s, 0.0, text); }
-    glyph_f(p, &mut pm, "search", sx + sw - 30.0, y + 19.0, 18.0, sub, s, false);
-    hits.push((sx + 10.0, y, sw - 20.0, 38.0, Hit::Search));
-    y += 52.0;
-    let side_top = y;
-    st.side_step();
-    for (ci, cat) in crate::prefs_data::CATS.iter().enumerate() {
-        if cat.gap { crate::draw::divider(&mut pm, (sx + 18.0) * s, (y + 2.0) * s, (sw - 36.0) * s, s, hair); y += 10.0; }
-        // (how far open its pages are: unfolding, folding away)
-        let k = st.side.open.get(ci).map_or(0.0, |t| t.now()).clamp(0.0, 1.0);
-        let here = cat.tabs.iter().any(|t| t.0 == st.tab);
-        if y + 46.0 > side_top && y < top + side_h {
-            if here && cat.tabs.len() == 1 { Painter::pill(&mut pm, (sx + 8.0) * s, y * s, (sw - 16.0) * s, 42.0 * s, 12.0 * s, sel); }
-            else if st.hover == Some(Hit::Cat(ci)) { Painter::pill(&mut pm, (sx + 8.0) * s, y * s, (sw - 16.0) * s, 42.0 * s, 12.0 * s, high); }
-            if here { Painter::pill(&mut pm, (sx + 18.0) * s, (y + 7.0) * s, 28.0 * s, 28.0 * s, 8.0 * s, text); }
-            glyph_f(p, &mut pm, cat.icon, sx + 32.0, y + 21.0, 18.0, if here { card } else { text }, s, here);
-            p.text_k(&mut pm, cat.title, (sx + 58.0) * s, (y + 21.0) * s, 13.0 * s, text, 0);
-            // (the arrow turning down as it opens: one fading into the other)
-            if cat.tabs.len() > 1 {
-                if k < 0.999 { glyph_f(p, &mut pm, "chevron_right", sx + sw - 30.0, y + 21.0, 18.0, alpha(sub, 1.0 - k), s, false); }
-                if k > 0.001 { glyph_f(p, &mut pm, "expand_more", sx + sw - 30.0, y + 21.0, 18.0, alpha(sub, k), s, false); }
-            }
-            hits.push((sx + 8.0, y, sw - 16.0, 42.0, Hit::Cat(ci)));
-        }
-        y += 46.0;
-        if k > 0.001 && cat.tabs.len() > 1 {
-            let y_tabs = y;
-            let full = 36.0 * cat.tabs.len() as f32;
-            // (as much of its pages as it's open: each page shows as the fold passes it)
-            let room = full * k;
-            let seen = |ry: f32, hh: f32| ((y_tabs + room - ry) / hh).clamp(0.0, 1.0);
-            // the open page's highlight, where it's gliding
-            let glide = st.side.glide.as_ref().filter(|g| g.0 == ci).map(|g| (g.0, g.1.now(), g.2.now()));
-            if let Some((_, _, tail)) = glide {
-                let gy = y_tabs + tail;
-                let a = seen(gy, 34.0);
-                if a > 0.0 && gy + 36.0 > side_top && gy < top + side_h { Painter::pill(&mut pm, (sx + 30.0) * s, gy * s, (sw - 40.0) * s, 34.0 * s, 10.0 * s, alpha(sel, a)); }
-            }
-            for t in cat.tabs.iter() {
-                let cur = t.0 == st.tab;
-                let a = seen(y, 34.0);
-                if a > 0.0 && y + 36.0 > side_top && y < top + side_h {
-                    if !cur && st.hover == Some(Hit::Tab(t.0)) { Painter::pill(&mut pm, (sx + 30.0) * s, y * s, (sw - 40.0) * s, 34.0 * s, 10.0 * s, alpha(high, a)); }
-                    p.text_k(&mut pm, t.1, (sx + 42.0) * s, (y + 17.0) * s, 12.0 * s, alpha(if cur { text } else { sub }, a), 0);
-                    if a > 0.6 { hits.push((sx + 30.0, y, sw - 40.0, 34.0, Hit::Tab(t.0))); }
-                }
-                y += 36.0;
-            }
-            if room > 12.0 { Painter::pill(&mut pm, (sx + 22.0) * s, (y_tabs + 4.0) * s, 1.5 * s, (room - 8.0) * s, 0.0, hair); }
-            // its mark on the line, stretched between where it's coming from and going
-            if let Some((_, head, tail)) = glide {
-                let (my, mh) = (y_tabs + head.min(tail) + 8.0, 18.0 + (head - tail).abs());
-                let a = seen(my, mh);
-                if a > 0.0 { Painter::pill(&mut pm, (sx + 21.0) * s, my * s, 3.5 * s, mh * s, 1.5 * s, alpha(text, a)); }
-            }
-            // (what's under it sits as far down as it's open)
-            y = y_tabs + room + 4.0 * k;
-        }
+    if !cached {
+        // the window: the frame's fill with a hairline
+        Painter::pill(&mut pm, 0.0, 0.0, wl * s, hl * s, 22.0 * s, hair);
+        crate::notify::clear_inside(&mut pm, s, s, (wl - 2.0) * s, (hl - 2.0) * s, 21.0 * s);
+        Painter::pill(&mut pm, s, s, (wl - 2.0) * s, (hl - 2.0) * s, 21.0 * s, frame);
+        // the title
+        Painter::pill(&mut pm, 18.0 * s, 18.0 * s, 32.0 * s, 32.0 * s, 9.0 * s, text);
+        glyph_f(p, &mut pm, "settings", 34.0, 34.0, 20.0, card, s, true);
+        p.text_k(&mut pm, "Settings", 60.0 * s, 34.0 * s, 17.0 * s, text, 0);
+        // the list of sections' card
+        Painter::pill(&mut pm, sx * s, top * s, sw * s, side_h * s, 16.0 * s, container);
+        st.chrome = Some((bg_key, pm.as_ref().data().to_vec()));
     }
-    st.max_side = (y + st.side_scroll - (top + side_h) + 14.0).max(0.0);
-    side_out.back(&mut pm, 0.0, SIDE * s);
+    let ck = st.motion.to(id("close", 0), (st.hover == Some(Hit::Close)) as u8 as f32, 160.0, OUT_CUBIC);
+    if ck > 0.003 { Painter::pill(&mut pm, (wl - 54.0) * s, 16.0 * s, 36.0 * s, 36.0 * s, 10.0 * s, alpha(text, 0.08 * ck)); }
+    glyph_f(p, &mut pm, "close", wl - 36.0, 34.0, 22.0, lerp(sub, text, ck), s, false);
+    hits.push((wl - 54.0, 16.0, 36.0, 36.0, Hit::Close));
 
-    // ── the page ──
-    let (px0, pw) = (SIDE + 8.0, wl - SIDE - 8.0 - PAD);
-    let mut y = top - st.scroll;
-    let page_bottom = hl - PAD;
-    let in_view = |y: f32, h: f32| y + h > top && y < page_bottom;
-    // (the page scrolls between the title and the window's edge: a row half out never shows over them)
-    let page_out = crate::draw::Outside::keep(&pm, top * s, page_bottom * s);
-    if st.searching || !st.query.is_empty() {
-        p.text_k(&mut pm, &format!("{} found", st.results.len()), (px0 + 8.0) * s, (y + 16.0) * s, 13.0 * s, sub, 0);
-        y += 34.0;
+    // ── the list of sections (264 wide) ──
+    // you: your name and the version (a click: General)
+    {
+        let hov = st.hover == Some(Hit::Me);
+        let k = st.motion.to(id("me", 0), hov as u8 as f32, 160.0, OUT_CUBIC);
+        if k > 0.003 { Painter::pill(&mut pm, (sx + 8.0) * s, (top + 8.0) * s, (sw - 16.0) * s, 64.0 * s, 12.0 * s, alpha(high, k)); }
+        let sc = st.motion.to(id("mes", 0), if hov { 1.06 } else { 1.0 }, 260.0, OUT_BACK);
+        let (ax, ay, ad) = (sx + 18.0 + 21.0, top + 8.0 + 32.0, 42.0 * sc);
+        Painter::pill(&mut pm, (ax - ad / 2.0) * s, (ay - ad / 2.0) * s, ad * s, ad * s, ad / 2.0 * s, highest);
+        glyph_f(p, &mut pm, "person", ax, ay, 24.0 * sc, sub, s, true);
+        let me = crate::lock::user();
+        p.text_k(&mut pm, &me, (sx + 82.0) * s, (ay - 9.0) * s, 14.0 * s, text, 5);
+        let ver = std::fs::read_to_string(crate::helper::shell_dir().map(|d| d.join("../version.txt")).unwrap_or_default()).unwrap_or_default();
+        p.text_k(&mut pm, &format!("Monolith {}", ver.trim()), (sx + 82.0) * s, (ay + 10.0) * s, 11.0 * s, sub, 0);
+        hits.push((sx + 8.0, top + 8.0, sw - 16.0, 64.0, Hit::Me));
+    }
+    // the search box (ui/Field.qml: a line round it in the accent while it's typed in)
+    {
+        let (fx, fy, fw) = (sx + 10.0, top + 78.0, sw - 20.0);
+        let fk = st.motion.to(id("findf", 0), st.searching as u8 as f32, 160.0, OUT_CUBIC);
+        boxed(&mut pm, fx, fy, fw, 40.0, 10.0, container, 2.0, alpha(accent, fk), s);
+        if st.query.is_empty() { p.text_k(&mut pm, "Search settings", (fx + 14.0) * s, (fy + 20.0) * s, 11.0 * s, sub, 0); }
+        let qe = if st.query.is_empty() { fx + 14.0 } else { p.text_k(&mut pm, &st.query, (fx + 14.0) * s, (fy + 20.0) * s, 12.0 * s, text, 0) / s + 1.0 };
+        if st.searching { Painter::pill(&mut pm, qe * s, (fy + 11.0) * s, 1.5 * s, 18.0 * s, 0.0, accent); }
+        // (the magnifier turns into a cross once something's typed)
+        let tk = st.motion.to(id("findx", 0), (!st.query.is_empty()) as u8 as f32, 200.0, OUT_CUBIC);
+        let (ix, iy) = (fx + fw - 21.0, fy + 20.0);
+        if tk < 0.99 { glyph_turn(p, &mut pm, "search", ix, iy, 18.0, alpha(lerp(sub, accent, fk), 1.0 - tk), s, false, 90.0 * tk, 1.0 - 0.5 * tk); }
+        if tk > 0.01 { glyph_turn(p, &mut pm, "close", ix, iy, 18.0, alpha(sub, tk), s, false, -90.0 * (1.0 - tk), 0.5 + 0.5 * tk); hits.push((ix - 15.0, iy - 15.0, 30.0, 30.0, Hit::FindClear)); }
+        hits.push((fx, fy, fw, 40.0, Hit::Search));
+    }
+    crate::draw::divider(&mut pm, (sx + 16.0) * s, (top + 126.0) * s, (sw - 32.0) * s, s, hair);
+    let (lx, lw) = (sx + 8.0, sw - 16.0);
+    let (list_top, list_bottom) = (top + 133.0, top + side_h - 8.0);
+    // (the list scrolls inside its card: what's above and below is kept, and put back after)
+    let side_out = crate::draw::Outside::keep(&pm, list_top * s, list_bottom * s);
+    let seen_y = |y: f32, hh: f32| y + hh > list_top && y < list_bottom;
+    let mut y = list_top - st.side_scroll;
+    if !st.query.trim().is_empty() {
+        // what the search found, in the list's place
+        if st.results.is_empty() { let t = "Nothing found"; let tw = p.width(t, 13.0 * s) / s; p.text_k(&mut pm, t, (lx + (lw - tw) / 2.0) * s, (y + 26.0) * s, 13.0 * s, sub, 0); }
         let results = st.results.clone();
         for (i, (tab, title, wher)) in results.iter().enumerate() {
-            if in_view(y, 58.0) {
-                Painter::pill(&mut pm, px0 * s, y * s, pw * s, 56.0 * s, 14.0 * s, if st.hover == Some(Hit::Result(i)) { high } else { card });
-                let icon = place(tab).map(|(c, _)| c.icon).unwrap_or("settings");
-                glyph_f(p, &mut pm, icon, px0 + 30.0, y + 28.0, 20.0, text, s, false);
-                p.text_k(&mut pm, title, (px0 + 58.0) * s, (y + 20.0) * s, 13.5 * s, text, 0);
-                p.text_k(&mut pm, wher, (px0 + 58.0) * s, (y + 38.0) * s, 11.0 * s, sub, 0);
-                hits.push((px0, y, pw, 56.0, Hit::Result(i)));
+            let e = st.motion.arrive(id("res", st.res_gen.wrapping_mul(1_000_003) ^ (id(title, 0) as usize) ^ (id(tab, 1) as usize)), 0.0, 1.0, (i as f32 * 22.0).min(220.0), 240.0, OUT_CUBIC);
+            let ry = y + (1.0 - e) * 12.0;
+            if seen_y(ry, 46.0) {
+                let hk = st.motion.to(id("resh", i), (st.hover == Some(Hit::Result(i))) as u8 as f32, 160.0, OUT_CUBIC);
+                if hk > 0.003 { Painter::pill(&mut pm, lx * s, ry * s, lw * s, 46.0 * s, 10.0 * s, alpha(high, hk * e)); }
+                let icon = place(tab).map(|(c, _)| c.icon).unwrap_or("tune");
+                glyph_f(p, &mut pm, icon, lx + 19.5, ry + 19.5, 19.0, alpha(sub, e), s, false);
+                let room = (lw - 47.0) * s;
+                let fit = |p: &mut Painter, t: &str, px: f32, k: u8| -> String { let mut t = t.to_string(); if p.width_k(&t, px, k) > room { while !t.is_empty() && p.width_k(&format!("{t}…"), px, k) > room { t.pop(); } t.push('…'); } t };
+                let t1 = fit(p, title, 12.0 * s, 5);
+                p.text_k(&mut pm, &t1, (lx + 39.0) * s, (ry + 16.0) * s, 12.0 * s, alpha(text, e), 5);
+                let t2 = fit(p, wher, 10.0 * s, 0);
+                p.text_k(&mut pm, &t2, (lx + 39.0) * s, (ry + 31.0) * s, 10.0 * s, alpha(sub, e), 0);
+                if e > 0.5 { hits.push((lx, ry, lw, 46.0, Hit::Result(i))); }
             }
-            y += 62.0;
+            y += 48.0;
         }
-        st.max_scroll = (y + st.scroll - page_bottom + 10.0).max(0.0);
-        page_out.back(&mut pm, 0.0, wl * s);
-        finish(&mut pm, progress);
-        return hits;
+    } else {
+        st.side_step();
+        let cur_cat = crate::prefs_data::CATS.iter().position(|c| c.tabs.iter().any(|t| t.0 == st.tab));
+        for (ci, cat) in crate::prefs_data::CATS.iter().enumerate() {
+            if cat.gap { crate::draw::divider(&mut pm, (lx + 10.0) * s, (y + 5.5) * s, (lw - 20.0) * s, s, hair); y += 13.0; }
+            let cur = cur_cat == Some(ci);
+            let many = cat.tabs.len() > 1;
+            let hov = st.hover == Some(Hit::Cat(ci));
+            let down = st.pressed == Some(Hit::Cat(ci));
+            if seen_y(y, 44.0) {
+                let hk = st.motion.to(id("cath", ci), hov as u8 as f32, 220.0, OUT_CUBIC);
+                let ck = st.motion.to(id("catc", ci), cur as u8 as f32, 220.0, OUT_CUBIC);
+                if cur && !many { Painter::pill(&mut pm, lx * s, y * s, lw * s, 44.0 * s, 10.0 * s, alpha(sel, ck)); }
+                else if hk > 0.003 { Painter::pill(&mut pm, lx * s, y * s, lw * s, 44.0 * s, 10.0 * s, alpha(high, hk)); }
+                // its icon's tile: the accent on the one you're in, a little bigger under the pointer
+                let sc = st.motion.to(id("cats", ci), if down { 0.9 } else if hov && !cur { 1.08 } else { 1.0 }, 260.0, OUT_BACK);
+                let ts = 30.0 * sc;
+                let tile = lerp(alpha(highest, hk), accent, ck);
+                if tile.alpha() > 0.003 { Painter::pill(&mut pm, (lx + 22.0 - ts / 2.0) * s, (y + 22.0 - ts / 2.0) * s, ts * s, ts * s, 8.0 * sc * s, tile); }
+                glyph_f(p, &mut pm, cat.icon, lx + 22.0, y + 22.0, 19.0 * sc, lerp(text, on_accent, ck), s, cur);
+                p.text_k(&mut pm, cat.title, (lx + 48.0) * s, (y + 22.0) * s, 13.0 * s, text, if cur { 5 } else { 0 });
+                if many {
+                    let rot = st.motion.to(id("catr", ci), if cur { 0.0 } else { -90.0 }, 380.0, OUT_CUBIC);
+                    glyph_turn(p, &mut pm, "expand_more", lx + lw - 19.0, y + 22.0, 18.0, sub, s, false, rot, 1.0);
+                }
+                hits.push((lx, y, lw, 44.0, Hit::Cat(ci)));
+            }
+            y += 44.0;
+            if many {
+                y += 2.0;
+                // (how far open its pages are: unfolding, folding away)
+                let k = st.side.open.get(ci).map_or(0.0, |t| t.now()).clamp(0.0, 1.0);
+                if k > 0.001 {
+                    let n = cat.tabs.len() as f32;
+                    let pages_h = n * 34.0 + (n - 1.0) * 2.0;
+                    let room = (pages_h + 4.0) * k;
+                    let y_tabs = y;
+                    // (cut where the fold is, as the shell clipped it)
+                    let fold = (k < 0.999).then(|| crate::draw::Outside::keep(&pm, (y_tabs.max(list_top)) * s, ((y_tabs + room).min(list_bottom)).max(y_tabs.max(list_top)) * s));
+                    Painter::pill(&mut pm, (lx + 21.0) * s, (y_tabs + 2.0) * s, 2.0 * s, (pages_h - 4.0) * s, 1.0 * s, hair);
+                    // the open page's highlight where it's gliding, and its mark on the line,
+                    // stretched between where it's coming from and going
+                    if let Some((_, head, tail)) = st.side.glide.as_ref().filter(|g| g.0 == ci).map(|g| (g.0, g.1.now(), g.2.now())) {
+                        Painter::pill(&mut pm, (lx + 30.0) * s, (y_tabs + 2.0 + tail) * s, (lw - 30.0) * s, 34.0 * s, 10.0 * s, sel);
+                        Painter::pill(&mut pm, (lx + 20.0) * s, (y_tabs + 2.0 + head.min(tail) + 8.0) * s, 4.0 * s, (18.0 + (head - tail).abs()) * s, 2.0 * s, accent);
+                    }
+                    for (ti, t) in cat.tabs.iter().enumerate() {
+                        let ty = y_tabs + 2.0 + ti as f32 * 36.0;
+                        let on = t.0 == st.tab;
+                        if seen_y(ty, 34.0) && ty < y_tabs + room {
+                            let hk = st.motion.to(id("tabh", ci * 64 + ti), (!on && st.hover == Some(Hit::Tab(t.0))) as u8 as f32, 160.0, OUT_CUBIC);
+                            if hk > 0.003 { Painter::pill(&mut pm, (lx + 30.0) * s, ty * s, (lw - 30.0) * s, 34.0 * s, 10.0 * s, alpha(high, 0.7 * hk)); }
+                            p.text_k(&mut pm, t.1, (lx + 42.0 + 3.0 * hk) * s, (ty + 17.0) * s, 12.0 * s, if on { text } else { sub }, if on { 5 } else { 0 });
+                            if k > 0.6 { hits.push((lx + 30.0, ty, lw - 30.0, 34.0, Hit::Tab(t.0))); }
+                        }
+                    }
+                    if let Some(f) = fold { f.back(&mut pm, sx * s, (sx + sw) * s); }
+                    y = y_tabs + room;
+                }
+            }
+            y += 2.0;
+        }
     }
-    // the header: the category's icon, "Category › Page", what it's for
+    st.max_side = (y + st.side_scroll - list_bottom).max(0.0);
+    side_out.back(&mut pm, 0.0, SIDE * s);
+
+    // ── the page: its banner, then its rows ──
+    let (px0, pw) = (SIDE + 12.0, wl - SIDE - 12.0 - PAD);
     if let Some((cat, tab)) = place(st.tab) {
-        if in_view(y, 74.0) {
-            Painter::pill(&mut pm, px0 * s, y * s, pw * s, 72.0 * s, 16.0 * s, card);
-            Painter::pill(&mut pm, (px0 + 14.0) * s, (y + 14.0) * s, 44.0 * s, 44.0 * s, 12.0 * s, text);
-            glyph_f(p, &mut pm, cat.icon, px0 + 36.0, y + 36.0, 24.0, card, s, true);
-            let ex = p.text_k(&mut pm, cat.title, (px0 + 72.0) * s, (y + 27.0) * s, 17.0 * s, sub, 0) / s;
-            p.text_k(&mut pm, " › ", ex * s, (y + 27.0) * s, 17.0 * s, sub, 0);
-            let ex2 = ex + p.width(" › ", 17.0 * s) / s;
-            p.text_k(&mut pm, tab.1, ex2 * s, (y + 27.0) * s, 17.0 * s, text, 0);
-            p.text_k(&mut pm, cat.desc, (px0 + 72.0) * s, (y + 50.0) * s, 11.5 * s, sub, 0);
+        let pop = st.motion.arrive(id("banner", pgen), 0.0, 1.0, 0.0, 420.0, OUT_CUBIC);
+        Painter::pill(&mut pm, (px0 + 4.0) * s, (top + 6.0) * s, 52.0 * s, 52.0 * s, 14.0 * s, accent);
+        glyph_f(p, &mut pm, cat.icon, px0 + 30.0, top + 32.0, 28.0, on_accent, s, true);
+        let tx = px0 + 72.0 + 14.0 * (1.0 - pop);
+        let mut x2 = tx;
+        if cat.tabs.len() > 1 && tab.1 != cat.title {
+            let ex = p.text_k(&mut pm, cat.title, tx * s, (top + 22.0) * s, 20.0 * s, alpha(sub, pop), 0) / s;
+            glyph_f(p, &mut pm, "chevron_right", ex + 18.0, top + 23.0, 20.0, alpha(sub, pop), s, false);
+            x2 = ex + 36.0;
         }
-        y += 82.0;
+        p.text_k(&mut pm, if cat.tabs.len() > 1 { tab.1 } else { cat.title }, x2 * s, (top + 22.0) * s, 20.0 * s, alpha(text, pop), 5);
+        p.text_k(&mut pm, cat.desc, tx * s, (top + 46.0) * s, 13.0 * s, alpha(sub, pop), 0);
     }
-    // the rows
+    let ptop = top + 76.0;
+    let page_bottom = hl - PAD;
+    let in_view = |y: f32, h: f32| y + h > ptop && y < page_bottom;
+    // (the page scrolls between its banner and the window's edge: a row half out never shows over them)
+    let page_out = crate::draw::Outside::keep(&pm, ptop * s, page_bottom * s);
+    // a page arriving: it fades in and slides up or down into place (the way you went through the
+    // list), its rows rising one after another
+    let page_op = st.motion.arrive(id("pageop", pgen), 0.0, 1.0, 0.0, 320.0, OUT_CUBIC);
+    let page_in = st.motion.arrive(id("pagein", pgen), 0.0, 1.0, 0.0, 320.0, ENTER);
+    let shift_all = st.page_dir * 28.0 * (1.0 - page_in);
+    let before: Option<Vec<u8>> = (st.rising || page_op < 0.999).then(|| pm.as_ref().data().to_vec());
+    let mut rising = page_op < 0.999;
+    let mut y = ptop - st.scroll;
     let rows = st.rows.clone();
-    let mut popup_at: Option<(usize, f32, f32)> = None;
+    let mut popup_at: Option<(usize, f32, f32, f32, f32)> = None;
+    let mut tip: Option<(f32, f32)> = None;
+    st.slide_geo.clear();
     for (i, r) in rows.iter().enumerate() {
+        let rid = pgen.wrapping_mul(4096) + i;
+        // a heading between groups of rows (ui/SectionHead.qml)
+        if matches!(r.ctl, Ctl::Head) {
+            y += 4.0;
+            if in_view(y, 32.0) {
+                let e = st.motion.arrive(id("rise", rid), 0.0, 1.0, ((y + st.scroll - ptop).max(0.0) * 0.15).min(120.0), 280.0, OUT_CUBIC);
+                p.text_k(&mut pm, r.title, (px0 + 8.0) * s, (y + 16.0 + (1.0 - e) * 16.0 + shift_all) * s, 12.0 * s, alpha(sub, e * page_op), 5);
+                if e < 0.999 { rising = true; }
+            } else { st.motion.to(id("rise", rid), 1.0, 0.0, OUT_CUBIC); }
+            y += 32.0 + 8.0;
+            continue;
+        }
         let val = value(&st.v, &st.niri, r);
-        let ctl_w = match r.ctl { Ctl::Gallery(_) => 0.0, Ctl::Toggle => 56.0, Ctl::Number { zero, .. } => (p.width(zero, 13.0 * s) / s + 92.0).max(176.0), Ctl::Choice(o) => choice_w(p, o, s), Ctl::DynChoice(_) => 280.0, Ctl::Field { .. } => 260.0, Ctl::Button { label, .. } => p.width(label, 13.0 * s) / s + 40.0, Ctl::Info => 0.0, Ctl::Keybind => 236.0, Ctl::Arrange => if st.arr.dirty { 190.0 } else { 0.0 }, Ctl::Multi(_) => 0.0 };
-        let text_room = pw - 76.0 - ctl_w - 28.0;
+        let seg = matches!(r.ctl, Ctl::Choice(o) if segmented(p, o, s));
+        let ctl_w = match r.ctl {
+            Ctl::Gallery(_) | Ctl::Info | Ctl::Head | Ctl::Multi(_) => 0.0,
+            Ctl::Toggle => 52.0,
+            Ctl::Number { .. } => 300.0,
+            Ctl::Choice(o) => if seg { segmented_w(p, o, s) } else { 240.0 },
+            Ctl::DynChoice(_) => 240.0,
+            Ctl::Field { .. } => 240.0,
+            Ctl::FieldBtn { label, icon, .. } => 200.0 + 6.0 + button_w(p, label, icon, s),
+            Ctl::Button { label, .. } => button_w(p, label, "", s),
+            Ctl::Buttons(list) => list.iter().map(|b| button_w(p, b.label, b.icon, s)).sum::<f32>() + 6.0 * (list.len().max(1) - 1) as f32,
+            Ctl::Arrange => 190.0,
+            Ctl::Keybind => 260.0,
+        };
+        let changed = row_changed(&st.v, r);
+        let chk = st.motion.to(id("chg", rid), changed as u8 as f32, 260.0, OUT_BACK);
+        let slot_left = px0 + pw - 14.0 - ctl_w;
+        let text_right = (if changed { slot_left - 40.0 } else { slot_left }) - 12.0;
+        let text_room = (text_right - (px0 + 62.0)).max(80.0);
         // (what keys.py said of a change here, in place of the description)
         let said = st.bind_msg.as_ref().filter(|m| m.0 == i).map(|m| m.2.clone());
         let desc_t = said.clone().unwrap_or_else(|| r.desc.to_string());
-        let lines = if desc_t.is_empty() { Vec::new() } else { wrap(p, &desc_t, 11.5 * s, text_room * s, 2) };
-        let rh = if lines.is_empty() { 58.0 } else { 46.0 + lines.len() as f32 * 15.0 };
-        // (the arrangement's preview under its title)
+        let lines = if desc_t.is_empty() { Vec::new() } else { wrap(p, &desc_t, 11.0 * s, text_room * s, 6) };
+        let texts_h = 17.0 + if lines.is_empty() { 0.0 } else { 2.0 + lines.len() as f32 * 15.0 };
+        let rh = (texts_h + 24.0).max(64.0);
         // (a multi-pick: its chips in rows under the words, as many rows as they take)
         let multi: Vec<(String, String)> = if let Ctl::Multi(src) = r.ctl { multi_opts(src) } else { Vec::new() };
         let chip_rows = if multi.is_empty() { 0 } else {
@@ -1464,14 +1756,37 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         };
         let pre = if matches!(r.ctl, Ctl::Arrange) { 230.0 } else if chip_rows > 0 { chip_rows as f32 * 38.0 + 6.0 } else if let Ctl::Gallery(src) = r.ctl { gallery_height(src) } else { 0.0 };
         let (rh, ctl_mid) = (rh + pre, rh / 2.0);
-        if in_view(y, rh) {
-            Painter::pill(&mut pm, px0 * s, y * s, pw * s, rh * s, 14.0 * s, if st.hover == Some(Hit::Row(i)) { alpha(high, 0.9) } else { card });
-            Painter::pill(&mut pm, (px0 + 14.0) * s, (y + ctl_mid - 17.0) * s, 34.0 * s, 34.0 * s, 17.0 * s, high);
-            glyph_f(p, &mut pm, r.icon, px0 + 31.0, y + ctl_mid, 19.0, text, s, false);
-            let ty = if lines.is_empty() { y + ctl_mid } else { y + 20.0 };
-            p.text_k(&mut pm, r.title, (px0 + 62.0) * s, ty * s, 13.5 * s, text, 0);
-            for (k, l) in lines.iter().enumerate() { p.text_k(&mut pm, l, (px0 + 62.0) * s, (y + 38.0 + k as f32 * 15.0) * s, 11.5 * s, if said.is_some() { danger } else { sub }, 0); }
-            let cx = px0 + pw - 16.0 - ctl_w;
+        let row_y = y;
+        if in_view(row_y - 30.0, rh + 60.0) {
+            // (rising in: 16 px up into place as it fades in, later the further down the page it is)
+            let e = st.motion.arrive(id("rise", rid), 0.0, 1.0, ((row_y + st.scroll - ptop).max(0.0) * 0.18).min(140.0), 240.0, OUT_CUBIC);
+            let op = e * page_op;
+            let y = row_y + (1.0 - e) * 16.0 + shift_all;
+            let hov = st.hover.as_ref().is_some_and(|h| h.row() == Some(i)) || st.popup == Some(i);
+            let hk = st.motion.to(id("rowh", rid), hov as u8 as f32, 160.0, OUT_CUBIC);
+            // (a row just found by the search: a ring in the accent for a moment)
+            Painter::pill(&mut pm, px0 * s, y * s, pw * s, rh * s, 12.0 * s, lerp(high, highest, 0.55 * hk));
+            let bk = st.motion.to(id("rowb", rid), hov as u8 as f32, 260.0, OUT_BACK);
+            bubble(p, &mut pm, r.icon, px0 + 31.0, y + ctl_mid, 38.0, 14.0, highest, text, s, -6.0 * bk, 1.0 + 0.1 * bk);
+            let t0 = y + (rh - pre - texts_h) / 2.0;
+            let mut title = r.title.to_string();
+            let title_room = (text_room - if changed { 14.0 } else { 0.0 }) * s;
+            if p.width_k(&title, 13.0 * s, 5) > title_room { while !title.is_empty() && p.width_k(&format!("{title}…"), 13.0 * s, 5) > title_room { title.pop(); } title.push('…'); }
+            let te = p.text_k(&mut pm, &title, (px0 + 62.0) * s, (t0 + 8.5) * s, 13.0 * s, text, 5) / s;
+            // changed from its default: a dot by its title, and a button that puts it back
+            if chk > 0.01 {
+                let d = 7.0 * chk.min(1.3);
+                Painter::pill(&mut pm, (te + 6.0 + 3.5 - d / 2.0) * s, (t0 + 9.0 - d / 2.0) * s, d * s, d * s, d / 2.0 * s, accent);
+                let (bx, by) = (slot_left - 40.0, y + ctl_mid - 16.0);
+                let rh_ = st.hover == Some(Hit::Revert(i));
+                let rk = st.motion.to(id("rev", rid), rh_ as u8 as f32, 160.0, OUT_CUBIC);
+                let sc = 0.5 + 0.5 * chk.min(1.0);
+                if rk > 0.003 { Painter::pill(&mut pm, (bx + 16.0 - 16.0 * sc) * s, (by + 16.0 - 16.0 * sc) * s, 32.0 * sc * s, 32.0 * sc * s, 10.0 * s, alpha(highest, rk)); }
+                glyph_turn(p, &mut pm, "settings_backup_restore", bx + 16.0, by + 16.0, 19.0, alpha(lerp(sub, accent, rk), chk.min(1.0)), s, false, 0.0, sc);
+                if changed { hits.push((bx, by, 32.0, 32.0, Hit::Revert(i))); if rh_ { tip = Some((bx + 16.0, by - 6.0)); } }
+            }
+            for (k, l) in lines.iter().enumerate() { p.text_k(&mut pm, l, (px0 + 62.0) * s, (t0 + 17.0 + 2.0 + 7.5 + k as f32 * 15.0) * s, 11.0 * s, if said.is_some() { danger } else { sub }, 0); }
+            let cx = slot_left;
             let mid = y + ctl_mid;
             match r.ctl {
                 Ctl::Gallery(src) => {
@@ -1499,7 +1814,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                             }
                         }
                         if let Some((_, px)) = g.as_ref() {
-                            let clip = ((px0 * s) as i32, (top * s) as i32, ((px0 + pw) * s) as i32, (page_bottom * s) as i32);
+                            let clip = ((px0 * s) as i32, (ptop * s) as i32, ((px0 + pw) * s) as i32, (page_bottom * s) as i32);
                             crate::draw::blit_over(&mut pm, px, ((gx - m) * s).round() as i32, ((gy - m) * s).round() as i32, Some(clip));
                         }
                     });
@@ -1513,7 +1828,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                         if x + w > px0 + pw - 14.0 && x > px0 + 62.0 { x = px0 + 62.0; yy += 38.0; }
                         let picked = on.contains(id);
                         // (picked as the segmented choices are: on the text colour)
-                        Painter::pill(&mut pm, x * s, yy * s, w * s, 32.0 * s, 16.0 * s, if picked { text } else if st.hover == Some(Hit::Multi(i, k)) { highest } else { high });
+                        Painter::pill(&mut pm, x * s, yy * s, w * s, 32.0 * s, 16.0 * s, if picked { text } else if st.hover == Some(Hit::Multi(i, k)) { crate::draw::lerp(highest, text, 0.1) } else { highest });
                         p.text_k(&mut pm, l, (x + 13.0) * s, (yy + 16.0) * s, 12.0 * s, if picked { card } else { text }, if picked { 5 } else { 0 });
                         hits.push((x, yy, w, 32.0, Hit::Multi(i, k)));
                         x += w + 6.0;
@@ -1532,7 +1847,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     }
                     // the screens, fitted into the area under the title
                     let (ax, ay, aw, ah) = (px0 + 20.0, y + rh - pre - 4.0, pw - 40.0, pre - 16.0);
-                    Painter::pill(&mut pm, ax * s, ay * s, aw * s, ah * s, 12.0 * s, alpha(high, 0.7));
+                    Painter::pill(&mut pm, ax * s, ay * s, aw * s, ah * s, 12.0 * s, container);
                     let l = st.arr.screens.clone();
                     if !l.is_empty() {
                         let (minx, miny, maxx, maxy) = l.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |a, s| (a.0.min(s.1), a.1.min(s.2), a.2.max(s.1 + s.3), a.3.max(s.2 + s.4)));
@@ -1558,68 +1873,109 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                         }
                     }
                 }
+                Ctl::Head | Ctl::Info => {}
+                // ui/Toggle.qml: 52 × 32, its knob growing and sliding over as it goes on
                 Ctl::Toggle => {
                     let on = val.as_bool().unwrap_or(false);
-                    Painter::pill(&mut pm, cx * s, (mid - 15.0) * s, 52.0 * s, 30.0 * s, 15.0 * s, if on { accent } else { highest });
-                    if !on { crate::notify::clear_inside(&mut pm, (cx + 2.0) * s, (mid - 13.0) * s, 48.0 * s, 26.0 * s, 13.0 * s); Painter::pill(&mut pm, (cx + 2.0) * s, (mid - 13.0) * s, 48.0 * s, 26.0 * s, 13.0 * s, card); }
-                    let kx = if on { cx + 52.0 - 26.0 } else { cx + 6.0 };
-                    let ks = if on { 22.0 } else { 16.0 };
-                    Painter::pill(&mut pm, (kx + (if on { 0.0 } else { 0.0 })) * s, (mid - ks / 2.0) * s, ks * s, ks * s, ks / 2.0 * s, if on { on_accent } else { sub });
-                    if on { glyph_f(p, &mut pm, "check", kx + 11.0, mid, 15.0, accent, s, true); }
-                    hits.push((px0, y, pw, rh, Hit::Row(i)));
+                    let kx = st.motion.to(id("togx", rid), on as u8 as f32, 260.0, STANDARD);
+                    let kc = st.motion.to(id("togc", rid), on as u8 as f32, 200.0, OUT_CUBIC);
+                    boxed(&mut pm, cx, mid - 16.0, 52.0, 32.0, 16.0, lerp(highest, accent, kc), 2.0 * (1.0 - kc), alpha(faint, 1.0 - kc), s);
+                    let d = 16.0 + 8.0 * kc;
+                    let x = cx + 8.0 + (52.0 - 24.0 - 4.0 - 8.0) * kx;
+                    Painter::pill(&mut pm, x * s, (mid - d / 2.0) * s, d * s, d * s, d / 2.0 * s, lerp(sub, on_accent, kc));
+                    if kc > 0.3 { glyph_f(p, &mut pm, "check", x + d / 2.0, mid, 16.0, alpha(accent, (kc - 0.3) / 0.7), s, false); }
+                    hits.push((cx, mid - 16.0, 52.0, 32.0, Hit::Row(i)));
                 }
-                Ctl::Number { from, step, scale, unit, zero, .. } => {
+                // ui/NumberBox.qml: a track to drag (or scroll over), its number in a box to type in
+                Ctl::Number { from, to, step, scale, unit, zero } => {
                     let cur = val.as_f64().unwrap_or(from * scale) / scale;
-                    Painter::pill(&mut pm, cx * s, (mid - 18.0) * s, ctl_w * s, 36.0 * s, 10.0 * s, high);
-                    for (bx, g, hit) in [(cx, "remove", Hit::Less(i)), (cx + ctl_w - 36.0, "add", Hit::More(i))] {
-                        if st.hover == Some(hit.clone()) { Painter::pill(&mut pm, (bx + 3.0) * s, (mid - 15.0) * s, 30.0 * s, 30.0 * s, 8.0 * s, highest); }
-                        glyph_f(p, &mut pm, g, bx + 18.0, mid, 18.0, text, s, true);
-                        hits.push((bx, mid - 18.0, 36.0, 36.0, hit));
+                    let editing = st.editing.as_ref().filter(|(j, _)| *j == i).map(|(_, t)| t.clone());
+                    let t = editing.clone().unwrap_or_else(|| number_text(cur, unit, zero, step, from));
+                    let vbw = (p.width_k(&t, 12.0 * s, 5) / s + 22.0).max(72.0);
+                    let vbx = cx + ctl_w - vbw;
+                    boxed(&mut pm, vbx, mid - 16.0, vbw, 32.0, 16.0, if editing.is_some() { high } else { container }, if editing.is_some() { 2.0 } else { 0.0 }, accent, s);
+                    let tw = p.width_k(&t, 12.0 * s, 5) / s;
+                    let end = p.text_k(&mut pm, &t, (vbx + (vbw - tw) / 2.0) * s, mid * s, 12.0 * s, text, 5) / s;
+                    if editing.is_some() { Painter::pill(&mut pm, (end + 1.0) * s, (mid - 8.0) * s, 1.5 * s, 16.0 * s, 0.0, accent); }
+                    hits.push((vbx, mid - 16.0, vbw, 32.0, Hit::NumEdit(i)));
+                    let (tx, tw_) = (cx, vbx - 8.0 - cx);
+                    let frac = if to > from { ((cur.clamp(from, to) - from) / (to - from)) as f32 } else { 0.0 };
+                    let held = st.slide == Some(i);
+                    let hx_goal = (tw_ * frac - 3.0).clamp(0.0, tw_ - 6.0);
+                    let hx = if held { st.motion.set(id("numx", rid), hx_goal); hx_goal } else { st.motion.to(id("numx", rid), hx_goal, 180.0, OUT_CUBIC) };
+                    let hot = held || st.hover == Some(Hit::Slide(i));
+                    let hh = st.motion.to(id("numh", rid), if hot { 30.0 } else { 26.0 }, 140.0, OUT_CUBIC);
+                    if wavy && hx > 26.0 { crate::cc::wavy(&mut pm, tx, mid, tw_, (hx + 3.0) / tw_.max(1.0), s, accent, highest); }
+                    else {
+                        Painter::pill(&mut pm, tx * s, (mid - 5.0) * s, tw_ * s, 10.0 * s, 5.0 * s, highest);
+                        if hx + 3.0 > 0.5 { Painter::pill(&mut pm, tx * s, (mid - 5.0) * s, (hx + 3.0) * s, 10.0 * s, 5.0f32.min((hx + 3.0) / 2.0) * s, accent); }
                     }
-                    let t = number_text(cur, unit, zero, step, from);
-                    let tw = p.width(&t, 13.0 * s) / s;
-                    p.text_k(&mut pm, &t, (cx + (ctl_w - tw) / 2.0) * s, mid * s, 13.0 * s, text, 0);
-                    hits.push((cx + 36.0, mid - 18.0, ctl_w - 72.0, 36.0, Hit::Row(i)));
+                    Painter::pill(&mut pm, (tx + hx) * s, (mid - hh / 2.0) * s, 6.0 * s, hh * s, 3.0 * s, card);
+                    Painter::pill(&mut pm, (tx + hx + 2.0) * s, (mid - hh / 2.0 + 2.0) * s, 2.0 * s, (hh - 4.0) * s, 1.0 * s, accent);
+                    st.slide_geo.insert(i, (tx, tw_));
+                    hits.push((tx - 4.0, mid - 18.0, tw_ + 8.0, 36.0, Hit::Slide(i)));
                 }
                 Ctl::Choice(_) | Ctl::DynChoice(_) => {
                     let opts = opts_of(&r.ctl).unwrap_or(&[]);
-                    if matches!(r.ctl, Ctl::Choice(_)) && segmented(p, opts, s) {
-                        Painter::pill(&mut pm, cx * s, (mid - 18.0) * s, ctl_w * s, 36.0 * s, 10.0 * s, high);
-                        let mut ox = cx + 4.0;
+                    if seg {
+                        // ui/Segmented.qml: the picked one's tile glides to where you pick
+                        Painter::pill(&mut pm, cx * s, (mid - 20.0) * s, ctl_w * s, 40.0 * s, 10.0 * s, container);
+                        let cell = (ctl_w - 8.0) / opts.len().max(1) as f32;
+                        if let Some(at) = opts.iter().position(|o| matches(&val, &o.0)) {
+                            let gx = st.motion.to(id("segx", rid), at as f32 * cell, 380.0, STANDARD);
+                            Painter::pill(&mut pm, (cx + 4.0 + gx) * s, (mid - 16.0) * s, cell * s, 32.0 * s, 10.0 * s, sel);
+                        }
                         for (k, o) in opts.iter().enumerate() {
-                            let ow = p.width(o.1, 12.0 * s) / s + 26.0;
+                            let ox = cx + 4.0 + k as f32 * cell;
                             let pick = matches(&val, &o.0);
-                            if pick { Painter::pill(&mut pm, ox * s, (mid - 14.0) * s, ow * s, 28.0 * s, 8.0 * s, text); }
-                            else if st.hover == Some(Hit::Opt(i, k)) { Painter::pill(&mut pm, ox * s, (mid - 14.0) * s, ow * s, 28.0 * s, 8.0 * s, highest); }
-                            p.text_k(&mut pm, o.1, (ox + 13.0) * s, mid * s, 12.0 * s, if pick { card } else { text }, 0);
-                            hits.push((ox, mid - 14.0, ow, 28.0, Hit::Opt(i, k)));
-                            ox += ow + 2.0;
+                            let hk = st.motion.to(id("segh", rid * 8 + k), (st.hover == Some(Hit::Opt(i, k))) as u8 as f32, 150.0, OUT_CUBIC);
+                            if hk > 0.003 { Painter::pill(&mut pm, ox * s, (mid - 16.0) * s, cell * s, 32.0 * s, 10.0 * s, alpha(text, 0.08 * hk)); }
+                            let tw = p.width_k(o.1, 11.0 * s, if pick { 5 } else { 0 }) / s;
+                            p.text_k(&mut pm, o.1, (ox + (cell - tw) / 2.0) * s, mid * s, 11.0 * s, text, if pick { 5 } else { 0 });
+                            hits.push((ox, mid - 16.0, cell, 32.0, Hit::Opt(i, k)));
                         }
                     } else {
-                        let label = opts.iter().find(|o| matches(&val, &o.0)).map(|o| o.1).unwrap_or("—");
-                        Painter::pill(&mut pm, cx * s, (mid - 18.0) * s, ctl_w * s, 36.0 * s, 10.0 * s, if st.popup == Some(i) { highest } else { high });
-                        p.text_k(&mut pm, label, (cx + 14.0) * s, mid * s, 12.5 * s, text, 0);
-                        glyph_f(p, &mut pm, "expand_more", cx + ctl_w - 20.0, mid, 18.0, sub, s, false);
-                        hits.push((cx, mid - 18.0, ctl_w, 36.0, Hit::Open(i)));
-                        if st.popup == Some(i) { popup_at = Some((i, cx, mid + 22.0)); }
+                        // ui/Dropdown.qml: its arrow turns over while its list is open
+                        let open = st.popup == Some(i);
+                        let label = opts.iter().find(|o| matches(&val, &o.0)).map(|o| o.1).unwrap_or("Choose…");
+                        let hk = st.motion.to(id("ddh", rid), (open || st.hover == Some(Hit::Open(i))) as u8 as f32, 160.0, OUT_CUBIC);
+                        boxed(&mut pm, cx, mid - 20.0, ctl_w, 40.0, 10.0, lerp(container, high, hk), if open { 2.0 } else { 1.0 }, if open { accent } else { ring }, s);
+                        let mut t = label.to_string();
+                        let room = (ctl_w - 16.0 - 40.0) * s;
+                        if p.width_k(&t, 12.0 * s, 5) > room { while !t.is_empty() && p.width_k(&format!("{t}…"), 12.0 * s, 5) > room { t.pop(); } t.push('…'); }
+                        p.text_k(&mut pm, &t, (cx + 16.0) * s, mid * s, 12.0 * s, text, 5);
+                        let rot = st.motion.to(id("ddr", rid), if open { 180.0 } else { 0.0 }, 160.0, OUT_CUBIC);
+                        glyph_turn(p, &mut pm, "expand_more", cx + ctl_w - 22.0, mid, 20.0, text, s, false, rot, 1.0);
+                        hits.push((cx, mid - 20.0, ctl_w, 40.0, Hit::Open(i)));
+                        if open { popup_at = Some((i, cx, mid - 20.0, ctl_w, 40.0)); }
                     }
                 }
-                Ctl::Field { placeholder } => {
+                // ui/Field.qml
+                Ctl::Field { placeholder } | Ctl::FieldBtn { placeholder, .. } => {
+                    let fw = if matches!(r.ctl, Ctl::FieldBtn { .. }) { 200.0 } else { ctl_w };
                     let editing = st.editing.as_ref().filter(|(j, _)| *j == i).map(|(_, t)| t.clone());
-                    Painter::pill(&mut pm, cx * s, (mid - 18.0) * s, ctl_w * s, 36.0 * s, 10.0 * s, if editing.is_some() { highest } else { high });
-                    if editing.is_some() { Painter::pill(&mut pm, (cx + 4.0) * s, (mid + 16.5) * s, (ctl_w - 8.0) * s, 1.5 * s, 0.0, accent); }
+                    let fk = st.motion.to(id("fld", rid), editing.is_some() as u8 as f32, 160.0, OUT_CUBIC);
+                    boxed(&mut pm, cx, mid - 20.0, fw, 40.0, 10.0, container, 2.0, alpha(accent, fk), s);
                     let shown_t = editing.clone().unwrap_or_else(|| val.as_str().unwrap_or("").to_string());
-                    let (mut t, col) = if shown_t.is_empty() { (placeholder.to_string(), sub) } else { (shown_t, text) };
+                    let empty = shown_t.is_empty();
+                    let (mut t, col, px) = if empty { (placeholder.to_string(), sub, 11.0) } else { (shown_t, text, 12.0) };
                     // (longer than the box: its end, which is where you type)
-                    if p.width(&t, 12.5 * s) / s > ctl_w - 26.0 {
-                        while !t.is_empty() && p.width(&format!("…{t}"), 12.5 * s) / s > ctl_w - 26.0 { t.remove(0); }
-                        t = format!("…{t}");
+                    if p.width(&t, px * s) / s > fw - 28.0 {
+                        if empty { while !t.is_empty() && p.width(&format!("{t}…"), px * s) / s > fw - 28.0 { t.pop(); } t.push('…'); }
+                        else { while !t.is_empty() && p.width(&format!("…{t}"), px * s) / s > fw - 28.0 { t.remove(0); } t = format!("…{t}"); }
                     }
-                    let end = p.text_k(&mut pm, &t, (cx + 12.0) * s, mid * s, 12.5 * s, col, 0) / s;
-                    if editing.is_some() { Painter::pill(&mut pm, (if editing.as_deref() == Some("") { cx + 12.0 } else { end + 1.0 }) * s, (mid - 9.0) * s, 1.5 * s, 18.0 * s, 0.0, text); }
-                    hits.push((cx, mid - 18.0, ctl_w, 36.0, Hit::Field(i)));
+                    let end = p.text_k(&mut pm, &t, (cx + 14.0) * s, mid * s, px * s, col, 0) / s;
+                    if editing.is_some() { Painter::pill(&mut pm, (if empty { cx + 14.0 } else { end + 1.0 }) * s, (mid - 9.0) * s, 1.5 * s, 18.0 * s, 0.0, accent); }
+                    hits.push((cx, mid - 20.0, fw, 40.0, Hit::Field(i)));
+                    if let Ctl::FieldBtn { label, icon, .. } = r.ctl {
+                        let (bx, bw) = (cx + fw + 6.0, ctl_w - fw - 6.0);
+                        let hit = Hit::FieldGo(i);
+                        let k = st.motion.to(id("btnh", rid), (st.hover == Some(hit.clone())) as u8 as f32, 150.0, OUT_CUBIC);
+                        let dn = st.motion.to(id("btnd", rid), (st.pressed == Some(hit.clone())) as u8 as f32, 160.0, OUT_CUBIC);
+                        button(p, &mut pm, bx, mid, bw, label, icon, accent, on_accent, k, dn, s);
+                        hits.push((bx, mid - 20.0, bw, 40.0, hit));
+                    }
                 }
-                Ctl::Info => {}
                 Ctl::Keybind => {
                     let rec = st.recording == Some(i);
                     let adding = r.key == "bind-add";
@@ -1627,7 +1983,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     let chip_w = if adding { ctl_w } else { ctl_w - 40.0 };
                     let label = if rec { "Press the keys…".to_string() } else if conflict.is_some() { "Replace".to_string() }
                         else if adding { "Set the keys".to_string() } else { val.as_str().unwrap_or("").replace('+', " + ") };
-                    let bg = if rec || conflict.is_some() { accent } else if st.hover == Some(Hit::Open(i)) || st.hover == Some(Hit::Replace(i)) { highest } else { high };
+                    let bg = if rec || conflict.is_some() { accent } else if st.hover == Some(Hit::Open(i)) || st.hover == Some(Hit::Replace(i)) { crate::draw::lerp(container, text, 0.08) } else { container };
                     Painter::pill(&mut pm, cx * s, (mid - 18.0) * s, chip_w * s, 36.0 * s, 10.0 * s, bg);
                     let fg = if rec || conflict.is_some() { on_accent } else { text };
                     let mut t = label;
@@ -1643,51 +1999,113 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     }
                 }
                 Ctl::Button { label, .. } => {
-                    Painter::pill(&mut pm, cx * s, (mid - 18.0) * s, ctl_w * s, 36.0 * s, 10.0 * s, if st.hover == Some(Hit::Act(i)) { text } else { highest });
-                    p.text_k(&mut pm, label, (cx + 20.0) * s, mid * s, 13.0 * s, if st.hover == Some(Hit::Act(i)) { card } else { text }, 0);
-                    hits.push((cx, mid - 18.0, ctl_w, 36.0, Hit::Act(i)));
+                    let hit = Hit::Act(i);
+                    let k = st.motion.to(id("btnh", rid), (st.hover == Some(hit.clone())) as u8 as f32, 150.0, OUT_CUBIC);
+                    let dn = st.motion.to(id("btnd", rid), (st.pressed == Some(hit.clone())) as u8 as f32, 160.0, OUT_CUBIC);
+                    button(p, &mut pm, cx, mid, ctl_w, label, "", highest, text, k, dn, s);
+                    hits.push((cx, mid - 20.0, ctl_w, 40.0, hit));
+                }
+                // several buttons side by side (a profile's Switch, Update and delete)
+                Ctl::Buttons(list) => {
+                    let mut bx = cx;
+                    for (k, b) in list.iter().enumerate() {
+                        let bw = button_w(p, b.label, b.icon, s);
+                        let hit = Hit::Btn(i, k);
+                        let hk = st.motion.to(id("btnh", rid * 8 + k), (st.hover == Some(hit.clone())) as u8 as f32, 150.0, OUT_CUBIC);
+                        let dn = st.motion.to(id("btnd", rid * 8 + k), (st.pressed == Some(hit.clone())) as u8 as f32, 160.0, OUT_CUBIC);
+                        if b.label.is_empty() {
+                            // (an icon alone: bare, the danger's tint under the pointer)
+                            if hk > 0.003 { Painter::pill(&mut pm, bx * s, (mid - 20.0) * s, 40.0 * s, 40.0 * s, 10.0 * s, alpha(if b.danger { danger } else { text }, if b.danger { 0.2 } else { 0.08 } * hk)); }
+                            glyph_f(p, &mut pm, b.icon, bx + 20.0, mid, 20.0, text, s, false);
+                        } else { button(p, &mut pm, bx, mid, bw, b.label, b.icon, if b.primary { accent } else { highest }, if b.primary { on_accent } else { text }, hk, dn, s); }
+                        hits.push((bx, mid - 20.0, bw, 40.0, hit));
+                        bx += bw + 6.0;
+                    }
                 }
             }
-        }
-        y += rh + 6.0;
+            hits.push((px0, y, pw, rh, Hit::Over(i)));
+            if op < 0.999 {
+                if let Some(b) = &before { blend_back(&mut pm, b, (px0 - 4.0) * s, (y - 4.0) * s, (pw + 8.0) * s, (rh + 8.0) * s, op); }
+                if e < 0.999 { rising = true; }
+            }
+        } else { st.motion.to(id("rise", rid), 1.0, 0.0, OUT_CUBIC); }
+        y += rh + 8.0;
     }
-    st.max_scroll = (y + st.scroll - page_bottom + 10.0).max(0.0);
+    st.rising = rising;
+    if rising { st.motion.moving = true; }
+    st.max_scroll = (y + st.scroll - page_bottom + 8.0).max(0.0);
+    // (the rows that were only drawn to rise in don't answer yet; a row half under the banner neither)
     page_out.back(&mut pm, 0.0, wl * s);
-    // a choice's list, over the rows
-    if let Some((i, x, py)) = popup_at {
+    // "Back to default", over the button
+    if let Some((tx, ty)) = tip {
+        let t = "Back to default";
+        let tw = p.width(t, 10.0 * s) / s;
+        let (bw, bx) = (tw + 16.0, (tx - (tw + 16.0) / 2.0).min(wl - PAD - tw - 16.0));
+        boxed(&mut pm, bx, ty - 26.0, bw, 26.0, 13.0, tiny_skia::Color::from_rgba(frame.red(), frame.green(), frame.blue(), 1.0).unwrap_or(frame), 1.0, hair, s);
+        p.text_k(&mut pm, t, (bx + 8.0) * s, (ty - 13.0) * s, 10.0 * s, text, 0);
+    }
+    // a choice's list (ui/Dropdown.qml's): under its box, as wide; it grows in from the box
+    if st.popup != st.popup_drawn { if st.popup.is_some() { st.motion.set(id("pop", 0), 0.0); st.motion.set(id("popo", 0), 0.0); } st.popup_drawn = st.popup; }
+    if let Some((i, dx, dy, dw, dh)) = popup_at {
         if let Some(opts) = st.rows.get(i).and_then(|r| opts_of(&r.ctl)) {
             let val = value(&st.v, &st.niri, st.rows[i]);
-            let lw = opts.iter().map(|o| p.width(o.1, 12.5 * s) / s).fold(160.0f32, f32::max).min(340.0) + 40.0;
             let shown_n = opts.len().min(POP_ROWS);
             let top_i = st.popup_top.min(opts.len().saturating_sub(shown_n));
-            let lh = shown_n as f32 * 34.0 + 10.0;
-            let cw = if matches!(st.rows[i].ctl, Ctl::DynChoice(_)) { 280.0 } else { choice_w(p, opts, s) };
-            let (lx, ly) = ((x + cw - lw).max(px0), if py + lh > page_bottom { (py - lh - 44.0).max(top) } else { py });
-            Painter::pill(&mut pm, lx * s, ly * s, lw * s, lh * s, 12.0 * s, hair);
-            Painter::pill(&mut pm, (lx + 1.0) * s, (ly + 1.0) * s, (lw - 2.0) * s, (lh - 2.0) * s, 11.0 * s, frame);
-            // (the list's rows answer first: they're over everything)
-            let mut list_hits = Vec::new();
-            for (k, o) in opts.iter().enumerate().skip(top_i).take(shown_n) {
-                let oy = ly + 5.0 + (k - top_i) as f32 * 34.0;
-                let pick = matches(&val, &o.0);
-                if pick || st.hover == Some(Hit::Pick(k)) { Painter::pill(&mut pm, (lx + 5.0) * s, oy * s, (lw - 10.0) * s, 32.0 * s, 8.0 * s, if pick { sel } else { high }); }
-                p.text_k(&mut pm, o.1, (lx + 16.0) * s, (oy + 16.0) * s, 12.5 * s, text, 0);
-                list_hits.push((lx, oy, lw, 32.0, Hit::Pick(k)));
+            let lh = shown_n as f32 * 38.0 + (shown_n.max(1) - 1) as f32 * 2.0 + 12.0;
+            let up = dy + dh + 4.0 + lh > page_bottom && dy - 4.0 - lh > top;
+            let (lx, ly, lw) = (dx, if up { dy - 4.0 - lh } else { dy + dh + 4.0 }, dw);
+            let k = st.motion.to(id("pop", 0), 1.0, 320.0, ENTER);
+            let ko = st.motion.to(id("popo", 0), 1.0, 320.0, OUT_CUBIC);
+            let (tw_, th_) = ((lw * s).ceil() as u32, (lh * s).ceil() as u32);
+            if let Some(mut tmp) = tiny_skia::Pixmap::new(tw_.max(1), th_.max(1)) {
+                let mut t = tmp.as_mut();
+                boxed(&mut t, 0.0, 0.0, lw, lh, 16.0, tiny_skia::Color::from_rgba(frame.red(), frame.green(), frame.blue(), 1.0).unwrap_or(frame), 1.0, hair, s);
+                // (the list's rows answer first: they're over everything)
+                let mut list_hits = Vec::new();
+                for (k2, o) in opts.iter().enumerate().skip(top_i).take(shown_n) {
+                    let oy = 6.0 + (k2 - top_i) as f32 * 40.0;
+                    let pick = matches(&val, &o.0);
+                    let hov = st.hover == Some(Hit::Pick(k2));
+                    if pick { Painter::pill(&mut t, 6.0 * s, oy * s, (lw - 12.0) * s, 38.0 * s, 10.0 * s, acc_box); }
+                    else if hov { Painter::pill(&mut t, 6.0 * s, oy * s, (lw - 12.0) * s, 38.0 * s, 10.0 * s, high); }
+                    let mut tt = o.1.to_string();
+                    let room = (lw - 12.0 - 44.0) * s;
+                    if p.width_k(&tt, 12.0 * s, if pick { 5 } else { 0 }) > room { while !tt.is_empty() && p.width(&format!("{tt}…"), 12.0 * s) > room { tt.pop(); } tt.push('…'); }
+                    p.text_k(&mut t, &tt, 18.0 * s, (oy + 19.0) * s, 12.0 * s, if pick { on_acc_box } else { text }, if pick { 5 } else { 0 });
+                    if pick { glyph_f(p, &mut t, "check", lw - 6.0 - 10.0 - 9.0, oy + 19.0, 18.0, on_acc_box, s, false); }
+                    list_hits.push((lx + 6.0, ly + oy, lw - 12.0, 38.0, Hit::Pick(k2)));
+                }
+                // (a longer list: a thin bar for where it's scrolled to)
+                if opts.len() > shown_n {
+                    let bh = (lh - 12.0) * shown_n as f32 / opts.len() as f32;
+                    let by = 6.0 + (lh - 12.0 - bh) * top_i as f32 / (opts.len() - shown_n) as f32;
+                    Painter::pill(&mut t, (lw - 5.0) * s, by * s, 3.0 * s, bh * s, 1.5 * s, alpha(text, 0.4));
+                }
+                // (from 94 % of its size, out of the edge by its box)
+                let sc = 0.94 + 0.06 * k;
+                let (ox, oy) = (lw * s / 2.0, if up { lh * s } else { 0.0 });
+                let tr = tiny_skia::Transform::from_translate(-ox, -oy).post_scale(sc, sc).post_translate(lx * s + ox, ly * s + oy);
+                pm.draw_pixmap(0, 0, tmp.as_ref(), &tiny_skia::PixmapPaint { opacity: ko, quality: if k < 0.999 { tiny_skia::FilterQuality::Bilinear } else { tiny_skia::FilterQuality::Nearest }, ..Default::default() }, tr, None);
+                if k > 0.5 { list_hits.extend(hits); hits = list_hits; }
             }
-            // (a longer list: a thin bar for where it's scrolled to)
-            if opts.len() > shown_n {
-                let bh = lh * shown_n as f32 / opts.len() as f32;
-                let by = ly + (lh - bh) * top_i as f32 / (opts.len() - shown_n) as f32;
-                Painter::pill(&mut pm, (lx + lw - 6.0) * s, by * s, 3.0 * s, bh * s, 1.5 * s, alpha(text, 0.4));
-            }
-            list_hits.extend(hits);
-            hits = list_hits;
         }
     }
     finish(&mut pm, progress);
-    // (the page's controls only where the page is: not under the title or the sidebar)
-    hits.retain(|h| matches!(h.4, Hit::Close | Hit::Cat(_) | Hit::Tab(_) | Hit::Search | Hit::Pick(_)) || (h.1 + h.3 > top && h.1 < page_bottom));
+    // (the page's controls only where the page is: not under the banner or the sidebar)
+    hits.retain(|h| matches!(h.4, Hit::Close | Hit::Cat(_) | Hit::Tab(_) | Hit::Search | Hit::FindClear | Hit::Me | Hit::Result(_) | Hit::Pick(_)) || (h.1 + h.3 > ptop && h.1 < page_bottom));
+    for h in hits.iter_mut() {
+        if matches!(h.4, Hit::Close | Hit::Search | Hit::FindClear | Hit::Me | Hit::Pick(_)) { continue; }
+        let (lo, hi) = if matches!(h.4, Hit::Cat(_) | Hit::Tab(_) | Hit::Result(_)) { (list_top, list_bottom) } else { (ptop, page_bottom) };
+        let (a, b) = (h.1.max(lo), (h.1 + h.3).min(hi));
+        h.1 = a; h.3 = (b - a).max(0.0);
+    }
     hits
+}
+
+/// a segmented choice's width: 220 at least, wider when its words need it
+fn segmented_w(p: &mut Painter, opts: &[(Lit, &str)], s: f32) -> f32 {
+    let cell = opts.iter().map(|o| p.width_k(o.1, 11.0 * s, 5) / s + 22.0).fold(0.0f32, f32::max);
+    (cell * opts.len() as f32 + 8.0).max(220.0)
 }
 
 const POP_ROWS: usize = 10;

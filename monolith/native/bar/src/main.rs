@@ -4102,27 +4102,19 @@ impl App {
         // (open and something on it changed: a short fade there; its frames are that blend alone)
         w.p.more = false;
         // (the list of sections on its way somewhere, or a page fading in: drawn each frame, no fade over it)
-        let live = w.st.side_pending() || w.page_from.is_some() || w.st.tab != w.page_tab;
+        // (everything on it moves by itself now, st.motion: no fade laid over a change)
+        let live = true;
         let fading = !live && still_mode == draw::Still::Paint && self.in_frame && match w.p.fade.frame(canvas, pw as usize, draw::fade_ms()) { Some(more) => { w.p.more = more; true } None => false };
         if still_mode == draw::Still::Use { if let Some(v) = &w.p.still { draw::still_apply(v, canvas, pw as u32, ph as u32, progress, fade_a, w.p.anim, sc as f32); } } else if fading {} else {
         let progress_now = progress;
         let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
+        w.st.motion.instant = still_mode == draw::Still::Make;
         w.hits = prefs::paint(&mut self.painter, canvas, pw as u32, ph as u32, sc as f32, progress, &mut w.st);
+        w.st.motion.instant = false;
         if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, pw as u32, ph as u32, progress_now, fade_a, w.p.anim, sc as f32); w.p.still = Some(v); w.p.fade.reset(); } else { w.p.still = None; if still_mode == draw::Still::Paint {
-            // (another page: it fades in over the one before, 170 ms at speed 1, as the shell's did)
-            let speed = draw::anim_speed();
-            if w.st.tab != w.page_tab {
-                w.page_tab = w.st.tab;
-                w.page_from = (speed > 0.0 && w.p.fade.shown().len() == canvas.len()).then(|| (w.p.fade.shown().to_vec(), Instant::now()));
-            }
-            let mut turning = false;
-            if let Some((old, at)) = &w.page_from {
-                let t = at.elapsed().as_secs_f32() / (0.17 / speed.max(0.2)).max(0.07);
-                if t < 1.0 { draw::mix_cols(old, canvas, pw as usize, ((prefs::SIDE + 8.0) * sc as f32) as usize, ((1.0 - (1.0 - t) * (1.0 - t)) * 256.0) as u32); turning = true; }
-            }
-            if !turning { w.page_from = None; }
-            let moving = w.st.side.moving || turning;
-            let more = w.p.fade.present(canvas, pw as usize, !live && !moving && w.p.timing.0 > 0.0 && self.snap_at.elapsed() > Duration::from_millis(150), draw::fade_ms());
+            w.page_tab = w.st.tab;
+            let moving = w.st.side.moving || w.st.motion.moving;
+            let more = false;
             w.p.more = more || moving;
         } }
         }
@@ -4563,9 +4555,36 @@ impl App {
                         }
                         self.makepal.request();
                     }
-                    "profile.share" => {
+                    a if a.starts_with("profile.apply:") || a.starts_with("profile.update:") || a.starts_with("profile.remove:") => {
+                        let (what, name) = a.split_once(':').unwrap_or((a, ""));
+                        let msg = match what {
+                            "profile.apply" => match profiles::apply(name) { Ok(()) => format!("Switched to “{name}”"), Err(e) => e },
+                            "profile.update" => {
+                                // (as it was saved: with the wallpaper or without)
+                                let wall = profiles::info().into_iter().find(|p| p.0 == name).is_none_or(|p| p.2);
+                                match profiles::save(name, wall) { Ok(()) => format!("Saved “{name}”"), Err(e) => e }
+                            }
+                            _ => { if profiles::remove(name) { format!("“{name}” is gone") } else { format!("Couldn't remove “{name}”") } }
+                        };
+                        let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Profiles", &msg]).spawn();
+                        self.makepal.request();
+                        if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+                    }
+                    "profile.shareexport" => {
                         std::thread::spawn(|| {
-                            let Ok(o) = std::process::Command::new("zenity").args(["--file-selection", "--title=Import a Monolith profile", "--file-filter=*.json"]).output() else { return };
+                            let name = settings::get("profile.current").as_str().filter(|n| !n.is_empty()).unwrap_or("My look").to_string();
+                            let file: String = name.chars().map(|c| if c.is_alphanumeric() || " ._-".contains(c) { c } else { '_' }).collect();
+                            let start = format!("--filename={}/{file}.monolith.json", std::env::var("HOME").unwrap_or_default());
+                            let Ok(o) = std::process::Command::new("zenity").args(["--file-selection", "--save", "--confirm-overwrite", "--title=Export a Monolith profile", &start]).output() else { let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Profiles", "That needs zenity (a file dialog)"]).spawn(); return };
+                            let path = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                            if path.is_empty() { return; }
+                            let msg = profiles::share_out(&name, &path).unwrap_or_else(|e| e);
+                            let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Profiles", &msg]).spawn();
+                        });
+                    }
+                    "profile.share" | "profile.shareimport" => {
+                        std::thread::spawn(|| {
+                            let Ok(o) = std::process::Command::new("zenity").args(["--file-selection", "--title=Import a Monolith profile", "--file-filter=Monolith profiles | *.json"]).output() else { let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Profiles", "That needs zenity (a file dialog)"]).spawn(); return };
                             let path = String::from_utf8_lossy(&o.stdout).trim().to_string();
                             if path.is_empty() { return; }
                             let msg = profiles::share_in(&path).unwrap_or_else(|e| e);
@@ -5674,7 +5693,18 @@ impl PointerHandler for App {
                     else if on_sys { if sys_hit(self) == Some(sysdrop::Hit::More) { let o = self.sysdrop.as_ref().map(|d| d.p.output.clone()); self.close_sys(); if let Some(o) = o { self.toggle_hub(&o); } } }
                     else if on_settings {
                         if let Some(h) = self.settings_hit(x, y) {
+                            if let Some(w) = &mut self.settings_win { w.st.pressed = Some(h.clone()); }
                             if let (prefs::Hit::Screen(k), Some(w)) = (&h, &mut self.settings_win) { w.st.arr.grab(*k, x as f32, y as f32); self.draw_settings(); }
+                            // (a number's track: held, it follows the pointer)
+                            else if let (prefs::Hit::Slide(k), Some(w)) = (&h, &mut self.settings_win) {
+                                // (leaving a text box as any other click does)
+                                let d0 = w.st.press(h.clone());
+                                w.st.slide = Some(*k);
+                                let d = w.st.slide_to(*k, x as f32);
+                                self.settings_do(d0);
+                                self.settings_do(d);
+                                self.draw_settings();
+                            }
                             else { self.press_settings(h); }
                         }
                     }
@@ -5792,6 +5822,10 @@ impl PointerHandler for App {
                 }
                 PointerEventKind::Release { button: 0x110, .. } => {
                     if let Some(w) = &mut self.settings_win { if w.st.arr.drag.is_some() { w.st.arr.drop_it(); self.draw_settings(); } }
+                    if self.settings_win.as_ref().is_some_and(|w| w.st.pressed.is_some() || w.st.slide.is_some()) {
+                        if let Some(w) = &mut self.settings_win { w.st.pressed = None; w.st.slide = None; }
+                        self.draw_settings();
+                    }
                     if let Some((f, _, d)) = self.task_drag {
                         let t = if self.island.is_some() { Some(self.dock_spec.drop_index(f, d, self.pinned.len())) } else { desk::drop_index(&self.bottom()) };
                         self.task_drag = None;
@@ -5881,6 +5915,9 @@ impl PointerHandler for App {
                     } else if on_settings && self.settings_win.as_ref().is_some_and(|w| w.st.arr.drag.is_some()) {
                         if let Some(w) = &mut self.settings_win { w.st.arr.moved(x as f32, y as f32); }
                         self.draw_settings();
+                    } else if on_settings && self.settings_win.as_ref().is_some_and(|w| w.st.slide.is_some()) {
+                        let d = self.settings_win.as_mut().map(|w| { let k = w.st.slide.unwrap_or(0); w.st.slide_to(k, x as f32) });
+                        if let Some(d) = d { if !matches!(d, prefs::Do::Nothing) { self.settings_do(d); self.draw_settings(); } }
                     } else if on_settings {
                         let h = self.settings_hit(x, y);
                         if let Some(w) = &mut self.settings_win { if w.st.hover != h { w.st.hover = h; self.draw_settings(); } }
@@ -5905,6 +5942,7 @@ impl PointerHandler for App {
                     if on_hub { if let Some(h) = &mut self.hub { if h.hover.is_some() && h.drag.is_none() { h.hover = None; self.draw_hub(); } } }
                     if on_launcher { if let Some(l) = &mut self.launcher { l.hover = None; } self.draw_launcher(); }
                     if on_popups { if let Some(p) = &mut self.popups { p.hover = None; } self.draw_popups(); }
+                    if on_settings { if let Some(w) = &mut self.settings_win { if w.st.hover.is_some() && w.st.slide.is_none() { w.st.hover = None; self.draw_settings(); } } }
                 }
                 PointerEventKind::Axis { vertical, .. } if on_appimg => {
                     let dy = if vertical.absolute != 0.0 { vertical.absolute as f32 } else { vertical.discrete as f32 * 15.0 };
@@ -5916,7 +5954,7 @@ impl PointerHandler for App {
                     let over = self.settings_hit(x, y);
                     if let Some(w) = &mut self.settings_win {
                         // (over a number: a step; else the list scrolls)
-                        let d = match &over { Some(h @ (prefs::Hit::Less(_) | prefs::Hit::More(_))) => w.st.wheel_number(h, dy < 0.0), _ => { w.st.wheel(x as f32, dy * 2.0); prefs::Do::Nothing } };
+                        let d = match &over { Some(h @ (prefs::Hit::Less(_) | prefs::Hit::More(_) | prefs::Hit::Slide(_) | prefs::Hit::NumEdit(_))) => w.st.wheel_number(h, dy < 0.0), _ => { w.st.wheel(x as f32, dy * 2.0); prefs::Do::Nothing } };
                         self.settings_do(d);
                     }
                     self.draw_settings();
