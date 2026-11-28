@@ -1503,7 +1503,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     use crate::draw::{lerp, mid as id, ENTER, OUT_BACK, OUT_CUBIC, STANDARD};
     // (the window's own background, the same every frame: kept and copied, not drawn again)
     let lk = crate::draw::look();
-    let bg_key = format!("{w} {h} {s} {:?} {:?} {} {} {} {}", p.colors.frame(), p.colors.m("surface_container", (20, 20, 20), 1.0), p.colors.text_hex, lk.round, lk.square, lk.chamfer);
+    let bg_key = format!("{w} {h} {s} {:?} {:?} {} {} {} {}", p.colors.frame(), p.colors.m("surface_container", (20, 20, 20), 1.0), p.colors.text_hex, lk.round, lk.square, lk.chamfer) + &format!(" {} {} {:?}", lk.outline, lk.outline_role, p.colors.accent);
     let cached = st.chrome.as_ref().is_some_and(|c| c.0 == bg_key && c.1.len() == canvas.len());
     if cached { if let Some(c) = &st.chrome { canvas.copy_from_slice(&c.1); } } else { canvas.fill(0); }
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
@@ -1526,6 +1526,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let faint = alpha(text, 0.45);
     let ring = alpha(text, 0.14);
     let wavy = crate::draw::look().wavy;
+    // (the style's outline on panels, rows and controls: none in Material)
+    let (ow, oc) = crate::draw::outline(text, accent);
     let pgen = st.pgen;
     let mut hits: Vec<(f32, f32, f32, f32, Hit)> = Vec::new();
     let top = 64.0;
@@ -1533,15 +1535,16 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let side_h = hl - top - PAD;
     if !cached {
         // the window: the frame's fill with a hairline
-        Painter::pill(&mut pm, 0.0, 0.0, wl * s, hl * s, 22.0 * s, hair);
-        crate::notify::clear_inside(&mut pm, s, s, (wl - 2.0) * s, (hl - 2.0) * s, 21.0 * s);
-        Painter::pill(&mut pm, s, s, (wl - 2.0) * s, (hl - 2.0) * s, 21.0 * s, frame);
+        let fw = ow.max(1.0);
+        Painter::pill(&mut pm, 0.0, 0.0, wl * s, hl * s, 22.0 * s, if ow > 0.0 { oc } else { hair });
+        crate::notify::clear_inside(&mut pm, fw * s, fw * s, (wl - 2.0 * fw) * s, (hl - 2.0 * fw) * s, (22.0 - fw) * s);
+        Painter::pill(&mut pm, fw * s, fw * s, (wl - 2.0 * fw) * s, (hl - 2.0 * fw) * s, (22.0 - fw) * s, frame);
         // the title
         Painter::pill(&mut pm, 18.0 * s, 18.0 * s, 32.0 * s, 32.0 * s, 9.0 * s, text);
         glyph_f(p, &mut pm, "settings", 34.0, 34.0, 20.0, card, s, true);
         p.text_k(&mut pm, "Settings", 60.0 * s, 34.0 * s, 17.0 * s, text, 0);
         // the list of sections' card
-        Painter::pill(&mut pm, sx * s, top * s, sw * s, side_h * s, 16.0 * s, container);
+        boxed(&mut pm, sx, top, sw, side_h, 16.0, container, ow, oc, s);
         st.chrome = Some((bg_key, pm.as_ref().data().to_vec()));
     }
     let ck = st.motion.to(id("close", 0), (st.hover == Some(Hit::Close)) as u8 as f32, 160.0, OUT_CUBIC);
@@ -1569,7 +1572,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     {
         let (fx, fy, fw) = (sx + 10.0, top + 78.0, sw - 20.0);
         let fk = st.motion.to(id("findf", 0), st.searching as u8 as f32, 160.0, OUT_CUBIC);
-        boxed(&mut pm, fx, fy, fw, 40.0, 10.0, container, 2.0, alpha(accent, fk), s);
+        boxed(&mut pm, fx, fy, fw, 40.0, 10.0, container, ow + (2.0 - ow) * fk, lerp(oc, accent, fk), s);
         if st.query.is_empty() { p.text_k(&mut pm, "Search settings", (fx + 14.0) * s, (fy + 20.0) * s, 11.0 * s, sub, 0); }
         let qe = if st.query.is_empty() { fx + 14.0 } else { p.text_k(&mut pm, &st.query, (fx + 14.0) * s, (fy + 20.0) * s, 12.0 * s, text, 0) / s + 1.0 };
         if st.searching { Painter::pill(&mut pm, qe * s, (fy + 11.0) * s, 1.5 * s, 18.0 * s, 0.0, accent); }
@@ -1765,7 +1768,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             let hov = st.hover.as_ref().is_some_and(|h| h.row() == Some(i)) || st.popup == Some(i);
             let hk = st.motion.to(id("rowh", rid), hov as u8 as f32, 160.0, OUT_CUBIC);
             // (a row just found by the search: a ring in the accent for a moment)
-            Painter::pill(&mut pm, px0 * s, y * s, pw * s, rh * s, 12.0 * s, lerp(high, highest, 0.55 * hk));
+            boxed(&mut pm, px0, y, pw, rh, 12.0, lerp(high, highest, 0.55 * hk), ow, oc, s);
             let bk = st.motion.to(id("rowb", rid), hov as u8 as f32, 260.0, OUT_BACK);
             bubble(p, &mut pm, r.icon, px0 + 31.0, y + ctl_mid, 38.0, 14.0, highest, text, s, -6.0 * bk, 1.0 + 0.1 * bk);
             let t0 = y + (rh - pre - texts_h) / 2.0;
@@ -1919,7 +1922,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     let opts = opts_of(&r.ctl).unwrap_or(&[]);
                     if seg {
                         // ui/Segmented.qml: the picked one's tile glides to where you pick
-                        Painter::pill(&mut pm, cx * s, (mid - 20.0) * s, ctl_w * s, 40.0 * s, 10.0 * s, container);
+                        boxed(&mut pm, cx, mid - 20.0, ctl_w, 40.0, 10.0, container, ow, oc, s);
                         let cell = (ctl_w - 8.0) / opts.len().max(1) as f32;
                         if let Some(at) = opts.iter().position(|o| matches(&val, &o.0)) {
                             let gx = st.motion.to(id("segx", rid), at as f32 * cell, 380.0, STANDARD);
@@ -1939,7 +1942,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                         let open = st.popup == Some(i);
                         let label = opts.iter().find(|o| matches(&val, &o.0)).map(|o| o.1).unwrap_or("Choose…");
                         let hk = st.motion.to(id("ddh", rid), (open || st.hover == Some(Hit::Open(i))) as u8 as f32, 160.0, OUT_CUBIC);
-                        boxed(&mut pm, cx, mid - 20.0, ctl_w, 40.0, 10.0, lerp(container, high, hk), if open { 2.0 } else { 1.0 }, if open { accent } else { ring }, s);
+                        boxed(&mut pm, cx, mid - 20.0, ctl_w, 40.0, 10.0, lerp(container, high, hk), if open { 2.0 } else { ow.max(1.0) }, if open { accent } else if ow > 0.0 { oc } else { ring }, s);
                         let mut t = label.to_string();
                         let room = (ctl_w - 16.0 - 40.0) * s;
                         if p.width_k(&t, 12.0 * s, 5) > room { while !t.is_empty() && p.width_k(&format!("{t}…"), 12.0 * s, 5) > room { t.pop(); } t.push('…'); }
@@ -1955,7 +1958,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     let fw = if matches!(r.ctl, Ctl::FieldBtn { .. }) { 200.0 } else { ctl_w };
                     let editing = st.editing.as_ref().filter(|(j, _)| *j == i).map(|(_, t)| t.clone());
                     let fk = st.motion.to(id("fld", rid), editing.is_some() as u8 as f32, 160.0, OUT_CUBIC);
-                    boxed(&mut pm, cx, mid - 20.0, fw, 40.0, 10.0, container, 2.0, alpha(accent, fk), s);
+                    boxed(&mut pm, cx, mid - 20.0, fw, 40.0, 10.0, container, ow + (2.0 - ow) * fk, lerp(oc, accent, fk), s);
                     let shown_t = editing.clone().unwrap_or_else(|| val.as_str().unwrap_or("").to_string());
                     let empty = shown_t.is_empty();
                     let (mut t, col, px) = if empty { (placeholder.to_string(), sub, 11.0) } else { (shown_t, text, 12.0) };

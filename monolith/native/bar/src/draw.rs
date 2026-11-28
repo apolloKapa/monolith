@@ -334,13 +334,20 @@ impl Painter {
 /// factor times your Roundness, less that 10), square corners (Terminal, Concrete, or Roundness
 /// 0), corners cut straight across (Cyberpunk), and wavy lines
 #[derive(Clone, Copy)]
-pub struct Look { pub round: f32, pub square: bool, pub chamfer: bool, pub wavy: bool }
+pub struct Look { pub round: f32, pub square: bool, pub chamfer: bool, pub wavy: bool,
+    /// the style's outlines: how thick on panels, cards and controls (0: none), and whose colour
+    /// ("accent", "accentSoft", "ink", "rule")
+    pub outline: f32, pub outline_role: &'static str,
+    /// its own effect for menus coming and going ("fjord"…; "": the usual way), how long it takes (ms)
+    pub fx: &'static str, pub fx_in: f32, pub fx_out: f32,
+    /// a shadow with a hard edge, this far down and across (Doodle, Concrete; 0: the soft one)
+    pub hard_shadow: f32 }
 
 /// the look now (read again when the settings file changes, looked at four times a second at most)
 pub fn look() -> Look {
     use std::cell::Cell;
     thread_local! {
-        static L: Cell<(Look, Option<std::time::Instant>, Option<std::time::SystemTime>)> = const { Cell::new((Look { round: 0.0, square: false, chamfer: false, wavy: false }, None, None)) };
+        static L: Cell<(Look, Option<std::time::Instant>, Option<std::time::SystemTime>)> = const { Cell::new((Look { round: 0.0, square: false, chamfer: false, wavy: false, outline: 0.0, outline_role: "rule", fx: "", fx_in: 420.0, fx_out: 560.0, hard_shadow: 0.0 }, None, None)) };
     }
     L.with(|l| {
         let (mut look, at, stamp) = l.get();
@@ -354,7 +361,13 @@ pub fn look() -> Look {
             let style = crate::helper::shell_dir().map(|d| crate::makepal::styles(&d)).unwrap_or_default().into_iter().find(|s| s["id"].as_str() == Some(id)).unwrap_or_default();
             let setting = th["radius"].as_f64().unwrap_or(12.0) as f32;
             let square = style["square"].as_bool() == Some(true) || setting <= 0.0;
-            look = Look { round: setting * style["radiusScale"].as_f64().unwrap_or(1.0) as f32 - 10.0, square, chamfer: style["chamfer"].as_bool() == Some(true), wavy: th["wavyLines"].as_bool() == Some(true) };
+            let name = |t: &str, list: &[&'static str]| -> &'static str { list.iter().find(|x| **x == t).copied().unwrap_or("") };
+            let fx = style["fx"].as_str().unwrap_or(if style["glitch"].as_bool() == Some(true) { "cyber" } else { "" });
+            look = Look { round: setting * style["radiusScale"].as_f64().unwrap_or(1.0) as f32 - 10.0, square, chamfer: style["chamfer"].as_bool() == Some(true), wavy: th["wavyLines"].as_bool() == Some(true),
+                outline: style["outline"][0].as_f64().unwrap_or(0.0) as f32, outline_role: { let r = name(style["outlineRole"].as_str().unwrap_or("rule"), &["accent", "accentSoft", "ink", "text", "rule"]); if r.is_empty() { "rule" } else { r } },
+                fx: name(fx, &["liquid", "terminal", "paper", "fjord", "doodle", "cyber", "concrete", "industrial", "luxe"]),
+                fx_in: style["fxIn"].as_f64().unwrap_or(420.0) as f32, fx_out: style["fxOut"].as_f64().unwrap_or(560.0) as f32,
+                hard_shadow: style["hardShadow"].as_f64().unwrap_or(0.0) as f32 };
         }
         l.set((look, Some(std::time::Instant::now()), t));
         look
@@ -582,9 +595,25 @@ pub fn still_mode(still: &Option<Vec<u8>>, len: usize, progress: f32, _in_frame:
 /// zoom from 94 %, pop from 84 % past full and back, slide up or drop down 40 px, fade, unfold
 /// (opening top to bottom from the middle). Dynamic, out of the module it came from, zooms here
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Anim { Zoom, Pop, Slide, Drop, Fade, Unfold, Rise }
+pub enum Anim { Zoom, Pop, Slide, Drop, Fade, Unfold, Rise,
+    /// the style's own effect (fx.rs): it draws the menu in and out itself
+    Fx(crate::fx::Kind) }
+
+impl Anim {
+    /// for a menu that only fades: the style's effect when it has one, else the fade
+    pub fn or_fade(self) -> Anim { if let Anim::Fx(_) = self { self } else { Anim::Fade } }
+}
+
+/// the style's outline: how thick, and its colour from the palette's text and accent
+pub fn outline(text: Color, accent: Color) -> (f32, Color) {
+    let l = look();
+    let a = |c: Color, k: f32| Color::from_rgba(c.red(), c.green(), c.blue(), c.alpha() * k).unwrap_or(c);
+    (l.outline, match l.outline_role { "accent" => accent, "accentSoft" => a(accent, 0.5), "ink" | "text" => text, _ => a(text, 0.22) })
+}
 
 pub fn menu_anim() -> Anim {
+    // (a style with its own effect draws menus its way instead)
+    if let Some(k) = crate::fx::kind() { return Anim::Fx(k); }
     match crate::settings::get("theme.menuAnim").as_str().unwrap_or("zoom") { "pop" => Anim::Pop, "slide" => Anim::Slide, "drop" => Anim::Drop, "fade" => Anim::Fade, "unfold" => Anim::Unfold, _ => Anim::Zoom }
 }
 
@@ -595,6 +624,7 @@ pub fn menu_timing() -> (f32, f32) {
     let v = crate::prefs::load();
     let t = &v["theme"];
     if t["animations"].as_bool() == Some(false) { return (0.0, 0.0); }
+    if let Some(x) = crate::fx::timing(&v) { return x; }
     let speed = t["animSpeed"].as_f64().unwrap_or(1.0).max(0.2) as f32;
     let (i, o) = (t["menuInSpeed"].as_f64().unwrap_or(1.0).clamp(0.25, 4.0) as f32, t["menuOutSpeed"].as_f64().unwrap_or(1.0).clamp(0.25, 4.0) as f32);
     ((320.0 / speed / i).round().max(130.0), (260.0 / speed / o).round().max(100.0))
@@ -655,6 +685,7 @@ pub fn anim_box(anim: Anim, t: f32, s: f32) -> (f32, f32, f32) {
         Anim::Unfold => (0.96 + 0.04 * t, t.max(0.006), 0.0),
         // (the start menu: up out of the taskbar)
         Anim::Rise => { let z = 0.95 + 0.05 * t; (z, z, (1.0 - t) * 56.0 * s) }
+        Anim::Fx(_) => (1.0, 1.0, 0.0),
     }
 }
 
@@ -664,6 +695,8 @@ pub fn anim_box(anim: Anim, t: f32, s: f32) -> (f32, f32, f32) {
 pub fn still_apply(src: &[u8], dst: &mut [u8], w: u32, h: u32, progress: f32, alpha: f32, anim: Anim, s: f32) {
     let (w, h) = (w as usize, h as usize);
     if src.len() < w * h * 4 || dst.len() < w * h * 4 || h == 0 || w == 0 { return; }
+    // (the style's own effect: `alpha` is how far along it is by the clock, under 0 when it's going)
+    if let Anim::Fx(kind) = anim { crate::fx::apply(kind, src, dst, w, h, alpha.abs(), alpha < 0.0, s); return; }
     let t = progress.clamp(0.0, 1.0);
     let k = (alpha.clamp(0.0, 1.0) * 256.0) as u32;
     let (sx, sy, dy) = anim_box(anim, t, s);
