@@ -11,6 +11,7 @@ mod appimages;
 mod bright;
 mod capture;
 mod pin;
+mod editor;
 mod shotprev;
 mod fx;
 mod fx2;
@@ -340,11 +341,18 @@ struct WSurf { name: String, layer: LayerSurface, pool: Option<SlotPool>, size: 
 struct WsAnim { name: String, layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32), scale: i32, configured: bool, start: Instant, ms: u64, kind: wsfx::Kind, dir: f32, seed: f32 }
 
 /// a pinned screenshot (pin.rs)
-struct PinWin { img: tiny_skia::Pixmap, output: wl_output::WlOutput, x: i32, y: i32, w: u32, h: u32, see: f32, hover: bool, hit: Option<pin::Hit>,
+struct PinWin { img: tiny_skia::Pixmap,
+    /// the picture as it's shown (the buffers' order: blue first; `img` is as its file has it)
+    shown: tiny_skia::Pixmap,
+    output: wl_output::WlOutput, x: i32, y: i32, w: u32, h: u32, see: f32, hover: bool, hit: Option<pin::Hit>,
     /// held: how far the pointer has gone since (its own movements), whether it has moved yet; the
     /// last click (double-click)
     grab: Option<(f64, f64, bool)>, last: Option<Instant>,
     layer: LayerSurface, pool: Option<SlotPool>, configured: bool, scale: i32, hits: Vec<(f32, f32, f32, f32, pin::Hit)> }
+
+/// the screenshot editor's window (editor.rs): a window like any app's, to move and resize
+struct EditWin { win: smithay_client_toolkit::shell::xdg::window::Window, pool: Option<SlotPool>, size: (u32, u32), scale: i32, configured: bool, ed: editor::Editor,
+    hits: Vec<(f32, f32, f32, f32, editor::Hit)>, at: (f32, f32) }
 
 /// the card after a screenshot (shotprev.rs): its file and whether that was saved, its picture small,
 /// since when its time runs (the pointer on it holds it), when it began to show and to go
@@ -580,6 +588,11 @@ struct App {
     welcome_checked: bool,
     pins: Vec<PinWin>,
     shot_prev: Option<ShotWin>,
+    /// windows of the shell's own (the screenshot editor): the desktop's window manager, the editor
+    /// while it's open, and the surface the keyboard is on
+    xdg: Option<smithay_client_toolkit::shell::xdg::XdgShell>,
+    editor: Option<EditWin>,
+    kb_on: Option<wl_surface::WlSurface>,
     /// a menu's being opened by a key (the shell's IPC), not by a click on the bar
     by_key: bool,
     widedit: Option<WEditWin>,
@@ -885,6 +898,9 @@ fn main() {
         welcome_checked: false,
         pins: Vec::new(),
         shot_prev: None,
+        xdg: smithay_client_toolkit::shell::xdg::XdgShell::bind(&globals, &qh).ok(),
+        editor: None,
+        kb_on: None,
         by_key: false,
         widedit: None,
         ws_seen: Default::default(),
@@ -1112,6 +1128,13 @@ fn main() {
     ev.handle().insert_source(prev_rx, |e, _, app: &mut App| {
         if let channel::Event::Msg(d) = e { app.show_shot(d); }
     }).expect("screenshot preview source");
+
+    // a picture to edit (from the capture menu, the card after a shot, a pin)
+    let (edit_tx, edit_rx) = channel::channel::<(String, String)>();
+    let _ = capture::EDIT.set(std::sync::Mutex::new(edit_tx));
+    ev.handle().insert_source(edit_rx, |e, _, app: &mut App| {
+        if let channel::Event::Msg((file, out)) = e { app.open_editor(&file, &out); }
+    }).expect("editor source");
 
     ev.handle().insert_source(wall_rx, |e, _, app: &mut App| {
         if let channel::Event::Msg((name, path, w, h, px)) = e { app.show_wall(&name, path, w, h, px); }
@@ -3703,7 +3726,9 @@ impl App {
         layer.set_size(w, h);
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
         layer.commit();
-        self.pins.push(PinWin { img, output: output.clone(), x, y, w, h, see: 1.0, hover: false, hit: None, grab: None, last: None, layer, pool: None, configured: false, scale: b.scale, hits: Vec::new() });
+        let mut shown = img.clone();
+        for px in shown.data_mut().chunks_exact_mut(4) { px.swap(0, 2); }
+        self.pins.push(PinWin { img, shown, output: output.clone(), x, y, w, h, see: 1.0, hover: false, hit: None, grab: None, last: None, layer, pool: None, configured: false, scale: b.scale, hits: Vec::new() });
     }
 
     /// a picture file pinned, its own size, centred on the focused screen
@@ -3713,6 +3738,94 @@ impl App {
         let k = self.bars.iter().find(|b| b.output == o).map_or(1, |b| b.scale) as f32;
         let (w, h) = (img.width() as f32 / k, img.height() as f32 / k);
         self.add_pin(img, &o, None, w, h);
+    }
+
+    // ── the screenshot editor ──
+
+    fn open_editor(&mut self, file: &str, out: &str) {
+        let Some(ed) = editor::Editor::new(file, out) else { return };
+        let Some(xdg) = &self.xdg else { capture::edit_external(file.to_string(), Some(out.to_string())); return };
+        let surface = self.compositor.create_surface(&self.qh);
+        let win = xdg.create_window(surface, smithay_client_toolkit::shell::xdg::window::WindowDecorations::RequestServer, &self.qh);
+        win.set_title("Screenshot editor");
+        win.set_app_id("monolith-shot-editor");
+        win.set_min_size(Some((760, 520)));
+        win.commit();
+        let scale = self.focused_output().and_then(|o| self.outputs.info(&o)).map(|i| i.scale_factor).unwrap_or(1).max(1);
+        self.editor = Some(EditWin { win, pool: None, size: (1280, 860), scale, configured: false, ed, hits: Vec::new(), at: (0.0, 0.0) });
+    }
+
+    fn draw_editor(&mut self) {
+        let _prof = prof::Span::new("draw_editor");
+        if let Some(s) = self.editor.as_ref().filter(|e| e.configured).map(|e| e.win.wl_surface().clone()) { if self.hold(&s) { return; } }
+        let Some(e) = &mut self.editor else { return };
+        if !e.configured { return; }
+        let (w, h) = (e.size.0 as i32 * e.scale, e.size.1 as i32 * e.scale);
+        let need = (w * h * 4) as usize;
+        if e.pool.as_ref().is_none_or(|p| p.len() < need) { e.pool = SlotPool::new(need * 2, &self.shm).ok(); }
+        let Some(pool) = &mut e.pool else { return };
+        let Ok((buffer, canvas)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
+        e.hits = e.ed.paint(&mut self.painter, canvas, w as u32, h as u32, e.scale as f32);
+        let s = e.win.wl_surface();
+        s.set_buffer_scale(e.scale);
+        s.damage_buffer(0, 0, w, h);
+        if buffer.attach_to(s).is_ok() { e.win.commit(); }
+    }
+
+    fn editor_do(&mut self, act: editor::Act) {
+        let Some(e) = &mut self.editor else { return };
+        match act {
+            editor::Act::None => {}
+            editor::Act::Close => { self.editor = None; return; }
+            editor::Act::Save | editor::Act::Copy | editor::Act::Pin => {
+                if e.ed.busy { return; }
+                let Some(doc) = e.ed.flatten(&mut self.painter) else { return };
+                let out = e.ed.out.clone();
+                let screen = self.focused_output().and_then(|o| self.bars.iter().find(|b| b.output == o).map(|b| (b.name.clone(), b.output.clone(), b.scale)));
+                match act {
+                    // (saved where it was to go, copied too when that's on; its card or a notification says so)
+                    editor::Act::Save => { capture::finish_to(doc, capture::Hit::Save, screen.map(|s| s.0).unwrap_or_default(), Some(out)); self.editor = None; return; }
+                    editor::Act::Copy => capture::copy_edited(doc),
+                    _ => {
+                        if let Some((_, o, sc)) = screen { let (pw, ph) = (doc.width() as f32 / sc as f32, doc.height() as f32 / sc as f32); self.add_pin(doc, &o, None, pw, ph); }
+                        self.editor = None;
+                        return;
+                    }
+                }
+            }
+        }
+        self.draw_editor();
+    }
+
+    fn editor_pointer(&mut self, ev: &PointerEvent) {
+        let Some(e) = &mut self.editor else { return };
+        let (x, y) = (ev.position.0 as f32, ev.position.1 as f32);
+        let hit = e.hits.iter().find(|h| x >= h.0 && x <= h.0 + h.2 && y >= h.1 && y <= h.1 + h.3).map(|h| h.4);
+        match ev.kind {
+            PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                e.at = (x, y);
+                let moved = e.ed.drag(x, y);
+                if moved || e.ed.hover != hit { e.ed.hover = hit; self.draw_editor(); }
+            }
+            PointerEventKind::Leave { .. } => { if e.ed.hover.take().is_some() { self.draw_editor(); } }
+            PointerEventKind::Press { button: 0x110, .. } => {
+                let Some(h) = hit else { e.ed.end_text(); self.draw_editor(); return };
+                if h != editor::Hit::Stage { sounds::play("click"); }
+                let act = e.ed.press(h, x, y);
+                self.editor_do(act);
+                self.draw_editor();
+            }
+            PointerEventKind::Release { button: 0x110, .. } => { if e.ed.release() { self.draw_editor(); } }
+            _ => {}
+        }
+    }
+
+    fn editor_key(&mut self, ev: &KeyEvent) {
+        let (ctrl, shift) = (self.ctrl, self.mods4[3]);
+        let Some(e) = &mut self.editor else { return };
+        let act = e.ed.key(ev.keysym, ev.utf8.as_deref(), ctrl, shift);
+        self.editor_do(act);
+        self.draw_editor();
     }
 
     // ── the card after a screenshot ──
@@ -3803,7 +3916,7 @@ impl App {
         if pw.pool.is_none() { pw.pool = SlotPool::new((w * h * 4) as usize * 2, &self.shm).ok(); }
         let Some(pool) = &mut pw.pool else { return };
         let Ok((buffer, canvas)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
-        pw.hits = pin::paint(&mut self.painter, canvas, w as u32, h as u32, pw.scale as f32, &pw.img, pw.see, pw.hover, pw.hit);
+        pw.hits = pin::paint(&mut self.painter, canvas, w as u32, h as u32, pw.scale as f32, &pw.shown, pw.see, pw.hover, pw.hit);
         let s = pw.layer.wl_surface();
         s.set_buffer_scale(pw.scale);
         s.damage_buffer(0, 0, w, h);
@@ -5232,6 +5345,7 @@ impl CompositorHandler for App {
             self.bars[i].drawn.clear();
             self.draw(i);
         }
+        if let Some(e) = self.editor.as_mut().filter(|e| e.win.wl_surface() == surface) { if e.scale != factor.max(1) { e.scale = factor.max(1); self.draw_editor(); } }
     }
     fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: wl_output::Transform) {}
     fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &wl_surface::WlSurface, _: u32) {
@@ -5263,6 +5377,7 @@ impl App {
         }
         else if self.capture.as_ref().is_some_and(|c| c.surfs.iter().any(|f| f.layer.wl_surface() == surface)) { self.draw_capture(); }
         else if self.shot_prev.as_ref().is_some_and(|w| w.layer.wl_surface() == surface) { self.draw_shot(); }
+        else if self.editor.as_ref().is_some_and(|w| w.win.wl_surface() == surface) { self.draw_editor(); }
         else if let Some(i) = self.bars.iter().position(|b| b.layer.wl_surface() == surface) {
             // (arranging with nothing sliding: the wiggle alone, 30 frames a second is plenty)
             let was = std::mem::take(&mut self.bars[i].frame_asked);
@@ -5405,6 +5520,21 @@ fn blur_follow(p: &mut Panel, compositor: &CompositorState, progress: f32, alpha
         for (x, y, rw, rh) in hub::blur_rects(bw, bh, r) { if rw > 0 && rh > 0 { region.add(bx + x, by + y, rw, rh); } }
         b.set_blur_region(Some(region.wl_region()));
         p.blur_state = 1;
+    }
+}
+
+impl smithay_client_toolkit::shell::xdg::window::WindowHandler for App {
+    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, w: &smithay_client_toolkit::shell::xdg::window::Window) {
+        if self.editor.as_ref().is_some_and(|e| &e.win == w) { self.editor = None; }
+    }
+    fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, w: &smithay_client_toolkit::shell::xdg::window::Window, c: smithay_client_toolkit::shell::xdg::window::WindowConfigure, _: u32) {
+        let Some(e) = self.editor.as_mut().filter(|e| &e.win == w) else { return };
+        // (the size the desktop gives it, or its own: 1280 × 860)
+        e.size = (c.new_size.0.map_or(e.size.0, |v| v.get()).max(400), c.new_size.1.map_or(e.size.1, |v| v.get()).max(300));
+        e.configured = true;
+        self.in_frame = true;
+        self.draw_editor();
+        self.in_frame = false;
     }
 }
 
@@ -5559,13 +5689,15 @@ impl SeatHandler for App {
 }
 
 impl KeyboardHandler for App {
-    fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32, _: &[u32], _: &[Keysym]) {}
-    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32) {}
+    fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, s: &wl_surface::WlSurface, _: u32, _: &[u32], _: &[Keysym]) { self.kb_on = Some(s.clone()); }
+    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, s: &wl_surface::WlSurface, _: u32) { if self.kb_on.as_ref() == Some(s) { self.kb_on = None; } }
     fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
         // (typing shows at once: no fade on every letter)
         self.snap_at = Instant::now();
         if self.lock.is_some() { self.lock_key(&e); }
         else if self.capture.is_some() { self.capture_key(&e); }
+        // (the editor's window has the keyboard: its keys)
+        else if self.editor.as_ref().is_some_and(|w| self.kb_on.as_ref() == Some(w.win.wl_surface())) { self.editor_key(&e); }
         else if self.welcome.is_some() { self.welcome_key(&e); }
         else if self.widedit.is_some() { self.widedit_key(&e); }
         else if self.polkit_win.is_some() { self.polkit_key(&e); }
@@ -5580,6 +5712,7 @@ impl KeyboardHandler for App {
     fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
         self.snap_at = Instant::now();
         if self.lock.is_some() { if e.keysym == Keysym::BackSpace { self.lock_key(&e); } }
+        else if self.editor.as_ref().is_some_and(|w| self.kb_on.as_ref() == Some(w.win.wl_surface())) { if e.keysym == Keysym::BackSpace || self.editor.as_ref().is_some_and(|w| w.ed.editing.is_some()) { self.editor_key(&e); } }
         else if self.picker.is_some() { self.picker_key(&e); }
         else if self.launcher.is_some() { self.launcher_key(&e); }
         else if self.settings_win.as_ref().is_some_and(|w| w.p.closing.is_none()) && e.keysym == Keysym::BackSpace { self.settings_key(&e); }
@@ -5674,6 +5807,7 @@ impl PointerHandler for App {
             }
             if let Some(i) = self.pins.iter().position(|p| p.layer.wl_surface().id() == id) { self.pin_pointer(i, e); continue; }
             if self.shot_prev.as_ref().is_some_and(|w| w.layer.wl_surface().id() == id) { self.shot_pointer(e); continue; }
+            if self.editor.as_ref().is_some_and(|w| w.win.wl_surface().id() == id) { self.editor_pointer(e); continue; }
             if let Some(i) = self.widedit.as_ref().and_then(|c| c.surfs.iter().position(|sf| sf.layer.wl_surface().id() == id)) {
                 self.widedit_pointer(i, e);
                 continue;

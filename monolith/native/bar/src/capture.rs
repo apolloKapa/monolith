@@ -326,12 +326,48 @@ fn thumb(shot: &Pixmap) -> Option<Pixmap> {
     let (w, h) = (((shot.width() as f32 * k).round() as u32).max(1), ((shot.height() as f32 * k).round() as u32).max(1));
     let mut out = Pixmap::new(w, h)?;
     out.draw_pixmap(0, 0, shot.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, tiny_skia::Transform::from_scale(k, k), None);
+    // (shown, never saved: in the buffers' order, blue first)
+    for px in out.data_mut().chunks_exact_mut(4) { px.swap(0, 2); }
     Some(out)
 }
 
-/// a file opened in the editor (Satty or Swappy), saved where `out` says (a saved shot: over
-/// itself), else next to the screenshots
+/// where a picture to edit is handed to the shell (its own editor; set at its start): (file, where Save puts it)
+pub static EDIT: std::sync::OnceLock<std::sync::Mutex<calloop::channel::Sender<(String, String)>>> = std::sync::OnceLock::new();
+
+/// whether pictures are edited in Monolith's own editor (Settings → Screenshots → Editor)
+fn own_editor() -> bool { !matches!(crate::prefs::load()["capture"]["editor"].as_str(), Some("satty" | "swappy")) }
+
+/// where an edited shot goes when nothing says: a new file next to the screenshots, in the format set
+fn new_out() -> String {
+    let format = crate::prefs::load()["capture"]["format"].as_str().unwrap_or("png").to_string();
+    let date = Command::new("date").arg("+%Y%m%d_%H%M%S").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    format!("{}/Screenshot_{date}.{format}", folder())
+}
+
+/// a file opened in the editor: Monolith's own, or Satty or Swappy when one of them is picked;
+/// saved where `out` says (a saved shot: over itself), else next to the screenshots
 pub fn edit_file(path: String, out: Option<String>) {
+    if own_editor() {
+        if let Some(tx) = EDIT.get() { if let Ok(tx) = tx.lock() { if tx.send((path.clone(), out.clone().unwrap_or_else(new_out))).is_ok() { return; } } }
+    }
+    edit_external(path, out);
+}
+
+/// an edited picture copied (the editor's Copy): said by a notification
+pub fn copy_edited(shot: Pixmap) {
+    std::thread::spawn(move || {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+        let tmp = crate::secure::runtime_dir().join(format!("monolith-shot-{stamp}.png"));
+        let Ok(png) = shot.encode_png() else { return };
+        if !crate::secure::write_private(&tmp, &png) { return; }
+        let t = tmp.to_string_lossy().to_string();
+        let _ = Command::new("sh").args(["-c", "wl-copy --type image/png < \"$1\"", "_", &t]).status();
+        let _ = Command::new("notify-send").args(["-a", "Monolith", "-i", &t, "Copied", "The edited screenshot is on the clipboard"]).spawn();
+    });
+}
+
+/// a file opened in Satty or Swappy
+pub fn edit_external(path: String, out: Option<String>) {
     std::thread::spawn(move || {
         let v = crate::prefs::load();
         let ed = v["capture"]["editor"].as_str().unwrap_or("builtin").to_string();
@@ -347,7 +383,10 @@ pub fn edit_file(path: String, out: Option<String>) {
 
 /// what's done with the picture: saved (as png, or the format set: magick), copied, edited (Satty
 /// or Swappy), its text or QR code read and copied. On a thread; said by notification
-pub fn finish(shot: Pixmap, action: Hit, screen: String) {
+pub fn finish(shot: Pixmap, action: Hit, screen: String) { finish_to(shot, action, screen, None) }
+
+/// the same, saved to `to` when it's given (an edited shot goes where it was to go)
+pub fn finish_to(shot: Pixmap, action: Hit, screen: String, to: Option<String>) {
     std::thread::spawn(move || {
         let run_dir = crate::secure::runtime_dir();
         // (yesterday's shots go: a copied one is kept a day for its card and for pins)
@@ -372,7 +411,8 @@ pub fn finish(shot: Pixmap, action: Hit, screen: String) {
         let copy_on_save = v["capture"]["copyOnSave"].as_bool() != Some(false);
         let dir = folder();
         let date = Command::new("date").arg("+%Y%m%d_%H%M%S").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
-        let out = format!("{dir}/Screenshot_{date}.{format}");
+        let out = to.unwrap_or_else(|| format!("{dir}/Screenshot_{date}.{format}"));
+        let (dir, format) = (std::path::Path::new(&out).parent().map(|d| d.to_string_lossy().to_string()).unwrap_or(dir), std::path::Path::new(&out).extension().map(|e| e.to_string_lossy().to_string()).unwrap_or(format));
         let notify = |title: &str, body: &str, icon: &str| { let _ = Command::new("notify-send").args(["-a", "Monolith", "-i", icon, title, body]).spawn(); };
         let copy = |f: &str| { let _ = Command::new("sh").args(["-c", "wl-copy --type image/png < \"$1\"", "_", f]).status(); };
         match action {
@@ -388,6 +428,8 @@ pub fn finish(shot: Pixmap, action: Hit, screen: String) {
             }
             // (its file's kept: the card edits, pins and copies it)
             Hit::Copy => { copy(&t); if preview { card(&t, false, &shot); return; } notify("Screenshot copied", "", &t); }
+            // (Monolith's own editor: the picture's kept for it)
+            Hit::Edit if own_editor() => { edit_file(t.clone(), Some(out)); return; }
             Hit::Edit => {
                 let _ = std::fs::create_dir_all(&dir);
                 let ed = v["capture"]["editor"].as_str().unwrap_or("builtin").to_string();
