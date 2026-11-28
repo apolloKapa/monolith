@@ -392,6 +392,10 @@ pub fn look() -> Look {
     })
 }
 
+/// a box's corner as it's drawn (`r` its base, Roundness and the style applied): for what has to
+/// match a drawn shape, a menu's blur behind it
+pub fn corner_now(r: f32, w: f32, h: f32) -> f32 { corner(r.max(0.0).min(w / 2.0).min(h / 2.0), w, h, &look()) }
+
 /// the shell's Theme.radius: Roundness as the style takes it (0 when square)
 pub fn radius() -> f32 { let l = look(); if l.square { 0.0 } else { (l.round + 10.0).max(0.0) } }
 /// the shell's Theme.corner: a box `h` tall's corner, Roundness and a little, at most half of it

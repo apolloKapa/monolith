@@ -2598,7 +2598,7 @@ impl App {
         let blur = self.blur.as_ref().map(|m| m.get_background_effect(panel.wl_surface(), &qh, ()));
         panel.commit();
         let pool = SlotPool::new((size.0 * size.1 * 4) as usize * (scale * scale) as usize + 64, &self.shm).expect("panel pool");
-        Panel { output: output.clone(), layer: panel, cover, viewport, blur, pool, scale, size, configured: false, opened: Instant::now(), closing: None, still: None, anim: draw::menu_anim(), timing: draw::menu_timing(), blur_r: 24, blur_state: 2, fade: Default::default(), more: false, keys }
+        Panel { output: output.clone(), layer: panel, cover, viewport, blur, pool, scale, size, configured: false, opened: Instant::now(), closing: None, still: None, anim: draw::menu_anim(), timing: draw::menu_timing(), blur_r: match ns { "monolith-native-hub" | "monolith-native-launcher" => 16, "monolith-native-settings" | "monolith-native-appimages" | "monolith-native-shotprev" => 22, _ => 24 }, blur_state: 2, fade: Default::default(), more: false, keys }
     }
 
     // ── the hub ──
@@ -4631,7 +4631,12 @@ impl App {
 
     /// Settings, native, at a page (a tab id, "" the first)
     fn show_settings(&mut self, output: &wl_output::WlOutput, at: &str) {
-        if let Some(w) = &mut self.settings_win { if w.p.closing.is_none() { w.st = prefs::Prefs::new(at); self.draw_settings(); return; } w.p.gone(); }
+        // (opened without a page: where it was left, the page and how far down)
+        let last = if at.is_empty() { settings_last() } else { None };
+        let at = last.as_ref().map_or(at, |l| l.0.as_str()).to_string();
+        let at = at.as_str();
+        let put_back = |st: &mut prefs::Prefs| if let Some((tab, scroll)) = &last { if st.tab == tab.as_str() { st.scroll = *scroll; st.pending_scroll = true; } };
+        if let Some(w) = &mut self.settings_win { if w.p.closing.is_none() { w.st = prefs::Prefs::new(at); put_back(&mut w.st); self.draw_settings(); return; } w.p.gone(); }
         self.close_hub(); self.close_launcher(); self.close_picker();
         let sh = self.outputs.info(output).and_then(|i| i.logical_size).map_or(1080, |(_, h)| h.max(400) as u32);
         let h = prefs::H.min(sh.saturating_sub(120)).max(360);
@@ -4645,12 +4650,14 @@ impl App {
             p.layer.commit();
             p
         } else { self.make_panel(output, "monolith-native-settings", Layer::Overlay, Anchor::empty(), (prefs::W, h), (0, 0), KeyboardInteractivity::OnDemand) };
-        let st = prefs::Prefs::new(at);
+        let mut st = prefs::Prefs::new(at);
+        put_back(&mut st);
         self.settings_win = Some(SetWin { p, page_tab: st.tab, st, hits: Vec::new(), h, page_from: None });
     }
 
     fn close_settings(&mut self) {
         updates::ABOUT_OPEN.store(false, std::sync::atomic::Ordering::Relaxed);
+        if let Some(w) = self.settings_win.as_ref().filter(|w| w.p.closing.is_none()) { settings_keep(w.st.tab, w.st.scroll); }
         if let Some(w) = &mut self.settings_win { if w.p.closing.is_none() { w.p.closing = Some(Instant::now()); self.draw_settings(); } }
     }
 
@@ -6459,6 +6466,9 @@ fn fill_cover(p: &mut Panel, c: &LayerSurfaceConfigure) {
 fn set_blur(p: &mut Panel, compositor: &CompositorState, r: i32) {
     p.blur_r = r;
     p.blur_state = 2;
+    // (as round as the menu is drawn: Roundness and the style, square when they're square; a fixed
+    // corner showed the blur past a rounder menu's corners, or round behind a square one)
+    let r = draw::corner_now(r as f32, p.size.0 as f32, p.size.1 as f32).round() as i32;
     if let (Some(b), Ok(region)) = (&p.blur, Region::new(compositor)) {
         for (x, y, w, h) in hub::blur_rects(p.size.0 as i32, p.size.1 as i32, r) { region.add(x, y, w, h); }
         b.set_blur_region(Some(region.wl_region()));
@@ -6493,7 +6503,7 @@ fn blur_follow(p: &mut Panel, compositor: &CompositorState, progress: f32, alpha
     let (bw, bh) = ((w * sx).round() as i32, (h * sy).round() as i32);
     let (bx, by) = (((w - bw as f32) / 2.0).round() as i32, ((h - bh as f32) / 2.0 + dy).round() as i32);
     if let Ok(region) = Region::new(compositor) {
-        let r = ((p.blur_r as f32 * sx.min(sy)) as i32).min(bh / 2).max(0);
+        let r = ((draw::corner_now(p.blur_r as f32, w, h) * sx.min(sy)) as i32).min(bh / 2).max(0);
         for (x, y, rw, rh) in hub::blur_rects(bw, bh, r) { if rw > 0 && rh > 0 { region.add(bx + x, by + y, rw, rh); } }
         b.set_blur_region(Some(region.wl_region()));
         p.blur_state = 1;
@@ -6595,11 +6605,11 @@ impl LayerShellHandler for App {
         if let Some(h) = &mut self.hub {
             if &h.p.cover == layer { fill_cover(&mut h.p, &c); return; }
             if let Some(d) = h.dynm.as_mut().filter(|d| &d.layer == layer) { d.ready(); self.draw_hub(); return; }
-            if &h.p.layer == layer { h.p.configured = true; set_blur(&mut h.p, &self.compositor, 24); self.draw_hub(); return; }
+            if &h.p.layer == layer { h.p.configured = true; set_blur(&mut h.p, &self.compositor, 16); self.draw_hub(); return; }
         }
         if let Some(l) = &mut self.launcher {
             if &l.p.cover == layer { fill_cover(&mut l.p, &c); return; }
-            if &l.p.layer == layer { l.p.configured = true; set_blur(&mut l.p, &self.compositor, 24); self.draw_launcher(); return; }
+            if &l.p.layer == layer { l.p.configured = true; set_blur(&mut l.p, &self.compositor, 16); self.draw_launcher(); return; }
         }
         if let Some(p) = &mut self.popups {
             if &p.layer == layer { p.configured = true; self.draw_popups(); return; }
@@ -6653,7 +6663,7 @@ impl LayerShellHandler for App {
         }
         if let Some(w) = &mut self.settings_win {
             if &w.p.cover == layer { fill_cover(&mut w.p, &c); return; }
-            if &w.p.layer == layer { w.p.configured = true; set_blur(&mut w.p, &self.compositor, 24); self.draw_settings(); }
+            if &w.p.layer == layer { w.p.configured = true; set_blur(&mut w.p, &self.compositor, 22); self.draw_settings(); }
         }
     }
 }
@@ -7510,6 +7520,18 @@ fn hub_page(tab: usize) -> &'static str {
 /// where a menu goes on its screen (its top and left margins): in the middle, moved by where you
 /// dragged that menu to (menus.moved.<page>: pixels from the middle, as the shell kept it), kept
 /// on the screen
+/// where Settings was left (its page and how far down), kept in Monolith's state folder so it opens
+/// there again, after a restart too
+fn settings_last_file() -> String { format!("{}/.local/state/monolith/settings-last", std::env::var("HOME").unwrap_or_default()) }
+fn settings_keep(tab: &str, scroll: f32) { let _ = std::fs::write(settings_last_file(), format!("{tab}\n{scroll:.0}\n")); }
+fn settings_last() -> Option<(String, f32)> {
+    let t = std::fs::read_to_string(settings_last_file()).ok()?;
+    let mut l = t.lines();
+    let tab = l.next()?.trim().to_string();
+    if tab.is_empty() { return None; }
+    Some((tab, l.next().and_then(|x| x.trim().parse().ok()).unwrap_or(0.0)))
+}
+
 fn menu_place(screen: (u32, u32), size: (u32, u32), page: &str, nudge: (i32, i32)) -> (i32, i32) {
     let m = settings::get(&format!("menus.moved.{page}"));
     let (mx, my) = (m["x"].as_f64().unwrap_or(0.0).round() as i32, m["y"].as_f64().unwrap_or(0.0).round() as i32);

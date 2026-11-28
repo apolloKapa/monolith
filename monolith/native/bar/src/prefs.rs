@@ -1311,6 +1311,8 @@ pub struct SideAnim {
 pub struct Prefs {
     pub side: SideAnim,
     pub tab: &'static str,
+    /// the scroll just put back (where Settings was left): kept until the page has been measured once
+    pub pending_scroll: bool,
     pub open_cat: Option<usize>,
     pub scroll: f32,
     pub side_scroll: f32,
@@ -1416,7 +1418,7 @@ impl Prefs {
         let cats = cats_now();
         let tab = place(at).map(|(_, t)| t.0).or_else(|| cats.iter().find(|c| c.id == at).map(|c| c.tabs[0].0)).unwrap_or(cats[0].tabs[0].0);
         let open_cat = cats.iter().position(|c| c.tabs.iter().any(|t| t.0 == tab));
-        let mut p = Prefs { side: SideAnim::default(), tab, open_cat, scroll: 0.0, side_scroll: 0.0, max_scroll: 0.0, max_side: 0.0, v: load(), hover: None, editing: None, recording: None, bind_msg: None, arr: Arr::default(), popup: None, popup_top: 0, query: String::new(), searching: false, niri: Default::default(), rows: Vec::new(), results: Vec::new(), motion: Default::default(), pressed: None, slide: None, slide_geo: Default::default(), pgen: 0, page_dir: 1.0, rising: true, popup_drawn: None, res_gen: 0, zdrag: None, cpick: None, adrag: None, cdrag: None, cp_rects: Default::default(), cp_bounds: (0.0, 0.0, 0.0, 0.0), zgeo: Vec::new(), chrome: None };
+        let mut p = Prefs { pending_scroll: false, side: SideAnim::default(), tab, open_cat, scroll: 0.0, side_scroll: 0.0, max_scroll: 0.0, max_side: 0.0, v: load(), hover: None, editing: None, recording: None, bind_msg: None, arr: Arr::default(), popup: None, popup_top: 0, query: String::new(), searching: false, niri: Default::default(), rows: Vec::new(), results: Vec::new(), motion: Default::default(), pressed: None, slide: None, slide_geo: Default::default(), pgen: 0, page_dir: 1.0, rising: true, popup_drawn: None, res_gen: 0, zdrag: None, cpick: None, adrag: None, cdrag: None, cp_rects: Default::default(), cp_bounds: (0.0, 0.0, 0.0, 0.0), zgeo: Vec::new(), chrome: None };
         p.refresh();
         p
     }
@@ -2566,6 +2568,9 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     st.rising = rising;
     if rising { st.motion.moving = true; }
     st.max_scroll = (y + st.scroll - page_bottom + 8.0).max(0.0);
+    // (put back where it was left, a page that's shorter now: at its end)
+    if st.scroll > st.max_scroll + 0.5 && !st.pending_scroll { st.scroll = st.max_scroll; }
+    st.pending_scroll = false;
     // (the rows that were only drawn to rise in don't answer yet; a row half under the banner neither)
     page_out.back(&mut pm, 0.0, wl * s);
     // a module being dragged between the bar's zones: its chip at the pointer, over everything
