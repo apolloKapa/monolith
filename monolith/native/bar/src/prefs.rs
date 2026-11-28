@@ -259,6 +259,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Dock", key: "", def: Lit::Null, icon: "desktop_windows", title: "Desktop mode is on", desc: "The dock is the taskbar's apps while it's on (pinned apps and the icons' look still come from here)", ctl: Ctl::Button { label: "Open", act: "go:desktopmode" }, show: Show::Is("desktop.enabled", Lit::B(false), Lit::B(true)) },
     Row { page: "Dock", key: "dock.iconTint", def: Lit::B(false), icon: "format_color_fill", title: "Tint colour", desc: "Off: the theme's accent colour", ctl: Ctl::Toggle, show: Show::Is("dock.iconStyle", Lit::S("normal"), Lit::S("tinted")) },
     Row { page: "Dock", key: "dock.radius", def: Lit::B(false), icon: "rounded_corner", title: "Its own roundness", desc: "Off: the theme's", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Dock", key: "dock:radiuspx", def: Lit::N(24.0), icon: "", title: "", desc: "", ctl: Ctl::Number { from: 0.0, to: 80.0, step: 1.0, scale: 1.0, unit: "px", zero: "" }, show: Show::When(dock_own_radius) },
     Row { page: "Fastfetch", key: "", def: Lit::Null, icon: "terminal", title: "Fastfetchlings", desc: "The system info a new terminal shows (fastfetch). Pick a preset below; New makes your own. It takes the wallpaper's colours unless you keep fastfetch's own", ctl: Ctl::Buttons(&[Btn { label: "New", icon: "add", act: "fastfetch.new", primary: false, danger: false }, Btn { label: "Reload", icon: "refresh", act: "ff.reload", primary: false, danger: false }]), show: Show::Always },
     Row { page: "Osd", key: "osd.enabled", def: Lit::B(true), icon: "featured_video", title: "Show a pop-up", desc: "A small pill when you change the volume, keyboard layout, Caps Lock or Num Lock", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "QuickAccess", key: "", def: Lit::Null, icon: "keyboard", title: "All whiteboard keys", desc: "Put every key back to its default", ctl: Ctl::Button { label: "Reset", act: "quick.drawKeys.reset" }, show: Show::Always },
@@ -1042,6 +1043,7 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if let Some(n) = r.key.strip_prefix("dispsize:").and_then(|b| b.strip_prefix("output \"")).and_then(|b| b.strip_suffix('"')) { return Value::String(defapps().get(&format!("sizes:{n}")).map_or(String::new(), |x| x.0.clone())); }
     if let Some(n) = r.key.strip_prefix("hyprmirror:") { return Value::String(defapps().get(&format!("mirror:{n}")).map_or(String::new(), |x| x.0.clone())); }
     // (the keyboard languages in use, by code: shown as their names; the dropdown shows the first)
+    if r.key == "dock:radiuspx" { return num(get(v, "dock.radius").as_f64().unwrap_or(24.0).max(0.0)); }
     if r.key == "kb:layouts" { let raw = niri.get("input/keyboard/xkb|layout").and_then(|x| x.as_str()).map(|t| t.trim_matches('"').to_string()).unwrap_or_default(); return Value::String(raw); }
     if r.key == "menus:barplace" { return Value::String(defapps().get("menus:bar").map_or(String::new(), |x| x.0.clone())); }
     if let Some(id) = r.key.strip_prefix("menuown:") { return Value::String(defapps().get(&format!("menus:ob:{id}")).map_or(String::new(), |x| x.0.clone())); }
@@ -1168,6 +1170,7 @@ fn has_material(v: &Value) -> bool {
 }
 /// (the feel is the compositor's spring: not for the switches Monolith draws itself on niri, nor when it's off)
 fn ws_feel(v: &Value) -> bool { let st = get(v, "animations.workspaceSwitch.style"); let st = st.as_str().unwrap_or("slidevert"); st != "off" && (crate::hypr::here() || (st != "fade" && st != "slide")) }
+fn dock_own_radius(v: &Value) -> bool { get(v, "dock.radius").as_f64().is_some_and(|x| x >= 0.0) }
 fn fav_beside(v: &Value) -> bool { matches!(get(v, "search.favPlace").as_str(), Some("left" | "right")) }
 fn fav_above(v: &Value) -> bool { !fav_beside(v) }
 fn bar_hangs(v: &Value) -> bool { matches!(get(v, "bar.style").as_str().unwrap_or("solid"), "solid" | "fill") }

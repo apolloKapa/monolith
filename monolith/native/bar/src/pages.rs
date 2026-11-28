@@ -1177,6 +1177,8 @@ pub struct Place {
     pub dy: f32,
 }
 pub fn place(key: &str, niri: &serde_json::Map<String, Value>, pw: f32) -> Option<Place> {
+    // (the dock's own roundness: its number on the switch's line, before the switch)
+    if key == "dock:radiuspx" { return Some(Place { head: false, x: pw - 14.0 - 52.0 - 12.0 - 240.0, w: 240.0, h: 40.0, top: 0.0, advance: 0.0, card: 0.0, label: "", dim: false, dy: -60.0 }); }
     // (a menu's floating place: on its row's line, beside its other choice)
     if key.starts_with("menufloat:") { return Some(Place { head: false, x: pw - 14.0 - 210.0, w: 210.0, h: 40.0, top: 0.0, advance: 0.0, card: 0.0, label: "", dim: false, dy: -60.0 }); }
     // (a mini bar's controls: inside its card, which was drawn just before them)
@@ -1222,7 +1224,8 @@ pub fn ws_styles(v: &Value) -> Vec<(&'static str, String)> {
 
 /// a slider that reaches only part of its range (the rest by typing): where it ends
 pub fn slide_end(key: &str) -> Option<f64> {
-    match key { "niri-speed:animations" => Some(5.0), "niri:cursor|xcursor-size" => Some(96.0), _ => match anim_key(key) { Some((_, "stiffness")) => Some(2500.0), Some((_, "ms")) => Some(1000.0), _ => None } }
+    match key {
+        "dock:radiuspx" => Some(50.0), "niri-speed:animations" => Some(5.0), "niri:cursor|xcursor-size" => Some(96.0), _ => match anim_key(key) { Some((_, "stiffness")) => Some(2500.0), Some((_, "ms")) => Some(1000.0), _ => None } }
 }
 
 // ── Menu opening, Workspace switching (their previews) ──

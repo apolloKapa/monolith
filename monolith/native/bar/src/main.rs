@@ -4872,6 +4872,7 @@ impl App {
                 self.draw_settings();
                 return;
             }
+            prefs::Do::Write("dock:radiuspx", value) => { settings::write("dock.radius", value); if let Some(w) = &mut self.settings_win { w.st.refresh(); } self.draw_settings(); return; }
             prefs::Do::Write("apps:find", value) => { if let Ok(mut f) = pages::APPS_FIND.lock() { *f = value.as_str().unwrap_or("").to_string(); } self.draw_settings(); return; }
             prefs::Do::Write("app:toggle", value) => {
                 let id = value.as_str().unwrap_or("").to_string();
