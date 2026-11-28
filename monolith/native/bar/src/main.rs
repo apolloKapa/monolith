@@ -33,6 +33,7 @@ mod prefs;
 mod profiles;
 mod prefs_data;
 mod prefs_order;
+mod pages;
 mod updates;
 mod wellbeing;
 mod wellpage;
@@ -1022,6 +1023,12 @@ fn main() {
         if let channel::Event::Msg((ssid, had_pw, was_saved, code, said)) = e { app.net_connected(ssid, had_pw, was_saved, code, said); }
     }).expect("net done source");
     // the control center's pings (Monitor)
+    // (something a Settings page shows arrived from a thread: read again and drawn)
+    let (page_tx, page_rx) = channel::channel::<()>();
+    let _ = pages::REDRAW.set(page_tx);
+    ev.handle().insert_source(page_rx, |e, _, app: &mut App| {
+        if let channel::Event::Msg(()) = e { if let Some(w) = &mut app.settings_win { w.st.refresh(); } app.draw_settings(); }
+    }).expect("page source");
     ev.handle().insert_source(ping_rx, |e, _, app: &mut App| {
         if let channel::Event::Msg(v) = e { if let Some(h) = &mut app.hub { h.pings.push(v); if h.pings.len() > 24 { h.pings.remove(0); } app.draw_hub(); } }
     }).expect("ping source");
@@ -3020,6 +3027,7 @@ impl App {
 
     /// Settings: the Quickshell shell's, as a helper; without one, this shell's own few
     fn open_settings(&mut self, output: &wl_output::WlOutput, section: &str) {
+        prefs::SCREENS.store(self.bars.len().max(1), std::sync::atomic::Ordering::Relaxed);
         self.close_hub(); self.close_launcher();
         self.show_settings(output, section);
     }
@@ -3157,28 +3165,36 @@ impl App {
     /// the weather's place: a city by name (Open-Meteo's geocoding, its first match), or (None) from
     /// your connection (ipwho.is): on a thread, said when found
     fn find_place(&mut self, city: Option<String>) {
+        // (as General.qml did: a name's matches are listed to pick from, the connection's place is taken)
+        let say = |t: &str| { if let Ok(mut s) = pages::PLACE_SAID.lock() { *s = t.to_string(); } };
+        if city.as_ref().is_some_and(|q| q.trim().is_empty()) { return; }
+        say("Looking…");
+        if let Ok(mut f) = pages::FOUND.lock() { f.clear(); }
         std::thread::spawn(move || {
+            let say = |t: &str| { if let Ok(mut s) = pages::PLACE_SAID.lock() { *s = t.to_string(); } };
             let url = match &city {
-                Some(q) if !q.trim().is_empty() => {
+                Some(q) => {
                     let enc: String = q.trim().bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
-                    format!("https://geocoding-api.open-meteo.com/v1/search?count=1&language=en&name={enc}")
+                    format!("https://geocoding-api.open-meteo.com/v1/search?count=6&language=en&name={enc}")
                 }
-                Some(_) => return,
                 None => "https://ipwho.is/?fields=city,latitude,longitude,timezone".to_string(),
             };
             let out = std::process::Command::new("curl").args(["-sf", "--proto", "=https", "--tlsv1.2", "--max-time", "10", &url]).output().map(|o| o.stdout).unwrap_or_default();
             let v: serde_json::Value = serde_json::from_slice(&out).unwrap_or_default();
-            let place = if city.is_some() {
-                v["results"].get(0).map(|r| serde_json::json!({ "city": r["name"], "latitude": r["latitude"], "longitude": r["longitude"], "timezone": r["timezone"].as_str().unwrap_or("auto") }))
-            } else {
-                v.get("latitude").map(|_| serde_json::json!({ "city": v["city"], "latitude": v["latitude"], "longitude": v["longitude"], "timezone": v["timezone"]["id"].as_str().unwrap_or("auto") }))
-            };
-            let msg = match place {
-                Some(p) => { let name = p["city"].as_str().unwrap_or("").to_string(); settings::write("weather.location", p); format!("The weather's place: {name}") }
-                None => "Couldn't find that place".into(),
-            };
-            let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Weather", &msg]).spawn();
+            if city.is_some() {
+                let found: Vec<(String, serde_json::Value)> = v["results"].as_array().into_iter().flatten().map(|r| {
+                    let label = [r["name"].as_str(), r["admin1"].as_str(), r["country"].as_str()].into_iter().flatten().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(", ");
+                    (label, serde_json::json!({ "city": r["name"], "latitude": r["latitude"], "longitude": r["longitude"], "timezone": r["timezone"].as_str().unwrap_or("auto") }))
+                }).collect();
+                say(if found.is_empty() { "Nothing found" } else { "" });
+                if let Ok(mut f) = pages::FOUND.lock() { *f = found; }
+            } else if v.get("latitude").is_some_and(|x| !x.is_null()) {
+                settings::write("weather.location", serde_json::json!({ "city": v["city"].as_str().unwrap_or(""), "latitude": v["latitude"], "longitude": v["longitude"], "timezone": v["timezone"]["id"].as_str().unwrap_or("auto") }));
+                say("");
+            } else { say("Couldn't find it"); }
+            pages::redraw();
         });
+        self.draw_settings();
     }
 
     /// a screen recording: an area picked (slurp), then wf-recorder to ~/Videos/Recordings; again: stopped
@@ -4370,6 +4386,7 @@ impl App {
 
     fn draw_settings(&mut self) {
         let _prof = prof::Span::new("draw_settings");
+        prefs::SCREENS.store(self.bars.len().max(1), std::sync::atomic::Ordering::Relaxed);
         // (at most one frame at a time: asked again before it's shown, it's drawn once it is)
         if let Some(s) = self.settings_win.as_ref().filter(|h| h.p.configured).map(|h| h.p.layer.wl_surface().clone()) { if self.hold(&s) { return; } }
         updates::ABOUT_OPEN.store(self.settings_win.as_ref().is_some_and(|w| w.p.closing.is_none() && w.st.file() == "About"), std::sync::atomic::Ordering::Relaxed);
@@ -4731,6 +4748,15 @@ impl App {
                     return;
                 }
                 if key == "weather:city" { if let Some(q) = value.as_str() { self.find_place(Some(q.to_string())); } return; }
+                // (one of the places found, picked)
+                if key == "weather:pick" {
+                    let place = value.as_str().and_then(|i| i.parse::<usize>().ok()).and_then(|i| pages::FOUND.lock().ok().and_then(|f| f.get(i).map(|x| x.1.clone())));
+                    if let Some(p) = place { settings::write("weather.location", p); }
+                    if let Ok(mut f) = pages::FOUND.lock() { f.clear(); }
+                    if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+                    self.draw_settings();
+                    return;
+                }
                 // (a screen's bar or dock: the list of screens without one)
                 if let Some((which, name)) = key.strip_prefix("hide:").and_then(|k| k.split_once('|')) {
                     let list_key = if which == "bar" { "bar.hiddenScreens" } else { "dock.hiddenScreens" };

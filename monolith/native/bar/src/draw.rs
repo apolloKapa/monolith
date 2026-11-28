@@ -344,6 +344,24 @@ pub struct Look { pub round: f32, pub square: bool, pub chamfer: bool, pub wavy:
     pub hard_shadow: f32 }
 
 /// the look now (read again when the settings file changes, looked at four times a second at most)
+/// the style in use, as its file says (themes/styles: name, material, fonts…); read once a second at most
+pub fn style_now() -> serde_json::Value {
+    use std::cell::RefCell;
+    thread_local! { static S: RefCell<(serde_json::Value, Option<std::time::Instant>)> = const { RefCell::new((serde_json::Value::Null, None)) }; }
+    S.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.1.is_none_or(|t| t.elapsed().as_millis() > 1000) {
+            let v = crate::prefs::load();
+            let id = v["theme"]["style"].as_str().unwrap_or("material").to_string();
+            c.0 = crate::helper::shell_dir().map(|d| crate::makepal::styles(&d)).unwrap_or_default().into_iter().find(|s| s["id"].as_str() == Some(id.as_str())).unwrap_or_default();
+            c.1 = Some(std::time::Instant::now());
+        }
+        c.0.clone()
+    })
+}
+/// one value of the style in use
+pub fn style_value(key: &str) -> serde_json::Value { style_now()[key].clone() }
+
 pub fn look() -> Look {
     use std::cell::Cell;
     thread_local! {

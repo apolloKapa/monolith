@@ -347,8 +347,9 @@ fn wrap(p: &mut Painter, t: &str, px: f32, room: f32) -> Vec<String> {
 /// one of the page's own parts (`kind`), drawn at (x, y) `w` wide when `pm` is given; how tall it is
 #[allow(clippy::too_many_arguments)]
 pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: f32, w: f32, s: f32, st: &mut Prefs, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> f32 {
-    let t = tones(p);
     let mut pm = pm;
+    if let Some(h) = crate::pages::part(p, pm.as_deref_mut(), kind, x, y, w, s, st, hits) { return h; }
+    let t = tones(p);
     if let Some(text) = kind.strip_prefix("note:") {
         let lines = wrap(p, text, 10.0 * s, (w - 12.0) * s);
         if let Some(pm) = pm.as_deref_mut() { for (i, l) in lines.iter().enumerate() { p.text_k(pm, l, (x + 6.0) * s, (y + 7.0 + i as f32 * 14.0) * s, 10.0 * s, t.sub, 0); } }

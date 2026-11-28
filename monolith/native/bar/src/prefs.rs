@@ -35,7 +35,9 @@ pub enum Show { Always, Is(&'static str, Lit, Lit), Not(&'static str, Lit, Lit),
     /// only on niri; a value in niri's config there or not ("animations|off")
     Niri, NiriHas(&'static str), NiriLacks(&'static str),
     /// on Hyprland only
-    Hypr }
+    Hypr,
+    /// whatever the old page's rule was, worked out from the settings
+    When(fn(&Value) -> bool) }
 
 #[derive(Clone, Copy, Debug)]
 pub enum Ctl {
@@ -85,7 +87,7 @@ pub struct Cat { pub id: &'static str, pub title: &'static str, pub icon: &'stat
 pub static CUSTOM: &[Row] = &[
     Row { page: "About", key: "", def: Lit::Null, icon: "system_update_alt", title: "Look for a new version now", desc: "Monolith checks GitHub and says if there's one", ctl: Ctl::Button { label: "Check", act: "updates.check" }, show: Show::Always },
     Row { page: "Wallpaper", key: "", def: Lit::Null, icon: "wallpaper", title: "Pick a wallpaper", desc: "Every picture and video in your wallpapers folder", ctl: Ctl::Button { label: "Open", act: "wallpaper.pick" }, show: Show::Always },
-    Row { page: "WallPlaylist", key: "", def: Lit::Null, icon: "skip_next", title: "Next wallpaper", desc: "Move on now (the timer starts again)", ctl: Ctl::Button { label: "Next", act: "wallpaper.next" }, show: Show::Always },
+    Row { page: "WallPlaylist", key: "", def: Lit::Null, icon: "skip_next", title: "Next wallpaper", desc: "Move on now (the timer starts again)", ctl: Ctl::Button { label: "Next", act: "wallpaper.next" }, show: Show::When(playlist_every) },
     Row { page: "Idle", key: "lock.now", def: Lit::Null, icon: "lock", title: "Lock now", desc: "", ctl: Ctl::Button { label: "Lock", act: "lock" }, show: Show::Always },
     Row { page: "Notifications", key: "notifications.dnd", def: Lit::B(false), icon: "do_not_disturb_on", title: "Do not disturb", desc: "Only urgent notifications pop up; the rest wait in Notifications", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Night", key: "nightlight.enabled", def: Lit::B(false), icon: "nightlight", title: "Night light", desc: "Warmer, less blue light. Also a tile in the control center", ctl: Ctl::Toggle, show: Show::Always },
@@ -106,7 +108,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Effects", key: "theme.blurOverFullscreen", def: Lit::B(true), icon: "fullscreen", title: "Blur over fullscreen apps", desc: "Menus keep their blur over an app in fullscreen. Off: no blur there (lighter on a slow GPU). Never in Game mode", ctl: Ctl::Toggle, show: Show::All(&[Show::Not("theme.transparency", Lit::B(true), Lit::B(false)), Show::Is("theme.blur", Lit::B(false), Lit::B(true))]) },
     Row { page: "Effects", key: "theme.blurStrength", def: Lit::N(3.0), icon: "deblur", title: "Blur strength", desc: "1 is a light haze, 8 is very soft", ctl: Ctl::Number { from: 1.0, to: 8.0, step: 1.0, scale: 1.0, unit: "", zero: "" }, show: Show::All(&[Show::Not("theme.transparency", Lit::B(true), Lit::B(false)), Show::Is("theme.blur", Lit::B(false), Lit::B(true))]) },
     Row { page: "Effects", key: "theme.material", def: Lit::S(""), icon: "texture", title: "Material", desc: "A texture under the panels", ctl: Ctl::Choice(&[(Lit::S(""), "The style's own"), (Lit::S("none"), "None (flat)"), (Lit::S("concrete"), "Concrete"), (Lit::S("paper"), "Paper"), (Lit::S("steel"), "Brushed steel"), (Lit::S("lacquer"), "Black lacquer")]), show: Show::Always },
-    Row { page: "Effects", key: "theme.materialStrength", def: Lit::N(1.0), icon: "grain", title: "Texture", desc: "How much of the material shows", ctl: Ctl::Number { from: 0.2, to: 1.5, step: 0.1, scale: 1.0, unit: "%", zero: "" }, show: Show::Always },
+    Row { page: "Effects", key: "theme.materialStrength", def: Lit::N(1.0), icon: "grain", title: "Texture", desc: "How much of the material shows", ctl: Ctl::Number { from: 0.2, to: 1.5, step: 0.1, scale: 1.0, unit: "%", zero: "" }, show: Show::When(has_material) },
     Row { page: "Effects", key: "theme.effects.grain", def: Lit::B(false), icon: "grain", title: "Film grain", desc: "A faint grain over menus, floating panels and the dock", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Effects", key: "theme.effects.edge", def: Lit::B(false), icon: "border_style", title: "Light edge", desc: "A thin light line along the panels' top edge", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Effects", key: "theme.shadow.on", def: Lit::B(true), icon: "shadow", title: "Shadows", desc: "Under menus, cards and the bar", ctl: Ctl::Toggle, show: Show::Always },
@@ -179,8 +181,8 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Capture", key: "capture.delay", def: Lit::N(0.0), icon: "timer_3", title: "Delay in the Capture page", desc: "Region and Screen there wait this long first (a menu that has to be open). Also: monolith capture-in <seconds>", ctl: Ctl::Choice(&[(Lit::N(0.0), "None"), (Lit::N(3.0), "3 s"), (Lit::N(5.0), "5 s"), (Lit::N(10.0), "10 s")]), show: Show::Always },
     Row { page: "Search", key: "", def: Lit::Null, icon: "delete_sweep", title: "Forget what it learned", desc: "Start the ranking over", ctl: Ctl::Button { label: "Forget", act: "launches.reset" }, show: Show::Always },
     Row { page: "Search", key: "search.height", def: Lit::N(0.0), icon: "height", title: "Height", desc: "How tall the launcher is", ctl: Ctl::Number { from: 0.0, to: 1400.0, step: 10.0, scale: 1.0, unit: "px", zero: "Auto" }, show: Show::Always },
-    Row { page: "Search", key: "search.favColumns", def: Lit::N(6.0), icon: "grid_view", title: "Favourites per row", desc: "", ctl: Ctl::Number { from: 2.0, to: 12.0, step: 1.0, scale: 1.0, unit: "", zero: "" }, show: Show::Always },
-    Row { page: "Search", key: "search.favSideColumns", def: Lit::N(2.0), icon: "view_column", title: "Favourites per row (beside the apps)", desc: "How wide their column is", ctl: Ctl::Number { from: 1.0, to: 4.0, step: 1.0, scale: 1.0, unit: "", zero: "" }, show: Show::Always },
+    Row { page: "Search", key: "search.favColumns", def: Lit::N(6.0), icon: "grid_view", title: "Favourites per row", desc: "", ctl: Ctl::Number { from: 2.0, to: 12.0, step: 1.0, scale: 1.0, unit: "", zero: "" }, show: Show::When(fav_above) },
+    Row { page: "Search", key: "search.favSideColumns", def: Lit::N(2.0), icon: "view_column", title: "Favourites per row (beside the apps)", desc: "How wide their column is", ctl: Ctl::Number { from: 1.0, to: 4.0, step: 1.0, scale: 1.0, unit: "", zero: "" }, show: Show::When(fav_beside) },
     Row { page: "Apps", key: "", def: Lit::Null, icon: "visibility_off", title: "Apps in the launcher", desc: "Every app hidden from the launcher shows again", ctl: Ctl::Button { label: "Show all", act: "search.hidden.reset" }, show: Show::Always },
     Row { page: "Dock", key: "dock.show", def: Lit::S("empty"), icon: "visibility", title: "When it shows", desc: "Dodge windows: out of the way while a window is where it sits. Touching its edge always brings it (the bar has the same choices: Bar → When it shows)", ctl: Ctl::Choice(&[(Lit::S("always"), "Always"), (Lit::S("dodge"), "Dodge windows"), (Lit::S("empty"), "On empty workspaces"), (Lit::S("edge"), "Only when you touch the edge")]), show: Show::Always },
     Row { page: "Dock", key: "", def: Lit::Null, icon: "push_pin", title: "Pinned apps", desc: "Right-click an app in the dock to pin or unpin it. Reset puts back the default list", ctl: Ctl::Button { label: "Reset", act: "dock.pinned.reset" }, show: Show::Always },
@@ -194,7 +196,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "MenuOpening", key: "theme.menuOutSpeed", def: Lit::N(1.0), icon: "close_fullscreen", title: "Closing speed", desc: "", ctl: Ctl::Number { from: 0.25, to: 4.0, step: 0.05, scale: 1.0, unit: "×", zero: "" }, show: Show::Not("theme.animations", Lit::B(true), Lit::B(false)) },
     Row { page: "MenuOpening", key: "theme.menuAnim", def: Lit::S("zoom"), icon: "zoom_out_map", title: "How menus open", desc: "", ctl: Ctl::Choice(&[(Lit::S("zoom"), "Zoom"), (Lit::S("pop"), "Pop"), (Lit::S("slide"), "Slide up"), (Lit::S("drop"), "Drop down"), (Lit::S("fade"), "Fade"), (Lit::S("unfold"), "Unfold"), (Lit::S("dynamic"), "Dynamic")]), show: Show::Not("theme.animations", Lit::B(true), Lit::B(false)) },
     Row { page: "MenuOpening", key: "theme.fxSpeed", def: Lit::N(1.0), icon: "auto_awesome", title: "Style effect speed", desc: "", ctl: Ctl::Number { from: 0.25, to: 3.0, step: 0.05, scale: 1.0, unit: "×", zero: "" }, show: Show::Not("theme.animations", Lit::B(true), Lit::B(false)) },
-    Row { page: "Menus", key: "menus.hangLook", def: Lit::S("same"), icon: "layers", title: "Hanging from the bar", desc: "", ctl: Ctl::Choice(&[(Lit::S("same"), "Same colour as the bar"), (Lit::S("under"), "Darker, behind the bar")]), show: Show::Always },
+    Row { page: "Menus", key: "menus.hangLook", def: Lit::S("same"), icon: "layers", title: "Hanging from the bar", desc: "", ctl: Ctl::Choice(&[(Lit::S("same"), "Same colour as the bar"), (Lit::S("under"), "Darker, behind the bar")]), show: Show::When(bar_hangs) },
     Row { page: "Menus", key: "menus.position", def: Lit::S("center"), icon: "open_in_new", title: "Floating", desc: "Where a menu not hanging from the bar opens", ctl: Ctl::Choice(&[(Lit::S("center"), "Middle of the screen"), (Lit::S("top-center"), "Top, under the bar"), (Lit::S("bottom"), "Bottom"), (Lit::S("left"), "Left side"), (Lit::S("right"), "Right side")]), show: Show::Always },
     Row { page: "Menus", key: "menus.scrollSpeed", def: Lit::N(1.0), icon: "menu_open", title: "Menu scroll speed", desc: "How far one notch scrolls Monolith's menus, Settings and lists, on top of the mouse scroll speed. 1× is normal", ctl: Ctl::Number { from: 0.25, to: 4.0, step: 0.05, scale: 1.0, unit: "×", zero: "" }, show: Show::Always },
     Row { page: "QuickAccess", key: "quick.edgeSize", def: Lit::N(2.0), icon: "line_weight", title: "Edge thickness", desc: "How wide the strip along the edge is that brings it out", ctl: Ctl::Choice(&[(Lit::N(1.0), "1 px"), (Lit::N(2.0), "2 px"), (Lit::N(3.0), "3 px"), (Lit::N(4.0), "4 px"), (Lit::N(6.0), "6 px"), (Lit::N(8.0), "8 px")]), show: Show::Always },
@@ -241,7 +243,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "About", key: "", def: Lit::Null, icon: "keyboard_command_key", title: "Keybinds", desc: "Every keybind is on the Keys page", ctl: Ctl::Button { label: "Open", act: "keys" }, show: Show::Always },
     Row { page: "Colours", key: "", def: Lit::Null, icon: "dark_mode", title: "Dark or light apps", desc: "Apps that only follow dark or light: Appearance → Dark mode, font & icons", ctl: Ctl::Button { label: "Open", act: "go:appearance" }, show: Show::Always },
     Row { page: "Dock", key: "", def: Lit::Null, icon: "desktop_windows", title: "Desktop mode is on", desc: "The dock is the taskbar's apps while it's on (pinned apps and the icons' look still come from here)", ctl: Ctl::Button { label: "Open", act: "go:desktopmode" }, show: Show::Is("desktop.enabled", Lit::B(false), Lit::B(true)) },
-    Row { page: "Dock", key: "dock.iconTint", def: Lit::B(false), icon: "format_color_fill", title: "Tint colour", desc: "Off: the theme's accent colour", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Dock", key: "dock.iconTint", def: Lit::B(false), icon: "format_color_fill", title: "Tint colour", desc: "Off: the theme's accent colour", ctl: Ctl::Toggle, show: Show::Is("dock.iconStyle", Lit::S("normal"), Lit::S("tinted")) },
     Row { page: "Dock", key: "dock.radius", def: Lit::B(false), icon: "rounded_corner", title: "Its own roundness", desc: "Off: the theme's", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Fastfetch", key: "", def: Lit::Null, icon: "terminal", title: "Fastfetchlings", desc: "The system info a new terminal shows (fastfetch). Pick a preset below; New makes your own. It takes the wallpaper's colours unless you keep fastfetch's own", ctl: Ctl::Button { label: "New", act: "fastfetch.new" }, show: Show::Always },
     Row { page: "Osd", key: "osd.enabled", def: Lit::B(true), icon: "featured_video", title: "Show a pop-up", desc: "A small pill when you change the volume, keyboard layout, Caps Lock or Num Lock", ctl: Ctl::Toggle, show: Show::Always },
@@ -249,7 +251,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Search", key: "", def: Lit::Null, icon: "visibility_off", title: "Hide apps from the launcher", desc: "In Apps in the launcher", ctl: Ctl::Button { label: "Open", act: "go:apps" }, show: Show::Always },
     Row { page: "Software", key: "software.appimages", def: Lit::S(""), icon: "folder", title: "AppImage folder", desc: "Where dropped AppImages go", ctl: Ctl::Field { placeholder: "~/Appimages" }, show: Show::Always },
     Row { page: "Software", key: "", def: Lit::Null, icon: "upload_file", title: "The AppImages window", desc: "Drop an AppImage on it and it's set up like an installed app (Mod+I, or AppImages in the launcher)", ctl: Ctl::Button { label: "Open", act: "appimages" }, show: Show::Always },
-    Row { page: "Styles", key: "", def: Lit::Null, icon: "format_color_fill", title: "Edit colours", desc: "Your changes to this colour theme undone", ctl: Ctl::Button { label: "Reset", act: "colours.reset" }, show: Show::Always },
+    Row { page: "Styles", key: "", def: Lit::Null, icon: "format_color_fill", title: "Edit colours", desc: "Your changes to this colour theme undone", ctl: Ctl::Button { label: "Reset", act: "colours.reset" }, show: Show::When(named_colours) },
     Row { page: "SysMon", key: "", def: Lit::Null, icon: "toolbar", title: "What the bar shows", desc: "CPU, memory, temperatures, GPU and video memory: Bar → Layout & modules → System stats", ctl: Ctl::Button { label: "Open", act: "go:bar" }, show: Show::Always },
     Row { page: "WallPlaylist", key: "", def: Lit::Null, icon: "star", title: "Favourites", desc: "Star wallpapers in the picker", ctl: Ctl::Button { label: "Open", act: "wallpaper.pick" }, show: Show::Always },
     Row { page: "Windows", key: "", def: Lit::Null, icon: "animation", title: "Window animations", desc: "How fast windows, workspaces and the overview move: in Animations → Speeds & windows", ctl: Ctl::Button { label: "Open", act: "go:animations" }, show: Show::Always },
@@ -262,9 +264,8 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Appearance", key: "theme.font", def: Lit::S(""), icon: "font_download", title: "Font", desc: "Used everywhere in the shell", ctl: Ctl::DynChoice("fonts"), show: Show::Always },
     Row { page: "Appearance", key: "icons:theme", def: Lit::S(""), icon: "interests", title: "Icons", desc: "The icon pack apps and the shell use", ctl: Ctl::DynChoice("icons"), show: Show::Always },
     Row { page: "Devices", key: "wpctl:source", def: Lit::N(1.0), icon: "mic", title: "Microphone level", desc: "How loud you are to others", ctl: Ctl::Number { from: 0.0, to: 1.5, step: 0.05, scale: 1.0, unit: "%", zero: "" }, show: Show::Always },
-    Row { page: "Idle", key: "lock.passwordScreen", def: Lit::S(""), icon: "password", title: "Password box on", desc: "You can type on any screen: the others show the dots and point you to it", ctl: Ctl::DynChoice("screens"), show: Show::Always },
-    Row { page: "General", key: "weather:city", def: Lit::S(""), icon: "location_on", title: "Location", desc: "Type a city and press Enter (looked up by name at Open-Meteo)", ctl: Ctl::Field { placeholder: "City" }, show: Show::Always },
-    Row { page: "General", key: "", def: Lit::Null, icon: "my_location", title: "From my connection", desc: "Your city from your internet address (asks ipwho.is: only when you press it)", ctl: Ctl::Button { label: "Find", act: "location.ip" }, show: Show::Always },
+    Row { page: "Idle", key: "lock.passwordScreen", def: Lit::S(""), icon: "password", title: "Password box on", desc: "You can type on any screen: the others show the dots and point you to it", ctl: Ctl::DynChoice("screens"), show: Show::When(many_screens) },
+    Row { page: "General", key: "weather:city", def: Lit::S(""), icon: "location_on", title: "Location", desc: "", ctl: Ctl::FieldBtn { placeholder: "Find a city", label: "From my connection", icon: "my_location" }, show: Show::Always },
     Row { page: "BarLayout", key: "bar.vis.roundness", def: Lit::N(1.0), icon: "rounded_corner", title: "Bar ends", desc: "", ctl: Ctl::Choice(&[(Lit::N(0.0), "Square"), (Lit::N(0.35), "Slightly round"), (Lit::N(0.7), "Round"), (Lit::N(1.0), "Fully round")]), show: Show::Always },
     Row { page: "BarLayout", key: "bar.vis.scale", def: Lit::N(1.0), icon: "expand", title: "How tall loud parts get", desc: "", ctl: Ctl::Choice(&[(Lit::N(0.5), "50 %"), (Lit::N(0.75), "75 %"), (Lit::N(1.0), "100 %"), (Lit::N(1.25), "125 %"), (Lit::N(1.5), "150 %")]), show: Show::Always },
     Row { page: "BarLayout", key: "bar.vis.rest", def: Lit::N(2.0), icon: "horizontal_rule", title: "Height when silent", desc: "", ctl: Ctl::Choice(&[(Lit::N(0.0), "0 px"), (Lit::N(1.0), "1 px"), (Lit::N(2.0), "2 px"), (Lit::N(3.0), "3 px"), (Lit::N(4.0), "4 px"), (Lit::N(6.0), "6 px")]), show: Show::Always },
@@ -273,7 +274,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "BarLayout", key: "bar.vis.colour2", def: Lit::S(""), icon: "gradient", title: "Blend into", desc: "A second colour across the bars (none: one colour)", ctl: Ctl::Choice(&[(Lit::S(""), "None"), (Lit::S("accent"), "Accent"), (Lit::S("primary"), "Primary"), (Lit::S("secondary"), "Secondary"), (Lit::S("tertiary"), "Tertiary"), (Lit::S("text"), "Text"), (Lit::S("white"), "White")]), show: Show::Always },
     Row { page: "BarLayout", key: "", def: Lit::Null, icon: "tune", title: "What it hears", desc: "Input, sensitivity, frequencies and the equaliser are cava's settings, shared with the desktop visualiser widgets (their settings in the widget editor)", ctl: Ctl::Info, show: Show::Always },
     Row { page: "Desktop", key: "", def: Lit::Null, icon: "dashboard_customize", title: "Desktop widgets", desc: "Drag, resize, add or take away the widgets on your desktops", ctl: Ctl::Button { label: "Edit the desktop", act: "widgets.desktop" }, show: Show::Always },
-    Row { page: "Idle", key: "", def: Lit::Null, icon: "dashboard_customize", title: "Arrange the lock screen", desc: "Widgets and where the password box sits (drag them in the editor)", ctl: Ctl::Button { label: "Edit", act: "widgets.lock" }, show: Show::Always },
+    Row { page: "Idle", key: "", def: Lit::Null, icon: "dashboard_customize", title: "Arrange the lock screen", desc: "Widgets and where the password box sits (drag them in the editor)", ctl: Ctl::Button { label: "Edit", act: "widgets.lock" }, show: Show::When(arrange_one) },
     Row { page: "WorkspaceSwitch", key: "animations.workspaceSwitch.style", def: Lit::S("slidevert"), icon: "swap_vert", title: "Style", desc: "How the workspaces move", ctl: Ctl::Choice(&[(Lit::S("slidevert"), "Slide up and down"), (Lit::S("slide"), "Slide sideways"), (Lit::S("slidefadevert"), "Slide and fade"), (Lit::S("fade"), "Fade"), (Lit::S("fx"), "The style's effect"), (Lit::S("glitch"), "Glitch"), (Lit::S("off"), "Off")]), show: Show::Always },
     Row { page: "WorkspaceSwitch", key: "animations.workspaceSwitch.speed", def: Lit::S("normal"), icon: "speed", title: "Speed", desc: "How quickly a switch is over", ctl: Ctl::Choice(&[(Lit::S("relaxed"), "Relaxed"), (Lit::S("normal"), "Normal"), (Lit::S("fast"), "Fast"), (Lit::S("fastest"), "Fastest")]), show: Show::Not("animations.workspaceSwitch.style", Lit::S("slidevert"), Lit::S("off")) },
     Row { page: "WorkspaceSwitch", key: "animations.workspaceSwitch.feel", def: Lit::S("smooth"), icon: "waves", title: "Feel", desc: "Bouncy goes a little past and settles back", ctl: Ctl::Choice(&[(Lit::S("smooth"), "Smooth"), (Lit::S("bouncy"), "Bouncy")]),
@@ -302,7 +303,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Windows", key: "border:inactive:a", def: Lit::S(""), icon: "palette", title: "Other windows' borders", desc: "Its colour (like #ffffff)", ctl: Ctl::Field { placeholder: "#ffffff" }, show: Show::Niri },
     Row { page: "Windows", key: "border:inactive:b", def: Lit::S(""), icon: "gradient", title: "Fades to", desc: "And the direction it fades in", ctl: Ctl::Field { placeholder: "#8888ff" }, show: Show::All(&[Show::Niri, Show::NiriHas("layout/border|inactive-gradient")]) },
     Row { page: "Windows", key: "border:inactive:angle", def: Lit::N(180.0), icon: "rotate_right", title: "Fade direction", desc: "The direction it fades in", ctl: Ctl::Number { from: 0.0, to: 345.0, step: 15.0, scale: 1.0, unit: "°", zero: "" }, show: Show::All(&[Show::Niri, Show::NiriHas("layout/border|inactive-gradient")]) },
-    Row { page: "Idle", key: "lock:perScreen", def: Lit::B(false), icon: "monitor", title: "Each screen its own lock screen", desc: "Every screen its own widgets and its own place for the password box (arranged in the lock screen's editor)", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Idle", key: "lock:perScreen", def: Lit::B(false), icon: "monitor", title: "Each screen its own lock screen", desc: "Every screen its own widgets and its own place for the password box (arranged in the lock screen's editor)", ctl: Ctl::Toggle, show: Show::When(many_screens) },
     Row { page: "Devices", key: "", def: Lit::Null, icon: "videocam", title: "Look through the camera", desc: "Opens your camera's picture in a window (mpv or ffplay)", ctl: Ctl::Button { label: "Show", act: "camera" }, show: Show::Always },
     Row { page: "General", key: "lyrics.online", def: Lit::B(true), icon: "lyrics", title: "Lyrics from the internet", desc: "The song's name goes to lrclib.net to find its lyrics", ctl: Ctl::Toggle, show: Show::Always },
 ];
@@ -863,7 +864,8 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if r.key.starts_with("startup:") { return true.into(); }
     if r.key == "startup-add" { return Value::String(String::new()); }
     if r.key == "icons:theme" { return defapps().get("icons").map_or(Value::String(String::new()), |x| Value::String(x.0.clone())); }
-    if r.key == "weather:city" { return get(v, "weather.location.city").as_str().map_or(Value::String(String::new()), |c| Value::String(c.to_string())); }
+    // (a box to look a city up in: what was found is listed under it)
+    if r.key == "weather:city" { return Value::String(String::new()); }
     if r.key == "wpctl:source" {
         let o = std::process::Command::new("wpctl").args(["get-volume", "@DEFAULT_AUDIO_SOURCE@"]).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
         return o.split_whitespace().nth(1).and_then(|x| x.parse::<f64>().ok()).map_or(num(1.0), |x| num((x * 100.0).round() / 100.0));
@@ -961,8 +963,28 @@ fn shown(v: &Value, niri: &serde_json::Map<String, Value>, s: &Show) -> bool {
         Show::Hypr => crate::hypr::here(),
         Show::NiriHas(k) => niri.get(*k).is_some_and(|x| !x.is_null()),
         Show::NiriLacks(k) => niri.get(*k).is_none_or(|x| x.is_null()),
+        Show::When(f) => f(v),
     }
 }
+
+/// how many screens there are (rows that are only for several)
+pub static SCREENS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+fn many_screens(_: &Value) -> bool { SCREENS.load(std::sync::atomic::Ordering::Relaxed) > 1 }
+/// (Theme.material: the one picked, else the style's own)
+fn has_material(v: &Value) -> bool {
+    match get(v, "theme.material").as_str().unwrap_or("") {
+        "none" => false,
+        "" => crate::draw::style_value("material").as_str().is_some_and(|m| !m.is_empty() && m != "none"),
+        _ => true,
+    }
+}
+fn fav_beside(v: &Value) -> bool { matches!(get(v, "search.favPlace").as_str(), Some("left" | "right")) }
+fn fav_above(v: &Value) -> bool { !fav_beside(v) }
+fn bar_hangs(v: &Value) -> bool { matches!(get(v, "bar.style").as_str().unwrap_or("solid"), "solid" | "fill") }
+/// (Look.baseColors: a style's or a theme's colours, not the wallpaper's)
+fn named_colours(v: &Value) -> bool { get(v, "theme.palette").as_str().is_some_and(|p| !p.is_empty() && p != "wallpaper") }
+fn playlist_every(v: &Value) -> bool { get(v, "wallpaper.playlist.on").as_bool() == Some(true) && get(v, "wallpaper.playlist.mode").as_str() != Some("times") }
+fn arrange_one(v: &Value) -> bool { get(v, "lock.perScreen").as_bool() != Some(true) || !many_screens(v) }
 
 /// the rows of a page (by its file name), shown ones only
 pub fn rows_of(v: &Value, niri: &serde_json::Map<String, Value>, page: &str) -> Vec<&'static Row> {
@@ -983,6 +1005,12 @@ fn in_order(page: &str, mut have: Vec<&'static Row>) -> Vec<&'static Row> {
     let mut out: Vec<&'static Row> = Vec::new();
     let mut head: Option<&'static Row> = None;
     for o in order {
+        // (a part drawn by itself, a title, a note in small type)
+        if let Some(part) = o.strip_prefix('@').map(String::from).or_else(|| o.strip_prefix("##").map(|t| format!("title:{t}"))).or_else(|| o.strip_prefix('~').map(|t| format!("note:{t}"))) {
+            if let Some(h) = head.take() { out.push(h); }
+            out.push(intern_row(Row { page, key: "", def: Lit::Null, icon: "", title: "", desc: "", ctl: Ctl::Custom(intern(&part)), show: Show::Always }));
+            continue;
+        }
         if let Some(t) = o.strip_prefix('#') {
             head = Some(intern_row(Row { page, key: "", def: Lit::Null, icon: "", title: intern(t), desc: "", ctl: Ctl::Head, show: Show::Always }));
             continue;
@@ -1013,7 +1041,7 @@ pub fn dump_rows() {
         };
         for r in rows {
             let ctl = format!("{:?}", r.ctl);
-            println!("ROW key={} icon={} title={:?}\n    desc={:?}\n    ctl={}", r.key, r.icon, r.title, r.desc, ctl.chars().take(200).collect::<String>());
+            println!("ROW key={} icon={} title={:?}\n    desc={:?}\n    ctl={}\n    show={:?}", r.key, r.icon, r.title, r.desc, ctl.chars().take(200).collect::<String>(), r.show);
         }
     } }
 }
@@ -1305,7 +1333,7 @@ impl Prefs {
             Hit::Slide(_) | Hit::Over(_) | Hit::Chip(..) => Do::Nothing,
             Hit::Set(key, value) => Do::Write(key, value.into()),
             // (the button after a text box: what's typed is taken, as Enter does; commit_field did it)
-            Hit::FieldGo(_) => Do::Nothing,
+            Hit::FieldGo(i) => if self.rows.get(i).is_some_and(|r| r.key == "weather:city") { Do::Act("location.ip") } else { Do::Nothing },
             Hit::Btn(i, k) => match self.rows.get(i).map(|r| r.ctl) { Some(Ctl::Buttons(list)) => list.get(k).map_or(Do::Nothing, |b| Do::Act(b.act)), _ => Do::Nothing },
             Hit::Tab(t) => { self.go(t); Do::Nothing }
             Hit::Row(i) | Hit::Open(i) => {
@@ -1455,7 +1483,7 @@ impl Prefs {
     }
 }
 
-fn alpha(c: tiny_skia::Color, a: f32) -> tiny_skia::Color { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
+pub(crate) fn alpha(c: tiny_skia::Color, a: f32) -> tiny_skia::Color { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
 
 /// the shown value of a row's number
 fn number_text(v: f64, unit: &str, zero: &str, step: f64, from: f64) -> String {
@@ -1467,7 +1495,7 @@ fn number_text(v: f64, unit: &str, zero: &str, step: f64, from: f64) -> String {
 }
 
 /// the words of `t` that fit in `room` at `px`, on up to `max` lines
-fn wrap(p: &mut Painter, t: &str, px: f32, room: f32, max: usize) -> Vec<String> {
+pub(crate) fn wrap(p: &mut Painter, t: &str, px: f32, room: f32, max: usize) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut cur = String::new();
     for w in t.split_whitespace() {
@@ -1498,7 +1526,7 @@ fn glyph_turn(p: &mut Painter, pm: &mut PixmapMut, name: &str, cx: f32, cy: f32,
 
 /// a row's icon in its bubble (ui/Bubble.qml), a little bigger and tilted while the pointer's on its row
 #[allow(clippy::too_many_arguments)]
-fn bubble(p: &mut Painter, pm: &mut PixmapMut, icon: &str, cx: f32, cy: f32, size: f32, r: f32, bg: tiny_skia::Color, fg: tiny_skia::Color, s: f32, deg: f32, scale: f32) {
+pub(crate) fn bubble(p: &mut Painter, pm: &mut PixmapMut, icon: &str, cx: f32, cy: f32, size: f32, r: f32, bg: tiny_skia::Color, fg: tiny_skia::Color, s: f32, deg: f32, scale: f32) {
     if deg.abs() < 0.2 && (scale - 1.0).abs() < 0.004 {
         Painter::pill(pm, (cx - size / 2.0) * s, (cy - size / 2.0) * s, size * s, size * s, r * s, bg);
         glyph_f(p, pm, icon, cx, cy, (size * 0.56).round(), fg, s, false);
@@ -1518,7 +1546,7 @@ fn bubble(p: &mut Painter, pm: &mut PixmapMut, icon: &str, cx: f32, cy: f32, siz
 
 /// a box with a line round it (a control's outline): `bw` thick, inside the box
 #[allow(clippy::too_many_arguments)]
-fn boxed(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, fill: tiny_skia::Color, bw: f32, line: tiny_skia::Color, s: f32) {
+pub(crate) fn boxed(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, fill: tiny_skia::Color, bw: f32, line: tiny_skia::Color, s: f32) {
     if bw > 0.0 && line.alpha() > 0.003 {
         Painter::pill(pm, x * s, y * s, w * s, h * s, r * s, line);
         Painter::clear_box(pm, (x + bw) * s, (y + bw) * s, (w - 2.0 * bw) * s, (h - 2.0 * bw) * s, (r - bw).max(0.0) * s);
@@ -1529,7 +1557,7 @@ fn boxed(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, fill: tiny_
 /// a button (ui/Button.qml): 40 tall, its words semi-bold, an icon before them; `k` how much the
 /// pointer's on it (its ink over it), `down` held (it gives a little)
 #[allow(clippy::too_many_arguments)]
-fn button(p: &mut Painter, pm: &mut PixmapMut, x: f32, mid: f32, w: f32, label: &str, icon: &str, fill: tiny_skia::Color, ink: tiny_skia::Color, k: f32, down: f32, s: f32) {
+pub(crate) fn button(p: &mut Painter, pm: &mut PixmapMut, x: f32, mid: f32, w: f32, label: &str, icon: &str, fill: tiny_skia::Color, ink: tiny_skia::Color, k: f32, down: f32, s: f32) {
     // (about 6 px smaller held, whatever its size)
     let sc = 1.0 - down * (6.0 / w.max(40.0)).min(0.08);
     let (bw, bh) = (w * sc, 40.0 * sc);
@@ -1544,7 +1572,7 @@ fn button(p: &mut Painter, pm: &mut PixmapMut, x: f32, mid: f32, w: f32, label: 
 }
 
 /// how wide a button is: 96 at least, its words and icon with 16 each side
-fn button_w(p: &mut Painter, label: &str, icon: &str, s: f32) -> f32 {
+pub(crate) fn button_w(p: &mut Painter, label: &str, icon: &str, s: f32) -> f32 {
     if label.is_empty() { return 40.0; }
     (p.width_k(label, 13.0 * s, 5) / s + if icon.is_empty() { 0.0 } else { 24.0 } + 32.0).max(96.0)
 }
@@ -1631,8 +1659,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         if k > 0.003 { Painter::pill(&mut pm, (sx + 8.0) * s, (top + 8.0) * s, (sw - 16.0) * s, 64.0 * s, 12.0 * s, alpha(high, k)); }
         let sc = st.motion.to(id("mes", 0), if hov { 1.06 } else { 1.0 }, 260.0, OUT_BACK);
         let (ax, ay, ad) = (sx + 18.0 + 21.0, top + 8.0 + 32.0, 42.0 * sc);
-        Painter::pill(&mut pm, (ax - ad / 2.0) * s, (ay - ad / 2.0) * s, ad * s, ad * s, ad / 2.0 * s, acc_box);
-        glyph_f(p, &mut pm, "person", ax, ay, 23.0 * sc, crate::draw::c(0, 0, 0, 255), s, true);
+        crate::pages::avatar(p, &mut pm, ax, ay, ad, s);
         let me = crate::lock::user();
         p.text_k(&mut pm, &me, (sx + 72.0) * s, (ay - 9.0) * s, 14.0 * s, text, 5);
         let ver = std::fs::read_to_string(crate::helper::shell_dir().map(|d| d.join("../version.txt")).unwrap_or_default()).unwrap_or_default();
@@ -1798,6 +1825,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         // a part of the page drawn by itself (the Bar page's cards, zones, previews)
         if let Ctl::Custom(kind) = r.ctl {
             let ph = crate::barpage::part(p, None, kind, px0, y, pw, s, st, &mut Vec::new());
+            if ph <= 0.0 { continue; }
             if in_view(y - 20.0, ph + 40.0) {
                 let e = st.motion.arrive(id("rise", rid), 0.0, 1.0, ((y + st.scroll - ptop).max(0.0) * 0.18).min(140.0), 240.0, OUT_CUBIC);
                 let yy = y + (1.0 - e) * 16.0 + shift_all;
@@ -1811,14 +1839,17 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             continue;
         }
         let val = value(&st.v, &st.niri, r);
-        let seg = matches!(r.ctl, Ctl::Choice(o) if segmented(p, o, s));
+        // (as the old page had it: a segmented control or a dropdown, and how wide)
+        let was = crate::prefs_order::ctl(r.page, r.title);
+        let seg = match (r.ctl, was) { (Ctl::Choice(_), Some(w)) if w.2 == b'S' => true, (Ctl::Choice(_), Some(w)) if w.2 == b'D' => false, (Ctl::Choice(o), _) => segmented(p, o, s), _ => false };
+        let was_w = was.map(|w| w.3);
         let ctl_w = match r.ctl {
             Ctl::Gallery(_) | Ctl::Info | Ctl::Head | Ctl::Multi(_) | Ctl::Custom(_) => 0.0,
             Ctl::Toggle => 52.0,
             Ctl::Number { .. } => 300.0,
-            Ctl::Choice(o) => if seg { segmented_w(p, o, s) } else { 240.0 },
-            Ctl::DynChoice(_) => 240.0,
-            Ctl::Field { .. } => 240.0,
+            Ctl::Choice(o) => was_w.unwrap_or(if seg { segmented_w(p, o, s) } else { 240.0 }),
+            Ctl::DynChoice(_) => was_w.unwrap_or(240.0),
+            Ctl::Field { .. } => was_w.unwrap_or(240.0) + if r.key == "general.avatar" { 50.0 } else { 0.0 },
             Ctl::FieldBtn { label, icon, .. } => 200.0 + 6.0 + button_w(p, label, icon, s),
             Ctl::Button { label, .. } => button_w(p, label, "", s),
             Ctl::Buttons(list) => list.iter().map(|b| button_w(p, b.label, b.icon, s)).sum::<f32>() + 6.0 * (list.len().max(1) - 1) as f32,
@@ -1832,7 +1863,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         let text_room = (text_right - (px0 + 62.0)).max(80.0);
         // (what keys.py said of a change here, in place of the description)
         let said = st.bind_msg.as_ref().filter(|m| m.0 == i).map(|m| m.2.clone());
-        let desc_t = said.clone().unwrap_or_else(|| r.desc.to_string());
+        let desc_t = said.clone().or_else(|| crate::pages::desc(r.page, r.title, &st.v)).unwrap_or_else(|| r.desc.to_string());
         let lines = if desc_t.is_empty() { Vec::new() } else { wrap(p, &desc_t, 11.0 * s, text_room * s, 6) };
         let texts_h = 17.0 + if lines.is_empty() { 0.0 } else { 2.0 + lines.len() as f32 * 15.0 };
         let rh = (texts_h + 24.0).max(64.0);
@@ -1871,7 +1902,9 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                 let rk = st.motion.to(id("rev", rid), rh_ as u8 as f32, 160.0, OUT_CUBIC);
                 let sc = 0.5 + 0.5 * chk.min(1.0);
                 if rk > 0.003 { Painter::pill(&mut pm, (bx + 16.0 - 16.0 * sc) * s, (by + 16.0 - 16.0 * sc) * s, 32.0 * sc * s, 32.0 * sc * s, 10.0 * s, alpha(highest, rk)); }
-                glyph_turn(p, &mut pm, "settings_backup_restore", bx + 16.0, by + 16.0, 19.0, alpha(lerp(sub, accent, rk), chk.min(1.0)), s, false, 0.0, sc);
+                // (the old shell left its room but never showed it: here it shows while the pointer's on the row)
+                let seen = st.motion.to(id("revs", rid), hov as u8 as f32, 160.0, OUT_CUBIC);
+                if seen > 0.01 { glyph_turn(p, &mut pm, "settings_backup_restore", bx + 16.0, by + 16.0, 19.0, alpha(lerp(sub, accent, rk), chk.min(1.0) * seen), s, false, 0.0, sc); }
                 if changed { hits.push((bx, by, 32.0, 32.0, Hit::Revert(i))); if rh_ { tip = Some((bx + 16.0, by - 6.0)); } }
             }
             for (k, l) in lines.iter().enumerate() { p.text_k(&mut pm, l, (px0 + 62.0) * s, (t0 + 17.0 + 2.0 + 7.5 + k as f32 * 15.0) * s, 11.0 * s, if said.is_some() { danger } else { sub }, 0); }
@@ -1994,7 +2027,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     let hx = if held { st.motion.set(id("numx", rid), hx_goal); hx_goal } else { st.motion.to(id("numx", rid), hx_goal, 180.0, OUT_CUBIC) };
                     let hot = held || st.hover == Some(Hit::Slide(i));
                     let hh = st.motion.to(id("numh", rid), if hot { 30.0 } else { 26.0 }, 140.0, OUT_CUBIC);
-                    if wavy && hx > 26.0 { crate::cc::wavy(&mut pm, tx, mid, tw_, (hx + 3.0) / tw_.max(1.0), s, accent, highest); }
+                    if wavy { crate::cc::wavy(&mut pm, tx, mid, tw_, (hx + 3.0) / tw_.max(1.0), s, accent, highest); }
                     else {
                         Painter::pill(&mut pm, tx * s, (mid - 5.0) * s, tw_ * s, 10.0 * s, 5.0 * s, highest);
                         if hx + 3.0 > 0.5 { Painter::pill(&mut pm, tx * s, (mid - 5.0) * s, (hx + 3.0) * s, 10.0 * s, 5.0f32.min((hx + 3.0) / 2.0) * s, accent); }
@@ -2042,6 +2075,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                 // ui/Field.qml
                 Ctl::Field { placeholder } | Ctl::FieldBtn { placeholder, .. } => {
                     let fw = if matches!(r.ctl, Ctl::FieldBtn { .. }) { 200.0 } else { ctl_w };
+                    // (General → Your picture: the picture itself before the box)
+                    let (cx, fw) = if r.key == "general.avatar" { crate::pages::avatar(p, &mut pm, cx + 20.0, mid, 40.0, s); (cx + 50.0, fw - 50.0) } else { (cx, fw) };
                     let editing = st.editing.as_ref().filter(|(j, _)| *j == i).map(|(_, t)| t.clone());
                     let fk = st.motion.to(id("fld", rid), editing.is_some() as u8 as f32, 160.0, OUT_CUBIC);
                     boxed(&mut pm, cx, mid - 20.0, fw, 40.0, 10.0, container, ow + (2.0 - ow) * fk, lerp(oc, accent, fk), s);
@@ -2061,7 +2096,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                         let hit = Hit::FieldGo(i);
                         let k = st.motion.to(id("btnh", rid), (st.hover == Some(hit.clone())) as u8 as f32, 150.0, OUT_CUBIC);
                         let dn = st.motion.to(id("btnd", rid), (st.pressed == Some(hit.clone())) as u8 as f32, 160.0, OUT_CUBIC);
-                        button(p, &mut pm, bx, mid, bw, label, icon, accent, on_accent, k, dn, s);
+                        let (fill, ink) = if r.key == "weather:city" { (highest, text) } else { (accent, on_accent) };
+                        button(p, &mut pm, bx, mid, bw, label, icon, fill, ink, k, dn, s);
                         hits.push((bx, mid - 20.0, bw, 40.0, hit));
                     }
                 }
@@ -2142,7 +2178,11 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             let val = value(&st.v, &st.niri, st.rows[i]);
             let shown_n = opts.len().min(POP_ROWS);
             let top_i = st.popup_top.min(opts.len().saturating_sub(shown_n));
-            let lh = shown_n as f32 * 38.0 + (shown_n.max(1) - 1) as f32 * 2.0 + 12.0;
+            // (ui/Dropdown.qml: a choice that says something under its name is 52 high, else 38)
+            let says: &[(&str, &str)] = crate::prefs_order::ctl(st.rows[i].page, st.rows[i].title).map_or(&[], |w| w.4);
+            let said = |o: &(Lit, &'static str)| -> Option<&'static str> { let v = o.0.json(); let key = v.as_str().map(String::from).unwrap_or_else(|| v.to_string()); says.iter().find(|d| d.0 == key).map(|d| d.1) };
+            let oh = |o: &(Lit, &'static str)| if said(o).is_some() { 52.0 } else { 38.0 };
+            let lh = opts.iter().skip(top_i).take(shown_n).map(oh).sum::<f32>() + (shown_n.max(1) - 1) as f32 * 2.0 + 12.0;
             let up = dy + dh + 4.0 + lh > page_bottom && dy - 4.0 - lh > top;
             let (lx, ly, lw) = (dx, if up { dy - 4.0 - lh } else { dy + dh + 4.0 }, dw);
             let k = st.motion.to(id("pop", 0), 1.0, 320.0, ENTER);
@@ -2153,18 +2193,26 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                 boxed(&mut t, 0.0, 0.0, lw, lh, 16.0, tiny_skia::Color::from_rgba(frame.red(), frame.green(), frame.blue(), 1.0).unwrap_or(frame), 1.0, hair, s);
                 // (the list's rows answer first: they're over everything)
                 let mut list_hits = Vec::new();
+                let mut oy = 6.0;
                 for (k2, o) in opts.iter().enumerate().skip(top_i).take(shown_n) {
-                    let oy = 6.0 + (k2 - top_i) as f32 * 40.0;
+                    let h1 = oh(o);
+                    let note = said(o);
                     let pick = matches(&val, &o.0);
                     let hov = st.hover == Some(Hit::Pick(k2));
-                    if pick { Painter::pill(&mut t, 6.0 * s, oy * s, (lw - 12.0) * s, 38.0 * s, 10.0 * s, acc_box); }
-                    else if hov { Painter::pill(&mut t, 6.0 * s, oy * s, (lw - 12.0) * s, 38.0 * s, 10.0 * s, high); }
+                    if pick { Painter::pill(&mut t, 6.0 * s, oy * s, (lw - 12.0) * s, h1 * s, 10.0 * s, acc_box); }
+                    else if hov { Painter::pill(&mut t, 6.0 * s, oy * s, (lw - 12.0) * s, h1 * s, 10.0 * s, high); }
                     let mut tt = o.1.to_string();
                     let room = (lw - 12.0 - 44.0) * s;
                     if p.width_k(&tt, 12.0 * s, if pick { 5 } else { 0 }) > room { while !tt.is_empty() && p.width(&format!("{tt}…"), 12.0 * s) > room { tt.pop(); } tt.push('…'); }
-                    p.text_k(&mut t, &tt, 18.0 * s, (oy + 19.0) * s, 12.0 * s, if pick { on_acc_box } else { text }, if pick { 5 } else { 0 });
-                    if pick { glyph_f(p, &mut t, "check", lw - 6.0 - 10.0 - 9.0, oy + 19.0, 18.0, on_acc_box, s, false); }
-                    list_hits.push((lx + 6.0, ly + oy, lw - 12.0, 38.0, Hit::Pick(k2)));
+                    p.text_k(&mut t, &tt, 18.0 * s, (oy + if note.is_some() { 18.0 } else { 19.0 }) * s, 12.0 * s, if pick { on_acc_box } else { text }, if pick { 5 } else { 0 });
+                    if let Some(n) = note {
+                        let mut nt = n.to_string();
+                        if p.width(&nt, 10.0 * s) > room { while !nt.is_empty() && p.width(&format!("{nt}…"), 10.0 * s) > room { nt.pop(); } nt.push('…'); }
+                        p.text_k(&mut t, &nt, 18.0 * s, (oy + 35.0) * s, 10.0 * s, sub, 0);
+                    }
+                    if pick { glyph_f(p, &mut t, "check", lw - 6.0 - 10.0 - 9.0, oy + h1 / 2.0, 18.0, on_acc_box, s, false); }
+                    list_hits.push((lx + 6.0, ly + oy, lw - 12.0, h1, Hit::Pick(k2)));
+                    oy += h1 + 2.0;
                 }
                 // (a longer list: a thin bar for where it's scrolled to)
                 if opts.len() > shown_n {
