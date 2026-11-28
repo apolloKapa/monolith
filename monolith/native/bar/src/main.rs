@@ -67,6 +67,7 @@ mod notelist;
 mod netpage;
 mod mediapage;
 mod notify;
+mod thrown;
 mod sound;
 mod sounds;
 mod prof;
@@ -563,6 +564,14 @@ struct SoundWin { p: Panel, hits: Vec<(f32, f32, f32, f32, sound::Hit)>, hover: 
 struct SysWin { p: Panel, hits: Vec<(f32, f32, f32, f32, sysdrop::Hit)>, hover: Option<sysdrop::Hit> }
 
 /// the notification popups' surface (only while there are some)
+/// the layer swiped popups are held and thrown on: the whole screen, taking no clicks, there only
+/// while something's on it
+struct ThrowWin { output: wl_output::WlOutput, layer: LayerSurface, pool: SlotPool, scale: i32, size: (u32, u32), configured: bool,
+    cards: Vec<thrown::Card>, last: Instant, frame_asked: bool, prev: Option<(i32, i32, i32, i32)> }
+/// a press on a popup: a click if let go in place, a swipe once it's moved sideways (its speed kept,
+/// px/ms, for the flick)
+struct PopPress { id: u32, act: Option<String>, x0: f64, last_x: f64, last_t: Instant, speed: f64, dragging: bool }
+
 struct Popups {
     output: wl_output::WlOutput,
     layer: LayerSurface,
@@ -630,6 +639,10 @@ struct App {
     /// every notification that came, newest first (the hub lists them)
     history: Vec<notify::Note>,
     popups: Option<Popups>,
+    /// popups being swiped away (thrown.rs): their full-screen layer, and the press that may become
+    /// a swipe
+    thrown: Option<ThrowWin>,
+    pop_press: Option<PopPress>,
     bus: Option<zbus::blocking::Connection>,
     dnd: bool,
     /// the charger: in or not (None: no charger), read at mains_at
@@ -967,6 +980,8 @@ fn main() {
         notes: Vec::new(),
         history: Vec::new(),
         popups: None,
+        thrown: None,
+        pop_press: None,
         bus: notify::serve(note_tx),
         dnd: settings::read().dnd,
         mains: { sounds::start(); sounds::on_mains() },
@@ -1524,7 +1539,9 @@ fn main() {
             app.redraw_bars();
         }
         let held = app.popups.as_ref().and_then(|p| p.hover);
-        let gone: Vec<u32> = app.notes.iter().filter(|n| n.expires.is_some_and(|t| t <= now) && held != Some(n.id)).map(|n| n.id).collect();
+        let swiped = app.pop_press.as_ref().map(|p| p.id);
+        let gone: Vec<u32> = app.notes.iter().filter(|n| n.expires.is_some_and(|t| t <= now) && held != Some(n.id) && swiped != Some(n.id)
+            && !app.thrown.as_ref().is_some_and(|t| t.cards.iter().any(|c| c.id == n.id && c.hanging()))).map(|n| n.id).collect();
         for id in gone { app.drop_note(id, 1); }
         if app.osd.as_ref().is_some_and(|o| o.until <= now) { app.osd = None; }
         // (a power button's "Hold…" gone again)
@@ -6373,6 +6390,160 @@ impl App {
         self.draw_popups();
     }
 
+    // ── popups swiped away (thrown.rs) ──
+
+    /// how a swiped popup goes (Settings → Notifications → Thrown away): "fall", "slide", or the
+    /// style's own way where it has one ("theme"), else sliding
+    fn throw_mode() -> &'static str {
+        match settings::get("notifications.throw").as_str().unwrap_or("theme") {
+            "fall" => "fall",
+            "slide" => "slide",
+            _ => if draw::look().fx.is_empty() { "slide" } else { "theme" },
+        }
+    }
+
+    /// the pointer moved with a popup pressed: past a few pixels sideways it's a swipe, and the
+    /// card's copy follows the pointer
+    fn pop_drag(&mut self, x: f64) {
+        let Some(pp) = &mut self.pop_press else { return };
+        let now = Instant::now();
+        let ms = now.duration_since(pp.last_t).as_secs_f64() * 1000.0;
+        if ms > 0.0 { pp.speed = (x - pp.last_x) / ms; }
+        pp.last_x = x; pp.last_t = now;
+        let (id, dx) = (pp.id, (x - pp.x0) as f32);
+        if !pp.dragging {
+            if dx.abs() <= 8.0 { return; }
+            pp.dragging = true;
+            if draw::anim_speed() > 0.0 { self.throw_start(id); }
+        }
+        if let Some(t) = &mut self.thrown {
+            if let Some(c) = t.cards.iter_mut().find(|c| c.id == id && c.phase == thrown::Phase::Held) { c.drag(dx); }
+        }
+        self.draw_thrown();
+    }
+
+    /// the swipe begins: the card's picture, where it is on its screen, handed to the throw layer
+    /// (made now if it isn't there)
+    fn throw_start(&mut self, id: u32) {
+        let Some(p) = &self.popups else { return };
+        let (output, scale) = (p.output.clone(), p.scale);
+        let Some(note) = self.notes.iter().find(|n| n.id == id).cloned() else { return };
+        let Some(y) = notify::card_y(id) else { return };
+        let (sw, _) = self.outputs.info(&output).and_then(|i| i.logical_size).map(|(w, h)| (w as f32, h as f32)).unwrap_or((1920.0, 1080.0));
+        let ch = notify::card_height(&mut self.painter, &note, notify::W as f32, true);
+        let s = scale as f32;
+        let Some(mut pic) = tiny_skia::Pixmap::new((notify::W as f32 * s).ceil() as u32, (ch * s).ceil() as u32 + 2) else { return };
+        notify::draw_card(&mut self.painter, &mut pic.as_mut(), &note, 0.0, 0.0, notify::W as f32, ch, s, true, false);
+        // (the popups sit 12 in from the right, their first card 16 down)
+        let card = thrown::Card::new(id, pic, notify::W as f32, ch, (sw - 12.0 - notify::W as f32, 16.0 + y));
+        if self.thrown.as_ref().is_some_and(|t| t.output != output) { self.thrown = None; }
+        match &mut self.thrown {
+            Some(t) => { t.cards.retain(|c| c.id != id); t.cards.push(card); }
+            None => {
+                let qh = self.qh.clone();
+                let surface = self.compositor.create_surface(&qh);
+                let layer = self.layer_shell.create_layer_surface(&qh, surface, Layer::Overlay, Some("monolith-native-thrown"), Some(&output));
+                layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+                layer.set_exclusive_zone(-1);
+                layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+                // (it takes no clicks: what's under it does)
+                if let Ok(r) = Region::new(&self.compositor) { layer.wl_surface().set_input_region(Some(r.wl_region())); }
+                layer.commit();
+                let Ok(pool) = SlotPool::new(1920 * 1080 * 4 * 2, &self.shm) else { return };
+                self.thrown = Some(ThrowWin { output, layer, pool, scale, size: (0, 0), configured: false, cards: vec![card], last: Instant::now(), frame_asked: false, prev: None });
+            }
+        }
+    }
+
+    /// the popup let go: a click where it wasn't moved; swiped far or fast enough it's thrown (and
+    /// its notification dismissed for good), else it springs back
+    fn pop_release(&mut self) {
+        let Some(pp) = self.pop_press.take() else { return };
+        if !pp.dragging { self.press_popup(pp.id, pp.act); return; }
+        let dx = (pp.last_x - pp.x0) as f32;
+        // (a hand that stopped before letting go isn't flicking)
+        let speed = if pp.last_t.elapsed() > Duration::from_millis(90) { 0.0 } else { pp.speed as f32 };
+        let go = dx.abs() > notify::W as f32 / 3.0 || speed.abs() > 1.2;
+        let dir = if dx != 0.0 { dx.signum() } else if speed != 0.0 { speed.signum() } else { 1.0 };
+        let mode = Self::throw_mode();
+        let held = self.thrown.as_mut().and_then(|t| t.cards.iter_mut().find(|c| c.id == pp.id && c.phase == thrown::Phase::Held));
+        match held {
+            Some(c) if go => {
+                let fast = speed.abs() * 1000.0;
+                let vx = dir * if mode == "fall" { fast.clamp(380.0, 2600.0) } else { fast.clamp(1100.0, 3200.0) };
+                c.let_go(vx, -520.0, mode);
+                self.note_thrown(pp.id);
+            }
+            Some(c) => c.spring_back(),
+            // (no copy: animations off, or it couldn't be made)
+            None => if go { self.drop_note(pp.id, 2); },
+        }
+        self.draw_thrown();
+    }
+
+    /// a popup thrown away: gone for good, out of the notifications' list too, the others closing up
+    fn note_thrown(&mut self, id: u32) {
+        sounds::play("dismiss");
+        if let Some(b) = &self.bus { notify::closed(b, id, 2); }
+        self.notes.retain(|n| n.id != id);
+        notify::forget(id);
+        self.history.retain(|n| n.id != id);
+        self.draw_popups();
+        self.draw_hub();
+        self.draw_widgets();
+        self.refresh();
+    }
+
+    /// the swiped popups a frame on: held under the pointer, flying, or back home
+    fn draw_thrown(&mut self) {
+        let Some(t) = &mut self.thrown else { return };
+        if !t.configured { return; }
+        if t.frame_asked && !self.in_frame { return; }
+        let dt = t.last.elapsed().as_secs_f32();
+        t.last = Instant::now();
+        let screen = (t.size.0 as f32, t.size.1 as f32);
+        let (scale, fx_ms) = (draw::anim_scale(), draw::look().fx_out);
+        // (a card held whose notification went meanwhile: it fades away where it is)
+        for c in &mut t.cards { if c.hanging() && (!self.notes.iter().any(|n| n.id == c.id) || notify::leaving(c.id)) { c.drop_now(); } }
+        let mut home: Vec<u32> = Vec::new();
+        let mut hide: Vec<u32> = Vec::new();
+        t.cards.retain_mut(|c| match c.step(dt, screen, scale, fx_ms) {
+            thrown::Step::Go => true,
+            thrown::Step::Home => { home.push(c.id); false }
+            thrown::Step::Gone => false,
+        });
+        let sc = t.scale;
+        let (w, h) = (t.size.0 as i32 * sc, t.size.1 as i32 * sc);
+        if t.pool.len() < (w * h * 4) as usize * 2 { let _ = t.pool.resize((w * h * 4) as usize * 2); }
+        let Ok((buffer, canvas)) = t.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
+        canvas.fill(0);
+        let mut touched: Option<(i32, i32, i32, i32)> = None;
+        if let Some(mut pm) = tiny_skia::PixmapMut::from_bytes(canvas, w as u32, h as u32) {
+            for c in &mut t.cards {
+                let b = c.draw(&mut pm, sc as f32);
+                touched = Some(match touched { Some(a) => { let (x0, y0) = (a.0.min(b.0), a.1.min(b.1)); (x0, y0, (a.0 + a.2).max(b.0 + b.2) - x0, (a.1 + a.3).max(b.1 + b.3) - y0) } None => b });
+                c.frames += 1;
+                // (its copy is on screen: the real card hides now, no gap between the two)
+                if c.frames == 2 && c.hanging() { hide.push(c.id); }
+            }
+        }
+        let s = t.layer.wl_surface();
+        s.set_buffer_scale(sc);
+        // (only where a card was or is: the rest of the screen's layer stays as it is, clear)
+        for b in [t.prev, touched].into_iter().flatten() { s.damage_buffer(b.0.max(0), b.1.max(0), b.2.max(1), b.3.max(1)); }
+        t.prev = touched;
+        let more = !t.cards.is_empty();
+        if more && !t.frame_asked { t.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        if buffer.attach_to(s).is_ok() { t.layer.commit(); }
+        // (nothing left on it: the layer goes, a full screen of buffers isn't kept for nothing)
+        if !more { self.thrown = None; }
+        if !home.is_empty() || !hide.is_empty() {
+            for id in home { notify::hold(id, false); }
+            for id in hide { notify::hold(id, true); }
+            self.draw_popups();
+        }
+    }
+
     fn hide_popups(&mut self) {
         if let Some(mut p) = self.popups.take() { if let Some(b) = p.blur.take() { b.destroy(); } }
     }
@@ -6484,6 +6655,7 @@ impl App {
         if self.hub.as_ref().is_some_and(|h| h.p.layer.wl_surface() == surface) { self.draw_hub(); }
         else if self.launcher.as_ref().is_some_and(|l| l.p.layer.wl_surface() == surface) { self.draw_launcher(); }
         else if self.popups.as_ref().is_some_and(|p| p.layer.wl_surface() == surface) { self.draw_popups(); }
+        else if self.thrown.as_ref().is_some_and(|t| t.layer.wl_surface() == surface) { if let Some(t) = &mut self.thrown { t.frame_asked = false; } self.draw_thrown(); }
         else if self.osd.as_ref().is_some_and(|o| o.layer.wl_surface() == surface) { self.draw_osd(); }
         else if self.notelist.as_ref().is_some_and(|n| n.p.layer.wl_surface() == surface) { self.draw_notes(); }
         else if self.sysdrop.as_ref().is_some_and(|n| n.p.layer.wl_surface() == surface) { self.draw_sys(); }
@@ -6751,6 +6923,9 @@ impl LayerShellHandler for App {
         if let Some(p) = &mut self.popups {
             if &p.layer == layer { p.configured = true; self.draw_popups(); return; }
         }
+        if let Some(t) = &mut self.thrown {
+            if &t.layer == layer { t.size = (c.new_size.0.max(1), c.new_size.1.max(1)); t.configured = true; t.last = Instant::now(); self.draw_thrown(); return; }
+        }
         if let Some(aw) = self.alt_win.as_mut().filter(|a| &a.layer == layer) { aw.configured = true; self.draw_alt(); return; }
         if let Some(w) = self.welcome.as_mut().filter(|w| &w.layer == layer) { w.size = c.new_size; w.configured = true; self.draw_welcome(); return; }
         if let Some(i) = self.pins.iter().position(|p| &p.layer == layer) { self.pins[i].configured = true; self.draw_pin(i); return; }
@@ -7007,6 +7182,19 @@ impl PointerHandler for App {
             let on_cover = on_cover || self.notelist.as_ref().is_some_and(|n| n.p.cover.wl_surface().id() == id);
             let on_widget = self.widgets.iter().position(|w| w.layer.wl_surface().id() == id);
             let (x, y) = e.position;
+            // (a popup: a click lets go in place, a swipe sideways takes it away; the press keeps
+            // the pointer on the popups' surface, so it's followed past its edge)
+            if on_popups {
+                match e.kind {
+                    PointerEventKind::Press { button: 0x110, .. } => {
+                        if let Some((nid, act)) = self.popup_hit(x, y) { self.pop_press = Some(PopPress { id: nid, act, x0: x, last_x: x, last_t: Instant::now(), speed: 0.0, dragging: false }); }
+                        continue;
+                    }
+                    PointerEventKind::Motion { .. } if self.pop_press.is_some() => { self.pop_drag(x); continue; }
+                    PointerEventKind::Release { button: 0x110, .. } if self.pop_press.is_some() => { self.pop_release(); continue; }
+                    _ => {}
+                }
+            }
             let sound_hit = |app: &App| app.sound.as_ref().and_then(|n| n.hits.iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4));
             let sys_hit = |app: &App| app.sysdrop.as_ref().and_then(|n| n.hits.iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4));
             let note_hit = |app: &App| app.notelist.as_ref().and_then(|n| n.hits.iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4.clone()));

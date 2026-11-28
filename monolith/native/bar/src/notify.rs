@@ -25,7 +25,7 @@ pub const HEAD: f32 = 40.0;
 // ── the popups' motion, as the shell's Popups.qml: a card drops in from above with a little
 // overshoot and fades in, a dismissed one slides off towards the screen's edge and fades, and the
 // others glide to their new places ──
-struct Motion { born: Instant, y: f32, gone: Option<Instant> }
+struct Motion { born: Instant, y: f32, gone: Option<Instant>, held: bool }
 thread_local! {
     static MOTION: std::cell::RefCell<(HashMap<u32, Motion>, Option<Instant>)> = std::cell::RefCell::new((HashMap::new(), None));
     static MOVING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -43,6 +43,11 @@ pub fn leave(id: u32) -> bool {
 pub fn forget(id: u32) { MOTION.with(|m| { m.borrow_mut().0.remove(&id); }); }
 /// a card replaced by its app while it was sliding off: it stays after all
 pub fn revive(id: u32) { MOTION.with(|m| { if let Some(x) = m.borrow_mut().0.get_mut(&id) { x.gone = None; } }); }
+/// where a card is now in the stack (logical, from the first card's top), once it's been drawn
+pub fn card_y(id: u32) -> Option<f32> { MOTION.with(|m| m.borrow().0.get(&id).map(|x| x.y)) }
+/// a card being swiped: its copy is held under the pointer (thrown.rs), so it isn't drawn here
+/// (its place is kept); back when it springs home
+pub fn hold(id: u32, on: bool) { MOTION.with(|m| { if let Some(x) = m.borrow_mut().0.get_mut(&id) { x.held = on; } }); }
 /// no popups left: nothing kept
 pub fn reset() { MOTION.with(|m| { let mut m = m.borrow_mut(); m.0.clear(); m.1 = None; }); MOVING.with(|c| c.set(false)); }
 /// where each card ends up (logical: x, y, w, h), the ones sliding off left out: what takes the pointer
@@ -50,7 +55,7 @@ pub fn rests(notes: &[Note], hs: &[f32]) -> Vec<(i32, i32, i32, i32)> {
     let mut out = Vec::new();
     let mut y = 0.0;
     for (n, ch) in notes.iter().zip(hs) {
-        if !leaving(n.id) { out.push((0, (HEAD + y).floor() as i32, W as i32, ch.ceil() as i32)); }
+        if !leaving(n.id) && !MOTION.with(|m| m.borrow().0.get(&n.id).is_some_and(|x| x.held)) { out.push((0, (HEAD + y).floor() as i32, W as i32, ch.ceil() as i32)); }
         y += ch + GAP;
     }
     out
@@ -294,7 +299,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, notes: 
         let mut y = 0.0;
         let mut moving = false;
         for (n, ch) in notes.iter().zip(hs) {
-            let e = mo.entry(n.id).or_insert(Motion { born: Instant::now(), y, gone: None });
+            let e = mo.entry(n.id).or_insert(Motion { born: Instant::now(), y, gone: None, held: false });
             e.y += (y - e.y) * k_glide;
             if (y - e.y).abs() < 0.3 { e.y = y; } else { moving = true; }
             if e.gone.is_some() || e.born.elapsed().as_secs_f32() * 1000.0 < in_ms { moving = true; }
@@ -311,6 +316,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, notes: 
             if std::env::var_os("MONOLITH_NOTE_DEBUG").is_some() { eprintln!("note {} y {:.1} (to {:.1}) dy {:.1} dx {:.1} a {:.2} drop {:.2} away {:.2}", n.id, e.y, y, dy, dx, a, drop, away); }
             // (drawn on its own, then laid on at its place, as faint as it is)
             let (lw, lh) = ((cw * s).ceil() as u32, (chh * s).ceil() as u32 + 2);
+            if e.held { y += ch + GAP; continue; }
             if let Some(mut layer) = tiny_skia::Pixmap::new(lw.max(1), lh.max(1)) {
                 let mut b = draw_card(p, &mut layer.as_mut(), n, 0.0, 0.0, cw, chh, s, true, hover == Some(n.id));
                 let paint = tiny_skia::PixmapPaint { opacity: a, ..Default::default() };
