@@ -520,6 +520,20 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
         }
         return out;
     }
+    if page == "Animations" { return crate::pages::anim_rows(); }
+    if page == "Wallpaper" {
+        let v = load();
+        let screens = crate::pages::screens();
+        if screens.len() < 2 { return Vec::new(); }
+        return screens.iter().map(|(name, w, h)| {
+            let own = v["wallpaper"]["screens"][name.replace('.', "_")].as_str().unwrap_or("").to_string();
+            let mut b = Vec::new();
+            if !own.is_empty() { b.push(Btn { label: "Use the shared one", icon: "", act: intern(&format!("wall.shared:{name}")), primary: false, danger: false }); }
+            b.push(Btn { label: "Pick", icon: "", act: intern(&format!("wall.pick:{name}")), primary: false, danger: false });
+            intern_row(Row { page: "Wallpaper", key: "", def: Lit::Null, icon: "monitor", title: intern(&format!("{name} ({w}×{h})")),
+                desc: intern(&if own.is_empty() { "Same as every screen".to_string() } else { format!("Its own: {}", own.rsplit('/').next().unwrap_or("")) }), ctl: Ctl::Buttons(intern_btns(b)), show: Show::Always })
+        }).collect();
+    }
     if page == "Styles" {
         let v = load();
         let now = crate::pages::palette_name(&v);
@@ -849,6 +863,7 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
         let b = border_side(niri, side);
         return match what { "mode" => Value::String(if b.1.is_empty() { "solid" } else { "fade" }.into()), "a" => Value::String(b.0), "b" => Value::String(b.1), _ => num(b.2) };
     }
+    if let Some(x) = crate::pages::anim_value(r.key, niri) { return x; }
     if r.key == "anim:preset" {
         // (the set that matches niri's config now; "" when they were changed one by one)
         let norm = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -1024,7 +1039,7 @@ pub fn rows_of(v: &Value, niri: &serde_json::Map<String, Value>, page: &str) -> 
     if page == "BarLayout" { return crate::barpage::rows(); }
     let made: Vec<&'static Row> = crate::prefs_data::ROWS.iter().filter(|r| r.page == page).collect();
     let extra: Vec<&'static Row> = CUSTOM.iter().filter(|r| r.page == page && (r.key.is_empty() || !made.iter().any(|g| g.key == r.key))).collect();
-    let have: Vec<&'static Row> = made.into_iter().chain(extra).chain(dyn_rows(page)).filter(|r| if crate::hypr::here() { hypr_has(r.key) && hypr_shown(v, niri, r) } else { shown(v, niri, &r.show) }).collect();
+    let have: Vec<&'static Row> = made.into_iter().chain(extra).chain(dyn_rows(page)).filter(|r| if crate::hypr::here() { hypr_has(r.key) && hypr_shown(v, niri, r) } else { shown(v, niri, &r.show) }).filter(|r| crate::pages::keep(r.key, niri)).collect();
     in_order(page, have)
 }
 
@@ -1329,7 +1344,8 @@ impl Prefs {
         let (Some(r), Some((tx, tw))) = (self.rows.get(i).copied(), self.slide_geo.get(&i).copied()) else { return Do::Nothing };
         let Ctl::Number { from, to, step, scale, .. } = r.ctl else { return Do::Nothing };
         let f = ((x - tx) / tw.max(1.0)).clamp(0.0, 1.0) as f64;
-        let v = (((from + f * (to - from) - from) / step).round() * step + from).clamp(from, to);
+        let end = crate::pages::slide_end(r.key).unwrap_or(to);
+        let v = (((from + f * (end - from) - from) / step).round() * step + from).clamp(from, to);
         let cur = value(&self.v, &self.niri, r).as_f64().unwrap_or(from * scale) / scale;
         if (v - cur).abs() < 1e-9 { return Do::Nothing; }
         Do::Write(r.key, num((v * scale * 1e6).round() / 1e6))
@@ -1368,6 +1384,7 @@ impl Prefs {
             }
             Hit::Slide(_) | Hit::Over(_) | Hit::Chip(..) => Do::Nothing,
             Hit::Set("act", act) => Do::Act(act),
+            Hit::Set("noop", _) => Do::Nothing,
             Hit::Set(key, value) => Do::Write(key, value.into()),
             // (the button after a text box: what's typed is taken, as Enter does; commit_field did it)
             Hit::FieldGo(i) => if self.rows.get(i).is_some_and(|r| r.key == "weather:city") { Do::Act("location.ip") } else { Do::Nothing },
@@ -1527,7 +1544,7 @@ fn number_text(v: f64, unit: &str, zero: &str, step: f64, from: f64) -> String {
     if v == 0.0 && !zero.is_empty() { return zero.into(); }
     // (under its range: the shell's own choice, -1 in the settings)
     if v < from { return "Auto".into(); }
-    let n = if unit == "%" && step < 1.0 { format!("{}", (v * 100.0).round()) } else if step.fract() != 0.0 { format!("{:.2}", v).trim_end_matches('0').trim_end_matches('.').to_string() } else { format!("{}", v.round()) };
+    let n = if unit == "%" && step < 1.0 { format!("{}", (v * 100.0).round()) } else if step.fract() != 0.0 { if ((step * 10.0).round() - step * 10.0).abs() < 1e-9 { format!("{v:.1}") } else { format!("{v:.2}") } } else { format!("{}", v.round()) };
     if unit.is_empty() { n } else { format!("{n} {unit}") }
 }
 
@@ -1899,7 +1916,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         let val = value(&st.v, &st.niri, r);
         // (as the old page had it: a segmented control or a dropdown, and how wide)
         let was = crate::prefs_order::ctl(r.page, r.title);
-        let seg = match (r.ctl, was) { (Ctl::Choice(_), Some(w)) if w.2 == b'S' => true, (Ctl::Choice(_), Some(w)) if w.2 == b'D' => false, (Ctl::Choice(o), _) => segmented(p, o, s), _ => false };
+        let seg = match (r.ctl, was) { (Ctl::Choice(_), _) if r.key.starts_with("anim:") => false, (Ctl::Choice(_), Some(w)) if w.2 == b'S' => true, (Ctl::Choice(_), Some(w)) if w.2 == b'D' => false, (Ctl::Choice(o), _) => segmented(p, o, s), _ => false };
         let was_w = was.map(|w| w.3);
         let ctl_w = match r.ctl {
             Ctl::Gallery(_) | Ctl::Info | Ctl::Head | Ctl::Multi(_) | Ctl::Custom(_) => 0.0,
@@ -1909,20 +1926,22 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             Ctl::DynChoice(_) => was_w.unwrap_or(240.0),
             Ctl::Field { .. } => was_w.unwrap_or(240.0) + if r.key == "general.avatar" { 50.0 } else { 0.0 },
             Ctl::FieldBtn { label, icon, .. } => 200.0 + 6.0 + button_w(p, label, icon, s),
-            Ctl::Button { label, .. } => button_w(p, label, "", s),
+            Ctl::Button { label, .. } => { let b = crate::prefs_order::btn(r.page, r.title); button_w(p, b.map_or(label, |b| b.2), b.map_or("", |b| b.3), s) }
             Ctl::Buttons(list) => list.iter().map(|b| button_w(p, b.label, b.icon, s)).sum::<f32>() + 6.0 * (list.len().max(1) - 1) as f32,
             Ctl::Arrange => 190.0,
             Ctl::Keybind => 260.0,
         };
-        let changed = row_changed(&st.v, r);
+        let place = crate::pages::place(r.key, &st.niri, pw);
+        let ctl_w = place.as_ref().map_or(ctl_w, |pl| pl.w);
+        let changed = place.is_none() && row_changed(&st.v, r);
         let chk = st.motion.to(id("chg", rid), changed as u8 as f32, 260.0, OUT_BACK);
         let plus = crate::pages::plus(r.page, r.title);
-        let slot_left = px0 + pw - 14.0 - ctl_w - if plus.is_some() { 48.0 } else { 0.0 };
+        let slot_left = match &place { Some(pl) => px0 + pl.x, None => px0 + pw - 14.0 - ctl_w - if plus.is_some() { 48.0 } else { 0.0 } };
         let text_right = (if changed { slot_left - 40.0 } else { slot_left }) - 12.0;
         let text_room = (text_right - (px0 + 62.0)).max(80.0);
         // (what keys.py said of a change here, in place of the description)
         let said = st.bind_msg.as_ref().filter(|m| m.0 == i).map(|m| m.2.clone());
-        let desc_t = said.clone().or_else(|| crate::pages::desc(r.page, r.title, &st.v)).unwrap_or_else(|| r.desc.to_string());
+        let desc_t = said.clone().or_else(|| crate::pages::desc_of(r.key, &val)).or_else(|| crate::pages::desc(r.page, r.title, &st.v)).unwrap_or_else(|| r.desc.to_string());
         let lines = if desc_t.is_empty() { Vec::new() } else { wrap(p, &desc_t, 11.0 * s, text_room * s, 6) };
         let texts_h = 17.0 + if lines.is_empty() { 0.0 } else { 2.0 + lines.len() as f32 * 15.0 };
         let rh = (texts_h + 24.0).max(64.0);
@@ -1934,7 +1953,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             rows
         };
         let pre = if matches!(r.ctl, Ctl::Arrange) { 230.0 } else if chip_rows > 0 { chip_rows as f32 * 38.0 + 6.0 } else if let Ctl::Gallery(src) = r.ctl { gallery_height(src) } else { 0.0 };
-        let (rh, ctl_mid) = (rh + pre, rh / 2.0);
+        let (rh, ctl_mid) = match &place { Some(pl) => (pl.top + pl.h, pl.top + pl.h / 2.0), None => (rh + pre, rh / 2.0) };
         let row_y = y;
         if in_view(row_y - 30.0, rh + 60.0) {
             // (rising in: 16 px up into place as it fades in, later the further down the page it is)
@@ -1944,6 +1963,15 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             let hov = st.hover.as_ref().is_some_and(|h| h.row() == Some(i)) || st.popup == Some(i);
             let hk = st.motion.to(id("rowh", rid), hov as u8 as f32, 160.0, OUT_CUBIC);
             // (a row just found by the search: a ring in the accent for a moment)
+            let hits_before = hits.len();
+            if let Some(pl) = &place {
+                // (a card's first line: its box, what it is; a line under it: its words before the control)
+                if pl.head {
+                    Painter::pill(&mut pm, px0 * s, y * s, pw * s, pl.card * s, 16.0 * s, container);
+                    p.text_k(&mut pm, r.title, (px0 + 16.0) * s, (y + pl.top + 11.0) * s, 13.0 * s, text, 5);
+                    p.text_k(&mut pm, r.desc, (px0 + 16.0) * s, (y + pl.top + 29.0) * s, 11.0 * s, sub, 0);
+                } else { p.text_k(&mut pm, pl.label, (slot_left - 72.0) * s, (y + ctl_mid) * s, 11.0 * s, sub, 0); }
+            } else {
             boxed(&mut pm, px0, y, pw, rh, 12.0, lerp(high, highest, 0.55 * hk), ow, oc, s);
             let bk = st.motion.to(id("rowb", rid), hov as u8 as f32, 260.0, OUT_BACK);
             bubble(p, &mut pm, r.icon, px0 + 31.0, y + ctl_mid, 38.0, 14.0, highest, text, s, -6.0 * bk, 1.0 + 0.1 * bk);
@@ -1967,6 +1995,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                 if changed { hits.push((bx, by, 32.0, 32.0, Hit::Revert(i))); if rh_ { tip = Some((bx + 16.0, by - 6.0)); } }
             }
             for (k, l) in lines.iter().enumerate() { p.text_k(&mut pm, l, (px0 + 62.0) * s, (t0 + 17.0 + 2.0 + 7.5 + k as f32 * 15.0) * s, 11.0 * s, if said.is_some() { danger } else { sub }, 0); }
+            }
             let cx = slot_left;
             let mid = y + ctl_mid;
             if let Some(act) = plus {
@@ -2088,7 +2117,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     if editing.is_some() { Painter::pill(&mut pm, (end + 1.0) * s, (mid - 8.0) * s, 1.5 * s, 16.0 * s, 0.0, accent); }
                     hits.push((vbx, mid - 16.0, vbw, 32.0, Hit::NumEdit(i)));
                     let (tx, tw_) = (cx, vbx - 8.0 - cx);
-                    let frac = if to > from { ((cur.clamp(from, to) - from) / (to - from)) as f32 } else { 0.0 };
+                    let end = crate::pages::slide_end(r.key).unwrap_or(to);
+                    let frac = if end > from { ((cur.clamp(from, end) - from) / (end - from)) as f32 } else { 0.0 };
                     let held = st.slide == Some(i);
                     let hx_goal = (tw_ * frac - 3.0).clamp(0.0, tw_ - 6.0);
                     let hx = if held { st.motion.set(id("numx", rid), hx_goal); hx_goal } else { st.motion.to(id("numx", rid), hx_goal, 180.0, OUT_CUBIC) };
@@ -2194,7 +2224,9 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     let hit = Hit::Act(i);
                     let k = st.motion.to(id("btnh", rid), (st.hover == Some(hit.clone())) as u8 as f32, 150.0, OUT_CUBIC);
                     let dn = st.motion.to(id("btnd", rid), (st.pressed == Some(hit.clone())) as u8 as f32, 160.0, OUT_CUBIC);
-                    button(p, &mut pm, cx, mid, ctl_w, label, "", highest, text, k, dn, s);
+                    let was = crate::prefs_order::btn(r.page, r.title);
+                    let (fill, ink) = if was.is_some_and(|b| b.4) { (accent, on_accent) } else { (highest, text) };
+                    button(p, &mut pm, cx, mid, ctl_w, was.map_or(label, |b| b.2), was.map_or("", |b| b.3), fill, ink, k, dn, s);
                     hits.push((cx, mid - 20.0, ctl_w, 40.0, hit));
                 }
                 // several buttons side by side (a profile's Switch, Update and delete)
@@ -2216,13 +2248,20 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     }
                 }
             }
-            hits.push((px0, y, pw, rh, Hit::Over(i)));
+            // (niri's own, shown but not to be changed: at half strength, answering nothing)
+            if place.as_ref().is_some_and(|pl| pl.dim) {
+                hits.truncate(hits_before);
+                if popup_at.is_some_and(|x| x.0 == i) { popup_at = None; }
+                let mut veil = container; veil.set_alpha(0.5);
+                Painter::pill(&mut pm, (slot_left - 76.0) * s, (y + ctl_mid - 20.0) * s, (ctl_w + 78.0) * s, 40.0 * s, 0.0, veil);
+            }
+            if place.is_none() { hits.push((px0, y, pw, rh, Hit::Over(i))); }
             if op < 0.999 {
                 if let Some(b) = &before { blend_back(&mut pm, b, (px0 - 4.0) * s, (y - 4.0) * s, (pw + 8.0) * s, (rh + 8.0) * s, op); }
                 if e < 0.999 { rising = true; }
             }
         } else { st.motion.to(id("rise", rid), 1.0, 0.0, OUT_CUBIC); }
-        y += rh + 8.0;
+        y += place.as_ref().map_or(rh + 8.0, |pl| pl.advance);
     }
     st.rising = rising;
     if rising { st.motion.moving = true; }

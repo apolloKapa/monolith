@@ -4,7 +4,7 @@
 
 pub static ORDER: &[(&str, &[&str])] = &[
     ("About", &["*Monolith ", "@about:pc", "@about:update", "Check automatically", "Check every", "Experimental features", "@about:exp", "Welcome tour", "Keybinds", "@small:Clean up", "…", "@about:recheck"]),
-    ("Animations", &["#The shell (menus, the bar, pop-ups)", "Animations", "Smooth sailing", "Speed", "#Windows (niri)", "Window animations", "Overall speed", "Ready-made sets"]),
+    ("Animations", &["#The shell (menus, the bar, pop-ups)", "~Point at the preview to play it", "@anim:preview", "Animations", "Smooth sailing", "=theme.animSpeed", "#Windows (niri)", "Window animations", "Overall speed", "Ready-made sets", "…"]),
     ("Appearance", &["Dark or light", "Apps follow dark or light", "Font", "@look:fontpreview", "Icons", "@look:icons", "Cursor", "@look:cursors"]),
     ("Apps", &["Apps in the launcher"]),
     ("BarLayout", &["Desktop mode is on", "#Style and place", "Position", "#When it shows", "When it shows", "#Size and spacing", "Space from the edge", "Border width", "Border's inside corners", "Frame outline", "Outline width", "Height", "Length", "Share of the screen", "Length in pixels", "At least this long", "#Look", "Bar opacity", "Modules on their own pills", "Space between modules", "Space between left, middle and right", "Screens with a bar", "Seconds", "Hours over minutes", "12-hour time", "Date", "Date layout", "Day of the week", "Switching animation", "Space between them", "Look", "Bars", "Width", "Height", "Gap between bars", "Grows from", "Bar ends", "How tall loud parts get", "Height when silent", "Movement", "Fade towards the edges", "Quiet bars are dimmer", "Colour", "Blend into", "Show with nothing playing", "What it hears", "System stats", "A click opens", "Now playing peek", "Volume number"]),
@@ -32,7 +32,7 @@ pub static ORDER: &[(&str, &[&str])] = &[
     ("SoundEffects", &["Sound effects", "Volume", "How they're played", "#Sound pack", "Use the style's sounds", "Your sounds folder", "A notification arriving", "Its sound", "Tone", "Your own sound", "Its volume", "Sound while fullscreen"]),
     ("Styles", &["##Style", "The shell's look", "@look:styles", "Roundness", "Wavy lines", "Continuous corners", "Corner smoothing", "##^Colours", "Where the colours come from", "Edit colours", "=look:themefilter", "@look:themes"]),
     ("SysMon", &["Clicking the bar's stats", "What the bar shows", "#Warnings", "Warn me", "Video memory over", "Memory over", "CPU hotter than", "GPU hotter than"]),
-    ("Wallpaper", &["Wallpaper folder", "Pick a wallpaper"]),
+    ("Wallpaper", &["@wall:now", "Wallpaper folder", "Pick a wallpaper", "…"]),
     ("WallPlaylist", &["Change the wallpaper by itself", "When", "Every", "From", "Order", "A different one on each screen", "Next wallpaper", "Add a time", "Favourites"]),
     ("Windows", &["Fades to", "Border width", "Gaps", "Borders", "Border width", "Focus ring", "Window corners", "Window animations", "#Alt+Tab", "Window switcher", "In the theme's look", "Preview size", "Show after", "Window switcher", "Preview size", "Show after"]),
     ("WorkspaceSwitch", &["Style", "Speed", "Feel"]),
@@ -113,3 +113,37 @@ pub fn ctl(page: &str, title: &str) -> Option<&'static (&'static str, &'static s
 
 /// Settings the old pages gave no default for: their row shows as changed whenever they're set at all.
 pub static NODEF: &[&str] = &["bar.clock.date", "bar.clock.dateLayout", "bar.clock.hour12", "bar.clock.seconds", "bar.clock.stackTime", "bar.clock.weekday", "bar.frameRadius", "bar.height", "bar.length", "bar.lengthMode", "bar.lengthPx", "bar.look", "bar.margin", "bar.minWidth", "bar.minis", "bar.opacity", "bar.pills", "bar.show", "bar.vis.colour", "bar.vis.colour2", "bar.vis.rest", "bar.vis.roundness", "bar.vis.scale", "bar.vis.smoothing", "capture.tools", "desktop.noBar", "desktop.sizes", "dock.show", "idle.actions", "idle.dimBefore", "idle.enabled", "idle.lockAfter", "idle.mediaPauses", "idle.screenOffAfter", "idle.suspendAfter", "launches", "nightlight.enabled", "nightlight.schedule", "nightlight.temp", "osd.y", "quick.drawKeys", "quick.tools", "search.hidden", "search.terminal", "software.appimages", "software.appimagesAuto", "theme.animations", "theme.mode", "theme.palette", "theme.panelOpacity", "theme.radius", "wallpaper.dir", "wallpaper.playlist", "weather.unit"];
+
+/// A row's one button as the old page had it: (page, title, its words, its icon, in the accent).
+pub static BTNS: &[(&str, &str, &str, &str, bool)] = &[
+    ("About", "Welcome tour", "Show it", "", false),
+    ("About", "Keybinds", "Open", "", false),
+    ("Apps", "Apps in the launcher", "Show all", "", false),
+    ("BarLayout", "Desktop mode is on", "Desktop mode", "arrow_forward", false),
+    ("BarLayout", "Screens with a bar", "Open", "", false),
+    ("Colours", "Dark or light apps", "Appearance", "", false),
+    ("Colours", "Reapply colours", "Refresh", "", false),
+    ("DesktopMode", "Remembered window sizes", "Forget them", "", false),
+    ("Desktop", "Desktop widgets", "Edit the desktop", "edit", true),
+    ("Dock", "Desktop mode is on", "Desktop mode", "arrow_forward", false),
+    ("Dock", "Edit the dock", "Edit", "edit", true),
+    ("Dock", "Pinned apps", "Reset", "", false),
+    ("Idle", "Arrange the lock screen", "Edit", "edit", true),
+    ("Idle", "Lock now", "Lock", "", false),
+    ("Idle", "Run a command when you're away", "Add", "add", false),
+    ("Notifications", "Try it", "Send", "send", false),
+    ("Profiles", "Back up to a file", "Back up…", "download", false),
+    ("Profiles", "Bring back from a file", "Open…", "folder_open", false),
+    ("QuickAccess", "All whiteboard keys", "Reset", "", false),
+    ("Search", "Forget what it learned", "Reset", "", false),
+    ("Search", "Hide apps from the launcher", "Open", "", false),
+    ("Software", "The AppImages window", "Open", "open_in_new", true),
+    ("SysMon", "What the bar shows", "Open", "", false),
+    ("Wallpaper", "Pick a wallpaper", "Open", "", true),
+    ("WallPlaylist", "Next wallpaper", "Next", "skip_next", false),
+    ("WallPlaylist", "Add a time", "Add", "add", true),
+    ("WallPlaylist", "Favourites", "Open picker", "", false),
+    ("Windows", "Window animations", "Open", "arrow_forward", false),
+];
+
+pub fn btn(page: &str, title: &str) -> Option<&'static (&'static str, &'static str, &'static str, &'static str, bool)> { BTNS.iter().find(|b| b.0 == page && b.1 == title) }

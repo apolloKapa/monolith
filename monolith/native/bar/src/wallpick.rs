@@ -82,8 +82,22 @@ pub fn worker(asks: Receiver<(usize, PathBuf)>, tx: Sender<(usize, Option<Pixmap
     });
 }
 
+/// the screen the picker is picking for (Settings → Wallpaper → a screen's Pick); none: every screen
+pub static AIM: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// one screen's own wallpaper ("" : the shared one again), as the shell's Wall.setFor
+pub fn set_for(screen: &str, path: &str) -> bool {
+    let mut all = crate::settings::get("wallpaper.screens");
+    if !all.is_object() { all = serde_json::json!({}); }
+    let key = screen.replace('.', "_");
+    if let Some(m) = all.as_object_mut() { if path.is_empty() { m.remove(&key); } else { m.insert(key, serde_json::Value::String(path.to_string())); } }
+    crate::settings::write("wallpaper.screens", all)
+}
+
 /// set as the wallpaper: wallpaper.path in the settings, everything else as it was
 pub fn set(p: &Path) -> bool {
+    let aim = AIM.lock().map(|mut a| std::mem::take(&mut *a)).unwrap_or_default();
+    if !aim.is_empty() { return set_for(&aim, &p.to_string_lossy()); }
     // (every screen: each one's own choice cleared, as the shell's Wall.set)
     crate::settings::write("wallpaper.path", serde_json::Value::String(p.to_string_lossy().to_string())) && crate::settings::write("wallpaper.screens", serde_json::json!({}))
 }

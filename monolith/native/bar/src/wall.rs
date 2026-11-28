@@ -15,6 +15,14 @@ fn settings() -> String { format!("{}/.config/monolith/next.json", std::env::var
 
 pub fn stamp() -> Option<SystemTime> { std::fs::metadata(settings()).ok()?.modified().ok() }
 
+/// a video or an animated picture (shown as "Live")
+pub fn is_live(p: &str) -> bool { let l = p.to_lowercase(); [".mp4", ".webm", ".mkv", ".mov", ".gif"].iter().any(|e| l.ends_with(e)) }
+/// the file to show for a wallpaper: itself, or the still the shell made of a video
+pub fn still_of(p: &str) -> String {
+    let l = p.to_lowercase();
+    if [".mp4", ".webm", ".mkv", ".mov"].iter().any(|e| l.ends_with(e)) { format!("{}/.cache/monolith/live-thumbs/{:x}.jpg", std::env::var("HOME").unwrap_or_default(), md5::compute(p.as_bytes())) } else { p.to_string() }
+}
+
 /// the picture for a monitor (by its name)
 pub fn path_for(output: &str) -> Option<PathBuf> {
     let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(settings()).ok()?).ok()?;

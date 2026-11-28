@@ -3028,6 +3028,7 @@ impl App {
     /// Settings: the Quickshell shell's, as a helper; without one, this shell's own few
     fn open_settings(&mut self, output: &wl_output::WlOutput, section: &str) {
         prefs::SCREENS.store(self.bars.len().max(1), std::sync::atomic::Ordering::Relaxed);
+        if let Ok(mut l) = pages::SCREENS.lock() { *l = self.bars.iter().map(|b| (b.name.clone(), b.wall.size.0, b.wall.size.1)).collect(); }
         self.close_hub(); self.close_launcher();
         self.show_settings(output, section);
     }
@@ -4387,6 +4388,7 @@ impl App {
     fn draw_settings(&mut self) {
         let _prof = prof::Span::new("draw_settings");
         prefs::SCREENS.store(self.bars.len().max(1), std::sync::atomic::Ordering::Relaxed);
+        if let Ok(mut l) = pages::SCREENS.lock() { *l = self.bars.iter().map(|b| (b.name.clone(), b.wall.size.0, b.wall.size.1)).collect(); }
         // (at most one frame at a time: asked again before it's shown, it's drawn once it is)
         if let Some(s) = self.settings_win.as_ref().filter(|h| h.p.configured).map(|h| h.p.layer.wl_surface().clone()) { if self.hold(&s) { return; } }
         updates::ABOUT_OPEN.store(self.settings_win.as_ref().is_some_and(|w| w.p.closing.is_none() && w.st.file() == "About"), std::sync::atomic::Ordering::Relaxed);
@@ -4548,6 +4550,22 @@ impl App {
                 return;
             }
             // (a ready-made set of niri's animations: each one set, or back to niri's own)
+            // (one of niri's animations changed from its card: shown at once, written a moment after the last change)
+            prefs::Do::Write(key, value) if key.starts_with("anim:") && key != "anim:preset" => {
+                let Some(w) = &mut self.settings_win else { return };
+                if let Some((name, val)) = pages::anim_change(key, &value, &w.st.niri) {
+                    match &val { Some(v) => { w.st.niri.insert(format!("animations|{name}"), serde_json::Value::String(v.clone())); } None => { w.st.niri.remove(&format!("animations|{name}")); } }
+                    if let Ok(mut l) = pages::ANIM_PENDING.lock() { l.retain(|x| x.0 != name); l.push((name, val)); }
+                    let generation = pages::ANIM_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(350)), move |_, _, _app: &mut App| {
+                        if pages::ANIM_GEN.load(std::sync::atomic::Ordering::Relaxed) == generation { std::thread::spawn(pages::anim_flush); }
+                        TimeoutAction::Drop
+                    });
+                    w.st.rows = prefs::rows_of(&w.st.v, &w.st.niri, w.st.file());
+                }
+                self.draw_settings();
+                return;
+            }
             prefs::Do::Write("anim:preset", value) => {
                 if let (Some(set), Some(d)) = (prefs::ANIM_PRESETS.iter().find(|(n, _)| Some(*n) == value.as_str()), makepal::shell_dir()) {
                     let nd = format!("{}/niri", std::env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| format!("{}/.config", std::env::var("HOME").unwrap_or_default())));
@@ -4865,7 +4883,9 @@ impl App {
                         self.close_settings();
                         return;
                     }
-                    "wallpaper.pick" => { self.close_settings(); if let Some(o) = out { self.toggle_picker(&o); } return; }
+                    "wallpaper.pick" => { if let Ok(mut a) = wallpick::AIM.lock() { a.clear(); } self.close_settings(); if let Some(o) = out { self.toggle_picker(&o); } return; }
+                    a if a.starts_with("wall.pick:") => { if let Ok(mut aim) = wallpick::AIM.lock() { *aim = a[10..].to_string(); } self.close_settings(); if let Some(o) = out { self.toggle_picker(&o); } return; }
+                    a if a.starts_with("wall.shared:") => { wallpick::set_for(&a[12..], ""); }
                     "wallpaper.next" => { let sc: Vec<String> = self.bars.iter().map(|b| b.name.clone()).collect(); self.playlist.next_now(&sc); }
                     "lock" => { self.close_settings(); self.lock_now(); return; }
                     "location.ip" => { self.find_place(None); }

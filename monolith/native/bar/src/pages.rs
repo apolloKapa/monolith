@@ -22,6 +22,14 @@ fn style_name() -> String { crate::draw::style_value("name").as_str().unwrap_or(
 fn liquid() -> bool { crate::draw::style_value("id").as_str() == Some("liquid") }
 fn cyber() -> bool { !crate::draw::look().fx.is_empty() }
 
+/// a row's description from what it's set to now (rows whose value isn't in the settings file)
+pub fn desc_of(key: &str, val: &Value) -> Option<String> {
+    match key {
+        "anim:preset" => Some(match val.as_str().unwrap_or("") { "monolith" => "Monolith's: quick and calm", "snappy" => "Snappy: short and fast", "smooth" => "Smooth: slower and gliding", "bouncy" => "Bouncy: things overshoot a little and settle", "niri" => "niri's own defaults", _ => "Yours: changed one by one below" }.into()),
+        _ => None,
+    }
+}
+
 /// a row's description when it says how things are now (else the row's own words)
 pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
     let transparent = liquid() || on(v, "theme.transparency", true);
@@ -38,6 +46,8 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
         ("Appearance", "Font") => format!("Used everywhere in the shell{}. + adds fonts from files", if word(v, "theme.font", "").is_empty() { format!(" (the style's own, {})", crate::draw::style_value("font").as_str().unwrap_or("JetBrains Mono")) } else { String::new() }),
         ("Appearance", "Icons") => { let now = themes_now().icon_theme; format!("The icon pack apps and the shell use{}. The shell restarts for a moment to load a new one. + adds one from a folder", if now.is_empty() { String::new() } else { format!(" (now {now})") }) }
         ("Appearance", "Cursor") => { let now = themes_now().cursor_theme; format!("Theme and size, for {} and apps{}. + adds one from a folder", if crate::hypr::here() { "Hyprland" } else { "niri" }, if now.is_empty() { String::new() } else { format!(" (now {now})") }) }
+        ("Animations", "Speed") => { let x = num(v, "theme.animSpeed", 1.0); if (x - 1.0).abs() < 1e-9 { "1 × is normal. Higher is faster, lower is slower".into() } else { format!("Animations take {} × as long as normal ({})", times(x), if x > 1.0 { "faster" } else { "slower" }) } }
+        ("Wallpaper", "Pick a wallpaper") => format!("{} pictures and videos, for every screen", crate::wallpick::list().len()),
         ("Styles", "The shell's look") => format!("Shapes, outlines, shadows and type, with colours to match. Now {}. You can still pick other colours below", style_name()),
         ("Styles", "Where the colours come from") => {
             let pal = palette_name(v);
@@ -350,6 +360,164 @@ fn theme_cards(p: &mut Painter, pm: Option<&mut PixmapMut>, cursors: bool, x: f3
     list.len().div_ceil(2) as f32 * 104.0 - 8.0
 }
 
+// ── Animations (Animations.qml) ──
+
+/// niri's window animations: (its name in niri's config, what it's called, what it is, niri's own)
+pub const ANIMS: &[(&str, &str, &str, &str)] = &[
+    ("window-open", "Window opening", "A new window appearing", "{ duration-ms 150; curve \"ease-out-expo\"; }"),
+    ("window-close", "Window closing", "A window going away", "{ duration-ms 150; curve \"ease-out-quad\"; }"),
+    ("window-movement", "Windows moving", "Windows sliding to their new places (one closed, moved or added)", "{ spring damping-ratio=1.0 stiffness=800 epsilon=0.0001; }"),
+    ("window-resize", "Window resizing", "A window growing or shrinking", "{ spring damping-ratio=1.0 stiffness=800 epsilon=0.0001; }"),
+    ("horizontal-view-movement", "Scrolling the windows", "The row of windows sliding left and right", "{ spring damping-ratio=1.0 stiffness=800 epsilon=0.0001; }"),
+    ("overview-open-close", "Overview", "The overview zooming out and back in", "{ spring damping-ratio=1.0 stiffness=800 epsilon=0.0001; }"),
+    ("recent-windows-close", "Recent windows switcher", "niri's window switcher closing", "{ spring damping-ratio=1.0 stiffness=800 epsilon=0.001; }"),
+    ("screenshot-ui-open", "niri's screenshot screen", "niri's own screenshot tool opening", "{ duration-ms 200; curve \"ease-out-quad\"; }"),
+    ("config-notification-open-close", "Config notice", "The note niri shows when its config has an error", "{ spring damping-ratio=0.6 stiffness=1000 epsilon=0.001; }"),
+    ("exit-confirmation-open-close", "Quit dialog", "niri's \"really quit?\" dialog", "{ spring damping-ratio=0.6 stiffness=500 epsilon=0.01; }"),
+];
+
+/// one animation as niri's config has it: "default" (not set), "off", "spring" or "timed", and its numbers
+#[derive(Clone, Debug)]
+pub struct Anim { pub mode: &'static str, pub damping: f64, pub stiffness: f64, pub epsilon: f64, pub ms: f64, pub curve: String }
+
+fn after<'a>(t: &'a str, key: &str) -> Option<&'a str> { t.find(key).map(|i| t[i + key.len()..].trim_start()) }
+fn lead_num(t: &str) -> Option<f64> { let e = t.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(t.len()); t[..e].parse().ok() }
+pub fn anim_of(name: &str, niri: &serde_json::Map<String, Value>) -> Anim {
+    let def = ANIMS.iter().find(|a| a.0 == name).map_or("", |a| a.3);
+    let have = niri.get(&format!("animations|{name}")).filter(|x| !x.is_null()).map(|x| x.as_str().map(String::from).unwrap_or_else(|| x.to_string()));
+    let raw = have.clone().unwrap_or_else(|| def.to_string());
+    let mut o = Anim { mode: if have.is_some() { "" } else { "default" }, damping: 1.0, stiffness: 800.0, epsilon: 0.0001, ms: 150.0, curve: "ease-out-quad".into() };
+    if raw.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == "off") { if o.mode.is_empty() { o.mode = "off"; } return o; }
+    if let Some(sp) = after(&raw, "spring") {
+        if o.mode.is_empty() { o.mode = "spring"; }
+        if let Some(d) = after(sp, "damping-ratio=").and_then(lead_num) { o.damping = d; }
+        if let Some(x) = after(sp, "stiffness=").and_then(lead_num) { o.stiffness = x; }
+        if let Some(e) = after(sp, "epsilon=").and_then(lead_num) { o.epsilon = e; }
+        return o;
+    }
+    if o.mode.is_empty() { o.mode = "timed"; }
+    if let Some(m) = after(&raw, "duration-ms").and_then(lead_num) { o.ms = m; }
+    if let Some(c) = after(&raw, "curve").and_then(|t| t.strip_prefix('"')).and_then(|t| t.split('"').next()) { o.curve = c.to_string(); }
+    o
+}
+fn anim_springy(name: &str, a: &Anim) -> bool { a.mode == "spring" || (a.mode == "default" && ANIMS.iter().any(|x| x.0 == name && x.3.contains("spring"))) }
+fn anim_text(o: &Anim) -> String {
+    let eps = { let t = format!("{}", o.epsilon); t };
+    match o.mode { "off" => "{ off; }".into(), "spring" => format!("{{ spring damping-ratio={:.2} stiffness={} epsilon={eps}; }}", o.damping, o.stiffness.round() as i64), _ => format!("{{ duration-ms {}; curve \"{}\"; }}", o.ms.round() as i64, o.curve) }
+}
+/// a card's rows: which kind and which part ("anim:<name>:<part>")
+fn anim_key(key: &str) -> Option<(&str, &str)> { let rest = key.strip_prefix("anim:")?; if rest == "preset" { return None; } rest.split_once(':') }
+pub fn anim_value(key: &str, niri: &serde_json::Map<String, Value>) -> Option<Value> {
+    let (name, part) = anim_key(key)?;
+    let a = anim_of(name, niri);
+    Some(match part { "mode" => Value::String(a.mode.into()), "stiffness" => a.stiffness.into(), "damping" => (((1.0 - a.damping) * 100.0).round()).into(), "ms" => a.ms.into(), _ => Value::String(a.curve) })
+}
+/// what a change to one of a card's controls makes of the animation: (its name, its new value; None: niri's own again)
+pub fn anim_change(key: &str, value: &Value, niri: &serde_json::Map<String, Value>) -> Option<(String, Option<String>)> {
+    let (name, part) = anim_key(key)?;
+    let mut a = anim_of(name, niri);
+    if part == "mode" {
+        let m = value.as_str()?;
+        if m == "default" { return Some((name.to_string(), None)); }
+        a.mode = match m { "spring" => "spring", "timed" => "timed", _ => "off" };
+    } else {
+        if a.mode == "default" { a.mode = if anim_springy(name, &a) { "spring" } else { "timed" }; }
+        match part { "stiffness" => a.stiffness = value.as_f64()?, "damping" => a.damping = 1.0 - value.as_f64()? / 100.0, "ms" => a.ms = value.as_f64()?, "curve" => a.curve = value.as_str()?.to_string(), _ => return None }
+    }
+    Some((name.to_string(), Some(anim_text(&a))))
+}
+/// changes waiting to go into niri's config (written a moment after the last one, as the page did)
+pub static ANIM_PENDING: std::sync::Mutex<Vec<(String, Option<String>)>> = std::sync::Mutex::new(Vec::new());
+pub static ANIM_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub fn anim_flush() {
+    let list = ANIM_PENDING.lock().map(|mut l| std::mem::take(&mut *l)).unwrap_or_default();
+    let Some(d) = crate::helper::shell_dir() else { return };
+    let nd = format!("{}/niri", std::env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| format!("{}/.config", std::env::var("HOME").unwrap_or_default())));
+    for (name, val) in list {
+        let mut c = std::process::Command::new("python3");
+        c.arg(d.join("scripts/niri_conf.py"));
+        match &val { Some(v) => { c.args(["set", &nd, "animations", &name, v]); } None => { c.args(["unset", &nd, "animations", &name]); } }
+        let _ = c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+    }
+}
+
+/// the cards' rows: each animation's kind, then its numbers (the ones that apply are kept: `keep`)
+pub fn anim_rows() -> Vec<&'static crate::prefs::Row> {
+    use crate::prefs::{intern, intern_row, Ctl, Lit, Row, Show};
+    const ON: Show = Show::All(&[Show::Niri, Show::NiriLacks("animations|off")]);
+    let mut out = Vec::new();
+    for (name, title, what, _) in ANIMS {
+        let k = |part: &str| intern(&format!("anim:{name}:{part}"));
+        out.push(intern_row(Row { page: "Animations", key: k("mode"), def: Lit::Null, icon: "", title, desc: what, ctl: Ctl::Choice(&[(Lit::S("default"), "niri's own"), (Lit::S("spring"), "Spring"), (Lit::S("timed"), "Timed"), (Lit::S("off"), "Off")]), show: ON }));
+        out.push(intern_row(Row { page: "Animations", key: k("stiffness"), def: Lit::Null, icon: "", title: "Speed", desc: "", ctl: Ctl::Number { from: 50.0, to: 5000.0, step: 10.0, scale: 1.0, unit: "", zero: "" }, show: ON }));
+        out.push(intern_row(Row { page: "Animations", key: k("damping"), def: Lit::Null, icon: "", title: "Bounce", desc: "", ctl: Ctl::Number { from: 0.0, to: 90.0, step: 1.0, scale: 1.0, unit: "%", zero: "" }, show: ON }));
+        out.push(intern_row(Row { page: "Animations", key: k("ms"), def: Lit::Null, icon: "", title: "Length", desc: "", ctl: Ctl::Number { from: 10.0, to: 3000.0, step: 10.0, scale: 1.0, unit: "ms", zero: "" }, show: ON }));
+        out.push(intern_row(Row { page: "Animations", key: k("curve"), def: Lit::Null, icon: "", title: "Curve", desc: "", ctl: Ctl::Choice(&[(Lit::S("ease-out-expo"), "Fast, then gentle"), (Lit::S("ease-out-cubic"), "Smooth"), (Lit::S("ease-out-quad"), "Soft"), (Lit::S("linear"), "Even")]), show: ON }));
+    }
+    out
+}
+/// a row that only shows for how things are in niri's config (a spring's numbers, a timed one's)
+pub fn keep(key: &str, niri: &serde_json::Map<String, Value>) -> bool {
+    let Some((name, part)) = anim_key(key) else { return true };
+    let a = anim_of(name, niri);
+    match part { "mode" => true, "stiffness" | "damping" => anim_springy(name, &a), _ => a.mode != "off" && !anim_springy(name, &a) }
+}
+
+/// a row laid out by hand inside a card (not a row of its own): where its control goes
+pub struct Place {
+    /// the card's first line (its box and words are drawn with it); else a line under it
+    pub head: bool,
+    /// the control: from the page's left edge, how wide; the line's height and how far down the next row starts
+    pub x: f32, pub w: f32, pub h: f32, pub top: f32, pub advance: f32,
+    /// the whole card's height (a head's)
+    pub card: f32,
+    /// its words before the control (a line under the head)
+    pub label: &'static str,
+    /// shown but not to be changed (niri's own): at half strength
+    pub dim: bool,
+}
+pub fn place(key: &str, niri: &serde_json::Map<String, Value>, pw: f32) -> Option<Place> {
+    let (name, part) = anim_key(key)?;
+    let a = anim_of(name, niri);
+    let sub = a.mode != "off";
+    let dim = a.mode == "default";
+    let line = pw - 32.0;
+    Some(match part {
+        "mode" => Place { head: true, x: pw - 16.0 - 220.0, w: 220.0, h: 40.0, top: 12.0, advance: if sub { 60.0 } else { 72.0 }, card: if sub { 108.0 } else { 64.0 }, label: "", dim: false },
+        "stiffness" | "ms" => { let w = if part == "ms" { line - 120.0 - 36.0 - 220.0 } else { (line - 120.0 - 36.0) / 2.0 }; Place { head: false, x: 16.0 + 72.0, w, h: 36.0, top: 0.0, advance: 0.0, card: 0.0, label: if part == "ms" { "Length" } else { "Speed" }, dim } }
+        _ => { let w = if part == "curve" { 220.0 } else { (line - 120.0 - 36.0) / 2.0 }; Place { head: false, x: pw - 16.0 - w, w, h: 36.0, top: 0.0, advance: 56.0, card: 0.0, label: if part == "curve" { "Curve" } else { "Bounce" }, dim } }
+    })
+}
+/// a slider that reaches only part of its range (the rest by typing): where it ends
+pub fn slide_end(key: &str) -> Option<f64> {
+    match key { "niri-speed:animations" => Some(5.0), "niri:cursor|xcursor-size" => Some(96.0), _ => match anim_key(key) { Some((_, "stiffness")) => Some(2500.0), Some((_, "ms")) => Some(1000.0), _ => None } }
+}
+
+// ── Wallpaper (Wallpaper.qml) ──
+
+/// the screens: (name, width, height), set by the shell as it draws Settings
+pub static SCREENS: std::sync::Mutex<Vec<(String, u32, u32)>> = std::sync::Mutex::new(Vec::new());
+pub fn screens() -> Vec<(String, u32, u32)> { SCREENS.lock().map(|s| s.clone()).unwrap_or_default() }
+
+/// a picture cropped to fill `w` x `h`: made on a thread the first time (None until it's there),
+/// the last few kept
+fn picture(path: &str, w: u32, h: u32) -> Option<tiny_skia::Pixmap> {
+    type Key = (String, u32, u32);
+    static PICS: std::sync::Mutex<Vec<(Key, Option<Option<tiny_skia::Pixmap>>)>> = std::sync::Mutex::new(Vec::new());
+    let key: Key = (path.to_string(), w, h);
+    let mut c = PICS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(x) = c.iter().find(|x| x.0 == key) { return x.1.clone().flatten(); }
+    if c.len() >= 4 { c.remove(0); }
+    c.push((key.clone(), None));
+    drop(c);
+    std::thread::spawn(move || {
+        let pic = crate::wall::render(&std::path::PathBuf::from(&key.0), key.1, key.2).and_then(|px| tiny_skia::Pixmap::from_vec(px, tiny_skia::IntSize::from_wh(key.1, key.2)?));
+        if let Ok(mut c) = PICS.lock() { if let Some(x) = c.iter_mut().find(|x| x.0 == key) { x.1 = Some(pic); } }
+        redraw();
+    });
+    None
+}
+
 // ── Style & colours (Styles.qml) ──
 
 /// what's typed in "Find a colour theme"
@@ -399,7 +567,8 @@ fn theme_list() -> Vec<(String, String, Value, Value)> {
     L.with(|l| l.borrow_mut().get_or_insert_with(|| {
         let Some(dir) = crate::helper::shell_dir() else { return Vec::new() };
         let mut names: Vec<String> = std::fs::read_dir(dir.join("themes")).into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.strip_suffix(".json").map(String::from)).filter(|n| n != "Matugen").collect();
-        names.sort();
+        // (as the shell listed them: by name, capitals and small letters together)
+        names.sort_by_key(|n| n.to_lowercase());
         names.into_iter().filter_map(|n| {
             let d: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("themes").join(format!("{n}.json"))).ok()?).ok()?;
             Some((n, d["desc"].as_str().unwrap_or("").to_string(), d["colors"].clone(), d["apps"].clone()))
@@ -558,6 +727,81 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                 p.text_k(pm, "Settings  ·  21:47  ·  Wi-Fi on  ·  0123456789  ·  Àéîõü", (x + 18.0) * s, (y + 81.0) * s, 15.0 * s, sub, 0);
             }
             return Some(104.0);
+        }
+        // the shell's speed, shown: a pill that glides along its track while the pointer's on it
+        "anim:preview" => {
+            use std::cell::Cell;
+            thread_local! { static SINCE: Cell<Option<std::time::Instant>> = const { Cell::new(None) }; }
+            let hit = Hit::Set("noop", "preview");
+            let hov = st.hover.as_ref() == Some(&hit);
+            let anim_on = on(&st.v, "theme.animations", true);
+            let speed = num(&st.v, "theme.animSpeed", 1.0).max(0.05) as f32;
+            let (pad, pw_, far) = (12.0, 104.0, w - 104.0 - 12.0);
+            let (mut px, mut sc) = (pad, 1.0f32);
+            if !anim_on { px = (w - pw_) / 2.0; SINCE.with(|c| c.set(None)); }
+            else if hov {
+                let t0 = SINCE.with(|c| { if c.get().is_none() { c.set(Some(std::time::Instant::now())); } c.get().unwrap() });
+                let (go, up, down, wait) = (700.0 / speed, 120.0 / speed, 320.0 / speed, 450.0);
+                let half = go + up + down + wait;
+                let t = t0.elapsed().as_secs_f32() * 1000.0 % (2.0 * half);
+                let (t1, back) = if t < half { (t, false) } else { (t - half, true) };
+                let k = if t1 < go { crate::draw::curve(crate::draw::ENTER, t1 / go) } else { 1.0 };
+                px = if back { far + (pad - far) * k } else { pad + (far - pad) * k };
+                sc = if t1 < go { 1.0 } else if t1 < go + up { 1.0 + 0.1 * ((t1 - go) / up) } else if t1 < go + up + down { 1.1 - 0.1 * crate::draw::curve(crate::draw::SPRING, (t1 - go - up) / down) } else { 1.0 };
+                st.motion.moving = true;
+            } else { SINCE.with(|c| c.set(None)); }
+            if let Some(pm) = pm {
+                let (container, _, highest, text, _, accent) = tones(p);
+                let (ow, oc) = crate::draw::outline(text, accent);
+                crate::prefs::boxed(pm, x, y, w, 72.0, 16.0, container, ow, oc, s);
+                Painter::pill(pm, (x + pad) * s, (y + 33.0) * s, (w - 2.0 * pad) * s, 6.0 * s, 3.0 * s, highest);
+                if anim_on { Painter::pill(pm, (x + pad) * s, (y + 33.0) * s, (px + pw_ / 2.0 - pad).max(0.0) * s, 6.0 * s, 3.0 * s, fade(accent, 0.35)); }
+                let (bw, bh) = (pw_ * sc, 44.0 * sc);
+                Painter::pill(pm, (x + px + (pw_ - bw) / 2.0) * s, (y + 36.0 - bh / 2.0) * s, bw * s, bh * s, 10.0 * s, accent);
+                let label = if anim_on { format!("{:.2} ×", speed) } else { "off".to_string() };
+                let on_accent = p.colors.m("on_primary", (0, 0, 0), 1.0);
+                let tw = p.width_k(&label, 13.0 * s, 5) / s;
+                p.text_k(pm, &label, (x + px + (pw_ - tw) / 2.0) * s, (y + 36.0) * s, 13.0 * s, on_accent, 5);
+            }
+            hits.push((x, y, w, 72.0, hit));
+            return Some(72.0);
+        }
+        // the wallpaper as it is now, with its name; a click opens the picker
+        "wall:now" => {
+            let h = (w * 9.0 / 16.0 * 0.62).round();
+            if let Some(pm) = pm {
+                let (container, _, _, text, _, _) = tones(p);
+                Painter::pill(pm, x * s, y * s, w * s, h * s, 16.0 * s, container);
+                let path = word(&st.v, "wallpaper.path", "");
+                let shown = crate::wall::still_of(&path);
+                if let Some(pic) = picture(&shown, (w * s).round() as u32, (h * s).round() as u32) {
+                    // (inside the card's corners)
+                    let r = (16.0 * s).min(h * s / 2.0);
+                    let (x0, y0, w0, h0) = ((x * s).round(), (y * s).round(), pic.width() as f32, pic.height() as f32);
+                    let k = 0.5523 * r;
+                    let mut pb = tiny_skia::PathBuilder::new();
+                    pb.move_to(x0 + r, y0); pb.line_to(x0 + w0 - r, y0); pb.cubic_to(x0 + w0 - r + k, y0, x0 + w0, y0 + r - k, x0 + w0, y0 + r);
+                    pb.line_to(x0 + w0, y0 + h0 - r); pb.cubic_to(x0 + w0, y0 + h0 - r + k, x0 + w0 - r + k, y0 + h0, x0 + w0 - r, y0 + h0);
+                    pb.line_to(x0 + r, y0 + h0); pb.cubic_to(x0 + r - k, y0 + h0, x0, y0 + h0 - r + k, x0, y0 + h0 - r);
+                    pb.line_to(x0, y0 + r); pb.cubic_to(x0, y0 + r - k, x0 + r - k, y0, x0 + r, y0); pb.close();
+                    if let Some(path) = pb.finish() {
+                        let mut paint = tiny_skia::Paint::default();
+                        paint.anti_alias = true;
+                        paint.shader = tiny_skia::Pattern::new(pic.as_ref(), tiny_skia::SpreadMode::Pad, tiny_skia::FilterQuality::Nearest, 1.0, tiny_skia::Transform::from_translate(x0, y0));
+                        pm.fill_path(&path, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
+                    }
+                }
+                let name = path.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("No wallpaper").to_string();
+                let live = crate::wall::is_live(&path);
+                let mut label = format!("{}{name}", if live { "Live · " } else { "" });
+                let room = (w - 44.0) * s;
+                if p.width(&label, 11.0 * s) > room { while !label.is_empty() && p.width(&format!("{label}…"), 11.0 * s) > room { label.pop(); } label.push('…'); }
+                let lw = p.width(&label, 11.0 * s) / s + 20.0;
+                Painter::pill(pm, (x + 12.0) * s, (y + h - 12.0 - 28.0) * s, lw * s, 28.0 * s, 14.0 * s, fade(p.colors.frame(), 0.85));
+                p.text_k(pm, &label, (x + 22.0) * s, (y + h - 12.0 - 14.0) * s, 11.0 * s, text, 0);
+            }
+            hits.push((x, y, w, h, Hit::Set("act", "wallpaper.pick")));
+            return Some(h);
         }
         "look:styles" => return Some(style_cards(p, pm, x, y, w, s, st, hits)),
         "look:themes" => return Some(theme_cards_all(p, pm, x, y, w, s, st, hits)),
