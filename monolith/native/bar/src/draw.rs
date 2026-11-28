@@ -17,8 +17,12 @@ pub fn c(r: u8, g: u8, b: u8, a: u8) -> Color { Color::from_rgba8(b, g, r, a) }
 pub struct Painter {
     font: Option<Font>,
     icons: Option<Font>,
-    /// Noto Emoji (its one-colour outlines: fontdue draws no colour emoji, and one colour suits)
+    /// Noto Emoji (its one-colour outlines: where there's no colour picture of one)
     emoji: Option<Font>,
+    /// Noto Color Emoji's file (its pictures, PNGs in its tables: drawn in colour, as the shell's)
+    color_emoji: Option<Vec<u8>>,
+    /// each colour emoji at a size, scaled once: its picture, where it sits from the pen, its advance
+    emoji_pics: HashMap<(char, u32), Option<(tiny_skia::Pixmap, f32, f32, f32)>>,
     /// the text font's heaviest weight (the shell's Font.Black / Bold text)
     bold: Option<Font>,
     /// the text font's semi-bold (the shell's "strong" labels)
@@ -46,6 +50,12 @@ fn font_file(family: &str) -> Option<String> {
 }
 
 /// Noto Emoji's one-colour file (fontconfig's pick for the name is the colour one)
+/// Noto Color Emoji's file
+fn color_emoji_file() -> Option<String> {
+    let out = std::process::Command::new("fc-list").args(["Noto Color Emoji", "file"]).output().ok()?;
+    String::from_utf8_lossy(&out.stdout).lines().map(|l| l.trim().trim_end_matches(':').to_string()).find(|f| !f.is_empty())
+}
+
 fn emoji_file() -> Option<String> {
     let out = std::process::Command::new("fc-list").args(["Noto Emoji", "file"]).output().ok()?;
     let files: Vec<String> = String::from_utf8_lossy(&out.stdout).lines().map(|l| l.trim().trim_end_matches(':').to_string()).filter(|f| !f.contains("Color")).collect();
@@ -73,6 +83,8 @@ impl Painter {
             font: font_file(&format!("{}:weight=medium", shell_font())).and_then(|p| load(&p)),
             icons,
             emoji: None,
+            color_emoji: None,
+            emoji_pics: HashMap::new(),
             bold: font_file(&format!("{}:weight=black", shell_font())).and_then(|p| load(&p)),
             nerd: None,
             nerd_metrics: None,
@@ -88,7 +100,49 @@ impl Painter {
     /// the emoji font, loaded for the emoji list only (all its outlines are ~20 MB) and let go after
     pub fn emoji_font(&mut self, on: bool) {
         if on && self.emoji.is_none() { self.emoji = emoji_file().and_then(|p| load(&p)); }
+        if on && self.color_emoji.is_none() { self.color_emoji = color_emoji_file().and_then(|p| std::fs::read(p).ok()); }
         if !on && self.emoji.is_some() { self.emoji = None; self.glyphs.retain(|k, _| k.2 != 2); }
+        if !on && self.color_emoji.is_some() { self.color_emoji = None; self.emoji_pics.clear(); }
+    }
+
+    /// an emoji's colour picture at `px` (scaled from the font's PNG once, then kept): the picture,
+    /// its left and top from the pen and the baseline, and how far the pen moves on
+    fn emoji_pic(&mut self, ch: char, px: f32) -> Option<&(tiny_skia::Pixmap, f32, f32, f32)> {
+        let key = (ch, (px * 4.0) as u32);
+        if !self.emoji_pics.contains_key(&key) {
+            let made = self.color_emoji.as_ref().and_then(|bytes| {
+                let face = ttf_parser::Face::parse(bytes, 0).ok()?;
+                let gid = face.glyph_index(ch)?;
+                let img = face.glyph_raster_image(gid, (px * 2.0).max(16.0) as u16)?;
+                if img.format != ttf_parser::RasterImageFormat::PNG { return None; }
+                // (Noto's pictures are palette PNGs: expanded to full colour, 8 bits)
+                let mut dec = png::Decoder::new(std::io::Cursor::new(img.data));
+                dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+                let mut r = dec.read_info().ok()?;
+                let mut buf = vec![0u8; r.output_buffer_size()?];
+                let info = r.next_frame(&mut buf).ok()?;
+                let (w, h) = (info.width, info.height);
+                // (to the canvases' order, blue first, and premultiplied)
+                let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+                match info.color_type {
+                    png::ColorType::Rgba => for c in buf[..(w * h * 4) as usize].chunks_exact(4) { let a = c[3] as u32; rgba.extend_from_slice(&[(c[2] as u32 * a / 255) as u8, (c[1] as u32 * a / 255) as u8, (c[0] as u32 * a / 255) as u8, c[3]]); },
+                    png::ColorType::Rgb => for c in buf[..(w * h * 3) as usize].chunks_exact(3) { rgba.extend_from_slice(&[c[2], c[1], c[0], 255]); },
+                    png::ColorType::GrayscaleAlpha => for c in buf[..(w * h * 2) as usize].chunks_exact(2) { let v = (c[0] as u32 * c[1] as u32 / 255) as u8; rgba.extend_from_slice(&[v, v, v, c[1]]); },
+                    png::ColorType::Grayscale => for c in buf[..(w * h) as usize].iter() { rgba.extend_from_slice(&[*c, *c, *c, 255]); },
+                    _ => return None,
+                }
+                let src = tiny_skia::Pixmap::from_vec(rgba, tiny_skia::IntSize::from_wh(w, h)?)?;
+                // (the strike's pixels per em to ours)
+                let k = px / img.pixels_per_em.max(1) as f32;
+                let (sw, sh) = (((w as f32) * k).round().max(1.0) as u32, ((h as f32) * k).round().max(1.0) as u32);
+                let mut out = tiny_skia::Pixmap::new(sw, sh)?;
+                out.draw_pixmap(0, 0, src.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bicubic, ..Default::default() }, tiny_skia::Transform::from_scale(sw as f32 / w as f32, sh as f32 / h as f32), None);
+                let adv = face.glyph_hor_advance(gid).map_or(sw as f32, |a| a as f32 * px / face.units_per_em() as f32);
+                Some((out, img.x as f32 * k, (img.y as f32 + h as f32) * k, adv))
+            });
+            self.emoji_pics.insert(key, made);
+        }
+        self.emoji_pics.get(&key).and_then(|x| x.as_ref())
     }
 
     /// a glyph of the text font (0), the icon font (1) or the emoji font (2)
@@ -199,6 +253,14 @@ impl Painter {
         let (w, h) = (pm.width() as i32, pm.height() as i32);
         let cp = col.premultiply().to_color_u8();
         for ch in s.chars() {
+            // (an emoji in colour, from its picture, where the font has one)
+            if k == 2 && self.color_emoji.is_some() {
+                if let Some((pic, left, top, adv)) = self.emoji_pic(ch, px).map(|(p, l, t, a)| (p.clone(), *l, *t, *a)) {
+                    pm.draw_pixmap((x + left).round() as i32, (base - top).round() as i32, pic.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+                    x += adv;
+                    continue;
+                }
+            }
             let Some((m, bmp)) = self.glyph_k(ch, px, k).map(|(m, b)| (*m, b.clone())) else { continue };
             let gx = (x + m.xmin as f32).round() as i32;
             let gy = (base - m.height as f32 - m.ymin as f32).round() as i32;

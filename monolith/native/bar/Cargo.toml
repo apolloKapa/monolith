@@ -16,6 +16,9 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop", "xkbcommon"] }
 tiny-skia = "0.12.0"
+# (the colour emojis: Noto Color Emoji's pictures, read from its tables and decoded)
+ttf-parser = "0.25"
+png = "0.18"
 wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
 wayland-client = "0.31.15"
 wayland-backend = "0.3.17"
