@@ -593,7 +593,9 @@ struct QuickBar { layer: LayerSurface, pool: SlotPool, scale: i32, size: (u32, u
     /// switching tools: the one being left and when, and the highlight's place on the rail (gliding)
     shown_tool: usize, leaving: Option<(usize, Instant)>, sel: draw::Tween,
     /// the drawing pad held: the pad's (or the size slider's) box in the surface
-    draw_drag: Option<(f32, f32, f32, f32, bool)> }
+    draw_drag: Option<(f32, f32, f32, f32, bool)>,
+    /// the screen it's on (logical), and the open tool's size gliding to what's picked (normal, Bigger, Fullscreen)
+    screen: (f32, f32), cw: draw::Tween, ch: draw::Tween }
 
 struct Popups {
     output: wl_output::WlOutput,
@@ -6776,7 +6778,8 @@ impl App {
         shown.go(1.0, self.quick_spec.slide_s(), draw::SPRING);
         self.quick[qi].bar = Some(QuickBar { layer, pool, scale, size: (0, 0), configured: false, edge: edge.to_string(), pos, shown, open: draw::Tween::at(0.0), expanded: full, pinned: false, tool,
             hover: None, hits: Vec::new(), on_it: false, by_edge, pull: 0.0, drag: None, frame_asked: false, turn: 0, tool_hits: Vec::new(), tool_hover: None,
-            shown_tool: tool, leaving: None, sel: draw::Tween::at(tool as f32), draw_drag: None });
+            shown_tool: tool, leaving: None, sel: draw::Tween::at(tool as f32), draw_drag: None,
+            screen: (screen.0 as f32, screen.1 as f32), cw: draw::Tween::at(cw), ch: draw::Tween::at(ch) });
         self.quick_notes = toolspage::notes();
         sounds::play("open");
         // (brought out by the edge and the pointer already gone by the time it's out: it goes again)
@@ -6999,9 +7002,26 @@ impl App {
         let (sw, sh) = (b.size.0 as f32, b.size.1 as f32);
         let long_s = if vertical { sh } else { sw };
         let deep = if vertical { sw } else { sh };
-        let screen_h = if vertical { long_s } else { 0.0 };
-        let (cw, ch) = quick::content_size(&spec, vertical, if vertical { (1920.0f32.max(deep * 3.0), screen_h) } else { (long_s, 1080.0) }, top_room, bottom_room);
-        let (cw, ch) = (cw.min(if vertical { deep - quick::RAIL - 64.0 } else { long_s - 48.0 }), ch.min(if vertical { long_s - top_room - bottom_room - 48.0 } else { deep - quick::RAIL - 64.0 }));
+        // the open tool's size: normal, Bigger or Fullscreen, for the real screen; a new one glides there
+        let (gw, gh) = quick::content_size(&spec, vertical, b.screen, top_room, bottom_room);
+        if (b.cw.goal() - gw).abs() > 0.5 || (b.ch.goal() - gh).abs() > 0.5 {
+            let t = slide.max(0.001) * 1.2;
+            b.cw.go(gw, t, draw::SPRING); b.ch.go(gh, t, draw::SPRING);
+        }
+        let (cw, ch) = (b.cw.now().max(1.0), b.ch.now().max(1.0));
+        // (the surface as deep as the biggest it is on the way: made deeper at once, shallower once it's settled)
+        let across_max = if vertical { cw.max(gw) } else { ch.max(gh) };
+        let need = (quick::RAIL + across_max * 1.06 + 16.0 + 48.0).ceil().min(if vertical { b.screen.0 } else { b.screen.1 });
+        let resizing = b.cw.moving() || b.ch.moving();
+        if need > deep + 0.5 || (!resizing && need < deep - 0.5) {
+            let n = need as u32;
+            if vertical { b.layer.set_size(n, 0); } else { b.layer.set_size(0, n); }
+            let bytes = (n as f32 * long_s * 4.0) as usize * (b.scale * b.scale) as usize * 2;
+            if b.pool.len() < bytes { let _ = b.pool.resize(bytes); }
+            b.layer.commit();
+            b.configured = false;
+            return;
+        }
         let rail_l = quick::rail_long(spec.tools.len());
         let across = if vertical { cw } else { ch };
         let along = if vertical { ch } else { cw };
@@ -7061,7 +7081,7 @@ impl App {
         }
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, h);
-        let moving = b.shown.moving() || b.open.moving() || b.drag.is_some() || b.sel.moving() || b.leaving.is_some();
+        let moving = b.shown.moving() || b.open.moving() || b.drag.is_some() || b.sel.moving() || b.leaving.is_some() || b.cw.moving() || b.ch.moving();
         // (the pad held: it's drawn as the pointer moves, not on a clock)
         if moving && !b.frame_asked { b.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
         if buffer.attach_to(s).is_ok() { b.layer.commit(); }
