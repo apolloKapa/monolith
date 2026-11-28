@@ -91,16 +91,16 @@ pub fn act(cmd: &'static str, args: Vec<String>) {
 }
 
 pub fn blur_rects(w: i32, h: i32, r: i32) -> Vec<(i32, i32, i32, i32)> {
+    let r = r.max(0).min(w / 2).min(h / 2);
     let mut out = vec![(0, r, w, h - 2 * r)];
-    let steps = 6;
-    for i in 0..steps {
-        let y0 = r * i / steps;
-        let y1 = r * (i + 1) / steps;
-        // how far in the corner reaches at this height (a circle of radius r)
-        let dy = (r - y1) as f32;
-        let inset = r - ((r * r) as f32 - dy * dy).max(0.0).sqrt() as i32;
-        out.push((inset, y0, w - 2 * inset, y1 - y0));
-        out.push((inset, h - y1, w - 2 * inset, y1 - y0));
+    // (a row at a time, each as far in as the round corner is there, and a pixel more so the
+    // blur stays under the corner's soft edge: in six steps it stood out round it as stairs)
+    for y in 0..r {
+        let dy = r as f32 - y as f32 - 0.5;
+        let inset = (r as f32 - ((r * r) as f32 - dy * dy).max(0.0).sqrt()).ceil() as i32 + 1;
+        if w - 2 * inset <= 0 { continue; }
+        out.push((inset, y, w - 2 * inset, 1));
+        out.push((inset, h - 1 - y, w - 2 * inset, 1));
     }
     out
 }

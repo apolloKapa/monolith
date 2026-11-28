@@ -365,17 +365,23 @@ pub fn menu_timing() -> (f32, f32) {
     ((320.0 / speed / i).round().max(130.0), (260.0 / speed / o).round().max(100.0))
 }
 
-/// whether animations are on (Settings → Animations; read again when the settings file changes:
-/// asked every frame by what's moving)
-pub fn animations_on() -> bool {
+/// (animations on, how long a change's fade takes in ms): from the settings, read again when
+/// the file changes (asked every frame by what's moving)
+fn anim_prefs() -> (bool, f32) {
     use std::sync::Mutex;
-    static C: Mutex<(Option<std::time::SystemTime>, bool, bool)> = Mutex::new((None, true, false));
+    static C: Mutex<(Option<std::time::SystemTime>, bool, f32, bool)> = Mutex::new((None, true, 140.0, false));
     let path = format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default());
     let t = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
     let mut c = C.lock().unwrap_or_else(|e| e.into_inner());
-    if !c.2 || c.0 != t { *c = (t, crate::prefs::load()["theme"]["animations"].as_bool() != Some(false), true); }
-    c.1
+    if !c.3 || c.0 != t {
+        let v = crate::prefs::load();
+        let speed = v["theme"]["animSpeed"].as_f64().unwrap_or(1.0).max(0.2) as f32;
+        *c = (t, v["theme"]["animations"].as_bool() != Some(false), (140.0 / speed).clamp(70.0, 300.0), true);
+    }
+    (c.1, c.2)
 }
+/// whether animations are on (Settings → Animations)
+pub fn animations_on() -> bool { anim_prefs().0 }
 
 /// how solid a menu is at `t` of its way in: all there by 60 %, so the blur behind it (which
 /// can't fade: it's there or it isn't) joins under a menu that's nearly whole, BLUR_FROM
@@ -474,5 +480,112 @@ mod still_test {
         // (fully open, a plain copy: every byte as it was)
         super::still_apply(&src, &mut dst, w, h, 1.0, super::Anim::Fade, 1.0);
         assert!(dst.iter().zip(&src).all(|(a, b)| (*a as i32 - *b as i32).abs() <= 1));
+    }
+}
+
+/// A change on a menu that's open (a row lit under the pointer, a switch thrown, a page turned)
+/// shown as a short fade from what was there to what is, as the shell's own little animations did
+/// it everywhere; not while scrolling, typing or dragging, which stay at once.
+#[derive(Default)]
+pub struct Fade {
+    /// what the menu shows (or is fading to)
+    shown: Vec<u8>,
+    /// fading: what it showed before, since when, and the rows that differ
+    from: Option<(Vec<u8>, std::time::Instant, usize, usize)>,
+    changed: Option<std::time::Instant>,
+}
+
+/// how long such a fade takes (ms): 140 over the animation speed, 70 to 300
+pub fn fade_ms() -> f32 { anim_prefs().1 }
+
+fn mix_rows(a: &[u8], b: &[u8], out: &mut [u8], k: u32) {
+    // (a whole pixel at once: two bytes a multiply)
+    let ik = 256 - k;
+    for ((o, x), y) in out.chunks_exact_mut(4).zip(a.chunks_exact(4)).zip(b.chunks_exact(4)) {
+        let (p, q) = (u32::from_ne_bytes([x[0], x[1], x[2], x[3]]), u32::from_ne_bytes([y[0], y[1], y[2], y[3]]));
+        let lo = (((p & 0x00ff_00ff) * ik + (q & 0x00ff_00ff) * k) >> 8) & 0x00ff_00ff;
+        let hi = ((((p >> 8) & 0x00ff_00ff) * ik + ((q >> 8) & 0x00ff_00ff) * k)) & 0xff00_ff00;
+        o.copy_from_slice(&(lo | hi).to_ne_bytes());
+    }
+}
+
+impl Fade {
+    pub fn reset(&mut self) { self.shown.clear(); self.from = None; }
+
+    fn blend(&self, canvas: &mut [u8], row: usize, ms: f32) -> bool {
+        let Some((from, at, y0, y1)) = &self.from else { return false };
+        let t = at.elapsed().as_secs_f32() * 1000.0 / ms.max(1.0);
+        canvas.copy_from_slice(&self.shown);
+        if t >= 1.0 { return false; }
+        // (eased out: quick at first, settling)
+        let e = 1.0 - (1.0 - t) * (1.0 - t);
+        let (a, z) = (y0 * row, (y1 * row).min(canvas.len()));
+        mix_rows(&from[a..z], &self.shown[a..z], &mut canvas[a..z], (e * 256.0) as u32);
+        true
+    }
+
+    /// an animation frame while a fade runs: the canvas filled with it. None: no fade running
+    /// (draw the menu); else whether another frame is wanted
+    pub fn frame(&mut self, canvas: &mut [u8], w: usize, ms: f32) -> Option<bool> {
+        if self.from.is_none() || self.shown.len() != canvas.len() { return None; }
+        let more = self.blend(canvas, w * 4, ms);
+        if !more { self.from = None; }
+        Some(more)
+    }
+
+    /// the menu freshly drawn into `canvas`: shown, fading there from what it showed if it
+    /// changed and `allow` (animations on, not scrolling or typing). Whether another frame is wanted
+    pub fn present(&mut self, canvas: &mut [u8], w: usize, allow: bool, ms: f32) -> bool {
+        let row = w * 4;
+        if row == 0 || self.shown.len() != canvas.len() { self.shown = canvas.to_vec(); self.from = None; return false; }
+        if self.shown == canvas {
+            // (nothing new: a fade under way goes on)
+            let more = self.blend(canvas, row, ms);
+            if !more { self.from = None; }
+            return more;
+        }
+        // (one change after another, a slider dragged, a pointer run down a list: at once; a
+        // fade each would trail behind)
+        let busy = self.changed.is_some_and(|t| t.elapsed().as_millis() < 160);
+        self.changed = Some(std::time::Instant::now());
+        if !allow || busy { self.shown.copy_from_slice(canvas); self.from = None; return false; }
+        // the rows that differ
+        let rows = canvas.len() / row;
+        let y0 = (0..rows).find(|y| canvas[y * row..(y + 1) * row] != self.shown[y * row..(y + 1) * row]).unwrap_or(0);
+        let y1 = (0..rows).rev().find(|y| canvas[y * row..(y + 1) * row] != self.shown[y * row..(y + 1) * row]).map_or(rows, |y| y + 1);
+        // what's on screen now (mid-fade: the blend as it stands) is where this one starts
+        let mut now = self.shown.clone();
+        let (mut a, mut z) = (y0, y1);
+        if let Some((_, _, p0, p1)) = &self.from { let mut tmp = vec![0u8; canvas.len()]; self.blend(&mut tmp, row, ms); now = tmp; a = a.min(*p0); z = z.max(*p1); }
+        self.shown.copy_from_slice(canvas);
+        self.from = Some((now, std::time::Instant::now(), a, z));
+        self.blend(canvas, row, ms)
+    }
+}
+
+#[cfg(test)]
+mod fade_test {
+    // a change fades from what was shown to what is; one arriving right after another shows at once
+    #[test]
+    fn fade_steps() {
+        let (w, h) = (8usize, 4usize);
+        let a = vec![10u8; w * h * 4];
+        let mut b = a.clone();
+        for v in b[w * 4..2 * w * 4].iter_mut() { *v = 210; }   // (the second row changes)
+        let mut f = super::Fade::default();
+        let mut canvas = a.clone();
+        assert!(!f.present(&mut canvas, w, true, 100.0));        // first picture: shown as it is
+        let mut canvas = b.clone();
+        assert!(f.present(&mut canvas, w, true, 100.0));         // a change: fading
+        assert!(canvas[w * 4] < 120, "starts near what was shown, not at the new picture");
+        assert_eq!(canvas[0], 10, "rows that didn't change stay as they are");
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        let mut canvas = vec![0u8; w * h * 4];
+        assert_eq!(f.frame(&mut canvas, w, 100.0), Some(false)); // done: the new picture
+        assert_eq!(canvas, b);
+        // another change at once after: no fade
+        let mut canvas = a.clone();
+        assert!(!f.present(&mut canvas, w, true, 100.0));
+        assert_eq!(canvas, a);
     }
 }

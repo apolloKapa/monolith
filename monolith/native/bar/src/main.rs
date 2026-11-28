@@ -144,6 +144,8 @@ struct Bar {
     /// a frame asked for (arranging: the icons wiggle, slide and settle), and when it was last drawn
     frame_asked: bool,
     drawn_at: Instant,
+    /// a change on it (the focused app, a number, the app under the pointer) fades in
+    fade: draw::Fade,
     hits: Vec<(f64, f64, desk::Hit)>,
     /// no taskbar here (bar.hiddenScreens)
     hidden: bool,
@@ -249,6 +251,9 @@ struct Panel {
     blur_r: i32,
     /// what the blur is now: 0 none (the menu still faint), 1 the animation's shape, 2 the whole menu
     blur_state: u8,
+    /// a change on it while open fades in (draw::Fade); another frame wanted for that
+    fade: draw::Fade,
+    more: bool,
 }
 
 impl Panel {
@@ -569,6 +574,9 @@ struct App {
     /// stepped; the workspaces' marks: each one's (height, its speed, how lit), and when stepped
     task_offs: Vec<f32>,
     task_anim_at: Instant,
+    /// the taskbar's app under the pointer; the last scroll or key (changes then show at once, no fade)
+    task_hover: Option<usize>,
+    snap_at: Instant,
     ws_look: std::collections::HashMap<u64, (f32, f32, f32)>,
     ws_look_at: Instant,
     pin_pick: bool,
@@ -850,6 +858,8 @@ fn main() {
         task_drag: None,
         task_offs: Vec::new(),
         task_anim_at: Instant::now(),
+        task_hover: None,
+        snap_at: Instant::now(),
         ws_look: Default::default(),
         ws_look_at: Instant::now(),
         pin_pick: false,
@@ -1468,7 +1478,7 @@ impl App {
         desk::Bottom { stats, cpu: self.stats.cpu, mem: self.stats.mem, gpu: self.stats.gpu, apps, tray: self.tray.iter().filter(|t| !t.passive).count(),
             notes: self.history.len(), dnd: self.dnd, net: if self.status.net.is_empty() { "signal_disconnected".into() } else { self.status.net.clone() }, volume: self.status.volume,
             editing: self.task_edit, pinned_n: self.pinned.len(), drag: self.task_drag.map(|(i, _, d)| (i, d)),
-            offs: self.task_offs.clone(), wiggle: (self.task_edit && draw::animations_on()).then(|| self.started.elapsed().as_secs_f32() % 3600.0) }
+            hover: self.task_hover, offs: self.task_offs.clone(), wiggle: (self.task_edit && draw::animations_on()).then(|| self.started.elapsed().as_secs_f32() % 3600.0) }
     }
 
     /// arranging: the apps making room for the one carried slide there (and back, and a dropped
@@ -1603,9 +1613,12 @@ impl App {
         let s = bar.layer.wl_surface();
         s.set_buffer_scale(bar.scale);
         s.damage_buffer(0, 0, w, full);
+        // (a change fades in, but for arranging, which moves by itself)
+        let fading = if b.editing || moving { bar.fade.reset(); false }
+            else { bar.fade.present(top_rows, w as usize, draw::animations_on() && self.snap_at.elapsed() > Duration::from_millis(150), draw::fade_ms()) };
         // (arranging: drawn again next frame while anything wiggles or slides)
         bar.drawn_at = Instant::now();
-        if (moving || b.wiggle.is_some()) && !bar.frame_asked { bar.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        if (moving || fading || b.wiggle.is_some()) && !bar.frame_asked { bar.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
         if buffer.attach_to(s).is_ok() { bar.layer.commit(); }
         bar.drawn = key;
     }
@@ -1944,7 +1957,7 @@ impl App {
         wl.set_keyboard_interactivity(KeyboardInteractivity::None);
         wl.commit();
         let wall = Wall { layer: wl, size: (0, 0), path: None, pool: None };
-        self.bars.push(Bar { output, name, layer, width: 600, scale, configured: false, drawn: String::new(), frame_asked: false, drawn_at: Instant::now(), hits: Vec::new(), hidden, tucked: false, hovered: false, applied: String::new(), extra: 0, edge: None, edge_hovered: false, left_at: None, minis, wall, dock: None });
+        self.bars.push(Bar { output, name, layer, width: 600, scale, configured: false, drawn: String::new(), frame_asked: false, drawn_at: Instant::now(), fade: Default::default(), hits: Vec::new(), hidden, tucked: false, hovered: false, applied: String::new(), extra: 0, edge: None, edge_hovered: false, left_at: None, minis, wall, dock: None });
     }
 
     /// a monitor's wallpaper decoded (on a thread) when its picture isn't the one shown
@@ -2052,7 +2065,7 @@ impl App {
         let blur = self.blur.as_ref().map(|m| m.get_background_effect(panel.wl_surface(), &qh, ()));
         panel.commit();
         let pool = SlotPool::new((size.0 * size.1 * 4) as usize * (scale * scale) as usize + 64, &self.shm).expect("panel pool");
-        Panel { output: output.clone(), layer: panel, cover, viewport, blur, pool, scale, size, configured: false, opened: Instant::now(), closing: None, still: None, anim: draw::menu_anim(), timing: draw::menu_timing(), blur_r: 24, blur_state: 2 }
+        Panel { output: output.clone(), layer: panel, cover, viewport, blur, pool, scale, size, configured: false, opened: Instant::now(), closing: None, still: None, anim: draw::menu_anim(), timing: draw::menu_timing(), blur_r: 24, blur_state: 2, fade: Default::default(), more: false }
     }
 
     // ── the hub ──
@@ -2160,16 +2173,19 @@ impl App {
             levels: &self.levels, balance: mbal, out_open: h.mp_out_open, hover: h.mp_hover.as_ref() });
         let view = cc::View { tools: (h.tab == 8).then_some((&h.tl, self.timer, &h.tl_notes[..], h.tl_hover, &h.tl_hits)), well: (h.tab == 7).then_some((&h.wb_data, h.wb_back, &self.app_names[..], h.wb_hover, &h.wb_hits)), media: mv.map(|m| (m, &h.mp_hits)), net: (h.tab == 5).then_some((&h.net_data, &h.net, &h.net_hits, h.net_hover.as_ref())), month: h.month, hold: level, hint, data: &self.hub_data, dnd: self.dnd, hover: h.hover, drag: h.drag, brightness: self.brightness.unwrap_or(0.5), avatar: self.avatar.as_ref(), user: &user, date: &date, uptime: &h.uptime, layout: &layout, tab: h.tab, extra, gaming: &gaming, awake: self.awake, night: nightlight::NightLight::enabled(), recording: self.recording.as_ref().map(|(_, t)| t.elapsed().as_secs()) };
         let still_mode = draw::still_mode(&h.p.still, canvas.len(), progress, self.in_frame);
-        if still_mode == draw::Still::Use { if let Some(v) = &h.p.still { draw::still_apply(v, canvas, w as u32, hh as u32, progress, h.p.anim, sc as f32); } } else {
+        // (open and something on it changed: a short fade there; its frames are that blend alone)
+        h.p.more = false;
+        let fading = still_mode == draw::Still::Paint && self.in_frame && match h.p.fade.frame(canvas, w as usize, draw::fade_ms()) { Some(more) => { h.p.more = more; true } None => false };
+        if still_mode == draw::Still::Use { if let Some(v) = &h.p.still { draw::still_apply(v, canvas, w as u32, hh as u32, progress, h.p.anim, sc as f32); } } else if fading {} else {
         let progress_now = progress;
         let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
         h.hits = cc::paint(&mut self.painter, canvas, w as u32, hh as u32, sc as f32, progress, &view);
-        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, w as u32, hh as u32, progress_now, h.p.anim, sc as f32); h.p.still = Some(v); } else { h.p.still = None; }
+        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, w as u32, hh as u32, progress_now, h.p.anim, sc as f32); h.p.still = Some(v); h.p.fade.reset(); } else { h.p.still = None; if still_mode == draw::Still::Paint { h.p.more = h.p.fade.present(canvas, w as usize, h.p.timing.0 > 0.0 && self.snap_at.elapsed() > Duration::from_millis(150), draw::fade_ms()); } }
         }
         let s = h.p.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, hh);
-        if h.p.closing.is_some() || progress < 1.0 || holding { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        if h.p.more || h.p.closing.is_some() || progress < 1.0 || holding { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         if buffer.attach_to(s).is_ok() { h.p.layer.commit(); }
     }
 
@@ -2544,16 +2560,19 @@ impl App {
         let Ok((buffer, canvas)) = n.p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
         let view = sound::View { data: &n.data, expanded: n.expanded, hover: n.hover, drag: n.drag };
         let still_mode = draw::still_mode(&n.p.still, canvas.len(), progress, self.in_frame);
-        if still_mode == draw::Still::Use { if let Some(v) = &n.p.still { draw::still_apply(v, canvas, w as u32, h as u32, progress, draw::Anim::Fade, 1.0); } } else {
+        // (open and something on it changed: a short fade there; its frames are that blend alone)
+        n.p.more = false;
+        let fading = still_mode == draw::Still::Paint && self.in_frame && match n.p.fade.frame(canvas, w as usize, draw::fade_ms()) { Some(more) => { n.p.more = more; true } None => false };
+        if still_mode == draw::Still::Use { if let Some(v) = &n.p.still { draw::still_apply(v, canvas, w as u32, h as u32, progress, draw::Anim::Fade, 1.0); } } else if fading {} else {
         let progress_now = progress;
         let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
         n.hits = sound::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, &view);
-        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, w as u32, h as u32, progress_now, draw::Anim::Fade, 1.0); n.p.still = Some(v); } else { n.p.still = None; }
+        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, w as u32, h as u32, progress_now, draw::Anim::Fade, 1.0); n.p.still = Some(v); n.p.fade.reset(); } else { n.p.still = None; if still_mode == draw::Still::Paint { n.p.more = n.p.fade.present(canvas, w as usize, n.p.timing.0 > 0.0 && self.snap_at.elapsed() > Duration::from_millis(150), draw::fade_ms()); } }
         }
         let s = n.p.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, h);
-        if n.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        if n.p.more || n.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         if buffer.attach_to(s).is_ok() { n.p.layer.commit(); }
     }
 
@@ -2658,16 +2677,19 @@ impl App {
         blur_follow(&mut n.p, &self.compositor, progress, draw::Anim::Fade);
         let Ok((buffer, canvas)) = n.p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
         let still_mode = draw::still_mode(&n.p.still, canvas.len(), progress, self.in_frame);
-        if still_mode == draw::Still::Use { if let Some(v) = &n.p.still { draw::still_apply(v, canvas, w as u32, h as u32, progress, draw::Anim::Fade, 1.0); } } else {
+        // (open and something on it changed: a short fade there; its frames are that blend alone)
+        n.p.more = false;
+        let fading = still_mode == draw::Still::Paint && self.in_frame && match n.p.fade.frame(canvas, w as usize, draw::fade_ms()) { Some(more) => { n.p.more = more; true } None => false };
+        if still_mode == draw::Still::Use { if let Some(v) = &n.p.still { draw::still_apply(v, canvas, w as u32, h as u32, progress, draw::Anim::Fade, 1.0); } } else if fading {} else {
         let progress_now = progress;
         let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
         n.hits = sysdrop::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, &self.stats, n.hover);
-        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, w as u32, h as u32, progress_now, draw::Anim::Fade, 1.0); n.p.still = Some(v); } else { n.p.still = None; }
+        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, w as u32, h as u32, progress_now, draw::Anim::Fade, 1.0); n.p.still = Some(v); n.p.fade.reset(); } else { n.p.still = None; if still_mode == draw::Still::Paint { n.p.more = n.p.fade.present(canvas, w as usize, n.p.timing.0 > 0.0 && self.snap_at.elapsed() > Duration::from_millis(150), draw::fade_ms()); } }
         }
         let s = n.p.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, h);
-        if n.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        if n.p.more || n.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         if buffer.attach_to(s).is_ok() { n.p.layer.commit(); }
     }
 
@@ -2916,17 +2938,20 @@ impl App {
         blur_follow(&mut w.p, &self.compositor, progress, draw::Anim::Fade);
         let Ok((buffer, canvas)) = w.p.pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Argb8888) else { return };
         let still_mode = draw::still_mode(&w.p.still, canvas.len(), progress, self.in_frame);
-        if still_mode == draw::Still::Use { if let Some(v) = &w.p.still { draw::still_apply(v, canvas, pw as u32, ph as u32, progress, draw::Anim::Fade, 1.0); } } else {
+        // (open and something on it changed: a short fade there; its frames are that blend alone)
+        w.p.more = false;
+        let fading = still_mode == draw::Still::Paint && self.in_frame && match w.p.fade.frame(canvas, pw as usize, draw::fade_ms()) { Some(more) => { w.p.more = more; true } None => false };
+        if still_mode == draw::Still::Use { if let Some(v) = &w.p.still { draw::still_apply(v, canvas, pw as u32, ph as u32, progress, draw::Anim::Fade, 1.0); } } else if fading {} else {
         let progress_now = progress;
         let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
         w.hits = polkit::paint(&mut self.painter, canvas, pw as u32, ph as u32, sc as f32, progress, &self.polkit, w.hover);
-        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, pw as u32, ph as u32, progress_now, draw::Anim::Fade, 1.0); w.p.still = Some(v); } else { w.p.still = None; }
+        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, pw as u32, ph as u32, progress_now, draw::Anim::Fade, 1.0); w.p.still = Some(v); w.p.fade.reset(); } else { w.p.still = None; if still_mode == draw::Still::Paint { w.p.more = w.p.fade.present(canvas, pw as usize, w.p.timing.0 > 0.0 && self.snap_at.elapsed() > Duration::from_millis(150), draw::fade_ms()); } }
         }
         let s = w.p.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, pw, ph);
         let shaking = self.polkit.shake.is_some_and(|t| t.elapsed().as_secs_f32() < 0.45);
-        if progress < 1.0 || shaking { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        if w.p.more || progress < 1.0 || shaking { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         if buffer.attach_to(s).is_ok() { w.p.layer.commit(); }
     }
 
@@ -2984,16 +3009,19 @@ impl App {
         blur_follow(&mut n.p, &self.compositor, progress, draw::Anim::Fade);
         let Ok((buffer, canvas)) = n.p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
         let still_mode = draw::still_mode(&n.p.still, canvas.len(), progress, self.in_frame);
-        if still_mode == draw::Still::Use { if let Some(v) = &n.p.still { draw::still_apply(v, canvas, w as u32, h as u32, progress, draw::Anim::Fade, 1.0); } } else {
+        // (open and something on it changed: a short fade there; its frames are that blend alone)
+        n.p.more = false;
+        let fading = still_mode == draw::Still::Paint && self.in_frame && match n.p.fade.frame(canvas, w as usize, draw::fade_ms()) { Some(more) => { n.p.more = more; true } None => false };
+        if still_mode == draw::Still::Use { if let Some(v) = &n.p.still { draw::still_apply(v, canvas, w as u32, h as u32, progress, draw::Anim::Fade, 1.0); } } else if fading {} else {
         let progress_now = progress;
         let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
         n.hits = notelist::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, &hs, self.dnd, n.hover.as_ref(), n.scroll);
-        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, w as u32, h as u32, progress_now, draw::Anim::Fade, 1.0); n.p.still = Some(v); } else { n.p.still = None; }
+        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, w as u32, h as u32, progress_now, draw::Anim::Fade, 1.0); n.p.still = Some(v); n.p.fade.reset(); } else { n.p.still = None; if still_mode == draw::Still::Paint { n.p.more = n.p.fade.present(canvas, w as usize, n.p.timing.0 > 0.0 && self.snap_at.elapsed() > Duration::from_millis(150), draw::fade_ms()); } }
         }
         let s = n.p.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, h);
-        if n.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        if n.p.more || n.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         if buffer.attach_to(s).is_ok() { n.p.layer.commit(); }
     }
 
@@ -3773,16 +3801,19 @@ impl App {
         blur_follow(&mut w.p, &self.compositor, progress, draw::Anim::Fade);
         let Ok((buffer, canvas)) = w.p.pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Argb8888) else { return };
         let still_mode = draw::still_mode(&w.p.still, canvas.len(), progress, self.in_frame);
-        if still_mode == draw::Still::Use { if let Some(v) = &w.p.still { draw::still_apply(v, canvas, pw as u32, ph as u32, progress, draw::Anim::Fade, 1.0); } } else {
+        // (open and something on it changed: a short fade there; its frames are that blend alone)
+        w.p.more = false;
+        let fading = still_mode == draw::Still::Paint && self.in_frame && match w.p.fade.frame(canvas, pw as usize, draw::fade_ms()) { Some(more) => { w.p.more = more; true } None => false };
+        if still_mode == draw::Still::Use { if let Some(v) = &w.p.still { draw::still_apply(v, canvas, pw as u32, ph as u32, progress, draw::Anim::Fade, 1.0); } } else if fading {} else {
         let progress_now = progress;
         let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
         w.hits = appimages::paint(&mut self.painter, canvas, pw as u32, ph as u32, sc as f32, progress, &mut w.st);
-        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, pw as u32, ph as u32, progress_now, draw::Anim::Fade, 1.0); w.p.still = Some(v); } else { w.p.still = None; }
+        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, pw as u32, ph as u32, progress_now, draw::Anim::Fade, 1.0); w.p.still = Some(v); w.p.fade.reset(); } else { w.p.still = None; if still_mode == draw::Still::Paint { w.p.more = w.p.fade.present(canvas, pw as usize, w.p.timing.0 > 0.0 && self.snap_at.elapsed() > Duration::from_millis(150), draw::fade_ms()); } }
         }
         let s = w.p.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, pw, ph);
-        if w.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        if w.p.more || w.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         if buffer.attach_to(s).is_ok() { w.p.layer.commit(); }
     }
 
@@ -3845,16 +3876,19 @@ impl App {
         { let anim = w.p.anim; blur_follow(&mut w.p, &self.compositor, progress, anim); }
         let Ok((buffer, canvas)) = w.p.pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Argb8888) else { return };
         let still_mode = draw::still_mode(&w.p.still, canvas.len(), progress, self.in_frame);
-        if still_mode == draw::Still::Use { if let Some(v) = &w.p.still { draw::still_apply(v, canvas, pw as u32, ph as u32, progress, w.p.anim, sc as f32); } } else {
+        // (open and something on it changed: a short fade there; its frames are that blend alone)
+        w.p.more = false;
+        let fading = still_mode == draw::Still::Paint && self.in_frame && match w.p.fade.frame(canvas, pw as usize, draw::fade_ms()) { Some(more) => { w.p.more = more; true } None => false };
+        if still_mode == draw::Still::Use { if let Some(v) = &w.p.still { draw::still_apply(v, canvas, pw as u32, ph as u32, progress, w.p.anim, sc as f32); } } else if fading {} else {
         let progress_now = progress;
         let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
         w.hits = prefs::paint(&mut self.painter, canvas, pw as u32, ph as u32, sc as f32, progress, &mut w.st);
-        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, pw as u32, ph as u32, progress_now, w.p.anim, sc as f32); w.p.still = Some(v); } else { w.p.still = None; }
+        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, pw as u32, ph as u32, progress_now, w.p.anim, sc as f32); w.p.still = Some(v); w.p.fade.reset(); } else { w.p.still = None; if still_mode == draw::Still::Paint { w.p.more = w.p.fade.present(canvas, pw as usize, w.p.timing.0 > 0.0 && self.snap_at.elapsed() > Duration::from_millis(150), draw::fade_ms()); } }
         }
         let s = w.p.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, pw, ph);
-        if w.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        if w.p.more || w.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         if buffer.attach_to(s).is_ok() { w.p.layer.commit(); }
     }
 
@@ -4592,16 +4626,19 @@ impl App {
         blur_follow(&mut m.p, &self.compositor, progress, draw::Anim::Fade);
         let Ok((buffer, canvas)) = m.p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
         let still_mode = draw::still_mode(&m.p.still, canvas.len(), progress, self.in_frame);
-        if still_mode == draw::Still::Use { if let Some(v) = &m.p.still { draw::still_apply(v, canvas, w as u32, h as u32, progress, draw::Anim::Fade, 1.0); } } else {
+        // (open and something on it changed: a short fade there; its frames are that blend alone)
+        m.p.more = false;
+        let fading = still_mode == draw::Still::Paint && self.in_frame && match m.p.fade.frame(canvas, w as usize, draw::fade_ms()) { Some(more) => { m.p.more = more; true } None => false };
+        if still_mode == draw::Still::Use { if let Some(v) = &m.p.still { draw::still_apply(v, canvas, w as u32, h as u32, progress, draw::Anim::Fade, 1.0); } } else if fading {} else {
         let progress_now = progress;
         let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
         m.rows = menu::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, &m.entries, m.hover);
-        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, w as u32, h as u32, progress_now, draw::Anim::Fade, 1.0); m.p.still = Some(v); } else { m.p.still = None; }
+        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, w as u32, h as u32, progress_now, draw::Anim::Fade, 1.0); m.p.still = Some(v); m.p.fade.reset(); } else { m.p.still = None; if still_mode == draw::Still::Paint { m.p.more = m.p.fade.present(canvas, w as usize, m.p.timing.0 > 0.0 && self.snap_at.elapsed() > Duration::from_millis(150), draw::fade_ms()); } }
         }
         let s = m.p.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, h);
-        if m.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        if m.p.more || m.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         if buffer.attach_to(s).is_ok() { m.p.layer.commit(); }
     }
 
@@ -4689,8 +4726,11 @@ impl App {
         { let anim = l.p.anim; blur_follow(&mut l.p, &self.compositor, progress, anim); }
         let Ok((buffer, canvas)) = l.p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
         let still_mode = draw::still_mode(&l.p.still, canvas.len(), progress, self.in_frame);
+        // (open and something on it changed: a short fade there; its frames are that blend alone)
+        l.p.more = false;
+        let fading = still_mode == draw::Still::Paint && self.in_frame && match l.p.fade.frame(canvas, w as usize, draw::fade_ms()) { Some(more) => { l.p.more = more; true } None => false };
         let progress_now = progress;
-        if still_mode == draw::Still::Use { if let Some(v) = &l.p.still { draw::still_apply(v, canvas, w as u32, h as u32, progress, l.p.anim, sc as f32); } } else {
+        if still_mode == draw::Still::Use { if let Some(v) = &l.p.still { draw::still_apply(v, canvas, w as u32, h as u32, progress, l.p.anim, sc as f32); } } else if fading {} else {
         let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
         l.rows = match &l.start {
             Some(st) => {
@@ -4702,12 +4742,12 @@ impl App {
                 launcher::paint(&mut self.painter, &mut l.icons, canvas, w as u32, h as u32, sc as f32, progress, &view)
             }
         };
-        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, w as u32, h as u32, progress_now, l.p.anim, sc as f32); l.p.still = Some(v); } else { l.p.still = None; }
+        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, w as u32, h as u32, progress_now, l.p.anim, sc as f32); l.p.still = Some(v); l.p.fade.reset(); } else { l.p.still = None; if still_mode == draw::Still::Paint { l.p.more = l.p.fade.present(canvas, w as usize, l.p.timing.0 > 0.0 && self.snap_at.elapsed() > Duration::from_millis(150), draw::fade_ms()); } }
         }
         let s = l.p.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, h);
-        if l.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        if l.p.more || l.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         if buffer.attach_to(s).is_ok() { l.p.layer.commit(); }
     }
 
@@ -4919,7 +4959,7 @@ impl App {
         else if let Some(i) = self.bars.iter().position(|b| b.layer.wl_surface() == surface) {
             // (arranging with nothing sliding: the wiggle alone, 30 frames a second is plenty)
             let was = std::mem::take(&mut self.bars[i].frame_asked);
-            if was && self.task_drag.is_none() && self.task_offs.iter().all(|o| *o == 0.0) && self.bars[i].drawn_at.elapsed() < Duration::from_millis(30) {
+            if was && self.task_edit && self.task_drag.is_none() && self.task_offs.iter().all(|o| *o == 0.0) && self.bars[i].drawn_at.elapsed() < Duration::from_millis(30) {
                 let s = self.bars[i].layer.wl_surface().clone();
                 self.bars[i].frame_asked = true;
                 s.frame(&self.qh, FrameCallbackData(s.clone()));
@@ -5200,6 +5240,8 @@ impl KeyboardHandler for App {
     fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32, _: &[u32], _: &[Keysym]) {}
     fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32) {}
     fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
+        // (typing shows at once: no fade on every letter)
+        self.snap_at = Instant::now();
         if self.lock.is_some() { self.lock_key(&e); }
         else if self.capture.is_some() { self.capture_key(&e); }
         else if self.welcome.is_some() { self.welcome_key(&e); }
@@ -5214,6 +5256,7 @@ impl KeyboardHandler for App {
         else if e.keysym == Keysym::Escape { self.close_hub(); self.close_menu(); self.close_settings(); self.close_notes(); self.close_sys(); self.close_sound(); }
     }
     fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
+        self.snap_at = Instant::now();
         if self.lock.is_some() { if e.keysym == Keysym::BackSpace { self.lock_key(&e); } }
         else if self.picker.is_some() { self.picker_key(&e); }
         else if self.launcher.is_some() { self.launcher_key(&e); }
@@ -5249,6 +5292,16 @@ impl PointerHandler for App {
         let _menus_before = self.menus_open();
         for e in events {
             let id = e.surface.id();
+            // (a scroll shows at once: no fade trailing behind the wheel)
+            if matches!(e.kind, PointerEventKind::Axis { .. }) { self.snap_at = Instant::now(); }
+            // (the taskbar's app under the pointer: lit)
+            if let Some(i) = self.bars.iter().position(|b| b.layer.wl_surface().id() == id) {
+                let hv = match e.kind {
+                    PointerEventKind::Leave { .. } => None,
+                    _ => { let x = e.position.0; self.bars[i].hits.iter().find(|(a, z, h)| x >= *a && x <= *z && matches!(h, desk::Hit::App(_))).and_then(|(_, _, h)| if let desk::Hit::App(k) = h { Some(*k) } else { None }) }
+                };
+                if hv != self.task_hover { self.task_hover = hv; self.redraw_bars(); }
+            }
             // (Super + drag: a menu moved, and kept there; Super + double-click: back in the middle)
             if self.menu_move(e) { continue; }
             // (the capture menu: it has every screen and every click while it's up)

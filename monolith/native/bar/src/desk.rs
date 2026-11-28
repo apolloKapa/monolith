@@ -49,7 +49,9 @@ pub struct Bottom { pub cpu: u32, pub mem: u32, pub gpu: u32,
     pub editing: bool, pub pinned_n: usize, pub drag: Option<(usize, f32)>,
     /// arranging, animated: how far each app is from its slot (px: the ones making room slide
     /// there, a dropped one settles), and how long it's been arranging (s: the icons wiggle)
-    pub offs: Vec<f32>, pub wiggle: Option<f32> }
+    pub offs: Vec<f32>, pub wiggle: Option<f32>,
+    /// the app under the pointer (lit a little)
+    pub hover: Option<usize> }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Hit { Media, Stats, Gaming, Start, App(usize), Tray(usize), Notes, Net, Sound, Power, Workspace(u64), Clock, Unpin(usize), Pin(usize), Add, Done, Night, Awake, Shuffle, Keyboard }
@@ -125,6 +127,7 @@ fn layout(p: &mut Painter, b: &Bottom, s: f32, m: &mut Measure, mut pm: Option<&
         if let Some(pm) = pm.as_deref_mut() {
             if b.editing && b.drag.is_some_and(|(f, _)| f == i) { Painter::pill(pm, x, mid - cell / 2.0, cell, cell, 14.0 * s, hi); }
             else if a.focused && !b.editing { Painter::pill(pm, x, mid - cell / 2.0, cell, cell, 14.0 * s, sel); }
+            else if b.hover == Some(i) && !b.editing { Painter::pill(pm, x, mid - cell / 2.0, cell, cell, 14.0 * s, hi); }
             if a.running {
                 let along = if a.focused { cell * 0.32 } else { cell * 0.1 };
                 Painter::pill(pm, x + (cell - along) / 2.0, mid + cell / 2.0 - 4.0 * s, along, 3.0 * s, 1.5 * s, if a.focused { p.colors.accent } else { dim });
