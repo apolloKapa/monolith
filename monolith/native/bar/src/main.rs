@@ -239,6 +239,10 @@ struct Panel {
     anim: draw::Anim,
     /// how long it takes to open and close (ms; 0: at once), from the settings when it opened
     timing: (f32, f32),
+    /// its corners' radius for the blur behind it, and whether that blur is at the animation's
+    /// shape now (put back to the whole menu once it's open)
+    blur_r: i32,
+    blur_moved: bool,
 }
 
 impl Panel {
@@ -1116,7 +1120,8 @@ fn main() {
             if let Ipc::DeskMax = m { app.deskwin.toggle_max(); app.desk_due(); return; }
             if let Ipc::WallNext = m { let sc: Vec<String> = app.bars.iter().map(|b| b.name.clone()).collect(); app.playlist.next_now(&sc); return; }
             if let Ipc::Brightness(a) = m { let _ = app.bright.send(a); return; }
-            if app.lock.is_some() { return; }
+            // (no menu over the capture: it took the keyboard from it)
+            if app.lock.is_some() || app.capture.is_some() { return; }
             if let Some(out) = app.focused_output() {
                 match m { Ipc::List(k) => app.toggle_launcher(&out, k), Ipc::Hub => app.toggle_hub(&out),
                     Ipc::Cc(t) => app.toggle_hub_tab(&out, t),
@@ -1970,7 +1975,7 @@ impl App {
         let blur = self.blur.as_ref().map(|m| m.get_background_effect(panel.wl_surface(), &qh, ()));
         panel.commit();
         let pool = SlotPool::new((size.0 * size.1 * 4) as usize * (scale * scale) as usize + 64, &self.shm).expect("panel pool");
-        Panel { output: output.clone(), layer: panel, cover, viewport, blur, pool, scale, size, configured: false, opened: Instant::now(), closing: None, still: None, anim: draw::menu_anim(), timing: draw::menu_timing() }
+        Panel { output: output.clone(), layer: panel, cover, viewport, blur, pool, scale, size, configured: false, opened: Instant::now(), closing: None, still: None, anim: draw::menu_anim(), timing: draw::menu_timing(), blur_r: 24, blur_moved: false }
     }
 
     // ── the hub ──
@@ -2026,6 +2031,7 @@ impl App {
         let sc = h.p.scale;
         let (w, hh) = (h.p.size.0 as i32 * sc, h.p.size.1 as i32 * sc);
         if h.p.pool.len() < (w * hh * 4) as usize { h.p.pool.resize((w * hh * 4) as usize * 2).ok(); }
+        blur_follow(&mut h.p, &self.compositor, progress);
         let Ok((buffer, canvas)) = h.p.pool.create_buffer(w, hh, w * 4, wl_shm::Format::Argb8888) else { return };
         let date = stats::long_date();
         let user = std::env::var("USER").unwrap_or_else(|_| lock::user());
@@ -3525,6 +3531,12 @@ impl App {
             Some((b.name.clone(), (w as u32, h as u32), i.logical_position.unwrap_or((0, 0))))
         }).collect();
         let frozen = capture::freeze(&screens);
+        // (the menus that were open are in the picture now: gone at once, not fading out under the
+        // capture and holding the keyboard meanwhile)
+        if let Some(mut l) = self.launcher.take() { l.p.gone(); self.painter.emoji_font(false); }
+        if let Some(mut h) = self.hub.take() { h.p.gone(); }
+        if let Some(mut w) = self.settings_win.take() { w.p.gone(); }
+        if let Some(mut pk) = self.picker.take() { pk.p.gone(); }
         if frozen.is_empty() { let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Couldn't take a screenshot", "grim didn't work"]).spawn(); return; }
         let focused = self.focused_output().and_then(|o| self.bars.iter().find(|b| b.output == o).map(|b| b.name.clone())).unwrap_or_default();
         let mut surfs = Vec::new();
@@ -3533,7 +3545,10 @@ impl App {
             let layer = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Overlay, Some("monolith-native-capture"), Some(&b.output));
             layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
             layer.set_exclusive_zone(-1);
-            layer.set_keyboard_interactivity(if b.name == focused { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None });
+            // (niri gives the keyboard to the screen the pointer is on: each screen's takes it, or
+            // the keys stopped once the pointer went to the other screen. Hyprland has one focus:
+            // the focused screen's alone)
+            layer.set_keyboard_interactivity(if b.name == focused || !hypr::here() { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None });
             layer.commit();
             surfs.push(CapSurf { name: b.name.clone(), layer, pool: None, size: (0, 0), scale: b.scale, configured: false, hits: Vec::new(), base: None, drawn: String::new() });
         }
@@ -3617,6 +3632,11 @@ impl App {
         let ctrl = self.ctrl;
         let photo = c.cap.kind == capture::Kind::Photo;
         let t = e.utf8.as_deref().unwrap_or("").to_lowercase();
+        // (the key where that letter is on a US keyboard, when the layout in use types another:
+        // Greek, Cyrillic…)
+        let t = if matches!(t.as_str(), "f" | "c" | "e" | "p" | "t" | "q") { t } else {
+            match e.raw_code { 33 => "f", 46 => "c", 18 => "e", 25 => "p", 20 => "t", 16 => "q", _ => t.as_str() }.to_string()
+        };
         match e.keysym {
             Keysym::Escape => { self.close_capture(); return; }
             Keysym::Return | Keysym::KP_Enter => { let a = if !photo { Hit::Record } else if c.cap.edit { Hit::Edit } else { Hit::Save }; self.finish_capture(a); return; }
@@ -3740,6 +3760,7 @@ impl App {
         let sc = w.p.scale;
         let (pw, ph) = (prefs::W as i32 * sc, w.h as i32 * sc);
         if w.p.pool.len() < (pw * ph * 4) as usize { w.p.pool.resize((pw * ph * 4) as usize * 2).ok(); }
+        blur_follow(&mut w.p, &self.compositor, progress);
         let Ok((buffer, canvas)) = w.p.pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Argb8888) else { return };
         let still_mode = draw::still_mode(&w.p.still, canvas.len(), progress, self.in_frame);
         if still_mode == draw::Still::Use { if let Some(v) = &w.p.still { draw::still_apply(v, canvas, pw as u32, ph as u32, progress, w.p.anim, sc as f32); } } else {
@@ -4306,6 +4327,10 @@ impl App {
         let _prof = prof::Span::new("draw_widget");
         // (the record: drawn every frame while it turns or its bars move)
         let live = self.widgets.get(i).is_some_and(|w| w.spec.kind == "media" && w.spec.face == "round") && self.advance_levels();
+        // (the lumen clock: its second hand sweeps, so it's drawn every frame too, 60 a second at most)
+        let sweeps = self.widgets.get(i).is_some_and(|w| w.spec.kind == "clock" && w.spec.face == "lumen");
+        let live = live || sweeps;
+        faces::SWEEP.store(sweeps, std::sync::atomic::Ordering::Relaxed);
         let date = stats::date();
         let line = self.lyric_now();
         let Some(w) = self.widgets.get_mut(i) else { return };
@@ -4318,7 +4343,7 @@ impl App {
             ("media", _) => format!("{:?}|{:?}|{:?}", self.media, w.hover, self.status.volume),
             ("wellbeing", _) => format!("{}", self.model.clock),
             ("user", _) => format!("user|{:?}|{}", w.hover, self.avatar.is_some()),
-            ("clock", "lumen") => format!("{hms:?}"),
+            ("clock", "lumen") => format!("{hms:?} {}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_millis() / 8)),
             ("greeting", _) => format!("{}|{}", hms.0, self.history.len()),
             _ => format!("{}|{date}", self.model.clock),
         };
@@ -4528,8 +4553,10 @@ impl App {
                 let mut p = self.make_panel(output, "monolith-native-launcher", Layer::Overlay, Anchor::BOTTOM, st.size(), (0, 0), KeyboardInteractivity::Exclusive);
                 // (the start menu rises out of the taskbar, as it did)
                 p.anim = draw::Anim::Rise;
-                // (over the taskbar: the margin counts from the room it keeps)
-                p.layer.set_margin(0, 0, 14, 0);
+                // (over the taskbar: the margin counts from the room it keeps; one that keeps none
+                // (it hides, or dodges windows) is stepped over, or the menu lay on top of it)
+                let keeps = self.bar_show == "always" || self.bar_show.is_empty();
+                p.layer.set_margin(0, 0, 14 + if keeps { 0 } else { desk::H as i32 + desk::DOCK_MARGIN }, 0);
                 p.layer.commit();
                 p
             }
@@ -4575,6 +4602,7 @@ impl App {
         }
         let sc = l.p.scale;
         let (w, h) = (l.p.size.0 as i32 * sc, l.p.size.1 as i32 * sc);
+        blur_follow(&mut l.p, &self.compositor, progress);
         let Ok((buffer, canvas)) = l.p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
         let still_mode = draw::still_mode(&l.p.still, canvas.len(), progress, self.in_frame);
         let progress_now = progress;
@@ -4808,7 +4836,10 @@ impl App {
             // (the record at 60 frames a second at most: a quarter of a degree a frame is smooth,
             // and a 240 Hz screen would otherwise draw it four times as often for nothing)
             let w = &mut self.widgets[i];
-            if w.drawn_at.elapsed() < Duration::from_millis(15) { let s = w.layer.wl_surface().clone(); s.frame(&self.qh, FrameCallbackData(s.clone())); s.commit(); return; }
+            // (the lumen clock's hand moves 20 pixels a second at its tip: 30 frames a second is
+            // under a pixel a frame, as the old shell drew it)
+            let gap = if w.spec.kind == "clock" { 32 } else { 15 };
+            if w.drawn_at.elapsed() < Duration::from_millis(gap) { let s = w.layer.wl_surface().clone(); s.frame(&self.qh, FrameCallbackData(s.clone())); s.commit(); return; }
             w.frame_asked = false;
             self.draw_widget(i);
         }
@@ -4881,10 +4912,33 @@ fn fill_cover(p: &mut Panel, c: &LayerSurfaceConfigure) {
     }
 }
 
-fn set_blur(p: &Panel, compositor: &CompositorState, r: i32) {
+fn set_blur(p: &mut Panel, compositor: &CompositorState, r: i32) {
+    p.blur_r = r;
+    p.blur_moved = false;
     if let (Some(b), Ok(region)) = (&p.blur, Region::new(compositor)) {
         for (x, y, w, h) in hub::blur_rects(p.size.0 as i32, p.size.1 as i32, r) { region.add(x, y, w, h); }
         b.set_blur_region(Some(region.wl_region()));
+    }
+}
+
+/// the blur behind a menu at its animation's shape (as the picture is, draw::anim_box): the whole
+/// menu's blur stood out around one still growing or sliding in. Once open, the whole menu's again
+fn blur_follow(p: &mut Panel, compositor: &CompositorState, progress: f32) {
+    if p.blur.is_none() { return; }
+    if progress >= 0.999 {
+        if p.blur_moved { let r = p.blur_r; set_blur(p, compositor, r); }
+        return;
+    }
+    let (sx, sy, dy) = draw::anim_box(p.anim, progress.clamp(0.0, 1.0), 1.0);
+    if (sx, sy, dy) == (1.0, 1.0, 0.0) { return; }
+    let (w, h) = (p.size.0 as f32, p.size.1 as f32);
+    let (bw, bh) = ((w * sx).round() as i32, (h * sy).round() as i32);
+    let (bx, by) = (((w - bw as f32) / 2.0).round() as i32, ((h - bh as f32) / 2.0 + dy).round() as i32);
+    if let (Some(b), Ok(region)) = (&p.blur, Region::new(compositor)) {
+        let r = ((p.blur_r as f32 * sx.min(sy)) as i32).min(bh / 2).max(0);
+        for (x, y, rw, rh) in hub::blur_rects(bw, bh, r) { if rw > 0 && rh > 0 { region.add(bx + x, by + y, rw, rh); } }
+        b.set_blur_region(Some(region.wl_region()));
+        p.blur_moved = true;
     }
 }
 
@@ -4955,11 +5009,11 @@ impl LayerShellHandler for App {
         }
         if let Some(h) = &mut self.hub {
             if &h.p.cover == layer { fill_cover(&mut h.p, &c); return; }
-            if &h.p.layer == layer { h.p.configured = true; set_blur(&h.p, &self.compositor, 24); self.draw_hub(); return; }
+            if &h.p.layer == layer { h.p.configured = true; set_blur(&mut h.p, &self.compositor, 24); self.draw_hub(); return; }
         }
         if let Some(l) = &mut self.launcher {
             if &l.p.cover == layer { fill_cover(&mut l.p, &c); return; }
-            if &l.p.layer == layer { l.p.configured = true; set_blur(&l.p, &self.compositor, 24); self.draw_launcher(); return; }
+            if &l.p.layer == layer { l.p.configured = true; set_blur(&mut l.p, &self.compositor, 24); self.draw_launcher(); return; }
         }
         if let Some(p) = &mut self.popups {
             if &p.layer == layer { p.configured = true; self.draw_popups(); return; }
@@ -4976,7 +5030,7 @@ impl LayerShellHandler for App {
         }
         if let Some(w) = &mut self.appimg_win {
             if &w.p.cover == layer { fill_cover(&mut w.p, &c); return; }
-            if &w.p.layer == layer { w.p.configured = true; set_blur(&w.p, &self.compositor, 22); self.draw_appimages(); return; }
+            if &w.p.layer == layer { w.p.configured = true; set_blur(&mut w.p, &self.compositor, 22); self.draw_appimages(); return; }
         }
         if let Some(p) = &mut self.preview_win {
             if &p.cover == layer { fill_cover(p, &c); return; }
@@ -4984,35 +5038,35 @@ impl LayerShellHandler for App {
         }
         if let Some(w) = &mut self.polkit_win {
             if &w.p.cover == layer { fill_cover(&mut w.p, &c); return; }
-            if &w.p.layer == layer { w.p.configured = true; set_blur(&w.p, &self.compositor, 18); self.draw_polkit(); return; }
+            if &w.p.layer == layer { w.p.configured = true; set_blur(&mut w.p, &self.compositor, 18); self.draw_polkit(); return; }
         }
         if let Some(n) = &mut self.sound {
             if &n.p.cover == layer { fill_cover(&mut n.p, &c); return; }
-            if &n.p.layer == layer { n.p.configured = true; set_blur(&n.p, &self.compositor, 24); self.draw_sound(); return; }
+            if &n.p.layer == layer { n.p.configured = true; set_blur(&mut n.p, &self.compositor, 24); self.draw_sound(); return; }
         }
         if let Some(n) = &mut self.winmenu {
             if &n.p.cover == layer { fill_cover(&mut n.p, &c); return; }
-            if &n.p.layer == layer { n.p.configured = true; set_blur(&n.p, &self.compositor, 16); self.draw_winmenu(); return; }
+            if &n.p.layer == layer { n.p.configured = true; set_blur(&mut n.p, &self.compositor, 16); self.draw_winmenu(); return; }
         }
         if let Some(n) = &mut self.sysdrop {
             if &n.p.cover == layer { fill_cover(&mut n.p, &c); return; }
-            if &n.p.layer == layer { n.p.configured = true; set_blur(&n.p, &self.compositor, 24); self.draw_sys(); return; }
+            if &n.p.layer == layer { n.p.configured = true; set_blur(&mut n.p, &self.compositor, 24); self.draw_sys(); return; }
         }
         if let Some(n) = &mut self.notelist {
             if &n.p.cover == layer { fill_cover(&mut n.p, &c); return; }
-            if &n.p.layer == layer { n.p.configured = true; set_blur(&n.p, &self.compositor, 24); self.draw_notes(); return; }
+            if &n.p.layer == layer { n.p.configured = true; set_blur(&mut n.p, &self.compositor, 24); self.draw_notes(); return; }
         }
         if let Some(m) = &mut self.menu {
             if &m.p.cover == layer { fill_cover(&mut m.p, &c); return; }
-            if &m.p.layer == layer { m.p.configured = true; set_blur(&m.p, &self.compositor, 16); self.draw_menu(); return; }
+            if &m.p.layer == layer { m.p.configured = true; set_blur(&mut m.p, &self.compositor, 16); self.draw_menu(); return; }
         }
         if let Some(pk) = &mut self.picker {
             if &pk.p.cover == layer { fill_cover(&mut pk.p, &c); return; }
-            if &pk.p.layer == layer { pk.p.configured = true; set_blur(&pk.p, &self.compositor, 24); self.draw_picker(); return; }
+            if &pk.p.layer == layer { pk.p.configured = true; set_blur(&mut pk.p, &self.compositor, 24); self.draw_picker(); return; }
         }
         if let Some(w) = &mut self.settings_win {
             if &w.p.cover == layer { fill_cover(&mut w.p, &c); return; }
-            if &w.p.layer == layer { w.p.configured = true; set_blur(&w.p, &self.compositor, 24); self.draw_settings(); }
+            if &w.p.layer == layer { w.p.configured = true; set_blur(&mut w.p, &self.compositor, 24); self.draw_settings(); }
         }
     }
 }

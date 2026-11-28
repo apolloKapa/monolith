@@ -365,15 +365,12 @@ pub fn menu_timing() -> (f32, f32) {
     ((320.0 / speed / i).round().max(130.0), (260.0 / speed / o).round().max(100.0))
 }
 
-/// the finished picture at `progress` (0..1), faded and moved as `anim` says; `s` the screen's
-/// scale (for the slides' 40 px)
-pub fn still_apply(src: &[u8], dst: &mut [u8], w: u32, h: u32, progress: f32, anim: Anim, s: f32) {
-    let (w, h) = (w as usize, h as usize);
-    if src.len() < w * h * 4 || dst.len() < w * h * 4 || h == 0 || w == 0 { return; }
-    let t = progress.clamp(0.0, 1.0);
-    let k = (t * 256.0) as u32;
+/// a menu's shape at `t` of its way in: how wide and tall it is (of its full size, about its
+/// middle) and how far down it's moved (pixels at scale `s`). The picture and the blur behind it
+/// both go by this, so the blur doesn't stand out around a menu still growing
+pub fn anim_box(anim: Anim, t: f32, s: f32) -> (f32, f32, f32) {
     let back_out = |t: f32| { let (c1, c3, u) = (1.5f32, 2.5f32, t - 1.0); 1.0 + c3 * u * u * u + c1 * u * u };
-    let (sx, sy, dy) = match anim {
+    match anim {
         Anim::Zoom => { let z = 0.92 + 0.08 * t; (z, z, 0.0) }
         Anim::Pop => { let z = 0.84 + 0.16 * back_out(t); (z, z, 0.0) }
         Anim::Slide => (1.0, 1.0, (1.0 - t) * 40.0 * s),
@@ -382,7 +379,17 @@ pub fn still_apply(src: &[u8], dst: &mut [u8], w: u32, h: u32, progress: f32, an
         Anim::Unfold => (0.96 + 0.04 * t, t.max(0.006), 0.0),
         // (the start menu: up out of the taskbar)
         Anim::Rise => { let z = 0.95 + 0.05 * t; (z, z, (1.0 - t) * 56.0 * s) }
-    };
+    }
+}
+
+/// the finished picture at `progress` (0..1), faded and moved as `anim` says; `s` the screen's
+/// scale (for the slides' 40 px)
+pub fn still_apply(src: &[u8], dst: &mut [u8], w: u32, h: u32, progress: f32, anim: Anim, s: f32) {
+    let (w, h) = (w as usize, h as usize);
+    if src.len() < w * h * 4 || dst.len() < w * h * 4 || h == 0 || w == 0 { return; }
+    let t = progress.clamp(0.0, 1.0);
+    let k = (t * 256.0) as u32;
+    let (sx, sy, dy) = anim_box(anim, t, s);
     let row = w * 4;
     let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
     // (each destination pixel from the source pixel it shows: the columns worked out once a frame)

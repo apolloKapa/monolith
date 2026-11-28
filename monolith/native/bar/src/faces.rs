@@ -11,6 +11,10 @@ use crate::draw::{c, Painter};
 use crate::glyphs::icon;
 
 /// what the faces show
+/// the lumen clock's second hand sweeping (the desktop's, drawn every frame) or ticking (the
+/// lock screen's and a preview's, drawn once a second)
+pub static SWEEP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// the record's turn in degrees (f32 bits), set by the shell each frame it turns
 pub static SPIN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
@@ -220,9 +224,14 @@ pub fn lumen(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, n: &Now) {
     let side = w.min(h);
     let (cx, cy) = (w / 2.0, h / 2.0);
     let (hh, mm, ss) = n.hms;
-    let hour_deg = (hh % 12) as f32 * 30.0 + mm as f32 / 2.0 + ss as f32 / 120.0;
-    let minute_deg = mm as f32 * 6.0 + ss as f32 / 10.0;
-    let second_deg = ss as f32 * 6.0;
+    // (the second hand sweeps: the part of the second gone, from the clock, when it's the same
+    // second this was asked for; a test's fixed time has none)
+    let part = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()
+        .filter(|d| (d.as_secs() % 60) as u32 == ss && SWEEP.load(std::sync::atomic::Ordering::Relaxed)).map_or(0.0, |d| d.subsec_millis() as f32 / 1000.0);
+    let sec = ss as f32 + part;
+    let hour_deg = (hh % 12) as f32 * 30.0 + mm as f32 / 2.0 + sec / 120.0;
+    let minute_deg = mm as f32 * 6.0 + sec / 10.0;
+    let second_deg = sec * 6.0;
     let light = |hand: f32, mark: f32, reach: f32| { let off = ((hand - mark) % 360.0 + 360.0) % 360.0; let gap = off.min(360.0 - off); if gap >= reach { 0.0 } else { (gap / reach * std::f32::consts::FRAC_PI_2).cos().powi(2) } };
     let lights: Vec<(f32, f32, f32)> = (0..12).map(|k| { let m = k as f32 * 30.0; (light(hour_deg, m, 45.0), light(minute_deg, m, 40.0), light(second_deg, m, 32.0) * 0.85) }).collect();
     let lit: Vec<f32> = lights.iter().map(|l| l.0.max(l.1).max(l.2)).collect();
