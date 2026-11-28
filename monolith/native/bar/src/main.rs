@@ -439,6 +439,9 @@ struct PickWin {
     hits: Vec<(f32, f32, f32, f32, wallpick::Hit)>,
     /// the full-screen dim behind it can be drawn (its surface configured)
     cover_ok: bool,
+    /// an arrow held in the coverflow: which way, since when, which hold (a newer one stops the old timer)
+    hold: Option<(i64, Instant, u64)>,
+    hold_gen: u64,
     /// a frame asked for and not come yet: changes wait for it (one buffer a frame; drawn on
     /// every thumbnail, faster than the compositor gave buffers back, the pool grew to 500 MB)
     frame_pending: bool,
@@ -1024,6 +1027,16 @@ fn main() {
         if let channel::Event::Msg((ssid, had_pw, was_saved, code, said)) = e { app.net_connected(ssid, had_pw, was_saved, code, said); }
     }).expect("net done source");
     // the control center's pings (Monitor)
+    // (Wallhaven's results, thumbnails and downloads arriving: the picker drawn again; a downloaded
+    // picture in the list)
+    let (wh_tx, wh_rx) = channel::channel::<()>();
+    let _ = wallpick::REDRAW.set(wh_tx);
+    ev.handle().insert_source(wh_rx, |e, _, app: &mut App| {
+        if let channel::Event::Msg(()) = e {
+            if let Some(pk) = &mut app.picker { if pk.st.online { let l = wallpick::list(); if l.len() != pk.st.list.len() { pk.st.list = l; pk.st.thumbs.clear(); } } }
+            app.draw_picker();
+        }
+    }).expect("wallhaven source");
     // (something a Settings page shows arrived from a thread: read again and drawn)
     let (page_tx, page_rx) = channel::channel::<()>();
     let _ = pages::REDRAW.set(page_tx);
@@ -5239,7 +5252,7 @@ impl App {
         let st = wallpick::State::new(wallpick::list(), current.as_deref(), favs, tab, flow);
         let (asks, rx) = std::sync::mpsc::channel();
         wallpick::worker(rx, self.thumb_tx.clone());
-        self.picker = Some(PickWin { p, st, asked: Default::default(), asks, hits: Vec::new(), cover_ok: false, frame_pending: false, dirty: false });
+        self.picker = Some(PickWin { p, st, asked: Default::default(), asks, hits: Vec::new(), cover_ok: false, hold: None, hold_gen: 0, frame_pending: false, dirty: false });
     }
 
     /// the wallpaper on the screen picks go to (the one set in "Set on", else the screen it's on)
@@ -5321,6 +5334,7 @@ impl App {
         s.frame(&self.qh, FrameCallbackData(s.clone()));
         pk.frame_pending = true;
         pk.dirty = !(pk.p.closing.is_none() && progress >= 1.0 && !pk.st.moving());
+        if pk.st.online && pk.st.wh_more { pk.st.wh_more = false; wallpick::wh_load(false, pk.st.wh.clone()); }
         if buffer.attach_to(s).is_ok() { pk.p.layer.commit(); }
     }
 
@@ -5346,7 +5360,7 @@ impl App {
             Hit::Close => { self.close_picker(); return; }
             Hit::Card(i) => { self.pick_wall(i, right); return; }
             Hit::Step(k) => { if let Some(pk) = &mut self.picker { pk.st.go(k, speed); } }
-            Hit::Tab(t) => { if let Some(pk) = &mut self.picker { pk.st.set_tab(t, speed); } settings::write("wallpaper.tab", ["pictures", "live", "favs"][t].into()); }
+            Hit::Tab(t) => { if let Some(pk) = &mut self.picker { pk.st.online = false; pk.st.wh_typing = None; pk.st.set_tab(t, speed); } settings::write("wallpaper.tab", ["pictures", "live", "favs"][t].into()); }
             Hit::View(f) => { if let Some(pk) = &mut self.picker { pk.st.flow = f; } settings::write("wallpaper.view", (if f { "flow" } else { "grid" }).into()); }
             Hit::Mode(d) => { self.settings_do(prefs::Do::Write("theme.mode", (if d { "dark" } else { "light" }).into())); }
             Hit::Aim(a) => {
@@ -5354,7 +5368,30 @@ impl App {
                 if let Ok(mut aim) = wallpick::AIM.lock() { *aim = name; }
             }
             Hit::Star(i) => self.picker_fav(i),
-            Hit::Wallhaven => { let _ = std::process::Command::new("xdg-open").arg("https://wallhaven.cc").spawn(); }
+            Hit::Wallhaven => {
+                let screen = self.biggest_screen();
+                if let Some(pk) = &mut self.picker {
+                    pk.st.online = !pk.st.online;
+                    pk.st.wh_typing = None;
+                    if pk.st.online {
+                        let v = prefs::load();
+                        let w = &v["wallpaper"];
+                        pk.st.wh = wallpick::WhSearch { query: w["whQuery"].as_str().unwrap_or("").into(), sort: w["whSort"].as_str().unwrap_or("toplist").into(),
+                            cats: w["whCats"].as_str().filter(|c| ["100", "010", "110"].contains(c)).unwrap_or("100").into(), fit: w["whFit"].as_bool() != Some(false), screen };
+                        if wallpick::wh(|d| d.items.is_empty() && d.phase != "loading") { wallpick::wh_load(true, pk.st.wh.clone()); }
+                        // (straight to the search, as the old view did)
+                        pk.st.wh_typing = Some(pk.st.wh.query.clone());
+                    }
+                }
+            }
+            Hit::WhField => { if let Some(pk) = &mut self.picker { pk.st.wh_typing = Some(pk.st.wh.query.clone()); } }
+            Hit::WhSort(i) => { let v = ["toplist", "date_added", "views", "random"][i.min(3)]; settings::write("wallpaper.whSort", v.into()); self.wh_search(|q| q.sort = v.into()); }
+            Hit::WhCats(i) => { let v = ["100", "010", "110"][i.min(2)]; settings::write("wallpaper.whCats", v.into()); self.wh_search(|q| q.cats = v.into()); }
+            Hit::WhFit => { let on = !self.picker.as_ref().is_some_and(|p| p.st.wh.fit); settings::write("wallpaper.whFit", on.into()); self.wh_search(|q| q.fit = on); }
+            Hit::WhRetry => self.wh_search(|_| {}),
+            Hit::WhGet(n) => {
+                if let Some((id, url)) = wallpick::wh(|d| d.items.get(n).map(|i| (i.id.clone(), i.path.clone()))) { wallpick::wh_download(id, url); }
+            }
             Hit::LiveSound => { let on = prefs::load()["wallpaper"]["liveSound"].as_bool() == Some(true); settings::write("wallpaper.liveSound", (!on).into()); }
             Hit::LivePause => { let on = prefs::load()["wallpaper"]["livePause"].as_bool() != Some(false); settings::write("wallpaper.livePause", (!on).into()); }
             Hit::LiveOpen => {
@@ -5379,6 +5416,35 @@ impl App {
         self.draw_picker();
     }
 
+    /// the biggest screen in pixels ("2560x1440"): what Wallhaven's "sharp on my screen" asks for
+    fn biggest_screen(&self) -> String {
+        self.bars.iter().map(|b| (b.wall.size.0 * b.scale as u32, b.wall.size.1 * b.scale as u32)).max_by_key(|(w, h)| w * h).filter(|(w, h)| *w > 0 && *h > 0).map(|(w, h)| format!("{w}x{h}")).unwrap_or_default()
+    }
+
+    /// Wallhaven searched again, with `f` changing the search first
+    fn wh_search(&mut self, f: impl FnOnce(&mut wallpick::WhSearch)) {
+        let Some(pk) = &mut self.picker else { return };
+        f(&mut pk.st.wh);
+        pk.st.wh_scroll = 0.0; pk.st.wh_scroll_to = 0.0;
+        wallpick::wh_load(true, pk.st.wh.clone());
+    }
+
+    /// a step every so often while an arrow's held, quicker the longer it is (180 ms to 35 ms)
+    fn picker_hold_tick(&mut self, generation: u64) -> Option<Duration> {
+        let speed = draw::anim_speed();
+        let pk = self.picker.as_mut()?;
+        let (dir, since, g) = pk.hold?;
+        if g != generation || pk.p.closing.is_some() { return None; }
+        let t = since.elapsed().as_secs_f32();
+        let every = 35.0 + 145.0 * (-t / 1.4).exp();
+        pk.st.flow_to += dir as f32;
+        // (moving on as long as a step lasts: one smooth glide, not hops)
+        let secs = (every * 1.25 / 1000.0).min(if speed > 0.0 { 0.38 / speed } else { 0.0 });
+        pk.st.flow_at.go(pk.st.flow_to, secs, [0.0, 0.0, 1.0, 1.0]);
+        self.draw_picker();
+        Some(Duration::from_millis(every as u64))
+    }
+
     /// a wallpaper starred or not (wallpaper.favourites, as the shell kept them)
     fn picker_fav(&mut self, i: usize) {
         let Some(pk) = &mut self.picker else { return };
@@ -5389,6 +5455,46 @@ impl App {
 
     fn picker_key(&mut self, e: &KeyEvent) {
         let speed = draw::anim_speed();
+        // (Wallhaven: what's typed in its search; Escape stops typing, then goes back)
+        if let Some(pk) = &mut self.picker {
+            if pk.st.online {
+                if let Some(tx) = &mut pk.st.wh_typing {
+                    match e.keysym {
+                        Keysym::Escape => { pk.st.wh_typing = None; }
+                        Keysym::Return | Keysym::KP_Enter => {
+                            let q = tx.trim().to_string();
+                            pk.st.wh_typing = None;
+                            if q != pk.st.wh.query { settings::write("wallpaper.whQuery", q.clone().into()); self.wh_search(|w| w.query = q); }
+                        }
+                        Keysym::BackSpace => { if self.ctrl { tx.clear(); } else { tx.pop(); } }
+                        _ => { match e.utf8.as_deref() { Some(c) if !c.chars().any(|c| c.is_control()) && !c.is_empty() => tx.push_str(c), _ => return } }
+                    }
+                    self.draw_picker();
+                    return;
+                }
+                match e.keysym {
+                    Keysym::Escape => { pk.st.online = false; }
+                    _ => match e.utf8.as_deref() { Some(c) if !c.chars().any(|c| c.is_control()) && !c.is_empty() => { pk.st.wh_typing = Some(c.to_string()); } _ => return },
+                }
+                self.draw_picker();
+                return;
+            }
+        }
+        // (an arrow in the coverflow: a step now, then quicker and quicker steps while it's held)
+        if matches!(e.keysym, Keysym::Left | Keysym::Right) && self.picker.as_ref().is_some_and(|p| p.st.tab == 0 && p.st.flow) {
+            let dir = if e.keysym == Keysym::Left { -1 } else { 1 };
+            let Some(pk) = &mut self.picker else { return };
+            if pk.hold.is_some_and(|h| h.0 == dir) { return; }
+            pk.hold_gen += 1;
+            let g = pk.hold_gen;
+            pk.hold = Some((dir, Instant::now(), g));
+            pk.st.go(dir, speed);
+            let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(300)), move |_, _, app: &mut App| {
+                match app.picker_hold_tick(g) { Some(d) => TimeoutAction::ToDuration(d), None => TimeoutAction::Drop }
+            });
+            self.draw_picker();
+            return;
+        }
         let Some(pk) = &mut self.picker else { return };
         let st = &mut pk.st;
         let flow = st.tab == 0 && st.flow;
@@ -6131,12 +6237,24 @@ impl KeyboardHandler for App {
         self.snap_at = Instant::now();
         if self.lock.is_some() { if e.keysym == Keysym::BackSpace { self.lock_key(&e); } }
         else if self.editor.as_ref().is_some_and(|w| self.kb_on.as_ref() == Some(w.win.wl_surface())) { if e.keysym == Keysym::BackSpace || self.editor.as_ref().is_some_and(|w| w.ed.editing.is_some()) { self.editor_key(&e); } }
-        else if self.picker.is_some() { self.picker_key(&e); }
+        else if self.picker.is_some() { if !matches!(e.keysym, Keysym::Left | Keysym::Right) || self.picker.as_ref().is_some_and(|p| !(p.st.tab == 0 && p.st.flow) || p.st.online) { self.picker_key(&e); } }
         else if self.launcher.is_some() { self.launcher_key(&e); }
         else if self.settings_win.as_ref().is_some_and(|w| w.p.closing.is_none()) && e.keysym == Keysym::BackSpace { self.settings_key(&e); }
         else if self.hub.as_ref().is_some_and(|h| h.tab == 8 && (h.tl.editing || h.tl.amount_on)) { self.tools_key(&e); }
     }
-    fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: KeyEvent) {}
+    fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
+        // (an arrow let go in the wallpaper picker: no more steps; it settles on the next one)
+        if matches!(e.keysym, Keysym::Left | Keysym::Right) {
+            let speed = draw::anim_speed();
+            if let Some(pk) = &mut self.picker {
+                if pk.hold.take().is_some() {
+                    pk.st.flow_to = pk.st.flow_to.round();
+                    pk.st.flow_at.go(pk.st.flow_to, if speed > 0.0 { 0.38 / speed } else { 0.0 }, [0.25, 0.1, 0.25, 1.0]);
+                    self.draw_picker();
+                }
+            }
+        }
+    }
     fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, m: Modifiers, _: RawModifiers, _: u32) { self.ctrl = m.ctrl; self.mods4 = [m.logo, m.ctrl, m.alt, m.shift]; }
 }
 
@@ -6626,7 +6744,10 @@ impl PointerHandler for App {
                     let speed = draw::anim_speed();
                     if let Some(pk) = &mut self.picker {
                         let st = &mut pk.st;
-                        if st.tab == 0 && st.flow {
+                        if st.online {
+                            let d = if vertical.discrete != 0 { vertical.discrete as f32 * 110.0 } else { vertical.absolute as f32 * 2.0 };
+                            st.wh_scroll_to = (st.wh_scroll_to + d).max(0.0);
+                        } else if st.tab == 0 && st.flow {
                             // (a notch, or a touchpad's swipe a step at a time)
                             let d = if vertical.discrete != 0 { vertical.discrete as f64 } else { vertical.absolute / 15.0 };
                             if d.abs() >= 0.5 { st.go(if d > 0.0 { 1 } else { -1 }, speed); }

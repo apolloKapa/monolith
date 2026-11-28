@@ -131,6 +131,8 @@ pub enum Hit {
     /// a card beside the middle one in the coverflow: steps there
     Step(i64),
     LiveAdd, LiveOpen, LiveSound, LivePause,
+    /// Wallhaven: the search field, an order, the kinds, sharp on my screen, a result's download, try again
+    WhField, WhSort(usize), WhCats(usize), WhFit, WhGet(usize), WhRetry,
     /// the panel itself (a click there stays there)
     Panel,
 }
@@ -157,11 +159,19 @@ pub struct State {
     tiles: std::collections::HashMap<usize, (bool, u32, Pixmap)>,
     pub tab_k: crate::draw::Tween,
     pub tab_from: usize,
+    /// Wallhaven: shown in place of the tabs, its search, what's being typed, where it's scrolled,
+    /// the next page wanted
+    pub online: bool,
+    pub wh: WhSearch,
+    pub wh_typing: Option<String>,
+    pub wh_scroll: f32, pub wh_scroll_to: f32,
+    pub wh_more: bool,
 }
 
 impl State {
     pub fn new(list: Vec<PathBuf>, current: Option<&str>, favs: Vec<String>, tab: usize, flow: bool) -> State {
-        let mut st = State { list, tab, flow, flow_to: 0.0, flow_at: crate::draw::Tween::at(0.0), scroll: [0.0; 3], scroll_to: [0.0; 3], sel: [0; 3], keyed: false, hover: None, favs, thumbs: Default::default(), cards: Default::default(), tiles: Default::default(), tab_k: crate::draw::Tween::at(1.0), tab_from: tab };
+        let mut st = State { list, tab, flow, flow_to: 0.0, flow_at: crate::draw::Tween::at(0.0), scroll: [0.0; 3], scroll_to: [0.0; 3], sel: [0; 3], keyed: false, hover: None, favs, thumbs: Default::default(), cards: Default::default(), tiles: Default::default(), tab_k: crate::draw::Tween::at(1.0), tab_from: tab,
+            online: false, wh: WhSearch { query: String::new(), sort: "toplist".into(), cats: "100".into(), fit: true, screen: String::new() }, wh_typing: None, wh_scroll: 0.0, wh_scroll_to: 0.0, wh_more: false };
         let pics = st.of(0);
         if let Some(c) = current {
             if let Some(i) = pics.iter().position(|&k| st.list[k].to_string_lossy() == c) { st.flow_to = i as f32; st.flow_at = crate::draw::Tween::at(i as f32); st.sel[0] = i; }
@@ -193,7 +203,7 @@ impl State {
         self.of(self.tab).get(self.sel[self.tab]).copied()
     }
     /// still moving (frames wanted)
-    pub fn moving(&self) -> bool { self.flow_at.moving() || self.tab_k.moving() || (0..3).any(|t| (self.scroll[t] - self.scroll_to[t]).abs() > 0.5) }
+    pub fn moving(&self) -> bool { self.flow_at.moving() || self.tab_k.moving() || (0..3).any(|t| (self.scroll[t] - self.scroll_to[t]).abs() > 0.5) || (self.wh_scroll - self.wh_scroll_to).abs() > 0.5 }
 }
 
 fn fade(c: Color, a: f32) -> Color { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
@@ -412,7 +422,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let t = tones(p);
     let (wl, hl) = (w as f32 / s, h as f32 / s);
     let header_hover = st.hover.filter(|h| matches!(h, Hit::Tab(_) | Hit::Wallhaven | Hit::Aim(_) | Hit::View(_) | Hit::Mode(_) | Hit::Close));
-    let chrome_key = format!("{w}x{h} {s} {} {} {} {} {:?} {:?} {} {} {} {} {}", st.tab, st.flow, cx.aim, cx.dark, header_hover, cx.screens, cx.dir, st.of(0).len(), st.of(1).len(), st.of(2).len(), p.colors.text_hex);
+    let chrome_key = format!("{w}x{h} {s} {} {} {} {} {} {:?} {:?} {} {} {} {} {}", st.online, st.tab, st.flow, cx.aim, cx.dark, header_hover, cx.screens, cx.dir, st.of(0).len(), st.of(1).len(), st.of(2).len(), p.colors.text_hex);
     thread_local! { static CHROME: std::cell::RefCell<Option<(String, Vec<u8>, Vec<(f32, f32, f32, f32, Hit)>)>> = const { std::cell::RefCell::new(None) }; }
     let _a = crate::prof::Span::new("wp_chrome");
     let kept = CHROME.with(|c| c.borrow().as_ref().filter(|c| c.0 == chrome_key && c.1.len() == canvas.len()).map(|c| { canvas.copy_from_slice(&c.1); c.2.clone() }));
@@ -432,15 +442,15 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     x += p.text_k(&mut pm, "Wallpaper", x * s, mid * s, 18.0 * s, t.text, 5) / s - x + 5.0 + 10.0;
     let tab_opts = ["Pictures", "Live", "Favourites"];
     let tab_hover = match hov { Some(Hit::Tab(i)) => Some(i), _ => None };
-    let cell = segmented(p, &mut pm, &t, x, y0 + 2.0, 330.0, &tab_opts, Some(st.tab), tab_hover, s);
+    let cell = segmented(p, &mut pm, &t, x, y0 + 2.0, 330.0, &tab_opts, if st.online { None } else { Some(st.tab) }, tab_hover, s);
     for i in 0..3 { hits.push((x + 4.0 + i as f32 * cell, y0 + 2.0, cell, 36.0, Hit::Tab(i))); }
     x += 330.0 + 5.0;
     {
         let tw = p.width("Wallhaven", 11.0 * s) / s;
         let bw = 18.0 + 6.0 + tw + 26.0;
-        if let Some(path) = round_rect(x * s, (y0 + 2.0) * s, bw * s, 36.0 * s, 10.0 * s) { fill(&mut pm, &path, if hov == Some(Hit::Wallhaven) { t.high } else { t.container }); }
+        if let Some(path) = round_rect(x * s, (y0 + 2.0) * s, bw * s, 36.0 * s, 10.0 * s) { fill(&mut pm, &path, if st.online { t.selected } else if hov == Some(Hit::Wallhaven) { t.high } else { t.container }); }
         crate::cc::glyph_f(p, &mut pm, "travel_explore", x + 13.0 + 9.0, mid, 18.0, t.text, s, false);
-        p.text_k(&mut pm, "Wallhaven", (x + 13.0 + 24.0) * s, mid * s, 11.0 * s, t.text, 0);
+        p.text_k(&mut pm, "Wallhaven", (x + 13.0 + 24.0) * s, mid * s, 11.0 * s, t.text, if st.online { 5 } else { 0 });
         hits.push((x, y0 + 2.0, bw, 36.0, Hit::Wallhaven));
         x += bw + 5.0;
     }
@@ -465,7 +475,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let c3 = segmented(p, &mut pm, &t, rx, y0 + 2.0, 160.0, &["Dark", "Light"], Some(if cx.dark { 0 } else { 1 }), mode_hover, s);
     hits.push((rx + 4.0, y0 + 2.0, c3, 36.0, Hit::Mode(true)));
     hits.push((rx + 4.0 + c3, y0 + 2.0, c3, 36.0, Hit::Mode(false)));
-    if st.tab == 0 {
+    if st.tab == 0 && !st.online {
         rx -= 5.0 + 180.0;
         let view_hover = match hov { Some(Hit::View(f)) => Some(if f { 0 } else { 1 }), _ => None };
         let c4 = segmented(p, &mut pm, &t, rx, y0 + 2.0, 180.0, &["Coverflow", "Grid"], Some(if st.flow { 0 } else { 1 }), view_hover, s);
@@ -475,11 +485,11 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     // (what's in the tab: in between, cut to the room)
     {
         let pics = st.of(0).len();
-        let info = match st.tab {
+        let info = if st.online { format!("wallhaven.cc   ·   the download button saves it to {} and puts it on", cx.dir) } else { match st.tab {
             1 => { let n = st.of(1).len(); format!("{n} {}   ·   hover to preview", if n == 1 { "live wallpaper" } else { "live wallpapers" }) }
             2 => { let n = st.of(2).len(); format!("{n} {}   ·   S or the star to add or remove", if n == 1 { "favourite" } else { "favourites" }) }
             _ => format!("{}   ·   {pics} pictures", cx.dir),
-        };
+        } };
         let room = (rx - 5.0 - (x + 8.0)) * s;
         let mut info = info;
         if p.width(&info, 11.0 * s) > room { while !info.is_empty() && p.width(&format!("{info}…"), 11.0 * s) > room { info.pop(); } info.push('…'); }
@@ -496,7 +506,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     drop(_a);
     let _b = crate::prof::Span::new("wp_body");
     // (still, and not the live tab with its bar: straight onto the panel, on the rows the body has)
-    if k >= 0.999 && st.tab != 1 {
+    if k >= 0.999 && (st.tab != 1 || st.online) {
         let (r0, r1) = (((body_y * s).round() as usize).min(h as usize), (((body_y + body_h) * s).round() as usize).min(h as usize));
         let mut bhits: Vec<(f32, f32, f32, f32, Hit)> = Vec::new();
         {
@@ -504,6 +514,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             let rows = &mut data[r0 * w as usize * 4..r1 * w as usize * 4];
             if let Some(mut b) = PixmapMut::from_bytes(rows, w, (r1 - r0) as u32) {
                 match st.tab {
+                    _ if st.online => wh_view(p, &mut b, &t, st, x0, cwid, body_h, s, &mut bhits),
                     0 if st.flow => flow_view(p, &mut b, &t, st, cx, x0, cwid, body_h, s, &mut bhits, &mut want),
                     tab => grid_view(p, &mut b, &t, st, cx, tab, x0, cwid, body_h, s, &mut bhits, &mut want),
                 }
@@ -547,67 +558,102 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     (hits, want)
 }
 
-/// the coverflow (PathView): nine cards along a line, the middle one big and straight, the others
-/// turned towards it; the name and where it is under it
+/// a column range of a picture laid over the canvas with rounded corners (`r`), darkened by
+/// `dim` (256: as it is): a tall strip of a wide picture, its middle part
+#[allow(clippy::too_many_arguments)]
+fn strip(pm: &mut PixmapMut, pic: &Pixmap, sx0: i32, sw: i32, dx: i32, dy: i32, r: f32, dim: u32, clip: (i32, i32)) {
+    let (dw, dh) = (pm.width() as i32, pm.height() as i32);
+    let (pw, ph) = (pic.width() as i32, pic.height() as i32);
+    let src = pic.data();
+    let dst = pm.data_mut();
+    for row in 0..ph {
+        let y = dy + row;
+        if y < 0 || y >= dh { continue; }
+        // (how far in the corners cut this row)
+        let cy = if (row as f32) < r { r - row as f32 - 0.5 } else if (row as f32) > ph as f32 - r { row as f32 + 0.5 - (ph as f32 - r) } else { 0.0 };
+        let inset = if cy > 0.0 { r - (r * r - cy * cy).max(0.0).sqrt() } else { 0.0 };
+        let (a, b) = ((dx as f32 + inset).ceil() as i32, (dx as f32 + sw as f32 - inset).floor() as i32);
+        let (a, b) = (a.max(clip.0).max(0), b.min(clip.1).min(dw));
+        if b <= a { continue; }
+        let (s0, s1) = (sx0 + (a - dx), sx0 + (b - dx));
+        let (s0, s1) = (s0.clamp(0, pw), s1.clamp(0, pw));
+        if s1 <= s0 { continue; }
+        let a = dx + (s0 - sx0);
+        let sr = &src[((row * pw + s0) * 4) as usize..((row * pw + s1) * 4) as usize];
+        let dr = &mut dst[((y * dw + a) * 4) as usize..((y * dw + a + (s1 - s0)) * 4) as usize];
+        if dim >= 256 { dr.copy_from_slice(sr); }
+        else { for (d, sp) in dr.chunks_exact_mut(4).zip(sr.chunks_exact(4)) { d[0] = (sp[0] as u32 * dim >> 8) as u8; d[1] = (sp[1] as u32 * dim >> 8) as u8; d[2] = (sp[2] as u32 * dim >> 8) as u8; d[3] = sp[3]; } }
+    }
+}
+
+/// the pictures as tall strips side by side, the picked one opened out wide in the middle; the
+/// strips around it narrow as they get further, its name and where it is under it
 #[allow(clippy::too_many_arguments)]
 fn flow_view(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, cx: &Ctx, ox: f32, w: f32, h: f32, s: f32, hits: &mut Vec<(f32, f32, f32, f32, Hit)>, want: &mut Vec<usize>) {
     let pics = st.of(0);
     let n = pics.len();
     if n == 0 { empty(p, pm, t, ox, w, h, "wallpaper", "No pictures yet", "Put pictures in your wallpapers folder (Settings → Wallpaper) and they show up here.", s); return; }
     let fh = h - 34.0;
-    let card_w = (w * 0.46).min(760.0);
-    let card_h = (card_w * 0.6).min(fh - 20.0);
+    let card_h = (fh - 16.0).max(80.0);
+    let big = (w * 0.5).min(card_h * 1.6).max(120.0);
+    let narrow = 66.0;
+    let gap = 10.0;
     let at = st.flow_at.now();
-    let shown = n.min(9) as i64;
-    let half = shown / 2;
     let base = at.floor() as i64;
-    let mut items: Vec<(f32, i64)> = Vec::new();
-    for k in (base - half - 1)..=(base + half + 1) {
-        let off = k as f32 - at;
-        let tpos = 0.5 + off / shown as f32;
-        if !(0.0..=1.0).contains(&tpos) { continue; }
-        if n < 9 && (off.abs() > (n as f32) / 2.0) { continue; }
-        items.push((tpos, k));
-    }
-    items.sort_by(|a, b| flow_at(a.0).3.partial_cmp(&flow_at(b.0).3).unwrap_or(std::cmp::Ordering::Equal));
-    let (pcw, pch) = ((card_w * s).round() as u32, (card_h * s).round() as u32);
-    let mut keep: Vec<usize> = Vec::new();
+    let reach = ((w / 2.0) / (narrow + gap)).ceil() as i64 + 2;
+    let ks: Vec<i64> = ((base - reach)..=(base + reach + 1)).filter(|k| n >= 2 * reach as usize + 2 || ((*k - base).abs() as usize) <= n / 2).collect();
+    // (each one's width: wide as it nears the middle)
+    let open = |k: i64| (1.0 - (k as f32 - at).abs()).clamp(0.0, 1.0);
+    let ease = |e: f32| e * e * (3.0 - 2.0 * e);
+    let width = |k: i64| narrow + (big - narrow) * ease(open(k));
+    // (lined up, then moved so the point where `at` is sits in the middle)
+    let mut lefts: Vec<(i64, f32, f32)> = Vec::new();
+    let mut x = 0.0;
+    for &k in &ks { let wk = width(k); lefts.push((k, x, wk)); x += wk + gap; }
+    let centre_of = |k: i64| lefts.iter().find(|l| l.0 == k).map(|l| l.1 + l.2 / 2.0).unwrap_or(0.0);
+    let frac = at - base as f32;
+    let here = centre_of(base) + (centre_of(base + 1) - centre_of(base)) * frac;
+    let shift = w / 2.0 - here;
+    let (pcw, pch) = ((big * s).round() as u32, (card_h * s).round() as u32);
+    let top = (fh - card_h) / 2.0;
     let mid_k = st.flow_to.round() as i64;
-    for &(tpos, k) in &items {
+    let mut keep: Vec<usize> = Vec::new();
+    let clip = ((ox * s).floor() as i32, ((ox + w) * s).ceil() as i32);
+    for &(k, lx, wk) in &lefts {
+        let x0 = lx + shift;
+        if x0 + wk < -2.0 || x0 > w + 2.0 { continue; }
         let idx = pics[k.rem_euclid(n as i64) as usize];
         keep.push(idx);
-        let (fx, turn, size, _, op) = flow_at(tpos);
         let current = cx.current == Some(st.list[idx].to_string_lossy().as_ref());
-        // (its picture: the big thumbnail, else the small one meanwhile)
-        let big = st.thumbs.get(&(idx | BIG_KEY)).and_then(|x| x.as_ref()).cloned();
+        // (its picture, wide enough for when it's open: the big thumbnail, the small one meanwhile)
+        let bigt = st.thumbs.get(&(idx | BIG_KEY)).and_then(|x| x.as_ref()).cloned();
         if !st.thumbs.contains_key(&(idx | BIG_KEY)) { want.push(idx | BIG_KEY); }
-        let pic = big.clone().or_else(|| { if !st.thumbs.contains_key(&idx) { want.push(idx); } st.thumbs.get(&idx).and_then(|x| x.clone()) });
-        let stamp = if big.is_some() { 2 } else if pic.is_some() { 1 } else { 0 };
-        let fresh = st.cards.get(&idx).is_none_or(|c| c.0 != current || c.1 != stamp || c.2.width() != pcw);
-        if fresh {
+        let pic = bigt.clone().or_else(|| { if !st.thumbs.contains_key(&idx) { want.push(idx); } st.thumbs.get(&idx).and_then(|x| x.clone()) });
+        let stamp = if bigt.is_some() { 2 } else if pic.is_some() { 1 } else { 0 };
+        if st.cards.get(&idx).is_none_or(|c| c.1 != stamp || c.2.width() != pcw || c.2.height() != pch) {
             let Some(mut cp) = Pixmap::new(pcw.max(1), pch.max(1)) else { continue };
-            {
-                let mut cm = cp.as_mut();
-                card(&mut cm, t, pic.as_ref(), 0.0, 0.0, pcw as f32, pch as f32, (card_h / 2.0).min(16.0) * s, current);
-                if current { bubble(p, &mut cm, t, card_w - 12.0 - 14.0, 12.0 + 14.0, 28.0, s); }
-            }
-            st.cards.insert(idx, (current, stamp, cp));
+            card(&mut cp.as_mut(), t, pic.as_ref(), 0.0, 0.0, pcw as f32, pch as f32, 0.0, false);
+            st.cards.insert(idx, (false, stamp, cp));
         }
         let Some((_, _, cp)) = st.cards.get(&idx) else { continue };
-        let ccx = (ox + fx * w) * s;
-        let ccy = fh / 2.0 * s;
-        let (bx, by, bw, bh) = turned(pm, cp, ccx, ccy, size, turn, op, s, (ox * s, (ox + w) * s));
+        let e = open(k);
+        let sw = (wk * s).round() as i32;
+        let dim = (256.0 * (0.72 + 0.28 * ease(e))) as u32;
+        let (dx, dy) = (((ox + x0) * s).round() as i32, (top * s).round() as i32);
+        strip(pm, cp, (pcw as i32 - sw) / 2, sw, dx, dy, 14.0 * s, dim, clip);
+        if current {
+            if let Some(path) = round_rect(dx as f32 + 1.5, dy as f32 + 1.5, sw as f32 - 3.0, pch as f32 - 3.0, 14.0 * s - 1.5) { stroke(pm, &path, t.accent, 3.0); }
+            if e > 0.6 { bubble(p, pm, t, ox + x0 + wk - 12.0 - 14.0, top + 12.0 + 14.0, 28.0, s); }
+        }
         let hit = if k == mid_k { Hit::Card(idx) } else { Hit::Step(k - mid_k) };
-        hits.push((bx / s - ox, by / s, bw / s, bh / s, hit));
-        if k == mid_k && !st.flow_at.moving() {
+        hits.push((x0, top, wk, card_h, hit));
+        if k == mid_k && e > 0.9 {
             let fav = st.favs.iter().any(|f| *f == st.list[idx].to_string_lossy());
-            let hot = matches!(st.hover, Some(Hit::Card(i)) | Some(Hit::Star(i)) if i == idx);
-            let (sx, sy) = (bx / s + 12.0, by / s + 12.0);
-            star(p, pm, t, sx, sy, fav, true || hot, s);
+            let (sx, sy) = (ox + x0 + 12.0, top + 12.0);
+            star(p, pm, t, sx, sy, fav, true, s);
             hits.push((sx - ox, sy, 30.0, 30.0, Hit::Star(idx)));
         }
     }
-    // (the drawn cards only for those in view)
     st.cards.retain(|k, _| keep.contains(k));
     st.thumbs.retain(|k, _| *k < BIG_KEY || keep.contains(&(*k & !BIG_KEY)));
     let i = st.flow_index();
@@ -772,4 +818,230 @@ fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
     pb.line_to(x + r, y + h); pb.cubic_to(x + r - k, y + h, x, y + h - r + k, x, y + h - r);
     pb.line_to(x, y + r); pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y); pb.close();
     pb.finish()
+}
+
+// ── Wallhaven (wall/WallhavenView.qml): search wallhaven.cc, download one and put it on ──
+
+pub struct WhItem { pub id: String, pub path: String, pub thumb: String, pub res: String }
+#[derive(Default)]
+pub struct WhData {
+    pub items: Vec<WhItem>,
+    pub page: u32, pub last: u32,
+    /// "idle", "loading", "more", "done", "error"
+    pub phase: &'static str,
+    pub error: String,
+    /// a picture's download: "loading", "done", "failed"
+    pub downloads: std::collections::HashMap<String, &'static str>,
+    pub thumbs: std::collections::HashMap<String, Option<Pixmap>>,
+    /// a search on its way
+    busy: bool,
+    /// what's been asked for, to know a newer search came
+    asked: u64,
+}
+pub static WH: std::sync::Mutex<Option<WhData>> = std::sync::Mutex::new(None);
+/// asks the picker to be drawn again (results, thumbnails, downloads arriving)
+pub static REDRAW: std::sync::OnceLock<Sender<()>> = std::sync::OnceLock::new();
+fn redraw() { if let Some(tx) = REDRAW.get() { let _ = tx.send(()); } }
+pub fn wh<R>(f: impl FnOnce(&mut WhData) -> R) -> R { let mut g = WH.lock().unwrap_or_else(|e| e.into_inner()); f(g.get_or_insert_with(|| WhData { phase: "idle", last: 1, ..Default::default() })) }
+
+/// the search: what's typed, the order, the kinds, only pictures sharp on the biggest screen
+#[derive(Clone)]
+pub struct WhSearch { pub query: String, pub sort: String, pub cats: String, pub fit: bool, pub screen: String }
+
+fn enc(q: &str) -> String { q.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect() }
+
+/// the first page (`fresh`) or the next
+pub fn wh_load(fresh: bool, q: WhSearch) {
+    let (page, n) = {
+        let mut g = WH.lock().unwrap_or_else(|e| e.into_inner());
+        let d = g.get_or_insert_with(|| WhData { phase: "idle", last: 1, ..Default::default() });
+        if d.busy && !fresh { return; }
+        if fresh { d.items.clear(); d.page = 0; d.last = 1; d.asked += 1; }
+        if d.page >= d.last { return; }
+        d.busy = true;
+        d.phase = if fresh { "loading" } else { "more" };
+        (d.page + 1, d.asked)
+    };
+    redraw();
+    std::thread::spawn(move || {
+        let sort = if !q.query.trim().is_empty() && q.sort == "toplist" { "relevance".to_string() } else { q.sort.clone() };
+        let mut url = format!("https://wallhaven.cc/api/v1/search?q={}&categories={}&purity=100&sorting={sort}&order=desc&page={page}", enc(q.query.trim()), q.cats);
+        if q.sort == "toplist" { url.push_str("&topRange=1y"); }
+        if q.fit && !q.screen.is_empty() { url.push_str(&format!("&atleast={}", q.screen)); }
+        let out = std::process::Command::new("curl").args(["-fsS", "--proto", "=https", "--max-time", "20", "-A", "Monolith", &url]).output();
+        let (code, body) = out.map(|o| (o.status.code().unwrap_or(1), o.stdout)).unwrap_or((1, Vec::new()));
+        if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("wallhaven {url} -> curl {code}, {} bytes", body.len()); }
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+        let mut fresh_items: Vec<(String, String)> = Vec::new();
+        wh(|d| {
+            if d.asked != n { d.busy = false; return; }
+            d.busy = false;
+            if code != 0 || !v["data"].is_array() {
+                d.phase = "error";
+                d.error = if code == 22 { "Wallhaven is busy or limiting searches. Try again in a minute.".into() } else if code == 0 { "Wallhaven sent something unexpected. Try again in a moment.".into() } else { "Couldn't reach Wallhaven. Check your connection.".into() };
+                return;
+            }
+            for r in v["data"].as_array().into_iter().flatten() {
+                let id = r["id"].as_str().unwrap_or("").to_string();
+                let path = r["path"].as_str().unwrap_or("").to_string();
+                if id.is_empty() || !id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()) || !path.starts_with("https://w.wallhaven.cc/") || d.items.iter().any(|x| x.id == id) { continue; }
+                let thumb = r["thumbs"]["large"].as_str().unwrap_or("").to_string();
+                if thumb.starts_with("https://th.wallhaven.cc/") { fresh_items.push((id.clone(), thumb.clone())); }
+                d.items.push(WhItem { id, path, thumb, res: r["resolution"].as_str().unwrap_or("").to_string() });
+            }
+            d.page = v["meta"]["current_page"].as_u64().unwrap_or(page as u64) as u32;
+            d.last = v["meta"]["last_page"].as_u64().unwrap_or(d.page as u64) as u32;
+            d.phase = "done";
+        });
+        redraw();
+        // (their thumbnails, kept in the cache folder, one after another)
+        let dir = format!("{}/.cache/monolith/wallhaven", std::env::var("HOME").unwrap_or_default());
+        let _ = std::fs::create_dir_all(&dir);
+        for (id, url) in fresh_items {
+            if wh(|d| d.asked != n) { return; }
+            let f = format!("{dir}/{id}.jpg");
+            if !std::path::Path::new(&f).is_file() {
+                let _ = std::process::Command::new("curl").args(["-fsSL", "--proto", "=https", "--max-time", "20", "-A", "Monolith", "-o", &f, &url]).status();
+            }
+            let pic = crate::wall::render(&PathBuf::from(&f), SMALL.0, SMALL.1).and_then(|px| Pixmap::from_vec(px, IntSize::from_wh(SMALL.0, SMALL.1)?));
+            wh(|d| { d.thumbs.insert(id, pic); });
+            redraw();
+        }
+    });
+}
+
+/// one downloaded into the wallpapers folder (as wallhaven-<id>) and put on
+pub fn wh_download(id: String, url: String) {
+    if wh(|d| d.downloads.get(&id) == Some(&"loading")) { return; }
+    wh(|d| { d.downloads.insert(id.clone(), "loading"); });
+    redraw();
+    std::thread::spawn(move || {
+        let ext = url.rsplit('.').next().map(|e| e.to_lowercase()).filter(|e| ["jpg", "jpeg", "png", "webp"].contains(&e.as_str())).unwrap_or_else(|| "jpg".into());
+        let d = dir();
+        let _ = std::fs::create_dir_all(&d);
+        let f = d.join(format!("wallhaven-{id}.{ext}"));
+        let part = d.join(format!("wallhaven-{id}.{ext}.part"));
+        let ok = f.is_file() && std::fs::metadata(&f).is_ok_and(|m| m.len() > 0) || {
+            let r = std::process::Command::new("curl").args(["-fsSL", "--proto", "=https", "--max-time", "180", "-A", "Monolith", "-o"]).arg(&part).arg(&url).status().is_ok_and(|s| s.success());
+            if r { std::fs::rename(&part, &f).is_ok() } else { let _ = std::fs::remove_file(&part); false }
+        };
+        if ok { set(&f); }
+        wh(|w| { w.downloads.insert(id, if ok { "done" } else { "failed" }); });
+        redraw();
+    });
+}
+
+/// the Wallhaven view: the search bar, then the results four across with each one's size and a
+/// download button; more come as you scroll to the end
+#[allow(clippy::too_many_arguments)]
+fn wh_view(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, ox: f32, w: f32, h: f32, s: f32, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) {
+    let mid = 20.0;
+    // the bar: the search field, the order, the kinds, sharp on my screen
+    let fit_label = "Sharp on my screen";
+    let fit_w = 18.0 + 6.0 + p.width(fit_label, 11.0 * s) / s + 24.0;
+    let field_w = (w - 360.0 - 270.0 - fit_w - 30.0).max(200.0);
+    {
+        let typing = st.wh_typing.as_ref();
+        let text = typing.cloned().unwrap_or_else(|| st.wh.query.clone());
+        if let Some(path) = round_rect(ox * s, 0.0, field_w * s, 40.0 * s, 10.0 * s) {
+            fill(pm, &path, t.container);
+            if typing.is_some() { stroke(pm, &path, t.accent, 2.0 * s); } else if t.ow > 0.0 { stroke(pm, &path, t.oc, t.ow * s); }
+        }
+        let (shown, col) = if text.is_empty() { ("Search Wallhaven: forest, city at night, minimal…".to_string(), t.sub) } else { (text.clone(), t.text) };
+        let room = (field_w - 28.0) * s;
+        let mut sh = shown;
+        if p.width(&sh, 12.0 * s) > room { if text.is_empty() { while !sh.is_empty() && p.width(&format!("{sh}…"), 12.0 * s) > room { sh.pop(); } sh.push('…'); } else { while !sh.is_empty() && p.width(&format!("…{sh}"), 12.0 * s) > room { sh.remove(0); } sh = format!("…{sh}"); } }
+        let end = p.text_k(pm, &sh, (ox + 14.0) * s, mid * s, 12.0 * s, col, 0) / s;
+        if typing.is_some() { if let Some(c) = round_rect((if text.is_empty() { ox + 14.0 } else { end + 1.0 }) * s, (mid - 9.0) * s, 1.5 * s, 18.0 * s, 0.0) { fill(pm, &c, t.accent); } }
+        hits.push((0.0, 0.0, field_w, 40.0, Hit::WhField));
+    }
+    let mut x = field_w + 10.0;
+    let sorts = ["toplist", "date_added", "views", "random"];
+    let sh = match st.hover { Some(Hit::WhSort(i)) => Some(i), _ => None };
+    let c = segmented_h(p, pm, t, ox + x, 0.0, 360.0, 40.0, &["Top", "Latest", "Most viewed", "Random"], sorts.iter().position(|x| *x == st.wh.sort), sh, s);
+    for i in 0..4 { hits.push((x + 4.0 + i as f32 * c, 0.0, c, 40.0, Hit::WhSort(i))); }
+    x += 370.0;
+    let cats = ["100", "010", "110"];
+    let ch_ = match st.hover { Some(Hit::WhCats(i)) => Some(i), _ => None };
+    let c2 = segmented_h(p, pm, t, ox + x, 0.0, 270.0, 40.0, &["General", "Anime", "Both"], cats.iter().position(|x| *x == st.wh.cats), ch_, s);
+    for i in 0..3 { hits.push((x + 4.0 + i as f32 * c2, 0.0, c2, 40.0, Hit::WhCats(i))); }
+    x += 280.0;
+    if let Some(path) = round_rect((ox + x) * s, 0.0, fit_w * s, 40.0 * s, 10.0 * s) { fill(pm, &path, if st.wh.fit { t.selected } else if st.hover == Some(Hit::WhFit) { t.high } else { t.container }); }
+    crate::cc::glyph_f(p, pm, if st.wh.fit { "check" } else { "fit_screen" }, ox + x + 12.0 + 9.0, mid, 18.0, t.text, s, false);
+    p.text_k(pm, fit_label, (ox + x + 12.0 + 24.0) * s, mid * s, 11.0 * s, t.text, 0);
+    hits.push((x, 0.0, fit_w, 40.0, Hit::WhFit));
+    // the results
+    let top = 40.0 + 14.0;
+    let gh = h - top;
+    let g = WH.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(d) = g.as_ref() else { return };
+    if d.items.is_empty() {
+        let (icon, title, sub) = match d.phase {
+            "loading" | "idle" => ("progress_activity", "Searching Wallhaven…", String::new()),
+            "error" => ("cloud_off", "Wallhaven didn't answer", d.error.clone()),
+            _ => ("image_search", "Nothing found", if st.wh.fit { "Try other words, or turn off \"Sharp on my screen\" to see smaller pictures too.".into() } else { "Try other words.".into() }),
+        };
+        drop(g);
+        empty(p, pm, t, ox, w, h + top, icon, title, &sub, s);
+        if title == "Wallhaven didn't answer" {
+            let bw = crate::prefs::button_w(p, "Try again", "refresh", s);
+            let by = (h + top) / 2.0 + 120.0;
+            crate::prefs::button(p, pm, ox + (w - bw) / 2.0, by, bw, "Try again", "refresh", t.accent, t.on_accent, (st.hover == Some(Hit::WhRetry)) as u8 as f32, 0.0, s);
+            hits.push(((w - bw) / 2.0, by - 20.0, bw, 40.0, Hit::WhRetry));
+        }
+        return;
+    }
+    let cw = w / 4.0;
+    let chh = cw * 0.62;
+    let rows = d.items.len().div_ceil(4);
+    let foot = if d.phase == "more" { 60.0 } else { 10.0 };
+    let max = (rows as f32 * chh + foot - gh).max(0.0);
+    st.wh_scroll_to = st.wh_scroll_to.clamp(0.0, max);
+    let dd = st.wh_scroll_to - st.wh_scroll;
+    st.wh_scroll += if dd.abs() < 0.5 { dd } else { dd * 0.3 };
+    let sc = st.wh_scroll;
+    // (near the end: the next page)
+    st.wh_more = d.phase == "done" && d.page < d.last && sc + gh > rows as f32 * chh - chh * 1.5;
+    let first = ((sc / chh).floor().max(0.0) as usize) * 4;
+    let last = ((((sc + gh) / chh).ceil() as usize + 1) * 4).min(d.items.len());
+    for n in first..last {
+        let it = &d.items[n];
+        let (gx, gy) = ((n % 4) as f32 * cw, top + (n / 4) as f32 * chh - sc);
+        let (x, y, ww, hh) = (gx + 6.0, gy + 6.0, cw - 12.0, chh - 12.0);
+        if y + hh < top { continue; }
+        let r = (hh / 2.0).min(22.0);
+        let pic = d.thumbs.get(&it.id).and_then(|x| x.as_ref());
+        card(pm, t, pic, (ox + x) * s, y * s, ww * s, hh * s, r * s, false);
+        // (its size, bottom left; the download button, bottom right)
+        let res = it.res.replace('x', " × ");
+        let rw = p.width(&res, 10.0 * s) / s + 16.0;
+        if let Some(bp) = round_rect((ox + x + 10.0) * s, (y + hh - 10.0 - 24.0) * s, rw * s, 24.0 * s, 10.0 * s) { fill(pm, &bp, Color::from_rgba8(0, 0, 0, 140)); }
+        p.text_k(pm, &res, (ox + x + 18.0) * s, (y + hh - 10.0 - 12.0) * s, 10.0 * s, Color::WHITE, 0);
+        let state = d.downloads.get(&it.id).copied().unwrap_or("");
+        let (bx, by) = (x + ww - 8.0 - 40.0, y + hh - 8.0 - 40.0);
+        let fillc = match state { "done" => t.accent, "failed" => p.colors.m("error", (255, 180, 171), 1.0), _ => Color::from_rgba8(0, 0, 0, 153) };
+        if let Some(bp) = round_rect((ox + bx) * s, by * s, 40.0 * s, 40.0 * s, 10.0 * s) { fill(pm, &bp, fillc); }
+        let icon = match state { "loading" => "progress_activity", "done" => "check", "failed" => "refresh", _ => "download" };
+        crate::cc::glyph_f(p, pm, icon, ox + bx + 20.0, by + 20.0, 22.0, if state == "done" { t.on_accent } else { Color::WHITE }, s, false);
+        hits.push((gx, gy, cw, chh, Hit::WhGet(n)));
+    }
+    if d.phase == "more" { crate::cc::glyph_f(p, pm, "progress_activity", ox + w / 2.0, top + rows as f32 * chh - sc + 30.0, 26.0, t.accent, s, false); }
+    // (the bar over the results scrolled under it)
+    drop(g);
+}
+
+/// a segmented choice `hh` high
+#[allow(clippy::too_many_arguments)]
+fn segmented_h(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, x: f32, y: f32, w: f32, hh: f32, opts: &[&str], picked: Option<usize>, hover: Option<usize>, s: f32) -> f32 {
+    if let Some(path) = round_rect(x * s, y * s, w * s, hh * s, 10.0 * s) { fill(pm, &path, t.container); if t.ow > 0.0 { stroke(pm, &path, t.oc, t.ow * s); } }
+    let cell = (w - 8.0) / opts.len() as f32;
+    for (i, o) in opts.iter().enumerate() {
+        let cx = x + 4.0 + i as f32 * cell;
+        if Some(i) == picked { if let Some(path) = round_rect(cx * s, (y + 4.0) * s, cell * s, (hh - 8.0) * s, 8.0 * s) { fill(pm, &path, t.selected); } }
+        else if Some(i) == hover { if let Some(path) = round_rect(cx * s, (y + 4.0) * s, cell * s, (hh - 8.0) * s, 8.0 * s) { fill(pm, &path, fade(t.text, 0.08)); } }
+        let k = if Some(i) == picked { 5 } else { 0 };
+        let tw = p.width_k(o, 11.0 * s, k) / s;
+        p.text_k(pm, o, (cx + (cell - tw) / 2.0) * s, (y + hh / 2.0) * s, 11.0 * s, t.text, k);
+    }
+    cell
 }
