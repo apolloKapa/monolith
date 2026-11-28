@@ -48,6 +48,30 @@ Then it:
 
 There's no telemetry in the installer or the shell.
 
+### Uninstall
+
+**`monolith uninstall`** takes Monolith off your computer. It lists what it's about to do and asks
+before anything is touched, then:
+
+- removes the shell and the `monolith` command, its state, caches, fonts, icon packs and launcher
+  entries, and the lines it added to your shell's startup files
+- takes its colours out of GTK, Qt and kitty, and puts back fastfetch's config from before it
+- puts back your niri config from before Monolith (`~/.config/niri_backup/`), or, when there's no
+  backup, takes Monolith's startup line and keybinds out of yours; on Hyprland it puts
+  `~/.config/hypr` back as it was
+- asks for your password to remove the login screen theme and `/etc/pam.d/monolith` (SDDM goes
+  back to its own theme)
+
+It asks whether to delete your settings (`~/.config/monolith`) too; they're kept unless you say
+yes. Your wallpapers, AppImages and the packages Monolith installed stay (remove the ones you
+don't want with your package manager). If niri or Hyprland were patched (niri extras, HDMI
+scaling), it tells you the command that puts your distribution's own build back. Log out
+afterwards and pick another desktop at the login screen. `monolith uninstall --yes` does the same
+without questions (settings kept).
+
+No `monolith` command any more (a broken install)? Run `bash install/uninstall.sh` from a copy of
+this repository.
+
 ---
 
 ## Where to change things
@@ -280,6 +304,7 @@ What stays niri-only: the Displays, Keyboard & mouse and Windows settings pages,
 |---|---|
 | `monolith installer` | open the installer (update, reinstall, change options) |
 | `monolith installer --update` | update without the menu (what Settings → About → Update runs) |
+| `monolith uninstall` | take Monolith off this computer (asks first; see [Uninstall](#uninstall)) |
 | `monolith start` / `stop` / `restart` | run / stop / restart the shell |
 | `monolith msg toggle <page>` | open/close a page: `launcher`, `system` (control center), `settings`, `network`, `volume`, `music`, `clipboard`, `wallpaper`, `calendar`, `switcher`, `cheatsheet`, `gaming`, `tools`, `wellbeing`, `capture`, `emoji`, `autohide`, … |
 | `monolith settings [section]` | open Settings (e.g. `monolith settings display`) |

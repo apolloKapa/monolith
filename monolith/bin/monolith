@@ -18,6 +18,7 @@
 #   monolith timer <minutes> | record [region]
 #   monolith set <setting> <json> | get <setting>
 #   monolith installer [--update]                 update Monolith, or change the install's choices
+#   monolith uninstall [--yes]                    take Monolith off this computer (asks first)
 #   monolith migrate                              point an older niri config at this shell
 #   monolith native [on | check]                  the shell's program (on: this checkout's build, installed)
 # Works on niri and on Hyprland (start it from hyprland.conf: exec-once = monolith start --login).
@@ -432,6 +433,15 @@ case "$1" in
             [ -f "$i" ] && exec bash "$i" "$@"
         done
         echo "No installer found." >&2; exit 1
+        ;;
+    # Monolith off this computer (install/uninstall.sh asks first and says what goes)
+    uninstall)
+        shift
+        for i in "$HOME/.local/share/monolith/install/uninstall.sh" "$here/../install/uninstall.sh"; do
+            # (a copy run from outside the folder it deletes)
+            [ -f "$i" ] && { t="$(mktemp -d)"; cp -r "$(dirname "$i")/." "$t/"; exec bash "$t/uninstall.sh" "$@"; }
+        done
+        echo "No uninstaller found: get it with the installer's files (monolith installer --update), or run install/uninstall.sh from a copy of the repository." >&2; exit 1
         ;;
     # Monolith as the shell on Hyprland too (or not): changes ~/.config/hypr, with a backup
     hyprland)
