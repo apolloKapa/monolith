@@ -4,7 +4,7 @@
 # Gone: the shell and the `monolith` command, its state, caches, fonts, icon packs and launcher
 # entries, the lines it added to your shell's startup files, its colours in GTK, Qt and kitty, and
 # (with your password) its login screen theme and lock screen PAM file.
-# Put back: your niri and Hyprland configs from before Monolith, when there's a backup of them.
+# Kept as you have them: your niri and Hyprland configs (only Monolith's own lines come out of them).
 # Kept: your wallpapers, your AppImages, the packages it installed (they're yours to remove: some,
 # like niri itself, you may want to keep), and your settings unless you say otherwise.
 #
@@ -79,12 +79,8 @@ echo "  • its state, caches, fonts, icon packs and launcher entries"
 echo "  • the lines it added to your shell's startup files (PATH, fastfetch in kitty)"
 echo "  • its colours in GTK, Qt and kitty (and fastfetch's config from before it, when there is one)"
 [ "$login_theme" = true ] && echo "  • its login screen theme and lock screen sign-in file (asks for your password)"
-if [ -n "$niri_backup" ]; then
-    echo "  • niri: your config from before Monolith is put back ($(basename "$niri_backup"))"
-elif [ -d "$NIRI_DIR" ]; then
-    echo "  • niri: Monolith's startup line and keybinds come out of your niri config"
-fi
-[ "$hypr_on" = true ] && echo "  • Hyprland: its config is put back as it was before Monolith"
+[ -d "$NIRI_DIR" ] && echo "  • niri: your config stays as it is; only Monolith's startup line and keybinds come out of it"
+[ "$hypr_on" = true ] && echo "  • Hyprland: your config stays as it is; only Monolith's part comes out (and lines it turned off are on again)"
 echo
 echo "Kept: your wallpapers, your AppImages and the packages Monolith installed (niri, kitty, …)."
 echo "Your settings (~/.config/monolith) are kept unless you say otherwise below."
@@ -130,17 +126,16 @@ if [ "$hypr_on" = true ]; then
     mod=""
     for m in "$SHELL_HOME/install/modules/hyprland.sh" "$(dirname "$0")/modules/hyprland.sh"; do [ -f "$m" ] && { mod="$m"; break; }; done
     if [ -n "$mod" ]; then
-        ( C_GREEN=$G; C_YELLOW=$Y; C_RED=$R; C_CYAN=$C; RESET=$X; . "$mod"; hypr_undo ) && done_ "Hyprland's config put back"
+        # (your config as it is now, only Monolith's part out: the backup from before Monolith
+        # isn't swapped in, and stays where it is)
+        ( C_GREEN=$G; C_YELLOW=$Y; C_RED=$R; C_CYAN=$C; RESET=$X; . "$mod"; HYPR_BACKUP="/nonexistent/monolith-keep-current"; hypr_undo >/dev/null ) && done_ "Monolith's part taken out of your Hyprland config"
+        [ -d "$CONF/hypr.before-monolith" ] && note "your Hyprland config from before Monolith is still in ~/.config/hypr.before-monolith, if you ever want it"
     else
         warn "Hyprland: Monolith's part is in $HYPR_DIR/monolith; remove it and the lines that load it from hyprland.conf"
     fi
 fi
-# niri: the config from before Monolith back (today's kept next to it), else Monolith's lines out
-if [ -n "$niri_backup" ]; then
-    keep="${NIRI_DIR}.monolith-$(date +%Y%m%d_%H%M%S)"
-    if [ -d "$NIRI_DIR" ]; then mv "$NIRI_DIR" "$keep"; fi
-    cp -a "$niri_backup" "$NIRI_DIR" && done_ "niri config from before Monolith put back (Monolith's is kept in $(basename "$keep"))"
-elif [ -d "$NIRI_DIR" ]; then
+# niri: your config as it is now, only Monolith's lines out (the backup from before Monolith stays where it is)
+if [ -d "$NIRI_DIR" ]; then
     n=0
     for f in "$NIRI_DIR"/config.kdl "$NIRI_DIR"/config/*.kdl; do
         [ -f "$f" ] || continue
@@ -156,6 +151,7 @@ elif [ -d "$NIRI_DIR" ]; then
         fi
     done
     [ "$n" -gt 0 ] && done_ "Monolith's lines taken out of $n niri config file(s) (each kept as .before-uninstall)"
+    [ -n "$niri_backup" ] && note "your niri config from before Monolith is still in ~/.config/niri_backup, if you ever want it"
 fi
 echo
 
