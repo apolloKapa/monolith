@@ -4702,10 +4702,10 @@ impl App {
         let apps = launcher::load(kind);
         let results = launcher::search(&apps, "");
         // (Desktop mode: the start menu, over the taskbar)
-        // (not on a screen with the bar off, bar.hiddenScreens: there's no taskbar for it to rise
-        // out of there; the search launcher, in its own place)
+        // (the start menu on every screen, one with the bar off too, bar.hiddenScreens: the same
+        // menu everywhere)
         let bar_here = self.bars.iter().find(|b| &b.output == output).is_none_or(|b| !b.hidden);
-        let start = (kind == launcher::Kind::Apps && startmenu::wanted() && bar_here).then(|| startmenu::Start::new(&apps));
+        let start = (kind == launcher::Kind::Apps && startmenu::wanted()).then(|| startmenu::Start::new(&apps));
         let p = match &start {
             Some(st) => {
                 let mut p = self.make_panel(output, "monolith-native-launcher", Layer::Overlay, Anchor::BOTTOM, st.size(), (0, 0), KeyboardInteractivity::Exclusive);
@@ -4713,8 +4713,10 @@ impl App {
                 p.anim = draw::Anim::Rise;
                 // (over the taskbar: the margin counts from the room it keeps; one that keeps none
                 // (it hides, or dodges windows) is stepped over, or the menu lay on top of it)
+                // (no taskbar on this screen at all: as far above the screen's edge as it is above
+                // the taskbar elsewhere, not floating over room nothing's in)
                 let keeps = self.bar_show == "always" || self.bar_show.is_empty();
-                p.layer.set_margin(0, 0, 14 + if keeps { 0 } else { desk::H as i32 + desk::DOCK_MARGIN }, 0);
+                p.layer.set_margin(0, 0, 14 + if keeps || !bar_here { 0 } else { desk::H as i32 + desk::DOCK_MARGIN }, 0);
                 p.layer.commit();
                 p
             }
