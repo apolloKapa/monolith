@@ -329,6 +329,49 @@ impl Painter {
 
 }
 
+// ── motion, as the shell had it (core/Theme.qml): every curve and length from here ──
+/// coming in: fast out with a long settle
+pub const ENTER: [f32; 4] = [0.05, 0.7, 0.1, 1.0];
+/// going: it gathers, then goes
+pub const EXIT: [f32; 4] = [0.3, 0.0, 0.8, 0.15];
+/// a move between two resting places
+pub const STANDARD: [f32; 4] = [0.2, 0.0, 0.0, 1.0];
+/// a move that goes a touch past and settles
+pub const SPRING: [f32; 4] = [0.22, 1.0, 0.36, 1.1];
+
+/// a quick start easing to rest (Qt's OutCubic)
+pub const OUT_CUBIC: [f32; 4] = [0.215, 0.61, 0.355, 1.0];
+
+/// a cubic Bézier easing curve (x1, y1, x2, y2, as CSS and Qt have them) at `x` (0..1)
+pub fn curve(c: [f32; 4], x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    let at = |a: f32, b: f32, t: f32| { let u = 1.0 - t; 3.0 * u * u * t * a + 3.0 * u * t * t * b + t * t * t };
+    // (x rises with t: halved until it's found)
+    let (mut lo, mut hi) = (0.0f32, 1.0f32);
+    for _ in 0..24 { let mid = (lo + hi) / 2.0; if at(c[0], c[2], mid) < x { lo = mid } else { hi = mid } }
+    at(c[1], c[3], (lo + hi) / 2.0)
+}
+
+/// a value on its way from one place to another over a set time, along a curve; sent somewhere
+/// else on the way, it goes on from where it is
+#[derive(Clone, Copy, Debug)]
+pub struct Tween { from: f32, to: f32, at: std::time::Instant, secs: f32, curve: [f32; 4] }
+impl Tween {
+    pub fn at(v: f32) -> Tween { Tween { from: v, to: v, at: std::time::Instant::now(), secs: 0.0, curve: STANDARD } }
+    pub fn goal(&self) -> f32 { self.to }
+    pub fn now(&self) -> f32 {
+        if self.secs <= 0.0 { return self.to; }
+        let t = self.at.elapsed().as_secs_f32() / self.secs;
+        if t >= 1.0 { self.to } else { self.from + (self.to - self.from) * curve(self.curve, t) }
+    }
+    pub fn moving(&self) -> bool { self.secs > 0.0 && self.at.elapsed().as_secs_f32() < self.secs && self.from != self.to }
+    /// sent to `to` over `secs` (0: at once) along `curve`; nothing if it's going there already
+    pub fn go(&mut self, to: f32, secs: f32, curve: [f32; 4]) {
+        if to == self.to { return; }
+        *self = Tween { from: self.now(), to, at: std::time::Instant::now(), secs, curve };
+    }
+}
+
 /// How an animation frame is drawn. A menu fading (and sliding) in or out shows the same thing
 /// all the way, so it's drawn once, finished (Make), and every frame after is that picture faded
 /// (Use): a copy, not a whole menu drawn again (at 240 Hz a frame has 4 ms). A menu that isn't
@@ -344,7 +387,7 @@ pub fn still_mode(still: &Option<Vec<u8>>, len: usize, progress: f32, _in_frame:
 }
 
 /// how menus open (Settings → Menus → How menus open, theme.menuAnim), as the shell's did:
-/// zoom from 92 %, pop from 84 % past full and back, slide up or drop down 40 px, fade, unfold
+/// zoom from 94 %, pop from 84 % past full and back, slide up or drop down 40 px, fade, unfold
 /// (opening top to bottom from the middle). Dynamic, out of the module it came from, zooms here
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Anim { Zoom, Pop, Slide, Drop, Fade, Unfold, Rise }
@@ -401,12 +444,10 @@ pub fn mix_cols(from: &[u8], canvas: &mut [u8], w: usize, x0: usize, k: u32) {
 /// whether animations are on (Settings → Animations)
 pub fn animations_on() -> bool { anim_prefs().0 }
 
-/// how solid a menu is at `t` of its way in: all there by 60 %, so the blur behind it (which
-/// can't fade: it's there or it isn't) joins under a menu that's nearly whole, BLUR_FROM
-pub fn menu_alpha(t: f32) -> f32 { (t / 0.6).clamp(0.0, 1.0) }
-/// the blur behind a menu is there from this far in, and gone again below it going out. Before
-/// that the menu is too faint to cover it: a bright blurred box flashed up with nothing on it
-pub const BLUR_FROM: f32 = 0.54;
+/// the blur behind a menu is there once the menu is this solid, and gone again below it going
+/// out. A blur can't fade (it's there or it isn't): under a menu still faint it was a bright
+/// blurred box flashing up with nothing on it
+pub const BLUR_FROM: f32 = 0.9;
 
 /// a menu's shape at `t` of its way in: how wide and tall it is (of its full size, about its
 /// middle) and how far down it's moved (pixels at scale `s`). The picture and the blur behind it
@@ -414,7 +455,7 @@ pub const BLUR_FROM: f32 = 0.54;
 pub fn anim_box(anim: Anim, t: f32, s: f32) -> (f32, f32, f32) {
     let back_out = |t: f32| { let (c1, c3, u) = (1.5f32, 2.5f32, t - 1.0); 1.0 + c3 * u * u * u + c1 * u * u };
     match anim {
-        Anim::Zoom => { let z = 0.92 + 0.08 * t; (z, z, 0.0) }
+        Anim::Zoom => { let z = 0.94 + 0.06 * t; (z, z, 0.0) }
         Anim::Pop => { let z = 0.84 + 0.16 * back_out(t); (z, z, 0.0) }
         Anim::Slide => (1.0, 1.0, (1.0 - t) * 40.0 * s),
         Anim::Drop => (1.0, 1.0, -(1.0 - t) * 40.0 * s),
@@ -425,13 +466,14 @@ pub fn anim_box(anim: Anim, t: f32, s: f32) -> (f32, f32, f32) {
     }
 }
 
-/// the finished picture at `progress` (0..1), faded and moved as `anim` says; `s` the screen's
-/// scale (for the slides' 40 px)
-pub fn still_apply(src: &[u8], dst: &mut [u8], w: u32, h: u32, progress: f32, anim: Anim, s: f32) {
+/// the finished picture `progress` of its way in (0..1, on its curve: where it is), `alpha` there
+/// (its fade has a curve of its own), moved as `anim` says; `s` the screen's scale (for the
+/// slides' 40 px)
+pub fn still_apply(src: &[u8], dst: &mut [u8], w: u32, h: u32, progress: f32, alpha: f32, anim: Anim, s: f32) {
     let (w, h) = (w as usize, h as usize);
     if src.len() < w * h * 4 || dst.len() < w * h * 4 || h == 0 || w == 0 { return; }
     let t = progress.clamp(0.0, 1.0);
-    let k = (menu_alpha(t) * 256.0) as u32;
+    let k = (alpha.clamp(0.0, 1.0) * 256.0) as u32;
     let (sx, sy, dy) = anim_box(anim, t, s);
     let row = w * 4;
     let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
@@ -492,11 +534,11 @@ mod still_test {
         let mut dst = vec![0u8; src.len()];
         for anim in [super::Anim::Zoom, super::Anim::Fade, super::Anim::Slide] {
             let t = std::time::Instant::now();
-            for i in 0..50 { super::still_apply(&src, &mut dst, w, h, i as f32 / 50.0, anim, 1.0); }
+            for i in 0..50 { super::still_apply(&src, &mut dst, w, h, i as f32 / 50.0, i as f32 / 50.0, anim, 1.0); }
             eprintln!("{anim:?} frame: {:.2} ms", t.elapsed().as_secs_f64() * 1000.0 / 50.0);
         }
         // (fully open, a plain copy: every byte as it was)
-        super::still_apply(&src, &mut dst, w, h, 1.0, super::Anim::Fade, 1.0);
+        super::still_apply(&src, &mut dst, w, h, 1.0, 1.0, super::Anim::Fade, 1.0);
         assert!(dst.iter().zip(&src).all(|(a, b)| (*a as i32 - *b as i32).abs() <= 1));
     }
 }
@@ -607,5 +649,101 @@ mod fade_test {
         let mut canvas = a.clone();
         assert!(!f.present(&mut canvas, w, true, 100.0));
         assert_eq!(canvas, a);
+    }
+}
+
+/// whether menus open the Dynamic way (out of their module of the bar)
+pub fn menu_dynamic() -> bool { crate::settings::get("theme.menuAnim").as_str() == Some("dynamic") }
+
+/// how stiff the Dynamic spring is coming and going: the opening/closing speeds times the
+/// animation speed, 0.4 to 1.5 (as the shell's dynFastIn/Out)
+pub fn dyn_fast() -> (f32, f32) {
+    let v = crate::prefs::load();
+    let t = &v["theme"];
+    let speed = t["animSpeed"].as_f64().unwrap_or(1.0).max(0.2) as f32;
+    let f = |k: &str| (t[k].as_f64().unwrap_or(1.0).clamp(0.25, 4.0) as f32 * speed).clamp(0.4, 1.5);
+    (f("menuInSpeed"), f("menuOutSpeed"))
+}
+
+/// a frame of a menu growing out of its module (dynmenu.rs): a rounded box (x, y, w, h, corner
+/// r, in the cleared canvas' pixels) filled with the menu's colour at `ca`, and over it the menu's
+/// picture (`still`, sw × sh), its top-left corner in the box's, at `ck`; cut to the box
+pub fn dyn_frame(canvas: &mut [u8], cw: usize, ch: usize, still: &[u8], sw: usize, sh: usize, x: f32, y: f32, w: f32, h: f32, r: f32, fill: [u8; 4], ca: f32, ck: f32) {
+    if w <= 0.0 || h <= 0.0 || ca <= 0.0 || still.len() < sw * sh * 4 || canvas.len() < cw * ch * 4 { return; }
+    let (hx, hy) = (w / 2.0, h / 2.0);
+    let (mx, my) = (x + hx, y + hy);
+    let r = r.max(0.0).min(hx).min(hy);
+    let sdf = |px: f32, py: f32| -> f32 {
+        let (qx, qy) = ((px - mx).abs() - (hx - r), (py - my).abs() - (hy - r));
+        let (ox, oy) = (qx.max(0.0), qy.max(0.0));
+        (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r
+    };
+    let (ox, oy) = (x.round() as i64, y.round() as i64);
+    let (y0, y1) = ((y.floor() as i64).max(0), ((y + h).ceil() as i64).min(ch as i64));
+    let (x0, x1) = ((x.floor() as i64).max(0), ((x + w).ceil() as i64).min(cw as i64));
+    let (kc, ka) = ((ck.clamp(0.0, 1.0) * 256.0) as u32, (ca.clamp(0.0, 1.0) * 256.0) as u32);
+    let fillp = u32::from_ne_bytes(fill);
+    // one pixel: the fill and the picture mixed, then as solid as the shape is (and its edge)
+    let px_of = |sx: i64, sy: i64, cov: u32| -> u32 {
+        let p = if sx >= 0 && sy >= 0 && (sx as usize) < sw && (sy as usize) < sh && kc > 0 {
+            let i = (sy as usize * sw + sx as usize) * 4;
+            let q = u32::from_ne_bytes([still[i], still[i + 1], still[i + 2], still[i + 3]]);
+            if kc >= 256 { q } else {
+                let ik = 256 - kc;
+                ((((fillp & 0x00ff_00ff) * ik + (q & 0x00ff_00ff) * kc) >> 8) & 0x00ff_00ff) | ((((fillp >> 8) & 0x00ff_00ff) * ik + ((q >> 8) & 0x00ff_00ff) * kc) & 0xff00_ff00)
+            }
+        } else { fillp };
+        let a = ka * cov >> 8;
+        if a >= 256 { p } else { (((p & 0x00ff_00ff) * a >> 8) & 0x00ff_00ff) | ((((p >> 8) & 0x00ff_00ff) * a) & 0xff00_ff00) }
+    };
+    for py in y0..y1 {
+        let yc = py as f32 + 0.5;
+        let row = &mut canvas[py as usize * cw * 4..(py as usize + 1) * cw * 4];
+        let mut l = x0;
+        while l < x1 {
+            let d = sdf(l as f32 + 0.5, yc);
+            if d <= -0.5 { break; }
+            let cov = ((0.5 - d).clamp(0.0, 1.0) * 256.0) as u32;
+            if cov > 0 { row[l as usize * 4..l as usize * 4 + 4].copy_from_slice(&px_of(l - ox, py - oy, cov).to_ne_bytes()); }
+            l += 1;
+        }
+        let mut rr = x1 - 1;
+        while rr >= l {
+            let d = sdf(rr as f32 + 0.5, yc);
+            if d <= -0.5 { break; }
+            let cov = ((0.5 - d).clamp(0.0, 1.0) * 256.0) as u32;
+            if cov > 0 { row[rr as usize * 4..rr as usize * 4 + 4].copy_from_slice(&px_of(rr - ox, py - oy, cov).to_ne_bytes()); }
+            rr -= 1;
+        }
+        if l > rr { continue; }
+        // (the inside: the picture's own row copied when it's all there, else pixel by pixel)
+        let sy = py - oy;
+        let whole = ka >= 256 && kc >= 256 && sy >= 0 && (sy as usize) < sh && l - ox >= 0 && ((rr - ox) as usize) < sw;
+        if whole {
+            let a = (sy as usize * sw + (l - ox) as usize) * 4;
+            let n = (rr - l + 1) as usize * 4;
+            row[l as usize * 4..l as usize * 4 + n].copy_from_slice(&still[a..a + n]);
+        } else {
+            for px in l..=rr { row[px as usize * 4..px as usize * 4 + 4].copy_from_slice(&px_of(px - ox, sy, 256).to_ne_bytes()); }
+        }
+    }
+}
+
+#[cfg(test)]
+mod curve_test {
+    // the shell's curves: ends where they should, enter fast then settling, exit slow then going
+    #[test]
+    fn curves() {
+        for c in [super::ENTER, super::EXIT, super::STANDARD, super::OUT_CUBIC] {
+            assert!(super::curve(c, 0.0).abs() < 0.01 && (super::curve(c, 1.0) - 1.0).abs() < 0.01);
+        }
+        assert!(super::curve(super::ENTER, 0.2) > 0.7, "enter is most of the way there early");
+        assert!(super::curve(super::EXIT, 0.5) < 0.2, "exit gathers first");
+        assert!((0..=100).any(|i| super::curve(super::SPRING, i as f32 / 100.0) > 1.0), "the spring curve goes a touch past");
+        let mut t = super::Tween::at(0.0);
+        t.go(10.0, 0.05, super::STANDARD);
+        assert!(t.moving());
+        std::thread::sleep(std::time::Duration::from_millis(70));
+        assert!(!t.moving() && t.now() == 10.0);
     }
 }

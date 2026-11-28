@@ -937,11 +937,12 @@ pub fn also(key: &str, val: &Value, v: &Value) -> Vec<(&'static str, Option<Valu
 /// on the way (its head there first, its tail catching up)
 #[derive(Default)]
 pub struct SideAnim {
-    /// how far open each section is (0..1)
-    open: Vec<f32>,
-    /// the section the highlight is in, and where its head and tail are (px down its pages)
-    glide: Option<(usize, f32, f32)>,
-    at: Option<std::time::Instant>,
+    /// how far open each section is (0..1): 380 ms on the standard curve
+    open: Vec<crate::draw::Tween>,
+    /// the section the highlight is in, and where its head (260 ms, easing out) and its tail
+    /// (520 ms, a touch past and back) are, px down its pages
+    glide: Option<(usize, crate::draw::Tween, crate::draw::Tween)>,
+    started: bool,
     /// still moving after the last step (another frame wanted)
     pub moving: bool,
 }
@@ -994,34 +995,33 @@ impl Prefs {
 
     /// whether the list is on its way somewhere (it's drawn each frame then, no fade over it)
     pub fn side_pending(&self) -> bool {
-        if self.side.at.is_none() { return false; }
+        if !self.side.started { return false; }
         let (open, at) = self.side_want();
-        self.side.open != open || match (self.side.glide, at) { (Some((c, h, t)), Some((wc, w))) => c != wc || h != w || t != w, (None, None) => false, _ => true }
+        self.side.open.len() != open.len() || self.side.open.iter().zip(&open).any(|(t, w)| t.goal() != *w || t.moving())
+            || match (&self.side.glide, at) { (Some((c, h, t)), Some((wc, w))) => *c != wc || h.goal() != w || h.moving() || t.moving(), (None, None) => false, _ => true }
     }
 
-    /// the list a step nearer where it wants to be, by the time gone (at once the first time, and
-    /// with animations off)
+    /// the list sent where it wants to be, on the shell's curves and lengths over the animation
+    /// speed (at once the first time, and with animations off)
     fn side_step(&mut self) {
+        use crate::draw::{Tween, OUT_CUBIC, SPRING, STANDARD};
         let (open, at) = self.side_want();
         let speed = crate::draw::anim_speed();
-        let dt = self.side.at.map_or(0.0, |t| t.elapsed().as_secs_f32().min(0.05));
-        let first = self.side.at.is_none() || self.side.open.len() != open.len() || speed <= 0.0;
-        self.side.at = Some(std::time::Instant::now());
-        if first { self.side.open = open; self.side.glide = at.map(|(c, y)| (c, y, y)); self.side.moving = false; return; }
-        let near = |cur: &mut f32, want: f32, secs: f32, eps: f32| -> bool {
-            *cur += (want - *cur) * (1.0 - (-dt / (secs / speed / 4.0)).exp());
-            if (want - *cur).abs() < eps { *cur = want; false } else { true }
-        };
-        let mut moving = false;
-        // (unfolding: 380 ms at speed 1)
-        for (cur, want) in self.side.open.iter_mut().zip(&open) { moving |= near(cur, *want, 0.38, 0.004); }
-        // (the highlight: its head in 260 ms, its tail in 520; into another section, it's there)
-        self.side.glide = match (self.side.glide, at) {
-            (Some((c, mut h, mut t)), Some((wc, w))) if c == wc => { moving |= near(&mut h, w, 0.26, 0.3); moving |= near(&mut t, w, 0.52, 0.3); Some((c, h, t)) }
-            (_, Some((wc, w))) => Some((wc, w, w)),
+        if !self.side.started || self.side.open.len() != open.len() || speed <= 0.0 {
+            self.side.open = open.iter().map(|w| Tween::at(*w)).collect();
+            self.side.glide = at.map(|(c, y)| (c, Tween::at(y), Tween::at(y)));
+            self.side.started = true;
+            self.side.moving = false;
+            return;
+        }
+        for (t, w) in self.side.open.iter_mut().zip(&open) { t.go(*w, 0.38 / speed, STANDARD); }
+        // (the highlight: into another section, it's there)
+        self.side.glide = match (self.side.glide.take(), at) {
+            (Some((c, mut h, mut t)), Some((wc, w))) if c == wc => { h.go(w, 0.26 / speed, OUT_CUBIC); t.go(w, 0.52 / speed, SPRING); Some((c, h, t)) }
+            (_, Some((wc, w))) => Some((wc, Tween::at(w), Tween::at(w))),
             (_, None) => None,
         };
-        self.side.moving = moving;
+        self.side.moving = self.side.open.iter().any(|t| t.moving()) || self.side.glide.as_ref().is_some_and(|g| g.1.moving() || g.2.moving());
     }
 
     pub fn new(at: &str) -> Prefs {
@@ -1340,7 +1340,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     for (ci, cat) in crate::prefs_data::CATS.iter().enumerate() {
         if cat.gap { Painter::pill(&mut pm, (sx + 18.0) * s, (y + 2.0) * s, (sw - 36.0) * s, 1.0 * s, 0.0, hair); y += 10.0; }
         // (how far open its pages are: unfolding, folding away)
-        let k = st.side.open.get(ci).copied().unwrap_or(0.0);
+        let k = st.side.open.get(ci).map_or(0.0, |t| t.now()).clamp(0.0, 1.0);
         let here = cat.tabs.iter().any(|t| t.0 == st.tab);
         if y + 46.0 > side_top && y < top + side_h {
             if here && cat.tabs.len() == 1 { Painter::pill(&mut pm, (sx + 8.0) * s, y * s, (sw - 16.0) * s, 42.0 * s, 12.0 * s, sel); }
@@ -1363,7 +1363,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             let room = full * k;
             let seen = |ry: f32, hh: f32| ((y_tabs + room - ry) / hh).clamp(0.0, 1.0);
             // the open page's highlight, where it's gliding
-            let glide = st.side.glide.filter(|g| g.0 == ci);
+            let glide = st.side.glide.as_ref().filter(|g| g.0 == ci).map(|g| (g.0, g.1.now(), g.2.now()));
             if let Some((_, _, tail)) = glide {
                 let gy = y_tabs + tail;
                 let a = seen(gy, 34.0);
