@@ -141,8 +141,11 @@ pub fn glass(spec: &Spec) -> bool {
     }
 }
 /// its corners (for the blur)
+/// its corners as drawn (for the blur behind it: Roundness and the style on its own corner, or the
+/// blur showed as a frame past a rounder card)
 pub fn radius(spec: &Spec) -> i32 {
-    match spec.kind.as_str() { "user" => spec.opts["radius"].as_i64().unwrap_or(24) as i32, "media" => 26.min(spec.h as i32 / 2), _ => 26 }
+    let base = match spec.kind.as_str() { "user" => spec.opts["radius"].as_f64().unwrap_or(24.0) as f32, "media" => 26f32.min((spec.h as f32).min(120.0) / 2.0), _ => 26.0 };
+    crate::draw::corner_now(base, spec.w as f32, spec.h as f32).round() as i32
 }
 
 /// today's screen time as the card shows it: the total, yesterday's, the three apps used most

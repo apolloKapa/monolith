@@ -72,25 +72,12 @@ fn card(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, body: Color,
         Some((e, ew)) => {
             Painter::pill(pm, x, y, w, h, r, e);
             // (the edge drawn by cutting the body's colour in: body over a cleared inside)
-            clear_rounded(pm, x + ew, y + ew, w - 2.0 * ew, h - 2.0 * ew, (r - ew).max(0.0));
+            // (cut with the same corners as the edge and the body: Roundness and the style; a plain
+            // corner here erased the edge at the corners once Roundness was turned up)
+            Painter::clear_box(pm, x + ew, y + ew, w - 2.0 * ew, h - 2.0 * ew, (r - ew).max(0.0));
             Painter::pill(pm, x + ew, y + ew, w - 2.0 * ew, h - 2.0 * ew, (r - ew).max(0.0), body);
         }
         None => Painter::pill(pm, x, y, w, h, r, body),
-    }
-}
-fn clear_rounded(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32) {
-    let k = 0.5523 * r;
-    let mut pb = PathBuilder::new();
-    pb.move_to(x + r, y); pb.line_to(x + w - r, y); pb.cubic_to(x + w - r + k, y, x + w, y + r - k, x + w, y + r);
-    pb.line_to(x + w, y + h - r); pb.cubic_to(x + w, y + h - r + k, x + w - r + k, y + h, x + w - r, y + h);
-    pb.line_to(x + r, y + h); pb.cubic_to(x + r - k, y + h, x, y + h - r + k, x, y + h - r);
-    pb.line_to(x, y + r); pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y); pb.close();
-    if let Some(p) = pb.finish() {
-        let mut paint = Paint::default();
-        paint.set_color(Color::TRANSPARENT);
-        paint.blend_mode = tiny_skia::BlendMode::Clear;
-        paint.anti_alias = true;
-        pm.fill_path(&p, &paint, FillRule::Winding, Transform::identity(), None);
     }
 }
 fn shorten(p: &mut Painter, t: &str, px: f32, k: u8, room: f32) -> String {
