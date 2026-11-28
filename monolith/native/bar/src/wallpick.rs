@@ -68,23 +68,35 @@ fn thumb(p: &Path, (w, h): (u32, u32)) -> Option<Pixmap> {
     Pixmap::from_vec(px, IntSize::from_wh(w, h)?)
 }
 
-/// thumbnails made one after another, the ones asked for last first (what's in view now)
-pub fn worker(asks: Receiver<(usize, PathBuf)>, tx: Sender<(usize, Option<Pixmap>)>) {
+pub type ThumbRequest = (usize, PathBuf);
+pub type ThumbResult = (usize, PathBuf, Option<Pixmap>);
+
+/// Decode the latest viewport first and discard requests from views it has passed.
+pub fn worker(asks: Receiver<Vec<ThumbRequest>>, tx: Sender<ThumbResult>) {
     std::thread::spawn(move || {
-        let mut queue: Vec<(usize, PathBuf)> = Vec::new();
+        let mut queue = Vec::new();
+        let mut last = None;
         loop {
-            if queue.is_empty() { match asks.recv() { Ok(a) => queue.push(a), Err(_) => return } }
-            // (the picker closed: stop, the rest isn't wanted)
+            if queue.is_empty() {
+                match asks.recv() {
+                    Ok(batch) => queue = batch,
+                    Err(_) => return,
+                }
+            }
             loop {
                 match asks.try_recv() {
-                    Ok(a) => queue.push(a),
+                    Ok(batch) => queue = batch,
                     Err(std::sync::mpsc::TryRecvError::Empty) => break,
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
                 }
             }
-            let Some((i, p)) = queue.pop() else { continue };
+            if let Some(done) = &last { queue.retain(|request| request != done); }
+            if queue.is_empty() { continue; }
+            let (i, path) = queue.remove(0);
             let size = if i >= BIG_KEY { BIG } else { SMALL };
-            if tx.send((i, thumb(&p, size))).is_err() { return; }
+            let image = thumb(&path, size);
+            last = Some((i, path.clone()));
+            if tx.send((i, path, image)).is_err() { return; }
         }
     });
 }
@@ -195,9 +207,11 @@ impl State {
     /// the one the coverflow has in the middle (its place in the pictures)
     pub fn flow_index(&self) -> usize { let n = self.of(0).len().max(1) as i64; (self.flow_to.round() as i64).rem_euclid(n) as usize }
     pub fn go(&mut self, d: i64, speed: f32) {
+        if self.of(0).len() < 2 { return; }
         self.flow_to += d as f32;
-        let secs = if speed > 0.0 { 0.38 / speed } else { 0.0 };
-        self.flow_at.go(self.flow_to, secs, [0.25, 0.1, 0.25, 1.0]);
+        let distance = (self.flow_to - self.flow_at.now()).abs();
+        let secs = if speed > 0.0 { 0.36 * distance.sqrt().clamp(0.7, 1.65) / speed } else { 0.0 };
+        self.flow_at.go(self.flow_to, secs, crate::draw::OUT_CUBIC);
     }
     pub fn set_tab(&mut self, t: usize, speed: f32) {
         if t == self.tab { return; }
@@ -570,9 +584,10 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
 /// a column range of a picture laid over the canvas with rounded corners (`r`), darkened by
 /// `dim` (256: as it is): a tall strip of a wide picture, its middle part
 #[allow(clippy::too_many_arguments)]
-fn strip(pm: &mut PixmapMut, pic: &Pixmap, sx0: i32, sw: i32, dx: i32, dy: i32, r: f32, dim: u32, clip: (i32, i32)) {
+fn strip(pm: &mut PixmapMut, pic: &Pixmap, sx0: i32, sw: i32, ph: i32, dx: i32, dy: i32, r: f32, dim: u32, clip: (i32, i32)) {
     let (dw, dh) = (pm.width() as i32, pm.height() as i32);
-    let (pw, ph) = (pic.width() as i32, pic.height() as i32);
+    let pw = pic.width() as i32;
+    let source_top = (pic.height() as i32 - ph) / 2;
     let src = pic.data();
     let dst = pm.data_mut();
     for row in 0..ph {
@@ -588,7 +603,7 @@ fn strip(pm: &mut PixmapMut, pic: &Pixmap, sx0: i32, sw: i32, dx: i32, dy: i32, 
         let (s0, s1) = (s0.clamp(0, pw), s1.clamp(0, pw));
         if s1 <= s0 { continue; }
         let a = dx + (s0 - sx0);
-        let sr = &src[((row * pw + s0) * 4) as usize..((row * pw + s1) * 4) as usize];
+        let sr = &src[(((source_top + row) * pw + s0) * 4) as usize..(((source_top + row) * pw + s1) * 4) as usize];
         let dr = &mut dst[((y * dw + a) * 4) as usize..((y * dw + a + (s1 - s0)) * 4) as usize];
         if dim >= 256 { dr.copy_from_slice(sr); }
         else { for (d, sp) in dr.chunks_exact_mut(4).zip(sr.chunks_exact(4)) { d[0] = (sp[0] as u32 * dim >> 8) as u8; d[1] = (sp[1] as u32 * dim >> 8) as u8; d[2] = (sp[2] as u32 * dim >> 8) as u8; d[3] = sp[3]; } }
@@ -603,10 +618,10 @@ fn flow_view(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, cx:
     let n = pics.len();
     if n == 0 { empty(p, pm, t, ox, w, h, "wallpaper", "No pictures yet", "Put pictures in your wallpapers folder (Settings → Wallpaper) and they show up here.", s); return; }
     let fh = h - 34.0;
-    let card_h = (fh - 16.0).max(80.0);
-    let big = (w * 0.5).min(card_h * 1.6).max(120.0);
-    let narrow = 66.0;
-    let gap = 10.0;
+    let big = (w * 0.60).min((fh - 24.0) * 1.65);
+    let card_h = big / 1.65;
+    let narrow = (w * 0.135).clamp(70.0, 212.0);
+    let gap = (w * 0.011).clamp(8.0, 18.0);
     let at = st.flow_at.now();
     let base = at.floor() as i64;
     let reach = ((w / 2.0) / (narrow + gap)).ceil() as i64 + 2;
@@ -624,38 +639,51 @@ fn flow_view(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, cx:
     let here = centre_of(base) + (centre_of(base + 1) - centre_of(base)) * frac;
     let shift = w / 2.0 - here;
     let (pcw, pch) = ((big * s).round() as u32, (card_h * s).round() as u32);
-    let top = (fh - card_h) / 2.0;
+    let hero_top = (fh - card_h) / 2.0;
     let mid_k = st.flow_to.round() as i64;
-    let mut keep: Vec<usize> = Vec::new();
+    let centre = at.round() as i64;
+    let index = |k: i64| pics[k.rem_euclid(n as i64) as usize];
+    let mut keep: Vec<usize> = ((base - reach - 2)..=(base + reach + 3)).map(index).collect();
+    // Decode the destination and its nearest neighbours before the outer strips.
+    for k in [mid_k, centre, mid_k - 1, mid_k + 1, centre - 1, centre + 1] {
+        let idx = index(k);
+        keep.push(idx);
+        for key in [idx, idx | BIG_KEY] {
+            if !st.thumbs.contains_key(&key) && !want.contains(&key) { want.push(key); }
+        }
+    }
     let clip = ((ox * s).floor() as i32, ((ox + w) * s).ceil() as i32);
     for &(k, lx, wk) in &lefts {
         let x0 = lx + shift;
         if x0 + wk < -2.0 || x0 > w + 2.0 { continue; }
-        let idx = pics[k.rem_euclid(n as i64) as usize];
-        keep.push(idx);
+        let idx = index(k);
         let current = cx.current == Some(st.list[idx].to_string_lossy().as_ref());
-        // (its picture, wide enough for when it's open: the big thumbnail, the small one meanwhile)
-        let bigt = st.thumbs.get(&(idx | BIG_KEY)).and_then(|x| x.as_ref()).cloned();
-        if !st.thumbs.contains_key(&(idx | BIG_KEY)) { want.push(idx | BIG_KEY); }
-        let pic = bigt.clone().or_else(|| { if !st.thumbs.contains_key(&idx) { want.push(idx); } st.thumbs.get(&idx).and_then(|x| x.clone()) });
+        let bigt = st.thumbs.get(&(idx | BIG_KEY)).and_then(Option::as_ref);
+        if bigt.is_none() && !st.thumbs.contains_key(&idx) && !want.contains(&idx) { want.push(idx); }
+        let pic = bigt.or_else(|| st.thumbs.get(&idx).and_then(Option::as_ref));
         let stamp = if bigt.is_some() { 2 } else if pic.is_some() { 1 } else { 0 };
         if st.cards.get(&idx).is_none_or(|c| c.1 != stamp || c.2.width() != pcw || c.2.height() != pch) {
             let Some(mut cp) = Pixmap::new(pcw.max(1), pch.max(1)) else { continue };
-            card(&mut cp.as_mut(), t, pic.as_ref(), 0.0, 0.0, pcw as f32, pch as f32, 0.0, false);
+            card(&mut cp.as_mut(), t, pic, 0.0, 0.0, pcw as f32, pch as f32, 0.0, false);
             st.cards.insert(idx, (false, stamp, cp));
         }
         let Some((_, _, cp)) = st.cards.get(&idx) else { continue };
         let e = open(k);
         let sw = (wk * s).round() as i32;
-        let dim = (256.0 * (0.72 + 0.28 * ease(e))) as u32;
+        let distance = (k as f32 - at).abs();
+        let depth = ease((1.0 - distance / 2.0).clamp(0.0, 1.0));
+        let tile_h = card_h * (0.52 + 0.48 * depth);
+        let top = hero_top + (card_h - tile_h) / 2.0;
+        let tile_px = (tile_h * s).round() as i32;
+        let dim = (256.0 * (0.76 + 0.24 * depth)) as u32;
         let (dx, dy) = (((ox + x0) * s).round() as i32, (top * s).round() as i32);
-        strip(pm, cp, (pcw as i32 - sw) / 2, sw, dx, dy, 14.0 * s, dim, clip);
+        strip(pm, cp, (pcw as i32 - sw) / 2, sw, tile_px, dx, dy, 14.0 * s, dim, clip);
         if current {
-            if let Some(path) = round_rect(dx as f32 + 1.5, dy as f32 + 1.5, sw as f32 - 3.0, pch as f32 - 3.0, 14.0 * s - 1.5) { stroke(pm, &path, t.accent, 3.0); }
+            if let Some(path) = round_rect(dx as f32 + 1.5, dy as f32 + 1.5, sw as f32 - 3.0, tile_px as f32 - 3.0, 14.0 * s - 1.5) { stroke(pm, &path, t.accent, 3.0); }
             if e > 0.6 { bubble(p, pm, t, ox + x0 + wk - 12.0 - 14.0, top + 12.0 + 14.0, 28.0, s); }
         }
         let hit = if k == mid_k { Hit::Card(idx) } else { Hit::Step(k - mid_k) };
-        hits.push((x0, top, wk, card_h, hit));
+        hits.push((x0, top, wk, tile_h, hit));
         if k == mid_k && e > 0.9 {
             let fav = st.favs.iter().any(|f| *f == st.list[idx].to_string_lossy());
             let (sx, sy) = (ox + x0 + 12.0, top + 12.0);
@@ -664,12 +692,12 @@ fn flow_view(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, cx:
         }
     }
     st.cards.retain(|k, _| keep.contains(k));
-    st.thumbs.retain(|k, _| *k < BIG_KEY || keep.contains(&(*k & !BIG_KEY)));
-    let i = st.flow_index();
+    st.thumbs.retain(|k, _| keep.contains(&(*k & !BIG_KEY)));
+    let i = centre.rem_euclid(n as i64) as usize;
     let name = st.list[pics[i]].file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
     let label = format!("{name}   ·   {} / {n}", i + 1);
     let lw = p.width(&label, 11.0 * s) / s;
-    p.text_k(pm, &label, ((w - lw) / 2.0 + ox) * s, (h - 8.0) * s, 11.0 * s, t.sub, 0);
+    p.text_k(pm, &label, ((w - lw) / 2.0 + ox) * s, (hero_top + card_h + 24.0) * s, 11.0 * s, t.sub, 0);
 }
 
 /// nothing to show (ui/Empty.qml)

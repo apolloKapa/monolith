@@ -23,6 +23,8 @@ pub struct Spec {
     pub len: f64,
     pub len_px: f64,
     pub min_w: f64,
+    /// when it shows: "always", "dodge" (out of a window's way), "edge" (away until its edge is touched)
+    pub show: String,
     /// the gap from the screen's edge (floating styles)
     pub margin: u32,
     /// outLeft, left, leftMid, center, midRight, right, outRight; free ones at their place (0 … 1)
@@ -68,6 +70,7 @@ impl Spec {
             len: if style == "frame" { 1.0 } else { n("length", 1.0) },
             len_px: n("lengthPx", 1200.0),
             min_w: n("minWidth", 460.0),
+            show: s("show", "always").to_string(),
             margin: if floats { n("margin", 8.0).max(0.0) as u32 } else { 0 },
             zones, free,
             gap: n("gap", 2.0) as f32,

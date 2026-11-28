@@ -142,7 +142,73 @@ pub enum BarHit { Workspace(u64), Hub, Launcher, Tray(usize) }
 
 /// a monitor's bars (Desktop mode, as your Monolith is): the taskbar along the bottom (`layer`,
 /// as wide as what's in it) and the mini bars at the top (the workspaces, the clock)
+#[derive(Default)]
+struct BarBlur {
+    effect: Option<ExtBackgroundEffectSurfaceV1>,
+    spans: Vec<(i32, i32, i32)>,
+}
+
+impl BarBlur {
+    fn new(manager: Option<&ExtBackgroundEffectManagerV1>, layer: &LayerSurface, qh: &QueueHandle<App>) -> Self {
+        Self { effect: manager.map(|m| m.get_background_effect(layer.wl_surface(), qh, ())), spans: Vec::new() }
+    }
+
+    fn clear(&mut self) {
+        if !self.spans.is_empty() {
+            if let Some(effect) = &self.effect { effect.set_blur_region(None); }
+            self.spans.clear();
+        }
+    }
+
+    // Use the painted shape in surface coordinates. This follows modular bars, rounded
+    // corners and the dock's slide without blurring the transparent space around them.
+    fn update(&mut self, compositor: &CompositorState, enabled: bool, pixels: &[u8], width: i32, scale: i32) {
+        if !enabled { self.clear(); return; }
+        let Some(effect) = &self.effect else { return };
+        let mut spans = Vec::new();
+        for (y, row) in pixels.chunks_exact(width as usize * 4).step_by(scale as usize).enumerate() {
+            let mut start = None;
+            for (x, alpha) in row[3..].iter().step_by(4 * scale as usize).copied().chain(std::iter::once(0)).enumerate() {
+                if alpha > 8 {
+                    start.get_or_insert(x);
+                } else if let Some(left) = start.take() {
+                    spans.push((left as i32, y as i32, (x - left) as i32));
+                }
+            }
+        }
+        if spans == self.spans { return; }
+        let Ok(region) = Region::new(compositor) else { return };
+        for &(x, y, w) in &spans { region.add(x, y, w, 1); }
+        effect.set_blur_region(Some(region.wl_region()));
+        self.spans = spans;
+    }
+}
+
+impl Drop for BarBlur {
+    fn drop(&mut self) { if let Some(effect) = self.effect.take() { effect.destroy(); } }
+}
+
+#[derive(Default)]
+struct ClickPulse(Option<(f64, f64, Instant)>);
+
+impl ClickPulse {
+    fn paint(&mut self, pixels: &mut [u8], w: i32, h: i32, scale: i32) -> bool {
+        let Some((x, y, start)) = self.0 else { return false };
+        let t = start.elapsed().as_secs_f32() / 0.28;
+        if t >= 1.0 { self.0 = None; return false; }
+        let scale = scale as f32;
+        let r = (8.0 + 13.0 * t) * scale;
+        if let Some(mut pm) = tiny_skia::PixmapMut::from_bytes(pixels, w as u32, h as u32) {
+            let tint = tiny_skia::Color::from_rgba8(255, 255, 255, (90.0 * (1.0 - t)) as u8);
+            draw::Painter::pill(&mut pm, x as f32 * scale - r, y as f32 * scale - r, 2.0*r, 2.0*r, r, tint);
+        }
+        true
+    }
+}
+
 struct Bar {
+    click: ClickPulse,
+    blur: BarBlur,
     output: wl_output::WlOutput,
     name: String,
     layer: LayerSurface,
@@ -165,6 +231,10 @@ struct Bar {
     tucked: bool,
     hovered: bool,
     applied: String,
+    /// sliding away and back (1 there, 0 away past the edge), and its surface moved off the screen
+    /// (a 2 px strip left to touch) once it's fully away
+    slide: draw::Tween,
+    away_set: bool,
     /// rows under the bar that are its surface's too (auto-hide), logical
     extra: u32,
     /// auto-hide: a thin strip along the bottom edge to touch (the bar hides fully below the
@@ -181,7 +251,7 @@ struct Bar {
 }
 
 /// the dock's surface (island.rs's bar has the rest)
-struct DockSurf { layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32), configured: bool, hidden: bool, hits: Vec<(f64, f64, desk::Hit)>, drawn: String,
+struct DockSurf { click: ClickPulse, blur: BarBlur, layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32), configured: bool, hidden: bool, hits: Vec<(f64, f64, desk::Hit)>, drawn: String,
     /// a frame asked for (an icon growing or settling)
     frame_asked: bool,
     /// the strip along the screen's edge that brings it back while it's away; the pointer on the
@@ -234,7 +304,9 @@ fn mini_kind(mods: &[String], sp: &island::Spec) -> MiniKind {
     }
 }
 
-struct Mini { spec: MiniSpec, layer: LayerSurface, width: u32, configured: bool, drawn: String,
+struct Mini { click: ClickPulse, blur: BarBlur, spec: MiniSpec, layer: LayerSurface, width: u32, configured: bool, drawn: String,
+    /// sliding away and back (1 there, 0 away past its edge); its surface moved to the strip once away
+    slide: draw::Tween, away_set: bool,
     /// a frame asked for (the workspaces' marks gliding)
     frame_asked: bool, hits: Vec<(f64, f64, desk::Hit)>, pool: Option<SlotPool>,
     /// "dodge": out of the way while a window is over it (a 2 px strip left to touch), back while touched
@@ -246,7 +318,7 @@ struct Mini { spec: MiniSpec, layer: LayerSurface, width: u32, configured: bool,
 
 impl Mini {
     /// its place's numbers only (to work out where it sits), the surface shared
-    fn shallow(&self) -> Mini { Mini { spec: self.spec.clone(), layer: self.layer.clone(), width: self.width, configured: false, drawn: String::new(), frame_asked: false, hits: Vec::new(), pool: None, dodge: self.dodge, tucked: self.tucked, hovered: false, shown: self.shown, top: self.top } }
+    fn shallow(&self) -> Mini { Mini { click: ClickPulse::default(), blur: BarBlur::default(), spec: self.spec.clone(), layer: self.layer.clone(), width: self.width, configured: false, drawn: String::new(), frame_asked: false, hits: Vec::new(), pool: None, dodge: self.dodge, tucked: self.tucked, hovered: false, shown: self.shown, top: self.top, slide: draw::Tween::at(1.0), away_set: false } }
 }
 
 /// a monitor's wallpaper surface (the background layer) and the picture it shows
@@ -434,8 +506,8 @@ struct WidgetWin {
 struct PickWin {
     p: Panel,
     st: wallpick::State,
-    asked: std::collections::HashSet<usize>,
-    asks: std::sync::mpsc::Sender<(usize, std::path::PathBuf)>,
+    asked: Vec<usize>,
+    asks: std::sync::mpsc::Sender<Vec<wallpick::ThumbRequest>>,
     hits: Vec<(f32, f32, f32, f32, wallpick::Hit)>,
     /// the full-screen dim behind it can be drawn (its surface configured)
     cover_ok: bool,
@@ -568,7 +640,7 @@ struct App {
     /// where the last tray icon clicked is (its monitor, its middle along the bar)
     menu_at: Option<(wl_output::WlOutput, f64)>,
     picker: Option<PickWin>,
-    thumb_tx: channel::Sender<(usize, Option<tiny_skia::Pixmap>)>,
+    thumb_tx: channel::Sender<wallpick::ThumbResult>,
     widgets: Vec<WidgetWin>,
     widget_specs: String,
     settings_win: Option<SetWin>,
@@ -656,6 +728,7 @@ struct App {
     /// being picked in the launcher to pin
     task_edit: bool,
     /// how the taskbar shows (bar.show: always, edge, dodge)
+    bar_blur: bool,
     bar_show: String,
     task_press: Option<(usize, Instant)>,
     task_held: bool,
@@ -842,7 +915,7 @@ fn main() {
     let (note_tx, note_rx) = channel::channel::<notify::Msg>();
     let (wall_tx, wall_rx) = channel::channel::<(String, std::path::PathBuf, u32, u32, Vec<u8>)>();
     let (auth_tx, auth_rx) = channel::channel::<bool>();
-    let (thumb_tx, thumb_rx) = channel::channel::<(usize, Option<tiny_skia::Pixmap>)>();
+    let (thumb_tx, thumb_rx) = channel::channel::<wallpick::ThumbResult>();
     let (media_tx, media_rx) = channel::channel::<widgets::Media>();
     let (lyrics_tx, lyrics_rx) = channel::channel::<lyrics::Lyrics>();
     let (levels_tx, levels_rx) = channel::channel::<Vec<f32>>();
@@ -956,6 +1029,7 @@ fn main() {
         desk_timer: None,
         handle: ev.handle(),
         task_edit: false,
+        bar_blur: settings::get("theme.blur").as_bool().unwrap_or(false),
         bar_show: settings::get("bar.show").as_str().unwrap_or("always").to_string(),
         task_press: None,
         task_held: false,
@@ -1105,7 +1179,12 @@ fn main() {
     }).expect("lyrics source");
     // a wallpaper's thumbnail made
     ev.handle().insert_source(thumb_rx, |e, _, app: &mut App| {
-        if let channel::Event::Msg((i, t)) = e { if let Some(pk) = &mut app.picker { pk.st.thumbs.insert(i, t); } app.draw_picker(); }
+        if let channel::Event::Msg((i, path, thumb)) = e {
+            let Some(pk) = &mut app.picker else { return };
+            if !pk.asked.contains(&i) || pk.st.list.get(i & !wallpick::BIG_KEY) != Some(&path) { return; }
+            pk.st.thumbs.insert(i, thumb);
+            app.draw_picker();
+        }
     }).expect("thumbnail source");
 
     // the tray (when no one else has it)
@@ -1121,7 +1200,7 @@ fn main() {
         }
     }).expect("tray source");
 
-    WaylandSource::new(conn, queue).insert(ev.handle()).expect("wayland source");
+    WaylandSource::new(conn.clone(), queue).insert(ev.handle()).expect("wayland source");
 
     // the compositor's workspaces and windows: Hyprland's when it's Hyprland, else niri's
     let (tx, rx) = channel::channel::<niri::Event>();
@@ -1374,6 +1453,15 @@ fn main() {
             app.place_widgets();
             (app.pinned, app.hidden_screens) = bar_settings();
             app.bar_show = settings::get("bar.show").as_str().unwrap_or("always").to_string();
+            let blur = settings::get("theme.blur").as_bool().unwrap_or(false);
+            if blur != app.bar_blur {
+                app.bar_blur = blur;
+                for bar in &mut app.bars {
+                    bar.drawn.clear();
+                    if let Some(dock) = &mut bar.dock { dock.drawn.clear(); }
+                    for mini in &mut bar.minis { mini.drawn.clear(); }
+                }
+            }
             app.island_settings();
             if hypr::here() { let v = prefs::load(); app.hyprdesk.sync(&v, &app.painter.colors, false); }
             // (what the colours depend on changed: made again by the helper; the night light as set)
@@ -1426,7 +1514,35 @@ fn main() {
     }).expect("expiry timer");
 
     app.fx_colors();
-    loop { ev.dispatch(None, &mut app).expect("dispatch"); }
+    loop {
+        ev.dispatch(None, &mut app).expect("dispatch");
+        if let Some(error) = conn.backend().last_error() {
+            eprintln!("Monolith lost its Wayland connection: {error}");
+            std::process::exit(1);
+        }
+    }
+}
+
+// Keep the layer role configured while hidden. A null buffer unmaps it and resets its
+// anchors and size, so a later window-driven margin commit can disconnect the whole shell.
+fn hide_layer(layer: &LayerSurface, compositor: &CompositorState, pool: &mut SlotPool) -> bool {
+    let Ok(region) = Region::new(compositor) else { return false };
+    let Ok((buffer, pixels)) = pool.create_buffer(1, 1, 4, wl_shm::Format::Argb8888) else { return false };
+    pixels.fill(0);
+    let surface = layer.wl_surface();
+    surface.set_buffer_scale(1);
+    surface.set_input_region(Some(region.wl_region()));
+    surface.damage_buffer(0, 0, 1, 1);
+    buffer.attach_to(surface).is_ok()
+}
+
+/// a picture moved `by` rows towards its edge (up, or down for one on the bottom) and faded to `k`
+fn slide_rows(px: &mut [u8], w: usize, h: usize, by: usize, down: bool, k: f32) {
+    let row = w * 4;
+    let by = by.min(h);
+    if down { px.copy_within(0..(h - by) * row, by * row); px[..by * row].fill(0); }
+    else { px.copy_within(by * row..h * row, 0); px[(h - by) * row..h * row].fill(0); }
+    if k < 0.999 { let kk = (k.clamp(0.0, 1.0) * 256.0) as u32; for b in px.iter_mut() { *b = (*b as u32 * kk >> 8) as u8; } }
 }
 
 fn ease_out(t: f32) -> f32 { 1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3) }
@@ -1721,25 +1837,19 @@ impl App {
         // so a pointer at the very edge stays on it: off the bar, it tucked away under the pointer,
         // came back, and so on)
         let extra = if always { 0 } else { desk::DOCK_MARGIN.max(0) as u32 };
+        let configured = bar.configured;
         if extra != bar.extra { bar.extra = extra; bar.layer.set_size(bar.width, desk::H + extra); bar.configured = false; bar.drawn.clear(); }
         bar.tucked = want;
         bar.applied = mode.clone();
         bar.layer.set_exclusive_zone(if always { desk::H as i32 + desk::DOCK_MARGIN } else { 0 });
-        // (away: taken off the screen altogether, niri keeps a row of a surface pushed below it, and
-        // that row was over the edge strip; back: mapped again, drawn once it's configured)
         bar.layer.set_margin(0, 0, if always { desk::DOCK_MARGIN } else { 0 }, 0);
         if want {
-            bar.layer.wl_surface().attach(None, 0, 0);
-            bar.configured = false;
             bar.drawn.clear();
             bar.hovered = false;
-        } else if !bar.configured {
-            // (unmapped, a layer surface starts over: niri put it back in the background layer,
-            // behind the wallpaper. Over the windows again)
-            bar.layer.set_layer(Layer::Top);
-            bar.layer.set_anchor(Anchor::BOTTOM);
-            bar.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
-            bar.layer.set_size(bar.width, desk::H + extra);
+            bar.blur.clear();
+            if !configured || !hide_layer(&bar.layer, &self.compositor, &mut self.pool) { bar.applied.clear(); }
+        } else {
+            bar.layer.wl_surface().set_input_region(None);
         }
         bar.layer.commit();
         // the strip: there while auto-hide is on, as wide as the bar
@@ -1764,7 +1874,7 @@ impl App {
         let moving = self.task_step() | self.zoom_step();
         let b = self.bottom();
         let bar = &mut self.bars[i];
-        if bar.hidden || !bar.configured { return; }
+        if bar.hidden || bar.tucked || !bar.configured { return; }
         // (as wide as what's in it: a new size first, drawn once the compositor has it)
         let want = desk::bottom_width(&mut self.painter, &b);
         if want != bar.width {
@@ -1775,7 +1885,7 @@ impl App {
             return;
         }
         let key = format!("{b:?}|{}|{}|{}", self.model.tray_rev, self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default(), bar.extra);
-        if bar.drawn == key { return; }
+        if bar.drawn == key && bar.click.0.is_none() { return; }
         // (one frame at a time: dragging an app drew the taskbar for every move of the mouse)
         let surf = bar.layer.wl_surface().clone();
         if self.hold(&surf) { return; }
@@ -1796,7 +1906,9 @@ impl App {
             else { bar.fade.present(top_rows, w as usize, draw::animations_on() && self.snap_at.elapsed() > Duration::from_millis(150), draw::fade_ms()) };
         // (arranging: drawn again next frame while anything wiggles or slides)
         bar.drawn_at = Instant::now();
-        if (moving || fading || b.wiggle.is_some()) && !bar.frame_asked { bar.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        let clicked = bar.click.paint(canvas, w, full, bar.scale);
+        if (clicked || moving || fading || b.wiggle.is_some()) && !bar.frame_asked { bar.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        bar.blur.update(&self.compositor, self.bar_blur, canvas, w, bar.scale);
         if buffer.attach_to(s).is_ok() { bar.layer.commit(); }
         bar.drawn = key;
     }
@@ -1814,6 +1926,7 @@ impl App {
         if want.is_some() != was {
             for b in &mut self.bars {
                 b.applied.clear();
+                b.tucked = false;
                 b.configured = false;
                 b.drawn.clear();
                 b.dock = None;
@@ -1824,6 +1937,7 @@ impl App {
                     b.layer.set_margin(0, 0, desk::DOCK_MARGIN, 0);
                     b.layer.set_exclusive_zone(if b.hidden { 0 } else { desk::H as i32 + desk::DOCK_MARGIN });
                     b.layer.set_size(b.width.max(1), desk::H);
+                    if !b.hidden { b.layer.wl_surface().set_input_region(None); }
                     b.layer.commit();
                 }
             }
@@ -1869,27 +1983,75 @@ impl App {
         let bar = &mut self.bars[i];
         let sw = self.outputs.info(&bar.output).and_then(|i| i.logical_size).map(|(w, _)| w as f64).unwrap_or(bar.wall.size.0 as f64);
         let want_w = spec.width(sw, content);
+        // (auto-hide, "When it shows": away when it's only to come at the edge, or while a window is
+        // where it sits; never while the pointer's on it (a moment's grace after) or a menu's open)
+        let sh = self.outputs.info(&bar.output).and_then(|i| i.logical_size).map(|(_, h)| h as f64).unwrap_or(bar.wall.size.1 as f64);
+        let always = spec.show != "edge" && spec.show != "dodge";
+        let grace = bar.left_at.is_some_and(|t| t.elapsed() < Duration::from_millis(500));
+        let menus = self.hub.as_ref().is_some_and(|h| h.p.closing.is_none()) || self.launcher.as_ref().is_some_and(|l| l.p.closing.is_none())
+            || self.sysdrop.as_ref().is_some_and(|d| d.p.closing.is_none()) || self.sound.as_ref().is_some_and(|d| d.p.closing.is_none()) || self.notelist.as_ref().is_some_and(|d| d.p.closing.is_none());
+        let by = if spec.bottom { sh - spec.margin as f64 - spec.height as f64 } else { spec.margin as f64 };
+        let want_away = !hidden && !always && !bar.hovered && !bar.edge_hovered && !grace && !menus && match spec.show.as_str() {
+            "edge" => true,
+            _ => self.niri.overlaps(&name, (sw - want_w as f64) / 2.0, by, want_w as f64, spec.height as f64),
+        };
+        let bar = &mut self.bars[i];
+        let speed = draw::anim_speed();
+        // (auto-hide: a strip along the screen's edge, as wide as the bar, to touch: the bar floats a
+        // little off the edge, so a pointer pushed against it wasn't on the bar)
+        if always || hidden { if let Some(e) = bar.edge.take() { drop(e); } bar.edge_hovered = false; }
+        else if bar.edge.is_none() {
+            let surface = self.compositor.create_surface(&self.qh);
+            let e = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Top, Some("monolith-native-bar-edge"), Some(&bar.output));
+            e.set_anchor(if spec.bottom { Anchor::BOTTOM } else { Anchor::TOP });
+            e.set_size(want_w.max(200), 3);
+            e.set_exclusive_zone(-1);
+            e.set_keyboard_interactivity(KeyboardInteractivity::None);
+            e.commit();
+            bar.edge = Some(e);
+        }
+        if want_away != bar.tucked {
+            bar.tucked = want_away;
+            bar.slide.go(if want_away { 0.0 } else { 1.0 }, if speed > 0.0 { (if want_away { 0.2 } else { 0.3 }) / speed } else { 0.0 }, if want_away { draw::EXIT } else { draw::ENTER });
+            bar.drawn.clear();
+        }
+        let away = bar.tucked && !bar.slide.moving();
+        if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("island: away {away} want {want_away} hov {} edge {} k {:.2} conf {} applied {}", bar.hovered, bar.edge_hovered, bar.slide.now(), bar.configured, bar.applied); }
         // (its place: the edge, the gap, the room kept, its size; set again when one changed)
-        let key = format!("island|{}|{}|{}|{want_w}|{hidden}", spec.bottom, spec.height, spec.margin);
+        let key = format!("island|{}|{}|{}|{want_w}|{hidden}|{always}|{away}", spec.bottom, spec.height, spec.margin);
         if bar.applied != key {
-            bar.applied = key;
+            // (only a new size waits for the compositor's answer: a move alone gets none)
+            let resized = bar.applied.is_empty() || bar.width != want_w || !bar.applied.starts_with(&format!("island|{}|{}|", spec.bottom, spec.height)) || bar.hidden != hidden;
+            bar.applied = key.clone();
             bar.hidden = hidden;
             bar.width = want_w;
-            bar.configured = false;
+            if resized { bar.configured = false; }
             bar.drawn.clear();
             bar.layer.set_layer(Layer::Top);
             bar.layer.set_anchor(if spec.bottom { Anchor::BOTTOM } else { Anchor::TOP });
-            let m = spec.margin as i32;
+            // (fully away: moved up past the edge; the strip along the edge brings it back)
+            let m = if away { -(spec.height as i32) - 4 } else { spec.margin as i32 };
             bar.layer.set_margin(if spec.bottom { 0 } else { m }, 0, if spec.bottom { m } else { 0 }, 0);
-            bar.layer.set_exclusive_zone(if hidden { 0 } else { spec.reserve() });
+            bar.away_set = away;
+            bar.layer.set_exclusive_zone(if hidden || !always { 0 } else { spec.reserve() });
             bar.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
-            if hidden { bar.layer.wl_surface().attach(None, 0, 0); } else { bar.layer.set_size(want_w, spec.height); }
+            bar.layer.set_size(want_w.max(1), spec.height.max(1));
+            if !hidden { bar.layer.wl_surface().set_input_region(None); }
             bar.layer.commit();
+            if resized { return; }
+        }
+        if !bar.configured { return; }
+        if hidden {
+            if bar.drawn.is_empty() && hide_layer(&bar.layer, &self.compositor, &mut self.pool) {
+                bar.blur.clear();
+                bar.layer.commit();
+                bar.drawn = key;
+            }
             return;
         }
-        if hidden || !bar.configured { return; }
-        let key = format!("{d:?}|{}|{}", self.model.tray_rev, self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default());
-        if bar.drawn == key { return; }
+        let k_slide = bar.slide.now();
+        let key = format!("{d:?}|{}|{}|{k_slide:.4}|{}", self.model.tray_rev, self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default(), bar.away_set);
+        if bar.drawn == key && bar.click.0.is_none() { return; }
         let (w, h) = (bar.width as i32 * bar.scale, spec.height as i32 * bar.scale);
         let Ok((buffer, canvas)) = self.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
         let levels = self.levels.clone();
@@ -1898,8 +2060,13 @@ impl App {
         s.set_buffer_scale(bar.scale);
         s.damage_buffer(0, 0, w, h);
         // (a module's highlight still fading: a frame after this one)
-        let fading = island::hover_moving();
-        if fading && !bar.frame_asked { bar.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        let fading = island::hover_moving() | bar.click.paint(canvas, w, h, bar.scale);
+        // (sliding: towards its edge and fading; fully away, nothing of it drawn)
+        let sliding = bar.slide.moving();
+        if bar.away_set || k_slide <= 0.001 { canvas.fill(0); bar.hits.clear(); }
+        else if k_slide < 0.999 { slide_rows(canvas, w as usize, h as usize, ((1.0 - k_slide) * h as f32).round() as usize, spec.bottom, k_slide); }
+        if (fading || sliding) && !bar.frame_asked { bar.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        bar.blur.update(&self.compositor, self.bar_blur && !bar.away_set && k_slide > 0.001, canvas, w, bar.scale);
         if buffer.attach_to(s).is_ok() { bar.layer.commit(); }
         bar.drawn = if fading { String::new() } else { key };
     }
@@ -1977,7 +2144,7 @@ impl App {
             layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             layer.set_size(size.0, size.1);
             layer.commit();
-            self.bars[i].dock = Some(DockSurf { layer, pool: None, size, configured: false, hidden: false, hits: Vec::new(), drawn: String::new(), frame_asked: false,
+            self.bars[i].dock = Some(DockSurf { click: ClickPulse::default(), blur: BarBlur::new(self.blur.as_ref(), &layer, &self.qh), layer, pool: None, size, configured: false, hidden: false, hits: Vec::new(), drawn: String::new(), frame_asked: false,
                 edge: None, hovering: false, edge_hover: false, left_at: None, show: draw::Tween::at(if base { 1.0 } else { 0.0 }), cap });
             return;
         }
@@ -2020,7 +2187,7 @@ impl App {
         if size != dk.size { dk.size = size; dk.cap = cap; dk.configured = false; dk.layer.set_size(size.0, size.1); dk.layer.commit(); return; }
         if !dk.configured { return; }
         let key = format!("{apps:?}|{spec:?}|{ed:?}|{zoom:?}|{k}|{away}|{}", self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default());
-        if dk.drawn == key { return; }
+        if dk.drawn == key && dk.click.0.is_none() { return; }
         let (w, h) = (size.0 as i32 * sc, size.1 as i32 * sc);
         let (cw, ch) = (cap.0 as i32 * sc, cap.1 as i32 * sc);
         if dk.pool.is_none() { dk.pool = SlotPool::new((w * h * 4) as usize * 2, &self.shm).ok(); }
@@ -2044,7 +2211,9 @@ impl App {
         let s = dk.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, h);
-        if (zooming || sliding) && !dk.frame_asked { dk.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        let clicked = dk.click.paint(canvas, w, h, sc);
+        if (clicked || zooming || sliding) && !dk.frame_asked { dk.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        dk.blur.update(&self.compositor, self.bar_blur && !away, canvas, w, sc);
         if buffer.attach_to(s).is_ok() { dk.layer.commit(); }
         dk.drawn = if sliding { String::new() } else { key };
     }
@@ -2126,16 +2295,26 @@ impl App {
         let levels = self.levels.clone();
         let bar = &mut self.bars[i];
         let sc = bar.scale;
+        let speed = draw::anim_speed();
         for ((m, t), want_top) in bar.minis.iter_mut().zip(&tucks).zip(&tops) {
             let top_edge = m.spec.place.starts_with("top");
             let bottom_edge = m.spec.place.starts_with("bottom");
-            if m.tucked != *t || (top_edge && !*t && m.top != *want_top) || (bottom_edge && m.top != bottom_room) {
+            // (away: it slides off its edge first, then its surface moves so only a strip to touch
+            // is left on the screen, and nothing of it shows; back: in place at once, sliding in)
+            if m.tucked != *t {
                 m.tucked = *t;
+                m.slide.go(if *t { 0.0 } else { 1.0 }, if speed > 0.0 { (if *t { 0.2 } else { 0.3 }) / speed } else { 0.0 }, if *t { draw::EXIT } else { draw::ENTER });
+                m.drawn.clear();
+            }
+            let away = m.tucked && !m.slide.moving();
+            if away != m.away_set || (top_edge && !m.tucked && m.top != *want_top) || (bottom_edge && m.top != bottom_room) {
+                m.away_set = away;
                 if top_edge { m.top = *want_top; } else if bottom_edge { m.top = bottom_room; }
-                let away = 2 - desk::H as i32;
-                if top_edge { m.layer.set_margin(if *t { away } else { m.top }, desk::MARGIN + 1, 0, desk::MARGIN); }
-                else if bottom_edge { m.layer.set_margin(0, desk::MARGIN + 1, if *t { away } else { m.top }, desk::MARGIN); }
+                let off = 2 - desk::H as i32;
+                if top_edge { m.layer.set_margin(if away { off } else { m.top }, desk::MARGIN + 1, 0, desk::MARGIN); }
+                else if bottom_edge { m.layer.set_margin(0, desk::MARGIN + 1, if away { off } else { m.top }, desk::MARGIN); }
                 m.layer.commit();
+                m.drawn.clear();
             }
         }
         for m in bar.minis.iter_mut() {
@@ -2149,10 +2328,19 @@ impl App {
             };
             // (nothing to show, a song gone: away)
             if want == 0 {
-                if m.shown { m.shown = false; m.configured = false; m.layer.wl_surface().attach(None, 0, 0); m.layer.commit(); m.drawn.clear(); }
+                if m.shown && m.configured && hide_layer(&m.layer, &self.compositor, &mut self.pool) {
+                    m.blur.clear();
+                    m.shown = false;
+                    m.layer.commit();
+                    m.drawn.clear();
+                    m.hits.clear();
+                }
                 continue;
             }
-            if !m.shown { m.shown = true; m.width = 0; }
+            if !m.shown {
+                m.shown = true;
+                m.layer.wl_surface().set_input_region(None);
+            }
             // (its own size: everything on it bigger or smaller)
             let k = m.spec.scale;
             let surf = ((want as f32 * k).round() as u32, (desk::H as f32 * k).round() as u32);
@@ -2170,7 +2358,9 @@ impl App {
                 MiniKind::Media => format!("{playing_title}|{turn:.0}|{:?}|{}|{stamp}", levels, media_art.is_some()),
                 MiniKind::Any => format!("{data:?}|{levels:?}|{stamp}"),
             };
-            if m.drawn == key { continue; }
+            let k_slide = m.slide.now();
+            let key = format!("{key}|{k_slide:.4}|{}", m.away_set);
+            if m.drawn == key && m.click.0.is_none() { continue; }
             let (w, h) = (surf.0 as i32 * sc, surf.1 as i32 * sc);
             if m.pool.as_ref().is_none_or(|p| p.len() < (w * h * 4) as usize) { m.pool = SlotPool::new((w * h * 4) as usize * 2, &self.shm).ok(); }
             let Some(pool) = &mut m.pool else { continue };
@@ -2187,7 +2377,13 @@ impl App {
             s.set_buffer_scale(sc);
             s.damage_buffer(0, 0, w, h);
             // (the workspaces' marks still gliding: drawn again next frame)
-            if matches!(kind, MiniKind::Workspaces) && ws_moving && !m.frame_asked { m.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
+            let clicked = m.click.paint(canvas, w, h, sc);
+            // (sliding: moved towards its edge and fading; fully away, nothing of it drawn)
+            let sliding = m.slide.moving();
+            if m.away_set || k_slide <= 0.001 { canvas.fill(0); m.hits.clear(); }
+            else if k_slide < 0.999 { slide_rows(canvas, w as usize, h as usize, ((1.0 - k_slide) * h as f32).round() as usize, m.spec.place.starts_with("bottom"), k_slide); }
+            if (clicked || sliding || (matches!(kind, MiniKind::Workspaces) && ws_moving)) && !m.frame_asked { m.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
+            m.blur.update(&self.compositor, self.bar_blur && !m.away_set && k_slide > 0.001, canvas, w, sc);
             if buffer.attach_to(s).is_ok() { m.layer.commit(); }
             m.drawn = key;
         }
@@ -2210,8 +2406,8 @@ impl App {
         if p.starts_with("bottom") { ml.set_margin(0, desk::MARGIN + 1, bottom, desk::MARGIN); } else { ml.set_margin(desk::mini_top(), desk::MARGIN + 1, 0, desk::MARGIN); }
         ml.set_keyboard_interactivity(KeyboardInteractivity::None);
         ml.commit();
-        Mini { layer: ml, width: 40, configured: false, drawn: String::new(), frame_asked: false, hits: Vec::new(), pool: None, dodge: spec.show == "dodge", tucked: false, hovered: false, shown: true,
-            top: if p.starts_with("bottom") { bottom } else { desk::mini_top() }, spec }
+        Mini { click: ClickPulse::default(), blur: BarBlur::new(self.blur.as_ref(), &ml, qh), layer: ml, width: 40, configured: false, drawn: String::new(), frame_asked: false, hits: Vec::new(), pool: None, dodge: spec.show == "dodge", tucked: false, hovered: false, shown: true,
+            top: if p.starts_with("bottom") { bottom } else { desk::mini_top() }, slide: draw::Tween::at(1.0), away_set: false, spec }
     }
 
     /// bar.minis changed: every monitor's mini bars made again
@@ -2251,7 +2447,7 @@ impl App {
         wl.set_keyboard_interactivity(KeyboardInteractivity::None);
         wl.commit();
         let wall = Wall { layer: wl, size: (0, 0), path: None, pool: None };
-        self.bars.push(Bar { output, name, layer, width: 600, scale, configured: false, drawn: String::new(), hover_x: None, frame_asked: false, drawn_at: Instant::now(), fade: Default::default(), hits: Vec::new(), hidden, tucked: false, hovered: false, applied: String::new(), extra: 0, edge: None, edge_hovered: false, left_at: None, minis, wall, dock: None });
+        self.bars.push(Bar { click: ClickPulse::default(), blur: BarBlur::new(self.blur.as_ref(), &layer, qh), output, name, layer, width: 600, scale, configured: false, drawn: String::new(), hover_x: None, frame_asked: false, drawn_at: Instant::now(), fade: Default::default(), hits: Vec::new(), hidden, tucked: false, hovered: false, applied: String::new(), slide: draw::Tween::at(1.0), away_set: false, extra: 0, edge: None, edge_hovered: false, left_at: None, minis, wall, dock: None });
     }
 
     /// a monitor's wallpaper decoded (on a thread) when its picture isn't the one shown
@@ -2499,7 +2695,7 @@ impl App {
                 let screen = self.bars.iter().find(|b| b.output == h.p.output).map(|b| b.wall.size).unwrap_or((0, 0));
                 let (top, left) = hub_place(screen, h.p.size, h.tab);
                 let card = [left as f32, top as f32, h.p.size.0 as f32, h.p.size.1 as f32];
-                let from = if closing { h.dyn_from } else { module_box(&self.bars, &h.p.output, h.tab) };
+                let from = if closing { h.dyn_from } else { module_box(&self.bars, &h.p.output, h.tab, self.island.as_ref()) };
                 match from.filter(|_| screen.0 > 0) {
                     Some(f) => {
                         let bb = dynmenu::bbox(f, card, screen.0 as f32, screen.1 as f32);
@@ -2906,7 +3102,7 @@ impl App {
         let sc = n.p.scale;
         let (w, h) = (sound::W as i32 * sc, want as i32 * sc);
         if n.p.pool.len() < (w * h * 4) as usize * 2 { n.p.pool.resize((w * h * 4) as usize * 2).ok(); }
-        let fx_anim = n.p.anim.or_fade(); let fade_a = n.p.alpha(); blur_follow(&mut n.p, &self.compositor, progress, fade_a, fx_anim);
+        let fx_anim = n.p.anim; let fade_a = n.p.alpha(); blur_follow(&mut n.p, &self.compositor, progress, fade_a, fx_anim);
         let Ok((buffer, canvas)) = n.p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
         let view = sound::View { data: &n.data, expanded: n.expanded, hover: n.hover, drag: n.drag };
         let still_mode = draw::still_mode(&n.p.still, canvas.len(), progress, self.in_frame);
@@ -2994,8 +3190,9 @@ impl App {
         // (under the bar at the top, over it at the bottom)
         let top = self.island.as_ref().is_some_and(|s| !s.bottom);
         let gap = self.island.as_ref().map_or(desk::H as i32 + desk::DOCK_MARGIN, |s| s.reserve()) + 4;
-        let p = self.make_panel(output, ns, Layer::Overlay, if top { Anchor::TOP | Anchor::LEFT } else { Anchor::BOTTOM | Anchor::LEFT }, size, (0, 0), KeyboardInteractivity::OnDemand);
+        let mut p = self.make_panel(output, ns, Layer::Overlay, if top { Anchor::TOP | Anchor::LEFT } else { Anchor::BOTTOM | Anchor::LEFT }, size, (0, 0), KeyboardInteractivity::OnDemand);
         p.layer.set_exclusive_zone(-1);
+        p.anim = if top { draw::Anim::Drop } else { draw::Anim::Slide };
         if top { p.layer.set_margin(gap, 0, 0, left); } else { p.layer.set_margin(0, 0, gap, left); }
         p.layer.commit();
         p
@@ -3024,7 +3221,7 @@ impl App {
         if n.p.closing.is_some() && progress <= 0.0 { n.p.gone(); self.sysdrop = None; return; }
         let sc = n.p.scale;
         let (w, h) = (sysdrop::W as i32 * sc, sysdrop::H as i32 * sc);
-        let fx_anim = n.p.anim.or_fade(); let fade_a = n.p.alpha(); blur_follow(&mut n.p, &self.compositor, progress, fade_a, fx_anim);
+        let fx_anim = n.p.anim; let fade_a = n.p.alpha(); blur_follow(&mut n.p, &self.compositor, progress, fade_a, fx_anim);
         let Ok((buffer, canvas)) = n.p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
         let still_mode = draw::still_mode(&n.p.still, canvas.len(), progress, self.in_frame);
         // (open and something on it changed: a short fade there; its frames are that blend alone)
@@ -3366,7 +3563,7 @@ impl App {
         let sc = n.p.scale;
         let (w, h) = (notelist::W as i32 * sc, want as i32 * sc);
         if n.p.pool.len() < (w * h * 4) as usize { n.p.pool.resize((w * h * 4) as usize * 2).ok(); }
-        let fx_anim = n.p.anim.or_fade(); let fade_a = n.p.alpha(); blur_follow(&mut n.p, &self.compositor, progress, fade_a, fx_anim);
+        let fx_anim = n.p.anim; let fade_a = n.p.alpha(); blur_follow(&mut n.p, &self.compositor, progress, fade_a, fx_anim);
         let Ok((buffer, canvas)) = n.p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
         let still_mode = draw::still_mode(&n.p.still, canvas.len(), progress, self.in_frame);
         // (open and something on it changed: a short fade there; its frames are that blend alone)
@@ -5324,10 +5521,12 @@ impl App {
             pk.hits = hits;
             want
         };
-        // (thumbnails asked for once each; ones let go asked again when they're back in view)
-        pk.asked.retain(|k| pk.st.thumbs.contains_key(k) || want.contains(k));
-        for k in want.into_iter().rev() {
-            if pk.asked.insert(k) { if let Some(path) = pk.st.list.get(k & !wallpick::BIG_KEY) { let _ = pk.asks.send((k, path.clone())); } }
+        if still_mode != draw::Still::Use && pk.asked != want {
+            let batch = want.iter().filter_map(|&key| {
+                pk.st.list.get(key & !wallpick::BIG_KEY).map(|path| (key, path.clone()))
+            }).collect();
+            let _ = pk.asks.send(batch);
+            pk.asked = want;
         }
         let s = pk.p.layer.wl_surface();
         s.set_buffer_scale(sc);
@@ -5441,12 +5640,12 @@ impl App {
         let speed = draw::anim_speed();
         let pk = self.picker.as_mut()?;
         let (dir, since, g) = pk.hold?;
-        if g != generation || pk.p.closing.is_some() { return None; }
+        if g != generation || pk.p.closing.is_some() || pk.st.online || pk.st.tab != 0 || !pk.st.flow || pk.st.of(0).len() < 2 { return None; }
         let t = since.elapsed().as_secs_f32();
         let every = 35.0 + 145.0 * (-t / 1.4).exp();
         pk.st.flow_to += dir as f32;
         // (moving on as long as a step lasts: one smooth glide, not hops)
-        let secs = (every * 1.25 / 1000.0).min(if speed > 0.0 { 0.38 / speed } else { 0.0 });
+        let secs = (every / 1000.0).min(if speed > 0.0 { 0.38 / speed } else { 0.0 });
         pk.st.flow_at.go(pk.st.flow_to, secs, [0.0, 0.0, 1.0, 1.0]);
         self.draw_picker();
         Some(Duration::from_millis(every as u64))
@@ -5531,15 +5730,11 @@ impl App {
         if entries.is_empty() || self.lock.is_some() { return; }
         self.menu = None;
         // under the icon clicked (kept on the screen)
-        let (output, right) = match &self.menu_at {
-            Some((o, x)) => {
-                let bw = self.bars.iter().find(|b| &b.output == o).map_or(0.0, |b| b.width as f64);
-                (o.clone(), (bw + MARGIN as f64 - x - menu::W as f64 / 2.0).max(MARGIN as f64) as i32)
-            }
-            None => match self.focused_output() { Some(o) => (o, MARGIN), None => return },
+        let (output, cx) = match &self.menu_at {
+            Some((output, x)) => (output.clone(), *x),
+            None => match self.focused_output() { Some(output) => (output, 0.0), None => return },
         };
-        let h = menu::height(&entries);
-        let p = self.make_panel(&output, "monolith-native-menu", Layer::Top, Anchor::TOP | Anchor::RIGHT, (menu::W, h), (6, right), KeyboardInteractivity::OnDemand);
+        let p = self.drop_panel(&output, cx, "monolith-native-menu", (menu::W, menu::height(&entries)));
         self.menu = Some(MenuWin { p, key, entries, rows: Vec::new(), hover: None });
     }
 
@@ -5557,7 +5752,7 @@ impl App {
         if m.p.closing.is_some() && progress <= 0.0 { m.p.gone(); self.menu = None; return; }
         let sc = m.p.scale;
         let (w, h) = (m.p.size.0 as i32 * sc, m.p.size.1 as i32 * sc);
-        let fx_anim = m.p.anim.or_fade(); let fade_a = m.p.alpha(); blur_follow(&mut m.p, &self.compositor, progress, fade_a, fx_anim);
+        let fx_anim = m.p.anim; let fade_a = m.p.alpha(); blur_follow(&mut m.p, &self.compositor, progress, fade_a, fx_anim);
         let Ok((buffer, canvas)) = m.p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
         let still_mode = draw::still_mode(&m.p.still, canvas.len(), progress, self.in_frame);
         // (open and something on it changed: a short fade there; its frames are that blend alone)
@@ -6252,13 +6447,9 @@ impl KeyboardHandler for App {
     fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
         // (an arrow let go in the wallpaper picker: no more steps; it settles on the next one)
         if matches!(e.keysym, Keysym::Left | Keysym::Right) {
-            let speed = draw::anim_speed();
+            let dir = if e.keysym == Keysym::Left { -1 } else { 1 };
             if let Some(pk) = &mut self.picker {
-                if pk.hold.take().is_some() {
-                    pk.st.flow_to = pk.st.flow_to.round();
-                    pk.st.flow_at.go(pk.st.flow_to, if speed > 0.0 { 0.38 / speed } else { 0.0 }, [0.25, 0.1, 0.25, 1.0]);
-                    self.draw_picker();
-                }
+                if pk.hold.is_some_and(|hold| hold.0 == dir) { pk.hold = None; }
             }
         }
     }
@@ -6405,13 +6596,31 @@ impl PointerHandler for App {
             let note_hit = |app: &App| app.notelist.as_ref().and_then(|n| n.hits.iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4.clone()));
             let tile_at = |app: &App| app.picker.as_ref().and_then(|p| p.hits.iter().rev().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4));
             let launcher_row = |app: &App| app.launcher.as_ref().and_then(|l| l.rows.iter().find(|r| (x as f32) >= r.0 && (x as f32) <= r.0 + r.2 && (y as f32) >= r.1 && (y as f32) <= r.1 + r.3).map(|r| r.4));
+            if matches!(e.kind, PointerEventKind::Press { button: 0x110 | 0x111, .. }) && draw::animations_on() {
+                let mut clicked_icon = false;
+                for bar in &mut self.bars {
+                    let (hits, pulse) = if bar.layer.wl_surface().id() == id {
+                        (&bar.hits, &mut bar.click)
+                    } else if let Some(dock) = bar.dock.as_mut().filter(|d| d.layer.wl_surface().id() == id) {
+                        (&dock.hits, &mut dock.click)
+                    } else if let Some(mini) = bar.minis.iter_mut().find(|m| m.layer.wl_surface().id() == id) {
+                        (&mini.hits, &mut mini.click)
+                    } else { continue };
+                    if hits.iter().any(|(left, right, _)| x >= *left && x <= *right) {
+                        clicked_icon = true;
+                        pulse.0 = Some((x, y, Instant::now()));
+                    }
+                    break;
+                }
+                if clicked_icon { self.redraw_surface(&e.surface); }
+            }
             match e.kind {
                 // a right click on a tray icon: its menu
                 PointerEventKind::Press { button: 0x111, .. } => {
                     let found = self.bars.iter().find(|b| b.layer.wl_surface().id() == id)
                         .and_then(|b| b.hits.iter().find(|(a, z, _)| x >= *a && x <= *z).map(|t| t.2));
                     if let Some(desk::Hit::Tray(i)) = found {
-                        if let Some(b) = self.bars.iter().find(|b| b.layer.wl_surface().id() == id) { self.menu_at = Some((b.output.clone(), x)); }
+                        if let Some(b) = self.bars.iter().find(|b| b.layer.wl_surface().id() == id) { self.menu_at = Some((b.output.clone(), (b.wall.size.0 as f64 - b.width as f64) / 2.0 + x)); }
                         self.tray_click(i, true, x, y);
                     }
                     // (a wallpaper right-clicked: on this screen only, as the shell did)
@@ -6613,17 +6822,28 @@ impl PointerHandler for App {
                 }
                 PointerEventKind::Enter { .. } if self.bars.iter().any(|b| b.edge.as_ref().is_some_and(|e| e.wl_surface().id() == id)) => {
                     if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("taskbar edge: pointer in"); }
-                    for i in 0..self.bars.len() { if self.bars[i].edge.as_ref().is_some_and(|e| e.wl_surface().id() == id) { self.bars[i].edge_hovered = true; self.tuck_taskbar(i); } }
+                    for i in 0..self.bars.len() { if self.bars[i].edge.as_ref().is_some_and(|e| e.wl_surface().id() == id) { self.bars[i].edge_hovered = true; if self.island.is_some() { self.draw_island(i); } else { self.tuck_taskbar(i); } } }
                 }
                 PointerEventKind::Leave { .. } if self.bars.iter().any(|b| b.edge.as_ref().is_some_and(|e| e.wl_surface().id() == id)) => {
                     for i in 0..self.bars.len() { if self.bars[i].edge.as_ref().is_some_and(|e| e.wl_surface().id() == id) { self.bars[i].edge_hovered = false; self.bars[i].left_at = Some(Instant::now()); } }
+                    if self.island.is_some() {
+                        if let Some(i) = self.bars.iter().position(|b| b.edge.as_ref().is_some_and(|e| e.wl_surface().id() == id)) {
+                            let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(560)), move |_, _, app: &mut App| { if i < app.bars.len() { app.draw_island(i); } TimeoutAction::Drop });
+                        }
+                    }
                 }
                 PointerEventKind::Enter { .. } if self.bars.iter().any(|b| b.layer.wl_surface().id() == id) => {
                     if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("taskbar: pointer in at {x:.0},{y:.0}"); }
-                    for i in 0..self.bars.len() { if self.bars[i].layer.wl_surface().id() == id { self.bars[i].hovered = true; self.tuck_taskbar(i); } }
+                    for i in 0..self.bars.len() { if self.bars[i].layer.wl_surface().id() == id { self.bars[i].hovered = true; if self.island.is_some() { self.draw_island(i); } else { self.tuck_taskbar(i); } } }
                 }
                 PointerEventKind::Leave { .. } if self.bars.iter().any(|b| b.layer.wl_surface().id() == id) => {
                     for i in 0..self.bars.len() { if self.bars[i].layer.wl_surface().id() == id { self.bars[i].hovered = false; self.bars[i].left_at = Some(Instant::now()); } }
+                    // (looked at again once its moment of grace is over)
+                    if self.island.is_some() {
+                        if let Some(i) = self.bars.iter().position(|b| b.layer.wl_surface().id() == id) {
+                            let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(560)), move |_, _, app: &mut App| { if i < app.bars.len() { app.draw_island(i); } TimeoutAction::Drop });
+                        }
+                    }
                 }
                 PointerEventKind::Enter { .. } if self.bars.iter().any(|b| b.minis.iter().any(|m| m.layer.wl_surface().id() == id)) => {
                     for i in 0..self.bars.len() { if let Some(m) = self.bars[i].minis.iter_mut().find(|m| m.layer.wl_surface().id() == id) { m.hovered = true; } self.draw_minis(i); }
@@ -7082,7 +7302,7 @@ impl App {
 /// grows out of when menus open the Dynamic way. The control center: the power button; gaming,
 /// the network: theirs on the taskbar; the calendar and the media page: the clock's and the
 /// media's mini bars. None: no such module on this screen now (the bar off, or tucked away)
-fn module_box(bars: &[Bar], output: &wl_output::WlOutput, tab: usize) -> Option<[f32; 4]> {
+fn module_box(bars: &[Bar], output: &wl_output::WlOutput, tab: usize, island: Option<&island::Spec>) -> Option<[f32; 4]> {
     let b = bars.iter().find(|b| &b.output == output)?;
     let (sw, sh) = (b.wall.size.0 as f32, b.wall.size.1 as f32);
     if sw <= 0.0 { return None; }
@@ -7090,7 +7310,12 @@ fn module_box(bars: &[Bar], output: &wl_output::WlOutput, tab: usize) -> Option<
     if !b.hidden && !b.tucked && b.configured {
         if let Some((a, z, _)) = b.hits.iter().find(|(_, _, h)| wants(h)) {
             let x0 = (sw - b.width as f32) / 2.0;
-            return Some([x0 + *a as f32, sh - desk::DOCK_MARGIN as f32 - (desk::H + b.extra) as f32 + 3.0, ((*z - *a) as f32).max(8.0), desk::H as f32 - 6.0]);
+            let (y, height) = match island {
+                Some(spec) if !spec.bottom => (spec.margin as f32, spec.height as f32),
+                Some(spec) => (sh - spec.reserve() as f32, spec.height as f32),
+                None => (sh - desk::H as f32 - desk::DOCK_MARGIN as f32, desk::H as f32),
+            };
+            return Some([x0 + *a as f32, y + 3.0, ((*z - *a) as f32).max(8.0), height - 6.0]);
         }
     }
     for m in &b.minis {
