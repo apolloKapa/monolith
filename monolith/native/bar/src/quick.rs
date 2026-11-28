@@ -174,7 +174,7 @@ fn shape(pm: &mut PixmapMut, edge: &str, b: (f32, f32, f32, f32), r: f32, e: f32
 /// the picture: the bar (and the open tool's room) where `g` says; returns what can be pressed
 /// (logical boxes in the surface)
 #[allow(clippy::too_many_arguments)]
-pub fn paint(p: &mut Painter, pm: &mut PixmapMut, s: f32, edge: &str, g: &Geo, spec: &Spec, tool: usize, expanded: bool, pinned: bool, hover: Option<Hit>) -> Vec<(f32, f32, f32, f32, Hit)> {
+pub fn paint(p: &mut Painter, pm: &mut PixmapMut, s: f32, edge: &str, g: &Geo, spec: &Spec, tool: usize, sel_at: f32, expanded: bool, pinned: bool, hover: Option<Hit>) -> Vec<(f32, f32, f32, f32, Hit)> {
     let mut hits = Vec::new();
     let vertical = edge == "left" || edge == "right";
     let c = p.colors.clone();
@@ -217,6 +217,18 @@ pub fn paint(p: &mut Painter, pm: &mut PixmapMut, s: f32, edge: &str, g: &Geo, s
     let run = n as f32 * TAB + (n - 1) as f32 * 6.0;
     let (mut ax, mut ay) = if vertical { (rx + (rw - TAB) / 2.0, ry + (rh - run) / 2.0) } else { (rx + (rw - run) / 2.0, ry + (rh - TAB) / 2.0) };
     let r_tab = crate::draw::theme_corner(TAB, 0.0);
+    // (the open tool's highlight: one pill gliding from the button it was on to the new one,
+    // fading in as the bar opens)
+    if g.opening > 0.01 {
+        let step = TAB + 6.0;
+        let (hx, hy) = if vertical { (ax, ay + step * sel_at) } else { (ax + step * sel_at, ay) };
+        // (stretched a little along the way, as it travels)
+        let stretch = (sel_at - sel_at.round()).abs() * 2.0 * 10.0;
+        let (hw, hh) = if vertical { (TAB, TAB + stretch) } else { (TAB + stretch, TAB) };
+        let (hx, hy) = if vertical { (hx, hy - stretch / 2.0) } else { (hx - stretch / 2.0, hy) };
+        let col = alpha(acc_box, g.opening.min(1.0));
+        crate::draw::capped(r_tab * s, || Painter::pill(pm, hx * s, hy * s, hw * s, hh * s, hw.min(hh) / 2.0 * s, col));
+    }
     for k in 0..n {
         let hit = if k < spec.tools.len() { Hit::Tool(k) } else { [Hit::Big, Hit::Max, Hit::Pin][k - spec.tools.len()] };
         let (on, ic, filled) = match hit {
@@ -226,7 +238,7 @@ pub fn paint(p: &mut Painter, pm: &mut PixmapMut, s: f32, edge: &str, g: &Geo, s
             _ => (pinned, "keep", pinned),
         };
         let lit = hover == Some(hit);
-        let bg = match hit { Hit::Pin if pinned => Some(accent), _ if on => Some(acc_box), _ if lit => Some(high), _ => None };
+        let bg = match hit { Hit::Pin if pinned => Some(accent), Hit::Tool(_) if on => None, _ if on => Some(acc_box), _ if lit => Some(high), _ => None };
         if let Some(bg) = bg { crate::draw::capped(r_tab * s, || Painter::pill(pm, ax * s, ay * s, TAB * s, TAB * s, TAB / 2.0 * s, bg)); }
         let fg = match hit {
             Hit::Pin if pinned => on_acc,

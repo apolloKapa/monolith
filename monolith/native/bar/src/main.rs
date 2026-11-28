@@ -588,7 +588,9 @@ struct QuickBar { layer: LayerSurface, pool: SlotPool, scale: i32, size: (u32, u
     shown: draw::Tween, open: draw::Tween, expanded: bool, pinned: bool, tool: usize, hover: Option<quick::Hit>, hits: Vec<(f32, f32, f32, f32, quick::Hit)>,
     on_it: bool, by_edge: bool, pull: f32, drag: Option<f64>, frame_asked: bool, turn: u64,
     /// the open tool's buttons and the one pointed at
-    tool_hits: Vec<(f32, f32, f32, f32, quicktools::Hit)>, tool_hover: Option<quicktools::Hit> }
+    tool_hits: Vec<(f32, f32, f32, f32, quicktools::Hit)>, tool_hover: Option<quicktools::Hit>,
+    /// switching tools: the one being left and when, and the highlight's place on the rail (gliding)
+    shown_tool: usize, leaving: Option<(usize, Instant)>, sel: draw::Tween }
 
 struct Popups {
     output: wl_output::WlOutput,
@@ -6729,7 +6731,8 @@ impl App {
         let mut shown = draw::Tween::at(0.0);
         shown.go(1.0, self.quick_spec.slide_s(), draw::SPRING);
         self.quick[qi].bar = Some(QuickBar { layer, pool, scale, size: (0, 0), configured: false, edge: edge.to_string(), pos, shown, open: draw::Tween::at(0.0), expanded: full, pinned: false, tool,
-            hover: None, hits: Vec::new(), on_it: false, by_edge, pull: 0.0, drag: None, frame_asked: false, turn: 0, tool_hits: Vec::new(), tool_hover: None });
+            hover: None, hits: Vec::new(), on_it: false, by_edge, pull: 0.0, drag: None, frame_asked: false, turn: 0, tool_hits: Vec::new(), tool_hover: None,
+            shown_tool: tool, leaving: None, sel: draw::Tween::at(tool as f32) });
         self.quick_notes = toolspage::notes();
         sounds::play("open");
         // (brought out by the edge and the pointer already gone by the time it's out: it goes again)
@@ -6884,6 +6887,13 @@ impl App {
         let slide = spec.slide_s();
         let want_open = if b.expanded { 1.0 } else { 0.0 };
         if (b.open.goal() - want_open).abs() > 0.001 { b.open.go(want_open, slide, if b.expanded { draw::SPRING } else { [0.3, 0.0, 0.1, 1.0] }); }
+        // (another tool picked: the old one goes as the new one comes, the highlight glides to it)
+        if b.tool != b.shown_tool {
+            let was = b.shown_tool;
+            b.shown_tool = b.tool;
+            if b.expanded && b.open.now() > 0.9 && draw::anim_speed() > 0.0 { b.leaving = Some((was, Instant::now())); }
+            b.sel.go(b.tool as f32, 0.32 / draw::anim_speed().max(0.1), draw::SPRING);
+        }
         let k_out = b.shown.now();
         let k_open = b.open.now();
         // gone into the edge: let go of
@@ -6910,18 +6920,36 @@ impl App {
         let Ok((buffer, canvas)) = b.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
         canvas.fill(0);
         if let Some(mut pm) = tiny_skia::PixmapMut::from_bytes(canvas, w as u32, h as u32) {
-            b.hits = quick::paint(&mut self.painter, &mut pm, sc as f32, &b.edge, &g, &spec, b.tool, b.expanded, b.pinned, b.hover);
+            b.hits = quick::paint(&mut self.painter, &mut pm, sc as f32, &b.edge, &g, &spec, b.tool, b.sel.now(), b.expanded, b.pinned, b.hover);
             // the open tool (in once it's most of the way open)
             let a = ((k_open - 0.7) / 0.3).clamp(0.0, 1.0);
             b.tool_hits.clear();
             if a > 0.01 {
+                let cb = quick::content_box(&b.edge, &g);
+                // switching: the old tool slides away and fades towards where the new one's button
+                // isn't, the new one comes in from the other side (along the rail), a little smaller
+                let dur = 0.26 / draw::anim_speed().max(0.1);
+                let mut k = 1.0f32;
+                let mut old: Option<usize> = None;
+                if let Some((was, at)) = b.leaving {
+                    let t = (at.elapsed().as_secs_f32() / dur).min(1.0);
+                    if t >= 1.0 { b.leaving = None; } else { k = draw::curve(draw::OUT_CUBIC, t); old = Some(was); }
+                }
+                let dir = match old { Some(was) if was > b.tool => -1.0, _ => 1.0 };
+                let travel = 36.0;
+                let shift = |cb: (f32, f32, f32, f32), d: f32| if vertical { (cb.0, cb.1 + d, cb.2, cb.3) } else { (cb.0 + d, cb.1, cb.2, cb.3) };
+                let d = quicktools::Data { timer: self.timer, notes: &self.quick_notes, stats: &self.stats };
+                let mut draw_tool = |painter: &mut draw::Painter, pm: &mut tiny_skia::PixmapMut, t: &str, cb: (f32, f32, f32, f32), alpha: f32, hover: Option<&quicktools::Hit>| -> Vec<(f32, f32, f32, f32, quicktools::Hit)> {
+                    if ["calc", "convert", "notes", "timer", "usage"].contains(&t) {
+                        quicktools::paint(painter, pm, sc as f32, t, (cb.0 + 4.0, cb.1 + 4.0, cb.2 - 8.0, cb.3 - 8.0), &self.quick_tools, &d, hover, alpha)
+                    } else { quick::paint_placeholder(painter, pm, sc as f32, cb, t, alpha); Vec::new() }
+                };
+                if let (Some(was), true) = (old, k < 1.0) {
+                    if let Some(t) = spec.tools.get(was) { let _ = draw_tool(&mut self.painter, &mut pm, t, shift(cb, -dir * travel * k), a * (1.0 - k), None); }
+                }
                 if let Some(t) = spec.tools.get(b.tool) {
-                    let cb = quick::content_box(&b.edge, &g);
-                    if ["calc", "convert", "notes", "timer", "usage"].contains(&t.as_str()) {
-                        let d = quicktools::Data { timer: self.timer, notes: &self.quick_notes, stats: &self.stats };
-                        let hits = quicktools::paint(&mut self.painter, &mut pm, sc as f32, t, (cb.0 + 4.0, cb.1 + 4.0, cb.2 - 8.0, cb.3 - 8.0), &self.quick_tools, &d, b.tool_hover.as_ref(), a);
-                        if a > 0.9 { b.tool_hits = hits; }
-                    } else { quick::paint_placeholder(&mut self.painter, &mut pm, sc as f32, cb, t, a); }
+                    let hits = draw_tool(&mut self.painter, &mut pm, t, shift(cb, dir * travel * (1.0 - k)), a * k, b.tool_hover.as_ref());
+                    if a > 0.9 && k > 0.9 { b.tool_hits = hits; }
                 }
             }
         }
@@ -6936,7 +6964,7 @@ impl App {
         }
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, h);
-        let moving = b.shown.moving() || b.open.moving() || b.drag.is_some();
+        let moving = b.shown.moving() || b.open.moving() || b.drag.is_some() || b.sel.moving() || b.leaving.is_some();
         if moving && !b.frame_asked { b.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
         if buffer.attach_to(s).is_ok() { b.layer.commit(); }
         // (the tool open: remembered for the next time)
