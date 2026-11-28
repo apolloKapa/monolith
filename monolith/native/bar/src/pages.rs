@@ -490,17 +490,25 @@ pub struct Place {
     pub label: &'static str,
     /// shown but not to be changed (niri's own): at half strength
     pub dim: bool,
+    /// how far from where the row would start its line is (up into a card drawn before it: below 0)
+    pub dy: f32,
 }
 pub fn place(key: &str, niri: &serde_json::Map<String, Value>, pw: f32) -> Option<Place> {
+    // (a mini bar's controls: inside its card, which was drawn just before them)
+    if let Some((i, what)) = mini_key(key) {
+        let g = MINI_GEO.with(|g| g.borrow().get(&i).copied()).unwrap_or_default();
+        let (top, w, x) = match what { "place" => (g.place, 210.0, pw - 14.0 - 36.0 - 8.0 - 210.0), "show" => (g.show, 250.0, pw - 14.0 - 250.0), "scale" => (g.size, 250.0, pw - 14.0 - 250.0), "clear" => (g.clear, 52.0, pw - 14.0 - 52.0), _ => return None };
+        return Some(Place { head: false, x, w, h: 40.0, top: 0.0, advance: 0.0, card: 0.0, label: "", dim: false, dy: top - g.h - 8.0 });
+    }
     let (name, part) = anim_key(key)?;
     let a = anim_of(name, niri);
     let sub = a.mode != "off";
     let dim = a.mode == "default";
     let line = pw - 32.0;
     Some(match part {
-        "mode" => Place { head: true, x: pw - 16.0 - 220.0, w: 220.0, h: 40.0, top: 12.0, advance: if sub { 60.0 } else { 72.0 }, card: if sub { 108.0 } else { 64.0 }, label: "", dim: false },
-        "stiffness" | "ms" => { let w = if part == "ms" { line - 120.0 - 36.0 - 220.0 } else { (line - 120.0 - 36.0) / 2.0 }; Place { head: false, x: 16.0 + 72.0, w, h: 36.0, top: 0.0, advance: 0.0, card: 0.0, label: if part == "ms" { "Length" } else { "Speed" }, dim } }
-        _ => { let w = if part == "curve" { 220.0 } else { (line - 120.0 - 36.0) / 2.0 }; Place { head: false, x: pw - 16.0 - w, w, h: 36.0, top: 0.0, advance: 56.0, card: 0.0, label: if part == "curve" { "Curve" } else { "Bounce" }, dim } }
+        "mode" => Place { head: true, x: pw - 16.0 - 220.0, w: 220.0, h: 40.0, top: 12.0, advance: if sub { 60.0 } else { 72.0 }, card: if sub { 108.0 } else { 64.0 }, label: "", dim: false, dy: 0.0 },
+        "stiffness" | "ms" => { let w = if part == "ms" { line - 120.0 - 36.0 - 220.0 } else { (line - 120.0 - 36.0) / 2.0 }; Place { head: false, x: 16.0 + 72.0, w, h: 36.0, top: 0.0, advance: 0.0, card: 0.0, label: if part == "ms" { "Length" } else { "Speed" }, dim, dy: 0.0 } }
+        _ => { let w = if part == "curve" { 220.0 } else { (line - 120.0 - 36.0) / 2.0 }; Place { head: false, x: pw - 16.0 - w, w, h: 36.0, top: 0.0, advance: 56.0, card: 0.0, label: if part == "curve" { "Curve" } else { "Bounce" }, dim, dy: 0.0 } }
     })
 }
 /// how menus open, as the page offers it: a style with an effect of its own opens menus its way,
@@ -557,6 +565,119 @@ fn stage_fill(p: &Painter, v: &Value) -> tiny_skia::Color { if palette_name(v) !
 /// the workspace switch's spring, stepped as the page's timer did: (where it is, how fast, where it's going, when it last moved, when it last turned)
 #[derive(Clone, Copy)]
 struct Swing { p: f32, v: f32, target: f32, last: Option<std::time::Instant>, turned: Option<std::time::Instant> }
+
+// ── Mini bars (MiniBars.qml): a card for each ──
+
+/// where a card's own controls sit, from its top: (its height, the place picker, When it shows, Size, Windows keep clear)
+#[derive(Clone, Copy, Default)]
+struct MiniGeo { h: f32, place: f32, show: f32, size: f32, clear: f32 }
+thread_local! { static MINI_GEO: std::cell::RefCell<std::collections::HashMap<usize, MiniGeo>> = std::cell::RefCell::new(std::collections::HashMap::new()); }
+fn mini_key(key: &str) -> Option<(usize, &str)> { let rest = key.strip_prefix("mini:")?; let (i, what) = rest.split_once(':')?; Some((i.parse().ok()?, what)) }
+
+/// one mini bar's card: its name and bin, its modules as chips to reorder or take out, every
+/// module as a chip to add, and room left for its controls (drawn by their rows after it)
+fn mini_card(p: &mut Painter, pm: Option<&mut PixmapMut>, i: usize, x: f32, y: f32, w: f32, s: f32, st: &Prefs, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> f32 {
+    let m = &st.v["bar"]["minis"][i];
+    let mods: Vec<String> = m["modules"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
+    let inner = w - 28.0;
+    let name = |k: &str| crate::barpage::MODS.iter().find(|x| x.0 == k).map_or((k.to_string(), "widgets"), |x| (x.1.to_string(), x.2));
+    // (its own modules: a chip each, with ‹ › to move it and × to take it out)
+    let chip_w = |p: &mut Painter, k: &str, at: usize, n: usize| -> f32 { let (t, _) = name(k); 12.0 + 16.0 + 4.0 + p.width(&t, 11.0 * s) / s + 4.0 + 24.0 + if at > 0 { 28.0 } else { 0.0 } + if at + 1 < n { 28.0 } else { 0.0 } };
+    let mut own_rows = 1;
+    { let mut cx = 0.0; for (k, id) in mods.iter().enumerate() { let cw = chip_w(p, id, k, mods.len()); if cx + cw > inner && cx > 0.0 { own_rows += 1; cx = 0.0; } cx += cw + 6.0; } }
+    let pill_w = |p: &mut Painter, t: &str| 24.0 + 16.0 + 6.0 + p.width(t, 11.0 * s) / s;
+    let mut all_rows = 1;
+    { let mut cx = 0.0; for md in crate::barpage::MODS { let cw = pill_w(p, md.1); if cx + cw > inner && cx > 0.0 { all_rows += 1; cx = 0.0; } cx += cw + 6.0; } }
+    let own_h = own_rows as f32 * 40.0 - 6.0;
+    let all_h = all_rows as f32 * 40.0 - 6.0;
+    // (down the card: head 40, its chips, When it shows 40, Size 40, the words, every module, the last line 40; 10 between)
+    let y_own = 14.0 + 40.0 + 10.0;
+    let y_show = y_own + own_h + 10.0;
+    let y_size = y_show + 40.0 + 10.0;
+    let y_words = y_size + 40.0 + 10.0;
+    let y_all = y_words + 14.0 + 10.0;
+    let y_clear = y_all + all_h + 10.0;
+    let total = y_clear + 40.0 + 14.0;
+    MINI_GEO.with(|g| { g.borrow_mut().insert(i, MiniGeo { h: total, place: 14.0, show: y_show, size: y_size, clear: y_clear }); });
+    let mut pm = pm;
+    let (container, high, highest, text, sub, accent) = tones(p);
+    let acc_box = p.colors.m("primary_container", (60, 60, 80), 1.0);
+    let on_accent = p.colors.m("on_primary", (0, 0, 0), 1.0);
+    let danger = p.colors.m("error", (255, 180, 171), 1.0);
+    let (ix, iy) = (x + 14.0, y);
+    if let Some(pm) = pm.as_deref_mut() {
+        let (ow, oc) = crate::draw::outline(text, accent);
+        crate::prefs::boxed(pm, x, y, w, total, 20.0, container, ow, oc, s);
+        crate::cc::glyph_f(p, pm, "view_agenda", ix + 9.0, iy + 14.0 + 20.0, 18.0, accent, s, true);
+        p.text_k(pm, &format!("Mini bar {}", i + 1), (ix + 26.0) * s, (iy + 14.0 + 20.0) * s, 13.0 * s, text, 5);
+        p.text_k(pm, "When it shows", ix * s, (iy + y_show + 20.0) * s, 11.0 * s, text, 0);
+        p.text_k(pm, "Size", ix * s, (iy + y_size + 20.0) * s, 11.0 * s, text, 0);
+        p.text_k(pm, "Modules: tap to add or take out", ix * s, (iy + y_words + 7.0) * s, 11.0 * s, sub, 0);
+        if mods.iter().any(|k| k == "visualizer") { p.text_k(pm, "The visualiser shows while something plays (Bar → its settings: Show with nothing playing)", ix * s, (iy + y_clear + 20.0) * s, 10.0 * s, sub, 0); }
+        let lw = p.width("Windows keep clear of it", 11.0 * s) / s;
+        p.text_k(pm, "Windows keep clear of it", (x + w - 14.0 - 52.0 - 10.0 - lw) * s, (iy + y_clear + 20.0) * s, 11.0 * s, text, 0);
+    }
+    // the bin
+    {
+        let hit = Hit::Set("act", crate::prefs::intern(&format!("mini.remove:{i}")));
+        let (bx, by) = (x + w - 14.0 - 36.0, y + 14.0 + 2.0);
+        if let Some(pm) = pm.as_deref_mut() {
+            if st.hover.as_ref() == Some(&hit) { Painter::pill(pm, bx * s, by * s, 36.0 * s, 36.0 * s, 10.0 * s, fade(danger, 0.15)); }
+            crate::cc::glyph_f(p, pm, "delete", bx + 18.0, by + 18.0, 19.0, danger, s, false);
+        }
+        hits.push((bx, by, 36.0, 36.0, hit));
+    }
+    // its modules
+    if mods.is_empty() {
+        if let Some(pm) = pm.as_deref_mut() { p.text_k(pm, "Empty: tap modules below (an empty one isn't shown)", ix * s, (iy + y_own + 17.0) * s, 13.0 * s, sub, 0); }
+    } else {
+        let (mut cx, mut cy) = (0.0f32, iy + y_own);
+        for (k, id) in mods.iter().enumerate() {
+            let cw = chip_w(p, id, k, mods.len());
+            if cx + cw > inner && cx > 0.0 { cx = 0.0; cy += 40.0; }
+            let (t, icon) = name(id);
+            let bx = ix + cx;
+            if let Some(pm) = pm.as_deref_mut() { Painter::pill(pm, bx * s, cy * s, cw * s, 34.0 * s, 10.0 * s, acc_box); }
+            let mut at = bx + 6.0;
+            let small = |p: &mut Painter, pm: &mut Option<&mut PixmapMut>, hits: &mut Vec<(f32, f32, f32, f32, Hit)>, at: f32, glyph: &str, op: &str, tint: tiny_skia::Color| {
+                let hit = Hit::Set("mini:mod", crate::prefs::intern(&format!("{i}:{op}:{id}")));
+                if let Some(pm) = pm.as_deref_mut() {
+                    if st.hover.as_ref() == Some(&hit) { Painter::pill(pm, at * s, (cy + 5.0) * s, 24.0 * s, 24.0 * s, 12.0 * s, tint); }
+                    crate::cc::glyph_f(p, pm, glyph, at + 12.0, cy + 17.0, if glyph == "close" { 15.0 } else { 16.0 }, text, s, false);
+                }
+                hits.push((at, cy + 5.0, 24.0, 24.0, hit));
+            };
+            if k > 0 { small(p, &mut pm, hits, at, "chevron_left", "left", fade(text, 0.12)); at += 28.0; }
+            if let Some(pm) = pm.as_deref_mut() {
+                crate::cc::glyph_f(p, pm, icon, at + 8.0, cy + 17.0, 16.0, text, s, false);
+                p.text_k(pm, &t, (at + 20.0) * s, (cy + 17.0) * s, 11.0 * s, text, 0);
+            }
+            at += 20.0 + p.width(&t, 11.0 * s) / s + 4.0;
+            if k + 1 < mods.len() { small(p, &mut pm, hits, at, "chevron_right", "right", fade(text, 0.12)); at += 28.0; }
+            small(p, &mut pm, hits, at, "close", "remove", fade(danger, 0.2));
+            cx += cw + 6.0;
+        }
+    }
+    // every module: on in the accent with a tick, a tap adds or takes it out
+    let (mut cx, mut cy) = (0.0f32, iy + y_all);
+    for md in crate::barpage::MODS {
+        let cw = pill_w(p, md.1);
+        if cx + cw > inner && cx > 0.0 { cx = 0.0; cy += 40.0; }
+        let has = mods.iter().any(|k| k == md.0);
+        let hit = Hit::Set("mini:mod", crate::prefs::intern(&format!("{i}:{}:{}", if has { "remove" } else { "add" }, md.0)));
+        let bx = ix + cx;
+        if let Some(pm) = pm.as_deref_mut() {
+            let hov = st.hover.as_ref() == Some(&hit);
+            Painter::pill(pm, bx * s, cy * s, cw * s, 34.0 * s, 10.0 * s, if has { accent } else if hov { high } else { highest });
+            let ink = if has { on_accent } else { text };
+            crate::cc::glyph_f(p, pm, if has { "check" } else { md.2 }, bx + 12.0 + 8.0, cy + 17.0, 16.0, ink, s, false);
+            p.text_k(pm, md.1, (bx + 12.0 + 16.0 + 6.0) * s, (cy + 17.0) * s, 11.0 * s, ink, 0);
+        }
+        hits.push((bx, cy, cw, 34.0, hit));
+        cx += cw + 6.0;
+    }
+    total
+}
 
 // ── Wallpaper (Wallpaper.qml) ──
 
@@ -802,6 +923,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                 if crate::hypr::here() { "" } else { " niri itself only slides workspaces up and down, so the others are drawn by Monolith over your wallpaper: Fade (the new workspace fades in), Slide and fade (it fades in as niri slides it) and Slide sideways (it's uncovered from one side to the other; the old workspace can't be shown leaving). niri's other animations are in Speeds & windows." });
             return part(p, pm, &format!("text:{t}"), x, y, w, s, st, hits);
         }
+        k if k.starts_with("mini:card:") => { let i: usize = k[10..].parse().unwrap_or(0); return Some(mini_card(p, pm, i, x, y, w, s, st, hits)); }
         // a paragraph in quiet type across the page (what a page is about)
         k if k.starts_with("text:") => {
             let lines = wrap(p, &k[5..], 13.0 * s, w * s);

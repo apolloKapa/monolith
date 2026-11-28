@@ -597,16 +597,16 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
     if page == "MiniBars" {
         let v = load();
         let n = v["bar"]["minis"].as_array().map_or(0, |a| a.len());
-        let mut out = vec![intern_row(Row { page: "MiniBars", key: "", def: Lit::Null, icon: "view_agenda", title: "Mini bars", desc: "Little bars of their own, each with the modules you put in it, in a corner, the middle of an edge or down a side. Modules stay in the bar too (take one out in Layout & modules if you want it only here). Hold a mini bar to move it on the screen", ctl: Ctl::Button { label: "Add a mini bar", act: "mini.add" }, show: Show::Always })];
-        const PLACES: &[(Lit, &str)] = &[(Lit::S("top-left"), "Top left"), (Lit::S("top"), "Top middle"), (Lit::S("top-right"), "Top right"), (Lit::S("bottom-left"), "Bottom left"), (Lit::S("bottom"), "Bottom middle"), (Lit::S("bottom-right"), "Bottom right")];
-        const SHOWS: &[(Lit, &str)] = &[(Lit::S("bar"), "Like the bar"), (Lit::S("always"), "Always"), (Lit::S("dodge"), "Dodge windows"), (Lit::S("edge"), "At the edge")];
+        let mut out = vec![intern_row(Row { page: "MiniBars", key: "bar.minis", def: Lit::Null, icon: "view_agenda", title: "Mini bars", desc: "Little bars of their own, each with the modules you put in it, in a corner, the middle of an edge or down a side. Modules stay in the bar too (take one out in Layout & modules if you want it only here). Hold a mini bar to move it on the screen",
+            ctl: Ctl::Buttons(&[Btn { label: "Add a mini bar", icon: "add", act: "mini.add", primary: true, danger: false }]), show: Show::Always })];
+        const PLACES: &[(Lit, &str)] = &[(Lit::S("top-left"), "Top left corner"), (Lit::S("top"), "Top, in the middle"), (Lit::S("top-right"), "Top right corner"), (Lit::S("left"), "Left side"), (Lit::S("right"), "Right side"), (Lit::S("bottom-left"), "Bottom left corner"), (Lit::S("bottom"), "Bottom, in the middle"), (Lit::S("bottom-right"), "Bottom right corner")];
+        const SHOWS: &[(Lit, &str)] = &[(Lit::S("bar"), "Like the bar"), (Lit::S("always"), "Always"), (Lit::S("dodge"), "Dodge windows"), (Lit::S("edge"), "Only when you touch the edge")];
         for i in 0..n {
-            let t = intern(&format!("Mini bar {}", i + 1));
-            out.push(intern_row(Row { page: "MiniBars", key: intern(&format!("mini:{i}:place")), def: Lit::S("top-right"), icon: "picture_in_picture", title: t, desc: "Where it sits", ctl: Ctl::Choice(PLACES), show: Show::Always }));
-            out.push(intern_row(Row { page: "MiniBars", key: intern(&format!("mini:{i}:show")), def: Lit::S("bar"), icon: "visibility", title: t, desc: "When it shows", ctl: Ctl::Choice(SHOWS), show: Show::Always }));
-            out.push(intern_row(Row { page: "MiniBars", key: intern(&format!("mini:{i}:modules")), def: Lit::Null, icon: "widgets", title: t, desc: "What's in it", ctl: Ctl::Multi("minimods"), show: Show::Always }));
-            out.push(intern_row(Row { page: "MiniBars", key: intern(&format!("mini:{i}:scale")), def: Lit::N(1.0), icon: "zoom_in", title: t, desc: "Size", ctl: Ctl::Number { from: 0.6, to: 1.6, step: 0.05, scale: 1.0, unit: "%", zero: "" }, show: Show::Always }));
-            out.push(intern_row(Row { page: "MiniBars", key: "", def: Lit::Null, icon: "delete", title: t, desc: "Take it away", ctl: Ctl::Button { label: "Remove", act: intern(&format!("mini.remove:{i}")) }, show: Show::Always }));
+            out.push(intern_row(Row { page: "MiniBars", key: "", def: Lit::Null, icon: "", title: "", desc: "", ctl: Ctl::Custom(intern(&format!("mini:card:{i}"))), show: Show::Always }));
+            out.push(intern_row(Row { page: "MiniBars", key: intern(&format!("mini:{i}:place")), def: Lit::S("top-right"), icon: "", title: "Where it sits", desc: "", ctl: Ctl::Choice(PLACES), show: Show::Always }));
+            out.push(intern_row(Row { page: "MiniBars", key: intern(&format!("mini:{i}:show")), def: Lit::S("bar"), icon: "", title: "When it shows", desc: "", ctl: Ctl::Choice(SHOWS), show: Show::Always }));
+            out.push(intern_row(Row { page: "MiniBars", key: intern(&format!("mini:{i}:scale")), def: Lit::N(1.0), icon: "", title: "Size", desc: "", ctl: Ctl::Number { from: 0.6, to: 1.6, step: 0.01, scale: 1.0, unit: "%", zero: "" }, show: Show::Always }));
+            out.push(intern_row(Row { page: "MiniBars", key: intern(&format!("mini:{i}:clear")), def: Lit::B(true), icon: "", title: "Windows keep clear of it", desc: "", ctl: Ctl::Toggle, show: Show::Always }));
         }
         return out;
     }
@@ -939,6 +939,8 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
         let (i, what) = rest.split_once(':').unwrap_or(("0", ""));
         let m = &v["bar"]["minis"][i.parse::<usize>().unwrap_or(0)];
         if what == "scale" { return num(m["scale"].as_f64().filter(|k| *k > 0.0).map_or(1.0, |k| k.clamp(0.6, 1.6))); }
+        if what == "clear" { return Value::Bool(m["clear"].as_bool() != Some(false)); }
+        if what == "place" { return Value::String(m["place"].as_str().unwrap_or("top-right").to_string()); }
         return m[what].clone().as_str().map(|x| Value::String(x.into())).unwrap_or_else(|| Value::String(if what == "show" { "bar".into() } else { String::new() }));
     }
     if r.key == "quick:edges" {
@@ -1966,7 +1968,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         let val = value(&st.v, &st.niri, r);
         // (as the old page had it: a segmented control or a dropdown, and how wide)
         let was = crate::prefs_order::ctl(r.page, r.title);
-        let seg = match (r.ctl, was) { (Ctl::Choice(_), _) if r.key.starts_with("anim:") => false, (Ctl::Choice(_), Some(w)) if w.2 == b'S' => true, (Ctl::Choice(_), Some(w)) if w.2 == b'D' => false, (Ctl::Choice(o), _) => segmented(p, o, s), _ => false };
+        let seg = match (r.ctl, was) { (Ctl::Choice(_), _) if r.key.starts_with("anim:") || r.key.starts_with("mini:") => false, (Ctl::Choice(_), Some(w)) if w.2 == b'S' => true, (Ctl::Choice(_), Some(w)) if w.2 == b'D' => false, (Ctl::Choice(o), _) => segmented(p, o, s), _ => false };
         let was_w = was.map(|w| w.3);
         let ctl_w = match r.ctl {
             Ctl::Gallery(_) | Ctl::Info | Ctl::Head | Ctl::Multi(_) | Ctl::Custom(_) => 0.0,
@@ -2008,7 +2010,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         };
         let pre = if matches!(r.ctl, Ctl::Arrange) { 230.0 } else if chip_rows > 0 && boxed_chips { 8.0 + chip_rows as f32 * 42.0 - 6.0 + 20.0 } else if chip_rows > 0 { chip_rows as f32 * 38.0 + 6.0 } else if let Ctl::Gallery(src) = r.ctl { gallery_height(src) } else { 0.0 };
         let (rh, ctl_mid) = match &place { Some(pl) => (pl.top + pl.h, pl.top + pl.h / 2.0), None => (rh + pre, rh / 2.0) };
-        let row_y = y;
+        let row_y = y + place.as_ref().map_or(0.0, |pl| pl.dy);
         if in_view(row_y - 30.0, rh + 60.0) {
             // (rising in: 16 px up into place as it fades in, later the further down the page it is)
             let e = st.motion.arrive(id("rise", rid), 0.0, 1.0, ((row_y + st.scroll - ptop).max(0.0) * 0.18).min(140.0), 240.0, OUT_CUBIC);

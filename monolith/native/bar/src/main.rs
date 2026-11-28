@@ -4766,6 +4766,30 @@ impl App {
                     return;
                 }
                 if key == "weather:city" { if let Some(q) = value.as_str() { self.find_place(Some(q.to_string())); } return; }
+                // (a mini bar's modules: one added, taken out or moved along, from its card's chips)
+                if key == "mini:mod" {
+                    let t = value.as_str().unwrap_or("").to_string();
+                    let mut it = t.splitn(3, ':');
+                    if let (Some(i), Some(op), Some(id)) = (it.next().and_then(|x| x.parse::<usize>().ok()), it.next(), it.next()) {
+                        let mut l = settings::get("bar.minis").as_array().cloned().unwrap_or_default();
+                        if let Some(m) = l.get_mut(i) {
+                            let mut mods: Vec<String> = m["modules"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
+                            let at = mods.iter().position(|x| x == id);
+                            match (op, at) {
+                                ("add", _) => { mods.retain(|x| x != id); mods.push(id.to_string()); }
+                                ("remove", _) => mods.retain(|x| x != id),
+                                ("left", Some(k)) if k > 0 => mods.swap(k, k - 1),
+                                ("right", Some(k)) if k + 1 < mods.len() => mods.swap(k, k + 1),
+                                _ => {}
+                            }
+                            m["modules"] = serde_json::Value::Array(mods.into_iter().map(serde_json::Value::String).collect());
+                            settings::write("bar.minis", serde_json::Value::Array(l));
+                        }
+                    }
+                    if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+                    self.draw_settings();
+                    return;
+                }
                 // (How menus open: the style's own way is "zoom" in the settings, as the page kept it)
                 if key == "menu:anim" {
                     let a = value.as_str().unwrap_or("zoom");
@@ -4943,8 +4967,8 @@ impl App {
                         // (a spot no other one has yet, if there is one)
                         let mut l = settings::get("bar.minis").as_array().cloned().unwrap_or_default();
                         let used: Vec<String> = l.iter().filter_map(|m| m["place"].as_str().map(String::from)).collect();
-                        let free = ["top-right", "top-left", "bottom-right", "bottom-left", "top", "bottom"].into_iter().find(|p| !used.iter().any(|u| u == p)).unwrap_or("top-right");
-                        l.push(serde_json::json!({ "place": free, "modules": ["clock"] }));
+                        let free = ["top-right", "top-left", "bottom-right", "bottom-left", "top", "bottom", "right", "left"].into_iter().find(|p| !used.iter().any(|u| u == p)).unwrap_or("top-right");
+                        l.push(serde_json::json!({ "place": free, "modules": [] }));
                         settings::write("bar.minis", serde_json::Value::Array(l));
                     }
                     a if a.starts_with("mini.remove:") => {
