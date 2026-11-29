@@ -68,7 +68,9 @@ pub struct Ctx<'a> { pub media: &'a Media, pub art: Option<&'a Pixmap>, pub hove
     /// the song's lyrics and the line playing
     pub lyrics: Option<(&'a crate::lyrics::Lyrics, Option<usize>)>,
     /// the sound's bars (cava)
-    pub levels: &'a [f32] }
+    pub levels: &'a [f32],
+    /// the user card's power button held: which, how full, the flash
+    pub hold: Option<(u8, f32, f32)> }
 
 /// the colour an option names (FaceBase.colorOpt)
 fn color_opt(p: &Painter, v: &serde_json::Value, d: tiny_skia::Color) -> tiny_skia::Color {
@@ -104,7 +106,7 @@ fn paint_face(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: 
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
     let (wf, hf) = (w as f32, h as f32);
     let user = std::env::var("USER").unwrap_or_else(|_| crate::lock::user());
-    let now = crate::faces::Now { hms: crate::stats::clock_parts().0, user: &user, notes: c.notes, media: c.media, art: c.art, hover: c.hover, avatar: c.avatar, volume: c.volume, levels: c.levels };
+    let now = crate::faces::Now { hms: crate::stats::clock_parts().0, user: &user, notes: c.notes, media: c.media, art: c.art, hover: c.hover, avatar: c.avatar, volume: c.volume, levels: c.levels , hold: c.hold };
     let o = &spec.opts;
     match (spec.kind.as_str(), spec.face.as_str()) {
         ("clock", "lumen") => crate::faces::lumen(p, &mut pm, wf, hf, &now),

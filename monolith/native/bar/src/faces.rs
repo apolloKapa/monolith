@@ -28,6 +28,8 @@ pub struct Now<'a> {
     pub avatar: Option<&'a Pixmap>,
     pub volume: f32,
     pub levels: &'a [f32],
+    /// a power button held: which, how full (0..1), and the flash once it's full (1 → 0)
+    pub hold: Option<(u8, f32, f32)>,
 }
 
 pub type Buttons = Vec<(f32, f32, f32, f32, u8)>;
@@ -39,6 +41,10 @@ pub const NEXT: u8 = 2;
 pub const MUTE: u8 = 4;
 pub const LOCK: u8 = 5;
 pub const SETTINGS: u8 = 6;
+/// the user card's power row: held a second each (sleep, restart, off)
+pub const SLEEP: u8 = 7;
+pub const REBOOT: u8 = 8;
+pub const OFF: u8 = 9;
 
 fn rgb(p: &Painter, role: &str, d: (u8, u8, u8), a: f32) -> Color { p.colors.m(role, d, a) }
 fn alpha(col: Color, a: f32) -> Color { let mut x = col; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
@@ -440,10 +446,33 @@ pub fn user(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now
     let ry = ih - 10.0 - 36.0;
     let room = iw - 20.0 - 12.0;
     let mut x = 10.0;
-    for (ic, part) in [("bedtime", 1.0), ("restart_alt", 2.0), ("power_settings_new", 3.0)] {
+    // (held a whole second it happens: it fills from the left in its colour, flashes, and the
+    // goodbye plays; let go sooner, it drains and nothing happens)
+    for (ic, part, id, fillc) in [("bedtime", 1.0, SLEEP, (0x89, 0xb4, 0xfa)), ("restart_alt", 2.0, REBOOT, (0xfa, 0xb3, 0x87)), ("power_settings_new", 3.0, OFF, (0xf3, 0x8b, 0xa8))] {
         let bw = room * part / 6.0;
-        Painter::pill(pm, x * k, ry * k, bw * k, 36.0 * k, small * k, control);
-        p.text(pm, &icon(ic).to_string(), (x + bw / 2.0 - 8.0) * k, (ry + 18.0) * k, 16.0 * k, sub, true);
+        let hov = n.hover == Some(id);
+        let (level, flash) = n.hold.filter(|h| h.0 == id).map_or((0.0, 0.0), |h| (h.1, h.2));
+        // (pointed at a little bigger, pressed a little smaller)
+        let sc = if level > 0.0 && flash == 0.0 { 0.98 - 0.01 * part } else if hov { 1.02 } else { 1.0 };
+        let (bx, byy, bww, bhh) = (x + bw * (1.0 - sc) / 2.0, ry + 36.0 * (1.0 - sc) / 2.0, bw * sc, 36.0 * sc);
+        Painter::pill(pm, bx * k, byy * k, bww * k, bhh * k, small * k, alpha(if hov { high } else { control }, 0.85));
+        let iw_ = 16.0;
+        p.text(pm, &icon(ic).to_string(), (x + bw / 2.0 - iw_ / 2.0) * k, (ry + 18.0) * k, iw_ * k, if hov { text } else { sub }, true);
+        if level > 0.001 {
+            // (the fill, and the icon dark where it's filled: drawn on a layer cut to the fill)
+            if let Some(mut layer) = tiny_skia::Pixmap::new(pm.width(), pm.height()) {
+                let mut lm = layer.as_mut();
+                Painter::pill(&mut lm, bx * k, byy * k, bww * k, bhh * k, small * k, crate::draw::c(fillc.0, fillc.1, fillc.2, 255));
+                p.text(&mut lm, &icon(ic).to_string(), (x + bw / 2.0 - iw_ / 2.0) * k, (ry + 18.0) * k, iw_ * k, crate::draw::c(0x15, 0x16, 0x1a, 255), true);
+                let mut mask = tiny_skia::Mask::new(pm.width(), pm.height());
+                if let (Some(m), Some(r)) = (&mut mask, tiny_skia::Rect::from_xywh(bx * k, byy * k, (bww * level).max(0.5) * k, bhh * k)) {
+                    m.fill_path(&PathBuilder::from_rect(r), FillRule::Winding, false, Transform::identity());
+                }
+                pm.draw_pixmap(0, 0, layer.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), mask.as_ref());
+            }
+        }
+        if flash > 0.0 { Painter::pill(pm, bx * k, byy * k, bww * k, bhh * k, small * k, alpha(Color::WHITE, 0.6 * flash)); }
+        out.push((x * k / s, ry * k / s, bw * k / s, 36.0 * k / s, id));
         x += bw + 6.0;
     }
     out
@@ -944,7 +973,7 @@ mod bench {
         art.fill(tiny_skia::Color::from_rgba8(120, 60, 200, 255));
         let media = crate::widgets::Media { playing: true, title: "x".into(), artist: String::new(), art: None, pos: 0.0, len: 0.0, album: String::new(), url: String::new() };
         let levels: Vec<f32> = (0..36).map(|i| (i as f32 / 36.0).sin().abs()).collect();
-        let now = super::Now { hms: (1, 2, 3), user: "u", notes: 0, media: &media, art: Some(&art), hover: None, avatar: None, volume: 0.5, levels: &levels };
+        let now = super::Now { hms: (1, 2, 3), user: "u", notes: 0, media: &media, art: Some(&art), hover: None, avatar: None, volume: 0.5, levels: &levels, hold: None };
         let mut px = tiny_skia::Pixmap::new(360, 360).unwrap();
         let t = std::time::Instant::now();
         for i in 0..200 {

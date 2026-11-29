@@ -502,6 +502,31 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<hyprgs::client::hyprland_globa
 struct WinMenuWin { m: winmenu::Menu, p: Panel, hits: Vec<(f32, f32, f32, f32, &'static str, i64)>, hover: Option<usize> }
 
 /// adding apps to the dock: the picker over it (dockpick.rs)
+/// the user card's power button held (a second: it happens): the widget, which, held since (and
+/// how full it was then), letting go (how full, when), done (when: a flash, then it drains)
+struct WHold { wi: usize, id: u8, since: Option<(Instant, f32)>, drain: Option<(f32, Instant)>, done: Option<Instant> }
+impl WHold {
+    /// how full (0..1) and the flash (1 → 0); None once it's all over
+    fn now(&self) -> Option<(f32, f32)> {
+        let ms = |t: Instant| t.elapsed().as_secs_f32() * 1000.0;
+        let k = |x: f32| x.clamp(0.0, 1.0);
+        // (half a second at the animation speed; the second it's held is a real second)
+        let half = (draw::ms(500.0) * 1000.0).max(1.0);
+        if let Some(d) = self.done {
+            let t = ms(d);
+            // full: a white flash fading out fast; after a moment and a half it drains
+            if t < 1500.0 { return Some((1.0, (1.0 - k(t / half)).powi(4))); }
+            let x = k((t - 1500.0) / half);
+            return if x >= 1.0 { None } else { Some(((1.0 - x).powi(3), 0.0)) };
+        }
+        if let Some((at, from)) = self.since { return Some((k(from + at.elapsed().as_secs_f32()), 0.0)); }
+        if let Some((lvl, at)) = self.drain {
+            let x = k(ms(at) / half);
+            return if x >= 1.0 { None } else { Some((lvl * (1.0 - x).powi(3), 0.0)) };
+        }
+        None
+    }
+}
 struct DockPickWin { p: Panel, st: dockpick::State, hits: Vec<(f32, f32, f32, f32, dockpick::Hit)> }
 struct AppImgWin { p: Panel, st: appimages::State, hits: Vec<(f32, f32, f32, f32, appimages::Hit)> }
 
@@ -727,6 +752,7 @@ struct App {
     settings_win: Option<SetWin>,
     appimg_win: Option<AppImgWin>,
     dock_pick: Option<DockPickWin>,
+    whold: Option<WHold>,
     /// drag and drop (an AppImage dropped on its window): the seat's data device, the drop being
     /// read, and the setting-up jobs' answers coming back
     ddm: Option<smithay_client_toolkit::data_device_manager::DataDeviceManagerState>,
@@ -1089,6 +1115,7 @@ fn main() {
         settings_win: None,
         appimg_win: None,
         dock_pick: None,
+        whold: None,
         ddm: smithay_client_toolkit::data_device_manager::DataDeviceManagerState::bind(&globals, &qh).ok(),
         data_dev: None,
         appimg_tx: None,
@@ -4182,7 +4209,7 @@ impl App {
         let _prof = prof::Span::new("draw_widedit");
         let Some(we) = &mut self.widedit else { return };
         let vol = self.status.volume.map(|(v, m)| if m { 0.0 } else { v }).unwrap_or(0.0);
-        let ctx = widgets::Ctx { media: &self.media, art: self.media_art.as_ref().map(|a| &a.1), hover: None, notes: self.history.len(), volume: vol, avatar: self.avatar.as_ref(), lyrics: None, levels: &[] };
+        let ctx = widgets::Ctx { media: &self.media, art: self.media_art.as_ref().map(|a| &a.1), hover: None, notes: self.history.len(), volume: vol, avatar: self.avatar.as_ref(), lyrics: None, levels: &[], hold: None };
         for sf in &mut we.surfs {
             if !sf.configured || sf.size.0 == 0 { continue; }
             let (w, h) = (sf.size.0 as i32 * sf.scale, sf.size.1 as i32 * sf.scale);
@@ -5012,6 +5039,31 @@ impl App {
             if let Some((i, _)) = self.task_press { if i < self.pinned.len() { self.task_drag = Some((i, f64::NAN, 0.0)); } }
             self.redraw_bars();
         }
+    }
+
+    /// the user card's power button pressed: it fills while held (from where a drain left it)
+    fn whold_start(&mut self, wi: usize, id: u8) {
+        if self.bye.is_some() { return; }
+        let from = self.whold.as_ref().filter(|h| h.wi == wi && h.id == id && h.done.is_none()).and_then(|h| h.now()).map_or(0.0, |x| x.0);
+        if self.whold.as_ref().is_some_and(|h| h.done.is_some()) { return; }
+        let ticking = self.whold.is_some();
+        self.whold = Some(WHold { wi, id, since: Some((Instant::now(), from)), drain: None, done: None });
+        if ticking { return; }
+        let _ = self.handle.insert_source(calloop::timer::Timer::from_duration(Duration::from_millis(16)), |_, _, app: &mut App| {
+            let Some(h) = &mut app.whold else { return calloop::timer::TimeoutAction::Drop };
+            let wi = h.wi;
+            // (full and still held: it happens, the goodbye first)
+            if h.since.is_some() && h.now().is_some_and(|x| x.0 >= 1.0) {
+                h.since = None; h.done = Some(Instant::now());
+                let action = match h.id { faces::SLEEP => "suspend", faces::REBOOT => "reboot", _ => "poweroff" };
+                app.goodbye_start(action);
+            }
+            let over = app.whold.as_ref().is_none_or(|h| h.now().is_none());
+            if over { app.whold = None; }
+            if let Some(w) = app.widgets.get_mut(wi) { w.drawn.clear(); }
+            app.draw_widget(wi);
+            if over { calloop::timer::TimeoutAction::Drop } else { calloop::timer::TimeoutAction::ToDuration(Duration::from_millis(16)) }
+        });
     }
 
     fn close_dock_pick(&mut self) {
@@ -6222,7 +6274,8 @@ impl App {
         let Some(pool) = &mut w.pool else { return };
         let Ok((buffer, canvas)) = pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Argb8888) else { return };
         let vol = self.status.volume.map(|(v, m)| if m { 0.0 } else { v }).unwrap_or(0.0);
-        let ctx = widgets::Ctx { media: &self.media, art: self.media_art.as_ref().map(|a| &a.1), hover: w.hover, notes: self.history.len(), volume: vol, avatar: self.avatar.as_ref(), lyrics: Some((&self.lyrics, line)), levels: &self.levels };
+        let hold = self.whold.as_ref().filter(|h| h.wi == i).and_then(|h| h.now().map(|(l, f)| (h.id, l, f)));
+        let ctx = widgets::Ctx { hold, media: &self.media, art: self.media_art.as_ref().map(|a| &a.1), hover: w.hover, notes: self.history.len(), volume: vol, avatar: self.avatar.as_ref(), lyrics: Some((&self.lyrics, line)), levels: &self.levels };
         w.buttons = widgets::paint(&mut self.painter, canvas, pw as u32, ph as u32, sc as f32, &w.spec, &ctx);
         let s = w.layer.wl_surface();
         s.set_buffer_scale(sc);
@@ -8554,6 +8607,7 @@ impl PointerHandler for App {
                                 std::thread::spawn(move || { if lyrics::pick(&m) { let _ = tx.send(lyrics::fetch(&m)); } });
                             }
                             Some(faces::SETTINGS) => { let out = self.widgets[wi].output.clone(); self.toggle_settings(&out); }
+                            Some(id @ (faces::SLEEP | faces::REBOOT | faces::OFF)) => self.whold_start(wi, id),
                             _ => {}
                         }
                     }
@@ -8616,6 +8670,11 @@ impl PointerHandler for App {
                     }
                 }
                 PointerEventKind::Release { button: 0x110, .. } => {
+                    // (a power button let go before it's full: it drains, nothing happens)
+                    if let Some(h) = self.whold.as_mut().filter(|h| h.since.is_some() && h.done.is_none()) {
+                        let lvl = h.now().map_or(0.0, |x| x.0);
+                        h.since = None; h.drain = Some((lvl, Instant::now()));
+                    }
                     if let Some(w) = &mut self.settings_win { if w.st.arr.drag.is_some() { w.st.arr.drop_it(); self.draw_settings(); } }
                     if self.hub.as_ref().is_some_and(|h| h.pressed.is_some()) { if let Some(h) = &mut self.hub { h.pressed = None; } self.draw_hub(); }
                     if self.settings_win.as_ref().is_some_and(|w| w.st.zdrag.is_some()) {
