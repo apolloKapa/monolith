@@ -776,6 +776,9 @@ pub fn wavy_line(pm: &mut PixmapMut, x: f32, mid: f32, w: f32, to: f32, s: f32, 
 }
 
 /// the clipboard's newest four (cliphist), the line each is listed by
+/// what a thread read for the Overview's clipboard and the Monitor's disks, waiting to be shown
+pub static FRESH: std::sync::Mutex<(Option<Vec<String>>, Option<Vec<(String, u64, u64)>>)> = std::sync::Mutex::new((None, None));
+
 pub fn clips() -> Vec<String> {
     std::process::Command::new("cliphist").arg("list").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).lines().take(4).map(String::from).collect()).unwrap_or_default()
 }

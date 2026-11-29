@@ -41,10 +41,10 @@ fn fbm(mut x: f32, mut y: f32, seed: f32, oct: u32) -> f32 {
     v
 }
 
-/// the tone at (x, y) of a `w` × `h` panel (logical px): (times, plus) on its colour
-fn tone(kind: u8, x: f32, y: f32, w: f32, h: f32, seed: f32) -> (f32, f32) {
-    let (u, v) = (x / w, y / h);
-    let edge_d = x.min(w - x).min(y).min(h - y);
+/// the material's noise at (x, y) (logical px): (times, plus) before the panel's shape is taken
+/// into account. It doesn't depend on the panel's size, so it's worked out once for all of them
+fn noise(kind: u8, x: f32, y: f32) -> (f32, f32) {
+    let seed = 41.0;
     match kind {
         // concrete: the pour's cloudy patches and stains, the board form's grain, sand, specks
         0 => {
@@ -63,40 +63,49 @@ fn tone(kind: u8, x: f32, y: f32, w: f32, h: f32, seed: f32) -> (f32, f32) {
                 let m = smooth(rad + 0.6, rad - 0.3, ((x - ox).powi(2) + (y - oy).powi(2)).sqrt());
                 t *= 1.0 + if pick > 0.965 { 0.13 } else { -0.15 } * m;
             }
-            t *= (1.03 - 0.06 * v) * (0.94 + 0.06 * smooth(0.0, 18.0, edge_d));
             (t, 0.0)
         }
-        // paper: fibres running mostly one way, a fine tooth, the edges a touch darker
-        1 => {
-            let fibres = fbm(x / 60.0, y / 5.0, seed, 4);
-            let tooth = vnoise(x / 1.3, y / 1.3, seed);
-            let t = (0.985 + 0.035 * (fibres - 0.5) + 0.02 * (tooth - 0.5)) * (1.0 - 0.04 * smooth(26.0, 0.0, edge_d));
-            (t, 0.0)
-        }
-        // brushed steel: long streaks along, finer ones on top, a broad sheen lighter at the top
-        2 => {
-            let streaks = fbm(x / 260.0, y / 1.2, seed, 4);
-            let fine = vnoise(x / 40.0, y / 0.7, seed);
-            let sheen = (-((u - v * 0.6 - 0.25) * 2.4).powi(2)).exp();
-            (0.88 + 0.2 * streaks + 0.06 * (fine - 0.5), 0.09 * sheen * (1.0 - v * 0.6) + 0.03 * (1.0 - v))
-        }
-        // black lacquer: deep and even, lifted in the middle, a soft gloss along the top, a gold hairline
+        // paper: fibres running mostly one way, a fine tooth
+        1 => { let fibres = fbm(x / 60.0, y / 5.0, seed, 4); let tooth = vnoise(x / 1.3, y / 1.3, seed); (0.985 + 0.035 * (fibres - 0.5) + 0.02 * (tooth - 0.5), 0.0) }
+        // brushed steel: long streaks along, finer ones on top
+        2 => { let streaks = fbm(x / 260.0, y / 1.2, seed, 4); let fine = vnoise(x / 40.0, y / 0.7, seed); (0.88 + 0.2 * streaks + 0.06 * (fine - 0.5), 0.0) }
+        // black lacquer: a faint tooth only (the rest is its shape)
+        _ => (1.0, (vnoise(x / 1.3, y / 1.3, seed) - 0.5) * 0.012),
+    }
+}
+
+/// the panel's shape on the material at (x, y) of a `w` × `h` panel: the noise's (times, plus) made
+/// the tone (the edges a touch darker, a sheen or gloss towards the top, …)
+fn shaped(kind: u8, n: (f32, f32), x: f32, y: f32, w: f32, h: f32) -> (f32, f32) {
+    let (u, v) = (x / w, y / h);
+    let edge_d = x.min(w - x).min(y).min(h - y);
+    match kind {
+        0 => (n.0 * (1.03 - 0.06 * v) * (0.94 + 0.06 * smooth(0.0, 18.0, edge_d)), 0.0),
+        1 => (n.0 * (1.0 - 0.04 * smooth(26.0, 0.0, edge_d)), 0.0),
+        2 => { let sheen = (-((u - v * 0.6 - 0.25) * 2.4).powi(2)).exp(); (n.0, 0.09 * sheen * (1.0 - v * 0.6) + 0.03 * (1.0 - v)) }
         _ => {
             let lift = 1.0 + 0.10 * (-((u - 0.5) * 1.6).powi(2) - ((v - 0.45) * 1.4).powi(2)).exp();
             let gloss = (-(v * 5.0).powi(2)).exp() * (0.6 + 0.4 * (-((u - 0.35) * 2.2).powi(2)).exp());
-            (lift, 0.055 * gloss + (vnoise(x / 1.3, y / 1.3, seed) - 0.5) * 0.012)
+            (lift, 0.055 * gloss + n.1)
         }
     }
 }
 fn smooth(a: f32, b: f32, x: f32) -> f32 { let t = ((x - a) / (b - a)).clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) }
 
-/// a size's tones, worked out (half size, then filled in between) and kept
-fn tones(kind: u8, w: u32, h: u32) -> std::rc::Rc<Vec<(f32, f32)>> {
-    if let Some(t) = TONES.with(|t| t.borrow().get(&(kind, w, h)).cloned()) { return t; }
-    let seed = ((w as f32).round() * 7.0 + (h as f32).round() * 13.0) % 97.0;
+thread_local! {
+    /// each material's noise, worked out at half size and filled in between, over the biggest panel
+    /// asked for so far (bigger asked: worked out again that big)
+    static NOISE: RefCell<HashMap<u8, std::rc::Rc<(u32, u32, Vec<(f32, f32)>)>>> = RefCell::new(HashMap::new());
+}
+
+/// a material's noise covering at least `w` × `h` (logical px)
+fn noise_map(kind: u8, w: u32, h: u32) -> std::rc::Rc<(u32, u32, Vec<(f32, f32)>)> {
+    if let Some(m) = NOISE.with(|n| n.borrow().get(&kind).cloned()) { if m.0 >= w && m.1 >= h { return m; } }
+    // (a little bigger than asked: a menu growing doesn't make it again each step)
+    let (w, h) = ((w + 128).max(1200), (h + 128).max(800));
     let (hw, hh) = (w.div_ceil(2) + 1, h.div_ceil(2) + 1);
     let mut half = vec![(1.0f32, 0.0f32); (hw * hh) as usize];
-    for j in 0..hh { for i in 0..hw { half[(j * hw + i) as usize] = tone(kind, i as f32 * 2.0, j as f32 * 2.0, w as f32, h as f32, seed); } }
+    for j in 0..hh { for i in 0..hw { half[(j * hw + i) as usize] = noise(kind, i as f32 * 2.0, j as f32 * 2.0); } }
     let mut out = vec![(1.0f32, 0.0f32); (w * h) as usize];
     for y in 0..h {
         let (fy, j) = ((y % 2) as f32 * 0.5, (y / 2).min(hh - 2));
@@ -108,9 +117,16 @@ fn tones(kind: u8, w: u32, h: u32) -> std::rc::Rc<Vec<(f32, f32)>> {
             out[(y * w + x) as usize] = (l(l(a.0, b.0, fx), l(c.0, d.0, fx), fy), l(l(a.1, b.1, fx), l(c.1, d.1, fx), fy));
         }
     }
-    let rc = std::rc::Rc::new(out);
-    TONES.with(|t| { let mut t = t.borrow_mut(); if t.len() > 12 { t.clear(); } t.insert((kind, w, h), rc.clone()); });
+    let rc = std::rc::Rc::new((w, h, out));
+    NOISE.with(|n| { n.borrow_mut().insert(kind, rc.clone()); });
     rc
+}
+
+/// a size's tones (for the tests: the noise shaped to the panel)
+#[cfg(test)]
+fn tones(kind: u8, w: u32, h: u32) -> Vec<(f32, f32)> {
+    let m = noise_map(kind, w, h);
+    (0..h).flat_map(|y| { let m = m.clone(); (0..w).map(move |x| shaped(kind, m.2[(y * m.0 + x) as usize], x as f32, y as f32, w as f32, h as f32)) }).collect()
 }
 
 /// the corner a pixel is inside of (the panel's rounded shape, with Roundness and the style)
@@ -144,36 +160,66 @@ pub fn panel(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32,
         true
     });
     if hit { return; }
-    let under: Vec<u8> = { let data = pm.data_mut(); (y0..y1).flat_map(|py| data[row(py)].to_vec()).collect() };
+    // (row by row, whole rows at a time: byte by byte this alone was most of a frame)
+    let copy_rows = |data: &[u8]| { let mut v = Vec::with_capacity(((y1 - y0) * (x1 - x0) * 4) as usize); for py in y0..y1 { v.extend_from_slice(&data[row(py)]); } v };
+    let under: Vec<u8> = copy_rows(pm.data_mut());
     let (lw, lh) = (((w / s).round() as u32).max(1), ((h / s).round() as u32).max(1));
-    let tn = kind.map(|k| tones(k, lw, lh));
+    let tn = kind.map(|k| noise_map(k, lw, lh));
     let strength = lk.mat_strength;
     let grain = if lk.grain { 0.07 } else { 0.0 };
     let data = pm.data_mut();
+    // (the grain's speckle worked out once, a 128 px tile: looked up per pixel, not hashed)
+    static TILE: std::sync::OnceLock<Vec<f32>> = std::sync::OnceLock::new();
+    let tile = TILE.get_or_init(|| {
+        let mut t = vec![0f32; 128 * 128];
+        for gy in 0..128 { for gx in 0..128 {
+            let (fx, fy) = (gx as f32 + 0.5, gy as f32 + 0.5);
+            let (mut hx, mut hy) = ((fx * 443.897).fract(), (fy * 441.423).fract());
+            let d = hx * (hy + 19.19) + hy * (hx + 19.19);
+            hx += d; hy += d;
+            t[gy * 128 + gx] = (((hx + hy) * hx).fract().abs() - 0.5) * 2.0;
+        } }
+        t
+    });
     for py in y0..y1 {
-        for px in x0..x1 {
-            let (fx, fy) = (px as f32 + 0.5, py as f32 + 0.5);
-            if !inside(fx, fy, x, y, w, h, r) { continue; }
+        // (the row's part inside the rounded shape, worked out once a row: no test per pixel)
+        let fy = py as f32 + 0.5;
+        let d = if fy < y + r { (y + r) - fy } else if fy > y + h - r { fy - (y + h - r) } else { 0.0 };
+        if d > r { continue; }
+        let inset = if d > 0.0 { r - (r * r - d * d).max(0.0).sqrt() } else { 0.0 };
+        let (xa, xb) = (((x + inset).ceil() as i32).max(x0), (((x + w - inset).floor()) as i32).min(x1));
+        let _ = inside;
+        let trow = (((py - y0) % 128) * 128) as usize;
+        // (grain alone, no material: in whole numbers, a fraction of the time)
+        if tn.is_none() && grain > 0.0 {
+            let k = (grain * 0.55 * 256.0) as i32;
+            for px in xa..xb {
+                let i = ((py * cw + px) * 4) as usize;
+                let a = data[i + 3] as i32;
+                if a == 0 { continue; }
+                let d = ((tile[trow + ((px - x0) % 128) as usize] * 256.0) as i32 * k >> 8) * a >> 8;
+                for c in 0..3 { data[i + c] = (data[i + c] as i32 + d).clamp(0, a) as u8; }
+            }
+            continue;
+        }
+        for px in xa..xb {
+            let fx = px as f32 + 0.5;
             let k = ((py * cw + px) * 4) as usize;
             let a = data[k + 3] as f32;
             if a < 1.0 { continue; }
             let mut c = [data[k] as f32, data[k + 1] as f32, data[k + 2] as f32];
             if let Some(t) = &tn {
                 let (lx, ly) = ((((fx - x) / s) as u32).min(lw - 1), (((fy - y) / s) as u32).min(lh - 1));
-                let (m, add) = t[(ly * lw + lx) as usize];
+                let k0 = kind.unwrap_or(1);
+                let (m, add) = shaped(k0, t.2[(ly * t.0 + lx) as usize], lx as f32, ly as f32, lw as f32, lh as f32);
                 // (as much of it as Texture says)
                 let (m, add) = (1.0 + (m - 1.0) * strength, add * strength);
                 for v in c.iter_mut() { *v = *v * m + add * a; }
             }
             if grain > 0.0 {
-                // (a light grey speckle, on a 128 px tile)
-                let (gx, gy) = (((px - x0) % 128) as f32 + 0.5, ((py - y0) % 128) as f32 + 0.5);
-                let (mut hx, mut hy) = ((gx * 443.897).fract(), (gy * 441.423).fract());
-                let d = hx * (hy + 19.19) + hy * (hx + 19.19);
-                hx += d; hy += d;
-                // (speckle round the panel's own shade, not over it: lifting the background, as a layer
-                // on top did, made it as light as the tiles drawn on it after)
-                let g = (((hx + hy) * hx).fract().abs() - 0.5) * 2.0;
+                // (a light grey speckle round the panel's own shade, not over it: lifting the
+                // background, as a layer on top did, made it as light as the tiles drawn on it after)
+                let g = tile[trow + ((px - x0) % 128) as usize];
                 for v in c.iter_mut() { *v = (*v + g * grain * 0.55 * a).max(0.0); }
             }
             for (i, v) in c.iter().enumerate() { data[k + i] = v.round().clamp(0.0, a) as u8; }
@@ -206,7 +252,7 @@ pub fn panel(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32,
     }
     // (kept for next time: a few panels' worth)
     let data = pm.data_mut();
-    let out: Vec<u8> = (y0..y1).flat_map(|py| data[row(py)].to_vec()).collect();
+    let out: Vec<u8> = copy_rows(data);
     DONE.with(|d| { let mut d = d.borrow_mut(); d.retain(|e| e.0 != key); if d.len() >= 6 { d.remove(0); } d.push((key, under, out)); });
 }
 

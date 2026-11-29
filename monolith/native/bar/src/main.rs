@@ -2942,6 +2942,8 @@ impl App {
         let progress = if dynamic { match &mut h.dynm { Some(d) => d.step(closing), None => if closing { 0.9985 } else { 0.0005 } } } else { h.p.progress(hub::OPEN_MS, hub::CLOSE_MS) };
         if closing && progress <= 0.0 { h.p.gone(); self.hub = None; return; }
         if h.ht.goal() <= 0.0 { h.ht = draw::Tween::at(h.p.size.1 as f32); }
+        // (what the threads read for Overview and Monitor, in)
+        if let Ok(mut f) = cc::FRESH.lock() { if let Some(c) = f.0.take() { h.clips = c; } if let Some(d) = f.1.take() { h.disks = d; } }
         // (its height there: the surface down to it, moved as much as it shrank: nothing jumps)
         if !h.ht.moving() && h.p.size.1 != h.ht.goal().round() as u32 && !closing {
             let screen = self.bars.iter().find(|b| b.output == h.p.output).map(|b| b.wall.size).unwrap_or((0, 0));
@@ -3021,10 +3023,12 @@ impl App {
             let row = (w * 4) as usize;
             let (full, ghp, oy) = (hh as usize, (gh as i32 * sc) as usize, (goy as i32 * sc) as usize);
             let edge = ((48 * sc) as usize).min(ghp / 2);
-            let mut out = vec![0u8; canvas.len()];
-            out[oy * row..(oy + ghp - edge) * row].copy_from_slice(&canvas[..(ghp - edge) * row]);
-            out[(oy + ghp - edge) * row..(oy + ghp) * row].copy_from_slice(&canvas[(full - edge) * row..full * row]);
-            canvas.copy_from_slice(&out);
+            // (in place: the bottom edge kept aside, the top moved down to its place, the edge after it)
+            let strip = canvas[(full - edge) * row..full * row].to_vec();
+            canvas.copy_within(0..(ghp - edge) * row, oy * row);
+            canvas[(oy + ghp - edge) * row..(oy + ghp) * row].copy_from_slice(&strip);
+            canvas[..oy * row].fill(0);
+            canvas[(oy + ghp) * row..].fill(0);
             let cut = (gh as f32 - 48.0f32.min(gh as f32 / 2.0)).max(0.0);
             h.hits = std::mem::take(&mut h.hits).into_iter().filter(|t| t.1 < cut).map(|t| (t.0, t.1 + goy as f32, t.2, t.3, t.4)).collect();
         }
@@ -3224,8 +3228,9 @@ impl App {
         h.tab = t;
         h.hover = None;
         match t {
-            1 => { h.clips = cc::clips(); if h.info.is_empty() { h.info = cc::info(); } }
-            2 => { h.disks = cc::disks(); }
+            // (what copying and the disks say, read on a thread: run here, they held the switch's first frame)
+            1 => { std::thread::spawn(|| { let c = cc::clips(); if let Ok(mut f) = cc::FRESH.lock() { f.0 = Some(c); } }); if h.info.is_empty() { h.info = cc::info(); } }
+            2 => { std::thread::spawn(|| { let d = cc::disks(); if let Ok(mut f) = cc::FRESH.lock() { f.1 = Some(d); } }); }
             4 => { if h.info.is_empty() { h.info = cc::info(); } }
             8 => { h.tl_notes = toolspage::notes(); if h.tl.sel.is_none() { h.tl.sel = h.tl_notes.first().map(|n| n.id.clone()); } }
             _ => {}
