@@ -14,6 +14,11 @@ use tiny_skia::{Color, PixmapMut};
 thread_local! {
     /// each size's material: (kind, w, h) → per pixel, how much the fill is multiplied by and added to
     static TONES: RefCell<HashMap<(u8, u32, u32), std::rc::Rc<Vec<(f32, f32)>>>> = RefCell::new(HashMap::new());
+    /// panels finished lately: what they were asked for, what was under them, and what they became.
+    /// A panel's fill is the same frame after frame (a menu's animation, a list scrolling), and
+    /// working the finish out again each time cost a whole frame at 240 Hz: the same fill under the
+    /// same finish is the kept result, copied back
+    static DONE: RefCell<Vec<(String, Vec<u8>, Vec<u8>)>> = const { RefCell::new(Vec::new()) };
 }
 
 fn h21(x: f32, y: f32, seed: f32) -> f32 {
@@ -126,6 +131,20 @@ pub fn panel(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32,
     let (x0, y0, x1, y1) = ((x.floor() as i32).max(0), (y.floor() as i32).max(0), ((x + w).ceil() as i32).min(cw), ((y + h).ceil() as i32).min(ch));
     if x0 >= x1 || y0 >= y1 { return; }
     let kind = match lk.material { "concrete" => Some(0u8), "paper" => Some(1), "steel" => Some(2), "lacquer" => Some(3), _ => None };
+    // (finished before with the same under it: that result)
+    let key = format!("{x0} {y0} {x1} {y1} {cw} {} {} {} {:?} {} {} {} {:?}", x.to_bits(), y.to_bits(), r.to_bits(), kind, lk.mat_strength.to_bits(), lk.grain, lk.edge_light, (accent.red(), accent.green(), accent.blue(), accent.alpha()));
+    let row = |py: i32| ((py * cw + x0) * 4) as usize..((py * cw + x1) * 4) as usize;
+    let hit = DONE.with(|d| {
+        let d = d.borrow();
+        let Some((_, under, out)) = d.iter().find(|e| e.0 == key) else { return false };
+        let data = pm.data_mut();
+        let rw = ((x1 - x0) * 4) as usize;
+        if !(y0..y1).enumerate().all(|(j, py)| data[row(py)] == under[j * rw..(j + 1) * rw]) { return false; }
+        for (j, py) in (y0..y1).enumerate() { data[row(py)].copy_from_slice(&out[j * rw..(j + 1) * rw]); }
+        true
+    });
+    if hit { return; }
+    let under: Vec<u8> = { let data = pm.data_mut(); (y0..y1).flat_map(|py| data[row(py)].to_vec()).collect() };
     let (lw, lh) = (((w / s).round() as u32).max(1), ((h / s).round() as u32).max(1));
     let tn = kind.map(|k| tones(k, lw, lh));
     let strength = lk.mat_strength;
@@ -185,6 +204,10 @@ pub fn panel(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32,
             crate::draw::Painter::pill(&mut pmm, x + inset + s, yy, w - 2.0 * (inset + s), s, 0.0, col);
         }
     }
+    // (kept for next time: a few panels' worth)
+    let data = pm.data_mut();
+    let out: Vec<u8> = (y0..y1).flat_map(|py| data[row(py)].to_vec()).collect();
+    DONE.with(|d| { let mut d = d.borrow_mut(); d.retain(|e| e.0 != key); if d.len() >= 6 { d.remove(0); } d.push((key, under, out)); });
 }
 
 #[cfg(test)]
