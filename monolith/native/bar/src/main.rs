@@ -432,6 +432,9 @@ struct HubWin {
     ht: draw::Tween,
     /// the surface made taller for a glide: where the glide set off from (it starts once it's that tall)
     ht_wait: Option<f32>,
+    /// where a new size puts it (top, left), sent with the first picture of that size: sent at once,
+    /// the old picture showed at the new place for a frame or two and the menu jumped
+    place_next: Option<(i32, i32)>,
     p: Panel, hits: Vec<(f32, f32, f32, f32, cc::Hit)>, hover: Option<cc::Hit>, drag: Option<(usize, f32)>, last_set: Instant, uptime: String,
     /// its tab, and what the others show (read when they open; the pings every 3 s while Monitor shows)
     tab: usize, clips: Vec<String>, info: Vec<(String, String)>, disks: Vec<(String, u64, u64)>, pings: Vec<f32>, ping_feed: Arc<AtomicBool>,
@@ -2910,7 +2913,7 @@ impl App {
             p.layer.commit();
             p
         } else { self.make_panel(output, "monolith-native-hub", Layer::Top, Anchor::empty(), (cc::W, cc::H), (0, 0), KeyboardInteractivity::OnDemand) };
-        self.hub = Some(HubWin { reopen: false, ht: draw::Tween::at(0.0), ht_wait: None, dyn_want: draw::menu_dynamic() && draw::animations_on() && !self.by_key, dyn_from: None, dynm: None, motion: Default::default(), pressed: None, p, hits: Vec::new(), hover: None, drag: None, last_set: Instant::now() - Duration::from_secs(1), uptime: cc::uptime(),
+        self.hub = Some(HubWin { reopen: false, ht: draw::Tween::at(0.0), ht_wait: None, place_next: None, dyn_want: draw::menu_dynamic() && draw::animations_on() && !self.by_key, dyn_from: None, dynm: None, motion: Default::default(), pressed: None, p, hits: Vec::new(), hover: None, drag: None, last_set: Instant::now() - Duration::from_secs(1), uptime: cc::uptime(),
             tab: 0, clips: Vec::new(), info: Vec::new(), disks: Vec::new(), pings: Vec::new(), ping_feed: Arc::new(AtomicBool::new(false)), hold: None, hint: None, month: 0,
             net: netpage::State::default(), net_data: self.net_last.clone(), net_feed: Arc::new(AtomicBool::new(false)), net_hits: std::cell::RefCell::new(Vec::new()), net_hover: None,
             mp_tab: 0, mp_player: mediapage::Player::default(), mp_sound: sound::Data::default(), mp_eq: mediapage::Eq::default(), mp_out_open: false, mp_feed: Arc::new(AtomicBool::new(false)),
@@ -3089,6 +3092,8 @@ impl App {
         s.damage_buffer(0, 0, w, hh);
         if h.motion.borrow().moving { h.p.more = true; }
         if h.p.more || h.p.closing.is_some() || progress < 1.0 || holding { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        // (a new size's place goes with its first picture: the two shown together)
+        if let Some((top, left)) = h.place_next.take() { h.p.layer.set_margin(top, 0, 0, left); }
         if buffer.attach_to(s).is_ok() { h.p.layer.commit(); }
         // (there: the menu's own surface has it now, the journey's goes)
         // (there: whole from now on, whatever its own clock says of an opening it didn't make)
@@ -8092,7 +8097,7 @@ fn hub_resize(h: &mut HubWin, ww: u32, want: u32, screen: (u32, u32), glide: boo
     h.p.configured = false;
     if h.p.closing.is_none() && h.p.opened.elapsed() < Duration::from_millis(600) && !glide { h.reopen = true; }
     h.p.layer.set_size(ww, tall);
-    if screen.0 > 0 { let (top, left) = hub_place(screen, (ww, tall), h.tab); h.p.layer.set_margin(top, 0, 0, left); }
+    if screen.0 > 0 { h.place_next = Some(hub_place(screen, (ww, tall), h.tab)); }
     h.p.layer.commit();
 }
 

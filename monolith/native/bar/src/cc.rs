@@ -182,12 +182,21 @@ fn page_in(pm: &mut PixmapMut, bg: &[u8], top: f32, s: f32, k: f32) {
     let off = ((1.0 - k) * 14.0 * s).round() as usize;
     let a = (k.clamp(0.0, 1.0) * 256.0) as u32;
     let d = pm.data_mut();
-    // (from the bottom up: each row takes the one `off` above it, not yet changed)
+    let (ka, kb) = (a as u16, (256 - a) as u16);
+    // (from the bottom up: each row takes the one `off` above it, not yet changed; whole rows at a
+    // time (byte by byte with indexes it cost 0.8 ms a frame))
     for y in (y0..h).rev() {
         let o = y * row;
         if y >= y0 + off {
             let src = (y - off) * row;
-            for x in 0..row { let b = bg[o + x] as u32; let c = d[src + x] as u32; d[o + x] = ((b * (256 - a) + c * a) >> 8) as u8; }
+            let (above, here) = d.split_at_mut(o);
+            let back = &bg[o..o + row];
+            if off == 0 {
+                // (in place: the page's own row is where it goes)
+                for (px, &b) in here[..row].iter_mut().zip(back) { *px = ((b as u16 * kb + *px as u16 * ka) >> 8) as u8; }
+            } else {
+                for ((px, &b), &c) in here[..row].iter_mut().zip(back).zip(&above[src..src + row]) { *px = ((b as u16 * kb + c as u16 * ka) >> 8) as u8; }
+            }
         } else {
             d[o..o + row].copy_from_slice(&bg[o..o + row]);
         }
