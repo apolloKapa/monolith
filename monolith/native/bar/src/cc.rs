@@ -320,7 +320,6 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let seg = (tw - 8.0) / 4.0;
     use crate::draw::{lerp, mid as id, OUT_BACK, OUT_CUBIC, SPRING, STANDARD};
     let mo = &mut *v.motion.borrow_mut();
-    mo.begin();
     if pg_moving { mo.moving = true; }
     // (the picked tab's tile glides to where you pick, ui/IconTabs.qml)
     let gx = mo.to(id("cctab", 0), seg * v.tab.min(3) as f32, 380.0, STANDARD);

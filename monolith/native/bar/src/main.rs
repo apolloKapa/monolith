@@ -788,6 +788,10 @@ struct App {
     pace: std::collections::HashMap<wayland_client::backend::ObjectId, (Option<Instant>, bool, wl_surface::WlSurface)>,
     /// drawing for an animation's frame (never held)
     in_frame: bool,
+    /// each surface's last frame drawn for (the compositor's time): its other callbacks for that
+    /// same frame skipped. A draw between frames asks for one more; each was drawn, so they piled up
+    /// (the Network page went to 370 draws a second, over one a frame)
+    frame_seen: std::collections::HashMap<wayland_client::backend::ObjectId, u32>,
     /// a menu being moved with Super held: (which: 0 hub, 1 Settings, 2 launcher; its name; where
     /// it was pressed on it; its top and left; moved yet), and the last Super-press (page, when)
     /// a menu held with Super: (which, its page, how far the pointer has gone since the press,
@@ -1147,6 +1151,7 @@ fn main() {
         alt_win: None,
         pace: Default::default(),
         in_frame: false,
+        frame_seen: Default::default(),
         moving: None,
         move_last: None,
         icons_warm: false,
@@ -2959,7 +2964,9 @@ impl App {
         let mut refit: Option<u32> = None;
         let gh = (h.ht.now().round() as u32).clamp(1, h.p.size.1);
         let goy = (h.p.size.1 - gh) / 2;
-        if gliding { h.motion.borrow_mut().moving = true; }
+        // (what moves on it said again by this frame's drawing: begun here for every page (only the
+        // first three pages began it, so on the others it stayed set and they drew every frame))
+        let was_moving = { let mut m = h.motion.borrow_mut(); let was = m.moving; m.begin(); if gliding { m.moving = true; } was };
         let sc = h.p.scale;
         let (w, hh) = (h.p.size.0 as i32 * sc, h.p.size.1 as i32 * sc);
         if h.p.pool.len() < (w * hh * 4) as usize { h.p.pool.resize((w * hh * 4) as usize * 2).ok(); }
@@ -3006,7 +3013,7 @@ impl App {
         // (open and something on it changed: a short fade there; its frames are that blend alone)
         h.p.more = false;
         // (while something on it moves by itself it's drawn each frame: no fade laid over that)
-        let lively = h.motion.borrow().moving;
+        let lively = was_moving || h.motion.borrow().moving;
         let fading = !lively && still_mode == draw::Still::Paint && self.in_frame && match h.p.fade.frame(canvas, w as usize, draw::fade_ms()) { Some(more) => { h.p.more = more; true } None => false };
         if still_mode == draw::Still::Use { if let Some(v) = &h.p.still {
             if !dynamic { draw::still_apply(v, canvas, w as u32, hh as u32, progress, fade_a, h.p.anim, sc as f32); }
@@ -7932,7 +7939,11 @@ impl CompositorHandler for App {
         if let Some(e) = self.editor.as_mut().filter(|e| e.win.wl_surface() == surface) { if e.scale != factor.max(1) { e.scale = factor.max(1); self.draw_editor(); } }
     }
     fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: wl_output::Transform) {}
-    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &wl_surface::WlSurface, _: u32) {
+    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &wl_surface::WlSurface, time: u32) {
+        // (another callback for a frame already drawn for: one draw a frame)
+        if self.frame_seen.insert(surface.id(), time) == Some(time) { return; }
+        // (surfaces come and go: forgotten now and then, at worst one frame drawn twice)
+        if self.frame_seen.len() > 256 { self.frame_seen.clear(); }
         self.in_frame = true;
         self.redraw_surface(surface);
         self.in_frame = false;
