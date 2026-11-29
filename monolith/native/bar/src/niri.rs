@@ -33,7 +33,11 @@ pub struct State {
     pub layout_idx: usize,
     /// each window's tile on its workspace's view (x, y, w, h), and whether it floats
     tiles: HashMap<u64, (Option<[f64; 4]>, bool)>,
+    /// each window's tile size, also when niri gives no place for it (a fullscreen window has none)
+    sizes: HashMap<u64, [f64; 2]>,
 }
+
+fn tile_size(l: &Value) -> Option<[f64; 2]> { l["tile_size"].as_array().and_then(|p| Some([p.first()?.as_f64()?, p.get(1)?.as_f64()?])) }
 
 fn tile_of(w: &Value) -> (Option<[f64; 4]>, bool) {
     let l = &w["layout"];
@@ -69,16 +73,18 @@ impl State {
             "WindowsChanged" => {
                 self.windows.clear();
                 self.tiles.clear();
+                self.sizes.clear();
                 for w in body["windows"].as_array().into_iter().flatten() { self.window(w); }
             }
             "WindowOpenedOrChanged" => self.window(&body["window"]),
-            "WindowClosed" => { if let Some(id) = body["id"].as_u64() { self.windows.remove(&id); self.tiles.remove(&id); } }
+            "WindowClosed" => { if let Some(id) = body["id"].as_u64() { self.windows.remove(&id); self.tiles.remove(&id); self.sizes.remove(&id); } }
             "WindowLayoutsChanged" => {
                 for c in body["changes"].as_array().into_iter().flatten() {
                     let (Some(id), Some(l)) = (c.get(0).and_then(|v| v.as_u64()), c.get(1)) else { continue };
                     let floating = self.tiles.get(&id).is_some_and(|t| t.1);
                     let (tile, _) = tile_of(&serde_json::json!({ "layout": l }));
                     self.tiles.insert(id, (tile, floating));
+                    if let Some(sz) = tile_size(l) { self.sizes.insert(id, sz); }
                 }
                 return;
             }
@@ -100,6 +106,7 @@ impl State {
         let Some(id) = w["id"].as_u64() else { return };
         self.windows.insert(id, (w["title"].as_str().unwrap_or("").to_string(), w["workspace_id"].as_u64(), w["app_id"].as_str().unwrap_or("").to_string()));
         self.tiles.insert(id, tile_of(w));
+        if let Some(sz) = tile_size(&w["layout"]) { self.sizes.insert(id, sz); }
         if let Some(h) = w["focus_history"].as_i64() { self.hist.insert(id, h); }
         if w["is_focused"].as_bool() == Some(true) { self.focused = Some(id); }
     }
@@ -119,7 +126,12 @@ impl State {
     /// a window as big as the whole screen (w × h) on `output`'s workspace now: fullscreen there
     pub fn covers(&self, output: &str, w: f64, h: f64) -> bool {
         let Some(ws) = self.workspaces.iter().find(|z| z.output.as_deref() == Some(output) && z.active) else { return false };
-        self.windows.iter().filter(|(_, win)| win.1 == Some(ws.id)).any(|(id, _)| matches!(self.tiles.get(id), Some((Some([x, y, tw, th]), _)) if *x <= 1.0 && *y <= 1.0 && *tw >= w - 1.0 && *th >= h - 1.0))
+        // (niri gives a fullscreen window no place, only its size: tiled and the screen's size is enough)
+        self.windows.iter().filter(|(_, win)| win.1 == Some(ws.id)).any(|(id, _)| match (self.tiles.get(id), self.sizes.get(id)) {
+            (Some((Some([x, y, tw, th]), _)), _) => *x <= 1.0 && *y <= 1.0 && *tw >= w - 1.0 && *th >= h - 1.0,
+            (Some((None, false)), Some([tw, th])) => *tw >= w - 1.0 && *th >= h - 1.0,
+            _ => false,
+        })
     }
 
     /// every window: the workspace it's on and its app

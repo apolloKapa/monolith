@@ -56,7 +56,8 @@ impl Spec {
             size: q["size"].as_str().unwrap_or("normal").to_string(),
             big: q["big"].as_bool() == Some(true), maxed: q["max"].as_bool() == Some(true),
             off_in_game: q["offInGameMode"].as_bool() != Some(false),
-            over_fullscreen: q["overFullscreen"].as_bool() == Some(true),
+            // (Disable during fullscreen applications; before it, the other way round: Over fullscreen windows)
+            over_fullscreen: match q["offFullscreen"].as_bool() { Some(off) => !off, None => q["overFullscreen"].as_bool() == Some(true) },
             empty_only: q["emptyOnly"].as_bool() == Some(true),
         }
     }
