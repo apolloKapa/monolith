@@ -27,6 +27,7 @@ pub struct State {
     pub opened: std::time::Instant,
     mo: Motion,
     max_scroll: f32,
+    glide: crate::draw::Glide,
 }
 
 impl State {
@@ -34,7 +35,7 @@ impl State {
         let mut apps: Vec<Entry> = crate::launcher::load(crate::launcher::Kind::Apps).into_iter().filter(|e| !e.id.is_empty()).collect();
         apps.sort_by_key(|e| e.name.to_lowercase());
         apps.dedup_by(|a, b| a.id == b.id);
-        State { query: String::new(), apps, icons: crate::icons::Icons::new(text_hex), hover: None, scroll: 0.0, opened: std::time::Instant::now(), mo: Motion::default(), max_scroll: 0.0 }
+        State { query: String::new(), apps, icons: crate::icons::Icons::new(text_hex), hover: None, scroll: 0.0, opened: std::time::Instant::now(), mo: Motion::default(), max_scroll: 0.0, glide: Default::default() }
     }
     /// the apps to show: not pinned, matching what's typed (name, or its keywords)
     fn shown(&self, pinned: &[String]) -> Vec<usize> {
@@ -45,10 +46,10 @@ impl State {
     /// the first one shown (Enter pins it)
     pub fn first(&self, pinned: &[String]) -> Option<Entry> { self.shown(pinned).first().map(|&i| self.apps[i].clone()) }
     pub fn entry(&self, app: &str) -> Option<Entry> { self.apps.iter().find(|e| e.id == app).cloned() }
-    pub fn scroll_by(&mut self, d: f32) { self.scroll = (self.scroll + d).clamp(0.0, self.max_scroll); }
+    pub fn scroll_by(&mut self, d: f32, notch: bool) { self.glide.to = self.scroll; self.glide.by(d, notch, 0.0, self.max_scroll); self.scroll = self.glide.to; }
     pub fn typed(&mut self) { self.scroll = 0.0; }
     /// something still easing: more frames
-    pub fn moving(&self) -> bool { self.mo.moving }
+    pub fn moving(&self) -> bool { self.mo.moving || self.glide.moving() }
 }
 
 fn alpha(c: Color, a: f32) -> Color { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
@@ -103,7 +104,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, st: &mu
     let rows = list.len().div_ceil(COLS);
     st.max_scroll = (rows as f32 * CELL_H - gh + 8.0).max(0.0);
     st.scroll = st.scroll.clamp(0.0, st.max_scroll);
-    let sy = st.mo.to(id("dpscroll", 0), st.scroll, 180.0, OUT_CUBIC);
+    if (st.glide.to - st.scroll).abs() > 0.01 { st.glide.go(st.scroll, false); }
+    let sy = st.glide.now();
     if list.is_empty() {
         let msg = if st.query.trim().is_empty() { "Every app is in the dock already" } else { "No apps match" };
         let mw = p.width(msg, 13.0 * s) / s;

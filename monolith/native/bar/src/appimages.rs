@@ -135,6 +135,8 @@ pub struct Job { pub name: String, pub file: String, pub state: u8, pub error: S
 
 pub struct State {
     pub items: Vec<Item>, pub scroll: f32, pub max_scroll: f32,
+    /// the list as drawn: gliding to `scroll` after a wheel's notch
+    pub glide: crate::draw::Glide,
     /// the row whose Delete was pressed once ("Delete the file?"), and when
     pub confirm: Option<(usize, std::time::Instant)>,
     pub hover: Option<Hit>,
@@ -144,7 +146,7 @@ pub struct State {
 }
 
 impl State {
-    pub fn new() -> State { State { items: list(), scroll: 0.0, max_scroll: 0.0, confirm: None, hover: None, drop_hover: false, jobs: Vec::new(), icons: None } }
+    pub fn new() -> State { State { items: list(), scroll: 0.0, glide: Default::default(), max_scroll: 0.0, confirm: None, hover: None, drop_hover: false, jobs: Vec::new(), icons: None } }
 }
 
 fn alpha(c: tiny_skia::Color, a: f32) -> tiny_skia::Color { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
@@ -258,7 +260,9 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let bottom = hl - m;
     // (the rows in a layer cut to the list, so one half scrolled away is cut cleanly)
     let Some(mut layer) = tiny_skia::Pixmap::new(w, h) else { return hits };
-    let mut ry = top - st.scroll;
+    if (st.glide.to - st.scroll).abs() > 0.01 { st.glide.go(st.scroll, false); }
+    let scroll_now = st.glide.now();
+    let mut ry = top - scroll_now;
     let items = st.items.clone();
     if st.icons.is_none() { st.icons = Some(crate::icons::Icons::new(&c.text_hex)); }
     {
@@ -316,7 +320,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         mk.fill_path(&tiny_skia::PathBuilder::from_rect(r), tiny_skia::FillRule::Winding, false, tiny_skia::Transform::identity());
     }
     pm.draw_pixmap(0, 0, layer.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), mask.as_ref());
-    st.max_scroll = (ry + st.scroll - bottom).max(0.0);
+    st.max_scroll = (ry + scroll_now - bottom).max(0.0);
     if progress < 0.999 {
         let k = (progress.clamp(0.0, 1.0) * 255.0) as u32;
         for b in pm.data_mut().iter_mut() { *b = (*b as u32 * k / 255) as u8; }

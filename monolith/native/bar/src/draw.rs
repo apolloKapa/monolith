@@ -1090,3 +1090,43 @@ mod curve_test {
         assert!(!t.moving() && t.now() == 10.0);
     }
 }
+
+/// a scrolled list's place: where it's going (`to`) and where it's drawn (`now`), gliding there
+/// after a wheel's notch, at once after a touchpad (which follows the fingers exactly), as the
+/// shell's ui/SmoothWheel.qml
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Glide { pub to: f32, from: f32, at: Option<std::time::Instant>, secs: f32 }
+impl Glide {
+    pub fn now(&self) -> f32 {
+        let Some(at) = self.at else { return self.to };
+        let t = at.elapsed().as_secs_f32() / self.secs.max(0.001);
+        if t >= 1.0 { self.to } else { self.from + (self.to - self.from) * (1.0 - (1.0 - t).powi(3)) }
+    }
+    pub fn moving(&self) -> bool { self.at.is_some_and(|a| a.elapsed().as_secs_f32() < self.secs) }
+    /// moved by `d` (kept within lo..hi); a notch glides there, a touchpad's move is there at once
+    pub fn by(&mut self, d: f32, glide: bool, lo: f32, hi: f32) { let to = (self.to + d).clamp(lo, hi.max(lo)); self.go(to, glide); }
+    /// to `to`, gliding or at once
+    pub fn go(&mut self, to: f32, glide: bool) {
+        if glide && anim_speed() > 0.0 { *self = Glide { to, from: self.now(), at: Some(std::time::Instant::now()), secs: ms(90.0).max(0.001) }; }
+        else { *self = Glide { to, from: to, at: None, secs: 0.0 }; }
+    }
+}
+
+/// a wheel or touchpad's scroll: how far (logical px) and whether it was a wheel's notch. A notch
+/// (in 120ths: niri gives those, older compositors whole steps) is 110 px × Menu scroll speed; a
+/// touchpad moves exactly as far as it says
+pub fn wheel_px(a: &smithay_client_toolkit::seat::pointer::AxisScroll) -> (f32, bool) {
+    let notches = if a.value120 != 0 { a.value120 as f32 / 120.0 } else { a.discrete as f32 };
+    if notches != 0.0 { (notches * 110.0 * scroll_speed(), true) } else { (a.absolute as f32, false) }
+}
+
+/// Settings → Menus → Menu scroll speed (read again at most once a second)
+fn scroll_speed() -> f32 {
+    use std::sync::Mutex;
+    static C: Mutex<Option<(std::time::Instant, f32)>> = Mutex::new(None);
+    let mut g = C.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((t, v)) = *g { if t.elapsed().as_secs() < 1 { return v; } }
+    let v = crate::settings::get("menus.scrollSpeed").as_f64().unwrap_or(1.0).clamp(0.1, 5.0) as f32;
+    *g = Some((std::time::Instant::now(), v));
+    v
+}

@@ -1339,6 +1339,8 @@ pub struct Prefs {
     pub open_cat: Option<usize>,
     pub scroll: f32,
     pub side_scroll: f32,
+    /// the page and the side list as drawn: gliding to `scroll` / `side_scroll` after a wheel's notch
+    pub glide: crate::draw::Glide, pub side_glide: crate::draw::Glide,
     pub max_scroll: f32,
     pub max_side: f32,
     pub v: Value,
@@ -1441,7 +1443,7 @@ impl Prefs {
         let cats = cats_now();
         let tab = place(at).map(|(_, t)| t.0).or_else(|| cats.iter().find(|c| c.id == at).map(|c| c.tabs[0].0)).unwrap_or(cats[0].tabs[0].0);
         let open_cat = cats.iter().position(|c| c.tabs.iter().any(|t| t.0 == tab));
-        let mut p = Prefs { pending_scroll: false, side: SideAnim::default(), tab, open_cat, scroll: 0.0, side_scroll: 0.0, max_scroll: 0.0, max_side: 0.0, v: load(), hover: None, editing: None, recording: None, bind_msg: None, arr: Arr::default(), popup: None, popup_top: 0, query: String::new(), searching: false, niri: Default::default(), rows: Vec::new(), results: Vec::new(), motion: Default::default(), pressed: None, slide: None, slide_geo: Default::default(), pgen: 0, page_dir: 1.0, rising: true, popup_drawn: None, res_gen: 0, zdrag: None, cpick: None, adrag: None, cdrag: None, cp_rects: Default::default(), cp_bounds: (0.0, 0.0, 0.0, 0.0), zgeo: Vec::new(), chrome: None };
+        let mut p = Prefs { pending_scroll: false, side: SideAnim::default(), tab, open_cat, scroll: 0.0, side_scroll: 0.0, glide: Default::default(), side_glide: Default::default(), max_scroll: 0.0, max_side: 0.0, v: load(), hover: None, editing: None, recording: None, bind_msg: None, arr: Arr::default(), popup: None, popup_top: 0, query: String::new(), searching: false, niri: Default::default(), rows: Vec::new(), results: Vec::new(), motion: Default::default(), pressed: None, slide: None, slide_geo: Default::default(), pgen: 0, page_dir: 1.0, rising: true, popup_drawn: None, res_gen: 0, zdrag: None, cpick: None, adrag: None, cdrag: None, cp_rects: Default::default(), cp_bounds: (0.0, 0.0, 0.0, 0.0), zgeo: Vec::new(), chrome: None };
         p.refresh();
         p
     }
@@ -1758,13 +1760,13 @@ impl Prefs {
     }
 
     /// the wheel: over the sidebar it, else the page
-    pub fn wheel(&mut self, x: f32, dy: f32) {
+    pub fn wheel(&mut self, x: f32, dy: f32, notch: bool) {
         if let Some(i) = self.popup {
             let n = self.rows.get(i).and_then(|r| opts_of(&r.ctl)).map_or(0, |o| o.len());
             if n > POP_ROWS { self.popup_top = (self.popup_top as i64 + dy.signum() as i64).clamp(0, (n - POP_ROWS) as i64) as usize; return; }
         }
-        if x < SIDE + PAD { self.side_scroll = (self.side_scroll + dy).clamp(0.0, self.max_side); }
-        else { self.scroll = (self.scroll + dy).clamp(0.0, self.max_scroll); self.popup = None; }
+        if x < SIDE + PAD { self.side_glide.to = self.side_scroll; self.side_glide.by(dy, notch, 0.0, self.max_side); self.side_scroll = self.side_glide.to; }
+        else { self.glide.to = self.scroll; self.glide.by(dy, notch, 0.0, self.max_scroll); self.scroll = self.glide.to; self.popup = None; }
     }
 
     /// the wheel over a number: one step
@@ -1987,7 +1989,11 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     // (the list scrolls inside its card: what's above and below is kept, and put back after)
     let side_out = crate::draw::Outside::keep(&pm, list_top * s, list_bottom * s);
     let seen_y = |y: f32, hh: f32| y + hh > list_top && y < list_bottom;
-    let mut y = list_top - st.side_scroll;
+    // (drawn where it's gliding to; moved some other way, it's there at once)
+    if (st.side_glide.to - st.side_scroll).abs() > 0.01 { st.side_glide.go(st.side_scroll, false); }
+    let side_now = st.side_glide.now();
+    if st.side_glide.moving() { st.motion.moving = true; }
+    let mut y = list_top - side_now;
     if !st.query.trim().is_empty() {
         // what the search found, in the list's place
         if st.results.is_empty() { let t = "Nothing found"; let tw = p.width(t, 13.0 * s) / s; p.text_k(&mut pm, t, (lx + (lw - tw) / 2.0) * s, (y + 26.0) * s, 13.0 * s, sub, 0); }
@@ -2073,7 +2079,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             y += 2.0;
         }
     }
-    st.max_side = (y + st.side_scroll - list_bottom).max(0.0);
+    st.max_side = (y + side_now - list_bottom).max(0.0);
     side_out.back(&mut pm, 0.0, SIDE * s);
 
     // ── the page: its banner, then its rows ──
@@ -2104,7 +2110,10 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let shift_all = st.page_dir * 28.0 * (1.0 - page_in);
     let before: Option<Vec<u8>> = (st.rising || page_op < 0.999).then(|| pm.as_ref().data().to_vec());
     let mut rising = page_op < 0.999;
-    let mut y = ptop - st.scroll;
+    if st.pending_scroll || (st.glide.to - st.scroll).abs() > 0.01 { st.glide.go(st.scroll, false); }
+    let page_now = st.glide.now();
+    if st.glide.moving() { st.motion.moving = true; }
+    let mut y = ptop - page_now;
     let rows = st.rows.clone();
     let mut popup_at: Option<(usize, f32, f32, f32, f32)> = None;
     let mut tip: Option<(f32, f32)> = None;
@@ -2135,7 +2144,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         if matches!(r.ctl, Ctl::Head) {
             y += 4.0;
             if in_view(y, 32.0) {
-                let e = st.motion.arrive(id("rise", rid), 0.0, 1.0, ((y + st.scroll - ptop).max(0.0) * 0.15).min(120.0), 280.0, OUT_CUBIC);
+                let e = st.motion.arrive(id("rise", rid), 0.0, 1.0, ((y + page_now - ptop).max(0.0) * 0.15).min(120.0), 280.0, OUT_CUBIC);
                 p.text_k(&mut pm, r.title, (px0 + 8.0) * s, (y + 16.0 + (1.0 - e) * 16.0 + shift_all) * s, 12.0 * s, alpha(sub, e * page_op), 5);
                 if e < 0.999 { rising = true; }
             } else { st.motion.to(id("rise", rid), 1.0, 0.0, OUT_CUBIC); }
@@ -2181,7 +2190,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             let ph = crate::barpage::part(p, None, kind, px0, y, pw, s, st, &mut Vec::new());
             if ph <= 0.0 { y += ph; continue; }
             if in_view(y - 20.0, ph + 40.0) {
-                let e = st.motion.arrive(id("rise", rid), 0.0, 1.0, ((y + st.scroll - ptop).max(0.0) * 0.18).min(140.0), 240.0, OUT_CUBIC);
+                let e = st.motion.arrive(id("rise", rid), 0.0, 1.0, ((y + page_now - ptop).max(0.0) * 0.18).min(140.0), 240.0, OUT_CUBIC);
                 let yy = y + (1.0 - e) * 16.0 + shift_all;
                 crate::barpage::part(p, Some(&mut pm), kind, px0, yy, pw, s, st, &mut hits);
                 if e * page_op < 0.999 {
@@ -2242,7 +2251,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         let row_y = y + place.as_ref().map_or(0.0, |pl| pl.dy);
         if in_view(row_y - 30.0, rh + 60.0) {
             // (rising in: 16 px up into place as it fades in, later the further down the page it is)
-            let e = st.motion.arrive(id("rise", rid), 0.0, 1.0, ((row_y + st.scroll - ptop).max(0.0) * 0.18).min(140.0), 240.0, OUT_CUBIC);
+            let e = st.motion.arrive(id("rise", rid), 0.0, 1.0, ((row_y + page_now - ptop).max(0.0) * 0.18).min(140.0), 240.0, OUT_CUBIC);
             let op = e * page_op;
             let y = row_y + (1.0 - e) * 16.0 + shift_all;
             let hov = st.hover.as_ref().is_some_and(|h| h.row() == Some(i)) || st.popup == Some(i);
@@ -2607,7 +2616,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     }
     st.rising = rising;
     if rising { st.motion.moving = true; }
-    st.max_scroll = (y + st.scroll - page_bottom + 8.0).max(0.0);
+    st.max_scroll = (y + page_now - page_bottom + 8.0).max(0.0);
     // (put back where it was left, a page that's shorter now: at its end)
     if st.scroll > st.max_scroll + 0.5 && !st.pending_scroll { st.scroll = st.max_scroll; }
     st.pending_scroll = false;

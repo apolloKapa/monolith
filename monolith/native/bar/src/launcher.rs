@@ -437,8 +437,8 @@ pub const FAV_BASE: usize = 1_000_000;
 const LPAD: f32 = 11.0;
 const LFIELD: f32 = 45.0;
 const LGAP: f32 = 9.0;
-const LROW: f32 = 52.0;
-const GRID_H: f32 = 92.0;
+pub const LROW: f32 = 52.0;
+pub const GRID_H: f32 = 92.0;
 const FAV_CELL: f32 = 88.0;
 
 #[derive(Clone, Debug)]
@@ -619,6 +619,8 @@ pub struct AppsView<'a> {
     /// the selection shown in the grid (once the arrows moved it)
     pub keyed: bool,
     pub top: usize,
+    /// the first row as drawn: `top` gliding (a fraction: part of a row scrolled away)
+    pub top_f: f32,
     pub hover: Option<usize>,
     pub lay: &'a Lay,
 }
@@ -711,47 +713,58 @@ pub fn paint_apps(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut
 
     // the apps: a grid while nothing's typed (when it's on), else the list
     let (ax, ay, aw, ah) = (px0 + ab.0 * s, py0 + ab.1 * s, ab.2 * s, ab.3 * s);
+    // (on a layer cut to the apps' room, shifted by the part of a row scrolled away: it glides)
+    let top_i = v.top_f.max(0.0).floor() as usize;
+    let frac = v.top_f.max(0.0) - top_i as f32;
+    let Some(mut layer) = tiny_skia::Pixmap::new(aw.ceil().max(1.0) as u32, ah.ceil().max(1.0) as u32) else { return hits };
+    let mut lm = layer.as_mut();
     if v.lay.grid && v.query.trim().is_empty() {
         let cols = v.lay.cols;
         let cw = aw / cols as f32;
-        for (k, &i) in v.results.iter().enumerate().skip(v.top * cols) {
-            let rk = k / cols - v.top;
-            let (x, y) = (ax + (k % cols) as f32 * cw, ay + rk as f32 * GRID_H * s);
-            if y + 70.0 * s > ay + ah { break; }
+        for (k, &i) in v.results.iter().enumerate().skip(top_i * cols) {
+            let rk = k / cols - top_i;
+            let (x, y) = ((k % cols) as f32 * cw, (rk as f32 - frac) * GRID_H * s);
+            if y > ah { break; }
+            if y + 88.0 * s < 0.0 { continue; }
             let tw = cw - 4.0 * s;
-            if v.hover == Some(k) { Painter::pill(&mut pm, x, y, tw, 88.0 * s, 12.0 * s, hi); }
-            else if v.keyed && v.sel == k { Painter::pill(&mut pm, x, y, tw, 88.0 * s, 12.0 * s, sel_col); }
+            if v.hover == Some(k) { Painter::pill(&mut lm, x, y, tw, 88.0 * s, 12.0 * s, hi); }
+            else if v.keyed && v.sel == k { Painter::pill(&mut lm, x, y, tw, 88.0 * s, 12.0 * s, sel_col); }
             let e = &v.apps[i];
-            app_icon(p, icons, &mut pm, e, x + tw / 2.0, y + 33.5 * s, 40.0 * s, s);
+            app_icon(p, icons, &mut lm, e, x + tw / 2.0, y + 33.5 * s, 40.0 * s, s);
             let name = cut_to(p, &e.name, 11.5 * s, tw - 8.0 * s);
             let nw = p.width(&name, 11.5 * s);
-            p.text(&mut pm, &name, x + (tw - nw) / 2.0, y + 68.0 * s, 11.5 * s, text, false);
-            hits.push((x / s, (y - dy) / s, tw / s, 88.0, k));
+            p.text(&mut lm, &name, x + (tw - nw) / 2.0, y + 68.0 * s, 11.5 * s, text, false);
+            // (only what shows can be pressed)
+            let (vy0, vy1) = (y.max(0.0), (y + 88.0 * s).min(ah));
+            if vy1 > vy0 + 4.0 * s { hits.push(((ax + x) / s, (ay + vy0 - dy) / s, tw / s, (vy1 - vy0) / s, k)); }
         }
     } else {
-        let rows = v.lay.list_rows();
-        for (k, &i) in v.results.iter().enumerate().skip(v.top).take(rows) {
+        let rows = v.lay.list_rows() + 1;
+        for (k, &i) in v.results.iter().enumerate().skip(top_i).take(rows) {
             let e = &v.apps[i];
-            let ry = ay + (k - v.top) as f32 * LROW * s;
-            if k == v.sel { Painter::pill(&mut pm, ax, ry, aw, LROW * s, 14.0 * s, sel_col); }
-            else if v.hover == Some(k) { Painter::pill(&mut pm, ax, ry, aw, LROW * s, 14.0 * s, hi); }
+            let ry = (k as f32 - top_i as f32 - frac) * LROW * s;
+            if ry > ah { break; }
+            if k == v.sel { Painter::pill(&mut lm, 0.0, ry, aw, LROW * s, 14.0 * s, sel_col); }
+            else if v.hover == Some(k) { Painter::pill(&mut lm, 0.0, ry, aw, LROW * s, 14.0 * s, hi); }
             let rm = ry + LROW * s / 2.0;
-            Painter::pill(&mut pm, ax + 8.0 * s, rm - 18.0 * s, 36.0 * s, 36.0 * s, 10.0 * s, control);
-            app_icon(p, icons, &mut pm, e, ax + 26.0 * s, rm, if e.glyph.is_some() { 26.0 * s } else { 24.0 * s }, s);
-            let tx = ax + 56.0 * s;
+            Painter::pill(&mut lm, 8.0 * s, rm - 18.0 * s, 36.0 * s, 36.0 * s, 10.0 * s, control);
+            app_icon(p, icons, &mut lm, e, 26.0 * s, rm, if e.glyph.is_some() { 26.0 * s } else { 24.0 * s }, s);
+            let tx = 56.0 * s;
             let room = aw - 56.0 * s - 38.0 * s;
             let name = cut_to(p, &e.name, 14.0 * s, room);
-            if e.sub.is_empty() { p.text(&mut pm, &name, tx, rm, 14.0 * s, text, false); }
+            if e.sub.is_empty() { p.text(&mut lm, &name, tx, rm, 14.0 * s, text, false); }
             else {
-                p.text(&mut pm, &name, tx, rm - 8.0 * s, 14.0 * s, text, false);
+                p.text(&mut lm, &name, tx, rm - 8.0 * s, 14.0 * s, text, false);
                 let sb = cut_to(p, &e.sub, 12.0 * s, room + 24.0 * s);
-                p.text(&mut pm, &sb, tx, rm + 10.0 * s, 12.0 * s, dim, false);
+                p.text(&mut lm, &sb, tx, rm + 10.0 * s, 12.0 * s, dim, false);
             }
-            if i < v.apps.len() && fav_ids.contains(&i) { crate::cc::glyph_f(p, &mut pm, "star", ax + aw - 22.0 * s, rm, 16.0, p.colors.accent, s, true); }
-            hits.push((ax / s, (ry - dy) / s, aw / s, LROW, k));
+            if i < v.apps.len() && fav_ids.contains(&i) { crate::cc::glyph_f(p, &mut lm, "star", (aw - 22.0 * s) / s, rm / s, 16.0, p.colors.accent, s, true); }
+            let (vy0, vy1) = (ry.max(0.0), (ry + LROW * s).min(ah));
+            if vy1 > vy0 + 4.0 * s { hits.push((ax / s, (ay + vy0 - dy) / s, aw / s, (vy1 - vy0) / s, k)); }
         }
-        if v.results.is_empty() { p.text(&mut pm, "Nothing matches that", ax + 14.0 * s, ay + 26.0 * s, 13.5 * s, dim, false); }
+        if v.results.is_empty() { p.text(&mut lm, "Nothing matches that", 14.0 * s, 26.0 * s, 13.5 * s, dim, false); }
     }
+    pm.draw_pixmap(ax.round() as i32, ay.round() as i32, layer.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
 
     if progress < 0.999 {
         let k = (progress.clamp(0.0, 1.0) * 255.0) as u32;

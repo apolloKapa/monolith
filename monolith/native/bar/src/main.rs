@@ -549,6 +549,9 @@ struct PickWin {
 struct MenuWin { p: Panel, key: String, entries: Vec<tray::Entry>, rows: Vec<(f32, f32, f32, f32, usize)>, hover: Option<usize> }
 
 struct LauncherWin { p: Panel, kind: launcher::Kind, icons: icons::Icons, apps: Vec<launcher::Entry>, results: Vec<usize>, query: String, sel: usize, top: usize, hover: Option<usize>, rows: Vec<(f32, f32, f32, f32, usize)>,
+    /// the first row as drawn, in rows: gliding to where the wheel (or the arrows) took it; where
+    /// the pointer last was on it (what's under it changes as the list glides under it)
+    glide: draw::Glide, ptr: Option<(f64, f64)>,
     /// Desktop mode's start menu (the app search in its place)
     start: Option<startmenu::Start>,
     /// the app launcher laid out as the shell's search page (favourites, the grid); how many of
@@ -569,7 +572,7 @@ fn notify_missing(what: &str) {
 }
 
 /// the bell's list, open (over the bell; scrolled `scroll`)
-struct NoteListWin { p: Panel, hits: Vec<(f32, f32, f32, f32, notelist::Hit)>, hover: Option<notelist::Hit>, scroll: f32,
+struct NoteListWin { p: Panel, hits: Vec<(f32, f32, f32, f32, notelist::Hit)>, hover: Option<notelist::Hit>, scroll: f32, glide: draw::Glide,
     /// where it sits on its screen: its left, how far from its edge, and whether that's the top
     /// (its cards are thrown from there); the card's height as drawn in its surface, and from where
     left: i32, gap: i32, top: bool, shown: (f32, f32) }
@@ -3928,7 +3931,7 @@ impl App {
         let top = self.island.as_ref().is_some_and(|s| !s.bottom);
         let gap = self.island.as_ref().map_or(desk::H as i32 + desk::DOCK_MARGIN, |s| s.reserve()) + 4;
         notelist::reset();
-        self.notelist = Some(NoteListWin { p, hits: Vec::new(), hover: None, scroll: 0.0, left, gap, top, shown: (h as f32, 0.0) });
+        self.notelist = Some(NoteListWin { p, hits: Vec::new(), hover: None, scroll: 0.0, glide: draw::Glide::default(), left, gap, top, shown: (h as f32, 0.0) });
     }
 
     fn close_notes(&mut self) {
@@ -3959,6 +3962,9 @@ impl App {
         }
         let want = surf;
         n.scroll = n.scroll.min(max);
+        // (drawn where it's gliding to; moved some other way, there at once)
+        if (n.glide.to - n.scroll).abs() > 0.01 { n.glide.go(n.scroll, false); }
+        let scroll_now = n.glide.now();
         let sc = n.p.scale;
         let (w, h) = (notelist::W as i32 * sc, want as i32 * sc);
         if n.p.pool.len() < (w * h * 4) as usize { n.p.pool.resize((w * h * 4) as usize * 2).ok(); }
@@ -3977,7 +3983,7 @@ impl App {
         canvas.fill(0);
         let oy = oy_px as f32 / sc as f32;
         n.shown = (ph_px as f32 / sc as f32, oy);
-        n.hits = notelist::paint(&mut self.painter, &mut canvas[(oy_px * w * 4) as usize..((oy_px + ph_px) * w * 4) as usize], w as u32, ph_px as u32, sc as f32, progress, &hs, self.dnd, n.hover.as_ref(), n.scroll)
+        n.hits = notelist::paint(&mut self.painter, &mut canvas[(oy_px * w * 4) as usize..((oy_px + ph_px) * w * 4) as usize], w as u32, ph_px as u32, sc as f32, progress, &hs, self.dnd, n.hover.as_ref(), scroll_now)
             .into_iter().map(|(x, y, ww, hh, hit)| (x, y + oy, ww, hh, hit)).collect();
         // (the blur behind it follows the card while it's not as tall as its surface)
         if ph_px != h && progress >= 0.999 {
@@ -3994,7 +4000,7 @@ impl App {
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, h);
         // (cards still moving, or the surface taller than it needs to be now: a frame more)
-        let settle = notelist::moving() || notelist::height(&mut self.painter, &hs) != n.p.size.1;
+        let settle = notelist::moving() || n.glide.moving() || notelist::height(&mut self.painter, &hs) != n.p.size.1;
         if n.p.more || n.p.closing.is_some() || progress < 1.0 || settle { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         if buffer.attach_to(s).is_ok() { n.p.layer.commit(); }
     }
@@ -5101,7 +5107,7 @@ impl App {
         let s = w.p.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, pw, ph);
-        if w.p.more || w.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        if w.p.more || w.st.glide.moving() || w.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         if buffer.attach_to(s).is_ok() { w.p.layer.commit(); }
     }
 
@@ -6635,7 +6641,7 @@ impl App {
         };
         let icons = icons::Icons::new(&self.painter.colors.text_hex);
         let base = apps.len();
-        self.launcher = Some(LauncherWin { p, kind, icons, apps, results, query: String::new(), sel: 0, top: 0, hover: None, rows: Vec::new(), start, lay, base, emojis: None, keyed: false });
+        self.launcher = Some(LauncherWin { p, kind, icons, apps, results, query: String::new(), sel: 0, top: 0, glide: draw::Glide::default(), ptr: None, hover: None, rows: Vec::new(), start, lay, base, emojis: None, keyed: false });
     }
 
     fn close_launcher(&mut self) {
@@ -6677,7 +6683,9 @@ impl App {
             }
             None => match &l.lay {
                 Some(lay) => {
-                    let view = launcher::AppsView { apps: &l.apps, results: &l.results, query: &l.query, sel: l.sel, keyed: l.keyed, top: l.top, hover: l.hover, lay };
+                    // (moved by the arrows or typing: it glides there; by the wheel, `glide` already has it)
+                    if l.glide.to.floor() as usize != l.top { l.glide.go(l.top as f32, l.glide.to.floor() as usize + 1 >= l.top && l.top + 1 >= l.glide.to.floor() as usize); }
+                    let view = launcher::AppsView { apps: &l.apps, results: &l.results, query: &l.query, sel: l.sel, keyed: l.keyed, top: l.top, top_f: l.glide.now(), hover: l.hover, lay };
                     launcher::paint_apps(&mut self.painter, &mut l.icons, canvas, w as u32, h as u32, sc as f32, progress, &view)
                 }
                 None => {
@@ -6691,7 +6699,13 @@ impl App {
         let s = l.p.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, h);
-        if l.p.more || l.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        // (the list moved under the pointer: what it's over now is lit, next frame)
+        if let Some((px, py)) = l.ptr {
+            let (px, py) = (px as f32, py as f32);
+            let under = l.rows.iter().find(|r| px >= r.0 && px <= r.0 + r.2 && py >= r.1 && py <= r.1 + r.3).map(|r| r.4);
+            if under != l.hover && l.lay.is_some() && l.start.is_none() { l.hover = under; l.p.more = true; }
+        }
+        if l.p.more || l.glide.moving() || l.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         if buffer.attach_to(s).is_ok() { l.p.layer.commit(); }
     }
 
@@ -8234,6 +8248,10 @@ impl PointerHandler for App {
             };
             // (a scroll shows at once: no fade trailing behind the wheel)
             if matches!(e.kind, PointerEventKind::Axis { .. }) { self.snap_at = Instant::now(); }
+            // (the pointer gone from the launcher: nothing under it lit any more)
+            if matches!(e.kind, PointerEventKind::Leave { .. }) {
+                if let Some(l) = self.launcher.as_mut().filter(|l| l.p.layer.wl_surface().id() == id) { l.ptr = None; if l.hover.take().is_some() { self.draw_launcher(); } }
+            }
             // (the pointer on the dock keeps it there; gone, it stays its moment)
             if matches!(e.kind, PointerEventKind::Enter { .. } | PointerEventKind::Leave { .. }) {
                 if let Some(i) = self.bars.iter().position(|b| b.dock.as_ref().is_some_and(|d| d.layer.wl_surface().id() == id)) { self.dock_hover(i, false, matches!(e.kind, PointerEventKind::Enter { .. })); }
@@ -8708,7 +8726,7 @@ impl PointerHandler for App {
                         if let Some(h) = &mut self.hub { if h.hover != hit || h.net_hover != nh || h.mp_hover != mh { h.hover = hit; h.net_hover = nh; h.mp_hover = mh; self.draw_hub(); } }
                     } else if on_launcher {
                         let row = launcher_row(self);
-                        if let Some(l) = &mut self.launcher { if l.hover != row { l.hover = row; self.draw_launcher(); } }
+                        if let Some(l) = &mut self.launcher { l.ptr = Some((x, y)); if l.hover != row { l.hover = row; self.draw_launcher(); } }
                     } else if on_dock_pick {
                         let h = self.dock_pick_hit(x, y);
                         if let Some(w) = &mut self.dock_pick { if w.st.hover != h { w.st.hover = h; self.draw_dock_pick(); } }
@@ -8787,21 +8805,21 @@ impl PointerHandler for App {
                     }
                 }
                 PointerEventKind::Axis { vertical, .. } if on_dock_pick => {
-                    let dy = if vertical.absolute != 0.0 { vertical.absolute as f32 } else { vertical.discrete as f32 * 15.0 };
-                    if let Some(w) = &mut self.dock_pick { w.st.scroll_by(dy * 2.0); }
+                    let (d, notch) = draw::wheel_px(&vertical);
+                    if let Some(w) = &mut self.dock_pick { w.st.scroll_by(d, notch); }
                     self.draw_dock_pick();
                 }
                 PointerEventKind::Axis { vertical, .. } if on_appimg => {
-                    let dy = if vertical.absolute != 0.0 { vertical.absolute as f32 } else { vertical.discrete as f32 * 15.0 };
-                    if let Some(w) = &mut self.appimg_win { w.st.scroll = (w.st.scroll + dy * 2.0).clamp(0.0, w.st.max_scroll); }
+                    let (d, notch) = draw::wheel_px(&vertical);
+                    if let Some(w) = &mut self.appimg_win { w.st.glide.to = w.st.scroll; w.st.glide.by(d, notch, 0.0, w.st.max_scroll); w.st.scroll = w.st.glide.to; }
                     self.draw_appimages();
                 }
                 PointerEventKind::Axis { vertical, .. } if on_settings => {
-                    let dy = if vertical.absolute != 0.0 { vertical.absolute as f32 } else { vertical.discrete as f32 * 15.0 };
+                    let (dy, notch) = draw::wheel_px(&vertical);
                     let over = self.settings_hit(x, y);
                     if let Some(w) = &mut self.settings_win {
                         // (over a number: a step; else the list scrolls)
-                        let d = match &over { Some(h @ (prefs::Hit::Less(_) | prefs::Hit::More(_) | prefs::Hit::Slide(_) | prefs::Hit::NumEdit(_))) => w.st.wheel_number(h, dy < 0.0), _ => { w.st.wheel(x as f32, dy * 2.0); prefs::Do::Nothing } };
+                        let d = match &over { Some(h @ (prefs::Hit::Less(_) | prefs::Hit::More(_) | prefs::Hit::Slide(_) | prefs::Hit::NumEdit(_))) => w.st.wheel_number(h, dy < 0.0), _ => { w.st.wheel(x as f32, dy, notch); prefs::Do::Nothing } };
                         self.settings_do(d);
                     }
                     self.draw_settings();
@@ -8811,14 +8829,14 @@ impl PointerHandler for App {
                     if let Some(pk) = &mut self.picker {
                         let st = &mut pk.st;
                         if st.online {
-                            let d = if vertical.discrete != 0 { vertical.discrete as f32 * 110.0 } else { vertical.absolute as f32 * 2.0 };
+                            let d = draw::wheel_px(&vertical).0;
                             st.wh_scroll_to = (st.wh_scroll_to + d).max(0.0);
                         } else if st.tab == 0 && st.flow {
                             // (a notch, or a touchpad's swipe a step at a time)
-                            let d = if vertical.discrete != 0 { vertical.discrete as f64 } else { vertical.absolute / 15.0 };
+                            let d = if vertical.value120 != 0 { vertical.value120 as f64 / 120.0 } else if vertical.discrete != 0 { vertical.discrete as f64 } else { vertical.absolute / 15.0 };
                             if d.abs() >= 0.5 { st.go(if d > 0.0 { 1 } else { -1 }, speed); }
                         } else {
-                            let d = if vertical.discrete != 0 { vertical.discrete as f32 * 110.0 } else { vertical.absolute as f32 * 2.0 };
+                            let d = draw::wheel_px(&vertical).0;
                             let t = st.tab;
                             st.scroll_to[t] = (st.scroll_to[t] + d).max(0.0);
                             st.keyed = false;
@@ -8829,13 +8847,25 @@ impl PointerHandler for App {
                 PointerEventKind::Axis { vertical, .. } if on_notes => {
                     let max = { let hs = self.history.clone(); notelist::max_scroll(&mut self.painter, &hs) };
                     if let Some(n) = &mut self.notelist {
-                        let step = if vertical.absolute != 0.0 { vertical.absolute as f32 } else { vertical.discrete as f32 * 15.0 };
-                        n.scroll = (n.scroll + step * 2.0).clamp(0.0, max);
+                        let (d, notch) = draw::wheel_px(&vertical);
+                        n.glide.to = n.scroll; n.glide.by(d, notch, 0.0, max); n.scroll = n.glide.to;
                     }
                     self.draw_notes();
                 }
                 PointerEventKind::Axis { vertical, .. } if on_launcher => {
                     if let Some(l) = &mut self.launcher {
+                        // (the app launcher: by pixels, gliding; the start menu and the other lists: a row a notch)
+                        if let (None, Some(y)) = (&l.start, &l.lay) {
+                            let grid = y.grid && l.query.trim().is_empty();
+                            let max_top = if grid { l.results.len().div_ceil(y.cols).saturating_sub(y.grid_rows()) } else { l.results.len().saturating_sub(y.list_rows()) };
+                            let (d, notch) = draw::wheel_px(&vertical);
+                            let row = if grid { launcher::GRID_H } else { launcher::LROW };
+                            if l.glide.to.floor() as usize != l.top { l.glide.go(l.top as f32, false); }
+                            l.glide.by(d / row, notch, 0.0, max_top as f32);
+                            l.top = l.glide.to.floor() as usize;
+                            self.draw_launcher();
+                            continue;
+                        }
                         let step: i64 = if vertical.absolute > 0.0 { 1 } else if vertical.absolute < 0.0 { -1 } else { 0 };
                         let max_top = match &l.start {
                             Some(st) if l.query.is_empty() => st.grid_rows().saturating_sub(st.rows_shown().saturating_sub(1)),
