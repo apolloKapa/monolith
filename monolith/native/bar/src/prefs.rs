@@ -1562,6 +1562,9 @@ impl Prefs {
             Hit::CpPart(_) => return Do::Nothing,
             _ => { self.cpick = None; }
         }
+        // (one of the places found, picked while typing the city: that's the place, and what was
+        // typed goes; looked up again, the pick was lost)
+        if matches!(hit, Hit::Set("weather:pick", _)) { self.editing = None; }
         // (anywhere else than its list: the list closes; a text box loses its focus, kept)
         let commit = self.commit_field(&hit);
         // (its own row pressed again closes it too: what was open is remembered for that)
@@ -2116,6 +2119,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let mut y = ptop - page_now;
     let rows = st.rows.clone();
     let mut popup_at: Option<(usize, f32, f32, f32, f32)> = None;
+    // (General → Location's box: the places found drop down under it)
+    let mut city_box: Option<(f32, f32, f32, usize)> = None;
     let mut tip: Option<(f32, f32)> = None;
     st.slide_geo.clear();
     // (Monitors: the screen's rows on a card of their own, inset 12: drawn behind them first)
@@ -2556,6 +2561,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                         let hit = Hit::FieldGo(i);
                         let k = st.motion.to(id("btnh", rid), (st.hover == Some(hit.clone())) as u8 as f32, 150.0, OUT_CUBIC);
                         let dn = st.motion.to(id("btnd", rid), (st.pressed == Some(hit.clone())) as u8 as f32, 160.0, OUT_CUBIC);
+                        if r.key == "weather:city" { city_box = Some((cx, mid + 20.0, fw, i)); }
                         let (fill, ink) = if r.key == "weather:city" || r.key == "startup:find" { (highest, text) } else { (accent, on_accent) };
                         button(p, &mut pm, bx, mid, bw, label, icon, fill, ink, k, dn, s);
                         hits.push((bx, mid - 20.0, bw, 40.0, hit));
@@ -2643,6 +2649,53 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         let (bw, bx) = (tw + 16.0, (tx - (tw + 16.0) / 2.0).min(wl - PAD - tw - 16.0));
         boxed(&mut pm, bx, ty - 26.0, bw, 26.0, 13.0, tiny_skia::Color::from_rgba(frame.red(), frame.green(), frame.blue(), 1.0).unwrap_or(frame), 1.0, hair, s);
         p.text_k(&mut pm, t, (bx + 8.0) * s, (ty - 13.0) * s, 10.0 * s, text, 0);
+    }
+    // the places a city's name found: a list under the box (it grows in), one pressed is the place
+    let found = crate::pages::FOUND.lock().map(|l| l.clone()).unwrap_or_default();
+    let looking = crate::pages::PLACE_SAID.lock().map(|t| t.as_str() == "Looking…").unwrap_or(false);
+    let typing_city = city_box.is_some_and(|b| st.editing.as_ref().is_some_and(|(j, _)| *j == b.3));
+    let city_open = city_box.is_some() && popup_at.is_none() && (!found.is_empty() || (looking && typing_city));
+    let ck = st.motion.to(id("cityk", 0), city_open as u8 as f32, 220.0, OUT_CUBIC);
+    if let (Some((bx, by, bw, _)), true) = (city_box, ck > 0.01) {
+        let n = found.len().min(6);
+        let lw = bw.max(340.0);
+        let lh = if n == 0 { 52.0 } else { 12.0 + n as f32 * 44.0 + (n - 1) as f32 * 2.0 };
+        let (lx, ly) = (bx, by + 6.0);
+        if let Some(mut tmp) = tiny_skia::Pixmap::new(((lw * s).ceil() as u32).max(1), ((lh * s).ceil() as u32).max(1)) {
+            let mut t = tmp.as_mut();
+            boxed(&mut t, 0.0, 0.0, lw, lh, 16.0, tiny_skia::Color::from_rgba(frame.red(), frame.green(), frame.blue(), 1.0).unwrap_or(frame), 1.0, hair, s);
+            let mut list_hits = Vec::new();
+            if n == 0 {
+                glyph_f(p, &mut t, "progress_activity", 26.0, lh / 2.0, 18.0, accent, s, false);
+                p.text_k(&mut t, "Looking…", 46.0 * s, (lh / 2.0) * s, 12.5 * s, sub, 0);
+            }
+            let mut oy = 6.0;
+            for (k2, (label, _)) in found.iter().enumerate().take(n) {
+                let hit = Hit::Set("weather:pick", crate::prefs::intern(&k2.to_string()));
+                let hk = st.motion.to(id("cityh", k2), (st.hover == Some(hit.clone())) as u8 as f32, 140.0, OUT_CUBIC);
+                if hk > 0.01 { Painter::pill(&mut t, 6.0 * s, oy * s, (lw - 12.0) * s, 44.0 * s, 10.0 * s, alpha(high, hk)); }
+                glyph_f(p, &mut t, "pin_drop", 26.0, oy + 22.0, 18.0, accent, s, true);
+                // (the city first, strong; where it is after it)
+                let (city, rest) = label.split_once(", ").unwrap_or((label.as_str(), ""));
+                let room = lw - 46.0 - 16.0;
+                let cw = p.width_k(city, 13.0 * s, 5) / s;
+                p.text_k(&mut t, city, 46.0 * s, (oy + 22.0) * s, 13.0 * s, text, 5);
+                if !rest.is_empty() && cw + 10.0 < room {
+                    let mut r2 = rest.to_string();
+                    while !r2.is_empty() && p.width(&format!("{r2}…"), 11.5 * s) / s > room - cw - 10.0 { r2.pop(); }
+                    if r2.len() < rest.len() { r2.push('…'); }
+                    p.text_k(&mut t, &r2, (46.0 + cw + 10.0) * s, (oy + 22.0) * s, 11.5 * s, sub, 0);
+                }
+                list_hits.push((lx + 6.0, ly + oy, lw - 12.0, 44.0, hit));
+                oy += 46.0;
+            }
+            let sc = 0.94 + 0.06 * ck;
+            let ox = lw * s / 2.0;
+            let tr = tiny_skia::Transform::from_translate(-ox, 0.0).post_scale(sc, sc).post_translate(lx * s + ox, ly * s);
+            pm.draw_pixmap(0, 0, tmp.as_ref(), &tiny_skia::PixmapPaint { opacity: ck, quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, tr, None);
+            // (its rows answer first: they're over everything)
+            if city_open { for h in list_hits.into_iter().rev() { hits.insert(0, h); } }
+        }
     }
     // a choice's list (ui/Dropdown.qml's): under its box, as wide; it grows in from the box
     if st.popup != st.popup_drawn { if st.popup.is_some() { st.motion.set(id("pop", 0), 0.0); st.motion.set(id("popo", 0), 0.0); } st.popup_drawn = st.popup; }

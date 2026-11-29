@@ -753,6 +753,8 @@ struct App {
     appimg_win: Option<AppImgWin>,
     dock_pick: Option<DockPickWin>,
     whold: Option<WHold>,
+    /// General → Location: what's typed in its box, and what was last looked up
+    city_typed: String, city_searched: String,
     /// drag and drop (an AppImage dropped on its window): the seat's data device, the drop being
     /// read, and the setting-up jobs' answers coming back
     ddm: Option<smithay_client_toolkit::data_device_manager::DataDeviceManagerState>,
@@ -1118,6 +1120,7 @@ fn main() {
         appimg_win: None,
         dock_pick: None,
         whold: None,
+        city_typed: String::new(), city_searched: String::new(),
         ddm: smithay_client_toolkit::data_device_manager::DataDeviceManagerState::bind(&globals, &qh).ok(),
         data_dev: None,
         appimg_tx: None,
@@ -6185,6 +6188,20 @@ impl App {
         let Some(w) = &mut self.settings_win else { return };
         if w.st.recording.is_none() { key_sound(e, self.mods4[0] || self.mods4[1]); }
         let d = if w.st.recording.is_some() { w.st.record(e.raw_code, e.keysym, self.mods4) } else { w.st.key(e.keysym, e.utf8.as_deref()) };
+        // (typing a city: looked up a moment after the typing stops, its places dropping down)
+        let city = w.st.editing.as_ref().filter(|(i, _)| w.st.rows.get(*i).is_some_and(|r| r.key == "weather:city")).map(|(_, t)| t.clone());
+        if e.keysym == Keysym::Escape { if let Ok(mut f) = pages::FOUND.lock() { f.clear(); } }
+        if let Some(t) = city.filter(|t| *t != self.city_typed) {
+            self.city_typed = t.clone();
+            if t.trim().chars().count() < 2 { if let Ok(mut f) = pages::FOUND.lock() { f.clear(); } }
+            else {
+                let _ = self.handle.insert_source(calloop::timer::Timer::from_duration(Duration::from_millis(350)), move |_, _, app: &mut App| {
+                    let still = app.settings_win.as_ref().and_then(|w| w.st.editing.as_ref().map(|(_, x)| x.clone())).is_some_and(|x| x == t);
+                    if still && app.city_searched != t { app.city_searched = t.clone(); app.find_place(Some(t.clone())); }
+                    calloop::timer::TimeoutAction::Drop
+                });
+            }
+        }
         self.settings_do(d);
         self.draw_settings();
     }
@@ -8522,6 +8539,13 @@ impl PointerHandler for App {
                     else if on_sound { if let Some(h) = sound_hit(self) { self.press_sound(h, x); } }
                     else if on_sys { if sys_hit(self) == Some(sysdrop::Hit::More) { let o = self.sysdrop.as_ref().map(|d| d.p.output.clone()); self.close_sys(); if let Some(o) = o { self.toggle_hub(&o); } } }
                     else if on_settings {
+                        // (a click anywhere but the places found or Location's box: the list goes)
+                        {
+                            let h = self.settings_hit(x, y);
+                            let on_city = |i: &usize| self.settings_win.as_ref().and_then(|w| w.st.rows.get(*i)).is_some_and(|r| r.key == "weather:city");
+                            let keep = matches!(h, Some(prefs::Hit::Set("weather:pick", _))) || matches!(&h, Some(prefs::Hit::Field(i)) if on_city(i));
+                            if !keep { if let Ok(mut f) = pages::FOUND.lock() { f.clear(); } }
+                        }
                         if let Some(h) = self.settings_hit(x, y) {
                             if let Some(w) = &mut self.settings_win { w.st.pressed = Some(h.clone()); }
                             if let (prefs::Hit::Screen(k), Some(w)) = (&h, &mut self.settings_win) { w.st.arr.grab(*k, x as f32, y as f32); self.draw_settings(); }

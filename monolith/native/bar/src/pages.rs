@@ -2202,8 +2202,9 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
     }
     let (_w, _st, _hits) = (w, st, hits);
     // the places a city's name found, each a row to press (General.qml's Repeater)
+    // (the places found drop down under Location's box now: no rows of their own)
     if kind == "found" {
-        let list = FOUND.lock().map(|l| l.clone()).unwrap_or_default();
+        let list: Vec<(String, Value)> = Vec::new();
         if list.is_empty() { return Some(0.0); }
         let mut pm = pm;
         let high = p.colors.m("surface_container_high", (26, 26, 26), 1.0);
