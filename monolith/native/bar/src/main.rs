@@ -427,6 +427,11 @@ struct HubWin {
     /// made taller or shorter while it was still opening (the Network and Media pages fit what's on
     /// them): its opening starts once it's that size, not part-way through
     reopen: bool,
+    /// its height as drawn (logical), gliding to a new page's: the surface meanwhile as tall as the
+    /// taller of the two, the panel drawn in its middle at this height
+    ht: draw::Tween,
+    /// the surface made taller for a glide: where the glide set off from (it starts once it's that tall)
+    ht_wait: Option<f32>,
     p: Panel, hits: Vec<(f32, f32, f32, f32, cc::Hit)>, hover: Option<cc::Hit>, drag: Option<(usize, f32)>, last_set: Instant, uptime: String,
     /// its tab, and what the others show (read when they open; the pings every 3 s while Monitor shows)
     tab: usize, clips: Vec<String>, info: Vec<(String, String)>, disks: Vec<(String, u64, u64)>, pings: Vec<f32>, ping_feed: Arc<AtomicBool>,
@@ -2905,7 +2910,7 @@ impl App {
             p.layer.commit();
             p
         } else { self.make_panel(output, "monolith-native-hub", Layer::Top, Anchor::empty(), (cc::W, cc::H), (0, 0), KeyboardInteractivity::OnDemand) };
-        self.hub = Some(HubWin { reopen: false, dyn_want: draw::menu_dynamic() && draw::animations_on() && !self.by_key, dyn_from: None, dynm: None, motion: Default::default(), pressed: None, p, hits: Vec::new(), hover: None, drag: None, last_set: Instant::now() - Duration::from_secs(1), uptime: cc::uptime(),
+        self.hub = Some(HubWin { reopen: false, ht: draw::Tween::at(0.0), ht_wait: None, dyn_want: draw::menu_dynamic() && draw::animations_on() && !self.by_key, dyn_from: None, dynm: None, motion: Default::default(), pressed: None, p, hits: Vec::new(), hover: None, drag: None, last_set: Instant::now() - Duration::from_secs(1), uptime: cc::uptime(),
             tab: 0, clips: Vec::new(), info: Vec::new(), disks: Vec::new(), pings: Vec::new(), ping_feed: Arc::new(AtomicBool::new(false)), hold: None, hint: None, month: 0,
             net: netpage::State::default(), net_data: self.net_last.clone(), net_feed: Arc::new(AtomicBool::new(false)), net_hits: std::cell::RefCell::new(Vec::new()), net_hover: None,
             mp_tab: 0, mp_player: mediapage::Player::default(), mp_sound: sound::Data::default(), mp_eq: mediapage::Eq::default(), mp_out_open: false, mp_feed: Arc::new(AtomicBool::new(false)),
@@ -2936,6 +2941,20 @@ impl App {
         let dynamic = h.dynm.is_some() || h.dyn_want;
         let progress = if dynamic { match &mut h.dynm { Some(d) => d.step(closing), None => if closing { 0.9985 } else { 0.0005 } } } else { h.p.progress(hub::OPEN_MS, hub::CLOSE_MS) };
         if closing && progress <= 0.0 { h.p.gone(); self.hub = None; return; }
+        if h.ht.goal() <= 0.0 { h.ht = draw::Tween::at(h.p.size.1 as f32); }
+        // (its height there: the surface down to it, moved as much as it shrank: nothing jumps)
+        if !h.ht.moving() && h.p.size.1 != h.ht.goal().round() as u32 && !closing {
+            let screen = self.bars.iter().find(|b| b.output == h.p.output).map(|b| b.wall.size).unwrap_or((0, 0));
+            let (ww, want) = (h.p.size.0, h.ht.goal().round() as u32);
+            hub_resize(h, ww, want, screen, false);
+            return;
+        }
+        let gliding = h.ht.moving();
+        // (the Network and Media pages: a new height for what's on them, glided to after this frame)
+        let mut refit: Option<u32> = None;
+        let gh = (h.ht.now().round() as u32).clamp(1, h.p.size.1);
+        let goy = (h.p.size.1 - gh) / 2;
+        if gliding { h.motion.borrow_mut().moving = true; }
         let sc = h.p.scale;
         let (w, hh) = (h.p.size.0 as i32 * sc, h.p.size.1 as i32 * sc);
         if h.p.pool.len() < (w * hh * 4) as usize { h.p.pool.resize((w * hh * 4) as usize * 2).ok(); }
@@ -2960,32 +2979,15 @@ impl App {
             // (the page as tall as what's on it, centred again when that changes)
             let content = netpage::height(&mut self.painter, &h.net_data, &h.net, netpage::W as f32 - 23.0);
             let want = cc::net_height(content);
-            // (fitted to what's on it once it's open, not part-way through opening: that started it over)
-            if want != h.p.size.1 && progress >= 0.999 {
-                let screen = self.bars.iter().find(|b| b.output == h.p.output).map(|b| b.wall.size).unwrap_or((0, 0));
-                h.p.size.1 = want;
-                h.p.configured = false;
-                if h.p.closing.is_none() && h.p.opened.elapsed() < Duration::from_millis(600) { h.reopen = true; }
-                h.p.layer.set_size(h.p.size.0, want);
-                if screen.0 > 0 { let (top, left) = hub_place(screen, (h.p.size.0, want), h.tab); h.p.layer.set_margin(top, 0, 0, left); }
-                h.p.layer.commit();
-                return;
-            }
+            // (fitted to what's on it once it's open (not part-way through opening): gliding there)
+            if want != h.ht.goal().round() as u32 && progress >= 0.999 && !closing { refit = Some(want); }
             h.net_hits.borrow_mut().clear();
         }
         if h.tab == 6 {
             // (with a song or without: the page's size; the cover's colour worked out once a cover)
             let want = cc::media_height(!self.media.title.is_empty());
-            if want != h.p.size.1 && progress >= 0.999 {
-                let screen = self.bars.iter().find(|b| b.output == h.p.output).map(|b| b.wall.size).unwrap_or((0, 0));
-                h.p.size.1 = want;
-                h.p.configured = false;
-                if h.p.closing.is_none() && h.p.opened.elapsed() < Duration::from_millis(600) { h.reopen = true; }
-                h.p.layer.set_size(h.p.size.0, want);
-                if screen.0 > 0 { let (top, left) = hub_place(screen, (h.p.size.0, want), h.tab); h.p.layer.set_margin(top, 0, 0, left); }
-                h.p.layer.commit();
-                return;
-            }
+            // (fitted to what's on it once it's open (not part-way through opening): gliding there)
+            if want != h.ht.goal().round() as u32 && progress >= 0.999 && !closing { refit = Some(want); }
             let art_key = self.media_art.as_ref().map(|a| a.0.clone()).unwrap_or_default();
             if h.mp_tone.as_ref().is_none_or(|t| t.0 != art_key) { h.mp_tone = Some((art_key, mediapage::tone(self.media_art.as_ref().map(|a| &a.1), self.painter.colors.accent))); }
             h.mp_hits.borrow_mut().clear();
@@ -3012,6 +3014,21 @@ impl App {
         let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
         h.motion.borrow_mut().instant = still_mode == draw::Still::Make;
         h.hits = cc::paint(&mut self.painter, canvas, w as u32, hh as u32, sc as f32, progress, &view);
+        if gh < h.p.size.1 {
+            // (gliding to another page's height: drawn its full height (its finish kept, nothing
+            // worked out again), then made that tall: its top as drawn, its own bottom edge (the
+            // rounded corners, the outline) moved up to there, set in the surface's middle)
+            let row = (w * 4) as usize;
+            let (full, ghp, oy) = (hh as usize, (gh as i32 * sc) as usize, (goy as i32 * sc) as usize);
+            let edge = ((48 * sc) as usize).min(ghp / 2);
+            let mut out = vec![0u8; canvas.len()];
+            out[oy * row..(oy + ghp - edge) * row].copy_from_slice(&canvas[..(ghp - edge) * row]);
+            out[(oy + ghp - edge) * row..(oy + ghp) * row].copy_from_slice(&canvas[(full - edge) * row..full * row]);
+            canvas.copy_from_slice(&out);
+            let cut = (gh as f32 - 48.0f32.min(gh as f32 / 2.0)).max(0.0);
+            h.hits = std::mem::take(&mut h.hits).into_iter().filter(|t| t.1 < cut).map(|t| (t.0, t.1 + goy as f32, t.2, t.3, t.4)).collect();
+        }
+
         h.motion.borrow_mut().instant = false;
         if still_mode == draw::Still::Make { let v = canvas.to_vec(); if !dynamic { draw::still_apply(&v, canvas, w as u32, hh as u32, progress_now, fade_a, h.p.anim, sc as f32); } else if !closing { canvas.fill(0); } h.p.still = Some(v); h.p.fade.reset(); } else { h.p.still = None; if still_mode == draw::Still::Paint { h.p.more = h.p.fade.present(canvas, w as usize, !h.motion.borrow().moving && h.tab != 0 && h.p.timing.0 > 0.0 && self.snap_at.elapsed() > Duration::from_millis(150), draw::fade_ms()); } }
         }
@@ -3052,6 +3069,17 @@ impl App {
                 }
             }
         }
+        // (the blur behind it: the panel's shape as drawn while it glides, all of it after)
+        if let Some(b) = &h.p.blur {
+            if gliding && progress >= 0.999 {
+                if let Ok(region) = Region::new(&self.compositor) {
+                    let r = draw::corner_now(h.p.blur_r as f32, h.p.size.0 as f32, gh as f32).round() as i32;
+                    for (x, y, ww, hh2) in hub::blur_rects(h.p.size.0 as i32, gh as i32, r) { region.add(x, goy as i32 + y, ww, hh2); }
+                    b.set_blur_region(Some(region.wl_region()));
+                    h.p.blur_state = 1;
+                }
+            } else if h.p.blur_state == 1 && progress >= 0.999 { let r = h.p.blur_r; set_blur(&mut h.p, &self.compositor, r); }
+        }
         let s = h.p.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, hh);
@@ -3061,6 +3089,11 @@ impl App {
         // (there: the menu's own surface has it now, the journey's goes)
         // (there: whole from now on, whatever its own clock says of an opening it didn't make)
         if dynamic && !closing && progress >= 1.0 { h.dynm = None; h.dyn_want = false; h.p.opened = Instant::now() - Duration::from_secs(120); }
+        if let Some(want) = refit {
+            let screen = self.bars.iter().find(|b| b.output == h.p.output).map(|b| b.wall.size).unwrap_or((0, 0));
+            let ww = h.p.size.0;
+            hub_resize(h, ww, want, screen, true);
+        }
     }
 
     /// lock, sleep, log out, restart, power off (the launcher's power list does them)
@@ -3238,11 +3271,11 @@ impl App {
         let ww = cc::width(t);
         if t == 4 { h.month = 0; }
         let screen = self.bars.iter().find(|b| b.output == h.p.output).map(|b| b.wall.size).unwrap_or((0, 0));
-        h.p.size = (ww, want);
-        h.p.configured = false;
-        h.p.layer.set_size(ww, want);
-        if screen.0 > 0 { let (top, left) = hub_place(screen, (ww, want), t); h.p.layer.set_margin(top, 0, 0, left); }
-        h.p.layer.commit();
+        // (as wide as it was: its height glides there; another width: at once)
+        let glide = ww == h.p.size.0;
+        hub_resize(h, ww, want, screen, glide);
+        // (the same surface: drawn now; a new size is drawn once it's that size)
+        if h.p.configured { self.draw_hub(); }
     }
 
     /// game mode on: performance power, Do not disturb, staying awake (what was there kept, also
@@ -8039,6 +8072,25 @@ fn set_blur(p: &mut Panel, compositor: &CompositorState, r: i32) {
 /// (draw::BLUR_FROM): a blur can't fade, so under a menu still faint it was a bright blurred box
 /// flashing up with nothing on it. Then at the animation's shape (`anim`, as the picture is,
 /// draw::anim_box), and the whole menu's once it's open
+/// the control center to `ww` × `want`: its height gliding there (the surface as tall as the
+/// taller meanwhile, the panel in its middle), or at once (another width, or nothing shown yet)
+fn hub_resize(h: &mut HubWin, ww: u32, want: u32, screen: (u32, u32), glide: bool) {
+    let glide = glide && draw::anim_speed() > 0.0 && h.p.configured && h.p.closing.is_none() && ww == h.p.size.0;
+    let tall = if glide {
+        let from = h.ht.now();
+        h.ht.go(want as f32, draw::ms(320.0), draw::STANDARD);
+        (from.ceil() as u32).max(want).max(h.p.size.1.min(from.ceil() as u32))
+    } else { h.ht = draw::Tween::at(want as f32); want };
+    if (ww, tall) == h.p.size { return; }
+    if glide && tall > h.p.size.1 { h.ht_wait = Some(h.ht.start()); }
+    h.p.size = (ww, tall);
+    h.p.configured = false;
+    if h.p.closing.is_none() && h.p.opened.elapsed() < Duration::from_millis(600) && !glide { h.reopen = true; }
+    h.p.layer.set_size(ww, tall);
+    if screen.0 > 0 { let (top, left) = hub_place(screen, (ww, tall), h.tab); h.p.layer.set_margin(top, 0, 0, left); }
+    h.p.layer.commit();
+}
+
 fn blur_follow(p: &mut Panel, compositor: &CompositorState, progress: f32, alpha: f32, anim: draw::Anim) {
     let Some(b) = &p.blur else { return };
     let t = progress.clamp(0.0, 1.0);
@@ -8188,6 +8240,7 @@ impl LayerShellHandler for App {
             if &h.p.layer == layer {
                 h.p.configured = true;
                 if std::mem::take(&mut h.reopen) { h.p.opened = Instant::now(); h.p.still = None; }
+                if let Some(from) = h.ht_wait.take() { let to = h.ht.goal(); h.ht = draw::Tween::at(from); h.ht.go(to, draw::ms(320.0), draw::STANDARD); }
                 set_blur(&mut h.p, &self.compositor, 16); self.draw_hub(); return;
             }
         }
