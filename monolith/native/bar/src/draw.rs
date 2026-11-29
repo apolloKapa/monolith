@@ -1092,7 +1092,7 @@ mod curve_test {
 }
 
 /// a scrolled list's place: where it's going (`to`) and where it's drawn (`now`), gliding there
-/// after a wheel's notch, at once after a touchpad (which follows the fingers exactly), as the
+/// after a wheel's notch (about a fifth of a second), at once after a touchpad (which follows the fingers exactly), as the
 /// shell's ui/SmoothWheel.qml
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Glide { pub to: f32, from: f32, at: Option<std::time::Instant>, secs: f32 }
@@ -1107,7 +1107,8 @@ impl Glide {
     pub fn by(&mut self, d: f32, glide: bool, lo: f32, hi: f32) { let to = (self.to + d).clamp(lo, hi.max(lo)); self.go(to, glide); }
     /// to `to`, gliding or at once
     pub fn go(&mut self, to: f32, glide: bool) {
-        if glide && anim_speed() > 0.0 { *self = Glide { to, from: self.now(), at: Some(std::time::Instant::now()), secs: ms(90.0).max(0.001) }; }
+        // (long enough that notch after notch runs on as one movement, not a step and a stop each)
+        if glide && anim_speed() > 0.0 { *self = Glide { to, from: self.now(), at: Some(std::time::Instant::now()), secs: ms(220.0).max(0.001) }; }
         else { *self = Glide { to, from: to, at: None, secs: 0.0 }; }
     }
 }
