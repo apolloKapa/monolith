@@ -2212,7 +2212,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             Ctl::Number { .. } => was_w.unwrap_or(300.0),
             Ctl::Choice(o) => was_w.unwrap_or(if seg { segmented_w(p, o, s) } else { 240.0 }),
             Ctl::DynChoice(_) => if r.key.starts_with("menuown:") { 196.0 } else { was_w.unwrap_or(240.0) },
-            Ctl::Field { .. } => was_w.unwrap_or(240.0) + if r.key == "general.avatar" { 50.0 } else { 0.0 },
+            Ctl::Field { .. } => was_w.unwrap_or(240.0) + if r.key == "general.avatar" { 50.0 + 46.0 } else { 0.0 },
             Ctl::FieldBtn { label, icon, .. } => 200.0 + 6.0 + button_w(p, label, icon, s),
             Ctl::Button { label, .. } => { let b = crate::prefs_order::btn(r.page, r.title); button_w(p, b.map_or(label, |b| b.2), b.map_or("", |b| b.3), s) }
             Ctl::Buttons(list) => list.iter().map(|b| button_w(p, b.label, b.icon, s)).sum::<f32>() + 6.0 * (list.len().max(1) - 1) as f32,
@@ -2522,7 +2522,19 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                 Ctl::Field { placeholder } | Ctl::FieldBtn { placeholder, .. } => {
                     let fw = if matches!(r.ctl, Ctl::FieldBtn { .. }) { 200.0 } else { ctl_w };
                     // (General → Your picture: the picture itself before the box)
-                    let (cx, fw) = if r.key == "general.avatar" { crate::pages::avatar(p, &mut pm, cx + 20.0, mid, 40.0, s); (cx + 50.0, fw - 50.0) } else { (cx, fw) };
+                    // (and a + after the box: an image chosen in the file dialog)
+                    let (cx, fw) = if r.key == "general.avatar" {
+                        crate::pages::avatar(p, &mut pm, cx + 20.0, mid, 40.0, s);
+                        let hit = Hit::Set("avatar:pick", "pick");
+                        let bx = cx + fw - 40.0;
+                        let k = st.motion.to(id("avpick", rid), (st.hover == Some(hit.clone())) as u8 as f32, 150.0, OUT_CUBIC);
+                        let dn = st.motion.to(id("avpickd", rid), (st.pressed == Some(hit.clone())) as u8 as f32, 160.0, OUT_CUBIC);
+                        let sz = 40.0 * (1.0 - 0.06 * dn);
+                        Painter::pill(&mut pm, (bx + (40.0 - sz) / 2.0) * s, (mid - sz / 2.0) * s, sz * s, sz * s, sz / 2.0 * s, lerp(highest, accent, k));
+                        crate::cc::glyph_f(p, &mut pm, "add", bx + 20.0, mid, 22.0, lerp(text, on_accent, k), s, false);
+                        hits.push((bx, mid - 20.0, 40.0, 40.0, hit));
+                        (cx + 50.0, fw - 50.0 - 46.0)
+                    } else { (cx, fw) };
                     let editing = st.editing.as_ref().filter(|(j, _)| *j == i).map(|(_, t)| t.clone());
                     let fk = st.motion.to(id("fld", rid), editing.is_some() as u8 as f32, 160.0, OUT_CUBIC);
                     boxed(&mut pm, cx, mid - 20.0, fw, 40.0, 10.0, container, ow + (2.0 - ow) * fk, lerp(oc, accent, fk), s);

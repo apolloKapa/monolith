@@ -914,6 +914,8 @@ struct App {
     brightness: Option<f32>,
     /// your picture (Settings → General), for your card
     avatar: Option<tiny_skia::Pixmap>,
+    /// the picture's setting it was read from (changed: read again)
+    avatar_src: String,
     /// your pinned apps (dock.pinned: id, icon)
     pinned: Vec<(String, String)>,
     hidden_screens: Vec<String>,
@@ -1224,6 +1226,7 @@ fn main() {
         net_done_tx,
         brightness: None,
         avatar: avatar(),
+        avatar_src: settings::get("general.avatar").as_str().unwrap_or("").to_string(),
         pinned: bar_settings().0,
         hidden_screens: bar_settings().1,
         island: { let i = island::on().then(island::Spec::load); desk::set_minis(i.as_ref().map(|s| s.height)); i },
@@ -1259,6 +1262,9 @@ fn main() {
     let _ = pages::REDRAW.set(page_tx);
     ev.handle().insert_source(page_rx, |e, _, app: &mut App| {
         if let channel::Event::Msg(()) = e {
+            // (your picture changed: the lock screen's and the user card's too)
+            let src = settings::get("general.avatar").as_str().unwrap_or("").to_string();
+            if src != app.avatar_src { app.avatar_src = src; app.avatar = avatar(); for w in &mut app.widgets { w.drawn.clear(); } app.draw_widgets(); }
             if let Some(w) = &mut app.settings_win { w.st.refresh(); }
             app.draw_settings();
             // (and once more a moment later: a frame asked for while one was on its way, or while the
@@ -5372,7 +5378,9 @@ impl App {
         let colours = matches!(&d, prefs::Do::Write(k, _) | prefs::Do::Unset(k) if k.starts_with("theme.") || k.starts_with("apps."));
         // (the bar's and the mini bars' settings: at once too, not on the next look a second later)
         let bar_now = matches!(&d, prefs::Do::Write(k, _) | prefs::Do::Unset(k) if k.starts_with("bar.") || k.starts_with("quick.") || k.starts_with("dock."));
+        let picture = matches!(&d, prefs::Do::Write(k, _) | prefs::Do::Unset(k) if *k == "general.avatar");
         self.settings_do_inner(d);
+        if picture { pages::redraw(); }
         if colours { self.makepal.request(); }
         if bar_now && self.lock.is_none() { self.island_settings(); for i in 0..self.bars.len() { self.draw_minis(i); } self.redraw_bars(); }
     }
@@ -5887,6 +5895,19 @@ impl App {
                 }
                 // (Updates & about: the version's card, the warning before Experimental features, cleaning up)
                 // (What's new: a change opened or closed, all of them shown or the newest few)
+                // (General → Your picture's +: an image chosen in the file dialog, on a thread)
+                if key == "avatar:pick" {
+                    std::thread::spawn(|| {
+                        let home = std::env::var("HOME").unwrap_or_default();
+                        let Ok(o) = std::process::Command::new("zenity").args(["--file-selection", "--title=Choose your picture", &format!("--filename={home}/Pictures/"), "--file-filter=Pictures | *.png *.jpg *.jpeg *.webp *.gif *.bmp *.svg"]).output() else {
+                            let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Couldn't open the file dialog", "Install zenity, or type the picture's path in the box"]).spawn();
+                            return;
+                        };
+                        let f = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                        if !f.is_empty() { settings::write("general.avatar", f.into()); pages::redraw(); }
+                    });
+                    return;
+                }
                 if key == "about:log" {
                     pages::log_toggle(value.as_str().unwrap_or(""));
                     self.draw_settings();
