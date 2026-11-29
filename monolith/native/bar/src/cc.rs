@@ -159,8 +159,44 @@ pub fn wavy(pm: &mut PixmapMut, x: f32, mid: f32, len: f32, to: f32, s: f32, col
     Painter::pill(pm, (x + hi - 3.0) * s, (mid - 12.0) * s, 6.0 * s, 24.0 * s, 3.0 * s, col);
 }
 
+thread_local! { static LAST_TAB: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) }; }
+
+/// a page of the control center coming in (0 → 1) after its tab is picked
+fn page_k(v: &View) -> (f32, bool) {
+    use crate::draw::{mid as id, OUT_CUBIC};
+    let mut mo = v.motion.borrow_mut();
+    let was = LAST_TAB.with(|c| c.replace(v.tab));
+    if was != v.tab && was != usize::MAX { mo.set(id("ccpg", 0), 0.0); }
+    let k = mo.to(id("ccpg", 0), 1.0, 340.0, OUT_CUBIC);
+    (k, k < 0.999)
+}
+
+/// the page drawn over `bg` (the panel as it was before the page) coming in: faint and a little
+/// low at first, rising into place (as the shell's pages did, each part rising in)
+fn page_in(pm: &mut PixmapMut, bg: &[u8], top: f32, s: f32, k: f32) {
+    if k >= 0.999 || bg.len() != pm.data_mut().len() { return; }
+    let w = pm.width() as usize;
+    let h = pm.height() as usize;
+    let row = w * 4;
+    let y0 = (top * s).max(0.0) as usize;
+    let off = ((1.0 - k) * 14.0 * s).round() as usize;
+    let a = (k.clamp(0.0, 1.0) * 256.0) as u32;
+    let d = pm.data_mut();
+    // (from the bottom up: each row takes the one `off` above it, not yet changed)
+    for y in (y0..h).rev() {
+        let o = y * row;
+        if y >= y0 + off {
+            let src = (y - off) * row;
+            for x in 0..row { let b = bg[o + x] as u32; let c = d[src + x] as u32; d[o + x] = ((b * (256 - a) + c * a) >> 8) as u8; }
+        } else {
+            d[o..o + row].copy_from_slice(&bg[o..o + row]);
+        }
+    }
+}
+
 pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progress: f32, v: &View) -> Vec<(f32, f32, f32, f32, Hit)> {
     canvas.fill(0);
+    let (pg_k, pg_moving) = if v.tab <= 4 { page_k(v) } else { (1.0, false) };
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
     let pm = &mut pm;
     let (wf, hf) = (w as f32 / s, h as f32 / s);
@@ -236,7 +272,9 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         return hits;
     }
     if gaming_page || v.tab == 4 {
+        let bg = if pg_moving { pm.data_mut().to_vec() } else { Vec::new() };
         if gaming_page { gaming(p, pm, y0 + NAV_Y, s, wf - 2.0 * PAD, v, &mut hits); } else { calendar(p, pm, y0 + NAV_Y, s, wf - 2.0 * PAD, v, &mut hits); }
+        page_in(pm, &bg, y0 + NAV_Y, s, pg_k);
         if progress < 0.999 {
             let k = (progress.clamp(0.0, 1.0) * 255.0) as u32;
             for b in pm.data_mut().iter_mut() { *b = (*b as u32 * k / 255) as u8; }
@@ -268,6 +306,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     use crate::draw::{lerp, mid as id, OUT_BACK, OUT_CUBIC, SPRING, STANDARD};
     let mo = &mut *v.motion.borrow_mut();
     mo.begin();
+    if pg_moving { mo.moving = true; }
     // (the picked tab's tile glides to where you pick, ui/IconTabs.qml)
     let gx = mo.to(id("cctab", 0), seg * v.tab.min(3) as f32, 380.0, STANDARD);
     Painter::pill(pm, (tx + 4.0 + gx) * s, (ty + 4.0) * s, seg * s, (th - 8.0) * s, 10.0 * s, selected);
@@ -284,9 +323,11 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         p.text_k(pm, label, (cx + 24.0) * s, mid * s, 13.0 * s, text, k);
         hits.push((tx + 4.0 + seg * i as f32, ty + 4.0, seg, th - 8.0, Hit::Tab(i)));
     }
-    // the other tabs
+    // the other tabs (the page: coming in over the panel as it is without it)
+    let bg = if pg_moving { pm.data_mut().to_vec() } else { Vec::new() };
     if v.tab == 1 || v.tab == 2 {
         if v.tab == 1 { overview(p, pm, y0 + BODY_Y, s, &v.extra, &mut hits); } else { monitor(p, pm, y0 + BODY_Y, s, &v.extra); }
+        page_in(pm, &bg, y0 + BODY_Y, s, pg_k);
         if progress < 0.999 {
             let k = (progress.clamp(0.0, 1.0) * 255.0) as u32;
             for b in pm.data_mut().iter_mut() { *b = (*b as u32 * k / 255) as u8; }
@@ -445,6 +486,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         }
         hits.push((x, py, pw, 64.0, Hit::Power(i)));
     }
+    page_in(pm, &bg, y0 + BODY_Y, s, pg_k);
     if progress < 0.999 {
         let k = (progress.clamp(0.0, 1.0) * 255.0) as u32;
         for b in pm.data_mut().iter_mut() { *b = (*b as u32 * k / 255) as u8; }
