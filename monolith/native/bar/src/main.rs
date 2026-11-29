@@ -424,6 +424,9 @@ struct HubWin {
     dyn_want: bool, dyn_from: Option<[f32; 4]>, dynm: Option<dynmenu::Dyn>,
     /// what moves by itself on it (draw::Motion), what's held under the pointer
     motion: std::cell::RefCell<draw::Motion>, pressed: Option<cc::Hit>,
+    /// made taller or shorter while it was still opening (the Network and Media pages fit what's on
+    /// them): its opening starts once it's that size, not part-way through
+    reopen: bool,
     p: Panel, hits: Vec<(f32, f32, f32, f32, cc::Hit)>, hover: Option<cc::Hit>, drag: Option<(usize, f32)>, last_set: Instant, uptime: String,
     /// its tab, and what the others show (read when they open; the pings every 3 s while Monitor shows)
     tab: usize, clips: Vec<String>, info: Vec<(String, String)>, disks: Vec<(String, u64, u64)>, pings: Vec<f32>, ping_feed: Arc<AtomicBool>,
@@ -753,6 +756,8 @@ struct App {
     appimg_win: Option<AppImgWin>,
     dock_pick: Option<DockPickWin>,
     whold: Option<WHold>,
+    /// what the Network page showed last (its next opening's height)
+    net_last: netpage::Data,
     /// General → Location: what's typed in its box, and what was last looked up
     city_typed: String, city_searched: String,
     /// drag and drop (an AppImage dropped on its window): the seat's data device, the drop being
@@ -1120,6 +1125,7 @@ fn main() {
         appimg_win: None,
         dock_pick: None,
         whold: None,
+        net_last: netpage::Data::default(),
         city_typed: String::new(), city_searched: String::new(),
         ddm: smithay_client_toolkit::data_device_manager::DataDeviceManagerState::bind(&globals, &qh).ok(),
         data_dev: None,
@@ -1244,7 +1250,11 @@ fn main() {
     }).expect("media page source");
     // the Network page's data, and a connection's end
     ev.handle().insert_source(net_rx, |e, _, app: &mut App| {
-        if let channel::Event::Msg(d) = e { if let Some(h) = &mut app.hub { if h.tab == 5 && h.net_data != d { h.net_data = d; app.draw_hub(); } } }
+        if let channel::Event::Msg(d) = e {
+            // (kept: the next opening is the right height from the start)
+            app.net_last = d.clone();
+            if let Some(h) = &mut app.hub { if h.tab == 5 && h.net_data != d { h.net_data = d; app.draw_hub(); } }
+        }
     }).expect("net source");
     ev.handle().insert_source(net_done_rx, |e, _, app: &mut App| {
         if let channel::Event::Msg((ssid, had_pw, was_saved, code, said)) = e { app.net_connected(ssid, had_pw, was_saved, code, said); }
@@ -2895,9 +2905,9 @@ impl App {
             p.layer.commit();
             p
         } else { self.make_panel(output, "monolith-native-hub", Layer::Top, Anchor::empty(), (cc::W, cc::H), (0, 0), KeyboardInteractivity::OnDemand) };
-        self.hub = Some(HubWin { dyn_want: draw::menu_dynamic() && draw::animations_on() && !self.by_key, dyn_from: None, dynm: None, motion: Default::default(), pressed: None, p, hits: Vec::new(), hover: None, drag: None, last_set: Instant::now() - Duration::from_secs(1), uptime: cc::uptime(),
+        self.hub = Some(HubWin { reopen: false, dyn_want: draw::menu_dynamic() && draw::animations_on() && !self.by_key, dyn_from: None, dynm: None, motion: Default::default(), pressed: None, p, hits: Vec::new(), hover: None, drag: None, last_set: Instant::now() - Duration::from_secs(1), uptime: cc::uptime(),
             tab: 0, clips: Vec::new(), info: Vec::new(), disks: Vec::new(), pings: Vec::new(), ping_feed: Arc::new(AtomicBool::new(false)), hold: None, hint: None, month: 0,
-            net: netpage::State::default(), net_data: netpage::Data::default(), net_feed: Arc::new(AtomicBool::new(false)), net_hits: std::cell::RefCell::new(Vec::new()), net_hover: None,
+            net: netpage::State::default(), net_data: self.net_last.clone(), net_feed: Arc::new(AtomicBool::new(false)), net_hits: std::cell::RefCell::new(Vec::new()), net_hover: None,
             mp_tab: 0, mp_player: mediapage::Player::default(), mp_sound: sound::Data::default(), mp_eq: mediapage::Eq::default(), mp_out_open: false, mp_feed: Arc::new(AtomicBool::new(false)),
             mp_hits: std::cell::RefCell::new(Vec::new()), mp_hover: None, mp_tone: None , wb_back: 0, wb_data: serde_json::Value::Null, wb_hits: Default::default(), wb_hover: None,
             tl: Default::default(), tl_notes: Vec::new(), tl_hover: None, tl_hits: Default::default() });
@@ -2950,10 +2960,12 @@ impl App {
             // (the page as tall as what's on it, centred again when that changes)
             let content = netpage::height(&mut self.painter, &h.net_data, &h.net, netpage::W as f32 - 23.0);
             let want = cc::net_height(content);
-            if want != h.p.size.1 {
+            // (fitted to what's on it once it's open, not part-way through opening: that started it over)
+            if want != h.p.size.1 && progress >= 0.999 {
                 let screen = self.bars.iter().find(|b| b.output == h.p.output).map(|b| b.wall.size).unwrap_or((0, 0));
                 h.p.size.1 = want;
                 h.p.configured = false;
+                if h.p.closing.is_none() && h.p.opened.elapsed() < Duration::from_millis(600) { h.reopen = true; }
                 h.p.layer.set_size(h.p.size.0, want);
                 if screen.0 > 0 { let (top, left) = hub_place(screen, (h.p.size.0, want), h.tab); h.p.layer.set_margin(top, 0, 0, left); }
                 h.p.layer.commit();
@@ -2964,10 +2976,11 @@ impl App {
         if h.tab == 6 {
             // (with a song or without: the page's size; the cover's colour worked out once a cover)
             let want = cc::media_height(!self.media.title.is_empty());
-            if want != h.p.size.1 {
+            if want != h.p.size.1 && progress >= 0.999 {
                 let screen = self.bars.iter().find(|b| b.output == h.p.output).map(|b| b.wall.size).unwrap_or((0, 0));
                 h.p.size.1 = want;
                 h.p.configured = false;
+                if h.p.closing.is_none() && h.p.opened.elapsed() < Duration::from_millis(600) { h.reopen = true; }
                 h.p.layer.set_size(h.p.size.0, want);
                 if screen.0 > 0 { let (top, left) = hub_place(screen, (h.p.size.0, want), h.tab); h.p.layer.set_margin(top, 0, 0, left); }
                 h.p.layer.commit();
@@ -3218,7 +3231,10 @@ impl App {
         }
         // (Wellbeing: the screen time as counted till now, the day before…)
         if t == 7 { h.wb_back = 0; h.wb_data = self.wellbeing.data().clone(); }
-        let want = match t { 5 => cc::net_height(200.0), 6 => cc::media_height(!self.media.title.is_empty()), _ => cc::height(t) };
+        // (the Network page as tall as what it showed last time: no growing while it opens)
+        if t == 5 && h.net_data == netpage::Data::default() { h.net_data = self.net_last.clone(); }
+        let net_h = netpage::height(&mut self.painter, &h.net_data, &h.net, netpage::W as f32 - 23.0);
+        let want = match t { 5 => cc::net_height(if h.net_data == netpage::Data::default() { 200.0 } else { net_h }), 6 => cc::media_height(!self.media.title.is_empty()), _ => cc::height(t) };
         let ww = cc::width(t);
         if t == 4 { h.month = 0; }
         let screen = self.bars.iter().find(|b| b.output == h.p.output).map(|b| b.wall.size).unwrap_or((0, 0));
@@ -8169,7 +8185,11 @@ impl LayerShellHandler for App {
         if let Some(h) = &mut self.hub {
             if &h.p.cover == layer { fill_cover(&mut h.p, &c); return; }
             if let Some(d) = h.dynm.as_mut().filter(|d| &d.layer == layer) { d.ready(); self.draw_hub(); return; }
-            if &h.p.layer == layer { h.p.configured = true; set_blur(&mut h.p, &self.compositor, 16); self.draw_hub(); return; }
+            if &h.p.layer == layer {
+                h.p.configured = true;
+                if std::mem::take(&mut h.reopen) { h.p.opened = Instant::now(); h.p.still = None; }
+                set_blur(&mut h.p, &self.compositor, 16); self.draw_hub(); return;
+            }
         }
         if let Some(l) = &mut self.launcher {
             if &l.p.cover == layer { fill_cover(&mut l.p, &c); return; }

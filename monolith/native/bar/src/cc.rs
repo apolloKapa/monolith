@@ -196,7 +196,7 @@ fn page_in(pm: &mut PixmapMut, bg: &[u8], top: f32, s: f32, k: f32) {
 
 pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progress: f32, v: &View) -> Vec<(f32, f32, f32, f32, Hit)> {
     canvas.fill(0);
-    let (pg_k, pg_moving) = if v.tab <= 4 { page_k(v) } else { (1.0, false) };
+    let (pg_k, pg_moving) = page_k(v);
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
     let pm = &mut pm;
     let (wf, hf) = (w as f32 / s, h as f32 / s);
@@ -225,8 +225,11 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     Painter::pill(pm, 19.0 * s, (y0 + 19.0) * s, 32.0 * s, 32.0 * s, 8.0 * s, accent);
     glyph_f(p, pm, pic, 35.0, y0 + 35.0, 20.0, on_accent, s, true);
     p.text_k(pm, name, 57.0 * s, (y0 + 35.0) * s, 18.0 * s, text, 0);
+    // (the other menus' pages come in the same way: over the panel and its title as they are without them)
+    let head_bg = if pg_moving && v.tab >= 5 { pm.data_mut().to_vec() } else { Vec::new() };
     if v.tab == 8 {
         if let Some((t, timer, notes, hov, th)) = &v.tools { *th.borrow_mut() = crate::toolspage::draw(p, pm, y0 + NAV_Y, s, wf, t, *timer, notes, *hov); }
+        page_in(pm, &head_bg, y0 + NAV_Y, s, pg_k);
         if progress < 0.999 {
             let k = (progress.clamp(0.0, 1.0) * 255.0) as u32;
             for b in pm.data_mut().iter_mut() { *b = (*b as u32 * k / 255) as u8; }
@@ -238,6 +241,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             let name = |id: &str| names.iter().find(|(k, _)| k.eq_ignore_ascii_case(id) || k.to_lowercase().ends_with(&format!(".{}", id.to_lowercase()))).map(|(_, n)| n.clone()).unwrap_or_else(|| id.to_string());
             *wh.borrow_mut() = crate::wellpage::draw(p, pm, y0 + NAV_Y, s, wf, d, *back, &name, *hov);
         }
+        page_in(pm, &head_bg, y0 + NAV_Y, s, pg_k);
         if progress < 0.999 {
             let k = (progress.clamp(0.0, 1.0) * 255.0) as u32;
             for b in pm.data_mut().iter_mut() { *b = (*b as u32 * k / 255) as u8; }
@@ -246,6 +250,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     }
     if v.tab == 6 {
         if let Some((mv, mh)) = &v.media { crate::mediapage::draw(p, pm, y0 + NAV_Y, s, (wf, hf), mv, &mut mh.borrow_mut()); }
+        page_in(pm, &head_bg, y0 + NAV_Y, s, pg_k);
         if progress < 0.999 {
             let k = (progress.clamp(0.0, 1.0) * 255.0) as u32;
             for b in pm.data_mut().iter_mut() { *b = (*b as u32 * k / 255) as u8; }
@@ -265,6 +270,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                 pm.draw_pixmap(0, 0, layer.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), mask.as_ref());
             }
         }
+        page_in(pm, &head_bg, y0 + NAV_Y, s, pg_k);
         if progress < 0.999 {
             let k = (progress.clamp(0.0, 1.0) * 255.0) as u32;
             for b in pm.data_mut().iter_mut() { *b = (*b as u32 * k / 255) as u8; }
