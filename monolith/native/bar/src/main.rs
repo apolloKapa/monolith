@@ -6366,7 +6366,7 @@ impl App {
             ("media", _) => format!("{:?}|{:?}|{:?}", self.media, w.hover, self.status.volume),
             ("wellbeing", _) => format!("{}", self.model.clock),
             ("user", _) => format!("user|{:?}|{}", w.hover, self.avatar.is_some()),
-            ("clock", "lumen") => format!("{hms:?} {}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_millis() / 8)),
+            ("clock", "lumen") => format!("{hms:?} {}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_millis() / 2)),
             ("greeting", _) => format!("{}|{}", hms.0, self.history.len()),
             _ => format!("{}|{date}", self.model.clock),
         };
@@ -8001,9 +8001,9 @@ impl App {
             // (the record at 60 frames a second at most: a quarter of a degree a frame is smooth,
             // and a 240 Hz screen would otherwise draw it four times as often for nothing)
             let w = &mut self.widgets[i];
-            // (the lumen clock's hand moves 20 pixels a second at its tip: 30 frames a second is
-            // under a pixel a frame, as the old shell drew it)
-            let gap = if w.spec.kind == "clock" { 32 } else { 15 };
+            // (the lumen clock's second hand: 30 frames a second stepped visibly on a 240 Hz
+            // screen. Up to ~165 now: every other frame at 240 Hz, evenly; every frame at 144 or 60)
+            let gap = if w.spec.kind == "clock" { 6 } else { 15 };
             if w.drawn_at.elapsed() < Duration::from_millis(gap) { let s = w.layer.wl_surface().clone(); s.frame(&self.qh, FrameCallbackData(s.clone())); s.commit(); return; }
             w.frame_asked = false;
             self.draw_widget(i);

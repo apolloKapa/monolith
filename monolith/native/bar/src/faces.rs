@@ -210,7 +210,8 @@ fn lighter(col: (u8, u8, u8), k: f32) -> (f32, f32, f32) {
 }
 
 struct LumenPx { i: u32, dist: f32, hour: u8, shape: f32, col: (f32, f32, f32) }
-struct LumenCache { key: String, inside: Vec<u8>, edge: Vec<LumenPx> }
+/// (spans: each row's run of the inside, as (first byte, last byte), copied whole)
+struct LumenCache { key: String, inside: Vec<u8>, spans: Vec<(usize, usize)>, edge: Vec<LumenPx> }
 thread_local! { static LUMEN: std::cell::RefCell<Option<LumenCache>> = const { std::cell::RefCell::new(None) }; }
 
 pub fn lumen(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, n: &Now) {
@@ -276,13 +277,21 @@ pub fn lumen(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, n: &Now) {
                     }
                 }
             }
-            *cache = Some(LumenCache { key: key.clone(), inside, edge });
+            // (each row's inside is one run from its first opaque pixel to its last: the disc)
+            let row = (pw * 4) as usize;
+            let spans = inside.chunks_exact(row).enumerate().filter_map(|(y, r)| {
+                let first = r.chunks_exact(4).position(|px| px[3] != 0)?;
+                let last = r.chunks_exact(4).rposition(|px| px[3] != 0)?;
+                Some((y * row + first * 4, y * row + last * 4 + 4))
+            }).collect();
+            *cache = Some(LumenCache { key: key.clone(), inside, spans, edge });
         }
         let Some(c) = cache.as_ref() else { return };
         let data = pm.data_mut();
         if c.inside.len() == data.len() {
-            // (laid over what's there: the inside is opaque or empty)
-            for (d, s) in data.chunks_exact_mut(4).zip(c.inside.chunks_exact(4)) { if s[3] != 0 { d.copy_from_slice(s); } }
+            // (laid over what's there: the inside is opaque, a run a row, copied whole (pixel by
+            // pixel it was most of a frame's time))
+            for &(a, b) in &c.spans { data[a..b].copy_from_slice(&c.inside[a..b]); }
         }
         for e in &c.edge {
             let r = base + swell * (0.28 + 0.72 * lit[e.hour as usize]) * e.shape;
