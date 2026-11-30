@@ -214,15 +214,25 @@ struct LumenPx { i: u32, dist: f32, hour: u8, shape: f32, col: (f32, f32, f32) }
 struct LumenCache { key: String, inside: Vec<u8>, spans: Vec<(usize, usize)>, edge: Vec<LumenPx> }
 thread_local! { static LUMEN: std::cell::RefCell<Option<LumenCache>> = const { std::cell::RefCell::new(None) }; }
 
+/// the second hand's second, with its part gone: `ss` the clock's second (from time(), which can
+/// still say the last second a few ms into the next), `now_s` and `part` the precise clock's. A
+/// second ahead is taken as the new one going on (before, the part was dropped then and the hand
+/// jumped back almost a whole second for a frame: a twitch every second or two)
+fn sweep_sec(ss: u32, now_s: u32, part: f32) -> f32 {
+    if now_s == ss { ss as f32 + part }
+    else if now_s == (ss + 1) % 60 { ss as f32 + 1.0 + part }
+    else { ss as f32 }
+}
+
 pub fn lumen(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, n: &Now) {
     let side = w.min(h);
     let (cx, cy) = (w / 2.0, h / 2.0);
     let (hh, mm, ss) = n.hms;
     // (the second hand sweeps: the part of the second gone, from the clock, when it's the same
     // second this was asked for; a test's fixed time has none)
-    let part = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()
-        .filter(|d| (d.as_secs() % 60) as u32 == ss && SWEEP.load(std::sync::atomic::Ordering::Relaxed)).map_or(0.0, |d| d.subsec_millis() as f32 / 1000.0);
-    let sec = ss as f32 + part;
+    let sec = if SWEEP.load(std::sync::atomic::Ordering::Relaxed) {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(ss as f32, |d| sweep_sec(ss, (d.as_secs() % 60) as u32, d.subsec_micros() as f32 / 1e6))
+    } else { ss as f32 };
     let hour_deg = (hh % 12) as f32 * 30.0 + mm as f32 / 2.0 + sec / 120.0;
     let minute_deg = mm as f32 * 6.0 + sec / 10.0;
     let second_deg = sec * 6.0;
@@ -975,6 +985,15 @@ fn record_layers(p: &mut Painter, n: &Now, disc_r: f32, has_art: bool) -> (Optio
 #[cfg(test)]
 mod bench {
     // cargo test --release record_frame -- --nocapture: what one frame of the turning record costs
+    #[test]
+    fn lumen_second_never_jumps_back() {
+        // (the clock still on second 41 while the precise clock is 2 ms into 42)
+        assert!((super::sweep_sec(41, 41, 0.998) - 41.998).abs() < 1e-3);
+        assert!((super::sweep_sec(41, 42, 0.002) - 42.002).abs() < 1e-3);
+        // (the minute's turn)
+        assert!((super::sweep_sec(59, 0, 0.003) - 60.003).abs() < 1e-3);
+        assert!((super::sweep_sec(10, 30, 0.5) - 10.0).abs() < 1e-3);
+    }
     #[test]
     fn record_frame() {
         let mut p = crate::draw::Painter::new();
