@@ -788,6 +788,8 @@ struct App {
     pace: std::collections::HashMap<wayland_client::backend::ObjectId, (Option<Instant>, bool, wl_surface::WlSurface)>,
     /// drawing for an animation's frame (never held)
     in_frame: bool,
+    /// this second's refresh waiting for the lumen clock's next frame (refresh)
+    refresh_wait: bool,
     /// each surface's last frame drawn for (the compositor's time): its other callbacks for that
     /// same frame skipped. A draw between frames asks for one more; each was drawn, so they piled up
     /// (the Network page went to 370 draws a second, over one a frame)
@@ -1151,6 +1153,7 @@ fn main() {
         alt_win: None,
         pace: Default::default(),
         in_frame: false,
+        refresh_wait: false,
         frame_seen: Default::default(),
         moving: None,
         move_last: None,
@@ -1744,6 +1747,15 @@ impl App {
     }
 
     fn refresh(&mut self) {
+        // (the lumen clock moving: this second's redraw of the bar and the rest waits for its next
+        // frame and comes right after it. Run at any moment, its 1.5 ms of drawing could hold the
+        // clock's frame past the screen's deadline: a dropped frame every second. Not when the
+        // clock hasn't drawn lately (off screen, covered: no frames come) or it waited once already)
+        if !self.refresh_wait && self.widgets.iter().any(|w| w.spec.face == "lumen" && w.frame_asked && w.drawn_at.elapsed() < Duration::from_millis(50)) {
+            self.refresh_wait = true;
+            return;
+        }
+        self.refresh_wait = false;
         if hypr::here() { let want = self.menus_open(); self.hypr_mouse.tick(want); }
         self.model.workspaces = self.niri.workspaces.clone();
         self.model.title = self.niri.focused_title();
@@ -6358,6 +6370,10 @@ impl App {
         let line = self.lyric_now();
         let Some(w) = self.widgets.get_mut(i) else { return };
         if !w.configured { return; }
+        // (drawn by its own frames already (the lumen clock, the turning record): a draw between
+        // them, the bar's once-a-second refresh, took a frame's place and the next one waited:
+        // the clock stuttered every second or two)
+        if !self.in_frame && w.frame_asked && live { return; }
         // (what it shows: nothing new, no drawing)
         let (hms, _, _) = stats::clock_parts();
         let key = match (w.spec.kind.as_str(), w.spec.face.as_str()) {
@@ -6366,7 +6382,7 @@ impl App {
             ("media", _) => format!("{:?}|{:?}|{:?}", self.media, w.hover, self.status.volume),
             ("wellbeing", _) => format!("{}", self.model.clock),
             ("user", _) => format!("user|{:?}|{}", w.hover, self.avatar.is_some()),
-            ("clock", "lumen") => format!("{hms:?} {}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_millis() / 2)),
+            ("clock", "lumen") => format!("{hms:?} {}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_micros() / 500)),
             ("greeting", _) => format!("{}|{}", hms.0, self.history.len()),
             _ => format!("{}|{date}", self.model.clock),
         };
@@ -7998,15 +8014,18 @@ impl App {
             self.draw_minis(i);
         }
         else if let Some(i) = self.widgets.iter().position(|w| w.layer.wl_surface() == surface) {
+            // (the lumen clock: drawn every frame, so it moves as evenly as the screen does.
+            // Skipping frames (asking for one and drawing nothing) made it lag: a frame asked for
+            // with nothing new isn't sent on time)
             // (the record at 60 frames a second at most: a quarter of a degree a frame is smooth,
             // and a 240 Hz screen would otherwise draw it four times as often for nothing)
             let w = &mut self.widgets[i];
-            // (the lumen clock's second hand: 30 frames a second stepped visibly on a 240 Hz
-            // screen. Up to ~165 now: every other frame at 240 Hz, evenly; every frame at 144 or 60)
-            let gap = if w.spec.kind == "clock" { 6 } else { 15 };
-            if w.drawn_at.elapsed() < Duration::from_millis(gap) { let s = w.layer.wl_surface().clone(); s.frame(&self.qh, FrameCallbackData(s.clone())); s.commit(); return; }
+            if w.spec.kind != "clock" && w.drawn_at.elapsed() < Duration::from_millis(15) { let s = w.layer.wl_surface().clone(); s.frame(&self.qh, FrameCallbackData(s.clone())); s.commit(); return; }
             w.frame_asked = false;
             self.draw_widget(i);
+            // (the second's refresh that waited for this frame: now, as if not in a frame (the
+            // bar's draws paced as usual, this clock not drawn twice))
+            if self.refresh_wait { self.in_frame = false; self.refresh(); self.in_frame = true; }
         }
     }
 
