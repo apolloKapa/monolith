@@ -104,7 +104,8 @@ native_build() {
 }
 
 # the step: the release's build, else a build here. Neither: a build already there is kept (an
-# older shell beats none), and it's said loudly
+# older shell beats none), and it's said loudly; none there at all: 1, and the installer stops
+# (install.sh runs this before it removes anything of the old shell)
 install_native() {
     local project_root="$1" version
     version="$(repo_version "$project_root")"
@@ -123,7 +124,7 @@ install_native() {
         command -v notify-send >/dev/null 2>&1 && notify-send -a Monolith -u critical "Monolith's shell wasn't updated" "This version's couldn't be downloaded or built; the one you had stays. monolith installer --update tries again" 2>/dev/null
         return 1
     fi
-    echo -e "  ${C_RED:-}shell:${RESET:-} couldn't download or build it: Monolith has no shell until it's installed (monolith installer --update tries again)"
-    command -v notify-send >/dev/null 2>&1 && notify-send -a Monolith -u critical "Monolith's shell couldn't be installed" "It couldn't be downloaded or built. monolith installer --update tries again" 2>/dev/null
+    # (none there yet: the installer stops before anything of the old shell is removed, and says so)
+    echo -e "  ${C_RED:-}shell:${RESET:-} couldn't download or build it"
     return 1
 }

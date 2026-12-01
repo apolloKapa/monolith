@@ -163,6 +163,19 @@ if [ "$OPT_REPLACE_SHELLS" = true ]; then
 fi
 
 step "Monolith shell"
+# the new shell first, while the one you have keeps running: nothing of the old one is removed
+# until the new one is in place. Before, the old shell's files went first, and when the download
+# and the build both failed (Gentoo without clang, or updating before the release's build was
+# uploaded) there was no shell at all, an empty screen
+if ! install_native "$PROJECT_ROOT" && [ ! -x "$NATIVE_BIN" ]; then
+    progress_end
+    declare -f tui_end >/dev/null && tui_end
+    printf '\n%s%sMonolith was not updated: its new shell could not be downloaded or built.%s\n' "$BOLD" "$C_RED" "$RESET"
+    printf 'The shell you have stays as it was. What went wrong is in %s\n' "${PROG_LOG:-the output above}"
+    printf 'Try again later with: monolith installer --update\n'
+    command -v notify-send >/dev/null 2>&1 && notify-send -a Monolith -u critical "Monolith wasn't updated" "Its new shell couldn't be downloaded or built; the one you have stays. monolith installer --update tries again" 2>/dev/null
+    exit 1
+fi
 SHELL_WAS_RUNNING=false
 # the shell (on older installs the Quickshell one, older still the classic one: stopped too, and the
 # program started in their place at the end)
@@ -178,7 +191,6 @@ fi
 pkill -f 'quickshell -p [^ ]*/shell/shell\.qml' 2>/dev/null || true
 command -v monolithd >/dev/null 2>&1 && monolithd stop >/dev/null 2>&1 || true
 deploy_shell "$PROJECT_ROOT"
-install_native "$PROJECT_ROOT" || true
 ensure_local_bin_path
 install_desktop_entry "$PROJECT_ROOT"
 deploy_dotfiles_extras "$PROJECT_ROOT"
