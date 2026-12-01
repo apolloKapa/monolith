@@ -517,12 +517,9 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
                             let tw = p.width_k(&pct, px, 3);
                             let tx = cx + (cw - tw) / 2.0;
                             p.text_k(pm, &pct, tx, mid, px, tone, 3);
-                            if let (Some(mut m), Some(r)) = (tiny_skia::Mask::new(pm.width(), pm.height()), tiny_skia::Rect::from_xywh(cx + 2.5 * s, mid - ch / 2.0 + 2.5 * s, fw, ch - 5.0 * s)) {
-                                m.fill_path(&tiny_skia::PathBuilder::from_rect(r), tiny_skia::FillRule::Winding, false, tiny_skia::Transform::identity());
-                                if let Some(mut layer) = Pixmap::new(pm.width(), pm.height()) {
-                                    p.text_k(&mut layer.as_mut(), &pct, tx, mid, px, frame, 3);
-                                    pm.draw_pixmap(0, 0, layer.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), Some(&m));
-                                }
+                            if let Some(mut layer) = Pixmap::new(pm.width(), pm.height()) {
+                                p.text_k(&mut layer.as_mut(), &pct, tx, mid, px, frame, 3);
+                                crate::draw::blit_clip(pm, &layer, cx + 2.5 * s, mid - ch / 2.0 + 2.5 * s, fw, ch - 5.0 * s);
                             }
                         } else if charging { p.text_k(pm, &icon("bolt").to_string(), cx + cw / 2.0 - 6.0 * s, mid, 12.0 * s, frame, 6); }
                     }

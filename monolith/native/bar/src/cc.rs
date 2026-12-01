@@ -272,11 +272,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             let ph = hf - (y0 + NAV_Y) - 10.0;
             if let Some(mut layer) = tiny_skia::Pixmap::new(pm.width(), pm.height()) {
                 crate::netpage::draw(p, &mut layer.as_mut(), y0 + NAV_Y, s, wf - 2.0 * PAD, d, st, nhov, &mut nh.borrow_mut(), true);
-                let mut mask = tiny_skia::Mask::new(pm.width(), pm.height());
-                if let (Some(m), Some(r)) = (&mut mask, tiny_skia::Rect::from_xywh(0.0, (y0 + NAV_Y) * s, pm.width() as f32, ph * s)) {
-                    m.fill_path(&PathBuilder::from_rect(r), tiny_skia::FillRule::Winding, false, Transform::identity());
-                }
-                pm.draw_pixmap(0, 0, layer.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), mask.as_ref());
+                crate::draw::blit_clip(pm, &layer, 0.0, (y0 + NAV_Y) * s, pm.width() as f32, ph * s);
             }
         }
         page_in(pm, &head_bg, y0 + NAV_Y, s, pg_k);
@@ -491,11 +487,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                 crate::draw::capped(crate::draw::theme_corner(56.0, 4.0) * s, || Painter::pill(&mut lm, fx * s, fy * s, fw * s, fh * s, 14.0 * s, danger));
                 glyph_f(p, &mut lm, ic, x + pw / 2.0, py + 24.0, 22.0, on_error, s, true);
                 centered(p, &mut lm, say, x + pw / 2.0, py + 46.0, 11.0, on_error, 5, s);
-                let mut mask = tiny_skia::Mask::new(pm.width(), pm.height());
-                if let (Some(m), Some(r)) = (&mut mask, tiny_skia::Rect::from_xywh(fx * s, fy * s, (fw * level).max(0.5) * s, fh * s)) {
-                    m.fill_path(&PathBuilder::from_rect(r), tiny_skia::FillRule::Winding, false, Transform::identity());
-                }
-                pm.draw_pixmap(0, 0, layer.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), mask.as_ref());
+                crate::draw::blit_clip(pm, &layer, fx * s, fy * s, (fw * level).max(0.5) * s, fh * s);
             }
         }
         hits.push((x, py, pw, 64.0, Hit::Power(i)));

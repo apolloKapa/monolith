@@ -845,6 +845,12 @@ pub fn still_apply(src: &[u8], dst: &mut [u8], w: u32, h: u32, progress: f32, al
 /// a premultiplied picture laid over at whole pixels, only inside `clip` (x0, y0, x1, y1) if given.
 /// tiny-skia's draw_pixmap costs 0.4 ms for a 280 px picture even unscaled, and more with a mask;
 /// this is a few hundredths
+/// `src` (the canvas's size) laid over `pm` only inside the box (x, y, w, h, pixels): what drawing
+/// it through a rectangle mask did, without the mask or tiny-skia's slow masked draw
+pub fn blit_clip(pm: &mut PixmapMut, src: &tiny_skia::Pixmap, x: f32, y: f32, w: f32, h: f32) {
+    blit_over(pm, src, 0, 0, Some((x.round() as i32, y.round() as i32, (x + w).round() as i32, (y + h).round() as i32)));
+}
+
 pub fn blit_over(pm: &mut PixmapMut, src: &tiny_skia::Pixmap, x: i32, y: i32, clip: Option<(i32, i32, i32, i32)>) {
     let (dw, dh) = (pm.width() as i32, pm.height() as i32);
     let (cx0, cy0, cx1, cy1) = clip.map_or((0, 0, dw, dh), |c| (c.0.max(0), c.1.max(0), c.2.min(dw), c.3.min(dh)));

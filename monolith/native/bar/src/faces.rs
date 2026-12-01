@@ -483,11 +483,7 @@ pub fn user(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now
                 let mut lm = layer.as_mut();
                 Painter::pill(&mut lm, bx * k, byy * k, bww * k, bhh * k, small * k, crate::draw::c(fillc.0, fillc.1, fillc.2, 255));
                 p.text(&mut lm, &icon(ic).to_string(), (x + bw / 2.0 - iw_ / 2.0) * k, (ry + 18.0) * k, iw_ * k, crate::draw::c(0x15, 0x16, 0x1a, 255), true);
-                let mut mask = tiny_skia::Mask::new(pm.width(), pm.height());
-                if let (Some(m), Some(r)) = (&mut mask, tiny_skia::Rect::from_xywh(bx * k, byy * k, (bww * level).max(0.5) * k, bhh * k)) {
-                    m.fill_path(&PathBuilder::from_rect(r), FillRule::Winding, false, Transform::identity());
-                }
-                pm.draw_pixmap(0, 0, layer.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), mask.as_ref());
+                crate::draw::blit_clip(pm, &layer, bx * k, byy * k, (bww * level).max(0.5) * k, bhh * k);
             }
         }
         if flash > 0.0 { Painter::pill(pm, bx * k, byy * k, bww * k, bhh * k, small * k, alpha(Color::WHITE, 0.6 * flash)); }

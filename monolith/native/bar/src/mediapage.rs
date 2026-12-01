@@ -410,11 +410,7 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
                         }
                         y += hh;
                     }
-                    let mut mask = tiny_skia::Mask::new(pm.width(), pm.height());
-                    if let (Some(m), Some(rc)) = (&mut mask, tiny_skia::Rect::from_xywh(0.0, by0 * s, pm.width() as f32, bh * s)) {
-                        m.fill_path(&tiny_skia::PathBuilder::from_rect(rc), tiny_skia::FillRule::Winding, false, Transform::identity());
-                    }
-                    pm.draw_pixmap(0, 0, layer.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), mask.as_ref());
+                    crate::draw::blit_clip(pm, &layer, 0.0, by0 * s, pm.width() as f32, bh * s);
                 }
             } else {
                 let loading = l.state == crate::lyrics::State::Loading;

@@ -315,11 +315,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             ry += rh + 6.0;
         }
     }
-    let mut mask = tiny_skia::Mask::new(w, h);
-    if let (Some(mk), Some(r)) = (&mut mask, tiny_skia::Rect::from_xywh(0.0, top * s, w as f32, (bottom - top).max(1.0) * s)) {
-        mk.fill_path(&tiny_skia::PathBuilder::from_rect(r), tiny_skia::FillRule::Winding, false, tiny_skia::Transform::identity());
-    }
-    pm.draw_pixmap(0, 0, layer.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), mask.as_ref());
+    crate::draw::blit_clip(&mut pm, &layer, 0.0, top * s, w as f32, (bottom - top).max(1.0) * s);
     st.max_scroll = (ry + scroll_now - bottom).max(0.0);
     if progress < 0.999 {
         let k = (progress.clamp(0.0, 1.0) * 255.0) as u32;
