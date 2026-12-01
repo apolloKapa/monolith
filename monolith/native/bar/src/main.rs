@@ -1751,7 +1751,7 @@ impl App {
         // frame and comes right after it. Run at any moment, its 1.5 ms of drawing could hold the
         // clock's frame past the screen's deadline: a dropped frame every second. Not when the
         // clock hasn't drawn lately (off screen, covered: no frames come) or it waited once already)
-        if !self.refresh_wait && self.widgets.iter().any(|w| w.spec.face == "lumen" && w.frame_asked && w.drawn_at.elapsed() < Duration::from_millis(50)) {
+        if !self.refresh_wait && self.widgets.iter().any(|w| matches!(w.spec.face.as_str(), "lumen" | "round") && w.frame_asked && w.drawn_at.elapsed() < Duration::from_millis(50)) {
             self.refresh_wait = true;
             return;
         }
@@ -6387,7 +6387,10 @@ impl App {
             _ => format!("{}|{date}", self.model.clock),
         };
         let key = format!("{key}|{}", self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default());
-        if key == w.drawn { return; }
+        // (the lyrics scrolling to the next line: drawn every frame until they're there)
+        let lyrics = w.spec.kind == "media" && matches!(w.spec.face.as_str(), "lyrics" | "simpleLyrics");
+        let scrolling = lyrics && faces::LYRIC_MOVING.load(std::sync::atomic::Ordering::Relaxed);
+        if key == w.drawn && !scrolling { return; }
         let sc = w.scale;
         let (pw, ph) = (w.spec.w as i32 * sc, w.spec.h as i32 * sc);
         if w.pool.is_none() { w.pool = SlotPool::new((pw * ph * 4) as usize * 2, &self.shm).ok(); }
@@ -6397,6 +6400,7 @@ impl App {
         let hold = self.whold.as_ref().filter(|h| h.wi == i).and_then(|h| h.now().map(|(l, f)| (h.id, l, f)));
         let ctx = widgets::Ctx { hold, media: &self.media, art: self.media_art.as_ref().map(|a| &a.1), hover: w.hover, notes: self.history.len(), volume: vol, avatar: self.avatar.as_ref(), lyrics: Some((&self.lyrics, line)), levels: &self.levels };
         w.buttons = widgets::paint(&mut self.painter, canvas, pw as u32, ph as u32, sc as f32, &w.spec, &ctx);
+        let live = live || (lyrics && faces::LYRIC_MOVING.load(std::sync::atomic::Ordering::Relaxed));
         let s = w.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, pw, ph);
@@ -8023,18 +8027,15 @@ impl App {
             self.draw_minis(i);
         }
         else if let Some(i) = self.widgets.iter().position(|w| w.layer.wl_surface() == surface) {
-            // (the lumen clock: drawn every frame, so it moves as evenly as the screen does.
-            // Skipping frames (asking for one and drawing nothing) made it lag: a frame asked for
-            // with nothing new isn't sent on time)
-            // (the record at 60 frames a second at most: a quarter of a degree a frame is smooth,
-            // and a 240 Hz screen would otherwise draw it four times as often for nothing)
+            // (the lumen clock and the turning record: drawn every frame, so they move as evenly as
+            // the screen does. Skipping frames (asking for one and drawing nothing) made them lag:
+            // a frame asked for with nothing new isn't sent on time)
             let w = &mut self.widgets[i];
-            if w.spec.kind != "clock" && w.drawn_at.elapsed() < Duration::from_millis(15) { let s = w.layer.wl_surface().clone(); s.frame(&self.qh, FrameCallbackData(s.clone())); s.commit(); return; }
             w.frame_asked = false;
             self.draw_widget(i);
             // (the second's refresh that waited for this frame: now, as if not in a frame (the
             // bar's draws paced as usual, this clock not drawn twice))
-            if self.refresh_wait { self.in_frame = false; self.refresh(); self.in_frame = true; }
+            if self.refresh_wait && matches!(self.widgets.get(i).map(|w| w.spec.face.as_str()), Some("lumen" | "round")) { self.in_frame = false; self.refresh(); self.in_frame = true; }
         }
     }
 

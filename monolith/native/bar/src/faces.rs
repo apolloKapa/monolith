@@ -831,6 +831,43 @@ fn wrap_words(p: &mut Painter, t: &str, px: f32, room: f32, k: u8) -> Vec<String
 /// the lines around the one playing (it on the accent, `lines` either side smaller and fainter),
 /// on a soft shadow; or "Looking for lyrics…" / "No lyrics for this song" and "Pick a lyrics file"
 #[allow(clippy::too_many_arguments)]
+/// `a` to `b` by `k` (0..1)
+fn mix_col(a: Color, b: Color, k: f32) -> Color {
+    let l = |x: f32, y: f32| x + (y - x) * k;
+    Color::from_rgba(l(a.red(), b.red()), l(a.green(), b.green()), l(a.blue(), b.blue()), l(a.alpha(), b.alpha())).unwrap_or(b)
+}
+
+/// the lyrics scrolling: where they're shown now (a line's index, between two while gliding), and
+/// whether they're still on their way (the widget is drawn every frame meanwhile)
+pub static LYRIC_MOVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+thread_local! {
+    /// (glided from, to, since)
+    static LYRIC_POS: std::cell::Cell<Option<(f32, usize, std::time::Instant)>> = const { std::cell::Cell::new(None) };
+}
+
+/// the line shown in the middle now, gliding to `cur` (the shell's "scroll" lyrics: 450 ms, eased);
+/// a jump of more than a few lines (a seek, another song) goes at once
+fn lyric_pos(cur: usize) -> f32 {
+    let now = std::time::Instant::now();
+    let dur = crate::draw::ms(450.0);
+    let at = |st: Option<(f32, usize, std::time::Instant)>| st.map_or(cur as f32, |(from, to, t0)| {
+        let k = if dur <= 0.0 { 1.0 } else { (t0.elapsed().as_secs_f32() / dur).min(1.0) };
+        let e = 1.0 - (1.0 - k).powi(3);
+        from + (to as f32 - from) * e
+    });
+    LYRIC_POS.with(|c| {
+        let st = c.get();
+        if st.is_none_or(|(_, to, _)| to != cur) {
+            let here = at(st);
+            c.set(Some(if st.is_none() || (here - cur as f32).abs() > 3.5 { (cur as f32, cur, now) } else { (here, cur, now) }));
+        }
+        let p = at(c.get());
+        let moving = c.get().is_some_and(|(_, _, t0)| dur > 0.0 && t0.elapsed().as_secs_f32() < dur);
+        LYRIC_MOVING.store(moving, std::sync::atomic::Ordering::Relaxed);
+        p
+    })
+}
+
 pub fn lyric_lines(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now, ly: Option<(&crate::lyrics::Lyrics, Option<usize>)>, align: &str, lines: usize) -> Buttons {
     let mut out = Vec::new();
     // (nothing playing: nothing, as the shell does)
@@ -867,11 +904,13 @@ pub fn lyric_lines(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, 
     let (l, cur) = ly.unwrap();
     let line_h = (size * 1.4).max(18.0);
     let gap = (size * 0.25).max(2.0);
-    let cur_i = cur.unwrap_or(0);
+    let cur_i = cur.unwrap_or(0).min(l.lines.len().saturating_sub(1));
+    // (where the lines are shown: gliding to the line playing)
+    let pos = lyric_pos(cur_i);
     let room = lw - 2.0 * side;
-    // each line's wrapped rows and height
-    let lo = cur_i.saturating_sub(lines + 1);
-    let hi = (cur_i + lines + 2).min(l.lines.len());
+    // each line's wrapped rows and height (the ones the glide passes too)
+    let lo = (pos.floor() as usize).min(cur_i).saturating_sub(lines + 1);
+    let hi = ((pos.ceil() as usize).max(cur_i) + lines + 2).min(l.lines.len());
     let rows: Vec<(usize, Vec<String>, f32)> = (lo..hi).map(|i| {
         // (a gap between lines: a note, drawn from the icon font below)
         let t = if l.lines[i].1.is_empty() { "\u{0}".to_string() } else { l.lines[i].1.clone() };
@@ -883,17 +922,22 @@ pub fn lyric_lines(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, 
     let mut y_of = std::collections::HashMap::new();
     let mut y = 0.0;
     for (i, _, hgt) in &rows { y_of.insert(*i, (y, *hgt)); y += hgt + gap; }
-    let (cy, ch) = y_of.get(&cur_i).copied().unwrap_or((0.0, line_h));
-    let shift = lh * 0.44 - (cy + ch / 2.0);
+    // (the middle between the two lines the glide is between)
+    let centre = |i: usize| y_of.get(&i).map(|(y, hh)| y + hh / 2.0);
+    let (f0, fr) = (pos.floor() as usize, pos.fract());
+    let mid = match (centre(f0), centre(f0 + 1)) { (Some(a), Some(b)) => a + (b - a) * fr, (Some(a), None) => a, _ => centre(cur_i).unwrap_or(line_h / 2.0) };
+    let shift = lh * 0.44 - mid;
     for (i, r, hgt) in &rows {
-        let dist = (*i as i64 - cur_i as i64).unsigned_abs() as usize;
-        if cur.is_some() && dist > lines { continue; }
-        let on = cur == Some(*i);
+        // (how far from the middle, in lines: size, brightness and colour follow it as it glides)
+        let d = (*i as f32 - pos).abs();
+        let fade = if cur.is_some() { (lines as f32 + 1.0 - d).clamp(0.0, 1.0) } else { 1.0 };
+        if fade <= 0.0 { continue; }
+        let on_k = (1.0 - d).clamp(0.0, 1.0);
         let (yy, _) = y_of[i];
         let top = yy + shift;
         if top + hgt < 0.0 || top > lh { continue; }
-        let sc = if on { 1.0 } else if dist == 1 { 0.88 } else { 0.8 };
-        let op = if on { 1.0 } else if dist == 1 { 0.7 } else { 0.7 * 0.55 };
+        let sc = if d <= 1.0 { 1.0 - 0.12 * d } else { (0.88 - 0.08 * (d - 1.0)).max(0.8) };
+        let op = fade * if d <= 1.0 { 1.0 - 0.3 * d } else { (0.7 - 0.315 * (d - 1.0)).max(0.385) };
         let px = size * sc;
         let row_h = size * 1.32;
         let block = r.len() as f32 * row_h * sc;
@@ -903,14 +947,14 @@ pub fn lyric_lines(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, 
                 let g = icon("music_note").to_string();
                 let gw = p.width_k(&g, px * s, 6) / s;
                 let x = match align { "center" => (lw - gw) / 2.0, "right" => lw - side - gw, _ => side };
-                p.text_k(pm, &g, x * s, (ry + row_h * sc / 2.0) * s, px * s, alpha(if on { accent } else { white }, op), 6);
+                p.text_k(pm, &g, x * s, (ry + row_h * sc / 2.0) * s, px * s, alpha(mix_col(white, accent, on_k), op), 6);
                 ry += row_h * sc;
                 continue;
             }
             let tw = p.width_k(line, px * s, 3) / s;
             let x = match align { "center" => (lw - tw) / 2.0, "right" => lw - side - tw, _ => side };
             let (a, _) = p.metrics(px * s, 3);
-            let col = alpha(if on { accent } else { white }, op);
+            let col = alpha(mix_col(white, accent, on_k), op);
             p.text_shadow(pm, line, x * s, ry * s + a, px * s, col, 3, 0.55 * op, 1.5 * s, 2.0 * s);
             ry += row_h * sc;
         }
