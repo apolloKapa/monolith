@@ -6893,7 +6893,8 @@ impl App {
                     launcher::paint_apps(&mut self.painter, &mut l.icons, canvas, w as u32, h as u32, sc as f32, progress, &view)
                 }
                 None => {
-                    let view = launcher::View { kind: l.kind, apps: &l.apps, results: &l.results, query: &l.query, sel: l.sel, top: l.top, hover: l.hover };
+                    if l.glide.to.floor() as usize != l.top { l.glide.go(l.top as f32, l.glide.to.floor() as usize + 1 >= l.top && l.top + 1 >= l.glide.to.floor() as usize); }
+                    let view = launcher::View { kind: l.kind, apps: &l.apps, results: &l.results, query: &l.query, sel: l.sel, top: l.top, top_f: l.glide.now(), hover: l.hover };
                     launcher::paint(&mut self.painter, &mut l.icons, canvas, w as u32, h as u32, sc as f32, progress, &view)
                 }
             },
@@ -9101,7 +9102,16 @@ impl PointerHandler for App {
                 }
                 PointerEventKind::Axis { vertical, .. } if on_launcher => {
                     if let Some(l) = &mut self.launcher {
-                        // (the app launcher: by pixels, gliding; the start menu and the other lists: a row a notch)
+                        // (the app launcher and the other lists: by pixels, gliding; the start menu: a row a notch)
+                        if l.start.is_none() && l.lay.is_none() {
+                            let max_top = l.results.len().saturating_sub(launcher::ROWS);
+                            let (d, notch) = draw::wheel_px(&vertical);
+                            if l.glide.to.floor() as usize != l.top { l.glide.go(l.top as f32, false); }
+                            l.glide.by(d / launcher::ROW, notch, 0.0, max_top as f32);
+                            l.top = l.glide.to.floor() as usize;
+                            self.draw_launcher();
+                            continue;
+                        }
                         if let (None, Some(y)) = (&l.start, &l.lay) {
                             let grid = y.grid && l.query.trim().is_empty();
                             let max_top = if grid { l.results.len().div_ceil(y.cols).saturating_sub(y.grid_rows()) } else { l.results.len().saturating_sub(y.list_rows()) };

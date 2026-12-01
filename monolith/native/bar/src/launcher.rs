@@ -11,7 +11,7 @@ use crate::draw::{c, Painter};
 
 pub const W: u32 = 560;
 pub const ROWS: usize = 8;
-const ROW: f32 = 50.0;
+pub const ROW: f32 = 50.0;
 const FIELD: f32 = 50.0;
 const PAD: f32 = 12.0;
 pub const H: u32 = (PAD * 2.0 + FIELD + 8.0 + ROW * ROWS as f32) as u32;
@@ -327,6 +327,8 @@ pub struct View<'a> {
     pub query: &'a str,
     pub sel: usize,
     pub top: usize,
+    /// the first row as drawn: `top` gliding (a fraction: part of a row scrolled away)
+    pub top_f: f32,
     pub hover: Option<usize>,
 }
 
@@ -357,45 +359,57 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
     let cw = p.width(&count, 12.0 * s);
     p.text(&mut pm, &count, fx + fw - cw - 16.0 * s, mid, 12.0 * s, dim, false);
 
-    // the results
+    // the results: on a layer cut to the list's room, shifted by the part of a row scrolled away
+    // (it glides: a wheel notch moved a whole row at once before)
     let mut rows = Vec::new();
     let y0 = fy + FIELD * s + 8.0 * s;
-    for (k, &i) in v.results.iter().skip(v.top).take(ROWS).enumerate() {
+    let room_h = ROWS as f32 * ROW * s;
+    let top_i = v.top_f.max(0.0).floor() as usize;
+    let frac = v.top_f.max(0.0) - top_i as f32;
+    let Some(mut layer) = tiny_skia::Pixmap::new(w, h) else { return rows };
+    {
+    let mut lm = layer.as_mut();
+    let pm = &mut lm;
+    for (k, &i) in v.results.iter().skip(top_i).take(ROWS + 1).enumerate() {
         let e = &v.apps[i];
-        let ry = y0 + k as f32 * ROW * s;
-        let at = v.top + k;
-        if at == v.sel { Painter::pill(&mut pm, fx, ry, fw, (ROW - 4.0) * s, 15.0 * s, p.colors.softer); }
-        else if v.hover == Some(at) { Painter::pill(&mut pm, fx, ry, fw, (ROW - 4.0) * s, 15.0 * s, p.colors.soft); }
+        let ry = y0 + (k as f32 - frac) * ROW * s;
+        let at = top_i + k;
+        if at == v.sel { Painter::pill(pm, fx, ry, fw, (ROW - 4.0) * s, 15.0 * s, p.colors.softer); }
+        else if v.hover == Some(at) { Painter::pill(pm, fx, ry, fw, (ROW - 4.0) * s, 15.0 * s, p.colors.soft); }
         let rm = ry + (ROW - 4.0) * s / 2.0;
         // its glyph (an emoji, an icon on a tile), its app icon, else a tile with its first letter
         let isz = (34.0 * s).round() as u32;
         if let Some((g, k)) = &e.glyph {
-            if *k == 1 { Painter::pill(&mut pm, fx + 10.0 * s, rm - 17.0 * s, 34.0 * s, 34.0 * s, 12.0 * s, p.colors.soft); }
+            if *k == 1 { Painter::pill(pm, fx + 10.0 * s, rm - 17.0 * s, 34.0 * s, 34.0 * s, 12.0 * s, p.colors.soft); }
             let gx = fx + 27.0 * s - if *k == 2 { 13.0 } else { 11.0 } * s;
             // (an emoji joined from several, "heart on fire": its first, the renderer joins none)
             let g: String = if *k == 2 { g.chars().take(1).collect() } else { g.clone() };
-            p.text_k(&mut pm, &g, gx, rm, if *k == 2 { 24.0 } else { 20.0 } * s, text, *k);
+            p.text_k(pm, &g, gx, rm, if *k == 2 { 24.0 } else { 20.0 } * s, text, *k);
         } else if let Some(ic) = (!e.icon.is_empty()).then(|| icons.get(&e.icon, isz)).flatten() {
-            crate::draw::blit_over(&mut pm, ic, (fx + 10.0 * s) as i32, (rm - 17.0 * s) as i32, None);
+            crate::draw::blit_over(pm, ic, (fx + 10.0 * s) as i32, (rm - 17.0 * s) as i32, None);
         } else {
-            Painter::pill(&mut pm, fx + 10.0 * s, rm - 17.0 * s, 34.0 * s, 34.0 * s, 12.0 * s, tint(&e.name));
+            Painter::pill(pm, fx + 10.0 * s, rm - 17.0 * s, 34.0 * s, 34.0 * s, 12.0 * s, tint(&e.name));
             let letter: String = e.name.chars().next().map(|ch| ch.to_uppercase().collect()).unwrap_or_default();
             let lw = p.width(&letter, 15.0 * s);
-            p.text(&mut pm, &letter, fx + 27.0 * s - lw / 2.0, rm, 15.0 * s, ink, false);
+            p.text(pm, &letter, fx + 27.0 * s - lw / 2.0, rm, 15.0 * s, ink, false);
         }
         let room = fw - 70.0 * s;
         let cut = |p: &mut Painter, t: &str, px: f32| { let mut t = t.to_string(); while p.width(&t, px) > room && t.chars().count() > 2 { t.pop(); t.pop(); t.push('…'); } t };
         if e.sub.is_empty() {
             let n = cut(p, &e.name, 14.0 * s);
-            p.text(&mut pm, &n, fx + 56.0 * s, rm, 14.0 * s, text, false);
+            p.text(pm, &n, fx + 56.0 * s, rm, 14.0 * s, text, false);
         } else {
             let n = cut(p, &e.name, 14.0 * s);
-            p.text(&mut pm, &n, fx + 56.0 * s, rm - 8.0 * s, 14.0 * s, text, false);
+            p.text(pm, &n, fx + 56.0 * s, rm - 8.0 * s, 14.0 * s, text, false);
             let sb = cut(p, &e.sub, 12.0 * s);
-            p.text(&mut pm, &sb, fx + 56.0 * s, rm + 10.0 * s, 12.0 * s, dim, false);
+            p.text(pm, &sb, fx + 56.0 * s, rm + 10.0 * s, 12.0 * s, dim, false);
         }
-        rows.push((fx / s, ry / s, fw / s, ROW - 4.0, at));
+        // (only what shows can be pressed)
+        let (vy0, vy1) = (ry.max(y0), (ry + (ROW - 4.0) * s).min(y0 + room_h));
+        if vy1 > vy0 + 4.0 * s { rows.push((fx / s, vy0 / s, fw / s, (vy1 - vy0) / s, at)); }
     }
+    }
+    crate::draw::blit_clip(&mut pm, &layer, 0.0, y0, w as f32, room_h);
     if v.results.is_empty() {
         let none = if v.apps.is_empty() && v.kind == Kind::Clipboard { "Nothing copied yet" } else { "Nothing matches that" };
         p.text(&mut pm, none, fx + 14.0 * s, y0 + 24.0 * s, 13.5 * s, dim, false);
