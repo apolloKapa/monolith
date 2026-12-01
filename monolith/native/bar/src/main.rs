@@ -6846,6 +6846,23 @@ impl App {
         let icons = icons::Icons::new(&self.painter.colors.text_hex);
         let base = apps.len();
         self.launcher = Some(LauncherWin { p, kind, icons, apps, results, query: String::new(), sel: 0, top: 0, glide: draw::Glide::default(), ptr: None, hover: None, rows: Vec::new(), start, lay, base, emojis: None, keyed: false });
+        // (the apps' icons loaded a few at a time while it's open, 2 ms each 8 ms: scrolled to rows
+        // not shown yet, their icons were read and drawn then, a 7-20 ms frame)
+        if kind == launcher::Kind::Apps {
+            let opened = self.launcher.as_ref().map(|l| l.p.opened);
+            let mut next = 0usize;
+            let _ = self.handle.insert_source(calloop::timer::Timer::from_duration(Duration::from_millis(120)), move |_, _, app: &mut App| {
+                let Some(l) = app.launcher.as_mut().filter(|l| Some(l.p.opened) == opened && l.p.closing.is_none()) else { return calloop::timer::TimeoutAction::Drop };
+                let px = (40.0 * l.p.scale as f32).round() as u32;
+                let t0 = Instant::now();
+                while next < l.apps.len() && t0.elapsed() < Duration::from_millis(2) {
+                    let icon = l.apps[next].icon.clone();
+                    if !icon.is_empty() { let _ = l.icons.get(&icon, px); }
+                    next += 1;
+                }
+                if next < l.apps.len() { calloop::timer::TimeoutAction::ToDuration(Duration::from_millis(8)) } else { calloop::timer::TimeoutAction::Drop }
+            });
+        }
     }
 
     fn close_launcher(&mut self) {
@@ -6882,7 +6899,8 @@ impl App {
         let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
         l.rows = match &l.start {
             Some(st) => {
-                let view = startmenu::View { st, apps: &l.apps, results: &l.results, query: &l.query, sel: l.sel, top: l.top, hover: l.hover, avatar: self.avatar.as_ref() };
+                if l.glide.to.floor() as usize != l.top { l.glide.go(l.top as f32, l.glide.to.floor() as usize + 1 >= l.top && l.top + 1 >= l.glide.to.floor() as usize); }
+                let view = startmenu::View { st, apps: &l.apps, results: &l.results, query: &l.query, sel: l.sel, top: l.top, top_f: l.glide.now(), hover: l.hover, avatar: self.avatar.as_ref() };
                 startmenu::paint(&mut self.painter, &mut l.icons, canvas, w as u32, h as u32, sc as f32, progress, &view)
             }
             None => match &l.lay {
@@ -9102,7 +9120,16 @@ impl PointerHandler for App {
                 }
                 PointerEventKind::Axis { vertical, .. } if on_launcher => {
                     if let Some(l) = &mut self.launcher {
-                        // (the app launcher and the other lists: by pixels, gliding; the start menu: a row a notch)
+                        // (the app launcher, the start menu and the other lists: by pixels, gliding)
+                        if let Some(st) = &l.start {
+                            let (max_top, row) = if l.query.is_empty() { (st.grid_rows().saturating_sub(st.rows_shown().saturating_sub(1)), startmenu::GRID_ROW) } else { (l.results.len().saturating_sub(st.list_rows()), startmenu::LIST_ROW) };
+                            let (d, notch) = draw::wheel_px(&vertical);
+                            if l.glide.to.floor() as usize != l.top { l.glide.go(l.top as f32, false); }
+                            l.glide.by(d / row, notch, 0.0, max_top as f32);
+                            l.top = l.glide.to.floor() as usize;
+                            self.draw_launcher();
+                            continue;
+                        }
                         if l.start.is_none() && l.lay.is_none() {
                             let max_top = l.results.len().saturating_sub(launcher::ROWS);
                             let (d, notch) = draw::wheel_px(&vertical);

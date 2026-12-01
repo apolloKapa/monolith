@@ -14,8 +14,8 @@ pub const PAD: f32 = 11.0;
 const FIELD_H: f32 = 45.0;
 const RAIL: f32 = 56.0;
 const FAV_CELL: f32 = 88.0;
-const GRID_ROW: f32 = 92.0;
-const LIST_ROW: f32 = 52.0;
+pub const GRID_ROW: f32 = 92.0;
+pub const LIST_ROW: f32 = 52.0;
 /// rail buttons in the rows' index (past every app)
 pub const RAIL_BASE: usize = 1_000_000;
 pub const RAIL_BUTTONS: [(&str, &str); 5] = [("folder_open", "Files"), ("wallpaper", "Wallpaper"), ("widgets", "Widgets"), ("settings", "Settings"), ("power_settings_new", "Power")];
@@ -79,6 +79,8 @@ pub struct View<'a> {
     pub query: &'a str,
     pub sel: usize,
     pub top: usize,
+    /// the first row as drawn: `top` gliding (a fraction: part of a row scrolled away)
+    pub top_f: f32,
     pub hover: Option<usize>,
     pub avatar: Option<&'a tiny_skia::Pixmap>,
 }
@@ -180,18 +182,21 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
     let gx = px0 + RAIL + st.fav_w() + 8.0;
     let gw = wf - PAD - gx;
     // (the grid and list cut at the page's edges)
+    // (scrolled by pixels and gliding: rows start part-way, the layer below cuts them)
     let mut page = Vec::new();
+    let top_i = v.top_f.max(0.0).floor() as usize;
+    let frac = v.top_f.max(0.0) - top_i as f32;
     if v.query.is_empty() {
         let cell = gw / st.cols as f32;
-        for (k, &i) in st.grid.iter().enumerate().skip(v.top * st.cols) {
-            let (c, r) = (k % st.cols, k / st.cols - v.top);
-            let (x, y) = (gx + c as f32 * cell, py + r as f32 * GRID_ROW);
+        for (k, &i) in st.grid.iter().enumerate().skip(top_i * st.cols) {
+            let (c, r) = (k % st.cols, k / st.cols - top_i);
+            let (x, y) = (gx + c as f32 * cell, py + (r as f32 - frac) * GRID_ROW);
             if y > clip.1 { break; }
             page.push((x, y, cell - 4.0, 88.0, i));
         }
     } else {
-        for (k, &i) in v.results.iter().enumerate().skip(v.top).take(st.list_rows()) {
-            let y = py + (k - v.top) as f32 * LIST_ROW;
+        for (k, &i) in v.results.iter().enumerate().skip(top_i).take(st.list_rows() + 1) {
+            let y = py + (k as f32 - top_i as f32 - frac) * LIST_ROW;
             page.push((gx, y, gw, LIST_ROW, i));
         }
     }
@@ -203,7 +208,7 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
             if v.query.is_empty() {
                 tile(p, icons, &mut lm, &v.apps[i], x, y, tw, th, s, v.hover == Some(i), clip);
             } else {
-                let at = v.top + k;
+                let at = top_i + k;
                 if at == v.sel { Painter::pill(&mut lm, x * s, y * s, tw * s, th * s, 10.0 * s, p.colors.m("secondary_container", (79, 79, 79), 1.0)); }
                 else if v.hover == Some(i) { Painter::pill(&mut lm, x * s, y * s, tw * s, th * s, 10.0 * s, high); }
                 let e = &v.apps[i];
@@ -231,7 +236,11 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
         let clip = ((gx * s).round() as i32, (py * s).round() as i32, ((gx + gw) * s).round() as i32, ((py + ph) * s).round() as i32);
         crate::draw::blit_over(&mut pm, &layer, 0, 0, Some(clip));
     }
-    for r in page { if r.1 + r.3 > clip.0 && r.1 < clip.1 { out.push(r); } }
+    // (only what shows can be pressed: a row cut at the page's edges, its part inside)
+    for r in page {
+        let (y0, y1) = (r.1.max(py), (r.1 + r.3).min(py + ph));
+        if y1 > y0 + 4.0 { out.push((r.0, y0, r.2, y1 - y0, r.4)); }
+    }
     if progress < 0.999 {
         let k = (progress.clamp(0.0, 1.0) * 255.0) as u32;
         for b in pm.data_mut().iter_mut() { *b = (*b as u32 * k / 255) as u8; }
