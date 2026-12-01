@@ -460,8 +460,11 @@ struct CapSurf { name: String, layer: LayerSurface, pool: Option<SlotPool>, size
     base: Option<capture::Base>, drawn: String }
 
 /// arranging the widgets: a full-screen surface on every monitor
-struct WEditWin { e: widedit::Edit, surfs: Vec<WSurf> }
-struct WSurf { name: String, layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32), scale: i32, configured: bool, hits: Vec<(f32, f32, f32, f32, widedit::Hit)> }
+/// (last: the screen the pointer was last on, drawn again with the one it's on now: a widget
+/// dragged across leaves the one and arrives on the other)
+struct WEditWin { e: widedit::Edit, surfs: Vec<WSurf>, last: String }
+/// (dirty: something on it changed; drawn once its screen shows a frame, one draw a frame)
+struct WSurf { name: String, layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32), scale: i32, configured: bool, hits: Vec<(f32, f32, f32, f32, widedit::Hit)>, dirty: bool }
 
 /// a workspace switch's effect playing on a screen (wsfx.rs)
 /// shutting down, restarting, logging out, going to sleep: the goodbye that plays first (goodbye.rs)
@@ -4284,21 +4287,34 @@ impl App {
             layer.set_exclusive_zone(-1);
             layer.set_keyboard_interactivity(if b.name == focused { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None });
             layer.commit();
-            surfs.push(WSurf { name: b.name.clone(), layer, pool: None, size: (0, 0), scale: b.scale, configured: false, hits: Vec::new() });
+            surfs.push(WSurf { name: b.name.clone(), layer, pool: None, size: (0, 0), scale: b.scale, configured: false, hits: Vec::new(), dirty: true });
         }
-        self.widedit = Some(WEditWin { e: widedit::Edit::new(screens, focused, lock), surfs });
+        self.widedit = Some(WEditWin { e: widedit::Edit::new(screens, focused, lock), surfs, last: String::new() });
         // (the desktop's own widgets away meanwhile: the editor draws the ones being arranged)
         self.widget_specs.clear();
         self.place_widgets();
     }
 
+    /// the screens whose editor changed (None: all of them), drawn
+    fn widedit_dirty(&mut self, names: Option<&[&str]>) {
+        let Some(we) = &mut self.widedit else { return };
+        for sf in &mut we.surfs { if names.is_none_or(|n| n.contains(&sf.name.as_str())) { sf.dirty = true; } }
+        self.draw_widedit();
+    }
+
+    /// the editor's screens that changed, each at most once a frame. Every pointer move drew every
+    /// screen in full (4-14 ms each): a fast mouse asked for many a frame, and dragging lagged
     fn draw_widedit(&mut self) {
         let _prof = prof::Span::new("draw_widedit");
+        let ready: Vec<wl_surface::WlSurface> = self.widedit.as_ref().map(|we| we.surfs.iter().filter(|sf| sf.dirty && sf.configured && sf.size.0 > 0).map(|sf| sf.layer.wl_surface().clone()).collect()).unwrap_or_default();
+        let go: Vec<wl_surface::WlSurface> = ready.into_iter().filter(|s| !self.hold(s)).collect();
+        if go.is_empty() { return; }
         let Some(we) = &mut self.widedit else { return };
         let vol = self.status.volume.map(|(v, m)| if m { 0.0 } else { v }).unwrap_or(0.0);
         let ctx = widgets::Ctx { media: &self.media, art: self.media_art.as_ref().map(|a| &a.1), hover: None, notes: self.history.len(), volume: vol, avatar: self.avatar.as_ref(), lyrics: None, levels: &[], hold: None };
         for sf in &mut we.surfs {
-            if !sf.configured || sf.size.0 == 0 { continue; }
+            if !go.contains(sf.layer.wl_surface()) { continue; }
+            sf.dirty = false;
             let (w, h) = (sf.size.0 as i32 * sf.scale, sf.size.1 as i32 * sf.scale);
             if sf.pool.is_none() { sf.pool = SlotPool::new((w * h * 4) as usize * 2, &self.shm).ok(); }
             let Some(pool) = &mut sf.pool else { continue };
@@ -4335,7 +4351,9 @@ impl App {
             PointerEventKind::Release { button: 0x110, .. } => we.e.release(),
             _ => return,
         }
-        self.draw_widedit();
+        // (this screen, and the one the pointer was on before when that's another)
+        let last = std::mem::replace(&mut we.last, name.clone());
+        self.widedit_dirty(Some(&[name.as_str(), last.as_str()]));
     }
 
     fn widedit_key(&mut self, e: &KeyEvent) {
@@ -4345,7 +4363,7 @@ impl App {
             Keysym::Delete | Keysym::BackSpace => {
                 let Some(we) = &mut self.widedit else { return };
                 if let Some(i) = we.e.selected { we.e.press("", Some(widedit::Hit::Remove(i)), 0.0, 0.0); }
-                self.draw_widedit();
+                self.widedit_dirty(None);
             }
             _ => {}
         }
@@ -8005,6 +8023,7 @@ impl App {
         else if self.capture.as_ref().is_some_and(|c| c.surfs.iter().any(|f| f.layer.wl_surface() == surface)) { self.draw_capture(); }
         else if self.shot_prev.as_ref().is_some_and(|w| w.layer.wl_surface() == surface) { self.draw_shot(); }
         else if self.editor.as_ref().is_some_and(|w| w.win.wl_surface() == surface) { self.draw_editor(); }
+        else if self.widedit.as_ref().is_some_and(|we| we.surfs.iter().any(|sf| sf.layer.wl_surface() == surface)) { self.draw_widedit(); }
         else if let Some(i) = self.bars.iter().position(|b| b.layer.wl_surface() == surface) {
             // (arranging with nothing sliding: the wiggle alone, 30 frames a second is plenty)
             let was = std::mem::take(&mut self.bars[i].frame_asked);
@@ -8311,7 +8330,7 @@ impl LayerShellHandler for App {
         if let Some(a) = self.ws_anims.iter_mut().find(|a| &a.layer == layer) { a.size = c.new_size; a.configured = true; self.draw_ws(); return; }
         if let Some(sf) = self.bye.as_mut().and_then(|b| b.surfs.iter_mut().find(|sf| &sf.layer == layer)) { sf.size = c.new_size; sf.configured = true; self.draw_goodbye(); return; }
         if let Some(we) = &mut self.widedit {
-            if let Some(sf) = we.surfs.iter_mut().find(|sf| &sf.layer == layer) { sf.size = c.new_size; sf.configured = true; self.draw_widedit(); return; }
+            if let Some(sf) = we.surfs.iter_mut().find(|sf| &sf.layer == layer) { sf.size = c.new_size; sf.configured = true; sf.dirty = true; self.draw_widedit(); return; }
         }
         if let Some(cw) = &mut self.capture {
             if let Some(sf) = cw.surfs.iter_mut().find(|sf| &sf.layer == layer) { sf.size = c.new_size; sf.configured = true; self.draw_capture(); return; }

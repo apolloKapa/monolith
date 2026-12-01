@@ -5,7 +5,7 @@
 //! as it was. Each widget keeps its own settings (its id, options) as they were.
 
 use serde_json::{json, Value};
-use tiny_skia::{Pixmap, PixmapMut, PixmapPaint, Transform};
+use tiny_skia::{Pixmap, PixmapMut};
 
 use crate::cc::glyph_f;
 use crate::draw::Painter;
@@ -261,7 +261,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, e: &mut
             let tw = p.width(&kind, 12.0 * s) / s;
             p.text_k(&mut pm, &kind, (r[0] + (r[2] - tw) / 2.0) * s, (r[1] + r[3] / 2.0) * s, 12.0 * s, sub, 0);
         }
-        if let Some(Some((_, _, px))) = e.cache.get(i) { pm.draw_pixmap((r[0] * s).round() as i32, (r[1] * s).round() as i32, px.as_ref(), &PixmapPaint::default(), Transform::identity(), None); }
+        // (laid over with the shell's own blend: tiny-skia's draw_pixmap took most of a frame)
+        if let Some(Some((_, _, px))) = e.cache.get(i) { crate::draw::blit_over(&mut pm, px, (r[0] * s).round() as i32, (r[1] * s).round() as i32, None); }
         let sel = e.selected == Some(i) || e.hover == Some(Hit::Item(i)) || matches!(e.drag, Some(Drag::Move(j, ..)) | Some(Drag::Resize(j)) if j == i);
         let edge = if sel { accent } else { alpha(text, 0.35) };
         for (x, y, ww, hh) in [(r[0], r[1], r[2], 2.0), (r[0], r[1] + r[3] - 2.0, r[2], 2.0), (r[0], r[1], 2.0, r[3]), (r[0] + r[2] - 2.0, r[1], 2.0, r[3])] {
