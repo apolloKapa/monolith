@@ -655,7 +655,13 @@ struct QuickBar { layer: LayerSurface, pool: SlotPool, scale: i32, size: (u32, u
     dmg: Option<(i32, i32, i32, i32)>,
     /// a still tool (calculator, converter, notes) as drawn last, kept while nothing about it changes:
     /// what it was drawn for, the picture, its buttons
-    kept: Option<(String, tiny_skia::Pixmap, Vec<(f32, f32, f32, f32, quicktools::Hit)>)> }
+    kept: Option<(String, tiny_skia::Pixmap, Vec<(f32, f32, f32, f32, quicktools::Hit)>)>,
+    /// the blur behind it (Blur behind panels), the box it was last set to (none: off)
+    blur: Option<ExtBackgroundEffectSurfaceV1>, blur_at: Option<(i32, i32, i32, i32, i32)> }
+
+impl Drop for QuickBar {
+    fn drop(&mut self) { if let Some(b) = self.blur.take() { b.destroy(); } }
+}
 
 struct Popups {
     output: wl_output::WlOutput,
@@ -7302,6 +7308,7 @@ impl App {
         layer.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
         // (no clicks until it's drawn: then only where it is)
         if let Ok(r) = Region::new(&self.compositor) { layer.wl_surface().set_input_region(Some(r.wl_region())); }
+        let blur = self.blur.as_ref().map(|m| m.get_background_effect(layer.wl_surface(), &self.qh, ()));
         layer.commit();
         let Ok(pool) = SlotPool::new((deep * screen.0.max(screen.1) * 4) as usize * (scale * scale) as usize, &self.shm) else { return };
         let tool = if self.quick_spec.remember { settings::get("quick.lastTool").as_str().and_then(|t| self.quick_spec.tools.iter().position(|x| x == t)).unwrap_or(0) } else { 0 };
@@ -7310,7 +7317,7 @@ impl App {
         self.quick[qi].bar = Some(QuickBar { layer, pool, scale, size: (0, 0), configured: false, edge: edge.to_string(), pos, shown, open: draw::Tween::at(0.0), expanded: full, pinned: false, tool,
             hover: None, hits: Vec::new(), on_it: false, by_edge, pull: 0.0, drag: None, frame_asked: false, turn: 0, tool_hits: Vec::new(), tool_hover: None,
             shown_tool: tool, leaving: None, sel: draw::Tween::at(tool as f32), draw_drag: None,
-            screen: (screen.0 as f32, screen.1 as f32), cw: draw::Tween::at(cw), ch: draw::Tween::at(ch), snap: None, dmg: None, kept: None });
+            screen: (screen.0 as f32, screen.1 as f32), cw: draw::Tween::at(cw), ch: draw::Tween::at(ch), snap: None, dmg: None, kept: None, blur, blur_at: None });
         self.quick_notes = toolspage::notes();
         self.quick_gen += 1;
         sounds::play("open");
@@ -7676,6 +7683,22 @@ impl App {
         let r = match b.dmg { Some(p) if p.2 <= w && p.3 <= h => (p.0.min(now_r.0), p.1.min(now_r.1), p.2.max(now_r.2), p.3.max(now_r.3)), _ => (0, 0, w, h) };
         b.dmg = Some(now_r);
         s.damage_buffer(r.0, r.1, (r.2 - r.0).max(1), (r.3 - r.1).max(1));
+        // (the blur behind it: its rounded box, once it's most of the way out (a blur can't fade:
+        // under a bar still sliding in it was a blurred box ahead of it); set again only when the
+        // box moves or changes size)
+        if let Some(fx) = &b.blur {
+            let want = (self.bar_blur && k_out > 0.6).then(|| { let rr = quick::radius().round() as i32; (bb.0.round() as i32, bb.1.round() as i32, bb.2.round() as i32, bb.3.round() as i32, rr) });
+            if want != b.blur_at {
+                match want {
+                    Some((x, y, bw, bh, rr)) => if let Ok(region) = Region::new(&self.compositor) {
+                        for (rx, ry, rw, rh) in hub::blur_rects(bw, bh, rr) { region.add(x + rx, y + ry, rw, rh); }
+                        fx.set_blur_region(Some(region.wl_region()));
+                    },
+                    None => fx.set_blur_region(None),
+                }
+                b.blur_at = want;
+            }
+        }
         let moving = b.shown.moving() || b.open.moving() || b.drag.is_some() || b.sel.moving() || b.leaving.is_some() || b.cw.moving() || b.ch.moving();
         // (the pad held: it's drawn as the pointer moves, not on a clock)
         if moving && !b.frame_asked { b.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
