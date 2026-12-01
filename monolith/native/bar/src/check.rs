@@ -22,8 +22,7 @@ pub fn issues(v: &Value) -> Vec<String> {
         if v["desktop"]["edge"].as_str().is_some_and(|e| e != "dock" && e != "bottom") { out.push(format!("the taskbar at the {} edge (only at the bottom so far)", v["desktop"]["edge"].as_str().unwrap_or(""))); }
         if v["desktop"]["appsAt"].as_str() == Some("start") { out.push("the taskbar's apps at its start (only in the middle so far)".into()); }
     }
-    let style = v["theme"]["style"].as_str().unwrap_or("");
-    if !["", "fjord", "material"].contains(&style) { out.push(format!("the {style} style (it restyles the whole shell; not here yet)")); }
+    // (every style draws here: theme.style isn't checked)
     // the mini bars: the workspaces top left, the weather and clock top right, media at the top
     let want: [(&str, &[&str]); 3] = [("top-left", &["workspaces"]), ("top-right", &["weather", "clock"]), ("top", &["media", "visualizer"])];
     for m in v["bar"]["minis"].as_array().into_iter().flatten() {
