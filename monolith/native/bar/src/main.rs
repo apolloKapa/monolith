@@ -6756,6 +6756,15 @@ impl App {
     }
 
     /// a tray icon clicked (left: the app, right: its menu)
+    /// where a tray app's menu opens: under the middle of its icon on this bar (the bar is centred
+    /// on its screen). Set on every click: a left click on an app that's only a menu opens it too,
+    /// and with nothing set the menu went to the screen's top left corner
+    fn tray_menu_at(&mut self, id: &wayland_client::backend::ObjectId, i: usize, x: f64) {
+        let Some(b) = self.bars.iter().find(|b| b.layer.wl_surface().id() == *id) else { return };
+        let mid = b.hits.iter().find(|t| t.2 == desk::Hit::Tray(i)).map_or(x, |(a, z, _)| (a + z) / 2.0);
+        self.menu_at = Some((b.output.clone(), (b.wall.size.0 as f64 - b.width as f64) / 2.0 + mid));
+    }
+
     fn tray_click(&mut self, i: usize, right: bool, x: f64, y: f64) {
         let shown: Vec<&tray::Item> = self.tray.iter().filter(|t| !t.passive).collect();
         let (Some(it), Some(tx)) = (shown.get(i), &self.tray_ev) else { return };
@@ -8628,7 +8637,7 @@ impl PointerHandler for App {
                     let found = self.bars.iter().find(|b| b.layer.wl_surface().id() == id)
                         .and_then(|b| b.hits.iter().find(|(a, z, _)| x >= *a && x <= *z).map(|t| t.2));
                     if let Some(desk::Hit::Tray(i)) = found {
-                        if let Some(b) = self.bars.iter().find(|b| b.layer.wl_surface().id() == id) { self.menu_at = Some((b.output.clone(), (b.wall.size.0 as f64 - b.width as f64) / 2.0 + x)); }
+                        self.tray_menu_at(&id, i, x);
                         self.tray_click(i, true, x, y);
                     }
                     // (a wallpaper right-clicked: on this screen only, as the shell did)
@@ -8794,7 +8803,8 @@ impl PointerHandler for App {
                             Some((desk::Hit::Power, out)) => self.toggle_hub(&out),
                             Some((desk::Hit::Media, out)) => { if self.hub.as_ref().is_none_or(|h| h.p.closing.is_some()) { self.toggle_hub(&out); } self.hub_tab(6); }
                             Some((desk::Hit::Start, out)) => self.toggle_launcher(&out, launcher::Kind::Apps),
-                            Some((desk::Hit::Tray(i), _)) => self.tray_click(i, false, x, y),
+                            // (an app that's only a menu opens it on a left click too: under its icon)
+                            Some((desk::Hit::Tray(i), _)) => { self.tray_menu_at(&id, i, x); self.tray_click(i, false, x, y) }
                             // (an app: opened on release; held a second, arranging. Arranging: a pinned one dragged)
                             Some((desk::Hit::App(i), _)) => {
                                 if self.task_edit { if i < self.pinned.len() { self.task_drag = Some((i, x, 0.0)); self.redraw_bars(); } }
