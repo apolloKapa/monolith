@@ -233,6 +233,7 @@ if [ -n "$patched" ]; then
     warn "$patched still $has Monolith's patches; your package manager's own build puts it back:"
     if command -v pacman >/dev/null; then note "sudo pacman -S ${patched/ and / }"
     elif command -v emerge >/dev/null; then note "remove /etc/portage/patches/*/{niri,aquamarine}*/monolith-* then: sudo emerge --oneshot ${patched/ and / }"
+    elif command -v dnf >/dev/null; then note "sudo dnf distro-sync ${patched/ and / }"
     fi
 fi
 echo "${G}${B}Monolith is removed.${X} Log out and pick another desktop at the login screen."

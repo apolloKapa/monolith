@@ -84,6 +84,7 @@ install_niri_patches() {
         case "$PM_NAME" in
             portage) _niri_patches_gentoo "${patches[@]}" ;;
             pacman) _arch_patched_build niri "Monolith's niri patches" "${patches[@]}" ;;
+            dnf) _fedora_patched_build niri "Monolith's niri patches" "${patches[@]}" ;;
             *) echo -e "  ${C_YELLOW}niri patches:${RESET} not available on this system yet"; return 0 ;;
         esac
     fi
@@ -94,6 +95,7 @@ install_niri_patches() {
             case "$PM_NAME" in
                 portage) _gentoo_user_patch_build gui-apps/xwayland-satellite "xwayland-satellite patch" "${sp[@]}" ;;
                 pacman) _arch_patched_build xwayland-satellite "Monolith's xwayland-satellite patch" "${sp[@]}" ;;
+                dnf) _fedora_patched_build xwayland-satellite "Monolith's xwayland-satellite patch" "${sp[@]}" ;;
             esac
         fi
     fi

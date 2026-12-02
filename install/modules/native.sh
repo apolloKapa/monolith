@@ -2,7 +2,7 @@
 # Monolith's shell (monolith/native/bar): one program, the only shell (it replaced the
 # Quickshell one). Installed to ~/.local/bin/monolith-bar from the release's own build
 # (monolith-bar-x86_64-linux, checked against its .sha256), else built here with cargo (a few
-# minutes; Rust and clang are installed for it).
+# minutes; Rust is installed for it).
 
 NATIVE_FLAG="${XDG_CONFIG_HOME:-$HOME/.config}/monolith/native"
 NATIVE_BIN="$BIN_DIR/monolith-bar"
@@ -59,12 +59,6 @@ native_download() {
     return $ok
 }
 
-native_have_libclang() {
-    [ -n "${LIBCLANG_PATH:-}" ] && return 0
-    compgen -G "/usr/lib/libclang.so*" >/dev/null || compgen -G "/usr/lib64/libclang.so*" >/dev/null \
-        || compgen -G "/usr/lib/llvm/*/lib*/libclang.so*" >/dev/null || compgen -G "/usr/lib/x86_64-linux-gnu/libclang*.so*" >/dev/null
-}
-
 # built from this version's source (Rust: rustup's or the system's cargo)
 native_build() {
     local project_root="$1" src="$1/monolith/native/bar" target
@@ -83,15 +77,11 @@ native_build() {
         if [ "$PM_NAME" = portage ]; then sudo emerge --ask=n --noreplace virtual/rust || return 1
         else pm_install_pkg rust || return 1; fi
     fi
-    # (the libraries it links: xkbcommon and PAM's headers come with the packages themselves on
-    # Arch and Gentoo. PAM's bindings are made at build time with libclang: clang on Arch; on
-    # Gentoo that's hours of building, so it's said instead of started)
-    if ! native_have_libclang; then
-        if [ "$PM_NAME" = portage ]; then
-            echo "  native shell: building it needs clang (llvm-core/clang), which isn't installed"
-            return 1
-        fi
-        pm_install_pkg clang || return 1
+    # (the libraries it links, xkbcommon and PAM: their headers come with the packages themselves
+    # on Arch and Gentoo; Fedora keeps them in -devel packages, with the C compiler for the build
+    # scripts. No clang: PAM is called directly, not through bindings made at build time)
+    if [ "$PM_NAME" = dnf ]; then
+        dnf_install gcc pkgconf-pkg-config pam-devel libxkbcommon-devel >/dev/null || return 1
     fi
     target="${XDG_CACHE_HOME:-$HOME/.cache}/monolith-native-build"
     echo "  native shell: building it (a few minutes)..."

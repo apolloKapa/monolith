@@ -3,7 +3,7 @@
 # whenever one is found; turn it off to keep one installed next to Monolith, as migrate.sh did
 # before). For each shell found:
 #   - it's stopped, and its packages are uninstalled with a plain `pacman -R` (never `-Rns`: what
-#     it pulled in stays, Quickshell among it, which Monolith runs on). On Gentoo it's deselected.
+#     it pulled in stays, Quickshell among it). On Gentoo it's deselected; on Fedora `rpm -e`.
 #   - its own folders (its config, state, cache) are moved into a backup, not deleted:
 #     ~/.local/share/monolith/replaced/<shell>-<date>/
 #   - its autostart entries and systemd user services are taken away (into the same backup)
@@ -23,11 +23,18 @@ SHELL_TABLE=(
 
 _shell_pkgs() {   # the installed packages of a table row's package list
     local list="$1" p
-    command -v pacman &>/dev/null || return 0
-    for p in $list; do
-        if [[ "$p" == *'*' ]]; then pacman -Qq 2>/dev/null | grep -E "^${p%\*}" || true
-        else pacman -Q "$p" &>/dev/null && echo "$p"; fi
-    done
+    if command -v pacman &>/dev/null; then
+        for p in $list; do
+            if [[ "$p" == *'*' ]]; then pacman -Qq 2>/dev/null | grep -E "^${p%\*}" || true
+            else pacman -Q "$p" &>/dev/null && echo "$p"; fi
+        done
+    elif [ "${PM_NAME:-}" = dnf ] && command -v rpm &>/dev/null; then
+        # (Fedora: Waybar from Fedora itself, the Quickshell ones from their COPRs, same names)
+        for p in $list; do
+            if [[ "$p" == *'*' ]]; then rpm -qa --qf '%{NAME}\n' 2>/dev/null | grep -E "^${p%\*}" || true
+            else rpm -q "$p" &>/dev/null && echo "$p"; fi
+        done
+    fi
 }
 
 # the other shells on this PC (their names, one a line)
@@ -88,6 +95,9 @@ remove_other_shells() {
         if [ -n "$installed" ]; then
             if command -v pacman &>/dev/null; then
                 for pkg in $installed; do sudo pacman -R --noconfirm "$pkg" &>/dev/null || true; done
+            elif [ "${PM_NAME:-}" = dnf ]; then
+                # (rpm -e: that package alone, as pacman -R; dnf remove takes what it pulled in too)
+                for pkg in $installed; do sudo rpm -e "$pkg" &>/dev/null || true; done
             elif declare -F pm_remove_pkg &>/dev/null; then
                 for pkg in $installed; do pm_remove_pkg "$pkg"; done
             fi

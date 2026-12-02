@@ -3,13 +3,14 @@ MONOLITH IS IN BETA AT THE MOMENT!
 
 **really good desktop :3**
 
-My Linux desktop (Arch or Gentoo): [niri](https://github.com/YaLTeR/niri) running **Monolith**, my desktop shell (one Rust program, `monolith-bar`; it replaced the earlier Quickshell shell), plus my niri/hyprland config, keybinds and helper scripts.
+My Linux desktop (Arch, Gentoo or Fedora): [niri](https://github.com/YaLTeR/niri) running **Monolith**, my desktop shell (one Rust program, `monolith-bar`; it replaced the earlier Quickshell shell), plus my niri/hyprland config, keybinds and helper scripts.
 
 ---
 
 ## Install
 
-One command, on Arch or an Arch-based distro (CachyOS, EndeavourOS, ...) or on Gentoo, as your normal user:
+One command, on Arch or an Arch-based distro (CachyOS, EndeavourOS, ...), on Gentoo, or on Fedora (Workstation or another
+Fedora with dnf; not the image-based Silverblue/Kinoite/Bazzite), as your normal user:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/apolloKapa/monolith/main/install/get.sh | bash
@@ -35,6 +36,7 @@ Then it:
 1. installs the packages, plus the Iosevka Nerd Font:
    - **Arch**: official repos via pacman, AUR via yay/paru (it builds yay if you have neither)
    - **Gentoo**: Portage, all built from source. It enables the `::guru` overlay (niri, matugen, ...) and `::librewolf`, and keeps its Portage settings in `/etc/portage/package.use/monolith`, `package.accept_keywords/monolith` and `zz-monolith-autounmask` files. Those `monolith` files are rewritten on every update, so put your own lines in other files. Installed packages whose USE flags Monolith changes are rebuilt (util-linux gets `caps` for `setpriv`), and LibreWolf is pinned to the LLVM your Rust was built with, so it doesn't drag in a chain of older Rust versions. wooz and wl-gammarelay-rs have no ebuild, so they're built from source into `~/.local`. A fresh install syncs Portage but doesn't run a full `@world` update; run `sudo emerge -avuDN @world` yourself when you like.
+   - **Fedora**: dnf, from Fedora's own repositories (no COPRs). What Fedora doesn't package comes the way its project offers it: matugen, satty, wl-gammarelay-rs and wl-clip-persist are built from their Rust source, cliphist from its Go source and wooz from its C source, all into `/usr/local/bin`; LibreWolf comes from its own repository (repo.librewolf.net) and Mission Center from Flathub. The login screen gets Fedora's small Weston (Wayland) or Xorg greeter package, never the KWin one; another login manager is only switched off, not uninstalled, when something else needs it (GDM on Fedora Workstation is part of GNOME). HDMI scaling and the niri extras rebuild Fedora's own niri package with the patches (rpmbuild; the patched one's release ends in `.monolith`).
 2. installs the shell into `~/.local/share/monolith` and links `monolith` into `~/.local/bin` (an older install's classic shell and `monolithd` are replaced)
 3. puts the bundled icon packs (YAMIS) into `~/.local/share/icons`, keeping any of the same name you added yourself
 4. adds `/etc/pam.d/monolith`, so the lock screen can check your password

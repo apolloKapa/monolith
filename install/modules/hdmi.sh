@@ -11,6 +11,9 @@
 #           (it keeps the installed version exactly and is installed over it, so the repo's same
 #           version doesn't replace it; a newer one does, and the next Monolith update builds
 #           that one patched again)
+#   Fedora: Fedora's own source package for the installed version, with the patch added, built
+#           with rpmbuild (its release gets ".monolith", so the repo's same version doesn't replace
+#           it; a newer one does, and the next Monolith update builds that one patched again)
 # Asked for once in the installer's menu; remembered ($HDMI_STATE_FILE), and an update patches it
 # again when an upgrade replaced it. A patch that doesn't fit a new version is left out (the
 # package stays as it is) and Settings says HDMI scaling needs it.
@@ -49,6 +52,7 @@ install_hdmi_scaling() {
         portage:aquamarine) _hdmi_gentoo gui-libs aquamarine "$patch" ;;
         portage:niri) _hdmi_gentoo gui-wm niri "$patch" ;;
         pacman:*) _arch_patched_build "$target" "HDMI scaling" "$patch" ;;
+        dnf:*) _fedora_patched_build "$target" "HDMI scaling" "$patch" ;;
         *) echo -e "  ${C_YELLOW}HDMI scaling:${RESET} not available on this system yet" ;;
     esac
     if hdmi_patched; then
@@ -155,6 +159,62 @@ CONF_END
             case "$f" in *-debug-*|*.sig) ;; *) [ -f "$f" ] && pkgs+=("$f") ;; esac
         done
         if [ ${#pkgs[@]} -eq 0 ] || ! (set -o pipefail; _pm_pacman -U --noconfirm "${pkgs[@]}" 2>&1 | tee -a "$log"); then
+            echo -e "  ${C_YELLOW}$what:${RESET} installing the patched $pn failed; left as it was (the log: $log)"
+        fi
+    else
+        echo -e "  ${C_YELLOW}$what:${RESET} building $pn with the patches failed; left as it was (the log: $log)"
+    fi
+    rm -rf "$build"
+}
+
+# Fedora's own package for the installed version, rebuilt with Monolith's patches (all of them in
+# one build) and installed over it. Fedora's Rust packages (niri, xwayland-satellite) come with
+# their crates vendored and apply every Patch: line in %autosetup, so the patches only need adding.
+#   _fedora_patched_build <package> <what, for the messages> <patch>...
+_fedora_patched_build() {
+    local pn="$1" what="$2"; shift 2
+    local evr build log spec i dist plugins
+    evr=$(rpm -q --qf '%{VERSION}-%{RELEASE}' "$pn" 2>/dev/null) || { echo -e "  ${C_YELLOW}$what:${RESET} $pn isn't installed"; return 0; }
+    build="${XDG_CACHE_HOME:-"$HOME/.cache"}/monolith-$pn-rpm"
+    log="$HOME/.local/state/monolith/$pn-patched-build.log"
+    mkdir -p "$(dirname "$log")"
+    rm -rf "$build" && mkdir -p "$build/SRPMS" || return 0
+    echo -e "\n\e[36m[ INFO ]\e[0m Building $pn $evr with $what (the log: $log)"
+    # (dnf download / builddep: dnf5's plugins, or the older dnf's)
+    plugins=dnf-plugins-core
+    dnf --version 2>/dev/null | head -n 1 | grep -q dnf5 && plugins=dnf5-plugins
+    dnf_install rpm-build "$plugins" >/dev/null 2>&1 || true
+    # the installed version's source package, else the newest Fedora has (a newer one then goes in)
+    (cd "$build/SRPMS" && { dnf download -q --source "$pn-$evr" || dnf download -q --source "$pn"; }) >>"$log" 2>&1
+    local srpm
+    srpm=$(ls "$build"/SRPMS/"$pn"-*.src.rpm 2>/dev/null | head -n 1)
+    [ -n "$srpm" ] || { echo -e "  ${C_YELLOW}$what:${RESET} couldn't download Fedora's $pn source package"; rm -rf "$build"; return 0; }
+    rpm -i --define "_topdir $build" "$srpm" >>"$log" 2>&1
+    spec=$(ls "$build"/SPECS/*.spec 2>/dev/null | head -n 1)
+    [ -n "$spec" ] || { echo -e "  ${C_YELLOW}$what:${RESET} Fedora's $pn source package has no spec"; rm -rf "$build"; return 0; }
+    if ! grep -qE '^%autosetup.*-p1|^%autopatch' "$spec"; then
+        echo -e "  ${C_YELLOW}$what:${RESET} Fedora's $pn package doesn't apply patches the usual way; left as it was"
+        rm -rf "$build"; return 0
+    fi
+    # the patches, as Patch lines before the first %description (in the spec's preamble)
+    local lines="" p
+    i=0
+    for p in "$@"; do
+        i=$((i + 1))
+        cp "$p" "$build/SOURCES/monolith-$i.patch"
+        lines+="Patch$((9000 + i)):  monolith-$i.patch\n"
+    done
+    sed -i "0,/^%description/s//# Monolith: $what\n${lines}\n&/" "$spec"
+    dist="$(rpm -E '%{?dist}').monolith"
+    sudo dnf builddep -y "$spec" >>"$log" 2>&1 || true
+    # (no debug packages, no test suite: what changed is the patch, and the build is for this PC)
+    if (set -o pipefail; rpmbuild -bb --nocheck --define "_topdir $build" --define "dist $dist" \
+            --define "debug_package %{nil}" --define "_smp_build_ncpus $(nproc)" "$spec" 2>&1 | tee -a "$log" | tail -n 3); then
+        local rpms=() f
+        for f in "$build"/RPMS/*/*.rpm; do
+            case "${f##*/}" in *-debuginfo-* | *-debugsource-*) ;; *) [ -f "$f" ] && rpms+=("$f") ;; esac
+        done
+        if [ ${#rpms[@]} -eq 0 ] || ! (set -o pipefail; sudo dnf install -y "${rpms[@]}" 2>&1 | tee -a "$log" | tail -n 2); then
             echo -e "  ${C_YELLOW}$what:${RESET} installing the patched $pn failed; left as it was (the log: $log)"
         fi
     else

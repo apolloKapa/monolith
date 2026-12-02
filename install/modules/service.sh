@@ -232,7 +232,12 @@ setup_services() {
     else
         enable_system_service "NetworkManager" "$init_sys"
     fi
-    enable_system_service "power-profiles-daemon" "$init_sys"
+    # (Fedora 41 and later: tuned-ppd stands in for power-profiles-daemon, same D-Bus interface)
+    if [ -e /usr/lib/systemd/system/tuned-ppd.service ] && [ ! -e /usr/lib/systemd/system/power-profiles-daemon.service ]; then
+        enable_system_service "tuned-ppd" "$init_sys"
+    else
+        enable_system_service "power-profiles-daemon" "$init_sys"
+    fi
     # Bluetooth (the Bluetooth menu): bluez is installed, but its service is off by default on most
     # systems. Only on a PC with a Bluetooth adapter
     if compgen -G "/sys/class/bluetooth/*" >/dev/null; then

@@ -2,8 +2,8 @@
 # Package cleanup (Settings -> Software): what can go, and cleaning it in a terminal that asks.
 #   cleanup.sh status        one line per check that applies here: id<TAB>title<TAB>what it found
 #   cleanup.sh run ID        the cleaning itself (run inside a terminal; every step asks first)
-# Checks: depclean, distfiles, world (Portage); orphans, pkgcache, aurcache (pacman); flatunused,
-# flatdata (Flatpak).
+# Checks: depclean, distfiles, world (Portage); orphans, pkgcache, aurcache (pacman); orphans,
+# pkgcache (dnf); flatunused, flatdata (Flatpak).
 size() { du -sh "$1" 2>/dev/null | cut -f1; }
 
 status() {
@@ -18,6 +18,11 @@ status() {
         for h in yay paru; do
             [ -d "$HOME/.cache/$h" ] && printf 'aurcache\tAUR build folders\t%s in ~/.cache/%s\n' "$(size "$HOME/.cache/$h")" "$h"
         done
+    fi
+    if command -v dnf >/dev/null && ! command -v pacman >/dev/null && ! command -v emerge >/dev/null; then
+        printf 'orphans\tUnneeded dependencies\t%s packages nothing needs\n' "$(dnf -q repoquery --unneeded 2>/dev/null | grep -c .)"
+        c=/var/cache/libdnf5; [ -d "$c" ] || c=/var/cache/dnf
+        printf 'pkgcache\tDownloaded packages\t%s in %s\n' "$(size "$c")" "$c"
     fi
     if command -v flatpak >/dev/null; then
         printf 'flatunused\tUnused Flatpak runtimes\t%s runtimes installed\n' "$(flatpak list --runtime --columns=application 2>/dev/null | grep -c .)"
@@ -41,8 +46,12 @@ run() {
         world) echo "Your world set (packages you asked for). Remove one with: sudo emerge --ask --deselect <name> && sudo emerge --ask --depclean"; echo; cat /var/lib/portage/world ;;
         depclean) sudo emerge --ask --depclean ;;
         distfiles) command -v eclean-dist >/dev/null && sudo eclean-dist --deep || { ask "eclean-dist (gentoolkit) isn't installed. Delete everything in /var/cache/distfiles?" && sudo rm -rf /var/cache/distfiles/*; } ;;
-        orphans) o=$(pacman -Qdtq); [ -n "$o" ] && sudo pacman -Rns $o || echo "Nothing to remove." ;;
-        pkgcache) command -v paccache >/dev/null && sudo paccache -rk2 || sudo pacman -Sc ;;
+        orphans)
+            if command -v pacman >/dev/null; then o=$(pacman -Qdtq); [ -n "$o" ] && sudo pacman -Rns $o || echo "Nothing to remove."
+            else sudo dnf autoremove; fi ;;
+        pkgcache)
+            if command -v pacman >/dev/null; then command -v paccache >/dev/null && sudo paccache -rk2 || sudo pacman -Sc
+            else sudo dnf clean packages; fi ;;
         aurcache) for h in yay paru; do [ -d "$HOME/.cache/$h" ] && ask "Delete ~/.cache/$h ($(size "$HOME/.cache/$h"))?" && rm -rf "$HOME/.cache/$h"; done ;;
         flatunused) flatpak uninstall --unused ;;
         flatdata)

@@ -28,8 +28,11 @@ export REPO_SLUG MONOLITH_BRANCH
 die() { printf '\e[31m[ ERROR ]\e[0m %s\n' "$1" >&2; exit 1; }
 
 [ "$EUID" -eq 0 ] && die "Run the installer as your normal user, not root (it asks for sudo when needed)."
-command -v pacman &>/dev/null || command -v emerge &>/dev/null \
-    || die "Monolith's installer supports Arch-based distros (pacman) and Gentoo-based distros (Portage)."
+command -v pacman &>/dev/null || command -v emerge &>/dev/null || command -v dnf &>/dev/null \
+    || die "Monolith's installer supports Arch-based distros (pacman), Gentoo-based distros (Portage) and Fedora-based distros (dnf)."
+# Fedora Atomic (Silverblue, Kinoite, Bazzite...): the system is an image, dnf can't change it
+[ -e /run/ostree-booted ] \
+    && die "This is an image-based system (Fedora Atomic: Silverblue, Kinoite, Bazzite...), which Monolith's installer can't install packages on. Fedora Workstation or another Fedora with dnf works."
 
 # --- find the repo: the one this script is in, or a cached clone of GitHub -------------------
 PROJECT_ROOT="$(dirname "$INSTALL_DIR")"
@@ -46,7 +49,8 @@ gitx() {
 if [ ! -d "$PROJECT_ROOT/monolith/shell" ]; then
     if ! command -v git &>/dev/null; then
         if command -v pacman &>/dev/null; then sudo pacman -Syu --noconfirm --needed git
-        else sudo emerge --ask=n --noreplace dev-vcs/git; fi
+        elif command -v emerge &>/dev/null; then sudo emerge --ask=n --noreplace dev-vcs/git
+        else sudo dnf install -y git-core; fi
     fi
     if [ -d "$CACHE_REPO/.git" ]; then
         echo "Updating $REPO_SLUG ($MONOLITH_BRANCH)..."
@@ -287,7 +291,9 @@ elif [ "$UPDATE_ONLY" = true ]; then
         read -r -p "  [y] restart now   [n] later: " answer < /dev/tty || true
     elif command -v notify-send >/dev/null 2>&1; then
         # no terminal to ask in: ask with a notification instead
-        answer=$(notify-send -a "Monolith" -u critical -A "y=Restart now" -A "n=Later" --wait \
+        # (an answer within a quarter of an hour, else "later": with no notification server to show
+        # it, notify-send waited for ever and the update never finished)
+        answer=$(timeout 900 notify-send -a "Monolith" -u critical -A "y=Restart now" -A "n=Later" --wait \
             "Monolith updated to $TARGET_VERSION" "Restart now so everything uses the new version?" 2>/dev/null)
     fi
     if [[ "$answer" =~ ^[Yy] ]]; then

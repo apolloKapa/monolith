@@ -312,6 +312,8 @@ sddm_has_xorg() {
 
 sddm_packages() {
     printf '%s\n' sddm qt6-declarative qt6-svg "${PM_SDDM_EXTRA_PKGS[@]}"
+    # (Fedora: the greeter's display server is a package of its own, pm/dnf.sh)
+    if declare -f pm_sddm_pkgs >/dev/null; then pm_sddm_pkgs; return; fi
     if [ "$SDDM_WAYLAND" = true ] \
         && ! find_sddm_binary kwin_wayland >/dev/null \
         && ! find_sddm_binary weston >/dev/null \
