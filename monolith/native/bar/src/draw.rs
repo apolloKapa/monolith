@@ -690,7 +690,9 @@ fn bubbles_here(pm: &PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32) -> bool 
     // (sized and placed as the edge would be: an inside a px or two in is measured out to it)
     let (ex, ey, ew, eh) = (x.floor() - 1.0, y.floor() - 1.0, w + 2.0, h + 2.0);
     let (cw, ch) = (pm.width() as f32, pm.height() as f32);
-    ew >= 72.0 && eh >= 56.0 && ew.max(eh) < 12.0 * ew.min(eh) && ex > 3.0 && ey > 3.0 && ex + ew < cw - 3.0 && ey + eh < ch - 3.0
+    // (long and low counts too, up to 40 times as wide as it's tall: at 12 a Settings row with one
+    // line of help was flat and its neighbour with two lines a bubble)
+    ew >= 72.0 && eh >= 56.0 && ew.max(eh) < 40.0 * ew.min(eh) && ex > 3.0 && ey > 3.0 && ex + ew < cw - 3.0 && ey + eh < ch - 3.0
 }
 
 thread_local! { static IN_MENU: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
