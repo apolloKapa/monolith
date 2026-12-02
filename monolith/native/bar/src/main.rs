@@ -437,6 +437,21 @@ impl Panel {
     }
 }
 
+/// the control center's box gliding from one page's to another's (another width or place): both as
+/// (x, y, w, h) in its surface (logical), which covers both meanwhile; its clock starts once the
+/// surface is that big (its first frame then)
+struct BoxGlide { from: [f32; 4], to: [f32; 4], t0: Option<Instant>, dur: f32 }
+
+impl BoxGlide {
+    /// the box now, and whether it's still on its way (STANDARD, as the height's glide)
+    fn now(&mut self) -> ([f32; 4], bool) {
+        let t0 = *self.t0.get_or_insert_with(Instant::now);
+        let k = if self.dur <= 0.0 { 1.0 } else { (t0.elapsed().as_secs_f32() / self.dur).min(1.0) };
+        let e = draw::curve(draw::STANDARD, k);
+        (std::array::from_fn(|i| self.from[i] + (self.to[i] - self.from[i]) * e), k < 1.0)
+    }
+}
+
 struct HubWin {
     /// Dynamic (How menus open): wanted for this opening or closing; the bar's module it came out
     /// of (it goes back into it); the journey's own surface while it lasts (dynmenu.rs)
@@ -454,6 +469,11 @@ struct HubWin {
     /// where a new size puts it (top, left), sent with the first picture of that size: sent at once,
     /// the old picture showed at the new place for a frame or two and the menu jumped
     place_next: Option<(i32, i32)>,
+    /// where its surface's top left is on the screen (logical: left, top), as last sent
+    at: (i32, i32),
+    /// gliding to another page that's another width or in another place (Gaming): the box it's
+    /// drawn as going from one to the other inside a surface over both (hub_resize)
+    bx: Option<BoxGlide>,
     p: Panel, hits: Vec<(f32, f32, f32, f32, cc::Hit)>, hover: Option<cc::Hit>, drag: Option<(usize, f32)>, last_set: Instant, uptime: String,
     /// its tab, and what the others show (read when they open; the pings every 3 s while Monitor shows)
     tab: usize, clips: Vec<String>, info: Vec<(String, String)>, disks: Vec<(String, u64, u64)>, pings: Vec<f32>, ping_feed: Arc<AtomicBool>,
@@ -3204,15 +3224,17 @@ impl App {
         // (the control center, in the middle of the screen)
         // (over the whole screen, not the room the taskbar leaves: where the shell puts it)
         let screen = self.bars.iter().find(|b| &b.output == output).map(|b| b.wall.size).unwrap_or((0, 0));
+        let mut hub_at = (0, 0);
         let p = if screen.0 > 0 {
             let p = self.make_panel(output, "monolith-native-hub", Layer::Top, Anchor::TOP | Anchor::LEFT, (cc::W, cc::H), (0, 0), KeyboardInteractivity::OnDemand);
             p.layer.set_exclusive_zone(-1);
             let (top, left) = hub_place(screen, (cc::W, cc::H), 0);
             p.layer.set_margin(top, 0, 0, left);
             p.layer.commit();
+            hub_at = (left, top);
             p
         } else { self.make_panel(output, "monolith-native-hub", Layer::Top, Anchor::empty(), (cc::W, cc::H), (0, 0), KeyboardInteractivity::OnDemand) };
-        self.hub = Some(HubWin { reopen: false, ht: draw::Tween::at(0.0), ht_wait: None, place_next: None, dyn_want: draw::menu_dynamic() && draw::animations_on() && !self.by_key, dyn_from: None, dynm: None, motion: Default::default(), pressed: None, p, hits: Vec::new(), hover: None, drag: None, last_set: Instant::now() - Duration::from_secs(1), uptime: cc::uptime(),
+        self.hub = Some(HubWin { reopen: false, ht: draw::Tween::at(0.0), ht_wait: None, place_next: None, at: hub_at, bx: None, dyn_want: draw::menu_dynamic() && draw::animations_on() && !self.by_key, dyn_from: None, dynm: None, motion: Default::default(), pressed: None, p, hits: Vec::new(), hover: None, drag: None, last_set: Instant::now() - Duration::from_secs(1), uptime: cc::uptime(),
             tab: 0, clips: Vec::new(), info: Vec::new(), disks: Vec::new(), pings: Vec::new(), ping_feed: Arc::new(AtomicBool::new(false)), hold: None, hint: None, month: 0,
             net: netpage::State::default(), net_data: self.net_last.clone(), net_feed: Arc::new(AtomicBool::new(false)), net_hits: std::cell::RefCell::new(Vec::new()), net_hover: None,
             mp_tab: 0, mp_player: mediapage::Player::default(), mp_sound: sound::Data::default(), mp_eq: mediapage::Eq::default(), mp_out_open: false, mp_feed: Arc::new(AtomicBool::new(false)),
@@ -3246,14 +3268,34 @@ impl App {
         if h.ht.goal() <= 0.0 { h.ht = draw::Tween::at(h.p.size.1 as f32); }
         // (what the threads read for Overview and Monitor, in)
         if let Ok(mut f) = cc::FRESH.lock() { if let Some(c) = f.0.take() { h.clips = c; } if let Some(d) = f.1.take() { h.disks = d; } }
+        // (the box there: the surface down to it, in its place, sent with its first picture)
+        if let Some(b) = h.bx.as_mut().filter(|_| !closing) {
+            if !b.now().1 {
+                let to = b.to;
+                h.bx = None;
+                let size = (to[2].round() as u32, to[3].round() as u32);
+                h.place_next = Some((h.at.1 + to[1].round() as i32, h.at.0 + to[0].round() as i32));
+                h.ht = draw::Tween::at(size.1 as f32);
+                if size != h.p.size {
+                    h.p.size = size;
+                    h.p.configured = false;
+                    h.p.layer.set_size(size.0, size.1);
+                    h.p.layer.commit();
+                    return;
+                }
+            }
+        }
+        if closing && h.bx.is_some() { h.bx = None; }
         // (its height there: the surface down to it, moved as much as it shrank: nothing jumps)
-        if !h.ht.moving() && h.p.size.1 != h.ht.goal().round() as u32 && !closing {
+        if h.bx.is_none() && !h.ht.moving() && h.p.size.1 != h.ht.goal().round() as u32 && !closing {
             let screen = self.bars.iter().find(|b| b.output == h.p.output).map(|b| b.wall.size).unwrap_or((0, 0));
             let (ww, want) = (h.p.size.0, h.ht.goal().round() as u32);
             hub_resize(h, ww, want, screen, false);
             return;
         }
-        let gliding = h.ht.moving();
+        // (the box gliding to another page's (its box now, and the page's own height))
+        let box_now: Option<([f32; 4], f32)> = h.bx.as_mut().map(|b| (b.now().0, b.to[3]));
+        let gliding = h.ht.moving() || box_now.is_some();
         // (the Network and Media pages: a new height for what's on them, glided to after this frame)
         let mut refit: Option<u32> = None;
         let gh = (h.ht.now().round() as u32).clamp(1, h.p.size.1);
@@ -3319,8 +3361,36 @@ impl App {
         let progress_now = progress;
         let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
         h.motion.borrow_mut().instant = still_mode == draw::Still::Make;
+        if let Some((bx, page_h)) = box_now {
+            // (the box gliding: the page drawn as wide as the box is now (it lays out to that), as
+            // tall as its own height (cut to the box's with its bottom edge, as the height's glide
+            // does) or the box's when that's taller, then set where the box is in the surface)
+            let (bw, bh) = (((bx[2] * sc as f32).round() as u32).max(1), ((bx[3] * sc as f32).round() as u32).max(1));
+            let ph = bh.max((page_h * sc as f32).round() as u32);
+            canvas.fill(0);
+            if let Some(mut tmp) = tiny_skia::Pixmap::new(bw, ph) {
+                let hits = cc::paint(&mut self.painter, tmp.data_mut(), bw, ph, sc as f32, progress, &view);
+                let row = (bw * 4) as usize;
+                let edge = ((48 * sc) as u32).min(bh / 2) as usize;
+                let src = tmp.data();
+                // (which of the drawn rows each of the box's is: the top as drawn, the bottom edge its own)
+                let pick = |y: usize| if y + edge >= bh as usize { ph as usize - (bh as usize - y) } else { y };
+                let (ox, oy) = ((bx[0] * sc as f32).round().max(0.0) as usize, (bx[1] * sc as f32).round().max(0.0) as usize);
+                let crow = (w * 4) as usize;
+                let n = (bw as usize).min((w as usize).saturating_sub(ox));
+                for y in 0..(bh as usize) {
+                    let dy = oy + y;
+                    if dy >= hh as usize { break; }
+                    let sy = pick(y);
+                    canvas[dy * crow + ox * 4..dy * crow + (ox + n) * 4].copy_from_slice(&src[sy * row..sy * row + n * 4]);
+                }
+                let cut = (bx[3] - 48.0f32.min(bx[3] / 2.0)).max(0.0);
+                h.hits = hits.into_iter().filter(|t| t.1 < cut).map(|t| (t.0 + bx[0], t.1 + bx[1], t.2, t.3, t.4)).collect();
+            }
+        } else {
         h.hits = cc::paint(&mut self.painter, canvas, w as u32, hh as u32, sc as f32, progress, &view);
-        if gh < h.p.size.1 {
+        }
+        if box_now.is_none() && gh < h.p.size.1 {
             // (gliding to another page's height: drawn its full height (its finish kept, nothing
             // worked out again), then made that tall: its top as drawn, its own bottom edge (the
             // rounded corners, the outline) moved up to there, set in the surface's middle)
@@ -3381,8 +3451,10 @@ impl App {
         if let Some(b) = &h.p.blur {
             if gliding && progress >= 0.999 {
                 if let Ok(region) = Region::new(&self.compositor) {
-                    let r = draw::corner_now(h.p.blur_r as f32, h.p.size.0 as f32, gh as f32).round() as i32;
-                    for (x, y, ww, hh2) in hub::blur_rects(h.p.size.0 as i32, gh as i32, r) { region.add(x, goy as i32 + y, ww, hh2); }
+                    // (the box as drawn: gliding to another page's, that box; to another height, the middle)
+                    let (bx0, by0, bw0, bh0) = match box_now { Some((b, _)) => (b[0].round() as i32, b[1].round() as i32, b[2].round() as i32, b[3].round() as i32), None => (0, goy as i32, h.p.size.0 as i32, gh as i32) };
+                    let r = draw::corner_now(h.p.blur_r as f32, bw0 as f32, bh0 as f32).round() as i32;
+                    for (x, y, ww, hh2) in hub::blur_rects(bw0, bh0, r) { region.add(bx0 + x, by0 + y, ww, hh2); }
                     b.set_blur_region(Some(region.wl_region()));
                     h.p.blur_state = 1;
                 }
@@ -3394,9 +3466,9 @@ impl App {
         if h.motion.borrow().moving { h.p.more = true; }
         if h.p.more || h.p.closing.is_some() || progress < 1.0 || holding { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         // (a new size's place goes with its first picture: the two shown together)
-        if let Some((top, left)) = h.place_next.take() { h.p.layer.set_margin(top, 0, 0, left); }
+        if let Some((top, left)) = h.place_next.take() { h.p.layer.set_margin(top, 0, 0, left); h.at = (left, top); }
         // (its shadow under the box as drawn: gliding to another page's height, that box)
-        let shadow_box = (gh < h.p.size.1).then(|| (0.0, goy as f32, h.p.size.0 as f32, gh as f32));
+        let shadow_box = match box_now { Some((b, _)) => Some((b[0], b[1], b[2], b[3])), None => (gh < h.p.size.1).then(|| (0.0, goy as f32, h.p.size.0 as f32, gh as f32)) };
         let s = &s.clone();
         h.p.shadow_frame(shadow_box, fade_a.abs().min(1.0), &self.painter.colors);
         if buffer.attach_to(s).is_ok() { h.p.layer.commit(); }
@@ -3586,8 +3658,8 @@ impl App {
         let ww = cc::width(t);
         if t == 4 { h.month = 0; }
         let screen = self.bars.iter().find(|b| b.output == h.p.output).map(|b| b.wall.size).unwrap_or((0, 0));
-        // (as wide as it was: its height glides there; another width: at once)
-        let glide = ww == h.p.size.0;
+        // (its height glides there; another width or place: its whole box (hub_resize))
+        let glide = true;
         hub_resize(h, ww, want, screen, glide);
         // (the same surface: drawn now; a new size is drawn once it's that size)
         if h.p.configured { self.draw_hub(); }
@@ -8557,6 +8629,35 @@ fn set_blur(p: &mut Panel, compositor: &CompositorState, r: i32) {
 /// the control center to `ww` × `want`: its height gliding there (the surface as tall as the
 /// taller meanwhile, the panel in its middle), or at once (another width, or nothing shown yet)
 fn hub_resize(h: &mut HubWin, ww: u32, want: u32, screen: (u32, u32), glide: bool) {
+    // (another width, or another place on the screen (another page's own place: Gaming): its box
+    // glides there, size and place both, inside a surface over the two; before, it changed at once)
+    if glide && draw::anim_speed() > 0.0 && h.p.configured && h.p.closing.is_none() && screen.0 > 0 {
+        let (nt, nl) = hub_place(screen, (ww, want), h.tab);
+        let (ct, cl) = hub_place(screen, h.p.size, h.tab);
+        let elsewhere = ww != h.p.size.0 || (cl - h.at.0).abs() > 1 || (ct - h.at.1).abs() > 1 || h.bx.is_some();
+        if elsewhere {
+            // (the box as it is now, on the screen)
+            let cur = match &mut h.bx {
+                Some(b) => { let r = b.now().0; [r[0] + h.at.0 as f32, r[1] + h.at.1 as f32, r[2], r[3]] }
+                None => { let gh = h.ht.now().clamp(1.0, h.p.size.1 as f32); [h.at.0 as f32, h.at.1 as f32 + (h.p.size.1 as f32 - gh) / 2.0, h.p.size.0 as f32, gh] }
+            };
+            let to = [nl as f32, nt as f32, ww as f32, want as f32];
+            let (ux, uy) = (cur[0].min(to[0]).floor(), cur[1].min(to[1]).floor());
+            let (ux1, uy1) = ((cur[0] + cur[2]).max(to[0] + to[2]).ceil(), (cur[1] + cur[3]).max(to[1] + to[3]).ceil());
+            h.bx = Some(BoxGlide { from: [cur[0] - ux, cur[1] - uy, cur[2], cur[3]], to: [to[0] - ux, to[1] - uy, to[2], to[3]], t0: None, dur: draw::ms(320.0) });
+            h.ht = draw::Tween::at(want as f32);
+            h.ht_wait = None;
+            let size = ((ux1 - ux) as u32, (uy1 - uy) as u32);
+            h.place_next = Some((uy as i32, ux as i32));
+            if size != h.p.size {
+                h.p.size = size;
+                h.p.configured = false;
+                h.p.layer.set_size(size.0, size.1);
+                h.p.layer.commit();
+            }
+            return;
+        }
+    }
     let glide = glide && draw::anim_speed() > 0.0 && h.p.configured && h.p.closing.is_none() && ww == h.p.size.0;
     let tall = if glide {
         let from = h.ht.now();
@@ -9946,6 +10047,7 @@ impl App {
         let nt = (t0 + sy.round() as i32).clamp(0, (screen.1 as i32 - size.1 as i32).max(0));
         layer.set_margin(nt, 0, 0, nl);
         layer.commit();
+        if which == 0 { if let Some(h) = &mut self.hub { h.at = (nl, nt); } }
         self.moving = Some((which, page, (sx, sy), (l0, t0), (nl, nt), true));
     }
 
@@ -9969,6 +10071,7 @@ impl App {
                     let (top, left) = menu_place(screen, size, &page, nudge);
                     layer.set_margin(top, 0, 0, left);
                     layer.commit();
+                    if which == 0 { if let Some(h) = &mut self.hub { h.at = (left, top); } }
                     self.move_last = None;
                     return true;
                 }
