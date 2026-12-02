@@ -52,7 +52,9 @@ pub struct Bottom { pub cpu: u32, pub mem: u32, pub gpu: u32,
     pub offs: Vec<f32>, pub wiggle: Option<f32>,
     /// each app's icon size now, of its own (1: as it is; it grows under the pointer and gives
     /// when pressed, gliding there)
-    pub zoom: Vec<f32> }
+    pub zoom: Vec<f32>,
+    /// the start button a grid instead of your distribution's logo (desktop.startIcon "grid")
+    pub start_grid: bool }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Hit { Media, Stats, Gaming, Start, App(usize), Tray(usize), Notes, Net, Sound, Power, Workspace(u64), Clock, Unpin(usize), Pin(usize), Add, Done, Night, Awake, Shuffle, Keyboard, Title }
@@ -107,12 +109,16 @@ fn layout(p: &mut Painter, b: &Bottom, s: f32, m: &mut Measure, mut pm: Option<&
     if let Some(pm) = pm.as_deref_mut() { p.text(pm, &icon("sports_esports").to_string(), x, mid, 18.0 * s, text, true); }
     hits.push((x / s - 6.0, x / s + 24.0, Hit::Gaming));
     x += 18.0 * s + 23.0 * s;
-    // the start button: your distribution's logo
+    // the start button: your distribution's logo, or a grid (Settings → Desktop mode → Start button)
     let cell = CELL * s;
     if let Some(pm) = pm.as_deref_mut() {
-        let g = distro_logo().to_string();
-        let gw = p.width_k(&g, 27.0 * s, 4);
-        p.text_k(pm, &g, x + (cell - gw) / 2.0, mid, 27.0 * s, p.colors.accent, 4);
+        if b.start_grid {
+            crate::cc::glyph_f(p, pm, "apps", (x + cell / 2.0) / s, mid / s, 26.0, p.colors.accent, s, true);
+        } else {
+            let g = distro_logo().to_string();
+            let gw = p.width_k(&g, 27.0 * s, 4);
+            p.text_k(pm, &g, x + (cell - gw) / 2.0, mid, 27.0 * s, p.colors.accent, 4);
+        }
     }
     hits.push((x / s, x / s + SLOT, Hit::Start));
     x += SLOT * s;

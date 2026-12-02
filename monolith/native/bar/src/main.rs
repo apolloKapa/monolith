@@ -2118,7 +2118,8 @@ impl App {
         desk::Bottom { stats, cpu: self.stats.cpu, mem: self.stats.mem, gpu: self.stats.gpu, apps, tray: self.tray.iter().filter(|t| !t.passive).count(),
             notes: self.history.len(), dnd: self.dnd, net: if self.status.net.is_empty() { "signal_disconnected".into() } else { self.status.net.clone() }, volume: self.status.volume,
             editing: self.task_edit, pinned_n: self.pinned.len(), drag: self.task_drag.map(|(i, _, d)| (i, d)),
-            zoom: self.task_zoom.clone(), offs: self.task_offs.clone(), wiggle: (self.task_edit && draw::animations_on()).then(|| self.started.elapsed().as_secs_f32() % 3600.0) }
+            zoom: self.task_zoom.clone(), offs: self.task_offs.clone(), wiggle: (self.task_edit && draw::animations_on()).then(|| self.started.elapsed().as_secs_f32() % 3600.0),
+            start_grid: settings::get("desktop.startIcon").as_str() == Some("grid") }
     }
 
     /// arranging: the apps making room for the one carried slide there (and back, and a dropped
