@@ -44,16 +44,17 @@ networkmanager            NetworkManager NetworkManager-wifi
 lm_sensors                lm_sensors
 bc                        bc
 matugen                   src:matugen          # Rust, from crates.io: the colours from the wallpaper
-pipewire                  pipewire
+pipewire                  pipewire pipewire-utils   # pw-cli, pw-dump, pw-play (Fedora keeps them apart)
 wireplumber               wireplumber
 pipewire-pulse            pipewire-pulseaudio
 pipewire-alsa             pipewire-alsa
-libpulse                  pulseaudio-libs
+libpulse                  pulseaudio-libs pulseaudio-utils   # pactl, paplay (Fedora keeps them apart)
 python                    python3
 imagemagick               ImageMagick
 wget                      wget2-wget|wget1-wget
 file                      file
 psmisc                    psmisc
+procps-ng                 procps-ng            # pgrep, pkill: not on a minimal Fedora
 ffmpeg                    ffmpeg|ffmpeg-free   # RPM Fusion's ffmpeg when it's there (ffmpeg-free conflicts with it)
 unzip                     unzip
 python-websockets         python3-websockets

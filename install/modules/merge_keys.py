@@ -137,6 +137,16 @@ def merge_niri(cfg_dir, keymap, monolith, add_keys=True):
     files = [os.path.join(r, f) for r, _, fs in os.walk(cfg_dir) for f in fs if f.endswith(".kdl")]
     used, have, home = set(), set(), None
     counts = {"kept": 0, "switched": 0, "off": 0, "added": 0}
+    # Monolith's own keymap has keys that run a plain tool (its spare lock key runs swaylock
+    # itself, in case the shell's lock can't come up). Such a line, on Monolith's key, is
+    # Monolith's and stays: taken for another shell's, it was rewritten on the first update of
+    # every install, with a backup and "Monolith in place of another shell" said of a config
+    # that never had one
+    own = set()
+    for key, _props, words, _line in hk.niri_binds(keymap):
+        c = hk.command_of(words, monolith)
+        if c:
+            own.add((sig(key.split("+")[:-1], key.split("+")[-1]), c))
     for path in files:
         lines = open(path, encoding="utf-8").read().split("\n")
         changed = False
@@ -165,6 +175,10 @@ def merge_niri(cfg_dir, keymap, monolith, add_keys=True):
                 continue
             k = sig(m.group(1).split("+")[:-1], m.group(1).split("+")[-1])
             cmd = hk.command_of(words, monolith)
+            if cmd and (k, cmd) in own:
+                used.add(k)
+                counts["kept"] += 1
+                continue
             if lone_modifier((None, m.group(1).split("+")[-1])) and cmd and shellish(cmd):
                 lines[i] = re.match(r"\s*", line).group(0) + "// " + MARK + line.strip()
                 counts["off"] += 1

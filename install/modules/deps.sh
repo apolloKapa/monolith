@@ -52,6 +52,7 @@ REQUIRED_PKGS=(
     "bluez" "bluez-utils" "libnotify" "networkmanager" "lm_sensors" "bc" "matugen"
     "pipewire" "wireplumber" "pipewire-pulse" "pipewire-alsa" "libpulse" "python"
     "imagemagick" "wget" "file" "git" "psmisc"
+    "procps-ng"          # pgrep, pkill: the installer and the monolith command find the shell with them (a minimal Fedora has none)
     "ffmpeg" "unzip" "python-websockets" "python-jeepney" "python-pillow"
     "grim" "playerctl" "satty" "xdg-desktop-portal-gtk" "slurp" "wmctrl" "power-profiles-daemon" "easyeffects" "lsp-plugins-lv2" "qt5-wayland" "qt5-quickcontrols" "qt5-quickcontrols2" "qt5-graphicaleffects" "qt6-wayland"
     "qt5ct" "qt6ct" "adwaita-icon-theme" "gpu-screen-recorder" "wf-recorder" "adw-gtk-theme" "wl-gammarelay-rs"
@@ -143,7 +144,7 @@ PKG_NEEDED_LIST=""; PKG_NEEDED_FOR="-"
 pkg_needed() {
     if [ "$PKG_NEEDED_FOR" != "${DESKTOP:-}" ]; then
         PKG_NEEDED_FOR="${DESKTOP:-}"
-        PKG_NEEDED_LIST=" qt6-wayland python matugen jq git wl-clipboard pipewire wireplumber grim "
+        PKG_NEEDED_LIST=" qt6-wayland python matugen jq git wl-clipboard pipewire wireplumber grim procps-ng "
         [ "${DESKTOP:-}" = hyprland ] || PKG_NEEDED_LIST+="niri xwayland-satellite "
     fi
     [[ "$PKG_NEEDED_LIST" == *" $1 "* ]]

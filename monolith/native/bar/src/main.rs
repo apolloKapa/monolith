@@ -1234,7 +1234,12 @@ fn main() {
         return;
     }
 
-    let conn = Connection::connect_to_env().expect("no Wayland display");
+    // (started outside a session, from a console or over ssh: said plainly; a panic there was a
+    // crash report on distros that collect them)
+    let conn = match Connection::connect_to_env() {
+        Ok(c) => c,
+        Err(e) => { eprintln!("Monolith's shell runs inside a Wayland session (niri or Hyprland); none found here: {e}"); std::process::exit(1); }
+    };
     // (Windows → Borders: whether Monolith's windows have their outer line)
     std::thread::spawn(draw::edges_load);
     let (globals, queue): (GlobalList, _) = registry_queue_init::<App>(&conn).expect("registry");

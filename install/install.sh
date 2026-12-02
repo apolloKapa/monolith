@@ -289,8 +289,10 @@ elif [ "$UPDATE_ONLY" = true ]; then
     if { : < /dev/tty; } 2>/dev/null; then
         printf "\n%s%sRestart your computer now?%s\n" "$BOLD" "$C_CYAN" "$RESET"
         read -r -p "  [y] restart now   [n] later: " answer < /dev/tty || true
-    elif command -v notify-send >/dev/null 2>&1; then
+    elif command -v notify-send >/dev/null 2>&1 && { [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] || [ -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/bus" ]; }; then
         # no terminal to ask in: ask with a notification instead
+        # (only inside a session, where one can be shown: an update run over ssh or from a timer
+        # sat here for the quarter of an hour below)
         # (an answer within a quarter of an hour, else "later": with no notification server to show
         # it, notify-send waited for ever and the update never finished)
         answer=$(timeout 900 notify-send -a "Monolith" -u critical -A "y=Restart now" -A "n=Later" --wait \
