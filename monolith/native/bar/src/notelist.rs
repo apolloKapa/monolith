@@ -96,6 +96,7 @@ fn alpha(col: tiny_skia::Color, a: f32) -> tiny_skia::Color { let mut x = col; x
 /// the list at `progress` (fading in), scrolled `scroll`; returns its controls (logical boxes)
 #[allow(clippy::too_many_arguments)]
 pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progress: f32, notes: &[Note], dnd: bool, hover: Option<&Hit>, scroll: f32) -> Vec<(f32, f32, f32, f32, Hit)> {
+    let _bubbly = crate::draw::bubbly();
     canvas.fill(0);
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
     let (wf, hf) = (w as f32 / s, h as f32 / s);

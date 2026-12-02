@@ -242,6 +242,12 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, d: &
         if paint {
             let mut cy = *y + 22.0;
             let cx = x0 + pw / 2.0;
+            // (the Fluid style: the message on a big soft bubble of its own, as its concept)
+            if crate::draw::look().blobs {
+                let a = p.colors.accent;
+                let bw = (pw - 24.0).min(420.0);
+                Painter::pill(pm, (cx - bw / 2.0) * s, (*y + 4.0) * s, bw * s, (h - 8.0) * s, 40.0 * s, tiny_skia::Color::from_rgba(a.red(), a.green(), a.blue(), 0.07).unwrap_or(a));
+            }
             Painter::pill(pm, (cx - 34.0) * s, cy * s, 68.0 * s, 68.0 * s, 34.0 * s, container);
             glyph(p, pm, ic, cx, cy + 34.0, 32.0, sub, s);
             cy += 68.0 + 8.0 + 2.0 + 8.0;

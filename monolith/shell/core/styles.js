@@ -15,7 +15,7 @@
 //   fx, fxIn, fxOut     its own way of drawing things in and out (Theme.fxKind), and how long each takes
 //   material            what its panels are made of (ui/MaterialPane): concrete, paper or steel
 //   sounds              its own interface sound pack (sounds/<pack>), played instead of yours
-//   blobs               soft lights in the menus' corners, drifting slowly (Fluid)
+//   blobs               menus' cards, tiles and buttons as soft, slowly moving bubbles (Fluid)
 //   colors              its palette (base, mantle, crust, surface0–2, overlay0–2, text, subtext0–1, accents)
 // A style changes the whole shell, not only its colours (Cyberpunk, Liquid glass and the materials);
 // the light ones were removed in 2.9.66, keeping Material (the default), Fjord, Doodle and Terminal;
@@ -334,7 +334,7 @@ var list = [
   "pill": true,
   "font": "Google Sans Flex",
   "blobs": true,
-  "desc": "Deep navy and lavender; soft lights drift slowly in the menus' corners",
+  "desc": "Deep navy and lavender; cards, tiles and buttons are soft bubbles that move slowly",
   "colors": {
    "base": "#13121f",
    "mantle": "#0f0e19",

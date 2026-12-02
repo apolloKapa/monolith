@@ -338,7 +338,7 @@ impl Painter {
         if !(w > 0.0 && h > 0.0) || col.alpha() <= 0.0 { return; }
         // (the Fluid style's bubbles: cards, tiles and buttons on a menu's page, not its own box (at
         // the canvas's edge), nor lines, tracks and dots (under 36 px across))
-        if BUBBLY.with(|b| b.get()) && w >= 36.0 && h >= 36.0 && r > 2.0 && w.max(h) < 6.0 * w.min(h) {
+        if BUBBLY.with(|b| b.get()) && w >= 36.0 && h >= 36.0 && r > 2.0 && w.max(h) < 12.0 * w.min(h) {
             let (cw, ch) = (pm.width() as f32, pm.height() as f32);
             if x > 4.0 && y > 4.0 && x + w < cw - 4.0 && y + h < ch - 4.0 { bubble(pm, x, y, w, h, r, col); return; }
         }
@@ -419,7 +419,7 @@ pub struct Look { pub round: f32, pub square: bool, pub chamfer: bool, pub wavy:
     pub material: &'static str, pub mat_strength: f32, pub grain: bool, pub edge_light: bool,
     /// continuous corners (Appearance → Corner smoothing, theme.cornerSmoothing; 0: round as a circle)
     pub smooth: f32,
-    /// soft lights drifting in the menus' corners (the Fluid style: finish::blobs)
+    /// menus' cards, tiles and buttons as soft, slowly moving bubbles (the Fluid style)
     pub blobs: bool }
 
 /// the look now (read again when the settings file changes, looked at four times a second at most)
@@ -540,8 +540,8 @@ fn box_sdf(px: f32, py: f32, mx: f32, my: f32, hx: f32, hy: f32, r: f32, chamfer
 
 /// a corner of radius `r` (px) as a continuous one: how far it reaches along each side (never past
 /// the middle, `half`: a capsule stays one) and its superellipse's exponent (2: a circle)
-/// the menus' drifting lights are on (the style has them, animations on): menus are drawn again
-/// a few times a second for them, and fade nothing over that
+/// the menus' bubbles move (the style has them, animations on): menus are drawn again 20 times a
+/// second for them, and fade nothing over that
 pub fn blobs_on() -> bool { look().blobs && animations_on() }
 
 thread_local! { static BUBBLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
@@ -562,8 +562,8 @@ fn bubble(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color
     let t = if animations_on() { clock_s() } else { 0.0 };
     // (round a box with corners as round as its short side allows, then each point pushed out or in
     // along its edge's normal by a few px of slow ripple: the same depth on a wide card as a tile)
-    let rr = (hx.min(hy) * 0.92).min(r * 1.7);
-    let amp = (hx.min(hy) * 0.11).min(9.0 * (w.min(h) / 100.0).max(0.6));
+    let rr = (hx.min(hy) * 0.96).min(r * 3.2);
+    let amp = (hx.min(hy) * 0.2).min(18.0 * (w.min(h) / 100.0).clamp(0.6, 1.4));
     let (sx, sy) = ((w - 2.0 * rr).max(0.0), (h - 2.0 * rr).max(0.0));
     let per = 2.0 * (sx + sy) + std::f32::consts::TAU * rr;
     let steps = ((per / 3.0) as usize).clamp(48, 400);
@@ -592,7 +592,7 @@ fn bubble(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color
             d -= len;
         }
         let th = u * std::f32::consts::TAU;
-        let k = 0.55 * (2.0 * th + ph(1.3) + t * 0.45).sin() + 0.3 * (3.0 * th + ph(2.7) - t * 0.33).sin() + 0.15 * (5.0 * th + ph(4.1) + t * 0.6).sin();
+        let k = 0.6 * (2.0 * th + ph(1.3) + t * 0.5).sin() + 0.3 * (3.0 * th + ph(2.7) - t * 0.37).sin() + 0.1 * (4.0 * th + ph(4.1) + t * 0.6).sin();
         // (inward more than out: the bubble stays inside its box)
         let off = amp * (k - 1.0) * 0.5;
         let (qx, qy) = (px + nx * off, py + ny * off);
@@ -606,7 +606,7 @@ fn bubble(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color
         pm.fill_path(&path, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
     }
 }
-/// seconds since the shell started: the drifting lights' clock (the same in every menu)
+/// seconds since the shell started: the bubbles' clock (the same in every menu)
 pub fn clock_s() -> f32 { static T: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new(); T.get_or_init(std::time::Instant::now).elapsed().as_secs_f32() }
 
 pub fn smooth_corner(r: f32, half: f32, sm: f32) -> (f32, f32) {

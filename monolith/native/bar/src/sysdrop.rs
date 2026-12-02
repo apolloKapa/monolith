@@ -41,6 +41,7 @@ fn spark(pm: &mut PixmapMut, vals: &std::collections::VecDeque<f32>, x: f32, y: 
 }
 
 pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progress: f32, st: &Stats, hover: Option<Hit>) -> Vec<(f32, f32, f32, f32, Hit)> {
+    let _bubbly = crate::draw::bubbly();
     canvas.fill(0);
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
     let (wf, hf) = (w as f32 / s, h as f32 / s);

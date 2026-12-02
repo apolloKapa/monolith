@@ -125,6 +125,12 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
         let total = 96.0 + 12.0 + 27.0 + 12.0 + lines.len() as f32 * 17.0;
         let mut y = cy - total / 2.0;
         let cx = x0 + pw / 2.0;
+        // (the Fluid style: the message on a big soft bubble of its own)
+        if crate::draw::look().blobs {
+            let a = p.colors.accent;
+            let bw = pw - 40.0;
+            Painter::pill(pm, (cx - bw / 2.0) * s, (y - 24.0) * s, bw * s, (total + 48.0) * s, 40.0 * s, tiny_skia::Color::from_rgba(a.red(), a.green(), a.blue(), 0.07).unwrap_or(a));
+        }
         Painter::pill(pm, (cx - 48.0) * s, y * s, 96.0 * s, 96.0 * s, 22.0 * s, container);
         glyph(p, pm, "music_off", cx, y + 48.0, 46.0, sub, s);
         y += 96.0 + 12.0;
