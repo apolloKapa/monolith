@@ -2893,25 +2893,21 @@ impl App {
         else if k_slide < 0.999 { slide_rows(canvas, w as usize, h as usize, ((1.0 - k_slide) * h as f32).round() as usize, spec.bottom, k_slide); }
         if (fading || sliding) && !bar.frame_asked { bar.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
         bar.blur.update(&self.compositor, blur_on && !bar.away_set && k_slide > 0.001, canvas, w, bar.scale);
-        // (its shadow: an island or a full bar at the edge casts it away from the edge only, so
-        // nothing darkens round the island's ears (a whole-box shadow lay grey in them); a floating
-        // bar all round; a frame or separate pills none)
+        // (its shadow: an island or a full bar at the edge in its own shape (the ears are part of it,
+        // so nothing lies grey in them); a floating bar all round; a frame or separate pills none)
         if let Some(sh) = &mut bar.shadow {
             let (lw, lh) = (bar.width as f32, spec.height as f32);
             let r = island::bar_round(lh);
             let e = island::ear(&spec);
             let l = shadow::look_in(&self.painter.colors).filter(|_| !bar.away_set && spec.opacity > 0.15);
-            let (rect, cut) = match spec.style.as_str() {
-                // (only past the bar's open edge, fading in over its last few px: higher up it lay along
-                // the island's sides beside the round corners, dark wedges there)
-                "island" => (Some(if spec.bottom { (e, 0.0, lw - 2.0 * e, lh + r) } else { (e, -r, lw - 2.0 * e, lh + r) }), Some((if spec.bottom { 2.0 } else { lh - 6.0 }, !spec.bottom))),
-                "fill" => (Some(if spec.bottom { (0.0, 0.0, lw, lh + r) } else { (0.0, -r, lw, lh + r) }), Some((if spec.bottom { 2.0 } else { lh - 6.0 }, !spec.bottom))),
-                "solid" => (Some((0.0, 0.0, lw, lh)), None),
-                _ => (None, None),
-            };
-            match rect {
-                Some(rc) => shadow::frame_cut(sh, rc, r, k_slide, l, cut),
-                None => shadow::frame(sh, (0.0, 0.0, 1.0, 1.0), 0.0, 0.0, None),
+            match spec.style.as_str() {
+                // (grown out of the edge: the shadow of its real shape, its ears and round corners.
+                // A plain box's shadow cut off along a line just above its bottom showed that line
+                // beside the corners)
+                "island" => shadow::frame_edge(sh, (0.0, 0.0, lw, lh), r, k_slide, l, shadow::Edge { e, bottom: spec.bottom }),
+                "fill" => shadow::frame_edge(sh, (0.0, 0.0, lw, lh), island::fill_round(&spec), k_slide, l, shadow::Edge { e: 0.0, bottom: spec.bottom }),
+                "solid" => shadow::frame(sh, (0.0, 0.0, lw, lh), r, k_slide, l),
+                _ => shadow::frame(sh, (0.0, 0.0, 1.0, 1.0), 0.0, 0.0, None),
             }
         }
         let s = &s.clone();

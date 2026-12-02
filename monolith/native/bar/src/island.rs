@@ -207,6 +207,8 @@ pub fn ear(spec: &Spec) -> f32 {
     if spec.style != "island" || l.square || l.chamfer { return 0.0; }
     (crate::draw::radius() * 5.0 / 3.0).clamp(4.0, 20.0).min(spec.height as f32 / 2.0)
 }
+/// a Fill bar's corners away from the edge: round when it doesn't reach the screen's sides (logical)
+pub fn fill_round(spec: &Spec) -> f32 { if short(spec) { island_radius() / 2.0 } else { 0.0 } }
 /// a full-width style that doesn't reach the screen's sides (its lower corners round then)
 fn short(spec: &Spec) -> bool { !(spec.len_mode == "percent" && spec.len >= 0.999) }
 /// a box with exactly corner `r` (pixels), whatever Roundness adds elsewhere
