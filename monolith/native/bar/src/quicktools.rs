@@ -21,6 +21,9 @@ pub enum Hit {
     NewNote, Note(usize), NoteBack, NotePin, NoteDelete, NoteText,
     // timer
     Preset(u32), Add(u32), Less, More, Start, Pause, Stop,
+    // the timer or the stopwatch (true); the stopwatch: start/pause, a lap, reset, copy the time, copy
+    // the laps; the history: shown (narrow), one (a timer: again; a run: copy), its copy, clear it
+    Mode(bool), SwGo, SwLap, SwReset, SwCopy, CopyLaps, HistShow, Hist(usize), HistCopy(usize), HistClear,
     // usage
     Graph(usize), CopyReport,
     // the drawing pad
@@ -39,13 +42,66 @@ pub struct State {
     pub typing: bool,
     /// the drawing pad's drawing and what it's drawing with
     pub draw: crate::quickdraw::Sketch,
+    /// the stopwatch (it keeps going while quick access is away), whether the Timer tool shows it,
+    /// whether the history is shown in its place (narrow), and the history (newest first)
+    pub sw: Stopwatch, pub sw_mode: bool, pub show_hist: bool, pub hist: Vec<Past>,
+}
+
+/// the stopwatch: what it had counted before this run (ms), since when it runs, the laps (the time
+/// at each, newest first)
+#[derive(Default, Clone, Debug)]
+pub struct Stopwatch { pub accum: f64, pub since: Option<std::time::Instant>, pub laps: Vec<f64> }
+
+impl Stopwatch {
+    pub fn running(&self) -> bool { self.since.is_some() }
+    pub fn ms(&self) -> f64 { self.accum + self.since.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0) }
+    pub fn toggle(&mut self) { match self.since.take() { Some(t) => self.accum += t.elapsed().as_secs_f64() * 1000.0, None => self.since = Some(std::time::Instant::now()) } }
+    pub fn lap(&mut self) { let m = self.ms(); if m > 0.0 { self.laps.insert(0, m); self.laps.truncate(99); } }
+}
+
+/// something timed (quick.timerHistory, as the shell kept it): a timer started (when, its seconds)
+/// or a stopwatch run (when, its ms, its laps newest first)
+#[derive(Clone, Debug)]
+pub enum Past { Timer { at: i64, s: u64 }, Run { at: i64, ms: f64, laps: Vec<f64> } }
+
+pub fn history() -> Vec<Past> {
+    crate::prefs::load()["quick"]["timerHistory"].as_array().into_iter().flatten().filter_map(|e| {
+        let at = e["at"].as_f64().unwrap_or(0.0) as i64;
+        match e["k"].as_str()? {
+            "timer" => Some(Past::Timer { at, s: e["s"].as_f64()? as u64 }),
+            "sw" => Some(Past::Run { at, ms: e["ms"].as_f64()?, laps: e["laps"].as_array().into_iter().flatten().filter_map(|l| l.as_f64()).collect() }),
+            _ => None,
+        }
+    }).collect()
+}
+
+/// one more in the history (first; 50 kept)
+pub fn remember(mut e: serde_json::Value) {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+    e["at"] = now.into();
+    let mut list: Vec<serde_json::Value> = crate::prefs::load()["quick"]["timerHistory"].as_array().cloned().unwrap_or_default();
+    list.insert(0, e);
+    list.truncate(50);
+    crate::settings::write("quick.timerHistory", list.into());
+}
+
+/// hours too once there are some ("1:02:03"), else "2:03"
+pub fn fmt_long(s: u64) -> String { if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s % 3600 / 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) } }
+/// a stopwatch's time, to the hundredth ("2:03.45")
+pub fn fmt_ms(ms: f64) -> String { let m = ms.max(0.0); format!("{}.{:02}", fmt_long((m / 1000.0) as u64), (m / 10.0) as u64 % 100) }
+/// a run as text: its time, then each lap, oldest first
+pub fn run_text(ms: f64, laps: &[f64]) -> String {
+    let mut t = fmt_ms(ms);
+    for (i, l) in laps.iter().rev().enumerate() { t.push_str(&format!("\nLap {}: {}", i + 1, fmt_ms(*l))); }
+    t
 }
 
 impl Default for State {
     fn default() -> State {
         let v = crate::prefs::load();
         State { expr: String::new(), result: String::new(), sci: v["quick"]["calcSci"].as_bool() == Some(true), deg: true, ans: "0".into(),
-            kind: 0, from: 0, to: 1, amount: "1".into(), note: None, cursor: 0, mins: 20, graph: 0, typing: false, draw: Default::default() }
+            kind: 0, from: 0, to: 1, amount: "1".into(), note: None, cursor: 0, mins: 20, graph: 0, typing: false, draw: Default::default(),
+            sw: Stopwatch::default(), sw_mode: false, show_hist: false, hist: history() }
     }
 }
 
@@ -511,9 +567,163 @@ fn notes(p: &mut Painter, pm: &mut PixmapMut, s: f32, (x, y, w, h): (f32, f32, f
 }
 
 #[allow(clippy::too_many_arguments)]
+/// the Timer tool (the shell's status/quick/Timer.qml): the timer or the stopwatch, and the
+/// history (wide: a column of its own; narrow: in their place, by its button)
 fn timer(p: &mut Painter, pm: &mut PixmapMut, s: f32, (x, y, w, h): (f32, f32, f32, f32), st: &State, d: &Data, hover: Option<&Hit>, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) {
     let ik = ink(p);
-    title(p, pm, x, y + 4.0, "Timer", &ik, s);
+    let wide = w > 760.0;
+    let mw = if wide { (w - 14.0) * 0.6 } else { w };
+    let hist_here = st.show_hist && !wide;
+    title(p, pm, x, y + 4.0, if hist_here { "History" } else if st.sw_mode { "Stopwatch" } else { "Timer" }, &ik, s);
+    // (timer or stopwatch, and the history's button when narrow)
+    let mut rx = x + mw;
+    if !wide {
+        rx -= 34.0;
+        let hh = Hit::HistShow;
+        rbox(pm, rx, y, 34.0, 28.0, 0.0, if st.show_hist { ik.acc_box } else if hover == Some(&hh) { ik.high } else { ik.control }, s);
+        glyph_f(p, pm, "history", rx + 17.0, y + 14.0, 18.0, if st.show_hist { ik.on_acc_box } else { ik.text }, s, false);
+        hits.push((rx, y, 34.0, 28.0, hh));
+        rx -= 6.0;
+    }
+    if !hist_here {
+        for (label, on) in [("Stopwatch", true), ("Timer", false)] {
+            let cw = text_w(p, label, 12.0, 0, s) + 22.0;
+            rx -= cw;
+            let hh = Hit::Mode(on);
+            chip(p, pm, rx, y, 28.0, label, st.sw_mode == on, hover == Some(&hh), &ik, s);
+            hits.push((rx, y, cw, 28.0, hh));
+            rx -= 6.0;
+        }
+    }
+    if hist_here { history_list(p, pm, s, (x, y + 40.0, w, h - 40.0), st, hover, &ik, hits); }
+    else if st.sw_mode { stopwatch(p, pm, s, (x, y, mw, h), st, hover, &ik, hits); }
+    else { timer_body(p, pm, s, (x, y, mw, h), st, d, hover, hits); }
+    if wide {
+        let hx = x + mw + 14.0;
+        title(p, pm, hx, y + 4.0, "History", &ik, s);
+        history_list(p, pm, s, (hx, y + 40.0, x + w - hx, h - 40.0), st, hover, &ik, hits);
+    }
+}
+
+/// the stopwatch: its time (click: copy it), start/pause, a lap, reset, the laps
+#[allow(clippy::too_many_arguments)]
+fn stopwatch(p: &mut Painter, pm: &mut PixmapMut, s: f32, (x, y, w, h): (f32, f32, f32, f32), st: &State, hover: Option<&Hit>, ik: &Ink, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) {
+    let sw = &st.sw;
+    let ms = sw.ms();
+    let ty = y + 44.0;
+    rbox(pm, x, ty, w, 110.0, 0.0, if hover == Some(&Hit::SwCopy) { ik.high } else { ik.container }, s);
+    hits.push((x, ty, w, 110.0, Hit::SwCopy));
+    let t = fmt_ms(ms);
+    let tw = text_w(p, &t, 46.0, 3, s);
+    p.text_k(pm, &t, (x + (w - tw) / 2.0) * s, (ty + 55.0) * s, 46.0 * s, if sw.running() { ik.accent } else { ik.text }, 3);
+    if hover == Some(&Hit::SwCopy) { glyph_f(p, pm, "content_copy", x + w - 22.0, ty + 92.0, 16.0, ik.sub, s, false); }
+    // start / pause, a lap, reset
+    let by = ty + 120.0;
+    let small = 96.0;
+    let main = w - 2.0 * (small + 8.0);
+    let go = if sw.running() { "Pause" } else if ms > 0.0 { "Resume" } else { "Start" };
+    button(p, pm, x, by, main, 42.0, if sw.running() { "pause" } else { "play_arrow" }, go, true, hover == Some(&Hit::SwGo), ik, s);
+    hits.push((x, by, main, 42.0, Hit::SwGo));
+    let (lx, rx2) = (x + main + 8.0, x + main + 8.0 + small + 8.0);
+    // (a lap only while it runs, reset once there's a time: else dimmed)
+    let dim = |p: &mut Painter, pm: &mut PixmapMut, bx: f32, icon: &str, label: &str| {
+        rbox(pm, bx, by, small, 42.0, 0.0, alpha(ik.high, 0.5), s);
+        let fg = alpha(ik.text, 0.35);
+        let tw = text_w(p, label, 13.0, 5, s) + 24.0;
+        let tx = bx + (small - tw) / 2.0;
+        glyph_f(p, pm, icon, tx + 9.0, by + 21.0, 18.0, fg, s, false);
+        p.text_k(pm, label, (tx + 24.0) * s, (by + 21.0) * s, 13.0 * s, fg, 5);
+    };
+    if sw.running() { button(p, pm, lx, by, small, 42.0, "flag", "Lap", false, hover == Some(&Hit::SwLap), ik, s); hits.push((lx, by, small, 42.0, Hit::SwLap)); }
+    else { dim(p, pm, lx, "flag", "Lap"); }
+    if ms > 0.0 { button(p, pm, rx2, by, small, 42.0, "restart_alt", "Reset", false, hover == Some(&Hit::SwReset), ik, s); hits.push((rx2, by, small, 42.0, Hit::SwReset)); }
+    else { dim(p, pm, rx2, "restart_alt", "Reset"); }
+    // the laps: how many, copy them all; each with how long it took and the time at it
+    let mut ly = by + 54.0;
+    if sw.laps.is_empty() {
+        let l = "Laps show up here";
+        let lw = text_w(p, l, 12.0, 0, s);
+        p.text_k(pm, l, (x + (w - lw) / 2.0) * s, (ly + 30.0) * s, 12.0 * s, ik.sub, 0);
+        return;
+    }
+    let n = sw.laps.len();
+    let cnt = format!("{n} lap{}", if n == 1 { "" } else { "s" });
+    p.text_k(pm, &cnt, x * s, (ly + 14.0) * s, 12.0 * s, ik.sub, 0);
+    let cl = "Copy laps";
+    let cw = text_w(p, cl, 12.0, 0, s) + 40.0;
+    rbox(pm, x + w - cw, ly, cw, 28.0, 0.0, if hover == Some(&Hit::CopyLaps) { ik.high } else { ik.control }, s);
+    glyph_f(p, pm, "content_copy", x + w - cw + 16.0, ly + 14.0, 14.0, ik.text, s, false);
+    p.text_k(pm, cl, (x + w - cw + 28.0) * s, (ly + 14.0) * s, 12.0 * s, ik.text, 0);
+    hits.push((x + w - cw, ly, cw, 28.0, Hit::CopyLaps));
+    ly += 36.0;
+    for (i, at) in sw.laps.iter().enumerate() {
+        if ly + 34.0 > y + h { break; }
+        let split = at - sw.laps.get(i + 1).copied().unwrap_or(0.0);
+        if i % 2 == 0 { rbox(pm, x, ly, w, 34.0, -4.0, ik.container, s); }
+        let mid = ly + 17.0;
+        p.text_k(pm, &format!("Lap {}", n - i), (x + 12.0) * s, mid * s, 12.0 * s, ik.sub, 0);
+        let sp = format!("+{}", fmt_ms(split));
+        let spw = text_w(p, &sp, 12.0, 5, s);
+        p.text_k(pm, &sp, (x + (w - spw) / 2.0) * s, mid * s, 12.0 * s, ik.text, 5);
+        let tt = fmt_ms(*at);
+        let ttw = text_w(p, &tt, 12.0, 3, s);
+        p.text_k(pm, &tt, (x + w - 12.0 - ttw) * s, mid * s, 12.0 * s, ik.text, 3);
+        ly += 36.0;
+    }
+}
+
+/// what was timed: timers started (click: start it again) and stopwatch runs (click: copy it, with
+/// its laps), newest first; clear it all
+#[allow(clippy::too_many_arguments)]
+fn history_list(p: &mut Painter, pm: &mut PixmapMut, s: f32, (x, y, w, h): (f32, f32, f32, f32), st: &State, hover: Option<&Hit>, ik: &Ink, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) {
+    let foot = if st.hist.is_empty() { 0.0 } else { 36.0 };
+    let bh = (h - foot).max(60.0);
+    rbox(pm, x, y, w, bh, 4.0, ik.container, s);
+    if st.hist.is_empty() {
+        let l = "Timers and stopwatch runs show up here";
+        let l = cut(p, l, 12.0, 0, w - 24.0, s);
+        let lw = text_w(p, &l, 12.0, 0, s);
+        p.text_k(pm, &l, (x + (w - lw) / 2.0) * s, (y + bh / 2.0) * s, 12.0 * s, ik.sub, 0);
+        return;
+    }
+    let mut ry = y + 6.0;
+    for (i, e) in st.hist.iter().enumerate() {
+        if ry + 40.0 > y + bh - 4.0 { break; }
+        let (rx, rw) = (x + 6.0, w - 12.0);
+        let row = Hit::Hist(i);
+        let copy = Hit::HistCopy(i);
+        if hover == Some(&row) || hover == Some(&copy) { rbox(pm, rx, ry, rw, 40.0, -4.0, ik.high, s); }
+        hits.push((rx, ry, rw - 36.0, 40.0, row));
+        let (icon, l1, l2) = match e {
+            Past::Timer { at, s: secs } => ("timer", format!("{} timer", fmt_long(*secs)), format!("Started {} · click to start again", ago((*at).max(0) as u64))),
+            Past::Run { at, ms, laps } => ("timer_play", format!("{}{}", fmt_ms(*ms), if laps.is_empty() { String::new() } else { format!(" · {} laps", laps.len()) }), format!("Stopwatch, {}", ago((*at).max(0) as u64))),
+        };
+        glyph_f(p, pm, icon, rx + 18.0, ry + 20.0, 18.0, ik.accent, s, false);
+        let room = rw - 38.0 - 40.0;
+        let l1 = cut(p, &l1, 12.0, 5, room, s);
+        let l2 = cut(p, &l2, 10.5, 0, room, s);
+        p.text_k(pm, &l1, (rx + 38.0) * s, (ry + 13.0) * s, 12.0 * s, ik.text, 5);
+        p.text_k(pm, &l2, (rx + 38.0) * s, (ry + 28.0) * s, 10.5 * s, ik.sub, 0);
+        // its copy button
+        let (cx, cy) = (rx + rw - 32.0, ry + 7.0);
+        if hover == Some(&copy) { rbox(pm, cx, cy, 26.0, 26.0, 0.0, ik.control, s); }
+        glyph_f(p, pm, "content_copy", cx + 13.0, cy + 13.0, 14.0, ik.sub, s, false);
+        hits.push((cx, cy, 26.0, 26.0, copy));
+        ry += 42.0;
+    }
+    // clear it all
+    let cl = "Clear history";
+    let cw = text_w(p, cl, 12.0, 0, s) + 20.0;
+    let (cx, cy) = (x + w - cw, y + bh + 8.0);
+    rbox(pm, cx, cy, cw, 28.0, 0.0, if hover == Some(&Hit::HistClear) { ik.high } else { ik.control }, s);
+    p.text_k(pm, cl, (cx + 10.0) * s, (cy + 14.0) * s, 12.0 * s, ik.text, 0);
+    hits.push((cx, cy, cw, 28.0, Hit::HistClear));
+}
+
+/// the timer: a ring with what's left, more time while it runs, the usual lengths, your own
+#[allow(clippy::too_many_arguments)]
+fn timer_body(p: &mut Painter, pm: &mut PixmapMut, s: f32, (x, y, w, h): (f32, f32, f32, f32), st: &State, d: &Data, hover: Option<&Hit>, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) {
+    let ik = ink(p);
     let t = d.timer;
     // the ring: what's left
     let r = (w.min(h * 0.45) / 2.0 - 16.0).clamp(60.0, 120.0);

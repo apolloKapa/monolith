@@ -4380,6 +4380,9 @@ impl App {
     fn start_timer(&mut self, min: u32) {
         if min == 0 { return; }
         self.timer = toolspage::Timer { total: min as u64 * 60, remaining: min as u64 * 60, timing: true };
+        // (in quick access's Timer history, as the shell kept them)
+        quicktools::remember(serde_json::json!({ "k": "timer", "s": min as u64 * 60 }));
+        self.quick_tools.hist = quicktools::history();
         self.draw_hub();
     }
 
@@ -7462,6 +7465,29 @@ impl App {
             Start => { let m = st.mins; self.start_timer(m); }
             Pause => { if self.timer.remaining == 0 { self.timer = Default::default(); } else { self.timer.timing = !self.timer.timing; } }
             Stop => { self.timer = Default::default(); }
+            Mode(sw) => st.sw_mode = sw,
+            SwGo => st.sw.toggle(),
+            SwLap => st.sw.lap(),
+            SwReset => {
+                // (a run worth keeping goes in the history first)
+                let ms = st.sw.ms();
+                if ms >= 1000.0 { quicktools::remember(serde_json::json!({ "k": "sw", "ms": ms, "laps": st.sw.laps })); st.hist = quicktools::history(); }
+                st.sw = Default::default();
+            }
+            SwCopy => { let t = quicktools::fmt_ms(st.sw.ms()); copy(&t); }
+            CopyLaps => { let t = quicktools::run_text(st.sw.ms(), &st.sw.laps); copy(&t); }
+            HistShow => st.show_hist = !st.show_hist,
+            Hist(i) => match st.hist.get(i).cloned() {
+                Some(quicktools::Past::Timer { s: secs, .. }) => { st.sw_mode = false; st.show_hist = false; self.start_timer(((secs + 30) / 60).max(1) as u32); }
+                Some(quicktools::Past::Run { ms, laps, .. }) => copy(&quicktools::run_text(ms, &laps)),
+                None => {}
+            },
+            HistCopy(i) => match st.hist.get(i) {
+                Some(quicktools::Past::Timer { s: secs, .. }) => copy(&quicktools::fmt_long(*secs)),
+                Some(quicktools::Past::Run { ms, laps, .. }) => copy(&quicktools::run_text(*ms, laps)),
+                None => {}
+            },
+            HistClear => { settings::write("quick.timerHistory", serde_json::json!([])); st.hist.clear(); sounds::play("dismiss"); }
             Graph(i) => st.graph = i,
             CopyReport => { let r = quicktools::report(&self.stats); copy(&r); }
             DTool(t) => st.draw.tool = t,
@@ -7519,6 +7545,7 @@ impl App {
         if let Some(s) = self.quick.get(qi).and_then(|q| q.bar.as_ref()).filter(|b| b.configured).map(|b| b.layer.wl_surface().clone()) { if self.hold(&s) { return; } }
         let spec = self.quick_spec.clone();
         let (top_room, bottom_room) = self.quick_rooms();
+        let sw_shows = self.quick_tools.sw.running() && self.quick_tools.sw_mode && !self.quick_tools.show_hist;
         let Some(q) = self.quick.get_mut(qi) else { return };
         let Some(b) = q.bar.as_mut() else { return };
         if !b.configured { return; }
@@ -7699,7 +7726,9 @@ impl App {
                 b.blur_at = want;
             }
         }
-        let moving = b.shown.moving() || b.open.moving() || b.drag.is_some() || b.sel.moving() || b.leaving.is_some() || b.cw.moving() || b.ch.moving();
+        // (the stopwatch running and showing: its hundredths move every frame)
+        let ticking = b.expanded && spec.tools.get(b.tool).is_some_and(|t| t == "timer") && sw_shows;
+        let moving = b.shown.moving() || b.open.moving() || b.drag.is_some() || b.sel.moving() || b.leaving.is_some() || b.cw.moving() || b.ch.moving() || ticking;
         // (the pad held: it's drawn as the pointer moves, not on a clock)
         if moving && !b.frame_asked { b.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
         if buffer.attach_to(s).is_ok() { b.layer.commit(); }
