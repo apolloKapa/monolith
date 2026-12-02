@@ -60,7 +60,7 @@ def save(img, name, **kw):
 # strong as the lock screen's
 have_wall = os.path.exists(f'{D}/wallpaper.jpg')
 k = key_of(wall, 'v2')
-if Image and k and not stamp_ok('wallpaper', k):
+if Image and k and not (stamp_ok('wallpaper', k) and have_wall):
     try:
         im = ImageOps.exif_transpose(Image.open(wall)).convert('RGB')
         im.thumbnail((1280, 1280), Image.LANCZOS)
@@ -93,7 +93,7 @@ def backdrop(base, glows, strength):
 
 ck = '|'.join(colors.get(n, '') for n in ('primary', 'accent2', 'accent3', 'surface')) + '|v2'
 have_backdrop = os.path.exists(f'{D}/backdrop.jpg')
-if Image and not stamp_ok('backdrop', ck):
+if Image and not (stamp_ok('backdrop', ck) and have_backdrop):
     try:
         a1, a2, a3 = hexrgb('primary', '#c6bfff'), hexrgb('accent2', '#4a4372'), hexrgb('accent3', '#3d3a56')
         surf = hexrgb('surface', '#131318')
@@ -106,9 +106,11 @@ if Image and not stamp_ok('backdrop', ck):
         print(f'login_sync: backdrop: {e}', file=sys.stderr)
 
 # your picture, round (the greeter has no mask to round it with)
+# (made again when the file itself is gone though its stamp says done: taken away while there was
+# no picture, it never came back, and the login screen showed none)
 have_face = os.path.exists(f'{D}/face.png')
 k = key_of(avatar, 'v1')
-if Image and k and not stamp_ok('face', k):
+if Image and k and not (stamp_ok('face', k) and have_face):
     try:
         im = ImageOps.fit(ImageOps.exif_transpose(Image.open(avatar)).convert('RGBA'), (512, 512), Image.LANCZOS)
         mask = Image.new('L', (2048, 2048), 0)
@@ -121,6 +123,10 @@ if Image and k and not stamp_ok('face', k):
         print(f'login_sync: picture: {e}', file=sys.stderr)
 elif not k and have_face:
     os.remove(f'{D}/face.png')
+    try:
+        os.remove(f'{D}/.face.stamp')
+    except OSError:
+        pass
     have_face = False
 
 
