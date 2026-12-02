@@ -3585,7 +3585,7 @@ impl App {
         }
 
         h.motion.borrow_mut().instant = false;
-        if still_mode == draw::Still::Make { let v = canvas.to_vec(); if !dynamic { draw::still_apply(&v, canvas, w as u32, hh as u32, progress_now, fade_a, h.p.anim, sc as f32); } else if !closing { canvas.fill(0); } h.p.still = Some(v); h.p.fade.reset(); } else { h.p.still = None; if still_mode == draw::Still::Paint { h.p.more = h.p.fade.present(canvas, w as usize, !draw::blobs_on() && (!h.motion.borrow().moving && h.tab != 0 && h.p.timing.0 > 0.0 && self.snap_at.elapsed() > Duration::from_millis(150)), draw::fade_ms()); } }
+        if still_mode == draw::Still::Make { let v = canvas.to_vec(); if !dynamic { draw::still_apply(&v, canvas, w as u32, hh as u32, progress_now, fade_a, h.p.anim, sc as f32); } else if !closing { canvas.fill(0); } h.p.still = Some(v); h.p.fade.reset(); } else { h.p.still = None; if still_mode == draw::Still::Paint { h.p.more = h.p.fade.present(canvas, w as usize, !draw::no_fade() && (!h.motion.borrow().moving && h.tab != 0 && h.p.timing.0 > 0.0 && self.snap_at.elapsed() > Duration::from_millis(150)), draw::fade_ms()); } }
         }
         if dynamic {
             if h.dynm.is_none() {
@@ -4553,7 +4553,7 @@ impl App {
         let progress_now = progress;
         let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
         w.hits = polkit::paint(&mut self.painter, canvas, pw as u32, ph as u32, sc as f32, progress, &self.polkit, w.hover);
-        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, pw as u32, ph as u32, progress_now, fade_a, fx_anim, 1.0); w.p.still = Some(v); w.p.fade.reset(); } else { w.p.still = None; if still_mode == draw::Still::Paint { w.p.more = w.p.fade.present(canvas, pw as usize, !draw::blobs_on() && (w.p.timing.0 > 0.0 && self.snap_at.elapsed() > Duration::from_millis(150)), draw::fade_ms()); } }
+        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, pw as u32, ph as u32, progress_now, fade_a, fx_anim, 1.0); w.p.still = Some(v); w.p.fade.reset(); } else { w.p.still = None; if still_mode == draw::Still::Paint { w.p.more = w.p.fade.present(canvas, pw as usize, !draw::no_fade() && (w.p.timing.0 > 0.0 && self.snap_at.elapsed() > Duration::from_millis(150)), draw::fade_ms()); } }
         }
         let s = w.p.layer.wl_surface();
         s.set_buffer_scale(sc);
@@ -5823,7 +5823,7 @@ impl App {
         let progress_now = progress;
         let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
         w.hits = appimages::paint(&mut self.painter, canvas, pw as u32, ph as u32, sc as f32, progress, &mut w.st);
-        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, pw as u32, ph as u32, progress_now, fade_a, fx_anim, 1.0); w.p.still = Some(v); w.p.fade.reset(); } else { w.p.still = None; if still_mode == draw::Still::Paint { w.p.more = w.p.fade.present(canvas, pw as usize, !draw::blobs_on() && (w.p.timing.0 > 0.0 && self.snap_at.elapsed() > Duration::from_millis(150)), draw::fade_ms()); } }
+        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, pw as u32, ph as u32, progress_now, fade_a, fx_anim, 1.0); w.p.still = Some(v); w.p.fade.reset(); } else { w.p.still = None; if still_mode == draw::Still::Paint { w.p.more = w.p.fade.present(canvas, pw as usize, !draw::no_fade() && (w.p.timing.0 > 0.0 && self.snap_at.elapsed() > Duration::from_millis(150)), draw::fade_ms()); } }
         }
         let s = w.p.layer.wl_surface();
         s.set_buffer_scale(sc);
@@ -7509,7 +7509,7 @@ impl App {
                 }
             },
         };
-        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, w as u32, h as u32, progress_now, fade_a, l.p.anim, sc as f32); l.p.still = Some(v); l.p.fade.reset(); } else { l.p.still = None; if still_mode == draw::Still::Paint { l.p.more = l.p.fade.present(canvas, w as usize, !draw::blobs_on() && (l.p.timing.0 > 0.0 && self.snap_at.elapsed() > Duration::from_millis(150)), draw::fade_ms()); } }
+        if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, w as u32, h as u32, progress_now, fade_a, l.p.anim, sc as f32); l.p.still = Some(v); l.p.fade.reset(); } else { l.p.still = None; if still_mode == draw::Still::Paint { l.p.more = l.p.fade.present(canvas, w as usize, !draw::no_fade() && (l.p.timing.0 > 0.0 && self.snap_at.elapsed() > Duration::from_millis(150)), draw::fade_ms()); } }
         }
         let s = l.p.layer.wl_surface();
         s.set_buffer_scale(sc);
@@ -10301,6 +10301,7 @@ impl App {
     fn glass_moved(&mut self, which: u8, layer: &LayerSurface, at: (i32, i32)) {
         self.glass_at.insert(layer.wl_surface().id(), at);
         if !draw::look().liquid { return; }
+        finish::glass_moved_now();
         match which { 0 => self.draw_hub(), 1 => self.draw_settings(), 3 => self.draw_appimages(), _ => self.draw_launcher() }
     }
 
@@ -10319,7 +10320,9 @@ impl App {
         let nl = (l0 + sx.round() as i32).clamp(0, (screen.0 as i32 - size.0 as i32).max(0));
         let nt = (t0 + sy.round() as i32).clamp(0, (screen.1 as i32 - size.1 as i32).max(0));
         layer.set_margin(nt, 0, 0, nl);
-        layer.commit();
+        // (Liquid glass: its new place goes with its new picture, in one commit; apart, the menu
+        // moved first and what's behind it caught up a frame later)
+        if !draw::look().liquid { layer.commit(); }
         if which == 0 { if let Some(h) = &mut self.hub { h.at = (nl, nt); } }
         self.glass_moved(which, &layer, (nl, nt));
         self.moving = Some((which, page, (sx, sy), (l0, t0), (nl, nt), true));
@@ -10344,7 +10347,7 @@ impl App {
                     settings::unset(&format!("menus.moved.{page}"));
                     let (top, left) = menu_place(screen, size, &page, nudge);
                     layer.set_margin(top, 0, 0, left);
-                    layer.commit();
+                    if !draw::look().liquid { layer.commit(); }
                     if which == 0 { if let Some(h) = &mut self.hub { h.at = (left, top); } }
                     self.glass_moved(which, &layer, (left, top));
                     self.move_last = None;

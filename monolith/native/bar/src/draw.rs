@@ -336,6 +336,9 @@ impl Painter {
     pub fn pill(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color) {
         let _part = crate::prof::Part::new(&crate::prof::PILL_NS);
         if !(w > 0.0 && h > 0.0) || col.alpha() <= 0.0 { return; }
+        // (Liquid glass bending the wallpaper: the menu's own box is glass edge to edge (glass_pane);
+        // its fill under that would never be seen)
+        if GLASSY.with(|b| b.get()) && w >= pm.width() as f32 - 8.0 && h >= pm.height() as f32 - 40.0 && crate::finish::glass_live() { return; }
         // (the Fluid style's bubbles: cards, tiles and buttons on a menu's page, not its own box (at
         // the canvas's edge), nor lines, tracks and dots (under 36 px across))
         if BUBBLY.with(|b| b.get()) && w >= 72.0 && h >= 72.0 && r > 2.0 && w.max(h) < 12.0 * w.min(h) {
@@ -353,14 +356,11 @@ impl Painter {
             // (a card's fill is glass; something faint laid over (the pointer's light on a row) is
             // faint glass, coming in with it)
             let op = ((col.alpha() - 0.02) / 0.11).clamp(0.0, 1.0);
-            if op > 0.0 { if let Some((gx, gy, gw, gh)) = crate::finish::glass_card(pm, x, y, w, h, r, op) {
-                // (its colour a tint over the glass, not a fill: the glass shows through; a lit
-                // one (a tile that's on) stronger)
-                let cap = if col.alpha() > 0.9 { 0.5 } else { 0.3 };
-                let tint = Color::from_rgba(col.red(), col.green(), col.blue(), col.alpha().min(cap)).unwrap_or(col);
-                Painter::pill_plain(pm, gx, gy, gw, gh, r, tint);
-                return;
-            } }
+            // (its colour a tint over the glass, not a fill: the glass shows through; a lit one (a
+            // tile that's on) stronger; laid with the glass, in the same pass)
+            let cap = if col.alpha() > 0.9 { 0.5 } else { 0.3 };
+            let tint = Color::from_rgba(col.red(), col.green(), col.blue(), col.alpha().min(cap)).unwrap_or(col);
+            if op > 0.0 && crate::finish::glass_card(pm, x, y, w, h, r, op, Some(tint)).is_some() { return; }
             if !crate::finish::glass_live() {
                 // (no wallpaper to bend yet: lit glass over the compositor's frost)
                 Painter::pill_plain(pm, x, y, w, h, r, col);
@@ -645,6 +645,9 @@ fn bubble(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color
         pm.fill_path(&path, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
     }
 }
+/// a menu's picture changes every frame for its look's own reasons (bubbles, lava, glass on the
+/// move): a change isn't faded in, it would trail behind
+pub fn no_fade() -> bool { blobs_on() || crate::finish::glass_moving() }
 /// seconds since the shell started: the bubbles' clock (the same in every menu)
 pub fn clock_s() -> f32 { static T: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new(); T.get_or_init(std::time::Instant::now).elapsed().as_secs_f32() }
 

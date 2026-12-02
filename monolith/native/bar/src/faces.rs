@@ -76,10 +76,8 @@ fn ring(pm: &mut PixmapMut, cx: f32, cy: f32, r: f32, w: f32, col: Color) {
 fn card(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, body: Color, edge: Option<(Color, f32)>) {
     // (Liquid glass: the card is glass bending the wallpaper, its colour a light tint over it)
     if crate::draw::look().liquid && w >= 40.0 && h >= 40.0 {
-        if let Some((x, y, w, h)) = crate::finish::glass_card(pm, x, y, w, h, r, 1.0) {
-            Painter::pill_plain(pm, x, y, w, h, r, Color::from_rgba(body.red(), body.green(), body.blue(), body.alpha().min(0.3)).unwrap_or(body));
-            return;
-        }
+        let tint = Color::from_rgba(body.red(), body.green(), body.blue(), body.alpha().min(0.3)).unwrap_or(body);
+        if crate::finish::glass_card(pm, x, y, w, h, r, 1.0, Some(tint)).is_some() { return; }
     }
     match edge {
         Some((e, ew)) => {

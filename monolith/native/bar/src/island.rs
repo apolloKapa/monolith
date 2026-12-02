@@ -710,7 +710,7 @@ pub fn paint_with(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, sp
             if crate::draw::look().liquid && crate::finish::glass_live() {
                 crate::finish::glass_canvas(w, h);
                 let gy = if spec.bottom { 0.0 } else { -r };
-                crate::draw::capped(r.max(0.0), || { crate::finish::glass_card(&mut pm, bx, gy, bw, hf + r, r, 1.0); });
+                crate::draw::capped(r.max(0.0), || { crate::finish::glass_card(&mut pm, bx, gy, bw, hf + r, r, 1.0, None); });
                 let ey = if spec.bottom { hf - e } else { 0.0 };
                 ear_px(&mut pm, 0.0, ey, e.floor(), false, !spec.bottom, Color::WHITE);
                 ear_px(&mut pm, wf - e.floor(), ey, e.floor(), true, !spec.bottom, Color::WHITE);

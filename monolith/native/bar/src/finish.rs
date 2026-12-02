@@ -489,7 +489,7 @@ pub fn glass(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, shine: 
 /// Liquid glass's light on a menu's own pane (nothing for other styles)
 pub fn glass_pane(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32) {
     if !crate::draw::look().liquid { return; }
-    if glass_card(pm, x, y, w, h, r, 1.0).is_none() { glass(pm, x, y, w, h, r, 0.5); }
+    if glass_card(pm, x, y, w, h, r, 1.0, None).is_none() { glass(pm, x, y, w, h, r, 0.5); }
 }
 
 // ── Liquid glass that bends what's behind it ────────────────────────────────────────────────
@@ -521,7 +521,7 @@ static GLASS_GEN: AtomicU64 = AtomicU64::new(0);
 pub fn glass_gen() -> u64 { GLASS_GEN.load(AtOrd::Relaxed) }
 
 struct Ctx { bd: Arc<Backdrop>, ox: f32, oy: f32, s: f32, canvas: std::cell::Cell<Option<(u32, u32)>> }
-type FinalKey = (usize, i32, i32, usize);
+type FinalKey = (usize, i32, i32, usize, u32);
 thread_local! {
     static CTX: RefCell<Option<Ctx>> = const { RefCell::new(None) };
     static SHAPES: RefCell<Vec<((u32, u32, u32, u32), std::rc::Rc<Shape>)>> = const { RefCell::new(Vec::new()) };
@@ -530,6 +530,12 @@ thread_local! {
     /// panes asked for once (kept whole the second time: one that moves every frame never is)
     static SEEN: RefCell<std::collections::VecDeque<FinalKey>> = const { RefCell::new(std::collections::VecDeque::new()) };
 }
+
+/// when a menu of glass was last moved (ms since the shell started; 0 never)
+static MOVED_AT: AtomicU64 = AtomicU64::new(0);
+pub fn glass_moved_now() { MOVED_AT.store((crate::draw::clock_s() * 1000.0) as u64 + 1, AtOrd::Relaxed); }
+/// a menu of glass is being moved about: what's behind it changes every frame (no fading between)
+pub fn glass_moving() -> bool { let t = MOVED_AT.load(AtOrd::Relaxed); t != 0 && ((crate::draw::clock_s() * 1000.0) as u64).saturating_sub(t) < 250 }
 
 /// panes bend the wallpaper now (a glass_ctx is held, its wallpaper ready)
 pub fn glass_live() -> bool { CTX.with(|c| c.borrow().is_some()) }
@@ -643,8 +649,6 @@ fn make_shape(w: usize, h: usize, r: f32, s: f32) -> Shape {
     // (the bevel follows a box rounded at least as deep as it: round contours, no mitres)
     let rb = r.max(zr).min(hx).min(hy);
     let (refract, chroma) = (0.7f32, 0.35f32);
-    // (how far the flat middle looks towards the centre: a touch of magnifying, the same on any size)
-    let mag = 2.8f32;
     let norm = |v: [f32; 3]| { let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt(); [v[0] / l, v[1] / l, v[2] / l] };
     // lights (y down): the main one up and to the left, a bounce from below right, one straight on
     let h1 = norm([-0.2, -0.35, 1.5]);
@@ -653,7 +657,7 @@ fn make_shape(w: usize, h: usize, r: f32, s: f32) -> Shape {
     let h4 = norm([0.0, -0.45, 1.2]);
     let dot = |a: [f32; 3], b: [f32; 3]| (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]).max(0.0);
     // (the light from straight above kept faint: stronger, it lay as a band under every top edge)
-    let spec_of = |n: [f32; 3]| dot(n, h1).powf(90.0) + dot(n, h2).powf(50.0) * 0.3 + dot(n, l3).powf(6.0) * 0.1 + dot(n, h4).powf(120.0) * 0.12;
+    let spec_of = |n: [f32; 3]| dot(n, h1).powi(90) + dot(n, h2).powi(50) * 0.3 + dot(n, l3).powi(6) * 0.1 + dot(n, h4).powi(120) * 0.12;
     let add_flat = 0u8;
     let maxd = hx.min(hy);
     let mut rows = Vec::with_capacity(h);
@@ -693,7 +697,7 @@ fn make_shape(w: usize, h: usize, r: f32, s: f32) -> Shape {
             let slope = if d < zr { let dd = d.max(0.35); ((zr - dd) / (dd * (2.0 * zr - dd)).sqrt()).min(3.0) } else { 0.0 };
             let depth = { let t = (d / zr).min(1.0); t * t * (3.0 - 2.0 * t) };
             let pull = 14.0 * refract * slope * (zr / 40.0);
-            let (ofx, ofy) = (-(px / hx) * mag * depth - nx * pull, -(py / hy) * mag * depth - ny * pull);
+            let (ofx, ofy) = (-nx * pull, -ny * pull);
             let nlen = (1.0 + slope * slope).sqrt();
             let n = [nx * slope / nlen, ny * slope / nlen, 1.0 / nlen];
             let (mix, cxy) = if slope <= 0.0 { (255u8, (0i8, 0i8)) } else {
@@ -711,7 +715,8 @@ fn make_shape(w: usize, h: usize, r: f32, s: f32) -> Shape {
             let env = (-ny * 0.5 + 0.5) * fres * 0.08;
             // (the lights only on the rim: further in, a light's glint lay as a line along every edge)
             let rim = (1.0 - depth) * (1.0 - depth);
-            let add = ((spec_of(n) * 0.2 * rim + stroke + glow + env) * 255.0).clamp(0.0, 255.0) as u8;
+            let spec = if rim > 0.004 { spec_of(n) * 0.2 * rim } else { 0.0 };
+            let add = ((spec + stroke + glow + env) * 255.0).clamp(0.0, 255.0) as u8;
             bev.push(Bev { cover: (cover * 255.0) as u8, mix, add, fres: (fres * 0.2 * 255.0).clamp(0.0, 255.0) as u8,
                 dx: (ofx * BK * 16.0).clamp(-32000.0, 32000.0) as i16, dy: (ofy * BK * 16.0).clamp(-32000.0, 32000.0) as i16, cx: cxy.0, cy: cxy.1 });
             if xs == usize::MAX { xs = xx; }
@@ -723,7 +728,7 @@ fn make_shape(w: usize, h: usize, r: f32, s: f32) -> Shape {
         if xb <= xa { xa = xe; xb = xe; }
         rows.push(Row { xs: xs.min(xa) as u16, xa: xa as u16, xb: xb as u16, xe: xe.max(xb) as u16, at });
     }
-    Shape { w, h, rows, bev, fxs: 1.0 - mag / hx.max(1.0), fys: 1.0 - mag / hy.max(1.0), add_flat }
+    Shape { w, h, rows, bev, fxs: 1.0, fys: 1.0, add_flat }
 }
 
 fn shape_for(w: usize, h: usize, r: f32, s: f32) -> std::rc::Rc<Shape> {
@@ -751,15 +756,30 @@ fn tex1(img: &[u8], w: usize, h: usize, x16: i32, y16: i32, c: usize) -> i32 {
     (top * (16 - fy) + bot * fy) >> 8
 }
 
+#[inline(always)]
+fn tex3(img: &[u8], w: usize, h: usize, x16: i32, y16: i32) -> [i32; 3] {
+    let x = x16.clamp(0, (w as i32 - 2) * 16);
+    let y = y16.clamp(0, (h as i32 - 2) * 16);
+    let (ix, iy, fx, fy) = ((x >> 4) as usize, (y >> 4) as usize, x & 15, y & 15);
+    let i = (iy * w + ix) * 3;
+    let (a, b) = (&img[i..i + 6], &img[i + w * 3..i + w * 3 + 6]);
+    let (w00, w10, w01, w11) = ((16 - fx) * (16 - fy), fx * (16 - fy), (16 - fx) * fy, fx * fy);
+    std::array::from_fn(|c| (a[c] as i32 * w00 + a[c + 3] as i32 * w10 + b[c] as i32 * w01 + b[c + 3] as i32 * w11) >> 8)
+}
+
 /// the pane's pixels through its lens, laid over `data` (a canvas `cw` x `ch`) with its top left at
-/// (x0, y0); the canvas's own top left at (ox, oy) on the screen (logical); as solid as `op`
+/// (x0, y0); the canvas's own top left at (ox, oy) on the screen (logical); as solid as `op`.
+/// `fast`: the bevel reads the nearest px (a pane on the move, drawn anew every frame); else smoothly.
+/// `tint`: the card's own colour over the glass (its three bytes as the canvas has them, and how much of 256)
 #[allow(clippy::too_many_arguments)]
-fn lay(data: &mut [u8], cw: i32, ch: i32, x0: i32, y0: i32, sh: &Shape, bd: &Backdrop, ox: f32, oy: f32, s: f32, op: f32) {
+fn lay(data: &mut [u8], cw: i32, ch: i32, x0: i32, y0: i32, sh: &Shape, bd: &Backdrop, ox: f32, oy: f32, s: f32, op: f32, fast: bool, tint: ([i32; 3], i32)) {
     let (bw, bh) = (bd.w as i32, bd.h as i32);
     let opq = (op.clamp(0.0, 1.0) * 256.0) as i32;
     let whole = opq >= 255;
-    let mut lut = [0u8; 256];
-    for (i, v) in lut.iter_mut().enumerate() { *v = (i as u32 + sh.add_flat as u32).min(255) as u8; }
+    let (tc, ta) = tint;
+    let mut lut = [[0u8; 256]; 3];
+    for c in 0..3 { for (i, v) in lut[c].iter_mut().enumerate() { let b = (i as i32 + sh.add_flat as i32).min(255); *v = (b + (((tc[c] - b) * ta) >> 8)).clamp(0, 255) as u8; } }
+    let plain = ta == 0 && sh.add_flat == 0;
     // (a canvas px's own place in the wallpaper's copy, in 1/16 px)
     let own = |v: i32, o: f32| ((o + (v as f32 + 0.5) / s) * BK * 16.0) as i32;
     for yy in 0..sh.h as i32 {
@@ -780,15 +800,23 @@ fn lay(data: &mut [u8], cw: i32, ch: i32, x0: i32, y0: i32, sh: &Shape, bd: &Bac
                 let (mut fp, step) = (at(xa), (sh.fxs / s * BK * 65536.0) as i64);
                 let max = (bw as i64 - 1) << 16;
                 let dst = &mut data[line + xa as usize * 4..line + xb as usize * 4];
+                let first = fp >> 16;
+                if whole && step == 65536 && first >= 0 && first + (xb - xa) as i64 <= bw as i64 {
+                    // (a px for a px: straight across)
+                    let from = &src[first as usize * 3..(first as usize + (xb - xa) as usize) * 3];
+                    if plain { for (d, p) in dst.chunks_exact_mut(4).zip(from.chunks_exact(3)) { d[0] = p[0]; d[1] = p[1]; d[2] = p[2]; d[3] = 255; } }
+                    else { for (d, p) in dst.chunks_exact_mut(4).zip(from.chunks_exact(3)) { d[0] = lut[0][p[0] as usize]; d[1] = lut[1][p[1] as usize]; d[2] = lut[2][p[2] as usize]; d[3] = 255; } }
+                } else {
                 for d in dst.chunks_exact_mut(4) {
                     let i = (fp.clamp(0, max) >> 16) as usize * 3;
                     fp += step;
-                    if whole { d[0] = lut[src[i] as usize]; d[1] = lut[src[i + 1] as usize]; d[2] = lut[src[i + 2] as usize]; d[3] = 255; }
+                    if whole { d[0] = lut[0][src[i] as usize]; d[1] = lut[1][src[i + 1] as usize]; d[2] = lut[2][src[i + 2] as usize]; d[3] = 255; }
                     else {
                         let k = 256 - opq;
-                        for c in 0..3 { d[c] = ((lut[src[i + c] as usize] as i32 * opq + d[c] as i32 * k) >> 8) as u8; }
+                        for c in 0..3 { d[c] = ((lut[c][src[i + c] as usize] as i32 * opq + d[c] as i32 * k) >> 8) as u8; }
                         d[3] = ((255 * opq + d[3] as i32 * k) >> 8) as u8;
                     }
+                }
                 }
             }
         }
@@ -802,9 +830,12 @@ fn lay(data: &mut [u8], cw: i32, ch: i32, x0: i32, y0: i32, sh: &Shape, bd: &Bac
                 let x = x0 + xx as i32;
                 if x < 0 || x >= cw { continue; }
                 let (sx, sy) = (own(x, ox) + bv.dx as i32, oy16 + bv.dy as i32);
+                let near = |x16: i32, y16: i32| (((y16 >> 4).clamp(0, bh - 1) * bw + (x16 >> 4).clamp(0, bw - 1)) * 3) as usize;
                 let col = match bv.mix {
-                    255 => { let ni = (((sy >> 4).clamp(0, bh - 1) * bw + (sx >> 4).clamp(0, bw - 1)) * 3) as usize; [bd.px[ni] as i32, bd.px[ni + 1] as i32, bd.px[ni + 2] as i32] }
-                    1 => [tex1(&bd.px, bd.w, bd.h, sx, sy, 0), tex1(&bd.px, bd.w, bd.h, sx, sy, 1), tex1(&bd.px, bd.w, bd.h, sx, sy, 2)],
+                    255 => { let ni = near(sx, sy); [bd.px[ni] as i32, bd.px[ni + 1] as i32, bd.px[ni + 2] as i32] }
+                    1 if fast => { let ni = near(sx, sy); [bd.px[ni] as i32, bd.px[ni + 1] as i32, bd.px[ni + 2] as i32] }
+                    1 => tex3(&bd.px, bd.w, bd.h, sx, sy),
+                    _ if fast => { let (cx, cy) = (bv.cx as i32, bv.cy as i32); [bd.px[near(sx - cx, sy - cy)] as i32, bd.px[near(sx, sy) + 1] as i32, bd.px[near(sx + cx, sy + cy) + 2] as i32] }
                     // (the canvas's order: blue, green, red; each bent a little differently)
                     _ => { let (cx, cy) = (bv.cx as i32, bv.cy as i32); [tex1(&bd.px, bd.w, bd.h, sx - cx, sy - cy, 0), tex1(&bd.px, bd.w, bd.h, sx, sy, 1), tex1(&bd.px, bd.w, bd.h, sx + cx, sy + cy, 2)] }
                 };
@@ -814,6 +845,7 @@ fn lay(data: &mut [u8], cw: i32, ch: i32, x0: i32, y0: i32, sh: &Shape, bd: &Bac
                 for c in 0..3 {
                     let v = (col[c] + add).min(255);
                     let v = v + (((255 - v) * fr) >> 8);
+                    let v = v + (((tc[c] - v) * ta) >> 8);
                     d[c] = if a >= 255 { v as u8 } else { ((v * a + d[c] as i32 * (255 - a)) / 255) as u8 };
                 }
                 d[3] = if a >= 255 { 255 } else { ((255 * a + d[3] as i32 * (255 - a)) / 255) as u8 };
@@ -825,7 +857,7 @@ fn lay(data: &mut [u8], cw: i32, ch: i32, x0: i32, y0: i32, sh: &Shape, bd: &Bac
 /// the pane (x, y, w, h, corners r: canvas px) as glass bending the wallpaper behind it, as solid
 /// as `op`; where it was drawn (at whole px: x, y, w, h), or None when there's no wallpaper to bend
 /// here (none ready, or this isn't the surface's own canvas: a picture kept and moved about)
-pub fn glass_card(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, op: f32) -> Option<(f32, f32, f32, f32)> {
+pub fn glass_card(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, op: f32, tint: Option<Color>) -> Option<(f32, f32, f32, f32)> {
     let (cw, ch) = (pm.width(), pm.height());
     let (bd, ox, oy, s) = CTX.with(|c| {
         let c = c.borrow();
@@ -839,17 +871,20 @@ pub fn glass_card(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, op
     let sh = shape_for(wi as usize, hi as usize, r, s);
     let done = Some((x0 as f32, y0 as f32, wi as f32, hi as f32));
     let (cw, ch) = (cw as i32, ch as i32);
-    if op < 0.999 { lay(pm.data_mut(), cw, ch, x0, y0, &sh, &bd, ox, oy, s, op); return done; }
+    // (the card's colour over the glass, with it: its bytes as the canvas has them)
+    let tn = tint.map_or(([0i32; 3], 0i32), |t| ([(t.red() * 255.0) as i32, (t.green() * 255.0) as i32, (t.blue() * 255.0) as i32], (t.alpha() * 256.0) as i32));
+    let tkey = ((tn.0[0] as u32) << 24) | ((tn.0[1] as u32) << 16) | ((tn.0[2] as u32) << 8) | (tn.1.min(255) as u32);
+    if op < 0.999 { lay(pm.data_mut(), cw, ch, x0, y0, &sh, &bd, ox, oy, s, op, true, tn); return done; }
     // (kept whole once it's asked for twice in the same place)
-    let key: FinalKey = (std::rc::Rc::as_ptr(&sh) as usize, (ox * s).round() as i32 + x0, (oy * s).round() as i32 + y0, Arc::as_ptr(&bd) as usize);
+    let key: FinalKey = (std::rc::Rc::as_ptr(&sh) as usize, (ox * s).round() as i32 + x0, (oy * s).round() as i32 + y0, Arc::as_ptr(&bd) as usize, tkey);
     let kept = FINALS.with(|f| { let mut f = f.borrow_mut(); f.iter().position(|e| e.0 == key).map(|i| { let e = f.remove(i); let v = e.2.clone(); f.push(e); v }) });
     let pix = match kept {
         Some(v) => v,
         None => {
             let again = SEEN.with(|q| { let mut q = q.borrow_mut(); if q.contains(&key) { true } else { if q.len() >= 256 { q.pop_front(); } q.push_back(key); false } });
-            if !again { lay(pm.data_mut(), cw, ch, x0, y0, &sh, &bd, ox, oy, s, 1.0); return done; }
+            if !again { lay(pm.data_mut(), cw, ch, x0, y0, &sh, &bd, ox, oy, s, 1.0, true, tn); return done; }
             let mut v = vec![0u8; sh.w * sh.h * 4];
-            lay(&mut v, sh.w as i32, sh.h as i32, 0, 0, &sh, &bd, ox + x0 as f32 / s, oy + y0 as f32 / s, s, 1.0);
+            lay(&mut v, sh.w as i32, sh.h as i32, 0, 0, &sh, &bd, ox + x0 as f32 / s, oy + y0 as f32 / s, s, 1.0, false, tn);
             let v = std::rc::Rc::new(v);
             FINALS.with(|f| {
                 let mut f = f.borrow_mut();
