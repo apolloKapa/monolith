@@ -250,6 +250,32 @@ pub fn panel(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32,
             crate::draw::Painter::pill(&mut pmm, x + inset + s, yy, w - 2.0 * (inset + s), s, 0.0, col);
         }
     }
+    // black lacquer: a gold hairline set in 7 px from the edge, on panels big enough to carry it
+    // (the shell's material.frag: gold, 45 % over the panel, a pixel wide and soft)
+    if kind == Some(3) && w / s > 260.0 && h / s > 160.0 {
+        let ins = 7.0 * s;
+        let rr = (r - ins).max(0.0);
+        let (bx, by, bw, bh) = (x + ins, y + ins, w - 2.0 * ins, h - 2.0 * ins);
+        if let (Some(mut pmm), Some(rect)) = (PixmapMut::from_bytes(pm.data_mut(), cw as u32, ch as u32), tiny_skia::Rect::from_xywh(bx, by, bw, bh)) {
+            let mut pb = tiny_skia::PathBuilder::new();
+            if rr > 0.5 {
+                let k = 0.5523 * rr;
+                pb.move_to(bx + rr, by);
+                pb.line_to(bx + bw - rr, by); pb.cubic_to(bx + bw - rr + k, by, bx + bw, by + rr - k, bx + bw, by + rr);
+                pb.line_to(bx + bw, by + bh - rr); pb.cubic_to(bx + bw, by + bh - rr + k, bx + bw - rr + k, by + bh, bx + bw - rr, by + bh);
+                pb.line_to(bx + rr, by + bh); pb.cubic_to(bx + rr - k, by + bh, bx, by + bh - rr + k, bx, by + bh - rr);
+                pb.line_to(bx, by + rr); pb.cubic_to(bx, by + rr - k, bx + rr - k, by, bx + rr, by);
+                pb.close();
+            } else { pb.push_rect(rect); }
+            if let Some(path) = pb.finish() {
+                let mut paint = tiny_skia::Paint::default();
+                // (the canvas's colours go with R and B swapped: draw::c)
+                paint.set_color(crate::draw::c(201, 168, 110, (255.0 * 0.45 * lk.mat_strength.clamp(0.0, 1.0)) as u8));
+                paint.anti_alias = true;
+                pmm.stroke_path(&path, &paint, &tiny_skia::Stroke { width: s.max(1.0), ..Default::default() }, tiny_skia::Transform::identity(), None);
+            }
+        }
+    }
     // (kept for next time: a few panels' worth)
     let data = pm.data_mut();
     let out: Vec<u8> = copy_rows(data);
