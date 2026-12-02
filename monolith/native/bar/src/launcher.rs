@@ -344,6 +344,7 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
     Painter::pill(&mut pm, 0.0, dy, wf, hf - dy, 24.0 * s, p.colors.edge);
     Painter::pill(&mut pm, s, dy + s, wf - 2.0 * s, hf - dy - 2.0 * s, 23.0 * s, p.colors.panel);
     crate::finish::panel(&mut pm, s, dy + s, wf - 2.0 * s, hf - dy - 2.0 * s, 23.0 * s, s, p.colors.accent);
+    crate::finish::lava(&mut pm, s, dy + s, wf - 2.0 * s, hf - dy - 2.0 * s, p.colors.accent, crate::draw::clock_s());
 
     // the search field
     let (fx, fy, fw) = (PAD * s, dy + PAD * s, wf - 2.0 * PAD * s);
@@ -683,6 +684,7 @@ pub fn paint_apps(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut
     let edge = { let (ow, oc) = crate::draw::outline(text, p.colors.accent); if ow > 0.0 { oc } else { p.colors.hair } };
     crate::cc::edged(&mut pm, 0.0, dy / s, wf / s, (hf - dy) / s, 16.0, s, p.colors.card(), edge);
     crate::finish::panel(&mut pm, s, dy + s, wf - 2.0 * s, hf - dy - 2.0 * s, 15.0 * s, s, p.colors.accent);
+    crate::finish::lava(&mut pm, s, dy + s, wf - 2.0 * s, hf - dy - 2.0 * s, p.colors.accent, crate::draw::clock_s());
     let mut hits = Vec::new();
 
     // the search field, its hints while it's empty

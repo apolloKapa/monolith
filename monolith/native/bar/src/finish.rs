@@ -294,3 +294,127 @@ mod tests {
     }
 }
 
+
+/// the lava lamp is on (Settings → Styles → Lava lamp)
+pub fn lava_on() -> bool { crate::settings::current()["theme"]["lava"]["on"].as_bool() == Some(true) }
+
+/// the lava's colours (R, G, B), as its setting says
+fn lava_colours(l: &serde_json::Value, accent: Color) -> Vec<[f32; 3]> {
+    let hex = |t: &str| -> Option<[f32; 3]> {
+        let t = t.trim().strip_prefix('#')?;
+        if t.len() != 6 { return None; }
+        let n = |i: usize| u8::from_str_radix(&t[i..i + 2], 16).ok().map(|v| v as f32);
+        // (in the canvas's order: blue first)
+        Some([n(4)?, n(2)?, n(0)?])
+    };
+    // (the canvas's colours go with red and blue swapped: draw::c)
+    let acc = [accent.blue() * 255.0, accent.green() * 255.0, accent.red() * 255.0];
+    let lift = |c: [f32; 3], k: f32| -> [f32; 3] { std::array::from_fn(|i| c[i] + (255.0 - c[i]) * k) };
+    let list: Vec<[f32; 3]> = match l["colours"].as_str().unwrap_or("accent") {
+        "sunset" => ["#ff5e3a", "#ff9a3c", "#ff3d7f"].iter().filter_map(|h| hex(h)).collect(),
+        "ocean" => ["#1fa2ff", "#12d8fa", "#3a5bff"].iter().filter_map(|h| hex(h)).collect(),
+        "aurora" => ["#3ef0a0", "#7b5cff", "#21c7d9"].iter().filter_map(|h| hex(h)).collect(),
+        "candy" => ["#ff7ac6", "#a98bff", "#ffc36b"].iter().filter_map(|h| hex(h)).collect(),
+        "custom" => l["custom"].as_str().unwrap_or("").split([' ', ',']).filter_map(hex).collect(),
+        _ => vec![acc, lift(acc, 0.35), [acc[0] * 0.7 + 255.0 * 0.1, acc[1] * 0.55, acc[2] * 0.95]],
+    };
+    if list.is_empty() { vec![acc] } else { list }
+}
+
+/// a lava lamp behind a menu's page (x, y, w, h: its box, px; `k` px a logical px): blobs of
+/// colour rising and sinking, melting together where they meet (a metaball field), drawn at a
+/// quarter of the size and stretched, laid only over the panel (not past its rounded edge)
+pub fn lava(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, accent: Color, t: f32) {
+    if !lava_on() || w < 8.0 || h < 8.0 { return; }
+    let v = crate::settings::current();
+    let l = &v["theme"]["lava"];
+    let n = |key: &str, d: f64| l[key].as_f64().unwrap_or(d) as f32;
+    let count = n("count", 6.0).round().clamp(1.0, 14.0) as usize;
+    let size = n("size", 1.0).clamp(0.3, 2.5);
+    let speed = n("speed", 1.0).clamp(0.1, 4.0);
+    let strength = n("strength", 0.35).clamp(0.05, 1.0);
+    let soft = n("softness", 0.4).clamp(0.0, 1.0);
+    let goo = n("goo", 1.0).clamp(0.0, 2.0);
+    let cols = lava_colours(l, accent);
+    let t = if crate::draw::animations_on() { t * speed } else { 0.0 };
+    // the blobs: each its own lane across, rising and sinking slowly, swaying, breathing
+    let base_r = w.min(h) * 0.16 * size;
+    let blobs: Vec<(f32, f32, f32, [f32; 3])> = (0..count).map(|i| {
+        let f = i as f32;
+        let seed = |k: f32| ((f + 1.0) * k * 12.9898).sin().abs().fract();
+        let lane = (f + 0.5) / count as f32;
+        let period = 22.0 + 18.0 * seed(3.1);
+        let ph = seed(7.7) * std::f32::consts::TAU;
+        let rise = 0.5 - 0.5 * ((t / period) * std::f32::consts::TAU + ph).cos();
+        let bx = x + w * (lane + 0.12 * ((t / (period * 0.7)) * std::f32::consts::TAU + ph * 1.3).sin() / count as f32 * 3.0).clamp(0.02, 0.98);
+        let by = y + h * (1.05 - 1.1 * rise);
+        let r = base_r * (0.7 + 0.6 * seed(5.3)) * (1.0 + 0.08 * ((t / 7.0) + ph).sin());
+        (bx, by, r, cols[i % cols.len()])
+    }).collect();
+    // the field at a quarter of the size
+    let q = 4.0f32;
+    let (gw, gh) = (((w / q).ceil() as usize).max(2) + 1, ((h / q).ceil() as usize).max(2) + 1);
+    let mut grid = vec![[0f32; 4]; gw * gh];
+    // (sticky lava melts together sooner: the edge is where the field crosses a lower line, each
+    // blob made smaller to match, so one on its own is as big as it was)
+    let th = 1.0 / (1.0 + 0.9 * goo);
+    let blobs: Vec<(f32, f32, f32, [f32; 3])> = blobs.into_iter().map(|(bx, by, r, c)| (bx, by, r * r * th, c)).collect();
+    for gy in 0..gh { for gx in 0..gw {
+        let (px, py) = (x + gx as f32 * q, y + gy as f32 * q);
+        let mut f = 0.0; let mut c = [0f32; 3];
+        for (bx, by, r2, col) in &blobs {
+            let d2 = ((px - bx) * (px - bx) + (py - by) * (py - by)).max(1.0);
+            let v = r2 / d2;
+            f += v; for i in 0..3 { c[i] += col[i] * v; }
+        }
+        // (the edge where the field crosses 1: crisp to soft)
+        let e = 0.04 + 0.9 * soft;
+        let a = ((f / th - (1.0 - e)) / (2.0 * e)).clamp(0.0, 1.0);
+        let a = a * a * (3.0 - 2.0 * a);
+        let inv = if f > 0.0 { 1.0 / f } else { 0.0 };
+        grid[gy * gw + gx] = [c[0] * inv, c[1] * inv, c[2] * inv, a * strength];
+    } }
+    // stretched over the box (smoothly), laid only where the panel is (source-atop): each row of
+    // the field blended once, then across it in steps of 1/q with whole numbers
+    let pre: Vec<[i32; 4]> = grid.iter().map(|g| {
+        let a = g[3].clamp(0.0, 1.0);
+        [(g[0] * a * 256.0) as i32, (g[1] * a * 256.0) as i32, (g[2] * a * 256.0) as i32, (a * 255.0 * 256.0) as i32]
+    }).collect();
+    let (cw, ch) = (pm.width() as i32, pm.height() as i32);
+    let (x0, x1) = ((x.floor() as i32).max(0), ((x + w).ceil() as i32).min(cw));
+    let (y0, y1) = ((y.floor() as i32).max(0), ((y + h).ceil() as i32).min(ch));
+    let data = pm.data_mut();
+    let mut row = vec![[0i32; 4]; gw];
+    // (each column's place in the field, once)
+    let cols: Vec<(usize, i32)> = (x0..x1).map(|px| {
+        let fx = ((px as f32 - x) / q).clamp(0.0, (gw - 1) as f32 - 0.001);
+        (fx as usize, (fx.fract() * 256.0) as i32)
+    }).collect();
+    // (x / 255, near enough, without dividing)
+    #[inline(always)] fn d255(v: i32) -> i32 { (v + 1 + (v >> 8)) >> 8 }
+    for py in y0..y1 {
+        let fy = ((py as f32 - y) / q).clamp(0.0, (gh - 1) as f32 - 0.001);
+        let (iy, ty) = (fy as usize, (fy.fract() * 256.0) as i32);
+        let mut any = false;
+        for gx in 0..gw {
+            let (a, b) = (pre[iy * gw + gx], pre[(iy + 1) * gw + gx]);
+            for c in 0..4 { row[gx][c] = a[c] + (((b[c] - a[c]) * ty) >> 8); }
+            any |= row[gx][3] > 0;
+        }
+        if !any { continue; }
+        let start = ((py * cw + x0) * 4) as usize;
+        let line = &mut data[start..start + cols.len() * 4];
+        for (px, &(ix, tx)) in line.chunks_exact_mut(4).zip(cols.iter()) {
+            let (a, b) = (row[ix], row[ix + 1]);
+            let al = (a[3] + (((b[3] - a[3]) * tx) >> 8)) >> 8;
+            if al <= 0 { continue; }
+            let da = px[3] as i32;
+            if da == 0 { continue; }
+            let keep = 255 - al;
+            for c in 0..3 {
+                let src = (a[c] + (((b[c] - a[c]) * tx) >> 8)) >> 8;
+                px[c] = (d255(src * da) + d255(px[c] as i32 * keep)).clamp(0, da) as u8;
+            }
+        }
+    }
+}
