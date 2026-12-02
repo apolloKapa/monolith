@@ -489,8 +489,19 @@ pub fn glass(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, shine: 
 /// Liquid glass's light on a menu's own pane (nothing for other styles)
 pub fn glass_pane(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32) {
     if !crate::draw::look().liquid { return; }
-    if glass_card(pm, x, y, w, h, r, 1.0, None).is_none() { glass(pm, x, y, w, h, r, 0.5); }
+    if glass_card(pm, x, y, w, h, r, 1.0, None).is_some() { return; }
+    // (no wallpaper to bend yet: the first moment after Liquid glass is picked, while its copy is
+    // made. The pane's own fill is a film (8 %) meant to sit on the glass: alone, with no blur
+    // behind it either (none was asked for under an opaque style), the menu was all but missing.
+    // Frosted glass of its own colour till then)
+    let shade = LOADING_SHADE.with(|c| c.get());
+    crate::draw::Painter::pill_plain(pm, x, y, w, h, r, shade);
+    glass(pm, x, y, w, h, r, 0.5);
 }
+
+thread_local! { static LOADING_SHADE: std::cell::Cell<Color> = std::cell::Cell::new(Color::from_rgba8(22, 22, 26, 235)); }
+/// the colour a pane is while Liquid glass has no wallpaper to bend yet (the shell's frame colour, nearly solid)
+pub fn loading_shade(frame: Color) { LOADING_SHADE.with(|c| c.set(Color::from_rgba(frame.red(), frame.green(), frame.blue(), 0.92).unwrap_or(frame))); }
 
 // ── Liquid glass that bends what's behind it ────────────────────────────────────────────────
 // After ybouane/liquidglass's glass shader (MIT): a rounded pane is a slab of glass with a pill

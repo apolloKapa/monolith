@@ -1848,6 +1848,12 @@ fn main() {
     // one is open; nothing at all otherwise)
     ev.handle().insert_source(Timer::from_duration(Duration::from_millis(50)), |_, _, app: &mut App| {
         if !draw::look().liquid { finish::glass_free(); }
+        else if !finish::glass_ready() {
+            // (Liquid glass just picked: each screen's wallpaper copy started now, not when a menu
+            // next asks for it; till it's ready panes are frosted in the frame's colour)
+            finish::loading_shade(app.painter.colors.frame());
+            for b in &app.bars { drop(finish::glass_ctx(&b.name, wall::path_for(&b.name), b.wall.size, (0, 0), b.scale as f32)); }
+        }
         let g = finish::glass_gen();
         if g != app.glass_seen {
             app.glass_seen = g;
@@ -7392,6 +7398,49 @@ impl App {
         self.menu = Some(MenuWin { p, key, entries, rows: Vec::new(), hover: None });
     }
 
+    /// the desktop's menu (a right click on the wallpaper, as the shell's wall/DesktopMenu): where
+    /// the click was (logical, on `output`), kept on the screen
+    fn open_desk_menu(&mut self, output: &wl_output::WlOutput, x: f64, y: f64) {
+        if self.lock.is_some() { return; }
+        self.close_menus();
+        let Some(b) = self.bars.iter().find(|b| &b.output == output) else { return };
+        let name = b.name.clone();
+        let screen = b.wall.size;
+        let night = settings::get("nightlight.enabled").as_bool() == Some(true);
+        let e = |id: i32, label: &str| tray::Entry { id, label: label.into(), enabled: true, separator: false, toggle: None, depth: 0 };
+        let t = |id: i32, label: &str, on: bool| tray::Entry { id, label: label.into(), enabled: true, separator: false, toggle: Some(on), depth: 0 };
+        let sep = || tray::Entry { id: 0, label: String::new(), enabled: false, separator: true, toggle: None, depth: 0 };
+        let entries = vec![e(1, "Change wallpaper"), e(2, "Next wallpaper"), sep(), e(3, "Edit widgets"), t(4, "Night light", night), t(5, "Stay awake", self.awake), sep(),
+            e(6, "Theme"), e(7, "Settings"), sep(), e(8, "Lock"), e(9, "Restart Monolith")];
+        let size = (menu::W, menu::height(&entries));
+        let left = (x.round() as i32).clamp(8, (screen.0 as i32 - size.0 as i32 - 8).max(8));
+        let top = (y.round() as i32).clamp(8, (screen.1 as i32 - size.1 as i32 - 8).max(8));
+        let mut p = self.make_panel(output, "monolith-native-menu", Layer::Overlay, Anchor::TOP | Anchor::LEFT, size, (0, 0), KeyboardInteractivity::OnDemand);
+        p.layer.set_exclusive_zone(-1);
+        p.anim = draw::Anim::Drop;
+        p.layer.set_margin(top, 0, 0, left);
+        self.glass_at.insert(p.layer.wl_surface().id(), (left, top));
+        p.layer.commit();
+        self.menu = Some(MenuWin { p, key: format!("desk:{name}"), entries, rows: Vec::new(), hover: None });
+    }
+
+    /// an entry of the desktop's menu picked
+    fn desk_menu_pick(&mut self, screen: &str, id: i32) {
+        let Some(out) = self.bars.iter().find(|b| b.name == screen).map(|b| b.output.clone()) else { return };
+        match id {
+            1 => self.toggle_picker(&out),
+            2 => { let sc: Vec<String> = self.bars.iter().map(|b| b.name.clone()).collect(); self.playlist.next_now(&sc); }
+            3 => self.start_widedit(false),
+            4 => { nightlight::NightLight::toggle(); self.redraw_bars(); }
+            5 => { self.awake = !self.awake; self.setup_idle(); self.redraw_bars(); }
+            6 => self.open_settings(&out, "style"),
+            7 => self.open_settings(&out, ""),
+            8 => self.lock_now(),
+            9 => { let _ = std::process::Command::new("monolith").arg("restart").spawn().map(|mut c| std::thread::spawn(move || { let _ = c.wait(); })); }
+            _ => {}
+        }
+    }
+
     fn close_menu(&mut self) {
         if let Some(m) = &mut self.menu { if m.p.closing.is_none() { m.p.closing = Some(Instant::now()); self.draw_menu(); } }
     }
@@ -9495,10 +9544,15 @@ impl PointerHandler for App {
                 PointerEventKind::Press { button: 0x111, .. } => {
                     let found = self.bars.iter().find(|b| b.layer.wl_surface().id() == id)
                         .and_then(|b| b.hits.iter().find(|(a, z, _)| x >= *a && x <= *z).map(|t| t.2));
+                    let wall_of = self.bars.iter().find(|b| b.wall.layer.wl_surface().id() == id).map(|b| b.output.clone());
+                    // (the desktop's own menu: the wallpaper right-clicked, or a widget)
+                    let widget_on = self.widgets.iter().find(|w| w.layer.wl_surface().id() == id).map(|w| (w.output.clone(), self.glass_at.get(&w.layer.wl_surface().id()).copied().unwrap_or((0, 0))));
                     if let Some(desk::Hit::Tray(i)) = found {
                         self.tray_menu_at(&id, i, x);
                         self.tray_click(i, true, x, y);
                     }
+                    else if let Some(out) = wall_of { self.open_desk_menu(&out, x, y); }
+                    else if let Some((out, (wx, wy))) = widget_on { self.open_desk_menu(&out, wx as f64 + x, wy as f64 + y); }
                     // (a wallpaper right-clicked: on this screen only, as the shell did)
                     else if on_picker { if let Some(h @ wallpick::Hit::Card(_)) = tile_at(self) { self.picker_press(h, true); } }
                     else if on_cover { self.close_hub(); self.close_launcher(); self.close_menu(); }
@@ -9598,8 +9652,13 @@ impl PointerHandler for App {
                     else if on_picker { if let Some(h) = tile_at(self) { self.picker_press(h, false); } }
                     else if on_menu {
                         if let Some(i) = self.menu_row(y) {
-                            if let (Some(m), Some(tx)) = (&self.menu, &self.tray_ev) { let _ = tx.send(tray::Ev::Click { key: m.key.clone(), id: m.entries[i].id }); }
+                            let picked = self.menu.as_ref().map(|m| (m.key.clone(), m.entries[i].id));
                             self.close_menu();
+                            match picked {
+                                Some((key, id)) if key.starts_with("desk:") => self.desk_menu_pick(&key["desk:".len()..], id),
+                                Some((key, id)) => if let Some(tx) = &self.tray_ev { let _ = tx.send(tray::Ev::Click { key, id }); },
+                                None => {}
+                            }
                         }
                     }
                     else if on_hub && self.hub.as_ref().is_some_and(|h| h.tab == 8) {

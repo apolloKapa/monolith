@@ -355,6 +355,9 @@ impl Painter {
     pub fn clear_box(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32) {
         let _part = crate::prof::Part::new(&crate::prof::PILL_NS);
         if !(w > 0.0 && h > 0.0) { return; }
+        // (the Fluid style: a card's edge is a bubble, its inside is cut as the same bubble; a plain
+        // box cut out of a bubble left its outline in dashes)
+        if bubbles_here(pm, x, y, w, h, r) { bubble_as(pm, x, y, w, h, r, Color::BLACK, true); return; }
         let lk = look();
         let r = corner(r.max(0.0).min(w / 2.0).min(h / 2.0), w, h, &lk);
         let (cw, ch) = (pm.width() as i32, pm.height() as i32);
@@ -404,10 +407,7 @@ impl Painter {
         if GLASSY.with(|b| b.get()) && w >= pm.width() as f32 - 8.0 && h >= pm.height() as f32 - 40.0 && crate::finish::glass_live() { return; }
         // (the Fluid style's bubbles: cards, tiles and buttons on a menu's page, not its own box (at
         // the canvas's edge), nor lines, tracks and dots (under 36 px across))
-        if BUBBLY.with(|b| b.get()) && w >= 72.0 && h >= 72.0 && r > 2.0 && w.max(h) < 12.0 * w.min(h) {
-            let (cw, ch) = (pm.width() as f32, pm.height() as f32);
-            if x > 4.0 && y > 4.0 && x + w < cw - 4.0 && y + h < ch - 4.0 { bubble(pm, x, y, w, h, r, col); return; }
-        }
+        if bubbles_here(pm, x, y, w, h, r) { bubble(pm, x, y, w, h, r, col); return; }
         // (Liquid glass: cards and tiles (not the menu's own box, nor small things) get the glass's
         // lit rim over their fill)
         // (not the menu's own box, which reaches the canvas's edges; a row half scrolled out is one)
@@ -641,6 +641,17 @@ fn box_sdf(px: f32, py: f32, mx: f32, my: f32, hx: f32, hy: f32, r: f32, chamfer
 /// second for them, and fade nothing over that
 pub fn blobs_on() -> bool { (look().blobs || crate::finish::lava_on()) && animations_on() }
 
+/// a box here is drawn as the Fluid style's bubble: cards, tiles and buttons on a menu's page, not
+/// its own box (at the canvas's edge), nor lines, tracks and dots (under 70 px across). A card's
+/// edge and its inside (a px in) count the same, so both are bubbles or neither is
+fn bubbles_here(pm: &PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32) -> bool {
+    if !BUBBLY.with(|b| b.get()) || r <= 2.0 { return false; }
+    // (sized and placed as the edge would be: an inside a px or two in is measured out to it)
+    let (ex, ey, ew, eh) = (x.floor() - 1.0, y.floor() - 1.0, w + 2.0, h + 2.0);
+    let (cw, ch) = (pm.width() as f32, pm.height() as f32);
+    ew >= 72.0 && eh >= 72.0 && ew.max(eh) < 12.0 * ew.min(eh) && ex > 3.0 && ey > 3.0 && ex + ew < cw - 3.0 && ey + eh < ch - 3.0
+}
+
 thread_local! { static BUBBLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; static GLASSY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 /// while it's held, boxes drawn are bubbles (the Fluid style's cards, tiles and buttons: Painter::pill)
 pub struct Bubbly(bool, bool);
@@ -650,7 +661,11 @@ pub fn bubbly() -> Bubbly { let lk = look(); let was = BUBBLY.with(|b| b.replace
 
 /// a soft bubble filling the box (px): a rounded shape whose edge swells and dips a little, its own
 /// for where it sits, slowly wobbling (`clock_s`)
-fn bubble(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color) {
+fn bubble(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color) { bubble_as(pm, x, y, w, h, r, col, false) }
+
+/// the bubble filled, or (`cut`) what's under it made see-through: the same shape either way
+#[allow(clippy::too_many_arguments)]
+fn bubble_as(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color, cut: bool) {
     let (hx, hy) = (w / 2.0, h / 2.0);
     let (mx, my) = (x + hx, y + hy);
     // (its own wobble, from where its middle is: the same box keeps its shape, held or not)
@@ -705,6 +720,7 @@ fn bubble(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color
         let mut paint = tiny_skia::Paint::default();
         paint.set_color(col);
         paint.anti_alias = true;
+        if cut { paint.set_color(Color::BLACK); paint.blend_mode = tiny_skia::BlendMode::Clear; }
         pm.fill_path(&path, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
     }
 }
