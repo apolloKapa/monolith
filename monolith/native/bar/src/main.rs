@@ -688,9 +688,13 @@ struct LockWin {
 }
 struct LockSurf { output: wl_output::WlOutput, surface: SessionLockSurface, size: (u32, u32), scale: i32, pool: Option<SlotPool>, back: Option<tiny_skia::Pixmap> }
 
+/// the screens dimmed a little before the lock (Settings → Lock & idle → Dim first; the shell's
+/// status/Dim.qml): a black pixel stretched over each screen, its opacity gliding
+struct DimSurf { layer: LayerSurface, viewport: Option<WpViewport>, pool: SlotPool, size: (u32, u32), configured: bool }
+
 /// what being idle does (Settings → Power: idle.*)
 #[derive(Clone, Debug)]
-enum IdleWhat { Lock, ScreenOff, Suspend, Quiet,
+enum IdleWhat { Lock, ScreenOff, Suspend, Quiet, Dim,
     /// your own (idle.actions): its command when you're away, the other when you're back
     Action(String, String) }
 
@@ -799,6 +803,11 @@ struct App {
     in_frame: bool,
     /// this second's refresh waiting for the lumen clock's next frame (refresh)
     refresh_wait: bool,
+    /// the dimming (Dim first): its surfaces, and where it's going (dimmed or not), since when, from
+    /// how dark; whether music was playing when idle was last set up (Not while playing)
+    dim: Vec<DimSurf>, dim_to: Option<(bool, Instant, f32)>, idle_playing: bool,
+    /// a media widget or mini bar shows what's playing (media_feed_sync)
+    media_shown: bool,
     /// notifications held back while a fullscreen app covered their screen (While an app is
     /// fullscreen): each with its screen's name; the screen the next popups go on
     held: Vec<(notify::Note, String)>, popup_on: Option<wl_output::WlOutput>,
@@ -1166,6 +1175,7 @@ fn main() {
         pace: Default::default(),
         in_frame: false,
         refresh_wait: false,
+        dim: Vec::new(), dim_to: None, idle_playing: false, media_shown: false,
         held: Vec::new(), popup_on: None,
         frame_seen: Default::default(),
         moving: None,
@@ -1350,6 +1360,8 @@ fn main() {
             }
             app.media = m;
             app.media_at = Instant::now();
+            // (Not while playing: music started or stopped, idle set up again from now)
+            if app.media.playing != app.idle_playing { app.setup_idle(); }
             app.draw_widgets();
         }
     }).expect("media source");
@@ -1824,6 +1836,7 @@ impl App {
 
     fn lock_now(&mut self) {
         if self.lock.is_some() { return; }
+        self.dim_screens(false);
         sounds::play("lock");
         self.close_hub();
         self.close_launcher();
@@ -1940,6 +1953,11 @@ impl App {
     /// the idle timers as the settings say (idle.enabled, lockAfter, screenOffAfter, suspendAfter, in seconds)
     fn setup_idle(&mut self) {
         for n in self.idle.drain(..) { n.destroy(); }
+        // (the dimming's own notification gone with them: its "back" would never come)
+        self.dim_screens(false);
+        // (the media watched for Not while playing too, as the idle settings say now)
+        let shown = self.media_shown;
+        self.media_feed_sync(shown);
         // (screen time's: 2 minutes without input, whatever the idle settings)
         if self.wb_idle_n.is_none() { if let (Some(mgr), Some(seat)) = (&self.idle_mgr, &self.seat) { self.wb_idle_n = Some(mgr.get_idle_notification(120_000, seat, &self.qh, IdleWhat::Quiet)); } }
         // (staying awake: nothing to watch for)
@@ -1949,8 +1967,15 @@ impl App {
             .ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
         let i = &v["idle"];
         if i["enabled"].as_bool() != Some(true) { return; }
+        // (Not while playing, on unless switched off: nothing counts while music or a video plays;
+        // set up again, from now, once it stops)
+        self.idle_playing = self.media.playing;
+        if i["mediaPauses"].as_bool() != Some(false) && self.media.playing { return; }
         let secs = |k: &str, d: u64| i[k].as_u64().unwrap_or(d);
-        for (what, t) in [(IdleWhat::Lock, secs("lockAfter", 300)), (IdleWhat::ScreenOff, secs("screenOffAfter", 450)), (IdleWhat::Suspend, secs("suspendAfter", 0))] {
+        // (Dim first: that many seconds before the lock, the screens dim; 0: not)
+        let (lock_after, dim_before) = (secs("lockAfter", 300), secs("dimBefore", 20));
+        let dim_at = (lock_after > 0 && dim_before > 0 && lock_after > dim_before).then(|| lock_after - dim_before);
+        for (what, t) in [(IdleWhat::Lock, lock_after), (IdleWhat::ScreenOff, secs("screenOffAfter", 450)), (IdleWhat::Suspend, secs("suspendAfter", 0)), (IdleWhat::Dim, dim_at.unwrap_or(0))] {
             if t > 0 { self.idle.push(mgr.get_idle_notification((t * 1000).min(u32::MAX as u64) as u32, seat, &self.qh, what)); }
         }
         // (your own: after so many seconds, a command; another when you're back)
@@ -1960,6 +1985,64 @@ impl App {
             let what = IdleWhat::Action(cmd, a["resume"].as_str().unwrap_or("").to_string());
             self.idle.push(mgr.get_idle_notification((after * 1000).min(u32::MAX as u64) as u32, seat, &self.qh, what));
         }
+    }
+
+    /// the screens dimmed (`on`, 55 % black over 2.5 s) or back (a quarter second), as the shell's
+    /// status/Dim.qml; clicks go through
+    fn dim_screens(&mut self, on: bool) {
+        if !on && self.dim.is_empty() { return; }
+        let now_a = self.dim_alpha();
+        self.dim_to = Some((on, Instant::now(), now_a));
+        if on && self.dim.is_empty() {
+            for b in &self.bars {
+                let qh = self.qh.clone();
+                let s = self.compositor.create_surface(&qh);
+                let layer = self.layer_shell.create_layer_surface(&qh, s, Layer::Overlay, Some("monolith-dim"), Some(&b.output));
+                layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+                layer.set_exclusive_zone(-1);
+                layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+                if let Ok(r) = Region::new(&self.compositor) { layer.wl_surface().set_input_region(Some(r.wl_region())); }
+                let viewport = self.viewporter.get().ok().map(|v| v.get_viewport(layer.wl_surface(), &qh, ()));
+                layer.commit();
+                let Ok(pool) = SlotPool::new(64, &self.shm) else { continue };
+                self.dim.push(DimSurf { layer, viewport, pool, size: (0, 0), configured: false });
+            }
+        }
+        let _ = self.handle.insert_source(calloop::timer::Timer::from_duration(Duration::from_millis(1)), |_, _, app: &mut App| {
+            if app.dim_tick() { calloop::timer::TimeoutAction::ToDuration(Duration::from_millis(8)) } else { calloop::timer::TimeoutAction::Drop }
+        });
+    }
+
+    /// how dark the dimming is now (0..0.55)
+    fn dim_alpha(&self) -> f32 {
+        let Some((on, t0, from)) = self.dim_to else { return 0.0 };
+        let dur = if on { 2.5 } else { draw::ms(250.0).max(0.001) };
+        let k = (t0.elapsed().as_secs_f32() / dur).min(1.0);
+        let e = 1.0 - (1.0 - k).powi(3);
+        from + ((if on { 0.55 } else { 0.0 }) - from) * e
+    }
+
+    /// a step of the dimming: each screen's pixel at its darkness; false once it's settled (gone, when undimmed)
+    fn dim_tick(&mut self) -> bool {
+        let Some((on, t0, _)) = self.dim_to else { return false };
+        let a = self.dim_alpha();
+        let dur = if on { 2.5 } else { draw::ms(250.0).max(0.001) };
+        for d in &mut self.dim {
+            if !d.configured { continue; }
+            if let Ok((buffer, canvas)) = d.pool.create_buffer(1, 1, 4, wl_shm::Format::Argb8888) {
+                // (the pool hands out more than the pixel's 4 bytes: only those written)
+                canvas[..4].copy_from_slice(&[0, 0, 0, (a * 255.0).round() as u8]);
+                if let Some(v) = &d.viewport { v.set_destination(d.size.0.max(1) as i32, d.size.1.max(1) as i32); }
+                let s = d.layer.wl_surface();
+                let _ = buffer.attach_to(s);
+                s.damage_buffer(0, 0, 1, 1);
+                d.layer.commit();
+            }
+        }
+        let done = t0.elapsed().as_secs_f32() >= dur;
+        // (undimmed: the surfaces go)
+        if done && !on { self.dim.clear(); self.dim_to = None; }
+        !done || self.dim.iter().any(|d| !d.configured)
     }
 
     fn screens(&self, on: bool) {
@@ -6378,8 +6461,16 @@ impl App {
             layer.commit();
             self.widgets.push(WidgetWin { spec, output: b.output.clone(), layer, blur, pool: None, scale: b.scale, configured: false, buttons: Vec::new(), hover: None, drawn: String::new(), frame_asked: false, drawn_at: Instant::now() });
         }
-        // the media playing read only while a media widget shows it
-        let want = self.widgets.iter().any(|w| w.spec.kind == "media") || mini_has("top", "media");
+        // the media playing read only while a media widget shows it (or idle waits on it)
+        self.media_feed_sync(self.widgets.iter().any(|w| w.spec.kind == "media") || mini_has("top", "media"));
+    }
+
+    /// the media playing read (a thread) while something wants it: a media widget or mini bar
+    /// (`shown`), or idle's Not while playing
+    fn media_feed_sync(&mut self, shown: bool) {
+        self.media_shown = shown;
+        let i = &prefs::load()["idle"];
+        let want = shown || (i["enabled"].as_bool() == Some(true) && i["mediaPauses"].as_bool() != Some(false));
         if want != self.media_feed.load(Ordering::Relaxed) {
             self.media_feed.store(false, Ordering::Relaxed);
             self.media_feed = Arc::new(AtomicBool::new(want));
@@ -8452,6 +8543,7 @@ impl LayerShellHandler for App {
         if let Some(w) = self.shot_prev.as_mut().filter(|w| &w.layer == layer) { w.configured = true; self.draw_shot(); return; }
         if let Some(a) = self.ws_anims.iter_mut().find(|a| &a.layer == layer) { a.size = c.new_size; a.configured = true; self.draw_ws(); return; }
         if let Some(sf) = self.bye.as_mut().and_then(|b| b.surfs.iter_mut().find(|sf| &sf.layer == layer)) { sf.size = c.new_size; sf.configured = true; self.draw_goodbye(); return; }
+        if let Some(d) = self.dim.iter_mut().find(|d| &d.layer == layer) { d.size = c.new_size; d.configured = true; self.dim_tick(); return; }
         if let Some(we) = &mut self.widedit {
             if let Some(sf) = we.surfs.iter_mut().find(|sf| &sf.layer == layer) { sf.size = c.new_size; sf.configured = true; sf.dirty = true; self.draw_widedit(); return; }
         }
@@ -9298,7 +9390,9 @@ impl Dispatch<ExtIdleNotificationV1, IdleWhat> for App {
         match (e, what) {
             (ext_idle_notification_v1::Event::Idled, IdleWhat::Action(cmd, _)) => { let _ = std::process::Command::new("sh").args(["-c", cmd]).spawn(); }
             (ext_idle_notification_v1::Event::Resumed, IdleWhat::Action(_, back)) => { if !back.trim().is_empty() { let _ = std::process::Command::new("sh").args(["-c", back]).spawn(); } }
-            (ext_idle_notification_v1::Event::Idled, IdleWhat::Lock) => app.lock_now(),
+            (ext_idle_notification_v1::Event::Idled, IdleWhat::Dim) => { if app.lock.is_none() { app.dim_screens(true); } }
+            (ext_idle_notification_v1::Event::Resumed, IdleWhat::Dim) => app.dim_screens(false),
+            (ext_idle_notification_v1::Event::Idled, IdleWhat::Lock) => { app.dim_screens(false); app.lock_now(); }
             (ext_idle_notification_v1::Event::Idled, IdleWhat::ScreenOff) => app.screens(false),
             (ext_idle_notification_v1::Event::Resumed, IdleWhat::ScreenOff) => app.screens(true),
             (ext_idle_notification_v1::Event::Idled, IdleWhat::Quiet) => app.wb_idle = true,
