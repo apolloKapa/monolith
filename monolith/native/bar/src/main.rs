@@ -1790,6 +1790,15 @@ impl App {
             || self.welcome.is_some() || self.widedit.is_some()
     }
 
+    /// the bar's blur on screen `i`: Blur behind panels, but not over a fullscreen app when Blur over
+    /// fullscreen apps is off, nor in Game mode (the shell's Theme.blurOverFullscreen)
+    fn blur_here(&self, i: usize) -> bool {
+        if !self.bar_blur { return false; }
+        let Some(name) = self.bars.get(i).map(|b| b.name.clone()) else { return true };
+        let over_ok = settings::get("theme.blurOverFullscreen").as_bool() != Some(false) && self.game.is_none();
+        over_ok || !self.quick_fullscreen(&name)
+    }
+
     /// a second's numbers against Settings → System monitor's limits (the shell's core/Stats.qml):
     /// ten seconds over one, an urgent notification (it shows over games too); said again only
     /// after it's been fine for a minute
@@ -2233,6 +2242,8 @@ impl App {
     }
 
     fn draw(&mut self, i: usize) {
+        // (Blur behind panels, not over a fullscreen app when Blur over fullscreen apps is off or Game mode is on)
+        let blur_on = self.blur_here(i);
         let _prof = prof::Span::new("draw_taskbar");
         if self.island.is_some() { self.draw_minis(i); self.draw_island(i); self.draw_dock(i); return; }
         self.tuck_taskbar(i);
@@ -2274,7 +2285,7 @@ impl App {
         bar.drawn_at = Instant::now();
         let clicked = bar.click.paint(canvas, w, full, bar.scale);
         if (clicked || moving || fading || b.wiggle.is_some()) && !bar.frame_asked { bar.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
-        bar.blur.update(&self.compositor, self.bar_blur, canvas, w, bar.scale);
+        bar.blur.update(&self.compositor, blur_on, canvas, w, bar.scale);
         if buffer.attach_to(s).is_ok() { bar.layer.commit(); }
         bar.drawn = key;
     }
@@ -2350,6 +2361,8 @@ impl App {
     }
 
     fn draw_island(&mut self, i: usize) {
+        // (Blur behind panels, not over a fullscreen app when Blur over fullscreen apps is off or Game mode is on)
+        let blur_on = self.blur_here(i);
         let _prof = prof::Span::new("draw_island");
         let Some(spec) = self.island.clone() else { return };
         let name = self.bars[i].name.clone();
@@ -2469,7 +2482,7 @@ impl App {
                 s.set_buffer_scale(sc);
                 s.damage_buffer(0, 0, cw, ch);
                 if !bar.frame_asked { bar.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
-                bar.blur.update(&self.compositor, self.bar_blur, canvas, cw, sc);
+                bar.blur.update(&self.compositor, blur_on, canvas, cw, sc);
                 if buffer.attach_to(s).is_ok() { bar.layer.commit(); }
                 bar.drawn.clear();
                 return;
@@ -2536,7 +2549,7 @@ impl App {
         if bar.away_set || k_slide <= 0.001 { canvas.fill(0); bar.hits.clear(); }
         else if k_slide < 0.999 { slide_rows(canvas, w as usize, h as usize, ((1.0 - k_slide) * h as f32).round() as usize, spec.bottom, k_slide); }
         if (fading || sliding) && !bar.frame_asked { bar.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
-        bar.blur.update(&self.compositor, self.bar_blur && !bar.away_set && k_slide > 0.001, canvas, w, bar.scale);
+        bar.blur.update(&self.compositor, blur_on && !bar.away_set && k_slide > 0.001, canvas, w, bar.scale);
         if buffer.attach_to(s).is_ok() { bar.layer.commit(); }
         bar.drawn = if fading { String::new() } else { key };
     }
@@ -2585,6 +2598,8 @@ impl App {
     /// shows" says (always, out of a window's way, on an empty workspace, or only when the edge is
     /// touched), coming back while the pointer's on the edge or on it
     fn draw_dock(&mut self, i: usize) {
+        // (Blur behind panels, not over a fullscreen app when Blur over fullscreen apps is off or Game mode is on)
+        let blur_on = self.blur_here(i);
         let _prof = prof::Span::new("draw_dock");
         let spec = self.dock_spec.clone();
         let name = self.bars[i].name.clone();
@@ -2706,7 +2721,7 @@ impl App {
         s.damage_buffer(0, 0, w, h);
         let clicked = dk.click.paint(canvas, w, h, sc);
         if (clicked || zooming || sliding || animating) && !dk.frame_asked { dk.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
-        dk.blur.update(&self.compositor, self.bar_blur && !away, canvas, w, sc);
+        dk.blur.update(&self.compositor, blur_on && !away, canvas, w, sc);
         if buffer.attach_to(s).is_ok() { dk.layer.commit(); }
         dk.drawn = if sliding || animating { String::new() } else { key };
     }
@@ -2748,6 +2763,8 @@ impl App {
 
     /// the mini bars of a monitor (bar.minis): each its modules, at its place
     fn draw_minis(&mut self, i: usize) {
+        // (Blur behind panels, not over a fullscreen app when Blur over fullscreen apps is off or Game mode is on)
+        let blur_on = self.blur_here(i);
         let _prof = prof::Span::new("draw_minis");
         let ws_moving = self.ws_step();
         let ws: Vec<niri::Workspace> = self.niri.workspaces.iter().filter(|w| w.output.as_deref() == Some(self.bars[i].name.as_str())).cloned().collect();
@@ -2880,7 +2897,7 @@ impl App {
             if m.away_set || k_slide <= 0.001 { canvas.fill(0); m.hits.clear(); }
             else if k_slide < 0.999 { slide_rows(canvas, w as usize, h as usize, ((1.0 - k_slide) * h as f32).round() as usize, m.spec.place.starts_with("bottom"), k_slide); }
             if (clicked || sliding || (matches!(kind, MiniKind::Workspaces) && ws_moving)) && !m.frame_asked { m.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
-            m.blur.update(&self.compositor, self.bar_blur && !m.away_set && k_slide > 0.001, canvas, w, sc);
+            m.blur.update(&self.compositor, blur_on && !m.away_set && k_slide > 0.001, canvas, w, sc);
             if buffer.attach_to(s).is_ok() { m.layer.commit(); }
             m.drawn = key;
         }
