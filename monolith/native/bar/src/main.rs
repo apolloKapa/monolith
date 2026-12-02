@@ -7029,7 +7029,7 @@ impl App {
                 self.refresh();
                 // (Do not disturb: only critical ones pop up, the rest wait in the hub)
                 if self.dnd && !n.critical { return; }
-                if !n.quiet && sounds::notify_on(fullscreen_now()) { sounds::notify(n.critical); }
+                if !n.quiet && sounds::notify_on(self.fullscreen_now()) { sounds::notify(n.critical); }
                 // (at most five on screen: a flood from one app can't fill it, or the shell's memory)
                 // (the ones sliding off don't count: they're on their way out already)
                 let live = |notes: &[notify::Note]| notes.iter().filter(|o| !notify::leaving(o.id)).count();
@@ -7104,6 +7104,14 @@ impl App {
         if !sp.over_fullscreen && self.quick_fullscreen(name) { return false; }
         if sp.empty_only && self.niri.workspaces.iter().any(|w| w.output.as_deref() == Some(name) && w.active && w.has_windows) { return false; }
         true
+    }
+
+    /// an app fullscreen on a screen now (notifications quiet then, if their setting says so): from
+    /// what the shell knows of the windows, not a program run as each one arrives (on niri that
+    /// asked `niri msg` for a field it doesn't have, so it was never fullscreen)
+    fn fullscreen_now(&self) -> bool {
+        if hypr::here() { return fullscreen_now(); }
+        self.bars.iter().any(|b| self.quick_fullscreen(&b.name))
     }
 
     /// a window covers this whole screen (fullscreen) on its workspace now
@@ -9405,14 +9413,10 @@ fn key_sound(e: &KeyEvent, mods: bool) {
     else if !mods && e.utf8.as_deref().is_some_and(|t| t.chars().next().is_some_and(|c| !c.is_control())) { sounds::key(false); }
 }
 
-/// whether the focused window is fullscreen (notifications quiet then, if their setting says so)
+/// Hyprland: whether the focused window is fullscreen (hyprctl says it outright)
 fn fullscreen_now() -> bool {
-    if hypr::here() {
-        return std::process::Command::new("hyprctl").args(["activewindow", "-j"]).output().ok().and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
-            .is_some_and(|w| w["fullscreen"].as_i64().unwrap_or(0) > 0 || w["fullscreen"].as_bool() == Some(true));
-    }
-    std::process::Command::new("niri").args(["msg", "-j", "focused-window"]).output().ok().and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
-        .is_some_and(|w| w["is_fullscreen"].as_bool() == Some(true) || w["layout"]["is_fullscreen"].as_bool() == Some(true))
+    std::process::Command::new("hyprctl").args(["activewindow", "-j"]).output().ok().and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
+        .is_some_and(|w| w["fullscreen"].as_i64().unwrap_or(0) > 0 || w["fullscreen"].as_bool() == Some(true))
 }
 
 // ── Hyprland's toplevels: each window's identifier, by its address (Alt+Tab's pictures) ──
