@@ -47,7 +47,7 @@ pub fn issues(v: &Value) -> Vec<String> {
 
 /// `monolith-bar check [--json]`: the list, and the exit code (0: all of it, 1: not yet)
 pub fn run(json: bool) -> i32 {
-    let v: Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let v: Value = (*crate::settings::current()).clone();
     let list = issues(&v);
     if json { println!("{}", serde_json::json!({ "ok": list.is_empty(), "issues": list })); }
     else if list.is_empty() { println!("Your Monolith settings all work in the native shell."); }

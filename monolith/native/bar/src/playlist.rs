@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 pub struct Playlist { next: Instant }
 
 fn settings() -> serde_json::Value {
-    std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    (*crate::settings::current()).clone()
 }
 fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0) }
 fn video(p: &str) -> bool { let l = p.to_lowercase(); [".mp4", ".webm", ".mkv", ".mov"].iter().any(|e| l.ends_with(e)) }

@@ -44,7 +44,7 @@ pub fn parse(lrc: &str) -> Vec<(f32, String)> {
 }
 
 fn picked(key: &str) -> Option<String> {
-    let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|s| serde_json::from_str(&s).ok())?;
+    let v: serde_json::Value = (*crate::settings::current()).clone();
     v["lyrics"]["files"][format!("k{}", hash(key))].as_str().map(String::from).filter(|s| !s.is_empty())
 }
 
@@ -65,7 +65,7 @@ pub fn fetch(m: &crate::widgets::Media) -> Lyrics {
         }
     }
     // (the song's name goes to lrclib.net: not when Settings has online lyrics off)
-    let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let v: serde_json::Value = (*crate::settings::current()).clone();
     if v["lyrics"]["online"].as_bool() == Some(false) { out.state = State::Missing; return out; }
     let enc = |s: &str| s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>();
     let mut u = format!("https://lrclib.net/api/get?artist_name={}&track_name={}", enc(&m.artist), enc(&m.title));

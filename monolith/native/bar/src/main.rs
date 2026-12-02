@@ -980,7 +980,7 @@ struct App {
 
 /// a mini bar at this place holds this module (bar.minis)
 fn mini_has(place: &str, module: &str) -> bool {
-    let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let v: serde_json::Value = (*crate::settings::current()).clone();
     v["bar"]["minis"].as_array().into_iter().flatten().any(|m| m["place"].as_str() == Some(place) && m["modules"].as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(module))))
 }
 
@@ -1003,7 +1003,7 @@ fn pinned_edit(f: impl FnOnce(&mut Vec<serde_json::Value>)) {
 }
 
 fn bar_settings() -> (Vec<(String, String)>, Vec<String>) {
-    let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let v: serde_json::Value = (*crate::settings::current()).clone();
     let list = v["dock"]["pinned"].as_array().cloned().unwrap_or_else(default_pinned);
     let pinned = list.iter().filter_map(|p| Some((p["id"].as_str()?.to_string(), p["icon"].as_str().unwrap_or("").to_string()))).collect();
     let hidden = v["bar"]["hiddenScreens"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
@@ -1052,7 +1052,7 @@ fn main() {
     // `monolith-bar profile [list | save <name> | apply <name> | remove <name>]`
     if args.get(1).map(String::as_str) == Some("profile") { std::process::exit(profiles::cli(&args[2..])); }
     if args.get(1).map(String::as_str) == Some("palette") {
-        let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let v: serde_json::Value = (*crate::settings::current()).clone();
         let Some(dir) = makepal::shell_dir() else { eprintln!("no shell folder"); std::process::exit(1) };
         let m = makepal::compute(&v, &dir);
         println!("{}", serde_json::to_string_pretty(&m.palette).unwrap_or_default());
@@ -1691,7 +1691,7 @@ fn main() {
             app.island_settings();
             if hypr::here() { let v = prefs::load(); app.hyprdesk.sync(&v, &app.painter.colors, false); }
             // (what the colours depend on changed: made again by the helper; the night light as set)
-            let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+            let v: serde_json::Value = (*crate::settings::current()).clone();
             let key = helper::palette_key(&v);
             app.palette_key = key;
             app.makepal.request();
@@ -2016,8 +2016,7 @@ impl App {
         // (staying awake: nothing to watch for)
         if self.awake { return; }
         let (Some(mgr), Some(seat)) = (&self.idle_mgr, &self.seat) else { return };
-        let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default()))
-            .ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let v: serde_json::Value = (*crate::settings::current()).clone();
         let i = &v["idle"];
         if i["enabled"].as_bool() != Some(true) { return; }
         // (Not while playing, on unless switched off: nothing counts while music or a video plays;
@@ -3183,7 +3182,7 @@ impl App {
         let user = std::env::var("USER").unwrap_or_else(|_| lock::user());
         let layout = self.niri.layout();
         let extra = cc::Extra { weather: self.status.weather.as_ref(), clips: &h.clips, info: &h.info, stats: Some(&self.stats), disks: &h.disks, pings: &h.pings };
-        let gv: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let gv: serde_json::Value = (*crate::settings::current()).clone();
         let gaming = cc::Gaming { active: self.game.is_some(), overlay: gv["gaming"]["overlay"].as_bool() == Some(true), lean: gv["gaming"]["lean"].as_bool() != Some(false),
             hide_island: gv["gaming"]["hideIsland"].as_bool() == Some(true), armed: self.kill_armed.is_some_and(|t| t.elapsed() < Duration::from_secs(4)), focused_app: self.niri.apps().1.unwrap_or_default() };
         // (a power button held a whole second: done)
@@ -3730,7 +3729,7 @@ impl App {
             GameMode => self.game_mode(self.game.is_none()),
             GameSetting(i) => {
                 let key = ["gaming.overlay", "gaming.lean", "gaming.hideIsland"][i.min(2)];
-                let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+                let v: serde_json::Value = (*crate::settings::current()).clone();
                 let now = match i { 1 => v["gaming"]["lean"].as_bool() != Some(false), 0 => v["gaming"]["overlay"].as_bool() == Some(true), _ => v["gaming"]["hideIsland"].as_bool() == Some(true) };
                 settings::write(key, (!now).into());
             }
@@ -3974,7 +3973,7 @@ impl App {
             if live { self.draw_quick(qi); }
         }
         if self.ticks == 2 {
-            let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+            let v: serde_json::Value = (*crate::settings::current()).clone();
             self.palette_key = helper::palette_key(&v);
             self.nightlight.tick(self.status.weather.as_ref());
             self.makepal.request();

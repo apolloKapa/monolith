@@ -20,7 +20,7 @@ fn side(pos: &str, i: usize, n: usize) -> Option<usize> {
 
 /// the balance set for an output (-1 left .. 1 right)
 pub fn value(sink: &str) -> f64 {
-    let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let v: serde_json::Value = (*crate::settings::current()).clone();
     v["audio"]["balance"][sink].as_f64().unwrap_or(0.0)
 }
 
@@ -28,7 +28,7 @@ pub fn value(sink: &str) -> f64 {
 pub fn set(sink: &str, b: f64) {
     let b = b.clamp(-1.0, 1.0);
     let b = if b.abs() < 0.02 { 0.0 } else { (b * 100.0).round() / 100.0 };
-    let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let v: serde_json::Value = (*crate::settings::current()).clone();
     let mut all = v["audio"]["balance"].as_object().cloned().unwrap_or_default();
     if b == 0.0 { all.remove(sink); } else { all.insert(sink.to_string(), b.into()); }
     crate::settings::write("audio.balance", serde_json::Value::Object(all));

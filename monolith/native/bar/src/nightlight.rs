@@ -17,7 +17,7 @@ fn between(now: i64, a: i64, b: i64) -> bool { if a < 0 || b < 0 { return true; 
 
 impl NightLight {
     pub fn enabled() -> bool {
-        let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let v: serde_json::Value = (*crate::settings::current()).clone();
         v["nightlight"]["enabled"].as_bool() == Some(true)
     }
 
@@ -31,7 +31,7 @@ impl NightLight {
             let _ = Command::new("pkill").args(["-x", "wlsunset"]).status();
             let _ = Command::new("pkill").args(["-x", "hyprsunset"]).status();
         }
-        let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let v: serde_json::Value = (*crate::settings::current()).clone();
         let n = &v["nightlight"];
         let on = n["enabled"].as_bool() == Some(true);
         let temp = n["temp"].as_u64().unwrap_or(4000);

@@ -41,7 +41,7 @@ impl Wellbeing {
     /// 10 s more for the app in front (its app id), unless idle; `name` for what's said about limits
     pub fn tick(&mut self, app: &str, idle: bool, name: &dyn Fn(&str) -> String) {
         if !self.loaded || idle || app.is_empty() { return; }
-        let settings: Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let settings: Value = (*crate::settings::current()).clone();
         if settings["wellbeing"]["track"].as_bool() == Some(false) { return; }
         let (today, h) = today_hour();
         let d = &mut self.data;

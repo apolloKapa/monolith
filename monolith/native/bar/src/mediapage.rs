@@ -25,7 +25,7 @@ pub const PRESETS: [(&str, [f32; 10]); 6] = [("Flat", [0.0; 10]), ("Bass", [6.0,
 pub struct Eq { pub gains: [f32; 10], pub preset: String, pub enabled: bool, pub missing: String }
 
 pub fn eq_read() -> Eq {
-    let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let v: serde_json::Value = (*crate::settings::current()).clone();
     let mut gains = [0.0; 10];
     for (i, g) in v["eq"]["gains"].as_array().into_iter().flatten().take(10).enumerate() { gains[i] = g.as_f64().unwrap_or(0.0) as f32; }
     let missing = String::from_utf8_lossy(&Command::new("sh").args(["-c", "command -v easyeffects >/dev/null || { echo app; exit; }; for d in ${LV2_PATH:-} \"$HOME/.lv2\" /usr/lib64/lv2 /usr/lib/lv2 /usr/local/lib64/lv2 /usr/local/lib/lv2 /usr/lib/x86_64-linux-gnu/lv2; do [ -n \"$d\" ] && ls -d \"$d\"/lsp-plugins*.lv2 >/dev/null 2>&1 && { echo ok; exit; }; done; echo lv2"]).output().map(|o| o.stdout).unwrap_or_default()).trim().to_string();

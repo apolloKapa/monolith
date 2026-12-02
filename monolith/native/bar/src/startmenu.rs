@@ -35,7 +35,7 @@ pub struct Start {
 }
 
 fn settings() -> serde_json::Value {
-    std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    (*crate::settings::current()).clone()
 }
 
 /// Desktop mode is on (the start menu takes the app search's place)

@@ -82,7 +82,7 @@ fn floating(w: &Value) -> bool { w["is_floating"].as_bool() == Some(true) }
 fn app(w: &Value) -> String { w["app_id"].as_str().unwrap_or("").to_lowercase() }
 
 fn settings() -> Value {
-    std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    (*crate::settings::current()).clone()
 }
 
 /// a zone's box in a working area ([x, y, w, h] of it), within the area

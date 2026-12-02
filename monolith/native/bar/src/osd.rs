@@ -20,7 +20,7 @@ pub struct Level { pub volume: f32, pub muted: bool, pub brightness: bool }
 
 /// where the shell's OSD sits (Settings → OSD: osd.x, osd.y as shares of the room; "bottom" or "top")
 pub fn place() -> (f32, f32) {
-    let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let v: serde_json::Value = (*crate::settings::current()).clone();
     let o = &v["osd"];
     let top = o["position"].as_str() == Some("top");
     (o["x"].as_f64().unwrap_or(0.5) as f32, o["y"].as_f64().unwrap_or(if top { 0.08 } else { 0.88 }) as f32)
@@ -69,7 +69,7 @@ pub fn watch_lights(tx: Sender<Light>) {
 
 /// whether a kind of flash is wanted (osd.enabled, osd.show.<kind>)
 pub fn wanted(kind: &str) -> bool {
-    let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let v: serde_json::Value = (*crate::settings::current()).clone();
     v["osd"]["enabled"].as_bool() != Some(false) && v["osd"]["show"][kind].as_bool() != Some(false)
 }
 

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 pub struct Updates { next: Instant }
 
 fn settings() -> serde_json::Value {
-    std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    (*crate::settings::current()).clone()
 }
 
 /// the shell's folder (its scripts and version), next to the entry file the helper uses

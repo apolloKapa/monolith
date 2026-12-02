@@ -14,7 +14,7 @@ impl Drop for Cava {
 }
 
 fn config() -> String {
-    let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let v: serde_json::Value = (*crate::settings::current()).clone();
     let c = &v["cava"];
     let n = |k: &str, d: f64, lo: f64, hi: f64| c[k].as_f64().unwrap_or(d).clamp(lo, hi);
     let b = |k: &str, d: bool| if c[k].as_bool().unwrap_or(d) { 1 } else { 0 };
