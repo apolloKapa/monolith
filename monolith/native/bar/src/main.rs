@@ -699,7 +699,9 @@ enum IdleWhat { Lock, ScreenOff, Suspend, Quiet, Dim,
     Action(String, String) }
 
 /// the volume pop-up (only while it shows)
-struct Osd { output: wl_output::WlOutput, layer: LayerSurface, pool: SlotPool, scale: i32, configured: bool, level: osd::Level, shown: Instant, until: Instant, layout: Option<String>, blur: Option<ExtBackgroundEffectSurfaceV1> }
+/// (icon: the bubble's in place of the volume's or the layout's (Caps Lock, …); size and upright: as
+/// Settings → OSD → Direction said when it came up)
+struct Osd { output: wl_output::WlOutput, layer: LayerSurface, pool: SlotPool, scale: i32, configured: bool, level: osd::Level, shown: Instant, until: Instant, layout: Option<String>, blur: Option<ExtBackgroundEffectSurfaceV1>, icon: Option<&'static str>, size: (u32, u32), upright: bool }
 
 impl Drop for Osd {
     fn drop(&mut self) { if let Some(b) = self.blur.take() { b.destroy(); } }
@@ -1494,6 +1496,19 @@ fn main() {
     ev.handle().insert_source(osd_rx, |e, _, app: &mut App| {
         if let channel::Event::Msg(l) = e { app.status.volume = Some((l.volume, l.muted)); app.show_osd(l); app.refresh(); }
     }).expect("osd source");
+    // Caps Lock, Num Lock, airplane mode changed (Settings → OSD → what it shows)
+    let (light_tx, light_rx) = channel::channel::<osd::Light>();
+    osd::watch_lights(light_tx);
+    ev.handle().insert_source(light_rx, |e, _, app: &mut App| {
+        if let channel::Event::Msg(l) = e {
+            let (kind, icon, text) = match l {
+                osd::Light::Caps(on) => ("caps", "keyboard_capslock", format!("Caps Lock {}", if on { "on" } else { "off" })),
+                osd::Light::Num(on) => ("num", "pin", format!("Num Lock {}", if on { "on" } else { "off" })),
+                osd::Light::Air(on) => ("airplane", if on { "airplanemode_active" } else { "airplanemode_inactive" }, format!("Airplane mode {}", if on { "on" } else { "off" })),
+            };
+            app.flash_osd_as(kind, osd::Level { volume: 1.0, muted: false, brightness: false }, Some(text), Some(icon));
+        }
+    }).expect("lights source");
 
     // commands from `monolith-bar msg …`
     let (ipc_tx, ipc_rx) = channel::channel::<Ipc>();
@@ -2958,10 +2973,19 @@ impl App {
     /// the OSD a moment: a level, or (the keyboard's layout switched) its name
     fn flash_osd(&mut self, level: osd::Level, layout: Option<String>) {
         if layout.is_none() { sounds::play("tick"); }
-        if !osd::wanted(if layout.is_some() { "layout" } else if level.brightness { "brightness" } else { "volume" }) { return; }
+        let kind = if layout.is_some() { "layout" } else if level.brightness { "brightness" } else { "volume" };
+        self.flash_osd_as(kind, level, layout, None);
+    }
+
+    /// the pop-up for `kind` (osd.show.<kind>): a level, or words (`layout`) with their `icon`
+    fn flash_osd_as(&mut self, kind: &str, level: osd::Level, layout: Option<String>, icon: Option<&'static str>) {
+        if !osd::wanted(kind) { return; }
         let now = Instant::now();
         let until = now + Duration::from_millis(osd::SHOW_MS);
-        if let Some(o) = &mut self.osd { o.level = level; o.layout = layout; o.until = until; self.draw_osd(); return; }
+        let (size, upright) = (osd::size(), osd::vertical());
+        // (its direction changed since it came up: a new one, the other shape)
+        if self.osd.as_ref().is_some_and(|o| o.upright != upright) { self.osd = None; }
+        if let Some(o) = &mut self.osd { o.level = level; o.layout = layout; o.icon = icon; o.until = until; self.draw_osd(); return; }
         let Some(output) = self.focused_output() else { return };
         let qh = self.qh.clone();
         let scale = self.outputs.info(&output).map(|i| i.scale_factor).unwrap_or(1).max(1);
@@ -2974,17 +2998,17 @@ impl App {
         let (fx, fy) = osd::place();
         layer.set_anchor(Anchor::TOP | Anchor::LEFT);
         layer.set_exclusive_zone(-1);
-        layer.set_margin((fy * (screen.1 as f32 - osd::H as f32)).round() as i32, 0, 0, (fx * (screen.0 as f32 - osd::W as f32)).round() as i32);
-        layer.set_size(osd::W, osd::H);
+        layer.set_margin((fy * (screen.1 as f32 - size.1 as f32)).round() as i32, 0, 0, (fx * (screen.0 as f32 - size.0 as f32)).round() as i32);
+        layer.set_size(size.0, size.1);
         let blur = self.blur.as_ref().map(|m| m.get_background_effect(layer.wl_surface(), &qh, ()));
         if let (Some(b), Ok(r)) = (&blur, Region::new(&self.compositor)) {
-            for (x, y, w, h) in hub::blur_rects(osd::W as i32, osd::H as i32, 18) { r.add(x, y, w, h); }
+            for (x, y, w, h) in hub::blur_rects(size.0 as i32, size.1 as i32, 18) { r.add(x, y, w, h); }
             b.set_blur_region(Some(r.wl_region()));
         }
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
         layer.commit();
-        let pool = SlotPool::new((osd::W * osd::H * 4) as usize * (scale * scale) as usize * 2, &self.shm).expect("osd pool");
-        self.osd = Some(Osd { output, layer, pool, scale, configured: false, level, shown: now, until, layout, blur });
+        let pool = SlotPool::new((size.0 * size.1 * 4) as usize * (scale * scale) as usize * 2, &self.shm).expect("osd pool");
+        self.osd = Some(Osd { output, layer, pool, scale, configured: false, level, shown: now, until, layout, blur, icon, size, upright });
     }
 
     fn draw_osd(&mut self) {
@@ -2995,9 +3019,9 @@ impl App {
         if !o.configured { return; }
         let progress = ease_out(o.shown.elapsed().as_secs_f32() * 1000.0 / 120.0);
         let sc = o.scale;
-        let (w, h) = (osd::W as i32 * sc, osd::H as i32 * sc);
+        let (w, h) = (o.size.0 as i32 * sc, o.size.1 as i32 * sc);
         let Ok((buffer, canvas)) = o.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
-        osd::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, o.level, o.layout.as_deref());
+        osd::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, o.level, o.layout.as_deref(), o.icon, o.upright);
         let s = o.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, h);
