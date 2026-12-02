@@ -5,8 +5,6 @@
 //! and across. A style with a hard shadow (Doodle, Concrete): a solid copy in the ink colour.
 //! Only what's outside the box is drawn: under a see-through menu nothing darkens it.
 
-use std::time::Instant;
-
 /// what the settings say of shadows now (None: off)
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Look { pub rgb: (u8, u8, u8), pub alpha: f32, pub blur: f32, pub dx: f32, pub dy: f32, pub hard: bool }
@@ -41,7 +39,6 @@ pub struct Shadow {
     pub pool: smithay_client_toolkit::shm::slot::SlotPool,
     pub drawn: String,
     pub at: (i32, i32),
-    pub born: Instant,
 }
 
 /// the normal distribution's share below `x` (sigmas): the blur's falloff, quickly

@@ -3185,7 +3185,7 @@ impl App {
             if let Ok(r) = Region::new(&self.compositor) { surface.set_input_region(Some(r.wl_region())); }
             let viewport = self.viewporter.get().ok().map(|v| v.get_viewport(&surface, &qh, ()));
             let pool = SlotPool::new(64 * 1024, &self.shm).ok()?;
-            Some(shadow::Shadow { sub, surface, viewport, pool, drawn: String::new(), at: (i32::MIN, 0), born: Instant::now() })
+            Some(shadow::Shadow { sub, surface, viewport, pool, drawn: String::new(), at: (i32::MIN, 0) })
         });
         Panel { shadow, output: output.clone(), layer: panel, cover, viewport, blur, pool, scale, size, configured: false, opened: Instant::now(), closing: None, still: None, anim: draw::menu_anim(), timing: draw::menu_timing(), blur_r: match ns { "monolith-native-hub" | "monolith-native-launcher" => 16, "monolith-native-settings" | "monolith-native-appimages" | "monolith-native-shotprev" => 22, _ => 24 }, blur_state: 2, fade: Default::default(), more: false, keys }
     }
