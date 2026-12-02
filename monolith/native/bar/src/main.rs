@@ -325,7 +325,9 @@ fn mini_kind(mods: &[String], sp: &island::Spec) -> MiniKind {
     }
 }
 
-struct Mini { click: ClickPulse, blur: BarBlur, spec: MiniSpec, layer: LayerSurface, width: u32, configured: bool, drawn: String,
+struct Mini { click: ClickPulse, blur: BarBlur, spec: MiniSpec,
+    /// its shadow (the shell's MiniBars: centred under it, as the bar's)
+    shadow: Option<shadow::Shadow>, layer: LayerSurface, width: u32, configured: bool, drawn: String,
     /// sliding away and back (1 there, 0 away past its edge); its surface moved to the strip once away
     slide: draw::Tween, away_set: bool,
     /// a frame asked for (the workspaces' marks gliding)
@@ -341,7 +343,7 @@ struct Mini { click: ClickPulse, blur: BarBlur, spec: MiniSpec, layer: LayerSurf
 
 impl Mini {
     /// its place's numbers only (to work out where it sits), the surface shared
-    fn shallow(&self) -> Mini { Mini { leaving: self.leaving, click: ClickPulse::default(), blur: BarBlur::default(), spec: self.spec.clone(), layer: self.layer.clone(), width: self.width, configured: false, drawn: String::new(), frame_asked: false, hits: Vec::new(), pool: None, dodge: self.dodge, tucked: self.tucked, hovered: false, shown: self.shown, top: self.top, slide: draw::Tween::at(1.0), away_set: false } }
+    fn shallow(&self) -> Mini { Mini { shadow: None, leaving: self.leaving, click: ClickPulse::default(), blur: BarBlur::default(), spec: self.spec.clone(), layer: self.layer.clone(), width: self.width, configured: false, drawn: String::new(), frame_asked: false, hits: Vec::new(), pool: None, dodge: self.dodge, tucked: self.tucked, hovered: false, shown: self.shown, top: self.top, slide: draw::Tween::at(1.0), away_set: false } }
 }
 
 /// a monitor's wallpaper surface (the background layer) and the picture it shows
@@ -2964,6 +2966,12 @@ impl App {
             else if k_slide < 0.999 { slide_rows(canvas, w as usize, h as usize, ((1.0 - k_slide) * h as f32).round() as usize, m.spec.place.starts_with("bottom"), k_slide); }
             if (clicked || sliding || (matches!(kind, MiniKind::Workspaces) && ws_moving)) && !m.frame_asked { m.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
             m.blur.update(&self.compositor, blur_on && !m.away_set && k_slide > 0.001, canvas, w, sc);
+            if let Some(sh) = &mut m.shadow {
+                let l = shadow::look_in(&self.painter.colors).filter(|_| !m.away_set).map(|mut l| { if !l.hard { l.dx = 0.0; l.dy = 0.0; } l });
+                let (lw, lh) = (w as f32 / sc as f32, h as f32 / sc as f32);
+                shadow::frame(sh, (0.0, 0.0, lw, lh), island::bar_round(lh), k_slide, l);
+            }
+            let s = &s.clone();
             if buffer.attach_to(s).is_ok() { m.layer.commit(); }
             m.drawn = key;
         }
@@ -2988,7 +2996,7 @@ impl App {
         if p.starts_with("bottom") { ml.set_margin(0, desk::MARGIN + 1, bottom, desk::MARGIN); } else { ml.set_margin(desk::mini_top(), desk::MARGIN + 1, 0, desk::MARGIN); }
         ml.set_keyboard_interactivity(KeyboardInteractivity::None);
         ml.commit();
-        Mini { click: ClickPulse::default(), blur: BarBlur::new(self.blur.as_ref(), &ml, qh), layer: ml, width: 40, configured: false, drawn: String::new(), frame_asked: false, hits: Vec::new(), pool: None, dodge: spec.show == "dodge", tucked: false, hovered: false, shown: true,
+        Mini { shadow: self.make_shadow(ml.wl_surface()), click: ClickPulse::default(), blur: BarBlur::new(self.blur.as_ref(), &ml, qh), layer: ml, width: 40, configured: false, drawn: String::new(), frame_asked: false, hits: Vec::new(), pool: None, dodge: spec.show == "dodge", tucked: false, hovered: false, shown: true,
             top: if p.starts_with("bottom") { bottom } else { desk::mini_top() }, slide: draw::Tween::at(1.0), away_set: false, leaving: false, spec }
     }
 
