@@ -810,6 +810,9 @@ struct App {
     dim: Vec<DimSurf>, dim_to: Option<(bool, Instant, f32)>, idle_playing: bool,
     /// a media widget or mini bar shows what's playing (media_feed_sync)
     media_shown: bool,
+    /// Settings → System monitor → Warn me: how many seconds in a row each has been over its limit
+    /// (fine: below 0), and whether it was said (until it's been fine for a minute)
+    warn_over: std::collections::HashMap<&'static str, i32>, warn_told: std::collections::HashSet<&'static str>,
     /// notifications held back while a fullscreen app covered their screen (While an app is
     /// fullscreen): each with its screen's name; the screen the next popups go on
     held: Vec<(notify::Note, String)>, popup_on: Option<wl_output::WlOutput>,
@@ -1177,7 +1180,7 @@ fn main() {
         pace: Default::default(),
         in_frame: false,
         refresh_wait: false,
-        dim: Vec::new(), dim_to: None, idle_playing: false, media_shown: false,
+        dim: Vec::new(), dim_to: None, idle_playing: false, media_shown: false, warn_over: Default::default(), warn_told: Default::default(),
         held: Vec::new(), popup_on: None,
         frame_seen: Default::default(),
         moving: None,
@@ -1636,6 +1639,7 @@ fn main() {
     // the clock and the numbers every second; notifications that run out
     ev.handle().insert_source(Timer::immediate(), |_, _, app: &mut App| {
         app.stats.sample();
+        app.sysmon_warn();
         app.timer_tick();
         // (the first start: the welcome tour, a moment after everything is up, as the shell does)
         // (the apps' icons found and drawn once, a few seconds in: the launcher's first opening
@@ -1784,6 +1788,31 @@ impl App {
             || self.settings_win.as_ref().is_some_and(|w| w.p.closing.is_none()) || self.picker.as_ref().is_some_and(|p| p.p.closing.is_none())
             || self.appimg_win.as_ref().is_some_and(|w| w.p.closing.is_none()) || self.dock_pick.as_ref().is_some_and(|w| w.p.closing.is_none()) || self.menu.is_some() || self.notelist.is_some() || self.sysdrop.is_some() || self.sound.is_some()
             || self.welcome.is_some() || self.widedit.is_some()
+    }
+
+    /// a second's numbers against Settings → System monitor's limits (the shell's core/Stats.qml):
+    /// ten seconds over one, an urgent notification (it shows over games too); said again only
+    /// after it's been fine for a minute
+    fn sysmon_warn(&mut self) {
+        let w = &prefs::load()["sysmon"]["warn"];
+        if w["on"].as_bool() != Some(true) { self.warn_over.clear(); return; }
+        let st = &self.stats;
+        let gb = |b: u64| format!("{:.1} GB", b as f64 / 1_073_741_824.0);
+        let lim = |k: &str, d: f64| w[k].as_f64().unwrap_or(d) as f32;
+        let checks: [(&'static str, f32, f32, &str, String); 4] = [
+            ("vram", if st.vram_total > 0 { st.vram_used as f32 * 100.0 / st.vram_total as f32 } else { 0.0 }, lim("vram", 95.0), "Video memory almost full",
+                format!("{}% of {} is in use. Close a game or a heavy app, or the GPU may stall.", if st.vram_total > 0 { st.vram_used * 100 / st.vram_total } else { 0 }, gb(st.vram_total))),
+            ("cpuTemp", st.temp, lim("cpuTemp", 90.0), "The CPU is very hot", format!("{} °C", st.temp.round())),
+            ("gpuTemp", st.gpu_temp, lim("gpuTemp", 90.0), "The GPU is very hot", format!("{} °C (its hottest sensor can be higher)", st.gpu_temp.round())),
+            ("mem", st.mem as f32, lim("mem", 95.0), "Memory almost full", format!("{}% of {} is in use", st.mem, gb(st.mem_total))),
+        ];
+        for (k, v, max, title, body) in checks {
+            let n = self.warn_over.entry(k).or_insert(0);
+            if v > 0.0 && v >= max { *n = (*n).max(0) + 1; } else { *n = (*n).min(0) - 1; if *n <= -60 { self.warn_told.remove(k); } }
+            if *n >= 10 && self.warn_told.insert(k) {
+                let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "-u", "critical", "-i", "dialog-warning", title, &body]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+            }
+        }
     }
 
     /// the notifications held back while their screen had a fullscreen app: once it hasn't, one
