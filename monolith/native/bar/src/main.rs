@@ -268,7 +268,7 @@ struct Bar {
 }
 
 /// the dock's surface (island.rs's bar has the rest)
-struct DockSurf { click: ClickPulse, blur: BarBlur, layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32), configured: bool, hidden: bool, hits: Vec<(f64, f64, desk::Hit)>, drawn: String,
+struct DockSurf { shadow: Option<shadow::Shadow>, click: ClickPulse, blur: BarBlur, layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32), configured: bool, hidden: bool, hits: Vec<(f64, f64, desk::Hit)>, drawn: String,
     /// a frame asked for (an icon growing or settling)
     frame_asked: bool,
     /// the strip along the screen's edge that brings it back while it's away; the pointer on the
@@ -636,6 +636,8 @@ struct WidgetWin {
     drawn_at: Instant,
     /// a timer's set for its next picture (one that moves all the time, kept to 60 a second)
     sweep_wait: bool,
+    /// its shadow (Desktop → Widget shadows, or its own), under its card
+    shadow: Option<shadow::Shadow>,
 }
 
 /// the wallpaper picker, open (its thumbnails made on a thread while it is)
@@ -1154,8 +1156,14 @@ fn main() {
     if args.get(1).map(String::as_str) == Some("get") { println!("{}", settings::get(args.get(2).map_or("", |s| s.as_str()))); return; }
     if args.get(1).map(String::as_str) == Some("set") {
         let (Some(k), Some(raw)) = (args.get(2), args.get(3)) else { eprintln!("monolith-bar set <setting> <json>"); std::process::exit(2) };
-        let val = serde_json::from_str(raw).unwrap_or_else(|_| serde_json::Value::String(raw.clone()));
-        std::process::exit(if settings::write(k, val) { 0 } else { 1 });
+        let val: serde_json::Value = serde_json::from_str(raw).unwrap_or_else(|_| serde_json::Value::String(raw.clone()));
+        // (what the Settings window changes along with it, changed here too: Light with a dark colour
+        // theme is the theme flipped, a style picked starts with its own colours…)
+        let before = prefs::load();
+        let also = prefs::also(k, &val, &before);
+        let ok = settings::write(k, val);
+        for (ak, av) in also { match av { Some(x) => { settings::write(ak, x); } None => { settings::unset(ak); } } }
+        std::process::exit(if ok { 0 } else { 1 });
     }
     // `monolith-bar palette --print`: the shell's palette as it would be written (nothing written)
     // `monolith-bar profile [list | save <name> | apply <name> | remove <name>]`
@@ -1774,6 +1782,9 @@ fn main() {
             app.place_widgets();
             (app.pinned, app.hidden_screens) = bar_settings();
             app.bar_show = settings::get("bar.show").as_str().unwrap_or("always").to_string();
+            // (Do not disturb changed in the file, not by the shell: a keybind, `monolith set`)
+            let dnd = settings::get("notifications.dnd").as_bool() == Some(true);
+            if dnd != app.dnd { app.set_dnd(dnd); }
             let blur = blur_wanted();
             if blur != app.bar_blur {
                 app.bar_blur = blur;
@@ -1847,8 +1858,10 @@ fn main() {
     // (the Fluid style's lights drift: the menus that have them drawn again 20 times a second while
     // one is open; nothing at all otherwise)
     ev.handle().insert_source(Timer::from_duration(Duration::from_millis(50)), |_, _, app: &mut App| {
-        if !draw::look().liquid { finish::glass_free(); }
-        else if !finish::glass_ready() {
+        // (the wallpaper copies kept while something bends it: the style, or the dock's own glass)
+        let dock_glass = settings::get("dock.glass").as_str() == Some("liquid");
+        if !draw::look().liquid && !dock_glass { finish::glass_free(); }
+        else if draw::look().liquid && !finish::glass_ready() {
             // (Liquid glass just picked: each screen's wallpaper copy started now, not when a menu
             // next asks for it; till it's ready panes are frosted in the frame's colour)
             finish::loading_shade(app.painter.colors.frame());
@@ -2697,7 +2710,7 @@ impl App {
             let at = ((bar.wall.size.0 as i32 - bar.width as i32) / 2, if spec.bottom { bar.wall.size.1 as i32 - spec.height as i32 - spec.margin as i32 } else { spec.margin as i32 });
             finish::glass_ctx(&bar.name, wall::path_for(&bar.name), bar.wall.size, at, bar.scale as f32)
         } else { finish::GlassCtx };
-        let key = format!("{d:?}|{}|{}|{k_slide:.4}|{}|{}", self.model.tray_rev, self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default(), bar.away_set, finish::glass_stamp());
+        let key = format!("{d:?}|{}|{}|{k_slide:.4}|{}|{}|{:?}", self.model.tray_rev, self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default(), bar.away_set, finish::glass_stamp(), shadow::look_in(&self.painter.colors));
         if bar.drawn == key && bar.click.0.is_none() { return; }
         let (w, h) = (bar.width as i32 * bar.scale, spec.height as i32 * bar.scale);
         let Ok((buffer, canvas)) = self.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
@@ -2714,6 +2727,26 @@ impl App {
         else if k_slide < 0.999 { slide_rows(canvas, w as usize, h as usize, ((1.0 - k_slide) * h as f32).round() as usize, spec.bottom, k_slide); }
         if (fading || sliding) && !bar.frame_asked { bar.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
         bar.blur.update(&self.compositor, blur_on && !bar.away_set && k_slide > 0.001, canvas, w, bar.scale);
+        // (its shadow: an island or a full bar at the edge casts it away from the edge only, so
+        // nothing darkens round the island's ears (a whole-box shadow lay grey in them); a floating
+        // bar all round; a frame or separate pills none)
+        if let Some(sh) = &mut bar.shadow {
+            let (lw, lh) = (bar.width as f32, spec.height as f32);
+            let r = island::bar_round(lh);
+            let e = island::ear(&spec);
+            let l = shadow::look_in(&self.painter.colors).filter(|_| !bar.away_set && spec.opacity > 0.15);
+            let (rect, cut) = match spec.style.as_str() {
+                "island" => (Some(if spec.bottom { (e, 0.0, lw - 2.0 * e, lh + r) } else { (e, -r, lw - 2.0 * e, lh + r) }), Some((if spec.bottom { lh * 0.45 } else { lh * 0.55 }, !spec.bottom))),
+                "fill" => (Some(if spec.bottom { (0.0, 0.0, lw, lh + r) } else { (0.0, -r, lw, lh + r) }), Some((if spec.bottom { lh * 0.45 } else { lh * 0.55 }, !spec.bottom))),
+                "solid" => (Some((0.0, 0.0, lw, lh)), None),
+                _ => (None, None),
+            };
+            match rect {
+                Some(rc) => shadow::frame_cut(sh, rc, r, k_slide, l, cut),
+                None => shadow::frame(sh, (0.0, 0.0, 1.0, 1.0), 0.0, 0.0, None),
+            }
+        }
+        let s = &s.clone();
         if buffer.attach_to(s).is_ok() { bar.layer.commit(); }
         bar.drawn = if fading { String::new() } else { key };
     }
@@ -2792,7 +2825,12 @@ impl App {
             _ => ((sw - cap.0 as f64) / 2.0, sh - cap.1 as f64 - room as f64, cap.0 as f64, cap.1 as f64),
         };
         let covered = spec.show == "dodge" && self.niri.overlaps(&name, cx, cy, cw_, ch_);
-        let _glass = { let o = self.bars[i].output.clone(); self.glass_for(&o, Some((cx.round() as i32, cy.round() as i32)), cw_ as f32) };
+        let _glass = {
+            let b = &self.bars[i];
+            // (its own glass, Dock → Glass, whatever the style)
+            if spec.glass { finish::glass_ctx(&b.name, wall::path_for(&b.name), b.wall.size, (cx.round() as i32, cy.round() as i32), b.scale as f32) }
+            else { let o = b.output.clone(); self.glass_for(&o, Some((cx.round() as i32, cy.round() as i32)), cw_ as f32) }
+        };
         let empty_ws = self.niri.workspaces.iter().find(|w| w.output.as_deref() == Some(name.as_str()) && w.active).is_some_and(|w| !w.has_windows);
         let base = ed.on || spec.exclusive || match spec.show.as_str() { "always" => true, "empty" => empty_ws, "dodge" => !covered, _ => false };
         let anchor = match spec.edge.as_str() { "top" => Anchor::TOP, "left" => Anchor::LEFT, "right" => Anchor::RIGHT, _ => Anchor::BOTTOM };
@@ -2806,7 +2844,8 @@ impl App {
             layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             layer.set_size(size.0, size.1);
             layer.commit();
-            self.bars[i].dock = Some(DockSurf { click: ClickPulse::default(), blur: BarBlur::new(self.blur.as_ref(), &layer, &self.qh), layer, pool: None, size, configured: false, hidden: false, hits: Vec::new(), drawn: String::new(), frame_asked: false,
+            let dock_shadow = self.make_shadow(layer.wl_surface());
+            self.bars[i].dock = Some(DockSurf { shadow: dock_shadow, click: ClickPulse::default(), blur: BarBlur::new(self.blur.as_ref(), &layer, &self.qh), layer, pool: None, size, configured: false, hidden: false, hits: Vec::new(), drawn: String::new(), frame_asked: false,
                 edge: None, hovering: false, edge_hover: false, left_at: None, grace: 0, show: draw::Tween::at(if base { 1.0 } else { 0.0 }), cap, vert, cross0, anchor });
             return;
         }
@@ -2849,7 +2888,7 @@ impl App {
         }
         if size != dk.size { dk.size = size; dk.cap = cap; dk.configured = false; dk.layer.set_size(size.0, size.1); dk.layer.commit(); return; }
         if !dk.configured { return; }
-        let key = format!("{apps:?}|{spec:?}|{ed:?}|{zoom:?}|{k}|{away}|{:?}|{}|{}", self.task_hover, self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default(), finish::glass_stamp());
+        let key = format!("{apps:?}|{spec:?}|{ed:?}|{zoom:?}|{k}|{away}|{:?}|{}|{}|{:?}", self.task_hover, self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default(), finish::glass_stamp(), shadow::look_in(&self.painter.colors));
         if dk.drawn == key && dk.click.0.is_none() { return; }
         let (w, h) = (size.0 as i32 * sc, size.1 as i32 * sc);
         let (cw, ch) = if vert { (cap.1 as i32 * sc, cap.0 as i32 * sc) } else { (cap.0 as i32 * sc, cap.1 as i32 * sc) };
@@ -2889,6 +2928,15 @@ impl App {
         let clicked = dk.click.paint(canvas, w, h, sc);
         if (clicked || zooming || sliding || animating) && !dk.frame_asked { dk.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
         dk.blur.update(&self.compositor, blur_on && !away, canvas, w, sc);
+        // (its shadow, under the capsule where it is on its way, as faint as it is; not under a
+        // dock that's all but see-through)
+        if let Some(sh) = &mut dk.shadow {
+            let (lx, ly, lw, lh) = (x0 as f32 / sc as f32, y0 as f32 / sc as f32, cw as f32 / sc as f32, ch as f32 / sc as f32);
+            let r = if spec.radius >= 0.0 { (spec.radius as f32).min(lw.min(lh) / 2.0) } else { (lw.min(lh) / 2.0).min(22.0) };
+            let l = shadow::look_in(&self.painter.colors).filter(|_| !away && spec.opacity > 0.15);
+            shadow::frame(sh, (lx, ly, lw, lh), r, fade as f32 / 256.0, l);
+        }
+        let s = &s.clone();
         if buffer.attach_to(s).is_ok() { dk.layer.commit(); }
         dk.drawn = if sliding || animating { String::new() } else { key };
     }
@@ -3153,7 +3201,8 @@ impl App {
         wl.set_keyboard_interactivity(KeyboardInteractivity::None);
         wl.commit();
         let wall = Wall { layer: wl, size: (0, 0), path: None, pool: None };
-        self.bars.push(Bar { shadow: None, morph: None, size_set: None, click: ClickPulse::default(), blur: BarBlur::new(self.blur.as_ref(), &layer, qh), output, name, layer, width: 600, scale, configured: false, drawn: String::new(), hover_x: None, frame_asked: false, drawn_at: Instant::now(), fade: Default::default(), hits: Vec::new(), hidden, tucked: false, hovered: false, applied: String::new(), slide: draw::Tween::at(1.0), away_set: false, extra: 0, edge: None, edge_hovered: false, left_at: None, minis, wall, dock: None });
+        let bar_shadow = self.make_shadow(layer.wl_surface());
+        self.bars.push(Bar { shadow: bar_shadow, morph: None, size_set: None, click: ClickPulse::default(), blur: BarBlur::new(self.blur.as_ref(), &layer, qh), output, name, layer, width: 600, scale, configured: false, drawn: String::new(), hover_x: None, frame_asked: false, drawn_at: Instant::now(), fade: Default::default(), hits: Vec::new(), hidden, tucked: false, hovered: false, applied: String::new(), slide: draw::Tween::at(1.0), away_set: false, extra: 0, edge: None, edge_hovered: false, left_at: None, minis, wall, dock: None });
     }
 
     /// a monitor's wallpaper decoded (on a thread) when its picture isn't the one shown
@@ -3266,7 +3315,7 @@ impl App {
             "gaming" => cc(self, 3), "calendar" | "clock" => cc(self, 4), "network" => cc(self, 5), "media" | "music" => cc(self, 6),
             "wellbeing" => cc(self, 7), "tools" | "notes" => cc(self, 8),
             "wallpaper" | "wallpapers" => self.toggle_picker(out),
-            "capture" => self.start_capture(false, false, false),
+            "capture" => self.capture_after_delay(false),
             "settings" => self.open_settings(out, ""),
             _ => match p.strip_prefix("settings ") { Some(sec) => self.open_settings(out, sec), None => notify_missing(p) },
         }
@@ -4512,7 +4561,7 @@ impl App {
         if let Some((c, _)) = &self.recording { unsafe { libc::kill(c.id() as i32, libc::SIGINT); } return; }
         // (not recording: the capture menu, set to video, once the control center is gone)
         self.close_hub();
-        self.start_capture(true, false, false);
+        self.capture_after_delay(true);
     }
 
     // ── polkit ──
@@ -5541,6 +5590,18 @@ impl App {
     }
 
     /// every screen frozen, then the menu over them all (the focused one takes the keys)
+    /// the capture menu opened from the shell itself (its page, the Record tile), after Capture →
+    /// Delay if set: time to open a menu or bring a window up first; a pop-up says it's coming
+    fn capture_after_delay(&mut self, video: bool) {
+        let secs = settings::get("capture.delay").as_f64().unwrap_or(0.0).clamp(0.0, 30.0);
+        if secs < 0.5 { self.start_capture(video, false, false); return; }
+        self.flash_osd_as("capture", osd::Level { volume: 1.0, muted: false, brightness: false }, Some(format!("Capture in {} s", secs.round())), Some("timer"));
+        let _ = self.handle.insert_source(Timer::from_duration(Duration::from_secs_f64(secs)), move |_, _, app: &mut App| {
+            if app.lock.is_none() { app.start_capture(video, false, false); }
+            TimeoutAction::Drop
+        });
+    }
+
     fn start_capture(&mut self, video: bool, screen: bool, edit: bool) {
         if self.capture.is_some() { return; }
         let screens: Vec<(String, (u32, u32), (i32, i32))> = self.bars.iter().filter_map(|b| {
@@ -6951,7 +7012,8 @@ impl App {
             // (a widget's own frosted background: its option, whatever the panels are)
             let blur = widgets::glass(&spec).then(|| self.blur.as_ref().map(|m| m.get_background_effect(layer.wl_surface(), &self.qh, ()))).flatten();
             layer.commit();
-            self.widgets.push(WidgetWin { spec, output: b.output.clone(), layer, blur, pool: None, scale: b.scale, configured: false, buttons: Vec::new(), hover: None, drawn: String::new(), frame_asked: false, drawn_at: Instant::now(), sweep_wait: false });
+            let w_shadow = self.make_shadow(layer.wl_surface());
+            self.widgets.push(WidgetWin { spec, output: b.output.clone(), layer, blur, pool: None, scale: b.scale, configured: false, buttons: Vec::new(), hover: None, drawn: String::new(), frame_asked: false, drawn_at: Instant::now(), sweep_wait: false, shadow: w_shadow });
         }
         self.glass_at.extend(placed);
         // the media playing read only while a media widget shows it (or idle waits on it)
@@ -7062,7 +7124,7 @@ impl App {
         // (the lyrics scrolling to the next line: drawn every frame until they're there)
         let lyrics = w.spec.kind == "media" && matches!(w.spec.face.as_str(), "lyrics" | "simpleLyrics");
         let scrolling = lyrics && faces::LYRIC_MOVING.load(std::sync::atomic::Ordering::Relaxed);
-        let key = format!("{key}|{}", finish::glass_stamp());
+        let key = format!("{key}|{}|{}|{:?}", finish::glass_stamp(), settings::get("widgets.shadow"), shadow::look_in(&self.painter.colors));
         if key == w.drawn && !scrolling { return; }
         let sc = w.scale;
         let (pw, ph) = (w.spec.w as i32 * sc, w.spec.h as i32 * sc);
@@ -7081,6 +7143,20 @@ impl App {
         s.damage_buffer(0, 0, pw, ph);
         w.drawn_at = Instant::now();
         if live && !w.frame_asked { w.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        // (its shadow, as the shell's: under widgets that have a card (its left and right edges'
+        // middles solid), Desktop → Widget shadows unless it says its own; soft or strong)
+        if let Some(sh) = &mut w.shadow {
+            let mode = w.spec.opts["shadow"].as_str().filter(|m| ["off", "soft", "strong"].contains(m)).map(String::from)
+                .unwrap_or_else(|| settings::get("widgets.shadow").as_str().unwrap_or("off").to_string());
+            let solid = |x: i32| canvas.get((((ph / 2) * pw + x) * 4 + 3) as usize).is_some_and(|a| *a > 24);
+            let card = pw > 8 && solid(2 * sc) && solid(pw - 3 * sc);
+            let l = shadow::look_in(&self.painter.colors).filter(|_| card && mode != "off").map(|mut l| {
+                if !l.hard { l.alpha = (l.alpha * if mode == "strong" { 1.35 } else { 0.7 }).min(1.0); if mode == "strong" { l.blur *= 1.25; l.dy += 3.0; } }
+                l
+            });
+            shadow::frame(sh, (0.0, 0.0, w.spec.w as f32, w.spec.h as f32), widgets::radius(&w.spec) as f32, 1.0, l);
+        }
+        let s = &s.clone();
         if buffer.attach_to(s).is_ok() { w.layer.commit(); }
         w.drawn = key;
     }
@@ -7665,10 +7741,32 @@ impl App {
         if lock { self.lock_now(); }
     }
 
+    /// a category tab picked in the launcher: its apps (the field cleared: the tabs are for browsing)
+    fn launcher_cat(&mut self, to: usize) {
+        let Some(l) = &mut self.launcher else { return };
+        let Some(y) = &mut l.lay else { return };
+        if to >= y.cats.len() { return; }
+        y.cat = to;
+        l.query.clear();
+        l.results = launcher::query_apps(&mut l.apps, l.base, &mut l.emojis, "");
+        if let Some(y) = &l.lay { y.in_cat(&mut l.results); }
+        l.sel = 0; l.top = 0; l.keyed = false;
+        l.glide = draw::Glide::default();
+        self.draw_launcher();
+    }
+
     fn launcher_key(&mut self, e: &KeyEvent) {
         let Some(l) = &mut self.launcher else { return };
         if l.p.closing.is_some() { return; }
         key_sound(e, self.mods4[0] || self.mods4[1]);
+        // (Alt+← / →: the category tabs, Search → Category tabs)
+        if self.mods4[2] && matches!(e.keysym, Keysym::Left | Keysym::Right) && l.lay.as_ref().is_some_and(|y| y.cats.len() > 1) {
+            let n = l.lay.as_ref().map_or(1, |y| y.cats.len());
+            let now = l.lay.as_ref().map_or(0, |y| y.cat);
+            let to = if e.keysym == Keysym::Right { (now + 1) % n } else { (now + n - 1) % n };
+            self.launcher_cat(to);
+            return;
+        }
         match e.keysym {
             Keysym::Escape => { self.close_launcher(); return; }
             Keysym::Return | Keysym::KP_Enter => {
@@ -7699,6 +7797,8 @@ impl App {
             if l.lay.is_some() {
                 l.results = launcher::query_apps(&mut l.apps, l.base, &mut l.emojis, &l.query);
                 self.painter.emoji_font(l.query.trim_start().starts_with(':'));
+                // (nothing typed: the category tab's apps)
+                if l.query.trim().is_empty() { if let Some(y) = &l.lay { y.in_cat(&mut l.results); } }
             } else { l.results = launcher::search(&l.apps, &l.query); }
         }
         // (the chosen one kept in view)
@@ -8710,10 +8810,26 @@ impl App {
             let scale = self.outputs.info(&output).map(|i| i.scale_factor).unwrap_or(1).max(1);
             let s = self.compositor.create_surface(&qh);
             let layer = self.layer_shell.create_layer_surface(&qh, s, Layer::Overlay, Some("monolith-native-notifications"), Some(&output));
-            // (top right, over everything: the shell's corner popups, 16 down and 12 in)
-            layer.set_anchor(Anchor::TOP | Anchor::RIGHT);
+            // (where Notifications says: Island, dropping out from under the bar in the middle; Side,
+            // at one of nine places, clear of the bar where it's on that edge)
+            let nv = prefs::load();
+            let style = nv["notifications"]["style"].as_str().unwrap_or("island").to_string();
+            let pos = if style == "corner" { nv["notifications"]["position"].as_str().unwrap_or("top-right").to_string() } else { "top".to_string() };
+            let bar_top = self.island.as_ref().is_some_and(|b| !b.bottom);
+            let bar_room = self.island.as_ref().map_or(0, |b| b.reserve());
+            let top_m = (if bar_top && style != "corner" { bar_room + 6 } else if bar_top { 16.max(bar_room + 6) } else { 16 }) - notify::HEAD as i32;
+            // (and clear of the dock where it's along the bottom)
+            let dock_room = if self.dock_spec.enabled && self.dock_spec.edge == "bottom" { (self.dock_spec.cell + 16.0) as i32 + self.dock_spec.margin as i32 + 8 } else { 0 };
+            let bottom_m = (if !bar_top && self.island.is_some() { 16.max(bar_room + 6) } else { 16 }).max(dock_room);
+            let anchor = match pos.as_str() {
+                "top-left" => Anchor::TOP | Anchor::LEFT, "top" => Anchor::TOP, "left" => Anchor::LEFT, "right" => Anchor::RIGHT,
+                "bottom-left" => Anchor::BOTTOM | Anchor::LEFT, "bottom" => Anchor::BOTTOM, "bottom-right" => Anchor::BOTTOM | Anchor::RIGHT,
+                _ => Anchor::TOP | Anchor::RIGHT,
+            };
+            layer.set_anchor(anchor);
             layer.set_exclusive_zone(-1);
-            layer.set_margin(16 - notify::HEAD as i32, 12, 0, 0);
+            let (mt, mb) = (if anchor.contains(Anchor::TOP) { top_m } else { 0 }, if anchor.contains(Anchor::BOTTOM) { bottom_m } else { 0 });
+            layer.set_margin(mt, if anchor.contains(Anchor::RIGHT) { 12 } else { 0 }, mb, if anchor.contains(Anchor::LEFT) { 12 } else { 0 });
             layer.set_size(notify::W, height);
             layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             // (no frost behind them: the shell's popups are plain see-through cards)
@@ -9686,6 +9802,7 @@ impl PointerHandler for App {
                     else if on_hub { if let Some(hit) = self.hub_hit(x, y) { self.press_hub(hit, x); } }
                     else if on_launcher {
                         if let Some(i) = launcher_row(self) {
+                            if i >= launcher::CAT_BASE && self.launcher.as_ref().is_some_and(|l| l.start.is_none()) { self.launcher_cat(i - launcher::CAT_BASE); continue; }
                             if self.launcher.as_ref().is_some_and(|l| l.start.is_some()) { self.press_start(i); }
                             else {
                                 // (a favourite: its app; else the result there)

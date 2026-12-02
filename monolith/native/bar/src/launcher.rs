@@ -34,6 +34,8 @@ pub struct Entry {
     /// or a glyph: (text, 1 = Monolith's icon font, 2 = the emoji font)
     pub glyph: Option<(String, u8)>,
     pub act: Do,
+    /// its desktop file's Categories ("Network;WebBrowser;"; apps only)
+    pub cats: String,
 }
 
 fn dirs() -> Vec<String> {
@@ -53,7 +55,7 @@ pub fn load(kind: Kind) -> Vec<Entry> {
 /// your open windows (the focused one first), their app's icon; picking one goes to it
 fn windows() -> Vec<Entry> {
     let mut out = Vec::new();
-    let mk = |title: String, app: String, act: Do| Entry { id: String::new(), name: if title.is_empty() { app.clone() } else { title }, sub: app.clone(), keywords: String::new(), icon: app.to_lowercase(), glyph: None, act };
+    let mk = |title: String, app: String, act: Do| Entry { cats: String::new(), id: String::new(), name: if title.is_empty() { app.clone() } else { title }, sub: app.clone(), keywords: String::new(), icon: app.to_lowercase(), glyph: None, act };
     if crate::hypr::here() {
         if let Ok(o) = Command::new("hyprctl").args(["clients", "-j"]).output() {
             let mut list: Vec<serde_json::Value> = serde_json::from_slice(&o.stdout).unwrap_or_default();
@@ -100,7 +102,7 @@ fn says(action: &str) -> String {
 /// the keybinds: niri's config (keybinds.kdl and config.kdl), Hyprland's from hyprctl
 fn keys() -> Vec<Entry> {
     let mut out = Vec::new();
-    let mk = |keys: String, what: String| Entry { id: String::new(), name: what, sub: keys, keywords: String::new(), icon: String::new(), glyph: Some(("\u{e312}".into(), 1)), act: Do::Nothing };
+    let mk = |keys: String, what: String| Entry { cats: String::new(), id: String::new(), name: what, sub: keys, keywords: String::new(), icon: String::new(), glyph: Some(("\u{e312}".into(), 1)), act: Do::Nothing };
     if crate::hypr::here() {
         if let Ok(o) = Command::new("hyprctl").args(["binds", "-j"]).output() {
             if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&o.stdout) {
@@ -157,6 +159,7 @@ fn parse(text: &str) -> Option<Entry> {
     let mut in_entry = false;
     let (mut name, mut generic, mut comment, mut exec, mut keywords, mut icon) = (None, None, None, None, String::new(), String::new());
     let (mut hidden, mut terminal, mut app) = (false, false, false);
+    let mut cats = String::new();
     for line in text.lines() {
         let line = line.trim();
         if line.starts_with('[') { in_entry = line == "[Desktop Entry]"; continue; }
@@ -169,6 +172,7 @@ fn parse(text: &str) -> Option<Entry> {
             "Exec" => exec = Some(v.to_string()),
             "Keywords" => keywords = v.replace(';', " "),
             "Icon" => icon = v.trim().to_string(),
+            "Categories" => cats = v.trim().to_string(),
             "NoDisplay" | "Hidden" => hidden |= v == "true",
             "Terminal" => terminal = v == "true",
             "Type" => app = v == "Application",
@@ -176,7 +180,7 @@ fn parse(text: &str) -> Option<Entry> {
         }
     }
     if hidden || !app { return None; }
-    Some(Entry { id: String::new(), name: name?, sub: generic.or(comment).unwrap_or_default(), keywords, icon, glyph: None, act: Do::Run { exec: exec?, terminal } })
+    Some(Entry { id: String::new(), name: name?, sub: generic.or(comment).unwrap_or_default(), keywords, icon, glyph: None, act: Do::Run { exec: exec?, terminal }, cats })
 }
 
 /// the clipboard's history, newest first (cliphist's; a picture says so)
@@ -188,7 +192,7 @@ fn clipboard() -> Vec<Entry> {
             Some(what) => (format!("Picture · {what}"), "\u{e3f4}"),
             None => (text.split_whitespace().collect::<Vec<_>>().join(" "), "\u{e14f}"),
         };
-        Some(Entry { id: String::new(), name, sub: String::new(), keywords: String::new(), icon: String::new(), glyph: Some((glyph.into(), 1)), act: Do::Clip(line.to_string()) })
+        Some(Entry { cats: String::new(), id: String::new(), name, sub: String::new(), keywords: String::new(), icon: String::new(), glyph: Some((glyph.into(), 1)), act: Do::Clip(line.to_string()) })
     }).collect()
 }
 
@@ -202,14 +206,14 @@ fn emoji() -> Vec<Entry> {
     let Ok(list) = serde_json::from_str::<Vec<serde_json::Value>>(&rest[..end + 1]) else { return Vec::new() };
     list.iter().filter_map(|e| {
         let ch = e[0].as_str()?.to_string();
-        Some(Entry { id: String::new(), name: e[1].as_str()?.to_string(), sub: String::new(), icon: String::new(),
+        Some(Entry { cats: String::new(), id: String::new(), name: e[1].as_str()?.to_string(), sub: String::new(), icon: String::new(),
             keywords: format!("{} {}", e[3].as_str().unwrap_or(""), e[4].as_str().unwrap_or("")),
             glyph: Some((ch.clone(), 2)), act: Do::Copy(ch) })
     }).collect()
 }
 
 fn power() -> Vec<Entry> {
-    let e = |name: &str, sub: &str, g: &str, act: Do| Entry { id: String::new(), name: name.into(), sub: sub.into(), keywords: String::new(), icon: String::new(), glyph: Some((g.into(), 1)), act };
+    let e = |name: &str, sub: &str, g: &str, act: Do| Entry { cats: String::new(), id: String::new(), name: name.into(), sub: sub.into(), keywords: String::new(), icon: String::new(), glyph: Some((g.into(), 1)), act };
     let quit = if crate::hypr::here() { vec!["hyprctl".into(), "dispatch".into(), "hl.dsp.exit()".into()] } else { vec!["niri".into(), "msg".into(), "action".into(), "quit".into(), "--skip-confirmation".into()] };
     vec![
         e("Lock", "Your session stays as it is", "\u{e897}", Do::Lock),
@@ -455,6 +459,12 @@ mod exec_tests {
 
 /// a favourite's hit: its app's index plus this
 pub const FAV_BASE: usize = 1_000_000;
+/// a category tab's hit: CAT_BASE + which
+pub const CAT_BASE: usize = 2_000_000;
+const CATS_H: f32 = 44.0;
+/// the category tabs (Search → Category tabs): a name and the desktop Categories that count
+pub const CATS: &[(&str, &[&str])] = &[("All", &[]), ("Internet", &["Network", "WebBrowser", "Email", "Chat", "InstantMessaging"]), ("Games", &["Game"]),
+    ("Media", &["AudioVideo", "Audio", "Video", "Graphics", "Photography"]), ("Office", &["Office"]), ("Development", &["Development"]), ("System", &["System", "Settings", "Utility"])];
 const LPAD: f32 = 11.0;
 const LFIELD: f32 = 45.0;
 const LGAP: f32 = 9.0;
@@ -468,6 +478,9 @@ pub struct Lay {
     pub grid: bool, pub cols: usize, place: String, fav_cols: usize,
     /// the favourites, as indexes into the apps
     pub favs: Vec<usize>,
+    /// the category tabs that have apps (their CATS index, the apps in it), and the one picked
+    pub cats: Vec<(usize, Vec<usize>)>,
+    pub cat: usize,
 }
 
 impl Lay {
@@ -486,7 +499,7 @@ impl Lay {
             s["favorites"].as_array().into_iter().flatten().filter_map(|x| x.as_str())
                 .filter_map(|id| apps.iter().position(|a| a.id == id || a.id == id.trim_end_matches(".desktop"))).collect()
         };
-        let mut l = Lay { w: 0, h: 0, page_w, page_h: 0.0, grid, cols, place, fav_cols, favs };
+        let mut l = Lay { w: 0, h: 0, page_w, page_h: 0.0, grid, cols, place, fav_cols, favs, cats: if s["categories"].as_bool() == Some(true) { cat_tabs(apps) } else { Vec::new() }, cat: 0 };
         let fav_block = l.fav_block();
         let list_h = if grid { (rows as f32 * GRID_H).min(apps.len().div_ceil(cols).max(1) as f32 * GRID_H) } else { rows.min(apps.len()).max(1) as f32 * LROW };
         let fixed = n("height", 0.0) as f32;
@@ -500,6 +513,18 @@ impl Lay {
     fn fav_block(&self) -> f32 { if self.favs.is_empty() { 0.0 } else { self.favs.len().div_ceil(self.fav_cols) as f32 * FAV_CELL - 4.0 + 12.0 } }
     /// the favourites' box and the apps' box, in the page (x, y, w, h)
     fn boxes(&self) -> ((f32, f32, f32, f32), (f32, f32, f32, f32)) {
+        let (f, a) = self.boxes_all();
+        // (the category tabs over the apps: their room taken from the top of the apps' box)
+        if self.cats.len() > 1 { (f, (a.0, a.1 + CATS_H, a.2, (a.3 - CATS_H).max(LROW))) } else { (f, a) }
+    }
+    /// the category tabs' box (logical, in the page under the field)
+    fn tabs_box(&self) -> (f32, f32, f32, f32) { let a = self.boxes_all().1; (a.0, a.1, a.2, CATS_H - 8.0) }
+    /// the apps picked by the category tab, of `results` (nothing typed; All: all of them)
+    pub fn in_cat(&self, results: &mut Vec<usize>) {
+        if self.cat == 0 { return; }
+        if let Some((_, list)) = self.cats.get(self.cat) { results.retain(|i| list.contains(i)); }
+    }
+    fn boxes_all(&self) -> ((f32, f32, f32, f32), (f32, f32, f32, f32)) {
         let (pw, ph) = (self.page_w, self.page_h);
         if self.favs.is_empty() { return ((0.0, 0.0, 0.0, 0.0), (0.0, 0.0, pw, ph)); }
         let (sw, fb) = (self.side_w(), self.fav_block());
@@ -513,6 +538,16 @@ impl Lay {
     /// rows of the list that fit, and rows of the grid
     pub fn list_rows(&self) -> usize { ((self.boxes().1 .3 / LROW).floor() as usize).max(1) }
     pub fn grid_rows(&self) -> usize { ((self.boxes().1 .3 / GRID_H).floor() as usize).max(1) }
+}
+
+/// the category tabs with apps in them: (CATS index, the apps' indexes), All first
+fn cat_tabs(apps: &[Entry]) -> Vec<(usize, Vec<usize>)> {
+    let mut out = vec![(0, (0..apps.len()).collect::<Vec<_>>())];
+    for (ci, (_, keys)) in CATS.iter().enumerate().skip(1) {
+        let list: Vec<usize> = apps.iter().enumerate().filter(|(_, e)| e.cats.split(';').any(|c| keys.contains(&c.trim()))).map(|(i, _)| i).collect();
+        if !list.is_empty() { out.push((ci, list)); }
+    }
+    out
 }
 
 /// the apps in their order (the ones you open most first, unless ranking is off), the hidden ones left out
@@ -538,7 +573,7 @@ pub fn count_launch(e: &Entry) {
 pub fn query_apps(apps: &mut Vec<Entry>, base: usize, emojis: &mut Option<Vec<Entry>>, q: &str) -> Vec<usize> {
     apps.truncate(base);
     let t = q.trim();
-    let mk = |name: String, sub: String, g: &str, act: Do| Entry { id: String::new(), name, sub, keywords: String::new(), icon: String::new(), glyph: Some((crate::glyphs::icon(g).to_string(), 1)), act };
+    let mk = |name: String, sub: String, g: &str, act: Do| Entry { cats: String::new(), id: String::new(), name, sub, keywords: String::new(), icon: String::new(), glyph: Some((crate::glyphs::icon(g).to_string(), 1)), act };
     if let Some(cmd) = t.strip_prefix('>') {
         let cmd = cmd.trim().to_string();
         let act = if cmd.is_empty() { Do::Nothing } else {
@@ -737,6 +772,24 @@ pub fn paint_apps(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut
         // (wavy lines on: a gentle wave, as the sliders and progress lines)
         if crate::draw::look().wavy { crate::cc::wavy_divider(&mut pm, px0 + lx * s, py0 + ly * s, (if lh > lw { lh } else { lw }) * s, lh > lw, s, line); }
         else { Painter::pill(&mut pm, px0 + lx * s, py0 + ly * s, (lw * s).max(1.0), (lh * s).max(1.0), 0.0, line); }
+    }
+
+    // the category tabs (Search → Category tabs), over the apps
+    if v.lay.cats.len() > 1 {
+        let (tx, ty, tw, th) = v.lay.tabs_box();
+        let n = v.lay.cats.len() as f32;
+        let seg = tw / n;
+        let typing = !v.query.trim().is_empty();
+        Painter::pill(&mut pm, px0 + tx * s, py0 + ty * s, tw * s, th * s, 10.0 * s, hi);
+        for (k, (ci, _)) in v.lay.cats.iter().enumerate() {
+            let (x, on) = (tx + k as f32 * seg, k == v.lay.cat && !typing);
+            if on { Painter::pill(&mut pm, px0 + (x + 3.0) * s, py0 + (ty + 3.0) * s, (seg - 6.0) * s, (th - 6.0) * s, 8.0 * s, sel_col); }
+            else if v.hover == Some(CAT_BASE + k) { Painter::pill(&mut pm, px0 + (x + 3.0) * s, py0 + (ty + 3.0) * s, (seg - 6.0) * s, (th - 6.0) * s, 8.0 * s, control); }
+            let name = cut_to(p, CATS[*ci].0, 12.0 * s, (seg - 10.0) * s);
+            let nw = p.width(&name, 12.0 * s);
+            p.text(&mut pm, &name, px0 + (x + seg / 2.0) * s - nw / 2.0, py0 + (ty + th / 2.0) * s, 12.0 * s, if typing { dim } else { text }, false);
+            hits.push((x + LPAD, ty + LPAD + LFIELD + LGAP, seg, th, CAT_BASE + k));
+        }
     }
 
     // the apps: a grid while nothing's typed (when it's on), else the list

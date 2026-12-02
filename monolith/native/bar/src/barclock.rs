@@ -107,11 +107,37 @@ fn meridiem(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, mid: f32, s: f3
 fn pills(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, mid: f32, s: f32, room: f32, o: &Opts, t: &Time) -> f32 {
     let (text, accent) = (p.colors.text, p.colors.accent);
     let on_accent = p.colors.m("on_primary", (0, 0, 0), 1.0);
+    let parts: Vec<(&str, bool)> = [(t.hh.as_str(), true), (t.mm.as_str(), false)].into_iter().chain(o.seconds.then_some((t.ss.as_str(), false))).collect();
+    // (Hours over minutes: the pills in a column, each half as tall, the seconds' beside the minutes')
+    if o.stack {
+        // (two rows in the bar's whole height: `room` is it less 14)
+        let h = ((room + 10.0 - 2.0) / 2.0).round().max(9.0) * s;
+        let px = (h * 0.66).round();
+        let digit = "0123456789".chars().map(|c| p.width_k(&c.to_string(), px, 3)).fold(0.0f32, f32::max);
+        let pw = (h * 1.5).max((digit * 2.0).ceil() + h * 0.5);
+        let rows: [Vec<(&str, bool)>; 2] = [parts[..1].to_vec(), parts[1..].to_vec()];
+        let mut widest = 0.0f32;
+        for (ri, row) in rows.iter().enumerate() {
+            let y = mid - h - 1.0 * s + ri as f32 * (h + 2.0 * s);
+            let mut cx = x;
+            for (i, (label, strong)) in row.iter().enumerate() {
+                if i > 0 { cx += 2.0 * s; }
+                if let Some(pm) = pm.as_deref_mut() {
+                    Painter::pill(pm, cx, y, pw, h, h / 2.0, if *strong { accent } else { alpha(text, 0.11) });
+                    let tw = p.width_k(label, px, 3);
+                    p.text_k(pm, label, cx + (pw - tw) / 2.0, y + h / 2.0, px, if *strong { on_accent } else { text }, 3);
+                }
+                cx += pw;
+            }
+            widest = widest.max(cx - x);
+        }
+        // (the first row's pill centred over the second row's when that has more)
+        return widest + meridiem(p, pm, x + widest, mid, s, o, t, 3.0 * s);
+    }
     let h = (room * 0.78).round() * s;
     let px = (h * 0.6).round();
     let digit = "0123456789".chars().map(|c| p.width_k(&c.to_string(), px, 3)).fold(0.0f32, f32::max);
     let mut cx = x;
-    let parts: Vec<(&str, bool)> = [(t.hh.as_str(), true), (t.mm.as_str(), false)].into_iter().chain(o.seconds.then_some((t.ss.as_str(), false))).collect();
     for (i, (label, strong)) in parts.iter().enumerate() {
         let w = (h * 1.25).max((digit * label.len().max(2) as f32).ceil() + h * 0.6);
         if i > 0 { cx += 3.0 * s; }

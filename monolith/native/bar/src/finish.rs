@@ -214,7 +214,12 @@ pub fn panel(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32,
                 let (m, add) = shaped(k0, t.2[(ly * t.0 + lx) as usize], lx as f32, ly as f32, lw as f32, lh as f32);
                 // (as much of it as Texture says)
                 let (m, add) = (1.0 + (m - 1.0) * strength, add * strength);
-                for v in c.iter_mut() { *v = *v * m + add * a; }
+                // (the texture's light and dark as strong on a dark panel as on a mid one: as a plain
+                // multiply it scaled near-black by a few percent, a level or two, and a dark colour
+                // theme showed no material at all; paper's fine fibres twice as strong there)
+                let amp = if k0 == 1 { 2.0 } else { 1.0 };
+                let floor = 0.42 * a;
+                for v in c.iter_mut() { *v += (m - 1.0) * amp * v.max(floor) + add * a; }
             }
             if grain > 0.0 {
                 // (a light grey speckle round the panel's own shade, not over it: lifting the

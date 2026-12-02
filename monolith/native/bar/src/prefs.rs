@@ -259,7 +259,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "BarLayout", key: "bar.minWidth", def: Lit::N(600.0), icon: "expand", title: "At least this long", desc: "It grows from here as modules need more room", ctl: Ctl::Number { from: 200.0, to: 2000.0, step: 10.0, scale: 1.0, unit: "px", zero: "" }, show: Show::All(&[Show::Not("bar.style", Lit::S("island"), Lit::S("frame")), Show::Is("bar.lengthMode", Lit::S("fit"), Lit::S("fit"))]) },
     Row { page: "BarLayout", key: "", def: Lit::Null, icon: "monitor", title: "Screens with a bar", desc: "Bar → Bar & dock per screen", ctl: Ctl::Button { label: "Open", act: "go:barscreens" }, show: Show::Always },
     Row { page: "BarLayout", key: "bar.clock.seconds", def: Lit::B(false), icon: "timer", title: "Seconds", desc: "Hours, minutes and seconds", ctl: Ctl::Toggle, show: Show::Always },
-    Row { page: "BarLayout", key: "bar.clock.stackTime", def: Lit::B(false), icon: "view_agenda", title: "Hours over minutes", desc: "The time stacked in lines instead of one row", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "BarLayout", key: "bar.clock.stackTime", def: Lit::B(false), icon: "view_agenda", title: "Hours over minutes", desc: "The time stacked in lines instead of one row (the plain and pill clocks)", ctl: Ctl::Toggle, show: Show::When(|v| matches!(v["bar"]["clock"]["theme"].as_str().unwrap_or("digital"), "digital" | "pill" | "")) },
     Row { page: "BarLayout", key: "bar.clock.hour12", def: Lit::B(false), icon: "schedule", title: "12-hour time", desc: "With AM / PM", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "BarLayout", key: "bar.clock.dateLayout", def: Lit::S("stacked"), icon: "splitscreen", title: "Date layout", desc: "", ctl: Ctl::Choice(&[(Lit::S("stacked"), "Stacked"), (Lit::S("inline"), "One line")]), show: Show::Is("bar.clock.date", Lit::B(false), Lit::B(true)) },
     Row { page: "BarLayout", key: "bar.clock.weekday", def: Lit::B(false), icon: "event", title: "Day of the week", desc: "Its name with the date", ctl: Ctl::Toggle, show: Show::Is("bar.clock.date", Lit::B(false), Lit::B(true)) },
@@ -1146,12 +1146,19 @@ pub fn niri_write(key: &str, val: &Value) -> bool {
         let Some((block, k)) = spec.split_once('|') else { return false };
         let t = if k == "mode" { format!("\"{}\"", text(val)) } else { text(val) };
         let ok = run(&["set", &nd, block, k, &t]);
+        // (a window rule for every window that sets its own border or ring width follows along: it
+        // overrides the layout's, and the slider did nothing)
+        if let Some(sec) = block.strip_prefix("layout/").filter(|b| matches!(*b, "border" | "focus-ring")) { run(&["rules", &nd, sec, "set", k, &t]); }
         // (rounded windows are cut to that shape too)
         if spec == "window-rule|geometry-corner-radius" { run(&["set", &nd, "window-rule", "clip-to-geometry", "true"]); }
         return ok;
     }
     if let Some(spec) = key.strip_prefix("niri-flag:") { let Some((b, k)) = spec.split_once('|') else { return false }; return run(&["flag", &nd, b, k, if on { "on" } else { "off" }]); }
-    if let Some(b) = key.strip_prefix("niri-onoff:").or_else(|| key.strip_prefix("niri-on:")) { return run(&["flag", &nd, b, "off", if on { "off" } else { "on" }]) && run(&["flag", &nd, b, "on", if on { "on" } else { "off" }]); }
+    if let Some(b) = key.strip_prefix("niri-onoff:").or_else(|| key.strip_prefix("niri-on:")) {
+        // (window rules for every window that turn borders or the ring on or off follow the switch:
+        // a rule turning borders on for all tiled windows kept them on whatever it said)
+        if let Some(sec) = b.strip_prefix("layout/").filter(|x| matches!(*x, "border" | "focus-ring" | "shadow")) { run(&["rules", &nd, sec, if on { "on" } else { "off" }]); }
+        return run(&["flag", &nd, b, "off", if on { "off" } else { "on" }]) && run(&["flag", &nd, b, "on", if on { "on" } else { "off" }]); }
     if let Some(b) = key.strip_prefix("niri-off:") { return run(&["flag", &nd, b, "off", if on { "off" } else { "on" }]); }
     if let Some(b) = key.strip_prefix("niri-flat:") { return run(&["set", &nd, b, "accel-profile", if on { "\"flat\"" } else { "\"adaptive\"" }]); }
     if key == "niri-speed:animations" { let x = val.as_f64().unwrap_or(1.0).max(0.05); return run(&["set", &nd, "animations", "slowdown", &format!("{:.3}", 1.0 / x)]); }

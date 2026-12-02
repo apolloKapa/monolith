@@ -8,6 +8,10 @@ everything you wrote) as it is. niri reloads the file by itself.
     niri_conf.py unset FILE BLOCK KEY           remove the KEY line (niri's default again)
 
     niri_conf.py json FILE BLOCK|KEY...         several values as JSON (null = unset, "" = a bare flag)
+    niri_conf.py rules DIR SECTION on|off       window rules for every window (no app or title
+                                                 match) that set SECTION (border, focus-ring,
+                                                 shadow) turned on or off with the layout's
+    niri_conf.py rules DIR SECTION set KEY VAL   the same rules' KEY in SECTION, where they set one
 
 A KEY can also be a small block (`window-open { duration-ms 150; curve "ease-out-expo"; }`):
 set writes it on one line, replacing it whether it was on one line or spread over several, and
@@ -161,8 +165,71 @@ def value_of(lines, path, key):
     return first.rstrip("{").strip() + ("{ " + "; ".join(inner) + "; }" if inner else "{ }")
 
 
+def config_files(target):
+    """niri's config file and the ones it includes from config/ (a folder given), or the file."""
+    if os.path.isdir(target):
+        main = os.path.join(target, "config.kdl")
+        return [main] + sorted(glob.glob(os.path.join(target, "config", "*.kdl")))
+    return [target]
+
+
+def general_rules(lines):
+    """(open, close) of each top-level window-rule that applies to every window: its matches (if
+    any) name no app or title (a rule for one app is that app's business)."""
+    out, i, n = [], 0, len(lines)
+    pat = re.compile(r"^\s*window-rule\s*\{\s*$")
+    while i < n:
+        if pat.match(strip_comment(lines[i])):
+            d, j = 0, i
+            while j < n:
+                c = strip_comment(lines[j])
+                d += c.count("{") - c.count("}")
+                if d == 0:
+                    break
+                j += 1
+            body = [strip_comment(x) for x in lines[i + 1:j]]
+            if not any(re.match(r"^\s*(match|exclude)\b.*\b(app-id|title)=", b) for b in body):
+                out.append((i, j))
+            i = j + 1
+            continue
+        i += 1
+    return out
+
+
+def rules(target, section, args):
+    """Keep window rules for every window in step with the layout (see the usage above): a rule
+    that turns borders on for all tiled windows otherwise overrode the Borders switch for good."""
+    for file in config_files(target):
+        lines = read_lines(file)
+        changed = False
+        for o, c in reversed(general_rules(lines)):
+            blk = find_block(lines, [section], o + 1, c)
+            if blk is None:
+                continue
+            bo, bc = blk
+            if args[0] in ("on", "off"):
+                want, drop = ("on", "off") if args[0] == "on" else ("off", "on")
+                k = key_line(lines, bo, bc, drop)
+                if k is not None:
+                    del lines[k]; bc -= 1; changed = True
+                if key_line(lines, bo, bc, want) is None:
+                    lines.insert(bc, indent_of(lines, bo) + want); changed = True
+            elif args[0] == "set" and len(args) >= 3:
+                k = key_line(lines, bo, bc, args[1])
+                if k is not None:
+                    new = indent_of(lines, bo) + args[1] + " " + " ".join(args[2:])
+                    if lines[k] != new:
+                        lines[k] = new; changed = True
+        if changed:
+            with open(file, "w") as f:
+                f.write("\n".join(lines) + "\n")
+
+
 def main():
     cmd, target = sys.argv[1:3]
+    if cmd == "rules":
+        rules(target, sys.argv[3], sys.argv[4:])
+        return
     if cmd == "json":
         out = {}
         for spec in sys.argv[3:]:

@@ -114,7 +114,9 @@ impl Server {
         let id = if replaces_id != 0 { replaces_id } else { self.next.fetch_add(1, Ordering::Relaxed) };
         let critical = hints.get("urgency").and_then(|v| u8::try_from(v).ok()) == Some(2);
         let quiet = hints.get("suppress-sound").and_then(|v| bool::try_from(v).ok()) == Some(true);
-        let ms = match expire_timeout { t if t < 0 => 5000, 0 => 0, t => t as u64 };
+        // (an app that leaves it to the server: Notifications → How long they stay)
+        let stay = crate::settings::get("notifications.timeout").as_f64().unwrap_or(6.0).clamp(1.0, 300.0);
+        let ms = match expire_timeout { t if t < 0 => (stay * 1000.0) as u64, 0 => 0, t => t as u64 };
         let expires = (!critical && ms > 0).then(|| Instant::now() + Duration::from_millis(ms));
         // (sizes kept sensible: an app sending megabytes, or hundreds of buttons, can't swell the shell)
         let actions = actions.chunks(2).filter(|p| p.len() == 2).take(8).map(|p| (crate::secure::cap(p[0].clone(), 64), crate::secure::cap(p[1].clone(), 64))).collect();

@@ -628,7 +628,8 @@ fn zone(p: &mut Painter, mut pm: Option<&mut PixmapMut>, mods: &[String], x: f32
         if !first { cx += spec.gap * s; }
         first = false;
         if let Some(pm) = pm.as_deref_mut() {
-            if spec.pills { Painter::pill(pm, cx, mid - mh / 2.0, w, mh, mh / 2.0, alpha(p.colors.frame(), 0.9)); }
+            // (a shade off the bar's own colour: in the bar's colour a pill on an opaque bar didn't show)
+            if spec.pills { Painter::pill(pm, cx, mid - mh / 2.0, w, mh, mh / 2.0, p.colors.m("surface_container_high", (40, 40, 44), 0.9)); }
             hover_pill(p, pm, d, m, cx, mid, w, mh, s);
             module(p, Some(pm), m, cx, mid, s, mh, spec, d, tray, levels, hits);
         }

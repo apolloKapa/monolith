@@ -17,7 +17,10 @@ pub struct Spec { pub enabled: bool, pub cell: f32, pub spacing: f32, pub opacit
     pub edge: String,
     /// which open apps it lists beside the pinned ones ("all", "workspace", "screen"), only those on
     /// its own screen, and how many at most (0: all)
-    pub scope: String, pub own_screen: bool, pub max_apps: usize }
+    pub scope: String, pub own_screen: bool, pub max_apps: usize,
+    /// the icons' look ("normal", "tinted", "clear", "dark") and the tint (None: the accent);
+    /// liquid glass of its own (Dock → Glass)
+    pub icon_look: String, pub icon_tint: Option<(u8, u8, u8)>, pub glass: bool }
 
 impl Spec {
     pub fn load() -> Spec {
@@ -44,6 +47,13 @@ impl Spec {
             scope: d["runningScope"].as_str().unwrap_or("all").to_string(),
             own_screen: d["ownScreen"].as_bool() == Some(true),
             max_apps: n("maxApps", 0.0).max(0.0) as usize,
+            icon_look: d["iconStyle"].as_str().filter(|x| ["tinted", "clear", "dark"].contains(x)).unwrap_or("normal").to_string(),
+            icon_tint: d["iconTint"].as_str().and_then(|t| {
+                let t = t.strip_prefix('#')?;
+                if t.len() != 6 { return None; }
+                Some((u8::from_str_radix(&t[0..2], 16).ok()?, u8::from_str_radix(&t[2..4], 16).ok()?, u8::from_str_radix(&t[4..6], 16).ok()?))
+            }),
+            glass: d["glass"].as_str() == Some("liquid") && !crate::draw::look().liquid,
         }
     }
     /// where a dragged app lands (arranging): its slot, dragged `d` px from slot `f`
@@ -83,12 +93,19 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &
     let r = if spec.radius >= 0.0 { (spec.radius * s).min(wf.min(hf) / 2.0) } else { (wf.min(hf) / 2.0).min(22.0 * s) };
     let card = alpha(p.colors.card(), spec.opacity);
     let edge = p.colors.hair;
-    if spec.border && spec.opacity > 0.02 {
+    // (its own liquid glass, Dock → Glass: the capsule a pane of glass bending the wallpaper, the
+    // style's fill a light tint on it)
+    let own_glass = spec.glass && {
+        let tint = Color::from_rgba(card.red(), card.green(), card.blue(), card.alpha().min(0.22)).unwrap_or(card);
+        crate::finish::glass_card(&mut pm, 0.0, 0.0, wf, hf, r, 1.0, Some(tint)).is_some()
+    };
+    if own_glass {
+    } else if spec.border && spec.opacity > 0.02 {
         Painter::pill(&mut pm, 0.0, 0.0, wf, hf, r, edge);
         crate::notify::clear_inside(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, r - s);
         Painter::pill(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, r - s, card);
     } else if spec.opacity > 0.0 { Painter::pill(&mut pm, 0.0, 0.0, wf, hf, r, card); }
-    if spec.opacity > 0.02 { crate::finish::panel(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, (r - s).max(0.0), s, p.colors.accent); }
+    if spec.opacity > 0.02 && !own_glass { crate::finish::panel(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, (r - s).max(0.0), s, p.colors.accent); }
     crate::finish::glass_pane(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, (r - s).max(0.0));
     let cell = spec.cell * s;
     let hi = p.colors.m("surface_container_high", (26, 26, 26), 1.0);
@@ -120,9 +137,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &
         if dragged { held = Some((i, xs, grow)); hits.push((x_slot / s, (x_slot + cell) / s, Hit::App(i))); x = x_slot + slot; continue; }
         if a.focused && !ed.on && hover != Some(i) { let (px, py) = at(xs, y); Painter::pill(&mut pm, px, py, cell, cell, (cell / 2.0).min(14.0 * s), sel); }
         if hover == Some(i) || ed.drag.is_some_and(|(f, _)| f == i) { let (px, py) = at(xs, y); Painter::pill(&mut pm, px, py, cell, cell, (cell / 2.0).min(14.0 * s), if a.focused && !ed.on { sel } else { hi }); }
-        let isz = (cell * 0.68).round();
         // (it grows under the pointer and gives when pressed: `zoom`)
-        { let (cx, cy) = at(xs + cell / 2.0, y + cell / 2.0); crate::desk::draw_app_icon(&mut pm, a, cx, cy, isz, zoom.get(i).copied().unwrap_or(1.0) * grow, wig); }
+        { let (cx, cy) = at(xs + cell / 2.0, y + cell / 2.0); icon(p, &mut pm, spec, a, cx, cy, cell, zoom.get(i).copied().unwrap_or(1.0) * grow, wig); }
         if spec.dots && a.running && !ed.on {
             let dw = if a.focused { 10.0 } else { 5.0 } * s;
             // (on the screen's side of the icon)
@@ -153,7 +169,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &
             let (px, py) = at(xs, y);
             Painter::pill(&mut pm, px, py, cell, cell, (cell / 2.0).min(14.0 * s), hi);
             let (cx, cy) = at(xs + cell / 2.0, y + cell / 2.0);
-            crate::desk::draw_app_icon(&mut pm, a, cx, cy, (cell * 0.68).round(), zoom.get(i).copied().unwrap_or(1.0) * grow, 0.0);
+            icon(p, &mut pm, spec, a, cx, cy, cell, zoom.get(i).copied().unwrap_or(1.0) * grow, 0.0);
         }
     }
     // (popping in as arranging starts)
@@ -171,4 +187,88 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &
         hits.push((x / s, (x + cell) / s, Hit::Done));
     }
     hits
+}
+
+thread_local! {
+    /// icons recoloured for a look: (icon, px, look, tint) -> picture
+    static LOOKED: std::cell::RefCell<Vec<((String, u32, u8, (u8, u8, u8)), tiny_skia::Pixmap)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// an app's icon in the dock's icon look (Dock → Icons), as the shell's dock/DockIcon: normal as
+/// the app ships it; tinted, clear and dark on a rounded square tile, the icon recoloured (tinted:
+/// shades of the tint by its brightness; clear: pale see-through greys on a sheet of glass; dark: a
+/// touch dimmer, less saturated)
+#[allow(clippy::too_many_arguments)]
+fn icon(p: &Painter, pm: &mut PixmapMut, spec: &Spec, a: &crate::desk::App, cx: f32, cy: f32, cell: f32, zoom: f32, deg: f32) {
+    if spec.icon_look == "normal" { crate::desk::draw_app_icon(pm, a, cx, cy, (cell * 0.68).round(), zoom, deg); return; }
+    let look = match spec.icon_look.as_str() { "tinted" => 1u8, "clear" => 2, _ => 3 };
+    let acc = p.colors.accent;
+    // (the canvas's colours go blue first: draw::c; the tint as R, G, B)
+    let tint = spec.icon_tint.unwrap_or(((acc.blue() * 255.0) as u8, (acc.green() * 255.0) as u8, (acc.red() * 255.0) as u8));
+    let tile = (cell * 0.78 * zoom).round();
+    let (tx, ty) = (cx - tile / 2.0, cy - tile / 2.0);
+    let tr = if crate::draw::look().square || crate::draw::look().chamfer { 0.0 } else { tile * 0.24 };
+    let rgb = |r: u8, g: u8, b: u8, al: f32| crate::draw::c(r, g, b, (al * 255.0) as u8);
+    let (body, line) = match look {
+        2 => (rgb(255, 255, 255, 0.12), rgb(255, 255, 255, 0.28)),
+        1 => {
+            let k = 0.16;
+            let mix = |base: u8, t: u8| (base as f32 + (t as f32 - base as f32) * k) as u8;
+            (rgb(mix(0x0e, tint.0), mix(0x0e, tint.1), mix(0x11, tint.2), 1.0), rgb(tint.0, tint.1, tint.2, 0.14))
+        }
+        _ => (rgb(23, 23, 26, 0.92), rgb(255, 255, 255, 0.14)),
+    };
+    // (rotated with the rest while arranging: the tile's wiggle is the icon's; drawn upright, it's small)
+    Painter::pill(pm, tx, ty, tile, tile, tr, line);
+    crate::notify::clear_inside(pm, tx + 1.0, ty + 1.0, tile - 2.0, tile - 2.0, (tr - 1.0).max(0.0));
+    Painter::pill(pm, tx + 1.0, ty + 1.0, tile - 2.0, tile - 2.0, (tr - 1.0).max(0.0), body);
+    if look == 2 {
+        // (a sheen across the top, as on glass: white fading out by the middle, inside the tile)
+        let steps = 12;
+        for k in 0..steps {
+            let f = k as f32 / steps as f32;
+            let yy = ty + 1.0 + f * (tile / 2.0);
+            let dy = (tr - (yy - ty)).max(0.0);
+            let inset = if dy > 0.0 { tr - (tr * tr - dy * dy).max(0.0).sqrt() } else { 0.0 };
+            Painter::pill_plain(pm, tx + 1.0 + inset, yy, tile - 2.0 - 2.0 * inset, tile / 2.0 / steps as f32 + 0.5, 0.0, rgb(255, 255, 255, 0.16 * (1.0 - f)));
+        }
+    }
+    let px = (tile * 0.7).round().max(8.0) as u32;
+    let key = (a.icon.clone(), px, look, tint);
+    let pic = LOOKED.with(|c| c.borrow().iter().find(|e| e.0 == key).map(|e| e.1.clone()));
+    let pic = match pic {
+        Some(x) => x,
+        None => {
+            let Some(mut ic) = crate::desk::icon_of(a, px) else { return };
+            let (tr_, tg, tb) = (tint.0 as f32 / 255.0, tint.1 as f32 / 255.0, tint.2 as f32 / 255.0);
+            for q in ic.data_mut().chunks_exact_mut(4) {
+                let al = q[3] as f32 / 255.0;
+                if al <= 0.0 { continue; }
+                // (premultiplied, blue first: the colour taken out, worked on, put back)
+                let (b, g, r) = (q[0] as f32 / 255.0 / al, q[1] as f32 / 255.0 / al, q[2] as f32 / 255.0 / al);
+                let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                let (mut o, mut oa) = ([r, g, b], al);
+                match look {
+                    1 => {
+                        let t = lum * lum * (3.0 - 2.0 * lum);
+                        let deep = [tr_ * 0.32, tg * 0.32, tb * 0.32];
+                        let pale = [tr_ + (1.0 - tr_) * 0.38, tg + (1.0 - tg) * 0.38, tb + (1.0 - tb) * 0.38];
+                        for k in 0..3 { o[k] = deep[k] + (pale[k] - deep[k]) * t; }
+                    }
+                    2 => { let v = 0.62 + 0.38 * lum; o = [v, v, v]; oa = al * 0.86; }
+                    _ => { for k in 0..3 { o[k] = (o[k] + (lum - o[k]) * 0.15) * 0.84; } }
+                }
+                q[0] = (o[2] * oa * 255.0).round().clamp(0.0, 255.0) as u8;
+                q[1] = (o[1] * oa * 255.0).round().clamp(0.0, 255.0) as u8;
+                q[2] = (o[0] * oa * 255.0).round().clamp(0.0, 255.0) as u8;
+                q[3] = (oa * 255.0).round() as u8;
+            }
+            LOOKED.with(|c| { let mut c = c.borrow_mut(); if c.len() > 96 { c.remove(0); } c.push((key, ic.clone())); });
+            ic
+        }
+    };
+    let k = (tile * 0.7) / pic.width().max(1) as f32;
+    let half = pic.width() as f32 * k / 2.0;
+    let t = tiny_skia::Transform::from_scale(k, k).post_translate(cx - half, cy - half).post_rotate_at(deg, cx, cy);
+    pm.draw_pixmap(0, 0, pic.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, t, None);
 }
