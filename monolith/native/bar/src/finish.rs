@@ -141,6 +141,7 @@ fn inside(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32, r: f32) -> bool {
 #[allow(clippy::too_many_arguments)]
 pub fn panel(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32, accent: Color) {
     let lk = crate::draw::look();
+    if lk.chamfer { cyber(pm, x, y, w, h, s, accent); }
     if lk.material.is_empty() && !lk.grain && !lk.edge_light { return; }
     let r = crate::draw::corner_now(r, w, h);
     let (cw, ch) = (pm.width() as i32, pm.height() as i32);
@@ -1013,5 +1014,55 @@ pub fn glass_atop(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32) {
             let j = (sy * bd.w + sx) * 3;
             for c in 0..3 { data[i + c] = (bd.px[j + c] as u32 * a / 255) as u8; }
         }
+    }
+}
+
+/// the Cyberpunk style's static on a panel (the shell's ui/PanelFx + panelfx.frag): a light line
+/// every 3 px, and HUD marks (a yellow tick along the top past the cut, an accent bracket at the
+/// bottom right). On a menu its static moves: the lines crawl down and a scan bar (a soft band of
+/// the accent with a bright leading edge) sweeps down it every 4.5 s; the bar and the dock stay still
+pub fn cyber(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, s: f32, accent: Color) {
+    if w < 8.0 || h < 8.0 { return; }
+    let (cw, ch) = (pm.width() as i32, pm.height() as i32);
+    let moving = crate::draw::in_menu() && crate::draw::animations_on();
+    let ms = (crate::draw::clock_s() * 1000.0) as u64;
+    let drift = if moving { ((ms / 50) % 384) as i32 } else { 0 };
+    // the scan bar (logical px): its leading edge, its height
+    let (lw, lh) = (w / s, h / s);
+    let bar_h = (lh * 0.45).min(160.0);
+    let sweep = if moving { let t = (ms % 5400) as f32 / 4500.0; if t <= 1.0 { 1.0 + t * (lh + bar_h) } else { 0.0 } } else { 0.0 };
+    let acc = [(accent.red() * 255.0) as i32, (accent.green() * 255.0) as i32, (accent.blue() * 255.0) as i32];
+    let (x0, x1) = ((x.floor() as i32).max(0), ((x + w).ceil() as i32).min(cw));
+    let (y0, y1) = ((y.floor() as i32).max(0), ((y + h).ceil() as i32).min(ch));
+    let data = pm.data_mut();
+    for py in y0..y1 {
+        let ly = (py as f32 + 0.5 - y) / s;
+        // (one light row in three, in logical px: crawling down on a menu)
+        let lit = ((ly.floor() as i32 - drift).rem_euclid(3)) == 0;
+        let a_line = if lit { 0.075 } else { 0.0 };
+        let t = if sweep > 0.0 { (ly - (sweep - bar_h)) / bar_h } else { -1.0 };
+        let a_bar = if t > 0.0 && t < 1.0 { if t < 0.8 { 0.07 * t / 0.8 } else if t < 0.97 { 0.07 + 0.09 * (t - 0.8) / 0.17 } else { 0.16 + 0.19 * (t - 0.97) / 0.03 } } else { 0.0 };
+        if a_line == 0.0 && a_bar == 0.0 { continue; }
+        let row = (py * cw) as usize * 4;
+        for px in x0..x1 {
+            let i = row + px as usize * 4;
+            let pa = data[i + 3] as i32;
+            if pa == 0 { continue; }
+            // (over what's there, only as much as the panel is there)
+            for c in 0..3 {
+                let mut v = data[i + c] as f32;
+                if a_line > 0.0 { v += (pa as f32 - v) * a_line; }
+                if a_bar > 0.0 { v += ((acc[c] * pa / 255) as f32 - v) * a_bar; }
+                data[i + c] = v.round().clamp(0.0, pa as f32) as u8;
+            }
+        }
+    }
+    // the HUD marks
+    let yellow = crate::draw::c(0xfc, 0xee, 0x0a, 255);
+    let cut = (w.min(h) * 0.24).clamp(4.0 * s, 18.0 * s);
+    if lw > 120.0 { crate::draw::Painter::pill_plain(pm, x + cut + 10.0 * s, y, 38.0 * s, 2.0 * s, 0.0, yellow); }
+    if lw > 120.0 && lh > 60.0 {
+        crate::draw::Painter::pill_plain(pm, x + w - cut - 10.0 * s - 22.0 * s, y + h - 2.0 * s, 22.0 * s, 2.0 * s, 0.0, accent);
+        crate::draw::Painter::pill_plain(pm, x + w - 2.0 * s, y + h - cut - 10.0 * s - 14.0 * s, 2.0 * s, 14.0 * s, 0.0, accent);
     }
 }

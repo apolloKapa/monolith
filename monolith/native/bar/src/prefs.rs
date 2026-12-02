@@ -1411,7 +1411,7 @@ pub struct Prefs {
     pub cp_bounds: (f32, f32, f32, f32),
     pub zgeo: Vec<crate::barpage::ZBox>,
     /// the window's background as last drawn (what it was drawn for, its picture)
-    chrome: Option<(String, Vec<u8>)>,
+    pub chrome: Option<(String, Vec<u8>)>,
 }
 
 pub fn load() -> Value { (*crate::settings::current()).clone() }
@@ -1974,6 +1974,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let bg_key = format!("{bg_key} {} {} {} {} {}", lk.material, lk.mat_strength, lk.grain, lk.edge_light, crate::finish::glass_stamp()) + if crate::finish::waves_on() { " waves" } else { "" };
     // (the lava lamp moves: the window's background drawn again each frame while it's on; its
     // settings too, so a change shows at once when animations are off)
+    // (Cyberpunk's static crawls on the window: its background drawn again on each step, 50 ms)
+    let bg_key = if crate::draw::look().chamfer && crate::draw::animations_on() { format!("{bg_key} cy {}", (crate::draw::clock_s() * 20.0) as u64) } else { bg_key };
     let bg_key = if crate::finish::lava_on() { format!("{bg_key} lava {} {}", crate::settings::current()["theme"]["lava"], if crate::draw::animations_on() { crate::draw::clock_s().to_bits() } else { 0 }) } else { bg_key };
     let cached = st.chrome.as_ref().is_some_and(|c| c.0 == bg_key && c.1.len() == canvas.len());
     if cached { if let Some(c) = &st.chrome { canvas.copy_from_slice(&c.1); } } else { canvas.fill(0); }

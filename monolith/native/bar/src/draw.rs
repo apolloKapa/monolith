@@ -42,6 +42,8 @@ pub struct Painter {
     lines: HashMap<u8, (f32, f32)>,
     /// when a font was last wanted (a glyph not drawn before at that size)
     font_used: std::time::Instant,
+    /// what the fonts were made for (font_key)
+    font_key: String,
     pub colors: crate::palette::Colors,
 }
 
@@ -49,6 +51,8 @@ pub struct Painter {
 fn line_of(f: &Font) -> Option<(f32, f32)> { f.horizontal_line_metrics(100.0).map(|m| (m.ascent / 100.0, m.descent / 100.0)) }
 
 fn icon_font() -> Option<Font> {
+    // (the Cyberpunk style's icons: the Sharp set, square ends and corners, as the shell's)
+    if look().chamfer { if let Ok(f) = Font::from_bytes(&include_bytes!("../fonts/MonolithSymbols-Sharp.ttf")[..], FontSettings::default()) { return Some(f); } }
     std::env::var("MONOLITH_ICON_FONT").ok().and_then(|p| load(&p))
         .or_else(|| Font::from_bytes(&include_bytes!("../fonts/MonolithSymbols-Rounded.ttf")[..], FontSettings::default()).ok())
 }
@@ -85,7 +89,22 @@ fn shell_font() -> String {
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
         .and_then(|v| v["theme"]["font"].as_str().map(String::from))
         .filter(|f| !f.is_empty())
+        // (none of yours: the style's own, when it's installed (Cyberpunk's Rajdhani, Fluid's Google
+        // Sans Flex), as the shell's Theme.font)
+        .or_else(|| style_now()["font"].as_str().filter(|f| !f.is_empty() && font_installed(f)).map(String::from))
         .unwrap_or_else(|| "sans-serif".into())
+}
+
+/// a font family installed (fontconfig knows it by that name)
+fn font_installed(family: &str) -> bool {
+    std::process::Command::new("fc-list").arg(format!("{family}:")).arg("family").output().ok()
+        .is_some_and(|o| String::from_utf8_lossy(&o.stdout).lines().any(|l| l.split(',').any(|n| n.trim().eq_ignore_ascii_case(family))))
+}
+
+/// what the fonts in use depend on: your font, the style (its own font, Cyberpunk's sharp icons)
+fn font_key() -> String {
+    let v = crate::settings::current();
+    format!("{}|{}|{}", v["theme"]["font"], v["theme"]["style"], look().chamfer)
 }
 
 impl Painter {
@@ -108,6 +127,7 @@ impl Painter {
             src,
             lines: HashMap::new(),
             font_used: std::time::Instant::now(),
+            font_key: font_key(),
             colors: crate::palette::load(),
         };
         // (each font read once now, for its line's height; they're let go when nothing new has
@@ -138,6 +158,18 @@ impl Painter {
     /// nothing new written for a while: the fonts are let go (what's been drawn before is kept as
     /// pictures, glyph by glyph and size by size; a new one reads its font again, a few ms). Looked
     /// at once a second
+    /// the fonts made again when what they depend on changed (font_key): true then (draw everything again)
+    pub fn fonts_changed(&mut self) -> bool {
+        let k = font_key();
+        if self.font_key == k { return false; }
+        self.font_key = k;
+        self.src = [font_file(&format!("{}:weight=medium", shell_font())), font_file(&format!("{}:weight=black", shell_font())), font_file(&format!("{}:weight=demibold", shell_font()))];
+        self.font = None; self.bold = None; self.semi = None; self.icons = None; self.filled = None;
+        self.glyphs.clear(); self.missing.clear(); self.lines.clear();
+        for k in [0u8, 3, 5, 1] { self.ensure(k); }
+        true
+    }
+
     pub fn rest(&mut self) {
         if self.font_used.elapsed().as_secs() < 20 { return; }
         if self.font.is_none() && self.bold.is_none() && self.semi.is_none() && self.icons.is_none() && !matches!(self.filled, Some(Some(_))) { return; }
@@ -619,8 +651,12 @@ fn corner(r: f32, w: f32, h: f32, l: &Look) -> f32 {
 #[allow(clippy::too_many_arguments)]
 fn box_sdf(px: f32, py: f32, mx: f32, my: f32, hx: f32, hy: f32, r: f32, chamfer: bool, (e, n): (f32, f32)) -> f32 {
     if chamfer {
-        let (dx, dy) = ((px - mx).abs(), (py - my).abs());
-        return (dx - hx).max(dy - hy).max((dx + dy - (hx + hy - r)) * std::f32::consts::FRAC_1_SQRT_2);
+        // (the Cyberpunk style cuts one corner, the bottom right, as the shell's SmoothRect did; the
+        // others square. It cut all four)
+        let (dx, dy) = (px - mx, py - my);
+        let boxd = (dx.abs() - hx).max(dy.abs() - hy);
+        if dx > 0.0 && dy > 0.0 { return boxd.max((dx + dy - (hx + hy - r)) * std::f32::consts::FRAC_1_SQRT_2); }
+        return boxd;
     }
     // continuous corners (the shell's ui/SmoothRect): a superellipse that reaches further along
     // each side and crosses the circle of radius r at 45°, so it reads as just as round
@@ -639,7 +675,7 @@ fn box_sdf(px: f32, py: f32, mx: f32, my: f32, hx: f32, hy: f32, r: f32, chamfer
 /// the middle, `half`: a capsule stays one) and its superellipse's exponent (2: a circle)
 /// the menus' bubbles move (the style has them, animations on): menus are drawn again 20 times a
 /// second for them, and fade nothing over that
-pub fn blobs_on() -> bool { (look().blobs || crate::finish::lava_on()) && animations_on() }
+pub fn blobs_on() -> bool { (look().blobs || look().chamfer || crate::finish::lava_on()) && animations_on() }
 
 /// a box here is drawn as the Fluid style's bubble: cards, tiles and buttons on a menu's page, not
 /// its own box (at the canvas's edge), nor lines, tracks and dots (under 70 px across). A card's
@@ -654,14 +690,17 @@ fn bubbles_here(pm: &PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32) -> bool 
     ew >= 72.0 && eh >= 56.0 && ew.max(eh) < 12.0 * ew.min(eh) && ex > 3.0 && ey > 3.0 && ex + ew < cw - 3.0 && ey + eh < ch - 3.0
 }
 
+thread_local! { static IN_MENU: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 thread_local! { static BUBBLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; static GLASSY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 /// while it's held, boxes drawn are bubbles (the Fluid style's cards, tiles and buttons: Painter::pill)
-pub struct Bubbly(bool, bool);
-impl Drop for Bubbly { fn drop(&mut self) { BUBBLY.with(|b| b.set(self.0)); GLASSY.with(|b| b.set(self.1)); BLOB_SCROLLS.with(|b| b.set(false)); BLOB_CANVAS.with(|c| c.set(None)); LAST_BLOB.with(|l| l.set(None)); } }
+pub struct Bubbly(bool, bool, bool);
+impl Drop for Bubbly { fn drop(&mut self) { BUBBLY.with(|b| b.set(self.0)); GLASSY.with(|b| b.set(self.1)); IN_MENU.with(|b| b.set(self.2)); BLOB_SCROLLS.with(|b| b.set(false)); BLOB_CANVAS.with(|c| c.set(None)); LAST_BLOB.with(|l| l.set(None)); } }
 /// the Fluid style's bubbles on for what's drawn until the returned value goes (a menu's page)
 /// the same, with the accent for the blobs' inner light
 pub fn bubbly_for(accent: Color) -> Bubbly { BLOB_ACCENT.with(|c| c.set(accent)); LAST_BLOB.with(|l| l.set(None)); bubbly() }
-pub fn bubbly() -> Bubbly { let lk = look(); let was = BUBBLY.with(|b| b.replace(lk.blobs)); let wg = GLASSY.with(|b| b.replace(lk.liquid)); Bubbly(was, wg) }
+pub fn bubbly() -> Bubbly { let lk = look(); let was = BUBBLY.with(|b| b.replace(lk.blobs)); let wg = GLASSY.with(|b| b.replace(lk.liquid)); let wm = IN_MENU.with(|b| b.replace(true)); Bubbly(was, wg, wm) }
+/// a menu is being drawn now (its moving effects run: Cyberpunk's scanlines crawl, its scan bar sweeps)
+pub fn in_menu() -> bool { IN_MENU.with(|b| b.get()) }
 
 thread_local! {
     /// the last blob drawn: its box, seed and corners (an outline and its inside a px in are one shape)

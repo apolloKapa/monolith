@@ -4354,7 +4354,7 @@ impl App {
         if self.peek.as_ref().is_some_and(|p| p.p.closing.is_none()) || self.media.title.is_empty() { return; }
         if self.hub.is_some() || self.launcher.is_some() || self.sound.is_some() || self.sysdrop.is_some() || self.notelist.is_some() { return; }
         if let Some(pk) = &mut self.peek { pk.p.gone(); }
-        let mut p = self.drop_panel(output, cx, "monolith-native-peek", (peek::W, peek::H));
+        let p = self.drop_panel(output, cx, "monolith-native-peek", (peek::W, peek::H));
         // (it takes no keys: it's only looked at and clicked; and its cover takes no clicks: the
         // bar under it keeps working, it goes when the pointer leaves it)
         p.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
@@ -4594,8 +4594,10 @@ impl App {
         self.ticks += 1;
         // (the Frame style's border: its screens there once the bars are (at the start they weren't yet))
         if self.island.as_ref().is_some_and(|s| s.style == "frame") && self.frame_parts.len() < 3 * self.bars.iter().filter(|b| self.island.as_ref().is_some_and(|s| !s.hidden.contains(&b.name))).count() { self.frame_sync(); }
-        // (the fonts let go when nothing new's been written for a while)
+        // (the fonts let go when nothing new's been written for a while; made again when your font or
+        // the style changed, and everything drawn again in them)
         self.painter.rest();
+        if self.painter.fonts_changed() { self.redraw_bars(); self.draw_widgets(); if self.hub.is_some() { self.draw_hub(); } if self.launcher.is_some() { self.draw_launcher(); } if let Some(w) = &mut self.settings_win { w.st.chrome = None; } if self.settings_win.is_some() { self.draw_settings(); } }
         // (blur behind panels only while something shows through them: see blur_wanted)
         let blur = blur_wanted();
         if blur != self.bar_blur {
