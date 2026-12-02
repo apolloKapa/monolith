@@ -133,6 +133,7 @@ use wayland_protocols::ext::background_effect::v1::client::{
     ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1,
 };
 use wayland_protocols::wp::viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter};
+use wayland_protocols::wp::cursor_shape::v1::client::{wp_cursor_shape_manager_v1::WpCursorShapeManagerV1, wp_cursor_shape_device_v1::{WpCursorShapeDeviceV1, Shape as CursorShape}};
 use wayland_client::protocol::{wl_subcompositor::WlSubcompositor, wl_subsurface::WlSubsurface};
 
 pub const HEIGHT: u32 = 34;
@@ -807,6 +808,9 @@ struct App {
     pool: SlotPool,
     viewporter: SimpleGlobal<WpViewporter, 1>,
     blur: Option<ExtBackgroundEffectManagerV1>,
+    /// the cursor's shape (wp_cursor_shape): the manager, the pointer's device, the serial of the
+    /// pointer's last entering a surface (a shape is set with it), and the shape set now
+    cursor_mgr: Option<WpCursorShapeManagerV1>, cursor_dev: Option<WpCursorShapeDeviceV1>, cursor_serial: u32, cursor_now: Option<CursorShape>,
     /// subsurfaces: the menus' shadows (shadow.rs)
     subcomp: Option<WlSubcompositor>,
     bars: Vec<Bar>,
@@ -1250,6 +1254,7 @@ fn main() {
         seats: SeatState::new(&globals, &qh),
         viewporter: SimpleGlobal::<WpViewporter, 1>::bind(&globals, &qh).expect("wp_viewporter"),
         blur: globals.bind::<ExtBackgroundEffectManagerV1, _, _>(&qh, 1..=1, ()).ok(),
+        cursor_mgr: globals.bind::<WpCursorShapeManagerV1, _, _>(&qh, 1..=1, ()).ok(), cursor_dev: None, cursor_serial: 0, cursor_now: None,
         subcomp: globals.bind::<WlSubcompositor, _, _>(&qh, 1..=1, ()).ok(),
         compositor, layer_shell, shm, pool,
         bars: Vec::new(),
@@ -2893,8 +2898,10 @@ impl App {
             let e = island::ear(&spec);
             let l = shadow::look_in(&self.painter.colors).filter(|_| !bar.away_set && spec.opacity > 0.15);
             let (rect, cut) = match spec.style.as_str() {
-                "island" => (Some(if spec.bottom { (e, 0.0, lw - 2.0 * e, lh + r) } else { (e, -r, lw - 2.0 * e, lh + r) }), Some((if spec.bottom { lh * 0.45 } else { lh * 0.55 }, !spec.bottom))),
-                "fill" => (Some(if spec.bottom { (0.0, 0.0, lw, lh + r) } else { (0.0, -r, lw, lh + r) }), Some((if spec.bottom { lh * 0.45 } else { lh * 0.55 }, !spec.bottom))),
+                // (only past the bar's open edge, fading in over its last few px: higher up it lay along
+                // the island's sides beside the round corners, dark wedges there)
+                "island" => (Some(if spec.bottom { (e, 0.0, lw - 2.0 * e, lh + r) } else { (e, -r, lw - 2.0 * e, lh + r) }), Some((if spec.bottom { 2.0 } else { lh - 6.0 }, !spec.bottom))),
+                "fill" => (Some(if spec.bottom { (0.0, 0.0, lw, lh + r) } else { (0.0, -r, lw, lh + r) }), Some((if spec.bottom { 2.0 } else { lh - 6.0 }, !spec.bottom))),
                 "solid" => (Some((0.0, 0.0, lw, lh)), None),
                 _ => (None, None),
             };
@@ -7769,6 +7776,51 @@ impl App {
         if buffer.attach_to(s).is_ok() { m.p.layer.commit(); }
     }
 
+    /// the cursor's shape for a place on a surface (see pointer_frame)
+    fn cursor_for(&mut self, id: &wayland_client::backend::ObjectId, x: f64, y: f64) {
+        let Some(dev) = self.cursor_dev.clone() else { return };
+        let (xf, yf) = (x as f32, y as f32);
+        let inb = |t: &(f32, f32, f32, f32)| xf >= t.0 && xf <= t.0 + t.2 && yf >= t.1 && yf <= t.1 + t.3;
+        let on = |l: &LayerSurface| l.wl_surface().id() == *id;
+        let hand = CursorShape::Pointer;
+        let shape = if self.moving.as_ref().is_some_and(|m| m.5) { CursorShape::Grabbing }
+        else if let Some(b) = self.bars.iter().find(|b| on(&b.layer)) { if b.hits.iter().any(|(a, z, _)| x >= *a && x <= *z) { hand } else { CursorShape::Default } }
+        else if let Some(d) = self.bars.iter().find_map(|b| b.dock.as_ref().filter(|d| on(&d.layer))) {
+            // (a dock along a side: its hits are along it)
+            let along = if d.vert { y } else { x };
+            if d.hits.iter().any(|(a, z, _)| along >= *a && along <= *z) { hand } else { CursorShape::Default }
+        }
+        else if let Some(m) = self.bars.iter().find_map(|b| b.minis.iter().find(|m| on(&m.layer))) { if m.hits.iter().any(|(a, z, _)| x >= *a && x <= *z) { hand } else { CursorShape::Default } }
+        else if self.hub.as_ref().is_some_and(|h| on(&h.p.layer)) {
+            let h = self.hub.as_ref().unwrap();
+            let extra = h.net_hits.borrow().iter().any(|t| inb(&(t.0, t.1, t.2, t.3))) || h.tl_hits.borrow().iter().any(|t| inb(&(t.0, t.1, t.2, t.3)));
+            if self.hub_hit(x, y).is_some() || extra { hand } else { CursorShape::Default }
+        }
+        else if self.launcher.as_ref().is_some_and(|l| on(&l.p.layer)) {
+            if self.launcher.as_ref().is_some_and(|l| l.rows.iter().any(|r| inb(&(r.0, r.1, r.2, r.3)))) { hand }
+            else if self.launcher.as_ref().is_some_and(|l| l.start.is_none()) && (12.0..=70.0).contains(&yf) { CursorShape::Text } else { CursorShape::Default }
+        }
+        else if self.settings_win.as_ref().is_some_and(|w| on(&w.p.layer)) {
+            match self.settings_hit(x, y) {
+                Some(prefs::Hit::Field(_)) | Some(prefs::Hit::Search) => CursorShape::Text,
+                Some(prefs::Hit::Over(_)) | None => CursorShape::Default,
+                Some(_) => hand,
+            }
+        }
+        else if self.sound.as_ref().is_some_and(|n| on(&n.p.layer) && n.hits.iter().any(|t| inb(&(t.0, t.1, t.2, t.3)))) { hand }
+        else if self.sysdrop.as_ref().is_some_and(|n| on(&n.p.layer) && n.hits.iter().any(|t| inb(&(t.0, t.1, t.2, t.3)))) { hand }
+        else if self.notelist.as_ref().is_some_and(|n| on(&n.p.layer) && n.hits.iter().any(|t| inb(&(t.0, t.1, t.2, t.3)))) { hand }
+        else if self.peek.as_ref().is_some_and(|n| on(&n.p.layer)) { if self.peek_hit(x, y).is_some() { hand } else { CursorShape::Default } }
+        else if self.menu.as_ref().is_some_and(|m| on(&m.p.layer)) { if self.menu_row(y).is_some() { hand } else { CursorShape::Default } }
+        else if self.picker.as_ref().is_some_and(|p| on(&p.p.layer) && p.hits.iter().any(|t| inb(&(t.0, t.1, t.2, t.3)))) { hand }
+        else if self.appimg_win.as_ref().is_some_and(|w| on(&w.p.layer)) { if self.appimages_hit(x, y).is_some() { hand } else { CursorShape::Default } }
+        else if self.dock_pick.as_ref().is_some_and(|w| on(&w.p.layer)) { if self.dock_pick_hit(x, y).is_some() { hand } else { CursorShape::Default } }
+        else if self.popups.as_ref().is_some_and(|p| on(&p.layer)) { if self.popup_hit(x, y).is_some() { hand } else { CursorShape::Default } }
+        else if let Some(w) = self.widgets.iter().find(|w| on(&w.layer)) { if w.buttons.iter().any(|b| inb(&(b.0, b.1, b.2, b.3))) { hand } else { CursorShape::Default } }
+        else { CursorShape::Default };
+        if self.cursor_now != Some(shape) { dev.set_shape(self.cursor_serial, shape); self.cursor_now = Some(shape); }
+    }
+
     fn menu_row(&self, y: f64) -> Option<usize> {
         let m = self.menu.as_ref()?;
         m.rows.iter().find(|r| (y as f32) >= r.1 && (y as f32) <= r.1 + r.3).map(|r| r.4)
@@ -9565,6 +9617,8 @@ impl SeatHandler for App {
         if self.data_dev.is_none() { if let Some(m) = &self.ddm { self.data_dev = Some(m.get_data_device(qh, &seat)); } }
         if cap == Capability::Pointer && self.pointer.is_none() {
             self.pointer = self.seats.get_pointer(qh, &seat).ok();
+            self.cursor_dev = match (&self.cursor_mgr, &self.pointer) { (Some(m), Some(p)) => Some(m.get_pointer(p, qh, ())), _ => None };
+            self.cursor_now = None;
             if let Some(p) = &self.pointer { self.rel_ptr = self.rel.get_relative_pointer(p, qh).ok(); }
         }
         if cap == Capability::Keyboard && self.keyboard.is_none() { self.keyboard = self.seats.get_keyboard(qh, &seat, None).ok(); }
@@ -9650,6 +9704,15 @@ impl PointerHandler for App {
     fn pointer_frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
         // (Hyprland: a menu opened or closed by this, its window bindings off or back at once)
         let _menus_before = self.menus_open();
+        // (the cursor's shape as what's under it: a hand on what can be clicked, a text cursor on a
+        // text box, a grab while a menu is carried; the arrow elsewhere)
+        for e in events {
+            match e.kind {
+                PointerEventKind::Enter { serial } => { self.cursor_serial = serial; self.cursor_now = None; self.cursor_for(&e.surface.id(), e.position.0, e.position.1); }
+                PointerEventKind::Motion { .. } | PointerEventKind::Press { .. } | PointerEventKind::Release { .. } => self.cursor_for(&e.surface.id(), e.position.0, e.position.1),
+                _ => {}
+            }
+        }
         for e in events {
             let id = e.surface.id();
             // (a dock along a side is laid out turned: its positions read with x and y swapped, along
@@ -10608,6 +10671,8 @@ delegate_noop!(App: ignore WlSubcompositor);
 delegate_noop!(App: ignore WlSubsurface);
 delegate_noop!(App: WpViewport);
 delegate_noop!(App: ignore ExtBackgroundEffectManagerV1);
+delegate_noop!(App: ignore WpCursorShapeManagerV1);
+delegate_noop!(App: ignore WpCursorShapeDeviceV1);
 delegate_noop!(App: ExtBackgroundEffectSurfaceV1);
 delegate_noop!(App: ExtIdleNotifierV1);
 delegate_registry!(App);

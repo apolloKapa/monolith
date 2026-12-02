@@ -242,10 +242,10 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "DefaultApps", key: "defapp:mail", def: Lit::S(""), icon: "mail", title: "Email", desc: "Email links (mailto:)", ctl: Ctl::DynChoice("defapp:mail"), show: Show::Always },
     Row { page: "DefaultApps", key: "defapp:archives", def: Lit::S(""), icon: "folder_zip", title: "Archive manager", desc: "ZIP, 7z, RAR and tar archives", ctl: Ctl::DynChoice("defapp:archives"), show: Show::Always },
     Row { page: "BarLayout", key: "", def: Lit::Null, icon: "desktop_windows", title: "Desktop mode is on", desc: "The taskbar is your bar, in its style, at the taskbar's edge with the apps in its middle; what you change here is kept (place and height come back when it's off)", ctl: Ctl::Button { label: "Open", act: "go:desktopmode" }, show: Show::Is("desktop.enabled", Lit::B(false), Lit::B(true)) },
-    Row { page: "BarLayout", key: "bar.position", def: Lit::S("top"), icon: "vertical_split", title: "Position", desc: "", ctl: Ctl::Choice(&[(Lit::S("top"), "Up (top)"), (Lit::S("bottom"), "Down (bottom)"), (Lit::S("left"), "Left"), (Lit::S("right"), "Right")]), show: Show::Not("desktop.enabled", Lit::B(false), Lit::B(true)) },
+    Row { page: "BarLayout", key: "bar.position", def: Lit::S("top"), icon: "vertical_split", title: "Position", desc: "", ctl: Ctl::Choice(&[(Lit::S("top"), "Up (top)"), (Lit::S("bottom"), "Down (bottom)")]), show: Show::Not("desktop.enabled", Lit::B(false), Lit::B(true)) },
     Row { page: "BarLayout", key: "desktop.edge", def: Lit::S("dock"), icon: "vertical_split", title: "Position", desc: "The taskbar's edge", ctl: Ctl::Choice(&[(Lit::S("dock"), "Where the dock is"), (Lit::S("bar"), "Where the bar is"), (Lit::S("bottom"), "Bottom"), (Lit::S("top"), "Top"), (Lit::S("left"), "Left side"), (Lit::S("right"), "Right side")]), show: Show::Is("desktop.enabled", Lit::B(false), Lit::B(true)) },
     Row { page: "BarLayout", key: "bar.show", def: Lit::S("always"), icon: "visibility", title: "When it shows", desc: "", ctl: Ctl::Choice(&[(Lit::S("always"), "Always"), (Lit::S("dodge"), "Dodge windows"), (Lit::S("edge"), "Only when you touch the edge")]), show: Show::Always },
-    Row { page: "BarLayout", key: "bar.margin", def: Lit::N(8.0), icon: "vertical_align_top", title: "Space from the edge", desc: "How far the floating bar sits from the edge of the screen", ctl: Ctl::Number { from: 0.0, to: 40.0, step: 1.0, scale: 1.0, unit: "px", zero: "" }, show: Show::Always },
+    Row { page: "BarLayout", key: "bar.margin", def: Lit::N(8.0), icon: "vertical_align_top", title: "Space from the edge", desc: "How far the floating bar sits from the edge of the screen", ctl: Ctl::Number { from: 0.0, to: 40.0, step: 1.0, scale: 1.0, unit: "px", zero: "" }, show: Show::When(|v| matches!(v["bar"]["style"].as_str().unwrap_or("island"), "solid" | "modular")) },
     Row { page: "BarLayout", key: "bar.frameWidth", def: Lit::N(8.0), icon: "border_outer", title: "Border width", desc: "The frame round the screen", ctl: Ctl::Number { from: 2.0, to: 40.0, step: 1.0, scale: 1.0, unit: "px", zero: "" }, show: Show::Is("bar.style", Lit::S("island"), Lit::S("frame")) },
     Row { page: "BarLayout", key: "bar.frameRadius", def: Lit::N(20.0), icon: "rounded_corner", title: "Border's inside corners", desc: "", ctl: Ctl::Number { from: 0.0, to: 60.0, step: 1.0, scale: 1.0, unit: "px", zero: "" }, show: Show::Is("bar.style", Lit::S("island"), Lit::S("frame")) },
     Row { page: "BarLayout", key: "bar.frameOutline", def: Lit::S("style"), icon: "border_style", title: "Frame outline", desc: "", ctl: Ctl::Choice(&[(Lit::S("style"), "The style's"), (Lit::S("off"), "Off"), (Lit::S("accent"), "Accent colour"), (Lit::S("text"), "Text colour"), (Lit::S("subtle"), "Subtle")]), show: Show::Is("bar.style", Lit::S("island"), Lit::S("frame")) },
@@ -1513,18 +1513,39 @@ impl Prefs {
         self.rows = rows_of(&self.v, &self.niri, self.file());
         let q = self.query.trim().to_lowercase();
         self.results = if q.is_empty() { Vec::new() } else {
+            // (ranked: a page whose name matches, then settings whose title starts with the words,
+            // has a word starting so, or contains them; a description only as a last resort, a few
+            // at most and only when the titles found little: "dock" listed every setting that
+            // mentions the dock somewhere in its help)
             let words: Vec<&str> = q.split_whitespace().collect();
-            let hit = |t: &str| { let t = t.to_lowercase(); words.iter().all(|w| t.contains(w)) };
-            let mut out: Vec<(&'static str, &'static str, String)> = Vec::new();
-            // (pages first)
-            for c in cats_now() { for t in c.tabs { if hit(&format!("{} {} {}", c.title, t.1, c.desc)) { out.push((t.0, t.1, c.title.to_string())); } } }
+            let lower = |t: &str| t.to_lowercase();
+            let starts_word = |t: &str, w: &str| t.split(|c: char| !c.is_alphanumeric()).any(|x| x.starts_with(w));
+            let title_tier = |t: &str| -> Option<u8> {
+                let t = lower(t);
+                if !words.iter().all(|w| t.contains(w)) { return None; }
+                Some(if t.starts_with(&q) { 1 } else if words.iter().all(|w| starts_word(&t, w)) { 2 } else { 3 })
+            };
+            let desc_hit = |d: &str| { let d = lower(d); words.iter().all(|w| starts_word(&d, w)) };
+            let mut out: Vec<(u8, &'static str, &'static str, String)> = Vec::new();
+            for c in cats_now() { for t in c.tabs {
+                let tier = title_tier(t.1).or_else(|| title_tier(c.title).map(|x| x + 1));
+                if let Some(tier) = tier { out.push((0.max(tier.saturating_sub(1)), t.0, t.1, c.title.to_string())); }
+            } }
+            let pages: Vec<&str> = out.iter().map(|o| o.1).collect();
             let rows = crate::prefs_data::INDEX.iter().map(|(p, t, d)| (*p, *t, *d)).chain(CUSTOM.iter().map(|r| (r.page, r.title, r.desc)));
+            let mut by_desc: Vec<(u8, &'static str, &'static str, String)> = Vec::new();
             for (page, title, desc) in rows {
                 let Some((c, t)) = cats_now().iter().find_map(|c| c.tabs.iter().find(|t| t.2 == page).map(|t| (c, t))) else { continue };
-                if hit(&format!("{title} {desc}")) && !out.iter().any(|o| o.1 == title && o.0 == t.0) { out.push((t.0, title, format!("{} › {}", c.title, t.1))); }
+                if out.iter().any(|o| o.2 == title && o.1 == t.0) || by_desc.iter().any(|o| o.2 == title && o.1 == t.0) { continue; }
+                let place = format!("{} › {}", c.title, t.1);
+                if let Some(tier) = title_tier(title) { out.push((tier + 1, t.0, title, place)); }
+                // (its page already listed: going there shows it)
+                else if !pages.contains(&t.0) && desc_hit(desc) { by_desc.push((9, t.0, title, place)); }
             }
-            out.truncate(40);
-            out
+            out.sort_by_key(|o| o.0);
+            if out.len() < 3 { out.extend(by_desc.into_iter().take(3)); }
+            out.truncate(24);
+            out.into_iter().map(|(_, a, b, c)| (a, b, c)).collect()
         };
     }
 
