@@ -88,9 +88,14 @@ Rectangle {
     readonly property string userName: users.currentItem ? users.currentItem.shown : login
     readonly property string sessionName: sessions.currentItem ? sessions.currentItem.label : ""
     // your picture (made round by the shell) for the user who set Monolith up; another user's
-    // own, else their initial
-    readonly property string face: login !== "" && login === cfg("user", "") && cfg("face", "") !== "" ? "file://" + cfg("face", "")
-                                   : (users.currentItem && users.currentItem.icon !== "" ? users.currentItem.icon : "")
+    // own (rounded here), else their initial. SDDM's stand-in for a user with no picture (a grey
+    // figure, square to its edges: it stuck out of the circle as a dark square) counts as none
+    readonly property bool ownFace: login !== "" && login === cfg("user", "") && cfg("face", "") !== ""
+    readonly property string userIcon: {
+        const i = users.currentItem ? String(users.currentItem.icon) : "";
+        return i === "" || /\/faces\/\.face\.icon$/.test(i) ? "" : (i.indexOf("/") === 0 ? "file://" + i : i);
+    }
+    readonly property string face: ownFace ? "file://" + cfg("face", "") : userIcon
 
     // ── logging in ──
     property bool busy: false
@@ -258,21 +263,63 @@ Rectangle {
                 color: c.primary
                 Text {
                     anchors.centerIn: parent
-                    visible: faceImg.status !== Image.Ready
+                    visible: !(root.ownFace ? faceImg.status === Image.Ready : faceRound.shown)
                     text: root.userName.length > 0 ? root.userName[0].toUpperCase() : "?"
                     font.family: root.font
                     font.pixelSize: 20 * root.s
                     font.weight: Font.Bold
                     color: c.onPrimary
                 }
+                // (yours: round already)
                 Image {
                     id: faceImg
                     anchors.fill: parent
-                    source: root.face
+                    visible: root.ownFace
+                    source: root.ownFace ? root.face : ""
                     sourceSize: Qt.size(width * 2, height * 2)
                     fillMode: Image.PreserveAspectCrop
                     smooth: true
+                    mipmap: true
                     asynchronous: true
+                }
+                // (anyone else's: a square picture, cut to the circle as it's painted; the greeter
+                // has no mask to do it with, and a picture left square showed its corners)
+                Image {
+                    id: faceRaw
+                    visible: false
+                    source: root.ownFace ? "" : root.face
+                    sourceSize: Qt.size(avatar.width * 2, avatar.height * 2)
+                    fillMode: Image.PreserveAspectCrop
+                    asynchronous: true
+                    onStatusChanged: faceRound.load()
+                }
+                Canvas {
+                    id: faceRound
+                    anchors.fill: parent
+                    property bool shown: false
+                    visible: !root.ownFace && shown
+                    renderStrategy: Canvas.Immediate
+                    function load() {
+                        shown = false;
+                        if (root.ownFace || root.face === "" || faceRaw.status !== Image.Ready) { requestPaint(); return; }
+                        if (isImageLoaded(root.face)) { shown = true; requestPaint(); } else loadImage(root.face);
+                    }
+                    onImageLoaded: if (!root.ownFace && root.face !== "" && isImageLoaded(root.face)) { shown = true; requestPaint(); }
+                    onWidthChanged: requestPaint()
+                    onPaint: {
+                        const ctx = getContext("2d");
+                        ctx.reset();
+                        if (!shown) return;
+                        const w = width, h = height, iw = faceRaw.implicitWidth, ih = faceRaw.implicitHeight;
+                        if (iw <= 0 || ih <= 0) return;
+                        ctx.beginPath();
+                        ctx.arc(w / 2, h / 2, Math.min(w, h) / 2, 0, 2 * Math.PI);
+                        ctx.closePath();
+                        ctx.clip();
+                        // (filling the circle, its middle kept)
+                        const k = Math.max(w / iw, h / ih);
+                        ctx.drawImage(root.face, (w - iw * k) / 2, (h - ih * k) / 2, iw * k, ih * k);
+                    }
                 }
                 MouseArea {
                     anchors.fill: parent
@@ -287,21 +334,31 @@ Rectangle {
                 anchors.left: avatar.right; anchors.leftMargin: 16 * root.s
                 anchors.right: go.left; anchors.rightMargin: 12 * root.s
                 anchors.verticalCenter: parent.verticalCenter
+                // (what's typed is kept here and never drawn: the dots below stand for it, so each
+                // one can move; the text's own dots just appeared)
                 echoMode: TextInput.Password
                 passwordCharacter: "●"
                 passwordMaskDelay: 0
                 font.family: root.font
                 font.pixelSize: 18 * root.s
-                font.letterSpacing: 2 * root.s
-                color: c.text
-                selectionColor: Qt.alpha(c.primary, 0.4)
+                color: "transparent"
+                selectionColor: "transparent"
+                selectedTextColor: "transparent"
+                cursorDelegate: Item {}
                 clip: true
                 focus: true
                 enabled: !root.busy
                 opacity: root.busy ? 0.5 : 1
                 inputMethodHints: Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
                 onAccepted: root.tryLogin()
-                onTextChanged: if (text !== "") root.message = ""
+                onTextChanged: {
+                    if (text !== "") root.message = "";
+                    // (one dot a character: the new ones added at the end, the deleted ones taken from it)
+                    while (dotModel.count < text.length) dotModel.append({});
+                    while (dotModel.count > text.length) dotModel.remove(dotModel.count - 1);
+                }
+                // (always typed at the end: a caret moved back with the arrows couldn't be seen)
+                onCursorPositionChanged: if (cursorPosition !== text.length) cursorPosition = text.length
                 Keys.onEscapePressed: text = ""
                 Keys.onUpPressed: root.nextUser(-1)
                 Keys.onDownPressed: root.nextUser(1)
@@ -315,6 +372,71 @@ Rectangle {
                     opacity: 0.8
                     elide: Text.ElideRight
                     width: parent.width
+                }
+
+                // the password as dots: each one pops in as it's typed (growing past its size and
+                // settling, rising a little), shrinks away when deleted, and all of them fall out
+                // together when the password is cleared; the caret glides after the last one
+                ListModel { id: dotModel }
+                ListView {
+                    id: dots
+                    readonly property real dot: 10 * root.s
+                    readonly property real gap: 7 * root.s
+                    readonly property real run: count * (dot + gap)
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: parent.width - 6 * root.s
+                    height: 28 * root.s
+                    orientation: ListView.Horizontal
+                    interactive: false
+                    spacing: gap
+                    model: dotModel
+                    // (more dots than fit: the newest stay in sight)
+                    contentX: Math.max(0, run - width)
+                    Behavior on contentX { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                    delegate: Item {
+                        id: dotItem
+                        width: dots.dot; height: dots.height
+                        property real grow: 1
+                        property real rise: 0
+                        Rectangle {
+                            anchors.centerIn: parent
+                            anchors.verticalCenterOffset: dotItem.rise
+                            width: dots.dot; height: width; radius: width / 2
+                            color: c.text
+                            scale: dotItem.grow
+                        }
+                    }
+                    add: Transition {
+                        ParallelAnimation {
+                            NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 140; easing.type: Easing.OutCubic }
+                            NumberAnimation { property: "grow"; from: 0.2; to: 1; duration: 320; easing.type: Easing.OutBack; easing.overshoot: 2.4 }
+                            NumberAnimation { property: "rise"; from: 7 * root.s; to: 0; duration: 320; easing.type: Easing.OutCubic }
+                        }
+                    }
+                    remove: Transition {
+                        ParallelAnimation {
+                            NumberAnimation { property: "opacity"; to: 0; duration: 170; easing.type: Easing.InCubic }
+                            NumberAnimation { property: "grow"; to: 0.2; duration: 170; easing.type: Easing.InCubic }
+                            NumberAnimation { property: "rise"; to: 5 * root.s; duration: 170; easing.type: Easing.InCubic }
+                        }
+                    }
+                }
+                Rectangle {
+                    id: caret
+                    width: Math.max(2, 2 * root.s); height: 22 * root.s; radius: width / 2
+                    anchors.verticalCenter: parent.verticalCenter
+                    x: Math.min(dots.run, dots.width) + (pwd.text === "" ? 0 : 1 * root.s)
+                    color: c.primary
+                    visible: pwd.activeFocus && !root.busy && pwd.text !== ""
+                    Behavior on x { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                    SequentialAnimation on opacity {
+                        running: caret.visible; loops: Animation.Infinite
+                        NumberAnimation { from: 1; to: 1; duration: 520 }
+                        NumberAnimation { from: 1; to: 0; duration: 180 }
+                        NumberAnimation { from: 0; to: 0; duration: 320 }
+                        NumberAnimation { from: 0; to: 1; duration: 180 }
+                    }
                 }
             }
 

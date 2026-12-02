@@ -1126,13 +1126,23 @@ fn mini_has(place: &str, module: &str) -> bool {
     v["bar"]["minis"].as_array().into_iter().flatten().any(|m| m["place"].as_str() == Some(place) && m["modules"].as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(module))))
 }
 
-/// your picture: the one picked in the settings, else ~/.face
-fn avatar() -> Option<tiny_skia::Pixmap> {
+/// Your picture's file: the one picked in the settings, else the one the Quickshell shell had,
+/// else ~/.face (or ~/.face.icon). One answer for everything that shows it: the shell, the lock
+/// screen and the login screen (which went by the first and the third only, and so had none
+/// when the picture came from the older settings).
+pub(crate) fn avatar_path() -> Option<String> {
     let home = std::env::var("HOME").unwrap_or_default();
     let read = |f: &str| std::fs::read_to_string(format!("{home}/.config/monolith/{f}")).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).unwrap_or_default();
-    let path = [read("next.json")["general"]["avatar"].as_str().map(String::from), read("settings.json")["general"]["avatarPath"].as_str().map(String::from), Some(format!("{home}/.face"))]
-        .into_iter().flatten().find(|p| !p.is_empty() && std::path::Path::new(p).is_file())?;
-    let px = wall::render(&std::path::PathBuf::from(path.trim_start_matches("file://")), 168, 168)?;
+    [read("next.json")["general"]["avatar"].as_str().map(String::from), read("settings.json")["general"]["avatarPath"].as_str().map(String::from), Some(format!("{home}/.face")), Some(format!("{home}/.face.icon"))]
+        .into_iter().flatten()
+        .map(|p| { let p = p.trim_start_matches("file://"); match p.strip_prefix("~/") { Some(rest) => format!("{home}/{rest}"), None => p.to_string() } })
+        .find(|p| !p.is_empty() && std::path::Path::new(p).is_file())
+}
+
+/// your picture: the one picked in the settings, else ~/.face
+fn avatar() -> Option<tiny_skia::Pixmap> {
+    let path = avatar_path()?;
+    let px = wall::render(&std::path::PathBuf::from(path), 168, 168)?;
     tiny_skia::Pixmap::from_vec(px, tiny_skia::IntSize::from_wh(168, 168)?)
 }
 

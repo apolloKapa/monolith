@@ -427,7 +427,8 @@ fn run(last: &Mutex<Last>, wake: Option<&calloop::ping::Ping>) {
     let still = if [".mp4", ".webm", ".mkv", ".mov"].iter().any(|e| path.to_lowercase().ends_with(e)) {
         format!("{}/.cache/monolith/live-thumbs/{:x}.jpg", home(), md5::compute(path.as_bytes()))
     } else { path.clone() };
-    let avatar = v["general"]["avatar"].as_str().filter(|s| !s.is_empty()).map(String::from).unwrap_or_else(|| format!("{}/.face", home()));
+    // (the picture the shell itself shows: avatar_path; none: the login screen drops its copy)
+    let avatar = crate::avatar_path().unwrap_or_default();
     let font = v["theme"]["font"].as_str().filter(|s| !s.is_empty()).unwrap_or("Google Sans").to_string();
     let login_key = format!("{still}|{avatar}|{font}|{}", made.login.join("|"));
     if l.login != login_key {
