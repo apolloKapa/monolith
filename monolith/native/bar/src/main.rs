@@ -810,6 +810,9 @@ struct App {
     dim: Vec<DimSurf>, dim_to: Option<(bool, Instant, f32)>, idle_playing: bool,
     /// a media widget or mini bar shows what's playing (media_feed_sync)
     media_shown: bool,
+    /// Smooth sailing (Settings → Animations; the shell's core/Intro.qml): when it set off (the first
+    /// start after logging in) and how long it takes; None: everything as it is
+    sail: Option<(Instant, f32)>,
     /// Settings → System monitor → Warn me: how many seconds in a row each has been over its limit
     /// (fine: below 0), and whether it was said (until it's been fine for a minute)
     warn_over: std::collections::HashMap<&'static str, i32>, warn_told: std::collections::HashSet<&'static str>,
@@ -1180,7 +1183,7 @@ fn main() {
         pace: Default::default(),
         in_frame: false,
         refresh_wait: false,
-        dim: Vec::new(), dim_to: None, idle_playing: false, media_shown: false, warn_over: Default::default(), warn_told: Default::default(),
+        dim: Vec::new(), dim_to: None, idle_playing: false, media_shown: false, warn_over: Default::default(), warn_told: Default::default(), sail: None,
         held: Vec::new(), popup_on: None,
         frame_seen: Default::default(),
         moving: None,
@@ -1748,6 +1751,8 @@ fn main() {
     }).expect("expiry timer");
 
     app.fx_colors();
+    // (Smooth sailing decided before anything is drawn: else the bar showed, went, and glided in)
+    app.sail_start();
     loop {
         ev.dispatch(None, &mut app).expect("dispatch");
         if let Some(error) = conn.backend().last_error() {
@@ -1788,6 +1793,35 @@ impl App {
             || self.settings_win.as_ref().is_some_and(|w| w.p.closing.is_none()) || self.picker.as_ref().is_some_and(|p| p.p.closing.is_none())
             || self.appimg_win.as_ref().is_some_and(|w| w.p.closing.is_none()) || self.dock_pick.as_ref().is_some_and(|w| w.p.closing.is_none()) || self.menu.is_some() || self.notelist.is_some() || self.sysdrop.is_some() || self.sound.is_some()
             || self.welcome.is_some() || self.widedit.is_some()
+    }
+
+    /// Smooth sailing's part `a`..`b` (of the whole, 0..1) now, eased: 1 when it isn't playing
+    fn sail_k(&self, a: f32, b: f32) -> f32 {
+        let Some((t0, dur)) = self.sail else { return 1.0 };
+        let now = Instant::now();
+        if now < t0 { return 0.0; }
+        let k = ((now - t0).as_secs_f32() / dur).min(1.0);
+        let t = ((k - a) / (b - a)).clamp(0.0, 1.0);
+        1.0 - (1.0 - t).powi(3)
+    }
+
+    /// Smooth sailing starts, the first time the shell starts after logging in (a mark in the
+    /// runtime folder, which logging out clears; a restart doesn't play it again)
+    fn sail_start(&mut self) {
+        let mark = crate::secure::runtime_dir().join("monolith-native-sailed");
+        let first = !mark.exists();
+        let _ = std::fs::write(&mark, b"");
+        if !first || settings::get("theme.smoothSailing").as_bool() != Some(true) || !draw::animations_on() { return; }
+        // (a moment after starting: the wallpaper up first; as long as the shell's, scaled by the speed)
+        let dur = (draw::ms(1800.0)).max(0.6);
+        self.sail = Some((Instant::now() + Duration::from_millis(450), dur));
+        let _ = self.handle.insert_source(calloop::timer::Timer::from_duration(Duration::from_millis(8)), |_, _, app: &mut App| {
+            let done = app.sail.is_some_and(|(t0, d)| Instant::now() >= t0 + Duration::from_secs_f32(d));
+            for i in 0..app.bars.len() { app.draw(i); }
+            app.draw_widgets();
+            if done { app.sail = None; for i in 0..app.bars.len() { app.bars[i].drawn.clear(); app.draw(i); } app.draw_widgets(); return calloop::timer::TimeoutAction::Drop; }
+            calloop::timer::TimeoutAction::ToDuration(Duration::from_millis(8))
+        });
     }
 
     /// the bar's blur on screen `i`: Blur behind panels, but not over a fullscreen app when Blur over
@@ -2362,6 +2396,8 @@ impl App {
     fn draw_island(&mut self, i: usize) {
         // (Blur behind panels, not over a fullscreen app when Blur over fullscreen apps is off or Game mode is on)
         let blur_on = self.blur_here(i);
+        // (Smooth sailing: the bar glides in first)
+        let sail_bar = self.sail_k(0.0, 0.45);
         let _prof = prof::Span::new("draw_island");
         let Some(spec) = self.island.clone() else { return };
         let name = self.bars[i].name.clone();
@@ -2531,7 +2567,7 @@ impl App {
             }
             return;
         }
-        let k_slide = bar.slide.now();
+        let k_slide = bar.slide.now() * sail_bar;
         let key = format!("{d:?}|{}|{}|{k_slide:.4}|{}", self.model.tray_rev, self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default(), bar.away_set);
         if bar.drawn == key && bar.click.0.is_none() { return; }
         let (w, h) = (bar.width as i32 * bar.scale, spec.height as i32 * bar.scale);
@@ -2599,6 +2635,8 @@ impl App {
     fn draw_dock(&mut self, i: usize) {
         // (Blur behind panels, not over a fullscreen app when Blur over fullscreen apps is off or Game mode is on)
         let blur_on = self.blur_here(i);
+        // (Smooth sailing: the dock comes up last)
+        let sail_dock = self.sail_k(0.5, 1.0);
         let _prof = prof::Span::new("draw_dock");
         let spec = self.dock_spec.clone();
         let name = self.bars[i].name.clone();
@@ -2667,8 +2705,8 @@ impl App {
         let shown = base || stay;
         // (in over half a second, out in a fifth, on the shell's curves)
         dk.show.go(if shown { 1.0 } else { 0.0 }, if speed > 0.0 { (if shown { 0.5 } else { 0.2 }) / speed } else { 0.0 }, if shown { draw::ENTER } else { draw::EXIT });
-        let k = dk.show.now();
-        let sliding = dk.show.moving();
+        let k = dk.show.now() * sail_dock;
+        let sliding = dk.show.moving() || sail_dock < 1.0;
         let away = !shown && !sliding;
         if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("dock: base {base} covered {covered} hover {} edge {} shown {shown} k {k:.2} sliding {sliding} hidden {} configured {}", dk.hovering, dk.edge_hover, dk.hidden, dk.configured); }
         // (away, it stays where it is, clear, and lets every click through: taken off the screen and
@@ -2764,6 +2802,7 @@ impl App {
     fn draw_minis(&mut self, i: usize) {
         // (Blur behind panels, not over a fullscreen app when Blur over fullscreen apps is off or Game mode is on)
         let blur_on = self.blur_here(i);
+        let sail_bar = self.sail_k(0.0, 0.45);
         let _prof = prof::Span::new("draw_minis");
         let ws_moving = self.ws_step();
         let ws: Vec<niri::Workspace> = self.niri.workspaces.iter().filter(|w| w.output.as_deref() == Some(self.bars[i].name.as_str())).cloned().collect();
@@ -2871,7 +2910,7 @@ impl App {
                 MiniKind::Media => format!("{playing_title}|{turn:.0}|{:?}|{}|{stamp}", levels, media_art.is_some()),
                 MiniKind::Any => format!("{data:?}|{levels:?}|{stamp}"),
             };
-            let k_slide = m.slide.now();
+            let k_slide = m.slide.now() * sail_bar;
             let key = format!("{key}|{k_slide:.4}|{}", m.away_set);
             if m.drawn == key && m.click.0.is_none() { continue; }
             let (w, h) = (surf.0 as i32 * sc, surf.1 as i32 * sc);
@@ -6588,6 +6627,7 @@ impl App {
 
     fn draw_widget(&mut self, i: usize) {
         let _prof = prof::Span::new("draw_widget");
+        let sail_w = { let j = i.min(6) as f32; self.sail_k(0.25 + j * 0.07, 0.7 + j * 0.05) };
         // (the record: drawn every frame while it turns or its bars move)
         let live = self.widgets.get(i).is_some_and(|w| w.spec.kind == "media" && w.spec.face == "round") && self.advance_levels();
         // (the lumen clock: its second hand sweeps, so it's drawn every frame too, 60 a second at most)
@@ -6614,7 +6654,7 @@ impl App {
             ("greeting", _) => format!("{}|{}", hms.0, self.history.len()),
             _ => format!("{}|{date}", self.model.clock),
         };
-        let key = format!("{key}|{}", self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default());
+        let key = format!("{key}|{}|{sail_w:.3}", self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default());
         // (the lyrics scrolling to the next line: drawn every frame until they're there)
         let lyrics = w.spec.kind == "media" && matches!(w.spec.face.as_str(), "lyrics" | "simpleLyrics");
         let scrolling = lyrics && faces::LYRIC_MOVING.load(std::sync::atomic::Ordering::Relaxed);
@@ -6628,6 +6668,8 @@ impl App {
         let hold = self.whold.as_ref().filter(|h| h.wi == i).and_then(|h| h.now().map(|(l, f)| (h.id, l, f)));
         let ctx = widgets::Ctx { hold, media: &self.media, art: self.media_art.as_ref().map(|a| &a.1), hover: w.hover, notes: self.history.len(), volume: vol, avatar: self.avatar.as_ref(), lyrics: Some((&self.lyrics, line)), levels: &self.levels };
         w.buttons = widgets::paint(&mut self.painter, canvas, pw as u32, ph as u32, sc as f32, &w.spec, &ctx);
+        // (Smooth sailing: each widget rises in a little after the one before)
+        if sail_w < 1.0 { slide_rows(canvas, pw as usize, ph as usize, ((1.0 - sail_w) * 24.0 * sc as f32).round() as usize, true, sail_w); }
         let live = live || (lyrics && faces::LYRIC_MOVING.load(std::sync::atomic::Ordering::Relaxed));
         let s = w.layer.wl_surface();
         s.set_buffer_scale(sc);
