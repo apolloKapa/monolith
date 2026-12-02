@@ -988,6 +988,27 @@ pub fn still_apply(src: &[u8], dst: &mut [u8], w: u32, h: u32, progress: f32, al
     }
 }
 
+/// a part of a picture the canvas's size (`clip`: x0, y0, x1, y1, px) laid over it `dx` px across
+/// and as solid as `alpha` (a page sliding in: nothing of it shows outside its part)
+pub fn blit_shift(pm: &mut PixmapMut, src: &tiny_skia::Pixmap, clip: (f32, f32, f32, f32), dx: f32, alpha: f32) {
+    let (w, h) = (pm.width() as i32, pm.height() as i32);
+    if src.width() as i32 != w || src.height() as i32 != h { return; }
+    let (x0, y0, x1, y1) = ((clip.0.floor() as i32).max(0), (clip.1.floor() as i32).max(0), (clip.2.ceil() as i32).min(w), (clip.3.ceil() as i32).min(h));
+    let (dx, a) = (dx.round() as i32, (alpha.clamp(0.0, 1.0) * 256.0) as u32);
+    if a == 0 { return; }
+    let (sd, dd) = (src.data(), pm.data_mut());
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let sx = x - dx;
+            if sx < x0 || sx >= x1 { continue; }
+            let (si, di) = (((y * w + sx) * 4) as usize, ((y * w + x) * 4) as usize);
+            let sa = sd[si + 3] as u32 * a >> 8;
+            if sa == 0 { continue; }
+            for c in 0..4 { dd[di + c] = ((sd[si + c] as u32 * a >> 8) + dd[di + c] as u32 * (255 - sa) / 255).min(255) as u8; }
+        }
+    }
+}
+
 /// a premultiplied picture laid over at whole pixels, only inside `clip` (x0, y0, x1, y1) if given.
 /// tiny-skia's draw_pixmap costs 0.4 ms for a 280 px picture even unscaled, and more with a mask;
 /// this is a few hundredths

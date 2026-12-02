@@ -184,12 +184,14 @@ fn cut(p: &mut Painter, t: &str, px: f32, k: u8, room: f32) -> String {
 pub fn height(p: &mut Painter, d: &Data, st: &State, pw: f32) -> f32 {
     let mut out = Vec::new();
     let mut tmp = tiny_skia::Pixmap::new(1, 1).unwrap();
-    draw(p, &mut tmp.as_mut(), 0.0, 1.0, pw, d, st, None, &mut out, false)
+    draw(p, &mut tmp.as_mut(), 0.0, 1.0, pw, d, st, None, &mut out, false, st.tab as f32)
 }
 
 /// the page drawn from `top` (logical); returns how tall it came out
 #[allow(clippy::too_many_arguments)]
-pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, d: &Data, st: &State, hover: Option<&Hit>, hits: &mut Vec<(f32, f32, f32, f32, Hit)>, paint: bool) -> f32 {
+/// `tab_pos`: where the tabs' highlight is now, in tabs (it glides to the one picked)
+#[allow(clippy::too_many_arguments)]
+pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, d: &Data, st: &State, hover: Option<&Hit>, hits: &mut Vec<(f32, f32, f32, f32, Hit)>, paint: bool, tab_pos: f32) -> f32 {
     let text = p.colors.text;
     let accent = p.colors.accent;
     let sub = p.colors.m("on_surface_variant", (160, 160, 160), 1.0);
@@ -207,7 +209,7 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, d: &
     if paint {
         Painter::pill(pm, x0 * s, y * s, pw * s, 44.0 * s, 10.0 * s, container);
         let seg = (pw - 8.0) / 3.0;
-        Painter::pill(pm, (x0 + 4.0 + seg * st.tab as f32) * s, (y + 4.0) * s, seg * s, 36.0 * s, 10.0 * s, selected);
+        Painter::pill(pm, (x0 + 4.0 + seg * tab_pos) * s, (y + 4.0) * s, seg * s, 36.0 * s, 10.0 * s, selected);
         for (i, (ic, label)) in [("wifi", "Wi-Fi"), ("lan", "Ethernet"), ("bluetooth", "Bluetooth")].iter().enumerate() {
             let on = i == st.tab;
             let lw = p.width_k(label, 13.0 * s, if on { 5 } else { 0 }) / s;

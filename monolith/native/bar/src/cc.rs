@@ -270,7 +270,10 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         return hits;
     }
     if v.tab == 6 {
-        if let Some((mv, mh)) = &v.media { crate::mediapage::draw(p, pm, y0 + NAV_Y, s, (wf, hf), mv, &mut mh.borrow_mut()); }
+        if let Some((mv, mh)) = &v.media {
+            let pos = v.motion.borrow_mut().to(crate::draw::mid("mediatab", 0), mv.tab as f32, 260.0, crate::draw::OUT_CUBIC);
+            crate::mediapage::draw(p, pm, y0 + NAV_Y, s, (wf, hf), mv, &mut mh.borrow_mut(), pos);
+        }
         page_in(pm, &head_bg, y0 + NAV_Y, s, pg_k);
         if progress < 0.999 {
             let k = (progress.clamp(0.0, 1.0) * 255.0) as u32;
@@ -283,8 +286,18 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         if let Some((d, st, nh, nhov)) = v.net {
             let ph = hf - (y0 + NAV_Y) - 10.0;
             if let Some(mut layer) = tiny_skia::Pixmap::new(pm.width(), pm.height()) {
-                crate::netpage::draw(p, &mut layer.as_mut(), y0 + NAV_Y, s, wf - 2.0 * PAD, d, st, nhov, &mut nh.borrow_mut(), true);
-                crate::draw::blit_clip(pm, &layer, 0.0, (y0 + NAV_Y) * s, pm.width() as f32, ph * s);
+                // (a tab picked: the highlight glides to it and its page slides in from that side; the
+                // page before isn't shown under it, the two ran through each other)
+                let pos = v.motion.borrow_mut().to(crate::draw::mid("nettab", 0), st.tab as f32, 260.0, crate::draw::OUT_CUBIC);
+                let off = pos - st.tab as f32;
+                crate::netpage::draw(p, &mut layer.as_mut(), y0 + NAV_Y, s, wf - 2.0 * PAD, d, st, nhov, &mut nh.borrow_mut(), true, pos);
+                if off.abs() > 0.004 {
+                    let cut = y0 + NAV_Y + 46.0;
+                    crate::draw::blit_clip(pm, &layer, 0.0, (y0 + NAV_Y) * s, pm.width() as f32, 46.0 * s);
+                    crate::draw::blit_shift(pm, &layer, (0.0, cut * s, pm.width() as f32, (y0 + NAV_Y + ph) * s), -off * 28.0 * s, 1.0 - off.abs().min(1.0));
+                } else {
+                    crate::draw::blit_clip(pm, &layer, 0.0, (y0 + NAV_Y) * s, pm.width() as f32, ph * s);
+                }
             }
         }
         page_in(pm, &head_bg, y0 + NAV_Y, s, pg_k);

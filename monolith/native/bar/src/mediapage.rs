@@ -109,7 +109,9 @@ pub struct View<'a> {
 }
 
 /// the page from `top`, its backdrop on the panel `(pw, ph)`; returns its controls
-pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, f32), v: &View, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) {
+/// `tab_pos`: where the tabs' highlight is now, in tabs (it glides to the one picked)
+#[allow(clippy::too_many_arguments)]
+pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, f32), v: &View, hits: &mut Vec<(f32, f32, f32, f32, Hit)>, tab_pos: f32) {
     let text = p.colors.text;
     let sub = p.colors.m("on_surface_variant", (160, 160, 160), 1.0);
     let faint = alpha(text, 0.45);
@@ -233,7 +235,7 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
     let (tbx, tbw) = (x0 + 8.0, pw - 16.0);
     Painter::pill(pm, tbx * s, tby * s, tbw * s, 40.0 * s, 10.0 * s, alpha(text, 0.06));
     let seg = (tbw - 8.0) / 3.0;
-    let sx = tbx + 4.0 + seg * v.tab as f32;
+    let sx = tbx + 4.0 + seg * tab_pos;
     Painter::pill(pm, sx * s, (tby + 4.0) * s, seg * s, 32.0 * s, 10.0 * s, alpha(tone, 0.45));
     Painter::pill(pm, (sx + 1.0) * s, (tby + 5.0) * s, (seg - 2.0) * s, 30.0 * s, 9.0 * s, crate::draw::c(0, 0, 0, 0));
     crate::notify::clear_inside(pm, (sx + 1.0) * s, (tby + 5.0) * s, (seg - 2.0) * s, 30.0 * s, 9.0 * s);
@@ -249,6 +251,12 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
     }
     // the tab's body
     let (bx0, by0, bw, bh) = (x0 + 10.0, tby + 40.0 + 14.0, pw - 20.0, TAB_H - 18.0);
+    // (a tab picked: its body slides in from that side, drawn by itself and laid in; the body
+    // before isn't shown under it, the two ran through each other)
+    let off = tab_pos - v.tab as f32;
+    let mut side = if off.abs() > 0.004 { tiny_skia::Pixmap::new(pm.width(), pm.height()) } else { None };
+    let whole = pm;
+    let mut body = |pm: &mut PixmapMut| {
     match v.tab {
         0 => {
             let e = v.eq;
@@ -443,4 +451,7 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
             }
         }
     }
+    };
+    match side.as_mut() { Some(t) => body(&mut t.as_mut()), None => body(whole) }
+    if let Some(t) = &side { crate::draw::blit_shift(whole, t, (x0 * s, (by0 - 6.0) * s, (x0 + pw) * s, whole.height() as f32), -off * 28.0 * s, 1.0 - off.abs().min(1.0)); }
 }

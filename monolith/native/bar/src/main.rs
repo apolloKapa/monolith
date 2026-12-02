@@ -9419,10 +9419,8 @@ impl PointerHandler for App {
                     } else if let Some(mini) = bar.minis.iter_mut().find(|m| m.layer.wl_surface().id() == id) {
                         (&mini.hits, &mut mini.click)
                     } else { continue };
-                    if hits.iter().any(|(left, right, _)| x >= *left && x <= *right) {
-                        clicked_icon = true;
-                        pulse.0 = Some((x, y, Instant::now()));
-                    }
+                    // (no ripple under a click: the owner didn't want it; the icon's own hover says where)
+                    let _ = (hits, pulse, &mut clicked_icon);
                     break;
                 }
                 if clicked_icon { self.redraw_surface(&e.surface); }
@@ -9451,7 +9449,28 @@ impl PointerHandler for App {
                 PointerEventKind::Press { button: 0x110, .. } => {
                     if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("press at {x:.0},{y:.0} hits {:?}", self.bars.iter().find(|b| b.layer.wl_surface().id() == id).map(|b| &b.hits)); }
                     if on_dock_pick { if let Some(h) = self.dock_pick_hit(x, y) { self.press_dock_pick(h); } continue; }
-                    if on_cover { self.close_dock_pick(); self.close_hub(); self.close_launcher(); self.close_menu(); self.close_picker(); self.close_settings(); self.close_appimages(); self.close_notes(); self.close_sys(); self.close_sound(); }
+                    // (a click outside a menu that lands on one of the bar's icons: the menu goes and the
+                    // icon is clicked, in the one click. The cover that takes clicks outside lies over
+                    // the bar too: the icon took a second click)
+                    let fwd = if on_cover { self.cover_to_bar(&id, x, y) } else { None };
+                    if let Some((_, _, _, hit)) = &fwd {
+                        let hub_tab = self.hub.as_ref().filter(|h| h.p.closing.is_none()).map(|h| h.tab);
+                        // (its own menu's icon: the menu just closes)
+                        let own = match hit {
+                            desk::Hit::Notes => self.notelist.as_ref().is_some_and(|n| n.p.closing.is_none()),
+                            desk::Hit::Stats => self.sysdrop.as_ref().is_some_and(|n| n.p.closing.is_none()),
+                            desk::Hit::Sound => self.sound.as_ref().is_some_and(|n| n.p.closing.is_none()),
+                            desk::Hit::Power => hub_tab.is_some(),
+                            _ => false,
+                        };
+                        let want_tab = match hit { desk::Hit::Clock => Some(4), desk::Hit::Net => Some(5), desk::Hit::Media => Some(6), desk::Hit::Gaming => Some(3), _ => None };
+                        if own || (hub_tab.is_some() && hub_tab == want_tab) { self.close_menus(); continue; }
+                        // (the control center open, another of its pages asked for: it turns to it)
+                        if let (Some(_), Some(t)) = (hub_tab, want_tab) { self.hub_tab(t); self.draw_hub(); continue; }
+                        self.close_menus();
+                    }
+                    let (id, x, y, on_cover) = match fwd { Some((bid, bx, by, _)) => (bid, bx, by, false), None => (id.clone(), x, y, on_cover) };
+                    if on_cover { self.close_menus(); }
                     else if on_notes { if let Some(h) = note_hit(self) { self.press_notes(h); } }
                     else if on_polkit { match polkit_hit { Some(polkit::Hit::Cancel) => self.polkit_finish(false), Some(polkit::Hit::Go) => self.polkit_submit(), None => {} } }
                     else if on_sound { if let Some(h) = sound_hit(self) { self.press_sound(h, x); } }
@@ -10303,6 +10322,28 @@ impl App {
         if !draw::look().liquid { return; }
         finish::glass_moved_now();
         match which { 0 => self.draw_hub(), 1 => self.draw_settings(), 3 => self.draw_appimages(), _ => self.draw_launcher() }
+    }
+
+    /// every menu open closed (a click outside them)
+    fn close_menus(&mut self) {
+        self.close_dock_pick(); self.close_hub(); self.close_launcher(); self.close_menu(); self.close_picker(); self.close_settings(); self.close_appimages(); self.close_notes(); self.close_sys(); self.close_sound();
+    }
+
+    /// a click on a menu's cover (the see-through surface that takes clicks outside it) at (x, y):
+    /// the bar's icon under it, if there's one: the bar's surface, the click's place on it, the icon
+    fn cover_to_bar(&self, cover: &wayland_client::backend::ObjectId, x: f64, y: f64) -> Option<(wayland_client::backend::ObjectId, f64, f64, desk::Hit)> {
+        let panels = [self.hub.as_ref().map(|h| &h.p), self.launcher.as_ref().map(|l| &l.p), self.settings_win.as_ref().map(|w| &w.p), self.appimg_win.as_ref().map(|w| &w.p),
+            self.sound.as_ref().map(|n| &n.p), self.sysdrop.as_ref().map(|n| &n.p), self.notelist.as_ref().map(|n| &n.p)];
+        let out = panels.into_iter().flatten().find(|p| p.cover.wl_surface().id() == *cover).map(|p| p.output.clone())?;
+        let b = self.bars.iter().find(|b| b.output == out)?;
+        let spec = self.island.as_ref()?;
+        if spec.hidden.contains(&b.name) || b.away_set { return None; }
+        let x0 = (b.wall.size.0 as f64 - b.width as f64) / 2.0;
+        let y0 = if spec.bottom { b.wall.size.1 as f64 - spec.margin as f64 - spec.height as f64 } else { spec.margin as f64 };
+        let (bx, by) = (x - x0, y - y0);
+        if by < 0.0 || by > spec.height as f64 { return None; }
+        let hit = b.hits.iter().find(|(a, z, _)| bx >= *a && bx <= *z).map(|t| t.2)?;
+        Some((b.layer.wl_surface().id(), bx, by, hit))
     }
 
     fn menu_move_by(&mut self, d: (f64, f64)) {
