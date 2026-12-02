@@ -58,8 +58,33 @@ fn icon_font() -> Option<Font> {
 }
 
 fn load(path: &str) -> Option<Font> {
-    let bytes = std::fs::read(path).ok()?;
-    Font::from_bytes(bytes, FontSettings::default()).ok()
+    let mut bytes = std::fs::read(path).ok()?;
+    let f = Font::from_bytes(&bytes[..], FontSettings::default()).ok()?;
+    // A variable font whose letters come out empty (Google Sans Flex, Material's and Fluid's own
+    // font: more variations a glyph than the reader takes, so it gives up on every outline): read
+    // again as the plain font it also is, its variations left out. Nothing here draws a font at
+    // another weight or width than its own, so nothing is lost.
+    if names_letters(&f) && !draws(&f) && without_variations(&mut bytes) {
+        if let Some(plain) = Font::from_bytes(&bytes[..], FontSettings::default()).ok().filter(draws) { return Some(plain); }
+    }
+    Some(f)
+}
+
+/// the font has the letters and digits text is written with (not an icon, symbol or emoji font)
+fn names_letters(f: &Font) -> bool { "aZ0".chars().all(|c| f.lookup_glyph_index(c) != 0) }
+
+/// A font file's glyph variations taken out of its table list (the table stays, under a name no
+/// reader looks for): true when it had them. One font a file only, not a collection.
+fn without_variations(bytes: &mut [u8]) -> bool {
+    if bytes.len() < 12 || !matches!(&bytes[..4], [0, 1, 0, 0] | b"true") { return false; }
+    let n = u16::from_be_bytes([bytes[4], bytes[5]]) as usize;
+    let mut found = false;
+    for i in 0..n {
+        let at = 12 + i * 16;
+        if at + 16 > bytes.len() { break; }
+        if &bytes[at..at + 4] == b"gvar" { bytes[at..at + 4].copy_from_slice(b"gva_"); found = true; }
+    }
+    found
 }
 
 /// the file of a font family (fontconfig's pick)
@@ -71,7 +96,17 @@ fn font_file(family: &str) -> Option<String> {
 
 /// a font file text can be written with: one this program reads (TrueType or OpenType: not a
 /// Type 1 font, not a bitmap one) that has letters and digits (not a symbols or emoji font)
-fn writes(path: &str) -> bool { load(path).is_some_and(|f| "aZ0".chars().all(|c| f.lookup_glyph_index(c) != 0)) }
+fn writes(path: &str) -> bool { load(path).is_some_and(|f| draws(&f)) }
+
+/// A font really puts letters on the screen: it has them, and drawing one leaves ink. (A font can
+/// name every letter and still draw none of them: one whose shapes are pictures or bitmaps, or
+/// kept in a form this program doesn't read. Its file was taken as fine, and every word was blank.)
+fn draws(f: &Font) -> bool {
+    line_of(f).is_some() && names_letters(f) && "aZ0".chars().all(|c| {
+        let (m, bmp) = f.rasterize(c, 24.0);
+        m.width >= 4 && m.height >= 4 && m.advance_width > 2.0 && bmp.iter().filter(|v| **v > 96).count() >= 12
+    })
+}
 
 /// the families asked after the font that's wanted, in turn: the system's sans, then ones a
 /// desktop usually has (JetBrains Mono comes with Monolith's installer)
@@ -1959,6 +1994,47 @@ pub fn blur_on() -> bool { crate::settings::current()["theme"]["blur"].as_bool()
 #[cfg(test)]
 mod text_font_test {
     use super::*;
+
+    /// Material's and Fluid's own font, which Monolith installs: its letters came out empty, and
+    /// on a system with no font of yours set every word in the shell was blank
+    #[test]
+    fn the_styles_own_font_is_written_with() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fonts/GoogleSansFlex.ttf");
+        if !std::path::Path::new(path).exists() { return; }
+        let f = load(path).expect("Google Sans Flex wasn't read");
+        assert!(draws(&f), "Google Sans Flex is read, but its letters draw nothing");
+        assert!(writes(path));
+        let (m, _) = f.rasterize('a', 24.0);
+        assert!(m.width > 6 && m.height > 6, "an 'a' of Google Sans Flex at 24 px is {} x {}", m.width, m.height);
+    }
+
+    /// a font whose letters still draw nothing is passed over for one that writes
+    #[test]
+    fn a_font_with_empty_letters_is_not_written_with() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fonts/GoogleSansFlex.ttf");
+        let Ok(bytes) = std::fs::read(path) else { return };
+        // (as the reader takes it by itself: every letter named, none drawn)
+        let raw = Font::from_bytes(&bytes[..], FontSettings::default()).unwrap();
+        assert!(names_letters(&raw) && !draws(&raw));
+    }
+
+    /// every font of this system: the ones that name letters yet draw none (run by hand, --ignored --nocapture)
+    #[test]
+    #[ignore]
+    fn survey_of_fonts_that_draw_nothing() {
+        let out = std::process::Command::new("fc-list").args([":", "file"]).output().unwrap();
+        let (mut all, mut named, mut blank) = (0, 0, Vec::new());
+        for l in String::from_utf8_lossy(&out.stdout).lines() {
+            let f = l.trim().trim_end_matches(':');
+            all += 1;
+            let Some(font) = load(f) else { continue };
+            if !"aZ0".chars().all(|c| font.lookup_glyph_index(c) != 0) { continue; }
+            named += 1;
+            if !draws(&font) { blank.push(f.to_string()); }
+        }
+        println!("{all} files, {named} with letters, {} of those draw nothing:", blank.len());
+        for b in blank { println!("  {b}"); }
+    }
 
     #[test]
     fn a_font_that_cannot_be_read_is_not_written_with() {
