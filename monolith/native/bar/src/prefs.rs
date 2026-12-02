@@ -116,6 +116,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Styles", key: "theme.cornerSmoothing", def: Lit::N(0.6), icon: "line_curve", title: "Corner smoothing", desc: "How gradually the corners ease in", ctl: Ctl::Number { from: 10.0, to: 100.0, step: 1.0, scale: 0.01, unit: "%", zero: "" }, show: Show::Not("theme.continuousCorners", Lit::B(true), Lit::B(false)) },
     Row { page: "Styles", key: "theme.christmas.lights", def: Lit::B(true), icon: "light", title: "Lights", desc: "A string of lights twinkling along the bar", ctl: Ctl::Toggle, show: Show::Is("theme.style", Lit::S("material"), Lit::S("christmas")) },
     Row { page: "Styles", key: "theme.christmas.snow", def: Lit::B(true), icon: "snowflake", title: "Snow", desc: "Snow on the menus and the dock, and falling in the menus", ctl: Ctl::Toggle, show: Show::Is("theme.style", Lit::S("material"), Lit::S("christmas")) },
+    Row { page: "Styles", key: "theme.christmas.knit", def: Lit::B(true), icon: "texture", title: "Knitted pattern", desc: "The menus' background knitted like a winter jumper: reindeer, snowflakes and pines", ctl: Ctl::Toggle, show: Show::Is("theme.style", Lit::S("material"), Lit::S("christmas")) },
     Row { page: "Styles", key: "theme.fluid.waves", def: Lit::B(true), icon: "waves", title: "Waves", desc: "Waves of your accent colour flow in the menus' corners", ctl: Ctl::Toggle, show: Show::Is("theme.style", Lit::S("material"), Lit::S("fluid")) },
     Row { page: "Styles", key: "theme.glass.frost", def: Lit::N(0.1), icon: "blur_on", title: "Glass frost", desc: "How frosted Liquid glass is: clear at the low end, milky at the high end", ctl: Ctl::Number { from: 0.0, to: 100.0, step: 1.0, scale: 0.01, unit: "%", zero: "Clear" }, show: Show::Is("theme.style", Lit::S("material"), Lit::S("liquid")) },
     Row { page: "Styles", key: "theme.lava.on", def: Lit::B(false), icon: "bubble_chart", title: "Lava lamp", desc: "Slow blobs of colour rise, sink and melt into each other behind the menus", ctl: Ctl::Toggle, show: Show::Always },
@@ -1986,6 +1987,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let bg_key = if crate::draw::look().chamfer && crate::draw::animations_on() { format!("{bg_key} cy {}", (crate::draw::clock_s() * 20.0) as u64) } else { bg_key };
     // (Christmas: the snow falls through the window too: its background drawn again as it does.
     // Kept, the flakes on it hung still while those on the cards fell)
+    let bg_key = if crate::finish::knit_on() { format!("{bg_key} knit") } else { bg_key };
     let bg_key = if crate::finish::snow_on() && crate::draw::animations_on() { format!("{bg_key} snow {}", (crate::draw::clock_s() * 30.0) as u64) } else { bg_key };
     let bg_key = if crate::finish::lava_on() { format!("{bg_key} lava {} {}", crate::settings::current()["theme"]["lava"], if crate::draw::animations_on() { crate::draw::clock_s().to_bits() } else { 0 }) } else { bg_key };
     let cached = st.chrome.as_ref().is_some_and(|c| c.0 == bg_key && c.1.len() == canvas.len());

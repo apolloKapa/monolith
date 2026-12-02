@@ -142,7 +142,7 @@ fn inside(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32, r: f32) -> bool {
 pub fn panel(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32, accent: Color) {
     let lk = crate::draw::look();
     if lk.chamfer { cyber(pm, x, y, w, h, s, accent); }
-    if lk.festive { festive(pm, x, y, w, h, s); }
+    if lk.festive { knit(pm, x, y, w, h, s); festive(pm, x, y, w, h, s); }
     if lk.material.is_empty() && !lk.grain && !lk.edge_light { return; }
     let r = crate::draw::corner_now(r, w, h);
     let (cw, ch) = (pm.width() as i32, pm.height() as i32);
@@ -1078,6 +1078,157 @@ pub fn lights_on() -> bool { crate::draw::look().festive && xmas()["lights"].as_
 
 fn hash(n: f32) -> f32 { ((n * 12.9898).sin() * 43758.547).fract().abs() }
 
+/// Christmas: whether the menus' background is knitted (Settings → Styles → Knitted pattern)
+pub fn knit_on() -> bool { crate::draw::look().festive && xmas()["knit"].as_bool() != Some(false) }
+
+// The jumper's motifs, a stitch a character (drawn here, for Monolith): a reindeer, a snowflake,
+// a pine, two diamonds.
+const DEER: [&str; 13] = [
+    "..........X...X",
+    "..........XX.XX",
+    "...........XXX.",
+    "...........XXXX",
+    "...........XX..",
+    "X.XXXXXXXXXXX..",
+    ".XXXXXXXXXXXX..",
+    ".XXXXXXXXXXXX..",
+    ".XXXXXXXXXXX...",
+    ".XX.X....XX.X..",
+    ".X...X...X...X.",
+    ".X...X...X...X.",
+    "XX..XX..XX..XX.",
+];
+const FLAKE: [&str; 11] = [
+    ".....X.....",
+    "...X.X.X...",
+    "....XXX....",
+    ".X...X...X.",
+    "..X.XXX.X..",
+    "XXXXX.XXXXX",
+    "..X.XXX.X..",
+    ".X...X...X.",
+    "....XXX....",
+    "...X.X.X...",
+    ".....X.....",
+];
+const PINE: [&str; 11] = [
+    "....X....",
+    "...XXX...",
+    "..XXXXX..",
+    "...XXX...",
+    "..XXXXX..",
+    ".XXXXXXX.",
+    "..XXXXX..",
+    ".XXXXXXX.",
+    "XXXXXXXXX",
+    "....X....",
+    "....X....",
+];
+const GEM: [&str; 5] = ["..X..", ".X.X.", "X.X.X", ".X.X.", "..X.."];
+const RING: [&str; 7] = ["...X...", "..X.X..", ".X...X.", "X..X..X", ".X...X.", "..X.X..", "...X..."];
+
+/// the pattern's stitches, one repeat of it: KNIT_W across, KNIT_H down. Bands as on a jumper:
+/// lines and dots, reindeer with snowflakes between them, a zigzag, pines with diamonds; then
+/// the same again half a repeat along, the reindeer looking the other way
+const KNIT_W: usize = 48;
+const KNIT_H: usize = 88;
+fn knit_stitches() -> &'static [bool] {
+    static S: std::sync::OnceLock<Vec<bool>> = std::sync::OnceLock::new();
+    S.get_or_init(|| {
+        let mut g = vec![false; KNIT_W * KNIT_H];
+        let mut set = |c: i32, r: i32| { g[(r.rem_euclid(KNIT_H as i32)) as usize * KNIT_W + c.rem_euclid(KNIT_W as i32) as usize] = true; };
+        let mut stamp = |m: &[&str], c0: i32, r0: i32, flip: bool, set: &mut dyn FnMut(i32, i32)| {
+            for (r, row) in m.iter().enumerate() {
+                let n = row.len() as i32;
+                for (c, ch) in row.bytes().enumerate() { if ch == b'X' { set(c0 + if flip { n - 1 - c as i32 } else { c as i32 }, r0 + r as i32); } }
+            }
+        };
+        let _ = &mut stamp;
+        for half in 0..2i32 {
+            let (r0, shift, flip) = (half * 44, half * 24, half == 1);
+            for c in 0..KNIT_W as i32 {
+                // the lines, the dots between two of them, the zigzag between the other two
+                for r in [0, 4, 22, 28] { set(c, r0 + r); }
+                if c % 2 == 0 { set(c, r0 + 2); }
+                match c % 4 { 0 => set(c, r0 + 24), 2 => set(c, r0 + 26), _ => set(c, r0 + 25) }
+            }
+            // reindeer, a small diamond, a snowflake, a small diamond
+            stamp(&DEER, shift + 2, r0 + 7, flip, &mut set);
+            stamp(&GEM, shift + 20, r0 + 11, false, &mut set);
+            stamp(&FLAKE, shift + 28, r0 + 8, false, &mut set);
+            stamp(&GEM, shift + 41, r0 + 11, false, &mut set);
+            // pines and diamonds, twice in a repeat
+            for k in 0..2 {
+                stamp(&PINE, shift / 2 + k * 24 + 2, r0 + 31, false, &mut set);
+                stamp(&RING, shift / 2 + k * 24 + 14, r0 + 33, false, &mut set);
+            }
+        }
+        g
+    })
+}
+
+thread_local! {
+    /// the pattern as pixels for a stitch size: how light each pixel is (0..255)
+    static KNIT_TILE: std::cell::RefCell<Option<(usize, std::rc::Rc<Vec<u8>>)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// one repeat of it, `u` pixels a stitch: every stitch a little V as knitting is (the fabric's
+/// faint, a motif's light), a motif's stitches filled a touch between the strokes so it reads as
+/// a shape
+fn knit_tile(u: usize) -> std::rc::Rc<Vec<u8>> {
+    KNIT_TILE.with(|t| {
+        if let Some((k, v)) = t.borrow().as_ref() { if *k == u { return v.clone(); } }
+        let st = knit_stitches();
+        let (tw, th) = (KNIT_W * u, KNIT_H * u);
+        let mut px = vec![0u8; tw * th];
+        let half = (u as f32 - 1.0) / 2.0;
+        for y in 0..th { for x in 0..tw {
+            let lit = st[(y / u) * KNIT_W + x / u];
+            let (cx, cy) = ((x % u) as f32, (y % u) as f32);
+            let v = ((cx - half).abs() - half * (1.0 - cy / (u as f32 - 1.0).max(1.0))).abs() <= 0.5;
+            px[y * tw + x] = match (lit, v) { (true, true) => 30, (true, false) => 13, (false, true) => 7, (false, false) => 0 };
+        } }
+        let v = std::rc::Rc::new(px);
+        *t.borrow_mut() = Some((u, v.clone()));
+        v
+    })
+}
+
+/// Christmas: the menus' background knitted like a winter jumper, tone on tone: where the panel
+/// is, as solid as it is there (its round corners stay its own). Menus and windows only: on the
+/// bar and the dock there's no room for a band of it
+pub fn knit(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, s: f32) {
+    if !knit_on() || w < 200.0 * s || h < 120.0 * s { return; }
+    let (cw, ch) = (pm.width() as i32, pm.height() as i32);
+    let (x0, y0, x1, y1) = ((x.floor() as i32).max(0), (y.floor() as i32).max(0), ((x + w).ceil() as i32).min(cw), ((y + h).ceil() as i32).min(ch));
+    if x0 >= x1 || y0 >= y1 { return; }
+    let u = ((3.0 * s).round() as usize).max(2);
+    let tile = knit_tile(u);
+    let (tw, th) = ((KNIT_W * u) as i32, (KNIT_H * u) as i32);
+    // (the repeat centred on the panel, so it's cut the same at both sides; from its top down)
+    let ox = (x + w / 2.0).round() as i32 - tw / 2;
+    let oy = y.round() as i32 + (6 * u) as i32;
+    // (a warm white wool; canvas order: blue, green, red)
+    let wool = [236u32, 246, 252];
+    let data = pm.data_mut();
+    for py in y0..y1 {
+        let trow = &tile[((py - oy).rem_euclid(th) * tw) as usize..][..tw as usize];
+        let row = &mut data[((py * cw + x0) * 4) as usize..((py * cw + x1) * 4) as usize];
+        let mut tx = (x0 - ox).rem_euclid(tw) as usize;
+        for p in row.chunks_exact_mut(4) {
+            let a = trow[tx] as u32;
+            tx += 1; if tx == tw as usize { tx = 0; }
+            if a == 0 || p[3] == 0 { continue; }
+            let pa = p[3] as u32;
+            for k in 0..3 {
+                let d = p[k] as u32;
+                let want = wool[k] * pa / 255;
+                p[k] = if want >= d { (d + (want - d) * a / 255) as u8 } else { (d - (d - want) * a / 255) as u8 };
+            }
+        }
+    }
+}
+
 /// the Christmas style on a panel: snow lying along its top edge, a little uneven, with icicles
 /// hanging from it here and there; and, on a menu, snow falling slowly through it
 pub fn festive(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, s: f32) {
@@ -1198,5 +1349,46 @@ pub fn bar_lights(pm: &mut PixmapMut, x0: f32, x1: f32, y: f32, s: f32, wire: Co
         // (a glint on it)
         crate::draw::Painter::pill_plain(pm, cx - 1.6 * s, cy - 2.6 * s, 1.4 * s, 2.4 * s, 0.7 * s, crate::draw::c(255, 255, 255, (110.0 * beat) as u8));
         crate::draw::Painter::pill_plain(pm, cx - 1.8 * s, cy - 5.6 * s, 3.6 * s, 2.2 * s, 0.6 * s, wire);
+    }
+}
+
+#[cfg(test)]
+mod knit_tests {
+    use super::*;
+
+    #[test]
+    fn the_knitted_pattern_repeats_without_a_seam() {
+        let st = knit_stitches();
+        assert_eq!(st.len(), KNIT_W * KNIT_H);
+        // (the second half is the first, half a repeat along: its lines and zigzag fall on the same stitches)
+        for r in [0usize, 4, 22, 28] { assert!((0..KNIT_W).all(|c| st[r * KNIT_W + c] && st[(r + 44) * KNIT_W + c])); }
+        // (no motif touches a line above or below it)
+        for r in [5usize, 6, 21, 29, 30, 43] { assert!((0..KNIT_W).all(|c| !st[r * KNIT_W + c]), "row {r}"); }
+        let t = knit_tile(3);
+        assert_eq!(t.len(), KNIT_W * 3 * KNIT_H * 3);
+        assert!(t.iter().all(|&a| a <= 30));
+    }
+
+    #[test]
+    fn knitting_a_big_panel_is_quick() {
+        let (w, h) = (1600usize, 1000usize);
+        let mut px = vec![40u8; w * h * 4];
+        for p in px.chunks_exact_mut(4) { p[3] = 255; }
+        let tile = knit_tile(3);
+        let t0 = std::time::Instant::now();
+        // (the loop knit() runs, on a full-screen menu)
+        let (tw, th) = (KNIT_W * 3, KNIT_H * 3);
+        for py in 0..h {
+            let trow = &tile[(py % th) * tw..][..tw];
+            let mut tx = 0;
+            for p in px[py * w * 4..(py + 1) * w * 4].chunks_exact_mut(4) {
+                let a = trow[tx] as u32; tx += 1; if tx == tw { tx = 0; }
+                if a == 0 { continue; }
+                for k in 0..3 { let d = p[k] as u32; p[k] = (d + (240u32.saturating_sub(d)) * a / 255) as u8; }
+            }
+        }
+        let ms = t0.elapsed().as_secs_f32() * 1000.0;
+        eprintln!("knit 1600x1000: {ms:.2} ms");
+        assert!(ms < 12.0, "{ms} ms");
     }
 }
