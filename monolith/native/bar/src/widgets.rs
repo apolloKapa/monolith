@@ -137,6 +137,8 @@ thread_local! {
 
 /// the widget gets frosted glass behind it (the shell's Glass in its "blur" mode)
 pub fn glass(spec: &Spec) -> bool {
+    // (Effects → Blur behind panels and Transparency count for the widgets too)
+    if !crate::draw::blur_on() { return false; }
     match spec.kind.as_str() {
         "wellbeing" => spec.opts["background"].as_str().unwrap_or("blur") == "blur",
         "media" => !["round", "simpleLyrics", "lyrics"].contains(&spec.face.as_str()) && spec.opts["background"].as_str().unwrap_or("blur") == "blur",

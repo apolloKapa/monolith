@@ -7216,7 +7216,7 @@ impl App {
     /// the widgets made on their monitors (again when they changed in the settings)
     fn place_widgets(&mut self) {
         let specs = if self.widedit.is_some() { Vec::new() } else { widgets::load() };
-        let key = format!("{specs:?}|{}", self.bars.iter().map(|b| format!("{}:{:?}", b.name, b.wall.size)).collect::<Vec<_>>().join(","));
+        let key = format!("{specs:?}|{} {}|{}", draw::see_through(), draw::blur_on(), self.bars.iter().map(|b| format!("{}:{:?}", b.name, b.wall.size)).collect::<Vec<_>>().join(","));
         if key == self.widget_specs { return; }
         self.widget_specs = key;
         for w in self.widgets.drain(..) { if let Some(b) = w.blur { b.destroy(); } }
@@ -7246,7 +7246,7 @@ impl App {
             placed.push((layer.wl_surface().id(), (x, y)));
             layer.set_size(spec.w, spec.h);
             layer.set_keyboard_interactivity(KeyboardInteractivity::None);
-            // (a widget's own frosted background: its option, whatever the panels are)
+            // (a widget's own frosted background: its option, when Effects has blur on)
             let blur = widgets::glass(&spec).then(|| self.blur.as_ref().map(|m| m.get_background_effect(layer.wl_surface(), &self.qh, ()))).flatten();
             layer.commit();
             let w_shadow = self.make_shadow(layer.wl_surface());
@@ -7370,7 +7370,7 @@ impl App {
         // (the lyrics scrolling to the next line: drawn every frame until they're there)
         let lyrics = w.spec.kind == "media" && matches!(w.spec.face.as_str(), "lyrics" | "simpleLyrics");
         let scrolling = lyrics && faces::LYRIC_MOVING.load(std::sync::atomic::Ordering::Relaxed);
-        let key = format!("{key}|{}|{}|{:?}", finish::glass_stamp(), settings::get("widgets.shadow"), shadow::look_in(&self.painter.colors));
+        let key = format!("{key}|{}|{}|{:?}|{}", finish::glass_stamp(), settings::get("widgets.shadow"), shadow::look_in(&self.painter.colors), draw::see_through());
         if key == w.drawn && !scrolling { return; }
         let sc = w.scale;
         let (pw, ph) = (w.spec.w as i32 * sc, w.spec.h as i32 * sc);

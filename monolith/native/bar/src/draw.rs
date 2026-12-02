@@ -1767,3 +1767,8 @@ mod jig_tests {
         pm.save_png(&out).unwrap();
     }
 }
+
+/// Effects → Transparency: things may be see-through (Liquid glass always is)
+pub fn see_through() -> bool { look().liquid || crate::settings::current()["theme"]["transparency"].as_bool() != Some(false) }
+/// Effects → Blur behind panels on (and something can be seen through)
+pub fn blur_on() -> bool { crate::settings::current()["theme"]["blur"].as_bool() == Some(true) && see_through() }

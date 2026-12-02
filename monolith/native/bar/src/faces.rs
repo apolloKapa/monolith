@@ -77,6 +77,8 @@ pub fn card_pub(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, body
 
 /// a rounded box with a 1 px edge inside (the shell's cards: Glass, SmoothRect + border)
 fn card(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, body: Color, edge: Option<(Color, f32)>) {
+    // (Effects → Transparency off: the widgets' cards are solid as the panels are)
+    let body = if crate::draw::see_through() { body } else { Color::from_rgba(body.red(), body.green(), body.blue(), 1.0).unwrap_or(body) };
     // (Liquid glass: the card is glass bending the wallpaper, its colour a light tint over it)
     if crate::draw::look().liquid && w >= 40.0 && h >= 40.0 {
         let tint = Color::from_rgba(body.red(), body.green(), body.blue(), body.alpha().min(0.3)).unwrap_or(body);
