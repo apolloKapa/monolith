@@ -215,6 +215,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     // (the Fluid style: its cards, tiles and buttons bubbles)
     let _bubbly = crate::draw::bubbly_for(p.colors.accent);
     crate::finish::glass_canvas(w, h);
+    crate::draw::blob_canvas(w, h);
     let (pg_k, pg_moving) = page_k(v);
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
     let pm = &mut pm;

@@ -99,6 +99,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let _bubbly = crate::draw::bubbly_for(p.colors.accent);
     crate::draw::blobs_scroll();
     crate::finish::glass_canvas(w, h);
+    crate::draw::blob_canvas(w, h);
     canvas.fill(0);
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
     let (wf, hf) = (w as f32 / s, h as f32 / s);

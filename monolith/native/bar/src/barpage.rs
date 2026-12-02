@@ -382,7 +382,8 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                     let lift = if hov && st.pressed.as_ref() != Some(&hit) { -2.0 } else { 0.0 };
                     let cy = cy + lift;
                     edged(pm, cx, cy, cw, 156.0, 22.0, if on { t.acc_box } else if hov { t.high } else { t.container }, if on { 2.0 } else { 1.0 }, if on { t.accent } else { alpha(t.text, 0.06) }, s);
-                    // the little screen: a window, and the bar
+                    // the little screen: a window, and the bar (a miniature: drawn plain in every style)
+                    let _plain = crate::draw::plain();
                     let (mx, my, mw, mh) = (cx + 10.0, cy + 10.0, cw - 20.0, 78.0);
                     Painter::pill(pm, mx * s, my * s, mw * s, mh * s, 18.0 * s, t.low);
                     crate::pages::wall_thumb(pm, &st.v, mx, my, mw, mh, 14.0, s);

@@ -1937,6 +1937,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let _bubbly = crate::draw::bubbly_for(p.colors.accent);
     crate::draw::blobs_scroll();
     crate::finish::glass_canvas(w, h);
+    crate::draw::blob_canvas(w, h);
     use crate::draw::{lerp, mid as id, ENTER, OUT_BACK, OUT_CUBIC, STANDARD};
     // (the window's own background, the same every frame: kept and copied, not drawn again)
     let lk = crate::draw::look();
@@ -2438,6 +2439,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                         }
                     }
                     // the screens, fitted into the area under the title
+                    // (monitors are rectangles, in every style)
+                    let _plain = crate::draw::plain();
                     let (ax, ay, aw, ah) = (px0 + 20.0, y + rh - pre - 4.0, pw - 40.0, pre - 16.0);
                     Painter::pill(&mut pm, ax * s, ay * s, aw * s, ah * s, 12.0 * s, container);
                     let l = st.arr.screens.clone();

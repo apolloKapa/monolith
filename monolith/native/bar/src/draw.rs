@@ -646,6 +646,8 @@ pub fn blobs_on() -> bool { (look().blobs || crate::finish::lava_on()) && animat
 /// edge and its inside (a px in) count the same, so both are bubbles or neither is
 fn bubbles_here(pm: &PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32) -> bool {
     if !BUBBLY.with(|b| b.get()) || r <= 2.0 { return false; }
+    // (only on the menu's own canvas: a picture made on the side, a preview's little stage, is drawn plain)
+    if BLOB_CANVAS.with(|c| c.get()).is_some_and(|c| c != (pm.width(), pm.height())) { return false; }
     // (sized and placed as the edge would be: an inside a px or two in is measured out to it)
     let (ex, ey, ew, eh) = (x.floor() - 1.0, y.floor() - 1.0, w + 2.0, h + 2.0);
     let (cw, ch) = (pm.width() as f32, pm.height() as f32);
@@ -655,7 +657,7 @@ fn bubbles_here(pm: &PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32) -> bool 
 thread_local! { static BUBBLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; static GLASSY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 /// while it's held, boxes drawn are bubbles (the Fluid style's cards, tiles and buttons: Painter::pill)
 pub struct Bubbly(bool, bool);
-impl Drop for Bubbly { fn drop(&mut self) { BUBBLY.with(|b| b.set(self.0)); GLASSY.with(|b| b.set(self.1)); BLOB_SCROLLS.with(|b| b.set(false)); LAST_BLOB.with(|l| l.set(None)); } }
+impl Drop for Bubbly { fn drop(&mut self) { BUBBLY.with(|b| b.set(self.0)); GLASSY.with(|b| b.set(self.1)); BLOB_SCROLLS.with(|b| b.set(false)); BLOB_CANVAS.with(|c| c.set(None)); LAST_BLOB.with(|l| l.set(None)); } }
 /// the Fluid style's bubbles on for what's drawn until the returned value goes (a menu's page)
 /// the same, with the accent for the blobs' inner light
 pub fn bubbly_for(accent: Color) -> Bubbly { BLOB_ACCENT.with(|c| c.set(accent)); LAST_BLOB.with(|l| l.set(None)); bubbly() }
@@ -667,9 +669,20 @@ thread_local! {
     /// the page scrolls: blobs keep their shape as they go up and down (it goes by their column and
     /// size, not their row)
     static BLOB_SCROLLS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// the menu's own canvas (px): blobs are drawn on it alone
+    static BLOB_CANVAS: std::cell::Cell<Option<(u32, u32)>> = const { std::cell::Cell::new(None) };
     /// the accent, for the wave of light inside a big blob
     static BLOB_ACCENT: std::cell::Cell<Color> = const { std::cell::Cell::new(Color::WHITE) };
 }
+/// the menu's own canvas is this size (see BLOB_CANVAS); until the Bubbly guard goes
+pub fn blob_canvas(w: u32, h: u32) { BLOB_CANVAS.with(|c| c.set(Some((w, h)))); }
+
+/// while it's held, boxes are drawn plain: no blobs, no glass (a miniature: a little screen with
+/// its bar and a window on a card, monitors to arrange. As blobs they came out a doodled mess)
+pub struct Plain(bool, bool);
+impl Drop for Plain { fn drop(&mut self) { BUBBLY.with(|b| b.set(self.0)); GLASSY.with(|b| b.set(self.1)); } }
+pub fn plain() -> Plain { Plain(BUBBLY.with(|b| b.replace(false)), GLASSY.with(|b| b.replace(false))) }
+
 /// the page drawn now scrolls (see BLOB_SCROLLS); until the Bubbly guard goes
 pub fn blobs_scroll() { BLOB_SCROLLS.with(|b| b.set(true)); }
 
@@ -754,7 +767,7 @@ fn blob_draw(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Co
             let unit = |k: f32| ((seed * k).sin() * 43758.547).fract().abs();
             let lim = hx.min(hy) * 0.98;
             // (the top left the least round: titles and their icons sit there)
-            let f = [0.74 + 0.24 * unit(1.7), 0.9 + 0.45 * unit(2.9), 0.85 + 0.5 * unit(4.3), 0.9 + 0.45 * unit(5.9)];
+            let f = [0.74 + 0.24 * unit(1.7), 0.88 + 0.34 * unit(2.9), 0.85 + 0.37 * unit(4.3), 0.88 + 0.34 * unit(5.9)];
             let radii: [f32; 4] = std::array::from_fn(|i| (r * (f[i] + 0.06 * (t * (0.31 + 0.07 * i as f32) + unit(7.1 + i as f32) * 6.283).sin())).min(lim).max(2.0));
             LAST_BLOB.with(|l| l.set(Some(([x, y, w, h], seed, radii))));
             (seed, radii, false)
@@ -840,7 +853,8 @@ fn blob_draw(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Co
         let rim: [i32; 3] = std::array::from_fn(|c| body[c] + ((255 - body[c]) as f32 * rk) as i32);
         // (where the wave's edge crosses this row: an S from the top edge to the right side)
         let wx = if wave {
-            let u = fy / (0.72 + 0.02 * (t * 0.21 + seed).sin());
+            // (as far down as 72 % of it, or about its width on a tall one: a sidebar isn't cut in two)
+            let u = (cy as f32 + 0.5 - y).max(0.0) / ((0.72 * h).min(0.95 * w) * (1.0 + 0.03 * (t * 0.21 + seed).sin()));
             if u >= 1.0 { f32::MAX } else { x + w * (0.42 + 0.58 * (0.3 * u + 0.7 * u * u * (3.0 - 2.0 * u)) + 0.012 * (t * 0.27 + seed + u * 3.0).sin()) }
         } else { f32::MAX };
         let line = (cy * cw + ox) as usize * 4;
