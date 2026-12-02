@@ -78,3 +78,39 @@ pub fn paint(out: &mut [u8], bw: u32, bh: u32, k: f32, w: f32, h: f32, r: f32, p
         }
     }
 }
+
+/// the look with the shell's colours (they're stored with red and blue swapped: draw::c)
+pub fn look_in(colors: &crate::palette::Colors) -> Option<Look> {
+    let un = |c: tiny_skia::Color| ((c.blue() * 255.0).round() as u8, (c.green() * 255.0).round() as u8, (c.red() * 255.0).round() as u8);
+    let (text, accent) = (un(colors.text), un(colors.accent));
+    let dark = (text.0 as u32 + text.1 as u32 + text.2 as u32) > 380;
+    look(text, accent, dark)
+}
+
+/// a shadow for this frame (sent with its parent's next commit, as a subsurface's is): under the
+/// box (`rect`, logical, in the parent; corners `r`), as solid as `alpha`, as `l` says (None: none).
+/// Drawn again only when the box, the look or how solid it is changed
+pub fn frame(sh: &mut Shadow, (x, y, w, h): (f32, f32, f32, f32), r: f32, alpha: f32, l: Option<Look>) {
+    let alpha = alpha.clamp(0.0, 1.0);
+    let Some(l) = l.filter(|_| alpha > 0.01 && w > 2.0 && h > 2.0) else {
+        if !sh.drawn.is_empty() { sh.surface.attach(None, 0, 0); sh.surface.commit(); sh.drawn.clear(); }
+        return;
+    };
+    let p = pad(&l);
+    // (a quarter of the size, stretched: a shadow is soft; a hard one as it is)
+    let k = if l.hard { 1.0 } else { 4.0 };
+    let (bw, bh) = ((((w + 2.0 * p) / k).ceil() as u32).max(1), (((h + 2.0 * p) / k).ceil() as u32).max(1));
+    let at = ((x - p + l.dx).round() as i32, (y - p + l.dy).round() as i32);
+    if at != sh.at { sh.sub.set_position(at.0, at.1); sh.at = at; }
+    let a = (alpha * 40.0).round() / 40.0;
+    let key = format!("{bw} {bh} {w:.1} {h:.1} {r:.1} {a:.3} {l:?}");
+    if key == sh.drawn { return; }
+    let Ok((buffer, canvas)) = sh.pool.create_buffer(bw as i32, bh as i32, bw as i32 * 4, smithay_client_toolkit::reexports::client::protocol::wl_shm::Format::Argb8888) else { return };
+    let need = (bw * bh * 4) as usize;
+    paint(&mut canvas[..need], bw, bh, k, w, h, r, p, &l, a);
+    if let Some(v) = &sh.viewport { v.set_destination((bw as f32 * k).round() as i32, (bh as f32 * k).round() as i32); }
+    let _ = buffer.attach_to(&sh.surface);
+    sh.surface.damage_buffer(0, 0, bw as i32, bh as i32);
+    sh.surface.commit();
+    sh.drawn = key;
+}

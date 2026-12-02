@@ -191,7 +191,7 @@ const PAD: f32 = 12.0; // Theme.islandPad
 /// Theme.islandRadius: an island's lower corners when open, a short full bar's (half of it)
 fn island_radius() -> f32 { let r = crate::draw::radius(); if crate::draw::look().square { 0.0 } else { r + r.min(12.0) } }
 /// Theme.barRound: a floating bar's or the island's corners at height `h`
-fn bar_round(h: f32) -> f32 { let r = crate::draw::radius(); if crate::draw::look().square { 0.0 } else { (h / 2.0).min(r + 8f32.min(r * 2.0 / 3.0)) } }
+pub fn bar_round(h: f32) -> f32 { let r = crate::draw::radius(); if crate::draw::look().square { 0.0 } else { (h / 2.0).min(r + 8f32.min(r * 2.0 / 3.0)) } }
 /// the room inside the bar: more as its corners get rounder (Theme.inset(islandRadius, islandPad))
 fn pad() -> f32 { crate::draw::inset(island_radius(), PAD) }
 /// the island's ears: the concave curve each side joining it to the screen's edge (logical; none in

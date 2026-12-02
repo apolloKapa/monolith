@@ -217,6 +217,8 @@ impl ClickPulse {
 }
 
 struct Bar {
+    /// its shadow (Settings → Effects → Shadows; the shell's IslandBar CardShadow: centred under it)
+    shadow: Option<shadow::Shadow>,
     /// changing style: the style it was, its width then, and when it started (a moment's morph)
     morph: Option<(island::Spec, u32, Instant)>,
     /// the size last asked of the compositor (bar width, height, at the bottom, hidden)
@@ -427,33 +429,9 @@ impl Panel {
     /// Drawn again only when the box, its look or how solid it is changed
     fn shadow_frame(&mut self, rect: Option<(f32, f32, f32, f32)>, alpha: f32, colors: &palette::Colors) {
         let Some(sh) = &mut self.shadow else { return };
-        let un = |c: tiny_skia::Color| ((c.blue() * 255.0).round() as u8, (c.green() * 255.0).round() as u8, (c.red() * 255.0).round() as u8);
-        let (text, accent) = (un(colors.text), un(colors.accent));
-        let dark = (text.0 as u32 + text.1 as u32 + text.2 as u32) > 380;
-        let l = shadow::look(text, accent, dark);
         let (x, y, w, h) = rect.unwrap_or((0.0, 0.0, self.size.0 as f32, self.size.1 as f32));
-        let alpha = alpha.clamp(0.0, 1.0);
-        let Some(l) = l.filter(|_| alpha > 0.01 && w > 2.0 && h > 2.0) else {
-            if !sh.drawn.is_empty() { sh.surface.attach(None, 0, 0); sh.surface.commit(); sh.drawn.clear(); }
-            return;
-        };
         let r = draw::corner_now(self.blur_r as f32, w, h);
-        let p = shadow::pad(&l);
-        // (a quarter of the size, stretched: a shadow is soft; a hard one as it is)
-        let k = if l.hard { 1.0 } else { 4.0 };
-        let (bw, bh) = ((((w + 2.0 * p) / k).ceil() as u32).max(1), (((h + 2.0 * p) / k).ceil() as u32).max(1));
-        let at = ((x - p + l.dx).round() as i32, (y - p + l.dy).round() as i32);
-        if at != sh.at { sh.sub.set_position(at.0, at.1); sh.at = at; }
-        let key = format!("{bw} {bh} {w:.1} {h:.1} {r:.1} {:.2} {l:?}", (alpha * 40.0).round());
-        if key == sh.drawn { return; }
-        let Ok((buffer, canvas)) = sh.pool.create_buffer(bw as i32, bh as i32, bw as i32 * 4, wl_shm::Format::Argb8888) else { return };
-        let need = (bw * bh * 4) as usize;
-        shadow::paint(&mut canvas[..need], bw, bh, k, w, h, r, p, &l, (alpha * 40.0).round() / 40.0);
-        if let Some(v) = &sh.viewport { v.set_destination((bw as f32 * k).round() as i32, (bh as f32 * k).round() as i32); }
-        let _ = buffer.attach_to(&sh.surface);
-        sh.surface.damage_buffer(0, 0, bw as i32, bh as i32);
-        sh.surface.commit();
-        sh.drawn = key;
+        shadow::frame(sh, (x, y, w, h), r, alpha, shadow::look_in(colors));
     }
 }
 
@@ -2627,6 +2605,14 @@ impl App {
         else if k_slide < 0.999 { slide_rows(canvas, w as usize, h as usize, ((1.0 - k_slide) * h as f32).round() as usize, spec.bottom, k_slide); }
         if (fading || sliding) && !bar.frame_asked { bar.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
         bar.blur.update(&self.compositor, blur_on && !bar.away_set && k_slide > 0.001, canvas, w, bar.scale);
+        // (its shadow: centred under it, as the shell's (a hard one keeps its offset); only on a bar
+        // that's mostly solid, and going with it as it slides away)
+        if let Some(sh) = &mut bar.shadow {
+            let l = shadow::look_in(&self.painter.colors).filter(|_| spec.opacity > 0.3 && !bar.away_set).map(|mut l| { if !l.hard { l.dx = 0.0; l.dy = 0.0; } l });
+            let (lw, lh) = (w as f32 / bar.scale as f32, h as f32 / bar.scale as f32);
+            shadow::frame(sh, (0.0, 0.0, lw, lh), island::bar_round(lh), k_slide, l);
+        }
+        let s = &s.clone();
         if buffer.attach_to(s).is_ok() { bar.layer.commit(); }
         bar.drawn = if fading { String::new() } else { key };
     }
@@ -3059,7 +3045,8 @@ impl App {
         wl.set_keyboard_interactivity(KeyboardInteractivity::None);
         wl.commit();
         let wall = Wall { layer: wl, size: (0, 0), path: None, pool: None };
-        self.bars.push(Bar { morph: None, size_set: None, click: ClickPulse::default(), blur: BarBlur::new(self.blur.as_ref(), &layer, qh), output, name, layer, width: 600, scale, configured: false, drawn: String::new(), hover_x: None, frame_asked: false, drawn_at: Instant::now(), fade: Default::default(), hits: Vec::new(), hidden, tucked: false, hovered: false, applied: String::new(), slide: draw::Tween::at(1.0), away_set: false, extra: 0, edge: None, edge_hovered: false, left_at: None, minis, wall, dock: None });
+        let bar_shadow = self.make_shadow(layer.wl_surface());
+        self.bars.push(Bar { shadow: bar_shadow, morph: None, size_set: None, click: ClickPulse::default(), blur: BarBlur::new(self.blur.as_ref(), &layer, qh), output, name, layer, width: 600, scale, configured: false, drawn: String::new(), hover_x: None, frame_asked: false, drawn_at: Instant::now(), fade: Default::default(), hits: Vec::new(), hidden, tucked: false, hovered: false, applied: String::new(), slide: draw::Tween::at(1.0), away_set: false, extra: 0, edge: None, edge_hovered: false, left_at: None, minis, wall, dock: None });
     }
 
     /// a monitor's wallpaper decoded (on a thread) when its picture isn't the one shown
@@ -3156,6 +3143,18 @@ impl App {
         if buffer.attach_to(s).is_ok() { o.layer.commit(); }
     }
 
+    /// a shadow under `parent` (a subsurface below it, clicks going through; drawn by shadow::frame)
+    fn make_shadow(&self, parent: &wl_surface::WlSurface) -> Option<shadow::Shadow> {
+        let sc = self.subcomp.as_ref()?;
+        let surface = self.compositor.create_surface(&self.qh);
+        let sub = sc.get_subsurface(&surface, parent, &self.qh, ());
+        sub.place_below(parent);
+        if let Ok(r) = Region::new(&self.compositor) { surface.set_input_region(Some(r.wl_region())); }
+        let viewport = self.viewporter.get().ok().map(|v| v.get_viewport(&surface, &self.qh, ()));
+        let pool = SlotPool::new(64 * 1024, &self.shm).ok()?;
+        Some(shadow::Shadow { sub, surface, viewport, pool, drawn: String::new(), at: (i32::MIN, 0) })
+    }
+
     /// a panel and the cover under it (see Panel)
     #[allow(clippy::too_many_arguments)]
     fn make_panel(&mut self, output: &wl_output::WlOutput, ns: &str, layer: Layer, anchor: Anchor, size: (u32, u32), margin: (i32, i32), keys: KeyboardInteractivity) -> Panel {
@@ -3178,15 +3177,7 @@ impl App {
         panel.commit();
         let pool = SlotPool::new((size.0 * size.1 * 4) as usize * (scale * scale) as usize + 64, &self.shm).expect("panel pool");
         // (its shadow: a subsurface under it, there from the start (drawn once it shows))
-        let shadow = self.subcomp.as_ref().filter(|_| settings::get("theme.shadow.on").as_bool() != Some(false)).and_then(|sc| {
-            let surface = self.compositor.create_surface(&qh);
-            let sub = sc.get_subsurface(&surface, panel.wl_surface(), &qh, ());
-            sub.place_below(panel.wl_surface());
-            if let Ok(r) = Region::new(&self.compositor) { surface.set_input_region(Some(r.wl_region())); }
-            let viewport = self.viewporter.get().ok().map(|v| v.get_viewport(&surface, &qh, ()));
-            let pool = SlotPool::new(64 * 1024, &self.shm).ok()?;
-            Some(shadow::Shadow { sub, surface, viewport, pool, drawn: String::new(), at: (i32::MIN, 0) })
-        });
+        let shadow = self.make_shadow(panel.wl_surface());
         Panel { shadow, output: output.clone(), layer: panel, cover, viewport, blur, pool, scale, size, configured: false, opened: Instant::now(), closing: None, still: None, anim: draw::menu_anim(), timing: draw::menu_timing(), blur_r: match ns { "monolith-native-hub" | "monolith-native-launcher" => 16, "monolith-native-settings" | "monolith-native-appimages" | "monolith-native-shotprev" => 22, _ => 24 }, blur_state: 2, fade: Default::default(), more: false, keys }
     }
 
