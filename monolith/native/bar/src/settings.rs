@@ -5,6 +5,22 @@
 
 fn file() -> std::path::PathBuf { std::path::PathBuf::from(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())) }
 
+/// the settings as they are now, read again only when the file changed (its time and size): the
+/// bar, the menus and the widgets ask for them as they draw, and reading and parsing the file each
+/// time was up to a thousand times a second while something moved
+pub fn current() -> std::sync::Arc<serde_json::Value> {
+    type Kept = (Option<(std::time::SystemTime, u64)>, std::sync::Arc<serde_json::Value>);
+    static KEPT: std::sync::Mutex<Option<Kept>> = std::sync::Mutex::new(None);
+    let f = file();
+    let stamp = std::fs::metadata(&f).ok().and_then(|m| Some((m.modified().ok()?, m.len())));
+    let mut k = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((st, v)) = k.as_ref() { if *st == stamp && stamp.is_some() { return v.clone(); } }
+    let v: serde_json::Value = std::fs::read_to_string(&f).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let v = std::sync::Arc::new(v);
+    *k = Some((stamp, v.clone()));
+    v
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Vals { pub idle: bool, pub lock_min: u64, pub off_min: u64, pub sleep_min: u64, pub dnd: bool }
 
@@ -27,8 +43,8 @@ pub fn unset(path: &str) -> bool {
 
 /// one setting as JSON (`monolith-bar get idle.lockAfter`), null when it isn't set
 pub fn get(path: &str) -> serde_json::Value {
-    let v: serde_json::Value = std::fs::read_to_string(file()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-    path.split('.').fold(&v, |at, k| &at[k]).clone()
+    let v = current();
+    path.split('.').fold(&*v, |at, k| &at[k]).clone()
 }
 
 pub fn read() -> Vals {

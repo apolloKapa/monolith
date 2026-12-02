@@ -1396,9 +1396,7 @@ pub struct Prefs {
     chrome: Option<(String, Vec<u8>)>,
 }
 
-pub fn load() -> Value {
-    std::fs::read_to_string(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
-}
+pub fn load() -> Value { (*crate::settings::current()).clone() }
 
 impl Prefs {
     /// open at a page (a tab id: "idle", "nightlight"…, or a category's id); "" the first
