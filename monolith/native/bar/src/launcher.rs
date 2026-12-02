@@ -363,9 +363,12 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
     let tx = fx + 48.0 * s;
     // (the cursor before the hint while nothing's typed, after the text once something is)
     let hint = match v.kind { Kind::Apps => "Search your apps", Kind::Clipboard => "Search what you copied", Kind::Emoji => "Search emojis", Kind::Power => "Lock, log out, restart…", Kind::Keys => "Search your keybinds", Kind::Windows => "Go to a window" };
-    let end = if v.query.is_empty() { p.text(&mut pm, hint, tx + 6.0 * s, mid, 15.0 * s, dim, false); tx - 2.0 * s }
-              else { p.text(&mut pm, v.query, tx, mid, 15.0 * s, text, false) };
-    Painter::pill(&mut pm, end + 2.0 * s, mid - 10.0 * s, 2.0 * s, 20.0 * s, 1.0 * s, p.colors.accent);
+    // (what's typed arrives letter by letter and the cursor glides after it: typed.rs)
+    let tid = crate::draw::mid("typed-list", v.kind as usize);
+    let end = p.typed(&mut pm, tid, v.query, tx, mid, 15.0 * s, text, 0);
+    let ha = crate::typed::hint(tid, v.query.is_empty());
+    if ha > 0.01 { p.text(&mut pm, hint, tx + 6.0 * s, mid, 15.0 * s, crate::typed::faded(dim, ha), false); }
+    Painter::pill(&mut pm, end + 2.0 * s * (1.0 - ha), mid - 10.0 * s, 2.0 * s, 20.0 * s, 1.0 * s, p.colors.accent);
     let count = format!("{}", v.results.len());
     let cw = p.width(&count, 12.0 * s);
     p.text(&mut pm, &count, fx + fw - cw - 16.0 * s, mid, 12.0 * s, dim, false);
@@ -738,9 +741,11 @@ pub fn paint_apps(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut
     let mid = fy + LFIELD * s / 2.0;
     crate::cc::glyph_f(p, &mut pm, "search", fx + 26.0 * s, mid, 20.0, p.colors.accent, s, false);
     let tx = fx + 46.0 * s;
-    let end = if v.query.is_empty() { p.text(&mut pm, "Search apps   ·   > run   ·   : emoji   ·   / files", tx, mid, 16.0 * s, dim, false); tx - 3.0 * s }
-              else { p.text(&mut pm, v.query, tx, mid, 16.0 * s, text, false) };
-    Painter::pill(&mut pm, end + 1.0 * s, mid - 10.0 * s, 2.0 * s, 20.0 * s, 1.0 * s, p.colors.accent);
+    let tid = crate::draw::mid("typed-launcher", 0);
+    let end = p.typed(&mut pm, tid, v.query, tx, mid, 16.0 * s, text, 0);
+    let ha = crate::typed::hint(tid, v.query.is_empty());
+    if ha > 0.01 { p.text(&mut pm, "Search apps   ·   > run   ·   : emoji   ·   / files", tx, mid, 16.0 * s, crate::typed::faded(dim, ha), false); }
+    Painter::pill(&mut pm, end + 1.0 * s - 3.0 * s * ha, mid - 10.0 * s, 2.0 * s, 20.0 * s, 1.0 * s, p.colors.accent);
 
     let (px0, py0) = (LPAD * s, dy + (LPAD + LFIELD + LGAP) * s);
     let (fb, ab) = v.lay.boxes();

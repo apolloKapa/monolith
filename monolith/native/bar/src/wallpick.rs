@@ -1024,8 +1024,18 @@ fn wh_view(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, ox: f
         let room = (field_w - 28.0) * s;
         let mut sh = shown;
         if p.width(&sh, 12.0 * s) > room { if text.is_empty() { while !sh.is_empty() && p.width(&format!("{sh}…"), 12.0 * s) > room { sh.pop(); } sh.push('…'); } else { while !sh.is_empty() && p.width(&format!("…{sh}"), 12.0 * s) > room { sh.remove(0); } sh = format!("…{sh}"); } }
-        let end = p.text_k(pm, &sh, (ox + 14.0) * s, mid * s, 12.0 * s, col, 0) / s;
-        if typing.is_some() { if let Some(c) = round_rect((if text.is_empty() { ox + 14.0 } else { end + 1.0 }) * s, (mid - 9.0) * s, 1.5 * s, 18.0 * s, 0.0) { fill(pm, &c, t.accent); } }
+        // (being typed in, all of it showing: its letters arrive one by one, typed.rs. Cut at its
+        // start it moves along as a whole, so it's drawn as it is)
+        if typing.is_some() && !sh.starts_with('…') {
+            let tid = crate::draw::mid("typed-wallhaven", 0);
+            let end = p.typed(pm, tid, &text, (ox + 14.0) * s, mid * s, 12.0 * s, t.text, 0) / s;
+            let ha = crate::typed::hint(tid, text.is_empty());
+            if ha > 0.01 { let hint = if text.is_empty() { sh.clone() } else { "Search Wallhaven…".to_string() }; p.text_k(pm, &hint, (ox + 14.0) * s, mid * s, 12.0 * s, crate::typed::faded(t.sub, ha), 0); }
+            if let Some(c) = round_rect((end + 1.0 - ha) * s, (mid - 9.0) * s, 1.5 * s, 18.0 * s, 0.0) { fill(pm, &c, t.accent); }
+        } else {
+            let end = p.text_k(pm, &sh, (ox + 14.0) * s, mid * s, 12.0 * s, col, 0) / s;
+            if typing.is_some() { if let Some(c) = round_rect((if text.is_empty() { ox + 14.0 } else { end + 1.0 }) * s, (mid - 9.0) * s, 1.5 * s, 18.0 * s, 0.0) { fill(pm, &c, t.accent); } }
+        }
         hits.push((0.0, 0.0, field_w, 40.0, Hit::WhField));
     }
     let mut x = field_w + 10.0;

@@ -2060,9 +2060,12 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         let (fx, fy, fw) = (sx + 10.0, top + 78.0, sw - 20.0);
         let fk = st.motion.to(id("findf", 0), st.searching as u8 as f32, 160.0, OUT_CUBIC);
         boxed(&mut pm, fx, fy, fw, 40.0, 10.0, container, ow + (2.0 - ow) * fk, lerp(oc, accent, fk), s);
-        if st.query.is_empty() { p.text_k(&mut pm, "Search settings", (fx + 14.0) * s, (fy + 20.0) * s, 11.0 * s, sub, 0); }
-        let qe = if st.query.is_empty() { fx + 14.0 } else { p.text_k(&mut pm, &st.query, (fx + 14.0) * s, (fy + 20.0) * s, 12.0 * s, text, 0) / s + 1.0 };
-        if st.searching { Painter::pill(&mut pm, qe * s, (fy + 11.0) * s, 1.5 * s, 18.0 * s, 0.0, accent); }
+        // (what's typed arrives letter by letter, the caret gliding after it: typed.rs)
+        let tid = id("typed-find", 0);
+        let qe = p.typed(&mut pm, tid, &st.query, (fx + 14.0) * s, (fy + 20.0) * s, 12.0 * s, text, 0) / s;
+        let ha = crate::typed::hint(tid, st.query.is_empty());
+        if ha > 0.01 { p.text_k(&mut pm, "Search settings", (fx + 14.0) * s, (fy + 20.0) * s, 11.0 * s, crate::typed::faded(sub, ha), 0); }
+        if st.searching { Painter::pill(&mut pm, (qe + 1.0 - ha) * s, (fy + 11.0) * s, 1.5 * s, 18.0 * s, 0.0, accent); }
         // (the magnifier turns into a cross once something's typed)
         let tk = st.motion.to(id("findx", 0), (!st.query.is_empty()) as u8 as f32, 200.0, OUT_CUBIC);
         let (ix, iy) = (fx + fw - 21.0, fy + 20.0);
@@ -2266,9 +2269,11 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     }
                     pw - 228.0
                 } else { pw };
-                let (t, col, px) = if empty { (ph, sub, 11.0) } else { (shown_t, text, 12.0) };
-                let end = p.text_k(&mut pm, &t, (px0 + 14.0) * s, (yy + 20.0) * s, px * s, col, 0) / s;
-                if editing.is_some() { Painter::pill(&mut pm, (if empty { px0 + 14.0 } else { end + 1.0 }) * s, (yy + 11.0) * s, 1.5 * s, 18.0 * s, 0.0, accent); }
+                let tid = id("typed-box", i);
+                let end = p.typed(&mut pm, tid, &shown_t, (px0 + 14.0) * s, (yy + 20.0) * s, 12.0 * s, text, 0) / s;
+                let ha = crate::typed::hint(tid, empty);
+                if ha > 0.01 { p.text_k(&mut pm, &ph, (px0 + 14.0) * s, (yy + 20.0) * s, 11.0 * s, crate::typed::faded(sub, ha), 0); }
+                if editing.is_some() { Painter::pill(&mut pm, (end + 1.0 - ha) * s, (yy + 11.0) * s, 1.5 * s, 18.0 * s, 0.0, accent); }
                 hits.push((px0, y, pw.max(40.0), 40.0, Hit::Field(i)));
             }
             y += 48.0;
@@ -2549,7 +2554,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     let vbx = cx + ctl_w - vbw;
                     boxed(&mut pm, vbx, mid - 16.0, vbw, 32.0, 16.0, if editing.is_some() { high } else { container }, if editing.is_some() { 2.0 } else { 0.0 }, accent, s);
                     let tw = p.width_k(&t, 12.0 * s, 5) / s;
-                    let end = p.text_k(&mut pm, &t, (vbx + (vbw - tw) / 2.0) * s, mid * s, 12.0 * s, text, 5) / s;
+                    let end = if editing.is_some() { p.typed(&mut pm, id("typed-num", i), &t, (vbx + (vbw - tw) / 2.0) * s, mid * s, 12.0 * s, text, 5) / s }
+                              else { p.text_k(&mut pm, &t, (vbx + (vbw - tw) / 2.0) * s, mid * s, 12.0 * s, text, 5) / s };
                     if editing.is_some() { Painter::pill(&mut pm, (end + 1.0) * s, (mid - 8.0) * s, 1.5 * s, 16.0 * s, 0.0, accent); }
                     hits.push((vbx, mid - 16.0, vbw, 32.0, Hit::NumEdit(i)));
                     let (tx, tw_) = (cx, vbx - 8.0 - cx);
@@ -2636,12 +2642,23 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     let empty = shown_t.is_empty();
                     let (mut t, col, px) = if empty { (placeholder.to_string(), sub, 11.0) } else { (shown_t, text, 12.0) };
                     // (longer than the box: its end, which is where you type)
-                    if p.width(&t, px * s) / s > fw - 28.0 {
+                    let long = p.width(&t, px * s) / s > fw - 28.0;
+                    if long {
                         if empty { while !t.is_empty() && p.width(&format!("{t}…"), px * s) / s > fw - 28.0 { t.pop(); } t.push('…'); }
                         else { while !t.is_empty() && p.width(&format!("…{t}"), px * s) / s > fw - 28.0 { t.remove(0); } t = format!("…{t}"); }
                     }
-                    let end = p.text_k(&mut pm, &t, (cx + 14.0) * s, mid * s, px * s, col, 0) / s;
-                    if editing.is_some() { Painter::pill(&mut pm, (if empty { cx + 14.0 } else { end + 1.0 }) * s, (mid - 9.0) * s, 1.5 * s, 18.0 * s, 0.0, accent); }
+                    // (being typed in, and all of it showing: its letters arrive one by one, typed.rs.
+                    // Cut at its start it moves along as a whole, so it's drawn as it is)
+                    if editing.is_some() && !(long && !empty) {
+                        let tid = id("typed-fld", i);
+                        let end = p.typed(&mut pm, tid, if empty { "" } else { &t }, (cx + 14.0) * s, mid * s, 12.0 * s, text, 0) / s;
+                        let ha = crate::typed::hint(tid, empty);
+                        if ha > 0.01 { let hint = if empty { t.clone() } else { placeholder.to_string() }; if !(long && !empty) && p.width(&hint, 11.0 * s) / s <= fw - 28.0 || empty { p.text_k(&mut pm, &hint, (cx + 14.0) * s, mid * s, 11.0 * s, crate::typed::faded(sub, ha), 0); } }
+                        Painter::pill(&mut pm, (end + 1.0 - ha) * s, (mid - 9.0) * s, 1.5 * s, 18.0 * s, 0.0, accent);
+                    } else {
+                        let end = p.text_k(&mut pm, &t, (cx + 14.0) * s, mid * s, px * s, col, 0) / s;
+                        if editing.is_some() { Painter::pill(&mut pm, (end + 1.0) * s, (mid - 9.0) * s, 1.5 * s, 18.0 * s, 0.0, accent); }
+                    }
                     hits.push((cx, mid - 20.0, fw, 40.0, Hit::Field(i)));
                     if let Ctl::FieldBtn { label, icon, .. } = r.ctl {
                         let (bx, bw) = (cx + fw + 6.0, ctl_w - fw - 6.0);
@@ -2813,11 +2830,12 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                 let mut oy = 6.0;
                 if searchable {
                     // (what's typed, or what to do; a line under it)
-                    let (q, col) = if st.pop_q.is_empty() { ("Type to search", sub) } else { (st.pop_q.as_str(), text) };
                     glyph_f(p, &mut t, "search", 22.0, oy + 17.0, 16.0, sub, s, false);
-                    let qe = 38.0 + p.width_k(q, 12.0 * s, 0) / s;
-                    p.text_k(&mut t, q, 38.0 * s, (oy + 17.0) * s, 12.0 * s, col, 0);
-                    if !st.pop_q.is_empty() { Painter::pill(&mut t, (qe + 1.0) * s, (oy + 9.0) * s, 1.5 * s, 16.0 * s, 0.0, accent); }
+                    let tid = id("typed-pop", 0);
+                    let qe = p.typed(&mut t, tid, &st.pop_q, 38.0 * s, (oy + 17.0) * s, 12.0 * s, text, 0) / s;
+                    let ha = crate::typed::hint(tid, st.pop_q.is_empty());
+                    if ha > 0.01 { p.text_k(&mut t, "Type to search", 38.0 * s, (oy + 17.0) * s, 12.0 * s, crate::typed::faded(sub, ha), 0); }
+                    if ha < 0.99 { Painter::pill(&mut t, (qe + 1.0) * s, (oy + 9.0) * s, 1.5 * s, 16.0 * s, 0.0, crate::typed::faded(accent, 1.0 - ha)); }
                     Painter::pill(&mut t, 12.0 * s, (oy + 34.0) * s, (lw - 24.0) * s, s, 0.0, hair);
                     oy += find_h;
                     if list.is_empty() { p.text_k(&mut t, "Nothing matches that", 18.0 * s, (oy + 17.0) * s, 12.0 * s, sub, 0); }

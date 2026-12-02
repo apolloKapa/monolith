@@ -212,10 +212,11 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     y += 12.0;
     Painter::pill(&mut pm, x0 * s, y * s, cw * s, 52.0 * s, 10.0 * s, p.colors.m("surface_container_high", (26, 26, 26), 1.0));
     let mid = y + 26.0;
-    let end = if q.typed.is_empty() {
-        p.text_k(&mut pm, &format!("{}'s password", r.user), (x0 + 18.0) * s, mid * s, 15.0 * s, sub, 0);
-        x0 + 18.0
-    } else { p.text_k(&mut pm, &"•".repeat(q.typed.chars().count().min(40)), (x0 + 18.0) * s, mid * s, 15.0 * s, text, 0) / s };
+    // (each dot arrives as it's typed: typed.rs)
+    let tid = crate::draw::mid("typed-admin", 0);
+    let end = p.typed(&mut pm, tid, &"•".repeat(q.typed.chars().count().min(40)), (x0 + 18.0) * s, mid * s, 15.0 * s, text, 0) / s;
+    let ha = crate::typed::hint(tid, q.typed.is_empty());
+    if ha > 0.01 { p.text_k(&mut pm, &format!("{}'s password", r.user), (x0 + 18.0) * s, mid * s, 15.0 * s, crate::typed::faded(sub, ha), 0); }
     if !q.busy { Painter::pill(&mut pm, (end + 1.0) * s, (mid - 10.0) * s, 1.5 * s, 20.0 * s, 0.0, text); }
     y += 52.0;
     if !q.error.is_empty() { y += 12.0; p.text_k(&mut pm, &q.error, x0 * s, (y + 7.0) * s, 11.0 * s, danger, 0); y += 15.0; }

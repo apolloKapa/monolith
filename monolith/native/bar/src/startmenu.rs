@@ -136,10 +136,11 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
     let mid = fy + FIELD_H / 2.0;
     p.text(&mut pm, &icon("search").to_string(), (fx + 14.0) * s, mid * s, 20.0 * s, accent, true);
     let tx = fx + 14.0 + 20.0 + 12.0;
-    let end = if v.query.is_empty() {
-        p.text(&mut pm, "Search apps   ·   > run   ·   : emoji   ·   / files", tx * s, mid * s, 16.0 * s, sub, false);
-        tx * s
-    } else { p.text(&mut pm, v.query, tx * s, mid * s, 16.0 * s, text, false) };
+    // (what's typed arrives letter by letter, the caret gliding after it: typed.rs)
+    let tid = crate::draw::mid("typed-start", 0);
+    let end = p.typed(&mut pm, tid, v.query, tx * s, mid * s, 16.0 * s, text, 0);
+    let ha = crate::typed::hint(tid, v.query.is_empty());
+    if ha > 0.01 { p.text(&mut pm, "Search apps   ·   > run   ·   : emoji   ·   / files", tx * s, mid * s, 16.0 * s, crate::typed::faded(sub, ha), false); }
     Painter::pill(&mut pm, end, (mid - 10.0) * s, 2.0 * s, 20.0 * s, s, text);
     // the rail: your picture at the top, the buttons at the bottom, a line beside
     let (py, ph) = (dy + st.page_y(), st.height);

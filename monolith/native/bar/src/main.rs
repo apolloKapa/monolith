@@ -56,6 +56,7 @@ mod hyprgs;
 mod hyprmap;
 mod dynmenu;
 mod morph;
+mod typed;
 mod hyprmouse;
 mod hyprdesk;
 mod winmenu;
@@ -1033,6 +1034,8 @@ struct App {
     /// the taskbar's app under the pointer; the last scroll or key (changes then show at once, no fade)
     task_hover: Option<usize>,
     snap_at: Instant,
+    /// typed letters arriving: the window with the keyboard is drawn again each frame (typing_kick)
+    typing_on: bool, typing_key: Instant, typing_drawn: Instant, typing_asked: Option<(wl_surface::WlSurface, Instant)>,
     /// each taskbar/dock app's icon size now (1: its own; it grows under the pointer, gives when
     /// pressed, gliding), when that was last stepped, and whether "magnify" is on (1.3, else 1.08)
     task_zoom: Vec<f32>,
@@ -1413,6 +1416,7 @@ fn main() {
         task_anim_at: Instant::now(),
         task_hover: None,
         snap_at: Instant::now(),
+        typing_on: false, typing_key: Instant::now(), typing_drawn: Instant::now(), typing_asked: None,
         task_zoom: Vec::new(),
         zoom_at: Instant::now(),
         look_seen: (0.0, false, false, false, "", 100, false, false),
@@ -1956,6 +1960,9 @@ fn main() {
         ev.dispatch(None, &mut app).expect("dispatch");
         // (a menu's key came with another menu open: the new one is made now, the journey starts)
         if app.morph_from.is_some() { app.morph_resolve(); }
+        // (text changed by something other than a key, a field cleared by its ×, a password taken
+        // off the lock screen: its letters leaving are drawn too)
+        if !app.typing_on && typed::moving() { app.typing_kick(); }
         if let Some(error) = conn.backend().last_error() {
             eprintln!("Monolith lost its Wayland connection: {error}");
             std::process::exit(1);
@@ -9231,6 +9238,7 @@ impl CompositorHandler for App {
     }
     fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: wl_output::Transform) {}
     fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &wl_surface::WlSurface, time: u32) {
+        if self.typing_asked.as_ref().is_some_and(|a| &a.0 == surface) { self.typing_asked = None; }
         // (another callback for a frame already drawn for: one draw a frame)
         if self.frame_seen.insert(surface.id(), time) == Some(time) { return; }
         // (surfaces come and go: forgotten now and then, at worst one frame drawn twice)
@@ -9301,6 +9309,46 @@ impl App {
             // (the second's refresh that waited for this frame: now, as if not in a frame (the
             // bar's draws paced as usual, this clock not drawn twice))
             if self.refresh_wait && matches!(self.widgets.get(i).map(|w| w.spec.face.as_str()), Some("lumen" | "round")) { self.in_frame = false; self.refresh(); self.in_frame = true; }
+        }
+    }
+
+    /// a key pressed: while what was typed is still arriving (typed.rs: letters rising in, the
+    /// caret gliding), the window with the keyboard is drawn again, a frame at a time (each draw
+    /// waits for the screen's frame itself). It ends once the text has settled.
+    fn typing_kick(&mut self) {
+        self.typing_key = Instant::now();
+        if self.typing_on || !draw::animations_on() { return; }
+        self.typing_on = true;
+        let _ = self.handle.insert_source(calloop::timer::Timer::from_duration(Duration::from_millis(5)), |_, _, app: &mut App| {
+            if typed::moving() {
+                if let Some(s) = app.kb_on.clone() { app.redraw_typing(&s); }
+            } else if app.typing_key.elapsed() > Duration::from_millis(200) {
+                // (the key's own draw has long been made: nothing came of it, or it's all there)
+                app.typing_on = false;
+                app.typing_asked = None;
+                return calloop::timer::TimeoutAction::Drop;
+            }
+            calloop::timer::TimeoutAction::ToDuration(Duration::from_millis(5))
+        });
+    }
+
+    /// the window being typed in, drawn again for its text's next frame
+    fn redraw_typing(&mut self, s: &wl_surface::WlSurface) {
+        // (the lock screen isn't one of the windows that wait for the screen's frame themselves:
+        // some 80 times a second is as fast as its dots need)
+        if self.lock.is_some() {
+            if self.typing_drawn.elapsed() < Duration::from_millis(12) { return; }
+            self.typing_drawn = Instant::now();
+            let n = self.lock.as_ref().map_or(0, |l| l.surfaces.len());
+            for i in 0..n { self.draw_lock(i); }
+        }
+        else if self.picker.as_ref().is_some_and(|p| p.p.layer.wl_surface() == s) { self.draw_picker(); }
+        // (the others: asked for the screen's next frame and drawn with it, as their own
+        // animations are. A window that asked for that frame itself is still drawn once: frame())
+        else if !self.typing_asked.as_ref().is_some_and(|a| &a.0 == s && a.1.elapsed() < Duration::from_millis(120)) {
+            s.frame(&self.qh, FrameCallbackData(s.clone()));
+            s.commit();
+            self.typing_asked = Some((s.clone(), Instant::now()));
         }
     }
 
@@ -9739,6 +9787,7 @@ impl KeyboardHandler for App {
         else if self.hub.as_ref().is_some_and(|h| h.tab == 5 && h.net.asking && h.net.open.is_some()) { self.net_key(&e); }
         else if self.hub.as_ref().is_some_and(|h| h.tab == 8 && (h.tl.editing || h.tl.amount_on)) { self.tools_key(&e); }
         else if e.keysym == Keysym::Escape { self.close_hub(); self.close_menu(); self.close_settings(); self.close_notes(); self.close_sys(); self.close_sound(); }
+        self.typing_kick();
     }
     fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
         self.snap_at = Instant::now();
@@ -9748,6 +9797,7 @@ impl KeyboardHandler for App {
         else if self.launcher.is_some() { self.launcher_key(&e); }
         else if self.settings_win.as_ref().is_some_and(|w| w.p.closing.is_none()) && e.keysym == Keysym::BackSpace { self.settings_key(&e); }
         else if self.hub.as_ref().is_some_and(|h| h.tab == 8 && (h.tl.editing || h.tl.amount_on)) { self.tools_key(&e); }
+        self.typing_kick();
     }
     fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
         // (an arrow let go in the wallpaper picker: no more steps; it settles on the next one)

@@ -245,7 +245,9 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, wf: f32, t: &
     let ay = ky + 46.0;
     Painter::pill(pm, (vx + 16.0) * s, ay * s, (cw3 - 32.0) * s, 38.0 * s, 10.0 * s, if t.amount_on { highest } else { high });
     if t.amount_on { Painter::pill(pm, (vx + 20.0) * s, (ay + 35.0) * s, (cw3 - 40.0) * s, 1.5 * s, 0.0, accent); }
-    let aw = p.text_k(pm, &t.amount, (vx + 28.0) * s, (ay + 19.0) * s, 14.0 * s, text, 0) / s;
+    // (being typed in: its digits arrive one by one and the caret glides, typed.rs)
+    let aw = if t.amount_on { p.typed(pm, crate::draw::mid("typed-amount", 0), &t.amount, (vx + 28.0) * s, (ay + 19.0) * s, 14.0 * s, text, 0) / s }
+             else { p.text_k(pm, &t.amount, (vx + 28.0) * s, (ay + 19.0) * s, 14.0 * s, text, 0) / s };
     if t.amount_on { Painter::pill(pm, (aw + 1.0) * s, (ay + 10.0) * s, 1.5 * s, 18.0 * s, 0.0, text); }
     hits.push((vx + 16.0, ay, cw3 - 32.0, 38.0, Hit::Amount));
     // from, to

@@ -349,7 +349,11 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, d: &
                                         glyph(p, pm, "key", px + 14.0 + 9.0, py + 22.0, 18.0, sub, s);
                                         let shown = if st.pw.is_empty() { None } else if st.reveal { Some(st.pw.clone()) } else { Some("•".repeat(st.pw.chars().count())) };
                                         let tx = px + 14.0 + 18.0 + 10.0;
-                                        let end = match &shown { Some(t) => p.text_k(pm, t, tx * s, (py + 22.0) * s, 13.0 * s, text, 0) / s, None => { p.text_k(pm, "Password", tx * s, (py + 22.0) * s, 13.0 * s, sub, 0); tx } };
+                                        // (each letter or dot arrives as it's typed: typed.rs. Shown or hidden, they're different fields: no letters turning into dots one by one)
+                                        let tid = crate::draw::mid("typed-wifi", st.reveal as usize);
+                                        let end = if paint { p.typed(pm, tid, shown.as_deref().unwrap_or(""), tx * s, (py + 22.0) * s, 13.0 * s, text, 0) / s } else { tx };
+                                        let ha = crate::typed::hint(tid, shown.is_none());
+                                        if ha > 0.01 { p.text_k(pm, "Password", tx * s, (py + 22.0) * s, 13.0 * s, crate::typed::faded(sub, ha), 0); }
                                         Painter::pill(pm, (end + 1.0) * s, (py + 12.0) * s, 1.5 * s, 20.0 * s, 0.0, text);
                                         glyph(p, pm, if st.reveal { "visibility_off" } else { "visibility" }, px + fw - 6.0 - 16.0, py + 22.0, 18.0, sub, s);
                                         hits.push((px + fw - 38.0, py + 6.0, 32.0, 32.0, Hit::Eye));

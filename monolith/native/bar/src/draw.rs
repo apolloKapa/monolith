@@ -240,7 +240,7 @@ impl Painter {
     }
 
     /// a glyph of the text font (0), the icon font (1) or the emoji font (2)
-    fn glyph_k(&mut self, ch: char, px: f32, k: u8) -> Option<&(Metrics, Vec<u8>)> {
+    pub(crate) fn glyph_k(&mut self, ch: char, px: f32, k: u8) -> Option<&(Metrics, Vec<u8>)> {
         let key = (ch, (px * 4.0) as u32, k);
         // (the logos' font has 10 000 glyphs, ~20 MB of outlines: loaded for the one glyph, then let go)
         if k == 4 && !self.glyphs.contains_key(&key) {

@@ -287,10 +287,10 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, back: &
     }
     // the dots, or whose password, or what went wrong
     let tx = ax + 48.0 + 14.0;
-    if v.typed > 0 {
-        let dots: String = "●".repeat(v.typed.min(24));
-        p.text_k(&mut pm, &dots, tx * s, mid * s, 16.0 * s, if v.checking { sub } else { text }, 0);
-    } else {
+    // (each dot arrives as it's typed, and they lift off when the password's cleared: typed.rs)
+    let dots: String = "●".repeat(v.typed.min(24));
+    p.typed(&mut pm, crate::draw::mid("typed-lock", 0), &dots, tx * s, mid * s, 16.0 * s, if v.checking { sub } else { text }, 0);
+    if v.typed == 0 {
         let hint = if !v.message.is_empty() { v.message.to_string() } else if v.checking { "Checking…".into() } else { format!("{}  ·  password", v.user) };
         // (the caret before it)
         Painter::pill(&mut pm, tx * s, (mid - 10.0) * s, 1.5 * s, 20.0 * s, 0.0, text);

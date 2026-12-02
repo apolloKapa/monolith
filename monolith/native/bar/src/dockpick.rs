@@ -85,18 +85,17 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, st: &mu
     Painter::pill(&mut pm, fx * s, fy * s, fw * s, fh * s, (fh / 2.0).min(r) * s, container);
     glyph_f(p, &mut pm, "search", fx + 22.0, fy + fh / 2.0, 19.0, sub, s, false);
     let tx = fx + 42.0;
-    if st.query.is_empty() {
-        p.text_k(&mut pm, "Search apps", tx * s, (fy + fh / 2.0) * s, 13.5 * s, sub, 0);
-    } else {
-        let tw = p.text_k(&mut pm, &st.query, tx * s, (fy + fh / 2.0) * s, 13.5 * s, text, 0) / s;
-        let _ = tw;
-        let qw = p.width(&st.query, 13.5 * s) / s;
-        // (the caret, blinking; and a × to clear it)
-        if (st.opened.elapsed().as_millis() / 530) % 2 == 0 { Painter::pill(&mut pm, (tx + qw + 2.0) * s, (fy + 11.0) * s, 2.0 * s, (fh - 22.0) * s, 1.0 * s, accent); }
+    // (what's typed arrives letter by letter, the caret gliding after it: typed.rs)
+    let tid = crate::draw::mid("typed-dockpick", 0);
+    let end = p.typed(&mut pm, tid, &st.query, tx * s, (fy + fh / 2.0) * s, 13.5 * s, text, 0) / s;
+    let ha = crate::typed::hint(tid, st.query.is_empty());
+    if ha > 0.01 { p.text_k(&mut pm, "Search apps", tx * s, (fy + fh / 2.0) * s, 13.5 * s, crate::typed::faded(sub, ha), 0); }
+    // (the caret, blinking, and still while it moves; and a × to clear what's typed)
+    if crate::typed::moving() || (st.opened.elapsed().as_millis() / 530) % 2 == 0 { Painter::pill(&mut pm, (end + 2.0 * (1.0 - ha)) * s, (fy + 11.0) * s, 2.0 * s, (fh - 22.0) * s, 1.0 * s, accent); }
+    if !st.query.is_empty() {
         glyph_f(p, &mut pm, "close", fx + fw - 20.0, fy + fh / 2.0, 17.0, sub, s, false);
         hits.push((fx + fw - 38.0, fy, 38.0, fh, Hit::Clear));
     }
-    if st.query.is_empty() && (st.opened.elapsed().as_millis() / 530) % 2 == 0 { Painter::pill(&mut pm, tx * s, (fy + 11.0) * s, 2.0 * s, (fh - 22.0) * s, 1.0 * s, accent); }
 
     // the grid: drawn on a layer of its own, cut to its room
     let list = st.shown(pinned);
