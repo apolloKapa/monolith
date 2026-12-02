@@ -727,6 +727,13 @@ struct LockWin {
 }
 struct LockSurf { output: wl_output::WlOutput, surface: SessionLockSurface, size: (u32, u32), scale: i32, pool: Option<SlotPool>, back: Option<tiny_skia::Pixmap> }
 
+/// a side of a screen that opens a menu when the pointer rests on it (App::edge_sync)
+struct EdgeSensor { name: String, edge: String, page: String, layer: LayerSurface, viewport: Option<WpViewport>, pool: SlotPool }
+
+impl Drop for EdgeSensor {
+    fn drop(&mut self) { if let Some(v) = self.viewport.take() { v.destroy(); } }
+}
+
 /// the screens dimmed a little before the lock (Settings → Lock & idle → Dim first; the shell's
 /// status/Dim.qml): a black pixel stretched over each screen, its opacity gliding
 struct DimSurf { layer: LayerSurface, viewport: Option<WpViewport>, pool: SlotPool, size: (u32, u32), configured: bool }
@@ -851,6 +858,9 @@ struct App {
     dim: Vec<DimSurf>, dim_to: Option<(bool, Instant, f32)>, idle_playing: bool,
     /// a media widget or mini bar shows what's playing (media_feed_sync)
     media_shown: bool,
+    /// Open by hovering the edge: the sensors, the surface the pointer is on, and the menu it opened
+    /// (closed a moment after the pointer leaves it)
+    edge_sensors: Vec<EdgeSensor>, ptr_on: Option<wayland_client::backend::ObjectId>, hover_menu: Option<&'static str>,
     /// Smooth sailing (Settings → Animations; the shell's core/Intro.qml): when it set off (the first
     /// start after logging in) and how long it takes; None: everything as it is
     sail: Option<(Instant, f32)>,
@@ -1225,7 +1235,7 @@ fn main() {
         pace: Default::default(),
         in_frame: false,
         refresh_wait: false,
-        dim: Vec::new(), dim_to: None, idle_playing: false, media_shown: false, warn_over: Default::default(), warn_told: Default::default(), sail: None,
+        dim: Vec::new(), dim_to: None, idle_playing: false, media_shown: false, warn_over: Default::default(), warn_told: Default::default(), sail: None, edge_sensors: Vec::new(), ptr_on: None, hover_menu: None,
         held: Vec::new(), popup_on: None,
         frame_seen: Default::default(),
         moving: None,
@@ -1656,25 +1666,7 @@ fn main() {
                     Ipc::Cc(t) => app.toggle_hub_tab(&out, t),
                     Ipc::AppImages => app.toggle_appimages(&out),
                     Ipc::Wallpapers => app.toggle_picker(&out), Ipc::Settings => { if app.settings_win.as_ref().is_some_and(|w| w.p.closing.is_none()) { app.close_settings(); } else { app.open_settings(&out, ""); } }
-                    Ipc::Page(p) => {
-                        // (the shell's page names: their native places; only one it doesn't know goes to the helper)
-                        let cc = |app: &mut App, t: usize| app.toggle_hub_tab(&out, t);
-                        match p.as_str() {
-                            "search" | "launcher" | "apps" => app.toggle_launcher(&out, launcher::Kind::Apps),
-                            "clipboard" => app.toggle_launcher(&out, launcher::Kind::Clipboard),
-                            "emoji" => app.toggle_launcher(&out, launcher::Kind::Emoji),
-                            "keys" | "cheatsheet" => app.toggle_launcher(&out, launcher::Kind::Keys),
-                            "windows" | "switcher" | "overview" => app.toggle_launcher(&out, launcher::Kind::Windows),
-                            "power" | "session" => app.toggle_launcher(&out, launcher::Kind::Power),
-                            "quick" | "system" | "dashboard" | "sound" | "notifications" => app.toggle_hub(&out),
-                            "gaming" => cc(app, 3), "calendar" | "clock" => cc(app, 4), "network" => cc(app, 5), "media" | "music" => cc(app, 6),
-                            "wellbeing" => cc(app, 7), "tools" | "notes" => cc(app, 8),
-                            "wallpaper" | "wallpapers" => app.toggle_picker(&out),
-                            "capture" => app.start_capture(false, false, false),
-                            "settings" => app.open_settings(&out, ""),
-                            _ => match p.strip_prefix("settings ") { Some(sec) => app.open_settings(&out, sec), None => notify_missing(&p) },
-                        }
-                    }
+                    Ipc::Page(p) => app.open_page(&out, &p),
                     _ => {} }
                 app.by_key = false;
             }
@@ -2373,7 +2365,7 @@ impl App {
         // (Quick access's settings, and its strips as they say: the bar's edge may have moved too)
         let qs = quick::Spec::load();
         if qs != self.quick_spec { self.quick_spec = qs; }
-        if self.ticks >= 2 { self.quick_sync(); }
+        if self.ticks >= 2 { self.quick_sync(); self.edge_sync(); }
         let want = island::on().then(island::Spec::load);
         let was = self.island.is_some();
         self.dock_spec = dock::Spec::load();
@@ -3169,6 +3161,83 @@ impl App {
         s.damage_buffer(0, 0, w, h);
         if progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         if buffer.attach_to(s).is_ok() { o.layer.commit(); }
+    }
+
+    /// a menu by the shell's page name (`monolith msg page …`, an edge hovered): its native place
+    fn open_page(&mut self, out: &wl_output::WlOutput, p: &str) {
+        let cc = |app: &mut App, t: usize| app.toggle_hub_tab(out, t);
+        match p {
+            "search" | "launcher" | "apps" => self.toggle_launcher(out, launcher::Kind::Apps),
+            "clipboard" => self.toggle_launcher(out, launcher::Kind::Clipboard),
+            "emoji" => self.toggle_launcher(out, launcher::Kind::Emoji),
+            "keys" | "cheatsheet" => self.toggle_launcher(out, launcher::Kind::Keys),
+            "windows" | "switcher" | "overview" => self.toggle_launcher(out, launcher::Kind::Windows),
+            "power" | "session" => self.toggle_launcher(out, launcher::Kind::Power),
+            "quick" | "system" | "dashboard" | "sound" | "notifications" => self.toggle_hub(out),
+            "gaming" => cc(self, 3), "calendar" | "clock" => cc(self, 4), "network" => cc(self, 5), "media" | "music" => cc(self, 6),
+            "wellbeing" => cc(self, 7), "tools" | "notes" => cc(self, 8),
+            "wallpaper" | "wallpapers" => self.toggle_picker(out),
+            "capture" => self.start_capture(false, false, false),
+            "settings" => self.open_settings(out, ""),
+            _ => match p.strip_prefix("settings ") { Some(sec) => self.open_settings(out, sec), None => notify_missing(p) },
+        }
+    }
+
+    // ── Open by hovering the edge (Settings → Menus & launcher; the shell's Island EdgeSensor) ──
+
+    /// a menu opened by resting the pointer on its edge: noted, so leaving it closes it
+    fn hover_open(&mut self, out: &wl_output::WlOutput, page: &str) {
+        self.open_page(out, page);
+        self.hover_menu = if self.hub.as_ref().is_some_and(|h| h.p.closing.is_none()) { Some("hub") }
+            else if self.launcher.as_ref().is_some_and(|l| l.p.closing.is_none()) { Some("launcher") }
+            else if self.settings_win.as_ref().is_some_and(|w| w.p.closing.is_none()) { Some("settings") }
+            else { None };
+    }
+    /// the surface of the menu the edge opened (gone, or another one now: None)
+    fn hover_surface(&self) -> Option<wl_surface::WlSurface> {
+        match self.hover_menu? {
+            "hub" => self.hub.as_ref().filter(|h| h.p.closing.is_none()).map(|h| h.p.layer.wl_surface().clone()),
+            "launcher" => self.launcher.as_ref().filter(|l| l.p.closing.is_none()).map(|l| l.p.layer.wl_surface().clone()),
+            _ => self.settings_win.as_ref().filter(|w| w.p.closing.is_none()).map(|w| w.p.layer.wl_surface().clone()),
+        }
+    }
+    /// the pointer left the menu the edge opened: it closes
+    fn hover_close(&mut self) {
+        match self.hover_menu.take() {
+            Some("hub") => self.close_hub(),
+            Some("launcher") => self.close_launcher(),
+            Some(_) => self.close_settings(),
+            None => {}
+        }
+    }
+
+    /// each screen's sensors: a thin strip along the middle of each side (left, right, bottom; not
+    /// the bar's own) that a menu is set to come out of, while that setting is on
+    fn edge_sync(&mut self) {
+        let v = prefs::load();
+        let bar_edge = self.quick_bar_edge();
+        let want: Vec<(String, String, String)> = if v["menus"]["edgeHover"].as_bool() == Some(true) {
+            self.bars.iter().flat_map(|b| ["left", "right", "bottom"].into_iter().filter(|e| *e != bar_edge).filter_map(|e| {
+                pages::MENUS.iter().find(|m| menu_where(&v, m.0).0 == e).map(|m| (b.name.clone(), e.to_string(), m.0.to_string()))
+            }).collect::<Vec<_>>()).collect()
+        } else { Vec::new() };
+        let have: Vec<(String, String, String)> = self.edge_sensors.iter().map(|s| (s.name.clone(), s.edge.clone(), s.page.clone())).collect();
+        if want == have { return; }
+        self.edge_sensors.clear();
+        for (name, edge, page) in want {
+            let Some(b) = self.bars.iter().find(|b| b.name == name) else { continue };
+            let len = ((if edge == "bottom" { b.wall.size.0 } else { b.wall.size.1 }) as f32 * 0.4).round().max(40.0) as u32;
+            let s = self.compositor.create_surface(&self.qh);
+            let layer = self.layer_shell.create_layer_surface(&self.qh, s, Layer::Top, Some("monolith-native-edge-hover"), Some(&b.output));
+            match edge.as_str() { "left" => layer.set_anchor(Anchor::LEFT), "right" => layer.set_anchor(Anchor::RIGHT), _ => layer.set_anchor(Anchor::BOTTOM) }
+            if edge == "bottom" { layer.set_size(len, 3); } else { layer.set_size(3, len); }
+            layer.set_exclusive_zone(-1);
+            layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+            let viewport = self.viewporter.get().ok().map(|v| v.get_viewport(layer.wl_surface(), &self.qh, ()));
+            layer.commit();
+            let Ok(pool) = SlotPool::new(64, &self.shm) else { continue };
+            self.edge_sensors.push(EdgeSensor { name, edge, page, layer, viewport, pool });
+        }
     }
 
     /// a shadow under `parent` (a subsurface below it, clicks going through; drawn by shadow::frame)
@@ -4136,7 +4205,7 @@ impl App {
         if self.ticks == 1 { crate::secure::private_dir(std::path::Path::new(&format!("{}/.local/state/monolith", std::env::var("HOME").unwrap_or_default()))); }
         // (it was locked when the shell went away: locked again before anything else)
         if self.ticks == 1 && lock_marker().exists() && self.lock.is_none() { self.lock_now(); }
-        if self.ticks == 2 { self.quick_sync(); }
+        if self.ticks == 2 { self.quick_sync(); self.edge_sync(); }
         // (Quick access's timer and usage: their numbers move every second)
         for qi in 0..self.quick.len() {
             let live = self.quick[qi].bar.as_ref().filter(|b| b.expanded).and_then(|b| self.quick_spec.tools.get(b.tool)).is_some_and(|t| t == "timer" || t == "usage");
@@ -8843,6 +8912,17 @@ impl LayerShellHandler for App {
         if let Some(w) = self.shot_prev.as_mut().filter(|w| &w.layer == layer) { w.configured = true; self.draw_shot(); return; }
         if let Some(a) = self.ws_anims.iter_mut().find(|a| &a.layer == layer) { a.size = c.new_size; a.configured = true; self.draw_ws(); return; }
         if let Some(sf) = self.bye.as_mut().and_then(|b| b.surfs.iter_mut().find(|sf| &sf.layer == layer)) { sf.size = c.new_size; sf.configured = true; self.draw_goodbye(); return; }
+        if let Some(es) = self.edge_sensors.iter_mut().find(|e| &e.layer == layer) {
+            // (nothing to see: a clear pixel stretched over it, so it's there to rest the pointer on)
+            if let Ok((buffer, canvas)) = es.pool.create_buffer(1, 1, 4, wl_shm::Format::Argb8888) {
+                canvas[..4].fill(0);
+                if let Some(v) = &es.viewport { v.set_destination(c.new_size.0.max(1) as i32, c.new_size.1.max(1) as i32); }
+                let _ = buffer.attach_to(es.layer.wl_surface());
+                es.layer.wl_surface().damage_buffer(0, 0, 1, 1);
+                es.layer.commit();
+            }
+            return;
+        }
         if let Some(d) = self.dim.iter_mut().find(|d| &d.layer == layer) { d.size = c.new_size; d.configured = true; self.dim_tick(); return; }
         if let Some(we) = &mut self.widedit {
             if let Some(sf) = we.surfs.iter_mut().find(|sf| &sf.layer == layer) { sf.size = c.new_size; sf.configured = true; sf.dirty = true; self.draw_widedit(); return; }
@@ -8996,6 +9076,35 @@ impl PointerHandler for App {
             };
             // (a scroll shows at once: no fade trailing behind the wheel)
             if matches!(e.kind, PointerEventKind::Axis { .. }) { self.snap_at = Instant::now(); }
+            // (Open by hovering the edge: what the pointer is on; resting on a sensor opens its menu a
+            // moment later, leaving the menu it opened closes it a moment later)
+            match e.kind {
+                PointerEventKind::Enter { .. } => {
+                    self.ptr_on = Some(id.clone());
+                    if let Some(es) = self.edge_sensors.iter().find(|s| s.layer.wl_surface().id() == id) {
+                        let (sid, page, name) = (id.clone(), es.page.clone(), es.name.clone());
+                        let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(160)), move |_, _, app: &mut App| {
+                            // (one it opened before, closed some other way since: forgotten)
+                            if app.hover_surface().is_none() { app.hover_menu = None; }
+                            if app.ptr_on.as_ref() == Some(&sid) && app.hover_menu.is_none() {
+                                if let Some(out) = app.bars.iter().find(|b| b.name == name).map(|b| b.output.clone()) { app.hover_open(&out, &page); }
+                            }
+                            TimeoutAction::Drop
+                        });
+                    }
+                }
+                PointerEventKind::Leave { .. } => {
+                    if self.ptr_on.as_ref() == Some(&id) { self.ptr_on = None; }
+                    if self.hover_menu.is_some() && self.hover_surface().is_some_and(|s| s.id() == id) {
+                        let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(600)), move |_, _, app: &mut App| {
+                            let on = app.hover_surface().is_some_and(|s| app.ptr_on.as_ref() == Some(&s.id()));
+                            if !on { app.hover_close(); }
+                            TimeoutAction::Drop
+                        });
+                    }
+                }
+                _ => {}
+            }
             // (the pointer gone from the launcher: nothing under it lit any more)
             if matches!(e.kind, PointerEventKind::Leave { .. }) {
                 if let Some(l) = self.launcher.as_mut().filter(|l| l.p.layer.wl_surface().id() == id) { l.ptr = None; if l.hover.take().is_some() { self.draw_launcher(); } }
