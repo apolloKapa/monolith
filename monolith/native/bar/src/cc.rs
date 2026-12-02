@@ -213,7 +213,7 @@ fn page_in(pm: &mut PixmapMut, bg: &[u8], top: f32, s: f32, k: f32) {
 pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progress: f32, v: &View) -> Vec<(f32, f32, f32, f32, Hit)> {
     canvas.fill(0);
     // (the Fluid style: its cards, tiles and buttons bubbles)
-    let _bubbly = crate::draw::bubbly();
+    let _bubbly = crate::draw::bubbly_for(p.colors.accent);
     crate::finish::glass_canvas(w, h);
     let (pg_k, pg_moving) = page_k(v);
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
@@ -239,13 +239,18 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     crate::finish::panel(pm, s, (dy + 1.0) * s, (wf - 2.0) * s, (hf - dy - 2.0) * s, 15.0 * s, s, accent);
     crate::finish::glass_pane(pm, s, (dy + 1.0) * s, (wf - 2.0) * s, (hf - dy - 2.0) * s, 15.0 * s);
     crate::finish::lava(pm, s, (dy + 1.0) * s, (wf - 2.0) * s, (hf - dy - 2.0) * s, accent, crate::draw::clock_s());
+    crate::finish::waves(pm, s, (dy + 1.0) * s, (wf - 2.0) * s, (hf - dy - 2.0) * s, accent, crate::draw::clock_s(), 1.0);
     let y0 = dy;
     // the header: the page's icon on the accent, its name
     let gaming_page = v.tab == 3;
     let (pic, name) = match v.tab { 3 => ("sports_esports", "Gaming"), 4 => ("calendar_month", "Calendar"), 5 => ("wifi", "Network"), 6 => ("music_note", "Media"), 7 => ("self_improvement", "Wellbeing"), 8 => ("handyman", "Tools"), _ => ("page_info", "Control center") };
-    Painter::pill(pm, 19.0 * s, (y0 + 19.0) * s, 32.0 * s, 32.0 * s, 8.0 * s, accent);
-    glyph_f(p, pm, pic, 35.0, y0 + 35.0, 20.0, on_accent, s, true);
-    p.text_k(pm, name, 57.0 * s, (y0 + 35.0) * s, 18.0 * s, text, 0);
+    // (the Fluid style's Controls page is laid out as its concept: controls_fluid draws all of it)
+    let fluid_controls = crate::draw::look().blobs && v.tab == 0;
+    if !fluid_controls {
+        Painter::pill(pm, 19.0 * s, (y0 + 19.0) * s, 32.0 * s, 32.0 * s, 8.0 * s, accent);
+        glyph_f(p, pm, pic, 35.0, y0 + 35.0, 20.0, on_accent, s, true);
+        p.text_k(pm, name, 57.0 * s, (y0 + 35.0) * s, 18.0 * s, text, 0);
+    }
     // (the other menus' pages come in the same way: over the panel and its title as they are without them)
     let head_bg = if pg_moving && v.tab >= 5 { pm.data_mut().to_vec() } else { Vec::new() };
     if v.tab == 8 {
@@ -319,6 +324,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     }
     // you: your picture, a hello, the date and how long it's been up
     let ny = y0 + NAV_Y;
+    if !fluid_controls {
     let (ax, ay) = (PAD + 4.0, ny + 4.0);
     match v.avatar {
         Some(a) => {
@@ -335,13 +341,15 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     p.text_k(pm, &format!("{hello}, {}", v.user), (ax + 44.0 + 12.0) * s, (ny + 17.5) * s, 16.0 * s, text, 5);
     let line2 = if v.uptime.is_empty() { v.date.to_string() } else { format!("{}  ·  up {}", v.date, v.uptime) };
     p.text_k(pm, &line2, (ax + 44.0 + 12.0) * s, (ny + 37.0) * s, 12.0 * s, sub, 0);
+    }
     // the tabs
     let (tx, ty, tw, th) = (PAD + PAGE_W - 580.0, ny + 4.0, 580.0, 44.0);
-    Painter::pill(pm, tx * s, ty * s, tw * s, th * s, 10.0 * s, container);
+    if !fluid_controls { Painter::pill(pm, tx * s, ty * s, tw * s, th * s, 10.0 * s, container); }
     let seg = (tw - 8.0) / 4.0;
     use crate::draw::{lerp, mid as id, OUT_BACK, OUT_CUBIC, SPRING, STANDARD};
     let mo = &mut *v.motion.borrow_mut();
     if pg_moving { mo.moving = true; }
+    if !fluid_controls {
     // (the picked tab's tile glides to where you pick, ui/IconTabs.qml)
     let gx = mo.to(id("cctab", 0), seg * v.tab.min(3) as f32, 380.0, STANDARD);
     Painter::pill(pm, (tx + 4.0 + gx) * s, (ty + 4.0) * s, seg * s, (th - 8.0) * s, 10.0 * s, selected);
@@ -357,6 +365,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         glyph_f(p, pm, ic, cx + 9.0, mid, 18.0, text, s, on);
         p.text_k(pm, label, (cx + 24.0) * s, mid * s, 13.0 * s, text, k);
         hits.push((tx + 4.0 + seg * i as f32, ty + 4.0, seg, th - 8.0, Hit::Tab(i)));
+    }
     }
     // the other tabs (the page: coming in over the panel as it is without it)
     let bg = if pg_moving { pm.data_mut().to_vec() } else { Vec::new() };
@@ -395,6 +404,15 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     // bubble grows a little, goes from round to a squircle in the accent as it goes on; the dot
     // by it stretches)
     let tint = |c: Color, ink: Color, k: f32| lerp(c, Color::from_rgba(ink.red(), ink.green(), ink.blue(), 1.0).unwrap_or(ink), k);
+    if fluid_controls {
+        controls_fluid(p, pm, v, s, y0, &tiles, mo, &mut hits);
+        page_in(pm, &bg, y0, s, pg_k);
+        if progress < 0.999 {
+            let k = (progress.clamp(0.0, 1.0) * 255.0) as u32;
+            for b in pm.data_mut().iter_mut() { *b = (*b as u32 * k / 255) as u8; }
+        }
+        return hits;
+    }
     // (the Fluid style: the rows staggered, each a little further left, as its concept; the tiles a
     // touch narrower to make the room)
     let fluid = crate::draw::look().blobs;
@@ -529,6 +547,153 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         for b in pm.data_mut().iter_mut() { *b = (*b as u32 * k / 255) as u8; }
     }
     hits
+}
+
+/// the Controls page in the Fluid style, as its concept: a big hello at the top left with the
+/// tabs in a column under it, the nine tiles as pebbles in three rows that step to the left (the
+/// one that's on a little bigger, in the accent), what's playing in a blob under them, the levels
+/// in one beside it and the power buttons as round ones along the bottom right
+#[allow(clippy::too_many_arguments)]
+fn controls_fluid(p: &mut Painter, pm: &mut PixmapMut, v: &View, s: f32, y0: f32, tiles: &[(&str, &str, String, bool); 9], mo: &mut crate::draw::Motion, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) {
+    use crate::draw::{blob, lerp, mid as id, OUT_CUBIC, STANDARD};
+    let d = v.data;
+    let (text, accent) = (p.colors.text, p.colors.accent);
+    let sub = p.colors.m("on_surface_variant", (160, 160, 160), 1.0);
+    let faint = alpha(text, 0.45);
+    let high = p.colors.m("surface_container_high", (26, 26, 26), 1.0);
+    let container = p.colors.m("surface_container", (5, 5, 5), 1.0);
+    let control = p.colors.m("surface_container_highest", (42, 42, 42), 1.0);
+    let on_accent = p.colors.m("on_primary", (0, 0, 0), 1.0);
+    let danger = p.colors.m("error", (255, 180, 171), 1.0);
+    let on_error = p.colors.m("on_error", (255, 255, 255), 1.0);
+    let tint = |c: Color, ink: Color, k: f32| lerp(c, Color::from_rgba(ink.red(), ink.green(), ink.blue(), 1.0).unwrap_or(ink), k);
+    // the hello, big, on two lines (smaller if your name is long: the tiles start at 372)
+    let hr = crate::stats::clock_parts().0 .0;
+    let hello = if hr < 5 { "Good night," } else if hr < 12 { "Good morning," } else if hr < 18 { "Good afternoon," } else { "Good evening," };
+    let widest = p.width_k(hello, 30.0 * s, 3).max(p.width_k(v.user, 30.0 * s, 3)) / s;
+    let px = (30.0 * (316.0 / widest.max(1.0)).min(1.0)).max(16.0);
+    p.text_k(pm, hello, 44.0 * s, (y0 + 72.0) * s, px * s, text, 3);
+    p.text_k(pm, v.user, 44.0 * s, (y0 + 72.0 + px * 1.3) * s, px * s, text, 3);
+    let line2 = if v.uptime.is_empty() { v.date.to_string() } else { format!("{}  ·  up {}", v.date, v.uptime) };
+    p.text_k(pm, &line2, 44.0 * s, (y0 + 72.0 + px * 1.3 + px * 0.6 + 16.0) * s, 11.5 * s, sub, 0);
+    // the tabs, in a column
+    let (tx, ty, tw, row) = (40.0, y0 + 200.0, 150.0, 44.0);
+    blob(pm, tx * s, ty * s, tw * s, (4.0 * row + 12.0) * s, 28.0 * s, container);
+    let gy = mo.to(id("cctabv", 0), row * v.tab.min(3) as f32, 380.0, STANDARD);
+    Painter::pill(pm, (tx + 6.0) * s, (ty + 6.0 + gy) * s, (tw - 12.0) * s, row * s, 22.0 * s, accent);
+    for (i, label) in ["Controls", "Overview", "Monitor", "Gaming"].iter().enumerate() {
+        let on = i == v.tab;
+        let (rx, ry) = (tx + 6.0, ty + 6.0 + row * i as f32);
+        let hk = mo.to(id("cctabh", i), (v.hover == Some(Hit::Tab(i)) && !on) as u8 as f32, 150.0, OUT_CUBIC);
+        if hk > 0.003 { Painter::pill(pm, rx * s, ry * s, (tw - 12.0) * s, row * s, 22.0 * s, alpha(text, 0.08 * hk)); }
+        p.text_k(pm, label, (rx + 20.0) * s, (ry + row / 2.0) * s, 13.0 * s, if on { on_accent } else { text }, if on { 5 } else { 0 });
+        hits.push((rx, ry, tw - 12.0, row, Hit::Tab(i)));
+    }
+    // the tiles: three rows, each starting further left
+    let (tw_, th_, gap) = (146.0f32, 88.0f32, 14.0f32);
+    for (i, (_ic, title, status, on)) in tiles.iter().enumerate() {
+        let (c, r) = (i % 3, i / 3);
+        let (x, y) = ([372.0, 324.0, 276.0][r.min(2)] + c as f32 * (tw_ + gap), y0 + 50.0 + r as f32 * (th_ + 13.0));
+        let hk = mo.to(id("tileh", i), (v.hover == Some(Hit::Tile(i))) as u8 as f32, 150.0, OUT_CUBIC);
+        let dk = mo.to(id("tiled", i), (v.pressed == Some(Hit::Tile(i))) as u8 as f32, 160.0, OUT_CUBIC);
+        let ok = mo.to(id("tileo", i), *on as u8 as f32, 240.0, OUT_CUBIC);
+        // (on: a little bigger; held: it gives)
+        let (kw, kh) = ((1.0 + 0.05 * ok) * (1.0 - 0.05 * dk), (1.0 + 0.05 * ok) * (1.0 - 0.05 * dk));
+        let (bw, bh) = (tw_ * kw, th_ * kh);
+        let (bx, by) = (x + (tw_ - bw) / 2.0, y + (th_ - bh) / 2.0);
+        let ink = lerp(text, on_accent, ok);
+        blob(pm, bx * s, by * s, bw * s, bh * s, bh * 0.46 * s, tint(lerp(high, accent, ok), ink, 0.08 * hk + 0.04 * dk));
+        centered(p, pm, title, x + tw_ / 2.0, y + th_ / 2.0 - 8.0, 12.5, ink, 5, s);
+        let st = if status.is_empty() { if *on { "On" } else { "Off" } } else { status.as_str() };
+        centered(p, pm, st, x + tw_ / 2.0, y + th_ / 2.0 + 10.0, 10.5, lerp(sub, alpha(on_accent, 0.75), ok), 0, s);
+        hits.push((x, y, tw_, th_, Hit::Tile(i)));
+    }
+    // what's playing
+    let (mx, my, mw, mh) = (236.0, y0 + 362.0, 400.0, 240.0);
+    blob(pm, mx * s, my * s, mw * s, mh * s, 58.0 * s, container);
+    let playing = d.media.as_ref();
+    let mid_x = mx + mw / 2.0;
+    let fit = |p: &mut Painter, t: &str, px: f32, k: u8, room: f32| -> String {
+        let mut t = t.to_string();
+        if p.width_k(&t, px * s, k) / s <= room { return t; }
+        while p.width_k(&format!("{t}…"), px * s, k) / s > room && t.chars().count() > 1 { t.pop(); }
+        format!("{t}…")
+    };
+    match playing {
+        Some(m) => {
+            let title = fit(p, &format!("“{}”", if m.1.is_empty() { "Unknown" } else { m.1.as_str() }), 15.0, 5, mw - 90.0);
+            let artist = fit(p, &m.2, 12.0, 0, mw - 110.0);
+            centered(p, pm, &title, mid_x, my + 70.0, 15.0, text, 5, s);
+            centered(p, pm, &artist, mid_x, my + 94.0, 12.0, sub, 0, s);
+        }
+        None => {
+            glyph(p, pm, "music_off", mid_x, my + 52.0, 30.0, faint, s);
+            centered(p, pm, "Nothing playing", mid_x, my + 88.0, 15.0, text, 5, s);
+            centered(p, pm, "Play something and it shows up here", mid_x, my + 110.0, 11.5, sub, 0, s);
+        }
+    }
+    let has = playing.is_some();
+    let by_ = my + mh - 68.0;
+    let mut bx = mid_x - (48.0 + 60.0 + 48.0 + 40.0 + 3.0 * 12.0) / 2.0;
+    for (n, (ic, bw, hit, lead, enabled)) in [("skip_previous", 48.0f32, Hit::Prev, false, has), (if playing.is_some_and(|m| m.0) { "pause" } else { "play_arrow" }, 60.0, Hit::Play, true, has),
+                                               ("skip_next", 48.0, Hit::Next, false, has), ("open_in_full", 40.0, Hit::Expand, false, true)].into_iter().enumerate() {
+        let a = if enabled { 1.0 } else { 0.4 };
+        let hk = mo.to(id("ccmb", n), (v.hover == Some(hit) && enabled) as u8 as f32, 150.0, OUT_CUBIC);
+        let dk = mo.to(id("ccmd", n), (v.pressed == Some(hit) && enabled) as u8 as f32, 160.0, OUT_CUBIC);
+        let body = tint(if lead { accent } else { high }, if lead { on_accent } else { text }, 0.08 * hk + 0.04 * dk);
+        let d_ = bw * (1.0 - 0.07 * dk);
+        Painter::pill(pm, (bx + (bw - d_) / 2.0) * s, (by_ - d_ / 2.0) * s, d_ * s, d_ * s, d_ / 2.0 * s, alpha(body, a));
+        glyph_f(p, pm, ic, bx + bw / 2.0, by_, if lead { 26.0 } else { 20.0 }, alpha(if lead { on_accent } else { text }, a), s, lead);
+        if enabled { hits.push((bx, by_ - bw / 2.0, bw, bw, hit)); }
+        bx += bw + 12.0;
+    }
+    // the levels
+    let (lx, ly, lw, lh) = (660.0, y0 + 362.0, 376.0, 144.0);
+    blob(pm, lx * s, ly * s, lw * s, lh * s, 46.0 * s, container);
+    let vol = match v.drag { Some((0, x)) => x, _ => d.volume.min(1.0) };
+    let mic = match v.drag { Some((1, x)) => x, _ => d.mic.min(1.0) };
+    let bri = match v.drag { Some((2, x)) => x, _ => v.brightness };
+    let levels = [("Volume", if d.muted { "volume_off" } else { "volume_up" }, vol, d.muted),
+                  ("Microphone", if d.mic_muted { "mic_off" } else { "mic" }, mic, d.mic_muted),
+                  ("Brightness", "light_mode", bri, false)];
+    for (i, (name, ic, val, muted)) in levels.iter().enumerate() {
+        let mid = ly + 32.0 + i as f32 * 40.0;
+        glyph_f(p, pm, ic, lx + 34.0, mid, 17.0, if *muted { faint } else { text }, s, true);
+        p.text_k(pm, name, (lx + 52.0) * s, mid * s, 11.5 * s, sub, 0);
+        let (sx, sw) = (lx + 142.0, lw - 142.0 - 62.0);
+        wavy(pm, sx, mid, sw, *val, s, if *muted { faint } else { accent }, control);
+        let pct = format!("{}%", (val * 100.0).round());
+        let pw = p.width_k(&pct, 11.0 * s, 0) / s;
+        p.text_k(pm, &pct, (lx + lw - 24.0 - pw) * s, mid * s, 11.0 * s, sub, 0);
+        hits.push((lx + 16.0, mid - 18.0, 36.0, 36.0, Hit::LevelIcon(i)));
+        hits.push((sx, mid - 18.0, sw, 36.0, Hit::Level(i)));
+    }
+    // the power buttons, round (sleep, log out, restart and off are held)
+    let (py, ph) = (y0 + 522.0, 66.0);
+    let pw = (lw - 4.0 * 8.0) / 5.0;
+    for (i, label) in ["Lock", "Sleep", "Log out", "Restart", "Off"].iter().enumerate() {
+        let x = lx + i as f32 * (pw + 8.0);
+        let hk = mo.to(id("ccpw", i), (v.hover == Some(Hit::Power(i))) as u8 as f32, 150.0, OUT_CUBIC);
+        let dk = mo.to(id("ccpd", i), (v.pressed == Some(Hit::Power(i))) as u8 as f32, 160.0, OUT_CUBIC);
+        // (Off in the accent, as the concept has it)
+        let (body, ink) = if i == 4 { (tint(accent, on_accent, 0.08 * hk + 0.04 * dk), on_accent) } else { (tint(high, text, 0.08 * hk + 0.04 * dk), text) };
+        let sc = 1.0 - 0.06 * dk;
+        let (fx, fy, fw, fh) = (x + pw * (1.0 - sc) / 2.0, py + ph * (1.0 - sc) / 2.0, pw * sc, ph * sc);
+        blob(pm, fx * s, fy * s, fw * s, fh * s, fh * 0.47 * s, body);
+        let level = v.hold.filter(|h| h.0 == i).map_or(0.0, |h| h.1);
+        let say = if i > 0 && (level > 0.0 || v.hint == Some(i)) && level < 1.0 { "Hold…" } else { label };
+        centered(p, pm, say, x + pw / 2.0, py + ph / 2.0, 11.0, ink, 5, s);
+        // (held: the error colour sweeping across, its word in its ink over it)
+        if level > 0.0 {
+            if let Some(mut layer) = tiny_skia::Pixmap::new(pm.width(), pm.height()) {
+                let mut lm = layer.as_mut();
+                blob(&mut lm, fx * s, fy * s, fw * s, fh * s, fh * 0.47 * s, danger);
+                centered(p, &mut lm, say, x + pw / 2.0, py + ph / 2.0, 11.0, on_error, 5, s);
+                crate::draw::blit_clip(pm, &layer, (fx - 6.0) * s, (fy - 6.0) * s, ((fw + 12.0) * level).max(0.5) * s, (fh + 16.0) * s);
+            }
+        }
+        hits.push((x, py, pw, ph, Hit::Power(i)));
+    }
 }
 
 /// how long the computer has been up ("5 h 18 min")

@@ -357,7 +357,7 @@ impl Painter {
         if !(w > 0.0 && h > 0.0) { return; }
         // (the Fluid style: a card's edge is a bubble, its inside is cut as the same bubble; a plain
         // box cut out of a bubble left its outline in dashes)
-        if bubbles_here(pm, x, y, w, h, r) { bubble_as(pm, x, y, w, h, r, Color::BLACK, true); return; }
+        if bubbles_here(pm, x, y, w, h, r) { blob_draw(pm, x, y, w, h, (r * 1.5).min(w.min(h) * 0.46), Color::BLACK, true); return; }
         let lk = look();
         let r = corner(r.max(0.0).min(w / 2.0).min(h / 2.0), w, h, &lk);
         let (cw, ch) = (pm.width() as i32, pm.height() as i32);
@@ -407,7 +407,7 @@ impl Painter {
         if GLASSY.with(|b| b.get()) && w >= pm.width() as f32 - 8.0 && h >= pm.height() as f32 - 40.0 && crate::finish::glass_live() { return; }
         // (the Fluid style's bubbles: cards, tiles and buttons on a menu's page, not its own box (at
         // the canvas's edge), nor lines, tracks and dots (under 36 px across))
-        if bubbles_here(pm, x, y, w, h, r) { bubble(pm, x, y, w, h, r, col); return; }
+        if bubbles_here(pm, x, y, w, h, r) { blob_draw(pm, x, y, w, h, (r * 1.5).min(w.min(h) * 0.46), col, false); return; }
         // (Liquid glass: cards and tiles (not the menu's own box, nor small things) get the glass's
         // lit rim over their fill)
         // (not the menu's own box, which reaches the canvas's edges; a row half scrolled out is one)
@@ -649,81 +649,224 @@ fn bubbles_here(pm: &PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32) -> bool 
     // (sized and placed as the edge would be: an inside a px or two in is measured out to it)
     let (ex, ey, ew, eh) = (x.floor() - 1.0, y.floor() - 1.0, w + 2.0, h + 2.0);
     let (cw, ch) = (pm.width() as f32, pm.height() as f32);
-    ew >= 72.0 && eh >= 72.0 && ew.max(eh) < 12.0 * ew.min(eh) && ex > 3.0 && ey > 3.0 && ex + ew < cw - 3.0 && ey + eh < ch - 3.0
+    ew >= 72.0 && eh >= 56.0 && ew.max(eh) < 12.0 * ew.min(eh) && ex > 3.0 && ey > 3.0 && ex + ew < cw - 3.0 && ey + eh < ch - 3.0
 }
 
 thread_local! { static BUBBLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; static GLASSY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 /// while it's held, boxes drawn are bubbles (the Fluid style's cards, tiles and buttons: Painter::pill)
 pub struct Bubbly(bool, bool);
-impl Drop for Bubbly { fn drop(&mut self) { BUBBLY.with(|b| b.set(self.0)); GLASSY.with(|b| b.set(self.1)); } }
+impl Drop for Bubbly { fn drop(&mut self) { BUBBLY.with(|b| b.set(self.0)); GLASSY.with(|b| b.set(self.1)); BLOB_SCROLLS.with(|b| b.set(false)); LAST_BLOB.with(|l| l.set(None)); } }
 /// the Fluid style's bubbles on for what's drawn until the returned value goes (a menu's page)
+/// the same, with the accent for the blobs' inner light
+pub fn bubbly_for(accent: Color) -> Bubbly { BLOB_ACCENT.with(|c| c.set(accent)); LAST_BLOB.with(|l| l.set(None)); bubbly() }
 pub fn bubbly() -> Bubbly { let lk = look(); let was = BUBBLY.with(|b| b.replace(lk.blobs)); let wg = GLASSY.with(|b| b.replace(lk.liquid)); Bubbly(was, wg) }
 
-/// a soft bubble filling the box (px): a rounded shape whose edge swells and dips a little, its own
-/// for where it sits, slowly wobbling (`clock_s`)
-fn bubble(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color) { bubble_as(pm, x, y, w, h, r, col, false) }
+thread_local! {
+    /// the last blob drawn: its box, seed and corners (an outline and its inside a px in are one shape)
+    static LAST_BLOB: std::cell::Cell<Option<([f32; 4], f32, [f32; 4])>> = const { std::cell::Cell::new(None) };
+    /// the page scrolls: blobs keep their shape as they go up and down (it goes by their column and
+    /// size, not their row)
+    static BLOB_SCROLLS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// the accent, for the wave of light inside a big blob
+    static BLOB_ACCENT: std::cell::Cell<Color> = const { std::cell::Cell::new(Color::WHITE) };
+}
+/// the page drawn now scrolls (see BLOB_SCROLLS); until the Bubbly guard goes
+pub fn blobs_scroll() { BLOB_SCROLLS.with(|b| b.set(true)); }
 
-/// the bubble filled, or (`cut`) what's under it made see-through: the same shape either way
-#[allow(clippy::too_many_arguments)]
-fn bubble_as(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color, cut: bool) {
-    let (hx, hy) = (w / 2.0, h / 2.0);
-    let (mx, my) = (x + hx, y + hy);
-    // (its own wobble, from where its middle is: the same box keeps its shape, held or not)
-    let seed = ((mx / 48.0).floor() * 12.9898 + (my / 48.0).floor() * 78.233).sin() * 43758.547;
-    let ph = |k: f32| (seed * k).fract() * std::f32::consts::TAU;
-    let t = if animations_on() { clock_s() } else { 0.0 };
-    // (round a box with corners as round as its short side allows, then each point pushed out or in
-    // along its edge's normal by a few px of slow ripple: the same depth on a wide card as a tile)
-    // (a little bigger than its box and bulging only outward: what's inside it stays inside)
-    let e = 0.0;
-    let (x, y, w, h) = (x - e, y - e, w + 2.0 * e, h + 2.0 * e);
-    let (hx, hy) = (w / 2.0, h / 2.0);
-    let rr = (hx.min(hy) * 0.96).min(r * 1.6);
-    let amp = (hx.min(hy) * 0.1).min(7.0);
-    let (sx, sy) = ((w - 2.0 * rr).max(0.0), (h - 2.0 * rr).max(0.0));
-    let per = 2.0 * (sx + sy) + std::f32::consts::TAU * rr;
-    let steps = ((per / 3.0) as usize).clamp(48, 400);
+/// a colour lighter (k > 0) or darker (k < 0), as solid as it was
+fn shade(c: Color, k: f32) -> Color {
+    let f = |v: f32| if k >= 0.0 { v + (1.0 - v) * k } else { v * (1.0 + k) };
+    Color::from_rgba(f(c.red()), f(c.green()), f(c.blue()), c.alpha()).unwrap_or(c)
+}
+
+/// a blob's outline in the box (px): a pebble. Each corner its own roundness (`radii`: top left,
+/// top right, bottom right, bottom left), the sides swelling and dipping a little along the way,
+/// all of it inside the box; slowly moving (`t`, seconds)
+fn blob_path(x: f32, y: f32, w: f32, h: f32, radii: [f32; 4], seed: f32, t: f32) -> Option<tiny_skia::Path> {
+    let tau = std::f32::consts::TAU;
+    let ph = |k: f32| (seed * k).sin().abs() * 43.7 % tau;
+    let amp = (w.min(h) * 0.04).clamp(1.0, 4.0);
+    // (the box a swell bigger: the outline runs that much inside it to that much outside, so what's
+    // in the card keeps its room and neighbours a gap apart never meet)
+    let (x, y, w, h) = (x - amp, y - amp, w + 2.0 * amp, h + 2.0 * amp);
+    let [r0, r1, r2, r3] = radii;
+    // (the outline walked: each stretch's points with their outward direction)
+    let mut pts: Vec<(f32, f32, f32, f32, f32)> = Vec::with_capacity(256);
+    let mut len = 0.0f32;
+    let mut edge = |pts: &mut Vec<(f32, f32, f32, f32, f32)>, len: &mut f32, a: (f32, f32), b: (f32, f32), n: (f32, f32)| {
+        let l = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
+        let steps = (l / 3.0).ceil().max(1.0) as usize;
+        for i in 0..steps { let f = i as f32 / steps as f32; pts.push((a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f, n.0, n.1, *len + l * f)); }
+        *len += l;
+    };
+    let arc = |pts: &mut Vec<(f32, f32, f32, f32, f32)>, len: &mut f32, c: (f32, f32), r: f32, a0: f32| {
+        let l = r * std::f32::consts::FRAC_PI_2;
+        let steps = (l / 2.5).ceil().max(4.0) as usize;
+        for i in 0..steps { let f = i as f32 / steps as f32; let a = a0 + f * std::f32::consts::FRAC_PI_2; pts.push((c.0 + a.cos() * r, c.1 + a.sin() * r, a.cos(), a.sin(), *len + l * f)); }
+        *len += l;
+    };
+    let hp = std::f32::consts::FRAC_PI_2;
+    edge(&mut pts, &mut len, (x + r0, y), (x + w - r1, y), (0.0, -1.0));
+    arc(&mut pts, &mut len, (x + w - r1, y + r1), r1, -hp);
+    edge(&mut pts, &mut len, (x + w, y + r1), (x + w, y + h - r2), (1.0, 0.0));
+    arc(&mut pts, &mut len, (x + w - r2, y + h - r2), r2, 0.0);
+    edge(&mut pts, &mut len, (x + w - r2, y + h), (x + r3, y + h), (0.0, 1.0));
+    arc(&mut pts, &mut len, (x + r3, y + h - r3), r3, hp);
+    edge(&mut pts, &mut len, (x, y + h - r3), (x, y + r0), (-1.0, 0.0));
+    arc(&mut pts, &mut len, (x + r0, y + r0), r0, 2.0 * hp);
+    if len <= 0.0 { return None; }
     let mut pb = tiny_skia::PathBuilder::new();
-    let half_pi = std::f32::consts::FRAC_PI_2;
-    for i in 0..steps {
-        let u = i as f32 / steps as f32;
-        let mut d = u * per;
-        // (walk the outline: top edge, top-right corner, right edge… each with its outward normal)
-        let segs = [(sx, 0.0f32), (rr * half_pi, 1.0), (sy, 0.0), (rr * half_pi, 1.0), (sx, 0.0), (rr * half_pi, 1.0), (sy, 0.0), (rr * half_pi, 1.0)];
-        let (mut px, mut py, mut nx, mut ny) = (0.0, 0.0, 0.0, -1.0);
-        for (k, (len, arc)) in segs.iter().enumerate() {
-            if d <= *len || k == 7 {
-                let f = if *len > 0.0 { (d / len).min(1.0) } else { 0.0 };
-                let (l, t, r_, b) = (x + rr, y + rr, x + w - rr, y + h - rr);
-                if *arc == 0.0 {
-                    (px, py, nx, ny) = match k { 0 => (l + f * sx, y, 0.0, -1.0), 2 => (x + w, t + f * sy, 1.0, 0.0), 4 => (r_ - f * sx, y + h, 0.0, 1.0), _ => (x, b - f * sy, -1.0, 0.0) };
-                } else {
-                    let (cx, cy, a0) = match k { 1 => (r_, t, -half_pi), 3 => (r_, b, 0.0), 5 => (l, b, half_pi), _ => (l, t, std::f32::consts::PI) };
-                    let a = a0 + f * half_pi;
-                    (nx, ny) = (a.cos(), a.sin());
-                    (px, py) = (cx + nx * rr, cy + ny * rr);
-                }
-                break;
-            }
-            d -= len;
-        }
-        let th = u * std::f32::consts::TAU;
-        let k = 0.6 * (2.0 * th + ph(1.3) + t * 0.5).sin() + 0.3 * (3.0 * th + ph(2.7) - t * 0.37).sin() + 0.1 * (4.0 * th + ph(4.1) + t * 0.6).sin();
-        // (mostly sideways: rows of them stay apart)
-        // (as much in as out, a few px at most: neighbours a gap apart never meet)
-        let off = amp * k * 0.5 * (0.25 + 0.75 * nx.abs());
+    for (i, (px, py, nx, ny, at)) in pts.iter().enumerate() {
+        let th = at / len * tau;
+        let k = 0.55 * (2.0 * th + ph(1.3) + t * 0.5).sin() + 0.3 * (3.0 * th + ph(2.7) - t * 0.37).sin() + 0.15 * (4.0 * th + ph(4.1) + t * 0.6).sin();
+        // (inward only, twice the swell at most: never past the box)
+        let off = amp * (k - 1.0);
         let (qx, qy) = (px + nx * off, py + ny * off);
         if i == 0 { pb.move_to(qx, qy); } else { pb.line_to(qx, qy); }
     }
     pb.close();
-    if let Some(path) = pb.finish() {
-        let mut paint = tiny_skia::Paint::default();
-        paint.set_color(col);
-        paint.anti_alias = true;
-        if cut { paint.set_color(Color::BLACK); paint.blend_mode = tiny_skia::BlendMode::Clear; }
-        pm.fill_path(&path, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
+    pb.finish()
+}
+
+/// a blob filling the box (px), base corner `r`: the Fluid style's cards, tiles and buttons. A
+/// solid colour is a glossy pebble (a soft shadow under it, lighter at the top, a rim of light, a
+/// wave of the accent inside a big one); a see-through one (the pointer's light over a tile) only
+/// its shape; `cut`: what's under it made see-through instead
+pub fn blob(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color) { blob_draw(pm, x, y, w, h, r, col, false) }
+
+#[allow(clippy::too_many_arguments)]
+fn blob_draw(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color, cut: bool) {
+    if !(w > 4.0 && h > 4.0) { return; }
+    let (hx, hy) = (w / 2.0, h / 2.0);
+    let t = if animations_on() { clock_s() } else { 0.0 };
+    // (the inside of the blob just drawn, a px or so in: the same shape, that much smaller)
+    let last = LAST_BLOB.with(|l| l.get()).and_then(|(b, sd, rr)| {
+        let (dl, dt, dr, db) = (x - b[0], y - b[1], b[0] + b[2] - (x + w), b[1] + b[3] - (y + h));
+        let d = dl.max(0.0);
+        ([dl, dt, dr, db].iter().all(|v| *v > -0.05 && *v <= 3.05) && (dl - dt).abs() < 0.6 && (dl - dr).abs() < 0.6 && (dl - db).abs() < 0.6).then(|| (sd, rr.map(|v| (v - d).max(1.0)), d > 0.05))
+    });
+    let (seed, radii, inner) = match last {
+        Some(v) => v,
+        None => {
+            let (mx, my) = (x + hx, y + hy);
+            let seed = if BLOB_SCROLLS.with(|b| b.get()) { (mx / 16.0).floor() * 12.9898 + (w / 8.0).round() * 4.1414 + (h / 8.0).round() * 7.233 }
+                else { (mx / 16.0).floor() * 12.9898 + (my / 16.0).floor() * 78.233 };
+            let unit = |k: f32| ((seed * k).sin() * 43758.547).fract().abs();
+            let lim = hx.min(hy) * 0.98;
+            // (the top left the least round: titles and their icons sit there)
+            let f = [0.74 + 0.24 * unit(1.7), 0.9 + 0.45 * unit(2.9), 0.85 + 0.5 * unit(4.3), 0.9 + 0.45 * unit(5.9)];
+            let radii: [f32; 4] = std::array::from_fn(|i| (r * (f[i] + 0.06 * (t * (0.31 + 0.07 * i as f32) + unit(7.1 + i as f32) * 6.283).sin())).min(lim).max(2.0));
+            LAST_BLOB.with(|l| l.set(Some(([x, y, w, h], seed, radii))));
+            (seed, radii, false)
+        }
+    };
+    // Its coverage worked out once by the path filler (a mask its own size), then laid by hand:
+    // gradients, the rim and the shadow through tiny-skia's pipeline cost half a ms a blob
+    let amp = (w.min(h) * 0.04).clamp(1.0, 4.0);
+    let glossy = !cut && col.alpha() >= 0.9;
+    let d = (w.min(h) * 0.035).clamp(1.5, 4.0);
+    let (d1, d2) = ((d.round() as i32).max(1), ((d * 2.2).round() as i32).max(2));
+    let sh = if glossy && !inner { d2 + 1 } else { 0 };
+    let (cw, ch) = (pm.width() as i32, pm.height() as i32);
+    let (ox, oy) = ((x - amp).floor() as i32 - 1, (y - amp).floor() as i32 - 1);
+    let (bw, bh) = (((x + w + amp).ceil() as i32 + 1 - ox).max(1), ((y + h + amp).ceil() as i32 + 1 - oy).max(1));
+    if bw > 8192 || bh > 8192 { return; }
+    let cover = |inset: f32| -> Option<tiny_skia::Mask> {
+        let path = blob_path(x - ox as f32 + inset, y - oy as f32 + inset, w - 2.0 * inset, h - 2.0 * inset, radii.map(|v| (v - inset).max(1.0)), seed, t)?;
+        let mut m = tiny_skia::Mask::new(bw as u32, bh as u32)?;
+        m.fill_path(&path, tiny_skia::FillRule::Winding, true, tiny_skia::Transform::identity());
+        Some(m)
+    };
+    let Some(outer) = cover(0.0) else { return };
+    let o = outer.data();
+    let data = pm.data_mut();
+    let (x_lo, x_hi) = ((-ox).max(0), (cw - ox).min(bw));
+    if x_lo >= x_hi { return; }
+    let bytes = |c: Color| [(c.red() * 255.0) as i32, (c.green() * 255.0) as i32, (c.blue() * 255.0) as i32];
+    if !glossy {
+        // (a hole, or a see-through colour over what's there)
+        let rgb = bytes(col);
+        let ca = (col.alpha() * 256.0) as i32;
+        for ly in 0..bh {
+            let cy = oy + ly;
+            if cy < 0 || cy >= ch { continue; }
+            let line = (cy * cw + ox) as usize * 4;
+            for lx in x_lo..x_hi {
+                let co = o[(ly * bw + lx) as usize] as i32;
+                if co == 0 { continue; }
+                let px = &mut data[line + lx as usize * 4..line + lx as usize * 4 + 4];
+                if cut { for v in px.iter_mut() { *v = (*v as i32 * (255 - co) / 255) as u8; } continue; }
+                let a = co * ca >> 8;
+                for c in 0..3 { px[c] = ((rgb[c] * a + px[c] as i32 * (255 - a)) / 255) as u8; }
+                px[3] = (a + px[3] as i32 * (255 - a) / 255).min(255) as u8;
+            }
+        }
+        return;
+    }
+    // its shadow, soft, a little under it (not where the blob itself will be)
+    if sh > 0 {
+        for ly in 0..bh + sh {
+            let cy = oy + ly;
+            if cy < 0 || cy >= ch { continue; }
+            let line = (cy * cw + ox) as usize * 4;
+            for lx in x_lo..x_hi {
+                if ly < bh && o[(ly * bw + lx) as usize] == 255 { continue; }
+                let at = |dy: i32| if ly - dy >= 0 && ly - dy < bh { o[((ly - dy) * bw + lx) as usize] as i32 } else { 0 };
+                let a = (at(d1) * 41 + at(d2) * 26) >> 8;
+                if a == 0 { continue; }
+                let px = &mut data[line + lx as usize * 4..line + lx as usize * 4 + 4];
+                for v in px[..3].iter_mut() { *v = (*v as i32 * (255 - a) / 255) as u8; }
+                px[3] = (px[3] as i32 + (255 - px[3] as i32) * a / 255) as u8;
+            }
+        }
+    }
+    // the pebble: lighter at the top and darker below, a rim of light bright along the top and gone
+    // by the bottom, and inside a big one a wave of the accent from its top right
+    let Some(inner_m) = cover(1.3) else { return };
+    let im = inner_m.data();
+    let (top, bot) = (bytes(shade(col, 0.085)), bytes(shade(col, -0.11)));
+    let ca = (col.alpha() * 256.0) as i32;
+    let wave = w >= 250.0 && h >= 110.0;
+    let acc = bytes(BLOB_ACCENT.with(|c| c.get()));
+    // (the wave's light: strongest at the top right corner, gone towards the middle)
+    let (gdx, gdy) = (-0.45 * w, 0.7 * h);
+    let glen = gdx * gdx + gdy * gdy;
+    for ly in 0..bh {
+        let cy = oy + ly;
+        if cy < 0 || cy >= ch { continue; }
+        let fy = ((cy as f32 + 0.5 - y) / h).clamp(0.0, 1.0);
+        let body: [i32; 3] = std::array::from_fn(|c| top[c] + ((bot[c] - top[c]) as f32 * fy) as i32);
+        let rk = if fy < 0.55 { 0.30 - 0.22 * fy / 0.55 } else { 0.08 - 0.06 * (fy - 0.55) / 0.45 };
+        let rim: [i32; 3] = std::array::from_fn(|c| body[c] + ((255 - body[c]) as f32 * rk) as i32);
+        // (where the wave's edge crosses this row: an S from the top edge to the right side)
+        let wx = if wave {
+            let u = fy / (0.72 + 0.02 * (t * 0.21 + seed).sin());
+            if u >= 1.0 { f32::MAX } else { x + w * (0.42 + 0.58 * (0.3 * u + 0.7 * u * u * (3.0 - 2.0 * u)) + 0.012 * (t * 0.27 + seed + u * 3.0).sin()) }
+        } else { f32::MAX };
+        let line = (cy * cw + ox) as usize * 4;
+        let (orow, irow) = (&o[(ly * bw) as usize..((ly + 1) * bw) as usize], &im[(ly * bw) as usize..((ly + 1) * bw) as usize]);
+        for lx in x_lo..x_hi {
+            let co = orow[lx as usize] as i32;
+            if co == 0 { continue; }
+            let ci = irow[lx as usize] as i32;
+            let mut c = if ci >= co { body } else { let k = ci * 256 / co; std::array::from_fn(|n| rim[n] + ((body[n] - rim[n]) * k >> 8)) };
+            let fx = (ox + lx) as f32 + 0.5;
+            if fx > wx - 0.5 && ci > 0 {
+                let tt = (((fx - (x + w)) * gdx + (cy as f32 + 0.5 - y) * gdy) / glen).clamp(0.0, 1.0);
+                let aw = ((0.34 - 0.31 * tt) * (fx - wx + 0.5).min(1.0) * ci as f32) as i32;
+                for n in 0..3 { c[n] += (acc[n] - c[n]) * aw / 255; }
+            }
+            let a = co * ca >> 8;
+            let px = &mut data[line + lx as usize * 4..line + lx as usize * 4 + 4];
+            if a >= 254 { px[0] = c[0] as u8; px[1] = c[1] as u8; px[2] = c[2] as u8; px[3] = 255; }
+            else {
+                for n in 0..3 { px[n] = ((c[n] * a + px[n] as i32 * (255 - a)) / 255) as u8; }
+                px[3] = (a + px[3] as i32 * (255 - a) / 255).min(255) as u8;
+            }
+        }
     }
 }
+
 /// a menu's picture changes every frame for its look's own reasons (bubbles, lava, glass on the
 /// move): a change isn't faded in, it would trail behind
 pub fn no_fade() -> bool { blobs_on() || crate::finish::glass_moving() }

@@ -114,6 +114,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Styles", key: "theme.wavyLines", def: Lit::B(false), icon: "airwave", title: "Wavy lines", desc: "Sliders, progress bars, dividers and the frames you drag (a screenshot's area, a widget's border) wave instead of running straight", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Styles", key: "theme.continuousCorners", def: Lit::B(true), icon: "crop_square", title: "Smooth corners", desc: "Corners that ease into the sides (like iOS) instead of plain arcs", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Styles", key: "theme.cornerSmoothing", def: Lit::N(0.6), icon: "line_curve", title: "Corner smoothing", desc: "How gradually the corners ease in", ctl: Ctl::Number { from: 10.0, to: 100.0, step: 1.0, scale: 0.01, unit: "%", zero: "" }, show: Show::Not("theme.continuousCorners", Lit::B(true), Lit::B(false)) },
+    Row { page: "Styles", key: "theme.fluid.waves", def: Lit::B(true), icon: "waves", title: "Waves", desc: "Waves of your accent colour flow in the menus' corners", ctl: Ctl::Toggle, show: Show::Is("theme.style", Lit::S("material"), Lit::S("fluid")) },
     Row { page: "Styles", key: "theme.glass.frost", def: Lit::N(0.1), icon: "blur_on", title: "Glass frost", desc: "How frosted Liquid glass is: clear at the low end, milky at the high end", ctl: Ctl::Number { from: 0.0, to: 100.0, step: 1.0, scale: 0.01, unit: "%", zero: "Clear" }, show: Show::Is("theme.style", Lit::S("material"), Lit::S("liquid")) },
     Row { page: "Styles", key: "theme.lava.on", def: Lit::B(false), icon: "bubble_chart", title: "Lava lamp", desc: "Slow blobs of colour rise, sink and melt into each other behind the menus", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Styles", key: "theme.lava.colours", def: Lit::S("accent"), icon: "palette", title: "Lava colours", desc: "", ctl: Ctl::Choice(&[(Lit::S("accent"), "My accent"), (Lit::S("sunset"), "Sunset"), (Lit::S("ocean"), "Ocean"), (Lit::S("aurora"), "Aurora"), (Lit::S("candy"), "Candy"), (Lit::S("custom"), "My own")]), show: Show::Is("theme.lava.on", Lit::B(false), Lit::B(true)) },
@@ -1933,14 +1934,15 @@ fn blend_back(pm: &mut PixmapMut, bg: &[u8], x: f32, y: f32, w: f32, h: f32, k: 
 /// the window at `progress`; where its controls are (logical boxes). Drawn as the shell's
 /// hub/SettingsPage.qml and its ui/ parts were, to their sizes, with what moved moving (st.motion)
 pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progress: f32, st: &mut Prefs) -> Vec<(f32, f32, f32, f32, Hit)> {
-    let _bubbly = crate::draw::bubbly();
+    let _bubbly = crate::draw::bubbly_for(p.colors.accent);
+    crate::draw::blobs_scroll();
     crate::finish::glass_canvas(w, h);
     use crate::draw::{lerp, mid as id, ENTER, OUT_BACK, OUT_CUBIC, STANDARD};
     // (the window's own background, the same every frame: kept and copied, not drawn again)
     let lk = crate::draw::look();
     let bg_key = format!("{w} {h} {s} {:?} {:?} {} {} {} {}", p.colors.frame(), p.colors.m("surface_container", (20, 20, 20), 1.0), p.colors.text_hex, lk.round, lk.square, lk.chamfer) + &format!(" {} {} {:?}", lk.outline, lk.outline_role, p.colors.accent);
     // (and its finishes: Material, Film grain and Edge light are on its background too)
-    let bg_key = format!("{bg_key} {} {} {} {} {}", lk.material, lk.mat_strength, lk.grain, lk.edge_light, crate::finish::glass_stamp());
+    let bg_key = format!("{bg_key} {} {} {} {} {}", lk.material, lk.mat_strength, lk.grain, lk.edge_light, crate::finish::glass_stamp()) + if crate::finish::waves_on() { " waves" } else { "" };
     // (the lava lamp moves: the window's background drawn again each frame while it's on; its
     // settings too, so a change shows at once when animations are off)
     let bg_key = if crate::finish::lava_on() { format!("{bg_key} lava {} {}", crate::settings::current()["theme"]["lava"], if crate::draw::animations_on() { crate::draw::clock_s().to_bits() } else { 0 }) } else { bg_key };
@@ -1982,6 +1984,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         crate::finish::panel(&mut pm, fw * s, fw * s, (wl - 2.0 * fw) * s, (hl - 2.0 * fw) * s, (22.0 - fw) * s, s, accent);
         crate::finish::glass_pane(&mut pm, fw * s, fw * s, (wl - 2.0 * fw) * s, (hl - 2.0 * fw) * s, (22.0 - fw) * s);
         crate::finish::lava(&mut pm, fw * s, fw * s, (wl - 2.0 * fw) * s, (hl - 2.0 * fw) * s, p.colors.accent, crate::draw::clock_s());
+        crate::finish::waves(&mut pm, fw * s, fw * s, (wl - 2.0 * fw) * s, (hl - 2.0 * fw) * s, p.colors.accent, 0.0, 0.5);
         // the title
         Painter::pill(&mut pm, 18.0 * s, 18.0 * s, 32.0 * s, 32.0 * s, 9.0 * s, accent);
         glyph_f(p, &mut pm, "settings", 34.0, 34.0, 20.0, on_accent, s, true);

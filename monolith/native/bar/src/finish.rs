@@ -503,6 +503,62 @@ thread_local! { static LOADING_SHADE: std::cell::Cell<Color> = std::cell::Cell::
 /// the colour a pane is while Liquid glass has no wallpaper to bend yet (the shell's frame colour, nearly solid)
 pub fn loading_shade(frame: Color) { LOADING_SHADE.with(|c| c.set(Color::from_rgba(frame.red(), frame.green(), frame.blue(), 0.92).unwrap_or(frame))); }
 
+/// the Fluid style's waves are on (Settings → Style & colours → Waves)
+pub fn waves_on() -> bool { crate::draw::look().blobs && crate::settings::current()["theme"]["fluid"]["waves"].as_bool() != Some(false) }
+
+/// the Fluid style's waves behind a menu's page (x, y, w, h: its box, px), as its concept: a big
+/// wave of the accent flowing in from the top right, a lighter one over it, and one rising from the
+/// bottom left; their edges slowly swaying (`t`, seconds). Laid only over the panel (not past its
+/// rounded edge). `k`: how strong (1: as the concept; less where words lie straight on them)
+#[allow(clippy::too_many_arguments)]
+pub fn waves(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, accent: Color, t: f32, k: f32) {
+    if !waves_on() || w < 200.0 || h < 120.0 { return; }
+    use tiny_skia::{GradientStop, LinearGradient, Paint, PathBuilder, Point, SpreadMode, Transform};
+    let sw = |period: f32, ph: f32| (t * std::f32::consts::TAU / period + ph).sin();
+    let a = |v: f32| Color::from_rgba(accent.red(), accent.green(), accent.blue(), v * k).unwrap_or(accent);
+    // (a deeper tone of the accent for where a wave falls away)
+    let deep = |v: f32| Color::from_rgba(accent.red() * 0.55, accent.green() * 0.42, accent.blue() * 0.62, v * k).unwrap_or(accent);
+    let id = Transform::identity();
+    let mut fill = |pb: PathBuilder, from: (f32, f32), to: (f32, f32), c0: Color, c1: Color| {
+        let Some(path) = pb.finish() else { return };
+        let mut paint = Paint::default();
+        paint.anti_alias = true;
+        paint.blend_mode = tiny_skia::BlendMode::SourceAtop;
+        match LinearGradient::new(Point::from_xy(from.0, from.1), Point::from_xy(to.0, to.1), vec![GradientStop::new(0.0, c0), GradientStop::new(1.0, c1)], SpreadMode::Pad, id) {
+            Some(sh) => paint.shader = sh,
+            None => paint.set_color(c0),
+        }
+        pm.fill_path(&path, &paint, tiny_skia::FillRule::Winding, id, None);
+    };
+    let (px, py) = (|f: f32| x + w * f, |f: f32| y + h * f);
+    // the far wave, top right: wide and faint
+    let mut pb = PathBuilder::new();
+    pb.move_to(px(0.50 + 0.012 * sw(31.0, 0.0)), y);
+    pb.line_to(x + w, y);
+    pb.line_to(x + w, py(0.58 + 0.02 * sw(27.0, 1.0)));
+    pb.cubic_to(px(0.90), py(0.62 + 0.02 * sw(23.0, 2.0)), px(0.86), py(0.30), px(0.72 + 0.012 * sw(29.0, 0.5)), py(0.24));
+    pb.cubic_to(px(0.62), py(0.20), px(0.56), py(0.08), px(0.50 + 0.012 * sw(31.0, 0.0)), y);
+    pb.close();
+    fill(pb, (px(1.0), py(0.0)), (px(0.62), py(0.45)), deep(0.55), deep(0.10));
+    // the near wave over it: brighter, tighter to the corner
+    let mut pb = PathBuilder::new();
+    pb.move_to(px(0.70 + 0.012 * sw(25.0, 1.5)), y);
+    pb.line_to(x + w, y);
+    pb.line_to(x + w, py(0.36 + 0.02 * sw(21.0, 0.3)));
+    pb.cubic_to(px(0.955), py(0.40 + 0.02 * sw(19.0, 2.2)), px(0.93), py(0.17), px(0.86 + 0.01 * sw(26.0, 1.1)), py(0.12));
+    pb.cubic_to(px(0.79), py(0.08), px(0.75), py(0.04), px(0.70 + 0.012 * sw(25.0, 1.5)), y);
+    pb.close();
+    fill(pb, (px(1.0), py(0.0)), (px(0.78), py(0.34)), a(0.62), a(0.14));
+    // the wave from the bottom left
+    let mut pb = PathBuilder::new();
+    pb.move_to(x, py(0.70 + 0.015 * sw(28.0, 0.7)));
+    pb.cubic_to(px(0.05), py(0.69), px(0.09), py(0.80 + 0.015 * sw(22.0, 1.9)), px(0.15 + 0.01 * sw(30.0, 0.2)), py(0.87));
+    pb.cubic_to(px(0.20), py(0.92), px(0.22), py(0.97), px(0.27 + 0.012 * sw(24.0, 2.6)), y + h);
+    pb.line_to(x, y + h);
+    pb.close();
+    fill(pb, (px(0.0), py(1.0)), (px(0.22), py(0.72)), a(0.50), deep(0.12));
+}
+
 // ── Liquid glass that bends what's behind it ────────────────────────────────────────────────
 // After ybouane/liquidglass's glass shader (MIT): a rounded pane is a slab of glass with a pill
 // bevel (a quarter circle seen side on, `zr` deep); light through the bevel bends by its slope, so

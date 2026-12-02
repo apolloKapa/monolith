@@ -89,7 +89,7 @@ pub fn height(d: &Data, expanded: bool) -> u32 {
 pub struct View<'a> { pub data: &'a Data, pub expanded: bool, pub hover: Option<Hit>, pub drag: Option<(Level, f32)> }
 
 pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progress: f32, v: &View) -> Vec<(f32, f32, f32, f32, Hit)> {
-    let _bubbly = crate::draw::bubbly();
+    let _bubbly = crate::draw::bubbly_for(p.colors.accent);
     crate::finish::glass_canvas(w, h);
     canvas.fill(0);
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };

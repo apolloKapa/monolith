@@ -334,7 +334,8 @@ pub struct View<'a> {
 
 /// the panel at `progress` (0..1, it fades and grows in); returns each row's box (logical) and index
 pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8], w: u32, h: u32, s: f32, progress: f32, v: &View) -> Vec<(f32, f32, f32, f32, usize)> {
-    let _bubbly = crate::draw::bubbly();
+    let _bubbly = crate::draw::bubbly_for(p.colors.accent);
+    crate::draw::blobs_scroll();
     crate::finish::glass_canvas(w, h);
     canvas.fill(0);
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
@@ -347,6 +348,7 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
     crate::finish::panel(&mut pm, s, dy + s, wf - 2.0 * s, hf - dy - 2.0 * s, 23.0 * s, s, p.colors.accent);
     crate::finish::glass_pane(&mut pm, s, dy + s, wf - 2.0 * s, hf - dy - 2.0 * s, 23.0 * s);
     crate::finish::lava(&mut pm, s, dy + s, wf - 2.0 * s, hf - dy - 2.0 * s, p.colors.accent, crate::draw::clock_s());
+    crate::finish::waves(&mut pm, s, dy + s, wf - 2.0 * s, hf - dy - 2.0 * s, p.colors.accent, crate::draw::clock_s(), 0.8);
 
     // the search field
     let (fx, fy, fw) = (PAD * s, dy + PAD * s, wf - 2.0 * PAD * s);
@@ -672,7 +674,8 @@ pub fn app_icon(p: &mut Painter, icons: &mut crate::icons::Icons, pm: &mut Pixma
 
 /// the launcher; returns each thing's box (logical) and what it is (a result's place, or a favourite: FAV_BASE + its app)
 pub fn paint_apps(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8], w: u32, h: u32, s: f32, progress: f32, v: &AppsView) -> Vec<(f32, f32, f32, f32, usize)> {
-    let _bubbly = crate::draw::bubbly();
+    let _bubbly = crate::draw::bubbly_for(p.colors.accent);
+    crate::draw::blobs_scroll();
     crate::finish::glass_canvas(w, h);
     canvas.fill(0);
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
@@ -689,6 +692,7 @@ pub fn paint_apps(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut
     crate::finish::panel(&mut pm, s, dy + s, wf - 2.0 * s, hf - dy - 2.0 * s, 15.0 * s, s, p.colors.accent);
     crate::finish::glass_pane(&mut pm, s, dy + s, wf - 2.0 * s, hf - dy - 2.0 * s, 15.0 * s);
     crate::finish::lava(&mut pm, s, dy + s, wf - 2.0 * s, hf - dy - 2.0 * s, p.colors.accent, crate::draw::clock_s());
+    crate::finish::waves(&mut pm, s, dy + s, wf - 2.0 * s, hf - dy - 2.0 * s, p.colors.accent, crate::draw::clock_s(), 0.8);
     let mut hits = Vec::new();
 
     // the search field, its hints while it's empty

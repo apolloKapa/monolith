@@ -1873,7 +1873,7 @@ fn main() {
         }
         // (20 times a second only while a menu's bubbles or lava move; else a look now and then:
         // it woke the shell 20 times a second all day for nothing)
-        TimeoutAction::ToDuration(Duration::from_millis(if moving && menu_open { 50 } else if moving || draw::look().liquid { 250 } else { 1000 }))
+        TimeoutAction::ToDuration(Duration::from_millis(if moving && menu_open { 60 } else if moving || draw::look().liquid { 250 } else { 1000 }))
     }).expect("lights timer");
     // (Smooth sailing decided before anything is drawn: else the bar showed, went, and glided in)
     app.sail_start();
