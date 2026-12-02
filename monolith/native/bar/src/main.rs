@@ -1916,8 +1916,7 @@ fn main() {
         }
         // (20 times a second only while a menu's bubbles or lava move; else a look now and then:
         // it woke the shell 20 times a second all day for nothing)
-        // (a bubble jiggling, or the pointer moving over them: full speed for that while)
-        TimeoutAction::ToDuration(Duration::from_millis(if moving && menu_open && draw::jiggling() { 16 } else if moving && menu_open { 60 } else if moving || draw::look().liquid { 250 } else { 1000 }))
+        TimeoutAction::ToDuration(Duration::from_millis(if moving && menu_open { 60 } else if moving || draw::look().liquid { 250 } else { 1000 }))
     }).expect("lights timer");
     // (Smooth sailing decided before anything is drawn: else the bar showed, went, and glided in)
     app.sail_start();
@@ -3892,7 +3891,7 @@ impl App {
         let s = h.p.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, hh);
-        if h.motion.borrow().moving { h.p.more = true; }
+        if h.motion.borrow().moving || (h.p.closing.is_none() && draw::jiggling()) { h.p.more = true; }
         if h.p.more || h.p.closing.is_some() || progress < 1.0 || holding { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         // (a new size's place goes with its first picture: the two shown together)
         if let Some((top, left)) = h.place_next.take() { h.p.layer.set_margin(top, 0, 0, left); h.at = (left, top); }
@@ -6303,8 +6302,8 @@ impl App {
         if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, pw as u32, ph as u32, progress_now, fade_a, w.p.anim, sc as f32); w.p.still = Some(v); w.p.fade.reset(); } else { w.p.still = None; if still_mode == draw::Still::Paint {
             w.page_tab = w.st.tab;
             let moving = w.st.side.moving || w.st.motion.moving;
-            let more = false;
-            w.p.more = more || moving;
+            // (a bubble swinging under the pointer: drawn with each of the screen's frames until it's still)
+            w.p.more = moving || draw::jiggling();
         } }
         }
         let s = w.p.layer.wl_surface();
@@ -8001,7 +8000,7 @@ impl App {
             let under = l.rows.iter().find(|r| px >= r.0 && px <= r.0 + r.2 && py >= r.1 && py <= r.1 + r.3).map(|r| r.4);
             if under != l.hover && l.lay.is_some() && l.start.is_none() { l.hover = under; l.p.more = true; }
         }
-        if l.p.more || l.glide.moving() || l.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        if l.p.more || l.glide.moving() || l.p.closing.is_some() || progress < 1.0 || draw::jiggling() { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         let s = &s.clone();
         l.p.shadow_frame(None, l.p.alpha().abs().min(1.0), &self.painter.colors);
         let page_now = match l.kind { launcher::Kind::Clipboard => "clipboard", launcher::Kind::Windows => "windows", launcher::Kind::Keys => "keys", launcher::Kind::Apps => "search", _ => "" };
@@ -9728,6 +9727,7 @@ impl PointerHandler for App {
         let _menus_before = self.menus_open();
         // (the cursor's shape as what's under it: a hand on what can be clicked, a text cursor on a
         // text box, a grab while a menu is carried; the arrow elsewhere)
+        let mut jig_kick: Option<wl_surface::WlSurface> = None;
         for e in events {
             match e.kind {
                 PointerEventKind::Enter { serial } => { self.cursor_serial = serial; self.cursor_now = None; self.cursor_for(&e.surface.id(), e.position.0, e.position.1); }
@@ -9741,13 +9741,18 @@ impl PointerHandler for App {
                     .into_iter().flatten().any(|p| p.layer.wl_surface().id() == id);
                 if on_menu {
                     match e.kind {
-                        PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => draw::pointer_at(id.protocol_id(), e.position.0 as f32, e.position.1 as f32),
+                        PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                            let speed = draw::pointer_at(id.protocol_id(), e.position.0 as f32, e.position.1 as f32);
+                            // (going fast with nothing swinging yet: drawn now, not at the bubbles' next slow beat)
+                            if speed > 500.0 && draw::animations_on() && !draw::jiggling() { jig_kick = Some(e.surface.clone()); }
+                        }
                         PointerEventKind::Leave { .. } => draw::pointer_gone(id.protocol_id()),
                         _ => {}
                     }
                 }
             }
         }
+        if let Some(s) = jig_kick { self.redraw_surface(&s); }
         for e in events {
             let id = e.surface.id();
             // (a dock along a side is laid out turned: its positions read with x and y swapped, along

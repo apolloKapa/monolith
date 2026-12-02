@@ -1606,36 +1606,45 @@ pub fn edges_load() {
 /// a window's outer line: its colour, or with Borders off the window's own fill (no line)
 pub fn rim(edge: Color, body: Color) -> Color { if edges() { edge } else { body } }
 
-// ── The Fluid style's bubbles and the pointer: brushed past they jiggle (more the faster it went),
-// pointed at they lean out towards it a little ──
+// ── The Fluid style's bubbles and the pointer: each bubble is a blob of jelly on a spring. The
+// pointer going through pushes it along (harder the faster it goes: slowly, hardly at all), and it
+// swings back and forth until it settles; pointed at, it leans out towards the pointer a little.
+// One simulation carried on from frame to frame (a new push adds to the swing it's in: nothing
+// starts over, nothing jumps) ──
 
-/// the pointer over a menu: its surface, where (logical), how fast (logical px a second), when
-struct Ptr { surface: u32, x: f32, y: f32, vx: f32, vy: f32, at: std::time::Instant }
+/// the pointer over a menu: its surface and where it's been lately (logical x, y, its speed
+/// smoothed, when)
+struct Ptr { surface: u32, trail: std::collections::VecDeque<(f32, f32, f32, f32, std::time::Instant)> }
 static PTR: std::sync::Mutex<Option<Ptr>> = std::sync::Mutex::new(None);
 thread_local! {
-    /// the menu being drawn now: its surface and scale (the pointer is on it or not)
+    /// the menu being drawn now: its surface, scale, and where its canvas is on the surface
     static PTR_CTX: std::cell::Cell<Option<(u32, f32, f32, f32)>> = const { std::cell::Cell::new(None) };
-    /// each bubble's jiggle: (canvas, its box) → (how strong, when it started, where it was pushed and which way)
-    static JIGS: std::cell::RefCell<std::collections::HashMap<(u32, u32, i32, i32, i32, i32), (f32, std::time::Instant, f32, f32, f32, f32)>> = std::cell::RefCell::new(Default::default());
+    /// the bubbles' springs: (canvas, a bubble's column and size) → those bubbles, each by its row
+    static JIGS: std::cell::RefCell<std::collections::HashMap<(u32, u32, i32, i32, i32), Vec<Spring>>> = std::cell::RefCell::new(Default::default());
 }
 
-/// the pointer moved on a menu's surface (logical position)
-pub fn pointer_at(surface: u32, x: f32, y: f32) {
+/// the pointer moved on a menu's surface (logical position); how fast it's going (logical px a second)
+pub fn pointer_at(surface: u32, x: f32, y: f32) -> f32 {
     let now = std::time::Instant::now();
     let mut g = PTR.lock().unwrap_or_else(|e| e.into_inner());
-    let (vx, vy) = match g.as_ref() {
-        Some(p) if p.surface == surface => {
-            let dt = now.duration_since(p.at).as_secs_f32();
-            if dt > 0.25 { (0.0, 0.0) } else {
-                let dt = dt.max(0.004);
-                let (ix, iy) = ((x - p.x) / dt, (y - p.y) / dt);
-                // (smoothed: one jumpy event isn't a fling)
-                (p.vx * 0.45 + ix * 0.55, p.vy * 0.45 + iy * 0.55)
+    if g.as_ref().is_none_or(|p| p.surface != surface) { *g = Some(Ptr { surface, trail: Default::default() }); }
+    let Some(p) = g.as_mut() else { return 0.0 };
+    let (vx, vy) = match p.trail.back() {
+        Some(&(lx, ly, lvx, lvy, at)) => {
+            let dt = now.duration_since(at).as_secs_f32();
+            if dt > 0.2 { (0.0, 0.0) } else {
+                // (smoothed over about 25 ms: a mouse reporting a thousand times a second moves a
+                // pixel at a time, each report alone says a wild speed)
+                let dt = dt.max(0.0005);
+                let k = 1.0 - (-dt / 0.025).exp();
+                (lvx + ((x - lx) / dt - lvx) * k, lvy + ((y - ly) / dt - lvy) * k)
             }
         }
-        _ => (0.0, 0.0),
+        None => (0.0, 0.0),
     };
-    *g = Some(Ptr { surface, x, y, vx, vy, at: now });
+    p.trail.push_back((x, y, vx, vy, now));
+    while p.trail.len() > 400 || p.trail.front().is_some_and(|t| now.duration_since(t.4).as_millis() > 400 && p.trail.len() > 1) { p.trail.pop_front(); }
+    vx.hypot(vy)
 }
 /// it left that surface
 pub fn pointer_gone(surface: u32) {
@@ -1648,93 +1657,152 @@ pub struct PtrCtx(Option<(u32, f32, f32, f32)>);
 impl Drop for PtrCtx { fn drop(&mut self) { PTR_CTX.with(|c| c.set(self.0)); } }
 pub fn pointer_ctx(surface: u32, scale: f32, at: (f32, f32)) -> PtrCtx { PtrCtx(PTR_CTX.with(|c| c.replace(Some((surface, scale, at.0, at.1))))) }
 
-/// the pointer on the menu drawn now: where (canvas px) and how fast (px a second; slowing to
-/// nothing once it stops)
-fn ptr_here() -> Option<(f32, f32, f32, f32)> {
-    let (surface, sc, ax, ay) = PTR_CTX.with(|c| c.get())?;
-    let g = PTR.lock().unwrap_or_else(|e| e.into_inner());
-    let p = g.as_ref().filter(|p| p.surface == surface)?;
-    let fade = (-p.at.elapsed().as_secs_f32() / 0.06).exp();
-    Some(((p.x - ax) * sc, (p.y - ay) * sc, p.vx * sc * fade, p.vy * sc * fade))
-}
-
-/// still jiggling somewhere, or the pointer moving over a menu just now: drawn at full speed
+/// a bubble somewhere is still swinging or leaning: its menu is drawn again with the next frame
 pub fn jiggling() -> bool {
     if !look().blobs || !animations_on() { return false; }
-    if PTR.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|p| p.at.elapsed().as_millis() < 150) { return true; }
-    JIGS.with(|j| j.borrow().values().any(|v| v.0 * (-v.1.elapsed().as_secs_f32() * JIG_DAMP).exp() > 0.15))
+    JIGS.with(|j| j.borrow().values().flatten().any(|s| s.active && s.last.elapsed().as_millis() < 250))
 }
 
-const JIG_DAMP: f32 = 3.0;
-const JIG_HZ: f32 = 2.8;
+/// how fast it swings (times a second) and how soon it settles (0: never, 1: without swinging)
+const JIG_HZ: f32 = 2.5;
+const JIG_ZETA: f32 = 0.2;
+/// the pointer's push: px/s² at 2200 px a second, growing with the speed's square
+const JIG_PUSH: f32 = 2100.0;
 
-/// a bubble's jiggle as it's drawn now: how far (px) and how long since it was set off, where it
-/// was pushed and which way (from its middle), and the pointer resting on it
+/// one bubble's spring: its row, how far it's pushed aside and how fast that changes, its wobble
+/// round the outline the same, how much it leans to the pointer and where, where it was pushed
+struct Spring { y: f32, d: (f32, f32), v: (f32, f32), q: f32, vq: f32, hs: f32, hp: (f32, f32), cp: (f32, f32), last: std::time::Instant, active: bool }
+
+/// a bubble's shape off its rest as it's drawn now: pushed aside by `d` (px), wobbling by `q`,
+/// pushed at (cx, cy) from its middle, leaning `hs` (0..1) towards (hx, hy)
 #[derive(Clone, Copy, Default, Debug)]
-pub struct Jig { a: f32, tau: f32, cx: f32, cy: f32, dx: f32, dy: f32, hover: Option<(f32, f32)> }
+pub struct Jig { d: (f32, f32), q: f32, cx: f32, cy: f32, hs: f32, hx: f32, hy: f32 }
 
 impl Jig {
     /// how far out past its box it can reach now (px)
-    fn out(&self, amp: f32) -> f32 { self.a * (-self.tau * JIG_DAMP).exp() * 1.1 + if self.hover.is_some() { amp * 0.7 } else { 0.0 } }
+    fn out(&self, amp: f32) -> f32 { self.d.0.hypot(self.d.1) + self.q.abs() + amp * 0.7 * self.hs }
     /// the outline's point (px, py from the middle, outward nx, ny, `th` round it) moved out (+) or in
     #[allow(clippy::too_many_arguments)]
     fn push(&self, px: f32, py: f32, nx: f32, ny: f32, th: f32, w: f32, h: f32, amp: f32) -> f32 {
         let sigma = 0.32 * w.min(h) + 14.0;
         let mut off = 0.0;
-        let env = self.a * (-self.tau * JIG_DAMP).exp();
-        if env > 0.02 {
-            let osc = (self.tau * JIG_HZ * std::f32::consts::TAU).cos();
+        if self.d.0 != 0.0 || self.d.1 != 0.0 || self.q != 0.0 {
             let g = (-((px - self.cx).powi(2) + (py - self.cy).powi(2)) / (sigma * sigma)).exp();
-            // (the side it was pushed towards goes out, the side it came from in, springing back and forth)
-            off += env * osc * (0.55 + 0.45 * g) * (nx * self.dx + ny * self.dy) - env * 0.5 * g * osc.max(0.0);
-            // (and a wobble round the whole of it, a beat behind)
-            off += env * 0.5 * (self.tau * JIG_HZ * 1.37 * std::f32::consts::TAU + 0.9).cos() * (3.0 * th + self.cx * 0.01).sin();
+            // (the side it's pushed towards out, the side it's pushed from in, most where it was pushed)
+            off += (0.55 + 0.45 * g) * (nx * self.d.0 + ny * self.d.1);
+            // (and a wobble round the whole of it)
+            off += self.q * (3.0 * th + self.cx * 0.01).sin();
         }
-        if let Some((hx, hy)) = self.hover {
+        if self.hs > 0.003 {
             // (pointed at: it swells out towards the pointer, as a drop to a finger)
-            let g = (-((px - hx).powi(2) + (py - hy).powi(2)) / (sigma * sigma * 0.8)).exp();
-            off += amp * 1.6 * g;
+            let g = (-((px - self.hx).powi(2) + (py - self.hy).powi(2)) / (sigma * sigma * 0.8)).exp();
+            off += amp * 1.6 * g * self.hs;
         }
         off
     }
 }
 
-/// the jiggle for a bubble about to be drawn in the box (canvas px): set off (or harder) when the
-/// pointer goes over it fast
+/// the bubble about to be drawn in the box (canvas px): its spring moved on to now (pushed by
+/// where the pointer went since it was last drawn), and its shape from that
 fn jiggle_for(cw: u32, ch: u32, x: f32, y: f32, w: f32, h: f32) -> Jig {
     if !animations_on() { return Jig::default(); }
-    let key = (cw, ch, (x / 4.0).round() as i32, (y / 4.0).round() as i32, (w / 4.0).round() as i32, (h / 4.0).round() as i32);
-    let (mx, my) = (x + w / 2.0, y + h / 2.0);
-    let ptr = ptr_here();
     let now = std::time::Instant::now();
-    let max_a = (w.min(h) * 0.12).clamp(4.0, 14.0);
+    let (mx, my) = (x + w / 2.0, y + h / 2.0);
+    let ctx = PTR_CTX.with(|c| c.get());
+    let sc = ctx.map_or(1.0, |c| c.1);
+    let max_a = (w.min(h) * 0.12).clamp(4.0, 14.0 * sc);
+    let key = (cw, ch, (x / 4.0).round() as i32, (w / 4.0).round() as i32, (h / 4.0).round() as i32);
     JIGS.with(|j| {
         let mut m = j.borrow_mut();
-        let mut hover = None;
-        if let Some((px, py, vx, vy)) = ptr {
-            let near = 10.0;
-            let inside = px > x && px < x + w && py > y && py < y + h;
-            if inside { hover = Some((px - mx, py - my)); }
-            if px > x - near && px < x + w + near && py > y - near && py < y + h + near {
-                let speed = vx.hypot(vy);
-                let a = (speed / 2200.0).min(1.0).powf(0.7) * max_a;
-                let cur = m.get(&key).map_or(0.0, |v| v.0 * (-v.1.elapsed().as_secs_f32() * JIG_DAMP).exp());
-                if a > 0.6 && a > cur * 1.15 {
-                    m.insert(key, (a, now, px - mx, py - my, vx / speed, vy / speed));
+        // (the ones not drawn in a while let go of)
+        if m.len() > 96 { m.retain(|_, l| { l.retain(|s| s.last.elapsed().as_secs_f32() < 3.0); !l.is_empty() }); }
+        let list = m.entry(key).or_default();
+        // (its own spring: the one in this column nearest its row, so a page scrolling takes its
+        // bubbles' swing along)
+        let at = list.iter().enumerate().filter(|(_, s)| (s.y - y).abs() < h * 0.5 + 2.0).min_by(|a, b| (a.1.y - y).abs().total_cmp(&(b.1.y - y).abs())).map(|(i, _)| i);
+        let at = at.unwrap_or_else(|| { list.push(Spring { y, d: (0.0, 0.0), v: (0.0, 0.0), q: 0.0, vq: 0.0, hs: 0.0, hp: (0.0, 0.0), cp: (0.0, 0.0), last: now, active: false }); list.len() - 1 });
+        let st = &mut list[at];
+        st.y = y;
+        let since = now.duration_since(st.last).as_secs_f32();
+        // (not drawn for a while: at rest again, nothing to catch up on)
+        if since > 0.4 { (st.d, st.v, st.q, st.vq, st.hs) = ((0.0, 0.0), (0.0, 0.0), 0.0, 0.0, 0.0); }
+        let dt = since.min(0.1);
+        // the pointer since then: pushed along wherever it went through the bubble
+        let mut ptr_now: Option<(f32, f32)> = None;
+        let (mut ix, mut iy, mut hit) = (0.0f32, 0.0f32, None::<(f32, f32)>);
+        if let Some((surface, _, ax, ay)) = ctx {
+            let g = PTR.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(p) = g.as_ref().filter(|p| p.surface == surface) {
+                let near = 8.0 * sc;
+                let mut before: Option<std::time::Instant> = None;
+                for &(lx, ly, vx, vy, t) in p.trail.iter() {
+                    let prev = before.replace(t);
+                    if t <= st.last || since > 0.4 { continue; }
+                    let (px, py) = ((lx - ax) * sc, (ly - ay) * sc);
+                    if px < x - near || px > x + w + near || py < y - near || py > y + h + near { continue; }
+                    let seg = prev.map_or(0.004, |b| t.duration_since(b).as_secs_f32()).min(0.03);
+                    let speed = vx.hypot(vy);
+                    let k = JIG_PUSH * sc * (speed / 2200.0).min(2.5) / 2200.0 * seg;
+                    ix += vx * k; iy += vy * k;
+                    hit = Some((px - mx, py - my));
                 }
+                ptr_now = p.trail.back().map(|t| ((t.0 - ax) * sc, (t.1 - ay) * sc));
             }
         }
-        // (the ones that have settled let go of)
-        if m.len() > 64 { m.retain(|_, v| v.1.elapsed().as_secs_f32() < 3.0); }
-        let Some(&(a, t0, cx, cy, dx, dy)) = m.get(&key) else { return Jig { hover, ..Default::default() } };
-        Jig { a, tau: now.duration_since(t0).as_secs_f32(), cx, cy, dx, dy, hover }
+        let w0 = JIG_HZ * std::f32::consts::TAU;
+        if let Some(c) = hit {
+            let push = ix.hypot(iy);
+            // (where it's pushed: there at once when it was still, else gliding over to there)
+            let still = st.d.0.hypot(st.d.1) + st.v.0.hypot(st.v.1) / w0 < 0.3;
+            st.cp = if still { c } else { (st.cp.0 + (c.0 - st.cp.0) * 0.35, st.cp.1 + (c.1 - st.cp.1) * 0.35) };
+            st.v.0 += ix; st.v.1 += iy;
+            st.vq += 0.45 * push;
+            // (never flung further than it can go)
+            let top = max_a * w0 * 1.25;
+            let sp = st.v.0.hypot(st.v.1);
+            if sp > top { st.v.0 *= top / sp; st.v.1 *= top / sp; }
+            st.vq = st.vq.clamp(-top * 0.4, top * 0.4);
+        }
+        // the springs moved on to now, in steps of 3 ms at most
+        let inside = ptr_now.is_some_and(|(px, py)| px > x && px < x + w && py > y && py < y + h);
+        let (kk, cc) = (w0 * w0, 2.0 * JIG_ZETA * w0);
+        let wq = w0 * 1.37;
+        let (kq, cq) = (wq * wq, 2.0 * JIG_ZETA * 1.2 * wq);
+        let steps = (dt / 0.003).ceil().max(1.0) as usize;
+        let hstep = dt / steps as f32;
+        for _ in 0..steps {
+            st.v.0 += (-kk * st.d.0 - cc * st.v.0) * hstep;
+            st.v.1 += (-kk * st.d.1 - cc * st.v.1) * hstep;
+            st.d.0 += st.v.0 * hstep;
+            st.d.1 += st.v.1 * hstep;
+            st.vq += (-kq * st.q - cq * st.vq) * hstep;
+            st.q += st.vq * hstep;
+        }
+        // the lean towards the pointer: eased in and out, following it smoothly
+        let target = if inside { 1.0 } else { 0.0 };
+        if let (true, Some((px, py))) = (inside, ptr_now) {
+            let to = (px - mx, py - my);
+            if st.hs < 0.02 { st.hp = to; } else { let k = 1.0 - (-dt / 0.07).exp(); st.hp = (st.hp.0 + (to.0 - st.hp.0) * k, st.hp.1 + (to.1 - st.hp.1) * k); }
+        }
+        st.hs += (target - st.hs) * (1.0 - (-dt / 0.14).exp());
+        if (st.hs - target).abs() < 0.004 { st.hs = target; }
+        st.last = now;
+        let energy = st.d.0.hypot(st.d.1) + st.v.0.hypot(st.v.1) / w0 + st.q.abs() + st.vq.abs() / wq;
+        let following = inside && ptr_now.is_some_and(|(px, py)| (st.hp.0 - (px - mx)).hypot(st.hp.1 - (py - my)) > 0.4);
+        st.active = energy > 0.12 || st.hs != target || following;
+        if !st.active && energy <= 0.12 { (st.d, st.v, st.q, st.vq) = ((0.0, 0.0), (0.0, 0.0), 0.0, 0.0); }
+        // (as far as it can go and no further, without a hard stop: eased off towards that)
+        let len = st.d.0.hypot(st.d.1);
+        let soft = if len > 0.001 { max_a * (len / max_a).tanh() / len } else { 1.0 };
+        let q = (max_a * 0.4) * (st.q / (max_a * 0.4)).tanh();
+        Jig { d: (st.d.0 * soft, st.d.1 * soft), q, cx: st.cp.0, cy: st.cp.1, hs: st.hs, hx: st.hp.0, hy: st.hp.1 }
     })
 }
 
 #[cfg(test)]
 mod jig_tests {
     use super::*;
-    /// a bubble pushed from the left at speed, drawn at moments after; and one pointed at
+    /// a bubble pushed aside by more and less, wobbling, and one pointed at
     #[test]
     #[ignore]
     fn jiggle_frames() {
@@ -1742,15 +1810,15 @@ mod jig_tests {
         let (cw, ch) = (1300u32, 420u32);
         let mut pm = tiny_skia::Pixmap::new(cw, ch).unwrap();
         pm.fill(Color::from_rgba8(19, 18, 31, 255));
-        let frames: [(f32, Jig); 6] = [
-            (0.0, Jig::default()),
-            (0.0, Jig { a: 14.0, tau: 0.04, cx: -170.0, cy: 0.0, dx: 1.0, dy: 0.0, hover: None }),
-            (0.0, Jig { a: 14.0, tau: 0.16, cx: -170.0, cy: 0.0, dx: 1.0, dy: 0.0, hover: None }),
-            (0.0, Jig { a: 14.0, tau: 0.30, cx: -170.0, cy: 0.0, dx: 1.0, dy: 0.0, hover: None }),
-            (0.0, Jig { a: 14.0, tau: 0.8, cx: -170.0, cy: 0.0, dx: 1.0, dy: 0.0, hover: None }),
-            (0.0, Jig { hover: Some((60.0, -40.0)), ..Default::default() }),
+        let frames: [Jig; 6] = [
+            Jig::default(),
+            Jig { d: (12.0, 0.0), q: 2.0, cx: -170.0, ..Default::default() },
+            Jig { d: (-7.0, 0.0), q: -3.0, cx: -170.0, ..Default::default() },
+            Jig { d: (4.0, 3.0), q: 2.0, cx: -170.0, ..Default::default() },
+            Jig { d: (0.0, -9.0), q: 1.0, cy: 70.0, ..Default::default() },
+            Jig { hs: 1.0, hx: 60.0, hy: -40.0, ..Default::default() },
         ];
-        for (i, (_, jig)) in frames.iter().enumerate() {
+        for (i, jig) in frames.iter().enumerate() {
             let (x, y) = (30.0 + (i % 3) as f32 * 420.0, 30.0 + (i / 3) as f32 * 200.0);
             let (w, h) = (360.0, 150.0);
             let path = blob_path(x, y, w, h, [40.0; 4], 3.3, 0.0, jig).unwrap();
@@ -1758,13 +1826,40 @@ mod jig_tests {
             paint.set_color(Color::from_rgba8(49, 45, 75, 255));
             paint.anti_alias = true;
             pm.fill_path(&path, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
-            // (its box, a hairline)
             let r = tiny_skia::Rect::from_xywh(x, y, w, h).unwrap();
             let mut st = tiny_skia::Paint::default();
             st.set_color(Color::from_rgba8(140, 130, 200, 120));
             pm.stroke_path(&tiny_skia::PathBuilder::from_rect(r), &st, &tiny_skia::Stroke::default(), tiny_skia::Transform::identity(), None);
         }
         pm.save_png(&out).unwrap();
+    }
+
+    /// the pointer swept fast through a bubble: it swings, never jumps from one frame to the next
+    /// (a second sweep in the middle of the swing included), and comes to rest
+    #[test]
+    fn jiggle_is_smooth() {
+        if !animations_on() { return; }
+        let _ctx = pointer_ctx(77, 1.0, (0.0, 0.0));
+        let (x, y, w, h) = (100.0, 100.0, 360.0, 150.0);
+        let sweep = |from: f32, to: f32| { for i in 0..=20 { pointer_at(77, from + (to - from) * i as f32 / 20.0, 175.0); std::thread::sleep(std::time::Duration::from_millis(2)); } };
+        let _ = jiggle_for(1000, 600, x, y, w, h);
+        sweep(60.0, 500.0);
+        let (mut peak, mut jump, mut last) = (0.0f32, 0.0f32, jiggle_for(1000, 600, x, y, w, h));
+        for i in 0..420 {
+            std::thread::sleep(std::time::Duration::from_millis(4));
+            if i == 40 { sweep(500.0, 60.0); }
+            let j = jiggle_for(1000, 600, x, y, w, h);
+            // (a frame after a sweep is 40 ms on: more moved in it)
+            if i != 40 { jump = jump.max((j.d.0 - last.d.0).hypot(j.d.1 - last.d.1)); }
+            peak = peak.max(j.d.0.hypot(j.d.1));
+            last = j;
+        }
+        pointer_gone(77);
+        assert!(peak > 3.0, "a fast sweep moves it: {peak}");
+        assert!(peak <= 14.5, "never past its reach: {peak}");
+        assert!(jump < 2.5, "no jump between frames 4 ms apart: {jump}");
+        let rest = last.d.0.hypot(last.d.1) + last.q.abs();
+        assert!(rest < 0.6, "at rest a second and a half on: {rest} (peak {peak}, biggest step {jump})");
     }
 }
 
