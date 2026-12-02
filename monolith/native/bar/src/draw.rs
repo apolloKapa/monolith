@@ -706,7 +706,7 @@ fn blob_path(x: f32, y: f32, w: f32, h: f32, radii: [f32; 4], seed: f32, t: f32)
     // (the outline walked: each stretch's points with their outward direction)
     let mut pts: Vec<(f32, f32, f32, f32, f32)> = Vec::with_capacity(256);
     let mut len = 0.0f32;
-    let mut edge = |pts: &mut Vec<(f32, f32, f32, f32, f32)>, len: &mut f32, a: (f32, f32), b: (f32, f32), n: (f32, f32)| {
+    let edge = |pts: &mut Vec<(f32, f32, f32, f32, f32)>, len: &mut f32, a: (f32, f32), b: (f32, f32), n: (f32, f32)| {
         let l = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
         let steps = (l / 3.0).ceil().max(1.0) as usize;
         for i in 0..steps { let f = i as f32 / steps as f32; pts.push((a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f, n.0, n.1, *len + l * f)); }

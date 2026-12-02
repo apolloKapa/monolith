@@ -21,7 +21,7 @@ pub struct Spec { pub kind: String, pub face: String, pub screen: String, pub x:
 pub fn load() -> Vec<Spec> {
     let home = std::env::var("HOME").unwrap_or_default();
     let v: serde_json::Value = std::fs::read_to_string(format!("{home}/.config/monolith/next.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-    parse(&v["widgets"]["items"], &["clock", "greeting", "user", "media", "wellbeing"])
+    parse(&v["widgets"]["items"], &["clock", "greeting", "user", "media", "wellbeing", "github"])
 }
 
 /// the lock screen's widgets, where its password box goes (a share of the screen) and on which screen
@@ -125,6 +125,7 @@ fn paint_face(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: 
             });
             crate::faces::wellbeing(p, &mut pm, wf, hf, s, &d, &mut icons);
         }
+        ("github", _) => crate::github::paint(p, &mut pm, wf, hf, s),
         _ => {}
     }
     Vec::new()

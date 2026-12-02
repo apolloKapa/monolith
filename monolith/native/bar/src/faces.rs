@@ -72,6 +72,9 @@ fn ring(pm: &mut PixmapMut, cx: f32, cy: f32, r: f32, w: f32, col: Color) {
         pm.stroke_path(&p, &paint, &Stroke { width: w, ..Default::default() }, Transform::identity(), None);
     }
 }
+/// the card, for other faces (github.rs)
+pub fn card_pub(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, body: Color, edge: Option<(Color, f32)>) { card(pm, x, y, w, h, r, body, edge) }
+
 /// a rounded box with a 1 px edge inside (the shell's cards: Glass, SmoothRect + border)
 fn card(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, body: Color, edge: Option<(Color, f32)>) {
     // (Liquid glass: the card is glass bending the wallpaper, its colour a light tint over it)

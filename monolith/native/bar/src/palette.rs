@@ -34,6 +34,16 @@ impl Colors {
     /// the bars' and island's fill at the panel opacity
     pub fn frame(&self) -> Color { c(self.frame.0, self.frame.1, self.frame.2, (self.see * 255.0).round() as u8) }
     /// the hub's and popups' card at the panel opacity
+    /// a drop-down's fill: the bar's (frame) colour, or with Menus → Hanging from the bar →
+    /// Darker a shade darker under a solid or full bar, as if it hung from behind it
+    pub fn drop_fill(&self) -> Color {
+        let f = self.frame();
+        let v = crate::settings::current();
+        let hangs = matches!(v["bar"]["style"].as_str().unwrap_or("island"), "solid" | "fill");
+        if hangs && v["menus"]["hangLook"].as_str() == Some("under") {
+            Color::from_rgba(f.red() * 0.72, f.green() * 0.72, f.blue() * 0.72, f.alpha()).unwrap_or(f)
+        } else { f }
+    }
     pub fn card(&self) -> Color { c(self.card.0, self.card.1, self.card.2, (self.see * 255.0).round() as u8) }
     /// a role's colour at `a` (0–1), else `d`
     pub fn m(&self, name: &str, d: (u8, u8, u8), a: f32) -> Color {

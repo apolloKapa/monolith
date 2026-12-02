@@ -27,6 +27,7 @@ pub const KINDS: &[(&str, &str, &str, u32, u32)] = &[
     ("media", "round", "Music (record)", 300, 300),
     ("media", "controls", "Music (controls)", 400, 110),
     ("media", "simpleLyrics", "Lyrics", 600, 400),
+    ("github", "", "GitHub contributions", 520, 200),
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -256,7 +257,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, e: &mut
             }
         }
         let kind = e.items[i]["type"].as_str().unwrap_or("").to_string();
-        if !["clock", "greeting", "user", "media", "wellbeing"].contains(&kind.as_str()) {
+        if !["clock", "greeting", "user", "media", "wellbeing", "github"].contains(&kind.as_str()) {
             Painter::pill(&mut pm, r[0] * s, r[1] * s, r[2] * s, r[3] * s, 12.0 * s, alpha(card, 0.7));
             let tw = p.width(&kind, 12.0 * s) / s;
             p.text_k(&mut pm, &kind, (r[0] + (r[2] - tw) / 2.0) * s, (r[1] + r[3] / 2.0) * s, 12.0 * s, sub, 0);

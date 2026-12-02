@@ -112,7 +112,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     // the card: the island's fill, the style's edge
     Painter::pill(&mut pm, 0.0, 0.0, wf * s, hf * s, 24.0 * s, edge);
     crate::notify::clear_inside(&mut pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, 23.0 * s);
-    Painter::pill(&mut pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, 23.0 * s, p.colors.frame());
+    Painter::pill(&mut pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, 23.0 * s, p.colors.drop_fill());
     crate::finish::panel(&mut pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, 23.0 * s, s, p.colors.accent);
     crate::finish::glass_pane(&mut pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, 23.0 * s);
     // the head: how many, Do not disturb, Clear

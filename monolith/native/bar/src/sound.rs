@@ -107,7 +107,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let on_accent = p.colors.m("on_primary", (0, 0, 0), 1.0);
     let edge = { let (ow, oc) = crate::draw::outline(p.colors.text, accent); if ow > 0.0 { oc } else { tiny_skia::Color::TRANSPARENT } };
     let mut hits = Vec::new();
-    edged(pm, 0.0, 0.0, wf, hf, 24.0, s, p.colors.frame(), edge);
+    edged(pm, 0.0, 0.0, wf, hf, 24.0, s, p.colors.drop_fill(), edge);
     crate::finish::panel(pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, 23.0 * s, s, accent);
     crate::finish::glass_pane(pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, 23.0 * s);
     let (x0, cw) = (PAD, wf - 2.0 * PAD);

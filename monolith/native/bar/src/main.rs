@@ -76,6 +76,7 @@ mod quickdraw;
 mod finish;
 mod sound;
 mod peek;
+mod github;
 mod sounds;
 mod prof;
 mod sysdrop;
@@ -2320,7 +2321,8 @@ impl App {
             notes: self.history.len(), dnd: self.dnd, net: if self.status.net.is_empty() { "signal_disconnected".into() } else { self.status.net.clone() }, volume: self.status.volume,
             editing: self.task_edit, pinned_n: self.pinned.len(), drag: self.task_drag.map(|(i, _, d)| (i, d)),
             zoom: self.task_zoom.clone(), offs: self.task_offs.clone(), wiggle: (self.task_edit && draw::animations_on()).then(|| self.started.elapsed().as_secs_f32() % 3600.0),
-            start_grid: settings::get("desktop.startIcon").as_str() == Some("grid") }
+            start_grid: settings::get("desktop.startIcon").as_str() == Some("grid"),
+            apps_first: settings::get("desktop.appsAt").as_str() == Some("start") }
     }
 
     /// arranging: the apps making room for the one carried slide there (and back, and a dropped
@@ -7332,6 +7334,7 @@ impl App {
             ("user", _) => format!("user|{:?}|{}", w.hover, self.avatar.is_some()),
             ("clock", "lumen") => format!("{hms:?} {}", if sweeps { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_micros() / 500) } else { 0 }),
             ("greeting", _) => format!("{}|{}", hms.0, self.history.len()),
+            ("github", _) => format!("gh|{}|{}", github::GEN.load(Ordering::Relaxed), settings::get("widgets.github.user")),
             _ => format!("{}|{date}", self.model.clock),
         };
         let key = format!("{key}|{}|{sail_w:.3}", self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default());

@@ -54,7 +54,9 @@ pub struct Bottom { pub cpu: u32, pub mem: u32, pub gpu: u32,
     /// when pressed, gliding there)
     pub zoom: Vec<f32>,
     /// the start button a grid instead of your distribution's logo (desktop.startIcon "grid")
-    pub start_grid: bool }
+    pub start_grid: bool,
+    /// Desktop mode → Apps on the taskbar: at the start (before the stats), else after them in the middle
+    pub apps_first: bool }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Hit { Media, Stats, Gaming, Start, App(usize), Tray(usize), Notes, Net, Sound, Power, Workspace(u64), Clock, Unpin(usize), Pin(usize), Add, Done, Night, Awake, Shuffle, Keyboard, Title }
@@ -95,6 +97,10 @@ fn layout(p: &mut Painter, b: &Bottom, s: f32, m: &mut Measure, mut pm: Option<&
     let (text, dim) = (p.colors.text, p.colors.dim);
     let tpx = 11.0 * s;
     let mut x = PAD * s;
+    // (Apps on the taskbar → At the start: the start button and the apps lead, the stats after them)
+    let stats_x = if b.apps_first { None } else { Some(x) };
+    if b.apps_first { x = apps_part(p, b, s, mid, x, &mut pm, &mut hits); x += 34.0 * s; }
+    if stats_x.is_some() || b.apps_first {
     // the stats: an icon and a number each
     let x_stats = x;
     for (ic, t) in &b.stats {
@@ -109,6 +115,15 @@ fn layout(p: &mut Painter, b: &Bottom, s: f32, m: &mut Measure, mut pm: Option<&
     if let Some(pm) = pm.as_deref_mut() { p.text(pm, &icon("sports_esports").to_string(), x, mid, 18.0 * s, text, true); }
     hits.push((x / s - 6.0, x / s + 24.0, Hit::Gaming));
     x += 18.0 * s + 23.0 * s;
+    }
+    if !b.apps_first { x = apps_part(p, b, s, mid, x, &mut pm, &mut hits); }
+    x += 34.0 * s;
+    tail(p, b, s, mid, x, m, pm, tray, hits)
+}
+
+/// the start button and the apps (and, arranging, add and done) from `x`; where they end
+fn apps_part(p: &mut Painter, b: &Bottom, s: f32, mid: f32, mut x: f32, pm: &mut Option<&mut PixmapMut>, hits: &mut Vec<(f32, f32, Hit)>) -> f32 {
+    let (text, dim) = (p.colors.text, p.colors.dim);
     // the start button: your distribution's logo, or a grid (Settings → Desktop mode → Start button)
     let cell = CELL * s;
     if let Some(pm) = pm.as_deref_mut() {
@@ -177,7 +192,16 @@ fn layout(p: &mut Painter, b: &Bottom, s: f32, m: &mut Measure, mut pm: Option<&
         hits.push((x / s, x / s + SLOT, Hit::Done));
         x += SLOT * s;
     }
-    x += 34.0 * s;
+    x
+}
+
+/// the tray, the notifications, network, sound and power from `x`, and the width measured
+#[allow(clippy::too_many_arguments)]
+fn tail(p: &mut Painter, b: &Bottom, s: f32, mid: f32, mut x: f32, m: &mut Measure, mut pm: Option<&mut PixmapMut>, tray: &[Option<&Pixmap>], mut hits: Vec<(f32, f32, Hit)>) -> Vec<(f32, f32, Hit)> {
+    let (text, dim) = (p.colors.text, p.colors.dim);
+    let tpx = 11.0 * s;
+    let cell = CELL * s;
+    let _ = (cell, dim, tpx, text);
     // the tray's icons, then the notifications, network, sound and power
     for (i, t) in tray.iter().enumerate() {
         if let (Some(pm), Some(ic)) = (pm.as_deref_mut(), t) {

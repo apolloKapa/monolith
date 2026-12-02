@@ -30,7 +30,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let control = c.m("surface_container_highest", (42, 42, 42), 1.0);
     let high = c.m("surface_container_high", (26, 26, 26), 1.0);
     let (ow, oc) = crate::draw::outline(text, accent);
-    crate::cc::edged(&mut pm, 0.0, 0.0, wf, hf, 18.0, s, c.card(), if ow > 0.0 { oc } else { c.hair });
+    crate::cc::edged(&mut pm, 0.0, 0.0, wf, hf, 18.0, s, c.drop_fill(), if ow > 0.0 { oc } else { c.hair });
     crate::finish::panel(&mut pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, 17.0 * s, s, accent);
     crate::finish::glass_pane(&mut pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, 17.0 * s);
     // the cover
