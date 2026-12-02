@@ -497,9 +497,9 @@ pub fn glass_pane(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32) {
 // bevel (a quarter circle seen side on, `zr` deep); light through the bevel bends by its slope, so
 // near the rim what's behind is pulled in from further inside; the flat middle magnifies a touch;
 // red and blue bend a little differently at the rim (a prism); the middle is frosted, the rim
-// sharper; then specular lights (Blinn-Phong), Fresnel and an inner stroke. What's behind is the
-// screen's wallpaper (as the shell's glass.frag had it): a half-size copy and a frosted one, tinted
-// once, made on a thread, read where the pane sits on the screen.
+// sharper; then specular lights (Blinn-Phong) on the rim, Fresnel and an inner stroke. What's behind
+// is the screen's wallpaper (as the shell's glass.frag had it): a copy at the screen's size, tinted
+// and frosted as much as Glass frost says, once, on a thread, read where the pane sits on the screen.
 //
 // Made to be drawn every frame: the lens (where each pixel looks, how it's lit) is worked out once
 // a size (`Shape`: the flat middle as one span a row, only the bevel's pixels kept); a frame only
@@ -508,11 +508,13 @@ pub fn glass_pane(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32) {
 use std::sync::atomic::{AtomicU64, Ordering as AtOrd};
 use std::sync::Arc;
 
-/// a screen's wallpaper for the glass: half the screen's size (logical), B, G, R, X, already made
-/// vivid and tinted as the glass tints it; and that frosted
-pub struct Backdrop { pub w: usize, pub h: usize, pub sharp: Vec<u8>, pub blur: Vec<u8> }
+/// a screen's wallpaper for the glass: the screen's size (logical), B, G, R (3 bytes a px), already
+/// made vivid and tinted as the glass tints it, and frosted as much as Glass frost says
+pub struct Backdrop { pub w: usize, pub h: usize, pub px: Vec<u8> }
 
-struct Kept { path: std::path::PathBuf, screen: (u32, u32), dark: bool, bd: Option<Arc<Backdrop>> }
+struct Kept { path: std::path::PathBuf, screen: (u32, u32), dark: bool, frost: u32, bd: Option<Arc<Backdrop>> }
+/// Settings → Style & colours → Glass frost, in px of blur (0: clear glass)
+fn frost_px() -> u32 { (crate::settings::current()["theme"]["glass"]["frost"].as_f64().unwrap_or(0.1).clamp(0.0, 1.0) * 14.0).round() as u32 }
 static BACKDROPS: std::sync::Mutex<Option<HashMap<String, Kept>>> = std::sync::Mutex::new(None);
 /// goes up when a wallpaper's copy is ready (or let go): what's drawn with glass is drawn again
 static GLASS_GEN: AtomicU64 = AtomicU64::new(0);
@@ -585,12 +587,13 @@ pub fn glass_ctx(name: &str, path: Option<std::path::PathBuf>, screen: (u32, u32
     let dark = crate::settings::current()["theme"]["mode"].as_str() != Some("light");
     let mut g = BACKDROPS.lock().unwrap_or_else(|e| e.into_inner());
     let shelf = g.get_or_insert_with(Default::default);
-    let fresh = shelf.get(name).is_some_and(|e| e.path == path && e.screen == screen && e.dark == dark);
+    let frost = frost_px();
+    let fresh = shelf.get(name).is_some_and(|e| e.path == path && e.screen == screen && e.dark == dark && e.frost == frost);
     if !fresh {
-        shelf.insert(name.to_string(), Kept { path: path.clone(), screen, dark, bd: None });
+        shelf.insert(name.to_string(), Kept { path: path.clone(), screen, dark, frost, bd: None });
         let name = name.to_string();
         std::thread::spawn(move || {
-            let (w, h) = ((screen.0 / 2).max(4), (screen.1 / 2).max(4));
+            let (w, h) = (screen.0.max(4), screen.1.max(4));
             let Some(mut px) = crate::wall::render(&path, w, h) else { return };
             let (w, h) = (w as usize, h as usize);
             if px.len() < w * h * 4 { return; }
@@ -601,11 +604,15 @@ pub fn glass_ctx(name: &str, path: Option<std::path::PathBuf>, screen: (u32, u32
                 let lum = p[0] as f32 * 0.114 + p[1] as f32 * 0.587 + p[2] as f32 * 0.299;
                 for i in 0..3 { let v = lum + (p[i] as f32 - lum) * 1.15; p[i] = (v + (tint[i] - v) * mix).clamp(0.0, 255.0) as u8; }
             }
-            let blur = box_blur(&px, w, h, 5);
-            let bd = Arc::new(Backdrop { w, h, sharp: px, blur });
+            // (three passes of a box this wide come to about `frost` px of soft blur)
+            if frost > 0 { px = box_blur(&px, w, h, (frost as usize).div_ceil(2).max(1)); }
+            let mut packed = Vec::with_capacity(w * h * 3);
+            for p in px.chunks_exact(4) { packed.extend_from_slice(&p[..3]); }
+            drop(px);
+            let bd = Arc::new(Backdrop { w, h, px: packed });
             let mut g = BACKDROPS.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(e) = g.get_or_insert_with(Default::default).get_mut(&name) {
-                if e.path == path && e.screen == screen && e.dark == dark { e.bd = Some(bd); GLASS_GEN.fetch_add(1, AtOrd::Relaxed); }
+                if e.path == path && e.screen == screen && e.dark == dark && e.frost == frost { e.bd = Some(bd); GLASS_GEN.fetch_add(1, AtOrd::Relaxed); }
             }
         });
         return GlassCtx;
@@ -615,7 +622,8 @@ pub fn glass_ctx(name: &str, path: Option<std::path::PathBuf>, screen: (u32, u32
     GlassCtx
 }
 
-/// a bevel pixel: how much of it is the pane, how frosted (255: all), light added, Fresnel, where it
+/// a bevel pixel: how much of it is the pane, how it reads the copy (255: the nearest px; 1: smoothly;
+/// 0: smoothly, red and blue apart), light added, Fresnel, where it
 /// looks from its own place and the prism's split (both in 1/16 of the wallpaper copy's px)
 #[derive(Clone, Copy)]
 struct Bev { cover: u8, mix: u8, add: u8, fres: u8, dx: i16, dy: i16, cx: i8, cy: i8 }
@@ -626,7 +634,7 @@ struct Row { xs: u16, xa: u16, xb: u16, xe: u16, at: u32 }
 struct Shape { w: usize, h: usize, rows: Vec<Row>, bev: Vec<Bev>, fxs: f32, fys: f32, add_flat: u8 }
 
 /// the wallpaper copy's px to a logical px
-const BK: f32 = 0.5;
+const BK: f32 = 1.0;
 
 fn make_shape(w: usize, h: usize, r: f32, s: f32) -> Shape {
     let (hx, hy) = (w as f32 / 2.0 / s, h as f32 / 2.0 / s);
@@ -646,7 +654,7 @@ fn make_shape(w: usize, h: usize, r: f32, s: f32) -> Shape {
     let dot = |a: [f32; 3], b: [f32; 3]| (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]).max(0.0);
     // (the light from straight above kept faint: stronger, it lay as a band under every top edge)
     let spec_of = |n: [f32; 3]| dot(n, h1).powf(90.0) + dot(n, h2).powf(50.0) * 0.3 + dot(n, l3).powf(6.0) * 0.1 + dot(n, h4).powf(120.0) * 0.12;
-    let add_flat = (spec_of([0.0, 0.0, 1.0]) * 0.2 * 255.0).clamp(0.0, 255.0) as u8;
+    let add_flat = 0u8;
     let maxd = hx.min(hy);
     let mut rows = Vec::with_capacity(h);
     let mut bev: Vec<Bev> = Vec::new();
@@ -690,9 +698,9 @@ fn make_shape(w: usize, h: usize, r: f32, s: f32) -> Shape {
             let n = [nx * slope / nlen, ny * slope / nlen, 1.0 / nlen];
             let (mix, cxy) = if slope <= 0.0 { (255u8, (0i8, 0i8)) } else {
                 let edge = { let t = (1.0 - d / (maxd * 0.35)).clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) };
-                let m = ((1.0 - edge * 0.55) * 255.0) as u8;
-                let ca = chroma * 18.0 * (edge * 0.7 + 0.3) * BK * 16.0;
-                (if m >= 236 { 255 } else { m }, ((n[0] * ca).clamp(-127.0, 127.0) as i8, (n[1] * ca).clamp(-127.0, 127.0) as i8))
+                let ca = chroma * 18.0 * (edge * 0.7 + 0.3) * BK * 16.0 * 0.5;
+                let c = ((n[0] * ca).clamp(-127.0, 127.0) as i8, (n[1] * ca).clamp(-127.0, 127.0) as i8);
+                (if c.0.abs() + c.1.abs() >= 3 { 0 } else { 1 }, c)
             };
             let fres = (1.0 - n[2]).powi(4);
             // the inner stroke, brighter towards the top
@@ -701,7 +709,9 @@ fn make_shape(w: usize, h: usize, r: f32, s: f32) -> Shape {
             let stroke = st * (0.4 + 0.6 * top_bias) * 0.33;
             let glow = (1.0 - d / 5.0).clamp(0.0, 1.0) * 0.06;
             let env = (-ny * 0.5 + 0.5) * fres * 0.08;
-            let add = ((spec_of(n) * 0.2 + stroke + glow + env) * 255.0).clamp(0.0, 255.0) as u8;
+            // (the lights only on the rim: further in, a light's glint lay as a line along every edge)
+            let rim = (1.0 - depth) * (1.0 - depth);
+            let add = ((spec_of(n) * 0.2 * rim + stroke + glow + env) * 255.0).clamp(0.0, 255.0) as u8;
             bev.push(Bev { cover: (cover * 255.0) as u8, mix, add, fres: (fres * 0.2 * 255.0).clamp(0.0, 255.0) as u8,
                 dx: (ofx * BK * 16.0).clamp(-32000.0, 32000.0) as i16, dy: (ofy * BK * 16.0).clamp(-32000.0, 32000.0) as i16, cx: cxy.0, cy: cxy.1 });
             if xs == usize::MAX { xs = xx; }
@@ -734,10 +744,10 @@ fn tex1(img: &[u8], w: usize, h: usize, x16: i32, y16: i32, c: usize) -> i32 {
     let x = x16.clamp(0, (w as i32 - 2) * 16);
     let y = y16.clamp(0, (h as i32 - 2) * 16);
     let (ix, iy, fx, fy) = ((x >> 4) as usize, (y >> 4) as usize, x & 15, y & 15);
-    let i = (iy * w + ix) * 4 + c;
-    let j = i + w * 4;
-    let top = img[i] as i32 * (16 - fx) + img[i + 4] as i32 * fx;
-    let bot = img[j] as i32 * (16 - fx) + img[j + 4] as i32 * fx;
+    let i = (iy * w + ix) * 3 + c;
+    let j = i + w * 3;
+    let top = img[i] as i32 * (16 - fx) + img[i + 3] as i32 * fx;
+    let bot = img[j] as i32 * (16 - fx) + img[j + 3] as i32 * fx;
     (top * (16 - fy) + bot * fy) >> 8
 }
 
@@ -762,7 +772,7 @@ fn lay(data: &mut [u8], cw: i32, ch: i32, x0: i32, y0: i32, sh: &Shape, bd: &Bac
         if row.xb > row.xa {
             let py = (yy as f32 + 0.5 - sh.h as f32 / 2.0) / s;
             let sy = (((oy + (y0 as f32 + sh.h as f32 / 2.0) / s + py * sh.fys) * BK) as i32).clamp(0, bh - 1);
-            let src = &bd.blur[(sy * bw) as usize * 4..(sy * bw + bw) as usize * 4];
+            let src = &bd.px[(sy * bw) as usize * 3..(sy * bw + bw) as usize * 3];
             let (xa, xb) = ((x0 + row.xa as i32).max(0), (x0 + row.xb as i32).min(cw));
             if xb > xa {
                 let cx = ox + (x0 as f32 + sh.w as f32 / 2.0) / s;
@@ -771,7 +781,7 @@ fn lay(data: &mut [u8], cw: i32, ch: i32, x0: i32, y0: i32, sh: &Shape, bd: &Bac
                 let max = (bw as i64 - 1) << 16;
                 let dst = &mut data[line + xa as usize * 4..line + xb as usize * 4];
                 for d in dst.chunks_exact_mut(4) {
-                    let i = (fp.clamp(0, max) >> 16) as usize * 4;
+                    let i = (fp.clamp(0, max) >> 16) as usize * 3;
                     fp += step;
                     if whole { d[0] = lut[src[i] as usize]; d[1] = lut[src[i + 1] as usize]; d[2] = lut[src[i + 2] as usize]; d[3] = 255; }
                     else {
@@ -792,14 +802,12 @@ fn lay(data: &mut [u8], cw: i32, ch: i32, x0: i32, y0: i32, sh: &Shape, bd: &Bac
                 let x = x0 + xx as i32;
                 if x < 0 || x >= cw { continue; }
                 let (sx, sy) = (own(x, ox) + bv.dx as i32, oy16 + bv.dy as i32);
-                let ni = (((sy >> 4).clamp(0, bh - 1) * bw + (sx >> 4).clamp(0, bw - 1)) * 4) as usize;
-                let mut col = [bd.blur[ni] as i32, bd.blur[ni + 1] as i32, bd.blur[ni + 2] as i32];
-                if bv.mix != 255 {
-                    let (cx, cy, m) = (bv.cx as i32, bv.cy as i32, bv.mix as i32);
+                let col = match bv.mix {
+                    255 => { let ni = (((sy >> 4).clamp(0, bh - 1) * bw + (sx >> 4).clamp(0, bw - 1)) * 3) as usize; [bd.px[ni] as i32, bd.px[ni + 1] as i32, bd.px[ni + 2] as i32] }
+                    1 => [tex1(&bd.px, bd.w, bd.h, sx, sy, 0), tex1(&bd.px, bd.w, bd.h, sx, sy, 1), tex1(&bd.px, bd.w, bd.h, sx, sy, 2)],
                     // (the canvas's order: blue, green, red; each bent a little differently)
-                    let sharp = [tex1(&bd.sharp, bd.w, bd.h, sx - cx, sy - cy, 0), tex1(&bd.sharp, bd.w, bd.h, sx, sy, 1), tex1(&bd.sharp, bd.w, bd.h, sx + cx, sy + cy, 2)];
-                    for c in 0..3 { col[c] = sharp[c] + (((col[c] - sharp[c]) * m) >> 8); }
-                }
+                    _ => { let (cx, cy) = (bv.cx as i32, bv.cy as i32); [tex1(&bd.px, bd.w, bd.h, sx - cx, sy - cy, 0), tex1(&bd.px, bd.w, bd.h, sx, sy, 1), tex1(&bd.px, bd.w, bd.h, sx + cx, sy + cy, 2)] }
+                };
                 let (add, fr) = (bv.add as i32, bv.fres as i32);
                 let a = if whole { bv.cover as i32 } else { (bv.cover as i32 * opq) >> 8 };
                 let d = &mut data[line + x as usize * 4..line + x as usize * 4 + 4];
@@ -891,8 +899,8 @@ pub fn glass_atop(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32) {
             let a = data[i + 3] as u32;
             if a == 0 { continue; }
             let sx = (((ox + (px as f32 + 0.5) / s) * BK) as i32).clamp(0, bd.w as i32 - 1) as usize;
-            let j = (sy * bd.w + sx) * 4;
-            for c in 0..3 { data[i + c] = (bd.blur[j + c] as u32 * a / 255) as u8; }
+            let j = (sy * bd.w + sx) * 3;
+            for c in 0..3 { data[i + c] = (bd.px[j + c] as u32 * a / 255) as u8; }
         }
     }
 }
