@@ -1358,6 +1358,8 @@ pub struct Prefs {
     pub popup: Option<usize>,
     /// how far its list is scrolled (a long one: ten at a time)
     pub popup_top: usize,
+    /// what's typed while a long list is open: its choices narrowed to the ones with it in their name
+    pub pop_q: String,
     pub query: String,
     pub searching: bool,
     /// niri's config, what this page's rows need of it
@@ -1443,7 +1445,7 @@ impl Prefs {
         let cats = cats_now();
         let tab = place(at).map(|(_, t)| t.0).or_else(|| cats.iter().find(|c| c.id == at).map(|c| c.tabs[0].0)).unwrap_or(cats[0].tabs[0].0);
         let open_cat = cats.iter().position(|c| c.tabs.iter().any(|t| t.0 == tab));
-        let mut p = Prefs { pending_scroll: false, side: SideAnim::default(), tab, open_cat, scroll: 0.0, side_scroll: 0.0, glide: Default::default(), side_glide: Default::default(), max_scroll: 0.0, max_side: 0.0, v: load(), hover: None, editing: None, recording: None, bind_msg: None, arr: Arr::default(), popup: None, popup_top: 0, query: String::new(), searching: false, niri: Default::default(), rows: Vec::new(), results: Vec::new(), motion: Default::default(), pressed: None, slide: None, slide_geo: Default::default(), pgen: 0, page_dir: 1.0, rising: true, popup_drawn: None, res_gen: 0, zdrag: None, cpick: None, adrag: None, cdrag: None, cp_rects: Default::default(), cp_bounds: (0.0, 0.0, 0.0, 0.0), zgeo: Vec::new(), chrome: None };
+        let mut p = Prefs { pending_scroll: false, side: SideAnim::default(), tab, open_cat, scroll: 0.0, side_scroll: 0.0, glide: Default::default(), side_glide: Default::default(), max_scroll: 0.0, max_side: 0.0, v: load(), hover: None, editing: None, recording: None, bind_msg: None, arr: Arr::default(), popup: None, popup_top: 0, pop_q: String::new(), query: String::new(), searching: false, niri: Default::default(), rows: Vec::new(), results: Vec::new(), motion: Default::default(), pressed: None, slide: None, slide_geo: Default::default(), pgen: 0, page_dir: 1.0, rising: true, popup_drawn: None, res_gen: 0, zdrag: None, cpick: None, adrag: None, cdrag: None, cp_rects: Default::default(), cp_bounds: (0.0, 0.0, 0.0, 0.0), zgeo: Vec::new(), chrome: None };
         p.refresh();
         p
     }
@@ -1612,6 +1614,7 @@ impl Prefs {
                         // (a long list opens at the one picked)
                         let cur = value(&self.v, &self.niri, r);
                         let at = opts_of(&r.ctl).and_then(|o| o.iter().position(|x| matches(&cur, &x.0))).unwrap_or(0);
+                        self.pop_q.clear();
                         self.popup = if was_open == Some(i) { None } else { self.popup_top = at.saturating_sub(3); Some(i) };
                         Do::Nothing
                     }
@@ -1730,6 +1733,17 @@ impl Prefs {
             }
             return Do::Nothing;
         }
+        // (a long list open: typing narrows it (the keyboard languages: over a hundred); Enter picks
+        // the first left, Escape clears what's typed, then closes it)
+        if let Some(i) = self.popup.filter(|&i| self.rows.get(i).and_then(|r| opts_of(&r.ctl)).is_some_and(|o| o.len() > POP_ROWS)) {
+            match sym {
+                Keysym::Escape => { if self.pop_q.is_empty() { self.popup = None; } else { self.pop_q.clear(); self.popup_top = 0; } }
+                Keysym::BackSpace => { self.pop_q.pop(); self.popup_top = 0; }
+                Keysym::Return | Keysym::KP_Enter => { if let Some(&k) = self.pop_list(i).first() { return self.choose(i, k); } }
+                _ => if let Some(t) = utf8.filter(|t| !t.is_empty() && t.chars().all(|c| !c.is_control())) { if self.pop_q.chars().count() < 40 { self.pop_q.push_str(t); self.popup_top = 0; } },
+            }
+            return Do::Nothing;
+        }
         match sym {
             Keysym::Escape => {
                 if self.popup.is_some() { self.popup = None; return Do::Nothing; }
@@ -1762,10 +1776,17 @@ impl Prefs {
         self.cpick.as_ref().map_or(Do::Nothing, |c| Do::Write(c.key, Value::String(c.code())))
     }
 
+    /// an open list's choices as shown: all of them, or the ones with what's typed in their name
+    pub fn pop_list(&self, i: usize) -> Vec<usize> {
+        let Some(opts) = self.rows.get(i).and_then(|r| opts_of(&r.ctl)) else { return Vec::new() };
+        let q = self.pop_q.trim().to_lowercase();
+        (0..opts.len()).filter(|&k| q.is_empty() || opts[k].1.to_lowercase().contains(&q)).collect()
+    }
+
     /// the wheel: over the sidebar it, else the page
     pub fn wheel(&mut self, x: f32, dy: f32, notch: bool) {
         if let Some(i) = self.popup {
-            let n = self.rows.get(i).and_then(|r| opts_of(&r.ctl)).map_or(0, |o| o.len());
+            let n = self.pop_list(i).len();
             if n > POP_ROWS { self.popup_top = (self.popup_top as i64 + dy.signum() as i64).clamp(0, (n - POP_ROWS) as i64) as usize; return; }
         }
         if x < SIDE + PAD { self.side_glide.to = self.side_scroll; self.side_glide.by(dy, notch, 0.0, self.max_side); self.side_scroll = self.side_glide.to; }
@@ -2702,13 +2723,17 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     if let Some((i, dx, dy, dw, dh)) = popup_at {
         if let Some(opts) = st.rows.get(i).and_then(|r| opts_of(&r.ctl)) {
             let val = value(&st.v, &st.niri, st.rows[i]);
-            let shown_n = opts.len().min(POP_ROWS);
-            let top_i = st.popup_top.min(opts.len().saturating_sub(shown_n));
+            // (a long list: a line to search it on top, its choices the ones that match)
+            let searchable = opts.len() > POP_ROWS;
+            let list = st.pop_list(i);
+            let shown_n = list.len().min(POP_ROWS);
+            let top_i = st.popup_top.min(list.len().saturating_sub(shown_n));
+            let find_h = if searchable { 40.0 } else { 0.0 };
             // (ui/Dropdown.qml: a choice that says something under its name is 52 high, else 38)
             let says: &[(&str, &str)] = crate::prefs_order::ctl(st.rows[i].page, st.rows[i].title).map_or(&[], |w| w.4);
             let said = |o: &(Lit, &'static str)| -> Option<&'static str> { let v = o.0.json(); let key = v.as_str().map(String::from).unwrap_or_else(|| v.to_string()); says.iter().find(|d| d.0 == key).map(|d| d.1) };
             let oh = |o: &(Lit, &'static str)| if said(o).is_some() { 52.0 } else { 38.0 };
-            let lh = opts.iter().skip(top_i).take(shown_n).map(oh).sum::<f32>() + (shown_n.max(1) - 1) as f32 * 2.0 + 12.0;
+            let lh = list.iter().skip(top_i).take(shown_n).map(|&k| oh(&opts[k])).sum::<f32>() + (shown_n.max(1) - 1) as f32 * 2.0 + 12.0 + find_h + if list.is_empty() { 34.0 } else { 0.0 };
             let up = dy + dh + 4.0 + lh > page_bottom && dy - 4.0 - lh > top;
             let (lx, ly, lw) = (dx, if up { dy - 4.0 - lh } else { dy + dh + 4.0 }, dw);
             let k = st.motion.to(id("pop", 0), 1.0, 320.0, ENTER);
@@ -2720,7 +2745,19 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                 // (the list's rows answer first: they're over everything)
                 let mut list_hits = Vec::new();
                 let mut oy = 6.0;
-                for (k2, o) in opts.iter().enumerate().skip(top_i).take(shown_n) {
+                if searchable {
+                    // (what's typed, or what to do; a line under it)
+                    let (q, col) = if st.pop_q.is_empty() { ("Type to search", sub) } else { (st.pop_q.as_str(), text) };
+                    glyph_f(p, &mut t, "search", 22.0, oy + 17.0, 16.0, sub, s, false);
+                    let qe = 38.0 + p.width_k(q, 12.0 * s, 0) / s;
+                    p.text_k(&mut t, q, 38.0 * s, (oy + 17.0) * s, 12.0 * s, col, 0);
+                    if !st.pop_q.is_empty() { Painter::pill(&mut t, (qe + 1.0) * s, (oy + 9.0) * s, 1.5 * s, 16.0 * s, 0.0, accent); }
+                    Painter::pill(&mut t, 12.0 * s, (oy + 34.0) * s, (lw - 24.0) * s, s, 0.0, hair);
+                    oy += find_h;
+                    if list.is_empty() { p.text_k(&mut t, "Nothing matches that", 18.0 * s, (oy + 17.0) * s, 12.0 * s, sub, 0); }
+                }
+                for &k2 in list.iter().skip(top_i).take(shown_n) {
+                    let o = &opts[k2];
                     let h1 = oh(o);
                     let note = said(o);
                     let pick = matches(&val, &o.0);
@@ -2741,9 +2778,10 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     oy += h1 + 2.0;
                 }
                 // (a longer list: a thin bar for where it's scrolled to)
-                if opts.len() > shown_n {
-                    let bh = (lh - 12.0) * shown_n as f32 / opts.len() as f32;
-                    let by = 6.0 + (lh - 12.0 - bh) * top_i as f32 / (opts.len() - shown_n) as f32;
+                if list.len() > shown_n {
+                    let (lt, lhh) = (6.0 + find_h, lh - 12.0 - find_h);
+                    let bh = lhh * shown_n as f32 / list.len() as f32;
+                    let by = lt + (lhh - bh) * top_i as f32 / (list.len() - shown_n) as f32;
                     Painter::pill(&mut t, (lw - 5.0) * s, by * s, 3.0 * s, bh * s, 1.5 * s, alpha(text, 0.4));
                 }
                 // (from 94 % of its size, out of the edge by its box)
