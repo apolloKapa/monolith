@@ -55,6 +55,7 @@ mod hypr;
 mod hyprgs;
 mod hyprmap;
 mod dynmenu;
+mod morph;
 mod hyprmouse;
 mod hyprdesk;
 mod winmenu;
@@ -373,6 +374,10 @@ struct Panel {
     configured: bool,
     opened: Instant,
     closing: Option<Instant>,
+    /// one menu turning into another (morph.rs). 1: this one's going into the other, and stays
+    /// as it is until the journey's own surface is over it; 2: this one's coming out of the
+    /// other, clear until the journey has arrived
+    morph: u8,
     /// the menu drawn finished, for its animation's frames (draw::Still); how it opens
     still: Option<Vec<u8>>,
     anim: draw::Anim,
@@ -409,6 +414,9 @@ impl Panel {
     }
     /// how far through its opening (or closing: true) it is, by the clock (0..1)
     fn lin(&self) -> (f32, bool) {
+        // (turning into another menu: held where it is, whole; coming out of one: not there yet)
+        if self.morph == 1 { return (0.0, true); }
+        if self.morph == 2 && self.closing.is_none() { return (0.0, false); }
         let (i, o) = self.timing;
         match self.closing {
             Some(t) => (if o <= 0.0 { 1.0 } else { (t.elapsed().as_secs_f32() * 1000.0 / o).min(1.0) }, true),
@@ -615,6 +623,10 @@ impl WHold {
     }
 }
 struct DockPickWin { p: Panel, st: dockpick::State, hits: Vec<(f32, f32, f32, f32, dockpick::Hit)> }
+/// a menu about to turn into another (morph.rs): which (App::menu_panel), its finished picture,
+/// where it is on its screen, the blur behind it (its corner), when it was noted
+struct MorphFrom { kind: u8, pic: morph::Pic, rect: [f32; 4], output: wl_output::WlOutput, scale: i32, blur: Option<i32>, at: Instant }
+
 struct AppImgWin { p: Panel, st: appimages::State, hits: Vec<(f32, f32, f32, f32, appimages::Hit)> }
 
 struct SetWin { p: Panel, st: prefs::Prefs, hits: Vec<(f32, f32, f32, f32, prefs::Hit)>, h: u32,
@@ -824,6 +836,14 @@ struct App {
     rel_ptr: Option<smithay_client_toolkit::reexports::protocols::wp::relative_pointer::zv1::client::zwp_relative_pointer_v1::ZwpRelativePointerV1>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     hub: Option<HubWin>,
+    /// one menu turning into another (morph.rs): the journey under way; the menu it starts from,
+    /// noted when the other's key came, until that other is made; a list of the launcher's kept
+    /// on screen while another list takes its place
+    morph: Option<morph::Morph>,
+    morph_from: Option<MorphFrom>,
+    morph_blur: Option<ExtBackgroundEffectSurfaceV1>,
+    launcher_old: Option<LauncherWin>,
+    morph_serial: u64,
     hub_data: hub::Data,
     hub_feed: Arc<AtomicBool>,
     hub_tx: channel::Sender<hub::Data>,
@@ -935,6 +955,8 @@ struct App {
     /// added each step again and again and threw the menu across the screen
     moving: Option<(u8, String, (f64, f64), (i32, i32), (i32, i32), bool)>,
     move_last: Option<(String, Instant)>,
+    /// this press is the second of a double click, if it's let go without carrying the menu anywhere
+    move_twice: bool,
     /// the apps' icons loaded once after starting
     icons_warm: bool,
     /// Hyprland: the toplevel list and its mapping to windows; window address → its identifier
@@ -1269,6 +1291,7 @@ fn main() {
         rel_ptr: None,
         keyboard: None,
         hub: None,
+        morph: None, morph_from: None, morph_blur: None, launcher_old: None, morph_serial: 0,
         hub_data: hub::Data::default(),
         hub_feed: Arc::new(AtomicBool::new(false)),
         hub_tx,
@@ -1333,7 +1356,7 @@ fn main() {
         held: Vec::new(), popup_on: None,
         frame_seen: Default::default(),
         moving: None,
-        move_last: None,
+        move_last: None, move_twice: false,
         icons_warm: false,
         tl_list,
         tl_map,
@@ -1758,7 +1781,11 @@ fn main() {
             if let Some(out) = app.focused_output() {
                 // (opened by a key: the usual way, not out of a module of the bar, as the shell did)
                 app.by_key = true;
-                match m { Ipc::List(k) => app.toggle_launcher(&out, k), Ipc::Hub => app.toggle_hub(&out),
+                match m { Ipc::List(k) => app.toggle_launcher(&out, k),
+                    // (the control center's key with one of its other pages open (the network, the
+                    // media, the calendar…): to the control center, as any other menu's key goes to
+                    // its menu; before, it only closed the page that was open)
+                    Ipc::Hub => { if app.hub.as_ref().is_some_and(|h| h.p.closing.is_none() && h.p.output == out && h.tab >= 3) { app.hub_tab(0); } else { app.toggle_hub(&out); } }
                     Ipc::Cc(t) => app.toggle_hub_tab(&out, t),
                     Ipc::AppImages => app.toggle_appimages(&out),
                     Ipc::Wallpapers => app.toggle_picker(&out), Ipc::Settings => { if app.settings_win.as_ref().is_some_and(|w| w.p.closing.is_none()) { app.close_settings(); } else { app.open_settings(&out, ""); } }
@@ -1922,6 +1949,8 @@ fn main() {
     app.sail_start();
     loop {
         ev.dispatch(None, &mut app).expect("dispatch");
+        // (a menu's key came with another menu open: the new one is made now, the journey starts)
+        if app.morph_from.is_some() { app.morph_resolve(); }
         if let Some(error) = conn.backend().last_error() {
             eprintln!("Monolith lost its Wayland connection: {error}");
             std::process::exit(1);
@@ -3614,13 +3643,14 @@ impl App {
             let pool = SlotPool::new(1200 * 40 * 4 * 4, &self.shm).ok()?;
             Some(TabRow { sub, surface, pool, hits: Vec::new(), hover: None, at: (i32::MIN, 0), drawn: String::new() })
         })).flatten();
-        Panel { shadow, tabs, output: output.clone(), layer: panel, cover, viewport, blur, pool, scale, size, configured: false, opened: Instant::now(), closing: None, still: None, anim: draw::menu_anim(), timing: draw::menu_timing(), blur_r: match ns { "monolith-native-hub" | "monolith-native-launcher" => 16, "monolith-native-settings" | "monolith-native-appimages" | "monolith-native-shotprev" => 22, _ => 24 }, blur_state: 2, fade: Default::default(), more: false, keys }
+        Panel { shadow, tabs, output: output.clone(), layer: panel, cover, viewport, blur, pool, scale, size, configured: false, opened: Instant::now(), closing: None, morph: 0, still: None, anim: draw::menu_anim(), timing: draw::menu_timing(), blur_r: match ns { "monolith-native-hub" | "monolith-native-launcher" => 16, "monolith-native-settings" | "monolith-native-appimages" | "monolith-native-shotprev" => 22, _ => 24 }, blur_state: 2, fade: Default::default(), more: false, keys }
     }
 
     // ── the hub ──
 
     fn toggle_hub(&mut self, output: &wl_output::WlOutput) {
         // (one or the other: Settings goes when the hub comes)
+        self.morph_begin("hub");
         self.close_settings();
         if let Some(h) = &self.hub {
             let same = &h.p.output == output && h.p.closing.is_none();
@@ -3674,6 +3704,7 @@ impl App {
 
     fn draw_hub(&mut self) {
         let _prof = prof::Span::new("draw_hub");
+        if self.morph_has(self.hub.as_ref().map(|h| &h.p)) { return; }
         // (at most one frame at a time: asked again before it's shown, it's drawn once it is)
         if let Some(s) = self.hub.as_ref().filter(|h| h.p.configured).map(|h| h.p.layer.wl_surface().clone()) { if self.hold(&s) { return; } }
         let mline = self.lyric_now();
@@ -3871,6 +3902,7 @@ impl App {
                 }
             }
         }
+        morph_feed(&mut self.morph, h.p.morph, h.p.still.as_ref(), canvas, w as usize, hh as usize);
         // (the blur behind it: the panel's shape as drawn while it glides, all of it after)
         if let Some(b) = &h.p.blur {
             if gliding && progress >= 0.999 {
@@ -6125,6 +6157,7 @@ impl App {
 
     fn draw_appimages(&mut self) {
         let _prof = prof::Span::new("draw_appimages");
+        if self.morph_has(self.appimg_win.as_ref().map(|w| &w.p)) { return; }
         // (at most one frame at a time: asked again before it's shown, it's drawn once it is)
         if let Some(s) = self.appimg_win.as_ref().filter(|h| h.p.configured).map(|h| h.p.layer.wl_surface().clone()) { if self.hold(&s) { return; } }
         let Some(w) = &mut self.appimg_win else { return };
@@ -6146,6 +6179,7 @@ impl App {
         w.hits = appimages::paint(&mut self.painter, canvas, pw as u32, ph as u32, sc as f32, progress, &mut w.st);
         if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, pw as u32, ph as u32, progress_now, fade_a, fx_anim, 1.0); w.p.still = Some(v); w.p.fade.reset(); } else { w.p.still = None; if still_mode == draw::Still::Paint { w.p.more = w.p.fade.present(canvas, pw as usize, !draw::no_fade() && (w.p.timing.0 > 0.0 && self.snap_at.elapsed() > Duration::from_millis(150)), draw::fade_ms()); } }
         }
+        morph_feed(&mut self.morph, w.p.morph, w.p.still.as_ref(), canvas, pw as usize, ph as usize);
         let s = w.p.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, pw, ph);
@@ -6266,6 +6300,7 @@ impl App {
 
     fn draw_settings(&mut self) {
         let _prof = prof::Span::new("draw_settings");
+        if self.morph_has(self.settings_win.as_ref().map(|w| &w.p)) { return; }
         prefs::SCREENS.store(self.bars.len().max(1), std::sync::atomic::Ordering::Relaxed);
         if let Ok(mut l) = pages::SCREENS.lock() { *l = self.bars.iter().map(|b| (b.name.clone(), b.wall.size.0, b.wall.size.1)).collect(); }
         // (at most one frame at a time: asked again before it's shown, it's drawn once it is)
@@ -6302,6 +6337,7 @@ impl App {
             w.p.more = moving || draw::jiggling();
         } }
         }
+        morph_feed(&mut self.morph, w.p.morph, w.p.still.as_ref(), canvas, pw as usize, ph as usize);
         let s = w.p.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, pw, ph);
@@ -7864,8 +7900,12 @@ impl App {
     fn toggle_launcher(&mut self, output: &wl_output::WlOutput, kind: launcher::Kind) {
         // (the same list again closes it; another one takes its place)
         if self.launcher.as_ref().is_some_and(|l| l.p.closing.is_none() && l.kind == kind) { self.close_launcher(); return; }
-        if let Some(l) = &mut self.launcher { l.p.gone(); }
-        self.launcher = None;
+        // (another list of it open: that one turns into this one; kept on screen as it is until
+        // the journey's surface is over it)
+        self.morph_begin("");
+        if let Some(mut l) = self.launcher.take() {
+            if l.p.morph == 1 { if let Some(mut o) = self.launcher_old.replace(l) { o.p.gone(); } } else { l.p.gone(); }
+        }
         self.close_others("launcher");
         sounds::play("open");
         self.painter.emoji_font(kind == launcher::Kind::Emoji);
@@ -7939,6 +7979,7 @@ impl App {
 
     fn draw_launcher(&mut self) {
         let _prof = prof::Span::new("draw_launcher");
+        if self.morph_has(self.launcher.as_ref().map(|l| &l.p)) { return; }
         // (at most one frame at a time: asked again before it's shown, it's drawn once it is)
         if let Some(s) = self.launcher.as_ref().filter(|h| h.p.configured).map(|h| h.p.layer.wl_surface().clone()) { if self.hold(&s) { return; } }
         let _glass = match self.launcher.as_ref() { Some(x) => self.glass_for(&x.p.output, self.glass_at.get(&x.p.layer.wl_surface().id()).copied(), x.p.size.0 as f32), None => finish::GlassCtx };
@@ -7996,6 +8037,7 @@ impl App {
             let under = l.rows.iter().find(|r| px >= r.0 && px <= r.0 + r.2 && py >= r.1 && py <= r.1 + r.3).map(|r| r.4);
             if under != l.hover && l.lay.is_some() && l.start.is_none() { l.hover = under; l.p.more = true; }
         }
+        morph_feed(&mut self.morph, l.p.morph, l.p.still.as_ref(), canvas, w as usize, h as usize);
         if l.p.more || l.glide.moving() || l.p.closing.is_some() || progress < 1.0 || draw::jiggling() { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         let s = &s.clone();
         l.p.shadow_frame(None, l.p.alpha().abs().min(1.0), &self.painter.colors);
@@ -9199,7 +9241,8 @@ impl CompositorHandler for App {
 impl App {
     /// the surface drawn again (an animation's next frame, or a draw that waited for its turn)
     fn redraw_surface(&mut self, surface: &wl_surface::WlSurface) {
-        if self.hub.as_ref().is_some_and(|h| h.p.layer.wl_surface() == surface) { self.draw_hub(); }
+        if self.morph.as_ref().is_some_and(|m| m.layer.wl_surface() == surface) { self.draw_morph(); }
+        else if self.hub.as_ref().is_some_and(|h| h.p.layer.wl_surface() == surface) { self.draw_hub(); }
         else if self.launcher.as_ref().is_some_and(|l| l.p.layer.wl_surface() == surface) { self.draw_launcher(); }
         else if self.popups.as_ref().is_some_and(|p| p.layer.wl_surface() == surface) { self.draw_popups(); }
         else if let Some(i) = self.quick.iter().position(|q| q.bar.as_ref().is_some_and(|b| b.layer.wl_surface() == surface)) { if let Some(b) = &mut self.quick[i].bar { b.frame_asked = false; } self.draw_quick(i); }
@@ -9323,6 +9366,20 @@ fn fill_cover(p: &mut Panel, c: &LayerSurfaceConfigure) {
     }
 }
 
+/// a menu's frame, just before it's sent, while one menu turns into another (Panel::morph):
+/// the one coming out of the other hands its finished picture to the journey and stays clear
+/// itself until that has arrived
+fn morph_feed(m: &mut Option<morph::Morph>, state: u8, still: Option<&Vec<u8>>, canvas: &mut [u8], w: usize, h: usize) {
+    if state != 2 { return; }
+    if let Some(m) = m {
+        // (a buffer can be a little longer than its picture: the picture's own bytes)
+        if let Some(v) = still.filter(|v| v.len() >= w * h * 4 && w > 0 && h > 0) {
+            if m.new.as_ref().is_none_or(|n| (n.w, n.h) != (w, h)) { m.new = Some(morph::Pic { px: v[..w * h * 4].to_vec(), w, h }); }
+        }
+    }
+    canvas.fill(0);
+}
+
 fn set_blur(p: &mut Panel, compositor: &CompositorState, r: i32) {
     p.blur_r = r;
     p.blur_state = 2;
@@ -9436,6 +9493,8 @@ impl smithay_client_toolkit::shell::xdg::window::WindowHandler for App {
 impl LayerShellHandler for App {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
         self.bars.retain(|b| &b.layer != layer);
+        if self.morph.as_ref().is_some_and(|m| &m.layer == layer) { self.morph_end(); }
+        if self.launcher_old.as_ref().is_some_and(|l| &l.p.layer == layer || &l.p.cover == layer) { self.launcher_old = None; }
         if self.hub.as_ref().is_some_and(|h| &h.p.layer == layer || &h.p.cover == layer) { self.hub = None; }
         if self.launcher.as_ref().is_some_and(|l| &l.p.layer == layer || &l.p.cover == layer) { self.launcher = None; }
         if self.popups.as_ref().is_some_and(|p| &p.layer == layer) { self.popups = None; }
@@ -9530,6 +9589,7 @@ impl LayerShellHandler for App {
         if let Some(o) = &mut self.osd {
             if &o.layer == layer { o.configured = true; self.draw_osd(); return; }
         }
+        if let Some(m) = self.morph.as_mut().filter(|m| &m.layer == layer) { m.configured = true; self.draw_morph(); return; }
         if let Some(h) = &mut self.hub {
             if &h.p.cover == layer { fill_cover(&mut h.p, &c); return; }
             if let Some(d) = h.dynm.as_mut().filter(|d| &d.layer == layer) { d.ready(); self.draw_hub(); return; }
@@ -10974,9 +11034,170 @@ impl App {
         match which { 0 => self.draw_hub(), 1 => self.draw_settings(), 3 => self.draw_appimages(), _ => self.draw_launcher() }
     }
 
+    // ── One menu turning into another (morph.rs) ──
+
+    /// a menu's panel by kind: 0 the control center, 1 Settings, 2 the launcher's lists, 3 AppImages
+    fn menu_panel(&mut self, kind: u8) -> Option<&mut Panel> {
+        match kind { 0 => self.hub.as_mut().map(|h| &mut h.p), 1 => self.settings_win.as_mut().map(|w| &mut w.p), 2 => self.launcher.as_mut().map(|l| &mut l.p), _ => self.appimg_win.as_mut().map(|w| &mut w.p) }
+    }
+    /// where that menu is on its screen (x, y, w, h); None: nowhere a journey can start or end
+    /// (the control center between two pages or out of the bar, the start menu)
+    fn menu_box(&self, kind: u8) -> Option<[f32; 4]> {
+        if kind == 0 {
+            let h = self.hub.as_ref()?;
+            if h.bx.is_some() || h.dynm.is_some() { return None; }
+            if self.bars.iter().find(|b| b.output == h.p.output).is_none_or(|b| b.wall.size.0 == 0) { return None; }
+            let (l, t) = h.place_next.map_or(h.at, |(t, l)| (l, t));
+            return Some([l as f32, t as f32, h.p.size.0 as f32, h.p.size.1 as f32]);
+        }
+        let p = match kind {
+            1 => &self.settings_win.as_ref()?.p,
+            2 => { let l = self.launcher.as_ref()?; if l.start.is_some() { return None; } &l.p }
+            _ => &self.appimg_win.as_ref()?.p,
+        };
+        let (l, t) = *self.glass_at.get(&p.layer.wl_surface().id())?;
+        Some([l as f32, t as f32, p.size.0 as f32, p.size.1 as f32])
+    }
+    /// this menu is coming out of another and the journey has its picture: nothing of it to draw
+    /// until that's over (its own surface is clear meanwhile; drawn each frame all the same, it
+    /// took the time the journey's frames need)
+    fn morph_has(&self, p: Option<&Panel>) -> bool {
+        p.is_some_and(|p| p.morph == 2 && p.closing.is_none() && p.configured) && self.morph.as_ref().is_some_and(|m| m.new.is_some())
+    }
+    fn menu_draw(&mut self, kind: u8) {
+        match kind { 0 => self.draw_hub(), 1 => self.draw_settings(), 2 => self.draw_launcher(), _ => self.draw_appimages() }
+    }
+
+    /// another menu is about to open (`keep`: its own kind, left alone): the one open now, noted
+    /// with its picture, turns into it (morph_resolve, once the other is made) instead of going
+    fn morph_begin(&mut self, keep: &str) {
+        // (one key's own steps, a page of the control center: the center first, then the page: once)
+        if self.morph_from.as_ref().is_some_and(|f| f.at.elapsed() < Duration::from_millis(40)) { return; }
+        if let Some(f) = self.morph_from.take() { self.morph_old_go(f.kind, false); }
+        // (one under way: there at once, and this one starts from where it got)
+        self.morph_end();
+        if !draw::animations_on() || draw::anim_speed() <= 0.0 || draw::menu_timing().0 <= 0.0 { return; }
+        let skip = match keep { "hub" => 0u8, "settings" => 1, "launcher" => 2, "appimages" => 3, _ => 9 };
+        let Some(kind) = (0..4u8).find(|k| *k != skip && self.menu_panel(*k).is_some_and(|p| p.configured && p.closing.is_none() && p.morph == 0)) else { return };
+        let Some(rect) = self.menu_box(kind) else { return };
+        // (its finished picture: drawn as it starts to go; out of its bar module's way of going)
+        // (drawn now whatever frame of it is still on its way: waited for, there was no picture
+        // and no journey, most often on a menu that moves by itself (snow, bubbles))
+        let was = std::mem::replace(&mut self.in_frame, true);
+        match kind {
+            0 => { if let Some(h) = &mut self.hub { h.dyn_from = None; h.dyn_want = false; } self.close_hub() }
+            1 => self.close_settings(), 2 => self.close_launcher(), _ => self.close_appimages(),
+        }
+        self.in_frame = was;
+        let Some(p) = self.menu_panel(kind) else { return };
+        let (pw, ph) = (p.size.0 as usize * p.scale.max(1) as usize, p.size.1 as usize * p.scale.max(1) as usize);
+        // (a buffer can be a little longer than its picture: the picture's own bytes)
+        let Some(px) = p.still.as_ref().filter(|v| pw > 0 && ph > 0 && v.len() >= pw * ph * 4).map(|v| v[..pw * ph * 4].to_vec()) else { return };
+        p.morph = 1;
+        let blur = (p.blur.is_some() && p.blur_state != 0).then_some(p.blur_r);
+        let (output, scale) = (p.output.clone(), p.scale.max(1));
+        self.morph_from = Some(MorphFrom { kind, pic: morph::Pic { px, w: pw, h: ph }, rect, output, scale, blur, at: Instant::now() });
+    }
+
+    /// the old menu let go: at once when the journey's surface is over it (`covered`), else on
+    /// its own way out (no journey after all)
+    fn morph_old_go(&mut self, kind: u8, covered: bool) {
+        if let Some(mut l) = self.launcher_old.take() { l.p.gone(); }
+        let Some(p) = self.menu_panel(kind).filter(|p| p.morph == 1) else { return };
+        p.morph = 0;
+        p.closing = Some(if covered { Instant::now().checked_sub(Duration::from_secs(30)).unwrap_or_else(Instant::now) } else { Instant::now() });
+        self.menu_draw(kind);
+    }
+
+    /// the other menu is made: the journey's surface, over the box round the two
+    fn morph_resolve(&mut self) {
+        let Some(f) = self.morph_from.take() else { return };
+        let to = (0..4u8).find(|k| self.menu_panel(*k).is_some_and(|p| p.closing.is_none() && p.morph == 0 && p.output == f.output));
+        let screen = self.bars.iter().find(|b| b.output == f.output).map(|b| b.wall.size).unwrap_or((0, 0));
+        let (Some(to), true) = (to, screen.0 > 0) else { self.morph_old_go(f.kind, false); return };
+        let Some(tb) = self.menu_box(to) else { self.morph_old_go(f.kind, false); return };
+        let bb = morph::bbox(f.rect, tb, screen.0 as f32, screen.1 as f32);
+        let surface = self.compositor.create_surface(&self.qh);
+        let layer = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Overlay, Some("monolith-native-morph"), Some(&f.output));
+        layer.set_anchor(Anchor::TOP | Anchor::LEFT);
+        layer.set_margin(bb[1], 0, 0, bb[0]);
+        layer.set_size(bb[2] as u32, bb[3] as u32);
+        layer.set_exclusive_zone(-1);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        // (it takes no clicks: they go to the menu under it)
+        if let Ok(r) = Region::new(&self.compositor) { layer.wl_surface().set_input_region(Some(r.wl_region())); }
+        // (the blur behind the old menu goes on behind the box)
+        if let Some(b) = self.morph_blur.take() { b.destroy(); }
+        self.morph_blur = f.blur.and_then(|_| self.blur.as_ref().filter(|_| self.bar_blur).map(|m| m.get_background_effect(layer.wl_surface(), &self.qh, ())));
+        layer.commit();
+        if to == 0 { if let Some(h) = &mut self.hub { h.dyn_want = false; h.dyn_from = None; } }
+        let Some(p) = self.menu_panel(to) else { self.morph_old_go(f.kind, false); return };
+        p.morph = 2;
+        let target = p.layer.wl_surface().id();
+        self.morph_serial += 1;
+        let serial = self.morph_serial;
+        // (as long as the control center's own pages take to change, at the animations' speed)
+        let dur_ms = draw::ms(320.0) * 1000.0;
+        let mut m = morph::Morph::new(layer, bb, f.rect, f.pic, f.kind, to, target, f.scale, dur_ms, serial);
+        m.blur_r = f.blur;
+        self.morph = Some(m);
+        // (whatever happens (its screen gone, no frame ever shown): never left half way)
+        let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(1200 + dur_ms as u64)), move |_, _, app: &mut App| {
+            if app.morph.as_ref().is_some_and(|m| m.serial == serial) { app.morph_end(); }
+            TimeoutAction::Drop
+        });
+    }
+
+    /// a frame of the journey
+    fn draw_morph(&mut self) {
+        let Some(m) = &self.morph else { return };
+        if !m.configured { return; }
+        let (to_kind, from_kind, target, was_drawn) = (m.to_kind, m.from_kind, m.target.clone(), m.drawn);
+        let stop = m.stale() || m.t() >= 1.0;
+        let alive = self.menu_panel(to_kind).is_some_and(|p| p.closing.is_none() && p.morph == 2 && p.layer.wl_surface().id() == target);
+        let (false, true, Some(to)) = (stop, alive, self.menu_box(to_kind)) else { self.morph_end(); return };
+        let Some(m) = &mut self.morph else { return };
+        let s = m.layer.wl_surface().clone();
+        s.frame(&self.qh, FrameCallbackData(s.clone()));
+        if !m.draw(&self.shm, to) { self.morph_end(); return; }
+        if std::env::var_os("MONOLITH_MORPH_DEBUG").is_some() { eprintln!("morph {from_kind}->{to_kind} t {:.2} box {:?} new {}", m.t(), m.now.map(|v| v.round() as i32), m.new.is_some()); }
+        if let (Some(b), Some(r)) = (&self.morph_blur, m.blur_r) {
+            if let Ok(region) = Region::new(&self.compositor) {
+                let (bw, bh) = (m.now[2].round() as i32, m.now[3].round() as i32);
+                let (bx, by) = ((m.now[0] - m.bbox[0] as f32).round() as i32, (m.now[1] - m.bbox[1] as f32).round() as i32);
+                let r = draw::corner_now(r as f32, bw as f32, bh as f32).round() as i32;
+                for (x, y, rw, rh) in hub::blur_rects(bw, bh, r) { if rw > 0 && rh > 0 { region.add(bx + x, by + y, rw, rh); } }
+                b.set_blur_region(Some(region.wl_region()));
+            }
+        }
+        m.layer.commit();
+        m.drawn = true;
+        // (it's over the old menu now: that one goes, nothing to see of it)
+        if !was_drawn { self.morph_old_go(from_kind, true); }
+    }
+
+    /// the journey over (arrived, or given up): the new menu's own surface has it from here
+    fn morph_end(&mut self) {
+        let Some(m) = self.morph.take() else { return };
+        self.morph_old_go(m.from_kind, true);
+        if let Some(p) = self.menu_panel(m.to_kind).filter(|p| p.morph == 2) {
+            p.morph = 0;
+            // (whole from now on, whatever its own clock says of an opening it didn't make)
+            if p.closing.is_none() { p.opened = Instant::now().checked_sub(Duration::from_secs(120)).unwrap_or_else(Instant::now); p.still = None; }
+            // (drawn now, with the journey's last frame still up: no frame with neither)
+            let was = std::mem::replace(&mut self.in_frame, true);
+            self.menu_draw(m.to_kind);
+            self.in_frame = was;
+        }
+        if let Some(b) = self.morph_blur.take() { b.destroy(); }
+        drop(m);
+    }
+
     /// the big windows are one at a time: opening one closes every other (they're all over the same
     /// layer, so one stayed under the next, took the keys or the clicks meant for the other)
     fn close_others(&mut self, keep: &str) {
+        // (one of the menus that can turn into another: the one open now does, instead of going)
+        if matches!(keep, "hub" | "launcher" | "settings" | "appimages") { self.morph_begin(keep); }
         if keep != "hub" { self.close_hub(); }
         if keep != "launcher" { self.close_launcher(); }
         if keep != "settings" { self.close_settings(); }
@@ -11046,29 +11267,32 @@ impl App {
             PointerEventKind::Press { button: 0x110, .. } if self.mods4[0] => {
                 let Some((which, page, layer, size, screen, nudge)) = self.movable(&id) else { return false };
                 if screen.0 == 0 { return false; }
-                if self.move_last.as_ref().is_some_and(|(p, t)| *p == page && t.elapsed() < Duration::from_millis(400)) {
-                    settings::unset(&format!("menus.moved.{page}"));
-                    let (top, left) = menu_place(screen, size, &page, nudge);
-                    layer.set_margin(top, 0, 0, left);
-                    if !draw::look().liquid { layer.commit(); }
-                    if which == 0 { if let Some(h) = &mut self.hub { h.at = (left, top); } }
-                    self.glass_moved(which, &layer, (left, top));
-                    self.move_last = None;
-                    return true;
-                }
-                let _ = (x, y, layer, which, nudge);
-                self.move_last = Some((page, Instant::now()));
+                // (a double click puts it back where it belongs: two presses that carry it nowhere,
+                // told when the second is let go. Told at the second press, by the time since the
+                // first press alone, a menu grabbed twice in a row, as when it's carried somewhere
+                // in two goes, jumped back to the middle and wouldn't follow)
+                let _ = (x, y, layer, which, nudge, size);
+                self.move_twice = self.move_last.take().is_some_and(|(p, t)| p == page && t.elapsed() < Duration::from_millis(400));
                 self.start_move(&id);
                 true
             }
             PointerEventKind::Motion { .. } if self.moving.is_some() => true,
             PointerEventKind::Release { button: 0x110, .. } if self.moving.is_some() => {
                 let Some((_, page, _, _, (left, top), moved)) = self.moving.take() else { return false };
+                let twice = std::mem::take(&mut self.move_twice);
+                let Some((which, _, layer, size, screen, nudge)) = self.movable(&id) else { return true };
                 if moved {
-                    if let Some((_, _, _, size, screen, nudge)) = self.movable(&id) {
-                        let (cl, ct) = ((screen.0 as i32 - size.0 as i32) / 2 + nudge.0, (screen.1 as i32 - size.1 as i32) / 2 + nudge.1);
-                        settings::write(&format!("menus.moved.{page}"), serde_json::json!({ "x": left - cl, "y": top - ct }));
-                    }
+                    let (cl, ct) = ((screen.0 as i32 - size.0 as i32) / 2 + nudge.0, (screen.1 as i32 - size.1 as i32) / 2 + nudge.1);
+                    settings::write(&format!("menus.moved.{page}"), serde_json::json!({ "x": left - cl, "y": top - ct }));
+                } else if twice {
+                    settings::unset(&format!("menus.moved.{page}"));
+                    let (top, left) = menu_place(screen, size, &page, nudge);
+                    layer.set_margin(top, 0, 0, left);
+                    if !draw::look().liquid { layer.commit(); }
+                    if which == 0 { if let Some(h) = &mut self.hub { h.at = (left, top); } }
+                    self.glass_moved(which, &layer, (left, top));
+                } else {
+                    self.move_last = Some((page, Instant::now()));
                 }
                 true
             }

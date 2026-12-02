@@ -1,0 +1,232 @@
+//! One menu turning into another: a key for a menu pressed while another is open. Before, the
+//! old one faded out where it was while the new one zoomed in where it goes, two things at once.
+//! Now there's one box: it starts as the old menu, glides to the new one's place and size, and
+//! what's in it changes from the one to the other on the way (as the control center's own pages
+//! do inside it).
+//!
+//! The two menus are different surfaces, of different sizes, so the journey is drawn on a surface
+//! of its own over both (the box round the two); the old menu goes once that's on screen, the new
+//! one's own surface stays clear until the box has arrived, then takes over.
+//!
+//! The pictures are the menus as they drew themselves, finished. Each is fitted to the box with
+//! its edges kept as they are (the outer `EDGE` pixels one to one, the middle stretched): the
+//! corners, borders and whatever the style draws along the edge stay their own shape while the
+//! box changes size.
+
+use std::time::{Duration, Instant};
+
+use smithay_client_toolkit::shell::wlr_layer::LayerSurface;
+use smithay_client_toolkit::shell::WaylandSurface;
+use smithay_client_toolkit::shm::{slot::SlotPool, Shm};
+use wayland_client::backend::ObjectId;
+use wayland_client::protocol::wl_shm;
+
+/// how much of a menu's edge keeps its shape (logical pixels): more than the roundest corner
+const EDGE: f32 = 44.0;
+
+/// a menu's finished picture: premultiplied, the buffer's byte order, `w` × `h` pixels
+pub struct Pic { pub px: Vec<u8>, pub w: usize, pub h: usize }
+
+pub struct Morph {
+    pub layer: LayerSurface,
+    pool: Option<SlotPool>,
+    pub configured: bool,
+    /// a frame of it is on screen: the old menu can go
+    pub drawn: bool,
+    /// the surface's box on the screen (logical: x, y, w, h)
+    pub bbox: [i32; 4],
+    /// the old menu's box on the screen, and its picture
+    from: [f32; 4],
+    old: Pic,
+    /// the new menu's picture, once it has drawn itself
+    pub new: Option<Pic>,
+    /// the new menu: its kind (App::menu_rect) and its surface
+    pub to_kind: u8,
+    pub target: ObjectId,
+    /// the old menu's kind
+    pub from_kind: u8,
+    /// when it started moving (once the new picture is there)
+    t0: Option<Instant>,
+    pub born: Instant,
+    dur: f32,
+    scale: i32,
+    /// which one this is (the timer that ends one that never finished)
+    pub serial: u64,
+    /// the box as drawn last (the blur behind it follows)
+    pub now: [f32; 4],
+    /// the blur behind it: the menus' corner for it (None: none)
+    pub blur_r: Option<i32>,
+}
+
+/// the box round the two menus, on a screen `sw` × `sh`
+pub fn bbox(a: [f32; 4], b: [f32; 4], sw: f32, sh: f32) -> [i32; 4] {
+    let x0 = a[0].min(b[0]).max(0.0).floor();
+    let y0 = a[1].min(b[1]).max(0.0).floor();
+    let x1 = (a[0] + a[2]).max(b[0] + b[2]).min(sw).ceil();
+    let y1 = (a[1] + a[3]).max(b[1] + b[3]).min(sh).ceil();
+    [x0 as i32, y0 as i32, (x1 - x0).max(1.0) as i32, (y1 - y0).max(1.0) as i32]
+}
+
+impl Morph {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(layer: LayerSurface, bbox: [i32; 4], from: [f32; 4], old: Pic, from_kind: u8, to_kind: u8, target: ObjectId, scale: i32, dur_ms: f32, serial: u64) -> Morph {
+        Morph { layer, pool: None, configured: false, drawn: false, bbox, from, old, new: None, to_kind, target, from_kind, t0: None, born: Instant::now(), dur: dur_ms.max(1.0), scale, serial, now: from, blur_r: None }
+    }
+
+    /// how far along it is (0..1, by the clock; 0 until the new picture is there)
+    pub fn t(&self) -> f32 {
+        match self.t0 { Some(t) => (t.elapsed().as_secs_f32() * 1000.0 / self.dur).min(1.0), None => 0.0 }
+    }
+
+    /// waited too long for the new menu's picture
+    pub fn stale(&self) -> bool { self.new.is_none() && self.born.elapsed() > Duration::from_millis(450) }
+
+    /// a frame: the box on its way to `to` (the new menu's box on the screen now), attached; the
+    /// caller commits (what goes with the frame: its callback, the blur). False: nothing could be drawn
+    pub fn draw(&mut self, shm: &Shm, to: [f32; 4]) -> bool {
+        let s = self.scale.max(1);
+        let (w, h) = (self.bbox[2] * s, self.bbox[3] * s);
+        if self.pool.is_none() { self.pool = SlotPool::new((w * h * 4) as usize * 2, shm).ok(); }
+        let Some(pool) = &mut self.pool else { return false };
+        let Ok((buffer, canvas)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return false };
+        canvas.fill(0);
+        if self.new.is_some() && self.t0.is_none() { self.t0 = Some(Instant::now()); }
+        let t = match self.t0 { Some(t0) => (t0.elapsed().as_secs_f32() * 1000.0 / self.dur).min(1.0), None => 0.0 };
+        let (bx, k) = shape(self.from, to, t);
+        self.now = bx;
+        let sf = s as f32;
+        let at = [(bx[0] - self.bbox[0] as f32) * sf, (bx[1] - self.bbox[1] as f32) * sf, bx[2] * sf, bx[3] * sf];
+        frame(canvas, w as usize, h as usize, &self.old, self.new.as_ref(), at, k, EDGE * sf);
+        let surf = self.layer.wl_surface();
+        surf.set_buffer_scale(s);
+        surf.damage_buffer(0, 0, w, h);
+        buffer.attach_to(surf).is_ok()
+    }
+}
+
+/// the box `t` of the way from `from` to `to` (the shell's standard curve: it leaves at once and
+/// settles), and how much of the new menu shows in it: the old one goes over the first part, the
+/// new one is all there a little before the box stops
+pub fn shape(from: [f32; 4], to: [f32; 4], t: f32) -> ([f32; 4], f32) {
+    let e = crate::draw::curve(crate::draw::STANDARD, t.clamp(0.0, 1.0));
+    let l = |a: f32, b: f32| a + (b - a) * e;
+    let k = ((t - 0.08) / 0.47).clamp(0.0, 1.0);
+    ([l(from[0], to[0]), l(from[1], to[1]), l(from[2], to[2]), l(from[3], to[3])], k * k * (3.0 - 2.0 * k))
+}
+
+/// where along a picture `pic` long a place `d` along a box `len` long is: the outer `m` at each
+/// end one to one, the middle stretched over what's left
+#[inline]
+fn fit(d: f32, len: f32, pic: f32, m: f32) -> f32 {
+    if d < m { d } else if d > len - m { pic - (len - d) } else { m + (d - m) * ((pic - 2.0 * m) / (len - 2.0 * m).max(1.0)) }
+}
+
+/// the box at `at` (x, y, w, h; pixels of the canvas) with the old picture in it, the new one
+/// `k` of the way in over it
+pub fn frame(canvas: &mut [u8], cw: usize, ch: usize, old: &Pic, new: Option<&Pic>, at: [f32; 4], k: f32, edge: f32) {
+    let [x, y, w, h] = at;
+    if w < 2.0 || h < 2.0 || canvas.len() < cw * ch * 4 || old.px.len() < old.w * old.h * 4 { return; }
+    let new = new.filter(|n| n.px.len() >= n.w * n.h * 4 && n.w > 0 && n.h > 0);
+    let kn = if new.is_some() { (k.clamp(0.0, 1.0) * 256.0) as u32 } else { 0 };
+    let (x0, x1) = ((x.round() as i64).max(0), ((x + w).round() as i64).min(cw as i64));
+    let (y0, y1) = ((y.round() as i64).max(0), ((y + h).round() as i64).min(ch as i64));
+    if x1 <= x0 || y1 <= y0 { return; }
+    // (where each column of the box is in each picture: worked out once, the same on every row)
+    let cols = |p: &Pic| -> Vec<u32> {
+        let m = edge.min(w / 2.0).min(p.w as f32 / 2.0).max(0.0);
+        (x0..x1).map(|px| (fit(px as f32 + 0.5 - x, w, p.w as f32, m).max(0.0) as usize).min(p.w - 1) as u32).collect()
+    };
+    let row_of = |p: &Pic, py: i64| -> usize {
+        let m = edge.min(h / 2.0).min(p.h as f32 / 2.0).max(0.0);
+        (fit(py as f32 + 0.5 - y, h, p.h as f32, m).max(0.0) as usize).min(p.h - 1)
+    };
+    if old.w == 0 || old.h == 0 { return; }
+    let oc = cols(old);
+    let nc = new.map(cols);
+    let ik = 256 - kn;
+    for py in y0..y1 {
+        let orow = &old.px[row_of(old, py) * old.w * 4..];
+        let nrow = new.map(|n| &n.px[row_of(n, py) * n.w * 4..]);
+        let out = &mut canvas[(py as usize * cw + x0 as usize) * 4..(py as usize * cw + x1 as usize) * 4];
+        match (nrow, &nc) {
+            (Some(nrow), Some(nc)) if kn > 0 => {
+                for (i, px) in out.chunks_exact_mut(4).enumerate() {
+                    let (a, b) = (oc[i] as usize * 4, nc[i] as usize * 4);
+                    let n = u32::from_ne_bytes([nrow[b], nrow[b + 1], nrow[b + 2], nrow[b + 3]]);
+                    let v = if kn >= 256 { n } else {
+                        let o = u32::from_ne_bytes([orow[a], orow[a + 1], orow[a + 2], orow[a + 3]]);
+                        ((((o & 0x00ff_00ff) * ik + (n & 0x00ff_00ff) * kn) >> 8) & 0x00ff_00ff) | ((((o >> 8) & 0x00ff_00ff) * ik + ((n >> 8) & 0x00ff_00ff) * kn) & 0xff00_ff00)
+                    };
+                    px.copy_from_slice(&v.to_ne_bytes());
+                }
+            }
+            _ => {
+                for (i, px) in out.chunks_exact_mut(4).enumerate() {
+                    let a = oc[i] as usize * 4;
+                    px.copy_from_slice(&orow[a..a + 4]);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pic(w: usize, h: usize, c: [u8; 4]) -> Pic {
+        // (a border of its own colour all round, 2 px, so the edges can be told from the middle)
+        let mut px = vec![0u8; w * h * 4];
+        for y in 0..h { for x in 0..w {
+            let edge = x < 2 || y < 2 || x >= w - 2 || y >= h - 2;
+            let v = if edge { [255, 255, 255, 255] } else { c };
+            px[(y * w + x) * 4..(y * w + x) * 4 + 4].copy_from_slice(&v);
+        } }
+        Pic { px, w, h }
+    }
+    fn at(c: &[u8], cw: usize, x: usize, y: usize) -> [u8; 4] { let i = (y * cw + x) * 4; [c[i], c[i + 1], c[i + 2], c[i + 3]] }
+
+    #[test]
+    fn starts_as_the_old_and_ends_as_the_new() {
+        let (a, b) = ([100.0, 80.0, 200.0, 120.0], [40.0, 20.0, 400.0, 300.0]);
+        let (s0, k0) = shape(a, b, 0.0);
+        let (s1, k1) = shape(a, b, 1.0);
+        assert_eq!((s0, k0), (a, 0.0));
+        for i in 0..4 { assert!((s1[i] - b[i]).abs() < 0.01, "{s1:?}"); }
+        assert_eq!(k1, 1.0);
+        // (it never leaves the box round the two, whatever the curve does)
+        let bb = bbox(a, b, 1920.0, 1080.0);
+        for i in 0..=100 {
+            let (s, k) = shape(a, b, i as f32 / 100.0);
+            assert!(s[0] >= bb[0] as f32 - 0.01 && s[1] >= bb[1] as f32 - 0.01 && s[0] + s[2] <= (bb[0] + bb[2]) as f32 + 0.01 && s[1] + s[3] <= (bb[1] + bb[3]) as f32 + 0.01, "{s:?} out of {bb:?}");
+            assert!((0.0..=1.0).contains(&k));
+        }
+    }
+
+    #[test]
+    fn the_pictures_fill_the_box_with_their_own_edges() {
+        let (old, new) = (pic(200, 120, [10, 20, 30, 255]), pic(400, 300, [200, 100, 50, 255]));
+        let (cw, ch) = (500usize, 400usize);
+        // at the start, at the old menu's own size: the old picture exactly, pixel for pixel
+        let mut c = vec![0u8; cw * ch * 4];
+        frame(&mut c, cw, ch, &old, Some(&new), [60.0, 50.0, 200.0, 120.0], 0.0, 44.0);
+        for (x, y) in [(0, 0), (1, 1), (2, 2), (100, 60), (199, 119), (197, 117)] { assert_eq!(at(&c, cw, 60 + x, 50 + y), at(&old.px, old.w, x, y), "old at {x},{y}"); }
+        assert_eq!(at(&c, cw, 59, 50), [0, 0, 0, 0], "nothing outside the box");
+        assert_eq!(at(&c, cw, 260, 100), [0, 0, 0, 0]);
+        // at the end, at the new menu's size: the new picture exactly
+        let mut c = vec![0u8; cw * ch * 4];
+        frame(&mut c, cw, ch, &old, Some(&new), [20.0, 10.0, 400.0, 300.0], 1.0, 44.0);
+        for (x, y) in [(0, 0), (2, 2), (200, 150), (399, 299), (397, 3)] { assert_eq!(at(&c, cw, 20 + x, 10 + y), at(&new.px, new.w, x, y), "new at {x},{y}"); }
+        // half way, at a size between: the border still 2 px all round (not stretched), a mix inside
+        let mut c = vec![0u8; cw * ch * 4];
+        frame(&mut c, cw, ch, &old, Some(&new), [30.0, 20.0, 300.0, 210.0], 0.5, 44.0);
+        for (x, y) in [(0, 0), (1, 100), (150, 1), (299, 209), (298, 100), (150, 208)] { assert_eq!(at(&c, cw, 30 + x, 20 + y), [255, 255, 255, 255], "border at {x},{y}"); }
+        let mid = at(&c, cw, 30 + 150, 20 + 105);
+        assert!(mid[0] > 90 && mid[0] < 120 && mid[3] == 255, "a mix of the two in the middle: {mid:?}");
+        assert_ne!(at(&c, cw, 30 + 2, 20 + 2), [255, 255, 255, 255], "inside the border at once");
+        // off the canvas's edge: clipped, nothing written past it
+        let mut c = vec![0u8; cw * ch * 4];
+        frame(&mut c, cw, ch, &old, Some(&new), [-50.0, -40.0, 700.0, 600.0], 0.3, 44.0);
+        frame(&mut c, cw, ch, &old, None, [450.0, 380.0, 200.0, 120.0], 0.3, 44.0);
+    }
+}
