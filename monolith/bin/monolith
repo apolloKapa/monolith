@@ -16,6 +16,7 @@
 #   monolith dock                                the dock editor (or hold an app in the dock)
 #   monolith widgets [lock]                      arrange the desktop's (or lock screen's) widgets
 #   monolith timer <minutes> | record [region]
+#   monolith sound-check                         sound without systemd: check it as at login, fix it if broken
 #   monolith set <setting> <json> | get <setting>
 #   monolith installer [--update]                 update Monolith, or change the install's choices
 #   monolith uninstall [--yes]                    take Monolith off this computer (asks first)
@@ -265,17 +266,98 @@ keep_clipboard() {
 }
 
 # sound, where nothing else starts it: without systemd (Gentoo's or Artix's OpenRC, runit, dinit,
-# s6) PipeWire has no user services. Once, at login, when it isn't running yet: Gentoo's launcher,
-# else PipeWire, WirePlumber and its PulseAudio side straight
+# s6) PipeWire has no user services. At login it's started when it isn't running, and started
+# AGAIN when what runs is what an earlier login left behind: logging out takes the session's D-Bus
+# away and WirePlumber ends with it (GLib ends a program whose bus closes), while PipeWire and its
+# PulseAudio side stay. The next login found "pipewire" running, started nothing, and there was no
+# sound at all: no outputs, since nothing was there to set them up
+sound_pids() { pgrep -u "$(id -u)" -x "$1"; }
+# what the running PipeWire was started with (its own environment, not ours: a test session
+# inside this one has another runtime folder and maybe another bus)
+sound_env() {
+    local p
+    p=$(sound_pids pipewire | head -n 1)
+    [ -n "$p" ] && tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | sed -n "s/^$1=//p" | head -n 1
+}
+# what's wrong with the sound that's running (nothing said: it's whole)
+sound_why() {
+    local rt addr
+    sound_pids pipewire >/dev/null || { echo "WirePlumber runs without PipeWire"; return; }
+    if command -v wireplumber >/dev/null && ! sound_pids wireplumber >/dev/null; then
+        echo "PipeWire runs without WirePlumber (it ended with the last login's D-Bus)"; return
+    fi
+    rt=$(sound_env XDG_RUNTIME_DIR)
+    [ -z "$rt" ] || [ -S "$rt/pipewire-0" ] || [ -n "$(sound_env PIPEWIRE_REMOTE)" ] || { echo "PipeWire's socket is gone ($rt/pipewire-0)"; return; }
+    # (on a D-Bus that's gone: an earlier login's. Ours, or one that still answers, is fine)
+    addr=$(sound_env DBUS_SESSION_BUS_ADDRESS)
+    if [ -n "$addr" ] && [ "$addr" != "$DBUS_SESSION_BUS_ADDRESS" ] && command -v dbus-send >/dev/null; then
+        DBUS_SESSION_BUS_ADDRESS="$addr" timeout 3 dbus-send --session --dest=org.freedesktop.DBus --type=method_call --print-reply \
+            /org/freedesktop/DBus org.freedesktop.DBus.GetId >/dev/null 2>&1 || { echo "it runs on an earlier login's D-Bus, which is gone"; return; }
+    fi
+}
+sound_stop() {
+    local all='pipewire|wireplumber|pipewire-pulse|pipewire-media-'
+    pkill -u "$(id -u)" -x "$all" 2>/dev/null
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
+        sound_pids "$all" >/dev/null || return 0
+        sleep 0.1
+    done
+    pkill -9 -u "$(id -u)" -x "$all" 2>/dev/null
+    sleep 0.2
+}
+# (9>&-: without the lock start_sound holds, or what's started here held it for good)
+sound_launch() {
+    if command -v gentoo-pipewire-launcher >/dev/null; then
+        setsid -f gentoo-pipewire-launcher >/dev/null 2>&1 < /dev/null 9>&-
+    else
+        setsid -f sh -c 'pipewire & sleep 1; command -v wireplumber >/dev/null && wireplumber & command -v pipewire-pulse >/dev/null && pipewire-pulse & wait' >/dev/null 2>&1 < /dev/null 9>&-
+    fi
+}
+# (what it found and did, a line a login: ~/.local/state/monolith/sound-login.log, its last 60)
+sound_note() {
+    local f="${XDG_STATE_HOME:-$HOME/.local/state}/monolith/sound-login.log"
+    mkdir -p "$(dirname "$f")" 2>/dev/null
+    echo "$(date '+%Y-%m-%d %H:%M:%S')  $1" >> "$f" 2>/dev/null
+    [ "$(wc -l < "$f" 2>/dev/null || echo 0)" -gt 80 ] && { tail -n 60 "$f" > "$f.tmp" && mv "$f.tmp" "$f"; }
+    [ -n "$SOUND_SAY" ] && echo "$1"
+    return 0
+}
+start_sound_now() {
+    local why n
+    # (Gentoo's launcher at it right now, its name cut to 15 letters: it turns into WirePlumber
+    # when it's done, so there's never a moment with neither)
+    for n in 1 2 3 4 5 6 7 8; do
+        sound_pids gentoo-pipewire >/dev/null || break
+        sleep 0.5
+    done
+    if ! sound_pids 'pipewire|wireplumber' >/dev/null; then
+        sound_launch
+        sound_note "started (nothing was running)"
+        return 0
+    fi
+    why=$(sound_why)
+    # (maybe just being started by something else: a moment, then looked at again)
+    [ -n "$why" ] && { sleep 1.2; why=$(sound_why); }
+    [ -z "$why" ] && { sound_note "fine (already running, whole)"; return 0; }
+    sound_stop
+    sound_launch
+    # (up before the shell asks it for the volume: its socket and WirePlumber, 4 s at most)
+    for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+        [ -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/pipewire-0" ] && { ! command -v wireplumber >/dev/null || sound_pids wireplumber >/dev/null; } && break
+        sleep 0.2
+    done
+    sound_note "started again: $why"
+}
 start_sound() {
     [ -d /run/systemd/system ] && return 0
-    pgrep -u "$(id -u)" -x 'pipewire|wireplumber' >/dev/null && return 0
-    # (Gentoo's launcher already on it: its process name, cut to 15 letters)
-    pgrep -u "$(id -u)" -x gentoo-pipewire >/dev/null && return 0
-    if command -v gentoo-pipewire-launcher >/dev/null; then
-        setsid -f gentoo-pipewire-launcher >/dev/null 2>&1 < /dev/null
-    elif command -v pipewire >/dev/null; then
-        setsid -f sh -c 'pipewire & sleep 1; command -v wireplumber >/dev/null && wireplumber & command -v pipewire-pulse >/dev/null && pipewire-pulse & wait' >/dev/null 2>&1 < /dev/null
+    command -v pipewire >/dev/null || return 0
+    # (one at a time: two at once stopped each other's. No lock to be had: without one)
+    local lock="${XDG_RUNTIME_DIR:-/tmp}/monolith-sound.lock"
+    [ -d "$(dirname "$lock")" ] || lock="/tmp/monolith-sound-$(id -u).lock"
+    if command -v flock >/dev/null && ( : 9>"$lock" ) 2>/dev/null; then
+        ( flock -w 15 9; start_sound_now ) 9>"$lock"
+    else
+        start_sound_now
     fi
 }
 
@@ -289,6 +371,11 @@ case "$1" in
         [ "$2" = "--login" ] && (sleep 2; python3 "$here/shell/scripts/startup.py" run) &
         ;;
     stop) stop ;;
+    # the sound looked at as at login (and put right if it's broken), saying what it found
+    sound-check)
+        if [ -d /run/systemd/system ]; then echo "systemd runs PipeWire here (systemctl --user status pipewire wireplumber)"; exit 0; fi
+        SOUND_SAY=1 start_sound
+        ;;
     restart|reload)
         t0=$(date +%s)
         stop
