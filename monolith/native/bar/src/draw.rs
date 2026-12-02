@@ -299,7 +299,9 @@ impl Painter {
         let (mx, my) = (x + hx, y + hy);
         let cut = lk.chamfer && r > 1.5;
         let r = if cut { (w.min(h) * 0.24).clamp(4.0, 18.0).min(r * 1.4) } else { r };
-        let sdf = |px: f32, py: f32| -> f32 { box_sdf(px, py, mx, my, hx, hy, r, cut) };
+        // (its continuous corner worked out once for the box, not for each pixel of its edge)
+        let corner_sn = smooth_corner(r, hx.min(hy), lk.smooth);
+        let sdf = |px: f32, py: f32| -> f32 { box_sdf(px, py, mx, my, hx, hy, r, cut, corner_sn) };
         let (y0, y1) = ((y.floor() as i32).max(0), ((y + h).ceil() as i32).min(ch));
         let (x0, x1) = ((x.floor() as i32).max(0), ((x + w).ceil() as i32).min(cw));
         if x0 >= x1 || y0 >= y1 { return; }
@@ -346,7 +348,9 @@ impl Painter {
         let cut = lk.chamfer && r > 1.5;
         let r = if cut { (w.min(h) * 0.24).clamp(4.0, 18.0).min(r * 1.4) } else { r };
         // the signed distance from a pixel's middle to the box's edge (< 0 inside)
-        let sdf = |px: f32, py: f32| -> f32 { box_sdf(px, py, mx, my, hx, hy, r, cut) };
+        // (its continuous corner worked out once for the box, not for each pixel of its edge)
+        let corner_sn = smooth_corner(r, hx.min(hy), lk.smooth);
+        let sdf = |px: f32, py: f32| -> f32 { box_sdf(px, py, mx, my, hx, hy, r, cut, corner_sn) };
         let blend = |d: &mut [u8], cov: u32| {
             if cov >= 255 && sa == 255 { d.copy_from_slice(&src); return; }
             let a = sa * cov / 255;
@@ -406,7 +410,9 @@ pub struct Look { pub round: f32, pub square: bool, pub chamfer: bool, pub wavy:
     pub hard_shadow: f32,
     /// the panels' finishes (Settings → Effects): their material ("concrete", "paper", "steel",
     /// "lacquer"; "": a flat fill) and how much of it shows, film grain, the edge light
-    pub material: &'static str, pub mat_strength: f32, pub grain: bool, pub edge_light: bool }
+    pub material: &'static str, pub mat_strength: f32, pub grain: bool, pub edge_light: bool,
+    /// continuous corners (Appearance → Corner smoothing, theme.cornerSmoothing; 0: round as a circle)
+    pub smooth: f32 }
 
 /// the look now (read again when the settings file changes, looked at four times a second at most)
 /// the style in use, as its file says (themes/styles: name, material, fonts…); read once a second at most
@@ -430,7 +436,7 @@ pub fn style_value(key: &str) -> serde_json::Value { style_now()[key].clone() }
 pub fn look() -> Look {
     use std::cell::Cell;
     thread_local! {
-        static L: Cell<(Look, Option<std::time::Instant>, Option<std::time::SystemTime>)> = const { Cell::new((Look { round: 0.0, square: false, chamfer: false, wavy: false, outline: 0.0, outline_role: "rule", fx: "", fx_in: 420.0, fx_out: 560.0, hard_shadow: 0.0, material: "", mat_strength: 1.0, grain: false, edge_light: false }, None, None)) };
+        static L: Cell<(Look, Option<std::time::Instant>, Option<std::time::SystemTime>)> = const { Cell::new((Look { round: 0.0, square: false, chamfer: false, wavy: false, outline: 0.0, outline_role: "rule", fx: "", fx_in: 420.0, fx_out: 560.0, hard_shadow: 0.0, material: "", mat_strength: 1.0, grain: false, edge_light: false, smooth: 0.0 }, None, None)) };
     }
     L.with(|l| {
         let (mut look, at, stamp) = l.get();
@@ -459,7 +465,9 @@ pub fn look() -> Look {
                 },
                 mat_strength: th["materialStrength"].as_f64().unwrap_or(1.0).clamp(0.0, 1.5) as f32,
                 grain: th["effects"]["grain"].as_bool() == Some(true),
-                edge_light: th["effects"]["edge"].as_bool() == Some(true) };
+                edge_light: th["effects"]["edge"].as_bool() == Some(true),
+                // (the shell's Theme.cornerSmooth: off with square corners or continuous corners off)
+                smooth: if square || th["continuousCorners"].as_bool() == Some(false) { 0.0 } else { th["cornerSmoothing"].as_f64().unwrap_or(0.6).clamp(0.0, 1.0) as f32 } };
         }
         l.set((look, Some(std::time::Instant::now()), t));
         look
@@ -502,14 +510,32 @@ fn corner(r: f32, w: f32, h: f32, l: &Look) -> f32 {
 /// how far from a box's edge a point is (under 0: inside), its corners round (r) or cut straight
 /// across (chamfer: `r` is then how big the cut is)
 #[inline]
-fn box_sdf(px: f32, py: f32, mx: f32, my: f32, hx: f32, hy: f32, r: f32, chamfer: bool) -> f32 {
+#[allow(clippy::too_many_arguments)]
+fn box_sdf(px: f32, py: f32, mx: f32, my: f32, hx: f32, hy: f32, r: f32, chamfer: bool, (e, n): (f32, f32)) -> f32 {
     if chamfer {
         let (dx, dy) = ((px - mx).abs(), (py - my).abs());
         return (dx - hx).max(dy - hy).max((dx + dy - (hx + hy - r)) * std::f32::consts::FRAC_1_SQRT_2);
     }
+    // continuous corners (the shell's ui/SmoothRect): a superellipse that reaches further along
+    // each side and crosses the circle of radius r at 45°, so it reads as just as round
+    if n > 2.05 {
+        let (qx, qy) = ((px - mx).abs() - (hx - e), (py - my).abs() - (hy - e));
+        let (ox, oy) = ((qx.max(0.0) / e), (qy.max(0.0) / e));
+        let lp = (ox.powf(n) + oy.powf(n)).powf(1.0 / n) * e;
+        return lp + qx.max(qy).min(0.0) - e;
+    }
     let (qx, qy) = ((px - mx).abs() - (hx - r), (py - my).abs() - (hy - r));
     let (ox, oy) = (qx.max(0.0), qy.max(0.0));
     (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r
+}
+
+/// a corner of radius `r` (px) as a continuous one: how far it reaches along each side (never past
+/// the middle, `half`: a capsule stays one) and its superellipse's exponent (2: a circle)
+pub fn smooth_corner(r: f32, half: f32, sm: f32) -> (f32, f32) {
+    if sm <= 0.01 || r < 4.0 { return (r, 2.0); }
+    let e = half.min(r * (1.0 + 0.85 * sm));
+    if e <= r + 0.01 { return (r, 2.0); }
+    (e, -std::f32::consts::LN_2 / (1.0 - 0.292893 * r / e).ln())
 }
 
 /// a thin line across, waving when wavy lines are on (a divider)

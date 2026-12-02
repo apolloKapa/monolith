@@ -91,6 +91,9 @@ pub fn act(cmd: &'static str, args: Vec<String>) {
 }
 
 pub fn blur_rects(w: i32, h: i32, r: i32) -> Vec<(i32, i32, i32, i32)> {
+    // (continuous corners run just inside a circle of radius r towards the sides: the blur's own
+    // round corner 2 px rounder stays under them, as the shell's SmoothRect.blurRadius)
+    let r = if r >= 4 && crate::draw::look().smooth > 0.01 { r + 2 } else { r };
     let r = r.max(0).min(w / 2).min(h / 2);
     let mut out = vec![(0, r, w, h - 2 * r)];
     // (a row at a time, each as far in as the round corner is there, and a pixel more so the
