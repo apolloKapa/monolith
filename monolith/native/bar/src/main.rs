@@ -7,6 +7,7 @@
 //!   monolith-bar msg launcher|hub  open or close one (for a keybind)
 
 mod balance;
+mod menutabs;
 mod shadow;
 mod appimages;
 mod bright;
@@ -386,7 +387,13 @@ struct Panel {
     keys: KeyboardInteractivity,
     /// its shadow under it (Settings → Effects → Shadows): None with shadows off
     shadow: Option<shadow::Shadow>,
+    /// the menus' tab row over it (Menus share one window with tabs: menutabs.rs)
+    tabs: Option<TabRow>,
 }
+
+/// the tab row over a menu: its subsurface, the tabs' places (logical: x, w, page), the one
+/// pointed at, where it sits and what it was drawn for
+struct TabRow { sub: WlSubsurface, surface: wl_surface::WlSurface, pool: SlotPool, hits: Vec<(f32, f32, &'static str)>, hover: Option<usize>, at: (i32, i32), drawn: String }
 
 impl Panel {
     /// the keyboard let go (a screenshot over it) or taken back
@@ -424,6 +431,30 @@ impl Panel {
         if let Some(v) = self.viewport.take() { v.destroy(); }
         if let Some(b) = self.blur.take() { b.destroy(); }
         if let Some(sh) = self.shadow.take() { if let Some(v) = sh.viewport { v.destroy(); } sh.sub.destroy(); sh.surface.destroy(); }
+        if let Some(t) = self.tabs.take() { t.sub.destroy(); t.surface.destroy(); }
+    }
+
+    /// the tab row for this frame (sent with the menu's commit): over the box (x, y, w, logical), the
+    /// `current` page's tab lit, as solid as `alpha`
+    fn tabs_frame(&mut self, painter: &mut draw::Painter, (x, y, w): (f32, f32, f32), current: &str, alpha: f32) {
+        let sc = self.scale;
+        let Some(t) = &mut self.tabs else { return };
+        let at = (x.round() as i32, (y - menutabs::H - menutabs::GAP).round() as i32);
+        if at != t.at { t.sub.set_position(at.0, at.1); t.at = at; }
+        let a = (alpha.clamp(0.0, 1.0) * 20.0).round() / 20.0;
+        let key = format!("{w:.0} {current} {:?} {a} {:?}", t.hover, painter.colors.text);
+        if key == t.drawn { return; }
+        let (pw, ph) = ((w * sc as f32).round().max(1.0) as i32, (menutabs::H * sc as f32).round() as i32);
+        if t.pool.len() < (pw * ph * 4) as usize { let _ = t.pool.resize((pw * ph * 4) as usize * 2); }
+        let Ok((buffer, canvas)) = t.pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Argb8888) else { return };
+        let need = (pw * ph * 4) as usize;
+        t.hits = menutabs::paint(painter, &mut canvas[..need], pw as u32, ph as u32, sc as f32, current, t.hover);
+        if a < 0.999 { let k = (a * 256.0) as u16; for b in canvas[..need].iter_mut() { *b = ((*b as u16 * k) >> 8) as u8; } }
+        t.surface.set_buffer_scale(sc);
+        let _ = buffer.attach_to(&t.surface);
+        t.surface.damage_buffer(0, 0, pw, ph);
+        t.surface.commit();
+        t.drawn = key;
     }
 
     /// its shadow for this frame (sent with the menu's own commit, as a subsurface's is): under the
@@ -3183,6 +3214,35 @@ impl App {
         }
     }
 
+    // ── Menus share one window with tabs (menutabs.rs) ──
+
+    /// the menu with a tab that's open now (its page), and the screen it's on
+    fn tab_now(&self) -> Option<(&'static str, wl_output::WlOutput)> {
+        if let Some(h) = self.hub.as_ref().filter(|h| h.p.closing.is_none()) { return Some((hub_tab_page(h.tab), h.p.output.clone())); }
+        let l = self.launcher.as_ref().filter(|l| l.p.closing.is_none())?;
+        let page = match l.kind { launcher::Kind::Clipboard => "clipboard", launcher::Kind::Windows => "windows", launcher::Kind::Keys => "keys", launcher::Kind::Apps => "search", _ => "" };
+        Some((page, l.p.output.clone()))
+    }
+    /// to another menu's tab: the control center's pages within it (gliding there), the rest in its place
+    fn tab_go(&mut self, page: &str) {
+        let Some((now, out)) = self.tab_now() else { return };
+        if now == page { return; }
+        let hub_tab = match page { "quick" => Some(0), "gaming" => Some(3), "calendar" => Some(4), "network" => Some(5), "media" => Some(6), "wellbeing" => Some(7), "tools" => Some(8), _ => None };
+        match hub_tab {
+            Some(t) if self.hub.as_ref().is_some_and(|h| h.p.closing.is_none()) => self.hub_tab(t),
+            Some(_) if page == "quick" => self.toggle_hub(&out),
+            _ => self.open_page(&out, page),
+        }
+    }
+    /// Tab / Shift+Tab: the next or the one before
+    fn tab_step(&mut self, d: i32) {
+        let Some((now, _)) = self.tab_now() else { return };
+        let n = menutabs::PAGES.len() as i32;
+        let i = menutabs::PAGES.iter().position(|p| p.0 == now).map_or(0, |i| i as i32);
+        let next = menutabs::PAGES[((i + d).rem_euclid(n)) as usize].0;
+        self.tab_go(next);
+    }
+
     // ── Open by hovering the edge (Settings → Menus & launcher; the shell's Island EdgeSensor) ──
 
     /// a menu opened by resting the pointer on its edge: noted, so leaving it closes it
@@ -3275,7 +3335,15 @@ impl App {
         let pool = SlotPool::new((size.0 * size.1 * 4) as usize * (scale * scale) as usize + 64, &self.shm).expect("panel pool");
         // (its shadow: a subsurface under it, there from the start (drawn once it shows))
         let shadow = self.make_shadow(panel.wl_surface());
-        Panel { shadow, output: output.clone(), layer: panel, cover, viewport, blur, pool, scale, size, configured: false, opened: Instant::now(), closing: None, still: None, anim: draw::menu_anim(), timing: draw::menu_timing(), blur_r: match ns { "monolith-native-hub" | "monolith-native-launcher" => 16, "monolith-native-settings" | "monolith-native-appimages" | "monolith-native-shotprev" => 22, _ => 24 }, blur_state: 2, fade: Default::default(), more: false, keys }
+        // (the tab row, for the menus that have a tab, while that setting is on)
+        let tabs = (menutabs::on() && matches!(ns, "monolith-native-hub" | "monolith-native-launcher")).then(|| self.subcomp.as_ref().and_then(|sc| {
+            let surface = self.compositor.create_surface(&qh);
+            let sub = sc.get_subsurface(&surface, panel.wl_surface(), &qh, ());
+            sub.place_above(panel.wl_surface());
+            let pool = SlotPool::new(1200 * 40 * 4 * 4, &self.shm).ok()?;
+            Some(TabRow { sub, surface, pool, hits: Vec::new(), hover: None, at: (i32::MIN, 0), drawn: String::new() })
+        })).flatten();
+        Panel { shadow, tabs, output: output.clone(), layer: panel, cover, viewport, blur, pool, scale, size, configured: false, opened: Instant::now(), closing: None, still: None, anim: draw::menu_anim(), timing: draw::menu_timing(), blur_r: match ns { "monolith-native-hub" | "monolith-native-launcher" => 16, "monolith-native-settings" | "monolith-native-appimages" | "monolith-native-shotprev" => 22, _ => 24 }, blur_state: 2, fade: Default::default(), more: false, keys }
     }
 
     // ── the hub ──
@@ -3540,6 +3608,9 @@ impl App {
         let shadow_box = match box_now { Some((b, _)) => Some((b[0], b[1], b[2], b[3])), None => (gh < h.p.size.1).then(|| (0.0, goy as f32, h.p.size.0 as f32, gh as f32)) };
         let s = &s.clone();
         h.p.shadow_frame(shadow_box, fade_a.abs().min(1.0), &self.painter.colors);
+        let tab_box = shadow_box.map_or((0.0, 0.0, h.p.size.0 as f32), |b| (b.0, b.1, b.2));
+        let page_now = hub_tab_page(h.tab);
+        h.p.tabs_frame(&mut self.painter, tab_box, page_now, fade_a.abs().min(1.0));
         if buffer.attach_to(s).is_ok() { h.p.layer.commit(); }
         // (there: the menu's own surface has it now, the journey's goes)
         // (there: whole from now on, whatever its own clock says of an opening it didn't make)
@@ -7399,6 +7470,9 @@ impl App {
         if l.p.more || l.glide.moving() || l.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         let s = &s.clone();
         l.p.shadow_frame(None, l.p.alpha().abs().min(1.0), &self.painter.colors);
+        let page_now = match l.kind { launcher::Kind::Clipboard => "clipboard", launcher::Kind::Windows => "windows", launcher::Kind::Keys => "keys", launcher::Kind::Apps => "search", _ => "" };
+        let lw = l.p.size.0 as f32;
+        l.p.tabs_frame(&mut self.painter, (0.0, 0.0, lw), page_now, l.p.alpha().abs().min(1.0));
         if buffer.attach_to(s).is_ok() { l.p.layer.commit(); }
     }
 
@@ -9004,6 +9078,11 @@ impl KeyboardHandler for App {
         self.snap_at = Instant::now();
         if self.lock.is_some() { self.lock_key(&e); }
         else if self.capture.is_some() { self.capture_key(&e); }
+        // (Menus share one window with tabs: Tab and Shift+Tab go from menu to menu)
+        else if matches!(e.keysym, Keysym::Tab | Keysym::ISO_Left_Tab) && menutabs::on() && self.tab_now().is_some()
+            && !self.hub.as_ref().is_some_and(|h| (h.tab == 8 && (h.tl.editing || h.tl.amount_on)) || (h.tab == 5 && h.net.asking)) {
+            self.tab_step(if e.keysym == Keysym::ISO_Left_Tab || self.mods4[1] { -1 } else { 1 });
+        }
         // (the editor's window has the keyboard: its keys)
         else if self.editor.as_ref().is_some_and(|w| self.kb_on.as_ref() == Some(w.win.wl_surface())) { self.editor_key(&e); }
         else if self.quick.iter().any(|q| q.bar.as_ref().is_some_and(|b| self.kb_on.as_ref() == Some(b.layer.wl_surface()))) { self.quick_key(&e); }
@@ -9076,6 +9155,26 @@ impl PointerHandler for App {
             };
             // (a scroll shows at once: no fade trailing behind the wheel)
             if matches!(e.kind, PointerEventKind::Axis { .. }) { self.snap_at = Instant::now(); }
+            // (a menu's tab row: pointed at, a tab lit; pressed, that menu)
+            let row_of = |app: &App| -> Option<u8> {
+                if app.hub.as_ref().and_then(|h| h.p.tabs.as_ref()).is_some_and(|t| t.surface.id() == id) { return Some(0); }
+                if app.launcher.as_ref().and_then(|l| l.p.tabs.as_ref()).is_some_and(|t| t.surface.id() == id) { return Some(1); }
+                None
+            };
+            if let Some(which) = row_of(self) {
+                let x = e.position.0 as f32;
+                let row = if which == 0 { self.hub.as_mut().and_then(|h| h.p.tabs.as_mut()) } else { self.launcher.as_mut().and_then(|l| l.p.tabs.as_mut()) };
+                if let Some(t) = row {
+                    let at = t.hits.iter().position(|(tx, tw, _)| x >= *tx && x < tx + tw);
+                    match e.kind {
+                        PointerEventKind::Press { button: 0x110, .. } => { if let Some(page) = at.and_then(|i| t.hits.get(i)).map(|h| h.2) { self.tab_go(page); } }
+                        PointerEventKind::Leave { .. } => { t.hover = None; }
+                        _ => { t.hover = at; }
+                    }
+                }
+                if which == 0 { self.draw_hub(); } else { self.draw_launcher(); }
+                continue;
+            }
             // (Open by hovering the edge: what the pointer is on; resting on a sensor opens its menu a
             // moment later, leaving the menu it opened closes it a moment later)
             match e.kind {
@@ -10112,6 +10211,11 @@ fn wh_saved(screen: String) -> wallpick::WhSearch {
 }
 
 /// the hub's place for a tab (the control center's pages sit 4 px off the middle, as they did)
+/// a control center page's name among the menus' tabs (menutabs::PAGES)
+fn hub_tab_page(tab: usize) -> &'static str {
+    match tab { 3 => "gaming", 4 => "calendar", 5 => "network", 6 => "media", 7 => "wellbeing", 8 => "tools", _ => "quick" }
+}
+
 fn hub_place(screen: (u32, u32), size: (u32, u32), tab: usize) -> (i32, i32) {
     menu_place(screen, size, hub_page(tab), if tab >= 3 { (0, 0) } else { (-4, 4) })
 }
