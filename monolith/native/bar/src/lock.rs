@@ -25,12 +25,84 @@ fn service() -> &'static str {
     if ["/etc/pam.d/monolith", "/usr/lib/pam.d/monolith", "/usr/etc/pam.d/monolith"].iter().any(|p| std::path::Path::new(p).is_file()) { "monolith" } else { "login" }
 }
 
+/// libpam, called directly: the four calls the lock needs. (A binding crate generated these at build
+/// time with libclang, which made clang a build requirement everywhere, and hours of building on
+/// Gentoo.) The structs and numbers are Linux-PAM's <security/_pam_types.h>, a stable ABI.
+mod pam {
+    use libc::{c_char, c_int, c_void};
+    pub const SUCCESS: c_int = 0;
+    pub const BUF_ERR: c_int = 5;
+    pub const CONV_ERR: c_int = 19;
+    pub const PROMPT_ECHO_OFF: c_int = 1;
+    pub const PROMPT_ECHO_ON: c_int = 2;
+    #[repr(C)]
+    pub struct Message { pub style: c_int, pub msg: *const c_char }
+    #[repr(C)]
+    pub struct Response { pub resp: *mut c_char, pub retcode: c_int }
+    pub type ConvFn = extern "C" fn(c_int, *mut *const Message, *mut *mut Response, *mut c_void) -> c_int;
+    #[repr(C)]
+    pub struct Conv { pub conv: Option<ConvFn>, pub appdata: *mut c_void }
+    #[link(name = "pam")]
+    unsafe extern "C" {
+        pub fn pam_start(service: *const c_char, user: *const c_char, conv: *const Conv, handle: *mut *mut c_void) -> c_int;
+        pub fn pam_authenticate(handle: *mut c_void, flags: c_int) -> c_int;
+        pub fn pam_acct_mgmt(handle: *mut c_void, flags: c_int) -> c_int;
+        pub fn pam_end(handle: *mut c_void, status: c_int) -> c_int;
+    }
+}
+
+/// what PAM's questions are answered with: the name for a shown prompt, the password for a hidden one
+struct Answers { user: std::ffi::CString, password: std::ffi::CString }
+
+/// PAM's conversation: one answer per message, in memory PAM frees (malloc'd); notices get none
+extern "C" fn converse(n: libc::c_int, msgs: *mut *const pam::Message, out: *mut *mut pam::Response, data: *mut libc::c_void) -> libc::c_int {
+    if n <= 0 || msgs.is_null() || out.is_null() || data.is_null() { return pam::CONV_ERR; }
+    unsafe {
+        let a = &*(data as *const Answers);
+        let rs = libc::calloc(n as usize, std::mem::size_of::<pam::Response>()) as *mut pam::Response;
+        if rs.is_null() { return pam::BUF_ERR; }
+        for i in 0..n as usize {
+            // (Linux-PAM: an array of pointers to the messages)
+            let m = *msgs.add(i);
+            if m.is_null() { continue; }
+            let answer = match (*m).style {
+                pam::PROMPT_ECHO_OFF => Some(&a.password),
+                pam::PROMPT_ECHO_ON => Some(&a.user),
+                _ => None,
+            };
+            if let Some(t) = answer {
+                let d = libc::strdup(t.as_ptr());
+                if d.is_null() {
+                    for k in 0..i { let r = (*rs.add(k)).resp; if !r.is_null() { libc::free(r as *mut libc::c_void); } }
+                    libc::free(rs as *mut libc::c_void);
+                    return pam::BUF_ERR;
+                }
+                (*rs.add(i)).resp = d;
+            }
+        }
+        *out = rs;
+    }
+    pam::SUCCESS
+}
+
 /// the password right? (blocking: call it off the main thread)
 pub fn check(user: &str, password: &str) -> bool {
-    use pam_client::{conv_mock::Conversation, Context, Flag};
     if user.is_empty() { return false; }
-    let Ok(mut ctx) = Context::new(service(), Some(user), Conversation::with_credentials(user, password)) else { return false };
-    ctx.authenticate(Flag::NONE).is_ok() && ctx.acct_mgmt(Flag::NONE).is_ok()
+    let (Ok(service), Ok(u), Ok(pw)) = (std::ffi::CString::new(service()), std::ffi::CString::new(user), std::ffi::CString::new(password)) else { return false };
+    let answers = Answers { user: u.clone(), password: pw };
+    let conv = pam::Conv { conv: Some(converse), appdata: &answers as *const Answers as *mut libc::c_void };
+    let mut handle: *mut libc::c_void = std::ptr::null_mut();
+    let ok = unsafe {
+        if pam::pam_start(service.as_ptr(), u.as_ptr(), &conv, &mut handle) != pam::SUCCESS || handle.is_null() { return false; }
+        let mut r = pam::pam_authenticate(handle, 0);
+        if r == pam::SUCCESS { r = pam::pam_acct_mgmt(handle, 0); }
+        pam::pam_end(handle, r);
+        r == pam::SUCCESS
+    };
+    // (our copy of the password, wiped)
+    let mut bytes = answers.password.into_bytes();
+    for b in bytes.iter_mut() { unsafe { std::ptr::write_volatile(b, 0) }; }
+    ok
 }
 
 /// a few passes of a box blur over a small picture, across then down (any channel order)
@@ -239,5 +311,18 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, back: &
         let gw = p.width_k(&g, 18.0 * s, 1);
         p.text_k(&mut pm, &g, (bx + 22.0) * s - gw / 2.0, (by + 22.0) * s, 18.0 * s, text, 1);
         bx += 54.0;
+    }
+}
+
+#[cfg(test)]
+mod pam_tests {
+    /// a real PAM check: MONOLITH_PAM_USER / MONOLITH_PAM_PASSWORD (run it in a throwaway system: a
+    /// wrong password counts towards the account's lockout)
+    #[test]
+    #[ignore]
+    fn pam_check() {
+        let (Ok(u), Ok(p)) = (std::env::var("MONOLITH_PAM_USER"), std::env::var("MONOLITH_PAM_PASSWORD")) else { return };
+        assert!(super::check(&u, &p), "the right password");
+        assert!(!super::check(&u, &format!("{p}x")), "a wrong one");
     }
 }

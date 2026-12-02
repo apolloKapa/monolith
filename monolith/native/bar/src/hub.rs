@@ -22,7 +22,7 @@ pub struct Data {
     pub bluetooth: Option<bool>,
     pub mic: f32,
     pub mic_muted: bool,
-    /// the power profile (powerprofilesctl), the keyboard layout's name
+    /// the power profile (the power profile daemon, over D-Bus), the keyboard layout's name
     pub profile: String,
     pub layout: String,
 }
@@ -60,7 +60,7 @@ fn read() -> Data {
         d.mic = v.split_whitespace().nth(1).and_then(|x| x.parse().ok()).unwrap_or(0.0);
         d.mic_muted = v.contains("MUTED");
     }
-    d.profile = run("powerprofilesctl", &["get"]).unwrap_or_default();
+    d.profile = profile_get();
     d.layout = if crate::hypr::here() {
         run("hyprctl", &["devices", "-j"]).and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
             .and_then(|v| v["keyboards"].as_array()?.iter().find(|k| k["main"].as_bool() == Some(true)).or(v["keyboards"].as_array()?.first()).and_then(|k| k["active_keymap"].as_str().map(String::from)))
@@ -90,6 +90,45 @@ pub fn act(cmd: &'static str, args: Vec<String>) {
     std::thread::spawn(move || { let _ = Command::new(cmd).args(&args).status(); });
 }
 
+/// the power profile daemon's D-Bus service: power-profiles-daemon's (its new name and its old) or
+/// Fedora's tuned-ppd, which has the same interface but no powerprofilesctl
+const PPD: [(&str, &str); 2] = [
+    ("org.freedesktop.UPower.PowerProfiles", "/org/freedesktop/UPower/PowerProfiles"),
+    ("net.hadess.PowerProfiles", "/net/hadess/PowerProfiles"),
+];
+
+fn ppd_props(conn: &zbus::blocking::Connection, name: &'static str, path: &'static str) -> Option<zbus::blocking::fdo::PropertiesProxy<'static>> {
+    zbus::blocking::fdo::PropertiesProxy::builder(conn).destination(name).ok()?.path(path).ok()?.build().ok()
+}
+
+/// the power profile now ("power-saver", "balanced", "performance"; "" without a daemon)
+pub fn profile_get() -> String {
+    if let Ok(conn) = zbus::blocking::Connection::system() {
+        for (name, path) in PPD {
+            let Some(p) = ppd_props(&conn, name, path) else { continue };
+            let Ok(iface) = zbus::names::InterfaceName::try_from(name) else { continue };
+            if let Ok(v) = p.get(iface, "ActiveProfile") {
+                if let Ok(t) = String::try_from(v) { return t; }
+            }
+        }
+    }
+    run("powerprofilesctl", &["get"]).unwrap_or_default()
+}
+
+/// the power profile set (on a thread of its own)
+pub fn profile_set(profile: String) {
+    std::thread::spawn(move || {
+        if let Ok(conn) = zbus::blocking::Connection::system() {
+            for (name, path) in PPD {
+                let Some(p) = ppd_props(&conn, name, path) else { continue };
+                let Ok(iface) = zbus::names::InterfaceName::try_from(name) else { continue };
+                if p.set(iface, "ActiveProfile", zbus::zvariant::Value::from(profile.as_str())).is_ok() { return; }
+            }
+        }
+        let _ = Command::new("powerprofilesctl").args(["set", &profile]).status();
+    });
+}
+
 pub fn blur_rects(w: i32, h: i32, r: i32) -> Vec<(i32, i32, i32, i32)> {
     // (continuous corners run just inside a circle of radius r towards the sides: the blur's own
     // round corner 2 px rounder stays under them, as the shell's SmoothRect.blurRadius)
@@ -106,4 +145,14 @@ pub fn blur_rects(w: i32, h: i32, r: i32) -> Vec<(i32, i32, i32, i32)> {
         out.push((inset, h - 1 - y, w - 2 * inset, 1));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    /// the D-Bus reading agrees with powerprofilesctl (where there's a daemon)
+    #[test]
+    fn profile_matches_cli() {
+        let Some(cli) = super::run("powerprofilesctl", &["get"]) else { return };
+        assert_eq!(super::profile_get(), cli);
+    }
 }

@@ -4096,7 +4096,7 @@ impl App {
     /// as gaming.session for the shell); off: all of it put back
     fn game_mode(&mut self, on: bool) {
         if on && self.game.is_none() {
-            let profile = std::process::Command::new("powerprofilesctl").arg("get").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+            let profile = hub::profile_get();
             let before = GameBefore { dnd: self.dnd, awake: self.awake, profile: profile.clone() };
             settings::write("gaming.session", serde_json::json!({ "dnd": before.dnd, "awake": before.awake, "profile": profile }));
             self.game = Some(before);
@@ -4104,7 +4104,7 @@ impl App {
             settings::write("notifications.dnd", true.into());
             self.awake = true;
             self.setup_idle();
-            hub::act("powerprofilesctl", vec!["set".into(), "performance".into()]);
+            hub::profile_set("performance".into());
             self.hub_data.profile = "performance".into();
         } else if !on {
             if let Some(b) = self.game.take() {
@@ -4112,7 +4112,7 @@ impl App {
                 settings::write("notifications.dnd", b.dnd.into());
                 self.awake = b.awake;
                 self.setup_idle();
-                if !b.profile.is_empty() { hub::act("powerprofilesctl", vec!["set".into(), b.profile.clone()]); self.hub_data.profile = b.profile; }
+                if !b.profile.is_empty() { hub::profile_set(b.profile.clone()); self.hub_data.profile = b.profile; }
             }
             settings::write("gaming.session", serde_json::Value::Null);
         }
@@ -4304,7 +4304,7 @@ impl App {
             Tile(6) => {
                 let order = ["power-saver", "balanced", "performance"];
                 let next = order[(order.iter().position(|p| *p == self.hub_data.profile).map_or(0, |i| i + 1)) % 3];
-                hub::act("powerprofilesctl", vec!["set".into(), next.into()]);
+                hub::profile_set(next.into());
                 self.hub_data.profile = next.into();
             }
             Tile(7) => if hypr::here() { hub::act("hyprctl", vec!["switchxkblayout".into(), "all".into(), "next".into()]) } else { hub::act("niri", vec!["msg".into(), "action".into(), "switch-layout".into(), "next".into()]) },
