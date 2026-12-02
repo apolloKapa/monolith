@@ -196,9 +196,9 @@ pub fn compute(v: &Value, dir: &Path) -> Made {
     let see = (if liquid { 0.08 } else if style["opaque"].as_bool() == Some(false) { 0.74 } else { 1.0 }) * panel_opacity;
     let named = colors.is_some();
     let card = (if oled { hx("#000000") } else { m("surface_container_low", base_c.mix(s0, 0.55)) }).alpha(see);
-    let container = (if oled { hx("#0d0d0d") } else { m("surface_container", if named { c("mantle", s0) } else { s0 }) }).alpha(if liquid { 0.34 } else { 1.0 });
-    let container_high = (if oled { hx("#171717") } else { m("surface_container_high", if named { s0 } else { s1 }) }).alpha(if liquid { 0.4 } else { 1.0 });
-    let control = (if oled { hx("#242424") } else { m("surface_container_highest", if named { s1 } else { s2 }) }).alpha(if liquid { 0.5 } else { 1.0 });
+    let container = (if oled { hx("#0d0d0d") } else { m("surface_container", if named { c("mantle", s0) } else { s0 }) }).alpha(if liquid { 0.14 } else { 1.0 });
+    let container_high = (if oled { hx("#171717") } else { m("surface_container_high", if named { s0 } else { s1 }) }).alpha(if liquid { 0.2 } else { 1.0 });
+    let control = (if oled { hx("#242424") } else { m("surface_container_highest", if named { s1 } else { s2 }) }).alpha(if liquid { 0.28 } else { 1.0 });
     let frame = (if oled { hx("#000000") } else { m("surface", base_c.mix(s0, 0.35)) }).alpha(see);
     let dark = card.lum() < 0.5;
     let hairline = m("outline_variant", if dark { hx("#ffffff") } else { hx("#000000") }).alpha(if roles.contains_key("outline_variant") { 0.55 } else { 0.08 });

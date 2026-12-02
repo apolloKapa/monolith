@@ -811,6 +811,8 @@ struct App {
     hub_feed: Arc<AtomicBool>,
     hub_tx: channel::Sender<hub::Data>,
     launcher: Option<LauncherWin>,
+    /// where menus sit on their screen (logical top left), for Liquid glass to bend the wallpaper there
+    glass_at: std::collections::HashMap<wayland_client::backend::ObjectId, (i32, i32)>,
     notes: Vec<notify::Note>,
     /// every notification that came, newest first (the hub lists them)
     history: Vec<notify::Note>,
@@ -1213,6 +1215,7 @@ fn main() {
         hub_feed: Arc::new(AtomicBool::new(false)),
         hub_tx,
         launcher: None,
+        glass_at: Default::default(),
         notes: Vec::new(),
         history: Vec::new(),
         popups: None,
@@ -3118,6 +3121,8 @@ impl App {
         // (only the newest wish: a slower decode of an older one doesn't win)
         if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("wall decoded {w}x{h}, surface {:?} scale {}", b.wall.size, b.scale); }
         if b.wall.path.as_ref() != Some(&path) || w != b.wall.size.0 * b.scale as u32 { return; }
+        // (Liquid glass: its copy of this wallpaper made now, before a menu wants it)
+        if draw::look().liquid { drop(finish::glass_ctx(name, Some(path.clone()), b.wall.size, (0, 0), 1.0)); }
         let mut pool = match SlotPool::new(px.len(), &self.shm) { Ok(p) => p, Err(_) => return };
         let Ok((buffer, canvas)) = pool.create_buffer(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Xrgb8888) else { return };
         canvas.copy_from_slice(&px);
@@ -3389,12 +3394,22 @@ impl App {
         }
     }
 
+    /// Liquid glass: panes drawn while the returned value is held bend the wallpaper of `output`
+    /// behind them, the canvas's top left being at `at` on it (logical) and `logical_w` across
+    fn glass_for(&self, output: &wl_output::WlOutput, at: Option<(i32, i32)>, logical_w: f32) -> finish::GlassCtx {
+        if !draw::look().liquid { return finish::GlassCtx; }
+        let Some(at) = at else { return finish::GlassCtx };
+        let Some(b) = self.bars.iter().find(|b| &b.output == output) else { return finish::GlassCtx };
+        finish::glass_ctx(&b.name, wall::path_for(&b.name), b.wall.size, at, logical_w)
+    }
+
     fn draw_hub(&mut self) {
         let _prof = prof::Span::new("draw_hub");
         // (at most one frame at a time: asked again before it's shown, it's drawn once it is)
         if let Some(s) = self.hub.as_ref().filter(|h| h.p.configured).map(|h| h.p.layer.wl_surface().clone()) { if self.hold(&s) { return; } }
         let mline = self.lyric_now();
         let mbal = self.mp_balance();
+        let _glass = match self.hub.as_ref() { Some(h) => self.glass_for(&h.p.output, Some(h.at), h.p.size.0 as f32), None => finish::GlassCtx };
         let Some(h) = &mut self.hub else { return };
         if !h.p.configured { return; }
         let closing = h.p.closing.is_some();
@@ -5627,6 +5642,7 @@ impl App {
             p.layer.set_exclusive_zone(-1);
             let (top, left) = menu_place(screen, (appimages::W, appimages::H), "appimages", (0, 0));
             p.layer.set_margin(top, 0, 0, left);
+            self.glass_at.insert(p.layer.wl_surface().id(), (left, top));
             p.layer.commit();
             p
         } else { self.make_panel(output, "monolith-native-appimages", Layer::Overlay, Anchor::empty(), (appimages::W, appimages::H), (0, 0), KeyboardInteractivity::OnDemand) };
@@ -5885,6 +5901,7 @@ impl App {
             p.layer.set_exclusive_zone(-1);
             let (top, left) = menu_place(screen, (prefs::W, h), "settings", (0, 0));
             p.layer.set_margin(top, 0, 0, left);
+            self.glass_at.insert(p.layer.wl_surface().id(), (left, top));
             p.layer.commit();
             p
         } else { self.make_panel(output, "monolith-native-settings", Layer::Overlay, Anchor::empty(), (prefs::W, h), (0, 0), KeyboardInteractivity::OnDemand) };
@@ -5906,6 +5923,7 @@ impl App {
         // (at most one frame at a time: asked again before it's shown, it's drawn once it is)
         if let Some(s) = self.settings_win.as_ref().filter(|h| h.p.configured).map(|h| h.p.layer.wl_surface().clone()) { if self.hold(&s) { return; } }
         updates::ABOUT_OPEN.store(self.settings_win.as_ref().is_some_and(|w| w.p.closing.is_none() && w.st.file() == "About"), std::sync::atomic::Ordering::Relaxed);
+        let _glass = match self.settings_win.as_ref() { Some(x) => self.glass_for(&x.p.output, self.glass_at.get(&x.p.layer.wl_surface().id()).copied(), x.p.size.0 as f32), None => finish::GlassCtx };
         let Some(w) = &mut self.settings_win else { return };
         if !w.p.configured { return; }
         let progress = w.p.progress(150.0, 110.0);
@@ -7378,6 +7396,7 @@ impl App {
                     let page = match kind { launcher::Kind::Clipboard => "clipboard", launcher::Kind::Emoji => "emoji", launcher::Kind::Keys => "keys", launcher::Kind::Windows => "windows", launcher::Kind::Power => "power", _ => "search" };
                     let (top, left) = menu_place(screen, size, page, (0, 0));
                     p.layer.set_margin(top, 0, 0, left);
+                    self.glass_at.insert(p.layer.wl_surface().id(), (left, top));
                     p.layer.commit();
                     p
                 } else { self.make_panel(output, "monolith-native-launcher", Layer::Overlay, Anchor::empty(), size, (0, 0), KeyboardInteractivity::Exclusive) }
@@ -7415,6 +7434,7 @@ impl App {
         let _prof = prof::Span::new("draw_launcher");
         // (at most one frame at a time: asked again before it's shown, it's drawn once it is)
         if let Some(s) = self.launcher.as_ref().filter(|h| h.p.configured).map(|h| h.p.layer.wl_surface().clone()) { if self.hold(&s) { return; } }
+        let _glass = match self.launcher.as_ref() { Some(x) => self.glass_for(&x.p.output, self.glass_at.get(&x.p.layer.wl_surface().id()).copied(), x.p.size.0 as f32), None => finish::GlassCtx };
         let Some(l) = &mut self.launcher else { return };
         if !l.p.configured { return; }
         let progress = l.p.progress(150.0, 110.0);

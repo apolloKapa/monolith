@@ -426,6 +426,7 @@ pub fn lava(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, accent: Color, t
 /// the edge is touched. `shine`: how strong (the shell's 0.5)
 pub fn glass(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, shine: f32) {
     if w < 4.0 || h < 4.0 { return; }
+    if refract(pm, x, y, w, h, r) { return; }
     let r = crate::draw::corner_now(r, w, h).min(w / 2.0).min(h / 2.0).max(0.0);
     // (a px of the hairline: the canvas's own)
     let s = 1.0f32;
@@ -489,4 +490,233 @@ pub fn glass(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, shine: 
 /// Liquid glass's light on a menu's own pane (nothing for other styles)
 pub fn glass_pane(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32) {
     if crate::draw::look().liquid { glass(pm, x, y, w, h, r, 0.5); }
+}
+
+// ── Liquid glass that bends what's behind it ────────────────────────────────────────────────
+// After ybouane/liquidglass's glass shader (MIT): a rounded pane is a slab of glass with a pill
+// bevel (a quarter circle seen side on, `ZR` deep); light through the bevel bends by its slope, so
+// near the rim what's behind is pulled in from further inside; the flat middle magnifies a touch;
+// red and blue bend a little differently at the rim (a prism); the middle is frosted, the rim
+// sharper; then specular lights (Blinn-Phong), Fresnel and an inner stroke. What's behind is the
+// screen's wallpaper (as the shell's glass.frag had it): a half-size copy and a frosted one, made
+// once a wallpaper on a thread, read where the pane sits on the screen.
+
+/// a screen's wallpaper for the glass: half the screen's size (logical), B, G, R, X; and frosted
+pub struct Backdrop { pub w: usize, pub h: usize, pub sharp: Vec<u8>, pub blur: Vec<u8> }
+
+type Shelf = std::collections::HashMap<String, (std::path::PathBuf, (u32, u32), Option<std::sync::Arc<Backdrop>>)>;
+static BACKDROPS: std::sync::Mutex<Option<Shelf>> = std::sync::Mutex::new(None);
+
+struct Ctx { bd: std::sync::Arc<Backdrop>, ox: f32, oy: f32, logical_w: f32, dark: bool }
+thread_local! {
+    static CTX: RefCell<Option<Ctx>> = const { RefCell::new(None) };
+    /// panes worked out before: (what for) -> their pixels (premultiplied, the box's size)
+    static PANES: RefCell<Vec<(String, std::rc::Rc<Vec<u8>>)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// panes bend the wallpaper now (a glass_ctx is held, its wallpaper ready)
+pub fn glass_live() -> bool { CTX.with(|c| c.borrow().is_some()) }
+
+/// while it's held, panes drawn bend the wallpaper behind them (see glass_ctx)
+pub struct GlassCtx;
+impl Drop for GlassCtx { fn drop(&mut self) { CTX.with(|c| *c.borrow_mut() = None); } }
+
+fn box_blur(src: &[u8], w: usize, h: usize, r: usize) -> Vec<u8> {
+    let mut a = src.to_vec();
+    let mut b = vec![0u8; a.len()];
+    for _ in 0..3 {
+        // across, then down
+        for y in 0..h { for c in 0..3 {
+            let mut acc: u32 = 0; let n = (2 * r + 1) as u32;
+            for k in 0..=2 * r { let xx = k.saturating_sub(r).min(w - 1); acc += a[(y * w + xx) * 4 + c] as u32; }
+            for x in 0..w {
+                b[(y * w + x) * 4 + c] = (acc / n) as u8;
+                let out = x.saturating_sub(r); let inn = (x + r + 1).min(w - 1);
+                acc = acc + a[(y * w + inn) * 4 + c] as u32 - a[(y * w + out) * 4 + c] as u32;
+            }
+        } }
+        for x in 0..w { for c in 0..3 {
+            let mut acc: u32 = 0; let n = (2 * r + 1) as u32;
+            for k in 0..=2 * r { let yy = k.saturating_sub(r).min(h - 1); acc += b[(yy * w + x) * 4 + c] as u32; }
+            for y in 0..h {
+                a[(y * w + x) * 4 + c] = (acc / n) as u8;
+                let out = y.saturating_sub(r); let inn = (y + r + 1).min(h - 1);
+                acc = acc + b[(inn * w + x) * 4 + c] as u32 - b[(out * w + x) * 4 + c] as u32;
+            }
+        } }
+    }
+    a
+}
+
+/// panes drawn while the returned value is held bend this screen's wallpaper (`name`, its
+/// picture `path`, the screen's logical size); the canvas's top left is at `origin` on it and the
+/// canvas is `logical_w` logical px across. The wallpaper's copy is made on a thread the first
+/// time (until then panes are lit glass over the compositor's frost)
+pub fn glass_ctx(name: &str, path: Option<std::path::PathBuf>, screen: (u32, u32), origin: (i32, i32), logical_w: f32) -> GlassCtx {
+    let Some(path) = path else { return GlassCtx };
+    if screen.0 == 0 || screen.1 == 0 { return GlassCtx; }
+    let mut g = BACKDROPS.lock().unwrap_or_else(|e| e.into_inner());
+    let shelf = g.get_or_insert_with(Default::default);
+    let fresh = shelf.get(name).is_some_and(|e| e.0 == path && e.1 == screen);
+    if !fresh {
+        shelf.insert(name.to_string(), (path.clone(), screen, None));
+        let (name, path) = (name.to_string(), path.clone());
+        std::thread::spawn(move || {
+            let (w, h) = ((screen.0 / 2).max(1), (screen.1 / 2).max(1));
+            let Some(px) = crate::wall::render(&path, w, h) else { return };
+            let (w, h) = (w as usize, h as usize);
+            if px.len() < w * h * 4 { return; }
+            let blur = box_blur(&px, w, h, 5);
+            let bd = std::sync::Arc::new(Backdrop { w, h, sharp: px, blur });
+            let mut g = BACKDROPS.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(e) = g.get_or_insert_with(Default::default).get_mut(&name) { if e.0 == path && e.1 == screen { e.2 = Some(bd); } }
+        });
+        return GlassCtx;
+    }
+    let Some(bd) = shelf.get(name).and_then(|e| e.2.clone()) else { return GlassCtx };
+    let dark = crate::settings::current()["theme"]["mode"].as_str() != Some("light");
+    CTX.with(|c| *c.borrow_mut() = Some(Ctx { bd, ox: origin.0 as f32, oy: origin.1 as f32, logical_w, dark }));
+    GlassCtx
+}
+
+#[inline(always)]
+fn sample(img: &[u8], w: usize, h: usize, x: f32, y: f32) -> [f32; 3] {
+    let x = x.clamp(0.0, (w - 1) as f32 - 0.001);
+    let y = y.clamp(0.0, (h - 1) as f32 - 0.001);
+    let (ix, iy) = (x as usize, y as usize);
+    let (tx, ty) = (x - ix as f32, y - iy as f32);
+    let i = (iy * w + ix) * 4;
+    let j = i + w * 4;
+    let mut o = [0f32; 3];
+    for c in 0..3 {
+        let top = img[i + c] as f32 * (1.0 - tx) + img[i + 4 + c] as f32 * tx;
+        let bot = img[j + c] as f32 * (1.0 - tx) + img[j + 4 + c] as f32 * tx;
+        o[c] = top * (1.0 - ty) + bot * ty;
+    }
+    o
+}
+
+/// the pane (x, y, w, h, corners r: canvas px) as glass bending the wallpaper behind it; false when
+/// there's no wallpaper to bend here (the caller lights it instead)
+fn refract(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32) -> bool {
+    let Some((bd, ox, oy, lw, dark)) = CTX.with(|c| c.borrow().as_ref().map(|c| (c.bd.clone(), c.ox, c.oy, c.logical_w, c.dark))) else { return false };
+    let (cw, ch) = (pm.width() as i32, pm.height() as i32);
+    let s = (cw as f32 / lw.max(1.0)).max(0.5);
+    let r = crate::draw::corner_now(r, w, h).min(w / 2.0).min(h / 2.0).max(0.0);
+    let (x0, y0, x1, y1) = ((x.floor() as i32).max(0), (y.floor() as i32).max(0), ((x + w).ceil() as i32).min(cw), ((y + h).ceil() as i32).min(ch));
+    if x0 >= x1 || y0 >= y1 { return true; }
+    let (bw, bh) = ((x1 - x0) as usize, (y1 - y0) as usize);
+    let key = format!("{x} {y} {w} {h} {r} {ox} {oy} {s} {dark} {:p}", std::sync::Arc::as_ptr(&bd));
+    let made = PANES.with(|p| p.borrow().iter().find(|e| e.0 == key).map(|e| e.1.clone()));
+    let pix = match made {
+        Some(v) => v,
+        None => {
+            let v = std::rc::Rc::new(make_pane(&bd, x, y, w, h, r, x0, y0, bw, bh, ox, oy, s, dark));
+            PANES.with(|p| { let mut p = p.borrow_mut(); if p.len() > 40 { p.remove(0); } p.push((key, v.clone())); });
+            v
+        }
+    };
+    // laid over what's there, as much as it covers
+    let data = pm.data_mut();
+    for yy in 0..bh {
+        let row = ((y0 as usize + yy) * cw as usize + x0 as usize) * 4;
+        let src = &pix[yy * bw * 4..(yy + 1) * bw * 4];
+        let dst = &mut data[row..row + bw * 4];
+        for (d, sp) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+            let a = sp[3] as u32;
+            if a == 0 { continue; }
+            if a == 255 { d.copy_from_slice(sp); continue; }
+            for c in 0..4 { d[c] = (sp[c] as u32 + d[c] as u32 * (255 - a) / 255).min(255) as u8; }
+        }
+    }
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+fn make_pane(bd: &Backdrop, x: f32, y: f32, w: f32, h: f32, r: f32, x0: i32, y0: i32, bw: usize, bh: usize, ox: f32, oy: f32, s: f32, dark: bool) -> Vec<u8> {
+    let mut out = vec![0u8; bw * bh * 4];
+    // (logical px from here on)
+    let (hx, hy) = (w / 2.0 / s, h / 2.0 / s);
+    let (mx, my) = (x + w / 2.0, y + h / 2.0);
+    let r = r / s;
+    let zr = (hx.min(hy) * 0.8).clamp(6.0, 24.0);
+    // (the bevel follows a box rounded at least as deep as it: round contours, no mitres)
+    let rb = r.max(zr).min(hx).min(hy);
+    let refract = 0.7f32;
+    let chroma = 0.35f32;
+    let k = 0.5f32; // the backdrop's px per logical px
+    let tint = if dark { [20.0f32, 16.0, 16.0] } else { [255.0f32, 255.0, 255.0] };
+    let tint_mix = if dark { 0.34 } else { 0.26 };
+    // lights (y down): the main one up and to the left, a bounce from below right, one straight on
+    let norm = |v: [f32; 3]| { let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt(); [v[0] / l, v[1] / l, v[2] / l] };
+    let h1 = norm([-0.4 * 0.5, -0.7 * 0.5, 1.0 * 0.5 + 1.0]);
+    let h2 = norm([0.3 * 0.5, 0.5 * 0.5, 1.0 * 0.5 + 1.0]);
+    let l3 = norm([-0.1, -0.3, 1.0]);
+    let h4 = norm([0.0, -0.9 * 0.5, 0.4 * 0.5 + 1.0]);
+    for yy in 0..bh {
+        let py = ((y0 as usize + yy) as f32 + 0.5 - my) / s;
+        for xx in 0..bw {
+            let px = ((x0 as usize + xx) as f32 + 0.5 - mx) / s;
+            // the rounded box's distance, and the edge's outward direction
+            let (qx, qy) = (px.abs() - (hx - r), py.abs() - (hy - r));
+            let sdf = if qx > 0.0 && qy > 0.0 { (qx * qx + qy * qy).sqrt() - r } else { qx.max(qy) - r };
+            let cover = (0.5 - sdf * s).clamp(0.0, 1.0);
+            if cover <= 0.0 { continue; }
+            // (the bevel's distance and direction, from the rounder box)
+            let (qx, qy) = (px.abs() - (hx - rb), py.abs() - (hy - rb));
+            let (bsdf, nx, ny) = if qx > 0.0 && qy > 0.0 {
+                let l = (qx * qx + qy * qy).sqrt().max(1e-4);
+                (l - rb, qx / l * px.signum(), qy / l * py.signum())
+            } else if qx > qy { (qx - rb, px.signum(), 0.0) } else { (qy - rb, 0.0, py.signum()) };
+            let d = (-bsdf).max(0.0);
+            // the bevel's slope here (0 on the flat middle)
+            let slope = if d < zr { let dd = d.max(0.35); ((zr - dd) / (dd * (2.0 * zr - dd)).sqrt()).min(3.0) } else { 0.0 };
+            let depth = { let t = (d / zr).min(1.0); t * t * (3.0 - 2.0 * t) };
+            // where what's seen here comes from (pulled in at the rim, a touch magnified inside)
+            let pull = 14.0 * refract * slope * (zr / 40.0);
+            let (sx, sy) = (px * (1.0 - 0.04 * depth) - nx * pull, py * (1.0 - 0.04 * depth) - ny * pull);
+            let (bx, by) = ((ox + mx / s + sx) * k, (oy + my / s + sy) * k);
+            let col = if slope <= 0.0 {
+                sample(&bd.blur, bd.w, bd.h, bx, by)
+            } else {
+                let maxd = hx.min(hy);
+                let edge = { let t = (1.0 - d / (maxd * 0.35)).clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) };
+                let nlen = (1.0 + slope * slope).sqrt();
+                let (nxy_x, nxy_y) = (nx * slope / nlen, ny * slope / nlen);
+                let ca = chroma * 18.0 * (edge * 0.7 + 0.3) * k;
+                let (cx, cy) = (nxy_x * ca, nxy_y * ca);
+                // (the canvas's order: blue, green, red; red bends less than blue)
+                let sharp = [sample(&bd.sharp, bd.w, bd.h, bx - cx, by - cy)[0], sample(&bd.sharp, bd.w, bd.h, bx, by)[1], sample(&bd.sharp, bd.w, bd.h, bx + cx, by + cy)[2]];
+                let blur = sample(&bd.blur, bd.w, bd.h, bx, by);
+                let m = 1.0 - edge * 0.55;
+                [sharp[0] + (blur[0] - sharp[0]) * m, sharp[1] + (blur[1] - sharp[1]) * m, sharp[2] + (blur[2] - sharp[2]) * m]
+            };
+            // a touch more vivid, then the glass's tint (so words on it read)
+            let lum = col[0] * 0.114 + col[1] * 0.587 + col[2] * 0.299;
+            let mut c = [0f32; 3];
+            for i in 0..3 { let v = lum + (col[i] - lum) * 1.15; c[i] = v + (tint[i] - v) * tint_mix; c[i] *= 1.0 + 0.04 * depth; }
+            // the surface's normal and its lights
+            let nlen = (1.0 + slope * slope).sqrt();
+            let n = [nx * slope / nlen, ny * slope / nlen, 1.0 / nlen];
+            let dot = |a: [f32; 3], b: [f32; 3]| (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]).max(0.0);
+            // (the light from straight above kept faint: stronger, it lay as a band under every top edge)
+            let spec = dot(n, h1).powf(90.0) + dot(n, h2).powf(50.0) * 0.3 + dot(n, l3).powf(6.0) * 0.1 + dot(n, h4).powf(120.0) * 0.12;
+            let fres = (1.0 - n[2]).powi(4);
+            // the inner stroke, brighter towards the top
+            let bw_ = 1.5;
+            let st = { let a = ((sdf + bw_ + 1.0) / 1.0).clamp(0.0, 1.0); let b = 1.0 - ((sdf + 1.0) / 1.0).clamp(0.0, 1.0); a * b };
+            let top_bias = 0.5 + 0.5 * (-py / hy).clamp(-1.0, 1.0);
+            let stroke = st * (0.4 + 0.6 * top_bias) * 0.55 * 0.6;
+            let glow = (1.0 - (d / 5.0)).clamp(0.0, 1.0) * 0.06;
+            let env = (-ny * 0.5 + 0.5) * fres * 0.08;
+            let add = (spec * 0.2 + stroke + glow + env) * 255.0;
+            let o = (yy * bw + xx) * 4;
+            for i in 0..3 {
+                let v = (c[i] + add) * (1.0 - fres * 0.2) + 255.0 * fres * 0.2;
+                out[o + i] = (v.clamp(0.0, 255.0) * cover) as u8;
+            }
+            out[o + 3] = (cover * 255.0) as u8;
+        }
+    }
+    out
 }
