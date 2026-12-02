@@ -36,6 +36,11 @@ pub struct Painter {
     glyphs: HashMap<(char, u32, u8), (Metrics, Vec<u8>)>,
     /// a font has no such glyph (asked again every frame: not looked for again)
     missing: std::collections::HashSet<(char, u8)>,
+    /// a character the text font hasn't (an arrow, another script's letters): the file of the font
+    /// fontconfig gives for it, asked once a character (none: drawn as it was, the font's own blank)
+    spare: HashMap<char, Option<String>>,
+    /// those fonts while text is being written (let go with the others)
+    spare_fonts: HashMap<String, Font>,
     /// where each text weight's file is (medium, heaviest, semi-bold): a font let go is read again
     src: [Option<String>; 3],
     /// each font's ascent and descent per px of size, kept while the font itself is let go
@@ -87,6 +92,26 @@ fn without_variations(bytes: &mut [u8]) -> bool {
     found
 }
 
+/// a character worth looking for in another font: one that's drawn (not a space, a control or a
+/// joiner) and not an emoji (those have their own font and pictures)
+fn spare_worth(ch: char) -> bool {
+    let c = ch as u32;
+    !(ch.is_whitespace() || ch.is_control() || c < 0xa0 || c >= 0x1f000 || (0x200b..=0x200f).contains(&c) || (0x2060..=0x206f).contains(&c) || (0xfe00..=0xfe0f).contains(&c) || (0xe000..=0xf8ff).contains(&c))
+}
+
+/// A weight's own file beside the font's: the shell's fonts are drawn at the weight their file
+/// holds (a variable font's other weights aren't made here), so a family that comes as one
+/// variable file is given its Medium, SemiBold and Black as files of their own (Google Sans
+/// Flex: monolith/fonts, cut with fontTools' instancer).
+fn weight_cut(file: &str, weight: &str) -> Option<String> {
+    let name = match weight { "medium" => "Medium", "black" => "Black", "demibold" => "SemiBold", _ => return None };
+    let p = std::path::Path::new(file);
+    let stem = p.file_stem()?.to_str()?;
+    let ext = p.extension()?.to_str()?;
+    let cut = p.with_file_name(format!("{stem}-{name}.{ext}")).to_str()?.to_string();
+    (std::path::Path::new(&cut).is_file() && writes(&cut)).then_some(cut)
+}
+
 /// the file of a font family (fontconfig's pick)
 fn font_file(family: &str) -> Option<String> {
     let out = std::process::Command::new("fc-match").args(["-f", "%{file}", family]).output().ok()?;
@@ -124,7 +149,7 @@ fn text_font_file(wanted: &str, weight: &str) -> Option<String> {
         if tried.contains(&f) { continue; }
         if writes(&f) {
             if !tried.is_empty() { font_note(&format!("\"{wanted}\" is {} here, which can't be used for text; using {f}", tried[0])); }
-            return Some(f);
+            return Some(weight_cut(&f, weight).unwrap_or(f));
         }
         tried.push(f);
     }
@@ -242,7 +267,7 @@ impl Painter {
             filled: None,
             semi: None,
             glyphs: HashMap::new(),
-            missing: Default::default(),
+            missing: Default::default(), spare: Default::default(), spare_fonts: Default::default(),
             src,
             lines: HashMap::new(),
             font_used: std::time::Instant::now(),
@@ -285,15 +310,15 @@ impl Painter {
         let want = shell_font();
         self.src = [text_font_file(&want, "medium"), text_font_file(&want, "black"), text_font_file(&want, "demibold")];
         self.font = None; self.bold = None; self.semi = None; self.icons = None; self.filled = None;
-        self.glyphs.clear(); self.missing.clear(); self.lines.clear();
+        self.glyphs.clear(); self.missing.clear(); self.lines.clear(); self.spare.clear(); self.spare_fonts.clear();
         for k in [0u8, 3, 5, 1] { self.ensure(k); }
         true
     }
 
     pub fn rest(&mut self) {
         if self.font_used.elapsed().as_secs() < 20 { return; }
-        if self.font.is_none() && self.bold.is_none() && self.semi.is_none() && self.icons.is_none() && !matches!(self.filled, Some(Some(_))) { return; }
-        self.font = None; self.bold = None; self.semi = None; self.icons = None;
+        if self.font.is_none() && self.bold.is_none() && self.semi.is_none() && self.icons.is_none() && !matches!(self.filled, Some(Some(_))) && self.spare_fonts.is_empty() { return; }
+        self.font = None; self.bold = None; self.semi = None; self.icons = None; self.spare_fonts.clear();
         if matches!(self.filled, Some(Some(_))) { self.filled = None; }
         if std::env::var_os("MONOLITH_BAR_MEM").is_some() { eprintln!("fonts let go"); }
         #[cfg(target_env = "gnu")]
@@ -379,11 +404,37 @@ impl Painter {
                 if std::env::var_os("MONOLITH_BAR_MEM").is_some() { eprintln!("font wanted: {ch:?} size {px} font {k}"); }
                 self.ensure(k);
             }
+            // (a character the text font hasn't: from the font fontconfig has for it)
+            if matches!(k, 0 | 3 | 5) && spare_worth(ch) {
+                let lacks = match k { 3 => self.bold.as_ref().or(self.font.as_ref()), 5 => self.semi.as_ref().or(self.font.as_ref()), _ => self.font.as_ref() }.is_some_and(|f| f.lookup_glyph_index(ch) == 0);
+                if lacks { if let Some(g) = self.spare_glyph(ch, px, k) { self.glyphs.insert(key, g); return self.glyphs.get(&key); } }
+            }
             let f = match k { 0 => self.font.as_ref()?, 1 => self.icons.as_ref()?, 3 => self.bold.as_ref().or(self.font.as_ref())?, 4 => self.nerd.as_ref()?.as_ref()?, 5 => self.semi.as_ref().or(self.font.as_ref())?, 6 => self.filled.as_ref()?.as_ref()?, _ => self.emoji.as_ref()? };
             if k > 0 && k != 3 && k != 5 && f.lookup_glyph_index(ch) == 0 { self.missing.insert((ch, k)); return None; }
             self.glyphs.insert(key, f.rasterize(ch, px));
         }
         self.glyphs.get(&key)
+    }
+
+    /// `ch` from another font, when the text font hasn't it: Qt did this for the shell, so an arrow
+    /// in a font without arrows (Google Sans Flex) or a song's title in another script was written
+    fn spare_glyph(&mut self, ch: char, px: f32, k: u8) -> Option<(Metrics, Vec<u8>)> {
+        if !self.spare.contains_key(&ch) {
+            let weight = match k { 3 => "black", 5 => "demibold", _ => "medium" };
+            let own: Vec<&String> = self.src.iter().flatten().collect();
+            let file = font_file(&format!(":charset={:x}:weight={weight}", ch as u32)).filter(|f| !own.contains(&f));
+            self.spare.insert(ch, file);
+        }
+        let file = self.spare.get(&ch)?.clone()?;
+        if !self.spare_fonts.contains_key(&file) {
+            let Some(f) = load(&file) else { self.spare.insert(ch, None); return None };
+            self.spare_fonts.insert(file.clone(), f);
+        }
+        let f = self.spare_fonts.get(&file)?;
+        let g = if f.lookup_glyph_index(ch) != 0 { Some(f.rasterize(ch, px)) } else { None }.filter(|(m, b)| m.width > 0 && b.iter().any(|v| *v > 0));
+        // (a font that has it only as a picture, or not after all: not asked again)
+        if g.is_none() { self.spare.insert(ch, None); }
+        g
     }
 
     pub fn width(&mut self, s: &str, px: f32) -> f32 {
@@ -1997,6 +2048,31 @@ mod text_font_test {
 
     /// Material's and Fluid's own font, which Monolith installs: its letters came out empty, and
     /// on a system with no font of yours set every word in the shell was blank
+    #[test]
+    /// a family that comes as one variable file has its heavier weights as files beside it
+    /// (titles were as thin as the text in Google Sans Flex), and they are heavier
+    #[test]
+    fn a_weight_has_its_own_file() {
+        let ink = |f: &Font| f.rasterize('H', 40.0).1.iter().map(|v| *v as u32).sum::<u32>();
+        for file in ["GoogleSansFlex.ttf", "Lora-Variable.ttf", "PlayfairDisplay.ttf", "SpaceGrotesk-Variable.ttf"] {
+            let path = format!("{}/../../fonts/{file}", env!("CARGO_MANIFEST_DIR"));
+            let plain = load(&path).expect("the font");
+            let black = weight_cut(&path, "black").expect("its Black");
+            let semi = weight_cut(&path, "demibold").expect("its SemiBold");
+            assert!(weight_cut(&path, "medium").is_some());
+            assert!(ink(&load(&black).unwrap()) > ink(&load(&semi).unwrap()), "{file}");
+            assert!(ink(&load(&semi).unwrap()) > ink(&plain), "{file}");
+        }
+        // (a font with no such file keeps its own)
+        assert!(weight_cut(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fonts/Roboto-Regular.ttf"), "black").is_none());
+    }
+
+    #[test]
+    fn only_drawn_characters_are_looked_for_elsewhere() {
+        assert!(spare_worth('→') && spare_worth('日') && spare_worth('é'));
+        assert!(!spare_worth(' ') && !spare_worth('a') && !spare_worth('\u{200d}') && !spare_worth('\u{fe0f}') && !spare_worth('😀'));
+    }
+
     #[test]
     fn the_styles_own_font_is_written_with() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fonts/GoogleSansFlex.ttf");

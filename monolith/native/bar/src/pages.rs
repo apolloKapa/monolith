@@ -1677,6 +1677,11 @@ fn theme_cards_all(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, 
 }
 pub fn theme_count() -> usize { theme_list().len() }
 
+thread_local! { static PREVIEW_CAP: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) }; }
+/// how tall the bar preview's little screen may be (250 when not said): the welcome tour's bar
+/// page gives it the room that's left, so the styles under it always fit
+pub fn preview_cap(h: Option<f32>) { PREVIEW_CAP.with(|c| c.set(h)); }
+
 /// a part of a page drawn by itself: its height (drawn too when there's a picture to draw on)
 pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: f32, _w: f32, s: f32, _st: &mut Prefs, _hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> Option<f32> {
     // a line across the page between two of its parts (prefs.rs: with_lines): a hairline, wavy
@@ -1746,7 +1751,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             let spec = crate::island::Spec::of(&st.v);
             let ih = spec.height as f32;
             let bezel = 7.0;
-            let inner_w = (w - 48.0).min((250.0 * sw / sh).round());
+            let inner_w = (w - 48.0).min((PREVIEW_CAP.with(|c| c.get()).unwrap_or(250.0) * sw / sh).round());
             let (mw, mh) = (inner_w + 2.0 * bezel, (inner_w * sh / sw).round() + 2.0 * bezel);
             let close_h = ih + 40.0;
             let total = 18.0 + mh + 19.0 + 14.0 + close_h + 6.0 + 14.0 + 12.0;
