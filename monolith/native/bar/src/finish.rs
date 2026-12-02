@@ -418,3 +418,75 @@ pub fn lava(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, accent: Color, t
         }
     }
 }
+
+/// Liquid glass's light on a pane (shaders/glass.frag's lighting, without the bending: the
+/// compositor frosts what's behind): a hair-thin bright rim, strong on the edges facing the light
+/// (top left) and a dim bounce opposite, a softer glow inside it, a sheen over the lit bezel, the
+/// shaded side darker just inside the rim and a faint rainbow in the curve. Only the strip near
+/// the edge is touched. `shine`: how strong (the shell's 0.5)
+pub fn glass(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, shine: f32) {
+    if w < 4.0 || h < 4.0 { return; }
+    let r = crate::draw::corner_now(r, w, h).min(w / 2.0).min(h / 2.0).max(0.0);
+    // (a px of the hairline: the canvas's own)
+    let s = 1.0f32;
+    let bz = (w.min(h) * 0.3).clamp(6.0, 28.0) * s;
+    let reach = (bz + 2.0).ceil() as i32;
+    let (cw, ch) = (pm.width() as i32, pm.height() as i32);
+    let (x0, y0, x1, y1) = ((x.floor() as i32).max(0), (y.floor() as i32).max(0), ((x + w).ceil() as i32).min(cw), ((y + h).ceil() as i32).min(ch));
+    let (hx, hy) = (w / 2.0, h / 2.0);
+    let (mx, my) = (x + hx, y + hy);
+    let light = (-0.6f32, -0.8f32);
+    let data = pm.data_mut();
+    for py in y0..y1 {
+        let near_y = py - y0 < reach || y1 - py <= reach;
+        let fy = py as f32 + 0.5 - my;
+        let mut px = x0;
+        while px < x1 {
+            // (inside rows: only the strips at the sides)
+            if !near_y && px - x0 >= reach && x1 - px > reach { px = x1 - reach; continue; }
+            let fx = px as f32 + 0.5 - mx;
+            // the rounded box's distance and the edge's outward direction
+            let (qx, qy) = (fx.abs() - (hx - r), fy.abs() - (hy - r));
+            let (d, nx, ny) = if qx > 0.0 && qy > 0.0 {
+                let l = (qx * qx + qy * qy).sqrt().max(1e-4);
+                (l - r, qx / l * fx.signum(), qy / l * fy.signum())
+            } else if qx > qy { (qx - r, fx.signum(), 0.0) } else { (qy - r, 0.0, fy.signum()) };
+            let i = ((py * cw + px) * 4) as usize;
+            px += 1;
+            if d >= 0.5 { continue; }
+            let cover = (0.5 - d).clamp(0.0, 1.0);
+            let inset = (-d).max(0.0);
+            if inset > bz + 1.0 { continue; }
+            let facing = nx * light.0 + ny * light.1;
+            let lit = facing.max(0.0).powf(1.4);
+            let back = (-facing).max(0.0).powi(2);
+            let hair = (-inset / s).exp();
+            let glow = (-inset / (4.5 * s)).exp();
+            let rim = (hair * (0.22 + 0.8 * lit + 0.35 * back) + glow * 0.12 * (0.3 + lit)) * shine;
+            let sheen = (-inset / (bz * 0.5)).exp() * lit * lit * 0.18 * shine;
+            let shade = 0.14 * (-inset / (bz * 0.5)).exp() * back;
+            let band = (inset - bz * 0.45) / (bz * 0.2 + 1.0);
+            let bw = (-band * band).exp() * (0.035 + 0.07 * lit) * shine;
+            let hue = nx * 0.6 + ny * 0.4 + inset / (bz * 1.7);
+            let tau = std::f32::consts::TAU;
+            // (blue, green, red: the canvas's order)
+            let rb = [((tau * (hue + 0.67)).cos() * 0.5) * bw, ((tau * (hue + 0.33)).cos() * 0.5) * bw, ((tau * hue).cos() * 0.5) * bw];
+            let add = ((rim + sheen) * cover).clamp(0.0, 1.0);
+            let dark = (shade * cover).clamp(0.0, 1.0);
+            let a0 = data[i + 3] as f32;
+            // shade: black over it; then the light: white over it (premultiplied)
+            let mut a = a0 + (255.0 - a0) * dark;
+            let mut c = [0f32; 3];
+            for k in 0..3 { c[k] = data[i + k] as f32 * (1.0 - dark); }
+            a += (255.0 - a) * add;
+            for k in 0..3 { c[k] = c[k] * (1.0 - add) + 255.0 * add + rb[k] * 255.0 * cover; }
+            data[i + 3] = a.round().clamp(0.0, 255.0) as u8;
+            for k in 0..3 { data[i + k] = c[k].round().clamp(0.0, a.round().clamp(0.0, 255.0)) as u8; }
+        }
+    }
+}
+
+/// Liquid glass's light on a menu's own pane (nothing for other styles)
+pub fn glass_pane(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32) {
+    if crate::draw::look().liquid { glass(pm, x, y, w, h, r, 0.5); }
+}

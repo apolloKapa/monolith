@@ -342,6 +342,22 @@ impl Painter {
             let (cw, ch) = (pm.width() as f32, pm.height() as f32);
             if x > 4.0 && y > 4.0 && x + w < cw - 4.0 && y + h < ch - 4.0 { bubble(pm, x, y, w, h, r, col); return; }
         }
+        // (Liquid glass: cards and tiles (not the menu's own box, nor small things) get the glass's
+        // lit rim over their fill)
+        let glassy = GLASSY.with(|b| b.get()) && w >= 40.0 && h >= 40.0 && r > 2.0 && {
+            let (cw, ch) = (pm.width() as f32, pm.height() as f32);
+            x > 4.0 && y > 4.0 && x + w < cw - 4.0 && y + h < ch - 4.0
+        };
+        if glassy {
+            Painter::pill_plain(pm, x, y, w, h, r, col);
+            crate::finish::glass(pm, x, y, w, h, r, 0.55);
+            return;
+        }
+        Painter::pill_plain(pm, x, y, w, h, r, col);
+    }
+    /// a rounded box, plain (no bubble, no glass)
+    pub fn pill_plain(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color) {
+        if !(w > 0.0 && h > 0.0) || col.alpha() <= 0.0 { return; }
         // (the look's own corners: rounder or less with Roundness and the style, square, or cut)
         let lk = look();
         let r = corner(r.max(0.0).min(w / 2.0).min(h / 2.0), w, h, &lk);
@@ -420,7 +436,9 @@ pub struct Look { pub round: f32, pub square: bool, pub chamfer: bool, pub wavy:
     /// continuous corners (Appearance → Corner smoothing, theme.cornerSmoothing; 0: round as a circle)
     pub smooth: f32,
     /// menus' cards, tiles and buttons as soft, slowly moving bubbles (the Fluid style)
-    pub blobs: bool }
+    pub blobs: bool,
+    /// Liquid glass: menus, cards and tiles get the glass's lit rim and sheen (finish::glass)
+    pub liquid: bool }
 
 /// the look now (read again when the settings file changes, looked at four times a second at most)
 /// the style in use, as its file says (themes/styles: name, material, fonts…); read once a second at most
@@ -444,7 +462,7 @@ pub fn style_value(key: &str) -> serde_json::Value { style_now()[key].clone() }
 pub fn look() -> Look {
     use std::cell::Cell;
     thread_local! {
-        static L: Cell<(Look, Option<std::time::Instant>, Option<std::time::SystemTime>)> = const { Cell::new((Look { round: 0.0, square: false, chamfer: false, wavy: false, outline: 0.0, outline_role: "rule", fx: "", fx_in: 420.0, fx_out: 560.0, hard_shadow: 0.0, material: "", mat_strength: 1.0, grain: false, edge_light: false, smooth: 0.0, blobs: false }, None, None)) };
+        static L: Cell<(Look, Option<std::time::Instant>, Option<std::time::SystemTime>)> = const { Cell::new((Look { round: 0.0, square: false, chamfer: false, wavy: false, outline: 0.0, outline_role: "rule", fx: "", fx_in: 420.0, fx_out: 560.0, hard_shadow: 0.0, material: "", mat_strength: 1.0, grain: false, edge_light: false, smooth: 0.0, blobs: false, liquid: false }, None, None)) };
     }
     L.with(|l| {
         let (mut look, at, stamp) = l.get();
@@ -476,6 +494,7 @@ pub fn look() -> Look {
                 edge_light: th["effects"]["edge"].as_bool() == Some(true),
                 // (the shell's Theme.cornerSmooth: off with square corners or continuous corners off)
                 blobs: style["blobs"].as_bool() == Some(true),
+                liquid: style["liquid"].as_bool() == Some(true),
                 smooth: if square || th["continuousCorners"].as_bool() == Some(false) { 0.0 } else { th["cornerSmoothing"].as_f64().unwrap_or(0.6).clamp(0.0, 1.0) as f32 } };
         }
         l.set((look, Some(std::time::Instant::now()), t));
@@ -544,12 +563,12 @@ fn box_sdf(px: f32, py: f32, mx: f32, my: f32, hx: f32, hy: f32, r: f32, chamfer
 /// second for them, and fade nothing over that
 pub fn blobs_on() -> bool { (look().blobs || crate::finish::lava_on()) && animations_on() }
 
-thread_local! { static BUBBLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+thread_local! { static BUBBLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; static GLASSY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 /// while it's held, boxes drawn are bubbles (the Fluid style's cards, tiles and buttons: Painter::pill)
-pub struct Bubbly(bool);
-impl Drop for Bubbly { fn drop(&mut self) { BUBBLY.with(|b| b.set(self.0)); } }
+pub struct Bubbly(bool, bool);
+impl Drop for Bubbly { fn drop(&mut self) { BUBBLY.with(|b| b.set(self.0)); GLASSY.with(|b| b.set(self.1)); } }
 /// the Fluid style's bubbles on for what's drawn until the returned value goes (a menu's page)
-pub fn bubbly() -> Bubbly { let was = BUBBLY.with(|b| b.replace(look().blobs)); Bubbly(was) }
+pub fn bubbly() -> Bubbly { let lk = look(); let was = BUBBLY.with(|b| b.replace(lk.blobs)); let wg = GLASSY.with(|b| b.replace(lk.liquid)); Bubbly(was, wg) }
 
 /// a soft bubble filling the box (px): a rounded shape whose edge swells and dips a little, its own
 /// for where it sits, slowly wobbling (`clock_s`)
@@ -563,11 +582,11 @@ fn bubble(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color
     // (round a box with corners as round as its short side allows, then each point pushed out or in
     // along its edge's normal by a few px of slow ripple: the same depth on a wide card as a tile)
     // (a little bigger than its box and bulging only outward: what's inside it stays inside)
-    let e = 2.0;
+    let e = 0.0;
     let (x, y, w, h) = (x - e, y - e, w + 2.0 * e, h + 2.0 * e);
     let (hx, hy) = (w / 2.0, h / 2.0);
-    let rr = (hx.min(hy) * 0.96).min(r * 2.2);
-    let amp = (hx.min(hy) * 0.12).min(10.0);
+    let rr = (hx.min(hy) * 0.96).min(r * 1.6);
+    let amp = (hx.min(hy) * 0.1).min(7.0);
     let (sx, sy) = ((w - 2.0 * rr).max(0.0), (h - 2.0 * rr).max(0.0));
     let per = 2.0 * (sx + sy) + std::f32::consts::TAU * rr;
     let steps = ((per / 3.0) as usize).clamp(48, 400);
@@ -598,7 +617,8 @@ fn bubble(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color
         let th = u * std::f32::consts::TAU;
         let k = 0.6 * (2.0 * th + ph(1.3) + t * 0.5).sin() + 0.3 * (3.0 * th + ph(2.7) - t * 0.37).sin() + 0.1 * (4.0 * th + ph(4.1) + t * 0.6).sin();
         // (mostly sideways: rows of them stay apart)
-        let off = amp * (k + 1.0) * 0.5 * (0.25 + 0.75 * nx.abs());
+        // (as much in as out, a few px at most: neighbours a gap apart never meet)
+        let off = amp * k * 0.5 * (0.25 + 0.75 * nx.abs());
         let (qx, qy) = (px + nx * off, py + ny * off);
         if i == 0 { pb.move_to(qx, qy); } else { pb.line_to(qx, qy); }
     }

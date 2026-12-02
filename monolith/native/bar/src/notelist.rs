@@ -111,6 +111,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     crate::notify::clear_inside(&mut pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, 23.0 * s);
     Painter::pill(&mut pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, 23.0 * s, p.colors.frame());
     crate::finish::panel(&mut pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, 23.0 * s, s, p.colors.accent);
+    crate::finish::glass_pane(&mut pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, 23.0 * s);
     // the head: how many, Do not disturb, Clear
     let mid = PAD + HEAD / 2.0;
     let title = if notes.is_empty() { "Notifications".to_string() } else { format!("{} notification{}", notes.len(), if notes.len() == 1 { "" } else { "s" }) };

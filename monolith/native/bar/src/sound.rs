@@ -107,6 +107,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let mut hits = Vec::new();
     edged(pm, 0.0, 0.0, wf, hf, 24.0, s, p.colors.frame(), edge);
     crate::finish::panel(pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, 23.0 * s, s, accent);
+    crate::finish::glass_pane(pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, 23.0 * s);
     let (x0, cw) = (PAD, wf - 2.0 * PAD);
     let mut y = PAD;
     let level = |lv: Level, now: f32| match v.drag { Some((l, x)) if l == lv => x, _ => now };

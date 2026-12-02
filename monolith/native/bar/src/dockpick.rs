@@ -71,6 +71,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, st: &mu
     let (ow, oc) = crate::draw::outline(text, accent);
     crate::prefs::boxed(&mut pm, 0.0, 0.0, wl, hl, r, c.frame(), ow.max(1.0), if ow > 0.0 { oc } else { c.hair }, s);
     crate::finish::panel(&mut pm, s, s, (wl - 2.0) * s, (hl - 2.0) * s, (r - 1.0).max(0.0) * s, s, accent);
+    crate::finish::glass_pane(&mut pm, s, s, (wl - 2.0) * s, (hl - 2.0) * s, (r - 1.0).max(0.0) * s);
 
     // the title, and ×
     p.text_k(&mut pm, "Add to the dock", 18.0 * s, 28.0 * s, 16.0 * s, text, 5);
