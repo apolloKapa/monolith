@@ -1213,6 +1213,8 @@ fn main() {
     }
 
     let conn = Connection::connect_to_env().expect("no Wayland display");
+    // (Windows → Borders: whether Monolith's windows have their outer line)
+    std::thread::spawn(draw::edges_load);
     let (globals, queue): (GlobalList, _) = registry_queue_init::<App>(&conn).expect("registry");
     let qh = queue.handle();
     let mut ev: EventLoop<'static, App> = EventLoop::try_new().expect("event loop");
@@ -1914,7 +1916,8 @@ fn main() {
         }
         // (20 times a second only while a menu's bubbles or lava move; else a look now and then:
         // it woke the shell 20 times a second all day for nothing)
-        TimeoutAction::ToDuration(Duration::from_millis(if moving && menu_open { 60 } else if moving || draw::look().liquid { 250 } else { 1000 }))
+        // (a bubble jiggling, or the pointer moving over them: full speed for that while)
+        TimeoutAction::ToDuration(Duration::from_millis(if moving && menu_open && draw::jiggling() { 16 } else if moving && menu_open { 60 } else if moving || draw::look().liquid { 250 } else { 1000 }))
     }).expect("lights timer");
     // (Smooth sailing decided before anything is drawn: else the bar showed, went, and glided in)
     app.sail_start();
@@ -3630,7 +3633,7 @@ impl App {
             if same { return; }
             self.hub = None;
         }
-        self.close_launcher();
+        self.close_others("hub");
         // (the control center, in the middle of the screen)
         // (over the whole screen, not the room the taskbar leaves: where the shell puts it)
         let screen = self.bars.iter().find(|b| &b.output == output).map(|b| b.wall.size).unwrap_or((0, 0));
@@ -3793,6 +3796,7 @@ impl App {
             let ph = bh.max((page_h * sc as f32).round() as u32);
             canvas.fill(0);
             if let Some(mut tmp) = tiny_skia::Pixmap::new(bw, ph) {
+                let _ptr = draw::pointer_ctx(h.p.layer.wl_surface().id().protocol_id(), sc as f32, (bx[0], bx[1]));
                 let hits = cc::paint(&mut self.painter, tmp.data_mut(), bw, ph, sc as f32, progress, &view);
                 let row = (bw * 4) as usize;
                 let edge = ((48 * sc) as u32).min(bh / 2) as usize;
@@ -3812,6 +3816,7 @@ impl App {
                 h.hits = hits.into_iter().filter(|t| t.1 < cut).map(|t| (t.0 + bx[0], t.1 + bx[1], t.2, t.3, t.4)).collect();
             }
         } else {
+        let _ptr = draw::pointer_ctx(h.p.layer.wl_surface().id().protocol_id(), sc as f32, (0.0, if gh < h.p.size.1 { goy as f32 } else { 0.0 }));
         h.hits = cc::paint(&mut self.painter, canvas, w as u32, hh as u32, sc as f32, progress, &view);
         }
         if box_now.is_none() && gh < h.p.size.1 {
@@ -4587,7 +4592,7 @@ impl App {
     fn open_settings(&mut self, output: &wl_output::WlOutput, section: &str) {
         prefs::SCREENS.store(self.bars.len().max(1), std::sync::atomic::Ordering::Relaxed);
         if let Ok(mut l) = pages::SCREENS.lock() { *l = self.bars.iter().map(|b| (b.name.clone(), b.wall.size.0, b.wall.size.1)).collect(); }
-        self.close_hub(); self.close_launcher();
+        self.close_others("settings");
         self.show_settings(output, section);
     }
 
@@ -5982,7 +5987,7 @@ impl App {
     fn toggle_appimages(&mut self, output: &wl_output::WlOutput) {
         if self.appimg_win.as_ref().is_some_and(|w| w.p.closing.is_none()) { self.close_appimages(); return; }
         if let Some(w) = &mut self.appimg_win { w.p.gone(); }
-        self.close_hub(); self.close_launcher(); self.close_settings();
+        self.close_others("appimages");
         // (in the middle, or where you dragged it to: menus.moved.appimages)
         let screen = self.bars.iter().find(|b| &b.output == output).map(|b| b.wall.size).unwrap_or((0, 0));
         let p = if screen.0 > 0 {
@@ -6001,7 +6006,7 @@ impl App {
     fn open_dock_pick(&mut self, output: &wl_output::WlOutput) {
         if self.dock_pick.as_ref().is_some_and(|w| w.p.closing.is_none()) { return; }
         if let Some(w) = &mut self.dock_pick { w.p.gone(); }
-        self.close_launcher(); self.close_hub();
+        self.close_others("dockpick");
         let edge = self.dock_spec.edge.clone();
         let deep = (self.dock_spec.cell + 16.0) as i32 + desk::DOCK_MARGIN as i32 + 12;
         let anchor = match edge.as_str() { "top" => Anchor::TOP, "left" => Anchor::LEFT, "right" => Anchor::RIGHT, _ => Anchor::BOTTOM };
@@ -6292,6 +6297,7 @@ impl App {
         let progress_now = progress;
         let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
         w.st.motion.instant = still_mode == draw::Still::Make;
+        let _ptr = draw::pointer_ctx(w.p.layer.wl_surface().id().protocol_id(), sc as f32, (0.0, 0.0));
         w.hits = prefs::paint(&mut self.painter, canvas, pw as u32, ph as u32, sc as f32, progress, &mut w.st);
         w.st.motion.instant = false;
         if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, pw as u32, ph as u32, progress_now, fade_a, w.p.anim, sc as f32); w.p.still = Some(v); w.p.fade.reset(); } else { w.p.still = None; if still_mode == draw::Still::Paint {
@@ -6962,7 +6968,7 @@ impl App {
                         .map_or(1, |v| v.as_object().map_or(1, |m| m.values().filter(|o| !o["current_mode"].is_null()).count()));
                     if on <= 1 { let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Displays", "That's the only screen that's on: it stays on"]).spawn(); return; }
                 }
-                if prefs::is_niri_key(key) { prefs::niri_write(key, &value); if let Some(w) = &mut self.settings_win { w.st.refresh(); } self.draw_settings(); return; }
+                if prefs::is_niri_key(key) { prefs::niri_write(key, &value); if key.contains("layout/border") { draw::edges_load(); } if let Some(w) = &mut self.settings_win { w.st.refresh(); } self.draw_settings(); return; }
                 let more = self.settings_win.as_ref().map(|w| prefs::also(key, &value, &w.st.v)).unwrap_or_default();
                 settings::write(key, value.clone());
                 for (k, v) in more { match v { Some(v) => { settings::write(k, v); } None => { settings::unset(k); } } }
@@ -7407,8 +7413,7 @@ impl App {
         if self.picker.as_ref().is_some_and(|p| p.p.closing.is_none()) { self.close_picker(); return; }
         if let Some(pk) = &mut self.picker { pk.p.gone(); }
         self.picker = None;
-        self.close_hub();
-        self.close_launcher();
+        self.close_others("picker");
         let (sw, sh) = self.outputs.info(output).and_then(|i| i.logical_size).map(|(w, h)| (w.max(0) as u32, h.max(0) as u32)).unwrap_or((1920, 1080));
         let size = wallpick::size_for(sw, sh);
         let p = self.make_panel(output, "monolith-native-wallpapers", Layer::Overlay, Anchor::empty(), size, (0, 0), KeyboardInteractivity::Exclusive);
@@ -7866,7 +7871,7 @@ impl App {
         if self.launcher.as_ref().is_some_and(|l| l.p.closing.is_none() && l.kind == kind) { self.close_launcher(); return; }
         if let Some(l) = &mut self.launcher { l.p.gone(); }
         self.launcher = None;
-        self.close_hub();
+        self.close_others("launcher");
         sounds::play("open");
         self.painter.emoji_font(kind == launcher::Kind::Emoji);
         let mut apps = launcher::load(kind);
@@ -7954,6 +7959,7 @@ impl App {
             return;
         }
         let sc = l.p.scale;
+        let _ptr = draw::pointer_ctx(l.p.layer.wl_surface().id().protocol_id(), sc as f32, (0.0, 0.0));
         let (w, h) = (l.p.size.0 as i32 * sc, l.p.size.1 as i32 * sc);
         let fade_a = l.p.alpha(); { let anim = l.p.anim; blur_follow(&mut l.p, &self.compositor, progress, fade_a, anim); }
         let Ok((buffer, canvas)) = l.p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
@@ -9728,6 +9734,19 @@ impl PointerHandler for App {
                 PointerEventKind::Motion { .. } | PointerEventKind::Press { .. } | PointerEventKind::Release { .. } => self.cursor_for(&e.surface.id(), e.position.0, e.position.1),
                 _ => {}
             }
+            // (the Fluid style's bubbles feel the pointer over the menus they're on)
+            if draw::look().blobs {
+                let id = e.surface.id();
+                let on_menu = [self.hub.as_ref().map(|h| &h.p), self.launcher.as_ref().map(|l| &l.p), self.settings_win.as_ref().map(|w| &w.p)]
+                    .into_iter().flatten().any(|p| p.layer.wl_surface().id() == id);
+                if on_menu {
+                    match e.kind {
+                        PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => draw::pointer_at(id.protocol_id(), e.position.0 as f32, e.position.1 as f32),
+                        PointerEventKind::Leave { .. } => draw::pointer_gone(id.protocol_id()),
+                        _ => {}
+                    }
+                }
+            }
         }
         for e in events {
             let id = e.surface.id();
@@ -10952,6 +10971,18 @@ impl App {
         if !draw::look().liquid { return; }
         finish::glass_moved_now();
         match which { 0 => self.draw_hub(), 1 => self.draw_settings(), 3 => self.draw_appimages(), _ => self.draw_launcher() }
+    }
+
+    /// the big windows are one at a time: opening one closes every other (they're all over the same
+    /// layer, so one stayed under the next, took the keys or the clicks meant for the other)
+    fn close_others(&mut self, keep: &str) {
+        if keep != "hub" { self.close_hub(); }
+        if keep != "launcher" { self.close_launcher(); }
+        if keep != "settings" { self.close_settings(); }
+        if keep != "picker" { self.close_picker(); }
+        if keep != "appimages" { self.close_appimages(); }
+        if keep != "dockpick" { self.close_dock_pick(); }
+        self.close_menu(); self.close_notes(); self.close_sys(); self.close_sound();
     }
 
     /// every menu open closed (a click outside them)

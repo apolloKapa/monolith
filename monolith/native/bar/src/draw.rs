@@ -707,7 +707,7 @@ pub fn in_menu() -> bool { IN_MENU.with(|b| b.get()) }
 
 thread_local! {
     /// the last blob drawn: its box, seed and corners (an outline and its inside a px in are one shape)
-    static LAST_BLOB: std::cell::Cell<Option<([f32; 4], f32, [f32; 4])>> = const { std::cell::Cell::new(None) };
+    static LAST_BLOB: std::cell::Cell<Option<([f32; 4], f32, [f32; 4], Jig)>> = const { std::cell::Cell::new(None) };
     /// the page scrolls: blobs keep their shape as they go up and down (it goes by their column and
     /// size, not their row)
     static BLOB_SCROLLS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -737,8 +737,11 @@ fn shade(c: Color, k: f32) -> Color {
 /// a blob's outline in the box (px): a pebble. Each corner its own roundness (`radii`: top left,
 /// top right, bottom right, bottom left), the sides swelling and dipping a little along the way,
 /// all of it inside the box; slowly moving (`t`, seconds)
-fn blob_path(x: f32, y: f32, w: f32, h: f32, radii: [f32; 4], seed: f32, t: f32) -> Option<tiny_skia::Path> {
+#[allow(clippy::too_many_arguments)]
+fn blob_path(x: f32, y: f32, w: f32, h: f32, radii: [f32; 4], seed: f32, t: f32, jig: &Jig) -> Option<tiny_skia::Path> {
     let tau = std::f32::consts::TAU;
+    // (the pointer's push: where it is, from the box's middle)
+    let (mx, my) = (x + w / 2.0, y + h / 2.0);
     let ph = |k: f32| (seed * k).sin().abs() * 43.7 % tau;
     let amp = (w.min(h) * 0.04).clamp(1.0, 4.0);
     // (the box a swell bigger: the outline runs that much inside it to that much outside, so what's
@@ -775,7 +778,7 @@ fn blob_path(x: f32, y: f32, w: f32, h: f32, radii: [f32; 4], seed: f32, t: f32)
         let th = at / len * tau;
         let k = 0.55 * (2.0 * th + ph(1.3) + t * 0.5).sin() + 0.3 * (3.0 * th + ph(2.7) - t * 0.37).sin() + 0.15 * (4.0 * th + ph(4.1) + t * 0.6).sin();
         // (inward only, twice the swell at most: never past the box)
-        let off = amp * (k - 1.0);
+        let off = amp * (k - 1.0) + jig.push(px - mx, py - my, *nx, *ny, th, w, h, amp);
         let (qx, qy) = (px + nx * off, py + ny * off);
         if i == 0 { pb.move_to(qx, qy); } else { pb.line_to(qx, qy); }
     }
@@ -795,12 +798,12 @@ fn blob_draw(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Co
     let (hx, hy) = (w / 2.0, h / 2.0);
     let t = if animations_on() { clock_s() } else { 0.0 };
     // (the inside of the blob just drawn, a px or so in: the same shape, that much smaller)
-    let last = LAST_BLOB.with(|l| l.get()).and_then(|(b, sd, rr)| {
+    let last = LAST_BLOB.with(|l| l.get()).and_then(|(b, sd, rr, jg)| {
         let (dl, dt, dr, db) = (x - b[0], y - b[1], b[0] + b[2] - (x + w), b[1] + b[3] - (y + h));
         let d = dl.max(0.0);
-        ([dl, dt, dr, db].iter().all(|v| *v > -0.05 && *v <= 3.05) && (dl - dt).abs() < 0.6 && (dl - dr).abs() < 0.6 && (dl - db).abs() < 0.6).then(|| (sd, rr.map(|v| (v - d).max(1.0)), d > 0.05))
+        ([dl, dt, dr, db].iter().all(|v| *v > -0.05 && *v <= 3.05) && (dl - dt).abs() < 0.6 && (dl - dr).abs() < 0.6 && (dl - db).abs() < 0.6).then(|| (sd, rr.map(|v| (v - d).max(1.0)), d > 0.05, jg))
     });
-    let (seed, radii, inner) = match last {
+    let (seed, radii, inner, jig) = match last {
         Some(v) => v,
         None => {
             let (mx, my) = (x + hx, y + hy);
@@ -811,8 +814,9 @@ fn blob_draw(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Co
             // (the top left the least round: titles and their icons sit there)
             let f = [0.74 + 0.24 * unit(1.7), 0.88 + 0.34 * unit(2.9), 0.85 + 0.37 * unit(4.3), 0.88 + 0.34 * unit(5.9)];
             let radii: [f32; 4] = std::array::from_fn(|i| (r * (f[i] + 0.06 * (t * (0.31 + 0.07 * i as f32) + unit(7.1 + i as f32) * 6.283).sin())).min(lim).max(2.0));
-            LAST_BLOB.with(|l| l.set(Some(([x, y, w, h], seed, radii))));
-            (seed, radii, false)
+            let jig = jiggle_for(pm.width(), pm.height(), x, y, w, h);
+            LAST_BLOB.with(|l| l.set(Some(([x, y, w, h], seed, radii, jig))));
+            (seed, radii, false, jig)
         }
     };
     // Its coverage worked out once by the path filler (a mask its own size), then laid by hand:
@@ -823,11 +827,13 @@ fn blob_draw(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Co
     let (d1, d2) = ((d.round() as i32).max(1), ((d * 2.2).round() as i32).max(2));
     let sh = if glossy && !inner { d2 + 1 } else { 0 };
     let (cw, ch) = (pm.width() as i32, pm.height() as i32);
-    let (ox, oy) = ((x - amp).floor() as i32 - 1, (y - amp).floor() as i32 - 1);
-    let (bw, bh) = (((x + w + amp).ceil() as i32 + 1 - ox).max(1), ((y + h + amp).ceil() as i32 + 1 - oy).max(1));
+    // (room for a jiggle out past the box)
+    let reach = amp + jig.out(amp);
+    let (ox, oy) = ((x - reach).floor() as i32 - 1, (y - reach).floor() as i32 - 1);
+    let (bw, bh) = (((x + w + reach).ceil() as i32 + 1 - ox).max(1), ((y + h + reach).ceil() as i32 + 1 - oy).max(1));
     if bw > 8192 || bh > 8192 { return; }
     let cover = |inset: f32| -> Option<tiny_skia::Mask> {
-        let path = blob_path(x - ox as f32 + inset, y - oy as f32 + inset, w - 2.0 * inset, h - 2.0 * inset, radii.map(|v| (v - inset).max(1.0)), seed, t)?;
+        let path = blob_path(x - ox as f32 + inset, y - oy as f32 + inset, w - 2.0 * inset, h - 2.0 * inset, radii.map(|v| (v - inset).max(1.0)), seed, t, &jig)?;
         let mut m = tiny_skia::Mask::new(bw as u32, bh as u32)?;
         m.fill_path(&path, tiny_skia::FillRule::Winding, true, tiny_skia::Transform::identity());
         Some(m)
@@ -1581,4 +1587,183 @@ fn scroll_speed() -> f32 {
     let v = crate::settings::get("menus.scrollSpeed").as_f64().unwrap_or(1.0).clamp(0.1, 5.0) as f32;
     *g = Some((std::time::Instant::now(), v));
     v
+}
+
+// ── Windows → Borders: Monolith's own windows follow it (their outer line) ──
+static EDGES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// whether windows have borders (niri's layout border, or Hyprland's): Monolith's windows then
+/// have their outer line too
+pub fn edges() -> bool { EDGES.load(std::sync::atomic::Ordering::Relaxed) }
+/// read again from the compositor's config (at the start, and when Borders is switched)
+pub fn edges_load() {
+    let specs: Vec<String> = ["layout/border|on", "layout/border|off", "layout/border|width"].iter().map(|x| x.to_string()).collect();
+    let m = crate::prefs::niri_read(&specs);
+    if m.is_empty() { return; }
+    let has = |k: &str| m.get(k).is_some_and(|x| !x.is_null());
+    let on = has("layout/border|on") || (!has("layout/border|off") && has("layout/border|width"));
+    EDGES.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+/// a window's outer line: its colour, or with Borders off the window's own fill (no line)
+pub fn rim(edge: Color, body: Color) -> Color { if edges() { edge } else { body } }
+
+// ── The Fluid style's bubbles and the pointer: brushed past they jiggle (more the faster it went),
+// pointed at they lean out towards it a little ──
+
+/// the pointer over a menu: its surface, where (logical), how fast (logical px a second), when
+struct Ptr { surface: u32, x: f32, y: f32, vx: f32, vy: f32, at: std::time::Instant }
+static PTR: std::sync::Mutex<Option<Ptr>> = std::sync::Mutex::new(None);
+thread_local! {
+    /// the menu being drawn now: its surface and scale (the pointer is on it or not)
+    static PTR_CTX: std::cell::Cell<Option<(u32, f32, f32, f32)>> = const { std::cell::Cell::new(None) };
+    /// each bubble's jiggle: (canvas, its box) → (how strong, when it started, where it was pushed and which way)
+    static JIGS: std::cell::RefCell<std::collections::HashMap<(u32, u32, i32, i32, i32, i32), (f32, std::time::Instant, f32, f32, f32, f32)>> = std::cell::RefCell::new(Default::default());
+}
+
+/// the pointer moved on a menu's surface (logical position)
+pub fn pointer_at(surface: u32, x: f32, y: f32) {
+    let now = std::time::Instant::now();
+    let mut g = PTR.lock().unwrap_or_else(|e| e.into_inner());
+    let (vx, vy) = match g.as_ref() {
+        Some(p) if p.surface == surface => {
+            let dt = now.duration_since(p.at).as_secs_f32();
+            if dt > 0.25 { (0.0, 0.0) } else {
+                let dt = dt.max(0.004);
+                let (ix, iy) = ((x - p.x) / dt, (y - p.y) / dt);
+                // (smoothed: one jumpy event isn't a fling)
+                (p.vx * 0.45 + ix * 0.55, p.vy * 0.45 + iy * 0.55)
+            }
+        }
+        _ => (0.0, 0.0),
+    };
+    *g = Some(Ptr { surface, x, y, vx, vy, at: now });
+}
+/// it left that surface
+pub fn pointer_gone(surface: u32) {
+    let mut g = PTR.lock().unwrap_or_else(|e| e.into_inner());
+    if g.as_ref().is_some_and(|p| p.surface == surface) { *g = None; }
+}
+/// the menu on this surface is drawn until the returned value goes (its bubbles feel the pointer)
+/// (`at`: where the canvas's top left is on the surface, logical)
+pub struct PtrCtx(Option<(u32, f32, f32, f32)>);
+impl Drop for PtrCtx { fn drop(&mut self) { PTR_CTX.with(|c| c.set(self.0)); } }
+pub fn pointer_ctx(surface: u32, scale: f32, at: (f32, f32)) -> PtrCtx { PtrCtx(PTR_CTX.with(|c| c.replace(Some((surface, scale, at.0, at.1))))) }
+
+/// the pointer on the menu drawn now: where (canvas px) and how fast (px a second; slowing to
+/// nothing once it stops)
+fn ptr_here() -> Option<(f32, f32, f32, f32)> {
+    let (surface, sc, ax, ay) = PTR_CTX.with(|c| c.get())?;
+    let g = PTR.lock().unwrap_or_else(|e| e.into_inner());
+    let p = g.as_ref().filter(|p| p.surface == surface)?;
+    let fade = (-p.at.elapsed().as_secs_f32() / 0.06).exp();
+    Some(((p.x - ax) * sc, (p.y - ay) * sc, p.vx * sc * fade, p.vy * sc * fade))
+}
+
+/// still jiggling somewhere, or the pointer moving over a menu just now: drawn at full speed
+pub fn jiggling() -> bool {
+    if !look().blobs || !animations_on() { return false; }
+    if PTR.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|p| p.at.elapsed().as_millis() < 150) { return true; }
+    JIGS.with(|j| j.borrow().values().any(|v| v.0 * (-v.1.elapsed().as_secs_f32() * JIG_DAMP).exp() > 0.15))
+}
+
+const JIG_DAMP: f32 = 3.0;
+const JIG_HZ: f32 = 2.8;
+
+/// a bubble's jiggle as it's drawn now: how far (px) and how long since it was set off, where it
+/// was pushed and which way (from its middle), and the pointer resting on it
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Jig { a: f32, tau: f32, cx: f32, cy: f32, dx: f32, dy: f32, hover: Option<(f32, f32)> }
+
+impl Jig {
+    /// how far out past its box it can reach now (px)
+    fn out(&self, amp: f32) -> f32 { self.a * (-self.tau * JIG_DAMP).exp() * 1.1 + if self.hover.is_some() { amp * 0.7 } else { 0.0 } }
+    /// the outline's point (px, py from the middle, outward nx, ny, `th` round it) moved out (+) or in
+    #[allow(clippy::too_many_arguments)]
+    fn push(&self, px: f32, py: f32, nx: f32, ny: f32, th: f32, w: f32, h: f32, amp: f32) -> f32 {
+        let sigma = 0.32 * w.min(h) + 14.0;
+        let mut off = 0.0;
+        let env = self.a * (-self.tau * JIG_DAMP).exp();
+        if env > 0.02 {
+            let osc = (self.tau * JIG_HZ * std::f32::consts::TAU).cos();
+            let g = (-((px - self.cx).powi(2) + (py - self.cy).powi(2)) / (sigma * sigma)).exp();
+            // (the side it was pushed towards goes out, the side it came from in, springing back and forth)
+            off += env * osc * (0.55 + 0.45 * g) * (nx * self.dx + ny * self.dy) - env * 0.5 * g * osc.max(0.0);
+            // (and a wobble round the whole of it, a beat behind)
+            off += env * 0.5 * (self.tau * JIG_HZ * 1.37 * std::f32::consts::TAU + 0.9).cos() * (3.0 * th + self.cx * 0.01).sin();
+        }
+        if let Some((hx, hy)) = self.hover {
+            // (pointed at: it swells out towards the pointer, as a drop to a finger)
+            let g = (-((px - hx).powi(2) + (py - hy).powi(2)) / (sigma * sigma * 0.8)).exp();
+            off += amp * 1.6 * g;
+        }
+        off
+    }
+}
+
+/// the jiggle for a bubble about to be drawn in the box (canvas px): set off (or harder) when the
+/// pointer goes over it fast
+fn jiggle_for(cw: u32, ch: u32, x: f32, y: f32, w: f32, h: f32) -> Jig {
+    if !animations_on() { return Jig::default(); }
+    let key = (cw, ch, (x / 4.0).round() as i32, (y / 4.0).round() as i32, (w / 4.0).round() as i32, (h / 4.0).round() as i32);
+    let (mx, my) = (x + w / 2.0, y + h / 2.0);
+    let ptr = ptr_here();
+    let now = std::time::Instant::now();
+    let max_a = (w.min(h) * 0.12).clamp(4.0, 14.0);
+    JIGS.with(|j| {
+        let mut m = j.borrow_mut();
+        let mut hover = None;
+        if let Some((px, py, vx, vy)) = ptr {
+            let near = 10.0;
+            let inside = px > x && px < x + w && py > y && py < y + h;
+            if inside { hover = Some((px - mx, py - my)); }
+            if px > x - near && px < x + w + near && py > y - near && py < y + h + near {
+                let speed = vx.hypot(vy);
+                let a = (speed / 2200.0).min(1.0).powf(0.7) * max_a;
+                let cur = m.get(&key).map_or(0.0, |v| v.0 * (-v.1.elapsed().as_secs_f32() * JIG_DAMP).exp());
+                if a > 0.6 && a > cur * 1.15 {
+                    m.insert(key, (a, now, px - mx, py - my, vx / speed, vy / speed));
+                }
+            }
+        }
+        // (the ones that have settled let go of)
+        if m.len() > 64 { m.retain(|_, v| v.1.elapsed().as_secs_f32() < 3.0); }
+        let Some(&(a, t0, cx, cy, dx, dy)) = m.get(&key) else { return Jig { hover, ..Default::default() } };
+        Jig { a, tau: now.duration_since(t0).as_secs_f32(), cx, cy, dx, dy, hover }
+    })
+}
+
+#[cfg(test)]
+mod jig_tests {
+    use super::*;
+    /// a bubble pushed from the left at speed, drawn at moments after; and one pointed at
+    #[test]
+    #[ignore]
+    fn jiggle_frames() {
+        let out = std::env::var("JIG_OUT").unwrap_or_else(|_| "/tmp/jig.png".into());
+        let (cw, ch) = (1300u32, 420u32);
+        let mut pm = tiny_skia::Pixmap::new(cw, ch).unwrap();
+        pm.fill(Color::from_rgba8(19, 18, 31, 255));
+        let frames: [(f32, Jig); 6] = [
+            (0.0, Jig::default()),
+            (0.0, Jig { a: 14.0, tau: 0.04, cx: -170.0, cy: 0.0, dx: 1.0, dy: 0.0, hover: None }),
+            (0.0, Jig { a: 14.0, tau: 0.16, cx: -170.0, cy: 0.0, dx: 1.0, dy: 0.0, hover: None }),
+            (0.0, Jig { a: 14.0, tau: 0.30, cx: -170.0, cy: 0.0, dx: 1.0, dy: 0.0, hover: None }),
+            (0.0, Jig { a: 14.0, tau: 0.8, cx: -170.0, cy: 0.0, dx: 1.0, dy: 0.0, hover: None }),
+            (0.0, Jig { hover: Some((60.0, -40.0)), ..Default::default() }),
+        ];
+        for (i, (_, jig)) in frames.iter().enumerate() {
+            let (x, y) = (30.0 + (i % 3) as f32 * 420.0, 30.0 + (i / 3) as f32 * 200.0);
+            let (w, h) = (360.0, 150.0);
+            let path = blob_path(x, y, w, h, [40.0; 4], 3.3, 0.0, jig).unwrap();
+            let mut paint = tiny_skia::Paint::default();
+            paint.set_color(Color::from_rgba8(49, 45, 75, 255));
+            paint.anti_alias = true;
+            pm.fill_path(&path, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
+            // (its box, a hairline)
+            let r = tiny_skia::Rect::from_xywh(x, y, w, h).unwrap();
+            let mut st = tiny_skia::Paint::default();
+            st.set_color(Color::from_rgba8(140, 130, 200, 120));
+            pm.stroke_path(&tiny_skia::PathBuilder::from_rect(r), &st, &tiny_skia::Stroke::default(), tiny_skia::Transform::identity(), None);
+        }
+        pm.save_png(&out).unwrap();
+    }
 }

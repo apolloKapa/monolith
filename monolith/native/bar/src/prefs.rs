@@ -1513,6 +1513,12 @@ impl Prefs {
         }
         self.niri = niri_read(&specs);
         self.rows = rows_of(&self.v, &self.niri, self.file());
+        self.find();
+    }
+
+    /// the search's results for what's typed (alone while typing: the whole refresh read the page's
+    /// files and niri's config again at every key, and the letters came late)
+    fn find(&mut self) {
         let q = self.query.trim().to_lowercase();
         self.results = if q.is_empty() { Vec::new() } else {
             // (ranked: a page whose name matches, then settings whose title starts with the words,
@@ -1789,12 +1795,12 @@ impl Prefs {
                 if self.searching || !self.query.is_empty() { self.searching = false; self.query.clear(); self.res_gen += 1; self.refresh(); return Do::Nothing; }
                 Do::Close
             }
-            Keysym::BackSpace => { self.query.pop(); if self.query.is_empty() { self.res_gen += 1; } self.refresh(); Do::Nothing }
+            Keysym::BackSpace => { self.query.pop(); if self.query.is_empty() { self.res_gen += 1; } self.find(); Do::Nothing }
             // (Enter in the search: the first thing found)
             Keysym::Return | Keysym::KP_Enter if !self.query.trim().is_empty() => { if let Some((t, _, _)) = self.results.first().cloned() { self.go(t); } Do::Nothing }
             _ => {
                 // (typing anywhere searches)
-                if let Some(t) = utf8.filter(|t| !t.is_empty() && t.chars().all(|c| !c.is_control())) { self.query.push_str(t); self.searching = true; self.refresh(); }
+                if let Some(t) = utf8.filter(|t| !t.is_empty() && t.chars().all(|c| !c.is_control())) { self.query.push_str(t); self.searching = true; self.find(); }
                 Do::Nothing
             }
         }
@@ -1971,7 +1977,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     use crate::draw::{lerp, mid as id, ENTER, OUT_BACK, OUT_CUBIC, STANDARD};
     // (the window's own background, the same every frame: kept and copied, not drawn again)
     let lk = crate::draw::look();
-    let bg_key = format!("{w} {h} {s} {:?} {:?} {} {} {} {}", p.colors.frame(), p.colors.m("surface_container", (20, 20, 20), 1.0), p.colors.text_hex, lk.round, lk.square, lk.chamfer) + &format!(" {} {} {:?}", lk.outline, lk.outline_role, p.colors.accent);
+    let bg_key = format!("{w} {h} {s} {:?} {:?} {} {} {} {}", p.colors.frame(), p.colors.m("surface_container", (20, 20, 20), 1.0), p.colors.text_hex, lk.round, lk.square, lk.chamfer) + &format!(" {} {} {:?}", lk.outline, lk.outline_role, p.colors.accent) + if crate::draw::edges() { " edges" } else { "" };
     // (and its finishes: Material, Film grain and Edge light are on its background too)
     let bg_key = format!("{bg_key} {} {} {} {} {}", lk.material, lk.mat_strength, lk.grain, lk.edge_light, crate::finish::glass_stamp()) + if crate::finish::waves_on() { " waves" } else { "" };
     // (the lava lamp moves: the window's background drawn again each frame while it's on; its
@@ -2010,8 +2016,9 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let side_h = hl - top - PAD;
     if !cached {
         // the window: the frame's fill with a hairline
-        let fw = ow.max(1.0);
-        Painter::pill(&mut pm, 0.0, 0.0, wl * s, hl * s, 22.0 * s, if ow > 0.0 { oc } else { hair });
+        // (Windows → Borders off: none)
+        let fw = if crate::draw::edges() { ow.max(1.0) } else { 0.0 };
+        if fw > 0.0 { Painter::pill(&mut pm, 0.0, 0.0, wl * s, hl * s, 22.0 * s, if ow > 0.0 { oc } else { hair }); }
         crate::notify::clear_inside(&mut pm, fw * s, fw * s, (wl - 2.0 * fw) * s, (hl - 2.0 * fw) * s, (22.0 - fw) * s);
         Painter::pill(&mut pm, fw * s, fw * s, (wl - 2.0 * fw) * s, (hl - 2.0 * fw) * s, (22.0 - fw) * s, frame);
         crate::finish::panel(&mut pm, fw * s, fw * s, (wl - 2.0 * fw) * s, (hl - 2.0 * fw) * s, (22.0 - fw) * s, s, accent);

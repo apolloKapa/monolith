@@ -166,7 +166,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let danger = c.m("error", (255, 180, 171), 1.0);
     let (frame, on_primary) = (c.m("surface", (19, 19, 24), 1.0), c.m("on_primary", (0, 0, 0), 1.0));
     let mut hits = Vec::new();
-    Painter::pill(&mut pm, 0.0, 0.0, wl * s, hl * s, 22.0 * s, c.hair);
+    Painter::pill(&mut pm, 0.0, 0.0, wl * s, hl * s, 22.0 * s, crate::draw::rim(c.hair, frame));
     crate::notify::clear_inside(&mut pm, s, s, (wl - 2.0) * s, (hl - 2.0) * s, 21.0 * s);
     Painter::pill(&mut pm, s, s, (wl - 2.0) * s, (hl - 2.0) * s, 21.0 * s, frame);
     crate::finish::panel(&mut pm, s, s, (wl - 2.0) * s, (hl - 2.0) * s, 21.0 * s, s, accent);

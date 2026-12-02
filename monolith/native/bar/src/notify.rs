@@ -214,7 +214,7 @@ pub fn draw_card(p: &mut Painter, pm: &mut PixmapMut, n: &Note, x: f32, y: f32, 
     if popup {
         // (the hairline edge, its inside cleared, then the card: one layer of see-through)
         let hair = p.colors.hair;
-        Painter::pill(pm, x * s, y * s, w * s, ch * s, 16.0 * s, hair);
+        Painter::pill(pm, x * s, y * s, w * s, ch * s, 16.0 * s, crate::draw::rim(hair, p.colors.card()));
         clear_inside(pm, (x + 1.0) * s, (y + 1.0) * s, (w - 2.0) * s, (ch - 2.0) * s, 15.0 * s);
         Painter::pill(pm, (x + 1.0) * s, (y + 1.0) * s, (w - 2.0) * s, (ch - 2.0) * s, 15.0 * s, p.colors.card());
     } else {

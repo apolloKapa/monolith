@@ -20,7 +20,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     canvas.fill(0);
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
     let (wf, hf) = (w as f32, h as f32);
-    Painter::pill(&mut pm, 0.0, 0.0, wf, hf, 16.0 * s, p.colors.edge);
+    Painter::pill(&mut pm, 0.0, 0.0, wf, hf, 16.0 * s, crate::draw::rim(p.colors.edge, p.colors.panel));
     Painter::pill(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, 15.0 * s, p.colors.panel);
     let mut rows = Vec::new();
     let mut y = PAD * s;

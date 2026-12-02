@@ -100,7 +100,8 @@ fn clear(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32) {
 pub fn edged(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32, body: Color, edge: Color) {
     // (no outline in this style: the body right to the edge. Inset under a see-through outline it
     // left a 1 px ring the blur showed through, a light line along the window's straight edges)
-    if edge.alpha() <= 0.003 { Painter::pill(pm, x * s, y * s, w * s, h * s, r * s, body); return; }
+    // (Windows → Borders off: no line around Monolith's windows either)
+    if edge.alpha() <= 0.003 || !crate::draw::edges() { Painter::pill(pm, x * s, y * s, w * s, h * s, r * s, body); return; }
     Painter::pill(pm, x * s, y * s, w * s, h * s, r * s, edge);
     // (the Fluid style's bubbles: the body over its outline, no hole cut (a hole is a plain rounded
     // box: the bubble's corners would show through))

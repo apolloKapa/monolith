@@ -143,7 +143,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, sw: &Sw
     let frame = c.frame();
     let high = c.m("surface_container_high", (26, 26, 26), 1.0);
     let (wf, hf) = (w as f32, h as f32);
-    Painter::pill(&mut pm, 0.0, 0.0, wf, hf, 22.0 * s, alpha(text, 0.12));
+    Painter::pill(&mut pm, 0.0, 0.0, wf, hf, 22.0 * s, crate::draw::rim(alpha(text, 0.12), frame));
     Painter::pill(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, 21.0 * s, frame);
     // (more than three rows: the chosen one's row in view)
     let first_row = (sw.index / across).saturating_sub(2);

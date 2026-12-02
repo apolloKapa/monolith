@@ -29,7 +29,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, current
     let (wf, hf) = (w as f32 / s, h as f32 / s);
     let c = &p.colors;
     let (card, text, sel, hi) = (c.card(), c.text, c.m("secondary_container", (79, 79, 79), 1.0), c.m("surface_container_high", (26, 26, 26), 1.0));
-    Painter::pill(&mut pm, 0.0, 0.0, wf * s, hf * s, hf / 2.0 * s, c.hair);
+    Painter::pill(&mut pm, 0.0, 0.0, wf * s, hf * s, hf / 2.0 * s, crate::draw::rim(c.hair, card));
     Painter::pill(&mut pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, (hf / 2.0 - 1.0) * s, card);
     let n = PAGES.len() as f32;
     let tw = (wf - 8.0) / n;

@@ -198,7 +198,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     // (shaken after a wrong password)
     let dx = q.shake.map_or(0.0, |t| { let k = (t.elapsed().as_secs_f32() / 0.42).min(1.0); (k * std::f32::consts::PI * 6.0).sin() * 12.0 * (1.0 - k) });
     let hair = p.colors.hair;
-    Painter::pill(&mut pm, dx * s, 0.0, wf * s, hf * s, 18.0 * s, hair);
+    Painter::pill(&mut pm, dx * s, 0.0, wf * s, hf * s, 18.0 * s, crate::draw::rim(hair, p.colors.card()));
     crate::notify::clear_inside(&mut pm, (dx + 1.0) * s, s, (wf - 2.0) * s, (hf - 2.0) * s, 17.0 * s);
     Painter::pill(&mut pm, (dx + 1.0) * s, s, (wf - 2.0) * s, (hf - 2.0) * s, 17.0 * s, p.colors.card());
     let (x0, cw) = (16.0 + dx, wf - 32.0);
