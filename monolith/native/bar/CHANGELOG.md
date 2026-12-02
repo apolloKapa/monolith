@@ -16,6 +16,7 @@ Settings → Updates & about.
 - A menu's shadow stays under the menu: it no longer stands behind a window closing with a style's own effect, sits under a gap below the notifications list, or stays at full size while a menu zooms or slides.
 - The notifications list reaches its full height after the last notification is cleared.
 - The media controls widget moves smoothly: its wave runs and the knob and times go on between the player's answers.
+- The media controls widget no longer sits at 0:00 with a player that doesn't tell its place or length (a video in a browser): the time is counted and the whole line runs while it plays.
 - A bar icon clicked several times in a row keeps answering.
 - Characters your font doesn't have are drawn from another font instead of being left out.
 - The Christmas style no longer stripes the lit workspace mark.

@@ -1121,6 +1121,10 @@ struct App {
     lyrics_tx: channel::Sender<lyrics::Lyrics>,
     /// when the media's position was read (it moves on from there while playing)
     media_at: Instant,
+    /// where the player last said it was, and whether the shell counts the time itself (the player
+    /// says it's playing but its place doesn't move: a browser tab that tells no position)
+    media_said: f64,
+    media_own: bool,
     lyric_line: Option<usize>,
     notelist: Option<NoteListWin>,
     /// stay awake (no idle lock, screens off or sleep), game mode (what it changed, to put back)
@@ -1503,6 +1507,8 @@ fn main() {
         lyrics: lyrics::Lyrics::default(),
         lyrics_tx,
         media_at: Instant::now(),
+        media_said: 0.0,
+        media_own: false,
         lyric_line: None,
         notelist: None,
         awake: false,
@@ -1602,6 +1608,14 @@ fn main() {
                 app.lyrics = lyrics::Lyrics { key: key.clone(), state: if m.title.is_empty() { lyrics::State::None } else { lyrics::State::Loading }, ..Default::default() };
                 if !m.title.is_empty() { let (mm, tx) = (m.clone(), app.lyrics_tx.clone()); std::thread::spawn(move || { let _ = tx.send(lyrics::fetch(&mm)); }); }
             }
+            // (a player that says "playing" while its place stands still, Firefox with a video that
+            // tells no position: the time is counted here from then on, through pauses, until the
+            // song changes or the player says a place again. The widget sat at 0:00 before)
+            let mut m = m;
+            let said = m.pos;
+            let ours = app.media.pos + if app.media.playing { app.media_at.elapsed().as_secs_f64() } else { 0.0 };
+            (app.media_own, m.pos) = media_place(app.media_own, (&app.media, app.media_said, app.media_at.elapsed().as_secs_f64(), ours), &m);
+            app.media_said = said;
             app.media = m;
             app.media_at = Instant::now();
             // (Not while playing: music started or stopped, idle set up again from now)
@@ -11465,6 +11479,45 @@ impl App {
             }
             _ => false,
         }
+    }
+}
+
+/// Where the song is, for what the player just said (`m`), given what it said before (`was`: the
+/// media as shown, the place it last told, the seconds since, and where the shell has it by now)
+/// and whether the shell was already counting itself: (counting itself now, the place to show).
+/// The same song, playing then and now, a second or more on, and the place it tells hasn't moved:
+/// it isn't telling, the shell counts. A place that moves again is the player's again
+fn media_place(own: bool, was: (&widgets::Media, f64, f64, f64), m: &widgets::Media) -> (bool, f64) {
+    let (prev, said, since, ours) = was;
+    let same = !m.title.is_empty() && m.title == prev.title && m.artist == prev.artist && m.url == prev.url;
+    if !same { return (false, m.pos); }
+    let moved = (m.pos - said).abs() > 0.3;
+    let own = if moved { false } else if prev.playing && m.playing && since >= 1.0 { true } else { own };
+    if !own { return (false, m.pos); }
+    (true, if m.len > 0.0 { ours.min(m.len) } else { ours })
+}
+
+#[cfg(test)]
+mod media_place_test {
+    use super::*;
+    fn m(playing: bool, title: &str, pos: f64, len: f64) -> widgets::Media { widgets::Media { playing, title: title.into(), pos, len, ..Default::default() } }
+    /// a player that tells its place is believed; one that plays on without its place moving is
+    /// counted for, through a pause, until the song changes
+    #[test]
+    fn a_player_that_tells_no_place_is_counted_for() {
+        // (a proper player: 2 s on, it says 2 s more)
+        assert_eq!(media_place(false, (&m(true, "a", 10.0, 200.0), 10.0, 2.0, 12.0), &m(true, "a", 12.0, 200.0)), (false, 12.0));
+        // (a browser tab: playing, 2 s on, still "0")
+        assert_eq!(media_place(false, (&m(true, "a", 0.0, 0.0), 0.00001, 2.0, 2.0), &m(true, "a", 0.000016, 0.0)), (true, 2.0));
+        // (…paused: kept where it was; and on again from there)
+        assert_eq!(media_place(true, (&m(true, "a", 2.0, 0.0), 0.000016, 2.0, 4.0), &m(false, "a", 0.000005, 0.0)), (true, 4.0));
+        assert_eq!(media_place(true, (&m(false, "a", 4.0, 0.0), 0.000005, 30.0, 4.0), &m(true, "a", 0.000016, 0.0)), (true, 4.0));
+        // (a proper player paused just after it was asked: its own place, not a guess)
+        assert_eq!(media_place(false, (&m(true, "a", 10.0, 200.0), 10.0, 2.0, 12.0), &m(false, "a", 10.1, 200.0)), (false, 10.1));
+        // (the next song: from what the player says)
+        assert_eq!(media_place(true, (&m(true, "a", 50.0, 0.0), 0.0, 2.0, 52.0), &m(true, "b", 0.0, 0.0)), (false, 0.0));
+        // (a counted place never passes the song's end)
+        assert_eq!(media_place(true, (&m(true, "a", 199.0, 200.0), 0.0, 2.0, 201.0), &m(true, "a", 0.0, 200.0)), (true, 200.0));
     }
 }
 
