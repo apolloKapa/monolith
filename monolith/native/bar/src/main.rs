@@ -4130,6 +4130,17 @@ impl App {
 
     /// another tab: what it shows read, the panel the tab's height (centred again on the screen)
     /// a hub page's key: opens the hub there; pressed again with that page showing, closes it
+    /// one of the bar's icons that opens a page of the control center (the clock, the network,
+    /// the media, gaming, the stats) clicked: the page opens; open already, it closes. A click with
+    /// the menu open reaches the bar itself while the pointer hasn't moved since the menu came
+    /// (the cover that takes clicks outside gets them only once it has): those clicks did nothing,
+    /// so an icon clicked again and again answered once, until the pointer was moved off and back
+    fn bar_page(&mut self, out: &wl_output::WlOutput, t: usize) {
+        if self.hub.as_ref().is_some_and(|h| h.p.closing.is_none() && h.tab == t) { self.close_hub(); return; }
+        if self.hub.as_ref().is_none_or(|h| h.p.closing.is_some()) { self.toggle_hub(out); }
+        self.hub_tab(t);
+    }
+
     fn toggle_hub_tab(&mut self, out: &wl_output::WlOutput, t: usize) {
         if self.hub.as_ref().is_some_and(|h| h.p.closing.is_none() && h.tab == t) { self.close_hub(); return; }
         if self.hub.as_ref().is_none_or(|h| h.p.closing.is_some()) { self.toggle_hub(out); }
@@ -7034,6 +7045,11 @@ impl App {
                         let f = String::from_utf8_lossy(&o.stdout).trim().to_string();
                         if !f.is_empty() { settings::write("general.avatar", f.into()); pages::redraw(); }
                     });
+                    return;
+                }
+                if key == "about:changes" {
+                    pages::changes_toggle(value.as_str().unwrap_or(""));
+                    self.draw_settings();
                     return;
                 }
                 if key == "about:log" {
@@ -10443,18 +10459,18 @@ impl PointerHandler for App {
                         // (System monitor → Clicking the bar's stats: the drop-down, or the control center's Monitor tab)
                         if let (Some((desk::Hit::Stats, out)), Some(bx)) = (&found, mod_x(desk::Hit::Stats)) {
                             let out = out.clone();
-                            if settings::get("sysmon.dropdown").as_bool() == Some(false) { if self.hub.as_ref().is_none_or(|h| h.p.closing.is_some()) { self.toggle_hub(&out); } self.hub_tab(2); }
+                            if settings::get("sysmon.dropdown").as_bool() == Some(false) { self.bar_page(&out, 2); }
                             else { self.toggle_sys(&out, bx); }
                             continue;
                         }
                         if let (Some((desk::Hit::Sound, out)), Some(bx)) = (&found, mod_x(desk::Hit::Sound)) { let out = out.clone(); self.toggle_sound(&out, bx); continue; }
                         match found {
                             Some((desk::Hit::Workspace(wid), _)) => if hypr::here() { hypr::focus_workspace(wid) } else { niri::focus_workspace(wid) },
-                            Some((desk::Hit::Clock, out)) => { if self.hub.as_ref().is_none_or(|h| h.p.closing.is_some()) { self.toggle_hub(&out); } self.hub_tab(4); }
-                            Some((desk::Hit::Net, out)) => { if self.hub.as_ref().is_none_or(|h| h.p.closing.is_some()) { self.toggle_hub(&out); } self.hub_tab(5); }
+                            Some((desk::Hit::Clock, out)) => self.bar_page(&out, 4),
+                            Some((desk::Hit::Net, out)) => self.bar_page(&out, 5),
                             Some((desk::Hit::Stats | desk::Hit::Notes | desk::Hit::Sound, out)) => self.toggle_hub(&out),
                             Some((desk::Hit::Power, out)) => self.toggle_hub(&out),
-                            Some((desk::Hit::Media, out)) => { if self.hub.as_ref().is_none_or(|h| h.p.closing.is_some()) { self.toggle_hub(&out); } self.hub_tab(6); }
+                            Some((desk::Hit::Media, out)) => self.bar_page(&out, 6),
                             Some((desk::Hit::Start, out)) => self.toggle_launcher(&out, launcher::Kind::Apps),
                             // (an app that's only a menu opens it on a left click too: under its icon)
                             Some((desk::Hit::Tray(i), _)) => { self.tray_menu_at(&id, i, x); self.tray_click(i, false, x, y) }
@@ -10484,7 +10500,7 @@ impl PointerHandler for App {
                             Some((desk::Hit::Shuffle, _)) => { let sc: Vec<String> = self.bars.iter().map(|b| b.name.clone()).collect(); self.playlist.next_now(&sc); }
                             Some((desk::Hit::Title, out)) => self.toggle_launcher(&out, launcher::Kind::Windows),
                             Some((desk::Hit::Keyboard, _)) => { let _ = std::process::Command::new("niri").args(["msg", "action", "switch-layout", "next"]).spawn(); }
-                            Some((desk::Hit::Gaming, out)) => { if self.hub.as_ref().is_none_or(|h| h.p.closing.is_some()) { self.toggle_hub(&out); } self.hub_tab(3); }
+                            Some((desk::Hit::Gaming, out)) => self.bar_page(&out, 3),
                             // (a click beside the apps while arranging: done)
                             None => { if self.task_edit { self.end_task_edit(); } }
                         }

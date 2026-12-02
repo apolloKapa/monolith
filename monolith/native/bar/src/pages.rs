@@ -267,6 +267,44 @@ pub fn log_toggle(what: &str) {
     if what == "all" { u.1 = !u.1; return; }
     if let Ok(i) = what.parse::<usize>() { if !u.0.remove(&i) { u.0.insert(i); } }
 }
+/// a version of the changelog: its number, its date (may be empty), and its lines: a heading
+/// (true) or a change
+pub struct Version { pub number: String, pub date: String, pub lines: Vec<(bool, String)> }
+
+/// The changelog (CHANGELOG.md beside the crate, built in: it's this build's own, there with no
+/// network and whatever the install has on disk), newest first: "## 0.6.9 (2 December 2026)" a
+/// version, "### Fixed" a heading in it, "- …" a change (a line that goes on is joined to it)
+pub fn changelog() -> &'static [Version] {
+    static LOG: std::sync::OnceLock<Vec<Version>> = std::sync::OnceLock::new();
+    LOG.get_or_init(|| parse_changelog(include_str!("../CHANGELOG.md")))
+}
+fn parse_changelog(text: &str) -> Vec<Version> {
+    let mut out: Vec<Version> = Vec::new();
+    let plain = |t: &str| t.replace("**", "").replace('`', "");
+    for line in text.lines() {
+        let l = line.trim_end();
+        if let Some(h) = l.strip_prefix("## ") {
+            let (number, date) = match h.split_once('(') { Some((n, d)) => (n.trim(), d.trim_end_matches(')').trim()), None => (h.trim(), "") };
+            out.push(Version { number: number.to_string(), date: date.to_string(), lines: Vec::new() });
+            continue;
+        }
+        let Some(v) = out.last_mut() else { continue };
+        if let Some(h) = l.strip_prefix("### ") { v.lines.push((true, plain(h.trim()))); }
+        else if let Some(c) = l.trim_start().strip_prefix("- ") { v.lines.push((false, plain(c.trim()))); }
+        else if !l.trim().is_empty() { if let Some(last) = v.lines.last_mut().filter(|x| !x.0) { last.1.push(' '); last.1.push_str(&plain(l.trim())); } }
+    }
+    out
+}
+/// the changelog's card: the versions pressed (open ones closed, closed ones opened; the newest
+/// starts open), and whether all are shown
+static CHANGES_UI: std::sync::Mutex<(std::collections::BTreeSet<usize>, bool)> = std::sync::Mutex::new((std::collections::BTreeSet::new(), false));
+pub fn changes_toggle(what: &str) {
+    let Ok(mut u) = CHANGES_UI.lock() else { return };
+    if what == "all" { u.1 = !u.1; return; }
+    if let Ok(i) = what.parse::<usize>() { if !u.0.remove(&i) { u.0.insert(i); } }
+}
+const VERSIONS_FEW: usize = 4;
+
 /// a small arrow, up or down (the icon font has no "less" one)
 fn chevron(pm: &mut tiny_skia::PixmapMut, cx: f32, cy: f32, up: bool, col: tiny_skia::Color, s: f32) {
     let d = if up { -1.0 } else { 1.0 };
@@ -2190,6 +2228,89 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             if a.newer { press(p, pm.as_deref_mut(), x + w - 18.0 - bw2 + 14.0, mid, "Update now", "download", true, Hit::Set("about:do", "update"), st, hits, s); }
             return Some(total);
         }
+        // the changelog: a row per version, newest first; pressed, it opens to what changed in it
+        "about:changelog" => {
+            let log = changelog();
+            if log.is_empty() { return Some(0.0); }
+            let (_, high, highest, text, sub, accent) = tones(p);
+            let mine = version();
+            let (pressed, all) = CHANGES_UI.lock().map(|u| (u.0.clone(), u.1)).unwrap_or_default();
+            let room = (w - 2.0 * 12.0 - 16.0 - 18.0 - 16.0) * s;
+            struct Row { i: usize, open: bool, lines: Vec<(bool, Vec<String>)>, h: f32 }
+            let mut rows: Vec<Row> = Vec::new();
+            for (i, v) in log.iter().enumerate() {
+                if !all && i >= VERSIONS_FEW { break; }
+                let open = (i == 0) != pressed.contains(&i);
+                let lines: Vec<(bool, Vec<String>)> = if open { v.lines.iter().map(|(head, t)| (*head, if *head { vec![t.clone()] } else { wrap(p, t, 12.0 * s, room - 14.0 * s) })).collect() } else { Vec::new() };
+                let body: f32 = lines.iter().map(|(head, l)| if *head { 26.0 } else { l.len() as f32 * 17.0 + 5.0 }).sum();
+                rows.push(Row { i, open, lines, h: 40.0 + if open { body + 8.0 } else { 0.0 } });
+            }
+            let more = log.len() > VERSIONS_FEW;
+            let total = 46.0 + rows.iter().map(|r| r.h + 4.0).sum::<f32>() + if more { 44.0 } else { 8.0 };
+            let mut pm = pm;
+            if let Some(pm) = pm.as_deref_mut() {
+                let (ow, oc) = crate::draw::outline(text, accent);
+                crate::prefs::boxed(pm, x, y, w, total, 18.0, high, ow, oc, s);
+                crate::cc::glyph_f(p, pm, "history", x + 26.0, y + 24.0, 19.0, accent, s, false);
+                p.text_k(pm, "Changelog", (x + 44.0) * s, (y + 24.0) * s, 14.0 * s, text, 5);
+                let n = format!("{} versions", log.len());
+                let nw = p.width(&n, 11.5 * s) / s;
+                p.text_k(pm, &n, (x + w - 18.0 - nw) * s, (y + 24.0) * s, 11.5 * s, sub, 0);
+            }
+            let (bx, bw) = (x + 12.0, w - 24.0);
+            let mut ry = y + 46.0;
+            for r in &rows {
+                let v = &log[r.i];
+                let hit = Hit::Set("about:changes", crate::prefs::intern(&r.i.to_string()));
+                let hov = st.hover.as_ref() == Some(&hit);
+                if let Some(pm) = pm.as_deref_mut() {
+                    if r.open || hov { Painter::pill(pm, bx * s, ry * s, bw * s, r.h * s, 12.0 * s, if r.open { fade(highest, 0.8) } else { fade(highest, 0.45) }); }
+                    Painter::pill(pm, (bx + 14.0) * s, (ry + 17.0) * s, 6.0 * s, 6.0 * s, 3.0 * s, accent);
+                    let name = format!("Monolith {}", v.number);
+                    let nx = p.text_k(pm, &name, (bx + 32.0) * s, (ry + 20.0) * s, 13.0 * s, text, 5);
+                    // (the one you have: said beside its number)
+                    if !mine.is_empty() && mine == v.number {
+                        let tag = "installed";
+                        let tw = p.width_k(tag, 10.5 * s, 5) / s;
+                        let tx = (nx / s + 10.0).max(bx + 32.0);
+                        Painter::pill(pm, tx * s, (ry + 11.0) * s, (tw + 16.0) * s, 18.0 * s, 9.0 * s, fade(accent, 0.2));
+                        p.text_k(pm, tag, (tx + 8.0) * s, (ry + 20.0) * s, 10.5 * s, accent, 5);
+                    }
+                    if !v.date.is_empty() {
+                        let dw = p.width(&v.date, 11.5 * s) / s;
+                        p.text_k(pm, &v.date, (bx + bw - 44.0 - dw) * s, (ry + 20.0) * s, 11.5 * s, sub, 0);
+                    }
+                    chevron(pm, bx + bw - 22.0, ry + 20.0, r.open, if hov || r.open { text } else { sub }, s);
+                    let mut ly = ry + 40.0;
+                    for (head, ls) in &r.lines {
+                        if *head {
+                            p.text_k(pm, &ls[0], (bx + 32.0) * s, (ly + 14.0) * s, 11.5 * s, accent, 5);
+                            ly += 26.0;
+                        } else {
+                            Painter::pill(pm, (bx + 34.0) * s, (ly + 7.0) * s, 3.0 * s, 3.0 * s, 1.5 * s, sub);
+                            for l in ls { p.text_k(pm, l, (bx + 46.0) * s, (ly + 8.5) * s, 12.0 * s, fade(text, 0.86), 0); ly += 17.0; }
+                            ly += 5.0;
+                        }
+                    }
+                }
+                hits.push((bx, ry, bw, 40.0, hit));
+                ry += r.h + 4.0;
+            }
+            if more {
+                let label = if all { "Show fewer".to_string() } else { format!("Show all {} versions", log.len()) };
+                let hit = Hit::Set("about:changes", "all");
+                let hov = st.hover.as_ref() == Some(&hit);
+                if let Some(pm) = pm.as_deref_mut() {
+                    let lw2 = p.width(&label, 12.5 * s) / s + 40.0;
+                    let lx2 = bx + (bw - lw2) / 2.0;
+                    Painter::pill(pm, lx2 * s, (ry + 4.0) * s, lw2 * s, 30.0 * s, 15.0 * s, if hov { highest } else { fade(highest, 0.6) });
+                    chevron(pm, lx2 + 16.0, ry + 19.0, all, text, s);
+                    p.text_k(pm, &label, (lx2 + 28.0) * s, (ry + 19.0) * s, 12.5 * s, text, 5);
+                }
+                hits.push((bx, ry, bw, 40.0, hit));
+            }
+            return Some(total);
+        }
         // Experimental features asked for: what to expect, before they're on
         "about:exp" => {
             if !about_now().asking || on(&st.v, "experimental.enabled", false) { return Some(0.0); }
@@ -2241,4 +2362,24 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
         return Some(list.len() as f32 * 52.0 - 8.0);
     }
     None
+}
+
+#[cfg(test)]
+mod changelog_test {
+    use super::*;
+    /// the changelog built in reads as versions, newest first, each with its changes
+    #[test]
+    fn the_changelog_reads_as_versions_with_their_changes() {
+        let v = parse_changelog("# Changelog\n\nwords\n\n## 1.2.0\n\n### New\n- One thing: **bold** and `code`\n  that goes on.\n- Another.\n\n## 1.1.0 (1 May 2026)\n### Fixed\n- A fix.\n");
+        assert_eq!(v.len(), 2);
+        assert_eq!((v[0].number.as_str(), v[0].date.as_str()), ("1.2.0", ""));
+        assert_eq!(v[0].lines, vec![(true, "New".to_string()), (false, "One thing: bold and code that goes on.".to_string()), (false, "Another.".to_string())]);
+        assert_eq!((v[1].number.as_str(), v[1].date.as_str()), ("1.1.0", "1 May 2026"));
+        // (the real one: every version has a number and at least one change, none twice)
+        let real = changelog();
+        assert!(!real.is_empty());
+        for r in real { assert!(r.number.chars().all(|c| c.is_ascii_digit() || c == '.') && r.lines.iter().any(|l| !l.0), "{}", r.number); }
+        let mut seen = std::collections::HashSet::new();
+        assert!(real.iter().all(|r| seen.insert(&r.number)));
+    }
 }

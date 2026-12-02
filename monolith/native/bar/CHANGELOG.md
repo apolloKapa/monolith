@@ -1,0 +1,63 @@
+# Changelog
+
+What changed in each version of Monolith, newest first. The shell shows this in
+Settings → Updates & about.
+
+## 0.6.10
+
+### New
+- A changelog: this list, in Settings → Updates & about.
+- The desktop's right-click menu: Night light, Stay awake, Lock and Restart as a row of tiles, the rest with icons, and Displays to open the monitors' settings. Next wallpaper is gone from it (it's in Settings → Wallpaper).
+- The bar's flip clock flips: a digit that changes falls and lands like a split-flap display. The dial clock's hands turn to their new place.
+
+### Fixed
+- The welcome tour is laid out as it was before the rewrite, runs at your screen's own frame rate, and its bold text is bold in the Material and Fluid styles.
+- A new install starts with a wallpaper: the first picture in your wallpaper folder.
+- A menu's shadow stays under the menu: it no longer stands behind a window closing with a style's own effect, sits under a gap below the notifications list, or stays at full size while a menu zooms or slides.
+- The notifications list reaches its full height after the last notification is cleared.
+- The media controls widget moves smoothly: its wave runs and the knob and times go on between the player's answers.
+- A bar icon clicked several times in a row keeps answering.
+- Characters your font doesn't have are drawn from another font instead of being left out.
+- The Christmas style no longer stripes the lit workspace mark.
+
+## 0.6.9 (2 December 2026)
+
+### Fixed
+- No text with the Material and Fluid styles: their own font, Google Sans Flex, was read with every letter empty, so on a system where you hadn't picked a font the whole shell was drawn without a word.
+
+### Login screen
+- Your picture shows: the login screen gets the same picture the shell shows.
+- No dark square behind the picture: your initial shows instead, and other users' pictures are cut round.
+- Password dots move: each pops in as you type and shrinks away when deleted, and a caret glides after the last one.
+
+## 0.6.8 (2 December 2026)
+
+### Fixed
+- No text on some systems: on a PC whose default font the shell can't read, every window came up with icons and switches but no words. The shell now checks that a font really has letters and falls back through common fonts. The installer installs JetBrains Mono and fontconfig.
+
+### Settings
+- Lines between each page's parts: a thin line above every heading, and round a switch together with the settings it controls.
+- Switches above their settings: the Dock switch leads its page, and related switches sit together.
+
+## 0.6.7 (2 December 2026)
+
+### New
+- Typed text moves: a letter you type rises into its place, one you delete lifts off and fades, a paste arrives letter after letter, the caret glides, and a field's hint fades out and back. In the launcher, the start menu, Settings, the pickers and the password fields. It follows Settings → Animations.
+
+## 0.6.6 (2 December 2026)
+
+### New
+- `monolith install` opens the installer (`monolith install --update` updates) and `monolith remove` takes Monolith off the computer.
+- New styles: Christmas (lights along the bar, snow, a knitted background on the menus) and Fluid (bubbles, waves, lava lamp).
+- Liquid glass bends what's behind it, on menus, the bar, the dock and widgets.
+- Menus turn into one another instead of closing and opening.
+- Fedora support (dnf).
+- GitHub widget, apps on the taskbar, visualiser options, workspace switching animation, Now playing peek.
+
+### Fixed
+- Menus dragged with Super no longer jump back to the middle after a couple of grabs.
+- The control center's key works while its calendar, network or media page is open.
+- Sound after logging out and in again without systemd.
+- Installer: commands a minimal Fedora lacked, Monolith's own spare lock key left alone on updates, no 15-minute wait at the end of an update run without a session.
+- Bars at an edge: the shadow of their real shape.
+- The shell at rest uses a quarter of the CPU and 19 MB less memory.
