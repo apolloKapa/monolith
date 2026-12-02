@@ -7,6 +7,7 @@
 //!   monolith-bar msg launcher|hub  open or close one (for a keybind)
 
 mod balance;
+mod shadow;
 mod appimages;
 mod bright;
 mod capture;
@@ -129,6 +130,7 @@ use wayland_protocols::ext::background_effect::v1::client::{
     ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1,
 };
 use wayland_protocols::wp::viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter};
+use wayland_client::protocol::{wl_subcompositor::WlSubcompositor, wl_subsurface::WlSubsurface};
 
 pub const HEIGHT: u32 = 34;
 const MARGIN: i32 = 8;
@@ -378,6 +380,8 @@ struct Panel {
     more: bool,
     /// how it takes the keyboard (given up while a screenshot's being taken over it, then taken back)
     keys: KeyboardInteractivity,
+    /// its shadow under it (Settings → Effects → Shadows): None with shadows off
+    shadow: Option<shadow::Shadow>,
 }
 
 impl Panel {
@@ -415,6 +419,41 @@ impl Panel {
     fn gone(&mut self) {
         if let Some(v) = self.viewport.take() { v.destroy(); }
         if let Some(b) = self.blur.take() { b.destroy(); }
+        if let Some(sh) = self.shadow.take() { if let Some(v) = sh.viewport { v.destroy(); } sh.sub.destroy(); sh.surface.destroy(); }
+    }
+
+    /// its shadow for this frame (sent with the menu's own commit, as a subsurface's is): under the
+    /// box it's drawn as (`rect`, logical, in the surface; None: all of it), as solid as `alpha`.
+    /// Drawn again only when the box, its look or how solid it is changed
+    fn shadow_frame(&mut self, rect: Option<(f32, f32, f32, f32)>, alpha: f32, colors: &palette::Colors) {
+        let Some(sh) = &mut self.shadow else { return };
+        let un = |c: tiny_skia::Color| ((c.blue() * 255.0).round() as u8, (c.green() * 255.0).round() as u8, (c.red() * 255.0).round() as u8);
+        let (text, accent) = (un(colors.text), un(colors.accent));
+        let dark = (text.0 as u32 + text.1 as u32 + text.2 as u32) > 380;
+        let l = shadow::look(text, accent, dark);
+        let (x, y, w, h) = rect.unwrap_or((0.0, 0.0, self.size.0 as f32, self.size.1 as f32));
+        let alpha = alpha.clamp(0.0, 1.0);
+        let Some(l) = l.filter(|_| alpha > 0.01 && w > 2.0 && h > 2.0) else {
+            if !sh.drawn.is_empty() { sh.surface.attach(None, 0, 0); sh.surface.commit(); sh.drawn.clear(); }
+            return;
+        };
+        let r = draw::corner_now(self.blur_r as f32, w, h);
+        let p = shadow::pad(&l);
+        // (a quarter of the size, stretched: a shadow is soft; a hard one as it is)
+        let k = if l.hard { 1.0 } else { 4.0 };
+        let (bw, bh) = ((((w + 2.0 * p) / k).ceil() as u32).max(1), (((h + 2.0 * p) / k).ceil() as u32).max(1));
+        let at = ((x - p + l.dx).round() as i32, (y - p + l.dy).round() as i32);
+        if at != sh.at { sh.sub.set_position(at.0, at.1); sh.at = at; }
+        let key = format!("{bw} {bh} {w:.1} {h:.1} {r:.1} {:.2} {l:?}", (alpha * 40.0).round());
+        if key == sh.drawn { return; }
+        let Ok((buffer, canvas)) = sh.pool.create_buffer(bw as i32, bh as i32, bw as i32 * 4, wl_shm::Format::Argb8888) else { return };
+        let need = (bw * bh * 4) as usize;
+        shadow::paint(&mut canvas[..need], bw, bh, k, w, h, r, p, &l, (alpha * 40.0).round() / 40.0);
+        if let Some(v) = &sh.viewport { v.set_destination((bw as f32 * k).round() as i32, (bh as f32 * k).round() as i32); }
+        let _ = buffer.attach_to(&sh.surface);
+        sh.surface.damage_buffer(0, 0, bw as i32, bh as i32);
+        sh.surface.commit();
+        sh.drawn = key;
     }
 }
 
@@ -717,6 +756,8 @@ struct App {
     pool: SlotPool,
     viewporter: SimpleGlobal<WpViewporter, 1>,
     blur: Option<ExtBackgroundEffectManagerV1>,
+    /// subsurfaces: the menus' shadows (shadow.rs)
+    subcomp: Option<WlSubcompositor>,
     bars: Vec<Bar>,
     model: Model,
     niri: niri::State,
@@ -1115,6 +1156,7 @@ fn main() {
         seats: SeatState::new(&globals, &qh),
         viewporter: SimpleGlobal::<WpViewporter, 1>::bind(&globals, &qh).expect("wp_viewporter"),
         blur: globals.bind::<ExtBackgroundEffectManagerV1, _, _>(&qh, 1..=1, ()).ok(),
+        subcomp: globals.bind::<WlSubcompositor, _, _>(&qh, 1..=1, ()).ok(),
         compositor, layer_shell, shm, pool,
         bars: Vec::new(),
         model: Model::default(),
@@ -3135,7 +3177,17 @@ impl App {
         let blur = self.blur.as_ref().map(|m| m.get_background_effect(panel.wl_surface(), &qh, ()));
         panel.commit();
         let pool = SlotPool::new((size.0 * size.1 * 4) as usize * (scale * scale) as usize + 64, &self.shm).expect("panel pool");
-        Panel { output: output.clone(), layer: panel, cover, viewport, blur, pool, scale, size, configured: false, opened: Instant::now(), closing: None, still: None, anim: draw::menu_anim(), timing: draw::menu_timing(), blur_r: match ns { "monolith-native-hub" | "monolith-native-launcher" => 16, "monolith-native-settings" | "monolith-native-appimages" | "monolith-native-shotprev" => 22, _ => 24 }, blur_state: 2, fade: Default::default(), more: false, keys }
+        // (its shadow: a subsurface under it, there from the start (drawn once it shows))
+        let shadow = self.subcomp.as_ref().filter(|_| settings::get("theme.shadow.on").as_bool() != Some(false)).and_then(|sc| {
+            let surface = self.compositor.create_surface(&qh);
+            let sub = sc.get_subsurface(&surface, panel.wl_surface(), &qh, ());
+            sub.place_below(panel.wl_surface());
+            if let Ok(r) = Region::new(&self.compositor) { surface.set_input_region(Some(r.wl_region())); }
+            let viewport = self.viewporter.get().ok().map(|v| v.get_viewport(&surface, &qh, ()));
+            let pool = SlotPool::new(64 * 1024, &self.shm).ok()?;
+            Some(shadow::Shadow { sub, surface, viewport, pool, drawn: String::new(), at: (i32::MIN, 0), born: Instant::now() })
+        });
+        Panel { shadow, output: output.clone(), layer: panel, cover, viewport, blur, pool, scale, size, configured: false, opened: Instant::now(), closing: None, still: None, anim: draw::menu_anim(), timing: draw::menu_timing(), blur_r: match ns { "monolith-native-hub" | "monolith-native-launcher" => 16, "monolith-native-settings" | "monolith-native-appimages" | "monolith-native-shotprev" => 22, _ => 24 }, blur_state: 2, fade: Default::default(), more: false, keys }
     }
 
     // ── the hub ──
@@ -3344,6 +3396,10 @@ impl App {
         if h.p.more || h.p.closing.is_some() || progress < 1.0 || holding { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         // (a new size's place goes with its first picture: the two shown together)
         if let Some((top, left)) = h.place_next.take() { h.p.layer.set_margin(top, 0, 0, left); }
+        // (its shadow under the box as drawn: gliding to another page's height, that box)
+        let shadow_box = (gh < h.p.size.1).then(|| (0.0, goy as f32, h.p.size.0 as f32, gh as f32));
+        let s = &s.clone();
+        h.p.shadow_frame(shadow_box, fade_a.abs().min(1.0), &self.painter.colors);
         if buffer.attach_to(s).is_ok() { h.p.layer.commit(); }
         // (there: the menu's own surface has it now, the journey's goes)
         // (there: whole from now on, whatever its own clock says of an opening it didn't make)
@@ -3850,6 +3906,8 @@ impl App {
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, h);
         if n.p.more || n.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        let s = &s.clone();
+        n.p.shadow_frame(None, n.p.alpha().abs().min(1.0), &self.painter.colors);
         if buffer.attach_to(s).is_ok() { n.p.layer.commit(); }
     }
 
@@ -3968,6 +4026,8 @@ impl App {
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, h);
         if n.p.more || n.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        let s = &s.clone();
+        n.p.shadow_frame(None, n.p.alpha().abs().min(1.0), &self.painter.colors);
         if buffer.attach_to(s).is_ok() { n.p.layer.commit(); }
     }
 
@@ -4246,6 +4306,8 @@ impl App {
         s.damage_buffer(0, 0, pw, ph);
         let shaking = self.polkit.shake.is_some_and(|t| t.elapsed().as_secs_f32() < 0.45);
         if w.p.more || progress < 1.0 || shaking { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        let s = &s.clone();
+        w.p.shadow_frame(None, w.p.alpha().abs().min(1.0), &self.painter.colors);
         if buffer.attach_to(s).is_ok() { w.p.layer.commit(); }
     }
 
@@ -4347,6 +4409,8 @@ impl App {
         // (cards still moving, or the surface taller than it needs to be now: a frame more)
         let settle = notelist::moving() || n.glide.moving() || notelist::height(&mut self.painter, &hs) != n.p.size.1;
         if n.p.more || n.p.closing.is_some() || progress < 1.0 || settle { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        let s = &s.clone();
+        n.p.shadow_frame(None, n.p.alpha().abs().min(1.0), &self.painter.colors);
         if buffer.attach_to(s).is_ok() { n.p.layer.commit(); }
     }
 
@@ -4725,6 +4789,8 @@ impl App {
         let s = w.p.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, pw, ph);
+        let s = &s.clone();
+        w.p.shadow_frame(None, w.p.alpha().abs().min(1.0), &self.painter.colors);
         if buffer.attach_to(s).is_ok() { w.p.layer.commit(); }
     }
 
@@ -5436,6 +5502,8 @@ impl App {
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, pw, ph);
         if w.st.moving() || w.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        let s = &s.clone();
+        w.p.shadow_frame(None, w.p.alpha().abs().min(1.0), &self.painter.colors);
         if buffer.attach_to(s).is_ok() { w.p.layer.commit(); }
     }
 
@@ -5506,6 +5574,8 @@ impl App {
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, pw, ph);
         if w.p.more || w.st.glide.moving() || w.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        let s = &s.clone();
+        w.p.shadow_frame(None, w.p.alpha().abs().min(1.0), &self.painter.colors);
         if buffer.attach_to(s).is_ok() { w.p.layer.commit(); }
     }
 
@@ -5657,6 +5727,8 @@ impl App {
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, pw, ph);
         if w.p.more || w.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        let s = &s.clone();
+        w.p.shadow_frame(None, w.p.alpha().abs().min(1.0), &self.painter.colors);
         if buffer.attach_to(s).is_ok() { w.p.layer.commit(); }
     }
 
@@ -6788,6 +6860,8 @@ impl App {
         pk.frame_pending = true;
         pk.dirty = !(pk.p.closing.is_none() && progress >= 1.0 && !pk.st.moving());
         if pk.st.online && pk.st.wh_more { pk.st.wh_more = false; wallpick::wh_load(false, pk.st.wh.clone()); }
+        let s = &s.clone();
+        pk.p.shadow_frame(None, pk.p.alpha().abs().min(1.0), &self.painter.colors);
         if buffer.attach_to(s).is_ok() { pk.p.layer.commit(); }
     }
 
@@ -7021,6 +7095,8 @@ impl App {
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, h);
         if m.p.more || m.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        let s = &s.clone();
+        m.p.shadow_frame(None, m.p.alpha().abs().min(1.0), &self.painter.colors);
         if buffer.attach_to(s).is_ok() { m.p.layer.commit(); }
     }
 
@@ -7181,6 +7257,8 @@ impl App {
             if under != l.hover && l.lay.is_some() && l.start.is_none() { l.hover = under; l.p.more = true; }
         }
         if l.p.more || l.glide.moving() || l.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        let s = &s.clone();
+        l.p.shadow_frame(None, l.p.alpha().abs().min(1.0), &self.painter.colors);
         if buffer.attach_to(s).is_ok() { l.p.layer.commit(); }
     }
 
@@ -9618,6 +9696,8 @@ impl AsMut<SimpleGlobal<WpViewporter, 1>> for App {
 }
 
 delegate_noop!(App: WpViewporter);
+delegate_noop!(App: ignore WlSubcompositor);
+delegate_noop!(App: ignore WlSubsurface);
 delegate_noop!(App: WpViewport);
 delegate_noop!(App: ignore ExtBackgroundEffectManagerV1);
 delegate_noop!(App: ExtBackgroundEffectSurfaceV1);
