@@ -452,6 +452,72 @@ pub fn bars_at(pm: &mut PixmapMut, x: f32, mid: f32, w: f32, h: f32, vals: &[f32
     }
 }
 
+/// how the bar's visualiser draws its bars (Bar → Visualiser)
+pub struct BarsLook { pub round: f32, pub smooth: bool, pub fade_edges: bool, pub dim_quiet: bool, pub blend: Option<Color> }
+
+/// the bars as the visualiser's settings say: their ends' roundness, one smooth filled shape
+/// instead of separate bars, fainter towards the ends, quiet bars dimmer, a second colour blended
+/// in across them
+#[allow(clippy::too_many_arguments)]
+pub fn bars_look(pm: &mut PixmapMut, x: f32, mid: f32, w: f32, h: f32, vals: &[f32], spacing: f32, minimum: f32, col: Color, s: f32, anchor: &str, o: &BarsLook) {
+    let n = vals.len().max(1);
+    let mix = |a: Color, b: Color, k: f32| Color::from_rgba(a.red() + (b.red() - a.red()) * k, a.green() + (b.green() - a.green()) * k, a.blue() + (b.blue() - a.blue()) * k, a.alpha()).unwrap_or(a);
+    // each bar's colour: blended along, fainter at the ends, dimmer when quiet
+    let tone = |i: usize, v: f32| {
+        let f = if n > 1 { i as f32 / (n - 1) as f32 } else { 0.5 };
+        let mut c = match o.blend { Some(b) => mix(col, b, f), None => col };
+        let mut a = c.alpha();
+        if o.fade_edges { a *= 0.45 + 0.55 * (1.0 - (f - 0.5).abs() * 2.0).powf(0.6); }
+        if o.dim_quiet { a *= 0.55 + 0.45 * v.clamp(0.0, 1.0).sqrt(); }
+        c.set_alpha(a.clamp(0.0, 1.0));
+        c
+    };
+    let hgt = |v: f32| (v * h * 0.96).clamp(minimum.min(h), h);
+    if o.smooth {
+        // one filled shape through the bars' tops, its colour from the first to the last
+        let step = w / (n.max(2) - 1) as f32;
+        let base = match anchor { "top" => mid - h / 2.0, "middle" => mid, _ => mid + h / 2.0 };
+        let top = |i: usize| { let bh = hgt(vals[i]); match anchor { "top" => base + bh, "middle" => mid - bh / 2.0, _ => base - bh } };
+        let mut pb = tiny_skia::PathBuilder::new();
+        pb.move_to(x * s, top(0) * s);
+        for i in 1..n {
+            let (x0, x1) = (x + (i - 1) as f32 * step, x + i as f32 * step);
+            let (y0, y1) = (top(i - 1), top(i));
+            let cx = (x0 + x1) / 2.0;
+            pb.cubic_to(cx * s, y0 * s, cx * s, y1 * s, x1 * s, y1 * s);
+        }
+        if anchor == "middle" {
+            for i in (0..n).rev() { let bh = hgt(vals[i]); let y = mid + bh / 2.0; let xx = x + i as f32 * step; pb.line_to(xx * s, y * s); }
+        } else {
+            pb.line_to((x + w) * s, base * s);
+            pb.line_to(x * s, base * s);
+        }
+        pb.close();
+        if let Some(path) = pb.finish() {
+            let mut paint = tiny_skia::Paint::default();
+            paint.anti_alias = true;
+            let avg = vals.iter().sum::<f32>() / n as f32;
+            let (c0, c1) = (tone(0, avg), tone(n - 1, avg));
+            let cm = tone(n / 2, avg);
+            match tiny_skia::LinearGradient::new(tiny_skia::Point::from_xy(x * s, 0.0), tiny_skia::Point::from_xy((x + w) * s, 0.0),
+                vec![tiny_skia::GradientStop::new(0.0, c0), tiny_skia::GradientStop::new(0.5, cm), tiny_skia::GradientStop::new(1.0, c1)], tiny_skia::SpreadMode::Pad, tiny_skia::Transform::identity()) {
+                Some(sh) => paint.shader = sh,
+                None => paint.set_color(cm),
+            }
+            pm.fill_path(&path, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
+        }
+        return;
+    }
+    let bw = ((w - spacing * (n - 1) as f32) / n as f32).max(1.0);
+    for (i, v) in vals.iter().enumerate() {
+        let bh = hgt(*v);
+        let bx = x + i as f32 * (bw + spacing);
+        let by = match anchor { "top" => mid - h / 2.0, "middle" => mid - bh / 2.0, _ => mid + h / 2.0 - bh };
+        let r = (bw.min(bh) / 2.0) * o.round;
+        Painter::pill_plain(pm, bx * s, by * s, bw * s, bh * s, r * s, tone(i, *v));
+    }
+}
+
 /// an app's icon by its id alone (a window's app)
 pub fn icon_by_id(id: &str, px: u32) -> Option<Pixmap> { icon_of(&App { id: id.to_string(), icon: id.to_lowercase(), running: false, focused: false }, px) }
 

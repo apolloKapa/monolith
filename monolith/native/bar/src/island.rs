@@ -136,7 +136,13 @@ thread_local! {
     static HOVER: std::cell::RefCell<crate::draw::Motion> = std::cell::RefCell::new(Default::default());
 }
 /// whether a module's highlight is still fading (another frame wanted)
-pub fn hover_moving() -> bool { HOVER.with(|h| h.borrow().moving) }
+pub fn hover_moving() -> bool { HOVER.with(|h| h.borrow().moving) || WS_MOVE.with(|w| w.borrow().values().any(|m| m.2.elapsed().as_secs_f32() * 1000.0 < m.3)) }
+
+thread_local! {
+    /// each bar's workspace switch on its way (Bar → Workspaces → Switching animation): the lit
+    /// mark's start and end (x, w, logical), when it started, how long it takes
+    static WS_MOVE: std::cell::RefCell<std::collections::HashMap<usize, ((f32, f32), (f32, f32), std::time::Instant, f32, u64)>> = std::cell::RefCell::new(Default::default());
+}
 
 impl Data {
     /// something of everything, for Settings' previews: four workspaces (the second open, the first
@@ -371,8 +377,28 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
             let high = p.colors.m("surface_container_high", (26, 26, 26), 1.0);
             let on_accent = p.colors.m("on_primary", (0, 0, 0), 1.0);
             let mut cx = x + 7.0 * s;
+            // (where the lit mark is going: its place and width, worked out first)
+            let anim = spec.word("ws.anim", "worm");
+            let mut lit_at: Option<(f32, f32, u64)> = None;
+            { let mut ax = cx; for (k, wsp) in list.iter().enumerate() { let l = ws_look(&st, wsp.active, wsp.has_windows, accent, dim, text, high); if wsp.active { lit_at = Some((ax, l.along * s, wsp.id)); } ax += l.along * s + if k + 1 < list.len() { gap } else { 0.0 }; } }
+            let moving = (anim != "none" && crate::draw::animations_on()).then(|| lit_at).flatten().and_then(|(lx, lw, id)| WS_MOVE.with(|w| {
+                let mut w = w.borrow_mut();
+                let e = w.entry(d.bar_id).or_insert(((lx, lw), (lx, lw), std::time::Instant::now() - std::time::Duration::from_secs(5), 0.0, id));
+                if e.4 != id {
+                    // (another one lit: from where the mark is now (part way, if it was still going) to there)
+                    let k = (e.2.elapsed().as_secs_f32() * 1000.0 / e.3.max(1.0)).min(1.0);
+                    let from = (e.0 .0 + (e.1 .0 - e.0 .0) * k, e.0 .1 + (e.1 .1 - e.0 .1) * k);
+                    let ms = crate::draw::ms(match anim.as_str() { "bouncy" => 520.0, "hop" => 360.0, "fade" => 260.0, "grow" => 300.0, _ => 320.0 }) * 1000.0;
+                    *e = (from, (lx, lw), std::time::Instant::now(), ms, id);
+                }
+                // (the same one lit but the marks moved, a workspace added or gone: its place kept up)
+                else if (e.1 .0 - lx).abs() > 0.5 || (e.1 .1 - lw).abs() > 0.5 { e.1 = (lx, lw); }
+                let k = (e.2.elapsed().as_secs_f32() * 1000.0 / e.3.max(1.0)).min(1.0);
+                (k < 1.0).then_some((e.0, e.1, k))
+            }));
             for (k, wsp) in list.iter().enumerate() {
-                let l = ws_look(&st, wsp.active, wsp.has_windows, accent, dim, text, high);
+                // (the lit one drawn by the switch's animation while it's on its way, below)
+                let l = ws_look(&st, wsp.active && moving.is_none(), wsp.has_windows, accent, dim, text, high);
                 let (lw, lh) = (l.along * s, l.across * s);
                 if let Some(pm) = pm.as_deref_mut() {
                     let r = if l.round >= 1.0 { lw.min(lh) / 2.0 } else { (lw.min(lh) / 2.0).min(10.0 * s * l.round) };
@@ -390,6 +416,49 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
                 }
                 hits.push(((cx - 4.0 * s) / s, (cx + lw + 4.0 * s) / s, Hit::Workspace(wsp.id)));
                 cx += lw + if k + 1 < list.len() { gap } else { 0.0 };
+            }
+            // the switch on its way: the lit mark from the one before to this one, as picked
+            if let (Some(((fx, fw), (tx, tw), k)), Some(pm)) = (moving, pm.as_deref_mut()) {
+                let lit = ws_look(&st, true, true, accent, dim, text, high);
+                let lh = lit.across * s;
+                let ease = |t: f32| 1.0 - (1.0 - t).powi(3);
+                let e = ease(k);
+                let r = |w: f32| if lit.round >= 1.0 { w.min(lh) / 2.0 } else { (w.min(lh) / 2.0).min(10.0 * s * lit.round) };
+                match anim.as_str() {
+                    // a worm: its front goes first, its back follows
+                    "worm" => {
+                        let (a, b) = (ease((k * 1.6).min(1.0)), ease(((k - 0.25) / 0.75).clamp(0.0, 1.0)));
+                        let (fl, fr_) = (fx, fx + fw);
+                        let (tl, tr) = (tx, tx + tw);
+                        let right = tx > fx;
+                        let (l, rr) = if right { (fl + (tl - fl) * b, fr_ + (tr - fr_) * a) } else { (fl + (tl - fl) * a, fr_ + (tr - fr_) * b) };
+                        Painter::pill(pm, l, mid - lh / 2.0, (rr - l).max(1.0), lh, r(rr - l), lit.fill);
+                    }
+                    // sliding over, or past it and back (bouncy)
+                    "slide" | "bouncy" => {
+                        let t = if anim == "bouncy" { let c = 1.70158 * 1.3; 1.0 + (c + 1.0) * (k - 1.0).powi(3) + c * (k - 1.0).powi(2) } else { e };
+                        let (cxx, ww) = (fx + (tx - fx) * t, fw + (tw - fw) * t);
+                        Painter::pill(pm, cxx, mid - lh / 2.0, ww, lh, r(ww), lit.fill);
+                    }
+                    // a hop: up out of the old place and down into the new one
+                    "hop" => {
+                        let (cxx, ww) = (fx + (tx - fx) * e, fw + (tw - fw) * e);
+                        let lift = (k * std::f32::consts::PI).sin() * lh * 0.55;
+                        Painter::pill(pm, cxx, mid - lh / 2.0 - lift, ww, lh, r(ww), lit.fill);
+                    }
+                    // the old one fading out as the new one fades in
+                    "fade" => {
+                        let mut a = lit.fill; a.set_alpha(a.alpha() * (1.0 - e));
+                        let mut b = lit.fill; b.set_alpha(b.alpha() * e);
+                        Painter::pill(pm, fx, mid - lh / 2.0, fw, lh, r(fw), a);
+                        Painter::pill(pm, tx, mid - lh / 2.0, tw, lh, r(tw), b);
+                    }
+                    // the new one growing from its middle
+                    _ => {
+                        let (ww, hh) = (tw * e, lh * (0.4 + 0.6 * e));
+                        Painter::pill(pm, tx + (tw - ww) / 2.0, mid - hh / 2.0, ww.max(1.0), hh, r(ww).min(hh / 2.0), lit.fill);
+                    }
+                }
             }
             cx + 7.0 * s - x
         }
@@ -468,12 +537,24 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
             if let Some(pm) = pm.as_deref_mut() {
                 let vals: Vec<f32> = crate::cava::resample(levels, n).iter().map(|v| (v * spec.num("vis.scale", 1.0)).min(1.0)).collect();
                 let quiet = vals.iter().all(|v| *v < 0.01);
-                let col = match spec.word("vis.colour", "accent").as_str() {
-                    "text" => text, "white" => Color::WHITE, "black" => Color::BLACK,
-                    "secondary" => p.colors.m("secondary", (160, 160, 160), 1.0), "tertiary" => p.colors.m("tertiary", (160, 160, 160), 1.0),
-                    _ => accent,
+                let pick = |w: &str| match w {
+                    "text" => Some(text), "white" => Some(Color::WHITE), "black" => Some(Color::BLACK),
+                    "primary" => Some(p.colors.m("primary", (160, 160, 160), 1.0)),
+                    "secondary" => Some(p.colors.m("secondary", (160, 160, 160), 1.0)), "tertiary" => Some(p.colors.m("tertiary", (160, 160, 160), 1.0)),
+                    "accent" => Some(accent), _ => None,
                 };
-                crate::desk::bars_at(pm, x / s + 9.0, mid / s, vw, vh, &vals, gap, spec.num("vis.rest", 2.0), alpha(col, if quiet && spec.on("vis.fade", true) { 0.45 } else { 1.0 }), s, spec.word("vis.anchor", "bottom").as_str());
+                let col = pick(spec.word("vis.colour", "accent").as_str()).unwrap_or(accent);
+                let col2 = pick(spec.word("vis.colour2", "").as_str());
+                let opts = crate::desk::BarsLook {
+                    round: spec.num("vis.roundness", 1.0).clamp(0.0, 1.0),
+                    smooth: spec.word("vis.style", "bars") == "smooth",
+                    fade_edges: spec.on("vis.fade", true),
+                    dim_quiet: spec.on("vis.dynamic", true),
+                    blend: col2,
+                };
+                // (silent: the resting bars a little dimmer)
+                let col = alpha(col, if quiet { 0.55 } else { 1.0 });
+                crate::desk::bars_look(pm, x / s + 9.0, mid / s, vw, vh, &vals, gap, spec.num("vis.rest", 2.0), col, s, spec.word("vis.anchor", "bottom").as_str(), &opts);
             }
             hits.push((x / s, (x + (vw + 18.0) * s) / s, Hit::Media));
             (vw + 18.0) * s

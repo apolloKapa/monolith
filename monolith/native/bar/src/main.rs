@@ -75,6 +75,7 @@ mod quicktools;
 mod quickdraw;
 mod finish;
 mod sound;
+mod peek;
 mod sounds;
 mod prof;
 mod sysdrop;
@@ -691,6 +692,9 @@ struct NoteListWin { p: Panel, hits: Vec<(f32, f32, f32, f32, notelist::Hit)>, h
     left: i32, gap: i32, top: bool, shown: (f32, f32) }
 
 /// the speaker's drop-down, open (its data read while it is)
+/// the Now playing peek, open (peek.rs): its card, its controls, which is pointed at
+struct PeekWin { p: Panel, hits: Vec<(f32, f32, f32, f32, peek::Hit)>, hover: Option<peek::Hit> }
+
 struct SoundWin { p: Panel, hits: Vec<(f32, f32, f32, f32, sound::Hit)>, hover: Option<sound::Hit>, drag: Option<(sound::Level, f32)>, expanded: bool, last_set: Instant, feed: Arc<AtomicBool>, data: sound::Data }
 
 /// the stats' drop-down, open
@@ -1034,6 +1038,8 @@ struct App {
     /// the levels cava sent last (`levels` glides to them, by the time gone: advance_levels), and
     /// when they last moved; the record's turn (degrees)
     levels_target: Vec<f32>,
+    /// the bar's visualiser's own levels, eased as Bar → Visualiser → Movement says
+    bar_levels: Vec<f32>,
     levels_at: Instant,
     spin: f32,
     levels_tx: channel::Sender<Vec<f32>>,
@@ -1050,6 +1056,8 @@ struct App {
     kill_armed: Option<Instant>,
     sysdrop: Option<SysWin>,
     sound: Option<SoundWin>,
+    /// the Now playing peek, and when the pointer came onto the media module (it opens after a moment)
+    peek: Option<PeekWin>, peek_wait: Option<(usize, f64, Instant)>,
     sound_tx: channel::Sender<sound::Data>,
     ping_tx: channel::Sender<f32>,
     net_tx: channel::Sender<netpage::Data>,
@@ -1077,6 +1085,12 @@ struct App {
 /// how a mini bar shows (bar.minis: "dodge", "always", …) at its place
 
 /// a mini bar at this place holds this module (bar.minis)
+/// the bar shows what's playing (its Now playing or visualiser module): the player is watched for it
+fn bar_has_media() -> bool {
+    let v = settings::current();
+    v["bar"]["modules"].as_object().is_some_and(|m| m.values().filter_map(|z| z.as_array()).flatten().any(|x| matches!(x.as_str(), Some("media" | "visualizer"))))
+}
+
 fn mini_has(place: &str, module: &str) -> bool {
     let v: serde_json::Value = (*crate::settings::current()).clone();
     v["bar"]["minis"].as_array().into_iter().flatten().any(|m| m["place"].as_str() == Some(place) && m["modules"].as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(module))))
@@ -1385,6 +1399,7 @@ fn main() {
         cava: None,
         levels: Vec::new(),
         levels_target: Vec::new(),
+        bar_levels: Vec::new(),
         levels_at: Instant::now(),
         spin: 0.0,
         levels_tx,
@@ -1398,6 +1413,7 @@ fn main() {
         game: None,
         kill_armed: None,
         sysdrop: None,
+        peek: None, peek_wait: None,
         sound: None,
         sound_tx,
         ping_tx,
@@ -2644,6 +2660,9 @@ impl App {
         self.island = want;
         // (the Frame style's border round the screen, as it says)
         self.frame_sync();
+        // (the player watched while the bar has a module that shows it)
+        let shown = self.widgets.iter().any(|w| w.spec.kind == "media") || mini_has("top", "media") || bar_has_media();
+        if shown != self.media_shown { self.media_feed_sync(shown); }
     }
 
     fn island_data(&self, output_name: &str) -> island::Data {
@@ -2850,7 +2869,7 @@ impl App {
         if bar.drawn == key && bar.click.0.is_none() { return; }
         let (w, h) = (bar.width as i32 * bar.scale, spec.height as i32 * bar.scale);
         let Ok((buffer, canvas)) = self.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
-        let levels = self.levels.clone();
+        let levels = self.bar_levels.clone();
         bar.hits = island::paint(&mut self.painter, canvas, w as u32, h as u32, bar.scale as f32, &spec, &d, &tray, &levels).into_iter().map(|(a, z, h)| (a as f64, z as f64, h)).collect();
         let s = bar.layer.wl_surface();
         s.set_buffer_scale(bar.scale);
@@ -4320,6 +4339,55 @@ impl App {
     }
 
     // ── the speaker's drop-down ──
+
+    /// the peek opened under the media module (`cx`: its middle on the screen)
+    fn open_peek(&mut self, output: &wl_output::WlOutput, cx: f64) {
+        if self.peek.as_ref().is_some_and(|p| p.p.closing.is_none()) || self.media.title.is_empty() { return; }
+        if self.hub.is_some() || self.launcher.is_some() || self.sound.is_some() || self.sysdrop.is_some() || self.notelist.is_some() { return; }
+        if let Some(pk) = &mut self.peek { pk.p.gone(); }
+        let mut p = self.drop_panel(output, cx, "monolith-native-peek", (peek::W, peek::H));
+        // (it takes no keys: it's only looked at and clicked; and its cover takes no clicks: the
+        // bar under it keeps working, it goes when the pointer leaves it)
+        p.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        p.layer.commit();
+        if let Ok(r) = Region::new(&self.compositor) { p.cover.wl_surface().set_input_region(Some(r.wl_region())); p.cover.commit(); }
+        self.peek = Some(PeekWin { p, hits: Vec::new(), hover: None });
+    }
+
+    fn close_peek(&mut self) {
+        if let Some(n) = &mut self.peek { if n.p.closing.is_none() { n.p.closing = Some(Instant::now()); self.draw_peek(); } }
+    }
+
+    fn draw_peek(&mut self) {
+        let _prof = prof::Span::new("draw_peek");
+        if let Some(s) = self.peek.as_ref().filter(|h| h.p.configured).map(|h| h.p.layer.wl_surface().clone()) { if self.hold(&s) { return; } }
+        let _glass = match self.peek.as_ref() { Some(x) => self.glass_for_h(&x.p.output, self.glass_at.get(&x.p.layer.wl_surface().id()).copied(), x.p.size.0 as f32, x.p.size.1), None => finish::GlassCtx };
+        let at = self.media.pos + if self.media.playing { self.media_at.elapsed().as_secs_f64() } else { 0.0 };
+        let art = self.media_art.as_ref().map(|a| a.1.clone());
+        let Some(n) = &mut self.peek else { return };
+        if !n.p.configured { return; }
+        let progress = n.p.progress(hub::OPEN_MS, hub::CLOSE_MS);
+        if n.p.closing.is_some() && progress <= 0.0 { n.p.gone(); self.peek = None; return; }
+        let sc = n.p.scale;
+        let (w, h) = (peek::W as i32 * sc, peek::H as i32 * sc);
+        if n.p.pool.len() < (w * h * 4) as usize * 2 { n.p.pool.resize((w * h * 4) as usize * 2).ok(); }
+        let fx_anim = n.p.anim; let fade_a = n.p.alpha(); blur_follow(&mut n.p, &self.compositor, progress, fade_a, fx_anim);
+        let Ok((buffer, canvas)) = n.p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
+        n.hits = peek::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, &self.media, at, art.as_ref(), n.hover);
+        let s = n.p.layer.wl_surface();
+        s.set_buffer_scale(sc);
+        s.damage_buffer(0, 0, w, h);
+        // (while it plays, the progress moves: a frame now and then; while opening or closing, every frame)
+        if n.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        let s = &s.clone();
+        n.p.shadow_frame(None, n.p.alpha().abs().min(1.0), &self.painter.colors);
+        if buffer.attach_to(s).is_ok() { n.p.layer.commit(); }
+    }
+
+    fn peek_hit(&self, x: f64, y: f64) -> Option<peek::Hit> {
+        let pk = self.peek.as_ref()?;
+        pk.hits.iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4)
+    }
 
     fn toggle_sound(&mut self, output: &wl_output::WlOutput, cx: f64) {
         if self.sound.as_ref().is_some_and(|n| n.p.closing.is_none() && &n.p.output == output) { self.close_sound(); return; }
@@ -7155,7 +7223,7 @@ impl App {
         }
         self.glass_at.extend(placed);
         // the media playing read only while a media widget shows it (or idle waits on it)
-        self.media_feed_sync(self.widgets.iter().any(|w| w.spec.kind == "media") || mini_has("top", "media"));
+        self.media_feed_sync(self.widgets.iter().any(|w| w.spec.kind == "media") || mini_has("top", "media") || bar_has_media());
     }
 
     /// the media playing read (a thread) while something wants it: a media widget or mini bar
@@ -7192,6 +7260,14 @@ impl App {
         let mut moving = false;
         for (l, t) in self.levels.iter_mut().zip(&self.levels_target) {
             *l += (t - *l) * k;
+            if (t - *l).abs() > 0.002 { moving = true; } else { *l = *t; }
+        }
+        // (the bar's: Instant follows the sound as it comes, Slowest drifts after it)
+        let ms = settings::get("bar.vis.smoothing").as_f64().unwrap_or(70.0).clamp(0.0, 400.0) as f32;
+        if self.bar_levels.len() != self.levels_target.len() { self.bar_levels = self.levels_target.clone(); }
+        let kb = if ms <= 0.5 { 1.0 } else { 1.0 - (-dt / (ms / 1000.0 * 0.65)).exp() };
+        for (l, t) in self.bar_levels.iter_mut().zip(&self.levels_target) {
+            *l += (t - *l) * kb;
             if (t - *l).abs() > 0.002 { moving = true; } else { *l = *t; }
         }
         if self.media.playing { self.spin = (self.spin + dt * 15.0) % 360.0; }
@@ -9060,6 +9136,7 @@ impl App {
         else if self.notelist.as_ref().is_some_and(|n| n.p.layer.wl_surface() == surface) { self.draw_notes(); }
         else if self.sysdrop.as_ref().is_some_and(|n| n.p.layer.wl_surface() == surface) { self.draw_sys(); }
         else if self.sound.as_ref().is_some_and(|n| n.p.layer.wl_surface() == surface) { self.draw_sound(); }
+        else if self.peek.as_ref().is_some_and(|n| n.p.layer.wl_surface() == surface) { self.draw_peek(); }
         else if self.polkit_win.as_ref().is_some_and(|n| n.p.layer.wl_surface() == surface) { self.draw_polkit(); }
         else if self.menu.as_ref().is_some_and(|m| m.p.layer.wl_surface() == surface) { self.draw_menu(); }
         else if self.settings_win.as_ref().is_some_and(|w| w.p.layer.wl_surface() == surface) { self.draw_settings(); }
@@ -9446,6 +9523,10 @@ impl LayerShellHandler for App {
             if &n.p.cover == layer { fill_cover(&mut n.p, &c); return; }
             if &n.p.layer == layer { n.p.configured = true; set_blur(&mut n.p, &self.compositor, 24); self.draw_sound(); return; }
         }
+        if let Some(n) = &mut self.peek {
+            if &n.p.cover == layer { fill_cover(&mut n.p, &c); return; }
+            if &n.p.layer == layer { n.p.configured = true; set_blur(&mut n.p, &self.compositor, 18); self.draw_peek(); return; }
+        }
         if let Some(n) = &mut self.winmenu {
             if &n.p.cover == layer { fill_cover(&mut n.p, &c); return; }
             if &n.p.layer == layer { n.p.configured = true; set_blur(&mut n.p, &self.compositor, 16); self.draw_winmenu(); return; }
@@ -9597,6 +9678,41 @@ impl PointerHandler for App {
                 if which == 0 { self.draw_hub(); } else { self.draw_launcher(); }
                 continue;
             }
+            // (the Now playing peek: its buttons lit under the pointer, clicked; left, it goes a moment later)
+            if self.peek.as_ref().is_some_and(|pk| pk.p.layer.wl_surface().id() == id) {
+                let (x, y) = e.position;
+                match e.kind {
+                    PointerEventKind::Enter { .. } => { self.ptr_on = Some(id.clone()); }
+                    PointerEventKind::Motion { .. } => {
+                        let h = self.peek_hit(x, y);
+                        if let Some(pk) = &mut self.peek { if pk.hover != h { pk.hover = h; self.draw_peek(); } }
+                    }
+                    PointerEventKind::Leave { .. } => {
+                        if self.ptr_on.as_ref() == Some(&id) { self.ptr_on = None; }
+                        if let Some(pk) = &mut self.peek { pk.hover = None; }
+                        let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(300)), |_, _, app: &mut App| {
+                            let on_card = app.peek.as_ref().is_some_and(|p| app.ptr_on.as_ref() == Some(&p.p.layer.wl_surface().id()));
+                            if app.peek_wait.is_none() && !on_card { app.close_peek(); }
+                            TimeoutAction::Drop
+                        });
+                    }
+                    PointerEventKind::Press { button: 0x110, .. } => {
+                        match self.peek_hit(x, y) {
+                            Some(peek::Hit::Prev) => hub::act("playerctl", vec!["previous".into()]),
+                            Some(peek::Hit::Play) => { hub::act("playerctl", vec!["play-pause".into()]); self.media.playing = !self.media.playing; self.draw_peek(); }
+                            Some(peek::Hit::Next) => hub::act("playerctl", vec!["next".into()]),
+                            Some(peek::Hit::Art) => {
+                                let out = self.peek.as_ref().map(|p| p.p.output.clone());
+                                self.close_peek();
+                                if let Some(o) = out { if self.hub.as_ref().is_none_or(|h| h.p.closing.is_some()) { self.toggle_hub(&o); } self.hub_tab(6); }
+                            }
+                            None => {}
+                        }
+                    }
+                    _ => {}
+                }
+                continue;
+            }
             // (Open by hovering the edge: what the pointer is on; resting on a sensor opens its menu a
             // moment later, leaving the menu it opened closes it a moment later)
             match e.kind {
@@ -9648,6 +9764,28 @@ impl PointerHandler for App {
                     let changed = over(hx) != over(self.bars[i].hover_x);
                     self.bars[i].hover_x = hx;
                     if changed { self.bars[i].drawn.clear(); self.draw_island(i); }
+                    // (Now playing peek: on the media module a moment, its player under it)
+                    let on_media = hx.and_then(|x| self.bars[i].hits.iter().find(|(a, z, _)| x as f64 >= *a && x as f64 <= *z)).filter(|t| t.2 == desk::Hit::Media).map(|t| (t.0 + t.1) / 2.0);
+                    if let Some(mx) = on_media.filter(|_| settings::get("bar.mediaPeek").as_bool() != Some(false)) {
+                        if self.peek_wait.as_ref().is_none_or(|w| w.0 != i) {
+                            let cx = (self.bars[i].wall.size.0 as f64 - self.bars[i].width as f64) / 2.0 + mx;
+                            self.peek_wait = Some((i, cx, Instant::now()));
+                            let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(350)), |_, _, app: &mut App| {
+                                if let Some((bi, cx, t)) = app.peek_wait { if t.elapsed() >= Duration::from_millis(340) { if let Some(o) = app.bars.get(bi).map(|b| b.output.clone()) { app.open_peek(&o, cx); } } }
+                                TimeoutAction::Drop
+                            });
+                        }
+                    } else {
+                        self.peek_wait = None;
+                        // (off the module and not on its way onto the card: it goes after a moment)
+                        if self.peek.is_some() {
+                            let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(300)), |_, _, app: &mut App| {
+                                let on_card = app.peek.as_ref().is_some_and(|p| app.ptr_on.as_ref() == Some(&p.p.layer.wl_surface().id()));
+                                if app.peek_wait.is_none() && !on_card { app.close_peek(); }
+                                TimeoutAction::Drop
+                            });
+                        }
+                    }
                 }
                 if hv != self.task_hover {
                     self.task_hover = hv;
