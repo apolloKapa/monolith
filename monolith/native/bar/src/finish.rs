@@ -537,6 +537,10 @@ pub fn glass_moved_now() { MOVED_AT.store((crate::draw::clock_s() * 1000.0) as u
 /// a menu of glass is being moved about: what's behind it changes every frame (no fading between)
 pub fn glass_moving() -> bool { let t = MOVED_AT.load(AtOrd::Relaxed); t != 0 && ((crate::draw::clock_s() * 1000.0) as u64).saturating_sub(t) < 250 }
 
+/// a wallpaper's copy is ready: Liquid glass's panes are glass edge to edge (nothing shows through
+/// them for the compositor to blur)
+pub fn glass_ready() -> bool { BACKDROPS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|m| m.values().any(|e| e.bd.is_some())) }
+
 /// panes bend the wallpaper now (a glass_ctx is held, its wallpaper ready)
 pub fn glass_live() -> bool { CTX.with(|c| c.borrow().is_some()) }
 /// the surface's own canvas is this size (px): glass is drawn on it alone, not on a picture made
@@ -888,7 +892,7 @@ pub fn glass_card(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, op
             let v = std::rc::Rc::new(v);
             FINALS.with(|f| {
                 let mut f = f.borrow_mut();
-                while !f.is_empty() && f.iter().map(|e| e.2.len()).sum::<usize>() + v.len() > 32_000_000 { f.remove(0); }
+                while !f.is_empty() && f.iter().map(|e| e.2.len()).sum::<usize>() + v.len() > 12_000_000 { f.remove(0); }
                 f.push((key, sh.clone(), v.clone()));
             });
             v

@@ -634,6 +634,8 @@ struct WidgetWin {
     /// a frame asked for (the record, animating): one at a time; when it was last drawn
     frame_asked: bool,
     drawn_at: Instant,
+    /// a timer's set for its next picture (one that moves all the time, kept to 60 a second)
+    sweep_wait: bool,
 }
 
 /// the wallpaper picker, open (its thumbnails made on a thread while it is)
@@ -1127,6 +1129,24 @@ fn peer_is_me(s: &UnixStream) -> bool {
 }
 
 fn main() {
+    // (big buffers (a wallpaper decoded, a menu's picture kept) from the system and back to it when
+    // done, whatever was freed before: glibc raises the size it keeps in its heap to the biggest
+    // block freed (a 15 MB wallpaper), and from then on every buffer under that stayed in the heap,
+    // which is given back only from its top)
+    unsafe {
+        if std::env::var_os("MONOLITH_BAR_PLAIN_MALLOC").is_none() {
+            libc::mallopt(libc::M_MMAP_THRESHOLD, 96 * 1024);
+            libc::mallopt(libc::M_TRIM_THRESHOLD, 256 * 1024);
+            libc::mallopt(libc::M_ARENA_MAX, 2);
+        }
+    }
+    if std::env::var_os("MONOLITH_BAR_MEM").is_some() {
+        std::thread::spawn(|| loop {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let m = unsafe { libc::mallinfo2() };
+            eprintln!("mem: heap {:.1} MB, in use {:.1}, free kept {:.1}, mapped apart {:.1} ({} blocks)", m.arena as f64 / 1048576.0, m.uordblks as f64 / 1048576.0, m.fordblks as f64 / 1048576.0, m.hblkhd as f64 / 1048576.0, m.hblks);
+        });
+    }
     // `monolith-bar msg launcher`: tell the running one
     let args: Vec<String> = std::env::args().collect();
     // `monolith-bar check`: whether your settings are ones this shell draws
@@ -1195,6 +1215,7 @@ fn main() {
     let (bright_lvl_tx, bright_lvl_rx) = channel::channel::<f32>();
     bright::run(bright_asks, bright_lvl_tx);
 
+    mem_mark("before App");
     let mut app = App {
         registry: RegistryState::new(&globals),
         outputs: OutputState::new(&globals, &qh),
@@ -1319,7 +1340,7 @@ fn main() {
         desk_timer: None,
         handle: ev.handle(),
         task_edit: false,
-        bar_blur: settings::get("theme.blur").as_bool().unwrap_or(false),
+        bar_blur: blur_wanted(),
         bar_show: settings::get("bar.show").as_str().unwrap_or("always").to_string(),
         task_press: None,
         task_held: false,
@@ -1753,7 +1774,7 @@ fn main() {
             app.place_widgets();
             (app.pinned, app.hidden_screens) = bar_settings();
             app.bar_show = settings::get("bar.show").as_str().unwrap_or("always").to_string();
-            let blur = settings::get("theme.blur").as_bool().unwrap_or(false);
+            let blur = blur_wanted();
             if blur != app.bar_blur {
                 app.bar_blur = blur;
                 for bar in &mut app.bars {
@@ -1822,6 +1843,7 @@ fn main() {
     }).expect("expiry timer");
 
     app.fx_colors();
+    mem_mark("App made");
     // (the Fluid style's lights drift: the menus that have them drawn again 20 times a second while
     // one is open; nothing at all otherwise)
     ev.handle().insert_source(Timer::from_duration(Duration::from_millis(50)), |_, _, app: &mut App| {
@@ -1836,12 +1858,16 @@ fn main() {
             if app.launcher.is_some() { app.draw_launcher(); }
             if app.settings_win.is_some() { app.draw_settings(); }
         }
-        if draw::blobs_on() {
+        let menu_open = app.hub.is_some() || app.launcher.is_some() || app.settings_win.is_some();
+        let moving = draw::blobs_on();
+        if moving {
             if app.hub.as_ref().is_some_and(|h| h.p.closing.is_none() && h.p.configured) { app.draw_hub(); }
             if app.launcher.as_ref().is_some_and(|l| l.p.closing.is_none() && l.p.configured) { app.draw_launcher(); }
             if app.settings_win.as_ref().is_some_and(|w| w.p.closing.is_none() && w.p.configured) { app.draw_settings(); }
         }
-        TimeoutAction::ToDuration(Duration::from_millis(50))
+        // (20 times a second only while a menu's bubbles or lava move; else a look now and then:
+        // it woke the shell 20 times a second all day for nothing)
+        TimeoutAction::ToDuration(Duration::from_millis(if moving && menu_open { 50 } else if moving || draw::look().liquid { 250 } else { 1000 }))
     }).expect("lights timer");
     // (Smooth sailing decided before anything is drawn: else the bar showed, went, and glided in)
     app.sail_start();
@@ -3191,7 +3217,7 @@ impl App {
         layer.set_exclusive_zone(-1);
         layer.set_margin((fy * (screen.1 as f32 - size.1 as f32)).round() as i32, 0, 0, (fx * (screen.0 as f32 - size.0 as f32)).round() as i32);
         layer.set_size(size.0, size.1);
-        let blur = self.blur.as_ref().map(|m| m.get_background_effect(layer.wl_surface(), &qh, ()));
+        let blur = self.blur.as_ref().filter(|_| self.bar_blur).map(|m| m.get_background_effect(layer.wl_surface(), &qh, ()));
         if let (Some(b), Ok(r)) = (&blur, Region::new(&self.compositor)) {
             for (x, y, w, h) in hub::blur_rects(size.0 as i32, size.1 as i32, 18) { r.add(x, y, w, h); }
             b.set_blur_region(Some(r.wl_region()));
@@ -3356,7 +3382,7 @@ impl App {
         panel.set_size(size.0, size.1);
         panel.set_margin(margin.0, margin.1, 0, 0);
         panel.set_keyboard_interactivity(keys);
-        let blur = self.blur.as_ref().map(|m| m.get_background_effect(panel.wl_surface(), &qh, ()));
+        let blur = self.blur.as_ref().filter(|_| self.bar_blur).map(|m| m.get_background_effect(panel.wl_surface(), &qh, ()));
         panel.commit();
         let pool = SlotPool::new((size.0 * size.1 * 4) as usize * (scale * scale) as usize + 64, &self.shm).expect("panel pool");
         // (its shadow: a subsurface under it, there from the start (drawn once it shows))
@@ -4298,6 +4324,15 @@ impl App {
     /// every second: helpers reaped, the services helper kept, screen time, updates, the playlist
     fn services_tick(&mut self) {
         self.ticks += 1;
+        // (the fonts let go when nothing new's been written for a while)
+        self.painter.rest();
+        // (blur behind panels only while something shows through them: see blur_wanted)
+        let blur = blur_wanted();
+        if blur != self.bar_blur {
+            self.bar_blur = blur;
+            for bar in &mut self.bars { bar.drawn.clear(); if let Some(d) = &mut bar.dock { d.drawn.clear(); } for m in &mut bar.minis { m.drawn.clear(); } }
+            self.refresh();
+        }
         // (Desktop mode on Hyprland: the first sync, and each app's window size noted)
         if hypr::here() {
             let v = prefs::load();
@@ -6907,9 +6942,10 @@ impl App {
             placed.push((layer.wl_surface().id(), (x, y)));
             layer.set_size(spec.w, spec.h);
             layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+            // (a widget's own frosted background: its option, whatever the panels are)
             let blur = widgets::glass(&spec).then(|| self.blur.as_ref().map(|m| m.get_background_effect(layer.wl_surface(), &self.qh, ()))).flatten();
             layer.commit();
-            self.widgets.push(WidgetWin { spec, output: b.output.clone(), layer, blur, pool: None, scale: b.scale, configured: false, buttons: Vec::new(), hover: None, drawn: String::new(), frame_asked: false, drawn_at: Instant::now() });
+            self.widgets.push(WidgetWin { spec, output: b.output.clone(), layer, blur, pool: None, scale: b.scale, configured: false, buttons: Vec::new(), hover: None, drawn: String::new(), frame_asked: false, drawn_at: Instant::now(), sweep_wait: false });
         }
         self.glass_at.extend(placed);
         // the media playing read only while a media widget shows it (or idle waits on it)
@@ -6957,13 +6993,24 @@ impl App {
         moving || self.media.playing
     }
 
+    /// a window lies wholly over this widget: nothing of it shows (niri; elsewhere not known: no)
+    fn widget_covered(&self, i: usize) -> bool {
+        if hypr::here() { return false; }
+        let Some(w) = self.widgets.get(i) else { return false };
+        let (Some(&(x, y)), Some(b)) = (self.glass_at.get(&w.layer.wl_surface().id()), self.bars.iter().find(|b| b.output == w.output)) else { return false };
+        self.niri.hides(&b.name, x as f64, y as f64, w.spec.w as f64, w.spec.h as f64)
+    }
+
     fn draw_widget(&mut self, i: usize) {
         let _prof = prof::Span::new("draw_widget");
         let sail_w = { let j = i.min(6) as f32; self.sail_k(0.25 + j * 0.07, 0.7 + j * 0.05) };
         // (the record: drawn every frame while it turns or its bars move)
-        let live = self.widgets.get(i).is_some_and(|w| w.spec.kind == "media" && w.spec.face == "round") && self.advance_levels();
+        // (under a window, wholly: nothing of it moves, it's drawn once a second as the rest are; a
+        // hand swept 60 times a second where nobody could see it)
+        let covered = self.widgets.get(i).is_some_and(|w| (w.spec.kind == "media" && w.spec.face == "round") || (w.spec.kind == "clock" && w.spec.face == "lumen")) && self.widget_covered(i);
+        let live = !covered && self.widgets.get(i).is_some_and(|w| w.spec.kind == "media" && w.spec.face == "round") && self.advance_levels();
         // (the lumen clock: its second hand sweeps, so it's drawn every frame too, 60 a second at most)
-        let sweeps = self.widgets.get(i).is_some_and(|w| w.spec.kind == "clock" && w.spec.face == "lumen");
+        let sweeps = !covered && self.widgets.get(i).is_some_and(|w| w.spec.kind == "clock" && w.spec.face == "lumen");
         let live = live || sweeps;
         faces::SWEEP.store(sweeps, std::sync::atomic::Ordering::Relaxed);
         let date = stats::date();
@@ -6971,6 +7018,24 @@ impl App {
         let _glass = match self.widgets.get(i) { Some(w) => self.glass_for(&w.output, self.glass_at.get(&w.layer.wl_surface().id()).copied(), w.spec.w as f32), None => finish::GlassCtx };
         let Some(w) = self.widgets.get_mut(i) else { return };
         if !w.configured { return; }
+        // (one that moves all the time, the lumen clock's hand, the turning record: 60 pictures a
+        // second at most. On a 240 Hz screen it was drawn 240 times a second, and the compositor put
+        // the screen together as often, for a hand that moves a third of a px a picture. Too soon
+        // after the last one: a timer for when it's due)
+        if live && !w.drawn.is_empty() {
+            let (since, step) = (w.drawn_at.elapsed(), Duration::from_micros(16_200));
+            if since < step {
+                if !w.sweep_wait {
+                    w.sweep_wait = true;
+                    let _ = self.handle.insert_source(Timer::from_duration(step - since), move |_, _, app: &mut App| {
+                        if let Some(w) = app.widgets.get_mut(i) { w.sweep_wait = false; }
+                        app.draw_widget(i);
+                        TimeoutAction::Drop
+                    });
+                }
+                return;
+            }
+        }
         // (drawn by its own frames already (the lumen clock, the turning record): a draw between
         // them, the bar's once-a-second refresh, took a frame's place and the next one waited:
         // the clock stuttered every second or two)
@@ -6983,7 +7048,7 @@ impl App {
             ("media", _) => format!("{:?}|{:?}|{:?}", self.media, w.hover, self.status.volume),
             ("wellbeing", _) => format!("{}", self.model.clock),
             ("user", _) => format!("user|{:?}|{}", w.hover, self.avatar.is_some()),
-            ("clock", "lumen") => format!("{hms:?} {}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_micros() / 500)),
+            ("clock", "lumen") => format!("{hms:?} {}", if sweeps { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_micros() / 500) } else { 0 }),
             ("greeting", _) => format!("{}|{}", hms.0, self.history.len()),
             _ => format!("{}|{date}", self.model.clock),
         };
@@ -7921,7 +7986,7 @@ impl App {
         layer.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
         // (no clicks until it's drawn: then only where it is)
         if let Ok(r) = Region::new(&self.compositor) { layer.wl_surface().set_input_region(Some(r.wl_region())); }
-        let blur = self.blur.as_ref().map(|m| m.get_background_effect(layer.wl_surface(), &self.qh, ()));
+        let blur = self.blur.as_ref().filter(|_| self.bar_blur).map(|m| m.get_background_effect(layer.wl_surface(), &self.qh, ()));
         layer.commit();
         let Ok(pool) = SlotPool::new((deep * screen.0.max(screen.1) * 4) as usize * (scale * scale) as usize, &self.shm) else { return };
         let tool = if self.quick_spec.remember { settings::get("quick.lastTool").as_str().and_then(|t| self.quick_spec.tools.iter().position(|x| x == t)).unwrap_or(0) } else { 0 };
@@ -10284,6 +10349,27 @@ fn wh_saved(screen: String) -> wallpick::WhSearch {
 
 /// the hub's place for a tab (the control center's pages sit 4 px off the middle, as they did)
 /// a control center page's name among the menus' tabs (menutabs::PAGES)
+/// Blur behind panels (Settings → Effects) is asked of the compositor only while something shows
+/// through the panels: the setting on, and the panels see-through (the style's own, or Transparency
+/// with the panels under full strength). Opaque panels blurred what nobody could see, on every
+/// frame the screen was put together. Liquid glass: its panes are glass edge to edge once the
+/// wallpaper's copy is ready (until then, or with a wallpaper it can't read, it's frosted by the blur)
+fn blur_wanted() -> bool {
+    let v = settings::current();
+    let th = &v["theme"];
+    if th["blur"].as_bool() != Some(true) { return false; }
+    let st = draw::style_now();
+    if st["liquid"].as_bool() == Some(true) { return !finish::glass_ready(); }
+    st["opaque"].as_bool() == Some(false) || (th["transparency"].as_bool() != Some(false) && th["panelOpacity"].as_f64().unwrap_or(1.0) < 0.995)
+}
+
+/// with MONOLITH_BAR_MEM: what's in use now, said with a name (where the memory goes at start)
+fn mem_mark(tag: &str) {
+    if std::env::var_os("MONOLITH_BAR_MEM").is_none() { return; }
+    let m = unsafe { libc::mallinfo2() };
+    eprintln!("mem at {tag}: in use {:.1} MB, mapped apart {:.1}", m.uordblks as f64 / 1048576.0, m.hblkhd as f64 / 1048576.0);
+}
+
 fn hub_tab_page(tab: usize) -> &'static str {
     match tab { 3 => "gaming", 4 => "calendar", 5 => "network", 6 => "media", 7 => "wellbeing", 8 => "tools", _ => "quick" }
 }

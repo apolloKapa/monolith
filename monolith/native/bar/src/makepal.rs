@@ -409,7 +409,8 @@ fn run(last: &Mutex<Last>, wake: Option<&calloop::ping::Ping>) {
         l.written = text.clone();
         l.targets = tkey;
         if !targets.is_empty() { let _ = Command::new("python3").arg(scripts.join("app_colours.py")).arg("apply").args(&targets).stdout(Stdio::null()).stderr(Stdio::null()).status(); }
-        let _ = Command::new("python3").arg(scripts.join("fastfetch.py")).arg("render").stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+        // (waited for on a thread: started and never asked after, it stayed as a dead process's entry)
+        if let Ok(mut c) = Command::new("python3").arg(scripts.join("fastfetch.py")).arg("render").stdout(Stdio::null()).stderr(Stdio::null()).spawn() { std::thread::spawn(move || { let _ = c.wait(); }); }
     }
     crate::niriconf::sync(&v, &made.accent, &made.danger, made.corner, &scripts);
     // other apps dark or light with the shell (Appearance → Apps follow dark or light)
@@ -419,7 +420,7 @@ fn run(last: &Mutex<Last>, wake: Option<&calloop::ping::Ping>) {
             let mut c = Command::new("python3");
             c.arg(scripts.join("app_colours.py")).arg("mode").arg(if made.apps_mode == "light" { "light" } else { "dark" });
             if v["apps"]["qt"].as_bool() == Some(true) { c.arg("--palette-qt"); }
-            let _ = c.stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+            if let Ok(mut c) = c.stdout(Stdio::null()).stderr(Stdio::null()).spawn() { std::thread::spawn(move || { let _ = c.wait(); }); }
         }
     }
     // the login screen follows (LoginSync): the wallpaper's still, your picture, the font, the colours
@@ -433,6 +434,6 @@ fn run(last: &Mutex<Last>, wake: Option<&calloop::ping::Ping>) {
         l.login = login_key;
         let mut args = vec![still, avatar, font];
         args.extend(made.login.iter().cloned());
-        let _ = Command::new("python3").arg(scripts.join("login_sync.py")).args(&args).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+        if let Ok(mut c) = Command::new("python3").arg(scripts.join("login_sync.py")).args(&args).stdout(Stdio::null()).stderr(Stdio::null()).spawn() { std::thread::spawn(move || { let _ = c.wait(); }); }
     }
 }

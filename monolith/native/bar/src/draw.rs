@@ -34,7 +34,23 @@ pub struct Painter {
     /// its ascent and descent per pixel (kept, the font isn't)
     nerd_metrics: Option<(f32, f32)>,
     glyphs: HashMap<(char, u32, u8), (Metrics, Vec<u8>)>,
+    /// a font has no such glyph (asked again every frame: not looked for again)
+    missing: std::collections::HashSet<(char, u8)>,
+    /// where each text weight's file is (medium, heaviest, semi-bold): a font let go is read again
+    src: [Option<String>; 3],
+    /// each font's ascent and descent per px of size, kept while the font itself is let go
+    lines: HashMap<u8, (f32, f32)>,
+    /// when a font was last wanted (a glyph not drawn before at that size)
+    font_used: std::time::Instant,
     pub colors: crate::palette::Colors,
+}
+
+/// a font's ascent and descent per px of size
+fn line_of(f: &Font) -> Option<(f32, f32)> { f.horizontal_line_metrics(100.0).map(|m| (m.ascent / 100.0, m.descent / 100.0)) }
+
+fn icon_font() -> Option<Font> {
+    std::env::var("MONOLITH_ICON_FONT").ok().and_then(|p| load(&p))
+        .or_else(|| Font::from_bytes(&include_bytes!("../fonts/MonolithSymbols-Rounded.ttf")[..], FontSettings::default()).ok())
 }
 
 fn load(path: &str) -> Option<Font> {
@@ -74,24 +90,70 @@ fn shell_font() -> String {
 
 impl Painter {
     pub fn new() -> Self {
-        let home = std::env::var("HOME").unwrap_or_default();
         // (the icon font is part of the program: it needs nothing of the Quickshell shell's)
-        let _ = &home;
-        let icons = std::env::var("MONOLITH_ICON_FONT").ok().and_then(|p| load(&p))
-            .or_else(|| Font::from_bytes(&include_bytes!("../fonts/MonolithSymbols-Rounded.ttf")[..], FontSettings::default()).ok());
-        Painter {
-            font: font_file(&format!("{}:weight=medium", shell_font())).and_then(|p| load(&p)),
-            icons,
+        let src = [font_file(&format!("{}:weight=medium", shell_font())), font_file(&format!("{}:weight=black", shell_font())), font_file(&format!("{}:weight=demibold", shell_font()))];
+        let mut p = Painter {
+            font: None,
+            icons: None,
             emoji: None,
             color_emoji: None,
             emoji_pics: HashMap::new(),
-            bold: font_file(&format!("{}:weight=black", shell_font())).and_then(|p| load(&p)),
+            bold: None,
             nerd: None,
             nerd_metrics: None,
             filled: None,
-            semi: font_file(&format!("{}:weight=demibold", shell_font())).and_then(|p| load(&p)),
+            semi: None,
             glyphs: HashMap::new(),
+            missing: Default::default(),
+            src,
+            lines: HashMap::new(),
+            font_used: std::time::Instant::now(),
             colors: crate::palette::load(),
+        };
+        // (each font read once now, for its line's height; they're let go when nothing new has
+        // been written for a while: see rest)
+        for k in [0u8, 3, 5, 1] { p.ensure(k); }
+        p
+    }
+
+    /// the font for `k` in memory (the text font 0, its heaviest 3, its semi-bold 5, the icons 1,
+    /// the icons filled 6): read if it was let go. fontdue unpacks every glyph of a font when it
+    /// reads one (3 MB a weight of the text font, 3.6 the icons), for the hundred or so ever drawn
+    fn ensure(&mut self, k: u8) {
+        self.font_used = std::time::Instant::now();
+        match k {
+            0 => if self.font.is_none() { self.font = self.src[0].as_deref().and_then(load); },
+            3 => { if self.bold.is_none() { self.bold = self.src[1].as_deref().and_then(load); } if self.bold.is_none() { self.ensure(0); } }
+            5 => { if self.semi.is_none() { self.semi = self.src[2].as_deref().and_then(load); } if self.semi.is_none() { self.ensure(0); } }
+            1 => if self.icons.is_none() { self.icons = icon_font(); },
+            6 => if !matches!(self.filled, Some(Some(_))) { self.filled = Some(Font::from_bytes(&include_bytes!("../fonts/MonolithSymbols-Rounded-Filled.ttf")[..], FontSettings::default()).ok()); },
+            _ => {}
+        }
+        if !self.lines.contains_key(&k) {
+            let f = match k { 0 => self.font.as_ref(), 1 => self.icons.as_ref(), 3 => self.bold.as_ref().or(self.font.as_ref()), 5 => self.semi.as_ref().or(self.font.as_ref()), 6 => self.filled.as_ref().and_then(|n| n.as_ref()), _ => None };
+            if let Some(l) = f.and_then(line_of) { self.lines.insert(k, l); }
+        }
+    }
+
+    /// nothing new written for a while: the fonts are let go (what's been drawn before is kept as
+    /// pictures, glyph by glyph and size by size; a new one reads its font again, a few ms). Looked
+    /// at once a second
+    pub fn rest(&mut self) {
+        if self.font_used.elapsed().as_secs() < 20 { return; }
+        if self.font.is_none() && self.bold.is_none() && self.semi.is_none() && self.icons.is_none() && !matches!(self.filled, Some(Some(_))) { return; }
+        self.font = None; self.bold = None; self.semi = None; self.icons = None;
+        if matches!(self.filled, Some(Some(_))) { self.filled = None; }
+        if std::env::var_os("MONOLITH_BAR_MEM").is_some() { eprintln!("fonts let go"); }
+        #[cfg(target_env = "gnu")]
+        unsafe { libc::malloc_trim(0); }
+    }
+
+    /// a line's ascent and descent (negative) in font `k` at `px`
+    fn line(&self, px: f32, k: u8) -> (f32, f32) {
+        match k {
+            4 => self.nerd_metrics.map(|(a, d)| (a * px, d * px)).or_else(|| self.nerd.as_ref().and_then(|n| n.as_ref()).and_then(|f| f.horizontal_line_metrics(px)).map(|m| (m.ascent, m.descent))).unwrap_or((px * 0.8, -px * 0.2)),
+            0 | 1 | 3 | 5 | 6 => self.lines.get(&k).or_else(|| if k == 6 { self.lines.get(&1) } else { None }).map_or((px * 0.8, -px * 0.2), |(a, d)| (a * px, d * px)),
+            _ => self.emoji.as_ref().and_then(|f| f.horizontal_line_metrics(px)).map_or((px * 0.8, -px * 0.2), |m| (m.ascent, m.descent)),
         }
     }
 
@@ -158,10 +220,15 @@ impl Painter {
             #[cfg(target_env = "gnu")]
             unsafe { libc::malloc_trim(0); }
         }
-        if k == 6 && self.filled.is_none() { self.filled = Some(Font::from_bytes(&include_bytes!("../fonts/MonolithSymbols-Rounded-Filled.ttf")[..], FontSettings::default()).ok()); }
         if !self.glyphs.contains_key(&key) {
+            if self.missing.contains(&(ch, k)) { return None; }
+            // (the emoji and logo fonts are their own matter: only these are let go and read again)
+            if matches!(k, 0 | 1 | 3 | 5 | 6) {
+                if std::env::var_os("MONOLITH_BAR_MEM").is_some() { eprintln!("font wanted: {ch:?} size {px} font {k}"); }
+                self.ensure(k);
+            }
             let f = match k { 0 => self.font.as_ref()?, 1 => self.icons.as_ref()?, 3 => self.bold.as_ref().or(self.font.as_ref())?, 4 => self.nerd.as_ref()?.as_ref()?, 5 => self.semi.as_ref().or(self.font.as_ref())?, 6 => self.filled.as_ref()?.as_ref()?, _ => self.emoji.as_ref()? };
-            if k > 0 && k != 3 && k != 5 && f.lookup_glyph_index(ch) == 0 { return None; }
+            if k > 0 && k != 3 && k != 5 && f.lookup_glyph_index(ch) == 0 { self.missing.insert((ch, k)); return None; }
             self.glyphs.insert(key, f.rasterize(ch, px));
         }
         self.glyphs.get(&key)
@@ -177,8 +244,7 @@ impl Painter {
 
     /// the font's ascent and descent (negative) at `px`
     pub fn metrics(&self, px: f32, k: u8) -> (f32, f32) {
-        let f = match k { 0 => self.font.as_ref(), 1 => self.icons.as_ref(), 3 => self.bold.as_ref().or(self.font.as_ref()), 4 => self.nerd.as_ref().and_then(|n| n.as_ref()), 5 => self.semi.as_ref().or(self.font.as_ref()), 6 => self.filled.as_ref().and_then(|n| n.as_ref()), _ => self.emoji.as_ref() };
-        match (k, self.nerd_metrics) { (4, Some((a, d))) => (a * px, d * px), _ => f.and_then(|f| f.horizontal_line_metrics(px)).map_or((px * 0.8, -px * 0.2), |m| (m.ascent, m.descent)) }
+        self.line(px, k)
     }
 
     /// text with its baseline at `base`
@@ -245,10 +311,7 @@ impl Painter {
     #[allow(clippy::too_many_arguments)]
     pub fn text_k(&mut self, pm: &mut PixmapMut, s: &str, mut x: f32, mid: f32, px: f32, col: Color, k: u8) -> f32 {
         let _part = crate::prof::Part::new(&crate::prof::TEXT_NS);
-        let (asc, desc) = {
-            let f = match k { 0 => self.font.as_ref(), 1 => self.icons.as_ref(), 3 => self.bold.as_ref().or(self.font.as_ref()), 4 => self.nerd.as_ref().and_then(|n| n.as_ref()), 5 => self.semi.as_ref().or(self.font.as_ref()), 6 => self.filled.as_ref().and_then(|n| n.as_ref()), _ => self.emoji.as_ref() };
-            match (k, self.nerd_metrics) { (4, Some((a, d))) => (a * px, d * px), _ => f.and_then(|f| f.horizontal_line_metrics(px)).map_or((px * 0.8, -px * 0.2), |m| (m.ascent, m.descent)) }
-        };
+        let (asc, desc) = self.line(px, k);
         let base = (mid + (asc + desc) / 2.0).round();
         let (w, h) = (pm.width() as i32, pm.height() as i32);
         let cp = col.premultiply().to_color_u8();

@@ -123,6 +123,17 @@ impl State {
         })
     }
 
+    /// a window wholly over this box (logical, on `output`'s active workspace), with room to spare
+    /// (48 px each side: where a tile sits is known only about so well): what's in the box can't be seen
+    pub fn hides(&self, output: &str, x: f64, y: f64, w: f64, h: f64) -> bool {
+        let Some(ws) = self.workspaces.iter().find(|z| z.output.as_deref() == Some(output) && z.active) else { return false };
+        let t = 48.0;
+        self.windows.iter().filter(|(_, win)| win.1 == Some(ws.id)).any(|(id, _)| match self.tiles.get(id) {
+            Some((Some([px, py, sw, sh]), _)) => px + t <= x && py + t <= y && px + sw - t >= x + w && py + sh - t >= y + h,
+            _ => false,
+        })
+    }
+
     /// a window as big as the whole screen (w × h) on `output`'s workspace now: fullscreen there
     pub fn covers(&self, output: &str, w: f64, h: f64) -> bool {
         let Some(ws) = self.workspaces.iter().find(|z| z.output.as_deref() == Some(output) && z.active) else { return false };
