@@ -53,6 +53,9 @@ REQUIRED_PKGS=(
     "pipewire" "wireplumber" "pipewire-pulse" "pipewire-alsa" "libpulse" "python"
     "imagemagick" "wget" "file" "git" "psmisc"
     "procps-ng"          # pgrep, pkill: the installer and the monolith command find the shell with them (a minimal Fedora has none)
+    "ttf-jetbrains-mono" # a font the shell can write with, whatever the system's own default is (a Type 1 or
+                         # bitmap default sans left the whole shell without a word in it); the terminal's font too
+    "fontconfig"         # fc-match, fc-list: how the shell finds fonts
     "ffmpeg" "unzip" "python-websockets" "python-jeepney" "python-pillow"
     "grim" "playerctl" "satty" "xdg-desktop-portal-gtk" "slurp" "wmctrl" "power-profiles-daemon" "easyeffects" "lsp-plugins-lv2" "qt5-wayland" "qt5-quickcontrols" "qt5-quickcontrols2" "qt5-graphicaleffects" "qt6-wayland"
     "qt5ct" "qt6ct" "adwaita-icon-theme" "gpu-screen-recorder" "wf-recorder" "adw-gtk-theme" "wl-gammarelay-rs"
@@ -71,7 +74,7 @@ KEYBIND_PKGS=(
     "jq" "cliphist" "wl-clipboard" "playerctl" "brightnessctl"
     "grim" "slurp" "swaylock" "wireplumber"
     "kitty" "thunar" "tumbler" "ffmpegthumbnailer" "mission-center" "librewolf|librewolf-bin" "wooz|wooz-git"
-    "ttf-jetbrains-mono" "noto-fonts-cjk" "breeze"
+    "noto-fonts-cjk" "breeze"
 )
 
 OPT_KEYBIND_APPS=true

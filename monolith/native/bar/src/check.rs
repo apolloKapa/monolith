@@ -48,7 +48,9 @@ pub fn issues(v: &Value) -> Vec<String> {
 /// `monolith-bar check [--json]`: the list, and the exit code (0: all of it, 1: not yet)
 pub fn run(json: bool) -> i32 {
     let v: Value = (*crate::settings::current()).clone();
-    let list = issues(&v);
+    let mut list = issues(&v);
+    // (no font to write with: everything would be drawn without a word in it)
+    if crate::draw::text_font_now().is_none() { list.push("text: no font on this system can be used for it (install one: JetBrains Mono, Noto Sans, DejaVu Sans)".into()); }
     if json { println!("{}", serde_json::json!({ "ok": list.is_empty(), "issues": list })); }
     else if list.is_empty() { println!("Your Monolith settings all work in the native shell."); }
     else { println!("Not in the native shell yet:"); for l in &list { println!("  - {l}"); } }

@@ -69,6 +69,88 @@ fn font_file(family: &str) -> Option<String> {
     (!f.is_empty()).then_some(f)
 }
 
+/// a font file text can be written with: one this program reads (TrueType or OpenType: not a
+/// Type 1 font, not a bitmap one) that has letters and digits (not a symbols or emoji font)
+fn writes(path: &str) -> bool { load(path).is_some_and(|f| "aZ0".chars().all(|c| f.lookup_glyph_index(c) != 0)) }
+
+/// the families asked after the font that's wanted, in turn: the system's sans, then ones a
+/// desktop usually has (JetBrains Mono comes with Monolith's installer)
+const TEXT_FALLBACKS: [&str; 12] = ["sans-serif", "JetBrains Mono", "Noto Sans", "DejaVu Sans", "Liberation Sans", "Cantarell", "Adwaita Sans", "Inter", "Roboto", "Ubuntu", "Open Sans", "monospace"];
+
+/// The text font's file at a weight: the font that's wanted when its file can be written with,
+/// else the first of the usual ones that can, else any font on the system that can. (fontconfig
+/// answers every name with some file, and the system's default sans may be one this program
+/// can't read, a Type 1 or bitmap font, or one with no letters: the whole shell was then drawn
+/// without a word in it.)
+fn text_font_file(wanted: &str, weight: &str) -> Option<String> {
+    let mut tried: Vec<String> = Vec::new();
+    for fam in std::iter::once(wanted).chain(TEXT_FALLBACKS) {
+        let Some(f) = font_file(&format!("{fam}:weight={weight}")) else { continue };
+        if tried.contains(&f) { continue; }
+        if writes(&f) {
+            if !tried.is_empty() { font_note(&format!("\"{wanted}\" is {} here, which can't be used for text; using {f}", tried[0])); }
+            return Some(f);
+        }
+        tried.push(f);
+    }
+    let f = any_text_font();
+    match &f {
+        Some(f) => font_note(&format!("no usual text font can be used here (\"{wanted}\" is {}); using {f}", tried.first().map_or("not found", |t| t.as_str()))),
+        None => font_note("no font on this system can be used for text: install one (JetBrains Mono, Noto Sans, DejaVu Sans)"),
+    }
+    f
+}
+
+/// said once in the shell's log
+fn font_note(what: &str) {
+    static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if !said.iter().any(|s| s == what) { eprintln!("text font: {what}"); said.push(what.to_string()); }
+}
+
+/// any font on the system text can be written with (looked for once): fontconfig's list, and the
+/// usual folders themselves when it has none (fontconfig's tools not installed); plain upright
+/// ones first, the huge East Asian collections last
+fn any_text_font() -> Option<String> {
+    static FOUND: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    FOUND.get_or_init(|| {
+        let mut files: Vec<String> = std::process::Command::new("fc-list").args([":", "file"]).output().ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().trim_end_matches(':').to_string()).filter(|f| !f.is_empty()).collect()).unwrap_or_default();
+        if files.is_empty() {
+            let home = std::env::var("HOME").unwrap_or_default();
+            let mut dirs = vec![std::path::PathBuf::from("/usr/share/fonts"), "/usr/local/share/fonts".into(), format!("{home}/.local/share/fonts").into(), format!("{home}/.fonts").into()];
+            let mut seen = 0;
+            while let Some(d) = dirs.pop() {
+                for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+                    seen += 1;
+                    if seen > 20000 { break; }
+                    let p = e.path();
+                    if p.is_dir() { dirs.push(p); } else if let Some(s) = p.to_str() { files.push(s.to_string()); }
+                }
+            }
+        }
+        files.retain(|f| { let l = f.to_ascii_lowercase(); l.ends_with(".ttf") || l.ends_with(".otf") || l.ends_with(".ttc") });
+        files.sort();
+        files.dedup();
+        let rank = |f: &String| {
+            let l = f.rsplit('/').next().unwrap_or(f).to_ascii_lowercase();
+            let mut r = 0;
+            if l.ends_with(".ttc") { r += 8; }
+            if ["italic", "oblique", "condensed", "narrow"].iter().any(|w| l.contains(w)) { r += 4; }
+            if ["bold", "black", "thin", "light", "heavy"].iter().any(|w| l.contains(w)) { r += 2; }
+            if !(l.contains("regular") || l.contains("medium") || l.contains("sans")) { r += 1; }
+            // (a plain sans before the rest: what the shell asks for when you've picked nothing)
+            if !(l.contains("sans") && !l.contains("mono")) { r += 1; }
+            r
+        };
+        files.sort_by_key(rank);
+        files.into_iter().take(400).find(|f| writes(f))
+    }).clone()
+}
+
+/// whether there's a font to write with at all, and which file (`monolith-bar check`)
+pub fn text_font_now() -> Option<String> { text_font_file(&shell_font(), "medium") }
+
 /// Noto Emoji's one-colour file (fontconfig's pick for the name is the colour one)
 /// Noto Color Emoji's file
 fn color_emoji_file() -> Option<String> {
@@ -110,7 +192,9 @@ fn font_key() -> String {
 impl Painter {
     pub fn new() -> Self {
         // (the icon font is part of the program: it needs nothing of the Quickshell shell's)
-        let src = [font_file(&format!("{}:weight=medium", shell_font())), font_file(&format!("{}:weight=black", shell_font())), font_file(&format!("{}:weight=demibold", shell_font()))];
+        // (each weight's file one that can be written with: text_font_file)
+        let want = shell_font();
+        let src = [text_font_file(&want, "medium"), text_font_file(&want, "black"), text_font_file(&want, "demibold")];
         let mut p = Painter {
             font: None,
             icons: None,
@@ -163,7 +247,8 @@ impl Painter {
         let k = font_key();
         if self.font_key == k { return false; }
         self.font_key = k;
-        self.src = [font_file(&format!("{}:weight=medium", shell_font())), font_file(&format!("{}:weight=black", shell_font())), font_file(&format!("{}:weight=demibold", shell_font()))];
+        let want = shell_font();
+        self.src = [text_font_file(&want, "medium"), text_font_file(&want, "black"), text_font_file(&want, "demibold")];
         self.font = None; self.bold = None; self.semi = None; self.icons = None; self.filled = None;
         self.glyphs.clear(); self.missing.clear(); self.lines.clear();
         for k in [0u8, 3, 5, 1] { self.ensure(k); }
@@ -1869,3 +1954,34 @@ mod jig_tests {
 pub fn see_through() -> bool { look().liquid || crate::settings::current()["theme"]["transparency"].as_bool() != Some(false) }
 /// Effects → Blur behind panels on (and something can be seen through)
 pub fn blur_on() -> bool { crate::settings::current()["theme"]["blur"].as_bool() == Some(true) && see_through() }
+
+
+#[cfg(test)]
+mod text_font_test {
+    use super::*;
+
+    #[test]
+    fn a_font_that_cannot_be_read_is_not_written_with() {
+        // (not a font at all, and a Type 1 one when the system has it)
+        let junk = std::env::temp_dir().join("monolith-not-a-font.t1");
+        std::fs::write(&junk, b"%!PS-AdobeFont-1.0: Nothing 1.0\n").unwrap();
+        assert!(!writes(junk.to_str().unwrap()));
+        let _ = std::fs::remove_file(&junk);
+        assert!(!writes("/nonexistent/font.ttf"));
+        // (the icon font has no letters: not a text font either)
+        let icons = std::env::temp_dir().join("monolith-icons-test.ttf");
+        std::fs::write(&icons, &include_bytes!("../fonts/MonolithSymbols-Rounded.ttf")[..]).unwrap();
+        assert!(!writes(icons.to_str().unwrap()));
+        let _ = std::fs::remove_file(&icons);
+    }
+
+    #[test]
+    fn a_font_asked_for_by_any_name_ends_in_one_that_writes() {
+        // (only where there are fonts at all: a build machine may have none)
+        if any_text_font().is_none() { return; }
+        for weight in ["medium", "black", "demibold"] {
+            let f = text_font_file("No Such Font Family 12345", weight).expect("fonts are installed, yet none was picked");
+            assert!(writes(&f), "{f} was picked but can't be written with");
+        }
+    }
+}
