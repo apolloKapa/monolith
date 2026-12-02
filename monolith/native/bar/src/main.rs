@@ -6391,9 +6391,21 @@ impl App {
                     let (Some(n), Some(x), Some(y)) = (s["name"].as_str(), s["x"].as_i64(), s["y"].as_i64()) else { continue };
                     if n.contains('"') || n.contains('\\') { continue; }
                     prefs::niri_write(&format!("niri:output \"{n}\"|position"), &serde_json::Value::String(format!("x={x} y={y}")));
+                    // (niri reads its config again only on its next look at the file: set live too,
+                    // or the page read the old places back and the screens jumped back)
+                    if !hypr::here() {
+                        let _ = std::process::Command::new("niri").args(["msg", "output", n, "position", "set", "--", &x.to_string(), &y.to_string()])
+                            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+                    }
                 }
                 if let Some(w) = &mut self.settings_win { w.st.refresh(); }
                 self.draw_settings();
+                // (and read once more when the compositor has settled)
+                let _ = self.handle.insert_source(calloop::timer::Timer::from_duration(Duration::from_millis(800)), |_, _, app: &mut App| {
+                    if let Some(w) = &mut app.settings_win { if !w.st.arr.dirty && w.st.arr.drag.is_none() { w.st.arr.load(); } }
+                    app.draw_settings();
+                    calloop::timer::TimeoutAction::Drop
+                });
                 return;
             }
             // (HDMI scaling: once the clicks stop, since every change turns the screen off and on)

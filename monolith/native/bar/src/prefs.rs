@@ -2498,8 +2498,9 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                             let (rx, ry, rw, rh2) = (x0 + sc.1 * k, y0 + sc.2 * k, sc.3 * k, sc.4 * k);
                             // (let go, or the view fitted again: each glides to its place; while
                             // dragging they're where they are)
-                            let (rx, ry) = if dragging { st.motion.set(id("arrx", j), rx); st.motion.set(id("arry", j), ry); (rx, ry) }
-                                else { (st.motion.to(id("arrx", j), rx, 250.0, STANDARD), st.motion.to(id("arry", j), ry, 250.0, STANDARD)) };
+                            // (kept from the area's corner, so scrolling the page moves them at once)
+                            let (rx, ry) = if dragging { st.motion.set(id("arrx", j), rx - ax); st.motion.set(id("arry", j), ry - ay); (rx, ry) }
+                                else { (ax + st.motion.to(id("arrx", j), rx - ax, 250.0, STANDARD), ay + st.motion.to(id("arry", j), ry - ay, 250.0, STANDARD)) };
                             let held = st.arr.drag.is_some_and(|d| d.0 == j);
                             let hov = st.hover == Some(Hit::Screen(j));
                             Painter::pill(&mut pm, rx * s, ry * s, rw * s, rh2 * s, 8.0 * s, if held { accent } else if hov { highest } else { high });
