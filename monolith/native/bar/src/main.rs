@@ -5107,7 +5107,17 @@ impl App {
             PointerEventKind::Press { button: 0x110, .. } => match hit { Some(h) => { self.press_capture(h); return; } None => c.cap.press(&name, x, y) },
             PointerEventKind::Press { button: 0x111, .. } => { self.close_capture(); return; }
             PointerEventKind::Motion { .. } => { if c.cap.drag.is_some() { c.cap.motion(&name, x, y); } else if c.cap.hover != hit { c.cap.hover = hit; } else { return; } }
-            PointerEventKind::Release { button: 0x110, .. } => c.cap.release(),
+            PointerEventKind::Release { button: 0x110, .. } => {
+                // (Save and copy as soon as you let go, capture.onRelease: a new area just drawn for a
+                // picture is done at once, as Enter does it (the shell's CaptureOverlay.qml))
+                let drawn = matches!(c.cap.drag, Some(capture::Drag::New(..)));
+                c.cap.release();
+                if drawn && c.cap.kind == capture::Kind::Photo && c.cap.has_sel() && settings::get("capture.onRelease").as_bool() == Some(true) {
+                    let a = if c.cap.edit { capture::Hit::Edit } else { capture::Hit::Save };
+                    self.finish_capture(a);
+                    return;
+                }
+            }
             _ => return,
         }
         self.draw_capture();
