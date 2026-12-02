@@ -2872,7 +2872,9 @@ impl App {
             let at = ((bar.wall.size.0 as i32 - bar.width as i32) / 2, if spec.bottom { bar.wall.size.1 as i32 - spec.height as i32 - spec.margin as i32 } else { spec.margin as i32 });
             finish::glass_ctx(&bar.name, wall::path_for(&bar.name), bar.wall.size, at, bar.scale as f32)
         } else { finish::GlassCtx };
-        let key = format!("{d:?}|{}|{}|{k_slide:.4}|{}|{}|{:?}", self.model.tray_rev, self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default(), bar.away_set, finish::glass_stamp(), shadow::look_in(&self.painter.colors));
+        // (the Christmas lights twinkle: drawn again with the clock)
+        let twinkle = if finish::lights_on() && draw::animations_on() { (draw::clock_s() * 2.0) as u64 } else { 0 };
+        let key = format!("{d:?}|{}|{}|{k_slide:.4}|{}|{}|{:?}|{twinkle}", self.model.tray_rev, self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default(), bar.away_set, finish::glass_stamp(), shadow::look_in(&self.painter.colors));
         if bar.drawn == key && bar.click.0.is_none() { return; }
         let (w, h) = (bar.width as i32 * bar.scale, spec.height as i32 * bar.scale);
         let Ok((buffer, canvas)) = self.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };

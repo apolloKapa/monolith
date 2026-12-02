@@ -16,6 +16,7 @@
 //   material            what its panels are made of (ui/MaterialPane): concrete, paper or steel
 //   sounds              its own interface sound pack (sounds/<pack>), played instead of yours
 //   blobs               menus' cards, tiles and buttons as soft, slowly moving bubbles (Fluid)
+//   festive             lights along the bar, snow on the menus and the dock, snowfall (Christmas)
 //   colors              its palette (base, mantle, crust, surface0–2, overlay0–2, text, subtext0–1, accents)
 // A style changes the whole shell, not only its colours (Cyberpunk, Liquid glass and the materials);
 // the light ones were removed in 2.9.66, keeping Material (the default), Fjord, Doodle and Terminal;
@@ -358,6 +359,39 @@ var list = [
    "peach": "#f0b48d",
    "red": "#f28b9a",
    "maroon": "#c66b7c"
+  }
+ },
+ {
+  "name": "Christmas",
+  "id": "christmas",
+  "opaque": true,
+  "radiusScale": 1.5,
+  "pill": true,
+  "festive": true,
+  "desc": "Pine green and cranberry; lights twinkle along the bar, snow sits on the menus and falls in them",
+  "colors": {
+   "base": "#101c16",
+   "mantle": "#0b1510",
+   "crust": "#070e0a",
+   "surface0": "#17281e",
+   "surface1": "#1f3427",
+   "surface2": "#2a4434",
+   "overlay0": "#486655",
+   "overlay1": "#62816d",
+   "overlay2": "#7d9c88",
+   "text": "#f7f2e8",
+   "subtext0": "#c2cec5",
+   "subtext1": "#dce4dd",
+   "blue": "#9fd2e8",
+   "sapphire": "#79b6d8",
+   "teal": "#63c7a4",
+   "mauve": "#e14b5c",
+   "pink": "#f2adb9",
+   "green": "#4cb067",
+   "yellow": "#f0c050",
+   "peach": "#e99d62",
+   "red": "#d83a48",
+   "maroon": "#9b2232"
   }
  },
  {

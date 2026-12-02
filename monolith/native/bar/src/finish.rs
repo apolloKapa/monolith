@@ -142,6 +142,7 @@ fn inside(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32, r: f32) -> bool {
 pub fn panel(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32, accent: Color) {
     let lk = crate::draw::look();
     if lk.chamfer { cyber(pm, x, y, w, h, s, accent); }
+    if lk.festive { festive(pm, x, y, w, h, s); }
     if lk.material.is_empty() && !lk.grain && !lk.edge_light { return; }
     let r = crate::draw::corner_now(r, w, h);
     let (cw, ch) = (pm.width() as i32, pm.height() as i32);
@@ -1064,5 +1065,138 @@ pub fn cyber(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, s: f32, accent:
     if lw > 120.0 && lh > 60.0 {
         crate::draw::Painter::pill_plain(pm, x + w - cut - 10.0 * s - 22.0 * s, y + h - 2.0 * s, 22.0 * s, 2.0 * s, 0.0, accent);
         crate::draw::Painter::pill_plain(pm, x + w - 2.0 * s, y + h - cut - 10.0 * s - 14.0 * s, 2.0 * s, 14.0 * s, 0.0, accent);
+    }
+}
+
+// ── Christmas ───────────────────────────────────────────────────────────────────────────────
+
+fn xmas() -> serde_json::Value { crate::settings::current()["theme"]["christmas"].clone() }
+/// snow on panels and falling in menus (Settings → Style & colours → Snow; the Christmas style)
+pub fn snow_on() -> bool { crate::draw::look().festive && xmas()["snow"].as_bool() != Some(false) }
+/// the lights along the bar (… → Lights)
+pub fn lights_on() -> bool { crate::draw::look().festive && xmas()["lights"].as_bool() != Some(false) }
+
+fn hash(n: f32) -> f32 { ((n * 12.9898).sin() * 43758.547).fract().abs() }
+
+/// the Christmas style on a panel: snow lying along its top edge, a little uneven, with icicles
+/// hanging from it here and there; and, on a menu, snow falling slowly through it
+pub fn festive(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, s: f32) {
+    if !snow_on() || w < 60.0 * s || h < 30.0 * s { return; }
+    let (cw, ch) = (pm.width() as i32, pm.height() as i32);
+    let (lw, _lh) = (w / s, h / s);
+    let snow = [250u8, 252, 255];
+    let data = pm.data_mut();
+    // (over the panel only, as solid as it is there: a premultiplied blend toward the snow)
+    let mut put = |px: i32, py: i32, a: f32, c: [u8; 3]| {
+        if px < 0 || py < 0 || px >= cw || py >= ch || a <= 0.0 { return; }
+        let i = ((py * cw + px) * 4) as usize;
+        let pa = data[i + 3] as f32;
+        if pa < 1.0 { return; }
+        let a = a.min(1.0);
+        // (canvas order: blue, green, red)
+        let t = [c[2], c[1], c[0]];
+        for k in 0..3 { data[i + k] = (data[i + k] as f32 + (t[k] as f32 * pa / 255.0 - data[i + k] as f32) * a).round().clamp(0.0, pa) as u8; }
+    };
+    // the snow along the top: a soft heap (2–7 px), its own shape from the panel's width
+    let seed = (lw / 37.0).floor() + (lw % 37.0);
+    let depth = |u: f32| -> f32 {
+        let a = (u * 0.021 + hash(seed) * 6.0).sin() * 0.5 + 0.5;
+        let b = (u * 0.057 + hash(seed + 1.0) * 6.0).sin() * 0.5 + 0.5;
+        4.0 + 4.5 * a + 2.5 * b
+    };
+    for px in (x.floor() as i32)..((x + w).ceil() as i32) {
+        let u = (px as f32 + 0.5 - x) / s;
+        // (thinner towards the panel's ends, where it slides off)
+        let end = (u.min(lw - u) / 26.0).clamp(0.0, 1.0);
+        let d = depth(u) * (0.3 + 0.7 * end) * s;
+        let top = y;
+        for py in (top.floor() as i32)..((top + d + 2.0 * s).ceil() as i32) {
+            let dy = py as f32 + 0.5 - top;
+            let a = (d - dy + 0.5).clamp(0.0, 1.0);
+            if a > 0.0 { put(px, py, a * 0.96, snow); }
+            // (a faint blue shade just under it)
+            else if dy - d < 2.0 * s { put(px, py, 0.18 * (1.0 - (dy - d) / (2.0 * s)), [150, 185, 215]); }
+        }
+    }
+    // icicles: thin, tapering, a few along it
+    let n = ((lw / 70.0) as i32).clamp(1, 14);
+    for k in 0..n {
+        let f = (k as f32 + 0.5 + (hash(seed + k as f32 * 3.1) - 0.5) * 0.6) / n as f32;
+        let u = f * lw;
+        if u < 24.0 || u > lw - 24.0 { continue; }
+        let len = (5.0 + 9.0 * hash(seed + k as f32 * 7.7)) * s;
+        let wid = (2.0 + 1.5 * hash(seed + k as f32 * 5.3)) * s;
+        let top = y + depth(u) * s - 0.5 * s;
+        let cx = x + u * s;
+        for py in (top.floor() as i32)..((top + len).ceil() as i32) {
+            let t = ((py as f32 + 0.5 - top) / len).clamp(0.0, 1.0);
+            let half = wid * (1.0 - t) / 2.0;
+            for px in ((cx - half - 1.0).floor() as i32)..((cx + half + 1.0).ceil() as i32) {
+                let dx = (px as f32 + 0.5 - cx).abs();
+                let a = (half - dx + 0.5).clamp(0.0, 1.0) * (0.92 - 0.3 * t);
+                put(px, py, a, [225, 240, 252]);
+            }
+        }
+    }
+    // snow falling, on menus: flakes drifting down and swaying a little
+    if crate::draw::in_menu() && crate::draw::animations_on() {
+        let t = crate::draw::clock_s();
+        let count = ((w * h) / (s * s) / 5200.0).clamp(6.0, 90.0) as i32;
+        for k in 0..count {
+            let kf = k as f32;
+            let speed = 14.0 + 22.0 * hash(kf * 1.7 + 0.3);
+            let size = (0.9 + 1.4 * hash(kf * 2.9 + 0.7)) * s;
+            let fy = y + ((t * speed + hash(kf * 4.1) * 1000.0) % (h / s + 10.0) - 5.0) * s;
+            let fx = x + (hash(kf * 6.3) * lw + (t * 0.6 + kf).sin() * 6.0) * s;
+            let alpha = 0.45 + 0.4 * hash(kf * 8.9);
+            for py in ((fy - size - 1.0).floor() as i32)..((fy + size + 1.0).ceil() as i32) {
+                for px in ((fx - size - 1.0).floor() as i32)..((fx + size + 1.0).ceil() as i32) {
+                    let d = ((px as f32 + 0.5 - fx).powi(2) + (py as f32 + 0.5 - fy).powi(2)).sqrt();
+                    let a = (size - d + 0.5).clamp(0.0, 1.0) * alpha;
+                    put(px, py, a, snow);
+                }
+            }
+        }
+    }
+}
+
+/// the lights along the bar: a wire sagging between little hooks under its top edge, a bulb on
+/// each dip in red, gold, green and ice blue, each glowing and twinkling on its own beat
+#[allow(clippy::too_many_arguments)]
+pub fn bar_lights(pm: &mut PixmapMut, x0: f32, x1: f32, y: f32, s: f32, wire: Color) {
+    if !lights_on() || x1 - x0 < 60.0 * s { return; }
+    let t = if crate::draw::animations_on() { crate::draw::clock_s() } else { 0.0 };
+    let span = 58.0 * s;
+    let n = ((x1 - x0) / span).floor().max(1.0) as i32;
+    let span = (x1 - x0) / n as f32;
+    let sag = 5.0 * s;
+    let cols = [crate::draw::c(232, 64, 80, 255), crate::draw::c(246, 196, 82, 255), crate::draw::c(84, 196, 112, 255), crate::draw::c(150, 210, 240, 255)];
+    // the wire
+    let mut pb = tiny_skia::PathBuilder::new();
+    pb.move_to(x0, y);
+    for k in 0..n {
+        let (a, b) = (x0 + k as f32 * span, x0 + (k + 1) as f32 * span);
+        pb.quad_to((a + b) / 2.0, y + sag * 2.0, b, y);
+    }
+    if let Some(path) = pb.finish() {
+        let mut paint = tiny_skia::Paint::default();
+        paint.set_color(wire); paint.anti_alias = true;
+        pm.stroke_path(&path, &paint, &tiny_skia::Stroke { width: 1.0 * s, ..Default::default() }, tiny_skia::Transform::identity(), None);
+    }
+    // the bulbs, at each dip
+    for k in 0..n {
+        let cx = x0 + (k as f32 + 0.5) * span;
+        let cy = y + sag + 4.5 * s;
+        let col = cols[k as usize % cols.len()];
+        // (each its own slow beat: 0.55 dim to 1 bright)
+        let beat = 0.55 + 0.45 * (0.5 + 0.5 * (t * (0.9 + 0.5 * hash(k as f32)) + hash(k as f32 * 3.0) * 6.28).sin());
+        // its glow, then the bulb, then its cap
+        let mut g = col; g.set_alpha(0.22 * beat);
+        crate::draw::Painter::pill_plain(pm, cx - 7.0 * s, cy - 7.0 * s, 14.0 * s, 14.0 * s, 7.0 * s, g);
+        let mut b = col; b.set_alpha(0.6 + 0.4 * beat);
+        crate::draw::Painter::pill_plain(pm, cx - 3.0 * s, cy - 3.8 * s, 6.0 * s, 8.0 * s, 3.0 * s, b);
+        // (a glint on it)
+        crate::draw::Painter::pill_plain(pm, cx - 1.6 * s, cy - 2.6 * s, 1.4 * s, 2.4 * s, 0.7 * s, crate::draw::c(255, 255, 255, (110.0 * beat) as u8));
+        crate::draw::Painter::pill_plain(pm, cx - 1.8 * s, cy - 5.6 * s, 3.6 * s, 2.2 * s, 0.6 * s, wire);
     }
 }

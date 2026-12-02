@@ -408,6 +408,22 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
                         Painter::clear_box(pm, cx + e, mid - lh / 2.0 + e, lw - 2.0 * e, lh - 2.0 * e, (r - e).max(0.0));
                         if l.fill.alpha() > 0.003 { Painter::pill(pm, cx + e, mid - lh / 2.0 + e, lw - 2.0 * e, lh - 2.0 * e, (r - e).max(0.0), l.fill); }
                     } else if l.fill.alpha() > 0.003 { Painter::pill(pm, cx, mid - lh / 2.0, lw, lh, r, l.fill); }
+                    // (the Christmas style: the lit one a candy cane, white stripes slanting across it)
+                    if wsp.active && moving.is_none() && crate::draw::look().festive && lw >= 6.0 * s {
+                        let (bx0, by0) = (cx.floor() as i32, (mid - lh / 2.0).floor() as i32);
+                        let (bw_, bh_) = (lw.ceil() as i32 + 1, lh.ceil() as i32 + 1);
+                        let (pw_, ph_) = (pm.width() as i32, pm.height() as i32);
+                        let band = (3.0 * s).max(2.0);
+                        let data = pm.data_mut();
+                        for yy in by0.max(0)..(by0 + bh_).min(ph_) { for xx in bx0.max(0)..(bx0 + bw_).min(pw_) {
+                            let ph = (xx - bx0 + yy - by0) as f32 / band;
+                            if (ph.floor() as i32).rem_euclid(2) != 0 { continue; }
+                            let i = ((yy * pw_ + xx) * 4) as usize;
+                            let a = data[i + 3] as u32;
+                            if a < 8 { continue; }
+                            for c in 0..3 { data[i + c] = ((data[i + c] as u32 * 45 + a * 55) / 100).min(a) as u8; }
+                        } }
+                    }
                     if l.num {
                         let t = wsp.idx.to_string();
                         let tw = p.width_k(&t, small, 5);
@@ -808,6 +824,12 @@ pub fn paint_with(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, sp
             if spec.bottom { rbox(&mut pm, 0.0, 0.0, wf, hf + r, r, fill); } else { rbox(&mut pm, 0.0, -r, wf, hf + r, r, fill); }
         }
         _ => Painter::pill(&mut pm, 0.0, 0.0, wf, hf, 0.0, fill),
+    }
+    // (the Christmas style: lights hung along the bar, under its edge on the screen's side)
+    if bg && crate::draw::look().festive && spec.style != "modular" {
+        let (lx0, lx1) = if spec.style == "island" { (bx + r, bx + bw - r) } else { (r.max(14.0 * s), wf - r.max(14.0 * s)) };
+        let wire = alpha(p.colors.text, 0.35);
+        if spec.bottom { crate::finish::bar_lights(&mut pm, lx0, lx1, hf - 13.0 * s, s, wire); } else { crate::finish::bar_lights(&mut pm, lx0, lx1, 1.5 * s, s, wire); }
     }
     // the zones: the left from the left end, the right to the right end, the middle in the middle,
     // left-of-middle / right-of-middle halfway between (out-left and out-right at the very ends)

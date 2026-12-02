@@ -548,7 +548,9 @@ pub struct Look { pub round: f32, pub square: bool, pub chamfer: bool, pub wavy:
     /// menus' cards, tiles and buttons as soft, slowly moving bubbles (the Fluid style)
     pub blobs: bool,
     /// Liquid glass: menus, cards and tiles get the glass's lit rim and sheen (finish::glass)
-    pub liquid: bool }
+    pub liquid: bool,
+    /// the Christmas style: lights along the bar, snow on panels, snowfall in menus (finish::festive)
+    pub festive: bool }
 
 /// the look now (read again when the settings file changes, looked at four times a second at most)
 /// the style in use, as its file says (themes/styles: name, material, fonts…); read once a second at most
@@ -572,7 +574,7 @@ pub fn style_value(key: &str) -> serde_json::Value { style_now()[key].clone() }
 pub fn look() -> Look {
     use std::cell::Cell;
     thread_local! {
-        static L: Cell<(Look, Option<std::time::Instant>, Option<std::time::SystemTime>)> = const { Cell::new((Look { round: 0.0, square: false, chamfer: false, wavy: false, outline: 0.0, outline_role: "rule", fx: "", fx_in: 420.0, fx_out: 560.0, hard_shadow: 0.0, material: "", mat_strength: 1.0, grain: false, edge_light: false, smooth: 0.0, blobs: false, liquid: false }, None, None)) };
+        static L: Cell<(Look, Option<std::time::Instant>, Option<std::time::SystemTime>)> = const { Cell::new((Look { round: 0.0, square: false, chamfer: false, wavy: false, outline: 0.0, outline_role: "rule", fx: "", fx_in: 420.0, fx_out: 560.0, hard_shadow: 0.0, material: "", mat_strength: 1.0, grain: false, edge_light: false, smooth: 0.0, blobs: false, liquid: false, festive: false }, None, None)) };
     }
     L.with(|l| {
         let (mut look, at, stamp) = l.get();
@@ -605,6 +607,7 @@ pub fn look() -> Look {
                 // (the shell's Theme.cornerSmooth: off with square corners or continuous corners off)
                 blobs: style["blobs"].as_bool() == Some(true),
                 liquid: style["liquid"].as_bool() == Some(true),
+                festive: style["festive"].as_bool() == Some(true),
                 smooth: if square || th["continuousCorners"].as_bool() == Some(false) { 0.0 } else { th["cornerSmoothing"].as_f64().unwrap_or(0.6).clamp(0.0, 1.0) as f32 } };
         }
         l.set((look, Some(std::time::Instant::now()), t));
@@ -675,7 +678,7 @@ fn box_sdf(px: f32, py: f32, mx: f32, my: f32, hx: f32, hy: f32, r: f32, chamfer
 /// the middle, `half`: a capsule stays one) and its superellipse's exponent (2: a circle)
 /// the menus' bubbles move (the style has them, animations on): menus are drawn again 20 times a
 /// second for them, and fade nothing over that
-pub fn blobs_on() -> bool { (look().blobs || look().chamfer || crate::finish::lava_on()) && animations_on() }
+pub fn blobs_on() -> bool { (look().blobs || look().chamfer || crate::finish::snow_on() || crate::finish::lava_on()) && animations_on() }
 
 /// a box here is drawn as the Fluid style's bubble: cards, tiles and buttons on a menu's page, not
 /// its own box (at the canvas's edge), nor lines, tracks and dots (under 70 px across). A card's
