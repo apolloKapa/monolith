@@ -21,11 +21,11 @@ pub const BIG_KEY: usize = 1 << 40;
 fn settings() -> PathBuf { PathBuf::from(format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default())) }
 
 /// the wallpapers folder (Settings → Wallpaper, as the shell finds it)
-fn dir() -> PathBuf {
+pub fn dir() -> PathBuf {
     let home = std::env::var("HOME").unwrap_or_default();
     let read = |p: String| std::fs::read_to_string(p).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
-    read(settings().to_string_lossy().to_string()).and_then(|v| v["wallpaper"]["dir"].as_str().map(PathBuf::from))
-        .or_else(|| read(format!("{home}/.config/monolith/settings.json")).and_then(|v| v["wallpaperDir"].as_str().map(PathBuf::from)))
+    read(settings().to_string_lossy().to_string()).and_then(|v| v["wallpaper"]["dir"].as_str().filter(|d| !d.is_empty()).map(PathBuf::from))
+        .or_else(|| read(format!("{home}/.config/monolith/settings.json")).and_then(|v| v["wallpaperDir"].as_str().filter(|d| !d.is_empty()).map(PathBuf::from)))
         .unwrap_or_else(|| PathBuf::from(format!("{home}/Pictures/Wallpapers")))
 }
 
@@ -33,6 +33,21 @@ pub fn current() -> Option<String> {
     let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(settings()).ok()?).ok()?;
     v["wallpaper"]["path"].as_str().map(String::from)
 }
+
+/// Nothing picked yet (a new install, or a folder that was empty until now): the first picture in
+/// the folder becomes the wallpaper, as the shell showed "the first picture in the folder" until
+/// one was picked (core/Wall.qml). Written to the settings, so the screens, the colours made from
+/// it, the lock and login screens and the picker all read the same one. A still picture before a
+/// video. True when it picked one.
+pub fn pick_first() -> bool {
+    if current().is_some_and(|p| !p.is_empty()) { return false; }
+    let all = list();
+    let Some(p) = first_of(&all) else { return false };
+    crate::settings::write("wallpaper.path", serde_json::Value::String(p.to_string_lossy().to_string()))
+}
+
+/// the one a new install starts with: the first still picture, else the first of anything
+fn first_of(all: &[PathBuf]) -> Option<&PathBuf> { all.iter().find(|p| !moving(p)).or(all.first()) }
 
 /// the pictures, videos and GIFs in the folder and the folders in it (as the shell's `find -maxdepth 2`), by path
 pub fn list() -> Vec<PathBuf> {
@@ -1224,4 +1239,16 @@ fn segmented_h(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, x: f32, y: f32, w
         p.text_k(pm, o, (cx + (cell - tw) / 2.0) * s, (y + hh / 2.0) * s, 11.0 * s, t.text, k);
     }
     cell
+}
+
+#[cfg(test)]
+mod first_test {
+    use super::*;
+    #[test]
+    fn a_new_install_starts_with_the_first_still_picture() {
+        let p = |s: &str| PathBuf::from(s);
+        assert_eq!(first_of(&[p("/w/Live/a.mp4"), p("/w/b.gif"), p("/w/c.jpg"), p("/w/d.png")]), Some(&p("/w/c.jpg")));
+        assert_eq!(first_of(&[p("/w/Live/a.mp4"), p("/w/Live/b.webm")]), Some(&p("/w/Live/a.mp4")));
+        assert_eq!(first_of(&[]), None);
+    }
 }

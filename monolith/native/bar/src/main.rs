@@ -1291,6 +1291,9 @@ fn main() {
     bright::run(bright_asks, bright_lvl_tx);
 
     mem_mark("before App");
+    // (a new install has no wallpaper picked: the first picture in the folder, before anything
+    // reads which one it is)
+    wallpick::pick_first();
     let mut app = App {
         registry: RegistryState::new(&globals),
         outputs: OutputState::new(&globals, &qh),
@@ -1834,6 +1837,9 @@ fn main() {
                 for px in [34, 40] { let _ = ic.get("application-x-executable", px * sc); }
             }
         }
+        // (still no wallpaper: the folder was empty at the start. Looked at again now and then, so
+        // the first pictures put in it show; the screens follow the settings by themselves)
+        if app.started.elapsed().as_secs() % 3 == 0 && settings::get("wallpaper.path").as_str().is_none_or(|p| p.is_empty()) && wallpick::pick_first() { app.makepal.request(); }
         if !app.welcome_checked && app.started.elapsed() > Duration::from_millis(1800) {
             app.welcome_checked = true;
             if settings::get("welcome.done").as_bool() != Some(true) && app.lock.is_none() { app.start_welcome(0); }
@@ -7549,7 +7555,8 @@ impl App {
         drop(_d);
         let aim_name = wallpick::AIM.lock().map(|a| a.clone()).unwrap_or_default();
         let home = std::env::var("HOME").unwrap_or_default();
-        let dir = v["wallpaper"]["dir"].as_str().map(String::from).unwrap_or_else(|| format!("{home}/Pictures/Wallpapers"));
+        // (the folder as the picker lists it: yours, else the one the installer put the pictures in)
+        let dir = wallpick::dir().to_string_lossy().to_string();
         let cx = wallpick::Ctx {
             current: current.as_deref(), screens: &screens, aim: screens.iter().position(|n| *n == aim_name).map_or(0, |i| i + 1),
             dark: v["theme"]["mode"].as_str() != Some("light"), live_sound: v["wallpaper"]["liveSound"].as_bool() == Some(true), live_pause: v["wallpaper"]["livePause"].as_bool() != Some(false),
@@ -7638,13 +7645,13 @@ impl App {
             Hit::LiveSound => { let on = prefs::load()["wallpaper"]["liveSound"].as_bool() == Some(true); settings::write("wallpaper.liveSound", (!on).into()); }
             Hit::LivePause => { let on = prefs::load()["wallpaper"]["livePause"].as_bool() != Some(false); settings::write("wallpaper.livePause", (!on).into()); }
             Hit::LiveOpen => {
-                let d = format!("{}/Live", prefs::load()["wallpaper"]["dir"].as_str().map(String::from).unwrap_or_else(|| format!("{}/Pictures/Wallpapers", std::env::var("HOME").unwrap_or_default())));
+                let d = format!("{}/Live", wallpick::dir().to_string_lossy());
                 let _ = std::fs::create_dir_all(&d);
                 let _ = std::process::Command::new("xdg-open").arg(&d).spawn();
             }
             Hit::LiveAdd => {
                 // (a video or a GIF picked, copied into the Live folder and put on; the list read again)
-                let d = format!("{}/Live", prefs::load()["wallpaper"]["dir"].as_str().map(String::from).unwrap_or_else(|| format!("{}/Pictures/Wallpapers", std::env::var("HOME").unwrap_or_default())));
+                let d = format!("{}/Live", wallpick::dir().to_string_lossy());
                 std::thread::spawn(move || {
                     let Ok(o) = std::process::Command::new("zenity").args(["--file-selection", "--title=Add a live wallpaper", "--file-filter=Videos and GIFs | *.mp4 *.webm *.mkv *.mov *.gif *.MP4 *.WEBM *.MKV *.MOV *.GIF"]).output() else { return };
                     let f = String::from_utf8_lossy(&o.stdout).trim().to_string();
