@@ -39,6 +39,37 @@ pub struct Shadow {
     pub pool: smithay_client_toolkit::shm::slot::SlotPool,
     pub drawn: String,
     pub at: (i32, i32),
+    /// how big its picture is shown (logical): stretched with the menu while that's drawn smaller
+    pub dest: (i32, i32),
+}
+
+/// A menu's picture on its way in or out: drawn `sx` by `sy` of its size about the middle of its
+/// surface (`cx`, `cy`, logical) and moved `dy` down (draw::anim_box). Its shadow goes with it:
+/// the same picture of the shadow, stretched and moved the same way (nothing drawn again), so it
+/// stays under the menu instead of standing at its full size round a smaller one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Move { pub sx: f32, pub sy: f32, pub dy: f32, pub cx: f32, pub cy: f32 }
+
+/// `mv` for a box from `y`, `h` tall, in a surface `surf_h` tall: a menu sliding in is cut off at
+/// its surface's edge, so its shadow stops there too (the box from where the menu shows to where
+/// it's cut, not past the edge with a gap of bare screen in it)
+pub fn clipped(mv: Move, (y, h): (f32, f32), surf_h: f32) -> Move {
+    if h <= 0.0 { return mv; }
+    let at = |v: f32| mv.cy + (v - mv.cy) * mv.sy + mv.dy;
+    let (top, bot) = (at(y).max(0.0), at(y + h).min(surf_h));
+    if bot <= top { return mv; }
+    let sy = (bot - top) / h;
+    Move { sy, dy: top - mv.cy - (y - mv.cy) * sy, ..mv }
+}
+
+/// where a shadow's picture goes and how big it's shown: its place and size under the box at
+/// rest (`at`, `size`, logical), as `mv` has the menu now
+pub fn moved(at: (f32, f32), size: (f32, f32), mv: Option<Move>) -> ((i32, i32), (i32, i32)) {
+    let (a, d) = match mv {
+        Some(m) => ((m.cx + (at.0 - m.cx) * m.sx, m.cy + (at.1 - m.cy) * m.sy + m.dy), (size.0 * m.sx, size.1 * m.sy)),
+        None => (at, size),
+    };
+    ((a.0.round() as i32, a.1.round() as i32), ((d.0.round() as i32).max(1), (d.1.round() as i32).max(1)))
 }
 
 /// the normal distribution's share below `x` (sigmas): the blur's falloff, quickly
@@ -162,13 +193,17 @@ pub fn look_in(colors: &crate::palette::Colors) -> Option<Look> {
 /// Drawn again only when the box, the look or how solid it is changed
 pub fn frame(sh: &mut Shadow, rect: (f32, f32, f32, f32), r: f32, alpha: f32, l: Option<Look>) { frame_cut(sh, rect, r, alpha, l, None) }
 
+/// the same under a menu on its way in or out (`mv`: how its picture is drawn now)
+pub fn frame_moved(sh: &mut Shadow, rect: (f32, f32, f32, f32), r: f32, alpha: f32, l: Option<Look>, mv: Option<Move>) { frame_shape(sh, rect, r, alpha, l, None, None, mv) }
+
 /// the same, kept only below (`cut.1`) or above a line (`cut.0`, logical, in the parent)
-pub fn frame_cut(sh: &mut Shadow, rect: (f32, f32, f32, f32), r: f32, alpha: f32, l: Option<Look>, cut: Option<(f32, bool)>) { frame_shape(sh, rect, r, alpha, l, cut, None) }
+pub fn frame_cut(sh: &mut Shadow, rect: (f32, f32, f32, f32), r: f32, alpha: f32, l: Option<Look>, cut: Option<(f32, bool)>) { frame_shape(sh, rect, r, alpha, l, cut, None, None) }
 
 /// a bar at a screen's edge (`rect`: all of it, its ears too): its shadow in its real shape
-pub fn frame_edge(sh: &mut Shadow, rect: (f32, f32, f32, f32), r: f32, alpha: f32, l: Option<Look>, edge: Edge) { frame_shape(sh, rect, r, alpha, l, None, Some(edge)) }
+pub fn frame_edge(sh: &mut Shadow, rect: (f32, f32, f32, f32), r: f32, alpha: f32, l: Option<Look>, edge: Edge) { frame_shape(sh, rect, r, alpha, l, None, Some(edge), None) }
 
-fn frame_shape(sh: &mut Shadow, (x, y, w, h): (f32, f32, f32, f32), r: f32, alpha: f32, l: Option<Look>, cut: Option<(f32, bool)>, edge: Option<Edge>) {
+#[allow(clippy::too_many_arguments)]
+fn frame_shape(sh: &mut Shadow, (x, y, w, h): (f32, f32, f32, f32), r: f32, alpha: f32, l: Option<Look>, cut: Option<(f32, bool)>, edge: Option<Edge>, mv: Option<Move>) {
     let alpha = alpha.clamp(0.0, 1.0);
     let Some(l) = l.filter(|_| alpha > 0.01 && w > 2.0 && h > 2.0) else {
         if !sh.drawn.is_empty() { sh.surface.attach(None, 0, 0); sh.surface.commit(); sh.drawn.clear(); }
@@ -178,21 +213,58 @@ fn frame_shape(sh: &mut Shadow, (x, y, w, h): (f32, f32, f32, f32), r: f32, alph
     // (a quarter of the size, stretched: a shadow is soft; a hard one as it is)
     let k = if l.hard { 1.0 } else { 4.0 };
     let (bw, bh) = ((((w + 2.0 * p) / k).ceil() as u32).max(1), (((h + 2.0 * p) / k).ceil() as u32).max(1));
-    let at = ((x - p + l.dx).round() as i32, (y - p + l.dy).round() as i32);
+    // (where its picture's top left is under the box at rest; and now, under a menu drawn smaller
+    // or moved: only with a viewport to stretch it by)
+    let rest = ((x - p + l.dx).round() as i32, (y - p + l.dy).round() as i32);
+    let (at, dest) = moved((rest.0 as f32, rest.1 as f32), (bw as f32 * k, bh as f32 * k), mv.filter(|_| sh.viewport.is_some()));
     if at != sh.at { sh.sub.set_position(at.0, at.1); sh.at = at; }
     let a = (alpha * 40.0).round() / 40.0;
     let key = format!("{bw} {bh} {w:.1} {h:.1} {r:.1} {a:.3} {l:?} {cut:?} {edge:?}");
-    if key == sh.drawn { return; }
+    if key == sh.drawn {
+        // (the same picture, shown another size: said on a commit of its own, taken with the menu's)
+        if dest != sh.dest { if let Some(v) = &sh.viewport { v.set_destination(dest.0, dest.1); sh.dest = dest; sh.surface.commit(); } }
+        return;
+    }
+    let at = rest;
     let Ok((buffer, canvas)) = sh.pool.create_buffer(bw as i32, bh as i32, bw as i32 * 4, smithay_client_toolkit::reexports::client::protocol::wl_shm::Format::Argb8888) else { return };
     let need = (bw * bh * 4) as usize;
     // (the line in the picture: the picture's top is at `at` in the parent)
     let cut = cut.map(|(line, below)| (line - at.1 as f32, below));
     paint_shape(&mut canvas[..need], bw, bh, k, w, h, r, p, &l, a, cut, edge);
-    if let Some(v) = &sh.viewport { v.set_destination((bw as f32 * k).round() as i32, (bh as f32 * k).round() as i32); }
+    if let Some(v) = &sh.viewport { v.set_destination(dest.0, dest.1); sh.dest = dest; }
     let _ = buffer.attach_to(&sh.surface);
     sh.surface.damage_buffer(0, 0, bw as i32, bh as i32);
     sh.surface.commit();
     sh.drawn = key;
+}
+
+#[cfg(test)]
+mod move_test {
+    use super::*;
+    /// a menu zooming in about its middle has its shadow the same part smaller about the same
+    /// middle; one sliding has it moved as far; at rest it's where it always was
+    #[test]
+    fn a_shadow_is_under_the_menu_as_drawn() {
+        // (a 400 by 300 menu, its shadow's picture 40 out all round)
+        let (at, size) = ((-40.0, -40.0), (480.0, 380.0));
+        assert_eq!(moved(at, size, None), ((-40, -40), (480, 380)));
+        assert_eq!(moved(at, size, Some(Move { sx: 1.0, sy: 1.0, dy: 0.0, cx: 200.0, cy: 150.0 })), ((-40, -40), (480, 380)));
+        // (half the size: the picture's edges half as far from the middle)
+        assert_eq!(moved(at, size, Some(Move { sx: 0.5, sy: 0.5, dy: 0.0, cx: 200.0, cy: 150.0 })), ((80, 55), (240, 190)));
+        // (40 down, as a menu sliding up into place starts)
+        assert_eq!(moved(at, size, Some(Move { sx: 1.0, sy: 1.0, dy: 40.0, cx: 200.0, cy: 150.0 })), ((-40, 0), (480, 380)));
+        // (sliding up into place, 40 down: cut at the surface's bottom edge, the shadow's box from
+        // 40 to 300 there, not from 40 to 340)
+        let m = clipped(Move { sx: 1.0, sy: 1.0, dy: 40.0, cx: 200.0, cy: 150.0 }, (0.0, 300.0), 300.0);
+        let (top, bot) = (m.cy + (0.0 - m.cy) * m.sy + m.dy, m.cy + (300.0 - m.cy) * m.sy + m.dy);
+        assert!((top - 40.0).abs() < 0.01 && (bot - 300.0).abs() < 0.01, "{top} {bot}");
+        // (a zoom stays inside its surface: left as it is)
+        let z = Move { sx: 0.94, sy: 0.94, dy: 0.0, cx: 200.0, cy: 150.0 };
+        let c = clipped(z, (0.0, 300.0), 300.0);
+        assert!((c.sy - z.sy).abs() < 1e-4 && c.dy.abs() < 0.01);
+        // (unfolding from a line: never nothing)
+        assert_eq!(moved(at, size, Some(Move { sx: 0.96, sy: 0.0, dy: 0.0, cx: 200.0, cy: 150.0 })).1 .1, 1);
+    }
 }
 
 #[cfg(test)]

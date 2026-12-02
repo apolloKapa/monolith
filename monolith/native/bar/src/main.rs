@@ -484,10 +484,14 @@ impl Panel {
     /// box it's drawn as (`rect`, logical, in the surface; None: all of it), as solid as `alpha`.
     /// Drawn again only when the box, its look or how solid it is changed
     fn shadow_frame(&mut self, rect: Option<(f32, f32, f32, f32)>, alpha: f32, colors: &palette::Colors) {
-        let Some(sh) = &mut self.shadow else { return };
+        // (on its way in or out the menu is drawn smaller or moved, about the middle of its
+        // surface: its shadow with it. It stood at the full size before, round a smaller menu)
+        let (sx, sy, dy) = draw::anim_box(self.anim, self.progress(0.0, 0.0), 1.0);
         let (x, y, w, h) = rect.unwrap_or((0.0, 0.0, self.size.0 as f32, self.size.1 as f32));
+        let mv = ((sx, sy, dy) != (1.0, 1.0, 0.0)).then(|| shadow::clipped(shadow::Move { sx, sy, dy, cx: self.size.0 as f32 / 2.0, cy: self.size.1 as f32 / 2.0 }, (y, h), self.size.1 as f32));
+        let Some(sh) = &mut self.shadow else { return };
         let r = draw::corner_now(self.blur_r as f32, w, h);
-        shadow::frame(sh, (x, y, w, h), r, alpha, shadow::look_in(colors));
+        shadow::frame_moved(sh, (x, y, w, h), r, alpha, shadow::look_in(colors), mv);
     }
 }
 
@@ -3676,7 +3680,7 @@ impl App {
         if let Ok(r) = Region::new(&self.compositor) { surface.set_input_region(Some(r.wl_region())); }
         let viewport = self.viewporter.get().ok().map(|v| v.get_viewport(&surface, &self.qh, ()));
         let pool = SlotPool::new(64 * 1024, &self.shm).ok()?;
-        Some(shadow::Shadow { sub, surface, viewport, pool, drawn: String::new(), at: (i32::MIN, 0) })
+        Some(shadow::Shadow { sub, surface, viewport, pool, drawn: String::new(), at: (i32::MIN, 0), dest: (0, 0) })
     }
 
     /// a panel and the cover under it (see Panel)
@@ -5070,11 +5074,16 @@ impl App {
         let s = n.p.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, h);
-        // (cards still moving, or the surface taller than it needs to be now: a frame more)
-        let settle = notelist::moving() || n.glide.moving() || notelist::height(&mut self.painter, &hs) != n.p.size.1;
+        // (cards still moving, the card still easing to its height, or the surface taller than it
+        // needs to be now: a frame more. Without the card's own easing here, a list that had
+        // grown stopped a few pixels short, its surface and shadow already at the full height)
+        let settle = busy || notelist::moving() || n.glide.moving() || notelist::height(&mut self.painter, &hs) != n.p.size.1;
         if n.p.more || n.p.closing.is_some() || progress < 1.0 || settle { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         let s = &s.clone();
-        n.p.shadow_frame(None, n.p.beside_alpha(), &self.painter.colors);
+        // (its shadow under its card as tall as it's drawn: easing to a shorter list the surface
+        // stays as tall as it was for a moment, and the shadow stood out under the card)
+        let card = (n.shown.0 < n.p.size.1 as f32 - 0.5).then(|| (0.0, n.shown.1, n.p.size.0 as f32, n.shown.0));
+        n.p.shadow_frame(card, n.p.beside_alpha(), &self.painter.colors);
         if buffer.attach_to(s).is_ok() { n.p.layer.commit(); }
     }
 
