@@ -2741,6 +2741,7 @@ impl App {
             _ => ((sw - cap.0 as f64) / 2.0, sh - cap.1 as f64 - room as f64, cap.0 as f64, cap.1 as f64),
         };
         let covered = spec.show == "dodge" && self.niri.overlaps(&name, cx, cy, cw_, ch_);
+        let _glass = { let o = self.bars[i].output.clone(); self.glass_for(&o, Some((cx.round() as i32, cy.round() as i32)), cw_ as f32) };
         let empty_ws = self.niri.workspaces.iter().find(|w| w.output.as_deref() == Some(name.as_str()) && w.active).is_some_and(|w| !w.has_windows);
         let base = ed.on || spec.exclusive || match spec.show.as_str() { "always" => true, "empty" => empty_ws, "dodge" => !covered, _ => false };
         let anchor = match spec.edge.as_str() { "top" => Anchor::TOP, "left" => Anchor::LEFT, "right" => Anchor::RIGHT, _ => Anchor::BOTTOM };
@@ -2797,7 +2798,7 @@ impl App {
         }
         if size != dk.size { dk.size = size; dk.cap = cap; dk.configured = false; dk.layer.set_size(size.0, size.1); dk.layer.commit(); return; }
         if !dk.configured { return; }
-        let key = format!("{apps:?}|{spec:?}|{ed:?}|{zoom:?}|{k}|{away}|{:?}|{}", self.task_hover, self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default());
+        let key = format!("{apps:?}|{spec:?}|{ed:?}|{zoom:?}|{k}|{away}|{:?}|{}|{}", self.task_hover, self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default(), finish::glass_live());
         if dk.drawn == key && dk.click.0.is_none() { return; }
         let (w, h) = (size.0 as i32 * sc, size.1 as i32 * sc);
         let (cw, ch) = if vert { (cap.1 as i32 * sc, cap.0 as i32 * sc) } else { (cap.0 as i32 * sc, cap.1 as i32 * sc) };
@@ -3396,10 +3397,14 @@ impl App {
 
     /// Liquid glass: panes drawn while the returned value is held bend the wallpaper of `output`
     /// behind them, the canvas's top left being at `at` on it (logical) and `logical_w` across
-    fn glass_for(&self, output: &wl_output::WlOutput, at: Option<(i32, i32)>, logical_w: f32) -> finish::GlassCtx {
+    fn glass_for(&self, output: &wl_output::WlOutput, at: Option<(i32, i32)>, logical_w: f32) -> finish::GlassCtx { self.glass_for_h(output, at, logical_w, 0) }
+    /// the same for a surface `logical_h` tall whose place may be kept from the bottom (y < 0: its
+    /// bottom that far up from the screen's)
+    fn glass_for_h(&self, output: &wl_output::WlOutput, at: Option<(i32, i32)>, logical_w: f32, logical_h: u32) -> finish::GlassCtx {
         if !draw::look().liquid { return finish::GlassCtx; }
-        let Some(at) = at else { return finish::GlassCtx };
+        let Some(mut at) = at else { return finish::GlassCtx };
         let Some(b) = self.bars.iter().find(|b| &b.output == output) else { return finish::GlassCtx };
+        if at.1 < 0 { at.1 = b.wall.size.1 as i32 + at.1 - logical_h as i32; }
         finish::glass_ctx(&b.name, wall::path_for(&b.name), b.wall.size, at, logical_w)
     }
 
@@ -4101,6 +4106,7 @@ impl App {
         let _prof = prof::Span::new("draw_sound");
         // (at most one frame at a time: asked again before it's shown, it's drawn once it is)
         if let Some(s) = self.sound.as_ref().filter(|h| h.p.configured).map(|h| h.p.layer.wl_surface().clone()) { if self.hold(&s) { return; } }
+        let _glass = match self.sound.as_ref() { Some(x) => self.glass_for_h(&x.p.output, self.glass_at.get(&x.p.layer.wl_surface().id()).copied(), x.p.size.0 as f32, x.p.size.1), None => finish::GlassCtx };
         let Some(n) = &mut self.sound else { return };
         if !n.p.configured { return; }
         let progress = n.p.progress(hub::OPEN_MS, hub::CLOSE_MS);
@@ -4210,6 +4216,7 @@ impl App {
         p.layer.set_exclusive_zone(-1);
         p.anim = if top { draw::Anim::Drop } else { draw::Anim::Slide };
         if top { p.layer.set_margin(gap, 0, 0, left); } else { p.layer.set_margin(0, 0, gap, left); }
+        self.glass_at.insert(p.layer.wl_surface().id(), (left, if top { gap } else { -gap }));
         p.layer.commit();
         p
     }
@@ -4231,6 +4238,7 @@ impl App {
         let _prof = prof::Span::new("draw_sys");
         // (at most one frame at a time: asked again before it's shown, it's drawn once it is)
         if let Some(s) = self.sysdrop.as_ref().filter(|h| h.p.configured).map(|h| h.p.layer.wl_surface().clone()) { if self.hold(&s) { return; } }
+        let _glass = match self.sysdrop.as_ref() { Some(x) => self.glass_for_h(&x.p.output, self.glass_at.get(&x.p.layer.wl_surface().id()).copied(), x.p.size.0 as f32, x.p.size.1), None => finish::GlassCtx };
         let Some(n) = &mut self.sysdrop else { return };
         if !n.p.configured { return; }
         let progress = n.p.progress(hub::OPEN_MS, hub::CLOSE_MS);
@@ -6856,6 +6864,7 @@ impl App {
         for w in self.widgets.drain(..) { if let Some(b) = w.blur { b.destroy(); } }
         let first = self.bars.first().map(|b| b.name.clone()).unwrap_or_default();
         let first_h = self.bars.first().map(|b| b.wall.size.1).unwrap_or(0);
+        let mut placed = Vec::new();
         for mut spec in specs {
             let screen = if spec.screen.is_empty() { first.clone() } else { spec.screen.clone() };
             let Some(b) = self.bars.iter().find(|b| b.name == screen) else { continue };
@@ -6876,12 +6885,14 @@ impl App {
             layer.set_anchor(Anchor::TOP | Anchor::LEFT);
             layer.set_exclusive_zone(-1);
             layer.set_margin(y, 0, 0, x);
+            placed.push((layer.wl_surface().id(), (x, y)));
             layer.set_size(spec.w, spec.h);
             layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             let blur = widgets::glass(&spec).then(|| self.blur.as_ref().map(|m| m.get_background_effect(layer.wl_surface(), &self.qh, ()))).flatten();
             layer.commit();
             self.widgets.push(WidgetWin { spec, output: b.output.clone(), layer, blur, pool: None, scale: b.scale, configured: false, buttons: Vec::new(), hover: None, drawn: String::new(), frame_asked: false, drawn_at: Instant::now() });
         }
+        self.glass_at.extend(placed);
         // the media playing read only while a media widget shows it (or idle waits on it)
         self.media_feed_sync(self.widgets.iter().any(|w| w.spec.kind == "media") || mini_has("top", "media"));
     }
@@ -6938,6 +6949,7 @@ impl App {
         faces::SWEEP.store(sweeps, std::sync::atomic::Ordering::Relaxed);
         let date = stats::date();
         let line = self.lyric_now();
+        let _glass = match self.widgets.get(i) { Some(w) => self.glass_for(&w.output, self.glass_at.get(&w.layer.wl_surface().id()).copied(), w.spec.w as f32), None => finish::GlassCtx };
         let Some(w) = self.widgets.get_mut(i) else { return };
         if !w.configured { return; }
         // (drawn by its own frames already (the lumen clock, the turning record): a draw between
@@ -6960,6 +6972,7 @@ impl App {
         // (the lyrics scrolling to the next line: drawn every frame until they're there)
         let lyrics = w.spec.kind == "media" && matches!(w.spec.face.as_str(), "lyrics" | "simpleLyrics");
         let scrolling = lyrics && faces::LYRIC_MOVING.load(std::sync::atomic::Ordering::Relaxed);
+        let key = format!("{key}|{}", finish::glass_live());
         if key == w.drawn && !scrolling { return; }
         let sc = w.scale;
         let (pw, ph) = (w.spec.w as i32 * sc, w.spec.h as i32 * sc);
