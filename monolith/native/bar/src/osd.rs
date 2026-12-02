@@ -84,7 +84,11 @@ pub fn watch(tx: Sender<Level>) {
     std::thread::spawn(move || {
         let mut last = read();
         loop {
-            if let Ok(mut child) = Command::new("pactl").arg("subscribe").stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
+            // (it ends when the shell does: see balance.rs)
+            let mut cmd = Command::new("pactl");
+            cmd.arg("subscribe").stdout(Stdio::piped()).stderr(Stdio::null());
+            unsafe { use std::os::unix::process::CommandExt; cmd.pre_exec(|| { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM); Ok(()) }); }
+            if let Ok(mut child) = cmd.spawn() {
                 if let Some(out) = child.stdout.take() {
                     for line in BufReader::new(out).lines() {
                         let Ok(line) = line else { break };
