@@ -1984,6 +1984,9 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     // settings too, so a change shows at once when animations are off)
     // (Cyberpunk's static crawls on the window: its background drawn again on each step, 50 ms)
     let bg_key = if crate::draw::look().chamfer && crate::draw::animations_on() { format!("{bg_key} cy {}", (crate::draw::clock_s() * 20.0) as u64) } else { bg_key };
+    // (Christmas: the snow falls through the window too: its background drawn again as it does.
+    // Kept, the flakes on it hung still while those on the cards fell)
+    let bg_key = if crate::finish::snow_on() && crate::draw::animations_on() { format!("{bg_key} snow {}", (crate::draw::clock_s() * 30.0) as u64) } else { bg_key };
     let bg_key = if crate::finish::lava_on() { format!("{bg_key} lava {} {}", crate::settings::current()["theme"]["lava"], if crate::draw::animations_on() { crate::draw::clock_s().to_bits() } else { 0 }) } else { bg_key };
     let cached = st.chrome.as_ref().is_some_and(|c| c.0 == bg_key && c.1.len() == canvas.len());
     if cached { if let Some(c) = &st.chrome { canvas.copy_from_slice(&c.1); } } else { canvas.fill(0); }
