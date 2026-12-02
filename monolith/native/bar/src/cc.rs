@@ -102,6 +102,13 @@ pub fn edged(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32,
     // left a 1 px ring the blur showed through, a light line along the window's straight edges)
     if edge.alpha() <= 0.003 { Painter::pill(pm, x * s, y * s, w * s, h * s, r * s, body); return; }
     Painter::pill(pm, x * s, y * s, w * s, h * s, r * s, edge);
+    // (the Fluid style's bubbles: the body over its outline, no hole cut (a hole is a plain rounded
+    // box: the bubble's corners would show through))
+    if crate::draw::look().blobs {
+        let opaque = Color::from_rgba(body.red(), body.green(), body.blue(), 1.0).unwrap_or(body);
+        Painter::pill(pm, (x + 1.0) * s, (y + 1.0) * s, (w - 2.0) * s, (h - 2.0) * s, (r - 1.0) * s, opaque);
+        return;
+    }
     clear(pm, (x + 1.0) * s, (y + 1.0) * s, (w - 2.0) * s, (h - 2.0) * s, (r - 1.0) * s);
     Painter::pill(pm, (x + 1.0) * s, (y + 1.0) * s, (w - 2.0) * s, (h - 2.0) * s, (r - 1.0) * s, body);
 }
@@ -205,6 +212,8 @@ fn page_in(pm: &mut PixmapMut, bg: &[u8], top: f32, s: f32, k: f32) {
 
 pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progress: f32, v: &View) -> Vec<(f32, f32, f32, f32, Hit)> {
     canvas.fill(0);
+    // (the Fluid style: its cards, tiles and buttons bubbles)
+    let _bubbly = crate::draw::bubbly();
     let (pg_k, pg_moving) = page_k(v);
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
     let pm = &mut pm;
@@ -371,9 +380,15 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     // bubble grows a little, goes from round to a squircle in the accent as it goes on; the dot
     // by it stretches)
     let tint = |c: Color, ink: Color, k: f32| lerp(c, Color::from_rgba(ink.red(), ink.green(), ink.blue(), 1.0).unwrap_or(ink), k);
+    // (the Fluid style: the rows staggered, each a little further left, as its concept; the tiles a
+    // touch narrower to make the room)
+    let fluid = crate::draw::look().blobs;
+    let full_w = tile_w;
+    let tile_w = if fluid { full_w * 0.92 } else { full_w };
     for (i, (ic, title, status, on)) in tiles.iter().enumerate() {
         let (c, r) = (i % 3, i / 3);
-        let (x, y) = (PAD + c as f32 * (tile_w + 8.0), by + r as f32 * (TILE_H + 8.0));
+        let lean = if fluid { [0.08, 0.04, 0.0][r.min(2)] * full_w } else { 0.0 };
+        let (x, y) = (PAD + c as f32 * (full_w + 8.0) + lean, by + r as f32 * (TILE_H + 8.0));
         let hov = v.hover == Some(Hit::Tile(i));
         let down = v.pressed == Some(Hit::Tile(i));
         let hk = mo.to(id("tileh", i), hov as u8 as f32, 150.0, OUT_CUBIC);

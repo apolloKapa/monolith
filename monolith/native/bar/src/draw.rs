@@ -336,6 +336,12 @@ impl Painter {
     pub fn pill(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color) {
         let _part = crate::prof::Part::new(&crate::prof::PILL_NS);
         if !(w > 0.0 && h > 0.0) || col.alpha() <= 0.0 { return; }
+        // (the Fluid style's bubbles: cards, tiles and buttons on a menu's page, not its own box (at
+        // the canvas's edge), nor lines, tracks and dots (under 36 px across))
+        if BUBBLY.with(|b| b.get()) && w >= 36.0 && h >= 36.0 && r > 2.0 && w.max(h) < 6.0 * w.min(h) {
+            let (cw, ch) = (pm.width() as f32, pm.height() as f32);
+            if x > 4.0 && y > 4.0 && x + w < cw - 4.0 && y + h < ch - 4.0 { bubble(pm, x, y, w, h, r, col); return; }
+        }
         // (the look's own corners: rounder or less with Roundness and the style, square, or cut)
         let lk = look();
         let r = corner(r.max(0.0).min(w / 2.0).min(h / 2.0), w, h, &lk);
@@ -537,6 +543,69 @@ fn box_sdf(px: f32, py: f32, mx: f32, my: f32, hx: f32, hy: f32, r: f32, chamfer
 /// the menus' drifting lights are on (the style has them, animations on): menus are drawn again
 /// a few times a second for them, and fade nothing over that
 pub fn blobs_on() -> bool { look().blobs && animations_on() }
+
+thread_local! { static BUBBLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+/// while it's held, boxes drawn are bubbles (the Fluid style's cards, tiles and buttons: Painter::pill)
+pub struct Bubbly(bool);
+impl Drop for Bubbly { fn drop(&mut self) { BUBBLY.with(|b| b.set(self.0)); } }
+/// the Fluid style's bubbles on for what's drawn until the returned value goes (a menu's page)
+pub fn bubbly() -> Bubbly { let was = BUBBLY.with(|b| b.replace(look().blobs)); Bubbly(was) }
+
+/// a soft bubble filling the box (px): a rounded shape whose edge swells and dips a little, its own
+/// for where it sits, slowly wobbling (`clock_s`)
+fn bubble(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color) {
+    let (hx, hy) = (w / 2.0, h / 2.0);
+    let (mx, my) = (x + hx, y + hy);
+    // (its own wobble, from where its middle is: the same box keeps its shape, held or not)
+    let seed = ((mx / 48.0).floor() * 12.9898 + (my / 48.0).floor() * 78.233).sin() * 43758.547;
+    let ph = |k: f32| (seed * k).fract() * std::f32::consts::TAU;
+    let t = if animations_on() { clock_s() } else { 0.0 };
+    // (round a box with corners as round as its short side allows, then each point pushed out or in
+    // along its edge's normal by a few px of slow ripple: the same depth on a wide card as a tile)
+    let rr = (hx.min(hy) * 0.92).min(r * 1.7);
+    let amp = (hx.min(hy) * 0.11).min(9.0 * (w.min(h) / 100.0).max(0.6));
+    let (sx, sy) = ((w - 2.0 * rr).max(0.0), (h - 2.0 * rr).max(0.0));
+    let per = 2.0 * (sx + sy) + std::f32::consts::TAU * rr;
+    let steps = ((per / 3.0) as usize).clamp(48, 400);
+    let mut pb = tiny_skia::PathBuilder::new();
+    let half_pi = std::f32::consts::FRAC_PI_2;
+    for i in 0..steps {
+        let u = i as f32 / steps as f32;
+        let mut d = u * per;
+        // (walk the outline: top edge, top-right corner, right edge… each with its outward normal)
+        let segs = [(sx, 0.0f32), (rr * half_pi, 1.0), (sy, 0.0), (rr * half_pi, 1.0), (sx, 0.0), (rr * half_pi, 1.0), (sy, 0.0), (rr * half_pi, 1.0)];
+        let (mut px, mut py, mut nx, mut ny) = (0.0, 0.0, 0.0, -1.0);
+        for (k, (len, arc)) in segs.iter().enumerate() {
+            if d <= *len || k == 7 {
+                let f = if *len > 0.0 { (d / len).min(1.0) } else { 0.0 };
+                let (l, t, r_, b) = (x + rr, y + rr, x + w - rr, y + h - rr);
+                if *arc == 0.0 {
+                    (px, py, nx, ny) = match k { 0 => (l + f * sx, y, 0.0, -1.0), 2 => (x + w, t + f * sy, 1.0, 0.0), 4 => (r_ - f * sx, y + h, 0.0, 1.0), _ => (x, b - f * sy, -1.0, 0.0) };
+                } else {
+                    let (cx, cy, a0) = match k { 1 => (r_, t, -half_pi), 3 => (r_, b, 0.0), 5 => (l, b, half_pi), _ => (l, t, std::f32::consts::PI) };
+                    let a = a0 + f * half_pi;
+                    (nx, ny) = (a.cos(), a.sin());
+                    (px, py) = (cx + nx * rr, cy + ny * rr);
+                }
+                break;
+            }
+            d -= len;
+        }
+        let th = u * std::f32::consts::TAU;
+        let k = 0.55 * (2.0 * th + ph(1.3) + t * 0.45).sin() + 0.3 * (3.0 * th + ph(2.7) - t * 0.33).sin() + 0.15 * (5.0 * th + ph(4.1) + t * 0.6).sin();
+        // (inward more than out: the bubble stays inside its box)
+        let off = amp * (k - 1.0) * 0.5;
+        let (qx, qy) = (px + nx * off, py + ny * off);
+        if i == 0 { pb.move_to(qx, qy); } else { pb.line_to(qx, qy); }
+    }
+    pb.close();
+    if let Some(path) = pb.finish() {
+        let mut paint = tiny_skia::Paint::default();
+        paint.set_color(col);
+        paint.anti_alias = true;
+        pm.fill_path(&path, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
+    }
+}
 /// seconds since the shell started: the drifting lights' clock (the same in every menu)
 pub fn clock_s() -> f32 { static T: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new(); T.get_or_init(std::time::Instant::now).elapsed().as_secs_f32() }
 
