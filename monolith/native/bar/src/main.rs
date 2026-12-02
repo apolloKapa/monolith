@@ -771,6 +771,10 @@ impl Drop for EdgeSensor {
 
 /// the screens dimmed a little before the lock (Settings → Lock & idle → Dim first; the shell's
 /// status/Dim.qml): a black pixel stretched over each screen, its opacity gliding
+/// a strip of the Frame style's border round a screen (Bar → Style → Frame): down the left or right
+/// side (with the inside corners there) or along the bottom, keeping windows clear of it
+struct FramePart { screen: String, side: u8, layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32), configured: bool, drawn: String }
+
 struct DimSurf { layer: LayerSurface, viewport: Option<WpViewport>, pool: SlotPool, size: (u32, u32), configured: bool }
 
 /// what being idle does (Settings → Power: idle.*)
@@ -894,6 +898,7 @@ struct App {
     refresh_wait: bool,
     /// the dimming (Dim first): its surfaces, and where it's going (dimmed or not), since when, from
     /// how dark; whether music was playing when idle was last set up (Not while playing)
+    frame_parts: Vec<FramePart>,
     dim: Vec<DimSurf>, dim_to: Option<(bool, Instant, f32)>, idle_playing: bool,
     /// a media widget or mini bar shows what's playing (media_feed_sync)
     media_shown: bool,
@@ -1301,6 +1306,7 @@ fn main() {
         pace: Default::default(),
         in_frame: false,
         refresh_wait: false,
+        frame_parts: Vec::new(),
         dim: Vec::new(), dim_to: None, idle_playing: false, media_shown: false, warn_over: Default::default(), warn_told: Default::default(), sail: None, edge_sensors: Vec::new(), ptr_on: None, hover_menu: None,
         held: Vec::new(), popup_on: None,
         frame_seen: Default::default(),
@@ -2464,6 +2470,134 @@ impl App {
 
     /// the settings read again: the bar's mode switched (the taskbar's surface set up the other
     /// way), or its settings changed
+    /// the Frame style's border round each screen with the bar: made when it's the style, gone when not
+    fn frame_sync(&mut self) {
+        let spec = self.island.clone();
+        let want: Vec<String> = match &spec {
+            Some(sp) if sp.style == "frame" => self.bars.iter().filter(|b| !sp.hidden.contains(&b.name)).map(|b| b.name.clone()).collect(),
+            _ => Vec::new(),
+        };
+        let v = prefs::load();
+        let fw = v["bar"]["frameWidth"].as_f64().unwrap_or(8.0).clamp(2.0, 40.0) as u32;
+        let fr = v["bar"]["frameRadius"].as_f64().unwrap_or(20.0).clamp(0.0, 60.0) as u32;
+        self.frame_parts.retain(|f| want.contains(&f.screen));
+        // (a new width or corners: made again, their exclusive zones change)
+        let key = |side: u8| format!("{fw} {fr} {side}");
+        self.frame_parts.retain(|f| f.drawn.is_empty() || f.drawn.starts_with(&key(f.side)));
+        for name in want {
+            let Some(b) = self.bars.iter().find(|b| b.name == name) else { continue };
+            let output = b.output.clone();
+            for side in 0u8..3 {
+                if self.frame_parts.iter().any(|f| f.screen == name && f.side == side) { continue; }
+                let s_ = self.compositor.create_surface(&self.qh);
+                let layer = self.layer_shell.create_layer_surface(&self.qh, s_, Layer::Top, Some("monolith-native-frame"), Some(&output));
+                match side {
+                    0 => { layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT); layer.set_size(fw + fr, 0); }
+                    1 => { layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::RIGHT); layer.set_size(fw + fr, 0); }
+                    _ => { layer.set_anchor(Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT); layer.set_size(0, fw); }
+                }
+                layer.set_exclusive_zone(fw as i32);
+                layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+                // (clicks go through: it's a frame, not a control)
+                if let Ok(r) = Region::new(&self.compositor) { layer.wl_surface().set_input_region(Some(r.wl_region())); }
+                layer.commit();
+                self.frame_parts.push(FramePart { screen: name.clone(), side, layer, pool: None, size: (0, 0), configured: false, drawn: String::new() });
+            }
+        }
+        self.draw_frame();
+    }
+
+    /// the frame's strips drawn: the bar's colour, the inside corners rounded (the sides' strips carry
+    /// them, top and bottom), an outline along the inside edge if asked
+    fn draw_frame(&mut self) {
+        if self.frame_parts.is_empty() { return; }
+        let Some(spec) = self.island.clone() else { return };
+        let v = prefs::load();
+        let b = &v["bar"];
+        let fw = b["frameWidth"].as_f64().unwrap_or(8.0).clamp(2.0, 40.0) as f32;
+        let fr = b["frameRadius"].as_f64().unwrap_or(20.0).clamp(0.0, 60.0) as f32;
+        let ow = b["frameOutlineWidth"].as_f64().unwrap_or(2.0).clamp(1.0, 8.0) as f32;
+        let colors = &self.painter.colors;
+        let frame = colors.frame();
+        let fill = tiny_skia::Color::from_rgba(frame.red(), frame.green(), frame.blue(), (spec.opacity).clamp(0.0, 1.0)).unwrap_or(frame);
+        let (sow, soc) = draw::outline(colors.text, colors.accent);
+        let line = match b["frameOutline"].as_str().unwrap_or("style") {
+            "off" => None,
+            "accent" => Some(colors.accent),
+            "text" => Some(colors.text),
+            "subtle" => Some(colors.hair),
+            _ => (sow > 0.0).then_some(soc),
+        };
+        // (niri starts the side strips under the bar, past its room kept from windows: the inside starts at their top)
+        let top_h = 0.0f32;
+        for i in 0..self.frame_parts.len() {
+            let f = &self.frame_parts[i];
+            if !f.configured || f.size.0 == 0 || f.size.1 == 0 { continue; }
+            let scale = self.bars.iter().find(|bb| bb.name == f.screen).map_or(1, |bb| bb.scale);
+            let key = format!("{fw} {fr} {} {:?} {:?} {ow} {} {:?}", f.side, fill, line, top_h, f.size);
+            if f.drawn == key { continue; }
+            let (lw, lh) = f.size;
+            let (w, h) = ((lw as i32) * scale, (lh as i32) * scale);
+            let sc = scale as f32;
+            let f = &mut self.frame_parts[i];
+            if f.pool.is_none() { f.pool = SlotPool::new((w * h * 4) as usize + 4096, &self.shm).ok(); }
+            let Some(pool) = &mut f.pool else { continue };
+            let Ok((buffer, canvas)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { continue };
+            canvas.fill(0);
+            if let Some(mut pm) = tiny_skia::PixmapMut::from_bytes(canvas, w as u32, h as u32) {
+                // the frame here: all of the strip but what's inside the screen's rounded inner box
+                let (wf, hf) = (w as f32, h as f32);
+                let mut pb = tiny_skia::PathBuilder::new();
+                pb.push_rect(tiny_skia::Rect::from_xywh(0.0, 0.0, wf, hf).unwrap_or(tiny_skia::Rect::from_xywh(0.0, 0.0, 1.0, 1.0).unwrap()));
+                // (the inner box, in this strip's coordinates: its edge fw in from the screen's)
+                let (ix, iy, iw, ih) = match f.side {
+                    0 => (fw * sc, top_h * sc, wf * 4.0, hf - top_h * sc - fw * sc),
+                    1 => (-wf * 3.0, top_h * sc, wf * 4.0 - fw * sc, hf - top_h * sc - fw * sc),
+                    _ => (-1.0, -hf * 4.0, wf + 2.0, hf * 4.0),
+                };
+                if iw > 0.0 && ih > 0.0 {
+                    if let Some(rr) = tiny_skia::Rect::from_xywh(ix, iy, iw, ih) {
+                        let r = (fr * sc).min(iw / 2.0).min(ih / 2.0);
+                        let (x0, y0, x1, y1) = (rr.left(), rr.top(), rr.right(), rr.bottom());
+                        let k = 0.5523 * r;
+                        pb.move_to(x0 + r, y0); pb.line_to(x1 - r, y0); pb.cubic_to(x1 - r + k, y0, x1, y0 + r - k, x1, y0 + r);
+                        pb.line_to(x1, y1 - r); pb.cubic_to(x1, y1 - r + k, x1 - r + k, y1, x1 - r, y1);
+                        pb.line_to(x0 + r, y1); pb.cubic_to(x0 + r - k, y1, x0, y1 - r + k, x0, y1 - r);
+                        pb.line_to(x0, y0 + r); pb.cubic_to(x0, y0 + r - k, x0 + r - k, y0, x0 + r, y0); pb.close();
+                        if let Some(path) = pb.finish() {
+                            let mut paint = tiny_skia::Paint::default();
+                            paint.set_color(fill); paint.anti_alias = true;
+                            pm.fill_path(&path, &paint, tiny_skia::FillRule::EvenOdd, tiny_skia::Transform::identity(), None);
+                            // the outline along the inside edge
+                            if let Some(lc) = line {
+                                let mut ib = tiny_skia::PathBuilder::new();
+                                let r2 = r;
+                                ib.move_to(x0 + r2, y0); ib.line_to(x1 - r2, y0); ib.cubic_to(x1 - r2 + k, y0, x1, y0 + r2 - k, x1, y0 + r2);
+                                ib.line_to(x1, y1 - r2); ib.cubic_to(x1, y1 - r2 + k, x1 - r2 + k, y1, x1 - r2, y1);
+                                ib.line_to(x0 + r2, y1); ib.cubic_to(x0 + r2 - k, y1, x0, y1 - r2 + k, x0, y1 - r2);
+                                ib.line_to(x0, y0 + r2); ib.cubic_to(x0, y0 + r2 - k, x0 + r2 - k, y0, x0 + r2, y0); ib.close();
+                                if let Some(ip) = ib.finish() {
+                                    let mut lp = tiny_skia::Paint::default();
+                                    lp.set_color(lc); lp.anti_alias = true;
+                                    pm.stroke_path(&ip, &lp, &tiny_skia::Stroke { width: ow * sc, ..Default::default() }, tiny_skia::Transform::identity(), None);
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // (the bottom strip: all fill, its outline along its top)
+                    draw::Painter::pill_plain(&mut pm, 0.0, 0.0, wf, hf, 0.0, fill);
+                    if let Some(lc) = line { draw::Painter::pill_plain(&mut pm, 0.0, 0.0, wf, ow * sc, 0.0, lc); }
+                }
+            }
+            let srf = f.layer.wl_surface();
+            srf.set_buffer_scale(scale);
+            srf.damage_buffer(0, 0, w, h);
+            if buffer.attach_to(srf).is_ok() { f.layer.commit(); }
+            f.drawn = key;
+        }
+    }
+
     fn island_settings(&mut self) {
         // (Quick access's settings, and its strips as they say: the bar's edge may have moved too)
         let qs = quick::Spec::load();
@@ -2508,6 +2642,8 @@ impl App {
             }
         }
         self.island = want;
+        // (the Frame style's border round the screen, as it says)
+        self.frame_sync();
     }
 
     fn island_data(&self, output_name: &str) -> island::Data {
@@ -4379,6 +4515,8 @@ impl App {
     /// every second: helpers reaped, the services helper kept, screen time, updates, the playlist
     fn services_tick(&mut self) {
         self.ticks += 1;
+        // (the Frame style's border: its screens there once the bars are (at the start they weren't yet))
+        if self.island.as_ref().is_some_and(|s| s.style == "frame") && self.frame_parts.len() < 3 * self.bars.iter().filter(|b| self.island.as_ref().is_some_and(|s| !s.hidden.contains(&b.name))).count() { self.frame_sync(); }
         // (the fonts let go when nothing new's been written for a while)
         self.painter.rest();
         // (blur behind panels only while something shows through them: see blur_wanted)
@@ -9281,6 +9419,7 @@ impl LayerShellHandler for App {
             return;
         }
         if let Some(d) = self.dim.iter_mut().find(|d| &d.layer == layer) { d.size = c.new_size; d.configured = true; self.dim_tick(); return; }
+        if let Some(f) = self.frame_parts.iter_mut().find(|f| &f.layer == layer) { f.size = c.new_size; f.configured = true; f.drawn.clear(); self.draw_frame(); return; }
         if let Some(we) = &mut self.widedit {
             if let Some(sf) = we.surfs.iter_mut().find(|sf| &sf.layer == layer) { sf.size = c.new_size; sf.configured = true; sf.dirty = true; self.draw_widedit(); return; }
         }
@@ -9693,12 +9832,13 @@ impl PointerHandler for App {
                         // (its own menu's icon: the menu just closes)
                         let own = match hit {
                             desk::Hit::Notes => self.notelist.as_ref().is_some_and(|n| n.p.closing.is_none()),
-                            desk::Hit::Stats => self.sysdrop.as_ref().is_some_and(|n| n.p.closing.is_none()),
+                            desk::Hit::Stats => self.sysdrop.as_ref().is_some_and(|n| n.p.closing.is_none()) && settings::get("sysmon.dropdown").as_bool() != Some(false),
                             desk::Hit::Sound => self.sound.as_ref().is_some_and(|n| n.p.closing.is_none()),
                             desk::Hit::Power => hub_tab.is_some(),
                             _ => false,
                         };
-                        let want_tab = match hit { desk::Hit::Clock => Some(4), desk::Hit::Net => Some(5), desk::Hit::Media => Some(6), desk::Hit::Gaming => Some(3), _ => None };
+                        let stats_page = settings::get("sysmon.dropdown").as_bool() == Some(false);
+                        let want_tab = match hit { desk::Hit::Clock => Some(4), desk::Hit::Net => Some(5), desk::Hit::Media => Some(6), desk::Hit::Gaming => Some(3), desk::Hit::Stats if stats_page => Some(2), _ => None };
                         if own || (hub_tab.is_some() && hub_tab == want_tab) { self.close_menus(); continue; }
                         // (the control center open, another of its pages asked for: it turns to it)
                         if let (Some(_), Some(t)) = (hub_tab, want_tab) { self.hub_tab(t); self.draw_hub(); continue; }
@@ -9849,7 +9989,13 @@ impl PointerHandler for App {
                             Some((b.wall.size.0 as f64 - b.width as f64) / 2.0 + (a + z) / 2.0)
                         });
                         if let (Some((desk::Hit::Notes, out)), Some(bx)) = (&found, mod_x(desk::Hit::Notes)) { let out = out.clone(); self.toggle_notes(&out, bx); continue; }
-                        if let (Some((desk::Hit::Stats, out)), Some(bx)) = (&found, mod_x(desk::Hit::Stats)) { let out = out.clone(); self.toggle_sys(&out, bx); continue; }
+                        // (System monitor → Clicking the bar's stats: the drop-down, or the control center's Monitor tab)
+                        if let (Some((desk::Hit::Stats, out)), Some(bx)) = (&found, mod_x(desk::Hit::Stats)) {
+                            let out = out.clone();
+                            if settings::get("sysmon.dropdown").as_bool() == Some(false) { if self.hub.as_ref().is_none_or(|h| h.p.closing.is_some()) { self.toggle_hub(&out); } self.hub_tab(2); }
+                            else { self.toggle_sys(&out, bx); }
+                            continue;
+                        }
                         if let (Some((desk::Hit::Sound, out)), Some(bx)) = (&found, mod_x(desk::Hit::Sound)) { let out = out.clone(); self.toggle_sound(&out, bx); continue; }
                         match found {
                             Some((desk::Hit::Workspace(wid), _)) => if hypr::here() { hypr::focus_workspace(wid) } else { niri::focus_workspace(wid) },
