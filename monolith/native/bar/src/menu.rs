@@ -1,5 +1,7 @@
 //! A tray app's menu, as a panel under the bar: its entries (dimmed when they can't be picked,
 //! a check for the ones that toggle, a submenu's entries indented), lines between groups.
+//! And the desktop's own (a right click on the wallpaper): its quick switches as a row of tiles,
+//! an icon and a word each, over the places it opens, each with its icon.
 
 use tiny_skia::PixmapMut;
 
@@ -49,4 +51,94 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         for b in pm.data_mut().iter_mut() { *b = (*b as u32 * k / 255) as u8; }
     }
     rows
+}
+
+// ── the desktop's menu ──
+
+pub const NIGHT: i32 = 4;
+pub const AWAKE: i32 = 5;
+pub const LOCK: i32 = 8;
+pub const RESTART: i32 = 9;
+const TILE: f32 = 60.0;
+const TILE_GAP: f32 = 6.0;
+const DESK_ROW: f32 = 36.0;
+
+/// an entry that's a tile in the top row: its icon and its word
+fn tile(id: i32) -> Option<(&'static str, &'static str)> {
+    Some(match id { NIGHT => ("nightlight", "Night"), AWAKE => ("coffee", "Awake"), LOCK => ("lock", "Lock"), RESTART => ("restart_alt", "Restart"), _ => return None })
+}
+/// a row's icon
+fn row_icon(id: i32) -> &'static str {
+    match id { 1 => "wallpaper", 3 => "widgets", 10 => "desktop_windows", 6 => "palette", 7 => "settings", _ => "chevron_right" }
+}
+
+pub fn desk_height(entries: &[Entry]) -> u32 {
+    let tiles = entries.iter().any(|e| tile(e.id).is_some());
+    let rows: f32 = entries.iter().filter(|e| tile(e.id).is_none()).map(|e| if e.separator { SEP } else { DESK_ROW }).sum();
+    (PAD * 2.0 + if tiles { TILE } else { 0.0 } + rows).ceil() as u32
+}
+
+/// the desktop's menu at `progress`; each tile's and row's box (logical) and its entry
+pub fn paint_desk(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progress: f32, entries: &[Entry], hover: Option<usize>) -> Vec<(f32, f32, f32, f32, usize)> {
+    canvas.fill(0);
+    let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
+    let (wf, hf) = (w as f32, h as f32);
+    let lw = wf / s;
+    Painter::pill(&mut pm, 0.0, 0.0, wf, hf, 18.0 * s, crate::draw::rim(p.colors.edge, p.colors.panel));
+    Painter::pill(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, 17.0 * s, p.colors.panel);
+    let (text, dim, accent) = (p.colors.text, p.colors.dim, p.colors.accent);
+    let tint = |c: tiny_skia::Color, a: f32| { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x };
+    let mut rows = Vec::new();
+    // the tiles: side by side, the same width each; one that's on is lit in the accent
+    let tiles: Vec<usize> = (0..entries.len()).filter(|i| tile(entries[*i].id).is_some()).collect();
+    let mut y = PAD;
+    if !tiles.is_empty() {
+        let tw = (lw - 2.0 * PAD - TILE_GAP * (tiles.len() - 1) as f32) / tiles.len() as f32;
+        for (k, i) in tiles.iter().enumerate() {
+            let e = &entries[*i];
+            let Some((icon, word)) = tile(e.id) else { continue };
+            let x = PAD + k as f32 * (tw + TILE_GAP);
+            let (on, hov) = (e.toggle == Some(true), hover == Some(*i));
+            let body = if on { tint(accent, if hov { 0.30 } else { 0.22 }) } else if hov { p.colors.soft } else { p.colors.softer };
+            Painter::pill(&mut pm, x * s, y * s, tw * s, TILE * s, 12.0 * s, body);
+            crate::cc::glyph_f(p, &mut pm, icon, x + tw / 2.0, y + 23.0, 21.0, if on { accent } else { text }, s, on);
+            let px = 10.5 * s;
+            let ww = p.width_k(word, px, 5);
+            p.text_k(&mut pm, word, (x + tw / 2.0) * s - ww / 2.0, (y + 45.0) * s, px, if on { text } else { dim }, 5);
+            rows.push((x, y, tw, TILE, *i));
+        }
+        y += TILE;
+    }
+    for (i, e) in entries.iter().enumerate() {
+        if tile(e.id).is_some() { continue; }
+        if e.separator {
+            Painter::pill(&mut pm, 14.0 * s, (y + SEP / 2.0 - 0.5) * s, wf - 28.0 * s, 1.0 * s, 0.5 * s, p.colors.soft);
+            y += SEP;
+            continue;
+        }
+        let hov = hover == Some(i);
+        if hov { Painter::pill(&mut pm, 6.0 * s, y * s, wf - 12.0 * s, DESK_ROW * s, 11.0 * s, p.colors.softer); }
+        crate::cc::glyph(p, &mut pm, row_icon(e.id), 26.0, y + DESK_ROW / 2.0, 19.0, if hov { accent } else { dim }, s);
+        p.text(&mut pm, &e.label, 48.0 * s, (y + DESK_ROW / 2.0) * s, 13.5 * s, text, false);
+        rows.push((6.0, y, lw - 12.0, DESK_ROW, i));
+        y += DESK_ROW;
+    }
+    if progress < 0.999 {
+        let k = (progress.clamp(0.0, 1.0) * 255.0) as u32;
+        for b in pm.data_mut().iter_mut() { *b = (*b as u32 * k / 255) as u8; }
+    }
+    rows
+}
+
+#[cfg(test)]
+mod desk_test {
+    use super::*;
+    /// the desktop's menu is as tall as its tiles and its rows, whatever order they're listed in
+    #[test]
+    fn the_desktop_menu_fits_its_tiles_and_rows() {
+        let e = |id: i32, sep: bool| Entry { id, label: String::new(), enabled: !sep, separator: sep, toggle: None, depth: 0 };
+        let all = [e(NIGHT, false), e(AWAKE, false), e(LOCK, false), e(RESTART, false), e(0, true), e(1, false), e(3, false), e(0, true), e(10, false), e(6, false), e(7, false)];
+        assert_eq!(desk_height(&all), (PAD * 2.0 + TILE + 2.0 * SEP + 5.0 * DESK_ROW).ceil() as u32);
+        assert_eq!(desk_height(&all[5..7]), (PAD * 2.0 + 2.0 * DESK_ROW).ceil() as u32);
+    }
 }

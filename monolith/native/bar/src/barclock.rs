@@ -39,7 +39,7 @@ struct Time { hh: String, hh2: String, mm: String, ss: String, ap: &'static str,
 /// the clock module's inside, from `x` (drawn when `pm` is given); its width. `room`: the bar's
 /// height less 14; `date`: the weekday's name and "28 Nov"
 #[allow(clippy::too_many_arguments)]
-pub fn draw(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, mid: f32, s: f32, room: f32, o: &Opts, hms: (u32, u32, u32), date: (&str, &str)) -> f32 {
+pub fn draw(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, mid: f32, s: f32, room: f32, o: &Opts, hms: (u32, u32, u32), date: (&str, &str), bar: Option<usize>) -> f32 {
     let (text, sub, accent) = (p.colors.text, p.colors.dim, p.colors.accent);
     let hr = if o.h12 { if hms.0 % 12 == 0 { 12 } else { hms.0 % 12 } } else { hms.0 };
     let t = Time { hh: if o.h12 { hr.to_string() } else { format!("{hr:02}") }, hh2: format!("{hr:02}"), mm: format!("{:02}", hms.1), ss: format!("{:02}", hms.2), ap: if hms.0 < 12 { "AM" } else { "PM" }, h: hms.0, m: hms.1, sec: hms.2 };
@@ -49,9 +49,9 @@ pub fn draw(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, mid: f32, s
     cx += match o.theme.as_str() {
         "pill" => pills(p, pm.as_deref_mut(), cx, mid, s, room, o, &t),
         "segment" => segments(p, pm.as_deref_mut(), cx, mid, s, room, o, &t),
-        "flip" => flips(p, pm.as_deref_mut(), cx, mid, s, room, o, &t),
+        "flip" => flips(p, pm.as_deref_mut(), cx, mid, s, room, o, &t, bar),
         "dots" => dots(p, pm.as_deref_mut(), cx, mid, s, room, o, &t),
-        "analog" => analog(p, pm.as_deref_mut(), cx, mid, s, room, o, &t),
+        "analog" => analog(p, pm.as_deref_mut(), cx, mid, s, room, o, &t, bar),
         "words" => words(p, pm.as_deref_mut(), cx, mid, s, &t),
         "binary" => binary(p, pm.as_deref_mut(), cx, mid, s, room, o, &t),
         _ => {
@@ -190,8 +190,97 @@ fn segments(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, mid: f32, s
     cx - x
 }
 
+thread_local! {
+    /// the flip cards on their way, by bar and card: what it shows, what it showed, since when
+    static FLIPS: std::cell::RefCell<std::collections::HashMap<(usize, usize), (char, char, std::time::Instant)>> = std::cell::RefCell::new(Default::default());
+    /// the dial's hands on their way, by bar and hand: from, to (degrees), since when
+    static HANDS: std::cell::RefCell<std::collections::HashMap<(usize, usize), (f32, f32, std::time::Instant)>> = std::cell::RefCell::new(Default::default());
+}
+
+/// how long a flap takes to fall (seconds; the shell's flipMs: 170 ms by the animation speed, at
+/// least 120; 0 with animations off) and the whole flip: the fall, the landing, its little bounce
+fn flip_s() -> (f32, f32) {
+    let f = if crate::draw::animations_on() { (0.170 * crate::draw::anim_scale()).max(0.120) } else { 0.0 };
+    (f, f * FLIP_WHOLE)
+}
+const FLIP_WHOLE: f32 = 1.0 + 0.8 + 0.28 + 0.28;
+/// a hand's turn to its new place (the shell's shortMs)
+fn hand_s() -> f32 { crate::draw::ms(260.0) }
+
+/// a card flipping or a hand turning on some bar: another frame wanted
+pub fn moving() -> bool {
+    let (_, whole) = flip_s();
+    let hand = hand_s();
+    FLIPS.with(|f| f.borrow().values().any(|c| c.2.elapsed().as_secs_f32() < whole)) || HANDS.with(|h| h.borrow().values().any(|c| c.2.elapsed().as_secs_f32() < hand))
+}
+
+/// where a flip is `u` flap-falls into it: the old top half's fall (Some: 0 standing … 90 edge on)
+/// or the new bottom half's landing (90 edge on … 0 down, to 14 back up and down again)
+fn flip_at(u: f32) -> (Option<f32>, f32) {
+    if u < 1.0 { return (Some(90.0 * u * u), 90.0); }
+    let u = u - 1.0;
+    if u < 0.8 { let t = u / 0.8; return (None, 90.0 * (1.0 - t * t)); }
+    let u = u - 0.8;
+    if u < 0.28 { let t = u / 0.28; return (None, 14.0 * (1.0 - (1.0 - t) * (1.0 - t))); }
+    let t = ((u - 0.28) / 0.28).min(1.0);
+    (None, 14.0 * (1.0 - t * t))
+}
+
+/// a card standing still: two halves, the upper a little lighter, its digit
 #[allow(clippy::too_many_arguments)]
-fn flips(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, mid: f32, s: f32, room: f32, o: &Opts, t: &Time) -> f32 {
+fn flip_card(p: &mut Painter, pm: &mut PixmapMut, x: f32, top: f32, w: f32, h: f32, r: f32, px: f32, ch: char, s: f32, cols: (Color, Color, Color)) {
+    let mid = top + h / 2.0;
+    Painter::pill(pm, x, top, w, h, r, cols.0);
+    Painter::pill(pm, x, top, w, h / 2.0 + r, r, cols.1);
+    Painter::pill(pm, x, mid, w, r.min(h / 2.0), 0.0, cols.0);
+    let c = ch.to_string();
+    let tw = p.width_k(&c, px, 3);
+    p.text_k(pm, &c, x + (w - tw) / 2.0, mid + 0.5 * s, px, cols.2, 3);
+}
+
+/// rows `from..to` of a picture darkened by `k` (a flap's shadow: the colour less, as solid as it was)
+fn shade_rows(px: &mut [u8], w: usize, from: usize, to: usize, k: f32) {
+    if k <= 0.004 { return; }
+    let m = ((1.0 - k.clamp(0.0, 1.0)) * 256.0) as u32;
+    for c in px[from * w * 4..to * w * 4].chunks_exact_mut(4) { for b in &mut c[..3] { *b = ((*b as u32 * m) >> 8) as u8; } }
+}
+
+/// half a card turned about the seam (row `hinge`): the rows of `src` on that side squeezed to
+/// `cos` of their height towards the seam, darkened by `shade`, laid over `out`
+#[allow(clippy::too_many_arguments)]
+fn flap(out: &mut [u8], src: &[u8], w: usize, h: usize, hinge: usize, upper: bool, cos: f32, shade: f32) {
+    if cos <= 0.02 { return; }
+    let m = ((1.0 - shade.clamp(0.0, 1.0)) * 256.0) as u32;
+    let rows = if upper { hinge } else { h - hinge };
+    let shown = ((rows as f32 * cos).ceil() as usize).min(rows);
+    for k in 0..shown {
+        // (this far from the seam on the screen, that far on the card)
+        let far = (k as f32 + 0.5) / cos - 0.5;
+        if far > rows as f32 - 0.5 { break; }
+        let (a, t) = (far.floor().max(0.0) as usize, (far - far.floor()).clamp(0.0, 1.0));
+        let b = (a + 1).min(rows - 1);
+        let row = |i: usize| if upper { hinge - 1 - i } else { hinge + i };
+        let (ra, rb, y) = (row(a.min(rows - 1)), row(b), row(k));
+        let (wa, wb) = (((1.0 - t) * 256.0) as u32, (t * 256.0) as u32);
+        for x in 0..w {
+            let (ia, ib, io) = ((ra * w + x) * 4, (rb * w + x) * 4, (y * w + x) * 4);
+            let al = (src[ia + 3] as u32 * wa + src[ib + 3] as u32 * wb) >> 8;
+            if al == 0 { continue; }
+            for c in 0..3 {
+                let v = (((src[ia + c] as u32 * wa + src[ib + c] as u32 * wb) >> 8) * m) >> 8;
+                out[io + c] = (v + out[io + c] as u32 * (255 - al) / 255).min(255) as u8;
+            }
+            out[io + 3] = (al + out[io + 3] as u32 * (255 - al) / 255).min(255) as u8;
+        }
+    }
+}
+
+/// a split-flap display, a card for each digit. When a digit changes, the top half of the old card
+/// falls forward (darkening as it turns away from the light) and the new card's bottom half lands
+/// over the old one, shadowing it as it comes, with a little bounce (the shell's FlipCard). `bar`:
+/// the bar it's on (None, a preview: no flipping)
+#[allow(clippy::too_many_arguments)]
+fn flips(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, mid: f32, s: f32, room: f32, o: &Opts, t: &Time, bar: Option<usize>) -> f32 {
     let text = p.colors.text;
     let frame = { let f = p.colors.frame(); Color::from_rgba(f.red(), f.green(), f.blue(), 1.0).unwrap_or(f) };
     let tint = |k: f32| crate::draw::lerp(frame, Color::from_rgba(text.red(), text.green(), text.blue(), 1.0).unwrap_or(text), k);
@@ -199,23 +288,62 @@ fn flips(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, mid: f32, s: f
     let w = (h * 0.7).round();
     let r = (h * 0.14).max(1.5 * s);
     let px = (h * 0.72).round();
+    let cols = (tint(0.18), tint(0.24), text);
+    let (fall_s, whole_s) = flip_s();
     let mut cx = x;
+    let mut n = 0usize;
     let pairs: Vec<&str> = [t.hh2.as_str(), t.mm.as_str()].into_iter().chain(o.seconds.then_some(t.ss.as_str())).collect();
     for (i, v) in pairs.iter().enumerate() {
         if i > 0 { cx += 4.0 * s; }
         for (j, ch) in v.chars().enumerate() {
             if j > 0 { cx += 1.5 * s; }
             if let Some(pm) = pm.as_deref_mut() {
-                // (a card in two halves, the upper a little lighter, a dark line where they meet)
-                Painter::pill(pm, cx, mid - h / 2.0, w, h, r, tint(0.18));
-                Painter::pill(pm, cx, mid - h / 2.0, w, h / 2.0 + r, r, tint(0.24));
-                Painter::pill(pm, cx, mid, w, r.min(h / 2.0), 0.0, tint(0.18));
-                let c = ch.to_string();
-                let tw = p.width_k(&c, px, 3);
-                p.text_k(pm, &c, cx + (w - tw) / 2.0, mid + 0.5 * s, px, text, 3);
+                let top = mid - h / 2.0;
+                // (its digit changed: the flip starts, from what it showed; one still on its way
+                // starts again from there)
+                let going = bar.filter(|_| fall_s > 0.0).and_then(|id| FLIPS.with(|f| {
+                    let mut f = f.borrow_mut();
+                    let now = std::time::Instant::now();
+                    let e = f.entry((id, n)).or_insert((ch, ch, now - std::time::Duration::from_secs(60)));
+                    if e.0 != ch { *e = (ch, e.0, now); }
+                    let gone = e.2.elapsed().as_secs_f32();
+                    (gone < whole_s).then_some((e.1, gone / fall_s))
+                }));
+                match going {
+                    None => flip_card(p, pm, cx, top, w, h, r, px, ch, s, cols),
+                    Some((was, u)) => {
+                        // (both cards drawn where this one stands, to the same part of a pixel, then
+                        // put together half by half)
+                        let (ix, iy) = (cx.floor(), top.floor());
+                        let (cw, chh) = ((cx - ix + w).ceil() as u32 + 1, (top - iy + h).ceil() as u32 + 1);
+                        let (Some(mut new), Some(mut old)) = (tiny_skia::Pixmap::new(cw, chh), tiny_skia::Pixmap::new(cw, chh)) else { cx += w; n += 1; continue };
+                        flip_card(p, &mut new.as_mut(), cx - ix, top - iy, w, h, r, px, ch, s, cols);
+                        flip_card(p, &mut old.as_mut(), cx - ix, top - iy, w, h, r, px, was, s, cols);
+                        let (wu, hu) = (cw as usize, chh as usize);
+                        let hinge = ((mid - iy).round() as usize).clamp(1, hu - 1);
+                        // behind: the new top half, and the old bottom half until the new one has landed
+                        let mut out = new.data().to_vec();
+                        out[hinge * wu * 4..].copy_from_slice(&old.data()[hinge * wu * 4..]);
+                        let (fall, land) = flip_at(u);
+                        match fall {
+                            Some(fall) => {
+                                // (the falling flap's shadow on the card underneath, lifting as it goes)
+                                shade_rows(&mut out, wu, 0, hinge, 0.3 * (1.0 - fall / 90.0));
+                                flap(&mut out, old.data(), wu, hu, hinge, true, fall.to_radians().cos(), 0.45 * fall.to_radians().sin());
+                            }
+                            None => {
+                                shade_rows(&mut out, wu, hinge, hu, 0.28 * (1.0 - land.clamp(0.0, 90.0) / 90.0));
+                                flap(&mut out, new.data(), wu, hu, hinge, false, land.to_radians().cos(), 0.4 * land.max(0.0).to_radians().sin());
+                            }
+                        }
+                        new.data_mut().copy_from_slice(&out);
+                        crate::draw::blit_over(pm, &new, ix as i32, iy as i32, None);
+                    }
+                }
                 Painter::pill(pm, cx + s, mid - 0.5 * s, w - 2.0 * s, 1.0 * s, 0.0, Color::from_rgba8(0, 0, 0, 140));
             }
             cx += w;
+            n += 1;
         }
     }
     cx += meridiem(p, pm, cx, mid, s, o, t, 4.0 * s);
@@ -256,7 +384,8 @@ fn dots(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, mid: f32, s: f3
 }
 
 #[allow(clippy::too_many_arguments)]
-fn analog(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, mid: f32, s: f32, room: f32, o: &Opts, t: &Time) -> f32 {
+#[allow(clippy::too_many_arguments)]
+fn analog(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, mid: f32, s: f32, room: f32, o: &Opts, t: &Time, bar: Option<usize>) -> f32 {
     let (text, sub, accent) = (p.colors.text, p.colors.dim, p.colors.accent);
     let danger = p.colors.m("error", (255, 180, 171), 1.0);
     let d = room.round() * s;
@@ -290,9 +419,32 @@ fn analog(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, mid: f32, s: f32,
         // four marks, then the hands: hours, minutes in the accent, seconds in red
         for k in 0..4 { line(pm, k as f32 * 90.0, d * 0.42 - (d * 0.12).max(2.0 * s), d * 0.42, 1.5 * s, sub); }
         let mins = t.m as f32 + if o.seconds { t.sec as f32 / 60.0 } else { 0.0 };
-        line(pm, ((t.h % 12) as f32 + mins / 60.0) * 30.0, 0.0, d * 0.25, 2.5 * s, text);
-        line(pm, mins * 6.0, 0.0, d * 0.37, 1.6 * s, accent);
-        if o.seconds { line(pm, t.sec as f32 * 6.0, 0.0, d * 0.4, 1.0 * s, danger); }
+        // (a hand turns to its new place the short way, a little past and back, as the shell's
+        // did: Easing.OutBack over shortMs. A preview's stand still)
+        let len = hand_s();
+        let turn = |hand: usize, to: f32| -> f32 {
+            let Some(id) = bar.filter(|_| len > 0.0) else { return to };
+            HANDS.with(|hs| {
+                let mut hs = hs.borrow_mut();
+                let now = std::time::Instant::now();
+                let e = hs.entry((id, hand)).or_insert((to, to, now - std::time::Duration::from_secs(60)));
+                let at = |e: &(f32, f32, std::time::Instant)| {
+                    let k = (e.2.elapsed().as_secs_f32() / len).min(1.0);
+                    let (c1, c3, u) = (1.70158f32, 2.70158f32, k - 1.0);
+                    e.0 + (e.1 - e.0) * (1.0 + c3 * u * u * u + c1 * u * u)
+                };
+                if (e.1 - to).abs() > 0.01 {
+                    let from = at(e);
+                    // (the short way round: 354° to 0° is 6° on, not 354° back)
+                    let step = (to - from + 540.0).rem_euclid(360.0) - 180.0;
+                    *e = (to - step, to, now);
+                }
+                at(e)
+            })
+        };
+        line(pm, turn(0, ((t.h % 12) as f32 + mins / 60.0) * 30.0), 0.0, d * 0.25, 2.5 * s, text);
+        line(pm, turn(1, mins * 6.0), 0.0, d * 0.37, 1.6 * s, accent);
+        if o.seconds { line(pm, turn(2, t.sec as f32 * 6.0), 0.0, d * 0.4, 1.0 * s, danger); }
         Painter::pill(pm, cx - 1.5 * s, cy - 1.5 * s, 3.0 * s, 3.0 * s, 1.5 * s, text);
     }
     d
@@ -345,4 +497,40 @@ fn binary(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, mid: f32, s: 
     }
     cx += meridiem(p, pm, cx, mid, s, o, t, 5.0 * s);
     cx - x
+}
+
+#[cfg(test)]
+mod flip_test {
+    use super::*;
+    /// a flip: the old top half falls from standing to edge on, the new bottom half lands from
+    /// edge on, goes a little past and comes back down
+    #[test]
+    fn a_flap_falls_then_the_new_one_lands_with_a_bounce() {
+        assert_eq!(flip_at(0.0), (Some(0.0), 90.0));
+        let (f, _) = flip_at(0.5);
+        assert!(f.is_some_and(|f| (f - 22.5).abs() < 0.01));
+        assert!(flip_at(0.999).0.is_some_and(|f| f > 89.0));
+        assert_eq!(flip_at(1.0), (None, 90.0));
+        assert!(flip_at(1.79).1 < 3.0);
+        let (_, top) = flip_at(1.8 + 0.28);
+        assert!((top - 14.0).abs() < 0.01, "{top}");
+        assert!(flip_at(FLIP_WHOLE).1.abs() < 0.01);
+    }
+    /// a flap edge on isn't drawn; lying flat it's the card's own half, row for row
+    #[test]
+    fn a_flap_lying_flat_is_the_half_itself() {
+        let (w, h, hinge) = (3usize, 8usize, 4usize);
+        let src: Vec<u8> = (0..w * h * 4).map(|i| if i % 4 == 3 { 255 } else { (i / (w * 4) * 20) as u8 }).collect();
+        let mut out = vec![0u8; w * h * 4];
+        flap(&mut out, &src, w, h, hinge, false, 0.0, 0.0);
+        assert!(out.iter().all(|b| *b == 0));
+        flap(&mut out, &src, w, h, hinge, false, 1.0, 0.0);
+        assert_eq!(&out[hinge * w * 4..], &src[hinge * w * 4..]);
+        assert!(out[..hinge * w * 4].iter().all(|b| *b == 0));
+        // (half way down: only the rows nearest the seam are covered)
+        let mut out = vec![0u8; w * h * 4];
+        flap(&mut out, &src, w, h, hinge, true, 0.5, 0.0);
+        assert!(out[..(hinge - 2) * w * 4].iter().all(|b| *b == 0));
+        assert!(out[(hinge - 1) * w * 4 + 3] == 255);
+    }
 }

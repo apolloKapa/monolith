@@ -609,7 +609,8 @@ pub fn controls(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: 
         let amp = if m.playing { tl_h * 0.22 } else { 0.0 };
         let kk = (tl_h * 0.6).max(4.0);
         let ease = kk * 1.6;
-        let phase = (crate::stats::clock_parts().0 .2 as f32) * std::f32::consts::TAU / 2.2;
+        // (once round in 2.2 s, by the clock: it ran on by whole seconds, a jump a second)
+        let phase = (crate::draw::clock_s() % 2.2) * std::f32::consts::TAU / 2.2;
         let len = x - sx0;
         let mut pb = PathBuilder::new();
         let mut i = 0.0f32;

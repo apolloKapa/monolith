@@ -136,7 +136,7 @@ thread_local! {
     static HOVER: std::cell::RefCell<crate::draw::Motion> = std::cell::RefCell::new(Default::default());
 }
 /// whether a module's highlight is still fading (another frame wanted)
-pub fn hover_moving() -> bool { HOVER.with(|h| h.borrow().moving) || WS_MOVE.with(|w| w.borrow().values().any(|m| m.2.elapsed().as_secs_f32() * 1000.0 < m.3)) }
+pub fn hover_moving() -> bool { crate::barclock::moving() || HOVER.with(|h| h.borrow().moving) || WS_MOVE.with(|w| w.borrow().values().any(|m| m.2.elapsed().as_secs_f32() * 1000.0 < m.3)) }
 
 thread_local! {
     /// each bar's workspace switch on its way (Bar → Workspaces → Switching animation): the lit
@@ -344,7 +344,7 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
             // (barclock.rs: the theme and the parts picked in Bar → Clock)
             let _ = mh;
             let o = crate::barclock::Opts::load(&spec.opts);
-            let w = crate::barclock::draw(p, pm.as_deref_mut(), x + 9.0 * s, mid, s, spec.height as f32 - 14.0, &o, d.hms, (&d.date.0, &d.date.1)) + 18.0 * s;
+            let w = crate::barclock::draw(p, pm.as_deref_mut(), x + 9.0 * s, mid, s, spec.height as f32 - 14.0, &o, d.hms, (&d.date.0, &d.date.1), (d.bar_id != usize::MAX).then_some(d.bar_id)) + 18.0 * s;
             hits.push((x / s, (x + w) / s, Hit::Clock));
             w
         }
@@ -410,22 +410,6 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
                         Painter::clear_box(pm, cx + e, mid - lh / 2.0 + e, lw - 2.0 * e, lh - 2.0 * e, (r - e).max(0.0));
                         if l.fill.alpha() > 0.003 { Painter::pill(pm, cx + e, mid - lh / 2.0 + e, lw - 2.0 * e, lh - 2.0 * e, (r - e).max(0.0), l.fill); }
                     } else if l.fill.alpha() > 0.003 { Painter::pill(pm, cx, mid - lh / 2.0, lw, lh, r, l.fill); }
-                    // (the Christmas style: the lit one a candy cane, white stripes slanting across it)
-                    if wsp.active && moving.is_none() && crate::draw::look().festive && lw >= 6.0 * s {
-                        let (bx0, by0) = (cx.floor() as i32, (mid - lh / 2.0).floor() as i32);
-                        let (bw_, bh_) = (lw.ceil() as i32 + 1, lh.ceil() as i32 + 1);
-                        let (pw_, ph_) = (pm.width() as i32, pm.height() as i32);
-                        let band = (3.0 * s).max(2.0);
-                        let data = pm.data_mut();
-                        for yy in by0.max(0)..(by0 + bh_).min(ph_) { for xx in bx0.max(0)..(bx0 + bw_).min(pw_) {
-                            let ph = (xx - bx0 + yy - by0) as f32 / band;
-                            if (ph.floor() as i32).rem_euclid(2) != 0 { continue; }
-                            let i = ((yy * pw_ + xx) * 4) as usize;
-                            let a = data[i + 3] as u32;
-                            if a < 8 { continue; }
-                            for c in 0..3 { data[i + c] = ((data[i + c] as u32 * 45 + a * 55) / 100).min(a) as u8; }
-                        } }
-                    }
                     if l.num {
                         let t = wsp.idx.to_string();
                         let tw = p.width_k(&t, small, 5);

@@ -7440,11 +7440,15 @@ impl App {
         // (the record: drawn every frame while it turns or its bars move)
         // (under a window, wholly: nothing of it moves, it's drawn once a second as the rest are; a
         // hand swept 60 times a second where nobody could see it)
-        let covered = self.widgets.get(i).is_some_and(|w| (w.spec.kind == "media" && w.spec.face == "round") || (w.spec.kind == "clock" && w.spec.face == "lumen")) && self.widget_covered(i);
+        // (the media controls: the played part of their line is a wave that runs while it plays,
+        // and the knob and the times go on between playerctl's answers, 2 s apart)
+        let controls = self.widgets.get(i).is_some_and(|w| w.spec.kind == "media" && !matches!(w.spec.face.as_str(), "round" | "lyrics" | "simpleLyrics"));
+        let covered = (controls || self.widgets.get(i).is_some_and(|w| (w.spec.kind == "media" && w.spec.face == "round") || (w.spec.kind == "clock" && w.spec.face == "lumen"))) && self.widget_covered(i);
+        let waves = controls && !covered && self.media.playing && !self.media.title.is_empty() && draw::animations_on();
         let live = !covered && self.widgets.get(i).is_some_and(|w| w.spec.kind == "media" && w.spec.face == "round") && self.advance_levels();
         // (the lumen clock: its second hand sweeps, so it's drawn every frame too, 60 a second at most)
         let sweeps = !covered && self.widgets.get(i).is_some_and(|w| w.spec.kind == "clock" && w.spec.face == "lumen");
-        let live = live || sweeps;
+        let live = live || sweeps || waves;
         faces::SWEEP.store(sweeps, std::sync::atomic::Ordering::Relaxed);
         let date = stats::date();
         let line = self.lyric_now();
@@ -7478,7 +7482,7 @@ impl App {
         let key = match (w.spec.kind.as_str(), w.spec.face.as_str()) {
             ("media", "lyrics" | "simpleLyrics") => format!("{}|{:?}|{:?}|{:?}|{}", self.media.title, self.lyrics.state, line, w.hover, self.lyrics.lines.len()),
             ("media", "round") => format!("{:?}|{:?}|{:?}|{:.2}", self.media.title, self.levels, self.media_art.is_some(), self.spin),
-            ("media", _) => format!("{:?}|{:?}|{:?}", self.media, w.hover, self.status.volume),
+            ("media", _) => format!("{:?}|{:?}|{:?}|{}", self.media, w.hover, self.status.volume, if waves { self.media_at.elapsed().as_micros() / 500 } else { 0 }),
             ("wellbeing", _) => format!("{}", self.model.clock),
             ("user", _) => format!("user|{:?}|{}", w.hover, self.avatar.is_some()),
             ("clock", "lumen") => format!("{hms:?} {}", if sweeps { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_micros() / 500) } else { 0 }),
@@ -7499,7 +7503,14 @@ impl App {
         let Ok((buffer, canvas)) = pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Argb8888) else { return };
         let vol = self.status.volume.map(|(v, m)| if m { 0.0 } else { v }).unwrap_or(0.0);
         let hold = self.whold.as_ref().filter(|h| h.wi == i).and_then(|h| h.now().map(|(l, f)| (h.id, l, f)));
-        let ctx = widgets::Ctx { hold, media: &self.media, art: self.media_art.as_ref().map(|a| &a.1), hover: w.hover, notes: self.history.len(), volume: vol, avatar: self.avatar.as_ref(), lyrics: Some((&self.lyrics, line)), levels: &self.levels };
+        // (where the song is by now, not where it was when playerctl last said)
+        let media_now;
+        let media = if controls && self.media.playing {
+            let at = self.media.pos + self.media_at.elapsed().as_secs_f64();
+            media_now = widgets::Media { pos: if self.media.len > 0.0 { at.min(self.media.len) } else { at }, ..self.media.clone() };
+            &media_now
+        } else { &self.media };
+        let ctx = widgets::Ctx { hold, media, art: self.media_art.as_ref().map(|a| &a.1), hover: w.hover, notes: self.history.len(), volume: vol, avatar: self.avatar.as_ref(), lyrics: Some((&self.lyrics, line)), levels: &self.levels };
         w.buttons = widgets::paint(&mut self.painter, canvas, pw as u32, ph as u32, sc as f32, &w.spec, &ctx);
         // (Smooth sailing: each widget rises in a little after the one before)
         if sail_w < 1.0 { slide_rows(canvas, pw as usize, ph as usize, ((1.0 - sail_w) * 24.0 * sc as f32).round() as usize, true, sail_w); }
@@ -7852,9 +7863,11 @@ impl App {
         let e = |id: i32, label: &str| tray::Entry { id, label: label.into(), enabled: true, separator: false, toggle: None, depth: 0 };
         let t = |id: i32, label: &str, on: bool| tray::Entry { id, label: label.into(), enabled: true, separator: false, toggle: Some(on), depth: 0 };
         let sep = || tray::Entry { id: 0, label: String::new(), enabled: false, separator: true, toggle: None, depth: 0 };
-        let entries = vec![e(1, "Change wallpaper"), e(2, "Next wallpaper"), sep(), e(3, "Edit widgets"), t(4, "Night light", night), t(5, "Stay awake", self.awake), sep(),
-            e(6, "Theme"), e(7, "Settings"), sep(), e(8, "Lock"), e(9, "Restart Monolith")];
-        let size = (menu::W, menu::height(&entries));
+        // (its switches and the two things done at once as a row of tiles (menu.rs), then the
+        // places it opens)
+        let entries = vec![t(menu::NIGHT, "Night light", night), t(menu::AWAKE, "Stay awake", self.awake), e(menu::LOCK, "Lock"), e(menu::RESTART, "Restart Monolith"), sep(),
+            e(1, "Change wallpaper"), e(3, "Edit widgets"), sep(), e(10, "Displays"), e(6, "Theme"), e(7, "Settings")];
+        let size = (menu::W, menu::desk_height(&entries));
         let left = (x.round() as i32).clamp(8, (screen.0 as i32 - size.0 as i32 - 8).max(8));
         let top = (y.round() as i32).clamp(8, (screen.1 as i32 - size.1 as i32 - 8).max(8));
         let mut p = self.make_panel(output, "monolith-native-menu", Layer::Overlay, Anchor::TOP | Anchor::LEFT, size, (0, 0), KeyboardInteractivity::OnDemand);
@@ -7871,8 +7884,8 @@ impl App {
         let Some(out) = self.bars.iter().find(|b| b.name == screen).map(|b| b.output.clone()) else { return };
         match id {
             1 => self.toggle_picker(&out),
-            2 => { let sc: Vec<String> = self.bars.iter().map(|b| b.name.clone()).collect(); self.playlist.next_now(&sc); }
             3 => self.start_widedit(false),
+            10 => self.open_settings(&out, "display"),
             4 => { nightlight::NightLight::toggle(); self.redraw_bars(); }
             5 => { self.awake = !self.awake; self.setup_idle(); self.redraw_bars(); }
             6 => self.open_settings(&out, "style"),
@@ -7906,7 +7919,8 @@ impl App {
         if still_mode == draw::Still::Use { if let Some(v) = &m.p.still { draw::still_apply(v, canvas, w as u32, h as u32, progress, fade_a, fx_anim, 1.0); } } else if fading {} else {
         let progress_now = progress;
         let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
-        m.rows = menu::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, &m.entries, m.hover);
+        m.rows = if m.key.starts_with("desk:") { menu::paint_desk(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, &m.entries, m.hover) }
+            else { menu::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, &m.entries, m.hover) };
         if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, w as u32, h as u32, progress_now, fade_a, fx_anim, 1.0); m.p.still = Some(v); m.p.fade.reset(); } else { m.p.still = None; if still_mode == draw::Still::Paint { m.p.more = m.p.fade.present(canvas, w as usize, m.p.timing.0 > 0.0 && self.snap_at.elapsed() > Duration::from_millis(150), draw::fade_ms()); } }
         }
         let s = m.p.layer.wl_surface();
@@ -7953,7 +7967,7 @@ impl App {
         else if self.sysdrop.as_ref().is_some_and(|n| on(&n.p.layer) && n.hits.iter().any(|t| inb(&(t.0, t.1, t.2, t.3)))) { hand }
         else if self.notelist.as_ref().is_some_and(|n| on(&n.p.layer) && n.hits.iter().any(|t| inb(&(t.0, t.1, t.2, t.3)))) { hand }
         else if self.peek.as_ref().is_some_and(|n| on(&n.p.layer)) { if self.peek_hit(x, y).is_some() { hand } else { CursorShape::Default } }
-        else if self.menu.as_ref().is_some_and(|m| on(&m.p.layer)) { if self.menu_row(y).is_some() { hand } else { CursorShape::Default } }
+        else if self.menu.as_ref().is_some_and(|m| on(&m.p.layer)) { if self.menu_row(x, y).is_some() { hand } else { CursorShape::Default } }
         else if self.picker.as_ref().is_some_and(|p| on(&p.p.layer) && p.hits.iter().any(|t| inb(&(t.0, t.1, t.2, t.3)))) { hand }
         else if self.appimg_win.as_ref().is_some_and(|w| on(&w.p.layer)) { if self.appimages_hit(x, y).is_some() { hand } else { CursorShape::Default } }
         else if self.dock_pick.as_ref().is_some_and(|w| on(&w.p.layer)) { if self.dock_pick_hit(x, y).is_some() { hand } else { CursorShape::Default } }
@@ -7963,9 +7977,12 @@ impl App {
         if self.cursor_now != Some(shape) { dev.set_shape(self.cursor_serial, shape); self.cursor_now = Some(shape); }
     }
 
-    fn menu_row(&self, y: f64) -> Option<usize> {
+    fn menu_row(&self, x: f64, y: f64) -> Option<usize> {
         let m = self.menu.as_ref()?;
-        m.rows.iter().find(|r| (y as f32) >= r.1 && (y as f32) <= r.1 + r.3).map(|r| r.4)
+        let (x, y) = (x as f32, y as f32);
+        // (a tray menu's rows run its whole width; the desktop's tiles stand side by side)
+        let side = m.key.starts_with("desk:");
+        m.rows.iter().find(|r| y >= r.1 && y <= r.1 + r.3 && (!side || (x >= r.0 && x <= r.0 + r.2))).map(|r| r.4)
     }
 
     /// a tray icon clicked (left: the app, right: its menu)
@@ -10341,7 +10358,7 @@ impl PointerHandler for App {
                     }
                     else if on_picker { if let Some(h) = tile_at(self) { self.picker_press(h, false); } }
                     else if on_menu {
-                        if let Some(i) = self.menu_row(y) {
+                        if let Some(i) = self.menu_row(x, y) {
                             let picked = self.menu.as_ref().map(|m| (m.key.clone(), m.entries[i].id));
                             self.close_menu();
                             match picked {
@@ -10620,7 +10637,7 @@ impl PointerHandler for App {
                         let t = tile_at(self).filter(|h| *h != wallpick::Hit::Panel);
                         if let Some(pk) = &mut self.picker { if pk.st.hover != t { pk.st.hover = t; self.draw_picker(); } }
                     } else if on_menu {
-                        let row = self.menu_row(y);
+                        let row = self.menu_row(x, y);
                         if let Some(m) = &mut self.menu { if m.hover != row { m.hover = row; self.draw_menu(); } }
                     } else if on_popups {
                         let hit = self.popup_hit(x, y).map(|h| h.0);
