@@ -1226,16 +1226,69 @@ fn arrange_one(v: &Value) -> bool { get(v, "lock.perScreen").as_bool() != Some(t
 /// the rows of a page (by its file name), shown ones only
 pub fn rows_of(v: &Value, niri: &serde_json::Map<String, Value>, page: &str) -> Vec<&'static Row> {
     // (the Bar page is laid out by hand: barpage.rs)
-    if page == "BarLayout" { return crate::barpage::rows(); }
+    if page == "BarLayout" { return with_lines(crate::barpage::rows()); }
     let made: Vec<&'static Row> = crate::prefs_data::ROWS.iter().filter(|r| r.page == page).collect();
     if page == "SoundEffects" {
         let extra: Vec<&'static Row> = CUSTOM.iter().filter(|r| r.page == page && !made.iter().any(|g| g.key == r.key)).collect();
         let all: Vec<&'static Row> = made.into_iter().chain(extra).collect();
-        return crate::pages::sound_rows(&all, v).into_iter().filter(|r| shown(v, niri, &r.show)).collect();
+        return with_lines(crate::pages::sound_rows(&all, v).into_iter().filter(|r| shown(v, niri, &r.show)).collect());
     }
     let extra: Vec<&'static Row> = CUSTOM.iter().filter(|r| r.page == page && (r.key.is_empty() || !made.iter().any(|g| g.key == r.key))).collect();
     let have: Vec<&'static Row> = made.into_iter().chain(extra).chain(dyn_rows(page)).filter(|r| if crate::hypr::here() { hypr_has(r.key) && hypr_shown(v, niri, r) } else { shown(v, niri, &r.show) }).filter(|r| crate::pages::keep(r.key, niri)).collect();
-    in_order(page, have)
+    with_lines(in_order(page, have))
+}
+
+/// the settings a row's showing goes by (a switch's settings name the switch)
+fn show_keys(s: &Show, out: &mut Vec<&'static str>) {
+    match s { Show::Is(k, ..) | Show::Not(k, ..) => out.push(k), Show::All(l) => for x in *l { show_keys(x, out); }, _ => {} }
+}
+
+fn custom_kind(r: &Row) -> &'static str { if let Ctl::Custom(k) = r.ctl { k } else { "" } }
+/// a line across the page between two of its parts
+fn is_line(r: &Row) -> bool { custom_kind(r) == "line" }
+/// a heading over a part of a page (a section's, a small one, a title, the sound page's own)
+fn is_head(r: &Row) -> bool { matches!(r.ctl, Ctl::Head) || ["small:", "title:", "snd:head:"].iter().any(|p| custom_kind(r).starts_with(p)) }
+
+/// A page's parts told apart by lines: one above every heading, and one above and one under a
+/// switch (or a choice) together with the settings that go with it, the rows shown only by it.
+/// The lines a page asks for itself ("---" in prefs_order.rs) stay; never two in a row, none at a
+/// page's start or end, none straight under a heading, none inside a card of rows.
+pub fn with_lines(rows: Vec<&'static Row>) -> Vec<&'static Row> {
+    let n = rows.len();
+    if n < 2 { return rows; }
+    let page = rows[0].page;
+    let mut before = vec![false; n + 1];
+    let (mut in_card, mut group_end) = (false, 0usize);
+    for i in 0..n {
+        match custom_kind(rows[i]) { "disp:card:start" => in_card = true, "disp:card:end" => { in_card = false; continue; } _ => {} }
+        if in_card { continue; }
+        if i > 0 && is_head(rows[i]) { before[i] = true; }
+        // (each of niri's window animations with its own speeds and curve)
+        if i > 0 && rows[i].key.starts_with("anim:") && rows[i].key.ends_with(":mode") { before[i] = true; }
+        // (a switch and what it switches: not the groups inside one, a switch among the settings of another)
+        if i >= group_end && !rows[i].key.is_empty() {
+            let mut keys = vec![rows[i].key];
+            let mut j = i + 1;
+            while j < n {
+                let mut d = Vec::new();
+                show_keys(&rows[j].show, &mut d);
+                if !d.iter().any(|k| keys.contains(k)) { break; }
+                if !rows[j].key.is_empty() { keys.push(rows[j].key); }
+                j += 1;
+            }
+            if j > i + 1 { before[i] = true; before[j] = true; group_end = j; }
+        }
+    }
+    let line = || intern_row(Row { page, key: "", def: Lit::Null, icon: "", title: "", desc: "", ctl: Ctl::Custom("line"), show: Show::Always });
+    let mut out: Vec<&'static Row> = Vec::with_capacity(n + 8);
+    for (i, r) in rows.into_iter().enumerate() {
+        let free = out.last().is_some_and(|l| !is_line(l) && !is_head(l));
+        if is_line(r) { if free { out.push(r); } continue; }
+        if before[i] && free { out.push(line()); }
+        out.push(r);
+    }
+    while out.last().is_some_and(|l| is_line(l)) { out.pop(); }
+    out
 }
 
 /// a page's rows as the old page had them (prefs_order.rs): its rows by title in that order, its
@@ -1251,6 +1304,11 @@ fn in_order(page: &str, mut have: Vec<&'static Row>) -> Vec<&'static Row> {
         if let Some(part) = o.strip_prefix('@').map(String::from).or_else(|| o.strip_prefix("##").map(|t| format!("title:{t}"))).or_else(|| o.strip_prefix('~').map(|t| format!("note:{t}"))) {
             if let Some(h) = head.take() { out.push(h); }
             out.push(intern_row(Row { page, key: "", def: Lit::Null, icon: "", title: "", desc: "", ctl: Ctl::Custom(intern(&part)), show: Show::Always }));
+            continue;
+        }
+        // (a line across the page here, between two of its parts: with_lines keeps the ones that part something)
+        if *o == "---" {
+            if !out.is_empty() { out.push(intern_row(Row { page, key: "", def: Lit::Null, icon: "", title: "", desc: "", ctl: Ctl::Custom("line"), show: Show::Always })); }
             continue;
         }
         if let Some(t) = o.strip_prefix('#') {
@@ -1280,10 +1338,10 @@ pub fn dump_rows() {
     for c in cats_now() { for t in c.tabs {
         println!("=== {} ({}: {} › {})", t.2, t.0, c.title, t.1);
         let page = t.2;
-        let rows: Vec<&'static Row> = if page == "BarLayout" { crate::barpage::rows() } else {
+        let rows: Vec<&'static Row> = if page == "BarLayout" { with_lines(crate::barpage::rows()) } else {
             let made: Vec<&'static Row> = crate::prefs_data::ROWS.iter().filter(|r| r.page == page).collect();
             let extra: Vec<&'static Row> = CUSTOM.iter().filter(|r| r.page == page && (r.key.is_empty() || !made.iter().any(|g| g.key == r.key))).collect();
-            in_order(page, made.into_iter().chain(extra).chain(dyn_rows(page)).collect())
+            with_lines(in_order(page, made.into_iter().chain(extra).chain(dyn_rows(page)).collect()))
         };
         for r in rows {
             let ctl = format!("{:?}", r.ctl);

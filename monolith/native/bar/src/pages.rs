@@ -1679,6 +1679,12 @@ pub fn theme_count() -> usize { theme_list().len() }
 
 /// a part of a page drawn by itself: its height (drawn too when there's a picture to draw on)
 pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: f32, _w: f32, s: f32, _st: &mut Prefs, _hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> Option<f32> {
+    // a line across the page between two of its parts (prefs.rs: with_lines): a hairline, wavy
+    // when the dividers are (Styles → Wavy lines), as the one between the sidebar's groups
+    if kind == "line" {
+        if let Some(pm) = pm { crate::draw::divider(pm, (x + 10.0) * s, (y + 2.5) * s, (_w - 20.0) * s, s, p.colors.hair); }
+        return Some(6.0);
+    }
     // a few words in small type over a group (a muted Label, 6 in and 8 down)
     if let Some(t) = kind.strip_prefix("small:") {
         if let Some(pm) = pm { let c = p.colors.m("on_surface_variant", (160, 160, 160), 1.0); p.text_k(pm, t, (x + 6.0) * s, (y + 11.0) * s, 11.0 * s, c, 0); }

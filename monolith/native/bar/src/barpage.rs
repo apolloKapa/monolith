@@ -78,10 +78,10 @@ pub fn rows() -> Vec<&'static Row> {
         put(have(if desk { "desktop.lengthMode" } else { "bar.lengthMode" }));
         match len_mode.as_str() { "percent" => put(have(if desk { "desktop.length" } else { "bar.length" })), "px" => put(have(if desk { "desktop.lengthPx" } else { "bar.lengthPx" })), _ => put(have("bar.minWidth")) }
     }
+    put(Some(head("Look")));
     static LOOKS: &[(Lit, &str)] = &[(Lit::S("solid"), "Solid"), (Lit::S("glass"), "See-through")];
     put(Some(choice("bar.look", if frame { "solid" } else { "glass" }, "blur_on", if frame { "Frame background" } else { "Bar background" },
         "Solid: the theme's colour as it is. See-through: like the menus, blurred when Effects → Blur is on", LOOKS)));
-    put(Some(head("Look")));
     for k in ["bar.opacity", "bar.pills", "bar.gap", "bar.sectionGap"] { put(have(k)); }
     put(crate::prefs_data::ROWS.iter().chain(crate::prefs::CUSTOM.iter()).find(|r| r.page == "BarLayout" && r.title == "Screens with a bar"));
     // the modules: where each one sits
