@@ -813,6 +813,8 @@ struct App {
     launcher: Option<LauncherWin>,
     /// where menus sit on their screen (logical top left), for Liquid glass to bend the wallpaper there
     glass_at: std::collections::HashMap<wayland_client::backend::ObjectId, (i32, i32)>,
+    /// the glass's wallpapers as last drawn with (finish::glass_gen)
+    glass_seen: u64,
     notes: Vec<notify::Note>,
     /// every notification that came, newest first (the hub lists them)
     history: Vec<notify::Note>,
@@ -1216,6 +1218,7 @@ fn main() {
         hub_tx,
         launcher: None,
         glass_at: Default::default(),
+        glass_seen: 0,
         notes: Vec::new(),
         history: Vec::new(),
         popups: None,
@@ -1822,6 +1825,17 @@ fn main() {
     // (the Fluid style's lights drift: the menus that have them drawn again 20 times a second while
     // one is open; nothing at all otherwise)
     ev.handle().insert_source(Timer::from_duration(Duration::from_millis(50)), |_, _, app: &mut App| {
+        if !draw::look().liquid { finish::glass_free(); }
+        let g = finish::glass_gen();
+        if g != app.glass_seen {
+            app.glass_seen = g;
+            for i in 0..app.bars.len() { app.draw_dock(i); }
+            app.redraw_bars();
+            app.draw_widgets();
+            if app.hub.is_some() { app.draw_hub(); }
+            if app.launcher.is_some() { app.draw_launcher(); }
+            if app.settings_win.is_some() { app.draw_settings(); }
+        }
         if draw::blobs_on() {
             if app.hub.as_ref().is_some_and(|h| h.p.closing.is_none() && h.p.configured) { app.draw_hub(); }
             if app.launcher.as_ref().is_some_and(|l| l.p.closing.is_none() && l.p.configured) { app.draw_launcher(); }
@@ -2646,7 +2660,12 @@ impl App {
             return;
         }
         let k_slide = bar.slide.now() * sail_bar;
-        let key = format!("{d:?}|{}|{}|{k_slide:.4}|{}", self.model.tray_rev, self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default(), bar.away_set);
+        // (Liquid glass: the bar bends the wallpaper where it sits, centred on its edge)
+        let _glass = if draw::look().liquid && !bar.away_set {
+            let at = ((bar.wall.size.0 as i32 - bar.width as i32) / 2, if spec.bottom { bar.wall.size.1 as i32 - spec.height as i32 - spec.margin as i32 } else { spec.margin as i32 });
+            finish::glass_ctx(&bar.name, wall::path_for(&bar.name), bar.wall.size, at, bar.scale as f32)
+        } else { finish::GlassCtx };
+        let key = format!("{d:?}|{}|{}|{k_slide:.4}|{}|{}", self.model.tray_rev, self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default(), bar.away_set, finish::glass_stamp());
         if bar.drawn == key && bar.click.0.is_none() { return; }
         let (w, h) = (bar.width as i32 * bar.scale, spec.height as i32 * bar.scale);
         let Ok((buffer, canvas)) = self.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
@@ -2798,7 +2817,7 @@ impl App {
         }
         if size != dk.size { dk.size = size; dk.cap = cap; dk.configured = false; dk.layer.set_size(size.0, size.1); dk.layer.commit(); return; }
         if !dk.configured { return; }
-        let key = format!("{apps:?}|{spec:?}|{ed:?}|{zoom:?}|{k}|{away}|{:?}|{}|{}", self.task_hover, self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default(), finish::glass_live());
+        let key = format!("{apps:?}|{spec:?}|{ed:?}|{zoom:?}|{k}|{away}|{:?}|{}|{}", self.task_hover, self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default(), finish::glass_stamp());
         if dk.drawn == key && dk.click.0.is_none() { return; }
         let (w, h) = (size.0 as i32 * sc, size.1 as i32 * sc);
         let (cw, ch) = if vert { (cap.1 as i32 * sc, cap.0 as i32 * sc) } else { (cap.0 as i32 * sc, cap.1 as i32 * sc) };
@@ -3123,7 +3142,7 @@ impl App {
         if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("wall decoded {w}x{h}, surface {:?} scale {}", b.wall.size, b.scale); }
         if b.wall.path.as_ref() != Some(&path) || w != b.wall.size.0 * b.scale as u32 { return; }
         // (Liquid glass: its copy of this wallpaper made now, before a menu wants it)
-        if draw::look().liquid { drop(finish::glass_ctx(name, Some(path.clone()), b.wall.size, (0, 0), 1.0)); }
+        if draw::look().liquid { drop(finish::glass_ctx(name, Some(path.clone()), b.wall.size, (0, 0), b.scale as f32)); }
         let mut pool = match SlotPool::new(px.len(), &self.shm) { Ok(p) => p, Err(_) => return };
         let Ok((buffer, canvas)) = pool.create_buffer(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Xrgb8888) else { return };
         canvas.copy_from_slice(&px);
@@ -3400,12 +3419,12 @@ impl App {
     fn glass_for(&self, output: &wl_output::WlOutput, at: Option<(i32, i32)>, logical_w: f32) -> finish::GlassCtx { self.glass_for_h(output, at, logical_w, 0) }
     /// the same for a surface `logical_h` tall whose place may be kept from the bottom (y < 0: its
     /// bottom that far up from the screen's)
-    fn glass_for_h(&self, output: &wl_output::WlOutput, at: Option<(i32, i32)>, logical_w: f32, logical_h: u32) -> finish::GlassCtx {
+    fn glass_for_h(&self, output: &wl_output::WlOutput, at: Option<(i32, i32)>, _logical_w: f32, logical_h: u32) -> finish::GlassCtx {
         if !draw::look().liquid { return finish::GlassCtx; }
         let Some(mut at) = at else { return finish::GlassCtx };
         let Some(b) = self.bars.iter().find(|b| &b.output == output) else { return finish::GlassCtx };
         if at.1 < 0 { at.1 = b.wall.size.1 as i32 + at.1 - logical_h as i32; }
-        finish::glass_ctx(&b.name, wall::path_for(&b.name), b.wall.size, at, logical_w)
+        finish::glass_ctx(&b.name, wall::path_for(&b.name), b.wall.size, at, b.scale as f32)
     }
 
     fn draw_hub(&mut self) {
@@ -6972,7 +6991,7 @@ impl App {
         // (the lyrics scrolling to the next line: drawn every frame until they're there)
         let lyrics = w.spec.kind == "media" && matches!(w.spec.face.as_str(), "lyrics" | "simpleLyrics");
         let scrolling = lyrics && faces::LYRIC_MOVING.load(std::sync::atomic::Ordering::Relaxed);
-        let key = format!("{key}|{}", finish::glass_live());
+        let key = format!("{key}|{}", finish::glass_stamp());
         if key == w.drawn && !scrolling { return; }
         let sc = w.scale;
         let (pw, ph) = (w.spec.w as i32 * sc, w.spec.h as i32 * sc);
@@ -10278,6 +10297,13 @@ impl App {
     /// (menus.moved.<page>, as the shell kept it); Super + double-click puts it back in the middle.
     /// Whether the event was that
     /// the held menu follows the pointer's own movement (`d`: how far it just went)
+    /// a menu was moved to `at`: Liquid glass bends what's behind it there (drawn again)
+    fn glass_moved(&mut self, which: u8, layer: &LayerSurface, at: (i32, i32)) {
+        self.glass_at.insert(layer.wl_surface().id(), at);
+        if !draw::look().liquid { return; }
+        match which { 0 => self.draw_hub(), 1 => self.draw_settings(), 3 => self.draw_appimages(), _ => self.draw_launcher() }
+    }
+
     fn menu_move_by(&mut self, d: (f64, f64)) {
         let Some((which, page, (sx, sy), (l0, t0), _, moved)) = self.moving.clone() else { return };
         let (sx, sy) = (sx + d.0, sy + d.1);
@@ -10295,6 +10321,7 @@ impl App {
         layer.set_margin(nt, 0, 0, nl);
         layer.commit();
         if which == 0 { if let Some(h) = &mut self.hub { h.at = (nl, nt); } }
+        self.glass_moved(which, &layer, (nl, nt));
         self.moving = Some((which, page, (sx, sy), (l0, t0), (nl, nt), true));
     }
 
@@ -10319,6 +10346,7 @@ impl App {
                     layer.set_margin(top, 0, 0, left);
                     layer.commit();
                     if which == 0 { if let Some(h) = &mut self.hub { h.at = (left, top); } }
+                    self.glass_moved(which, &layer, (left, top));
                     self.move_last = None;
                     return true;
                 }

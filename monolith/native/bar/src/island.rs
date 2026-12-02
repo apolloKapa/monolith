@@ -705,6 +705,18 @@ pub fn paint_with(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, sp
         "island" => {
             // (hanging from the edge: the corners there square, the others round)
             // (one shape, its edge's corners past the surface: drawn twice, a see-through fill darkened)
+            // (Liquid glass: the same shape as glass bending the wallpaper, its ears frosted, the
+            // fill a tint over it)
+            if crate::draw::look().liquid && crate::finish::glass_live() {
+                crate::finish::glass_canvas(w, h);
+                let gy = if spec.bottom { 0.0 } else { -r };
+                crate::draw::capped(r.max(0.0), || { crate::finish::glass_card(&mut pm, bx, gy, bw, hf + r, r, 1.0); });
+                let ey = if spec.bottom { hf - e } else { 0.0 };
+                ear_px(&mut pm, 0.0, ey, e.floor(), false, !spec.bottom, Color::WHITE);
+                ear_px(&mut pm, wf - e.floor(), ey, e.floor(), true, !spec.bottom, Color::WHITE);
+                crate::finish::glass_atop(&mut pm, 0.0, ey, e.floor(), e.ceil());
+                crate::finish::glass_atop(&mut pm, wf - e.floor(), ey, e.floor(), e.ceil());
+            }
             if spec.bottom { rbox(&mut pm, bx, 0.0, bw, hf + r, r, fill); } else { rbox(&mut pm, bx, -r, bw, hf + r, r, fill); }
             ear_px(&mut pm, 0.0, if spec.bottom { hf - e } else { 0.0 }, e.ceil(), false, !spec.bottom, fill);
             ear_px(&mut pm, wf - e.ceil(), if spec.bottom { hf - e } else { 0.0 }, e.ceil(), true, !spec.bottom, fill);

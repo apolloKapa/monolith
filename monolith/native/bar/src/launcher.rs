@@ -335,6 +335,7 @@ pub struct View<'a> {
 /// the panel at `progress` (0..1, it fades and grows in); returns each row's box (logical) and index
 pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8], w: u32, h: u32, s: f32, progress: f32, v: &View) -> Vec<(f32, f32, f32, f32, usize)> {
     let _bubbly = crate::draw::bubbly();
+    crate::finish::glass_canvas(w, h);
     canvas.fill(0);
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
     let (text, dim) = (p.colors.text, p.colors.dim);
@@ -672,6 +673,7 @@ pub fn app_icon(p: &mut Painter, icons: &mut crate::icons::Icons, pm: &mut Pixma
 /// the launcher; returns each thing's box (logical) and what it is (a result's place, or a favourite: FAV_BASE + its app)
 pub fn paint_apps(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8], w: u32, h: u32, s: f32, progress: f32, v: &AppsView) -> Vec<(f32, f32, f32, f32, usize)> {
     let _bubbly = crate::draw::bubbly();
+    crate::finish::glass_canvas(w, h);
     canvas.fill(0);
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
     let (text, dim) = (p.colors.text, p.colors.dim);

@@ -112,6 +112,7 @@ fn tile(p: &mut Painter, icons: &mut crate::icons::Icons, pm: &mut PixmapMut, e:
 /// the menu at `progress`; returns what's where (logical x, y, w, h; an app's index, or a rail button)
 pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8], w: u32, h: u32, s: f32, progress: f32, v: &View) -> Vec<(f32, f32, f32, f32, usize)> {
     let _bubbly = crate::draw::bubbly();
+    crate::finish::glass_canvas(w, h);
     canvas.fill(0);
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
     let st = v.st;

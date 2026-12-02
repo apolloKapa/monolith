@@ -344,17 +344,29 @@ impl Painter {
         }
         // (Liquid glass: cards and tiles (not the menu's own box, nor small things) get the glass's
         // lit rim over their fill)
+        // (not the menu's own box, which reaches the canvas's edges; a row half scrolled out is one)
         let glassy = GLASSY.with(|b| b.get()) && w >= 56.0 && h >= 56.0 && r > 2.0 && {
             let (cw, ch) = (pm.width() as f32, pm.height() as f32);
-            x > 4.0 && y > 4.0 && x + w < cw - 4.0 && y + h < ch - 4.0
+            x > 4.0 && x + w < cw - 4.0 && (y > 4.0 || y + h < ch - 4.0)
         };
         if glassy {
-            // (the glass, then the card's own tint over it)
-            crate::finish::glass(pm, x, y, w, h, r, 0.55);
-            // (a tint, not a fill: the glass shows through)
-            let tint = Color::from_rgba(col.red(), col.green(), col.blue(), col.alpha().min(0.3)).unwrap_or(col);
-            Painter::pill_plain(pm, x, y, w, h, r, tint);
-            return;
+            // (a card's fill is glass; something faint laid over (the pointer's light on a row) is
+            // faint glass, coming in with it)
+            let op = ((col.alpha() - 0.02) / 0.11).clamp(0.0, 1.0);
+            if op > 0.0 { if let Some((gx, gy, gw, gh)) = crate::finish::glass_card(pm, x, y, w, h, r, op) {
+                // (its colour a tint over the glass, not a fill: the glass shows through; a lit
+                // one (a tile that's on) stronger)
+                let cap = if col.alpha() > 0.9 { 0.5 } else { 0.3 };
+                let tint = Color::from_rgba(col.red(), col.green(), col.blue(), col.alpha().min(cap)).unwrap_or(col);
+                Painter::pill_plain(pm, gx, gy, gw, gh, r, tint);
+                return;
+            } }
+            if !crate::finish::glass_live() {
+                // (no wallpaper to bend yet: lit glass over the compositor's frost)
+                Painter::pill_plain(pm, x, y, w, h, r, col);
+                crate::finish::glass(pm, x, y, w, h, r, 0.55);
+                return;
+            }
         }
         Painter::pill_plain(pm, x, y, w, h, r, col);
     }
