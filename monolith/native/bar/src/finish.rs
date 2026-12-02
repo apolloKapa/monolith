@@ -293,3 +293,71 @@ mod tests {
         }
     }
 }
+
+thread_local! {
+    /// the lights' soft round pictures, made once a size and colour: (radius px, colour) -> picture
+    static BLOB: RefCell<Vec<((u32, [u8; 3]), std::rc::Rc<Vec<u8>>)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// a soft round light `r` px across its middle, in `rgb`: premultiplied B, G, R, A, (2r)²
+fn blob_sprite(r: u32, rgb: [u8; 3], peak: f32) -> std::rc::Rc<Vec<u8>> {
+    if let Some(v) = BLOB.with(|b| b.borrow().iter().find(|e| e.0 == (r, rgb)).map(|e| e.1.clone())) { return v; }
+    let n = (2 * r) as usize;
+    let mut v = vec![0u8; n * n * 4];
+    for y in 0..n { for x in 0..n {
+        let (dx, dy) = (x as f32 + 0.5 - r as f32, y as f32 + 0.5 - r as f32);
+        let d = (dx * dx + dy * dy).sqrt() / r as f32;
+        if d >= 1.0 { continue; }
+        let t = 1.0 - d;
+        let a = peak * t * t * (3.0 - 2.0 * t);
+        let i = (y * n + x) * 4;
+        v[i] = (rgb[2] as f32 * a) as u8; v[i + 1] = (rgb[1] as f32 * a) as u8; v[i + 2] = (rgb[0] as f32 * a) as u8; v[i + 3] = (a * 255.0) as u8;
+    } }
+    let v = std::rc::Rc::new(v);
+    BLOB.with(|b| { let mut b = b.borrow_mut(); if b.len() > 8 { b.remove(0); } b.push(((r, rgb), v.clone())); });
+    v
+}
+
+/// the Fluid style's lights in a menu (x, y, w, h: its box, px): two soft lights of the accent, one
+/// leaning blue in the top right corner, one leaning pink in the bottom left, drifting slowly (`t`:
+/// seconds). Laid only over what's already drawn (the panel), not past its rounded edge
+pub fn blobs(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, accent: Color, t: f32) {
+    if !crate::draw::look().blobs { return; }
+    // (the canvas's colours go with red and blue swapped: draw::c)
+    let acc = [(accent.blue() * 255.0) as f32, (accent.green() * 255.0) as f32, (accent.red() * 255.0) as f32];
+    let mix = |o: [f32; 3], k: f32| -> [u8; 3] { std::array::from_fn(|i| (acc[i] + (o[i] - acc[i]) * k).round().clamp(0.0, 255.0) as u8) };
+    let tau = std::f32::consts::TAU;
+    let big = w.max(h);
+    let lights = [
+        (x + w * 0.97 + (t * tau / 19.0).sin() * w * 0.03, y + h * 0.02 + (t * tau / 23.0).cos() * h * 0.05, big * 0.40 * (1.0 + 0.04 * (t * tau / 17.0).sin()), mix([96.0, 126.0, 255.0], 0.4)),
+        (x + w * 0.03 + (t * tau / 21.0).cos() * w * 0.03, y + h * 0.98 + (t * tau / 25.0).sin() * h * 0.05, big * 0.32 * (1.0 + 0.04 * (t * tau / 15.0).cos()), mix([214.0, 120.0, 230.0], 0.35)),
+    ];
+    let (cw, ch) = (pm.width() as i32, pm.height() as i32);
+    let data = pm.data_mut();
+    for (cx, cy, r, rgb) in lights {
+        // (its size in steps of 8: a breathing light doesn't make a new picture every frame)
+        let r = ((r / 8.0).round() * 8.0).max(16.0) as u32;
+        let sp = blob_sprite(r, rgb, 0.42);
+        let n = (2 * r) as i32;
+        let (ox, oy) = (cx.round() as i32 - r as i32, cy.round() as i32 - r as i32);
+        let (x0, x1) = (ox.max(x.floor() as i32).max(0), (ox + n).min((x + w).ceil() as i32).min(cw));
+        let (y0, y1) = (oy.max(y.floor() as i32).max(0), (oy + n).min((y + h).ceil() as i32).min(ch));
+        for py in y0..y1 {
+            let srow = ((py - oy) * n) as usize * 4;
+            for px in x0..x1 {
+                let si = srow + ((px - ox) as usize) * 4;
+                let sa = sp[si + 3] as u32;
+                if sa == 0 { continue; }
+                let di = ((py * cw + px) * 4) as usize;
+                let da = data[di + 3] as u32;
+                if da == 0 { continue; }
+                // (over what's there, only as much as it's there: "atop" the panel)
+                let k = da;
+                for c in 0..3 {
+                    let s = sp[si + c] as u32 * k / 255;
+                    data[di + c] = (s + data[di + c] as u32 * (255 - sa * k / 255) / 255).min(da) as u8;
+                }
+            }
+        }
+    }
+}

@@ -412,7 +412,9 @@ pub struct Look { pub round: f32, pub square: bool, pub chamfer: bool, pub wavy:
     /// "lacquer"; "": a flat fill) and how much of it shows, film grain, the edge light
     pub material: &'static str, pub mat_strength: f32, pub grain: bool, pub edge_light: bool,
     /// continuous corners (Appearance → Corner smoothing, theme.cornerSmoothing; 0: round as a circle)
-    pub smooth: f32 }
+    pub smooth: f32,
+    /// soft lights drifting in the menus' corners (the Fluid style: finish::blobs)
+    pub blobs: bool }
 
 /// the look now (read again when the settings file changes, looked at four times a second at most)
 /// the style in use, as its file says (themes/styles: name, material, fonts…); read once a second at most
@@ -436,7 +438,7 @@ pub fn style_value(key: &str) -> serde_json::Value { style_now()[key].clone() }
 pub fn look() -> Look {
     use std::cell::Cell;
     thread_local! {
-        static L: Cell<(Look, Option<std::time::Instant>, Option<std::time::SystemTime>)> = const { Cell::new((Look { round: 0.0, square: false, chamfer: false, wavy: false, outline: 0.0, outline_role: "rule", fx: "", fx_in: 420.0, fx_out: 560.0, hard_shadow: 0.0, material: "", mat_strength: 1.0, grain: false, edge_light: false, smooth: 0.0 }, None, None)) };
+        static L: Cell<(Look, Option<std::time::Instant>, Option<std::time::SystemTime>)> = const { Cell::new((Look { round: 0.0, square: false, chamfer: false, wavy: false, outline: 0.0, outline_role: "rule", fx: "", fx_in: 420.0, fx_out: 560.0, hard_shadow: 0.0, material: "", mat_strength: 1.0, grain: false, edge_light: false, smooth: 0.0, blobs: false }, None, None)) };
     }
     L.with(|l| {
         let (mut look, at, stamp) = l.get();
@@ -467,6 +469,7 @@ pub fn look() -> Look {
                 grain: th["effects"]["grain"].as_bool() == Some(true),
                 edge_light: th["effects"]["edge"].as_bool() == Some(true),
                 // (the shell's Theme.cornerSmooth: off with square corners or continuous corners off)
+                blobs: style["blobs"].as_bool() == Some(true),
                 smooth: if square || th["continuousCorners"].as_bool() == Some(false) { 0.0 } else { th["cornerSmoothing"].as_f64().unwrap_or(0.6).clamp(0.0, 1.0) as f32 } };
         }
         l.set((look, Some(std::time::Instant::now()), t));
@@ -531,6 +534,12 @@ fn box_sdf(px: f32, py: f32, mx: f32, my: f32, hx: f32, hy: f32, r: f32, chamfer
 
 /// a corner of radius `r` (px) as a continuous one: how far it reaches along each side (never past
 /// the middle, `half`: a capsule stays one) and its superellipse's exponent (2: a circle)
+/// the menus' drifting lights are on (the style has them, animations on): menus are drawn again
+/// a few times a second for them, and fade nothing over that
+pub fn blobs_on() -> bool { look().blobs && animations_on() }
+/// seconds since the shell started: the drifting lights' clock (the same in every menu)
+pub fn clock_s() -> f32 { static T: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new(); T.get_or_init(std::time::Instant::now).elapsed().as_secs_f32() }
+
 pub fn smooth_corner(r: f32, half: f32, sm: f32) -> (f32, f32) {
     if sm <= 0.01 || r < 4.0 { return (r, 2.0); }
     let e = half.min(r * (1.0 + 0.85 * sm));

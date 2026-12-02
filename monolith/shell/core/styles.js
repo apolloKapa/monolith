@@ -15,6 +15,7 @@
 //   fx, fxIn, fxOut     its own way of drawing things in and out (Theme.fxKind), and how long each takes
 //   material            what its panels are made of (ui/MaterialPane): concrete, paper or steel
 //   sounds              its own interface sound pack (sounds/<pack>), played instead of yours
+//   blobs               soft lights in the menus' corners, drifting slowly (Fluid)
 //   colors              its palette (base, mantle, crust, surface0–2, overlay0–2, text, subtext0–1, accents)
 // A style changes the whole shell, not only its colours (Cyberpunk, Liquid glass and the materials);
 // the light ones were removed in 2.9.66, keeping Material (the default), Fjord, Doodle and Terminal;
@@ -323,6 +324,40 @@ var list = [
    "peach": "#ffb020",
    "red": "#e5484d",
    "maroon": "#b8373b"
+  }
+ },
+ {
+  "name": "Fluid",
+  "id": "fluid",
+  "opaque": true,
+  "radiusScale": 1.8,
+  "pill": true,
+  "font": "Google Sans Flex",
+  "blobs": true,
+  "desc": "Deep navy and lavender; soft lights drift slowly in the menus' corners",
+  "colors": {
+   "base": "#13121f",
+   "mantle": "#0f0e19",
+   "crust": "#0a0912",
+   "surface0": "#1c1a2c",
+   "surface1": "#25223a",
+   "surface2": "#312d4b",
+   "overlay0": "#4a4566",
+   "overlay1": "#645e84",
+   "overlay2": "#7e78a0",
+   "text": "#ecebf8",
+   "subtext0": "#a8a4c4",
+   "subtext1": "#c7c4de",
+   "blue": "#8ea6ff",
+   "sapphire": "#7f97f6",
+   "teal": "#8fd3c5",
+   "mauve": "#b4a6ff",
+   "pink": "#d69bdb",
+   "green": "#9fdcae",
+   "yellow": "#e8d49a",
+   "peach": "#f0b48d",
+   "red": "#f28b9a",
+   "maroon": "#c66b7c"
   }
  },
  {

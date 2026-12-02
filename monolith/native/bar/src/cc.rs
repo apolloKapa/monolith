@@ -227,6 +227,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     // the panel
     edged(pm, 0.0, dy, wf, hf - dy, 16.0, s, p.colors.card(), edge);
     crate::finish::panel(pm, s, (dy + 1.0) * s, (wf - 2.0) * s, (hf - dy - 2.0) * s, 15.0 * s, s, accent);
+    crate::finish::blobs(pm, s, (dy + 1.0) * s, (wf - 2.0) * s, (hf - dy - 2.0) * s, accent, crate::draw::clock_s());
     let y0 = dy;
     // the header: the page's icon on the accent, its name
     let gaming_page = v.tab == 3;
