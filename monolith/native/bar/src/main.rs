@@ -439,6 +439,17 @@ impl Panel {
         if let draw::Anim::Fx(_) = self.anim { return if closing { -(t.max(0.0001)) } else { t }; }
         if closing { 1.0 - t * t } else { 1.0 - (1.0 - t).powi(3) }
     }
+    /// How solid what goes with the menu is (its shadow under it, its row of tabs over it: surfaces
+    /// of their own, which the menu's picture doesn't carry). With the usual ways in and out, as
+    /// solid as the menu. With a style's own effect (`alpha` is then how far along it is, under 0
+    /// when going) they come in once the menu is there enough and are gone before it is: the
+    /// effect takes the menu apart inside its box, and a shadow left at full strength stood round
+    /// nothing (it even came back as the menu went: how far along was read as how solid).
+    fn beside_alpha(&self) -> f32 {
+        let draw::Anim::Fx(kind) = self.anim else { return self.alpha().clamp(0.0, 1.0) };
+        let (t, closing) = self.lin();
+        beside_fx(fx::blur_moments(kind), t, closing)
+    }
     fn gone(&mut self) {
         if let Some(v) = self.viewport.take() { v.destroy(); }
         if let Some(b) = self.blur.take() { b.destroy(); }
@@ -477,6 +488,33 @@ impl Panel {
         let (x, y, w, h) = rect.unwrap_or((0.0, 0.0, self.size.0 as f32, self.size.1 as f32));
         let r = draw::corner_now(self.blur_r as f32, w, h);
         shadow::frame(sh, (x, y, w, h), r, alpha, shadow::look_in(colors));
+    }
+}
+
+/// a shadow or a tab row beside a menu a style's effect draws (`moments`: when the blur behind it
+/// comes on as it arrives, and until when it stays as it goes): in with the blur and whole at
+/// the end; going, fading from the start and gone when the blur is
+fn beside_fx((come, go): (f32, f32), t: f32, closing: bool) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    if closing { 1.0 - fx::smooth(0.0, (1.0 - go).max(0.05), t) } else { fx::smooth(come.min(0.95), 1.0, t) }
+}
+
+#[cfg(test)]
+mod beside_test {
+    use super::*;
+    /// with a style's effect the shadow is whole only while the menu is: none when it starts
+    /// coming, none left when it's gone (it used to be at full strength then)
+    #[test]
+    fn a_shadow_goes_with_its_menu() {
+        for k in [fx::Kind::Cyber, fx::Kind::Fjord, fx::Kind::Industrial, fx::Kind::Doodle, fx::Kind::Liquid, fx::Kind::Paper, fx::Kind::Terminal, fx::Kind::Concrete, fx::Kind::Luxe] {
+            let m = fx::blur_moments(k);
+            assert!(beside_fx(m, 0.0, false) < 0.01 && beside_fx(m, 1.0, false) > 0.99, "{:?} coming", m);
+            assert!(beside_fx(m, 0.0, true) > 0.99 && beside_fx(m, 1.0, true) < 0.01, "{:?} going", m);
+            // (gone by the time the blur behind it is, never coming back)
+            assert!(beside_fx(m, 1.0 - m.1, true) < 0.01);
+            let mut last = 1.0;
+            for i in 0..=20 { let a = beside_fx(m, i as f32 / 20.0, true); assert!(a <= last + 1e-6); last = a; }
+        }
     }
 }
 
@@ -3955,10 +3993,12 @@ impl App {
         // (its shadow under the box as drawn: gliding to another page's height, that box)
         let shadow_box = match box_now { Some((b, _)) => Some((b[0], b[1], b[2], b[3])), None => (gh < h.p.size.1).then(|| (0.0, goy as f32, h.p.size.0 as f32, gh as f32)) };
         let s = &s.clone();
-        h.p.shadow_frame(shadow_box, fade_a.abs().min(1.0), &self.painter.colors);
+        // (Dynamic: there only once the journey's over, as its picture is)
+        let beside = if dynamic { fade_a.clamp(0.0, 1.0) } else { h.p.beside_alpha() };
+        h.p.shadow_frame(shadow_box, beside, &self.painter.colors);
         let tab_box = shadow_box.map_or((0.0, 0.0, h.p.size.0 as f32), |b| (b.0, b.1, b.2));
         let page_now = hub_tab_page(h.tab);
-        h.p.tabs_frame(&mut self.painter, tab_box, page_now, fade_a.abs().min(1.0));
+        h.p.tabs_frame(&mut self.painter, tab_box, page_now, beside);
         if buffer.attach_to(s).is_ok() { h.p.layer.commit(); }
         // (there: the menu's own surface has it now, the journey's goes)
         // (there: whole from now on, whatever its own clock says of an opening it didn't make)
@@ -4452,7 +4492,7 @@ impl App {
         // (while it plays, the progress moves: a frame now and then; while opening or closing, every frame)
         if n.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         let s = &s.clone();
-        n.p.shadow_frame(None, n.p.alpha().abs().min(1.0), &self.painter.colors);
+        n.p.shadow_frame(None, n.p.beside_alpha(), &self.painter.colors);
         if buffer.attach_to(s).is_ok() { n.p.layer.commit(); }
     }
 
@@ -4516,7 +4556,7 @@ impl App {
         s.damage_buffer(0, 0, w, h);
         if n.p.more || n.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         let s = &s.clone();
-        n.p.shadow_frame(None, n.p.alpha().abs().min(1.0), &self.painter.colors);
+        n.p.shadow_frame(None, n.p.beside_alpha(), &self.painter.colors);
         if buffer.attach_to(s).is_ok() { n.p.layer.commit(); }
     }
 
@@ -4638,7 +4678,7 @@ impl App {
         s.damage_buffer(0, 0, w, h);
         if n.p.more || n.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         let s = &s.clone();
-        n.p.shadow_frame(None, n.p.alpha().abs().min(1.0), &self.painter.colors);
+        n.p.shadow_frame(None, n.p.beside_alpha(), &self.painter.colors);
         if buffer.attach_to(s).is_ok() { n.p.layer.commit(); }
     }
 
@@ -4931,7 +4971,7 @@ impl App {
         let shaking = self.polkit.shake.is_some_and(|t| t.elapsed().as_secs_f32() < 0.45);
         if w.p.more || progress < 1.0 || shaking { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         let s = &s.clone();
-        w.p.shadow_frame(None, w.p.alpha().abs().min(1.0), &self.painter.colors);
+        w.p.shadow_frame(None, w.p.beside_alpha(), &self.painter.colors);
         if buffer.attach_to(s).is_ok() { w.p.layer.commit(); }
     }
 
@@ -5034,7 +5074,7 @@ impl App {
         let settle = notelist::moving() || n.glide.moving() || notelist::height(&mut self.painter, &hs) != n.p.size.1;
         if n.p.more || n.p.closing.is_some() || progress < 1.0 || settle { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         let s = &s.clone();
-        n.p.shadow_frame(None, n.p.alpha().abs().min(1.0), &self.painter.colors);
+        n.p.shadow_frame(None, n.p.beside_alpha(), &self.painter.colors);
         if buffer.attach_to(s).is_ok() { n.p.layer.commit(); }
     }
 
@@ -5414,7 +5454,7 @@ impl App {
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, pw, ph);
         let s = &s.clone();
-        w.p.shadow_frame(None, w.p.alpha().abs().min(1.0), &self.painter.colors);
+        w.p.shadow_frame(None, w.p.beside_alpha(), &self.painter.colors);
         if buffer.attach_to(s).is_ok() { w.p.layer.commit(); }
     }
 
@@ -6151,7 +6191,7 @@ impl App {
         s.damage_buffer(0, 0, pw, ph);
         if w.st.moving() || w.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         let s = &s.clone();
-        w.p.shadow_frame(None, w.p.alpha().abs().min(1.0), &self.painter.colors);
+        w.p.shadow_frame(None, w.p.beside_alpha(), &self.painter.colors);
         if buffer.attach_to(s).is_ok() { w.p.layer.commit(); }
     }
 
@@ -6225,7 +6265,7 @@ impl App {
         s.damage_buffer(0, 0, pw, ph);
         if w.p.more || w.st.glide.moving() || w.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         let s = &s.clone();
-        w.p.shadow_frame(None, w.p.alpha().abs().min(1.0), &self.painter.colors);
+        w.p.shadow_frame(None, w.p.beside_alpha(), &self.painter.colors);
         if buffer.attach_to(s).is_ok() { w.p.layer.commit(); }
     }
 
@@ -6383,7 +6423,7 @@ impl App {
         s.damage_buffer(0, 0, pw, ph);
         if w.p.more || w.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         let s = &s.clone();
-        w.p.shadow_frame(None, w.p.alpha().abs().min(1.0), &self.painter.colors);
+        w.p.shadow_frame(None, w.p.beside_alpha(), &self.painter.colors);
         if buffer.attach_to(s).is_ok() { w.p.layer.commit(); }
     }
 
@@ -7587,7 +7627,7 @@ impl App {
         pk.dirty = !(pk.p.closing.is_none() && progress >= 1.0 && !pk.st.moving());
         if pk.st.online && pk.st.wh_more { pk.st.wh_more = false; wallpick::wh_load(false, pk.st.wh.clone()); }
         let s = &s.clone();
-        pk.p.shadow_frame(None, pk.p.alpha().abs().min(1.0), &self.painter.colors);
+        pk.p.shadow_frame(None, pk.p.beside_alpha(), &self.painter.colors);
         if buffer.attach_to(s).is_ok() { pk.p.layer.commit(); }
     }
 
@@ -7865,7 +7905,7 @@ impl App {
         s.damage_buffer(0, 0, w, h);
         if m.p.more || m.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         let s = &s.clone();
-        m.p.shadow_frame(None, m.p.alpha().abs().min(1.0), &self.painter.colors);
+        m.p.shadow_frame(None, m.p.beside_alpha(), &self.painter.colors);
         if buffer.attach_to(s).is_ok() { m.p.layer.commit(); }
     }
 
@@ -8081,10 +8121,10 @@ impl App {
         morph_feed(&mut self.morph, l.p.morph, l.p.still.as_ref(), canvas, w as usize, h as usize);
         if l.p.more || l.glide.moving() || l.p.closing.is_some() || progress < 1.0 || draw::jiggling() { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         let s = &s.clone();
-        l.p.shadow_frame(None, l.p.alpha().abs().min(1.0), &self.painter.colors);
+        l.p.shadow_frame(None, l.p.beside_alpha(), &self.painter.colors);
         let page_now = match l.kind { launcher::Kind::Clipboard => "clipboard", launcher::Kind::Windows => "windows", launcher::Kind::Keys => "keys", launcher::Kind::Apps => "search", _ => "" };
         let lw = l.p.size.0 as f32;
-        l.p.tabs_frame(&mut self.painter, (0.0, 0.0, lw), page_now, l.p.alpha().abs().min(1.0));
+        l.p.tabs_frame(&mut self.painter, (0.0, 0.0, lw), page_now, l.p.beside_alpha());
         if buffer.attach_to(s).is_ok() { l.p.layer.commit(); }
     }
 
