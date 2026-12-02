@@ -2650,14 +2650,6 @@ impl App {
         else if k_slide < 0.999 { slide_rows(canvas, w as usize, h as usize, ((1.0 - k_slide) * h as f32).round() as usize, spec.bottom, k_slide); }
         if (fading || sliding) && !bar.frame_asked { bar.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
         bar.blur.update(&self.compositor, blur_on && !bar.away_set && k_slide > 0.001, canvas, w, bar.scale);
-        // (its shadow: centred under it, as the shell's (a hard one keeps its offset); only on a bar
-        // that's mostly solid, and going with it as it slides away)
-        if let Some(sh) = &mut bar.shadow {
-            let l = shadow::look_in(&self.painter.colors).filter(|_| spec.opacity > 0.3 && !bar.away_set).map(|mut l| { if !l.hard { l.dx = 0.0; l.dy = 0.0; } l });
-            let (lw, lh) = (w as f32 / bar.scale as f32, h as f32 / bar.scale as f32);
-            shadow::frame(sh, (0.0, 0.0, lw, lh), island::bar_round(lh), k_slide, l);
-        }
-        let s = &s.clone();
         if buffer.attach_to(s).is_ok() { bar.layer.commit(); }
         bar.drawn = if fading { String::new() } else { key };
     }
@@ -3096,8 +3088,7 @@ impl App {
         wl.set_keyboard_interactivity(KeyboardInteractivity::None);
         wl.commit();
         let wall = Wall { layer: wl, size: (0, 0), path: None, pool: None };
-        let bar_shadow = self.make_shadow(layer.wl_surface());
-        self.bars.push(Bar { shadow: bar_shadow, morph: None, size_set: None, click: ClickPulse::default(), blur: BarBlur::new(self.blur.as_ref(), &layer, qh), output, name, layer, width: 600, scale, configured: false, drawn: String::new(), hover_x: None, frame_asked: false, drawn_at: Instant::now(), fade: Default::default(), hits: Vec::new(), hidden, tucked: false, hovered: false, applied: String::new(), slide: draw::Tween::at(1.0), away_set: false, extra: 0, edge: None, edge_hovered: false, left_at: None, minis, wall, dock: None });
+        self.bars.push(Bar { shadow: None, morph: None, size_set: None, click: ClickPulse::default(), blur: BarBlur::new(self.blur.as_ref(), &layer, qh), output, name, layer, width: 600, scale, configured: false, drawn: String::new(), hover_x: None, frame_asked: false, drawn_at: Instant::now(), fade: Default::default(), hits: Vec::new(), hidden, tucked: false, hovered: false, applied: String::new(), slide: draw::Tween::at(1.0), away_set: false, extra: 0, edge: None, edge_hovered: false, left_at: None, minis, wall, dock: None });
     }
 
     /// a monitor's wallpaper decoded (on a thread) when its picture isn't the one shown
