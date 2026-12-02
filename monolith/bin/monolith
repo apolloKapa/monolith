@@ -18,8 +18,8 @@
 #   monolith timer <minutes> | record [region]
 #   monolith sound-check                         sound without systemd: check it as at login, fix it if broken
 #   monolith set <setting> <json> | get <setting>
-#   monolith installer [--update]                 update Monolith, or change the install's choices
-#   monolith uninstall [--yes]                    take Monolith off this computer (asks first)
+#   monolith install [--update]                   update Monolith, or change the install's choices
+#   monolith remove [--yes]                       take Monolith off this computer (asks first)
 #   monolith migrate                              point an older niri config at this shell
 #   monolith native [on | check]                  the shell's program (on: this checkout's build, installed)
 # Works on niri and on Hyprland (start it from hyprland.conf: exec-once = monolith start --login).
@@ -186,8 +186,8 @@ on_hyprland() { [ -n "$HYPRLAND_INSTANCE_SIGNATURE" ]; }
 start() {
     running && return
     if ! native_on; then
-        tell "the shell isn't installed" "Its program (monolith-bar) isn't in ~/.local/bin: the installer couldn't download or build it. Run \`monolith installer --update\` in this terminal to install it."
-        echo "Monolith's shell (monolith-bar) isn't installed: monolith installer --update" >&2
+        tell "the shell isn't installed" "Its program (monolith-bar) isn't in ~/.local/bin: the installer couldn't download or build it. Run \`monolith install --update\` in this terminal to install it."
+        echo "Monolith's shell (monolith-bar) isn't installed: monolith install --update" >&2
         return 1
     fi
     self=$(readlink -f "$0")
@@ -421,7 +421,7 @@ case "$1" in
                             . "$1/native.sh"; native_download "$(xargs < "$2/version.txt")"' _ "$mods" "$here"
                     fi
                 fi
-                native_bin >/dev/null || { echo "Monolith's shell isn't installed and there's no build of it for this version: monolith installer --update (or cd monolith/native/bar && cargo build --release)"; exit 1; }
+                native_bin >/dev/null || { echo "Monolith's shell isn't installed and there's no build of it for this version: monolith install --update (or cd monolith/native/bar && cargo build --release)"; exit 1; }
                 rm -f "$native_flag"
                 echo "Restarting into $(native_bin)"
                 exec "$0" restart ;;
@@ -513,7 +513,8 @@ case "$1" in
     # (straight to the settings file, the shell running or not; it picks the change up itself)
     set) b=$(native_bin) || { echo "Monolith's shell isn't installed" >&2; exit 1; }; exec "$b" set "$2" "$3" ;;
     get) b=$(native_bin) || { echo "Monolith's shell isn't installed" >&2; exit 1; }; exec "$b" get "$2" ;;
-    installer)
+    # (installer: its name before 0.6.6, which older copies' updaters and people's habits still call)
+    install|installer)
         shift
         # the copy installed with Monolith, else this checkout's
         for i in "$HOME/.local/share/monolith/install/install.sh" "$here/../install/install.sh"; do
@@ -522,13 +523,14 @@ case "$1" in
         echo "No installer found." >&2; exit 1
         ;;
     # Monolith off this computer (install/uninstall.sh asks first and says what goes)
-    uninstall)
+    # (uninstall: its name before 0.6.6, still answered)
+    remove|uninstall)
         shift
         for i in "$HOME/.local/share/monolith/install/uninstall.sh" "$here/../install/uninstall.sh"; do
             # (a copy run from outside the folder it deletes)
             [ -f "$i" ] && { t="$(mktemp -d)"; cp -r "$(dirname "$i")/." "$t/"; exec bash "$t/uninstall.sh" "$@"; }
         done
-        echo "No uninstaller found: get it with the installer's files (monolith installer --update), or run install/uninstall.sh from a copy of the repository." >&2; exit 1
+        echo "No uninstaller found: get it with the installer's files (monolith install --update), or run install/uninstall.sh from a copy of the repository." >&2; exit 1
         ;;
     # Monolith as the shell on Hyprland too (or not): changes ~/.config/hypr, with a backup
     hyprland)
@@ -536,7 +538,7 @@ case "$1" in
         for i in "$HOME/.local/share/monolith/install/modules/hyprland.sh" "$here/../install/modules/hyprland.sh"; do
             [ -f "$i" ] && { mod="$i"; break; }
         done
-        [ -n "$mod" ] || { echo "Monolith's installer files aren't here; run: monolith installer" >&2; exit 1; }
+        [ -n "$mod" ] || { echo "Monolith's installer files aren't here; run: monolith install" >&2; exit 1; }
         C_GREEN=$'\e[32m'; C_YELLOW=$'\e[33m'; C_RED=$'\e[31m'; C_CYAN=$'\e[36m'; RESET=$'\e[0m'
         . "$mod"
         case "$2" in

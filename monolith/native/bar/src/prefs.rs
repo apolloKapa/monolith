@@ -779,7 +779,7 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
             } else {
                 let why = if !driver_ok { format!("Edges cut off on a TV? This graphics driver ({driver}) can't draw the picture smaller (only AMD's and nouveau can), so turn the zoom off on the TV: Samsung, Picture Size → Fit to Screen; LG, Just Scan; Sony, Full Pixel") }
                     else if us["restart"].as_bool() == Some(true) { format!("Installed: log out and in to start using it ({} is still running the version from before)", if crate::hypr::here() { "Hyprland" } else { "niri" }) }
-                    else { format!("Edges cut off on a TV? This needs {} with Monolith's HDMI scaling patch: turn on \"HDMI scaling\" in the installer's menu (monolith installer). Until then, on the TV: Samsung, Picture Size → Fit to Screen; LG, Just Scan; Sony, Full Pixel", if crate::hypr::here() { "Hyprland's display library" } else { "niri" }) };
+                    else { format!("Edges cut off on a TV? This needs {} with Monolith's HDMI scaling patch: turn on \"HDMI scaling\" in the installer's menu (monolith install). Until then, on the TV: Samsung, Picture Size → Fit to Screen; LG, Just Scan; Sony, Full Pixel", if crate::hypr::here() { "Hyprland's display library" } else { "niri" }) };
                 out.push(intern_row(Row { page: "Display", key: "", def: Lit::Null, icon: "fit_screen", title: "HDMI scaling", desc: intern(&why), ctl: Ctl::Info, show: Show::Always }));
             }
         }

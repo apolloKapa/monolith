@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Monolith's uninstaller (`monolith uninstall`): takes Monolith off this computer after asking.
+# Monolith's uninstaller (`monolith remove`): takes Monolith off this computer after asking.
 #
 # Gone: the shell and the `monolith` command, its state, caches, fonts, icon packs and launcher
 # entries, the lines it added to your shell's startup files, its colours in GTK, Qt and kitty, and
@@ -8,8 +8,8 @@
 # Kept: your wallpapers, your AppImages, the packages it installed (they're yours to remove: some,
 # like niri itself, you may want to keep), and your settings unless you say otherwise.
 #
-#   monolith uninstall          asks before anything is touched
-#   monolith uninstall --yes    no questions: the answers in [brackets] (settings kept)
+#   monolith remove          asks before anything is touched
+#   monolith remove --yes    no questions: the answers in [brackets] (settings kept)
 
 set -u
 

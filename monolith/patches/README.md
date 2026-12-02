@@ -39,7 +39,7 @@ makepkg, for both.)
 
 ## The installer does these for you
 
-`monolith installer` → **niri extras** (minimise buttons, windows tiled when dragged to an edge,
+`monolith install` → **niri extras** (minimise buttons, windows tiled when dragged to an edge,
 windows across screens while dragged, X11 apps' own buttons) builds niri with niri-minimize.patch,
 niri-drag-edges.patch, niri-move-across-monitors.patch and niri-move-shrink.patch, and xwayland-satellite with
 xwayland-satellite-wm-buttons.patch; HDMI scaling adds

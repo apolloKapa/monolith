@@ -209,7 +209,7 @@ fetch_live_wallpapers() {
         rm -f "$retry"
     else
         { printf 'base\t%s\n' "$base"; printf '%s\n' "${failed[@]}"; } > "$retry"
-        echo -e "  ${C_YELLOW}live wallpapers:${RESET} ${#failed[@]} couldn't be downloaded; the next Update (monolith installer --update) tries them again"
+        echo -e "  ${C_YELLOW}live wallpapers:${RESET} ${#failed[@]} couldn't be downloaded; the next Update (monolith install --update) tries them again"
     fi
 }
 

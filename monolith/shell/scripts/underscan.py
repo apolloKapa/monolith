@@ -156,7 +156,7 @@ def status():
         what = "niri"
     print("Patch:", {"yes": what + " with Monolith's patch is running",
                      "restart": what + " is patched but the running one started before: log out and in",
-                     "no": what + " isn't patched: run `monolith installer`, turn on \"HDMI scaling for TVs\" in its menu, then log out and in"}[state])
+                     "no": what + " isn't patched: run `monolith install`, turn on \"HDMI scaling for TVs\" in its menu, then log out and in"}[state])
     have = lines()
     print("Borders (%s):" % path(), ", ".join("%s %dx%d px" % (n, h, v) for n, (h, v) in sorted(have.items())) or "none set")
     try:

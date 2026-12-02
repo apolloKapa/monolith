@@ -852,7 +852,7 @@ completion_lines() {
     if [ "$UPDATE_ONLY" != true ] && [ "$DESKTOP" != hyprland ] && hypr_present && ! hypr_switched; then
         msgs+=("To use Monolith on Hyprland too: \`monolith hyprland on\` (backs up ~/.config/hypr first).")
     fi
-    [ "$UPDATE_ONLY" = true ] || msgs+=("Run \`monolith installer\` any time to update or change these choices.")
+    [ "$UPDATE_ONLY" = true ] || msgs+=("Run \`monolith install\` any time to update or change these choices.")
     for line in "${msgs[@]}"; do
         wrap "$line" "$inner"
         for k in "${WRAP[@]}"; do DONE_LINES+=("$k"); done

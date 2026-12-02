@@ -26,7 +26,7 @@ generate_niri_outputs() {
     echo "// Run \`niri msg outputs\` to see names and modes."
     if [ -z "$json" ]; then
         echo "// niri wasn't running during install, so nothing is pinned: niri picks each"
-        echo "// monitor's preferred mode. Re-run \`monolith installer\` from niri to pin the layout."
+        echo "// monitor's preferred mode. Re-run \`monolith install\` from niri to pin the layout."
         return
     fi
     echo "$json" | jq -r '

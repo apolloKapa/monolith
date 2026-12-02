@@ -16,7 +16,7 @@ Fedora with dnf; not the image-based Silverblue/Kinoite/Bazzite), as your normal
 curl -fsSL https://raw.githubusercontent.com/apolloKapa/monolith/main/install/get.sh | bash
 ```
 
-Once it's installed, **`monolith installer`** opens the installer again to update, reinstall or change options. Settings → About → Update does the same, and the bar shows when there's an update.
+Once it's installed, **`monolith install`** opens the installer again to update, reinstall or change options. Settings → About → Update does the same, and the bar shows when there's an update.
 
 ### What the installer does
 
@@ -52,7 +52,7 @@ There's no telemetry in the installer or the shell.
 
 ### Uninstall
 
-**`monolith uninstall`** takes Monolith off your computer. It lists what it's about to do and asks
+**`monolith remove`** takes Monolith off your computer. It lists what it's about to do and asks
 before anything is touched, then:
 
 - removes the shell and the `monolith` command, its state, caches, fonts, icon packs and launcher
@@ -68,7 +68,7 @@ It asks whether to delete your settings (`~/.config/monolith`) too; they're kept
 yes. Your wallpapers, AppImages and the packages Monolith installed stay (remove the ones you
 don't want with your package manager). If niri or Hyprland were patched (niri extras, HDMI
 scaling), it tells you the command that puts your distribution's own build back. Log out
-afterwards and pick another desktop at the login screen. `monolith uninstall --yes` does the same
+afterwards and pick another desktop at the login screen. `monolith remove --yes` does the same
 without questions (settings kept).
 
 No `monolith` command any more (a broken install)? Run `bash install/uninstall.sh` from a copy of
@@ -83,7 +83,7 @@ niri reloads its config as soon as you save, so keybind/monitor/layout edits app
 | What | Where |
 |---|---|
 | **Keybinds** | `keybinds.kdl` (`Mod+Shift+/` lists them all) |
-| **Monitors**: resolution, refresh rate, position, scale, rotation, on/off | `output.kdl` (`niri msg outputs` shows names and modes). Settings → Displays sets on/off, resolution, refresh rate and scale here; `monolith installer` regenerates this file from your current setup |
+| **Monitors**: resolution, refresh rate, position, scale, rotation, on/off | `output.kdl` (`niri msg outputs` shows names and modes). Settings → Displays sets on/off, resolution, refresh rate and scale here; `monolith install` regenerates this file from your current setup |
 | **Workspaces** (and which monitor they live on) | `workspaces.kdl` |
 | **Keyboard layouts, mouse, touchpad, cursor** | `input.kdl`, or Settings → Devices → Keyboard & mouse / Appearance |
 | **Apps that start with niri** | `autostart.kdl` |
@@ -196,7 +196,7 @@ Modular config in `~/.config/niri/` (source: `config/niri/`):
 | `config/keybinds.kdl` | the keybinds below |
 | `config/rules.kdl` | rounded window corners, Steam toasts as notifications |
 
-The installer reads displays from the running niri. If you install from a TTY, nothing is pinned and niri picks each monitor's preferred mode; run `monolith installer` from inside niri later to pin the layout. Settings → Displays can also change resolution, refresh rate and scale, and saves them.
+The installer reads displays from the running niri. If you install from a TTY, nothing is pinned and niri picks each monitor's preferred mode; run `monolith install` from inside niri later to pin the layout. Settings → Displays can also change resolution, refresh rate and scale, and saves them.
 
 ## Running on Hyprland
 
@@ -304,9 +304,10 @@ What stays niri-only: the Displays, Keyboard & mouse and Windows settings pages,
 
 | Command | What it does |
 |---|---|
-| `monolith installer` | open the installer (update, reinstall, change options) |
-| `monolith installer --update` | update without the menu (what Settings → About → Update runs) |
-| `monolith uninstall` | take Monolith off this computer (asks first; see [Uninstall](#uninstall)) |
+| `monolith install` | open the installer (update, reinstall, change options) |
+| `monolith install --update` | update without the menu (what Settings → About → Update runs) |
+| `monolith remove` | take Monolith off this computer (asks first; see [Uninstall](#uninstall)) |
+| `monolith installer`, `monolith uninstall` | the two above under their older names, which still work |
 | `monolith start` / `stop` / `restart` | run / stop / restart the shell |
 | `monolith msg toggle <page>` | open/close a page: `launcher`, `system` (control center), `settings`, `network`, `volume`, `music`, `clipboard`, `wallpaper`, `calendar`, `switcher`, `cheatsheet`, `gaming`, `tools`, `wellbeing`, `capture`, `emoji`, `autohide`, … |
 | `monolith settings [section]` | open Settings (e.g. `monolith settings display`) |
@@ -355,7 +356,7 @@ Installed files: the shell in `~/.local/share/monolith`; settings in `~/.config/
 2. bump the version in `monolith/version.txt`
 3. commit and push to `main` (and `next-shell`, which older installs still follow; each machine's branch is in `~/.local/share/monolith/install/source.env`)
 
-Every machine checks every few hours. When GitHub has a newer commit, the bar says so and Settings → About shows it; **Update** runs `monolith installer --update`, which refreshes the shell, installs any new dependencies, keeps your settings, niri config, login screen and wallpapers, and restarts the shell.
+Every machine checks every few hours. When GitHub has a newer commit, the bar says so and Settings → About shows it; **Update** runs `monolith install --update`, which refreshes the shell, installs any new dependencies, keeps your settings, niri config, login screen and wallpapers, and restarts the shell.
 
 If you install from a private fork, the update check goes through the GitHub CLI (`gh auth login` once per machine).
 
@@ -363,10 +364,10 @@ If you install from a private fork, the update check goes through the GitHub CLI
 
 ## Troubleshooting
 
-- **Nothing on screen:** run `monolith-bar` in a terminal to see what it says (`monolith stop` first if it's half running). Not installed: `monolith installer --update`.
+- **Nothing on screen:** run `monolith-bar` in a terminal to see what it says (`monolith stop` first if it's half running). Not installed: `monolith install --update`.
 - **No weather:** set your city in Settings → General → You & weather (or use your connection's location there).
 - **A setting you can't find:** the search box at the top of Settings.
-- **Wrong monitor layout:** Settings → Displays, or run `monolith installer` from inside niri, or edit `~/.config/niri/config/output.kdl`, then `niri validate`.
+- **Wrong monitor layout:** Settings → Displays, or run `monolith install` from inside niri, or edit `~/.config/niri/config/output.kdl`, then `niri validate`.
 - **Lock screen won't accept your password:** check `/etc/pam.d/monolith` exists (the installer adds it). If you're ever stuck, switch to a TTY (Ctrl+Alt+F3), log in, and run `monolith stop`.
 - **Stuck in game mode's power profile after a crash:** turn game mode on and off again (it remembers what to put back), or `powerprofilesctl set balanced`.
 

@@ -30,7 +30,7 @@ deploy_shell() {
     rm -rf "$SHELL_HOME"
     mkdir -p "$SHELL_HOME" "$BIN_DIR"
     cp -r "$project_root/monolith/bin" "$project_root/monolith/shell" "$project_root/monolith/LICENSE" "$project_root/monolith/version.txt" "$SHELL_HOME/"
-    # a copy of the installer, so `monolith installer` works without the repo around
+    # a copy of the installer, so `monolith install` works without the repo around
     cp -r "$project_root/install" "$SHELL_HOME/install"
     printf 'REPO_SLUG="%s"\nMONOLITH_BRANCH="%s"\n' "$REPO_SLUG" "$MONOLITH_BRANCH" > "$SHELL_HOME/install/source.env"
     # Monolith's niri keymap, which Hyprland's key layout is made from (modules/hyprland.sh)

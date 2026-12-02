@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Monolith installer. Run it from a clone of the repo, through install/get.sh, or with
-# `monolith installer` once Monolith is installed.
+# `monolith install` once Monolith is installed.
 
 setterm -blank 0 -powerdown 0 2>/dev/null || true
 
@@ -176,8 +176,8 @@ if ! install_native "$PROJECT_ROOT" && [ ! -x "$NATIVE_BIN" ]; then
     declare -f tui_end >/dev/null && tui_end
     printf '\n%s%sMonolith was not updated: its new shell could not be downloaded or built.%s\n' "$BOLD" "$C_RED" "$RESET"
     printf 'The shell you have stays as it was. What went wrong is in %s\n' "${PROG_LOG:-the output above}"
-    printf 'Try again later with: monolith installer --update\n'
-    command -v notify-send >/dev/null 2>&1 && notify-send -a Monolith -u critical "Monolith wasn't updated" "Its new shell couldn't be downloaded or built; the one you have stays. monolith installer --update tries again" 2>/dev/null
+    printf 'Try again later with: monolith install --update\n'
+    command -v notify-send >/dev/null 2>&1 && notify-send -a Monolith -u critical "Monolith wasn't updated" "Its new shell couldn't be downloaded or built; the one you have stays. monolith install --update tries again" 2>/dev/null
     exit 1
 fi
 SHELL_WAS_RUNNING=false

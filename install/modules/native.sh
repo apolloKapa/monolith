@@ -111,7 +111,7 @@ install_native() {
     fi
     if [ -x "$NATIVE_BIN" ]; then
         echo -e "  ${C_RED:-}shell:${RESET:-} couldn't install this version's; the one already there stays"
-        command -v notify-send >/dev/null 2>&1 && notify-send -a Monolith -u critical "Monolith's shell wasn't updated" "This version's couldn't be downloaded or built; the one you had stays. monolith installer --update tries again" 2>/dev/null
+        command -v notify-send >/dev/null 2>&1 && notify-send -a Monolith -u critical "Monolith's shell wasn't updated" "This version's couldn't be downloaded or built; the one you had stays. monolith install --update tries again" 2>/dev/null
         return 1
     fi
     # (none there yet: the installer stops before anything of the old shell is removed, and says so)
