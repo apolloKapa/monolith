@@ -799,6 +799,9 @@ struct App {
     in_frame: bool,
     /// this second's refresh waiting for the lumen clock's next frame (refresh)
     refresh_wait: bool,
+    /// notifications held back while a fullscreen app covered their screen (While an app is
+    /// fullscreen): each with its screen's name; the screen the next popups go on
+    held: Vec<(notify::Note, String)>, popup_on: Option<wl_output::WlOutput>,
     /// each surface's last frame drawn for (the compositor's time): its other callbacks for that
     /// same frame skipped. A draw between frames asks for one more; each was drawn, so they piled up
     /// (the Network page went to 370 draws a second, over one a frame)
@@ -1163,6 +1166,7 @@ fn main() {
         pace: Default::default(),
         in_frame: false,
         refresh_wait: false,
+        held: Vec::new(), popup_on: None,
         frame_seen: Default::default(),
         moving: None,
         move_last: None,
@@ -1755,7 +1759,33 @@ impl App {
             || self.welcome.is_some() || self.widedit.is_some()
     }
 
+    /// the notifications held back while their screen had a fullscreen app: once it hasn't, one
+    /// comes up as it is, more as one summary (they're all in the bell's list)
+    fn release_held(&mut self) {
+        if self.held.is_empty() { return; }
+        let back: Vec<(notify::Note, String)> = { let (back, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.held).into_iter().partition(|(_, out)| !self.quick_fullscreen(out)); self.held = keep; back };
+        // (closed since by their apps: gone from the list, not brought back)
+        let alive: Vec<(notify::Note, String)> = back.into_iter().filter(|(n, _)| self.history.iter().any(|h| h.id == n.id)).collect();
+        let Some((_, out)) = alive.first().cloned() else { return };
+        self.popup_on = self.bars.iter().find(|b| b.name == out).map(|b| b.output.clone());
+        let n = if alive.len() == 1 { let mut n = alive[0].0.clone(); n.born = Instant::now(); if n.expires.is_some() { n.expires = Some(Instant::now() + Duration::from_millis(5000)); } n } else {
+            let mut per: Vec<(String, usize)> = Vec::new();
+            for (h, _) in &alive { let app = if h.app.is_empty() { "An app".to_string() } else { h.app.clone() }; match per.iter_mut().find(|p| p.0 == app) { Some(p) => p.1 += 1, None => per.push((app, 1)) } }
+            let body = per.iter().map(|(a, c)| if *c > 1 { format!("{a} ({c})") } else { a.clone() }).collect::<Vec<_>>().join(", ");
+            static SUMMARY_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX - 1000);
+            notify::Note { id: SUMMARY_ID.fetch_add(1, Ordering::Relaxed), app: "Monolith".into(), summary: format!("{} notifications while you were in fullscreen", alive.len()),
+                body: format!("{body}. They're in the notification list."), actions: Vec::new(), critical: false, quiet: true, icon: String::new(),
+                expires: Some(Instant::now() + Duration::from_millis(5000)), born: Instant::now() }
+        };
+        notify::forget(n.id);
+        self.notes.retain(|o| o.id != n.id);
+        self.notes.insert(0, n);
+        self.notes.truncate(10);
+        self.draw_popups();
+    }
+
     fn refresh(&mut self) {
+        self.release_held();
         // (the lumen clock moving: this second's redraw of the bar and the rest waits for its next
         // frame and comes right after it. Run at any moment, its 1.5 ms of drawing could hold the
         // clock's frame past the screen's deadline: a dropped frame every second. Not when the
@@ -7030,6 +7060,20 @@ impl App {
                 // (Do not disturb: only critical ones pop up, the rest wait in the hub)
                 if self.dnd && !n.critical { return; }
                 if !n.quiet && sounds::notify_on(self.fullscreen_now()) { sounds::notify(n.critical); }
+                // (While an app is fullscreen, the shell's: on another screen, or held back until it
+                // isn't, then one summary; urgent ones always show; only when no popups are up yet,
+                // the ones up stay where they are)
+                if !n.critical && self.popups.is_none() {
+                    let mode = settings::get("notifications.fullscreen").as_str().unwrap_or("other").to_string();
+                    let here = self.focused_output().and_then(|o| self.bars.iter().find(|b| b.output == o).map(|b| b.name.clone()));
+                    if let Some(here) = here.filter(|h| mode != "show" && self.quick_fullscreen(h)) {
+                        let other = (mode == "other").then(|| self.bars.iter().find(|b| b.name != here && !self.quick_fullscreen(&b.name)).map(|b| b.output.clone())).flatten();
+                        match other {
+                            Some(o) => self.popup_on = Some(o),
+                            None => { self.held.retain(|(h, _)| h.id != n.id); self.held.push((n, here)); return; }
+                        }
+                    }
+                }
                 // (at most five on screen: a flood from one app can't fill it, or the shell's memory)
                 // (the ones sliding off don't count: they're on their way out already)
                 let live = |notes: &[notify::Note]| notes.iter().filter(|o| !notify::leaving(o.id)).count();
@@ -7989,7 +8033,7 @@ impl App {
         let moving = notify::arriving(&self.notes);
         let height = match &self.popups { Some(p) if moving && need < p.height => p.height, _ => need };
         if self.popups.is_none() {
-            let Some(output) = self.focused_output() else { return };
+            let Some(output) = self.popup_on.take().or_else(|| self.focused_output()) else { return };
             let qh = self.qh.clone();
             let scale = self.outputs.info(&output).map(|i| i.scale_factor).unwrap_or(1).max(1);
             let s = self.compositor.create_surface(&qh);
