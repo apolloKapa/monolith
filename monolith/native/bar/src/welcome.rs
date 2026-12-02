@@ -47,9 +47,23 @@ const SHORTCUTS: &[(&str, &str, &str, &str)] = &[
 /// the tour: where it is, the styles to pick from, your keys for the shortcuts, the backdrop; and
 /// how it moves (the shell's timings): coming in and going, the intro, a page turning, the last
 /// page's check, hovers and picks easing
+/// a frame kept: what it was drawn for, its pixels and its buttons
+struct Settled { key: String, step: usize, hover: Option<Hit>, v: Value, stamp: (u64, u64), px: Vec<u8>, hits: Vec<(f32, f32, f32, f32, Hit)> }
+
 pub struct Tour { pub step: usize, pub styles: Vec<(String, String, String)>, pub keys: Vec<(usize, String)>, pub back: Option<Pixmap>, pub who: String,
     pub opened: Instant, pub closing: Option<Instant>, intro: Option<Instant>, turn: Option<(usize, Instant)>, done_at: Option<Instant>,
-    mo: Motion, bg: Option<(u32, u32, Vec<u8>)>,
+    mo: Motion,
+    /// the backdrop, and the backdrop with the card on it: made once for a size and a look (key)
+    bg: Option<(String, Vec<u8>)>, still: Option<(String, Vec<u8>)>,
+    /// the soft wallpaper under the backdrop's colours, for a size
+    wall: Option<(u32, u32, Vec<u8>)>,
+    /// a whole frame with nothing on the card moving: laid down as it is until something changes
+    settled: Option<Settled>,
+    /// a page's layer, kept from frame to frame
+    layer: Option<Pixmap>,
+    /// what of the last frame differs from the one before (px boxes; none: all of it), and what
+    /// that's worked out from: whether the last frame was a steady one, where its motes were
+    pub damage: Option<Vec<(i32, i32, i32, i32)>>, was_steady: bool, motes_prev: Vec<(i32, i32, i32, i32)>,
     /// the bar page's preview and style cards are Settings' own (barpage.rs): what they keep
     bar: Option<Box<crate::prefs::Prefs>> }
 
@@ -67,7 +81,7 @@ impl Tour {
         }).collect();
         let who = std::env::var("USER").unwrap_or_default();
         let who = { let mut c = who.chars(); c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default() };
-        Tour { step: 0, styles, keys, back: None, who, opened: Instant::now(), closing: None, intro: None, turn: None, done_at: None, mo: Motion::default(), bg: None, bar: None }
+        Tour { step: 0, styles, keys, back: None, who, opened: Instant::now(), closing: None, intro: None, turn: None, done_at: None, mo: Motion::default(), bg: None, still: None, wall: None, settled: None, layer: None, damage: None, was_steady: false, motes_prev: Vec::new(), bar: None }
     }
     /// the intro plays (from the first page, with animations on)
     pub fn play_intro(&mut self) { if crate::draw::anim_speed() > 0.0 { self.intro = Some(Instant::now()); self.step = 0; } }
@@ -127,38 +141,73 @@ fn wrap(p: &mut Painter, t: &str, px: f32, room: f32) -> Vec<String> {
 
 /// the backdrop, made once for this size: your wallpaper soft, greyer and darker, shaded towards
 /// the bottom, with three soft lights in the accent colours (the shell's drift slowly; these stay)
-fn build_bg(p: &Painter, back: Option<&Pixmap>, w: u32, h: u32) -> Vec<u8> {
-    let Some(mut pm) = Pixmap::new(w, h) else { return vec![0; (w * h * 4) as usize] };
+/// The wallpaper as the backdrop has it: big, soft (it's drawn from a small copy), nearly grey and
+/// a little darker. Made once for a size: the colours laid on it (build_bg) change with the style,
+/// this doesn't, and drawing it so big is most of the backdrop's work.
+fn build_wall(back: &Pixmap, w: u32, h: u32) -> Option<Vec<u8>> {
+    let mut pm = Pixmap::new(w, h)?;
+    let k = (w as f32 / back.width() as f32).max(h as f32 / back.height() as f32) * 1.1;
+    pm.draw_pixmap(0, 0, back.as_ref(), &PixmapPaint { quality: FilterQuality::Bicubic, ..Default::default() }, Transform::from_row(k, 0.0, 0.0, k, (w as f32 - back.width() as f32 * k) / 2.0, (h as f32 - back.height() as f32 * k) / 2.0), None);
+    // (saturation 0.15, brightness −0.12)
+    for px in pm.data_mut().chunks_exact_mut(4) {
+        let g = 0.114 * px[0] as f32 + 0.587 * px[1] as f32 + 0.299 * px[2] as f32;
+        for ch in px.iter_mut().take(3) { *ch = ((g + (*ch as f32 - g) * 0.15) * 0.88) as u8; }
+    }
+    Some(pm.take())
+}
+
+/// the backdrop: the soft wallpaper (or the surface colour) under a veil of the surface colour,
+/// with three wide lights of the accent on it
+fn build_bg(p: &Painter, wall: Option<&[u8]>, w: u32, h: u32) -> Vec<u8> {
     let c = &p.colors;
     let surface = c.m("surface", (17, 17, 17), 1.0);
-    pm.fill(surface);
-    if let Some(b) = back {
-        let k = (w as f32 / b.width() as f32).max(h as f32 / b.height() as f32) * 1.1;
-        pm.draw_pixmap(0, 0, b.as_ref(), &PixmapPaint { quality: FilterQuality::Bicubic, ..Default::default() }, Transform::from_row(k, 0.0, 0.0, k, (w as f32 - b.width() as f32 * k) / 2.0, (h as f32 - b.height() as f32 * k) / 2.0), None);
-        // (saturation 0.15, brightness −0.12)
-        for px in pm.data_mut().chunks_exact_mut(4) {
-            let g = 0.114 * px[0] as f32 + 0.587 * px[1] as f32 + 0.299 * px[2] as f32;
-            for ch in px.iter_mut().take(3) { *ch = ((g + (*ch as f32 - g) * 0.15) * 0.88) as u8; }
+    let su = surface.to_color_u8();
+    let mut px = match wall.filter(|x| x.len() == (w * h * 4) as usize) { Some(x) => x.to_vec(), None => [su.red(), su.green(), su.blue(), 255].repeat((w * h) as usize) };
+    // (worked out a pixel at a time: gradients through the drawing library took 86 ms at 2560 by
+    // 1440, a pause each time a style was picked)
+    let (wu, hu) = (w as usize, h as usize);
+    let data = &mut px[..];
+    // the veil: the surface colour, 35 % at the top to 75 % at the bottom
+    for (y, row) in data.chunks_exact_mut(wu * 4).enumerate() {
+        let a = 0.35 + 0.40 * (y as f32 / h as f32);
+        let kb = 256 - (a * 256.0) as u32;
+        let add = [(su.red() as f32 * a) as u32, (su.green() as f32 * a) as u32, (su.blue() as f32 * a) as u32];
+        for px in row.chunks_exact_mut(4) {
+            px[0] = (((px[0] as u32 * kb) >> 8) + add[0]).min(255) as u8;
+            px[1] = (((px[1] as u32 * kb) >> 8) + add[1]).min(255) as u8;
+            px[2] = (((px[2] as u32 * kb) >> 8) + add[2]).min(255) as u8;
+            px[3] = 255;
         }
     }
-    let (s0, s1) = (alpha(surface, 0.35), alpha(surface, 0.75));
-    if let Some(sh) = tiny_skia::LinearGradient::new(tiny_skia::Point::from_xy(0.0, 0.0), tiny_skia::Point::from_xy(0.0, h as f32), vec![tiny_skia::GradientStop::new(0.0, s0), tiny_skia::GradientStop::new(1.0, s1)], tiny_skia::SpreadMode::Pad, Transform::identity()) {
-        let mut paint = tiny_skia::Paint::default(); paint.shader = sh;
-        if let Some(r) = tiny_skia::Rect::from_xywh(0.0, 0.0, w as f32, h as f32) { pm.fill_rect(r, &paint, Transform::identity(), None); }
-    }
+    // the lights: wide and faint, strongest in the middle (9 %), gone at their edge
     let tertiary = c.m("tertiary", (200, 170, 255), 1.0);
     for i in 0..3 {
         let a = i as f32 * 2.1;
         let r = w as f32 * (0.5 + 0.15 * i as f32) / 2.0;
         let (cx, cy) = (w as f32 * (0.5 + 0.3 * a.cos()), h as f32 * (0.5 + 0.25 * (a * 1.3).sin()));
-        let col = if i == 1 { tertiary } else { c.accent };
-        if let Some(sh) = tiny_skia::RadialGradient::new(tiny_skia::Point::from_xy(cx, cy), 0.0, tiny_skia::Point::from_xy(cx, cy), r,
-            vec![tiny_skia::GradientStop::new(0.0, alpha(col, 0.09)), tiny_skia::GradientStop::new(0.55, alpha(col, 0.05)), tiny_skia::GradientStop::new(1.0, alpha(col, 0.0))], tiny_skia::SpreadMode::Pad, Transform::identity()) {
-            let mut paint = tiny_skia::Paint::default(); paint.shader = sh;
-            if let Some(path) = tiny_skia::PathBuilder::from_circle(cx, cy, r) { pm.fill_path(&path, &paint, tiny_skia::FillRule::Winding, Transform::identity(), None); }
+        let cu = (if i == 1 { tertiary } else { c.accent }).to_color_u8();
+        let col = [cu.red() as i32, cu.green() as i32, cu.blue() as i32];
+        // (how much of it at each distance, by the distance squared: no root for every pixel)
+        let lut: Vec<i32> = (0..1024).map(|k| { let d = (k as f32 / 1024.0).sqrt(); ((if d < 0.55 { 0.09 - 0.04 * d / 0.55 } else { 0.05 * (1.0 - (d - 0.55) / 0.45) }) * 4096.0) as i32 }).collect();
+        let inv = 1024.0 / (r * r);
+        let (y0, y1) = (((cy - r).floor().max(0.0)) as usize, ((cy + r).ceil().max(0.0) as usize).min(hu));
+        for y in y0..y1 {
+            let dy = y as f32 + 0.5 - cy;
+            let half2 = r * r - dy * dy;
+            if half2 <= 0.0 { continue; }
+            let half = half2.sqrt();
+            let (x0, x1) = (((cx - half).floor().max(0.0)) as usize, ((cx + half).ceil().max(0.0) as usize).min(wu));
+            for x in x0..x1 {
+                let dx = x as f32 + 0.5 - cx;
+                let k = ((dx * dx + dy * dy) * inv) as usize;
+                if k >= 1024 { continue; }
+                let al = lut[k];
+                let px = &mut data[(y * wu + x) * 4..(y * wu + x) * 4 + 3];
+                for ch in 0..3 { px[ch] = (px[ch] as i32 + (((col[ch] - px[ch] as i32) * al) >> 12)) as u8; }
+            }
         }
     }
-    pm.take()
+    px
 }
 
 /// a picture laid over the canvas at `ox`,`oy` (pixels), at `k` (0..1), only inside `clip`
@@ -188,18 +237,79 @@ fn over(dst: &mut PixmapMut, src: &Pixmap, ox: i32, oy: i32, clip: (i32, i32, i3
 /// `c` at the opacity `a` (whatever its own)
 fn with_alpha(c: Color, a: f32) -> Color { let mut x = c; x.set_alpha(a.clamp(0.0, 1.0)); x }
 
-/// A soft light round a rounded box, fading out over `spread` (the shell's RectShadow): many thin
-/// layers, each a little further out and fainter, so it falls off smoothly (three thick ones
-/// showed as rings).
+/// A soft light round a rounded box, fading out over `spread` (the shell's RectShadow): each
+/// pixel's distance from the box gives how much of it there is. Only the ring that shows is gone
+/// over, from `inner` inside the box's edge outwards (what's further in is under the box drawn on
+/// it): a screen-sized shadow costs a fraction of a millisecond (layers of big rounded boxes, as
+/// this was first drawn, took 17 ms a frame at 2560 by 1440).
 #[allow(clippy::too_many_arguments)]
-fn glow(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, spread: f32, col: Color, s: f32) {
-    const N: usize = 22;
-    if col.alpha() <= 0.004 || spread <= 0.0 { return; }
-    for i in 0..N {
-        let k = (i as f32 + 1.0) / N as f32;
-        let g = spread * k;
-        let a = col.alpha() * 1.2 * (1.0 - k).powi(2) / N as f32 * 3.0;
-        Painter::pill(pm, (x - g) * s, (y - g) * s, (w + 2.0 * g) * s, (h + 2.0 * g) * s, (r + g) * s, with_alpha(col, a));
+fn glow(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, spread: f32, inner: f32, col: Color, s: f32) {
+    if col.alpha() <= 0.004 || spread <= 0.0 || w <= 0.0 || h <= 0.0 { return; }
+    let (x, y, w, h, sp, inn) = (x * s, y * s, w * s, h * s, spread * s, inner * s);
+    let r = (r * s).min(w / 2.0).min(h / 2.0).max(0.0);
+    let (cw, ch) = (pm.width() as i32, pm.height() as i32);
+    let (x0, y0, x1, y1) = (((x - sp).floor() as i32).max(0), ((y - sp).floor() as i32).max(0), ((x + w + sp).ceil() as i32).min(cw), ((y + h + sp).ceil() as i32).min(ch));
+    if x0 >= x1 || y0 >= y1 { return; }
+    let (mx, my, hx, hy) = (x + w / 2.0, y + h / 2.0, w / 2.0 - r, h / 2.0 - r);
+    let top = (1.2 * col.alpha()).min(1.0);
+    let (cr, cg, cb) = (col.red() * 255.0, col.green() * 255.0, col.blue() * 255.0);
+    // (the rows through the middle of the box: only the bands at its two sides)
+    let m = r.max(inn);
+    let (lx, rx) = (((x + m).ceil() as i32).clamp(x0, x1), ((x + w - m).floor() as i32).clamp(x0, x1));
+    let data = pm.data_mut();
+    for py in y0..y1 {
+        let fy = py as f32 + 0.5;
+        let qy = (fy - my).abs() - hy;
+        let spans = if fy > y + m && fy < y + h - m && lx < rx { [(x0, lx), (rx, x1)] } else { [(x0, x1), (0, 0)] };
+        for (a, b) in spans {
+            for px in a..b {
+                let qx = (px as f32 + 0.5 - mx).abs() - hx;
+                let d = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r;
+                if d >= sp || d < -inn { continue; }
+                let k = 1.0 - d.max(0.0) / sp;
+                let al = top * k * k * k;
+                if al < 0.004 { continue; }
+                let i = ((py * cw + px) * 4) as usize;
+                let ia = 1.0 - al;
+                data[i] = (cr * al + data[i] as f32 * ia) as u8;
+                data[i + 1] = (cg * al + data[i + 1] as f32 * ia) as u8;
+                data[i + 2] = (cb * al + data[i + 2] as f32 * ia) as u8;
+                data[i + 3] = (255.0 * al + data[i + 3] as f32 * ia) as u8;
+            }
+        }
+    }
+}
+
+/// what the tour's kept pictures are made from: the size, the colours, the style's shapes and finish
+fn look_key(p: &Painter, w: u32, h: u32, s: f32) -> String {
+    let c = &p.colors;
+    let lk = crate::draw::look();
+    let u = |c: Color| { let c = c.to_color_u8(); format!("{:02x}{:02x}{:02x}{:02x}", c.red(), c.green(), c.blue(), c.alpha()) };
+    let (ow, oc) = crate::draw::outline(c.text, c.accent);
+    format!("{w}x{h}@{s} {} {} {} {} {} {} r{} {}{}{}{}{}{} {} {} o{ow}{} {}{}", u(c.frame()), u(c.accent), u(c.text), u(c.m("surface", (17, 17, 17), 1.0)), u(c.m("tertiary", (200, 170, 255), 1.0)), u(c.m("primary_container", (60, 60, 60), 1.0)),
+        crate::draw::radius(), lk.square as u8, lk.chamfer as u8, lk.festive as u8, lk.blobs as u8, lk.grain as u8, lk.edge_light as u8, lk.material, lk.mat_strength, u(oc), crate::finish::knit_on() as u8, crate::finish::waves_on() as u8)
+}
+
+/// The card: a soft shadow under it, the frame's fill with the style's outline and corners, and,
+/// once it's whole, the style's finish on it (its material, Cyberpunk's cut corner, Christmas'
+/// knit, Fluid's waves in its corners, as a menu has them).
+fn card_chrome(p: &Painter, pm: &mut PixmapMut, (bx, by, cw, ch): (f32, f32, f32, f32), unfold: f32, s: f32) {
+    let c = &p.colors;
+    let (text, accent, frame) = (c.text, c.accent, c.frame());
+    let rad = crate::draw::radius();
+    let (r0, full_r) = if crate::draw::look().square { (0.0, 0.0) } else { (18.0, (rad + rad.min(12.0)).max(28.0)) };
+    let r = r0 + (full_r - r0) * unfold;
+    glow(pm, bx, by + 10.0, cw, ch, r, 46.0, 14.0, with_alpha(Color::BLACK, 0.34 * unfold), s);
+    let (ow, oc) = crate::draw::outline(text, accent);
+    let solid = with_alpha(frame, 1.0);
+    if ow > 0.0 && oc.alpha() > 0.003 {
+        Painter::pill(pm, bx * s, by * s, cw * s, ch * s, r * s, with_alpha(oc, 1.0));
+        Painter::pill(pm, (bx + ow) * s, (by + ow) * s, (cw - 2.0 * ow) * s, (ch - 2.0 * ow) * s, (r - ow).max(0.0) * s, solid);
+    } else { Painter::pill(pm, bx * s, by * s, cw * s, ch * s, r * s, solid); }
+    if unfold >= 1.0 {
+        crate::finish::panel(pm, (bx + 1.0) * s, (by + 1.0) * s, (cw - 2.0) * s, (ch - 2.0) * s, (r - 1.0).max(0.0) * s, s, accent);
+        crate::finish::lava(pm, (bx + 1.0) * s, (by + 1.0) * s, (cw - 2.0) * s, (ch - 2.0) * s, accent, crate::draw::clock_s());
+        crate::finish::waves(pm, (bx + 1.0) * s, (by + 1.0) * s, (cw - 2.0) * s, (ch - 2.0) * s, accent, 0.0, 0.5);
     }
 }
 
@@ -227,7 +337,7 @@ fn lighter(c: Color, k: f32) -> Color { crate::draw::lerp(c, Color::from_rgba(1.
 #[allow(clippy::too_many_arguments)]
 fn slab(pm: &mut PixmapMut, x: f32, y: f32, s: f32, accent: Color, cont: Color, glow: f32, sheen: f32, sheen_y: f32, sheen_a: f32) {
     let r = if crate::draw::look().square { 0.0 } else { 18.0 };
-    self::glow(pm, x, y, 84.0, 168.0, r, 34.0, with_alpha(accent, glow), s);
+    self::glow(pm, x, y, 84.0, 168.0, r, 34.0, 3.0, with_alpha(accent, glow), s);
     let top = lighter(accent, 0.25);
     if let (Some(path), Some(sh)) = (rounded(x * s, y * s, 84.0 * s, 168.0 * s, r * s), tiny_skia::LinearGradient::new(tiny_skia::Point::from_xy(0.0, y * s), tiny_skia::Point::from_xy(0.0, (y + 168.0) * s),
         vec![tiny_skia::GradientStop::new(0.0, top), tiny_skia::GradientStop::new(1.0, cont)], tiny_skia::SpreadMode::Pad, Transform::identity())) {
@@ -271,43 +381,82 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, t: &mut
     let intro = clock < INTRO;
     // coming in (0.7 s) and going (0.34 s)
     let fade = match t.closing { Some(c) => 1.0 - out_cubic(if ms(340.0) <= 0.0 { 1.0 } else { (c.elapsed().as_secs_f32() * 1000.0 / ms(340.0)).min(1.0) }), None => out_cubic(since(Some(t.opened), 700.0)) };
-    if t.bg.as_ref().is_none_or(|b| (b.0, b.1) != (w, h)) { t.bg = Some((w, h, build_bg(p, t.back.as_ref(), w, h))); }
-    if let Some(bg) = &t.bg { if bg.2.len() == canvas.len() { canvas.copy_from_slice(&bg.2); } }
-    let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return hits };
-    let c = &p.colors;
-    let (text, sub, accent) = (c.text, c.m("on_surface_variant", (160, 160, 160), 1.0), c.accent);
-    let frame = c.frame();
-    let glint = lighter(accent, 0.45);
-    let tertiary = c.m("tertiary", (200, 170, 255), 1.0);
-    let cont = c.m("primary_container", (60, 60, 60), 1.0);
-    let high = c.m("surface_container_high", (26, 26, 26), 1.0);
-    let highest = c.m("surface_container_highest", (42, 42, 42), 1.0);
-    let on_accent = c.m("on_primary", (0, 0, 0), 1.0);
+    let key = look_key(p, w, h, s);
+    if t.bg.as_ref().is_none_or(|b| b.0 != key) {
+        if t.wall.as_ref().is_none_or(|x| (x.0, x.1) != (w, h)) { t.wall = t.back.as_ref().and_then(|b| build_wall(b, w, h)).map(|px| (w, h, px)); }
+        t.bg = Some((key.clone(), build_bg(p, t.wall.as_ref().map(|x| &x.2[..]), w, h)));
+        t.still = None; t.settled = None; t.was_steady = false;
+    }
     let now = t.opened.elapsed().as_secs_f32() * 1000.0;
     let moving = crate::draw::anim_speed() > 0.0;
+    // where the card is: unfolding out of the slab in the intro, rising a little as it comes in
+    let (kw, kh) = card_size(lw, lh);
+    let (cx, cy) = (lw / 2.0, lh / 2.0);
+    let unfold = if intro { out_expo(seg(clock, HIT, 2050.0)) } else { 1.0 };
+    let (full_x, full_y) = (((lw - kw) / 2.0).round(), ((lh - kh) / 2.0).round() + 30.0 * (1.0 - fade));
+    let card = { let (cw, ch) = (84.0 + (kw - 84.0) * unfold, 168.0 + (kh - 168.0) * unfold); (cx - cw / 2.0, full_y + kh / 2.0 - ch / 2.0, cw, ch) };
+    let card_shown = clock >= HIT;
+    // (all there and staying: the card is part of a picture kept, and only what changes is sent on)
+    let steady = !intro && fade >= 1.0 && t.closing.is_none() && !crate::finish::lava_on();
 
-    // motes of light drifting up, once the intro is over
-    let motes = if intro { seg(clock, 2400.0, 3800.0) } else { 1.0 };
-    if moving && motes > 0.0 {
+    // motes of light drifting up, once the intro is over (behind the card: none drawn over it)
+    let (glint, tertiary) = (lighter(p.colors.accent, 0.45), p.colors.m("tertiary", (200, 170, 255), 1.0));
+    let mut motes: Vec<(f32, f32, f32, Color)> = Vec::new();
+    let mote_k = if intro { seg(clock, 2400.0, 3800.0) } else { 1.0 };
+    if moving && mote_k > 0.0 {
         for i in 0..28 {
             let r0 = rnd(i, 4.0);
             let q = (now / (16000.0 + 12000.0 * rnd(i, 5.0)) + r0) % 1.0;
             let size = 2.0 + 3.0 * rnd(i, 6.0);
             let x = lw * rnd(i, 7.0) + 40.0 * ((q * 3.0 + r0) * std::f32::consts::TAU).sin();
             let y = lh * (1.05 - 1.1 * q);
-            let a = (0.18 + 0.22 * rnd(i, 8.0)) * (std::f32::consts::PI * q).sin() * (0.75 + 0.25 * (q * 40.0 + i as f32).sin()) * motes;
-            Painter::pill(&mut pm, x * s, y * s, size * s, size * s, size / 2.0 * s, alpha(if i % 3 == 0 { tertiary } else { glint }, a.max(0.0)));
+            if card_shown && x + size > card.0 - 2.0 && x < card.0 + card.2 + 2.0 && y + size > card.1 - 2.0 && y < card.1 + card.3 + 2.0 { continue; }
+            let a = (0.18 + 0.22 * rnd(i, 8.0)) * (std::f32::consts::PI * q).sin() * (0.75 + 0.25 * (q * 40.0 + i as f32).sin()) * mote_k;
+            if a > 0.004 { motes.push((x, y, size, alpha(if i % 3 == 0 { tertiary } else { glint }, a))); }
+        }
+    }
+    let mote_boxes: Vec<(i32, i32, i32, i32)> = motes.iter().map(|(x, y, sz, _)| ((x * s).floor() as i32 - 1, (y * s).floor() as i32 - 1, (sz * s).ceil() as i32 + 3, (sz * s).ceil() as i32 + 3)).collect();
+    let put_motes = |pm: &mut PixmapMut| for (x, y, sz, col) in &motes { Painter::pill(pm, x * s, y * s, sz * s, sz * s, sz / 2.0 * s, *col); };
+
+    // (what else a kept frame shows: the pages' pictures, which come in after they're first asked
+    // for, and on the bar's page your bar with its clock)
+    let stamp = (crate::pages::pictures_gen(), if t.step == 2 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) } else { 0 });
+    // nothing on the card moving, nothing changed: the frame kept from last time, the motes over it
+    if steady {
+        let kept = t.settled.as_ref().filter(|k| k.key == key && k.step == t.step && k.hover.as_ref() == hover && k.stamp == stamp && &k.v == v && k.px.len() == canvas.len()).map(|k| { canvas.copy_from_slice(&k.px); k.hits.clone() });
+        if let Some(kept_hits) = kept {
+            if let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) { put_motes(&mut pm); }
+            t.damage = t.was_steady.then(|| t.motes_prev.iter().chain(&mote_boxes).copied().collect());
+            t.was_steady = true;
+            t.motes_prev = mote_boxes;
+            return kept_hits;
         }
     }
 
+    // the backdrop; with the card on it once it's all there (made once, laid down each frame)
+    if steady {
+        if t.still.as_ref().is_none_or(|k| k.0 != key) {
+            let mut px = t.bg.as_ref().map(|b| b.1.clone()).unwrap_or_default();
+            if let Some(mut pm) = PixmapMut::from_bytes(&mut px, w, h) { card_chrome(p, &mut pm, card, 1.0, s); }
+            t.still = Some((key.clone(), px));
+            t.was_steady = false;
+        }
+        if let Some(k) = &t.still { if k.1.len() == canvas.len() { canvas.copy_from_slice(&k.1); } }
+    } else if let Some(bg) = &t.bg { if bg.1.len() == canvas.len() { canvas.copy_from_slice(&bg.1); } }
+    let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return hits };
+    let c = &p.colors;
+    let (text, accent) = (c.text, c.accent);
+    let cont = c.m("primary_container", (60, 60, 60), 1.0);
+    let control = c.m("surface_container_highest", (42, 42, 42), 1.0);
+    let on_accent = c.m("on_primary", (0, 0, 0), 1.0);
+
     // the intro's line of light, behind the card
-    let (cx, cy) = (lw / 2.0, lh / 2.0);
     let line_y = cy + 84.0;
     if intro {
         let lwid = 560.0 * out_expo(seg(clock, 150.0, 800.0));
         let la = seg(clock, 150.0, 350.0) * (1.0 - seg(clock, HIT, HIT + 300.0));
         if la > 0.0 && lwid > 1.0 {
-            glow(&mut pm, cx - lwid / 2.0, line_y - 1.0, lwid, 2.0, 1.0, 22.0, with_alpha(accent, 0.8 * la), s);
+            glow(&mut pm, cx - lwid / 2.0, line_y - 1.0, lwid, 2.0, 1.0, 22.0, 2.0, with_alpha(accent, 0.8 * la), s);
             if let Some(sh) = tiny_skia::LinearGradient::new(tiny_skia::Point::from_xy((cx - lwid / 2.0) * s, 0.0), tiny_skia::Point::from_xy((cx + lwid / 2.0) * s, 0.0),
                 vec![tiny_skia::GradientStop::new(0.0, alpha(Color::WHITE, 0.0)), tiny_skia::GradientStop::new(0.5, alpha(Color::WHITE, la)), tiny_skia::GradientStop::new(1.0, alpha(Color::WHITE, 0.0))], tiny_skia::SpreadMode::Pad, Transform::identity()) {
                 let mut paint = tiny_skia::Paint::default(); paint.shader = sh;
@@ -315,30 +464,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, t: &mut
             }
         }
     }
-
-    // the card: unfolding out of the slab in the intro, rising a little as it comes in; the frame's
-    // fill with the style's outline and corners, a soft shadow under it
-    let (kw, kh) = card_size(lw, lh);
-    let control = highest;
-    let unfold = if intro { out_expo(seg(clock, HIT, 2050.0)) } else { 1.0 };
-    let (full_x, full_y) = (((lw - kw) / 2.0).round(), ((lh - kh) / 2.0).round() + 30.0 * (1.0 - fade));
-    if clock >= HIT {
-        let (cw, ch) = (84.0 + (kw - 84.0) * unfold, 168.0 + (kh - 168.0) * unfold);
-        let lk = crate::draw::look();
-        let rad = crate::draw::radius();
-        let (r0, full_r) = if lk.square { (0.0, 0.0) } else { (18.0, (rad + rad.min(12.0)).max(28.0)) };
-        let r = r0 + (full_r - r0) * unfold;
-        let (bx, by) = (cx - cw / 2.0, full_y + kh / 2.0 - ch / 2.0);
-        glow(&mut pm, bx, by + 10.0, cw, ch, r, 46.0, with_alpha(Color::BLACK, 0.34 * unfold), s);
-        let (ow, oc) = crate::draw::outline(text, accent);
-        let solid = with_alpha(frame, 1.0);
-        if ow > 0.0 && oc.alpha() > 0.003 {
-            Painter::pill(&mut pm, bx * s, by * s, cw * s, ch * s, r * s, with_alpha(oc, 1.0));
-            Painter::pill(&mut pm, (bx + ow) * s, (by + ow) * s, (cw - 2.0 * ow) * s, (ch - 2.0 * ow) * s, (r - ow).max(0.0) * s, solid);
-        } else { Painter::pill(&mut pm, bx * s, by * s, cw * s, ch * s, r * s, solid); }
-        // (the style's finish on it: its material, Cyberpunk's cut corner, Christmas' knit)
-        if unfold >= 1.0 { crate::finish::panel(&mut pm, (bx + 1.0) * s, (by + 1.0) * s, (cw - 2.0) * s, (ch - 2.0) * s, (r - 1.0).max(0.0) * s, s, accent); }
-    }
+    if !steady && card_shown { card_chrome(p, &mut pm, card, unfold, s); }
     let content = if intro { seg(clock, 1700.0, 2000.0) } else { 1.0 } * fade;
 
     // the pages, sliding sideways: each drawn on a card-sized layer, laid on cut to the pages' room
@@ -359,14 +485,18 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, t: &mut
             }
             None => pages.push((t.step, 0.0, 1.0)),
         }
+        // (one layer for them all, kept from frame to frame: wiped, not made anew)
+        let mut layer = t.layer.take().filter(|l| (l.width(), l.height()) == (pw.max(1), ph.max(1))).or_else(|| Pixmap::new(pw.max(1), ph.max(1)));
         for (step, dx, a) in pages {
             if a <= 0.01 { continue; }
-            let Some(mut layer) = Pixmap::new(pw.max(1), ph.max(1)) else { continue };
+            let Some(layer) = layer.as_mut() else { continue };
+            layer.fill(Color::TRANSPARENT);
             let mut lhits = Vec::new();
             page(p, &mut layer.as_mut(), s, t, step, v, if step == t.step { hover } else { None }, &mut lhits, clock, kw, kh);
-            over(&mut pm, &layer, ((full_x + dx) * s).round() as i32, (full_y * s).round() as i32, clip, a * content);
+            over(&mut pm, layer, ((full_x + dx) * s).round() as i32, (full_y * s).round() as i32, clip, a * content);
             if step == t.step && !intro { hits.extend(lhits.into_iter().map(|h| (h.0 + full_x, h.1 + full_y, h.2, h.3, h.4))); }
         }
+        t.layer = layer;
     }
 
     // the way through: skip · the steps · back / next (the shell's buttons, 40 tall, in a row 48
@@ -430,9 +560,11 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, t: &mut
         let sheen = 0.25 * rise * (1.0 - seg(clock, HIT, 1900.0));
         if clock < HIT {
             // (cut at the line: drawn on a layer, only what's above it laid on)
-            if let Some(mut layer) = Pixmap::new(w, h) {
-                slab(&mut layer.as_mut(), sx, sy, s, accent, cont, 0.5 + 0.2 * pop, sheen, 0.0, 0.0);
-                over(&mut pm, &layer, 0, 0, (0, 0, w as i32, (line_y * s) as i32), fade);
+            // (the layer as big as the slab and its glow, not the screen)
+            const G: f32 = 40.0;
+            if let Some(mut layer) = Pixmap::new(((84.0 + 2.0 * G) * s).ceil() as u32, ((168.0 + 2.0 * G) * s).ceil() as u32) {
+                slab(&mut layer.as_mut(), G, G, s, accent, cont, 0.5 + 0.2 * pop, sheen, 0.0, 0.0);
+                over(&mut pm, &layer, ((sx - G) * s).round() as i32, ((sy - G) * s).round() as i32, (0, 0, w as i32, (line_y * s) as i32), fade);
             }
         } else {
             let k = 1.0 + 0.03 * pop;
@@ -440,11 +572,26 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, t: &mut
         }
     }
 
+    // (nothing on the card on its way anywhere: this frame is kept, and laid down until something
+    // changes. Not the hello page, whose slab floats, nor the last while its check spins in)
+    let at_rest = steady && t.turn.is_none() && !t.mo.moving && match t.step { 0 => !moving, k if k + 1 >= STEPS => !moving || since(t.done_at, 1300.0) >= 1.0, _ => true };
+    t.settled = at_rest.then(|| Settled { key, step: t.step, hover: hover.cloned(), v: v.clone(), stamp, px: pm.data_mut().to_vec(), hits: hits.clone() });
+    put_motes(&mut pm);
+
     // (it all comes in and goes together)
     if fade < 0.999 {
         let k = (fade.clamp(0.0, 1.0) * 256.0) as u32;
         for b in pm.data_mut().iter_mut() { *b = (*b as u32 * k >> 8) as u8; }
     }
+    // what changed since the last frame: the card (and its shadow) and the motes, when the rest is the same
+    t.damage = (steady && t.was_steady).then(|| {
+        let m = 60.0;
+        let mut d = vec![(((card.0 - m) * s).floor() as i32, ((card.1 - m) * s).floor() as i32, ((card.2 + 2.0 * m) * s).ceil() as i32, ((card.3 + 2.0 * m) * s).ceil() as i32)];
+        d.extend(t.motes_prev.iter().chain(&mote_boxes).copied());
+        d
+    });
+    t.was_steady = steady;
+    t.motes_prev = mote_boxes;
     hits
 }
 
@@ -687,7 +834,7 @@ fn page(p: &mut Painter, pm: &mut PixmapMut, s: f32, t: &mut Tour, step: usize, 
             let (ccx, ccy) = (mid_x, top + 48.0);
             let r = 48.0 * sc;
             let rr = if crate::draw::look().square { 0.0 } else { r };
-            glow(pm, ccx - r, ccy - r, 2.0 * r, 2.0 * r, rr, 40.0 + 30.0 * (zoom / 0.28), with_alpha(c.accent, 0.6), s);
+            glow(pm, ccx - r, ccy - r, 2.0 * r, 2.0 * r, rr, 40.0 + 30.0 * (zoom / 0.28), 3.0, with_alpha(c.accent, 0.6), s);
             Painter::pill(pm, (ccx - r) * s, (ccy - r) * s, 2.0 * r * s, 2.0 * r * s, rr * s, c.accent);
             // three fast turns, slowing to a stop (the tick drawn as two strokes, turned)
             let rot = (-1080.0 * (1.0 - out_cubic(sg(0.0, 0.6)))).to_radians();
@@ -722,6 +869,44 @@ fn page(p: &mut Painter, pm: &mut PixmapMut, s: f32, t: &mut Tour, step: usize, 
                 hits.push((bx, by, ws[kk], 40.0, h));
                 bx += ws[kk] + 10.0;
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod pace_test {
+    use super::*;
+    /// how long a frame of each page takes on a 2560 by 1440 screen:
+    /// cargo test --release --offline tour_frame_times -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn tour_frame_times() {
+        let (w, h) = (2560u32, 1440u32);
+        let mut p = Painter::new();
+        let v = crate::prefs::load();
+        let mut t = Tour::new();
+        // (open a while: all there, as it is once its intro is over)
+        t.opened = Instant::now() - std::time::Duration::from_secs(10);
+        let mut canvas = vec![0u8; (w * h * 4) as usize];
+        // (the backdrop: the wallpaper once, the colours each time the look changes)
+        let mut back = Pixmap::new(96, 54).unwrap();
+        for (i, px) in back.data_mut().chunks_exact_mut(4).enumerate() { px.copy_from_slice(&[(i % 251) as u8, (i % 97) as u8, (i % 193) as u8, 255]); }
+        let at = Instant::now();
+        let wall = build_wall(&back, w, h).unwrap();
+        println!("wallpaper: {:.1} ms", at.elapsed().as_secs_f64() * 1000.0);
+        let at = Instant::now();
+        let _ = build_bg(&p, Some(&wall), w, h);
+        println!("its colours: {:.1} ms", at.elapsed().as_secs_f64() * 1000.0);
+        for step in 0..STEPS {
+            t.step = step; t.turn = None;
+            if step + 1 == STEPS { t.done_at = Some(Instant::now() - std::time::Duration::from_secs(5)); }
+            for _ in 0..3 { paint(&mut p, &mut canvas, w, h, 1.0, &mut t, &v, None); }
+            // (what moves when a page comes in has come to rest)
+            let come = Instant::now();
+            while come.elapsed().as_millis() < 1200 { paint(&mut p, &mut canvas, w, h, 1.0, &mut t, &v, None); }
+            let at = Instant::now();
+            for _ in 0..20 { paint(&mut p, &mut canvas, w, h, 1.0, &mut t, &v, None); }
+            println!("page {step}: {:.2} ms a frame, {}", at.elapsed().as_secs_f64() * 1000.0 / 20.0, if t.settled.is_some() { "kept" } else { "drawn" });
         }
     }
 }

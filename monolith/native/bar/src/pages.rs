@@ -1477,6 +1477,11 @@ pub fn screens() -> Vec<(String, u32, u32)> { SCREENS.lock().map(|s| s.clone()).
 
 /// a picture cropped to fill `w` x `h`: made on a thread the first time (None until it's there),
 /// the last few kept
+static PICS_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// how many of the pages' pictures have come in (they're read off the main thread): something
+/// that keeps a drawn page (the welcome tour) draws it again when this has changed
+pub fn pictures_gen() -> u64 { PICS_GEN.load(std::sync::atomic::Ordering::Relaxed) }
+
 fn picture(path: &str, w: u32, h: u32) -> Option<tiny_skia::Pixmap> {
     type Key = (String, u32, u32);
     static PICS: std::sync::Mutex<Vec<(Key, Option<Option<tiny_skia::Pixmap>>)>> = std::sync::Mutex::new(Vec::new());
@@ -1489,6 +1494,7 @@ fn picture(path: &str, w: u32, h: u32) -> Option<tiny_skia::Pixmap> {
     std::thread::spawn(move || {
         let pic = crate::wall::render(&std::path::PathBuf::from(&key.0), key.1, key.2).and_then(|px| tiny_skia::Pixmap::from_vec(px, tiny_skia::IntSize::from_wh(key.1, key.2)?));
         if let Ok(mut c) = PICS.lock() { if let Some(x) = c.iter_mut().find(|x| x.0 == key) { x.1 = Some(pic); } }
+        PICS_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         redraw();
     });
     None

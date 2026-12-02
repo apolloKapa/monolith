@@ -575,7 +575,8 @@ struct ShotWin { file: String, saved: bool, img: Option<tiny_skia::Pixmap>, outp
     hits: Vec<(f32, f32, f32, f32, shotprev::Hit)>, hover: Option<shotprev::Hit>, over: bool, since: Instant, stay: f32, shown: Instant, closing: Option<Instant> }
 
 /// the welcome tour (welcome.rs), full screen on the focused monitor
-struct WelcomeWin { tour: welcome::Tour, output: wl_output::WlOutput, layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32), scale: i32, configured: bool, hits: Vec<(f32, f32, f32, f32, welcome::Hit)>, hover: Option<welcome::Hit> }
+struct WelcomeWin { /// when it was last drawn (never more than ~660 times a second, whatever asks)
+    drawn: Instant, tour: welcome::Tour, output: wl_output::WlOutput, layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32), scale: i32, configured: bool, hits: Vec<(f32, f32, f32, f32, welcome::Hit)>, hover: Option<welcome::Hit> }
 
 /// Alt+Tab's card on Hyprland (alttab.rs)
 struct AltWin { layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32), scale: i32, configured: bool, across: usize, hits: Vec<(f32, f32, f32, f32, usize)> }
@@ -5508,7 +5509,7 @@ impl App {
         layer.commit();
         // (its intro, in time with its chime; not when coming back from the wallpaper picker)
         if !self.welcome_resume && step == 0 { tour.play_intro(); }
-        self.welcome = Some(WelcomeWin { tour, output: o, layer, pool: None, size: (0, 0), scale: b.scale, configured: false, hits: Vec::new(), hover: None });
+        self.welcome = Some(WelcomeWin { drawn: Instant::now() - Duration::from_secs(1), tour, output: o, layer, pool: None, size: (0, 0), scale: b.scale, configured: false, hits: Vec::new(), hover: None });
         if !self.welcome_resume { sounds::welcome("intro"); }
         // (it moves all the time it's open: motes drifting, the slab floating; drawn each frame
         // that comes, a gone one let go of once it's faded out)
@@ -5524,8 +5525,12 @@ impl App {
         let _prof = prof::Span::new("draw_welcome");
         let v = prefs::load();
         let Some(surf) = self.welcome.as_ref().filter(|w| w.configured && w.size.0 > 0).map(|w| w.layer.wl_surface().clone()) else { return };
+        // (a compositor that says "shown" at once, without waiting for the screen: not drawn flat
+        // out; the timer draws the next one)
+        if self.welcome.as_ref().is_some_and(|w| w.drawn.elapsed() < Duration::from_micros(1500)) { return; }
         if self.hold(&surf) { return; }
         let Some(w) = &mut self.welcome else { return };
+        w.drawn = Instant::now();
         let (pw, ph) = (w.size.0 as i32 * w.scale, w.size.1 as i32 * w.scale);
         if w.pool.is_none() { w.pool = SlotPool::new((pw * ph * 4) as usize * 2, &self.shm).ok(); }
         let Some(pool) = &mut w.pool else { return };
@@ -5533,8 +5538,15 @@ impl App {
         w.hits = welcome::paint(&mut self.painter, canvas, pw as u32, ph as u32, w.scale as f32, &mut w.tour, &v, w.hover.as_ref());
         let s = w.layer.wl_surface();
         s.set_buffer_scale(w.scale);
-        s.damage_buffer(0, 0, pw, ph);
+        // (only what changed is sent on: the card and the motes, once the rest is still)
+        match &w.tour.damage {
+            Some(boxes) => for b in boxes { let (x0, y0, x1, y1) = (b.0.max(0), b.1.max(0), (b.0 + b.2).min(pw), (b.1 + b.3).min(ph)); if x1 > x0 && y1 > y0 { s.damage_buffer(x0, y0, x1 - x0, y1 - y0); } },
+            None => s.damage_buffer(0, 0, pw, ph),
+        }
         if buffer.attach_to(s).is_ok() { w.layer.commit(); }
+        // (it moves all the time: the next frame is drawn as soon as this one is on screen, so it
+        // keeps the screen's own rate; the timer alone gave it 60 a second at best)
+        if draw::anim_speed() > 0.0 { if let Some(e) = self.pace.get_mut(&surf.id()) { e.1 = true; } }
     }
 
     /// done or skipped: not shown again at start
@@ -9271,6 +9283,7 @@ impl App {
         else if let Some(i) = self.quick.iter().position(|q| q.bar.as_ref().is_some_and(|b| b.layer.wl_surface() == surface)) { if let Some(b) = &mut self.quick[i].bar { b.frame_asked = false; } self.draw_quick(i); }
         else if self.thrown.as_ref().is_some_and(|t| t.layer.wl_surface() == surface) { if let Some(t) = &mut self.thrown { t.frame_asked = false; } self.draw_thrown(); }
         else if self.osd.as_ref().is_some_and(|o| o.layer.wl_surface() == surface) { self.draw_osd(); }
+        else if self.welcome.as_ref().is_some_and(|w| w.layer.wl_surface() == surface) { self.draw_welcome(); }
         else if self.notelist.as_ref().is_some_and(|n| n.p.layer.wl_surface() == surface) { self.draw_notes(); }
         else if self.sysdrop.as_ref().is_some_and(|n| n.p.layer.wl_surface() == surface) { self.draw_sys(); }
         else if self.sound.as_ref().is_some_and(|n| n.p.layer.wl_surface() == surface) { self.draw_sound(); }
