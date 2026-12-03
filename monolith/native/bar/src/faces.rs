@@ -912,7 +912,7 @@ pub fn round_mask(m: &mut tiny_skia::Mask, x: f32, y: f32, w: f32, h: f32, r: f3
 
 // ── media: the lyrics (MusicLyricsSimple + LyricLines, "scroll") ──
 
-pub const PICK: u8 = 7;
+pub const PICK: u8 = 11;
 
 /// lines of `t` that fit `room`
 pub(crate) fn wrap_words(p: &mut Painter, t: &str, px: f32, room: f32, k: u8) -> Vec<String> {

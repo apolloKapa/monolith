@@ -22,6 +22,8 @@ mod fx2;
 mod toolspage;
 mod welcome;
 mod widedit;
+mod wcyber;
+mod wdot;
 mod wfaces;
 mod widpaint;
 mod wspec;
@@ -2282,8 +2284,8 @@ impl App {
         let here = pass_screen.is_empty() || name == pass_screen || !self.bars.iter().any(|b| b.name == pass_screen);
         let password = here.then(|| at.unwrap_or((0.5, 0.86)));
         let user = std::env::var("USER").unwrap_or_else(|_| lock::user());
-        let stats = (self.stats.cpu as f32 / 100.0, self.stats.mem as f32 / 100.0, self.stats.mem_used, self.stats.temp);
-        let view = lock::View { typed, message: &message, checking, wrong, items: &items, password, avatar: self.avatar.as_ref(), weather: self.status.weather.as_ref(), stats, user: &user };
+        let sys = sys_of(&self.stats);
+        let view = lock::View { typed, message: &message, checking, wrong, items: &items, password, avatar: self.avatar.as_ref(), weather: self.status.weather.as_ref(), sys, user: &user };
         lock::paint(&mut self.painter, canvas, w, h, sc as f32, back, &view);
         let s = ls.surface.wl_surface();
         s.set_buffer_scale(sc);
@@ -7617,7 +7619,7 @@ impl App {
             ("clock", "lumen") => format!("{hms:?} {}", if sweeps { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_micros() / 500) } else { 0 }),
             ("greeting", _) => format!("{}|{}", hms.0, self.history.len()),
             ("github", _) => format!("gh|{}|{}", github::GEN.load(Ordering::Relaxed), settings::get("widgets.github.user")),
-            ("clock", "analog" | "materialAnalog") => format!("{hms:?}"),
+            ("clock", "analog" | "materialAnalog" | "dot" | "cyber") => format!("{hms:?}"),
             ("usage" | "cpu" | "ram" | "temp" | "disk", _) => format!("{:?}", sys_of(&self.stats)),
             ("battery", _) => format!("{:?}", wfaces::battery()),
             ("weather", _) => format!("{}|{:?}", hms.0, self.status.weather.as_ref().map(|w| (w.temp, w.code, w.day, w.hours.len(), w.days.len()))),

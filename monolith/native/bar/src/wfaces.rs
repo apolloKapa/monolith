@@ -23,11 +23,11 @@ fn month_days(year: i32, mon: usize) -> u32 {
     match mon { 1 => if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 { 29 } else { 28 }, 3 | 5 | 8 | 10 => 30, _ => 31 }
 }
 
-fn sub(p: &Painter) -> Color { rgb(p, "on_surface_variant", (160, 160, 160), 1.0) }
+pub(crate) fn sub(p: &Painter) -> Color { rgb(p, "on_surface_variant", (160, 160, 160), 1.0) }
 fn danger(p: &Painter) -> Color { rgb(p, "error", (255, 120, 110), 1.0) }
 /// a corner as the style has it (Theme.rnd)
 fn rnd(r: f32) -> f32 { if crate::draw::look().square { 0.0 } else { r } }
-fn lh(p: &Painter, px: f32, k: u8) -> f32 { let (a, d) = p.metrics(px, k); a - d }
+pub(crate) fn lh(p: &Painter, px: f32, k: u8) -> f32 { let (a, d) = p.metrics(px, k); a - d }
 
 /// the font a look writes with: the widget's own Font setting, else the shell's (`d`: its weight)
 fn font(p: &mut Painter, n: &Now, d: u8) -> u8 { let f = opt_str(n.o, "font", ""); if f.is_empty() { d } else { p.font_k(f, d) } }
@@ -40,7 +40,7 @@ pub(crate) fn icon(p: &mut Painter, pm: &mut PixmapMut, name: &str, cx: f32, cy:
 }
 
 /// `t` no wider than `room` (… at its end when it's cut)
-fn elide(p: &mut Painter, t: &str, px: f32, k: u8, room: f32) -> String {
+pub(crate) fn elide(p: &mut Painter, t: &str, px: f32, k: u8, room: f32) -> String {
     if p.width_k(t, px, k) <= room { return t.to_string(); }
     let mut out: String = t.to_string();
     while !out.is_empty() && p.width_k(&format!("{out}…"), px, k) > room { out.pop(); }
@@ -94,7 +94,7 @@ pub(crate) fn shadowed(pm: &mut PixmapMut, dy: f32, blur: f32, strength: f32, dr
 /// text on the wallpaper (Inked): over its soft shadow. Colouring "digits": each digit its own
 /// colour (`first`: which digit of the clock `s` starts at); "gradient": white, tinted after
 #[allow(clippy::too_many_arguments)]
-fn inked(p: &mut Painter, pm: &mut PixmapMut, n: &Now, s: &str, x: f32, base: f32, px: f32, k: u8, col: Color, first: usize, dy: f32, strength: f32) -> f32 {
+pub(crate) fn inked(p: &mut Painter, pm: &mut PixmapMut, n: &Now, s: &str, x: f32, base: f32, px: f32, k: u8, col: Color, first: usize, dy: f32, strength: f32) -> f32 {
     let mode = opt_str(n.o, "colorMode", "solid");
     if strength > 0.0 { p.text_shadow(pm, s, x, base, px, Color::TRANSPARENT, k, strength, dy, (px * 0.18).clamp(3.0, 40.0)); }
     let (mut cx, mut i) = (x, first);
@@ -108,7 +108,7 @@ fn inked(p: &mut Painter, pm: &mut PixmapMut, n: &Now, s: &str, x: f32, base: f3
 
 /// Colouring "gradient": what's drawn so far (white ink) takes the gradient's colours, its shadow
 /// stays dark
-fn tint(p: &Painter, pm: &mut PixmapMut, n: &Now) {
+pub(crate) fn tint(p: &Painter, pm: &mut PixmapMut, n: &Now) {
     if opt_str(n.o, "colorMode", "solid") != "gradient" { return; }
     let (from, to) = (opt_col(p, n.o, "gradFrom", p.colors.accent), opt_col(p, n.o, "gradTo", p.colors.text));
     let (vx, vy): (f32, f32) = match opt_str(n.o, "gradDir", "down") { "up" => (0.0, -1.0), "right" => (1.0, 0.0), "left" => (-1.0, 0.0), "downRight" => (1.0, 1.0), "upRight" => (1.0, -1.0), "downLeft" => (-1.0, 1.0), "upLeft" => (-1.0, -1.0), _ => (0.0, 1.0) };
@@ -125,7 +125,7 @@ fn tint(p: &Painter, pm: &mut PixmapMut, n: &Now) {
 }
 
 /// the biggest size `t` fits a `bw` x `bh` box at (Text.Fit: its line no taller, the text no wider)
-fn fit_px(p: &mut Painter, t: &str, k: u8, bw: f32, bh: f32) -> f32 {
+pub(crate) fn fit_px(p: &mut Painter, t: &str, k: u8, bw: f32, bh: f32) -> f32 {
     let px = bh / (lh(p, 100.0, k) / 100.0).max(0.5);
     let tw = p.width_k(t, px, k);
     (if tw > bw && tw > 0.0 { px * bw / tw } else { px }).max(4.0)
@@ -512,7 +512,7 @@ pub fn battery() -> Batt {
     *g = Some((std::time::Instant::now(), v.clone()));
     v
 }
-fn hm(secs: u64) -> String { let (h, m) = (secs / 3600, (secs % 3600 + 30) / 60); if h > 0 { format!("{h} h {m} min") } else { format!("{m} min") } }
+pub(crate) fn hm(secs: u64) -> String { let (h, m) = (secs / 3600, (secs % 3600 + 30) / 60); if h > 0 { format!("{h} h {m} min") } else { format!("{m} min") } }
 impl Batt {
     fn time(&self) -> String {
         if !self.present { "On mains power".into() } else if self.full { "Fully charged".into() }
@@ -780,8 +780,13 @@ pub fn notes_card(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n
     let (text, subc, accent) = (p.colors.text, sub(p), p.colors.accent);
     icon(p, pm, "sticky_note_2", 16.0 * s + 9.0 * s, 14.0 * s + 10.0 * s, 18.0 * s, accent, true);
     p.text_k(pm, "Notes", 16.0 * s + 26.0 * s, 14.0 * s + 10.0 * s, 15.0 * s, text, 3);
-    let (x, mut y, room, bottom) = (14.0 * s, 44.0 * s, w - 28.0 * s, h - 12.0 * s);
-    let px = 13.0 * s;
+    notes_board(p, pm, 14.0 * s, 44.0 * s, w - 28.0 * s, h - 56.0 * s, 13.0 * s, s, text, subc);
+}
+
+/// your notes one under the other, as many as fit the box
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn notes_board(p: &mut Painter, pm: &mut PixmapMut, x: f32, top: f32, room: f32, height: f32, px: f32, s: f32, text: Color, subc: Color) {
+    let (mut y, bottom) = (top, top + height);
     let line = lh(p, px, 0) + 2.0 * s;
     let notes = crate::toolspage::notes();
     if notes.is_empty() { p.text_k(pm, "Nothing written yet", x, y + line / 2.0, px, subc, 0); return; }
@@ -796,6 +801,7 @@ pub fn notes_card(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n
         for para in note.content.lines() {
             for l in crate::faces::wrap_pub(p, para, px, room, 0) {
                 if y + line > bottom { break 'all; }
+                let l = elide(p, &l, px, 0, room);
                 p.text_k(pm, &l, x, y + line / 2.0, px, if note.title.trim().is_empty() { text } else { subc }, 0);
                 y += line;
             }
@@ -844,12 +850,20 @@ pub fn picture(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &
     let (fw, fh) = if round { (w.min(h), w.min(h)) } else { (w, h) };
     let (fx, fy) = ((w - fw) / 2.0, (h - fh) / 2.0);
     let corner = crate::draw::theme_corner(80.0, 14.0) * s;
-    let pic = if path.is_empty() { None } else {
-        let key = (path.clone(), std::fs::metadata(&path).and_then(|m| m.modified()).ok(), shape, fw as u32, fh as u32);
+    let pic = pic_for(&path, round, shape, fw, fh);
+    draw_picture(p, pm, w, h, s, pic, &path, shape, (fx, fy, fw, fh), corner);
+}
+
+/// the picture file made for a `fw` x `fh` box (`fill`: filling it, what doesn't fit cut off; else
+/// whole inside it), kept for the next drawing
+pub(crate) fn pic_for(path: &str, fill: bool, shape: u8, fw: f32, fh: f32) -> Option<Pixmap> {
+    let round = fill;
+    if path.is_empty() { None } else {
+        let key = (path.to_string(), std::fs::metadata(path).and_then(|m| m.modified()).ok(), shape, fw as u32, fh as u32);
         PICS.with(|c| {
             let mut c = c.borrow_mut();
             if let Some(hit) = c.iter().find(|e| e.0 == key) { return hit.1.clone(); }
-            let made = crate::wall::decode(&std::path::PathBuf::from(&path)).and_then(|src| {
+            let made = crate::wall::decode(&std::path::PathBuf::from(path)).and_then(|src| {
                 let (sw, sh) = (src.width() as f32, src.height() as f32);
                 // (a disc: filled, what doesn't fit cut off; else the whole picture inside the box)
                 let k = if round { (fw / sw).max(fh / sh) } else { (fw / sw).min(fh / sh) };
@@ -864,7 +878,11 @@ pub fn picture(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &
             c.push((key, made.clone()));
             made
         })
-    };
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_picture(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, pic: Option<Pixmap>, path: &str, shape: u8, (fx, fy, fw, fh): (f32, f32, f32, f32), corner: f32) {
     match pic {
         Some(pic) => {
             let (dw, dh) = (pic.width() as f32, pic.height() as f32);
@@ -932,7 +950,7 @@ pub fn notifications_list(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s
 // ── music ──
 
 /// a picture filling a rounded box (cut to fit), from the song's cover
-fn cover(pm: &mut PixmapMut, art: &Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, opacity: f32) {
+pub(crate) fn cover(pm: &mut PixmapMut, art: &Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, opacity: f32) {
     let k = (w / art.width() as f32).max(h / art.height() as f32);
     let (dx, dy) = (x + (w - art.width() as f32 * k) / 2.0, y + (h - art.height() as f32 * k) / 2.0);
     let Some(mut mask) = tiny_skia::Mask::new(pm.width(), pm.height()) else { return };
@@ -954,10 +972,10 @@ fn levels_for(levels: &[f32], count: usize, still: bool) -> Vec<f32> {
 }
 
 /// what the visualiser looks like (CavaBars's settings)
-struct Vis { continuous: bool, mirror: bool, flip: bool, bars: usize, spacing: f32, min_bar: f32, min_len: f32, round: f32, scale_y: f32, fade: bool, dynamic: bool, fill: f32, col: Color, col2: Color }
+pub(crate) struct Vis { pub continuous: bool, pub mirror: bool, pub flip: bool, pub bars: usize, pub spacing: f32, pub min_bar: f32, pub min_len: f32, pub round: f32, pub scale_y: f32, pub fade: bool, pub dynamic: bool, pub fill: f32, pub col: Color, pub col2: Color }
 
 #[allow(clippy::too_many_arguments)]
-fn cava_bars(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, levels: &[f32], still: bool, v: &Vis, opacity: f32, mask: Option<&tiny_skia::Mask>) {
+pub(crate) fn cava_bars(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, levels: &[f32], still: bool, v: &Vis, opacity: f32, mask: Option<&tiny_skia::Mask>) {
     let count = if v.bars > 0 { v.bars } else { (((w + v.spacing) / (v.min_bar + v.spacing)).floor() as usize).clamp(4, 160) };
     let vals = levels_for(levels, count, still);
     let mix = |t: f32| Color::from_rgba(v.col.red() + (v.col2.red() - v.col.red()) * t, v.col.green() + (v.col2.green() - v.col.green()) * t, v.col.blue() + (v.col2.blue() - v.col.blue()) * t, 1.0).unwrap_or(v.col);
@@ -1286,4 +1304,51 @@ pub fn wellbeing_apps(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f3
         Painter::pill(pm, lx * z, (y + 21.0) * z, (rw * secs as f32 / most as f32).max(5.0) * z, 5.0 * z, rnd(2.5 * z), if i == 0 { accent } else { alpha(accent, 0.55) });
         y += 28.0 + 8.0;
     }
+}
+
+/// the player as a card with its cover, five keys and a line under them (MusicControls)
+pub fn music_card(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) -> crate::faces::Buttons {
+    use crate::faces::{NEXT, PLAY, PREV, SEEK};
+    plate(p, pm, 0.0, 0.0, w, h, s, n, crate::draw::theme_corner(80.0, 16.0));
+    let z = (w / 380.0).min(h / 160.0).max(0.05);
+    let lw = w / z;
+    let m = n.media;
+    let has = !m.title.is_empty();
+    let (text, subc, accent, on) = (p.colors.text, sub(p), p.colors.accent, p.colors.ink);
+    let mut out = Vec::new();
+    let r = crate::draw::theme_corner(92.0, 8.0) * z;
+    match n.art.filter(|_| has) {
+        Some(a) => cover(pm, a, 14.0 * z, 14.0 * z, 92.0 * z, 92.0 * z, r, 1.0),
+        None => { Painter::pill(pm, 14.0 * z, 14.0 * z, 92.0 * z, 92.0 * z, r, p.colors.soft); icon(p, pm, "music_note", 60.0 * z, 60.0 * z, 36.0 * z, subc, false); }
+    }
+    let (x, room) = (120.0, lw - 120.0 - 14.0);
+    let (l1, l2) = (lh(p, 17.0 * z, 3), lh(p, 13.0 * z, 0));
+    let t1 = elide(p, if has { &m.title } else { "Nothing playing" }, 17.0 * z, 3, room * z);
+    p.text_k(pm, &t1, x * z, 16.0 * z + l1 / 2.0, 17.0 * z, text, 3);
+    let t2 = elide(p, &m.artist, 13.0 * z, 0, room * z);
+    p.text_k(pm, &t2, x * z, 16.0 * z + l1 + l2 / 2.0, 13.0 * z, subc, 0);
+    let row_mid = 16.0 * z + l1 + l2 + 10.0 * z + 20.0 * z;
+    let mut kx = x;
+    for (glyph, id) in [("shuffle", None), ("skip_previous", Some(PREV)), (if has && m.playing { "pause" } else { "play_arrow" }, Some(PLAY)), ("skip_next", Some(NEXT)), ("repeat", None)] {
+        let main = id == Some(PLAY);
+        let (kw, kh) = if main { (46.0, 40.0) } else { (36.0, 36.0) };
+        let hov = id.is_some() && n.hover == id;
+        if main { Painter::pill(pm, kx * z, row_mid - kh * z / 2.0, kw * z, kh * z, kh * z / 2.0, accent); } else if hov { Painter::pill(pm, kx * z, row_mid - kh * z / 2.0, kw * z, kh * z, kh * z / 2.0, alpha(text, 0.1)); }
+        icon(p, pm, glyph, (kx + kw / 2.0) * z, row_mid, if main { 24.0 } else { 20.0 } * z, if main { on } else { alpha(text, if id.is_some() { 1.0 } else { 0.4 }) }, true);
+        if let Some(id) = id { out.push((kx * z / s, (row_mid - kh * z / 2.0) / s, kw * z / s, kh * z / s, id)); }
+        kx += kw + 4.0;
+    }
+    // how far along: a line, the times under it
+    let (bx, by, bw) = (14.0 * z, 124.0 * z, (lw - 28.0) * z);
+    Painter::pill(pm, bx, by, bw, 5.0 * z, rnd(2.5 * z), alpha(text, 0.15));
+    let frac = if has && m.len > 0.0 { (m.pos / m.len).clamp(0.0, 1.0) as f32 } else { 0.0 };
+    if frac > 0.0 { Painter::pill(pm, bx, by, (bw * frac).max(5.0 * z), 5.0 * z, rnd(2.5 * z), accent); }
+    if has && m.len > 0.0 { out.push((bx / s, by / s - 6.0, bw / s, 5.0 * z / s + 12.0, SEEK)); }
+    let stamp = |t: f64| { let t = t.max(0.0) as u64; format!("{}:{:02}", t / 60, t % 60) };
+    let (a, b) = (if has { stamp(m.pos) } else { "0:00".into() }, if has { stamp(m.len) } else { "0:00".into() });
+    let ty = 133.0 * z + lh(p, 11.0 * z, 0) / 2.0;
+    p.text_k(pm, &a, bx, ty, 11.0 * z, subc, 0);
+    let bwid = p.width_k(&b, 11.0 * z, 0);
+    p.text_k(pm, &b, bx + bw - bwid, ty, 11.0 * z, subc, 0);
+    out
 }

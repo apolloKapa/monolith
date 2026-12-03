@@ -4,6 +4,10 @@ What changed in each version of Monolith, newest first. The shell shows this in
 Settings → Updates & about.
 
 ## 0.6.10
+- The widget editor is back to what it was: every setting of every look, snapping guides, resizing from any edge, turning, the add strip and the presets.
+- The widget looks that were missing are back: the text and hand clocks, date, system, battery, weather, calendar, notes, text, picture, notifications, the player card and cover, visualiser, wellbeing ring/week/apps, and the whole Dot and Cyberpunk families.
+- The lock screen draws its widgets with the same looks as the desktop.
+- Fixed: Sleep on the "You" widget did nothing (it shared its id with the lyrics picker).
 
 ### New
 - A changelog: this list, in Settings → Updates & about.

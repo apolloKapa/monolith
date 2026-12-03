@@ -161,7 +161,7 @@ pub struct View<'a> {
     pub password: Option<(f64, f64)>,
     pub avatar: Option<&'a Pixmap>,
     pub weather: Option<&'a crate::desk::Weather>,
-    pub stats: (f32, f32, u64, f32),
+    pub sys: crate::widgets::Sys,
     pub user: &'a str,
 }
 
@@ -179,8 +179,6 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, back: &
     let sub = p.colors.m("on_surface_variant", (160, 160, 160), 1.0);
     let surface = p.colors.frame;
     let frame = move |a: f32| crate::draw::c(surface.0, surface.1, surface.2, (a * 255.0).round() as u8);
-    let user = v.user.to_string();
-    let hms = crate::stats::clock_parts().0;
     // the widgets
     for spec in v.items {
         let k = if spec.dh > 0.0 && (lh as f64) < spec.dh { lh as f64 / spec.dh } else { 1.0 };
@@ -189,21 +187,15 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, back: &
         let y = ((spec.y * lh as f64) as f32).clamp(0.0, (lh - sh).max(0.0));
         let (pw, ph) = ((sw * s).round() as u32, (sh * s).round() as u32);
         let Some(mut face) = Pixmap::new(pw.max(1), ph.max(1)) else { continue };
-        {
-            let mut fm = face.as_mut();
-            let (fw, fh) = (pw as f32, ph as f32);
-            let media = crate::widgets::Media::default();
-            let now = crate::faces::Now { hms, user: &user, notes: 0, media: &media, art: None, hover: None, avatar: v.avatar, volume: 0.0, levels: &[], hold: None, o: &spec.opts, frost: false, sys: Default::default(), weather: v.weather, feed: &[], editing: false };
-            match (spec.kind.as_str(), spec.face.as_str()) {
-                ("clock", "lumen") => crate::faces::lumen(p, &mut fm, fw, fh, &now),
-                ("clock", _) => crate::faces::stretched(p, &mut fm, fw, fh, &now, text),
-                ("usage", _) => crate::faces::usage(p, &mut fm, fw, fh, s, v.stats.0, v.stats.1, v.stats.2, v.stats.3, true),
-                ("weather", _) => crate::faces::weather_full(p, &mut fm, fw, fh, s, v.weather, hms.0, true),
-                ("greeting", _) => crate::faces::greeting(p, &mut fm, fw, fh, &now),
-                _ => {}
-            }
-        }
-        pm.draw_pixmap((x * s).round() as i32, (y * s).round() as i32, face.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+        // (the same looks as on the desktop; nothing plays or is pressed here, and nothing behind
+        // them is frosted)
+        let media = crate::widgets::Media::default();
+        let ctx = crate::widgets::Ctx { sys: v.sys, weather: v.weather, feed: &[], editing: false, frost: false, media: &media, art: None, hover: None, notes: 0, volume: 0.0, avatar: v.avatar, lyrics: None, levels: &[], hold: None };
+        crate::widgets::paint(p, face.data_mut(), pw.max(1), ph.max(1), s, spec, &ctx);
+        // (turned: about its own middle)
+        let rot = crate::wspec::rot(&spec.opts);
+        let t = if rot != 0.0 { Transform::from_rotate_at(rot, (x + sw / 2.0) * s, (y + sh / 2.0) * s) } else { Transform::identity() };
+        pm.draw_pixmap((x * s).round() as i32, (y * s).round() as i32, face.as_ref(), &PixmapPaint { quality: if rot != 0.0 { tiny_skia::FilterQuality::Bilinear } else { tiny_skia::FilterQuality::Nearest }, ..Default::default() }, t, None);
     }
     // the date (and the weather) hanging from the top
     {

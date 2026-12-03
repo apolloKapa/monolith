@@ -221,7 +221,8 @@ pub fn options_for(t: &str, face: &str, opts: &Value) -> Vec<Opt> {
     }
     if id == "dot" {
         v.push(ch("dotTone", "Card colour", "dark", &[("dark", "Dark"), ("light", "Light")]));
-        v.extend(background());
+        v.push(dd("background", "Background", "normal", &[("blur", "Blur"), ("normal", "Opacity"), ("clear", "Clear")]));
+        v.push(sl("bgOpacity", "Background opacity (with Opacity)", 1.0, 0.0, 1.0, 0.05));
         v.push(sl("blurStrength", "Blur strength", 0.8, 0.1, 1.0, 0.05));
         v.push(col("accentColor", "Accent colour"));
         if t == "clock" { v.extend([tg("showDate", "Day and date", true), tg("showSeconds", "Seconds dot", true), tg("hour12", "12-hour", false), tg("offDots", "Show unlit dots", true)]); }
@@ -249,6 +250,11 @@ pub fn options_for(t: &str, face: &str, opts: &Value) -> Vec<Opt> {
             v.extend([col("gradFrom", "Gradient from"), col("gradTo", "Gradient to")]);
         }
         if mode == "digits" { v.extend([col("digit1", "First digit (hours)"), col("digit2", "Second digit (hours)"), col("digit3", "Third digit (minutes)"), col("digit4", "Fourth digit (minutes)")]); }
+    }
+    // (the Cyberpunk panel: its two neon colours, whether it's there at all, how dark)
+    if id == "cyber" {
+        if t != "clock" { v.extend([col("mainColor", "Main colour"), col("accentColor", "Accent colour"), tg("frame", "The panel behind it", true), sl("bgOpacity", "Panel opacity", 0.7, 0.0, 1.0, 0.05)]); }
+        if t == "text" { v.push(o("cyberLabel", "Its tag", Ctl::Text("Transmission".into()))); }
     }
     if t == "clock" && id == "cyber" { v.extend([tg("frame", "The panel behind it", true), tg("glitch", "A glitch now and then", true), tg("hour12", "12-hour", false)]); }
     if t == "text" { v.push(o("textContent", "Text", Ctl::Text(String::new()))); }
