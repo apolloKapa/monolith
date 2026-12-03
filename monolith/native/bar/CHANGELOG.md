@@ -3,7 +3,7 @@
 What changed in each version of Monolith, newest first. The shell shows this in
 Settings → Updates & about.
 
-## 7.0.1
+## 7.0.1 (3 December 2026)
 - Every widget can go on the lock screen again: Media (all its faces, lyrics too), Visualiser, Screen time, GitHub, Notes, Notifications and User could no longer be placed there. They show the song playing, its sound and your notifications live; nothing on them is pressed on the lock screen.
 - Widget shadows and glows: every widget casts one now. One without a card (the greeting, the date, most clocks, one with a clear background, a turned one) glows or casts its shadow around what it draws, its letters, its rings. Each widget has a new "Shadow or glow colour" (any theme colour or your own); "Accent glow" is now "Glow", in the accent unless you pick a colour.
 - Fixed: a widget's glow came out in the wrong colour (blue or purple on a red theme, pink for a lavender one), and round widgets (analog clock, the CPU, memory, temperature, disk and battery circles, the Media record) glowed as a rounded square around them. Widget shadows and glows now also show on the lock screen, as Settings says they do, and in the widget editor.
