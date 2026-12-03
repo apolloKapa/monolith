@@ -1329,6 +1329,7 @@ fn main() {
     let rel = smithay_client_toolkit::seat::relative_pointer::RelativePointerState::bind(&globals, &qh);
     // (Hyprland: the shell's global shortcuts, Alt+Tab; registered under the shell's app id so
     // Monolith's Hyprland keys reach this shell)
+    hypr::menu_rules();
     let gs_mgr: Option<hyprgs::client::hyprland_global_shortcuts_manager_v1::HyprlandGlobalShortcutsManagerV1> = if hypr::here() { globals.bind(&qh, 1..=1, GsManager).ok() } else { None };
     // (Hyprland: each window's identifier for a capture, by its address: Alt+Tab's previews)
     let tl_map: Option<hyprmap::client::hyprland_toplevel_mapping_manager_v1::HyprlandToplevelMappingManagerV1> = if hypr::here() { globals.bind(&qh, 1..=1, TlMapMgr).ok() } else { None };
@@ -1702,7 +1703,14 @@ fn main() {
             // (its sound; a whole list changing at once is the compositor reconnecting, not windows)
             match app.niri.window_count() as i64 - wins as i64 { 1 | 2 => sounds::ambient("window-open"), -2 | -1 => sounds::ambient("window-close"), _ => {} }
             app.ws_switched();
-            if reloaded { let v = prefs::load(); app.hyprdesk.sync(&v, &app.painter.colors, true); }
+            if reloaded {
+                let v = prefs::load();
+                app.hyprdesk.sync(&v, &app.painter.colors, true);
+                // (the window bindings switched off for an open menu came back with the config)
+                let want = app.menus_open();
+                app.hypr_mouse.reloaded(want);
+                hypr::menu_rules();
+            }
             if hypr::here() { let f = app.niri.focused_id(); app.alt.touch(f); }
             // (the keyboard's layout switched: its name flashed, as the shell does)
             if before.1 > 0 && before != (app.niri.layout_idx, app.niri.layouts.len()) {

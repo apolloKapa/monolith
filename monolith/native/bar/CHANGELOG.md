@@ -4,6 +4,8 @@ What changed in each version of Monolith, newest first. The shell shows this in
 Settings → Updates & about.
 
 ## 0.6.11
+- Fixed on Hyprland: Super + drag on a menu could move the window behind it instead of the menu, its border sliding about under the menu. Hyprland's own "drag a window" binding is switched off while a menu is open, but it came back whenever Hyprland read its config again (changing a setting in Settings is enough), and stayed until the menu closed. It's switched off again after a reload.
+- Hyprland: one menu turning into another no longer goes pale half way. Hyprland faded the old menu out and the new one in on its own, over the shell's transform; the transform is now shown as it is.
 - Fixed on Hyprland: shadows were out of place. The dock's, the bar's, the menus' and the widgets' shadows came out too small and pushed up and to the left of what cast them (Hyprland squeezes a surface's child that reaches past its right or bottom edge). There each shadow is now a surface of its own, kept right under what casts it.
 - Fixed: after removing Monolith, a terminal saying "the shell keeps stopping" opened again and again until you logged out. The remover now stops the shell's keeper too, and the keeper ends quietly when the shell's program is gone.
 

@@ -97,6 +97,16 @@ impl HyprMouse {
         }
     }
 
+    /// Hyprland read its config again: every binding in it is back, the ones switched off for the
+    /// menu that's open too (Super + drag on that menu then took the window behind it, as long as
+    /// the menu stayed open; a setting changed in Settings is enough to make Hyprland read it).
+    /// Off again while a menu is open; with none open they're back as they should be
+    pub fn reloaded(&mut self, wanted: bool) {
+        if self.held.is_empty() { return; }
+        self.held.clear();
+        if wanted { self.tick(true); } else { crate::settings::write("hypr.mouseHeld", Value::Array(Vec::new())); }
+    }
+
     /// each one cleared and put back in one command, in that order (as two, they could run the
     /// other way round and the binding ended up cleared for good)
     fn restore(&mut self) {

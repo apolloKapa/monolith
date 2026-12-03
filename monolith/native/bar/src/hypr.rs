@@ -28,6 +28,17 @@ fn ask(cmd: &str) -> Option<String> {
     Some(out)
 }
 
+/// One menu turning into another (morph.rs) is drawn on a surface of its own, put over the old
+/// menu just as that one goes. Hyprland fades every layer in and out by itself: the journey's
+/// surface faded in while the old menu faded out under it, so the whole thing went pale half way
+/// and read as one menu fading into the next. That surface is told to appear at once. Said at
+/// the start and after each config reload (a reload forgets what was said at runtime); a Hyprland
+/// with the older config format doesn't know the request and answers with an error nobody sees
+pub fn menu_rules() {
+    if !here() { return; }
+    std::thread::spawn(|| { let _ = ask("eval hl.layer_rule({ name = \"monolith-morph\", match = { namespace = \"^monolith-native-morph$\" }, no_anim = true })"); });
+}
+
 fn addr(a: &Value) -> u64 { a.as_str().and_then(|s| u64::from_str_radix(s.trim_start_matches("0x"), 16).ok()).unwrap_or(0) }
 
 /// what Hyprland has now, as niri's events
