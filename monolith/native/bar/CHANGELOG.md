@@ -3,7 +3,7 @@
 What changed in each version of Monolith, newest first. The shell shows this in
 Settings → Updates & about.
 
-## 0.6.11
+## 0.6.11 (3 December 2026)
 - Widgets: a widget's right-click menu shows its Style as a drop-down box (the look in use, an arrow that turns over) with the list of looks dropping out of it, instead of the whole list down the menu. Picking a look keeps the menu open, as before the rewrite.
 - The widget editor is animated again, at the screen's refresh rate: it fades in and out, its bars, settings panel, "Add widget" strip and drop-down lists pop in and out and glide when they move, buttons and rows light up softly, switches slide and arrows turn. The editor now redraws only what changed (a moved widget, one panel) instead of the whole screen on every frame.
 - Wavy lines are back on widgets: the frame round each widget in the editor, the editor's sliders, the dividers in the right-click menus, the Wellbeing card's goal bar (which was missing altogether), the "Top apps" bars and the music card's progress line all wave when wavy lines are on.
