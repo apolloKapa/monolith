@@ -240,6 +240,10 @@ impl App {
     /// a frame of the lock screen on its surface `i`
     pub(crate) fn draw_lock(&mut self, i: usize) {
         let _prof = prof::Span::new("draw_lock");
+        // (the song as it is by now, its lyric line: for the media widgets, as on the desktop)
+        let line = self.lyric_now();
+        let media_now = if self.media.playing { let at = self.media.pos + self.media_at.elapsed().as_secs_f64(); widgets::Media { pos: if self.media.len > 0.0 { at.min(self.media.len) } else { at }, ..self.media.clone() } } else { self.media.clone() };
+        let vol = self.status.volume.map(|(v, m)| if m { 0.0 } else { v }).unwrap_or(0.0);
         let anim = draw::animations_on();
         let Some(l) = &mut self.lock else { return };
         let first = !l.started;
@@ -317,14 +321,14 @@ impl App {
         }
 
         // ── the widgets, where the widget editor put them ──
-        let stamp = format!("{items:?}|{w}x{h}");
+        let stamp = format!("{items:?}|{w}x{h}|{}|{:?}", settings::get("widgets.shadow"), crate::shadow::look_in(&self.painter.colors));
         if ls.faces_stamp != stamp {
             for f in &ls.faces { dirty.push(f.rect()); }
             ls.faces.clear();
             ls.faces_stamp = stamp;
             ls.composed = false;
         }
-        let media = widgets::Media::default();
+        let media = media_now;
         let sys = crate::sys_of(&self.stats);
         for (j, spec) in items.iter().enumerate() {
             // (sized on a taller screen: shown smaller in proportion)
@@ -343,6 +347,12 @@ impl App {
             let key = match spec.kind.as_str() {
                 "clock" | "usage" | "cpu" | "ram" | "temp" | "disk" | "battery" => format!("{hms:?}"),
                 "fingerprint" => format!("{}|{}", fp.st, fp.there),
+                "media" => format!("{:?}|{:?}|{:?}|{}", media.title, media.playing, self.media_art.as_ref().map(|a| &a.0), if media.playing { (media.pos * 2.0) as i64 } else { 0 }) + &format!("|{line:?}|{:?}|{vol}", self.levels),
+                "visualizer" => format!("{:?}", self.levels),
+                "notifications" | "greeting" => format!("{}|{:?}|{}:{}", self.history.len(), self.history.first().map(|n| n.id), hms.0, hms.1),
+                "notes" => format!("{:?}", crate::wfaces::notes_stamp()),
+                "github" => format!("gh|{}|{}", crate::github::GEN.load(Ordering::Relaxed), settings::get("widgets.github.user")),
+                "user" => format!("user|{}", self.avatar.is_some()),
                 _ => format!("{}:{}|{:?}", hms.0, hms.1, weather.map(|w| (w.temp.round() as i32, w.code))),
             };
             // (a hand that sweeps is drawn again 60 times a second, however often the screen is)
@@ -353,15 +363,41 @@ impl App {
             let Some(mut pix) = old.filter(|p| p.width() == lpw && p.height() == lph).or_else(|| Pixmap::new(lpw.max(1), lph.max(1))) else { continue };
             faces::SWEEP.store(sweeps, Ordering::Relaxed);
             // (the same looks as on the desktop; nothing plays or is pressed here, and nothing behind them is frosted)
-            let ctx = widgets::Ctx { fp, sys, weather, feed: &[], editing: false, frost: false, media: &media, art: None, hover: None, notes: 0, volume: 0.0, avatar: self.avatar.as_ref(), lyrics: None, levels: &[], hold: None };
+            let ctx = widgets::Ctx { fp, sys, weather, feed: &self.history, editing: false, frost: false, media: &media, art: self.media_art.as_ref().map(|a| &a.1), hover: None, notes: self.history.len(), volume: vol, avatar: self.avatar.as_ref(), lyrics: Some((&self.lyrics, line)), levels: &self.levels, hold: None };
             if rot != 0.0 {
                 if let Some(mut face) = Pixmap::new(pw.max(1), ph.max(1)) {
                     widgets::paint(&mut self.painter, face.data_mut(), pw.max(1), ph.max(1), s, &fit, &ctx);
                     pix.fill(tiny_skia::Color::TRANSPARENT);
                     pix.draw_pixmap((lpw as i32 - pw as i32) / 2, (lph as i32 - ph as i32) / 2, face.as_ref(), &PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, Transform::from_rotate_at(rot, lpw as f32 / 2.0, lph as f32 / 2.0), None);
                 }
-            } else { widgets::paint(&mut self.painter, pix.data_mut(), pw.max(1), ph.max(1), s, &fit, &ctx); }
-            let layer = Layer { pix, x: (x * s).round() as i32, y: (y * s).round() as i32, key, painted: Instant::now() };
+                let layer = Layer { pix, x: (x * s).round() as i32, y: (y * s).round() as i32, key, painted: Instant::now() };
+                dirty.push(layer.rect());
+                if j < ls.faces.len() { ls.faces[j] = layer; } else { ls.faces.push(layer); }
+                continue;
+            }
+            // (its shadow or glow, as on the desktop: drawn in its picture, with room round it)
+            let Some(mut face) = Pixmap::new(pw.max(1), ph.max(1)) else { continue };
+            widgets::paint(&mut self.painter, face.data_mut(), pw.max(1), ph.max(1), s, &fit, &ctx);
+            let look = widgets::shadow_look(&self.painter.colors, &spec.opts, widgets::has_card(face.data(), pw as i32, ph as i32, sc));
+            let (pix, room) = match look {
+                Some(l) => {
+                    let p = crate::shadow::pad(&l);
+                    let big_pad = p + l.dx.abs().max(l.dy.abs());
+                    let bp = (big_pad * s).ceil() as i32;
+                    let (spw, sph) = (((fit.w as f32 + 2.0 * p) * s).ceil() as u32, ((fit.h as f32 + 2.0 * p) * s).ceil() as u32);
+                    match (Pixmap::new(pw + 2 * bp as u32, ph + 2 * bp as u32), Pixmap::new(spw.max(1), sph.max(1))) {
+                        (Some(mut big), Some(mut sp)) => {
+                            crate::shadow::paint(sp.data_mut(), spw.max(1), sph.max(1), 1.0 / s, fit.w as f32, fit.h as f32, widgets::radius(&fit) as f32, p, &l, 1.0);
+                            big.draw_pixmap(bp - (p * s).round() as i32 + (l.dx * s).round() as i32, bp - (p * s).round() as i32 + (l.dy * s).round() as i32, sp.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+                            big.draw_pixmap(bp, bp, face.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+                            (big, bp)
+                        }
+                        _ => (face, 0),
+                    }
+                }
+                None => (face, 0),
+            };
+            let layer = Layer { pix, x: (x * s).round() as i32 - room, y: (y * s).round() as i32 - room, key, painted: Instant::now() };
             dirty.push(layer.rect());
             if j < ls.faces.len() { ls.faces[j] = layer; } else { ls.faces.push(layer); }
         }

@@ -947,6 +947,8 @@ struct App {
     wall_tx: channel::Sender<(String, std::path::PathBuf, u32, u32, Vec<u8>)>,
     osd: Option<Osd>,
     perf: Option<PerfWin>,
+    /// the lock screen is up with a widget that shows the sound (visualiser, media): cava runs for it
+    lock_sound: bool,
     lock_state: SessionLockState,
     lock: Option<LockWin>,
     /// the screens being pictured before the lock goes up
@@ -1437,6 +1439,7 @@ fn main() {
         wall_tx,
         osd: None,
         perf: None,
+        lock_sound: false,
         lock_state: SessionLockState::new(&globals, &qh),
         lock: None,
         auth_tx,
@@ -1697,6 +1700,7 @@ fn main() {
             for i in 0..app.bars.len() { app.draw_minis(i); }
             for i in 0..app.widgets.len() { if app.widgets[i].spec.kind == "visualizer" || (app.widgets[i].spec.kind == "media" && matches!(app.widgets[i].spec.face.as_str(), "round" | "full")) { app.draw_widget(i); } }
             if app.hub.as_ref().is_some_and(|h| h.tab == 6 && h.mp_tab == 0) { app.draw_hub(); }
+            if app.lock.is_some() && app.lock_sound { app.redraw_lock(); }
         }
     }).expect("levels source");
     // a song's lyrics found (or not)
@@ -2270,11 +2274,14 @@ impl App {
         let minute = clock != self.model.clock;
         self.model.clock = clock;
         // (cava: while a song plays and the media mini bar, the record or the sound card shows)
+        self.lock_sound = self.lock.is_some() && widgets::load_lock().0.iter().any(|w| w.kind == "visualizer" || (w.kind == "media" && matches!(w.face.as_str(), "round" | "full")));
         let wants = self.media.playing && (!self.media.title.is_empty() && self.bars.iter().any(|b| b.minis.get(2).is_some_and(|m| m.shown && !m.tucked))
             || self.widgets.iter().any(|w| w.spec.kind == "media" && (w.spec.face == "round" || (w.spec.face == "full" && w.spec.opts["showBars"].as_bool() != Some(false)))) || self.sound.is_some()
             || self.hub.as_ref().is_some_and(|h| h.tab == 6 && h.mp_tab == 0 && h.p.closing.is_none()))
             // (the Visualiser widget shows any sound, a song or not)
-            || self.widgets.iter().any(|w| w.spec.kind == "visualizer");
+            || self.widgets.iter().any(|w| w.spec.kind == "visualizer")
+            // (the lock screen's visualiser or record, while it's up)
+            || self.lock_sound;
         if wants && self.cava.is_none() { self.cava = cava::start(self.levels_tx.clone()); }
         if !wants && self.cava.is_some() { self.cava = None; self.levels.clear(); }
         for i in 0..self.bars.len() { self.draw(i); }
@@ -7673,7 +7680,9 @@ impl App {
     }
 
     fn draw_widgets(&mut self) {
-        let _prof = prof::Span::new("draw_widgets"); for i in 0..self.widgets.len() { self.draw_widget(i); } }
+        let _prof = prof::Span::new("draw_widgets"); for i in 0..self.widgets.len() { self.draw_widget(i); }
+        // (the lock screen's too: a song, a notification… its widgets that didn't change are skipped)
+        if self.lock.is_some() { self.redraw_lock(); } }
 
     /// the shown levels a step nearer cava's (as the old record's bars did, over ~70 ms), the
     /// record turned (once in 24 s while playing): by the time gone, so every frame moves it right.
@@ -7828,18 +7837,8 @@ impl App {
         // (its shadow, as the shell's: under widgets that have a card (its left and right edges'
         // middles solid), Desktop → Widget shadows unless it says its own; soft or strong)
         if let Some(sh) = &mut w.shadow {
-            let mode = w.spec.opts["shadow"].as_str().filter(|m| ["off", "soft", "strong", "glow"].contains(m)).map(String::from)
-                .unwrap_or_else(|| settings::get("widgets.shadow").as_str().unwrap_or("off").to_string());
-            let far = w.spec.opts["shadowDistance"].as_f64().map(|d| d.clamp(0.0, 30.0) as f32);
-            let solid = |x: i32| canvas.get((((ph / 2) * pw + x) * 4 + 3) as usize).is_some_and(|a| *a > 24);
-            let card = !turned && pw > 8 && solid(2 * sc) && solid(pw - 3 * sc);
-            let l = shadow::look_in(&self.painter.colors).filter(|_| card && mode != "off").map(|mut l| {
-                if !l.hard { l.alpha = (l.alpha * if mode == "strong" { 1.35 } else { 0.7 }).min(1.0); if mode == "strong" { l.blur *= 1.25; l.dy += 3.0; } }
-                // (its own distance; the accent's glow all round it)
-                if let Some(d) = far { l.dy = d; }
-                if mode == "glow" { let a = self.painter.colors.accent.to_color_u8(); l.rgb = (a.red(), a.green(), a.blue()); l.alpha = 0.85; l.dy = 0.0; l.dx = 0.0; l.blur = l.blur.max(18.0); l.hard = false; }
-                l
-            });
+            let card = !turned && widgets::has_card(canvas, pw, ph, sc);
+            let l = widgets::shadow_look(&self.painter.colors, &w.spec.opts, card);
             shadow::frame(sh, (0.0, 0.0, w.spec.w as f32, w.spec.h as f32), widgets::radius(&w.spec) as f32, 1.0, l);
         }
         let s = &s.clone();

@@ -43,8 +43,8 @@ pub fn drawn(kind: &str, face: &str) -> bool {
         | ("cpu" | "ram" | "temp" | "disk", "default" | "circle") | ("battery", "default" | "circle" | "cell" | "tall" | "minimal")
         | ("calendar", "month") | ("notes", "default") | ("text", "default") | ("image", "rounded" | "rect" | "round") | ("notifications", "list"))
 }
-/// a kind the lock screen can show (nothing to press there, nothing private)
-pub fn on_lock(kind: &str) -> bool { matches!(kind, "clock" | "date" | "usage" | "weather" | "greeting" | "battery" | "calendar" | "cpu" | "ram" | "temp" | "disk" | "text" | "image" | "fingerprint") }
+/// a kind the lock screen can show: every one (they're only looked at there: nothing on them is pressed)
+pub fn on_lock(_kind: &str) -> bool { true }
 /// a kind the desktop shows
 pub fn on_desktop(kind: &str) -> bool { kind != "fingerprint" }
 
@@ -225,6 +225,29 @@ pub fn glass(spec: &Spec) -> bool {
     if spec.face == "dot" { return spec.opts["background"].as_str().unwrap_or(if spec.opts["dotTone"].as_str() == Some("glass") { "blur" } else { "normal" }) == "blur"; }
     crate::wspec::carded(&spec.kind, &spec.face) && spec.opts["background"].as_str().unwrap_or("blur") == "blur"
 }
+/// the shadow (or the accent's glow) a widget casts: its own Shadow setting, else Settings →
+/// Desktop's; None when off. Only one with a card casts one (`card`: its picture's left and right
+/// edges solid half way down), on the desktop and the lock screen alike
+pub fn shadow_look(colors: &crate::palette::Colors, opts: &serde_json::Value, card: bool) -> Option<crate::shadow::Look> {
+    let mode = opts["shadow"].as_str().filter(|m| ["off", "soft", "strong", "glow"].contains(m)).map(String::from)
+        .unwrap_or_else(|| crate::settings::get("widgets.shadow").as_str().unwrap_or("off").to_string());
+    let far = opts["shadowDistance"].as_f64().map(|d| d.clamp(0.0, 30.0) as f32);
+    crate::shadow::look_in(colors).filter(|_| card && mode != "off").map(|mut l| {
+        if !l.hard { l.alpha = (l.alpha * if mode == "strong" { 1.35 } else { 0.7 }).min(1.0); if mode == "strong" { l.blur *= 1.25; l.dy += 3.0; } }
+        // (its own distance; the accent's glow all round it)
+        if let Some(d) = far { l.dy = d; }
+        // (the shell's colours are kept blue first, as the screen's buffers want: turned back, as
+        // look_in does, or the glow came out pink for a lavender accent)
+        if mode == "glow" { let a = colors.accent.to_color_u8(); l.rgb = (a.blue(), a.green(), a.red()); l.alpha = 0.85; l.dy = 0.0; l.dx = 0.0; l.blur = l.blur.max(18.0); l.hard = false; }
+        l
+    })
+}
+/// a widget's picture (`pw` wide, premultiplied) has a card: solid at its sides half way down
+pub fn has_card(canvas: &[u8], pw: i32, ph: i32, sc: i32) -> bool {
+    let solid = |x: i32| canvas.get((((ph / 2) * pw + x) * 4 + 3) as usize).is_some_and(|a| *a > 24);
+    pw > 8 && solid(2 * sc) && solid(pw - 3 * sc)
+}
+
 /// its corners as drawn (for the blur behind it and its shadow: its Rounding, else the look's own,
 /// then Roundness and the style on its corner)
 pub fn radius(spec: &Spec) -> i32 {
@@ -232,7 +255,8 @@ pub fn radius(spec: &Spec) -> i32 {
     if spec.face == "dot" { return crate::wdot::radius(spec.w as f32, spec.h as f32).round() as i32; }
     let base = match (spec.kind.as_str(), spec.face.as_str()) {
         ("user", _) => 24.0, ("media", "controls") => 26f32.min((spec.h as f32).min(120.0) / 2.0),
-        ("clock", "analog") => spec.w.min(spec.h) as f32 / 2.0,
+        // (the round ones: their shadow, glow and blur round too, not a rounded square about them)
+        ("clock", "analog") | ("cpu" | "ram" | "temp" | "disk" | "battery", "circle") | ("media", "round") | ("wellbeing", "ring") => return (spec.w.min(spec.h) as f32 / 2.0).round() as i32,
         ("cpu" | "ram" | "temp" | "disk", _) => crate::draw::theme_corner(80.0, if small { 10.0 } else { 12.0 }),
         ("battery", _) => crate::draw::theme_corner(80.0, 12.0),
         ("weather", "compact") => crate::draw::theme_corner(80.0, 14.0),
