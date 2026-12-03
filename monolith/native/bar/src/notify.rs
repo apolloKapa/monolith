@@ -137,13 +137,53 @@ impl Server {
 pub const PATH: &str = "/org/freedesktop/Notifications";
 pub const IFACE: &str = "org.freedesktop.Notifications";
 
-/// the server, on the session bus; None when the name is someone else's
+/// the server, on the session bus. Its name is asked for in the queue, not given up on when
+/// taken: a notification daemon that D-Bus started by itself in a moment no shell had it (mako
+/// ships an activation file: an app notifying between a restart's stop and start, or before the
+/// shell is up at login) is stopped and the name comes to the shell at once (see `guard`). One
+/// started on purpose keeps it; the shell takes over whenever it leaves
 pub fn serve(tx: Sender<Msg>) -> Option<zbus::blocking::Connection> {
+    use zbus::fdo::{RequestNameFlags, RequestNameReply};
     let server = Server { tx, next: Arc::new(AtomicU32::new(1)) };
-    zbus::blocking::connection::Builder::session().ok()?
-        .name(IFACE).ok()?
+    let conn = zbus::blocking::connection::Builder::session().ok()?
         .serve_at(PATH, server).ok()?
-        .build().map_err(|e| eprintln!("notifications: not taken ({e})")).ok()
+        .build().map_err(|e| eprintln!("notifications: no session bus ({e})")).ok()?;
+    match conn.request_name_with_flags(IFACE, RequestNameFlags::ReplaceExisting.into()) {
+        Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => {}
+        Ok(_) => eprintln!("notifications: {} has them; waiting for them", owner_name(&conn).unwrap_or_else(|| "something else".into())),
+        Err(e) => { eprintln!("notifications: not taken ({e})"); return None; }
+    }
+    let c = conn.clone();
+    let _ = std::thread::Builder::new().name("notify-guard".into()).spawn(move || guard(&c));
+    Some(conn)
+}
+
+/// the name's owner while it isn't the shell: its pid, and whether D-Bus started it (activated
+/// services are given DBUS_STARTER_BUS_TYPE; one started on purpose isn't)
+fn other_owner(conn: &zbus::blocking::Connection) -> Option<(u32, bool)> {
+    let dbus = zbus::blocking::fdo::DBusProxy::new(conn).ok()?;
+    let owner = dbus.get_name_owner(IFACE.try_into().ok()?).ok()?;
+    if conn.unique_name().is_some_and(|me| me.as_str() == owner.as_str()) { return None; }
+    let pid = dbus.get_connection_unix_process_id(zbus::names::BusName::Unique(owner.into_inner())).ok()?;
+    let env = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
+    Some((pid, env.split(|b| *b == 0).any(|kv| kv.starts_with(b"DBUS_STARTER_BUS_TYPE="))))
+}
+fn owner_name(conn: &zbus::blocking::Connection) -> Option<String> {
+    let (pid, _) = other_owner(conn)?;
+    Some(std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?.trim().to_string())
+}
+
+/// every few seconds: the name someone else's, by D-Bus's own doing, is taken back (the daemon
+/// stopped; the shell, first in the queue, has it at once)
+fn guard(conn: &zbus::blocking::Connection) {
+    loop {
+        if let Some((pid, true)) = other_owner(conn) {
+            let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+            eprintln!("notifications: {} (pid {pid}) was started by D-Bus while the shell was away; stopped, the shell takes them", name.trim());
+            unsafe { libc::kill(pid as i32, libc::SIGTERM); }
+        }
+        std::thread::sleep(std::time::Duration::from_secs(5));
+    }
 }
 
 /// a closed notification said on the bus (reason: 1 expired, 2 dismissed, 3 closed by the app)

@@ -4,6 +4,7 @@ What changed in each version of Monolith, newest first. The shell shows this in
 Settings → Updates & about.
 
 ## 0.6.12
+- Fixed: notifications could stop showing in Monolith's style and come up as plain boxes in the corner instead. When an app sent a notification at a moment the shell wasn't holding them (during a restart, or at login before it was up), D-Bus started another notification program (mako) to show it, and that program kept them for good: the shell gave up on them. The shell now waits for them instead of giving up, and stops a notification program that D-Bus started by itself, so they come back within a few seconds. One you start on purpose is left alone.
 - Fixed: Settings → Dock → "Its own roundness": the slider beside the switch couldn't be moved (it stayed at 24 px whatever you did). Its row lay under the switch's own row, which took the presses. The same went for a menu's "floating place" choice in Settings → Menus.
 
 ## 0.6.11 (3 December 2026)
