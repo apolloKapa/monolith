@@ -1023,6 +1023,14 @@ struct App {
     /// (relative_pointer_motion): the surface's coordinates move with it, so measuring against them
     /// added each step again and again and threw the menu across the screen
     moving: Option<(u8, String, (f64, f64), (i32, i32), (i32, i32), bool)>,
+    /// a held menu or pin: where it was last told to be, and when. Told at most once a frame of
+    /// its screen (`move_gap`): on Hyprland each move re-lays the whole screen out, and told at the
+    /// mouse's own rate (1000 a second) a dragged menu lagged and stuttered. Waiting for each
+    /// frame's answer instead halved the rate on niri. A move held back is sent by a timer
+    move_sent: (i32, i32),
+    move_wait: Option<Instant>,
+    move_gap: Duration,
+    move_timer: bool,
     move_last: Option<(String, Instant)>,
     /// this press is the second of a double click, if it's let go without carrying the menu anywhere
     move_twice: bool,
@@ -1479,6 +1487,10 @@ fn main() {
         bar_wheel: 0.0,
         widedit: None,
         menu_list: None,
+        move_sent: (0, 0),
+        move_wait: None,
+        move_gap: Duration::from_millis(4),
+        move_timer: false,
         menu_guard: Instant::now(),
         ws_seen: Default::default(),
         ws_covers: Default::default(),
@@ -5986,7 +5998,7 @@ impl App {
                 pw.grab = Some((0.0, 0.0, false));
                 return;
             }
-            PointerEventKind::Release { button: 0x110, .. } => { pw.grab = None; return; }
+            PointerEventKind::Release { button: 0x110, .. } => { self.pin_move_send(true); if let Some(pw) = self.pins.get_mut(i) { pw.grab = None; } return; }
             PointerEventKind::Axis { vertical, .. } => {
                 let d = if vertical.discrete != 0 { vertical.discrete as f64 } else { vertical.absolute };
                 if d == 0.0 { return; }
@@ -10193,10 +10205,11 @@ impl smithay_client_toolkit::seat::relative_pointer::RelativePointerHandler for 
         let (nx, ny) = ((pw.x as f64 + ax).round(), (pw.y as f64 + ay).round());
         // (the part not used yet, a fraction of a pixel, carried on)
         pw.grab = Some((pw.x as f64 + ax - nx, pw.y as f64 + ay - ny, true));
+        let was = (pw.x, pw.y);
         pw.x = (nx as i32).clamp(0, (sw - 40).max(0));
         pw.y = (ny as i32).clamp(0, (sh - 40).max(0));
-        pw.layer.set_margin(pw.y, 0, 0, pw.x);
-        pw.layer.commit();
+        if !moved { self.move_sent = was; let o = self.pins[i].output.clone(); self.move_gap = self.frame_gap(&o); }
+        self.pin_move_send(false);
     }
 }
 
@@ -11723,13 +11736,71 @@ impl App {
         let screen = self.bars.iter().find(|b| b.output == out).map(|b| b.wall.size).unwrap_or((0, 0));
         let nl = (l0 + sx.round() as i32).clamp(0, (screen.0 as i32 - size.0 as i32).max(0));
         let nt = (t0 + sy.round() as i32).clamp(0, (screen.1 as i32 - size.1 as i32).max(0));
+        let _ = layer;
+        self.moving = Some((which, page, (sx, sy), (l0, t0), (nl, nt), true));
+        self.menu_move_send(false);
+    }
+
+    /// the held menu told where it is now, once a frame (`now`: at once, as when it's let go)
+    fn menu_move_send(&mut self, now: bool) {
+        let Some((which, _, _, _, at, true)) = self.moving.clone() else { return };
+        if at == self.move_sent { return; }
+        if !now && self.move_soon() { return; }
+        let layer = match which {
+            0 => self.hub.as_ref().map(|h| h.p.layer.clone()),
+            1 => self.settings_win.as_ref().map(|w| w.p.layer.clone()),
+            3 => self.appimg_win.as_ref().map(|w| w.p.layer.clone()),
+            _ => self.launcher.as_ref().map(|l| l.p.layer.clone()),
+        };
+        let Some(layer) = layer else { return };
+        let (nl, nt) = at;
+        self.move_wait = Some(Instant::now());
+        self.move_sent = at;
+        if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("menu moved to {nl} {nt} (gap {:?}) at {:.1}", self.move_gap, prof::since_start_ms()); }
         layer.set_margin(nt, 0, 0, nl);
         // (Liquid glass: its new place goes with its new picture, in one commit; apart, the menu
         // moved first and what's behind it caught up a frame later)
         if !draw::look().liquid { layer.commit(); }
         if which == 0 { if let Some(h) = &mut self.hub { h.at = (nl, nt); } }
         self.glass_moved(which, &layer, (nl, nt));
-        self.moving = Some((which, page, (sx, sy), (l0, t0), (nl, nt), true));
+    }
+
+    /// one frame of `out` (its refresh rate; 240 Hz when it isn't known), less a little
+    fn frame_gap(&self, out: &wl_output::WlOutput) -> Duration {
+        let mhz = self.outputs.info(out).and_then(|i| i.modes.iter().find(|m| m.current).map(|m| m.refresh_rate)).filter(|r| *r > 1000).unwrap_or(240_000);
+        // (a test session whose screen says another rate than it runs at)
+        let mhz = std::env::var("MONOLITH_FRAME_HZ").ok().and_then(|v| v.parse::<i32>().ok()).map_or(mhz, |hz| hz * 1000);
+        Duration::from_micros((1_000_000_000u64 / mhz as u64).saturating_sub(500))
+    }
+
+    /// too soon after the last move for another: true, and the timer that sends it then is set
+    fn move_soon(&mut self) -> bool {
+        let Some(t) = self.move_wait else { return false };
+        let el = t.elapsed();
+        if el >= self.move_gap { return false; }
+        if !self.move_timer {
+            self.move_timer = true;
+            let _ = self.handle.insert_source(Timer::from_duration(self.move_gap - el), |_, _, app: &mut App| {
+                app.move_timer = false;
+                app.menu_move_send(false);
+                app.pin_move_send(false);
+                TimeoutAction::Drop
+            });
+        }
+        true
+    }
+
+    /// a held pin told where it is now, once a frame (as a menu is)
+    fn pin_move_send(&mut self, now: bool) {
+        let Some(i) = self.pins.iter().position(|p| p.grab.is_some_and(|g| g.2)) else { return };
+        let at = (self.pins[i].x, self.pins[i].y);
+        if at == self.move_sent { return; }
+        if !now && self.move_soon() { return; }
+        let pw = &self.pins[i];
+        pw.layer.set_margin(at.1, 0, 0, at.0);
+        pw.layer.commit();
+        self.move_wait = Some(Instant::now());
+        self.move_sent = at;
     }
 
     /// a panel held to move: it follows the pointer's own movement from where it is
@@ -11738,6 +11809,9 @@ impl App {
         if screen.0 == 0 { return; }
         let (top, left) = menu_place(screen, size, &page, nudge);
         self.moving = Some((which, page, (0.0, 0.0), (left, top), (left, top), false));
+        self.move_sent = (left, top);
+        let out = match which { 0 => self.hub.as_ref().map(|h| h.p.output.clone()), 1 => self.settings_win.as_ref().map(|w| w.p.output.clone()), 3 => self.appimg_win.as_ref().map(|w| w.p.output.clone()), _ => self.launcher.as_ref().map(|l| l.p.output.clone()) };
+        if let Some(o) = out { self.move_gap = self.frame_gap(&o); }
     }
 
     fn menu_move(&mut self, e: &PointerEvent) -> bool {
@@ -11758,6 +11832,8 @@ impl App {
             }
             PointerEventKind::Motion { .. } if self.moving.is_some() => true,
             PointerEventKind::Release { button: 0x110, .. } if self.moving.is_some() => {
+                // (where it was let go: there, whatever frame it's waiting for)
+                self.menu_move_send(true);
                 let Some((_, page, _, _, (left, top), moved)) = self.moving.take() else { return false };
                 let twice = std::mem::take(&mut self.move_twice);
                 let Some((which, _, layer, size, screen, nudge)) = self.movable(&id) else { return true };
