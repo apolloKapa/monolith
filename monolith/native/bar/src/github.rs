@@ -68,10 +68,10 @@ pub static GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new
 fn alpha(c: Color, a: f32) -> Color { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
 
 /// the widget: its title, the grid (as many recent weeks as fit), the total
-pub fn paint(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32) {
+pub fn paint(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &crate::faces::Now) {
+    crate::faces::plate(p, pm, 0.0, 0.0, w, h, s, n, 22.0);
     let c = &p.colors;
     let (text, sub, accent) = (c.text, c.dim, c.accent);
-    crate::faces::card_pub(pm, s, s, w - 2.0 * s, h - 2.0 * s, 22.0 * s, alpha(c.frame(), 0.92), Some((c.hair, s)));
     let (days, total, failed, u) = days();
     let pad = 18.0 * s;
     crate::cc::glyph_f(p, pm, "commit", (pad + 9.0 * s) / s, (pad + 9.0 * s) / s, 18.0, accent, s, true);

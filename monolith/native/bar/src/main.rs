@@ -22,6 +22,8 @@ mod fx2;
 mod toolspage;
 mod welcome;
 mod widedit;
+mod widpaint;
+mod wspec;
 mod wsfx;
 mod check;
 mod helper;
@@ -586,9 +588,11 @@ struct CapSurf { name: String, layer: LayerSurface, pool: Option<SlotPool>, size
 /// arranging the widgets: a full-screen surface on every monitor
 /// (last: the screen the pointer was last on, drawn again with the one it's on now: a widget
 /// dragged across leaves the one and arrives on the other)
-struct WEditWin { e: widedit::Edit, surfs: Vec<WSurf>, last: String }
+struct WEditWin { e: widedit::Edit, surfs: Vec<WSurf>, last: String,
+    /// a file dialog is open for it: the editor is under the windows meanwhile (the dialog opened beneath it)
+    picking: bool }
 /// (dirty: something on it changed; drawn once its screen shows a frame, one draw a frame)
-struct WSurf { name: String, layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32), scale: i32, configured: bool, hits: Vec<(f32, f32, f32, f32, widedit::Hit)>, dirty: bool }
+struct WSurf { name: String, layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32), scale: i32, configured: bool, hits: Vec<widedit::Zone>, dirty: bool }
 
 /// a workspace switch's effect playing on a screen (wsfx.rs)
 /// shutting down, restarting, logging out, going to sleep: the goodbye that plays first (goodbye.rs)
@@ -679,7 +683,20 @@ struct SetWin { p: Panel, st: prefs::Prefs, hits: Vec<(f32, f32, f32, f32, prefs
     page_from: Option<(Vec<u8>, Instant)> }
 
 /// a desktop widget's surface
+impl WidgetWin {
+    /// a point on its surface as its own picture has it (turned back about the middle when it's turned)
+    fn own(&self, x: f64, y: f64) -> (f64, f64) {
+        if self.rot == 0.0 { return (x, y); }
+        let (cx, cy) = (self.boxed.0 as f32 / 2.0, self.boxed.1 as f32 / 2.0);
+        let (ux, uy) = widedit::unturn(x as f32, y as f32, cx, cy, self.rot);
+        ((ux - (self.boxed.0 as f32 - self.spec.w as f32) / 2.0) as f64, (uy - (self.boxed.1 as f32 - self.spec.h as f32) / 2.0) as f64)
+    }
+}
+
 struct WidgetWin {
+    /// turned by so many degrees (its Angle), in a box this big (its own size when upright)
+    rot: f32,
+    boxed: (u32, u32),
     spec: widgets::Spec,
     output: wl_output::WlOutput,
     layer: LayerSurface,
@@ -1572,6 +1589,7 @@ fn main() {
             if src != app.avatar_src { app.avatar_src = src; app.avatar = avatar(); for w in &mut app.widgets { w.drawn.clear(); } app.draw_widgets(); }
             if let Some(w) = &mut app.settings_win { w.st.refresh(); }
             app.draw_settings();
+            app.widedit_picked();
             // (and once more a moment later: a frame asked for while one was on its way, or while the
             // window was still opening, wasn't always drawn)
             let _ = app.handle.insert_source(Timer::from_duration(Duration::from_millis(180)), |_, _, app: &mut App| { app.draw_settings(); TimeoutAction::Drop });
@@ -5268,7 +5286,7 @@ impl App {
     // ── arranging the widgets ──
 
     fn start_widedit(&mut self, lock: bool) {
-        if self.widedit.is_some() { self.close_widedit(false); return; }
+        if self.widedit.is_some() { self.close_widedit(true); return; }
         self.close_hub(); self.close_launcher(); self.close_settings(); self.close_appimages();
         let focused = self.focused_output().and_then(|o| self.bars.iter().find(|b| b.output == o).map(|b| b.name.clone())).or_else(|| self.bars.first().map(|b| b.name.clone())).unwrap_or_default();
         let screens: Vec<(String, (f32, f32))> = self.bars.iter().filter_map(|b| { let (w, h) = self.outputs.info(&b.output)?.logical_size?; Some((b.name.clone(), (w as f32, h as f32))) }).collect();
@@ -5282,7 +5300,7 @@ impl App {
             layer.commit();
             surfs.push(WSurf { name: b.name.clone(), layer, pool: None, size: (0, 0), scale: b.scale, configured: false, hits: Vec::new(), dirty: true });
         }
-        self.widedit = Some(WEditWin { e: widedit::Edit::new(screens, focused, lock), surfs, last: String::new() });
+        self.widedit = Some(WEditWin { e: widedit::Edit::new(screens, focused, lock), surfs, last: String::new(), picking: false });
         // (the desktop's own widgets away meanwhile: the editor draws the ones being arranged)
         self.widget_specs.clear();
         self.place_widgets();
@@ -5304,7 +5322,7 @@ impl App {
         if go.is_empty() { return; }
         let Some(we) = &mut self.widedit else { return };
         let vol = self.status.volume.map(|(v, m)| if m { 0.0 } else { v }).unwrap_or(0.0);
-        let ctx = widgets::Ctx { media: &self.media, art: self.media_art.as_ref().map(|a| &a.1), hover: None, notes: self.history.len(), volume: vol, avatar: self.avatar.as_ref(), lyrics: None, levels: &[], hold: None };
+        let ctx = widgets::Ctx { frost: false, media: &self.media, art: self.media_art.as_ref().map(|a| &a.1), hover: None, notes: self.history.len(), volume: vol, avatar: self.avatar.as_ref(), lyrics: None, levels: &[], hold: None };
         for sf in &mut we.surfs {
             if !go.contains(sf.layer.wl_surface()) { continue; }
             sf.dirty = false;
@@ -5313,17 +5331,22 @@ impl App {
             let Some(pool) = &mut sf.pool else { continue };
             let Ok((buffer, canvas)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { continue };
             canvas.fill(0);
-            sf.hits = widedit::paint(&mut self.painter, canvas, w as u32, h as u32, sf.scale as f32, &mut we.e, &sf.name, &ctx);
+            sf.hits = widpaint::paint(&mut self.painter, canvas, w as u32, h as u32, sf.scale as f32, &mut we.e, &sf.name, &ctx);
+            // (the test session: where each thing to press is, said in the log)
+            if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { for z in &sf.hits { if !matches!(z.hit, widedit::Hit::Edge(..)) { eprintln!("wz {:?} @ {:.0} {:.0}", z.hit, z.r[0] + z.r[2] / 2.0, z.r[1] + z.r[3] / 2.0); } } eprintln!("wz --"); }
             let s = sf.layer.wl_surface();
             s.set_buffer_scale(sf.scale);
             s.damage_buffer(0, 0, w, h);
             if buffer.attach_to(s).is_ok() { sf.layer.commit(); }
         }
+        if std::mem::take(&mut we.e.more) {
+            let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(15)), |_, _, app: &mut App| { app.widedit_dirty(None); TimeoutAction::Drop });
+        }
     }
 
-    /// done (kept) or cancelled; the desktop's widgets back as they are now
+    /// closed: what was arranged is kept (`keep`), the desktop's widgets back as they are now
     fn close_widedit(&mut self, keep: bool) {
-        let Some(we) = self.widedit.take() else { return };
+        let Some(mut we) = self.widedit.take() else { return };
         if keep && !we.e.save() { let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Couldn't save the widgets"]).spawn(); }
         drop(we);
         self.widget_specs.clear();
@@ -5331,35 +5354,98 @@ impl App {
         self.draw_widgets();
     }
 
+    /// what the editor asked for after a press or a key
+    fn widedit_act(&mut self, a: widedit::Act) {
+        match a {
+            widedit::Act::None => {}
+            widedit::Act::Close => self.close_widedit(true),
+            widedit::Act::Pick(item, key) => {
+                // (the file dialog opens under an overlay: the editor goes beneath the windows until
+                // a picture is chosen, as the shell hid it)
+                if let Some(we) = &mut self.widedit {
+                    we.picking = true;
+                    for sf in &we.surfs { sf.layer.set_layer(Layer::Bottom); sf.layer.set_keyboard_interactivity(KeyboardInteractivity::None); sf.layer.commit(); }
+                }
+                std::thread::spawn(move || {
+                    let home = std::env::var("HOME").unwrap_or_default();
+                    let o = std::process::Command::new("zenity").args(["--file-selection", "--title=Choose a picture for the widget", &format!("--filename={home}/Pictures/"), "--file-filter=Pictures | *.png *.jpg *.jpeg *.webp *.gif *.bmp *.PNG *.JPG *.JPEG"]).output();
+                    let f = match o { Ok(o) => String::from_utf8_lossy(&o.stdout).trim().to_string(), Err(_) => { let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Couldn't open the file dialog", "Install zenity, or type the picture's path in the widget's settings"]).spawn(); String::new() } };
+                    widedit::PICKED.lock().unwrap_or_else(|e| e.into_inner()).push((item, key, f));
+                    pages::redraw();
+                });
+            }
+        }
+    }
+
+    /// a file dialog closed: the picture set (when one was chosen), the editor back on top
+    fn widedit_picked(&mut self) {
+        let got: Vec<(String, String, String)> = std::mem::take(&mut *widedit::PICKED.lock().unwrap_or_else(|e| e.into_inner()));
+        if got.is_empty() { return; }
+        let Some(we) = &mut self.widedit else { return };
+        for (item, key, f) in got { if !f.is_empty() { we.e.picked(&item, &key, &f); } }
+        if we.picking {
+            we.picking = false;
+            let focused = we.e.focused.clone();
+            for sf in &we.surfs { sf.layer.set_layer(Layer::Overlay); sf.layer.set_keyboard_interactivity(if sf.name == focused { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None }); sf.layer.commit(); }
+        }
+        self.widedit_dirty(None);
+    }
+
     fn widedit_pointer(&mut self, i: usize, e: &PointerEvent) {
+        let (ctrl, shift) = (self.ctrl, self.mods4[3]);
         let Some(we) = &mut self.widedit else { return };
         let (x, y) = (e.position.0 as f32, e.position.1 as f32);
         let name = we.surfs[i].name.clone();
-        let hit = we.surfs[i].hits.iter().find(|h| x >= h.0 && x <= h.0 + h.2 && y >= h.1 && y <= h.1 + h.3).map(|h| h.4);
+        let zone = widedit::hit_at(&we.surfs[i].hits, x, y).copied();
+        let hit = zone.map(|z| z.hit);
+        (we.e.ctrl, we.e.shift) = (ctrl, shift);
+        let was_focus = we.e.focused.clone();
+        let mut all = false;
         match e.kind {
             PointerEventKind::Press { button: 0x110, .. } => {
-                if we.e.press(&name, hit, x, y) { let keep = hit == Some(widedit::Hit::Done); self.close_widedit(keep); return; }
+                let a = we.e.press(&name, zone, x, y);
+                all = true;
+                if a != widedit::Act::None { self.widedit_act(a); if self.widedit.is_none() { return; } }
             }
             PointerEventKind::Motion { .. } => { if we.e.drag.is_some() { we.e.motion(&name, x, y); } else if we.e.hover != hit { we.e.hover = hit; } else { return; } }
-            PointerEventKind::Release { button: 0x110, .. } => we.e.release(),
+            PointerEventKind::Release { button: 0x110, .. } => {
+                let over = matches!(hit, Some(widedit::Hit::Strip | widedit::Hit::Card(_) | widedit::Hit::Cat(_)));
+                we.e.release(&name, over);
+                all = true;
+            }
+            PointerEventKind::Axis { vertical, .. } => {
+                let d = if vertical.discrete != 0 { vertical.discrete as f32 * 48.0 } else { vertical.absolute as f32 };
+                if d == 0.0 || !we.e.wheel(hit, d) { return; }
+            }
             _ => return,
         }
-        // (this screen, and the one the pointer was on before when that's another)
+        let Some(we) = &mut self.widedit else { return };
+        // (the toolbar went to another screen: the keys go there too)
+        if we.e.focused != was_focus {
+            let focused = we.e.focused.clone();
+            for sf in &we.surfs { sf.layer.set_keyboard_interactivity(if sf.name == focused { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None }); sf.layer.commit(); }
+        }
+        // (this screen, and the one the pointer was on before when that's another; a press can
+        // change any of them)
         let last = std::mem::replace(&mut we.last, name.clone());
-        self.widedit_dirty(Some(&[name.as_str(), last.as_str()]));
+        if all { self.widedit_dirty(None); } else { self.widedit_dirty(Some(&[name.as_str(), last.as_str()])); }
     }
 
     fn widedit_key(&mut self, e: &KeyEvent) {
-        match e.keysym {
-            Keysym::Escape => self.close_widedit(false),
-            Keysym::Return | Keysym::KP_Enter => self.close_widedit(true),
-            Keysym::Delete | Keysym::BackSpace => {
-                let Some(we) = &mut self.widedit else { return };
-                if let Some(i) = we.e.selected { we.e.press("", Some(widedit::Hit::Remove(i)), 0.0, 0.0); }
-                self.widedit_dirty(None);
-            }
-            _ => {}
-        }
+        let (ctrl, shift) = (self.ctrl, self.mods4[3]);
+        let Some(we) = &mut self.widedit else { return };
+        (we.e.ctrl, we.e.shift) = (ctrl, shift);
+        let k = match e.keysym {
+            Keysym::Escape => widedit::Key::Esc,
+            Keysym::Return | Keysym::KP_Enter => widedit::Key::Enter,
+            Keysym::BackSpace => widedit::Key::Back,
+            Keysym::Delete => widedit::Key::Delete,
+            Keysym::Left => widedit::Key::Left, Keysym::Right => widedit::Key::Right, Keysym::Up => widedit::Key::Up, Keysym::Down => widedit::Key::Down,
+            _ => widedit::Key::Other,
+        };
+        let a = we.e.key(k, e.utf8.as_deref());
+        self.widedit_act(a);
+        self.widedit_dirty(None);
     }
 
     // ── Tools: the timer, notes, the converter ──
@@ -7388,22 +7474,26 @@ impl App {
                 spec.w = ((spec.w as f64 * k).round() as u32).max(1);
                 spec.h = ((spec.h as f64 * k).round() as u32).max(1);
             }
+            // (turned: the box it takes; x/y are that box's top-left)
+            let rot = wspec::rot(&spec.opts);
+            let boxed = { let (bw, bh) = wspec::turned_box(spec.w as f32, spec.h as f32, rot); (bw.ceil().max(1.0) as u32, bh.ceil().max(1.0) as u32) };
             // (kept on the screen, whatever its size now)
-            let x = ((spec.x * sw as f64) as i32).clamp(0, (sw as i32 - spec.w as i32).max(0));
-            let y = ((spec.y * sh as f64) as i32).clamp(0, (sh as i32 - spec.h as i32).max(0));
+            let x = ((spec.x * sw as f64) as i32).clamp(0, (sw as i32 - boxed.0 as i32).max(0));
+            let y = ((spec.y * sh as f64) as i32).clamp(0, (sh as i32 - boxed.1 as i32).max(0));
             let s = self.compositor.create_surface(&self.qh);
             let layer = self.layer_shell.create_layer_surface(&self.qh, s, Layer::Bottom, Some("monolith-native-widget"), Some(&b.output));
             layer.set_anchor(Anchor::TOP | Anchor::LEFT);
             layer.set_exclusive_zone(-1);
             layer.set_margin(y, 0, 0, x);
             placed.push((layer.wl_surface().id(), (x, y)));
-            layer.set_size(spec.w, spec.h);
+            layer.set_size(boxed.0, boxed.1);
             layer.set_keyboard_interactivity(KeyboardInteractivity::None);
-            // (a widget's own frosted background: its option, when Effects has blur on)
-            let blur = widgets::glass(&spec).then(|| self.blur.as_ref().map(|m| m.get_background_effect(layer.wl_surface(), &self.qh, ()))).flatten();
+            // (a widget's own frosted background: its option, when Effects has blur on; a turned
+            // one has its tinted card: what's frosted is a box that can't be turned)
+            let blur = (widgets::glass(&spec) && rot == 0.0).then(|| self.blur.as_ref().map(|m| m.get_background_effect(layer.wl_surface(), &self.qh, ()))).flatten();
             layer.commit();
             let w_shadow = self.make_shadow(layer.wl_surface());
-            self.widgets.push(WidgetWin { spec, output: b.output.clone(), layer, blur, pool: None, scale: b.scale, configured: false, buttons: Vec::new(), hover: None, drawn: String::new(), frame_asked: false, drawn_at: Instant::now(), sweep_wait: false, shadow: w_shadow });
+            self.widgets.push(WidgetWin { rot, boxed, spec, output: b.output.clone(), layer, blur, pool: None, scale: b.scale, configured: false, buttons: Vec::new(), hover: None, drawn: String::new(), frame_asked: false, drawn_at: Instant::now(), sweep_wait: false, shadow: w_shadow });
         }
         self.glass_at.extend(placed);
         // the media playing read only while a media widget shows it (or idle waits on it)
@@ -7530,7 +7620,9 @@ impl App {
         let key = format!("{key}|{}|{}|{:?}|{}", finish::glass_stamp(), settings::get("widgets.shadow"), shadow::look_in(&self.painter.colors), draw::see_through());
         if key == w.drawn && !scrolling { return; }
         let sc = w.scale;
-        let (pw, ph) = (w.spec.w as i32 * sc, w.spec.h as i32 * sc);
+        let turned = w.rot != 0.0;
+        let (fw, fh) = (w.spec.w as i32 * sc, w.spec.h as i32 * sc);
+        let (pw, ph) = (w.boxed.0 as i32 * sc, w.boxed.1 as i32 * sc);
         if w.pool.is_none() { w.pool = SlotPool::new((pw * ph * 4) as usize * 2, &self.shm).ok(); }
         let Some(pool) = &mut w.pool else { return };
         let Ok((buffer, canvas)) = pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Argb8888) else { return };
@@ -7547,8 +7639,16 @@ impl App {
             media_now = widgets::Media { pos: if self.media.len > 0.0 { at.min(self.media.len) } else { at }, ..self.media.clone() };
             &media_now
         } else { &self.media };
-        let ctx = widgets::Ctx { hold, media, art: self.media_art.as_ref().map(|a| &a.1), hover: w.hover, notes: self.history.len(), volume: vol, avatar: self.avatar.as_ref(), lyrics: Some((&self.lyrics, line)), levels: &self.levels };
-        w.buttons = widgets::paint(&mut self.painter, canvas, pw as u32, ph as u32, sc as f32, &w.spec, &ctx);
+        let ctx = widgets::Ctx { frost: w.blur.is_some(), hold, media, art: self.media_art.as_ref().map(|a| &a.1), hover: w.hover, notes: self.history.len(), volume: vol, avatar: self.avatar.as_ref(), lyrics: Some((&self.lyrics, line)), levels: &self.levels };
+        if turned {
+            // (its own picture, then turned about the middle of the box it takes)
+            canvas.fill(0);
+            if let (Some(mut face), Some(mut pm)) = (tiny_skia::Pixmap::new(fw as u32, fh as u32), tiny_skia::PixmapMut::from_bytes(canvas, pw as u32, ph as u32)) {
+                w.buttons = widgets::paint(&mut self.painter, face.data_mut(), fw as u32, fh as u32, sc as f32, &w.spec, &ctx);
+                pm.draw_pixmap((pw - fw) / 2, (ph - fh) / 2, face.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() },
+                    tiny_skia::Transform::from_rotate_at(w.rot, pw as f32 / 2.0, ph as f32 / 2.0), None);
+            }
+        } else { w.buttons = widgets::paint(&mut self.painter, canvas, pw as u32, ph as u32, sc as f32, &w.spec, &ctx); }
         // (Smooth sailing: each widget rises in a little after the one before)
         if sail_w < 1.0 { slide_rows(canvas, pw as usize, ph as usize, ((1.0 - sail_w) * 24.0 * sc as f32).round() as usize, true, sail_w); }
         let live = live || (lyrics && faces::LYRIC_MOVING.load(std::sync::atomic::Ordering::Relaxed));
@@ -7560,12 +7660,16 @@ impl App {
         // (its shadow, as the shell's: under widgets that have a card (its left and right edges'
         // middles solid), Desktop → Widget shadows unless it says its own; soft or strong)
         if let Some(sh) = &mut w.shadow {
-            let mode = w.spec.opts["shadow"].as_str().filter(|m| ["off", "soft", "strong"].contains(m)).map(String::from)
+            let mode = w.spec.opts["shadow"].as_str().filter(|m| ["off", "soft", "strong", "glow"].contains(m)).map(String::from)
                 .unwrap_or_else(|| settings::get("widgets.shadow").as_str().unwrap_or("off").to_string());
+            let far = w.spec.opts["shadowDistance"].as_f64().map(|d| d.clamp(0.0, 30.0) as f32);
             let solid = |x: i32| canvas.get((((ph / 2) * pw + x) * 4 + 3) as usize).is_some_and(|a| *a > 24);
-            let card = pw > 8 && solid(2 * sc) && solid(pw - 3 * sc);
+            let card = !turned && pw > 8 && solid(2 * sc) && solid(pw - 3 * sc);
             let l = shadow::look_in(&self.painter.colors).filter(|_| card && mode != "off").map(|mut l| {
                 if !l.hard { l.alpha = (l.alpha * if mode == "strong" { 1.35 } else { 0.7 }).min(1.0); if mode == "strong" { l.blur *= 1.25; l.dy += 3.0; } }
+                // (its own distance; the accent's glow all round it)
+                if let Some(d) = far { l.dy = d; }
+                if mode == "glow" { let a = self.painter.colors.accent.to_color_u8(); l.rgb = (a.red(), a.green(), a.blue()); l.alpha = 0.85; l.dy = 0.0; l.dx = 0.0; l.blur = l.blur.max(18.0); l.hard = false; }
                 l
             });
             shadow::frame(sh, (0.0, 0.0, w.spec.w as f32, w.spec.h as f32), widgets::radius(&w.spec) as f32, 1.0, l);
@@ -7906,12 +8010,12 @@ impl App {
         let (key, entries) = match &wspec {
             Some(sp) => {
                 let off = |id: i32, label: String| tray::Entry { id, label, enabled: false, separator: false, toggle: None, depth: 0 };
-                let (tn, icon) = widedit::type_name(&sp.kind);
+                let (tn, icon) = wspec::type_name(&sp.kind);
                 let mut v = vec![off(menu::W_HEAD, format!("{icon}\u{1f}{tn}"))];
-                let (looks, def) = widedit::faces(&sp.kind);
+                let looks = wspec::faces(&sp.kind);
                 if looks.len() > 1 {
                     v.push(off(menu::W_LABEL, "Style".into()));
-                    let now = if sp.face.is_empty() || !looks.iter().any(|l| l.0 == sp.face) { def } else { sp.face.as_str() };
+                    let now = wspec::face_id(&sp.kind, &sp.face);
                     for (k, (id, label)) in looks.iter().enumerate() { v.push(t(menu::W_LOOK + k as i32, label, *id == now)); }
                 }
                 v.extend([sep(), e(menu::W_MOVE, "Move & resize"), e(menu::W_ADD, "Add a widget"), e(menu::W_REMOVE, "Remove this widget")]);
@@ -7953,13 +8057,22 @@ impl App {
         let mut items = prefs::load()["widgets"]["items"].as_array().cloned().unwrap_or_default();
         let Some(at) = items.iter().position(|i| i["id"].as_str() == Some(item)) else { return };
         match id {
-            menu::W_MOVE => { if self.widedit.is_none() { self.start_widedit(false); } if let Some(we) = &mut self.widedit { we.e.selected = Some(at); } self.widedit_dirty(None); }
+            menu::W_MOVE => {
+                if self.widedit.is_none() { self.start_widedit(false); }
+                // (on that widget's screen, with it chosen)
+                if let Some(we) = &mut self.widedit { we.e.selected = Some(at); let sc = we.e.screen_of(at); we.e.focused = sc; }
+                self.widedit_dirty(None);
+            }
             menu::W_ADD => { if self.widedit.is_none() { self.start_widedit(false); } }
             menu::W_REMOVE => { items.remove(at); settings::write("widgets.items", serde_json::Value::Array(items)); self.widget_specs.clear(); self.place_widgets(); self.draw_widgets(); }
             k if k >= menu::W_LOOK => {
                 let kind = items[at]["type"].as_str().unwrap_or("").to_string();
-                let Some((face, _)) = widedit::faces(&kind).0.get((k - menu::W_LOOK) as usize) else { return };
+                let looks = wspec::faces(&kind);
+                let Some((face, _)) = looks.get((k - menu::W_LOOK) as usize) else { return };
+                // (its own size to start with when the look has one, else its size kept inside the look's shape)
+                let (w, h) = match wspec::face_of(&kind, face).and_then(|f| f.size) { Some(_) => wspec::default_size(&kind, face), None => { let (w, h) = wspec::size(&items[at]); wspec::clamp(&kind, face, w, h) } };
                 items[at]["face"] = (*face).into();
+                items[at]["w"] = (w as u32).into(); items[at]["h"] = (h as u32).into();
                 settings::write("widgets.items", serde_json::Value::Array(items));
                 self.widget_specs.clear(); self.place_widgets(); self.draw_widgets();
             }
@@ -8060,7 +8173,7 @@ impl App {
         else if self.appimg_win.as_ref().is_some_and(|w| on(&w.p.layer)) { if self.appimages_hit(x, y).is_some() { hand } else { CursorShape::Default } }
         else if self.dock_pick.as_ref().is_some_and(|w| on(&w.p.layer)) { if self.dock_pick_hit(x, y).is_some() { hand } else { CursorShape::Default } }
         else if self.popups.as_ref().is_some_and(|p| on(&p.layer)) { if self.popup_hit(x, y).is_some() { hand } else { CursorShape::Default } }
-        else if let Some(w) = self.widgets.iter().find(|w| on(&w.layer)) { if w.buttons.iter().any(|b| inb(&(b.0, b.1, b.2, b.3))) { hand } else { CursorShape::Default } }
+        else if let Some(w) = self.widgets.iter().find(|w| on(&w.layer)) { let (x, y) = w.own(x, y); if w.buttons.iter().any(|b| (x as f32) >= b.0 && (x as f32) <= b.0 + b.2 && (y as f32) >= b.1 && (y as f32) <= b.1 + b.3) { hand } else { CursorShape::Default } }
         else { CursorShape::Default };
         if self.cursor_now != Some(shape) { dev.set_shape(self.cursor_serial, shape); self.cursor_now = Some(shape); }
     }
@@ -10499,6 +10612,7 @@ impl PointerHandler for App {
                     }
                     else if on_popups { if let Some((nid, act)) = self.popup_hit(x, y) { self.press_popup(nid, act); } }
                     else if let Some(wi) = on_widget {
+                        let (x, y) = self.widgets[wi].own(x, y);
                         let b = self.widgets[wi].buttons.iter().find(|b| (x as f32) >= b.0 && (x as f32) <= b.0 + b.2 && (y as f32) >= b.1 && (y as f32) <= b.1 + b.3).map(|b| b.4);
                         match b {
                             Some(which @ (faces::PREV | faces::PLAY | faces::NEXT)) => {
@@ -10738,8 +10852,9 @@ impl PointerHandler for App {
                         let h = self.settings_hit(x, y);
                         if let Some(w) = &mut self.settings_win { if w.st.hover != h { w.st.hover = h; self.draw_settings(); } }
                     } else if let (Some(wi), Some((si, x0, len, _))) = (on_widget, self.wseek) {
-                        if wi == si { self.wseek = Some((si, x0, len, ((x as f32 - x0) / len.max(1.0)).clamp(0.0, 1.0))); self.draw_widget(wi); }
+                        if wi == si { let (x, _) = self.widgets[wi].own(x, y); self.wseek = Some((si, x0, len, ((x as f32 - x0) / len.max(1.0)).clamp(0.0, 1.0))); self.draw_widget(wi); }
                     } else if let Some(wi) = on_widget {
+                        let (x, y) = self.widgets[wi].own(x, y);
                         let b = self.widgets[wi].buttons.iter().find(|b| (x as f32) >= b.0 && (x as f32) <= b.0 + b.2 && (y as f32) >= b.1 && (y as f32) <= b.1 + b.3).map(|b| b.4);
                         if self.widgets[wi].hover != b { self.widgets[wi].hover = b; self.draw_widget(wi); }
                     } else if on_picker {

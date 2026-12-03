@@ -30,6 +30,61 @@ pub struct Now<'a> {
     pub levels: &'a [f32],
     /// a power button held: which, how full (0..1), and the flash once it's full (1 → 0)
     pub hold: Option<(u8, f32, f32)>,
+    /// the widget's own settings (its opts)
+    pub o: &'a serde_json::Value,
+    /// the compositor frosts what's behind its card (else the card is the tinted one, 85 %)
+    pub frost: bool,
+}
+
+static NO_OPTS: serde_json::Value = serde_json::Value::Null;
+/// no settings of its own
+pub fn no_opts() -> &'static serde_json::Value { &NO_OPTS }
+
+/// one of the widget's own colours (Main colour, Accent colour …): a theme colour by name or any
+/// #rrggbb; unset, `d`
+pub fn opt_col(p: &Painter, o: &serde_json::Value, key: &str, d: Color) -> Color {
+    let v = o[key].as_str().unwrap_or("");
+    match v {
+        "" => d,
+        "text" => p.colors.text,
+        "accent" => p.colors.accent,
+        "white" => crate::draw::c(255, 255, 255, 255),
+        "black" => crate::draw::c(0, 0, 0, 255),
+        "primary" => p.colors.m("primary", (208, 208, 208), 1.0),
+        "secondary" => p.colors.m("secondary", (255, 255, 255), 1.0),
+        "tertiary" => p.colors.m("tertiary", (192, 192, 192), 1.0),
+        h if h.starts_with('#') && h.len() >= 7 && h[1..7].chars().all(|c| c.is_ascii_hexdigit()) => {
+            let x = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).unwrap_or(0);
+            crate::draw::c(x(1), x(3), x(5), 255)
+        }
+        _ => d,
+    }
+}
+/// the widget's main and accent colours and the dimmer one beside the main (its own, else the theme's)
+pub fn inks(p: &Painter, n: &Now) -> (Color, Color, Color) {
+    let main = opt_col(p, n.o, "mainColor", p.colors.text);
+    let sub = if n.o["mainColor"].as_str().is_some_and(|v| !v.is_empty()) { alpha(main, 0.72) } else { rgb(p, "on_surface_variant", (160, 160, 160), 1.0) };
+    (main, opt_col(p, n.o, "accentColor", p.colors.accent), sub)
+}
+pub fn opt_on(o: &serde_json::Value, key: &str, d: bool) -> bool { o[key].as_bool().unwrap_or(d) }
+pub fn opt_num(o: &serde_json::Value, key: &str, d: f64) -> f64 { o[key].as_f64().or_else(|| o[key].as_str().and_then(|x| x.parse().ok())).unwrap_or(d) }
+pub fn opt_str<'a>(o: &'a serde_json::Value, key: &str, d: &'a str) -> &'a str { o[key].as_str().unwrap_or(d) }
+
+/// a card's corner: the widget's Rounding when set, else the look's own `base` (logical px)
+pub fn plate_r(o: &serde_json::Value, base: f32, lw: f32, lh: f32) -> f32 {
+    let r = opt_num(o, "radius", -1.0) as f32;
+    (if r >= 0.0 { r } else { base }).min(lw.min(lh) / 2.0)
+}
+/// a widget's card as its Background says (the shell's faces/Glass.qml): "blur" the theme's
+/// surface as a light tint over what the compositor frosts behind it (85 % where nothing does),
+/// "normal" a card as see-through as its Background opacity, "clear" no card
+pub fn plate(p: &Painter, pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, s: f32, n: &Now, base: f32) {
+    let mode = opt_str(n.o, "background", "blur");
+    if mode == "clear" { return; }
+    let r = plate_r(n.o, base, w / s, h / s) * s;
+    let (a, edge_a) = if mode == "normal" { let k = (opt_num(n.o, "bgOpacity", 1.0) as f32).clamp(0.0, 1.0); (k, (k * 4.0).min(1.0)) } else { (if n.frost { 0.38 } else { 0.85 }, 1.0) };
+    if a <= 0.001 && edge_a <= 0.001 { return; }
+    card_raw(pm, x, y, w, h, r, rgb(p, "surface_container", (5, 5, 5), a), Some((alpha(outline(p), edge_a), s)), mode == "normal");
 }
 
 pub type Buttons = Vec<(f32, f32, f32, f32, u8)>;
@@ -78,9 +133,12 @@ fn ring(pm: &mut PixmapMut, cx: f32, cy: f32, r: f32, w: f32, col: Color) {
 pub fn card_pub(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, body: Color, edge: Option<(Color, f32)>) { card(pm, x, y, w, h, r, body, edge) }
 
 /// a rounded box with a 1 px edge inside (the shell's cards: Glass, SmoothRect + border)
-fn card(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, body: Color, edge: Option<(Color, f32)>) {
+fn card(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, body: Color, edge: Option<(Color, f32)>) { card_raw(pm, x, y, w, h, r, body, edge, false) }
+/// (`own`: the card's see-through is the widget's own setting, kept whatever Effects → Transparency says)
+#[allow(clippy::too_many_arguments)]
+fn card_raw(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, body: Color, edge: Option<(Color, f32)>, own: bool) {
     // (Effects → Transparency off: the widgets' cards are solid as the panels are)
-    let body = if crate::draw::see_through() { body } else { Color::from_rgba(body.red(), body.green(), body.blue(), 1.0).unwrap_or(body) };
+    let body = if own || crate::draw::see_through() { body } else { Color::from_rgba(body.red(), body.green(), body.blue(), 1.0).unwrap_or(body) };
     // (Liquid glass: the card is glass bending the wallpaper, its colour a light tint over it)
     if crate::draw::look().liquid && w >= 40.0 && h >= 40.0 {
         let tint = Color::from_rgba(body.red(), body.green(), body.blue(), body.alpha().min(0.3)).unwrap_or(body);
@@ -376,12 +434,15 @@ pub struct Well { pub total: u64, pub yesterday: u64, pub top: Vec<(String, Stri
 pub fn fmt(s: u64) -> String { let (h, m) = (s / 3600, s % 3600 / 60); if h > 0 { format!("{h} h {m} min") } else if m > 0 || s == 0 { format!("{m} min") } else { "<1 min".into() } }
 pub fn fmt_short(s: u64) -> String { let (h, m) = (s / 3600, s % 3600 / 60); if h > 0 { if m > 0 { format!("{h}h {m}m") } else { format!("{h}h") } } else { format!("{m}m") } }
 
-pub fn wellbeing(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, d: &Well, icons: &mut dyn FnMut(&str, u32) -> Option<Pixmap>) {
-    let (main, accent) = (p.colors.text, p.colors.accent);
-    let sub = rgb(p, "on_surface_variant", (160, 160, 160), 1.0);
-    let r = (10.0 + 16.0) * s;
-    card(pm, 0.0, 0.0, w, h, r.min(h / 2.0), rgb(p, "surface_container", (5, 5, 5), 0.38), Some((outline(p), s)));
-    let dh = 150.0 + (d.top.len().max(1) as f32) * 30.0 - 30.0 + if d.goal > 0 { 30.0 } else { 0.0 };
+#[allow(clippy::too_many_arguments)]
+pub fn wellbeing(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, d: &Well, n: &Now, icons: &mut dyn FnMut(&str, u32) -> Option<Pixmap>) {
+    let (main, accent, sub) = inks(p, n);
+    plate(p, pm, 0.0, 0.0, w, h, s, n, 26.0);
+    // (what it shows: so many of the busiest apps, against yesterday, the week's little bars)
+    let apps = opt_num(n.o, "apps", 3.0).clamp(0.0, 5.0) as usize;
+    let top: Vec<&(String, String, u64)> = d.top.iter().take(apps).collect();
+    let (show_diff, show_week) = (opt_on(n.o, "showDiff", true), opt_on(n.o, "showWeek", true));
+    let dh = 150.0 + (top.len().max(1) as f32) * 30.0 - 30.0 + if d.goal > 0 { 30.0 } else { 0.0 };
     let k = (w / 340.0).min(h / dh);
     let iw = w / k;
     let (x0, mut y) = (18.0, 16.0);
@@ -395,7 +456,7 @@ pub fn wellbeing(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, d:
     let (a34, _) = p.metrics(34.0 * k, 3);
     let line = 34.0 * 1.32;
     p.text_at(pm, &tot, x0 * k, y * k + a34, 34.0 * k, main, 3);
-    if d.yesterday > 0 {
+    if d.yesterday > 0 && show_diff {
         let diff = d.total as i64 - d.yesterday as i64;
         let dt = if diff.unsigned_abs() < 60 { "Same as yesterday".to_string() } else { format!("{}{} than yesterday", fmt_short(diff.unsigned_abs()), if diff > 0 { " more" } else { " less" }) };
         let tx = x0 + p.width_k(&tot, 34.0, 3) + 10.0;
@@ -405,7 +466,7 @@ pub fn wellbeing(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, d:
     }
     y += line + 8.0;
     // the apps used most: icon, name, time, a line as long as their share
-    for (name, ic, secs) in &d.top {
+    for (name, ic, secs) in top.iter().copied() {
         let mid = y + 11.0;
         if let Some(px) = icons(ic, (16.0 * k).round() as u32) {
             pm.draw_pixmap((x0 * k) as i32, ((mid - 8.0) * k) as i32, px.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), None);
@@ -419,7 +480,8 @@ pub fn wellbeing(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, d:
         Painter::pill(pm, (x0 + 23.0) * k, (y + 20.0) * k, (bw * k).max(1.0), 2.0 * k, k, alpha(accent, 0.6));
         y += 22.0 + 8.0;
     }
-    if d.top.is_empty() { p.text(pm, "Nothing yet today", x0 * k, (y + 8.0) * k, 11.0 * k, sub, false); }
+    if top.is_empty() && apps > 0 { p.text(pm, "Nothing yet today", x0 * k, (y + 8.0) * k, 11.0 * k, sub, false); }
+    if !show_week { return; }
     // the week: a bar a day
     let wmax = d.week.iter().map(|x| x.secs).max().unwrap_or(0).max(d.goal).max(1);
     let mut bx = iw - 18.0 - (7.0 * 9.0 + 6.0 * 4.0);
@@ -436,9 +498,9 @@ pub fn wellbeing(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, d:
 
 // ── your card ──
 
-pub fn user(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now, radius: f32) -> Buttons {
+pub fn user(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) -> Buttons {
     let mut out = Vec::new();
-    card(pm, 0.0, 0.0, w, h, (radius * s).min(h / 2.0), rgb(p, "surface_container", (5, 5, 5), 1.0), Some((outline(p), s)));
+    plate(p, pm, 0.0, 0.0, w, h, s, n, 24.0);
     let k = (w / 280.0).min(h / 150.0);
     let (iw, ih) = (w / k, h / k);
     let control = rgb(p, "surface_container_highest", (42, 42, 42), 0.85);
@@ -573,16 +635,16 @@ pub fn record(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &N
 
 fn stamp(sec: f64) -> String { let t = sec.max(0.0) as u64; format!("{}:{:02}", t / 60, t % 60) }
 
-pub fn controls(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now, glass: bool) -> Buttons {
+pub fn controls(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) -> Buttons {
     let mut out = Vec::new();
     let (lw, lh) = (w / s, h / s);
-    if glass { card(pm, 0.0, 0.0, w, h, (26.0f32).min(lh.min(120.0) / 2.0) * s, rgb(p, "surface_container", (5, 5, 5), 0.38), Some((outline(p), s))); }
+    plate(p, pm, 0.0, 0.0, w, h, s, n, (26.0f32).min(lh.min(120.0) / 2.0));
     let gutter = (lh * 0.12).clamp(8.0, 20.0);
     let button = (lh * 0.4).clamp(24.0, 64.0);
     let time_px = (lh * 0.14).clamp(9.0, 18.0);
-    let (main, accent) = (p.colors.text, p.colors.accent);
-    let sub = rgb(p, "on_surface_variant", (160, 160, 160), 1.0);
-    let on_accent = rgb(p, "on_primary", (0, 0, 0), 1.0);
+    let (main, accent, sub) = inks(p, n);
+    // (on its own accent: black or white, whichever reads)
+    let on_accent = if n.o["accentColor"].as_str().is_some_and(|v| !v.is_empty()) { if accent.red() * 0.299 + accent.green() * 0.587 + accent.blue() * 0.114 > 0.55 { crate::draw::c(0, 0, 0, 255) } else { crate::draw::c(255, 255, 255, 255) } } else { rgb(p, "on_primary", (0, 0, 0), 1.0) };
     let m = n.media;
     let has = !m.title.is_empty();
     let (l, r, t, b) = (gutter * 1.3, lw - gutter * 1.3, gutter * 0.8, lh - gutter * 0.6);
@@ -1064,7 +1126,7 @@ mod bench {
         art.fill(tiny_skia::Color::from_rgba8(120, 60, 200, 255));
         let media = crate::widgets::Media { playing: true, title: "x".into(), artist: String::new(), art: None, pos: 0.0, len: 0.0, album: String::new(), url: String::new() };
         let levels: Vec<f32> = (0..36).map(|i| (i as f32 / 36.0).sin().abs()).collect();
-        let now = super::Now { hms: (1, 2, 3), user: "u", notes: 0, media: &media, art: Some(&art), hover: None, avatar: None, volume: 0.5, levels: &levels, hold: None };
+        let now = super::Now { hms: (1, 2, 3), user: "u", notes: 0, media: &media, art: Some(&art), hover: None, avatar: None, volume: 0.5, levels: &levels, hold: None, o: super::no_opts(), frost: false };
         let mut px = tiny_skia::Pixmap::new(360, 360).unwrap();
         let t = std::time::Instant::now();
         for i in 0..200 {

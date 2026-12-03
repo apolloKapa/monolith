@@ -1,0 +1,370 @@
+//! Every widget there is (the shell's core/WidgetLayout.qml): each kind's name, icon, sizes and
+//! looks, each look's limits and shape, and the settings the editor shows for one. The editor
+//! (widedit.rs) arranges them, widgets.rs draws them.
+
+use serde_json::Value;
+
+pub struct Face { pub id: &'static str, pub name: &'static str, pub aspect: Option<(f32, f32)>, pub size: Option<(u32, u32)> }
+const fn f(id: &'static str, name: &'static str) -> Face { Face { id, name, aspect: None, size: None } }
+const fn fa(id: &'static str, name: &'static str, a: (f32, f32)) -> Face { Face { id, name, aspect: Some(a), size: None } }
+const fn fs(id: &'static str, name: &'static str, a: (f32, f32), s: (u32, u32)) -> Face { Face { id, name, aspect: Some(a), size: Some(s) } }
+
+/// a kind: its name, icon, default size, limits (min w, min h, max w, max h), shape (w/h from, to)
+pub struct Kind { pub id: &'static str, pub name: &'static str, pub icon: &'static str, pub size: (u32, u32), pub lim: [f32; 4], pub aspect: (f32, f32), pub faces: &'static [Face] }
+
+const METRIC: &[Face] = &[f("default", "Card"), fs("circle", "Circle", (1.0, 1.0), (150, 150)), fs("dot", "Dot", (1.0, 1.0), (170, 170)), fs("cyber", "Cyberpunk", (1.0, 2.0), (200, 170))];
+
+/// in the order they're offered
+pub static KINDS: &[Kind] = &[
+    Kind { id: "clock", name: "Clock", icon: "schedule", size: (300, 140), lim: [80.0, 40.0, 1400.0, 900.0], aspect: (0.7, 5.0), faces: &[
+        fa("digital", "Digital", (1.2, 5.0)), fa("minimal", "Minimal", (1.2, 5.0)), fs("analog", "Analog", (1.0, 1.0), (220, 220)),
+        fs("material", "Material", (0.7, 1.3), (230, 230)), fs("materialAnalog", "Material analog", (1.0, 1.0), (230, 230)),
+        fs("lumen", "Lumen", (1.0, 1.0), (240, 240)), fs("lockscreen", "Lock screen", (0.6, 4.0), (520, 260)),
+        fs("stretched", "Stretched", (0.3, 2.5), (300, 280)), fs("stacked", "Stacked", (0.5, 1.2), (180, 260)), fs("dot", "Dot", (1.0, 2.6), (320, 180)), fs("cyber", "Cyberpunk", (1.4, 4.0), (440, 190))] },
+    Kind { id: "date", name: "Date", icon: "today", size: (300, 100), lim: [100.0, 40.0, 900.0, 400.0], aspect: (1.0, 6.0), faces: &[
+        f("full", "Full"), f("compact", "Compact"), fs("dot", "Dot", (1.2, 3.5), (320, 140)), fs("cyber", "Cyberpunk", (1.6, 4.0), (380, 150))] },
+    Kind { id: "weather", name: "Weather", icon: "partly_cloudy_day", size: (250, 120), lim: [90.0, 70.0, 800.0, 500.0], aspect: (0.8, 4.0), faces: &[
+        fa("compact", "Compact", (0.8, 3.5)), fs("full", "Full", (1.6, 3.5), (400, 170)), fs("round", "Round", (1.0, 1.0), (200, 200)), fs("dot", "Dot", (0.9, 2.2), (260, 170)), fs("cyber", "Cyberpunk", (1.2, 3.0), (320, 190))] },
+    Kind { id: "media", name: "Music", icon: "music_note", size: (360, 130), lim: [120.0, 60.0, 1200.0, 700.0], aspect: (0.8, 6.0), faces: &[
+        fs("full", "Full", (2.4, 4.4), (400, 140)), fs("round", "Round", (0.8, 1.25), (300, 300)), fs("lyrics", "Lyrics", (0.8, 4.0), (460, 240)),
+        fs("simpleLyrics", "Simple lyrics", (1.0, 8.0), (600, 130)), fs("cover", "Cover", (0.8, 1.25), (220, 220)), fs("controls", "Controls", (1.6, 8.0), (420, 110)),
+        fs("card", "Player card", (2.0, 4.0), (380, 160)), fs("dot", "Dot", (1.8, 3.6), (400, 150)), fs("cyber", "Cyberpunk", (1.4, 3.4), (400, 200))] },
+    Kind { id: "visualizer", name: "Visualiser", icon: "graphic_eq", size: (900, 180), lim: [160.0, 40.0, 3840.0, 600.0], aspect: (1.0, 20.0), faces: &[
+        f("bars", "Bars"), f("continuous", "Continuous"), f("cyber", "Cyberpunk")] },
+    Kind { id: "calendar", name: "Calendar", icon: "calendar_month", size: (270, 250), lim: [200.0, 190.0, 600.0, 560.0], aspect: (0.8, 1.6), faces: &[
+        f("month", "Month"), fs("cyber", "Cyberpunk", (0.9, 1.6), (300, 280))] },
+    Kind { id: "usage", name: "System usage", icon: "monitoring", size: (330, 120), lim: [200.0, 90.0, 900.0, 400.0], aspect: (1.2, 4.0), faces: &[
+        f("rings", "Rings"), fs("bars", "Bars", (1.0, 3.0), (300, 170)), fs("cyber", "Cyberpunk", (1.2, 3.0), (320, 200))] },
+    Kind { id: "cpu", name: "CPU", icon: "developer_board", size: (180, 130), lim: [90.0, 70.0, 600.0, 600.0], aspect: (0.6, 2.5), faces: METRIC },
+    Kind { id: "ram", name: "Memory", icon: "memory_alt", size: (180, 130), lim: [90.0, 70.0, 600.0, 600.0], aspect: (0.6, 2.5), faces: METRIC },
+    Kind { id: "temp", name: "Temperature", icon: "device_thermostat", size: (180, 130), lim: [90.0, 70.0, 600.0, 600.0], aspect: (0.6, 2.5), faces: METRIC },
+    Kind { id: "disk", name: "Disk", icon: "hard_drive", size: (180, 130), lim: [90.0, 70.0, 600.0, 600.0], aspect: (0.6, 2.5), faces: METRIC },
+    Kind { id: "battery", name: "Battery", icon: "battery_full", size: (260, 90), lim: [90.0, 60.0, 600.0, 600.0], aspect: (0.6, 4.5), faces: &[
+        fa("default", "Bar", (1.5, 4.5)), fs("circle", "Circle", (1.0, 1.0), (150, 150)), fs("dot", "Dot", (1.0, 1.0), (170, 170)), fs("cyber", "Cyberpunk", (1.0, 2.0), (200, 170)),
+        fs("cell", "Cell", (1.6, 3.2), (240, 110)), fs("tall", "Tall", (0.4, 0.9), (120, 230)), fs("minimal", "Minimal", (1.2, 5.0), (240, 100))] },
+    Kind { id: "github", name: "GitHub", icon: "commit", size: (560, 190), lim: [320.0, 150.0, 1100.0, 320.0], aspect: (2.0, 5.0), faces: &[
+        f("default", "Contributions"), fs("cyber", "Cyberpunk", (1.6, 4.0), (420, 200))] },
+    Kind { id: "notes", name: "Notes", icon: "sticky_note_2", size: (300, 280), lim: [200.0, 160.0, 700.0, 700.0], aspect: (0.5, 2.5), faces: &[f("default", "Card"), f("cyber", "Cyberpunk")] },
+    Kind { id: "text", name: "Text", icon: "text_fields", size: (320, 90), lim: [60.0, 30.0, 1600.0, 600.0], aspect: (0.3, 12.0), faces: &[f("default", "Text"), fs("cyber", "Cyberpunk", (1.4, 6.0), (420, 140))] },
+    Kind { id: "image", name: "Picture", icon: "image", size: (300, 200), lim: [60.0, 60.0, 1600.0, 1200.0], aspect: (0.25, 4.0), faces: &[
+        f("rounded", "Rounded"), f("rect", "Square corners"), fs("round", "Round", (1.0, 1.0), (200, 200)), f("cyber", "Cyberpunk")] },
+    Kind { id: "user", name: "You", icon: "account_circle", size: (280, 150), lim: [220.0, 120.0, 600.0, 300.0], aspect: (1.4, 3.0), faces: &[f("default", "Card"), fs("cyber", "Cyberpunk", (1.6, 4.0), (380, 160))] },
+    Kind { id: "greeting", name: "Greeting", icon: "waving_hand", size: (460, 100), lim: [160.0, 50.0, 1400.0, 400.0], aspect: (1.5, 8.0), faces: &[f("text", "Text"), fs("cyber", "Cyberpunk", (1.8, 6.0), (460, 150))] },
+    Kind { id: "notifications", name: "Notifications", icon: "notifications", size: (360, 190), lim: [240.0, 80.0, 700.0, 600.0], aspect: (0.8, 5.0), faces: &[f("list", "List"), f("cyber", "Cyberpunk")] },
+    Kind { id: "wellbeing", name: "Wellbeing", icon: "self_improvement", size: (340, 220), lim: [180.0, 100.0, 1000.0, 800.0], aspect: (0.8, 3.2), faces: &[
+        fs("card", "Card", (1.1, 2.6), (340, 240)), fs("ring", "Ring", (1.0, 1.0), (200, 200)), fs("week", "Week", (1.2, 3.2), (360, 200)), fs("apps", "Top apps", (0.8, 2.2), (320, 240)),
+        fs("dot", "Dot", (1.4, 2.6), (320, 170)), fs("cyber", "Cyberpunk", (1.1, 2.4), (320, 240))] },
+    Kind { id: "fingerprint", name: "Fingerprint", icon: "fingerprint", size: (150, 150), lim: [70.0, 70.0, 500.0, 500.0], aspect: (1.0, 1.0), faces: &[
+        f("default", "Normal"), fs("dot", "Dot", (1.0, 1.0), (170, 170)), fs("cyber", "Cyberpunk", (0.8, 1.3), (190, 220))] },
+];
+
+pub fn kind(t: &str) -> Option<&'static Kind> { KINDS.iter().find(|k| k.id == t) }
+pub fn type_name(t: &str) -> (&'static str, &'static str) { kind(t).map_or(("Widget", "widgets"), |k| (k.name, k.icon)) }
+
+/// looks kept by earlier versions, under their names now
+fn renamed(t: &str, face: &str) -> Option<&'static str> {
+    Some(match (t, face) {
+        ("clock", "big") => "lockscreen", ("weather", "pill") => "compact", ("media", "lyricLine") => "simpleLyrics", ("visualizer", "wave") => "continuous",
+        ("cpu" | "ram" | "temp" | "disk", "number" | "card") => "default", ("battery", "card") => "default", ("github", "grid") => "default",
+        ("notes", "card") => "default", ("user", "card") => "default", ("image", "circle") => "round",
+        _ => return None,
+    })
+}
+
+/// a kind's look by its id (an unknown or empty one: the kind's first that's drawn here)
+pub fn face_of(t: &str, face: &str) -> Option<&'static Face> {
+    let k = kind(t)?;
+    let name = renamed(t, face).unwrap_or(face);
+    k.faces.iter().find(|x| x.id == name && crate::widgets::drawn(t, x.id)).or_else(|| k.faces.iter().find(|x| crate::widgets::drawn(t, x.id))).or(k.faces.first())
+}
+pub fn face_id(t: &str, face: &str) -> &'static str { face_of(t, face).map_or("", |x| x.id) }
+/// the looks of a kind this shell draws (id, name)
+pub fn faces(t: &str) -> Vec<(&'static str, &'static str)> {
+    kind(t).map(|k| k.faces.iter().filter(|x| crate::widgets::drawn(t, x.id)).map(|x| (x.id, x.name)).collect()).unwrap_or_default()
+}
+/// the kinds that can be added (one of its looks is drawn here; the fingerprint only on the lock screen)
+pub fn kinds(lock: bool) -> Vec<&'static Kind> {
+    KINDS.iter().filter(|k| (lock || k.id != "fingerprint") && k.faces.iter().any(|x| crate::widgets::drawn(k.id, x.id)) && if lock { crate::widgets::on_lock(k.id) } else { crate::widgets::on_desktop(k.id) }).collect()
+}
+
+/// each look's own limits: min w, min h, max w, max h, w/h from, to (one missing: its kind's)
+fn look(t: &str, id: &str) -> Option<[f32; 6]> {
+    Some(match (t, id) {
+        ("clock", "digital") => [120., 60., 1400., 700., 1.2, 5.], ("clock", "minimal") => [80., 40., 1200., 600., 1.2, 5.],
+        ("clock", "analog" | "materialAnalog" | "lumen") => [100., 100., 800., 800., 1., 1.], ("clock", "material") => [100., 100., 900., 900., 0.7, 1.3],
+        ("clock", "lockscreen") => [160., 80., 1600., 800., 0.8, 2.8], ("clock", "stretched") => [100., 120., 900., 1200., 0.3, 2.5],
+        ("weather", "compact") => [90., 90., 600., 600., 0.7, 2.2], ("weather", "full") => [340., 160., 820., 500., 1.5, 2.2], ("weather", "round") => [90., 90., 600., 600., 1., 1.],
+        ("media", "full") => [150., 64., 800., 300., 2.4, 4.4], ("media", "round") => [150., 150., 1000., 1000., 1., 1.],
+        ("media", "lyrics") => [180., 60., 1200., 600., 1.2, 5.], ("media", "controls") => [200., 70., 1400., 260., 1.6, 8.], ("media", "simpleLyrics") => [180., 60., 2400., 1200., 0.5, 8.],
+        ("visualizer", "bars" | "continuous") => [50., 50., 3840., 1200., 0.1, 80.],
+        ("cpu" | "ram" | "temp" | "disk", "default") => [100., 70., 600., 400., 0.6, 3.],
+        ("cpu" | "ram" | "temp" | "disk" | "battery", "circle") => [90., 90., 600., 600., 0.5, 2.],
+        ("battery", "default") => [160., 60., 600., 200., 1.5, 4.5], ("battery", "cell") => [120., 60., 700., 320., 1.6, 3.2],
+        ("battery", "tall") => [60., 110., 400., 700., 0.4, 0.9], ("battery", "minimal") => [120., 50., 800., 300., 1.2, 5.],
+        ("fingerprint", "default") => [70., 70., 500., 500., 1., 1.], ("fingerprint", "dot") => [90., 90., 500., 500., 1., 1.], ("fingerprint", "cyber") => [110., 130., 500., 600., 0.8, 1.3],
+        ("github", "default") => [520., 140., 1200., 380., 1.4, 8.5], ("notes", "default") => [240., 180., 700., 700., 0.5, 2.5],
+        ("text", "default") => [60., 30., 2000., 800., 0.2, 20.], ("image", "rect" | "rounded") => [30., 30., 4000., 4000., 0.02, 50.], ("image", "round") => [40., 40., 3000., 3000., 1., 1.],
+        ("user", "default") => [220., 130., 500., 300., 1.2, 2.8],
+        ("clock", "dot") => [140., 70., 1400., 900., 1., 2.6], ("clock", "cyber") => [180., 90., 1600., 700., 1.4, 4.], ("date", "dot") => [160., 70., 1200., 500., 1.2, 3.5],
+        ("weather", "dot") => [140., 100., 800., 500., 0.9, 2.2], ("media", "dot") => [240., 100., 1000., 400., 1.8, 3.6],
+        ("cpu" | "ram" | "temp" | "disk" | "battery", "dot") => [100., 100., 600., 600., 1., 1.],
+        ("wellbeing", "card") => [240., 160., 900., 600., 1.1, 2.6], ("wellbeing", "ring") => [100., 100., 700., 700., 1., 1.], ("wellbeing", "week") => [240., 130., 1000., 560., 1.2, 3.2],
+        ("wellbeing", "apps") => [220., 150., 800., 800., 0.8, 2.2], ("wellbeing", "dot") => [180., 100., 1000., 500., 1.4, 2.6],
+        _ => return None,
+    })
+}
+pub fn aspect_of(t: &str, face: &str) -> (f32, f32) {
+    let id = face_id(t, face);
+    if let Some(l) = look(t, id) { return (l[4], l[5]); }
+    face_of(t, face).and_then(|x| x.aspect).or(kind(t).map(|k| k.aspect)).unwrap_or((0.2, 10.0))
+}
+pub fn lim_of(t: &str, face: &str) -> [f32; 4] {
+    if let Some(l) = look(t, face_id(t, face)) { return [l[0], l[1], l[2], l[3]]; }
+    kind(t).map_or([40.0, 40.0, 4000.0, 4000.0], |k| k.lim)
+}
+/// a size kept inside the look's limits and shape
+pub fn clamp(t: &str, face: &str, w: f32, h: f32) -> (f32, f32) {
+    if kind(t).is_none() { return (w, h); }
+    let (a, lim) = (aspect_of(t, face), lim_of(t, face));
+    let (mut w, mut h) = (w.clamp(lim[0], lim[2]), h.clamp(lim[1], lim[3]));
+    if w / h > a.1 { w = h * a.1; }
+    if w / h < a.0 { h = w / a.0; }
+    (w.round(), h.round())
+}
+/// a look's size to start with
+pub fn default_size(t: &str, face: &str) -> (f32, f32) {
+    let Some(k) = kind(t) else { return (200.0, 100.0) };
+    let base = face_of(t, face).and_then(|x| x.size).unwrap_or(k.size);
+    let a = aspect_of(t, face);
+    let (mut w, mut h) = (base.0 as f32, base.1 as f32);
+    if w / h > a.1 { w = h * a.1; }
+    if w / h < a.0 { h = w / a.0; }
+    clamp(t, face, w, h)
+}
+/// an item's size: its own, else its look's
+pub fn size(it: &Value) -> (f32, f32) {
+    let (t, face) = (it["type"].as_str().unwrap_or(""), it["face"].as_str().unwrap_or(""));
+    match (it["w"].as_f64(), it["h"].as_f64()) {
+        (Some(w), Some(h)) if w > 0.0 && h > 0.0 => clamp(t, face, w as f32, h as f32),
+        _ => default_size(t, face),
+    }
+}
+/// its angle, clockwise, 0 to 360 (kept as a number or as text)
+pub fn rot(opts: &Value) -> f32 {
+    let a = opts["rotation"].as_f64().or_else(|| opts["rotation"].as_str().and_then(|s| s.parse().ok())).unwrap_or(0.0) as f32;
+    norm_angle(a)
+}
+pub fn norm_angle(a: f32) -> f32 { let a = (a * 10.0).round() / 10.0; ((a % 360.0) + 360.0) % 360.0 }
+/// the box a w × h widget takes on screen turned by `a` degrees
+pub fn turned_box(w: f32, h: f32, a: f32) -> (f32, f32) {
+    if a == 0.0 { return (w, h); }
+    let r = a.to_radians();
+    let (c, s) = (r.cos().abs(), r.sin().abs());
+    (w * c + h * s, w * s + h * c)
+}
+
+// ── each widget's own settings ──
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ctl {
+    Toggle(bool),
+    Slider { def: f64, from: f64, to: f64, step: f64 },
+    /// a list that drops down: the one it has when unset, then (value, name)
+    Dropdown(String, Vec<(String, String)>),
+    /// a few side by side
+    Choice(String, Vec<(String, String)>),
+    Colour,
+    Text(String),
+    Font,
+    File,
+    Header,
+}
+/// a setting: where it's kept (the item's opts; "store:a.b": the shell's own setting a.b), its name
+#[derive(Clone, Debug, PartialEq)]
+pub struct Opt { pub key: String, pub label: String, pub ctl: Ctl }
+
+fn o(key: &str, label: &str, ctl: Ctl) -> Opt { Opt { key: key.into(), label: label.into(), ctl } }
+fn tg(key: &str, label: &str, def: bool) -> Opt { o(key, label, Ctl::Toggle(def)) }
+fn sl(key: &str, label: &str, def: f64, from: f64, to: f64, step: f64) -> Opt { o(key, label, Ctl::Slider { def, from, to, step }) }
+fn list(l: &[(&str, &str)]) -> Vec<(String, String)> { l.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect() }
+fn dd(key: &str, label: &str, def: &str, l: &[(&str, &str)]) -> Opt { o(key, label, Ctl::Dropdown(def.into(), list(l))) }
+fn ddv(key: &str, label: &str, def: &str, l: Vec<(String, String)>) -> Opt { o(key, label, Ctl::Dropdown(def.into(), l)) }
+fn ch(key: &str, label: &str, def: &str, l: &[(&str, &str)]) -> Opt { o(key, label, Ctl::Choice(def.into(), list(l))) }
+fn col(key: &str, label: &str) -> Opt { o(key, label, Ctl::Colour) }
+fn head(label: &str) -> Opt { o("", label, Ctl::Header) }
+fn nums<T: std::fmt::Display>(l: &[T], unit: &str) -> Vec<(String, String)> { l.iter().map(|v| (v.to_string(), format!("{v}{unit}"))).collect() }
+
+/// the colours a Colour setting offers before any #rrggbb: (value, name)
+pub const COLOURS: &[(&str, &str)] = &[("", "Theme"), ("text", "Text"), ("accent", "Accent"), ("primary", "Primary"), ("secondary", "Secondary"), ("tertiary", "Tertiary"), ("white", "White"), ("black", "Black")];
+
+/// the looks that sit on a card: they get Background (frosted, a card, none)
+pub fn carded(t: &str, id: &str) -> bool {
+    matches!((t, id), ("battery", "default") | ("media", "full" | "lyrics" | "controls" | "card") | ("notes", "default") | ("github", "default")
+        | ("weather", "compact" | "full" | "round") | ("notifications", "list") | ("cpu" | "ram" | "temp" | "disk", "default")
+        | ("calendar", "month") | ("usage", "rings" | "bars") | ("clock", "analog") | ("user", "default") | ("wellbeing", "card" | "week" | "apps"))
+}
+fn background() -> Vec<Opt> {
+    vec![dd("background", "Background", "blur", &[("blur", "Blur"), ("normal", "Opacity"), ("clear", "Clear")]),
+        sl("bgOpacity", "Background opacity (with Opacity)", 1.0, 0.0, 1.0, 0.05)]
+}
+
+/// the settings of a widget (`opts`: its own, some show only with others set)
+pub fn options_for(t: &str, face: &str, opts: &Value) -> Vec<Opt> {
+    let id = face_id(t, face);
+    let mut v = vec![sl("opacity", "Opacity", 1.0, 0.15, 1.0, 0.05), sl("rotation", "Angle (or twist it by its corner)", 0.0, 0.0, 359.0, 1.0),
+        dd("shadow", "Shadow", "", &[("", "Like Settings"), ("off", "Off"), ("soft", "Soft"), ("strong", "Strong"), ("glow", "Accent glow")]),
+        sl("shadowDistance", "Shadow distance", 6.0, 0.0, 30.0, 1.0)];
+    if carded(t, id) {
+        v.extend(background());
+        v.push(sl("blurStrength", "Blur strength", 0.8, 0.1, 1.0, 0.05));
+        v.push(sl("radius", "Rounding", -1.0, 0.0, 100.0, 1.0));
+    }
+    if id == "dot" {
+        v.push(ch("dotTone", "Card colour", "dark", &[("dark", "Dark"), ("light", "Light")]));
+        v.extend(background());
+        v.push(sl("blurStrength", "Blur strength", 0.8, 0.1, 1.0, 0.05));
+        v.push(col("accentColor", "Accent colour"));
+        if t == "clock" { v.extend([tg("showDate", "Day and date", true), tg("showSeconds", "Seconds dot", true), tg("hour12", "12-hour", false), tg("offDots", "Show unlit dots", true)]); }
+        if t == "wellbeing" { v.extend(wellbeing(id)); }
+        return v;
+    }
+    if t == "clock" || (t == "media" && id == "controls") { v.extend([col("mainColor", "Main colour"), col("accentColor", "Accent colour")]); }
+    if matches!(t, "cpu" | "ram" | "temp" | "disk" | "battery") && id == "circle" { v.extend([tg("sineWave", "Wavy ring", true), sl("lineThickness", "Line thickness", 8.0, 3.0, 16.0, 1.0)]); }
+    if t == "media" && id == "simpleLyrics" { v.push(ch("lyricsStyle", "How lines come in", "scroll", &[("scroll", "Scroll"), ("pop", "Pop"), ("slide", "Slide"), ("words", "Word by word")])); }
+    if t == "media" && (id == "lyrics" || id == "simpleLyrics") {
+        v.extend([sl("lyricsLines", "Lines before and after", if id == "lyrics" { 2.0 } else { 1.0 }, 0.0, 4.0, 1.0),
+            ch("lyricsAlignment", "Alignment", "left", &[("left", "Left"), ("center", "Centre"), ("right", "Right")]),
+            tg("showNoLyrics", "Say when there are no lyrics", true),
+            sl("lyricsOffset", "Timing: later (+) or earlier (−), seconds", 0.0, -3.0, 3.0, 0.1)]);
+    }
+    if t == "media" && id == "full" { v.extend([tg("showBars", "Visualiser behind it", true), tg("continuous", "Smooth visualiser", false)]); }
+    if t == "clock" && matches!(id, "analog" | "materialAnalog" | "lumen") { v.push(tg("showSeconds", "Seconds hand", true)); }
+    if t == "clock" && matches!(id, "digital" | "minimal" | "lockscreen" | "stacked" | "material" | "lumen" | "cyber") { v.push(o("font", "Font", Ctl::Font)); }
+    if t == "clock" && matches!(id, "digital" | "minimal" | "lockscreen" | "stacked" | "material" | "cyber") {
+        let mode = opts["colorMode"].as_str().unwrap_or("solid");
+        v.push(dd("colorMode", "Colouring", "solid", &[("solid", "One colour"), ("gradient", "A gradient"), ("digits", "A colour for each digit")]));
+        if mode == "gradient" {
+            v.push(dd("gradDir", "The gradient goes", "down", &[("down", "Top to bottom"), ("up", "Bottom to top"), ("right", "Left to right"), ("left", "Right to left"),
+                ("downRight", "Top left to bottom right"), ("upLeft", "Bottom right to top left"), ("upRight", "Bottom left to top right"), ("downLeft", "Top right to bottom left")]));
+            v.extend([col("gradFrom", "Gradient from"), col("gradTo", "Gradient to")]);
+        }
+        if mode == "digits" { v.extend([col("digit1", "First digit (hours)"), col("digit2", "Second digit (hours)"), col("digit3", "Third digit (minutes)"), col("digit4", "Fourth digit (minutes)")]); }
+    }
+    if t == "clock" && id == "cyber" { v.extend([tg("frame", "The panel behind it", true), tg("glitch", "A glitch now and then", true), tg("hour12", "12-hour", false)]); }
+    if t == "text" { v.push(o("textContent", "Text", Ctl::Text(String::new()))); }
+    if t == "image" { v.insert(0, o("imagePath", "Picture", Ctl::File)); }
+    if t == "github" { v.push(o("store:widgets.github.user", "GitHub username", Ctl::Text(String::new()))); }
+    if t == "visualizer" { v.extend(visualiser(id)); }
+    if t == "wellbeing" {
+        if id != "ring" { v.push(col("mainColor", "Main colour")); }
+        v.push(col("accentColor", "Accent colour"));
+        v.extend(wellbeing(id));
+    }
+    v
+}
+
+/// the Wellbeing widget: what each look shows, the daily goal and whether a click opens the page
+fn wellbeing(id: &str) -> Vec<Opt> {
+    let hours: &[(&str, &str)] = &[("goal", "Your daily goal (else 8 h)"), ("2", "2 hours"), ("4", "4 hours"), ("6", "6 hours"), ("8", "8 hours"), ("10", "10 hours"), ("12", "12 hours")];
+    let mut v = vec![head("What it shows")];
+    match id {
+        "card" => v.extend([dd("apps", "Busiest apps", "3", &[("0", "None"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4"), ("5", "5")]),
+            tg("showDiff", "Against yesterday", true), tg("showGoal", "The goal as a bar", true), tg("showWeek", "This week as little bars", true)]),
+        "ring" => v.extend([dd("fullAt", "The ring is full at", "goal", hours), tg("showTopApp", "The busiest app's icon", true),
+            tg("sineWave", "Wavy ring", true), sl("lineThickness", "Line thickness", 8.0, 3.0, 16.0, 1.0), tg("ringCard", "On a card", false)]),
+        "week" => v.extend([tg("showAverage", "Daily average", true), tg("goalLine", "The goal as a line", true), tg("showTimes", "Times over the bars", false)]),
+        "apps" => v.extend([dd("apps", "How many apps", "5", &[("3", "3"), ("4", "4"), ("5", "5"), ("6", "6"), ("8", "8")]), tg("showIcons", "Icons", true)]),
+        "dot" => v.push(dd("fullAt", "The dots are full at", "goal", hours)),
+        _ => {}
+    }
+    v.push(dd("store:wellbeing.goal", "Daily goal (every Wellbeing widget and the page)", "0",
+        &[("0", "None"), ("60", "1 hour"), ("120", "2 hours"), ("180", "3 hours"), ("240", "4 hours"), ("300", "5 hours"), ("360", "6 hours"), ("480", "8 hours"), ("600", "10 hours")]));
+    v.push(tg("clickOpens", "A click opens Wellbeing", true));
+    v
+}
+
+/// the visualiser: its own look, then cava's settings (shared by every visualiser: "store:cava.*")
+fn visualiser(id: &str) -> Vec<Opt> {
+    let mut bars = vec![("0".to_string(), "As many as fit".to_string())];
+    bars.extend(nums(&[8, 12, 16, 24, 32, 48, 64, 96, 128, 160], ""));
+    let mut v = vec![head("Look"), ddv("barCount", "Bars", if id == "continuous" { "64" } else { "0" }, bars),
+        dd("anchor", "Grows from", "bottom", &[("bottom", "The bottom (up)"), ("top", "The top (down)"), ("middle", "The middle (mirrored)")])];
+    if id != "continuous" {
+        v.extend([ddv("barWidth", "Bar width", "6", nums(&[2, 3, 4, 6, 8, 10, 12, 16, 20, 24, 32, 40], " px")),
+            ddv("barSpacing", "Gap between bars", "4", nums(&[0, 1, 2, 3, 4, 6, 8, 10, 12, 16, 20], " px")),
+            dd("roundness", "Bar ends", "1", &[("0", "Square"), ("0.35", "Slightly round"), ("0.7", "Round"), ("1", "Fully round")]),
+            dd("smoothing", "Movement", "70", &[("0", "Instant"), ("40", "Snappy"), ("70", "Smooth"), ("120", "Smoother"), ("200", "Slow")]),
+            tg("dynamicOpacity", "Quiet bars are dimmer", true)]);
+    } else { v.push(dd("fillOpacity", "Fill", "0.9", &[("0.4", "Faint"), ("0.6", "Soft"), ("0.9", "Strong"), ("1", "Solid")])); }
+    v.extend([ddv("restHeight", "Height when silent", "3", nums(&[0, 1, 2, 3, 4, 6, 8, 12], " px")),
+        dd("heightScale", "Height", "1", &[("0.4", "40 %"), ("0.6", "60 %"), ("0.8", "80 %"), ("1", "100 %"), ("1.25", "125 %"), ("1.5", "150 %")]),
+        tg("edgeFade", "Fade towards the edges", true), col("barColor", "Colour"), col("barColor2", "Blend into (across the widget)"),
+        head("Sound (cava, for every visualiser)"),
+        dd("store:cava.method", "Input", "pipewire", &[("pipewire", "PipeWire"), ("pulse", "PulseAudio"), ("alsa", "ALSA"), ("jack", "JACK")]),
+        o("store:cava.source", "Source (auto, or a device / monitor name)", Ctl::Text("auto".into())),
+        dd("store:cava.channels", "Channels", "stereo", &[("stereo", "Stereo"), ("mono", "Mono")]),
+        dd("store:cava.monoOption", "Mono from", "average", &[("average", "Both, averaged"), ("left", "Left"), ("right", "Right")]),
+        tg("store:cava.reverse", "Reversed (high notes first)", false),
+        ddv("store:cava.bars", "Detail (frequency bands)", "36", nums(&[12, 16, 24, 32, 36, 48, 64, 96, 128], "")),
+        ddv("store:cava.framerate", "Frame rate", "60", nums(&[30, 60, 75, 120, 144, 165, 240], " fps")),
+        tg("store:cava.autosens", "Automatic sensitivity", true),
+        ddv("store:cava.sensitivity", "Sensitivity", "100", nums(&[25, 50, 75, 100, 150, 200, 300, 500], " %")),
+        ddv("store:cava.overshoot", "Auto-sensitivity headroom", "20", nums(&[0, 5, 10, 20, 30, 50], " %")),
+        ddv("store:cava.lowerCutoff", "Lowest frequency", "50", nums(&[20, 30, 40, 50, 60, 80, 100, 150, 200], " Hz")),
+        ddv("store:cava.higherCutoff", "Highest frequency", "10000", nums(&[4000, 6000, 8000, 10000, 12000, 15000, 18000, 20000], " Hz")),
+        dd("store:cava.noiseReduction", "Smoothing (noise reduction)", "77", &[("0", "Off (fast, jittery)"), ("20", "20"), ("40", "40"), ("60", "60"), ("77", "77 (cava's default)"), ("90", "90"), ("100", "100 (slow, smooth)")]),
+        dd("store:cava.monstercat", "Monstercat smoothing", "0", &[("0", "Off"), ("1", "On"), ("1.5", "Strong"), ("2", "Stronger")]),
+        tg("store:cava.waves", "Waves smoothing", false),
+        dd("store:cava.sleepTimer", "Stop after silence", "0", &[("0", "Never"), ("1", "1 s"), ("3", "3 s"), ("5", "5 s"), ("10", "10 s"), ("30", "30 s")]),
+        head("Equaliser (bass → treble)")]);
+    for (i, name) in ["Bass", "Low mids", "Mids", "High mids", "Treble"].iter().enumerate() {
+        v.push(dd(&format!("store:cava.eq{}", i + 1), name, "1", &[("0", "Off"), ("0.25", "25 %"), ("0.5", "50 %"), ("0.75", "75 %"), ("1", "100 %"), ("1.5", "150 %"), ("2", "200 %"), ("3", "300 %")]));
+    }
+    v
+}
+
+/// the add strip's categories: id, name, the kinds in it (empty: all)
+pub const CATEGORIES: &[(&str, &str, &[&str])] = &[
+    ("all", "All", &[]),
+    ("time", "Time", &["clock", "date", "calendar"]),
+    ("media", "Media", &["media", "visualizer", "image"]),
+    ("system", "System", &["usage", "cpu", "ram", "temp", "disk", "battery"]),
+    ("info", "Info", &["weather", "notifications", "github"]),
+    ("you", "Personal", &["user", "greeting", "notes", "text", "wellbeing", "fingerprint"]),
+];
+
+/// ready-made arrangements: id, name, icon, its widgets (kind, look, x, y, w, h)
+#[allow(clippy::type_complexity)]
+pub const PRESETS: &[(&str, &str, &str, &[(&str, &str, f32, f32, u32, u32)])] = &[
+    ("dashboard", "Dashboard", "space_dashboard", &[("clock", "digital", 0.04, 0.06, 380, 160), ("weather", "full", 0.04, 0.30, 380, 150), ("calendar", "month", 0.80, 0.06, 280, 260),
+        ("cpu", "circle", 0.04, 0.55, 150, 150), ("ram", "circle", 0.13, 0.55, 150, 150), ("disk", "circle", 0.22, 0.55, 150, 150), ("media", "full", 0.70, 0.80, 420, 140), ("github", "default", 0.33, 0.78, 560, 190)]),
+    ("media", "Media station", "queue_music", &[("media", "round", 0.06, 0.28, 360, 360), ("media", "lyrics", 0.32, 0.30, 520, 300), ("visualizer", "bars", 0.06, 0.78, 1500, 160), ("clock", "minimal", 0.06, 0.06, 260, 100)]),
+    ("minimal", "Minimal", "crop_free", &[("clock", "lockscreen", 0.33, 0.28, 600, 320)]),
+    ("dot", "Dot", "grid_4x4", &[("clock", "dot", 0.04, 0.06, 420, 220), ("date", "dot", 0.04, 0.30, 420, 150), ("weather", "dot", 0.04, 0.46, 200, 170),
+        ("battery", "dot", 0.155, 0.46, 170, 170), ("cpu", "dot", 0.80, 0.06, 170, 170), ("ram", "dot", 0.895, 0.06, 170, 170), ("media", "dot", 0.70, 0.82, 420, 150)]),
+    ("cyber", "Cyberpunk", "memory", &[("clock", "cyber", 0.04, 0.06, 460, 190), ("date", "cyber", 0.04, 0.27, 380, 150), ("weather", "cyber", 0.04, 0.43, 320, 190),
+        ("usage", "cyber", 0.78, 0.06, 340, 210), ("user", "cyber", 0.78, 0.28, 340, 150), ("media", "cyber", 0.70, 0.76, 420, 200), ("notifications", "cyber", 0.04, 0.74, 420, 200)]),
+    ("shadow", "Shadow", "dark_mode", &[("clock", "stretched", 0.05, 0.08, 620, 170), ("media", "simpleLyrics", 0.05, 0.80, 700, 120), ("weather", "round", 0.88, 0.08, 110, 220), ("battery", "circle", 0.86, 0.45, 150, 150)]),
+];
+/// a preset this shell can show whole (every look in it is drawn here)
+pub fn preset_ready(p: &[(&str, &str, f32, f32, u32, u32)]) -> bool { p.iter().all(|w| crate::widgets::drawn(w.0, w.1)) }
+
+#[cfg(test)]
+mod spec_test {
+    use super::*;
+
+    #[test]
+    fn sizes_stay_inside_a_looks_shape() {
+        // (a round look stays square, a wide one isn't made taller than its shape allows)
+        assert_eq!(clamp("clock", "lumen", 300.0, 500.0), (300.0, 300.0));
+        let (w, h) = clamp("media", "controls", 400.0, 400.0);
+        assert!(w / h >= 1.59 && h <= 260.0, "{w} {h}");
+        assert_eq!(turned_box(100.0, 40.0, 90.0).0.round(), 40.0);
+        assert_eq!(norm_angle(-90.0), 270.0);
+    }
+
+    #[test]
+    fn every_option_has_a_name() {
+        for k in KINDS { for fc in k.faces { for op in options_for(k.id, fc.id, &Value::Null) { assert!(!op.label.is_empty(), "{} {}", k.id, fc.id); } } }
+    }
+}

@@ -21,7 +21,7 @@ pub struct Spec { pub id: String, pub kind: String, pub face: String, pub screen
 pub fn load() -> Vec<Spec> {
     let home = std::env::var("HOME").unwrap_or_default();
     let v: serde_json::Value = std::fs::read_to_string(format!("{home}/.config/monolith/next.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-    parse(&v["widgets"]["items"], &["clock", "greeting", "user", "media", "wellbeing", "github"])
+    parse(&v["widgets"]["items"], false)
 }
 
 /// the lock screen's widgets, where its password box goes (a share of the screen) and on which screen
@@ -30,16 +30,30 @@ pub fn load_lock() -> (Vec<Spec>, Option<(f64, f64)>, String) {
     let v: serde_json::Value = std::fs::read_to_string(format!("{home}/.config/monolith/next.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     let l = &v["lock"];
     let at = l["password"]["x"].as_f64().zip(l["password"]["y"].as_f64());
-    (parse(&l["items"], &["clock", "usage", "weather", "greeting"]), at, l["passwordScreen"].as_str().unwrap_or("").to_string())
+    (parse(&l["items"], true), at, l["passwordScreen"].as_str().unwrap_or("").to_string())
 }
 
-fn parse(items: &serde_json::Value, kinds: &[&str]) -> Vec<Spec> {
+/// a look this shell draws
+pub fn drawn(kind: &str, face: &str) -> bool {
+    matches!((kind, face), ("clock", "stretched" | "lumen") | ("greeting", "text") | ("user", "default") | ("media", "round" | "controls" | "simpleLyrics" | "lyrics")
+        | ("wellbeing", "card") | ("github", "default") | ("usage", "rings") | ("weather", "full"))
+}
+/// a kind the lock screen can show (nothing to press there, nothing private)
+pub fn on_lock(kind: &str) -> bool { matches!(kind, "clock" | "usage" | "weather" | "greeting") }
+/// a kind the desktop shows
+pub fn on_desktop(kind: &str) -> bool { !matches!(kind, "usage" | "weather" | "fingerprint") }
+
+fn parse(items: &serde_json::Value, lock: bool) -> Vec<Spec> {
     items.as_array().into_iter().flatten().filter_map(|i| {
         let kind = i["type"].as_str()?.to_string();
-        if !kinds.contains(&kind.as_str()) { return None; }
-        Some(Spec { id: i["id"].as_str().unwrap_or("").into(), kind, face: i["face"].as_str().unwrap_or("").into(), screen: i["screen"].as_str().unwrap_or("").into(),
+        if !(if lock { on_lock(&kind) } else { on_desktop(&kind) }) { return None; }
+        // (its look by the name it has now; one this shell doesn't draw: the kind's first that it does)
+        let face = crate::wspec::face_id(&kind, i["face"].as_str().unwrap_or(""));
+        if !drawn(&kind, face) { return None; }
+        let (w, h) = crate::wspec::size(i);
+        Some(Spec { id: i["id"].as_str().unwrap_or("").into(), kind, face: face.into(), screen: i["screen"].as_str().unwrap_or("").into(),
             x: i["x"].as_f64().unwrap_or(0.0), y: i["y"].as_f64().unwrap_or(0.0),
-            w: i["w"].as_u64().unwrap_or(300).clamp(80, 1200) as u32, h: i["h"].as_u64().unwrap_or(120).clamp(60, 1000) as u32, opts: i["opts"].clone(), dh: i["dh"].as_f64().unwrap_or(0.0) })
+            w: w as u32, h: h as u32, opts: i["opts"].clone(), dh: i["dh"].as_f64().unwrap_or(0.0) })
     }).collect()
 }
 
@@ -64,7 +78,10 @@ pub fn watch_media(tx: Sender<Media>, on: Arc<AtomicBool>) {
     });
 }
 
-pub struct Ctx<'a> { pub media: &'a Media, pub art: Option<&'a Pixmap>, pub hover: Option<u8>, pub notes: usize, pub volume: f32, pub avatar: Option<&'a Pixmap>,
+pub struct Ctx<'a> {
+    /// what's behind its card is frosted by the compositor (the desktop, blur on); the editor: false
+    pub frost: bool,
+    pub media: &'a Media, pub art: Option<&'a Pixmap>, pub hover: Option<u8>, pub notes: usize, pub volume: f32, pub avatar: Option<&'a Pixmap>,
     /// the song's lyrics and the line playing
     pub lyrics: Option<(&'a crate::lyrics::Lyrics, Option<usize>)>,
     /// the sound's bars (cava)
@@ -73,25 +90,6 @@ pub struct Ctx<'a> { pub media: &'a Media, pub art: Option<&'a Pixmap>, pub hove
     pub hold: Option<(u8, f32, f32)> }
 
 /// the colour an option names (FaceBase.colorOpt)
-fn color_opt(p: &Painter, v: &serde_json::Value, d: tiny_skia::Color) -> tiny_skia::Color {
-    let s = v.as_str().unwrap_or("");
-    match s {
-        "" => d,
-        "text" => p.colors.text,
-        "accent" => p.colors.accent,
-        "white" => crate::draw::c(255, 255, 255, 255),
-        "black" => crate::draw::c(0, 0, 0, 255),
-        "primary" => p.colors.m("primary", (208, 208, 208), 1.0),
-        "secondary" => p.colors.m("secondary", (255, 255, 255), 1.0),
-        "tertiary" => p.colors.m("tertiary", (192, 192, 192), 1.0),
-        h if h.starts_with('#') && h.len() >= 7 => {
-            let x = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).unwrap_or(0);
-            crate::draw::c(x(1), x(3), x(5), 255)
-        }
-        _ => d,
-    }
-}
-
 /// a widget's picture; returns its buttons' boxes (logical: x, y, w, h, which)
 pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &Spec, c: &Ctx) -> Vec<(f32, f32, f32, f32, u8)> {
     let hits = paint_face(p, canvas, w, h, s, spec, c);
@@ -106,16 +104,16 @@ fn paint_face(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: 
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
     let (wf, hf) = (w as f32, h as f32);
     let user = std::env::var("USER").unwrap_or_else(|_| crate::lock::user());
-    let now = crate::faces::Now { hms: crate::stats::clock_parts().0, user: &user, notes: c.notes, media: c.media, art: c.art, hover: c.hover, avatar: c.avatar, volume: c.volume, levels: c.levels , hold: c.hold };
+    let now = crate::faces::Now { hms: crate::stats::clock_parts().0, user: &user, notes: c.notes, media: c.media, art: c.art, hover: c.hover, avatar: c.avatar, volume: c.volume, levels: c.levels , hold: c.hold, o: &spec.opts, frost: c.frost };
     let o = &spec.opts;
     match (spec.kind.as_str(), spec.face.as_str()) {
         ("clock", "lumen") => crate::faces::lumen(p, &mut pm, wf, hf, &now),
-        ("clock", _) => { let main = color_opt(p, &o["mainColor"], p.colors.text); crate::faces::stretched(p, &mut pm, wf, hf, &now, main) }
+        ("clock", _) => { let main = crate::faces::opt_col(p, o, "mainColor", p.colors.text); crate::faces::stretched(p, &mut pm, wf, hf, &now, main) }
         ("greeting", _) => crate::faces::greeting(p, &mut pm, wf, hf, &now),
-        ("user", _) => return crate::faces::user(p, &mut pm, wf, hf, s, &now, o["radius"].as_f64().unwrap_or(24.0) as f32),
+        ("user", _) => return crate::faces::user(p, &mut pm, wf, hf, s, &now),
         ("media", "round") => return crate::faces::record(p, &mut pm, wf, hf, s, &now),
         ("media", "simpleLyrics") | ("media", "lyrics") => return crate::faces::lyric_lines(p, &mut pm, wf, hf, s, &now, c.lyrics, o["lyricsAlignment"].as_str().unwrap_or("left"), o["lyricsLines"].as_u64().unwrap_or(1) as usize),
-        ("media", _) => return crate::faces::controls(p, &mut pm, wf, hf, s, &now, o["background"].as_str() != Some("clear")),
+        ("media", _) => return crate::faces::controls(p, &mut pm, wf, hf, s, &now),
         ("wellbeing", _) => {
             let d = well();
             let mut icons = |name: &str, px: u32| ICONS.with(|ic| {
@@ -123,9 +121,9 @@ fn paint_face(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: 
                 if ic.is_none() { *ic = Some(crate::icons::Icons::new("#ffffff")); }
                 ic.as_mut()?.get(name, px).cloned()
             });
-            crate::faces::wellbeing(p, &mut pm, wf, hf, s, &d, &mut icons);
+            crate::faces::wellbeing(p, &mut pm, wf, hf, s, &d, &now, &mut icons);
         }
-        ("github", _) => crate::github::paint(p, &mut pm, wf, hf, s),
+        ("github", _) => crate::github::paint(p, &mut pm, wf, hf, s, &now),
         _ => {}
     }
     Vec::new()
@@ -135,22 +133,17 @@ thread_local! {
     static ICONS: std::cell::RefCell<Option<crate::icons::Icons>> = const { std::cell::RefCell::new(None) };
 }
 
-/// the widget gets frosted glass behind it (the shell's Glass in its "blur" mode)
+/// the widget gets frosted glass behind it (its Background "blur", when Effects has blur on)
 pub fn glass(spec: &Spec) -> bool {
-    // (Effects → Blur behind panels and Transparency count for the widgets too)
     if !crate::draw::blur_on() { return false; }
-    match spec.kind.as_str() {
-        "wellbeing" => spec.opts["background"].as_str().unwrap_or("blur") == "blur",
-        "media" => !["round", "simpleLyrics", "lyrics"].contains(&spec.face.as_str()) && spec.opts["background"].as_str().unwrap_or("blur") == "blur",
-        _ => false,
-    }
+    (crate::wspec::carded(&spec.kind, &spec.face) || spec.face == "dot") && spec.opts["background"].as_str().unwrap_or("blur") == "blur"
 }
-/// its corners (for the blur)
-/// its corners as drawn (for the blur behind it: Roundness and the style on its own corner, or the
-/// blur showed as a frame past a rounder card)
+/// its corners as drawn (for the blur behind it and its shadow: its Rounding, else the look's own,
+/// then Roundness and the style on its corner)
 pub fn radius(spec: &Spec) -> i32 {
-    let base = match spec.kind.as_str() { "user" => spec.opts["radius"].as_f64().unwrap_or(24.0) as f32, "media" => 26f32.min((spec.h as f32).min(120.0) / 2.0), _ => 26.0 };
-    crate::draw::corner_now(base, spec.w as f32, spec.h as f32).round() as i32
+    let base = match spec.kind.as_str() { "user" => 24.0, "media" => 26f32.min((spec.h as f32).min(120.0) / 2.0), _ => 26.0 };
+    let r = crate::faces::plate_r(&spec.opts, base, spec.w as f32, spec.h as f32);
+    crate::draw::corner_now(r, spec.w as f32, spec.h as f32).round() as i32
 }
 
 /// today's screen time as the card shows it: the total, yesterday's, the three apps used most
