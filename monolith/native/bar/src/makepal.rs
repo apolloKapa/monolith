@@ -1,0 +1,440 @@
+//! The colours, made here (what the Quickshell shell's core/Wall.qml, Look.qml, Theme.qml and
+//! AppColours.qml do): the wallpaper's (matugen, into next-palette.json) for a new wallpaper or
+//! dark/light; then the shell's own palette (shell-palette.json: the roles, and the fills it
+//! draws with) from the style, the colour theme picked (themes/<name>.json, or the style's own),
+//! its adjustments and your own colours; then the apps' colours (scripts/app_colours.py), the
+//! fastfetch logo, dark or light for the apps, and the login screen (scripts/login_sync.py).
+//! All on a thread of its own; asked again while it works, it goes again after.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use serde_json::{json, Map, Value};
+
+// ── colours, as Qt's QColor does them ──
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct C { pub r: f64, pub g: f64, pub b: f64, pub a: f64 }
+
+impl C {
+    pub fn parse(s: &str) -> Option<C> {
+        let h = s.trim().strip_prefix('#')?;
+        let v = |i: usize| u8::from_str_radix(h.get(i..i + 2)?, 16).ok().map(|x| x as f64 / 255.0);
+        match h.len() {
+            3 => { let d = |i: usize| u8::from_str_radix(&h[i..i + 1].repeat(2), 16).ok().map(|x| x as f64 / 255.0); Some(C { r: d(0)?, g: d(1)?, b: d(2)?, a: 1.0 }) }
+            6 => Some(C { r: v(0)?, g: v(2)?, b: v(4)?, a: 1.0 }),
+            // (Qt's: #aarrggbb)
+            8 => Some(C { a: v(0)?, r: v(2)?, g: v(4)?, b: v(6)? }),
+            _ => None,
+        }
+    }
+    fn of(v: &Value) -> Option<C> { v.as_str().and_then(C::parse) }
+    pub fn hex(&self) -> String {
+        let h = |v: f64| format!("{:02x}", (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+        format!("#{}{}{}", h(self.r), h(self.g), h(self.b))
+    }
+    /// as Qt writes a colour: #rrggbb, #aarrggbb when it's see-through
+    fn qt_string(&self) -> String {
+        if self.a < 0.999 { format!("#{:02x}{}", (self.a.clamp(0.0, 1.0) * 255.0).round() as u8, &self.hex()[1..]) } else { self.hex() }
+    }
+    fn alpha(self, a: f64) -> C { C { a, ..self } }
+    fn lum(&self) -> f64 { 0.2126 * self.r + 0.7152 * self.g + 0.0722 * self.b }
+    fn mix(self, b: C, t: f64) -> C { C { r: self.r + (b.r - self.r) * t, g: self.g + (b.g - self.g) * t, b: self.b + (b.b - self.b) * t, a: 1.0 } }
+    /// Qt.tint: `t` laid over this by its alpha
+    fn tint(self, t: C) -> C { let k = t.a; C { r: t.r * k + self.r * (1.0 - k), g: t.g * k + self.g * (1.0 - k), b: t.b * k + self.b * (1.0 - k), a: 1.0 } }
+    /// (hue 0..1, or -1 for a grey; saturation; lightness), as QColor's hsl*
+    fn hsl(&self) -> (f64, f64, f64) {
+        let (mx, mn) = (self.r.max(self.g).max(self.b), self.r.min(self.g).min(self.b));
+        let l = (mx + mn) / 2.0;
+        let d = mx - mn;
+        if d < 1e-9 { return (-1.0, 0.0, l); }
+        let s = if l < 0.5 { d / (mx + mn) } else { d / (2.0 - mx - mn) };
+        let h = if mx == self.r { ((self.g - self.b) / d).rem_euclid(6.0) } else if mx == self.g { (self.b - self.r) / d + 2.0 } else { (self.r - self.g) / d + 4.0 };
+        (h / 6.0, s, l)
+    }
+    fn hsla(h: f64, s: f64, l: f64, a: f64) -> C {
+        if s <= 0.0 { return C { r: l, g: l, b: l, a }; }
+        let q = if l < 0.5 { l * (1.0 + s) } else { l + s - l * s };
+        let p = 2.0 * l - q;
+        let f = |t: f64| { let t = t.rem_euclid(1.0); if t < 1.0 / 6.0 { p + (q - p) * 6.0 * t } else if t < 0.5 { q } else if t < 2.0 / 3.0 { p + (q - p) * (2.0 / 3.0 - t) * 6.0 } else { p } };
+        C { r: f(h + 1.0 / 3.0), g: f(h), b: f(h - 1.0 / 3.0), a }
+    }
+    /// a see-through colour as it looks over `under`
+    fn over(self, under: C) -> C { let a = self.a; C { r: self.r * a + under.r * (1.0 - a), g: self.g * a + under.g * (1.0 - a), b: self.b * a + under.b * (1.0 - a), a: 1.0 } }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Adjust { hue: f64, sat: f64, light: f64, con: f64 }
+
+impl Adjust {
+    fn of(v: &Value) -> Adjust { Adjust { hue: v["hue"].as_f64().unwrap_or(0.0), sat: v["saturation"].as_f64().unwrap_or(0.0), light: v["brightness"].as_f64().unwrap_or(0.0), con: v["contrast"].as_f64().unwrap_or(0.0) } }
+    fn any(&self) -> bool { self.hue != 0.0 || self.sat != 0.0 || self.light != 0.0 || self.con != 0.0 }
+}
+
+/// Look.tuneColour
+fn tune_colour(value: &str, a: Adjust) -> String {
+    let Some(c) = C::parse(value) else { return value.to_string() };
+    let mut k = c;
+    if a.hue != 0.0 || a.sat != 0.0 {
+        let (h0, s0, l0) = c.hsl();
+        let grey = h0 < 0.0 || s0 < 0.005;
+        let h = if grey { 0.0 } else { ((h0 + a.hue / 360.0) % 1.0 + 1.0) % 1.0 };
+        let s = if grey { 0.0 } else { (s0 * (1.0 + a.sat / 100.0)).clamp(0.0, 1.0) };
+        k = C::hsla(h, s, l0, 1.0);
+    }
+    let mut ch = [k.r, k.g, k.b];
+    if a.con != 0.0 { let f = 1.0 + a.con / 100.0 * if a.con > 0.0 { 0.8 } else { 0.6 }; for v in &mut ch { *v = (*v - 0.5) * f + 0.5; } }
+    if a.light != 0.0 { let b = a.light / 100.0 * 0.6; for v in &mut ch { *v = if b > 0.0 { *v + (1.0 - *v) * b } else { *v * (1.0 + b) }; } }
+    let h = |v: f64| format!("{:02x}", (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+    format!("#{}{}{}{}", h(ch[0]), h(ch[1]), h(ch[2]), if c.a < 0.999 { h(c.a) } else { String::new() })
+}
+
+fn tune(src: &Map<String, Value>, a: Adjust) -> Map<String, Value> {
+    if !a.any() { return src.clone(); }
+    src.iter().map(|(k, v)| (k.clone(), v.as_str().map_or(v.clone(), |s| Value::String(tune_colour(s, a))))).collect()
+}
+
+/// Look.flip: light for dark and the other way, colourful ones kept readable
+fn flip(src: &Map<String, Value>) -> Map<String, Value> {
+    src.iter().map(|(k, v)| {
+        let Some(c) = C::of(v) else { return (k.clone(), v.clone()) };
+        let (h, s, l0) = c.hsl();
+        let mut l = 1.0 - l0;
+        if s > 0.15 { l = l.clamp(0.3, 0.72); }
+        (k.clone(), Value::String(C::hsla(h.max(0.0), s, l, c.a).qt_string()))
+    }).collect()
+}
+
+/// the shell's folder (styles.js, themes/, scripts/)
+pub fn shell_dir() -> Option<PathBuf> { crate::helper::shell_dir() }
+fn home() -> String { std::env::var("HOME").unwrap_or_default() }
+fn state_dir() -> String { format!("{}/monolith", std::env::var("XDG_STATE_HOME").unwrap_or_else(|_| format!("{}/.local/state", home()))) }
+fn read_json(p: impl AsRef<Path>) -> Value { std::fs::read_to_string(p).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null) }
+
+/// styles.js's list (a JSON array in a JS file)
+pub fn styles(dir: &Path) -> Vec<Value> {
+    let t = std::fs::read_to_string(dir.join("core/styles.js")).unwrap_or_default();
+    // (`var list = [ … ];`: the comments above it have brackets of their own)
+    let Some(start) = t.find("var list") else { return Vec::new() };
+    let (Some(i), Some(j)) = (t[start..].find('[').map(|i| i + start), t.rfind(']')) else { return Vec::new() };
+    serde_json::from_str::<Value>(&t[i..=j]).ok().and_then(|v| v.as_array().cloned()).unwrap_or_default()
+}
+
+/// what the shell's palette is made from, and what came of it
+pub struct Made { pub palette: Value, pub apps_mode: String, pub login: Vec<String>, pub accent: String, pub danger: String, pub corner: i64 }
+
+/// the theme being edited (Settings → Edit colours): its key in theme.overrides / theme.adjust,
+/// its colours as they come, and as they are with the changes (None: the wallpaper's, not editable)
+pub fn editing(v: &Value, dir: &Path) -> Option<(String, Map<String, Value>, Map<String, Value>)> {
+    let theme = &v["theme"];
+    let list = styles(dir);
+    let sid = theme["style"].as_str().unwrap_or("material");
+    let style = list.iter().find(|s| s["id"].as_str() == Some(sid)).cloned().unwrap_or(Value::Null);
+    let style_id = style["id"].as_str().unwrap_or("material").to_string();
+    let picked = theme["palette"].as_str().unwrap_or("");
+    let name = if !picked.is_empty() { picked.to_string() } else if style["colors"].is_object() && style["matugen"].as_bool() != Some(true) { "style".into() } else { "wallpaper".into() };
+    let base: Map<String, Value> = match name.as_str() { "style" => style["colors"].as_object().cloned()?, "wallpaper" => return None, _ => read_json(dir.join(format!("themes/{name}.json")))["colors"].as_object().cloned()? };
+    let key = if name == "style" { format!("style:{style_id}") } else { name };
+    let overrides = theme["overrides"][&key].as_object().cloned().unwrap_or_default();
+    let mut raw = tune(&base, Adjust::of(&theme["adjust"][&key]));
+    for (k, x) in &overrides { raw.insert(k.clone(), x.clone()); }
+    Some((key, base, raw))
+}
+
+/// the shell's palette from the settings (Look + Theme + AppColours.shellPalette)
+pub fn compute(v: &Value, dir: &Path) -> Made {
+    let theme = &v["theme"];
+    let list = styles(dir);
+    let sid = theme["style"].as_str().unwrap_or("material");
+    let style = list.iter().find(|s| s["id"].as_str() == Some(sid)).or_else(|| list.iter().find(|s| s["id"] == "material")).or(list.first()).cloned().unwrap_or(Value::Null);
+    let style_id = style["id"].as_str().unwrap_or("material").to_string();
+    let picked = theme["palette"].as_str().unwrap_or("");
+    let name = if !picked.is_empty() { picked.to_string() } else if style["colors"].is_object() && style["matugen"].as_bool() != Some(true) { "style".into() } else { "wallpaper".into() };
+    let file = if name != "style" && name != "wallpaper" { read_json(dir.join(format!("themes/{name}.json"))) } else { Value::Null };
+    let base: Option<Map<String, Value>> = match name.as_str() { "style" => style["colors"].as_object().cloned(), "wallpaper" => None, _ => file["colors"].as_object().cloned() };
+    let edit_key = if name == "style" { format!("style:{style_id}") } else { name.clone() };
+    let overrides = theme["overrides"][&edit_key].as_object().cloned().unwrap_or_default();
+    let adjust = Adjust::of(&theme["adjust"][&edit_key]);
+    let raw: Option<Map<String, Value>> = base.as_ref().map(|b| { let mut m = tune(b, adjust); for (k, x) in &overrides { m.insert(k.clone(), x.clone()); } m });
+    let lum_base = |m: &Map<String, Value>| C::of(m.get("base").unwrap_or(&Value::Null)).unwrap_or(C { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }).lum();
+    let native_mode = raw.as_ref().map(|m| if lum_base(m) < 0.5 { "dark" } else { "light" }).unwrap_or("");
+    let flipped = raw.is_some() && theme["paletteFlip"].as_str() == Some(name.as_str());
+    let colors: Option<Map<String, Value>> = raw.as_ref().map(|m| if flipped { flip(m) } else { m.clone() });
+    let from_file = name != "style" && name != "wallpaper";
+    let file_apps = file["apps"].as_object().map(|m| tune(m, adjust));
+    let app_colors = if from_file && !flipped { file_apps } else { None };
+    let mode_setting = theme["mode"].as_str().unwrap_or("dark").to_string();
+    let apps_mode = match &colors {
+        None => mode_setting.clone(),
+        Some(c) => {
+            let fm = file["appsMode"].as_str().unwrap_or("");
+            if from_file && !flipped && (fm == "dark" || fm == "light") { fm.to_string() } else if lum_base(c) < 0.5 { "dark".into() } else { "light".into() }
+        }
+    };
+    let _ = native_mode;
+    // Theme: the wallpaper's roles (next-palette.json) unless a palette is picked
+    let roles = read_json(format!("{}/next-palette.json", state_dir()))["colors"].as_object().cloned().unwrap_or_default();
+    let pal = read_json(format!("{}/qs_matugen_colors.json", state_dir())).as_object().cloned().unwrap_or_default();
+    let c = |n: &str, f: C| -> C { let src = colors.as_ref().unwrap_or(&pal); src.get(n).and_then(C::of).unwrap_or(f) };
+    let m = |n: &str, f: C| -> C {
+        if colors.is_some() { return f; }
+        let Some(r) = roles.get(n) else { return f };
+        let pick = if r[&mode_setting].is_object() { &r[&mode_setting] } else { &r["default"] };
+        C::of(&pick["color"]).unwrap_or(f)
+    };
+    let hx = |s: &str| C::parse(s).unwrap();
+    let base_c = c("base", hx("#111318"));
+    let s0 = c("surface0", hx("#1d2026"));
+    let s1 = c("surface1", hx("#272a31"));
+    let s2 = c("surface2", hx("#32363e"));
+    let oled = style["oled"].as_bool() == Some(true);
+    let liquid = style["liquid"].as_bool() == Some(true);
+    let transparent = liquid || theme["transparency"].as_bool() != Some(false);
+    let panel_opacity = if transparent { theme["panelOpacity"].as_f64().unwrap_or(1.0) } else { 1.0 };
+    let see = (if liquid { 0.08 } else if style["opaque"].as_bool() == Some(false) { 0.74 } else { 1.0 }) * panel_opacity;
+    let named = colors.is_some();
+    let card = (if oled { hx("#000000") } else { m("surface_container_low", base_c.mix(s0, 0.55)) }).alpha(see);
+    let container = (if oled { hx("#0d0d0d") } else { m("surface_container", if named { c("mantle", s0) } else { s0 }) }).alpha(if liquid { 0.14 } else { 1.0 });
+    let container_high = (if oled { hx("#171717") } else { m("surface_container_high", if named { s0 } else { s1 }) }).alpha(if liquid { 0.2 } else { 1.0 });
+    let control = (if oled { hx("#242424") } else { m("surface_container_highest", if named { s1 } else { s2 }) }).alpha(if liquid { 0.28 } else { 1.0 });
+    let frame = (if oled { hx("#000000") } else { m("surface", base_c.mix(s0, 0.35)) }).alpha(see);
+    let dark = card.lum() < 0.5;
+    let hairline = m("outline_variant", if dark { hx("#ffffff") } else { hx("#000000") }).alpha(if roles.contains_key("outline_variant") { 0.55 } else { 0.08 });
+    let text = m("on_surface", c("text", hx("#e3e2e9")));
+    let subtext = m("on_surface_variant", c("subtext0", hx("#a9aab4")));
+    let accent = m("primary", c("mauve", hx("#b6c4ff")));
+    let on_accent = m("on_primary", if accent.lum() > 0.5 { accent.mix(hx("#000000"), 0.78) } else { hx("#ffffff") });
+    let accent_container = m("primary_container", s1.mix(accent, 0.35));
+    let on_accent_container = m("on_primary_container", text);
+    let selected = m("secondary_container", s1.mix(accent, 0.22));
+    let danger = m("error", c("red", hx("#ffb4ab")));
+    let fills = json!({ "frame": frame.hex(), "card": card.hex(), "container": container.hex(), "containerHigh": container_high.hex(),
+        "control": control.hex(), "selected": selected.hex(), "accentContainer": accent_container.hex(), "see": see,
+        // (thin lines: the shell's quirk kept, white or black at 0.55 when a style's or a theme's colours are in use)
+        "hairline": hairline.hex(), "hairlineAlpha": hairline.a });
+    // AppColours: the roles
+    let palette = if colors.is_none() && !roles.is_empty() {
+        json!({ "colors": roles, "shell": fills })
+    } else {
+        let out: Vec<(&str, C)> = if let Some(p) = &app_colors { roles_from(p) } else {
+            let teal = c("teal", C { r: -1.0, g: 0.0, b: 0.0, a: 1.0 });
+            let stock = teal.r < 0.0 || teal.hex() == "#94e2d5";
+            let catppuccin = picked.to_lowercase().contains("catppuccin");
+            let tertiary = if stock && !catppuccin { accent.tint(C { r: 1.0, g: 1.0, b: 1.0, a: if dark { 0.45 } else { 0.25 } }) } else { teal };
+            let crust = c("crust", hx("#000000"));
+            vec![
+                ("primary", accent), ("on_primary", on_accent), ("primary_container", accent_container), ("on_primary_container", on_accent_container),
+                ("secondary", c("blue", accent)), ("on_secondary", crust), ("secondary_container", selected), ("on_secondary_container", text),
+                ("tertiary", tertiary), ("on_tertiary", crust), ("tertiary_container", control), ("on_tertiary_container", text),
+                ("error", danger), ("on_error", crust),
+                ("background", c("base", card)), ("on_background", text), ("surface", c("base", card)), ("on_surface", text),
+                ("surface_variant", c("surface1", control)), ("on_surface_variant", subtext),
+                ("surface_container_lowest", c("crust", card)), ("surface_container_low", c("mantle", card)), ("surface_container", container),
+                ("surface_container_high", container_high), ("surface_container_highest", control),
+                ("outline", c("overlay0", subtext)), ("outline_variant", c("surface2", control)),
+                ("inverse_surface", text), ("inverse_on_surface", c("base", card)), ("inverse_primary", accent_container),
+                ("shadow", hx("#000000")), ("scrim", hx("#000000")), ("source_color", accent),
+            ]
+        };
+        let mut cs = Map::new();
+        for (k, col) in out { let x = json!({ "color": col.hex() }); cs.insert(k.into(), json!({ "default": x, "dark": x, "light": x })); }
+        json!({ "mode": apps_mode, "colors": cs, "shell": fills })
+    };
+    // LoginSync's colours (the login screen)
+    let opaque = frame.alpha(1.0);
+    let login = vec![
+        format!("primary={}", accent.hex()), format!("onPrimary={}", on_accent.hex()),
+        format!("surface={}", opaque.hex()), format!("onSurface={}", text.hex()), format!("onSurfaceVariant={}", subtext.hex()),
+        format!("container={}", container_high.over(opaque).hex()), format!("error={}", danger.hex()), format!("outline={}", hairline.over(opaque).hex()),
+        format!("accent2={}", accent_container.over(opaque).hex()), format!("accent3={}", selected.over(opaque).hex()),
+        format!("look={}", v["login"]["background"].as_str().unwrap_or("wallpaper")), format!("animated={}", v["login"]["animated"].as_bool() != Some(false)),
+    ];
+    // (Theme.corner(400, 6): Alt+Tab's corners)
+    let old_radius = read_json(format!("{}/.config/monolith/settings.json", home()))["theme"]["borderRadius"].as_f64().unwrap_or(12.0);
+    let radius_setting = theme["radius"].as_f64().unwrap_or(old_radius);
+    let square = style["square"].as_bool() == Some(true) || radius_setting <= 0.0;
+    let radius = if square { 0.0 } else { (radius_setting * style["radiusScale"].as_f64().unwrap_or(1.0)).max(0.0) };
+    let corner = if square { 0 } else { (radius + 6.0).min(200.0).max(0.0).round() as i64 };
+    Made { accent: accent.hex(), danger: danger.hex(), corner, palette, apps_mode, login: { let mut l = login; l.insert(0, if dark { "dark".into() } else { "light".into() }); l } }
+}
+
+/// a colour theme picked (a file's or the style's own): its name and whether it's dark or light of
+/// its own (Look.paletteName, Look.nativeMode); None with the wallpaper's colours
+pub fn palette_mode(v: &Value) -> Option<(String, String)> {
+    let dir = shell_dir()?;
+    let theme = &v["theme"];
+    let list = styles(&dir);
+    let sid = theme["style"].as_str().unwrap_or("material");
+    let style = list.iter().find(|s| s["id"].as_str() == Some(sid)).or_else(|| list.iter().find(|s| s["id"] == "material")).cloned().unwrap_or(Value::Null);
+    let picked = theme["palette"].as_str().unwrap_or("");
+    let name = if !picked.is_empty() { picked.to_string() } else if style["colors"].is_object() && style["matugen"].as_bool() != Some(true) { "style".into() } else { return None };
+    let base = if name == "style" { style["colors"].clone() } else { read_json(dir.join(format!("themes/{name}.json")))["colors"].clone() };
+    let lum = C::of(&base["base"]).map(|c| c.lum())?;
+    Some((name, if lum < 0.5 { "dark".into() } else { "light".into() }))
+}
+
+/// AppColours.rolesFrom: a colour theme's own colours for the apps
+fn roles_from(p: &Map<String, Value>) -> Vec<(&'static str, C)> {
+    let q = |n: &str, f: C| p.get(n).and_then(C::of).unwrap_or(f);
+    let hx = |s: &str| C::parse(s).unwrap();
+    let base = q("base", hx("#f2f1f7"));
+    let s0 = q("surface0", base);
+    let s1 = q("surface1", s0);
+    let text = q("text", hx("#1c1d30"));
+    let accent = q("mauve", hx("#5558d4"));
+    let on_accent = if accent.lum() > 0.5 { accent.mix(hx("#000000"), 0.78) } else { hx("#ffffff") };
+    let crust = q("crust", hx("#000000"));
+    vec![
+        ("primary", accent), ("on_primary", on_accent), ("primary_container", s1.mix(accent, 0.35)), ("on_primary_container", text),
+        ("secondary", q("blue", accent)), ("on_secondary", crust), ("secondary_container", s1.mix(accent, 0.22)), ("on_secondary_container", text),
+        ("tertiary", q("teal", accent)), ("on_tertiary", crust), ("tertiary_container", s1), ("on_tertiary_container", text),
+        ("error", q("red", hx("#ba1a1a"))), ("on_error", crust),
+        ("background", base), ("on_background", text), ("surface", base), ("on_surface", text),
+        ("surface_variant", s1), ("on_surface_variant", q("subtext0", text)),
+        ("surface_container_lowest", q("crust", base)), ("surface_container_low", q("mantle", base)), ("surface_container", q("mantle", base)),
+        ("surface_container_high", s0), ("surface_container_highest", s1),
+        ("outline", q("overlay0", text)), ("outline_variant", q("surface2", s1)),
+        ("inverse_surface", text), ("inverse_on_surface", base), ("inverse_primary", s1.mix(accent, 0.35)),
+        ("shadow", hx("#000000")), ("scrim", hx("#000000")), ("source_color", accent),
+    ]
+}
+
+/// the wallpaper's colours (matugen; a video's first frame), into next-palette.json
+fn matugen(path: &str, mode: &str) -> bool { matugen_to(path, mode, &format!("{}/next-palette.json", state_dir())) }
+
+/// the wallpaper's colours kept for each picture and dark or light (made once: matugen takes about
+/// a second on a big picture, so switching dark and light, or back to a wallpaper, waited for it)
+fn kept(path: &str, mode: &str) -> String {
+    let m = std::fs::metadata(path).ok();
+    let stamp = m.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+    let key = format!("{:x}", md5::compute(format!("{path}|{stamp}|{}", m.map_or(0, |m| m.len()))));
+    format!("{}/matugen/{key}-{mode}.json", state_dir())
+}
+fn matugen_kept(path: &str, mode: &str) -> bool {
+    let (k, out) = (kept(path, mode), format!("{}/next-palette.json", state_dir()));
+    if std::fs::metadata(&k).is_ok_and(|m| m.len() > 0) {
+        let tmp = format!("{out}.kept");
+        if std::fs::copy(&k, &tmp).is_ok() && std::fs::rename(&tmp, &out).is_ok() { return true; }
+    }
+    let ok = matugen(path, mode);
+    if ok { let _ = std::fs::create_dir_all(format!("{}/matugen", state_dir())); let _ = std::fs::copy(&out, &k); }
+    ok
+}
+/// the other of dark and light made ahead, in the background, so a switch to it is at once
+fn warm(path: String, mode: String) {
+    std::thread::spawn(move || {
+        let k = kept(&path, &mode);
+        if std::fs::metadata(&k).is_ok_and(|m| m.len() > 0) { return; }
+        let _ = std::fs::create_dir_all(format!("{}/matugen", state_dir()));
+        let _ = matugen_to(&path, &mode, &k);
+    });
+}
+
+fn matugen_to(path: &str, mode: &str, out: &str) -> bool {
+    let out = out.to_string();
+    Command::new("sh").args(["-c",
+        "mkdir -p \"$(dirname \"$2\")\"; src=\"$1\"; \
+         case \"$src\" in *.mp4|*.webm|*.mkv|*.mov|*.MP4|*.WEBM) ffmpeg -loglevel error -y -i \"$src\" -frames:v 1 \"$2.frame.png\" && src=\"$2.frame.png\";; esac; \
+         matugen image \"$src\" --dry-run -j hex -m \"$3\" --source-color-index 0 > \"$2.tmp\" && mv \"$2.tmp\" \"$2\"",
+        "_", path, &out, mode]).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+}
+
+#[derive(Default)]
+struct Last { wall: String, written: String, apps_mode: String, login: String, targets: String, first: bool }
+
+/// the colours kept up to date (`request` when a setting changed; cheap when nothing did)
+pub struct MakePal { busy: Arc<AtomicBool>, again: Arc<AtomicBool>, last: Arc<Mutex<Last>>, wake: Arc<Mutex<Option<calloop::ping::Ping>>> }
+
+impl MakePal {
+    pub fn new() -> MakePal { MakePal { busy: Arc::new(AtomicBool::new(false)), again: Arc::new(AtomicBool::new(false)), last: Arc::new(Mutex::new(Last { first: true, ..Default::default() })), wake: Arc::new(Mutex::new(None)) } }
+    /// told the moment new colours are written (the shell takes them at once, not on its next look)
+    pub fn set_wake(&self, p: calloop::ping::Ping) { *self.wake.lock().unwrap_or_else(|e| e.into_inner()) = Some(p); }
+
+    /// dark or light told to the apps again on the next run (Apps follow dark or light switched on)
+    pub fn reapply_apps(&self) { self.last.lock().unwrap_or_else(|e| e.into_inner()).apps_mode.clear(); self.request(); }
+
+    pub fn request(&self) {
+        if self.busy.swap(true, Ordering::SeqCst) { self.again.store(true, Ordering::SeqCst); return; }
+        let (busy, again, last, wake) = (self.busy.clone(), self.again.clone(), self.last.clone(), self.wake.clone());
+        std::thread::spawn(move || loop {
+            again.store(false, Ordering::SeqCst);
+            let w = wake.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            run(&last, w.as_ref());
+            if again.load(Ordering::SeqCst) { continue; }
+            busy.store(false, Ordering::SeqCst);
+            // (asked just as it let go: on again, unless that ask started a run of its own)
+            if !again.load(Ordering::SeqCst) || busy.swap(true, Ordering::SeqCst) { break; }
+        });
+    }
+}
+
+fn run(last: &Mutex<Last>, wake: Option<&calloop::ping::Ping>) {
+    let Some(dir) = shell_dir() else { return };
+    let v = read_json(format!("{}/.config/monolith/next.json", home()));
+    if !v.is_object() { return; }
+    let mut l = last.lock().unwrap_or_else(|e| e.into_inner());
+    let path = v["wallpaper"]["path"].as_str().unwrap_or("").to_string();
+    let mode = v["theme"]["mode"].as_str().unwrap_or("dark").to_string();
+    // the wallpaper's colours: a new picture or dark/light (at the start, only if there are none)
+    let key = format!("{path}|{mode}");
+    let pal_file = format!("{}/next-palette.json", state_dir());
+    if l.first {
+        l.first = false;
+        l.wall = key.clone();
+        let empty = std::fs::metadata(&pal_file).map(|m| m.len() == 0).unwrap_or(true);
+        if empty && !path.is_empty() { matugen_kept(&path, &mode); }
+    } else if key != l.wall && !path.is_empty() {
+        l.wall = key.clone();
+        matugen_kept(&path, &mode);
+    }
+    if !path.is_empty() { warm(path.clone(), if mode == "light" { "dark".into() } else { "light".into() }); }
+    let made = compute(&v, &dir);
+    let text = serde_json::to_string_pretty(&made.palette).unwrap_or_default() + "\n";
+    let file = format!("{}/shell-palette.json", state_dir());
+    let on_disk = read_json(&file);
+    let targets: Vec<&str> = ["kitty", "gtk", "qt"].into_iter().filter(|t| v["apps"][*t].as_bool() == Some(true)).collect();
+    let tkey = targets.join(",");
+    let scripts = dir.join("scripts");
+    // (written when it means something else: what's in the file now is compared, not its text)
+    if on_disk != made.palette {
+        let _ = std::fs::create_dir_all(state_dir());
+        let tmp = format!("{file}.native-{}", std::process::id());
+        if std::fs::write(&tmp, &text).is_ok() { let _ = std::fs::rename(&tmp, &file); }
+        l.written.clear();
+        if let Some(p) = wake { p.ping(); }
+    }
+    if l.written != text || l.targets != tkey {
+        l.written = text.clone();
+        l.targets = tkey;
+        if !targets.is_empty() { let _ = Command::new("python3").arg(scripts.join("app_colours.py")).arg("apply").args(&targets).stdout(Stdio::null()).stderr(Stdio::null()).status(); }
+        // (waited for on a thread: started and never asked after, it stayed as a dead process's entry)
+        if let Ok(mut c) = Command::new("python3").arg(scripts.join("fastfetch.py")).arg("render").stdout(Stdio::null()).stderr(Stdio::null()).spawn() { std::thread::spawn(move || { let _ = c.wait(); }); }
+    }
+    crate::niriconf::sync(&v, &made.accent, &made.danger, made.corner, &scripts);
+    // other apps dark or light with the shell (Appearance → Apps follow dark or light)
+    if l.apps_mode != made.apps_mode {
+        l.apps_mode = made.apps_mode.clone();
+        if v["theme"]["appsFollow"].as_bool() != Some(false) {
+            let mut c = Command::new("python3");
+            c.arg(scripts.join("app_colours.py")).arg("mode").arg(if made.apps_mode == "light" { "light" } else { "dark" });
+            if v["apps"]["qt"].as_bool() == Some(true) { c.arg("--palette-qt"); }
+            if let Ok(mut c) = c.stdout(Stdio::null()).stderr(Stdio::null()).spawn() { std::thread::spawn(move || { let _ = c.wait(); }); }
+        }
+    }
+    // the login screen follows (LoginSync): the wallpaper's still, your picture, the font, the colours
+    let still = if [".mp4", ".webm", ".mkv", ".mov"].iter().any(|e| path.to_lowercase().ends_with(e)) {
+        format!("{}/.cache/monolith/live-thumbs/{:x}.jpg", home(), md5::compute(path.as_bytes()))
+    } else { path.clone() };
+    // (the picture the shell itself shows: avatar_path; none: the login screen drops its copy)
+    let avatar = crate::avatar_path().unwrap_or_default();
+    let font = v["theme"]["font"].as_str().filter(|s| !s.is_empty()).unwrap_or("Google Sans").to_string();
+    let login_key = format!("{still}|{avatar}|{font}|{}", made.login.join("|"));
+    if l.login != login_key {
+        l.login = login_key;
+        let mut args = vec![still, avatar, font];
+        args.extend(made.login.iter().cloned());
+        if let Ok(mut c) = Command::new("python3").arg(scripts.join("login_sync.py")).args(&args).stdout(Stdio::null()).stderr(Stdio::null()).spawn() { std::thread::spawn(move || { let _ = c.wait(); }); }
+    }
+}

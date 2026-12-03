@@ -1,0 +1,30 @@
+// Input: keyboard layouts, mouse, focus
+// Part of Monolith's niri setup (included from ../config.kdl).
+
+// ===================== Input =====================
+// Keyboard layout, touchpad/mouse behavior, and focus-follows-mouse.
+input {
+    // hovering focuses only windows that are fully on screen; one peeking in from the edge
+    // stays put until clicked (focusing it would slide it into view and push the others off)
+    focus-follows-mouse max-scroll-amount="0%"
+    keyboard {
+        xkb {
+            // the installer puts this PC's own layout here (localectl)
+            layout "us"
+            options "grp:alt_shift_toggle"
+        }
+        numlock
+    }
+
+    mouse {
+        accel-profile "flat"
+        accel-speed 0.0
+    }
+}   
+
+// ===================== Cursor =====================
+// Active cursor theme and size (used across all apps that respect XCURSOR settings).
+cursor {
+    xcursor-theme "breeze_cursors"
+    xcursor-size 22
+}

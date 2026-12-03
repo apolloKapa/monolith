@@ -1,0 +1,460 @@
+//! The Network page (hub/NetworkPage.qml): Wi-Fi (on or off, the network you're on, the ones
+//! nearby; a password asked for in place; forget, disconnect), Ethernet, Bluetooth (on or off, your
+//! devices: connect, disconnect, pair, forget; looking for new ones). Read with nmcli and
+//! bluetoothctl every 5 s while it's open; connecting on a thread, its failure in the shell's words.
+
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use calloop::channel::Sender;
+use tiny_skia::{Color, PixmapMut};
+
+use crate::cc::{edged, glyph, glyph_f, toggle};
+use crate::draw::Painter;
+
+pub const W: u32 = (680.0 + 2.0 * 11.0) as u32 + 1;
+
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Net { pub ssid: String, pub strength: u32, pub secure: bool, pub security: String, pub active: bool, pub saved: bool }
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Dev { pub name: String, pub kind: String, pub state: String, pub conn: String }
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Bt { pub addr: String, pub name: String, pub paired: bool, pub connected: bool, pub icon: String, pub battery: Option<u32> }
+
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Data {
+    pub devices: Vec<Dev>,
+    pub wifi_on: bool,
+    pub ips: Vec<(String, String)>,
+    pub nets: Vec<Net>,
+    pub listed: bool,
+    pub bt_adapter: bool,
+    pub bt_on: bool,
+    pub bt: Vec<Bt>,
+}
+
+impl Data {
+    pub fn wifi_dev(&self) -> Option<&Dev> { self.devices.iter().find(|d| d.kind == "wifi") }
+    pub fn ip(&self, dev: &str) -> String { self.ips.iter().find(|(d, _)| d == dev).map(|(_, i)| i.clone()).unwrap_or_default() }
+    pub fn active(&self) -> Option<&Net> { self.nets.iter().find(|n| n.active) }
+}
+
+fn out(cmd: &str, args: &[&str]) -> String {
+    Command::new(cmd).args(args).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default()
+}
+
+/// nmcli's terse fields ("a:b\:c" → ["a", "b:c"])
+fn fields(line: &str) -> Vec<String> {
+    let mut v = vec![String::new()];
+    let mut it = line.chars();
+    while let Some(c) = it.next() {
+        match c { '\\' => { if let Some(n) = it.next() { v.last_mut().unwrap().push(n); } } ':' => v.push(String::new()), _ => v.last_mut().unwrap().push(c) }
+    }
+    v
+}
+
+pub fn read() -> Data {
+    let mut d = Data::default();
+    d.devices = out("nmcli", &["-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "dev"]).lines().filter(|l| !l.is_empty()).map(|l| {
+        let p = fields(l);
+        let g = |i: usize| p.get(i).cloned().unwrap_or_default();
+        Dev { name: g(0), kind: g(1), state: g(2), conn: g(3) }
+    }).collect();
+    d.wifi_on = out("nmcli", &["-t", "radio", "wifi"]).trim() == "enabled";
+    let mut dev = String::new();
+    for l in out("nmcli", &["-t", "-f", "GENERAL.DEVICE,IP4.ADDRESS", "dev", "show"]).lines() {
+        let p = fields(l);
+        if p[0] == "GENERAL.DEVICE" { dev = p.get(1).cloned().unwrap_or_default(); }
+        else if p[0].starts_with("IP4.ADDRESS") && !dev.is_empty() && !d.ips.iter().any(|(x, _)| *x == dev) {
+            d.ips.push((dev.clone(), p.get(1).cloned().unwrap_or_default().split('/').next().unwrap_or("").to_string()));
+        }
+    }
+    if d.wifi_dev().is_some() && d.wifi_on {
+        let saved: Vec<String> = out("nmcli", &["-t", "-f", "NAME,TYPE", "connection"]).lines().filter_map(|l| { let p = fields(l); (p.get(1).map(String::as_str) == Some("802-11-wireless")).then(|| p[0].clone()) }).collect();
+        let mut nets: Vec<Net> = out("nmcli", &["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "dev", "wifi", "list", "--rescan", "auto"]).lines().filter(|l| !l.is_empty()).map(|l| {
+            let p = fields(l);
+            let g = |i: usize| p.get(i).cloned().unwrap_or_default();
+            let sec = g(3).trim().to_string();
+            Net { active: g(0) == "*", ssid: g(1), strength: g(2).parse().unwrap_or(0), secure: !sec.is_empty() && sec != "--", security: if sec == "--" { String::new() } else { sec }, saved: saved.contains(&g(1)) }
+        }).collect();
+        nets.sort_by(|a, b| b.active.cmp(&a.active).then(b.saved.cmp(&a.saved)).then(b.strength.cmp(&a.strength)));
+        let mut seen = std::collections::HashSet::new();
+        nets.retain(|n| !n.ssid.is_empty() && seen.insert(n.ssid.clone()));
+        d.nets = nets;
+        d.listed = true;
+    }
+    // Bluetooth (an adapter at all, then bluetoothctl, given up on after a second)
+    d.bt_adapter = std::fs::read_dir("/sys/class/bluetooth").map(|mut r| r.next().is_some()).unwrap_or(false);
+    if d.bt_adapter {
+        let run = |args: &[&str]| -> String {
+            let Ok(mut c) = Command::new("bluetoothctl").args(args).stdout(std::process::Stdio::piped()).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() else { return String::new() };
+            let t = std::time::Instant::now();
+            loop {
+                match c.try_wait() {
+                    Ok(Some(_)) => { let mut s = String::new(); use std::io::Read; let _ = c.stdout.take().map(|mut o| o.read_to_string(&mut s)); return s; }
+                    Ok(None) if t.elapsed() < Duration::from_secs(1) => std::thread::sleep(Duration::from_millis(20)),
+                    _ => { let _ = c.kill(); let _ = c.wait(); return String::new(); }
+                }
+            }
+        };
+        d.bt_on = run(&["show"]).contains("Powered: yes");
+        if d.bt_on {
+            for l in run(&["devices"]).lines() {
+                let mut it = l.splitn(3, ' ');
+                if it.next() != Some("Device") { continue; }
+                let (Some(addr), name) = (it.next(), it.next().unwrap_or("")) else { continue };
+                let info = run(&["info", addr]);
+                let has = |k: &str| info.lines().any(|x| x.trim() == k);
+                let icon = info.lines().find_map(|x| x.trim().strip_prefix("Icon: ")).unwrap_or("").to_string();
+                let battery = info.lines().find_map(|x| x.trim().strip_prefix("Battery Percentage: ")).and_then(|b| b.split('(').nth(1)?.trim_end_matches(')').parse().ok());
+                d.bt.push(Bt { addr: addr.into(), name: name.into(), paired: has("Paired: yes"), connected: has("Connected: yes"), icon, battery });
+            }
+            d.bt.sort_by(|a, b| b.connected.cmp(&a.connected).then(b.paired.cmp(&a.paired)));
+        }
+    }
+    d
+}
+
+/// read now and every 5 s while `open`
+pub fn watch(tx: Sender<Data>, open: Arc<AtomicBool>) {
+    std::thread::spawn(move || {
+        while open.load(Ordering::Relaxed) {
+            if tx.send(read()).is_err() { return; }
+            for _ in 0..50 { if !open.load(Ordering::Relaxed) { return; } std::thread::sleep(Duration::from_millis(100)); }
+        }
+    });
+}
+
+/// the page's state besides its data: the tab, the row opened (asking a password, or its details),
+/// what's typed, a connection under way, what went wrong
+#[derive(Clone, Default)]
+pub struct State { pub tab: usize, pub open: Option<String>, pub asking: bool, pub pw: String, pub reveal: bool, pub busy: Option<String>, pub error: Option<(String, String)>, pub scanning: bool, pub discovering: bool }
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Hit { Tab(usize), Switch, Rescan, Row(String), Expand(String), Eye, Connect(String), Forget(String), Disconnect, Wired(String, bool), BtRow(String), BtSwitch, Discover, TurnOn }
+
+/// connecting (on a thread): nmcli's code and what it said
+pub fn connect(ssid: &str, pw: &str) -> (i32, String) {
+    let o = if pw.is_empty() { Command::new("nmcli").args(["-w", "45", "dev", "wifi", "connect", ssid]).output() }
+        else { Command::new("sh").args(["-c", "if [ \"$(nmcli -g connection.type connection show id \"$1\" 2>/dev/null)\" = 802-11-wireless ]; then nmcli connection delete id \"$1\" >/dev/null 2>&1; fi; exec nmcli -w 45 dev wifi connect \"$1\" password \"$2\"", "sh", ssid, pw]).output() };
+    match o { Ok(o) => (o.status.code().unwrap_or(1), String::from_utf8_lossy(&o.stderr).to_string()), Err(e) => (1, e.to_string()) }
+}
+
+/// what went wrong, as the shell says it; whether to ask for the password again
+pub fn trouble(said: &str, secure: bool, had_pw: bool, was_saved: bool) -> (String, bool) {
+    let l = said.to_lowercase();
+    let secrets = ["secrets were required", "no secrets", "psk", "password", "key-mgmt", "wireless-security"].iter().any(|k| l.contains(k));
+    let timeout = l.contains("timeout");
+    if secure && (secrets || (timeout && had_pw)) {
+        return (if had_pw { "That password didn't work. Check it and try again." } else if was_saved { "The saved password no longer works. Enter the new one." } else { "This network needs a password." }.into(), true);
+    }
+    if l.contains("no network with ssid") || l.contains("could not be found") { return ("This network is out of range now.".into(), false); }
+    if timeout { return ("It took too long to connect. Try again closer to the router.".into(), false); }
+    let last = said.lines().filter(|x| !x.trim().is_empty()).last().unwrap_or("").to_string();
+    let last = last.trim_start_matches("Error: ").trim_start_matches("Connection activation failed: ").to_string();
+    (if last.is_empty() { "Couldn't connect.".into() } else { last }, false)
+}
+
+fn alpha(col: Color, a: f32) -> Color { let mut x = col; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
+fn word(s: u32) -> &'static str { if s > 70 { "Strong signal" } else if s > 40 { "Good signal" } else { "Weak signal" } }
+fn bars(s: u32) -> &'static str { if s > 75 { "signal_wifi_4_bar" } else if s > 50 { "network_wifi_3_bar" } else if s > 25 { "network_wifi_2_bar" } else { "network_wifi_1_bar" } }
+fn state_word(s: &str) -> String {
+    match s { "connected" => "Connected".into(), "unavailable" => "Cable unplugged".into(), "disconnected" => "Not connected".into(),
+        _ => { let mut c = s.chars(); c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default() } }
+}
+
+/// a squircle with an icon (ui/Bubble)
+fn bubble(p: &mut Painter, pm: &mut PixmapMut, x: f32, y: f32, size: f32, ic: &str, on: bool, s: f32) {
+    let accent = p.colors.accent;
+    let control = p.colors.m("surface_container_highest", (42, 42, 42), 1.0);
+    Painter::pill(pm, x * s, y * s, size * s, size * s, (size / 2.0).min(14.0) * s, if on { accent } else { control });
+    glyph_f(p, pm, ic, x + size / 2.0, y + size / 2.0, (size * 0.56).round(), if on { p.colors.m("on_primary", (0, 0, 0), 1.0) } else { p.colors.text }, s, on);
+}
+
+fn cut(p: &mut Painter, t: &str, px: f32, k: u8, room: f32) -> String {
+    let mut x = t.to_string();
+    if p.width_k(&x, px, k) <= room { return x; }
+    while p.width_k(&format!("{x}…"), px, k) > room && x.chars().count() > 1 { x.pop(); }
+    format!("{x}…")
+}
+
+/// the page's content height for these (logical, before the 600 cap)
+pub fn height(p: &mut Painter, d: &Data, st: &State, pw: f32) -> f32 {
+    let mut out = Vec::new();
+    let mut tmp = tiny_skia::Pixmap::new(1, 1).unwrap();
+    draw(p, &mut tmp.as_mut(), 0.0, 1.0, pw, d, st, None, &mut out, false, st.tab as f32)
+}
+
+/// the page drawn from `top` (logical); returns how tall it came out
+#[allow(clippy::too_many_arguments)]
+/// `tab_pos`: where the tabs' highlight is now, in tabs (it glides to the one picked)
+#[allow(clippy::too_many_arguments)]
+pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, d: &Data, st: &State, hover: Option<&Hit>, hits: &mut Vec<(f32, f32, f32, f32, Hit)>, paint: bool, tab_pos: f32) -> f32 {
+    let text = p.colors.text;
+    let accent = p.colors.accent;
+    let sub = p.colors.m("on_surface_variant", (160, 160, 160), 1.0);
+    let selected = p.colors.m("secondary_container", (79, 79, 79), 1.0);
+    let container = p.colors.m("surface_container", (5, 5, 5), 1.0);
+    let high = p.colors.m("surface_container_high", (26, 26, 26), 1.0);
+    let control = p.colors.m("surface_container_highest", (42, 42, 42), 1.0);
+    let danger = p.colors.m("error", (255, 180, 171), 1.0);
+    let on_accent = p.colors.m("on_primary", (0, 0, 0), 1.0);
+    let edge = { let (ow, oc) = crate::draw::outline(text, accent); if ow > 0.0 { oc } else { tiny_skia::Color::TRANSPARENT } };
+    let x0 = 11.0;
+    let mut y = top;
+    let gap = 8.0;
+    // the tabs
+    if paint {
+        Painter::pill(pm, x0 * s, y * s, pw * s, 44.0 * s, 10.0 * s, container);
+        let seg = (pw - 8.0) / 3.0;
+        Painter::pill(pm, (x0 + 4.0 + seg * tab_pos) * s, (y + 4.0) * s, seg * s, 36.0 * s, 10.0 * s, selected);
+        for (i, (ic, label)) in [("wifi", "Wi-Fi"), ("lan", "Ethernet"), ("bluetooth", "Bluetooth")].iter().enumerate() {
+            let on = i == st.tab;
+            let lw = p.width_k(label, 13.0 * s, if on { 5 } else { 0 }) / s;
+            let cx = x0 + 4.0 + seg * i as f32 + (seg - (18.0 + 6.0 + lw)) / 2.0;
+            glyph_f(p, pm, ic, cx + 9.0, y + 22.0, 18.0, text, s, on);
+            p.text_k(pm, label, (cx + 24.0) * s, (y + 22.0) * s, 13.0 * s, text, if on { 5 } else { 0 });
+            hits.push((x0 + 4.0 + seg * i as f32, y + 4.0, seg, 36.0, Hit::Tab(i)));
+        }
+    }
+    y += 44.0;
+    // a hero: the state at a glance, with a switch
+    let hero = |p: &mut Painter, pm: &mut PixmapMut, y: &mut f32, ic: &str, title: &str, sub_t: &str, on: bool, lit: bool, switchable: bool, hit: Hit, hits: &mut Vec<(f32, f32, f32, f32, Hit)>| {
+        *y += gap;
+        if paint {
+            edged(pm, x0, *y, pw, 84.0, 16.0, s, if lit { selected } else { container }, edge);
+            bubble(p, pm, x0 + 16.0, *y + 16.0, 52.0, ic, lit, s);
+            let room = (pw - 16.0 - 52.0 - 14.0 - 14.0 - if switchable { 52.0 + 18.0 } else { 0.0 }) * s;
+            let t = cut(p, title, 16.0 * s, 5, room);
+            let has_sub = !sub_t.is_empty();
+            p.text_k(pm, &t, (x0 + 82.0) * s, (*y + if has_sub { 32.0 } else { 42.0 }) * s, 16.0 * s, text, 5);
+            if has_sub { let st2 = cut(p, sub_t, 13.0 * s, 0, room); p.text_k(pm, &st2, (x0 + 82.0) * s, (*y + 54.0) * s, 13.0 * s, sub, 0); }
+            if switchable { toggle(p, pm, x0 + pw - 18.0 - 52.0, *y + 26.0, on, s); hits.push((x0 + pw - 18.0 - 52.0, *y + 26.0, 52.0, 32.0, hit)); }
+        }
+        *y += 84.0;
+    };
+    // nothing to show (Empty): a circle, words, maybe a button
+    let empty = |p: &mut Painter, pm: &mut PixmapMut, y: &mut f32, ic: &str, title: &str, sub_t: &str, button: Option<(&str, &str, Hit)>, hits: &mut Vec<(f32, f32, f32, f32, Hit)>| {
+        *y += gap;
+        let lines = if sub_t.is_empty() { Vec::new() } else { balanced(p, sub_t, 13.0 * s, (pw - 40.0).min(380.0) * s) };
+        let col_h = 68.0 + 8.0 + 2.0 + 8.0 + 21.0 + if lines.is_empty() { 0.0 } else { 8.0 + lines.len() as f32 * 18.0 } + if button.is_some() { 8.0 + 4.0 + 8.0 + 40.0 } else { 0.0 };
+        let h = col_h + 44.0;
+        if paint {
+            let mut cy = *y + 22.0;
+            let cx = x0 + pw / 2.0;
+            // (the Fluid style: the message on a big soft bubble of its own, as its concept)
+            if crate::draw::look().blobs {
+                let a = p.colors.accent;
+                let bw = (pw - 24.0).min(420.0);
+                Painter::pill(pm, (cx - bw / 2.0) * s, (*y + 4.0) * s, bw * s, (h - 8.0) * s, 40.0 * s, tiny_skia::Color::from_rgba(a.red(), a.green(), a.blue(), 0.07).unwrap_or(a));
+            }
+            Painter::pill(pm, (cx - 34.0) * s, cy * s, 68.0 * s, 68.0 * s, 34.0 * s, container);
+            glyph(p, pm, ic, cx, cy + 34.0, 32.0, sub, s);
+            cy += 68.0 + 8.0 + 2.0 + 8.0;
+            let tw = p.width_k(title, 16.0 * s, 5) / s;
+            p.text_k(pm, title, (cx - tw / 2.0) * s, (cy + 10.5) * s, 16.0 * s, text, 5);
+            cy += 21.0;
+            if !lines.is_empty() { cy += 8.0; }
+            for l in &lines { let lw = p.width_k(l, 13.0 * s, 0) / s; p.text_k(pm, l, (cx - lw / 2.0) * s, (cy + 9.0) * s, 13.0 * s, sub, 0); cy += 18.0; }
+            if let Some((label, ic2, hit)) = button {
+                cy += 8.0 + 4.0 + 8.0;
+                let lw = p.width_k(label, 13.0 * s, 5) / s;
+                let bw = (18.0 + 6.0 + lw + 32.0).max(96.0);
+                let bx = cx - bw / 2.0;
+                Painter::pill(pm, bx * s, cy * s, bw * s, 40.0 * s, 10.0 * s, accent);
+                let ix = bx + (bw - (18.0 + 6.0 + lw)) / 2.0;
+                glyph(p, pm, ic2, ix + 9.0, cy + 20.0, 18.0, on_accent, s);
+                p.text_k(pm, label, (ix + 24.0) * s, (cy + 20.0) * s, 13.0 * s, on_accent, 5);
+                hits.push((bx, cy, bw, 40.0, hit));
+            }
+        }
+        *y += h;
+    };
+    let section = |p: &mut Painter, pm: &mut PixmapMut, y: &mut f32, label: &str, hint: &str, ic: &str, hit: Hit, hits: &mut Vec<(f32, f32, f32, f32, Hit)>| {
+        *y += gap + 4.0;
+        if paint {
+            p.text_k(pm, label, (x0 + 8.0) * s, (*y + 16.0) * s, 12.0 * s, sub, 5);
+            let hw = p.width_k(hint, 12.0 * s, 0) / s;
+            let bw = hw + 6.0 + 18.0 + 20.0;
+            let bx = x0 + pw - bw;
+            if hover == Some(&hit) { Painter::pill(pm, bx * s, (*y + 1.0) * s, bw * s, 30.0 * s, 10.0 * s, high); }
+            p.text_k(pm, hint, (bx + 10.0) * s, (*y + 16.0) * s, 12.0 * s, sub, 0);
+            glyph(p, pm, ic, bx + 10.0 + hw + 6.0 + 9.0, *y + 16.0, 18.0, sub, s);
+            hits.push((bx, *y + 1.0, bw, 30.0, hit));
+        }
+        *y += 32.0;
+    };
+    match st.tab {
+        0 => {
+            match d.wifi_dev() {
+                None => empty(p, pm, &mut y, "wifi_off", "No Wi-Fi here", "This computer has no Wi-Fi adapter, or its driver isn't loaded.", None, hits),
+                Some(dev) => {
+                    let act = d.active();
+                    let ic = if !d.wifi_on { "wifi_off" } else { act.map_or("wifi_find", |n| bars(n.strength)) };
+                    let title = if !d.wifi_on { "Wi-Fi is off".to_string() } else { act.map_or("Not connected".into(), |n| n.ssid.clone()) };
+                    let sub_t = if !d.wifi_on { "Turn it on to see the networks around you".to_string() } else { act.map_or("Pick a network below to get online".into(), |n| {
+                        ["Connected".to_string(), word(n.strength).to_string(), d.ip(&dev.name)].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("  ·  ") }) };
+                    hero(p, pm, &mut y, ic, &title, &sub_t, d.wifi_on, d.wifi_on && act.is_some(), true, Hit::Switch, hits);
+                    if !d.wifi_on {
+                        empty(p, pm, &mut y, "wifi_off", "Wi-Fi is off", "Turn it on and the networks around you show up here.", Some(("Turn on Wi-Fi", "wifi", Hit::TurnOn)), hits);
+                    } else if d.nets.is_empty() {
+                        let done = d.listed && !st.scanning;
+                        empty(p, pm, &mut y, if done { "wifi_find" } else { "progress_activity" }, if done { "No networks in range" } else { "Looking for networks…" },
+                            if done { "Move closer to a router, then look again." } else { "" }, done.then_some(("Scan again", "refresh", Hit::Rescan)), hits);
+                    } else {
+                        section(p, pm, &mut y, "Networks nearby", if st.scanning { "Looking…" } else { "Scan again" }, "refresh", Hit::Rescan, hits);
+                        for n in &d.nets {
+                            y += gap;
+                            let opened = st.open.as_deref() == Some(n.ssid.as_str());
+                            let busy = st.busy.as_deref() == Some(n.ssid.as_str());
+                            let asking = st.asking && !n.active;
+                            let trouble = st.error.as_ref().filter(|(e, _)| e == &n.ssid).map(|(_, m)| m.clone());
+                            let extra = if opened { (if asking { 44.0 + 8.0 + 15.0 } else { 40.0 }) + 14.0 } else { 0.0 };
+                            let rh = 56.0 + extra;
+                            if paint {
+                                edged(pm, x0, y, pw, rh, 10.0, s, if n.active { selected } else if opened { container } else { high }, edge);
+                                bubble(p, pm, x0 + 10.0, y + 10.0, 36.0, bars(n.strength), n.active, s);
+                                let bad = trouble.is_some() && !opened && !busy;
+                                let sub_t = if busy { "Connecting…".to_string() } else if let (true, Some(t)) = (bad, &trouble) { t.clone() } else if n.active { "Connected".into() } else {
+                                    format!("{}  ·  {}", if n.saved { "Saved" } else if n.secure { "Needs a password" } else { "Open, no password" }, word(n.strength)) };
+                                let room = (pw - 58.0 - 8.0 - 12.0 - 60.0) * s;
+                                let t = cut(p, &n.ssid, 13.0 * s, 5, room);
+                                p.text_k(pm, &t, (x0 + 58.0) * s, (y + 19.0) * s, 13.0 * s, text, 5);
+                                let st2 = cut(p, &sub_t, 11.0 * s, 0, room);
+                                p.text_k(pm, &st2, (x0 + 58.0) * s, (y + 37.0) * s, 11.0 * s, if bad { danger } else { sub }, 0);
+                                let mut tx = x0 + pw - 12.0;
+                                if !busy && (n.saved || n.active) {
+                                    tx -= 32.0;
+                                    glyph(p, pm, if opened { "expand_less" } else { "expand_more" }, tx + 16.0, y + 28.0, 20.0, sub, s);
+                                    hits.push((tx, y + 12.0, 32.0, 32.0, Hit::Expand(n.ssid.clone())));
+                                    tx -= 4.0;
+                                }
+                                if busy { glyph(p, pm, "progress_activity", tx - 10.0, y + 28.0, 20.0, accent, s); }
+                                else if n.active { glyph_f(p, pm, "check_circle", tx - 10.0, y + 28.0, 20.0, accent, s, true); }
+                                else if n.secure && !n.saved { glyph(p, pm, "lock", tx - 9.0, y + 28.0, 18.0, sub, s); }
+                                hits.push((x0, y, pw - 50.0, 56.0, Hit::Row(n.ssid.clone())));
+                                // opened: the password asked for, or its details and what to do
+                                if opened {
+                                    let (px, py, pw2) = (x0 + 14.0, y + 58.0, pw - 28.0);
+                                    if asking {
+                                        let label = if busy { "Connecting…" } else { "Connect" };
+                                        let lw = p.width_k(label, 13.0 * s, 5) / s;
+                                        let bw = (lw + 32.0).max(96.0);
+                                        let fw = pw2 - bw - 8.0;
+                                        let fe = if trouble.is_some() { danger } else { accent };
+                                        Painter::pill(pm, px * s, py * s, fw * s, 44.0 * s, 10.0 * s, fe);
+                                        Painter::pill(pm, (px + 2.0) * s, (py + 2.0) * s, (fw - 4.0) * s, 40.0 * s, 8.0 * s, high);
+                                        glyph(p, pm, "key", px + 14.0 + 9.0, py + 22.0, 18.0, sub, s);
+                                        let shown = if st.pw.is_empty() { None } else if st.reveal { Some(st.pw.clone()) } else { Some("•".repeat(st.pw.chars().count())) };
+                                        let tx = px + 14.0 + 18.0 + 10.0;
+                                        // (each letter or dot arrives as it's typed: typed.rs. Shown or hidden, they're different fields: no letters turning into dots one by one)
+                                        let tid = crate::draw::mid("typed-wifi", st.reveal as usize);
+                                        let end = if paint { p.typed(pm, tid, shown.as_deref().unwrap_or(""), tx * s, (py + 22.0) * s, 13.0 * s, text, 0) / s } else { tx };
+                                        let ha = crate::typed::hint(tid, shown.is_none());
+                                        if ha > 0.01 { p.text_k(pm, "Password", tx * s, (py + 22.0) * s, 13.0 * s, crate::typed::faded(sub, ha), 0); }
+                                        Painter::pill(pm, (end + 1.0) * s, (py + 12.0) * s, 1.5 * s, 20.0 * s, 0.0, text);
+                                        glyph(p, pm, if st.reveal { "visibility_off" } else { "visibility" }, px + fw - 6.0 - 16.0, py + 22.0, 18.0, sub, s);
+                                        hits.push((px + fw - 38.0, py + 6.0, 32.0, 32.0, Hit::Eye));
+                                        let min = if ["WPA", "SAE", "RSN"].iter().any(|k| n.security.contains(k)) { 8 } else { 1 };
+                                        let ok = !busy && st.pw.chars().count() >= min;
+                                        Painter::pill(pm, (px + fw + 8.0) * s, py * s, bw * s, 44.0 * s, 10.0 * s, alpha(accent, if ok || busy { 1.0 } else { 0.45 }));
+                                        p.text_k(pm, label, (px + fw + 8.0 + (bw - lw) / 2.0) * s, (py + 22.0) * s, 13.0 * s, alpha(on_accent, if ok || busy { 1.0 } else { 0.45 }), 5);
+                                        if ok { hits.push((px + fw + 8.0, py, bw, 44.0, Hit::Connect(n.ssid.clone()))); }
+                                        let note = trouble.clone().unwrap_or_else(|| if !st.pw.is_empty() && st.pw.chars().count() < min { format!("At least {min} characters") } else { "Enter connects  ·  Esc cancels".into() });
+                                        p.text_k(pm, &note, (px + 4.0) * s, (py + 44.0 + 8.0 + 7.0) * s, 11.0 * s, if trouble.is_some() { danger } else { sub }, 0);
+                                    } else {
+                                        let info = [if n.security.is_empty() { "Open".to_string() } else { n.security.clone() }, format!("{}% signal", n.strength), if n.active { d.ip(&dev.name) } else { String::new() }]
+                                            .into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("  ·  ");
+                                        p.text_k(pm, &info, (px + 4.0) * s, (py + 20.0) * s, 13.0 * s, sub, 0);
+                                        let mut bx = px + pw2;
+                                        let mut buttons: Vec<(&str, &str, bool, Hit)> = Vec::new();
+                                        if !n.active { buttons.push(("Connect", "", true, Hit::Connect(n.ssid.clone()))); }
+                                        if n.active { buttons.push(("Disconnect", "link_off", false, Hit::Disconnect)); }
+                                        if n.saved { buttons.push(("Forget", "delete", false, Hit::Forget(n.ssid.clone()))); }
+                                        for (label, ic, primary, hit) in buttons {
+                                            let lw = p.width_k(label, 13.0 * s, 5) / s;
+                                            let iw = if ic.is_empty() { 0.0 } else { 24.0 };
+                                            let bw = (iw + lw + 32.0).max(96.0);
+                                            bx -= bw;
+                                            Painter::pill(pm, bx * s, py * s, bw * s, 40.0 * s, 10.0 * s, if primary { accent } else { control });
+                                            let ix = bx + (bw - (iw + lw)) / 2.0;
+                                            if !ic.is_empty() { glyph(p, pm, ic, ix + 9.0, py + 20.0, 18.0, if primary { on_accent } else { text }, s); }
+                                            p.text_k(pm, label, (ix + iw) * s, (py + 20.0) * s, 13.0 * s, if primary { on_accent } else { text }, 5);
+                                            hits.push((bx, py, bw, 40.0, hit));
+                                            bx -= 8.0;
+                                        }
+                                    }
+                                }
+                            }
+                            y += rh;
+                        }
+                    }
+                }
+            }
+        }
+        1 => {
+            let eth: Vec<&Dev> = d.devices.iter().filter(|x| x.kind == "ethernet").collect();
+            if eth.is_empty() { empty(p, pm, &mut y, "lan", "No wired adapter", "Plug in an Ethernet adapter and it shows up here.", None, hits); }
+            for e in eth {
+                let title = if e.conn.is_empty() { "Ethernet".to_string() } else { e.conn.clone() };
+                let sub_t = [state_word(&e.state), e.name.clone(), if e.state == "connected" { d.ip(&e.name) } else { String::new() }].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("  ·  ");
+                let on = e.state == "connected";
+                hero(p, pm, &mut y, "lan", &title, &sub_t, on, on, e.state != "unavailable", Hit::Wired(e.name.clone(), !on), hits);
+            }
+        }
+        _ => {
+            if !d.bt_adapter { empty(p, pm, &mut y, "bluetooth_disabled", "No Bluetooth here", "This computer has no Bluetooth adapter, or its service isn't running.", None, hits); }
+            else {
+                let con: Vec<&Bt> = d.bt.iter().filter(|b| b.connected).collect();
+                let ic = if !d.bt_on { "bluetooth_disabled" } else if con.is_empty() { "bluetooth" } else { "bluetooth_connected" };
+                let title = if !d.bt_on { "Bluetooth is off".to_string() } else if con.is_empty() { "Bluetooth is on".into() } else { con.iter().map(|b| if b.name.is_empty() { b.addr.clone() } else { b.name.clone() }).collect::<Vec<_>>().join(", ") };
+                let sub_t = if !d.bt_on { "Turn it on to use your headphones, mouse or controller" } else if con.is_empty() { "Pick a device below, or scan for a new one" } else { "Connected" };
+                hero(p, pm, &mut y, ic, &title, sub_t, d.bt_on, d.bt_on && !con.is_empty(), true, Hit::BtSwitch, hits);
+                if !d.bt_on { empty(p, pm, &mut y, "bluetooth_disabled", "Bluetooth is off", "Turn it on to connect headphones, a mouse or a controller.", Some(("Turn on Bluetooth", "bluetooth", Hit::BtSwitch)), hits); }
+                else if !d.bt.is_empty() {
+                    section(p, pm, &mut y, "Devices", if st.discovering { "Looking… click to stop" } else { "Find new devices" }, if st.discovering { "progress_activity" } else { "bluetooth_searching" }, Hit::Discover, hits);
+                    for b in &d.bt {
+                        y += gap;
+                        if paint {
+                            Painter::pill(pm, x0 * s, y * s, pw * s, 56.0 * s, 10.0 * s, if b.connected { selected } else { high });
+                            let ic = if b.icon.contains("audio") { "headphones" } else if b.icon.contains("input") { "mouse" } else { "devices" };
+                            bubble(p, pm, x0 + 10.0, y + 10.0, 36.0, ic, b.connected, s);
+                            let name = if b.name.is_empty() { &b.addr } else { &b.name };
+                            p.text_k(pm, name, (x0 + 58.0) * s, (y + 19.0) * s, 13.0 * s, text, 5);
+                            let sub_t = if b.connected { format!("Connected{}", b.battery.map(|v| format!("  ·  {v}% battery")).unwrap_or_default()) } else if b.paired { "Paired  ·  click to connect".into() } else { "Click to pair".into() };
+                            p.text_k(pm, &sub_t, (x0 + 58.0) * s, (y + 37.0) * s, 11.0 * s, sub, 0);
+                            let tr = if b.connected { "check_circle" } else if b.paired { "" } else { "add_link" };
+                            if !tr.is_empty() { glyph(p, pm, tr, x0 + pw - 16.0 - 9.0, y + 28.0, 18.0, sub, s); }
+                            hits.push((x0, y, pw, 56.0, Hit::BtRow(b.addr.clone())));
+                        }
+                        y += 56.0;
+                    }
+                    if d.bt.iter().any(|b| b.paired) {
+                        y += gap + 2.0;
+                        if paint {
+                            let t = "Right-click a paired device to forget it";
+                            let tw = p.width_k(t, 11.0 * s, 0) / s;
+                            p.text_k(pm, t, (x0 + (pw - tw) / 2.0) * s, (y + 7.0) * s, 11.0 * s, sub, 0);
+                        }
+                        y += 14.5;
+                    }
+                }
+            }
+        }
+    }
+    y - top
+}
+
+/// wrapped to `room`, then evened out (the shell's Balance): the narrowest width that keeps as few lines
+pub fn balanced(p: &mut Painter, t: &str, px: f32, room: f32) -> Vec<String> {
+    let first = crate::faces::wrap_pub(p, t, px, room, 0);
+    if first.len() < 2 { return first; }
+    let (mut lo, mut hi) = (room * 0.3, room);
+    for _ in 0..12 {
+        let mid = (lo + hi) / 2.0;
+        if crate::faces::wrap_pub(p, t, px, mid, 0).len() <= first.len() { hi = mid; } else { lo = mid; }
+    }
+    crate::faces::wrap_pub(p, t, px, hi, 0)
+}

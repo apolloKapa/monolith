@@ -1,0 +1,266 @@
+//! A tray app's menu, as a panel under the bar: its entries (dimmed when they can't be picked,
+//! a check for the ones that toggle, a submenu's entries indented), lines between groups.
+//! And the desktop's own (a right click on the wallpaper): its quick switches as a row of tiles,
+//! an icon and a word each, over the places it opens, each with its icon.
+
+use tiny_skia::PixmapMut;
+
+use crate::draw::Painter;
+use crate::tray::Entry;
+
+pub const W: u32 = 280;
+const ROW: f32 = 32.0;
+const SEP: f32 = 11.0;
+const PAD: f32 = 8.0;
+
+pub fn height(entries: &[Entry]) -> u32 {
+    (PAD * 2.0 + entries.iter().map(|e| if e.separator { SEP } else { ROW }).sum::<f32>()).ceil().max(40.0) as u32
+}
+
+/// the menu at `progress` (fading in); returns each pickable row's box (logical) and its entry
+pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progress: f32, entries: &[Entry], hover: Option<usize>) -> Vec<(f32, f32, f32, f32, usize)> {
+    canvas.fill(0);
+    let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
+    let (wf, hf) = (w as f32, h as f32);
+    Painter::pill(&mut pm, 0.0, 0.0, wf, hf, 16.0 * s, crate::draw::rim(p.colors.edge, p.colors.panel));
+    Painter::pill(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, 15.0 * s, p.colors.panel);
+    let mut rows = Vec::new();
+    let mut y = PAD * s;
+    for (i, e) in entries.iter().enumerate() {
+        if e.separator {
+            // (waving with wavy lines on, as the shell's dividers)
+            crate::draw::divider(&mut pm, 14.0 * s, y + SEP * s / 2.0 - 0.5 * s, wf - 28.0 * s, s, p.colors.soft);
+            y += SEP * s;
+            continue;
+        }
+        let rh = ROW * s;
+        if hover == Some(i) && e.enabled { Painter::pill(&mut pm, 6.0 * s, y, wf - 12.0 * s, rh, 10.0 * s, p.colors.softer); }
+        let mut x = (16.0 + e.depth.saturating_sub(0) as f32 * 14.0) * s;
+        if let Some(on) = e.toggle {
+            if on { p.text(&mut pm, "\u{e5ca}", x - 4.0 * s, y + rh / 2.0, 18.0 * s, p.colors.accent, true); }
+            x += 20.0 * s;
+        }
+        let col = if e.enabled { p.colors.text } else { p.colors.faint };
+        let mut label = e.label.clone();
+        while p.width(&label, 13.5 * s) > wf - x - 14.0 * s && label.chars().count() > 2 { label.pop(); label.pop(); label.push('…'); }
+        p.text(&mut pm, &label, x, y + rh / 2.0, 13.5 * s, col, false);
+        if e.enabled { rows.push((6.0, y / s, (wf - 12.0 * s) / s, ROW, i)); }
+        y += rh;
+    }
+    if progress < 0.999 {
+        let k = (progress.clamp(0.0, 1.0) * 255.0) as u32;
+        for b in pm.data_mut().iter_mut() { *b = (*b as u32 * k / 255) as u8; }
+    }
+    rows
+}
+
+// ── the desktop's menu ──
+
+pub const NIGHT: i32 = 4;
+pub const AWAKE: i32 = 5;
+pub const LOCK: i32 = 8;
+pub const RESTART: i32 = 9;
+const TILE: f32 = 60.0;
+const TILE_GAP: f32 = 6.0;
+const DESK_ROW: f32 = 36.0;
+
+/// an entry that's a tile in the top row: its icon and its word
+fn tile(id: i32) -> Option<(&'static str, &'static str)> {
+    Some(match id { NIGHT => ("nightlight", "Night"), AWAKE => ("coffee", "Awake"), LOCK => ("lock", "Lock"), RESTART => ("restart_alt", "Restart"), _ => return None })
+}
+/// a widget's own menu (a right click on it): its name, its look in a box that opens the list of
+/// them (the shell's Dropdown), then what to do with it
+pub const W_HEAD: i32 = 100;
+pub const W_LABEL: i32 = 101;
+/// the box with the look chosen (its `toggle`: the list is open)
+pub const W_STYLE: i32 = 102;
+pub const W_MOVE: i32 = 20;
+pub const W_ADD: i32 = 21;
+pub const W_REMOVE: i32 = 22;
+/// a look in the list: W_LOOK and its place in the kind's list
+pub const W_LOOK: i32 = 200;
+
+/// an app's menu (a right click on it in the dock or the taskbar): a new window, the app's own
+/// actions (A_ACT and its place in the list), pinned or not, its windows closed
+pub const A_NEW: i32 = 30;
+pub const A_PIN: i32 = 31;
+pub const A_UNPIN: i32 = 32;
+pub const A_CLOSE: i32 = 33;
+pub const A_ACT: i32 = 300;
+
+/// a row's icon
+fn row_icon(id: i32) -> &'static str {
+    match id { 1 => "wallpaper", 3 => "widgets", 10 => "desktop_windows", 6 => "palette", 7 => "settings", W_MOVE => "open_with", W_ADD => "add", W_REMOVE => "delete",
+        A_NEW => "open_in_new", A_PIN => "keep", A_UNPIN => "keep_off", A_CLOSE => "close", k if (A_ACT..A_ACT + 16).contains(&k) => "bolt", _ => "chevron_right" }
+}
+/// a row's height: the widget's name stands taller, a small heading lower, the look's box with room under it
+fn row_h(e: &Entry) -> f32 {
+    if e.separator { SEP } else if e.id == W_HEAD { 48.0 } else if e.id == W_LABEL { 24.0 } else if e.id == W_STYLE { 46.0 } else { DESK_ROW }
+}
+
+pub fn desk_height(entries: &[Entry]) -> u32 {
+    let tiles = entries.iter().any(|e| tile(e.id).is_some());
+    let rows: f32 = entries.iter().filter(|e| tile(e.id).is_none()).map(row_h).sum();
+    (PAD * 2.0 + if tiles { TILE } else { 0.0 } + rows).ceil() as u32
+}
+
+/// the desktop's menu at `progress`; each tile's and row's box (logical) and its entry
+pub fn paint_desk(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progress: f32, entries: &[Entry], hover: Option<usize>) -> Vec<(f32, f32, f32, f32, usize)> {
+    canvas.fill(0);
+    let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
+    let (wf, hf) = (w as f32, h as f32);
+    let lw = wf / s;
+    Painter::pill(&mut pm, 0.0, 0.0, wf, hf, 18.0 * s, crate::draw::rim(p.colors.edge, p.colors.panel));
+    Painter::pill(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, 17.0 * s, p.colors.panel);
+    let (text, dim, accent) = (p.colors.text, p.colors.dim, p.colors.accent);
+    let tint = |c: tiny_skia::Color, a: f32| { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x };
+    let mut rows = Vec::new();
+    // the tiles: side by side, the same width each; one that's on is lit in the accent
+    let tiles: Vec<usize> = (0..entries.len()).filter(|i| tile(entries[*i].id).is_some()).collect();
+    let mut y = PAD;
+    if !tiles.is_empty() {
+        let tw = (lw - 2.0 * PAD - TILE_GAP * (tiles.len() - 1) as f32) / tiles.len() as f32;
+        for (k, i) in tiles.iter().enumerate() {
+            let e = &entries[*i];
+            let Some((icon, word)) = tile(e.id) else { continue };
+            let x = PAD + k as f32 * (tw + TILE_GAP);
+            let (on, hov) = (e.toggle == Some(true), hover == Some(*i));
+            let body = if on { tint(accent, if hov { 0.30 } else { 0.22 }) } else if hov { p.colors.soft } else { p.colors.softer };
+            Painter::pill(&mut pm, x * s, y * s, tw * s, TILE * s, 12.0 * s, body);
+            crate::cc::glyph_f(p, &mut pm, icon, x + tw / 2.0, y + 23.0, 21.0, if on { accent } else { text }, s, on);
+            let px = 10.5 * s;
+            let ww = p.width_k(word, px, 5);
+            p.text_k(&mut pm, word, (x + tw / 2.0) * s - ww / 2.0, (y + 45.0) * s, px, if on { text } else { dim }, 5);
+            rows.push((x, y, tw, TILE, *i));
+        }
+        y += TILE;
+    }
+    for (i, e) in entries.iter().enumerate() {
+        if tile(e.id).is_some() { continue; }
+        if e.separator {
+            crate::draw::divider(&mut pm, 14.0 * s, (y + SEP / 2.0 - 0.5) * s, wf - 28.0 * s, s, p.colors.soft);
+            y += SEP;
+            continue;
+        }
+        let rh = row_h(e);
+        // (a widget's menu: its icon in a bubble and its name; "Style"; the look chosen, in a box that opens the list)
+        if e.id == W_HEAD {
+            let (icon, name) = e.label.split_once('\u{1f}').unwrap_or(("widgets", &e.label));
+            // (an app's menu: the app's own icon ("app:" and its icon's name, with the id after a tab)
+            let own = icon.strip_prefix("app:").and_then(|a| { let (ic, id) = a.split_once('\t').unwrap_or((a, a)); crate::desk::icon_of(&crate::desk::App { id: id.into(), icon: ic.into(), running: false, focused: false }, (30.0 * s).round() as u32) });
+            match own {
+                Some(ic) => crate::draw::blit_over(&mut pm, &ic, ((29.0 - 15.0) * s).round() as i32, ((y + 23.0 - 15.0) * s).round() as i32, None),
+                None => {
+                    Painter::pill(&mut pm, 12.0 * s, (y + 6.0) * s, 34.0 * s, 34.0 * s, 17.0 * s, tint(accent, 0.2));
+                    crate::cc::glyph_f(p, &mut pm, icon.strip_prefix("app:").map_or(icon, |_| "apps"), 29.0, y + 23.0, 19.0, accent, s, true);
+                }
+            }
+            p.text_k(&mut pm, name, 56.0 * s, (y + 23.0) * s, 14.5 * s, text, 5);
+            y += rh;
+            continue;
+        }
+        if e.id == W_LABEL { p.text(&mut pm, &e.label, 16.0 * s, (y + rh / 2.0 + 2.0) * s, 11.5 * s, dim, false); y += rh; continue; }
+        let hov = hover == Some(i);
+        if e.id == W_STYLE {
+            // (ui/Dropdown.qml: lit under the pointer, ringed in the accent while its list is open,
+            // its arrow turned over)
+            let open = e.toggle == Some(true);
+            let (fx, fw, fh) = (14.0, lw - 28.0, 40.0);
+            let (ow, oc) = crate::draw::outline(text, accent);
+            // (its fill laid over the menu's own body, its line stroked round it: a box cut out
+            // and filled alone showed whatever lies behind the menu through it)
+            Painter::pill(&mut pm, fx * s, y * s, fw * s, fh * s, 12.0 * s, if hov || open { p.colors.soft } else { p.colors.softer });
+            let bw = if open { 2.0 } else { ow.max(1.0) };
+            round_line(&mut pm, (fx + bw / 2.0) * s, (y + bw / 2.0) * s, (fw - bw) * s, (fh - bw) * s, (12.0 - bw / 2.0) * s, bw * s, if open { accent } else if ow > 0.0 { oc } else { tint(text, 0.12) });
+            let mut label = e.label.clone();
+            while p.width_k(&label, 13.0 * s, 5) > (fw - 16.0 - 40.0) * s && label.chars().count() > 2 { label.pop(); label.pop(); label.push('…'); }
+            p.text_k(&mut pm, &label, (fx + 16.0) * s, (y + fh / 2.0) * s, 13.0 * s, text, 5);
+            crate::prefs::glyph_turn(p, &mut pm, "expand_more", fx + fw - 22.0, y + fh / 2.0, 20.0, text, s, false, if open { 180.0 } else { 0.0 }, 1.0);
+            rows.push((fx, y, fw, fh, i));
+            y += rh;
+            continue;
+        }
+        let danger = e.id == W_REMOVE || e.id == A_CLOSE;
+        let red = p.colors.m("error", (255, 110, 110), 1.0);
+        if hov { Painter::pill(&mut pm, 6.0 * s, y * s, wf - 12.0 * s, rh * s, 11.0 * s, if danger { tint(red, 0.16) } else { p.colors.softer }); }
+        crate::cc::glyph(p, &mut pm, row_icon(e.id), 26.0, y + rh / 2.0, 19.0, if danger { red } else if hov { accent } else { dim }, s);
+        p.text(&mut pm, &e.label, 48.0 * s, (y + rh / 2.0) * s, 13.5 * s, if danger { red } else { text }, false);
+        rows.push((6.0, y, lw - 12.0, rh, i));
+        y += rh;
+    }
+    if progress < 0.999 {
+        let k = (progress.clamp(0.0, 1.0) * 255.0) as u32;
+        for b in pm.data_mut().iter_mut() { *b = (*b as u32 * k / 255) as u8; }
+    }
+    rows
+}
+
+/// a rounded box's outline, `thick` wide
+#[allow(clippy::too_many_arguments)]
+fn round_line(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, thick: f32, col: tiny_skia::Color) {
+    let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
+    let k = r * 0.5523;
+    let mut pb = tiny_skia::PathBuilder::new();
+    pb.move_to(x + r, y);
+    pb.line_to(x + w - r, y); pb.cubic_to(x + w - r + k, y, x + w, y + r - k, x + w, y + r);
+    pb.line_to(x + w, y + h - r); pb.cubic_to(x + w, y + h - r + k, x + w - r + k, y + h, x + w - r, y + h);
+    pb.line_to(x + r, y + h); pb.cubic_to(x + r - k, y + h, x, y + h - r + k, x, y + h - r);
+    pb.line_to(x, y + r); pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
+    pb.close();
+    let Some(path) = pb.finish() else { return };
+    let mut paint = tiny_skia::Paint::default();
+    paint.set_color(col); paint.anti_alias = true;
+    pm.stroke_path(&path, &paint, &tiny_skia::Stroke { width: thick, ..Default::default() }, tiny_skia::Transform::identity(), None);
+}
+
+// ── a list that drops out of a box (the looks of a widget) ──
+
+const LIST_ROW: f32 = 38.0;
+const LIST_GAP: f32 = 2.0;
+
+pub fn list_height(n: usize) -> u32 { (12.0 + n as f32 * LIST_ROW + n.saturating_sub(1) as f32 * LIST_GAP).ceil() as u32 }
+
+/// the list at `progress` (ui/Dropdown.qml's): the one chosen on the accent's soft colour and
+/// ticked, the pointer's row lit; each row's box (logical) and its entry
+pub fn paint_list(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progress: f32, entries: &[Entry], hover: Option<usize>) -> Vec<(f32, f32, f32, f32, usize)> {
+    canvas.fill(0);
+    let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
+    let (wf, hf) = (w as f32, h as f32);
+    let lw = wf / s;
+    // (solid: it lies over the menu's own rows, which would show through it)
+    let body = { let f = p.colors.frame; crate::draw::c(f.0, f.1, f.2, 255) };
+    Painter::pill(&mut pm, 0.0, 0.0, wf, hf, 16.0 * s, crate::draw::rim(p.colors.edge, body));
+    Painter::pill(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, 15.0 * s, body);
+    let (box_c, on_box) = (p.colors.m("primary_container", (60, 60, 60), 1.0), p.colors.m("on_primary_container", (230, 230, 230), 1.0));
+    let mut rows = Vec::new();
+    let mut y = 6.0;
+    for (i, e) in entries.iter().enumerate() {
+        let on = e.toggle == Some(true);
+        if on { Painter::pill(&mut pm, 6.0 * s, y * s, (lw - 12.0) * s, LIST_ROW * s, 10.0 * s, box_c); }
+        else if hover == Some(i) { Painter::pill(&mut pm, 6.0 * s, y * s, (lw - 12.0) * s, LIST_ROW * s, 10.0 * s, p.colors.soft); }
+        let mut label = e.label.clone();
+        while p.width_k(&label, 13.0 * s, if on { 5 } else { 0 }) > (lw - 12.0 - 44.0) * s && label.chars().count() > 2 { label.pop(); label.pop(); label.push('…'); }
+        p.text_k(&mut pm, &label, 18.0 * s, (y + LIST_ROW / 2.0) * s, 13.0 * s, if on { on_box } else { p.colors.text }, if on { 5 } else { 0 });
+        if on { crate::cc::glyph(p, &mut pm, "check", lw - 6.0 - 10.0 - 9.0, y + LIST_ROW / 2.0, 18.0, on_box, s); }
+        rows.push((6.0, y, lw - 12.0, LIST_ROW, i));
+        y += LIST_ROW + LIST_GAP;
+    }
+    if progress < 0.999 {
+        let k = (progress.clamp(0.0, 1.0) * 255.0) as u32;
+        for b in pm.data_mut().iter_mut() { *b = (*b as u32 * k / 255) as u8; }
+    }
+    rows
+}
+
+#[cfg(test)]
+mod desk_test {
+    use super::*;
+    /// the desktop's menu is as tall as its tiles and its rows, whatever order they're listed in
+    #[test]
+    fn the_desktop_menu_fits_its_tiles_and_rows() {
+        let e = |id: i32, sep: bool| Entry { id, label: String::new(), enabled: !sep, separator: sep, toggle: None, depth: 0 };
+        let all = [e(NIGHT, false), e(AWAKE, false), e(LOCK, false), e(RESTART, false), e(0, true), e(1, false), e(3, false), e(0, true), e(10, false), e(6, false), e(7, false)];
+        assert_eq!(desk_height(&all), (PAD * 2.0 + TILE + 2.0 * SEP + 5.0 * DESK_ROW).ceil() as u32);
+        assert_eq!(desk_height(&all[5..7]), (PAD * 2.0 + 2.0 * DESK_ROW).ceil() as u32);
+    }
+}

@@ -1,0 +1,39 @@
+[package]
+name = "monolith-bar"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+async-channel = "2"
+calloop = "0.14.5"
+calloop-wayland-source = "0.4.1"
+fontdue = "0.9.5"
+libc = "0.2.191"
+md5 = "0.8.1"
+resvg = { version = "0.50", default-features = false }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop", "xkbcommon"] }
+tiny-skia = "0.12.0"
+# (the colour emojis: Noto Color Emoji's pictures, read from its tables and decoded)
+ttf-parser = "0.25"
+png = "0.18"
+wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
+wayland-client = "0.31.15"
+wayland-backend = "0.3.17"
+wayland-scanner = "0.31.11"
+zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
+zune-core = "0.5"
+zune-jpeg = "0.5.15"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[features]
+# test builds only: the lock screen checks what's typed against a fixed word instead of PAM
+# (a wrong password in a test would count towards the account's lockout)
+locktest = []

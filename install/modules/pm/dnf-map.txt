@@ -1,0 +1,127 @@
+# Arch package name -> Fedora package(s), for the dnf backend (dnf.sh).
+#   <arch name>  <rpm> [<rpm>...]       all of them (a|b: either one does; the first Fedora has is installed)
+#   <arch name>  -                      nothing to install (part of another package, or nothing in the shell uses it)
+#   <arch name>  src:<name>             not packaged for Fedora: built from its source into ~/.local (dnf.sh)
+#   <arch name>  flatpak:<app id>       not packaged for Fedora: the app from Flathub, installed for you (--user)
+#   <arch name>  <rpm>@<repo>           from the project's own repository, added first (dnf.sh: dnf_add_repo)
+# Checked against Fedora 43 (dnf repoquery), 2026-12-02.
+
+# --- installer bootstrap ---
+fzf                       fzf
+jq                        jq
+curl                      curl
+git                       git-core
+pciutils                  pciutils
+unzip                     unzip
+fontconfig                fontconfig
+base-devel                gcc make pkgconf-pkg-config
+
+# --- REQUIRED_PKGS ---
+kitty                     kitty
+cava                      cava
+zbar                      zbar
+tesseract                 tesseract
+tesseract-data-eng        tesseract-langpack-eng
+songrec                   -                    # not in Fedora; nothing in the shell calls it
+pavucontrol               pavucontrol
+alsa-utils                alsa-utils
+wl-clipboard              wl-clipboard
+fd                        fd-find
+ripgrep                   ripgrep
+cliphist                  src:cliphist         # Go, from its source (go install)
+wl-clip-persist           src:wl-clip-persist  # Rust, its newest release from GitHub
+socat                     socat
+inotify-tools             inotify-tools
+pamixer                   pamixer
+brightnessctl             brightnessctl
+ddcutil                   ddcutil
+acpi                      acpi
+iw                        iw
+bluez                     bluez
+bluez-utils               -                    # bluetoothctl is in Fedora's bluez
+libnotify                 libnotify
+networkmanager            NetworkManager NetworkManager-wifi
+lm_sensors                lm_sensors
+bc                        bc
+matugen                   src:matugen          # Rust, from crates.io: the colours from the wallpaper
+pipewire                  pipewire pipewire-utils   # pw-cli, pw-dump, pw-play (Fedora keeps them apart)
+wireplumber               wireplumber
+pipewire-pulse            pipewire-pulseaudio
+pipewire-alsa             pipewire-alsa
+libpulse                  pulseaudio-libs pulseaudio-utils   # pactl, paplay (Fedora keeps them apart)
+python                    python3
+imagemagick               ImageMagick
+wget                      wget2-wget|wget1-wget
+file                      file
+psmisc                    psmisc
+procps-ng                 procps-ng            # pgrep, pkill: not on a minimal Fedora
+ffmpeg                    ffmpeg|ffmpeg-free   # RPM Fusion's ffmpeg when it's there (ffmpeg-free conflicts with it)
+unzip                     unzip
+python-websockets         python3-websockets
+python-jeepney            python3-jeepney
+python-pillow             python3-pillow
+grim                      grim
+playerctl                 playerctl
+satty                     src:satty            # Rust (GTK 4), from crates.io: the screenshot editor
+xdg-desktop-portal-gtk    xdg-desktop-portal-gtk
+slurp                     slurp
+wmctrl                    wmctrl
+power-profiles-daemon     power-profiles-daemon|tuned-ppd   # Fedora 41+ ships tuned-ppd, which conflicts with it
+easyeffects               easyeffects
+lsp-plugins-lv2           lsp-plugins-lv2
+qt5-wayland               qt5-qtwayland
+qt5-quickcontrols         qt5-qtquickcontrols
+qt5-quickcontrols2        qt5-qtquickcontrols2
+qt5-graphicaleffects      qt5-qtgraphicaleffects
+qt6-wayland               qt6-qtwayland
+qt5ct                     qt5ct
+qt6ct                     qt6ct
+adwaita-icon-theme        adwaita-icon-theme
+gpu-screen-recorder       -                    # not in Fedora; the shell records with wf-recorder
+wf-recorder               wf-recorder
+adw-gtk-theme             adw-gtk3-theme
+wl-gammarelay-rs          src:wl-gammarelay-rs # Rust, from crates.io
+wlsunset                  wlsunset
+upower                    upower
+fastfetch                 fastfetch
+nano                      nano
+zenity                    zenity
+qadwaitadecorations-qt6   qt6-qtwayland-adwaita-decoration   # Qt's own Adwaita title bars (plugin "adwaita")
+xdg-utils                 xdg-utils
+
+# --- KEYBIND_PKGS ---
+niri                      niri
+xwayland-satellite        xwayland-satellite
+xdg-desktop-portal-gnome  xdg-desktop-portal-gnome
+swaylock                  swaylock
+thunar                    Thunar
+tumbler                   tumbler
+ffmpegthumbnailer         ffmpegthumbnailer
+mission-center            flatpak:io.missioncenter.MissionCenter
+librewolf                 librewolf@librewolf  # LibreWolf's own repository (repo.librewolf.net)
+librewolf-bin             librewolf@librewolf
+wooz                      src:wooz             # C (meson), from its source
+ttf-jetbrains-mono        jetbrains-mono-fonts-all
+noto-fonts-cjk            google-noto-sans-cjk-fonts
+breeze                    breeze-cursor-theme  # the pointer niri is set to (breeze_cursors)
+
+# --- login screen (sddm.sh; the greeter's display server: dnf.sh pm_sddm_pkgs) ---
+sddm                      sddm
+qt6-declarative           qt6-qtdeclarative
+qt6-svg                   qt6-qtsvg
+weston                    weston
+xorg-server               xorg-x11-server-Xorg
+
+# --- other display managers (only looked up, to switch them off) ---
+gdm                       gdm
+gdm3                      gdm3
+lightdm                   lightdm
+lxdm                      lxdm
+lxdm-gtk3                 lxdm-gtk3
+ly                        ly
+greetd                    greetd
+emptty                    emptty
+
+# --- building Monolith's shell here (native.sh), when the release has no build for it ---
+rust                      rust cargo
+clang                     clang clang-devel

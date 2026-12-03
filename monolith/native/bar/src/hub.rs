@@ -1,0 +1,158 @@
+//! The control center's data: the volume and the microphone (wpctl), the media playing
+//! (playerctl), Wi-Fi (nmcli), Bluetooth, the power profile and (on Hyprland) the keyboard layout,
+//! read on a thread only while it's open; and what it does, off the main thread. (cc.rs draws it.)
+
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use calloop::channel::Sender;
+
+pub const OPEN_MS: f32 = 170.0;
+pub const CLOSE_MS: f32 = 120.0;
+
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Data {
+    pub volume: f32,
+    pub muted: bool,
+    /// (playing, title, artist)
+    pub media: Option<(bool, String, String)>,
+    pub wifi: Option<bool>,
+    pub bluetooth: Option<bool>,
+    pub mic: f32,
+    pub mic_muted: bool,
+    /// the power profile (the power profile daemon, over D-Bus), the keyboard layout's name
+    pub profile: String,
+    pub layout: String,
+}
+
+/// a command's answer, given up on after a second (bluetoothctl with no Bluetooth waits for good)
+fn run(cmd: &str, args: &[&str]) -> Option<String> {
+    let mut child = Command::new(cmd).args(args).stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(st)) => {
+                let mut out = String::new();
+                use std::io::Read;
+                child.stdout.take()?.read_to_string(&mut out).ok()?;
+                return st.success().then(|| out.trim().to_string());
+            }
+            Ok(None) if start.elapsed() < Duration::from_secs(1) => std::thread::sleep(Duration::from_millis(15)),
+            _ => { let _ = child.kill(); let _ = child.wait(); return None; }
+        }
+    }
+}
+
+fn read() -> Data {
+    let mut d = Data::default();
+    if let Some(v) = run("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"]) {
+        d.volume = v.split_whitespace().nth(1).and_then(|x| x.parse().ok()).unwrap_or(0.0);
+        d.muted = v.contains("MUTED");
+    }
+    if let Some(m) = run("playerctl", &["metadata", "--format", "{{status}}\t{{title}}\t{{artist}}"]) {
+        let p: Vec<&str> = m.splitn(3, '\t').collect();
+        if p.len() == 3 && !p[1].is_empty() { d.media = Some((p[0] == "Playing", p[1].into(), p[2].into())); }
+    }
+    if let Some(v) = run("wpctl", &["get-volume", "@DEFAULT_AUDIO_SOURCE@"]) {
+        d.mic = v.split_whitespace().nth(1).and_then(|x| x.parse().ok()).unwrap_or(0.0);
+        d.mic_muted = v.contains("MUTED");
+    }
+    d.profile = profile_get();
+    d.layout = if crate::hypr::here() {
+        run("hyprctl", &["devices", "-j"]).and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .and_then(|v| v["keyboards"].as_array()?.iter().find(|k| k["main"].as_bool() == Some(true)).or(v["keyboards"].as_array()?.first()).and_then(|k| k["active_keymap"].as_str().map(String::from)))
+            .unwrap_or_default()
+    } else {
+        // (niri's: from its event stream, in the app)
+        String::new()
+    };
+    d.wifi = run("nmcli", &["-t", "radio", "wifi"]).map(|s| s == "enabled");
+    let adapter = std::fs::read_dir("/sys/class/bluetooth").map(|mut d| d.next().is_some()).unwrap_or(false);
+    d.bluetooth = if !adapter { None } else { run("bluetoothctl", &["show"]) }.filter(|s| s.contains("Powered:")).map(|s| s.contains("Powered: yes"));
+    d
+}
+
+/// the hub's data, read now and every second while `open` stays true
+pub fn watch(tx: Sender<Data>, open: Arc<AtomicBool>) {
+    std::thread::spawn(move || {
+        while open.load(Ordering::Relaxed) {
+            if tx.send(read()).is_err() { return; }
+            for _ in 0..10 { if !open.load(Ordering::Relaxed) { return; } std::thread::sleep(Duration::from_millis(100)); }
+        }
+    });
+}
+
+/// something done (off the main thread: the panel never waits on a command)
+pub fn act(cmd: &'static str, args: Vec<String>) {
+    std::thread::spawn(move || { let _ = Command::new(cmd).args(&args).status(); });
+}
+
+/// the power profile daemon's D-Bus service: power-profiles-daemon's (its new name and its old) or
+/// Fedora's tuned-ppd, which has the same interface but no powerprofilesctl
+const PPD: [(&str, &str); 2] = [
+    ("org.freedesktop.UPower.PowerProfiles", "/org/freedesktop/UPower/PowerProfiles"),
+    ("net.hadess.PowerProfiles", "/net/hadess/PowerProfiles"),
+];
+
+fn ppd_props(conn: &zbus::blocking::Connection, name: &'static str, path: &'static str) -> Option<zbus::blocking::fdo::PropertiesProxy<'static>> {
+    zbus::blocking::fdo::PropertiesProxy::builder(conn).destination(name).ok()?.path(path).ok()?.build().ok()
+}
+
+/// the power profile now ("power-saver", "balanced", "performance"; "" without a daemon)
+pub fn profile_get() -> String {
+    if let Ok(conn) = zbus::blocking::Connection::system() {
+        for (name, path) in PPD {
+            let Some(p) = ppd_props(&conn, name, path) else { continue };
+            let Ok(iface) = zbus::names::InterfaceName::try_from(name) else { continue };
+            if let Ok(v) = p.get(iface, "ActiveProfile") {
+                if let Ok(t) = String::try_from(v) { return t; }
+            }
+        }
+    }
+    run("powerprofilesctl", &["get"]).unwrap_or_default()
+}
+
+/// the power profile set (on a thread of its own)
+pub fn profile_set(profile: String) {
+    std::thread::spawn(move || {
+        if let Ok(conn) = zbus::blocking::Connection::system() {
+            for (name, path) in PPD {
+                let Some(p) = ppd_props(&conn, name, path) else { continue };
+                let Ok(iface) = zbus::names::InterfaceName::try_from(name) else { continue };
+                if p.set(iface, "ActiveProfile", zbus::zvariant::Value::from(profile.as_str())).is_ok() { return; }
+            }
+        }
+        let _ = Command::new("powerprofilesctl").args(["set", &profile]).status();
+    });
+}
+
+pub fn blur_rects(w: i32, h: i32, r: i32) -> Vec<(i32, i32, i32, i32)> {
+    // (continuous corners run just inside a circle of radius r towards the sides: the blur's own
+    // round corner 2 px rounder stays under them, as the shell's SmoothRect.blurRadius)
+    let r = if r >= 4 && crate::draw::look().smooth > 0.01 { r + 2 } else { r };
+    let r = r.max(0).min(w / 2).min(h / 2);
+    let mut out = vec![(0, r, w, h - 2 * r)];
+    // (a row at a time, each as far in as the round corner is there, and a pixel more so the
+    // blur stays under the corner's soft edge: in six steps it stood out round it as stairs)
+    for y in 0..r {
+        let dy = r as f32 - y as f32 - 0.5;
+        let inset = (r as f32 - ((r * r) as f32 - dy * dy).max(0.0).sqrt()).ceil() as i32 + 1;
+        if w - 2 * inset <= 0 { continue; }
+        out.push((inset, y, w - 2 * inset, 1));
+        out.push((inset, h - 1 - y, w - 2 * inset, 1));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    /// the D-Bus reading agrees with powerprofilesctl (where there's a daemon)
+    #[test]
+    fn profile_matches_cli() {
+        let Some(cli) = super::run("powerprofilesctl", &["get"]) else { return };
+        assert_eq!(super::profile_get(), cli);
+    }
+}

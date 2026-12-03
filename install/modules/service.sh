@@ -1,0 +1,246 @@
+#!/usr/bin/env bash
+
+detect_init_system() {
+    # what runs as PID 1 says it for sure (Artix: whichever of OpenRC, runit, dinit or s6 it was
+    # installed with, the others' folders possibly there too); the folders and commands otherwise
+    case "$(cat /proc/1/comm 2>/dev/null)" in
+        systemd) echo systemd; return ;;
+        openrc-init) echo openrc; return ;;
+        runit) echo runit; return ;;
+        dinit) echo dinit; return ;;
+        s6-svscan) echo s6; return ;;
+    esac
+    if [[ -d /run/systemd/system ]] || command -v systemctl &>/dev/null; then
+        echo "systemd"
+    elif command -v openrc-init &>/dev/null || [[ -d /run/openrc ]]; then
+        echo "openrc"
+    elif command -v dinit &>/dev/null || [[ -d /etc/dinit.d ]]; then
+        echo "dinit"
+    elif command -v runit &>/dev/null || [[ -d /run/runit ]]; then
+        echo "runit"
+    elif command -v s6-svscan &>/dev/null; then
+        echo "s6"
+    else
+        echo "generic"
+    fi
+}
+
+# (a third argument "later": set to start at boot, not started now. The login screen is: started
+# in the middle of the install it took the screen from the installer, which went on unseen)
+# runit's folders: Artix's (/etc/runit/sv, switched on in /etc/runit/runsvdir/default, which is
+# what runs) or Void's (/etc/sv, into /var/service)
+runit_dirs() {
+    if [ -d /etc/runit/sv ]; then echo "/etc/runit/sv /etc/runit/runsvdir/default"; else echo "/etc/sv /var/service"; fi
+}
+
+# the first of these service names this system has (Gentoo's Bluetooth is "bluetooth", Artix's
+# "bluetoothd"); the first when none is found
+service_pick() {
+    local init_sys="$1" n sv on; shift
+    read -r sv on <<< "$(runit_dirs)"
+    for n in "$@"; do
+        case "$init_sys" in
+            openrc) [ -e "/etc/init.d/$n" ] && { echo "$n"; return; } ;;
+            runit) [ -d "$sv/$n" ] && { echo "$n"; return; } ;;
+            dinit) [ -e "/etc/dinit.d/$n" ] && { echo "$n"; return; } ;;
+            s6) { [ -d "/etc/s6/sv/$n" ] || [ -d "/etc/s6/sv/$n-srv" ]; } && { echo "$n"; return; } ;;
+            *) echo "$1"; return ;;
+        esac
+    done
+    echo "$1"
+}
+
+# runit can't switch a service on without starting it: the ones for later (the login screen) are
+# switched on at the very end, after the finish screen, or just before a restart
+SVC_LATER=()
+enable_later_services() {
+    [ ${#SVC_LATER[@]} -gt 0 ] || return 0
+    local s sv on
+    read -r sv on <<< "$(runit_dirs)"
+    for s in "${SVC_LATER[@]}"; do
+        [ -e "$on/$s" ] && continue
+        sudo -n ln -s "$sv/$s" "$on/$s" 2>/dev/null || sudo ln -s "$sv/$s" "$on/$s" 2>/dev/null \
+            || echo "  To start $s at boot: sudo ln -s $sv/$s $on/"
+    done
+    SVC_LATER=()
+}
+
+enable_system_service() {
+    local svc="$1"
+    local init_sys="$2"
+    local now=true
+    [ "$3" = later ] && now=false
+
+    case "$init_sys" in
+        systemd)
+            if [ "$now" = true ]; then
+                sudo systemctl enable --now "$svc.service" 2>/dev/null || sudo systemctl enable -f "$svc.service" 2>/dev/null || sudo systemctl enable "$svc.service" 2>/dev/null || true
+            else
+                sudo systemctl enable "$svc.service" 2>/dev/null || sudo systemctl enable -f "$svc.service" 2>/dev/null || true
+            fi
+            ;;
+        openrc)
+            if [ ! -e "/etc/init.d/$svc" ] && [ -e /etc/init.d/display-manager ] && [ -f "/usr/bin/$svc" ]; then
+                # Gentoo has no per-display-manager service: it's "display-manager", told which one
+                # to run in /etc/conf.d/display-manager
+                if grep -q '^DISPLAYMANAGER=' /etc/conf.d/display-manager 2>/dev/null; then
+                    sudo sed -i "s/^DISPLAYMANAGER=.*/DISPLAYMANAGER=\"$svc\"/" /etc/conf.d/display-manager
+                else
+                    echo "DISPLAYMANAGER=\"$svc\"" | sudo tee -a /etc/conf.d/display-manager >/dev/null
+                fi
+                svc=display-manager
+            fi
+            sudo rc-update add "$svc" default 2>/dev/null || true
+            [ "$now" = true ] && { sudo rc-service "$svc" start 2>/dev/null || true; }
+            ;;
+        dinit)
+            if [ "$now" = true ]; then
+                sudo dinitctl enable "$svc" 2>/dev/null || sudo dinitctl start "$svc" 2>/dev/null || true
+            elif [ -d /etc/dinit.d/boot.d ]; then
+                # (at boot only: what `dinitctl enable` does, without the starting)
+                [ -e "/etc/dinit.d/boot.d/$svc" ] || sudo ln -s "../$svc" "/etc/dinit.d/boot.d/$svc" 2>/dev/null || true
+            else
+                sudo dinitctl enable "$svc" 2>/dev/null || true
+            fi
+            ;;
+        runit)
+            local sv on
+            read -r sv on <<< "$(runit_dirs)"
+            if [ -d "$sv/$svc" ]; then
+                if [ "$now" = true ]; then
+                    [ -e "$on/$svc" ] || sudo ln -s "$sv/$svc" "$on/$svc" 2>/dev/null || true
+                else
+                    SVC_LATER+=("$svc")
+                fi
+            fi
+            ;;
+        s6)
+            if command -v s6 >/dev/null 2>&1; then
+                # Artix's s6 (s6-frontend), as its package hook does it: by the service's name,
+                # which is its pipeline's (sddm: sddm-srv and its sddm-log), with what it needs
+                # (elogind, dbus): without them the set doesn't commit
+                sudo s6 set enable --pull-dependencies "$svc" >/dev/null 2>&1 || true
+                { sudo s6 set commit && sudo s6 live install; } >/dev/null 2>&1 || true
+                [ "$now" = true ] && { sudo s6-rc -u change "$svc" >/dev/null 2>&1 || true; }
+            else
+                sudo s6-rc-bundle-update -b add default "$svc" 2>/dev/null || true
+            fi
+            ;;
+        *)
+            true
+            ;;
+    esac
+}
+
+disable_system_service() {
+    local svc="$1"
+    local init_sys="$2"
+
+    case "$init_sys" in
+        systemd)
+            sudo systemctl disable --now "$svc.service" 2>/dev/null || sudo systemctl disable "$svc.service" 2>/dev/null || sudo systemctl disable "$svc" 2>/dev/null || true
+            ;;
+        openrc)
+            sudo rc-service "$svc" stop 2>/dev/null || true
+            sudo rc-update del "$svc" default 2>/dev/null || true
+            ;;
+        dinit)
+            sudo dinitctl stop "$svc" 2>/dev/null || true
+            sudo dinitctl disable "$svc" 2>/dev/null || true
+            ;;
+        runit)
+            local sv on
+            read -r sv on <<< "$(runit_dirs)"
+            if [ -L "$on/$svc" ] || [ -d "$on/$svc" ]; then
+                sudo sv down "$svc" >/dev/null 2>&1 || true
+                sudo rm -f "$on/$svc" 2>/dev/null || true
+            fi
+            ;;
+        s6)
+            if command -v s6 >/dev/null 2>&1; then
+                [ -d "/etc/s6/sv/$svc" ] || [ -d "/etc/s6/sv/$svc-srv" ] || return 0
+                sudo s6-rc -d change "$svc" >/dev/null 2>&1 || true
+                sudo s6 set disable "$svc" >/dev/null 2>&1 || true
+                { sudo s6 set commit && sudo s6 live install; } >/dev/null 2>&1 || true
+            else
+                sudo s6-rc-bundle-update -b del default "$svc" 2>/dev/null || true
+            fi
+            ;;
+        *)
+            true
+            ;;
+    esac
+}
+
+enable_user_service() {
+    local svc="$1"
+    local init_sys="$2"
+
+    case "$init_sys" in
+        systemd)
+            systemctl --user daemon-reload 2>/dev/null || true
+            systemctl --user enable --now "$svc.service" 2>/dev/null || systemctl --user enable "$svc.service" 2>/dev/null || true
+            ;;
+        dinit)
+            dinitctl --user enable "$svc" 2>/dev/null || dinitctl --user start "$svc" 2>/dev/null || true
+            ;;
+        *)
+            true
+            ;;
+    esac
+}
+
+setup_services() {
+    local init_sys
+    init_sys=$(detect_init_system)
+
+    if [[ "$init_sys" == "systemd" ]]; then
+        systemctl --user enable pipewire.socket pipewire-pulse.socket wireplumber.service 2>/dev/null || true
+        systemctl --user start pipewire.socket pipewire-pulse.socket wireplumber.service 2>/dev/null || true
+    fi
+
+    # OpenRC (Gentoo): elogind (the seat niri and the login screen run on, and who may suspend
+    # or shut down) and D-Bus aren't in any runlevel on a fresh install; Gentoo's guides say to add
+    # them. Only when they're installed (someone on seatd has no elogind)
+    if [ "$init_sys" = openrc ]; then
+        if [ -e /etc/init.d/elogind ] && ! rc-update show 2>/dev/null | grep -qE '^[[:space:]]*elogind[[:space:]]'; then
+            sudo rc-update add elogind boot 2>/dev/null || true
+        fi
+        if [ -e /etc/init.d/dbus ] && ! rc-update show 2>/dev/null | grep -qE '^[[:space:]]*dbus[[:space:]]'; then
+            sudo rc-update add dbus default 2>/dev/null || true
+            sudo rc-service dbus start 2>/dev/null || true
+        fi
+    fi
+
+    enable_user_service "easyeffects" "$init_sys"
+    # NetworkManager next to another network service (OpenRC: dhcpcd, or netifrc's net.eth0 and
+    # the like) and the two fight over the connection. Not started now then: it takes over at the
+    # next boot, once you've taken the other one out (said how)
+    local others=""
+    # (iwd isn't one: NetworkManager can use it for Wi-Fi. NetworkManager already set to start:
+    # sorted out before)
+    if [ "$init_sys" = openrc ] && ! rc-update show default 2>/dev/null | grep -qE '^[[:space:]]*NetworkManager[[:space:]]'; then
+        others=$(rc-update show default 2>/dev/null | awk '{print $1}' | grep -E '^(dhcpcd|net\.[^l].*|net\.l[^o].*|connman|wpa_supplicant)$' | tr '\n' ' ')
+    fi
+    if [ -n "$others" ]; then
+        enable_system_service "NetworkManager" "$init_sys" later
+        echo -e "  \e[33m[ WARN ]\e[0m NetworkManager (the network menu's) is set to start at boot, alongside ${others% }."
+        echo -e "         Two network services fight over the connection: take the other one out with"
+        local o
+        for o in $others; do echo -e "         \e[1msudo rc-update del $o default\e[0m"; done
+        echo -e "         (NetworkManager then keeps you online)"
+    else
+        enable_system_service "NetworkManager" "$init_sys"
+    fi
+    # (Fedora 41 and later: tuned-ppd stands in for power-profiles-daemon, same D-Bus interface)
+    if [ -e /usr/lib/systemd/system/tuned-ppd.service ] && [ ! -e /usr/lib/systemd/system/power-profiles-daemon.service ]; then
+        enable_system_service "tuned-ppd" "$init_sys"
+    else
+        enable_system_service "power-profiles-daemon" "$init_sys"
+    fi
+    # Bluetooth (the Bluetooth menu): bluez is installed, but its service is off by default on most
+    # systems. Only on a PC with a Bluetooth adapter
+    if compgen -G "/sys/class/bluetooth/*" >/dev/null; then
+        enable_system_service "$(service_pick "$init_sys" bluetooth bluetoothd)" "$init_sys"
+    fi
+}

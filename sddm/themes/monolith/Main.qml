@@ -1,0 +1,711 @@
+import QtQuick
+import QtQuick.Window
+
+// Monolith's login screen: the lock screen's quieter sibling. Your wallpaper (blurred) under a
+// soft fade, a big clock and the date, the password pill with your picture in it, and in the
+// corners the session and the power buttons. Your look comes from the desktop: the shell copies
+// the wallpaper, picture, colours and font to /var/lib/monolith/login (scripts/login_sync.py),
+// read here through theme.conf.user; without them it's Monolith's own dark look.
+Rectangle {
+    id: root
+    width: Screen.width
+    height: Screen.height
+    color: c.surface
+
+    readonly property real s: Math.max(0.6, Math.min(width / 1920, height / 1080))
+    readonly property bool live: typeof sddm !== "undefined"
+
+    // a setting from theme.conf(.user), or `d`
+    function cfg(k, d) {
+        if (typeof config === "undefined" || !config) return d;
+        const v = config.stringValue ? config.stringValue(k) : config[k];
+        return v !== undefined && v !== null && String(v) !== "" ? String(v) : d;
+    }
+
+    // the background you picked (the installer's login screen menu): your wallpaper, monochrome
+    // (it in greys, and everything else in greys and white), your colours (soft light in them) or
+    // black (a dim glow of your accent); moving (slowly drifting and zooming) or still
+    readonly property string look: { const v = cfg("look", "wallpaper"); return ["wallpaper", "mono", "colours", "black"].indexOf(v) !== -1 ? v : "wallpaper"; }
+    readonly property bool moving: cfg("animated", "true") !== "false"
+    QtObject {
+        id: c
+        readonly property bool mono: root.look === "mono"
+        readonly property bool black: root.look === "black"
+        readonly property bool light: !mono && !black && root.cfg("mode", "dark") === "light"
+        readonly property color primary: mono ? "#ececec" : root.cfg("primary", light ? "#5d5791" : "#c6bfff")
+        readonly property color onPrimary: mono ? "#111111" : root.cfg("onPrimary", light ? "#ffffff" : "#2e295f")
+        readonly property color surface: mono ? "#121212" : black ? "#000000" : root.cfg("surface", light ? "#fcf8ff" : "#131318")
+        readonly property color text: mono ? "#f4f4f4" : root.cfg("onSurface", light ? "#1c1b20" : "#e5e1e9")
+        readonly property color sub: mono ? "#b4b4b4" : root.cfg("onSurfaceVariant", light ? "#47464f" : "#c8c5d0")
+        readonly property color container: mono ? "#262626" : black ? "#141414" : root.cfg("container", light ? "#eae7ef" : "#2a292f")
+        readonly property color error: mono ? "#f2a1a1" : root.cfg("error", light ? "#ba1a1a" : "#ffb4ab")
+        readonly property color outline: mono ? "#3c3c3c" : black ? "#2a2a2a" : root.cfg("outline", light ? "#c8c5d0" : "#47464f")
+    }
+
+    FontLoader { id: sans; source: "font/GoogleSans-VariableFont_GRAD,opsz,wght.ttf" }
+    FontLoader { id: sym; source: "font/MonolithSymbols-Rounded.ttf" }
+    readonly property string font: cfg("font", "") || (sans.status === FontLoader.Ready ? sans.name : "sans-serif")
+
+    component Sym: Text {
+        property string name
+        property real size: 22 * root.s
+        text: name
+        font.family: sym.name
+        font.pixelSize: size
+        color: c.sub
+        horizontalAlignment: Text.AlignHCenter
+        verticalAlignment: Text.AlignVCenter
+        renderType: Text.CurveRendering
+    }
+
+    // ── who and which session (read through invisible lists: SDDM's models only give their
+    // rows to delegates) ──
+    property int userIndex: typeof userModel !== "undefined" && userModel.lastIndex >= 0 ? userModel.lastIndex : 0
+    property int sessionIndex: typeof sessionModel !== "undefined" && sessionModel.lastIndex >= 0 ? sessionModel.lastIndex : 0
+    readonly property int userCount: users.count
+    readonly property int sessionCount: sessions.count
+    ListView {
+        id: users
+        visible: false; width: 1; height: 1
+        model: typeof userModel !== "undefined" ? userModel : null
+        currentIndex: root.userIndex
+        delegate: Item {
+            required property string name
+            required property string realName
+            required property string icon
+            readonly property string login: name
+            readonly property string shown: realName !== "" ? realName : name
+        }
+    }
+    ListView {
+        id: sessions
+        visible: false; width: 1; height: 1
+        model: typeof sessionModel !== "undefined" ? sessionModel : null
+        currentIndex: root.sessionIndex
+        delegate: Item { required property string name; readonly property string label: name }
+    }
+    readonly property string login: users.currentItem ? users.currentItem.login : (typeof userModel !== "undefined" ? userModel.lastUser : "")
+    readonly property string userName: users.currentItem ? users.currentItem.shown : login
+    readonly property string sessionName: sessions.currentItem ? sessions.currentItem.label : ""
+    // your picture (made round by the shell) for the user who set Monolith up; another user's
+    // own (rounded here), else their initial. SDDM's stand-in for a user with no picture (a grey
+    // figure, square to its edges: it stuck out of the circle as a dark square) counts as none
+    readonly property bool ownFace: login !== "" && login === cfg("user", "") && cfg("face", "") !== ""
+    readonly property string userIcon: {
+        const i = users.currentItem ? String(users.currentItem.icon) : "";
+        return i === "" || /\/faces\/\.face\.icon$/.test(i) ? "" : (i.indexOf("/") === 0 ? "file://" + i : i);
+    }
+    readonly property string face: ownFace ? "file://" + cfg("face", "") : userIcon
+
+    // ── logging in ──
+    property bool busy: false
+    property string message: ""
+    function tryLogin() {
+        if (busy || pwd.text === "" || !live) return;
+        busy = true; message = "";
+        sddm.login(login, pwd.text, sessionIndex);
+    }
+    Connections {
+        target: root.live ? sddm : null
+        // logged in: the greeter quits by itself (left to SDDM it didn't exit in the 5 s it
+        // waits, "Process crashed" at every login, and stayed running all session, ~200 MB)
+        function onLoginSucceeded() { Qt.quit(); }
+        function onLoginFailed() {
+            root.busy = false;
+            root.message = "Wrong password";
+            pwd.text = "";
+            shake.restart();
+            msgTimer.restart();
+            pwd.forceActiveFocus();
+        }
+    }
+    Timer { id: msgTimer; interval: 4000; onTriggered: root.message = "" }
+
+    // ── the background: the picture for the look (blurred and made by the shell already: no
+    // shader needed here, so it looks the same with software rendering), under a fade; a soft
+    // gradient without one (black: black) ──
+    Rectangle {
+        anchors.fill: parent
+        gradient: Gradient {
+            GradientStop { position: 0; color: c.black ? "#060608" : Qt.lighter(c.container, c.light ? 1.0 : 1.15) }
+            GradientStop { position: 1; color: c.surface }
+        }
+    }
+    readonly property string bgFile: {
+        const k = look === "mono" ? "backgroundMono" : look === "colours" ? "backdrop" : look === "black" ? "backdropBlack" : "background";
+        return cfg(k, "") !== "" ? "file://" + cfg(k, "") : "";
+    }
+    // moving: drifting a little each way and zooming in and out, each on its own slow beat so it
+    // never quite repeats; the colour looks also shimmer (a mirrored copy fading in and out)
+    property real driftX: 0
+    property real driftY: 0
+    property real zoom: 0
+    property real shimmer: 0
+    SequentialAnimation on driftX {
+        running: root.moving; loops: Animation.Infinite
+        NumberAnimation { from: -1; to: 1; duration: 46000; easing.type: Easing.InOutSine }
+        NumberAnimation { from: 1; to: -1; duration: 46000; easing.type: Easing.InOutSine }
+    }
+    SequentialAnimation on driftY {
+        running: root.moving; loops: Animation.Infinite
+        NumberAnimation { from: -1; to: 1; duration: 33000; easing.type: Easing.InOutSine }
+        NumberAnimation { from: 1; to: -1; duration: 33000; easing.type: Easing.InOutSine }
+    }
+    SequentialAnimation on zoom {
+        running: root.moving; loops: Animation.Infinite
+        NumberAnimation { from: 0; to: 1; duration: 59000; easing.type: Easing.InOutSine }
+        NumberAnimation { from: 1; to: 0; duration: 59000; easing.type: Easing.InOutSine }
+    }
+    SequentialAnimation on shimmer {
+        running: root.moving && (root.look === "colours" || root.look === "black"); loops: Animation.Infinite
+        NumberAnimation { from: 0; to: 1; duration: 17000; easing.type: Easing.InOutSine }
+        NumberAnimation { from: 1; to: 0; duration: 17000; easing.type: Easing.InOutSine }
+    }
+    Image {
+        id: wall
+        // (a little bigger than the screen, so drifting never shows its edges)
+        width: root.width * 1.12; height: root.height * 1.12
+        x: (root.width - width) / 2 + root.driftX * root.width * 0.035
+        y: (root.height - height) / 2 + root.driftY * root.height * 0.035
+        scale: 1 + root.zoom * 0.06
+        source: root.bgFile
+        fillMode: Image.PreserveAspectCrop
+        asynchronous: true
+        smooth: true
+        opacity: status === Image.Ready ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: 600; easing.type: Easing.OutCubic } }
+    }
+    Image {
+        visible: (root.look === "colours" || root.look === "black") && root.moving
+        width: wall.width; height: wall.height
+        x: (root.width - width) / 2 - root.driftY * root.width * 0.05
+        y: (root.height - height) / 2 + root.driftX * root.height * 0.04
+        scale: 1.04 + (1 - root.zoom) * 0.06
+        source: visible ? root.bgFile : ""
+        mirror: true
+        fillMode: Image.PreserveAspectCrop
+        asynchronous: true
+        smooth: true
+        opacity: status === Image.Ready ? root.shimmer * 0.55 : 0
+    }
+    Rectangle {
+        anchors.fill: parent
+        gradient: Gradient {
+            GradientStop { position: 0.0; color: Qt.alpha(c.surface, 0.18) }
+            GradientStop { position: 0.55; color: Qt.alpha(c.surface, 0.32) }
+            GradientStop { position: 1.0; color: Qt.alpha(c.surface, 0.72) }
+        }
+    }
+
+    // clicks anywhere bring the typing back to the password
+    MouseArea { anchors.fill: parent; onClicked: pwd.forceActiveFocus() }
+
+    // ── coming in: the clock first, then the password, then the corners ──
+    property real k: 0
+    NumberAnimation on k { from: 0; to: 1; duration: 1100; easing.type: Easing.Linear }
+    function part(from, len) { const t = Math.max(0, Math.min(1, (k - from) / len)); return 1 - Math.pow(1 - t, 3); }
+
+    QtObject { id: now; property date date: new Date() }
+    Timer { interval: 1000; running: true; repeat: true; onTriggered: now.date = new Date() }
+
+    Column {
+        id: clockCol
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: root.height * 0.36 - height / 2 + (1 - root.part(0, 0.6)) * 24 * root.s
+        opacity: root.part(0, 0.6)
+        spacing: 2 * root.s
+        Text {
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: Qt.formatTime(now.date, "hh:mm")
+            font.family: root.font
+            font.pixelSize: 132 * root.s
+            font.weight: Font.DemiBold
+            font.letterSpacing: -2 * root.s
+            color: c.text
+            renderType: Text.CurveRendering
+        }
+        Text {
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: Qt.formatDate(now.date, "dddd d MMMM")
+            font.family: root.font
+            font.pixelSize: 22 * root.s
+            font.weight: Font.Medium
+            color: c.sub
+        }
+    }
+
+    // ── the password pill ──
+    Item {
+        id: who
+        width: 420 * root.s
+        height: pill.height + 40 * root.s
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: root.height * 0.62 - pill.height / 2 + (1 - root.part(0.25, 0.6)) * 24 * root.s
+        opacity: root.part(0.25, 0.6)
+        transform: Translate { id: shakeX }
+
+        Rectangle {
+            id: pill
+            width: parent.width
+            height: 64 * root.s
+            radius: height / 2
+            color: Qt.alpha(c.container, 0.78)
+            border.width: Math.max(1, root.s)
+            border.color: root.message !== "" ? Qt.alpha(c.error, 0.9) : (pwd.activeFocus ? Qt.alpha(c.primary, 0.55) : Qt.alpha(c.outline, 0.5))
+            Behavior on border.color { ColorAnimation { duration: 200 } }
+
+            // your picture; a click (or ↑ ↓) goes to the next user when there are more
+            Rectangle {
+                id: avatar
+                x: 10 * root.s
+                anchors.verticalCenter: parent.verticalCenter
+                width: 44 * root.s; height: width; radius: width / 2
+                color: c.primary
+                Text {
+                    anchors.centerIn: parent
+                    visible: !(root.ownFace ? faceImg.status === Image.Ready : faceRound.shown)
+                    text: root.userName.length > 0 ? root.userName[0].toUpperCase() : "?"
+                    font.family: root.font
+                    font.pixelSize: 20 * root.s
+                    font.weight: Font.Bold
+                    color: c.onPrimary
+                }
+                // (yours: round already)
+                Image {
+                    id: faceImg
+                    anchors.fill: parent
+                    visible: root.ownFace
+                    source: root.ownFace ? root.face : ""
+                    sourceSize: Qt.size(width * 2, height * 2)
+                    fillMode: Image.PreserveAspectCrop
+                    smooth: true
+                    mipmap: true
+                    asynchronous: true
+                }
+                // (anyone else's: a square picture, cut to the circle as it's painted; the greeter
+                // has no mask to do it with, and a picture left square showed its corners)
+                Image {
+                    id: faceRaw
+                    visible: false
+                    source: root.ownFace ? "" : root.face
+                    sourceSize: Qt.size(avatar.width * 2, avatar.height * 2)
+                    fillMode: Image.PreserveAspectCrop
+                    asynchronous: true
+                    onStatusChanged: faceRound.load()
+                }
+                Canvas {
+                    id: faceRound
+                    anchors.fill: parent
+                    property bool shown: false
+                    visible: !root.ownFace && shown
+                    renderStrategy: Canvas.Immediate
+                    function load() {
+                        shown = false;
+                        if (root.ownFace || root.face === "" || faceRaw.status !== Image.Ready) { requestPaint(); return; }
+                        if (isImageLoaded(root.face)) { shown = true; requestPaint(); } else loadImage(root.face);
+                    }
+                    onImageLoaded: if (!root.ownFace && root.face !== "" && isImageLoaded(root.face)) { shown = true; requestPaint(); }
+                    onWidthChanged: requestPaint()
+                    onPaint: {
+                        const ctx = getContext("2d");
+                        ctx.reset();
+                        if (!shown) return;
+                        const w = width, h = height, iw = faceRaw.implicitWidth, ih = faceRaw.implicitHeight;
+                        if (iw <= 0 || ih <= 0) return;
+                        ctx.beginPath();
+                        ctx.arc(w / 2, h / 2, Math.min(w, h) / 2, 0, 2 * Math.PI);
+                        ctx.closePath();
+                        ctx.clip();
+                        // (filling the circle, its middle kept)
+                        const k = Math.max(w / iw, h / ih);
+                        ctx.drawImage(root.face, (w - iw * k) / 2, (h - ih * k) / 2, iw * k, ih * k);
+                    }
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    enabled: root.userCount > 1
+                    cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    onClicked: root.nextUser(1)
+                }
+            }
+
+            TextInput {
+                id: pwd
+                anchors.left: avatar.right; anchors.leftMargin: 16 * root.s
+                anchors.right: go.left; anchors.rightMargin: 12 * root.s
+                anchors.verticalCenter: parent.verticalCenter
+                // (what's typed is kept here and never drawn: the dots below stand for it, so each
+                // one can move; the text's own dots just appeared)
+                echoMode: TextInput.Password
+                passwordCharacter: "●"
+                passwordMaskDelay: 0
+                font.family: root.font
+                font.pixelSize: 18 * root.s
+                color: "transparent"
+                selectionColor: "transparent"
+                selectedTextColor: "transparent"
+                cursorDelegate: Item {}
+                clip: true
+                focus: true
+                enabled: !root.busy
+                opacity: root.busy ? 0.5 : 1
+                inputMethodHints: Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
+                onAccepted: root.tryLogin()
+                onTextChanged: {
+                    if (text !== "") root.message = "";
+                    // (one dot a character: the new ones added at the end, the deleted ones taken from it)
+                    while (dotModel.count < text.length) dotModel.append({});
+                    while (dotModel.count > text.length) dotModel.remove(dotModel.count - 1);
+                }
+                // (always typed at the end: a caret moved back with the arrows couldn't be seen)
+                onCursorPositionChanged: if (cursorPosition !== text.length) cursorPosition = text.length
+                Keys.onEscapePressed: text = ""
+                Keys.onUpPressed: root.nextUser(-1)
+                Keys.onDownPressed: root.nextUser(1)
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: pwd.text === ""
+                    text: root.userName + "  ·  password"
+                    font.family: root.font
+                    font.pixelSize: 17 * root.s
+                    color: c.sub
+                    opacity: 0.8
+                    elide: Text.ElideRight
+                    width: parent.width
+                }
+
+                // the password as dots: each one pops in as it's typed (growing past its size and
+                // settling, rising a little), shrinks away when deleted, and all of them fall out
+                // together when the password is cleared; the caret glides after the last one
+                ListModel { id: dotModel }
+                ListView {
+                    id: dots
+                    readonly property real dot: 10 * root.s
+                    readonly property real gap: 7 * root.s
+                    readonly property real run: count * (dot + gap)
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: parent.width - 6 * root.s
+                    height: 28 * root.s
+                    orientation: ListView.Horizontal
+                    interactive: false
+                    spacing: gap
+                    model: dotModel
+                    // (more dots than fit: the newest stay in sight)
+                    contentX: Math.max(0, run - width)
+                    Behavior on contentX { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                    delegate: Item {
+                        id: dotItem
+                        width: dots.dot; height: dots.height
+                        property real grow: 1
+                        property real rise: 0
+                        Rectangle {
+                            anchors.centerIn: parent
+                            anchors.verticalCenterOffset: dotItem.rise
+                            width: dots.dot; height: width; radius: width / 2
+                            color: c.text
+                            scale: dotItem.grow
+                        }
+                    }
+                    add: Transition {
+                        ParallelAnimation {
+                            NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 140; easing.type: Easing.OutCubic }
+                            NumberAnimation { property: "grow"; from: 0.2; to: 1; duration: 320; easing.type: Easing.OutBack; easing.overshoot: 2.4 }
+                            NumberAnimation { property: "rise"; from: 7 * root.s; to: 0; duration: 320; easing.type: Easing.OutCubic }
+                        }
+                    }
+                    remove: Transition {
+                        ParallelAnimation {
+                            NumberAnimation { property: "opacity"; to: 0; duration: 170; easing.type: Easing.InCubic }
+                            NumberAnimation { property: "grow"; to: 0.2; duration: 170; easing.type: Easing.InCubic }
+                            NumberAnimation { property: "rise"; to: 5 * root.s; duration: 170; easing.type: Easing.InCubic }
+                        }
+                    }
+                }
+                Rectangle {
+                    id: caret
+                    width: Math.max(2, 2 * root.s); height: 22 * root.s; radius: width / 2
+                    anchors.verticalCenter: parent.verticalCenter
+                    x: Math.min(dots.run, dots.width) + (pwd.text === "" ? 0 : 1 * root.s)
+                    color: c.primary
+                    visible: pwd.activeFocus && !root.busy && pwd.text !== ""
+                    Behavior on x { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                    SequentialAnimation on opacity {
+                        running: caret.visible; loops: Animation.Infinite
+                        NumberAnimation { from: 1; to: 1; duration: 520 }
+                        NumberAnimation { from: 1; to: 0; duration: 180 }
+                        NumberAnimation { from: 0; to: 0; duration: 320 }
+                        NumberAnimation { from: 0; to: 1; duration: 180 }
+                    }
+                }
+            }
+
+            // the arrow, once there's something to send; turning while it logs in
+            Rectangle {
+                id: go
+                anchors.right: parent.right; anchors.rightMargin: 10 * root.s
+                anchors.verticalCenter: parent.verticalCenter
+                width: 44 * root.s; height: width; radius: width / 2
+                color: goMouse.containsMouse ? Qt.lighter(c.primary, 1.08) : c.primary
+                readonly property bool on: pwd.text !== "" || root.busy
+                opacity: on ? 1 : 0
+                scale: on ? 1 : 0.6
+                Behavior on opacity { NumberAnimation { duration: 180 } }
+                Behavior on scale { NumberAnimation { duration: 220; easing.type: Easing.OutBack } }
+                Sym {
+                    anchors.centerIn: parent
+                    name: root.busy ? "progress_activity" : "arrow_forward"
+                    color: c.onPrimary
+                    size: 22 * root.s
+                    RotationAnimation on rotation { running: root.busy; from: 0; to: 360; duration: 900; loops: Animation.Infinite }
+                    rotation: 0
+                }
+                MouseArea { id: goMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.tryLogin() }
+            }
+        }
+
+        // a wrong password, or Caps Lock on
+        Text {
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.top: pill.bottom; anchors.topMargin: 14 * root.s
+            readonly property bool caps: typeof keyboard !== "undefined" && keyboard && keyboard.capsLock
+            text: root.message !== "" ? root.message : (caps ? "Caps Lock is on" : "")
+            color: root.message !== "" ? c.error : c.sub
+            font.family: root.font
+            font.pixelSize: 14 * root.s
+            font.weight: Font.Medium
+            opacity: text !== "" ? 1 : 0
+            Behavior on opacity { NumberAnimation { duration: 200 } }
+        }
+    }
+    SequentialAnimation {
+        id: shake
+        NumberAnimation { target: shakeX; property: "x"; to: 14 * root.s; duration: 45 }
+        NumberAnimation { target: shakeX; property: "x"; to: -12 * root.s; duration: 70 }
+        NumberAnimation { target: shakeX; property: "x"; to: 8 * root.s; duration: 70 }
+        NumberAnimation { target: shakeX; property: "x"; to: -4 * root.s; duration: 70 }
+        NumberAnimation { target: shakeX; property: "x"; to: 0; duration: 60 }
+    }
+    function nextUser(d) {
+        if (userCount < 2) return;
+        userIndex = (userIndex + d + userCount) % userCount;
+        pwd.text = ""; message = "";
+    }
+
+    // ── the corners: the session (a click opens the list of them above it), the power buttons ──
+    component Corner: Rectangle {
+        id: cb
+        property string icon
+        property string label
+        property bool wide: false
+        property bool lit: false          // held highlighted (its menu is open)
+        property string trail: ""         // an icon after the label
+        property real trailTurn: 0
+        signal clicked
+        height: 44 * root.s
+        width: wide ? row.implicitWidth + 32 * root.s : height
+        radius: height / 2
+        color: ma.containsMouse || lit ? Qt.alpha(c.container, 0.85) : "transparent"
+        Behavior on color { ColorAnimation { duration: 150 } }
+        Row {
+            id: row
+            anchors.centerIn: parent
+            spacing: 10 * root.s
+            Sym { name: cb.icon; size: 22 * root.s; color: ma.containsMouse ? c.text : c.sub; anchors.verticalCenter: parent.verticalCenter }
+            Text {
+                visible: cb.wide
+                text: cb.label
+                font.family: root.font
+                font.pixelSize: 15 * root.s
+                font.weight: Font.Medium
+                color: ma.containsMouse || cb.lit ? c.text : c.sub
+                anchors.verticalCenter: parent.verticalCenter
+            }
+            Sym {
+                visible: cb.trail !== ""
+                name: cb.trail
+                size: 20 * root.s
+                color: ma.containsMouse || cb.lit ? c.text : c.sub
+                anchors.verticalCenter: parent.verticalCenter
+                rotation: cb.trailTurn
+                Behavior on rotation { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
+            }
+        }
+        MouseArea { id: ma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: cb.clicked() }
+        readonly property bool hovered: ma.containsMouse
+    }
+
+    Corner {
+        id: sessionChip
+        x: 28 * root.s
+        y: root.height - height - 28 * root.s
+        opacity: root.part(0.5, 0.5)
+        visible: root.sessionCount > 1 || root.sessionName !== ""
+        wide: true
+        icon: "desktop_windows"
+        label: root.sessionName
+        trail: root.sessionCount > 1 ? "expand_more" : ""
+        trailTurn: root.sessionsOpen ? 0 : 180
+        lit: root.sessionsOpen
+        onClicked: if (root.sessionCount > 1) root.openSessions()
+    }
+
+    // ── the sessions, in a menu rising out of the chip: the one picked ticked, ↑ ↓ and Enter
+    // work, Esc or a click anywhere else closes it ──
+    property bool sessionsOpen: false
+    property int menuIndex: 0
+    function openSessions() { menuIndex = sessionIndex; sessionsOpen = true; sessMenu.forceActiveFocus(); }
+    function closeSessions() { sessionsOpen = false; pwd.forceActiveFocus(); }
+    function pickSession(i) { sessionIndex = i; closeSessions(); }
+
+    MouseArea {
+        anchors.fill: parent
+        z: 5
+        visible: root.sessionsOpen
+        onClicked: root.closeSessions()
+    }
+    Rectangle {
+        id: sessMenu
+        z: 6
+        readonly property real pad: 6 * root.s
+        x: sessionChip.x
+        y: sessionChip.y - height - 10 * root.s
+        width: Math.max(sessionChip.width, 260 * root.s)
+        height: sessList.implicitHeight + 2 * pad
+        radius: 22 * root.s + pad
+        color: Qt.alpha(c.container, 0.94)
+        border.width: Math.max(1, root.s)
+        border.color: Qt.alpha(c.outline, 0.6)
+        // rising out of the chip: grows from its corner and slides up into place, a touch of
+        // bounce coming in, straight going out
+        transformOrigin: Item.BottomLeft
+        opacity: root.sessionsOpen ? 1 : 0
+        scale: root.sessionsOpen ? 1 : 0.9
+        visible: opacity > 0.01
+        transform: Translate { id: sessSlide; y: root.sessionsOpen ? 0 : 10 * root.s }
+        Behavior on opacity { NumberAnimation { duration: root.sessionsOpen ? 200 : 150; easing.type: Easing.OutCubic } }
+        Behavior on scale { NumberAnimation { duration: root.sessionsOpen ? 320 : 160; easing.type: root.sessionsOpen ? Easing.OutBack : Easing.InCubic; easing.overshoot: 1.3 } }
+        Behavior on height { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+
+        Keys.onUpPressed: root.menuIndex = (root.menuIndex - 1 + root.sessionCount) % root.sessionCount
+        Keys.onDownPressed: root.menuIndex = (root.menuIndex + 1) % root.sessionCount
+        Keys.onReturnPressed: root.pickSession(root.menuIndex)
+        Keys.onEnterPressed: root.pickSession(root.menuIndex)
+        Keys.onSpacePressed: root.pickSession(root.menuIndex)
+        Keys.onEscapePressed: root.closeSessions()
+        MouseArea { anchors.fill: parent }   // (clicks between the rows don't close it)
+
+        Column {
+            id: sessList
+            x: sessMenu.pad; y: sessMenu.pad
+            spacing: 2 * root.s
+            Repeater {
+                model: typeof sessionModel !== "undefined" ? sessionModel : null
+                delegate: Rectangle {
+                    id: row
+                    required property string name
+                    required property int index
+                    readonly property bool current: index === root.sessionIndex
+                    readonly property bool lit: index === root.menuIndex
+                    width: sessMenu.width - 2 * sessMenu.pad
+                    height: 44 * root.s
+                    radius: height / 2
+                    color: lit ? Qt.alpha(c.primary, rowMouse.pressed ? 0.26 : 0.16) : "transparent"
+                    Behavior on color { ColorAnimation { duration: 140 } }
+                    // each row in a moment after the one above it
+                    opacity: 0
+                    property real slide: 6 * root.s
+                    transform: Translate { y: row.slide }
+                    states: State {
+                        name: "open"
+                        when: root.sessionsOpen
+                        PropertyChanges { target: row; opacity: 1; slide: 0 }
+                    }
+                    transitions: [
+                        Transition {
+                            from: ""; to: "open"
+                            SequentialAnimation {
+                                PauseAnimation { duration: 40 + row.index * 35 }
+                                ParallelAnimation {
+                                    NumberAnimation { target: row; property: "opacity"; duration: 200; easing.type: Easing.OutCubic }
+                                    NumberAnimation { target: row; property: "slide"; duration: 260; easing.type: Easing.OutCubic }
+                                }
+                            }
+                        },
+                        Transition {
+                            from: "open"; to: ""
+                            NumberAnimation { target: row; properties: "opacity,slide"; duration: 120; easing.type: Easing.InCubic }
+                        }
+                    ]
+                    Sym {
+                        id: rowIcon
+                        x: 14 * root.s
+                        anchors.verticalCenter: parent.verticalCenter
+                        name: "desktop_windows"
+                        size: 20 * root.s
+                        color: row.current ? c.primary : c.sub
+                    }
+                    Text {
+                        id: label
+                        anchors.left: rowIcon.right; anchors.leftMargin: 12 * root.s
+                        anchors.right: tick.left; anchors.rightMargin: 8 * root.s
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: row.name
+                        elide: Text.ElideRight
+                        font.family: root.font
+                        font.pixelSize: 15 * root.s
+                        font.weight: row.current ? Font.DemiBold : Font.Medium
+                        color: c.text
+                    }
+                    Sym {
+                        id: tick
+                        anchors.right: parent.right; anchors.rightMargin: 14 * root.s
+                        anchors.verticalCenter: parent.verticalCenter
+                        name: "check"
+                        size: 20 * root.s
+                        color: c.primary
+                        opacity: row.current ? 1 : 0
+                        scale: row.current ? 1 : 0.4
+                        Behavior on opacity { NumberAnimation { duration: 160 } }
+                        Behavior on scale { NumberAnimation { duration: 240; easing.type: Easing.OutBack } }
+                    }
+                    MouseArea {
+                        id: rowMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onEntered: root.menuIndex = row.index
+                        onClicked: root.pickSession(row.index)
+                    }
+                }
+            }
+        }
+    }
+
+    Row {
+        id: power
+        x: root.width - width - 28 * root.s
+        y: root.height - height - 28 * root.s
+        opacity: root.part(0.5, 0.5)
+        spacing: 6 * root.s
+        // what the button under the pointer does, beside them
+        Text {
+            anchors.verticalCenter: parent.verticalCenter
+            text: sleepB.hovered ? "Sleep" : rebootB.hovered ? "Restart" : offB.hovered ? "Power off" : ""
+            font.family: root.font
+            font.pixelSize: 15 * root.s
+            font.weight: Font.Medium
+            color: c.text
+            rightPadding: 6 * root.s
+        }
+        Corner { id: sleepB; icon: "bedtime"; visible: !root.live || sddm.canSuspend; onClicked: if (root.live) sddm.suspend() }
+        Corner { id: rebootB; icon: "restart_alt"; visible: !root.live || sddm.canReboot; onClicked: if (root.live) sddm.reboot() }
+        Corner { id: offB; icon: "power_settings_new"; visible: !root.live || sddm.canPowerOff; onClicked: if (root.live) sddm.powerOff() }
+    }
+
+    Component.onCompleted: {
+        pwd.forceActiveFocus();
+        if (typeof keyboard !== "undefined" && keyboard) keyboard.numLock = true;
+    }
+    Timer { interval: 300; running: true; onTriggered: pwd.forceActiveFocus() }
+}

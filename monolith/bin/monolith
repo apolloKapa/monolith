@@ -1,0 +1,576 @@
+#!/bin/sh
+# Monolith's command line.
+#   monolith start [--login] | restart | stop     the shell (--login: also the startup apps)
+#   monolith msg toggle|open <page>               what the keybinds call
+#   monolith hub <page> | search <text> | settings <section> | appimages | lock
+#   monolith screenshot [--full] [--edit]     the capture overlay (--full alone: whole screen now)
+#   monolith record-menu                      the capture overlay, set to video
+#   monolith wallpaper [next]                 the next wallpaper (the playlist's, else a random one)
+#   monolith profile [name]                   switch to a saved profile (no name: list them)
+#   monolith capture-in <seconds> [screen]    the capture overlay after a countdown
+#   monolith edit-image <file>                a picture in the screenshot editor
+#   monolith pin-image <file>                 a picture pinned over the windows
+#   monolith zoom in | out | toggle | off      zoom in steps around the mouse
+#   monolith brightness up | down | <0-100>      screen brightness (backlight or DDC/CI monitors)
+#   monolith welcome                             the welcome tour
+#   monolith dock                                the dock editor (or hold an app in the dock)
+#   monolith widgets [lock]                      arrange the desktop's (or lock screen's) widgets
+#   monolith timer <minutes> | record [region]
+#   monolith sound-check                         sound without systemd: check it as at login, fix it if broken
+#   monolith set <setting> <json> | get <setting>
+#   monolith install [--update]                   update Monolith, or change the install's choices
+#   monolith remove [--yes]                       take Monolith off this computer (asks first)
+#   monolith migrate                              point an older niri config at this shell
+#   monolith native [on | check]                  the shell's program (on: this checkout's build, installed)
+# Works on niri and on Hyprland (start it from hyprland.conf: exec-once = monolith start --login).
+here=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+niri_conf="${XDG_CONFIG_HOME:-$HOME/.config}/niri"
+shots="$HOME/Pictures/Screenshots"
+
+# what Monolith builds into ~/.local/bin (wooz on Gentoo) found when the session's PATH lacks it
+# (niri started without systemd, from a bash whose .bashrc stops at its first line when not interactive)
+case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) PATH="$HOME/.local/bin:$PATH"; export PATH ;; esac
+
+# (what's meant for the shell goes to it: see native_ipc. Not running: said)
+ipc() {
+    if native_up; then native_ipc "$@"
+    else notify-send -a Monolith "Monolith isn't running" "monolith start starts it" 2>/dev/null; return 1; fi
+}
+# Every running copy of the shell, by pid: the program and its keeper, and an old Quickshell copy
+# from an older version still running when this one is installed (stopped with the rest)
+shell_pids() {
+    {
+        pgrep -f 'quickshell -p [^ ]*/shell/shell\.qml'
+        pgrep -u "$(id -u)" -x monolith-bar
+        pgrep -u "$(id -u)" -f '^/bin/sh [^ ]*/monolith native-run$|^sh [^ ]*/monolith native-run$'
+    } | sort -un
+}
+# The shell: one program (monolith/native/bar, ~/.local/bin/monolith-bar); shell/ holds the scripts
+# and data it uses
+native_flag="${XDG_CONFIG_HOME:-$HOME/.config}/monolith/native"
+native_bin() {
+    for b in "$HOME/.local/bin/monolith-bar" "$here/native/bar/target/release/monolith-bar" "$HOME/dotfiles/monolith/native/bar/target/release/monolith-bar"; do
+        [ -x "$b" ] && { echo "$b"; return 0; }
+    done
+    return 1
+}
+native_on() { native_bin >/dev/null; }
+native_up() { native_on && [ -n "$(pgrep -u "$(id -u)" -x monolith-bar)" ]; }
+# the shell's commands (what the keybinds and scripts call), handed to the running shell; anything
+# else is said not to be something Monolith does
+native_ipc() {
+    case "$1 $2" in
+        "settings open") "$(native_bin)" msg settings "${3:-appearance}" ;;
+        "hub toggle"|"hub open") "$(native_bin)" msg page "${3:-search}" ;;
+        "hub search") "$(native_bin)" msg launcher ;;
+        "hub close") ;;
+        "store set") "$(native_bin)" set "$3" "$4" ;;
+        "store get") "$(native_bin)" get "$3" ;;
+        "lock lock") "$(native_bin)" msg lock ;;
+        "wallpaper next") "$(native_bin)" msg wallpaper next ;;
+        "desk maximize") "$(native_bin)" msg desk maximize ;;
+        "appimages open") "$(native_bin)" msg appimages ;;
+        "widgets edit") "$(native_bin)" msg widgets "${3:-desktop}" ;;
+        "status toggle") "$(native_bin)" msg autohide ;;
+        "hub toggle") "$(native_bin)" msg page "${3:-search}" ;;
+        "tasks record") "$(native_bin)" msg record ;;
+        "tasks timer") "$(native_bin)" msg "timer ${3:-0}" ;;
+        "welcome open") "$(native_bin)" msg welcome ;;
+        "dock edit") "$(native_bin)" msg "dock edit" ;;
+        "capture editFile") "$(native_bin)" msg "edit $3" ;;
+        "capture pinFile") "$(native_bin)" msg "pin $3" ;;
+        "capture start") "$(native_bin)" msg capture "$3" "$4" "$([ "$5" = true ] && echo edit)" ;;
+        "capture delayed") ( sleep "${3:-3}"; "$(native_bin)" msg capture "${4:-photo}" "${5:-region}" ) & ;;
+        "profile apply") "$(native_bin)" profile apply "$3" ;;
+        "profile list") "$(native_bin)" profile list ;;
+        brightness\ *) case "$2" in up|down) "$(native_bin)" msg "brightness $2" ;; set) "$(native_bin)" msg "brightness $3" ;; *) return 1 ;; esac ;;
+        *) notify-send -a Monolith "Not something Monolith does" "\"$1 $2\"" 2>/dev/null; return 1 ;;
+    esac
+}
+# Something you have to see when there may be nothing to show it: the shell is what shows
+# notifications, so with it missing or crashing a notification goes nowhere and the screen just
+# stays empty (a black screen after logging in). Then it's a terminal window, saying what and
+# showing the end of the shell's log.
+#   tell TITLE BODY
+notifications_shown() {
+    dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner string:org.freedesktop.Notifications 2>/dev/null | grep -q 'boolean true'
+}
+tell() {
+    if notifications_shown; then notify-send -a Monolith -u critical "$1" "$2" 2>/dev/null; return; fi
+    log="${XDG_STATE_HOME:-$HOME/.local/state}/monolith/shell.log"
+    msg="Monolith: $1
+
+$2"
+    [ -s "$log" ] && msg="$msg
+
+The end of its log ($log):
+$(tail -n 15 "$log")"
+    for t in "${TERMINAL:-}" kitty foot alacritty wezterm ghostty konsole gnome-terminal xfce4-terminal xterm; do
+        [ -n "$t" ] && command -v "$t" >/dev/null 2>&1 || continue
+        case "$t" in
+            gnome-terminal) set -- "$t" -- ;;
+            *) set -- "$t" -e ;;
+        esac
+        # (started by the compositor, so it's a window there whatever started this)
+        if on_hyprland; then setsid -f "$@" sh -c 'printf "%s\n\n" "$1"; exec "${SHELL:-/bin/sh}" -i' _ "$msg" >/dev/null 2>&1 < /dev/null
+        else niri msg action spawn -- "$@" sh -c 'printf "%s\n\n" "$1"; exec "${SHELL:-/bin/sh}" -i' _ "$msg" 2>/dev/null; fi
+        return
+    done
+    echo "$msg" >&2
+}
+
+# The shell, kept running: a crash starts it again. Three in two minutes (the compositor still
+# there) say so, and it waits a little before the next try, so a crash at start doesn't spin.
+# A stop (monolith stop/restart) ends this first, so it isn't taken for one
+native_run() {
+    b=$(native_bin) || exit 1
+    child=""
+    trap '[ -n "$child" ] && kill "$child" 2>/dev/null; exit 0' TERM INT HUP
+    fails=""
+    # what it says (a crash's reason above all) kept in a log, the last ~1 MB; draw times too while
+    # $XDG_RUNTIME_DIR/monolith-profile exists (MONOLITH_BAR_PROFILE)
+    log="${XDG_STATE_HOME:-$HOME/.local/state}/monolith/shell.log"
+    mkdir -p "${log%/*}"
+    while :; do
+        # (the program gone: Monolith was removed while this ran. Nothing to start, nothing to say)
+        [ -x "$b" ] || exit 0
+        t0=$(date +%s)
+        [ -f "$log" ] && [ "$(wc -c < "$log")" -gt 1000000 ] && mv -f "$log" "$log.old"
+        echo "--- started $(date '+%F %T')" >> "$log"
+        if [ -f "${XDG_RUNTIME_DIR:-/tmp}/monolith-profile" ]; then MONOLITH_BAR_PROFILE=1 "$b" >> "$log" 2>&1 & child=$!
+        else "$b" >> "$log" 2>&1 & child=$!; fi
+        wait "$child"; code=$?
+        child=""
+        [ "$code" = 0 ] || echo "--- stopped with code $code at $(date '+%F %T')" >> "$log"
+        # (the session ending: nothing to come back to)
+        compositor_alive || exit 0
+        [ "$code" = 0 ] && exit 0
+        now=$(date +%s)
+        fails=$(for f in $fails $now; do [ $((now - f)) -lt 120 ] && echo "$f"; done)
+        if [ "$(echo "$fails" | wc -w)" -ge 3 ]; then
+            tell "the shell keeps stopping" "It crashed $(echo "$fails" | wc -w) times in two minutes; it's tried again in a moment. Please report it with the log below (github.com/apolloKapa/monolith/issues)."
+            fails=""
+            sleep 10
+            continue
+        fi
+        # (a crash at once again: a moment before the next try)
+        [ $((now - t0)) -lt 5 ] && sleep 2
+    done
+}
+compositor_alive() {
+    if on_hyprland; then hyprctl version >/dev/null 2>&1; else niri msg version >/dev/null 2>&1; fi
+}
+# a menu by its keybind name, in the native shell: what it has, and a word about the rest
+native_msg() {
+    case "$1" in
+        search|launcher|apps) "$(native_bin)" msg launcher ;;
+        emoji) "$(native_bin)" msg emoji ;;
+        clipboard|clip) "$(native_bin)" msg clipboard ;;
+        power|session|logout|goodbye) "$(native_bin)" msg power ;;
+        cheatsheet|keys|keybinds) "$(native_bin)" msg keys ;;
+        settings) "$(native_bin)" msg settings ;;
+        switcher|overview|windows) "$(native_bin)" msg windows ;;
+        wallpaper|wallpapers) "$(native_bin)" msg wallpaper ;;
+        quick|system|dashboard|controlcenter) "$(native_bin)" msg hub ;;
+        volume|audio|sound|notifications|notifs) "$(native_bin)" msg hub ;;
+        calendar|clock) "$(native_bin)" msg calendar ;;
+        network|wifi) "$(native_bin)" msg network ;;
+        music|media) "$(native_bin)" msg media ;;
+        wellbeing|screentime) "$(native_bin)" msg wellbeing ;;
+        autohide) "$(native_bin)" msg autohide ;;
+        autostart) "$(native_bin)" msg settings software ;;
+        *) "$(native_bin)" msg page "$(page_for "$1")" ;;
+    esac
+}
+running() { [ -n "$(shell_pids)" ]; }
+# started by the compositor (so it gets the session's environment): niri, or Hyprland
+on_hyprland() { [ -n "$HYPRLAND_INSTANCE_SIGNATURE" ]; }
+start() {
+    running && return
+    if ! native_on; then
+        tell "the shell isn't installed" "Its program (monolith-bar) isn't in ~/.local/bin: the installer couldn't download or build it. Run \`monolith install --update\` in this terminal to install it."
+        echo "Monolith's shell (monolith-bar) isn't installed: monolith install --update" >&2
+        return 1
+    fi
+    self=$(readlink -f "$0")
+    if on_hyprland; then setsid -f sh "$self" native-run >/dev/null 2>&1 < /dev/null
+    else niri msg action spawn -- sh "$self" native-run; fi
+}
+# any copy of the shell (an installed one, a checkout)
+# (its own helpers first: watchers it started kept running once it had gone, one more each restart)
+stop() {
+    # (the native shell's keeper first, so the native shell's going isn't taken for a crash)
+    pkill -u "$(id -u)" -f '^(/bin/)?sh [^ ]*/monolith native-run$' 2>/dev/null
+    for p in $(shell_pids); do pkill -P "$p" 2>/dev/null; kill "$p" 2>/dev/null; done
+}
+
+# page names the keybinds use → hub pages
+page_for() {
+    case "$1" in
+        launcher) echo search ;;  system|dashboard) echo quick ;;  volume|audio) echo sound ;;
+        music|media) echo media ;;  cheatsheet) echo keys ;;  switcher|overview) echo windows ;;
+        calendar|clock) echo calendar ;;  notifications|notifs) echo notifications ;;
+        *) echo "$1" ;;
+    esac
+}
+
+# older configs started the shell with monolithd, zoomed with a script of the old shell (or
+# opened wooz at 1x on Mod+Ctrl+Z), or called the trial command (monolith-next); this moves those lines over. Nothing else changes.
+migrate() {
+    for f in "$niri_conf"/config.kdl "$niri_conf"/config/*.kdl; do
+        [ -f "$f" ] || continue
+        sed -i \
+            -e 's|"bash" "-c" "\$HOME/.local/share/monolith/src/scripts/zoom.sh \([a-z]*\)"|"'"$HOME"'/.local/bin/monolith" "zoom" "\1"|' \
+            -e 's|"[^"]*/bin/monolith-next" "zoom|"'"$HOME"'/.local/bin/monolith" "zoom|' \
+            -e 's|"[^"]*/bin/monolith-next"|"'"$HOME"'/.local/bin/monolith"|g' \
+            -e 's|^\([[:space:]]*\)spawn-at-startup .*monolithd.* start".*$|\1spawn-at-startup "'"$HOME"'/.local/bin/monolith" "start" "--login"|' \
+            -e 's|^// (monolith-next) spawn-at-startup .*$||' \
+            -e '/the new shell (monolith-next back undoes this)/d' \
+            -e 's|spawn-sh "pgrep -x wooz > /dev/null [|][|] wooz --mouse-track";|spawn "'"$HOME"'/.local/bin/monolith" "zoom" "toggle";|' \
+            -e 's|spawn "brightnessctl" "set" "5%\([-+]\)";|spawn "'"$HOME"'/.local/bin/monolith" "brightness" "BRI\1";|; s|"brightness" "BRI-"|"brightness" "down"|; s|"brightness" "BRI+"|"brightness" "up"|' \
+            "$f"
+    done
+    # the trial left two login lines; keep one
+    f="$niri_conf/config/autostart.kdl"
+    [ -f "$f" ] && awk '!(/spawn-at-startup ".*\/monolith" "start" "--login"/ && seen++)' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+    return 0
+}
+
+# A notification daemon that D-Bus started while no shell had the notifications (mako ships a
+# D-Bus activation file: an app that notified in the moment between `stop` and `start`, or before
+# the shell was up at login, started it), and the new shell then couldn't register: no
+# notifications. Stopped when it came up after $1 (seconds since the epoch); the shell takes the
+# name back by itself once it's free. One started before that (on purpose) is left alone.
+reclaim_notifications() {
+    since=$1
+    sleep 4
+    now=$(date +%s)
+    for d in mako dunst swaync; do
+        for p in $(pgrep -x -u "$(id -u)" "$d"); do
+            up=$(ps -o etimes= -p "$p" | tr -d ' ')
+            [ -n "$up" ] && [ $((now - up)) -ge "$since" ] && kill "$p" 2>/dev/null
+        done
+    done
+}
+
+# what you copy outlives the app you copied it from: on Wayland a copy lives in its app, so
+# closing it (a terminal command, a menu, any app) emptied the clipboard. KDE and GNOME keep a
+# copy themselves; niri and Hyprland don't, and cliphist only keeps the history. wl-clip-persist
+# keeps the current one (regular clipboard only: holding the selection too broke selecting text)
+keep_clipboard() {
+    command -v wl-clip-persist >/dev/null || return 0
+    # (one of this session's, not a nested session's or the last login's still on its way out)
+    local p
+    for p in $(pgrep -x -u "$(id -u)" wl-clip-persist); do
+        tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | grep -qx "WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-wayland-1}" && return 0
+    done
+    setsid -f wl-clip-persist --clipboard regular >/dev/null 2>&1 < /dev/null
+}
+
+# sound, where nothing else starts it: without systemd (Gentoo's or Artix's OpenRC, runit, dinit,
+# s6) PipeWire has no user services. At login it's started when it isn't running, and started
+# AGAIN when what runs is what an earlier login left behind: logging out takes the session's D-Bus
+# away and WirePlumber ends with it (GLib ends a program whose bus closes), while PipeWire and its
+# PulseAudio side stay. The next login found "pipewire" running, started nothing, and there was no
+# sound at all: no outputs, since nothing was there to set them up
+sound_pids() { pgrep -u "$(id -u)" -x "$1"; }
+# what the running PipeWire was started with (its own environment, not ours: a test session
+# inside this one has another runtime folder and maybe another bus)
+sound_env() {
+    local p
+    p=$(sound_pids pipewire | head -n 1)
+    [ -n "$p" ] && tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | sed -n "s/^$1=//p" | head -n 1
+}
+# what's wrong with the sound that's running (nothing said: it's whole)
+sound_why() {
+    local rt addr
+    sound_pids pipewire >/dev/null || { echo "WirePlumber runs without PipeWire"; return; }
+    if command -v wireplumber >/dev/null && ! sound_pids wireplumber >/dev/null; then
+        echo "PipeWire runs without WirePlumber (it ended with the last login's D-Bus)"; return
+    fi
+    rt=$(sound_env XDG_RUNTIME_DIR)
+    [ -z "$rt" ] || [ -S "$rt/pipewire-0" ] || [ -n "$(sound_env PIPEWIRE_REMOTE)" ] || { echo "PipeWire's socket is gone ($rt/pipewire-0)"; return; }
+    # (on a D-Bus that's gone: an earlier login's. Ours, or one that still answers, is fine)
+    addr=$(sound_env DBUS_SESSION_BUS_ADDRESS)
+    if [ -n "$addr" ] && [ "$addr" != "$DBUS_SESSION_BUS_ADDRESS" ] && command -v dbus-send >/dev/null; then
+        DBUS_SESSION_BUS_ADDRESS="$addr" timeout 3 dbus-send --session --dest=org.freedesktop.DBus --type=method_call --print-reply \
+            /org/freedesktop/DBus org.freedesktop.DBus.GetId >/dev/null 2>&1 || { echo "it runs on an earlier login's D-Bus, which is gone"; return; }
+    fi
+}
+sound_stop() {
+    local all='pipewire|wireplumber|pipewire-pulse|pipewire-media-'
+    pkill -u "$(id -u)" -x "$all" 2>/dev/null
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
+        sound_pids "$all" >/dev/null || return 0
+        sleep 0.1
+    done
+    pkill -9 -u "$(id -u)" -x "$all" 2>/dev/null
+    sleep 0.2
+}
+# (9>&-: without the lock start_sound holds, or what's started here held it for good)
+sound_launch() {
+    if command -v gentoo-pipewire-launcher >/dev/null; then
+        setsid -f gentoo-pipewire-launcher >/dev/null 2>&1 < /dev/null 9>&-
+    else
+        setsid -f sh -c 'pipewire & sleep 1; command -v wireplumber >/dev/null && wireplumber & command -v pipewire-pulse >/dev/null && pipewire-pulse & wait' >/dev/null 2>&1 < /dev/null 9>&-
+    fi
+}
+# (what it found and did, a line a login: ~/.local/state/monolith/sound-login.log, its last 60)
+sound_note() {
+    local f="${XDG_STATE_HOME:-$HOME/.local/state}/monolith/sound-login.log"
+    mkdir -p "$(dirname "$f")" 2>/dev/null
+    echo "$(date '+%Y-%m-%d %H:%M:%S')  $1" >> "$f" 2>/dev/null
+    [ "$(wc -l < "$f" 2>/dev/null || echo 0)" -gt 80 ] && { tail -n 60 "$f" > "$f.tmp" && mv "$f.tmp" "$f"; }
+    [ -n "$SOUND_SAY" ] && echo "$1"
+    return 0
+}
+start_sound_now() {
+    local why n
+    # (Gentoo's launcher at it right now, its name cut to 15 letters: it turns into WirePlumber
+    # when it's done, so there's never a moment with neither)
+    for n in 1 2 3 4 5 6 7 8; do
+        sound_pids gentoo-pipewire >/dev/null || break
+        sleep 0.5
+    done
+    if ! sound_pids 'pipewire|wireplumber' >/dev/null; then
+        sound_launch
+        sound_note "started (nothing was running)"
+        return 0
+    fi
+    why=$(sound_why)
+    # (maybe just being started by something else: a moment, then looked at again)
+    [ -n "$why" ] && { sleep 1.2; why=$(sound_why); }
+    [ -z "$why" ] && { sound_note "fine (already running, whole)"; return 0; }
+    sound_stop
+    sound_launch
+    # (up before the shell asks it for the volume: its socket and WirePlumber, 4 s at most)
+    for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+        [ -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/pipewire-0" ] && { ! command -v wireplumber >/dev/null || sound_pids wireplumber >/dev/null; } && break
+        sleep 0.2
+    done
+    sound_note "started again: $why"
+}
+start_sound() {
+    [ -d /run/systemd/system ] && return 0
+    command -v pipewire >/dev/null || return 0
+    # (one at a time: two at once stopped each other's. No lock to be had: without one)
+    local lock="${XDG_RUNTIME_DIR:-/tmp}/monolith-sound.lock"
+    [ -d "$(dirname "$lock")" ] || lock="/tmp/monolith-sound-$(id -u).lock"
+    if command -v flock >/dev/null && ( : 9>"$lock" ) 2>/dev/null; then
+        ( flock -w 15 9; start_sound_now ) 9>"$lock"
+    else
+        start_sound_now
+    fi
+}
+
+case "$1" in
+    start)
+        t0=$(date +%s)
+        [ "$2" = "--login" ] && start_sound
+        start
+        keep_clipboard
+        [ "$2" = "--login" ] && (reclaim_notifications "$t0") >/dev/null 2>&1 &
+        [ "$2" = "--login" ] && (sleep 2; python3 "$here/shell/scripts/startup.py" run) &
+        ;;
+    stop) stop ;;
+    # the sound looked at as at login (and put right if it's broken), saying what it found
+    sound-check)
+        if [ -d /run/systemd/system ]; then echo "systemd runs PipeWire here (systemctl --user status pipewire wireplumber)"; exit 0; fi
+        SOUND_SAY=1 start_sound
+        ;;
+    restart|reload)
+        t0=$(date +%s)
+        stop
+        # wait for it to be gone, or `start` sees it still running and does nothing
+        for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+            running || break
+            sleep 0.15
+        done
+        for p in $(shell_pids); do kill -9 "$p" 2>/dev/null; done
+        start
+        (reclaim_notifications "$t0") >/dev/null 2>&1 &
+        ;;
+    msg)
+        name="$3"
+        if native_up; then native_msg "$name"; exit; fi
+        notify-send -a Monolith "Monolith isn't running" "monolith start starts it" 2>/dev/null
+        ;;
+    hub) ipc hub toggle "$(page_for "${2:-search}")" ;;
+    # Meta+T on niri: maximise or back (the shell: in Desktop mode a floating window keeps its
+    # border and gaps and floats again after); without the shell, niri's own way
+    desk) ipc desk "${2:-maximize}" 2>/dev/null \
+            || { niri msg -j focused-window | jq -e .is_floating >/dev/null && niri msg action toggle-window-floating; niri msg action maximize-column; } ;;
+    search) ipc hub search "$2" ;;
+    settings) ipc settings open "${2:-appearance}" ;;
+    appimages) ipc appimages open ;;
+    # (the native shell's own lock screen when it's the one running)
+    lock) ipc lock lock ;;
+    native-run) native_run ;;
+    # the shell's program: on installs this checkout's build (or this version's release build) and
+    # restarts into it; check lists what of your settings it doesn't draw
+    native)
+        case "$2" in
+            on)
+                src="$here/native/bar/target/release/monolith-bar"
+                [ -x "$src" ] || src="$HOME/dotfiles/monolith/native/bar/target/release/monolith-bar"
+                if [ -x "$src" ]; then mkdir -p "$HOME/.local/bin"; install -m755 "$src" "$HOME/.local/bin/monolith-bar"; fi
+                # (not there yet: this version's release build, as the installer gets it)
+                if ! native_bin >/dev/null; then
+                    mods="$here/install/modules"; [ -f "$mods/native.sh" ] || mods="$here/../install/modules"
+                    if [ -f "$mods/native.sh" ]; then
+                        echo "Downloading Monolith's shell..."
+                        bash -c '. "$1/../source.env" 2>/dev/null; REPO_SLUG="${REPO_SLUG:-apolloKapa/monolith}"; BIN_DIR="$HOME/.local/bin"
+                            . "$1/native.sh"; native_download "$(xargs < "$2/version.txt")"' _ "$mods" "$here"
+                    fi
+                fi
+                native_bin >/dev/null || { echo "Monolith's shell isn't installed and there's no build of it for this version: monolith install --update (or cd monolith/native/bar && cargo build --release)"; exit 1; }
+                rm -f "$native_flag"
+                echo "Restarting into $(native_bin)"
+                exec "$0" restart ;;
+            off) echo "There's no other shell to go back to"; exit 1 ;;
+            check) b=$(native_bin) || { echo "Monolith's shell isn't installed"; exit 1; }; exec "$b" check ${3:+"$3"} ;;
+            *) if native_bin >/dev/null; then echo "$(native_bin)$(native_up && echo ' (running)')"; else echo "not installed"; exit 1; fi ;;
+        esac ;;
+    welcome) ipc welcome open ;;
+    screenshot)
+        full=0; edit=0
+        for a in "$@"; do case "$a" in --full) full=1 ;; --edit) edit=1 ;; esac; done
+        # the capture menu (freeze, pick, then save, copy, edit, pin, text, QR or record); the whole
+        # screen there with --full --edit
+        if native_up && { [ $full = 0 ] || [ $edit = 1 ]; }; then
+            exec "$(native_bin)" msg capture photo "$([ $full = 1 ] && echo screen || echo region)" "$([ $edit = 1 ] && echo edit)"
+        fi
+        # --full alone (or the shell not running): the compositor's own, saved and copied
+        if ! on_hyprland; then [ $full = 1 ] && exec niri msg action screenshot-screen; exec niri msg action screenshot; fi
+        mkdir -p "$shots"; f="$shots/Screenshot from $(date '+%Y-%m-%d %H-%M-%S').png"
+        if [ $full = 1 ]; then
+            mon=$(hyprctl monitors -j | python3 -c 'import json,sys; print(next(m["name"] for m in json.load(sys.stdin) if m.get("focused")))')
+            grim -o "$mon" "$f" || exit 1
+        else area=$(slurp) || exit 0; grim -g "$area" "$f" || exit 1; fi
+        wl-copy < "$f" && notify-send -a Monolith -i "$f" "Screenshot saved" "$(basename "$f")"
+        ;;
+    # screen brightness: a laptop's backlight, or each monitor's own over DDC/CI (core/Brightness)
+    brightness)
+        if native_up; then "$(native_bin)" msg "brightness ${2:-up}"; exit; fi
+        # (the shell not running: a backlight, at least)
+        case "$2" in
+            up) brightnessctl -q set 5%+ ;; down) brightnessctl -q set 5%- ;;
+            ''|get) brightnessctl -m | cut -d, -f4 ;;
+            *) brightnessctl -q set "${2%%%}%" ;;
+        esac
+        ;;
+    zoom)
+        # Hyprland zooms the live screen itself (cursor.zoom_factor, around the mouse): each step
+        # 1.1x more or less, up to 10x (its most); off at 1x. Toggle: 2x or off.
+        if [ -n "$HYPRLAND_INSTANCE_SIGNATURE" ]; then
+            case "$2" in
+                in) f='math.min(z * 1.1, 10)' ;;
+                out) f='(z / 1.1 < 1.02) and 1 or z / 1.1' ;;
+                off) f='1' ;;
+                *) f='(z > 1) and 1 or 2' ;;
+            esac
+            if [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/hypr/hyprland.lua" ]; then
+                exec hyprctl eval "local z = hl.get_config('cursor.zoom_factor') or 1; hl.config({ cursor = { zoom_factor = $f } })" >/dev/null
+            fi
+            # (a classic hyprland.conf: the same with keyword)
+            z=$(hyprctl getoption cursor:zoom_factor -j 2>/dev/null | sed -n 's/.*"float": *\([0-9.]*\).*/\1/p')
+            z=$(awk -v z="${z:-1}" -v a="$2" 'BEGIN { if (a == "in") z = z * 1.1; else if (a == "out") z = z / 1.1; else if (a == "off") z = 1; else z = (z > 1) ? 1 : 2;
+                if (z < 1.02) z = 1; if (z > 10) z = 10; print z }')
+            exec hyprctl keyword cursor:zoom_factor "$z" >/dev/null
+        fi
+        # niri: wooz: a zoomable picture of the screen around the mouse. Each step opens it again at the
+        # next zoom (keys can't reach it while it's open: the compositor takes Mod+Ctrl+scroll,
+        # and a pretend key press closes it); the last step out closes it. Inside it, plain scroll
+        # zooms too, Esc or a right click closes it.
+        state="${XDG_RUNTIME_DIR:-/tmp}/monolith-zoom"
+        exec 9>"$state.lock"; flock 9    # quick scrolls take turns
+        steps="0 33 50 67 75 83 88 92"   # how much of the screen is cut away: 1.5x .. 12x
+        cur=0
+        if pgrep -x wooz >/dev/null; then cur=$(cat "$state" 2>/dev/null); cur=${cur:-2}; fi
+        case "$2" in
+            in) next=$((cur < 7 ? cur + 1 : 7)) ;;
+            out) next=$((cur > 0 ? cur - 1 : 0)) ;;
+            off) next=0 ;;
+            *) next=$((cur > 0 ? 0 : 2)) ;;
+        esac
+        [ "$next" = "$cur" ] && exit 0
+        # the picture is of the screen, so the old one goes first
+        pkill -x wooz
+        i=0; while pgrep -x wooz >/dev/null && [ $i -lt 40 ]; do sleep 0.025; i=$((i + 1)); done
+        echo "$next" > "$state"
+        [ "$next" = 0 ] && exit 0
+        pct=$(echo $steps | cut -d' ' -f$((next + 1)))
+        exec wooz --zoom-in "$pct%" --mouse-track --invert-scroll 9>&-
+        ;;
+    dock) ipc dock edit ;;
+    widgets) ipc widgets edit "${2:-desktop}" ;;
+    timer) ipc tasks timer "${2:-0}" ;;
+    record-menu) ipc capture start video region false ;;
+    wallpaper) ipc wallpaper "${2:-next}" ${3:+"$3"} ;;
+    profile) if [ -n "$2" ]; then ipc profile apply "$2"; else ipc profile list; fi ;;
+    capture-in) ipc capture delayed "${2:-3}" photo "$([ "$3" = screen ] && echo screen || echo region)" ;;
+    edit-image) ipc capture editFile "$(realpath "$2")" ;;
+    pin-image) ipc capture pinFile "$(realpath "$2")" ;;
+    record) ipc tasks record "$([ "$2" = region ] && echo true || echo false)" ;;
+    # (straight to the settings file, the shell running or not; it picks the change up itself)
+    set) b=$(native_bin) || { echo "Monolith's shell isn't installed" >&2; exit 1; }; exec "$b" set "$2" "$3" ;;
+    get) b=$(native_bin) || { echo "Monolith's shell isn't installed" >&2; exit 1; }; exec "$b" get "$2" ;;
+    # (installer: its name before 0.6.6, which older copies' updaters and people's habits still call)
+    install|installer)
+        shift
+        # the copy installed with Monolith, else this checkout's
+        for i in "$HOME/.local/share/monolith/install/install.sh" "$here/../install/install.sh"; do
+            [ -f "$i" ] && exec bash "$i" "$@"
+        done
+        echo "No installer found." >&2; exit 1
+        ;;
+    # Monolith off this computer (install/uninstall.sh asks first and says what goes)
+    # (uninstall: its name before 0.6.6, still answered)
+    remove|uninstall)
+        shift
+        for i in "$HOME/.local/share/monolith/install/uninstall.sh" "$here/../install/uninstall.sh"; do
+            # (a copy run from outside the folder it deletes)
+            [ -f "$i" ] && { t="$(mktemp -d)"; cp -r "$(dirname "$i")/." "$t/"; exec bash "$t/uninstall.sh" "$@"; }
+        done
+        echo "No uninstaller found: get it with the installer's files (monolith install --update), or run install/uninstall.sh from a copy of the repository." >&2; exit 1
+        ;;
+    # Monolith as the shell on Hyprland too (or not): changes ~/.config/hypr, with a backup
+    hyprland)
+        mod=""
+        for i in "$HOME/.local/share/monolith/install/modules/hyprland.sh" "$here/../install/modules/hyprland.sh"; do
+            [ -f "$i" ] && { mod="$i"; break; }
+        done
+        [ -n "$mod" ] || { echo "Monolith's installer files aren't here; run: monolith install" >&2; exit 1; }
+        C_GREEN=$'\e[32m'; C_YELLOW=$'\e[33m'; C_RED=$'\e[31m'; C_CYAN=$'\e[36m'; RESET=$'\e[0m'
+        . "$mod"
+        case "$2" in
+            on) hypr_safe_switch ;;
+            off) hypr_undo ;;
+            *) echo "monolith hyprland on   use Monolith as the shell on Hyprland (backs up ~/.config/hypr)"
+               echo "monolith hyprland off  put Hyprland's config back as it was"
+               if hypr_switched; then echo "(now: on)"; else echo "(now: off)"; fi ;;
+        esac
+        ;;
+    # fastfetch that fits the terminal: the preset as it is, with a small logo, or without one,
+    # whichever is the widest that fits (scripts/fastfetch.py measures them when it writes them)
+    fastfetch)
+        shift
+        dir="${XDG_CONFIG_HOME:-$HOME/.config}/fastfetch"
+        cols="${COLUMNS:-}"
+        [ -n "$cols" ] || cols=$(tput cols 2>/dev/null) || cols=""
+        [ -n "$cols" ] || cols=$(stty size 2>/dev/null </dev/tty | cut -d' ' -f2)
+        cfg="$dir/config.jsonc"
+        if [ -n "$cols" ] && [ -f "$dir/monolith-widths.json" ]; then
+            # (the first that fits: the logo beside, above, then the small logo beside, above; none
+            # fits: the narrowest of them. There's always a logo)
+            pick=$(python3 -c 'import json,sys; w=json.load(open(sys.argv[1])); c=int(sys.argv[2])
+order=[k for k in ("full","top","small","smalltop") if w.get(k,0) > 0]
+fit=[k for k in order if w[k] <= c]
+print(fit[0] if fit else min(order, key=lambda k: w[k]) if order else "full")' "$dir/monolith-widths.json" "$cols" 2>/dev/null)
+            [ -n "$pick" ] && [ "$pick" != full ] && [ -f "$dir/monolith-$pick.jsonc" ] && cfg="$dir/monolith-$pick.jsonc"
+        fi
+        exec fastfetch -c "$cfg" "$@"
+        ;;
+    migrate) migrate ;;
+    *) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' ;;
+esac

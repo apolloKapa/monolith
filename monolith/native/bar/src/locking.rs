@@ -1,0 +1,684 @@
+//! The lock screen's life (the Quickshell shell's core/LockState.qml and lock/LockScreen.qml): each
+//! screen is pictured first, so the lock starts as your desktop and blurs into itself; the island
+//! drops in, the widgets rise one after another, the password box comes up last. Unlocking is the
+//! same backwards, quicker, and only then is the session unlocked. Every piece is a layer of its
+//! own: once all are in, only what changes is drawn again (a clock's hand, the dots you type), and
+//! only that part of the screen is sent to the compositor.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use calloop::timer::{TimeoutAction, Timer};
+use smithay_client_toolkit::{
+    compositor::FrameCallbackData,
+    reexports::client::protocol::{wl_output, wl_shm},
+    seat::{keyboard::{KeyEvent, Keysym}, pointer::{PointerEvent, PointerEventKind}},
+    session_lock::{SessionLock, SessionLockSurface},
+    shm::slot::SlotPool,
+};
+use tiny_skia::{Pixmap, PixmapPaint, Transform};
+
+use crate::{draw, faces, goodbye, lock, prof, settings, sounds, stats, wall, widgets, App};
+
+type Rect = (i32, i32, i32, i32);
+
+/// a piece of the lock screen: its picture and where it rests (px)
+pub struct Layer { pix: Pixmap, x: i32, y: i32, key: String, painted: Instant }
+impl Layer { fn rect(&self) -> Rect { (self.x, self.y, self.pix.width() as i32, self.pix.height() as i32) } }
+
+fn meet(a: Rect, b: Rect) -> bool { a.0 < b.0 + b.2 && b.0 < a.0 + a.2 && a.1 < b.1 + b.3 && b.1 < a.1 + a.3 }
+
+pub struct LockSurf {
+    pub output: wl_output::WlOutput,
+    pub surface: SessionLockSurface,
+    pub size: (u32, u32),
+    pub scale: i32,
+    pub pool: Option<SlotPool>,
+    back: Option<Pixmap>,
+    /// the screen as it was when locked: sharp and blurred
+    shot: Option<goodbye::Shot>,
+    /// everything in its place, as last sent (kept while nothing moves in or out)
+    frame: Vec<u8>,
+    composed: bool,
+    isl: Option<Layer>,
+    faces: Vec<Layer>,
+    faces_stamp: String,
+    who: Option<Layer>,
+    /// the password column's buttons (logical, on the screen)
+    hits: Vec<(f32, f32, f32, f32, u8)>,
+    frame_asked: bool,
+    drawn_at: Instant,
+    wait: bool,
+    /// where the pieces were in the frame before, when nothing but them has changed since
+    last: Option<Vec<Rect>>,
+}
+impl LockSurf {
+    pub fn new(output: wl_output::WlOutput, surface: SessionLockSurface, scale: i32, shot: Option<goodbye::Shot>, back: Option<Pixmap>) -> LockSurf {
+        LockSurf { output, surface, size: (0, 0), scale, pool: None, back, shot, frame: Vec::new(), composed: false, isl: None, faces: Vec::new(), faces_stamp: String::new(), who: None, hits: Vec::new(), frame_asked: false, drawn_at: Instant::now(), wait: false, last: None }
+    }
+    /// its size changed: everything made again
+    pub fn resized(&mut self, size: (u32, u32)) {
+        if self.size == size { return; }
+        self.size = size;
+        self.pool = None; self.composed = false; self.isl = None; self.faces.clear(); self.faces_stamp.clear(); self.who = None;
+    }
+}
+
+/// a power button of the lock screen held: since when, how full it was then
+struct Hold { id: u8, pressed: bool, base: f32, at: Instant, done: bool }
+impl Hold {
+    fn level(&self) -> f32 {
+        let dt = self.at.elapsed().as_secs_f32();
+        if self.done { 1.0 } else if self.pressed { (self.base + dt).min(1.0) } else { let d = draw::ms(320.0) * self.base + 0.001; (self.base * (1.0 - (dt / d).min(1.0))).max(0.0) }
+    }
+    fn open(&self) -> f32 {
+        let d = draw::ms(160.0);
+        let grown = if d <= 0.0 { 1.0 } else { (self.at.elapsed().as_secs_f32() / d).min(1.0) };
+        if self.pressed || self.done { grown.max((self.base * 6.0).min(1.0)) } else { (self.level() * 6.0).min(1.0) }
+    }
+}
+
+/// sleep, restart or power off from the lock screen: the goodbye over it, then the action
+struct Bye { action: &'static str, began: Instant, closing: Option<Instant>, acted: Option<Instant> }
+
+pub struct LockWin {
+    pub session: Option<SessionLock>,
+    pub surfaces: Vec<LockSurf>,
+    password: String,
+    checking: bool,
+    wrong: bool,
+    message: String,
+    began: Instant,
+    /// its first picture is out (the way in counts from then: making it takes a moment)
+    started: bool,
+    /// unlocking: since when, and how far in it was then
+    leaving: Option<(Instant, f32)>,
+    /// no way in to watch (before sleep, animations off)
+    quick: bool,
+    shake: Option<Instant>,
+    hover: Option<(usize, u8)>,
+    hold: Option<Hold>,
+    bye: Option<Bye>,
+    fp_st: u8,
+    fp_since: Instant,
+    fp_there: bool,
+    fp_stop: Arc<AtomicBool>,
+    fp_child: Arc<Mutex<Option<std::process::Child>>>,
+    fp_token: Option<calloop::RegistrationToken>,
+    ticking: bool,
+}
+impl LockWin {
+    /// 0 → 1 as it locks, back to 0 as it unlocks (linear: each piece eases its own stretch of it)
+    fn enter(&self) -> f32 {
+        match self.leaving {
+            Some((t, from)) => { let d = draw::ms(680.0); if d <= 0.0 { 0.0 } else { (from * (1.0 - t.elapsed().as_secs_f32() / d)).max(0.0) } }
+            None => { let d = draw::ms(1150.0); if self.quick || d <= 0.0 { 1.0 } else { (self.began.elapsed().as_secs_f32() / d).min(1.0) } }
+        }
+    }
+    fn moving(&self) -> bool { self.leaving.is_some() || self.bye.is_some() || self.enter() < 1.0 }
+    pub fn typing(&self) -> bool { self.leaving.is_none() && self.bye.is_none() }
+}
+
+/// a piece's own 0 … 1 over its stretch [a, b] of the way in, eased
+fn piece(e: f32, a: f32, b: f32) -> f32 { let t = ((e - a) / (b - a)).clamp(0.0, 1.0); 1.0 - (1.0 - t).powi(3) }
+
+/// the screens being pictured before the lock goes up
+pub struct Pending { began: Instant, shots: Arc<Mutex<(usize, Vec<Shot>)>>, want: usize }
+/// a screen's name, its picture, and the lock's backdrop for it (made meanwhile: reading the
+/// wallpaper takes a moment, and the screen would sit blank for it once locked)
+type Shot = (String, Option<goodbye::Shot>, Option<Pixmap>);
+
+impl App {
+    /// lock, the way in animated (each screen pictured first: a few hundredths of a second)
+    pub(crate) fn lock_now(&mut self) { self.lock_start(false); }
+    /// lock at once: before the computer sleeps, or coming back from a crash while locked
+    pub(crate) fn lock_quick(&mut self) { self.lock_start(true); }
+
+    fn lock_start(&mut self, quick: bool) {
+        if self.lock.is_some() { return; }
+        if quick || !draw::animations_on() || self.bars.is_empty() { self.lock_pending = None; self.lock_begin(Vec::new(), quick); return; }
+        if self.lock_pending.is_some() { return; }
+        // (an open menu closes first, so it isn't in the picture)
+        let open = self.hub.is_some() || self.launcher.is_some();
+        self.dim_screens(false);
+        self.close_hub();
+        self.close_launcher();
+        let names: Vec<String> = self.bars.iter().map(|b| b.name.clone()).collect();
+        let shots = Arc::new(Mutex::new((0usize, Vec::new())));
+        let wait = if open { Duration::from_millis(280) } else { Duration::ZERO };
+        let frame = self.painter.colors.frame;
+        for n in &names {
+            let (n, shots, wp) = (n.clone(), shots.clone(), wall::path_for(n));
+            std::thread::spawn(move || {
+                std::thread::sleep(wait);
+                let px = goodbye::grab(&n);
+                let size = px.as_ref().map(|p| (p.width(), p.height()));
+                // (the two at once: the blurred desktop and the lock's own backdrop)
+                let (shot, back) = std::thread::scope(|sc| {
+                    let b = sc.spawn(move || size.and_then(|(w, h)| lock::backdrop(wp.as_ref(), w, h, frame)));
+                    let shot = px.as_ref().and_then(|px| goodbye::shot(px, px.width(), px.height()));
+                    (shot, b.join().ok().flatten())
+                });
+                if let Ok(mut g) = shots.lock() { g.0 += 1; g.1.push((n, shot, back)); }
+            });
+        }
+        self.lock_pending = Some(Pending { began: Instant::now(), shots, want: names.len() });
+        let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(6)), |_, _, app: &mut App| {
+            let Some(p) = &app.lock_pending else { return TimeoutAction::Drop };
+            let ready = p.shots.lock().map(|g| g.0 >= p.want).unwrap_or(true);
+            // (never long for the pictures: locked without them then)
+            if !ready && p.began.elapsed() < Duration::from_millis(900) { return TimeoutAction::ToDuration(Duration::from_millis(6)); }
+            let got = p.shots.lock().map(|mut g| std::mem::take(&mut g.1)).unwrap_or_default();
+            app.lock_pending = None;
+            app.lock_begin(got, false);
+            TimeoutAction::Drop
+        });
+    }
+
+    fn lock_begin(&mut self, mut shots: Vec<Shot>, quick: bool) {
+        if self.lock.is_some() { return; }
+        // (Hyprland already locked: the lock screen went away under it, the shell restarted. It
+        // takes a new one only with its option for that; asked for without it, Hyprland refuses
+        // and drops the shell's connection, and the shell was started over and over)
+        if crate::hypr::here() && crate::hypr::locked() == Some(true) && !crate::hypr::lock_restore() {
+            eprintln!("lock: Hyprland is locked and takes no new lock screen (misc:allow_session_lock_restore couldn't be set)");
+            return;
+        }
+        self.dim_screens(false);
+        sounds::play("lock");
+        self.close_hub();
+        self.close_launcher();
+        self.hub = None;
+        self.launcher = None;
+        let session = match self.lock_state.lock(&self.qh) {
+            Ok(s) => s,
+            Err(_) => {
+                // (said, not only logged: an idle lock or one before sleep would leave you unlocked)
+                eprintln!("lock: the compositor has no ext-session-lock");
+                let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "-u", "critical", "The screen couldn't be locked", "This compositor doesn't let Monolith lock the screen"]).spawn();
+                return;
+            }
+        };
+        let mut surfaces = Vec::new();
+        for b in &self.bars {
+            let s = self.compositor.create_surface(&self.qh);
+            let ls = session.create_lock_surface(s, &b.output, &self.qh);
+            let (shot, back) = shots.iter().position(|x| x.0 == b.name).map(|i| shots.swap_remove(i)).map_or((None, None), |x| (x.1, x.2));
+            surfaces.push(LockSurf::new(b.output.clone(), ls, b.scale, shot, back));
+        }
+        let (fp_stop, fp_child) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(None)));
+        // (the reader listens while a Fingerprint widget is on the lock screen to show it)
+        let mut fp_token = None;
+        if widgets::load_lock().0.iter().any(|i| i.kind == "fingerprint") {
+            let (tx, rx) = calloop::channel::channel::<lock::FpEvent>();
+            fp_token = self.handle.insert_source(rx, |e, _, app: &mut App| { if let calloop::channel::Event::Msg(ev) = e { app.fp_event(ev); } }).ok();
+            let (stop, child) = (fp_stop.clone(), fp_child.clone());
+            std::thread::spawn(move || lock::fp_listen(tx, stop, child));
+        }
+        self.lock = Some(LockWin { session: Some(session), surfaces, password: String::new(), checking: false, wrong: false, message: String::new(), began: Instant::now(), started: false, leaving: None,
+            quick: quick || !draw::animations_on(), shake: None, hover: None, hold: None, bye: None, fp_st: 0, fp_since: Instant::now(), fp_there: false, fp_stop, fp_child, fp_token, ticking: false });
+    }
+
+    /// the reader said something
+    fn fp_event(&mut self, ev: lock::FpEvent) {
+        let Some(l) = &mut self.lock else { return };
+        if l.leaving.is_some() { return; }
+        match ev {
+            lock::FpEvent::There(b) => l.fp_there = b,
+            lock::FpEvent::Ready => { l.fp_st = 1; l.fp_since = Instant::now(); }
+            lock::FpEvent::Miss => { l.fp_st = 2; l.fp_since = Instant::now(); sounds::play("error"); }
+            lock::FpEvent::GaveUp => { l.fp_st = 0; l.fp_since = Instant::now(); l.message = "Too many tries: use your password".into(); }
+            lock::FpEvent::Match => {
+                l.fp_st = 3; l.fp_since = Instant::now();
+                sounds::play("unlock");
+                // (the widget has a moment to turn into its tick, then the way out)
+                let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(650)), |_, _, app: &mut App| { app.lock_leave(); TimeoutAction::Drop });
+            }
+        }
+        self.lock_dirty();
+    }
+
+    /// everything composed anew next time, and drawn now
+    fn lock_dirty(&mut self) { self.redraw_lock(); }
+
+    pub(crate) fn redraw_lock(&mut self) { for i in 0..self.lock.as_ref().map_or(0, |l| l.surfaces.len()) { self.draw_lock(i); } }
+
+    /// a frame of the lock screen on its surface `i`
+    pub(crate) fn draw_lock(&mut self, i: usize) {
+        let _prof = prof::Span::new("draw_lock");
+        // (One frame at a time. A music widget on the lock screen is drawn again with every line of
+        // the song's levels, and each of those drew the whole lock screen at once, on every screen:
+        // frames were made faster than the screens took them, each in a buffer of its own (the
+        // shell's memory grew by gigabytes in seconds), a processor core was kept busy with it and
+        // the keys typed waited behind it all: the lock screen froze while a song played. Now a
+        // frame waits until the one before it is on the screen; what changed meanwhile is in it)
+        let paced = self.lock.as_ref().is_some_and(|l| l.started && !l.moving() && l.hold.is_none() && l.shake.is_none() && !crate::typed::moving()
+            && l.surfaces.get(i).is_some_and(|s| s.composed && s.size.0 > 0));
+        let pace_id = if paced {
+            let Some(sfc) = self.lock.as_ref().and_then(|l| l.surfaces.get(i)).map(|s| s.surface.wl_surface().clone()) else { return };
+            if self.hold(&sfc) { return; }
+            Some(wayland_client::Proxy::id(&sfc))
+        } else { None };
+        // (the song as it is by now, its lyric line: for the media widgets, as on the desktop)
+        let line = self.lyric_now();
+        let media_now = if self.media.playing { let at = self.media.pos + self.media_at.elapsed().as_secs_f64(); widgets::Media { pos: if self.media.len > 0.0 { at.min(self.media.len) } else { at }, ..self.media.clone() } } else { self.media.clone() };
+        let vol = self.status.volume.map(|(v, m)| if m { 0.0 } else { v }).unwrap_or(0.0);
+        let anim = draw::animations_on();
+        let Some(l) = &mut self.lock else { return };
+        let first = !l.started;
+        if first { l.began = Instant::now(); }
+        let e = l.enter();
+        let moving = l.moving();
+        let (typed, checking, wrong, message) = (l.password.chars().count(), l.checking, l.wrong, l.message.clone());
+        // (a wrong password: the box shakes, dying away)
+        let shake_dx = match l.shake {
+            Some(t) => { let d = draw::ms(480.0); let x = if d > 0.0 { t.elapsed().as_secs_f32() / d } else { 1.0 }; if x >= 1.0 { l.shake = None; 0.0 } else { let k = 1.0 - (1.0 - x).powi(3); (k * std::f32::consts::PI * 6.0).sin() * 14.0 * (1.0 - k) } }
+            None => 0.0,
+        };
+        let hold = l.hold.as_ref().map(|h| (h.id, h.open(), h.level()));
+        let hover = l.hover.filter(|h| h.0 == i).map(|h| h.1);
+        let fp = widgets::Fp { st: l.fp_st, t: l.fp_since.elapsed().as_secs_f32(), there: l.fp_there };
+        let bye = l.bye.as_ref().map(|b| (b.action, b.began.elapsed().as_secs_f32() * 1000.0, b.closing.map(|c| c.elapsed().as_secs_f32() * 1000.0)));
+        let Some(ls) = l.surfaces.get_mut(i) else { return };
+        if ls.size.0 == 0 { return; }
+        // (dots gliding in, a button filling, the box shaking: with every frame the screen has)
+        let brisk = crate::typed::moving() || l.hold.is_some() || shake_dx != 0.0;
+        // (its own frames are already coming: what changed shows with the next one)
+        if ls.frame_asked && !self.in_frame && (moving || brisk) { return; }
+        // (with only a clock's hand sweeping or the music moving a widget, 60 frames a second,
+        // whatever the screen's rate and however often the levels come)
+        if !moving && !brisk && ls.composed && ls.drawn_at.elapsed() < Duration::from_micros(15_500) {
+            // (no frame of this one's to wait for)
+            if let Some(e) = pace_id.as_ref().and_then(|id| self.pace.get_mut(id)) { e.0 = None; }
+            if !ls.wait {
+                ls.wait = true;
+                let left = Duration::from_micros(16_200).saturating_sub(ls.drawn_at.elapsed());
+                let _ = self.handle.insert_source(Timer::from_duration(left), move |_, _, app: &mut App| {
+                    if let Some(ls) = app.lock.as_mut().and_then(|l| l.surfaces.get_mut(i)) { ls.wait = false; }
+                    app.draw_lock(i);
+                    TimeoutAction::Drop
+                });
+            }
+            return;
+        }
+        let sc = ls.scale;
+        let s = sc as f32;
+        let (w, h) = (ls.size.0 * sc as u32, ls.size.1 * sc as u32);
+        let (lw, lh) = (ls.size.0 as f32, ls.size.1 as f32);
+        let name = self.bars.iter().find(|b| b.output == ls.output).map(|b| b.name.clone()).unwrap_or_default();
+        if ls.back.as_ref().is_none_or(|b| b.width() != w || b.height() != h) {
+            ls.back = lock::backdrop(wall::path_for(&name).as_ref(), w, h, self.painter.colors.frame);
+            ls.composed = false;
+        }
+        let Some(back) = &ls.back else { return };
+        let (items, at, pass_screen) = widgets::load_lock();
+        // (each screen its own lock screen: its widgets, its place for the password box)
+        let lv = settings::get("lock");
+        let (items, at) = if lv["perScreen"].as_bool() == Some(true) {
+            let first = self.bars.first().map(|b| b.name.clone()).unwrap_or_default();
+            let mine: Vec<widgets::Spec> = items.into_iter().filter(|i| if i.screen.is_empty() { name == first } else { i.screen == name }).collect();
+            let own = &lv["passwordAt"][name.replace('.', "_").as_str()];
+            (mine, own["x"].as_f64().zip(own["y"].as_f64()).or(at))
+        } else { (items, at) };
+        // (the password box on the screen picked for it, or on all when that screen isn't here)
+        let here = pass_screen.is_empty() || name == pass_screen || !self.bars.iter().any(|b| b.name == pass_screen);
+        let password = here.then(|| at.unwrap_or((0.5, 0.86)));
+        let user = std::env::var("USER").unwrap_or_else(|_| lock::user());
+        let weather = self.status.weather.as_ref();
+        let hms = stats::clock_parts().0;
+        let mut dirty: Vec<Rect> = Vec::new();
+        let mut live = false;
+
+        // ── the island ──
+        let (iw, ih) = lock::island_size(&mut self.painter, s, weather);
+        let ikey = format!("{}|{:?}|{iw}", stats::long_date(), weather.map(|w| (w.temp.round() as i32, w.code, w.day)));
+        if ls.isl.as_ref().is_none_or(|l| l.key != ikey) {
+            if let Some(mut pix) = Pixmap::new(((iw * s).ceil() as u32).max(1), ((ih * s).ceil() as u32).max(1)) {
+                lock::island(&mut self.painter, &mut pix.as_mut(), iw, s, weather);
+                if let Some(old) = &ls.isl { dirty.push(old.rect()); }
+                let layer = Layer { pix, x: (((lw - iw) / 2.0) * s).round() as i32, y: 0, key: ikey, painted: Instant::now() };
+                dirty.push(layer.rect());
+                ls.isl = Some(layer);
+            }
+        }
+
+        // ── the widgets, where the widget editor put them ──
+        let stamp = format!("{items:?}|{w}x{h}|{}|{:?}", settings::get("widgets.shadow"), crate::shadow::look_in(&self.painter.colors));
+        if ls.faces_stamp != stamp {
+            for f in &ls.faces { dirty.push(f.rect()); }
+            ls.faces.clear();
+            ls.faces_stamp = stamp;
+            ls.composed = false;
+        }
+        let media = media_now;
+        let sys = crate::sys_of(&self.stats);
+        for (j, spec) in items.iter().enumerate() {
+            // (sized on a taller screen: shown smaller in proportion)
+            let k = if spec.dh > 0.0 && (lh as f64) < spec.dh { lh as f64 / spec.dh } else { 1.0 };
+            let mut fit = spec.clone();
+            fit.w = ((spec.w as f64 * k).round() as u32).max(1);
+            fit.h = ((spec.h as f64 * k).round() as u32).max(1);
+            let rot = crate::wspec::rot(&spec.opts);
+            let (bw, bh) = { let (a, b) = crate::wspec::turned_box(fit.w as f32, fit.h as f32, rot); (a.ceil().max(1.0), b.ceil().max(1.0)) };
+            let x = ((spec.x * lw as f64) as f32).clamp(0.0, (lw - bw).max(0.0));
+            let y = ((spec.y * lh as f64) as f32).clamp(0.0, (lh - bh).max(0.0));
+            let sweeps = anim && spec.kind == "clock" && spec.face == "lumen";
+            let scans = anim && spec.kind == "fingerprint" && (fp.st == 1 || fp.t < 0.7);
+            live |= sweeps || scans;
+            // (what it shows, to the second or the minute: nothing new, no drawing)
+            let key = match spec.kind.as_str() {
+                "clock" | "usage" | "cpu" | "ram" | "temp" | "disk" | "battery" => format!("{hms:?}"),
+                "fingerprint" => format!("{}|{}", fp.st, fp.there),
+                "media" => format!("{:?}|{:?}|{:?}|{}", media.title, media.playing, self.media_art.as_ref().map(|a| &a.0), if media.playing { (media.pos * 2.0) as i64 } else { 0 }) + &format!("|{line:?}|{:?}|{vol}", self.levels),
+                "visualizer" => format!("{:?}", self.levels),
+                "notifications" | "greeting" => format!("{}|{:?}|{}:{}", self.history.len(), self.history.first().map(|n| n.id), hms.0, hms.1),
+                "notes" => format!("{:?}", crate::wfaces::notes_stamp()),
+                "github" => format!("gh|{}|{}", crate::github::GEN.load(Ordering::Relaxed), settings::get("widgets.github.user")),
+                "user" => format!("user|{}", self.avatar.is_some()),
+                _ => format!("{}:{}|{:?}", hms.0, hms.1, weather.map(|w| (w.temp.round() as i32, w.code))),
+            };
+            // (a hand that sweeps is drawn again 60 times a second, however often the screen is)
+            if ls.faces.get(j).is_some_and(|f| f.key == key && (!(sweeps || scans) || f.painted.elapsed() < Duration::from_millis(15))) { continue; }
+            let (pw, ph) = ((fit.w as i32 * sc) as u32, (fit.h as i32 * sc) as u32);
+            let (lpw, lph) = ((bw as i32 * sc) as u32, (bh as i32 * sc) as u32);
+            let old = if j < ls.faces.len() { Some(std::mem::replace(&mut ls.faces[j].pix, Pixmap::new(1, 1).unwrap())) } else { None };
+            let Some(mut pix) = old.filter(|p| p.width() == lpw && p.height() == lph).or_else(|| Pixmap::new(lpw.max(1), lph.max(1))) else { continue };
+            faces::SWEEP.store(sweeps, Ordering::Relaxed);
+            // (the same looks as on the desktop; nothing plays or is pressed here, and nothing behind them is frosted)
+            let ctx = widgets::Ctx { fp, sys, weather, feed: &self.history, editing: false, frost: false, media: &media, art: self.media_art.as_ref().map(|a| &a.1), hover: None, notes: self.history.len(), volume: vol, avatar: self.avatar.as_ref(), lyrics: Some((&self.lyrics, line)), levels: &self.levels, hold: None };
+            if rot != 0.0 {
+                if let Some(mut face) = Pixmap::new(pw.max(1), ph.max(1)) {
+                    widgets::paint(&mut self.painter, face.data_mut(), pw.max(1), ph.max(1), s, &fit, &ctx);
+                    pix.fill(tiny_skia::Color::TRANSPARENT);
+                    pix.draw_pixmap((lpw as i32 - pw as i32) / 2, (lph as i32 - ph as i32) / 2, face.as_ref(), &PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, Transform::from_rotate_at(rot, lpw as f32 / 2.0, lph as f32 / 2.0), None);
+                }
+                // (turned: the shape it makes casts it, whatever it is)
+                let (pix, room) = match widgets::with_shadow(&self.painter, &pix, &fit, s) { Some(b) => b, None => (pix, 0) };
+                let layer = Layer { pix, x: (x * s).round() as i32 - room, y: (y * s).round() as i32 - room, key, painted: Instant::now() };
+                dirty.push(layer.rect());
+                if j < ls.faces.len() { ls.faces[j] = layer; } else { ls.faces.push(layer); }
+                continue;
+            }
+            // (its shadow or glow, as on the desktop: drawn in its picture, with room round it)
+            let Some(mut face) = Pixmap::new(pw.max(1), ph.max(1)) else { continue };
+            widgets::paint(&mut self.painter, face.data_mut(), pw.max(1), ph.max(1), s, &fit, &ctx);
+            let (pix, room) = match widgets::with_shadow(&self.painter, &face, &fit, s) { Some(b) => b, None => (face, 0) };
+            let layer = Layer { pix, x: (x * s).round() as i32 - room, y: (y * s).round() as i32 - room, key, painted: Instant::now() };
+            dirty.push(layer.rect());
+            if j < ls.faces.len() { ls.faces[j] = layer; } else { ls.faces.push(layer); }
+        }
+        faces::SWEEP.store(false, Ordering::Relaxed);
+
+        // ── the password column (or, on a screen without it, what's typed) ──
+        let typing = crate::typed::moving();
+        let holding = hold.is_some();
+        let (wkey, wsize, wat) = match password {
+            Some((px, py)) => {
+                let col_h = 64.0 + 14.0 + 44.0;
+                let cx = (px as f32 * lw).clamp(210.0, (lw - 210.0).max(210.0));
+                let top = (py as f32 * lh - col_h / 2.0).clamp(0.0, (lh - col_h).max(0.0));
+                (format!("box|{typed}|{checking}|{wrong}|{message}|{hover:?}|{}", self.avatar.is_some()), lock::WHO, (cx - 210.0 - lock::WHO_PAD, top - lock::WHO_PAD))
+            }
+            None => (format!("note|{typed}|{message}"), lock::NOTE, ((lw - lock::NOTE.0) / 2.0, lh * 0.94 - lock::NOTE.1)),
+        };
+        let (wx, wy) = (((wat.0 + shake_dx) * s).round() as i32, (wat.1 * s).round() as i32);
+        let stale = ls.who.as_ref().is_none_or(|l| l.key != wkey) || (password.is_some() && (typing || holding));
+        if stale {
+            if let Some(mut pix) = Pixmap::new((wsize.0 * s).ceil() as u32, (wsize.1 * s).ceil() as u32) {
+                ls.hits.clear();
+                if password.is_some() {
+                    let v = lock::Who { typed, message: &message, checking, wrong, avatar: self.avatar.as_ref(), user: &user, hover, hold };
+                    ls.hits = lock::who(&mut self.painter, &mut pix.as_mut(), s, &v).into_iter().map(|(x, y, w, h, id)| (x + wat.0, y + wat.1, w, h, id)).collect();
+                } else { lock::note(&mut self.painter, &mut pix.as_mut(), s, typed, &message); }
+                if let Some(old) = &ls.who { dirty.push(old.rect()); }
+                let layer = Layer { pix, x: wx, y: wy, key: wkey, painted: Instant::now() };
+                dirty.push(layer.rect());
+                ls.who = Some(layer);
+            }
+        } else if let Some(wl) = &mut ls.who {
+            if (wl.x, wl.y) != (wx, wy) { dirty.push(wl.rect()); wl.x = wx; wl.y = wy; dirty.push(wl.rect()); }
+        }
+        let typing = typing || crate::typed::moving();
+
+        // ── put together ──
+        let full = moving || !ls.composed;
+        if !full && dirty.is_empty() {
+            // (nothing new to show: no frame of this one's to wait for)
+            if let Some(e) = pace_id.as_ref().and_then(|id| self.pace.get_mut(id)) { e.0 = None; }
+            // (only the next frame asked for, if something's about to move)
+            if (live || typing || holding || shake_dx != 0.0) && !ls.frame_asked { ls.frame_asked = true; let sf = ls.surface.wl_surface(); sf.frame(&self.qh, FrameCallbackData(sf.clone())); sf.commit(); }
+            return;
+        }
+        if ls.pool.is_none() { ls.pool = SlotPool::new((w * h * 4) as usize * 2, &self.shm).ok(); }
+        let Some(pool) = &mut ls.pool else { return };
+        let Ok((buffer, canvas)) = pool.create_buffer(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Xrgb8888) else { return };
+        let sf = ls.surface.wl_surface();
+        let (wu, hu) = (w as usize, h as usize);
+        if full {
+            // (the desktop as it was, blurring and turning into the lock's own backdrop)
+            let bg_k = piece(e, 0.0, 0.55);
+            let ground = match &ls.shot {
+                Some(sh) if bg_k < 1.0 && sh.sharp.width() == w && sh.sharp.height() == h => lock::Ground::Mix(sh.sharp.data(), sh.soft.data(), back.data(), bg_k),
+                _ => lock::Ground::Flat(back.data()),
+            };
+            // (each piece over its own stretch of the way in: the island drops, the widgets rise
+            // one after another, the password box comes up last)
+            fn rise<'a>(l: &'a Layer, e: f32, k: f32, dy: f32) -> lock::Placed<'a> {
+                if e >= 1.0 || k >= 0.9995 { return lock::Placed { pix: &l.pix, x: l.x as f32, y: l.y as f32, z: 1.0, opacity: 1.0 }; }
+                let z = 0.94 + 0.06 * k;
+                let (cx, cy) = (l.x as f32 + l.pix.width() as f32 / 2.0, l.y as f32 + l.pix.height() as f32 / 2.0);
+                lock::Placed { pix: &l.pix, x: z * l.x as f32 + cx * (1.0 - z), y: z * (l.y as f32 + (1.0 - k) * dy) + cy * (1.0 - z), z, opacity: k }
+            }
+            let mut pieces: Vec<lock::Placed> = Vec::with_capacity(ls.faces.len() + 2);
+            if let Some(il) = &ls.isl {
+                let k = if e >= 1.0 { 1.0 } else { piece(e, 0.12, 0.62) };
+                let up = if k >= 0.9995 { 0.0 } else { (51.0 + 12.0) * (1.0 - k) * s };
+                pieces.push(lock::Placed { pix: &il.pix, x: il.x as f32, y: il.y as f32 - up, z: 1.0, opacity: 1.0 });
+            }
+            for (j, f) in ls.faces.iter().enumerate() { let n = j.min(4) as f32; pieces.push(rise(f, e, piece(e, 0.22 + n * 0.06, 0.78 + n * 0.04), 26.0 * s)); }
+            if let Some(wl) = &ls.who { pieces.push(rise(wl, e, piece(e, 0.42, 1.0), 30.0 * s)); }
+            let dim = bye.as_ref().map(|(_, ms_in, closing)| 256 - (0.72 * goodbye::At::new(*ms_in, *closing, draw::anim_speed()).bg.clamp(0.0, 1.0) * 256.0) as u32);
+            lock::compose(canvas, wu, hu, &ground, &pieces, dim);
+            // (only the pieces have moved since the frame before: only where they were and are is new)
+            let rects: Vec<Rect> = pieces.iter().map(|p| p.rect()).collect();
+            let still_ground = matches!(ground, lock::Ground::Flat(_)) && bye.is_none();
+            drop(pieces);
+            // (all in and staying: kept, so only what changes is drawn from here on)
+            if !moving { ls.frame.clear(); ls.frame.extend_from_slice(canvas); ls.composed = true; } else { ls.composed = false; }
+            if let Some((action, ms_in, closing)) = bye {
+                let at = goodbye::At::new(ms_in, closing, draw::anim_speed());
+                let square = { let lk = draw::look(); lk.square || lk.chamfer };
+                goodbye::paint(&mut self.painter, canvas, w, h, s, action, &at, square);
+            }
+            match ls.last.take().filter(|_| still_ground) {
+                Some(was) => for r in was.iter().chain(rects.iter()) { sf.damage_buffer(r.0, r.1, r.2, r.3); },
+                None => sf.damage_buffer(0, 0, w as i32, h as i32),
+            }
+            ls.last = still_ground.then_some(rects);
+        } else {
+            // (what changed, and every piece touching it: back to the backdrop there, drawn again)
+            let mut layers: Vec<(&Layer, bool)> = ls.isl.iter().chain(ls.faces.iter()).chain(ls.who.iter()).map(|l| (l, false)).collect();
+            loop {
+                let mut grew = false;
+                for (l, on) in layers.iter_mut() {
+                    if !*on && dirty.iter().any(|d| meet(*d, l.rect())) { *on = true; dirty.push(l.rect()); grew = true; }
+                }
+                if !grew { break; }
+            }
+            for r in &dirty { lock::restore(&mut ls.frame, back.data(), wu, hu, *r); }
+            for (l, on) in &layers { if *on { lock::blit(&mut ls.frame, wu, hu, &l.pix, l.x, l.y); } }
+            canvas.copy_from_slice(&ls.frame);
+            ls.last = None;
+            for r in &dirty { sf.damage_buffer(r.0 - 1, r.1 - 1, r.2 + 2, r.3 + 2); }
+        }
+        sf.set_buffer_scale(sc);
+        ls.drawn_at = Instant::now();
+        if (moving || live || typing || holding || shake_dx != 0.0) && !ls.frame_asked { ls.frame_asked = true; sf.frame(&self.qh, FrameCallbackData(sf.clone())); }
+        if buffer.attach_to(sf).is_ok() { sf.commit(); }
+        if first { if let Some(l) = &mut self.lock { l.started = true; l.began = Instant::now(); } }
+    }
+
+    /// the lock surface's own frame came
+    pub(crate) fn lock_frame(&mut self, surface: &smithay_client_toolkit::reexports::client::protocol::wl_surface::WlSurface) -> bool {
+        let Some(i) = self.lock.as_ref().and_then(|l| l.surfaces.iter().position(|s| s.surface.wl_surface() == surface)) else { return false };
+        if let Some(ls) = self.lock.as_mut().and_then(|l| l.surfaces.get_mut(i)) { ls.frame_asked = false; }
+        self.draw_lock(i);
+        true
+    }
+
+    /// Enter, or the arrow: what's typed goes to PAM, on a thread of its own
+    fn lock_submit(&mut self) {
+        let Some(l) = &mut self.lock else { return };
+        if l.checking || l.password.is_empty() || !l.typing() { return; }
+        l.checking = true;
+        l.wrong = false;
+        l.message.clear();
+        let (pw, tx, user) = (crate::secure::Secret(std::mem::take(&mut l.password)), self.auth_tx.clone(), lock::user());
+        let n = pw.0.chars().count();
+        l.password = "\u{0}".repeat(n); // (the dots stay while it's checked)
+        // (the password wiped from memory once PAM has it: Secret's drop)
+        std::thread::spawn(move || { let ok = lock::check(&user, &pw.0); drop(pw); let _ = tx.send(ok); });
+    }
+
+    pub(crate) fn lock_key(&mut self, e: &KeyEvent) {
+        let Some(l) = &mut self.lock else { return };
+        if l.checking || !l.typing() { return; }
+        match e.keysym {
+            Keysym::Return | Keysym::KP_Enter => { self.lock_submit(); }
+            Keysym::Escape => { crate::secure::wipe(&mut l.password); l.wrong = false; l.message.clear(); }
+            Keysym::BackSpace => { l.password.pop(); }
+            _ => {
+                if let Some(t) = e.utf8.as_ref().filter(|t| !t.is_empty() && t.chars().all(|c| !c.is_control())) {
+                    if l.password.len() < 256 { l.password.push_str(t); }
+                    l.wrong = false;
+                    l.message.clear();
+                }
+            }
+        }
+        self.redraw_lock();
+    }
+
+    /// PAM's answer
+    pub(crate) fn checked(&mut self, ok: bool) {
+        let Some(l) = &mut self.lock else { return };
+        sounds::play(if ok { "unlock" } else { "error" });
+        l.checking = false;
+        if ok { self.lock_leave(); return; }
+        l.wrong = true;
+        crate::secure::wipe(&mut l.password);
+        l.message = "That's not the password".into();
+        l.shake = Some(Instant::now());
+        self.redraw_lock();
+    }
+
+    /// the right password or finger: everything goes back out to your desktop, then it's unlocked
+    fn lock_leave(&mut self) {
+        let Some(l) = &mut self.lock else { return };
+        if l.leaving.is_some() { return; }
+        let d = draw::ms(680.0);
+        if d <= 0.0 { self.lock_end(); return; }
+        l.leaving = Some((Instant::now(), l.enter()));
+        l.hold = None;
+        let _ = self.handle.insert_source(Timer::from_duration(Duration::from_secs_f32(d)), |_, _, app: &mut App| { app.lock_end(); TimeoutAction::Drop });
+        self.redraw_lock();
+    }
+
+    /// the compositor ended the lock itself (another locker has the screen): nothing to unlock
+    pub(crate) fn lock_gone(&mut self) {
+        if let Some(l) = &mut self.lock {
+            l.fp_stop.store(true, Ordering::Relaxed);
+            if let Ok(mut c) = l.fp_child.lock() { if let Some(mut c) = c.take() { let _ = c.kill(); let _ = c.wait(); } }
+            if let Some(t) = l.fp_token.take() { self.handle.remove(t); }
+        }
+        self.lock = None;
+    }
+
+    /// unlocked: the lock, its surfaces and buffers go
+    fn lock_end(&mut self) {
+        let Some(l) = &mut self.lock else { return };
+        if let Some(s) = l.session.take() { s.unlock(); }
+        crate::secure::wipe(&mut l.password);
+        l.fp_stop.store(true, Ordering::Relaxed);
+        if let Ok(mut c) = l.fp_child.lock() { if let Some(mut c) = c.take() { let _ = c.kill(); let _ = c.wait(); } }
+        if let Some(t) = l.fp_token.take() { self.handle.remove(t); }
+        let _ = std::fs::remove_file(crate::lock_marker());
+        self.lock = None;
+        #[cfg(target_env = "gnu")]
+        unsafe { libc::malloc_trim(0); }
+    }
+
+    /// the pointer on a lock surface: the arrow sends the password, the power buttons are held
+    pub(crate) fn lock_pointer(&mut self, e: &PointerEvent) {
+        let Some(l) = &mut self.lock else { return };
+        let Some(i) = l.surfaces.iter().position(|s| s.surface.wl_surface() == &e.surface) else { return };
+        let (x, y) = (e.position.0 as f32, e.position.1 as f32);
+        let at = l.surfaces[i].hits.iter().find(|h| x >= h.0 && x <= h.0 + h.2 && y >= h.1 && y <= h.1 + h.3).map(|h| h.4);
+        let busy = !l.typing();
+        let was = l.hover;
+        match e.kind {
+            PointerEventKind::Leave { .. } => { l.hover = None; self.lock_release(); }
+            PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                l.hover = at.map(|id| (i, id));
+                // (off the button it holds: let go)
+                if l.hold.as_ref().is_some_and(|h| h.pressed && Some(h.id) != at) { self.lock_release(); }
+            }
+            PointerEventKind::Press { button: 0x110, .. } if !busy => match at {
+                Some(lock::GO) => { self.lock_submit(); self.redraw_lock(); return; }
+                Some(id @ (lock::SLEEP | lock::REBOOT | lock::OFF)) => {
+                    let base = l.hold.as_ref().filter(|h| h.id == id && !h.done).map_or(0.0, |h| h.level());
+                    if l.hold.as_ref().is_some_and(|h| h.done) { return; }
+                    l.hold = Some(Hold { id, pressed: true, base, at: Instant::now(), done: false });
+                    self.lock_tick();
+                }
+                _ => {}
+            },
+            PointerEventKind::Release { button: 0x110, .. } => self.lock_release(),
+            _ => {}
+        }
+        if self.lock.as_ref().is_some_and(|l| l.hover != was) { self.redraw_lock(); }
+    }
+
+    fn lock_release(&mut self) {
+        let Some(h) = self.lock.as_mut().and_then(|l| l.hold.as_mut()) else { return };
+        if !h.pressed || h.done { return; }
+        let lvl = h.level();
+        h.pressed = false; h.base = lvl; h.at = Instant::now();
+        self.redraw_lock();
+    }
+
+    /// while a button is held, drains, or the goodbye plays: what's due is done, the lock drawn
+    fn lock_tick(&mut self) {
+        let Some(l) = &mut self.lock else { return };
+        if l.ticking { return; }
+        l.ticking = true;
+        let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(16)), |_, _, app: &mut App| {
+            let speed = draw::anim_speed();
+            let Some(l) = &mut app.lock else { return TimeoutAction::Drop };
+            // (full and still held: it happens, the goodbye first)
+            if let Some(h) = &mut l.hold {
+                if h.pressed && !h.done && h.level() >= 1.0 {
+                    h.done = true;
+                    let action = match h.id { lock::SLEEP => "suspend", lock::REBOOT => "reboot", _ => "poweroff" };
+                    l.bye = Some(Bye { action, began: Instant::now(), closing: None, acted: None });
+                } else if !h.pressed && !h.done && h.level() <= 0.0 { l.hold = None; }
+            }
+            if let Some(b) = &mut l.bye {
+                let (fire, act_after) = if speed > 0.0 { (1700, 450) } else { (350, 0) };
+                if b.closing.is_none() && b.began.elapsed() >= Duration::from_millis(fire) { b.closing = Some(Instant::now()); }
+                if b.acted.is_none() && b.closing.is_some_and(|c| c.elapsed() >= Duration::from_millis(act_after)) {
+                    b.acted = Some(Instant::now());
+                    // (MONOLITH_POWER=off: test sessions say what they'd do instead of doing it)
+                    if std::env::var("MONOLITH_POWER").as_deref() == Ok("off") { eprintln!("lock: would {} now", b.action); } else { crate::power::act(b.action); }
+                }
+                // (nothing happened, or back from sleep: the lock screen again)
+                let back_in = if b.action == "suspend" { 2500 } else { 12000 };
+                if b.acted.is_some_and(|t| t.elapsed() >= Duration::from_millis(back_in)) { l.bye = None; l.hold = None; for s in &mut l.surfaces { s.composed = false; } }
+            }
+            let on = l.hold.is_some() || l.bye.is_some();
+            if !on { l.ticking = false; }
+            app.redraw_lock();
+            if on { TimeoutAction::ToDuration(Duration::from_millis(16)) } else { TimeoutAction::Drop }
+        });
+    }
+}

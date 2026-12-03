@@ -1,0 +1,2225 @@
+//! The painter every surface uses: tiny-skia straight into the shared-memory buffers, text with
+//! fontdue (Monolith's font in its weights, its icon font outlined and filled, the distribution
+//! logos, emoji).
+//! The buffer is ARGB8888 (B, G, R, A in memory); tiny-skia writes R, G, B, A, so every colour is
+//! given with red and blue swapped (`c`). Both are premultiplied, as Wayland wants.
+
+use std::collections::HashMap;
+
+use fontdue::{Font, FontSettings, Metrics};
+use tiny_skia::{Color, PixmapMut};
+
+
+/// a colour for this buffer (red and blue swapped)
+pub fn c(r: u8, g: u8, b: u8, a: u8) -> Color { Color::from_rgba8(b, g, r, a) }
+
+
+pub struct Painter {
+    font: Option<Font>,
+    icons: Option<Font>,
+    /// Noto Emoji (its one-colour outlines: where there's no colour picture of one)
+    emoji: Option<Font>,
+    /// Noto Color Emoji's file (its pictures, PNGs in its tables: drawn in colour, as the shell's)
+    color_emoji: Option<Vec<u8>>,
+    /// each colour emoji at a size, scaled once: its picture, where it sits from the pen, its advance
+    emoji_pics: HashMap<(char, u32), Option<(tiny_skia::Pixmap, f32, f32, f32)>>,
+    /// the text font's heaviest weight (the shell's Font.Black / Bold text)
+    bold: Option<Font>,
+    /// the text font's semi-bold (the shell's "strong" labels)
+    semi: Option<Font>,
+    /// the icon font filled (its FILL=1 instance, made with fontTools; in the binary), when first wanted
+    filled: Option<Option<Font>>,
+    /// Symbols Nerd Font (the distribution logos), loaded when first wanted
+    nerd: Option<Option<Font>>,
+    /// its ascent and descent per pixel (kept, the font isn't)
+    nerd_metrics: Option<(f32, f32)>,
+    glyphs: HashMap<(char, u32, u8), (Metrics, Vec<u8>)>,
+    /// fonts a widget asked for by name (its Font setting): font 16 and up, in the order asked;
+    /// (family + weight, the font, its line (ascent, descent per px), the font used when it has no such letter)
+    custom: Vec<(String, Option<Font>, (f32, f32), u8)>,
+    /// a font has no such glyph (asked again every frame: not looked for again)
+    missing: std::collections::HashSet<(char, u8)>,
+    /// a character the text font hasn't (an arrow, another script's letters): the file of the font
+    /// fontconfig gives for it, asked once a character (none: drawn as it was, the font's own blank)
+    spare: HashMap<char, Option<String>>,
+    /// those fonts while text is being written (let go with the others)
+    spare_fonts: HashMap<String, Font>,
+    /// where each text weight's file is (medium, heaviest, semi-bold): a font let go is read again
+    src: [Option<String>; 3],
+    /// each font's ascent and descent per px of size, kept while the font itself is let go
+    lines: HashMap<u8, (f32, f32)>,
+    /// when a font was last wanted (a glyph not drawn before at that size)
+    font_used: std::time::Instant,
+    /// what the fonts were made for (font_key)
+    font_key: String,
+    pub colors: crate::palette::Colors,
+}
+
+/// a font's ascent and descent per px of size
+fn line_of(f: &Font) -> Option<(f32, f32)> { f.horizontal_line_metrics(100.0).map(|m| (m.ascent / 100.0, m.descent / 100.0)) }
+
+fn icon_font() -> Option<Font> {
+    // (the Cyberpunk style's icons: the Sharp set, square ends and corners, as the shell's)
+    if look().chamfer { if let Ok(f) = Font::from_bytes(&include_bytes!("../fonts/MonolithSymbols-Sharp.ttf")[..], FontSettings::default()) { return Some(f); } }
+    std::env::var("MONOLITH_ICON_FONT").ok().and_then(|p| load(&p))
+        .or_else(|| Font::from_bytes(&include_bytes!("../fonts/MonolithSymbols-Rounded.ttf")[..], FontSettings::default()).ok())
+}
+
+fn load(path: &str) -> Option<Font> {
+    let mut bytes = std::fs::read(path).ok()?;
+    let f = Font::from_bytes(&bytes[..], FontSettings::default()).ok()?;
+    // A variable font whose letters come out empty (Google Sans Flex, Material's and Fluid's own
+    // font: more variations a glyph than the reader takes, so it gives up on every outline): read
+    // again as the plain font it also is, its variations left out. Nothing here draws a font at
+    // another weight or width than its own, so nothing is lost.
+    if names_letters(&f) && !draws(&f) && without_variations(&mut bytes) {
+        if let Some(plain) = Font::from_bytes(&bytes[..], FontSettings::default()).ok().filter(draws) { return Some(plain); }
+    }
+    Some(f)
+}
+
+/// the font has the letters and digits text is written with (not an icon, symbol or emoji font)
+fn names_letters(f: &Font) -> bool { "aZ0".chars().all(|c| f.lookup_glyph_index(c) != 0) }
+
+/// A font file's glyph variations taken out of its table list (the table stays, under a name no
+/// reader looks for): true when it had them. One font a file only, not a collection.
+fn without_variations(bytes: &mut [u8]) -> bool {
+    if bytes.len() < 12 || !matches!(&bytes[..4], [0, 1, 0, 0] | b"true") { return false; }
+    let n = u16::from_be_bytes([bytes[4], bytes[5]]) as usize;
+    let mut found = false;
+    for i in 0..n {
+        let at = 12 + i * 16;
+        if at + 16 > bytes.len() { break; }
+        if &bytes[at..at + 4] == b"gvar" { bytes[at..at + 4].copy_from_slice(b"gva_"); found = true; }
+    }
+    found
+}
+
+/// a character worth looking for in another font: one that's drawn (not a space, a control or a
+/// joiner) and not an emoji (those have their own font and pictures)
+/// a character that's there but never seen: a control one, a direction mark, a joiner, a
+/// variation selector. An app's text can be full of them (Discord wraps every name and channel in
+/// direction marks); written with the text font they came out as its "no such letter" box
+pub(crate) fn unseen(ch: char) -> bool {
+    let c = ch as u32;
+    (ch.is_control() && ch != '\t' && ch != '\n') || c == 0xad || c == 0x61c || c == 0x180e || (0x200b..=0x200f).contains(&c) || (0x202a..=0x202e).contains(&c)
+        || (0x2060..=0x206f).contains(&c) || (0xfe00..=0xfe0f).contains(&c) || c == 0xfeff || (0xfff9..=0xfffb).contains(&c) || (0xe0000..=0xe0fff).contains(&c)
+}
+
+fn spare_worth(ch: char) -> bool {
+    let c = ch as u32;
+    !(ch.is_whitespace() || ch.is_control() || c < 0xa0 || c >= 0x1f000 || (0x200b..=0x200f).contains(&c) || (0x2060..=0x206f).contains(&c) || (0xfe00..=0xfe0f).contains(&c) || (0xe000..=0xf8ff).contains(&c))
+}
+
+/// A weight's own file beside the font's: the shell's fonts are drawn at the weight their file
+/// holds (a variable font's other weights aren't made here), so a family that comes as one
+/// variable file is given its Medium, SemiBold and Black as files of their own (Google Sans
+/// Flex: monolith/fonts, cut with fontTools' instancer).
+fn weight_cut(file: &str, weight: &str) -> Option<String> {
+    let name = match weight { "medium" => "Medium", "black" => "Black", "demibold" => "SemiBold", _ => return None };
+    let p = std::path::Path::new(file);
+    let stem = p.file_stem()?.to_str()?;
+    let ext = p.extension()?.to_str()?;
+    let cut = p.with_file_name(format!("{stem}-{name}.{ext}")).to_str()?.to_string();
+    (std::path::Path::new(&cut).is_file() && writes(&cut)).then_some(cut)
+}
+
+/// the file of a font family (fontconfig's pick)
+fn font_file(family: &str) -> Option<String> {
+    let out = std::process::Command::new("fc-match").args(["-f", "%{file}", family]).output().ok()?;
+    let f = String::from_utf8(out.stdout).ok()?;
+    (!f.is_empty()).then_some(f)
+}
+
+/// a font file text can be written with: one this program reads (TrueType or OpenType: not a
+/// Type 1 font, not a bitmap one) that has letters and digits (not a symbols or emoji font)
+fn writes(path: &str) -> bool { load(path).is_some_and(|f| draws(&f)) }
+
+/// A font really puts letters on the screen: it has them, and drawing one leaves ink. (A font can
+/// name every letter and still draw none of them: one whose shapes are pictures or bitmaps, or
+/// kept in a form this program doesn't read. Its file was taken as fine, and every word was blank.)
+fn draws(f: &Font) -> bool {
+    line_of(f).is_some() && names_letters(f) && "aZ0".chars().all(|c| {
+        let (m, bmp) = f.rasterize(c, 24.0);
+        m.width >= 4 && m.height >= 4 && m.advance_width > 2.0 && bmp.iter().filter(|v| **v > 96).count() >= 12
+    })
+}
+
+/// the families asked after the font that's wanted, in turn: the system's sans, then ones a
+/// desktop usually has (JetBrains Mono comes with Monolith's installer)
+const TEXT_FALLBACKS: [&str; 12] = ["sans-serif", "JetBrains Mono", "Noto Sans", "DejaVu Sans", "Liberation Sans", "Cantarell", "Adwaita Sans", "Inter", "Roboto", "Ubuntu", "Open Sans", "monospace"];
+
+/// The text font's file at a weight: the font that's wanted when its file can be written with,
+/// else the first of the usual ones that can, else any font on the system that can. (fontconfig
+/// answers every name with some file, and the system's default sans may be one this program
+/// can't read, a Type 1 or bitmap font, or one with no letters: the whole shell was then drawn
+/// without a word in it.)
+fn text_font_file(wanted: &str, weight: &str) -> Option<String> {
+    let mut tried: Vec<String> = Vec::new();
+    for fam in std::iter::once(wanted).chain(TEXT_FALLBACKS) {
+        let Some(f) = font_file(&format!("{fam}:weight={weight}")) else { continue };
+        if tried.contains(&f) { continue; }
+        if writes(&f) {
+            if !tried.is_empty() { font_note(&format!("\"{wanted}\" is {} here, which can't be used for text; using {f}", tried[0])); }
+            return Some(weight_cut(&f, weight).unwrap_or(f));
+        }
+        tried.push(f);
+    }
+    let f = any_text_font();
+    match &f {
+        Some(f) => font_note(&format!("no usual text font can be used here (\"{wanted}\" is {}); using {f}", tried.first().map_or("not found", |t| t.as_str()))),
+        None => font_note("no font on this system can be used for text: install one (JetBrains Mono, Noto Sans, DejaVu Sans)"),
+    }
+    f
+}
+
+/// said once in the shell's log
+fn font_note(what: &str) {
+    static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if !said.iter().any(|s| s == what) { eprintln!("text font: {what}"); said.push(what.to_string()); }
+}
+
+/// any font on the system text can be written with (looked for once): fontconfig's list, and the
+/// usual folders themselves when it has none (fontconfig's tools not installed); plain upright
+/// ones first, the huge East Asian collections last
+fn any_text_font() -> Option<String> {
+    static FOUND: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    FOUND.get_or_init(|| {
+        let mut files: Vec<String> = std::process::Command::new("fc-list").args([":", "file"]).output().ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().trim_end_matches(':').to_string()).filter(|f| !f.is_empty()).collect()).unwrap_or_default();
+        if files.is_empty() {
+            let home = std::env::var("HOME").unwrap_or_default();
+            let mut dirs = vec![std::path::PathBuf::from("/usr/share/fonts"), "/usr/local/share/fonts".into(), format!("{home}/.local/share/fonts").into(), format!("{home}/.fonts").into()];
+            let mut seen = 0;
+            while let Some(d) = dirs.pop() {
+                for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+                    seen += 1;
+                    if seen > 20000 { break; }
+                    let p = e.path();
+                    if p.is_dir() { dirs.push(p); } else if let Some(s) = p.to_str() { files.push(s.to_string()); }
+                }
+            }
+        }
+        files.retain(|f| { let l = f.to_ascii_lowercase(); l.ends_with(".ttf") || l.ends_with(".otf") || l.ends_with(".ttc") });
+        files.sort();
+        files.dedup();
+        let rank = |f: &String| {
+            let l = f.rsplit('/').next().unwrap_or(f).to_ascii_lowercase();
+            let mut r = 0;
+            if l.ends_with(".ttc") { r += 8; }
+            if ["italic", "oblique", "condensed", "narrow"].iter().any(|w| l.contains(w)) { r += 4; }
+            if ["bold", "black", "thin", "light", "heavy"].iter().any(|w| l.contains(w)) { r += 2; }
+            if !(l.contains("regular") || l.contains("medium") || l.contains("sans")) { r += 1; }
+            // (a plain sans before the rest: what the shell asks for when you've picked nothing)
+            if !(l.contains("sans") && !l.contains("mono")) { r += 1; }
+            r
+        };
+        files.sort_by_key(rank);
+        files.into_iter().take(400).find(|f| writes(f))
+    }).clone()
+}
+
+/// whether there's a font to write with at all, and which file (`monolith-bar check`)
+pub fn text_font_now() -> Option<String> { text_font_file(&shell_font(), "medium") }
+
+/// Noto Emoji's one-colour file (fontconfig's pick for the name is the colour one)
+/// Noto Color Emoji's file
+fn color_emoji_file() -> Option<String> {
+    let out = std::process::Command::new("fc-list").args(["Noto Color Emoji", "file"]).output().ok()?;
+    String::from_utf8_lossy(&out.stdout).lines().map(|l| l.trim().trim_end_matches(':').to_string()).find(|f| !f.is_empty())
+}
+
+fn emoji_file() -> Option<String> {
+    let out = std::process::Command::new("fc-list").args(["Noto Emoji", "file"]).output().ok()?;
+    let files: Vec<String> = String::from_utf8_lossy(&out.stdout).lines().map(|l| l.trim().trim_end_matches(':').to_string()).filter(|f| !f.contains("Color")).collect();
+    files.iter().find(|f| f.contains("Regular")).or(files.first()).cloned()
+}
+
+/// Monolith's text font (Settings → Theme → Font), else the system's sans
+fn shell_font() -> String {
+    let home = std::env::var("HOME").unwrap_or_default();
+    std::fs::read_to_string(format!("{home}/.config/monolith/next.json")).ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v["theme"]["font"].as_str().map(String::from))
+        .filter(|f| !f.is_empty())
+        // (none of yours: the style's own, when it's installed (Cyberpunk's Rajdhani, Fluid's Google
+        // Sans Flex), as the shell's Theme.font)
+        .or_else(|| style_now()["font"].as_str().filter(|f| !f.is_empty() && font_installed(f)).map(String::from))
+        .unwrap_or_else(|| "sans-serif".into())
+}
+
+/// a font family installed (fontconfig knows it by that name)
+fn font_installed(family: &str) -> bool {
+    std::process::Command::new("fc-list").arg(format!("{family}:")).arg("family").output().ok()
+        .is_some_and(|o| String::from_utf8_lossy(&o.stdout).lines().any(|l| l.split(',').any(|n| n.trim().eq_ignore_ascii_case(family))))
+}
+
+/// what the fonts in use depend on: your font, the style (its own font, Cyberpunk's sharp icons)
+fn font_key() -> String {
+    let v = crate::settings::current();
+    format!("{}|{}|{}", v["theme"]["font"], v["theme"]["style"], look().chamfer)
+}
+
+impl Painter {
+    pub fn new() -> Self {
+        // (the icon font is part of the program: it needs nothing of the Quickshell shell's)
+        // (each weight's file one that can be written with: text_font_file)
+        let want = shell_font();
+        let src = [text_font_file(&want, "medium"), text_font_file(&want, "black"), text_font_file(&want, "demibold")];
+        let mut p = Painter {
+            font: None,
+            icons: None,
+            emoji: None,
+            color_emoji: None,
+            emoji_pics: HashMap::new(),
+            bold: None,
+            nerd: None,
+            nerd_metrics: None,
+            filled: None,
+            semi: None,
+            glyphs: HashMap::new(),
+            custom: Vec::new(),
+            missing: Default::default(), spare: Default::default(), spare_fonts: Default::default(),
+            src,
+            lines: HashMap::new(),
+            font_used: std::time::Instant::now(),
+            font_key: font_key(),
+            colors: crate::palette::load(),
+        };
+        // (each font read once now, for its line's height; they're let go when nothing new has
+        // been written for a while: see rest)
+        for k in [0u8, 3, 5, 1] { p.ensure(k); }
+        p
+    }
+
+    /// the font for `k` in memory (the text font 0, its heaviest 3, its semi-bold 5, the icons 1,
+    /// the icons filled 6): read if it was let go. fontdue unpacks every glyph of a font when it
+    /// reads one (3 MB a weight of the text font, 3.6 the icons), for the hundred or so ever drawn
+    fn ensure(&mut self, k: u8) {
+        self.font_used = std::time::Instant::now();
+        match k {
+            0 => if self.font.is_none() { self.font = self.src[0].as_deref().and_then(load); },
+            3 => { if self.bold.is_none() { self.bold = self.src[1].as_deref().and_then(load); } if self.bold.is_none() { self.ensure(0); } }
+            5 => { if self.semi.is_none() { self.semi = self.src[2].as_deref().and_then(load); } if self.semi.is_none() { self.ensure(0); } }
+            1 => if self.icons.is_none() { self.icons = icon_font(); },
+            6 => if !matches!(self.filled, Some(Some(_))) { self.filled = Some(Font::from_bytes(&include_bytes!("../fonts/MonolithSymbols-Rounded-Filled.ttf")[..], FontSettings::default()).ok()); },
+            _ => {}
+        }
+        if !self.lines.contains_key(&k) {
+            let f = match k { 0 => self.font.as_ref(), 1 => self.icons.as_ref(), 3 => self.bold.as_ref().or(self.font.as_ref()), 5 => self.semi.as_ref().or(self.font.as_ref()), 6 => self.filled.as_ref().and_then(|n| n.as_ref()), _ => None };
+            if let Some(l) = f.and_then(line_of) { self.lines.insert(k, l); }
+        }
+    }
+
+    /// nothing new written for a while: the fonts are let go (what's been drawn before is kept as
+    /// pictures, glyph by glyph and size by size; a new one reads its font again, a few ms). Looked
+    /// at once a second
+    /// the fonts made again when what they depend on changed (font_key): true then (draw everything again)
+    pub fn fonts_changed(&mut self) -> bool {
+        let k = font_key();
+        if self.font_key == k { return false; }
+        self.font_key = k;
+        let want = shell_font();
+        self.src = [text_font_file(&want, "medium"), text_font_file(&want, "black"), text_font_file(&want, "demibold")];
+        self.font = None; self.bold = None; self.semi = None; self.icons = None; self.filled = None;
+        self.glyphs.clear(); self.missing.clear(); self.lines.clear(); self.spare.clear(); self.spare_fonts.clear(); self.custom.clear();
+        for k in [0u8, 3, 5, 1] { self.ensure(k); }
+        true
+    }
+
+    pub fn rest(&mut self) {
+        if self.font_used.elapsed().as_secs() < 20 { return; }
+        if self.font.is_none() && self.bold.is_none() && self.semi.is_none() && self.icons.is_none() && !matches!(self.filled, Some(Some(_))) && self.spare_fonts.is_empty() { return; }
+        self.font = None; self.bold = None; self.semi = None; self.icons = None; self.spare_fonts.clear();
+        if matches!(self.filled, Some(Some(_))) { self.filled = None; }
+        if std::env::var_os("MONOLITH_BAR_MEM").is_some() { eprintln!("fonts let go"); }
+        #[cfg(target_env = "gnu")]
+        unsafe { libc::malloc_trim(0); }
+    }
+
+    /// the system's fixed-width font (what a terminal writes with), as a font number for the text
+    /// calls, and how wide one of its letters is per px of size; the text font (0) when there's none
+    pub fn mono_k(&mut self) -> (u8, f32) {
+        let key = "monospace:medium";
+        let i = match self.custom.iter().position(|c| c.0 == key) {
+            Some(i) => i,
+            None => {
+                if self.custom.len() >= 12 { return (0, self.width("0", 100.0) / 100.0); }
+                // (fontconfig's own choice for "monospace"; kept only if its letters really are one width)
+                let f = font_file("monospace:weight=medium").and_then(|f| load(&f)).filter(draws)
+                    .filter(|f| { let a = |c| f.metrics(c, 100.0).advance_width; (a('i') - a('M')).abs() < 0.5 });
+                let line = f.as_ref().and_then(|f| f.horizontal_line_metrics(100.0)).map_or((0.8, -0.2), |m| (m.ascent / 100.0, m.descent / 100.0));
+                self.custom.push((key.to_string(), f, line, 0));
+                self.custom.len() - 1
+            }
+        };
+        match &self.custom[i].1 {
+            Some(f) => (16 + i as u8, f.metrics('M', 100.0).advance_width / 100.0),
+            None => (0, self.width("0", 100.0) / 100.0),
+        }
+    }
+
+    /// a font by its family's name (a widget's Font setting), as a font number for the text
+    /// calls; `fallback` (0, 3 or 5: its weight too) when it isn't installed or can't be written with
+    pub fn font_k(&mut self, family: &str, fallback: u8) -> u8 {
+        let weight = match fallback { 3 => "black", 5 => "demibold", _ => "medium" };
+        let key = format!("{family}:{weight}");
+        if let Some(i) = self.custom.iter().position(|c| c.0 == key) { return if self.custom[i].1.is_some() { 16 + i as u8 } else { fallback }; }
+        // (a handful at most: each is a font held in memory)
+        if self.custom.len() >= 12 { return fallback; }
+        let f = font_installed(family).then(|| font_file(&format!("{family}:weight={weight}"))).flatten().and_then(|f| load(&f)).filter(draws);
+        let line = f.as_ref().and_then(|f| f.horizontal_line_metrics(100.0)).map_or((0.8, -0.2), |m| (m.ascent / 100.0, m.descent / 100.0));
+        self.custom.push((key, f, line, fallback));
+        let i = self.custom.len() - 1;
+        if self.custom[i].1.is_some() { 16 + i as u8 } else { fallback }
+    }
+
+    /// a line's ascent and descent (negative) in font `k` at `px`
+    fn line(&self, px: f32, k: u8) -> (f32, f32) {
+        if k >= 16 { if let Some(c) = self.custom.get((k - 16) as usize) { return (c.2.0 * px, c.2.1 * px); } }
+        match k {
+            4 => self.nerd_metrics.map(|(a, d)| (a * px, d * px)).or_else(|| self.nerd.as_ref().and_then(|n| n.as_ref()).and_then(|f| f.horizontal_line_metrics(px)).map(|m| (m.ascent, m.descent))).unwrap_or((px * 0.8, -px * 0.2)),
+            0 | 1 | 3 | 5 | 6 => self.lines.get(&k).or_else(|| if k == 6 { self.lines.get(&1) } else { None }).map_or((px * 0.8, -px * 0.2), |(a, d)| (a * px, d * px)),
+            _ => self.emoji.as_ref().and_then(|f| f.horizontal_line_metrics(px)).map_or((px * 0.8, -px * 0.2), |m| (m.ascent, m.descent)),
+        }
+    }
+
+    pub fn glyph(&mut self, ch: char, px: f32, icon: bool) -> Option<&(Metrics, Vec<u8>)> { self.glyph_k(ch, px, icon as u8) }
+
+    /// the emoji font, loaded for the emoji list only (all its outlines are ~20 MB) and let go after
+    pub fn emoji_font(&mut self, on: bool) {
+        if on && self.emoji.is_none() { self.emoji = emoji_file().and_then(|p| load(&p)); }
+        if on && self.color_emoji.is_none() { self.color_emoji = color_emoji_file().and_then(|p| std::fs::read(p).ok()); }
+        if !on && self.emoji.is_some() { self.emoji = None; self.glyphs.retain(|k, _| k.2 != 2); }
+        if !on && self.color_emoji.is_some() { self.color_emoji = None; self.emoji_pics.clear(); }
+    }
+
+    /// an emoji's colour picture at `px` (scaled from the font's PNG once, then kept): the picture,
+    /// its left and top from the pen and the baseline, and how far the pen moves on
+    fn emoji_pic(&mut self, ch: char, px: f32) -> Option<&(tiny_skia::Pixmap, f32, f32, f32)> {
+        let key = (ch, (px * 4.0) as u32);
+        if !self.emoji_pics.contains_key(&key) {
+            let made = self.color_emoji.as_ref().and_then(|bytes| {
+                let face = ttf_parser::Face::parse(bytes, 0).ok()?;
+                let gid = face.glyph_index(ch)?;
+                let img = face.glyph_raster_image(gid, (px * 2.0).max(16.0) as u16)?;
+                if img.format != ttf_parser::RasterImageFormat::PNG { return None; }
+                // (Noto's pictures are palette PNGs: expanded to full colour, 8 bits)
+                let mut dec = png::Decoder::new(std::io::Cursor::new(img.data));
+                dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+                let mut r = dec.read_info().ok()?;
+                let mut buf = vec![0u8; r.output_buffer_size()?];
+                let info = r.next_frame(&mut buf).ok()?;
+                let (w, h) = (info.width, info.height);
+                // (to the canvases' order, blue first, and premultiplied)
+                let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+                match info.color_type {
+                    png::ColorType::Rgba => for c in buf[..(w * h * 4) as usize].chunks_exact(4) { let a = c[3] as u32; rgba.extend_from_slice(&[(c[2] as u32 * a / 255) as u8, (c[1] as u32 * a / 255) as u8, (c[0] as u32 * a / 255) as u8, c[3]]); },
+                    png::ColorType::Rgb => for c in buf[..(w * h * 3) as usize].chunks_exact(3) { rgba.extend_from_slice(&[c[2], c[1], c[0], 255]); },
+                    png::ColorType::GrayscaleAlpha => for c in buf[..(w * h * 2) as usize].chunks_exact(2) { let v = (c[0] as u32 * c[1] as u32 / 255) as u8; rgba.extend_from_slice(&[v, v, v, c[1]]); },
+                    png::ColorType::Grayscale => for c in buf[..(w * h) as usize].iter() { rgba.extend_from_slice(&[*c, *c, *c, 255]); },
+                    _ => return None,
+                }
+                let src = tiny_skia::Pixmap::from_vec(rgba, tiny_skia::IntSize::from_wh(w, h)?)?;
+                // (the strike's pixels per em to ours)
+                let k = px / img.pixels_per_em.max(1) as f32;
+                let (sw, sh) = (((w as f32) * k).round().max(1.0) as u32, ((h as f32) * k).round().max(1.0) as u32);
+                let mut out = tiny_skia::Pixmap::new(sw, sh)?;
+                out.draw_pixmap(0, 0, src.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bicubic, ..Default::default() }, tiny_skia::Transform::from_scale(sw as f32 / w as f32, sh as f32 / h as f32), None);
+                let adv = face.glyph_hor_advance(gid).map_or(sw as f32, |a| a as f32 * px / face.units_per_em() as f32);
+                Some((out, img.x as f32 * k, (img.y as f32 + h as f32) * k, adv))
+            });
+            self.emoji_pics.insert(key, made);
+        }
+        self.emoji_pics.get(&key).and_then(|x| x.as_ref())
+    }
+
+    /// a glyph of the text font (0), the icon font (1) or the emoji font (2)
+    pub(crate) fn glyph_k(&mut self, ch: char, px: f32, k: u8) -> Option<&(Metrics, Vec<u8>)> {
+        // (in text: nothing is drawn for one that isn't seen, and it takes no room)
+        if (matches!(k, 0 | 3 | 5) || k >= 16) && unseen(ch) { return None; }
+        let key = (ch, (px * 4.0) as u32, k);
+        // (a widget's own font; a letter it hasn't: from the shell's font of that weight)
+        if k >= 16 {
+            if !self.glyphs.contains_key(&key) {
+                let Some(c) = self.custom.get((k - 16) as usize) else { return None };
+                let back = c.3;
+                match c.1.as_ref().filter(|f| f.lookup_glyph_index(ch) != 0).map(|f| f.rasterize(ch, px)) {
+                    Some(g) => { self.glyphs.insert(key, g); }
+                    None => return self.glyph_k(ch, px, back),
+                }
+            }
+            return self.glyphs.get(&key);
+        }
+        // (the logos' font has 10 000 glyphs, ~20 MB of outlines: loaded for the one glyph, then let go)
+        if k == 4 && !self.glyphs.contains_key(&key) {
+            let f = font_file("Symbols Nerd Font Mono").and_then(|p| load(&p))?;
+            if f.lookup_glyph_index(ch) == 0 { return None; }
+            self.glyphs.insert(key, f.rasterize(ch, px));
+            if self.nerd.is_none() { self.nerd = Some(None); self.nerd_metrics = f.horizontal_line_metrics(px).map(|m| (m.ascent / px, m.descent / px)); }
+            drop(f);
+            #[cfg(target_env = "gnu")]
+            unsafe { libc::malloc_trim(0); }
+        }
+        if !self.glyphs.contains_key(&key) {
+            if self.missing.contains(&(ch, k)) { return None; }
+            // (the emoji and logo fonts are their own matter: only these are let go and read again)
+            if matches!(k, 0 | 1 | 3 | 5 | 6) {
+                if std::env::var_os("MONOLITH_BAR_MEM").is_some() { eprintln!("font wanted: {ch:?} size {px} font {k}"); }
+                self.ensure(k);
+            }
+            // (a character the text font hasn't: from the font fontconfig has for it)
+            if matches!(k, 0 | 3 | 5) && spare_worth(ch) {
+                let lacks = match k { 3 => self.bold.as_ref().or(self.font.as_ref()), 5 => self.semi.as_ref().or(self.font.as_ref()), _ => self.font.as_ref() }.is_some_and(|f| f.lookup_glyph_index(ch) == 0);
+                if lacks { if let Some(g) = self.spare_glyph(ch, px, k) { self.glyphs.insert(key, g); return self.glyphs.get(&key); } }
+            }
+            let f = match k { 0 => self.font.as_ref()?, 1 => self.icons.as_ref()?, 3 => self.bold.as_ref().or(self.font.as_ref())?, 4 => self.nerd.as_ref()?.as_ref()?, 5 => self.semi.as_ref().or(self.font.as_ref())?, 6 => self.filled.as_ref()?.as_ref()?, _ => self.emoji.as_ref()? };
+            if k > 0 && k != 3 && k != 5 && f.lookup_glyph_index(ch) == 0 { self.missing.insert((ch, k)); return None; }
+            self.glyphs.insert(key, f.rasterize(ch, px));
+        }
+        self.glyphs.get(&key)
+    }
+
+    /// `ch` from another font, when the text font hasn't it: Qt did this for the shell, so an arrow
+    /// in a font without arrows (Google Sans Flex) or a song's title in another script was written
+    fn spare_glyph(&mut self, ch: char, px: f32, k: u8) -> Option<(Metrics, Vec<u8>)> {
+        if !self.spare.contains_key(&ch) {
+            let weight = match k { 3 => "black", 5 => "demibold", _ => "medium" };
+            let own: Vec<&String> = self.src.iter().flatten().collect();
+            let file = font_file(&format!(":charset={:x}:weight={weight}", ch as u32)).filter(|f| !own.contains(&f));
+            self.spare.insert(ch, file);
+        }
+        let file = self.spare.get(&ch)?.clone()?;
+        if !self.spare_fonts.contains_key(&file) {
+            let Some(f) = load(&file) else { self.spare.insert(ch, None); return None };
+            self.spare_fonts.insert(file.clone(), f);
+        }
+        let f = self.spare_fonts.get(&file)?;
+        let g = if f.lookup_glyph_index(ch) != 0 { Some(f.rasterize(ch, px)) } else { None }.filter(|(m, b)| m.width > 0 && b.iter().any(|v| *v > 0));
+        // (a font that has it only as a picture, or not after all: not asked again)
+        if g.is_none() { self.spare.insert(ch, None); }
+        g
+    }
+
+    pub fn width(&mut self, s: &str, px: f32) -> f32 {
+        s.chars().map(|ch| self.glyph(ch, px, false).map_or(0.0, |(m, _)| m.advance_width)).sum()
+    }
+
+    pub fn width_k(&mut self, s: &str, px: f32, k: u8) -> f32 {
+        s.chars().map(|ch| self.glyph_k(ch, px, k).map_or(0.0, |(m, _)| m.advance_width)).sum()
+    }
+
+    /// the font's ascent and descent (negative) at `px`
+    pub fn metrics(&self, px: f32, k: u8) -> (f32, f32) {
+        self.line(px, k)
+    }
+
+    /// text with its baseline at `base`
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_at(&mut self, pm: &mut PixmapMut, s: &str, x: f32, base: f32, px: f32, col: Color, k: u8) -> f32 {
+        let (a, d) = self.metrics(px, k);
+        self.text_k(pm, s, x, base - (a + d) / 2.0, px, col, k)
+    }
+
+    /// text over a soft dark shadow (the shell's "inked" text on the wallpaper): the shadow `dy`
+    /// lower, blurred `blur` px, at `alpha`
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_shadow(&mut self, pm: &mut PixmapMut, s: &str, x: f32, base: f32, px: f32, col: Color, k: u8, alpha: f32, dy: f32, blur: f32) -> f32 {
+        let (asc, desc) = self.metrics(px, k);
+        let (w, h) = (pm.width() as i32, pm.height() as i32);
+        let r = blur.max(1.0).round() as i32;
+        let wid = self.width_k(s, px, k);
+        let (x0, x1) = ((x as i32 - 3 * r - 2).max(0), ((x + wid) as i32 + 3 * r + 2).min(w));
+        let (y0, y1) = (((base - asc + dy) as i32 - 3 * r - 2).max(0), ((base - desc + dy) as i32 + 3 * r + 2).min(h));
+        if x1 > x0 && y1 > y0 {
+            let (bw, bh) = ((x1 - x0) as usize, (y1 - y0) as usize);
+            let mut a = vec![0f32; bw * bh];
+            let mut cx = x;
+            for ch in s.chars() {
+                let Some((m, bmp)) = self.glyph_k(ch, px, k).map(|(m, b)| (*m, b.clone())) else { continue };
+                let gx = (cx + m.xmin as f32).round() as i32 - x0;
+                let gy = (base + dy - m.height as f32 - m.ymin as f32).round() as i32 - y0;
+                for row in 0..m.height as i32 {
+                    for col in 0..m.width as i32 {
+                        let (px_, py_) = (gx + col, gy + row);
+                        if px_ < 0 || py_ < 0 || px_ >= bw as i32 || py_ >= bh as i32 { continue; }
+                        let v = bmp[row as usize * m.width + col as usize] as f32 / 255.0;
+                        let i = py_ as usize * bw + px_ as usize;
+                        a[i] = a[i].max(v);
+                    }
+                }
+                cx += m.advance_width;
+            }
+            // (three box blurs: near enough a gaussian)
+            let rr = (r / 2).max(1) as usize;
+            let mut tmp = vec![0f32; bw * bh];
+            for _ in 0..3 {
+                for y in 0..bh { let mut acc = 0.0; let row = y * bw;
+                    for xx in 0..bw + rr { if xx < bw { acc += a[row + xx]; } if xx >= 2 * rr + 1 && xx - 2 * rr - 1 < bw { acc -= a[row + xx - 2 * rr - 1]; } if xx >= rr && xx - rr < bw { tmp[row + xx - rr] = acc / (2 * rr + 1) as f32; } } }
+                for xx in 0..bw { let mut acc = 0.0;
+                    for y in 0..bh + rr { if y < bh { acc += tmp[y * bw + xx]; } if y >= 2 * rr + 1 && y - 2 * rr - 1 < bh { acc -= tmp[(y - 2 * rr - 1) * bw + xx]; } if y >= rr && y - rr < bh { a[(y - rr) * bw + xx] = acc / (2 * rr + 1) as f32; } } }
+            }
+            let data = pm.data_mut();
+            for y in 0..bh { for xx in 0..bw {
+                let v = a[y * bw + xx] * alpha;
+                if v <= 0.002 { continue; }
+                let i = (((y0 as usize + y) * w as usize) + x0 as usize + xx) * 4;
+                for c in 0..4 { data[i + c] = (data[i + c] as f32 * (1.0 - v)) as u8; }
+                data[i + 3] = (data[i + 3] as f32 + 255.0 * v).min(255.0) as u8;
+            } }
+        }
+        self.text_at(pm, s, x, base, px, col, k)
+    }
+
+    /// text (or an icon) at x, centred on the bar's middle; returns where it ends
+    pub fn text(&mut self, pm: &mut PixmapMut, s: &str, x: f32, mid: f32, px: f32, col: Color, icon: bool) -> f32 { self.text_k(pm, s, x, mid, px, col, icon as u8) }
+
+    /// text in the text font (0), the icon font (1) or the emoji font (2)
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_k(&mut self, pm: &mut PixmapMut, s: &str, mut x: f32, mid: f32, px: f32, col: Color, k: u8) -> f32 {
+        let _part = crate::prof::Part::new(&crate::prof::TEXT_NS);
+        let (asc, desc) = self.line(px, k);
+        let base = (mid + (asc + desc) / 2.0).round();
+        let (w, h) = (pm.width() as i32, pm.height() as i32);
+        let cp = col.premultiply().to_color_u8();
+        for ch in s.chars() {
+            // (an emoji in colour, from its picture, where the font has one)
+            if k == 2 && self.color_emoji.is_some() {
+                if let Some((pic, left, top, adv)) = self.emoji_pic(ch, px).map(|(p, l, t, a)| (p.clone(), *l, *t, *a)) {
+                    pm.draw_pixmap((x + left).round() as i32, (base - top).round() as i32, pic.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+                    x += adv;
+                    continue;
+                }
+            }
+            let Some((m, bmp)) = self.glyph_k(ch, px, k).map(|(m, b)| (*m, b.clone())) else { continue };
+            let gx = (x + m.xmin as f32).round() as i32;
+            let gy = (base - m.height as f32 - m.ymin as f32).round() as i32;
+            let data = pm.data_mut();
+            for row in 0..m.height as i32 {
+                let y = gy + row;
+                if y < 0 || y >= h { continue; }
+                for colx in 0..m.width as i32 {
+                    let px_x = gx + colx;
+                    if px_x < 0 || px_x >= w { continue; }
+                    let cov = bmp[(row as usize) * m.width + colx as usize] as u32;
+                    if cov == 0 { continue; }
+                    let a = cov * cp.alpha() as u32 / 255;
+                    let i = ((y * w + px_x) * 4) as usize;
+                    let src = [cp.red(), cp.green(), cp.blue(), cp.alpha()];
+                    for k in 0..4 {
+                        let s = src[k] as u32 * cov / 255;
+                        data[i + k] = (s + data[i + k] as u32 * (255 - a) / 255) as u8;
+                    }
+                }
+            }
+            x += m.advance_width;
+        }
+        x
+    }
+
+    /// a rounded box's inside made see-through (what's under it gone, its edge pixels by their
+    /// share): the middle of each row zeroed outright, not through tiny-skia's path filler
+    pub fn clear_box(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32) {
+        let _part = crate::prof::Part::new(&crate::prof::PILL_NS);
+        if !(w > 0.0 && h > 0.0) { return; }
+        // (the Fluid style: a card's edge is a bubble, its inside is cut as the same bubble; a plain
+        // box cut out of a bubble left its outline in dashes)
+        if bubbles_here(pm, x, y, w, h, r) { blob_draw(pm, x, y, w, h, (r * 1.5).min(w.min(h) * 0.46), Color::BLACK, true); return; }
+        let lk = look();
+        let r = corner(r.max(0.0).min(w / 2.0).min(h / 2.0), w, h, &lk);
+        let (cw, ch) = (pm.width() as i32, pm.height() as i32);
+        let (hx, hy) = (w / 2.0, h / 2.0);
+        let (mx, my) = (x + hx, y + hy);
+        let cut = lk.chamfer && r > 1.5;
+        let r = if cut { (w.min(h) * 0.24).clamp(4.0, 18.0).min(r * 1.4) } else { r };
+        // (its continuous corner worked out once for the box, not for each pixel of its edge)
+        let corner_sn = smooth_corner(r, hx.min(hy), lk.smooth);
+        let sdf = |px: f32, py: f32| -> f32 { box_sdf(px, py, mx, my, hx, hy, r, cut, corner_sn) };
+        let (y0, y1) = ((y.floor() as i32).max(0), ((y + h).ceil() as i32).min(ch));
+        let (x0, x1) = ((x.floor() as i32).max(0), ((x + w).ceil() as i32).min(cw));
+        if x0 >= x1 || y0 >= y1 { return; }
+        let data = pm.data_mut();
+        let fade = |d: &mut [u8], cov: f32| { let keep = ((1.0 - cov) * 256.0) as u32; for v in d.iter_mut() { *v = ((*v as u32 * keep) >> 8) as u8; } };
+        for py in y0..y1 {
+            let yc = py as f32 + 0.5;
+            let row = &mut data[(py * cw * 4) as usize..((py + 1) * cw * 4) as usize];
+            let mut l = x0;
+            while l < x1 {
+                let d = sdf(l as f32 + 0.5, yc);
+                if d <= -0.5 { break; }
+                let cov = (0.5 - d).clamp(0.0, 1.0);
+                if cov > 0.0 { fade(&mut row[(l * 4) as usize..(l * 4 + 4) as usize], cov); }
+                l += 1;
+            }
+            let mut rr = x1 - 1;
+            while rr >= l {
+                let d = sdf(rr as f32 + 0.5, yc);
+                if d <= -0.5 { break; }
+                let cov = (0.5 - d).clamp(0.0, 1.0);
+                if cov > 0.0 { fade(&mut row[(rr * 4) as usize..(rr * 4 + 4) as usize], cov); }
+                rr -= 1;
+            }
+            if l <= rr { row[(l * 4) as usize..((rr + 1) * 4) as usize].fill(0); }
+        }
+    }
+
+    /// a rounded box, filled. Drawn here, not by tiny-skia's path filler (that was 5 of a hub's
+    /// 7.5 ms): each row's solid middle blended straight, only the pixels at its edge given their
+    /// share of coverage (from the distance to the rounded edge)
+    pub fn pill(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color) {
+        let _part = crate::prof::Part::new(&crate::prof::PILL_NS);
+        if !(w > 0.0 && h > 0.0) || col.alpha() <= 0.0 { return; }
+        // (Liquid glass bending the wallpaper: the menu's own box is glass edge to edge (glass_pane);
+        // its fill under that would never be seen)
+        if GLASSY.with(|b| b.get()) && w >= pm.width() as f32 - 8.0 && h >= pm.height() as f32 - 40.0 && crate::finish::glass_live() { return; }
+        // (the Fluid style's bubbles: cards, tiles and buttons on a menu's page, not its own box (at
+        // the canvas's edge), nor lines, tracks and dots (under 36 px across))
+        if bubbles_here(pm, x, y, w, h, r) { blob_draw(pm, x, y, w, h, (r * 1.5).min(w.min(h) * 0.46), col, false); return; }
+        // (Liquid glass: cards and tiles (not the menu's own box, nor small things) get the glass's
+        // lit rim over their fill)
+        // (not the menu's own box, which reaches the canvas's edges; a row half scrolled out is one)
+        let glassy = GLASSY.with(|b| b.get()) && w >= 56.0 && h >= 56.0 && r > 2.0 && {
+            let (cw, ch) = (pm.width() as f32, pm.height() as f32);
+            x > 4.0 && x + w < cw - 4.0 && (y > 4.0 || y + h < ch - 4.0)
+        };
+        if glassy {
+            // (a card's fill is glass; something faint laid over (the pointer's light on a row) is
+            // faint glass, coming in with it)
+            let op = ((col.alpha() - 0.02) / 0.11).clamp(0.0, 1.0);
+            // (its colour a tint over the glass, not a fill: the glass shows through; a lit one (a
+            // tile that's on) stronger; laid with the glass, in the same pass)
+            let cap = if col.alpha() > 0.9 { 0.5 } else { 0.3 };
+            let tint = Color::from_rgba(col.red(), col.green(), col.blue(), col.alpha().min(cap)).unwrap_or(col);
+            if op > 0.0 && crate::finish::glass_card(pm, x, y, w, h, r, op, Some(tint)).is_some() { return; }
+            if !crate::finish::glass_live() {
+                // (no wallpaper to bend yet: lit glass over the compositor's frost)
+                Painter::pill_plain(pm, x, y, w, h, r, col);
+                crate::finish::glass(pm, x, y, w, h, r, 0.55);
+                return;
+            }
+        }
+        Painter::pill_plain(pm, x, y, w, h, r, col);
+    }
+    /// a rounded box, plain (no bubble, no glass)
+    pub fn pill_plain(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color) {
+        if !(w > 0.0 && h > 0.0) || col.alpha() <= 0.0 { return; }
+        // (the look's own corners: rounder or less with Roundness and the style, square, or cut)
+        let lk = look();
+        let r = corner(r.max(0.0).min(w / 2.0).min(h / 2.0), w, h, &lk);
+        let (cw, ch) = (pm.width() as i32, pm.height() as i32);
+        let cp = col.premultiply().to_color_u8();
+        let src = [cp.red(), cp.green(), cp.blue(), cp.alpha()];
+        let sa = cp.alpha() as u32;
+        let (hx, hy) = (w / 2.0, h / 2.0);
+        let (mx, my) = (x + hx, y + hy);
+        let cut = lk.chamfer && r > 1.5;
+        let r = if cut { (w.min(h) * 0.24).clamp(4.0, 18.0).min(r * 1.4) } else { r };
+        // the signed distance from a pixel's middle to the box's edge (< 0 inside)
+        // (its continuous corner worked out once for the box, not for each pixel of its edge)
+        let corner_sn = smooth_corner(r, hx.min(hy), lk.smooth);
+        let sdf = |px: f32, py: f32| -> f32 { box_sdf(px, py, mx, my, hx, hy, r, cut, corner_sn) };
+        let blend = |d: &mut [u8], cov: u32| {
+            if cov >= 255 && sa == 255 { d.copy_from_slice(&src); return; }
+            let a = sa * cov / 255;
+            for k in 0..4 { d[k] = ((src[k] as u32 * cov / 255) + (d[k] as u32 * (255 - a) + 127) / 255) as u8; }
+        };
+        let (y0, y1) = ((y.floor() as i32).max(0), ((y + h).ceil() as i32).min(ch));
+        let (x0, x1) = ((x.floor() as i32).max(0), ((x + w).ceil() as i32).min(cw));
+        if x0 >= x1 || y0 >= y1 { return; }
+        let data = pm.data_mut();
+        let mut keep: Option<[u8; 256]> = None;
+        for py in y0..y1 {
+            let yc = py as f32 + 0.5;
+            let row = &mut data[(py * cw * 4) as usize..((py + 1) * cw * 4) as usize];
+            // from the left until a pixel is wholly in, then the same from the right; between, solid
+            let mut l = x0;
+            while l < x1 {
+                let d = sdf(l as f32 + 0.5, yc);
+                if d <= -0.5 { break; }
+                let cov = ((0.5 - d).clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+                if cov > 0 { blend(&mut row[(l * 4) as usize..(l * 4 + 4) as usize], cov); }
+                l += 1;
+            }
+            let mut rr = x1 - 1;
+            while rr >= l {
+                let d = sdf(rr as f32 + 0.5, yc);
+                if d <= -0.5 { break; }
+                let cov = ((0.5 - d).clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+                if cov > 0 { blend(&mut row[(rr * 4) as usize..(rr * 4 + 4) as usize], cov); }
+                rr -= 1;
+            }
+            if l > rr { continue; }
+            let span = &mut row[(l * 4) as usize..((rr + 1) * 4) as usize];
+            if sa == 255 { for d in span.chunks_exact_mut(4) { d.copy_from_slice(&src); } }
+            else {
+                // (what's under, kept by the colour's see-through part: one table for the box)
+                let lut = keep.get_or_insert_with(|| { let ia = 255 - sa; std::array::from_fn::<u8, 256, _>(|v| ((v as u32 * ia + 127) / 255) as u8) });
+                for d in span.chunks_exact_mut(4) { for k in 0..4 { d[k] = src[k].saturating_add(lut[d[k] as usize]); } }
+            }
+        }
+    }
+
+}
+
+// ── the look's shapes (Settings → Appearance → Style & colours), as core/Theme.qml had them ──
+/// what the style and the settings say of shapes: how much rounder (or less) every corner is
+/// than it's drawn here (the sizes in this program are the shell's at Roundness 10: the style's
+/// factor times your Roundness, less that 10), square corners (Terminal, Concrete, or Roundness
+/// 0), corners cut straight across (Cyberpunk), and wavy lines
+#[derive(Clone, Copy)]
+pub struct Look { pub round: f32, pub square: bool, pub chamfer: bool, pub wavy: bool,
+    /// the style's outlines: how thick on panels, cards and controls (0: none), and whose colour
+    /// ("accent", "accentSoft", "ink", "rule")
+    pub outline: f32, pub outline_role: &'static str,
+    /// its own effect for menus coming and going ("fjord"…; "": the usual way), how long it takes (ms)
+    pub fx: &'static str, pub fx_in: f32, pub fx_out: f32,
+    /// a shadow with a hard edge, this far down and across (Doodle, Concrete; 0: the soft one)
+    pub hard_shadow: f32,
+    /// the panels' finishes (Settings → Effects): their material ("concrete", "paper", "steel",
+    /// "lacquer"; "": a flat fill) and how much of it shows, film grain, the edge light
+    pub material: &'static str, pub mat_strength: f32, pub grain: bool, pub edge_light: bool,
+    /// continuous corners (Appearance → Corner smoothing, theme.cornerSmoothing; 0: round as a circle)
+    pub smooth: f32,
+    /// menus' cards, tiles and buttons as soft, slowly moving bubbles (the Fluid style)
+    pub blobs: bool,
+    /// Liquid glass: menus, cards and tiles get the glass's lit rim and sheen (finish::glass)
+    pub liquid: bool,
+    /// the Christmas style: lights along the bar, snow on panels, snowfall in menus (finish::festive)
+    pub festive: bool,
+    /// game mode stripping the shell down: the style's effects off (it's drawn plain)
+    pub lean: bool }
+
+/// the look now (read again when the settings file changes, looked at four times a second at most)
+/// the style in use, as its file says (themes/styles: name, material, fonts…); read once a second at most
+pub fn style_now() -> serde_json::Value {
+    use std::cell::RefCell;
+    thread_local! { static S: RefCell<(serde_json::Value, Option<std::time::Instant>)> = const { RefCell::new((serde_json::Value::Null, None)) }; }
+    S.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.1.is_none_or(|t| t.elapsed().as_millis() > 1000) {
+            let v = crate::prefs::load();
+            let id = v["theme"]["style"].as_str().unwrap_or("material").to_string();
+            c.0 = crate::helper::shell_dir().map(|d| crate::makepal::styles(&d)).unwrap_or_default().into_iter().find(|s| s["id"].as_str() == Some(id.as_str())).unwrap_or_default();
+            c.1 = Some(std::time::Instant::now());
+        }
+        c.0.clone()
+    })
+}
+/// one value of the style in use
+pub fn style_value(key: &str) -> serde_json::Value { style_now()[key].clone() }
+
+pub fn look() -> Look {
+    use std::cell::Cell;
+    thread_local! {
+        static L: Cell<(Look, Option<std::time::Instant>, Option<std::time::SystemTime>)> = const { Cell::new((Look { round: 0.0, square: false, chamfer: false, wavy: false, outline: 0.0, outline_role: "rule", fx: "", fx_in: 420.0, fx_out: 560.0, hard_shadow: 0.0, material: "", mat_strength: 1.0, grain: false, edge_light: false, smooth: 0.0, blobs: false, liquid: false, festive: false, lean: false }, None, None)) };
+    }
+    L.with(|l| {
+        let (mut look, at, stamp) = l.get();
+        if at.is_some_and(|t| t.elapsed().as_millis() < 250) { return look; }
+        let path = format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default());
+        let t = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        let lean = crate::settings::lean();
+        if at.is_none() || t != stamp || lean != look.lean {
+            let v = crate::prefs::load();
+            let th = &v["theme"];
+            let id = th["style"].as_str().unwrap_or("material");
+            let style = crate::helper::shell_dir().map(|d| crate::makepal::styles(&d)).unwrap_or_default().into_iter().find(|s| s["id"].as_str() == Some(id)).unwrap_or_default();
+            let setting = th["radius"].as_f64().unwrap_or(12.0) as f32;
+            let square = style["square"].as_bool() == Some(true) || setting <= 0.0;
+            let name = |t: &str, list: &[&'static str]| -> &'static str { list.iter().find(|x| **x == t).copied().unwrap_or("") };
+            let fx = style["fx"].as_str().unwrap_or(if style["glitch"].as_bool() == Some(true) { "cyber" } else { "" });
+            look = Look { round: setting * style["radiusScale"].as_f64().unwrap_or(1.0) as f32 - 10.0, square, chamfer: style["chamfer"].as_bool() == Some(true), wavy: th["wavyLines"].as_bool() == Some(true),
+                outline: style["outline"][0].as_f64().unwrap_or(0.0) as f32, outline_role: { let r = name(style["outlineRole"].as_str().unwrap_or("rule"), &["accent", "accentSoft", "ink", "text", "rule"]); if r.is_empty() { "rule" } else { r } },
+                fx: name(fx, &["liquid", "terminal", "paper", "fjord", "doodle", "cyber", "concrete", "industrial", "luxe"]),
+                fx_in: style["fxIn"].as_f64().unwrap_or(420.0) as f32, fx_out: style["fxOut"].as_f64().unwrap_or(560.0) as f32,
+                hard_shadow: style["hardShadow"].as_f64().unwrap_or(0.0) as f32,
+                material: {
+                    // (the one picked, else the style's own; none for the see-through Liquid glass)
+                    let picked = th["material"].as_str().unwrap_or("");
+                    let m = if picked == "none" || style["liquid"].as_bool() == Some(true) { "" } else if !picked.is_empty() { picked } else { style["material"].as_str().unwrap_or("") };
+                    name(m, &["concrete", "paper", "steel", "lacquer"])
+                },
+                mat_strength: th["materialStrength"].as_f64().unwrap_or(1.0).clamp(0.0, 1.5) as f32,
+                grain: th["effects"]["grain"].as_bool() == Some(true),
+                edge_light: th["effects"]["edge"].as_bool() == Some(true),
+                // (the shell's Theme.cornerSmooth: off with square corners or continuous corners off)
+                blobs: style["blobs"].as_bool() == Some(true),
+                liquid: style["liquid"].as_bool() == Some(true),
+                festive: style["festive"].as_bool() == Some(true),
+                smooth: if square || th["continuousCorners"].as_bool() == Some(false) { 0.0 } else { th["cornerSmoothing"].as_f64().unwrap_or(0.6).clamp(0.0, 1.0) as f32 }, lean };
+            if lean { look.fx = ""; look.blobs = false; look.liquid = false; look.festive = false; look.hard_shadow = 0.0; }
+        }
+        l.set((look, Some(std::time::Instant::now()), t));
+        look
+    })
+}
+
+/// a box's corner as it's drawn (`r` its base, Roundness and the style applied): for what has to
+/// match a drawn shape, a menu's blur behind it
+pub fn corner_now(r: f32, w: f32, h: f32) -> f32 { corner(r.max(0.0).min(w / 2.0).min(h / 2.0), w, h, &look()) }
+
+/// the shell's Theme.radius: Roundness as the style takes it (0 when square)
+pub fn radius() -> f32 { let l = look(); if l.square { 0.0 } else { (l.round + 10.0).max(0.0) } }
+/// the shell's Theme.corner: a box `h` tall's corner, Roundness and a little, at most half of it
+pub fn theme_corner(h: f32, extra: f32) -> f32 { if look().square { 0.0 } else { (h / 2.0).min(radius() + extra).max(0.0) } }
+/// the shell's Theme.inset: room inside a shape with corners of radius `r`, at least `base`, more
+/// once they're round enough to cut into what sits near them (text and controls stay clear of the curve)
+pub fn inset(r: f32, base: f32) -> f32 { base.max((r * 0.3 + base * 0.4).round()) }
+
+thread_local! { static CAP: std::cell::Cell<f32> = const { std::cell::Cell::new(f32::MAX) }; }
+/// what's drawn in `f` keeps its corners to at most `cap` pixels: a big box the shell rounded as a
+/// smaller one (Theme.corner(56) on a tall panel), so turned-up Roundness doesn't make it a blob
+pub fn capped<R>(cap: f32, f: impl FnOnce() -> R) -> R {
+    let was = CAP.with(|c| c.replace(cap));
+    let out = f();
+    CAP.with(|c| c.set(was));
+    out
+}
+/// a corner as the look has it: `r` as drawn here, of a box `w` × `h` (pixels, `s` the scale).
+/// A pill's end (r half its height) stays one; square goes square
+fn corner(r: f32, w: f32, h: f32, l: &Look) -> f32 {
+    if l.square { return 0.0; }
+    let cap = CAP.with(|c| c.get());
+    let half = (w.min(h) / 2.0).min(cap);
+    // (small fixed corners, a mark's, a handle's, stay as they are: the shell's Theme.rnd; the
+    // rest are Roundness and a little, the shell's Theme.corner)
+    if r < 6.0 || r >= half - 0.75 { return r.min(half); }
+    (r + l.round).clamp(2.0, half)
+}
+
+/// how far from a box's edge a point is (under 0: inside), its corners round (r) or cut straight
+/// across (chamfer: `r` is then how big the cut is)
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn box_sdf(px: f32, py: f32, mx: f32, my: f32, hx: f32, hy: f32, r: f32, chamfer: bool, (e, n): (f32, f32)) -> f32 {
+    if chamfer {
+        // (the Cyberpunk style cuts one corner, the bottom right, as the shell's SmoothRect did; the
+        // others square. It cut all four)
+        let (dx, dy) = (px - mx, py - my);
+        let boxd = (dx.abs() - hx).max(dy.abs() - hy);
+        if dx > 0.0 && dy > 0.0 { return boxd.max((dx + dy - (hx + hy - r)) * std::f32::consts::FRAC_1_SQRT_2); }
+        return boxd;
+    }
+    // continuous corners (the shell's ui/SmoothRect): a superellipse that reaches further along
+    // each side and crosses the circle of radius r at 45°, so it reads as just as round
+    if n > 2.05 {
+        let (qx, qy) = ((px - mx).abs() - (hx - e), (py - my).abs() - (hy - e));
+        let (ox, oy) = ((qx.max(0.0) / e), (qy.max(0.0) / e));
+        let lp = (ox.powf(n) + oy.powf(n)).powf(1.0 / n) * e;
+        return lp + qx.max(qy).min(0.0) - e;
+    }
+    let (qx, qy) = ((px - mx).abs() - (hx - r), (py - my).abs() - (hy - r));
+    let (ox, oy) = (qx.max(0.0), qy.max(0.0));
+    (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r
+}
+
+/// a corner of radius `r` (px) as a continuous one: how far it reaches along each side (never past
+/// the middle, `half`: a capsule stays one) and its superellipse's exponent (2: a circle)
+/// the menus' bubbles move (the style has them, animations on): menus are drawn again 20 times a
+/// second for them, and fade nothing over that
+pub fn blobs_on() -> bool { (look().blobs || look().chamfer || crate::finish::snow_on() || crate::finish::lava_on()) && animations_on() }
+
+/// a box here is drawn as the Fluid style's bubble: cards, tiles and buttons on a menu's page, not
+/// its own box (at the canvas's edge), nor lines, tracks and dots (under 70 px across). A card's
+/// edge and its inside (a px in) count the same, so both are bubbles or neither is
+fn bubbles_here(pm: &PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32) -> bool {
+    if !BUBBLY.with(|b| b.get()) || r <= 2.0 { return false; }
+    // (only on the menu's own canvas: a picture made on the side, a preview's little stage, is drawn plain)
+    if BLOB_CANVAS.with(|c| c.get()).is_some_and(|c| c != (pm.width(), pm.height())) { return false; }
+    // (sized and placed as the edge would be: an inside a px or two in is measured out to it)
+    let (ex, ey, ew, eh) = (x.floor() - 1.0, y.floor() - 1.0, w + 2.0, h + 2.0);
+    let (cw, ch) = (pm.width() as f32, pm.height() as f32);
+    // (long and low counts too, up to 40 times as wide as it's tall: at 12 a Settings row with one
+    // line of help was flat and its neighbour with two lines a bubble)
+    ew >= 72.0 && eh >= 56.0 && ew.max(eh) < 40.0 * ew.min(eh) && ex > 3.0 && ey > 3.0 && ex + ew < cw - 3.0 && ey + eh < ch - 3.0
+}
+
+thread_local! { static IN_MENU: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+thread_local! { static BUBBLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; static GLASSY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+/// while it's held, boxes drawn are bubbles (the Fluid style's cards, tiles and buttons: Painter::pill)
+pub struct Bubbly(bool, bool, bool);
+impl Drop for Bubbly { fn drop(&mut self) { BUBBLY.with(|b| b.set(self.0)); GLASSY.with(|b| b.set(self.1)); IN_MENU.with(|b| b.set(self.2)); BLOB_SCROLLS.with(|b| b.set(false)); BLOB_CANVAS.with(|c| c.set(None)); LAST_BLOB.with(|l| l.set(None)); } }
+/// the Fluid style's bubbles on for what's drawn until the returned value goes (a menu's page)
+/// the same, with the accent for the blobs' inner light
+pub fn bubbly_for(accent: Color) -> Bubbly { BLOB_ACCENT.with(|c| c.set(accent)); LAST_BLOB.with(|l| l.set(None)); bubbly() }
+pub fn bubbly() -> Bubbly { let lk = look(); let was = BUBBLY.with(|b| b.replace(lk.blobs)); let wg = GLASSY.with(|b| b.replace(lk.liquid)); let wm = IN_MENU.with(|b| b.replace(true)); Bubbly(was, wg, wm) }
+/// a menu is being drawn now (its moving effects run: Cyberpunk's scanlines crawl, its scan bar sweeps)
+pub fn in_menu() -> bool { IN_MENU.with(|b| b.get()) }
+
+thread_local! {
+    /// the last blob drawn: its box, seed and corners (an outline and its inside a px in are one shape)
+    static LAST_BLOB: std::cell::Cell<Option<([f32; 4], f32, [f32; 4], Jig)>> = const { std::cell::Cell::new(None) };
+    /// the page scrolls: blobs keep their shape as they go up and down (it goes by their column and
+    /// size, not their row)
+    static BLOB_SCROLLS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// the menu's own canvas (px): blobs are drawn on it alone
+    static BLOB_CANVAS: std::cell::Cell<Option<(u32, u32)>> = const { std::cell::Cell::new(None) };
+    /// the accent, for the wave of light inside a big blob
+    static BLOB_ACCENT: std::cell::Cell<Color> = const { std::cell::Cell::new(Color::WHITE) };
+}
+/// the menu's own canvas is this size (see BLOB_CANVAS); until the Bubbly guard goes
+pub fn blob_canvas(w: u32, h: u32) { BLOB_CANVAS.with(|c| c.set(Some((w, h)))); }
+
+/// while it's held, boxes are drawn plain: no blobs, no glass (a miniature: a little screen with
+/// its bar and a window on a card, monitors to arrange. As blobs they came out a doodled mess)
+pub struct Plain(bool, bool);
+impl Drop for Plain { fn drop(&mut self) { BUBBLY.with(|b| b.set(self.0)); GLASSY.with(|b| b.set(self.1)); } }
+pub fn plain() -> Plain { Plain(BUBBLY.with(|b| b.replace(false)), GLASSY.with(|b| b.replace(false))) }
+
+/// the page drawn now scrolls (see BLOB_SCROLLS); until the Bubbly guard goes
+pub fn blobs_scroll() { BLOB_SCROLLS.with(|b| b.set(true)); }
+
+/// a colour lighter (k > 0) or darker (k < 0), as solid as it was
+fn shade(c: Color, k: f32) -> Color {
+    let f = |v: f32| if k >= 0.0 { v + (1.0 - v) * k } else { v * (1.0 + k) };
+    Color::from_rgba(f(c.red()), f(c.green()), f(c.blue()), c.alpha()).unwrap_or(c)
+}
+
+/// a blob's outline in the box (px): a pebble. Each corner its own roundness (`radii`: top left,
+/// top right, bottom right, bottom left), the sides swelling and dipping a little along the way,
+/// all of it inside the box; slowly moving (`t`, seconds)
+#[allow(clippy::too_many_arguments)]
+fn blob_path(x: f32, y: f32, w: f32, h: f32, radii: [f32; 4], seed: f32, t: f32, jig: &Jig) -> Option<tiny_skia::Path> {
+    let tau = std::f32::consts::TAU;
+    // (the pointer's push: where it is, from the box's middle)
+    let (mx, my) = (x + w / 2.0, y + h / 2.0);
+    let ph = |k: f32| (seed * k).sin().abs() * 43.7 % tau;
+    let amp = (w.min(h) * 0.04).clamp(1.0, 4.0);
+    // (the box a swell bigger: the outline runs that much inside it to that much outside, so what's
+    // in the card keeps its room and neighbours a gap apart never meet)
+    let (x, y, w, h) = (x - amp, y - amp, w + 2.0 * amp, h + 2.0 * amp);
+    let [r0, r1, r2, r3] = radii;
+    // (the outline walked: each stretch's points with their outward direction)
+    let mut pts: Vec<(f32, f32, f32, f32, f32)> = Vec::with_capacity(256);
+    let mut len = 0.0f32;
+    let edge = |pts: &mut Vec<(f32, f32, f32, f32, f32)>, len: &mut f32, a: (f32, f32), b: (f32, f32), n: (f32, f32)| {
+        let l = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
+        let steps = (l / 3.0).ceil().max(1.0) as usize;
+        for i in 0..steps { let f = i as f32 / steps as f32; pts.push((a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f, n.0, n.1, *len + l * f)); }
+        *len += l;
+    };
+    let arc = |pts: &mut Vec<(f32, f32, f32, f32, f32)>, len: &mut f32, c: (f32, f32), r: f32, a0: f32| {
+        let l = r * std::f32::consts::FRAC_PI_2;
+        let steps = (l / 2.5).ceil().max(4.0) as usize;
+        for i in 0..steps { let f = i as f32 / steps as f32; let a = a0 + f * std::f32::consts::FRAC_PI_2; pts.push((c.0 + a.cos() * r, c.1 + a.sin() * r, a.cos(), a.sin(), *len + l * f)); }
+        *len += l;
+    };
+    let hp = std::f32::consts::FRAC_PI_2;
+    edge(&mut pts, &mut len, (x + r0, y), (x + w - r1, y), (0.0, -1.0));
+    arc(&mut pts, &mut len, (x + w - r1, y + r1), r1, -hp);
+    edge(&mut pts, &mut len, (x + w, y + r1), (x + w, y + h - r2), (1.0, 0.0));
+    arc(&mut pts, &mut len, (x + w - r2, y + h - r2), r2, 0.0);
+    edge(&mut pts, &mut len, (x + w - r2, y + h), (x + r3, y + h), (0.0, 1.0));
+    arc(&mut pts, &mut len, (x + r3, y + h - r3), r3, hp);
+    edge(&mut pts, &mut len, (x, y + h - r3), (x, y + r0), (-1.0, 0.0));
+    arc(&mut pts, &mut len, (x + r0, y + r0), r0, 2.0 * hp);
+    if len <= 0.0 { return None; }
+    let mut pb = tiny_skia::PathBuilder::new();
+    for (i, (px, py, nx, ny, at)) in pts.iter().enumerate() {
+        let th = at / len * tau;
+        let k = 0.55 * (2.0 * th + ph(1.3) + t * 0.5).sin() + 0.3 * (3.0 * th + ph(2.7) - t * 0.37).sin() + 0.15 * (4.0 * th + ph(4.1) + t * 0.6).sin();
+        // (inward only, twice the swell at most: never past the box)
+        let off = amp * (k - 1.0) + jig.push(px - mx, py - my, *nx, *ny, th, w, h, amp);
+        let (qx, qy) = (px + nx * off, py + ny * off);
+        if i == 0 { pb.move_to(qx, qy); } else { pb.line_to(qx, qy); }
+    }
+    pb.close();
+    pb.finish()
+}
+
+/// a blob filling the box (px), base corner `r`: the Fluid style's cards, tiles and buttons. A
+/// solid colour is a glossy pebble (a soft shadow under it, lighter at the top, a rim of light, a
+/// wave of the accent inside a big one); a see-through one (the pointer's light over a tile) only
+/// its shape; `cut`: what's under it made see-through instead
+pub fn blob(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color) { blob_draw(pm, x, y, w, h, r, col, false) }
+
+#[allow(clippy::too_many_arguments)]
+fn blob_draw(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color, cut: bool) {
+    if !(w > 4.0 && h > 4.0) { return; }
+    let (hx, hy) = (w / 2.0, h / 2.0);
+    let t = if animations_on() { clock_s() } else { 0.0 };
+    // (the inside of the blob just drawn, a px or so in: the same shape, that much smaller)
+    let last = LAST_BLOB.with(|l| l.get()).and_then(|(b, sd, rr, jg)| {
+        let (dl, dt, dr, db) = (x - b[0], y - b[1], b[0] + b[2] - (x + w), b[1] + b[3] - (y + h));
+        let d = dl.max(0.0);
+        ([dl, dt, dr, db].iter().all(|v| *v > -0.05 && *v <= 3.05) && (dl - dt).abs() < 0.6 && (dl - dr).abs() < 0.6 && (dl - db).abs() < 0.6).then(|| (sd, rr.map(|v| (v - d).max(1.0)), d > 0.05, jg))
+    });
+    let (seed, radii, inner, jig) = match last {
+        Some(v) => v,
+        None => {
+            let (mx, my) = (x + hx, y + hy);
+            let seed = if BLOB_SCROLLS.with(|b| b.get()) { (mx / 16.0).floor() * 12.9898 + (w / 8.0).round() * 4.1414 + (h / 8.0).round() * 7.233 }
+                else { (mx / 16.0).floor() * 12.9898 + (my / 16.0).floor() * 78.233 };
+            let unit = |k: f32| ((seed * k).sin() * 43758.547).fract().abs();
+            let lim = hx.min(hy) * 0.98;
+            // (the top left the least round: titles and their icons sit there)
+            let f = [0.74 + 0.24 * unit(1.7), 0.88 + 0.34 * unit(2.9), 0.85 + 0.37 * unit(4.3), 0.88 + 0.34 * unit(5.9)];
+            let radii: [f32; 4] = std::array::from_fn(|i| (r * (f[i] + 0.06 * (t * (0.31 + 0.07 * i as f32) + unit(7.1 + i as f32) * 6.283).sin())).min(lim).max(2.0));
+            let jig = jiggle_for(pm.width(), pm.height(), x, y, w, h);
+            LAST_BLOB.with(|l| l.set(Some(([x, y, w, h], seed, radii, jig))));
+            (seed, radii, false, jig)
+        }
+    };
+    // Its coverage worked out once by the path filler (a mask its own size), then laid by hand:
+    // gradients, the rim and the shadow through tiny-skia's pipeline cost half a ms a blob
+    let amp = (w.min(h) * 0.04).clamp(1.0, 4.0);
+    let glossy = !cut && col.alpha() >= 0.9;
+    let d = (w.min(h) * 0.035).clamp(1.5, 4.0);
+    let (d1, d2) = ((d.round() as i32).max(1), ((d * 2.2).round() as i32).max(2));
+    let sh = if glossy && !inner { d2 + 1 } else { 0 };
+    let (cw, ch) = (pm.width() as i32, pm.height() as i32);
+    // (room for a jiggle out past the box)
+    let reach = amp + jig.out(amp);
+    let (ox, oy) = ((x - reach).floor() as i32 - 1, (y - reach).floor() as i32 - 1);
+    let (bw, bh) = (((x + w + reach).ceil() as i32 + 1 - ox).max(1), ((y + h + reach).ceil() as i32 + 1 - oy).max(1));
+    if bw > 8192 || bh > 8192 { return; }
+    let cover = |inset: f32| -> Option<tiny_skia::Mask> {
+        let path = blob_path(x - ox as f32 + inset, y - oy as f32 + inset, w - 2.0 * inset, h - 2.0 * inset, radii.map(|v| (v - inset).max(1.0)), seed, t, &jig)?;
+        let mut m = tiny_skia::Mask::new(bw as u32, bh as u32)?;
+        m.fill_path(&path, tiny_skia::FillRule::Winding, true, tiny_skia::Transform::identity());
+        Some(m)
+    };
+    let Some(outer) = cover(0.0) else { return };
+    let o = outer.data();
+    let data = pm.data_mut();
+    let (x_lo, x_hi) = ((-ox).max(0), (cw - ox).min(bw));
+    if x_lo >= x_hi { return; }
+    let bytes = |c: Color| [(c.red() * 255.0) as i32, (c.green() * 255.0) as i32, (c.blue() * 255.0) as i32];
+    if !glossy {
+        // (a hole, or a see-through colour over what's there)
+        let rgb = bytes(col);
+        let ca = (col.alpha() * 256.0) as i32;
+        for ly in 0..bh {
+            let cy = oy + ly;
+            if cy < 0 || cy >= ch { continue; }
+            let line = (cy * cw + ox) as usize * 4;
+            for lx in x_lo..x_hi {
+                let co = o[(ly * bw + lx) as usize] as i32;
+                if co == 0 { continue; }
+                let px = &mut data[line + lx as usize * 4..line + lx as usize * 4 + 4];
+                if cut { for v in px.iter_mut() { *v = (*v as i32 * (255 - co) / 255) as u8; } continue; }
+                let a = co * ca >> 8;
+                for c in 0..3 { px[c] = ((rgb[c] * a + px[c] as i32 * (255 - a)) / 255) as u8; }
+                px[3] = (a + px[3] as i32 * (255 - a) / 255).min(255) as u8;
+            }
+        }
+        return;
+    }
+    // its shadow, soft, a little under it (not where the blob itself will be)
+    if sh > 0 {
+        for ly in 0..bh + sh {
+            let cy = oy + ly;
+            if cy < 0 || cy >= ch { continue; }
+            let line = (cy * cw + ox) as usize * 4;
+            for lx in x_lo..x_hi {
+                if ly < bh && o[(ly * bw + lx) as usize] == 255 { continue; }
+                let at = |dy: i32| if ly - dy >= 0 && ly - dy < bh { o[((ly - dy) * bw + lx) as usize] as i32 } else { 0 };
+                let a = (at(d1) * 41 + at(d2) * 26) >> 8;
+                if a == 0 { continue; }
+                let px = &mut data[line + lx as usize * 4..line + lx as usize * 4 + 4];
+                for v in px[..3].iter_mut() { *v = (*v as i32 * (255 - a) / 255) as u8; }
+                px[3] = (px[3] as i32 + (255 - px[3] as i32) * a / 255) as u8;
+            }
+        }
+    }
+    // the pebble: lighter at the top and darker below, a rim of light bright along the top and gone
+    // by the bottom, and inside a big one a wave of the accent from its top right
+    let Some(inner_m) = cover(1.3) else { return };
+    let im = inner_m.data();
+    let (top, bot) = (bytes(shade(col, 0.085)), bytes(shade(col, -0.11)));
+    let ca = (col.alpha() * 256.0) as i32;
+    let wave = w >= 250.0 && h >= 110.0;
+    let acc = bytes(BLOB_ACCENT.with(|c| c.get()));
+    // (the wave's light: strongest at the top right corner, gone towards the middle)
+    let (gdx, gdy) = (-0.45 * w, 0.7 * h);
+    let glen = gdx * gdx + gdy * gdy;
+    for ly in 0..bh {
+        let cy = oy + ly;
+        if cy < 0 || cy >= ch { continue; }
+        let fy = ((cy as f32 + 0.5 - y) / h).clamp(0.0, 1.0);
+        let body: [i32; 3] = std::array::from_fn(|c| top[c] + ((bot[c] - top[c]) as f32 * fy) as i32);
+        let rk = if fy < 0.55 { 0.30 - 0.22 * fy / 0.55 } else { 0.08 - 0.06 * (fy - 0.55) / 0.45 };
+        let rim: [i32; 3] = std::array::from_fn(|c| body[c] + ((255 - body[c]) as f32 * rk) as i32);
+        // (where the wave's edge crosses this row: an S from the top edge to the right side)
+        let wx = if wave {
+            // (as far down as 72 % of it, or about its width on a tall one: a sidebar isn't cut in two)
+            let u = (cy as f32 + 0.5 - y).max(0.0) / ((0.72 * h).min(0.95 * w) * (1.0 + 0.03 * (t * 0.21 + seed).sin()));
+            if u >= 1.0 { f32::MAX } else { x + w * (0.42 + 0.58 * (0.3 * u + 0.7 * u * u * (3.0 - 2.0 * u)) + 0.012 * (t * 0.27 + seed + u * 3.0).sin()) }
+        } else { f32::MAX };
+        let line = (cy * cw + ox) as usize * 4;
+        let (orow, irow) = (&o[(ly * bw) as usize..((ly + 1) * bw) as usize], &im[(ly * bw) as usize..((ly + 1) * bw) as usize]);
+        for lx in x_lo..x_hi {
+            let co = orow[lx as usize] as i32;
+            if co == 0 { continue; }
+            let ci = irow[lx as usize] as i32;
+            let mut c = if ci >= co { body } else { let k = ci * 256 / co; std::array::from_fn(|n| rim[n] + ((body[n] - rim[n]) * k >> 8)) };
+            let fx = (ox + lx) as f32 + 0.5;
+            if fx > wx - 0.5 && ci > 0 {
+                let tt = (((fx - (x + w)) * gdx + (cy as f32 + 0.5 - y) * gdy) / glen).clamp(0.0, 1.0);
+                let aw = ((0.34 - 0.31 * tt) * (fx - wx + 0.5).min(1.0) * ci as f32) as i32;
+                for n in 0..3 { c[n] += (acc[n] - c[n]) * aw / 255; }
+            }
+            let a = co * ca >> 8;
+            let px = &mut data[line + lx as usize * 4..line + lx as usize * 4 + 4];
+            if a >= 254 { px[0] = c[0] as u8; px[1] = c[1] as u8; px[2] = c[2] as u8; px[3] = 255; }
+            else {
+                for n in 0..3 { px[n] = ((c[n] * a + px[n] as i32 * (255 - a)) / 255) as u8; }
+                px[3] = (a + px[3] as i32 * (255 - a) / 255).min(255) as u8;
+            }
+        }
+    }
+}
+
+/// a menu's picture changes every frame for its look's own reasons (bubbles, lava, glass on the
+/// move): a change isn't faded in, it would trail behind
+pub fn no_fade() -> bool { blobs_on() || crate::finish::glass_moving() }
+/// seconds since the shell started: the bubbles' clock (the same in every menu)
+pub fn clock_s() -> f32 { static T: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new(); T.get_or_init(std::time::Instant::now).elapsed().as_secs_f32() }
+
+pub fn smooth_corner(r: f32, half: f32, sm: f32) -> (f32, f32) {
+    if sm <= 0.01 || r < 4.0 { return (r, 2.0); }
+    let e = half.min(r * (1.0 + 0.85 * sm));
+    if e <= r + 0.01 { return (r, 2.0); }
+    (e, -std::f32::consts::LN_2 / (1.0 - 0.292893 * r / e).ln())
+}
+
+/// a thin line across, waving when wavy lines are on (a divider)
+pub fn divider(pm: &mut PixmapMut, x: f32, y: f32, w: f32, s: f32, col: Color) {
+    if !look().wavy || w < 24.0 * s { Painter::pill(pm, x, y, w, s.max(1.0), 0.0, col); return; }
+    let (amp, wl) = (1.5 * s, 18.0 * s);
+    let mut pb = tiny_skia::PathBuilder::new();
+    let mut xx = 0.0f32;
+    while xx <= w {
+        let yy = y + (xx / wl * std::f32::consts::TAU).sin() * amp;
+        if xx == 0.0 { pb.move_to(x, yy); } else { pb.line_to(x + xx, yy); }
+        xx += 2.0;
+    }
+    if let Some(path) = pb.finish() {
+        let mut paint = tiny_skia::Paint::default();
+        paint.set_color(col);
+        paint.anti_alias = true;
+        pm.stroke_path(&path, &paint, &tiny_skia::Stroke { width: 1.5 * s, line_cap: tiny_skia::LineCap::Round, ..Default::default() }, tiny_skia::Transform::identity(), None);
+    }
+}
+
+/// a frame you drag (a screenshot's area): its outline, waving when wavy lines are on
+pub fn frame_line(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, thick: f32, s: f32, col: Color) {
+    if !look().wavy || w < 40.0 * s || h < 40.0 * s {
+        for (a, b, c, d) in [(x - thick / 2.0, y - thick / 2.0, w + thick, thick), (x - thick / 2.0, y + h - thick / 2.0, w + thick, thick), (x - thick / 2.0, y - thick / 2.0, thick, h + thick), (x + w - thick / 2.0, y - thick / 2.0, thick, h + thick)] {
+            Painter::pill(pm, a, b, c, d, 0.0, col);
+        }
+        return;
+    }
+    let (amp, wl) = (2.2 * s, 22.0 * s);
+    let mut pb = tiny_skia::PathBuilder::new();
+    // (whole waves along each side, so they meet at the corners)
+    let side = |pb: &mut tiny_skia::PathBuilder, x0: f32, y0: f32, dx: f32, dy: f32, len: f32, first: bool| {
+        let waves = (len / wl).round().max(1.0);
+        let n = (len / 3.0).ceil().max(2.0) as usize;
+        for i in 0..=n {
+            let t = i as f32 / n as f32;
+            let off = (t * waves * std::f32::consts::TAU).sin() * amp;
+            let (px, py) = (x0 + dx * len * t - dy * off, y0 + dy * len * t + dx * off);
+            if first && i == 0 { pb.move_to(px, py); } else { pb.line_to(px, py); }
+        }
+    };
+    side(&mut pb, x, y, 1.0, 0.0, w, true);
+    side(&mut pb, x + w, y, 0.0, 1.0, h, false);
+    side(&mut pb, x + w, y + h, -1.0, 0.0, w, false);
+    side(&mut pb, x, y + h, 0.0, -1.0, h, false);
+    pb.close();
+    if let Some(path) = pb.finish() {
+        let mut paint = tiny_skia::Paint::default();
+        paint.set_color(col);
+        paint.anti_alias = true;
+        pm.stroke_path(&path, &paint, &tiny_skia::Stroke { width: thick, line_join: tiny_skia::LineJoin::Round, ..Default::default() }, tiny_skia::Transform::identity(), None);
+    }
+}
+
+/// what's above and below a list that scrolls, kept while the list is drawn and put back after:
+/// a row half out of its list never shows over what's around it (a clip, for everything drawn)
+pub struct Outside { y0: usize, y1: usize, top: Vec<u8>, bottom: Vec<u8> }
+
+impl Outside {
+    /// the canvas's rows above `y0` and from `y1` down (pixels), as they are now
+    pub fn keep(pm: &PixmapMut, y0: f32, y1: f32) -> Outside {
+        let (w, h) = (pm.width() as usize, pm.height() as usize);
+        let (y0, y1) = ((y0.round().max(0.0) as usize).min(h), (y1.round().max(0.0) as usize).min(h));
+        let d = pm.as_ref();
+        let d = d.data();
+        Outside { y0, y1, top: d[..y0 * w * 4].to_vec(), bottom: d[y1 * w * 4..].to_vec() }
+    }
+    /// put back (only between `x0` and `x1`: what else was drawn beside the list since stays)
+    pub fn back(&self, pm: &mut PixmapMut, x0: f32, x1: f32) {
+        let (w, h) = (pm.width() as usize, pm.height() as usize);
+        let (a, b) = ((x0.floor().max(0.0) as usize).min(w), (x1.ceil().max(0.0) as usize).min(w));
+        if a >= b { return; }
+        let d = pm.data_mut();
+        for y in (0..self.y0).chain(self.y1..h) {
+            let src = if y < self.y0 { &self.top[y * w * 4..] } else { &self.bottom[(y - self.y1) * w * 4..] };
+            d[(y * w + a) * 4..(y * w + b) * 4].copy_from_slice(&src[a * 4..b * 4]);
+        }
+    }
+}
+
+// ── motion, as the shell had it (core/Theme.qml): every curve and length from here ──
+/// coming in: fast out with a long settle
+pub const ENTER: [f32; 4] = [0.05, 0.7, 0.1, 1.0];
+/// going: it gathers, then goes
+pub const EXIT: [f32; 4] = [0.3, 0.0, 0.8, 0.15];
+/// a move between two resting places
+pub const STANDARD: [f32; 4] = [0.2, 0.0, 0.0, 1.0];
+/// a move that goes a touch past and settles
+pub const SPRING: [f32; 4] = [0.22, 1.0, 0.36, 1.1];
+
+/// a quick start easing to rest (Qt's OutCubic)
+pub const OUT_CUBIC: [f32; 4] = [0.215, 0.61, 0.355, 1.0];
+
+/// a cubic Bézier easing curve (x1, y1, x2, y2, as CSS and Qt have them) at `x` (0..1)
+pub fn curve(c: [f32; 4], x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    let at = |a: f32, b: f32, t: f32| { let u = 1.0 - t; 3.0 * u * u * t * a + 3.0 * u * t * t * b + t * t * t };
+    // (x rises with t: halved until it's found)
+    let (mut lo, mut hi) = (0.0f32, 1.0f32);
+    for _ in 0..24 { let mid = (lo + hi) / 2.0; if at(c[0], c[2], mid) < x { lo = mid } else { hi = mid } }
+    at(c[1], c[3], (lo + hi) / 2.0)
+}
+
+/// a value on its way from one place to another over a set time, along a curve; sent somewhere
+/// else on the way, it goes on from where it is
+#[derive(Clone, Copy, Debug)]
+pub struct Tween { from: f32, to: f32, at: std::time::Instant, secs: f32, curve: [f32; 4] }
+impl Tween {
+    pub fn at(v: f32) -> Tween { Tween { from: v, to: v, at: std::time::Instant::now(), secs: 0.0, curve: STANDARD } }
+    pub fn goal(&self) -> f32 { self.to }
+    /// where it set off from
+    pub fn start(&self) -> f32 { self.from }
+    pub fn now(&self) -> f32 {
+        if self.secs <= 0.0 { return self.to; }
+        let t = self.at.elapsed().as_secs_f32() / self.secs;
+        if t >= 1.0 { self.to } else { self.from + (self.to - self.from) * curve(self.curve, t) }
+    }
+    pub fn moving(&self) -> bool { self.secs > 0.0 && self.at.elapsed().as_secs_f32() < self.secs && self.from != self.to }
+    /// sent to `to` over `secs` (0: at once) along `curve`; nothing if it's going there already
+    pub fn go(&mut self, to: f32, secs: f32, curve: [f32; 4]) {
+        if to == self.to { return; }
+        *self = Tween { from: self.now(), to, at: std::time::Instant::now(), secs, curve };
+    }
+}
+
+/// Easing.OutBack as a curve (it goes a little past and comes back), and a bouncier one
+pub const OUT_BACK: [f32; 4] = [0.34, 1.56, 0.64, 1.0];
+pub const OUT_BACK_BIG: [f32; 4] = [0.34, 2.2, 0.64, 1.0];
+
+/// Theme.ms: a length at the animation speed set (0: animations off, at once), in seconds
+pub fn ms(x: f32) -> f32 { let k = anim_speed(); if k > 0.0 { x / k / 1000.0 } else { 0.0 } }
+
+/// Things that move by themselves, as the shell's `Behavior on …` did: every value that animates
+/// (a switch's knob, a hover's tint, a row rising in) is asked for by name each time it's drawn,
+/// with where it should be; it goes there over its time. `moving` says another frame is wanted.
+#[derive(Default)]
+pub struct Motion { vals: std::collections::HashMap<u64, (Tween, std::time::Instant)>, pub moving: bool,
+    /// everything where it's going at once, for this drawing (a menu's picture for its opening:
+    /// the menu itself is what moves then)
+    pub instant: bool }
+
+/// a name for a moving value: what it is and which one
+pub fn mid(kind: &str, i: usize) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in kind.bytes() { h = (h ^ b as u64).wrapping_mul(0x100000001b3); }
+    (h ^ (i as u64).wrapping_mul(0x9E3779B97F4A7C15)).wrapping_mul(0x100000001b3)
+}
+
+impl Motion {
+    /// before a drawing: nothing known to be moving yet
+    pub fn begin(&mut self) { self.moving = false; }
+    /// the value `id` on its way to `goal` (`ms` long at speed 1); one not seen before is there already
+    pub fn to(&mut self, id: u64, goal: f32, ms_: f32, curve: [f32; 4]) -> f32 {
+        if self.instant { self.set(id, goal); return goal; }
+        let e = self.vals.entry(id).or_insert_with(|| (Tween::at(goal), std::time::Instant::now()));
+        e.0.go(goal, ms(ms_), curve);
+        if e.0.moving() { self.moving = true; }
+        e.0.now()
+    }
+    /// the same for something arriving: new, it starts at `from` after `delay` ms and goes to `goal`
+    pub fn arrive(&mut self, id: u64, from: f32, goal: f32, delay: f32, ms_: f32, curve: [f32; 4]) -> f32 {
+        if self.instant { self.set(id, goal); return goal; }
+        let now = std::time::Instant::now();
+        let e = self.vals.entry(id).or_insert_with(|| (Tween::at(from), now + std::time::Duration::from_secs_f32(ms(delay))));
+        if now < e.1 { self.moving = true; return e.0.now(); }
+        e.0.go(goal, ms(ms_), curve);
+        if e.0.moving() { self.moving = true; }
+        e.0.now()
+    }
+    /// put where it is at once (no way there)
+    pub fn set(&mut self, id: u64, v: f32) { self.vals.insert(id, (Tween::at(v), std::time::Instant::now())); }
+    /// forgotten: what's drawn next arrives anew (another page)
+    pub fn clear(&mut self) { self.vals.clear(); }
+    pub fn forget(&mut self, id: u64) { self.vals.remove(&id); }
+}
+
+/// one colour on its way to another (a ColorAnimation): `k` from 0 (a) to 1 (b)
+pub fn lerp(a: Color, b: Color, k: f32) -> Color {
+    let k = k.clamp(0.0, 1.0);
+    Color::from_rgba(a.red() + (b.red() - a.red()) * k, a.green() + (b.green() - a.green()) * k, a.blue() + (b.blue() - a.blue()) * k, a.alpha() + (b.alpha() - a.alpha()) * k).unwrap_or(b)
+}
+
+/// How an animation frame is drawn. A menu fading (and sliding) in or out shows the same thing
+/// all the way, so it's drawn once, finished (Make), and every frame after is that picture faded
+/// (Use): a copy, not a whole menu drawn again (at 240 Hz a frame has 4 ms). A menu that isn't
+/// moving is drawn whole (Paint).
+#[derive(Clone, Copy, PartialEq)]
+pub enum Still { Use, Make, Paint }
+
+pub fn still_mode(still: &Option<Vec<u8>>, len: usize, progress: f32, _in_frame: bool) -> Still {
+    // (whatever asked for the draw while it moves, the picture is reused: something that changed
+    // meanwhile shows on its last frame, drawn whole, a fifth of a second later at most)
+    if progress >= 0.999 { return Still::Paint; }
+    if still.as_ref().is_some_and(|v| v.len() == len) { Still::Use } else { Still::Make }
+}
+
+/// how menus open (Settings → Menus → How menus open, theme.menuAnim), as the shell's did:
+/// zoom from 94 %, pop from 84 % past full and back, slide up or drop down 40 px, fade, unfold
+/// (opening top to bottom from the middle). Dynamic, out of the module it came from, zooms here
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Anim { Zoom, Pop, Slide, Drop, Fade, Unfold, Rise,
+    /// the style's own effect (fx.rs): it draws the menu in and out itself
+    Fx(crate::fx::Kind) }
+
+impl Anim {
+    /// for a menu that only fades: the style's effect when it has one, else the fade
+    pub fn or_fade(self) -> Anim { if let Anim::Fx(_) = self { self } else { Anim::Fade } }
+}
+
+/// the style's outline: how thick, and its colour from the palette's text and accent
+pub fn outline(text: Color, accent: Color) -> (f32, Color) {
+    let l = look();
+    let a = |c: Color, k: f32| Color::from_rgba(c.red(), c.green(), c.blue(), c.alpha() * k).unwrap_or(c);
+    (l.outline, match l.outline_role { "accent" => accent, "accentSoft" => a(accent, 0.5), "ink" | "text" => text, _ => a(text, 0.22) })
+}
+
+pub fn menu_anim() -> Anim {
+    // (a style with its own effect draws menus its way instead)
+    if let Some(k) = crate::fx::kind() { return Anim::Fx(k); }
+    match crate::settings::get("theme.menuAnim").as_str().unwrap_or("zoom") { "pop" => Anim::Pop, "slide" => Anim::Slide, "drop" => Anim::Drop, "fade" => Anim::Fade, "unfold" => Anim::Unfold, _ => Anim::Zoom }
+}
+
+/// how long menus take to open and close (ms), as the shell worked it out: 320 and 260 ms over
+/// the speed (Animations → Speed) and the opening/closing speeds, at least 130 and 100 (faster
+/// is a jump, not an animation); animations off: none
+pub fn menu_timing() -> (f32, f32) {
+    let v = crate::prefs::load();
+    let t = &v["theme"];
+    if t["animations"].as_bool() == Some(false) { return (0.0, 0.0); }
+    if let Some(x) = crate::fx::timing(&v) { return x; }
+    let speed = t["animSpeed"].as_f64().unwrap_or(1.0).max(0.2) as f32;
+    let (i, o) = (t["menuInSpeed"].as_f64().unwrap_or(1.0).clamp(0.25, 4.0) as f32, t["menuOutSpeed"].as_f64().unwrap_or(1.0).clamp(0.25, 4.0) as f32);
+    ((320.0 / speed / i).round().max(130.0), (260.0 / speed / o).round().max(100.0))
+}
+
+/// (animations on, how long a change's fade takes in ms): from the settings, read again when
+/// the file changes (asked every frame by what's moving)
+fn anim_prefs() -> (bool, f32, f32) {
+    use std::sync::Mutex;
+    static C: Mutex<(Option<std::time::SystemTime>, bool, f32, bool, f32)> = Mutex::new((None, true, 140.0, false, 1.0));
+    let path = format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default());
+    let t = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+    let mut c = C.lock().unwrap_or_else(|e| e.into_inner());
+    // (game mode stripping the shell down, or not any more: read again)
+    static LEAN_WAS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let lean = crate::settings::lean();
+    if LEAN_WAS.swap(lean, std::sync::atomic::Ordering::Relaxed) != lean { c.3 = false; }
+    if !c.3 || c.0 != t {
+        let v = crate::prefs::load();
+        let speed = v["theme"]["animSpeed"].as_f64().unwrap_or(1.0).max(0.2) as f32;
+        *c = (t, v["theme"]["animations"].as_bool() != Some(false), (140.0 / speed).clamp(70.0, 300.0), true, speed);
+    }
+    (c.1, c.2, c.4)
+}
+/// how fast things move (Animations → Speed: 1 as made, 3 three times as fast); 0 with animations off
+/// how much longer animations take (1 normal, 0 when they're off): durations are multiplied by it
+pub fn anim_scale() -> f32 { let s = anim_speed(); if s > 0.0 { 1.0 / s } else { 0.0 } }
+pub fn anim_speed() -> f32 { let a = anim_prefs(); if a.0 { a.2 } else { 0.0 } }
+
+/// part of a picture faded from what it was to what it is: the columns from `x0` on of `canvas`
+/// (the new picture) mixed with the same of `from` (the old), `k` of 256 the new
+pub fn mix_cols(from: &[u8], canvas: &mut [u8], w: usize, x0: usize, k: u32) {
+    if w == 0 || from.len() != canvas.len() || x0 >= w { return; }
+    let (row, ik) = (w * 4, 256 - k.min(256));
+    let k = k.min(256);
+    for (old, new) in from.chunks_exact(row).zip(canvas.chunks_exact_mut(row)) {
+        for (o, x) in new[x0 * 4..].chunks_exact_mut(4).zip(old[x0 * 4..].chunks_exact(4)) {
+            let (p, q) = (u32::from_ne_bytes([x[0], x[1], x[2], x[3]]), u32::from_ne_bytes([o[0], o[1], o[2], o[3]]));
+            let lo = (((p & 0x00ff_00ff) * ik + (q & 0x00ff_00ff) * k) >> 8) & 0x00ff_00ff;
+            let hi = (((p >> 8) & 0x00ff_00ff) * ik + ((q >> 8) & 0x00ff_00ff) * k) & 0xff00_ff00;
+            o.copy_from_slice(&(lo | hi).to_ne_bytes());
+        }
+    }
+}
+/// whether animations are on (Settings → Animations)
+pub fn animations_on() -> bool { anim_prefs().0 }
+
+/// the blur behind a menu is there once the menu is this solid, and gone again below it going
+/// out. A blur can't fade (it's there or it isn't): under a menu still faint it was a bright
+/// blurred box flashing up with nothing on it
+pub const BLUR_FROM: f32 = 0.9;
+
+/// a menu's shape at `t` of its way in: how wide and tall it is (of its full size, about its
+/// middle) and how far down it's moved (pixels at scale `s`). The picture and the blur behind it
+/// both go by this, so the blur doesn't stand out around a menu still growing
+pub fn anim_box(anim: Anim, t: f32, s: f32) -> (f32, f32, f32) {
+    let back_out = |t: f32| { let (c1, c3, u) = (1.5f32, 2.5f32, t - 1.0); 1.0 + c3 * u * u * u + c1 * u * u };
+    match anim {
+        Anim::Zoom => { let z = 0.94 + 0.06 * t; (z, z, 0.0) }
+        Anim::Pop => { let z = 0.84 + 0.16 * back_out(t); (z, z, 0.0) }
+        Anim::Slide => (1.0, 1.0, (1.0 - t) * 40.0 * s),
+        Anim::Drop => (1.0, 1.0, -(1.0 - t) * 40.0 * s),
+        Anim::Fade => (1.0, 1.0, 0.0),
+        Anim::Unfold => (0.96 + 0.04 * t, t.max(0.006), 0.0),
+        // (the start menu: up out of the taskbar)
+        Anim::Rise => { let z = 0.95 + 0.05 * t; (z, z, (1.0 - t) * 56.0 * s) }
+        Anim::Fx(_) => (1.0, 1.0, 0.0),
+    }
+}
+
+/// the finished picture `progress` of its way in (0..1, on its curve: where it is), `alpha` there
+/// (its fade has a curve of its own), moved as `anim` says; `s` the screen's scale (for the
+/// slides' 40 px)
+pub fn still_apply(src: &[u8], dst: &mut [u8], w: u32, h: u32, progress: f32, alpha: f32, anim: Anim, s: f32) {
+    let (w, h) = (w as usize, h as usize);
+    if src.len() < w * h * 4 || dst.len() < w * h * 4 || h == 0 || w == 0 { return; }
+    // (the style's own effect: `alpha` is how far along it is by the clock, under 0 when it's going)
+    if let Anim::Fx(kind) = anim { crate::fx::apply(kind, src, dst, w, h, alpha.abs(), alpha < 0.0, s); return; }
+    let t = progress.clamp(0.0, 1.0);
+    let k = (alpha.clamp(0.0, 1.0) * 256.0) as u32;
+    let (sx, sy, dy) = anim_box(anim, t, s);
+    let row = w * 4;
+    let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+    // (each destination pixel from the source pixel it shows: the columns worked out once a frame)
+    let cols: Vec<i32> = (0..w).map(|x| { let f = cx + (x as f32 + 0.5 - cx) / sx; if f < 0.0 || f >= w as f32 { -1 } else { f as i32 } }).collect();
+    let plain = sx == 1.0;
+    for y in 0..h {
+        let d = &mut dst[y * row..(y + 1) * row];
+        let fy = cy + (y as f32 + 0.5 - dy - cy) / sy;
+        if fy < 0.0 || fy >= h as f32 { d.fill(0); continue; }
+        let sr = &src[fy as usize * row..(fy as usize + 1) * row];
+        // (a whole pixel at once: its four bytes faded two by two in one multiply)
+        let fade = |p: u32| -> u32 { (((p & 0x00ff_00ff) * k >> 8) & 0x00ff_00ff) | ((((p >> 8) & 0x00ff_00ff) * k) & 0xff00_ff00) };
+        let px = |b: &[u8], i: usize| u32::from_ne_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+        if plain {
+            for (o, i) in d.chunks_exact_mut(4).zip(sr.chunks_exact(4)) { o.copy_from_slice(&fade(u32::from_ne_bytes([i[0], i[1], i[2], i[3]])).to_ne_bytes()); }
+        } else {
+            for (x, &c) in cols.iter().enumerate() {
+                let v = if c < 0 { 0 } else { fade(px(sr, c as usize * 4)) };
+                d[x * 4..x * 4 + 4].copy_from_slice(&v.to_ne_bytes());
+            }
+        }
+    }
+}
+
+/// a part of a picture the canvas's size (`clip`: x0, y0, x1, y1, px) laid over it `dx` px across
+/// and as solid as `alpha` (a page sliding in: nothing of it shows outside its part)
+pub fn blit_shift(pm: &mut PixmapMut, src: &tiny_skia::Pixmap, clip: (f32, f32, f32, f32), dx: f32, alpha: f32) {
+    let (w, h) = (pm.width() as i32, pm.height() as i32);
+    if src.width() as i32 != w || src.height() as i32 != h { return; }
+    let (x0, y0, x1, y1) = ((clip.0.floor() as i32).max(0), (clip.1.floor() as i32).max(0), (clip.2.ceil() as i32).min(w), (clip.3.ceil() as i32).min(h));
+    let (dx, a) = (dx.round() as i32, (alpha.clamp(0.0, 1.0) * 256.0) as u32);
+    if a == 0 { return; }
+    let (sd, dd) = (src.data(), pm.data_mut());
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let sx = x - dx;
+            if sx < x0 || sx >= x1 { continue; }
+            let (si, di) = (((y * w + sx) * 4) as usize, ((y * w + x) * 4) as usize);
+            let sa = sd[si + 3] as u32 * a >> 8;
+            if sa == 0 { continue; }
+            for c in 0..4 { dd[di + c] = ((sd[si + c] as u32 * a >> 8) + dd[di + c] as u32 * (255 - sa) / 255).min(255) as u8; }
+        }
+    }
+}
+
+/// a premultiplied picture laid over at whole pixels, only inside `clip` (x0, y0, x1, y1) if given.
+/// tiny-skia's draw_pixmap costs 0.4 ms for a 280 px picture even unscaled, and more with a mask;
+/// this is a few hundredths
+/// `src` (the canvas's size) laid over `pm` only inside the box (x, y, w, h, pixels): what drawing
+/// it through a rectangle mask did, without the mask or tiny-skia's slow masked draw
+pub fn blit_clip(pm: &mut PixmapMut, src: &tiny_skia::Pixmap, x: f32, y: f32, w: f32, h: f32) {
+    blit_over(pm, src, 0, 0, Some((x.round() as i32, y.round() as i32, (x + w).round() as i32, (y + h).round() as i32)));
+}
+
+pub fn blit_over(pm: &mut PixmapMut, src: &tiny_skia::Pixmap, x: i32, y: i32, clip: Option<(i32, i32, i32, i32)>) {
+    let (dw, dh) = (pm.width() as i32, pm.height() as i32);
+    let (cx0, cy0, cx1, cy1) = clip.map_or((0, 0, dw, dh), |c| (c.0.max(0), c.1.max(0), c.2.min(dw), c.3.min(dh)));
+    let (sw, sh) = (src.width() as i32, src.height() as i32);
+    let dst = pm.data_mut();
+    let sd = src.data();
+    for row in 0..sh {
+        let dy = y + row;
+        if dy < cy0 || dy >= cy1 { continue; }
+        let (a, b) = ((cx0 - x).max(0), sw.min(cx1 - x));
+        if a >= b { continue; }
+        let s = &sd[((row * sw + a) * 4) as usize..((row * sw + b) * 4) as usize];
+        let d = &mut dst[((dy * dw + x + a) * 4) as usize..((dy * dw + x + b) * 4) as usize];
+        for (dp, sp) in d.chunks_exact_mut(4).zip(s.chunks_exact(4)) {
+            let ia = 255 - sp[3] as u32;
+            if ia == 255 { continue; }
+            if ia == 0 { dp.copy_from_slice(sp); continue; }
+            for c in 0..4 { dp[c] = (sp[c] as u32 + (dp[c] as u32 * ia + 127) / 255) as u8; }
+        }
+    }
+}
+
+#[cfg(test)]
+mod still_test {
+    // cargo test --release still_frame -- --nocapture: an animation frame of a Settings-sized menu
+    #[test]
+    fn still_frame() {
+        let (w, h) = (1160u32, 860u32);
+        let src: Vec<u8> = (0..w * h * 4).map(|i| (i % 251) as u8).collect();
+        let mut dst = vec![0u8; src.len()];
+        for anim in [super::Anim::Zoom, super::Anim::Fade, super::Anim::Slide] {
+            let t = std::time::Instant::now();
+            for i in 0..50 { super::still_apply(&src, &mut dst, w, h, i as f32 / 50.0, i as f32 / 50.0, anim, 1.0); }
+            eprintln!("{anim:?} frame: {:.2} ms", t.elapsed().as_secs_f64() * 1000.0 / 50.0);
+        }
+        // (fully open, a plain copy: every byte as it was)
+        super::still_apply(&src, &mut dst, w, h, 1.0, 1.0, super::Anim::Fade, 1.0);
+        assert!(dst.iter().zip(&src).all(|(a, b)| (*a as i32 - *b as i32).abs() <= 1));
+    }
+}
+
+/// A change on a menu that's open (a row lit under the pointer, a switch thrown, a page turned)
+/// shown as a short fade from what was there to what is, as the shell's own little animations did
+/// it everywhere; not while scrolling, typing or dragging, which stay at once.
+#[derive(Default)]
+pub struct Fade {
+    /// what the menu shows (or is fading to)
+    shown: Vec<u8>,
+    /// fading: what it showed before, since when, and the rows that differ
+    from: Option<(Vec<u8>, std::time::Instant, usize, usize)>,
+    changed: Option<std::time::Instant>,
+}
+
+/// how long such a fade takes (ms): 140 over the animation speed, 70 to 300
+pub fn fade_ms() -> f32 { anim_prefs().1 }
+
+fn mix_rows(a: &[u8], b: &[u8], out: &mut [u8], k: u32) {
+    // (a whole pixel at once: two bytes a multiply)
+    let ik = 256 - k;
+    for ((o, x), y) in out.chunks_exact_mut(4).zip(a.chunks_exact(4)).zip(b.chunks_exact(4)) {
+        let (p, q) = (u32::from_ne_bytes([x[0], x[1], x[2], x[3]]), u32::from_ne_bytes([y[0], y[1], y[2], y[3]]));
+        let lo = (((p & 0x00ff_00ff) * ik + (q & 0x00ff_00ff) * k) >> 8) & 0x00ff_00ff;
+        let hi = ((((p >> 8) & 0x00ff_00ff) * ik + ((q >> 8) & 0x00ff_00ff) * k)) & 0xff00_ff00;
+        o.copy_from_slice(&(lo | hi).to_ne_bytes());
+    }
+}
+
+impl Fade {
+    pub fn reset(&mut self) { self.shown.clear(); self.from = None; }
+    /// what it shows now (the last picture given to it)
+    pub fn shown(&self) -> &[u8] { &self.shown }
+
+    fn blend(&self, canvas: &mut [u8], row: usize, ms: f32) -> bool {
+        let Some((from, at, y0, y1)) = &self.from else { return false };
+        let t = at.elapsed().as_secs_f32() * 1000.0 / ms.max(1.0);
+        canvas.copy_from_slice(&self.shown);
+        if t >= 1.0 { return false; }
+        // (eased out: quick at first, settling)
+        let e = 1.0 - (1.0 - t) * (1.0 - t);
+        let (a, z) = (y0 * row, (y1 * row).min(canvas.len()));
+        mix_rows(&from[a..z], &self.shown[a..z], &mut canvas[a..z], (e * 256.0) as u32);
+        true
+    }
+
+    /// an animation frame while a fade runs: the canvas filled with it. None: no fade running
+    /// (draw the menu); else whether another frame is wanted
+    pub fn frame(&mut self, canvas: &mut [u8], w: usize, ms: f32) -> Option<bool> {
+        if self.from.is_none() || self.shown.len() != canvas.len() { return None; }
+        let more = self.blend(canvas, w * 4, ms);
+        if !more { self.from = None; }
+        Some(more)
+    }
+
+    /// the menu freshly drawn into `canvas`: shown, fading there from what it showed if it
+    /// changed and `allow` (animations on, not scrolling or typing). Whether another frame is wanted
+    pub fn present(&mut self, canvas: &mut [u8], w: usize, allow: bool, ms: f32) -> bool {
+        let row = w * 4;
+        if row == 0 || self.shown.len() != canvas.len() { self.shown = canvas.to_vec(); self.from = None; return false; }
+        if self.shown == canvas {
+            // (nothing new: a fade under way goes on)
+            let more = self.blend(canvas, row, ms);
+            if !more { self.from = None; }
+            return more;
+        }
+        // (one change after another, a slider dragged, a pointer run down a list: at once; a
+        // fade each would trail behind)
+        let busy = self.changed.is_some_and(|t| t.elapsed().as_millis() < 160);
+        self.changed = Some(std::time::Instant::now());
+        if !allow || busy { self.shown.copy_from_slice(canvas); self.from = None; return false; }
+        // the rows that differ
+        let rows = canvas.len() / row;
+        let y0 = (0..rows).find(|y| canvas[y * row..(y + 1) * row] != self.shown[y * row..(y + 1) * row]).unwrap_or(0);
+        let y1 = (0..rows).rev().find(|y| canvas[y * row..(y + 1) * row] != self.shown[y * row..(y + 1) * row]).map_or(rows, |y| y + 1);
+        // what's on screen now (mid-fade: the blend as it stands) is where this one starts
+        let mut now = self.shown.clone();
+        let (mut a, mut z) = (y0, y1);
+        if let Some((_, _, p0, p1)) = &self.from { let mut tmp = vec![0u8; canvas.len()]; self.blend(&mut tmp, row, ms); now = tmp; a = a.min(*p0); z = z.max(*p1); }
+        self.shown.copy_from_slice(canvas);
+        self.from = Some((now, std::time::Instant::now(), a, z));
+        self.blend(canvas, row, ms)
+    }
+}
+
+#[cfg(test)]
+mod fade_test {
+    // a change fades from what was shown to what is; one arriving right after another shows at once
+    #[test]
+    fn fade_steps() {
+        let (w, h) = (8usize, 4usize);
+        let a = vec![10u8; w * h * 4];
+        let mut b = a.clone();
+        for v in b[w * 4..2 * w * 4].iter_mut() { *v = 210; }   // (the second row changes)
+        let mut f = super::Fade::default();
+        let mut canvas = a.clone();
+        assert!(!f.present(&mut canvas, w, true, 100.0));        // first picture: shown as it is
+        let mut canvas = b.clone();
+        assert!(f.present(&mut canvas, w, true, 100.0));         // a change: fading
+        assert!(canvas[w * 4] < 120, "starts near what was shown, not at the new picture");
+        assert_eq!(canvas[0], 10, "rows that didn't change stay as they are");
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        let mut canvas = vec![0u8; w * h * 4];
+        assert_eq!(f.frame(&mut canvas, w, 100.0), Some(false)); // done: the new picture
+        assert_eq!(canvas, b);
+        // another change at once after: no fade
+        let mut canvas = a.clone();
+        assert!(!f.present(&mut canvas, w, true, 100.0));
+        assert_eq!(canvas, a);
+    }
+}
+
+/// whether menus open the Dynamic way (out of their module of the bar)
+pub fn menu_dynamic() -> bool { crate::settings::get("theme.menuAnim").as_str() == Some("dynamic") }
+
+/// how stiff the Dynamic spring is coming and going: the opening/closing speeds times the
+/// animation speed, 0.4 to 1.5 (as the shell's dynFastIn/Out)
+pub fn dyn_fast() -> (f32, f32) {
+    let v = crate::prefs::load();
+    let t = &v["theme"];
+    let speed = t["animSpeed"].as_f64().unwrap_or(1.0).max(0.2) as f32;
+    let f = |k: &str| (t[k].as_f64().unwrap_or(1.0).clamp(0.25, 4.0) as f32 * speed).clamp(0.4, 1.5);
+    (f("menuInSpeed"), f("menuOutSpeed"))
+}
+
+/// a frame of a menu growing out of its module (dynmenu.rs): a rounded box (x, y, w, h, corner
+/// r, in the cleared canvas' pixels) filled with the menu's colour at `ca`, and over it the menu's
+/// picture (`still`, sw × sh), its top-left corner in the box's, at `ck`; cut to the box
+pub fn dyn_frame(canvas: &mut [u8], cw: usize, ch: usize, still: &[u8], sw: usize, sh: usize, x: f32, y: f32, w: f32, h: f32, r: f32, fill: [u8; 4], ca: f32, ck: f32) {
+    if w <= 0.0 || h <= 0.0 || ca <= 0.0 || still.len() < sw * sh * 4 || canvas.len() < cw * ch * 4 { return; }
+    let (hx, hy) = (w / 2.0, h / 2.0);
+    let (mx, my) = (x + hx, y + hy);
+    let r = r.max(0.0).min(hx).min(hy);
+    let sdf = |px: f32, py: f32| -> f32 {
+        let (qx, qy) = ((px - mx).abs() - (hx - r), (py - my).abs() - (hy - r));
+        let (ox, oy) = (qx.max(0.0), qy.max(0.0));
+        (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r
+    };
+    let (ox, oy) = (x.round() as i64, y.round() as i64);
+    let (y0, y1) = ((y.floor() as i64).max(0), ((y + h).ceil() as i64).min(ch as i64));
+    let (x0, x1) = ((x.floor() as i64).max(0), ((x + w).ceil() as i64).min(cw as i64));
+    let (kc, ka) = ((ck.clamp(0.0, 1.0) * 256.0) as u32, (ca.clamp(0.0, 1.0) * 256.0) as u32);
+    let fillp = u32::from_ne_bytes(fill);
+    // one pixel: the fill and the picture mixed, then as solid as the shape is (and its edge)
+    let px_of = |sx: i64, sy: i64, cov: u32| -> u32 {
+        let p = if sx >= 0 && sy >= 0 && (sx as usize) < sw && (sy as usize) < sh && kc > 0 {
+            let i = (sy as usize * sw + sx as usize) * 4;
+            let q = u32::from_ne_bytes([still[i], still[i + 1], still[i + 2], still[i + 3]]);
+            if kc >= 256 { q } else {
+                let ik = 256 - kc;
+                ((((fillp & 0x00ff_00ff) * ik + (q & 0x00ff_00ff) * kc) >> 8) & 0x00ff_00ff) | ((((fillp >> 8) & 0x00ff_00ff) * ik + ((q >> 8) & 0x00ff_00ff) * kc) & 0xff00_ff00)
+            }
+        } else { fillp };
+        let a = ka * cov >> 8;
+        if a >= 256 { p } else { (((p & 0x00ff_00ff) * a >> 8) & 0x00ff_00ff) | ((((p >> 8) & 0x00ff_00ff) * a) & 0xff00_ff00) }
+    };
+    for py in y0..y1 {
+        let yc = py as f32 + 0.5;
+        let row = &mut canvas[py as usize * cw * 4..(py as usize + 1) * cw * 4];
+        let mut l = x0;
+        while l < x1 {
+            let d = sdf(l as f32 + 0.5, yc);
+            if d <= -0.5 { break; }
+            let cov = ((0.5 - d).clamp(0.0, 1.0) * 256.0) as u32;
+            if cov > 0 { row[l as usize * 4..l as usize * 4 + 4].copy_from_slice(&px_of(l - ox, py - oy, cov).to_ne_bytes()); }
+            l += 1;
+        }
+        let mut rr = x1 - 1;
+        while rr >= l {
+            let d = sdf(rr as f32 + 0.5, yc);
+            if d <= -0.5 { break; }
+            let cov = ((0.5 - d).clamp(0.0, 1.0) * 256.0) as u32;
+            if cov > 0 { row[rr as usize * 4..rr as usize * 4 + 4].copy_from_slice(&px_of(rr - ox, py - oy, cov).to_ne_bytes()); }
+            rr -= 1;
+        }
+        if l > rr { continue; }
+        // (the inside: the picture's own row copied when it's all there, else pixel by pixel)
+        let sy = py - oy;
+        let whole = ka >= 256 && kc >= 256 && sy >= 0 && (sy as usize) < sh && l - ox >= 0 && ((rr - ox) as usize) < sw;
+        if whole {
+            let a = (sy as usize * sw + (l - ox) as usize) * 4;
+            let n = (rr - l + 1) as usize * 4;
+            row[l as usize * 4..l as usize * 4 + n].copy_from_slice(&still[a..a + n]);
+        } else {
+            for px in l..=rr { row[px as usize * 4..px as usize * 4 + 4].copy_from_slice(&px_of(px - ox, sy, 256).to_ne_bytes()); }
+        }
+    }
+}
+
+#[cfg(test)]
+mod curve_test {
+    // the shell's curves: ends where they should, enter fast then settling, exit slow then going
+    #[test]
+    fn curves() {
+        for c in [super::ENTER, super::EXIT, super::STANDARD, super::OUT_CUBIC] {
+            assert!(super::curve(c, 0.0).abs() < 0.01 && (super::curve(c, 1.0) - 1.0).abs() < 0.01);
+        }
+        assert!(super::curve(super::ENTER, 0.2) > 0.7, "enter is most of the way there early");
+        assert!(super::curve(super::EXIT, 0.5) < 0.2, "exit gathers first");
+        assert!((0..=100).any(|i| super::curve(super::SPRING, i as f32 / 100.0) > 1.0), "the spring curve goes a touch past");
+        let mut t = super::Tween::at(0.0);
+        t.go(10.0, 0.05, super::STANDARD);
+        assert!(t.moving());
+        std::thread::sleep(std::time::Duration::from_millis(70));
+        assert!(!t.moving() && t.now() == 10.0);
+    }
+}
+
+/// a scrolled list's place: where it's going (`to`) and where it's drawn (`now`), gliding there
+/// after a wheel's notch (about a fifth of a second), at once after a touchpad (which follows the fingers exactly), as the
+/// shell's ui/SmoothWheel.qml
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Glide { pub to: f32, from: f32, at: Option<std::time::Instant>, secs: f32 }
+impl Glide {
+    pub fn now(&self) -> f32 {
+        let Some(at) = self.at else { return self.to };
+        let t = at.elapsed().as_secs_f32() / self.secs.max(0.001);
+        if t >= 1.0 { self.to } else { self.from + (self.to - self.from) * (1.0 - (1.0 - t).powi(3)) }
+    }
+    pub fn moving(&self) -> bool { self.at.is_some_and(|a| a.elapsed().as_secs_f32() < self.secs) }
+    /// moved by `d` (kept within lo..hi); a notch glides there, a touchpad's move is there at once
+    pub fn by(&mut self, d: f32, glide: bool, lo: f32, hi: f32) { let to = (self.to + d).clamp(lo, hi.max(lo)); self.go(to, glide); }
+    /// to `to`, gliding or at once
+    pub fn go(&mut self, to: f32, glide: bool) {
+        // (long enough that notch after notch runs on as one movement, not a step and a stop each)
+        if glide && anim_speed() > 0.0 { *self = Glide { to, from: self.now(), at: Some(std::time::Instant::now()), secs: ms(220.0).max(0.001) }; }
+        else { *self = Glide { to, from: to, at: None, secs: 0.0 }; }
+    }
+}
+
+/// a wheel or touchpad's scroll: how far (logical px) and whether it was a wheel's notch. A notch
+/// (in 120ths: niri gives those, older compositors whole steps) is 110 px × Menu scroll speed; a
+/// touchpad moves exactly as far as it says
+pub fn wheel_px(a: &smithay_client_toolkit::seat::pointer::AxisScroll) -> (f32, bool) {
+    let notches = if a.value120 != 0 { a.value120 as f32 / 120.0 } else { a.discrete as f32 };
+    if notches != 0.0 { (notches * 110.0 * scroll_speed(), true) } else { (a.absolute as f32, false) }
+}
+
+/// Settings → Menus → Menu scroll speed (read again at most once a second)
+fn scroll_speed() -> f32 {
+    use std::sync::Mutex;
+    static C: Mutex<Option<(std::time::Instant, f32)>> = Mutex::new(None);
+    let mut g = C.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((t, v)) = *g { if t.elapsed().as_secs() < 1 { return v; } }
+    let v = crate::settings::get("menus.scrollSpeed").as_f64().unwrap_or(1.0).clamp(0.1, 5.0) as f32;
+    *g = Some((std::time::Instant::now(), v));
+    v
+}
+
+// ── Windows → Borders: Monolith's own windows follow it (their outer line) ──
+static EDGES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// whether windows have borders (niri's layout border, or Hyprland's): Monolith's windows then
+/// have their outer line too
+pub fn edges() -> bool { EDGES.load(std::sync::atomic::Ordering::Relaxed) }
+/// read again from the compositor's config (at the start, and when Borders is switched)
+pub fn edges_load() {
+    let specs: Vec<String> = ["layout/border|on", "layout/border|off", "layout/border|width"].iter().map(|x| x.to_string()).collect();
+    let m = crate::prefs::niri_read(&specs);
+    if m.is_empty() { return; }
+    let has = |k: &str| m.get(k).is_some_and(|x| !x.is_null());
+    let on = has("layout/border|on") || (!has("layout/border|off") && has("layout/border|width"));
+    EDGES.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+/// a window's outer line: its colour, or with Borders off the window's own fill (no line)
+pub fn rim(edge: Color, body: Color) -> Color { if edges() { edge } else { body } }
+
+// ── The Fluid style's bubbles and the pointer: each bubble is a blob of jelly on a spring. The
+// pointer going through pushes it along (harder the faster it goes: slowly, hardly at all), and it
+// swings back and forth until it settles; pointed at, it leans out towards the pointer a little.
+// One simulation carried on from frame to frame (a new push adds to the swing it's in: nothing
+// starts over, nothing jumps) ──
+
+/// the pointer over a menu: its surface and where it's been lately (logical x, y, its speed
+/// smoothed, when)
+struct Ptr { surface: u32, trail: std::collections::VecDeque<(f32, f32, f32, f32, std::time::Instant)> }
+static PTR: std::sync::Mutex<Option<Ptr>> = std::sync::Mutex::new(None);
+thread_local! {
+    /// the menu being drawn now: its surface, scale, and where its canvas is on the surface
+    static PTR_CTX: std::cell::Cell<Option<(u32, f32, f32, f32)>> = const { std::cell::Cell::new(None) };
+    /// the bubbles' springs: (canvas, a bubble's column and size) → those bubbles, each by its row
+    static JIGS: std::cell::RefCell<std::collections::HashMap<(u32, u32, i32, i32, i32), Vec<Spring>>> = std::cell::RefCell::new(Default::default());
+}
+
+/// the pointer moved on a menu's surface (logical position); how fast it's going (logical px a second)
+pub fn pointer_at(surface: u32, x: f32, y: f32) -> f32 {
+    let now = std::time::Instant::now();
+    let mut g = PTR.lock().unwrap_or_else(|e| e.into_inner());
+    if g.as_ref().is_none_or(|p| p.surface != surface) { *g = Some(Ptr { surface, trail: Default::default() }); }
+    let Some(p) = g.as_mut() else { return 0.0 };
+    let (vx, vy) = match p.trail.back() {
+        Some(&(lx, ly, lvx, lvy, at)) => {
+            let dt = now.duration_since(at).as_secs_f32();
+            if dt > 0.2 { (0.0, 0.0) } else {
+                // (smoothed over about 25 ms: a mouse reporting a thousand times a second moves a
+                // pixel at a time, each report alone says a wild speed)
+                let dt = dt.max(0.0005);
+                let k = 1.0 - (-dt / 0.025).exp();
+                (lvx + ((x - lx) / dt - lvx) * k, lvy + ((y - ly) / dt - lvy) * k)
+            }
+        }
+        None => (0.0, 0.0),
+    };
+    p.trail.push_back((x, y, vx, vy, now));
+    while p.trail.len() > 400 || p.trail.front().is_some_and(|t| now.duration_since(t.4).as_millis() > 400 && p.trail.len() > 1) { p.trail.pop_front(); }
+    vx.hypot(vy)
+}
+/// it left that surface
+pub fn pointer_gone(surface: u32) {
+    let mut g = PTR.lock().unwrap_or_else(|e| e.into_inner());
+    if g.as_ref().is_some_and(|p| p.surface == surface) { *g = None; }
+}
+/// the menu on this surface is drawn until the returned value goes (its bubbles feel the pointer)
+/// (`at`: where the canvas's top left is on the surface, logical)
+pub struct PtrCtx(Option<(u32, f32, f32, f32)>);
+impl Drop for PtrCtx { fn drop(&mut self) { PTR_CTX.with(|c| c.set(self.0)); } }
+pub fn pointer_ctx(surface: u32, scale: f32, at: (f32, f32)) -> PtrCtx { PtrCtx(PTR_CTX.with(|c| c.replace(Some((surface, scale, at.0, at.1))))) }
+
+/// a bubble somewhere is still swinging or leaning: its menu is drawn again with the next frame
+pub fn jiggling() -> bool {
+    if !look().blobs || !animations_on() { return false; }
+    JIGS.with(|j| j.borrow().values().flatten().any(|s| s.active && s.last.elapsed().as_millis() < 250))
+}
+
+/// how fast it swings (times a second) and how soon it settles (0: never, 1: without swinging)
+const JIG_HZ: f32 = 2.5;
+const JIG_ZETA: f32 = 0.2;
+/// the pointer's push: px/s² at 2200 px a second, growing with the speed's square
+const JIG_PUSH: f32 = 2100.0;
+
+/// one bubble's spring: its row, how far it's pushed aside and how fast that changes, its wobble
+/// round the outline the same, how much it leans to the pointer and where, where it was pushed
+struct Spring { y: f32, d: (f32, f32), v: (f32, f32), q: f32, vq: f32, hs: f32, hp: (f32, f32), cp: (f32, f32), last: std::time::Instant, active: bool }
+
+/// a bubble's shape off its rest as it's drawn now: pushed aside by `d` (px), wobbling by `q`,
+/// pushed at (cx, cy) from its middle, leaning `hs` (0..1) towards (hx, hy)
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Jig { d: (f32, f32), q: f32, cx: f32, cy: f32, hs: f32, hx: f32, hy: f32 }
+
+impl Jig {
+    /// how far out past its box it can reach now (px)
+    fn out(&self, amp: f32) -> f32 { self.d.0.hypot(self.d.1) + self.q.abs() + amp * 0.7 * self.hs }
+    /// the outline's point (px, py from the middle, outward nx, ny, `th` round it) moved out (+) or in
+    #[allow(clippy::too_many_arguments)]
+    fn push(&self, px: f32, py: f32, nx: f32, ny: f32, th: f32, w: f32, h: f32, amp: f32) -> f32 {
+        let sigma = 0.32 * w.min(h) + 14.0;
+        let mut off = 0.0;
+        if self.d.0 != 0.0 || self.d.1 != 0.0 || self.q != 0.0 {
+            let g = (-((px - self.cx).powi(2) + (py - self.cy).powi(2)) / (sigma * sigma)).exp();
+            // (the side it's pushed towards out, the side it's pushed from in, most where it was pushed)
+            off += (0.55 + 0.45 * g) * (nx * self.d.0 + ny * self.d.1);
+            // (and a wobble round the whole of it)
+            off += self.q * (3.0 * th + self.cx * 0.01).sin();
+        }
+        if self.hs > 0.003 {
+            // (pointed at: it swells out towards the pointer, as a drop to a finger)
+            let g = (-((px - self.hx).powi(2) + (py - self.hy).powi(2)) / (sigma * sigma * 0.8)).exp();
+            off += amp * 1.6 * g * self.hs;
+        }
+        off
+    }
+}
+
+/// the bubble about to be drawn in the box (canvas px): its spring moved on to now (pushed by
+/// where the pointer went since it was last drawn), and its shape from that
+fn jiggle_for(cw: u32, ch: u32, x: f32, y: f32, w: f32, h: f32) -> Jig {
+    if !animations_on() { return Jig::default(); }
+    let now = std::time::Instant::now();
+    let (mx, my) = (x + w / 2.0, y + h / 2.0);
+    let ctx = PTR_CTX.with(|c| c.get());
+    let sc = ctx.map_or(1.0, |c| c.1);
+    let max_a = (w.min(h) * 0.12).clamp(4.0, 14.0 * sc);
+    let key = (cw, ch, (x / 4.0).round() as i32, (w / 4.0).round() as i32, (h / 4.0).round() as i32);
+    JIGS.with(|j| {
+        let mut m = j.borrow_mut();
+        // (the ones not drawn in a while let go of)
+        if m.len() > 96 { m.retain(|_, l| { l.retain(|s| s.last.elapsed().as_secs_f32() < 3.0); !l.is_empty() }); }
+        let list = m.entry(key).or_default();
+        // (its own spring: the one in this column nearest its row, so a page scrolling takes its
+        // bubbles' swing along)
+        let at = list.iter().enumerate().filter(|(_, s)| (s.y - y).abs() < h * 0.5 + 2.0).min_by(|a, b| (a.1.y - y).abs().total_cmp(&(b.1.y - y).abs())).map(|(i, _)| i);
+        let at = at.unwrap_or_else(|| { list.push(Spring { y, d: (0.0, 0.0), v: (0.0, 0.0), q: 0.0, vq: 0.0, hs: 0.0, hp: (0.0, 0.0), cp: (0.0, 0.0), last: now, active: false }); list.len() - 1 });
+        let st = &mut list[at];
+        st.y = y;
+        let since = now.duration_since(st.last).as_secs_f32();
+        // (not drawn for a while: at rest again, nothing to catch up on)
+        if since > 0.4 { (st.d, st.v, st.q, st.vq, st.hs) = ((0.0, 0.0), (0.0, 0.0), 0.0, 0.0, 0.0); }
+        let dt = since.min(0.1);
+        // the pointer since then: pushed along wherever it went through the bubble
+        let mut ptr_now: Option<(f32, f32)> = None;
+        let (mut ix, mut iy, mut hit) = (0.0f32, 0.0f32, None::<(f32, f32)>);
+        if let Some((surface, _, ax, ay)) = ctx {
+            let g = PTR.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(p) = g.as_ref().filter(|p| p.surface == surface) {
+                let near = 8.0 * sc;
+                let mut before: Option<std::time::Instant> = None;
+                for &(lx, ly, vx, vy, t) in p.trail.iter() {
+                    let prev = before.replace(t);
+                    if t <= st.last || since > 0.4 { continue; }
+                    let (px, py) = ((lx - ax) * sc, (ly - ay) * sc);
+                    if px < x - near || px > x + w + near || py < y - near || py > y + h + near { continue; }
+                    let seg = prev.map_or(0.004, |b| t.duration_since(b).as_secs_f32()).min(0.03);
+                    let speed = vx.hypot(vy);
+                    let k = JIG_PUSH * sc * (speed / 2200.0).min(2.5) / 2200.0 * seg;
+                    ix += vx * k; iy += vy * k;
+                    hit = Some((px - mx, py - my));
+                }
+                ptr_now = p.trail.back().map(|t| ((t.0 - ax) * sc, (t.1 - ay) * sc));
+            }
+        }
+        let w0 = JIG_HZ * std::f32::consts::TAU;
+        if let Some(c) = hit {
+            let push = ix.hypot(iy);
+            // (where it's pushed: there at once when it was still, else gliding over to there)
+            let still = st.d.0.hypot(st.d.1) + st.v.0.hypot(st.v.1) / w0 < 0.3;
+            st.cp = if still { c } else { (st.cp.0 + (c.0 - st.cp.0) * 0.35, st.cp.1 + (c.1 - st.cp.1) * 0.35) };
+            st.v.0 += ix; st.v.1 += iy;
+            st.vq += 0.45 * push;
+            // (never flung further than it can go)
+            let top = max_a * w0 * 1.25;
+            let sp = st.v.0.hypot(st.v.1);
+            if sp > top { st.v.0 *= top / sp; st.v.1 *= top / sp; }
+            st.vq = st.vq.clamp(-top * 0.4, top * 0.4);
+        }
+        // the springs moved on to now, in steps of 3 ms at most
+        let inside = ptr_now.is_some_and(|(px, py)| px > x && px < x + w && py > y && py < y + h);
+        let (kk, cc) = (w0 * w0, 2.0 * JIG_ZETA * w0);
+        let wq = w0 * 1.37;
+        let (kq, cq) = (wq * wq, 2.0 * JIG_ZETA * 1.2 * wq);
+        let steps = (dt / 0.003).ceil().max(1.0) as usize;
+        let hstep = dt / steps as f32;
+        for _ in 0..steps {
+            st.v.0 += (-kk * st.d.0 - cc * st.v.0) * hstep;
+            st.v.1 += (-kk * st.d.1 - cc * st.v.1) * hstep;
+            st.d.0 += st.v.0 * hstep;
+            st.d.1 += st.v.1 * hstep;
+            st.vq += (-kq * st.q - cq * st.vq) * hstep;
+            st.q += st.vq * hstep;
+        }
+        // the lean towards the pointer: eased in and out, following it smoothly
+        let target = if inside { 1.0 } else { 0.0 };
+        if let (true, Some((px, py))) = (inside, ptr_now) {
+            let to = (px - mx, py - my);
+            if st.hs < 0.02 { st.hp = to; } else { let k = 1.0 - (-dt / 0.07).exp(); st.hp = (st.hp.0 + (to.0 - st.hp.0) * k, st.hp.1 + (to.1 - st.hp.1) * k); }
+        }
+        st.hs += (target - st.hs) * (1.0 - (-dt / 0.14).exp());
+        if (st.hs - target).abs() < 0.004 { st.hs = target; }
+        st.last = now;
+        let energy = st.d.0.hypot(st.d.1) + st.v.0.hypot(st.v.1) / w0 + st.q.abs() + st.vq.abs() / wq;
+        let following = inside && ptr_now.is_some_and(|(px, py)| (st.hp.0 - (px - mx)).hypot(st.hp.1 - (py - my)) > 0.4);
+        st.active = energy > 0.12 || st.hs != target || following;
+        if !st.active && energy <= 0.12 { (st.d, st.v, st.q, st.vq) = ((0.0, 0.0), (0.0, 0.0), 0.0, 0.0); }
+        // (as far as it can go and no further, without a hard stop: eased off towards that)
+        let len = st.d.0.hypot(st.d.1);
+        let soft = if len > 0.001 { max_a * (len / max_a).tanh() / len } else { 1.0 };
+        let q = (max_a * 0.4) * (st.q / (max_a * 0.4)).tanh();
+        Jig { d: (st.d.0 * soft, st.d.1 * soft), q, cx: st.cp.0, cy: st.cp.1, hs: st.hs, hx: st.hp.0, hy: st.hp.1 }
+    })
+}
+
+#[cfg(test)]
+mod jig_tests {
+    use super::*;
+    /// a bubble pushed aside by more and less, wobbling, and one pointed at
+    #[test]
+    #[ignore]
+    fn jiggle_frames() {
+        let out = std::env::var("JIG_OUT").unwrap_or_else(|_| "/tmp/jig.png".into());
+        let (cw, ch) = (1300u32, 420u32);
+        let mut pm = tiny_skia::Pixmap::new(cw, ch).unwrap();
+        pm.fill(Color::from_rgba8(19, 18, 31, 255));
+        let frames: [Jig; 6] = [
+            Jig::default(),
+            Jig { d: (12.0, 0.0), q: 2.0, cx: -170.0, ..Default::default() },
+            Jig { d: (-7.0, 0.0), q: -3.0, cx: -170.0, ..Default::default() },
+            Jig { d: (4.0, 3.0), q: 2.0, cx: -170.0, ..Default::default() },
+            Jig { d: (0.0, -9.0), q: 1.0, cy: 70.0, ..Default::default() },
+            Jig { hs: 1.0, hx: 60.0, hy: -40.0, ..Default::default() },
+        ];
+        for (i, jig) in frames.iter().enumerate() {
+            let (x, y) = (30.0 + (i % 3) as f32 * 420.0, 30.0 + (i / 3) as f32 * 200.0);
+            let (w, h) = (360.0, 150.0);
+            let path = blob_path(x, y, w, h, [40.0; 4], 3.3, 0.0, jig).unwrap();
+            let mut paint = tiny_skia::Paint::default();
+            paint.set_color(Color::from_rgba8(49, 45, 75, 255));
+            paint.anti_alias = true;
+            pm.fill_path(&path, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
+            let r = tiny_skia::Rect::from_xywh(x, y, w, h).unwrap();
+            let mut st = tiny_skia::Paint::default();
+            st.set_color(Color::from_rgba8(140, 130, 200, 120));
+            pm.stroke_path(&tiny_skia::PathBuilder::from_rect(r), &st, &tiny_skia::Stroke::default(), tiny_skia::Transform::identity(), None);
+        }
+        pm.save_png(&out).unwrap();
+    }
+
+    /// the pointer swept fast through a bubble: it swings, never jumps from one frame to the next
+    /// (a second sweep in the middle of the swing included), and comes to rest
+    #[test]
+    fn jiggle_is_smooth() {
+        if !animations_on() { return; }
+        let _ctx = pointer_ctx(77, 1.0, (0.0, 0.0));
+        let (x, y, w, h) = (100.0, 100.0, 360.0, 150.0);
+        let sweep = |from: f32, to: f32| { for i in 0..=20 { pointer_at(77, from + (to - from) * i as f32 / 20.0, 175.0); std::thread::sleep(std::time::Duration::from_millis(2)); } };
+        let _ = jiggle_for(1000, 600, x, y, w, h);
+        sweep(60.0, 500.0);
+        let (mut peak, mut jump, mut last) = (0.0f32, 0.0f32, jiggle_for(1000, 600, x, y, w, h));
+        for i in 0..420 {
+            std::thread::sleep(std::time::Duration::from_millis(4));
+            if i == 40 { sweep(500.0, 60.0); }
+            let j = jiggle_for(1000, 600, x, y, w, h);
+            // (a frame after a sweep is 40 ms on: more moved in it)
+            if i != 40 { jump = jump.max((j.d.0 - last.d.0).hypot(j.d.1 - last.d.1)); }
+            peak = peak.max(j.d.0.hypot(j.d.1));
+            last = j;
+        }
+        pointer_gone(77);
+        assert!(peak > 3.0, "a fast sweep moves it: {peak}");
+        assert!(peak <= 14.5, "never past its reach: {peak}");
+        assert!(jump < 2.5, "no jump between frames 4 ms apart: {jump}");
+        let rest = last.d.0.hypot(last.d.1) + last.q.abs();
+        assert!(rest < 0.6, "at rest a second and a half on: {rest} (peak {peak}, biggest step {jump})");
+    }
+}
+
+/// Effects → Transparency: things may be see-through (Liquid glass always is)
+pub fn see_through() -> bool { look().liquid || crate::settings::current()["theme"]["transparency"].as_bool() != Some(false) }
+/// Effects → Blur behind panels on (and something can be seen through)
+pub fn blur_on() -> bool { crate::settings::current()["theme"]["blur"].as_bool() == Some(true) && see_through() }
+
+
+#[cfg(test)]
+mod text_font_test {
+    use super::*;
+
+    /// Material's and Fluid's own font, which Monolith installs: its letters came out empty, and
+    /// on a system with no font of yours set every word in the shell was blank
+    #[test]
+    /// a family that comes as one variable file has its heavier weights as files beside it
+    /// (titles were as thin as the text in Google Sans Flex), and they are heavier
+    #[test]
+    fn a_weight_has_its_own_file() {
+        let ink = |f: &Font| f.rasterize('H', 40.0).1.iter().map(|v| *v as u32).sum::<u32>();
+        for file in ["GoogleSansFlex.ttf", "Lora-Variable.ttf", "PlayfairDisplay.ttf", "SpaceGrotesk-Variable.ttf"] {
+            let path = format!("{}/../../fonts/{file}", env!("CARGO_MANIFEST_DIR"));
+            let plain = load(&path).expect("the font");
+            let black = weight_cut(&path, "black").expect("its Black");
+            let semi = weight_cut(&path, "demibold").expect("its SemiBold");
+            assert!(weight_cut(&path, "medium").is_some());
+            assert!(ink(&load(&black).unwrap()) > ink(&load(&semi).unwrap()), "{file}");
+            assert!(ink(&load(&semi).unwrap()) > ink(&plain), "{file}");
+        }
+        // (a font with no such file keeps its own)
+        assert!(weight_cut(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fonts/Roboto-Regular.ttf"), "black").is_none());
+    }
+
+    #[test]
+    fn only_drawn_characters_are_looked_for_elsewhere() {
+        assert!(spare_worth('→') && spare_worth('日') && spare_worth('é'));
+        assert!(!spare_worth(' ') && !spare_worth('a') && !spare_worth('\u{200d}') && !spare_worth('\u{fe0f}') && !spare_worth('😀'));
+    }
+
+    #[test]
+    fn the_styles_own_font_is_written_with() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fonts/GoogleSansFlex.ttf");
+        if !std::path::Path::new(path).exists() { return; }
+        let f = load(path).expect("Google Sans Flex wasn't read");
+        assert!(draws(&f), "Google Sans Flex is read, but its letters draw nothing");
+        assert!(writes(path));
+        let (m, _) = f.rasterize('a', 24.0);
+        assert!(m.width > 6 && m.height > 6, "an 'a' of Google Sans Flex at 24 px is {} x {}", m.width, m.height);
+    }
+
+    /// a font whose letters still draw nothing is passed over for one that writes
+    #[test]
+    fn a_font_with_empty_letters_is_not_written_with() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fonts/GoogleSansFlex.ttf");
+        let Ok(bytes) = std::fs::read(path) else { return };
+        // (as the reader takes it by itself: every letter named, none drawn)
+        let raw = Font::from_bytes(&bytes[..], FontSettings::default()).unwrap();
+        assert!(names_letters(&raw) && !draws(&raw));
+    }
+
+    /// every font of this system: the ones that name letters yet draw none (run by hand, --ignored --nocapture)
+    #[test]
+    #[ignore]
+    fn survey_of_fonts_that_draw_nothing() {
+        let out = std::process::Command::new("fc-list").args([":", "file"]).output().unwrap();
+        let (mut all, mut named, mut blank) = (0, 0, Vec::new());
+        for l in String::from_utf8_lossy(&out.stdout).lines() {
+            let f = l.trim().trim_end_matches(':');
+            all += 1;
+            let Some(font) = load(f) else { continue };
+            if !"aZ0".chars().all(|c| font.lookup_glyph_index(c) != 0) { continue; }
+            named += 1;
+            if !draws(&font) { blank.push(f.to_string()); }
+        }
+        println!("{all} files, {named} with letters, {} of those draw nothing:", blank.len());
+        for b in blank { println!("  {b}"); }
+    }
+
+    #[test]
+    fn a_font_that_cannot_be_read_is_not_written_with() {
+        // (not a font at all, and a Type 1 one when the system has it)
+        let junk = std::env::temp_dir().join("monolith-not-a-font.t1");
+        std::fs::write(&junk, b"%!PS-AdobeFont-1.0: Nothing 1.0\n").unwrap();
+        assert!(!writes(junk.to_str().unwrap()));
+        let _ = std::fs::remove_file(&junk);
+        assert!(!writes("/nonexistent/font.ttf"));
+        // (the icon font has no letters: not a text font either)
+        let icons = std::env::temp_dir().join("monolith-icons-test.ttf");
+        std::fs::write(&icons, &include_bytes!("../fonts/MonolithSymbols-Rounded.ttf")[..]).unwrap();
+        assert!(!writes(icons.to_str().unwrap()));
+        let _ = std::fs::remove_file(&icons);
+    }
+
+    #[test]
+    fn marks_you_cannot_see_take_no_room() {
+        // (a chat app wraps names in direction marks (U+2068, U+2069), a name such as "shadoww (#general, chat)" was drawn
+        // with an empty box for each one)
+        if any_text_font().is_none() { return; }
+        let mut p = Painter::new();
+        let plain = p.width("shadoww (#general, chat)", 14.0);
+        let marked = p.width("\u{2068}shadoww\u{2069} (\u{2068}#general\u{2069}, \u{2068}chat\u{2069})\u{200b}\u{feff}\u{1b}", 14.0);
+        assert!((plain - marked).abs() < 0.01, "{plain} against {marked}");
+        for ch in ['\u{2068}', '\u{2069}', '\u{200e}', '\u{202a}', '\u{1b}', '\u{7f}', '\u{fe0f}'] { assert!(unseen(ch), "{:x}", ch as u32); }
+        for ch in ['a', ' ', '\t', '\n', 'é', '★', '—'] { assert!(!unseen(ch), "{:x}", ch as u32); }
+    }
+
+    #[test]
+    fn a_font_asked_for_by_any_name_ends_in_one_that_writes() {
+        // (only where there are fonts at all: a build machine may have none)
+        if any_text_font().is_none() { return; }
+        for weight in ["medium", "black", "demibold"] {
+            let f = text_font_file("No Such Font Family 12345", weight).expect("fonts are installed, yet none was picked");
+            assert!(writes(&f), "{f} was picked but can't be written with");
+        }
+    }
+}

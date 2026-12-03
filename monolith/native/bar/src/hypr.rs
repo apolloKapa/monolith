@@ -1,0 +1,197 @@
+//! Hyprland: its event socket says something changed; a fresh look at its workspaces, monitors and
+//! windows then goes out as niri's events would (niri::State reads both), so the rest of the
+//! shell doesn't care which it's on. Workspaces switched through its command socket.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use calloop::channel::Sender;
+use serde_json::{json, Value};
+
+fn dir() -> Option<String> {
+    let sig = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?;
+    let rt = std::env::var("XDG_RUNTIME_DIR").ok()?;
+    Some(format!("{rt}/hypr/{sig}"))
+}
+
+pub fn here() -> bool { dir().is_some() }
+
+/// one request to Hyprland's command socket, its answer
+fn ask(cmd: &str) -> Option<String> {
+    let mut s = UnixStream::connect(format!("{}/.socket.sock", dir()?)).ok()?;
+    s.write_all(cmd.as_bytes()).ok()?;
+    let mut out = String::new();
+    s.read_to_string(&mut out).ok()?;
+    Some(out)
+}
+
+/// Lua run in Hyprland's config at once (Hyprland 0.57's `hyprctl eval`): an option set live, no
+/// reload. False when it said anything but ok (an older Hyprland, a config of the older kind)
+pub fn eval(code: &str) -> bool {
+    ask(&format!("eval {code}")).is_some_and(|o| o.trim() == "ok")
+}
+
+/// Hyprland lets a lock screen that comes back lock again only with this option. Without it, the
+/// shell restarted (an update, a crash) while the screen was locked was refused: the screen stayed
+/// on Hyprland's "the lockscreen app died" until you logged out from a console, and the shell,
+/// refused, lost its connection and was started over and over. Set when the shell starts and
+/// after each reload of Hyprland's config (which puts its own value back). Whether it's set
+pub fn lock_restore() -> bool {
+    if !here() { return true; }
+    eval("hl.config({ misc = { allow_session_lock_restore = true } })")
+        || ask("keyword misc:allow_session_lock_restore 1").is_some_and(|o| o.trim() == "ok")
+}
+
+/// whether Hyprland's session is locked now (None: it didn't say)
+pub fn locked() -> Option<bool> {
+    let t = ask("j/locked")?;
+    if t.contains("true") { Some(true) } else if t.contains("false") { Some(false) } else { None }
+}
+
+/// Game mode stripping the shell down: Hyprland's own animations, blur, shadows, dimming and
+/// see-through windows off, set live (nothing written); off again: its config read again, which
+/// puts back what it says. (A reload while it's on comes back here: see HyprConfigReloaded)
+pub fn lean(on: bool) {
+    if !here() { return; }
+    std::thread::spawn(move || {
+        if on {
+            let _ = ask("eval hl.config({ animations = { enabled = false }, decoration = { blur = { enabled = false }, shadow = { enabled = false }, dim_inactive = false, active_opacity = 1.0, inactive_opacity = 1.0, fullscreen_opacity = 1.0 } })");
+        } else {
+            let _ = ask("reload");
+        }
+    });
+}
+
+/// the focused window's process (game mode's End the focused program)
+pub fn focused_pid() -> Option<u64> {
+    let v: Value = serde_json::from_str(&ask("j/activewindow")?).ok()?;
+    v["pid"].as_u64().filter(|p| *p > 1)
+}
+
+/// One menu turning into another (morph.rs) is drawn on a surface of its own, put over the old
+/// menu just as that one goes. Hyprland fades every layer in and out by itself: the journey's
+/// surface faded in while the old menu faded out under it, so the whole thing went pale half way
+/// and read as one menu fading into the next. That surface is told to appear at once. Said at
+/// the start and after each config reload (a reload forgets what was said at runtime); a Hyprland
+/// with the older config format doesn't know the request and answers with an error nobody sees
+pub fn menu_rules() {
+    if !here() { return; }
+    std::thread::spawn(|| {
+        let _ = ask("eval hl.layer_rule({ name = \"monolith-morph\", match = { namespace = \"^monolith-native-morph$\" }, no_anim = true })");
+        // (the bar too: it comes and goes its own way, and Hyprland gliding its surface from the top
+        // to the bottom when Desktop mode is switched showed a second taskbar on its way down, its shadow after it)
+        let _ = ask("eval hl.layer_rule({ name = \"monolith-bar\", match = { namespace = \"^monolith-native-(taskbar|mini)(-shadow)?$\" }, no_anim = true })");
+    });
+}
+
+fn addr(a: &Value) -> u64 { a.as_str().and_then(|s| u64::from_str_radix(s.trim_start_matches("0x"), 16).ok()).unwrap_or(0) }
+
+/// what Hyprland has now, as niri's events
+fn look() -> Option<Vec<Value>> {
+    let ws: Value = serde_json::from_str(&ask("j/workspaces")?).ok()?;
+    let mons: Value = serde_json::from_str(&ask("j/monitors")?).ok()?;
+    let clients: Value = serde_json::from_str(&ask("j/clients")?).ok()?;
+    let mons = mons.as_array().cloned().unwrap_or_default();
+    let focused_mon = mons.iter().find(|m| m["focused"].as_bool() == Some(true)).and_then(|m| m["name"].as_str()).map(String::from);
+    let active = |out: &str| mons.iter().find(|m| m["name"].as_str() == Some(out)).and_then(|m| m["activeWorkspace"]["id"].as_i64());
+    let workspaces: Vec<Value> = ws.as_array().into_iter().flatten()
+        // (special workspaces, the scratchpads and minimised windows, have negative ids)
+        .filter(|w| w["id"].as_i64().is_some_and(|i| i > 0))
+        .map(|w| {
+            let id = w["id"].as_i64().unwrap_or(0);
+            let out = w["monitor"].as_str().unwrap_or("").to_string();
+            let act = active(&out) == Some(id);
+            json!({ "id": id, "idx": id, "output": out, "is_active": act, "is_focused": act && focused_mon.as_deref() == Some(out.as_str()) })
+        }).collect();
+    let mut focus = Value::Null;
+    let windows: Vec<Value> = clients.as_array().into_iter().flatten().map(|c| {
+        let id = addr(&c["address"]);
+        let f = c["focusHistoryID"].as_i64() == Some(0);
+        if f { focus = json!(id); }
+        // (its box on its monitor, as niri's tile on the workspace's view; scaled monitors count in logical px)
+        let mon = mons.iter().find(|m| m["id"] == c["monitor"]);
+        let (mx, my) = mon.map_or((0.0, 0.0), |m| (m["x"].as_f64().unwrap_or(0.0), m["y"].as_f64().unwrap_or(0.0)));
+        let at = (c["at"][0].as_f64().unwrap_or(0.0) - mx, c["at"][1].as_f64().unwrap_or(0.0) - my);
+        let layout = json!({ "tile_pos_in_workspace_view": [at.0, at.1], "tile_size": c["size"] });
+        json!({ "id": id, "title": c["title"], "workspace_id": c["workspace"]["id"], "is_focused": f, "app_id": c["class"], "layout": layout, "is_floating": c["floating"], "focus_history": c["focusHistoryID"] })
+    }).collect();
+    Some(vec![
+        json!({ "WorkspacesChanged": { "workspaces": workspaces } }),
+        json!({ "WindowsChanged": { "windows": windows } }),
+        json!({ "WindowFocusChanged": { "id": focus } }),
+    ])
+}
+
+pub fn listen(tx: Sender<Value>) {
+    let dirty = Arc::new(AtomicBool::new(true));
+    // (events come in bursts: one fresh look at most every 40 ms)
+    let d = dirty.clone();
+    let tx2 = tx.clone();
+    std::thread::spawn(move || loop {
+        if d.swap(false, Ordering::Relaxed) {
+            if let Some(evs) = look() { for e in evs { if tx2.send(e).is_err() { return; } } }
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    });
+    std::thread::spawn(move || loop {
+        if let Some(s) = dir().and_then(|d| UnixStream::connect(format!("{d}/.socket2.sock")).ok()) {
+            for line in BufReader::new(s).lines() {
+                let Ok(line) = line else { break };
+                let ev = line.split(">>").next().unwrap_or("");
+                // (a config reload forgets what Desktop mode sent at runtime: said, to send it again)
+                if ev == "configreloaded" { let _ = tx.send(json!({ "HyprConfigReloaded": {} })); }
+                if matches!(ev, "workspace" | "workspacev2" | "focusedmon" | "focusedmonv2" | "activewindow" | "activewindowv2" | "openwindow"
+                    | "closewindow" | "movewindow" | "movewindowv2" | "createworkspace" | "createworkspacev2" | "destroyworkspace"
+                    | "destroyworkspacev2" | "monitoradded" | "monitoraddedv2" | "monitorremoved" | "windowtitle" | "windowtitlev2") {
+                    dirty.store(true, Ordering::Relaxed);
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    });
+}
+
+/// to a workspace: the classic dispatcher, and if a Lua config (Hyprland 0.55+) refuses it, Lua
+pub fn focus_workspace(id: u64) {
+    std::thread::spawn(move || {
+        let classic = ask(&format!("dispatch workspace {id}"));
+        if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("hypr classic: {classic:?}"); }
+        if classic.map(|r| r.trim() == "ok") != Some(true) {
+            let lua = ask(&format!("dispatch hl.dsp.focus({{ workspace = {id} }})"));
+            if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("hypr lua: {lua:?}"); }
+        }
+    });
+}
+
+/// to a window (its id: its address as a number): classic dispatcher, else Lua
+/// a window closed (asked to, as its own close button does)
+pub fn close_window(id: u64) {
+    std::thread::spawn(move || {
+        let a = format!("address:0x{id:x}");
+        if ask(&format!("dispatch closewindow {a}")).map(|r| r.trim() == "ok") != Some(true) {
+            let _ = ask(&format!("dispatch hl.dsp.window.close({{ window = \"{a}\" }})"));
+        }
+    });
+}
+
+pub fn focus_window(id: u64) {
+    std::thread::spawn(move || {
+        let a = format!("address:0x{id:x}");
+        if ask(&format!("dispatch focuswindow {a}")).map(|r| r.trim() == "ok") != Some(true) {
+            let _ = ask(&format!("dispatch hl.dsp.focus({{ window = \"{a}\" }})"));
+        }
+    });
+}
+
+/// the monitors off (idle) or on again
+pub fn screens(on: bool) {
+    std::thread::spawn(move || {
+        let classic = ask(if on { "dispatch dpms on" } else { "dispatch dpms off" });
+        if classic.map(|r| r.trim() == "ok") != Some(true) {
+            let _ = ask(&format!("dispatch hl.dsp.dpms({{ action = \"{}\" }})", if on { "enable" } else { "disable" }));
+        }
+    });
+}

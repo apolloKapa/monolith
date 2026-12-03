@@ -1,0 +1,233 @@
+{
+  "general": {
+    "language": "en",
+    "avatarPath": "/var/lib/AccountsService/icons/user",
+    "muteSfx": false,
+    "weatherInterval": 5,
+    "weatherUnit": "metric",
+    "sfxVolume": 100,
+    "screenshotCaptureOnRelease": false,
+    "quickactions": true
+  },
+  "syspanel": {
+    "clipExpandProgress": 0,
+    "clipExpanded": false,
+    "clipState": 1
+  },
+  "bar": {
+    "position": "left",
+    "width": 100,
+    "height": 40,
+    "opacity": 100,
+    "style": "frame",
+    "time": {
+      "format": "HH:mm:ss"
+    },
+    "autohide": false,
+    "autohideTimeout": 1000,
+    "modules": {
+      "left": [
+        "workspaces",
+        "media"
+      ],
+      "center": [
+        [
+          "timedate",
+          "info",
+          "weather"
+        ]
+      ],
+      "right": [
+        "tray",
+        [
+          "wifi",
+          "bt",
+          "vol"
+        ]
+      ]
+    },
+    "distinctPills": true,
+    "centerByEdges": true,
+    "groupColors": {
+      "g_timedate": "#9ecafc",
+      "g_kb": "#514060"
+    },
+    "menuStyle": "icon",
+    "workspacesStyle": "pills",
+    "timeStyle": "google",
+    "visAlignment": "center",
+    "visContinuous": false,
+    "sysmonStyle": "wave",
+    "sysmonStats": [
+      "cpu",
+      "ram",
+      "temp"
+    ],
+    "batShowPercent": false,
+    "batShowIcon": true,
+    "visBarCount": 14,
+    "wifiStyle": "button",
+    "btShowIcon": true,
+    "btShowName": true,
+    "btStyle": "button"
+  },
+  "theme": {
+    "fontFamily": "Google Sans Flex",
+    "borderRadius": 10,
+    "activePreset": "Matugen",
+    "matugen": true,
+    "blurBackground": false,
+    "blurStyle": "material",
+    "colors": {
+      "base": "#000000",
+      "blue": "#ffffff",
+      "crust": "#000000",
+      "green": "#ffffff",
+      "mantle": "#050505",
+      "maroon": "#808080",
+      "mauve": "#d0d0d0",
+      "overlay0": "#5a5a5a",
+      "overlay1": "#7a7a7a",
+      "overlay2": "#9a9a9a",
+      "peach": "#cccccc",
+      "pink": "#e0e0e0",
+      "red": "#a0a0a0",
+      "sapphire": "#e0e0e0",
+      "subtext0": "#a0a0a0",
+      "subtext1": "#c0c0c0",
+      "surface0": "#1a1a1a",
+      "surface1": "#2a2a2a",
+      "surface2": "#3a3a3a",
+      "teal": "#c0c0c0",
+      "text": "#ffffff",
+      "yellow": "#ffffff"
+    },
+    "animations": {
+      "enabled": true,
+      "speed": 2,
+      "niri": true
+    }
+  },
+  "idle": {
+    "enabled": true,
+    "actions": {
+      "dim": {
+        "id": "dim",
+        "timeout": 150,
+        "enabled": false,
+        "respectInhibitors": true,
+        "mprisInhibit": true,
+        "command": "",
+        "resumeCommand": "",
+        "isCustom": false
+      },
+      "dpms": {
+        "id": "dpms",
+        "timeout": 450,
+        "enabled": false,
+        "respectInhibitors": true,
+        "mprisInhibit": true,
+        "command": "",
+        "resumeCommand": "",
+        "isCustom": false
+      },
+      "lock": {
+        "id": "lock",
+        "timeout": 300,
+        "enabled": false,
+        "respectInhibitors": true,
+        "mprisInhibit": true,
+        "command": "",
+        "resumeCommand": "",
+        "isCustom": false
+      },
+      "suspend": {
+        "id": "suspend",
+        "timeout": 600,
+        "enabled": false,
+        "respectInhibitors": true,
+        "mprisInhibit": true,
+        "command": "",
+        "resumeCommand": "",
+        "isCustom": false
+      }
+    }
+  },
+  "notifications": {
+    "dnd": false,
+    "position": "top right",
+    "sound": true,
+    "soundFile": "/home/user/.local/share/monolith/src/assets/sounds/notifications/WakeUp.mp3"
+  },
+  "display": {
+    "monitors": {
+      "eDP-1": {
+        "enabled": false,
+        "scale": 1
+      },
+      "HDMI-A-1": {
+        "scale": 0.8
+      }
+    }
+  },
+  "wallpaperDir": "/home/user/Pictures/Wallpapers",
+  "launcher": {
+    "position": "center",
+    "width": 600,
+    "itemCount": 6,
+    "terminalCommand": "kitty -e",
+    "smartRanking": true
+  },
+  "dock": {
+    "enabled": true,
+    "position": "bottom",
+    "onTop": true,
+    "elementSize": 44,
+    "floating": false,
+    "background": true,
+    "exclusive": false,
+    "autohide": false,
+    "smartAutohide": true,
+    "autohideTimeout": 250,
+    "editing": false,
+    "apps": [
+      {
+        "name": "Kitty",
+        "comment": "Fast, feature-rich, GPU based terminal",
+        "desktop_id": "kitty",
+        "icon": "kitty"
+      },
+      {
+        "name": "Thunar",
+        "comment": "Browse the filesystem with the file manager",
+        "desktop_id": "thunar",
+        "icon": "org.xfce.thunar"
+      },
+      {
+        "name": "LibreWolf",
+        "comment": "Browse the World Wide Web",
+        "desktop_id": "librewolf",
+        "icon": "librewolf"
+      }
+    ],
+    "overrideBoundsCorrection": false,
+    "enableScrolling": false,
+    "visibleElements": 7,
+    "hoverScale": 120,
+    "cascadeScale": true,
+    "focusRunning": true,
+    "showRunningIndicators": true,
+    "showRunningApps": true,
+    "runningScope": "auto"
+  },
+  "osd": {
+    "horizontalPosition": 50,
+    "verticalPosition": 90,
+    "orientation": "horizontal",
+    "showCapsLock": false,
+    "showNumLock": false,
+    "showAirplane": true,
+    "showKbLayout": true,
+    "attachToBar": true
+  }
+}

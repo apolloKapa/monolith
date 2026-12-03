@@ -1,0 +1,1402 @@
+//! More of the widgets' looks (the Quickshell shell's wall/faces): the text and hand clocks, the
+//! date, the system and battery looks, the weather, the calendar, notes, text, a picture and the
+//! notifications. Each draws into the widget's own picture (`w` x `h` px, `s` px to the logical px).
+
+use crate::draw::{c, Painter};
+use crate::faces::{alpha, circle, fill, lighter_col, opt_col, opt_num, opt_on, opt_str, plate, rgb, stroke, Now};
+use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, PixmapMut, PixmapPaint, Transform};
+
+pub const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+pub const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/// today: the weekday (0 Sunday), the day of the month, the month (0 January), the year
+pub struct Day { pub wday: usize, pub mday: u32, pub mon: usize, pub year: i32 }
+pub fn today() -> Day {
+    unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&now, &mut tm);
+        Day { wday: tm.tm_wday.clamp(0, 6) as usize, mday: tm.tm_mday.max(1) as u32, mon: tm.tm_mon.clamp(0, 11) as usize, year: tm.tm_year + 1900 }
+    }
+}
+fn month_days(year: i32, mon: usize) -> u32 {
+    match mon { 1 => if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 { 29 } else { 28 }, 3 | 5 | 8 | 10 => 30, _ => 31 }
+}
+
+pub(crate) fn sub(p: &Painter) -> Color { rgb(p, "on_surface_variant", (160, 160, 160), 1.0) }
+fn danger(p: &Painter) -> Color { rgb(p, "error", (255, 120, 110), 1.0) }
+/// a corner as the style has it (Theme.rnd)
+fn rnd(r: f32) -> f32 { if crate::draw::look().square { 0.0 } else { r } }
+pub(crate) fn lh(p: &Painter, px: f32, k: u8) -> f32 { let (a, d) = p.metrics(px, k); a - d }
+
+/// the font a look writes with: the widget's own Font setting, else the shell's (`d`: its weight)
+fn font(p: &mut Painter, n: &Now, d: u8) -> u8 { let f = opt_str(n.o, "font", ""); if f.is_empty() { d } else { p.font_k(f, d) } }
+
+pub(crate) fn icon(p: &mut Painter, pm: &mut PixmapMut, name: &str, cx: f32, cy: f32, px: f32, col: Color, filled: bool) {
+    let g = crate::glyphs::icon(name).to_string();
+    let k = if filled { 6 } else { 1 };
+    let w = p.width_k(&g, px, k);
+    p.text_k(pm, &g, cx - w / 2.0, cy, px, col, k);
+}
+
+/// `t` no wider than `room` (… at its end when it's cut)
+pub(crate) fn elide(p: &mut Painter, t: &str, px: f32, k: u8, room: f32) -> String {
+    if p.width_k(t, px, k) <= room { return t.to_string(); }
+    let mut out: String = t.to_string();
+    while !out.is_empty() && p.width_k(&format!("{out}…"), px, k) > room { out.pop(); }
+    format!("{}…", out.trim_end())
+}
+
+// ── drawn straight on the wallpaper: a soft shadow under it ──
+
+fn blur_alpha(a: &mut [f32], w: usize, h: usize, r: usize) {
+    if r == 0 || w == 0 || h == 0 { return; }
+    let mut t = vec![0f32; a.len()];
+    let n = (2 * r + 1) as f32;
+    for _ in 0..3 {
+        for y in 0..h {
+            let row = &a[y * w..(y + 1) * w];
+            let mut acc: f32 = row.iter().take(r).sum();
+            for x in 0..w { if x + r < w { acc += row[x + r]; } if x > r { acc -= row[x - r - 1]; } t[y * w + x] = acc / n; }
+        }
+        for x in 0..w {
+            let mut acc: f32 = (0..r.min(h)).map(|y| t[y * w + x]).sum();
+            for y in 0..h { if y + r < h { acc += t[(y + r) * w + x]; } if y > r { acc -= t[(y - r - 1) * w + x]; } a[y * w + x] = acc / n; }
+        }
+    }
+}
+
+/// what `draw` paints, over its own soft dark shadow `dy` lower (a look with no card: it has to
+/// read on any wallpaper)
+pub(crate) fn shadowed(pm: &mut PixmapMut, dy: f32, blur: f32, strength: f32, draw: impl FnOnce(&mut PixmapMut)) {
+    let (w, h) = (pm.width(), pm.height());
+    let Some(mut layer) = Pixmap::new(w, h) else { return draw(pm) };
+    draw(&mut layer.as_mut());
+    let (wu, hu) = (w as usize, h as usize);
+    let mut a: Vec<f32> = layer.data().chunks_exact(4).map(|px| px[3] as f32 / 255.0).collect();
+    blur_alpha(&mut a, wu, hu, (blur / 2.0).round().max(1.0) as usize);
+    let off = dy.round() as i32;
+    let data = pm.data_mut();
+    for y in 0..hu {
+        let sy = y as i32 - off;
+        if sy < 0 || sy >= hu as i32 { continue; }
+        for x in 0..wu {
+            let v = a[sy as usize * wu + x] * strength;
+            if v <= 0.002 { continue; }
+            let i = (y * wu + x) * 4;
+            for k in 0..3 { data[i + k] = (data[i + k] as f32 * (1.0 - v)) as u8; }
+            data[i + 3] = (data[i + 3] as f32 * (1.0 - v) + 255.0 * v).min(255.0) as u8;
+        }
+    }
+    pm.draw_pixmap(0, 0, layer.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+}
+
+/// text on the wallpaper (Inked): over its soft shadow. Colouring "digits": each digit its own
+/// colour (`first`: which digit of the clock `s` starts at); "gradient": white, tinted after
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn inked(p: &mut Painter, pm: &mut PixmapMut, n: &Now, s: &str, x: f32, base: f32, px: f32, k: u8, col: Color, first: usize, dy: f32, strength: f32) -> f32 {
+    let mode = opt_str(n.o, "colorMode", "solid");
+    if strength > 0.0 { p.text_shadow(pm, s, x, base, px, Color::TRANSPARENT, k, strength, dy, (px * 0.18).clamp(3.0, 40.0)); }
+    let (mut cx, mut i) = (x, first);
+    for ch in s.chars() {
+        let cc = if mode == "gradient" { Color::WHITE } else if mode == "digits" && ch.is_ascii_digit() { i += 1; opt_col(p, n.o, &format!("digit{i}"), col) } else { col };
+        let mut b = [0u8; 4];
+        cx = p.text_at(pm, ch.encode_utf8(&mut b), cx, base, px, cc, k);
+    }
+    cx
+}
+
+/// Colouring "gradient": what's drawn so far (white ink) takes the gradient's colours, its shadow
+/// stays dark
+pub(crate) fn tint(p: &Painter, pm: &mut PixmapMut, n: &Now) {
+    if opt_str(n.o, "colorMode", "solid") != "gradient" { return; }
+    let (from, to) = (opt_col(p, n.o, "gradFrom", p.colors.accent), opt_col(p, n.o, "gradTo", p.colors.text));
+    let (vx, vy): (f32, f32) = match opt_str(n.o, "gradDir", "down") { "up" => (0.0, -1.0), "right" => (1.0, 0.0), "left" => (-1.0, 0.0), "downRight" => (1.0, 1.0), "upRight" => (1.0, -1.0), "downLeft" => (-1.0, 1.0), "upLeft" => (-1.0, -1.0), _ => (0.0, 1.0) };
+    let (w, h) = (pm.width() as usize, pm.height() as usize);
+    let norm = vx.abs() + vy.abs();
+    let data = pm.data_mut();
+    for y in 0..h { for x in 0..w {
+        let i = (y * w + x) * 4;
+        if data[i + 3] == 0 { continue; }
+        let t = (((x as f32 / w as f32 - 0.5) * vx + (y as f32 / h as f32 - 0.5) * vy) / norm + 0.5).clamp(0.0, 1.0);
+        let g = [from.red() + (to.red() - from.red()) * t, from.green() + (to.green() - from.green()) * t, from.blue() + (to.blue() - from.blue()) * t];
+        for k in 0..3 { data[i + k] = (data[i + k] as f32 * g[k]) as u8; }
+    } }
+}
+
+/// the biggest size `t` fits a `bw` x `bh` box at (Text.Fit: its line no taller, the text no wider)
+pub(crate) fn fit_px(p: &mut Painter, t: &str, k: u8, bw: f32, bh: f32) -> f32 {
+    let px = bh / (lh(p, 100.0, k) / 100.0).max(0.5);
+    let tw = p.width_k(t, px, k);
+    (if tw > bw && tw > 0.0 { px * bw / tw } else { px }).max(4.0)
+}
+
+/// one line filling the widget less an edge (FillText), centred
+#[allow(clippy::too_many_arguments)]
+fn fill_text(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, n: &Now, t: &str, k: u8, edge: f32, col: Color, dy: f32, strength: f32) {
+    let m = w.min(h) * edge;
+    let (bw, bh) = (w - 2.0 * m, h - 2.0 * m);
+    let px = fit_px(p, t, k, bw, bh);
+    let (a, d) = p.metrics(px, k);
+    let tw = p.width_k(t, px, k);
+    inked(p, pm, n, t, (w - tw) / 2.0, h / 2.0 + (a + d) / 2.0, px, k, col, 0, dy, strength);
+    tint(p, pm, n);
+}
+
+// ── the clocks ──
+
+pub fn clock_digital(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
+    let k = font(p, n, 3);
+    let (main, accent, _) = crate::faces::inks(p, n);
+    let ink = if opt_str(n.o, "mainColor", "").is_empty() { crate::draw::lerp(p.colors.text, accent, 0.14) } else { main };
+    fill_text(p, pm, w, h, n, &format!("{:02}{:02}", n.hms.0, n.hms.1), k, 0.06, ink, 3.0 * s, 0.5);
+}
+
+pub fn clock_minimal(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
+    let k = font(p, n, 3);
+    let (main, _, _) = crate::faces::inks(p, n);
+    fill_text(p, pm, w, h, n, &format!("{:02}:{:02}", n.hms.0, n.hms.1), k, 0.05, main, 1.5 * s, 0.55);
+}
+
+pub fn clock_stacked(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
+    let k = font(p, n, 3);
+    let (main, accent, _) = crate::faces::inks(p, n);
+    for (i, (t, px0, col)) in [(format!("{:02}", n.hms.0), h * 0.5, main), (format!("{:02}", n.hms.1), h * 0.55, accent)].into_iter().enumerate() {
+        let tw0 = p.width_k(&t, px0, k);
+        let px = if tw0 > w * 0.98 { px0 * w * 0.98 / tw0 } else { px0 };
+        let (a, d) = p.metrics(px, k);
+        let tw = p.width_k(&t, px, k);
+        inked(p, pm, n, &t, (w - tw) / 2.0, h * (0.25 + 0.5 * i as f32) + (a + d) / 2.0, px, k, col, i * 2, 2.0 * s, 0.55);
+    }
+    tint(p, pm, n);
+}
+
+/// the lock screen's clock: the hours in the accent, the minutes, the date under them; stacked
+/// when the widget is tall
+pub fn clock_lockscreen(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, _s: f32, n: &Now) {
+    let k = font(p, n, 3);
+    let km = font(p, n, 0);
+    let (_, accent, subc) = crate::faces::inks(p, n);
+    let text = p.colors.text;
+    let tall = w < h * 1.25;
+    let dpx = if tall { 150.0 } else { 120.0 };
+    let (hh, mm) = (format!("{:02}", n.hms.0), format!("{:02}", n.hms.1));
+    let d = today();
+    let date = format!("{}, {} {}", DAYS[d.wday], d.mday, MONTHS[d.mon]).to_uppercase();
+    // (laid out at its design size, then scaled to the widget)
+    let date_w = |p: &mut Painter, px: f32, sp: f32| p.width_k(&date, px, km) + sp * date.chars().count().saturating_sub(1) as f32;
+    let (lhd, lh16) = (lh(p, dpx, k), lh(p, 16.0, km));
+    let (whh, wmm, wcol) = (p.width_k(&hh, dpx, k), p.width_k(&mm, dpx, k), p.width_k(":", 80.0, k));
+    let (bw, bh) = if tall { (whh.max(wmm).max(date_w(p, 16.0, 1.4)), lhd - 28.0 + 8.0 + lhd + 8.0 + lh16) } else { ((whh + 4.0 + wcol + 4.0 + wmm).max(date_w(p, 16.0, 1.4)), lhd + 8.0 + lh16) };
+    let z = (w / bw.max(1.0)).min(h / bh.max(1.0));
+    let (x0, y0) = ((w - bw * z) / 2.0, (h - bh * z) / 2.0);
+    let px = dpx * z;
+    let (a, de) = p.metrics(px, k);
+    let (dy, st) = (3.0 * z, 0.4);
+    let date_top;
+    if tall {
+        let (w1, w2) = (p.width_k(&hh, px, k), p.width_k(&mm, px, k));
+        inked(p, pm, n, &hh, x0 + (bw * z - w1) / 2.0, y0 + a, px, k, accent, 0, dy, st);
+        let top2 = y0 + (lhd - 28.0 + 8.0) * z;
+        inked(p, pm, n, &mm, x0 + (bw * z - w2) / 2.0, top2 + a, px, k, text, 2, dy, st);
+        date_top = top2 + (lhd + 8.0) * z;
+    } else {
+        let row = (whh + 4.0 + wcol + 4.0 + wmm) * z;
+        let mut x = x0 + (bw * z - row) / 2.0;
+        x = inked(p, pm, n, &hh, x, y0 + a, px, k, accent, 0, dy, st) + 4.0 * z;
+        let cpx = 80.0 * z;
+        let (ca, cd) = p.metrics(cpx, k);
+        x = inked(p, pm, n, ":", x, y0 + (a - de) / 2.0 + (ca + cd) / 2.0, cpx, k, subc, 9, dy, st) + 4.0 * z;
+        inked(p, pm, n, &mm, x, y0 + a, px, k, text, 2, dy, st);
+        date_top = y0 + (lhd + 8.0) * z;
+    }
+    // (the date, its letters spaced out)
+    let (px2, sp) = (16.0 * z, 1.4 * z);
+    let (a2, _) = p.metrics(px2, km);
+    let mut x = x0 + (bw * z - date_w(p, px2, sp)) / 2.0;
+    let gcol = if opt_str(n.o, "colorMode", "solid") == "gradient" { Color::WHITE } else { subc };
+    p.text_shadow(pm, &date, x, date_top + a2, px2, Color::TRANSPARENT, km, 0.4, dy, (px2 * 0.3).max(2.0));
+    for ch in date.chars() { let mut b = [0u8; 4]; x = p.text_at(pm, ch.encode_utf8(&mut b), x, date_top + a2, px2, gcol, km) + sp; }
+    tint(p, pm, n);
+}
+
+/// a hand: a rounded bar from the middle outwards (`deg` clockwise from 12)
+fn hand(pm: &mut PixmapMut, cx: f32, cy: f32, deg: f32, len: f32, thick: f32, back: f32, col: Color) {
+    let (dx, dy) = (deg.to_radians().sin(), -deg.to_radians().cos());
+    let (a, b) = ((-back + thick / 2.0).min(len / 2.0), (len - thick / 2.0).max(thick / 2.0));
+    let mut pb = PathBuilder::new();
+    pb.move_to(cx + dx * a, cy + dy * a);
+    pb.line_to(cx + dx * b, cy + dy * b);
+    if let Some(path) = pb.finish() { stroke(pm, &path, col, thick); }
+}
+
+pub fn clock_analog(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
+    let side = w.min(h);
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    plate(p, pm, cx - side / 2.0, cy - side / 2.0, side, side, s, n, side / s / 2.0);
+    let (main, accent, subc) = crate::faces::inks(p, n);
+    let (hh, mm, ss) = (n.hms.0 % 12, n.hms.1, n.hms.2);
+    hand(pm, cx, cy, hh as f32 * 30.0 + mm as f32 / 2.0 + ss as f32 / 120.0, side * 0.32, side * 0.045, 0.0, main);
+    hand(pm, cx, cy, mm as f32 * 6.0 + ss as f32 / 10.0, side * 0.42, side * 0.03, 0.0, subc);
+    if opt_on(n.o, "showSeconds", true) { hand(pm, cx, cy, ss as f32 * 6.0, side * 0.46, side * 0.015, 0.0, accent); }
+    circle(pm, cx, cy, side / 40.0, accent);
+}
+
+/// Material's clock: the four digits two over two, each in the middle of its cell
+pub fn clock_material(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, _s: f32, n: &Now) {
+    let own = opt_str(n.o, "font", "");
+    let k = p.font_k(if own.is_empty() { "Google Sans Flex" } else { own }, 3);
+    let (main, accent, _) = crate::faces::inks(p, n);
+    let mode = opt_str(n.o, "colorMode", "solid");
+    // (the digits' own boxes, at a size to measure them by)
+    let probe = 100.0;
+    let boxes: Vec<(f32, f32, f32)> = (0..10u8).map(|d| p.glyph_k((b'0' + d) as char, probe, k).map_or((0.0, 60.0, 72.0), |(m, _)| (m.xmin as f32, m.width as f32, m.height as f32))).collect();
+    let (uw, uh) = (boxes.iter().map(|b| b.1).fold(1.0, f32::max), boxes.iter().map(|b| b.2).fold(1.0, f32::max));
+    let px = probe * (w * 0.94 / (2.0 * uw)).min(h * 0.94 / (2.0 * uh));
+    let (cw, ch) = (uw * px / probe, uh * px / probe);
+    let (x0, y0) = (w / 2.0 - cw, h / 2.0 - ch);
+    let digits = format!("{:02}{:02}", n.hms.0, n.hms.1);
+    for (i, d) in digits.chars().enumerate() {
+        let bx = boxes[d.to_digit(10).unwrap_or(0) as usize];
+        let x = x0 + (i % 2) as f32 * cw + (cw - bx.1 * px / probe) / 2.0 - bx.0 * px / probe;
+        let base = y0 + (i / 2) as f32 * ch + ch;
+        let mine = if i == 0 || i == 3 { main } else { accent };
+        let col = if mode == "gradient" { Color::WHITE } else if mode == "digits" { opt_col(p, n.o, &format!("digit{}", i + 1), mine) } else { mine };
+        let t = d.to_string();
+        for (drop, a) in [(0.045, 0.14), (0.022, 0.26)] { p.text_at(pm, &t, x, base + px * drop, px, c(0, 0, 0, (a * 255.0) as u8), k); }
+        p.text_at(pm, &t, x, base, px, col, k);
+    }
+    tint(p, pm, n);
+}
+
+/// Material's clock with hands: a dial with twelve soft lobes, two thick hands, the seconds a dot
+/// going round its edge
+pub fn clock_material_analog(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, _s: f32, n: &Now) {
+    let side = w.min(h);
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    let dial = rgb(p, "primary_container", (70, 70, 80), 1.0);
+    let has = |key: &str| !opt_str(n.o, key, "").is_empty();
+    let (main, accent, _) = crate::faces::inks(p, n);
+    let hour_ink = if has("mainColor") { main } else { rgb(p, "secondary", (190, 190, 200), 1.0) };
+    let minute_ink = if has("accentColor") { accent } else { rgb(p, "primary", (200, 200, 220), 1.0) };
+    let second_ink = if has("accentColor") { accent } else { rgb(p, "tertiary", (220, 190, 210), 1.0) };
+    let mut pb = PathBuilder::new();
+    for i in 0..=240 {
+        let deg = i as f32 * 1.5;
+        let r = side * 0.46 + side * 0.012 * (12.0 * deg.to_radians()).cos();
+        let (x, y) = (cx + r * deg.to_radians().sin(), cy - r * deg.to_radians().cos());
+        if i == 0 { pb.move_to(x, y); } else { pb.line_to(x, y); }
+    }
+    pb.close();
+    if let Some(path) = pb.finish() { fill(pm, &path, dial); }
+    let (hh, mm, ss) = (n.hms.0 % 12, n.hms.1, n.hms.2);
+    let (t1, t2) = (side * 0.076, side * 0.082);
+    hand(pm, cx, cy, hh as f32 * 30.0 + mm as f32 / 2.0, side * 0.24 + t1 / 2.0, t1, t1 / 2.0, hour_ink);
+    hand(pm, cx, cy, mm as f32 * 6.0 + ss as f32 / 10.0, side * 0.36 + t2 / 2.0, t2, t2 / 2.0, minute_ink);
+    if opt_on(n.o, "showSeconds", true) {
+        let dot = side * 0.0425;
+        let orbit = (side / 2.0 - h * 0.075 - dot).max(1.0);
+        let a = (ss as f32 * 6.0).to_radians();
+        circle(pm, cx + orbit * a.sin(), cy - orbit * a.cos(), dot, second_ink);
+    }
+    circle(pm, cx, cy, side * 0.015, dial);
+}
+
+// ── the date ──
+
+pub fn date_full(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, _n: &Now) {
+    let d = today();
+    let (t1, t2) = (DAYS[d.wday].to_string(), format!("{} {} {}", d.mday, MONTHS[d.mon], d.year));
+    let (px1, px2) = (fit_px(p, &t1, 3, w, h * 0.6), fit_px(p, &t2, 3, w, h * 0.32));
+    let (_, d1) = p.metrics(px1, 3);
+    let (a2, _) = p.metrics(px2, 3);
+    let y0 = h * 0.04;
+    let (text, subc) = (p.colors.text, sub(p));
+    p.text_shadow(pm, &t1, 0.0, y0 + h * 0.6 + d1, px1, text, 3, 0.55, 2.0 * s, (px1 * 0.18).clamp(3.0, 40.0));
+    p.text_shadow(pm, &t2, 0.0, y0 + h * 0.6 + a2, px2, subc, 3, 0.55, 2.0 * s, (px2 * 0.18).clamp(3.0, 40.0));
+}
+
+pub fn date_compact(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, _n: &Now) {
+    let d = today();
+    let t = format!("{} {} {}", &DAYS[d.wday][..3], d.mday, &MONTHS[d.mon][..3]);
+    let px = fit_px(p, &t, 3, w, h);
+    let (a, de) = p.metrics(px, 3);
+    let tw = p.width_k(&t, px, 3);
+    let text = p.colors.text;
+    p.text_shadow(pm, &t, (w - tw) / 2.0, h / 2.0 + (a + de) / 2.0, px, text, 3, 0.55, 2.0 * s, (px * 0.18).clamp(3.0, 40.0));
+}
+
+// ── the computer's use ──
+
+/// the root disk: used and all of it (bytes), read again every half minute
+pub fn disk() -> (u64, u64) {
+    use std::sync::Mutex;
+    static LAST: Mutex<Option<(std::time::Instant, (u64, u64))>> = Mutex::new(None);
+    let mut g = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, v)) = g.as_ref() { if at.elapsed().as_secs() < 30 { return *v; } }
+    let v = unsafe {
+        let mut st: libc::statvfs = std::mem::zeroed();
+        if libc::statvfs(c"/".as_ptr(), &mut st) == 0 { let (bs, all) = (st.f_frsize as u64, st.f_blocks as u64); (all.saturating_sub(st.f_bfree as u64) * bs, all * bs) } else { (0, 0) }
+    };
+    *g = Some((std::time::Instant::now(), v));
+    v
+}
+fn bytes(b: u64) -> String {
+    let g = b as f64 / 1073741824.0;
+    if g >= 1024.0 { format!("{:.1} TB", g / 1024.0) } else if g >= 100.0 { format!("{g:.0} GB") } else { format!("{g:.1} GB") }
+}
+
+struct Metric { value: f32, text: String, title: &'static str, detail: String, icon: &'static str, col: Color }
+fn metric(p: &Painter, n: &Now, kind: &str) -> Metric {
+    let y = &n.sys;
+    let accent = p.colors.accent;
+    match kind {
+        "ram" => Metric { value: y.mem, text: format!("{:.1}G", y.mem_used as f64 / 1073741824.0), title: "Memory", detail: format!("{}% of {}", (y.mem * 100.0).round(), bytes(y.mem_total)), icon: "memory_alt", col: lighter_col(accent, 1.1) },
+        "temp" => Metric { value: (y.temp / 100.0).min(1.0), text: format!("{}°", y.temp.round()), title: "Temperature", detail: if y.gpu_temp > 0.0 { format!("GPU {}°", y.gpu_temp.round()) } else { String::new() }, icon: "device_thermostat", col: rgb(p, "tertiary", (192, 192, 192), 1.0) },
+        "disk" => { let (used, all) = disk(); let v = if all > 0 { used as f32 / all as f32 } else { 0.0 };
+            Metric { value: v, text: format!("{}%", (v * 100.0).round()), title: "Disk", detail: format!("{} of {}", bytes(used), bytes(all)), icon: "hard_drive", col: rgb(p, "secondary", (192, 192, 192), 1.0) } }
+        _ => Metric { value: y.cpu, text: format!("{}%", (y.cpu * 100.0).round()), title: "CPU", detail: if y.cpu_avg > 0.0 { format!("avg {}%", (y.cpu_avg * 100.0).round()) } else { String::new() }, icon: "developer_board", col: lighter_col(accent, 1.3) },
+    }
+}
+
+/// a liquid filling a rounded box from the bottom (or from the left), its surface a wave while
+/// it's partly full (WaveFill)
+#[allow(clippy::too_many_arguments)]
+fn wave_fill(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, value: f32, col: Color, horizontal: bool, max_amp: f32) {
+    let level = value.clamp(0.0, 1.0);
+    if level <= 0.001 { return; }
+    let amp = if level > 0.01 && level < 0.99 { max_amp * (level * std::f32::consts::PI).sin() } else { 0.0 };
+    let wave = |i: usize| amp * (0.8 + std::f32::consts::TAU * i as f32 / 48.0).sin();
+    let mut pb = PathBuilder::new();
+    if horizontal {
+        let at = x + w * level;
+        pb.move_to(x, y);
+        for i in 0..=48 { pb.line_to(at + wave(i), y + h * i as f32 / 48.0); }
+        pb.line_to(x, y + h);
+    } else {
+        let at = y + h * (1.0 - level);
+        pb.move_to(x, y + h);
+        for i in 0..=48 { pb.line_to(x + w * i as f32 / 48.0, at + wave(i)); }
+        pb.line_to(x + w, y + h);
+    }
+    pb.close();
+    let Some(path) = pb.finish() else { return };
+    let Some(mut mask) = tiny_skia::Mask::new(pm.width(), pm.height()) else { return };
+    crate::faces::round_mask(&mut mask, x, y, w, h, r.min(w / 2.0).min(h / 2.0));
+    let (from, to) = (lighter_col(col, 1.0 / 1.05), lighter_col(col, 1.18));
+    let (a, b) = if horizontal { ((x, y), (x + w, y)) } else { ((x, y + h), (x, y)) };
+    let mut paint = Paint { anti_alias: true, ..Default::default() };
+    paint.shader = tiny_skia::LinearGradient::new(a.into(), b.into(), vec![tiny_skia::GradientStop::new(0.0, from), tiny_skia::GradientStop::new(1.0, to)], tiny_skia::SpreadMode::Pad, Transform::identity()).unwrap_or(tiny_skia::Shader::SolidColor(col));
+    pm.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), Some(&mask));
+}
+
+/// one reading as a card that fills up with it (MetricCard)
+pub fn metric_card(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now, kind: &str) {
+    let m = metric(p, n, kind);
+    let small = h / s < 100.0 || w / s < 140.0;
+    let base = crate::draw::theme_corner(80.0, if small { 10.0 } else { 12.0 });
+    plate(p, pm, 0.0, 0.0, w, h, s, n, base);
+    let r = crate::faces::plate_r(n.o, base, w / s, h / s) * s;
+    wave_fill(pm, 0.0, 0.0, w, h, r, m.value, m.col, false, if small { 4.0 } else { 5.0 } * s);
+    let surface = h * (1.0 - m.value.clamp(0.0, 1.0));
+    let sunk = |y: f32| m.value > 0.01 && surface < y;
+    let text = p.colors.text;
+    let on = rgb(p, "on_primary", (27, 27, 31), 1.0);
+    let ink = |y: f32| if sunk(y) { on } else { text };
+    let pad = if small { 10.0 } else { 12.0 } * s;
+    let ic = if small { 26.0 } else { 30.0 } * s;
+    let top = sunk(pad + ic / 2.0);
+    let bubble = if top { c(0, 0, 0, 38) } else { alpha(p.colors.soft, 0.7) };
+    Painter::pill(pm, pad, pad, ic, ic, rnd((ic / 2.0).min(crate::draw::theme_corner(30.0, 8.0) * s)), bubble);
+    icon(p, pm, m.icon, pad + ic / 2.0, pad + ic / 2.0, ic * 0.58, ink(pad + ic / 2.0), false);
+    let px = if small { 18.0 } else { 24.0 } * s;
+    let tw = p.width_k(&m.text, px, 3);
+    p.text_k(pm, &m.text, w - pad - tw, pad + ic / 2.0, px, ink(pad + ic / 2.0), 3);
+    let (npx, dpx) = (if small { 11.0 } else { 13.0 } * s, 11.0 * s);
+    let show_detail = !small && !m.detail.is_empty();
+    let (nl, dl) = (lh(p, npx, 3), if show_detail { lh(p, dpx, 0) } else { 0.0 });
+    let ny = h - pad - dl - nl / 2.0;
+    p.text_k(pm, m.title, pad, ny, npx, alpha(ink(ny), 0.9), 3);
+    if show_detail { let dy = h - pad - dl / 2.0; let t = elide(p, &m.detail, dpx, 0, w - 2.0 * pad); p.text_k(pm, &t, pad, dy, dpx, alpha(ink(dy), 0.75), 0); }
+}
+
+/// a ring with what it reads in its middle (MetricCircle, BatteryCircle)
+#[allow(clippy::too_many_arguments)]
+fn ring_face(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now, value: f32, col: Color, ic: (&str, bool, Color), text: &str, title: Option<&str>) {
+    let d = w.min(h);
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    let track = rgb(p, "surface_container_highest", (42, 42, 42), 1.0);
+    let (wavy, thick) = (opt_on(n.o, "sineWave", true), opt_num(n.o, "lineThickness", 8.0) as f32);
+    let (tc, sc) = (p.colors.text, sub(p));
+    let dl = d / s;
+    shadowed(pm, 1.5 * s, 6.0 * s, 0.55, |pm| {
+        crate::faces::wave_ring_as(pm, cx, cy, d, value, thick, col, track, wavy);
+        let ipx = if dl >= 72.0 { d * 0.16 } else { 0.0 };
+        let tpx = d * if dl < 110.0 { 0.2 } else { 0.22 };
+        let lpx = if dl >= 96.0 && title.is_some() { d * 0.095 } else { 0.0 };
+        let gap = 2.0 * s;
+        let (il, tl, ll) = (if ipx > 0.0 { ipx + gap } else { 0.0 }, lh(p, tpx, 3), if lpx > 0.0 { lh(p, lpx, 5) + gap } else { 0.0 });
+        let mut y = cy - (il + tl + ll) / 2.0;
+        if ipx > 0.0 { icon(p, pm, ic.0, cx, y + ipx / 2.0, ipx, ic.2, ic.1); y += il; }
+        let tw = p.width_k(text, tpx, 3);
+        p.text_k(pm, text, cx - tw / 2.0, y + tl / 2.0, tpx, tc, 3);
+        y += tl + gap;
+        if let (true, Some(t)) = (lpx > 0.0, title) { let lw = p.width_k(t, lpx, 5); p.text_k(pm, t, cx - lw / 2.0, y + (ll - gap) / 2.0, lpx, sc, 5); }
+    });
+}
+
+pub fn metric_circle(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now, kind: &str) {
+    let m = metric(p, n, kind);
+    let sc = sub(p);
+    ring_face(p, pm, w, h, s, n, m.value, m.col, (m.icon, false, sc), &m.text, Some(m.title));
+}
+
+/// CPU, memory, GPU and temperature as four bars (UsageBars)
+pub fn usage_bars(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
+    plate(p, pm, 0.0, 0.0, w, h, s, n, crate::draw::theme_corner(80.0, 16.0));
+    let z = (w / 300.0).min(h / 170.0).max(0.05);
+    let (lw, lhh) = (w / z, h / z);
+    let gap = (lhh - 28.0 - 120.0) / 3.0;
+    let y = &n.sys;
+    let rows = [("CPU", y.cpu, format!("{}%", (y.cpu * 100.0).round())), ("Memory", y.mem, format!("{}%", (y.mem * 100.0).round())),
+        ("GPU", y.gpu, format!("{}%", (y.gpu * 100.0).round())), ("Temperature", (y.temp / 100.0).min(1.0), format!("{}°", y.temp.round()))];
+    let (text, subc, accent) = (p.colors.text, sub(p), p.colors.accent);
+    let px = 12.0 * z;
+    let l = lh(p, px, 3);
+    for (i, (name, v, val)) in rows.iter().enumerate() {
+        let top = (14.0 + i as f32 * (30.0 + gap)) * z;
+        p.text_k(pm, name, 16.0 * z, top + l / 2.0, px, subc, 3);
+        let vw = p.width_k(val, px, 3);
+        p.text_k(pm, val, (lw - 16.0) * z - vw, top + l / 2.0, px, text, 3);
+        let (bx, by, bw, bh) = (16.0 * z, top + 18.0 * z, (lw - 32.0) * z, 9.0 * z);
+        Painter::pill(pm, bx, by, bw, bh, rnd(bh / 2.0), alpha(text, 0.12));
+        Painter::pill(pm, bx, by, (bw * v.clamp(0.0, 1.0)).max(bh), bh, rnd(bh / 2.0), accent);
+    }
+}
+
+pub fn usage_rings(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
+    plate(p, pm, 0.0, 0.0, w, h, s, n, crate::draw::theme_corner(80.0, 16.0));
+    crate::faces::usage(p, pm, w, h, s, n.sys.cpu, n.sys.mem, n.sys.mem_used, n.sys.temp, false);
+}
+
+// ── the battery ──
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Batt { pub present: bool, pub level: f32, pub charging: bool, pub full: bool, pub secs: u64, pub name: String }
+
+/// the battery (the laptop's, else a device's that reports one), read again every 20 s
+pub fn battery() -> Batt {
+    use std::sync::Mutex;
+    static LAST: Mutex<Option<(std::time::Instant, Batt)>> = Mutex::new(None);
+    let mut g = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, v)) = g.as_ref() { if at.elapsed().as_secs() < 20 { return v.clone(); } }
+    let read = |p: &std::path::Path, f: &str| std::fs::read_to_string(p.join(f)).ok().map(|s| s.trim().to_string());
+    let num = |p: &std::path::Path, f: &str| read(p, f).and_then(|s| s.parse::<f64>().ok());
+    let mut found: Vec<(bool, Batt)> = std::fs::read_dir("/sys/class/power_supply").ok().map(|rd| rd.flatten().filter_map(|e| {
+        let p = e.path();
+        if read(&p, "type")? != "Battery" { return None; }
+        let laptop = read(&p, "scope").as_deref() != Some("Device");
+        let level = num(&p, "capacity")? as f32 / 100.0;
+        let status = read(&p, "status").unwrap_or_default();
+        let (full, charging) = (status == "Full", status == "Charging" || status == "Full");
+        // (how long: what's left (or missing) over what flows)
+        let (now, top, flow) = match (num(&p, "energy_now"), num(&p, "energy_full"), num(&p, "power_now")) {
+            (Some(a), Some(b), Some(c)) => (a, b, c),
+            _ => (num(&p, "charge_now").unwrap_or(0.0), num(&p, "charge_full").unwrap_or(0.0), num(&p, "current_now").unwrap_or(0.0)),
+        };
+        let secs = if flow.abs() > 1.0 { ((if charging { (top - now).max(0.0) } else { now }) / flow.abs() * 3600.0) as u64 } else { 0 };
+        Some((laptop, Batt { present: true, level: level.clamp(0.0, 1.0), charging, full, secs, name: if laptop { "Battery".into() } else { read(&p, "model_name").filter(|m| !m.is_empty()).unwrap_or("Battery".into()) } }))
+    }).collect()).unwrap_or_default();
+    found.sort_by_key(|f| !f.0);
+    let v = found.into_iter().find(|f| f.0 || f.1.level > 0.0).map(|f| f.1).unwrap_or(Batt { name: "No battery".into(), ..Default::default() });
+    *g = Some((std::time::Instant::now(), v.clone()));
+    v
+}
+pub(crate) fn hm(secs: u64) -> String { let (h, m) = (secs / 3600, (secs % 3600 + 30) / 60); if h > 0 { format!("{h} h {m} min") } else { format!("{m} min") } }
+impl Batt {
+    fn time(&self) -> String {
+        if !self.present { "On mains power".into() } else if self.full { "Fully charged".into() }
+        else if self.charging { if self.secs > 0 { format!("{} until full", hm(self.secs)) } else { "Charging".into() } }
+        else if self.secs > 0 { format!("{} left", hm(self.secs)) } else { self.name.clone() }
+    }
+    fn icon(&self) -> &'static str {
+        if !self.present { "power" } else if self.charging { "battery_charging_full" } else if self.level > 0.8 { "battery_full" } else if self.level > 0.6 { "battery_5_bar" }
+        else if self.level > 0.4 { "battery_3_bar" } else if self.level > 0.2 { "battery_2_bar" } else { "battery_alert" }
+    }
+    fn col(&self, p: &Painter) -> Color {
+        if !self.present { sub(p) } else if self.charging { c(0x7b, 0xd8, 0x8f, 255) } else if self.level <= 0.2 { danger(p) } else { rgb(p, "primary", (200, 200, 220), 1.0) }
+    }
+    fn pct(&self) -> String { if self.present { format!("{}%", (self.level * 100.0).round()) } else { "—".into() } }
+}
+
+/// the battery as a card its charge fills from the left (BatteryBar)
+pub fn battery_bar(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
+    let b = battery();
+    let base = crate::draw::theme_corner(80.0, 12.0);
+    plate(p, pm, 0.0, 0.0, w, h, s, n, base);
+    let r = crate::faces::plate_r(n.o, base, w / s, h / s) * s;
+    let col = b.col(p);
+    wave_fill(pm, 0.0, 0.0, w, h, r, b.level, col, true, if b.charging { 10.0 } else { 6.5 } * s);
+    let (text, subc) = (p.colors.text, sub(p));
+    let dark = c(0x15, 0x16, 0x1a, 255);
+    let (ipx, px1, px2) = ((h * 0.36).clamp(22.0 * s, 36.0 * s), (h * 0.26).clamp(14.0 * s, 24.0 * s), (h * 0.13).clamp(9.0 * s, 12.0 * s));
+    let t1 = if b.present { b.pct() } else { "No battery found".into() };
+    let t2 = b.time();
+    let mut readout = |p: &mut Painter, pm: &mut PixmapMut, darkened: bool| {
+        icon(p, pm, b.icon(), 16.0 * s + ipx / 2.0, h / 2.0, ipx, if darkened { dark } else { col }, true);
+        let x = 16.0 * s + ipx + 14.0 * s;
+        let room = w - x - 16.0 * s;
+        let (l1, l2) = (lh(p, px1, 3), lh(p, px2, 3));
+        let top = (h - (l1 + 2.0 * s + l2)) / 2.0;
+        let (e1, e2) = (elide(p, &t1, px1, 3, room), elide(p, &t2, px2, 3, room));
+        p.text_k(pm, &e1, x, top + l1 / 2.0, px1, if darkened { dark } else { text }, 3);
+        p.text_k(pm, &e2, x, top + l1 + 2.0 * s + l2 / 2.0, px2, if darkened { alpha(dark, 0.85) } else if b.charging { c(0x7b, 0xd8, 0x8f, 255) } else { subc }, 3);
+    };
+    readout(p, pm, false);
+    // (over the charge: the same words dark, cut where the charge ends)
+    if b.present && b.level > 0.001 {
+        if let Some(mut over) = Pixmap::new(pm.width(), pm.height()) {
+            readout(p, &mut over.as_mut(), true);
+            crate::draw::blit_over(pm, &over, 0, 0, Some((0, 0, (w * b.level).round() as i32, h as i32)));
+        }
+    }
+}
+
+pub fn battery_circle(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
+    let b = battery();
+    let col = b.col(p);
+    let t = if b.present { b.pct() } else { "--".into() };
+    ring_face(p, pm, w, h, s, n, b.level, col, (b.icon(), true, col), &t, b.charging.then_some("Charging"));
+}
+
+/// text with a thin dark edge round it (on a fill of any colour)
+fn edged(p: &mut Painter, pm: &mut PixmapMut, t: &str, x: f32, mid: f32, px: f32, col: Color, k: u8, s: f32, a: f32) {
+    let e = c(0, 0, 0, (a * 255.0) as u8);
+    for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] { p.text_k(pm, t, x + dx * s, mid + dy * s, px, e, k); }
+    p.text_k(pm, t, x, mid, px, col, k);
+}
+
+/// a box that's only its edge, `t` thick
+fn frame(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, t: f32, col: Color, inside: Option<Color>) {
+    Painter::pill(pm, x, y, w, h, r, col);
+    Painter::clear_box(pm, x + t, y + t, w - 2.0 * t, h - 2.0 * t, (r - t).max(0.0));
+    if let Some(i) = inside { Painter::pill(pm, x + t, y + t, w - 2.0 * t, h - 2.0 * t, (r - t).max(0.0), i); }
+}
+
+/// the battery as a cell lying down, five blocks in it (BatteryCell)
+pub fn battery_cell(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
+    let b = battery();
+    let (main, _, _) = crate::faces::inks(p, n);
+    let col = b.col(p);
+    let text = p.colors.text;
+    shadowed(pm, 1.5 * s, 6.0 * s, 0.45, |pm| {
+        let bw = (w * 0.86).min(h * 2.3);
+        let bh = bw / 2.3;
+        let t = (bh * 0.07).max(2.0 * s);
+        let (x0, y0) = ((w - bw) / 2.0, (h - bh) / 2.0);
+        let sw = bw * 0.93;
+        frame(pm, x0, y0, sw, bh, rnd(bh * 0.2), t, main, None);
+        let pad = t * 2.2;
+        let (cw, ch) = ((sw - 2.0 * pad - 4.0 * t) / 5.0, bh - 2.0 * pad);
+        for i in 0..5 {
+            let k = (b.level * 5.0 - i as f32).clamp(0.0, 1.0);
+            let cx = x0 + pad + i as f32 * (cw + t);
+            Painter::pill(pm, cx, y0 + pad, cw, ch, rnd(ch * 0.14), alpha(main, 0.12));
+            if k > 0.02 { Painter::pill(pm, cx, y0 + pad, cw * k, ch, rnd(ch * 0.14).min(cw * k / 2.0), alpha(col, if b.charging { 0.85 } else { 1.0 })); }
+        }
+        let px = (bh * 0.38).max(10.0 * s);
+        let label = b.pct();
+        let tw = p.width_k(&label, px, 3);
+        edged(p, pm, &label, x0 + (sw - tw) / 2.0, y0 + bh / 2.0, px, text, 3, s, 0.45);
+        let (nw, nh) = (bw * 0.045, bh * 0.36);
+        Painter::pill(pm, x0 + sw + t * 0.6, y0 + (bh - nh) / 2.0, nw, nh, rnd(nw * 0.5), main);
+    });
+}
+
+/// the battery standing up, its charge rising in it (BatteryTall)
+pub fn battery_tall(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
+    let b = battery();
+    let (main, _, _) = crate::faces::inks(p, n);
+    let col = b.col(p);
+    let text = p.colors.text;
+    shadowed(pm, 1.5 * s, 6.0 * s, 0.45, |pm| {
+        let txt = (w * 0.26).min(h * 0.12).max(11.0 * s);
+        let bw = (w * 0.62).min((h - txt * 1.9) * 0.56).max(8.0);
+        let bh = bw * 1.72;
+        let t = (bw * 0.07).max(2.0 * s);
+        let (x0, y0) = ((w - bw) / 2.0, ((h - (bh + txt * 1.7)) / 2.0).max(0.0));
+        Painter::pill(pm, x0 + bw * 0.32, y0, bw * 0.36, bh * 0.05, rnd(bh * 0.025), main);
+        let (sy, sh) = (y0 + bh * 0.06, bh * 0.94);
+        frame(pm, x0, sy, bw, sh, rnd(bw * 0.2), t, main, Some(alpha(main, 0.08)));
+        let pad = t * 2.0;
+        let (ww, wh) = (bw - 2.0 * pad, sh - 2.0 * pad);
+        let r = rnd(ww * 0.14);
+        let fh = if b.present && b.level > 0.0 { (wh * b.level).max(2.0 * r) } else { 0.0 };
+        if fh > 0.5 { Painter::pill(pm, x0 + pad, sy + pad + wh - fh, ww, fh, r, col); }
+        if b.charging { let g = crate::glyphs::icon("bolt").to_string(); let px = bw * 0.5; let gw = p.width_k(&g, px, 6); edged(p, pm, &g, x0 + (bw - gw) / 2.0, sy + sh / 2.0, px, text, 6, s, 0.4); }
+        let label = b.pct();
+        let tw = p.width_k(&label, txt, 3);
+        p.text_k(pm, &label, (w - tw) / 2.0, y0 + bh + txt * 0.35 + lh(p, txt, 3) / 2.0, txt, main, 3);
+    });
+}
+
+/// the battery as a number over a thin line (BatteryMinimal)
+pub fn battery_minimal(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
+    let b = battery();
+    let (main, _, subc) = crate::faces::inks(p, n);
+    let col = b.col(p);
+    shadowed(pm, 1.5 * s, 6.0 * s, 0.5, |pm| {
+        let big = (h * 0.5).min(w * 0.3).max(16.0 * s);
+        let x = (h * 0.08).max(4.0 * s);
+        let cw = w - 2.0 * x;
+        let gap = (h * 0.05).max(3.0 * s);
+        let (rowh, barh) = (lh(p, big, 3), (h * 0.045).max(3.0 * s));
+        let tpx = (big * 0.3).max(10.0 * s);
+        let texth = if h / s > 70.0 { lh(p, tpx, 0) + gap } else { 0.0 };
+        let top = (h - (rowh + gap + barh + texth)) / 2.0;
+        let (a, _) = p.metrics(big, 3);
+        let num = if b.present { format!("{}", (b.level * 100.0).round()) } else { "—".into() };
+        let mut cx = p.text_at(pm, &num, x, top + a, big, main, 3) + big * 0.2;
+        if b.present { cx = p.text_at(pm, "%", cx, top + a, big * 0.42, subc, 0) + big * 0.2; }
+        if b.charging { icon(p, pm, "bolt", cx + big * 0.25, top + rowh / 2.0, big * 0.5, col, true); }
+        let by = top + rowh + gap;
+        Painter::pill(pm, x, by, cw, barh, rnd(barh / 2.0), alpha(main, 0.16));
+        if b.present { Painter::pill(pm, x, by, (cw * b.level).max(barh), barh, rnd(barh / 2.0), col); }
+        if texth > 0.0 { let t = elide(p, &b.time(), tpx, 0, cw); p.text_k(pm, &t, x, by + barh + gap + (texth - gap) / 2.0, tpx, subc, 0); }
+    });
+}
+
+// ── the weather ──
+
+fn sky(p: &Painter, n: &Now) -> (Color, &'static str, String) {
+    match n.weather {
+        Some(wt) => (crate::faces::tone(wt.code), crate::desk::weather_icon(wt.code, wt.day), format!("{}°", wt.temp.round())),
+        None => (p.colors.accent, "cloud", "--°".into()),
+    }
+}
+
+pub fn weather_compact(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
+    plate(p, pm, 0.0, 0.0, w, h, s, n, crate::draw::theme_corner(80.0, 14.0));
+    let (col, ic, temp) = sky(p, n);
+    let side = w > h * 1.15;
+    let pad = (w.min(h) * 0.08).clamp(6.0 * s, 16.0 * s);
+    let (hw, hh) = if side { ((w - 2.0 * pad) / 2.0, h - 2.0 * pad) } else { (w - 2.0 * pad, (h - 2.0 * pad) / 2.0) };
+    let half = hw.min(hh);
+    let (c1, c2) = if side { ((w / 2.0 - pad / 4.0 - hw / 2.0, h / 2.0), (w / 2.0 + pad / 4.0 + hw / 2.0, h / 2.0)) } else { ((w / 2.0, h / 2.0 - pad / 4.0 - hh / 2.0), (w / 2.0, h / 2.0 + pad / 4.0 + hh / 2.0)) };
+    icon(p, pm, ic, c1.0, c1.1, half * 0.7, col, true);
+    let px = half / 2.0;
+    let tw = p.width_k(&temp, px, 3);
+    let text = p.colors.text;
+    p.text_k(pm, &temp, c2.0 - tw / 2.0, c2.1, px, text, 3);
+}
+
+pub fn weather_full(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
+    plate(p, pm, 0.0, 0.0, w, h, s, n, 26.0);
+    crate::faces::weather_full(p, pm, w, h, s, n.weather, n.hms.0, false);
+}
+
+/// where the round weather's card is: a pill leaning 45°, as (its two ends' middles, its width)
+pub fn weather_pill(w: f32, h: f32) -> ((f32, f32), (f32, f32), f32) {
+    let side = w.min(h);
+    let (pw, ph) = (side * 0.54, side * 0.94);
+    let d = (ph - pw) / 2.0 * std::f32::consts::FRAC_1_SQRT_2;
+    ((w / 2.0 + d, h / 2.0 - d), (w / 2.0 - d, h / 2.0 + d), pw)
+}
+
+/// the weather in a leaning pill: the sky at its top end, the degrees at the other (WeatherRound)
+pub fn weather_round(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
+    let (up, low, pw) = weather_pill(w, h);
+    if let Some((body, edge)) = crate::faces::plate_cols(p, n) {
+        let mut pb = PathBuilder::new();
+        pb.move_to(up.0, up.1);
+        pb.line_to(low.0, low.1);
+        if let Some(path) = pb.finish() {
+            stroke(pm, &path, edge, pw);
+            let mut paint = Paint { anti_alias: true, blend_mode: tiny_skia::BlendMode::Source, ..Default::default() };
+            paint.set_color(body);
+            let st = tiny_skia::Stroke { width: pw - 2.0 * s, line_cap: tiny_skia::LineCap::Round, ..Default::default() };
+            pm.stroke_path(&path, &paint, &st, Transform::identity(), None);
+        }
+    }
+    let (col, ic, _) = sky(p, n);
+    let e = pw * 0.68;
+    icon(p, pm, ic, up.0, up.1, e * 0.8, col, true);
+    let t = n.weather.map_or("--".to_string(), |wt| format!("{}", wt.temp.round()));
+    let px = e * 0.58;
+    let tw = p.width_k(&t, px, 3);
+    let text = p.colors.text;
+    let end = p.text_k(pm, &t, low.0 - tw / 2.0, low.1, px, text, 3);
+    let dpx = e * 0.3;
+    p.text_k(pm, "°", end + s, low.1 - lh(p, px, 3) / 2.0 + e * 0.04 + lh(p, dpx, 3) / 2.0, dpx, text, 3);
+}
+
+// ── the calendar ──
+
+pub fn calendar_month(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
+    plate(p, pm, 0.0, 0.0, w, h, s, n, crate::draw::theme_corner(80.0, 16.0));
+    let z = (w / 270.0).min(h / 250.0).max(0.05);
+    let (lw, lhh) = (w / z, h / z);
+    let d = today();
+    // (the week starts on Monday: where the 1st falls)
+    let first = ((d.wday + 7 - ((d.mday as usize - 1) % 7)) % 7 + 6) % 7;
+    let days = month_days(d.year, d.mon);
+    let (text, subc, accent, on) = (p.colors.text, sub(p), p.colors.accent, p.colors.ink);
+    p.text_k(pm, MONTHS[d.mon], 18.0 * z, 14.0 * z + lh(p, 18.0 * z, 3) / 2.0, 18.0 * z, text, 3);
+    let yr = d.year.to_string();
+    let yw = p.width_k(&yr, 14.0 * z, 3);
+    p.text_k(pm, &yr, (lw - 18.0) * z - yw, 17.0 * z + lh(p, 14.0 * z, 3) / 2.0, 14.0 * z, subc, 3);
+    let (gx, gy) = (14.0 * z, 46.0 * z);
+    let (cw, ch) = ((lw - 28.0) * z / 7.0, (lhh - 46.0 - 12.0) * z / 7.0);
+    for (i, l) in ["M", "T", "W", "T", "F", "S", "S"].iter().enumerate() {
+        let tw = p.width_k(l, 11.0 * z, 3);
+        p.text_k(pm, l, gx + i as f32 * cw + (cw - tw) / 2.0, gy + ch / 2.0, 11.0 * z, subc, 3);
+    }
+    for i in 0..first + days as usize {
+        if i < first { continue; }
+        let day = (i - first + 1) as u32;
+        let (cx, cy) = (gx + (i % 7) as f32 * cw + cw / 2.0, gy + (1 + i / 7) as f32 * ch + ch / 2.0);
+        let now = day == d.mday;
+        if now { let r = (cw.min(ch) - 2.0 * z) / 2.0; Painter::pill(pm, cx - r, cy - r, 2.0 * r, 2.0 * r, rnd(r), accent); }
+        let t = day.to_string();
+        let k = if now { 3 } else { 0 };
+        let tw = p.width_k(&t, 12.0 * z, k);
+        p.text_k(pm, &t, cx - tw / 2.0, cy, 12.0 * z, if now { on } else { text }, k);
+    }
+}
+
+// ── notes ──
+
+/// what the notes widget shows changes with this
+pub fn notes_stamp() -> (usize, u64) {
+    let v = crate::settings::current();
+    match v["notes"]["list"].as_array() {
+        Some(a) => (a.len(), a.iter().map(|x| x["updated"].as_u64().unwrap_or(0) % 1_000_000_007 + x["pinned"].as_bool().unwrap_or(false) as u64).sum()),
+        None => (0, v["notes"]["text"].as_str().map_or(0, |t| t.len() as u64)),
+    }
+}
+
+pub fn notes_card(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
+    plate(p, pm, 0.0, 0.0, w, h, s, n, crate::draw::theme_corner(80.0, 16.0));
+    let (text, subc, accent) = (p.colors.text, sub(p), p.colors.accent);
+    icon(p, pm, "sticky_note_2", 16.0 * s + 9.0 * s, 14.0 * s + 10.0 * s, 18.0 * s, accent, true);
+    p.text_k(pm, "Notes", 16.0 * s + 26.0 * s, 14.0 * s + 10.0 * s, 15.0 * s, text, 3);
+    notes_board(p, pm, 14.0 * s, 44.0 * s, w - 28.0 * s, h - 56.0 * s, 13.0 * s, s, text, subc);
+}
+
+/// your notes one under the other, as many as fit the box
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn notes_board(p: &mut Painter, pm: &mut PixmapMut, x: f32, top: f32, room: f32, height: f32, px: f32, s: f32, text: Color, subc: Color) {
+    let (mut y, bottom) = (top, top + height);
+    let line = lh(p, px, 0) + 2.0 * s;
+    let notes = crate::toolspage::notes();
+    if notes.is_empty() { p.text_k(pm, "Nothing written yet", x, y + line / 2.0, px, subc, 0); return; }
+    'all: for (i, note) in notes.iter().enumerate() {
+        if i > 0 { y += 5.0 * s; if y + line > bottom { break; } crate::draw::divider(pm, x, y, room, s, alpha(text, 0.12)); y += 6.0 * s; }
+        if !note.title.trim().is_empty() {
+            if y + line > bottom { break; }
+            let t = elide(p, note.title.trim(), px, 3, room);
+            p.text_k(pm, &t, x, y + line / 2.0, px, text, 3);
+            y += line;
+        }
+        for para in note.content.lines() {
+            for l in crate::faces::wrap_pub(p, para, px, room, 0) {
+                if y + line > bottom { break 'all; }
+                let l = elide(p, &l, px, 0, room);
+                p.text_k(pm, &l, x, y + line / 2.0, px, if note.title.trim().is_empty() { text } else { subc }, 0);
+                y += line;
+            }
+        }
+    }
+}
+
+// ── your own text ──
+
+pub fn text_plain(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
+    let own = opt_str(n.o, "textContent", "");
+    let (t, a) = if own.trim().is_empty() { ("Your text", 0.4) } else { (own, 1.0) };
+    let m = w.min(h) * 0.05;
+    let (bw, bh) = (w - 2.0 * m, h - 2.0 * m);
+    // (as big as it fits, wrapped: the biggest size whose lines fit the box)
+    let lay = |p: &mut Painter, px: f32| -> Vec<String> { t.lines().flat_map(|para| crate::faces::wrap_pub(p, para, px, bw, 3)).collect() };
+    let fits = |p: &mut Painter, px: f32| { let ls = lay(p, px); ls.len() as f32 * lh(p, px, 3) <= bh && ls.iter().all(|l| p.width_k(l, px, 3) <= bw + 0.5) };
+    let (mut lo, mut hi) = (8.0 * s, (bh / (lh(p, 100.0, 3) / 100.0)).max(8.0 * s));
+    if fits(p, hi) { lo = hi; } else { for _ in 0..12 { let mid = (lo + hi) / 2.0; if fits(p, mid) { lo = mid; } else { hi = mid; } } }
+    let px = lo;
+    let lines = lay(p, px);
+    let l = lh(p, px, 3);
+    let (asc, _) = p.metrics(px, 3);
+    let col = alpha(p.colors.text, a);
+    let top = h / 2.0 - lines.len() as f32 * l / 2.0;
+    for (i, ln) in lines.iter().enumerate() {
+        let tw = p.width_k(ln, px, 3);
+        p.text_shadow(pm, ln, (w - tw) / 2.0, top + i as f32 * l + asc, px, col, 3, 0.55 * a, 1.5 * s, (px * 0.18).clamp(3.0, 40.0));
+    }
+}
+
+// ── a picture ──
+
+thread_local! {
+    /// the pictures widgets show, each made for the size it's shown at: (file, when it changed, shape, w, h) → its pixels
+    static PICS: std::cell::RefCell<Vec<((String, Option<std::time::SystemTime>, u8, u32, u32), Option<Pixmap>)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// the picture widget: your picture whole inside the box with rounded corners (0), with square
+/// ones (1), or filling a disc (2)
+pub fn picture(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now, shape: u8) {
+    let own = opt_str(n.o, "imagePath", "");
+    let path = if own.is_empty() { crate::settings::get("widgets.imagePath").as_str().unwrap_or("").to_string() } else { own.to_string() };
+    let path = path.trim_start_matches("file://").to_string();
+    let round = shape == 2;
+    let (fw, fh) = if round { (w.min(h), w.min(h)) } else { (w, h) };
+    let (fx, fy) = ((w - fw) / 2.0, (h - fh) / 2.0);
+    let corner = crate::draw::theme_corner(80.0, 14.0) * s;
+    let pic = pic_for(&path, round, shape, fw, fh);
+    draw_picture(p, pm, w, h, s, pic, &path, shape, (fx, fy, fw, fh), corner);
+}
+
+/// the picture file made for a `fw` x `fh` box (`fill`: filling it, what doesn't fit cut off; else
+/// whole inside it), kept for the next drawing
+pub(crate) fn pic_for(path: &str, fill: bool, shape: u8, fw: f32, fh: f32) -> Option<Pixmap> {
+    let round = fill;
+    if path.is_empty() { None } else {
+        let key = (path.to_string(), std::fs::metadata(path).and_then(|m| m.modified()).ok(), shape, fw as u32, fh as u32);
+        PICS.with(|c| {
+            let mut c = c.borrow_mut();
+            if let Some(hit) = c.iter().find(|e| e.0 == key) { return hit.1.clone(); }
+            let made = crate::wall::decode(&std::path::PathBuf::from(path)).and_then(|src| {
+                let (sw, sh) = (src.width() as f32, src.height() as f32);
+                // (a disc: filled, what doesn't fit cut off; else the whole picture inside the box)
+                let k = if round { (fw / sw).max(fh / sh) } else { (fw / sw).min(fh / sh) };
+                let (dw, dh) = if round { (fw, fh) } else { ((sw * k).round().max(1.0), (sh * k).round().max(1.0)) };
+                let mut out = Pixmap::new(dw as u32, dh as u32)?;
+                out.draw_pixmap(0, 0, src.as_ref(), &PixmapPaint { quality: tiny_skia::FilterQuality::Bicubic, ..Default::default() },
+                    Transform::from_row(k, 0.0, 0.0, k, (dw - sw * k) / 2.0, (dh - sh * k) / 2.0), None);
+                for px in out.data_mut().chunks_exact_mut(4) { px.swap(0, 2); }
+                Some(out)
+            });
+            if c.len() >= 8 { c.remove(0); }
+            c.push((key, made.clone()));
+            made
+        })
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_picture(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, pic: Option<Pixmap>, path: &str, shape: u8, (fx, fy, fw, fh): (f32, f32, f32, f32), corner: f32) {
+    match pic {
+        Some(pic) => {
+            let (dw, dh) = (pic.width() as f32, pic.height() as f32);
+            let (x, y) = ((fx + (fw - dw) / 2.0).round(), (fy + (fh - dh) / 2.0).round());
+            let r = match shape { 2 => dw / 2.0, 1 => 0.0, _ => corner.min(dw / 2.0).min(dh / 2.0) };
+            let mask = (r > 0.0).then(|| tiny_skia::Mask::new(pm.width(), pm.height())).flatten().map(|mut m| { crate::faces::round_mask(&mut m, x, y, dw, dh, r); m });
+            pm.draw_pixmap(x as i32, y as i32, pic.as_ref(), &PixmapPaint::default(), Transform::identity(), mask.as_ref());
+        }
+        None => {
+            let r = match shape { 2 => fw / 2.0, 1 => 0.0, _ => corner.min(fw / 2.0).min(fh / 2.0) };
+            Painter::pill(pm, fx, fy, fw, fh, r, rgb(p, "surface_container", (20, 20, 20), 0.85));
+            let subc = sub(p);
+            let how = path.is_empty() && fw / s >= 150.0 && fh / s >= 110.0;
+            let ipx = (fw.min(fh) * 0.35).max(16.0 * s);
+            icon(p, pm, "image", w / 2.0, h / 2.0 - if how { 10.0 * s } else { 0.0 }, ipx, subc, false);
+            if how {
+                let px = 12.0 * s;
+                let l = lh(p, px, 0);
+                let mut y = h / 2.0 - 10.0 * s + ipx / 2.0 + 4.0 * s;
+                for ln in crate::faces::wrap_pub(p, "Right-click, Move & resize, then Picture… to choose one", px, fw - 20.0 * s, 0) {
+                    let tw = p.width_k(&ln, px, 0);
+                    p.text_k(pm, &ln, (w - tw) / 2.0, y + l / 2.0, px, subc, 0);
+                    y += l;
+                }
+            }
+        }
+    }
+}
+
+// ── the notifications ──
+
+/// how many of the notifications the list has room for, and each one's box (logical px)
+pub fn notification_rows(lw: f32, lh_: f32, have: usize) -> Vec<(f32, f32, f32, f32)> {
+    let fit = (((lh_ + 8.0) / 62.0).floor() as usize).max(1);
+    (0..have.min(fit)).map(|i| (0.0, i as f32 * 62.0, lw, 54.0)).collect()
+}
+
+pub fn notifications_list(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
+    let (text, subc) = (p.colors.text, sub(p));
+    if n.feed.is_empty() {
+        let px = 16.0 * s;
+        let (a, _) = p.metrics(px, 3);
+        p.text_shadow(pm, "No notifications", 0.0, a, px, subc, 3, 0.55, 2.0 * s, 4.0 * s);
+        return;
+    }
+    let (bub, on) = (rgb(p, "primary_container", (70, 70, 80), 1.0), rgb(p, "on_primary_container", (230, 230, 240), 1.0));
+    let rows = notification_rows(w / s, h / s, n.feed.len());
+    for ((_, ry, _, rh), note) in rows.iter().zip(n.feed.iter()) {
+        let (y, rh) = (ry * s, rh * s);
+        plate(p, pm, 0.0, y, w, rh, s, n, crate::draw::theme_corner(54.0, 8.0));
+        Painter::pill(pm, 8.0 * s, y + (rh - 38.0 * s) / 2.0, 38.0 * s, 38.0 * s, rnd(19.0 * s), bub);
+        icon(p, pm, "notifications", 27.0 * s, y + rh / 2.0, 19.0 * s, on, true);
+        let x = 56.0 * s;
+        let room = w - x - 14.0 * s;
+        let (px1, px2) = (11.0 * s, 14.0 * s);
+        let (l1, l2) = (lh(p, px1, 0), lh(p, px2, 3));
+        let top = y + (rh - l1 - l2) / 2.0;
+        let app = elide(p, if note.app.is_empty() { "Notification" } else { &note.app }, px1, 0, room);
+        let sum = elide(p, &note.summary, px2, 3, room);
+        p.text_k(pm, &app, x, top + l1 / 2.0, px1, subc, 0);
+        p.text_k(pm, &sum, x, top + l1 + l2 / 2.0, px2, text, 3);
+    }
+}
+
+// ── music ──
+
+/// a picture filling a rounded box (cut to fit), from the song's cover
+pub(crate) fn cover(pm: &mut PixmapMut, art: &Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, opacity: f32) {
+    let k = (w / art.width() as f32).max(h / art.height() as f32);
+    let (dx, dy) = (x + (w - art.width() as f32 * k) / 2.0, y + (h - art.height() as f32 * k) / 2.0);
+    let Some(mut mask) = tiny_skia::Mask::new(pm.width(), pm.height()) else { return };
+    crate::faces::round_mask(&mut mask, x, y, w, h, r.min(w / 2.0).min(h / 2.0));
+    pm.draw_pixmap(0, 0, art.as_ref(), &PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, opacity, ..Default::default() }, Transform::from_row(k, 0.0, 0.0, k, dx, dy), Some(&mask));
+}
+
+fn stamp2(sec: f64) -> String { let t = sec.max(0.0) as u64; format!("{:02}:{:02}", t / 60, t % 60) }
+
+/// the sound's bars, `count` of them from what cava sent (`still`: a made-up curve when it's quiet)
+fn levels_for(levels: &[f32], count: usize, still: bool) -> Vec<f32> {
+    let quiet = levels.is_empty() || levels.iter().all(|x| *x < 0.01);
+    (0..count).map(|i| {
+        if quiet { return if still { 0.25 + 0.5 * (i as f32 / 3.0).sin().abs() } else { 0.0 }; }
+        let pos = i as f32 / (count.max(2) - 1) as f32 * (levels.len() - 1) as f32;
+        let (a, b) = (pos.floor() as usize, (pos.floor() as usize + 1).min(levels.len() - 1));
+        levels[a] + (levels[b] - levels[a]) * (pos - a as f32)
+    }).collect()
+}
+
+/// what the visualiser looks like (CavaBars's settings)
+pub(crate) struct Vis { pub continuous: bool, pub mirror: bool, pub flip: bool, pub bars: usize, pub spacing: f32, pub min_bar: f32, pub min_len: f32, pub round: f32, pub scale_y: f32, pub fade: bool, pub dynamic: bool, pub fill: f32, pub col: Color, pub col2: Color }
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn cava_bars(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, levels: &[f32], still: bool, v: &Vis, opacity: f32, mask: Option<&tiny_skia::Mask>) {
+    let count = if v.bars > 0 { v.bars } else { (((w + v.spacing) / (v.min_bar + v.spacing)).floor() as usize).clamp(4, 160) };
+    let vals = levels_for(levels, count, still);
+    let mix = |t: f32| Color::from_rgba(v.col.red() + (v.col2.red() - v.col.red()) * t, v.col.green() + (v.col2.green() - v.col.green()) * t, v.col.blue() + (v.col2.blue() - v.col.blue()) * t, 1.0).unwrap_or(v.col);
+    if !v.continuous {
+        let bw = ((w - v.spacing * (count - 1) as f32) / count as f32).max(1.0);
+        for (i, val) in vals.iter().enumerate() {
+            let bh = (val * h * 0.96 * v.scale_y).min(h).max(v.min_len);
+            let edge = i.min(count - 1 - i) as f32 / (count as f32 / 2.0).max(1.0);
+            let a = (if v.dynamic { 0.3 + 0.7 * val } else { 1.0 }) * (if v.fade { 0.35 + 0.65 * (edge * 1.6).min(1.0) } else { 1.0 }) * opacity;
+            let bx = x + i as f32 * (bw + v.spacing);
+            let by = if v.mirror { y + (h - bh) / 2.0 } else if v.flip { y } else { y + h - bh };
+            let r = (bw / 2.0).min(bh / 2.0) * v.round;
+            let col = alpha(mix(if count > 1 { i as f32 / (count - 1) as f32 } else { 0.0 }), a.clamp(0.0, 1.0));
+            match mask {
+                Some(m) => { if let Some(rect) = tiny_skia::Rect::from_xywh(bx, by, bw, bh) { let mut paint = Paint::default(); paint.set_color(col); pm.fill_rect(rect, &paint, Transform::identity(), Some(m)); } }
+                None => Painter::pill_plain(pm, bx, by, bw, bh, r, col),
+            }
+        }
+        return;
+    }
+    let n = vals.len();
+    if n < 2 { return; }
+    let step = w / (n - 1) as f32;
+    let mid = if v.mirror { y + h / 2.0 } else if v.flip { y } else { y + h };
+    let amp = (if v.mirror { h / 2.0 * 0.95 } else { h * 0.92 }) * v.scale_y;
+    let dir = if v.flip && !v.mirror { -1.0 } else { 1.0 };
+    let top = |i: usize| mid - dir * (vals[i] * amp).max(v.min_len).min(if v.mirror { h / 2.0 } else { h });
+    let mut pb = PathBuilder::new();
+    pb.move_to(x, mid);
+    pb.line_to(x, top(0));
+    for i in 1..n { let mx = x + (i as f32 - 0.5) * step; pb.cubic_to(mx, top(i - 1), mx, top(i), x + i as f32 * step, top(i)); }
+    if v.mirror {
+        let low = |i: usize| mid + (mid - top(i));
+        pb.line_to(x + w, low(n - 1));
+        for i in (0..n - 1).rev() { let mx = x + (i as f32 + 0.5) * step; pb.cubic_to(mx, low(i + 1), mx, low(i), x + i as f32 * step, low(i)); }
+    } else { pb.line_to(x + w, mid); }
+    pb.close();
+    let Some(path) = pb.finish() else { return };
+    let edge_a = if v.fade { 0.25 } else { v.fill };
+    let mut paint = Paint { anti_alias: true, ..Default::default() };
+    paint.shader = tiny_skia::LinearGradient::new((x, y).into(), (x + w, y).into(), vec![
+        tiny_skia::GradientStop::new(0.0, alpha(v.col, edge_a * opacity)), tiny_skia::GradientStop::new(0.5, alpha(mix(0.5), v.fill * opacity)), tiny_skia::GradientStop::new(1.0, alpha(v.col2, edge_a * opacity))],
+        tiny_skia::SpreadMode::Pad, Transform::identity()).unwrap_or(tiny_skia::Shader::SolidColor(v.col));
+    pm.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), mask);
+}
+
+/// the sound as bars or as one flowing shape, with all its settings (the Visualiser widget)
+pub fn visualizer(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now, continuous: bool) {
+    let num = |k: &str, d: f64| opt_num(n.o, k, d) as f32;
+    let anchor = match n.o["anchor"].as_str() { Some(a) => a, None => if opt_on(n.o, "mirror", false) { "middle" } else { "bottom" } };
+    let col = opt_col(p, n.o, "barColor", p.colors.accent);
+    let bars = num("barCount", if continuous { 64.0 } else { 0.0 }).max(0.0) as usize;
+    let v = Vis { continuous, mirror: anchor == "middle", flip: anchor == "top", bars: if continuous && bars == 0 { 64 } else { bars }, spacing: num("barSpacing", 4.0) * s, min_bar: num("barWidth", 6.0).max(1.0) * s,
+        min_len: num("restHeight", 3.0) * s, round: num("roundness", 1.0).clamp(0.0, 1.0), scale_y: num("heightScale", 1.0), fade: opt_on(n.o, "edgeFade", true), dynamic: opt_on(n.o, "dynamicOpacity", true),
+        fill: num("fillOpacity", 0.9).clamp(0.0, 1.0), col, col2: opt_col(p, n.o, "barColor2", col) };
+    cava_bars(pm, 0.0, 0.0, w, h, n.levels, n.editing, &v, 1.0, None);
+}
+
+/// the player as a card: the cover, the song, the line to seek on and the three keys (MusicFull)
+pub fn music_full(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) -> crate::faces::Buttons {
+    use crate::faces::{NEXT, PLAY, PREV, SEEK};
+    let mut out = Vec::new();
+    let base = crate::draw::theme_corner(80.0, 14.0);
+    plate(p, pm, 0.0, 0.0, w, h, s, n, base);
+    let corner = crate::faces::plate_r(n.o, base, w / s, h / s) * s;
+    let m = n.media;
+    let has = !m.title.is_empty();
+    let band = |part: f32, lo: f32, hi: f32| (h * part).clamp(lo * s, hi * s);
+    let (pad, gap, key, tpx, spx) = (band(0.12, 6.0, 24.0), band(0.08, 4.0, 20.0), band(0.24, 18.0, 56.0), band(0.14, 10.0, 24.0), band(0.1, 8.0, 16.0));
+    let lh_ = h / s;
+    let (room_artist, room_time) = (lh_ >= 62.0, lh_ >= 80.0);
+    let room_cover = room_artist && w / s >= 175.0;
+    let (text, subc, accent) = (p.colors.text, sub(p), p.colors.accent);
+    // (the sound's bars behind it all, faint, cut to the card)
+    if lh_ >= 52.0 && opt_on(n.o, "showBars", true) {
+        if let Some(mut mask) = tiny_skia::Mask::new(pm.width(), pm.height()) {
+            crate::faces::round_mask(&mut mask, 0.0, 0.0, w, h, corner.min(w / 2.0).min(h / 2.0));
+            let bh = (h * 0.55).max(20.0 * s) * 0.55;
+            let v = Vis { continuous: opt_on(n.o, "continuous", false), mirror: false, flip: false, bars: if opt_on(n.o, "continuous", false) { 48 } else { 0 }, spacing: 4.0 * s, min_bar: 6.0 * s, min_len: 3.0 * s, round: 1.0, scale_y: 1.0,
+                fade: true, dynamic: true, fill: 0.9, col: accent, col2: accent };
+            cava_bars(pm, 0.0, h - bh, w, bh, if m.playing { n.levels } else { &[] }, false, &v, 0.2, Some(&mask));
+        }
+    }
+    let (ix, iy, iw, ih) = (pad, pad, w - 2.0 * pad, h - 2.0 * pad);
+    let mut x = ix;
+    if room_cover {
+        let c = ih.min(200.0 * s);
+        let cy = iy + (ih - c) / 2.0;
+        let r = crate::draw::theme_corner(c / s, 8.0) * s;
+        match n.art.filter(|_| has) {
+            Some(a) => cover(pm, a, x, cy, c, c, r, 1.0),
+            None => { Painter::pill(pm, x, cy, c, c, r, p.colors.soft); icon(p, pm, "music_note", x + c / 2.0, cy + c / 2.0, c * 0.38, subc, false); }
+        }
+        x += c + gap;
+    }
+    let cw = ix + iw - x;
+    let title = elide(p, if has { &m.title } else { "Nothing playing" }, tpx, 3, cw);
+    let tl = lh(p, tpx, 3);
+    p.text_k(pm, &title, x, iy + tl / 2.0, tpx, text, 3);
+    let mut y = iy + tl;
+    if has && room_artist {
+        y += (gap / 5.0).max(s);
+        let al = lh(p, spx, 0);
+        let artist = elide(p, if m.artist.is_empty() { "Unknown artist" } else { &m.artist }, spx, 0, cw);
+        p.text_k(pm, &artist, x, y + al / 2.0, spx, subc, 0);
+        y += al;
+    }
+    let keys_top = iy + ih - key;
+    if room_time && has {
+        let px = (spx * 0.85).max(7.0 * s);
+        let mid = (y + keys_top) / 2.0;
+        let (t1, t2) = (stamp2(m.pos), if m.len > 0.0 { stamp2(m.len) } else { "--:--".into() });
+        let sp = (gap * 0.4).max(4.0 * s);
+        let (w1, w2) = (p.width_k(&t1, px, 3), p.width_k(&t2, px, 3));
+        p.text_k(pm, &t1, x, mid, px, subc, 3);
+        p.text_k(pm, &t2, x + cw - w2, mid, px, subc, 3);
+        let (sx0, sx1) = (x + w1 + sp, x + cw - w2 - sp);
+        let sh = (spx * 1.2).round().max(14.0 * s);
+        let frac = if m.len > 0.0 { (m.pos / m.len).clamp(0.0, 1.0) as f32 } else { 0.0 };
+        let (sw, lwid) = (sx1 - sx0, (sh * 0.18).max(2.0 * s));
+        let at = sx0 + sw * frac;
+        let mut pb = PathBuilder::new();
+        pb.move_to((at + lwid * 2.0).min(sx1 - lwid / 2.0), mid);
+        pb.line_to(sx1 - lwid / 2.0, mid);
+        if let Some(path) = pb.finish() { stroke(pm, &path, alpha(accent, 0.25), lwid); }
+        // (the part played: a wave while it plays, easing flat at both ends)
+        if at > sx0 + 1.0 {
+            let amp = if m.playing { sh * 0.22 } else { 0.0 };
+            let kk = (sh * 0.6).max(4.0 * s);
+            let ease = kk * 1.6;
+            let phase = (crate::draw::clock_s() % 2.2) * std::f32::consts::TAU / 2.2;
+            let len = at - sx0;
+            let mut pb = PathBuilder::new();
+            let mut i = 0.0f32;
+            while i <= len.floor().max(1.0) {
+                let t = (i / ease).min((len - i) / ease).clamp(0.0, 1.0);
+                let yy = mid + amp * t * t * (3.0 - 2.0 * t) * (i / kk + phase).sin();
+                if i == 0.0 { pb.move_to(sx0 + lwid / 2.0, yy); } else { pb.line_to(sx0 + i, yy); }
+                i += 1.0;
+            }
+            pb.line_to(at, mid);
+            if let Some(path) = pb.finish() { stroke(pm, &path, accent, lwid); }
+        }
+        let (hw, hh) = ((sh * 0.45).max(6.0 * s), (sh * 0.9).max(10.0 * s));
+        Painter::pill(pm, at - hw / 2.0, mid - hh / 2.0, hw, hh, hw / 2.0, accent);
+        if m.len > 0.0 { out.push((sx0 / s, (mid - sh / 2.0) / s - 4.0, sw / s, sh / s + 8.0, SEEK)); }
+    }
+    let ksp = (gap / 2.0).max(2.0 * s);
+    for (i, (glyph, id)) in [("skip_previous", PREV), (if has && m.playing { "pause" } else { "play_arrow" }, PLAY), ("skip_next", NEXT)].into_iter().enumerate() {
+        let kx = x + i as f32 * (key + ksp);
+        let hov = n.hover == Some(id);
+        Painter::pill(pm, kx, keys_top, key, key, rnd((key / 5.0).max(4.0 * s)), if hov { rgb(p, "surface_container_high", (40, 40, 40), 1.0) } else { alpha(p.colors.soft, 0.85) });
+        icon(p, pm, glyph, kx + key / 2.0, keys_top + key / 2.0, (key / 2.0).max(12.0 * s), if id == PLAY { if hov { accent } else { text } } else if hov { text } else { subc }, true);
+        out.push((kx / s, keys_top / s, key / s, key / s, id));
+    }
+    out
+}
+
+/// the song's cover as the whole widget, its name over the bottom; a press plays or pauses (MusicCover)
+pub fn music_cover(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) -> crate::faces::Buttons {
+    let r = (crate::draw::theme_corner(80.0, 14.0) * s).min(w / 2.0).min(h / 2.0);
+    let m = n.media;
+    let has = !m.title.is_empty();
+    let subc = sub(p);
+    Painter::pill(pm, 0.0, 0.0, w, h, r, rgb(p, "surface_container_high", (40, 40, 40), 1.0));
+    match n.art.filter(|_| has) {
+        Some(a) => cover(pm, a, 0.0, 0.0, w, h, r, 1.0),
+        None => icon(p, pm, "music_note", w / 2.0, h / 2.0, w.min(h) * 0.3, subc, false),
+    }
+    // (a dark fade up from the bottom, under the words)
+    let gh = h * 0.36;
+    if let Some(mut mask) = tiny_skia::Mask::new(pm.width(), pm.height()) {
+        crate::faces::round_mask(&mut mask, 0.0, 0.0, w, h, r);
+        let mut paint = Paint::default();
+        paint.shader = tiny_skia::LinearGradient::new((0.0, h - gh).into(), (0.0, h).into(), vec![tiny_skia::GradientStop::new(0.0, c(0, 0, 0, 0)), tiny_skia::GradientStop::new(1.0, c(0, 0, 0, 191))],
+            tiny_skia::SpreadMode::Pad, Transform::identity()).unwrap_or(tiny_skia::Shader::SolidColor(c(0, 0, 0, 120)));
+        if let Some(rect) = tiny_skia::Rect::from_xywh(0.0, h - gh, w, gh) { pm.fill_rect(rect, &paint, Transform::identity(), Some(&mask)); }
+    }
+    let (px1, px2) = ((h * 0.075).max(11.0 * s), (h * 0.055).max(9.0 * s));
+    let (l1, l2) = (lh(p, px1, 3), lh(p, px2, 0));
+    let room = w - 24.0 * s;
+    let t1 = elide(p, if has { &m.title } else { "Nothing playing" }, px1, 3, room);
+    let t2 = elide(p, &m.artist, px2, 0, room);
+    let bottom = h - 10.0 * s;
+    p.text_k(pm, &t1, 12.0 * s, bottom - l2 - l1 / 2.0, px1, c(255, 255, 255, 255), 3);
+    p.text_k(pm, &t2, 12.0 * s, bottom - l2 / 2.0, px2, c(255, 255, 255, 191), 0);
+    vec![(0.0, 0.0, w / s, h / s, crate::faces::PLAY)]
+}
+
+/// the song's words on a card, its cover blurred behind them (MusicLyrics)
+#[allow(clippy::too_many_arguments)]
+pub fn music_lyrics(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now, ly: Option<(&crate::lyrics::Lyrics, Option<usize>)>) -> crate::faces::Buttons {
+    let base = crate::draw::theme_corner(80.0, 16.0);
+    plate(p, pm, 0.0, 0.0, w, h, s, n, base);
+    let r = (crate::faces::plate_r(n.o, base, w / s, h / s) * s).min(w / 2.0).min(h / 2.0);
+    if let Some(a) = n.art.filter(|_| !n.media.title.is_empty()) {
+        // (blurred: the cover drawn tiny, then stretched over the card)
+        if let Some(mut tiny) = Pixmap::new(12, 12) {
+            let k = 12.0 / a.width().min(a.height()) as f32;
+            tiny.draw_pixmap(0, 0, a.as_ref(), &PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, Transform::from_scale(k, k), None);
+            if let Some(mid) = crate::wall::render_pixmap(&tiny, 48, 48) { cover(pm, &mid, 0.0, 0.0, w, h, r, 0.6); }
+        }
+        Painter::pill(pm, 0.0, 0.0, w, h, r, c(0, 0, 0, 102));
+    }
+    crate::faces::lyric_lines(p, pm, w, h, s, n, ly, opt_str(n.o, "lyricsAlignment", "left"), opt_num(n.o, "lyricsLines", 2.0) as usize)
+}
+
+// ── wellbeing ──
+
+fn full_at(n: &Now, d: &crate::faces::Well) -> u64 {
+    match n.o["fullAt"].as_str().and_then(|v| v.parse::<u64>().ok()).or(n.o["fullAt"].as_u64()) { Some(hours) if hours > 0 => hours * 3600, _ => if d.goal > 0 { d.goal } else { 8 * 3600 } }
+}
+
+/// today's screen time as a ring that fills towards your goal (WellbeingRing)
+pub fn wellbeing_ring(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, d: &crate::faces::Well, n: &Now, icons: &mut dyn FnMut(&str, u32) -> Option<Pixmap>) {
+    if opt_on(n.o, "ringCard", false) { plate(p, pm, 0.0, 0.0, w, h, s, n, crate::draw::theme_corner(80.0, 16.0)); }
+    let side = w.min(h);
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    let full = full_at(n, d).max(1);
+    let over = d.total > full;
+    let (main, accent, subc) = crate::faces::inks(p, n);
+    let bad = danger(p);
+    let track = rgb(p, "surface_container_highest", (42, 42, 42), 1.0);
+    let dl = side / s;
+    let app = (opt_on(n.o, "showTopApp", true) && !d.top.is_empty() && dl >= 110.0).then(|| icons(&d.top[0].1, (side * 0.15).round() as u32)).flatten();
+    shadowed(pm, 1.5 * s, 6.0 * s, 0.55, |pm| {
+        crate::faces::wave_ring_as(pm, cx, cy, side * 0.92, (d.total as f32 / full as f32).min(1.0), opt_num(n.o, "lineThickness", 8.0) as f32, if over { bad } else { accent }, track, opt_on(n.o, "sineWave", true));
+        let gap = side * 0.01;
+        let ipx = if app.is_some() || dl >= 90.0 { side * 0.15 } else { 0.0 };
+        let (tpx, lpx) = (side * 0.18, if dl >= 100.0 { side * 0.075 } else { 0.0 });
+        let (il, tl, ll) = (if ipx > 0.0 { ipx + gap } else { 0.0 }, lh(p, tpx, 3), if lpx > 0.0 { lh(p, lpx, 5) + gap } else { 0.0 });
+        let mut y = cy - (il + tl + ll) / 2.0;
+        if ipx > 0.0 {
+            match &app { Some(pic) => crate::draw::blit_over(pm, pic, (cx - pic.width() as f32 / 2.0).round() as i32, y.round() as i32, None), None => icon(p, pm, "self_improvement", cx, y + ipx / 2.0, ipx, subc, false) }
+            y += il;
+        }
+        let t = crate::faces::fmt_short(d.total);
+        let tw = p.width_k(&t, tpx, 3);
+        p.text_k(pm, &t, cx - tw / 2.0, y + tl / 2.0, tpx, main, 3);
+        y += tl + gap;
+        if lpx > 0.0 {
+            let l = if over { format!("over by {}", crate::faces::fmt_short(d.total - full)) } else { format!("of {}", crate::faces::fmt_short(full)) };
+            let lw = p.width_k(&l, lpx, 5);
+            p.text_k(pm, &l, cx - lw / 2.0, y + (ll - gap) / 2.0, lpx, if over { bad } else { subc }, 5);
+        }
+    });
+}
+
+/// this week's screen time, a bar a day (WellbeingWeek)
+pub fn wellbeing_week(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, d: &crate::faces::Well, n: &Now) {
+    plate(p, pm, 0.0, 0.0, w, h, s, n, crate::draw::theme_corner(80.0, 16.0));
+    let z = (w / 360.0).min(h / 200.0).max(0.05);
+    let (iw, ih) = (w / z - 36.0, h / z - 28.0);
+    let (x0, y0) = (18.0, 14.0);
+    let (main, accent, subc) = crate::faces::inks(p, n);
+    icon(p, pm, "bar_chart", (x0 + 8.0) * z, (y0 + 9.0) * z, 16.0 * z, accent, false);
+    p.text_k(pm, "This week", (x0 + 22.0) * z, (y0 + 9.0) * z, 12.0 * z, subc, 5);
+    let total: u64 = d.week.iter().map(|x| x.secs).sum();
+    let days = d.week.iter().filter(|x| !x.future && x.secs > 0).count().max(1) as u64;
+    let peak = d.week.iter().map(|x| x.secs).max().unwrap_or(0).max(d.goal).max(1);
+    let t = crate::faces::fmt_short(total);
+    let l18 = lh(p, 18.0 * z, 3);
+    let tw = p.width_k(&t, 18.0 * z, 3);
+    p.text_k(pm, &t, (x0 + iw) * z - tw, y0 * z + l18 / 2.0, 18.0 * z, main, 3);
+    if opt_on(n.o, "showAverage", true) {
+        let a = format!("{} a day", crate::faces::fmt_short(total / days));
+        let aw = p.width_k(&a, 10.0 * z, 0);
+        p.text_k(pm, &a, (x0 + iw) * z - aw, y0 * z + l18 + lh(p, 10.0 * z, 0) / 2.0, 10.0 * z, subc, 0);
+    }
+    let (cy0, ch) = (y0 + 46.0, ih - 46.0);
+    let bars_h = ch - 18.0;
+    let sp = (iw - 7.0 * 26.0) / 6.0;
+    let names = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
+    for (i, day) in d.week.iter().enumerate().take(7) {
+        let cx = x0 + i as f32 * (26.0 + sp) + 13.0;
+        let bh = (bars_h * day.secs as f32 / peak as f32).max(3.0);
+        let col = if day.today { accent } else { alpha(main, if day.future { 0.07 } else if d.goal > 0 && day.secs > d.goal { 0.5 } else { 0.28 }) };
+        Painter::pill(pm, (cx - 9.0) * z, (cy0 + bars_h - bh) * z, 18.0 * z, bh * z, rnd(9.0 * z).min(bh * z / 2.0), col);
+        if opt_on(n.o, "showTimes", false) && day.secs > 0 {
+            let tt = crate::faces::fmt_short(day.secs).replace(' ', "");
+            let ww = p.width_k(&tt, 8.0 * z, 0);
+            p.text_k(pm, &tt, cx * z - ww / 2.0, (cy0 + bars_h - bh - 8.0) * z, 8.0 * z, subc, 0);
+        }
+        let lw_ = p.width_k(names[i], 10.0 * z, if day.today { 3 } else { 0 });
+        p.text_k(pm, names[i], cx * z - lw_ / 2.0, (cy0 + ch - 6.0) * z, 10.0 * z, if day.today { main } else { subc }, if day.today { 3 } else { 0 });
+    }
+    if opt_on(n.o, "goalLine", true) && d.goal > 0 {
+        let gy = cy0 + bars_h - bars_h * d.goal as f32 / peak as f32 - 1.0;
+        let mut gx = x0;
+        while gx + 4.0 <= x0 + iw { Painter::pill_plain(pm, gx * z, gy * z, 4.0 * z, 1.5 * z, 0.0, alpha(accent, 0.7)); gx += 8.0; }
+    }
+}
+
+/// today's busiest apps, a bar each (WellbeingApps)
+pub fn wellbeing_apps(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, d: &crate::faces::Well, n: &Now, icons: &mut dyn FnMut(&str, u32) -> Option<Pixmap>) {
+    plate(p, pm, 0.0, 0.0, w, h, s, n, crate::draw::theme_corner(80.0, 16.0));
+    let count = opt_num(n.o, "apps", 5.0).clamp(0.0, 5.0) as usize;
+    let top: Vec<&(String, String, u64)> = d.top.iter().take(count).collect();
+    let z = (w / 320.0).min(h / (60.0 + top.len().max(2) as f32 * 36.0)).max(0.05);
+    let iw = w / z - 32.0;
+    let (x0, mut y) = (16.0, 14.0);
+    let (main, accent, subc) = crate::faces::inks(p, n);
+    let text = p.colors.text;
+    icon(p, pm, "apps", (x0 + 8.0) * z, (y + 11.0) * z, 16.0 * z, accent, false);
+    p.text_k(pm, "Today's apps", (x0 + 22.0) * z, (y + 11.0) * z, 12.0 * z, subc, 5);
+    let t = crate::faces::fmt_short(d.total);
+    let tw = p.width_k(&t, 15.0 * z, 3);
+    p.text_k(pm, &t, (x0 + iw) * z - tw, (y + 11.0) * z, 15.0 * z, main, 3);
+    y += 22.0 + 8.0;
+    if top.is_empty() { p.text_k(pm, "Nothing yet today", x0 * z, (y + 8.0) * z, 11.0 * z, subc, 0); return; }
+    let show_icons = opt_on(n.o, "showIcons", true);
+    let most = top[0].2.max(1);
+    for (i, (name, ic, secs)) in top.iter().map(|t| (&t.0, &t.1, t.2)).enumerate() {
+        let mut lx = x0;
+        if show_icons {
+            if let Some(pic) = icons(ic, (22.0 * z).round() as u32) { crate::draw::blit_over(pm, &pic, (x0 * z).round() as i32, ((y + 3.0) * z).round() as i32, None); }
+            lx += 32.0;
+        }
+        let rw = x0 + iw - lx;
+        let tt = crate::faces::fmt_short(secs);
+        let ttw = p.width_k(&tt, 11.0 * z, 5);
+        p.text_k(pm, &tt, (lx + rw) * z - ttw, (y + 8.0) * z, 11.0 * z, subc, 5);
+        let nm = elide(p, name, 12.0 * z, 0, rw * z - ttw - 8.0 * z);
+        p.text_k(pm, &nm, lx * z, (y + 8.0) * z, 12.0 * z, main, 0);
+        let (part, col) = ((rw * secs as f32 / most as f32).max(5.0), if i == 0 { accent } else { alpha(accent, 0.55) });
+        if crate::draw::look().wavy { crate::cc::wavy_line(pm, lx, y + 21.0 + 2.5, rw, part / rw.max(1.0), z, col, alpha(text, 0.18)); }
+        else {
+            Painter::pill(pm, lx * z, (y + 21.0) * z, rw * z, 5.0 * z, rnd(2.5 * z), alpha(text, 0.1));
+            Painter::pill(pm, lx * z, (y + 21.0) * z, part * z, 5.0 * z, rnd(2.5 * z), col);
+        }
+        y += 28.0 + 8.0;
+    }
+}
+
+/// the player as a card with its cover, five keys and a line under them (MusicControls)
+pub fn music_card(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) -> crate::faces::Buttons {
+    use crate::faces::{NEXT, PLAY, PREV, SEEK};
+    plate(p, pm, 0.0, 0.0, w, h, s, n, crate::draw::theme_corner(80.0, 16.0));
+    let z = (w / 380.0).min(h / 160.0).max(0.05);
+    let lw = w / z;
+    let m = n.media;
+    let has = !m.title.is_empty();
+    let (text, subc, accent, on) = (p.colors.text, sub(p), p.colors.accent, p.colors.ink);
+    let mut out = Vec::new();
+    let r = crate::draw::theme_corner(92.0, 8.0) * z;
+    match n.art.filter(|_| has) {
+        Some(a) => cover(pm, a, 14.0 * z, 14.0 * z, 92.0 * z, 92.0 * z, r, 1.0),
+        None => { Painter::pill(pm, 14.0 * z, 14.0 * z, 92.0 * z, 92.0 * z, r, p.colors.soft); icon(p, pm, "music_note", 60.0 * z, 60.0 * z, 36.0 * z, subc, false); }
+    }
+    let (x, room) = (120.0, lw - 120.0 - 14.0);
+    let (l1, l2) = (lh(p, 17.0 * z, 3), lh(p, 13.0 * z, 0));
+    let t1 = elide(p, if has { &m.title } else { "Nothing playing" }, 17.0 * z, 3, room * z);
+    p.text_k(pm, &t1, x * z, 16.0 * z + l1 / 2.0, 17.0 * z, text, 3);
+    let t2 = elide(p, &m.artist, 13.0 * z, 0, room * z);
+    p.text_k(pm, &t2, x * z, 16.0 * z + l1 + l2 / 2.0, 13.0 * z, subc, 0);
+    let row_mid = 16.0 * z + l1 + l2 + 10.0 * z + 20.0 * z;
+    let mut kx = x;
+    for (glyph, id) in [("shuffle", None), ("skip_previous", Some(PREV)), (if has && m.playing { "pause" } else { "play_arrow" }, Some(PLAY)), ("skip_next", Some(NEXT)), ("repeat", None)] {
+        let main = id == Some(PLAY);
+        let (kw, kh) = if main { (46.0, 40.0) } else { (36.0, 36.0) };
+        let hov = id.is_some() && n.hover == id;
+        if main { Painter::pill(pm, kx * z, row_mid - kh * z / 2.0, kw * z, kh * z, kh * z / 2.0, accent); } else if hov { Painter::pill(pm, kx * z, row_mid - kh * z / 2.0, kw * z, kh * z, kh * z / 2.0, alpha(text, 0.1)); }
+        icon(p, pm, glyph, (kx + kw / 2.0) * z, row_mid, if main { 24.0 } else { 20.0 } * z, if main { on } else { alpha(text, if id.is_some() { 1.0 } else { 0.4 }) }, true);
+        if let Some(id) = id { out.push((kx * z / s, (row_mid - kh * z / 2.0) / s, kw * z / s, kh * z / s, id)); }
+        kx += kw + 4.0;
+    }
+    // how far along: a line, the times under it
+    let (bx, by, bw) = (14.0 * z, 124.0 * z, (lw - 28.0) * z);
+    let frac = if has && m.len > 0.0 { (m.pos / m.len).clamp(0.0, 1.0) as f32 } else { 0.0 };
+    // (wavy lines on: the part played waves, as the shell's WavyBar)
+    if crate::draw::look().wavy { crate::cc::wavy_line(pm, 14.0, 124.0 + 2.5, lw - 28.0, frac, z, accent, alpha(text, 0.2)); }
+    else {
+        Painter::pill(pm, bx, by, bw, 5.0 * z, rnd(2.5 * z), alpha(text, 0.15));
+        if frac > 0.0 { Painter::pill(pm, bx, by, (bw * frac).max(5.0 * z), 5.0 * z, rnd(2.5 * z), accent); }
+    }
+    if has && m.len > 0.0 { out.push((bx / s, by / s - 6.0, bw / s, 5.0 * z / s + 12.0, SEEK)); }
+    let stamp = |t: f64| { let t = t.max(0.0) as u64; format!("{}:{:02}", t / 60, t % 60) };
+    let (a, b) = (if has { stamp(m.pos) } else { "0:00".into() }, if has { stamp(m.len) } else { "0:00".into() });
+    let ty = 133.0 * z + lh(p, 11.0 * z, 0) / 2.0;
+    p.text_k(pm, &a, bx, ty, 11.0 * z, subc, 0);
+    let bwid = p.width_k(&b, 11.0 * z, 0);
+    p.text_k(pm, &b, bx + bw - bwid, ty, 11.0 * z, subc, 0);
+    out
+}
+
+/// the fingerprint widget's moves, from the reader's state: how far it has turned into the tick
+/// (springing a little past 1), the shake of a wrong finger (-1..1 of its reach, dying away),
+/// the breath while it waits (0 → 1 → 0), and whether it's showing a wrong finger
+pub(crate) fn fp_moves(n: &Now) -> (f32, f32, f32, bool) {
+    let on = crate::draw::animations_on();
+    let fp = n.fp;
+    let ok = if fp.st == 3 {
+        let t = if on { (fp.t / 0.46).min(1.0) } else { 1.0 };
+        let (c1, c3) = (1.6f32, 2.6f32);
+        1.0 + c3 * (t - 1.0).powi(3) + c1 * (t - 1.0).powi(2)
+    } else { 0.0 };
+    let shake = if fp.st == 2 && on && fp.t < 0.52 { let k = 1.0 - (1.0 - fp.t / 0.52).powi(3); (k * std::f32::consts::PI * 7.0).sin() * (1.0 - k) } else { 0.0 };
+    let breath = if fp.st == 1 && on { (1.0 - (fp.t / 2.6 * std::f32::consts::TAU).cos()) / 2.0 } else { 0.0 };
+    (ok, shake, breath, fp.st == 2)
+}
+
+/// the fingerprint reader's finger, Normal: a round badge, the fingerprint on it, a ring breathing
+/// out while it waits; red and shaking for a wrong finger, a white tick on green for the right one
+pub fn fingerprint(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, _s: f32, n: &Now) {
+    let (ok, shake, breath, wrong) = fp_moves(n);
+    let side = w.min(h);
+    let (cx, cy) = (w / 2.0 + shake * side * 0.09, h / 2.0);
+    let (main, accent, _) = crate::faces::inks(p, n);
+    let bad = danger(p);
+    if n.fp.st == 1 {
+        let r = side * 0.92 / 2.0 * (0.86 + 0.14 * breath);
+        crate::faces::ring(pm, cx, cy, r, (side * 0.012).max(1.5), alpha(if wrong { bad } else { accent }, 0.5 * (1.0 - breath)));
+    }
+    let r = side * 0.78 / 2.0;
+    let f = p.colors.frame;
+    crate::faces::circle(pm, cx, cy, r, if ok > 0.5 { c(0x3e, 0xcf, 0x6e, 235) } else { c(f.0, f.1, f.2, 184) });
+    let edge = if wrong { bad } else { alpha(main, if ok > 0.5 { 0.0 } else { 0.25 }) };
+    crate::faces::ring(pm, cx, cy, r, (side * 0.01).max(1.0), edge);
+    let okc = ok.clamp(0.0, 1.0);
+    let print_a = (if n.fp.there || n.fp.st != 0 || n.editing { 1.0 } else { 0.35 }) * (1.0 - ok * 1.6).max(0.0);
+    if print_a > 0.01 { icon(p, pm, "fingerprint", cx, cy, side * 0.46 * (1.0 - 0.45 * okc), alpha(if wrong { bad } else { main }, print_a), false); }
+    let tick_a = (ok * 1.6 - 0.3).clamp(0.0, 1.0);
+    if tick_a > 0.01 { icon(p, pm, "check", cx, cy, side * 0.5 * (0.3 + 0.7 * ok), c(255, 255, 255, (tick_a * 255.0) as u8), false); }
+}

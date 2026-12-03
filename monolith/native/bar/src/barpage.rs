@@ -1,0 +1,570 @@
+//! Settings → Bar → Layout & modules, as the shell's hub/settings/BarLayout.qml and BarStyles.qml:
+//! the bar's style as cards, its place, size and look, the modules dragged between the bar's
+//! zones, and each module's own settings behind a row of tabs, with the clock's themes and the
+//! workspaces' styles shown as they'd look on the bar.
+
+use serde_json::Value;
+use tiny_skia::{Color, PixmapMut};
+
+use crate::cc::glyph_f;
+use crate::draw::Painter;
+use crate::prefs::{get, Btn, Ctl, Hit, Lit, Prefs, Row, Show};
+
+/// the modules: (id, name, icon), as core/barmods.js names them
+pub const MODS: &[(&str, &str, &str)] = &[("cc", "Control center", "page_info"), ("search", "Search", "search"), ("clock", "Clock", "schedule"), ("weather", "Weather", "partly_cloudy_day"),
+    ("workspaces", "Workspaces", "view_week"), ("media", "Now playing", "music_note"), ("title", "Window title", "title"), ("live", "Running tasks", "radio_button_checked"),
+    ("tray", "Tray", "apps"), ("stats", "System stats", "memory"), ("notifications", "Notifications", "notifications"), ("network", "Network", "wifi"), ("sound", "Sound", "volume_up"),
+    ("battery", "Battery", "battery_full"), ("keyboard", "Keyboard layout", "keyboard"), ("gaming", "Game mode", "sports_esports"), ("power", "Power", "power_settings_new"),
+    ("updates", "Monolith updates", "upgrade"), ("bluetooth", "Bluetooth", "bluetooth"), ("visualizer", "Visualizer", "graphic_eq"), ("nightlight", "Night light", "nightlight"),
+    ("awake", "Stay awake", "coffee"), ("shuffle", "Shuffle wallpaper", "shuffle"), ("start", "Start menu", "grid_view"), ("taskbar", "Taskbar apps", "apps")];
+
+const ZONES: [&str; 8] = ["outLeft", "left", "leftMid", "center", "midRight", "right", "outRight", "free"];
+
+/// the modules with settings of their own: (id, name, icon)
+const TABS: &[(&str, &str, &str)] = &[("clock", "Clock", "schedule"), ("workspaces", "Workspaces", "view_week"), ("visualizer", "Visualiser", "graphic_eq"), ("stats", "System stats", "memory"),
+    ("media", "Now playing", "music_note"), ("sound", "Sound", "volume_up"), ("weather", "Weather", "partly_cloudy_day"), ("title", "Window title", "title"),
+    ("notifications", "Notifications", "notifications"), ("battery", "Battery", "battery_full"), ("keyboard", "Keyboard layout", "keyboard"), ("bluetooth", "Bluetooth", "bluetooth"), ("tray", "Tray", "apps")];
+
+fn alpha(c: Color, a: f32) -> Color { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
+
+/// the zones' modules as set (the shell's defaults when nothing is)
+pub fn zones(v: &Value) -> Vec<Vec<String>> {
+    let m = get(v, "bar.modules");
+    let list = |k: &str| -> Vec<String> { m[k].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect() };
+    if !m.is_object() {
+        let d = |l: &[&str]| l.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        return vec![vec![], d(&["cc", "search", "clock", "workspaces"]), vec![], d(&["media"]), vec![], d(&["updates", "live", "gaming", "tray", "stats", "notifications", "network", "sound", "battery", "power"]), vec![], vec![]];
+    }
+    ZONES.iter().map(|z| list(z)).collect()
+}
+
+fn tab_of(v: &Value) -> String { get(v, "settings.barModuleTab").as_str().filter(|t| TABS.iter().any(|x| x.0 == *t)).unwrap_or("clock").to_string() }
+
+/// the page's rows, in the shell's order (the ones Settings already has, by their setting; the rest made here)
+pub fn rows() -> Vec<&'static Row> {
+    let v = crate::prefs::load();
+    let b = &v["bar"];
+    let have = |key: &str| -> Option<&'static Row> { crate::prefs_data::ROWS.iter().chain(crate::prefs::CUSTOM.iter()).find(|r| r.page == "BarLayout" && r.key == key) };
+    let make = |r: Row| crate::prefs::intern_row(r);
+    let bare = |kind: &str| make(Row { page: "BarLayout", key: "", def: Lit::Null, icon: "", title: "", desc: "", ctl: Ctl::Custom(crate::prefs::intern(kind)), show: Show::Always });
+    let head = |t: &'static str| make(Row { page: "BarLayout", key: "", def: Lit::Null, icon: "", title: t, desc: "", ctl: Ctl::Head, show: Show::Always });
+    let toggle = |key: &'static str, d: bool, icon: &'static str, title: &'static str, desc: &'static str| make(Row { page: "BarLayout", key, def: Lit::B(d), icon, title, desc, ctl: Ctl::Toggle, show: Show::Always });
+    let number = |key: &'static str, d: f64, lo: f64, hi: f64, unit: &'static str, icon: &'static str, title: &'static str, desc: &'static str|
+        make(Row { page: "BarLayout", key, def: Lit::N(d), icon, title, desc, ctl: Ctl::Number { from: lo, to: hi, step: 1.0, scale: 1.0, unit, zero: "" }, show: Show::Always });
+    let choice = |key: &'static str, d: &'static str, icon: &'static str, title: &'static str, desc: &'static str, opts: &'static [(Lit, &'static str)]|
+        make(Row { page: "BarLayout", key, def: Lit::S(d), icon, title, desc, ctl: Ctl::Choice(opts), show: Show::Always });
+    let desk = v["desktop"]["enabled"].as_bool() == Some(true);
+    let style = b["style"].as_str().filter(|x| !x.is_empty()).map(String::from).unwrap_or_else(|| if b["shape"].as_str() == Some("full") { "fill".into() } else { "island".into() });
+    let frame = style == "frame";
+    let len_mode = if frame { "percent".to_string() } else if desk {
+        // (the taskbar's own Length: with "Pixels" picked its slider never showed, the bar's default was read instead)
+        v["desktop"]["lengthMode"].as_str().filter(|x| !x.is_empty()).unwrap_or("fit").to_string()
+    } else { b["lengthMode"].as_str().filter(|x| !x.is_empty()).map(String::from).unwrap_or_else(|| if style == "island" { "fit".into() } else { "percent".into() }) };
+    let mut out: Vec<&'static Row> = Vec::new();
+    let mut put = |r: Option<&'static Row>| if let Some(r) = r { out.push(r); };
+    if desk { put(crate::prefs_data::ROWS.iter().chain(crate::prefs::CUSTOM.iter()).find(|r| r.page == "BarLayout" && r.title == "Desktop mode is on")); }
+    put(Some(bare("bar:preview")));
+    put(Some(head("Style and place")));
+    put(Some(bare("bar:stylehead")));
+    put(Some(bare("barstyles")));
+    put(have(if desk { "desktop.edge" } else { "bar.position" }));
+    put(Some(head("When it shows")));
+    put(have("bar.show"));
+    put(Some(head("Size and spacing")));
+    if style == "solid" || style == "modular" { put(have("bar.margin")); }
+    if frame {
+        put(have("bar.frameWidth")); put(have("bar.frameRadius")); put(have("bar.frameOutline"));
+        if !matches!(b["frameOutline"].as_str().unwrap_or("style"), "style" | "off") { put(have("bar.frameOutlineWidth")); }
+    }
+    put(Some(number(if desk { "desktop.height" } else { "bar.height" }, 40.0, 28.0, 72.0, "px", "height", "Height", "")));
+    if !frame {
+        put(have(if desk { "desktop.lengthMode" } else { "bar.lengthMode" }));
+        match len_mode.as_str() { "percent" => put(have(if desk { "desktop.length" } else { "bar.length" })), "px" => put(have(if desk { "desktop.lengthPx" } else { "bar.lengthPx" })), _ => put(have("bar.minWidth")) }
+    }
+    put(Some(head("Look")));
+    static LOOKS: &[(Lit, &str)] = &[(Lit::S("solid"), "Solid"), (Lit::S("glass"), "See-through")];
+    put(Some(choice("bar.look", if frame { "solid" } else { "glass" }, "blur_on", if frame { "Frame background" } else { "Bar background" },
+        "Solid: the theme's colour as it is. See-through: like the menus, blurred when Effects → Blur is on", LOOKS)));
+    for k in ["bar.opacity", "bar.pills", "bar.gap", "bar.sectionGap"] { put(have(k)); }
+    put(crate::prefs_data::ROWS.iter().chain(crate::prefs::CUSTOM.iter()).find(|r| r.page == "BarLayout" && r.title == "Screens with a bar"));
+    // the modules: where each one sits
+    put(Some(head("Modules")));
+    put(Some(bare("zones")));
+    static RESET: &[Btn] = &[Btn { label: "Back to the default modules", icon: "restart_alt", act: "bar.modules.reset", primary: false, danger: false }];
+    put(Some(make(Row { page: "BarLayout", key: "", def: Lit::Null, icon: "restart_alt", title: "Start over", desc: "The modules the bar comes with, where it comes with them", ctl: Ctl::Buttons(RESET), show: Show::Always })));
+    // each module's own settings
+    put(Some(head("Module settings")));
+    put(Some(bare("note:Pick a module (or click it in the zones above) to see its settings")));
+    put(Some(bare("modtabs")));
+    let tab = tab_of(&v);
+    static TEXT4: &[(Lit, &str)] = &[(Lit::S("title"), "Title"), (Lit::S("artist"), "Artist"), (Lit::S("both"), "Both"), (Lit::S("none"), "None")];
+    static TITLE3: &[(Lit, &str)] = &[(Lit::S("title"), "Title"), (Lit::S("app"), "App name"), (Lit::S("both"), "Both")];
+    static ICON3: &[(Lit, &str)] = &[(Lit::S("generic"), "Window"), (Lit::S("app"), "App's icon"), (Lit::S("none"), "None")];
+    static BAT4: &[(Lit, &str)] = &[(Lit::S("icon"), "Icon"), (Lit::S("cell"), "Battery"), (Lit::S("ring"), "Ring"), (Lit::S("text"), "Number only")];
+    static PLACE2: &[(Lit, &str)] = &[(Lit::S("beside"), "Beside"), (Lit::S("inside"), "Inside")];
+    match tab.as_str() {
+        "clock" => {
+            put(Some(bare("modpreview:clock")));
+            put(Some(bare("label:Theme")));
+            put(Some(bare("samples:clock")));
+            if b["clock"]["theme"].as_str() != Some("words") { put(have("bar.clock.seconds")); }
+            for k in ["bar.clock.stackTime", "bar.clock.hour12", "bar.clock.date", "bar.clock.dateLayout", "bar.clock.weekday"] { put(have(k)); }
+        }
+        "workspaces" => {
+            put(Some(bare("note:Shown with four sample workspaces: the second open, the first three with windows")));
+            put(Some(bare("samples:ws")));
+            put(have("bar.ws.anim"));
+            put(Some(toggle("bar.ws.hideEmpty", false, "filter_alt", "Hide empty workspaces", "Only the ones with windows, and the one you're on")));
+            put(Some(toggle("bar.ws.scroll", true, "mouse", "Scroll to switch", "The wheel over the workspaces goes to the next or previous one")));
+            put(have("bar.ws.gap"));
+        }
+        "visualizer" => {
+            put(Some(bare("modpreview:visualizer")));
+            for k in ["bar.vis.style", "bar.vis.bars", "bar.vis.width", "bar.vis.height", "bar.vis.spacing", "bar.vis.anchor", "bar.vis.roundness", "bar.vis.scale", "bar.vis.rest", "bar.vis.smoothing", "bar.vis.fade", "bar.vis.dynamic", "bar.vis.colour", "bar.vis.colour2", "bar.vis.always"] { put(have(k)); }
+            put(crate::prefs_data::ROWS.iter().chain(crate::prefs::CUSTOM.iter()).find(|r| r.page == "BarLayout" && r.title == "What it hears"));
+        }
+        "stats" => {
+            put(Some(bare("modpreview:stats")));
+            put(have("bar.stats"));
+            put(Some(toggle("bar.stats.icons", true, "image", "Icons", "An icon before each number")));
+            put(Some(number("bar.stats.gap", 6.0, 0.0, 20.0, "px", "space_bar", "Space between them", "")));
+            put(have("sysmon.dropdown"));
+        }
+        "media" => {
+            put(Some(bare("modpreview:media")));
+            put(Some(choice("bar.media.text", "title", "text_fields", "Text", "", TEXT4)));
+            put(Some(number("bar.media.maxWidth", 200.0, 60.0, 600.0, "px", "width", "Longest text", "Longer names are cut with …")));
+            put(Some(toggle("bar.media.art", true, "album", "Album art", "")));
+            put(Some(toggle("bar.media.round", true, "circle", "Round art", "Off: a rounded square")));
+            put(Some(toggle("bar.media.spin", true, "autorenew", "Art spins while it plays", "")));
+            put(have("bar.mediaPeek"));
+        }
+        "sound" => {
+            put(Some(bare("modpreview:sound")));
+            put(have("bar.soundPercent"));
+            put(Some(toggle("bar.sound.sign", false, "percent", "% after the number", "")));
+            put(Some(toggle("bar.sound.scroll", true, "mouse", "Scroll to change the volume", "The wheel over the sound icon")));
+            put(Some(number("bar.sound.step", 5.0, 1.0, 20.0, "%", "stairs", "Volume step", "How much one wheel notch changes")));
+        }
+        "weather" => {
+            put(Some(bare("modpreview:weather")));
+            put(Some(toggle("bar.weather.icon", true, "partly_cloudy_day", "Icon", "")));
+            put(Some(toggle("bar.weather.feels", false, "thermostat", "Feels-like temperature", "Instead of the measured one")));
+            put(Some(toggle("bar.weather.unit", false, "device_thermostat", "Show °C / °F", "Off: just °")));
+            put(Some(toggle("bar.weather.desc", false, "short_text", "Description", "Clear, Cloudy, Rain… beside it")));
+        }
+        "title" => {
+            put(Some(bare("modpreview:title")));
+            put(Some(choice("bar.title.text", "title", "text_fields", "Text", "", TITLE3)));
+            put(Some(choice("bar.title.icon", "generic", "image", "Icon", "", ICON3)));
+            put(Some(number("bar.title.maxWidth", 220.0, 60.0, 800.0, "px", "width", "Longest text", "Longer titles are cut with …")));
+        }
+        "notifications" => {
+            put(Some(bare("modpreview:notifications")));
+            put(Some(toggle("bar.notif.count", true, "tag", "How many", "The number beside the bell")));
+            put(Some(toggle("bar.notif.hideEmpty", false, "visibility_off", "Hide when there are none", "")));
+        }
+        "battery" => {
+            put(Some(bare("modpreview:battery")));
+            put(Some(choice("bar.battery.look", "icon", "battery_full", "Look", "Without a battery here, the preview shows one at 72 %", BAT4)));
+            let look = b["battery"]["look"].as_str().unwrap_or("icon");
+            if look != "text" { put(Some(toggle("bar.battery.percent", true, "percent", "Percentage", ""))); }
+            if matches!(look, "cell" | "ring") && b["battery"]["percent"].as_bool() != Some(false) { put(Some(choice("bar.battery.pctPlace", "beside", "format_align_center", "Percentage goes", "In the battery or the ring, or beside it", PLACE2))); }
+            put(Some(number("bar.battery.low", 20.0, 5.0, 50.0, "%", "battery_alert", "Low at", "Below this it turns red")));
+        }
+        "keyboard" => {
+            put(Some(bare("modpreview:keyboard")));
+            put(Some(toggle("bar.kb.icon", true, "keyboard", "Icon", "")));
+            put(Some(toggle("bar.kb.full", false, "text_fields", "Full name", "English (US) instead of EN")));
+        }
+        "bluetooth" => {
+            put(Some(bare("modpreview:bluetooth")));
+            put(Some(toggle("bar.bt.count", true, "tag", "Connected devices", "How many, beside the icon")));
+            put(Some(toggle("bar.bt.hideOff", false, "visibility_off", "Hide when Bluetooth is off", "")));
+        }
+        _ => {
+            put(Some(number("bar.tray.size", 16.0, 12.0, 28.0, "px", "photo_size_select_small", "Icon size", "")));
+            put(Some(number("bar.tray.gap", 2.0, 0.0, 16.0, "px", "space_bar", "Space between icons", "")));
+        }
+    }
+    out
+}
+
+// ── the modules' arrangement: dragged between the bar's zones ──
+
+/// a module being dragged: which, from which zone and place, where the pointer is (the window's),
+/// where it was pressed, whether it has moved far enough to be a drag
+#[derive(Clone, Debug)]
+pub struct ZDrag { pub key: String, pub from: usize, pub index: usize, pub at: (f32, f32), pub start: (f32, f32), pub moved: bool }
+
+/// a zone as last drawn: which (8: not on the bar), its box, its chips' boxes
+#[derive(Clone, Debug, Default)]
+pub struct ZBox { pub zone: usize, pub rect: [f32; 4], pub chips: Vec<[f32; 4]> }
+
+fn mod_name(id: &str) -> (&'static str, &'static str) { MODS.iter().find(|m| m.0 == id).map(|m| (m.1, m.2)).unwrap_or(("?", "help")) }
+fn chip_w(p: &mut Painter, id: &str, s: f32) -> f32 { p.width(mod_name(id).0, 12.0 * s) / s + 17.0 + 6.0 + 24.0 }
+
+/// chips laid out in rows inside `w`: their places (from 0, 0), and how tall the rows are
+fn flow(widths: &[f32], w: f32, gap: f32, row_h: f32) -> (Vec<(f32, f32)>, f32) {
+    let (mut x, mut y) = (0.0f32, 0.0f32);
+    let mut out = Vec::new();
+    for cw in widths {
+        if x > 0.0 && x + cw > w { x = 0.0; y += row_h + gap; }
+        out.push((x, y));
+        x += cw + gap;
+    }
+    (out, if widths.is_empty() { 0.0 } else { y + row_h })
+}
+
+/// where everything in the editor goes, from (0, 0), `w` wide: each zone's box and chips, and how tall it all is
+fn layout(p: &mut Painter, v: &Value, w: f32, s: f32) -> (Vec<ZBox>, f32) {
+    let z = zones(v);
+    let used: Vec<&String> = z.iter().flatten().collect();
+    let unused: Vec<String> = MODS.iter().filter(|m| !used.iter().any(|u| u.as_str() == m.0)).map(|m| m.0.to_string()).collect();
+    let mut boxes = Vec::new();
+    let zone_box = |p: &mut Painter, zi: usize, list: &[String], x: f32, y: f32, zw: f32, min_h: f32| -> (ZBox, f32) {
+        let ws: Vec<f32> = list.iter().map(|m| chip_w(p, m, s).min(zw - 16.0)).collect();
+        let (at, fh) = flow(&ws, zw - 16.0, 6.0, 36.0);
+        let h = (fh + 34.0).max(min_h);
+        (ZBox { zone: zi, rect: [x, y, zw, h], chips: at.iter().zip(&ws).map(|(a, cw)| [x + 8.0 + a.0, y + 24.0 + a.1, *cw, 36.0]).collect() }, h)
+    };
+    let mut y = 34.0;
+    // outside the bar, left and right
+    let half = (w - 8.0) / 2.0;
+    let (a, ha) = zone_box(p, 0, &z[0], 0.0, y, half, 64.0);
+    let (b, hb) = zone_box(p, 6, &z[6], half + 8.0, y, half, 64.0);
+    let zh = ha.max(hb);
+    for mut zb in [a, b] { zb.rect[3] = zh; boxes.push(zb); }
+    y += zh + 10.0;
+    // the bar: left, between, middle, between, right
+    let unit = (w - 16.0 - 4.0 * 6.0) / 4.4;
+    let mut row = Vec::new();
+    let mut x = 8.0;
+    for (zi, k) in [(1usize, 1.0f32), (2, 0.7), (3, 1.0), (4, 0.7), (5, 1.0)] {
+        let (zb, h) = zone_box(p, zi, &z[zi], x, y + 8.0, unit * k, 64.0);
+        x += unit * k + 6.0;
+        row.push((zb, h));
+    }
+    let zh = row.iter().map(|r| r.1).fold(64.0f32, f32::max);
+    for (mut zb, _) in row { zb.rect[3] = zh; boxes.push(zb); }
+    y += zh + 16.0 + 10.0;
+    // anywhere along the bar: each one at its own place
+    let fz = &z[7];
+    let free_at = get(v, "bar.freeAt");
+    let chips = fz.iter().map(|m| { let cw = chip_w(p, m, s); let f = free_at[m.as_str()].as_f64().unwrap_or(0.5) as f32; [(16.0 + (w - 32.0) * f - cw / 2.0).clamp(4.0, w - cw - 4.0), y + 38.0, cw, 36.0] }).collect();
+    boxes.push(ZBox { zone: 7, rect: [0.0, y, w, 92.0], chips });
+    y += 92.0 + 10.0;
+    // not on the bar
+    let ws: Vec<f32> = unused.iter().map(|m| chip_w(p, m, s)).collect();
+    let (at, fh) = flow(&ws, w - 16.0, 6.0, 36.0);
+    let th = fh.max(20.0) + 40.0;
+    boxes.push(ZBox { zone: 8, rect: [0.0, y, w, th], chips: at.iter().zip(&ws).map(|(a, cw)| [8.0 + a.0, y + 30.0 + a.1, *cw, 36.0]).collect() });
+    (boxes, y + th)
+}
+
+/// the modules of a zone as the editor lists them (8: the ones not on the bar)
+fn zone_list(v: &Value, zi: usize) -> Vec<String> {
+    let z = zones(v);
+    if zi < 8 { return z[zi].clone(); }
+    let used: Vec<&String> = z.iter().flatten().collect();
+    MODS.iter().filter(|m| !used.iter().any(|u| u.as_str() == m.0)).map(|m| m.0.to_string()).collect()
+}
+
+/// a chip pressed: maybe the start of a drag
+pub fn zone_press(st: &mut Prefs, zone: usize, pos: usize, x: f32, y: f32) {
+    let Some(key) = zone_list(&st.v, zone).get(pos).cloned() else { return };
+    st.zdrag = Some(ZDrag { key, from: zone, index: pos, at: (x, y), start: (x, y), moved: false });
+}
+
+/// the pointer moved with a chip held: a drag once it's gone 6 px; whether to draw again
+pub fn zone_move(st: &mut Prefs, x: f32, y: f32) -> bool {
+    let Some(d) = &mut st.zdrag else { return false };
+    d.at = (x, y);
+    if !d.moved && (x - d.start.0).abs() + (y - d.start.1).abs() > 6.0 { d.moved = true; }
+    d.moved
+}
+
+/// the zone under a point of the window, as last drawn
+fn zone_at(st: &Prefs, x: f32, y: f32) -> Option<&ZBox> { st.zgeo.iter().find(|b| x >= b.rect[0] && x <= b.rect[0] + b.rect[2] && y >= b.rect[1] && y <= b.rect[1] + b.rect[3]) }
+pub fn zone_over(st: &Prefs) -> Option<usize> { st.zdrag.as_ref().filter(|d| d.moved).and_then(|d| zone_at(st, d.at.0, d.at.1)).map(|b| b.zone) }
+
+/// let go: dropped into the zone under it (or off the bar), or, never moved, a click: that module's settings
+pub fn zone_release(st: &mut Prefs) -> crate::prefs::Do {
+    use crate::prefs::Do;
+    let Some(d) = st.zdrag.take() else { return Do::Nothing };
+    if !d.moved {
+        return if TABS.iter().any(|t| t.0 == d.key) { Do::Write("settings.barModuleTab", d.key.into()) } else { Do::Nothing };
+    }
+    let mut z = zones(&st.v);
+    let mut free_at = get(&st.v, "bar.freeAt").as_object().cloned().unwrap_or_default();
+    let target = zone_at(st, d.at.0, d.at.1).cloned();
+    if d.from < 8 && d.index < z[d.from].len() { z[d.from].remove(d.index); }
+    match &target {
+        Some(b) if b.zone == 7 => {
+            z[7].push(d.key.clone());
+            let f = ((d.at.0 - (b.rect[0] + 16.0)) / (b.rect[2] - 32.0).max(1.0)).clamp(0.0, 1.0);
+            free_at.insert(d.key.clone(), serde_json::json!((f as f64 * 1000.0).round() / 1000.0));
+        }
+        Some(b) if b.zone < 7 => {
+            // (its place among them: after every one that's before the pointer, a row at a time)
+            let mut i = b.chips.iter().filter(|c| { let (cx, cy) = (c[0] + c[2] / 2.0, c[1] + c[3] / 2.0); cy < d.at.1 - c[3] / 2.0 || ((cy - d.at.1).abs() <= c[3] / 2.0 && cx < d.at.0) }).count();
+            if b.zone == d.from && d.index < i { i -= 1; }
+            let l = &mut z[b.zone];
+            l.insert(i.min(l.len()), d.key.clone());
+        }
+        _ => { if d.from == 8 { return Do::Nothing; } }
+    }
+    let mut m = serde_json::Map::new();
+    for (k, list) in ZONES.iter().zip(&z) { m.insert(k.to_string(), serde_json::json!(list)); }
+    Do::Write("bar:zones", serde_json::json!({ "modules": m, "freeAt": free_at }))
+}
+
+// ── drawing ──
+
+struct Tones { text: Color, sub: Color, accent: Color, on_accent: Color, container: Color, high: Color, control: Color, acc_box: Color, on_acc_box: Color, frame: Color, ring: Color, low: Color }
+fn tones(p: &Painter) -> Tones {
+    let c = &p.colors;
+    let f = c.frame();
+    Tones { text: c.text, sub: c.m("on_surface_variant", (160, 160, 160), 1.0), accent: c.accent, on_accent: c.m("on_primary", (0, 0, 0), 1.0), container: c.m("surface_container", (20, 20, 20), 1.0),
+        high: c.m("surface_container_high", (26, 26, 26), 1.0), control: c.m("surface_container_highest", (42, 42, 42), 1.0), acc_box: c.m("primary_container", (60, 60, 80), 1.0),
+        on_acc_box: if c.roles.contains_key("on_primary_container") { c.m("on_primary_container", (230, 230, 230), 1.0) } else { c.text },
+        frame: Color::from_rgba(f.red(), f.green(), f.blue(), 1.0).unwrap_or(f), ring: alpha(c.text, 0.14), low: c.m("surface_container_lowest", (16, 16, 20), 1.0) }
+}
+
+fn edged(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, fill: Color, bw: f32, line: Color, s: f32) {
+    if bw > 0.0 && line.alpha() > 0.003 {
+        Painter::pill(pm, x * s, y * s, w * s, h * s, r * s, line);
+        Painter::clear_box(pm, (x + bw) * s, (y + bw) * s, (w - 2.0 * bw) * s, (h - 2.0 * bw) * s, (r - bw).max(0.0) * s);
+        Painter::pill(pm, (x + bw) * s, (y + bw) * s, (w - 2.0 * bw) * s, (h - 2.0 * bw) * s, (r - bw).max(0.0) * s, fill);
+    } else { Painter::pill(pm, x * s, y * s, w * s, h * s, r * s, fill); }
+}
+
+fn wrap(p: &mut Painter, t: &str, px: f32, room: f32) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for w in t.split_whitespace() {
+        let next = if cur.is_empty() { w.to_string() } else { format!("{cur} {w}") };
+        if p.width(&next, px) > room && !cur.is_empty() { out.push(std::mem::take(&mut cur)); cur = w.to_string(); } else { cur = next; }
+    }
+    if !cur.is_empty() { out.push(cur); }
+    out
+}
+
+/// one of the page's own parts (`kind`), drawn at (x, y) `w` wide when `pm` is given; how tall it is
+#[allow(clippy::too_many_arguments)]
+pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: f32, w: f32, s: f32, st: &mut Prefs, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> f32 {
+    let mut pm = pm;
+    if let Some(h) = crate::pages::part(p, pm.as_deref_mut(), kind, x, y, w, s, st, hits) { return h; }
+    let t = tones(p);
+    if let Some(text) = kind.strip_prefix("note:") {
+        let lines = wrap(p, text, 10.0 * s, (w - 12.0) * s);
+        if let Some(pm) = pm.as_deref_mut() { for (i, l) in lines.iter().enumerate() { p.text_k(pm, l, (x + 6.0) * s, (y + 7.0 + i as f32 * 14.0) * s, 10.0 * s, t.sub, 0); } }
+        return lines.len() as f32 * 14.0;
+    }
+    if let Some(text) = kind.strip_prefix("label:") {
+        if let Some(pm) = pm.as_deref_mut() { p.text_k(pm, text, (x + 6.0) * s, (y + 10.0) * s, 13.0 * s, t.text, 5); }
+        return 20.0;
+    }
+    let bar = st.v["bar"].clone();
+    let spec = crate::island::Spec::of(&st.v);
+    let bar_h = spec.height as f32;
+    match kind {
+        "barstyles" => {
+            // the bar's style: five cards, each a little screen with the bar as that style draws it
+            let cur = bar["style"].as_str().filter(|x| !x.is_empty()).map(String::from).unwrap_or_else(|| if bar["shape"].as_str() == Some("full") { "fill".into() } else { "island".into() });
+            let cw = ((w - 40.0) / 5.0).floor().max(130.0);
+            let per_row = (((w + 10.0) / (cw + 10.0)).floor() as usize).max(1);
+            let items: [(&'static str, &str, &str); 5] = [("island", "Island", "One pill hanging from the top"), ("fill", "Fill", "A bar along the top edge"), ("frame", "Frame", "The bar and a border round the screen"),
+                ("solid", "Solid", "One floating bar"), ("modular", "Modular", "Each section on its own pill")];
+            for (i, (id, name, desc)) in items.iter().enumerate() {
+                let (cx, cy) = (x + (i % per_row) as f32 * (cw + 10.0), y + (i / per_row) as f32 * 166.0);
+                let on = cur == *id;
+                let hit = Hit::Set("bar.style", id);
+                let hov = st.hover.as_ref() == Some(&hit);
+                if let Some(pm) = pm.as_deref_mut() {
+                    let lift = if hov && st.pressed.as_ref() != Some(&hit) { -2.0 } else { 0.0 };
+                    let cy = cy + lift;
+                    edged(pm, cx, cy, cw, 156.0, 22.0, if on { t.acc_box } else if hov { t.high } else { t.container }, if on { 2.0 } else { 1.0 }, if on { t.accent } else { alpha(t.text, 0.06) }, s);
+                    // the little screen: a window, and the bar (a miniature: drawn plain in every style)
+                    let _plain = crate::draw::plain();
+                    let (mx, my, mw, mh) = (cx + 10.0, cy + 10.0, cw - 20.0, 78.0);
+                    Painter::pill(pm, mx * s, my * s, mw * s, mh * s, 18.0 * s, t.low);
+                    crate::pages::wall_thumb(pm, &st.v, mx, my, mw, mh, 14.0, s);
+                    let (wx, wy) = (if *id == "frame" { 9.0 } else { 8.0 }, if *id == "island" { 18.0 } else { 22.0 });
+                    edged(pm, mx + wx, my + wy, mw - 2.0 * wx, mh - wy - if *id == "frame" { 9.0 } else { 7.0 }, 4.0, alpha(t.low, 0.85), 1.0, alpha(t.text, 0.1), s);
+                    for (k, c) in [(255u8, 97u8, 89u8), (255, 189, 46), (40, 201, 65)].iter().enumerate() { Painter::pill(pm, (mx + wx + 5.0 + k as f32 * 6.0) * s, (my + wy + 4.0) * s, 4.0 * s, 4.0 * s, 2.0 * s, crate::draw::c(c.0, c.1, c.2, 204)); }
+                    for k in 0..3 { Painter::pill(pm, (mx + wx + 6.0) * s, (my + wy + 13.0 + k as f32 * 6.5) * s, (if k % 2 == 1 { 0.45 } else { 0.65 }) * (mw - 40.0).min(120.0) * s, 2.5 * s, 1.25 * s, alpha(t.text, 0.15)); }
+                    // (the marks on the bar: a dot and a line, a line in the middle, three dots)
+                    let bits = |pm: &mut PixmapMut, bx: f32, by: f32, bw: f32, bh: f32, part: &str| {
+                        let u = bh;
+                        if part == "all" || part == "left" {
+                            let lx = if part == "all" { bx + u * 0.5 } else { bx + (bw - u * 2.4) / 2.0 };
+                            Painter::pill(pm, lx * s, (by + (bh - u * 0.55) / 2.0) * s, u * 0.55 * s, u * 0.55 * s, u * 0.275 * s, t.accent);
+                            Painter::pill(pm, (lx + u * 0.8) * s, (by + (bh - u * 0.32) / 2.0) * s, u * 1.6 * s, u * 0.32 * s, u * 0.16 * s, alpha(t.text, 0.75));
+                        }
+                        if part == "all" || part == "middle" { Painter::pill(pm, (bx + (bw - u * 1.8) / 2.0) * s, (by + (bh - u * 0.32) / 2.0) * s, u * 1.8 * s, u * 0.32 * s, u * 0.16 * s, alpha(t.text, 0.5)); }
+                        if part == "all" || part == "right" {
+                            let total = 3.0 * u * 0.3 + 2.0 * u * 0.22;
+                            let rx = if part == "all" { bx + bw - total - u * 0.5 } else { bx + (bw - total) / 2.0 };
+                            for k in 0..3 { Painter::pill(pm, (rx + k as f32 * u * 0.52) * s, (by + (bh - u * 0.3) / 2.0) * s, u * 0.3 * s, u * 0.3 * s, u * 0.15 * s, alpha(t.text, 0.7)); }
+                        }
+                    };
+                    match *id {
+                        "island" => { let bw = (mw - 24.0).min(96.0); Painter::pill(pm, (mx + (mw - bw) / 2.0) * s, my * s, bw * s, 14.0 * s, 7.0 * s, t.frame); Painter::pill(pm, (mx + (mw - bw) / 2.0) * s, my * s, bw * s, 7.0 * s, 0.0, t.frame); bits(pm, mx + (mw - bw) / 2.0, my + 2.0, bw, 11.0, "all"); }
+                        "fill" | "frame" => {
+                            if *id == "frame" { Painter::pill(pm, mx * s, my * s, mw * s, mh * s, 18.0 * s, t.frame); Painter::pill(pm, (mx + 4.0) * s, (my + 14.0) * s, (mw - 8.0) * s, (mh - 18.0) * s, 6.0 * s, t.low);
+                                edged(pm, mx + wx, my + wy, mw - 2.0 * wx, mh - wy - 9.0, 4.0, alpha(t.low, 0.85), 1.0, alpha(t.text, 0.1), s); }
+                            else { Painter::pill(pm, mx * s, my * s, mw * s, 28.0 * s, 18.0 * s, t.frame); Painter::pill(pm, mx * s, (my + 14.0) * s, mw * s, 14.0 * s, 0.0, t.low); }
+                            bits(pm, mx, my + 2.0, mw, 11.0, "all");
+                        }
+                        "solid" => { edged(pm, mx + 5.0, my + 5.0, mw - 10.0, 13.0, 6.5, t.frame, 1.0, alpha(t.text, 0.08), s); bits(pm, mx + 6.0, my + 6.0, mw - 12.0, 11.0, "all"); }
+                        _ => { for (part, px_, pw_) in [("left", 5.0, 38.0), ("middle", (mw - 30.0) / 2.0, 30.0), ("right", mw - 35.0, 30.0)] { edged(pm, mx + px_, my + 5.0, pw_, 13.0, 6.5, t.frame, 1.0, alpha(t.text, 0.08), s); bits(pm, mx + px_ + 1.0, my + 6.0, pw_ - 2.0, 11.0, part); } }
+                    }
+                    if on {
+                        Painter::pill(pm, (cx + cw - 26.0) * s, (cy + 4.0) * s, 22.0 * s, 22.0 * s, 11.0 * s, t.acc_box);
+                        Painter::pill(pm, (cx + cw - 24.0) * s, (cy + 6.0) * s, 18.0 * s, 18.0 * s, 9.0 * s, t.accent);
+                        glyph_f(p, pm, "check", cx + cw - 15.0, cy + 15.0, 14.0, t.on_accent, s, false);
+                    }
+                    p.text_k(pm, name, (cx + 12.0) * s, (cy + 104.0) * s, 12.0 * s, if on { t.on_acc_box } else { t.text }, 5);
+                    for (k, l) in wrap(p, desc, 9.0 * s, (cw - 24.0) * s).iter().take(2).enumerate() { p.text_k(pm, l, (cx + 12.0) * s, (cy + 120.0 + k as f32 * 12.0) * s, 9.0 * s, t.sub, 0); }
+                }
+                hits.push((cx, cy, cw, 156.0, hit));
+            }
+            (items.len().div_ceil(per_row)) as f32 * 166.0 - 10.0
+        }
+        "modtabs" => {
+            // the modules with settings of their own: the one shown picked, a dot on those on the bar
+            let cur = tab_of(&st.v);
+            let used: Vec<String> = zones(&st.v).into_iter().flatten().collect();
+            let ws: Vec<f32> = TABS.iter().map(|m| p.width_k(m.1, 12.0 * s, if cur == m.0 { 5 } else { 0 }) / s + 17.0 + 6.0 + if used.iter().any(|u| u == m.0) { 12.0 } else { 0.0 } + 26.0).collect();
+            let (at, fh) = flow(&ws, w, 6.0, 36.0);
+            for ((m, a), cw) in TABS.iter().zip(&at).zip(&ws) {
+                let on = cur == m.0;
+                let hit = Hit::Set("settings.barModuleTab", m.0);
+                let (cx, cy) = (x + a.0, y + a.1);
+                if let Some(pm) = pm.as_deref_mut() {
+                    Painter::pill(pm, cx * s, cy * s, cw * s, 36.0 * s, 10.0 * s, if on { t.acc_box } else if st.hover.as_ref() == Some(&hit) { t.control } else { t.high });
+                    glyph_f(p, pm, m.2, cx + 13.0 + 8.5, cy + 18.0, 17.0, if on { t.on_acc_box } else { t.accent }, s, on);
+                    let end = p.text_k(pm, m.1, (cx + 13.0 + 23.0) * s, (cy + 18.0) * s, 12.0 * s, if on { t.on_acc_box } else { t.text }, if on { 5 } else { 0 }) / s;
+                    if used.iter().any(|u| u == m.0) { Painter::pill(pm, (end + 6.0) * s, (cy + 15.0) * s, 6.0 * s, 6.0 * s, 3.0 * s, if on { t.on_acc_box } else { t.accent }); }
+                }
+                hits.push((cx, cy, *cw, 36.0, hit));
+            }
+            fh
+        }
+        "samples:clock" | "samples:ws" => {
+            // each theme or style on a little bar, as the module would draw it
+            let clock = kind == "samples:clock";
+            let opts: &[(&'static str, &str)] = if clock { &[("digital", "Digital"), ("pill", "Pill"), ("segment", "Segment"), ("flip", "Flip"), ("dots", "Dots"), ("analog", "Analog"), ("words", "Words"), ("binary", "Binary")] }
+                else { &[("pills", "Pills"), ("dots", "Dots"), ("lines", "Lines"), ("rings", "Rings"), ("squares", "Squares"), ("numbers", "Numbers"), ("numberPills", "Numbered pill"), ("bubbles", "Bubbles")] };
+            let cur = if clock { bar["clock"]["theme"].as_str().unwrap_or("digital").to_string() } else { bar["workspaces"].as_str().unwrap_or("pills").to_string() };
+            let d = crate::island::Data::sample();
+            let specs: Vec<crate::island::Spec> = opts.iter().map(|o| { let mut sp = spec.clone(); if clock { sp.opts["clock"]["theme"] = o.0.into(); } else { sp.opts["workspaces"] = o.0.into(); } sp }).collect();
+            let module = if clock { "clock" } else { "workspaces" };
+            let widths: Vec<f32> = specs.iter().map(|sp| crate::island::sample(p, None, module, 0.0, 0.0, 1.0, sp, &d)).collect();
+            let ws: Vec<f32> = widths.iter().map(|mw| (mw + if clock { 44.0 } else { 28.0 }).max(120.0)).collect();
+            let ch = bar_h + 46.0;
+            let (at, fh) = flow(&ws, w, 8.0, ch);
+            for (i, (o, a)) in opts.iter().zip(&at).enumerate() {
+                let on = cur == o.0;
+                let hit = Hit::Set(if clock { "bar.clock.theme" } else { "bar.workspaces" }, o.0);
+                let (cx, cy, cw) = (x + a.0, y + a.1, ws[i]);
+                if let Some(pm) = pm.as_deref_mut() {
+                    edged(pm, cx, cy, cw, ch, 10.0, if on { t.acc_box } else if st.hover.as_ref() == Some(&hit) { t.high } else { t.container }, if on { 2.0 } else { 0.0 }, t.accent, s);
+                    Painter::pill(pm, (cx + 8.0) * s, (cy + 8.0) * s, (cw - 16.0) * s, bar_h * s, bar_h / 2.0 * s, t.frame);
+                    crate::island::sample(p, Some(pm), module, (cx + (cw - widths[i]) / 2.0) * s, (cy + 8.0 + bar_h / 2.0) * s, s, &specs[i], &d);
+                    let tw = p.width_k(o.1, 11.0 * s, if on { 5 } else { 0 }) / s;
+                    p.text_k(pm, o.1, (cx + (cw - tw) / 2.0) * s, (cy + ch - 16.0) * s, 11.0 * s, if on { t.on_acc_box } else { t.text }, if on { 5 } else { 0 });
+                }
+                hits.push((cx, cy, cw, ch, hit));
+            }
+            fh
+        }
+        "zones" => {
+            let (boxes, h) = layout(p, &st.v, w, s);
+            let over = zone_over(st);
+            let dragging = st.zdrag.as_ref().filter(|d| d.moved).cloned();
+            st.zgeo = boxes.iter().map(|b| ZBox { zone: b.zone, rect: [b.rect[0] + x, b.rect[1] + y, b.rect[2], b.rect[3]], chips: b.chips.iter().map(|c| [c[0] + x, c[1] + y, c[2], c[3]]).collect() }).collect();
+            if let Some(pm) = pm.as_deref_mut() {
+                for (i, l) in wrap(p, "Drag the modules where you want them on the bar. Drag one off the bar to take it away, or from below onto the bar to add it. Click one to see its settings.", 11.0 * s, w * s).iter().enumerate() {
+                    p.text_k(pm, l, x * s, (y + 8.0 + i as f32 * 15.0) * s, 11.0 * s, t.sub, 0);
+                }
+                // (the bar itself, behind its five zones)
+                if let (Some(a), Some(b)) = (boxes.iter().find(|b| b.zone == 1), boxes.iter().find(|b| b.zone == 5)) {
+                    Painter::pill(pm, x * s, (y + a.rect[1] - 8.0) * s, w * s, (a.rect[3] + 16.0) * s, 18.0 * s, t.frame);
+                    let _ = b;
+                }
+            }
+            for b in &boxes {
+                let (bx, by, bw, bh) = (x + b.rect[0], y + b.rect[1], b.rect[2], b.rect[3]);
+                let hot = over == Some(b.zone);
+                let list = zone_list(&st.v, b.zone);
+                if let Some(pm) = pm.as_deref_mut() {
+                    edged(pm, bx, by, bw, bh, 14.0, if hot { crate::draw::lerp(t.container, t.accent, 0.14) } else { t.container }, if hot { 2.0 } else { 1.0 }, if hot { t.accent } else { t.ring }, s);
+                    let label = match b.zone { 0 => "Outside the bar, left", 6 => "Outside the bar, right", 1 => "Left", 3 => "Middle", 5 => "Right", 2 | 4 => "Between",
+                        7 => "Anywhere along the bar: drop a module where you want it, drag it along to move it",
+                        _ => if dragging.as_ref().is_some_and(|d| d.from != 8) { "Drop here to take it off the bar" } else { "Not on the bar (drag onto it to add)" } };
+                    p.text_k(pm, label, (bx + 12.0) * s, (by + if b.zone == 8 { 16.0 } else { 13.0 }) * s, 10.0 * s, t.sub, 0);
+                    if b.zone == 7 {
+                        // the track, with marks at its quarters
+                        Painter::pill(pm, (bx + 16.0) * s, (by + 55.0) * s, (bw - 32.0) * s, 2.0 * s, 1.0 * s, t.ring);
+                        for f in [0.25f32, 0.5, 0.75] { let hh = if f == 0.5 { 14.0 } else { 8.0 }; Painter::pill(pm, (bx + 16.0 + (bw - 32.0) * f - 1.0) * s, (by + 56.0 - hh / 2.0) * s, 2.0 * s, hh * s, 1.0 * s, t.ring); }
+                    }
+                    if list.is_empty() {
+                        let msg = if b.zone == 8 { "Everything is on the bar" } else { "Drop modules here" };
+                        if b.zone == 8 { p.text_k(pm, msg, (bx + 12.0) * s, (by + 38.0) * s, 11.0 * s, t.sub, 0); }
+                        else if !hot { let tw = p.width(msg, 11.0 * s) / s; if tw < bw - 8.0 { p.text_k(pm, msg, (bx + (bw - tw) / 2.0) * s, (by + bh / 2.0 + 8.0) * s, 11.0 * s, t.sub, 0); } }
+                    }
+                }
+                for (k, (c, id)) in b.chips.iter().zip(&list).enumerate() {
+                    let (cx, cy, cw) = (x + c[0], y + c[1], c[2]);
+                    let moving = dragging.as_ref().is_some_and(|d| d.from == b.zone && d.index == k);
+                    let hit = Hit::Chip(b.zone, k);
+                    if let Some(pm) = pm.as_deref_mut() {
+                        let a = if moving { 0.3 } else { 1.0 };
+                        let hov = st.hover.as_ref() == Some(&hit) && dragging.is_none();
+                        edged(pm, cx, cy, cw, 36.0, 10.0, alpha(if hov { crate::draw::lerp(t.high, t.text, 0.08) } else if b.zone == 8 { t.control } else { t.high }, a), 1.0, alpha(t.ring, a), s);
+                        let (name, icon) = mod_name(id);
+                        glyph_f(p, pm, icon, cx + 12.0 + 8.5, cy + 18.0, 17.0, alpha(t.accent, a), s, false);
+                        let mut label = name.to_string();
+                        let room = (cw - 12.0 - 23.0 - 10.0) * s;
+                        if p.width(&label, 12.0 * s) > room { while !label.is_empty() && p.width(&format!("{label}…"), 12.0 * s) > room { label.pop(); } label.push('…'); }
+                        p.text_k(pm, &label, (cx + 12.0 + 23.0) * s, (cy + 18.0) * s, 12.0 * s, alpha(t.text, a), 0);
+                    }
+                    hits.push((cx, cy, cw, 36.0, hit));
+                }
+            }
+            h
+        }
+        _ => {
+            // a module by itself on a little bar, twice its size
+            let Some(module) = kind.strip_prefix("modpreview:") else { return 0.0 };
+            let h = bar_h * 2.0 + 40.0;
+            let d = crate::island::Data::sample();
+            let mw = crate::island::sample(p, None, module, 0.0, 0.0, 1.0, &spec, &d);
+            if let Some(pm) = pm.as_deref_mut() {
+                let (ow, oc) = crate::draw::outline(t.text, t.accent);
+                edged(pm, x, y, w, h, 16.0, t.container, ow, oc, s);
+                if mw > 2.0 {
+                    let bw = (mw + 16.0) * 2.0;
+                    Painter::pill(pm, (x + (w - bw) / 2.0) * s, (y + 20.0) * s, bw * s, bar_h * 2.0 * s, bar_h * s, t.frame);
+                    crate::island::sample(p, Some(pm), module, (x + (w - mw * 2.0) / 2.0) * s, (y + 20.0 + bar_h) * s, s * 2.0, &spec, &d);
+                } else { let msg = "Nothing to show right now"; let tw = p.width(msg, 11.0 * s) / s; p.text_k(pm, msg, (x + (w - tw) / 2.0) * s, (y + h / 2.0) * s, 11.0 * s, t.sub, 0); }
+                p.text_k(pm, "Twice its real size", (x + 8.0) * s, (y + h - 12.0) * s, 9.0 * s, t.sub, 0);
+            }
+            h
+        }
+    }
+}
+
+/// the chip being dragged, drawn over everything at the pointer
+pub fn drag_chip(p: &mut Painter, pm: &mut PixmapMut, s: f32, st: &Prefs) {
+    let Some(d) = st.zdrag.as_ref().filter(|d| d.moved) else { return };
+    let t = tones(p);
+    let (name, icon) = mod_name(&d.key);
+    let w = p.width_k(name, 12.0 * s, 5) / s + 17.0 + 6.0 + 24.0;
+    let (x, y) = (d.at.0 - w / 2.0, d.at.1 - 19.0);
+    edged(pm, x, y, w, 38.0, 10.0, t.acc_box, 2.0, t.accent, s);
+    glyph_f(p, pm, icon, x + 12.0 + 8.5, y + 19.0, 17.0, t.on_acc_box, s, true);
+    p.text_k(pm, name, (x + 35.0) * s, (y + 19.0) * s, 12.0 * s, t.on_acc_box, 5);
+}

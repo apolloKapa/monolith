@@ -1,0 +1,138 @@
+//! Wellbeing (Mod+G), a hub page as the shell's hub/WellbeingPage.qml: a day's screen time and the
+//! day before, your busiest hour, the last week's average, hour by hour, and the apps by time,
+//! each with its share. ‹ › go a day back or forward; Today comes back. From the screen time the
+//! shell counts (wellbeing.rs: next-wellbeing.json).
+
+use serde_json::Value;
+use tiny_skia::PixmapMut;
+
+use crate::cc::glyph_f;
+use crate::draw::Painter;
+
+pub const W: f32 = 780.0;
+pub const H: f32 = 560.0;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Hit { Prev, Next, Today }
+
+/// "2026-11-27" for `back` days ago, and how it's said ("Today", "Yesterday", "Wed 25 Nov")
+pub fn day(back: i64) -> (String, String) {
+    unsafe {
+        let now = libc::time(std::ptr::null_mut()) - back * 86400;
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&now, &mut tm);
+        const D: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+        const M: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        let key = format!("{:04}-{:02}-{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday);
+        let said = match back { 0 => "Today".to_string(), 1 => "Yesterday".to_string(), _ => format!("{} {} {}", D[tm.tm_wday.clamp(0, 6) as usize], tm.tm_mday, M[tm.tm_mon.clamp(0, 11) as usize]) };
+        (key, said)
+    }
+}
+
+/// "3 h 59 min", "12 min", "40 s"
+pub fn fmt(s: u64) -> String {
+    let (h, m) = (s / 3600, s % 3600 / 60);
+    if h > 0 { format!("{h} h {m} min") } else if m > 0 { format!("{m} min") } else { format!("{s} s") }
+}
+
+
+fn total(d: &Value, key: &str) -> u64 { d["days"][key].as_object().map_or(0, |o| o.values().filter_map(|x| x.as_u64()).sum()) }
+
+fn alpha(c: tiny_skia::Color, a: f32) -> tiny_skia::Color { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
+
+/// the page, from `top` down, in a panel `wf` wide (logical); its controls
+pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, wf: f32, d: &Value, back: i64, names: &dyn Fn(&str) -> String, hover: Option<Hit>) -> Vec<(f32, f32, f32, f32, Hit)> {
+    let mut hits = Vec::new();
+    let c = &p.colors;
+    let (text, sub, accent) = (c.text, c.m("on_surface_variant", (160, 160, 160), 1.0), c.accent);
+    let high = c.m("surface_container_high", (26, 26, 26), 1.0);
+    let highest = c.m("surface_container_highest", (42, 42, 42), 1.0);
+    let x0 = (wf - W) / 2.0;
+    let (key, said) = day(back);
+    // the day and the arrows, right of the page's name
+    let ny = top - 34.0;
+    let dw = 150.0;
+    let rx = x0 + W;
+    let today_w = if back > 0 { 74.0 } else { 0.0 };
+    let ax = rx - today_w - (if back > 0 { 8.0 } else { 0.0 }) - 36.0 - dw - 36.0;
+    for (bx, g, h, on) in [(ax, "chevron_left", Hit::Prev, true), (ax + 36.0 + dw, "chevron_right", Hit::Next, back > 0)] {
+        if hover == Some(h) && on { Painter::pill(pm, bx * s, (ny - 16.0) * s, 32.0 * s, 32.0 * s, 16.0 * s, high); }
+        glyph_f(p, pm, g, bx + 16.0, ny, 20.0, if on { text } else { alpha(sub, 0.4) }, s, false);
+        if on { hits.push((bx, ny - 16.0, 32.0, 32.0, h)); }
+    }
+    let tw = p.width(&said, 13.5 * s) / s;
+    p.text_k(pm, &said, (ax + 36.0 + (dw - tw) / 2.0) * s, ny * s, 13.5 * s, text, 5);
+    if back > 0 {
+        let bx = rx - today_w;
+        Painter::pill(pm, bx * s, (ny - 16.0) * s, today_w * s, 32.0 * s, 10.0 * s, if hover == Some(Hit::Today) { highest } else { high });
+        let t = p.width("Today", 12.5 * s) / s;
+        p.text_k(pm, "Today", (bx + (today_w - t) / 2.0) * s, ny * s, 12.5 * s, text, 0);
+        hits.push((bx, ny - 16.0, today_w, 32.0, Hit::Today));
+    }
+
+    // three cards: the day's time, its busiest hour, the week's average
+    let mut y = top;
+    let cw = (W - 2.0 * 10.0) / 3.0;
+    let ch = 120.0;
+    let tot = total(d, &key);
+    let prev = total(d, &day(back + 1).0);
+    let hours: Vec<u64> = (0..24).map(|h| d["hours"][&key][h].as_u64().unwrap_or(0)).collect();
+    let peak = hours.iter().enumerate().max_by_key(|x| x.1).filter(|x| *x.1 > 0).map(|x| x.0);
+    let week: Vec<u64> = (back..back + 7).map(|b| total(d, &day(b).0)).collect();
+    let used: Vec<u64> = week.iter().copied().filter(|t| *t > 0).collect();
+    let avg = if used.is_empty() { 0 } else { used.iter().sum::<u64>() / used.len() as u64 };
+    let cmp = if prev == 0 { "Nothing the day before to compare with".to_string() } else if tot >= prev { format!("{} more than the day before", fmt(tot - prev)) } else { format!("{} less than the day before", fmt(prev - tot)) };
+    for (i, (icon, label, big, small)) in [("hourglass_bottom", "Screen time", fmt(tot), cmp), ("schedule", "Busiest hour", peak.map_or("—".into(), |h| format!("{h:02}:00")), "When you were at the screen most".into()), ("avg_pace", "Daily average", fmt(avg), "Over the last 7 days".into())].into_iter().enumerate() {
+        let cx = x0 + i as f32 * (cw + 10.0);
+        Painter::pill(pm, cx * s, y * s, cw * s, ch * s, 16.0 * s, high);
+        glyph_f(p, pm, icon, cx + 26.0, y + 24.0, 16.0, sub, s, false);
+        p.text_k(pm, label, (cx + 40.0) * s, (y + 24.0) * s, 12.0 * s, sub, 0);
+        p.text_k(pm, &big, (cx + 18.0) * s, (y + 62.0) * s, if i == 0 { 30.0 } else { 26.0 } * s, text, 0);
+        p.text_k(pm, &crate::secure::cap(small, 44), (cx + 18.0) * s, (y + 98.0) * s, 11.0 * s, sub, 0);
+    }
+    y += ch + 10.0;
+
+    // hour by hour
+    let hh = 150.0;
+    Painter::pill(pm, x0 * s, y * s, W * s, hh * s, 16.0 * s, high);
+    p.text_k(pm, "Hour by hour", (x0 + 18.0) * s, (y + 18.0) * s, 12.0 * s, sub, 0);
+    let most = hours.iter().copied().max().unwrap_or(0).max(1) as f32;
+    let (bx0, bw_all, bh_max, base) = (x0 + 18.0, W - 36.0, 84.0, y + 34.0 + 84.0);
+    let step = bw_all / 24.0;
+    for (h, v) in hours.iter().enumerate() {
+        let bh = (*v as f32 / most * bh_max).max(if *v > 0 { 3.0 } else { 2.0 });
+        let bx = bx0 + h as f32 * step + 2.0;
+        Painter::pill(pm, bx * s, (base - bh) * s, (step - 4.0) * s, bh * s, 3.0 * s, if *v == 0 { alpha(sub, 0.18) } else if Some(h) == peak { accent } else { alpha(accent, 0.55) });
+    }
+    for h in [0usize, 6, 12, 18, 23] {
+        let t = format!("{h:02}");
+        let tw = p.width(&t, 10.0 * s) / s;
+        p.text_k(pm, &t, (bx0 + h as f32 * step + (step - tw) / 2.0) * s, (base + 14.0) * s, 10.0 * s, sub, 0);
+    }
+    y += hh + 10.0;
+
+    // the apps, by time
+    let ah = H - (y - top);
+    Painter::pill(pm, x0 * s, y * s, W * s, ah * s, 16.0 * s, high);
+    let mut apps: Vec<(String, u64)> = d["days"][&key].as_object().map(|o| o.iter().filter_map(|(k, v)| Some((k.clone(), v.as_u64()?))).collect()).unwrap_or_default();
+    apps.sort_by(|a, b| b.1.cmp(&a.1));
+    p.text_k(pm, &format!("{} {}", apps.len(), if apps.len() == 1 { "app" } else { "apps" }), (x0 + 18.0) * s, (y + 18.0) * s, 12.0 * s, sub, 0);
+    if apps.is_empty() { p.text_k(pm, "Nothing tracked on this day", (x0 + 18.0) * s, (y + 50.0) * s, 13.0 * s, sub, 0); }
+    let rows = ((ah - 40.0) / 34.0).floor().max(0.0) as usize;
+    let mut ry = y + 40.0;
+    for (id, secs) in apps.iter().take(rows) {
+        let share = *secs as f32 / tot.max(1) as f32;
+        let name = names(id);
+        p.text_k(pm, &crate::secure::cap(name, 28), (x0 + 18.0) * s, (ry + 10.0) * s, 13.0 * s, text, 5);
+        let (lx, lw) = (x0 + 250.0, W - 250.0 - 190.0);
+        Painter::pill(pm, lx * s, (ry + 7.0) * s, lw * s, 6.0 * s, 3.0 * s, alpha(sub, 0.18));
+        Painter::pill(pm, lx * s, (ry + 7.0) * s, (lw * share).max(6.0) * s, 6.0 * s, 3.0 * s, accent);
+        let pct = format!("{}%", (share * 100.0).round());
+        p.text_k(pm, &pct, (x0 + W - 170.0) * s, (ry + 10.0) * s, 12.0 * s, sub, 0);
+        let t = fmt(*secs);
+        let tw = p.width(&t, 12.5 * s) / s;
+        p.text_k(pm, &t, (x0 + W - 18.0 - tw) * s, (ry + 10.0) * s, 12.5 * s, text, 5);
+        ry += 34.0;
+    }
+    hits
+}
