@@ -1358,7 +1358,7 @@ fn place(tab: &str) -> Option<(&'static Cat, &'static (&'static str, &'static st
 // ── the window's state ──
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Hit { Close, Cat(usize), Tab(&'static str), Row(usize), Less(usize), More(usize), Opt(usize, usize), Open(usize), Pick(usize), Field(usize), Act(usize), Search, Result(usize), Unbind(usize), Replace(usize), Screen(usize), ArrApply, ArrUndo, Multi(usize, usize), Me, FindClear, Revert(usize), NumEdit(usize), Slide(usize), FieldGo(usize), Btn(usize, usize),
+pub enum Hit { Close, Cat(usize), Tab(&'static str), Row(usize), Less(usize), More(usize), Opt(usize, usize), Open(usize), Pick(usize), Field(usize), Act(usize), Search, Result(usize), Unbind(usize), Unkey(usize), Replace(usize), Screen(usize), ArrApply, ArrUndo, Multi(usize, usize), Me, FindClear, Revert(usize), NumEdit(usize), Slide(usize), FieldGo(usize), Btn(usize, usize),
     /// the pointer on a row, off its control (the row lights up, its icon tilts)
     Over(usize),
     /// a card or a chip that sets a setting to a value; a module's chip in the bar's zones (zone, place)
@@ -1369,7 +1369,7 @@ pub enum Hit { Close, Cat(usize), Tab(&'static str), Row(usize), Less(usize), Mo
 impl Hit {
     /// the row it's on (the page's rows: the pointer on any part of one is on it)
     pub fn row(&self) -> Option<usize> {
-        match self { Hit::Row(i) | Hit::Less(i) | Hit::More(i) | Hit::Opt(i, _) | Hit::Open(i) | Hit::Field(i) | Hit::Act(i) | Hit::Unbind(i) | Hit::Replace(i) | Hit::Multi(i, _) | Hit::Revert(i) | Hit::NumEdit(i) | Hit::Slide(i) | Hit::FieldGo(i) | Hit::Btn(i, _) | Hit::Over(i) => Some(*i), _ => None }
+        match self { Hit::Row(i) | Hit::Less(i) | Hit::More(i) | Hit::Opt(i, _) | Hit::Open(i) | Hit::Field(i) | Hit::Act(i) | Hit::Unbind(i) | Hit::Unkey(i) | Hit::Replace(i) | Hit::Multi(i, _) | Hit::Revert(i) | Hit::NumEdit(i) | Hit::Slide(i) | Hit::FieldGo(i) | Hit::Btn(i, _) | Hit::Over(i) => Some(*i), _ => None }
     }
 }
 
@@ -1764,6 +1764,8 @@ impl Prefs {
                 Do::Write("arrange", Value::Array(l))
             }
             Hit::Unbind(i) => { self.recording = None; self.bind_msg = None; self.rows.get(i).map_or(Do::Nothing, |r| Do::Unset(r.key)) }
+            // (its keys taken away, the shortcut kept: "No keys", to be given keys again later)
+            Hit::Unkey(i) => { self.recording = None; self.bind_msg = None; self.rows.get(i).map_or(Do::Nothing, |r| Do::Write(r.key, serde_json::json!({ "clear": true }))) }
             // (the keys another shortcut has: it gives them up)
             Hit::Replace(i) => match self.bind_msg.take() { Some((j, keys, _, true)) if j == i => self.rows.get(i).map_or(Do::Nothing, |r| Do::Write(r.key, serde_json::json!({ "keys": keys, "replace": true }))), _ => Do::Nothing },
             Hit::Search => { self.searching = true; Do::Nothing }
@@ -2733,19 +2735,28 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     let rec = st.recording == Some(i);
                     let adding = r.key == "bind-add";
                     let conflict = st.bind_msg.as_ref().filter(|m| m.0 == i && m.3).map(|m| m.1.clone());
-                    let chip_w = if adding { ctl_w } else { ctl_w - 40.0 };
+                    // (one whose keys were taken away: "No keys", and no button to take them away)
+                    let off = val.as_str().is_some_and(|v| v.starts_with("off:"));
+                    let chip_w = if adding { ctl_w } else if off { ctl_w - 40.0 } else { ctl_w - 80.0 };
                     let label = if rec { "Press the keys…".to_string() } else if conflict.is_some() { "Replace".to_string() }
-                        else if adding { "Set the keys".to_string() } else { val.as_str().unwrap_or("").replace('+', " + ") };
+                        else if adding { "Set the keys".to_string() } else if off { "No keys".to_string() } else { val.as_str().unwrap_or("").replace('+', " + ") };
                     let bg = if rec || conflict.is_some() { accent } else if st.hover == Some(Hit::Open(i)) || st.hover == Some(Hit::Replace(i)) { crate::draw::lerp(container, text, 0.08) } else { container };
                     Painter::pill(&mut pm, cx * s, (mid - 18.0) * s, chip_w * s, 36.0 * s, 10.0 * s, bg);
-                    let fg = if rec || conflict.is_some() { on_accent } else { text };
+                    let fg = if rec || conflict.is_some() { on_accent } else if off { sub } else { text };
                     let mut t = label;
                     while !t.is_empty() && p.width(&t, 12.5 * s) / s > chip_w - 24.0 { t.pop(); }
                     let tw = p.width(&t, 12.5 * s) / s;
                     p.text_k(&mut pm, &t, (cx + (chip_w - tw) / 2.0) * s, mid * s, 12.5 * s, fg, if rec { 5 } else { 0 });
                     hits.push((cx, mid - 18.0, chip_w, 36.0, if conflict.is_some() { Hit::Replace(i) } else { Hit::Open(i) }));
-                    if !adding {
+                    if !adding && !off {
+                        // (take the keys away, keep the shortcut)
                         let bx = cx + chip_w + 4.0;
+                        Painter::pill(&mut pm, bx * s, (mid - 18.0) * s, 36.0 * s, 36.0 * s, 10.0 * s, if st.hover == Some(Hit::Unkey(i)) { crate::draw::lerp(container, text, 0.08) } else { tiny_skia::Color::TRANSPARENT });
+                        glyph_f(p, &mut pm, "backspace", bx + 18.0, mid, 18.0, if st.hover == Some(Hit::Unkey(i)) { text } else { sub }, s, false);
+                        hits.push((bx, mid - 18.0, 36.0, 36.0, Hit::Unkey(i)));
+                    }
+                    if !adding {
+                        let bx = cx + ctl_w - 36.0;
                         Painter::pill(&mut pm, bx * s, (mid - 18.0) * s, 36.0 * s, 36.0 * s, 10.0 * s, if st.hover == Some(Hit::Unbind(i)) { alpha(danger, 0.25) } else { tiny_skia::Color::TRANSPARENT });
                         glyph_f(p, &mut pm, "close", bx + 18.0, mid, 18.0, if st.hover == Some(Hit::Unbind(i)) { danger } else { sub }, s, false);
                         hits.push((bx, mid - 18.0, 36.0, 36.0, Hit::Unbind(i)));

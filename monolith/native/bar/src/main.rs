@@ -7026,6 +7026,7 @@ impl App {
             }
             prefs::Do::Write(key, value) if key == "bind-cmd" => { *prefs::bind_cmd().lock().unwrap_or_else(|e| e.into_inner()) = value.as_str().unwrap_or("").trim().to_string(); self.draw_settings(); return; }
             prefs::Do::Write(key, value) if key.starts_with("bind") => {
+                if value["clear"].as_bool() == Some(true) { self.keys_py(key, &["clear", &key[5..]]); return; }
                 let keys = value["keys"].as_str().unwrap_or("").to_string();
                 let replace = value["replace"].as_bool() == Some(true);
                 let mut args: Vec<String> = if key == "bind-add" {

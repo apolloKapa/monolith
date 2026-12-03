@@ -75,7 +75,7 @@ impl Tour {
         let items: Vec<Value> = crate::makepal::shell_dir().and_then(|d| std::process::Command::new("python3").arg(d.join("scripts/keys.py")).arg("list").stderr(std::process::Stdio::null()).output().ok())
             .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).and_then(|v| v["items"].as_array().cloned()).unwrap_or_default();
         let keys = SHORTCUTS.iter().enumerate().filter_map(|(i, (_, _, token, _))| {
-            let mut found: Vec<&Value> = items.iter().filter(|it| { let a = it["action"].as_str().unwrap_or(""); a.split(|c: char| !c.is_alphanumeric()).any(|w| w == *token) }).collect();
+            let mut found: Vec<&Value> = items.iter().filter(|it| it["off"].as_bool() != Some(true)).filter(|it| { let a = it["action"].as_str().unwrap_or(""); a.split(|c: char| !c.is_alphanumeric()).any(|w| w == *token) }).collect();
             found.sort_by_key(|it| it["label"].as_str().unwrap_or("").matches('+').count());
             found.first().and_then(|it| it["label"].as_str()).map(|l| (i, l.to_string()))
         }).collect();

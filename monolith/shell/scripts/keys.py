@@ -220,15 +220,43 @@ NIRI_BIND = re.compile(r"^(\s*)([A-Za-z0-9_+]+)((?:\s+[a-z-]+=(?:\"[^\"]*\"|\S+)
 SECTION = re.compile(r"^\s*//\s*──\s*(.+?)\s*─*\s*$")
 
 
+# A shortcut whose keys were taken away in Settings ("No keys"): its line kept, commented out
+# with this mark, so it keeps its place and can be given keys again. Called "off:<n>" (the n-th
+# such line in the file) while it has no keys.
+OFF = re.compile(r"^(\s*)(?://|--|#)\s*off:\s?(.*)$")
+
+
+def off_lines(lines):
+    """the commented-out shortcuts: [(line index, the line as it was, uncommented)]"""
+    found = []
+    for i, line in enumerate(lines):
+        m = OFF.match(line)
+        if m:
+            found.append((i, m.group(1) + m.group(2)))
+    return found
+
+
+def off_n(key):
+    """"off:3" -> 3; None for real keys"""
+    m = re.match(r"^off:(\d+)$", key or "")
+    return int(m.group(1)) if m else None
+
+
 def niri_items():
-    items, sec = [], ""
+    items, sec, n = [], "", 0
     for line in open(NIRI_KEYS, encoding="utf-8"):
         h = SECTION.match(line)
         if h:
             sec = h.group(1)
             continue
-        if line.strip().startswith("//"):
+        off = OFF.match(line.rstrip("\n"))
+        if off:
+            line, key_as = off.group(1) + off.group(2), "off:%d" % n
+            n += 1
+        elif line.strip().startswith("//"):
             continue
+        else:
+            key_as = None
         m = NIRI_BIND.match(line.rstrip("\n"))
         if not m:
             continue
@@ -240,8 +268,8 @@ def niri_items():
         if not pk or not words:
             continue
         t = re.search(r'hotkey-overlay-title="([^"]*)"', m.group(3))
-        items.append({"key": "+".join(pk[0] + [pk[1]]), "label": label(*pk), "section": sec or "Other",
-                      "title": t.group(1) if t else describe_niri(words), "action": " ".join(words)})
+        items.append({"key": key_as or "+".join(pk[0] + [pk[1]]), "label": "" if key_as else label(*pk), "section": sec or "Other",
+                      "title": t.group(1) if t else describe_niri(words), "action": " ".join(words), "off": bool(key_as)})
     return items
 
 
@@ -266,6 +294,13 @@ def niri_edit(fn):
 
 
 def niri_find(lines, key):
+    n = off_n(key)
+    if n is not None:
+        off = off_lines(lines)
+        if n >= len(off):
+            return None, None
+        i, line = off[n]
+        return i, NIRI_BIND.match(line)
     for i, line in enumerate(lines):
         if line.strip().startswith("//"):
             continue
@@ -314,13 +349,20 @@ def hypr_items():
             lines = open(src, encoding="utf-8").read().split("\n")
         except OSError:
             continue
+        n = 0
         for line in lines:
             h = re.match(r"^\s*" + re.escape(c) + r"\s*──\s*(.+?)\s*─*\s*$", line)
             if h:
                 sec = h.group(1)
                 continue
-            if line.strip().startswith(c):
+            off = OFF.match(line) if not tag else None
+            if off:
+                line, key_as = off.group(1) + off.group(2), "off:%d" % n
+                n += 1
+            elif line.strip().startswith(c):
                 continue
+            else:
+                key_as = None
             got = hypr_line_key(line, lua)
             if not got:
                 continue
@@ -330,8 +372,8 @@ def hypr_items():
             pk = parse_key(got[0])
             if not pk:
                 continue
-            items.append({"key": "+".join(pk[0] + [pk[1]]), "label": label(*pk), "section": tag or sec or "Other",
-                          "title": describe_hypr(got[1]), "action": got[1], "mine": bool(tag)})
+            items.append({"key": key_as or "+".join(pk[0] + [pk[1]]), "label": "" if key_as else label(*pk), "section": tag or sec or "Other",
+                          "title": describe_hypr(got[1]), "action": got[1], "mine": bool(tag), "off": bool(key_as)})
     return items
 
 
@@ -365,12 +407,26 @@ def apply_ops(text, lua, ops):
                 lines += ["", c + HEAD]
             lines.append(op["lua"] if lua else op["conf"])
             continue
+        n = off_n(op.get("key"))
+        if n is not None:
+            # (one with no keys: given keys again, or taken away for good)
+            off = off_lines(lines)
+            if n < len(off):
+                i, line = off[n]
+                if op["op"] == "remove":
+                    del lines[i]
+                elif op["op"] == "move":
+                    lines[i] = apply_ops(line, lua, [{"op": "move", "key": hypr_line_key(line, lua)[0], "to": op["to"]}])
+            continue
         for i, line in enumerate(lines):
             got = hypr_line_key(line, lua) if not line.strip().startswith(c) else None
             if not got or not same(got[0], op.get("key", "")):
                 continue
             if op["op"] == "remove":
                 del lines[i]
+            elif op["op"] == "off":
+                ind = re.match(r"^\s*", line).group(0)
+                lines[i] = ind + c + " off: " + line[len(ind):]
             elif op["op"] == "move":
                 pk = parse_key(op["to"])
                 if lua:
@@ -398,6 +454,11 @@ def hypr_change(ops):
     old_text = open(path, encoding="utf-8").read()
     c = "--" if lua else "#"
     for op in ops:
+        n = off_n(op.get("key"))
+        if n is not None:
+            if n >= len(off_lines(old_text.split("\n"))):
+                out({"ok": False, "error": "That shortcut isn't in the keybinds file any more"})
+            continue
         if op["op"] != "add" and not any((g := hypr_line_key(l, lua)) and same(g[0], op["key"]) for l in old_text.split("\n") if not l.strip().startswith(c)):
             out({"ok": False, "error": "%s is in your own config, not Monolith's keybinds file: change it there" % label(*parse_key(op["key"]))})
     o = load_over()
@@ -618,6 +679,8 @@ def items():
 
 def taken_by(key, skip=None):
     for it in items():
+        if it.get("off"):
+            continue
         if same(it["key"], key) and not (skip and same(it["key"], skip)):
             return it
     return None
@@ -667,9 +730,13 @@ def main():
                 if j is not None:
                     del lines[j]
             i, m = niri_find(lines, old)
-            if i is None:
+            if i is None or not m:
                 return "That key isn't in the keybinds file"
-            lines[i] = lines[i].replace(m.group(2), niri_key(*pn), 1)
+            line = lines[i]
+            if off_n(old) is not None:
+                o = OFF.match(line)
+                line = o.group(1) + o.group(2)
+            lines[i] = line.replace(m.group(2), niri_key(*pn), 1)
             return lines
         niri_edit(g)
     if cmd == "remove":
@@ -682,6 +749,21 @@ def main():
             if i is None:
                 return "That key isn't in the keybinds file"
             del lines[i]
+            return lines
+        niri_edit(g)
+    if cmd == "clear":
+        key = a[1]
+        if off_n(key) is not None:
+            out({"ok": True})
+        if HYPR:
+            hypr_change([{"op": "off", "key": key}])
+
+        def g(lines):
+            i, _ = niri_find(lines, key)
+            if i is None:
+                return "That key isn't in the keybinds file"
+            ind = re.match(r"^\s*", lines[i]).group(0)
+            lines[i] = ind + "// off: " + lines[i][len(ind):]
             return lines
         niri_edit(g)
     if cmd == "add":

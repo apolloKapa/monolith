@@ -4,6 +4,7 @@ What changed in each version of Monolith, newest first. The shell shows this in
 Settings → Updates & about.
 
 ## 7.0.1
+- Settings → Keyboard shortcuts: a new button next to the × takes a shortcut's keys away but keeps the shortcut, shown as "No keys"; click it later to give it keys again. The × still deletes the shortcut.
 - Fixed on Hyprland: changing a shortcut in Settings could do what the keys you pressed already did instead of only recording them, and put up "Runtime error in lua: Unknown dwindle layoutmsg: consume". While Settings waits for the keys, Hyprland's (and niri's) own shortcuts are paused.
 - Hyprland: the niri-style column keys (pull a window into the column, push it out, center, column widths) only act in Hyprland's scrolling layout; in the other layouts they no longer put up an error. Run `monolith install --update` to get the new keys file.
 
