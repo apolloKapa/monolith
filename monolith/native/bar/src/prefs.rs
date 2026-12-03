@@ -2787,6 +2787,9 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                 Painter::pill(&mut pm, (slot_left - 76.0) * s, (y + ctl_mid - 20.0) * s, (ctl_w + 78.0) * s, 40.0 * s, 0.0, veil);
             }
             if place.is_none() { hits.push((px0, y, pw, rh, Hit::Over(i))); }
+            // (drawn up into the card before it, the dock's roundness beside its switch: found before
+            // that card's own row, which lay over it and took its presses: the track couldn't be moved)
+            else if place.as_ref().is_some_and(|pl| pl.dy < 0.0) { let n = hits.len() - hits_before; hits.rotate_right(n); }
             if op < 0.999 {
                 if let Some(b) = &before { blend_back(&mut pm, b, (px0 - 4.0) * s, (y - 4.0) * s, (pw + 8.0) * s, (rh + 8.0) * s, op); }
                 if e < 0.999 { rising = true; }
