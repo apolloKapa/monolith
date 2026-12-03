@@ -7265,11 +7265,13 @@ impl App {
                 return;
             }
             // (a mini bar's place, when it shows, its modules: bar.minis)
-            prefs::Do::Write(key, value) if key.starts_with("mini:") => {
+            // (not its modules' chips, "mini:mod": those came here too and were written into a field
+            // with no name, so no module was ever added and every mini bar stayed empty, unseen)
+            prefs::Do::Write(key, value) if key.starts_with("mini:") && key != "mini:mod" => {
                 let rest = &key[5..];
                 let (i, what) = rest.split_once(':').unwrap_or(("0", ""));
                 let mut l = settings::get("bar.minis").as_array().cloned().unwrap_or_default();
-                if let Some(m) = l.get_mut(i.parse::<usize>().unwrap_or(usize::MAX)) { m[what] = value; }
+                if let Some(m) = l.get_mut(i.parse::<usize>().unwrap_or(usize::MAX)).filter(|_| !what.is_empty()) { m[what] = value; }
                 settings::write("bar.minis", serde_json::Value::Array(l));
                 if let Some(w) = &mut self.settings_win { w.st.refresh(); }
                 self.draw_settings();
@@ -7702,6 +7704,8 @@ impl App {
                                 _ => {}
                             }
                             m["modules"] = serde_json::Value::Array(mods.into_iter().map(serde_json::Value::String).collect());
+                            // (what the fault above left behind)
+                            if let Some(o) = m.as_object_mut() { o.remove(""); }
                             settings::write("bar.minis", serde_json::Value::Array(l));
                         }
                     }
@@ -7956,12 +7960,15 @@ impl App {
                         let free = ["top-right", "top-left", "bottom-right", "bottom-left", "top", "bottom", "right", "left"].into_iter().find(|p| !used.iter().any(|u| u == p)).unwrap_or("top-right");
                         l.push(serde_json::json!({ "place": free, "modules": [] }));
                         settings::write("bar.minis", serde_json::Value::Array(l));
+                        // (its card there at once: the page stayed as it was, as if nothing had happened)
+                        if let Some(w) = &mut self.settings_win { w.st.refresh(); }
                     }
                     a if a.starts_with("mini.remove:") => {
                         let i: usize = a[12..].parse().unwrap_or(usize::MAX);
                         let mut l = settings::get("bar.minis").as_array().cloned().unwrap_or_default();
                         if i < l.len() { l.remove(i); }
                         settings::write("bar.minis", serde_json::Value::Array(l));
+                        if let Some(w) = &mut self.settings_win { w.st.refresh(); }
                     }
                     "desk.buildbars" => {
                         // (in a terminal, so you see it happen)
