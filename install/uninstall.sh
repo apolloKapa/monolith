@@ -183,6 +183,9 @@ fi
 # the shell stops (only this user's: the Quickshell one, or the native one)
 stopped=false
 for p in $(pgrep -u "$(id -u)" -f 'quickshell -p [^ ]*/shell/shell\.qml' 2>/dev/null); do pkill -P "$p" 2>/dev/null; kill "$p" 2>/dev/null && stopped=true; done
+# (its keeper first: left running, it took the shell's going for a crash, tried to start a program
+# that's no longer there, and opened a terminal saying "the shell keeps stopping" again and again)
+pkill -u "$(id -u)" -f '^(/bin/)?sh [^ ]*/monolith native-run$' 2>/dev/null
 pkill -u "$(id -u)" -x monolith-bar 2>/dev/null && stopped=true
 [ "$stopped" = true ] && done_ "shell stopped"
 # shells it replaced were backed up inside its folder: moved out before that goes

@@ -132,6 +132,8 @@ native_run() {
     log="${XDG_STATE_HOME:-$HOME/.local/state}/monolith/shell.log"
     mkdir -p "${log%/*}"
     while :; do
+        # (the program gone: Monolith was removed while this ran. Nothing to start, nothing to say)
+        [ -x "$b" ] || exit 0
         t0=$(date +%s)
         [ -f "$log" ] && [ "$(wc -c < "$log")" -gt 1000000 ] && mv -f "$log" "$log.old"
         echo "--- started $(date '+%F %T')" >> "$log"
