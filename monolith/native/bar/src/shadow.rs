@@ -31,9 +31,10 @@ pub fn look(text: (u8, u8, u8), accent: (u8, u8, u8), dark: bool) -> Option<Look
 /// how far round the box the shadow reaches (logical px)
 pub fn pad(l: &Look) -> f32 { (l.blur * 1.2 + l.dx.abs().max(l.dy.abs()) + 2.0).ceil() }
 
-/// a menu's shadow: its subsurface and what it was last drawn for
+/// a menu's shadow: its surface and what it was last drawn for
 pub struct Shadow {
-    pub sub: wayland_client::protocol::wl_subsurface::WlSubsurface,
+    /// under its parent as a subsurface (None: a surface of its own, `own`)
+    pub sub: Option<wayland_client::protocol::wl_subsurface::WlSubsurface>,
     pub surface: wayland_client::protocol::wl_surface::WlSurface,
     pub viewport: Option<wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport>,
     pub pool: smithay_client_toolkit::shm::slot::SlotPool,
@@ -41,7 +42,159 @@ pub struct Shadow {
     pub at: (i32, i32),
     /// how big its picture is shown (logical): stretched with the menu while that's drawn smaller
     pub dest: (i32, i32),
+    /// a layer surface of its own, kept where its parent is (Hyprland)
+    pub own: Option<std::rc::Rc<std::cell::RefCell<Link>>>,
 }
+impl Shadow {
+    /// gone with its parent
+    pub fn destroy(self) {
+        if let Some(v) = self.viewport { v.destroy(); }
+        if let Some(sub) = self.sub { sub.destroy(); self.surface.destroy(); }
+    }
+}
+
+// ── a shadow on a layer surface of its own ──
+//
+// Hyprland draws a layer surface's subsurfaces no further than the surface's own right and bottom
+// edges: one reaching past them is squeezed to end there (its SurfacePassElement, squishOversized).
+// A shadow reaches past all four, so there it came out small, up and to the left of what cast it.
+// On Hyprland the shadow is a layer surface of its own instead, made just before its parent (so it
+// is right under it) and told to sit where the parent does: a layer surface's place follows from
+// its anchors, size and margins alone, so the parent's are remembered (`Placed`) and the shadow's
+// worked out from them.
+
+use smithay_client_toolkit::shell::wlr_layer::{Anchor, Layer, LayerSurface};
+use smithay_client_toolkit::shell::WaylandSurface;
+
+/// shadows as layer surfaces of their own? (Hyprland; MONOLITH_SHADOW_LAYERS=1 or 0 to try either)
+pub fn own_layers() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| match std::env::var("MONOLITH_SHADOW_LAYERS").as_deref() {
+        Ok("1") => true,
+        Ok("0") => false,
+        _ => std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some(),
+    })
+}
+
+/// where a layer surface was told to be: its anchors, size (0: stretched), margins (top, right,
+/// bottom, left) and exclusive zone
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Place { pub anchor: Anchor, pub size: (u32, u32), pub margin: (i32, i32, i32, i32), pub zone: i32 }
+
+/// what a shadow's own surface is told so its picture lands `at` in its parent: anchors, size,
+/// margins, and the clear room before the picture (logical; along an axis the parent is centred on,
+/// a surface can only be centred too: it's made as much longer on the far side as its picture is
+/// off the parent's middle)
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Layout { pub anchor: Anchor, pub size: (u32, u32), pub margin: (i32, i32, i32, i32), pub pad: (i32, i32), pub zone: i32 }
+
+/// one axis. The parent: anchored at its start and/or end, `s` long (0: stretched), margins `m0`
+/// and `m1`. The picture: `d` long, starting `a` from the parent's start, room for it kept in
+/// steps of `unit`. → (anchored at the start, at the end, margin at the start, at the end, clear
+/// room before the picture, after it)
+fn axis(start: bool, end: bool, s: i32, m0: i32, m1: i32, a: i32, d: i32, unit: i32) -> (bool, bool, i32, i32, i32, i32) {
+    if s == 0 || (start && !end) { return (true, false, m0 + a, 0, 0, 0); }
+    if end && !start { return (false, true, 0, m1 + s - a - d, 0, 0); }
+    // (centred, as its parent: twice as far as its middle is off the parent's, added on the far side)
+    let off = 2 * a + d - s;
+    // (room in whole steps; half a step or less off the middle is left: a pixel at most)
+    let room = ((off.abs() as f32 / unit.max(1) as f32 + 0.499).floor() as i32) * unit.max(1);
+    if off > 0 { (false, false, 0, 0, room, 0) } else { (false, false, 0, 0, 0, room) }
+}
+
+/// the shadow's own surface for a picture `dest` big at `at` in a parent placed as `p`
+pub fn layout(p: &Place, at: (i32, i32), dest: (i32, i32), unit: (i32, i32)) -> Layout {
+    let (al, ar, ml, mr, px0, px1) = axis(p.anchor.contains(Anchor::LEFT), p.anchor.contains(Anchor::RIGHT), p.size.0 as i32, p.margin.3, p.margin.1, at.0, dest.0, unit.0);
+    let (at_, ab, mt, mb, py0, py1) = axis(p.anchor.contains(Anchor::TOP), p.anchor.contains(Anchor::BOTTOM), p.size.1 as i32, p.margin.0, p.margin.2, at.1, dest.1, unit.1);
+    let mut anchor = Anchor::empty();
+    if al { anchor |= Anchor::LEFT; }
+    if ar { anchor |= Anchor::RIGHT; }
+    if at_ { anchor |= Anchor::TOP; }
+    if ab { anchor |= Anchor::BOTTOM; }
+    // (a parent that keeps room for itself sits against the screen's edge: the shadow measures
+    // from the whole screen too, not from what's left once that room is taken)
+    Layout { anchor, size: ((dest.0 + px0 + px1).max(1) as u32, (dest.1 + py0 + py1).max(1) as u32), margin: (mt, mr, mb, ml), pad: (px0, py0), zone: if p.zone == 0 { 0 } else { -1 } }
+}
+
+/// a shadow's own layer surface
+pub struct Own {
+    pub layer: LayerSurface,
+    pub viewport: Option<wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport>,
+    /// its first configure has come: a picture may be attached
+    pub ready: bool,
+    /// the picture's place in the parent and its size, and the room kept in steps of this
+    rect: Option<((i32, i32), (i32, i32), (i32, i32))>,
+    sent: Option<Layout>,
+    /// drawn before the surface was ready: attached once it is
+    waiting: Option<smithay_client_toolkit::shm::slot::Buffer>,
+}
+impl Own {
+    pub fn new(layer: LayerSurface, viewport: Option<wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport>) -> Own { Own { layer, viewport, ready: false, rect: None, sent: None, waiting: None } }
+}
+
+/// a parent's place and its shadow's surface, shared by the two
+pub struct Link { pub place: Place, pub own: Option<Own> }
+impl Link {
+    /// the shadow's surface told where to be (said with its next commit); the layout it has now
+    fn tell(&mut self) -> Option<Layout> {
+        let place = self.place;
+        let own = self.own.as_mut()?;
+        let (at, dest, unit) = own.rect?;
+        let lay = layout(&place, at, dest, unit);
+        if own.sent != Some(lay) {
+            own.layer.set_anchor(lay.anchor);
+            own.layer.set_size(lay.size.0, lay.size.1);
+            own.layer.set_margin(lay.margin.0, lay.margin.1, lay.margin.2, lay.margin.3);
+            own.layer.set_exclusive_zone(lay.zone);
+            if let Some(v) = &own.viewport { v.set_destination(lay.size.0 as i32, lay.size.1 as i32); }
+            own.sent = Some(lay);
+        }
+        Some(lay)
+    }
+    /// the parent was told to be somewhere else: its shadow goes with it, at once
+    fn moved(&mut self) {
+        let before = self.own.as_ref().and_then(|o| o.sent);
+        if self.tell() != before { if let Some(o) = &self.own { o.layer.commit(); } }
+    }
+    /// the shadow's surface may be drawn on (its first configure): what was drawn meanwhile shows
+    pub fn configured(&mut self) {
+        let Some(own) = &mut self.own else { return };
+        own.ready = true;
+        if let Some(b) = own.waiting.take() {
+            let s = own.layer.wl_surface();
+            let _ = b.attach_to(s);
+            s.damage_buffer(0, 0, i32::MAX, i32::MAX);
+            own.layer.commit();
+        }
+    }
+    pub fn is(&self, id: &wayland_client::backend::ObjectId) -> bool {
+        use wayland_client::Proxy;
+        self.own.as_ref().is_some_and(|o| &o.layer.wl_surface().id() == id)
+    }
+}
+
+/// a layer surface that remembers where it was told to be, so its shadow can be told the same.
+/// Used as the layer surface it holds; only what places it goes through here
+pub struct Placed { inner: LayerSurface, pub link: std::rc::Rc<std::cell::RefCell<Link>> }
+impl Placed {
+    pub fn new(inner: LayerSurface, own: Option<Own>) -> Placed {
+        Placed { inner, link: std::rc::Rc::new(std::cell::RefCell::new(Link { place: Place { anchor: Anchor::empty(), size: (0, 0), margin: (0, 0, 0, 0), zone: 0 }, own })) }
+    }
+    fn placed(&self, f: impl FnOnce(&mut Place)) { let mut l = self.link.borrow_mut(); f(&mut l.place); l.moved(); }
+    pub fn set_anchor(&self, a: Anchor) { self.inner.set_anchor(a); self.placed(|p| p.anchor = a); }
+    pub fn set_size(&self, w: u32, h: u32) { self.inner.set_size(w, h); self.placed(|p| p.size = (w, h)); }
+    pub fn set_margin(&self, top: i32, right: i32, bottom: i32, left: i32) { self.inner.set_margin(top, right, bottom, left); self.placed(|p| p.margin = (top, right, bottom, left)); }
+    pub fn set_exclusive_zone(&self, z: i32) { self.inner.set_exclusive_zone(z); self.placed(|p| p.zone = z); }
+    /// to another layer: its shadow too
+    pub fn set_layer(&self, l: Layer) {
+        self.inner.set_layer(l);
+        if let Some(o) = &self.link.borrow().own { o.layer.set_layer(l); o.layer.commit(); }
+    }
+}
+impl std::ops::Deref for Placed { type Target = LayerSurface; fn deref(&self) -> &LayerSurface { &self.inner } }
+impl Clone for Placed { fn clone(&self) -> Placed { Placed { inner: self.inner.clone(), link: self.link.clone() } } }
+impl PartialEq<LayerSurface> for Placed { fn eq(&self, o: &LayerSurface) -> bool { &self.inner == o } }
+impl PartialEq for Placed { fn eq(&self, o: &Placed) -> bool { self.inner == o.inner } }
 
 /// A menu's picture on its way in or out: drawn `sx` by `sy` of its size about the middle of its
 /// surface (`cx`, `cy`, logical) and moved `dy` down (draw::anim_box). Its shadow goes with it:
@@ -205,37 +358,132 @@ pub fn frame_edge(sh: &mut Shadow, rect: (f32, f32, f32, f32), r: f32, alpha: f3
 #[allow(clippy::too_many_arguments)]
 fn frame_shape(sh: &mut Shadow, (x, y, w, h): (f32, f32, f32, f32), r: f32, alpha: f32, l: Option<Look>, cut: Option<(f32, bool)>, edge: Option<Edge>, mv: Option<Move>) {
     let alpha = alpha.clamp(0.0, 1.0);
+    let stretches = sh.viewport.is_some() || sh.own.as_ref().is_some_and(|o| o.borrow().own.as_ref().is_some_and(|o| o.viewport.is_some()));
     let Some(l) = l.filter(|_| alpha > 0.01 && w > 2.0 && h > 2.0) else {
-        if !sh.drawn.is_empty() { sh.surface.attach(None, 0, 0); sh.surface.commit(); sh.drawn.clear(); }
+        if !sh.drawn.is_empty() {
+            match &sh.own {
+                // (a layer surface without a picture is taken off the screen and has to be set up
+                // anew: it keeps a clear one instead)
+                Some(link) => {
+                    let mut link = link.borrow_mut();
+                    if let Some(own) = &mut link.own {
+                        own.waiting = None;
+                        if own.ready { if let Ok((buffer, canvas)) = sh.pool.create_buffer(1, 1, 4, smithay_client_toolkit::reexports::client::protocol::wl_shm::Format::Argb8888) {
+                            canvas[..4].fill(0);
+                            if own.viewport.is_none() { own.layer.set_size(1, 1); own.sent = None; }
+                            let _ = buffer.attach_to(&sh.surface);
+                            sh.surface.damage_buffer(0, 0, 1, 1);
+                            own.layer.commit();
+                        } }
+                    }
+                }
+                None => { sh.surface.attach(None, 0, 0); sh.surface.commit(); }
+            }
+            sh.drawn.clear();
+        }
         return;
     };
     let p = pad(&l);
-    // (a quarter of the size, stretched: a shadow is soft; a hard one as it is)
-    let k = if l.hard { 1.0 } else { 4.0 };
+    // (a quarter of the size, stretched: a shadow is soft; a hard one as it is, as is any where
+    // nothing can stretch it)
+    let k = if l.hard || !stretches { 1.0 } else { 4.0 };
     let (bw, bh) = ((((w + 2.0 * p) / k).ceil() as u32).max(1), (((h + 2.0 * p) / k).ceil() as u32).max(1));
     // (where its picture's top left is under the box at rest; and now, under a menu drawn smaller
     // or moved: only with a viewport to stretch it by)
     let rest = ((x - p + l.dx).round() as i32, (y - p + l.dy).round() as i32);
-    let (at, dest) = moved((rest.0 as f32, rest.1 as f32), (bw as f32 * k, bh as f32 * k), mv.filter(|_| sh.viewport.is_some()));
-    if at != sh.at { sh.sub.set_position(at.0, at.1); sh.at = at; }
+    let (at, dest) = moved((rest.0 as f32, rest.1 as f32), (bw as f32 * k, bh as f32 * k), mv.filter(|_| stretches));
     let a = (alpha * 40.0).round() / 40.0;
-    let key = format!("{bw} {bh} {w:.1} {h:.1} {r:.1} {a:.3} {l:?} {cut:?} {edge:?}");
+    // (on a surface of its own: that told where to be, and how much clear room its picture has
+    // before it, in the picture's own pixels)
+    let unit = ((dest.0 as f32 / bw as f32).round().max(1.0) as i32, (dest.1 as f32 / bh as f32).round().max(1.0) as i32);
+    let lay = sh.own.as_ref().and_then(|link| { let mut link = link.borrow_mut(); if let Some(o) = &mut link.own { o.rect = Some((at, dest, unit)); } link.tell() });
+    let room = lay.map_or((0, 0, 0, 0), |lay| (lay.pad.0 / unit.0, lay.pad.1 / unit.1, (lay.size.0 as i32 - dest.0) / unit.0, (lay.size.1 as i32 - dest.1) / unit.1));
+    if sh.own.is_none() && at != sh.at { if let Some(sub) = &sh.sub { sub.set_position(at.0, at.1); } }
+    let was = (sh.at, sh.dest);
+    sh.at = at;
+    let key = format!("{bw} {bh} {w:.1} {h:.1} {r:.1} {a:.3} {l:?} {cut:?} {edge:?} {room:?}");
     if key == sh.drawn {
-        // (the same picture, shown another size: said on a commit of its own, taken with the menu's)
-        if dest != sh.dest { if let Some(v) = &sh.viewport { v.set_destination(dest.0, dest.1); sh.dest = dest; sh.surface.commit(); } }
+        match &sh.own {
+            // (the same picture somewhere else or another size: its surface was told, and says so)
+            Some(link) => { if (at, dest) != was { sh.dest = dest; link.borrow().own.as_ref().inspect(|o| o.layer.commit()); } }
+            // (the same picture, shown another size: said on a commit of its own, taken with the menu's)
+            None => if dest != sh.dest { if let Some(v) = &sh.viewport { v.set_destination(dest.0, dest.1); sh.dest = dest; sh.surface.commit(); } }
+        }
         return;
     }
     let at = rest;
-    let Ok((buffer, canvas)) = sh.pool.create_buffer(bw as i32, bh as i32, bw as i32 * 4, smithay_client_toolkit::reexports::client::protocol::wl_shm::Format::Argb8888) else { return };
+    let (fw, fh) = (bw + room.2.max(0) as u32, bh + room.3.max(0) as u32);
+    let Ok((buffer, canvas)) = sh.pool.create_buffer(fw as i32, fh as i32, fw as i32 * 4, smithay_client_toolkit::reexports::client::protocol::wl_shm::Format::Argb8888) else { return };
     let need = (bw * bh * 4) as usize;
     // (the line in the picture: the picture's top is at `at` in the parent)
     let cut = cut.map(|(line, below)| (line - at.1 as f32, below));
-    paint_shape(&mut canvas[..need], bw, bh, k, w, h, r, p, &l, a, cut, edge);
-    if let Some(v) = &sh.viewport { v.set_destination(dest.0, dest.1); sh.dest = dest; }
+    if (fw, fh) == (bw, bh) { paint_shape(&mut canvas[..need], bw, bh, k, w, h, r, p, &l, a, cut, edge); }
+    else {
+        // (with clear room round it: drawn by itself, then set in its place)
+        let mut pic = vec![0u8; need];
+        paint_shape(&mut pic, bw, bh, k, w, h, r, p, &l, a, cut, edge);
+        canvas[..(fw * fh * 4) as usize].fill(0);
+        let (ox, oy) = (room.0.max(0) as usize, room.1.max(0) as usize);
+        for row in 0..bh as usize {
+            let to = ((oy + row) * fw as usize + ox) * 4;
+            canvas[to..to + bw as usize * 4].copy_from_slice(&pic[row * bw as usize * 4..(row + 1) * bw as usize * 4]);
+        }
+    }
+    sh.dest = dest;
+    sh.drawn = key;
+    if let Some(link) = &sh.own {
+        let mut link = link.borrow_mut();
+        let Some(own) = &mut link.own else { return };
+        // (not set up yet: kept, and attached when it is)
+        if !own.ready { own.waiting = Some(buffer); own.layer.commit(); return; }
+        own.waiting = None;
+        let _ = buffer.attach_to(&sh.surface);
+        sh.surface.damage_buffer(0, 0, fw as i32, fh as i32);
+        own.layer.commit();
+        return;
+    }
+    if let Some(v) = &sh.viewport { v.set_destination(dest.0, dest.1); }
     let _ = buffer.attach_to(&sh.surface);
     sh.surface.damage_buffer(0, 0, bw as i32, bh as i32);
     sh.surface.commit();
-    sh.drawn = key;
+}
+
+#[cfg(test)]
+mod place_test {
+    use super::*;
+    /// where Hyprland puts a layer surface along one axis (its arrangeLayerArray), in bounds from 0
+    fn put(bounds: i32, start: bool, end: bool, s: i32, m0: i32, m1: i32) -> i32 {
+        if s == 0 { return m0; }
+        if start && end { return bounds / 2 - s / 2; }
+        if start { return m0; }
+        if end { return bounds - s - m1; }
+        bounds / 2 - s / 2
+    }
+    /// however the parent is anchored, the shadow's picture lands where it should under it
+    #[test]
+    fn a_shadow_is_put_under_its_parent() {
+        let bounds = 1920;
+        for (start, end) in [(true, false), (false, true), (false, false), (true, true)] {
+            for s in [0, 370, 371] { for (m0, m1) in [(0, 0), (12, 0), (0, 12), (30, 8)] { for a in [-32, -26, 10] { for d in [436, 135] {
+                if s == 0 && !(start && end) { continue; }
+                let parent = put(bounds, start, end, s, m0, m1);
+                let (ss, se, sm0, sm1, before, after) = axis(start, end, s, m0, m1, a, d, 1);
+                let own = put(bounds, ss, se, d + before + after, sm0, sm1) + before;
+                assert!((own - (parent + a)).abs() <= 1, "anchors {start} {end}, {s} long, margins {m0} {m1}: the picture at {own}, wanted {}", parent + a);
+            } } } }
+        }
+    }
+    /// a dock along the bottom, centred: the shadow's surface centred as it is, sitting lower by
+    /// what the shadow reaches under it
+    #[test]
+    fn a_bottom_docks_shadow() {
+        let p = Place { anchor: Anchor::BOTTOM, size: (370, 84), margin: (0, 0, 0, 0), zone: -1 };
+        let lay = layout(&p, (-32, -26), (436, 136), (4, 4));
+        assert_eq!(lay.anchor, Anchor::BOTTOM);
+        assert_eq!(lay.size, (436, 136));
+        assert_eq!(lay.margin, (0, 0, 84 + 26 - 136, 0));
+        assert_eq!(lay.pad, (0, 0));
+    }
 }
 
 #[cfg(test)]

@@ -4,6 +4,7 @@ What changed in each version of Monolith, newest first. The shell shows this in
 Settings → Updates & about.
 
 ## 0.6.11
+- Fixed on Hyprland: shadows were out of place. The dock's, the bar's, the menus' and the widgets' shadows came out too small and pushed up and to the left of what cast them (Hyprland squeezes a surface's child that reaches past its right or bottom edge). There each shadow is now a surface of its own, kept right under what casts it.
 - Fixed: after removing Monolith, a terminal saying "the shell keeps stopping" opened again and again until you logged out. The remover now stops the shell's keeper too, and the keeper ends quietly when the shell's program is gone.
 
 ## 0.6.10 (3 December 2026)

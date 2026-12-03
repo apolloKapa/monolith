@@ -241,7 +241,7 @@ struct Bar {
     blur: BarBlur,
     output: wl_output::WlOutput,
     name: String,
-    layer: LayerSurface,
+    layer: shadow::Placed,
     width: u32,
     scale: i32,
     configured: bool,
@@ -281,7 +281,7 @@ struct Bar {
 }
 
 /// the dock's surface (island.rs's bar has the rest)
-struct DockSurf { shadow: Option<shadow::Shadow>, click: ClickPulse, blur: BarBlur, layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32), configured: bool, hidden: bool, hits: Vec<(f64, f64, desk::Hit)>, drawn: String,
+struct DockSurf { shadow: Option<shadow::Shadow>, click: ClickPulse, blur: BarBlur, layer: shadow::Placed, pool: Option<SlotPool>, size: (u32, u32), configured: bool, hidden: bool, hits: Vec<(f64, f64, desk::Hit)>, drawn: String,
     /// a frame asked for (an icon growing or settling)
     frame_asked: bool,
     /// the strip along the screen's edge that brings it back while it's away; the pointer on the
@@ -341,7 +341,7 @@ fn mini_kind(mods: &[String], sp: &island::Spec) -> MiniKind {
 
 struct Mini { click: ClickPulse, blur: BarBlur, spec: MiniSpec,
     /// its shadow (the shell's MiniBars: centred under it, as the bar's)
-    shadow: Option<shadow::Shadow>, layer: LayerSurface, width: u32, configured: bool, drawn: String,
+    shadow: Option<shadow::Shadow>, layer: shadow::Placed, width: u32, configured: bool, drawn: String,
     /// sliding away and back (1 there, 0 away past its edge); its surface moved to the strip once away
     slide: draw::Tween, away_set: bool,
     /// a frame asked for (the workspaces' marks gliding)
@@ -373,7 +373,7 @@ struct Wall {
 /// takes a click outside, the compositor's blur, its own buffers. Gone when it closes
 struct Panel {
     output: wl_output::WlOutput,
-    layer: LayerSurface,
+    layer: shadow::Placed,
     cover: LayerSurface,
     viewport: Option<WpViewport>,
     blur: Option<ExtBackgroundEffectSurfaceV1>,
@@ -461,7 +461,7 @@ impl Panel {
     fn gone(&mut self) {
         if let Some(v) = self.viewport.take() { v.destroy(); }
         if let Some(b) = self.blur.take() { b.destroy(); }
-        if let Some(sh) = self.shadow.take() { if let Some(v) = sh.viewport { v.destroy(); } sh.sub.destroy(); sh.surface.destroy(); }
+        if let Some(sh) = self.shadow.take() { sh.destroy(); }
         if let Some(t) = self.tabs.take() { t.sub.destroy(); t.surface.destroy(); }
     }
 
@@ -705,7 +705,7 @@ struct WidgetWin {
     boxed: (u32, u32),
     spec: widgets::Spec,
     output: wl_output::WlOutput,
-    layer: LayerSurface,
+    layer: shadow::Placed,
     blur: Option<ExtBackgroundEffectSurfaceV1>,
     pool: Option<SlotPool>,
     scale: i32,
@@ -881,6 +881,8 @@ struct App {
     cursor_mgr: Option<WpCursorShapeManagerV1>, cursor_dev: Option<WpCursorShapeDeviceV1>, cursor_serial: u32, cursor_now: Option<CursorShape>,
     /// subsurfaces: the menus' shadows (shadow.rs)
     subcomp: Option<WlSubcompositor>,
+    /// the shadows that are layer surfaces of their own (Hyprland), to know one's configure by
+    shadow_links: std::cell::RefCell<Vec<std::rc::Weak<std::cell::RefCell<shadow::Link>>>>,
     bars: Vec<Bar>,
     model: Model,
     niri: niri::State,
@@ -1364,6 +1366,7 @@ fn main() {
         blur: globals.bind::<ExtBackgroundEffectManagerV1, _, _>(&qh, 1..=1, ()).ok(),
         cursor_mgr: globals.bind::<WpCursorShapeManagerV1, _, _>(&qh, 1..=1, ()).ok(), cursor_dev: None, cursor_serial: 0, cursor_now: None,
         subcomp: globals.bind::<WlSubcompositor, _, _>(&qh, 1..=1, ()).ok(),
+        shadow_links: Default::default(),
         compositor, layer_shell, shm, pool,
         bars: Vec::new(),
         model: Model::default(),
@@ -3021,13 +3024,13 @@ impl App {
         if self.bars[i].dock.as_ref().is_some_and(|d| d.vert != vert || d.cross0 != cross0 || d.anchor != anchor) { self.bars[i].dock = None; }
         if self.bars[i].dock.is_none() {
             let surface = self.compositor.create_surface(&self.qh);
-            let layer = self.layer_shell.create_layer_surface(&self.qh, surface, layer_kind, Some("monolith-native-dock"), Some(&self.bars[i].output));
+            let layer = self.make_layer(surface, layer_kind, "monolith-native-dock", &self.bars[i].output);
             layer.set_anchor(anchor);
             layer.set_exclusive_zone(if spec.exclusive { (if vert { size.0 } else { size.1 }) as i32 } else { -1 });
             layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             layer.set_size(size.0, size.1);
             layer.commit();
-            let dock_shadow = self.make_shadow(layer.wl_surface());
+            let dock_shadow = self.make_shadow(&layer);
             self.bars[i].dock = Some(DockSurf { shadow: dock_shadow, click: ClickPulse::default(), blur: BarBlur::new(self.blur.as_ref(), &layer, &self.qh), layer, pool: None, size, configured: false, hidden: false, hits: Vec::new(), drawn: String::new(), frame_asked: false,
                 edge: None, hovering: false, edge_hover: false, left_at: None, grace: 0, show: draw::Tween::at(if base { 1.0 } else { 0.0 }), cap, vert, cross0, anchor });
             return;
@@ -3319,7 +3322,7 @@ impl App {
         if p.ends_with("left") { anchor |= Anchor::LEFT; }
         if p.ends_with("right") { anchor |= Anchor::RIGHT; }
         let ms = self.compositor.create_surface(qh);
-        let ml = self.layer_shell.create_layer_surface(qh, ms, Layer::Top, Some("monolith-native-mini"), Some(output));
+        let ml = self.make_layer(ms, Layer::Top, "monolith-native-mini", output);
         ml.set_anchor(anchor);
         ml.set_size(40, desk::H);
         ml.set_exclusive_zone(-1);
@@ -3327,7 +3330,7 @@ impl App {
         if p.starts_with("bottom") { ml.set_margin(0, desk::MARGIN + 1, bottom, desk::MARGIN); } else { ml.set_margin(desk::mini_top(), desk::MARGIN + 1, 0, desk::MARGIN); }
         ml.set_keyboard_interactivity(KeyboardInteractivity::None);
         ml.commit();
-        Mini { shadow: self.make_shadow(ml.wl_surface()), click: ClickPulse::default(), blur: BarBlur::new(self.blur.as_ref(), &ml, qh), layer: ml, width: 40, configured: false, drawn: String::new(), frame_asked: false, hits: Vec::new(), pool: None, dodge: spec.show == "dodge", tucked: false, hovered: false, shown: true,
+        Mini { shadow: self.make_shadow(&ml), click: ClickPulse::default(), blur: BarBlur::new(self.blur.as_ref(), &ml, qh), layer: ml, width: 40, configured: false, drawn: String::new(), frame_asked: false, hits: Vec::new(), pool: None, dodge: spec.show == "dodge", tucked: false, hovered: false, shown: true,
             top: if p.starts_with("bottom") { bottom } else { desk::mini_top() }, slide: draw::Tween::at(1.0), away_set: false, leaving: false, spec }
     }
 
@@ -3367,7 +3370,7 @@ impl App {
         // the taskbar: along the bottom, the room it takes kept from windows
         let hidden = self.hidden_screens.contains(&name);
         let surface = self.compositor.create_surface(qh);
-        let layer = self.layer_shell.create_layer_surface(qh, surface, Layer::Top, Some("monolith-native-taskbar"), Some(&output));
+        let layer = self.make_layer(surface, Layer::Top, "monolith-native-taskbar", &output);
         layer.set_anchor(Anchor::BOTTOM);
         layer.set_size(600, desk::H);
         layer.set_exclusive_zone(if hidden { 0 } else { desk::H as i32 + desk::DOCK_MARGIN });
@@ -3384,7 +3387,7 @@ impl App {
         wl.set_keyboard_interactivity(KeyboardInteractivity::None);
         wl.commit();
         let wall = Wall { layer: wl, size: (0, 0), path: None, pool: None };
-        let bar_shadow = self.make_shadow(layer.wl_surface());
+        let bar_shadow = self.make_shadow(&layer);
         self.bars.push(Bar { shadow: bar_shadow, morph: None, size_set: None, click: ClickPulse::default(), blur: BarBlur::new(self.blur.as_ref(), &layer, qh), output, name, layer, width: 600, scale, configured: false, drawn: String::new(), hover_x: None, frame_asked: false, drawn_at: Instant::now(), fade: Default::default(), hits: Vec::new(), hidden, tucked: false, hovered: false, applied: String::new(), slide: draw::Tween::at(1.0), away_set: false, extra: 0, edge: None, edge_hovered: false, left_at: None, minis, wall, dock: None });
     }
 
@@ -3590,8 +3593,40 @@ impl App {
         }
     }
 
-    /// a shadow under `parent` (a subsurface below it, clicks going through; drawn by shadow::frame)
-    fn make_shadow(&self, parent: &wl_surface::WlSurface) -> Option<shadow::Shadow> {
+    /// A layer surface that can have a shadow (a bar, the dock, a menu, a widget). On Hyprland the
+    /// shadow is a layer surface of its own, made here first so it sits right under this one
+    /// (shadow.rs: a subsurface reaching past its parent is squeezed there)
+    fn make_layer(&self, surface: wl_surface::WlSurface, kind: Layer, ns: &str, output: &wl_output::WlOutput) -> shadow::Placed {
+        let own = shadow::own_layers().then(|| {
+            let s = self.compositor.create_surface(&self.qh);
+            let l = self.layer_shell.create_layer_surface(&self.qh, s, kind, Some("monolith-native-shadow"), Some(output));
+            l.set_anchor(Anchor::TOP | Anchor::LEFT);
+            l.set_size(1, 1);
+            l.set_exclusive_zone(-1);
+            l.set_keyboard_interactivity(KeyboardInteractivity::None);
+            // (clicks go through it)
+            if let Ok(r) = Region::new(&self.compositor) { l.wl_surface().set_input_region(Some(r.wl_region())); }
+            let viewport = self.viewporter.get().ok().map(|v| v.get_viewport(l.wl_surface(), &self.qh, ()));
+            l.commit();
+            shadow::Own::new(l, viewport)
+        });
+        let placed = shadow::Placed::new(self.layer_shell.create_layer_surface(&self.qh, surface, kind, Some(ns), Some(output)), own);
+        if shadow::own_layers() {
+            let mut links = self.shadow_links.borrow_mut();
+            links.retain(|w| w.strong_count() > 0);
+            links.push(std::rc::Rc::downgrade(&placed.link));
+        }
+        placed
+    }
+
+    /// a shadow under `parent` (a subsurface below it, clicks going through; drawn by shadow::frame),
+    /// or the layer surface made for it with its parent
+    fn make_shadow(&self, parent: &shadow::Placed) -> Option<shadow::Shadow> {
+        if let Some(own) = &parent.link.borrow().own {
+            let pool = SlotPool::new(64 * 1024, &self.shm).ok()?;
+            return Some(shadow::Shadow { sub: None, surface: own.layer.wl_surface().clone(), viewport: None, pool, drawn: String::new(), at: (i32::MIN, 0), dest: (0, 0), own: Some(parent.link.clone()) });
+        }
+        let parent = parent.wl_surface();
         let sc = self.subcomp.as_ref()?;
         let surface = self.compositor.create_surface(&self.qh);
         let sub = sc.get_subsurface(&surface, parent, &self.qh, ());
@@ -3599,7 +3634,7 @@ impl App {
         if let Ok(r) = Region::new(&self.compositor) { surface.set_input_region(Some(r.wl_region())); }
         let viewport = self.viewporter.get().ok().map(|v| v.get_viewport(&surface, &self.qh, ()));
         let pool = SlotPool::new(64 * 1024, &self.shm).ok()?;
-        Some(shadow::Shadow { sub, surface, viewport, pool, drawn: String::new(), at: (i32::MIN, 0), dest: (0, 0) })
+        Some(shadow::Shadow { sub: Some(sub), surface, viewport, pool, drawn: String::new(), at: (i32::MIN, 0), dest: (0, 0), own: None })
     }
 
     /// a panel and the cover under it (see Panel)
@@ -3615,7 +3650,7 @@ impl App {
         cover.commit();
         let viewport = self.viewporter.get().ok().map(|v| v.get_viewport(cover.wl_surface(), &qh, ()));
         let ps = self.compositor.create_surface(&qh);
-        let panel = self.layer_shell.create_layer_surface(&qh, ps, layer, Some(ns), Some(output));
+        let panel = self.make_layer(ps, layer, ns, output);
         panel.set_anchor(anchor);
         panel.set_size(size.0, size.1);
         panel.set_margin(margin.0, margin.1, 0, 0);
@@ -3624,7 +3659,7 @@ impl App {
         panel.commit();
         let pool = SlotPool::new((size.0 * size.1 * 4) as usize * (scale * scale) as usize + 64, &self.shm).expect("panel pool");
         // (its shadow: a subsurface under it, there from the start (drawn once it shows))
-        let shadow = self.make_shadow(panel.wl_surface());
+        let shadow = self.make_shadow(&panel);
         // (the tab row, for the menus that have a tab, while that setting is on)
         let tabs = (menutabs::on() && matches!(ns, "monolith-native-hub" | "monolith-native-launcher")).then(|| self.subcomp.as_ref().and_then(|sc| {
             let surface = self.compositor.create_surface(&qh);
@@ -7365,7 +7400,7 @@ impl App {
             let x = ((spec.x * sw as f64) as i32).clamp(0, (sw as i32 - boxed.0 as i32).max(0));
             let y = ((spec.y * sh as f64) as i32).clamp(0, (sh as i32 - boxed.1 as i32).max(0));
             let s = self.compositor.create_surface(&self.qh);
-            let layer = self.layer_shell.create_layer_surface(&self.qh, s, Layer::Bottom, Some("monolith-native-widget"), Some(&b.output));
+            let layer = self.make_layer(s, Layer::Bottom, "monolith-native-widget", &b.output);
             layer.set_anchor(Anchor::TOP | Anchor::LEFT);
             layer.set_exclusive_zone(-1);
             layer.set_margin(y, 0, 0, x);
@@ -7376,7 +7411,7 @@ impl App {
             // one has its tinted card: what's frosted is a box that can't be turned)
             let blur = (widgets::glass(&spec) && rot == 0.0).then(|| self.blur.as_ref().map(|m| m.get_background_effect(layer.wl_surface(), &self.qh, ()))).flatten();
             layer.commit();
-            let w_shadow = self.make_shadow(layer.wl_surface());
+            let w_shadow = self.make_shadow(&layer);
             self.widgets.push(WidgetWin { rot, boxed, spec, output: b.output.clone(), layer, blur, pool: None, scale: b.scale, configured: false, buttons: Vec::new(), hover: None, drawn: String::new(), frame_asked: false, drawn_at: Instant::now(), sweep_wait: false, shadow: w_shadow });
         }
         self.glass_at.extend(placed);
@@ -9757,6 +9792,12 @@ impl LayerShellHandler for App {
         if self.shot_prev.as_ref().is_some_and(|w| &w.layer == layer) { self.shot_prev = None; }
     }
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface, c: LayerSurfaceConfigure, _: u32) {
+        // (a shadow's own surface, Hyprland: it may be drawn on now)
+        if shadow::own_layers() {
+            let id = layer.wl_surface().id();
+            let link = self.shadow_links.borrow().iter().filter_map(|w| w.upgrade()).find(|l| l.borrow().is(&id));
+            if let Some(link) = link { link.borrow_mut().configured(); return; }
+        }
         // (a Quick access strip: clear, it only takes the pointer)
         if self.quick.iter().any(|q| q.strips.iter().any(|(_, l)| l == layer)) {
             let (w, h) = (c.new_size.0.max(1) as i32, c.new_size.1.max(1) as i32);
@@ -11289,7 +11330,7 @@ fn hub_place(screen: (u32, u32), size: (u32, u32), tab: usize) -> (i32, i32) {
 
 impl App {
     /// the menu under a pointer event that can be moved: (which, its name, its layer, size, screen, nudge)
-    fn movable(&self, id: &wayland_client::backend::ObjectId) -> Option<(u8, String, LayerSurface, (u32, u32), (u32, u32), (i32, i32))> {
+    fn movable(&self, id: &wayland_client::backend::ObjectId) -> Option<(u8, String, shadow::Placed, (u32, u32), (u32, u32), (i32, i32))> {
         let screen_of = |o: &wl_output::WlOutput| self.bars.iter().find(|b| &b.output == o).map(|b| b.wall.size).unwrap_or((0, 0));
         if let Some(h) = self.hub.as_ref().filter(|h| h.p.layer.wl_surface().id() == *id && h.p.closing.is_none()) {
             return Some((0, hub_page(h.tab).into(), h.p.layer.clone(), h.p.size, screen_of(&h.p.output), if h.tab >= 3 { (0, 0) } else { (-4, 4) }));
