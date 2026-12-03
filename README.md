@@ -3,7 +3,9 @@ MONOLITH IS IN BETA AT THE MOMENT!
 
 **really good desktop :3**
 
-My Linux desktop (Arch, Gentoo or Fedora): [niri](https://github.com/YaLTeR/niri) running **Monolith**, my desktop shell (one Rust program, `monolith-bar`; it replaced the earlier Quickshell shell), plus my niri/hyprland config, keybinds and helper scripts.
+My Linux desktop (Arch, Gentoo or Fedora): [niri](https://github.com/YaLTeR/niri) or [Hyprland](https://hyprland.org) running **Monolith**, my desktop shell, plus my niri config, keybinds and helper scripts.
+
+The shell is one Rust program, `monolith-bar`: the bar, the dock, every menu, Settings, the desktop widgets, notifications, the lock screen and the wallpaper. Since 7.0.0 it's written from scratch in Rust (it draws everything itself, straight to Wayland); it replaced the earlier Quickshell/QML shell, and needs neither Quickshell nor Qt. What changed in each version is in [the changelog](monolith/native/bar/CHANGELOG.md), which Settings → General → Updates & about shows too.
 
 ---
 
@@ -24,12 +26,16 @@ It opens a menu (arrow keys or j/k, Enter, q to quit):
 
 | Option | Default | What it is |
 |---|---|---|
-| Packages overview | | everything it's about to install, and what you already have |
-| Apps for the keybinds | ON | what the keybinds/autostart call: librewolf, thunar, mission-center, steam, wooz, awww, swaylock, swappy, grim/slurp, cliphist, playerctl, brightnessctl, fonts, ... |
-| niri config | Monolith config | writes the niri config below (your old one is backed up to `~/.config/niri_backup/`); or "keep mine" |
-| Login screen | ON | SDDM theme, with options to replace your current display manager and use Wayland for SDDM |
-| Wallpapers | 3 random + 1 live | 3 random pictures and 1 live wallpaper / the full pack (184 pictures and 27 live wallpapers, about 1.1 GB) / none, from the [wallpapers](https://github.com/apolloKapa/wallpapers) repo (live ones go into `Wallpapers/Live`; `WALLPAPER_REPO=` to use another) |
-| Install / Update / Reinstall | | Update keeps your settings; Reinstall starts them fresh |
+| Desktop | niri (Hyprland when you run it from Hyprland) | Monolith on niri, with its own keybinds and layout, or as Hyprland's shell (see [Running on Hyprland](#running-on-hyprland)) |
+| niri config / Keybinds | Monolith's | on niri: Monolith's niri config below (yours is backed up to `~/.config/niri_backup/`), or "keep mine". On Hyprland: Monolith's keys or "keep mine" |
+| Packages | | everything it's about to install, one by one: install it or not (on Gentoo also compiled or Gentoo's binary) |
+| Apps for the keybinds | ON | kitty, LibreWolf, Thunar and Mission Center: the terminal, browser, files and task manager the keybinds open |
+| Login screen | ON | Monolith's SDDM theme, with options to replace your current display manager and use Wayland for SDDM |
+| Wallpapers | 3 random + 1 live | 3 random pictures and 1 live wallpaper / the full pack (about 1.1 GB) / none, from the [wallpapers](https://github.com/apolloKapa/wallpapers) repo (live ones go into `Wallpapers/Live`; `WALLPAPER_REPO=` to use another) |
+| Other shells | Remove (shown when one is found) | another shell on this PC (Noctalia, Caelestia, Waybar, ...) is uninstalled, its files backed up to `~/.local/share/monolith/replaced/`, and its keybinds become Monolith's; or "Keep": it stays installed, kept out of Monolith's sessions |
+| HDMI scaling for TVs | OFF | for a TV that cuts off the picture's edges: rebuilds niri (or Hyprland's aquamarine) with Monolith's patch, then Settings → Displays can shrink the picture to fit |
+| niri extras | OFF | what niri lacks for Desktop mode: minimise buttons, windows tiled when dragged to a screen's edge, shown on both screens while dragged across. Rebuilds niri and xwayland-satellite with Monolith's patches (10+ minutes) |
+| Install / Update / Reinstall | | Update keeps your settings; Reinstall starts them fresh (yours are backed up) |
 
 Then it:
 
@@ -37,16 +43,18 @@ Then it:
    - **Arch**: official repos via pacman, AUR via yay/paru (it builds yay if you have neither)
    - **Gentoo**: Portage, all built from source. It enables the `::guru` overlay (niri, matugen, ...) and `::librewolf`, and keeps its Portage settings in `/etc/portage/package.use/monolith`, `package.accept_keywords/monolith` and `zz-monolith-autounmask` files. Those `monolith` files are rewritten on every update, so put your own lines in other files. Installed packages whose USE flags Monolith changes are rebuilt (util-linux gets `caps` for `setpriv`), and LibreWolf is pinned to the LLVM your Rust was built with, so it doesn't drag in a chain of older Rust versions. wooz and wl-gammarelay-rs have no ebuild, so they're built from source into `~/.local`. A fresh install syncs Portage but doesn't run a full `@world` update; run `sudo emerge -avuDN @world` yourself when you like.
    - **Fedora**: dnf, from Fedora's own repositories (no COPRs). What Fedora doesn't package comes the way its project offers it: matugen, satty, wl-gammarelay-rs and wl-clip-persist are built from their Rust source, cliphist from its Go source and wooz from its C source, all into `/usr/local/bin`; LibreWolf comes from its own repository (repo.librewolf.net) and Mission Center from Flathub. The login screen gets Fedora's small Weston (Wayland) or Xorg greeter package, never the KWin one; another login manager is only switched off, not uninstalled, when something else needs it (GDM on Fedora Workstation is part of GNOME). HDMI scaling and the niri extras rebuild Fedora's own niri package with the patches (rpmbuild; the patched one's release ends in `.monolith`).
-2. installs the shell into `~/.local/share/monolith` and links `monolith` into `~/.local/bin` (an older install's classic shell and `monolithd` are replaced)
-3. puts the bundled icon packs (YAMIS) into `~/.local/share/icons`, keeping any of the same name you added yourself
-4. adds `/etc/pam.d/monolith`, so the lock screen can check your password
-5. writes the niri config (old one backed up) and generates the display and workspace setup from the monitors it finds
-6. sets up SDDM and wallpapers, if picked (the SDDM theme is off by default when you already use another one)
-7. creates `~/.config/monolith/settings.json` from the defaults in `config/monolith/settings.json` (an existing one is kept); the shell reads its dock apps, terminal, font and wallpaper folder from it until you change them in Settings
-8. enables PipeWire, NetworkManager, power-profiles-daemon and EasyEffects
-9. **starts Monolith right away** if you run it from inside niri (from any other session it waits until you log into niri), so no reboot is needed
+2. replaces other shells, if that's picked (see the table)
+3. installs the shell's program, `~/.local/bin/monolith-bar`: the build that comes with the release (x86_64, checked against its checksum, and tried once to see that it runs here), else it's built from source with cargo (a few minutes; Rust is installed for it). The shell you have keeps running until the new one is in place
+4. installs the shell's scripts and data into `~/.local/share/monolith` and links `monolith` into `~/.local/bin` (an older install's Quickshell or classic shell is replaced)
+5. puts the bundled icon packs (YAMIS) into `~/.local/share/icons`, keeping any of the same name you added yourself
+6. adds `/etc/pam.d/monolith`, so the lock screen can check your password
+7. on niri: writes the niri config (old one backed up) and generates the display and workspace setup from the monitors it finds. On Hyprland: backs up `~/.config/hypr` and adds Monolith's part to it
+8. sets up SDDM and wallpapers, if picked (the SDDM theme is off by default when you already use another one)
+9. creates `~/.config/monolith/settings.json` from the defaults in `config/monolith/settings.json` (an existing one is kept); the shell reads its dock apps, terminal, font and wallpaper folder from it until you change them in Settings
+10. enables PipeWire, NetworkManager, power-profiles-daemon and EasyEffects (systemd, OpenRC, runit, dinit or s6)
+11. **starts Monolith right away** if you run it from inside niri or Hyprland (from any other session it waits until you log in there), so no reboot is needed
 
-**Other shells stay as they are.** Monolith is a separate shell with its own files, and it only runs in niri. If Serpantinum (or anything else) is installed, it isn't stopped, moved or edited, and your Hyprland/Sway/other configs aren't touched. fastfetch always gets Monolith's look; the config that was there before is kept as `~/.config/fastfetch/config.jsonc.pre-monolith`. The installer also makes kitty show it when it opens: fish gets `~/.config/fish/conf.d/monolith-fastfetch.fish`, bash/zsh a marked block at the end of `~/.bashrc`/`~/.zshrc` (skipped if your shell already runs fastfetch; remove it and updates won't add it back).
+fastfetch always gets Monolith's look; the config that was there before is kept as `~/.config/fastfetch/config.jsonc.pre-monolith`. The installer also makes kitty show it when it opens: fish gets `~/.config/fish/conf.d/monolith-fastfetch.fish`, bash/zsh a marked block at the end of `~/.bashrc`/`~/.zshrc` (skipped if your shell already runs fastfetch; remove it and updates won't add it back).
 
 There's no telemetry in the installer or the shell.
 
@@ -55,8 +63,8 @@ There's no telemetry in the installer or the shell.
 **`monolith remove`** takes Monolith off your computer. It lists what it's about to do and asks
 before anything is touched, then:
 
-- removes the shell and the `monolith` command, its state, caches, fonts, icon packs and launcher
-  entries, and the lines it added to your shell's startup files
+- removes the shell (`monolith-bar`) and the `monolith` command, its state, caches, fonts, icon
+  packs and launcher entries, and the lines it added to your shell's startup files
 - takes its colours out of GTK, Qt and kitty, and puts back fastfetch's config from before it
 - keeps your niri and Hyprland configs as they are now: only Monolith's startup line and keybinds
   come out (on Hyprland, its part, and the lines it turned off are turned on again); the backups
@@ -78,19 +86,19 @@ this repository.
 
 ## Where to change things
 
-niri reloads its config as soon as you save, so keybind/monitor/layout edits apply right away. The files below are in `~/.config/niri/config/`; the repo copies are in `config/niri/config/` (edit those too if you want the change on every machine).
+Most things are in **Settings** (`Mod+S`, with a search box). Its Windows, Displays, Devices, Animations and Keyboard shortcuts pages write niri's (or Hyprland's) own config for you, so you rarely need the files. niri reloads its config as soon as you save, so edits apply right away. The files below are in `~/.config/niri/config/`; the repo copies are in `config/niri/config/` (edit those too if you want the change on every machine).
 
 | What | Where |
 |---|---|
-| **Keybinds** | `keybinds.kdl` (`Mod+Shift+/` lists them all) |
-| **Monitors**: resolution, refresh rate, position, scale, rotation, on/off | `output.kdl` (`niri msg outputs` shows names and modes). Settings → Displays sets on/off, resolution, refresh rate and scale here; `monolith install` regenerates this file from your current setup |
-| **Workspaces** (and which monitor they live on) | `workspaces.kdl` |
-| **Keyboard layouts, mouse, touchpad, cursor** | `input.kdl`, or Settings → Devices → Keyboard & mouse / Appearance |
-| **Apps that start with niri** | `autostart.kdl` |
-| **Gaps, column widths, window borders, animations** | `layout.kdl` |
+| **Keybinds** | Settings → Keyboard shortcuts (change, add, remove; press the new keys to record them), or `keybinds.kdl` (`Mod+P` lists them all) |
+| **Monitors**: resolution, refresh rate, position, scale, rotation, on/off | Settings → Displays, or `output.kdl` (`niri msg outputs` shows names and modes); `monolith install` regenerates this file from your current setup |
+| **Workspaces** (and which monitor they live on) | Settings → Windows → Workspaces per screen, or `workspaces.kdl` |
+| **Keyboard layouts, mouse, touchpad, cursor** | Settings → Devices → Keyboard & mouse / Appearance, or `input.kdl` |
+| **Apps that start with you** | Settings → Apps & startup, or `autostart.kdl` |
+| **Gaps, column widths, window borders, animations** | Settings → Windows / Animations, or `layout.kdl` |
 | **Window rules** (floating, sizes, rounded corners) | `rules.kdl` |
 | **Environment variables** | `env.kdl` |
-| **The shell**: styles, colours, bar, dock, widgets, lock screen, notifications, sounds, idle, startup apps | Settings (`Mod+S`, with a search box), saved in `~/.config/monolith/next.json`; profiles in `~/.config/monolith/profiles/` |
+| **The shell**: styles, colours, bar, dock, widgets, lock screen, notifications, sounds, idle | Settings, saved in `~/.config/monolith/next.json`; profiles in `~/.config/monolith/profiles/` |
 | **Wallpapers** | `~/Pictures/Wallpapers` (live ones in `Live/`), pick with `Mod+W` |
 | **Helper scripts** (focuswin, snap, ...) | `~/.local/bin` (repo: `bin/`) |
 
@@ -98,51 +106,53 @@ After editing a niri file, `niri validate` tells you if something's wrong.
 
 ## The shell
 
-**The island** hangs from the top edge of each screen. Collapsed it's the bar: the control center button, search, the clock and weather, workspaces, now playing (or the window title), what's running (a recording, the timer, an update, game mode), tray, system stats, notifications, network, volume and power. Click a part and the island grows into its page, then shrinks back when you close it. Type on any page to search; Tab / Shift+Tab move between pages, Esc closes.
+**The bar** sits on an edge of each screen you pick (top, bottom, left or right) and has five styles: Island (a pill hanging from the edge), Fill, Frame (the bar and a border round the screen), Solid (one floating bar) and Modular (each section on its own pill). Its modules can be dragged around in Settings → Bar: the control center button, search, the clock and weather, workspaces, now playing (or the window title), what's running (a recording, the timer, an update, game mode), the tray, system stats, notifications, network, volume and power. **Mini bars** are extra small pills (the workspaces, the clock, the media, ...) at eight spots round the screen. Click a module and its menu opens.
 
-The bar has five styles (Island, Fill, Frame, Solid, Modular), can sit at the top, bottom, left or right, and its modules can be dragged around in Settings → Bar. You pick which screens get it.
+### The menus
 
-### The pages
-
-| Page | What's on it |
+| Menu | What's on it |
 |---|---|
-| Search | apps (the ones you open most come first), `>` a command in your terminal, `:` emojis, `/` or `~` files, a calculator; an optional grid view and category tabs |
-| Control center | **Controls**: volume, mic and brightness, toggle tiles (Wi-Fi, Bluetooth, do not disturb, night light, stay awake, airplane mode, power mode, keyboard layout, record), now playing, lock / suspend / log out / restart / power off. **Overview**: weather, this month, the clipboard, this PC. **Monitor**: CPU, memory, GPU and temperature rings, disks, ping |
-| Notifications | history, actions, do not disturb |
-| Media | the player, synced lyrics (LRCLIB), a 10-band equaliser (EasyEffects) |
+| Launcher (`Mod+Z` / `Mod+Space`) | your apps (the ones you open most come first, favourites, an optional grid and category tabs), `>` a command in your terminal, `:` emojis, `/` or `~` files, a calculator. The same kind of list: the **clipboard** history (text and pictures), **emojis**, the **power** menu, every **keybind**, every open **window** |
+| Control center (`Mod+D`) | tabs: **Controls** (volume, mic and brightness, tiles for Wi-Fi, Bluetooth, do not disturb, night light, stay awake, airplane mode, power mode, keyboard layout and recording, now playing, lock / suspend / log out / restart / power off), **Overview** (weather, this month, the clipboard, this PC), **Monitor** (CPU, memory, GPU and temperatures, disks, ping), **Gaming**, **Calendar**, **Network**, **Media**, **Wellbeing**, **Tools** |
+| Gaming | game mode: performance power profile, do not disturb, screen kept awake, and optionally the shell stripped down (its animations, blur, transparency, shadows and effects off; on Hyprland, Hyprland's own too), the bar tucked away and a small performance overlay. It survives a shell restart and puts everything back when it's off. Also ending a stuck program, LACT and Steam |
 | Calendar | the month, the weather now, by hour and by day |
-| Sound | outputs, inputs, each app's volume |
-| Network | Wi-Fi (connect, forget, passwords), Ethernet, Bluetooth devices |
-| Clipboard | text and image history |
-| Windows | every window, switch or close |
-| Capture | screenshots and recordings through the capture menu (below), with an optional delay; the focused window; recent screenshots |
-| Gaming | game mode (performance power profile, do not disturb, screen kept awake, optionally the island tucked away; it survives a shell restart), CPU and GPU load, temperatures, clock, power and memory with two-minute graphs, a performance overlay, ending a stuck program, LACT and Steam |
+| Network (`Mod+N`) | Wi-Fi (connect, forget, passwords), Ethernet, Bluetooth devices (connect, pair, forget) |
+| Media (`Mod+X`) | the player, synced lyrics, an equaliser (EasyEffects), the output, volume and left/right balance |
+| Wellbeing (`Mod+G`) | screen time for a day (against the day before, the busiest hour, the weekly average), hour by hour, and each app's share |
 | Tools | timer, notes, unit converter |
-| Wellbeing | screen time for a day (against the day before, the busiest hour, the daily average), that week's bars and the month as a heatmap; each app's own view (its hours, its week, a daily limit); a week as days × hours; its settings behind the gear (tracking, a daily goal, every limit) |
-| Keys | every niri keybind, searchable |
-| Wallpaper | a coverflow (or grid) of your pictures and live wallpapers; set one for every screen or just one ("Set on"), star favourites (S) and find them on the Favourites tab. The colours come from the wallpaper (matugen) |
-| Settings | everything below, with a search box that jumps straight to a setting |
+| Wallpaper (`Mod+W`) | your pictures and live wallpapers as a coverflow or a grid; set one for every screen or just one ("Set on"), star favourites and find them on the Favourites tab. The colours come from the wallpaper (matugen) |
+| Settings (`Mod+S`) | everything below, with a search box that jumps straight to a setting |
 
-Small dropdowns also come out of the bar: notifications, sound, the tray's menus, and **the system monitor** (click the stats): two-minute graphs for CPU, GPU, memory, video memory and both temperatures, the GPU's clock and power, and the busiest apps by CPU, memory or video memory, each with a button to end it.
+Small drop-downs also come out of the bar: **notifications** (the list, do not disturb, clear), **sound** (outputs, the microphone, each app's volume), the tray's menus, and **the system monitor** (click the stats): CPU, GPU, memory, video memory and both temperatures with the last minute as a graph.
+
+How menus open is yours to pick (Settings → Menus & launcher, Animations → Menu opening): out of the bar module they belong to ("Dynamic"), out of a screen edge (also by resting the pointer there), floating; each on its own or all in one window with a tab for each (Tab / Shift+Tab switch). Esc closes.
+
+### Desktop mode
+
+Settings → Desktop → Desktop mode turns Monolith into a classic desktop: the bar and the dock join into one taskbar, the launcher becomes a start menu, and windows float with their own title bars (minimise, maximise, close). It's still being worked on. On niri the minimise buttons and edge tiling need the installer's "niri extras".
 
 ### Settings
 
 | Section | What's in it |
 |---|---|
-| General | you and the weather (your city or your connection's location), **profiles & backup** (save all settings under a name and switch, e.g. `monolith profile Gaming`; back up to a file and bring it back), updates and about |
-| Appearance | 17 styles (Material, Orbit, Liquid glass, Minimalist, Terminal, Brutal, Luxe, Poster, Bubbly, Paper, Arcade, OLED, Mainframe, Sakura, Fjord, Doodle, Shadow) and 96 colour themes, dark or light (apps can follow), font, icons, cursor, wallpaper, the **wallpaper playlist**, blur, opacity, shadows, grain, animation speed, other apps' colours (kitty, GTK, Qt), Fastfetchlings (the terminal greeting: fastfetch presets with live previews) |
-| Bar | layout and modules, auto-hide, which screens have the bar and dock |
-| Menus & launcher | the launcher, where each menu opens |
+| General | you and the weather (your city or your connection's location), **profiles & backup** (save all settings under a name and switch, e.g. `monolith profile Gaming`; back up to a file and bring it back), updates and about (the changelog, and what a waiting update brings before you install it) |
+| Appearance | 12 styles that restyle the whole shell (Material, Liquid glass, Terminal, Paper, Fjord, Doodle, Cyberpunk, Concrete, Industrial, Fluid, Christmas, Luxe) and 124 colour themes, or colours from the wallpaper; dark or light (apps can follow), font, icons, cursor, effects (blur, opacity, shadows, grain, panel finishes), other apps' colours (kitty, GTK, Qt), Fastfetchlings (the terminal greeting: fastfetch presets with live previews) |
+| Wallpaper | the wallpaper and the **playlist** |
+| Animations | overall speed, windows, how menus open, how workspaces switch |
+| Bar | style, position, layout and modules, auto-hide, mini bars, which screens have the bar and dock |
+| Menus & launcher | the launcher and its apps, where each menu opens |
 | Dock | position, size, auto-hide, magnify, pinned apps |
-| Desktop | widgets (arranged in a full-screen editor, with presets) and quick access (a tool strip on a screen edge) |
-| Windows | gaps, borders, focus ring, corners, animations (niri's config) |
+| Desktop | Desktop mode, widgets (arranged in a full-screen editor) and quick access (a tool strip on a screen edge) |
+| Windows | gaps, borders, corners, workspaces per screen (the compositor's config) |
 | Displays | arrange, resolution, refresh rate and scale; night light |
 | Devices | keyboard layouts, repeat, mouse and touchpad; microphone and camera |
-| Notifications | timeout, style, where they pop up, **what happens while an app is fullscreen** (show on another screen, hold them for one summary afterwards, or show over it), sounds, the on-screen pop-up |
-| Lock & idle | what happens when you're away (lock, dim, screens off, sleep, your own commands), and **the lock screen**: the same on every screen or each screen its own, and which screen has the password box |
-| Screenshots | folder, file type, the editor, the preview card, which tools the capture menu has, the delay, the text-recognition languages |
+| Keyboard shortcuts | every key by purpose: change it by pressing the new keys, take its keys away, delete it, or add one for an app (type its name) or for something of Monolith's |
+| Notifications | how long they stay, style, where they pop up, **what happens while an app is fullscreen** (show on another screen, hold them for one summary afterwards, or show over it), what a swipe does |
+| Sound | sound effects, notification tones, the volume and brightness pop-up |
+| Lock & idle | what happens when you're away (lock, dim, screens off, sleep), and **the lock screen** |
+| Screenshots | folder, file type, the editor, the preview card, which tools the capture menu has |
 | System monitor | what clicking the bar's stats opens, warnings when video memory, memory or a temperature stays too high |
-| Software | startup apps, AppImages |
+| Apps & startup | default apps, startup apps, AppImages |
 
 Every setting shows a dot when it's changed from the default, and ↺ puts it back.
 
@@ -163,20 +173,25 @@ Pictures and live wallpapers (videos and GIFs) from `~/Pictures/Wallpapers` (liv
 | T | read the text (tesseract) |
 | Q | scan a QR code |
 | Tab | switch to video and record the area |
+| Esc | cancel |
 
-After a shot a **preview card** comes up in a corner (edit, copy, pin, open the folder, delete). **The editor** is Monolith's own (pen, highlighter, line, arrow, box, oval, text, numbered steps, pixelate, crop, undo; saved at full size), or Satty / Swappy if you prefer. **Pinned shots** float over your windows: drag to move, scroll to make them see-through, double-click to let go. Which tools the menu shows, the file type (PNG, JPEG, WebP) and copying on save are in Settings → Screenshots.
+After a shot a **preview card** comes up in a corner (edit, copy, pin, open the folder, delete). **The editor** is Monolith's own (pen, highlighter, line, arrow, box, oval, text, numbered steps, pixelate, crop, undo and redo; saved at full size), or Satty / Swappy if you prefer. **Pinned shots** float over your windows: drag to move, scroll to make them see-through, double-click to let go. Which tools the menu shows, the file type (PNG, JPEG, WebP) and copying on save are in Settings → Screenshots.
 
 ### Lock screen
 
-The wallpaper blurred, a small island with the date and weather, your widgets (a clock, notifications and what's playing by default) and the password pill with your picture and the sleep / restart / power off buttons (restart and power off are held for a second). Arrange it in the widget editor's Lock screen tab: the widgets **and the password box** can be dragged anywhere. With more than one screen, each screen can have its own lock screen (say the clock on one, the password and news on the other), and the password box can be on every screen or just one; you can type on any screen either way.
+The compositor's own secure lock (nothing else can show or take input until it's unlocked): the wallpaper blurred, a small island with the date and weather, your widgets and the password box with your picture and the sleep / restart / power off buttons (restart and power off are held for a second). Arrange it in the widget editor's Lock screen tab: every widget can go there, and the widgets **and the password box** can be dragged anywhere. The Fingerprint widget unlocks with a finger (fprintd). With more than one screen, each screen can have its own lock screen (say the clock on one, the password and news on the other), and the password box can be on every screen or just one; you can type on any screen either way.
+
+### Widgets
+
+On the desktop and the lock screen: Clock, Date, Weather, Music (a card, a record, lyrics, controls), Visualiser, Calendar, System usage, CPU, Memory, Temperature, Disk, Battery, GitHub contributions, Notes, Text, Picture, You, Greeting, Notifications and Wellbeing, in several looks each. `monolith widgets` (or Settings → Desktop → Widgets) opens the editor: drag to move, an edge or corner to resize, the round handle to turn; the widgets keep running while you arrange them. Each has its own settings (opacity, background, rounding, colours, a shadow or glow in any colour).
 
 ### Notifications and sounds
 
-Notifications pop up in the island or stack at a screen corner, can be swiped (or thrown) away, and stay in the list. While a fullscreen app (a game) covers the screen they'd appear on, they go to another screen, or wait and come back as one summary, silently unless you want sound. **Interface sounds** (off by default) come in five packs (Soft, Glass, Pop, Retro, Wood) or your own folder, for clicks, switches, menus, volume steps, workspaces, screenshots, locking and wallpaper changes, each kind on or off.
+Notifications pop up out of the bar or stack at a screen corner, can be swiped (or thrown) away, and stay in the list. While a fullscreen app (a game) covers the screen they'd appear on, they go to another screen, or wait and come back as one summary. **Interface sounds** (off by default) come in four packs (Soft, Glass, Pop, Wood) or your own folder, for clicks, switches, menus, typing, windows, volume steps, workspaces, screenshots, locking and wallpaper changes, each kind on or off.
 
 ### Also
 
-The dock (pinned and open apps, right-click menu, a drag-and-drop editor), the on-screen display, desktop widgets (clocks, weather, now playing, lyrics, a visualizer, calendar, system usage, battery, GitHub contributions, notes, a picture and more, in several looks each), quick access on the screen edges (a calculator, a drawing pad, notes, a timer, a converter, usage), idle lock and screens off, a polkit agent, and the AppImages window (`Mod+I`: drop an AppImage on it and it becomes a normal app). Settings shows previews: the screens' arrangement (drag to move), the bar, icon packs, cursors, fonts. The first start shows a short welcome tour.
+The dock (pinned and open apps, right-click menu, a drag-and-drop editor), the volume and brightness pop-up, quick access on the screen edges (a calculator, a drawing pad, a converter, notes, a timer, usage), night light, idle lock and screens off, a polkit agent (the password box when an app needs admin rights), the system tray, Alt+Tab with window previews on Hyprland, and the AppImages window (`Mod+I`: drop an AppImage on it and it becomes a normal app). The first start shows a short welcome tour (`monolith welcome` shows it again).
 
 ---
 
@@ -200,25 +215,25 @@ The installer reads displays from the running niri. If you install from a TTY, n
 
 ## Running on Hyprland
 
-The shell also runs on [Hyprland](https://hyprland.org). It notices by itself (Hyprland sets `HYPRLAND_INSTANCE_SIGNATURE`) and reads workspaces, windows, the focused screen and the keyboard layout from Hyprland's sockets instead of niri. Window switching and closing, workspaces, layout switching, turning screens off when idle and logging out use Hyprland's dispatchers.
+The shell also runs on [Hyprland](https://hyprland.org). It notices by itself (Hyprland sets `HYPRLAND_INSTANCE_SIGNATURE`) and reads workspaces, windows, the focused screen and the keyboard layout from Hyprland's sockets instead of niri. Window switching and closing, workspaces, layout switching, turning screens off when idle and logging out use Hyprland's dispatchers, and Alt+Tab is Monolith's own switcher.
 
 The installer's first menu line, **Desktop**, picks niri or Hyprland (it starts on Hyprland when you run it from a Hyprland session). With Hyprland it doesn't install or set up niri; instead Monolith becomes Hyprland's shell. On niri you can still do that later with `monolith hyprland on`. Either way it:
 
 - backs up `~/.config/hypr` to `~/.config/hypr.before-monolith`
-- turns off (comments out, marked `monolith-off:`) only the lines that start Serpantinum or call it; Serpantinum itself stays installed
-- adds Monolith's start line and keys in a file of its own, `~/.config/hypr/monolith.lua` (for a Lua config, `hyprland.lua`) or `monolith.conf` (for `hyprland.conf`), included at the end of your config. The keys are the ones Serpantinum used: Super+D launcher, Super+C clipboard, Super+B control center, Super+M media, Super+W wallpapers, Super+S calendar, Super+N network, Super+V sound, Super+H keybinds, Super+A notifications, Super+L lock, Print screenshot, Super+1…0 workspaces
+- turns off (comments out, marked `monolith-off:`) only the lines that start another shell or call it
+- keeps everything of its own in one folder, `~/.config/hypr/monolith/` (start, keybinds, workspaces, borders, cursor, and `my-keys`: yours, never changed), loaded with one line at the end of your main config (`hyprland.lua` when there is one, else `hyprland.conf`)
 
-With Hyprland chosen, the menu's **Hyprland keys** line picks the keys: **keep mine** (see below) or **Monolith's**: the same key layout as Monolith's niri setup, made from its niri keymap (your other keys are turned off; mouse drags and gestures stay).
+With Hyprland chosen, the menu's **Keybinds** line picks the keys: **keep mine** (see below) or **Monolith's**: the same key layout as Monolith's niri setup, made from its niri keymap (your other keys are turned off; mouse drags and gestures stay). The niri-style column keys only act in Hyprland's scrolling layout.
 
-**Keeping your own config** (niri's "keep mine", or Hyprland keys "keep mine"), whatever shell it was made for (inir, Serpantinum, Noctalia, Caelestia, end-4, Waybar…): your keys for apps, windows (focus, move, maximise, fullscreen, close), workspaces and media stay as they are. Keys that ran another shell or its tools (its launcher, lock, screenshots, clipboard, wallpapers, panels, notifications, logout menu) do Monolith's version of the same thing on the same key; volume and brightness keys keep changing the volume and brightness. A shell's key with no Monolith counterpart is turned off, and that shell's start-up lines (its bar, notification and wallpaper daemons) too, so there aren't two of each. Monolith's own keys then go on the keys that are still free. A backup is kept, and a niri config that already runs Monolith is left exactly as it is.
+**Keeping your own config** (niri's "keep mine", or Hyprland keys "keep mine"), whatever shell it was made for (inir, Serpantinum, Noctalia, Caelestia, end-4, Waybar…): your keys for apps, windows (focus, move, maximise, fullscreen, close), workspaces and media stay as they are. Keys that ran another shell or its tools (its launcher, lock, screenshots, clipboard, wallpapers, panels, notifications, logout menu) do Monolith's version of the same thing on the same key; volume and brightness keys keep changing the volume and brightness. A shell's key with no Monolith counterpart is turned off, and that shell's start-up lines (its bar, notification and wallpaper daemons) too, so there aren't two of each. Monolith's own keys then go on the keys that are still free. A backup is kept, and a config that already runs Monolith is left exactly as it is.
 
-Log in to Hyprland again and Monolith starts. `monolith hyprland off` puts the backed-up config back, so Serpantinum starts there again.
+Log in to Hyprland again and Monolith starts. `monolith hyprland off` puts the backed-up config back.
 
-What stays niri-only: the Displays, Keyboard & mouse and Windows settings pages, the cursor theme and the screenshot folder setting change niri's config, so on Hyprland they show a note and you set those in `hyprland.conf`. The window switcher's overview button uses the [hyprexpo](https://github.com/hyprwm/hyprland-plugins) plugin when it's loaded.
+Settings works on Hyprland too: Displays, Keyboard & mouse, Windows (gaps, borders, corners), Animations and Keyboard shortcuts change Hyprland's config, and sliders change it live while you drag. Settings Hyprland has no equivalent for aren't shown. Zoom (`Mod+Ctrl+scroll`) uses Hyprland's own.
 
 ## Keybinds
 
-`Mod` is the Super/Windows key. `Mod+Shift+/` shows niri's own list.
+`Mod` is the Super/Windows key. These are Monolith's niri keys (and Hyprland's, with "Monolith's" keys picked). `Mod+P` lists them all, Settings → Keyboard shortcuts changes them, and `Mod+Shift+/` shows niri's own list.
 
 **Apps**
 
@@ -228,9 +243,10 @@ What stays niri-only: the Displays, Keyboard & mouse and Windows settings pages,
 | `Mod+B` | browser (LibreWolf) |
 | `Mod+E` | files (Thunar) |
 | `Mod+Escape` | Mission Center |
-| `Mod+Z` / `Mod+Space` | the hub: search apps, files (`/`, `~`), emojis (`:`), commands (`>`) |
-| `Mod+Tab` | windows (switcher and overview) |
-| `Mod+Alt+V` | clipboard history |
+| `Mod+Z` / `Mod+Space` | the launcher: search apps, files (`/`, `~`), emojis (`:`), commands (`>`) |
+| `Mod+.` | emojis |
+| `Mod+Tab` | windows (the switcher) |
+| `Mod+Alt+V` / `Mod+Alt+C` | clipboard history |
 | `Mod+Ctrl+scroll` | zoom around the mouse (wooz): up zooms in a step, down zooms out, the last step out closes it (`Mod+Ctrl+Z` turns it on or off; Esc closes it) |
 | `Mod+I` | the AppImages window |
 
@@ -238,17 +254,15 @@ What stays niri-only: the Displays, Keyboard & mouse and Windows settings pages,
 
 | Key | Action |
 |---|---|
-| `Mod+D` | Quick (volume, toggles, power) |
+| `Mod+D` | the control center (volume, toggles, power) |
 | `Mod+S` / `Mod+Alt+H` | Settings |
 | `Mod+N` | Network |
-| `Mod+V` | Sound |
+| `Mod+V` | the control center, for the sound |
 | `Mod+A` | bar auto-hide |
-| `Mod+Alt+C` | Clipboard |
 | `Mod+X` / `Mod+Alt+M` | Media |
 | `Mod+P` | Keys (every keybind) |
 | `Mod+W` / `Mod+Alt+W` | Wallpaper |
-| `Mod+L` / `Mod+Alt+L` | lock |
-| `Mod+Ctrl+Alt+L` | swaylock |
+| `Mod+L` | lock |
 | `Mod+H` | restart the shell |
 | `Mod+G` | Wellbeing (screen time) |
 
@@ -263,7 +277,7 @@ What stays niri-only: the Displays, Keyboard & mouse and Windows settings pages,
 | `Mod+Ctrl+Arrows` | move column left/right, window up/down |
 | `Mod+Ctrl+H/J/K/L` | move column / window |
 | `Mod+R` | float / tile the focused window |
-| `Mod+T` | maximize (fills the screen, keeps border and gaps; press again to restore) |
+| `Mod+T` | maximize (fills the screen, keeps border and gaps; press again to restore; in Desktop mode a floating window floats again after) |
 | `Mod+F` / `Mod+Shift+F` | fullscreen / maximize column |
 | `Mod+Ctrl+F` | expand column to available width |
 | `Mod+Ctrl+C` | center visible columns |
@@ -271,7 +285,7 @@ What stays niri-only: the Displays, Keyboard & mouse and Windows settings pages,
 | `Mod+Shift+-` / `Mod+Shift+=` | window height -/+ 10% |
 | `Mod+Shift+R` / `Mod+Ctrl+Shift+R` / `Mod+Ctrl+R` | preset widths back / preset heights / reset height |
 | `Mod+[` / `Mod+]` | consume or expel window left / right |
-| `Mod+,` / `Mod+.` | consume into column / expel from column |
+| `Mod+,` | consume the window into the column |
 | `Mod+Shift+W` | tabbed column |
 | `Mod+Shift+V` | switch focus floating ↔ tiling |
 | `Mod+Home` / `Mod+End` | first / last column (`+Ctrl` moves it) |
@@ -283,7 +297,7 @@ What stays niri-only: the Displays, Keyboard & mouse and Windows settings pages,
 | `Mod+1` to `Mod+0` | workspace 1 to 10 |
 | `Mod+Ctrl+1-0` / `Mod+Shift+1-0` | move column to workspace |
 | `Mod+Page Up/Down`, `Mod+U` | workspace up / down (`+Ctrl` moves the column, `Mod+Ctrl+I` up) |
-| `Mod+Scroll` | workspace up / down (`+Ctrl` moves the column), sideways scroll = columns |
+| `Mod+Scroll` | workspace up / down; sideways scroll = columns (`+Ctrl` moves the column) |
 | `Mod+O` | overview |
 | `Mod+Alt+Arrows`, `Mod+Shift+H/J/K/L` | focus monitor |
 | `Mod+Shift+Ctrl+Arrows` / `H/J/K/L` | move column to monitor |
@@ -297,7 +311,7 @@ What stays niri-only: the Displays, Keyboard & mouse and Windows settings pages,
 | `Shift+Print` | screenshot a region and open it in the editor |
 | `Ctrl+Print` / `Mod+Print` | screenshot the whole screen |
 | `Alt+Print` | whole screen, then the editor |
-| media / volume / mic / brightness keys | work as labelled (also on the lock screen) |
+| media / volume / mic / brightness keys | work as labelled (media, volume and mic also on the lock screen) |
 | `Mod+M`, `Mod+Shift+E`, `Ctrl+Alt+Delete` | quit niri |
 
 ## Commands
@@ -309,9 +323,9 @@ What stays niri-only: the Displays, Keyboard & mouse and Windows settings pages,
 | `monolith remove` | take Monolith off this computer (asks first; see [Uninstall](#uninstall)) |
 | `monolith installer`, `monolith uninstall` | the two above under their older names, which still work |
 | `monolith start` / `stop` / `restart` | run / stop / restart the shell |
-| `monolith msg toggle <page>` | open/close a page: `launcher`, `system` (control center), `settings`, `network`, `volume`, `music`, `clipboard`, `wallpaper`, `calendar`, `switcher`, `cheatsheet`, `gaming`, `tools`, `wellbeing`, `capture`, `emoji`, `autohide`, … |
+| `monolith msg toggle <menu>` | open/close a menu (what the keybinds call): `launcher`, `system` (control center), `settings`, `network`, `volume`, `music`, `clipboard`, `wallpaper`, `calendar`, `switcher`, `cheatsheet`, `tools`, `wellbeing`, `emoji`, `power`, `autohide` |
 | `monolith settings [section]` | open Settings (e.g. `monolith settings display`) |
-| `monolith search <text>` | open Search with text typed (`:smile`, `~/Documents`) |
+| `monolith search` | open the launcher |
 | `monolith lock` | lock the screen |
 | `monolith screenshot [--full] [--edit]` | the capture menu (`--full` alone: the whole screen at once; `--edit`: Enter opens the editor) |
 | `monolith capture-in <seconds> [screen]` | the capture menu after a countdown |
@@ -320,9 +334,14 @@ What stays niri-only: the Displays, Keyboard & mouse and Windows settings pages,
 | `monolith wallpaper [next]` | the next wallpaper (the playlist's, else a random picture) |
 | `monolith profile [name]` | switch to a saved profile (no name: list them) |
 | `monolith widgets [lock]` / `dock` | arrange the desktop's (or lock screen's) widgets / edit the dock |
-| `monolith appimages` / `welcome` / `zoom in\|out` | the AppImages window / the welcome tour / zoom |
+| `monolith appimages` / `welcome` | the AppImages window / the welcome tour |
+| `monolith zoom in\|out\|toggle\|off` | zoom in steps around the mouse |
+| `monolith brightness up\|down\|<0-100>` | screen brightness (a laptop's backlight, or monitors over DDC/CI) |
 | `monolith timer <minutes>` / `record [region]` | start a timer / start or stop recording |
 | `monolith set <setting> <json>` / `get <setting>` | change or read a setting, e.g. `monolith set bar.position '"bottom"'` |
+| `monolith hyprland on\|off` | use Monolith as Hyprland's shell (backs up `~/.config/hypr`) / put Hyprland's config back |
+| `monolith fastfetch` | fastfetch in Monolith's look, sized to the terminal |
+| `monolith sound-check` | on a system without systemd: check PipeWire as at login, and fix it if it's broken |
 | `monolith migrate` | move an older niri config (the classic shell's `monolithd`) over to this shell |
 
 Helper scripts in `bin/` (installed to `~/.local/bin`):
@@ -333,30 +352,34 @@ Helper scripts in `bin/` (installed to `~/.local/bin`):
 
 | Path | Contents |
 |---|---|
-| `install/` | the installer: `get.sh` (one-command), `install.sh`, `modules/`, `strings.json` |
+| `install/` | the installer: `get.sh` (one-command), `install.sh`, `uninstall.sh`, `modules/`, `strings.json` |
 | `install.sh` | runs `install/install.sh` from a clone |
+| `monolith/native/bar/` | **the shell**: the Rust program `monolith-bar` (`src/`, its `CHANGELOG.md`, the Wayland protocol files, its fonts). `cargo build --release` builds it |
 | `monolith/bin/monolith` | the command |
-| `monolith/shell/` | the shell: `core/` (services), `island/` (the bar), `hub/` (the pages; `hub/settings/` the Settings sections), `status/` (popups, dropdowns, quick access), `dock/`, `wall/` (wallpaper, widgets, picker, editor), `lock/`, `capture/` (capture menu, editor, pins), `ui/` (shared parts), `sounds/`, `themes/`, `scripts/` |
-| `monolith/SPEC.md` | the design and the feature list |
+| `monolith/shell/` | what the shell uses at run time: `scripts/` (helpers it runs), `themes/` (the colour themes), `core/styles.js` (the styles) and `core/emoji.js`, `sounds/`, `fonts/`, `assets/` |
+| `monolith/patches/` | the niri, xwayland-satellite and aquamarine patches for HDMI scaling and the niri extras (see its README) |
 | `monolith/dev/nested.sh` | runs the shell in a nested niri window, for trying changes |
+| `monolith/SPEC.md` | the original design notes (from before the Rust rewrite) |
 | `config/niri/` | the niri config |
 | `sddm/` | the SDDM login theme |
 | `config/monolith/settings.json` | default settings |
+| `config/icons/` | the bundled icon pack |
 | `bin/` | helper scripts |
 | `monolith/tools/` | generators: the interface sounds (`make_sounds.py`), the emoji list (`make_emoji.py`) |
-| `docs/media/` | the previews in this README |
+| `.github/workflows/native.yml` | builds `monolith-bar` for each release and attaches it |
 
-Installed files: the shell in `~/.local/share/monolith`; settings in `~/.config/monolith` (`next.json`); state in `~/.local/state/monolith`.
+Installed files: the program in `~/.local/bin/monolith-bar`; its scripts and data in `~/.local/share/monolith`; settings in `~/.config/monolith` (`next.json`); state and the log (`shell.log`) in `~/.local/state/monolith`.
 
 ## Updating the repo
 
 **Publishing a Monolith update** (shell or installer changes):
 
 1. edit the files under `monolith/` or `install/`
-2. bump the version in `monolith/version.txt`
-3. commit and push to `main` (and `next-shell`, which older installs still follow; each machine's branch is in `~/.local/share/monolith/install/source.env`)
+2. bump the version in `monolith/version.txt` and add its section to `monolith/native/bar/CHANGELOG.md`
+3. commit and push to `main` (each machine's repo and branch are in `~/.local/share/monolith/install/source.env`)
+4. publish a GitHub release tagged `v<version>`: the workflow builds `monolith-bar` and attaches it (with its checksum) a few minutes later. Without a release build for the version, every machine builds the shell from source when it updates
 
-Every machine checks every few hours. When GitHub has a newer commit, the bar says so and Settings → About shows it; **Update** runs `monolith install --update`, which refreshes the shell, installs any new dependencies, keeps your settings, niri config, login screen and wallpapers, and restarts the shell.
+Every machine checks for updates (every hour by default). When GitHub has a newer commit, the bar says so and Settings → General → Updates & about shows what the update brings; **Update** runs `monolith install --update`, which installs the new shell, any new dependencies, keeps your settings, niri config, login screen and wallpapers, and restarts the shell.
 
 If you install from a private fork, the update check goes through the GitHub CLI (`gh auth login` once per machine).
 
@@ -364,7 +387,8 @@ If you install from a private fork, the update check goes through the GitHub CLI
 
 ## Troubleshooting
 
-- **Nothing on screen:** run `monolith-bar` in a terminal to see what it says (`monolith stop` first if it's half running). Not installed: `monolith install --update`.
+- **Nothing on screen:** look at the end of `~/.local/state/monolith/shell.log`, or run `monolith-bar` in a terminal to see what it says (`monolith stop` first if it's half running). Not installed: `monolith install --update`.
+- **Found a bug:** report it at [github.com/apolloKapa/monolith/issues](https://github.com/apolloKapa/monolith/issues) with what you did and, if you can, that log.
 - **No weather:** set your city in Settings → General → You & weather (or use your connection's location there).
 - **A setting you can't find:** the search box at the top of Settings.
 - **Wrong monitor layout:** Settings → Displays, or run `monolith install` from inside niri, or edit `~/.config/niri/config/output.kdl`, then `niri validate`.
@@ -375,7 +399,7 @@ If you install from a private fork, the update check goes through the GitHub CLI
 
 Copyright (C) 2026 apolloKapa
 
-**The shell** (`monolith/`) is written from scratch and licensed under the [GNU GPL-3.0](monolith/LICENSE).
+**The shell** (`monolith/`, the Rust program and what it uses) is written from scratch and licensed under the [GNU GPL-3.0](monolith/LICENSE).
 
 Monolith's earlier versions were a fork of [Serpantinum](https://github.com/ilyamiro/serpantinum) by [@ilyamiro](https://github.com/ilyamiro) (GNU AGPL-3.0). That shell is gone; the installer and the rest of this repo grew out of that version and stay under the [GNU AGPL-3.0](LICENSE).
 
