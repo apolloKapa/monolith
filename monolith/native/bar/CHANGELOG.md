@@ -3,7 +3,7 @@
 What changed in each version of Monolith, newest first. The shell shows this in
 Settings → Updates & about.
 
-## 0.6.12
+## 7.0.0 (3 December 2026)
 
 ### The whole shell, rewritten in Rust
 - Monolith's shell was rewritten from scratch in Rust: the bar, the dock, every menu, Settings, the widgets, notifications, the lock screen and the rest are now one native program instead of Quickshell and QML. It starts faster, uses less memory and CPU, and moves at your screen's own refresh rate.
