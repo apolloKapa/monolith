@@ -170,39 +170,159 @@ pub const SLEEP: u8 = 31;
 pub const REBOOT: u8 = 32;
 pub const OFF: u8 = 33;
 
-/// out = a·(1−k)² + b·k(1−k) + c·k: the desktop as it was (`a`) blurring (`b`) and turning into the
-/// lock's backdrop (`c`). On a few threads: two screens of 1440p are 60 MB a frame
-pub fn mix3(dst: &mut [u8], a: &[u8], b: &[u8], c: &[u8], k: f32) {
-    let k = k.clamp(0.0, 1.0);
-    let wc = (k * 256.0).round() as u32;
-    let wb = (k * (1.0 - k) * 256.0).round() as u32;
-    let wa = 256 - wb - wc;
+/// what's behind the pieces: the desktop as it was (`a`) blurring (`b`) and turning into the lock's
+/// backdrop (`c`), out = a·(1−k)² + b·k(1−k) + c·k; or the backdrop alone
+pub enum Ground<'a> { Mix(&'a [u8], &'a [u8], &'a [u8], f32), Flat(&'a [u8]) }
+
+/// a piece on its way in or out: where its corner is now (px, parts of a pixel too), how big it
+/// is drawn (1 = as it is) and how solid
+pub struct Placed<'a> { pub pix: &'a Pixmap, pub x: f32, pub y: f32, pub z: f32, pub opacity: f32 }
+impl Placed<'_> {
+    /// resting: nothing to work out, its pixels as they are
+    fn plain(&self) -> bool { self.z == 1.0 && self.opacity >= 0.999 && self.x.fract() == 0.0 && self.y.fract() == 0.0 }
+    /// the box of the screen it touches
+    pub fn rect(&self) -> (i32, i32, i32, i32) {
+        let (w, h) = (self.pix.width() as f32 * self.z, self.pix.height() as f32 * self.z);
+        (self.x.floor() as i32 - 1, self.y.floor() as i32 - 1, w.ceil() as i32 + 3, h.ceil() as i32 + 3)
+    }
+}
+
+/// threads a frame is put together on (a frame at 240 a second has four milliseconds)
+fn hands() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| (std::thread::available_parallelism().map_or(2, |n| n.get()) / 2).clamp(1, 8))
+}
+
+#[inline(always)]
+fn px(b: &[u8]) -> u32 { u32::from_le_bytes([b[0], b[1], b[2], b[3]]) }
+/// every channel of a pixel times k/256
+#[inline(always)]
+fn scale(a: u32, k: u32) -> u32 { ((((a & 0x00ff_00ff) * k) >> 8) & 0x00ff_00ff) | ((((a >> 8) & 0x00ff_00ff) * k) & 0xff00_ff00) }
+/// between two pixels, f/256 of the way to the second
+#[inline(always)]
+fn lerp(a: u32, b: u32, f: u32) -> u32 {
+    let g = 256 - f;
+    ((((a & 0x00ff_00ff) * g + (b & 0x00ff_00ff) * f) >> 8) & 0x00ff_00ff) | ((((a >> 8) & 0x00ff_00ff) * g + ((b >> 8) & 0x00ff_00ff) * f) & 0xff00_ff00)
+}
+/// every channel of a pixel times k/255, to the nearest
+#[inline(always)]
+fn part(a: u32, k: u32) -> u32 {
+    let rb = (a & 0x00ff_00ff) * k + 0x0080_0080;
+    let ag = ((a >> 8) & 0x00ff_00ff) * k + 0x0080_0080;
+    (((rb + ((rb >> 8) & 0x00ff_00ff)) >> 8) & 0x00ff_00ff) | ((ag + ((ag >> 8) & 0x00ff_00ff)) & 0xff00_ff00)
+}
+/// a pixel over another (both premultiplied)
+#[inline(always)]
+fn over(d: u32, p: u32) -> u32 { let a = p >> 24; if a == 255 { p } else { p + part(d, 255 - a) } }
+
+/// rows y0..y1 of the frame (`band`): a layer over them at (x, y), as it is
+fn blit_rows(band: &mut [u8], dw: usize, y0: usize, y1: usize, src: &Pixmap, x: i32, y: i32) {
+    let (sw, sh) = (src.width() as i32, src.height() as i32);
+    let (x0, x1) = (x.max(0), (x + sw).min(dw as i32));
+    let (r0, r1) = (y.max(y0 as i32), (y + sh).min(y1 as i32));
+    if x0 >= x1 || r0 >= r1 { return; }
+    let sd = src.data();
+    for yy in r0..r1 {
+        let srow = &sd[((yy - y) * sw + (x0 - x)) as usize * 4..((yy - y) * sw + (x1 - x)) as usize * 4];
+        let at = (yy as usize - y0) * dw;
+        let drow = &mut band[(at + x0 as usize) * 4..(at + x1 as usize) * 4];
+        for (d, s) in drow.chunks_exact_mut(4).zip(srow.chunks_exact(4)) {
+            let p = px(s);
+            if p >> 24 == 255 { d.copy_from_slice(s); } else if p >> 24 > 0 { d.copy_from_slice(&over(px(d), p).to_le_bytes()); }
+        }
+    }
+}
+
+/// rows y0..y1 of the frame: a piece over them, moved by parts of a pixel, sized and see-through.
+/// Each of its pixels is read between the four nearest of the layer (first between two rows of it,
+/// once a row; then between two neighbours)
+fn place_rows(band: &mut [u8], dw: usize, y0: usize, y1: usize, pc: &Placed) {
+    if pc.opacity <= 0.004 || pc.z <= 0.01 { return; }
+    if pc.plain() { return blit_rows(band, dw, y0, y1, pc.pix, pc.x as i32, pc.y as i32); }
+    let (sw, sh) = (pc.pix.width() as i64, pc.pix.height() as i64);
+    let sd = pc.pix.data();
+    let one = 65536i64;
+    let step = (one as f64 / pc.z as f64).round() as i64;
+    // (a screen pixel's middle, in the layer's own pixels: 16.16)
+    let u_at = |dx: i64| (((dx as f64 + 0.5 - pc.x as f64) / pc.z as f64 - 0.5) * one as f64).round() as i64;
+    let v_at = |dy: i64| (((dy as f64 + 0.5 - pc.y as f64) / pc.z as f64 - 0.5) * one as f64).round() as i64;
+    let (mut x0, mut x1) = (((pc.x - 0.5 - 0.5 * pc.z).floor() as i64).max(0), ((pc.x + sw as f32 * pc.z).ceil() as i64 + 1).min(dw as i64));
+    while x0 < x1 && u_at(x0) < -one { x0 += 1; }
+    let u0 = u_at(x0);
+    while x0 < x1 && u0 + (x1 - 1 - x0) * step >= sw * one { x1 -= 1; }
+    if x0 >= x1 { return; }
+    let (r0, r1) = (((pc.y - 0.5 - 0.5 * pc.z).floor() as i64).max(y0 as i64), ((pc.y + sh as f32 * pc.z).ceil() as i64 + 1).min(y1 as i64));
+    let op = (pc.opacity.clamp(0.0, 1.0) * 256.0).round() as u32;
+    // (the row between two of the layer's, with a clear pixel at each end)
+    let mut row = vec![0u32; sw as usize + 2];
+    for dy in r0..r1 {
+        let v = v_at(dy);
+        let (yi, fy) = (v >> 16, ((v >> 8) & 0xff) as u32);
+        if yi < -1 || yi >= sh { continue; }
+        let line = |y: i64| (y >= 0 && y < sh).then(|| &sd[(y * sw) as usize * 4..((y + 1) * sw) as usize * 4]);
+        match (line(yi), line(yi + 1)) {
+            (Some(a), Some(b)) if fy > 0 => for ((o, a), b) in row[1..=sw as usize].iter_mut().zip(a.chunks_exact(4)).zip(b.chunks_exact(4)) { *o = lerp(px(a), px(b), fy); },
+            (Some(a), _) if fy == 0 => for (o, a) in row[1..=sw as usize].iter_mut().zip(a.chunks_exact(4)) { *o = px(a); },
+            (Some(a), None) => for (o, a) in row[1..=sw as usize].iter_mut().zip(a.chunks_exact(4)) { *o = scale(px(a), 256 - fy); },
+            (None, Some(b)) => for (o, b) in row[1..=sw as usize].iter_mut().zip(b.chunks_exact(4)) { *o = scale(px(b), fy); },
+            _ => continue,
+        }
+        let at = (dy as usize - y0) * dw;
+        let drow = &mut band[(at + x0 as usize) * 4..(at + x1 as usize) * 4];
+        let mut u = u0;
+        for d in drow.chunks_exact_mut(4) {
+            let (xi, fx) = (((u >> 16) + 1) as usize, ((u >> 8) & 0xff) as u32);
+            u += step;
+            let (a, b) = (row[xi], row[xi + 1]);
+            if (a | b) >> 24 == 0 { continue; }
+            let p = scale(if fx == 0 { a } else { lerp(a, b, fx) }, op);
+            if p >> 24 == 0 { continue; }
+            d.copy_from_slice(&over(px(d), p).to_le_bytes());
+        }
+    }
+}
+
+/// A whole frame of the lock screen on its way in or out: what's behind, the pieces over it, all
+/// of it darkened for the goodbye (`dim`, of 256). In bands, each on a thread of its own: a screen
+/// of 1440p is 15 MB a frame, and a frame has four milliseconds
+pub fn compose(dst: &mut [u8], dw: usize, dh: usize, ground: &Ground, pieces: &[Placed], dim: Option<u32>) {
+    if dw == 0 || dh == 0 || dst.len() != dw * dh * 4 { return; }
     let n = dst.len();
-    if a.len() != n || b.len() != n || c.len() != n { dst.copy_from_slice(&c[..n.min(c.len())]); return; }
-    let part = (n / 4 / 4).max(1) * 4;
+    let ground = match ground {
+        Ground::Mix(a, b, c, _) if a.len() != n || b.len() != n || c.len() != n => &Ground::Flat(c),
+        g => g,
+    };
+    if let Ground::Flat(c) = ground { if c.len() != n { return; } }
+    let rows = dh.div_ceil(hands().min(dh));
+    let job = |band: &mut [u8], y0: usize| {
+        let (y1, from) = (y0 + band.len() / (dw * 4), y0 * dw * 4);
+        match ground {
+            Ground::Flat(c) => band.copy_from_slice(&c[from..from + band.len()]),
+            Ground::Mix(a, b, c, k) => {
+                let k = k.clamp(0.0, 1.0);
+                let wc = (k * 256.0).round() as u32;
+                let wb = (k * (1.0 - k) * 256.0).round() as u32;
+                let wa = 256 - wb - wc;
+                let (a, b, c) = (&a[from..from + band.len()], &b[from..from + band.len()], &c[from..from + band.len()]);
+                for i in 0..band.len() { band[i] = ((a[i] as u32 * wa + b[i] as u32 * wb + c[i] as u32 * wc) >> 8) as u8; }
+            }
+        }
+        for pc in pieces { place_rows(band, dw, y0, y1, pc); }
+        if let Some(k) = dim { for d in band.chunks_exact_mut(4) { d.copy_from_slice(&scale(px(d), k).to_le_bytes()); } }
+    };
     std::thread::scope(|sc| {
-        for (((d, a), b), c) in dst.chunks_mut(part).zip(a.chunks(part)).zip(b.chunks(part)).zip(c.chunks(part)) {
-            sc.spawn(move || { for i in 0..d.len() { d[i] = ((a[i] as u32 * wa + b[i] as u32 * wb + c[i] as u32 * wc) >> 8) as u8; } });
+        let job = &job;
+        let mut bands = dst.chunks_mut(rows * dw * 4).enumerate().peekable();
+        while let Some((i, band)) = bands.next() {
+            // (the last band here, not on a thread more)
+            if bands.peek().is_none() { job(band, i * rows); } else { sc.spawn(move || job(band, i * rows)); }
         }
     });
 }
 
 /// a layer over the picture at (x, y), as it is (both premultiplied, the buffer's order)
 pub fn blit(dst: &mut [u8], dw: usize, dh: usize, src: &Pixmap, x: i32, y: i32) {
-    let (sw, sh) = (src.width() as i32, src.height() as i32);
-    let (x0, x1) = (x.max(0), (x + sw).min(dw as i32));
-    let (y0, y1) = (y.max(0), (y + sh).min(dh as i32));
-    if x0 >= x1 || y0 >= y1 { return; }
-    let sd = src.data();
-    for yy in y0..y1 {
-        let srow = &sd[((yy - y) * sw + (x0 - x)) as usize * 4..((yy - y) * sw + (x1 - x)) as usize * 4];
-        let drow = &mut dst[(yy as usize * dw + x0 as usize) * 4..(yy as usize * dw + x1 as usize) * 4];
-        for (d, s) in drow.chunks_exact_mut(4).zip(srow.chunks_exact(4)) {
-            let a = s[3] as u32;
-            if a == 255 { d.copy_from_slice(s); }
-            else if a > 0 { let k = 255 - a; for c in 0..3 { d[c] = (s[c] as u32 + (d[c] as u32 * k + 127) / 255).min(255) as u8; } d[3] = 255; }
-        }
-    }
+    if dst.len() == dw * dh * 4 { blit_rows(dst, dw, 0, dh, src, x, y); }
 }
 
 /// a box of `src` (the backdrop) back into the picture
@@ -441,5 +561,65 @@ mod pam_tests {
         let (Ok(u), Ok(p)) = (std::env::var("MONOLITH_PAM_USER"), std::env::var("MONOLITH_PAM_PASSWORD")) else { return };
         assert!(super::check(&u, &p), "the right password");
         assert!(!super::check(&u, &format!("{p}x")), "a wrong one");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn layer(w: u32, h: u32, seed: u32) -> Pixmap {
+        let mut p = Pixmap::new(w, h).unwrap();
+        let mut x = seed;
+        for px in p.data_mut().chunks_exact_mut(4) {
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            let a = (x >> 24) as u8;
+            // (premultiplied: no channel above its alpha)
+            px.copy_from_slice(&[((x >> 16) as u8).min(a), ((x >> 8) as u8).min(a), (x as u8).min(a), a]);
+        }
+        p
+    }
+
+    /// a piece at rest is put down exactly as the plain copy does, whatever the bands
+    #[test]
+    fn resting_is_a_plain_copy() {
+        let (w, h) = (97usize, 61usize);
+        let back: Vec<u8> = (0..w * h * 4).map(|i| if i % 4 == 3 { 255 } else { (i * 7 % 251) as u8 }).collect();
+        let l = layer(40, 30, 7);
+        let mut a = vec![0u8; back.len()];
+        compose(&mut a, w, h, &Ground::Flat(&back), &[Placed { pix: &l, x: 20.0, y: -4.0, z: 1.0, opacity: 1.0 }], None);
+        let mut b = back.clone();
+        blit(&mut b, w, h, &l, 20, -4);
+        assert_eq!(a, b);
+    }
+
+    /// anywhere, any size, half off the screen or wholly: nothing read or written outside, and a
+    /// solid backdrop stays solid
+    #[test]
+    fn pieces_anywhere_stay_inside() {
+        let (w, h) = (83usize, 59usize);
+        let back = vec![255u8; w * h * 4];
+        let mut x = 12345u32;
+        let mut next = |n: u32| { x = x.wrapping_mul(1664525).wrapping_add(1013904223); (x >> 8) % n };
+        for i in 0..4000 {
+            let l = layer(1 + next(120), 1 + next(90), i);
+            let pc = Placed { pix: &l, x: next(3000) as f32 / 10.0 - 150.0, y: next(2400) as f32 / 10.0 - 120.0, z: 0.4 + next(900) as f32 / 1000.0, opacity: next(101) as f32 / 100.0 };
+            let mut out = vec![0u8; back.len()];
+            compose(&mut out, w, h, &Ground::Flat(&back), &[pc], None);
+            assert!(out.chunks_exact(4).all(|p| p[3] == 255), "a hole at try {i}");
+        }
+    }
+
+    /// nearly at rest is nearly the plain copy: no jump as a piece lands
+    #[test]
+    fn landing_has_no_jump() {
+        let (w, h) = (120usize, 80usize);
+        let back = vec![255u8; w * h * 4];
+        let l = layer(60, 40, 3);
+        let (mut a, mut b) = (vec![0u8; back.len()], vec![0u8; back.len()]);
+        compose(&mut a, w, h, &Ground::Flat(&back), &[Placed { pix: &l, x: 30.0, y: 20.0, z: 1.0, opacity: 1.0 }], None);
+        compose(&mut b, w, h, &Ground::Flat(&back), &[Placed { pix: &l, x: 30.0, y: 20.004, z: 0.99999, opacity: 0.9996 }], None);
+        let worst = a.iter().zip(&b).map(|(x, y)| (*x as i32 - *y as i32).abs()).max().unwrap();
+        assert!(worst <= 3, "off by {worst}");
     }
 }

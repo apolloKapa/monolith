@@ -10,6 +10,7 @@ Settings → Updates & about.
 - Fixed: Sleep on the "You" widget did nothing (it shared its id with the lyrics picker).
 - The lock screen animates again: your desktop blurs into it, the island drops in, the widgets rise one after another and the password box comes up last; unlocking plays it backwards. A wrong password shakes the box.
 - Lock screen widgets are smooth: each is drawn on its own layer with the screen's frames (a clock's hand sweeps instead of jumping once a second), and only what changed is sent to the compositor.
+- The lock screen's way in and out, the shake and the dots you type are drawn at the screen's own rate (240 a second on a 240 Hz screen): each frame is put together on several threads in about a millisecond instead of five to eight.
 - The lock screen's sleep, restart and power-off buttons work: hold one for a second.
 - The Fingerprint widget is back (Normal, Dot, Cyberpunk) for the lock screen: with a finger enrolled in fprintd, the right finger unlocks.
 - Fixed: Sleep, Restart and Shut down did nothing on systemd distros (they used a command only elogind has). They now ask logind directly and fall back to the system's own commands.

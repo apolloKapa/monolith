@@ -24,7 +24,7 @@ use crate::{draw, faces, goodbye, lock, prof, settings, sounds, stats, wall, wid
 type Rect = (i32, i32, i32, i32);
 
 /// a piece of the lock screen: its picture and where it rests (px)
-pub struct Layer { pix: Pixmap, x: i32, y: i32, key: String }
+pub struct Layer { pix: Pixmap, x: i32, y: i32, key: String, painted: Instant }
 impl Layer { fn rect(&self) -> Rect { (self.x, self.y, self.pix.width() as i32, self.pix.height() as i32) } }
 
 fn meet(a: Rect, b: Rect) -> bool { a.0 < b.0 + b.2 && b.0 < a.0 + a.2 && a.1 < b.1 + b.3 && b.1 < a.1 + a.3 }
@@ -50,10 +50,12 @@ pub struct LockSurf {
     frame_asked: bool,
     drawn_at: Instant,
     wait: bool,
+    /// where the pieces were in the frame before, when nothing but them has changed since
+    last: Option<Vec<Rect>>,
 }
 impl LockSurf {
     pub fn new(output: wl_output::WlOutput, surface: SessionLockSurface, scale: i32, shot: Option<goodbye::Shot>, back: Option<Pixmap>) -> LockSurf {
-        LockSurf { output, surface, size: (0, 0), scale, pool: None, back, shot, frame: Vec::new(), composed: false, isl: None, faces: Vec::new(), faces_stamp: String::new(), who: None, hits: Vec::new(), frame_asked: false, drawn_at: Instant::now(), wait: false }
+        LockSurf { output, surface, size: (0, 0), scale, pool: None, back, shot, frame: Vec::new(), composed: false, isl: None, faces: Vec::new(), faces_stamp: String::new(), who: None, hits: Vec::new(), frame_asked: false, drawn_at: Instant::now(), wait: false, last: None }
     }
     /// its size changed: everything made again
     pub fn resized(&mut self, size: (u32, u32)) {
@@ -256,10 +258,12 @@ impl App {
         let bye = l.bye.as_ref().map(|b| (b.action, b.began.elapsed().as_secs_f32() * 1000.0, b.closing.map(|c| c.elapsed().as_secs_f32() * 1000.0)));
         let Some(ls) = l.surfaces.get_mut(i) else { return };
         if ls.size.0 == 0 { return; }
-        // (a clock's hand sweeps 60 times a second at most, whatever the screen's rate)
+        // (dots gliding in, a button filling, the box shaking: with every frame the screen has)
+        let brisk = crate::typed::moving() || l.hold.is_some() || shake_dx != 0.0;
         // (its own frames are already coming: what changed shows with the next one)
-        if ls.frame_asked && !self.in_frame && (moving || l.hold.is_some()) { return; }
-        if !moving && ls.composed && self.in_frame && ls.drawn_at.elapsed() < Duration::from_micros(15_500) {
+        if ls.frame_asked && !self.in_frame && (moving || brisk) { return; }
+        // (with only a clock's hand sweeping, 60 frames a second, whatever the screen's rate)
+        if !moving && !brisk && ls.composed && self.in_frame && ls.drawn_at.elapsed() < Duration::from_micros(15_500) {
             if !ls.wait {
                 ls.wait = true;
                 let left = Duration::from_micros(16_200).saturating_sub(ls.drawn_at.elapsed());
@@ -306,7 +310,7 @@ impl App {
             if let Some(mut pix) = Pixmap::new(((iw * s).ceil() as u32).max(1), ((ih * s).ceil() as u32).max(1)) {
                 lock::island(&mut self.painter, &mut pix.as_mut(), iw, s, weather);
                 if let Some(old) = &ls.isl { dirty.push(old.rect()); }
-                let layer = Layer { pix, x: (((lw - iw) / 2.0) * s).round() as i32, y: 0, key: ikey };
+                let layer = Layer { pix, x: (((lw - iw) / 2.0) * s).round() as i32, y: 0, key: ikey, painted: Instant::now() };
                 dirty.push(layer.rect());
                 ls.isl = Some(layer);
             }
@@ -341,7 +345,8 @@ impl App {
                 "fingerprint" => format!("{}|{}", fp.st, fp.there),
                 _ => format!("{}:{}|{:?}", hms.0, hms.1, weather.map(|w| (w.temp.round() as i32, w.code))),
             };
-            if ls.faces.get(j).is_some_and(|f| f.key == key) && !sweeps && !scans { continue; }
+            // (a hand that sweeps is drawn again 60 times a second, however often the screen is)
+            if ls.faces.get(j).is_some_and(|f| f.key == key && (!(sweeps || scans) || f.painted.elapsed() < Duration::from_millis(15))) { continue; }
             let (pw, ph) = ((fit.w as i32 * sc) as u32, (fit.h as i32 * sc) as u32);
             let (lpw, lph) = ((bw as i32 * sc) as u32, (bh as i32 * sc) as u32);
             let old = if j < ls.faces.len() { Some(std::mem::replace(&mut ls.faces[j].pix, Pixmap::new(1, 1).unwrap())) } else { None };
@@ -356,7 +361,7 @@ impl App {
                     pix.draw_pixmap((lpw as i32 - pw as i32) / 2, (lph as i32 - ph as i32) / 2, face.as_ref(), &PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, Transform::from_rotate_at(rot, lpw as f32 / 2.0, lph as f32 / 2.0), None);
                 }
             } else { widgets::paint(&mut self.painter, pix.data_mut(), pw.max(1), ph.max(1), s, &fit, &ctx); }
-            let layer = Layer { pix, x: (x * s).round() as i32, y: (y * s).round() as i32, key };
+            let layer = Layer { pix, x: (x * s).round() as i32, y: (y * s).round() as i32, key, painted: Instant::now() };
             dirty.push(layer.rect());
             if j < ls.faces.len() { ls.faces[j] = layer; } else { ls.faces.push(layer); }
         }
@@ -384,7 +389,7 @@ impl App {
                     ls.hits = lock::who(&mut self.painter, &mut pix.as_mut(), s, &v).into_iter().map(|(x, y, w, h, id)| (x + wat.0, y + wat.1, w, h, id)).collect();
                 } else { lock::note(&mut self.painter, &mut pix.as_mut(), s, typed, &message); }
                 if let Some(old) = &ls.who { dirty.push(old.rect()); }
-                let layer = Layer { pix, x: wx, y: wy, key: wkey };
+                let layer = Layer { pix, x: wx, y: wy, key: wkey, painted: Instant::now() };
                 dirty.push(layer.rect());
                 ls.who = Some(layer);
             }
@@ -408,39 +413,44 @@ impl App {
         if full {
             // (the desktop as it was, blurring and turning into the lock's own backdrop)
             let bg_k = piece(e, 0.0, 0.55);
-            match &ls.shot {
-                Some(sh) if bg_k < 1.0 && sh.sharp.width() == w && sh.sharp.height() == h => lock::mix3(canvas, sh.sharp.data(), sh.soft.data(), back.data(), bg_k),
-                _ => canvas.copy_from_slice(back.data()),
+            let ground = match &ls.shot {
+                Some(sh) if bg_k < 1.0 && sh.sharp.width() == w && sh.sharp.height() == h => lock::Ground::Mix(sh.sharp.data(), sh.soft.data(), back.data(), bg_k),
+                _ => lock::Ground::Flat(back.data()),
+            };
+            // (each piece over its own stretch of the way in: the island drops, the widgets rise
+            // one after another, the password box comes up last)
+            fn rise<'a>(l: &'a Layer, e: f32, k: f32, dy: f32) -> lock::Placed<'a> {
+                if e >= 1.0 || k >= 0.9995 { return lock::Placed { pix: &l.pix, x: l.x as f32, y: l.y as f32, z: 1.0, opacity: 1.0 }; }
+                let z = 0.94 + 0.06 * k;
+                let (cx, cy) = (l.x as f32 + l.pix.width() as f32 / 2.0, l.y as f32 + l.pix.height() as f32 / 2.0);
+                lock::Placed { pix: &l.pix, x: z * l.x as f32 + cx * (1.0 - z), y: z * (l.y as f32 + (1.0 - k) * dy) + cy * (1.0 - z), z, opacity: k }
             }
-            let pop = 0.94;
-            if e >= 1.0 {
-                if let Some(il) = &ls.isl { lock::blit(canvas, wu, hu, &il.pix, il.x, il.y); }
-                for f in &ls.faces { lock::blit(canvas, wu, hu, &f.pix, f.x, f.y); }
-                if let Some(wl) = &ls.who { lock::blit(canvas, wu, hu, &wl.pix, wl.x, wl.y); }
-            } else if let Some(mut pm) = tiny_skia::PixmapMut::from_bytes(canvas, w, h) {
-                // (each piece over its own stretch of the way in: the island drops, the widgets
-                // rise one after another, the password box comes up last)
-                let rise = |pm: &mut tiny_skia::PixmapMut, l: &Layer, k: f32, dy: f32| {
-                    if k <= 0.001 { return; }
-                    let z = pop + (1.0 - pop) * k;
-                    let (cx, cy) = (l.x as f32 + l.pix.width() as f32 / 2.0, l.y as f32 + l.pix.height() as f32 / 2.0);
-                    let t = Transform::from_translate(l.x as f32, l.y as f32 + (1.0 - k) * dy * s).post_scale(z, z).post_translate(cx * (1.0 - z), cy * (1.0 - z));
-                    pm.draw_pixmap(0, 0, l.pix.as_ref(), &PixmapPaint { opacity: k, quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, t, None);
-                };
-                if let Some(il) = &ls.isl { let k = piece(e, 0.12, 0.62); pm.draw_pixmap(il.x, il.y - ((51.0 + 12.0) * (1.0 - k) * s).round() as i32, il.pix.as_ref(), &PixmapPaint::default(), Transform::identity(), None); }
-                for (j, f) in ls.faces.iter().enumerate() { let n = j.min(4) as f32; rise(&mut pm, f, piece(e, 0.22 + n * 0.06, 0.78 + n * 0.04), 26.0); }
-                if let Some(wl) = &ls.who { rise(&mut pm, wl, piece(e, 0.42, 1.0), 30.0); }
+            let mut pieces: Vec<lock::Placed> = Vec::with_capacity(ls.faces.len() + 2);
+            if let Some(il) = &ls.isl {
+                let k = if e >= 1.0 { 1.0 } else { piece(e, 0.12, 0.62) };
+                let up = if k >= 0.9995 { 0.0 } else { (51.0 + 12.0) * (1.0 - k) * s };
+                pieces.push(lock::Placed { pix: &il.pix, x: il.x as f32, y: il.y as f32 - up, z: 1.0, opacity: 1.0 });
             }
+            for (j, f) in ls.faces.iter().enumerate() { let n = j.min(4) as f32; pieces.push(rise(f, e, piece(e, 0.22 + n * 0.06, 0.78 + n * 0.04), 26.0 * s)); }
+            if let Some(wl) = &ls.who { pieces.push(rise(wl, e, piece(e, 0.42, 1.0), 30.0 * s)); }
+            let dim = bye.as_ref().map(|(_, ms_in, closing)| 256 - (0.72 * goodbye::At::new(*ms_in, *closing, draw::anim_speed()).bg.clamp(0.0, 1.0) * 256.0) as u32);
+            lock::compose(canvas, wu, hu, &ground, &pieces, dim);
+            // (only the pieces have moved since the frame before: only where they were and are is new)
+            let rects: Vec<Rect> = pieces.iter().map(|p| p.rect()).collect();
+            let still_ground = matches!(ground, lock::Ground::Flat(_)) && bye.is_none();
+            drop(pieces);
             // (all in and staying: kept, so only what changes is drawn from here on)
             if !moving { ls.frame.clear(); ls.frame.extend_from_slice(canvas); ls.composed = true; } else { ls.composed = false; }
             if let Some((action, ms_in, closing)) = bye {
                 let at = goodbye::At::new(ms_in, closing, draw::anim_speed());
-                let dim = 256 - (0.72 * at.bg.clamp(0.0, 1.0) * 256.0) as u32;
-                for b in canvas.chunks_exact_mut(4) { for c in 0..3 { b[c] = ((b[c] as u32 * dim) >> 8) as u8; } }
                 let square = { let lk = draw::look(); lk.square || lk.chamfer };
                 goodbye::paint(&mut self.painter, canvas, w, h, s, action, &at, square);
             }
-            sf.damage_buffer(0, 0, w as i32, h as i32);
+            match ls.last.take().filter(|_| still_ground) {
+                Some(was) => for r in was.iter().chain(rects.iter()) { sf.damage_buffer(r.0, r.1, r.2, r.3); },
+                None => sf.damage_buffer(0, 0, w as i32, h as i32),
+            }
+            ls.last = still_ground.then_some(rects);
         } else {
             // (what changed, and every piece touching it: back to the backdrop there, drawn again)
             let mut layers: Vec<(&Layer, bool)> = ls.isl.iter().chain(ls.faces.iter()).chain(ls.who.iter()).map(|l| (l, false)).collect();
@@ -454,6 +464,7 @@ impl App {
             for r in &dirty { lock::restore(&mut ls.frame, back.data(), wu, hu, *r); }
             for (l, on) in &layers { if *on { lock::blit(&mut ls.frame, wu, hu, &l.pix, l.x, l.y); } }
             canvas.copy_from_slice(&ls.frame);
+            ls.last = None;
             for r in &dirty { sf.damage_buffer(r.0 - 1, r.1 - 1, r.2 + 2, r.3 + 2); }
         }
         sf.set_buffer_scale(sc);
