@@ -83,7 +83,7 @@ pub fn menu_rules() {
         let _ = ask("eval hl.layer_rule({ name = \"monolith-morph\", match = { namespace = \"^monolith-native-morph$\" }, no_anim = true })");
         // (the bar too: it comes and goes its own way, and Hyprland gliding its surface from the top
         // to the bottom when Desktop mode is switched showed a second taskbar on its way down, its shadow after it)
-        let _ = ask("eval hl.layer_rule({ name = \"monolith-bar\", match = { namespace = \"^monolith-native-taskbar(-shadow)?$\" }, no_anim = true })");
+        let _ = ask("eval hl.layer_rule({ name = \"monolith-bar\", match = { namespace = \"^monolith-native-(taskbar|mini)(-shadow)?$\" }, no_anim = true })");
     });
 }
 

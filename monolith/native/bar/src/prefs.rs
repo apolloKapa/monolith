@@ -663,7 +663,7 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
         let v = load();
         let n = v["bar"]["minis"].as_array().map_or(0, |a| a.len());
         let mut out = vec![intern_row(Row { page: "MiniBars", key: "bar.minis", def: Lit::Null, icon: "view_agenda", title: "Mini bars", desc: "Little bars of their own, each with the modules you put in it, in a corner, the middle of an edge or down a side. Modules stay in the bar too (take one out in Layout & modules if you want it only here). Hold a mini bar to move it on the screen",
-            ctl: Ctl::Buttons(&[Btn { label: "Add a mini bar", icon: "add", act: "mini.add", primary: true, danger: false }]), show: Show::Always })];
+            ctl: Ctl::Buttons(&[Btn { label: "Move them", icon: "open_with", act: "mini.move", primary: false, danger: false }, Btn { label: "Add a mini bar", icon: "add", act: "mini.add", primary: true, danger: false }]), show: Show::Always })];
         const PLACES: &[(Lit, &str)] = &[(Lit::S("top-left"), "Top left corner"), (Lit::S("top"), "Top, in the middle"), (Lit::S("top-right"), "Top right corner"), (Lit::S("left"), "Left side"), (Lit::S("right"), "Right side"), (Lit::S("bottom-left"), "Bottom left corner"), (Lit::S("bottom"), "Bottom, in the middle"), (Lit::S("bottom-right"), "Bottom right corner")];
         const SHOWS: &[(Lit, &str)] = &[(Lit::S("bar"), "Like the bar"), (Lit::S("always"), "Always"), (Lit::S("dodge"), "Dodge windows"), (Lit::S("edge"), "Only when you touch the edge")];
         for i in 0..n {

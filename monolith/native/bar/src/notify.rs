@@ -21,6 +21,22 @@ pub const IN_MS: f32 = 420.0;
 pub const LEAVE_MS: f32 = 240.0;
 /// room over the cards for one dropping in from above (the surface starts that far up)
 pub const HEAD: f32 = 40.0;
+/// how far the cards stand in from the screen's side they're at
+pub const EDGE: u32 = 12;
+
+thread_local! {
+    /// the side of the screen the popups are at: 1 the right, -1 the left, 0 the middle. A card
+    /// dismissed slides off that way; it always went right, so anywhere but at the right it slid
+    /// into the edge of the popups' own surface and was cut off there in the middle of the screen
+    static SIDE: std::cell::Cell<i8> = const { std::cell::Cell::new(1) };
+}
+pub fn set_side(s: i8) { SIDE.with(|c| c.set(s.signum())); }
+pub fn side() -> i8 { SIDE.with(|c| c.get()) }
+/// the popups' surface: the cards and, at a side, the strip between them and the screen's edge
+/// (a card sliding off goes out over it, off the screen itself)
+pub fn width() -> u32 { W + if side() != 0 { EDGE } else { 0 } }
+/// where the cards start in that surface
+pub fn x0() -> f32 { if side() < 0 { EDGE as f32 } else { 0.0 } }
 
 // ── the popups' motion, as the shell's Popups.qml: a card drops in from above with a little
 // overshoot and fades in, a dismissed one slides off towards the screen's edge and fades, and the
@@ -51,11 +67,13 @@ pub fn hold(id: u32, on: bool) { MOTION.with(|m| { if let Some(x) = m.borrow_mut
 /// no popups left: nothing kept
 pub fn reset() { MOTION.with(|m| { let mut m = m.borrow_mut(); m.0.clear(); m.1 = None; }); MOVING.with(|c| c.set(false)); }
 /// where each card ends up (logical: x, y, w, h), the ones sliding off left out: what takes the pointer
-pub fn rests(notes: &[Note], hs: &[f32]) -> Vec<(i32, i32, i32, i32)> {
+/// (`pressed`: the card under a held button keeps the pointer while it's carried; given up as
+/// soon as its copy took over, the pointer went to whatever was under the popups mid-swipe)
+pub fn rests(notes: &[Note], hs: &[f32], pressed: Option<u32>) -> Vec<(i32, i32, i32, i32)> {
     let mut out = Vec::new();
     let mut y = 0.0;
     for (n, ch) in notes.iter().zip(hs) {
-        if !leaving(n.id) && !MOTION.with(|m| m.borrow().0.get(&n.id).is_some_and(|x| x.held)) { out.push((0, (HEAD + y).floor() as i32, W as i32, ch.ceil() as i32)); }
+        if !leaving(n.id) && (pressed == Some(n.id) || !MOTION.with(|m| m.borrow().0.get(&n.id).is_some_and(|x| x.held))) { out.push((x0() as i32, (HEAD + y).floor() as i32, W as i32, ch.ceil() as i32)); }
         y += ch + GAP;
     }
     out
@@ -352,9 +370,11 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, notes: 
             // leaving: off towards the screen's edge (the right), fading
             let away = e.gone.map_or(0.0, |g| if out_ms > 0.0 { (g.elapsed().as_secs_f32() * 1000.0 / out_ms).clamp(0.0, 1.0) } else { 1.0 });
             let away = away * away * away;
-            let dx = away * W as f32 * 0.5;
+            // (off the side they're at; in the middle of the screen: up a little, and gone)
+            let side = side() as f32;
+            let dx = x0() + away * W as f32 * 0.5 * side;
             let a = (drop * 1.6).clamp(0.0, 1.0) * (1.0 - away);
-            let (cy, cw, chh) = (HEAD + e.y + dy, W as f32, *ch);
+            let (cy, cw, chh) = (HEAD + e.y + dy - if side == 0.0 { away * 22.0 } else { 0.0 }, W as f32, *ch);
             if std::env::var_os("MONOLITH_NOTE_DEBUG").is_some() { eprintln!("note {} y {:.1} (to {:.1}) dy {:.1} dx {:.1} a {:.2} drop {:.2} away {:.2}", n.id, e.y, y, dy, dx, a, drop, away); }
             // (drawn on its own, then laid on at its place, as faint as it is)
             let (lw, lh) = ((cw * s).ceil() as u32, (chh * s).ceil() as u32 + 2);
@@ -382,7 +402,7 @@ pub fn blur_rects(hs: &[f32]) -> Vec<(i32, i32, i32, i32)> {
     let mut out = Vec::new();
     let mut y = 0.0f32;
     for h in hs {
-        for (x, ry, w, rh) in crate::hub::blur_rects(W as i32, *h as i32, 16) { out.push((x, ry + y as i32, w, rh)); }
+        for (x, ry, w, rh) in crate::hub::blur_rects(W as i32, *h as i32, 16) { out.push((x + x0() as i32, ry + y as i32, w, rh)); }
         y += h + GAP;
     }
     out

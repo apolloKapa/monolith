@@ -868,6 +868,43 @@ pub fn mini_width(p: &mut Painter, spec: &Spec, mods: &[String], d: &Data, tray:
     if w <= 0.0 { 0 } else { (w + 2.0 * 10.0).ceil() as u32 }
 }
 
+/// a mini bar down a side of the screen: its modules one under the other. Its size for them
+/// (logical; nothing wide: nothing to show)
+pub fn mini_size_v(p: &mut Painter, spec: &Spec, mods: &[String], d: &Data, tray: &[Option<&Pixmap>]) -> (u32, u32) {
+    let mh = spec.height as f32 - 10.0;
+    let ws: Vec<f32> = mods.iter().map(|m| module(p, None, m, 0.0, 0.0, 1.0, mh, spec, d, tray, &[], &mut Vec::new())).filter(|w| *w > 0.0).collect();
+    if ws.is_empty() { return (0, 0); }
+    let w = (ws.iter().cloned().fold(0.0, f32::max) + 2.0 * V_PAD).ceil().max(spec.height as f32);
+    let h = ws.len() as f32 * mh + (ws.len() - 1) as f32 * V_GAP + 2.0 * V_PAD;
+    (w as u32, h.ceil() as u32)
+}
+const V_PAD: f32 = 8.0;
+const V_GAP: f32 = 4.0;
+
+/// its picture: the pill, each module in the middle of its own row. What can be clicked on it:
+/// from, to across; from, to down
+#[allow(clippy::too_many_arguments)]
+pub fn paint_mini_v(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &Spec, mods: &[String], d: &Data, tray: &[Option<&Pixmap>], levels: &[f32]) -> Vec<(f32, f32, f32, f32, Hit)> {
+    canvas.fill(0);
+    let mut out = Vec::new();
+    let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return out };
+    crate::desk::pill(p, &mut pm, 0.0, 0.0, w as f32, h as f32, s);
+    let mh = (spec.height as f32 - 10.0) * s;
+    let mut y = V_PAD * s;
+    for m in mods {
+        let mw = module(p, None, m, 0.0, 0.0, s, mh, spec, d, tray, levels, &mut Vec::new());
+        if mw <= 0.0 { continue; }
+        let (x, mid) = (((w as f32 - mw) / 2.0).max(0.0), y + mh / 2.0);
+        if spec.pills { Painter::pill(&mut pm, x, y, mw, mh, mh / 2.0, p.colors.m("surface_container_high", (40, 40, 44), 0.9)); }
+        hover_pill(p, &mut pm, d, m, x, mid, mw, mh, s);
+        let mut hits = Vec::new();
+        module(p, Some(&mut pm), m, x, mid, s, mh, spec, d, tray, levels, &mut hits);
+        out.extend(hits.into_iter().map(|(a, z, hit)| (a, z, y / s, (y + mh) / s, hit)));
+        y += mh + V_GAP * s;
+    }
+    out
+}
+
 /// a mini bar's picture: its pill, its modules from the left
 #[allow(clippy::too_many_arguments)]
 pub fn paint_mini(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &Spec, mods: &[String], d: &Data, tray: &[Option<&Pixmap>], levels: &[f32]) -> Vec<(f32, f32, Hit)> {

@@ -57,6 +57,14 @@ cp "$src/hyprbars/hyprbars.so" "$dest/hyprbars.so.new"
 mv -f "$dest/hyprbars.so.new" "$dest/hyprbars.so"
 # which Hyprland it's for (Monolith only loads it into that one)
 printf '%s\n' "${commit:-$(pkg-config --modversion hyprland)}" > "$dest/hyprbars.for"
+# what Hyprland's headers said it was built against (Hyprland built again against newer libraries,
+# from the same source, takes no plugin made before: Monolith asks for a new build then)
+hdr=""
+for d in $(pkg-config --cflags-only-I hyprland 2>/dev/null | sed 's/-I//g'); do
+    case "$d" in */hyprland/src) [ -f "$d/version.h" ] && hdr="$d/version.h" && break ;; esac
+done
+if [ -n "$hdr" ]; then { printf '%s\n' "$hdr"; grep '_VERSION ' "$hdr"; } > "$dest/hyprbars.abi"; else rm -f "$dest/hyprbars.abi"; fi
+rm -f "$dest/hyprbars.failed"
 # (what this build can do beyond the plugin's own: Settings asks for a new build otherwise)
 printf '%s\n' "${features:-}" > "$dest/hyprbars.features"
 echo

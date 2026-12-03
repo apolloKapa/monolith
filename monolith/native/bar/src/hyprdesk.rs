@@ -18,7 +18,12 @@ pub const MIN: &str = "monolith-min";
 
 const NO_BAR_DEFAULT: &[&str] = &["firefox", "librewolf", "zen", "brave-browser", "chromium", "google-chrome", "vivaldi-stable", "org.gnome.*", "*discord*", "*vesktop*", "code", "codium", "*vscodium*", "obsidian"];
 
-fn hyprctl_eval(lua: &str) { let _ = std::process::Command::new("hyprctl").args(["eval", lua]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn(); }
+fn hyprctl_eval(lua: &str) {
+    // (waited for, off to the side: each one left behind stayed as a dead process until the shell ended)
+    if let Ok(mut c) = std::process::Command::new("hyprctl").args(["eval", lua]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
+        std::thread::spawn(move || { let _ = c.wait(); });
+    }
+}
 fn q(s: &str) -> String { serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into()) }
 
 /// a colour as Hyprland's rgba(rrggbbaa)
@@ -33,6 +38,8 @@ pub struct HyprDesk {
     /// what was last sent (so it's sent once per change)
     sent: String,
     bars_loaded: bool,
+    /// the title bars' plugin wouldn't load into this Hyprland: not asked for again
+    bars_failed: bool,
     last_sizes: Option<std::time::Instant>,
 }
 
@@ -65,8 +72,26 @@ fn plugins_dir() -> String {
 pub fn bars_ready() -> bool {
     let built = std::fs::read_to_string(format!("{}/hyprbars.for", plugins_dir())).unwrap_or_default().trim().to_string();
     if built.is_empty() { return false; }
+    // (it wouldn't load into the Hyprland that's running now: not again until it's built anew, or Hyprland starts anew)
+    if std::fs::read_to_string(format!("{}/hyprbars.failed", plugins_dir())).is_ok_and(|f| f.trim() == running()) { return false; }
+    // (Hyprland built again from the same source against newer libraries takes no plugin made
+    // before: what its headers said then, and say now)
+    if let Ok(abi) = std::fs::read_to_string(format!("{}/hyprbars.abi", plugins_dir())) {
+        let mut l = abi.lines();
+        if let Some(now) = l.next().and_then(|p| std::fs::read_to_string(p).ok()) {
+            let then: Vec<&str> = l.collect();
+            let now: Vec<&str> = now.lines().filter(|x| x.contains("_VERSION ")).collect();
+            if then != now { return false; }
+        }
+    }
     let v: Value = std::process::Command::new("hyprctl").args(["version", "-j"]).output().ok().and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or_default();
     v["commit"].as_str().is_some_and(|c| c == built)
+}
+
+/// the Hyprland that's running, this very one
+fn running() -> String { std::env::var("HYPRLAND_INSTANCE_SIGNATURE").unwrap_or_default() }
+fn bars_listed() -> bool {
+    std::process::Command::new("hyprctl").args(["plugin", "list"]).output().map(|o| String::from_utf8_lossy(&o.stdout).contains("hyprbars")).unwrap_or(false)
 }
 
 pub fn sizes_lua(sizes: &[(String, u64, u64)]) -> String {
@@ -186,7 +211,7 @@ impl HyprDesk {
         let script = dir.join("scripts/desk-windows.lua").to_string_lossy().to_string();
         let me = std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|_| "monolith-bar".into());
         let cmd = format!("{me} msg desk");
-        let ready = w.on && w.titlebars && bars_ready();
+        let ready = w.on && w.titlebars && !self.bars_failed && bars_ready();
         let font = v["theme"]["font"].as_str().filter(|f| !f.is_empty()).unwrap_or("Google Sans").to_string();
         let blur = v["theme"]["blur"].as_bool() == Some(true);
         let rules = rules_lua(&w, ready, &cmd, &script);
@@ -200,10 +225,23 @@ impl HyprDesk {
         if ready {
             // (loaded once: taking a plugin out of a running Hyprland isn't safe)
             let so = format!("{}/hyprbars.so", plugins_dir());
-            if !self.bars_loaded || force {
-                let _ = std::process::Command::new("sh").args(["-c", "hyprctl plugin list 2>/dev/null | grep -q hyprbars || hyprctl plugin load \"$1\"", "_", &so]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
-                self.bars_loaded = true;
+            if (!self.bars_loaded || force) && !bars_listed() {
+                let _ = std::process::Command::new("hyprctl").args(["plugin", "load", &so]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+                // (it didn't take, Hyprland having been built again since: asked for once, never
+                // again. Hyprland reads its config anew after every try, which asked for the plugin
+                // anew: hundreds of tries a second, its red notices down the whole screen)
+                if !bars_listed() {
+                    self.bars_failed = true;
+                    let _ = std::fs::write(format!("{}/hyprbars.failed", plugins_dir()), running());
+                    if let Ok(mut c) = std::process::Command::new("notify-send").args(["-a", "Monolith", "-i", "dialog-warning", "Title bars need building again", "Hyprland has changed since they were built. Settings → Desktop → Desktop mode → Title bars on every window"]).spawn() {
+                        std::thread::spawn(move || { let _ = c.wait(); });
+                    }
+                    // (the windows' rules again, for windows without title bars)
+                    self.sent.clear();
+                    return self.sync(v, c, false);
+                }
             }
+            self.bars_loaded = true;
             hyprctl_eval(&bars);
         } else if !w.on || !w.titlebars {
             // (only where the plugin is loaded: without it Hyprland said "unknown config key

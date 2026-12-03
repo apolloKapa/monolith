@@ -276,6 +276,8 @@ struct Bar {
     /// strip onto the bar is a leave and an enter)
     left_at: Option<Instant>,
     minis: Vec<Mini>,
+    /// the strips that keep windows clear of the mini bars: the edge, how thick, the strip, set up
+    mini_zones: Vec<(&'static str, i32, LayerSurface, bool)>,
     wall: Wall,
     /// Desktop mode off: the dock (your apps) on a surface of its own
     dock: Option<DockSurf>,
@@ -303,17 +305,20 @@ struct DockSurf { shadow: Option<shadow::Shadow>, click: ClickPulse, blur: BarBl
 #[derive(Clone, PartialEq, Debug)]
 struct MiniSpec { place: String, modules: Vec<String>, show: String,
     /// its size (Mini bars → Size: 0.6 to 1.6 of its own)
-    scale: f32 }
+    scale: f32,
+    /// windows keep clear of it (unless it goes away by itself)
+    clear: bool }
+const MINI_PLACES: [&str; 8] = ["top-left", "top", "top-right", "left", "right", "bottom-left", "bottom", "bottom-right"];
 
 /// the mini bars as set ("bar" follows the bar's own show: dodging when it dodges)
 fn mini_specs() -> Vec<MiniSpec> {
     let v = prefs::load();
     let bar_show = v["bar"]["show"].as_str().unwrap_or("always").to_string();
     v["bar"]["minis"].as_array().into_iter().flatten().filter_map(|m| {
-        let place = m["place"].as_str()?.to_string();
+        let place = m["place"].as_str().filter(|p| MINI_PLACES.contains(p)).unwrap_or("top-right").to_string();
         let modules: Vec<String> = m["modules"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).filter(|x| x != "start" && x != "taskbar").collect();
         let show = match m["show"].as_str().unwrap_or("bar") { "bar" => if bar_show == "dodge" || bar_show == "edge" { bar_show.clone() } else { "always".to_string() }, x => x.to_string() };
-        Some(MiniSpec { place, modules, show, scale: m["scale"].as_f64().filter(|k| *k > 0.0).map_or(1.0, |k| k.clamp(0.6, 1.6)) as f32 })
+        Some(MiniSpec { place, modules, show, scale: m["scale"].as_f64().filter(|k| *k > 0.0).map_or(1.0, |k| k.clamp(0.6, 1.6)) as f32, clear: m["clear"].as_bool() != Some(false) })
     }).collect()
 }
 
@@ -354,11 +359,42 @@ struct Mini { click: ClickPulse, blur: BarBlur, spec: MiniSpec,
     /// mapped (the media one only while a player has a song)
     shown: bool,
     /// taken out of bar.minis: sliding away, then gone
-    leaving: bool }
+    leaving: bool,
+    /// its surface's size (logical, at its own size), where it is on the screen and where it's
+    /// meant to be; on its way there from `glide.1` since `glide.0`
+    size: (u32, u32), at: (i32, i32), home: (i32, i32), glide: Option<(Instant, (i32, i32))>, placed: bool,
+    /// level with the bar (beside it on its edge): the bar's own room is its room
+    level: bool,
+    /// how far down each thing on it reaches (one down a side; else empty: all of its height)
+    ys: Vec<(f64, f64)>,
+    /// its picture as last drawn (carried under the pointer while the mini bars are moved)
+    pic: Option<(Vec<u8>, u32, u32)> }
 
 impl Mini {
     /// its place's numbers only (to work out where it sits), the surface shared
-    fn shallow(&self) -> Mini { Mini { shadow: None, leaving: self.leaving, click: ClickPulse::default(), blur: BarBlur::default(), spec: self.spec.clone(), layer: self.layer.clone(), width: self.width, configured: false, drawn: String::new(), frame_asked: false, hits: Vec::new(), pool: None, dodge: self.dodge, tucked: self.tucked, hovered: false, shown: self.shown, top: self.top, slide: draw::Tween::at(1.0), away_set: false } }
+    fn vert(&self) -> bool { self.spec.place == "left" || self.spec.place == "right" }
+    /// the edge of the screen it's at
+    fn edge(&self) -> &'static str { match self.spec.place.as_str() { "left" => "left", "right" => "right", p if p.starts_with("bottom") => "bottom", _ => "top" } }
+    /// what's under the pointer on it
+    fn hit(&self, x: f64, y: f64) -> Option<desk::Hit> {
+        self.hits.iter().enumerate().find(|(k, (a, z, _))| x >= *a && x <= *z && self.ys.get(*k).is_none_or(|(t, b)| y >= *t && y <= *b)).map(|(_, t)| t.2)
+    }
+    /// where one of its modules is on the screen (logical): for a menu that opens from it
+    fn module_at(&self, want: desk::Hit) -> Option<(f64, f64)> {
+        let k = self.hits.iter().position(|t| t.2 == want)?;
+        let (a, z, _) = self.hits[k];
+        let cy = self.ys.get(k).map_or(self.size.1 as f64 / 2.0, |(t, b)| (t + b) / 2.0);
+        Some((self.at.0 as f64 + (a + z) / 2.0, self.at.1 as f64 + cy))
+    }
+}
+
+/// the mini bars being moved: a layer over the whole screen (dimmed; the spots they can go to
+/// lit, the one a carried mini bar would land on more), one mini bar carried under the pointer
+struct MiniEdit {
+    bar: usize, layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32), configured: bool,
+    /// the one carried: which, where it was grabbed (in it), where the pointer is
+    drag: Option<(usize, (f64, f64), (f64, f64))>,
+    hover_done: bool,
 }
 
 /// a monitor's wallpaper surface (the background layer) and the picture it shows
@@ -846,6 +882,8 @@ impl Drop for QuickBar {
 
 struct Popups {
     output: wl_output::WlOutput,
+    /// where its surface is held on the screen, and how far from the top and the bottom
+    anchor: Anchor, room: (i32, i32),
     layer: LayerSurface,
     blur: Option<ExtBackgroundEffectSurfaceV1>,
     pool: SlotPool,
@@ -927,6 +965,14 @@ struct App {
     /// Desktop mode switched on: the bar on its way down to the taskbar's place
     /// the menus shown smaller than drawn (a small screen), and by how much: the pointer on them is told as drawn
     zooms: Vec<(wl_surface::WlSurface, f64)>,
+    /// a click on a mini bar just now: when, its box on the screen, its edge, how far down the click was
+    drop_from: Option<(Instant, [i32; 4], &'static str, f64)>,
+    /// where the last drop-down was put: from the top (else the bottom), how far from it, from the left
+    drop_last: (bool, i32, i32),
+    /// the mini bars being moved (held a moment, or Settings → Mini bars → Move them)
+    mini_edit: Option<MiniEdit>,
+    /// a press held on a mini bar: its surface, since when (let go or moved off: nothing)
+    mini_hold: Option<(wayland_client::backend::ObjectId, Instant)>,
     /// when a held slider of the Media page last acted
     mp_drag_at: Instant,
     fall: Option<fall::Fall>,
@@ -1245,7 +1291,9 @@ fn bar_has_media() -> bool {
 
 fn mini_has(place: &str, module: &str) -> bool {
     let v: serde_json::Value = (*crate::settings::current()).clone();
-    v["bar"]["minis"].as_array().into_iter().flatten().any(|m| m["place"].as_str() == Some(place) && m["modules"].as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(module))))
+    // (at any place: the media mini bar only showed along the top)
+    let _ = place;
+    v["bar"]["minis"].as_array().into_iter().flatten().any(|m| m["modules"].as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(module))))
 }
 
 /// Your picture's file: the one picked in the settings, else the one the Quickshell shell had,
@@ -1438,6 +1486,7 @@ fn main() {
         keyboard: None,
         hub: None,
         zooms: Vec::new(),
+        drop_from: None, drop_last: (true, 0, 0), mini_edit: None, mini_hold: None,
         mp_drag_at: Instant::now(),
         fall: None, fall_serial: 0,
         morph: None, morph_from: None, morph_blur: None, launcher_old: None, morph_serial: 0,
@@ -2320,7 +2369,7 @@ impl App {
         self.model.clock = clock;
         // (cava: while a song plays and the media mini bar, the record or the sound card shows)
         self.lock_sound = self.lock.is_some() && widgets::load_lock().0.iter().any(|w| w.kind == "visualizer" || (w.kind == "media" && matches!(w.face.as_str(), "round" | "full")));
-        let wants = self.media.playing && (!self.media.title.is_empty() && self.bars.iter().any(|b| b.minis.get(2).is_some_and(|m| m.shown && !m.tucked))
+        let wants = self.media.playing && (!self.media.title.is_empty() && self.bars.iter().any(|b| b.minis.iter().any(|m| m.shown && !m.tucked && m.spec.modules.iter().any(|x| x == "media" || x == "visualizer")))
             || self.widgets.iter().any(|w| w.spec.kind == "media" && (w.spec.face == "round" || (w.spec.face == "full" && w.spec.opts["showBars"].as_bool() != Some(false)))) || self.sound.is_some()
             || self.hub.as_ref().is_some_and(|h| h.tab == 6 && h.mp_tab == 0 && h.p.closing.is_none()))
             // (the Visualiser widget shows any sound, a song or not)
@@ -3279,16 +3328,6 @@ impl App {
         self.draw_dock(i);
     }
 
-    /// a mini bar's place on its screen (logical): x, y for its width
-    fn mini_xy(&self, i: usize, m: &Mini) -> (f64, f64) {
-        let b = &self.bars[i];
-        let (sw, sh) = (b.wall.size.0 as f64, b.wall.size.1 as f64);
-        let p = m.spec.place.as_str();
-        let x = if p.ends_with("left") || p == "left" { desk::MARGIN as f64 } else if p.ends_with("right") || p == "right" { sw - desk::MARGIN as f64 - m.width as f64 } else { (sw - m.width as f64) / 2.0 };
-        let y = if p.starts_with("top") { m.top.max(0) as f64 } else if p.starts_with("bottom") { sh - self.mini_bottom() as f64 - desk::H as f64 } else { (sh - desk::H as f64) / 2.0 };
-        (x, y)
-    }
-
     /// the room a mini bar along the bottom keeps from it: clear of the taskbar, or a bar there
     fn mini_bottom(&self) -> i32 {
         match &self.island {
@@ -3296,6 +3335,46 @@ impl App {
             Some(s) if s.bottom => desk::MARGIN + s.reserve() + 6,
             Some(_) => desk::MARGIN,
         }
+    }
+
+    /// where each mini bar of a monitor sits (logical, on its screen), and whether it's level
+    /// with the bar. As the shell's MiniBars: a corner, the middle of an edge, the middle of a
+    /// side; several at one spot side by side (down a side: one under the other); on the bar's
+    /// edge, beside the bar and level with it, else clear of it; clear of the dock where it's over it
+    fn mini_homes(&self, i: usize) -> Vec<((i32, i32), bool)> {
+        let b = &self.bars[i];
+        let (sw, sh) = (b.wall.size.0 as i32, b.wall.size.1 as i32);
+        let m = desk::MARGIN;
+        let there = |x: &Mini| x.shown && !x.leaving && x.size.0 > 0;
+        // (the bar along the top: its box, its distance from the edge, the room under it)
+        let bar_box = self.island.as_ref().filter(|s| !s.bottom && !b.hidden).map(|s| ((sw - b.width as i32) / 2, b.width as i32, s.margin as i32, s.reserve()));
+        let bottom_room = self.mini_bottom();
+        // (the dock along the bottom, in the middle: one over it sits above it)
+        let dock = b.dock.as_ref().filter(|_| self.island.is_some() && self.dock_spec.enabled && self.dock_spec.edge == "bottom")
+            .map(|d| ((sw - d.size.0 as i32) / 2, d.size.0 as i32, (self.dock_spec.cell + 16.0) as i32 + self.dock_spec.margin as i32 + 8));
+        (0..b.minis.len()).map(|k| {
+            let me = &b.minis[k];
+            let p = me.spec.place.as_str();
+            let (w, h) = (me.size.0 as i32, me.size.1 as i32);
+            let along = |x: &Mini| if x.vert() { x.size.1 as i32 } else { x.size.0 as i32 };
+            let same = |x: &&Mini| x.spec.place == p && there(x);
+            let before: i32 = b.minis[..k].iter().filter(same).map(|x| along(x) + 8).sum();
+            let group: i32 = { let v: Vec<i32> = b.minis.iter().filter(same).map(along).collect(); v.iter().sum::<i32>() + (v.len() as i32 - 1).max(0) * 8 };
+            if me.vert() {
+                let x = if p == "left" { m } else { sw - w - m };
+                return ((x, (sh - group) / 2 + before), false);
+            }
+            let x = if p.ends_with("left") { m + before } else if p.ends_with("right") { sw - w - m - before } else { (sw - group) / 2 + before };
+            if p.starts_with("top") {
+                match bar_box {
+                    Some((bx, bw, margin, reserve)) => if x + w + 10 < bx || x > bx + bw + 10 { ((x, margin), true) } else { ((x, 10 + reserve + 6), false) },
+                    None => ((x, desk::mini_top()), false),
+                }
+            } else {
+                let room = match dock { Some((dx, dw, dr)) if x < dx + dw + 8 && x + w > dx - 8 => bottom_room.max(dr), _ => bottom_room };
+                ((x, sh - room - h), false)
+            }
+        }).collect()
     }
 
     /// the mini bars of a monitor (bar.minis): each its modules, at its place
@@ -3311,99 +3390,130 @@ impl App {
         let weather = self.status.weather.clone();
         let stamp = self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default();
         let name = self.bars[i].name.clone();
-        let sw = self.bars[i].wall.size.0 as f64;
-        // (Desktop mode off, the bar along the top: a top mini bar clear of it sits level with it,
-        // one where the bar is goes under it, as the shell's MiniBars do)
-        let bar_box = self.island.as_ref().filter(|s| !s.bottom && !self.bars[i].hidden).map(|s| { let w = self.bars[i].width as f64; ((sw - w) / 2.0, w, s.margin as i32, s.reserve()) });
-        let tops: Vec<i32> = self.bars[i].minis.iter().map(|m| {
-            let p = m.spec.place.as_str();
-            let x = if p.ends_with("left") { desk::MARGIN as f64 } else if p.ends_with("right") { sw - desk::MARGIN as f64 - m.width as f64 } else { (sw - m.width as f64) / 2.0 };
-            match bar_box {
-                Some((bx, bw, margin, reserve)) => if x + m.width as f64 + 10.0 < bx || x > bx + bw + 10.0 { margin } else { 10 + reserve + 6 },
-                None => desk::mini_top(),
-            }
-        }).collect();
-        // (dodging: a window over where it sits sends it off its edge, a strip left; "edge":
-        // away until touched)
-        let tucks: Vec<bool> = (0..self.bars[i].minis.len()).map(|k| {
-            let m = &self.bars[i].minis[k];
-            if m.leaving { return true; }
-            if m.hovered || m.spec.place == "left" || m.spec.place == "right" { return false; }
-            let mut probe = Mini { top: tops[k], ..m.shallow() };
-            probe.width = m.width;
-            let (x, y) = self.mini_xy(i, &probe);
-            match m.spec.show.as_str() { "edge" => true, "dodge" => self.niri.overlaps(&name, x, y, m.width as f64, desk::H as f64), _ => false }
-        }).collect();
-        if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("minis on {name} (w {sw}): tucked {tucks:?}; {}", self.niri.debug_tiles()); }
-        let bottom_room = self.mini_bottom();
+        let (sw, sh) = (self.bars[i].wall.size.0 as i32, self.bars[i].wall.size.1 as i32);
+        if sw == 0 || sh == 0 { return; }
         // what the modules show (the shell's module drawing, for mini bars other than the usual three)
         let isl_spec = { let mut sp = island::Spec::load(); sp.height = desk::H; sp };
         let data = self.island_data(&name);
-        let tray: Vec<Option<&tiny_skia::Pixmap>> = self.tray.iter().filter(|t| !t.passive).map(|t| t.icon.as_ref()).collect();
         let playing_title = self.media.title.clone();
-        let media_mini = self.media_mini;
         let turn = if self.media.playing { (self.started.elapsed().as_secs_f32() * 40.0) % 360.0 } else { 0.0 };
-        let media_art = self.media_art.as_ref().map(|a| &a.1);
         let levels = self.levels.clone();
-        let bar = &mut self.bars[i];
-        let sc = bar.scale;
         let speed = draw::anim_speed();
-        for ((m, t), want_top) in bar.minis.iter_mut().zip(&tucks).zip(&tops) {
-            let top_edge = m.spec.place.starts_with("top");
-            let bottom_edge = m.spec.place.starts_with("bottom");
-            // (away: it slides off its edge first, then its surface moves so only a strip to touch
-            // is left on the screen, and nothing of it shows; back: in place at once, sliding in)
-            if m.tucked != *t {
-                m.tucked = *t;
-                m.slide.go(if *t { 0.0 } else { 1.0 }, if speed > 0.0 { (if *t { 0.2 } else { 0.3 }) / speed } else { 0.0 }, if *t { draw::EXIT } else { draw::ENTER });
-                m.drawn.clear();
-            }
-            let away = m.tucked && !m.slide.moving();
-            if away != m.away_set || (top_edge && !m.tucked && m.top != *want_top) || (bottom_edge && m.top != bottom_room) {
-                m.away_set = away; m.frame_asked = false;
-                if top_edge { m.top = *want_top; } else if bottom_edge { m.top = bottom_room; }
-                let off = 2 - desk::H as i32;
-                if top_edge { m.layer.set_margin(if away { off } else { m.top }, desk::MARGIN + 1, 0, desk::MARGIN); }
-                else if bottom_edge { m.layer.set_margin(0, desk::MARGIN + 1, if away { off } else { m.top }, desk::MARGIN); }
-                m.layer.commit();
-                m.drawn.clear();
+        let editing = self.mini_edit.as_ref().is_some_and(|e| e.bar == i);
+
+        // ── each one's size, for what's on it now (nothing to show, a song gone: away) ──
+        {
+            let tray: Vec<Option<&tiny_skia::Pixmap>> = self.tray.iter().filter(|t| !t.passive).map(|t| t.icon.as_ref()).collect();
+            let bar = &mut self.bars[i];
+            for m in bar.minis.iter_mut() {
+                let mods = m.spec.modules.clone();
+                let kind = if m.vert() { MiniKind::Any } else { mini_kind(&mods, &isl_spec) };
+                let base: (u32, u32) = if m.vert() { island::mini_size_v(&mut self.painter, &isl_spec, &mods, &data, &tray) } else {
+                    (match kind {
+                        MiniKind::Workspaces => desk::ws_width(ws.len()),
+                        MiniKind::Clock => desk::clock_layout(&mut self.painter, None, 1.0, hms, (&d1, &d2), if mods.iter().any(|x| x == "weather") { weather.as_ref() } else { None }),
+                        MiniKind::Media => if playing_title.is_empty() { 0 } else { desk::media_layout(&mut self.painter, None, 1.0, &playing_title, None, 0.0, &[]) },
+                        MiniKind::Any => island::mini_width(&mut self.painter, &isl_spec, &mods, &data, &tray),
+                    }, desk::H)
+                };
+                if base.0 == 0 || base.1 == 0 {
+                    if m.shown && m.configured && hide_layer(&m.layer, &self.compositor, &mut self.pool) {
+                        m.blur.clear();
+                        m.shown = false;
+                        m.layer.commit();
+                        m.drawn.clear();
+                        m.hits.clear();
+                    }
+                    if !m.configured { m.shown = false; }
+                    continue;
+                }
+                if !m.shown { m.shown = true; m.layer.wl_surface().set_input_region(None); m.drawn.clear(); }
+                // (its own size: everything on it bigger or smaller)
+                let k = m.spec.scale;
+                let surf = ((base.0 as f32 * k).round() as u32, (base.1 as f32 * k).round() as u32);
+                if surf != m.size {
+                    m.width = base.0;
+                    m.size = surf;
+                    m.configured = false;
+                    m.layer.set_size(surf.0, surf.1);
+                    m.layer.commit();
+                }
             }
         }
-        for m in bar.minis.iter_mut() {
-            let mods = m.spec.modules.clone();
-            let kind = mini_kind(&mods, &isl_spec);
-            let want = match kind {
-                MiniKind::Workspaces => desk::ws_width(ws.len()),
-                MiniKind::Clock => desk::clock_layout(&mut self.painter, None, 1.0, hms, (&d1, &d2), if mods.iter().any(|x| x == "weather") { weather.as_ref() } else { None }),
-                MiniKind::Media => if playing_title.is_empty() || !media_mini { 0 } else { desk::media_layout(&mut self.painter, None, 1.0, &playing_title, None, 0.0, &[]) },
-                MiniKind::Any => island::mini_width(&mut self.painter, &isl_spec, &mods, &data, &tray),
-            };
-            // (nothing to show, a song gone: away)
-            if want == 0 {
-                if m.shown && m.configured && hide_layer(&m.layer, &self.compositor, &mut self.pool) {
-                    m.blur.clear();
-                    m.shown = false;
-                    m.layer.commit();
-                    m.drawn.clear();
-                    m.hits.clear();
+
+        // ── where each sits; away off its edge while a window is over it or until it's touched ──
+        let homes = self.mini_homes(i);
+        let tucks: Vec<bool> = (0..self.bars[i].minis.len()).map(|k| {
+            let m = &self.bars[i].minis[k];
+            if m.leaving { return true; }
+            if m.hovered || editing { return false; }
+            let (x, y) = homes[k].0;
+            match m.spec.show.as_str() { "edge" => true, "dodge" => self.niri.overlaps(&name, x as f64, y as f64, m.size.0 as f64, m.size.1 as f64), _ => false }
+        }).collect();
+        if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("minis on {name} (w {sw}): at {:?} tucked {tucks:?}; {}", homes.iter().map(|h| h.0).collect::<Vec<_>>(), self.niri.debug_tiles()); }
+        let mut more = false;
+        // (the one carried under the pointer while they're moved: off the screen meanwhile)
+        let carried = self.mini_edit.as_ref().filter(|e| e.bar == i).and_then(|e| e.drag.map(|d| d.0));
+        {
+            let bar = &mut self.bars[i];
+            for (n, ((m, t), (home, level))) in bar.minis.iter_mut().zip(&tucks).zip(&homes).enumerate() {
+                if !m.shown { continue; }
+                m.level = *level;
+                if carried == Some(n) {
+                    m.home = *home;
+                    if m.at.1 != -10000 { m.at = (m.at.0, -10000); m.layer.set_margin(-10000, 0, 0, m.at.0); m.layer.commit(); }
+                    continue;
                 }
-                continue;
+                // (away: it slides off its edge first, then its surface moves so only a strip to
+                // touch is left on the screen, and nothing of it shows; back: in place at once, sliding in)
+                if m.tucked != *t {
+                    m.tucked = *t;
+                    m.slide.go(if *t { 0.0 } else { 1.0 }, if speed > 0.0 { (if *t { 0.2 } else { 0.3 }) / speed } else { 0.0 }, if *t { draw::EXIT } else { draw::ENTER });
+                    m.drawn.clear();
+                }
+                let away = m.tucked && !m.slide.moving();
+                if away != m.away_set { m.away_set = away; m.frame_asked = false; m.drawn.clear(); }
+                // (to another place, or beside a neighbour that grew: it glides there)
+                if *home != m.home {
+                    if m.placed && !away && speed > 0.0 && draw::animations_on() { m.glide = Some((Instant::now(), m.at)); }
+                    m.home = *home;
+                }
+                let want = if away {
+                    let (w, h) = (m.size.0 as i32, m.size.1 as i32);
+                    match m.edge() { "top" => (home.0, 2 - h), "bottom" => (home.0, sh - 2), "left" => (2 - w, home.1), _ => (sw - 2, home.1) }
+                } else {
+                    match m.glide {
+                        Some((t0, from)) => {
+                            let k = (t0.elapsed().as_secs_f32() * speed.max(0.05) / 0.38).clamp(0.0, 1.0);
+                            if k >= 1.0 { m.glide = None; *home } else {
+                                let e = draw::curve(draw::STANDARD, k);
+                                more = true;
+                                ((from.0 as f32 + (home.0 - from.0) as f32 * e).round() as i32, (from.1 as f32 + (home.1 - from.1) as f32 * e).round() as i32)
+                            }
+                        }
+                        None => *home,
+                    }
+                };
+                if want != m.at || !m.placed {
+                    m.at = want; m.placed = true;
+                    m.layer.set_margin(want.1, 0, 0, want.0);
+                    m.layer.commit();
+                }
             }
-            if !m.shown {
-                m.shown = true;
-                m.layer.wl_surface().set_input_region(None);
-            }
-            // (its own size: everything on it bigger or smaller)
+        }
+
+        // ── their pictures ──
+        let tray: Vec<Option<&tiny_skia::Pixmap>> = self.tray.iter().filter(|t| !t.passive).map(|t| t.icon.as_ref()).collect();
+        let media_art = self.media_art.as_ref().map(|a| &a.1);
+        let bar = &mut self.bars[i];
+        let sc = bar.scale;
+        for m in bar.minis.iter_mut() {
+            if !m.shown || !m.configured { continue; }
+            let mods = m.spec.modules.clone();
+            let vert = m.vert();
+            let kind = if vert { MiniKind::Any } else { mini_kind(&mods, &isl_spec) };
+            let surf = m.size;
             let k = m.spec.scale;
-            let surf = ((want as f32 * k).round() as u32, (desk::H as f32 * k).round() as u32);
-            if want != m.width {
-                m.width = want;
-                m.configured = false;
-                m.layer.set_size(surf.0, surf.1);
-                m.layer.commit();
-                continue;
-            }
-            if !m.configured { continue; }
             let key = match kind {
                 MiniKind::Workspaces => format!("{ws:?}|{looks:?}|{stamp}"),
                 MiniKind::Clock => format!("{hms:?}{d1}{d2}{weather:?}|{stamp}"),
@@ -3411,7 +3521,7 @@ impl App {
                 MiniKind::Any => format!("{data:?}|{levels:?}|{stamp}"),
             };
             let k_slide = m.slide.now() * sail_bar;
-            let key = format!("{key}|{k_slide:.4}|{}", m.away_set);
+            let key = format!("{key}|{k_slide:.4}|{}|{surf:?}|{k}|{mods:?}|{editing}", m.away_set);
             if m.drawn == key && m.click.0.is_none() { continue; }
             let (w, h) = (surf.0 as i32 * sc, surf.1 as i32 * sc);
             if m.pool.as_ref().is_none_or(|p| p.len() < (w * h * 4) as usize) { m.pool = SlotPool::new((w * h * 4) as usize * 2, &self.shm).ok(); }
@@ -3419,60 +3529,271 @@ impl App {
             let Ok((buffer, canvas)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { continue };
             let ps = sc as f32 * k;
             let kk = k as f64;
-            m.hits = match kind {
+            m.ys.clear();
+            m.hits = if vert {
+                let hits = island::paint_mini_v(&mut self.painter, canvas, w as u32, h as u32, ps, &isl_spec, &mods, &data, &tray, &levels);
+                m.ys = hits.iter().map(|t| (t.2 as f64 * kk, t.3 as f64 * kk)).collect();
+                hits.into_iter().map(|(a, z, _, _, hit)| (a as f64 * kk, z as f64 * kk, hit)).collect()
+            } else { match kind {
                 MiniKind::Media => { desk::media_layout(&mut self.painter, Some((canvas, w as u32, h as u32)), ps, &playing_title, media_art, turn, &levels); vec![(0.0, surf.0 as f64, desk::Hit::Media)] }
                 MiniKind::Workspaces => desk::paint_workspaces(&mut self.painter, canvas, w as u32, h as u32, ps, &ws, &looks).into_iter().map(|(a, z, h)| (a as f64 * kk, z as f64 * kk, h)).collect(),
                 MiniKind::Clock => { desk::clock_layout(&mut self.painter, Some((canvas, w as u32, h as u32)), ps, hms, (&d1, &d2), if mods.iter().any(|x| x == "weather") { weather.as_ref() } else { None }); vec![(0.0, surf.0 as f64, desk::Hit::Clock)] }
                 MiniKind::Any => island::paint_mini(&mut self.painter, canvas, w as u32, h as u32, ps, &isl_spec, &mods, &data, &tray, &levels).into_iter().map(|(a, z, h)| (a as f64 * kk, z as f64 * kk, h)).collect(),
-            };
+            } };
+            // (kept: what's carried under the pointer while they're moved)
+            match &mut m.pic { Some((px, pw, ph)) if *pw == w as u32 && *ph == h as u32 => px.copy_from_slice(canvas), _ => m.pic = Some((canvas.to_vec(), w as u32, h as u32)) }
             let s = m.layer.wl_surface();
             s.set_buffer_scale(sc);
             s.damage_buffer(0, 0, w, h);
             // (the workspaces' marks still gliding: drawn again next frame)
             let clicked = m.click.paint(canvas, w, h, sc);
-            // (sliding: moved towards its edge and fading; fully away, nothing of it drawn)
+            // (sliding: moved towards its edge and fading (one down a side: fading); fully away, nothing of it drawn)
             let sliding = m.slide.moving();
-            if m.away_set || k_slide <= 0.001 { canvas.fill(0); m.hits.clear(); }
-            else if k_slide < 0.999 { slide_rows(canvas, w as usize, h as usize, ((1.0 - k_slide) * h as f32).round() as usize, m.spec.place.starts_with("bottom"), k_slide); }
+            if m.away_set || k_slide <= 0.001 { canvas.fill(0); m.hits.clear(); m.ys.clear(); }
+            else if k_slide < 0.999 {
+                if vert { let a = (k_slide * 256.0) as u32; for b in canvas.iter_mut() { *b = ((*b as u32 * a) >> 8) as u8; } }
+                else { slide_rows(canvas, w as usize, h as usize, ((1.0 - k_slide) * h as f32).round() as usize, m.spec.place.starts_with("bottom"), k_slide); }
+            }
             if (clicked || sliding || (matches!(kind, MiniKind::Workspaces) && ws_moving)) && !m.frame_asked { m.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
             m.blur.update(&self.compositor, blur_on && !m.away_set && k_slide > 0.001, canvas, w, sc);
-            if let Some(sh) = &mut m.shadow {
+            if let Some(shd) = &mut m.shadow {
                 let l = shadow::look_in(&self.painter.colors).filter(|_| !m.away_set).map(|mut l| { if !l.hard { l.dx = 0.0; l.dy = 0.0; } l });
                 let (lw, lh) = (w as f32 / sc as f32, h as f32 / sc as f32);
-                shadow::frame(sh, (0.0, 0.0, lw, lh), island::bar_round(lh), k_slide, l);
+                shadow::frame(shd, (0.0, 0.0, lw, lh), island::bar_round(lw.min(lh)), k_slide, l);
             }
             let s = &s.clone();
             if buffer.attach_to(s).is_ok() { m.layer.commit(); }
             m.drawn = key;
         }
+        // (one gliding to its place: the next step with the next frame)
+        if more {
+            if let Some(m) = self.bars[i].minis.iter_mut().find(|m| m.glide.is_some() && m.shown && m.configured && !m.frame_asked) {
+                m.frame_asked = true;
+                let s = m.layer.wl_surface();
+                s.frame(&self.qh, FrameCallbackData(s.clone()));
+                s.commit();
+            }
+        }
         // (taken out of bar.minis and slid away now: gone)
-        self.bars[i].minis.retain(|m| !(m.leaving && m.away_set));
+        self.bars[i].minis.retain(|m| !(m.leaving && (m.away_set || !m.shown)));
+        self.mini_zones(i);
     }
 
-    /// a mini bar's surface at its place (bar.minis)
+    /// a press on a mini bar, on a part nothing's on: held 600 ms without letting go, they're moved
+    fn mini_hold_begin(&mut self, id: &wayland_client::backend::ObjectId) {
+        let at = Instant::now();
+        self.mini_hold = Some((id.clone(), at));
+        let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(600)), move |_, _, app: &mut App| {
+            if let Some((id, t)) = app.mini_hold.clone().filter(|h| h.1 == at) {
+                let _ = t;
+                app.mini_hold = None;
+                if let Some(i) = app.bars.iter().position(|b| b.minis.iter().any(|m| m.layer.wl_surface().id() == id)) { app.mini_edit_begin(i); }
+            }
+            TimeoutAction::Drop
+        });
+    }
+
+    /// the mini bars of a screen moved from now on, until Done, Esc or a click beside them
+    fn mini_edit_begin(&mut self, i: usize) {
+        if self.mini_edit.is_some() || i >= self.bars.len() || self.lock.is_some() { return; }
+        let out = self.bars[i].output.clone();
+        let qh = self.qh.clone();
+        let s = self.compositor.create_surface(&qh);
+        let layer = self.layer_shell.create_layer_surface(&qh, s, Layer::Overlay, Some("monolith-native-mini-move"), Some(&out));
+        layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+        layer.set_exclusive_zone(-1);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+        layer.commit();
+        self.mini_edit = Some(MiniEdit { bar: i, layer, pool: None, size: (0, 0), configured: false, drag: None, hover_done: false });
+        self.close_hub(); self.close_settings();
+        self.draw_minis(i);
+    }
+
+    fn mini_edit_end(&mut self) {
+        let Some(e) = self.mini_edit.take() else { return };
+        if e.bar < self.bars.len() { for m in &mut self.bars[e.bar].minis { m.drawn.clear(); } self.draw_minis(e.bar); }
+    }
+
+    /// the spot a mini bar let go at (x, y) goes to: the third of the screen it's in, each way
+    /// (the very middle: it stays where it was)
+    fn mini_spot(size: (u32, u32), x: f64, y: f64, was: &str) -> String {
+        let c = if x < size.0 as f64 / 3.0 { "left" } else if x > size.0 as f64 * 2.0 / 3.0 { "right" } else { "mid" };
+        let r = if y < size.1 as f64 / 3.0 { "top" } else if y > size.1 as f64 * 2.0 / 3.0 { "bottom" } else { "mid" };
+        match (r, c) { ("mid", "mid") => was.to_string(), ("mid", c) => c.to_string(), (r, "mid") => r.to_string(), (r, c) => format!("{r}-{c}") }
+    }
+
+    /// the Done button's box on the move layer
+    fn mini_done_box(&mut self, size: (u32, u32)) -> (f32, f32, f32, f32) {
+        let w = self.painter.width_k("Done: drag a mini bar to move it", 14.0, 5) + 20.0 + 8.0 + 32.0;
+        ((size.0 as f32 - w) / 2.0, (size.1 as f32 - 44.0) / 2.0, w, 44.0)
+    }
+
+    fn draw_mini_edit(&mut self) {
+        let Some(e) = &self.mini_edit else { return };
+        if !e.configured || e.size.0 == 0 || e.bar >= self.bars.len() { return; }
+        let (i, size, drag, hover_done) = (e.bar, e.size, e.drag, e.hover_done);
+        let sc = self.bars[i].scale;
+        let (w, h) = (size.0 as i32 * sc, size.1 as i32 * sc);
+        let s = sc as f32;
+        let done = self.mini_done_box(size);
+        // (the spots: where a mini bar sits at each, clear of the bar)
+        let m = desk::MARGIN as f32;
+        let bar_top = self.island.as_ref().filter(|x| !x.bottom && !self.bars[i].hidden).map_or(m, |x| 10.0 + x.reserve() as f32 + 6.0);
+        let bottom = self.mini_bottom() as f32;
+        let hh = desk::H as f32;
+        let spots: Vec<(&str, [f32; 4])> = MINI_PLACES.iter().map(|p| {
+            let vert = *p == "left" || *p == "right";
+            let (bw, bh) = if vert { (hh, 180.0) } else { (180.0, hh) };
+            let x = if p.ends_with("left") { m } else if p.ends_with("right") { size.0 as f32 - bw - m } else { (size.0 as f32 - bw) / 2.0 };
+            let y = if p.starts_with("top") { if *p == "top" { bar_top } else { m } } else if p.starts_with("bottom") { size.1 as f32 - bh - bottom } else { (size.1 as f32 - bh) / 2.0 };
+            (*p, [x, y, bw, bh])
+        }).collect();
+        let hot = drag.map(|(k, _, at)| Self::mini_spot(size, at.0, at.1, self.bars[i].minis.get(k).map_or("", |m| m.spec.place.as_str())));
+        let carried = drag.and_then(|(k, grab, at)| self.bars[i].minis.get(k).and_then(|m| m.pic.clone()).map(|p| (p, at.0 - grab.0, at.1 - grab.1)));
+        let (accent, text, on_accent) = (self.painter.colors.accent, self.painter.colors.text, self.painter.colors.m("on_primary", (0, 0, 0), 1.0));
+        let Some(e) = &mut self.mini_edit else { return };
+        if e.pool.is_none() { e.pool = SlotPool::new((w * h * 4) as usize * 2, &self.shm).ok(); }
+        let Some(pool) = &mut e.pool else { return };
+        let Ok((buffer, canvas)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
+        // (the screen dimmed: black at 35 %)
+        for px in canvas.chunks_exact_mut(4) { px[0] = 0; px[1] = 0; px[2] = 0; px[3] = 89; }
+        if let Some(mut pm) = tiny_skia::PixmapMut::from_bytes(canvas, w as u32, h as u32) {
+            let al = |c: tiny_skia::Color, a: f32| { let mut c = c; c.set_alpha(a); c };
+            for (p, r) in &spots {
+                let on = hot.as_deref() == Some(*p);
+                // (its outline, then its inside over the dimmed screen)
+                let rr = island::bar_round(r[2].min(r[3]));
+                draw::Painter::pill(&mut pm, r[0] * s, r[1] * s, r[2] * s, r[3] * s, rr * s, if on { accent } else { al(text, 0.25) });
+                let (ix, iy, iw, ih, ir) = ((r[0] + 2.0) * s, (r[1] + 2.0) * s, (r[2] - 4.0) * s, (r[3] - 4.0) * s, (rr - 2.0).max(0.0) * s);
+                draw::Painter::clear_box(&mut pm, ix, iy, iw, ih, ir);
+                draw::Painter::pill(&mut pm, ix, iy, iw, ih, ir, tiny_skia::Color::from_rgba(0.0, 0.0, 0.0, 0.35).unwrap());
+                draw::Painter::pill(&mut pm, ix, iy, iw, ih, ir, if on { al(accent, 0.3) } else { al(text, 0.08) });
+            }
+            draw::Painter::pill(&mut pm, done.0 * s, done.1 * s, done.2 * s, done.3 * s, 22.0 * s, if hover_done { al(accent, 0.85) } else { accent });
+            cc::glyph_f(&mut self.painter, &mut pm, "check", done.0 + 16.0 + 10.0, done.1 + 22.0, 20.0, on_accent, s, false);
+            self.painter.text_k(&mut pm, "Done: drag a mini bar to move it", (done.0 + 16.0 + 28.0) * s, (done.1 + 22.0) * s, 14.0 * s, on_accent, 5);
+            if let Some(((px, pw, ph), x, y)) = &carried {
+                if let Some(pic) = tiny_skia::PixmapRef::from_bytes(px, *pw, *ph) {
+                    pm.draw_pixmap((x * s as f64).round() as i32, (y * s as f64).round() as i32, pic, &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+                }
+            }
+        }
+        let sf = e.layer.wl_surface();
+        sf.set_buffer_scale(sc);
+        sf.damage_buffer(0, 0, w, h);
+        if buffer.attach_to(sf).is_ok() { e.layer.commit(); }
+    }
+
+    /// the pointer on the move layer: a mini bar picked up, carried, let go at a spot; Done or a
+    /// click beside them ends it
+    fn mini_edit_pointer(&mut self, e: &PointerEvent) {
+        let Some(ed) = &self.mini_edit else { return };
+        let (i, size) = (ed.bar, ed.size);
+        let (x, y) = e.position;
+        let done = self.mini_done_box(size);
+        let on_done = (x as f32) >= done.0 && (x as f32) <= done.0 + done.2 && (y as f32) >= done.1 && (y as f32) <= done.1 + done.3;
+        match e.kind {
+            PointerEventKind::Press { button: 0x110, .. } => {
+                if on_done { self.mini_edit_end(); return; }
+                let hit = self.bars.get(i).and_then(|b| b.minis.iter().position(|m| m.shown && !m.leaving && x >= m.at.0 as f64 && x <= (m.at.0 + m.size.0 as i32) as f64 && y >= m.at.1 as f64 && y <= (m.at.1 + m.size.1 as i32) as f64));
+                match hit {
+                    Some(k) => {
+                        let m = &self.bars[i].minis[k];
+                        let grab = (x - m.at.0 as f64, y - m.at.1 as f64);
+                        if let Some(ed) = &mut self.mini_edit { ed.drag = Some((k, grab, (x, y))); }
+                        // (picked up: the one on the screen goes, its picture's under the pointer)
+                        self.draw_minis(i);
+                    }
+                    None => { self.mini_edit_end(); return; }
+                }
+            }
+            PointerEventKind::Motion { .. } | PointerEventKind::Enter { .. } => {
+                let Some(ed) = &mut self.mini_edit else { return };
+                match &mut ed.drag {
+                    Some(d) => d.2 = (x, y),
+                    None => { if ed.hover_done == on_done { return; } ed.hover_done = on_done; }
+                }
+            }
+            PointerEventKind::Release { button: 0x110, .. } => {
+                let Some((k, grab, at)) = self.mini_edit.as_mut().and_then(|ed| ed.drag.take()) else { return };
+                // (let go: it's on the screen again where it was dropped, and glides to its spot from there)
+                if let Some(m) = self.bars[i].minis.get_mut(k) {
+                    let drop = ((at.0 - grab.0).round() as i32, (at.1 - grab.1).round() as i32);
+                    m.at = drop; m.placed = true;
+                    m.layer.set_margin(drop.1, 0, 0, drop.0);
+                    m.layer.commit();
+                    if draw::animations_on() && draw::anim_speed() > 0.0 { m.glide = Some((Instant::now(), drop)); }
+                }
+                // (which of bar.minis it is: the ones with nothing on them and the ones leaving aren't in the list as they are here)
+                let specs = self.mini_specs.clone();
+                if let Some(m) = self.bars[i].minis.get(k) {
+                    let to = Self::mini_spot(size, at.0, at.1, &m.spec.place);
+                    if to != m.spec.place {
+                        // (the ones still here are in bar.minis' own order, the ones leaving after them)
+                        if k < specs.len() && !m.leaving {
+                            let mut l = settings::get("bar.minis").as_array().cloned().unwrap_or_default();
+                            if k < l.len() { l[k]["place"] = to.into(); settings::write("bar.minis", serde_json::Value::Array(l)); }
+                        }
+                        self.rebuild_minis();
+                    }
+                }
+                self.draw_minis(i);
+            }
+            _ => return,
+        }
+        self.draw_mini_edit();
+    }
+
+    /// windows keeping clear of the mini bars that want it (and stay out): a strip along that
+    /// edge, as thick as the thickest there; made anew when that changes
+    fn mini_zones(&mut self, i: usize) {
+        let mut want: Vec<(&'static str, i32)> = Vec::new();
+        for m in &self.bars[i].minis {
+            // (level with the bar: its room is the bar's; one that goes away gets out of the way itself)
+            if !m.shown || m.leaving || m.level || !m.spec.clear || m.spec.show != "always" || !m.configured { continue; }
+            let e = m.edge();
+            // (as far as it reaches from its edge: one over the dock sits higher)
+            let (sw, sh) = (self.bars[i].wall.size.0 as i32, self.bars[i].wall.size.1 as i32);
+            let z = 4 + match e { "top" => m.home.1 + m.size.1 as i32, "bottom" => sh - m.home.1, "left" => m.home.0 + m.size.0 as i32, _ => sw - m.home.0 };
+            match want.iter_mut().find(|w| w.0 == e) { Some(w) => w.1 = w.1.max(z), None => want.push((e, z)) }
+        }
+        want.sort();
+        let have: Vec<(&'static str, i32)> = self.bars[i].mini_zones.iter().map(|z| (z.0, z.1)).collect();
+        if have == want { return; }
+        let out = self.bars[i].output.clone();
+        let qh = self.qh.clone();
+        let made: Vec<(&'static str, i32, LayerSurface, bool)> = want.into_iter().map(|(e, z)| {
+            let s = self.compositor.create_surface(&qh);
+            let l = self.layer_shell.create_layer_surface(&qh, s, Layer::Bottom, Some("monolith-native-mini-reserve"), Some(&out));
+            l.set_anchor(match e { "top" => Anchor::TOP | Anchor::LEFT | Anchor::RIGHT, "bottom" => Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT, "left" => Anchor::LEFT | Anchor::TOP | Anchor::BOTTOM, _ => Anchor::RIGHT | Anchor::TOP | Anchor::BOTTOM });
+            if e == "left" || e == "right" { l.set_size(1, 0); } else { l.set_size(0, 1); }
+            l.set_exclusive_zone(z);
+            l.set_keyboard_interactivity(KeyboardInteractivity::None);
+            l.commit();
+            (e, z, l, false)
+        }).collect();
+        self.bars[i].mini_zones = made;
+    }
+
+    /// a mini bar's surface (bar.minis): put at its place once its size is known
     fn make_mini(&self, qh: &QueueHandle<Self>, output: &wl_output::WlOutput, spec: MiniSpec) -> Mini {
-        let p = spec.place.as_str();
-        let mut anchor = Anchor::empty();
-        if p.starts_with("top") { anchor |= Anchor::TOP; }
-        if p.starts_with("bottom") { anchor |= Anchor::BOTTOM; }
-        if p.ends_with("left") { anchor |= Anchor::LEFT; }
-        if p.ends_with("right") { anchor |= Anchor::RIGHT; }
         let ms = self.compositor.create_surface(qh);
         let ml = self.make_layer(ms, Layer::Top, "monolith-native-mini", output);
-        ml.set_anchor(anchor);
+        // (held by its corner, at its place on the screen: it can go anywhere from there, gliding)
+        ml.set_anchor(Anchor::TOP | Anchor::LEFT);
         ml.set_size(40, desk::H);
         ml.set_exclusive_zone(-1);
-        let bottom = self.mini_bottom();
-        if p.starts_with("bottom") { ml.set_margin(0, desk::MARGIN + 1, bottom, desk::MARGIN); } else { ml.set_margin(desk::mini_top(), desk::MARGIN + 1, 0, desk::MARGIN); }
+        ml.set_margin(-200, 0, 0, 0);
         ml.set_keyboard_interactivity(KeyboardInteractivity::None);
         ml.commit();
         Mini { shadow: self.make_shadow(&ml), click: ClickPulse::default(), blur: BarBlur::new(self.blur.as_ref(), &ml, qh), layer: ml, width: 40, configured: false, drawn: String::new(), frame_asked: false, hits: Vec::new(), pool: None, dodge: spec.show == "dodge", tucked: false, hovered: false, shown: true,
-            top: if p.starts_with("bottom") { bottom } else { desk::mini_top() }, slide: draw::Tween::at(1.0), away_set: false, leaving: false, spec }
+            top: 0, slide: draw::Tween::at(1.0), away_set: false, leaving: false, size: (0, 0), at: (0, -200), home: (0, 0), glide: None, placed: false, level: false, ys: Vec::new(), pic: None, spec }
     }
 
-    /// bar.minis changed: the ones still there kept as they are, new ones sliding in, the ones
-    /// taken out sliding away first (they were all made again at once: the others blinked, the
-    /// gone one just vanished)
+    /// bar.minis changed: each keeps its surface and takes its new settings (another place: it
+    /// glides there), new ones slide in, the ones taken out slide away first. (One whose settings
+    /// changed was taken away and made again: every step of its size slider, every module added,
+    /// it left and came back)
     fn rebuild_minis(&mut self) {
         let specs = mini_specs();
         if specs == self.mini_specs { return; }
@@ -3482,15 +3803,32 @@ impl App {
         for i in 0..self.bars.len() {
             let out = self.bars[i].output.clone();
             let mut old: Vec<Mini> = std::mem::take(&mut self.bars[i].minis);
-            let mut made: Vec<Mini> = Vec::new();
-            for sp in &specs {
-                if let Some(k) = old.iter().position(|m| !m.leaving && m.spec == *sp) { made.push(old.remove(k)); continue; }
-                let mut m = self.make_mini(&qh, &out, sp.clone());
-                if anim { m.slide = draw::Tween::at(0.0); m.tucked = true; }
-                made.push(m);
+            let mut gone: Vec<Mini> = Vec::new();
+            let mut k = 0;
+            while k < old.len() { if old[k].leaving { gone.push(old.remove(k)); } else { k += 1; } }
+            // (one taken out from among the others: that one goes, the rest stay as they are)
+            if old.len() == specs.len() + 1 {
+                let k = (0..specs.len()).find(|k| old[*k].spec != specs[*k]).unwrap_or(specs.len());
+                gone.push(old.remove(k));
             }
-            for mut m in old {
-                if !anim || !m.configured { continue; }
+            let mut made: Vec<Mini> = Vec::new();
+            let mut old = old.into_iter();
+            for sp in &specs {
+                match old.next() {
+                    Some(mut m) => {
+                        if m.spec != *sp { m.dodge = sp.show == "dodge"; m.spec = sp.clone(); m.drawn.clear(); }
+                        made.push(m);
+                    }
+                    None => {
+                        let mut m = self.make_mini(&qh, &out, sp.clone());
+                        if anim { m.slide = draw::Tween::at(0.0); m.tucked = true; }
+                        made.push(m);
+                    }
+                }
+            }
+            gone.extend(old);
+            for mut m in gone {
+                if !anim || !m.configured || !m.shown { continue; }
                 m.leaving = true;
                 m.drawn.clear();
                 made.push(m);
@@ -3524,7 +3862,7 @@ impl App {
         wl.commit();
         let wall = Wall { layer: wl, size: (0, 0), path: None, pool: None };
         let bar_shadow = self.make_shadow(&layer);
-        self.bars.push(Bar { shadow: bar_shadow, morph: None, size_set: None, click: ClickPulse::default(), blur: BarBlur::new(self.blur.as_ref(), &layer, qh), output, name, layer, width: 600, scale, configured: false, drawn: String::new(), hover_x: None, frame_asked: false, drawn_at: Instant::now(), fade: Default::default(), hits: Vec::new(), hidden, tucked: false, hovered: false, applied: String::new(), slide: draw::Tween::at(1.0), away_set: false, extra: 0, edge: None, edge_hovered: false, left_at: None, minis, wall, dock: None });
+        self.bars.push(Bar { mini_zones: Vec::new(), shadow: bar_shadow, morph: None, size_set: None, click: ClickPulse::default(), blur: BarBlur::new(self.blur.as_ref(), &layer, qh), output, name, layer, width: 600, scale, configured: false, drawn: String::new(), hover_x: None, frame_asked: false, drawn_at: Instant::now(), fade: Default::default(), hits: Vec::new(), hidden, tucked: false, hovered: false, applied: String::new(), slide: draw::Tween::at(1.0), away_set: false, extra: 0, edge: None, edge_hovered: false, left_at: None, minis, wall, dock: None });
     }
 
     /// a monitor's wallpaper decoded (on a thread) when its picture isn't the one shown
@@ -3736,7 +4074,7 @@ impl App {
         let own = shadow::own_layers().then(|| {
             let s = self.compositor.create_surface(&self.qh);
             // (the bar's has its own name: Hyprland is told to leave the bar and it alone when they move)
-            let l = self.layer_shell.create_layer_surface(&self.qh, s, kind, Some(if ns == "monolith-native-taskbar" { "monolith-native-taskbar-shadow" } else { "monolith-native-shadow" }), Some(output));
+            let l = self.layer_shell.create_layer_surface(&self.qh, s, kind, Some(match ns { "monolith-native-taskbar" => "monolith-native-taskbar-shadow", "monolith-native-mini" => "monolith-native-mini-shadow", _ => "monolith-native-shadow" }), Some(output));
             l.set_anchor(Anchor::TOP | Anchor::LEFT);
             l.set_size(1, 1);
             l.set_exclusive_zone(-1);
@@ -4836,12 +5174,32 @@ impl App {
 
     /// a drop-down's panel over a taskbar module at `cx`: 10 above the taskbar's top (the shell's
     /// point is inside the module, 6 down), kept 12 from the screen's sides
+    /// a drop-down opened from a mini bar a moment ago: whether it hangs from the top, how far
+    /// from that edge (the top, or the bottom), how far from the left. Under one along the top,
+    /// over one along the bottom, beside one down a side
+    fn drop_from_mini(&mut self, screen: (u32, u32), size: (u32, u32)) -> Option<(bool, i32, i32)> {
+        let (at, r, edge, cy) = self.drop_from.take()?;
+        if at.elapsed() > Duration::from_millis(150) { return None; }
+        let (sw, sh, w, h) = (screen.0 as i32, screen.1 as i32, size.0 as i32, size.1 as i32);
+        let mid_x = (r[0] + r[2] / 2 - w / 2).clamp(12, (sw - w - 12).max(12));
+        let mid_y = (cy as i32 - h / 2).clamp(12, (sh - h - 12).max(12));
+        Some(match edge {
+            "top" => (true, r[1] + r[3] + 6, mid_x),
+            "bottom" => (false, sh - r[1] + 6, mid_x),
+            "left" => (true, mid_y, r[0] + r[2] + 6),
+            _ => (true, mid_y, (r[0] - w - 6).max(12)),
+        })
+    }
+
     fn drop_panel(&mut self, output: &wl_output::WlOutput, cx: f64, ns: &str, size: (u32, u32)) -> Panel {
         let screen = self.bars.iter().find(|b| &b.output == output).map(|b| b.wall.size).unwrap_or((1920, 1080));
         let left = (cx - size.0 as f64 / 2.0).clamp(12.0, (screen.0 as f64 - size.0 as f64 - 12.0).max(12.0)) as i32;
         // (under the bar at the top, over it at the bottom)
         let top = self.island.as_ref().is_some_and(|s| !s.bottom);
         let gap = self.island.as_ref().map_or(desk::H as i32 + desk::DOCK_MARGIN, |s| s.reserve()) + 4;
+        // (opened from a mini bar: away from it, where it is)
+        let (top, gap, left) = self.drop_from_mini(screen, size).unwrap_or((top, gap, left));
+        self.drop_last = (top, gap, left);
         let mut p = self.make_panel(output, ns, Layer::Overlay, if top { Anchor::TOP | Anchor::LEFT } else { Anchor::BOTTOM | Anchor::LEFT }, size, (0, 0), KeyboardInteractivity::OnDemand);
         p.layer.set_exclusive_zone(-1);
         p.anim = if top { draw::Anim::Drop } else { draw::Anim::Slide };
@@ -5212,9 +5570,8 @@ impl App {
         let p = self.drop_panel(output, bell_x, "monolith-native-notifications-list", (notelist::W, h));
         // (as drop_panel placed it)
         let screen = self.bars.iter().find(|b| &b.output == output).map(|b| b.wall.size).unwrap_or((1920, 1080));
-        let left = (bell_x - notelist::W as f64 / 2.0).clamp(12.0, (screen.0 as f64 - notelist::W as f64 - 12.0).max(12.0)) as i32;
-        let top = self.island.as_ref().is_some_and(|s| !s.bottom);
-        let gap = self.island.as_ref().map_or(desk::H as i32 + desk::DOCK_MARGIN, |s| s.reserve()) + 4;
+        let _ = screen;
+        let (top, gap, left) = self.drop_last;
         notelist::reset();
         self.notelist = Some(NoteListWin { p, hits: Vec::new(), hover: None, scroll: 0.0, glide: draw::Glide::default(), left, gap, top, shown: (h as f32, 0.0) });
     }
@@ -5415,8 +5772,7 @@ impl App {
             }
             for m in &b.minis {
                 if !m.shown || m.tucked || !m.configured { continue; }
-                let (x, y) = self.mini_xy(i, m);
-                l.push((x as f32, y as f32, m.width as f32, desk::H as f32, desk::H as f32 / 2.0));
+                l.push((m.at.0 as f32, m.at.1 as f32, m.size.0 as f32, m.size.1 as f32, m.size.0.min(m.size.1) as f32 / 2.0));
             }
             (b.name.clone(), l)
         }).collect()
@@ -7586,6 +7942,13 @@ impl App {
                         settings::write("idle.actions", serde_json::Value::Array(l));
                         self.setup_idle();
                     }
+                    "mini.move" => {
+                        // (on the screen Settings is on; Settings out of the way)
+                        let out = self.settings_win.as_ref().map(|w| w.p.output.clone());
+                        let i = out.and_then(|o| self.bars.iter().position(|b| b.output == o)).unwrap_or(0);
+                        self.mini_edit_begin(i);
+                        return;
+                    }
                     "mini.add" => {
                         // (a spot no other one has yet, if there is one)
                         let mut l = settings::get("bar.minis").as_array().cloned().unwrap_or_default();
@@ -8631,7 +8994,7 @@ impl App {
             let along = if d.vert { y } else { x };
             if d.hits.iter().any(|(a, z, _)| along >= *a && along <= *z) { hand } else { CursorShape::Default }
         }
-        else if let Some(m) = self.bars.iter().find_map(|b| b.minis.iter().find(|m| on(&m.layer))) { if m.hits.iter().any(|(a, z, _)| x >= *a && x <= *z) { hand } else { CursorShape::Default } }
+        else if let Some(m) = self.bars.iter().find_map(|b| b.minis.iter().find(|m| on(&m.layer))) { if m.hit(x, y).is_some() { hand } else { CursorShape::Default } }
         else if self.hub.as_ref().is_some_and(|h| on(&h.p.layer)) {
             let h = self.hub.as_ref().unwrap();
             let extra = h.net_hits.borrow().iter().any(|t| inb(&(t.0, t.1, t.2, t.3))) || h.tl_hits.borrow().iter().any(|t| inb(&(t.0, t.1, t.2, t.3)));
@@ -9726,8 +10089,14 @@ impl App {
         let s = scale as f32;
         let mut pic = tiny_skia::Pixmap::new((notify::W as f32 * s).ceil() as u32, (ch * s).ceil() as u32 + 2)?;
         notify::draw_card(&mut self.painter, &mut pic.as_mut(), &note, 0.0, 0.0, notify::W as f32, ch, s, true, false);
-        // (the popups sit 12 in from the right, their first card 16 down)
-        Some((output, scale, thrown::Card::new(id, pic, notify::W as f32, ch, (sw - 12.0 - notify::W as f32, 16.0 + y))))
+        // (where the popups are on the screen: the side and the height Notifications has them at.
+        // It was taken to be the top right corner, 16 down: anywhere else, and under a bar at
+        // the top, a card picked up jumped there)
+        let sh = self.outputs.info(&output).and_then(|i| i.logical_size).map_or(1080.0, |(_, h)| h as f32);
+        let (pw, ph) = (notify::width() as f32, p.height as f32);
+        let ox = if p.anchor.contains(Anchor::RIGHT) { sw - pw } else if p.anchor.contains(Anchor::LEFT) { 0.0 } else { ((sw - pw) / 2.0).round() };
+        let oy = if p.anchor.contains(Anchor::TOP) { p.room.0 as f32 } else if p.anchor.contains(Anchor::BOTTOM) { sh - p.room.1 as f32 - ph } else { ((sh - ph) / 2.0).round() };
+        Some((output, scale, thrown::Card::new(id, pic, notify::W as f32, ch, (ox + notify::x0(), oy + notify::HEAD + y))))
     }
 
     /// the same for a card in the notifications' list (one that shows)
@@ -9950,29 +10319,32 @@ impl App {
             layer.set_anchor(anchor);
             layer.set_exclusive_zone(-1);
             let (mt, mb) = (if anchor.contains(Anchor::TOP) { top_m } else { 0 }, if anchor.contains(Anchor::BOTTOM) { bottom_m } else { 0 });
-            layer.set_margin(mt, if anchor.contains(Anchor::RIGHT) { 12 } else { 0 }, mb, if anchor.contains(Anchor::LEFT) { 12 } else { 0 });
-            layer.set_size(notify::W, height);
+            // (at a side its surface reaches the screen's edge: the cards stand in from it inside the surface)
+            notify::set_side(if anchor.contains(Anchor::RIGHT) { 1 } else if anchor.contains(Anchor::LEFT) { -1 } else { 0 });
+            layer.set_margin(mt, 0, mb, 0);
+            layer.set_size(notify::width(), height);
             layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             // (no frost behind them: the shell's popups are plain see-through cards)
             let blur: Option<ExtBackgroundEffectSurfaceV1> = None;
             layer.commit();
-            let pool = SlotPool::new((notify::W * 600 * 4) as usize * (scale * scale) as usize, &self.shm).expect("popup pool");
-            self.popups = Some(Popups { output, layer, blur, pool, scale, height, configured: false, boxes: Vec::new(), hover: None });
+            let pool = SlotPool::new((notify::width() * 600 * 4) as usize * (scale * scale) as usize, &self.shm).expect("popup pool");
+            self.popups = Some(Popups { output, anchor, room: (mt, mb), layer, blur, pool, scale, height, configured: false, boxes: Vec::new(), hover: None });
             return;
         }
         let compositor = &self.compositor;
+        let pressed = self.pop_press.as_ref().filter(|pp| pp.list.is_none()).map(|pp| pp.id);
         let Some(p) = self.popups.as_mut() else { return };
         if p.height != height {
             // a new size: drawn once the compositor says it's taken
             p.height = height;
             p.configured = false;
-            p.layer.set_size(notify::W, height);
+            p.layer.set_size(notify::width(), height);
             p.layer.commit();
             return;
         }
         if !p.configured { return; }
         let sc = p.scale;
-        let (w, h) = (notify::W as i32 * sc, height as i32 * sc);
+        let (w, h) = (notify::width() as i32 * sc, height as i32 * sc);
         let Ok((buffer, canvas)) = p.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
         p.boxes = notify::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, &self.notes, &hs, p.hover);
         if let (Some(b), Ok(region)) = (&p.blur, Region::new(compositor)) {
@@ -9985,7 +10357,7 @@ impl App {
         if notify::arriving(&self.notes) || height > need { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         // (the pointer only on the cards: not on the room over them, nor where a gone one was)
         if let Ok(region) = Region::new(compositor) {
-            for (x, y, ww, hh) in notify::rests(&self.notes, &hs) { region.add(x, y, ww, hh); }
+            for (x, y, ww, hh) in notify::rests(&self.notes, &hs, pressed) { region.add(x, y, ww, hh); }
             s.set_input_region(Some(region.wl_region()));
         }
         if buffer.attach_to(s).is_ok() { p.layer.commit(); }
@@ -10408,6 +10780,13 @@ impl LayerShellHandler for App {
             self.draw_dock(i);
             return;
         }
+        // (a strip that keeps windows clear of the mini bars: clear, taking nothing)
+        if let Some(z) = self.bars.iter_mut().flat_map(|b| b.mini_zones.iter_mut()).find(|z| &z.2 == layer) {
+            if hide_layer(&z.2, &self.compositor, &mut self.pool) { z.2.commit(); }
+            z.3 = true;
+            return;
+        }
+        if let Some(e) = self.mini_edit.as_mut().filter(|e| &e.layer == layer) { e.size = c.new_size; e.configured = true; self.draw_mini_edit(); return; }
         if let Some((i, k)) = self.bars.iter().enumerate().find_map(|(i, b)| b.minis.iter().position(|m| &m.layer == layer).map(|k| (i, k))) {
             let m = &mut self.bars[i].minis[k];
             m.configured = true;
@@ -10571,6 +10950,7 @@ impl KeyboardHandler for App {
         self.snap_at = Instant::now();
         if self.lock.is_some() { self.lock_key(&e); }
         else if self.capture.is_some() { self.capture_key(&e); }
+        else if self.mini_edit.is_some() { if matches!(e.keysym, Keysym::Escape | Keysym::Return | Keysym::KP_Enter) { self.mini_edit_end(); } }
         // (Menus share one window with tabs: Tab and Shift+Tab go from menu to menu)
         else if matches!(e.keysym, Keysym::Tab | Keysym::ISO_Left_Tab) && menutabs::on() && self.tab_now().is_some()
             && !self.hub.as_ref().is_some_and(|h| (h.tab == 8 && (h.tl.editing || h.tl.amount_on)) || (h.tab == 5 && h.net.asking)) {
@@ -10879,6 +11259,10 @@ impl PointerHandler for App {
                 self.capture_pointer(i, e);
                 continue;
             }
+            // (the mini bars being moved: everything on that layer is its own)
+            if self.mini_edit.as_ref().is_some_and(|ed| ed.layer.wl_surface().id() == id) { self.mini_edit_pointer(e); continue; }
+            // (a press on a mini bar let go, or the pointer gone off it, before it was held long enough)
+            if matches!(e.kind, PointerEventKind::Release { .. } | PointerEventKind::Leave { .. }) { self.mini_hold = None; }
             if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() && matches!(e.kind, PointerEventKind::Enter { .. }) {
                 let what = if self.bars.iter().any(|b| b.layer.wl_surface().id() == id) { "taskbar" } else if self.bars.iter().any(|b| b.edge.as_ref().is_some_and(|x| x.wl_surface().id() == id)) { "edge" } else if self.widgets.iter().any(|w| w.layer.wl_surface().id() == id) { "a widget" } else { "something else" };
                 eprintln!("pointer enters {what} at {:.0},{:.0}", e.position.0, e.position.1);
@@ -11183,18 +11567,29 @@ impl PointerHandler for App {
                         }
                     }
                     else {
+                        // (from a mini bar: what opens, opens away from it, where it is)
+                        if let Some((r, e)) = self.bars.iter().find_map(|b| b.minis.iter().find(|m| m.layer.wl_surface().id() == id).map(|m| ([m.at.0, m.at.1, m.size.0 as i32, m.size.1 as i32], m.edge()))) {
+                            self.drop_from = Some((Instant::now(), r, e, r[1] as f64 + y));
+                            // (held a moment on a part of it nothing's on: the mini bars are moved)
+                            let on_module = self.bars.iter().find_map(|b| b.minis.iter().find(|m| m.layer.wl_surface().id() == id)).is_some_and(|m| m.hit(x, y).is_some());
+                            if !on_module { self.mini_hold_begin(&id); }
+                        }
                         let found = self.bars.iter().find_map(|b| {
+                            if let Some(m) = b.minis.iter().find(|m| m.layer.wl_surface().id() == id) { return m.hit(x, y).map(|h| (h, b.output.clone())); }
                             let hits = if b.layer.wl_surface().id() == id { &b.hits }
                                 else if let Some(d) = b.dock.as_ref().filter(|d| d.layer.wl_surface().id() == id) { &d.hits }
-                                else { &b.minis.iter().find(|m| m.layer.wl_surface().id() == id)?.hits };
+                                else { return None };
                             // (arranging: an app's × or pin only from its top corner, where it's drawn; under
                             // it, the app itself: a press there to drag it took it off)
                             hits.iter().find(|(a, z, h)| x >= *a && x <= *z && (!matches!(h, desk::Hit::Unpin(_) | desk::Hit::Pin(_)) || y <= 24.0)).map(|t| (t.2, b.output.clone()))
                         });
                         // (where on the screen the bell is: the taskbar is centred)
-                        let mod_x = |want: desk::Hit| self.bars.iter().find(|b| b.layer.wl_surface().id() == id).and_then(|b| {
-                            let (a, z, _) = b.hits.iter().find(|t| t.2 == want)?;
-                            Some((b.wall.size.0 as f64 - b.width as f64) / 2.0 + (a + z) / 2.0)
+                        let mod_x = |want: desk::Hit| self.bars.iter().find_map(|b| {
+                            if b.layer.wl_surface().id() == id {
+                                let (a, z, _) = b.hits.iter().find(|t| t.2 == want)?;
+                                return Some((b.wall.size.0 as f64 - b.width as f64) / 2.0 + (a + z) / 2.0);
+                            }
+                            b.minis.iter().find(|m| m.layer.wl_surface().id() == id)?.module_at(want).map(|c| c.0)
                         });
                         if let (Some((desk::Hit::Notes, out)), Some(bx)) = (&found, mod_x(desk::Hit::Notes)) { let out = out.clone(); self.toggle_notes(&out, bx); continue; }
                         // (System monitor → Clicking the bar's stats: the drop-down, or the control center's Monitor tab)
@@ -11443,8 +11838,8 @@ impl PointerHandler for App {
                     let up = self.bar_wheel < 0.0;
                     self.bar_wheel = 0.0;
                     let found = self.bars.iter().find_map(|b| {
-                        let hits = if b.layer.wl_surface().id() == id { &b.hits } else { &b.minis.iter().find(|m| m.layer.wl_surface().id() == id)?.hits };
-                        hits.iter().find(|(a, z, _)| x >= *a && x <= *z).map(|t| (t.2, b.name.clone()))
+                        if b.layer.wl_surface().id() == id { return b.hits.iter().find(|(a, z, _)| x >= *a && x <= *z).map(|t| (t.2, b.name.clone())); }
+                        b.minis.iter().find(|m| m.layer.wl_surface().id() == id)?.hit(x, y).map(|h| (h, b.name.clone()))
                     });
                     let sp = island::Spec::load();
                     match found {
@@ -12493,10 +12888,7 @@ fn module_box(bars: &[Bar], output: &wl_output::WlOutput, tab: usize, island: Op
     }
     for m in &b.minis {
         if !m.shown || m.tucked || !m.configured || !m.hits.iter().any(|(_, _, h)| wants(h)) { continue; }
-        let p = m.spec.place.as_str();
-        let x = if p.ends_with("left") { desk::MARGIN as f32 } else if p.ends_with("right") { sw - desk::MARGIN as f32 - m.width as f32 } else { (sw - m.width as f32) / 2.0 };
-        let y = if p.starts_with("bottom") { sh - m.top as f32 - desk::H as f32 } else { m.top as f32 };
-        return Some([x, y, m.width as f32, desk::H as f32]);
+        return Some([m.at.0 as f32, m.at.1 as f32, m.size.0 as f32, m.size.1 as f32]);
     }
     None
 }
