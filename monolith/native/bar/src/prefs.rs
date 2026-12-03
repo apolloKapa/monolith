@@ -1934,7 +1934,7 @@ pub(crate) fn wrap(p: &mut Painter, t: &str, px: f32, room: f32, max: usize) -> 
 
 /// a glyph turned and sized about its middle (an arrow turning over, an icon tilting under the pointer)
 #[allow(clippy::too_many_arguments)]
-fn glyph_turn(p: &mut Painter, pm: &mut PixmapMut, name: &str, cx: f32, cy: f32, px: f32, col: tiny_skia::Color, s: f32, filled: bool, deg: f32, scale: f32) {
+pub(crate) fn glyph_turn(p: &mut Painter, pm: &mut PixmapMut, name: &str, cx: f32, cy: f32, px: f32, col: tiny_skia::Color, s: f32, filled: bool, deg: f32, scale: f32) {
     if deg.abs() < 0.4 && (scale - 1.0).abs() < 0.005 { glyph_f(p, pm, name, cx, cy, px, col, s, filled); return; }
     let side = (px * s * 1.6).ceil().max(4.0) as u32;
     let Some(mut tmp) = tiny_skia::Pixmap::new(side, side) else { return };

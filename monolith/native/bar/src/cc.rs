@@ -945,8 +945,12 @@ fn monitor(p: &mut Painter, pm: &mut PixmapMut, by: f32, s: f32, e: &Extra) {
 
 /// a wavy progress line (WavyBar, thick 5) `w` long, `to` filled
 #[allow(clippy::too_many_arguments)]
-pub fn wavy_line(pm: &mut PixmapMut, x: f32, mid: f32, w: f32, to: f32, s: f32, col: Color, track: Color) {
-    let (thick, amp, wl) = (5.0f32, if crate::draw::look().wavy { 4.0f32 } else { 0.0 }, 36.0f32);
+pub fn wavy_line(pm: &mut PixmapMut, x: f32, mid: f32, w: f32, to: f32, s: f32, col: Color, track: Color) { wavy_bar(pm, x, mid, w, to, s, 5.0, col, track) }
+
+/// the same `thick` (the shell's WavyBar: a thicker line waves higher and longer)
+#[allow(clippy::too_many_arguments)]
+pub fn wavy_bar(pm: &mut PixmapMut, x: f32, mid: f32, w: f32, to: f32, s: f32, thick: f32, col: Color, track: Color) {
+    let (amp, wl) = (if crate::draw::look().wavy { (thick * 0.8).clamp(1.5, 4.0) } else { 0.0 }, (thick * 8.0).clamp(18.0, 36.0));
     let hi = to.clamp(0.0, 1.0) * w;
     let mut paint = Paint::default();
     paint.anti_alias = true;

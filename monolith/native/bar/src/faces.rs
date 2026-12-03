@@ -482,6 +482,21 @@ pub fn wellbeing(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, d:
         p.text(pm, &dt, (tx + 16.0) * k, mid * k, 10.0 * k, sub, false);
     }
     y += line + 8.0;
+    // the goal: a bar to it (red past it), and how far off it is (WellbeingCard's; its room was
+    // kept in the height, the bar itself wasn't drawn)
+    if d.goal > 0 {
+        let part = (d.total as f32 / d.goal as f32).min(1.0);
+        let col = if d.total > d.goal { rgb(p, "error", (255, 120, 110), 1.0) } else { accent };
+        if crate::draw::look().wavy { crate::cc::wavy_bar(pm, x0, y + 3.5, cw, part, k, 7.0, col, alpha(p.colors.text, 0.2)); }
+        else {
+            let r = if crate::draw::look().square { 0.0 } else { 3.5 * k };
+            Painter::pill(pm, x0 * k, y * k, cw * k, 7.0 * k, r, alpha(p.colors.text, 0.12));
+            Painter::pill(pm, x0 * k, y * k, (cw * part).max(7.0) * k, 7.0 * k, r, col);
+        }
+        let t = if d.total > d.goal { format!("Over your {} goal by {}", fmt_short(d.goal), fmt_short(d.total - d.goal)) } else { format!("{} left of your {} goal", fmt_short(d.goal - d.total), fmt_short(d.goal)) };
+        p.text(pm, &t, x0 * k, (y + 16.0) * k, 10.0 * k, sub, false);
+        y += 22.0 + 8.0;
+    }
     // the apps used most: icon, name, time, a line as long as their share
     for (name, ic, secs) in top.iter().copied() {
         let mid = y + 11.0;

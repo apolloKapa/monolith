@@ -1300,8 +1300,12 @@ pub fn wellbeing_apps(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f3
         p.text_k(pm, &tt, (lx + rw) * z - ttw, (y + 8.0) * z, 11.0 * z, subc, 5);
         let nm = elide(p, name, 12.0 * z, 0, rw * z - ttw - 8.0 * z);
         p.text_k(pm, &nm, lx * z, (y + 8.0) * z, 12.0 * z, main, 0);
-        Painter::pill(pm, lx * z, (y + 21.0) * z, rw * z, 5.0 * z, rnd(2.5 * z), alpha(text, 0.1));
-        Painter::pill(pm, lx * z, (y + 21.0) * z, (rw * secs as f32 / most as f32).max(5.0) * z, 5.0 * z, rnd(2.5 * z), if i == 0 { accent } else { alpha(accent, 0.55) });
+        let (part, col) = ((rw * secs as f32 / most as f32).max(5.0), if i == 0 { accent } else { alpha(accent, 0.55) });
+        if crate::draw::look().wavy { crate::cc::wavy_line(pm, lx, y + 21.0 + 2.5, rw, part / rw.max(1.0), z, col, alpha(text, 0.18)); }
+        else {
+            Painter::pill(pm, lx * z, (y + 21.0) * z, rw * z, 5.0 * z, rnd(2.5 * z), alpha(text, 0.1));
+            Painter::pill(pm, lx * z, (y + 21.0) * z, part * z, 5.0 * z, rnd(2.5 * z), col);
+        }
         y += 28.0 + 8.0;
     }
 }
@@ -1340,9 +1344,13 @@ pub fn music_card(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n
     }
     // how far along: a line, the times under it
     let (bx, by, bw) = (14.0 * z, 124.0 * z, (lw - 28.0) * z);
-    Painter::pill(pm, bx, by, bw, 5.0 * z, rnd(2.5 * z), alpha(text, 0.15));
     let frac = if has && m.len > 0.0 { (m.pos / m.len).clamp(0.0, 1.0) as f32 } else { 0.0 };
-    if frac > 0.0 { Painter::pill(pm, bx, by, (bw * frac).max(5.0 * z), 5.0 * z, rnd(2.5 * z), accent); }
+    // (wavy lines on: the part played waves, as the shell's WavyBar)
+    if crate::draw::look().wavy { crate::cc::wavy_line(pm, 14.0, 124.0 + 2.5, lw - 28.0, frac, z, accent, alpha(text, 0.2)); }
+    else {
+        Painter::pill(pm, bx, by, bw, 5.0 * z, rnd(2.5 * z), alpha(text, 0.15));
+        if frac > 0.0 { Painter::pill(pm, bx, by, (bw * frac).max(5.0 * z), 5.0 * z, rnd(2.5 * z), accent); }
+    }
     if has && m.len > 0.0 { out.push((bx / s, by / s - 6.0, bw / s, 5.0 * z / s + 12.0, SEEK)); }
     let stamp = |t: f64| { let t = t.max(0.0) as u64; format!("{}:{:02}", t / 60, t % 60) };
     let (a, b) = (if has { stamp(m.pos) } else { "0:00".into() }, if has { stamp(m.len) } else { "0:00".into() });

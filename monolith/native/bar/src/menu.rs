@@ -28,7 +28,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let mut y = PAD * s;
     for (i, e) in entries.iter().enumerate() {
         if e.separator {
-            Painter::pill(&mut pm, 14.0 * s, y + SEP * s / 2.0 - 0.5 * s, wf - 28.0 * s, 1.0 * s, 0.5 * s, p.colors.soft);
+            // (waving with wavy lines on, as the shell's dividers)
+            crate::draw::divider(&mut pm, 14.0 * s, y + SEP * s / 2.0 - 0.5 * s, wf - 28.0 * s, s, p.colors.soft);
             y += SEP * s;
             continue;
         }
@@ -67,22 +68,25 @@ const DESK_ROW: f32 = 36.0;
 fn tile(id: i32) -> Option<(&'static str, &'static str)> {
     Some(match id { NIGHT => ("nightlight", "Night"), AWAKE => ("coffee", "Awake"), LOCK => ("lock", "Lock"), RESTART => ("restart_alt", "Restart"), _ => return None })
 }
-/// a widget's own menu (a right click on it): its name over its looks, then what to do with it
+/// a widget's own menu (a right click on it): its name, its look in a box that opens the list of
+/// them (the shell's Dropdown), then what to do with it
 pub const W_HEAD: i32 = 100;
 pub const W_LABEL: i32 = 101;
+/// the box with the look chosen (its `toggle`: the list is open)
+pub const W_STYLE: i32 = 102;
 pub const W_MOVE: i32 = 20;
 pub const W_ADD: i32 = 21;
 pub const W_REMOVE: i32 = 22;
-/// a look's row: W_LOOK and its place in the kind's list
+/// a look in the list: W_LOOK and its place in the kind's list
 pub const W_LOOK: i32 = 200;
 
 /// a row's icon
 fn row_icon(id: i32) -> &'static str {
     match id { 1 => "wallpaper", 3 => "widgets", 10 => "desktop_windows", 6 => "palette", 7 => "settings", W_MOVE => "open_with", W_ADD => "add", W_REMOVE => "delete", _ => "chevron_right" }
 }
-/// a row's height: the widget's name stands taller, a small heading and a look's row lower
+/// a row's height: the widget's name stands taller, a small heading lower, the look's box with room under it
 fn row_h(e: &Entry) -> f32 {
-    if e.separator { SEP } else if e.id == W_HEAD { 48.0 } else if e.id == W_LABEL { 24.0 } else if e.id >= W_LOOK { 32.0 } else { DESK_ROW }
+    if e.separator { SEP } else if e.id == W_HEAD { 48.0 } else if e.id == W_LABEL { 24.0 } else if e.id == W_STYLE { 46.0 } else { DESK_ROW }
 }
 
 pub fn desk_height(entries: &[Entry]) -> u32 {
@@ -125,12 +129,12 @@ pub fn paint_desk(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, pr
     for (i, e) in entries.iter().enumerate() {
         if tile(e.id).is_some() { continue; }
         if e.separator {
-            Painter::pill(&mut pm, 14.0 * s, (y + SEP / 2.0 - 0.5) * s, wf - 28.0 * s, 1.0 * s, 0.5 * s, p.colors.soft);
+            crate::draw::divider(&mut pm, 14.0 * s, (y + SEP / 2.0 - 0.5) * s, wf - 28.0 * s, s, p.colors.soft);
             y += SEP;
             continue;
         }
         let rh = row_h(e);
-        // (a widget's menu: its icon in a bubble and its name; "Style"; a look, ticked when it's the one)
+        // (a widget's menu: its icon in a bubble and its name; "Style"; the look chosen, in a box that opens the list)
         if e.id == W_HEAD {
             let (icon, name) = e.label.split_once('\u{1f}').unwrap_or(("widgets", &e.label));
             Painter::pill(&mut pm, 12.0 * s, (y + 6.0) * s, 34.0 * s, 34.0 * s, 17.0 * s, tint(accent, 0.2));
@@ -141,20 +145,89 @@ pub fn paint_desk(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, pr
         }
         if e.id == W_LABEL { p.text(&mut pm, &e.label, 16.0 * s, (y + rh / 2.0 + 2.0) * s, 11.5 * s, dim, false); y += rh; continue; }
         let hov = hover == Some(i);
+        if e.id == W_STYLE {
+            // (ui/Dropdown.qml: lit under the pointer, ringed in the accent while its list is open,
+            // its arrow turned over)
+            let open = e.toggle == Some(true);
+            let (fx, fw, fh) = (14.0, lw - 28.0, 40.0);
+            let (ow, oc) = crate::draw::outline(text, accent);
+            // (its fill laid over the menu's own body, its line stroked round it: a box cut out
+            // and filled alone showed whatever lies behind the menu through it)
+            Painter::pill(&mut pm, fx * s, y * s, fw * s, fh * s, 12.0 * s, if hov || open { p.colors.soft } else { p.colors.softer });
+            let bw = if open { 2.0 } else { ow.max(1.0) };
+            round_line(&mut pm, (fx + bw / 2.0) * s, (y + bw / 2.0) * s, (fw - bw) * s, (fh - bw) * s, (12.0 - bw / 2.0) * s, bw * s, if open { accent } else if ow > 0.0 { oc } else { tint(text, 0.12) });
+            let mut label = e.label.clone();
+            while p.width_k(&label, 13.0 * s, 5) > (fw - 16.0 - 40.0) * s && label.chars().count() > 2 { label.pop(); label.pop(); label.push('…'); }
+            p.text_k(&mut pm, &label, (fx + 16.0) * s, (y + fh / 2.0) * s, 13.0 * s, text, 5);
+            crate::prefs::glyph_turn(p, &mut pm, "expand_more", fx + fw - 22.0, y + fh / 2.0, 20.0, text, s, false, if open { 180.0 } else { 0.0 }, 1.0);
+            rows.push((fx, y, fw, fh, i));
+            y += rh;
+            continue;
+        }
         let danger = e.id == W_REMOVE;
         let red = p.colors.m("error", (255, 110, 110), 1.0);
         if hov { Painter::pill(&mut pm, 6.0 * s, y * s, wf - 12.0 * s, rh * s, 11.0 * s, if danger { tint(red, 0.16) } else { p.colors.softer }); }
-        if e.id >= W_LOOK {
-            let on = e.toggle == Some(true);
-            Painter::pill(&mut pm, 22.0 * s, (y + rh / 2.0 - 3.0) * s, 6.0 * s, 6.0 * s, 3.0 * s, if on { accent } else { tint(dim, 0.5) });
-            p.text_k(&mut pm, &e.label, 40.0 * s, (y + rh / 2.0) * s, 13.0 * s, if on { text } else { tint(text, 0.82) }, if on { 5 } else { 0 });
-            if on { crate::cc::glyph(p, &mut pm, "check", lw - 26.0, y + rh / 2.0, 17.0, accent, s); }
-        } else {
-            crate::cc::glyph(p, &mut pm, row_icon(e.id), 26.0, y + rh / 2.0, 19.0, if danger { red } else if hov { accent } else { dim }, s);
-            p.text(&mut pm, &e.label, 48.0 * s, (y + rh / 2.0) * s, 13.5 * s, if danger { red } else { text }, false);
-        }
+        crate::cc::glyph(p, &mut pm, row_icon(e.id), 26.0, y + rh / 2.0, 19.0, if danger { red } else if hov { accent } else { dim }, s);
+        p.text(&mut pm, &e.label, 48.0 * s, (y + rh / 2.0) * s, 13.5 * s, if danger { red } else { text }, false);
         rows.push((6.0, y, lw - 12.0, rh, i));
         y += rh;
+    }
+    if progress < 0.999 {
+        let k = (progress.clamp(0.0, 1.0) * 255.0) as u32;
+        for b in pm.data_mut().iter_mut() { *b = (*b as u32 * k / 255) as u8; }
+    }
+    rows
+}
+
+/// a rounded box's outline, `thick` wide
+#[allow(clippy::too_many_arguments)]
+fn round_line(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, thick: f32, col: tiny_skia::Color) {
+    let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
+    let k = r * 0.5523;
+    let mut pb = tiny_skia::PathBuilder::new();
+    pb.move_to(x + r, y);
+    pb.line_to(x + w - r, y); pb.cubic_to(x + w - r + k, y, x + w, y + r - k, x + w, y + r);
+    pb.line_to(x + w, y + h - r); pb.cubic_to(x + w, y + h - r + k, x + w - r + k, y + h, x + w - r, y + h);
+    pb.line_to(x + r, y + h); pb.cubic_to(x + r - k, y + h, x, y + h - r + k, x, y + h - r);
+    pb.line_to(x, y + r); pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
+    pb.close();
+    let Some(path) = pb.finish() else { return };
+    let mut paint = tiny_skia::Paint::default();
+    paint.set_color(col); paint.anti_alias = true;
+    pm.stroke_path(&path, &paint, &tiny_skia::Stroke { width: thick, ..Default::default() }, tiny_skia::Transform::identity(), None);
+}
+
+// ── a list that drops out of a box (the looks of a widget) ──
+
+const LIST_ROW: f32 = 38.0;
+const LIST_GAP: f32 = 2.0;
+
+pub fn list_height(n: usize) -> u32 { (12.0 + n as f32 * LIST_ROW + n.saturating_sub(1) as f32 * LIST_GAP).ceil() as u32 }
+
+/// the list at `progress` (ui/Dropdown.qml's): the one chosen on the accent's soft colour and
+/// ticked, the pointer's row lit; each row's box (logical) and its entry
+pub fn paint_list(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progress: f32, entries: &[Entry], hover: Option<usize>) -> Vec<(f32, f32, f32, f32, usize)> {
+    canvas.fill(0);
+    let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
+    let (wf, hf) = (w as f32, h as f32);
+    let lw = wf / s;
+    // (solid: it lies over the menu's own rows, which would show through it)
+    let body = { let f = p.colors.frame; crate::draw::c(f.0, f.1, f.2, 255) };
+    Painter::pill(&mut pm, 0.0, 0.0, wf, hf, 16.0 * s, crate::draw::rim(p.colors.edge, body));
+    Painter::pill(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, 15.0 * s, body);
+    let (box_c, on_box) = (p.colors.m("primary_container", (60, 60, 60), 1.0), p.colors.m("on_primary_container", (230, 230, 230), 1.0));
+    let mut rows = Vec::new();
+    let mut y = 6.0;
+    for (i, e) in entries.iter().enumerate() {
+        let on = e.toggle == Some(true);
+        if on { Painter::pill(&mut pm, 6.0 * s, y * s, (lw - 12.0) * s, LIST_ROW * s, 10.0 * s, box_c); }
+        else if hover == Some(i) { Painter::pill(&mut pm, 6.0 * s, y * s, (lw - 12.0) * s, LIST_ROW * s, 10.0 * s, p.colors.soft); }
+        let mut label = e.label.clone();
+        while p.width_k(&label, 13.0 * s, if on { 5 } else { 0 }) > (lw - 12.0 - 44.0) * s && label.chars().count() > 2 { label.pop(); label.pop(); label.push('…'); }
+        p.text_k(&mut pm, &label, 18.0 * s, (y + LIST_ROW / 2.0) * s, 13.0 * s, if on { on_box } else { p.colors.text }, if on { 5 } else { 0 });
+        if on { crate::cc::glyph(p, &mut pm, "check", lw - 6.0 - 10.0 - 9.0, y + LIST_ROW / 2.0, 18.0, on_box, s); }
+        rows.push((6.0, y, lw - 12.0, LIST_ROW, i));
+        y += LIST_ROW + LIST_GAP;
     }
     if progress < 0.999 {
         let k = (progress.clamp(0.0, 1.0) * 255.0) as u32;

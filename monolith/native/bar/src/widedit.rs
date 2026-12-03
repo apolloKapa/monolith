@@ -14,7 +14,7 @@ use tiny_skia::Pixmap;
 
 use crate::wspec::{self, Ctl, Opt};
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Hit {
     Item(usize),
     /// an edge or corner of a widget: which sides move (1 left, 2 top, 4 right, 8 bottom)

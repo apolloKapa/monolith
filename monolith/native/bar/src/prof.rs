@@ -17,6 +17,9 @@ impl Drop for Span {
     }
 }
 
+/// ms since the shell's first timing (the test session's log)
+pub fn since_start_ms() -> f64 { start().elapsed().as_secs_f64() * 1000.0 }
+
 fn start() -> Instant { static T: std::sync::OnceLock<Instant> = std::sync::OnceLock::new(); *T.get_or_init(Instant::now) }
 
 /// time spent in the drawing primitives since the last report (ns): text, rounded boxes
