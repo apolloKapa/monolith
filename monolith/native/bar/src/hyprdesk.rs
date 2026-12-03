@@ -72,7 +72,9 @@ fn plugins_dir() -> String {
 pub fn bars_ready() -> bool {
     let built = std::fs::read_to_string(format!("{}/hyprbars.for", plugins_dir())).unwrap_or_default().trim().to_string();
     if built.is_empty() { return false; }
-    // (it wouldn't load into the Hyprland that's running now: not again until it's built anew, or Hyprland starts anew)
+    // (it wouldn't load into the Hyprland that's running now: not again until Hyprland starts anew.
+    // A plugin Hyprland refused stays in its memory for good, and what that one was built for is
+    // what every later one is held against: a new build is refused too, until Hyprland restarts)
     if std::fs::read_to_string(format!("{}/hyprbars.failed", plugins_dir())).is_ok_and(|f| f.trim() == running()) { return false; }
     // (Hyprland built again from the same source against newer libraries takes no plugin made
     // before: what its headers said then, and say now)
@@ -233,7 +235,7 @@ impl HyprDesk {
                 if !bars_listed() {
                     self.bars_failed = true;
                     let _ = std::fs::write(format!("{}/hyprbars.failed", plugins_dir()), running());
-                    if let Ok(mut c) = std::process::Command::new("notify-send").args(["-a", "Monolith", "-i", "dialog-warning", "Title bars need building again", "Hyprland has changed since they were built. Settings → Desktop → Desktop mode → Title bars on every window"]).spawn() {
+                    if let Ok(mut c) = std::process::Command::new("notify-send").args(["-a", "Monolith", "-i", "dialog-warning", "Title bars need building again", "Hyprland has changed since they were built. Settings → Desktop → Desktop mode → Title bars on every window, then log out and back in"]).spawn() {
                         std::thread::spawn(move || { let _ = c.wait(); });
                     }
                     // (the windows' rules again, for windows without title bars)

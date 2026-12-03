@@ -64,8 +64,16 @@ for d in $(pkg-config --cflags-only-I hyprland 2>/dev/null | sed 's/-I//g'); do
     case "$d" in */hyprland/src) [ -f "$d/version.h" ] && hdr="$d/version.h" && break ;; esac
 done
 if [ -n "$hdr" ]; then { printf '%s\n' "$hdr"; grep '_VERSION ' "$hdr"; } > "$dest/hyprbars.abi"; else rm -f "$dest/hyprbars.abi"; fi
-rm -f "$dest/hyprbars.failed"
+# (a Hyprland that has refused the old build keeps it in memory and refuses every later one too,
+# until it starts anew: Monolith doesn't ask it again meanwhile)
+relogin=""
+if [ -f "$dest/hyprbars.failed" ] && [ "$(cat "$dest/hyprbars.failed")" = "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then relogin=1; else rm -f "$dest/hyprbars.failed"; fi
 # (what this build can do beyond the plugin's own: Settings asks for a new build otherwise)
 printf '%s\n' "${features:-}" > "$dest/hyprbars.features"
 echo
-echo "Done: windows get title bars while Desktop mode is on."
+if [ -n "$relogin" ]; then
+    echo "Built. The Hyprland that's running refused the old build and takes no other until it starts"
+    echo "again: log out and back in, and windows get their title bars."
+else
+    echo "Done: windows get title bars while Desktop mode is on."
+fi
