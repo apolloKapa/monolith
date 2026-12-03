@@ -948,6 +948,12 @@ struct App {
     lock_pending: Option<locking::Pending>,
     auth_tx: channel::Sender<bool>,
     idle_mgr: Option<ExtIdleNotifierV1>,
+    /// while Settings waits for a new shortcut's keys: the compositor's own shortcuts paused on it
+    /// (keyboard-shortcuts-inhibit), so the keys pressed reach Settings instead of doing what they
+    /// do now (on Hyprland a niri column key said "Unknown dwindle layoutmsg"). It ends with the
+    /// recording, with Settings, or with the shell
+    keys_inhibit_mgr: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
+    keys_inhibit: Option<(wl_surface::WlSurface, ZwpKeyboardShortcutsInhibitorV1)>,
     idle: Vec<ExtIdleNotificationV1>,
     seat: Option<wl_seat::WlSeat>,
     /// told when the lock is up (the sleep delay taken from logind can go then)
@@ -1428,6 +1434,8 @@ fn main() {
         auth_tx,
         lock_pending: None,
         idle_mgr: globals.bind::<ExtIdleNotifierV1, _, _>(&qh, 1..=1, ()).ok(),
+        keys_inhibit_mgr: globals.bind::<ZwpKeyboardShortcutsInhibitManagerV1, _, _>(&qh, 1..=1, ()).ok(),
+        keys_inhibit: None,
         idle: Vec::new(),
         seat: None,
         locked_tx: None,
@@ -6494,7 +6502,19 @@ impl App {
         if let Some(w) = &mut self.settings_win { if w.p.closing.is_none() { w.p.closing = Some(Instant::now()); self.draw_settings(); } }
     }
 
+    /// the compositor's shortcuts paused while Settings records one, back as soon as it doesn't
+    fn keys_inhibit_sync(&mut self) {
+        let want = self.settings_win.as_ref().filter(|w| w.p.closing.is_none() && w.st.recording.is_some()).map(|w| w.p.layer.wl_surface().clone());
+        if self.keys_inhibit.as_ref().map(|k| &k.0) == want.as_ref() { return; }
+        if let Some((_, i)) = self.keys_inhibit.take() { i.destroy(); }
+        if let (Some(s), Some(mgr), Some(seat)) = (want, &self.keys_inhibit_mgr, &self.seat) {
+            let i = mgr.inhibit_shortcuts(&s, seat, &self.qh, ());
+            self.keys_inhibit = Some((s, i));
+        }
+    }
+
     fn draw_settings(&mut self) {
+        self.keys_inhibit_sync();
         let _prof = prof::Span::new("draw_settings");
         if self.morph_has(self.settings_win.as_ref().map(|w| &w.p)) { return; }
         prefs::SCREENS.store(self.bars.len().max(1), std::sync::atomic::Ordering::Relaxed);
@@ -11257,6 +11277,9 @@ delegate_noop!(App: ignore WpCursorShapeManagerV1);
 delegate_noop!(App: ignore WpCursorShapeDeviceV1);
 delegate_noop!(App: ExtBackgroundEffectSurfaceV1);
 delegate_noop!(App: ExtIdleNotifierV1);
+delegate_noop!(App: ignore ZwpKeyboardShortcutsInhibitManagerV1);
+delegate_noop!(App: ignore ZwpKeyboardShortcutsInhibitorV1);
+use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1, zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1};
 delegate_registry!(App);
 smithay_client_toolkit::delegate_dispatch2!(App);
 
