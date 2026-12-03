@@ -3,7 +3,7 @@
 What changed in each version of Monolith, newest first. The shell shows this in
 Settings → Updates & about.
 
-## 7.0.2
+## 7.0.2 (3 December 2026)
 - Fixed: the lock screen froze with a song playing when a Media or Visualiser widget was on it. Those widgets move with the music, and each move drew the whole lock screen again at once on every screen, faster than the screens could show it: within seconds the shell held gigabytes of memory, kept a processor core busy (the fans) and stopped answering the keyboard, until Hyprland gave up on it ("the lockscreen app died"). The lock screen now draws one frame at a time, 60 a second at most.
 - Fixed on Hyprland: when the shell is restarted while the screen is locked (an update), the screen stays locked and the lock screen comes back, instead of Hyprland's "lockscreen app died" page.
 - Small screens: the control center, Settings, the launcher and the AppImages menu are shown smaller on a screen too small for them (under 1200 by 720 after scaling, such as a laptop's 1366 by 768 scaled up), where they went off the screen's edges with no way to reach the rest. Everything on them works as before, only smaller; on bigger screens nothing changes.
