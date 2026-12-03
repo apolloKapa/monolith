@@ -15,7 +15,7 @@ use tiny_skia::{Pixmap, PixmapMut};
 use crate::draw::Painter;
 
 #[derive(Clone, Debug)]
-pub struct Spec { pub kind: String, pub face: String, pub screen: String, pub x: f64, pub y: f64, pub w: u32, pub h: u32, pub opts: serde_json::Value, pub dh: f64 }
+pub struct Spec { pub id: String, pub kind: String, pub face: String, pub screen: String, pub x: f64, pub y: f64, pub w: u32, pub h: u32, pub opts: serde_json::Value, pub dh: f64 }
 
 /// the widgets as placed (the desktop's)
 pub fn load() -> Vec<Spec> {
@@ -37,7 +37,7 @@ fn parse(items: &serde_json::Value, kinds: &[&str]) -> Vec<Spec> {
     items.as_array().into_iter().flatten().filter_map(|i| {
         let kind = i["type"].as_str()?.to_string();
         if !kinds.contains(&kind.as_str()) { return None; }
-        Some(Spec { kind, face: i["face"].as_str().unwrap_or("").into(), screen: i["screen"].as_str().unwrap_or("").into(),
+        Some(Spec { id: i["id"].as_str().unwrap_or("").into(), kind, face: i["face"].as_str().unwrap_or("").into(), screen: i["screen"].as_str().unwrap_or("").into(),
             x: i["x"].as_f64().unwrap_or(0.0), y: i["y"].as_f64().unwrap_or(0.0),
             w: i["w"].as_u64().unwrap_or(300).clamp(80, 1200) as u32, h: i["h"].as_u64().unwrap_or(120).clamp(60, 1000) as u32, opts: i["opts"].clone(), dh: i["dh"].as_f64().unwrap_or(0.0) })
     }).collect()

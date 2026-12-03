@@ -943,6 +943,8 @@ struct App {
     appimg_win: Option<AppImgWin>,
     dock_pick: Option<DockPickWin>,
     whold: Option<WHold>,
+    /// the media controls' line held: the widget, the line's start and length on it, how far along
+    wseek: Option<(usize, f32, f32, f32)>,
     /// what the Network page showed last (its next opening's height)
     net_last: netpage::Data,
     /// General → Location: what's typed in its box, and what was last looked up
@@ -1404,6 +1406,7 @@ fn main() {
         appimg_win: None,
         dock_pick: None,
         whold: None,
+        wseek: None,
         net_last: netpage::Data::default(),
         city_typed: String::new(), city_searched: String::new(),
         ddm: smithay_client_toolkit::data_device_manager::DataDeviceManagerState::bind(&globals, &qh).ok(),
@@ -7512,7 +7515,7 @@ impl App {
         let key = match (w.spec.kind.as_str(), w.spec.face.as_str()) {
             ("media", "lyrics" | "simpleLyrics") => format!("{}|{:?}|{:?}|{:?}|{}", self.media.title, self.lyrics.state, line, w.hover, self.lyrics.lines.len()),
             ("media", "round") => format!("{:?}|{:?}|{:?}|{:.2}", self.media.title, self.levels, self.media_art.is_some(), self.spin),
-            ("media", _) => format!("{:?}|{:?}|{:?}|{}", self.media, w.hover, self.status.volume, if waves { self.media_at.elapsed().as_micros() / 500 } else { 0 }),
+            ("media", _) => format!("{:?}|{:?}|{:?}|{}|{:?}", self.media, w.hover, self.status.volume, if waves { self.media_at.elapsed().as_micros() / 500 } else { 0 }, self.wseek.filter(|k| k.0 == i).map(|k| k.3)),
             ("wellbeing", _) => format!("{}", self.model.clock),
             ("user", _) => format!("user|{:?}|{}", w.hover, self.avatar.is_some()),
             ("clock", "lumen") => format!("{hms:?} {}", if sweeps { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_micros() / 500) } else { 0 }),
@@ -7535,7 +7538,11 @@ impl App {
         let hold = self.whold.as_ref().filter(|h| h.wi == i).and_then(|h| h.now().map(|(l, f)| (h.id, l, f)));
         // (where the song is by now, not where it was when playerctl last said)
         let media_now;
-        let media = if controls && self.media.playing {
+        let held = self.wseek.filter(|k| k.0 == i && self.media.len > 0.0).map(|k| k.3 as f64 * self.media.len);
+        let media = if let Some(at) = held {
+            media_now = widgets::Media { pos: at, ..self.media.clone() };
+            &media_now
+        } else if controls && self.media.playing {
             let at = self.media.pos + self.media_at.elapsed().as_secs_f64();
             media_now = widgets::Media { pos: if self.media.len > 0.0 { at.min(self.media.len) } else { at }, ..self.media.clone() };
             &media_now
@@ -7883,9 +7890,11 @@ impl App {
 
     /// the desktop's menu (a right click on the wallpaper, as the shell's wall/DesktopMenu): where
     /// the click was (logical, on `output`), kept on the screen
-    fn open_desk_menu(&mut self, output: &wl_output::WlOutput, x: f64, y: f64) {
+    /// `widget`: the widget right-clicked (its place among the ones shown): its own menu, its name
+    /// over its looks, then Move & resize, Add a widget and Remove (the shell's DesktopMenu "on a
+    /// widget")
+    fn open_desk_menu(&mut self, output: &wl_output::WlOutput, x: f64, y: f64, widget: Option<usize>) {
         if self.lock.is_some() { return; }
-        self.close_menus();
         let Some(b) = self.bars.iter().find(|b| &b.output == output) else { return };
         let name = b.name.clone();
         let screen = b.wall.size;
@@ -7893,10 +7902,40 @@ impl App {
         let e = |id: i32, label: &str| tray::Entry { id, label: label.into(), enabled: true, separator: false, toggle: None, depth: 0 };
         let t = |id: i32, label: &str, on: bool| tray::Entry { id, label: label.into(), enabled: true, separator: false, toggle: Some(on), depth: 0 };
         let sep = || tray::Entry { id: 0, label: String::new(), enabled: false, separator: true, toggle: None, depth: 0 };
+        let wspec = widget.and_then(|i| self.widgets.get(i)).map(|w| w.spec.clone()).filter(|sp| !sp.id.is_empty());
+        let (key, entries) = match &wspec {
+            Some(sp) => {
+                let off = |id: i32, label: String| tray::Entry { id, label, enabled: false, separator: false, toggle: None, depth: 0 };
+                let (tn, icon) = widedit::type_name(&sp.kind);
+                let mut v = vec![off(menu::W_HEAD, format!("{icon}\u{1f}{tn}"))];
+                let (looks, def) = widedit::faces(&sp.kind);
+                if looks.len() > 1 {
+                    v.push(off(menu::W_LABEL, "Style".into()));
+                    let now = if sp.face.is_empty() || !looks.iter().any(|l| l.0 == sp.face) { def } else { sp.face.as_str() };
+                    for (k, (id, label)) in looks.iter().enumerate() { v.push(t(menu::W_LOOK + k as i32, label, *id == now)); }
+                }
+                v.extend([sep(), e(menu::W_MOVE, "Move & resize"), e(menu::W_ADD, "Add a widget"), e(menu::W_REMOVE, "Remove this widget")]);
+                (format!("wmenu:{}", sp.id), v)
+            }
+            None => (format!("desk:{name}"), Vec::new()),
+        };
+        let size0 = (menu::W, if entries.is_empty() { 0 } else { menu::desk_height(&entries) });
+        // (the same menu asked for where it already is, a second right click on the spot: it stays.
+        // It was closed and opened again, dropping in anew each time)
+        if let Some(m) = self.menu.as_ref().filter(|m| m.p.closing.is_none() && m.key == key) {
+            if let Some(&(l, tp)) = self.glass_at.get(&m.p.layer.wl_surface().id()) {
+                let h = m.p.size.1 as i32;
+                let left = (x.round() as i32).clamp(8, (screen.0 as i32 - menu::W as i32 - 8).max(8));
+                let top = (y.round() as i32).clamp(8, (screen.1 as i32 - h - 8).max(8));
+                if (l - left).abs() <= 12 && (tp - top).abs() <= 12 { return; }
+            }
+        }
+        let _ = size0;
+        self.close_menus();
         // (its switches and the two things done at once as a row of tiles (menu.rs), then the
         // places it opens)
-        let entries = vec![t(menu::NIGHT, "Night light", night), t(menu::AWAKE, "Stay awake", self.awake), e(menu::LOCK, "Lock"), e(menu::RESTART, "Restart Monolith"), sep(),
-            e(1, "Change wallpaper"), e(3, "Edit widgets"), sep(), e(10, "Displays"), e(6, "Theme"), e(7, "Settings")];
+        let entries = if !entries.is_empty() { entries } else { vec![t(menu::NIGHT, "Night light", night), t(menu::AWAKE, "Stay awake", self.awake), e(menu::LOCK, "Lock"), e(menu::RESTART, "Restart Monolith"), sep(),
+            e(1, "Change wallpaper"), e(3, "Edit widgets"), sep(), e(10, "Displays"), e(6, "Theme"), e(7, "Settings")] };
         let size = (menu::W, menu::desk_height(&entries));
         let left = (x.round() as i32).clamp(8, (screen.0 as i32 - size.0 as i32 - 8).max(8));
         let top = (y.round() as i32).clamp(8, (screen.1 as i32 - size.1 as i32 - 8).max(8));
@@ -7906,7 +7945,26 @@ impl App {
         p.layer.set_margin(top, 0, 0, left);
         self.glass_at.insert(p.layer.wl_surface().id(), (left, top));
         p.layer.commit();
-        self.menu = Some(MenuWin { p, key: format!("desk:{name}"), entries, rows: Vec::new(), hover: None });
+        self.menu = Some(MenuWin { p, key, entries, rows: Vec::new(), hover: None });
+    }
+
+    /// an entry of a widget's own menu picked (`item`: the widget's id in widgets.items)
+    fn widget_menu_pick(&mut self, item: &str, id: i32) {
+        let mut items = prefs::load()["widgets"]["items"].as_array().cloned().unwrap_or_default();
+        let Some(at) = items.iter().position(|i| i["id"].as_str() == Some(item)) else { return };
+        match id {
+            menu::W_MOVE => { if self.widedit.is_none() { self.start_widedit(false); } if let Some(we) = &mut self.widedit { we.e.selected = Some(at); } self.widedit_dirty(None); }
+            menu::W_ADD => { if self.widedit.is_none() { self.start_widedit(false); } }
+            menu::W_REMOVE => { items.remove(at); settings::write("widgets.items", serde_json::Value::Array(items)); self.widget_specs.clear(); self.place_widgets(); self.draw_widgets(); }
+            k if k >= menu::W_LOOK => {
+                let kind = items[at]["type"].as_str().unwrap_or("").to_string();
+                let Some((face, _)) = widedit::faces(&kind).0.get((k - menu::W_LOOK) as usize) else { return };
+                items[at]["face"] = (*face).into();
+                settings::write("widgets.items", serde_json::Value::Array(items));
+                self.widget_specs.clear(); self.place_widgets(); self.draw_widgets();
+            }
+            _ => {}
+        }
     }
 
     /// an entry of the desktop's menu picked
@@ -7949,7 +8007,7 @@ impl App {
         if still_mode == draw::Still::Use { if let Some(v) = &m.p.still { draw::still_apply(v, canvas, w as u32, h as u32, progress, fade_a, fx_anim, 1.0); } } else if fading {} else {
         let progress_now = progress;
         let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
-        m.rows = if m.key.starts_with("desk:") { menu::paint_desk(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, &m.entries, m.hover) }
+        m.rows = if m.key.starts_with("desk:") || m.key.starts_with("wmenu:") { menu::paint_desk(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, &m.entries, m.hover) }
             else { menu::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, &m.entries, m.hover) };
         if still_mode == draw::Still::Make { let v = canvas.to_vec(); draw::still_apply(&v, canvas, w as u32, h as u32, progress_now, fade_a, fx_anim, 1.0); m.p.still = Some(v); m.p.fade.reset(); } else { m.p.still = None; if still_mode == draw::Still::Paint { m.p.more = m.p.fade.present(canvas, w as usize, m.p.timing.0 > 0.0 && self.snap_at.elapsed() > Duration::from_millis(150), draw::fade_ms()); } }
         }
@@ -8011,7 +8069,7 @@ impl App {
         let m = self.menu.as_ref()?;
         let (x, y) = (x as f32, y as f32);
         // (a tray menu's rows run its whole width; the desktop's tiles stand side by side)
-        let side = m.key.starts_with("desk:");
+        let side = m.key.starts_with("desk:") || m.key.starts_with("wmenu:");
         m.rows.iter().find(|r| y >= r.1 && y <= r.1 + r.3 && (!side || (x >= r.0 && x <= r.0 + r.2))).map(|r| r.4)
     }
 
@@ -10287,8 +10345,10 @@ impl PointerHandler for App {
                         self.tray_menu_at(&id, i, x);
                         self.tray_click(i, true, x, y);
                     }
-                    else if let Some(out) = wall_of { self.open_desk_menu(&out, x, y); }
-                    else if let Some((out, (wx, wy))) = widget_on { self.open_desk_menu(&out, wx as f64 + x, wy as f64 + y); }
+                    // (on the menu itself: it stays as it is)
+                    else if on_menu {}
+                    else if let Some(out) = wall_of { self.open_desk_menu(&out, x, y, None); }
+                    else if let Some((out, (wx, wy))) = widget_on { self.open_desk_menu(&out, wx as f64 + x, wy as f64 + y, on_widget); }
                     // (a wallpaper right-clicked: on this screen only, as the shell did)
                     else if on_picker { if let Some(h @ wallpick::Hit::Card(_)) = tile_at(self) { self.picker_press(h, true); } }
                     else if on_cover { self.close_hub(); self.close_launcher(); self.close_menu(); }
@@ -10393,6 +10453,7 @@ impl PointerHandler for App {
                             self.close_menu();
                             match picked {
                                 Some((key, id)) if key.starts_with("desk:") => self.desk_menu_pick(&key["desk:".len()..], id),
+                                Some((key, id)) if key.starts_with("wmenu:") => { self.close_menu(); self.widget_menu_pick(&key["wmenu:".len()..], id); }
                                 Some((key, id)) => if let Some(tx) = &self.tray_ev { let _ = tx.send(tray::Ev::Click { key, id }); },
                                 None => {}
                             }
@@ -10445,6 +10506,13 @@ impl PointerHandler for App {
                                 if which == faces::PLAY { self.media.playing = !self.media.playing; self.draw_widgets(); }
                             }
                             Some(faces::MUTE) => hub::act("wpctl", vec!["set-mute".into(), "@DEFAULT_AUDIO_SINK@".into(), "toggle".into()]),
+                            // (the line: the knob follows the pointer while it's held; let go, the song goes there)
+                            Some(faces::SEEK) => {
+                                if let Some(bx) = self.widgets[wi].buttons.iter().find(|b| b.4 == faces::SEEK).map(|b| (b.0, b.2)) {
+                                    self.wseek = Some((wi, bx.0, bx.1, ((x as f32 - bx.0) / bx.1.max(1.0)).clamp(0.0, 1.0)));
+                                    self.draw_widget(wi);
+                                }
+                            }
                             Some(faces::LOCK) => self.lock_now(),
                             Some(faces::PICK) => {
                                 let (m, tx) = (self.media.clone(), self.lyrics_tx.clone());
@@ -10521,6 +10589,15 @@ impl PointerHandler for App {
                     }
                 }
                 PointerEventKind::Release { button: 0x110, .. } => {
+                    if let Some((wi, _, _, frac)) = self.wseek.take() {
+                        if self.media.len > 0.0 {
+                            let t = self.media.len * frac as f64;
+                            hub::act("playerctl", vec!["position".into(), format!("{t:.1}")]);
+                            // (shown there at once; the player's own word comes with its next answer)
+                            self.media.pos = t; self.media_said = t; self.media_at = Instant::now();
+                        }
+                        if wi < self.widgets.len() { self.draw_widget(wi); }
+                    }
                     // (a power button let go before it's full: it drains, nothing happens)
                     if let Some(h) = self.whold.as_mut().filter(|h| h.since.is_some() && h.done.is_none()) {
                         let lvl = h.now().map_or(0.0, |x| x.0);
@@ -10660,6 +10737,8 @@ impl PointerHandler for App {
                     } else if on_settings {
                         let h = self.settings_hit(x, y);
                         if let Some(w) = &mut self.settings_win { if w.st.hover != h { w.st.hover = h; self.draw_settings(); } }
+                    } else if let (Some(wi), Some((si, x0, len, _))) = (on_widget, self.wseek) {
+                        if wi == si { self.wseek = Some((si, x0, len, ((x as f32 - x0) / len.max(1.0)).clamp(0.0, 1.0))); self.draw_widget(wi); }
                     } else if let Some(wi) = on_widget {
                         let b = self.widgets[wi].buttons.iter().find(|b| (x as f32) >= b.0 && (x as f32) <= b.0 + b.2 && (y as f32) >= b.1 && (y as f32) <= b.1 + b.3).map(|b| b.4);
                         if self.widgets[wi].hover != b { self.widgets[wi].hover = b; self.draw_widget(wi); }

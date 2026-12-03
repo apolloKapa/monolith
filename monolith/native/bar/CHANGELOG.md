@@ -8,6 +8,7 @@ Settings → Updates & about.
 ### New
 - A changelog: this list, in Settings → Updates & about.
 - The desktop's right-click menu: Night light, Stay awake, Lock and Restart as a row of tiles, the rest with icons, and Displays to open the monitors' settings. Next wallpaper is gone from it (it's in Settings → Wallpaper).
+- A right click on a desktop widget opens that widget's own menu: its looks to pick from, Move & resize (the editor, with it selected), Add a widget and Remove.
 - The bar's flip clock flips: a digit that changes falls and lands like a split-flap display. The dial clock's hands turn to their new place.
 
 ### Fixed
@@ -18,6 +19,8 @@ Settings → Updates & about.
 - The media controls widget moves smoothly: its wave runs and the knob and times go on between the player's answers.
 - The media controls widget no longer sits at 0:00 with a player that doesn't tell its place or length (a video in a browser): the time is counted and the whole line runs while it plays.
 - A bar icon clicked several times in a row keeps answering.
+- The media controls widget's line can be pressed and dragged again to go to another place in the song (when the player tells the song's length).
+- The desktop's menu stays as it is when you right-click the same place again, instead of closing and dropping in anew each time.
 - Characters your font doesn't have are drawn from another font instead of being left out.
 - The Christmas style no longer stripes the lit workspace mark.
 

@@ -30,6 +30,23 @@ pub const KINDS: &[(&str, &str, &str, u32, u32)] = &[
     ("github", "", "GitHub contributions", 520, 200),
 ];
 
+/// a kind of widget: its name and its icon (the shell's WidgetLayout.spec)
+pub fn type_name(kind: &str) -> (&'static str, &'static str) {
+    match kind {
+        "clock" => ("Clock", "schedule"), "date" => ("Date", "today"), "weather" => ("Weather", "partly_cloudy_day"), "media" => ("Music", "music_note"),
+        "visualizer" => ("Visualiser", "graphic_eq"), "calendar" => ("Calendar", "calendar_month"), "usage" => ("System usage", "monitoring"),
+        "cpu" => ("CPU", "developer_board"), "ram" => ("Memory", "memory_alt"), "temp" => ("Temperature", "device_thermostat"), "disk" => ("Disk", "hard_drive"),
+        "battery" => ("Battery", "battery_full"), "fingerprint" => ("Fingerprint", "fingerprint"), "github" => ("GitHub", "commit"), "notes" => ("Notes", "sticky_note_2"),
+        "text" => ("Text", "text_fields"), "image" => ("Picture", "image"), "user" => ("You", "account_circle"), "greeting" => ("Greeting", "waving_hand"),
+        "notifications" => ("Notifications", "notifications"), "wellbeing" => ("Wellbeing", "self_improvement"), _ => ("Widget", "widgets"),
+    }
+}
+/// a kind's looks drawn here (id, name), and the one it has when none is said
+pub fn faces(kind: &str) -> (&'static [(&'static str, &'static str)], &'static str) {
+    for o in options(kind, "") { if let (key, OptKind::Pick(list, def)) = (o.key, o.kind) { if key == "face" { return (list, def); } } }
+    (&[], "")
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Hit { Item(usize), Remove(usize), Resize(usize), Add, Kind(usize), Done, Cancel, Password, OptPick(usize, usize), OptLess(usize), OptMore(usize), Panel }
 
@@ -93,7 +110,7 @@ fn rect(it: &Value, sw: f32, sh: f32) -> ([f32; 4], f32) {
 }
 
 fn spec_of(it: &Value) -> Option<crate::widgets::Spec> {
-    Some(crate::widgets::Spec { kind: it["type"].as_str()?.to_string(), face: it["face"].as_str().unwrap_or("").into(), screen: it["screen"].as_str().unwrap_or("").into(),
+    Some(crate::widgets::Spec { id: it["id"].as_str().unwrap_or("").into(), kind: it["type"].as_str()?.to_string(), face: it["face"].as_str().unwrap_or("").into(), screen: it["screen"].as_str().unwrap_or("").into(),
         x: 0.0, y: 0.0, w: it["w"].as_u64().unwrap_or(300) as u32, h: it["h"].as_u64().unwrap_or(120) as u32, opts: it["opts"].clone(), dh: 0.0 })
 }
 

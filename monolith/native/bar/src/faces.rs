@@ -39,6 +39,8 @@ pub const PREV: u8 = 0;
 pub const PLAY: u8 = 1;
 pub const NEXT: u8 = 2;
 pub const MUTE: u8 = 4;
+/// the media controls' line: pressed or dragged, the song goes there
+pub const SEEK: u8 = 10;
 pub const LOCK: u8 = 5;
 pub const SETTINGS: u8 = 6;
 /// the user card's power row: held a second each (sleep, restart, off)
@@ -633,6 +635,8 @@ pub fn controls(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: 
     if !endless {
         let (hw, hh) = ((tl_h * 0.45).max(6.0), (tl_h * 0.9).max(10.0));
         Painter::pill(pm, (x - hw / 2.0) * s, (tmid - hh / 2.0) * s, hw * s, hh * s, hw / 2.0 * s, accent);
+        // (the line and a little round it: press or drag to go there, as the shell's WavySeek)
+        if has && m.len > 0.0 { out.push((sx0, tmid - tl_h / 2.0 - 4.0, sw, tl_h + 8.0, SEEK)); }
     }
     // the buttons: repeat (left), previous / play / next (middle), the sound (right)
     let row_top = t + tl_h + spacing;

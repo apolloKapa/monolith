@@ -67,14 +67,27 @@ const DESK_ROW: f32 = 36.0;
 fn tile(id: i32) -> Option<(&'static str, &'static str)> {
     Some(match id { NIGHT => ("nightlight", "Night"), AWAKE => ("coffee", "Awake"), LOCK => ("lock", "Lock"), RESTART => ("restart_alt", "Restart"), _ => return None })
 }
+/// a widget's own menu (a right click on it): its name over its looks, then what to do with it
+pub const W_HEAD: i32 = 100;
+pub const W_LABEL: i32 = 101;
+pub const W_MOVE: i32 = 20;
+pub const W_ADD: i32 = 21;
+pub const W_REMOVE: i32 = 22;
+/// a look's row: W_LOOK and its place in the kind's list
+pub const W_LOOK: i32 = 200;
+
 /// a row's icon
 fn row_icon(id: i32) -> &'static str {
-    match id { 1 => "wallpaper", 3 => "widgets", 10 => "desktop_windows", 6 => "palette", 7 => "settings", _ => "chevron_right" }
+    match id { 1 => "wallpaper", 3 => "widgets", 10 => "desktop_windows", 6 => "palette", 7 => "settings", W_MOVE => "open_with", W_ADD => "add", W_REMOVE => "delete", _ => "chevron_right" }
+}
+/// a row's height: the widget's name stands taller, a small heading and a look's row lower
+fn row_h(e: &Entry) -> f32 {
+    if e.separator { SEP } else if e.id == W_HEAD { 48.0 } else if e.id == W_LABEL { 24.0 } else if e.id >= W_LOOK { 32.0 } else { DESK_ROW }
 }
 
 pub fn desk_height(entries: &[Entry]) -> u32 {
     let tiles = entries.iter().any(|e| tile(e.id).is_some());
-    let rows: f32 = entries.iter().filter(|e| tile(e.id).is_none()).map(|e| if e.separator { SEP } else { DESK_ROW }).sum();
+    let rows: f32 = entries.iter().filter(|e| tile(e.id).is_none()).map(row_h).sum();
     (PAD * 2.0 + if tiles { TILE } else { 0.0 } + rows).ceil() as u32
 }
 
@@ -116,12 +129,32 @@ pub fn paint_desk(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, pr
             y += SEP;
             continue;
         }
+        let rh = row_h(e);
+        // (a widget's menu: its icon in a bubble and its name; "Style"; a look, ticked when it's the one)
+        if e.id == W_HEAD {
+            let (icon, name) = e.label.split_once('\u{1f}').unwrap_or(("widgets", &e.label));
+            Painter::pill(&mut pm, 12.0 * s, (y + 6.0) * s, 34.0 * s, 34.0 * s, 17.0 * s, tint(accent, 0.2));
+            crate::cc::glyph_f(p, &mut pm, icon, 29.0, y + 23.0, 19.0, accent, s, true);
+            p.text_k(&mut pm, name, 56.0 * s, (y + 23.0) * s, 14.5 * s, text, 5);
+            y += rh;
+            continue;
+        }
+        if e.id == W_LABEL { p.text(&mut pm, &e.label, 16.0 * s, (y + rh / 2.0 + 2.0) * s, 11.5 * s, dim, false); y += rh; continue; }
         let hov = hover == Some(i);
-        if hov { Painter::pill(&mut pm, 6.0 * s, y * s, wf - 12.0 * s, DESK_ROW * s, 11.0 * s, p.colors.softer); }
-        crate::cc::glyph(p, &mut pm, row_icon(e.id), 26.0, y + DESK_ROW / 2.0, 19.0, if hov { accent } else { dim }, s);
-        p.text(&mut pm, &e.label, 48.0 * s, (y + DESK_ROW / 2.0) * s, 13.5 * s, text, false);
-        rows.push((6.0, y, lw - 12.0, DESK_ROW, i));
-        y += DESK_ROW;
+        let danger = e.id == W_REMOVE;
+        let red = p.colors.m("error", (255, 110, 110), 1.0);
+        if hov { Painter::pill(&mut pm, 6.0 * s, y * s, wf - 12.0 * s, rh * s, 11.0 * s, if danger { tint(red, 0.16) } else { p.colors.softer }); }
+        if e.id >= W_LOOK {
+            let on = e.toggle == Some(true);
+            Painter::pill(&mut pm, 22.0 * s, (y + rh / 2.0 - 3.0) * s, 6.0 * s, 6.0 * s, 3.0 * s, if on { accent } else { tint(dim, 0.5) });
+            p.text_k(&mut pm, &e.label, 40.0 * s, (y + rh / 2.0) * s, 13.0 * s, if on { text } else { tint(text, 0.82) }, if on { 5 } else { 0 });
+            if on { crate::cc::glyph(p, &mut pm, "check", lw - 26.0, y + rh / 2.0, 17.0, accent, s); }
+        } else {
+            crate::cc::glyph(p, &mut pm, row_icon(e.id), 26.0, y + rh / 2.0, 19.0, if danger { red } else if hov { accent } else { dim }, s);
+            p.text(&mut pm, &e.label, 48.0 * s, (y + rh / 2.0) * s, 13.5 * s, if danger { red } else { text }, false);
+        }
+        rows.push((6.0, y, lw - 12.0, rh, i));
+        y += rh;
     }
     if progress < 0.999 {
         let k = (progress.clamp(0.0, 1.0) * 255.0) as u32;
