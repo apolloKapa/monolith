@@ -753,7 +753,9 @@ pub struct Look { pub round: f32, pub square: bool, pub chamfer: bool, pub wavy:
     /// Liquid glass: menus, cards and tiles get the glass's lit rim and sheen (finish::glass)
     pub liquid: bool,
     /// the Christmas style: lights along the bar, snow on panels, snowfall in menus (finish::festive)
-    pub festive: bool }
+    pub festive: bool,
+    /// game mode stripping the shell down: the style's effects off (it's drawn plain)
+    pub lean: bool }
 
 /// the look now (read again when the settings file changes, looked at four times a second at most)
 /// the style in use, as its file says (themes/styles: name, material, fonts…); read once a second at most
@@ -777,14 +779,15 @@ pub fn style_value(key: &str) -> serde_json::Value { style_now()[key].clone() }
 pub fn look() -> Look {
     use std::cell::Cell;
     thread_local! {
-        static L: Cell<(Look, Option<std::time::Instant>, Option<std::time::SystemTime>)> = const { Cell::new((Look { round: 0.0, square: false, chamfer: false, wavy: false, outline: 0.0, outline_role: "rule", fx: "", fx_in: 420.0, fx_out: 560.0, hard_shadow: 0.0, material: "", mat_strength: 1.0, grain: false, edge_light: false, smooth: 0.0, blobs: false, liquid: false, festive: false }, None, None)) };
+        static L: Cell<(Look, Option<std::time::Instant>, Option<std::time::SystemTime>)> = const { Cell::new((Look { round: 0.0, square: false, chamfer: false, wavy: false, outline: 0.0, outline_role: "rule", fx: "", fx_in: 420.0, fx_out: 560.0, hard_shadow: 0.0, material: "", mat_strength: 1.0, grain: false, edge_light: false, smooth: 0.0, blobs: false, liquid: false, festive: false, lean: false }, None, None)) };
     }
     L.with(|l| {
         let (mut look, at, stamp) = l.get();
         if at.is_some_and(|t| t.elapsed().as_millis() < 250) { return look; }
         let path = format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default());
         let t = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-        if at.is_none() || t != stamp {
+        let lean = crate::settings::lean();
+        if at.is_none() || t != stamp || lean != look.lean {
             let v = crate::prefs::load();
             let th = &v["theme"];
             let id = th["style"].as_str().unwrap_or("material");
@@ -811,7 +814,8 @@ pub fn look() -> Look {
                 blobs: style["blobs"].as_bool() == Some(true),
                 liquid: style["liquid"].as_bool() == Some(true),
                 festive: style["festive"].as_bool() == Some(true),
-                smooth: if square || th["continuousCorners"].as_bool() == Some(false) { 0.0 } else { th["cornerSmoothing"].as_f64().unwrap_or(0.6).clamp(0.0, 1.0) as f32 } };
+                smooth: if square || th["continuousCorners"].as_bool() == Some(false) { 0.0 } else { th["cornerSmoothing"].as_f64().unwrap_or(0.6).clamp(0.0, 1.0) as f32 }, lean };
+            if lean { look.fx = ""; look.blobs = false; look.liquid = false; look.festive = false; look.hard_shadow = 0.0; }
         }
         l.set((look, Some(std::time::Instant::now()), t));
         look
@@ -1389,6 +1393,10 @@ fn anim_prefs() -> (bool, f32, f32) {
     let path = format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default());
     let t = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
     let mut c = C.lock().unwrap_or_else(|e| e.into_inner());
+    // (game mode stripping the shell down, or not any more: read again)
+    static LEAN_WAS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let lean = crate::settings::lean();
+    if LEAN_WAS.swap(lean, std::sync::atomic::Ordering::Relaxed) != lean { c.3 = false; }
     if !c.3 || c.0 != t {
         let v = crate::prefs::load();
         let speed = v["theme"]["animSpeed"].as_f64().unwrap_or(1.0).max(0.2) as f32;

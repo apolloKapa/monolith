@@ -1476,6 +1476,8 @@ pub struct Prefs {
 }
 
 pub fn load() -> Value { (*crate::settings::current()).clone() }
+/// the settings as you set them (game mode's stripping left out): what Settings shows
+pub fn load_raw() -> Value { (*crate::settings::raw()).clone() }
 
 impl Prefs {
     /// open at a page (a tab id: "idle", "nightlight"…, or a category's id); "" the first
@@ -1531,7 +1533,7 @@ impl Prefs {
 
     /// the settings read again (after a write, or from elsewhere)
     pub fn refresh(&mut self) {
-        self.v = load();
+        self.v = load_raw();
         EXPERIMENTAL.store(self.v["experimental"]["enabled"].as_bool() == Some(true), std::sync::atomic::Ordering::Relaxed);
         // (the page you're on went away with Experimental features: to the section's first)
         if place(self.tab).is_none() { self.tab = cats_now().iter().find(|c| c.id == "desktop").map_or("general", |c| c.tabs[0].0); }
@@ -3195,6 +3197,38 @@ fn hypr_read(specs: &[String]) -> serde_json::Map<String, Value> {
         m.insert(spec.clone(), x);
     }
     m
+}
+
+/// A slider being dragged on Hyprland: its option set live through Hyprland's socket, with no
+/// file written (each write had Hyprland read its whole config again and Settings ask it for every
+/// option back, so the slider crawled behind the pointer). The file is written once, when it's let
+/// go (niri_write). False when this one can't be set like that
+pub fn hypr_live(key: &str, val: &Value) -> bool {
+    let n = val.as_f64().unwrap_or(0.0);
+    let spec = key.split_once(':').map_or("", |x| x.1);
+    let pairs: Vec<(&str, String)> = match key {
+        "niri:layout|gaps" => vec![("general:gaps_out", format!("{}", n.round())), ("general:gaps_in", format!("{}", (n.round() / 2.0).round()))],
+        "niri:layout/border|width" => vec![("general:border_size", format!("{}", n.round()))],
+        _ => match hypr_opt(spec) { Some(o) if val.is_number() && o != "input:kb_layout" => vec![(o, format!("{n}"))], _ => return false },
+    };
+    // ("general:gaps_out" -> { general = { ["gaps_out"] = 10 } }, the same table the file has)
+    let mut parts = Vec::new();
+    for (o, v) in &pairs {
+        let path: Vec<&str> = o.split(':').collect();
+        let mut t = v.clone();
+        for p in path.iter().rev() { t = format!("{{ [\"{p}\"] = {t} }}"); }
+        parts.push(format!("hl.config({t})"));
+    }
+    crate::hypr::eval(&parts.join("; "))
+}
+
+/// a compositor row's value as it shows, ahead of reading it back (a slider being dragged)
+impl Prefs {
+    pub fn niri_shown(&mut self, key: &str, val: &Value) {
+        let Some(spec) = key.strip_prefix("niri:") else { return };
+        let t = match val { Value::Number(n) => n.to_string(), Value::String(t) => t.clone(), _ => return };
+        self.niri.insert(spec.to_string(), Value::String(t));
+    }
 }
 
 fn hypr_write(key: &str, val: &Value) -> bool {

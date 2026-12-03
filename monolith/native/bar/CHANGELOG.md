@@ -4,6 +4,9 @@ What changed in each version of Monolith, newest first. The shell shows this in
 Settings → Updates & about.
 
 ## 7.0.1
+- Settings → About: when an update is waiting, the changelog shows what it brings before you update (marked "in the update").
+- Fixed on Hyprland: sliders for Hyprland settings (Gaps, Border width, Window corners, keyboard repeat, mouse speed…) lagged far behind the pointer. They now change Hyprland live while you drag and save once when you let go.
+- Fixed: game mode's "Strip the shell down" did nothing. It now turns off the shell's animations, blur, transparency, shadows, textures and style effects (widgets too) and, on Hyprland, Hyprland's own animations, blur, shadows and see-through windows. Your settings aren't changed: turning game mode off puts everything back. Game mode also stays on when the shell restarts.
 - Settings → Keyboard shortcuts: a new button next to the × takes a shortcut's keys away but keeps the shortcut, shown as "No keys"; click it later to give it keys again. The × still deletes the shortcut.
 - Fixed on Hyprland: changing a shortcut in Settings could do what the keys you pressed already did instead of only recording them, and put up "Runtime error in lua: Unknown dwindle layoutmsg: consume". While Settings waits for the keys, Hyprland's (and niri's) own shortcuts are paused.
 - Hyprland: the niri-style column keys (pull a window into the column, push it out, center, column widths) only act in Hyprland's scrolling layout; in the other layouts they no longer put up an error. Run `monolith install --update` to get the new keys file.

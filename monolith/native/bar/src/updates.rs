@@ -51,7 +51,10 @@ fn check(dir: &std::path::Path) {
     let Ok(o) = Command::new("sh").arg(dir.join("scripts/updates.sh")).arg("check").arg(dir).output() else { return };
     let text = String::from_utf8_lossy(&o.stdout).to_string();
     let lines: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
-    let Some(head) = lines.first().and_then(|l| l.strip_prefix('@')) else { return };
+    // (up to date: the waiting update's changelog forgotten; offline (2): left as it was)
+    let Some(head) = lines.first().and_then(|l| l.strip_prefix('@')) else { if o.status.code() == Some(0) { crate::pages::upcoming_found(false); } return };
+    // (what the update brings: fetched for Settings → About's changelog)
+    crate::pages::upcoming_found(true);
     let mut parts = head.split(' ');
     let (ver, commit) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
     let key = if commit.is_empty() { ver } else { commit };

@@ -954,6 +954,8 @@ struct App {
     /// recording, with Settings, or with the shell
     keys_inhibit_mgr: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
     keys_inhibit: Option<(wl_surface::WlSurface, ZwpKeyboardShortcutsInhibitorV1)>,
+    /// a slider being dragged on Hyprland: the value it's at, written when it's let go
+    slide_pending: Option<(&'static str, serde_json::Value)>,
     idle: Vec<ExtIdleNotificationV1>,
     seat: Option<wl_seat::WlSeat>,
     /// told when the lock is up (the sleep delay taken from logind can go then)
@@ -1436,6 +1438,7 @@ fn main() {
         idle_mgr: globals.bind::<ExtIdleNotifierV1, _, _>(&qh, 1..=1, ()).ok(),
         keys_inhibit_mgr: globals.bind::<ZwpKeyboardShortcutsInhibitManagerV1, _, _>(&qh, 1..=1, ()).ok(),
         keys_inhibit: None,
+        slide_pending: None,
         idle: Vec::new(),
         seat: None,
         locked_tx: None,
@@ -1743,6 +1746,8 @@ fn main() {
                 let want = app.menus_open();
                 app.hypr_mouse.reloaded(want);
                 hypr::menu_rules();
+                // (the config read again put Hyprland's effects back: off again while game mode has them off)
+                if settings::lean() { hypr::lean(true); }
             }
             if hypr::here() { let f = app.niri.focused_id(); app.alt.touch(f); }
             // (the keyboard's layout switched: its name flashed, as the shell does)
@@ -2056,6 +2061,16 @@ fn main() {
     }).expect("expiry timer");
 
     app.fx_colors();
+    // (game mode was on when the shell last stopped: still on, as it was left)
+    {
+        let g = settings::raw()["gaming"]["session"].clone();
+        if g.is_object() {
+            app.game = Some(GameBefore { dnd: g["dnd"].as_bool().unwrap_or(false), awake: g["awake"].as_bool().unwrap_or(false), profile: g["profile"].as_str().unwrap_or("").to_string() });
+            app.awake = true;
+            app.setup_idle();
+            app.game_lean(settings::raw()["gaming"]["lean"].as_bool() != Some(false));
+        }
+    }
     mem_mark("App made");
     // (the Fluid style's lights drift: the menus that have them drawn again 20 times a second while
     // one is open; nothing at all otherwise)
@@ -4206,6 +4221,8 @@ impl App {
     /// game mode on: performance power, Do not disturb, staying awake (what was there kept, also
     /// as gaming.session for the shell); off: all of it put back
     fn game_mode(&mut self, on: bool) {
+        // (stripped down first: the settings written below have everything read again, plain)
+        self.game_lean(on && settings::raw()["gaming"]["lean"].as_bool() != Some(false));
         if on && self.game.is_none() {
             let profile = hub::profile_get();
             let before = GameBefore { dnd: self.dnd, awake: self.awake, profile: profile.clone() };
@@ -4228,6 +4245,14 @@ impl App {
             settings::write("gaming.session", serde_json::Value::Null);
         }
         self.draw_hub();
+    }
+
+    /// game mode's "Strip the shell down": the shell drawn without its effects (settings::current
+    /// reads them as off) and Hyprland's own off; or all of it back
+    fn game_lean(&mut self, want: bool) {
+        if settings::lean() == want { return; }
+        settings::set_lean(want);
+        hypr::lean(want);
     }
 
     // ── the Media page ──
@@ -4435,6 +4460,8 @@ impl App {
                 let key = ["gaming.overlay", "gaming.lean", "gaming.hideIsland"][i.min(2)];
                 let v: serde_json::Value = (*crate::settings::current()).clone();
                 let now = match i { 1 => v["gaming"]["lean"].as_bool() != Some(false), 0 => v["gaming"]["overlay"].as_bool() == Some(true), _ => v["gaming"]["hideIsland"].as_bool() == Some(true) };
+                // (switched while game mode is on: at once)
+                if i == 1 && self.game.is_some() { self.game_lean(!now); }
                 settings::write(key, (!now).into());
             }
             Kill => {
@@ -6496,7 +6523,16 @@ impl App {
         self.settings_win = Some(SetWin { p, page_tab: st.tab, st, hits: Vec::new(), h, page_from: None });
     }
 
+    /// a slider let go on Hyprland: its value written to the config file, once
+    fn slide_flush(&mut self) {
+        let Some((key, value)) = self.slide_pending.take() else { return };
+        prefs::niri_write(key, &value);
+        if key.contains("layout/border") { draw::edges_load(); }
+        if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+    }
+
     fn close_settings(&mut self) {
+        self.slide_flush();
         updates::ABOUT_OPEN.store(false, std::sync::atomic::Ordering::Relaxed);
         if let Some(w) = self.settings_win.as_ref().filter(|w| w.p.closing.is_none()) { settings_keep(w.st.tab, w.st.scroll); }
         if let Some(w) = &mut self.settings_win { if w.p.closing.is_none() { w.p.closing = Some(Instant::now()); self.draw_settings(); } }
@@ -7220,6 +7256,14 @@ impl App {
                     let on = std::process::Command::new("niri").args(["msg", "-j", "outputs"]).output().ok().and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
                         .map_or(1, |v| v.as_object().map_or(1, |m| m.values().filter(|o| !o["current_mode"].is_null()).count()));
                     if on <= 1 { let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Displays", "That's the only screen that's on: it stays on"]).spawn(); return; }
+                }
+                // (a slider dragged on Hyprland: set live, shown at once, written when it's let go)
+                if prefs::is_niri_key(key) && hypr::here() && self.settings_win.as_ref().is_some_and(|w| w.st.slide.is_some()) {
+                    prefs::hypr_live(key, &value);
+                    if let Some(w) = &mut self.settings_win { w.st.niri_shown(key, &value); }
+                    self.slide_pending = Some((key, value));
+                    self.draw_settings();
+                    return;
                 }
                 if prefs::is_niri_key(key) { prefs::niri_write(key, &value); if key.contains("layout/border") { draw::edges_load(); } if let Some(w) = &mut self.settings_win { w.st.refresh(); } self.draw_settings(); return; }
                 let more = self.settings_win.as_ref().map(|w| prefs::also(key, &value, &w.st.v)).unwrap_or_default();
@@ -10860,6 +10904,7 @@ impl PointerHandler for App {
                     if let Some((what, v, ..)) = self.settings_win.as_mut().and_then(|w| w.st.adrag.take()) { self.settings_do(prefs::Do::Write("adj:set", serde_json::json!({ "k": what, "v": v }))); }
                     if self.settings_win.as_ref().is_some_and(|w| w.st.pressed.is_some() || w.st.slide.is_some()) {
                         if let Some(w) = &mut self.settings_win { w.st.pressed = None; w.st.slide = None; }
+                        self.slide_flush();
                         self.draw_settings();
                     }
                     if let Some((f, _, d)) = self.task_drag {

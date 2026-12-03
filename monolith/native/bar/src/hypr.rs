@@ -28,6 +28,26 @@ fn ask(cmd: &str) -> Option<String> {
     Some(out)
 }
 
+/// Lua run in Hyprland's config at once (Hyprland 0.57's `hyprctl eval`): an option set live, no
+/// reload. False when it said anything but ok (an older Hyprland, a config of the older kind)
+pub fn eval(code: &str) -> bool {
+    ask(&format!("eval {code}")).is_some_and(|o| o.trim() == "ok")
+}
+
+/// Game mode stripping the shell down: Hyprland's own animations, blur, shadows, dimming and
+/// see-through windows off, set live (nothing written); off again: its config read again, which
+/// puts back what it says. (A reload while it's on comes back here: see HyprConfigReloaded)
+pub fn lean(on: bool) {
+    if !here() { return; }
+    std::thread::spawn(move || {
+        if on {
+            let _ = ask("eval hl.config({ animations = { enabled = false }, decoration = { blur = { enabled = false }, shadow = { enabled = false }, dim_inactive = false, active_opacity = 1.0, inactive_opacity = 1.0, fullscreen_opacity = 1.0 } })");
+        } else {
+            let _ = ask("reload");
+        }
+    });
+}
+
 /// One menu turning into another (morph.rs) is drawn on a surface of its own, put over the old
 /// menu just as that one goes. Hyprland fades every layer in and out by itself: the journey's
 /// surface faded in while the old menu faded out under it, so the whole thing went pale half way

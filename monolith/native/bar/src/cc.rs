@@ -1046,7 +1046,7 @@ fn wrap(p: &mut Painter, t: &str, px: f32, room: f32, k: u8) -> Vec<String> {
 }
 
 const GAME_SETTINGS: [(&str, &str, &str); 3] = [("monitoring", "Performance overlay", "CPU and GPU in a corner, over everything"),
-    ("bolt", "Strip the shell down", "In game mode: no animations, blur, transparency or live wallpapers"),
+    ("bolt", "Strip the shell down", "In game mode: no animations, blur, transparency, shadows or effects (Hyprland's too)"),
     ("visibility_off", "Tuck the island away", "While game mode is on")];
 
 fn gaming(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, v: &View, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) {
@@ -1076,7 +1076,7 @@ fn gaming(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, v: &Vi
     Painter::pill(pm, (x0 + 14.0) * s, (y + 14.0) * s, 64.0 * s, 64.0 * s, r * s, if g.active { accent } else { control });
     glyph_f(p, pm, "sports_esports", x0 + 46.0, y + 46.0, 34.0, if g.active { on_accent } else { text }, s, g.active);
     let desc = format!("Performance power profile, do not disturb, the screen stays awake{}{}. Off puts it all back.",
-        if g.lean { ", animations, blur and live wallpapers off" } else { "" }, if g.hide_island { ", the island tucked away" } else { "" });
+        if g.lean { ", animations, blur, transparency, shadows and effects off" } else { "" }, if g.hide_island { ", the island tucked away" } else { "" });
     let tx = x0 + 14.0 + 64.0 + 16.0;
     let room = pw - (tx - x0) - 18.0 - 52.0 - 16.0;
     let lines = wrap(p, &desc, 11.0 * s, room * s, 0);

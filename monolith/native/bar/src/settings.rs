@@ -8,17 +8,52 @@ fn file() -> std::path::PathBuf { std::path::PathBuf::from(format!("{}/.config/m
 /// the settings as they are now, read again only when the file changed (its time and size): the
 /// bar, the menus and the widgets ask for them as they draw, and reading and parsing the file each
 /// time was up to a thousand times a second while something moved
-pub fn current() -> std::sync::Arc<serde_json::Value> {
-    type Kept = (Option<(std::time::SystemTime, u64)>, std::sync::Arc<serde_json::Value>);
+///
+/// While game mode strips the shell down (lean), what's read here has every effect off: no
+/// animations, blur, transparency, shadows, textures, grain, lava, wavy lines or liquid glass.
+/// Nothing of that is written: the file keeps your settings, and Settings shows those (raw)
+pub fn current() -> std::sync::Arc<serde_json::Value> { kept(true) }
+
+/// the settings as the file has them, game mode's stripping left out (what Settings shows)
+pub fn raw() -> std::sync::Arc<serde_json::Value> { kept(false) }
+
+static LEAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// game mode with "Strip the shell down" on (or off again)
+pub fn set_lean(on: bool) { LEAN.store(on, std::sync::atomic::Ordering::Relaxed); }
+pub fn lean() -> bool { LEAN.load(std::sync::atomic::Ordering::Relaxed) }
+
+/// what game mode turns off, as settings
+fn strip(v: &mut serde_json::Value) {
+    use serde_json::json;
+    if !v.is_object() { *v = json!({}); }
+    for (path, x) in [("theme.animations", json!(false)), ("theme.blur", json!(false)), ("theme.transparency", json!(false)), ("theme.panelOpacity", json!(1.0)),
+        ("theme.effects.grain", json!(false)), ("theme.effects.edge", json!(false)), ("theme.shadow.on", json!(false)), ("theme.lava.on", json!(false)),
+        ("theme.fluid.waves", json!(false)), ("theme.wavyLines", json!(false)), ("theme.material", json!("none")), ("bar.opacity", json!(1.0)),
+        ("bar.ws.anim", json!("none")), ("dock.opacity", json!(1.0)), ("dock.glass", json!("theme")), ("widgets.shadow", json!("off"))] {
+        let parts: Vec<&str> = path.split('.').collect();
+        let mut at = &mut *v;
+        for p in &parts[..parts.len() - 1] {
+            if !at[*p].is_object() { at[*p] = json!({}); }
+            at = &mut at[*p];
+        }
+        at[parts[parts.len() - 1]] = x;
+    }
+}
+
+fn kept(lean_too: bool) -> std::sync::Arc<serde_json::Value> {
+    // (the file as read, and as game mode has it)
+    type Kept = (Option<(std::time::SystemTime, u64)>, std::sync::Arc<serde_json::Value>, Option<std::sync::Arc<serde_json::Value>>);
     static KEPT: std::sync::Mutex<Option<Kept>> = std::sync::Mutex::new(None);
     let f = file();
     let stamp = std::fs::metadata(&f).ok().and_then(|m| Some((m.modified().ok()?, m.len())));
     let mut k = KEPT.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((st, v)) = k.as_ref() { if *st == stamp && stamp.is_some() { return v.clone(); } }
-    let v: serde_json::Value = std::fs::read_to_string(&f).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-    let v = std::sync::Arc::new(v);
-    *k = Some((stamp, v.clone()));
-    v
+    if !k.as_ref().is_some_and(|(st, ..)| *st == stamp && stamp.is_some()) {
+        let v: serde_json::Value = std::fs::read_to_string(&f).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        *k = Some((stamp, std::sync::Arc::new(v), None));
+    }
+    let Some((_, raw, lean)) = k.as_mut() else { return std::sync::Arc::new(serde_json::Value::Null) };
+    if !lean_too || !self::lean() { return raw.clone(); }
+    lean.get_or_insert_with(|| { let mut v = (**raw).clone(); strip(&mut v); std::sync::Arc::new(v) }).clone()
 }
 
 #[derive(Clone, Debug, PartialEq)]

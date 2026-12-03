@@ -257,6 +257,8 @@ pub fn about_check() {
             a.state = if code == 2 { "offline".into() } else { "idle".into() };
         });
         redraw();
+        // (what the update brings, in the changelog card)
+        if code != 2 { upcoming_found(head.is_some()); redraw(); }
     });
 }
 /// What's new: the changes opened (by place, newest first), and whether all are shown
@@ -278,6 +280,74 @@ pub fn changelog() -> &'static [Version] {
     static LOG: std::sync::OnceLock<Vec<Version>> = std::sync::OnceLock::new();
     LOG.get_or_init(|| parse_changelog(include_str!("../CHANGELOG.md")))
 }
+/// The changelog of the version waiting on GitHub (what you'd update to), fetched when an update is
+/// found and kept in ~/.cache/monolith/update-changelog.md, so Settings → About shows what's coming
+/// before you update. None: up to date, or not fetched (offline)
+static UPCOMING: std::sync::Mutex<Option<Vec<Version>>> = std::sync::Mutex::new(None);
+fn upcoming_file() -> std::path::PathBuf { std::path::PathBuf::from(format!("{}/.cache/monolith/update-changelog.md", std::env::var("HOME").unwrap_or_default())) }
+
+/// an update is waiting (true: its changelog fetched now) or not any more (false: forgotten)
+pub fn upcoming_found(newer: bool) {
+    if !newer {
+        let _ = std::fs::remove_file(upcoming_file());
+        if let Ok(mut u) = UPCOMING.lock() { *u = None; }
+        return;
+    }
+    let Some(text) = fetch_upcoming().filter(|t| t.contains("\n## ")) else { return };
+    let f = upcoming_file();
+    if let Some(d) = f.parent() { let _ = std::fs::create_dir_all(d); }
+    let _ = std::fs::write(&f, &text);
+    if let Ok(mut u) = UPCOMING.lock() { *u = Some(parse_changelog(&text)); }
+}
+
+/// the changelog as GitHub has it: the upstream branch's in a git checkout, else the branch the
+/// install follows (install/source.env, as updates.sh reads it)
+fn fetch_upcoming() -> Option<String> {
+    let dir = crate::helper::shell_dir()?;
+    let git = std::process::Command::new("git").arg("-C").arg(&dir).args(["rev-parse", "--show-prefix"]).output().ok().filter(|o| o.status.success());
+    if let Some(g) = git {
+        // (the shell folder's place in the checkout: the changelog is beside it, native/bar)
+        let prefix = String::from_utf8_lossy(&g.stdout).trim().trim_end_matches('/').to_string();
+        let top = prefix.rsplit_once('/').map_or(String::new(), |(a, _)| format!("{a}/"));
+        let o = std::process::Command::new("git").arg("-C").arg(&dir).args(["show", &format!("@{{u}}:{top}native/bar/CHANGELOG.md")]).output().ok()?;
+        return o.status.success().then(|| String::from_utf8_lossy(&o.stdout).to_string());
+    }
+    let src = std::fs::read_to_string(format!("{}/.local/share/monolith/install/source.env", std::env::var("HOME").unwrap_or_default())).unwrap_or_default();
+    let val = |k: &str| src.lines().find_map(|l| l.trim().strip_prefix(&format!("{k}="))).map(|v| v.trim().trim_matches('"').to_string()).filter(|v| !v.is_empty());
+    let safe = |v: &str| v.chars().all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c)) && !v.contains("..");
+    let slug = val("REPO_SLUG").filter(|v| safe(v)).unwrap_or_else(|| "apolloKapa/monolith".into());
+    let branch = val("MONOLITH_BRANCH").filter(|v| safe(v)).unwrap_or_else(|| "main".into());
+    let o = std::process::Command::new("curl").args(["-fsSL", "--max-time", "20", &format!("https://raw.githubusercontent.com/{slug}/{branch}/monolith/native/bar/CHANGELOG.md")]).output().ok()?;
+    o.status.success().then(|| String::from_utf8_lossy(&o.stdout).to_string())
+}
+
+/// the changelog to show: the update's when one is waiting (with the versions it brings first),
+/// else this build's; and how many of the first versions come with the update
+fn changelog_shown() -> (Vec<&'static Version>, usize) {
+    use std::sync::OnceLock;
+    let mine = changelog();
+    // (one kept from an earlier look: read once at the start)
+    static LOADED: OnceLock<()> = OnceLock::new();
+    LOADED.get_or_init(|| { if let Ok(t) = std::fs::read_to_string(upcoming_file()) { if let Ok(mut u) = UPCOMING.lock() { *u = Some(parse_changelog(&t)); } } });
+    let up = UPCOMING.lock().ok().and_then(|u| u.as_ref().map(|v| v.iter().map(|x| (x.number.clone(), x.date.clone(), x.lines.clone())).collect::<Vec<_>>()));
+    let Some(up) = up else { return (mine.iter().collect(), 0) };
+    // (what's in the update: the versions above the one you have; its list from there on)
+    let have = version();
+    let Some(at) = up.iter().position(|v| v.0 == have) else { return (mine.iter().collect(), 0) };
+    if at == 0 { return (mine.iter().collect(), 0); }
+    // (kept for the life of the shell: the card's rows borrow them)
+    static KEEP: std::sync::Mutex<Vec<&'static Version>> = std::sync::Mutex::new(Vec::new());
+    let mut keep = KEEP.lock().unwrap_or_else(|e| e.into_inner());
+    let mut out: Vec<&'static Version> = Vec::new();
+    for (n, d, l) in up.into_iter().take(at) {
+        let found = keep.iter().copied().find(|k| k.number == n && k.date == d && k.lines == l);
+        let v = found.unwrap_or_else(|| { let v: &'static Version = Box::leak(Box::new(Version { number: n, date: d, lines: l })); keep.push(v); v });
+        out.push(v);
+    }
+    out.extend(mine.iter());
+    (out, at)
+}
+
 fn parse_changelog(text: &str) -> Vec<Version> {
     let mut out: Vec<Version> = Vec::new();
     let plain = |t: &str| t.replace("**", "").replace('`', "");
@@ -2230,7 +2300,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
         }
         // the changelog: a row per version, newest first; pressed, it opens to what changed in it
         "about:changelog" => {
-            let log = changelog();
+            let (log, coming) = changelog_shown();
             if log.is_empty() { return Some(0.0); }
             let (_, high, highest, text, sub, accent) = tones(p);
             let mine = version();
@@ -2268,9 +2338,9 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                     Painter::pill(pm, (bx + 14.0) * s, (ry + 17.0) * s, 6.0 * s, 6.0 * s, 3.0 * s, accent);
                     let name = format!("Monolith {}", v.number);
                     let nx = p.text_k(pm, &name, (bx + 32.0) * s, (ry + 20.0) * s, 13.0 * s, text, 5);
-                    // (the one you have: said beside its number)
-                    if !mine.is_empty() && mine == v.number {
-                        let tag = "installed";
+                    // (the one you have, and those the update brings: said beside their numbers)
+                    if (!mine.is_empty() && mine == v.number) || r.i < coming {
+                        let tag = if r.i < coming { "in the update" } else { "installed" };
                         let tw = p.width_k(tag, 10.5 * s, 5) / s;
                         let tx = (nx / s + 10.0).max(bx + 32.0);
                         Painter::pill(pm, tx * s, (ry + 11.0) * s, (tw + 16.0) * s, 18.0 * s, 9.0 * s, fade(accent, 0.2));
