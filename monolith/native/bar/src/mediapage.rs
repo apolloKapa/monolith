@@ -32,11 +32,41 @@ pub fn eq_read() -> Eq {
     Eq { gains, preset: v["eq"]["preset"].as_str().unwrap_or("Flat").into(), enabled: v["eq"]["enabled"].as_bool() == Some(true), missing: if missing == "ok" { String::new() } else { missing } }
 }
 
-/// the equaliser kept (eq.*) and put on: EasyEffects' preset written, loaded (started if it isn't)
+/// how far a band's knob goes from the middle of its track, for a track this tall: it stays
+/// whole inside the track at +12 and −12 (it went half out of it, cut off by what's above)
+pub fn eq_reach(track_h: f32) -> f32 { (track_h / 2.0 - 13.0).max(8.0) }
+
+/// the wave a picked preset sends through the bands: each band's gain `ms` after the pick, on its
+/// way from `from` to `to`, one band after the other from the left, a little past and back
+pub fn eq_wave(from: &[f32; 10], to: &[f32; 10], ms: f32) -> ([f32; 10], bool) {
+    let (step, dur) = (38.0, 420.0);
+    let mut out = *to;
+    for i in 0..10 {
+        let t = ((ms - i as f32 * step) / dur).clamp(0.0, 1.0);
+        let k = crate::draw::curve(crate::draw::OUT_BACK, t);
+        // (a band the preset leaves where it was still nods as the wave passes it)
+        let nod = if (to[i] - from[i]).abs() < 0.75 { 1.6 * (t * std::f32::consts::PI).sin() * (1.0 - t) } else { 0.0 };
+        out[i] = from[i] + (to[i] - from[i]) * k + nod;
+    }
+    (out, ms < 9.0 * step + dur)
+}
+
+/// the equaliser kept (eq.*) and put on
 pub fn eq_apply(e: &Eq) {
     crate::settings::write("eq.gains", serde_json::json!(e.gains.iter().map(|g| *g as f64).collect::<Vec<_>>()));
     crate::settings::write("eq.preset", e.preset.clone().into());
     crate::settings::write("eq.enabled", e.enabled.into());
+    eq_send(e);
+}
+
+/// what's waiting to go to EasyEffects (the newest only), and whether its sender is at work
+static EQ_NEXT: std::sync::Mutex<(Option<(String, String)>, bool)> = std::sync::Mutex::new((None, false));
+
+/// the equaliser put on, nothing kept (a band while it's dragged): EasyEffects' preset written and
+/// loaded (started if it isn't). One at a time and the newest only: each change started a program
+/// of its own that waited half a second before it said anything, so a change was heard a second
+/// late and a few quick ones arrived out of order
+pub fn eq_send(e: &Eq) {
     let band = |i: usize| serde_json::json!({ "frequency": FREQS[i], "gain": if e.enabled { e.gains[i] } else { 0.0 }, "mode": "RLC (BT)", "mute": false, "q": 1.5, "slope": "x1", "solo": false, "type": "Bell" });
     let mut left = serde_json::Map::new();
     for i in 0..10 { left.insert(format!("band{i}"), band(i)); }
@@ -44,9 +74,36 @@ pub fn eq_apply(e: &Eq) {
         "mode": "IIR", "num-bands": 10, "split-channels": false, "pitch-left": 0.0, "pitch-right": 0.0, "left": left.clone(), "right": left } } });
     let file = format!("{}/easyeffects/output/monolith.json", std::env::var("XDG_DATA_HOME").unwrap_or_else(|_| format!("{}/.local/share", std::env::var("HOME").unwrap_or_default())));
     let text = preset.to_string();
-    std::thread::spawn(move || {
-        let _ = Command::new("sh").args(["-c", "mkdir -p \"$(dirname \"$1\")\" && printf '%s' \"$2\" > \"$1\" || exit 1; pgrep -x easyeffects >/dev/null || setsid -f easyeffects --service-mode >/dev/null 2>&1; for i in $(seq 1 30); do pactl list short sinks 2>/dev/null | grep -q easyeffects_sink && { sleep 0.5; exec easyeffects -l monolith; }; sleep 0.5; done; exit 1", "_", &file, &text]).status();
+    {
+        let mut n = EQ_NEXT.lock().unwrap_or_else(|p| p.into_inner());
+        n.0 = Some((file, text));
+        if n.1 { return; }
+        n.1 = true;
+    }
+    std::thread::spawn(|| loop {
+        let job = { let mut n = EQ_NEXT.lock().unwrap_or_else(|p| p.into_inner()); let j = n.0.take(); if j.is_none() { n.1 = false; } j };
+        let Some((file, text)) = job else { return };
+        if let Some(dir) = std::path::Path::new(&file).parent() { let _ = std::fs::create_dir_all(dir); }
+        if std::fs::write(&file, &text).is_err() { continue; }
+        // (running: told over its own socket, as its "-l" does: at once, no program started)
+        if eq_tell("load_preset:output:monolith\n") { std::thread::sleep(std::time::Duration::from_millis(40)); continue; }
+        let _ = Command::new("sh").args(["-c", "pgrep -x easyeffects >/dev/null || setsid -f easyeffects --service-mode >/dev/null 2>&1; for i in $(seq 1 30); do pactl list short sinks 2>/dev/null | grep -q easyeffects_sink && { [ $i -gt 1 ] && sleep 0.5; exec easyeffects -l monolith; }; sleep 0.5; done; exit 1"]).status();
     });
+}
+
+/// a line to the running EasyEffects, over the socket its own command line talks to it by
+fn eq_tell(line: &str) -> bool {
+    use std::io::Write;
+    let mut dirs: Vec<String> = Vec::new();
+    if let Ok(t) = std::env::var("TMPDIR") { dirs.push(t); }
+    dirs.push("/tmp".into());
+    if let Ok(r) = std::env::var("XDG_RUNTIME_DIR") { dirs.push(r); }
+    for d in dirs {
+        let Ok(mut s) = std::os::unix::net::UnixStream::connect(format!("{d}/EasyEffectsServer")) else { continue };
+        let _ = s.set_write_timeout(Some(std::time::Duration::from_millis(300)));
+        if s.write_all(line.as_bytes()).is_ok() && s.flush().is_ok() { return true; }
+    }
+    false
 }
 
 /// the player's extras the page shows (playerctl): its name, shuffle, repeat
@@ -99,6 +156,8 @@ pub struct View<'a> {
     pub player: &'a Player,
     pub sound: &'a crate::sound::Data,
     pub eq: &'a Eq,
+    /// the bands as shown now (a preset's wave on its way through them), else as set
+    pub eq_shown: [f32; 10],
     pub tab: usize,
     pub lyrics: &'a crate::lyrics::Lyrics,
     pub line: Option<usize>,
@@ -289,15 +348,16 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
             let track_h = rh - 42.0;
             let mid = ry + track_h / 2.0;
             let op = if e.enabled { 1.0 } else { 0.45 };
+            let reach = eq_reach(track_h);
             for i in 0..10 {
-                let g = e.gains[i];
+                let (set, g) = (e.gains[i], v.eq_shown[i]);
                 let cxb = bx0 + band_w * i as f32 + band_w / 2.0;
-                let pos = mid - g / 12.0 * track_h / 2.0;
+                let pos = mid - (g / 12.0).clamp(-1.0, 1.0) * reach;
                 Painter::pill(pm, (cxb - 2.0) * s, ry * s, 4.0 * s, track_h * s, 2.0 * s, alpha(text, 0.2 * op));
-                if g != 0.0 {
+                if (pos - mid).abs() > 0.5 {
                     // (a wave from the middle to the knob, as the shell's vertical WavyBar)
                     let len = (pos - mid).abs();
-                    let dir = if g > 0.0 { -1.0 } else { 1.0 };
+                    let dir = if pos < mid { -1.0 } else { 1.0 };
                     let edge = 10.0f32.min(len / 2.0);
                     let mut pb = tiny_skia::PathBuilder::new();
                     let mut t = 0.0f32;
@@ -321,6 +381,7 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
                 let kd = if v.hover == Some(&Hit::Band(i)) { 24.0 } else { 20.0 };
                 Painter::pill(pm, (cxb - kd / 2.0) * s, (pos - kd / 2.0) * s, kd * s, kd * s, kd / 2.0 * s, alpha(tone, op));
                 Painter::pill(pm, (cxb - kd / 2.0 + 3.0) * s, (pos - kd / 2.0 + 3.0) * s, (kd - 6.0) * s, (kd - 6.0) * s, (kd / 2.0 - 3.0) * s, p.colors.frame());
+                let g = set;
                 let gt = format!("{}{}", if g > 0.0 { "+" } else { "" }, if g.fract() == 0.0 { format!("{}", g as i32) } else { format!("{g:.1}") });
                 let gw = p.width_k(&gt, 12.0 * s, 3) / s;
                 p.text_k(pm, &gt, (cxb - gw / 2.0) * s, (ry + track_h + 8.0 + 7.5) * s, 12.0 * s, alpha(if g == 0.0 { sub } else { text }, op), 3);

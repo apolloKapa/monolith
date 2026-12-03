@@ -34,6 +34,23 @@ pub fn eval(code: &str) -> bool {
     ask(&format!("eval {code}")).is_some_and(|o| o.trim() == "ok")
 }
 
+/// Hyprland lets a lock screen that comes back lock again only with this option. Without it, the
+/// shell restarted (an update, a crash) while the screen was locked was refused: the screen stayed
+/// on Hyprland's "the lockscreen app died" until you logged out from a console, and the shell,
+/// refused, lost its connection and was started over and over. Set when the shell starts and
+/// after each reload of Hyprland's config (which puts its own value back). Whether it's set
+pub fn lock_restore() -> bool {
+    if !here() { return true; }
+    eval("hl.config({ misc = { allow_session_lock_restore = true } })")
+        || ask("keyword misc:allow_session_lock_restore 1").is_some_and(|o| o.trim() == "ok")
+}
+
+/// whether Hyprland's session is locked now (None: it didn't say)
+pub fn locked() -> Option<bool> {
+    let t = ask("j/locked")?;
+    if t.contains("true") { Some(true) } else if t.contains("false") { Some(false) } else { None }
+}
+
 /// Game mode stripping the shell down: Hyprland's own animations, blur, shadows, dimming and
 /// see-through windows off, set live (nothing written); off again: its config read again, which
 /// puts back what it says. (A reload while it's on comes back here: see HyprConfigReloaded)
@@ -62,7 +79,12 @@ pub fn focused_pid() -> Option<u64> {
 /// with the older config format doesn't know the request and answers with an error nobody sees
 pub fn menu_rules() {
     if !here() { return; }
-    std::thread::spawn(|| { let _ = ask("eval hl.layer_rule({ name = \"monolith-morph\", match = { namespace = \"^monolith-native-morph$\" }, no_anim = true })"); });
+    std::thread::spawn(|| {
+        let _ = ask("eval hl.layer_rule({ name = \"monolith-morph\", match = { namespace = \"^monolith-native-morph$\" }, no_anim = true })");
+        // (the bar too: it comes and goes its own way, and Hyprland gliding its surface from the top
+        // to the bottom when Desktop mode is switched showed a second taskbar on its way down, its shadow after it)
+        let _ = ask("eval hl.layer_rule({ name = \"monolith-bar\", match = { namespace = \"^monolith-native-taskbar(-shadow)?$\" }, no_anim = true })");
+    });
 }
 
 fn addr(a: &Value) -> u64 { a.as_str().and_then(|s| u64::from_str_radix(s.trim_start_matches("0x"), 16).ok()).unwrap_or(0) }
@@ -145,6 +167,16 @@ pub fn focus_workspace(id: u64) {
 }
 
 /// to a window (its id: its address as a number): classic dispatcher, else Lua
+/// a window closed (asked to, as its own close button does)
+pub fn close_window(id: u64) {
+    std::thread::spawn(move || {
+        let a = format!("address:0x{id:x}");
+        if ask(&format!("dispatch closewindow {a}")).map(|r| r.trim() == "ok") != Some(true) {
+            let _ = ask(&format!("dispatch hl.dsp.window.close({{ window = \"{a}\" }})"));
+        }
+    });
+}
+
 pub fn focus_window(id: u64) {
     std::thread::spawn(move || {
         let a = format!("address:0x{id:x}");

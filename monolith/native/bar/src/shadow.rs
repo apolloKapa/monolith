@@ -264,15 +264,34 @@ impl Link {
 
 /// a layer surface that remembers where it was told to be, so its shadow can be told the same.
 /// Used as the layer surface it holds; only what places it goes through here
-pub struct Placed { inner: LayerSurface, pub link: std::rc::Rc<std::cell::RefCell<Link>> }
+pub struct Placed { inner: LayerSurface, pub link: std::rc::Rc<std::cell::RefCell<Link>>,
+    /// shown smaller than it's drawn (a big menu on a small screen: fit_of): its size and place
+    /// are given as drawn, and go to the screen this much smaller, its picture shrunk to that
+    zoom: std::rc::Rc<std::cell::RefCell<(f32, Option<wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport>)>> }
 impl Placed {
     pub fn new(inner: LayerSurface, own: Option<Own>) -> Placed {
-        Placed { inner, link: std::rc::Rc::new(std::cell::RefCell::new(Link { place: Place { anchor: Anchor::empty(), size: (0, 0), margin: (0, 0, 0, 0), zone: 0 }, own })) }
+        Placed { inner, link: std::rc::Rc::new(std::cell::RefCell::new(Link { place: Place { anchor: Anchor::empty(), size: (0, 0), margin: (0, 0, 0, 0), zone: 0 }, own })), zoom: std::rc::Rc::new(std::cell::RefCell::new((1.0, None))) }
     }
+    /// shown `k` of its size from now on (through a viewport; without one it stays as it is)
+    pub fn zoom(&self, k: f32, v: Option<wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport>) { if v.is_some() && k < 1.0 { *self.zoom.borrow_mut() = (k, v); } }
+    fn k(&self) -> f32 { self.zoom.borrow().0 }
     fn placed(&self, f: impl FnOnce(&mut Place)) { let mut l = self.link.borrow_mut(); f(&mut l.place); l.moved(); }
     pub fn set_anchor(&self, a: Anchor) { self.inner.set_anchor(a); self.placed(|p| p.anchor = a); }
-    pub fn set_size(&self, w: u32, h: u32) { self.inner.set_size(w, h); self.placed(|p| p.size = (w, h)); }
-    pub fn set_margin(&self, top: i32, right: i32, bottom: i32, left: i32) { self.inner.set_margin(top, right, bottom, left); self.placed(|p| p.margin = (top, right, bottom, left)); }
+    pub fn set_size(&self, w: u32, h: u32) {
+        let k = self.k();
+        let (w, h) = if k < 1.0 {
+            let (w, h) = (((w as f32 * k).round() as u32).max(1), ((h as f32 * k).round() as u32).max(1));
+            if let Some(v) = &self.zoom.borrow().1 { v.set_destination(w as i32, h as i32); }
+            (w, h)
+        } else { (w, h) };
+        self.inner.set_size(w, h); self.placed(|p| p.size = (w, h));
+    }
+    pub fn set_margin(&self, top: i32, right: i32, bottom: i32, left: i32) {
+        let k = self.k();
+        let z = |v: i32| if k < 1.0 { (v as f32 * k).round() as i32 } else { v };
+        let (top, right, bottom, left) = (z(top), z(right), z(bottom), z(left));
+        self.inner.set_margin(top, right, bottom, left); self.placed(|p| p.margin = (top, right, bottom, left));
+    }
     pub fn set_exclusive_zone(&self, z: i32) { self.inner.set_exclusive_zone(z); self.placed(|p| p.zone = z); }
     /// to another layer: its shadow too
     pub fn set_layer(&self, l: Layer) {
@@ -281,7 +300,7 @@ impl Placed {
     }
 }
 impl std::ops::Deref for Placed { type Target = LayerSurface; fn deref(&self) -> &LayerSurface { &self.inner } }
-impl Clone for Placed { fn clone(&self) -> Placed { Placed { inner: self.inner.clone(), link: self.link.clone() } } }
+impl Clone for Placed { fn clone(&self) -> Placed { Placed { inner: self.inner.clone(), link: self.link.clone(), zoom: self.zoom.clone() } } }
 impl PartialEq<LayerSurface> for Placed { fn eq(&self, o: &LayerSurface) -> bool { &self.inner == o } }
 impl PartialEq for Placed { fn eq(&self, o: &Placed) -> bool { self.inner == o.inner } }
 

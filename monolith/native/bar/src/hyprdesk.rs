@@ -206,7 +206,9 @@ impl HyprDesk {
             }
             hyprctl_eval(&bars);
         } else if !w.on || !w.titlebars {
-            hyprctl_eval("hl.config({ plugin = { hyprbars = { enabled = false } } })");
+            // (only where the plugin is loaded: without it Hyprland said "unknown config key
+            // 'plugin.hyprbars.enabled'", after every reload of its config)
+            hyprctl_eval("if hl.get_config(\"plugin:hyprbars:enabled\") ~= nil then hl.config({ plugin = { hyprbars = { enabled = false } } }) end");
         }
     }
 

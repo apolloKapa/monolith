@@ -605,14 +605,27 @@ fn ff_cards(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32,
         if let Some(pm) = pm.as_deref_mut() {
             let (vx, vy, vw) = (x + 14.0, yy + 10.0 + 40.0 + pic_row + 8.0, w - 28.0);
             crate::prefs::boxed(pm, vx, vy, vw, pv_h, 10.0, lowest, 0.0, lowest, s);
+            // (as a terminal writes it: every letter in its own cell of one width, in the system's
+            // fixed-width font. Written as running text in the shell's font, a logo's lines went
+            // out of step with each other wherever that font's letters aren't one width (any font
+            // but a fixed-width one), and the text beside the logo with them. A line longer than
+            // the box stops at its edge)
+            let (mono, cell_k) = p.mono_k();
+            let size = 11.0;
+            let cell = (cell_k * size).max(4.0);
+            let cols = ((vw - 24.0) / cell).floor().max(1.0) as usize;
+            let mut one = [0u8; 4];
             for (k, line) in pr.lines.iter().enumerate() {
                 let ly = vy + 12.0 + k as f32 * lh + lh / 2.0;
                 if ly + lh / 2.0 > vy + pv_h - 6.0 { break; }
-                let mut lx = vx + 12.0;
-                for (t, c, b) in line {
+                let mut col_n = 0usize;
+                'line: for (t, c, _) in line {
                     let col = c.map_or(text, |(r, g, b)| crate::draw::c(r, g, b, 255));
-                    if lx > vx + vw - 12.0 { break; }
-                    lx = p.text_k(pm, t, lx * s, ly * s, 11.0 * s, col, if *b { 3 } else { 0 }) / s;
+                    for ch in t.chars() {
+                        if col_n >= cols { break 'line; }
+                        if ch != ' ' && !ch.is_control() { p.text_k(pm, ch.encode_utf8(&mut one), (vx + 12.0 + col_n as f32 * cell) * s, ly * s, size * s, col, mono); }
+                        col_n += 1;
+                    }
                 }
             }
         }

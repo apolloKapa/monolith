@@ -178,6 +178,13 @@ impl App {
 
     fn lock_begin(&mut self, mut shots: Vec<Shot>, quick: bool) {
         if self.lock.is_some() { return; }
+        // (Hyprland already locked: the lock screen went away under it, the shell restarted. It
+        // takes a new one only with its option for that; asked for without it, Hyprland refuses
+        // and drops the shell's connection, and the shell was started over and over)
+        if crate::hypr::here() && crate::hypr::locked() == Some(true) && !crate::hypr::lock_restore() {
+            eprintln!("lock: Hyprland is locked and takes no new lock screen (misc:allow_session_lock_restore couldn't be set)");
+            return;
+        }
         self.dim_screens(false);
         sounds::play("lock");
         self.close_hub();
@@ -240,6 +247,19 @@ impl App {
     /// a frame of the lock screen on its surface `i`
     pub(crate) fn draw_lock(&mut self, i: usize) {
         let _prof = prof::Span::new("draw_lock");
+        // (One frame at a time. A music widget on the lock screen is drawn again with every line of
+        // the song's levels, and each of those drew the whole lock screen at once, on every screen:
+        // frames were made faster than the screens took them, each in a buffer of its own (the
+        // shell's memory grew by gigabytes in seconds), a processor core was kept busy with it and
+        // the keys typed waited behind it all: the lock screen froze while a song played. Now a
+        // frame waits until the one before it is on the screen; what changed meanwhile is in it)
+        let paced = self.lock.as_ref().is_some_and(|l| l.started && !l.moving() && l.hold.is_none() && l.shake.is_none() && !crate::typed::moving()
+            && l.surfaces.get(i).is_some_and(|s| s.composed && s.size.0 > 0));
+        let pace_id = if paced {
+            let Some(sfc) = self.lock.as_ref().and_then(|l| l.surfaces.get(i)).map(|s| s.surface.wl_surface().clone()) else { return };
+            if self.hold(&sfc) { return; }
+            Some(wayland_client::Proxy::id(&sfc))
+        } else { None };
         // (the song as it is by now, its lyric line: for the media widgets, as on the desktop)
         let line = self.lyric_now();
         let media_now = if self.media.playing { let at = self.media.pos + self.media_at.elapsed().as_secs_f64(); widgets::Media { pos: if self.media.len > 0.0 { at.min(self.media.len) } else { at }, ..self.media.clone() } } else { self.media.clone() };
@@ -266,8 +286,11 @@ impl App {
         let brisk = crate::typed::moving() || l.hold.is_some() || shake_dx != 0.0;
         // (its own frames are already coming: what changed shows with the next one)
         if ls.frame_asked && !self.in_frame && (moving || brisk) { return; }
-        // (with only a clock's hand sweeping, 60 frames a second, whatever the screen's rate)
-        if !moving && !brisk && ls.composed && self.in_frame && ls.drawn_at.elapsed() < Duration::from_micros(15_500) {
+        // (with only a clock's hand sweeping or the music moving a widget, 60 frames a second,
+        // whatever the screen's rate and however often the levels come)
+        if !moving && !brisk && ls.composed && ls.drawn_at.elapsed() < Duration::from_micros(15_500) {
+            // (no frame of this one's to wait for)
+            if let Some(e) = pace_id.as_ref().and_then(|id| self.pace.get_mut(id)) { e.0 = None; }
             if !ls.wait {
                 ls.wait = true;
                 let left = Duration::from_micros(16_200).saturating_sub(ls.drawn_at.elapsed());
@@ -421,7 +444,9 @@ impl App {
         // ── put together ──
         let full = moving || !ls.composed;
         if !full && dirty.is_empty() {
-            // (nothing new to show: only the next frame asked for, if something's about to move)
+            // (nothing new to show: no frame of this one's to wait for)
+            if let Some(e) = pace_id.as_ref().and_then(|id| self.pace.get_mut(id)) { e.0 = None; }
+            // (only the next frame asked for, if something's about to move)
             if (live || typing || holding || shake_dx != 0.0) && !ls.frame_asked { ls.frame_asked = true; let sf = ls.surface.wl_surface(); sf.frame(&self.qh, FrameCallbackData(sf.clone())); sf.commit(); }
             return;
         }

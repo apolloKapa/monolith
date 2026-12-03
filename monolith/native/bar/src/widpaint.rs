@@ -899,6 +899,8 @@ pub struct Stage {
     s: f32,
     /// what the scene was drawn from, part by part (a key and its box): what differs is drawn again
     parts: Vec<(u64, [f32; 4])>,
+    /// the editor's count of drags let go, as last drawn for (Edit::settled)
+    settled: u64,
     /// each widget's picture counted: it changed when its number does
     gens: std::collections::HashMap<String, u64>,
     scene_zones: Vec<Zone>,
@@ -1105,7 +1107,7 @@ impl Default for Stage { fn default() -> Stage { Stage::new() } }
 
 impl Stage {
     pub fn new() -> Stage {
-        Stage { scene: None, size: (0, 0), s: 1.0, parts: Vec::new(), gens: Default::default(), scene_zones: Vec::new(), sheets: Default::default(), leaving: Vec::new(), motion: Motion::default(), pal: None, uid: 0, veil: 0.0, zones: Vec::new(), moving: false, drew: 0 }
+        Stage { scene: None, size: (0, 0), s: 1.0, parts: Vec::new(), settled: 0, gens: Default::default(), scene_zones: Vec::new(), sheets: Default::default(), leaving: Vec::new(), motion: Motion::default(), pal: None, uid: 0, veil: 0.0, zones: Vec::new(), moving: false, drew: 0 }
     }
 
     /// closed and faded away: nothing of it shows any more
@@ -1164,6 +1166,8 @@ impl Stage {
             (self.size, self.s, all) = ((w, h), s, true);
         }
         if self.scene.is_none() { return Vec::new(); }
+        // (a drag let go since the last frame: the whole scene once, from nothing)
+        if self.settled != e.settled { self.settled = e.settled; self.parts.clear(); all = true; }
         let pal = pal_of(p);
         self.pal = Some(pal);
         let mut dirty: Vec<[i32; 4]> = Vec::new();

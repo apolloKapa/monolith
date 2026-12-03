@@ -97,6 +97,15 @@ fn without_variations(bytes: &mut [u8]) -> bool {
 
 /// a character worth looking for in another font: one that's drawn (not a space, a control or a
 /// joiner) and not an emoji (those have their own font and pictures)
+/// a character that's there but never seen: a control one, a direction mark, a joiner, a
+/// variation selector. An app's text can be full of them (Discord wraps every name and channel in
+/// direction marks); written with the text font they came out as its "no such letter" box
+pub(crate) fn unseen(ch: char) -> bool {
+    let c = ch as u32;
+    (ch.is_control() && ch != '\t' && ch != '\n') || c == 0xad || c == 0x61c || c == 0x180e || (0x200b..=0x200f).contains(&c) || (0x202a..=0x202e).contains(&c)
+        || (0x2060..=0x206f).contains(&c) || (0xfe00..=0xfe0f).contains(&c) || c == 0xfeff || (0xfff9..=0xfffb).contains(&c) || (0xe0000..=0xe0fff).contains(&c)
+}
+
 fn spare_worth(ch: char) -> bool {
     let c = ch as u32;
     !(ch.is_whitespace() || ch.is_control() || c < 0xa0 || c >= 0x1f000 || (0x200b..=0x200f).contains(&c) || (0x2060..=0x206f).contains(&c) || (0xfe00..=0xfe0f).contains(&c) || (0xe000..=0xf8ff).contains(&c))
@@ -329,6 +338,28 @@ impl Painter {
         unsafe { libc::malloc_trim(0); }
     }
 
+    /// the system's fixed-width font (what a terminal writes with), as a font number for the text
+    /// calls, and how wide one of its letters is per px of size; the text font (0) when there's none
+    pub fn mono_k(&mut self) -> (u8, f32) {
+        let key = "monospace:medium";
+        let i = match self.custom.iter().position(|c| c.0 == key) {
+            Some(i) => i,
+            None => {
+                if self.custom.len() >= 12 { return (0, self.width("0", 100.0) / 100.0); }
+                // (fontconfig's own choice for "monospace"; kept only if its letters really are one width)
+                let f = font_file("monospace:weight=medium").and_then(|f| load(&f)).filter(draws)
+                    .filter(|f| { let a = |c| f.metrics(c, 100.0).advance_width; (a('i') - a('M')).abs() < 0.5 });
+                let line = f.as_ref().and_then(|f| f.horizontal_line_metrics(100.0)).map_or((0.8, -0.2), |m| (m.ascent / 100.0, m.descent / 100.0));
+                self.custom.push((key.to_string(), f, line, 0));
+                self.custom.len() - 1
+            }
+        };
+        match &self.custom[i].1 {
+            Some(f) => (16 + i as u8, f.metrics('M', 100.0).advance_width / 100.0),
+            None => (0, self.width("0", 100.0) / 100.0),
+        }
+    }
+
     /// a font by its family's name (a widget's Font setting), as a font number for the text
     /// calls; `fallback` (0, 3 or 5: its weight too) when it isn't installed or can't be written with
     pub fn font_k(&mut self, family: &str, fallback: u8) -> u8 {
@@ -406,6 +437,8 @@ impl Painter {
 
     /// a glyph of the text font (0), the icon font (1) or the emoji font (2)
     pub(crate) fn glyph_k(&mut self, ch: char, px: f32, k: u8) -> Option<&(Metrics, Vec<u8>)> {
+        // (in text: nothing is drawn for one that isn't seen, and it takes no room)
+        if (matches!(k, 0 | 3 | 5) || k >= 16) && unseen(ch) { return None; }
         let key = (ch, (px * 4.0) as u32, k);
         // (a widget's own font; a letter it hasn't: from the shell's font of that weight)
         if k >= 16 {
@@ -2165,6 +2198,19 @@ mod text_font_test {
         std::fs::write(&icons, &include_bytes!("../fonts/MonolithSymbols-Rounded.ttf")[..]).unwrap();
         assert!(!writes(icons.to_str().unwrap()));
         let _ = std::fs::remove_file(&icons);
+    }
+
+    #[test]
+    fn marks_you_cannot_see_take_no_room() {
+        // (a chat app wraps names in direction marks (U+2068, U+2069), a name such as "shadoww (#general, chat)" was drawn
+        // with an empty box for each one)
+        if any_text_font().is_none() { return; }
+        let mut p = Painter::new();
+        let plain = p.width("shadoww (#general, chat)", 14.0);
+        let marked = p.width("\u{2068}shadoww\u{2069} (\u{2068}#general\u{2069}, \u{2068}chat\u{2069})\u{200b}\u{feff}\u{1b}", 14.0);
+        assert!((plain - marked).abs() < 0.01, "{plain} against {marked}");
+        for ch in ['\u{2068}', '\u{2069}', '\u{200e}', '\u{202a}', '\u{1b}', '\u{7f}', '\u{fe0f}'] { assert!(unseen(ch), "{:x}", ch as u32); }
+        for ch in ['a', ' ', '\t', '\n', 'é', '★', '—'] { assert!(!unseen(ch), "{:x}", ch as u32); }
     }
 
     #[test]

@@ -80,9 +80,18 @@ pub const W_REMOVE: i32 = 22;
 /// a look in the list: W_LOOK and its place in the kind's list
 pub const W_LOOK: i32 = 200;
 
+/// an app's menu (a right click on it in the dock or the taskbar): a new window, the app's own
+/// actions (A_ACT and its place in the list), pinned or not, its windows closed
+pub const A_NEW: i32 = 30;
+pub const A_PIN: i32 = 31;
+pub const A_UNPIN: i32 = 32;
+pub const A_CLOSE: i32 = 33;
+pub const A_ACT: i32 = 300;
+
 /// a row's icon
 fn row_icon(id: i32) -> &'static str {
-    match id { 1 => "wallpaper", 3 => "widgets", 10 => "desktop_windows", 6 => "palette", 7 => "settings", W_MOVE => "open_with", W_ADD => "add", W_REMOVE => "delete", _ => "chevron_right" }
+    match id { 1 => "wallpaper", 3 => "widgets", 10 => "desktop_windows", 6 => "palette", 7 => "settings", W_MOVE => "open_with", W_ADD => "add", W_REMOVE => "delete",
+        A_NEW => "open_in_new", A_PIN => "keep", A_UNPIN => "keep_off", A_CLOSE => "close", k if (A_ACT..A_ACT + 16).contains(&k) => "bolt", _ => "chevron_right" }
 }
 /// a row's height: the widget's name stands taller, a small heading lower, the look's box with room under it
 fn row_h(e: &Entry) -> f32 {
@@ -137,8 +146,15 @@ pub fn paint_desk(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, pr
         // (a widget's menu: its icon in a bubble and its name; "Style"; the look chosen, in a box that opens the list)
         if e.id == W_HEAD {
             let (icon, name) = e.label.split_once('\u{1f}').unwrap_or(("widgets", &e.label));
-            Painter::pill(&mut pm, 12.0 * s, (y + 6.0) * s, 34.0 * s, 34.0 * s, 17.0 * s, tint(accent, 0.2));
-            crate::cc::glyph_f(p, &mut pm, icon, 29.0, y + 23.0, 19.0, accent, s, true);
+            // (an app's menu: the app's own icon ("app:" and its icon's name, with the id after a tab)
+            let own = icon.strip_prefix("app:").and_then(|a| { let (ic, id) = a.split_once('\t').unwrap_or((a, a)); crate::desk::icon_of(&crate::desk::App { id: id.into(), icon: ic.into(), running: false, focused: false }, (30.0 * s).round() as u32) });
+            match own {
+                Some(ic) => crate::draw::blit_over(&mut pm, &ic, ((29.0 - 15.0) * s).round() as i32, ((y + 23.0 - 15.0) * s).round() as i32, None),
+                None => {
+                    Painter::pill(&mut pm, 12.0 * s, (y + 6.0) * s, 34.0 * s, 34.0 * s, 17.0 * s, tint(accent, 0.2));
+                    crate::cc::glyph_f(p, &mut pm, icon.strip_prefix("app:").map_or(icon, |_| "apps"), 29.0, y + 23.0, 19.0, accent, s, true);
+                }
+            }
             p.text_k(&mut pm, name, 56.0 * s, (y + 23.0) * s, 14.5 * s, text, 5);
             y += rh;
             continue;
@@ -164,7 +180,7 @@ pub fn paint_desk(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, pr
             y += rh;
             continue;
         }
-        let danger = e.id == W_REMOVE;
+        let danger = e.id == W_REMOVE || e.id == A_CLOSE;
         let red = p.colors.m("error", (255, 110, 110), 1.0);
         if hov { Painter::pill(&mut pm, 6.0 * s, y * s, wf - 12.0 * s, rh * s, 11.0 * s, if danger { tint(red, 0.16) } else { p.colors.softer }); }
         crate::cc::glyph(p, &mut pm, row_icon(e.id), 26.0, y + rh / 2.0, 19.0, if danger { red } else if hov { accent } else { dim }, s);

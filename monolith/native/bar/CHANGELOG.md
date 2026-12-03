@@ -3,6 +3,20 @@
 What changed in each version of Monolith, newest first. The shell shows this in
 Settings → Updates & about.
 
+## 7.0.2
+- Fixed: the lock screen froze with a song playing when a Media or Visualiser widget was on it. Those widgets move with the music, and each move drew the whole lock screen again at once on every screen, faster than the screens could show it: within seconds the shell held gigabytes of memory, kept a processor core busy (the fans) and stopped answering the keyboard, until Hyprland gave up on it ("the lockscreen app died"). The lock screen now draws one frame at a time, 60 a second at most.
+- Fixed on Hyprland: when the shell is restarted while the screen is locked (an update), the screen stays locked and the lock screen comes back, instead of Hyprland's "lockscreen app died" page.
+- Small screens: the control center, Settings, the launcher and the AppImages menu are shown smaller on a screen too small for them (under 1200 by 720 after scaling, such as a laptop's 1366 by 768 scaled up), where they went off the screen's edges with no way to reach the rest. Everything on them works as before, only smaller; on bigger screens nothing changes.
+- Fixed: Settings → Appearance → Fastfetchlings showed the logos out of shape with any font but a fixed-width one (each line shifted against the next), and long lines ran out of their box. The previews are written as a terminal writes them, in the system's fixed-width font.
+- The equaliser (Media menu): the bands can be dragged, not only clicked, and are heard while you drag; a change reaches EasyEffects at once (it took about a second, and quick changes could arrive out of order); the knobs stay inside their tracks at +12 and −12 instead of being cut off; picking a preset sends a wave through the bands. The volume and balance sliders there can be dragged too.
+- The dock and the taskbar: right-click an app for its menu: Open or New window, the app's own actions (a new private window, Steam's Library…), Pin or Unpin, and Close window when it's open.
+- Desktop mode: turning it on, the bar falls down and becomes the taskbar (the dock sinks away); turning it off, the taskbar rises back up as the bar.
+- Fixed: the taskbar was too narrow for what's on it when the tray had icons: the network, sound and power buttons at its end were cut off. The "Pixels" length setting works again.
+- Fixed: notifications from some apps (Discord's names and channels) showed empty boxes around words: marks that say which way text runs were drawn as missing letters.
+- Fixed: the Christmas snow (and other styles' moving effects) stood still on the small menus: the notification list, the system, sound, colour picker and AppImages menus.
+- The widget editor: after sizing or moving a widget, an outline could stay at the old size while the widget was drawn at the new one. Everything is drawn again when you let go.
+- Fixed on Hyprland: Settings sliders that did nothing or jumped: blur size and passes, the monitor scale while dragging, and several input sliders' limits. The first change after login now reaches Hyprland too, and the title bar settings no longer put up an error when the hyprbars plugin isn't loaded.
+
 ## 7.0.1 (3 December 2026)
 - Every widget can go on the lock screen again: Media (all its faces, lyrics too), Visualiser, Screen time, GitHub, Notes, Notifications and User could no longer be placed there. They show the song playing, its sound and your notifications live; nothing on them is pressed on the lock screen.
 - Widget shadows and glows: every widget casts one now. One without a card (the greeting, the date, most clocks, one with a clear background, a turned one) glows or casts its shadow around what it draws, its letters, its rings. Each widget has a new "Shadow or glow colour" (any theme colour or your own); "Accent glow" is now "Glow", in the accent unless you pick a colour.

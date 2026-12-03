@@ -438,6 +438,49 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
 }
 
 /// an app started by its desktop file's name (a pinned app); false when there's none
+/// an app's desktop file, by the name the dock knows it under: its file's name, or the last part
+/// of one ("librewolf" for io.gitlab.librewolf-community, as a window's app id often is). Yours
+/// before the system's
+pub fn desktop_file(id: &str) -> Option<(String, std::path::PathBuf)> {
+    let want = id.trim_end_matches(".desktop").to_lowercase();
+    if want.is_empty() { return None; }
+    let mut loose = None;
+    for d in dirs() {
+        let Ok(rd) = std::fs::read_dir(format!("{d}/applications")) else { continue };
+        for f in rd.flatten() {
+            let name = f.file_name().to_string_lossy().to_string();
+            let Some(stem) = name.strip_suffix(".desktop") else { continue };
+            let low = stem.to_lowercase();
+            if low == want { return Some((stem.to_string(), f.path())); }
+            if loose.is_none() && (low.ends_with(&format!(".{want}")) || want.ends_with(&format!(".{low}"))) { loose = Some((stem.to_string(), f.path())); }
+        }
+    }
+    loose
+}
+
+/// an app's own actions, from its desktop file's "Desktop Action" groups (a browser's New Window
+/// and New Private Window, a file manager's…): each one's name and its command
+pub fn actions(file: &std::path::Path) -> Vec<(String, String)> {
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    let mut order: Vec<String> = Vec::new();
+    let mut found: Vec<(String, Option<String>, Option<String>)> = Vec::new();
+    let mut group = String::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') { group = line.trim_matches(|c| c == '[' || c == ']').to_string(); if let Some(a) = group.strip_prefix("Desktop Action ") { found.push((a.trim().to_string(), None, None)); } continue; }
+        let Some((k, v)) = line.split_once('=') else { continue };
+        if group == "Desktop Entry" && k.trim() == "Actions" { order = v.split(';').map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).collect(); }
+        if group.starts_with("Desktop Action ") {
+            if let Some(f) = found.last_mut() { match k.trim() { "Name" => f.1 = Some(v.trim().to_string()), "Exec" => f.2 = Some(v.trim().to_string()), _ => {} } }
+        }
+    }
+    // (in the order the file lists them; one it doesn't list isn't offered)
+    order.iter().filter_map(|a| found.iter().find(|f| &f.0 == a).and_then(|f| Some((f.1.clone()?, f.2.clone()?)))).take(8).collect()
+}
+
+/// a command of a desktop file run (an app's action)
+pub fn run_exec(exec: &str) { crate::sounds::play("launch"); run(exec, false); }
+
 pub fn start(id: &str) -> bool {
     match apps().into_iter().find(|e| e.id.eq_ignore_ascii_case(id)) { Some(e) => { launch(&e); true } None => false }
 }

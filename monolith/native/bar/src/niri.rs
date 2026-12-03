@@ -173,6 +173,12 @@ impl State {
     }
 
     /// a window of this app (to go to it)
+    /// every window of an app (the dock's name for it, or a window's own app id)
+    pub fn windows_of(&self, app: &str) -> Vec<u64> {
+        let mut ids: Vec<u64> = self.windows.iter().filter(|(_, w)| crate::deskwin::DeskWin::same_app(&w.2, app)).map(|(id, _)| *id).collect();
+        ids.sort();
+        ids
+    }
     pub fn window_of(&self, app: &str) -> Option<u64> {
         let a = app.to_lowercase();
         let mut ids: Vec<u64> = self.windows.iter().filter(|(_, w)| w.2.to_lowercase() == a).map(|(id, _)| *id).collect();

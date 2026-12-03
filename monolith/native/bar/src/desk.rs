@@ -78,7 +78,10 @@ pub const SLOT_W: f32 = SLOT;
 /// how wide the taskbar is for what's in it (logical)
 pub fn bottom_width(p: &mut Painter, b: &Bottom) -> u32 {
     let mut m = Measure::default();
-    layout(p, b, 1.0, &mut m, None, &[]);
+    // (the tray's icons take their room too: measured without them the taskbar was that much too
+    // short, and its last ones, the network, the sound and the power button, were cut off its end)
+    let tray: Vec<Option<&Pixmap>> = vec![None; b.tray];
+    layout(p, b, 1.0, &mut m, None, &tray);
     m.w.ceil() as u32
 }
 

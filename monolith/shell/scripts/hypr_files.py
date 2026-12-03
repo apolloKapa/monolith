@@ -22,6 +22,7 @@ hyprland.conf), which your main config includes with one line.
 """
 import os
 import re
+import subprocess
 import sys
 
 CONF = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
@@ -154,8 +155,17 @@ def write(name, body):
     head = HEADERS.get(name)
     text = body if not head or body.startswith(comment() + " monolith ") or body.startswith(comment() + " " + head[:20]) \
         else comment() + " " + head + "\n" + body
+    new = not os.path.exists(path(name))
     atomic(path(name), text if text.endswith("\n") else text + "\n")
     rebuild()
+    # (a part written for the first time: Hyprland only watches files it has already read, so it
+    # is told to read its config again. Without this the first change of the border width, the
+    # cursor or the animations went back to Hyprland's default until the next reload)
+    if new and os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        try:
+            subprocess.run(["hyprctl", "reload"], capture_output=True, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            pass
 
 
 def migrate():

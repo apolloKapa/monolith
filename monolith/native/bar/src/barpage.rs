@@ -56,7 +56,10 @@ pub fn rows() -> Vec<&'static Row> {
     let desk = v["desktop"]["enabled"].as_bool() == Some(true);
     let style = b["style"].as_str().filter(|x| !x.is_empty()).map(String::from).unwrap_or_else(|| if b["shape"].as_str() == Some("full") { "fill".into() } else { "island".into() });
     let frame = style == "frame";
-    let len_mode = if frame { "percent".to_string() } else { b[if desk { "_" } else { "lengthMode" }].as_str().filter(|x| !x.is_empty()).map(String::from).unwrap_or_else(|| if style == "island" { "fit".into() } else { "percent".into() }) };
+    let len_mode = if frame { "percent".to_string() } else if desk {
+        // (the taskbar's own Length: with "Pixels" picked its slider never showed, the bar's default was read instead)
+        v["desktop"]["lengthMode"].as_str().filter(|x| !x.is_empty()).unwrap_or("fit").to_string()
+    } else { b["lengthMode"].as_str().filter(|x| !x.is_empty()).map(String::from).unwrap_or_else(|| if style == "island" { "fit".into() } else { "percent".into() }) };
     let mut out: Vec<&'static Row> = Vec::new();
     let mut put = |r: Option<&'static Row>| if let Some(r) = r { out.push(r); };
     if desk { put(crate::prefs_data::ROWS.iter().chain(crate::prefs::CUSTOM.iter()).find(|r| r.page == "BarLayout" && r.title == "Desktop mode is on")); }

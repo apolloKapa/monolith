@@ -9,7 +9,8 @@ The options, by their place in Hyprland's config ("input:touchpad:natural_scroll
 (repeat_delay, repeat_rate, numlock_by_default, kb_layout "us,gr", kb_variant, kb_options), the
 mouse (sensitivity -1..1, accel_profile "flat" or "", scroll_factor, natural_scroll), the touchpad
 (tap-to-click, natural_scroll, disable_while_typing), gaps (general:gaps_in, gaps_out), rounded
-corners (decoration:rounding) and animations on or off (animations:enabled). The older names
+corners (decoration:rounding), the blur's strength (decoration:blur:size, passes: Settings ->
+Appearance -> Effects -> Blur strength) and animations on or off (animations:enabled). The older names
 without "input:" (scroll_factor, kb_layout…) are still taken.
 
 Kept in Monolith's folder, ~/.config/hypr/monolith/input.lua (or .conf), loaded after your own
@@ -26,9 +27,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hypr_files as hf  # noqa: E402
 
 # numbers (lowest, highest, whole numbers only)
+# (as far as Settings lets each go: with tighter limits here, a number typed past them was shown
+# and set live, then cut back when the file was read)
 KEYS = {"input:scroll_factor": (0.1, 5.0, False), "input:sensitivity": (-1.0, 1.0, False),
-        "input:repeat_delay": (100, 2000, True), "input:repeat_rate": (1, 100, True),
-        "general:gaps_in": (0, 60, True), "general:gaps_out": (0, 100, True), "decoration:rounding": (0, 40, True)}
+        "input:repeat_delay": (50, 3000, True), "input:repeat_rate": (1, 200, True),
+        "general:gaps_in": (0, 100, True), "general:gaps_out": (0, 200, True), "decoration:rounding": (0, 100, True),
+        "decoration:blur:size": (1, 20, True), "decoration:blur:passes": (1, 8, True)}
 FLAGS = {"input:numlock_by_default", "input:natural_scroll", "input:touchpad:tap-to-click",
          "input:touchpad:natural_scroll", "input:touchpad:disable_while_typing", "animations:enabled"}
 # text settings, and what each may hold (they go into the config as written)
@@ -114,10 +118,8 @@ def write(state):
            c + " Written by Monolith (Settings -> Devices, Windows, Animations). Changes here are replaced."]
     out += (["hl.config({"] + lua_lines(tree(state), 1) + ["})"]) if lua else conf_lines(tree(state), 0)
     hf.migrate()
-    new = not os.path.exists(hf.path("input"))
+    # (written for the first time: hypr_files tells Hyprland to read its config again)
     hf.write("input", "\n".join(out) + "\n")
-    if new:
-        subprocess.run(["hyprctl", "reload"], capture_output=True, timeout=5)
 
 
 def main():

@@ -138,6 +138,9 @@ pub struct Edit {
     pub changed: bool,
     /// more to read (small pictures): drawn again in a moment
     pub more: bool,
+    /// counted up when a drag is let go: every screen draws its whole scene again once, so
+    /// nothing of where a widget was (an outline, a piece of its picture) stays behind
+    pub settled: u64,
 }
 
 /// pictures chosen in a file dialog (on its own thread): the item, the option, the file
@@ -185,7 +188,7 @@ impl Edit {
     pub fn new(screens: Vec<(String, (f32, f32))>, focused: String, lock: bool) -> Edit {
         let mut e = Edit { lock, pw: None, items: Vec::new(), screens, drag: None, hover: None, focused, selected: None, adding: false, cat: 0, strip_scroll: 0.0, presets_open: false,
             opts_open: false, opt_scroll: 0.0, opt_room: 0.0, drop: None, drop_room: 0.0, field: None, guides: Vec::new(), measures: Vec::new(), guide_screen: String::new(), reset_armed: None,
-            ctrl: false, shift: false, last_press: None, cache: Vec::new(), previews: Default::default(), fonts: None, recent: None, thumbs: Default::default(), changed: false, more: false };
+            ctrl: false, shift: false, last_press: None, cache: Vec::new(), previews: Default::default(), fonts: None, recent: None, thumbs: Default::default(), changed: false, more: false, settled: 0 };
         e.load(lock);
         e
     }
@@ -738,6 +741,11 @@ impl Edit {
         if let Some(Drag::Card { kind, out, x, y, .. }) = self.drag {
             if !out { let s = self.focused.clone(); self.add(kind, &s, None); }
             else if !over_strip { self.add(kind, screen, Some((x, y))); }
+        }
+        // (a widget moved, sized or turned: every picture made again at what it is now, the scene whole)
+        if matches!(self.drag, Some(Drag::Move { .. } | Drag::Resize { .. } | Drag::Twist { .. })) {
+            for c in &mut self.cache { *c = None; }
+            self.settled += 1;
         }
         self.drag = None;
         self.guides.clear(); self.measures.clear();

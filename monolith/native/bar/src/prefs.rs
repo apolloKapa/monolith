@@ -1664,6 +1664,20 @@ impl Prefs {
     }
 
     /// a number's track dragged to `x` (the window's): its value there
+    /// the sliders showing now, a line (the test session's: where each is, its range, its value)
+    pub fn debug_sliders(&self, hits: &[(f32, f32, f32, f32, Hit)]) -> String {
+        let mut out = String::new();
+        for h in hits {
+            let Hit::Slide(i) = h.4 else { continue };
+            let (Some(r), Some((tx, tw))) = (self.rows.get(i), self.slide_geo.get(&i)) else { continue };
+            let Ctl::Number { from, to, step, scale, .. } = r.ctl else { continue };
+            let end = crate::pages::slide_end(r.key).or_else(|| crate::prefs_order::slide(r.page, r.title)).unwrap_or(to);
+            let cur = value(&self.v, &self.niri, r).as_f64().map(|v| v / scale);
+            out.push_str(&format!("{}\t{}\t{tx:.1}\t{:.1}\t{tw:.1}\t{from}\t{end}\t{step}\t{scale}\t{cur:?};;", r.page, r.key, h.1 + h.3 / 2.0));
+        }
+        out
+    }
+
     pub fn slide_to(&mut self, i: usize, x: f32) -> Do {
         let (Some(r), Some((tx, tw))) = (self.rows.get(i).copied(), self.slide_geo.get(&i).copied()) else { return Do::Nothing };
         let Ctl::Number { from, to, step, scale, .. } = r.ctl else { return Do::Nothing };
@@ -3249,6 +3263,24 @@ pub fn hypr_live(key: &str, val: &Value) -> bool {
     crate::hypr::eval(&parts.join("; "))
 }
 
+/// Blur strength (1 a light haze … 8 very soft) as Hyprland's blur: its passes and size, by the
+/// rule niri's follow (niriconf.rs: passes, and an offset of 1 + 0.6 for each), so a strength
+/// looks alike on both. 3, where Settings starts, is the 3 and 3 Monolith's Hyprland config has
+fn hypr_blur_of(strength: f64) -> (u32, u32) {
+    let n = strength.round().clamp(1.0, 8.0);
+    ((1.0 + n * 0.6).round() as u32, n as u32)
+}
+/// Blur strength on Hyprland, set live (nothing written): niri's is in its config (niriconf.rs)
+pub fn hypr_blur_live(strength: f64) -> bool {
+    let (size, passes) = hypr_blur_of(strength);
+    crate::hypr::eval(&format!("hl.config({{ decoration = {{ blur = {{ size = {size}, passes = {passes} }} }} }})"))
+}
+/// the same written to Monolith's part of Hyprland's config, so it stays
+pub fn hypr_blur_write(strength: f64) -> bool {
+    let (size, passes) = hypr_blur_of(strength);
+    hypr_script("hypr_input.py", &["set", "decoration:blur:size", &size.to_string(), "decoration:blur:passes", &passes.to_string()]).is_some_and(|o| o.contains("\"ok\": true"))
+}
+
 /// a compositor row's value as it shows, ahead of reading it back (a slider being dragged)
 impl Prefs {
     pub fn niri_shown(&mut self, key: &str, val: &Value) {
@@ -3313,8 +3345,8 @@ fn hypr_shown(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> bool
 }
 
 /// a scale Hyprland takes for a screen: a multiple of 1/120 that leaves a whole number of pixels
-/// each way (it puts any other back to one that does: 1.05 on 1600 × 900 stays 1). From where the screen is now, the next such
-/// scale in the direction asked for; written to 6 places
+/// each way (it puts any other back to one that does: 1.05 on 1600 × 900 stays 1). One step from where
+/// the screen is now: the next such scale that way; further off: the one nearest; written to 10 places
 fn hypr_scale(name: &str, want: f64) -> String {
     let o = outputs();
     let m = &o[name];
@@ -3326,7 +3358,13 @@ fn hypr_scale(name: &str, want: f64) -> String {
     // (Hyprland's own test, in doubles exactly: 125/120 on 1600 × 900 gives 1535.9999…, so it's out)
     let even = |p: u64, s: f64| { let l = p as f64 / s; l == l.round() };
     let ok: Vec<f64> = (60..=360u64).map(|n| n as f64 / 120.0).filter(|s| even(w, *s) && even(h, *s)).collect();
-    let pick = if want > cur + 1e-6 { ok.iter().copied().find(|s| *s > cur + 1e-6) }
+    // (one step of the − and + buttons: the next one that way, however far it is. A slider dragged
+    // further, or a number typed: the one nearest to what was asked for. Before, a drag from
+    // 100 % to 200 % only went one scale up)
+    // (a button's step is 5 %, rounded to a 5: up to 7.5 % from a scale between two of them)
+    let step = (want - cur).abs() <= 0.075 + 1e-6;
+    let pick = if !step { None }
+        else if want > cur + 1e-6 { ok.iter().copied().find(|s| *s > cur + 1e-6) }
         else if want < cur - 1e-6 { ok.iter().copied().rev().find(|s| *s < cur - 1e-6) }
         else { None };
     let s = pick.unwrap_or_else(|| ok.iter().copied().min_by(|a, b| (a - want).abs().total_cmp(&(b - want).abs())).unwrap_or(want));
