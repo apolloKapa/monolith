@@ -48,6 +48,12 @@ pub fn lean(on: bool) {
     });
 }
 
+/// the focused window's process (game mode's End the focused program)
+pub fn focused_pid() -> Option<u64> {
+    let v: Value = serde_json::from_str(&ask("j/activewindow")?).ok()?;
+    v["pid"].as_u64().filter(|p| *p > 1)
+}
+
 /// One menu turning into another (morph.rs) is drawn on a surface of its own, put over the old
 /// menu just as that one goes. Hyprland fades every layer in and out by itself: the journey's
 /// surface faded in while the old menu faded out under it, so the whole thing went pale half way

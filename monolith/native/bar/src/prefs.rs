@@ -452,6 +452,27 @@ pub(crate) fn intern_row(r: Row) -> &'static Row {
 fn keys() -> &'static Mutex<(String, Vec<Value>)> { static K: OnceLock<Mutex<(String, Vec<Value>)>> = OnceLock::new(); K.get_or_init(|| Mutex::new((String::new(), Vec::new()))) }
 /// the command a new shortcut will run (typed on the Add page)
 pub fn bind_cmd() -> &'static Mutex<String> { static C: OnceLock<Mutex<String>> = OnceLock::new(); C.get_or_init(|| Mutex::new(String::new())) }
+/// or one of Monolith's own it will do instead (what `monolith` runs after its name: "msg toggle settings")
+pub fn bind_mono() -> &'static Mutex<String> { static C: OnceLock<Mutex<String>> = OnceLock::new(); C.get_or_init(|| Mutex::new(String::new())) }
+/// the add row's list shows every app (not only those matching what's typed)
+pub static BIND_ALL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Monolith's own shortcuts (scripts/keys.py monolith-list): what each runs, its name; read once
+fn mono_list() -> &'static [(String, String)] {
+    static M: OnceLock<Vec<(String, String)>> = OnceLock::new();
+    M.get_or_init(|| crate::makepal::shell_dir().and_then(|d| std::process::Command::new("python3").arg(d.join("scripts/keys.py")).arg("monolith-list").stderr(std::process::Stdio::null()).output().ok())
+        .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).and_then(|v| v["items"].as_array().cloned()).unwrap_or_default()
+        .iter().filter_map(|i| Some((i["sub"].as_str()?.to_string(), i["title"].as_str()?.to_string()))).collect())
+}
+/// the dropdown of them: "used" beside one that has keys already (the shortcuts as listed now)
+fn mono_opts(items: &[Value]) -> &'static [(Lit, &'static str)] {
+    let mut l = vec![(String::new(), "None: an app or a command".to_string())];
+    for (sub, title) in mono_list() {
+        let used = items.iter().any(|it| it["title"].as_str() == Some(title.as_str()) && it["off"].as_bool() != Some(true));
+        l.push((sub.clone(), if used { format!("{title}  ·  used") } else { title.clone() }));
+    }
+    intern_opts(l)
+}
 
 fn keys_load(tab: &str) {
     let items = crate::makepal::shell_dir().and_then(|d| std::process::Command::new("python3").arg(d.join("scripts/keys.py")).arg("list").stderr(std::process::Stdio::null()).output().ok())
@@ -659,7 +680,10 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
         let want = keys_section(&k.0);
         let mut out = Vec::new();
         if want.is_empty() {
-            out.push(intern_row(Row { page: "Keybinds", key: "bind-cmd", def: Lit::S(""), icon: "add", title: "Add a shortcut", desc: "A key that runs a program or command", ctl: Ctl::Field { placeholder: "e.g. firefox" }, show: Show::Always }));
+            let all = BIND_ALL.load(std::sync::atomic::Ordering::Relaxed);
+            out.push(intern_row(Row { page: "Keybinds", key: "bind-cmd", def: Lit::S(""), icon: "add", title: "Add a shortcut", desc: "An app (type its name and pick it) or a command", ctl: Ctl::FieldBtn { placeholder: "Type an app's name, or a command", label: if all { "Fewer" } else { "All apps" }, icon: "apps" }, show: Show::Always }));
+            out.push(intern_row(Row { page: "Keybinds", key: "", def: Lit::Null, icon: "", title: "", desc: "", ctl: Ctl::Custom("bind:apps"), show: Show::Always }));
+            out.push(intern_row(Row { page: "Keybinds", key: "bind-mono", def: Lit::S(""), icon: "dashboard", title: "Or one of Monolith's", desc: "Monolith's own shortcuts (\"used\": it has keys already)", ctl: Ctl::Choice(mono_opts(&k.1)), show: Show::Always }));
             out.push(intern_row(Row { page: "Keybinds", key: "bind-add", def: Lit::S(""), icon: "add_circle", title: "Its keys", desc: "Click, then press the keys (with Super, Ctrl, Alt or Shift)", ctl: Ctl::Keybind, show: Show::Always }));
         }
         for it in &k.1 {
@@ -1071,6 +1095,7 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     }
     if let Some(n) = r.key.strip_prefix("underscan:") { return num(underscan().lock().unwrap_or_else(|e| e.into_inner())["outputs"][n]["pct"].as_f64().unwrap_or(0.0)); }
     if r.key == "bind-cmd" { return Value::String(bind_cmd().lock().unwrap_or_else(|e| e.into_inner()).clone()); }
+    if r.key == "bind-mono" { return Value::String(bind_mono().lock().unwrap_or_else(|e| e.into_inner()).clone()); }
     if r.key.starts_with("startup:") { return true.into(); }
     if r.key == "startup-add" { return Value::String(String::new()); }
     if r.key == "icons:theme" { return defapps().get("icons").map_or(Value::String(String::new()), |x| Value::String(x.0.clone())); }
@@ -1672,7 +1697,7 @@ impl Prefs {
         }
         // (one of the places found, picked while typing the city: that's the place, and what was
         // typed goes; looked up again, the pick was lost)
-        if matches!(hit, Hit::Set("weather:pick", _)) { self.editing = None; }
+        if matches!(hit, Hit::Set("weather:pick" | "bind:app", _)) { self.editing = None; }
         // (anywhere else than its list: the list closes; a text box loses its focus, kept)
         let commit = self.commit_field(&hit);
         // (its own row pressed again closes it too: what was open is remembered for that)
@@ -1709,7 +1734,7 @@ impl Prefs {
             Hit::Set("apps:only", v) => { crate::pages::APPS_HIDDEN.store(v == "1", std::sync::atomic::Ordering::Relaxed); Do::Nothing }
             Hit::Set(key, value) => Do::Write(key, value.into()),
             // (the button after a text box: what's typed is taken, as Enter does; commit_field did it)
-            Hit::FieldGo(i) => match self.rows.get(i).map(|r| r.key) { Some("weather:city") => Do::Act("location.ip"), Some("startup:find") => Do::Act("su.all"), _ => Do::Nothing },
+            Hit::FieldGo(i) => match self.rows.get(i).map(|r| r.key) { Some("weather:city") => Do::Act("location.ip"), Some("startup:find") => Do::Act("su.all"), Some("bind-cmd") => Do::Act("bind.allapps"), _ => Do::Nothing },
             Hit::Btn(i, k) => match self.rows.get(i).map(|r| r.ctl) { Some(Ctl::Buttons(list)) => list.get(k).map_or(Do::Nothing, |b| Do::Act(b.act)), _ => Do::Nothing },
             Hit::Tab(t) => { self.go(t); Do::Nothing }
             Hit::Row(i) | Hit::Open(i) => {
@@ -2366,6 +2391,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             Ctl::Gallery(_) | Ctl::Info | Ctl::Head | Ctl::Multi(_) | Ctl::Custom(_) => 0.0,
             Ctl::Toggle => 52.0,
             Ctl::Number { .. } => was_w.unwrap_or(300.0),
+            // (Monolith's shortcuts: long names, and "used" after them)
+            Ctl::Choice(_) if r.key == "bind-mono" => 370.0,
             Ctl::Choice(o) => was_w.unwrap_or(if seg { segmented_w(p, o, s) } else { 240.0 }),
             Ctl::DynChoice(_) => if r.key.starts_with("menuown:") { 196.0 } else { was_w.unwrap_or(240.0) },
             Ctl::Field { .. } => was_w.unwrap_or(240.0) + if r.key == "general.avatar" { 50.0 + 46.0 } else { 0.0 },

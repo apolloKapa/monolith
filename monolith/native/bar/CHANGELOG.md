@@ -4,6 +4,8 @@ What changed in each version of Monolith, newest first. The shell shows this in
 Settings → Updates & about.
 
 ## 7.0.1
+- Settings → Keyboard shortcuts → Add a shortcut: type an app's name and pick it from the list under the box, or press All apps to see every app. A new dropdown, "Or one of Monolith's", lists all of Monolith's own shortcuts (control center, settings, screenshots, zoom…), with "used" beside the ones that already have keys.
+- Fixed: game mode's "Performance overlay" (CPU and GPU in the top left corner) and "Tuck the island away" (the bar hides until you touch its edge) did nothing. "End the focused program" now works on Hyprland too.
 - Settings → About: when an update is waiting, the changelog shows what it brings before you update (marked "in the update").
 - Fixed on Hyprland: sliders for Hyprland settings (Gaps, Border width, Window corners, keyboard repeat, mouse speed…) lagged far behind the pointer. They now change Hyprland live while you drag and save once when you let go.
 - Fixed: game mode's "Strip the shell down" did nothing. It now turns off the shell's animations, blur, transparency, shadows, textures and style effects (widgets too) and, on Hyprland, Hyprland's own animations, blur, shadows and see-through windows. Your settings aren't changed: turning game mode off puts everything back. Game mode also stays on when the shell restarts.

@@ -869,6 +869,10 @@ enum IdleWhat { Lock, ScreenOff, Suspend, Quiet, Dim,
 /// Settings → OSD → Direction said when it came up)
 struct Osd { output: wl_output::WlOutput, layer: LayerSurface, pool: SlotPool, scale: i32, configured: bool, level: osd::Level, shown: Instant, until: Instant, layout: Option<String>, blur: Option<ExtBackgroundEffectSurfaceV1>, icon: Option<&'static str>, size: (u32, u32), upright: bool }
 
+/// game mode's performance overlay: CPU and GPU in a corner, over everything, clicks going through
+struct PerfWin { output: wl_output::WlOutput, layer: LayerSurface, pool: SlotPool, scale: i32, configured: bool }
+const PERF_SIZE: (u32, u32) = (236, 62);
+
 impl Drop for Osd {
     fn drop(&mut self) { if let Some(b) = self.blur.take() { b.destroy(); } }
 }
@@ -942,6 +946,7 @@ struct App {
     wall_stamp: Option<std::time::SystemTime>,
     wall_tx: channel::Sender<(String, std::path::PathBuf, u32, u32, Vec<u8>)>,
     osd: Option<Osd>,
+    perf: Option<PerfWin>,
     lock_state: SessionLockState,
     lock: Option<LockWin>,
     /// the screens being pictured before the lock goes up
@@ -1431,6 +1436,7 @@ fn main() {
         wall_stamp: wall::stamp(),
         wall_tx,
         osd: None,
+        perf: None,
         lock_state: SessionLockState::new(&globals, &qh),
         lock: None,
         auth_tx,
@@ -1947,6 +1953,8 @@ fn main() {
     ev.handle().insert_source(Timer::immediate(), |_, _, app: &mut App| {
         app.stats.sample();
         app.sysmon_warn();
+        // (game mode's bar tucked away and its overlay, as its switches say; the overlay's numbers)
+        { let v = settings::raw(); app.game_extras(&v); }
         app.timer_tick();
         // (the first start: the welcome tour, a moment after everything is up, as the shell does)
         // (the apps' icons found and drawn once, a few seconds in: the launcher's first opening
@@ -4255,6 +4263,73 @@ impl App {
         hypr::lean(want);
     }
 
+    /// game mode's other two: the bar tucked away (as its "only when you touch the edge"), the
+    /// performance overlay; as the switches say now (`v`: the settings as you set them)
+    fn game_extras(&mut self, v: &serde_json::Value) {
+        let on = self.game.is_some();
+        let tuck = on && v["gaming"]["hideIsland"].as_bool() == Some(true);
+        if settings::tuck() != tuck {
+            settings::set_tuck(tuck);
+            if self.lock.is_none() { self.island_settings(); for i in 0..self.bars.len() { self.draw_minis(i); } self.redraw_bars(); }
+        }
+        self.perf_sync(on && v["gaming"]["overlay"].as_bool() == Some(true));
+    }
+
+    /// the overlay up (on the focused screen) and drawn, or gone
+    fn perf_sync(&mut self, want: bool) {
+        if !want { self.perf = None; return; }
+        if self.perf.is_none() {
+            let Some(output) = self.focused_output() else { return };
+            let qh = self.qh.clone();
+            let scale = self.outputs.info(&output).map(|i| i.scale_factor).unwrap_or(1).max(1);
+            let s = self.compositor.create_surface(&qh);
+            if let Ok(r) = Region::new(&self.compositor) { s.set_input_region(Some(r.wl_region())); }
+            let layer = self.layer_shell.create_layer_surface(&qh, s, Layer::Overlay, Some("monolith-native-perf"), Some(&output));
+            // (the top left corner, clear of the bar: exclusive zones kept)
+            layer.set_anchor(Anchor::TOP | Anchor::LEFT);
+            layer.set_exclusive_zone(0);
+            layer.set_margin(10, 0, 0, 10);
+            layer.set_size(PERF_SIZE.0, PERF_SIZE.1);
+            layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+            layer.commit();
+            let Ok(pool) = SlotPool::new((PERF_SIZE.0 * PERF_SIZE.1 * 4) as usize * (scale * scale) as usize * 2, &self.shm) else { return };
+            self.perf = Some(PerfWin { output, layer, pool, scale, configured: false });
+            return;
+        }
+        self.draw_perf();
+    }
+
+    fn draw_perf(&mut self) {
+        let Some(o) = &mut self.perf else { return };
+        if !o.configured { return; }
+        let sc = o.scale;
+        let (w, h) = (PERF_SIZE.0 as i32 * sc, PERF_SIZE.1 as i32 * sc);
+        let Ok((buffer, canvas)) = o.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
+        canvas.fill(0);
+        let st = &self.stats;
+        let p = &mut self.painter;
+        if let Some(mut pm) = tiny_skia::PixmapMut::from_bytes(canvas, w as u32, h as u32) {
+            let s = sc as f32;
+            let (text, accent) = (p.colors.text, p.colors.accent);
+            let sub = p.colors.m("on_surface_variant", (160, 160, 160), 1.0);
+            draw::Painter::pill(&mut pm, 0.0, 0.0, w as f32, h as f32, 12.0 * s, p.colors.card());
+            let deg = |t: f32| if t > 0.0 { format!("{t:.0}°C") } else { "—".into() };
+            let rows = [("CPU", format!("{}%", st.cpu), deg(st.temp), String::new()),
+                ("GPU", format!("{}%", st.gpu), deg(st.gpu_temp), if st.gpu_watts > 0.0 { format!("{:.0} W", st.gpu_watts) } else { String::new() })];
+            for (k, (name, pct, t, wt)) in rows.iter().enumerate() {
+                let y = (20.0 + k as f32 * 22.0) * s;
+                p.text_k(&mut pm, name, 14.0 * s, y, 12.0 * s, accent, 5);
+                p.text_k(&mut pm, pct, 56.0 * s, y, 13.0 * s, text, 5);
+                p.text_k(&mut pm, t, 112.0 * s, y, 12.0 * s, sub, 0);
+                if !wt.is_empty() { p.text_k(&mut pm, wt, 172.0 * s, y, 12.0 * s, sub, 0); }
+            }
+        }
+        let s = o.layer.wl_surface();
+        s.set_buffer_scale(sc);
+        s.damage_buffer(0, 0, w, h);
+        if buffer.attach_to(s).is_ok() { o.layer.commit(); }
+    }
+
     // ── the Media page ──
 
     fn mp_balance(&self) -> f64 {
@@ -4468,8 +4543,9 @@ impl App {
                 if self.kill_armed.is_some_and(|t| t.elapsed() < Duration::from_secs(4)) {
                     self.kill_armed = None;
                     // (the focused window's program, as the shell's GameMode.killFocused)
-                    if let Some(pid) = std::process::Command::new("niri").args(["msg", "-j", "focused-window"]).output().ok()
-                        .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok()).and_then(|v| v["pid"].as_u64()) {
+                    let pid = if hypr::here() { hypr::focused_pid() } else { std::process::Command::new("niri").args(["msg", "-j", "focused-window"]).output().ok()
+                        .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok()).and_then(|v| v["pid"].as_u64()) };
+                    if let Some(pid) = pid.filter(|p| *p > 1 && *p != std::process::id() as u64) {
                         let _ = std::process::Command::new("kill").args(["-9", &pid.to_string()]).spawn();
                     }
                 } else { self.kill_armed = Some(Instant::now()); }
@@ -7060,19 +7136,36 @@ impl App {
                 self.draw_settings();
                 return;
             }
-            prefs::Do::Write(key, value) if key == "bind-cmd" => { *prefs::bind_cmd().lock().unwrap_or_else(|e| e.into_inner()) = value.as_str().unwrap_or("").trim().to_string(); self.draw_settings(); return; }
+            // (an app picked from the add row's list: its command; one of Monolith's: that instead)
+            prefs::Do::Write("bind:app", value) => {
+                if let Some(c) = value.as_str().and_then(pages::app_command) { *prefs::bind_cmd().lock().unwrap_or_else(|e| e.into_inner()) = c; prefs::bind_mono().lock().unwrap_or_else(|e| e.into_inner()).clear(); }
+                prefs::BIND_ALL.store(false, std::sync::atomic::Ordering::Relaxed);
+                if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+                self.draw_settings();
+                return;
+            }
+            prefs::Do::Write("bind-mono", value) => {
+                let v = value.as_str().unwrap_or("").to_string();
+                if !v.is_empty() { prefs::bind_cmd().lock().unwrap_or_else(|e| e.into_inner()).clear(); }
+                *prefs::bind_mono().lock().unwrap_or_else(|e| e.into_inner()) = v;
+                self.draw_settings();
+                return;
+            }
+            prefs::Do::Write(key, value) if key == "bind-cmd" => { if value.as_str().is_some_and(|v| !v.trim().is_empty()) { prefs::bind_mono().lock().unwrap_or_else(|e| e.into_inner()).clear(); } *prefs::bind_cmd().lock().unwrap_or_else(|e| e.into_inner()) = value.as_str().unwrap_or("").trim().to_string(); self.draw_settings(); return; }
             prefs::Do::Write(key, value) if key.starts_with("bind") => {
                 if value["clear"].as_bool() == Some(true) { self.keys_py(key, &["clear", &key[5..]]); return; }
                 let keys = value["keys"].as_str().unwrap_or("").to_string();
                 let replace = value["replace"].as_bool() == Some(true);
                 let mut args: Vec<String> = if key == "bind-add" {
                     let cmd = prefs::bind_cmd().lock().unwrap_or_else(|e| e.into_inner()).clone();
-                    if cmd.is_empty() { self.bind_said(key, &keys, "Type what it runs first (the row above)".into(), false); return; }
-                    vec!["add".into(), keys.clone(), serde_json::json!({ "type": "app", "cmd": cmd }).to_string()]
+                    let mono = prefs::bind_mono().lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    if cmd.is_empty() && mono.is_empty() { self.bind_said(key, &keys, "Pick an app, type a command or pick one of Monolith's first (the rows above)".into(), false); return; }
+                    let what = if !mono.is_empty() { serde_json::json!({ "type": "monolith", "sub": mono }) } else { serde_json::json!({ "type": "app", "cmd": cmd }) };
+                    vec!["add".into(), keys.clone(), what.to_string()]
                 } else { vec!["change".into(), key[5..].to_string(), keys.clone()] };
                 if replace { args.push("--replace".into()); }
                 let a: Vec<&str> = args.iter().map(|x| x.as_str()).collect();
-                if self.keys_py(key, &a) && key == "bind-add" { prefs::bind_cmd().lock().unwrap_or_else(|e| e.into_inner()).clear(); }
+                if self.keys_py(key, &a) && key == "bind-add" { prefs::bind_cmd().lock().unwrap_or_else(|e| e.into_inner()).clear(); prefs::bind_mono().lock().unwrap_or_else(|e| e.into_inner()).clear(); if let Some(w) = &mut self.settings_win { w.st.refresh(); } self.draw_settings(); }
                 return;
             }
             prefs::Do::Unset(key) => {
@@ -7335,6 +7428,7 @@ impl App {
                     }
                     "sounds:demo" => sounds::demo(),
                     a if a.starts_with("snd.hear:") => sounds::hear(&a[9..]),
+                    "bind.allapps" => { let on = prefs::BIND_ALL.load(std::sync::atomic::Ordering::Relaxed); prefs::BIND_ALL.store(!on, std::sync::atomic::Ordering::Relaxed); if let Some(w) = &mut self.settings_win { w.st.refresh(); } self.draw_settings(); return; }
                     "su.all" => { let on = pages::STARTUP_ALL.load(std::sync::atomic::Ordering::Relaxed); pages::STARTUP_ALL.store(!on, std::sync::atomic::Ordering::Relaxed); }
                     a if a.starts_with("snd.group:") => {
                         // (a group's sounds all on, or all off when any is on)
@@ -9839,6 +9933,7 @@ impl OutputHandler for App {
         if self.launcher.as_ref().is_some_and(|l| l.p.output == output) { self.launcher = None; }
         if self.popups.as_ref().is_some_and(|p| p.output == output) { self.popups = None; self.draw_popups(); }
         if self.osd.as_ref().is_some_and(|o| o.output == output) { self.osd = None; }
+        if self.perf.as_ref().is_some_and(|o| o.output == output) { self.perf = None; }
     }
 }
 
@@ -10082,6 +10177,9 @@ impl LayerShellHandler for App {
         }
         if let Some(o) = &mut self.osd {
             if &o.layer == layer { o.configured = true; self.draw_osd(); return; }
+        }
+        if let Some(o) = &mut self.perf {
+            if &o.layer == layer { o.configured = true; self.draw_perf(); return; }
         }
         if let Some(m) = self.morph.as_mut().filter(|m| &m.layer == layer) { m.configured = true; self.draw_morph(); return; }
         if let Some(h) = &mut self.hub {

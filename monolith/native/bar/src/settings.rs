@@ -18,14 +18,23 @@ pub fn current() -> std::sync::Arc<serde_json::Value> { kept(true) }
 pub fn raw() -> std::sync::Arc<serde_json::Value> { kept(false) }
 
 static LEAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static TUCK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// game mode with "Strip the shell down" on (or off again)
 pub fn set_lean(on: bool) { LEAN.store(on, std::sync::atomic::Ordering::Relaxed); }
 pub fn lean() -> bool { LEAN.load(std::sync::atomic::Ordering::Relaxed) }
+/// game mode with "Tuck the island away" on: the bar away until its edge is touched
+pub fn set_tuck(on: bool) { TUCK.store(on, std::sync::atomic::Ordering::Relaxed); }
+pub fn tuck() -> bool { TUCK.load(std::sync::atomic::Ordering::Relaxed) }
 
 /// what game mode turns off, as settings
-fn strip(v: &mut serde_json::Value) {
+fn strip(v: &mut serde_json::Value, lean: bool, tuck: bool) {
     use serde_json::json;
     if !v.is_object() { *v = json!({}); }
+    if tuck {
+        if !v["bar"].is_object() { v["bar"] = json!({}); }
+        v["bar"]["show"] = json!("edge");
+    }
+    if !lean { return; }
     for (path, x) in [("theme.animations", json!(false)), ("theme.blur", json!(false)), ("theme.transparency", json!(false)), ("theme.panelOpacity", json!(1.0)),
         ("theme.effects.grain", json!(false)), ("theme.effects.edge", json!(false)), ("theme.shadow.on", json!(false)), ("theme.lava.on", json!(false)),
         ("theme.fluid.waves", json!(false)), ("theme.wavyLines", json!(false)), ("theme.material", json!("none")), ("bar.opacity", json!(1.0)),
@@ -42,7 +51,7 @@ fn strip(v: &mut serde_json::Value) {
 
 fn kept(lean_too: bool) -> std::sync::Arc<serde_json::Value> {
     // (the file as read, and as game mode has it)
-    type Kept = (Option<(std::time::SystemTime, u64)>, std::sync::Arc<serde_json::Value>, Option<std::sync::Arc<serde_json::Value>>);
+    type Kept = (Option<(std::time::SystemTime, u64)>, std::sync::Arc<serde_json::Value>, Option<((bool, bool), std::sync::Arc<serde_json::Value>)>);
     static KEPT: std::sync::Mutex<Option<Kept>> = std::sync::Mutex::new(None);
     let f = file();
     let stamp = std::fs::metadata(&f).ok().and_then(|m| Some((m.modified().ok()?, m.len())));
@@ -52,8 +61,10 @@ fn kept(lean_too: bool) -> std::sync::Arc<serde_json::Value> {
         *k = Some((stamp, std::sync::Arc::new(v), None));
     }
     let Some((_, raw, lean)) = k.as_mut() else { return std::sync::Arc::new(serde_json::Value::Null) };
-    if !lean_too || !self::lean() { return raw.clone(); }
-    lean.get_or_insert_with(|| { let mut v = (**raw).clone(); strip(&mut v); std::sync::Arc::new(v) }).clone()
+    let flags = (self::lean(), tuck());
+    if !lean_too || flags == (false, false) { return raw.clone(); }
+    if lean.as_ref().is_none_or(|(f, _)| *f != flags) { let mut v = (**raw).clone(); strip(&mut v, flags.0, flags.1); *lean = Some((flags, std::sync::Arc::new(v))); }
+    lean.as_ref().map(|l| l.1.clone()).unwrap_or_else(|| raw.clone())
 }
 
 #[derive(Clone, Debug, PartialEq)]

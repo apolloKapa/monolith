@@ -896,6 +896,51 @@ fn app_icon(p: &Painter, name: &str, px: u32) -> Option<tiny_skia::Pixmap> {
     IC.with(|c| { let mut c = c.borrow_mut(); let ic = c.get_or_insert_with(|| crate::icons::Icons::new(&p.colors.text_hex)); if let Some(x) = ic.get(name, px).cloned() { return Some(x); } ic.get("application-x-executable", px).cloned() })
 }
 
+/// an app's command for a shortcut: its Exec, the field codes left out (a word with a space quoted)
+pub fn app_command(id: &str) -> Option<String> {
+    let e = crate::launcher::apps().into_iter().find(|e| e.id == id)?;
+    let crate::launcher::Do::Run { exec, .. } = &e.act else { return None };
+    let words: Vec<String> = crate::launcher::exec_argv(exec).into_iter().map(|w| if w.chars().any(|c| c.is_whitespace() || "'\"\\$;&|<>()`".contains(c)) { format!("'{}'", w.replace('\'', "'\\''")) } else { w }).collect();
+    (!words.is_empty()).then(|| words.join(" "))
+}
+
+/// under "Add a shortcut": the apps matching what's typed (or all of them), each a row to pick
+fn bind_apps(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32, s: f32, st: &Prefs, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> f32 {
+    let typed = st.rows.iter().position(|r| r.key == "bind-cmd").and_then(|i| st.editing.as_ref().filter(|e| e.0 == i).map(|e| e.1.clone()));
+    let all = crate::prefs::BIND_ALL.load(std::sync::atomic::Ordering::Relaxed);
+    let q = typed.clone().unwrap_or_default().trim().to_lowercase();
+    if !all && q.is_empty() { return 0.0; }
+    let list: Vec<crate::launcher::Entry> = all_apps().into_iter().filter(|a| q.is_empty() || a.name.to_lowercase().contains(&q) || a.keywords.to_lowercase().contains(&q) || a.id.to_lowercase().contains(&q)).collect();
+    let picked = crate::prefs::bind_cmd().lock().map(|c| c.clone()).unwrap_or_default();
+    let mut pm = pm;
+    let (_, high, highest, text, sub, accent) = tones(p);
+    if list.is_empty() {
+        if let Some(pm) = pm.as_deref_mut() { p.text_k(pm, "No app by that name: what's typed is run as a command", (x + 6.0) * s, (y + 9.0) * s, 11.5 * s, sub, 0); }
+        return 18.0;
+    }
+    let shown = if all { list.len() } else { list.len().min(8) };
+    for (k, a) in list.iter().take(shown).enumerate() {
+        let yy = y + k as f32 * 48.0;
+        let hit = Hit::Set("bind:app", crate::prefs::intern(&a.id));
+        let hov = st.hover.as_ref() == Some(&hit);
+        let on = !picked.is_empty() && app_command(&a.id).as_deref() == Some(picked.as_str());
+        if let Some(pm) = pm.as_deref_mut() {
+            crate::prefs::boxed(pm, x, yy, w, 42.0, 12.0, if hov { highest } else { high }, 0.0, high, s);
+            if let Some(ic) = app_icon(p, &a.icon, (24.0 * s).round() as u32) { pm.draw_pixmap(((x + 14.0) * s).round() as i32, ((yy + 9.0) * s).round() as i32, ic.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None); }
+            p.text_k(pm, &a.name, (x + 50.0) * s, (yy + 21.0) * s, 13.0 * s, text, if on { 5 } else { 0 });
+            if on { crate::cc::glyph_f(p, pm, "check", x + w - 28.0, yy + 21.0, 18.0, accent, s, false); }
+            else if hov { let pw = p.width("Pick", 11.5 * s) / s; p.text_k(pm, "Pick", (x + w - 14.0 - pw) * s, (yy + 21.0) * s, 11.5 * s, sub, 0); }
+        }
+        hits.push((x, yy, w, 42.0, hit));
+    }
+    let mut h = shown as f32 * 48.0;
+    if list.len() > shown {
+        if let Some(pm) = pm.as_deref_mut() { p.text_k(pm, &format!("{} more: type more of the name, or All apps", list.len() - shown), (x + 6.0) * s, (y + h + 7.0) * s, 11.0 * s, sub, 0); }
+        h += 18.0;
+    }
+    (h - 6.0).max(0.0)
+}
+
 /// the apps found (or all of them, or the ones that start), each a row with its icon and its switch
 fn startup_list(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32, s: f32, st: &Prefs, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> f32 {
     let sw = software_now();
@@ -1973,6 +2018,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
         k if k.starts_with("mini:card:") => { let i: usize = k[10..].parse().unwrap_or(0); return Some(mini_card(p, pm, i, x, y, w, s, st, hits)); }
         "snd:packs" => return Some(sound_packs(p, pm, x, y, w, s, st, hits)),
         "su:list" => return Some(startup_list(p, pm, x, y, w, s, st, hits)),
+        "bind:apps" => return Some(bind_apps(p, pm, x, y, w, s, st, hits)),
         "apps:list" => return Some(apps_list(p, pm, x, y, w, s, st, hits)),
         "ff:cards" => return Some(ff_cards(p, pm, x, y, w, s, st, hits)),
         "edit:whole" => return Some(if EDITING.load(std::sync::atomic::Ordering::Relaxed) { edit_whole(p, pm, x, y, w, s, st, hits) } else { 0.0 }),
