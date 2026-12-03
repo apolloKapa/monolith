@@ -34,6 +34,9 @@ pub struct Painter {
     /// its ascent and descent per pixel (kept, the font isn't)
     nerd_metrics: Option<(f32, f32)>,
     glyphs: HashMap<(char, u32, u8), (Metrics, Vec<u8>)>,
+    /// fonts a widget asked for by name (its Font setting): font 16 and up, in the order asked;
+    /// (family + weight, the font, its line (ascent, descent per px), the font used when it has no such letter)
+    custom: Vec<(String, Option<Font>, (f32, f32), u8)>,
     /// a font has no such glyph (asked again every frame: not looked for again)
     missing: std::collections::HashSet<(char, u8)>,
     /// a character the text font hasn't (an arrow, another script's letters): the file of the font
@@ -267,6 +270,7 @@ impl Painter {
             filled: None,
             semi: None,
             glyphs: HashMap::new(),
+            custom: Vec::new(),
             missing: Default::default(), spare: Default::default(), spare_fonts: Default::default(),
             src,
             lines: HashMap::new(),
@@ -310,7 +314,7 @@ impl Painter {
         let want = shell_font();
         self.src = [text_font_file(&want, "medium"), text_font_file(&want, "black"), text_font_file(&want, "demibold")];
         self.font = None; self.bold = None; self.semi = None; self.icons = None; self.filled = None;
-        self.glyphs.clear(); self.missing.clear(); self.lines.clear(); self.spare.clear(); self.spare_fonts.clear();
+        self.glyphs.clear(); self.missing.clear(); self.lines.clear(); self.spare.clear(); self.spare_fonts.clear(); self.custom.clear();
         for k in [0u8, 3, 5, 1] { self.ensure(k); }
         true
     }
@@ -325,8 +329,24 @@ impl Painter {
         unsafe { libc::malloc_trim(0); }
     }
 
+    /// a font by its family's name (a widget's Font setting), as a font number for the text
+    /// calls; `fallback` (0, 3 or 5: its weight too) when it isn't installed or can't be written with
+    pub fn font_k(&mut self, family: &str, fallback: u8) -> u8 {
+        let weight = match fallback { 3 => "black", 5 => "demibold", _ => "medium" };
+        let key = format!("{family}:{weight}");
+        if let Some(i) = self.custom.iter().position(|c| c.0 == key) { return if self.custom[i].1.is_some() { 16 + i as u8 } else { fallback }; }
+        // (a handful at most: each is a font held in memory)
+        if self.custom.len() >= 12 { return fallback; }
+        let f = font_installed(family).then(|| font_file(&format!("{family}:weight={weight}"))).flatten().and_then(|f| load(&f)).filter(draws);
+        let line = f.as_ref().and_then(|f| f.horizontal_line_metrics(100.0)).map_or((0.8, -0.2), |m| (m.ascent / 100.0, m.descent / 100.0));
+        self.custom.push((key, f, line, fallback));
+        let i = self.custom.len() - 1;
+        if self.custom[i].1.is_some() { 16 + i as u8 } else { fallback }
+    }
+
     /// a line's ascent and descent (negative) in font `k` at `px`
     fn line(&self, px: f32, k: u8) -> (f32, f32) {
+        if k >= 16 { if let Some(c) = self.custom.get((k - 16) as usize) { return (c.2.0 * px, c.2.1 * px); } }
         match k {
             4 => self.nerd_metrics.map(|(a, d)| (a * px, d * px)).or_else(|| self.nerd.as_ref().and_then(|n| n.as_ref()).and_then(|f| f.horizontal_line_metrics(px)).map(|m| (m.ascent, m.descent))).unwrap_or((px * 0.8, -px * 0.2)),
             0 | 1 | 3 | 5 | 6 => self.lines.get(&k).or_else(|| if k == 6 { self.lines.get(&1) } else { None }).map_or((px * 0.8, -px * 0.2), |(a, d)| (a * px, d * px)),
@@ -387,6 +407,18 @@ impl Painter {
     /// a glyph of the text font (0), the icon font (1) or the emoji font (2)
     pub(crate) fn glyph_k(&mut self, ch: char, px: f32, k: u8) -> Option<&(Metrics, Vec<u8>)> {
         let key = (ch, (px * 4.0) as u32, k);
+        // (a widget's own font; a letter it hasn't: from the shell's font of that weight)
+        if k >= 16 {
+            if !self.glyphs.contains_key(&key) {
+                let Some(c) = self.custom.get((k - 16) as usize) else { return None };
+                let back = c.3;
+                match c.1.as_ref().filter(|f| f.lookup_glyph_index(ch) != 0).map(|f| f.rasterize(ch, px)) {
+                    Some(g) => { self.glyphs.insert(key, g); }
+                    None => return self.glyph_k(ch, px, back),
+                }
+            }
+            return self.glyphs.get(&key);
+        }
         // (the logos' font has 10 000 glyphs, ~20 MB of outlines: loaded for the one glyph, then let go)
         if k == 4 && !self.glyphs.contains_key(&key) {
             let f = font_file("Symbols Nerd Font Mono").and_then(|p| load(&p))?;

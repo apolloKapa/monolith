@@ -35,13 +35,16 @@ pub fn load_lock() -> (Vec<Spec>, Option<(f64, f64)>, String) {
 
 /// a look this shell draws
 pub fn drawn(kind: &str, face: &str) -> bool {
-    matches!((kind, face), ("clock", "stretched" | "lumen") | ("greeting", "text") | ("user", "default") | ("media", "round" | "controls" | "simpleLyrics" | "lyrics")
-        | ("wellbeing", "card") | ("github", "default") | ("usage", "rings") | ("weather", "full"))
+    matches!((kind, face), ("clock", "stretched" | "lumen" | "digital" | "minimal" | "stacked" | "lockscreen" | "analog" | "material" | "materialAnalog")
+        | ("date", "full" | "compact") | ("greeting", "text") | ("user", "default") | ("media", "round" | "controls" | "simpleLyrics" | "lyrics")
+        | ("media", "full" | "cover") | ("visualizer", "bars" | "continuous") | ("wellbeing", "card" | "ring" | "week" | "apps") | ("github", "default") | ("usage", "rings" | "bars") | ("weather", "full" | "compact" | "round")
+        | ("cpu" | "ram" | "temp" | "disk", "default" | "circle") | ("battery", "default" | "circle" | "cell" | "tall" | "minimal")
+        | ("calendar", "month") | ("notes", "default") | ("text", "default") | ("image", "rounded" | "rect" | "round") | ("notifications", "list"))
 }
 /// a kind the lock screen can show (nothing to press there, nothing private)
-pub fn on_lock(kind: &str) -> bool { matches!(kind, "clock" | "usage" | "weather" | "greeting") }
+pub fn on_lock(kind: &str) -> bool { matches!(kind, "clock" | "date" | "usage" | "weather" | "greeting" | "battery" | "calendar" | "cpu" | "ram" | "temp" | "disk" | "text" | "image") }
 /// a kind the desktop shows
-pub fn on_desktop(kind: &str) -> bool { !matches!(kind, "usage" | "weather" | "fingerprint") }
+pub fn on_desktop(kind: &str) -> bool { kind != "fingerprint" }
 
 fn parse(items: &serde_json::Value, lock: bool) -> Vec<Spec> {
     items.as_array().into_iter().flatten().filter_map(|i| {
@@ -78,7 +81,17 @@ pub fn watch_media(tx: Sender<Media>, on: Arc<AtomicBool>) {
     });
 }
 
+/// the computer's use as the system widgets show it (0..1; bytes; °C)
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct Sys { pub cpu: f32, pub mem: f32, pub gpu: f32, pub temp: f32, pub gpu_temp: f32, pub mem_used: u64, pub mem_total: u64, pub cpu_avg: f32 }
+
 pub struct Ctx<'a> {
+    pub sys: Sys,
+    pub weather: Option<&'a crate::desk::Weather>,
+    /// the notifications kept (newest last)
+    pub feed: &'a [crate::notify::Note],
+    /// drawn in the widget editor
+    pub editing: bool,
     /// what's behind its card is frosted by the compositor (the desktop, blur on); the editor: false
     pub frost: bool,
     pub media: &'a Media, pub art: Option<&'a Pixmap>, pub hover: Option<u8>, pub notes: usize, pub volume: f32, pub avatar: Option<&'a Pixmap>,
@@ -104,15 +117,46 @@ fn paint_face(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: 
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
     let (wf, hf) = (w as f32, h as f32);
     let user = std::env::var("USER").unwrap_or_else(|_| crate::lock::user());
-    let now = crate::faces::Now { hms: crate::stats::clock_parts().0, user: &user, notes: c.notes, media: c.media, art: c.art, hover: c.hover, avatar: c.avatar, volume: c.volume, levels: c.levels , hold: c.hold, o: &spec.opts, frost: c.frost };
+    let now = crate::faces::Now { hms: crate::stats::clock_parts().0, user: &user, notes: c.notes, media: c.media, art: c.art, hover: c.hover, avatar: c.avatar, volume: c.volume, levels: c.levels , hold: c.hold, o: &spec.opts, frost: c.frost, sys: c.sys, weather: c.weather, feed: c.feed, editing: c.editing };
     let o = &spec.opts;
+    use crate::wfaces as wf_;
     match (spec.kind.as_str(), spec.face.as_str()) {
         ("clock", "lumen") => crate::faces::lumen(p, &mut pm, wf, hf, &now),
+        ("clock", "digital") => wf_::clock_digital(p, &mut pm, wf, hf, s, &now),
+        ("clock", "minimal") => wf_::clock_minimal(p, &mut pm, wf, hf, s, &now),
+        ("clock", "stacked") => wf_::clock_stacked(p, &mut pm, wf, hf, s, &now),
+        ("clock", "lockscreen") => wf_::clock_lockscreen(p, &mut pm, wf, hf, s, &now),
+        ("clock", "analog") => wf_::clock_analog(p, &mut pm, wf, hf, s, &now),
+        ("clock", "material") => wf_::clock_material(p, &mut pm, wf, hf, s, &now),
+        ("clock", "materialAnalog") => wf_::clock_material_analog(p, &mut pm, wf, hf, s, &now),
+        ("date", "compact") => wf_::date_compact(p, &mut pm, wf, hf, s, &now),
+        ("date", _) => wf_::date_full(p, &mut pm, wf, hf, s, &now),
+        ("usage", "bars") => wf_::usage_bars(p, &mut pm, wf, hf, s, &now),
+        ("usage", _) => wf_::usage_rings(p, &mut pm, wf, hf, s, &now),
+        (k @ ("cpu" | "ram" | "temp" | "disk"), "circle") => wf_::metric_circle(p, &mut pm, wf, hf, s, &now, k),
+        (k @ ("cpu" | "ram" | "temp" | "disk"), _) => wf_::metric_card(p, &mut pm, wf, hf, s, &now, k),
+        ("battery", "circle") => wf_::battery_circle(p, &mut pm, wf, hf, s, &now),
+        ("battery", "cell") => wf_::battery_cell(p, &mut pm, wf, hf, s, &now),
+        ("battery", "tall") => wf_::battery_tall(p, &mut pm, wf, hf, s, &now),
+        ("battery", "minimal") => wf_::battery_minimal(p, &mut pm, wf, hf, s, &now),
+        ("battery", _) => wf_::battery_bar(p, &mut pm, wf, hf, s, &now),
+        ("weather", "compact") => wf_::weather_compact(p, &mut pm, wf, hf, s, &now),
+        ("weather", "round") => wf_::weather_round(p, &mut pm, wf, hf, s, &now),
+        ("weather", _) => wf_::weather_full(p, &mut pm, wf, hf, s, &now),
+        ("calendar", _) => wf_::calendar_month(p, &mut pm, wf, hf, s, &now),
+        ("notes", _) => wf_::notes_card(p, &mut pm, wf, hf, s, &now),
+        ("text", _) => wf_::text_plain(p, &mut pm, wf, hf, s, &now),
+        ("image", f) => wf_::picture(p, &mut pm, wf, hf, s, &now, match f { "round" => 2, "rect" => 1, _ => 0 }),
+        ("notifications", _) => wf_::notifications_list(p, &mut pm, wf, hf, s, &now),
         ("clock", _) => { let main = crate::faces::opt_col(p, o, "mainColor", p.colors.text); crate::faces::stretched(p, &mut pm, wf, hf, &now, main) }
         ("greeting", _) => crate::faces::greeting(p, &mut pm, wf, hf, &now),
         ("user", _) => return crate::faces::user(p, &mut pm, wf, hf, s, &now),
         ("media", "round") => return crate::faces::record(p, &mut pm, wf, hf, s, &now),
-        ("media", "simpleLyrics") | ("media", "lyrics") => return crate::faces::lyric_lines(p, &mut pm, wf, hf, s, &now, c.lyrics, o["lyricsAlignment"].as_str().unwrap_or("left"), o["lyricsLines"].as_u64().unwrap_or(1) as usize),
+        ("media", "full" | "card") => return wf_::music_full(p, &mut pm, wf, hf, s, &now),
+        ("media", "cover") => return wf_::music_cover(p, &mut pm, wf, hf, s, &now),
+        ("media", "lyrics") => return wf_::music_lyrics(p, &mut pm, wf, hf, s, &now, c.lyrics),
+        ("visualizer", f) => wf_::visualizer(p, &mut pm, wf, hf, s, &now, f == "continuous"),
+        ("media", "simpleLyrics") => return crate::faces::lyric_lines(p, &mut pm, wf, hf, s, &now, c.lyrics, o["lyricsAlignment"].as_str().unwrap_or("left"), o["lyricsLines"].as_u64().unwrap_or(1) as usize),
         ("media", _) => return crate::faces::controls(p, &mut pm, wf, hf, s, &now),
         ("wellbeing", _) => {
             let d = well();
@@ -121,7 +165,12 @@ fn paint_face(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: 
                 if ic.is_none() { *ic = Some(crate::icons::Icons::new("#ffffff")); }
                 ic.as_mut()?.get(name, px).cloned()
             });
-            crate::faces::wellbeing(p, &mut pm, wf, hf, s, &d, &now, &mut icons);
+            match spec.face.as_str() {
+                "ring" => wf_::wellbeing_ring(p, &mut pm, wf, hf, s, &d, &now, &mut icons),
+                "week" => wf_::wellbeing_week(p, &mut pm, wf, hf, s, &d, &now),
+                "apps" => wf_::wellbeing_apps(p, &mut pm, wf, hf, s, &d, &now, &mut icons),
+                _ => crate::faces::wellbeing(p, &mut pm, wf, hf, s, &d, &now, &mut icons),
+            }
         }
         ("github", _) => crate::github::paint(p, &mut pm, wf, hf, s, &now),
         _ => {}
@@ -141,9 +190,45 @@ pub fn glass(spec: &Spec) -> bool {
 /// its corners as drawn (for the blur behind it and its shadow: its Rounding, else the look's own,
 /// then Roundness and the style on its corner)
 pub fn radius(spec: &Spec) -> i32 {
-    let base = match spec.kind.as_str() { "user" => 24.0, "media" => 26f32.min((spec.h as f32).min(120.0) / 2.0), _ => 26.0 };
+    let small = (spec.h as f32) < 100.0 || (spec.w as f32) < 140.0;
+    let base = match (spec.kind.as_str(), spec.face.as_str()) {
+        ("user", _) => 24.0, ("media", "controls") => 26f32.min((spec.h as f32).min(120.0) / 2.0),
+        ("clock", "analog") => spec.w.min(spec.h) as f32 / 2.0,
+        ("cpu" | "ram" | "temp" | "disk", _) => crate::draw::theme_corner(80.0, if small { 10.0 } else { 12.0 }),
+        ("battery", _) => crate::draw::theme_corner(80.0, 12.0),
+        ("weather", "compact") => crate::draw::theme_corner(80.0, 14.0),
+        ("usage" | "calendar" | "notes", _) | ("wellbeing", "week" | "apps") | ("media", "lyrics") => crate::draw::theme_corner(80.0, 16.0),
+        ("media", "full" | "card") => crate::draw::theme_corner(80.0, 14.0),
+        ("notifications", _) => crate::draw::theme_corner(54.0, 8.0),
+        _ => 26.0 };
     let r = crate::faces::plate_r(&spec.opts, base, spec.w as f32, spec.h as f32);
     crate::draw::corner_now(r, spec.w as f32, spec.h as f32).round() as i32
+}
+
+/// what's frosted behind the widget, as boxes on its surface: its card, with its corners. Some
+/// cards aren't the whole widget: a dial in the middle, a leaning pill, a card for each notification
+pub fn blur_shape(spec: &Spec, feed: usize) -> Vec<(i32, i32, i32, i32)> {
+    let (w, h) = (spec.w as i32, spec.h as i32);
+    match (spec.kind.as_str(), spec.face.as_str()) {
+        ("clock", "analog") => { let side = w.min(h); let (ox, oy) = ((w - side) / 2, (h - side) / 2); crate::hub::blur_rects(side, side, side / 2).into_iter().map(|(x, y, ww, hh)| (x + ox, y + oy, ww, hh)).collect() }
+        ("notifications", _) => {
+            let r = radius(&Spec { h: 54, ..spec.clone() });
+            crate::wfaces::notification_rows(w as f32, h as f32, feed).into_iter().flat_map(|(_, ry, _, rh)| crate::hub::blur_rects(w, rh as i32, r).into_iter().map(move |(x, y, ww, hh)| (x, y + ry as i32, ww, hh))).collect()
+        }
+        ("weather", "round") => {
+            // (a row at a time: what of it is inside the leaning pill)
+            let (a, b, pw) = crate::wfaces::weather_pill(w as f32, h as f32);
+            let r = pw / 2.0 - 1.0;
+            (0..h).filter_map(|y| {
+                let inside = |x: f32| { let (px, py) = (x + 0.5, y as f32 + 0.5); let (dx, dy) = (b.0 - a.0, b.1 - a.1); let t = (((px - a.0) * dx + (py - a.1) * dy) / (dx * dx + dy * dy).max(0.001)).clamp(0.0, 1.0);
+                    let (qx, qy) = (a.0 + dx * t - px, a.1 + dy * t - py); qx * qx + qy * qy <= r * r };
+                let x0 = (0..w).find(|x| inside(*x as f32))?;
+                let x1 = (x0..w).rev().find(|x| inside(*x as f32))?;
+                Some((x0, y, x1 - x0 + 1, 1))
+            }).collect()
+        }
+        _ => crate::hub::blur_rects(w, h, radius(spec)),
+    }
 }
 
 /// today's screen time as the card shows it: the total, yesterday's, the three apps used most
@@ -161,7 +246,7 @@ pub fn well() -> crate::faces::Well {
     let (today, wday) = day_of(0);
     let mut apps: Vec<(String, u64)> = v["days"][&today].as_object().map(|o| o.iter().map(|(k, s)| (k.clone(), s.as_u64().unwrap_or(0))).collect()).unwrap_or_default();
     apps.sort_by(|a, b| b.1.cmp(&a.1));
-    apps.truncate(3);
+    apps.truncate(5);
     let entries = crate::launcher::apps();
     let top = apps.into_iter().map(|(id, secs)| {
         let e = entries.iter().find(|e| e.id.eq_ignore_ascii_case(&id)).or_else(|| entries.iter().find(|e| e.id.to_lowercase().ends_with(&format!(".{}", id.to_lowercase()))));

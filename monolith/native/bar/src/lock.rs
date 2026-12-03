@@ -193,7 +193,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, back: &
             let mut fm = face.as_mut();
             let (fw, fh) = (pw as f32, ph as f32);
             let media = crate::widgets::Media::default();
-            let now = crate::faces::Now { hms, user: &user, notes: 0, media: &media, art: None, hover: None, avatar: v.avatar, volume: 0.0, levels: &[], hold: None, o: &spec.opts, frost: false };
+            let now = crate::faces::Now { hms, user: &user, notes: 0, media: &media, art: None, hover: None, avatar: v.avatar, volume: 0.0, levels: &[], hold: None, o: &spec.opts, frost: false, sys: Default::default(), weather: v.weather, feed: &[], editing: false };
             match (spec.kind.as_str(), spec.face.as_str()) {
                 ("clock", "lumen") => crate::faces::lumen(p, &mut fm, fw, fh, &now),
                 ("clock", _) => crate::faces::stretched(p, &mut fm, fw, fh, &now, text),

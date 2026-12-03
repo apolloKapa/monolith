@@ -22,6 +22,7 @@ mod fx2;
 mod toolspage;
 mod welcome;
 mod widedit;
+mod wfaces;
 mod widpaint;
 mod wspec;
 mod wsfx;
@@ -1651,7 +1652,7 @@ fn main() {
             app.levels_target = v;
             app.advance_levels();
             for i in 0..app.bars.len() { app.draw_minis(i); }
-            for i in 0..app.widgets.len() { if app.widgets[i].spec.kind == "media" && app.widgets[i].spec.face == "round" { app.draw_widget(i); } }
+            for i in 0..app.widgets.len() { if app.widgets[i].spec.kind == "visualizer" || (app.widgets[i].spec.kind == "media" && matches!(app.widgets[i].spec.face.as_str(), "round" | "full")) { app.draw_widget(i); } }
             if app.hub.as_ref().is_some_and(|h| h.tab == 6 && h.mp_tab == 0) { app.draw_hub(); }
         }
     }).expect("levels source");
@@ -2206,8 +2207,10 @@ impl App {
         self.model.clock = clock;
         // (cava: while a song plays and the media mini bar, the record or the sound card shows)
         let wants = self.media.playing && (!self.media.title.is_empty() && self.bars.iter().any(|b| b.minis.get(2).is_some_and(|m| m.shown && !m.tucked))
-            || self.widgets.iter().any(|w| w.spec.kind == "media" && w.spec.face == "round") || self.sound.is_some()
-            || self.hub.as_ref().is_some_and(|h| h.tab == 6 && h.mp_tab == 0 && h.p.closing.is_none()));
+            || self.widgets.iter().any(|w| w.spec.kind == "media" && (w.spec.face == "round" || (w.spec.face == "full" && w.spec.opts["showBars"].as_bool() != Some(false)))) || self.sound.is_some()
+            || self.hub.as_ref().is_some_and(|h| h.tab == 6 && h.mp_tab == 0 && h.p.closing.is_none()))
+            // (the Visualiser widget shows any sound, a song or not)
+            || self.widgets.iter().any(|w| w.spec.kind == "visualizer");
         if wants && self.cava.is_none() { self.cava = cava::start(self.levels_tx.clone()); }
         if !wants && self.cava.is_some() { self.cava = None; self.levels.clear(); }
         for i in 0..self.bars.len() { self.draw(i); }
@@ -5322,7 +5325,7 @@ impl App {
         if go.is_empty() { return; }
         let Some(we) = &mut self.widedit else { return };
         let vol = self.status.volume.map(|(v, m)| if m { 0.0 } else { v }).unwrap_or(0.0);
-        let ctx = widgets::Ctx { frost: false, media: &self.media, art: self.media_art.as_ref().map(|a| &a.1), hover: None, notes: self.history.len(), volume: vol, avatar: self.avatar.as_ref(), lyrics: None, levels: &[], hold: None };
+        let ctx = widgets::Ctx { sys: sys_of(&self.stats), weather: self.status.weather.as_ref(), feed: &self.history, editing: true, frost: false, media: &self.media, art: self.media_art.as_ref().map(|a| &a.1), hover: None, notes: self.history.len(), volume: vol, avatar: self.avatar.as_ref(), lyrics: None, levels: &[], hold: None };
         for sf in &mut we.surfs {
             if !go.contains(sf.layer.wl_surface()) { continue; }
             sf.dirty = false;
@@ -7565,7 +7568,7 @@ impl App {
         // hand swept 60 times a second where nobody could see it)
         // (the media controls: the played part of their line is a wave that runs while it plays,
         // and the knob and the times go on between playerctl's answers, 2 s apart)
-        let controls = self.widgets.get(i).is_some_and(|w| w.spec.kind == "media" && !matches!(w.spec.face.as_str(), "round" | "lyrics" | "simpleLyrics"));
+        let controls = self.widgets.get(i).is_some_and(|w| w.spec.kind == "media" && !matches!(w.spec.face.as_str(), "round" | "lyrics" | "simpleLyrics" | "cover" | "dot" | "cyber"));
         let covered = (controls || self.widgets.get(i).is_some_and(|w| (w.spec.kind == "media" && w.spec.face == "round") || (w.spec.kind == "clock" && w.spec.face == "lumen"))) && self.widget_covered(i);
         let waves = controls && !covered && self.media.playing && !self.media.title.is_empty() && draw::animations_on();
         let live = !covered && self.widgets.get(i).is_some_and(|w| w.spec.kind == "media" && w.spec.face == "round") && self.advance_levels();
@@ -7605,12 +7608,21 @@ impl App {
         let key = match (w.spec.kind.as_str(), w.spec.face.as_str()) {
             ("media", "lyrics" | "simpleLyrics") => format!("{}|{:?}|{:?}|{:?}|{}", self.media.title, self.lyrics.state, line, w.hover, self.lyrics.lines.len()),
             ("media", "round") => format!("{:?}|{:?}|{:?}|{:.2}", self.media.title, self.levels, self.media_art.is_some(), self.spin),
+            ("visualizer", _) => format!("{:?}", self.levels),
+            ("media", "cover") => format!("{:?}|{:?}|{:?}", self.media.title, self.media.artist, self.media_art.as_ref().map(|a| &a.0)),
+            ("media", "full") => format!("{:?}|{:?}|{:?}|{}|{:?}|{:?}|{:?}", self.media, w.hover, self.media_art.as_ref().map(|a| &a.0), if waves { self.media_at.elapsed().as_micros() / 500 } else { 0 }, self.wseek.filter(|k| k.0 == i).map(|k| k.3), self.levels, 0),
             ("media", _) => format!("{:?}|{:?}|{:?}|{}|{:?}", self.media, w.hover, self.status.volume, if waves { self.media_at.elapsed().as_micros() / 500 } else { 0 }, self.wseek.filter(|k| k.0 == i).map(|k| k.3)),
             ("wellbeing", _) => format!("{}", self.model.clock),
             ("user", _) => format!("user|{:?}|{}", w.hover, self.avatar.is_some()),
             ("clock", "lumen") => format!("{hms:?} {}", if sweeps { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_micros() / 500) } else { 0 }),
             ("greeting", _) => format!("{}|{}", hms.0, self.history.len()),
             ("github", _) => format!("gh|{}|{}", github::GEN.load(Ordering::Relaxed), settings::get("widgets.github.user")),
+            ("clock", "analog" | "materialAnalog") => format!("{hms:?}"),
+            ("usage" | "cpu" | "ram" | "temp" | "disk", _) => format!("{:?}", sys_of(&self.stats)),
+            ("battery", _) => format!("{:?}", wfaces::battery()),
+            ("weather", _) => format!("{}|{:?}", hms.0, self.status.weather.as_ref().map(|w| (w.temp, w.code, w.day, w.hours.len(), w.days.len()))),
+            ("notifications", _) => format!("{}|{:?}", self.history.len(), self.history.first().map(|n| n.id)),
+            ("notes", _) => format!("{:?}", wfaces::notes_stamp()),
             _ => format!("{}|{date}", self.model.clock),
         };
         let key = format!("{key}|{}|{sail_w:.3}", self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default());
@@ -7639,7 +7651,7 @@ impl App {
             media_now = widgets::Media { pos: if self.media.len > 0.0 { at.min(self.media.len) } else { at }, ..self.media.clone() };
             &media_now
         } else { &self.media };
-        let ctx = widgets::Ctx { frost: w.blur.is_some(), hold, media, art: self.media_art.as_ref().map(|a| &a.1), hover: w.hover, notes: self.history.len(), volume: vol, avatar: self.avatar.as_ref(), lyrics: Some((&self.lyrics, line)), levels: &self.levels };
+        let ctx = widgets::Ctx { sys: sys_of(&self.stats), weather: self.status.weather.as_ref(), feed: &self.history, editing: false, frost: w.blur.is_some(), hold, media, art: self.media_art.as_ref().map(|a| &a.1), hover: w.hover, notes: self.history.len(), volume: vol, avatar: self.avatar.as_ref(), lyrics: Some((&self.lyrics, line)), levels: &self.levels };
         if turned {
             // (its own picture, then turned about the middle of the box it takes)
             canvas.fill(0);
@@ -7649,6 +7661,13 @@ impl App {
                     tiny_skia::Transform::from_rotate_at(w.rot, pw as f32 / 2.0, ph as f32 / 2.0), None);
             }
         } else { w.buttons = widgets::paint(&mut self.painter, canvas, pw as u32, ph as u32, sc as f32, &w.spec, &ctx); }
+        // (a card for each notification: what's frosted follows how many there are)
+        if w.spec.kind == "notifications" {
+            if let (Some(b), Ok(region)) = (&w.blur, Region::new(&self.compositor)) {
+                for (x, y, ww, hh) in widgets::blur_shape(&w.spec, self.history.len()) { region.add(x, y, ww, hh); }
+                b.set_blur_region(Some(region.wl_region()));
+            }
+        }
         // (Smooth sailing: each widget rises in a little after the one before)
         if sail_w < 1.0 { slide_rows(canvas, pw as usize, ph as usize, ((1.0 - sail_w) * 24.0 * sc as f32).round() as usize, true, sail_w); }
         let live = live || (lyrics && faces::LYRIC_MOVING.load(std::sync::atomic::Ordering::Relaxed));
@@ -9930,7 +9949,7 @@ impl LayerShellHandler for App {
             w.configured = true;
             w.drawn.clear();
             if let (Some(b), Ok(region)) = (&w.blur, Region::new(&self.compositor)) {
-                for (x, y, ww, hh) in hub::blur_rects(w.spec.w as i32, w.spec.h as i32, widgets::radius(&w.spec)) { region.add(x, y, ww, hh); }
+                for (x, y, ww, hh) in widgets::blur_shape(&w.spec, self.history.len()) { region.add(x, y, ww, hh); }
                 b.set_blur_region(Some(region.wl_region()));
             }
             self.draw_widget(i);
@@ -11170,6 +11189,13 @@ fn bluetooth_now() -> Option<(bool, usize)> {
         });
     });
     *LAST.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// the computer's use as the widgets show it
+fn sys_of(st: &stats::Stats) -> widgets::Sys {
+    let h = &st.hist[0];
+    widgets::Sys { cpu: st.cpu as f32 / 100.0, mem: st.mem as f32 / 100.0, gpu: st.gpu as f32 / 100.0, temp: st.temp, gpu_temp: st.gpu_temp, mem_used: st.mem_used, mem_total: st.mem_total,
+        cpu_avg: if h.is_empty() { 0.0 } else { h.iter().sum::<f32>() / h.len() as f32 } }
 }
 
 /// the laptop's battery: how full (0..1) and whether it's charging; None without one

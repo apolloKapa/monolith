@@ -34,6 +34,12 @@ pub struct Now<'a> {
     pub o: &'a serde_json::Value,
     /// the compositor frosts what's behind its card (else the card is the tinted one, 85 %)
     pub frost: bool,
+    /// the computer's use, the weather, the notifications kept
+    pub sys: crate::widgets::Sys,
+    pub weather: Option<&'a crate::desk::Weather>,
+    pub feed: &'a [crate::notify::Note],
+    /// shown in the widget editor (a still picture of what it would show)
+    pub editing: bool,
 }
 
 static NO_OPTS: serde_json::Value = serde_json::Value::Null;
@@ -87,6 +93,15 @@ pub fn plate(p: &Painter, pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, s:
     card_raw(pm, x, y, w, h, r, rgb(p, "surface_container", (5, 5, 5), a), Some((alpha(outline(p), edge_a), s)), mode == "normal");
 }
 
+/// the card's colours as its Background says (its body, its edge), for a card that isn't a box; None: no card
+pub(crate) fn plate_cols(p: &Painter, n: &Now) -> Option<(Color, Color)> {
+    let mode = opt_str(n.o, "background", "blur");
+    if mode == "clear" { return None; }
+    let (a, edge_a) = if mode == "normal" { let k = (opt_num(n.o, "bgOpacity", 1.0) as f32).clamp(0.0, 1.0); (k, (k * 4.0).min(1.0)) } else { (if n.frost { 0.38 } else { 0.85 }, 1.0) };
+    let a = if mode == "normal" || crate::draw::see_through() { a } else { 1.0 };
+    Some((rgb(p, "surface_container", (5, 5, 5), a), alpha(outline(p), edge_a)))
+}
+
 pub type Buttons = Vec<(f32, f32, f32, f32, u8)>;
 
 // buttons a face has (main.rs acts on them)
@@ -103,25 +118,25 @@ pub const SLEEP: u8 = 7;
 pub const REBOOT: u8 = 8;
 pub const OFF: u8 = 9;
 
-fn rgb(p: &Painter, role: &str, d: (u8, u8, u8), a: f32) -> Color { p.colors.m(role, d, a) }
-fn alpha(col: Color, a: f32) -> Color { let mut x = col; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
-fn fill(pm: &mut PixmapMut, path: &tiny_skia::Path, col: Color) {
+pub(crate) fn rgb(p: &Painter, role: &str, d: (u8, u8, u8), a: f32) -> Color { p.colors.m(role, d, a) }
+pub(crate) fn alpha(col: Color, a: f32) -> Color { let mut x = col; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
+pub(crate) fn fill(pm: &mut PixmapMut, path: &tiny_skia::Path, col: Color) {
     let mut paint = Paint::default();
     paint.set_color(col);
     paint.anti_alias = true;
     pm.fill_path(path, &paint, FillRule::Winding, Transform::identity(), None);
 }
-fn stroke(pm: &mut PixmapMut, path: &tiny_skia::Path, col: Color, w: f32) {
+pub(crate) fn stroke(pm: &mut PixmapMut, path: &tiny_skia::Path, col: Color, w: f32) {
     let mut paint = Paint::default();
     paint.set_color(col);
     paint.anti_alias = true;
     let st = Stroke { width: w, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() };
     pm.stroke_path(path, &paint, &st, Transform::identity(), None);
 }
-fn circle(pm: &mut PixmapMut, cx: f32, cy: f32, r: f32, col: Color) {
+pub(crate) fn circle(pm: &mut PixmapMut, cx: f32, cy: f32, r: f32, col: Color) {
     if let Some(p) = PathBuilder::from_circle(cx, cy, r.max(0.1)) { fill(pm, &p, col); }
 }
-fn ring(pm: &mut PixmapMut, cx: f32, cy: f32, r: f32, w: f32, col: Color) {
+pub(crate) fn ring(pm: &mut PixmapMut, cx: f32, cy: f32, r: f32, w: f32, col: Color) {
     if let Some(p) = PathBuilder::from_circle(cx, cy, (r - w / 2.0).max(0.1)) {
         let mut paint = Paint::default();
         paint.set_color(col);
@@ -133,7 +148,7 @@ fn ring(pm: &mut PixmapMut, cx: f32, cy: f32, r: f32, w: f32, col: Color) {
 pub fn card_pub(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, body: Color, edge: Option<(Color, f32)>) { card(pm, x, y, w, h, r, body, edge) }
 
 /// a rounded box with a 1 px edge inside (the shell's cards: Glass, SmoothRect + border)
-fn card(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, body: Color, edge: Option<(Color, f32)>) { card_raw(pm, x, y, w, h, r, body, edge, false) }
+pub(crate) fn card(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, body: Color, edge: Option<(Color, f32)>) { card_raw(pm, x, y, w, h, r, body, edge, false) }
 /// (`own`: the card's see-through is the widget's own setting, kept whatever Effects → Transparency says)
 #[allow(clippy::too_many_arguments)]
 fn card_raw(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, body: Color, edge: Option<(Color, f32)>, own: bool) {
@@ -156,14 +171,14 @@ fn card_raw(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, body: Co
         None => Painter::pill(pm, x, y, w, h, r, body),
     }
 }
-fn shorten(p: &mut Painter, t: &str, px: f32, k: u8, room: f32) -> String {
+pub(crate) fn shorten(p: &mut Painter, t: &str, px: f32, k: u8, room: f32) -> String {
     let mut t = t.to_string();
     if p.width_k(&t, px, k) <= room { return t; }
     while p.width_k(&format!("{t}…"), px, k) > room && t.chars().count() > 1 { t.pop(); }
     format!("{t}…")
 }
 /// the fjord style's edge: the accent at half
-fn outline(p: &Painter) -> Color { alpha(p.colors.accent, 0.5) }
+pub(crate) fn outline(p: &Painter) -> Color { alpha(p.colors.accent, 0.5) }
 
 // ── the greeting ──
 
@@ -633,7 +648,7 @@ pub fn record(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &N
 
 // ── media: the slim controls ──
 
-fn stamp(sec: f64) -> String { let t = sec.max(0.0) as u64; format!("{}:{:02}", t / 60, t % 60) }
+pub(crate) fn stamp(sec: f64) -> String { let t = sec.max(0.0) as u64; format!("{}:{:02}", t / 60, t % 60) }
 
 pub fn controls(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) -> Buttons {
     let mut out = Vec::new();
@@ -729,7 +744,7 @@ pub fn controls(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: 
 
 // ── system use: three wavy rings (UsageRings) ──
 
-fn lighter_col(col: Color, k: f32) -> Color {
+pub(crate) fn lighter_col(col: Color, k: f32) -> Color {
     let (r, g, b) = (col.red(), col.green(), col.blue());
     let v = r.max(g).max(b);
     if v <= 0.0 { return col; }
@@ -738,11 +753,14 @@ fn lighter_col(col: Color, k: f32) -> Color {
 }
 
 /// a wavy ring (WaveRing): the track all round, the value from the top clockwise
-fn wave_ring(pm: &mut PixmapMut, cx: f32, cy: f32, size: f32, value: f32, thickness: f32, col: Color, track: Color) {
+fn wave_ring(pm: &mut PixmapMut, cx: f32, cy: f32, size: f32, value: f32, thickness: f32, col: Color, track: Color) { wave_ring_as(pm, cx, cy, size, value, thickness, col, track, true) }
+/// (`wavy` off: a plain ring)
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn wave_ring_as(pm: &mut PixmapMut, cx: f32, cy: f32, size: f32, value: f32, thickness: f32, col: Color, track: Color, wavy: bool) {
     let stroke_w = size * thickness.clamp(3.0, 16.0) / 130.0;
     let edge = size / 2.0 - 1.0;
     let line = stroke_w.min(edge * 0.4);
-    let ripple0 = (line * 0.35).min(edge * 0.05);
+    let ripple0 = if wavy { (line * 0.35).min(edge * 0.05) } else { 0.0 };
     let radius = edge - ripple0 - line / 2.0;
     let ripple = ripple0.min(radius * 0.05);
     let trace = |upto: f32| {
@@ -797,7 +815,7 @@ pub fn usage(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, cpu: f
 
 // ── the weather card (WeatherFull) ──
 
-fn tone(code: u32) -> Color {
+pub(crate) fn tone(code: u32) -> Color {
     let (r, g, b) = match code {
         0 => (0xf6, 0xc3, 0x5b),
         1 | 2 => (0xf2, 0xb7, 0x66),
@@ -879,7 +897,7 @@ pub fn weather_full(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32,
     }
 }
 
-fn weather_icon_name(code: u32, day: bool) -> &'static str { crate::desk::weather_icon(code, day) }
+pub(crate) fn weather_icon_name(code: u32, day: bool) -> &'static str { crate::desk::weather_icon(code, day) }
 
 /// a rounded box into a mask (pictures cut to a tile)
 pub fn round_mask(m: &mut tiny_skia::Mask, x: f32, y: f32, w: f32, h: f32, r: f32) {
@@ -897,7 +915,7 @@ pub fn round_mask(m: &mut tiny_skia::Mask, x: f32, y: f32, w: f32, h: f32, r: f3
 pub const PICK: u8 = 7;
 
 /// lines of `t` that fit `room`
-fn wrap_words(p: &mut Painter, t: &str, px: f32, room: f32, k: u8) -> Vec<String> {
+pub(crate) fn wrap_words(p: &mut Painter, t: &str, px: f32, room: f32, k: u8) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut cur = String::new();
     for w in t.split_whitespace() {
@@ -913,7 +931,7 @@ fn wrap_words(p: &mut Painter, t: &str, px: f32, room: f32, k: u8) -> Vec<String
 /// on a soft shadow; or "Looking for lyrics…" / "No lyrics for this song" and "Pick a lyrics file"
 #[allow(clippy::too_many_arguments)]
 /// `a` to `b` by `k` (0..1)
-fn mix_col(a: Color, b: Color, k: f32) -> Color {
+pub(crate) fn mix_col(a: Color, b: Color, k: f32) -> Color {
     let l = |x: f32, y: f32| x + (y - x) * k;
     Color::from_rgba(l(a.red(), b.red()), l(a.green(), b.green()), l(a.blue(), b.blue()), l(a.alpha(), b.alpha())).unwrap_or(b)
 }
@@ -1126,7 +1144,7 @@ mod bench {
         art.fill(tiny_skia::Color::from_rgba8(120, 60, 200, 255));
         let media = crate::widgets::Media { playing: true, title: "x".into(), artist: String::new(), art: None, pos: 0.0, len: 0.0, album: String::new(), url: String::new() };
         let levels: Vec<f32> = (0..36).map(|i| (i as f32 / 36.0).sin().abs()).collect();
-        let now = super::Now { hms: (1, 2, 3), user: "u", notes: 0, media: &media, art: Some(&art), hover: None, avatar: None, volume: 0.5, levels: &levels, hold: None, o: super::no_opts(), frost: false };
+        let now = super::Now { hms: (1, 2, 3), user: "u", notes: 0, media: &media, art: Some(&art), hover: None, avatar: None, volume: 0.5, levels: &levels, hold: None, o: super::no_opts(), frost: false, sys: Default::default(), weather: None, feed: &[], editing: false };
         let mut px = tiny_skia::Pixmap::new(360, 360).unwrap();
         let t = std::time::Instant::now();
         for i in 0..200 {
