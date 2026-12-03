@@ -28,6 +28,95 @@ pub fn look(text: (u8, u8, u8), accent: (u8, u8, u8), dark: bool) -> Option<Look
     Some(Look { rgb, alpha, blur: n("softness", 0.9).clamp(0.0, 2.0) * 22.0, dx: n("sideways", 0.0), dy: n("distance", 6.0), hard: false })
 }
 
+/// what a widget without a card draws (its text, its rings…), one alpha a logical pixel: the
+/// shadow it casts is that shape's, not a box's
+pub struct Mask { pub a: Vec<u8>, pub w: usize, pub h: usize, pub hash: u64 }
+
+/// the mask of a picture `pw` × `ph` (premultiplied, alpha 4th) drawn `sc` times the logical size
+pub fn mask_of(pic: &[u8], pw: usize, ph: usize, sc: usize) -> Mask {
+    use std::hash::{Hash, Hasher};
+    let sc = sc.max(1);
+    let (w, h) = ((pw / sc).max(1), (ph / sc).max(1));
+    let mut a = vec![0u8; w * h];
+    for y in 0..h { for x in 0..w {
+        let mut n = 0u32;
+        for sy in 0..sc { for sx in 0..sc { n += pic.get(((y * sc + sy) * pw + x * sc + sx) * 4 + 3).copied().unwrap_or(0) as u32; } }
+        a[y * w + x] = (n / (sc * sc) as u32) as u8;
+    } }
+    let mut hs = std::collections::hash_map::DefaultHasher::new();
+    a.hash(&mut hs);
+    Mask { hash: hs.finish(), a, w, h }
+}
+
+/// three box blurs one way then the other: as good as a gaussian of `sigma` cells, in time that
+/// doesn't grow with how soft it is. Nothing past the picture's edges
+fn soften(v: &mut [f32], w: usize, h: usize, sigma: f32) {
+    // (the widths of three boxes that together blur as a gaussian does)
+    let ideal = (12.0 * sigma * sigma / 3.0 + 1.0).sqrt();
+    let mut wl = ideal.floor() as i32; if wl % 2 == 0 { wl -= 1; }
+    let wl = wl.max(1);
+    let m = ((12.0 * sigma * sigma - 3.0 * (wl * wl) as f32 - 4.0 * 3.0 * wl as f32 - 3.0 * 3.0) / (-4.0 * wl as f32 - 4.0)).round() as i32;
+    let mut tmp = vec![0.0f32; v.len()];
+    for i in 0..3 {
+        let r = (if i < m { wl } else { wl + 2 } - 1) / 2;
+        if r <= 0 { continue; }
+        let k = 1.0 / (2 * r + 1) as f32;
+        for y in 0..h {
+            let row = &v[y * w..(y + 1) * w];
+            let mut acc: f32 = row.iter().take(r as usize).sum();
+            for x in 0..w as i32 {
+                if x + r < w as i32 { acc += row[(x + r) as usize]; }
+                if x - r - 1 >= 0 { acc -= row[(x - r - 1) as usize]; }
+                tmp[y * w + x as usize] = acc * k;
+            }
+        }
+        for x in 0..w {
+            let mut acc: f32 = (0..(r as usize).min(h)).map(|y| tmp[y * w + x]).sum();
+            for y in 0..h as i32 {
+                if y + r < h as i32 { acc += tmp[(y + r) as usize * w + x]; }
+                if y - r - 1 >= 0 { acc -= tmp[(y - r - 1) as usize * w + x]; }
+                v[y as usize * w + x] = acc * k;
+            }
+        }
+    }
+}
+
+/// a shape's shadow (its mask at (p, p) in the picture; `k` logical px a picture pixel): the shape
+/// blurred, moved by the look's distance, in its colour; nothing under the shape itself
+#[allow(clippy::too_many_arguments)]
+pub fn paint_mask(out: &mut [u8], bw: u32, bh: u32, k: f32, p: f32, l: &Look, alpha: f32, m: &Mask) {
+    let (gw, gh) = (bw as usize, bh as usize);
+    let at = |lx: f32, ly: f32| -> f32 {
+        let (x, y) = (lx.floor(), ly.floor());
+        if x < 0.0 || y < 0.0 || x >= m.w as f32 || y >= m.h as f32 { 0.0 } else { m.a[y as usize * m.w + x as usize] as f32 / 255.0 }
+    };
+    // (how much of each of its pixels the shape covers, where it casts: the look's distance on)
+    let n = (k.round() as usize).max(1);
+    let mut cov = vec![0.0f32; gw * gh];
+    for y in 0..gh { for x in 0..gw {
+        let mut c = 0.0;
+        for sy in 0..n { for sx in 0..n {
+            let (px, py) = (x as f32 * k + (sx as f32 + 0.5) * k / n as f32, y as f32 * k + (sy as f32 + 0.5) * k / n as f32);
+            c += at(px - p, py - p);
+        } }
+        cov[y * gw + x] = c / (n * n) as f32;
+    } }
+    if !l.hard { soften(&mut cov, gw, gh, (l.blur / 2.0 / k).max(0.3)); }
+    let a = (l.alpha * alpha.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+    // (a thin line of text covers little of the blur round it: stronger, or it hardly shows)
+    let gain = if l.hard { 1.0 } else { 1.8 };
+    for y in 0..gh { for x in 0..gw {
+        let (px, py) = ((x as f32 + 0.5) * k, (y as f32 + 0.5) * k);
+        let under = at(px - p + l.dx, py - p + l.dy);
+        let v = ((cov[y * gw + x] * gain).min(1.0) * (1.0 - under) * a * 255.0).round() as u32;
+        let i = (y * gw + x) * 4;
+        out[i] = (l.rgb.2 as u32 * v / 255) as u8;
+        out[i + 1] = (l.rgb.1 as u32 * v / 255) as u8;
+        out[i + 2] = (l.rgb.0 as u32 * v / 255) as u8;
+        out[i + 3] = v as u8;
+    } }
+}
+
 /// how far round the box the shadow reaches (logical px)
 pub fn pad(l: &Look) -> f32 { (l.blur * 1.2 + l.dx.abs().max(l.dy.abs()) + 2.0).ceil() }
 
@@ -346,6 +435,9 @@ pub fn look_in(colors: &crate::palette::Colors) -> Option<Look> {
 /// Drawn again only when the box, the look or how solid it is changed
 pub fn frame(sh: &mut Shadow, rect: (f32, f32, f32, f32), r: f32, alpha: f32, l: Option<Look>) { frame_cut(sh, rect, r, alpha, l, None) }
 
+/// a widget's shadow shaped as what it draws (`m`: its mask, `rect`'s size)
+pub fn frame_mask(sh: &mut Shadow, rect: (f32, f32, f32, f32), alpha: f32, l: Option<Look>, m: &Mask) { frame_any(sh, rect, 0.0, alpha, l, None, None, None, Some(m)) }
+
 /// the same under a menu on its way in or out (`mv`: how its picture is drawn now)
 pub fn frame_moved(sh: &mut Shadow, rect: (f32, f32, f32, f32), r: f32, alpha: f32, l: Option<Look>, mv: Option<Move>) { frame_shape(sh, rect, r, alpha, l, None, None, mv) }
 
@@ -356,7 +448,9 @@ pub fn frame_cut(sh: &mut Shadow, rect: (f32, f32, f32, f32), r: f32, alpha: f32
 pub fn frame_edge(sh: &mut Shadow, rect: (f32, f32, f32, f32), r: f32, alpha: f32, l: Option<Look>, edge: Edge) { frame_shape(sh, rect, r, alpha, l, None, Some(edge), None) }
 
 #[allow(clippy::too_many_arguments)]
-fn frame_shape(sh: &mut Shadow, (x, y, w, h): (f32, f32, f32, f32), r: f32, alpha: f32, l: Option<Look>, cut: Option<(f32, bool)>, edge: Option<Edge>, mv: Option<Move>) {
+fn frame_shape(sh: &mut Shadow, rect: (f32, f32, f32, f32), r: f32, alpha: f32, l: Option<Look>, cut: Option<(f32, bool)>, edge: Option<Edge>, mv: Option<Move>) { frame_any(sh, rect, r, alpha, l, cut, edge, mv, None) }
+#[allow(clippy::too_many_arguments)]
+fn frame_any(sh: &mut Shadow, (x, y, w, h): (f32, f32, f32, f32), r: f32, alpha: f32, l: Option<Look>, cut: Option<(f32, bool)>, edge: Option<Edge>, mv: Option<Move>, mask: Option<&Mask>) {
     let alpha = alpha.clamp(0.0, 1.0);
     let stretches = sh.viewport.is_some() || sh.own.as_ref().is_some_and(|o| o.borrow().own.as_ref().is_some_and(|o| o.viewport.is_some()));
     let Some(l) = l.filter(|_| alpha > 0.01 && w > 2.0 && h > 2.0) else {
@@ -401,7 +495,7 @@ fn frame_shape(sh: &mut Shadow, (x, y, w, h): (f32, f32, f32, f32), r: f32, alph
     if sh.own.is_none() && at != sh.at { if let Some(sub) = &sh.sub { sub.set_position(at.0, at.1); } }
     let was = (sh.at, sh.dest);
     sh.at = at;
-    let key = format!("{bw} {bh} {w:.1} {h:.1} {r:.1} {a:.3} {l:?} {cut:?} {edge:?} {room:?}");
+    let key = format!("{bw} {bh} {w:.1} {h:.1} {r:.1} {a:.3} {l:?} {cut:?} {edge:?} {room:?} {:?}", mask.map(|m| m.hash));
     if key == sh.drawn {
         match &sh.own {
             // (the same picture somewhere else or another size: its surface was told, and says so)
@@ -417,11 +511,11 @@ fn frame_shape(sh: &mut Shadow, (x, y, w, h): (f32, f32, f32, f32), r: f32, alph
     let need = (bw * bh * 4) as usize;
     // (the line in the picture: the picture's top is at `at` in the parent)
     let cut = cut.map(|(line, below)| (line - at.1 as f32, below));
-    if (fw, fh) == (bw, bh) { paint_shape(&mut canvas[..need], bw, bh, k, w, h, r, p, &l, a, cut, edge); }
+    if (fw, fh) == (bw, bh) { match mask { Some(m) => paint_mask(&mut canvas[..need], bw, bh, k, p, &l, a, m), None => paint_shape(&mut canvas[..need], bw, bh, k, w, h, r, p, &l, a, cut, edge) } }
     else {
         // (with clear room round it: drawn by itself, then set in its place)
         let mut pic = vec![0u8; need];
-        paint_shape(&mut pic, bw, bh, k, w, h, r, p, &l, a, cut, edge);
+        match mask { Some(m) => paint_mask(&mut pic, bw, bh, k, p, &l, a, m), None => paint_shape(&mut pic, bw, bh, k, w, h, r, p, &l, a, cut, edge) }
         canvas[..(fw * fh * 4) as usize].fill(0);
         let (ox, oy) = (room.0.max(0) as usize, room.1.max(0) as usize);
         for row in 0..bh as usize {

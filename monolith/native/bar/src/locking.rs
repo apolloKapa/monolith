@@ -370,7 +370,9 @@ impl App {
                     pix.fill(tiny_skia::Color::TRANSPARENT);
                     pix.draw_pixmap((lpw as i32 - pw as i32) / 2, (lph as i32 - ph as i32) / 2, face.as_ref(), &PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, Transform::from_rotate_at(rot, lpw as f32 / 2.0, lph as f32 / 2.0), None);
                 }
-                let layer = Layer { pix, x: (x * s).round() as i32, y: (y * s).round() as i32, key, painted: Instant::now() };
+                // (turned: the shape it makes casts it, whatever it is)
+                let (pix, room) = match widgets::with_shadow(&self.painter, &pix, &fit, s) { Some(b) => b, None => (pix, 0) };
+                let layer = Layer { pix, x: (x * s).round() as i32 - room, y: (y * s).round() as i32 - room, key, painted: Instant::now() };
                 dirty.push(layer.rect());
                 if j < ls.faces.len() { ls.faces[j] = layer; } else { ls.faces.push(layer); }
                 continue;
@@ -378,25 +380,7 @@ impl App {
             // (its shadow or glow, as on the desktop: drawn in its picture, with room round it)
             let Some(mut face) = Pixmap::new(pw.max(1), ph.max(1)) else { continue };
             widgets::paint(&mut self.painter, face.data_mut(), pw.max(1), ph.max(1), s, &fit, &ctx);
-            let look = widgets::shadow_look(&self.painter.colors, &spec.opts, widgets::has_card(face.data(), pw as i32, ph as i32, sc));
-            let (pix, room) = match look {
-                Some(l) => {
-                    let p = crate::shadow::pad(&l);
-                    let big_pad = p + l.dx.abs().max(l.dy.abs());
-                    let bp = (big_pad * s).ceil() as i32;
-                    let (spw, sph) = (((fit.w as f32 + 2.0 * p) * s).ceil() as u32, ((fit.h as f32 + 2.0 * p) * s).ceil() as u32);
-                    match (Pixmap::new(pw + 2 * bp as u32, ph + 2 * bp as u32), Pixmap::new(spw.max(1), sph.max(1))) {
-                        (Some(mut big), Some(mut sp)) => {
-                            crate::shadow::paint(sp.data_mut(), spw.max(1), sph.max(1), 1.0 / s, fit.w as f32, fit.h as f32, widgets::radius(&fit) as f32, p, &l, 1.0);
-                            big.draw_pixmap(bp - (p * s).round() as i32 + (l.dx * s).round() as i32, bp - (p * s).round() as i32 + (l.dy * s).round() as i32, sp.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
-                            big.draw_pixmap(bp, bp, face.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
-                            (big, bp)
-                        }
-                        _ => (face, 0),
-                    }
-                }
-                None => (face, 0),
-            };
+            let (pix, room) = match widgets::with_shadow(&self.painter, &face, &fit, s) { Some(b) => b, None => (face, 0) };
             let layer = Layer { pix, x: (x * s).round() as i32 - room, y: (y * s).round() as i32 - room, key, painted: Instant::now() };
             dirty.push(layer.rect());
             if j < ls.faces.len() { ls.faces[j] = layer; } else { ls.faces.push(layer); }

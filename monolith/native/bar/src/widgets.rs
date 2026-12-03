@@ -225,27 +225,58 @@ pub fn glass(spec: &Spec) -> bool {
     if spec.face == "dot" { return spec.opts["background"].as_str().unwrap_or(if spec.opts["dotTone"].as_str() == Some("glass") { "blur" } else { "normal" }) == "blur"; }
     crate::wspec::carded(&spec.kind, &spec.face) && spec.opts["background"].as_str().unwrap_or("blur") == "blur"
 }
-/// the shadow (or the accent's glow) a widget casts: its own Shadow setting, else Settings →
-/// Desktop's; None when off. Only one with a card casts one (`card`: its picture's left and right
-/// edges solid half way down), on the desktop and the lock screen alike
-pub fn shadow_look(colors: &crate::palette::Colors, opts: &serde_json::Value, card: bool) -> Option<crate::shadow::Look> {
+/// the shadow (or glow) a widget casts: its own Shadow setting, else Settings → Desktop's; None
+/// when off. Its colour: its own Shadow colour, else the theme's shadow (a glow: the accent)
+pub fn shadow_look(p: &crate::draw::Painter, opts: &serde_json::Value) -> Option<crate::shadow::Look> {
     let mode = opts["shadow"].as_str().filter(|m| ["off", "soft", "strong", "glow"].contains(m)).map(String::from)
         .unwrap_or_else(|| crate::settings::get("widgets.shadow").as_str().unwrap_or("off").to_string());
     let far = opts["shadowDistance"].as_f64().map(|d| d.clamp(0.0, 30.0) as f32);
-    crate::shadow::look_in(colors).filter(|_| card && mode != "off").map(|mut l| {
+    // (the shell's colours are kept blue first, as the screen's buffers want: turned back, as
+    // look_in does, or a red accent's glow came out blue)
+    let un = |c: tiny_skia::Color| { let c = c.to_color_u8(); (c.blue(), c.green(), c.red()) };
+    crate::shadow::look_in(&p.colors).filter(|_| mode != "off").map(|mut l| {
         if !l.hard { l.alpha = (l.alpha * if mode == "strong" { 1.35 } else { 0.7 }).min(1.0); if mode == "strong" { l.blur *= 1.25; l.dy += 3.0; } }
-        // (its own distance; the accent's glow all round it)
+        // (its own distance; a glow all round it)
         if let Some(d) = far { l.dy = d; }
-        // (the shell's colours are kept blue first, as the screen's buffers want: turned back, as
-        // look_in does, or the glow came out pink for a lavender accent)
-        if mode == "glow" { let a = colors.accent.to_color_u8(); l.rgb = (a.blue(), a.green(), a.red()); l.alpha = 0.85; l.dy = 0.0; l.dx = 0.0; l.blur = l.blur.max(18.0); l.hard = false; }
+        if mode == "glow" { l.rgb = un(p.colors.accent); l.alpha = 0.85; l.dy = 0.0; l.dx = 0.0; l.blur = l.blur.max(18.0); l.hard = false; }
+        if opts["shadowColor"].as_str().is_some_and(|c| !c.is_empty()) { l.rgb = un(crate::faces::opt_col(p, opts, "shadowColor", p.colors.text)); }
         l
     })
 }
-/// a widget's picture (`pw` wide, premultiplied) has a card: solid at its sides half way down
+/// a widget's picture (`pw` wide, premultiplied) has a card: solid at its four sides' middles
+/// (two weren't enough: a line of text from edge to edge was taken for one, and glowed as a box)
 pub fn has_card(canvas: &[u8], pw: i32, ph: i32, sc: i32) -> bool {
-    let solid = |x: i32| canvas.get((((ph / 2) * pw + x) * 4 + 3) as usize).is_some_and(|a| *a > 24);
-    pw > 8 && solid(2 * sc) && solid(pw - 3 * sc)
+    let solid = |x: i32, y: i32| canvas.get(((y * pw + x) * 4 + 3) as usize).is_some_and(|a| *a > 24);
+    pw > 8 && ph > 8 && solid(2 * sc, ph / 2) && solid(pw - 3 * sc, ph / 2) && solid(pw / 2, 2 * sc) && solid(pw / 2, ph - 3 * sc)
+}
+
+/// a widget's picture (`face`, drawn `s` times its logical size) with its shadow or glow round it,
+/// for where it's drawn in one with what's behind it (the lock screen, the widget editor): the
+/// bigger picture and how far it reaches past the widget on each side (in its pixels). None: it
+/// casts none
+pub fn with_shadow(p: &crate::draw::Painter, face: &tiny_skia::Pixmap, spec: &Spec, s: f32) -> Option<(tiny_skia::Pixmap, i32)> {
+    let l = shadow_look(p, &spec.opts)?;
+    let (pw, ph) = (face.width(), face.height());
+    let (lw, lh) = (pw as f32 / s, ph as f32 / s);
+    let pad = crate::shadow::pad(&l);
+    let room = (pad * s).ceil() as i32;
+    let mut big = tiny_skia::Pixmap::new(pw + 2 * room as u32, ph + 2 * room as u32)?;
+    let (spw, sph) = (((lw + 2.0 * pad) * s).ceil() as u32, ((lh + 2.0 * pad) * s).ceil() as u32);
+    let mut sp = tiny_skia::Pixmap::new(spw.max(1), sph.max(1))?;
+    if has_card(face.data(), pw as i32, ph as i32, s.round() as i32) {
+        crate::shadow::paint(sp.data_mut(), spw.max(1), sph.max(1), 1.0 / s, lw, lh, radius(spec) as f32, pad, &l, 1.0);
+    } else {
+        let m = crate::shadow::mask_of(face.data(), pw as usize, ph as usize, (s.round() as usize).max(1));
+        // (the mask a logical pixel a cell: drawn that size, then stretched to the picture's)
+        let (mw, mh) = (((lw + 2.0 * pad).ceil() as u32).max(1), ((lh + 2.0 * pad).ceil() as u32).max(1));
+        let mut small = tiny_skia::Pixmap::new(mw, mh)?;
+        crate::shadow::paint_mask(small.data_mut(), mw, mh, 1.0, pad, &l, 1.0, &m);
+        sp.draw_pixmap(0, 0, small.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, tiny_skia::Transform::from_scale(spw as f32 / mw as f32, sph as f32 / mh as f32), None);
+    }
+    let off = |d: f32| room - (pad * s).round() as i32 + (d * s).round() as i32;
+    big.draw_pixmap(off(l.dx), off(l.dy), sp.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+    big.draw_pixmap(room, room, face.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+    Some((big, room))
 }
 
 /// its corners as drawn (for the blur behind it and its shadow: its Rounding, else the look's own,

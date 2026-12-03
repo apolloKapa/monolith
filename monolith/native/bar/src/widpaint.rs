@@ -229,13 +229,15 @@ fn widgets(ui: &mut Ui, e: &mut Edit, name: &str, ctx: &crate::widgets::Ctx, zon
         if e.cache.get(i).and_then(|c| c.as_ref()).is_none_or(|c| c.0 != pw || c.1 != ph) {
             if let (Some(spec), Some(mut px)) = (spec_of(&e.items[i], g.w, g.h), Pixmap::new(pw, ph)) {
                 crate::widgets::paint(ui.p, px.data_mut(), pw, ph, s, &spec, ctx);
+                // (with its shadow or glow, as it'll be on the desktop)
+                let px = crate::widgets::with_shadow(ui.p, &px, &spec, s).map_or(px, |b| b.0);
                 if let Some(slot) = e.cache.get_mut(i) { *slot = Some((pw, ph, px)); }
             }
         }
         let own = g.own();
         // (a part of the scene drawn again: a widget nowhere near it isn't drawn, only told where it is)
         let near = { let (vx, vy, vw, vh) = (ui.ox, ui.oy, ui.pm.width() as f32 / s, ui.pm.height() as f32 / s);
-            let (x0, y0, x1, y1) = (g.x.min(own[0]) - 48.0, g.y.min(own[1]) - 48.0, (g.x + g.bw).max(own[0] + own[2]) + 48.0, (g.y + g.bh).max(own[1] + own[3]) + 48.0);
+            let (x0, y0, x1, y1) = (g.x.min(own[0]) - 64.0, g.y.min(own[1]) - 64.0, (g.x + g.bw).max(own[0] + own[2]) + 64.0, (g.y + g.bh).max(own[1] + own[3]) + 64.0);
             x0 < vx + vw && x1 > vx && y0 < vy + vh && y1 > vy };
         if !near {
             zones.push(Zone { r: own, turn: g.turn(), hit: Hit::Item(i) });
@@ -243,7 +245,10 @@ fn widgets(ui: &mut Ui, e: &mut Edit, name: &str, ctx: &crate::widgets::Ctx, zon
             if e.selected == Some(i) { top = Some((i, g)); }
             continue;
         }
-        if let Some(Some((_, _, px))) = e.cache.get(i) {
+        if let Some(Some((fw, _, px))) = e.cache.get(i) {
+            // (how far its shadow reaches past it)
+            let room = (px.width() as i32 - *fw as i32) / 2;
+            let own = [own[0] - room as f32 / s, own[1] - room as f32 / s, own[2], own[3]];
             match g.turn() {
                 // (laid over with the shell's own blend: tiny-skia's draw_pixmap took most of a frame)
                 None => crate::draw::blit_over(&mut ui.pm, px, ((own[0] - ui.ox) * s).round() as i32, ((own[1] - ui.oy) * s).round() as i32, None),
@@ -955,7 +960,8 @@ fn scene_parts(e: &Edit, name: &str, lw: f32, lh: f32, gens: &mut std::collectio
         let o = g.own();
         let (x0, y0) = (g.x.min(o[0]), g.y.min(o[1]));
         let (x1, y1) = ((g.x + g.bw).max(o[0] + o[2]), (g.y + g.bh).max(o[1] + o[3]));
-        out.push((k, [x0 - 48.0, y0 - 48.0, x1 - x0 + 96.0, y1 - y0 + 96.0]));
+        // (room for its shadow or glow round it too)
+        out.push((k, [x0 - 64.0, y0 - 64.0, x1 - x0 + 128.0, y1 - y0 + 128.0]));
     }
     if e.pw_screen().as_deref() == Some(name) {
         if let Some((_, fx, fy)) = &e.pw {

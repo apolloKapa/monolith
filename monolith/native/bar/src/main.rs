@@ -595,6 +595,8 @@ struct CapSurf { name: String, layer: LayerSurface, pool: Option<SlotPool>, size
 /// (last: the screen the pointer was last on, drawn again with the one it's on now: a widget
 /// dragged across leaves the one and arrives on the other)
 struct WEditWin { e: widedit::Edit, surfs: Vec<WSurf>, last: String,
+    /// what each widget (by its id) showed when it was last drawn: the time, the song… (live_key)
+    live: std::collections::HashMap<String, String>,
     /// a file dialog is open for it: the editor is under the windows meanwhile (the dialog opened beneath it)
     picking: bool,
     /// closed: fading away (nothing on it answers any more), gone once it has. It waits for the
@@ -1701,6 +1703,7 @@ fn main() {
             for i in 0..app.widgets.len() { if app.widgets[i].spec.kind == "visualizer" || (app.widgets[i].spec.kind == "media" && matches!(app.widgets[i].spec.face.as_str(), "round" | "full")) { app.draw_widget(i); } }
             if app.hub.as_ref().is_some_and(|h| h.tab == 6 && h.mp_tab == 0) { app.draw_hub(); }
             if app.lock.is_some() && app.lock_sound { app.redraw_lock(); }
+            app.widedit_live();
         }
     }).expect("levels source");
     // a song's lyrics found (or not)
@@ -2281,7 +2284,9 @@ impl App {
             // (the Visualiser widget shows any sound, a song or not)
             || self.widgets.iter().any(|w| w.spec.kind == "visualizer")
             // (the lock screen's visualiser or record, while it's up)
-            || self.lock_sound;
+            || self.lock_sound
+            // (the widget editor's)
+            || self.widedit.as_ref().is_some_and(|we| we.e.items.iter().any(|it| it["type"] == "visualizer" || (it["type"] == "media" && matches!(it["face"].as_str(), Some("round" | "full")))));
         if wants && self.cava.is_none() { self.cava = cava::start(self.levels_tx.clone()); }
         if !wants && self.cava.is_some() { self.cava = None; self.levels.clear(); }
         for i in 0..self.bars.len() { self.draw(i); }
@@ -5372,7 +5377,7 @@ impl App {
             layer.commit();
             surfs.push(WSurf { name: b.name.clone(), layer, pool: None, bufs: Vec::new(), stage: widpaint::Stage::new(), size: (0, 0), scale: b.scale, configured: false, hits: Vec::new(), dirty: true, anim: false });
         }
-        self.widedit = Some(WEditWin { e: widedit::Edit::new(screens, focused, lock), surfs, last: String::new(), picking: false, closing: false, shut_at: None, fading: false });
+        self.widedit = Some(WEditWin { live: Default::default(), e: widedit::Edit::new(screens, focused, lock), surfs, last: String::new(), picking: false, closing: false, shut_at: None, fading: false });
         // (the desktop's own widgets away meanwhile: the editor draws the ones being arranged)
         self.widget_specs.clear();
         self.place_widgets();
@@ -5396,9 +5401,12 @@ impl App {
         let ready: Vec<wl_surface::WlSurface> = self.widedit.as_ref().map(|we| we.surfs.iter().filter(|sf| (sf.dirty || sf.anim) && sf.configured && sf.size.0 > 0 && only.is_none_or(|o| sf.layer.wl_surface() == o)).map(|sf| sf.layer.wl_surface().clone()).collect()).unwrap_or_default();
         let go: Vec<wl_surface::WlSurface> = ready.into_iter().filter(|s| !self.hold(s)).collect();
         if go.is_empty() { return; }
+        let line = self.lyric_now();
         let Some(we) = &mut self.widedit else { return };
         let vol = self.status.volume.map(|(v, m)| if m { 0.0 } else { v }).unwrap_or(0.0);
-        let ctx = widgets::Ctx { fp: Default::default(), sys: sys_of(&self.stats), weather: self.status.weather.as_ref(), feed: &self.history, editing: true, frost: false, media: &self.media, art: self.media_art.as_ref().map(|a| &a.1), hover: None, notes: self.history.len(), volume: vol, avatar: self.avatar.as_ref(), lyrics: None, levels: &[], hold: None };
+        // (as the placed ones show it: the song where it is by now, its lyric line, its sound)
+        let media_now = if self.media.playing { let at = self.media.pos + self.media_at.elapsed().as_secs_f64(); widgets::Media { pos: if self.media.len > 0.0 { at.min(self.media.len) } else { at }, ..self.media.clone() } } else { self.media.clone() };
+        let ctx = widgets::Ctx { fp: Default::default(), sys: sys_of(&self.stats), weather: self.status.weather.as_ref(), feed: &self.history, editing: true, frost: false, media: &media_now, art: self.media_art.as_ref().map(|a| &a.1), hover: None, notes: self.history.len(), volume: vol, avatar: self.avatar.as_ref(), lyrics: Some((&self.lyrics, line)), levels: &self.levels, hold: None };
         let debug = std::env::var_os("MONOLITH_BAR_DEBUG").is_some();
         if we.closing && !we.fading { we.fading = self.widgets.iter().all(|w| w.configured && !w.drawn.is_empty()) || we.shut_at.is_none_or(|t| t.elapsed() > Duration::from_millis(250)); }
         let closing = we.fading;
@@ -7656,7 +7664,9 @@ impl App {
         }
         self.glass_at.extend(placed);
         // the media playing read only while a media widget shows it (or idle waits on it)
-        self.media_feed_sync(self.widgets.iter().any(|w| w.spec.kind == "media") || mini_has("top", "media") || bar_has_media());
+        // (the widget editor's and the lock screen's media widgets too)
+        let elsewhere = self.widedit.is_some() || widgets::load_lock().0.iter().any(|w| w.kind == "media");
+        self.media_feed_sync(self.widgets.iter().any(|w| w.spec.kind == "media") || mini_has("top", "media") || bar_has_media() || elsewhere);
     }
 
     /// the media playing read (a thread) while something wants it: a media widget or mini bar
@@ -7682,7 +7692,46 @@ impl App {
     fn draw_widgets(&mut self) {
         let _prof = prof::Span::new("draw_widgets"); for i in 0..self.widgets.len() { self.draw_widget(i); }
         // (the lock screen's too: a song, a notification… its widgets that didn't change are skipped)
-        if self.lock.is_some() { self.redraw_lock(); } }
+        if self.lock.is_some() { self.redraw_lock(); }
+        self.widedit_live(); }
+
+    /// what a widget of this kind shows now, as text: when it changes, it's drawn again (the
+    /// widget editor's, which otherwise kept the picture it was first drawn with)
+    fn live_key(&self, kind: &str, face: &str) -> String {
+        let hms = stats::clock_parts().0;
+        let pos = if self.media.playing { self.media.pos + self.media_at.elapsed().as_secs_f64() } else { self.media.pos };
+        match (kind, face) {
+            ("visualizer", _) => format!("{:?}", self.levels),
+            ("media", "round" | "full") => format!("{:?}|{:?}|{}|{:?}|{:?}", self.media.title, self.media.playing, (pos * 2.0) as i64, self.media_art.as_ref().map(|a| &a.0), self.levels),
+            ("media", _) => format!("{:?}|{:?}|{}|{:?}|{:?}|{:?}", self.media.title, self.media.playing, (pos * 2.0) as i64, self.media_art.as_ref().map(|a| &a.0), self.lyric_now(), self.status.volume),
+            ("wellbeing", _) => self.model.clock.clone(),
+            ("user", _) => format!("{}", self.avatar.is_some()),
+            ("greeting" | "notifications", _) => format!("{}:{}|{}|{:?}", hms.0, hms.1, self.history.len(), self.history.first().map(|n| n.id)),
+            ("github", _) => format!("{}|{}", github::GEN.load(Ordering::Relaxed), settings::get("widgets.github.user")),
+            ("notes", _) => format!("{:?}", wfaces::notes_stamp()),
+            ("weather", _) => format!("{}|{:?}", hms.0, self.status.weather.as_ref().map(|w| (w.temp, w.code, w.day, w.hours.len(), w.days.len()))),
+            ("usage" | "cpu" | "ram" | "temp" | "disk", _) => format!("{hms:?}|{:?}", sys_of(&self.stats)),
+            ("battery", _) => format!("{hms:?}|{:?}", wfaces::battery()),
+            ("clock", _) => format!("{hms:?}"),
+            _ => format!("{}:{}|{}", hms.0, hms.1, stats::long_date()),
+        }
+    }
+
+    /// the widget editor's widgets whose picture is out of date (the time, the song, the stats
+    /// moved on): drawn again, as the placed ones are
+    fn widedit_live(&mut self) {
+        let Some(we) = &self.widedit else { return };
+        if we.closing { return; }
+        let keys: Vec<(String, String)> = we.e.items.iter().map(|it| (it["id"].as_str().unwrap_or("").to_string(), self.live_key(it["type"].as_str().unwrap_or(""), it["face"].as_str().unwrap_or("")))).collect();
+        let Some(we) = &mut self.widedit else { return };
+        let mut changed = false;
+        for (i, (id, k)) in keys.into_iter().enumerate() {
+            if we.live.get(&id) == Some(&k) { continue; }
+            // (the first time: it was just drawn with it)
+            if we.live.insert(id, k).is_some() { if let Some(c) = we.e.cache.get_mut(i) { *c = None; changed = true; } }
+        }
+        if changed { self.widedit_dirty(None); }
+    }
 
     /// the shown levels a step nearer cava's (as the old record's bars did, over ~70 ms), the
     /// record turned (once in 24 s while playing): by the time gone, so every frame moves it right.
@@ -7837,9 +7886,14 @@ impl App {
         // (its shadow, as the shell's: under widgets that have a card (its left and right edges'
         // middles solid), Desktop → Widget shadows unless it says its own; soft or strong)
         if let Some(sh) = &mut w.shadow {
-            let card = !turned && widgets::has_card(canvas, pw, ph, sc);
-            let l = widgets::shadow_look(&self.painter.colors, &w.spec.opts, card);
-            shadow::frame(sh, (0.0, 0.0, w.spec.w as f32, w.spec.h as f32), widgets::radius(&w.spec) as f32, 1.0, l);
+            // (one with a card: the card's; any other, what it draws, its text, its rings…)
+            let l = widgets::shadow_look(&self.painter, &w.spec.opts);
+            if l.is_none() || (!turned && widgets::has_card(canvas, pw, ph, sc)) {
+                shadow::frame(sh, (0.0, 0.0, w.spec.w as f32, w.spec.h as f32), widgets::radius(&w.spec) as f32, 1.0, l);
+            } else {
+                let m = shadow::mask_of(canvas, pw as usize, ph as usize, sc as usize);
+                shadow::frame_mask(sh, (0.0, 0.0, w.boxed.0 as f32, w.boxed.1 as f32), 1.0, l, &m);
+            }
         }
         let s = &s.clone();
         if buffer.attach_to(s).is_ok() { w.layer.commit(); }
