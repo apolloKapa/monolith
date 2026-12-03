@@ -388,3 +388,39 @@ pub fn wellbeing(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, d:
         y += rh + sp;
     }
 }
+
+/// the fingerprint reader's finger on a HUD panel: the print in the edge colour, a scan line over
+/// it while it waits
+pub fn fingerprint(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
+    let (ok, shake, breath, wrong) = crate::wfaces::fp_moves(n);
+    let granted = n.fp.st == 3;
+    let cd = card(p, pm, w, h, s, n, if granted { "Granted" } else if wrong { "Denied" } else { "Biometric" });
+    let there = n.fp.there || n.fp.st != 0 || n.editing;
+    let dx = shake * w.min(h) * 0.09;
+    let side = cd.w.min(cd.h * 0.74);
+    let (px, py) = (cd.x + (cd.w - side) / 2.0 + dx, cd.y + ((cd.h - side - cd.u * 0.2) / 2.0).max(0.0));
+    let (cx, cy) = (px + side / 2.0, py + side / 2.0);
+    let okc = ok.clamp(0.0, 1.0);
+    let print_a = (if there { 1.0 } else { 0.35 }) * (1.0 - ok * 1.6).max(0.0);
+    if print_a > 0.01 { crate::wfaces::icon(p, pm, "fingerprint", cx, cy, side * 0.74 * (1.0 - 0.4 * okc), alpha(if wrong { cd.hot } else { cd.edge }, print_a), false); }
+    let tick_a = (ok * 1.6 - 0.3).clamp(0.0, 1.0);
+    if tick_a > 0.01 { crate::wfaces::icon(p, pm, "check", cx, cy, side * 0.8 * (0.3 + 0.7 * ok), c(255, 255, 255, (tick_a * 255.0) as u8), false); }
+    if n.fp.st == 1 {
+        let lh_ = (cd.line * 2.0).max(2.0);
+        let y = py + breath * (side - lh_);
+        let tail = side * 0.14;
+        let steps = 8;
+        for i in 0..steps {
+            let ty = y - tail + tail * i as f32 / steps as f32;
+            if ty >= py { Painter::pill_plain(pm, px, ty, side, tail / steps as f32 + 0.5, 0.0, alpha(cd.neon, 0.25 * (i + 1) as f32 / steps as f32)); }
+        }
+        Painter::pill_plain(pm, px, y, side, lh_, 0.0, cd.neon);
+    }
+    let words = if granted { "ACCESS GRANTED" } else if wrong { "ACCESS DENIED" } else if there { "SCAN FINGER" } else { "NO READER" };
+    let tpx = (cd.u * 0.085).max(8.0);
+    let tw = p.width_k(words, tpx, cd.bold) + 1.5 * s * (words.len() - 1) as f32;
+    let mut x = cd.x + (cd.w - tw) / 2.0 + dx;
+    let ty = py + side + cd.u * 0.03 + lh(p, tpx, cd.bold) / 2.0;
+    let col = if granted { c(255, 255, 255, 255) } else if wrong { cd.hot } else { cd.dim };
+    for ch in words.chars() { let mut b = [0u8; 4]; x = p.text_k(pm, ch.encode_utf8(&mut b), x, ty, tpx, col, cd.bold) + 1.5 * s; }
+}

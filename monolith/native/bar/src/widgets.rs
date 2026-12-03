@@ -36,7 +36,7 @@ pub fn load_lock() -> (Vec<Spec>, Option<(f64, f64)>, String) {
 /// a look this shell draws
 pub fn drawn(kind: &str, face: &str) -> bool {
     if face == "dot" && matches!(kind, "clock" | "date" | "weather" | "media" | "cpu" | "ram" | "temp" | "disk" | "battery" | "wellbeing") { return true; }
-    if face == "cyber" && kind != "fingerprint" { return true; }
+    if face == "cyber" || kind == "fingerprint" { return true; }
     matches!((kind, face), ("clock", "stretched" | "lumen" | "digital" | "minimal" | "stacked" | "lockscreen" | "analog" | "material" | "materialAnalog")
         | ("date", "full" | "compact") | ("greeting", "text") | ("user", "default") | ("media", "round" | "controls" | "simpleLyrics" | "lyrics")
         | ("media", "full" | "cover" | "card") | ("visualizer", "bars" | "continuous") | ("wellbeing", "card" | "ring" | "week" | "apps") | ("github", "default") | ("usage", "rings" | "bars") | ("weather", "full" | "compact" | "round")
@@ -44,7 +44,7 @@ pub fn drawn(kind: &str, face: &str) -> bool {
         | ("calendar", "month") | ("notes", "default") | ("text", "default") | ("image", "rounded" | "rect" | "round") | ("notifications", "list"))
 }
 /// a kind the lock screen can show (nothing to press there, nothing private)
-pub fn on_lock(kind: &str) -> bool { matches!(kind, "clock" | "date" | "usage" | "weather" | "greeting" | "battery" | "calendar" | "cpu" | "ram" | "temp" | "disk" | "text" | "image") }
+pub fn on_lock(kind: &str) -> bool { matches!(kind, "clock" | "date" | "usage" | "weather" | "greeting" | "battery" | "calendar" | "cpu" | "ram" | "temp" | "disk" | "text" | "image" | "fingerprint") }
 /// a kind the desktop shows
 pub fn on_desktop(kind: &str) -> bool { kind != "fingerprint" }
 
@@ -83,6 +83,12 @@ pub fn watch_media(tx: Sender<Media>, on: Arc<AtomicBool>) {
     });
 }
 
+/// the fingerprint reader as its widget shows it: 0 not listening (no reader, nobody enrolled, not
+/// locked), 1 waiting for a finger, 2 a wrong one, 3 the right one; how long it's been so (s);
+/// whether there's a reader with a finger of yours
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct Fp { pub st: u8, pub t: f32, pub there: bool }
+
 /// the computer's use as the system widgets show it (0..1; bytes; °C)
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct Sys { pub cpu: f32, pub mem: f32, pub gpu: f32, pub temp: f32, pub gpu_temp: f32, pub mem_used: u64, pub mem_total: u64, pub cpu_avg: f32 }
@@ -102,7 +108,8 @@ pub struct Ctx<'a> {
     /// the sound's bars (cava)
     pub levels: &'a [f32],
     /// the user card's power button held: which, how full, the flash
-    pub hold: Option<(u8, f32, f32)> }
+    pub hold: Option<(u8, f32, f32)>,
+    pub fp: Fp }
 
 /// the colour an option names (FaceBase.colorOpt)
 /// a widget's picture; returns its buttons' boxes (logical: x, y, w, h, which)
@@ -119,7 +126,7 @@ fn paint_face(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: 
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
     let (wf, hf) = (w as f32, h as f32);
     let user = std::env::var("USER").unwrap_or_else(|_| crate::lock::user());
-    let now = crate::faces::Now { hms: crate::stats::clock_parts().0, user: &user, notes: c.notes, media: c.media, art: c.art, hover: c.hover, avatar: c.avatar, volume: c.volume, levels: c.levels , hold: c.hold, o: &spec.opts, frost: c.frost, sys: c.sys, weather: c.weather, feed: c.feed, editing: c.editing };
+    let now = crate::faces::Now { hms: crate::stats::clock_parts().0, user: &user, notes: c.notes, media: c.media, art: c.art, hover: c.hover, avatar: c.avatar, volume: c.volume, levels: c.levels , hold: c.hold, o: &spec.opts, frost: c.frost, sys: c.sys, weather: c.weather, feed: c.feed, editing: c.editing, fp: c.fp };
     let o = &spec.opts;
     use crate::wfaces as wf_;
     match (spec.kind.as_str(), spec.face.as_str()) {
@@ -140,6 +147,9 @@ fn paint_face(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: 
         ("greeting", "cyber") => crate::wcyber::greeting(p, &mut pm, wf, hf, s, &now),
         ("notifications", "cyber") => crate::wcyber::notifications(p, &mut pm, wf, hf, s, &now),
         ("wellbeing", "cyber") => { let d = well(); crate::wcyber::wellbeing(p, &mut pm, wf, hf, s, &d, &now) }
+        ("fingerprint", "dot") => crate::wdot::fingerprint(p, &mut pm, wf, hf, s, &now),
+        ("fingerprint", "cyber") => crate::wcyber::fingerprint(p, &mut pm, wf, hf, s, &now),
+        ("fingerprint", _) => wf_::fingerprint(p, &mut pm, wf, hf, s, &now),
         ("clock", "dot") => crate::wdot::clock(p, &mut pm, wf, hf, s, &now),
         ("date", "dot") => crate::wdot::date(p, &mut pm, wf, hf, s, &now),
         ("weather", "dot") => crate::wdot::weather(p, &mut pm, wf, hf, s, &now),

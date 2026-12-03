@@ -87,6 +87,14 @@ extern "C" fn converse(n: libc::c_int, msgs: *mut *const pam::Message, out: *mut
 
 /// the password right? (blocking: call it off the main thread)
 pub fn check(user: &str, password: &str) -> bool {
+    #[cfg(feature = "locktest")]
+    { let _ = user; std::thread::sleep(std::time::Duration::from_millis(400)); return password == "letmein"; }
+    #[cfg(not(feature = "locktest"))]
+    check_pam(user, password)
+}
+
+#[cfg_attr(feature = "locktest", allow(dead_code))]
+fn check_pam(user: &str, password: &str) -> bool {
     if user.is_empty() { return false; }
     let (Ok(service), Ok(u), Ok(pw)) = (std::ffi::CString::new(service()), std::ffi::CString::new(user), std::ffi::CString::new(password)) else { return false };
     let answers = Answers { user: u.clone(), password: pw };
@@ -151,158 +159,275 @@ pub fn backdrop(path: Option<&PathBuf>, w: u32, h: u32, frame: (u8, u8, u8)) -> 
     Some(out)
 }
 
-pub struct View<'a> {
+fn alpha(col: tiny_skia::Color, a: f32) -> tiny_skia::Color { let mut x = col; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
+
+// ── the pieces of the lock screen: each is drawn on a layer of its own, and the lock puts them
+// together (so they can slide, fade and shake without anything else being drawn again) ──
+
+/// the buttons of the password column
+pub const GO: u8 = 30;
+pub const SLEEP: u8 = 31;
+pub const REBOOT: u8 = 32;
+pub const OFF: u8 = 33;
+
+/// out = a·(1−k)² + b·k(1−k) + c·k: the desktop as it was (`a`) blurring (`b`) and turning into the
+/// lock's backdrop (`c`). On a few threads: two screens of 1440p are 60 MB a frame
+pub fn mix3(dst: &mut [u8], a: &[u8], b: &[u8], c: &[u8], k: f32) {
+    let k = k.clamp(0.0, 1.0);
+    let wc = (k * 256.0).round() as u32;
+    let wb = (k * (1.0 - k) * 256.0).round() as u32;
+    let wa = 256 - wb - wc;
+    let n = dst.len();
+    if a.len() != n || b.len() != n || c.len() != n { dst.copy_from_slice(&c[..n.min(c.len())]); return; }
+    let part = (n / 4 / 4).max(1) * 4;
+    std::thread::scope(|sc| {
+        for (((d, a), b), c) in dst.chunks_mut(part).zip(a.chunks(part)).zip(b.chunks(part)).zip(c.chunks(part)) {
+            sc.spawn(move || { for i in 0..d.len() { d[i] = ((a[i] as u32 * wa + b[i] as u32 * wb + c[i] as u32 * wc) >> 8) as u8; } });
+        }
+    });
+}
+
+/// a layer over the picture at (x, y), as it is (both premultiplied, the buffer's order)
+pub fn blit(dst: &mut [u8], dw: usize, dh: usize, src: &Pixmap, x: i32, y: i32) {
+    let (sw, sh) = (src.width() as i32, src.height() as i32);
+    let (x0, x1) = (x.max(0), (x + sw).min(dw as i32));
+    let (y0, y1) = (y.max(0), (y + sh).min(dh as i32));
+    if x0 >= x1 || y0 >= y1 { return; }
+    let sd = src.data();
+    for yy in y0..y1 {
+        let srow = &sd[((yy - y) * sw + (x0 - x)) as usize * 4..((yy - y) * sw + (x1 - x)) as usize * 4];
+        let drow = &mut dst[(yy as usize * dw + x0 as usize) * 4..(yy as usize * dw + x1 as usize) * 4];
+        for (d, s) in drow.chunks_exact_mut(4).zip(srow.chunks_exact(4)) {
+            let a = s[3] as u32;
+            if a == 255 { d.copy_from_slice(s); }
+            else if a > 0 { let k = 255 - a; for c in 0..3 { d[c] = (s[c] as u32 + (d[c] as u32 * k + 127) / 255).min(255) as u8; } d[3] = 255; }
+        }
+    }
+}
+
+/// a box of `src` (the backdrop) back into the picture
+pub fn restore(dst: &mut [u8], src: &[u8], dw: usize, dh: usize, r: (i32, i32, i32, i32)) {
+    let (x0, x1) = (r.0.max(0) as usize, ((r.0 + r.2).max(0) as usize).min(dw));
+    let (y0, y1) = (r.1.max(0) as usize, ((r.1 + r.3).max(0) as usize).min(dh));
+    if x0 >= x1 || dst.len() != src.len() { return; }
+    for y in y0..y1 { dst[(y * dw + x0) * 4..(y * dw + x1) * 4].copy_from_slice(&src[(y * dw + x0) * 4..(y * dw + x1) * 4]); }
+}
+
+/// the island hanging from the top: locked, the date, the weather. Its layer's size (logical), then
+/// drawn on a layer that big; the ears turn out into the screen's edge
+const EAR: f32 = 6.0;
+pub fn island_size(p: &mut Painter, s: f32, weather: Option<&crate::desk::Weather>) -> (f32, f32) {
+    let date = crate::stats::long_date();
+    let mut parts_w = 17.0 + 10.0 + p.width_k(&date, 13.0 * s, 5) / s;
+    if let Some(wt) = weather { parts_w += 10.0 + 17.0 + 10.0 + p.width_k(&format!("{}°C", wt.temp.round()), 13.0 * s, 0) / s; }
+    (parts_w + 2.0 * 24.0 + 10.0 + 2.0 * EAR + 2.0, 51.0 + 2.0)
+}
+pub fn island(p: &mut Painter, pm: &mut PixmapMut, lw: f32, s: f32, weather: Option<&crate::desk::Weather>) {
+    let text = p.colors.text;
+    let accent = p.colors.accent;
+    let f = p.colors.frame;
+    let (bx, bw, bh) = (EAR + 1.0, lw - 2.0 * EAR - 2.0, 51.0);
+    let date = crate::stats::long_date();
+    let ear = EAR;
+    let mut pb = tiny_skia::PathBuilder::new();
+    let r = bh / 2.0;
+    let kk = 0.5523;
+    pb.move_to((bx - ear) * s, 0.0);
+    pb.cubic_to((bx - ear + ear * kk) * s, 0.0, bx * s, (ear - ear * kk) * s, bx * s, ear * s);
+    pb.line_to(bx * s, (bh - r) * s);
+    pb.cubic_to(bx * s, (bh - r + r * kk) * s, (bx + r - r * kk) * s, bh * s, (bx + r) * s, bh * s);
+    pb.line_to((bx + bw - r) * s, bh * s);
+    pb.cubic_to((bx + bw - r + r * kk) * s, bh * s, (bx + bw) * s, (bh - r + r * kk) * s, (bx + bw) * s, (bh - r) * s);
+    pb.line_to((bx + bw) * s, ear * s);
+    pb.cubic_to((bx + bw) * s, (ear - ear * kk) * s, (bx + bw + ear - ear * kk) * s, 0.0, (bx + bw + ear) * s, 0.0);
+    pb.close();
+    if let Some(path) = pb.finish() {
+        let mut paint = tiny_skia::Paint::default();
+        paint.anti_alias = true;
+        paint.set_color(crate::draw::c(f.0, f.1, f.2, 191));
+        pm.fill_path(&path, &paint, tiny_skia::FillRule::Winding, Transform::identity(), None);
+        paint.set_color(alpha(accent, 0.5));
+        pm.stroke_path(&path, &paint, &tiny_skia::Stroke { width: s, ..Default::default() }, Transform::identity(), None);
+    }
+    let mid = bh / 2.0;
+    let mut x = bx + 24.0 + 5.0;
+    p.text_k(pm, &crate::glyphs::icon("lock").to_string(), x * s, mid * s, 17.0 * s, accent, 6);
+    x += 17.0 + 10.0;
+    x = p.text_k(pm, &date, x * s, mid * s, 13.0 * s, text, 5) / s;
+    if let Some(wt) = weather {
+        x += 10.0;
+        p.text_k(pm, &crate::glyphs::icon(crate::desk::weather_icon(wt.code, wt.day)).to_string(), x * s, mid * s, 17.0 * s, accent, 1);
+        x += 17.0 + 10.0;
+        p.text_k(pm, &format!("{}°C", wt.temp.round()), x * s, mid * s, 13.0 * s, text, 0);
+    }
+}
+
+/// a screen without the password box: what's typed (as dots) or what went wrong
+pub const NOTE: (f32, f32) = (460.0, 44.0);
+pub fn note(p: &mut Painter, pm: &mut PixmapMut, s: f32, typed: usize, message: &str) {
+    let f = p.colors.frame;
+    let danger = p.colors.m("error", (255, 180, 171), 1.0);
+    let t = if !message.is_empty() { message.to_string() } else if typed > 0 { format!("{}   Enter to unlock", "●".repeat(typed.min(24))) } else { "Type your password".to_string() };
+    let tw = p.width_k(&t, 13.0 * s, 0) / s;
+    let (bw, bh) = ((tw + 32.0 + 28.0).min(NOTE.0), NOTE.1);
+    let bx = (NOTE.0 - bw) / 2.0;
+    Painter::pill(pm, bx * s, 0.0, bw * s, bh * s, 12.0 * s, crate::draw::c(f.0, f.1, f.2, 217));
+    p.text_k(pm, &crate::glyphs::icon("lock").to_string(), (bx + 16.0) * s, bh / 2.0 * s, 18.0 * s, if message.is_empty() { p.colors.accent } else { danger }, 6);
+    p.text_k(pm, &t, (bx + 44.0) * s, bh / 2.0 * s, 13.0 * s, if message.is_empty() { p.colors.text } else { danger }, 0);
+}
+
+/// the password column: the box (your picture, the dots, the arrow) and under it sleep, restart
+/// and power off, each held for a second to do
+pub struct Who<'a> {
     pub typed: usize,
     pub message: &'a str,
     pub checking: bool,
     pub wrong: bool,
-    /// the lock screen's widgets (as placed for it), the password box: here, and where (share of the screen)
-    pub items: &'a [crate::widgets::Spec],
-    pub password: Option<(f64, f64)>,
     pub avatar: Option<&'a Pixmap>,
-    pub weather: Option<&'a crate::desk::Weather>,
-    pub sys: crate::widgets::Sys,
     pub user: &'a str,
+    pub hover: Option<u8>,
+    /// the button held: which, how far open its name is (0..1), how full (0..1)
+    pub hold: Option<(u8, f32, f32)>,
 }
+/// its layer: the column and a margin round it (logical)
+pub const WHO_PAD: f32 = 6.0;
+pub const WHO: (f32, f32) = (420.0 + 2.0 * WHO_PAD, 64.0 + 14.0 + 44.0 + 2.0 * WHO_PAD);
 
-fn alpha(col: tiny_skia::Color, a: f32) -> tiny_skia::Color { let mut x = col; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
-
-/// the lock screen on `canvas`: its backdrop, the widgets placed for it, the date at the top, the
-/// password box (your picture, the dots, the arrow) and the power buttons under it
-pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, back: &Pixmap, v: &View) {
-    canvas.copy_from_slice(back.data());
-    let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return };
-    let (wf, hf) = (w as f32, h as f32);
-    let (lw, lh) = (wf / s, hf / s);
+/// drawn on its layer; its buttons' boxes (logical, in the layer)
+pub fn who(p: &mut Painter, pm: &mut PixmapMut, s: f32, v: &Who) -> Vec<(f32, f32, f32, f32, u8)> {
     let text = p.colors.text;
     let accent = p.colors.accent;
     let sub = p.colors.m("on_surface_variant", (160, 160, 160), 1.0);
-    let surface = p.colors.frame;
-    let frame = move |a: f32| crate::draw::c(surface.0, surface.1, surface.2, (a * 255.0).round() as u8);
-    // the widgets
-    for spec in v.items {
-        let k = if spec.dh > 0.0 && (lh as f64) < spec.dh { lh as f64 / spec.dh } else { 1.0 };
-        let (sw, sh) = ((spec.w as f64 * k).round() as f32, (spec.h as f64 * k).round() as f32);
-        let x = ((spec.x * lw as f64) as f32).clamp(0.0, (lw - sw).max(0.0));
-        let y = ((spec.y * lh as f64) as f32).clamp(0.0, (lh - sh).max(0.0));
-        let (pw, ph) = ((sw * s).round() as u32, (sh * s).round() as u32);
-        let Some(mut face) = Pixmap::new(pw.max(1), ph.max(1)) else { continue };
-        // (the same looks as on the desktop; nothing plays or is pressed here, and nothing behind
-        // them is frosted)
-        let media = crate::widgets::Media::default();
-        let ctx = crate::widgets::Ctx { sys: v.sys, weather: v.weather, feed: &[], editing: false, frost: false, media: &media, art: None, hover: None, notes: 0, volume: 0.0, avatar: v.avatar, lyrics: None, levels: &[], hold: None };
-        crate::widgets::paint(p, face.data_mut(), pw.max(1), ph.max(1), s, spec, &ctx);
-        // (turned: about its own middle)
-        let rot = crate::wspec::rot(&spec.opts);
-        let t = if rot != 0.0 { Transform::from_rotate_at(rot, (x + sw / 2.0) * s, (y + sh / 2.0) * s) } else { Transform::identity() };
-        pm.draw_pixmap((x * s).round() as i32, (y * s).round() as i32, face.as_ref(), &PixmapPaint { quality: if rot != 0.0 { tiny_skia::FilterQuality::Bilinear } else { tiny_skia::FilterQuality::Nearest }, ..Default::default() }, t, None);
-    }
-    // the date (and the weather) hanging from the top
-    {
-        const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-        let _ = DAYS;
-        let date = crate::stats::long_date();
-        let mut parts_w = 17.0 + 10.0 + p.width_k(&date, 13.0 * s, 5) / s;
-        let temp = v.weather.map(|wt| format!("{}°C", wt.temp.round()));
-        if let Some(t) = &temp { parts_w += 10.0 + 17.0 + 10.0 + p.width_k(t, 13.0 * s, 0) / s; }
-        let bw = parts_w + 2.0 * 24.0 + 10.0;
-        let bh = 51.0;
-        let bx = (lw - bw) / 2.0;
-        // (its top corners turn outwards into the screen's edge, like the shell's island)
-        let ear = 6.0;
-        let mut pb = tiny_skia::PathBuilder::new();
-        let r = bh / 2.0;
-        let kk = 0.5523;
-        pb.move_to((bx - ear) * s, 0.0);
-        pb.cubic_to((bx - ear + ear * kk) * s, 0.0, bx * s, (ear - ear * kk) * s, bx * s, ear * s);
-        pb.line_to(bx * s, (bh - r) * s);
-        pb.cubic_to(bx * s, (bh - r + r * kk) * s, (bx + r - r * kk) * s, bh * s, (bx + r) * s, bh * s);
-        pb.line_to((bx + bw - r) * s, bh * s);
-        pb.cubic_to((bx + bw - r + r * kk) * s, bh * s, (bx + bw) * s, (bh - r + r * kk) * s, (bx + bw) * s, (bh - r) * s);
-        pb.line_to((bx + bw) * s, ear * s);
-        pb.cubic_to((bx + bw) * s, (ear - ear * kk) * s, (bx + bw + ear - ear * kk) * s, 0.0, (bx + bw + ear) * s, 0.0);
-        pb.close();
-        if let Some(path) = pb.finish() {
-            let mut paint = tiny_skia::Paint::default();
-            paint.anti_alias = true;
-            paint.set_color(frame(0.75));
-            pm.fill_path(&path, &paint, tiny_skia::FillRule::Winding, Transform::identity(), None);
-            paint.set_color(alpha(accent, 0.5));
-            pm.stroke_path(&path, &paint, &tiny_skia::Stroke { width: s, ..Default::default() }, Transform::identity(), None);
-        }
-        let mid = bh / 2.0;
-        let mut x = bx + 24.0 + 5.0;
-        p.text_k(&mut pm, &crate::glyphs::icon("lock").to_string(), x * s, mid * s, 17.0 * s, accent, 6);
-        x += 17.0 + 10.0;
-        x = p.text_k(&mut pm, &date, x * s, mid * s, 13.0 * s, text, 5) / s;
-        if let (Some(t), Some(wt)) = (&temp, v.weather) {
-            x += 10.0;
-            p.text_k(&mut pm, &crate::glyphs::icon(crate::desk::weather_icon(wt.code, wt.day)).to_string(), x * s, mid * s, 17.0 * s, accent, 1);
-            x += 17.0 + 10.0;
-            p.text_k(&mut pm, t, x * s, mid * s, 13.0 * s, text, 0);
-        }
-    }
-    // the password box, or where it is
-    let Some((px, py)) = v.password else {
-        let t = if v.typed > 0 { format!("{}   Enter to unlock", "●".repeat(v.typed.min(24))) } else { "Type your password".to_string() };
-        let tw = p.width_k(&t, 13.0 * s, 0) / s;
-        let (bw, bh) = (tw + 32.0 + 28.0, 44.0);
-        let (bx, by) = ((lw - bw) / 2.0, lh * 0.92 - bh);
-        Painter::pill(&mut pm, bx * s, by * s, bw * s, bh * s, 12.0 * s, frame(0.75));
-        p.text_k(&mut pm, &crate::glyphs::icon("lock").to_string(), (bx + 16.0) * s, (by + bh / 2.0) * s, 18.0 * s, accent, 6);
-        p.text_k(&mut pm, &t, (bx + 44.0) * s, (by + bh / 2.0) * s, 13.0 * s, text, 0);
-        return;
-    };
-    let col_h = 64.0 + 14.0 + 44.0;
+    let f = p.colors.frame;
+    let frame = move |a: f32| crate::draw::c(f.0, f.1, f.2, (a * 255.0).round() as u8);
     let (fw, fh) = (420.0, 64.0);
-    let cx = (px as f32 * lw).clamp(fw / 2.0, lw - fw / 2.0);
-    let top = (py as f32 * lh - col_h / 2.0).clamp(0.0, lh - col_h);
-    let fx = cx - fw / 2.0;
+    let (fx, top) = (WHO_PAD, WHO_PAD);
+    let cx = fx + fw / 2.0;
     let danger = p.colors.m("error", (255, 180, 171), 1.0);
+    let mut hits = Vec::new();
+    let r = crate::draw::theme_corner(48.0, 8.0) + 8.0;
     let edge = if v.wrong || !v.message.is_empty() { danger } else { accent };
-    Painter::pill(&mut pm, fx * s, top * s, fw * s, fh * s, 18.0 * s, edge);
-    Painter::pill(&mut pm, (fx + 2.0) * s, (top + 2.0) * s, (fw - 4.0) * s, (fh - 4.0) * s, 16.0 * s, frame(1.0));
+    Painter::pill(pm, fx * s, top * s, fw * s, fh * s, r * s, edge);
+    Painter::pill(pm, (fx + 2.0) * s, (top + 2.0) * s, (fw - 4.0) * s, (fh - 4.0) * s, (r - 2.0).max(0.0) * s, frame(1.0));
     let mid = top + fh / 2.0;
     // your picture
     let (ax, ay) = (fx + 8.0, mid - 24.0);
     match v.avatar {
         Some(a) => {
-            let mut mask = tiny_skia::Mask::new(w, h);
+            let mut mask = tiny_skia::Mask::new(pm.width(), pm.height());
             if let (Some(m), Some(path)) = (&mut mask, tiny_skia::PathBuilder::from_circle((ax + 24.0) * s, (ay + 24.0) * s, 24.0 * s)) { m.fill_path(&path, tiny_skia::FillRule::Winding, true, Transform::identity()); }
             let k = 48.0 * s / a.width().min(a.height()) as f32;
             pm.draw_pixmap(0, 0, a.as_ref(), &PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() }, Transform::from_row(k, 0.0, 0.0, k, ax * s, ay * s), mask.as_ref());
         }
         None => {
-            Painter::pill(&mut pm, ax * s, ay * s, 48.0 * s, 48.0 * s, 24.0 * s, p.colors.m("surface_container_highest", (42, 42, 42), 1.0));
-            p.text_k(&mut pm, &crate::glyphs::icon("person").to_string(), (ax + 12.0) * s, (ay + 24.0) * s, 24.0 * s, text, 6);
+            Painter::pill(pm, ax * s, ay * s, 48.0 * s, 48.0 * s, 24.0 * s, p.colors.m("surface_container_highest", (42, 42, 42), 1.0));
+            p.text_k(pm, &crate::glyphs::icon("person").to_string(), (ax + 12.0) * s, (ay + 24.0) * s, 24.0 * s, text, 6);
         }
     }
     // the dots, or whose password, or what went wrong
     let tx = ax + 48.0 + 14.0;
     // (each dot arrives as it's typed, and they lift off when the password's cleared: typed.rs)
     let dots: String = "●".repeat(v.typed.min(24));
-    p.typed(&mut pm, crate::draw::mid("typed-lock", 0), &dots, tx * s, mid * s, 16.0 * s, if v.checking { sub } else { text }, 0);
-    if v.typed == 0 {
+    let caret = p.typed(pm, crate::draw::mid("typed-lock", 0), &dots, tx * s, mid * s, 16.0 * s, if v.checking { sub } else { text }, 0);
+    if !v.checking { Painter::pill(pm, caret + if v.typed > 0 { 2.0 * s } else { 0.0 }, (mid - 10.0) * s, 1.5 * s, 20.0 * s, 0.0, text); }
+    let hint_a = crate::typed::hint(crate::draw::mid("typed-lock", 0), v.typed == 0);
+    if hint_a > 0.01 {
         let hint = if !v.message.is_empty() { v.message.to_string() } else if v.checking { "Checking…".into() } else { format!("{}  ·  password", v.user) };
-        // (the caret before it)
-        Painter::pill(&mut pm, tx * s, (mid - 10.0) * s, 1.5 * s, 20.0 * s, 0.0, text);
-        p.text_k(&mut pm, &hint, (tx + 2.0) * s, mid * s, 15.0 * s, if v.message.is_empty() { sub } else { danger }, 0);
+        p.text_k(pm, &hint, (tx + 4.0) * s, mid * s, 15.0 * s, alpha(if v.message.is_empty() { sub } else { danger }, hint_a), 0);
     }
     // the arrow
     let gx = fx + fw - 8.0 - 48.0;
-    Painter::pill(&mut pm, gx * s, (mid - 24.0) * s, 48.0 * s, 48.0 * s, 10.0 * s, accent);
+    let gr = crate::draw::theme_corner(48.0, 10.0);
+    Painter::pill(pm, gx * s, (mid - 24.0) * s, 48.0 * s, 48.0 * s, gr * s, accent);
+    if v.hover == Some(GO) { Painter::pill(pm, gx * s, (mid - 24.0) * s, 48.0 * s, 48.0 * s, gr * s, crate::draw::c(255, 255, 255, 36)); }
     let arrow = crate::glyphs::icon(if v.checking { "hourglass_top" } else { "arrow_forward" }).to_string();
     let aw = p.width_k(&arrow, 22.0 * s, 1);
-    p.text_k(&mut pm, &arrow, (gx + 24.0) * s - aw / 2.0, mid * s, 22.0 * s, p.colors.m("on_primary", (0, 0, 0), 1.0), 1);
-    // sleep, restart, power off (held to do in the shell; shown here)
+    p.text_k(pm, &arrow, (gx + 24.0) * s - aw / 2.0, mid * s, 22.0 * s, p.colors.m("on_primary", (0, 0, 0), 1.0), 1);
+    hits.push((gx, mid - 24.0, 48.0, 48.0, GO));
+    // sleep, restart, power off: held, a button opens up with its name and fills red from the left
     let by = top + fh + 14.0;
-    let mut bx = cx - (3.0 * 44.0 + 2.0 * 10.0) / 2.0;
-    for ic in ["bedtime", "restart_alt", "power_settings_new"] {
-        Painter::pill(&mut pm, bx * s, by * s, 44.0 * s, 44.0 * s, 10.0 * s, frame(0.75));
-        let g = crate::glyphs::icon(ic).to_string();
-        let gw = p.width_k(&g, 18.0 * s, 1);
-        p.text_k(&mut pm, &g, (bx + 22.0) * s - gw / 2.0, (by + 22.0) * s, 18.0 * s, text, 1);
-        bx += 54.0;
+    let items = [("bedtime", "Hold to sleep", SLEEP), ("restart_alt", "Hold to restart", REBOOT), ("power_settings_new", "Hold to power off", OFF)];
+    let widths: Vec<f32> = items.iter().map(|(_, name, id)| match v.hold { Some((h, open, _)) if h == *id => 44.0 + (p.width_k(name, 13.0 * s, 3) / s + 56.0 - 44.0) * open, _ => 44.0 }).collect();
+    let mut bx = cx - (widths.iter().sum::<f32>() + 2.0 * 10.0) / 2.0;
+    let on_err = p.colors.m("on_error", (255, 255, 255), 1.0);
+    let br = crate::draw::theme_corner(44.0, 10.0);
+    for (i, (ic, name, id)) in items.iter().enumerate() {
+        let bw = widths[i];
+        let (open, level) = match v.hold { Some((h, o, l)) if h == *id => (o, l), _ => (0.0, 0.0) };
+        // (drawn once plain and, held, once red: the red one shows as far as it has filled)
+        let draw = |p: &mut Painter, pm: &mut PixmapMut, ox: f32, oy: f32, red: bool| {
+            Painter::pill(pm, ox * s, oy * s, bw * s, 44.0 * s, br * s, if red { danger } else { frame(0.75) });
+            if !red && v.hover == Some(*id) && level <= 0.0 { Painter::pill(pm, ox * s, oy * s, bw * s, 44.0 * s, br * s, alpha(text, 0.08)); }
+            let col = if red { on_err } else { text };
+            let g = crate::glyphs::icon(ic).to_string();
+            let gw = p.width_k(&g, 20.0 * s, 1) / s;
+            let tw = if open > 0.5 { p.width_k(name, 13.0 * s, 3) / s + 8.0 } else { 0.0 };
+            let x0 = ox + (bw - gw - tw) / 2.0;
+            p.text_k(pm, &g, x0 * s, (oy + 22.0) * s, 20.0 * s, col, if red { 6 } else { 1 });
+            if open > 0.5 { p.text_k(pm, name, (x0 + gw + 8.0) * s, (oy + 22.0) * s, 13.0 * s, alpha(col, ((open - 0.5) * 2.0).min(1.0)), 3); }
+        };
+        draw(p, pm, bx, by, false);
+        if level > 0.001 {
+            if let Some(mut red) = Pixmap::new((bw * s).ceil() as u32, (44.0 * s).ceil() as u32) {
+                draw(p, &mut red.as_mut(), 0.0, 0.0, true);
+                let (rw, cut) = (red.width() as usize, ((bw * level.min(1.0)) * s).round() as usize);
+                // (what's past the fill: taken away)
+                for row in red.data_mut().chunks_exact_mut(rw * 4) { row[cut.min(rw) * 4..].fill(0); }
+                pm.draw_pixmap((bx * s).round() as i32, (by * s).round() as i32, red.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+            }
+        }
+        hits.push((bx, by, bw, 44.0, *id));
+        bx += bw + 10.0;
+    }
+    hits
+}
+
+// ── the fingerprint reader (fprintd), for the Fingerprint widget: while it's locked and you have a
+// finger enrolled, fprintd-verify waits for one. The right finger unlocks; a wrong one is said and
+// it waits again; five wrong in a row and it stops: the password then ──
+
+pub enum FpEvent { There(bool), Ready, Miss, Match, GaveUp }
+
+/// a finger of `user`'s is enrolled (and so there's a reader)
+fn fp_enrolled(user: &str) -> bool {
+    let Ok(o) = std::process::Command::new("fprintd-list").arg(user).stderr(std::process::Stdio::null()).output() else { return false };
+    // (" - #0: right-index-finger")
+    String::from_utf8_lossy(&o.stdout).lines().any(|l| l.split_once('#').is_some_and(|(_, r)| r.split_once(':').is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))))
+}
+
+/// listens until `stop` (or the right finger, or too many wrong ones); the verify running now is
+/// kept in `child` so the lock can end it
+pub fn fp_listen(tx: calloop::channel::Sender<FpEvent>, stop: std::sync::Arc<std::sync::atomic::AtomicBool>, child: std::sync::Arc<std::sync::Mutex<Option<std::process::Child>>>) {
+    use std::io::BufRead;
+    use std::sync::atomic::Ordering;
+    let there = fp_enrolled(&user());
+    if tx.send(FpEvent::There(there)).is_err() || !there { return; }
+    let mut misses = 0;
+    while !stop.load(Ordering::Relaxed) {
+        if tx.send(FpEvent::Ready).is_err() { return; }
+        let Ok(mut c) = std::process::Command::new("fprintd-verify").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn() else { return };
+        let out = c.stdout.take();
+        if let Ok(mut slot) = child.lock() { *slot = Some(c); }
+        let mut result = None;
+        if let Some(out) = out {
+            for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                if line.contains("verify-match") { result = Some(true); break; }
+                if line.contains("verify-no-match") || line.contains("verify-unknown-error") { result = Some(false); break; }
+            }
+        }
+        if let Ok(mut slot) = child.lock() { if let Some(mut c) = slot.take() { let _ = c.kill(); let _ = c.wait(); } }
+        if stop.load(Ordering::Relaxed) { return; }
+        match result {
+            Some(true) => { let _ = tx.send(FpEvent::Match); return; }
+            Some(false) => {
+                misses += 1;
+                if tx.send(FpEvent::Miss).is_err() { return; }
+                std::thread::sleep(std::time::Duration::from_millis(900));
+                if misses >= 5 { let _ = tx.send(FpEvent::GaveUp); return; }
+            }
+            // (it ended without a word: a swipe too short to read, or the reader's gone; again in a moment)
+            None => std::thread::sleep(std::time::Duration::from_millis(900)),
+        }
     }
 }
 

@@ -1352,3 +1352,43 @@ pub fn music_card(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n
     p.text_k(pm, &b, bx + bw - bwid, ty, 11.0 * z, subc, 0);
     out
 }
+
+/// the fingerprint widget's moves, from the reader's state: how far it has turned into the tick
+/// (springing a little past 1), the shake of a wrong finger (-1..1 of its reach, dying away),
+/// the breath while it waits (0 → 1 → 0), and whether it's showing a wrong finger
+pub(crate) fn fp_moves(n: &Now) -> (f32, f32, f32, bool) {
+    let on = crate::draw::animations_on();
+    let fp = n.fp;
+    let ok = if fp.st == 3 {
+        let t = if on { (fp.t / 0.46).min(1.0) } else { 1.0 };
+        let (c1, c3) = (1.6f32, 2.6f32);
+        1.0 + c3 * (t - 1.0).powi(3) + c1 * (t - 1.0).powi(2)
+    } else { 0.0 };
+    let shake = if fp.st == 2 && on && fp.t < 0.52 { let k = 1.0 - (1.0 - fp.t / 0.52).powi(3); (k * std::f32::consts::PI * 7.0).sin() * (1.0 - k) } else { 0.0 };
+    let breath = if fp.st == 1 && on { (1.0 - (fp.t / 2.6 * std::f32::consts::TAU).cos()) / 2.0 } else { 0.0 };
+    (ok, shake, breath, fp.st == 2)
+}
+
+/// the fingerprint reader's finger, Normal: a round badge, the fingerprint on it, a ring breathing
+/// out while it waits; red and shaking for a wrong finger, a white tick on green for the right one
+pub fn fingerprint(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, _s: f32, n: &Now) {
+    let (ok, shake, breath, wrong) = fp_moves(n);
+    let side = w.min(h);
+    let (cx, cy) = (w / 2.0 + shake * side * 0.09, h / 2.0);
+    let (main, accent, _) = crate::faces::inks(p, n);
+    let bad = danger(p);
+    if n.fp.st == 1 {
+        let r = side * 0.92 / 2.0 * (0.86 + 0.14 * breath);
+        crate::faces::ring(pm, cx, cy, r, (side * 0.012).max(1.5), alpha(if wrong { bad } else { accent }, 0.5 * (1.0 - breath)));
+    }
+    let r = side * 0.78 / 2.0;
+    let f = p.colors.frame;
+    crate::faces::circle(pm, cx, cy, r, if ok > 0.5 { c(0x3e, 0xcf, 0x6e, 235) } else { c(f.0, f.1, f.2, 184) });
+    let edge = if wrong { bad } else { alpha(main, if ok > 0.5 { 0.0 } else { 0.25 }) };
+    crate::faces::ring(pm, cx, cy, r, (side * 0.01).max(1.0), edge);
+    let okc = ok.clamp(0.0, 1.0);
+    let print_a = (if n.fp.there || n.fp.st != 0 || n.editing { 1.0 } else { 0.35 }) * (1.0 - ok * 1.6).max(0.0);
+    if print_a > 0.01 { icon(p, pm, "fingerprint", cx, cy, side * 0.46 * (1.0 - 0.45 * okc), alpha(if wrong { bad } else { main }, print_a), false); }
+    let tick_a = (ok * 1.6 - 0.3).clamp(0.0, 1.0);
+    if tick_a > 0.01 { icon(p, pm, "check", cx, cy, side * 0.5 * (0.3 + 0.7 * ok), c(255, 255, 255, (tick_a * 255.0) as u8), false); }
+}

@@ -32,3 +32,8 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+[features]
+# test builds only: the lock screen checks what's typed against a fixed word instead of PAM
+# (a wrong password in a test would count towards the account's lockout)
+locktest = []

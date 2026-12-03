@@ -30,6 +30,8 @@ pub struct Now<'a> {
     pub levels: &'a [f32],
     /// a power button held: which, how full (0..1), and the flash once it's full (1 → 0)
     pub hold: Option<(u8, f32, f32)>,
+    /// the fingerprint reader, for its widget
+    pub fp: crate::widgets::Fp,
     /// the widget's own settings (its opts)
     pub o: &'a serde_json::Value,
     /// the compositor frosts what's behind its card (else the card is the tinted one, 85 %)
@@ -1144,7 +1146,7 @@ mod bench {
         art.fill(tiny_skia::Color::from_rgba8(120, 60, 200, 255));
         let media = crate::widgets::Media { playing: true, title: "x".into(), artist: String::new(), art: None, pos: 0.0, len: 0.0, album: String::new(), url: String::new() };
         let levels: Vec<f32> = (0..36).map(|i| (i as f32 / 36.0).sin().abs()).collect();
-        let now = super::Now { hms: (1, 2, 3), user: "u", notes: 0, media: &media, art: Some(&art), hover: None, avatar: None, volume: 0.5, levels: &levels, hold: None, o: super::no_opts(), frost: false, sys: Default::default(), weather: None, feed: &[], editing: false };
+        let now = super::Now { hms: (1, 2, 3), user: "u", notes: 0, media: &media, art: Some(&art), hover: None, avatar: None, volume: 0.5, levels: &levels, hold: None, o: super::no_opts(), frost: false, sys: Default::default(), weather: None, feed: &[], editing: false, fp: Default::default() };
         let mut px = tiny_skia::Pixmap::new(360, 360).unwrap();
         let t = std::time::Instant::now();
         for i in 0..200 {

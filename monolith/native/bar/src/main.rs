@@ -22,6 +22,8 @@ mod fx2;
 mod toolspage;
 mod welcome;
 mod widedit;
+mod locking;
+mod power;
 mod wcyber;
 mod wdot;
 mod wfaces;
@@ -142,6 +144,7 @@ use wayland_protocols::ext::background_effect::v1::client::{
 use wayland_protocols::wp::viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter};
 use wayland_protocols::wp::cursor_shape::v1::client::{wp_cursor_shape_manager_v1::WpCursorShapeManagerV1, wp_cursor_shape_device_v1::{WpCursorShapeDeviceV1, Shape as CursorShape}};
 use wayland_client::protocol::{wl_subcompositor::WlSubcompositor, wl_subsurface::WlSubsurface};
+use locking::{LockSurf, LockWin};
 
 pub const HEIGHT: u32 = 34;
 const MARGIN: i32 = 8;
@@ -833,17 +836,6 @@ struct Popups {
 
 enum Ipc { List(launcher::Kind), Hub, Cc(usize), Page(String), WallNext, DeskMax, AutoHide, AppImages, Capture(bool, bool, bool), WidEdit(bool), PinFile(String), EditFile(String), Record, Timer(u32), Welcome, DockEdit, DeskPreview(Option<(i32, i32, i32, i32)>), DeskMenu(String, i32, i32, bool, bool, String), Lock, Brightness(bright::Ask), Wallpapers, Settings }
 
-/// the lock screen while it's up: the lock itself, a surface on each monitor, what's typed
-struct LockWin {
-    session: Option<SessionLock>,
-    surfaces: Vec<LockSurf>,
-    password: String,
-    checking: bool,
-    wrong: bool,
-    message: String,
-}
-struct LockSurf { output: wl_output::WlOutput, surface: SessionLockSurface, size: (u32, u32), scale: i32, pool: Option<SlotPool>, back: Option<tiny_skia::Pixmap> }
-
 /// a side of a screen that opens a menu when the pointer rests on it (App::edge_sync)
 struct EdgeSensor { name: String, edge: String, page: String, layer: LayerSurface, viewport: Option<WpViewport>, pool: SlotPool }
 
@@ -943,6 +935,8 @@ struct App {
     osd: Option<Osd>,
     lock_state: SessionLockState,
     lock: Option<LockWin>,
+    /// the screens being pictured before the lock goes up
+    lock_pending: Option<locking::Pending>,
     auth_tx: channel::Sender<bool>,
     idle_mgr: Option<ExtIdleNotifierV1>,
     idle: Vec<ExtIdleNotificationV1>,
@@ -1409,6 +1403,7 @@ fn main() {
         lock_state: SessionLockState::new(&globals, &qh),
         lock: None,
         auth_tx,
+        lock_pending: None,
         idle_mgr: globals.bind::<ExtIdleNotifierV1, _, _>(&qh, 1..=1, ()).ok(),
         idle: Vec::new(),
         seat: None,
@@ -1734,7 +1729,7 @@ fn main() {
     app.locked_tx = Some(locked_tx);
     std::thread::spawn(move || sleep_watch(sleep_tx, locked_rx));
     ev.handle().insert_source(sleep_rx, |e, _, app: &mut App| {
-        if let channel::Event::Msg(()) = e { app.lock_now(); }
+        if let channel::Event::Msg(()) = e { app.lock_quick(); }
     }).expect("sleep source");
 
     // a wallpaper decoded
@@ -2224,122 +2219,6 @@ impl App {
         if minute { self.draw_hub(); }
         if tick { self.draw_sys(); if self.hub.as_ref().is_some_and(|h| h.tab == 2 || h.tab == 6) { self.draw_hub(); } }
         if tick { for i in 0..self.lock.as_ref().map_or(0, |l| l.surfaces.len()) { self.draw_lock(i); } }
-    }
-
-    // ── the lock screen ──
-
-    fn lock_now(&mut self) {
-        if self.lock.is_some() { return; }
-        self.dim_screens(false);
-        sounds::play("lock");
-        self.close_hub();
-        self.close_launcher();
-        self.hub = None;
-        self.launcher = None;
-        let session = match self.lock_state.lock(&self.qh) {
-            Ok(s) => s,
-            Err(_) => {
-                // (said, not only logged: an idle lock or one before sleep would leave you unlocked)
-                eprintln!("lock: the compositor has no ext-session-lock");
-                let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "-u", "critical", "The screen couldn't be locked", "This compositor doesn't let Monolith lock the screen"]).spawn();
-                return;
-            }
-        };
-        let mut surfaces = Vec::new();
-        for b in &self.bars {
-            let s = self.compositor.create_surface(&self.qh);
-            let ls = session.create_lock_surface(s, &b.output, &self.qh);
-            surfaces.push(LockSurf { output: b.output.clone(), surface: ls, size: (0, 0), scale: b.scale, pool: None, back: None });
-        }
-        self.lock = Some(LockWin { session: Some(session), surfaces, password: String::new(), checking: false, wrong: false, message: String::new() });
-    }
-
-    fn draw_lock(&mut self, i: usize) {
-        let _prof = prof::Span::new("draw_lock");
-        let Some(l) = &mut self.lock else { return };
-        let (typed, checking, wrong, message) = (l.password.chars().count(), l.checking, l.wrong, l.message.clone());
-        let Some(ls) = l.surfaces.get_mut(i) else { return };
-        if ls.size.0 == 0 { return; }
-        let sc = ls.scale;
-        let (w, h) = (ls.size.0 * sc as u32, ls.size.1 * sc as u32);
-        if ls.back.as_ref().is_none_or(|b| b.width() != w || b.height() != h) {
-            let name = self.bars.iter().find(|b| b.output == ls.output).map(|b| b.name.clone()).unwrap_or_default();
-            ls.back = lock::backdrop(wall::path_for(&name).as_ref(), w, h, self.painter.colors.frame);
-        }
-        let Some(back) = &ls.back else { return };
-        if ls.pool.is_none() { ls.pool = SlotPool::new((w * h * 4) as usize * 2, &self.shm).ok(); }
-        let Some(pool) = &mut ls.pool else { return };
-        let Ok((buffer, canvas)) = pool.create_buffer(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Xrgb8888) else { return };
-        let (items, at, pass_screen) = widgets::load_lock();
-        let name = self.bars.iter().find(|b| b.output == ls.output).map(|b| b.name.clone()).unwrap_or_default();
-        // (each screen its own lock screen: its widgets, its place for the password box)
-        let lv = settings::get("lock");
-        let (items, at) = if lv["perScreen"].as_bool() == Some(true) {
-            let first = self.bars.first().map(|b| b.name.clone()).unwrap_or_default();
-            let mine: Vec<widgets::Spec> = items.into_iter().filter(|i| if i.screen.is_empty() { name == first } else { i.screen == name }).collect();
-            let own = &lv["passwordAt"][name.replace('.', "_").as_str()];
-            (mine, own["x"].as_f64().zip(own["y"].as_f64()).or(at))
-        } else { (items, at) };
-        // (the password box on the screen picked for it, or on all when that screen isn't here)
-        let here = pass_screen.is_empty() || name == pass_screen || !self.bars.iter().any(|b| b.name == pass_screen);
-        let password = here.then(|| at.unwrap_or((0.5, 0.86)));
-        let user = std::env::var("USER").unwrap_or_else(|_| lock::user());
-        let sys = sys_of(&self.stats);
-        let view = lock::View { typed, message: &message, checking, wrong, items: &items, password, avatar: self.avatar.as_ref(), weather: self.status.weather.as_ref(), sys, user: &user };
-        lock::paint(&mut self.painter, canvas, w, h, sc as f32, back, &view);
-        let s = ls.surface.wl_surface();
-        s.set_buffer_scale(sc);
-        s.damage_buffer(0, 0, w as i32, h as i32);
-        if buffer.attach_to(s).is_ok() { s.commit(); }
-    }
-
-    fn redraw_lock(&mut self) { for i in 0..self.lock.as_ref().map_or(0, |l| l.surfaces.len()) { self.draw_lock(i); } }
-
-    fn lock_key(&mut self, e: &KeyEvent) {
-        let Some(l) = &mut self.lock else { return };
-        if l.checking { return; }
-        match e.keysym {
-            Keysym::Return | Keysym::KP_Enter => {
-                if l.password.is_empty() { return; }
-                l.checking = true;
-                l.wrong = false;
-                l.message.clear();
-                let (pw, tx, user) = (crate::secure::Secret(std::mem::take(&mut l.password)), self.auth_tx.clone(), lock::user());
-                let n = pw.0.chars().count();
-                l.password = "\u{0}".repeat(n); // (the dots stay while it's checked)
-                // (the password wiped from memory once PAM has it: Secret's drop)
-                std::thread::spawn(move || { let ok = lock::check(&user, &pw.0); drop(pw); let _ = tx.send(ok); });
-            }
-            Keysym::Escape => { crate::secure::wipe(&mut l.password); l.wrong = false; l.message.clear(); }
-            Keysym::BackSpace => { l.password.pop(); }
-            _ => {
-                if let Some(t) = e.utf8.as_ref().filter(|t| !t.is_empty() && t.chars().all(|c| !c.is_control())) {
-                    if l.password.len() < 256 { l.password.push_str(t); }
-                    l.wrong = false;
-                }
-            }
-        }
-        self.redraw_lock();
-    }
-
-    fn checked(&mut self, ok: bool) {
-        let Some(l) = &mut self.lock else { return };
-        sounds::play(if ok { "unlock" } else { "error" });
-        if ok {
-            // unlocked: the lock, its surfaces and buffers go
-            if let Some(s) = l.session.take() { s.unlock(); }
-            crate::secure::wipe(&mut l.password);
-            let _ = std::fs::remove_file(lock_marker());
-            self.lock = None;
-            #[cfg(target_env = "gnu")]
-            unsafe { libc::malloc_trim(0); }
-            return;
-        }
-        l.checking = false;
-        l.wrong = true;
-        crate::secure::wipe(&mut l.password);
-        l.message = "Wrong password".into();
-        self.redraw_lock();
     }
 
     // ── being idle ──
@@ -4783,7 +4662,7 @@ impl App {
         // (Monolith's state folder: screen time, palettes; yours alone)
         if self.ticks == 1 { crate::secure::private_dir(std::path::Path::new(&format!("{}/.local/state/monolith", std::env::var("HOME").unwrap_or_default()))); }
         // (it was locked when the shell went away: locked again before anything else)
-        if self.ticks == 1 && lock_marker().exists() && self.lock.is_none() { self.lock_now(); }
+        if self.ticks == 1 && lock_marker().exists() && self.lock.is_none() { self.lock_quick(); }
         if self.ticks == 2 { self.quick_sync(); self.edge_sync(); }
         // (Quick access's timer and usage: their numbers move every second)
         for qi in 0..self.quick.len() {
@@ -5327,7 +5206,7 @@ impl App {
         if go.is_empty() { return; }
         let Some(we) = &mut self.widedit else { return };
         let vol = self.status.volume.map(|(v, m)| if m { 0.0 } else { v }).unwrap_or(0.0);
-        let ctx = widgets::Ctx { sys: sys_of(&self.stats), weather: self.status.weather.as_ref(), feed: &self.history, editing: true, frost: false, media: &self.media, art: self.media_art.as_ref().map(|a| &a.1), hover: None, notes: self.history.len(), volume: vol, avatar: self.avatar.as_ref(), lyrics: None, levels: &[], hold: None };
+        let ctx = widgets::Ctx { fp: Default::default(), sys: sys_of(&self.stats), weather: self.status.weather.as_ref(), feed: &self.history, editing: true, frost: false, media: &self.media, art: self.media_art.as_ref().map(|a| &a.1), hover: None, notes: self.history.len(), volume: vol, avatar: self.avatar.as_ref(), lyrics: None, levels: &[], hold: None };
         for sf in &mut we.surfs {
             if !go.contains(sf.layer.wl_surface()) { continue; }
             sf.dirty = false;
@@ -7653,7 +7532,7 @@ impl App {
             media_now = widgets::Media { pos: if self.media.len > 0.0 { at.min(self.media.len) } else { at }, ..self.media.clone() };
             &media_now
         } else { &self.media };
-        let ctx = widgets::Ctx { sys: sys_of(&self.stats), weather: self.status.weather.as_ref(), feed: &self.history, editing: false, frost: w.blur.is_some(), hold, media, art: self.media_art.as_ref().map(|a| &a.1), hover: w.hover, notes: self.history.len(), volume: vol, avatar: self.avatar.as_ref(), lyrics: Some((&self.lyrics, line)), levels: &self.levels };
+        let ctx = widgets::Ctx { fp: Default::default(), sys: sys_of(&self.stats), weather: self.status.weather.as_ref(), feed: &self.history, editing: false, frost: w.blur.is_some(), hold, media, art: self.media_art.as_ref().map(|a| &a.1), hover: w.hover, notes: self.history.len(), volume: vol, avatar: self.avatar.as_ref(), lyrics: Some((&self.lyrics, line)), levels: &self.levels };
         if turned {
             // (its own picture, then turned about the middle of the box it takes)
             canvas.fill(0);
@@ -9571,6 +9450,7 @@ impl CompositorHandler for App {
 impl App {
     /// the surface drawn again (an animation's next frame, or a draw that waited for its turn)
     fn redraw_surface(&mut self, surface: &wl_surface::WlSurface) {
+        if self.lock.is_some() && self.lock_frame(surface) { return; }
         if self.morph.as_ref().is_some_and(|m| m.layer.wl_surface() == surface) { self.draw_morph(); }
         else if self.hub.as_ref().is_some_and(|h| h.p.layer.wl_surface() == surface) { self.draw_hub(); }
         else if self.launcher.as_ref().is_some_and(|l| l.p.layer.wl_surface() == surface) { self.draw_launcher(); }
@@ -9654,12 +9534,8 @@ impl App {
     fn redraw_typing(&mut self, s: &wl_surface::WlSurface) {
         // (the lock screen isn't one of the windows that wait for the screen's frame themselves:
         // some 80 times a second is as fast as its dots need)
-        if self.lock.is_some() {
-            if self.typing_drawn.elapsed() < Duration::from_millis(12) { return; }
-            self.typing_drawn = Instant::now();
-            let n = self.lock.as_ref().map_or(0, |l| l.surfaces.len());
-            for i in 0..n { self.draw_lock(i); }
-        }
+        // (the lock screen draws its dots with its own frames: locking.rs)
+        if self.lock.is_some() {}
         else if self.picker.as_ref().is_some_and(|p| p.p.layer.wl_surface() == s) { self.draw_picker(); }
         // (the others: asked for the screen's next frame and drawn with it, as their own
         // animations are. A window that asked for that frame itself is still drawn once: frame())
@@ -9707,7 +9583,7 @@ impl OutputHandler for App {
                 let scale = self.outputs.info(&output).map(|i| i.scale_factor).unwrap_or(1).max(1);
                 let s = self.compositor.create_surface(qh);
                 let ls = session.create_lock_surface(s, &output, qh);
-                l.surfaces.push(LockSurf { output, surface: ls, size: (0, 0), scale, pool: None, back: None });
+                l.surfaces.push(LockSurf::new(output, ls, scale, None, None));
             }
         }
     }
@@ -9715,10 +9591,14 @@ impl OutputHandler for App {
         let name = self.outputs.info(&output).and_then(|i| i.name).unwrap_or_default();
         if let Some(b) = self.bars.iter_mut().find(|b| b.output == output) { b.name = name; b.drawn.clear(); }
         self.refresh();
+        // (its name known only now: the widgets placed on it by name)
+        self.place_widgets();
     }
     fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
         self.bars.retain(|b| b.output != output);
         self.widgets.retain(|w| w.output != output);
+        // (its widgets went with it: placed anew when the monitor is back, though nothing else changed)
+        self.widget_specs.clear();
         if self.hub.as_ref().is_some_and(|h| h.p.output == output) { self.hub = None; }
         if self.launcher.as_ref().is_some_and(|l| l.p.output == output) { self.launcher = None; }
         if self.popups.as_ref().is_some_and(|p| p.output == output) { self.popups = None; self.draw_popups(); }
@@ -10183,6 +10063,8 @@ impl PointerHandler for App {
         }
         if let Some(s) = jig_kick { self.redraw_surface(&s); }
         for e in events {
+            // (locked: only the lock screen is there to point at)
+            if self.lock.is_some() { self.lock_pointer(e); continue; }
             let id = e.surface.id();
             // (a dock along a side is laid out turned: its positions read with x and y swapped, along
             // it then across, so the dock's own handling below stays the same)
@@ -11038,12 +10920,12 @@ impl SessionLockHandler for App {
     }
     fn finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
         // (the compositor wouldn't lock: another locker has it)
-        self.lock = None;
+        self.lock_gone();
     }
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: SessionLockSurface, c: SessionLockSurfaceConfigure, _: u32) {
         let Some(l) = &mut self.lock else { return };
         let Some(i) = l.surfaces.iter().position(|s| s.surface.wl_surface() == surface.wl_surface()) else { return };
-        if l.surfaces[i].size != c.new_size { l.surfaces[i].size = c.new_size; l.surfaces[i].pool = None; }
+        l.surfaces[i].resized(c.new_size);
         self.draw_lock(i);
     }
 }
@@ -11060,7 +10942,7 @@ impl Dispatch<ExtIdleNotificationV1, IdleWhat> for App {
             (ext_idle_notification_v1::Event::Resumed, IdleWhat::ScreenOff) => app.screens(true),
             (ext_idle_notification_v1::Event::Idled, IdleWhat::Quiet) => app.wb_idle = true,
             (ext_idle_notification_v1::Event::Resumed, IdleWhat::Quiet) => app.wb_idle = false,
-            (ext_idle_notification_v1::Event::Idled, IdleWhat::Suspend) => { app.lock_now(); let _ = std::process::Command::new("loginctl").arg("suspend").spawn(); }
+            (ext_idle_notification_v1::Event::Idled, IdleWhat::Suspend) => { app.lock_quick(); power::act("suspend"); }
             _ => {}
         }
     }

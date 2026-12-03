@@ -264,3 +264,47 @@ pub fn wellbeing(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, d:
     let cw = caption_w(p, "SCREEN TIME", px, 1.5 * s);
     caption(p, pm, "SCREEN TIME", (w - cw) / 2.0, my + dd + h * 0.07 + (a - de) / 2.0, px, 1.5 * s, cd.dim, w);
 }
+
+/// the fingerprint reader's finger in a grid of dots, each fading over to its place in the tick
+pub fn fingerprint(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
+    let cd = card(p, pm, w, h, s, n);
+    let (ok, shake, breath, wrong) = crate::wfaces::fp_moves(n);
+    let side = w.min(h);
+    let size = side * 0.8;
+    let (x0, y0) = ((w - size) / 2.0 + shake * side * 0.09, (h - size) / 2.0);
+    const N: usize = 15;
+    let cmid = (N - 1) as f32 / 2.0;
+    // (part of the fingerprint: ridges two dots apart, arched over the top half and running
+    // straight down the lower one, inside a finger's outline)
+    let ridge = |i: usize, j: usize| {
+        let (dx, dy) = (i as f32 - cmid, j as f32 - cmid * 0.86);
+        if dx.abs() > cmid * 0.9 || dy > cmid * 1.12 { return false; }
+        let r = if dy <= 0.0 { dx.hypot(dy * 1.05) } else { dx.abs() };
+        r <= cmid * 0.92 && (r.round() as i32) % 2 == 0
+    };
+    // (… or of the tick)
+    let tick = |i: usize, j: usize| {
+        let (u, v) = (i as f32 / (N - 1) as f32, j as f32 / (N - 1) as f32);
+        let d = |ax: f32, ay: f32, bx: f32, by: f32| {
+            let (px, py) = (bx - ax, by - ay);
+            let t = (((u - ax) * px + (v - ay) * py) / (px * px + py * py)).clamp(0.0, 1.0);
+            (u - ax - px * t).hypot(v - ay - py * t)
+        };
+        d(0.2, 0.54, 0.42, 0.76).min(d(0.42, 0.76, 0.82, 0.28)) < 0.062
+    };
+    let k = ok.clamp(0.0, 1.0);
+    let ink = if wrong { c(0xff, 0x4d, 0x5e, 255) } else { cd.ink };
+    let faint = !(n.fp.there || n.fp.st != 0 || n.editing);
+    let (cell, rad) = (size / N as f32, size / N as f32 * 0.36);
+    for j in 0..N { for i in 0..N {
+        let on = if ridge(i, j) { 1.0 - k } else { 0.0 } + if tick(i, j) { k } else { 0.0 };
+        let (cx, cy) = (x0 + (i as f32 + 0.5) * cell, y0 + (j as f32 + 0.5) * cell);
+        if on > 0.02 {
+            // (waiting: a band of brighter dots drifts down it, like a scan)
+            let scan = if n.fp.st == 1 && k < 0.05 { 0.25 * (1.0 - (j as f32 / (N - 1) as f32 - breath).abs() * 5.0).max(0.0) } else { 0.0 };
+            let a = ((if faint { 0.35 } else { 0.78 + scan }) * on + if k > 0.5 { 0.2 * on } else { 0.0 }).min(1.0);
+            dot(pm, cx, cy, rad, cd.off);
+            dot(pm, cx, cy, rad, alpha(if k > 0.5 { c(255, 255, 255, 255) } else { ink }, a));
+        } else { dot(pm, cx, cy, rad, cd.off); }
+    } }
+}

@@ -20,7 +20,7 @@ pub const H: u32 = (PAD * 2.0 + FIELD + 8.0 + ROW * ROWS as f32) as u32;
 pub enum Kind { Apps, Clipboard, Emoji, Power, Keys, Windows }
 
 #[derive(Clone, Debug)]
-pub enum Do { Run { exec: String, terminal: bool }, Clip(String), Copy(String), Cmd(Vec<String>), Lock, Nothing }
+pub enum Do { Run { exec: String, terminal: bool }, Clip(String), Copy(String), Cmd(Vec<String>), Power(&'static str), Lock, Nothing }
 
 #[derive(Clone, Debug)]
 pub struct Entry {
@@ -218,9 +218,9 @@ fn power() -> Vec<Entry> {
     vec![
         e("Lock", "Your session stays as it is", "\u{e897}", Do::Lock),
         e("Log out", "Back to the login screen", "\u{e9ba}", Do::Cmd(quit)),
-        e("Suspend", "Sleep: back where you were", "\u{ef44}", Do::Cmd(vec!["loginctl".into(), "suspend".into()])),
-        e("Restart", "", "\u{f053}", Do::Cmd(vec!["loginctl".into(), "reboot".into()])),
-        e("Shut down", "", "\u{e8ac}", Do::Cmd(vec!["loginctl".into(), "poweroff".into()])),
+        e("Suspend", "Sleep: back where you were", "\u{ef44}", Do::Power("suspend")),
+        e("Restart", "", "\u{f053}", Do::Power("reboot")),
+        e("Shut down", "", "\u{e8ac}", Do::Power("poweroff")),
     ]
 }
 
@@ -264,6 +264,7 @@ pub fn launch(e: &Entry) -> bool {
         }
         Do::Copy(t) => { let mut c = Command::new("wl-copy"); c.arg("--").arg(t); quiet(&mut c); let _ = c.spawn(); false }
         Do::Cmd(argv) => { let mut c = Command::new(&argv[0]); c.args(&argv[1..]); quiet(&mut c); let _ = c.spawn(); false }
+        Do::Power(what) => { crate::power::act(what); false }
         Do::Lock => true,
         Do::Nothing => false,
     }

@@ -8,6 +8,12 @@ Settings → Updates & about.
 - The widget looks that were missing are back: the text and hand clocks, date, system, battery, weather, calendar, notes, text, picture, notifications, the player card and cover, visualiser, wellbeing ring/week/apps, and the whole Dot and Cyberpunk families.
 - The lock screen draws its widgets with the same looks as the desktop.
 - Fixed: Sleep on the "You" widget did nothing (it shared its id with the lyrics picker).
+- The lock screen animates again: your desktop blurs into it, the island drops in, the widgets rise one after another and the password box comes up last; unlocking plays it backwards. A wrong password shakes the box.
+- Lock screen widgets are smooth: each is drawn on its own layer with the screen's frames (a clock's hand sweeps instead of jumping once a second), and only what changed is sent to the compositor.
+- The lock screen's sleep, restart and power-off buttons work: hold one for a second.
+- The Fingerprint widget is back (Normal, Dot, Cyberpunk) for the lock screen: with a finger enrolled in fprintd, the right finger unlocks.
+- Fixed: Sleep, Restart and Shut down did nothing on systemd distros (they used a command only elogind has). They now ask logind directly and fall back to the system's own commands.
+- Fixed: widgets disappeared from a monitor that was turned off and on again.
 
 ### New
 - A changelog: this list, in Settings → Updates & about.
