@@ -16,7 +16,7 @@ shell's colour (as the shell shows it: the wallpaper's or a colour theme's). The
     fastfetch.py seed              copy in the bundled presets that are missing (list does it too)
 """
 import html
-import json
+import json # who is json bro
 import os
 import re
 import shutil
