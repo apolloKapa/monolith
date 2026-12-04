@@ -8,6 +8,7 @@
 //! The module is outside the menu's own surface, so the journey is drawn on a surface of its own
 //! (the box round both) while the menu's stays clear; once there, the menu's own takes over.
 
+use crate::ExactBuffer as _;
 use std::time::Instant;
 
 use smithay_client_toolkit::shell::wlr_layer::LayerSurface;
@@ -76,7 +77,7 @@ impl Dyn {
         let (w, h) = (self.bbox[2] * s, self.bbox[3] * s);
         if self.pool.is_none() { self.pool = SlotPool::new((w * h * 4) as usize * 2, shm).ok(); }
         let Some(pool) = &mut self.pool else { return };
-        let Ok((buffer, canvas)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
+        let Ok((buffer, canvas)) = pool.buffer_exact(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
         canvas.fill(0);
         let (f, c) = (self.from, self.card);
         // (as the shell worked the shape out: its place stops where the menu is, the overshoot

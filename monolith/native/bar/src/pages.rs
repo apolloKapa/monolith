@@ -729,7 +729,7 @@ fn edit_whole(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f3
     }
     total
 }
-fn round_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
+pub(crate) fn round_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
     let r = r.min(w / 2.0).min(h / 2.0);
     let k = 0.5523 * r;
     let mut pb = tiny_skia::PathBuilder::new();
@@ -1409,15 +1409,14 @@ pub fn menu_anims(v: &Value) -> (Vec<(&'static str, String)>, &'static str) {
 pub fn has_fx(_: &Value) -> bool { cyber() }
 /// the ways workspaces can switch, with the style's own effect when it has one (or it's the one picked)
 pub fn ws_styles(v: &Value) -> Vec<(&'static str, String)> {
-    let st = crate::draw::style_now();
-    let fx = st["fx"].as_str().unwrap_or("");
-    let style_fx = !fx.is_empty() && st["glitch"].as_bool() != Some(true);
     let mut out: Vec<(&'static str, String)> = vec![("slidevert", "Slide up and down".into()), ("slide", "Slide sideways".into()), ("slidefadevert", "Slide and fade".into()), ("fade", "Fade".into())];
-    if style_fx || word(v, "animations.workspaceSwitch.style", "slidevert") == "fx" {
-        let w = match fx { "fjord" => "frost", "doodle" => "pencil", "terminal" => "phosphor line", "paper" => "fold", "concrete" => "dust", "industrial" => "shutter", "liquid" => "ripples", "luxe" => "sheen", _ => "effect" };
-        out.push(("fx", if style_fx { format!("{}'s {w}", style_name()) } else { "The style's effect (this style has none)".into() }));
+    // (every effect, whatever the style; "the style's own" only while it's the one picked, from before)
+    if word(v, "animations.workspaceSwitch.style", "slidevert") == "fx" {
+        let own = crate::wsfx::style_effect(crate::draw::style_now()["fx"].as_str().unwrap_or(""));
+        let name = crate::wsfx::EFFECTS.iter().find(|e| e.0 == own).map_or("Glitch", |e| e.1);
+        out.push(("fx", format!("The style's own ({name})")));
     }
-    out.push(("glitch", "Glitch".into()));
+    for (k, n) in crate::wsfx::EFFECTS { out.push((k, n.to_string())); }
     out.push(("off", "Off".into()));
     out
 }
@@ -1431,7 +1430,7 @@ pub fn slide_end(key: &str) -> Option<f64> {
 // ── Menu opening, Workspace switching (their previews) ──
 
 /// a picture drawn onto the page inside rounded corners (a preview's stage: what's in it is cut off at its edge)
-fn blit_round(pm: &mut PixmapMut, pic: &tiny_skia::Pixmap, x0: f32, y0: f32, r: f32) {
+pub(crate) fn blit_round(pm: &mut PixmapMut, pic: &tiny_skia::Pixmap, x0: f32, y0: f32, r: f32) {
     let (w0, h0) = (pic.width() as f32, pic.height() as f32);
     let r = r.min(w0 / 2.0).min(h0 / 2.0);
     let k = 0.5523 * r;
@@ -1459,9 +1458,16 @@ struct Swing { p: f32, v: f32, target: f32, last: Option<std::time::Instant>, tu
 /// the bar as it's drawn now, at `scale` (kept until the settings or the colours change): (its picture, its width in px)
 fn bar_picture(p: &mut Painter, v: &Value, screen_w: f64, scale: f32) -> Option<tiny_skia::Pixmap> {
     use std::cell::RefCell;
-    thread_local! { static KEPT: RefCell<Vec<(String, Option<tiny_skia::Pixmap>)>> = const { RefCell::new(Vec::new()) }; }
-    let key = format!("{}|{screen_w}|{scale}|{}", v["bar"], p.colors.text_hex);
-    if let Some(x) = KEPT.with(|k| k.borrow().iter().find(|x| x.0 == key).map(|x| x.1.clone())) { return x; }
+    // (kept with whether a clock is on it: one that is makes Settings follow the seconds, and the
+    // time is part of what it's kept by. Kept by the settings alone, its clock stood still until
+    // something else changed, and went every couple of seconds on a busy page)
+    thread_local! { static KEPT: RefCell<Vec<(String, Option<tiny_skia::Pixmap>, bool)>> = const { RefCell::new(Vec::new()) }; }
+    let key = format!("{}|{screen_w}|{scale}|{}|{:?}", v["bar"], p.colors.text_hex, crate::stats::clock_parts().0);
+    if let Some(x) = KEPT.with(|k| k.borrow().iter().find(|x| x.0 == key).map(|x| (x.1.clone(), x.2))) {
+        if x.1 { crate::barclock::SAMPLED.store(true, std::sync::atomic::Ordering::Relaxed); }
+        return x.0;
+    }
+    let sampled_before = crate::barclock::SAMPLED.swap(false, std::sync::atomic::Ordering::Relaxed);
     let spec = crate::island::Spec::of(v);
     let d = crate::island::Data::sample();
     let content = crate::island::content_width(p, &spec, &d, &[]);
@@ -1472,7 +1478,9 @@ fn bar_picture(p: &mut Painter, v: &Value, screen_w: f64, scale: f32) -> Option<
         crate::island::paint(p, &mut canvas, w, h, scale, &spec, &d, &[], &levels);
         tiny_skia::Pixmap::from_vec(canvas, tiny_skia::IntSize::from_wh(w, h)?)
     };
-    KEPT.with(|k| { let mut k = k.borrow_mut(); if k.len() >= 4 { k.remove(0); } k.push((key, pic.clone())); });
+    let clocked = crate::barclock::SAMPLED.load(std::sync::atomic::Ordering::Relaxed);
+    if sampled_before { crate::barclock::SAMPLED.store(true, std::sync::atomic::Ordering::Relaxed); }
+    KEPT.with(|k| { let mut k = k.borrow_mut(); if k.len() >= 4 { k.remove(0); } k.push((key, pic.clone(), clocked)); });
     pic
 }
 
@@ -1894,7 +1902,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             return part(p, pm, &format!("text:{t}"), x, y, w, s, st, hits);
         }
         "ws:intro" => {
-            let t = format!("How workspaces move when you switch between them. Point at the preview to play it.{} Glitch: the workspaces slide as usual with a neon scan line sweeping over them the same way (the Cyberpunk style picks it). A style with an effect of its own (Fjord's frost, Doodle's pencil…) has that here too, and picking the style picks it.",
+            let t = format!("How workspaces move when you switch between them. Point at the preview to play it.{} The effects (Ripples, Frost, Pencil, Phosphor line, Fold, Dust, Shutter, Sheen, Glitch) slide the workspaces up and down with light over them going the same way; any of them goes with any style.",
                 if crate::hypr::here() { "" } else { " niri itself only slides workspaces up and down, so the others are drawn by Monolith over your wallpaper: Fade (the new workspace fades in), Slide and fade (it fades in as niri slides it) and Slide sideways (it's uncovered from one side to the other; the old workspace can't be shown leaving). niri's other animations are in Speeds & windows." });
             return part(p, pm, &format!("text:{t}"), x, y, w, s, st, hits);
         }
@@ -2119,9 +2127,11 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                 if let Some(mut tmp) = tiny_skia::Pixmap::new(sw_.max(1), sh_.max(1)) {
                     tmp.fill(stage_fill(p, &st.v));
                     let mut t = tmp.as_mut();
-                    let vert = matches!(style.as_str(), "slidevert" | "slidefadevert" | "glitch" | "fx");
-                    let fades = matches!(style.as_str(), "fade" | "slidefadevert" | "slidefade");
-                    let slides = style != "fade" && style != "off";
+                    let vert = matches!(style.as_str(), "slidevert" | "slidefadevert" | "fx") || crate::wsfx::EFFECTS.iter().any(|e| e.0 == style);
+                    // (an effect that's the switch itself: the workspaces fade under it, no slide)
+                    let own = crate::wsfx::kind_of(&style, false).is_some_and(|k| k.reveal());
+                    let fades = own || matches!(style.as_str(), "fade" | "slidefadevert" | "slidefade");
+                    let slides = !own && style != "fade" && style != "off";
                     let jumps = style == "off";
                     let dist = (if vert { 150.0 } else { w }) * if fades { 0.2 } else { 1.0 };
                     for (num, off, fd, tint, seen) in [("1", -sw.p * dist, 1.0 - sw.p, accent, !(jumps && sw.p > 0.5)), ("2", (1.0 - sw.p) * dist, sw.p, text, !(jumps && sw.p < 0.5))] {
@@ -2134,6 +2144,16 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                         crate::prefs::boxed(&mut t, ox + w * 0.55 + 2.0, oy + 14.0, w * 0.45 - 16.0, 150.0 - 28.0, 6.0, fade(tint, 0.12 * a), 1.0, fade(tint, 0.3 * a), s);
                         let nw = p.width_k(num, 54.0 * s, 5) / s;
                         p.text_k(&mut t, num, (ox + (w - nw) / 2.0) * s, (oy + 75.0) * s, 54.0 * s, fade(text, 0.85 * a), 5);
+                    }
+                    // (the effect over it, as it plays over a switch)
+                    if let Some(kind) = crate::wsfx::kind_of(&style, false).filter(|k| k.light()) {
+                        let u = if sw.target >= 0.5 { sw.p } else { 1.0 - sw.p };
+                        if u > 0.0005 && u < 0.9995 {
+                            let (tw_, th_) = (t.width(), t.height());
+                            let mut fxbuf = vec![0u8; (tw_ * th_ * 4) as usize];
+                            crate::wsfx::paint(&mut fxbuf, tw_, th_, kind, u.clamp(0.0, 1.0), u * 400.0, if sw.target >= 0.5 { 1.0 } else { -1.0 }, 7.0, None, &p.colors, &[], s * 0.18);
+                            if let Some(fx) = tiny_skia::Pixmap::from_vec(fxbuf, tiny_skia::IntSize::from_wh(tw_, th_).unwrap_or(tiny_skia::IntSize::from_wh(1, 1).unwrap())) { crate::draw::blit_over(&mut t, &fx, 0, 0, None); }
+                        }
                     }
                     let lw = p.width("Preview", 9.0 * s) / s;
                     p.text_k(&mut t, "Preview", (w - 8.0 - lw) * s, (150.0 - 8.0 - 6.0) * s, 9.0 * s, sub, 0);

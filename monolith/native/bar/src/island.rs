@@ -43,17 +43,82 @@ pub struct Spec {
     pub opts: serde_json::Value,
     /// "°C" or "°F" (General → Temperature units)
     pub unit: &'static str,
+    /// Desktop mode: this bar is the taskbar (your bar at the taskbar's edge and size, the start
+    /// button and your apps in it)
+    pub desk: bool,
+    /// down a side of the screen: 0 no (along the top or the bottom), 1 the left, 2 the right
+    pub side: u8,
 }
 
-/// Desktop mode is off: this bar is the one
-pub fn on() -> bool { crate::prefs::load()["desktop"]["enabled"].as_bool() != Some(true) }
 
 impl Spec {
     pub fn load() -> Spec { Spec::of(&crate::prefs::load()) }
 
+    /// the edge the taskbar goes to (Desktop mode → Where the taskbar goes): an edge of its own,
+    /// where the bar is, or where the dock is (no dock: the bottom)
+    pub fn desk_edge(v: &serde_json::Value) -> &'static str {
+        let edge = |x: Option<&str>, d: &'static str| match x { Some("top") => "top", Some("bottom") => "bottom", Some("left") => "left", Some("right") => "right", _ => d };
+        match v["desktop"]["edge"].as_str().unwrap_or("dock") {
+            e @ ("top" | "bottom" | "left" | "right") => edge(Some(e), "bottom"),
+            "bar" => edge(v["bar"]["position"].as_str(), "top"),
+            _ => if v["dock"]["enabled"].as_bool() != Some(false) { edge(v["dock"]["position"].as_str(), "bottom") } else { "bottom" },
+        }
+    }
+
+    /// Desktop mode: what stands in for your bar's settings while it's on (the shell's Desk.qml).
+    /// Only what a taskbar can't do without: its edge, its size and length, and the start button
+    /// and your apps in it (where you put them yourself, else in its middle or at its start, the
+    /// bar's own middle modules moved to its right end). Everything else is your bar's
+    fn desk_bar(v: &serde_json::Value) -> serde_json::Value {
+        let mut b = v["bar"].clone();
+        if !b.is_object() { b = serde_json::json!({}); }
+        let d = &v["desktop"];
+        let zs = crate::barpage::zones(v);
+        let names = ["outLeft", "left", "leftMid", "center", "midRight", "right", "outRight", "free"];
+        let mut own: Vec<Vec<String>> = (0..8).map(|i| zs.get(i).cloned().unwrap_or_default()).collect();
+        let has = |own: &Vec<Vec<String>>, k: &str| own.iter().any(|z| z.iter().any(|m| m == k));
+        let (start_in, apps_in) = (has(&own, "start"), has(&own, "taskbar"));
+        let free_at = b["freeAt"].clone();
+        let mods = if start_in || apps_in {
+            // (in your bar: your layout as it is, the other one next to it if it's nowhere)
+            for z in own.iter_mut() {
+                if !apps_in { if let Some(k) = z.iter().position(|m| m == "start") { z.insert(k + 1, "taskbar".into()); } }
+                if !start_in { if let Some(k) = z.iter().position(|m| m == "taskbar") { z.insert(k, "start".into()); } }
+            }
+            own
+        } else {
+            let wanted: Vec<String> = vec!["start".into(), "taskbar".into()];
+            let left: Vec<String> = own[0].iter().chain(own[1].iter()).cloned().collect();
+            let right: Vec<String> = own[2].iter().chain(own[3].iter()).chain(own[4].iter()).chain(own[7].iter()).chain(own[5].iter()).chain(own[6].iter()).cloned().collect();
+            let e = Vec::new;
+            if d["appsAt"].as_str() == Some("start") { vec![e(), wanted, e(), e(), e(), left.into_iter().chain(right).collect(), e(), e()] }
+            else { vec![e(), left, e(), wanted, e(), right, e(), e()] }
+        };
+        // (its far end: the desktop shown, unless it's switched off or you've put it somewhere yourself)
+        let mut mods = mods;
+        if d["showDesk"].as_bool() != Some(false) && !mods.iter().any(|z| z.iter().any(|m| m == "showdesk")) { mods[6].push("showdesk".into()); }
+        let mut m = serde_json::Map::new();
+        for (k, z) in names.iter().zip(mods) { m.insert(k.to_string(), serde_json::Value::Array(z.into_iter().map(serde_json::Value::String).collect())); }
+        let style = b["style"].as_str().filter(|x| !x.is_empty()).map(String::from).unwrap_or_else(|| if b["shape"].as_str() == Some("full") { "fill".into() } else { "island".into() });
+        // (never set: it fits what's on it, as Bar → Layout shows it)
+        let _ = &style;
+        let len_mode = match d["lengthMode"].as_str() { Some(x @ ("fit" | "percent" | "px")) => x.to_string(), _ => "fit".into() };
+        let o = b.as_object_mut().expect("an object");
+        o.insert("modules".into(), serde_json::Value::Object(m));
+        o.insert("freeAt".into(), free_at);
+        o.insert("position".into(), Spec::desk_edge(v).into());
+        o.insert("height".into(), d["height"].as_f64().unwrap_or(48.0).clamp(28.0, 72.0).into());
+        o.insert("lengthMode".into(), len_mode.into());
+        o.insert("length".into(), d["length"].as_f64().unwrap_or(1.0).clamp(0.2, 1.0).into());
+        o.insert("lengthPx".into(), d["lengthPx"].as_f64().unwrap_or(1600.0).max(200.0).into());
+        b
+    }
+
     /// the bar's settings out of the settings file's contents
     pub fn of(v: &serde_json::Value) -> Spec {
-        let b = &v["bar"];
+        let desk = crate::prefs::desk_on(v);
+        let stood_in;
+        let b = if desk { stood_in = Spec::desk_bar(v); &stood_in } else { &v["bar"] };
         let s = |k: &str, d: &str| b[k].as_str().filter(|x| !x.is_empty()).unwrap_or(d).to_string();
         let n = |k: &str, d: f64| b[k].as_f64().unwrap_or(d);
         let shape = s("shape", "island");
@@ -69,6 +134,8 @@ impl Spec {
         let floats = style == "solid" || style == "modular";
         Spec {
             bottom: s("position", "top") == "bottom",
+            side: match s("position", "top").as_str() { "left" => 1, "right" => 2, _ => 0 },
+            desk,
             height: n("height", 40.0).clamp(24.0, 96.0) as u32,
             len: if style == "frame" { 1.0 } else { n("length", 1.0) },
             len_px: n("lengthPx", 1200.0),
@@ -89,7 +156,26 @@ impl Spec {
         }
     }
 
+    /// along the top of the screen (not the bottom, not down a side)
+    pub fn top(&self) -> bool { self.side == 0 && !self.bottom }
+    /// along the bottom
+    pub fn low(&self) -> bool { self.side == 0 && self.bottom }
+    /// its edge, in a word
+    pub fn edge(&self) -> &'static str { match self.side { 1 => "left", 2 => "right", _ => if self.bottom { "bottom" } else { "top" } } }
+    /// how far from its edge one down a side sits (it floats there, whatever its style)
+    pub fn side_gap(&self) -> u32 { self.margin.max(8) }
+
     /// the bar's length on a screen this wide, holding modules this wide (Theme.barWidth)
+    /// the bar's box on a screen that big (logical: x, y, w, h), `len` long along its edge
+    pub fn place(&self, sw: f32, sh: f32, len: f32) -> [f32; 4] {
+        let t = self.height as f32;
+        match self.side {
+            1 => [self.side_gap() as f32, ((sh - len) / 2.0).round(), t, len],
+            2 => [sw - self.side_gap() as f32 - t, ((sh - len) / 2.0).round(), t, len],
+            _ => [((sw - len) / 2.0).round(), if self.bottom { sh - self.margin as f32 - t } else { self.margin as f32 }, len, t],
+        }
+    }
+
     pub fn width(&self, screen_w: f64, content: f64) -> u32 {
         let room = (screen_w - 2.0 * self.margin as f64).max(100.0);
         let want = match self.len_mode.as_str() { "px" => self.len_px, "percent" => room * self.len, _ => self.min_w.max(content) };
@@ -105,7 +191,7 @@ impl Spec {
     pub fn ws_style(&self) -> String { self.word("workspaces", "pills") }
 
     /// the room it keeps from the windows
-    pub fn reserve(&self) -> i32 { (self.height + self.margin) as i32 }
+    pub fn reserve(&self) -> i32 { (self.height + if self.side != 0 { self.side_gap() } else { self.margin }) as i32 }
 }
 
 /// what the modules show
@@ -129,6 +215,108 @@ pub struct Data {
     pub bt: Option<(bool, usize)>,
     /// which bar this is (a number of its own), and where the pointer is along it (logical; None: not on it)
     pub bar_id: usize, pub hover: Option<f32>,
+    /// the taskbar's apps being arranged (one held a second): how many are pinned, the one carried
+    /// and how far (px), how far each other one is from its slot, the clock the icons rock by
+    pub edit: bool, pub pinned_n: usize, pub drag: Option<(usize, f32)>, pub offs: Vec<f32>, pub wiggle: Option<f32>,
+    /// each app's icon size now, of its own (it grows under the pointer and gives when pressed)
+    pub zoom: Vec<f32>,
+    /// the start button a grid instead of your distribution's logo (desktop.startIcon "grid")
+    pub start_grid: bool,
+}
+
+/// how far apart the taskbar's apps are along it (logical): a cell and the gap after it
+pub fn slot(spec: &Spec) -> f32 { cell_of(spec) + 4.0 }
+/// an app's cell on the taskbar (logical): the bar's thickness less the room round it
+fn cell_of(spec: &Spec) -> f32 { (spec.height as f32 - 10.0).clamp(22.0, 56.0) }
+/// where the app carried lands among the pinned ones
+pub fn drop_index(drag: Option<(usize, f32)>, pinned_n: usize, slot: f32) -> Option<usize> {
+    let (f, d) = drag?;
+    Some(((f as f32 + d / slot).round().max(0.0) as usize).min(pinned_n.saturating_sub(1)))
+}
+/// how far (px) app `i` stands aside for the one carried
+pub fn shift_for(drag: Option<(usize, f32)>, pinned_n: usize, i: usize, slot: f32) -> f32 {
+    let Some((f, _)) = drag else { return 0.0 };
+    let Some(t) = drop_index(drag, pinned_n, slot) else { return 0.0 };
+    if i >= pinned_n || i == f { 0.0 } else if f < t && i > f && i <= t { -slot } else if t < f && i >= t && i < f { slot } else { 0.0 }
+}
+
+/// the taskbar's apps from `at` along the bar (`vert`: down it), `mid` the bar's middle across: a
+/// cell each, the open ones marked, the focused one on the selection colour; the one under the
+/// pointer grows, the one pressed gives. Arranging: they rock, the pinned ones carry, a cross
+/// (off the taskbar) or a pin (kept) at each one's corner, then add and done. How long they are
+#[allow(clippy::too_many_arguments)]
+fn apps(p: &mut Painter, mut pm: Option<&mut PixmapMut>, spec: &Spec, d: &Data, at: f32, mid: f32, s: f32, vert: bool, hits: &mut Vec<(f32, f32, Hit)>) -> f32 {
+    let (cell, step) = (cell_of(spec) * s, slot(spec) * s);
+    let (text, dim, accent) = (p.colors.text, p.colors.dim, p.colors.accent);
+    let sel = p.colors.m("secondary_container", (79, 79, 79), 1.0);
+    let hi = p.colors.m("surface_container_high", (26, 26, 26), 1.0);
+    let on_accent = p.colors.m("on_primary", (0, 0, 0), 1.0);
+    // (a cell's corner on the picture, from its place along the bar)
+    let xy = |a: f32| if vert { (mid - cell / 2.0, a) } else { (a, mid - cell / 2.0) };
+    let isz = (cell * 0.64).round();
+    let r = 12.0f32.min(cell_of(spec) * 0.3) * s;
+    let mut a0 = at;
+    for (i, a) in d.apps.iter().enumerate() {
+        let carried = d.drag.is_some_and(|(f, _)| f == i);
+        let pos = a0 + match d.drag { Some((f, off)) if f == i => off * s, _ => d.offs.get(i).copied().unwrap_or(0.0) * s };
+        let (x, y) = xy(pos);
+        if let Some(pm) = pm.as_deref_mut() {
+            if d.edit && carried { Painter::pill(pm, x, y, cell, cell, r, hi); }
+            else if a.focused && !d.edit { Painter::pill(pm, x, y, cell, cell, r, sel); }
+            if a.running {
+                let along = if a.focused { cell * 0.32 } else { cell * 0.1 };
+                let tone = if a.focused { accent } else { dim };
+                // (the mark: under the app; down a side, at its outer side)
+                if vert { Painter::pill(pm, if spec.side == 2 { x + cell - 4.0 * s } else { x + 1.0 * s }, y + (cell - along) / 2.0, 3.0 * s, along, 1.5 * s, tone); }
+                else { Painter::pill(pm, x + (cell - along) / 2.0, y + cell - 4.0 * s, along, 3.0 * s, 1.5 * s, tone); }
+            }
+            // (arranging: each icon rocks a little, each a moment after the last; the one carried hangs still)
+            let deg = match d.wiggle.filter(|_| !carried) {
+                Some(t) => 2.4 * ((t - ((i * 53) % 140) as f32 / 1000.0) / 0.52 * std::f32::consts::TAU).sin(),
+                None => 0.0,
+            };
+            crate::desk::draw_app_icon(pm, a, x + cell / 2.0, y + cell / 2.0, isz, d.zoom.get(i).copied().unwrap_or(1.0), deg);
+        }
+        // arranging: the cross (a pinned one off) or the pin (an open one kept), at its top right
+        if d.edit && !carried {
+            let pinned = i < d.pinned_n;
+            let b = (cell * 0.4).round();
+            let (bx, by) = (x + cell - b + 2.0 * s, y - 2.0 * s);
+            if let Some(pm) = pm.as_deref_mut() {
+                let (bg, fg) = if pinned { (p.colors.m("error", (160, 160, 160), 1.0), p.colors.card()) } else { (accent, on_accent) };
+                Painter::pill(pm, bx, by, b, b, b / 2.0, bg);
+                crate::cc::glyph_f(p, pm, if pinned { "close" } else { "push_pin" }, bx + b / 2.0, by + b / 2.0, b * 0.7, fg, 1.0, true);
+            }
+            // (along the bar: the cell's far end; down a side, its top. Which half across is the
+            // press's to check: EDIT_CORNER)
+            let (from, to) = if vert { (a0 - 2.0 * s, a0 + b + 2.0 * s) } else { (a0 + cell - b - 2.0 * s, a0 + cell + 4.0 * s) };
+            hits.push((from / s, to / s, if pinned { Hit::Unpin(i) } else { Hit::Pin(i) }));
+        }
+        hits.push((a0 / s, (a0 + step) / s, Hit::App(i)));
+        a0 += step;
+    }
+    if d.edit {
+        let (x, y) = xy(a0);
+        if let Some(pm) = pm.as_deref_mut() { crate::cc::glyph_f(p, pm, "add", x + cell / 2.0, y + cell / 2.0, cell * 0.5, text, 1.0, true); }
+        hits.push((a0 / s, (a0 + step) / s, Hit::Add));
+        a0 += step;
+        let (x, y) = xy(a0);
+        if let Some(pm) = pm.as_deref_mut() {
+            Painter::pill(pm, x, y, cell, cell, r, accent);
+            crate::cc::glyph_f(p, pm, "check", x + cell / 2.0, y + cell / 2.0, cell * 0.5, on_accent, 1.0, true);
+        }
+        hits.push((a0 / s, (a0 + step) / s, Hit::Done));
+        a0 += step;
+    }
+    (a0 - at - (step - cell)).max(0.0)
+}
+
+/// the start button, its middle at (cx, cy): your distribution's logo, or a grid
+fn start_mark(p: &mut Painter, pm: &mut PixmapMut, d: &Data, cx: f32, cy: f32, s: f32) {
+    if d.start_grid { crate::cc::glyph_f(p, pm, "apps", cx / s, cy / s, 24.0, p.colors.accent, s, true); return; }
+    let g = crate::desk::distro_logo().to_string();
+    let gw = p.width_k(&g, 24.0 * s, 4);
+    p.text_k(pm, &g, cx - gw / 2.0, cy, 24.0 * s, p.colors.accent, 4);
 }
 
 thread_local! {
@@ -136,7 +324,50 @@ thread_local! {
     static HOVER: std::cell::RefCell<crate::draw::Motion> = std::cell::RefCell::new(Default::default());
 }
 /// whether a module's highlight is still fading (another frame wanted)
-pub fn hover_moving() -> bool { crate::barclock::moving() || HOVER.with(|h| h.borrow().moving) || WS_MOVE.with(|w| w.borrow().values().any(|m| m.2.elapsed().as_secs_f32() * 1000.0 < m.3)) }
+/// Modules put somewhere else on the bar (Settings → Bar, dragged between its zones) glide to
+/// their new place from where they were, a touch past and back, as the shell's did: where each
+/// was last drawn (per bar), the arrangement that was, and the ones on their way.
+#[derive(Default)]
+struct Flip { order: std::collections::HashMap<usize, String>, at: std::collections::HashMap<(usize, String), f32>, go: std::collections::HashMap<(usize, String), (f32, std::time::Instant)>, armed: bool, moving: bool }
+thread_local! { static FLIP: std::cell::RefCell<Flip> = std::cell::RefCell::new(Default::default()); }
+
+/// a bar's painting begins: another arrangement than the last time, and its modules glide
+fn flip_begin(d: &Data, spec: &Spec) {
+    if d.bar_id == usize::MAX { return; }
+    let key = format!("{:?}|{:?}|{}", spec.zones, spec.free, spec.len_mode);
+    FLIP.with(|f| {
+        let mut f = f.borrow_mut();
+        f.moving = false;
+        let was = f.order.insert(d.bar_id, key.clone());
+        f.armed = was.is_some_and(|w| w != key) && crate::draw::animations_on() && crate::draw::anim_speed() > 0.0;
+    });
+}
+fn flip_end() { FLIP.with(|f| f.borrow_mut().armed = false); }
+/// a module drawn at `x` (logical): how far from there it is just now, on its way
+fn flip_dx(d: &Data, name: &str, x: f32) -> f32 {
+    if d.bar_id == usize::MAX { return 0.0; }
+    FLIP.with(|f| {
+        let mut f = f.borrow_mut();
+        let key = (d.bar_id, name.to_string());
+        let old = f.at.insert(key.clone(), x);
+        if f.armed { if let Some(o) = old { if (o - x).abs() > 1.0 {
+            // (one already on its way: from where it is now)
+            let now = f.go.get(&key).map_or(0.0, |(from, t0)| from * (1.0 - crate::draw::curve(crate::draw::SPRINGY, (t0.elapsed().as_secs_f32() / crate::draw::ms(420.0).max(0.001)).min(1.0))));
+            f.go.insert(key.clone(), (o + now - x, std::time::Instant::now()));
+        } } }
+        let Some((from, t0)) = f.go.get(&key).copied() else { return 0.0 };
+        let dur = crate::draw::ms(420.0);
+        let k = if dur <= 0.0 { 1.0 } else { (t0.elapsed().as_secs_f32() / dur).min(1.0) };
+        if k >= 1.0 { f.go.remove(&key); return 0.0; }
+        f.moving = true;
+        from * (1.0 - crate::draw::curve(crate::draw::SPRINGY, k))
+    })
+}
+
+/// a mini bar's own lights (it's painted apart from the bar): begun before it's painted, asked after
+pub fn hover_begin() { HOVER.with(|h| h.borrow_mut().begin()); }
+pub fn hover_fading() -> bool { HOVER.with(|h| h.borrow().moving) }
+pub fn hover_moving() -> bool { crate::barclock::moving() || FLIP.with(|f| f.borrow().moving) || HOVER.with(|h| h.borrow().moving) || WS_MOVE.with(|w| w.borrow().values().any(|m| m.2.elapsed().as_secs_f32() * 1000.0 < m.3)) }
 
 thread_local! {
     /// each bar's workspace switch on its way (Bar → Workspaces → Switching animation): the lit
@@ -153,7 +384,7 @@ impl Data {
             weather: Some(Weather { temp: 18.0, code: 2, day: true, feels: 16.0, city: String::new(), hours: Vec::new(), rain: Vec::new(), days: Vec::new() }),
             ws: (1..=4u64).map(|i| crate::niri::Workspace { id: 1_000_000 + i, idx: i, output: None, active: i == 2, focused: i == 2, has_windows: i <= 3 }).collect(),
             title: "Notes — Text editor".into(), media: "Song title".into(), layout: "English (US)".into(), battery: Some((0.72, false)), apps: Vec::new(), tray: 0, vram: 24, gtemp: 55.0,
-            artist: "Artist".into(), art: false, app: ("Text editor".into(), "org.gnome.TextEditor".into()), bt: Some((true, 1)), bar_id: usize::MAX, hover: None }
+            artist: "Artist".into(), art: false, app: ("Text editor".into(), "org.gnome.TextEditor".into()), bt: Some((true, 1)), bar_id: usize::MAX, hover: None, ..Default::default() }
     }
 }
 
@@ -188,6 +419,123 @@ fn ws_look(st: &str, active: bool, busy: bool, accent: Color, mid: Color, text: 
         "rings" => l(if active { 13.0 } else { 11.0 }, if active { 13.0 } else { 11.0 }, 1.0, if active { accent } else { none }, if active { 0.0 } else if busy { 3.0 } else { 1.5 }, false),
         "bubbles" => l(22.0, 22.0, 1.0, if active { accent } else if busy { high } else { alpha(text, 0.04) }, 0.0, true),
         _ => l(if active { 26.0 } else { 9.0 }, 9.0, 1.0, if active { accent } else if busy { mid } else { faint }, 0.0, false),
+    }
+}
+
+/// a colour part way from one to another (one that's see-through takes the other's hue: it only fades)
+fn blend(a: Color, b: Color, t: f32) -> Color {
+    let t = t.clamp(0.0, 1.0);
+    if t <= 0.001 { return a; }
+    if t >= 0.999 { return b; }
+    let (a, b) = if a.alpha() <= 0.003 { (alpha(Color::from_rgba(b.red(), b.green(), b.blue(), 1.0).unwrap_or(b), 0.0), b) } else if b.alpha() <= 0.003 { (a, alpha(Color::from_rgba(a.red(), a.green(), a.blue(), 1.0).unwrap_or(a), 0.0)) } else { (a, b) };
+    let m = |x: f32, y: f32| (x + (y - x) * t).clamp(0.0, 1.0);
+    Color::from_rgba(m(a.red(), b.red()), m(a.green(), b.green()), m(a.blue(), b.blue()), m(a.alpha(), b.alpha())).unwrap_or(b)
+}
+
+/// A workspace's mark as it is just now. The shell's pills moved: one swelled under the pointer,
+/// gave when clicked, popped in when its workspace appeared, and went from one look to the other
+/// (the long open one, the dot) instead of jumping; here they stood still and only the lit mark
+/// travelled, the rest jumping to their places under it.
+struct WsMark { id: u64, idx: u64, active: bool, busy: bool,
+    /// its workspace is gone: it closes up and is left out
+    gone: bool,
+    /// how long and how thick it is now, how much of it is there (0: not yet, or gone), how far
+    /// between its empty and its busy look (0..1)
+    along: f32, across: f32, there: f32, kb: f32 }
+
+thread_local! {
+    /// each bar's marks as last laid out (id, number, busy), in their order: one that's gone
+    /// closes up in its place, a new one opens in its own
+    static WS_KNOWN: std::cell::RefCell<std::collections::HashMap<usize, Vec<(u64, u64, bool)>>> = std::cell::RefCell::new(Default::default());
+    /// a mark just clicked (by workspace), when
+    static WS_TAP: std::cell::RefCell<std::collections::HashMap<u64, std::time::Instant>> = std::cell::RefCell::new(Default::default());
+}
+/// a workspace's mark clicked: it gives and bounces back
+pub fn ws_tap(id: u64) { if crate::draw::animations_on() { WS_TAP.with(|t| { t.borrow_mut().insert(id, std::time::Instant::now()); }); } }
+
+fn ws_key(d: &Data, id: u64) -> usize { d.bar_id.wrapping_mul(100_003).wrapping_add(id as usize) }
+/// whether a bar's marks move (not a preview's, not with the switching animation off)
+fn ws_live(d: &Data, anim: &str) -> bool { d.bar_id != usize::MAX && anim != "none" && crate::draw::animations_on() }
+
+/// the marks of `list` as they are now, the ones on their way out among them
+fn ws_marks(st: &str, list: &[&crate::niri::Workspace], d: &Data, anim: &str) -> Vec<WsMark> {
+    let none = Color::TRANSPARENT;
+    let look = |a: bool, b: bool| ws_look(st, a, b, none, none, none, none);
+    if !ws_live(d, anim) {
+        return list.iter().map(|w| { let l = look(w.active, w.has_windows); WsMark { id: w.id, idx: w.idx, active: w.active, busy: w.has_windows, gone: false, along: l.along, across: l.across, there: 1.0, kb: w.has_windows as u8 as f32 } }).collect();
+    }
+    use crate::draw::{mid, OUT_CUBIC};
+    let dur = match anim { "bouncy" => 520.0, "hop" => 360.0, "fade" => 260.0, "grow" => 300.0, _ => 320.0 };
+    let prev = WS_KNOWN.with(|k| k.borrow().get(&d.bar_id).cloned());
+    // (a bar's first picture: as they are, nothing opening)
+    let first = prev.is_none();
+    let prev = prev.unwrap_or_default();
+    let mut items: Vec<(u64, u64, bool, bool, bool)> = list.iter().map(|w| (w.id, w.idx, w.active, w.has_windows, false)).collect();
+    for (pi, g) in prev.iter().enumerate() {
+        if items.iter().any(|it| it.0 == g.0) { continue; }
+        let after = prev[..pi].iter().rev().find_map(|q| items.iter().position(|it| it.0 == q.0));
+        items.insert(after.map_or(0, |a| a + 1), (g.0, g.1, false, g.2, true));
+    }
+    let marks: Vec<WsMark> = HOVER.with(|h| {
+        let mut h = h.borrow_mut();
+        items.into_iter().filter_map(|(id, idx, active, busy, gone)| {
+            let l = look(active, busy);
+            let k = ws_key(d, id);
+            let ids = [mid("wsal", k), mid("wsac", k), mid("wsth", k), mid("wsbz", k), mid("wssc", k)];
+            if first { h.set(ids[0], l.along); h.set(ids[2], 1.0); h.set(ids[4], 1.0); }
+            let along = if gone { h.to(ids[0], 0.0, 240.0, OUT_CUBIC) } else { h.arrive(ids[0], 0.0, l.along, 0.0, dur, OUT_CUBIC) };
+            let across = h.to(ids[1], l.across, dur, OUT_CUBIC);
+            let there = if gone { h.to(ids[2], 0.0, 200.0, OUT_CUBIC) } else { h.arrive(ids[2], 0.0, 1.0, 0.0, 180.0, OUT_CUBIC) };
+            let kb = h.to(ids[3], busy as u8 as f32, 220.0, OUT_CUBIC);
+            if gone && along < 0.4 && there < 0.05 { for i in ids { h.forget(i); } return None; }
+            Some(WsMark { id, idx, active, busy, gone, along, across, there, kb })
+        }).collect()
+    });
+    WS_KNOWN.with(|k| { k.borrow_mut().insert(d.bar_id, marks.iter().map(|m| (m.id, m.idx, m.busy)).collect()); });
+    marks
+}
+
+/// how big a mark is drawn of its own size: popping in, swollen under the pointer, giving to a click
+fn ws_scale(d: &Data, anim: &str, m: &WsMark, hovered: bool) -> f32 {
+    if !ws_live(d, anim) { return 1.0; }
+    let k = ws_key(d, m.id);
+    let grow = HOVER.with(|h| h.borrow_mut().arrive(crate::draw::mid("wssc", k), 0.2, if m.gone { 0.2 } else if hovered { 1.18 } else { 1.0 }, 0.0, 280.0, crate::draw::OUT_BACK));
+    // (a click: down to 0.78 in 70 ms, back past 1 in 260, the shell's tap)
+    let press = WS_TAP.with(|t| {
+        let mut t = t.borrow_mut();
+        let Some(t0) = t.get(&m.id).copied() else { return 1.0 };
+        let (a, b) = (crate::draw::ms(70.0), crate::draw::ms(260.0));
+        let e = t0.elapsed().as_secs_f32();
+        if a <= 0.0 || e >= a + b { t.remove(&m.id); return 1.0; }
+        HOVER.with(|h| h.borrow_mut().moving = true);
+        if e < a { let k = e / a; 1.0 - 0.22 * (1.0 - (1.0 - k) * (1.0 - k)) }
+        else { let (k, c) = ((e - a) / b - 1.0, 3.0); 0.78 + 0.22 * (1.0 + (c + 1.0) * k * k * k + c * k * k) }
+    });
+    grow * press
+}
+
+/// a mark drawn: `l` long and `t` thick about (cx, cy), in the look it has between empty and busy
+#[allow(clippy::too_many_arguments)]
+fn ws_draw(p: &mut Painter, pm: &mut PixmapMut, st: &str, m: &WsMark, lit: bool, cx: f32, cy: f32, w: f32, h: f32, sc: f32, s: f32, cols: (Color, Color, Color, Color, Color), small: f32) {
+    let (accent, dim, text, high, on_accent) = cols;
+    let (la, lb) = (ws_look(st, lit, false, accent, dim, text, high), ws_look(st, lit, true, accent, dim, text, high));
+    let fill = alpha(blend(la.fill, lb.fill, m.kb), m.there);
+    let edge = (la.edge + (lb.edge - la.edge) * m.kb) * s * sc;
+    let (w, h) = (w * sc, h * sc);
+    if w < 0.5 || h < 0.5 { return; }
+    let (x, y) = (cx - w / 2.0, cy - h / 2.0);
+    let r = if lb.round >= 1.0 { w.min(h) / 2.0 } else { (w.min(h) / 2.0).min(10.0 * s * lb.round) };
+    if edge > 0.05 {
+        Painter::pill(pm, x, y, w, h, r, alpha(blend(alpha(text, 0.3), dim, m.kb), m.there));
+        Painter::clear_box(pm, x + edge, y + edge, w - 2.0 * edge, h - 2.0 * edge, (r - edge).max(0.0));
+        if fill.alpha() > 0.003 { Painter::pill(pm, x + edge, y + edge, w - 2.0 * edge, h - 2.0 * edge, (r - edge).max(0.0), fill); }
+    } else if fill.alpha() > 0.003 { Painter::pill(pm, x, y, w, h, r, fill); }
+    if lb.num && m.there > 0.3 {
+        let t = m.idx.to_string();
+        let size = small * sc.clamp(0.6, 1.3);
+        let tw = p.width_k(&t, size, 5);
+        let ink = if lit { on_accent } else { blend(p.colors.faint, text, m.kb) };
+        p.text_k(pm, &t, cx - tw / 2.0, cy, size, alpha(ink, m.there), 5);
     }
 }
 
@@ -278,6 +626,13 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
         "nightlight" => glyph(p, pm, "nightlight", d.night, if d.night { accent } else { text }, Hit::Night, hits),
         "awake" => glyph(p, pm, "coffee", d.awake, if d.awake { accent } else { text }, Hit::Awake, hits),
         "shuffle" => glyph(p, pm, "shuffle", false, text, Hit::Shuffle, hits),
+        // (Desktop mode's taskbar ends in it, as Windows' does: the desktop shown, the windows back)
+        "showdesk" => {
+            let w = 14.0 * s;
+            if let Some(pm) = pm.as_deref_mut() { Painter::pill(pm, (x + w / 2.0 - 1.5 * s).round(), (mid - 8.0 * s).round(), 3.0 * s, 16.0 * s, 1.5 * s, dim); }
+            hits.push((x / s, (x + w) / s, Hit::ShowDesk));
+            w
+        }
         "bluetooth" => {
             // (hidden while Bluetooth's off when asked; how many are connected beside it)
             let (on, n) = d.bt.unwrap_or((false, 0));
@@ -378,11 +733,16 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
             let gap = { let g = spec.num("ws.gap", -1.0); if g >= 0.0 { g } else if numbered { 3.0 } else { 5.0 } } * s;
             let high = p.colors.m("surface_container_high", (26, 26, 26), 1.0);
             let on_accent = p.colors.m("on_primary", (0, 0, 0), 1.0);
-            let mut cx = x + 7.0 * s;
-            // (where the lit mark is going: its place and width, worked out first)
+            // (each mark's place along the bar as it is now: one opening or closing takes the room
+            // it has so far, and the space after it with it)
             let anim = spec.word("ws.anim", "worm");
-            let mut lit_at: Option<(f32, f32, u64)> = None;
-            { let mut ax = cx; for (k, wsp) in list.iter().enumerate() { let l = ws_look(&st, wsp.active, wsp.has_windows, accent, dim, text, high); if wsp.active { lit_at = Some((ax, l.along * s, wsp.id)); } ax += l.along * s + if k + 1 < list.len() { gap } else { 0.0 }; } }
+            let marks = ws_marks(&st, &list, d, &anim);
+            let mut slots: Vec<f32> = Vec::with_capacity(marks.len());
+            let mut cx = x + 7.0 * s;
+            for m in &marks { slots.push(cx); cx += m.along * s + gap * m.there; }
+            if !marks.is_empty() { cx -= gap; }
+            // (where the lit mark is going: its place and width)
+            let lit_at: Option<(f32, f32, u64)> = marks.iter().zip(&slots).find(|(m, _)| m.active && !m.gone).map(|(m, at)| (*at, m.along * s, m.id));
             let moving = (anim != "none" && crate::draw::animations_on()).then(|| lit_at).flatten().and_then(|(lx, lw, id)| WS_MOVE.with(|w| {
                 let mut w = w.borrow_mut();
                 let e = w.entry(d.bar_id).or_insert(((lx, lw), (lx, lw), std::time::Instant::now() - std::time::Duration::from_secs(5), 0.0, id));
@@ -398,26 +758,14 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
                 let k = (e.2.elapsed().as_secs_f32() * 1000.0 / e.3.max(1.0)).min(1.0);
                 (k < 1.0).then_some((e.0, e.1, k))
             }));
-            for (k, wsp) in list.iter().enumerate() {
+            let cols = (accent, dim, text, high, on_accent);
+            for (m, at) in marks.iter().zip(&slots) {
+                let lw = m.along * s;
+                let over = !m.gone && d.hover.is_some_and(|hx| hx * s >= at - 4.0 * s && hx * s <= at + lw + 4.0 * s);
+                let sc = ws_scale(d, &anim, m, over);
                 // (the lit one drawn by the switch's animation while it's on its way, below)
-                let l = ws_look(&st, wsp.active && moving.is_none(), wsp.has_windows, accent, dim, text, high);
-                let (lw, lh) = (l.along * s, l.across * s);
-                if let Some(pm) = pm.as_deref_mut() {
-                    let r = if l.round >= 1.0 { lw.min(lh) / 2.0 } else { (lw.min(lh) / 2.0).min(10.0 * s * l.round) };
-                    if l.edge > 0.0 {
-                        Painter::pill(pm, cx, mid - lh / 2.0, lw, lh, r, if wsp.has_windows { dim } else { alpha(text, 0.3) });
-                        let e = l.edge * s;
-                        Painter::clear_box(pm, cx + e, mid - lh / 2.0 + e, lw - 2.0 * e, lh - 2.0 * e, (r - e).max(0.0));
-                        if l.fill.alpha() > 0.003 { Painter::pill(pm, cx + e, mid - lh / 2.0 + e, lw - 2.0 * e, lh - 2.0 * e, (r - e).max(0.0), l.fill); }
-                    } else if l.fill.alpha() > 0.003 { Painter::pill(pm, cx, mid - lh / 2.0, lw, lh, r, l.fill); }
-                    if l.num {
-                        let t = wsp.idx.to_string();
-                        let tw = p.width_k(&t, small, 5);
-                        p.text_k(pm, &t, cx + (lw - tw) / 2.0, mid, small, if wsp.active { on_accent } else if wsp.has_windows { text } else { p.colors.faint }, 5);
-                    }
-                }
-                hits.push(((cx - 4.0 * s) / s, (cx + lw + 4.0 * s) / s, Hit::Workspace(wsp.id)));
-                cx += lw + if k + 1 < list.len() { gap } else { 0.0 };
+                if let Some(pm) = pm.as_deref_mut() { ws_draw(p, pm, &st, m, m.active && moving.is_none(), at + lw / 2.0, mid, lw, m.across * s, sc, s, cols, small); }
+                if !m.gone { hits.push(((at - 4.0 * s) / s, (at + lw + 4.0 * s) / s, Hit::Workspace(m.id))); }
             }
             // the switch on its way: the lit mark from the one before to this one, as picked
             if let (Some(((fx, fw), (tx, tw), k)), Some(pm)) = (moving, pm.as_deref_mut()) {
@@ -657,34 +1005,12 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
             w
         }
         "start" => {
-            let g = crate::desk::distro_logo().to_string();
-            let gw = p.width_k(&g, 24.0 * s, 4);
-            if let Some(pm) = pm.as_deref_mut() { p.text_k(pm, &g, x + 9.0 * s, mid, 24.0 * s, accent, 4); }
-            hits.push((x / s, (x + gw + 18.0 * s) / s, Hit::Start));
-            gw + 18.0 * s
+            let w = if spec.desk { cell_of(spec) + 4.0 } else { 42.0 } * s;
+            if let Some(pm) = pm.as_deref_mut() { start_mark(p, pm, d, x + w / 2.0, mid, s); }
+            hits.push((x / s, (x + w) / s, Hit::Start));
+            w
         }
-        "taskbar" => {
-            // the apps: a cell each, the open ones marked under, the focused one on the selection colour
-            let cell = mh;
-            let sel = p.colors.m("secondary_container", (79, 79, 79), 1.0);
-            let mut cx = x;
-            for (i, a) in d.apps.iter().enumerate() {
-                if let Some(pm) = pm.as_deref_mut() {
-                    if a.focused { Painter::pill(pm, cx, mid - cell / 2.0, cell, cell, 12.0 * s, sel); }
-                    if a.running {
-                        let along = if a.focused { cell * 0.32 } else { cell * 0.1 };
-                        Painter::pill(pm, cx + (cell - along) / 2.0, mid + cell / 2.0 - 4.0 * s, along, 3.0 * s, 1.5 * s, if a.focused { accent } else { dim });
-                    }
-                    let isz = (cell * 0.62).round();
-                    if let Some(ic) = crate::dock::icon_of(a, isz as u32) {
-                        pm.draw_pixmap((cx + (cell - isz) / 2.0).round() as i32, (mid - isz / 2.0).round() as i32, ic.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
-                    }
-                }
-                hits.push((cx / s, (cx + cell) / s, Hit::App(i)));
-                cx += cell + 4.0 * s;
-            }
-            (cx - x - 4.0 * s).max(0.0)
-        }
+        "taskbar" => apps(p, pm.as_deref_mut(), spec, d, x, mid, s, false, hits),
         _ => 0.0,
     };
     w
@@ -711,6 +1037,8 @@ fn zone(p: &mut Painter, mut pm: Option<&mut PixmapMut>, mods: &[String], x: f32
         if !first { cx += spec.gap * s; }
         first = false;
         if let Some(pm) = pm.as_deref_mut() {
+            // (put somewhere else on the bar: on its way there)
+            let cx = cx + (flip_dx(d, m, cx / s) * s).round();
             // (a shade off the bar's own colour: in the bar's colour a pill on an opaque bar didn't show)
             if spec.pills { Painter::pill(pm, cx, mid - mh / 2.0, w, mh, mh / 2.0, p.colors.m("surface_container_high", (40, 40, 44), 0.9)); }
             hover_pill(p, pm, d, m, cx, mid, w, mh, s);
@@ -763,6 +1091,7 @@ pub fn paint_with(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, sp
     let mh = (spec.height as f32 - 10.0) * s;
     let mid = hf / 2.0;
     HOVER.with(|h| h.borrow_mut().begin());
+    flip_begin(d, spec);
     // (Bar background: solid is the theme's colour as it is, see-through follows the menus)
     let frame = p.colors.frame();
     let look_solid = spec.word("look", if spec.style == "frame" { "solid" } else { "glass" }) == "solid";
@@ -855,9 +1184,11 @@ pub fn paint_with(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, sp
         let mw = module(p, None, m, 0.0, mid, s, mh, spec, d, tray, levels, &mut Vec::new());
         if mw <= 0.0 { continue; }
         let x = (bx + bw * *at as f32 - mw / 2.0).clamp(bx + pad, (bx + bw - pad - mw).max(bx + pad)).round();
+        let x = x + (flip_dx(d, m, x / s) * s).round();
         hover_pill(p, &mut pm, d, m, x, mid, mw, mh, s);
         module(p, Some(&mut pm), m, x, mid, s, mh, spec, d, tray, levels, &mut hits);
     }
+    flip_end();
     hits
 }
 
@@ -868,18 +1199,30 @@ pub fn mini_width(p: &mut Painter, spec: &Spec, mods: &[String], d: &Data, tray:
     if w <= 0.0 { 0 } else { (w + 2.0 * 10.0).ceil() as u32 }
 }
 
-/// a mini bar down a side of the screen: its modules one under the other. Its size for them
-/// (logical; nothing wide: nothing to show)
-pub fn mini_size_v(p: &mut Painter, spec: &Spec, mods: &[String], d: &Data, tray: &[Option<&Pixmap>]) -> (u32, u32) {
-    let mh = spec.height as f32 - 10.0;
-    let ws: Vec<f32> = mods.iter().map(|m| module(p, None, m, 0.0, 0.0, 1.0, mh, spec, d, tray, &[], &mut Vec::new())).filter(|w| *w > 0.0).collect();
-    if ws.is_empty() { return (0, 0); }
-    let w = (ws.iter().cloned().fold(0.0, f32::max) + 2.0 * V_PAD).ceil().max(spec.height as f32);
-    let h = ws.len() as f32 * mh + (ws.len() - 1) as f32 * V_GAP + 2.0 * V_PAD;
-    (w as u32, h.ceil() as u32)
+/// a mini bar down a side of the screen: its modules one under the other, each as it stands on
+/// a bar down a side (the clock's hour over its minutes, a number under its icon, a list down the
+/// pill); one that has no such form (a window's title, the visualiser) as it is along a bar, the
+/// pill as wide as it needs. Each one's size (across, down) and whether it's the upright form
+fn mini_parts_v(p: &mut Painter, spec: &Spec, mods: &[String], d: &Data, tray: &[Option<&Pixmap>], s: f32) -> Vec<(String, f32, f32, bool)> {
+    let mh = (spec.height as f32 - 10.0) * s;
+    mods.iter().filter_map(|m| {
+        let h = module_v(p, None, m, 0.0, 0.0, s, spec.height as f32 * s, spec, d, tray, &[], &mut Vec::new());
+        if h > 0.0 { return Some((m.clone(), mh, h, true)); }
+        let w = module(p, None, m, 0.0, 0.0, s, mh, spec, d, tray, &[], &mut Vec::new());
+        (w > 0.0).then(|| (m.clone(), w, mh, false))
+    }).collect()
 }
 const V_PAD: f32 = 8.0;
-const V_GAP: f32 = 4.0;
+const V_GAP: f32 = 6.0;
+
+/// its size for what's on it (logical; nothing on it: nothing to show)
+pub fn mini_size_v(p: &mut Painter, spec: &Spec, mods: &[String], d: &Data, tray: &[Option<&Pixmap>]) -> (u32, u32) {
+    let parts = mini_parts_v(p, spec, mods, d, tray, 1.0);
+    if parts.is_empty() { return (0, 0); }
+    let w = (parts.iter().map(|s| s.1).fold(0.0, f32::max) + 2.0 * V_PAD).ceil().max(spec.height as f32);
+    let h = parts.iter().map(|s| s.2).sum::<f32>() + (parts.len() - 1) as f32 * V_GAP + 2.0 * V_PAD;
+    (w as u32, h.ceil() as u32)
+}
 
 /// its picture: the pill, each module in the middle of its own row. What can be clicked on it:
 /// from, to across; from, to down
@@ -890,17 +1233,30 @@ pub fn paint_mini_v(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, 
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return out };
     crate::desk::pill(p, &mut pm, 0.0, 0.0, w as f32, h as f32, s);
     let mh = (spec.height as f32 - 10.0) * s;
+    let (wf, cx) = (w as f32, w as f32 / 2.0);
     let mut y = V_PAD * s;
-    for m in mods {
-        let mw = module(p, None, m, 0.0, 0.0, s, mh, spec, d, tray, levels, &mut Vec::new());
-        if mw <= 0.0 { continue; }
-        let (x, mid) = (((w as f32 - mw) / 2.0).max(0.0), y + mh / 2.0);
-        if spec.pills { Painter::pill(&mut pm, x, y, mw, mh, mh / 2.0, p.colors.m("surface_container_high", (40, 40, 44), 0.9)); }
-        hover_pill(p, &mut pm, d, m, x, mid, mw, mh, s);
+    for (m, pw, ph, upright) in mini_parts_v(p, spec, mods, d, tray, s) {
+        // (its own pill, the light under the pointer (which goes down the mini bar): behind it)
+        let bw = if upright { wf - 8.0 * s } else { pw };
+        let r = (bw.min(ph) / 2.0).min(12.0 * s);
+        if spec.pills { Painter::pill(&mut pm, cx - bw / 2.0, y, bw, ph, r, p.colors.m("surface_container_high", (40, 40, 44), 0.9)); }
+        if d.bar_id != usize::MAX && !matches!(m.as_str(), "workspaces" | "tray" | "taskbar") {
+            let inside = d.hover.is_some_and(|a| a * s >= y && a * s <= y + ph);
+            let k = HOVER.with(|hv| hv.borrow_mut().to(crate::draw::mid("barmod", d.bar_id * 100_000 + 50_000 + y as usize), inside as u8 as f32, 220.0, crate::draw::OUT_CUBIC));
+            if k > 0.003 { Painter::pill(&mut pm, cx - bw / 2.0, y, bw, ph, r.min(10.0 * s), alpha(p.colors.m("surface_container_high", (26, 26, 26), 1.0), k)); }
+        }
         let mut hits = Vec::new();
-        module(p, Some(&mut pm), m, x, mid, s, mh, spec, d, tray, levels, &mut hits);
-        out.extend(hits.into_iter().map(|(a, z, hit)| (a, z, y / s, (y + mh) / s, hit)));
-        y += mh + V_GAP * s;
+        if upright {
+            module_v(p, Some(&mut pm), &m, y, cx, s, spec.height as f32 * s, spec, d, tray, levels, &mut hits);
+            out.extend(hits.into_iter().map(|(a, z, hit)| (0.0, wf / s, a, z, hit)));
+        } else {
+            let x = ((wf - pw) / 2.0).max(0.0);
+            // (drawn as along a bar: its own light there goes by the pointer's place along, not down)
+            let flat = Data { hover: None, bar_id: usize::MAX, ..d.clone() };
+            module(p, Some(&mut pm), &m, x, y + mh / 2.0, s, mh, spec, &flat, tray, levels, &mut hits);
+            out.extend(hits.into_iter().map(|(a, z, hit)| (a, z, y / s, (y + ph) / s, hit)));
+        }
+        y += ph + V_GAP * s;
     }
     out
 }
@@ -915,4 +1271,288 @@ pub fn paint_mini(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, sp
     let mh = (spec.height as f32 - 10.0) * s;
     zone(p, Some(&mut pm), mods, 10.0 * s, h as f32 / 2.0, s, mh, spec, d, tray, levels, &mut hits);
     hits
+}
+
+// ── down a side of the screen (the taskbar on the left or the right) ──
+
+/// a module on a bar down a side, from `y` down, its middle across at `cx`: drawn when `pm` is
+/// given; how tall it is (0: nothing to show). `hits` gets its range along the bar (down it).
+/// The ones that are lists (the apps, the tray, the workspaces) go one under the other, the wide
+/// ones are stacked (the clock's hour over its minutes, a stat's number under its icon), a title
+/// has no room; any other is as it is along a bar, made smaller if it's wider than the bar
+#[allow(clippy::too_many_arguments)]
+fn module_v(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, y: f32, cx: f32, s: f32, across: f32, spec: &Spec, d: &Data, tray: &[Option<&Pixmap>], levels: &[f32], hits: &mut Vec<(f32, f32, Hit)>) -> f32 {
+    let (text, dim, accent) = (p.colors.text, p.colors.dim, p.colors.accent);
+    let small = 11.0 * s;
+    let centred = |p: &mut Painter, pm: Option<&mut PixmapMut>, t: &str, mid: f32, px: f32, col: Color, k: u8| {
+        let w = p.width_k(t, px, k);
+        if let Some(pm) = pm { p.text_k(pm, t, cx - w / 2.0, mid, px, col, k); }
+    };
+    match name {
+        "title" | "visualizer" => 0.0,
+        "taskbar" => apps(p, pm, spec, d, y, cx, s, true, hits),
+        "start" => {
+            let h = (cell_of(spec) + 4.0) * s;
+            if let Some(pm) = pm { start_mark(p, pm, d, cx, y + h / 2.0, s); }
+            hits.push((y / s, (y + h) / s, Hit::Start));
+            h
+        }
+        "tray" => {
+            let (size, gap) = (spec.num("tray.size", 16.0).clamp(10.0, 40.0).min(spec.height as f32 - 12.0), spec.num("tray.gap", 2.0));
+            let cell = (size + 12.0) * s;
+            let mut cy = y;
+            for (i, t) in tray.iter().enumerate() {
+                if let (Some(pm), Some(ic)) = (pm.as_deref_mut(), t) {
+                    let k = size * s / ic.width() as f32;
+                    pm.draw_pixmap(0, 0, ic.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, tiny_skia::Transform::from_row(k, 0.0, 0.0, k, cx - size * s / 2.0, cy + 6.0 * s), None);
+                }
+                hits.push((cy / s, (cy + cell) / s, Hit::Tray(i)));
+                cy += cell + if i + 1 < tray.len() { gap * s } else { 0.0 };
+            }
+            cy - y
+        }
+        "workspaces" => {
+            // (each mark turned to lie down the bar: a long pill is long down it; a numbered one as it is)
+            let st = spec.ws_style();
+            let hide = spec.on("ws.hideEmpty", false);
+            let list: Vec<&crate::niri::Workspace> = d.ws.iter().filter(|w| !hide || w.active || w.has_windows).collect();
+            let numbered = matches!(st.as_str(), "numbers" | "numberPills" | "bubbles");
+            let gap = { let g = spec.num("ws.gap", -1.0); if g >= 0.0 { g } else if numbered { 3.0 } else { 5.0 } } * s;
+            let high = p.colors.m("surface_container_high", (26, 26, 26), 1.0);
+            let on_accent = p.colors.m("on_primary", (0, 0, 0), 1.0);
+            let anim = spec.word("ws.anim", "worm");
+            let marks = ws_marks(&st, &list, d, &anim);
+            let cols = (accent, dim, text, high, on_accent);
+            let mut cy = y + 7.0 * s;
+            for m in &marks {
+                // (a numbered one as it is, the others turned: long down the bar)
+                let (lw, lh) = if numbered { ((m.along * s).min(across - 8.0 * s), m.across * s) } else { (m.across * s, m.along * s) };
+                let cell = if numbered { lh * m.there } else { lh };
+                let over = !m.gone && d.hover.is_some_and(|hy| hy * s >= cy - gap / 2.0 && hy * s <= cy + cell + gap / 2.0);
+                let sc = ws_scale(d, &anim, m, over);
+                if let Some(pm) = pm.as_deref_mut() { ws_draw(p, pm, &st, m, m.active, cx, cy + cell / 2.0, lw, lh, sc, s, cols, small); }
+                if !m.gone { hits.push(((cy - gap / 2.0) / s, (cy + cell + gap / 2.0) / s, Hit::Workspace(m.id))); }
+                cy += cell + gap * m.there;
+            }
+            if !marks.is_empty() { cy -= gap; }
+            if marks.is_empty() { 0.0 } else { cy + 7.0 * s - y }
+        }
+        "clock" => {
+            // (the hour over the minutes, the day and the month small under them when the date's on)
+            let o = crate::barclock::Opts::load(&spec.opts);
+            let hour = if o.h12 { match d.hms.0 % 12 { 0 => 12, h => h } } else { d.hms.0 };
+            let px = (across * 0.36).clamp(12.0 * s, 18.0 * s);
+            let mut cy = y + 5.0 * s;
+            centred(p, pm.as_deref_mut(), &format!("{hour:02}"), cy + px * 0.55, px, text, 5);
+            cy += px * 1.05;
+            centred(p, pm.as_deref_mut(), &format!("{:02}", d.hms.1), cy + px * 0.55, px, accent, 5);
+            cy += px * 1.1;
+            if o.date {
+                let tiny = 9.0 * s;
+                for part in d.date.1.split(' ') { cy += 1.0 * s; centred(p, pm.as_deref_mut(), part, cy + tiny * 0.6, tiny, dim, 0); cy += tiny * 1.15; }
+            }
+            cy += 5.0 * s;
+            hits.push((y / s, cy / s, Hit::Clock));
+            cy - y
+        }
+        "stats" => {
+            let all = [("cpu", "memory", format!("{}%", d.cpu)), ("mem", "data_usage", format!("{}%", d.mem)), ("temp", "thermostat", format!("{}°", d.temp.round())), ("gpu", "videogame_asset", format!("{}%", d.gpu)),
+                ("vram", "developer_board", format!("{}%", d.vram)), ("gtemp", "device_thermostat", format!("{}°", d.gtemp.round()))];
+            let items: Vec<_> = all.iter().filter(|a| spec.stats.iter().any(|w| w == a.0)).collect();
+            if items.is_empty() { return 0.0; }
+            let icons = spec.on("stats.icons", true);
+            let tpx = 10.0 * s;
+            let mut cy = y + 5.0 * s;
+            for (k, (_, ic, t)) in items.iter().enumerate() {
+                if icons { centred(p, pm.as_deref_mut(), &icon(ic).to_string(), cy + 7.5 * s, 15.0 * s, dim, 1); cy += 16.0 * s; }
+                centred(p, pm.as_deref_mut(), t, cy + tpx * 0.6, tpx, text, 0);
+                cy += tpx * 1.2 + if k + 1 < items.len() { 6.0 * s } else { 0.0 };
+            }
+            cy += 5.0 * s;
+            hits.push((y / s, cy / s, Hit::Stats));
+            cy - y
+        }
+        "weather" => {
+            let Some(wt) = &d.weather else { return 0.0 };
+            let mut cy = y + 5.0 * s;
+            if spec.on("weather.icon", true) { centred(p, pm.as_deref_mut(), &icon(crate::desk::weather_icon(wt.code, wt.day)).to_string(), cy + 8.0 * s, 16.0 * s, accent, 1); cy += 18.0 * s; }
+            let t = format!("{}°", (if spec.on("weather.feels", false) { wt.feels } else { wt.temp }).round());
+            centred(p, pm.as_deref_mut(), &t, cy + small * 0.6, small, text, 0);
+            cy += small * 1.2 + 5.0 * s;
+            hits.push((y / s, cy / s, Hit::Clock));
+            cy - y
+        }
+        "media" => {
+            if d.media.is_empty() { return 0.0; }
+            let h = 30.0 * s;
+            centred(p, pm, &icon("music_note").to_string(), y + h / 2.0, 18.0 * s, accent, 1);
+            hits.push((y / s, (y + h) / s, Hit::Media));
+            h
+        }
+        _ => {
+            // (as along a bar, in a row of its own; smaller where it's wider than the bar)
+            let mh = 30.0f32.min(spec.height as f32 - 10.0);
+            let mw = module(p, None, name, 0.0, 0.0, 1.0, mh, spec, d, tray, &[], &mut Vec::new());
+            if mw <= 0.0 { return 0.0; }
+            let k = ((across / s - 6.0) / mw).min(1.0);
+            let (sk, h) = (s * k, mh * s * k.max(0.75));
+            let mut own = Vec::new();
+            module(p, pm, name, cx - mw * sk / 2.0, y + h / 2.0, sk, mh * sk, spec, d, tray, levels, &mut own);
+            if let Some(hit) = own.first().map(|t| t.2) { hits.push((y / s, (y + h) / s, hit)); }
+            h
+        }
+    }
+}
+
+/// a zone's modules one under the other from `y`; how tall they are (drawn when `pm` is given)
+#[allow(clippy::too_many_arguments)]
+fn zone_v(p: &mut Painter, mut pm: Option<&mut PixmapMut>, mods: &[String], y: f32, cx: f32, s: f32, across: f32, spec: &Spec, d: &Data, tray: &[Option<&Pixmap>], levels: &[f32], hits: &mut Vec<(f32, f32, Hit)>) -> f32 {
+    let mut cy = y;
+    let mut first = true;
+    for m in mods {
+        let h = module_v(p, None, m, cy, cx, s, across, spec, d, tray, levels, &mut Vec::new());
+        if h <= 0.0 { continue; }
+        if !first { cy += spec.gap.max(2.0) * s; }
+        first = false;
+        if let Some(pm) = pm.as_deref_mut() {
+            let w = across - 8.0 * s;
+            if spec.pills { Painter::pill(pm, cx - w / 2.0, cy, w, h, (w.min(h) / 2.0).min(12.0 * s), p.colors.m("surface_container_high", (40, 40, 44), 0.9)); }
+            // (lit under the pointer, as along a bar)
+            if d.bar_id != usize::MAX && !matches!(m.as_str(), "workspaces" | "tray" | "taskbar") {
+                let inside = d.hover.is_some_and(|a| a * s >= cy && a * s <= cy + h);
+                let k = HOVER.with(|hv| hv.borrow_mut().to(crate::draw::mid("barmod", d.bar_id * 100_000 + 50_000 + cy as usize), inside as u8 as f32, 220.0, crate::draw::OUT_CUBIC));
+                if k > 0.003 { Painter::pill(pm, cx - w / 2.0, cy, w, h, 10.0 * s, alpha(p.colors.m("surface_container_high", (26, 26, 26), 1.0), k)); }
+            }
+            module_v(p, Some(pm), m, cy, cx, s, across, spec, d, tray, levels, hits);
+        }
+        cy += h;
+    }
+    cy - y
+}
+
+const SIDE_PAD: f32 = 10.0;
+
+/// the groups of a bar down a side, top to bottom: the start (the two left zones), the one before
+/// the middle, the middle, the one after it, the end (the two right zones and the free ones)
+fn side_groups(spec: &Spec) -> [Vec<String>; 5] {
+    let z = &spec.zones;
+    [z[0].iter().chain(z[1].iter()).cloned().collect(), z[2].clone(), z[3].clone(), z[4].clone(),
+        spec.free.iter().map(|f| &f.0).chain(z[5].iter()).chain(z[6].iter()).cloned().collect()]
+}
+
+/// how long a bar down a side is on a screen this tall (logical): as its length says, never
+/// shorter than what's on it, never longer than the screen less a little
+pub fn side_len(p: &mut Painter, spec: &Spec, d: &Data, tray: &[Option<&Pixmap>], screen_h: f64) -> u32 {
+    let across = spec.height as f32;
+    let hs: Vec<f32> = side_groups(spec).iter().map(|g| zone_v(p, None, g, 0.0, 0.0, 1.0, across, spec, d, tray, &[], &mut Vec::new())).collect();
+    let used = hs.iter().filter(|h| **h > 0.0).count();
+    let content = (2.0 * SIDE_PAD + hs.iter().sum::<f32>() + used.saturating_sub(1) as f32 * spec.section_gap) as f64;
+    let room = (screen_h - 2.0 * spec.side_gap() as f64).max(100.0);
+    let want = match spec.len_mode.as_str() { "px" => spec.len_px, "percent" => room * spec.len, _ => content };
+    want.max(content).min(room).round() as u32
+}
+
+/// a bar down a side: a rounded panel off the edge, its groups top to bottom (the start at the
+/// top, the end at the bottom, the middle in the middle; one that fits its modules, one after
+/// another). What can be clicked on it, along it (down)
+#[allow(clippy::too_many_arguments)]
+pub fn paint_side(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &Spec, d: &Data, tray: &[Option<&Pixmap>], levels: &[f32]) -> Vec<(f32, f32, Hit)> {
+    canvas.fill(0);
+    let mut hits = Vec::new();
+    let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return hits };
+    let (wf, hf) = (w as f32, h as f32);
+    HOVER.with(|h| h.borrow_mut().begin());
+    let (fill, _, _, _) = bg_look(p, spec, s);
+    let (ow, oc) = crate::draw::outline(p.colors.text, p.colors.accent);
+    let edge = if ow > 0.0 { alpha(oc, spec.opacity.max(0.4)) } else { Color::TRANSPARENT };
+    let r = bar_round(wf / s) * s;
+    if edge.alpha() <= 0.003 { rbox(&mut pm, 0.0, 0.0, wf, hf, r, fill); } else {
+        rbox(&mut pm, 0.0, 0.0, wf, hf, r, edge);
+        crate::notify::clear_inside(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, (r - s).max(0.0));
+        rbox(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, (r - s).max(0.0), fill);
+    }
+    crate::draw::capped(r.max(0.0), || crate::finish::panel(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, wf.min(hf) / 2.0, s, p.colors.accent));
+    let groups = side_groups(spec);
+    let cx = wf / 2.0;
+    // (more on it than the screen is tall: everything a little smaller, so nothing is cut off)
+    let full = s;
+    let s = {
+        let hs: Vec<f32> = groups.iter().map(|g| zone_v(p, None, g, 0.0, cx, s, wf, spec, d, tray, levels, &mut Vec::new())).collect();
+        let need = 2.0 * SIDE_PAD * s + hs.iter().sum::<f32>() + hs.iter().filter(|h| **h > 0.0).count().saturating_sub(1) as f32 * spec.section_gap * s;
+        if need > hf { s * (hf / need).max(0.4) } else { s }
+    };
+    let hs: Vec<f32> = groups.iter().map(|g| zone_v(p, None, g, 0.0, cx, s, wf, spec, d, tray, levels, &mut Vec::new())).collect();
+    let pad = SIDE_PAD * s;
+    let top = pad;
+    let mid = ((hf - hs[2]) / 2.0).round();
+    let end = hf - pad - hs[4];
+    let before = (((top + hs[0]) + (if hs[2] > 0.0 { mid } else { end })) / 2.0 - hs[1] / 2.0).round();
+    let after = (((if hs[2] > 0.0 { mid + hs[2] } else { top + hs[0] }) + end) / 2.0 - hs[3] / 2.0).round();
+    let mut at = [top, before, mid, after, end];
+    if spec.len_mode == "fit" {
+        let used: Vec<usize> = (0..5).filter(|k| hs[*k] > 0.0).collect();
+        let total: f32 = used.iter().map(|k| hs[*k]).sum::<f32>() + used.len().saturating_sub(1) as f32 * spec.section_gap * s;
+        let mut y = ((hf - total) / 2.0).round();
+        for k in used { at[k] = y; y += hs[k] + spec.section_gap * s; }
+    }
+    for k in 0..5 {
+        if hs[k] <= 0.0 { continue; }
+        zone_v(p, Some(&mut pm), &groups[k], at[k], cx, s, wf, spec, d, tray, levels, &mut hits);
+    }
+    // (what's on it is found in the screen's own measure)
+    let k = s / full;
+    if k < 0.999 { for h in &mut hits { h.0 *= k; h.1 *= k; } }
+    hits
+}
+
+#[cfg(test)]
+mod desk_tests {
+    use super::Spec;
+    use serde_json::json;
+
+    #[test]
+    fn taskbar_edge_follows_the_setting() {
+        assert_eq!(Spec::desk_edge(&json!({ "desktop": { "edge": "left" } })), "left");
+        assert_eq!(Spec::desk_edge(&json!({ "desktop": { "edge": "bar" }, "bar": { "position": "bottom" } })), "bottom");
+        assert_eq!(Spec::desk_edge(&json!({ "desktop": { "edge": "bar" } })), "top");
+        // (where the dock is: its edge while it's on, the bottom without one)
+        assert_eq!(Spec::desk_edge(&json!({ "dock": { "position": "right" } })), "right");
+        assert_eq!(Spec::desk_edge(&json!({ "dock": { "position": "right", "enabled": false } })), "bottom");
+        assert_eq!(Spec::desk_edge(&json!({})), "bottom");
+    }
+
+    #[test]
+    fn taskbar_is_the_bar_with_start_and_apps() {
+        let bar = json!({ "modules": { "left": ["clock"], "center": ["media"], "right": ["tray", "power"] }, "position": "top", "height": 36 });
+        // (off: the bar as it is)
+        let off = Spec::of(&json!({ "bar": bar }));
+        assert!(!off.desk && off.side == 0 && !off.bottom && off.height == 36);
+        assert_eq!(off.zones[3], vec!["media"]);
+        // (on: at the taskbar's edge and size, the start button and the apps in its middle, the
+        // bar's own middle at the start of its right end)
+        let on = Spec::of(&json!({ "bar": bar, "desktop": { "enabled": true, "edge": "bottom" } }));
+        assert!(on.desk && on.bottom && on.side == 0 && on.height == 48);
+        assert_eq!(on.zones[1], vec!["clock"]);
+        assert_eq!(on.zones[3], vec!["start", "taskbar"]);
+        assert_eq!(on.zones[5], vec!["media", "tray", "power"]);
+        // (the apps at the start)
+        let first = Spec::of(&json!({ "bar": bar, "desktop": { "enabled": true, "appsAt": "start", "edge": "right" } }));
+        assert_eq!(first.side, 2);
+        assert_eq!(first.zones[1], vec!["start", "taskbar"]);
+        assert_eq!(first.zones[5], vec!["clock", "media", "tray", "power"]);
+        // (put in the bar by hand: they stay there, the missing one beside the other)
+        let own = json!({ "modules": { "left": ["taskbar", "clock"], "center": [], "right": ["power"] } });
+        let kept = Spec::of(&json!({ "bar": own, "desktop": { "enabled": true } }));
+        assert_eq!(kept.zones[1], vec!["start", "taskbar", "clock"]);
+        assert!(kept.zones[3].is_empty());
+    }
+
+    #[test]
+    fn carried_app_makes_room() {
+        // (the first of four carried a slot and a half along: it lands second, the second steps back)
+        assert_eq!(super::drop_index(Some((0, 60.0)), 4, 42.0), Some(1));
+        assert_eq!(super::shift_for(Some((0, 60.0)), 4, 1, 42.0), -42.0);
+        assert_eq!(super::shift_for(Some((0, 60.0)), 4, 2, 42.0), 0.0);
+        assert_eq!(super::shift_for(Some((3, -100.0)), 4, 1, 42.0), 42.0);
+    }
 }

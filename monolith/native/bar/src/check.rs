@@ -18,10 +18,6 @@ fn face_ok(kind: &str, face: &str, lock: bool) -> bool {
 /// what this shell doesn't do as your settings ask, in words (empty: all of it)
 pub fn issues(v: &Value) -> Vec<String> {
     let mut out = Vec::new();
-    if v["desktop"]["enabled"].as_bool() == Some(true) {
-        if v["desktop"]["edge"].as_str().is_some_and(|e| e != "dock" && e != "bottom") { out.push(format!("the taskbar at the {} edge (only at the bottom so far)", v["desktop"]["edge"].as_str().unwrap_or(""))); }
-        if v["desktop"]["appsAt"].as_str() == Some("start") { out.push("the taskbar's apps at its start (only in the middle so far)".into()); }
-    }
     // (every style draws here: theme.style isn't checked)
     // the mini bars: the workspaces top left, the weather and clock top right, media at the top
     let want: [(&str, &[&str]); 3] = [("top-left", &["workspaces"]), ("top-right", &["weather", "clock"]), ("top", &["media", "visualizer"])];

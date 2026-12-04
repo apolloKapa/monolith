@@ -39,7 +39,7 @@ fn settings() -> serde_json::Value {
 }
 
 /// Desktop mode is on (the start menu takes the app search's place)
-pub fn wanted() -> bool { settings()["desktop"]["enabled"].as_bool() == Some(true) }
+pub fn wanted() -> bool { crate::prefs::desk_on(&settings()) }
 
 impl Start {
     pub fn new(apps: &[Entry]) -> Start {

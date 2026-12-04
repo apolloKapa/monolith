@@ -83,6 +83,15 @@ fn windows() -> Vec<Entry> {
     out
 }
 
+/// one of Monolith's own commands (what follows `monolith`), in words
+fn monolith_says(args: &[&str]) -> String {
+    let rest: Vec<&str> = args.iter().copied().filter(|w| *w != "msg" && *w != "toggle").collect();
+    if rest == ["sidebar"] { return "Side panel: notifications, calendar, weather, music".into(); }
+    let t = format!("{} (Monolith)", rest.join(" "));
+    let mut c = t.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+
 /// what a keybind does, in words: its own title, else its action made readable
 fn says(action: &str) -> String {
     let words: Vec<String> = action.split('"').enumerate().filter(|(i, _)| i % 2 == 1).map(|(_, w)| w.to_string()).collect();
@@ -91,8 +100,8 @@ fn says(action: &str) -> String {
     if first == "spawn" || first == "spawn-sh" {
         // (Monolith's own: "Open <menu>"; another program: "Run <it>")
         if words.first().is_some_and(|w| w.ends_with("/monolith") || w == "monolith") {
-            let rest: Vec<&str> = words.iter().skip(1).map(String::as_str).filter(|w| *w != "msg" && *w != "toggle").collect();
-            return cap(&format!("{} (Monolith)", rest.join(" ")));
+            let rest: Vec<&str> = words.iter().skip(1).map(String::as_str).collect();
+            return monolith_says(&rest);
         }
         return format!("Run {}", words.first().map(|w| w.rsplit('/').next().unwrap_or(w).to_string()).unwrap_or_default());
     }
@@ -111,7 +120,10 @@ fn keys() -> Vec<Entry> {
                     let mut k = Vec::new();
                     for (bit, name) in [(64, "Super"), (4, "Ctrl"), (8, "Alt"), (1, "Shift")] { if m & bit != 0 { k.push(name.to_string()); } }
                     k.push(b["key"].as_str().unwrap_or("").to_string());
+                    let arg = b["arg"].as_str().unwrap_or("");
+                    let mono = arg.split_whitespace().next().is_some_and(|w| w == "monolith" || w.ends_with("/monolith"));
                     let desc = b["description"].as_str().filter(|d| !d.is_empty()).map(String::from)
+                        .or_else(|| mono.then(|| monolith_says(&arg.split_whitespace().skip(1).collect::<Vec<_>>())))
                         .unwrap_or_else(|| format!("{} {}", b["dispatcher"].as_str().unwrap_or(""), b["arg"].as_str().unwrap_or("")).trim().to_string());
                     out.push(mk(k.join("+"), desc));
                 }
@@ -154,6 +166,9 @@ pub fn apps() -> Vec<Entry> {
     out.sort_by_key(|e| e.name.to_lowercase());
     out
 }
+
+/// a desktop file's entry (an app's: its name, icon and command), for the desktop's shortcuts too
+pub(crate) fn parse_entry(text: &str) -> Option<Entry> { parse(text) }
 
 fn parse(text: &str) -> Option<Entry> {
     let mut in_entry = false;
@@ -305,7 +320,20 @@ pub fn terminal_argv() -> Vec<String> {
     let mut v = exec_argv(&t);
     // ("kitty" alone: it needs -e before the program)
     if v.len() == 1 && v[0] == "kitty" { v.push("-e".into()); }
+    // (that terminal isn't installed, kitty when none was chosen: the first one that is. A button
+    // that opens a terminal did nothing at all without it)
+    if v.first().is_none_or(|c| !on_path(c)) {
+        const KNOWN: &[&[&str]] = &[&["kitty", "-e"], &["foot"], &["alacritty", "-e"], &["ghostty", "-e"], &["wezterm", "start", "--"], &["konsole", "-e"],
+            &["gnome-terminal", "--"], &["ptyxis", "--"], &["kgx", "-e"], &["xfce4-terminal", "-x"], &["xterm", "-e"]];
+        if let Some(k) = KNOWN.iter().find(|k| on_path(k[0])) { v = k.iter().map(|x| x.to_string()).collect(); }
+    }
     v
+}
+
+/// a program by that name can be run: a path to a file, or a name found on PATH
+pub fn on_path(cmd: &str) -> bool {
+    if cmd.contains('/') { return std::path::Path::new(cmd).is_file(); }
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(cmd).is_file()))
 }
 
 /// an app started on its own (not a child of the bar)
@@ -479,6 +507,8 @@ pub fn actions(file: &std::path::Path) -> Vec<(String, String)> {
 }
 
 /// a command of a desktop file run (an app's action)
+/// an app run from its desktop file's command (in a terminal when it asks for one)
+pub fn run_entry(exec: &str, terminal: bool) { crate::sounds::play("launch"); run(exec, terminal); }
 pub fn run_exec(exec: &str) { crate::sounds::play("launch"); run(exec, false); }
 
 pub fn start(id: &str) -> bool {

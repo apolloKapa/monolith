@@ -8,6 +8,7 @@
 //! surface is clear meanwhile, the switch is made once the box has landed, and this surface goes
 //! when the taskbar has drawn itself under it.
 
+use crate::ExactBuffer as _;
 use std::time::{Duration, Instant};
 
 use smithay_client_toolkit::shell::wlr_layer::LayerSurface;
@@ -73,7 +74,7 @@ impl Part {
         let (w, h) = (self.bbox[2] * s, self.bbox[3] * s);
         if self.pool.is_none() { self.pool = SlotPool::new((w * h * 4) as usize * 2, shm).ok(); }
         let Some(pool) = &mut self.pool else { return false };
-        let Ok((buffer, canvas)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return false };
+        let Ok((buffer, canvas)) = pool.buffer_exact(w, h, w * 4, wl_shm::Format::Argb8888) else { return false };
         canvas.fill(0);
         let (bx, k) = shape(self.from, self.to, t);
         let sf = s as f32;

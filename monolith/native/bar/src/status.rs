@@ -3,7 +3,7 @@
 //! the shell asks it), every few minutes (weather.interval).
 
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use calloop::channel::Sender;
 
@@ -48,19 +48,62 @@ fn weather() -> Option<crate::desk::Weather> {
         feels: v["current"]["apparent_temperature"].as_f64().unwrap_or(0.0) as f32, city: loc["city"].as_str().unwrap_or("").to_string(), hours, rain, days })
 }
 
+/// how long until the weather is asked for again: `every` after an answer; after none, soon (5 s,
+/// then twice as long each time, a minute at most, never longer than `every`). At start-up the
+/// network often isn't there yet: the first try failed and the next came `every` later, so the
+/// weather was missing for minutes after a boot
+fn weather_wait(failed: u32, every: Duration) -> Duration {
+    if failed == 0 { return every; }
+    Duration::from_secs((5u64 << (failed - 1).min(4)).min(60)).min(every)
+}
+
 pub fn watch(tx: Sender<Status>) {
+    // (the weather on a thread of its own: its answer can take 15 s when the network is slow or
+    // not there yet, and the network and the volume waited behind it: after a boot they came late)
+    let (wtx, wrx) = std::sync::mpsc::channel::<crate::desk::Weather>();
     std::thread::spawn(move || {
-        let mut st = Status::default();
-        let mut last_weather: Option<Instant> = None;
+        let mut failed = 0u32;
         loop {
-            let mut now = Status { net: net(), volume: volume(), weather: st.weather.clone() };
             let every = Duration::from_secs(60 * settings("next.json")["weather"]["interval"].as_u64().unwrap_or(5).clamp(1, 60));
-            if last_weather.is_none_or(|t| t.elapsed() >= every) {
-                if let Some(w) = weather() { now.weather = Some(w); }
-                last_weather = Some(Instant::now());
+            match weather() {
+                Some(w) => { failed = 0; if wtx.send(w).is_err() { return; } }
+                None => failed += 1,
             }
-            if now != st { st = now; if tx.send(st.clone()).is_err() { return; } }
-            std::thread::sleep(Duration::from_secs(3));
+            std::thread::sleep(weather_wait(failed, every));
         }
     });
+    std::thread::spawn(move || {
+        let mut st = Status::default();
+        let mut first = true;
+        loop {
+            let mut now = Status { net: net(), volume: volume(), weather: st.weather.clone() };
+            // (the weather that came meanwhile: the newest)
+            while let Ok(w) = wrx.try_recv() { now.weather = Some(w); }
+            if now != st || first { first = false; st = now; if tx.send(st.clone()).is_err() { return; } }
+            // (3 s, or as soon as the weather comes)
+            if let Ok(w) = wrx.recv_timeout(Duration::from_secs(3)) {
+                st.weather = Some(w);
+                if tx.send(st.clone()).is_err() { return; }
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// no weather yet (no network at start-up): asked again in seconds, not a whole interval later
+    #[test]
+    fn weather_is_asked_again_soon_after_a_miss() {
+        let every = Duration::from_secs(300);
+        assert_eq!(weather_wait(0, every), every);
+        assert_eq!(weather_wait(1, every), Duration::from_secs(5));
+        assert_eq!(weather_wait(2, every), Duration::from_secs(10));
+        assert_eq!(weather_wait(4, every), Duration::from_secs(40));
+        assert_eq!(weather_wait(5, every), Duration::from_secs(60));
+        assert_eq!(weather_wait(40, every), Duration::from_secs(60));
+        // (never longer than the interval itself)
+        assert_eq!(weather_wait(9, Duration::from_secs(30)), Duration::from_secs(30));
+    }
 }

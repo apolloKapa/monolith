@@ -9,13 +9,14 @@
 use std::cell::RefCell;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Kind { Fjord, Paper, Terminal, Liquid, Industrial, Luxe, Concrete, Cyber, Doodle }
+pub enum Kind { Fjord, Paper, Terminal, Liquid, Industrial, Luxe, Concrete, Cyber, Doodle, Fluid, Christmas }
 
 /// the style's effect, when it has one drawn here and animations are on
 pub fn kind() -> Option<Kind> {
     if !crate::draw::animations_on() { return None; }
     match crate::draw::look().fx { "fjord" => Some(Kind::Fjord), "paper" => Some(Kind::Paper), "terminal" => Some(Kind::Terminal), "liquid" => Some(Kind::Liquid),
-        "industrial" => Some(Kind::Industrial), "luxe" => Some(Kind::Luxe), "concrete" => Some(Kind::Concrete), "cyber" => Some(Kind::Cyber), "doodle" => Some(Kind::Doodle), _ => None }
+        "industrial" => Some(Kind::Industrial), "luxe" => Some(Kind::Luxe), "concrete" => Some(Kind::Concrete), "cyber" => Some(Kind::Cyber), "doodle" => Some(Kind::Doodle),
+        "fluid" => Some(Kind::Fluid), "christmas" => Some(Kind::Christmas), _ => None }
 }
 
 /// when the blur behind a menu comes on as it arrives (how far along), and until when it stays as
@@ -23,7 +24,8 @@ pub fn kind() -> Option<Kind> {
 /// frame have it from the start, the ones that bring it in a piece at a time wait
 pub fn blur_moments(k: Kind) -> (f32, f32) {
     match k { Kind::Cyber => (0.7, 0.75), Kind::Fjord => (0.16, 0.25), Kind::Industrial => (0.1, 0.3), Kind::Doodle => (0.15, 0.5), Kind::Liquid => (0.45, 0.55),
-        Kind::Paper => (0.5, 0.55), Kind::Terminal => (0.55, 0.7), Kind::Concrete => (0.55, 0.6), Kind::Luxe => (0.5, 0.55) }
+        Kind::Paper => (0.5, 0.55), Kind::Terminal => (0.55, 0.7), Kind::Concrete => (0.55, 0.6), Kind::Luxe => (0.5, 0.55),
+        Kind::Fluid => (0.45, 0.9), Kind::Christmas => (0.55, 0.45) }
 }
 
 /// the colours an effect draws with (canvas order, 0..1): the panels' own, the accent; and how
@@ -194,6 +196,8 @@ pub fn apply(kind: Kind, src: &[u8], dst: &mut [u8], w: usize, h: usize, p: f32,
         Kind::Concrete => return crate::fx2::concrete(src, dst, w, h, p.clamp(0.0, 1.0), going, s),
         Kind::Cyber => return crate::fx2::cyber(src, dst, w, h, p.clamp(0.0, 1.0), going, s),
         Kind::Doodle => return crate::fx2::doodle(src, dst, w, h, p.clamp(0.0, 1.0), going, s),
+        Kind::Fluid => return fluid(src, dst, w, h, p.clamp(0.0, 1.0), going, s),
+        Kind::Christmas => return present(src, dst, w, h, p.clamp(0.0, 1.0), going, s),
     }
     CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
@@ -435,6 +439,167 @@ fn liquid(src: &[u8], dst: &mut [u8], w: usize, h: usize, p: f32, going: bool, s
             let shine = ring * (1.0 - t.abs()).max(0.0) * a / 255.0;
             for c in 0..3 { o[c] = (src[i + c] as f32 * edge + glint[c] * shine).min(255.0) as u8; }
             o[3] = a as u8;
+        }
+    }
+}
+
+/// Fluid: the menu fills up like liquid poured into its shape: the level rises from its bottom
+/// to its top, the surface waving (high at first, calming as it settles) with a rim of the
+/// accent along it; going, it drains away downwards. It moves from the first frame and most of
+/// the way in the first third of its time, so a menu is there as soon as it's asked for.
+/// Worked out a column at a time (where the surface is in it), so a frame is a copy of what's
+/// under the surface, nothing over it and a narrow band blended between
+fn fluid(src: &[u8], dst: &mut [u8], w: usize, h: usize, p: f32, going: bool, s: f32) {
+    let col = COLORS.with(|c| *c.borrow());
+    let hf = h as f32;
+    // (how full: quick at first then easing to the brim; going, it drops away at once and eases out)
+    let full = if going { (1.0 - p).powf(2.2) } else { 1.0 - (1.0 - p).powi(4) };
+    let calm = if going { p } else { 1.0 - p };
+    let amp = (5.0 + 26.0 * calm) * s;
+    let soft = 12.0 * s;
+    let tall = soft * 1.4;
+    // (the level: from under the bottom to over the top, the waves' height past both)
+    let level = hf + amp + tall - full * (hf + 2.0 * amp + 2.0 * tall);
+    let ph = p * 9.0;
+    let fade = if going { 1.0 - smooth(0.8, 1.0, p) } else { 1.0 };
+    let fk = (fade * 256.0) as u32;
+    let rim = [0, 1, 2].map(|c| ((col.accent[c] * 0.75 + 0.25) * 255.0) as u32);
+    // each column: where the surface is in it, from where down it's the menu whole, to where up nothing
+    let tau = std::f32::consts::TAU;
+    let across = w as f32 / (300.0 * s);
+    let mut edge_y = vec![0f32; w];
+    let mut plain_from = vec![0i32; w];
+    let mut zero_to = vec![0i32; w];
+    let (mut all_plain, mut all_zero) = (i32::MIN, i32::MAX);
+    for x in 0..w {
+        let u = (x as f32 + 0.5) / w as f32;
+        let ey = level + amp * (0.6 * (tau * across * u + ph).sin() + 0.4 * (tau * across * 1.7 * u - ph * 1.3 + 1.0).sin());
+        edge_y[x] = ey;
+        plain_from[x] = (ey + tall - 0.5).ceil() as i32;
+        zero_to[x] = (ey - 0.5).floor() as i32;
+        all_plain = all_plain.max(plain_from[x]);
+        all_zero = all_zero.min(zero_to[x]);
+    }
+    let inv = 255.0 / tall;
+    // through the band (0 at the surface … 255 where it's the menu whole): how much of the menu, how much rim
+    let mut lut = [(0u32, 0u32); 256];
+    for (q, l) in lut.iter_mut().enumerate() {
+        let d = q as f32 / 255.0 * 1.4;
+        let ek = smooth(0.0, 0.35, d);
+        *l = ((ek * fade * 256.0) as u32, ((1.0 - smooth(0.1, 1.4, d)) * 0.7 * fade * ek * 256.0) as u32);
+    }
+    let row = w * 4;
+    for y in 0..h {
+        let d = &mut dst[y * row..(y + 1) * row];
+        let sr = &src[y * row..(y + 1) * row];
+        let yi = y as i32;
+        if yi >= all_plain { row_mul(d, sr, fk); continue; }
+        if yi <= all_zero { d.fill(0); continue; }
+        let yf = y as f32 + 0.5;
+        let mut x = 0;
+        while x < w {
+            // (a stretch that's all the menu, or all nothing, goes at once)
+            if yi >= plain_from[x] {
+                let a = x;
+                while x < w && yi >= plain_from[x] { x += 1; }
+                row_mul(&mut d[a * 4..x * 4], &sr[a * 4..x * 4], fk);
+                continue;
+            }
+            if yi <= zero_to[x] {
+                let a = x;
+                while x < w && yi <= zero_to[x] { x += 1; }
+                d[a * 4..x * 4].fill(0);
+                continue;
+            }
+            let (k, g) = lut[(((yf - edge_y[x]) * inv).max(0.0) as usize).min(255)];
+            let i = x * 4;
+            let sa = sr[i + 3] as u32;
+            let glow = g * sa >> 8;
+            for c in 0..3 { d[i + c] = ((sr[i + c] as u32 * k + rim[c] * glow) >> 8).min(255) as u8; }
+            d[i + 3] = (sa * k >> 8) as u8;
+            x += 1;
+        }
+    }
+}
+
+/// Christmas: the menu comes wrapped as a present (striped paper over its shape, a gold ribbon
+/// across) and the paper parts from the middle to both sides; going, it's wrapped up again and
+/// fades. The paper's colours are made once a frame (a line of stripes, each row a shift along
+/// it), so a pixel of paper is a look-up times how solid the menu is there
+fn present(src: &[u8], dst: &mut [u8], w: usize, h: usize, p: f32, going: bool, s: f32) {
+    let col = COLORS.with(|c| *c.borrow());
+    let e = if going { 1.0 - smooth(0.0, 0.7, p) } else { smooth(0.18, 1.0, p) };
+    let e = if going { e } else { 1.0 - (1.0 - e).powi(2) };
+    let cx = w as f32 / 2.0;
+    let open = (e * (cx + 4.0 * s)).round() as usize;
+    let fade = if going { 1.0 - smooth(0.75, 1.0, p) } else { smooth(0.0, 0.05, p) };
+    let fk = (fade * 256.0) as u32;
+    // (canvas order: blue, green, red)
+    let bytes = |c: [f32; 3]| [0, 1, 2].map(|i| (c[i].clamp(0.0, 1.0) * 255.0) as u32);
+    let red = bytes([0, 1, 2].map(|c| col.danger[c] * 0.55 + col.accent[c] * 0.45));
+    let cream = bytes([0.86, 0.93, 0.97]);
+    let gold = bytes([70.0 / 255.0, 200.0 / 255.0, 250.0 / 255.0]);
+    let stripe = (13.0 * s).round().max(2.0) as usize;
+    let ribbon = (9.0 * s).round() as usize;
+    let mid = w / 2;
+    // the stripes along a line (a row's are the same, shifted by its y); the ribbon down the
+    // middle of the paper as it was before it parted
+    let stripes: Vec<bool> = (0..w + h + 1).map(|i| (i / stripe) % 2 == 0).collect();
+    let (ry0, ry1) = ((h / 2).saturating_sub(ribbon), h / 2 + ribbon);
+    // (near the parting the paper's edge is a little darker)
+    let lip = (10.0 * s).round().max(1.0) as usize;
+    let shade: Vec<u32> = (0..lip).map(|i| ((0.7 + 0.3 * smooth(0.0, 1.0, i as f32 / lip as f32)) * 256.0) as u32).collect();
+    // (each colour as a whole pixel at this frame's fade)
+    let whole = [red, cream, gold].map(|c| [(c[0] * fk >> 8) as u8, (c[1] * fk >> 8) as u8, (c[2] * fk >> 8) as u8, (255 * fk >> 8) as u8]);
+    let row = w * 4;
+    let (left_end, right_start) = (mid.saturating_sub(open), (mid + open).min(w));
+    for y in 0..h {
+        let d = &mut dst[y * row..(y + 1) * row];
+        let sr = &src[y * row..(y + 1) * row];
+        // the menu, where the paper's gone
+        if right_start > left_end { row_mul(&mut d[left_end * 4..right_start * 4], &sr[left_end * 4..right_start * 4], fk); }
+        let across = y >= ry0 && y < ry1;
+        // the paper each side: where it was before it moved aside (px), in the menu's own shape there
+        let mut paper = |x: usize, px: usize, from_edge: usize| {
+            let i = x * 4;
+            let sa = sr[px.min(w - 1) * 4 + 3];
+            if sa == 0 { d[i..i + 4].fill(0); return; }
+            let which = if across || px.abs_diff(mid) < ribbon { 2 } else if stripes[px + y] { 0 } else { 1 };
+            // (solid there and away from the parting, as most of it is: the colour as made)
+            if sa == 255 && (open == 0 || from_edge >= lip) { d[i..i + 4].copy_from_slice(&whole[which]); return; }
+            let a = sa as u32 * fk >> 8;
+            let c3 = [red, cream, gold][which];
+            let k = if open > 0 && from_edge < lip { a * shade[from_edge] >> 8 } else { a };
+            for c in 0..3 { d[i + c] = (c3[c] * k >> 8) as u8; }
+            d[i + 3] = a as u8;
+        };
+        for x in 0..left_end { paper(x, x + open, left_end - 1 - x); }
+        for x in right_start..w { paper(x, x - open, x - right_start); }
+    }
+}
+
+#[cfg(test)]
+mod speed_test {
+    use super::*;
+    /// how long a frame of each effect takes on a Settings-sized menu (cargo test --release -- --ignored fx_speed --nocapture)
+    #[test]
+    #[ignore]
+    fn fx_speed() {
+        let (w, h) = (1200usize, 900usize);
+        let src: Vec<u8> = (0..w * h * 4).map(|i| if i % 4 == 3 { 255 } else { (i % 251) as u8 }).collect();
+        let mut dst = vec![0u8; w * h * 4];
+        for kind in [Kind::Liquid, Kind::Fluid, Kind::Christmas] {
+            for going in [false, true] {
+                let mut worst = 0f32;
+                let mut sum = 0f32;
+                for i in 1..20 {
+                    let t = std::time::Instant::now();
+                    apply(kind, &src, &mut dst, w, h, i as f32 / 20.0, going, 1.0);
+                    let ms = t.elapsed().as_secs_f32() * 1000.0;
+                    worst = worst.max(ms); sum += ms;
+                }
+                println!("{kind:?} going {going}: {:.2} ms a frame, worst {:.2}", sum / 19.0, worst);
+            }
         }
     }
 }

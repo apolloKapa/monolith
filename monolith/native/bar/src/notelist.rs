@@ -14,7 +14,9 @@ const MAX_LIST: f32 = 520.0;
 const EMPTY: f32 = 170.0;
 
 #[derive(Clone, PartialEq, Debug)]
-pub enum Hit { Dnd, Clear, Card(u32), Close(u32), Action(u32, String) }
+pub enum Hit { Dnd, Clear, Card(u32), Close(u32), Action(u32, String),
+    /// the side panel's song: back, play or pause, next (faces::PREV, PLAY, NEXT)
+    Media(u8) }
 
 // ── the list's motion, as the shell's NotifDrop.qml: a card dismissed shrinks a little and fades
 // (180 ms) while the others glide up to close the gap, a new one grows in (320 ms), and the card
@@ -90,17 +92,22 @@ fn content(p: &mut Painter, notes: &[Note]) -> f32 {
 
 /// how far it can scroll (logical)
 pub fn max_scroll(p: &mut Painter, notes: &[Note]) -> f32 { (content(p, notes) - MAX_LIST).max(0.0) }
+/// the same for a list `h` tall in all (the side panel's: its head and list, as `paint` lays them)
+pub fn max_scroll_in(p: &mut Painter, notes: &[Note], h: f32) -> f32 { (content(p, notes) - (h - PAD - HEAD - 8.0 - PAD)).max(0.0) }
 
 fn alpha(col: tiny_skia::Color, a: f32) -> tiny_skia::Color { let mut x = col; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
 
 /// the list at `progress` (fading in), scrolled `scroll`; returns its controls (logical boxes)
 #[allow(clippy::too_many_arguments)]
-pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progress: f32, notes: &[Note], dnd: bool, hover: Option<&Hit>, scroll: f32) -> Vec<(f32, f32, f32, f32, Hit)> {
+/// `bare`: no card of its own and nothing cleared (it's a part of the side panel, drawn on that)
+pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progress: f32, notes: &[Note], dnd: bool, hover: Option<&Hit>, scroll: f32, bare: bool) -> Vec<(f32, f32, f32, f32, Hit)> {
     let _bubbly = crate::draw::bubbly_for(p.colors.accent);
     crate::draw::blobs_scroll();
-    crate::finish::glass_canvas(w, h);
-    crate::draw::blob_canvas(w, h);
-    canvas.fill(0);
+    if !bare {
+        crate::finish::glass_canvas(w, h);
+        crate::draw::blob_canvas(w, h);
+        canvas.fill(0);
+    }
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
     let (wf, hf) = (w as f32 / s, h as f32 / s);
     let text = p.colors.text;
@@ -110,11 +117,13 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let edge = alpha(p.colors.accent, 0.5);
     let mut hits = Vec::new();
     // the card: the island's fill, the style's edge
+    if !bare {
     Painter::pill(&mut pm, 0.0, 0.0, wf * s, hf * s, 24.0 * s, crate::draw::rim(edge, p.colors.drop_fill()));
     crate::notify::clear_inside(&mut pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, 23.0 * s);
     Painter::pill(&mut pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, 23.0 * s, p.colors.drop_fill());
     crate::finish::panel(&mut pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, 23.0 * s, s, p.colors.accent);
     crate::finish::glass_pane(&mut pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, 23.0 * s);
+    }
     // the head: how many, Do not disturb, Clear
     let mid = PAD + HEAD / 2.0;
     let title = if notes.is_empty() { "Notifications".to_string() } else { format!("{} notification{}", notes.len(), if notes.len() == 1 { "" } else { "s" }) };

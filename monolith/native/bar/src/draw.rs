@@ -831,7 +831,7 @@ pub fn look() -> Look {
             let fx = style["fx"].as_str().unwrap_or(if style["glitch"].as_bool() == Some(true) { "cyber" } else { "" });
             look = Look { round: setting * style["radiusScale"].as_f64().unwrap_or(1.0) as f32 - 10.0, square, chamfer: style["chamfer"].as_bool() == Some(true), wavy: th["wavyLines"].as_bool() == Some(true),
                 outline: style["outline"][0].as_f64().unwrap_or(0.0) as f32, outline_role: { let r = name(style["outlineRole"].as_str().unwrap_or("rule"), &["accent", "accentSoft", "ink", "text", "rule"]); if r.is_empty() { "rule" } else { r } },
-                fx: name(fx, &["liquid", "terminal", "paper", "fjord", "doodle", "cyber", "concrete", "industrial", "luxe"]),
+                fx: name(fx, &["liquid", "terminal", "paper", "fjord", "doodle", "cyber", "concrete", "industrial", "luxe", "fluid", "christmas"]),
                 fx_in: style["fxIn"].as_f64().unwrap_or(420.0) as f32, fx_out: style["fxOut"].as_f64().unwrap_or(560.0) as f32,
                 hard_shadow: style["hardShadow"].as_f64().unwrap_or(0.0) as f32,
                 material: {
@@ -1035,10 +1035,54 @@ fn blob_path(x: f32, y: f32, w: f32, h: f32, radii: [f32; 4], seed: f32, t: f32,
 pub fn blob(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color) { blob_draw(pm, x, y, w, h, r, col, false) }
 
 #[allow(clippy::too_many_arguments)]
+/// A bubble as it was last worked out: its coverage alone (a hole, a see-through colour), or the
+/// whole pebble (colour and how solid, each pixel; with its shadow), and each row's solid run
+enum BlobPic { Mask(Vec<u8>), Pic(Vec<u8>) }
+struct BlobKept { bw: i32, rows: i32, pic: BlobPic, runs: Vec<(i32, i32)> }
+
+/// how often a bubble's shape moves on: 8 times a second, each at its own moment (by its seed).
+/// Its drift is slow (its outline goes 2 px a second at most: a third of a pixel a step);
+/// between two of its steps a bubble is the same picture, so it's kept and laid again (BLOBS)
+/// instead of worked out for every frame the pointer asks for. Each at its own moment: they
+/// don't all fall due in the same frame
+const BLOB_STEP: f32 = 1.0 / 8.0;
+
+/// The bubbles' own clock: the shell's (clock_s), stopped while a pointer button is held on a
+/// menu. Something dragged then moves over bubbles that are all kept pictures, none worked out
+/// meanwhile; let go, they drift on from where they were (no jump)
+fn blob_clock() -> f32 {
+    let (stopped, since) = *BLOB_CLOCK.lock().unwrap_or_else(|e| e.into_inner());
+    since.unwrap_or_else(clock_s) - stopped
+}
+static BLOB_CLOCK: std::sync::Mutex<(f32, Option<f32>)> = std::sync::Mutex::new((0.0, None));
+
+/// a pointer button went down on the shell, or up (or the pointer left): see blob_clock, jiggle_for
+pub fn pointer_down(down: bool) {
+    PTR_DOWN.store(down, std::sync::atomic::Ordering::Relaxed);
+    let mut c = BLOB_CLOCK.lock().unwrap_or_else(|e| e.into_inner());
+    match (down, c.1) {
+        (true, None) => c.1 = Some(clock_s()),
+        (false, Some(since)) => { c.0 += clock_s() - since; c.1 = None; }
+        _ => {}
+    }
+}
+fn blob_time(t: f32, seed: f32) -> f32 {
+    if t <= 0.0 { return 0.0; }
+    let ph = ((seed * 0.731).sin() * 937.13).fract().abs() * BLOB_STEP;
+    ((t + ph) / BLOB_STEP).floor() * BLOB_STEP - ph
+}
+
+thread_local! {
+    /// the bubbles worked out lately, by everything their picture depends on (blob_draw); one not
+    /// laid for a fifth of a second is dropped
+    static BLOBS: std::cell::RefCell<(HashMap<[u32; 21], (std::rc::Rc<BlobKept>, std::time::Instant)>, std::time::Instant, usize)> = std::cell::RefCell::new((HashMap::new(), std::time::Instant::now(), 0));
+}
+
 fn blob_draw(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color, cut: bool) {
     if !(w > 4.0 && h > 4.0) { return; }
+    let _part = crate::prof::Part::new(&crate::prof::BLOB_NS);
     let (hx, hy) = (w / 2.0, h / 2.0);
-    let t = if animations_on() { clock_s() } else { 0.0 };
+    let t_now = if animations_on() { blob_clock() } else { 0.0 };
     // (the inside of the blob just drawn, a px or so in: the same shape, that much smaller)
     let last = LAST_BLOB.with(|l| l.get()).and_then(|(b, sd, rr, jg)| {
         let (dl, dt, dr, db) = (x - b[0], y - b[1], b[0] + b[2] - (x + w), b[1] + b[3] - (y + h));
@@ -1053,6 +1097,7 @@ fn blob_draw(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Co
                 else { (mx / 16.0).floor() * 12.9898 + (my / 16.0).floor() * 78.233 };
             let unit = |k: f32| ((seed * k).sin() * 43758.547).fract().abs();
             let lim = hx.min(hy) * 0.98;
+            let t = blob_time(t_now, seed);
             // (the top left the least round: titles and their icons sit there)
             let f = [0.74 + 0.24 * unit(1.7), 0.88 + 0.34 * unit(2.9), 0.85 + 0.37 * unit(4.3), 0.88 + 0.34 * unit(5.9)];
             let radii: [f32; 4] = std::array::from_fn(|i| (r * (f[i] + 0.06 * (t * (0.31 + 0.07 * i as f32) + unit(7.1 + i as f32) * 6.283).sin())).min(lim).max(2.0));
@@ -1061,8 +1106,7 @@ fn blob_draw(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Co
             (seed, radii, false, jig)
         }
     };
-    // Its coverage worked out once by the path filler (a mask its own size), then laid by hand:
-    // gradients, the rim and the shadow through tiny-skia's pipeline cost half a ms a blob
+    let t = blob_time(t_now, seed);
     let amp = (w.min(h) * 0.04).clamp(1.0, 4.0);
     let glossy = !cut && col.alpha() >= 0.9;
     let d = (w.min(h) * 0.035).clamp(1.5, 4.0);
@@ -1074,101 +1118,240 @@ fn blob_draw(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Co
     let (ox, oy) = ((x - reach).floor() as i32 - 1, (y - reach).floor() as i32 - 1);
     let (bw, bh) = (((x + w + reach).ceil() as i32 + 1 - ox).max(1), ((y + h + reach).ceil() as i32 + 1 - oy).max(1));
     if bw > 8192 || bh > 8192 { return; }
+    // (where it is in its own picture: the same wherever on the canvas a whole pixel's step puts it)
+    let (xr, yr) = (x - ox as f32, y - oy as f32);
+    let acc = BLOB_ACCENT.with(|c| c.get());
+    // (a bubble swinging under the pointer is another shape each frame: worked out, not kept)
+    let still = jig.d == (0.0, 0.0) && jig.q == 0.0 && jig.hs == 0.0;
+    let key: [u32; 21] = [xr.to_bits(), yr.to_bits(), w.to_bits(), h.to_bits(), radii[0].to_bits(), radii[1].to_bits(), radii[2].to_bits(), radii[3].to_bits(), seed.to_bits(), t.to_bits(),
+        col.red().to_bits(), col.green().to_bits(), col.blue().to_bits(), col.alpha().to_bits(), acc.red().to_bits(), acc.green().to_bits(), acc.blue().to_bits(),
+        cut as u32 | (glossy as u32) << 1 | (inner as u32) << 2, bw as u32, bh as u32, sh as u32];
+    let now = std::time::Instant::now();
+    let kept = if still { BLOBS.with(|b| b.borrow_mut().0.get_mut(&key).map(|e| { e.1 = now; e.0.clone() })) } else { None };
+    let kept = match kept {
+        Some(k) => k,
+        None => {
+            let Some(k) = blob_make(xr, yr, w, h, radii, seed, t, &jig, col, acc, glossy, bw, bh, sh, d1, d2) else { return };
+            let k = std::rc::Rc::new(k);
+            if still {
+                BLOBS.with(|b| {
+                    let mut b = b.borrow_mut();
+                    let size = |k: &BlobKept| match &k.pic { BlobPic::Mask(m) => m.len(), BlobPic::Pic(p) => p.len() };
+                    // (the ones not laid lately dropped, a few times a second; and never more than 96 MB of them)
+                    if now.duration_since(b.1).as_millis() >= 60 || b.2 > 96 << 20 {
+                        let all = b.2 > 96 << 20;
+                        b.0.retain(|_, e| !all && now.duration_since(e.1).as_millis() < 200);
+                        b.2 = b.0.values().map(|e| size(&e.0)).sum();
+                        b.1 = now;
+                    }
+                    b.2 += size(&k);
+                    b.0.insert(key, (k.clone(), now));
+                });
+            }
+            k
+        }
+    };
+    let data = pm.data_mut();
+    let (x_lo, x_hi) = ((-ox).max(0), (cw - ox).min(bw));
+    if x_lo >= x_hi { return; }
+    match &kept.pic {
+        BlobPic::Mask(o) => {
+            // (a hole, or a see-through colour over what's there)
+            let rgb = [(col.red() * 255.0) as i32, (col.green() * 255.0) as i32, (col.blue() * 255.0) as i32];
+            let ca = (col.alpha() * 256.0) as i32;
+            // (its whole pixels, most of it: what's under kept by the colour's see-through part
+            // from one table for the bubble, the colour's own part added; the same sums a pixel
+            // at a time took most of a see-through card's time)
+            let full = 255 * ca >> 8;
+            let keep: [u8; 256] = std::array::from_fn(|v| (v as i32 * (255 - full) / 255) as u8);
+            let add = [(rgb[0] * full / 255) as u8, (rgb[1] * full / 255) as u8, (rgb[2] * full / 255) as u8, full.min(255) as u8];
+            for ly in 0..bh {
+                let cy = oy + ly;
+                if cy < 0 || cy >= ch { continue; }
+                let line = (cy * cw + ox) as usize * 4;
+                let mut one = |lx: i32| {
+                    let co = o[(ly * bw + lx) as usize] as i32;
+                    if co == 0 { return; }
+                    let px = &mut data[line + lx as usize * 4..line + lx as usize * 4 + 4];
+                    if cut { for v in px.iter_mut() { *v = (*v as i32 * (255 - co) / 255) as u8; } return; }
+                    let a = co * ca >> 8;
+                    for c in 0..3 { px[c] = ((rgb[c] * a + px[c] as i32 * (255 - a)) / 255) as u8; }
+                    px[3] = (a + px[3] as i32 * (255 - a) / 255).min(255) as u8;
+                };
+                let (s0, s1) = kept.runs[ly as usize];
+                let (s0, s1) = (s0.clamp(x_lo, x_hi), s1.clamp(x_lo, x_hi));
+                if s0 >= s1 { for lx in x_lo..x_hi { one(lx); } continue; }
+                for lx in x_lo..s0 { one(lx); }
+                for lx in s1..x_hi { one(lx); }
+                let span = &mut data[line + s0 as usize * 4..line + s1 as usize * 4];
+                if cut { span.fill(0); }
+                else { for px in span.chunks_exact_mut(4) { for c in 0..4 { px[c] = add[c].saturating_add(keep[px[c] as usize]); } } }
+            }
+        }
+        BlobPic::Pic(pic) => {
+            let runs = &kept.runs;
+            let lay = |px: &mut [u8], s: &[u8]| {
+                let a = s[3] as i32;
+                if a == 0 { return; }
+                if a >= 254 { px[0] = s[0]; px[1] = s[1]; px[2] = s[2]; px[3] = 255; return; }
+                for n in 0..3 { px[n] = ((s[n] as i32 * a + px[n] as i32 * (255 - a)) / 255) as u8; }
+                px[3] = (a + px[3] as i32 * (255 - a) / 255).min(255) as u8;
+            };
+            for ly in 0..kept.rows {
+                let cy = oy + ly;
+                if cy < 0 || cy >= ch { continue; }
+                let line = (cy * cw + ox) as usize * 4;
+                let srow = &pic[(ly * bw) as usize * 4..((ly + 1) * bw) as usize * 4];
+                // (its solid run copied as it is; the pixels at its edges, and its shadow, blended)
+                let (s0, s1) = runs[ly as usize];
+                let (s0, s1) = (s0.clamp(x_lo, x_hi), s1.clamp(x_lo, x_hi));
+                if s0 < s1 {
+                    for lx in x_lo..s0 { lay(&mut data[line + lx as usize * 4..line + lx as usize * 4 + 4], &srow[lx as usize * 4..lx as usize * 4 + 4]); }
+                    data[line + s0 as usize * 4..line + s1 as usize * 4].copy_from_slice(&srow[s0 as usize * 4..s1 as usize * 4]);
+                    for lx in s1..x_hi { lay(&mut data[line + lx as usize * 4..line + lx as usize * 4 + 4], &srow[lx as usize * 4..lx as usize * 4 + 4]); }
+                } else {
+                    for lx in x_lo..x_hi { lay(&mut data[line + lx as usize * 4..line + lx as usize * 4 + 4], &srow[lx as usize * 4..lx as usize * 4 + 4]); }
+                }
+            }
+        }
+    }
+}
+
+/// a bubble's picture worked out (blob_draw lays it): `xr`, `yr` where its box is in the picture
+/// (`bw` × `bh`, and `sh` more rows under it for its shadow)
+#[allow(clippy::too_many_arguments)]
+fn blob_make(xr: f32, yr: f32, w: f32, h: f32, radii: [f32; 4], seed: f32, t: f32, jig: &Jig, col: Color, accent: Color, glossy: bool, bw: i32, bh: i32, sh: i32, d1: i32, d2: i32) -> Option<BlobKept> {
+    crate::prof::BLOB_MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // Its coverage worked out once by the path filler (a mask its own size), then laid by hand:
+    // gradients, the rim and the shadow through tiny-skia's pipeline cost half a ms a blob
     let cover = |inset: f32| -> Option<tiny_skia::Mask> {
-        let path = blob_path(x - ox as f32 + inset, y - oy as f32 + inset, w - 2.0 * inset, h - 2.0 * inset, radii.map(|v| (v - inset).max(1.0)), seed, t, &jig)?;
+        let path = blob_path(xr + inset, yr + inset, w - 2.0 * inset, h - 2.0 * inset, radii.map(|v| (v - inset).max(1.0)), seed, t, jig)?;
         let mut m = tiny_skia::Mask::new(bw as u32, bh as u32)?;
         m.fill_path(&path, tiny_skia::FillRule::Winding, true, tiny_skia::Transform::identity());
         Some(m)
     };
-    let Some(outer) = cover(0.0) else { return };
+    let outer = cover(0.0)?;
     let o = outer.data();
-    let data = pm.data_mut();
-    let (x_lo, x_hi) = ((-ox).max(0), (cw - ox).min(bw));
-    if x_lo >= x_hi { return; }
-    let bytes = |c: Color| [(c.red() * 255.0) as i32, (c.green() * 255.0) as i32, (c.blue() * 255.0) as i32];
     if !glossy {
-        // (a hole, or a see-through colour over what's there)
-        let rgb = bytes(col);
-        let ca = (col.alpha() * 256.0) as i32;
-        for ly in 0..bh {
-            let cy = oy + ly;
-            if cy < 0 || cy >= ch { continue; }
-            let line = (cy * cw + ox) as usize * 4;
-            for lx in x_lo..x_hi {
-                let co = o[(ly * bw + lx) as usize] as i32;
-                if co == 0 { continue; }
-                let px = &mut data[line + lx as usize * 4..line + lx as usize * 4 + 4];
-                if cut { for v in px.iter_mut() { *v = (*v as i32 * (255 - co) / 255) as u8; } continue; }
-                let a = co * ca >> 8;
-                for c in 0..3 { px[c] = ((rgb[c] * a + px[c] as i32 * (255 - a)) / 255) as u8; }
-                px[3] = (a + px[3] as i32 * (255 - a) / 255).min(255) as u8;
-            }
-        }
-        return;
+        // (each row's run of whole pixels: laid in one go)
+        let runs = (0..bh).map(|ly| {
+            let row = &o[(ly * bw) as usize..((ly + 1) * bw) as usize];
+            let Some(s) = row.iter().position(|v| *v == 255) else { return (0, 0) };
+            (s as i32, row[s..].iter().position(|v| *v != 255).map_or(bw, |n| (s + n) as i32))
+        }).collect();
+        return Some(BlobKept { bw, rows: bh, pic: BlobPic::Mask(o.to_vec()), runs });
     }
-    // its shadow, soft, a little under it (not where the blob itself will be)
+    let rows = bh + sh;
+    let mut pic = vec![0u8; (bw * rows) as usize * 4];
+    let bytes = |c: Color| [(c.red() * 255.0) as i32, (c.green() * 255.0) as i32, (c.blue() * 255.0) as i32];
+    // its shadow, soft, a little under it (not where the blob itself will be): black, this solid
+    // (a row's run of whole pixels in a mask, from its first: the middle of the bubble, where
+    // nothing is worked out pixel by pixel)
+    let run = |m: &[u8], ly: i32| -> (i32, i32) {
+        if ly < 0 || ly >= bh { return (0, 0); }
+        let row = &m[(ly * bw) as usize..((ly + 1) * bw) as usize];
+        let Some(s) = row.iter().position(|v| *v == 255) else { return (0, 0) };
+        let e = row[s..].iter().position(|v| *v != 255).map_or(bw as usize, |n| s + n);
+        (s as i32, e as i32)
+    };
     if sh > 0 {
-        for ly in 0..bh + sh {
-            let cy = oy + ly;
-            if cy < 0 || cy >= ch { continue; }
-            let line = (cy * cw + ox) as usize * 4;
-            for lx in x_lo..x_hi {
-                if ly < bh && o[(ly * bw + lx) as usize] == 255 { continue; }
+        for ly in 0..rows {
+            // (under the bubble's own solid part, and that of the rows it's the shadow of, it's
+            // either not drawn or the same all along: only its ends are looked at)
+            let (a0, a1) = run(o, ly);
+            let (b0, b1) = run(o, ly - d1);
+            let (c0, c1) = run(o, ly - d2);
+            let (m0, m1) = (a0.max(b0).max(c0), a1.min(b1).min(c1));
+            let mut one = |lx: i32| {
+                if ly < bh && o[(ly * bw + lx) as usize] == 255 { return; }
                 let at = |dy: i32| if ly - dy >= 0 && ly - dy < bh { o[((ly - dy) * bw + lx) as usize] as i32 } else { 0 };
                 let a = (at(d1) * 41 + at(d2) * 26) >> 8;
-                if a == 0 { continue; }
-                let px = &mut data[line + lx as usize * 4..line + lx as usize * 4 + 4];
-                for v in px[..3].iter_mut() { *v = (*v as i32 * (255 - a) / 255) as u8; }
-                px[3] = (px[3] as i32 + (255 - px[3] as i32) * a / 255) as u8;
-            }
+                if a > 0 { pic[(ly * bw + lx) as usize * 4 + 3] = a.min(255) as u8; }
+            };
+            if ly < bh && m0 < m1 { for lx in 0..m0 { one(lx); } for lx in m1..bw { one(lx); } } else { for lx in 0..bw { one(lx); } }
         }
     }
     // the pebble: lighter at the top and darker below, a rim of light bright along the top and gone
     // by the bottom, and inside a big one a wave of the accent from its top right
-    let Some(inner_m) = cover(1.3) else { return };
+    let inner_m = cover(1.3)?;
     let im = inner_m.data();
     let (top, bot) = (bytes(shade(col, 0.085)), bytes(shade(col, -0.11)));
     let ca = (col.alpha() * 256.0) as i32;
     let wave = w >= 250.0 && h >= 110.0;
-    let acc = bytes(BLOB_ACCENT.with(|c| c.get()));
+    let acc = bytes(accent);
     // (the wave's light: strongest at the top right corner, gone towards the middle)
     let (gdx, gdy) = (-0.45 * w, 0.7 * h);
     let glen = gdx * gdx + gdy * gdy;
     for ly in 0..bh {
-        let cy = oy + ly;
-        if cy < 0 || cy >= ch { continue; }
-        let fy = ((cy as f32 + 0.5 - y) / h).clamp(0.0, 1.0);
+        let fy = ((ly as f32 + 0.5 - yr) / h).clamp(0.0, 1.0);
         let body: [i32; 3] = std::array::from_fn(|c| top[c] + ((bot[c] - top[c]) as f32 * fy) as i32);
         let rk = if fy < 0.55 { 0.30 - 0.22 * fy / 0.55 } else { 0.08 - 0.06 * (fy - 0.55) / 0.45 };
         let rim: [i32; 3] = std::array::from_fn(|c| body[c] + ((255 - body[c]) as f32 * rk) as i32);
         // (where the wave's edge crosses this row: an S from the top edge to the right side)
         let wx = if wave {
             // (as far down as 72 % of it, or about its width on a tall one: a sidebar isn't cut in two)
-            let u = (cy as f32 + 0.5 - y).max(0.0) / ((0.72 * h).min(0.95 * w) * (1.0 + 0.03 * (t * 0.21 + seed).sin()));
-            if u >= 1.0 { f32::MAX } else { x + w * (0.42 + 0.58 * (0.3 * u + 0.7 * u * u * (3.0 - 2.0 * u)) + 0.012 * (t * 0.27 + seed + u * 3.0).sin()) }
+            let u = (ly as f32 + 0.5 - yr).max(0.0) / ((0.72 * h).min(0.95 * w) * (1.0 + 0.03 * (t * 0.21 + seed).sin()));
+            if u >= 1.0 { f32::MAX } else { xr + w * (0.42 + 0.58 * (0.3 * u + 0.7 * u * u * (3.0 - 2.0 * u)) + 0.012 * (t * 0.27 + seed + u * 3.0).sin()) }
         } else { f32::MAX };
-        let line = (cy * cw + ox) as usize * 4;
         let (orow, irow) = (&o[(ly * bw) as usize..((ly + 1) * bw) as usize], &im[(ly * bw) as usize..((ly + 1) * bw) as usize]);
-        for lx in x_lo..x_hi {
+        let prow = &mut pic[(ly * bw) as usize * 4..((ly + 1) * bw) as usize * 4];
+        let one = |prow: &mut [u8], lx: i32| {
             let co = orow[lx as usize] as i32;
-            if co == 0 { continue; }
+            if co == 0 { return; }
             let ci = irow[lx as usize] as i32;
             let mut c = if ci >= co { body } else { let k = ci * 256 / co; std::array::from_fn(|n| rim[n] + ((body[n] - rim[n]) * k >> 8)) };
-            let fx = (ox + lx) as f32 + 0.5;
+            let fx = lx as f32 + 0.5;
             if fx > wx - 0.5 && ci > 0 {
-                let tt = (((fx - (x + w)) * gdx + (cy as f32 + 0.5 - y) * gdy) / glen).clamp(0.0, 1.0);
+                let tt = (((fx - (xr + w)) * gdx + (ly as f32 + 0.5 - yr) * gdy) / glen).clamp(0.0, 1.0);
                 let aw = ((0.34 - 0.31 * tt) * (fx - wx + 0.5).min(1.0) * ci as f32) as i32;
                 for n in 0..3 { c[n] += (acc[n] - c[n]) * aw / 255; }
             }
             let a = co * ca >> 8;
-            let px = &mut data[line + lx as usize * 4..line + lx as usize * 4 + 4];
-            if a >= 254 { px[0] = c[0] as u8; px[1] = c[1] as u8; px[2] = c[2] as u8; px[3] = 255; }
+            let px = &mut prow[lx as usize * 4..lx as usize * 4 + 4];
+            if a >= 254 { px[0] = c[0].clamp(0, 255) as u8; px[1] = c[1].clamp(0, 255) as u8; px[2] = c[2].clamp(0, 255) as u8; px[3] = 255; }
             else {
-                for n in 0..3 { px[n] = ((c[n] * a + px[n] as i32 * (255 - a)) / 255) as u8; }
-                px[3] = (a + px[3] as i32 * (255 - a) / 255).min(255) as u8;
+                // (over its shadow there: the two as one colour, as solid as both)
+                let s = px[3] as i32;
+                let both = a + s * (255 - a) / 255;
+                if both > 0 { for n in 0..3 { px[n] = (c[n] * a / both).clamp(0, 255) as u8; } }
+                px[3] = both.min(255) as u8;
             }
-        }
+        };
+        // (its solid middle, left of the wave: one colour all along the row, laid in one go)
+        let (s, end) = if ca >= 255 { run(im, ly) } else { (0, 0) };
+        let e = if wx < f32::MAX { end.min(((wx - 1.0).floor() as i32).max(s)) } else { end };
+        if s < e {
+            for lx in 0..s { one(prow, lx); }
+            let fill = [body[0].clamp(0, 255) as u8, body[1].clamp(0, 255) as u8, body[2].clamp(0, 255) as u8, 255];
+            for px in prow[s as usize * 4..e as usize * 4].chunks_exact_mut(4) { px.copy_from_slice(&fill); }
+            // (and its solid middle under the wave, a pixel past the wave's edge on: the wave's
+            // light there by the same sums as `one`, with what doesn't change along the row
+            // worked out once (this part was most of a big card's millisecond))
+            let ws = if wx < f32::MAX { ((wx.ceil() as i32) + 1).clamp(e, end) } else { end };
+            for lx in e..ws { one(prow, lx); }
+            if ws < end {
+                let (kx, k0) = (gdx / glen, ((0.5 - (xr + w)) * gdx + (ly as f32 + 0.5 - yr) * gdy) / glen);
+                let dl: [i32; 3] = std::array::from_fn(|n| acc[n] - body[n]);
+                for (i, px) in prow[ws as usize * 4..end as usize * 4].chunks_exact_mut(4).enumerate() {
+                    let tt = (k0 + (ws as usize + i) as f32 * kx).clamp(0.0, 1.0);
+                    let aw = ((0.34 - 0.31 * tt) * 255.0) as i32;
+                    px[0] = (body[0] + dl[0] * aw / 255).clamp(0, 255) as u8;
+                    px[1] = (body[1] + dl[1] * aw / 255).clamp(0, 255) as u8;
+                    px[2] = (body[2] + dl[2] * aw / 255).clamp(0, 255) as u8;
+                    px[3] = 255;
+                }
+            }
+            for lx in end..bw { one(prow, lx); }
+        } else { for lx in 0..bw { one(prow, lx); } }
     }
+    // (each row's run of solid pixels, from its first: copied whole when it's laid)
+    let runs: Vec<(i32, i32)> = (0..rows).map(|ly| {
+        let row = &pic[(ly * bw) as usize * 4..((ly + 1) * bw) as usize * 4];
+        let Some(s) = (0..bw).find(|lx| row[*lx as usize * 4 + 3] == 255) else { return (0, 0) };
+        let e = (s..bw).find(|lx| row[*lx as usize * 4 + 3] != 255).unwrap_or(bw);
+        (s, e)
+    }).collect();
+    Some(BlobKept { bw, rows, pic: BlobPic::Pic(pic), runs })
 }
 
 /// a menu's picture changes every frame for its look's own reasons (bubbles, lava, glass on the
@@ -1272,6 +1455,9 @@ pub const EXIT: [f32; 4] = [0.3, 0.0, 0.8, 0.15];
 pub const STANDARD: [f32; 4] = [0.2, 0.0, 0.0, 1.0];
 /// a move that goes a touch past and settles
 pub const SPRING: [f32; 4] = [0.22, 1.0, 0.36, 1.1];
+
+/// a livelier one of those (the shell's springyCurve: things dropped in a new place)
+pub const SPRINGY: [f32; 4] = [0.38, 1.21, 0.22, 1.0];
 
 /// a quick start easing to rest (Qt's OutCubic)
 pub const OUT_CUBIC: [f32; 4] = [0.215, 0.61, 0.355, 1.0];
@@ -1384,6 +1570,8 @@ pub fn still_mode(still: &Option<Vec<u8>>, len: usize, progress: f32, _in_frame:
 /// (opening top to bottom from the middle). Dynamic, out of the module it came from, zooms here
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Anim { Zoom, Pop, Slide, Drop, Fade, Unfold, Rise,
+    /// the side panel (sidepanel.rs): in from the screen's right edge, its whole width
+    Side,
     /// the style's own effect (fx.rs): it draws the menu in and out itself
     Fx(crate::fx::Kind) }
 
@@ -1479,9 +1667,13 @@ pub fn anim_box(anim: Anim, t: f32, s: f32) -> (f32, f32, f32) {
         Anim::Unfold => (0.96 + 0.04 * t, t.max(0.006), 0.0),
         // (the start menu: up out of the taskbar)
         Anim::Rise => { let z = 0.95 + 0.05 * t; (z, z, (1.0 - t) * 56.0 * s) }
-        Anim::Fx(_) => (1.0, 1.0, 0.0),
+        Anim::Side | Anim::Fx(_) => (1.0, 1.0, 0.0),
     }
 }
+
+/// how far right of its place a picture is drawn `t` of its way in (px, `w` its width): only the
+/// side panel moves across
+pub fn anim_dx(anim: Anim, t: f32, w: f32) -> f32 { if anim == Anim::Side { (1.0 - t.clamp(0.0, 1.0)) * w } else { 0.0 } }
 
 /// the finished picture `progress` of its way in (0..1, on its curve: where it is), `alpha` there
 /// (its fade has a curve of its own), moved as `anim` says; `s` the screen's scale (for the
@@ -1496,9 +1688,10 @@ pub fn still_apply(src: &[u8], dst: &mut [u8], w: u32, h: u32, progress: f32, al
     let (sx, sy, dy) = anim_box(anim, t, s);
     let row = w * 4;
     let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+    let dx = anim_dx(anim, t, w as f32).round();
     // (each destination pixel from the source pixel it shows: the columns worked out once a frame)
-    let cols: Vec<i32> = (0..w).map(|x| { let f = cx + (x as f32 + 0.5 - cx) / sx; if f < 0.0 || f >= w as f32 { -1 } else { f as i32 } }).collect();
-    let plain = sx == 1.0;
+    let cols: Vec<i32> = (0..w).map(|x| { let f = cx + (x as f32 + 0.5 - dx - cx) / sx; if f < 0.0 || f >= w as f32 { -1 } else { f as i32 } }).collect();
+    let plain = sx == 1.0 && dx == 0.0;
     for y in 0..h {
         let d = &mut dst[y * row..(y + 1) * row];
         let fy = cy + (y as f32 + 0.5 - dy - cy) / sy;
@@ -1904,6 +2097,9 @@ impl Drop for PtrCtx { fn drop(&mut self) { PTR_CTX.with(|c| c.set(self.0)); } }
 pub fn pointer_ctx(surface: u32, scale: f32, at: (f32, f32)) -> PtrCtx { PtrCtx(PTR_CTX.with(|c| c.replace(Some((surface, scale, at.0, at.1))))) }
 
 /// a bubble somewhere is still swinging or leaning: its menu is drawn again with the next frame
+/// a pointer button is held on a menu (see jiggle_for)
+pub static PTR_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn jiggling() -> bool {
     if !look().blobs || !animations_on() { return false; }
     JIGS.with(|j| j.borrow().values().flatten().any(|s| s.active && s.last.elapsed().as_millis() < 250))
@@ -1976,7 +2172,10 @@ fn jiggle_for(cw: u32, ch: u32, x: f32, y: f32, w: f32, h: f32) -> Jig {
         // the pointer since then: pushed along wherever it went through the bubble
         let mut ptr_now: Option<(f32, f32)> = None;
         let (mut ix, mut iy, mut hit) = (0.0f32, 0.0f32, None::<(f32, f32)>);
-        if let Some((surface, _, ax, ay)) = ctx {
+        // (not while a button is held, something dragged or a slider moved: the bubbles under it
+        // keep still. One that leans or swings is another shape each frame, worked out again
+        // each time, every card the pointer is over: what's dragged then came along in jerks)
+        if let Some((surface, _, ax, ay)) = ctx.filter(|_| !PTR_DOWN.load(std::sync::atomic::Ordering::Relaxed)) {
             let g = PTR.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(p) = g.as_ref().filter(|p| p.surface == surface) {
                 let near = 8.0 * sc;
@@ -2024,6 +2223,14 @@ fn jiggle_for(cw: u32, ch: u32, x: f32, y: f32, w: f32, h: f32) -> Jig {
             st.vq += (-kq * st.q - cq * st.vq) * hstep;
             st.q += st.vq * hstep;
         }
+        // (a button held: what was swinging comes to rest in a moment, not after its own second
+        // and a half; until it has, the bubble is worked out again each frame)
+        let held = PTR_DOWN.load(std::sync::atomic::Ordering::Relaxed);
+        if held {
+            let k = (-dt / 0.045).exp();
+            st.d = (st.d.0 * k, st.d.1 * k); st.v = (st.v.0 * k, st.v.1 * k); st.q *= k; st.vq *= k; st.hs *= k;
+            if st.hs < 0.03 { st.hs = 0.0; }
+        }
         // the lean towards the pointer: eased in and out, following it smoothly
         let target = if inside { 1.0 } else { 0.0 };
         if let (true, Some((px, py))) = (inside, ptr_now) {
@@ -2049,6 +2256,26 @@ fn jiggle_for(cw: u32, ch: u32, x: f32, y: f32, w: f32, h: f32) -> Jig {
 mod jig_tests {
     use super::*;
     /// a bubble pushed aside by more and less, wobbling, and one pointed at
+    /// how long a bubble takes to work out (cargo test --release blob_timing -- --ignored --nocapture)
+    #[test]
+    #[ignore]
+    fn blob_timing() {
+        for (w, h) in [(850.0f32, 240.0f32), (860.0, 70.0), (250.0, 700.0)] {
+            let (bw, bh) = (w as i32 + 12, h as i32 + 12);
+            let col = Color::from_rgba8(30, 28, 44, 255);
+            let t = std::time::Instant::now();
+            for i in 0..100 { let _ = blob_make(6.0, 6.0, w, h, [20.0; 4], 3.3, i as f32 * 0.0625, &Jig::default(), col, Color::WHITE, true, bw, bh, 9, 4, 8); }
+            let whole = t.elapsed().as_secs_f64() * 10.0;
+            let t = std::time::Instant::now();
+            for i in 0..100 {
+                let path = blob_path(6.0, 6.0, w, h, [20.0; 4], 3.3, i as f32 * 0.0625, &Jig::default()).unwrap();
+                let mut m = tiny_skia::Mask::new(bw as u32, bh as u32).unwrap();
+                m.fill_path(&path, tiny_skia::FillRule::Winding, true, tiny_skia::Transform::identity());
+            }
+            eprintln!("bubble {w}x{h}: {:.2} ms, of which one outline's fill {:.2} ms", whole, t.elapsed().as_secs_f64() * 10.0);
+        }
+    }
+
     #[test]
     #[ignore]
     fn jiggle_frames() {

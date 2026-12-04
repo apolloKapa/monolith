@@ -329,7 +329,7 @@ var list = [
  },
  {
   "name": "Fluid",
-  "id": "fluid",
+  "id": "fluid", "fx": "fluid", "fxIn": 460, "fxOut": 340,
   "opaque": true,
   "radiusScale": 1.8,
   "pill": true,
@@ -363,7 +363,7 @@ var list = [
  },
  {
   "name": "Christmas",
-  "id": "christmas",
+  "id": "christmas", "fx": "christmas", "fxIn": 620, "fxOut": 460,
   "opaque": true,
   "radiusScale": 1.5,
   "pill": true,

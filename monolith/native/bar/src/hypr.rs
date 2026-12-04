@@ -84,6 +84,43 @@ pub fn menu_rules() {
         // (the bar too: it comes and goes its own way, and Hyprland gliding its surface from the top
         // to the bottom when Desktop mode is switched showed a second taskbar on its way down, its shadow after it)
         let _ = ask("eval hl.layer_rule({ name = \"monolith-bar\", match = { namespace = \"^monolith-native-(taskbar|mini)(-shadow)?$\" }, no_anim = true })");
+        // (and every menu: Hyprland glides a layer to its new size and place by itself, stretching
+        // its picture on the way. A menu that changes size (the control center going to another
+        // tab, a list growing) already glides there itself, so it was seen jumping back and
+        // gliding a second time, stretched. All of them come and go their own way)
+        let _ = ask("eval hl.layer_rule({ name = \"monolith-menus\", match = { namespace = \"^monolith-native-.*$\" }, no_anim = true })");
+    });
+}
+
+/// The shell started while an app is fullscreen (a restart, an update): its bar, dock and their
+/// shadows stay under that app, as they were. Hyprland lets every top-layer surface that
+/// appears while a window is fullscreen show above it (its
+/// `layers:allow_new_top_layers_over_existing_fullscreen`, on unless the config says otherwise:
+/// made for launchers), and after a restart the bar is such a surface: it sat over the game
+/// until the game left fullscreen or the workspace changed. So that option is off while the
+/// shell's surfaces appear and back on a few seconds later. A note in the runtime folder says
+/// it's owed back, should the shell stop before it gave it back: the next start does. Called
+/// before any surface is made
+pub fn start_under_fullscreen() {
+    if !here() { return; }
+    const OPT: &str = "layers:allow_new_top_layers_over_existing_fullscreen";
+    let note = std::path::PathBuf::from(format!("{}/monolith-native.toplayers", std::env::var("XDG_RUNTIME_DIR").unwrap_or_default()));
+    let set = |on: bool| { let _ = ask(&format!("eval hl.config({{ layers = {{ allow_new_top_layers_over_existing_fullscreen = {on} }} }})")); };
+    let owed = note.exists();
+    let on = owed || ask(&format!("j/getoption {OPT}")).and_then(|t| serde_json::from_str::<Value>(&t).ok()).is_some_and(|v| v["bool"].as_bool() == Some(true) || v["int"].as_i64() == Some(1));
+    // (off by your own config: nothing to do, nothing to give back)
+    if !on { return; }
+    let full = ask("j/workspaces").and_then(|t| serde_json::from_str::<Value>(&t).ok()).is_some_and(|v| v.as_array().is_some_and(|l| l.iter().any(|w| w["hasfullscreen"].as_bool() == Some(true))));
+    if !full {
+        if owed { set(true); let _ = std::fs::remove_file(&note); }
+        return;
+    }
+    let _ = std::fs::write(&note, "");
+    set(false);
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(4));
+        set(true);
+        let _ = std::fs::remove_file(&note);
     });
 }
 

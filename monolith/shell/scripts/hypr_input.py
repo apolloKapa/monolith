@@ -7,7 +7,8 @@
 
 The options, by their place in Hyprland's config ("input:touchpad:natural_scroll"): the keyboard
 (repeat_delay, repeat_rate, numlock_by_default, kb_layout "us,gr", kb_variant, kb_options), the
-mouse (sensitivity -1..1, accel_profile "flat" or "", scroll_factor, natural_scroll), the touchpad
+mouse (sensitivity -1..1, accel_profile "flat" or "", scroll_factor, natural_scroll; the pointer
+hidden while it's still, cursor:inactive_timeout in seconds, 0 never), the touchpad
 (tap-to-click, natural_scroll, disable_while_typing), gaps (general:gaps_in, gaps_out), rounded
 corners (decoration:rounding), the blur's strength (decoration:blur:size, passes: Settings ->
 Appearance -> Effects -> Blur strength) and animations on or off (animations:enabled). The older names
@@ -32,7 +33,9 @@ import hypr_files as hf  # noqa: E402
 KEYS = {"input:scroll_factor": (0.1, 5.0, False), "input:sensitivity": (-1.0, 1.0, False),
         "input:repeat_delay": (50, 3000, True), "input:repeat_rate": (1, 200, True),
         "general:gaps_in": (0, 100, True), "general:gaps_out": (0, 200, True), "decoration:rounding": (0, 100, True),
-        "decoration:blur:size": (1, 20, True), "decoration:blur:passes": (1, 8, True)}
+        "decoration:blur:size": (1, 20, True), "decoration:blur:passes": (1, 8, True),
+        # (the pointer hidden after this many seconds without moving; 0 never)
+        "cursor:inactive_timeout": (0, 3600, False)}
 FLAGS = {"input:numlock_by_default", "input:natural_scroll", "input:touchpad:tap-to-click",
          "input:touchpad:natural_scroll", "input:touchpad:disable_while_typing", "animations:enabled"}
 # text settings, and what each may hold (they go into the config as written)

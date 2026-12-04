@@ -32,20 +32,53 @@ pub fn look(text: (u8, u8, u8), accent: (u8, u8, u8), dark: bool) -> Option<Look
 /// shadow it casts is that shape's, not a box's
 pub struct Mask { pub a: Vec<u8>, pub w: usize, pub h: usize, pub hash: u64 }
 
-/// the mask of a picture `pw` × `ph` (premultiplied, alpha 4th) drawn `sc` times the logical size
+/// the mask of a picture `pw` × `ph` (premultiplied, alpha 4th) drawn `sc` times the logical size.
+/// A widget that moves is asked for it with every frame: it reads the picture a row at a time
+/// (each pixel looked up by itself, with a slow hash after, it took a millisecond a frame)
 pub fn mask_of(pic: &[u8], pw: usize, ph: usize, sc: usize) -> Mask {
-    use std::hash::{Hash, Hasher};
+    let _t = crate::prof::Part::new(&crate::prof::SHADOW_NS);
+    mask_make(pic, pw, ph, sc)
+}
+fn mask_make(pic: &[u8], pw: usize, ph: usize, sc: usize) -> Mask {
     let sc = sc.max(1);
     let (w, h) = ((pw / sc).max(1), (ph / sc).max(1));
     let mut a = vec![0u8; w * h];
-    for y in 0..h { for x in 0..w {
-        let mut n = 0u32;
-        for sy in 0..sc { for sx in 0..sc { n += pic.get(((y * sc + sy) * pw + x * sc + sx) * 4 + 3).copied().unwrap_or(0) as u32; } }
-        a[y * w + x] = (n / (sc * sc) as u32) as u8;
-    } }
-    let mut hs = std::collections::hash_map::DefaultHasher::new();
-    a.hash(&mut hs);
-    Mask { hash: hs.finish(), a, w, h }
+    if pw >= w * sc && ph >= h * sc && pic.len() >= pw * ph * 4 {
+        let mut acc = vec![0u32; w];
+        let div = (sc * sc) as u32;
+        for y in 0..h {
+            let out = &mut a[y * w..(y + 1) * w];
+            if sc == 1 {
+                for (o, px) in out.iter_mut().zip(pic[y * pw * 4..(y * pw + w) * 4].chunks_exact(4)) { *o = px[3]; }
+                continue;
+            }
+            acc.fill(0);
+            for sy in 0..sc {
+                let row = &pic[(y * sc + sy) * pw * 4..((y * sc + sy) * pw + w * sc) * 4];
+                for (n, cell) in acc.iter_mut().zip(row.chunks_exact(sc * 4)) { for px in cell.chunks_exact(4) { *n += px[3] as u32; } }
+            }
+            for (o, n) in out.iter_mut().zip(&acc) { *o = (n / div) as u8; }
+        }
+    } else {
+        // (a picture smaller than a logical pixel, or shorter than it says: pixel by pixel)
+        for y in 0..h { for x in 0..w {
+            let mut n = 0u32;
+            for sy in 0..sc { for sx in 0..sc { n += pic.get(((y * sc + sy) * pw + x * sc + sx) * 4 + 3).copied().unwrap_or(0) as u32; } }
+            a[y * w + x] = (n / (sc * sc) as u32) as u8;
+        } }
+    }
+    Mask { hash: quick_hash(&a, w), a, w, h }
+}
+
+/// a number that changes when the bytes do (to tell a shape that moved from one that didn't; eight
+/// bytes a step)
+fn quick_hash(a: &[u8], w: usize) -> u64 {
+    const K: u64 = 0x517c_c1b7_2722_0a95;
+    let mut h = (a.len() as u64 ^ ((w as u64) << 32)).wrapping_mul(K);
+    let mut words = a.chunks_exact(8);
+    for c in &mut words { h = (h.rotate_left(5) ^ u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]])).wrapping_mul(K); }
+    for b in words.remainder() { h = (h.rotate_left(5) ^ *b as u64).wrapping_mul(K); }
+    h
 }
 
 /// three box blurs one way then the other: as good as a gaussian of `sigma` cells, in time that
@@ -81,18 +114,48 @@ fn soften(v: &mut [f32], w: usize, h: usize, sigma: f32) {
     }
 }
 
-/// a shape's shadow (its mask at (p, p) in the picture; `k` logical px a picture pixel): the shape
-/// blurred, moved by the look's distance, in its colour; nothing under the shape itself
-#[allow(clippy::too_many_arguments)]
-pub fn paint_mask(out: &mut [u8], bw: u32, bh: u32, k: f32, p: f32, l: &Look, alpha: f32, m: &Mask) {
-    let (gw, gh) = (bw as usize, bh as usize);
+/// how much of each cell of a picture `gw` × `gh` (`k` logical px a cell) the shape covers, the
+/// shape's mask at (p, p) in it: 0 to 1
+fn cover(m: &Mask, gw: usize, gh: usize, k: f32, p: f32) -> Vec<f32> {
+    let mut cov = vec![0.0f32; gw * gh];
+    let (ki, pi) = (k.round().max(1.0) as usize, p.round().max(0.0) as usize);
+    if (k - ki as f32).abs() < 0.001 && (p - pi as f32).abs() < 0.001 && p >= 0.0 {
+        // (whole logical pixels a cell, as it always is: each cell the sum of the mask's pixels
+        // in it, a row of the mask at a time)
+        let mut sum = vec![0u32; gw];
+        let scale = 1.0 / (ki * ki * 255) as f32;
+        // (the mask's first pixels fill what's left of the cell the room before it ends in)
+        let (c0, first) = (pi / ki, ((ki - pi % ki) % ki).min(m.w));
+        for cy in 0..gh {
+            // (the mask's rows in this row of cells)
+            let (y0, y1) = ((cy * ki).saturating_sub(pi), ((cy + 1) * ki).saturating_sub(pi).min(m.h));
+            if y0 >= y1 { continue; }
+            sum.fill(0);
+            for ly in y0..y1 {
+                let row = &m.a[ly * m.w..(ly + 1) * m.w];
+                let (head, rest) = row.split_at(first);
+                let mut cx = c0;
+                if first > 0 { if cx < gw { sum[cx] += head.iter().map(|v| *v as u32).sum::<u32>(); } cx += 1; }
+                for cell in rest.chunks(ki) {
+                    if cx >= gw { break; }
+                    sum[cx] += cell.iter().map(|v| *v as u32).sum::<u32>();
+                    cx += 1;
+                }
+            }
+            for (o, n) in cov[cy * gw..(cy + 1) * gw].iter_mut().zip(&sum) { *o = *n as f32 * scale; }
+        }
+        return cov;
+    }
+    cover_slow(m, gw, gh, k, p)
+}
+/// the same a point at a time (cells that aren't whole logical pixels)
+fn cover_slow(m: &Mask, gw: usize, gh: usize, k: f32, p: f32) -> Vec<f32> {
+    let mut cov = vec![0.0f32; gw * gh];
     let at = |lx: f32, ly: f32| -> f32 {
         let (x, y) = (lx.floor(), ly.floor());
         if x < 0.0 || y < 0.0 || x >= m.w as f32 || y >= m.h as f32 { 0.0 } else { m.a[y as usize * m.w + x as usize] as f32 / 255.0 }
     };
-    // (how much of each of its pixels the shape covers, where it casts: the look's distance on)
     let n = (k.round() as usize).max(1);
-    let mut cov = vec![0.0f32; gw * gh];
     for y in 0..gh { for x in 0..gw {
         let mut c = 0.0;
         for sy in 0..n { for sx in 0..n {
@@ -101,20 +164,115 @@ pub fn paint_mask(out: &mut [u8], bw: u32, bh: u32, k: f32, p: f32, l: &Look, al
         } }
         cov[y * gw + x] = c / (n * n) as f32;
     } }
+    cov
+}
+
+/// a shape's shadow (its mask at (p, p) in the picture; `k` logical px a picture pixel): the shape
+/// blurred, moved by the look's distance, in its colour; nothing under the shape itself
+#[allow(clippy::too_many_arguments)]
+pub fn paint_mask(out: &mut [u8], bw: u32, bh: u32, k: f32, p: f32, l: &Look, alpha: f32, m: &Mask) {
+    let _t = crate::prof::Part::new(&crate::prof::SHADOW_NS);
+    let (gw, gh) = (bw as usize, bh as usize);
+    // (how much of each of its pixels the shape covers, where it casts: the look's distance on)
+    let mut cov = cover(m, gw, gh, k, p);
     if !l.hard { soften(&mut cov, gw, gh, (l.blur / 2.0 / k).max(0.3)); }
     let a = (l.alpha * alpha.clamp(0.0, 1.0)).clamp(0.0, 1.0);
     // (a thin line of text covers little of the blur round it: stronger, or it hardly shows)
-    let gain = if l.hard { 1.0 } else { 1.8 };
-    for y in 0..gh { for x in 0..gw {
-        let (px, py) = ((x as f32 + 0.5) * k, (y as f32 + 0.5) * k);
-        let under = at(px - p + l.dx, py - p + l.dy);
-        let v = ((cov[y * gw + x] * gain).min(1.0) * (1.0 - under) * a * 255.0).round() as u32;
-        let i = (y * gw + x) * 4;
-        out[i] = (l.rgb.2 as u32 * v / 255) as u8;
-        out[i + 1] = (l.rgb.1 as u32 * v / 255) as u8;
-        out[i + 2] = (l.rgb.0 as u32 * v / 255) as u8;
-        out[i + 3] = v as u8;
-    } }
+    let gain = if l.hard { 1.0 } else { GAIN };
+    // (the shape's own pixel under each cell's middle, if there is one: found once a column and
+    // once a row)
+    let under_at = |n: usize, d: f32, len: usize| -> Vec<Option<usize>> {
+        (0..n).map(|i| { let v = ((i as f32 + 0.5) * k - p + d).floor(); (v >= 0.0 && v < len as f32).then_some(v as usize) }).collect()
+    };
+    let (ux, uy) = (under_at(gw, l.dx, m.w), under_at(gh, l.dy, m.h));
+    let (b, g, r) = (l.rgb.2 as u32, l.rgb.1 as u32, l.rgb.0 as u32);
+    for y in 0..gh {
+        let mrow = uy[y].map(|my| &m.a[my * m.w..(my + 1) * m.w]);
+        let crow = &cov[y * gw..(y + 1) * gw];
+        for (x, px) in out[y * gw * 4..(y + 1) * gw * 4].chunks_exact_mut(4).enumerate() {
+            let under = match (mrow, ux[x]) { (Some(row), Some(mx)) => row[mx] as f32 / 255.0, _ => 0.0 };
+            let v = ((crow[x] * gain).min(1.0) * (1.0 - under) * a * 255.0).round() as u32;
+            px.copy_from_slice(&[(b * v / 255) as u8, (g * v / 255) as u8, (r * v / 255) as u8, v as u8]);
+        }
+    }
+}
+/// how much stronger a soft shape's shadow is than its blur alone
+const GAIN: f32 = 1.8;
+
+/// A shape's soft shadow at its picture's own size (`s` pixels a logical px), for where the shadow
+/// is drawn in one picture with what casts it (the lock screen, the widget editor). `out` (`ow` ×
+/// `oh`, B, G, R, A premultiplied) gets all of it: the shape `face` (`fw` × `fh`, premultiplied)
+/// lies at (`room`, `room`) in it. The blur is worked out four logical px a cell and stretched (a
+/// blur loses nothing by it), then cut by the face's own pixels: nothing under the shape itself.
+/// (It used to be blurred a logical pixel a cell and stretched by the picture library: 30 ms for a
+/// clock whose hand moves every frame, so the lock screen crawled with a glow on)
+#[allow(clippy::too_many_arguments)]
+pub fn paint_under(out: &mut [u8], ow: usize, oh: usize, room: i32, face: &[u8], fw: usize, fh: usize, s: usize, l: &Look) {
+    let _t = crate::prof::Part::new(&crate::prof::SHADOW_NS);
+    if out.len() < ow * oh * 4 || face.len() < fw * fh * 4 || ow == 0 || oh == 0 { return; }
+    let s = s.max(1);
+    let m = mask_make(face, fw, fh, s);
+    let p = pad(l);
+    const K: usize = 4;
+    let (gw, gh) = (((m.w as f32 + 2.0 * p) / K as f32).ceil() as usize + 1, ((m.h as f32 + 2.0 * p) / K as f32).ceil() as usize + 1);
+    let mut cov = cover(&m, gw, gh, K as f32, p);
+    soften(&mut cov, gw, gh, (l.blur / 2.0 / K as f32).max(0.3));
+    let most = l.alpha.clamp(0.0, 1.0);
+    let a = most * GAIN;
+    // (a pixel of `out` in the blur's cells: the caster sits the look's distance from the face,
+    // the blur's picture `p` logical px before the caster. `per` pixels a cell; cell 0's middle
+    // is at pixel `-x0`)
+    let per = s * K;
+    let start = |d: f32| 0.5 - room as f32 + (p - d) * s as f32 - 0.5 * per as f32;
+    // (across: every cell's pixels lie the same way between it and the next, so how far each is
+    // on its way (in 256ths) is worked out once, for one cell)
+    let x0 = start(l.dx);
+    let first = (-x0).ceil() as i64;
+    let ts: Vec<u32> = (0..per).map(|j| (((j as f32 + first as f32 + x0) / per as f32).clamp(0.0, 0.999) * 256.0) as u32).collect();
+    let y0 = start(l.dy);
+    // (the shadow's four bytes for each strength, in its colour)
+    let lut: Vec<[u8; 4]> = (0..256u32).map(|v| [(l.rgb.2 as u32 * v / 255) as u8, (l.rgb.1 as u32 * v / 255) as u8, (l.rgb.0 as u32 * v / 255) as u8, v as u8]).collect();
+    // (a row of cells as whole numbers, all of it 65535, a clear cell past its end; and the row
+    // of pixels made from it)
+    let mut line = vec![0u32; gw + 1];
+    let mut cs = vec![0u32; ow];
+    for y in 0..oh {
+        let row = &mut out[y * ow * 4..(y + 1) * ow * 4];
+        // (this row of pixels between two rows of cells; past the last: nothing)
+        let cy = ((y as f32 + y0) / per as f32).max(0.0);
+        let j0 = cy.floor() as usize;
+        if j0 >= gh { row.fill(0); continue; }
+        let ty = cy - j0 as f32;
+        let top = &cov[j0 * gw..(j0 + 1) * gw];
+        if j0 + 1 < gh { let bot = &cov[(j0 + 1) * gw..(j0 + 2) * gw]; for ((o, t), b) in line.iter_mut().zip(top).zip(bot) { *o = (((t + (b - t) * ty) * a).min(most) * 65535.0) as u32; } }
+        else { for (o, t) in line.iter_mut().zip(top) { *o = ((t * (1.0 - ty) * a).min(most) * 65535.0) as u32; } }
+        // (across: before the first cell's middle its own strength, then cell by cell)
+        let lead = first.clamp(0, ow as i64) as usize;
+        cs[..lead].fill(line[0]);
+        let mut i = if first < 0 { (-first) as usize / per } else { 0 };
+        let mut done = lead;
+        while i < gw {
+            let xa = first + (i * per) as i64;
+            if xa >= ow as i64 { break; }
+            let (from, to) = (xa.max(0) as usize, ((xa + per as i64).max(0) as usize).min(ow));
+            let (c0, c1) = (line[i], line[i + 1]);
+            for (o, t) in cs[from..to].iter_mut().zip(&ts[(from as i64 - xa) as usize..]) { *o = (c0 * (256 - t) + c1 * t) >> 8; }
+            done = to;
+            i += 1;
+        }
+        cs[done..].fill(0);
+        // (the face's row here, if it reaches this far: its pixels cut the shadow under them)
+        let fy = y as i32 - room;
+        let frow = (fy >= 0 && (fy as usize) < fh).then(|| &face[fy as usize * fw * 4..(fy as usize + 1) * fw * 4]);
+        let (f0, f1) = match frow { Some(_) => ((room.max(0) as usize).min(ow), (room.max(0) as usize + fw).min(ow)), None => (ow, ow) };
+        for (px, c) in row[..f0 * 4].chunks_exact_mut(4).zip(&cs[..f0]) { px.copy_from_slice(&lut[((c * 255 + 32768) >> 16) as usize]); }
+        if let Some(f) = frow {
+            for ((px, c), fp) in row[f0 * 4..f1 * 4].chunks_exact_mut(4).zip(&cs[f0..f1]).zip(f.chunks_exact(4)) {
+                px.copy_from_slice(&lut[((c * (255 - fp[3] as u32) + 32768) >> 16) as usize]);
+            }
+            for (px, c) in row[f1 * 4..].chunks_exact_mut(4).zip(&cs[f1..]) { px.copy_from_slice(&lut[((c * 255 + 32768) >> 16) as usize]); }
+        }
+    }
 }
 
 /// how far round the box the shadow reaches (logical px)
@@ -152,6 +310,7 @@ impl Shadow {
 // its anchors, size and margins alone, so the parent's are remembered (`Placed`) and the shadow's
 // worked out from them.
 
+use crate::ExactBuffer as _;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, Layer, LayerSurface};
 use smithay_client_toolkit::shell::WaylandSurface;
 
@@ -376,6 +535,7 @@ fn edge_sdf(x: f32, y: f32, w: f32, h: f32, r: f32, ed: Edge) -> f32 {
 /// ears and all: the shadow goes round its corners and up its sides, nothing cut off)
 #[allow(clippy::too_many_arguments)]
 pub fn paint_shape(out: &mut [u8], bw: u32, bh: u32, k: f32, w: f32, h: f32, r: f32, p: f32, l: &Look, alpha: f32, cut: Option<(f32, bool)>, edge: Option<Edge>) {
+    let _t = crate::prof::Part::new(&crate::prof::SHADOW_NS);
     let (hx, hy) = (w / 2.0, h / 2.0);
     // (the picture is already set this far down and across: the shadow's box sits in its middle,
     // the menu's own box back by as much)
@@ -426,13 +586,15 @@ pub fn paint_shape(out: &mut [u8], bw: u32, bh: u32, k: f32, w: f32, h: f32, r: 
     for y in 0..bh {
         for x in 0..bw {
             let (px, py) = ((x as f32 + 0.5) * k, (y as f32 + 0.5) * k);
-            let d = sdf(px, py, mx, my);
-            let cover = if let Some(b) = &blurred { b[(y * bw + x) as usize] } else if l.hard { (0.5 - d / k).clamp(0.0, 1.0) } else { cdf(-d / sigma) };
             // (the menu's own box: nothing under it; softly at its edge, at this size)
             let outside = (sdf(px, py, ox, oy) / k + 0.5).clamp(0.0, 1.0);
+            let i = ((y * bw + x) * 4) as usize;
+            // (under the box, most of the picture: clear, with none of the blur worked out for it)
+            if outside <= 0.0 { out[i..i + 4].fill(0); continue; }
+            let d = sdf(px, py, mx, my);
+            let cover = if let Some(b) = &blurred { b[(y * bw + x) as usize] } else if l.hard { (0.5 - d / k).clamp(0.0, 1.0) } else { cdf(-d / sigma) };
             let keep = match cut { Some((line, below)) => { let d = if below { py - line } else { line - py }; (d / 6.0).clamp(0.0, 1.0) } None => 1.0 };
             let v = (a * cover * outside * keep * 255.0).round() as u32;
-            let i = ((y * bw + x) * 4) as usize;
             out[i] = (l.rgb.2 as u32 * v / 255) as u8;
             out[i + 1] = (l.rgb.1 as u32 * v / 255) as u8;
             out[i + 2] = (l.rgb.0 as u32 * v / 255) as u8;
@@ -481,7 +643,7 @@ fn frame_any(sh: &mut Shadow, (x, y, w, h): (f32, f32, f32, f32), r: f32, alpha:
                     let mut link = link.borrow_mut();
                     if let Some(own) = &mut link.own {
                         own.waiting = None;
-                        if own.ready { if let Ok((buffer, canvas)) = sh.pool.create_buffer(1, 1, 4, smithay_client_toolkit::reexports::client::protocol::wl_shm::Format::Argb8888) {
+                        if own.ready { if let Ok((buffer, canvas)) = sh.pool.buffer_exact(1, 1, 4, smithay_client_toolkit::reexports::client::protocol::wl_shm::Format::Argb8888) {
                             canvas[..4].fill(0);
                             if own.viewport.is_none() { own.layer.set_size(1, 1); own.sent = None; }
                             let _ = buffer.attach_to(&sh.surface);
@@ -526,7 +688,7 @@ fn frame_any(sh: &mut Shadow, (x, y, w, h): (f32, f32, f32, f32), r: f32, alpha:
     }
     let at = rest;
     let (fw, fh) = (bw + room.2.max(0) as u32, bh + room.3.max(0) as u32);
-    let Ok((buffer, canvas)) = sh.pool.create_buffer(fw as i32, fh as i32, fw as i32 * 4, smithay_client_toolkit::reexports::client::protocol::wl_shm::Format::Argb8888) else { return };
+    let Ok((buffer, canvas)) = sh.pool.buffer_exact(fw as i32, fh as i32, fw as i32 * 4, smithay_client_toolkit::reexports::client::protocol::wl_shm::Format::Argb8888) else { return };
     let need = (bw * bh * 4) as usize;
     // (the line in the picture: the picture's top is at `at` in the parent)
     let cut = cut.map(|(line, below)| (line - at.1 as f32, below));
@@ -679,5 +841,151 @@ mod tests {
         let b = Edge { e: 20.0, bottom: true };
         assert!(edge_sdf(15.0, 37.0, w, h, r, b) < 0.0, "a bottom bar has its ears at the bottom");
         assert!(edge_sdf(3.0, 25.0, w, h, r, b) > 0.0);
+    }
+}
+
+#[cfg(test)]
+mod paint_test {
+    use super::*;
+
+    /// a ring, a thin bar and a see-through disc, `s` pixels a logical px (premultiplied)
+    fn picture(w: usize, h: usize, s: usize) -> Vec<u8> {
+        let (pw, ph) = (w * s, h * s);
+        let mut pic = vec![0u8; pw * ph * 4];
+        for y in 0..ph { for x in 0..pw {
+            let (lx, ly) = ((x as f32 + 0.5) / s as f32, (y as f32 + 0.5) / s as f32);
+            let d = ((lx - w as f32 / 2.0).powi(2) + (ly - h as f32 / 2.0).powi(2)).sqrt();
+            let ring = (d - h as f32 * 0.4).abs() < 3.0;
+            let bar = (ly - h as f32 * 0.5).abs() < 1.0 && lx > 4.0 && lx < w as f32 - 9.0;
+            let a = if ring || bar { 255 } else if d < h as f32 * 0.2 { 120 } else { 0 };
+            pic[(y * pw + x) * 4..(y * pw + x) * 4 + 4].copy_from_slice(&[a / 2, a / 3, a, a]);
+        } }
+        pic
+    }
+
+    /// the mask read a row at a time is the one read a pixel at a time, and its number changes
+    /// with any pixel of it
+    #[test]
+    fn the_quick_mask_is_the_slow_one() {
+        for s in [1usize, 2, 3] {
+            let (w, h) = (61, 47);
+            let pic = picture(w, h, s);
+            let m = mask_of(&pic, w * s, h * s, s);
+            assert_eq!((m.w, m.h), (w, h));
+            for y in 0..h { for x in 0..w {
+                let mut n = 0u32;
+                for sy in 0..s { for sx in 0..s { n += pic[((y * s + sy) * w * s + x * s + sx) * 4 + 3] as u32; } }
+                assert_eq!(m.a[y * w + x], (n / (s * s) as u32) as u8, "at {x},{y}, {s} px a logical px");
+            } }
+            let mut other = pic.clone();
+            let i = ((h / 2 * s) * w * s + 7 * s) * 4 + 3;
+            other[i] = other[i].wrapping_add(90);
+            for d in 1..s * s { other[i + d * 4 % (s * 4)] = other[i]; }
+            let m2 = mask_of(&other, w * s, h * s, s);
+            if m2.a != m.a { assert_ne!(m.hash, m2.hash); }
+        }
+        // (one changed alpha at a logical pixel a pixel: another number)
+        let pic = picture(40, 30, 1);
+        let mut other = pic.clone();
+        other[(15 * 40 + 20) * 4 + 3] ^= 0x40;
+        assert_ne!(mask_of(&pic, 40, 30, 1).hash, mask_of(&other, 40, 30, 1).hash);
+    }
+
+    /// the cover summed a row at a time is the one sampled a point at a time, whatever the room
+    /// round the shape and the cell's size
+    #[test]
+    fn the_quick_cover_is_the_slow_one() {
+        let (w, h) = (61, 47);
+        let m = mask_of(&picture(w, h, 1), w, h, 1);
+        for k in [1.0f32, 4.0] { for p in [0.0f32, 3.0, 26.0, 27.0, 29.0] {
+            let (gw, gh) = (((w as f32 + 2.0 * p) / k).ceil() as usize, ((h as f32 + 2.0 * p) / k).ceil() as usize);
+            let (quick, slow) = (cover(&m, gw, gh, k, p), cover_slow(&m, gw, gh, k, p));
+            let worst = quick.iter().zip(&slow).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            assert!(worst < 1e-4, "cells of {k}, room {p}: {worst} apart");
+            assert!(quick.iter().sum::<f32>() > 1.0);
+        } }
+    }
+
+    /// the lock screen's quick shadow (blurred four logical px a cell, stretched, cut by the
+    /// shape's own pixels) is the one made a logical pixel a cell: a blur loses nothing by it
+    #[test]
+    fn the_stretched_shadow_is_the_fine_one() {
+        let (w, h) = (120usize, 90usize);
+        for (dx, dy, s) in [(0.0f32, 0.0f32, 1usize), (3.0, 6.0, 1), (-4.0, 5.0, 1), (0.0, 0.0, 2)] {
+            let l = Look { rgb: (200, 100, 50), alpha: 0.85, blur: 19.8, dx, dy, hard: false };
+            let pic = picture(w, h, s);
+            let p = pad(&l);
+            let room = (p * s as f32).ceil() as i32;
+            let (ow, oh) = (w * s + 2 * room as usize, h * s + 2 * room as usize);
+            let mut quick = vec![7u8; ow * oh * 4];
+            paint_under(&mut quick, ow, oh, room, &pic, w * s, h * s, s, &l);
+            // (the fine one: a logical pixel a cell, the shape at (p, p))
+            let m = mask_of(&pic, w * s, h * s, s);
+            let (mw, mh) = (w + 2 * p as usize, h + 2 * p as usize);
+            let mut fine = vec![0u8; mw * mh * 4];
+            paint_mask(&mut fine, mw as u32, mh as u32, 1.0, p, &l, 1.0, &m);
+            let (mut sum, mut worst, mut n, mut lit) = (0.0f64, 0i32, 0u32, 0u32);
+            for y in 0..oh { for x in 0..ow {
+                // (this pixel in the fine picture: that one lies the look's distance on)
+                let (fx, fy) = (((x as f32 + 0.5) / s as f32 - dx).floor() as i32, ((y as f32 + 0.5) / s as f32 - dy).floor() as i32);
+                if fx < 0 || fy < 0 || fx >= mw as i32 || fy >= mh as i32 { continue; }
+                // (at the shape's own edge the fine one is cut a logical pixel at a time, the
+                // quick one a pixel at a time: not compared where the shape is part there)
+                let (lx, ly) = (((x as i32 - room) as f32 / s as f32).floor() as i32, ((y as i32 - room) as f32 / s as f32).floor() as i32);
+                let part = lx >= 0 && ly >= 0 && (lx as usize) < w && (ly as usize) < h && !matches!(m.a[ly as usize * w + lx as usize], 0 | 255);
+                if part && s > 1 { continue; }
+                let (a, b) = (quick[(y * ow + x) * 4 + 3] as i32, fine[(fy as usize * mw + fx as usize) * 4 + 3] as i32);
+                sum += (a - b).abs() as f64; worst = worst.max((a - b).abs()); n += 1;
+                if a > 40 { lit += 1; }
+            } }
+            assert!(lit > 500, "a shadow is there ({lit} pixels of it)");
+            assert!(sum / (n as f64) < 3.0 && worst < 48, "moved {dx},{dy}, {s} px a logical px: {:.2} apart a pixel, {worst} at most", sum / n as f64);
+            // (premultiplied, in the look's colour, and nothing under the solid ring)
+            let mid = ((room as usize + h * s / 2) * ow + room as usize + ((w as f32 / 2.0 + h as f32 * 0.4) * s as f32) as usize) * 4;
+            assert_eq!(quick[mid + 3], 0, "nothing under the shape itself");
+            for px in quick.chunks_exact(4) { assert!(px[0] <= px[3] && px[1] <= px[3] && px[2] <= px[3]); }
+        }
+    }
+
+    /// how long each step takes (cargo test --release shadow_times -- --ignored --nocapture)
+    #[test]
+    #[ignore]
+    fn shadow_times() {
+        let (w, h) = (512usize, 512usize);
+        let pic = picture(w, h, 1);
+        let l = Look { rgb: (200, 100, 50), alpha: 0.85, blur: 19.8, dx: 0.0, dy: 0.0, hard: false };
+        let p = pad(&l);
+        let time = |name: &str, f: &mut dyn FnMut()| { let t = std::time::Instant::now(); for _ in 0..200 { f(); } eprintln!("{name}: {:.3} ms", t.elapsed().as_secs_f64() * 1000.0 / 200.0); };
+        time("mask_of", &mut || { std::hint::black_box(mask_of(&pic, w, h, 1)); });
+        let m = mask_of(&pic, w, h, 1);
+        time("hash", &mut || { std::hint::black_box(quick_hash(&m.a, m.w)); });
+        let (gw, gh) = (((w as f32 + 2.0 * p) / 4.0).ceil() as usize, ((h as f32 + 2.0 * p) / 4.0).ceil() as usize);
+        time("cover", &mut || { std::hint::black_box(cover(&m, gw, gh, 4.0, p)); });
+        let cov = cover(&m, gw, gh, 4.0, p);
+        time("soften", &mut || { let mut c = cov.clone(); soften(&mut c, gw, gh, l.blur / 8.0); std::hint::black_box(c); });
+        let mut out = vec![0u8; gw * gh * 4];
+        time("paint_mask", &mut || { paint_mask(&mut out, gw as u32, gh as u32, 4.0, p, &l, 1.0, &m); });
+        let room = p as i32;
+        let (ow, oh) = (w + 2 * room as usize, h + 2 * room as usize);
+        let mut big = vec![0u8; ow * oh * 4];
+        time("paint_under", &mut || { paint_under(&mut big, ow, oh, room, &pic, w, h, 1, &l); });
+        let mut boxed = vec![0u8; ow * oh * 4];
+        time("paint box, full size", &mut || { paint(&mut boxed, ow as u32, oh as u32, 1.0, w as f32, h as f32, 20.0, p, &l, 1.0); });
+    }
+
+    /// a box's shadow: nothing under the box itself, all round it something
+    #[test]
+    fn a_box_casts_round_itself_only() {
+        let l = Look { rgb: (0, 0, 0), alpha: 0.55, blur: 19.8, dx: 0.0, dy: 6.0, hard: false };
+        let (w, h, p) = (200.0f32, 120.0f32, pad(&l));
+        let (bw, bh) = ((w + 2.0 * p) as u32, (h + 2.0 * p) as u32);
+        let mut out = vec![9u8; (bw * bh * 4) as usize];
+        paint(&mut out, bw, bh, 1.0, w, h, 16.0, p, &l, 1.0);
+        let a = |x: f32, y: f32| out[((y as u32 * bw + x as u32) * 4 + 3) as usize];
+        // (the box itself lies the look's distance back in the picture)
+        assert_eq!(a(p + w / 2.0, p - l.dy + h / 2.0), 0);
+        assert_eq!(a(p + 20.0, p - l.dy + 20.0), 0);
+        assert!(a(p + w / 2.0, p - l.dy + h + 4.0) > 40, "under its bottom edge: {}", a(p + w / 2.0, p - l.dy + h + 4.0));
+        assert!(a(p - 3.0, p + h / 2.0) > 10);
     }
 }

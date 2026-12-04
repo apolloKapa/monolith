@@ -197,7 +197,7 @@ panel_draw() {
         for l in "${MONO_LOGO[@]}"; do
             grad_build "$l"; buf+=$'\e['"${r};${ll}H${BOLD}${GL}"; r=$(( r + 1 ))
         done
-        local tag="really good desktop :3"
+        local tag="A really good Linux shell :3"
         buf+=$'\e['"$(( r + 1 ));$(( (TC - ${#tag}) / 2 + 1 ))H${DIM}${tag}${RESET}"
         top=$(( top + 8 ))
     fi
@@ -826,7 +826,7 @@ completion_lines() {
     DONE_LINES=("")
     if [ "$UPDATE_ONLY" = true ]; then grad_build "Monolith is up to date: $TARGET_VERSION ($TARGET_COMMIT)."
     else grad_build "Monolith $TARGET_VERSION ($TARGET_COMMIT) is installed."; fi
-    DONE_LINES+=("${BOLD}${GL}" "${DIM}really good desktop :3${RESET}" "")
+    DONE_LINES+=("${BOLD}${GL}" "${DIM}A really good Linux shell :3${RESET}" "")
     if [ ${#FAILED_PKGS[@]} -gt 0 ]; then
         DONE_LINES+=("${BOLD}${C_RED}These packages failed to install:${RESET}")
         for k in "${FAILED_PKGS[@]}"; do DONE_LINES+=("  ${C_YELLOW}• ${k}${RESET}"); done

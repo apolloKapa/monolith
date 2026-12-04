@@ -79,33 +79,65 @@ fn read() -> Option<Level> {
     Some(Level { volume: s.split_whitespace().nth(1)?.parse().ok()?, muted: s.contains("MUTED"), brightness: false })
 }
 
+/// The level as drawn, on its way to the level set: pulled like a weight on a firm spring that
+/// never swings past (critically damped), so a key's 5 % step is slid along instead of jumped,
+/// and a held key's run of steps is one even move: its speed is carried from step to step, where
+/// starting each step afresh showed as a jolt 25 times a second
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Glide { pub at: f32, speed: f32 }
+impl Glide {
+    /// how firm the pull is (a second): a step is nine tenths done in 130 ms
+    const PULL: f32 = 30.0;
+    pub fn still(at: f32) -> Glide { Glide { at, speed: 0.0 } }
+    /// `dt` seconds further towards `to`; whether it's still on its way
+    pub fn step(&mut self, to: f32, dt: f32) -> bool {
+        let dt = dt.clamp(0.0, 0.1);
+        let off = self.at - to;
+        let c = self.speed + Self::PULL * off;
+        let e = (-Self::PULL * dt).exp();
+        self.at = to + (off + c * dt) * e;
+        self.speed = (c - Self::PULL * (off + c * dt)) * e;
+        if (self.at - to).abs() < 0.0015 && self.speed.abs() < 0.02 { *self = Glide::still(to); return false; }
+        true
+    }
+}
+
 /// a Level each time the output's volume or mute changes (not at the start: that's no change)
 pub fn watch(tx: Sender<Level>) {
+    let (said, heard) = std::sync::mpsc::channel::<()>();
+    // (one listens: a word for each change to an output)
+    std::thread::spawn(move || loop {
+        // (it ends when the shell does: see balance.rs)
+        let mut cmd = Command::new("pactl");
+        cmd.arg("subscribe").stdout(Stdio::piped()).stderr(Stdio::null());
+        unsafe { use std::os::unix::process::CommandExt; cmd.pre_exec(|| { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM); Ok(()) }); }
+        if let Ok(mut child) = cmd.spawn() {
+            if let Some(out) = child.stdout.take() {
+                for line in BufReader::new(out).lines() {
+                    let Ok(line) = line else { break };
+                    if line.contains("'change'") && line.contains(" sink ") && said.send(()).is_err() { let _ = child.kill(); return; }
+                }
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        std::thread::sleep(Duration::from_secs(3));
+    });
+    // (the other looks, at once: one look for all that was said meanwhile. It used to wait 25 ms
+    // and then look, once for every word, one after another: the pop-up moved that much after
+    // the key, and a held key (25 steps a second) left it next to no room to keep up)
     std::thread::spawn(move || {
         let mut last = read();
-        loop {
-            // (it ends when the shell does: see balance.rs)
-            let mut cmd = Command::new("pactl");
-            cmd.arg("subscribe").stdout(Stdio::piped()).stderr(Stdio::null());
-            unsafe { use std::os::unix::process::CommandExt; cmd.pre_exec(|| { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM); Ok(()) }); }
-            if let Ok(mut child) = cmd.spawn() {
-                if let Some(out) = child.stdout.take() {
-                    for line in BufReader::new(out).lines() {
-                        let Ok(line) = line else { break };
-                        if !(line.contains("'change'") && line.contains(" sink ")) { continue; }
-                        // (a key held down sends a run of these: one look a little after)
-                        std::thread::sleep(Duration::from_millis(25));
-                        let now = read();
-                        if now.is_some() && now != last {
-                            last = now;
-                            if tx.send(now.unwrap()).is_err() { let _ = child.kill(); return; }
-                        }
-                    }
-                }
-                let _ = child.kill();
-                let _ = child.wait();
+        while heard.recv().is_ok() {
+            while heard.try_recv().is_ok() {}
+            let mut now = read();
+            // (said before it could be read: one more look a moment after)
+            if now == last { std::thread::sleep(Duration::from_millis(20)); now = read(); }
+            let Some(l) = now else { continue };
+            if now != last {
+                last = now;
+                if tx.send(l).is_err() { return; }
             }
-            std::thread::sleep(Duration::from_secs(3));
         }
     });
 }
@@ -114,9 +146,9 @@ pub fn watch(tx: Sender<Level>) {
 /// (the keyboard's layout) its name
 /// `layout`: words in place of the level (the keyboard's layout, "Caps Lock on", …) with `icon` in the
 /// bubble; upright (`vertical`): the bubble on top, the level filling upwards, the number (or a short
-/// word) under it
+/// word) under it. `at`: the level as drawn, on its way to `l`'s (the number is `l`'s own)
 #[allow(clippy::too_many_arguments)]
-pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progress: f32, l: Level, layout: Option<&str>, icon: Option<&str>, upright: bool) {
+pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progress: f32, l: Level, at: f32, layout: Option<&str>, icon: Option<&str>, upright: bool) {
     canvas.fill(0);
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return };
     let (wf, hf) = (w as f32 / s, h as f32 / s);
@@ -136,7 +168,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         let control = p.colors.m("surface_container_highest", (42, 42, 42), 1.0);
         let faint = { let mut c = p.colors.text; c.set_alpha(0.45); c };
         Painter::pill(&mut pm, bx * s, by * s, 10.0 * s, bh * s, 5.0 * s, control);
-        let k = if layout.is_some() { 1.0 } else { l.volume.clamp(0.0, 1.0) };
+        let k = if layout.is_some() { 1.0 } else { at.clamp(0.0, 1.0) };
         if k > 0.0 { Painter::pill(&mut pm, bx * s, (by + bh * (1.0 - k)) * s, 10.0 * s, (bh * k).max(10.0) * s, 5.0 * s, if l.muted && layout.is_none() { faint } else { accent }); }
         let word = match layout {
             Some(t) if t.ends_with(" on") => "On".to_string(),
@@ -157,7 +189,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         let (x0, x1) = (64.0, wf - 16.0 - tw - 12.0);
         let faint = { let mut c = p.colors.text; c.set_alpha(0.45); c };
         let control = p.colors.m("surface_container_highest", (42, 42, 42), 1.0);
-        crate::cc::wavy_line(&mut pm, x0, mid, x1 - x0, l.volume.clamp(0.0, 1.0), s, if l.muted { faint } else { accent }, control);
+        crate::cc::wavy_line(&mut pm, x0, mid, x1 - x0, at.clamp(0.0, 1.0), s, if l.muted { faint } else { accent }, control);
         p.text_k(&mut pm, &pct, (wf - 16.0 - tw) * s, mid * s, 11.0 * s, p.colors.text, 0);
     }
     }
@@ -167,3 +199,55 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     }
 }
 
+
+#[cfg(test)]
+mod glide_test {
+    use super::Glide;
+
+    /// a key's step is slid to in under a quarter of a second, never past it, never back
+    #[test]
+    fn a_step_is_slid_to() {
+        let mut g = Glide::still(0.50);
+        let (mut t, mut before, mut at_130) = (0.0f32, 0.50f32, 0.0f32);
+        while g.step(0.55, 1.0 / 240.0) {
+            t += 1.0 / 240.0;
+            assert!(g.at >= before && g.at <= 0.55, "{} after {}", g.at, before);
+            before = g.at;
+            if at_130 == 0.0 && t >= 0.13 { at_130 = g.at; }
+        }
+        assert_eq!(g, Glide::still(0.55));
+        assert!(at_130 >= 0.545, "{at_130}");
+        assert!(t < 0.25, "{t}");
+    }
+
+    /// a held key (a step every 10 pictures of a 240 Hz screen, 42 ms) is one even move: the speed
+    /// stays within an eighth of its mean once it's going (a new slide for every step stopped and started 25 times a second),
+    /// and it's at rest on the last step a fifth of a second after the key is let go
+    #[test]
+    fn a_held_key_is_one_move() {
+        let mut g = Glide::still(0.2);
+        let (mut to, mut speeds) = (0.2f32, Vec::new());
+        for frame in 0..168 {
+            if frame % 10 == 0 && frame < 120 { to += 0.05; }
+            let was = g.at;
+            g.step(to, 1.0 / 240.0);
+            if (60..120).contains(&frame) { speeds.push((g.at - was) * 240.0); }
+            assert!(g.at <= to + 0.0001);
+        }
+        let mean = speeds.iter().sum::<f32>() / speeds.len() as f32;
+        assert!((mean - 1.2).abs() < 0.02, "{mean}");
+        for v in &speeds { assert!((v - mean).abs() < mean * 0.125, "{v} of {mean}"); }
+        // (frame 120 + 48: 200 ms after the last step)
+        assert!((g.at - 0.8).abs() < 0.002, "{}", g.at);
+    }
+
+    /// a long wait between two pictures is no leap: a tenth of a second at most is taken
+    #[test]
+    fn a_late_picture_is_no_leap() {
+        let (mut a, mut b) = (Glide::still(0.0), Glide::still(0.0));
+        a.step(1.0, 5.0);
+        b.step(1.0, 0.1);
+        assert_eq!(a, b);
+        assert!(a.at < 1.0);
+    }
+}

@@ -69,6 +69,7 @@ native_ipc() {
         "lock lock") "$(native_bin)" msg lock ;;
         "wallpaper next") "$(native_bin)" msg wallpaper next ;;
         "desk maximize") "$(native_bin)" msg desk maximize ;;
+        "desk show") "$(native_bin)" msg desk show ;;
         "appimages open") "$(native_bin)" msg appimages ;;
         "widgets edit") "$(native_bin)" msg widgets "${3:-desktop}" ;;
         "status toggle") "$(native_bin)" msg autohide ;;
@@ -172,7 +173,12 @@ native_msg() {
         switcher|overview|windows) "$(native_bin)" msg windows ;;
         wallpaper|wallpapers) "$(native_bin)" msg wallpaper ;;
         quick|system|dashboard|controlcenter) "$(native_bin)" msg hub ;;
-        volume|audio|sound|notifications|notifs) "$(native_bin)" msg hub ;;
+        # (Mod+V: the Media menu on its Audio tab, the big sound page; it used to open the control
+        # center, the same menu as Mod+D)
+        volume|audio|sound) "$(native_bin)" msg page sound ;;
+        # (Mod+V: the side panel, notifications with the time, the weather, the month and the song)
+        sidebar|side|panel) "$(native_bin)" msg page sidebar ;;
+        notifications|notifs) "$(native_bin)" msg hub ;;
         calendar|clock) "$(native_bin)" msg calendar ;;
         network|wifi) "$(native_bin)" msg network ;;
         music|media) "$(native_bin)" msg media ;;
@@ -398,7 +404,9 @@ case "$1" in
     hub) ipc hub toggle "$(page_for "${2:-search}")" ;;
     # Meta+T on niri: maximise or back (the shell: in Desktop mode a floating window keeps its
     # border and gaps and floats again after); without the shell, niri's own way
-    desk) ipc desk "${2:-maximize}" 2>/dev/null \
+    # (monolith desk show: Desktop mode's show desktop, every window out of the way and back)
+    desk) if [ "${2:-maximize}" != maximize ]; then ipc desk "$2"; exit $?; fi
+          ipc desk maximize 2>/dev/null \
             || { niri msg -j focused-window | jq -e .is_floating >/dev/null && niri msg action toggle-window-floating; niri msg action maximize-column; } ;;
     search) ipc hub search "$2" ;;
     settings) ipc settings open "${2:-appearance}" ;;

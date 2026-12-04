@@ -16,7 +16,7 @@ use crate::glyphs::icon;
 pub static SWEEP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// the record's turn in degrees (f32 bits), set by the shell each frame it turns
-pub static SPIN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub static SPIN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 pub struct Now<'a> {
     pub hms: (u32, u32, u32),
@@ -602,58 +602,121 @@ pub fn user(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now
 // ── media: the record ──
 
 pub fn record(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) -> Buttons {
+    let o = n.o;
     let half = w.min(h) / 2.0;
-    let disc_r = half * 0.78;
+    let disc_r = half * (opt_num(o, "discSize", 78.0) as f32 / 100.0).clamp(0.4, 0.95);
     let (cx, cy) = (w / 2.0, h / 2.0);
     let text = p.colors.text;
     let accent = p.colors.accent;
-    let has_art = n.art.is_some() && !n.media.title.is_empty();
-    // the bars around it: the sound's levels, folded so both halves mirror (short dashes at rest)
-    let bw = (std::f32::consts::PI * disc_r / 32.0 * 0.6).max(2.2);
-    let room = (half - disc_r) * 0.92;
+    let on_air = !n.media.title.is_empty();
+    let has_art = n.art.is_some() && on_air && opt_on(o, "showCover", true);
+    // (how far it's turned: the shell's own turning (15° a second while a song plays) at this
+    // record's speed, the way it goes)
+    let turn = {
+        let base = f64::from_bits(SPIN.load(std::sync::atomic::Ordering::Relaxed));
+        let k = opt_num(o, "spinSpeed", 1.0).clamp(0.0, 40.0) * if opt_str(o, "spinDir", "cw") == "ccw" { -1.0 } else { 1.0 };
+        (base * k).rem_euclid(360.0) as f32
+    };
+    // ── the sound around it: its levels as bars, dots or a wave (short at rest) ──
+    let style = opt_str(o, "ringStyle", "bars");
     let bands = n.levels;
-    // (bars of the same height-shade go in one stroke: 16 shades, so a frame strokes a few paths,
-    // not 64)
-    let mut shades: Vec<Option<PathBuilder>> = (0..17).map(|_| None).collect();
-    for i in 0..64usize {
-        let level = if bands.is_empty() || !n.media.playing { 0.0 } else {
-            let fold = i.min(63 - i);
-            bands[((fold as f32 / 32.0 * bands.len() as f32) as usize).min(bands.len() - 1)]
+    if style != "none" {
+        let count = (opt_num(o, "ringBars", 64.0) as usize).clamp(8, 256);
+        let r_in = disc_r + opt_num(o, "ringGap", 0.0) as f32 * s;
+        let reach = (half - r_in).max(1.0);
+        let room = (reach * 0.92 * opt_num(o, "heightScale", 1.0) as f32).min(reach);
+        let rest = (opt_num(o, "restHeight", 3.0) as f32 * s).min(reach);
+        let mirror = opt_on(o, "ringMirror", true);
+        let live = !bands.is_empty() && (n.media.playing || opt_on(o, "ringAlways", false));
+        let start = match opt_str(o, "ringStart", "top") { "right" => 90.0, "bottom" => 180.0, "left" => 270.0, _ => 0.0 } + if opt_on(o, "ringTurns", false) { turn } else { 0.0 };
+        let dim = opt_on(o, "dynamicOpacity", true);
+        // (its colours: its own, the loud parts blending into the second; unset, from the text's to the accent)
+        let own = o["barColor"].as_str().is_some_and(|v| !v.is_empty());
+        let (c1, c2) = (opt_col(p, o, "barColor", text), opt_col(p, o, "barColor2", if own { opt_col(p, o, "barColor", text) } else { accent }));
+        let ink = |level: f32| {
+            let k = if own { level } else { 0.45 + 0.4 * level };
+            Color::from_rgba(c1.red() + (c2.red() - c1.red()) * k, c1.green() + (c2.green() - c1.green()) * k, c1.blue() + (c2.blue() - c1.blue()) * k, if dim { 0.4 + 0.6 * level } else { 1.0 }).unwrap_or(c1)
         };
-        let ang = (i as f32 * 5.625).to_radians();
-        let (sx, sy) = (ang.sin(), -ang.cos());
-        let (r0, r1) = (disc_r, disc_r + level.powf(1.08).mul_add(room, 0.0).max(2.5));
-        let pb = shades[((level.clamp(0.0, 1.0) * 16.0).round() as usize).min(16)].get_or_insert_with(PathBuilder::new);
-        pb.move_to(cx + sx * r0, cy + sy * r0);
-        pb.line_to(cx + sx * r1, cy + sy * r1);
-    }
-    for (q, pb) in shades.into_iter().enumerate() {
-        let Some(path) = pb.and_then(|pb| pb.finish()) else { continue };
-        let level = q as f32 / 16.0;
-        let k = 0.45 + 0.4 * level;
-        let bar_col = Color::from_rgba(text.red() + (accent.red() - text.red()) * k, text.green() + (accent.green() - text.green()) * k, text.blue() + (accent.blue() - text.blue()) * k, 0.4 + 0.6 * level).unwrap_or(text);
-        let mut paint = Paint::default();
-        paint.set_color(bar_col);
-        paint.anti_alias = true;
-        pm.stroke_path(&path, &paint, &Stroke { width: bw, line_cap: LineCap::Butt, ..Default::default() }, Transform::identity(), None);
+        let level_at = |i: usize| -> f32 {
+            if !live { return 0.0; }
+            // (folded so both halves mirror, or once all the way round)
+            let f = if mirror { i.min(count - 1 - i) as f32 / (count as f32 / 2.0) } else { i as f32 / count as f32 };
+            bands[((f * bands.len() as f32) as usize).min(bands.len() - 1)].clamp(0.0, 1.0)
+        };
+        let dir = |i: f32| { let a = (start + i * 360.0 / count as f32).to_radians(); (a.sin(), -a.cos()) };
+        let tip = |level: f32| r_in + (level.powf(1.08) * room).max(rest);
+        if style == "wave" {
+            // (one line through every level's tip, closed and smooth; what's inside it filled, the
+            // room between it and the record left clear)
+            let pts: Vec<(f32, f32)> = (0..count).map(|i| { let (sx, sy) = dir(i as f32); let r = tip(level_at(i)); (cx + sx * r, cy + sy * r) }).collect();
+            let mid = |a: (f32, f32), b: (f32, f32)| ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+            let mut pb = PathBuilder::new();
+            let m0 = mid(pts[count - 1], pts[0]);
+            pb.move_to(m0.0, m0.1);
+            for i in 0..count { let m = mid(pts[i], pts[(i + 1) % count]); pb.quad_to(pts[i].0, pts[i].1, m.0, m.1); }
+            pb.close();
+            let loud = if live { bands.iter().sum::<f32>() / bands.len().max(1) as f32 } else { 0.0 };
+            let col = ink(loud.clamp(0.0, 1.0));
+            if let Some(line) = pb.clone().finish() {
+                let fill = opt_num(o, "fillOpacity", 0.6) as f32;
+                if fill > 0.003 {
+                    pb.push_circle(cx, cy, r_in);
+                    if let Some(path) = pb.finish() {
+                        let mut paint = Paint::default();
+                        paint.set_color(alpha(col, fill.clamp(0.0, 1.0)));
+                        paint.anti_alias = true;
+                        pm.fill_path(&path, &paint, FillRule::EvenOdd, Transform::identity(), None);
+                    }
+                }
+                let mut paint = Paint::default();
+                paint.set_color(col);
+                paint.anti_alias = true;
+                pm.stroke_path(&line, &paint, &Stroke { width: 1.6 * s, ..Default::default() }, Transform::identity(), None);
+            }
+        } else {
+            let bw = (std::f32::consts::TAU * r_in / count as f32 * opt_num(o, "ringWidth", 0.6) as f32).max(1.2);
+            let dots = style == "dots";
+            // (the ones of the same height-shade go in one path: 16 shades, so a frame draws a few
+            // paths, not one for each)
+            let mut shades: Vec<Option<PathBuilder>> = (0..17).map(|_| None).collect();
+            for i in 0..count {
+                let level = level_at(i);
+                let (sx, sy) = dir(i as f32);
+                let r1 = tip(level);
+                let pb = shades[((level * 16.0).round() as usize).min(16)].get_or_insert_with(PathBuilder::new);
+                if dots { pb.push_circle(cx + sx * r1, cy + sy * r1, (bw / 2.0).max(1.0)); }
+                else { pb.move_to(cx + sx * r_in, cy + sy * r_in); pb.line_to(cx + sx * r1, cy + sy * r1); }
+            }
+            let cap = if opt_on(o, "ringRound", false) { LineCap::Round } else { LineCap::Butt };
+            for (q, pb) in shades.into_iter().enumerate() {
+                let Some(path) = pb.and_then(|pb| pb.finish()) else { continue };
+                let mut paint = Paint::default();
+                paint.set_color(ink(q as f32 / 16.0));
+                paint.anti_alias = true;
+                if dots { pm.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None); }
+                else { pm.stroke_path(&path, &paint, &Stroke { width: bw, line_cap: cap, ..Default::default() }, Transform::identity(), None); }
+            }
+        }
     }
     let d = disc_r * 2.0;
     // the disc (its cover, round) and what lies on it (grooves, label) are drawn once and kept: a
     // frame of the turning record is the bars, the disc turned, the rest laid over
-    let (cover, top) = record_layers(p, n, disc_r, has_art);
-    let turn = f32::from_bits(SPIN.load(std::sync::atomic::Ordering::Relaxed));
+    let (cover, top) = record_layers(p, n, disc_r, has_art, opt_on(o, "showGrooves", true), opt_on(o, "showLabel", true));
     let paint = tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() };
     let (x0, y0) = ((cx - disc_r).round() as i32, (cy - disc_r).round() as i32);
     if let Some(cv) = &cover {
-        // (turned only when it's moved half a degree: kept between, so most frames copy it)
-        if has_art && turn != 0.0 {
+        // (turned only when it's moved half a degree: kept between, so most frames copy it. A
+        // song without a cover has only the note on it, which stays upright; with the cover left
+        // off by choice the plain record turns all the same)
+        if n.art.is_some() && on_air && turn != 0.0 {
             let q = ((turn * 2.0).round() / 2.0) % 360.0;
-            let turned = TURNED.with(|t| t.borrow().as_ref().filter(|k| k.0 == q && k.1.width() == cv.width()).map(|k| k.1.clone()));
+            let stamp = cv.data().as_ptr() as usize;
+            let turned = TURNED.with(|t| t.borrow().as_ref().filter(|k| k.0 == q && k.1.width() == cv.width() && k.2 == stamp).map(|k| k.1.clone()));
             let turned = turned.or_else(|| {
                 let mut out = Pixmap::new(cv.width(), cv.height())?;
                 let r = cv.width() as f32 / 2.0;
                 out.draw_pixmap(0, 0, cv.as_ref(), &paint, Transform::from_rotate_at(q, r, r), None);
-                TURNED.with(|t| *t.borrow_mut() = Some((q, out.clone())));
+                TURNED.with(|t| *t.borrow_mut() = Some((q, out.clone(), stamp)));
                 Some(out)
             });
             if let Some(tv) = &turned { blit_over(pm, tv, x0, y0); }
@@ -1085,15 +1148,15 @@ fn blit_over(pm: &mut PixmapMut, src: &Pixmap, x: i32, y: i32) { crate::draw::bl
 
 thread_local! {
     /// the cover turned last: (its angle, the picture)
-    static TURNED: std::cell::RefCell<Option<(f32, Pixmap)>> = const { std::cell::RefCell::new(None) };
+    static TURNED: std::cell::RefCell<Option<(f32, Pixmap, usize)>> = const { std::cell::RefCell::new(None) };
     /// the record's kept layers: (what they were made for, the disc, what's on it)
     static RECORD: std::cell::RefCell<Option<(String, Option<Pixmap>, Option<Pixmap>)>> = const { std::cell::RefCell::new(None) };
 }
 
 /// the record's disc (the cover cut round, or the empty one) and its grooves and label, each a
 /// picture the disc's size, made again only when the cover, size or colours change
-fn record_layers(p: &mut Painter, n: &Now, disc_r: f32, has_art: bool) -> (Option<Pixmap>, Option<Pixmap>) {
-    let key = format!("{} {:?} {:?} {:?}", disc_r, n.art.map(|a| (a.data().as_ptr() as usize, a.width(), a.height())).unwrap_or_default(), p.colors.accent, p.colors.text);
+fn record_layers(p: &mut Painter, n: &Now, disc_r: f32, has_art: bool, grooves: bool, label: bool) -> (Option<Pixmap>, Option<Pixmap>) {
+    let key = format!("{has_art} {grooves} {label} {} {:?} {:?} {:?}", disc_r, n.art.map(|a| (a.data().as_ptr() as usize, a.width(), a.height())).unwrap_or_default(), p.colors.accent, p.colors.text);
     if let Some(hit) = RECORD.with(|r| r.borrow().as_ref().filter(|k| k.0 == key).map(|k| (k.1.clone(), k.2.clone()))) { return hit; }
     let size = (disc_r * 2.0).ceil().max(1.0) as u32;
     let d = disc_r * 2.0;
@@ -1124,19 +1187,22 @@ fn record_layers(p: &mut Painter, n: &Now, disc_r: f32, has_art: bool) -> (Optio
         let mut pm = tp.as_mut();
         let pm = &mut pm;
         // the grooves
-        for i in 0..7 {
+        for i in 0..if grooves { 7 } else { 0 } {
             let light = i % 2 == 0;
             let rr = d * (0.92 - i as f32 * 0.08) / 2.0;
             ring(pm, cx, cy, rr, 1.0, if light { c(255, 255, 255, (0.035 * 255.0) as u8) } else { c(0, 0, 0, (0.06 * 255.0) as u8) });
         }
-        // the label
+        // the label (without it: only the hole in the middle)
         let lr = d * 0.28 / 2.0;
+        if !label { circle(pm, cx, cy, lr * 0.68 * 0.38, c(13, 14, 21, 255)); }
+        if label {
         circle(pm, cx, cy, lr, c(17, 17, 27, 245));
         ring(pm, cx, cy, lr, 1.5, alpha(accent, 0.45));
         let ir = lr * 0.68;
         circle(pm, cx, cy, ir, rgb(p, "surface_container_highest", (42, 42, 42), 1.0));
         ring(pm, cx, cy, ir, 1.0, c(255, 255, 255, 46));
         circle(pm, cx, cy, ir * 0.38, c(13, 14, 21, 255));
+        }
     }
     RECORD.with(|r| *r.borrow_mut() = Some((key, cover.clone(), top.clone())));
     (cover, top)
@@ -1165,7 +1231,7 @@ mod bench {
         let mut px = tiny_skia::Pixmap::new(360, 360).unwrap();
         let t = std::time::Instant::now();
         for i in 0..200 {
-            super::SPIN.store((i as f32 * 0.06).to_bits(), std::sync::atomic::Ordering::Relaxed);
+            super::SPIN.store((i as f64 * 0.06).to_bits(), std::sync::atomic::Ordering::Relaxed);
             px.fill(tiny_skia::Color::TRANSPARENT);
             let mut pm = px.as_mut();
             super::record(&mut p, &mut pm, 360.0, 360.0, 1.0, &now);
@@ -1189,5 +1255,60 @@ mod bench {
         let t = std::time::Instant::now();
         for _ in 0..200 { px.fill(tiny_skia::Color::TRANSPARENT); let mut pm = px.as_mut(); super::record(&mut p, &mut pm, 360.0, 360.0, 1.0, &now3); }
         eprintln!("record frame, no cover: {:.2} ms", t.elapsed().as_secs_f64() * 1000.0 / 200.0);
+
+        // ── the record's own settings (Music → Round): each changes the picture as it says ──
+        // (a cover with a mark on one side, so a turn shows)
+        let mut art = tiny_skia::Pixmap::new(640, 640).unwrap();
+        art.fill(tiny_skia::Color::from_rgba8(120, 60, 200, 255));
+        { let mut pm = art.as_mut(); crate::draw::Painter::pill(&mut pm, 60.0, 280.0, 200.0, 80.0, 10.0, tiny_skia::Color::from_rgba8(255, 230, 80, 255)); }
+        let now = super::Now { art: Some(&art), ..now };
+        super::SPIN.store(40f64.to_bits(), std::sync::atomic::Ordering::Relaxed);
+        let out = std::env::var("MONOLITH_TEST_OUT").ok();
+        let mut shot = |name: &str, o: serde_json::Value, n: &super::Now| {
+            let mut px = tiny_skia::Pixmap::new(360, 360).unwrap();
+            { let mut pm = px.as_mut(); super::record(&mut p, &mut pm, 360.0, 360.0, 1.0, &super::Now { o: &o, ..*n }); }
+            if let Some(dir) = &out { let _ = px.save_png(format!("{dir}/record-{name}.png")); }
+            px
+        };
+        let lit = |px: &tiny_skia::Pixmap, x: u32, y: u32| px.pixel(x, y).is_some_and(|c| c.alpha() > 20);
+        let base = shot("default", serde_json::json!({}), &now);
+        // (turning: the other way is another picture, still is the cover as it is, twice as fast is twice as far)
+        let ccw = shot("ccw", serde_json::json!({ "spinDir": "ccw" }), &now);
+        assert!(base.data() != ccw.data());
+        let still = shot("still", serde_json::json!({ "spinSpeed": "0" }), &now);
+        super::SPIN.store(0f64.to_bits(), std::sync::atomic::Ordering::Relaxed);
+        let at0 = shot("at0", serde_json::json!({}), &now);
+        assert!(still.data() == at0.data());
+        super::SPIN.store(20f64.to_bits(), std::sync::atomic::Ordering::Relaxed);
+        let fast = shot("fast", serde_json::json!({ "spinSpeed": "2" }), &now);
+        assert!(fast.data() == base.data());
+        super::SPIN.store(40f64.to_bits(), std::sync::atomic::Ordering::Relaxed);
+        // (the record's size, what's on it)
+        let small = shot("small", serde_json::json!({ "discSize": 50 }), &now);
+        assert!(lit(&base, 180 - 130, 180) && !lit(&small, 180 - 130, 180));
+        for (name, o) in [("nocover", serde_json::json!({ "showCover": false })), ("nogrooves", serde_json::json!({ "showGrooves": false })), ("nolabel", serde_json::json!({ "showLabel": false }))] {
+            assert!(shot(name, o, &now).data() != base.data(), "{name}");
+        }
+        // (the sound around it: every shape its own picture, nothing leaves only the record)
+        let none = shot("none", serde_json::json!({ "ringStyle": "none" }), &now);
+        assert!((0..360).all(|x| (0..360).all(|y| { let (dx, dy) = (x as f32 - 179.5, y as f32 - 179.5); (dx * dx + dy * dy).sqrt() < 142.5 || !lit(&none, x, y) })));
+        let mut seen = vec![base.data().to_vec(), none.data().to_vec()];
+        for (name, o) in [("dots", serde_json::json!({ "ringStyle": "dots" })), ("wave", serde_json::json!({ "ringStyle": "wave" })), ("wave-line", serde_json::json!({ "ringStyle": "wave", "fillOpacity": "0" })),
+            ("few", serde_json::json!({ "ringBars": "16" })), ("many", serde_json::json!({ "ringBars": "180", "ringWidth": "0.3" })), ("round", serde_json::json!({ "ringRound": true, "ringWidth": "0.85" })),
+            ("tall", serde_json::json!({ "heightScale": "0.4" })), ("gap", serde_json::json!({ "ringGap": "8" })), ("whole", serde_json::json!({ "ringMirror": false })),
+            ("bottom", serde_json::json!({ "ringStart": "bottom" })), ("turns", serde_json::json!({ "ringTurns": true })), ("solid", serde_json::json!({ "dynamicOpacity": false })),
+            ("colours", serde_json::json!({ "barColor": "#ff4060", "barColor2": "#40c0ff" })), ("small-wave", serde_json::json!({ "discSize": 55, "ringStyle": "wave", "barColor": "accent" }))] {
+            let px = shot(name, o, &now);
+            assert!(!seen.iter().any(|s| s == px.data()), "{name} changes nothing");
+            seen.push(px.data().to_vec());
+        }
+        // (paused: at rest, unless it moves to any sound)
+        let paused = crate::widgets::Media { playing: false, ..media.clone() };
+        let np = super::Now { media: &paused, ..now };
+        let rest = shot("paused", serde_json::json!({}), &np);
+        let always = shot("paused-always", serde_json::json!({ "ringAlways": true }), &np);
+        assert!(rest.data() != always.data());
+        // (straight down, where the loudest band is: 160 from the middle, past a bar at rest)
+        assert!(!lit(&rest, 180, 340) && lit(&always, 180, 340));
     }
 }

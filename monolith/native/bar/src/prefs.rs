@@ -83,6 +83,10 @@ pub struct Row { pub page: &'static str, pub key: &'static str, pub def: Lit, pu
 
 pub struct Cat { pub id: &'static str, pub title: &'static str, pub icon: &'static str, pub desc: &'static str, pub gap: bool, pub tabs: &'static [(&'static str, &'static str, &'static str)] }
 
+/// Desktop mode is on: its own switch, and Experimental features not switched off (a file from
+/// before that switch has none: on). The one test for the taskbar, the start menu, the title bars
+pub fn desk_on(v: &Value) -> bool { v["desktop"]["enabled"].as_bool() == Some(true) && v["experimental"]["enabled"].as_bool() != Some(false) }
+
 /// Experimental features are on (Desktop mode's tab is only there then), as last read
 static EXPERIMENTAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// the sections and their pages as they are now: Desktop mode only with Experimental features on
@@ -198,6 +202,10 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Input", key: "niri-flat:input/mouse", def: Lit::B(false), icon: "trending_flat", title: "No acceleration", desc: "The pointer moves exactly as far as the mouse (good for games)", ctl: Ctl::Toggle, show: Show::Niri },
     Row { page: "Input", key: "niri:input/mouse|scroll-factor", def: Lit::N(1.0), icon: "unfold_more", title: "Mouse scroll speed", desc: "How far one notch of the wheel scrolls, everywhere (apps and Monolith). 1× is normal", ctl: Ctl::Number { from: 0.1, to: 5.0, step: 0.05, scale: 1.0, unit: "×", zero: "" }, show: Show::Niri },
     Row { page: "Input", key: "niri-flag:input/mouse|natural-scroll", def: Lit::B(false), icon: "swap_vert", title: "Natural scrolling (mouse)", desc: "", ctl: Ctl::Toggle, show: Show::Niri },
+    // (the pointer going away by itself: Monolith's own two settings, given to the compositor as
+    // they change, main.rs: Hyprland's cursor:inactive_timeout, niri's hide-after-inactive-ms)
+    Row { page: "Input", key: "input.hidePointer", def: Lit::B(false), icon: "visibility_off", title: "Hide the pointer when it's still", desc: "It goes away after a moment without moving and comes back as soon as the mouse moves", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Input", key: "input.hidePointerAfter", def: Lit::N(3.0), icon: "timer", title: "Hide after", desc: "How long the pointer stays still before it goes", ctl: Ctl::Number { from: 0.5, to: 60.0, step: 0.5, scale: 1.0, unit: "s", zero: "" }, show: Show::Is("input.hidePointer", Lit::B(false), Lit::B(true)) },
     Row { page: "Input", key: "niri-flag:input/touchpad|tap", def: Lit::B(false), icon: "touch_app", title: "Tap to click", desc: "", ctl: Ctl::Toggle, show: Show::Niri },
     Row { page: "Input", key: "niri-flag:input/touchpad|natural-scroll", def: Lit::B(false), icon: "swap_vert", title: "Natural scrolling (touchpad)", desc: "", ctl: Ctl::Toggle, show: Show::Niri },
     Row { page: "Input", key: "niri-flag:input/touchpad|dwt", def: Lit::B(false), icon: "keyboard_hide", title: "Off while typing", desc: "", ctl: Ctl::Toggle, show: Show::Niri },
@@ -316,7 +324,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Night", key: "nightlight.to", def: Lit::S("07:00"), icon: "more_time", title: "Custom hours", desc: "24-hour times, like 21:00 and 07:00", ctl: Ctl::Field { placeholder: "07:00" }, show: Show::Is("nightlight.schedule", Lit::S("always"), Lit::S("custom")) },
     Row { page: "Dock", key: "", def: Lit::Null, icon: "edit", title: "Edit the dock", desc: "Reorder (drag), unpin (×) and add apps (+). Or hold an app in the dock for a moment", ctl: Ctl::Button { label: "Edit", act: "dock.edit" }, show: Show::Always },
     Row { page: "QuickAccess", key: "quick:edges", def: Lit::S("all"), icon: "border_outer", title: "Edges", desc: "Where it can come out (not along the bar's own edge; on the dock's edge, only away from the dock)", ctl: Ctl::Choice(&[(Lit::S("all"), "All four"), (Lit::S("left"), "Left"), (Lit::S("right"), "Right"), (Lit::S("top"), "Top"), (Lit::S("bottom"), "Bottom"), (Lit::S("sides"), "Left and right"), (Lit::S("topbottom"), "Top and bottom")]), show: Show::Always },
-    Row { page: "DesktopMode", key: "", def: Lit::Null, icon: "build", title: "Title bars on every window", desc: "Hyprland draws none itself: this builds its hyprbars plugin from Hyprland's own plugins, in a terminal (a minute or so, no password). Build it again after Hyprland updates", ctl: Ctl::Button { label: "Build", act: "desk.buildbars" }, show: Show::Hypr },
+    Row { page: "DesktopMode", key: "", def: Lit::Null, icon: "build", title: "Title bars on every window", desc: "Hyprland draws none itself: they're its hyprbars plugin, which Monolith builds from Hyprland's own plugins the first time Desktop mode is on and again after Hyprland updates (a minute or so, no password). Build: now, in a terminal, to see what it says", ctl: Ctl::Button { label: "Build", act: "desk.buildbars" }, show: Show::Hypr },
     Row { page: "DesktopMode", key: "desktop.doubleClickMs", def: Lit::N(180.0), icon: "ads_click", title: "Double-click speed", desc: "How quick the two clicks on a title bar have to be to maximise the window", ctl: Ctl::Number { from: 100.0, to: 700.0, step: 10.0, scale: 1.0, unit: "ms", zero: "" }, show: Show::Hypr },
     Row { page: "DesktopMode", key: "desk:nobar", def: Lit::S(""), icon: "web_asset_off", title: "No title bar for", desc: "Apps that draw their own bar (browsers, GNOME apps, Discord…), by app id, separated by commas. * matches anything", ctl: Ctl::Field { placeholder: "firefox, org.gnome.*" }, show: Show::Hypr },
     Row { page: "Animations", key: "anim:preset", def: Lit::S(""), icon: "auto_awesome", title: "Ready-made sets", desc: "One set for every animation at once (the ones below follow)", ctl: Ctl::Choice(&[(Lit::S("monolith"), "Monolith"), (Lit::S("snappy"), "Snappy"), (Lit::S("smooth"), "Smooth"), (Lit::S("bouncy"), "Bouncy"), (Lit::S("niri"), "niri"), (Lit::S(""), "Yours")]), show: Show::All(&[Show::Niri, Show::NiriLacks("animations|off")]) },
@@ -384,7 +392,7 @@ pub fn dyn_opts(src: &str) -> &'static [(Lit, &'static str)] {
                 out.into_iter().map(|(c, n)| (Lit::S(leak(c)), leak(n))).collect()
             })
         }
-        _ if src == "displays" || ["sizes:", "rates:", "mirror:"].iter().any(|p| src.starts_with(p)) => defapps().get(src).map_or(&[][..], |x| x.1),
+        _ if src == "displays" || ["sizes:", "rates:", "mirror:", "rot:"].iter().any(|p| src.starts_with(p)) => defapps().get(src).map_or(&[][..], |x| x.1),
         _ => match src.strip_prefix("defapp:").or_else(|| src.strip_prefix("modes:").map(|_| src)) { Some(role) => defapps().get(role).map_or(&[][..], |x| x.1), None => &[] },
     }
 }
@@ -790,6 +798,15 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
             out.push(intern_row(Row { page: "Display", key: intern(&format!("niri:{block}|mode")), def: Lit::Null, icon: "speed", title: "Refresh rate", desc: "", ctl: Ctl::DynChoice(intern(&format!("rates:{name}"))), show: Show::Always }));
         }
         out.push(intern_row(Row { page: "Display", key: intern(&format!("niri:{block}|scale")), def: Lit::N(scale), icon: "zoom_in", title: "Scale", desc: "Bigger text and controls on this screen", ctl: Ctl::Number { from: 0.5, to: 4.0, step: 0.05, scale: 1.0, unit: "%", zero: "" }, show: Show::Always }));
+        // (turned: a screen standing on its side or hanging upside down, and its mirror images. Both
+        // compositors count the turns as Wayland does, so one list serves: niri's names for them)
+        let turn = match &o["logical"]["transform"] {
+            Value::Number(n) => (n.as_u64().unwrap_or(0) as usize).min(7),
+            Value::String(t) => { let t: String = t.to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric()).collect(); ["normal", "90", "180", "270", "flipped", "flipped90", "flipped180", "flipped270"].iter().position(|x| *x == t).unwrap_or(0) }
+            _ => 0,
+        };
+        defapps().insert(format!("rot:{name}"), (TURNS[turn].0.to_string(), intern_opts(TURNS.iter().map(|t| (t.0.to_string(), t.1.to_string())).collect())));
+        out.push(intern_row(Row { page: "Display", key: intern(&format!("disprot:{block}")), def: Lit::S("normal"), icon: "screen_rotation", title: "Rotation", desc: "Turns the picture for a screen that stands on its side or hangs upside down", ctl: Ctl::DynChoice(intern(&format!("rot:{name}"))), show: Show::Always }));
         // (HDMI: the picture drawn smaller for a TV that zooms in; niri with Monolith's patch)
         if name.starts_with("HDMI") {
             let us = underscan().lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -823,6 +840,11 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
     out.push(card("disp:card:end"));
     out
 }
+
+/// a screen's turns (Monitors → Rotation): niri's word for each, in Wayland's order (Hyprland's
+/// number is the place in this list), and what Settings calls it
+pub const TURNS: [(&str, &str); 8] = [("normal", "Normal"), ("90", "90°"), ("180", "180° (upside down)"), ("270", "270°"),
+    ("flipped", "Mirrored"), ("flipped-90", "Mirrored, 90°"), ("flipped-180", "Mirrored, 180°"), ("flipped-270", "Mirrored, 270°")];
 
 thread_local! { static CARD_H: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) }; }
 
@@ -1103,6 +1125,7 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if r.key == "weather:city" { return Value::String(String::new()); }
     if r.key == "display:pick" { return Value::String(defapps().get("displays").map_or(String::new(), |x| x.0.clone())); }
     if let Some(n) = r.key.strip_prefix("dispsize:").and_then(|b| b.strip_prefix("output \"")).and_then(|b| b.strip_suffix('"')) { return Value::String(defapps().get(&format!("sizes:{n}")).map_or(String::new(), |x| x.0.clone())); }
+    if let Some(n) = r.key.strip_prefix("disprot:").and_then(|b| b.strip_prefix("output \"")).and_then(|b| b.strip_suffix('"')) { return Value::String(defapps().get(&format!("rot:{n}")).map_or(String::new(), |x| x.0.clone())); }
     if let Some(n) = r.key.strip_prefix("hyprmirror:") { return Value::String(defapps().get(&format!("mirror:{n}")).map_or(String::new(), |x| x.0.clone())); }
     // (the keyboard languages in use, by code: shown as their names; the dropdown shows the first)
     if r.key == "dock:radiuspx" { return num(get(v, "dock.radius").as_f64().unwrap_or(24.0).max(0.0)); }
@@ -1172,7 +1195,7 @@ pub fn niri_write(key: &str, val: &Value) -> bool {
     let text = |v: &Value| match v { Value::Number(n) => { let f = n.as_f64().unwrap_or(0.0); if f.fract() == 0.0 { format!("{}", f as i64) } else { format!("{f:.3}").trim_end_matches('0').to_string() } } Value::String(t) => t.clone(), x => x.to_string() };
     if let Some(spec) = key.strip_prefix("niri:") {
         let Some((block, k)) = spec.split_once('|') else { return false };
-        let t = if k == "mode" { format!("\"{}\"", text(val)) } else { text(val) };
+        let t = if k == "mode" || k == "transform" { format!("\"{}\"", text(val)) } else { text(val) };
         let ok = run(&["set", &nd, block, k, &t]);
         // (a window rule for every window that sets its own border or ring width follows along: it
         // overrides the layout's, and the slider did nothing)
@@ -1212,7 +1235,8 @@ pub fn niri_write(key: &str, val: &Value) -> bool {
 pub fn is_niri_key(k: &str) -> bool { k.starts_with("niri") }
 
 fn shown(v: &Value, niri: &serde_json::Map<String, Value>, s: &Show) -> bool {
-    let cur = |k: &str, d: &Lit| { let x = get(v, k); if x.is_null() { d.json() } else { x.clone() } };
+    // (Desktop mode's rows: on only with Experimental features on, as everything of it)
+    let cur = |k: &str, d: &Lit| { if k == "desktop.enabled" { return Value::Bool(desk_on(v)); } let x = get(v, k); if x.is_null() { d.json() } else { x.clone() } };
     match s {
         Show::Always => true,
         Show::Is(k, d, l) => matches(&cur(k, d), l),
@@ -1559,6 +1583,16 @@ impl Prefs {
     /// the settings read again (after a write, or from elsewhere)
     pub fn refresh(&mut self) {
         self.v = load_raw();
+        // (a slider being dragged: Monolith's own settings alone, read again at each step. The
+        // rest below asks the compositor for its config through a script (python, hyprctl: a
+        // tenth of a second) and the page's other lists: at every step of a drag that held the
+        // shell up for seconds, and the whole desktop with it. Nothing else changes under a drag;
+        // a compositor's setting being dragged is shown from what was just set, niri_shown)
+        if self.slide.is_some() {
+            self.rows = rows_of(&self.v, &self.niri, self.file());
+            self.find();
+            return;
+        }
         EXPERIMENTAL.store(self.v["experimental"]["enabled"].as_bool() == Some(true), std::sync::atomic::Ordering::Relaxed);
         // (the page you're on went away with Experimental features: to the section's first)
         if place(self.tab).is_none() { self.tab = cats_now().iter().find(|c| c.id == "desktop").map_or("general", |c| c.tabs[0].0); }
@@ -1939,11 +1973,6 @@ impl Prefs {
         if x < SIDE + PAD { self.side_glide.to = self.side_scroll; self.side_glide.by(dy, notch, 0.0, self.max_side); self.side_scroll = self.side_glide.to; }
         else { self.glide.to = self.scroll; self.glide.by(dy, notch, 0.0, self.max_scroll); self.scroll = self.glide.to; self.popup = None; }
     }
-
-    /// the wheel over a number: one step
-    pub fn wheel_number(&mut self, hit: &Hit, up: bool) -> Do {
-        match hit { Hit::Less(i) | Hit::More(i) | Hit::Row(i) | Hit::Slide(i) | Hit::NumEdit(i) if matches!(self.rows.get(*i).map(|r| r.ctl), Some(Ctl::Number { .. })) => self.press(if up { Hit::More(*i) } else { Hit::Less(*i) }), _ => Do::Nothing }
-    }
 }
 
 pub(crate) fn alpha(c: tiny_skia::Color, a: f32) -> tiny_skia::Color { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
@@ -2015,6 +2044,15 @@ pub(crate) fn boxed(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, 
         Painter::clear_box(pm, (x + bw) * s, (y + bw) * s, (w - 2.0 * bw) * s, (h - 2.0 * bw) * s, (r - bw).max(0.0) * s);
         Painter::pill(pm, (x + bw) * s, (y + bw) * s, (w - 2.0 * bw) * s, (h - 2.0 * bw) * s, (r - bw).max(0.0) * s, fill);
     } else { Painter::pill(pm, x * s, y * s, w * s, h * s, r * s, fill); }
+}
+
+/// an open list's card (a choice's, the city search's), drawn in a picture of its own and laid over
+/// the page: always solid. Through `boxed` a card filling its whole picture was taken by Liquid
+/// glass for the menu's own box and left out, and the rows under the list showed through it
+fn list_card(pm: &mut PixmapMut, w: f32, h: f32, fill: tiny_skia::Color, line: tiny_skia::Color, s: f32) {
+    Painter::pill_plain(pm, 0.0, 0.0, w * s, h * s, 16.0 * s, line);
+    Painter::clear_box(pm, s, s, (w - 2.0) * s, (h - 2.0) * s, 15.0 * s);
+    Painter::pill_plain(pm, s, s, (w - 2.0) * s, (h - 2.0) * s, 15.0 * s, fill);
 }
 
 /// a button (ui/Button.qml): 40 tall, its words semi-bold, an icon before them; `k` how much the
@@ -2142,6 +2180,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     }
 
     // ── the list of sections (264 wide) ──
+    crate::prof::mark("chrome");
     // you: your name and the version (a click: General)
     {
         let hov = st.hover == Some(Hit::Me);
@@ -2292,6 +2331,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let ptop = top + 76.0;
     let page_bottom = hl - PAD;
     let in_view = |y: f32, h: f32| y + h > ptop && y < page_bottom;
+    crate::prof::mark("side");
     // (the page scrolls between its banner and the window's edge: a row half out never shows over them)
     let page_out = crate::draw::Outside::keep(&pm, ptop * s, page_bottom * s);
     // a page arriving: it fades in and slides up or down into place (the way you went through the
@@ -2854,6 +2894,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     st.rising = rising;
     if rising { st.motion.moving = true; }
     st.max_scroll = (y + page_now - page_bottom + 8.0).max(0.0);
+    crate::prof::mark("rows");
     // (put back where it was left, a page that's shorter now: at its end)
     if st.scroll > st.max_scroll + 0.5 && !st.pending_scroll { st.scroll = st.max_scroll; }
     st.pending_scroll = false;
@@ -2882,7 +2923,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         let (lx, ly) = (bx, by + 6.0);
         if let Some(mut tmp) = tiny_skia::Pixmap::new(((lw * s).ceil() as u32).max(1), ((lh * s).ceil() as u32).max(1)) {
             let mut t = tmp.as_mut();
-            boxed(&mut t, 0.0, 0.0, lw, lh, 16.0, tiny_skia::Color::from_rgba(frame.red(), frame.green(), frame.blue(), 1.0).unwrap_or(frame), 1.0, hair, s);
+            list_card(&mut t, lw, lh, tiny_skia::Color::from_rgba(frame.red(), frame.green(), frame.blue(), 1.0).unwrap_or(frame), hair, s);
             let mut list_hits = Vec::new();
             if n == 0 {
                 glyph_f(p, &mut t, "progress_activity", 26.0, lh / 2.0, 18.0, accent, s, false);
@@ -2916,6 +2957,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             if city_open { for h in list_hits.into_iter().rev() { hits.insert(0, h); } }
         }
     }
+    crate::prof::mark("over");
     // a choice's list (ui/Dropdown.qml's): under its box, as wide; it grows in from the box
     if st.popup != st.popup_drawn { if st.popup.is_some() { st.motion.set(id("pop", 0), 0.0); st.motion.set(id("popo", 0), 0.0); } st.popup_drawn = st.popup; }
     if let Some((i, dx, dy, dw, dh)) = popup_at {
@@ -2939,7 +2981,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             let (tw_, th_) = ((lw * s).ceil() as u32, (lh * s).ceil() as u32);
             if let Some(mut tmp) = tiny_skia::Pixmap::new(tw_.max(1), th_.max(1)) {
                 let mut t = tmp.as_mut();
-                boxed(&mut t, 0.0, 0.0, lw, lh, 16.0, tiny_skia::Color::from_rgba(frame.red(), frame.green(), frame.blue(), 1.0).unwrap_or(frame), 1.0, hair, s);
+                list_card(&mut t, lw, lh, tiny_skia::Color::from_rgba(frame.red(), frame.green(), frame.blue(), 1.0).unwrap_or(frame), hair, s);
                 // (the list's rows answer first: they're over everything)
                 let mut list_hits = Vec::new();
                 let mut oy = 6.0;
@@ -3263,6 +3305,23 @@ pub fn hypr_live(key: &str, val: &Value) -> bool {
     crate::hypr::eval(&parts.join("; "))
 }
 
+/// The pointer hidden by itself after `secs` without moving (Devices → Keyboard & mouse), or never:
+/// Hyprland's cursor:inactive_timeout (seconds, 0 never) in Monolith's part of its config, niri's
+/// cursor { hide-after-inactive-ms } (taken out again when it's off)
+pub fn pointer_hide_apply(on: bool, secs: f64) -> bool {
+    let secs = if secs.is_finite() { secs.clamp(0.5, 3600.0) } else { 3.0 };
+    if crate::hypr::here() {
+        let t = if on { format!("{secs}") } else { "0".to_string() };
+        return hypr_script("hypr_input.py", &["set", "cursor:inactive_timeout", &t]).is_some_and(|o| o.contains("\"ok\": true"));
+    }
+    let Some(dir) = crate::makepal::shell_dir() else { return false };
+    let nd = niri_dir();
+    let mut c = std::process::Command::new("python3");
+    c.arg(dir.join("scripts/niri_conf.py"));
+    if on { c.args(["set", &nd, "cursor", "hide-after-inactive-ms", &format!("{}", (secs * 1000.0).round() as u64)]); } else { c.args(["unset", &nd, "cursor", "hide-after-inactive-ms"]); }
+    c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
+}
+
 /// Blur strength (1 a light haze … 8 very soft) as Hyprland's blur: its passes and size, by the
 /// rule niri's follow (niriconf.rs: passes, and an offset of 1 + 0.6 for each), so a strength
 /// looks alike on both. 3, where Settings starts, is the 3 and 3 Monolith's Hyprland config has
@@ -3327,6 +3386,7 @@ fn hypr_write(key: &str, val: &Value) -> bool {
             (true, _) => ("off", if on { "0".to_string() } else { "1".to_string() }),
             (false, "mode") => ("mode", text(val)),
             (false, "scale") => ("scale", hypr_scale(name, val.as_f64().unwrap_or(1.0))),
+            (false, "transform") => ("transform", TURNS.iter().position(|t| Some(t.0) == val.as_str()).unwrap_or(0).to_string()),
             // (niri's "x=10 y=0": Hyprland's "10 0")
             (false, "position") => ("position", text(val).split_whitespace().map(|p| p.split('=').next_back().unwrap_or("0").to_string()).collect::<Vec<_>>().join(" ")),
             _ => return false,

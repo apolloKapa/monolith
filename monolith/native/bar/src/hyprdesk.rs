@@ -1,7 +1,7 @@
 //! Desktop mode on Hyprland (the Hyprland half of the shell's core/Desk.qml), sent to Hyprland as
 //! Lua (`hyprctl eval`) while Desktop mode is on:
-//! - title bars on every window (the hyprbars plugin, built once by scripts/hyprbars.sh for this
-//!   Hyprland, loaded once): the theme's colours, minimise / maximise / close on the right, a
+//! - title bars on every window (the hyprbars plugin, built by scripts/hyprbars.sh for this
+//!   Hyprland the first time they're wanted and again after Hyprland changes, loaded once): the theme's colours, minimise / maximise / close on the right, a
 //!   double click maximising; apps that draw their own bar left without (desktop.noBar);
 //! - a rule that floats every window as it opens; an app's own minimise sending it to the
 //!   minimised workspace (never shown: hidden at once, a window focused from it comes back);
@@ -10,6 +10,8 @@
 //! - KDE-like windows (scripts/desk-windows.lua): snapping, tiling by dragging to an edge with an
 //!   outline, a right click on a title bar for its menu (both drawn here, called back through
 //!   `monolith-bar msg desk …`).
+//! - Show desktop (the taskbar's button, `monolith desk show`). No key is bound or changed by
+//!   Desktop mode: every shortcut is the same in it as out of it.
 //! A config reload forgets what was sent at runtime: it's sent again then.
 
 use serde_json::Value;
@@ -90,6 +92,55 @@ pub fn bars_ready() -> bool {
     v["commit"].as_str().is_some_and(|c| c == built)
 }
 
+/// The Hyprland that's installed, as a plugin has to match it: its commit and what its headers
+/// say it was built against. One build is tried for each (`hyprbars.tried`): a build that fails
+/// isn't started again every time the shell starts
+fn build_id() -> String {
+    let v: Value = std::process::Command::new("hyprctl").args(["version", "-j"]).output().ok().and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or_default();
+    let head = std::fs::read_to_string("/usr/include/hyprland/src/version.h").unwrap_or_default();
+    let abi: Vec<&str> = head.lines().filter(|x| x.contains("_VERSION ")).collect();
+    format!("{} {}", v["commit"].as_str().unwrap_or(""), abi.join(" "))
+}
+
+fn notice(title: &str, body: &str, warn: bool) {
+    if let Ok(mut c) = std::process::Command::new("notify-send").args(["-a", "Monolith", "-i", if warn { "dialog-warning" } else { "preferences-desktop" }, title, body]).spawn() {
+        std::thread::spawn(move || { let _ = c.wait(); });
+    }
+}
+
+/// The title bars built for this Hyprland, off to the side, when they're wanted and there are
+/// none that fit: once for each Hyprland (a notice says so: it takes a minute). Done, the shell
+/// is told (`msg desk bars`) and loads them. They used to be built only by a button in Settings:
+/// Desktop mode without it simply had no title bars, and said nothing. `again`: the ones there
+/// were refused by the Hyprland that's running, so they're built anew whatever was tried (once:
+/// it's refused once in a session), for the next time Hyprland starts
+fn build_bars(script: std::path::PathBuf, me: String, again: bool) {
+    static BUILDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let id = build_id();
+    let tried = format!("{}/hyprbars.tried", plugins_dir());
+    if !again && std::fs::read_to_string(&tried).is_ok_and(|t| t.trim() == id.trim()) { return; }
+    if BUILDING.swap(true, std::sync::atomic::Ordering::Relaxed) { return; }
+    let _ = std::fs::create_dir_all(plugins_dir());
+    let _ = std::fs::write(&tried, &id);
+    if again { notice("Title bars come back when you log in again", "The Hyprland that's running has changed since they were built, and takes no others until it starts anew. They're being built again now: log out and back in, and windows get them", true); }
+    else { notice("Setting up title bars", "Building them for this Hyprland: a minute or so, once. Windows get them when it's done", false); }
+    std::thread::spawn(move || {
+        let out = std::process::Command::new("sh").arg(&script).stdin(std::process::Stdio::null()).output();
+        BUILDING.store(false, std::sync::atomic::Ordering::Relaxed);
+        match out {
+            Ok(o) if o.status.success() => {
+                let _ = std::process::Command::new(&me).args(["msg", "desk", "bars"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+            }
+            Ok(o) => {
+                // (what it said last: what's missing, or where the build stopped)
+                let said = String::from_utf8_lossy(&o.stdout).lines().chain(String::from_utf8_lossy(&o.stderr).lines()).map(str::trim).filter(|l| !l.is_empty()).last().unwrap_or("").chars().take(160).collect::<String>();
+                notice("Title bars couldn't be built", &format!("{said}\nSettings → Desktop → Desktop mode → Title bars on every window → Build shows all of it"), true);
+            }
+            Err(_) => {}
+        }
+    });
+}
+
 /// the Hyprland that's running, this very one
 fn running() -> String { std::env::var("HYPRLAND_INSTANCE_SIGNATURE").unwrap_or_default() }
 fn bars_listed() -> bool {
@@ -167,6 +218,7 @@ end) end; ";
     s += &format!("MonolithDesk.minimizeWin = function(s) MonolithDesk.justMin = true; \
 hl.dispatch(hl.dsp.window.move({{ workspace = \"special:{MIN}\", follow = false, window = s }})); \
 hl.timer(function() MonolithDesk.justMin = false end, {{ timeout = 700, type = \"oneshot\" }}) end; ");
+    s += &show_lua();
     s += &format!("if not MonolithDesk.spHook then MonolithDesk.spHook = hl.on(\"workspace.special_active\", function() \
 for _, m in ipairs(hl.get_monitors()) do local sp = hl.get_active_special_workspace(m); \
 if sp and sp.name == \"special:{MIN}\" then \
@@ -205,6 +257,30 @@ hl.dispatch(hl.dsp.window.center({ window = \"address:\" .. a })) end) end";
     s
 }
 
+/// Show desktop, as Lua: every window of the screens' workspaces out of the way (minimised),
+/// and what's still there of them back with their focus the next time
+fn show_lua() -> String {
+    format!("MonolithDesk.showDesk = function() \
+local min = \"special:{MIN}\"; local was = MonolithDesk.shown; MonolithDesk.shown = nil; \
+if was then local any = false; \
+for _, e in ipairs(was.list) do local w = hl.get_window(\"address:\" .. e[1]); \
+if w and w.workspace and w.workspace.name == min then any = true; hl.dispatch(hl.dsp.window.move({{ workspace = e[2], follow = false, window = \"address:\" .. e[1] }})) end end; \
+if any then if was.focus then hl.dispatch(hl.dsp.focus({{ window = \"address:\" .. was.focus }})) end; return end end; \
+local act = {{ }}; for _, m in ipairs(hl.get_monitors()) do local ws = m.active_workspace; if ws then act[ws.id] = true end end; \
+local list = {{ }}; local f = hl.get_active_window(); local fa = nil; \
+if f then fa = tostring(f.address); if fa:sub(1, 2) ~= \"0x\" then fa = \"0x\" .. fa end end; \
+for _, w in ipairs(hl.get_windows()) do local ws = w.workspace; \
+if ws and act[ws.id] then local a = tostring(w.address); if a:sub(1, 2) ~= \"0x\" then a = \"0x\" .. a end; list[#list + 1] = {{ a, ws.id }} end end; \
+if #list == 0 then return end; \
+MonolithDesk.justMin = true; \
+for _, e in ipairs(list) do hl.dispatch(hl.dsp.window.move({{ workspace = min, follow = false, window = \"address:\" .. e[1] }})) end; \
+hl.timer(function() MonolithDesk.justMin = false end, {{ timeout = 700, type = \"oneshot\" }}); \
+MonolithDesk.shown = {{ list = list, focus = fa }} end; ")
+}
+
+/// the desktop shown, or the windows it hid brought back (the taskbar's end, `monolith msg desk show`)
+pub fn show_desktop() { hyprctl_eval("if MonolithDesk and MonolithDesk.on and MonolithDesk.showDesk then MonolithDesk.showDesk() end"); }
+
 impl HyprDesk {
     /// Desktop mode's state handed to Hyprland, once per change (`force`: after a config reload)
     pub fn sync(&mut self, v: &Value, c: &crate::palette::Colors, force: bool) {
@@ -214,6 +290,11 @@ impl HyprDesk {
         let me = std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|_| "monolith-bar".into());
         let cmd = format!("{me} msg desk");
         let ready = w.on && w.titlebars && !self.bars_failed && bars_ready();
+        // (wanted, none that fit this Hyprland, and not because it refused them this session:
+        // built now, on their own)
+        if w.on && w.titlebars && !ready && !self.bars_failed && !std::fs::read_to_string(format!("{}/hyprbars.failed", plugins_dir())).is_ok_and(|f| f.trim() == running()) {
+            build_bars(dir.join("scripts/hyprbars.sh"), me.clone(), false);
+        }
         let font = v["theme"]["font"].as_str().filter(|f| !f.is_empty()).unwrap_or("Google Sans").to_string();
         let blur = v["theme"]["blur"].as_bool() == Some(true);
         let rules = rules_lua(&w, ready, &cmd, &script);
@@ -235,9 +316,7 @@ impl HyprDesk {
                 if !bars_listed() {
                     self.bars_failed = true;
                     let _ = std::fs::write(format!("{}/hyprbars.failed", plugins_dir()), running());
-                    if let Ok(mut c) = std::process::Command::new("notify-send").args(["-a", "Monolith", "-i", "dialog-warning", "Title bars need building again", "Hyprland has changed since they were built. Settings → Desktop → Desktop mode → Title bars on every window, then log out and back in"]).spawn() {
-                        std::thread::spawn(move || { let _ = c.wait(); });
-                    }
+                    build_bars(dir.join("scripts/hyprbars.sh"), me.clone(), true);
                     // (the windows' rules again, for windows without title bars)
                     self.sent.clear();
                     return self.sync(v, c, false);

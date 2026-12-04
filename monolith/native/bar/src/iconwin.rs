@@ -1,0 +1,669 @@
+//! The desktop's icons on the screen (Desktop mode; what they are and how they're pictured is
+//! deskicons.rs). Each icon is a small surface of its own under the windows, on one screen (the
+//! biggest, or the one set), on a grid in the room the taskbar leaves. A click selects, a double
+//! click opens, a drag moves the selection to other cells (onto a folder or the Trash: into
+//! it), a box dragged out on the wallpaper selects what it touches, a right click has the menu. They never take the keyboard (see icon_layer).
+//!
+//! An icon held and moved doesn't move itself: its own surface is what the pointer's place is
+//! told against, so it stays (faint) and a copy follows the pointer until it's let go.
+
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+use smithay_client_toolkit::{
+    compositor::Region,
+    reexports::client::{protocol::{wl_output, wl_shm}, Proxy},
+    seat::{keyboard::{KeyEvent, Keysym}, pointer::{PointerEvent, PointerEventKind}},
+    shell::{wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerSurface, LayerSurfaceConfigure}, WaylandSurface},
+    shm::slot::SlotPool,
+};
+use tiny_skia::Pixmap;
+
+use crate::deskicons::{self, Item, Kind};
+use crate::{draw, menu, prefs, tray, App, ExactBuffer, MenuWin, Panel};
+
+pub struct IconSurf { key: String, layer: LayerSurface, pool: Option<SlotPool>, at: (i32, i32), configured: bool, drawn: String }
+
+/// an icon held with the left button: where on it, and once it's been moved its copy that follows
+/// A box being dragged out on the wallpaper: what it touches is selected. Its picture is one
+/// see-through surface over the screen, there only while the button is held
+struct Band { from: (f64, f64), at: (f64, f64), surf: Option<IconSurf>, size: (u32, u32) }
+
+struct Press { key: String, from: (f64, f64), at: (f64, f64), moved: bool, ghost: Option<IconSurf> }
+
+/// A file's name being typed anew: what's before the caret and what's after it. It starts with
+/// the caret before the name's ending (".txt" stays behind it) and the name itself as good as
+/// selected (`fresh`: the first letter typed replaces it)
+pub struct Rename { key: String, before: String, after: String, fresh: bool, p: Panel }
+
+#[derive(Default)]
+pub struct DeskIcons {
+    items: Vec<Item>,
+    surfs: Vec<IconSurf>,
+    sel: HashSet<String>,
+    hover: Option<String>,
+    press: Option<Press>,
+    band: Option<Band>,
+    /// the last icon clicked, and when (a second click soon after opens it)
+    clicked: Option<(String, Instant)>,
+    out: Option<wl_output::WlOutput>,
+    scale: i32,
+    /// the grid: its top-left on the screen, its columns and rows, the icons' size
+    origin: (i32, i32),
+    grid: (u32, u32),
+    size: u32,
+    /// picture files' own small pictures (and which were asked for: name and when changed)
+    thumbs: HashMap<String, Pixmap>,
+    asked: HashMap<String, String>,
+    trash_full: bool,
+    rename: Option<Rename>,
+    /// where the menu was opened on the icons' screen (a new folder goes there)
+    menu_at: Option<(f64, f64)>,
+}
+
+const RENAME_W: u32 = 230;
+const RENAME_H: u32 = 40;
+
+impl DeskIcons {
+    fn item(&self, key: &str) -> Option<&Item> { self.items.iter().find(|i| i.key == key) }
+    /// the selected ones, in the desktop's own order
+    fn chosen(&self) -> Vec<Item> { self.items.iter().filter(|i| self.sel.contains(&i.key)).cloned().collect() }
+    fn cell_at(&self, x: f64, y: f64) -> (u32, u32) {
+        let (cw, ch) = deskicons::cell(self.size);
+        let c = ((x - self.origin.0 as f64) / cw as f64).floor().clamp(0.0, self.grid.0.saturating_sub(1) as f64) as u32;
+        let r = ((y - self.origin.1 as f64) / ch as f64).floor().clamp(0.0, self.grid.1.saturating_sub(1) as f64) as u32;
+        (c, r)
+    }
+    fn pos(&self, cell: (u32, u32)) -> (i32, i32) {
+        let (cw, ch) = deskicons::cell(self.size);
+        (self.origin.0 + (cell.0 * cw) as i32, self.origin.1 + (cell.1 * ch) as i32)
+    }
+}
+
+/// a file that can be renamed, trashed or moved: one of the folder's own (not Home, not the Trash)
+fn own(it: &Item) -> bool { !matches!(it.kind, Kind::Home | Kind::Trash) }
+
+impl App {
+    fn icon_layer(&self, out: &wl_output::WlOutput, at: (i32, i32), size: (u32, u32), ghost: bool) -> LayerSurface { self.icon_layer_on(out, at, size, ghost, if ghost { Layer::Overlay } else { Layer::Bottom }) }
+    fn icon_layer_on(&self, out: &wl_output::WlOutput, at: (i32, i32), size: (u32, u32), inert: bool, on: Layer) -> LayerSurface {
+        let s = self.compositor.create_surface(&self.qh);
+        // (the copy that follows the pointer, and the selection's box, take no clicks)
+        if inert { if let Ok(r) = Region::new(&self.compositor) { s.set_input_region(Some(r.wl_region())); } }
+        let l = self.layer_shell.create_layer_surface(&self.qh, s, on, Some("monolith-native-desk-icon"), Some(out));
+        l.set_anchor(Anchor::TOP | Anchor::LEFT);
+        l.set_exclusive_zone(-1);
+        l.set_margin(at.1, 0, 0, at.0);
+        l.set_size(size.0, size.1);
+        // (never the keyboard's: Hyprland gives it to a surface that may have it as soon as it's
+        // there, and a window opened after that came up without it)
+        l.set_keyboard_interactivity(KeyboardInteractivity::None);
+        l.commit();
+        l
+    }
+
+    fn icons_gone(&mut self) {
+        if let Some(mut r) = self.icons.rename.take() { r.p.gone(); }
+        self.icons.surfs.clear();
+        self.icons.items.clear();
+        self.icons.sel.clear();
+        self.icons.press = None;
+        self.icons.band = None;
+        self.icons.hover = None;
+        self.icons.out = None;
+    }
+
+    /// The icons as the folder and the settings have them now: which screen, the grid in the
+    /// room the taskbar leaves, a surface for each (made, moved or taken away), all drawn
+    pub(crate) fn sync_icons(&mut self) {
+        let v = prefs::load();
+        let o = deskicons::opts(&v);
+        let mut best: Option<usize> = None;
+        if o.on {
+            let area = |b: &crate::Bar| b.wall.size.0 as u64 * b.wall.size.1 as u64 * (b.scale.max(1) as u64).pow(2);
+            for (i, b) in self.bars.iter().enumerate() {
+                if b.wall.size.0 == 0 { continue; }
+                if !o.screen.is_empty() && b.name == o.screen { best = Some(i); break; }
+                if best.is_none_or(|j| area(b) > area(&self.bars[j])) { best = Some(i); }
+            }
+        }
+        let Some(i) = best else { self.icons_gone(); return };
+        deskicons::watch();
+        let b = &self.bars[i];
+        let (out, scale) = (b.output.clone(), b.scale.max(1));
+        let (mut x0, mut y0, mut x1, mut y1) = (0, 0, b.wall.size.0 as i32, b.wall.size.1 as i32);
+        // (the room the taskbar keeps for itself, when it's always there)
+        if let Some(sp) = self.island.as_ref().filter(|sp| !sp.hidden.contains(&b.name) && sp.show != "edge" && sp.show != "dodge") {
+            let r = sp.reserve().max(b.zone_min);
+            match sp.edge() { "left" => x0 += r, "right" => x1 -= r, "bottom" => y1 -= r, _ => y0 += r }
+        }
+        let (cw, ch) = deskicons::cell(o.size);
+        let grid = ((((x1 - x0) - 2 * deskicons::EDGE).max(0) as u32 / cw).max(1), (((y1 - y0) - 2 * deskicons::EDGE).max(0) as u32 / ch).max(1));
+        let origin = (x0 + deskicons::EDGE, y0 + deskicons::EDGE);
+        // (another screen, or icons of another size: every surface anew)
+        if self.icons.out.as_ref() != Some(&out) || self.icons.scale != scale || self.icons.size != o.size {
+            self.icons.surfs.clear();
+            self.icons.thumbs.clear();
+            self.icons.asked.clear();
+        }
+        self.icons.out = Some(out.clone());
+        (self.icons.scale, self.icons.size, self.icons.origin, self.icons.grid) = (scale, o.size, origin, grid);
+        let mut items = deskicons::scan(&deskicons::folder(), &o);
+        let saved = deskicons::load_cells();
+        deskicons::place(&mut items, &saved, grid.0, grid.1);
+        if items.len() != saved.len() || items.iter().any(|it| saved.get(&it.key) != Some(&it.cell)) { deskicons::save_cells(&items); }
+        self.icons.trash_full = o.trash && deskicons::trash_count() > 0;
+        self.icons.surfs.retain(|s| items.iter().any(|it| it.key == s.key));
+        self.icons.sel.retain(|k| items.iter().any(|it| &it.key == k));
+        self.icons.thumbs.retain(|k, _| items.iter().any(|it| &it.key == k));
+        self.icons.asked.retain(|k, _| items.iter().any(|it| &it.key == k));
+        if self.icons.hover.as_ref().is_some_and(|h| !items.iter().any(|it| &it.key == h)) { self.icons.hover = None; }
+        self.icons.items = items;
+        self.icons_layout();
+        // (a picture file: its own picture in place of its type's icon, read off to the side)
+        for it in &self.icons.items {
+            if it.kind != Kind::File || !deskicons::is_picture(&it.path) { continue; }
+            let stamp = std::fs::metadata(&it.path).and_then(|m| m.modified()).map(|t| format!("{t:?}")).unwrap_or_default();
+            if self.icons.asked.get(&it.key) == Some(&stamp) { continue; }
+            self.icons.asked.insert(it.key.clone(), stamp);
+            deskicons::thumb(it.key.clone(), it.path.clone(), o.size * scale as u32);
+        }
+        self.icons_draw_all();
+    }
+
+    /// every icon's surface where its cell is: made if it has none yet, moved if it's elsewhere
+    fn icons_layout(&mut self) {
+        let Some(out) = self.icons.out.clone() else { return };
+        let size = deskicons::cell(self.icons.size);
+        let want: Vec<(String, (i32, i32))> = self.icons.items.iter().map(|it| (it.key.clone(), self.icons.pos(it.cell))).collect();
+        for (key, at) in want {
+            match self.icons.surfs.iter_mut().find(|s| s.key == key) {
+                Some(s) => if s.at != at { s.at = at; s.layer.set_margin(at.1, 0, 0, at.0); s.layer.commit(); },
+                None => {
+                    let layer = self.icon_layer(&out, at, size, false);
+                    self.icons.surfs.push(IconSurf { key, layer, pool: None, at, configured: false, drawn: String::new() });
+                }
+            }
+        }
+    }
+
+    pub(crate) fn icons_draw_all(&mut self) { for k in 0..self.icons.surfs.len() { self.draw_icon(k); } }
+    /// the colours or the icon theme changed: every icon pictured anew
+    pub(crate) fn icons_restyle(&mut self) {
+        deskicons::forget_theme();
+        for s in &mut self.icons.surfs { s.drawn.clear(); }
+        self.icons_draw_all();
+    }
+    fn draw_icon_of(&mut self, key: &str) { if let Some(k) = self.icons.surfs.iter().position(|s| s.key == key) { self.draw_icon(k); } }
+
+    fn draw_icon(&mut self, k: usize) {
+        if self.lock_covers() { return; }
+        let ic = &mut self.icons;
+        let Some(sf) = ic.surfs.get_mut(k) else { return };
+        if !sf.configured { return; }
+        let Some(it) = ic.items.iter().find(|i| i.key == sf.key) else { return };
+        let dragged = ic.press.as_ref().is_some_and(|p| p.moved && (p.key == sf.key || ic.sel.contains(&sf.key)));
+        let look = deskicons::Look { hover: ic.hover.as_deref() == Some(sf.key.as_str()) && !dragged, selected: ic.sel.contains(&sf.key), faint: dragged };
+        let thumb = ic.thumbs.get(&sf.key);
+        let full = ic.trash_full && it.kind == Kind::Trash;
+        let want = format!("{:?} {:?} {} {look:?} {full} {}", it.kind, it.label, it.icon, thumb.is_some());
+        if sf.drawn == want { return; }
+        let _prof = crate::prof::Span::new("draw_icon");
+        let (cw, ch) = deskicons::cell(ic.size);
+        let (w, h) = ((cw as i32) * ic.scale, (ch as i32) * ic.scale);
+        let pool = match &mut sf.pool { Some(p) => p, None => { let Ok(p) = SlotPool::new((w * h * 4 * 2) as usize, &self.shm) else { return }; sf.pool.insert(p) } };
+        let Ok((buffer, canvas)) = pool.buffer_exact(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
+        deskicons::paint(&mut self.painter, canvas, w as u32, h as u32, ic.scale as f32, it, ic.size, look, full, thumb);
+        sf.drawn = want;
+        let s = sf.layer.wl_surface();
+        s.set_buffer_scale(ic.scale);
+        s.damage_buffer(0, 0, w, h);
+        if buffer.attach_to(s).is_ok() { sf.layer.commit(); }
+    }
+
+    /// the copy of the held icon that follows the pointer
+    fn draw_icon_ghost(&mut self) {
+        let ic = &mut self.icons;
+        let Some(g) = ic.press.as_mut().and_then(|p| p.ghost.as_mut()).filter(|g| g.configured) else { return };
+        let Some(it) = ic.items.iter().find(|i| i.key == g.key) else { return };
+        let (cw, ch) = deskicons::cell(ic.size);
+        let (w, h) = ((cw as i32) * ic.scale, (ch as i32) * ic.scale);
+        let pool = match &mut g.pool { Some(p) => p, None => { let Ok(p) = SlotPool::new((w * h * 4 * 2) as usize, &self.shm) else { return }; g.pool.insert(p) } };
+        let Ok((buffer, canvas)) = pool.buffer_exact(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
+        let look = deskicons::Look { hover: false, selected: true, faint: false };
+        deskicons::paint(&mut self.painter, canvas, w as u32, h as u32, ic.scale as f32, it, ic.size, look, ic.trash_full && it.kind == Kind::Trash, ic.thumbs.get(&g.key));
+        let s = g.layer.wl_surface();
+        s.set_buffer_scale(ic.scale);
+        s.damage_buffer(0, 0, w, h);
+        if buffer.attach_to(s).is_ok() { g.layer.commit(); }
+    }
+
+    /// the selection's box as it is now: the screen's surface cleared, the box drawn into it
+    fn draw_icon_band(&mut self) {
+        let sc = self.icons.scale.max(1);
+        let Some(bd) = &mut self.icons.band else { return };
+        let (from, at, size) = (bd.from, bd.at, bd.size);
+        let Some(g) = bd.surf.as_mut().filter(|g| g.configured) else { return };
+        let _prof = crate::prof::Span::new("draw_icon_band");
+        let (w, h) = (size.0 as i32 * sc, size.1 as i32 * sc);
+        let pool = match &mut g.pool { Some(p) => p, None => { let Ok(p) = SlotPool::new((w * h * 4 * 2) as usize, &self.shm) else { return }; g.pool.insert(p) } };
+        let Ok((buffer, canvas)) = pool.buffer_exact(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
+        canvas.fill(0);
+        let s = sc as f32;
+        let (x0, y0) = ((from.0.min(at.0) as f32 * s).round().max(0.0), (from.1.min(at.1) as f32 * s).round().max(0.0));
+        let (x1, y1) = ((from.0.max(at.0) as f32 * s).round().min(w as f32), (from.1.max(at.1) as f32 * s).round().min(h as f32));
+        if x1 - x0 >= 2.0 && y1 - y0 >= 2.0 {
+            if let Some(mut pm) = tiny_skia::PixmapMut::from_bytes(canvas, w as u32, h as u32) {
+                let accent = self.painter.colors.accent;
+                let (mut fill, mut line) = (accent, accent);
+                fill.set_alpha(0.22); line.set_alpha(0.85);
+                let t = s.max(1.0);
+                crate::draw::Painter::pill(&mut pm, x0, y0, x1 - x0, y1 - y0, 0.0, fill);
+                for (x, y, bw, bh) in [(x0, y0, x1 - x0, t), (x0, y1 - t, x1 - x0, t), (x0, y0, t, y1 - y0), (x1 - t, y0, t, y1 - y0)] { crate::draw::Painter::pill(&mut pm, x, y, bw, bh, 0.0, line); }
+            }
+        }
+        // (what changed: where the box was and where it is)
+        let was: Vec<i32> = g.drawn.split(' ').filter_map(|v| v.parse().ok()).collect();
+        let now = [x0 as i32, y0 as i32, (x1 - x0) as i32 + 1, (y1 - y0) as i32 + 1];
+        let sf = g.layer.wl_surface();
+        sf.set_buffer_scale(sc);
+        if was.len() == 4 { sf.damage_buffer(was[0], was[1], was[2], was[3]); sf.damage_buffer(now[0], now[1], now[2], now[3]); } else { sf.damage_buffer(0, 0, w, h); }
+        g.drawn = format!("{} {} {} {}", now[0], now[1], now[2], now[3]);
+        if buffer.attach_to(sf).is_ok() { g.layer.commit(); }
+    }
+
+    /// a surface of the icons' told its size: drawn. Whether it was one of theirs
+    pub(crate) fn icon_configure(&mut self, layer: &LayerSurface, c: &LayerSurfaceConfigure) -> bool {
+        if let Some(k) = self.icons.surfs.iter().position(|s| &s.layer == layer) {
+            let s = &mut self.icons.surfs[k];
+            s.configured = true;
+            s.drawn.clear();
+            self.draw_icon(k);
+            return true;
+        }
+        if let Some(g) = self.icons.press.as_mut().and_then(|p| p.ghost.as_mut()).filter(|g| &g.layer == layer) {
+            g.configured = true;
+            self.draw_icon_ghost();
+            return true;
+        }
+        if let Some(g) = self.icons.band.as_mut().and_then(|b| b.surf.as_mut()).filter(|g| &g.layer == layer) {
+            g.configured = true;
+            self.draw_icon_band();
+            return true;
+        }
+        if let Some(r) = &mut self.icons.rename {
+            if &r.p.cover == layer { crate::fill_cover(&mut r.p, c); return true; }
+            if &r.p.layer == layer { r.p.configured = true; self.draw_icon_rename(); return true; }
+        }
+        false
+    }
+    /// the compositor took one of their surfaces away (its screen went)
+    pub(crate) fn icon_closed(&mut self, layer: &LayerSurface) {
+        self.icons.surfs.retain(|s| &s.layer != layer);
+        if self.icons.band.as_ref().is_some_and(|b| b.surf.as_ref().is_some_and(|g| &g.layer == layer)) { self.icons.band = None; }
+        if self.icons.rename.as_ref().is_some_and(|r| &r.p.layer == layer || &r.p.cover == layer) { self.icons.rename = None; }
+    }
+
+    /// the folder changed, or a picture file's small picture is ready
+    pub(crate) fn icon_msg(&mut self, m: deskicons::Msg) {
+        match m {
+            deskicons::Msg::Changed => { if self.icons.press.as_ref().is_none_or(|p| !p.moved) { self.sync_icons(); } }
+            deskicons::Msg::Thumb(key, px, v) => {
+                if px != self.icons.size * self.icons.scale.max(1) as u32 { return; }
+                let Some(pm) = tiny_skia::IntSize::from_wh(px, px).and_then(|sz| Pixmap::from_vec(v, sz)) else { return };
+                self.icons.thumbs.insert(key.clone(), pm);
+                self.draw_icon_of(&key);
+            }
+        }
+    }
+
+    /// A pointer event on the icons (or on the box a name is typed in); whether it was theirs.
+    /// A left click on the wallpaper lets go of what was selected, and is left to the wallpaper
+    pub(crate) fn icon_pointer(&mut self, e: &PointerEvent) -> bool {
+        let id = e.surface.id();
+        if let Some(r) = &self.icons.rename {
+            // (a click outside the box: the name as typed is taken)
+            if r.p.cover.wl_surface().id() == id { if let PointerEventKind::Press { .. } = e.kind { self.icon_rename_end(true); } return true; }
+            if r.p.layer.wl_surface().id() == id { return true; }
+        }
+        let Some(k) = self.icons.surfs.iter().position(|s| s.layer.wl_surface().id() == id) else {
+            // (the wallpaper of the icons' screen: a press lets go of what was selected, and
+            // dragged from there it's a box that selects what it touches)
+            let Some(b) = self.bars.iter().find(|b| b.wall.layer.wl_surface().id() == id) else { return false };
+            if self.icons.out.as_ref() != Some(&b.output) || self.lock.is_some() || self.editor.is_some() { return false; }
+            let size = b.wall.size;
+            match e.kind {
+                PointerEventKind::Press { button: 0x110, .. } => {
+                    if !self.icons.sel.is_empty() { self.icons.sel.clear(); self.icons_draw_all(); }
+                    self.icons.band = Some(Band { from: e.position, at: e.position, surf: None, size });
+                }
+                PointerEventKind::Motion { .. } if self.icons.band.is_some() => {
+                    let Some(out) = self.icons.out.clone() else { return false };
+                    let far = { let bd = self.icons.band.as_mut().unwrap(); bd.at = e.position; let (dx, dy) = (bd.at.0 - bd.from.0, bd.at.1 - bd.from.1); dx * dx + dy * dy > 36.0 };
+                    if far && self.icons.band.as_ref().is_some_and(|bd| bd.surf.is_none()) {
+                        let layer = self.icon_layer_on(&out, (0, 0), size, true, Layer::Bottom);
+                        self.icons.band.as_mut().unwrap().surf = Some(IconSurf { key: String::new(), layer, pool: None, at: (0, 0), configured: false, drawn: String::new() });
+                    }
+                    if self.icons.band.as_ref().is_some_and(|bd| bd.surf.is_some()) {
+                        let ic = &self.icons;
+                        let bd = ic.band.as_ref().unwrap();
+                        let (x0, x1, y0, y1) = (bd.from.0.min(bd.at.0), bd.from.0.max(bd.at.0), bd.from.1.min(bd.at.1), bd.from.1.max(bd.at.1));
+                        let (cw, ch) = deskicons::cell(ic.size);
+                        // (an icon's picture and name, not the whole of its cell)
+                        let sel: HashSet<String> = ic.items.iter().filter(|it| {
+                            let (px, py) = ic.pos(it.cell);
+                            let (ax, bx, ay, by) = (px as f64 + cw as f64 * 0.2, px as f64 + cw as f64 * 0.8, py as f64 + 6.0, py as f64 + ch as f64 - 10.0);
+                            ax < x1 && bx > x0 && ay < y1 && by > y0
+                        }).map(|it| it.key.clone()).collect();
+                        if sel != ic.sel { self.icons.sel = sel; self.icons_draw_all(); }
+                        self.draw_icon_band();
+                        return true;
+                    }
+                }
+                PointerEventKind::Release { button: 0x110, .. } | PointerEventKind::Leave { .. } => { self.icons.band = None; }
+                _ => {}
+            }
+            return false;
+        };
+        if self.lock.is_some() { return true; }
+        let key = self.icons.surfs[k].key.clone();
+        let (x, y) = e.position;
+        // (Ctrl is known only while the keyboard is the shell's: a menu of its open)
+        let ctrl = self.ctrl && self.kb_on.is_some();
+        match e.kind {
+            PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                // (held: past a few pixels it's a drag, and its copy follows from then on)
+                if self.icons.press.as_ref().is_some_and(|p| p.key == key) {
+                    let at = self.icons.surfs[k].at;
+                    let Some(out) = self.icons.out.clone() else { return true };
+                    let size = deskicons::cell(self.icons.size);
+                    let start = { let p = self.icons.press.as_mut().unwrap(); p.at = (x, y); let (dx, dy) = (x - p.from.0, y - p.from.1); !p.moved && dx * dx + dy * dy > 36.0 };
+                    if start {
+                        let layer = self.icon_layer(&out, at, size, true);
+                        let p = self.icons.press.as_mut().unwrap();
+                        p.moved = true;
+                        p.ghost = Some(IconSurf { key: key.clone(), layer, pool: None, at, configured: false, drawn: String::new() });
+                        self.icons.clicked = None;
+                        self.icons_draw_all();
+                    }
+                    if let Some(p) = self.icons.press.as_mut().filter(|p| p.moved) {
+                        let to = (at.0 + (x - p.from.0).round() as i32, at.1 + (y - p.from.1).round() as i32);
+                        if let Some(g) = p.ghost.as_mut().filter(|g| g.at != to) { g.at = to; g.layer.set_margin(to.1, 0, 0, to.0); g.layer.commit(); }
+                    }
+                    return true;
+                }
+                if self.icons.press.is_none() && self.icons.hover.as_deref() != Some(key.as_str()) {
+                    let was = self.icons.hover.replace(key.clone());
+                    if let Some(w) = was { self.draw_icon_of(&w); }
+                    self.draw_icon(k);
+                }
+            }
+            PointerEventKind::Leave { .. } => {
+                if self.icons.press.is_none() && self.icons.hover.as_deref() == Some(key.as_str()) { self.icons.hover = None; self.draw_icon(k); }
+            }
+            PointerEventKind::Press { button: 0x110, .. } => {
+                if ctrl { if !self.icons.sel.remove(&key) { self.icons.sel.insert(key.clone()); } }
+                else if !self.icons.sel.contains(&key) { self.icons.sel = HashSet::from([key.clone()]); }
+                let twice = !ctrl && self.icons.clicked.as_ref().is_some_and(|(k2, t)| *k2 == key && t.elapsed() < Duration::from_millis(450));
+                if twice {
+                    self.icons.clicked = None;
+                    self.icons.sel = HashSet::from([key.clone()]);
+                    self.icon_open_chosen();
+                } else {
+                    self.icons.clicked = Some((key.clone(), Instant::now()));
+                    self.icons.press = Some(Press { key, from: (x, y), at: (x, y), moved: false, ghost: None });
+                }
+                self.icons_draw_all();
+            }
+            PointerEventKind::Release { button: 0x110, .. } => {
+                if let Some(p) = self.icons.press.take() {
+                    if p.moved { self.icon_drop(&p, k); }
+                    // (one of several selected, clicked and not moved: it alone is selected now)
+                    else if !ctrl && self.icons.sel.len() > 1 { self.icons.sel = HashSet::from([key]); }
+                    self.icons_draw_all();
+                }
+            }
+            PointerEventKind::Press { button: 0x111, .. } => {
+                if !self.icons.sel.contains(&key) { self.icons.sel = HashSet::from([key]); }
+                self.icons_draw_all();
+                let at = self.icons.surfs[k].at;
+                self.open_icon_menu(at.0 as f64 + x, at.1 as f64 + y, false);
+            }
+            _ => {}
+        }
+        true
+    }
+
+    /// The held icons let go. Over a folder or the Trash (one that isn't being moved itself):
+    /// into it. Elsewhere: each to the cell it's over, the others of the selection keeping
+    /// their places beside it, a taken cell giving way to the nearest free one
+    fn icon_drop(&mut self, p: &Press, k: usize) {
+        let ic = &self.icons;
+        let at = ic.surfs[k].at;
+        let (cw, ch) = deskicons::cell(ic.size);
+        let mid = (at.0 as f64 + (p.at.0 - p.from.0) + cw as f64 / 2.0, at.1 as f64 + (p.at.1 - p.from.1) + ch as f64 / 2.0);
+        let target = ic.cell_at(mid.0, mid.1);
+        let Some(held) = ic.item(&p.key).cloned() else { return };
+        let moving: Vec<Item> = { let mut v = ic.chosen(); if !v.iter().any(|i| i.key == held.key) { v.push(held.clone()); } v };
+        if let Some(into) = ic.items.iter().find(|i| i.cell == target && !moving.iter().any(|m| m.key == i.key) && matches!(i.kind, Kind::Folder | Kind::Trash)).cloned() {
+            let files: Vec<std::path::PathBuf> = moving.iter().filter(|i| own(i)).map(|i| i.path.clone()).collect();
+            if into.kind == Kind::Trash { std::thread::spawn(move || { deskicons::to_trash(&files); }); }
+            else {
+                // (nothing is ever written over: a name the folder already has stays on the desktop)
+                for f in files { if let Some(n) = f.file_name() { let to = into.path.join(n); if !to.exists() && !to.is_symlink() { let _ = std::fs::rename(&f, &to); } } }
+            }
+            self.sync_icons();
+            return;
+        }
+        let (dc, dr) = (target.0 as i64 - held.cell.0 as i64, target.1 as i64 - held.cell.1 as i64);
+        if (dc, dr) == (0, 0) { return; }
+        let mut taken: HashSet<(u32, u32)> = ic.items.iter().filter(|i| !moving.iter().any(|m| m.key == i.key)).map(|i| i.cell).collect();
+        let (cols, rows) = ic.grid;
+        let mut to: Vec<(String, (u32, u32))> = Vec::new();
+        // (the one held first: it gets the cell it was let go over when that's free)
+        for it in std::iter::once(&held).chain(moving.iter().filter(|m| m.key != held.key)) {
+            let want = ((it.cell.0 as i64 + dc).clamp(0, cols as i64 - 1) as u32, (it.cell.1 as i64 + dr).clamp(0, rows as i64 - 1) as u32);
+            let Some(c) = deskicons::free_near(&taken, want, cols, rows) else { continue };
+            taken.insert(c);
+            to.push((it.key.clone(), c));
+        }
+        for (key, c) in to { if let Some(it) = self.icons.items.iter_mut().find(|i| i.key == key) { it.cell = c; } }
+        deskicons::save_cells(&self.icons.items);
+        self.icons_layout();
+    }
+
+    fn icon_open_chosen(&mut self) { for it in self.icons.chosen() { deskicons::open(&it); } }
+
+    /// a menu of rows at a place on a screen (the desktop menu's look)
+    fn open_rows_menu(&mut self, output: &wl_output::WlOutput, x: f64, y: f64, key: String, entries: Vec<tray::Entry>) {
+        let screen = self.bars.iter().find(|b| &b.output == output).map(|b| b.wall.size).unwrap_or((1920, 1080));
+        self.close_menus();
+        let size = (menu::W, menu::desk_height(&entries));
+        let left = (x.round() as i32).clamp(8, (screen.0 as i32 - size.0 as i32 - 8).max(8));
+        let top = (y.round() as i32).clamp(8, (screen.1 as i32 - size.1 as i32 - 8).max(8));
+        let mut p = self.make_panel(output, "monolith-native-menu", Layer::Overlay, Anchor::TOP | Anchor::LEFT, size, (0, 0), KeyboardInteractivity::OnDemand);
+        p.layer.set_exclusive_zone(-1);
+        p.anim = draw::Anim::Drop;
+        p.layer.set_margin(top, 0, 0, left);
+        self.glass_at.insert(p.layer.wl_surface().id(), (left, top));
+        p.layer.commit();
+        self.menu = Some(MenuWin { p, key, entries, rows: Vec::new(), hover: None });
+    }
+
+    /// the selected icons' menu at a place on their screen (`sure`: the Trash's "for good?")
+    fn open_icon_menu(&mut self, x: f64, y: f64, sure: bool) {
+        if self.lock.is_some() { return; }
+        let Some(out) = self.icons.out.clone() else { return };
+        let e = |id: i32, label: &str| tray::Entry { id, label: label.into(), enabled: true, separator: false, toggle: None, depth: 0 };
+        let off = |label: String| tray::Entry { id: menu::W_LABEL, label, enabled: false, separator: false, toggle: None, depth: 0 };
+        let sep = || tray::Entry { id: 0, label: String::new(), enabled: false, separator: true, toggle: None, depth: 0 };
+        let chosen = self.icons.chosen();
+        let Some(first) = chosen.first() else { return };
+        let files = chosen.iter().filter(|i| own(i)).count();
+        let entries = if sure {
+            let n = deskicons::trash_count();
+            vec![off(format!("Delete {n} {} for good?", if n == 1 { "item" } else { "items" })), e(menu::I_EMPTY_YES, "Delete them"), e(menu::I_KEEP, "Keep them")]
+        } else if chosen.len() == 1 && first.kind == Kind::Trash {
+            let mut v = vec![e(menu::I_OPEN, "Open")];
+            if self.icons.trash_full { v.push(e(menu::I_EMPTY, "Empty the Trash")); }
+            v
+        } else {
+            let mut v = vec![e(menu::I_OPEN, if chosen.len() > 1 { "Open all" } else { "Open" })];
+            // (a shortcut's name is its own, inside its file: not the file's name to change)
+            if chosen.len() == 1 && matches!(first.kind, Kind::Folder | Kind::File) { v.push(e(menu::I_RENAME, "Rename")); }
+            if files > 0 { v.extend([e(menu::I_COPY, "Copy"), sep(), e(menu::I_TRASH, "Move to the Trash")]); }
+            v
+        };
+        self.icons.menu_at = Some((x, y));
+        self.open_rows_menu(&out, x, y, "icons:".into(), entries);
+    }
+
+    /// what the desktop's own menu gains in Desktop mode (a right click on the wallpaper of the
+    /// icons' screen): a folder made there, the folder opened, the icons put in order
+    pub(crate) fn icon_desk_rows(&mut self, output: &wl_output::WlOutput, x: f64, y: f64) -> Vec<tray::Entry> {
+        if self.icons.out.as_ref() != Some(output) { return Vec::new(); }
+        self.icons.menu_at = Some((x, y));
+        let e = |id: i32, label: &str| tray::Entry { id, label: label.into(), enabled: true, separator: false, toggle: None, depth: 0 };
+        vec![e(menu::I_NEW_FOLDER, "New folder"), e(menu::I_FOLDER, "Open the Desktop folder"), e(menu::I_SORT, "Sort the icons"), tray::Entry { id: 0, label: String::new(), enabled: false, separator: true, toggle: None, depth: 0 }]
+    }
+
+    pub(crate) fn icon_menu_pick(&mut self, id: i32) {
+        let chosen = self.icons.chosen();
+        let files: Vec<std::path::PathBuf> = chosen.iter().filter(|i| own(i)).map(|i| i.path.clone()).collect();
+        match id {
+            menu::I_OPEN => self.icon_open_chosen(),
+            menu::I_RENAME => { if let Some(k) = chosen.first().map(|i| i.key.clone()) { self.icon_rename_start(&k); } }
+            menu::I_COPY => deskicons::copy(&files),
+            menu::I_TRASH => { std::thread::spawn(move || { deskicons::to_trash(&files); }); }
+            menu::I_EMPTY => { if let Some((x, y)) = self.icons.menu_at { self.open_icon_menu(x, y, true); } }
+            menu::I_EMPTY_YES => deskicons::empty_trash(),
+            menu::I_FOLDER => deskicons::open_folder(&deskicons::folder()),
+            menu::I_SORT => {
+                // (no place kept any more: each in the folder's order, down from the top left)
+                for it in &mut self.icons.items { it.cell = (u32::MAX, u32::MAX); }
+                deskicons::save_cells(&[]);
+                self.sync_icons();
+            }
+            menu::I_NEW_FOLDER => {
+                let Some(name) = deskicons::new_folder(&deskicons::folder()) else { return };
+                // (where the menu was opened, when that cell is free; its name asked for at once)
+                if let Some((x, y)) = self.icons.menu_at {
+                    let want = self.icons.cell_at(x, y);
+                    let taken: HashSet<(u32, u32)> = self.icons.items.iter().map(|i| i.cell).collect();
+                    if let Some(c) = deskicons::free_near(&taken, want, self.icons.grid.0, self.icons.grid.1) {
+                        let mut all = self.icons.items.clone();
+                        all.push(Item { key: name.clone(), path: deskicons::folder().join(&name), label: name.clone(), kind: Kind::Folder, icon: String::new(), cell: c });
+                        deskicons::save_cells(&all);
+                    }
+                }
+                self.sync_icons();
+                self.icons.sel = HashSet::from([name.clone()]);
+                self.icons_draw_all();
+                self.icon_rename_start(&name);
+            }
+            _ => {}
+        }
+    }
+
+    // ── a name typed anew ──
+
+    fn icon_rename_start(&mut self, key: &str) {
+        if let Some(mut r) = self.icons.rename.take() { r.p.gone(); }
+        let (Some(it), Some(out)) = (self.icons.item(key).cloned(), self.icons.out.clone()) else { return };
+        if !matches!(it.kind, Kind::Folder | Kind::File) { return; }
+        let Some(at) = self.icons.surfs.iter().find(|s| s.key == key).map(|s| s.at) else { return };
+        let screen = self.bars.iter().find(|b| b.output == out).map(|b| b.wall.size).unwrap_or((1920, 1080));
+        let (cw, _) = deskicons::cell(self.icons.size);
+        // (over the name, as wide as a name needs)
+        let left = (at.0 + cw as i32 / 2 - RENAME_W as i32 / 2).clamp(6, (screen.0 as i32 - RENAME_W as i32 - 6).max(6));
+        let top = (at.1 + self.icons.size as i32 + 8).clamp(6, (screen.1 as i32 - RENAME_H as i32 - 6).max(6));
+        self.close_menus();
+        let p = self.make_panel(&out, "monolith-native-rename", Layer::Overlay, Anchor::TOP | Anchor::LEFT, (RENAME_W, RENAME_H), (0, 0), KeyboardInteractivity::Exclusive);
+        p.layer.set_exclusive_zone(-1);
+        p.layer.set_margin(top, 0, 0, left);
+        p.layer.commit();
+        // (a folder's name has no ending to keep)
+        let cut = if it.kind == Kind::File { it.key.rfind('.').filter(|i| *i > 0).unwrap_or(it.key.len()) } else { it.key.len() };
+        self.icons.rename = Some(Rename { key: key.to_string(), before: it.key[..cut].to_string(), after: it.key[cut..].to_string(), fresh: true, p });
+    }
+
+    /// the box shut: the name taken (when a file can have it), or left as it was
+    fn icon_rename_end(&mut self, take: bool) {
+        let Some(mut r) = self.icons.rename.take() else { return };
+        r.p.gone();
+        if !take { return; }
+        let Some(it) = self.icons.item(&r.key).cloned() else { return };
+        let Some(new) = deskicons::rename(&it.path, &format!("{}{}", r.before, r.after)) else { return };
+        if new == it.key { return; }
+        // (it stays in its cell under its new name)
+        if let Some(i) = self.icons.items.iter_mut().find(|i| i.key == r.key) { i.key = new.clone(); }
+        deskicons::save_cells(&self.icons.items);
+        self.icons.surfs.retain(|s| s.key != r.key);
+        self.sync_icons();
+        self.icons.sel = HashSet::from([new]);
+        self.icons_draw_all();
+    }
+
+    pub(crate) fn icon_renaming(&self) -> bool { self.icons.rename.is_some() }
+
+    pub(crate) fn icon_rename_key(&mut self, e: &KeyEvent) {
+        let ctrl = self.ctrl;
+        let Some(r) = &mut self.icons.rename else { return };
+        match e.keysym {
+            Keysym::Return | Keysym::KP_Enter => { self.icon_rename_end(true); return; }
+            Keysym::Escape => { self.icon_rename_end(false); return; }
+            Keysym::BackSpace => { if r.fresh { r.before.clear(); } else { r.before.pop(); } }
+            Keysym::Delete => { if r.fresh { r.before.clear(); } else if !r.after.is_empty() { r.after.remove(0); } }
+            Keysym::Left => { if !r.fresh { if let Some(c) = r.before.pop() { r.after.insert(0, c); } } }
+            Keysym::Right => { if let Some(c) = r.after.chars().next() { r.after.remove(0); r.before.push(c); } }
+            Keysym::Home => { let b = std::mem::take(&mut r.before); r.after.insert_str(0, &b); }
+            Keysym::End => { let a = std::mem::take(&mut r.after); r.before.push_str(&a); }
+            _ => {
+                let Some(t) = e.utf8.as_ref().filter(|t| !t.is_empty() && !t.chars().any(|c| c.is_control() || c == '/')) else { return };
+                if ctrl || r.before.len() + r.after.len() + t.len() > 255 { return; }
+                if r.fresh { r.before.clear(); }
+                r.before.push_str(t);
+            }
+        }
+        r.fresh = false;
+        self.draw_icon_rename();
+    }
+
+    fn draw_icon_rename(&mut self) {
+        let Some(r) = &mut self.icons.rename else { return };
+        if !r.p.configured { return; }
+        let sc = r.p.scale;
+        let s = sc as f32;
+        let (pw, ph) = (r.p.size.0 as i32 * sc, r.p.size.1 as i32 * sc);
+        if r.p.pool.len() < (pw * ph * 4) as usize { r.p.pool.resize((pw * ph * 4) as usize).ok(); }
+        let Ok((buffer, canvas)) = r.p.pool.buffer_exact(pw, ph, pw * 4, wl_shm::Format::Argb8888) else { return };
+        canvas.fill(0);
+        if let Some(mut pm) = tiny_skia::PixmapMut::from_bytes(canvas, pw as u32, ph as u32) {
+            let p = &mut self.painter;
+            let (w, h) = (pw as f32, ph as f32);
+            let (accent, text, panel) = (p.colors.accent, p.colors.text, p.colors.panel);
+            draw::Painter::pill(&mut pm, 0.0, 0.0, w, h, 12.0 * s, accent);
+            draw::Painter::pill(&mut pm, 1.5 * s, 1.5 * s, w - 3.0 * s, h - 3.0 * s, 10.5 * s, panel);
+            let px = 13.0 * s;
+            // (longer than the box: what's just before the caret shown, where the typing is)
+            let (mut before, mut after) = (r.before.clone(), r.after.clone());
+            let room = w - 28.0 * s;
+            while p.width_k(&format!("{before}{after}"), px, 0) > room && after.chars().count() > 6 { after.pop(); }
+            while p.width_k(&format!("{before}{after}"), px, 0) > room && before.chars().count() > 1 { before.remove(0); }
+            let x = 14.0 * s;
+            let bw = p.width_k(&before, px, 0);
+            if r.fresh && !before.is_empty() {
+                let mut a = accent; a.set_alpha(0.35);
+                draw::Painter::pill(&mut pm, x - 3.0 * s, h / 2.0 - 11.0 * s, bw + 6.0 * s, 22.0 * s, 5.0 * s, a);
+            }
+            p.text_k(&mut pm, &before, x, h / 2.0, px, text, 0);
+            p.text_k(&mut pm, &after, x + bw, h / 2.0, px, text, 0);
+            if !r.fresh { draw::Painter::pill(&mut pm, (x + bw).round(), h / 2.0 - 9.0 * s, 1.5 * s, 18.0 * s, 0.75 * s, accent); }
+        }
+        let surf = r.p.layer.wl_surface();
+        surf.set_buffer_scale(sc);
+        surf.damage_buffer(0, 0, pw, ph);
+        let surf = &surf.clone();
+        r.p.shadow_frame(None, r.p.beside_alpha(), &self.painter.colors);
+        if buffer.attach_to(surf).is_ok() { r.p.layer.commit(); }
+    }
+}

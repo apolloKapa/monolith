@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Nothing but this site's own files may load or run: no inline scripts or styles, no other hosts.
+     (The host sends the same policy, and more, as headers: see the _headers file.) -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; font-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="dark">
+<title>Monolith, a desktop shell for niri and Hyprland</title>
+<meta name="description" content="Monolith is a desktop shell for niri and Hyprland: the bar, the dock, every menu, Settings, widgets, notifications, the lock screen and the wallpaper, in one Rust program.">
+<meta property="og:title" content="Monolith">
+<meta property="og:description" content="A desktop shell for niri and Hyprland, in one Rust program. 12 styles, 124 colour themes, no telemetry.">
+<meta property="og:type" content="website">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/GoogleSansFlex-Black.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="preload" href="fonts/GoogleSansFlex-Medium.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="stylesheet" href="site.css">
+<script src="site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+
+<header class="bar" id="bar">
+  <nav aria-label="Sections">
+    <a class="bar-brand" href="#top"><span class="mark" aria-hidden="true"></span>Monolith</a>
+    <a class="bar-link" href="#tour">Tour</a>
+    <a class="bar-link" href="#styles">Styles</a>
+    <a class="bar-link bar-keep" href="#install">Install</a>
+    <a class="bar-link" href="#keys">Keys</a>
+    <time class="bar-clock" id="clock" hidden></time>
+    <a class="bar-out" href="https://github.com/apolloKapa/monolith" rel="noopener noreferrer">GitHub</a>
+  </nav>
+</header>
+
+<main id="main">
+
+<section class="hero" id="top">
+  <h1>Monolith<span class="tag">beta</span></h1>
+  <p class="slogan">A really good Linux shell&nbsp;<span class="face">:3</span></p>
+  <p class="lede">A desktop shell for <a href="https://github.com/YaLTeR/niri" rel="noopener noreferrer">niri</a> and <a href="https://hyprland.org" rel="noopener noreferrer">Hyprland</a>. The bar, the dock, every menu, Settings, widgets, notifications, the lock screen and the wallpaper are all one Rust program that draws everything itself. No Quickshell, no Qt, no Electron.</p>
+  <div class="cmd">
+    <code id="cmd-1">curl -fsSL https://raw.githubusercontent.com/apolloKapa/monolith/main/install/get.sh | bash</code>
+    <button type="button" class="cmd-copy" data-copy="cmd-1" hidden>Copy</button>
+  </div>
+  <p class="hero-notes"><a href="https://github.com/apolloKapa/monolith/blob/main/install/get.sh" rel="noopener noreferrer">Read the script</a> before you run it. Other Arch-based distros work too.</p>
+  <div class="support">
+    <div class="support-group">
+      <p class="support-head">Runs on</p>
+      <ul class="tiles">
+      <li><a class="tile" href="https://archlinux.org" rel="noopener noreferrer"><img src="logos/archlinux.svg" width="40" height="40" alt=""><span>Arch Linux</span></a></li>
+      <li><a class="tile" href="https://cachyos.org" rel="noopener noreferrer"><img src="logos/cachyos.svg" width="40" height="40" alt=""><span>CachyOS<small>Arch-based</small></span></a></li>
+      <li><a class="tile" href="https://endeavouros.com" rel="noopener noreferrer"><img src="logos/endeavouros.svg" width="40" height="40" alt=""><span>EndeavourOS<small>Arch-based</small></span></a></li>
+      <li><a class="tile" href="https://www.gentoo.org" rel="noopener noreferrer"><img src="logos/gentoo.svg" width="40" height="40" alt=""><span>Gentoo<small>built from source</small></span></a></li>
+      <li><a class="tile" href="https://fedoraproject.org" rel="noopener noreferrer"><img src="logos/fedora.svg" width="40" height="40" alt=""><span>Fedora<small>not Silverblue, Kinoite or Bazzite</small></span></a></li>
+      </ul>
+    </div>
+    <div class="support-group">
+      <p class="support-head">With</p>
+      <ul class="tiles">
+      <li><a class="tile" href="https://github.com/YaLTeR/niri" rel="noopener noreferrer"><img src="logos/niri.svg" width="40" height="40" alt=""><span>niri<small>scrolling tiling</small></span></a></li>
+      <li><a class="tile" href="https://hyprland.org" rel="noopener noreferrer"><img src="logos/hyprland.svg" width="40" height="40" alt=""><span>Hyprland<small>dynamic tiling</small></span></a></li>
+      </ul>
+    </div>
+  </div>
+  <figure class="shot hero-shot">
+    <img src="shots/desktop.webp" width="1600" height="900" alt="A desktop running Monolith: the bar hangs from the top edge with the clock, weather and system stats, the dock sits at the bottom, and the control center is open with its tiles, sliders and power buttons.">
+  </figure>
+</section>
+
+<section class="sec" id="tour">
+  <h2>What you get</h2>
+  <div class="tour">
+    <p class="reveal"><b>A bar</b> on any edge of any screen, in five shapes. Drag its modules where you want them.</p>
+    <p class="reveal"><b>Menus</b> for everything: a launcher, the control center, network, media, a calendar with the weather, screen time.</p>
+    <p class="reveal"><b>Settings</b> with a search box. You almost never open a config file, and a changed setting can be put back with one click.</p>
+    <p class="reveal"><b>Screenshots</b> done properly: freeze, drag, then save, edit, pin it on screen, read its text or record a video.</p>
+    <p class="reveal"><b>A lock screen</b> that uses the compositor's own secure lock, with your widgets on it.</p>
+    <p class="reveal"><b>Widgets</b> on the desktop: clock, weather, music, calendar, system usage, notes.</p>
+    <p class="reveal"><b>Notifications</b> you can swipe away, and that wait while a game is fullscreen.</p>
+    <p class="reveal"><b>Wallpapers</b>, still or live, one per screen, with the colours taken from them.</p>
+  </div>
+</section>
+
+<section class="sec" id="styles">
+  <div class="sec-split">
+    <h2>Twelve styles, and they change everything</h2>
+    <p class="sec-lede">Not a colour swap. A style changes the shapes, lines, shadows and type of the whole shell. Then pick one of 124 colour themes on top, or let the wallpaper decide.</p>
+  </div>
+  <div class="styles reveal">
+    <input type="radio" name="style" id="st-material" checked>
+    <input type="radio" name="style" id="st-fluid">
+    <input type="radio" name="style" id="st-cyberpunk">
+    <input type="radio" name="style" id="st-paper">
+    <input type="radio" name="style" id="st-terminal">
+    <input type="radio" name="style" id="st-liquid">
+    <input type="radio" name="style" id="st-concrete">
+    <input type="radio" name="style" id="st-luxe">
+    <div class="style-tabs">
+      <label for="st-material">Material</label>
+      <label for="st-fluid">Fluid</label>
+      <label for="st-cyberpunk">Cyberpunk</label>
+      <label for="st-paper">Paper</label>
+      <label for="st-terminal">Terminal</label>
+      <label for="st-liquid">Liquid glass</label>
+      <label for="st-concrete">Concrete</label>
+      <label for="st-luxe">Luxe</label>
+    </div>
+    <div class="style-views">
+      <figure class="shot v-material">
+        <img src="shots/style-material.webp" width="1160" height="720" alt="The control center in the Material style: soft rounded cards in muted green.">
+        <figcaption>Material: soft, round, your wallpaper's colours</figcaption>
+      </figure>
+      <figure class="shot v-fluid">
+        <img src="shots/style-fluid.webp" width="1160" height="720" loading="lazy" alt="The control center in the Fluid style: navy and lavender, every tile a soft bubble.">
+        <figcaption>Fluid: navy and lavender, everything is a slowly moving bubble</figcaption>
+      </figure>
+      <figure class="shot v-cyberpunk">
+        <img src="shots/style-cyberpunk.webp" width="1160" height="720" loading="lazy" alt="The control center in the Cyberpunk style: cyan neon on black with cut corners.">
+        <figcaption>Cyberpunk: neon on black, cut corners, things glitch in</figcaption>
+      </figure>
+      <figure class="shot v-paper">
+        <img src="shots/style-paper.webp" width="1160" height="720" loading="lazy" alt="The control center in the Paper style: cream paper with dark red ink and fine rules.">
+        <figcaption>Paper: ink on paper, serif type</figcaption>
+      </figure>
+      <figure class="shot v-terminal">
+        <img src="shots/style-terminal.webp" width="1160" height="720" loading="lazy" alt="The control center in the Terminal style: green on black with thin square frames.">
+        <figcaption>Terminal: phosphor green on black</figcaption>
+      </figure>
+      <figure class="shot v-liquid">
+        <img src="shots/style-liquid.webp" width="1160" height="720" loading="lazy" alt="The control center in the Liquid glass style: a clear pane with the wallpaper showing through.">
+        <figcaption>Liquid glass: clear glass that bends the light at its edges</figcaption>
+      </figure>
+      <figure class="shot v-concrete">
+        <img src="shots/style-concrete.webp" width="1160" height="720" loading="lazy" alt="The control center in the Concrete style: grey cast concrete with heavy lines and an orange accent.">
+        <figcaption>Concrete: raw, heavy lines, hard shadows</figcaption>
+      </figure>
+      <figure class="shot v-luxe">
+        <img src="shots/style-luxe.webp" width="1160" height="720" loading="lazy" alt="The control center in the Luxe style: black lacquer with ivory type and gold detail.">
+        <figcaption>Luxe: black lacquer and gold</figcaption>
+      </figure>
+    </div>
+    <p class="styles-more">Also Fjord, Doodle, Industrial and Christmas (yes, it snows).</p>
+  </div>
+</section>
+
+<section class="sec" id="settings">
+  <div class="pair">
+    <div class="pair-words reveal">
+      <h2>Drag the bar together</h2>
+      <p>Clock, weather, workspaces, what's playing, the tray, system stats, network, volume. Drop them left, right, in the middle or anywhere along the bar. Click one to set it up.</p>
+      <p>Settings writes niri's or Hyprland's config for you: displays, keyboard, mouse, gaps, animations, shortcuts. Save everything as a profile and switch with <code>monolith profile Gaming</code>.</p>
+    </div>
+    <figure class="shot reveal">
+      <img src="shots/settings-bar.webp" width="884" height="796" loading="lazy" alt="Settings, Bar, Layout and modules: the bar's zones with module chips in them, and the modules that are not on the bar below.">
+    </figure>
+  </div>
+  <div class="pair pair-flip">
+    <figure class="shot reveal">
+      <img src="shots/calendar.webp" width="900" height="650" loading="lazy" alt="The calendar menu: the time and date, this month, how far the day and the year have got, and the weather by hour and by day.">
+    </figure>
+    <div class="pair-words reveal">
+      <h2>Small things, done with care</h2>
+      <p>The calendar knows the weather. The Media menu has left and right balance. A live wallpaper goes to sleep behind a fullscreen game. Notifications that arrive mid-game wait and come back as one summary.</p>
+      <p>Game mode switches off what you don't need, and puts it all back after.</p>
+    </div>
+  </div>
+</section>
+
+<section class="sec" id="install">
+  <div class="sec-split">
+    <h2>Install</h2>
+    <p class="sec-lede">Run this as your normal user, from niri or Hyprland if you have one of them already. A menu opens and asks before it does anything.</p>
+  </div>
+  <div class="install install-one">
+    <div class="install-main reveal">
+      <div class="cmd">
+        <code id="cmd-2">curl -fsSL https://raw.githubusercontent.com/apolloKapa/monolith/main/install/get.sh | bash</code>
+        <button type="button" class="cmd-copy" data-copy="cmd-2" hidden>Copy</button>
+      </div>
+      <ol class="steps">
+        <li>Pick niri or Hyprland, then go through the packages one by one. Skip any you don't want.</li>
+        <li>Packages come from your own distribution: pacman and the AUR, Portage, or dnf.</li>
+        <li>Your niri or Hyprland config gets backed up before anything is changed.</li>
+        <li>It starts right away. No reboot.</li>
+      </ol>
+      <p class="fine"><code>monolith install</code> updates it later. <code>monolith remove</code> takes it all off again and asks first. No telemetry, anywhere.</p>
+    </div>
+  </div>
+</section>
+
+<section class="sec" id="keys">
+  <div class="sec-split">
+    <h2>Keys to start with</h2>
+    <p class="sec-lede">Mod is the Super key. Every one of them can be changed in Settings, by pressing the new keys.</p>
+  </div>
+  <dl class="keys reveal">
+    <div><dt><kbd>Mod</kbd><kbd>Space</kbd></dt><dd>Launcher</dd></div>
+    <div><dt><kbd>Mod</kbd><kbd>D</kbd></dt><dd>Control center</dd></div>
+    <div><dt><kbd>Mod</kbd><kbd>S</kbd></dt><dd>Settings</dd></div>
+    <div><dt><kbd>Mod</kbd><kbd>N</kbd></dt><dd>Network</dd></div>
+    <div><dt><kbd>Mod</kbd><kbd>X</kbd></dt><dd>Media</dd></div>
+    <div><dt><kbd>Mod</kbd><kbd>V</kbd></dt><dd>Sound</dd></div>
+    <div><dt><kbd>Mod</kbd><kbd>W</kbd></dt><dd>Wallpapers</dd></div>
+    <div><dt><kbd>Mod</kbd><kbd>Tab</kbd></dt><dd>Windows</dd></div>
+    <div><dt><kbd>Mod</kbd><kbd>P</kbd></dt><dd>All the keys</dd></div>
+    <div><dt><kbd>Print</kbd></dt><dd>Screenshot</dd></div>
+  </dl>
+</section>
+
+</main>
+
+<footer class="foot">
+  <div class="foot-top">
+    <p class="foot-name"><span class="mark" aria-hidden="true"></span>Monolith</p>
+    <nav aria-label="Project links">
+      <a href="https://github.com/apolloKapa/monolith" rel="noopener noreferrer">Source</a>
+      <a href="https://github.com/apolloKapa/monolith/blob/main/monolith/native/bar/CHANGELOG.md" rel="noopener noreferrer">Changelog</a>
+      <a href="https://github.com/apolloKapa/monolith/issues" rel="noopener noreferrer">Report a bug</a>
+      <a href="https://github.com/apolloKapa/monolith#readme" rel="noopener noreferrer">Read-me</a>
+      <a href="https://github.com/apolloKapa/wallpapers" rel="noopener noreferrer">Wallpapers</a>
+    </nav>
+  </div>
+  <p class="fine">Free software under the GNU AGPL 3.0. Still in beta, so expect rough edges.</p>
+  <p class="fine">No cookies, no trackers, nothing loaded from anywhere else. Set in Google Sans Flex and JetBrains Mono. The distro and compositor logos belong to their projects (drawings from Simple Icons; the Gentoo logo is CC BY-SA 2.5, Gentoo Foundation).</p>
+</footer>
+</body>
+</html>

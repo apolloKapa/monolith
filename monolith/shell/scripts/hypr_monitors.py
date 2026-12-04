@@ -3,6 +3,7 @@
 
     hypr_monitors.py read                  JSON like `niri msg -j outputs` (name -> output)
     hypr_monitors.py set NAME KEY VALUE    KEY: mode ("WxH@R"), position ("X Y"), scale, off ("1"/"0"),
+                                           transform (0 to 7: turned by quarters, 4 and up mirrored),
                                            mirror (another screen's name: show the same; "" its own),
                                            underscan (HDMI scaling: how much smaller, in %; 0 off)
 
@@ -247,6 +248,12 @@ def main():
                 s["position"] = "%s %s" % (g[0], g[1])
         elif key == "scale":
             s["scale"] = round(float(value), 10)  # (Hyprland wants it exact: 1.041667, not 1.04)
+        elif key == "transform":
+            # (0 as it is, 1 to 3 a quarter turn each, 4 to 7 the same mirrored: Wayland's count)
+            try:
+                s["transform"] = min(7, max(0, int(value)))
+            except ValueError:
+                s["transform"] = 0
         elif key == "mirror":
             if value and value != name and value in live:
                 s["mirror"] = value

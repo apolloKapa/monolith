@@ -16,7 +16,7 @@ binds {
     Mod+D { spawn "monolith" "msg" "toggle" "system"; }
     Mod+S { spawn "monolith" "msg" "toggle" "settings"; }
     Mod+N { spawn "monolith" "msg" "toggle" "network"; }
-    Mod+V { spawn "monolith" "msg" "toggle" "volume"; }
+    Mod+V hotkey-overlay-title="Side panel (notifications, calendar, weather, music)" { spawn "monolith" "msg" "toggle" "sidebar"; }
     Mod+A { spawn "monolith" "msg" "toggle" "autohide"; }
     Mod+Alt+C { spawn "monolith" "msg" "toggle" "clipboard"; }
     Mod+P { spawn "monolith" "msg" "toggle" "cheatsheet"; }

@@ -1,7 +1,7 @@
 # Monolith
 MONOLITH IS IN BETA AT THE MOMENT!
 
-**really good desktop :3**
+**A really good Linux shell :3**
 
 My Linux desktop (Arch, Gentoo or Fedora): [niri](https://github.com/YaLTeR/niri) or [Hyprland](https://hyprland.org) running **Monolith**, my desktop shell, plus my niri config, keybinds and helper scripts.
 
@@ -257,7 +257,7 @@ Settings works on Hyprland too: Displays, Keyboard & mouse, Windows (gaps, borde
 | `Mod+D` | the control center (volume, toggles, power) |
 | `Mod+S` / `Mod+Alt+H` | Settings |
 | `Mod+N` | Network |
-| `Mod+V` | the control center, for the sound |
+| `Mod+V` | Media, on its Audio tab (the output, the volume, the balance) |
 | `Mod+A` | bar auto-hide |
 | `Mod+X` / `Mod+Alt+M` | Media |
 | `Mod+P` | Keys (every keybind) |

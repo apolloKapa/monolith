@@ -52,16 +52,24 @@ pub struct LockSurf {
     wait: bool,
     /// where the pieces were in the frame before, when nothing but them has changed since
     last: Option<Vec<Rect>>,
+    /// The buffers frames are sent in, each with the number of the frame it holds (0: none of
+    /// the kept ones). One the screen is done with gets only what changed since its frame, not
+    /// the whole screen again: a clock's hand or a row of bars moved, and all of the screen (15 MB
+    /// on a 1440p one) was copied for it, 60 times a second, 240 while a button filled
+    slots: Vec<(smithay_client_toolkit::shm::slot::Slot, u64)>,
+    /// the kept frame's number, and what changed in each of the last few
+    frame_no: u64,
+    changes: Vec<(u64, Vec<Rect>)>,
 }
 impl LockSurf {
     pub fn new(output: wl_output::WlOutput, surface: SessionLockSurface, scale: i32, shot: Option<goodbye::Shot>, back: Option<Pixmap>) -> LockSurf {
-        LockSurf { output, surface, size: (0, 0), scale, pool: None, back, shot, frame: Vec::new(), composed: false, isl: None, faces: Vec::new(), faces_stamp: String::new(), who: None, hits: Vec::new(), frame_asked: false, drawn_at: Instant::now(), wait: false, last: None }
+        LockSurf { output, surface, size: (0, 0), scale, pool: None, back, shot, frame: Vec::new(), composed: false, isl: None, faces: Vec::new(), faces_stamp: String::new(), who: None, slots: Vec::new(), frame_no: 0, changes: Vec::new(), hits: Vec::new(), frame_asked: false, drawn_at: Instant::now(), wait: false, last: None }
     }
     /// its size changed: everything made again
     pub fn resized(&mut self, size: (u32, u32)) {
         if self.size == size { return; }
         self.size = size;
-        self.pool = None; self.composed = false; self.isl = None; self.faces.clear(); self.faces_stamp.clear(); self.who = None;
+        self.pool = None; self.slots.clear(); self.changes.clear(); self.composed = false; self.isl = None; self.faces.clear(); self.faces_stamp.clear(); self.who = None;
     }
 }
 
@@ -370,7 +378,8 @@ impl App {
             let key = match spec.kind.as_str() {
                 "clock" | "usage" | "cpu" | "ram" | "temp" | "disk" | "battery" => format!("{hms:?}"),
                 "fingerprint" => format!("{}|{}", fp.st, fp.there),
-                "media" => format!("{:?}|{:?}|{:?}|{}", media.title, media.playing, self.media_art.as_ref().map(|a| &a.0), if media.playing { (media.pos * 2.0) as i64 } else { 0 }) + &format!("|{line:?}|{:?}|{vol}", self.levels),
+                // (the sound's levels only where they show, the record and the full card: the others were drawn again with every one of them)
+                "media" => format!("{:?}|{:?}|{:?}|{}", media.title, media.playing, self.media_art.as_ref().map(|a| &a.0), if media.playing { (media.pos * 2.0) as i64 } else { 0 }) + &format!("|{line:?}|{vol}|") + &(if matches!(spec.face.as_str(), "round" | "full") { format!("{:?}", self.levels) } else { String::new() }),
                 "visualizer" => format!("{:?}", self.levels),
                 "notifications" | "greeting" => format!("{}|{:?}|{}:{}", self.history.len(), self.history.first().map(|n| n.id), hms.0, hms.1),
                 "notes" => format!("{:?}", crate::wfaces::notes_stamp()),
@@ -379,7 +388,8 @@ impl App {
                 _ => format!("{}:{}|{:?}", hms.0, hms.1, weather.map(|w| (w.temp.round() as i32, w.code))),
             };
             // (a hand that sweeps is drawn again 60 times a second, however often the screen is)
-            if ls.faces.get(j).is_some_and(|f| f.key == key && (!(sweeps || scans) || f.painted.elapsed() < Duration::from_millis(15))) { continue; }
+            let step = if sweeps && !scans { widgets::sweep_step((fit.w.min(fit.h) as i32 * sc) as f32) } else { Duration::from_millis(15) };
+            if ls.faces.get(j).is_some_and(|f| f.key == key && (!(sweeps || scans) || f.painted.elapsed() < step)) { continue; }
             let (pw, ph) = ((fit.w as i32 * sc) as u32, (fit.h as i32 * sc) as u32);
             let (lpw, lph) = ((bw as i32 * sc) as u32, (bh as i32 * sc) as u32);
             let old = if j < ls.faces.len() { Some(std::mem::replace(&mut ls.faces[j].pix, Pixmap::new(1, 1).unwrap())) } else { None };
@@ -401,7 +411,8 @@ impl App {
                 continue;
             }
             // (its shadow or glow, as on the desktop: drawn in its picture, with room round it)
-            let Some(mut face) = Pixmap::new(pw.max(1), ph.max(1)) else { continue };
+            // (the picture it had, when it's still the size: no new one made for every frame)
+            let Some(mut face) = (if (lpw.max(1), lph.max(1)) == (pw.max(1), ph.max(1)) { Some(pix) } else { Pixmap::new(pw.max(1), ph.max(1)) }) else { continue };
             widgets::paint(&mut self.painter, face.data_mut(), pw.max(1), ph.max(1), s, &fit, &ctx);
             let (pix, room) = match widgets::with_shadow(&self.painter, &face, &fit, s) { Some(b) => b, None => (face, 0) };
             let layer = Layer { pix, x: (x * s).round() as i32 - room, y: (y * s).round() as i32 - room, key, painted: Instant::now() };
@@ -409,6 +420,7 @@ impl App {
             if j < ls.faces.len() { ls.faces[j] = layer; } else { ls.faces.push(layer); }
         }
         faces::SWEEP.store(false, Ordering::Relaxed);
+        prof::mark("widgets");
 
         // ── the password column (or, on a screen without it, what's typed) ──
         let typing = crate::typed::moving();
@@ -440,6 +452,7 @@ impl App {
             if (wl.x, wl.y) != (wx, wy) { dirty.push(wl.rect()); wl.x = wx; wl.y = wy; dirty.push(wl.rect()); }
         }
         let typing = typing || crate::typed::moving();
+        prof::mark("box");
 
         // ── put together ──
         let full = moving || !ls.composed;
@@ -450,9 +463,25 @@ impl App {
             if (live || typing || holding || shake_dx != 0.0) && !ls.frame_asked { ls.frame_asked = true; let sf = ls.surface.wl_surface(); sf.frame(&self.qh, FrameCallbackData(sf.clone())); sf.commit(); }
             return;
         }
-        if ls.pool.is_none() { ls.pool = SlotPool::new((w * h * 4) as usize * 2, &self.shm).ok(); }
+        if ls.pool.is_none() { ls.pool = SlotPool::new((w * h * 4) as usize * 2, &self.shm).ok(); ls.slots.clear(); ls.changes.clear(); }
         let Some(pool) = &mut ls.pool else { return };
-        let Ok((buffer, canvas)) = pool.create_buffer(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Xrgb8888) else { return };
+        // (a buffer the screen is done with, the one holding the newest frame: the least to bring
+        // up to date. None free: another; they don't pile up, a frame waits for the one before it)
+        let bytes = (w * h * 4) as usize;
+        let si = match ls.slots.iter().enumerate().filter(|(_, sl)| !sl.0.has_active_buffers()).max_by_key(|(_, sl)| sl.1).map(|(n, _)| n) {
+            Some(n) => n,
+            None => {
+                // (four sent and none given back: the screen is off or takes none. No picture
+                // now, and no memory taken for one after another; the next is made whole)
+                if ls.slots.len() >= 4 { ls.composed = false; if let Some(e) = pace_id.as_ref().and_then(|id| self.pace.get_mut(id)) { e.0 = None; } return; }
+                let Ok(slot) = pool.new_slot(bytes) else { return };
+                ls.slots.push((slot, 0));
+                ls.slots.len() - 1
+            }
+        };
+        let slot = ls.slots[si].0.clone();
+        let Ok(buffer) = pool.create_buffer_in(&slot, w as i32, h as i32, w as i32 * 4, wl_shm::Format::Xrgb8888) else { return };
+        let Some(canvas) = slot.canvas(pool).and_then(|c| c.get_mut(..bytes)) else { return };
         let sf = ls.surface.wl_surface();
         let (wu, hu) = (w as usize, h as usize);
         if full {
@@ -486,6 +515,11 @@ impl App {
             drop(pieces);
             // (all in and staying: kept, so only what changes is drawn from here on)
             if !moving { ls.frame.clear(); ls.frame.extend_from_slice(canvas); ls.composed = true; } else { ls.composed = false; }
+            // (a whole new frame: this buffer holds it when it's the kept one; the others hold
+            // frames from before it, nothing of theirs is known to be the same)
+            ls.changes.clear();
+            ls.frame_no += 1;
+            for (n, sl) in ls.slots.iter_mut().enumerate() { sl.1 = if n == si && !moving { ls.frame_no } else { 0 }; }
             if let Some((action, ms_in, closing)) = bye {
                 let at = goodbye::At::new(ms_in, closing, draw::anim_speed());
                 let square = { let lk = draw::look(); lk.square || lk.chamfer };
@@ -508,7 +542,19 @@ impl App {
             }
             for r in &dirty { lock::restore(&mut ls.frame, back.data(), wu, hu, *r); }
             for (l, on) in &layers { if *on { lock::blit(&mut ls.frame, wu, hu, &l.pix, l.x, l.y); } }
-            canvas.copy_from_slice(&ls.frame);
+            prof::mark("laid");
+            // (into the buffer: only what changed since the frame it holds, when every frame
+            // since is still known; else all of it)
+            ls.frame_no += 1;
+            let (now, held) = (ls.frame_no, ls.slots[si].1);
+            let known = held != 0 && canvas.len() == ls.frame.len() && (held + 1 == now || ls.changes.first().is_some_and(|c| c.0 <= held + 1));
+            if known {
+                for r in ls.changes.iter().filter(|c| c.0 > held).flat_map(|c| c.1.iter()).chain(dirty.iter()) { lock::restore(canvas, &ls.frame, wu, hu, *r); }
+            } else { canvas.copy_from_slice(&ls.frame); prof::mark("all"); }
+            prof::mark("copied");
+            ls.slots[si].1 = now;
+            ls.changes.push((now, dirty.clone()));
+            if ls.changes.len() > 8 { ls.changes.remove(0); }
             ls.last = None;
             for r in &dirty { sf.damage_buffer(r.0 - 1, r.1 - 1, r.2 + 2, r.3 + 2); }
         }
@@ -580,6 +626,8 @@ impl App {
         if d <= 0.0 { self.lock_end(); return; }
         l.leaving = Some((Instant::now(), l.enter()));
         l.hold = None;
+        // (the desktop's widgets weren't drawn behind the lock screen: as they are by now)
+        for i in 0..self.widgets.len() { self.draw_widget(i); }
         let _ = self.handle.insert_source(Timer::from_duration(Duration::from_secs_f32(d)), |_, _, app: &mut App| { app.lock_end(); TimeoutAction::Drop });
         self.redraw_lock();
     }
@@ -592,6 +640,7 @@ impl App {
             if let Some(t) = l.fp_token.take() { self.handle.remove(t); }
         }
         self.lock = None;
+        widgets::forget_shadows();
     }
 
     /// unlocked: the lock, its surfaces and buffers go
@@ -604,9 +653,18 @@ impl App {
         if let Some(t) = l.fp_token.take() { self.handle.remove(t); }
         let _ = std::fs::remove_file(crate::lock_marker());
         self.lock = None;
+        widgets::forget_shadows();
+        // (the desktop's widgets weren't drawn behind it: as they are now)
+        for i in 0..self.widgets.len() { self.draw_widget(i); }
+        self.icons_draw_all();
         #[cfg(target_env = "gnu")]
         unsafe { libc::malloc_trim(0); }
     }
+
+    /// The lock screen is all in and staying: nothing of the desktop shows behind it. (Its
+    /// widgets and mini bars were still drawn with every one of the sound's levels, on the same
+    /// thread the lock screen's own pictures wait for)
+    pub(crate) fn lock_covers(&self) -> bool { self.lock.as_ref().is_some_and(|l| l.started && l.leaving.is_none() && l.enter() >= 1.0) }
 
     /// the pointer on a lock surface: the arrow sends the password, the power buttons are held
     pub(crate) fn lock_pointer(&mut self, e: &PointerEvent) {

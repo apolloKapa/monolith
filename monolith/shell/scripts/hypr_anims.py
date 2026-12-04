@@ -24,7 +24,9 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hypr_files as hf  # noqa: E402
 
-STYLES = {"slidevert": "slidevert", "glitch": "slidevert", "fx": "slidevert", "slide": "slide", "slidefadevert": "slidefadevert 20%",
+# (the effects that are the switch itself fade the workspaces under them; the others slide)
+STYLES = {"slidevert": "slidevert", "glitch": "slidevert", "fx": "slidevert", "ripples": "fade", "frost": "fade", "pencil": "fade",
+          "phosphor": "slidevert", "fold": "slidevert", "dust": "fade", "shutter": "fade", "sheen": "fade", "flow": "fade", "snow": "fade", "slide": "slide", "slidefadevert": "slidefadevert 20%",
           "slidefade": "slidefade 20%", "fade": "fade"}
 # how stiff the spring is (higher: faster); the same numbers as niri's stiffness
 SPEEDS = {"relaxed": 450, "normal": 900, "fast": 1500, "fastest": 2500}

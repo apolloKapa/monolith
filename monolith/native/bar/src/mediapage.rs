@@ -14,7 +14,8 @@ pub const W: u32 = (720.0 + 2.0 * 11.0) as u32 + 1;
 const TOP_H: f32 = 210.0;
 const TAB_H: f32 = 290.0;
 
-pub fn page_h(playing: bool) -> f32 { if playing { TOP_H + 18.0 + 40.0 + 14.0 + TAB_H } else { 380.0 } }
+/// (the same with nothing playing: the tabs are there either way)
+pub fn page_h(_playing: bool) -> f32 { TOP_H + 18.0 + 40.0 + 14.0 + TAB_H }
 
 pub const FREQS: [u32; 10] = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
 pub const PRESETS: [(&str, [f32; 10]); 6] = [("Flat", [0.0; 10]), ("Bass", [6.0, 5.0, 4.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]), ("Treble", [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 4.0, 5.0, 6.0]),
@@ -142,6 +143,26 @@ pub fn tone(art: Option<&Pixmap>, accent: Color) -> Color {
     crate::draw::c((f(r) * 255.0) as u8, (f(g) * 255.0) as u8, (f(b) * 255.0) as u8, 255)
 }
 
+thread_local! {
+    /// the page's backdrop as last made (what says which, the picture), and the cover as it's shown
+    static BACK: std::cell::RefCell<Option<(String, Pixmap)>> = const { std::cell::RefCell::new(None) };
+    static COVER: std::cell::RefCell<Option<(String, Pixmap)>> = const { std::cell::RefCell::new(None) };
+}
+/// the kept pictures let go (the menu closed)
+pub fn forget() { BACK.with(|b| *b.borrow_mut() = None); COVER.with(|c| *c.borrow_mut() = None); }
+
+/// `src` laid over `dst` (both premultiplied, the same size)
+fn over(dst: &mut [u8], src: &[u8]) {
+    if dst.len() != src.len() { return; }
+    for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+        let a = s[3] as u32;
+        if a == 0 { continue; }
+        if a == 255 { d.copy_from_slice(s); continue; }
+        let inv = 255 - a;
+        for c in 0..4 { d[c] = (s[c] as u32 + ((d[c] as u32 * inv + 128) * 257 >> 16)).min(255) as u8; }
+    }
+}
+
 fn alpha(col: Color, a: f32) -> Color { let mut x = col; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
 fn fmt(s: f64) -> String { let s = s.max(0.0) as u64; if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s % 3600 / 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) } }
 
@@ -180,48 +201,65 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
     let on_tone = { let l = (tone.red().max(tone.green()).max(tone.blue()) + tone.red().min(tone.green()).min(tone.blue())) / 2.0; if l > 0.6 { crate::draw::c(0x15, 0x16, 0x1a, 255) } else { crate::draw::c(255, 255, 255, 255) } };
     let x0 = 11.0;
     let pw = panel.0 - 22.0;
-    if v.media.title.is_empty() {
-        let cy = top + page_h(false) / 2.0;
+    // (nothing playing: the message where the song would be; the tabs under it stay, the equaliser
+    // and the output don't need a song. They were hidden, and Mod+V had nothing to show)
+    let idle = v.media.title.is_empty();
+    if idle {
         let lines = crate::netpage::balanced(p, "Play something in any app (a music player, a browser, a video) and it shows up here", 13.0 * s, (pw - 64.0) * s);
-        let total = 96.0 + 12.0 + 27.0 + 12.0 + lines.len() as f32 * 17.0;
-        let mut y = cy - total / 2.0;
+        let total = 72.0 + 10.0 + 27.0 + 8.0 + lines.len() as f32 * 17.0;
+        let mut y = top + (TOP_H + 8.0 - total) / 2.0;
         let cx = x0 + pw / 2.0;
         // (the Fluid style: the message on a big soft bubble of its own)
         if crate::draw::look().blobs {
             let a = p.colors.accent;
             let bw = pw - 40.0;
-            Painter::pill(pm, (cx - bw / 2.0) * s, (y - 24.0) * s, bw * s, (total + 48.0) * s, 40.0 * s, tiny_skia::Color::from_rgba(a.red(), a.green(), a.blue(), 0.07).unwrap_or(a));
+            Painter::pill(pm, (cx - bw / 2.0) * s, (y - 16.0) * s, bw * s, (total + 32.0) * s, 40.0 * s, tiny_skia::Color::from_rgba(a.red(), a.green(), a.blue(), 0.07).unwrap_or(a));
         }
-        Painter::pill(pm, (cx - 48.0) * s, y * s, 96.0 * s, 96.0 * s, 22.0 * s, container);
-        glyph(p, pm, "music_off", cx, y + 48.0, 46.0, sub, s);
-        y += 96.0 + 12.0;
+        Painter::pill(pm, (cx - 36.0) * s, y * s, 72.0 * s, 72.0 * s, 18.0 * s, container);
+        glyph(p, pm, "music_off", cx, y + 36.0, 36.0, sub, s);
+        y += 72.0 + 10.0;
         let t = "Nothing is playing";
         let tw = p.width_k(t, 20.0 * s, 5) / s;
         p.text_k(pm, t, (cx - tw / 2.0) * s, (y + 13.5) * s, 20.0 * s, text, 5);
-        y += 27.0 + 12.0;
+        y += 27.0 + 8.0;
         for l in lines { let lw = p.width_k(&l, 13.0 * s, 0) / s; p.text_k(pm, &l, (cx - lw / 2.0) * s, (y + 8.5) * s, 13.0 * s, sub, 0); y += 17.0; }
-        return;
     }
+    let cut = |p: &mut Painter, t: &str, px: f32, k: u8, room: f32| { let mut x = t.to_string(); if p.width_k(&x, px, k) <= room { return x; } while p.width_k(&format!("{x}…"), px, k) > room && x.chars().count() > 1 { x.pop(); } format!("{x}…") };
+    if !idle {
     // the wash: the cover, blurred, over the panel at 42 %, and the tone fading down from the top
-    if let Some(a) = v.art {
-        if let Some(small) = crate::wall::render_pixmap(a, 24, 24) {
-            let k = (panel.0.max(panel.1) + 8.0) * s / 24.0;
-            let mut mask = tiny_skia::Mask::new(pm.width(), pm.height());
-            if let Some(m) = &mut mask { crate::faces::round_mask(m, s, s, (panel.0 - 2.0) * s, (panel.1 - 2.0) * s, 23.0 * s); }
-            let paint = tiny_skia::PixmapPaint { opacity: 0.42, quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() };
-            pm.draw_pixmap(0, 0, small.as_ref(), &paint, Transform::from_row(k, 0.0, 0.0, k, -4.0 * s, (panel.1 * s - 24.0 * k) / 2.0), mask.as_ref());
-        }
-    }
-    // (the tone's glow: the page's box, rounded, from its top to 55 % down)
+    // (kept from one picture to the next: both were made anew with every picture, the 24 px
+    // cover stretched over the whole menu and a second picture the menu's size for the tone,
+    // 8 of the 12 ms a picture of this menu took with a song playing. Now they're made when the
+    // cover, the menu's size or the colours change, and laid over the panel as they are)
     let (gx, gy, gw, gh) = (x0 - 4.0, top - 4.0, pw + 8.0, page_h(true) + 8.0);
-    if let Some(mut layer) = Pixmap::new(pm.width(), pm.height()) {
-        let mut lm = layer.as_mut();
-        let fade = gh * 0.55;
-        for i in 0..(fade as i32) { Painter::pill(&mut lm, gx * s, (gy + i as f32) * s, gw * s, s, 0.0, alpha(tone, 0.10 * (1.0 - i as f32 / fade))); }
-        let mut mask = tiny_skia::Mask::new(pm.width(), pm.height());
-        if let Some(m) = &mut mask { crate::faces::round_mask(m, gx * s, gy * s, gw * s, gh * s, 24.0 * s); }
-        pm.draw_pixmap(0, 0, layer.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), mask.as_ref());
-    }
+    let art_id = v.art.map(|a| (a.data().as_ptr() as usize, a.width(), a.height()));
+    let key = format!("{art_id:?} {} {} {panel:?} {s} {top} {:?} {:?} {:?}", pm.width(), pm.height(), tone.to_color_u8(), v.media.title, v.media.album);
+    BACK.with(|b| {
+        let mut b = b.borrow_mut();
+        if b.as_ref().is_none_or(|k| k.0 != key) {
+            *b = Pixmap::new(pm.width(), pm.height()).map(|mut back| {
+                let mut bm = back.as_mut();
+                if let Some(small) = v.art.and_then(|a| crate::wall::render_pixmap(a, 24, 24)) {
+                    let k = (panel.0.max(panel.1) + 8.0) * s / 24.0;
+                    let mut mask = tiny_skia::Mask::new(bm.width(), bm.height());
+                    if let Some(m) = &mut mask { crate::faces::round_mask(m, s, s, (panel.0 - 2.0) * s, (panel.1 - 2.0) * s, 23.0 * s); }
+                    let paint = tiny_skia::PixmapPaint { opacity: 0.42, quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() };
+                    bm.draw_pixmap(0, 0, small.as_ref(), &paint, Transform::from_row(k, 0.0, 0.0, k, -4.0 * s, (panel.1 * s - 24.0 * k) / 2.0), mask.as_ref());
+                }
+                // (the tone's glow: the page's box, rounded, from its top to 55 % down)
+                if let Some(mut layer) = Pixmap::new(bm.width(), bm.height()) {
+                    let mut lm = layer.as_mut();
+                    let fade = gh * 0.55;
+                    for i in 0..(fade as i32) { Painter::pill_plain(&mut lm, gx * s, (gy + i as f32) * s, gw * s, s, 0.0, alpha(tone, 0.10 * (1.0 - i as f32 / fade))); }
+                    let mut mask = tiny_skia::Mask::new(bm.width(), bm.height());
+                    if let Some(m) = &mut mask { crate::faces::round_mask(m, gx * s, gy * s, gw * s, gh * s, 24.0 * s); }
+                    bm.draw_pixmap(0, 0, layer.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), mask.as_ref());
+                }
+                (key.clone(), back)
+            });
+        }
+        if let Some((_, back)) = b.as_ref() { over(pm.data_mut(), back.data()); }
+    });
     // the cover, the words, the seek line, the controls
     let (tx, ty) = (x0 + 8.0, top + 8.0);
     let cs = TOP_H - 8.0;
@@ -233,16 +271,28 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
     Painter::pill(pm, tx * s, ty * s, cs * s, cs * s, 20.0 * s, control);
     match v.art {
         Some(a) => {
-            let mut mask = tiny_skia::Mask::new(pm.width(), pm.height());
-            if let Some(m) = &mut mask { crate::faces::round_mask(m, tx * s, ty * s, cs * s, cs * s, 20.0 * s); }
-            let k = cs * s / a.width().min(a.height()) as f32;
-            pm.draw_pixmap(0, 0, a.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, Transform::from_row(k, 0.0, 0.0, k, tx * s, ty * s), mask.as_ref());
+            // (the cover at its size here with its round corners: made once for a cover, then
+            // only laid down. A mask the whole menu's size was made for it with every picture)
+            let side = (cs * s).ceil().max(1.0) as u32;
+            let key = format!("{art_id:?} {side} {s}");
+            COVER.with(|c| {
+                let mut c = c.borrow_mut();
+                if c.as_ref().is_none_or(|k| k.0 != key) {
+                    *c = Pixmap::new(side, side).map(|mut pic| {
+                        let mut mask = tiny_skia::Mask::new(side, side);
+                        if let Some(m) = &mut mask { crate::faces::round_mask(m, 0.0, 0.0, cs * s, cs * s, 20.0 * s); }
+                        let k = cs * s / a.width().min(a.height()) as f32;
+                        pic.as_mut().draw_pixmap(0, 0, a.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, Transform::from_row(k, 0.0, 0.0, k, 0.0, 0.0), mask.as_ref());
+                        (key.clone(), pic)
+                    });
+                }
+                if let Some((_, pic)) = c.as_ref() { pm.draw_pixmap((tx * s).round() as i32, (ty * s).round() as i32, pic.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), None); }
+            });
         }
         None => glyph(p, pm, "music_note", tx + cs / 2.0, ty + cs / 2.0, 64.0, faint, s),
     }
     let cx = tx + cs + 22.0;
     let cw = x0 + pw - 8.0 - cx;
-    let cut = |p: &mut Painter, t: &str, px: f32, k: u8, room: f32| { let mut x = t.to_string(); if p.width_k(&x, px, k) <= room { return x; } while p.width_k(&format!("{x}…"), px, k) > room && x.chars().count() > 1 { x.pop(); } format!("{x}…") };
     let title = cut(p, &v.media.title, 26.0 * s, 3, cw * s);
     p.text_k(pm, &title, cx * s, (ty + 17.0) * s, 26.0 * s, text, 3);
     let artist = [v.media.artist.clone(), v.media.album.clone()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("  ·  ");
@@ -289,16 +339,23 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
         hits.push((bx, mid - w / 2.0, w, w, hit));
         bx += w + 10.0;
     }
+    }
     // the tabs
     let tby = top + TOP_H + 18.0;
     let (tbx, tbw) = (x0 + 8.0, pw - 16.0);
     Painter::pill(pm, tbx * s, tby * s, tbw * s, 40.0 * s, 10.0 * s, alpha(text, 0.06));
     let seg = (tbw - 8.0) / 3.0;
     let sx = tbx + 4.0 + seg * tab_pos;
-    Painter::pill(pm, sx * s, (tby + 4.0) * s, seg * s, 32.0 * s, 10.0 * s, alpha(tone, 0.45));
-    Painter::pill(pm, (sx + 1.0) * s, (tby + 5.0) * s, (seg - 2.0) * s, 30.0 * s, 9.0 * s, crate::draw::c(0, 0, 0, 0));
-    crate::notify::clear_inside(pm, (sx + 1.0) * s, (tby + 5.0) * s, (seg - 2.0) * s, 30.0 * s, 9.0 * s);
-    Painter::pill(pm, (sx + 1.0) * s, (tby + 5.0) * s, (seg - 2.0) * s, 30.0 * s, 9.0 * s, alpha(tone, 0.22));
+    // (the picked tab's highlight: the tone faintly over the panel, a line of it round that. Its
+    // inside used to be cleared to nothing before the faint fill, panel and all: a hole in the
+    // menu, what's behind it seen through the tab, and sharp, since nothing that faint is blurred)
+    Painter::pill_plain(pm, (sx + 1.0) * s, (tby + 5.0) * s, (seg - 2.0) * s, 30.0 * s, 9.0 * s, alpha(tone, 0.22));
+    if let Some(path) = crate::pages::round_rect_path((sx + 0.5) * s, (tby + 4.5) * s, (seg - 1.0) * s, 31.0 * s, 9.5 * s) {
+        let mut paint = tiny_skia::Paint::default();
+        paint.set_color(alpha(tone, 0.45));
+        paint.anti_alias = true;
+        pm.stroke_path(&path, &paint, &tiny_skia::Stroke { width: s, ..Default::default() }, Transform::identity(), None);
+    }
     for (i, (ic, label)) in [("equalizer", "Equaliser"), ("tune", "Audio"), ("lyrics", "Lyrics")].iter().enumerate() {
         let on = i == v.tab;
         let k = if on { 3 } else { 0 };
@@ -515,4 +572,22 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
     };
     match side.as_mut() { Some(t) => body(&mut t.as_mut()), None => body(whole) }
     if let Some(t) = &side { crate::draw::blit_shift(whole, t, (x0 * s, (by0 - 6.0) * s, (x0 + pw) * s, whole.height() as f32), -off * 28.0 * s, 1.0 - off.abs().min(1.0)); }
+}
+
+#[cfg(test)]
+mod over_test {
+    /// one picture laid over another as tiny-skia lays it: the kept backdrop looks as the one
+    /// drawn straight onto the panel did
+    #[test]
+    fn laid_over_as_drawn() {
+        use tiny_skia::*;
+        let mut a = Pixmap::new(8, 8).unwrap();
+        a.fill(Color::from_rgba8(20, 60, 200, 190));
+        let mut top = Pixmap::new(8, 8).unwrap();
+        for (i, px) in top.pixels_mut().iter_mut().enumerate() { *px = ColorU8::from_rgba((i * 3) as u8, 90, (255 - i * 2) as u8, (i * 4) as u8).premultiply(); }
+        let mut b = a.clone();
+        a.as_mut().draw_pixmap(0, 0, top.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+        super::over(b.data_mut(), top.data());
+        for (x, y) in a.data().iter().zip(b.data()) { assert!((*x as i32 - *y as i32).abs() <= 1, "{x} {y}"); }
+    }
 }

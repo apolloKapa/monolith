@@ -33,6 +33,11 @@ const DOTS: &[(char, [&str; 7])] = &[
     (':', [".", ".", "#", ".", "#", ".", "."]),
 ];
 
+/// a clock was painted off the bar (a preview) since this was last cleared
+pub static SAMPLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Settings' last picture had a clock in it: it follows the seconds while it does
+pub static IN_SETTINGS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// the time's parts: hours as shown ("9" or "09"), two-digit hours, minutes, seconds, AM / PM
 struct Time { hh: String, hh2: String, mm: String, ss: String, ap: &'static str, h: u32, m: u32, sec: u32 }
 
@@ -40,6 +45,8 @@ struct Time { hh: String, hh2: String, mm: String, ss: String, ap: &'static str,
 /// height less 14; `date`: the weekday's name and "28 Nov"
 #[allow(clippy::too_many_arguments)]
 pub fn draw(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, mid: f32, s: f32, room: f32, o: &Opts, hms: (u32, u32, u32), date: (&str, &str), bar: Option<usize>) -> f32 {
+    // (a clock shown in Settings, the preview's or a theme's card: Settings is drawn again each second)
+    if pm.is_some() && bar.is_none() { SAMPLED.store(true, std::sync::atomic::Ordering::Relaxed); }
     let (text, sub, accent) = (p.colors.text, p.colors.dim, p.colors.accent);
     let hr = if o.h12 { if hms.0 % 12 == 0 { 12 } else { hms.0 % 12 } } else { hms.0 };
     let t = Time { hh: if o.h12 { hr.to_string() } else { format!("{hr:02}") }, hh2: format!("{hr:02}"), mm: format!("{:02}", hms.1), ss: format!("{:02}", hms.2), ap: if hms.0 < 12 { "AM" } else { "PM" }, h: hms.0, m: hms.1, sec: hms.2 };

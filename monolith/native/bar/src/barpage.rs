@@ -53,7 +53,7 @@ pub fn rows() -> Vec<&'static Row> {
         make(Row { page: "BarLayout", key, def: Lit::N(d), icon, title, desc, ctl: Ctl::Number { from: lo, to: hi, step: 1.0, scale: 1.0, unit, zero: "" }, show: Show::Always });
     let choice = |key: &'static str, d: &'static str, icon: &'static str, title: &'static str, desc: &'static str, opts: &'static [(Lit, &'static str)]|
         make(Row { page: "BarLayout", key, def: Lit::S(d), icon, title, desc, ctl: Ctl::Choice(opts), show: Show::Always });
-    let desk = v["desktop"]["enabled"].as_bool() == Some(true);
+    let desk = crate::prefs::desk_on(&v);
     let style = b["style"].as_str().filter(|x| !x.is_empty()).map(String::from).unwrap_or_else(|| if b["shape"].as_str() == Some("full") { "fill".into() } else { "island".into() });
     let frame = style == "frame";
     let len_mode = if frame { "percent".to_string() } else if desk {
@@ -83,8 +83,16 @@ pub fn rows() -> Vec<&'static Row> {
     }
     put(Some(head("Look")));
     static LOOKS: &[(Lit, &str)] = &[(Lit::S("solid"), "Solid"), (Lit::S("glass"), "See-through")];
-    put(Some(choice("bar.look", if frame { "solid" } else { "glass" }, "blur_on", if frame { "Frame background" } else { "Bar background" },
-        "Solid: the theme's colour as it is. See-through: like the menus, blurred when Effects → Blur is on", LOOKS)));
+    // (only while the panels are see-through, Effects → Transparency with the opacity under 100 %:
+    // with solid panels both choices drew the same bar, a setting that did nothing)
+    // (a style with see-through panels of its own, Liquid glass or a non-opaque one, counts too)
+    let st = crate::draw::style_now();
+    let see_through = st["liquid"].as_bool() == Some(true) || st["opaque"].as_bool() == Some(false)
+        || (v["theme"]["transparency"].as_bool() != Some(false) && v["theme"]["panelOpacity"].as_f64().unwrap_or(1.0) < 0.995);
+    if see_through {
+        put(Some(choice("bar.look", if frame { "solid" } else { "glass" }, "blur_on", if frame { "Frame background" } else { "Bar background" },
+            "Solid: the theme's colour as it is. See-through: like the menus, blurred when Effects → Blur is on", LOOKS)));
+    }
     for k in ["bar.opacity", "bar.pills", "bar.gap", "bar.sectionGap"] { put(have(k)); }
     put(crate::prefs_data::ROWS.iter().chain(crate::prefs::CUSTOM.iter()).find(|r| r.page == "BarLayout" && r.title == "Screens with a bar"));
     // the modules: where each one sits
@@ -201,6 +209,8 @@ pub struct ZDrag { pub key: String, pub from: usize, pub index: usize, pub at: (
 #[derive(Clone, Debug, Default)]
 pub struct ZBox { pub zone: usize, pub rect: [f32; 4], pub chips: Vec<[f32; 4]> }
 
+/// a module's own number, for what moves of its chip
+fn mod_n(id: &str) -> usize { MODS.iter().position(|m| m.0 == id).unwrap_or(MODS.len()) }
 fn mod_name(id: &str) -> (&'static str, &'static str) { MODS.iter().find(|m| m.0 == id).map(|m| (m.1, m.2)).unwrap_or(("?", "help")) }
 fn chip_w(p: &mut Painter, id: &str, s: f32) -> f32 { p.width(mod_name(id).0, 12.0 * s) / s + 17.0 + 6.0 + 24.0 }
 
@@ -292,6 +302,16 @@ pub fn zone_over(st: &Prefs) -> Option<usize> { st.zdrag.as_ref().filter(|d| d.m
 pub fn zone_release(st: &mut Prefs) -> crate::prefs::Do {
     use crate::prefs::Do;
     let Some(d) = st.zdrag.take() else { return Do::Nothing };
+    // (let go: its chip glides to its place from where the pointer left it)
+    if d.moved {
+        if let Some(first) = st.zgeo.first() {
+            let (ox, oy) = (first.rect[0], first.rect[1] - 34.0);
+            let w = st.zgeo.iter().find(|b| b.zone == d.from).and_then(|b| b.chips.get(d.index)).map_or(100.0, |c| c[2]);
+            st.motion.set(crate::draw::mid("chipx", mod_n(&d.key)), d.at.0 - w / 2.0 - ox);
+            st.motion.set(crate::draw::mid("chipy", mod_n(&d.key)), d.at.1 - 18.0 - oy);
+            st.motion.set(crate::draw::mid("chipghost", mod_n(&d.key)), 0.0);
+        }
+    }
     if !d.moved {
         return if TABS.iter().any(|t| t.0 == d.key) { Do::Write("settings.barModuleTab", d.key.into()) } else { Do::Nothing };
     }
@@ -500,7 +520,9 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                 let hot = over == Some(b.zone);
                 let list = zone_list(&st.v, b.zone);
                 if let Some(pm) = pm.as_deref_mut() {
-                    edged(pm, bx, by, bw, bh, 14.0, if hot { crate::draw::lerp(t.container, t.accent, 0.14) } else { t.container }, if hot { 2.0 } else { 1.0 }, if hot { t.accent } else { t.ring }, s);
+                    // (lighting up as a module's carried over it, and going out after)
+                    let hk = st.motion.to(crate::draw::mid("zonehot", b.zone), hot as u8 as f32, 160.0, crate::draw::OUT_CUBIC);
+                    edged(pm, bx, by, bw, bh, 14.0, crate::draw::lerp(t.container, crate::draw::lerp(t.container, t.accent, 0.14), hk), 1.0 + hk, crate::draw::lerp(t.ring, t.accent, hk), s);
                     let label = match b.zone { 0 => "Outside the bar, left", 6 => "Outside the bar, right", 1 => "Left", 3 => "Middle", 5 => "Right", 2 | 4 => "Between",
                         7 => "Anywhere along the bar: drop a module where you want it, drag it along to move it",
                         _ => if dragging.as_ref().is_some_and(|d| d.from != 8) { "Drop here to take it off the bar" } else { "Not on the bar (drag onto it to add)" } };
@@ -517,13 +539,21 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                     }
                 }
                 for (k, (c, id)) in b.chips.iter().zip(&list).enumerate() {
-                    let (cx, cy, cw) = (x + c[0], y + c[1], c[2]);
+                    let (mut cx, mut cy, cw) = (x + c[0], y + c[1], c[2]);
                     let moving = dragging.as_ref().is_some_and(|d| d.from == b.zone && d.index == k);
                     let hit = Hit::Chip(b.zone, k);
                     if let Some(pm) = pm.as_deref_mut() {
-                        let a = if moving { 0.3 } else { 1.0 };
+                        // (put somewhere else, or the ones beside it making room: it glides there,
+                        // a touch past and back; its place in the editor, so scrolling the page moves it at once)
+                        let n = mod_n(id);
+                        cx = x + st.motion.to(crate::draw::mid("chipx", n), c[0], 380.0, crate::draw::SPRINGY);
+                        cy = y + st.motion.to(crate::draw::mid("chipy", n), c[1], 380.0, crate::draw::SPRINGY);
+                        // (the one being carried: left faint where it was; under the pointer: lit)
+                        let a = 1.0 - 0.7 * st.motion.to(crate::draw::mid("chipghost", n), moving as u8 as f32, 140.0, crate::draw::OUT_CUBIC);
                         let hov = st.hover.as_ref() == Some(&hit) && dragging.is_none();
-                        edged(pm, cx, cy, cw, 36.0, 10.0, alpha(if hov { crate::draw::lerp(t.high, t.text, 0.08) } else if b.zone == 8 { t.control } else { t.high }, a), 1.0, alpha(t.ring, a), s);
+                        let hk = st.motion.to(crate::draw::mid("chiphov", n), hov as u8 as f32, 160.0, crate::draw::OUT_CUBIC);
+                        let base = if b.zone == 8 { t.control } else { t.high };
+                        edged(pm, cx, cy, cw, 36.0, 10.0, alpha(crate::draw::lerp(base, crate::draw::lerp(t.high, t.text, 0.08), hk), a), 1.0, alpha(t.ring, a), s);
                         let (name, icon) = mod_name(id);
                         glyph_f(p, pm, icon, cx + 12.0 + 8.5, cy + 18.0, 17.0, alpha(t.accent, a), s, false);
                         let mut label = name.to_string();
@@ -557,13 +587,18 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
     }
 }
 
-/// the chip being dragged, drawn over everything at the pointer
-pub fn drag_chip(p: &mut Painter, pm: &mut PixmapMut, s: f32, st: &Prefs) {
+/// the chip being dragged, drawn over everything at the pointer (picked up: it grows into place)
+pub fn drag_chip(p: &mut Painter, pm: &mut PixmapMut, s: f32, st: &mut Prefs) {
+    let on = st.zdrag.as_ref().is_some_and(|d| d.moved);
+    let k = st.motion.to(crate::draw::mid("chiplift", 0), on as u8 as f32, 160.0, crate::draw::OUT_BACK);
     let Some(d) = st.zdrag.as_ref().filter(|d| d.moved) else { return };
     let t = tones(p);
     let (name, icon) = mod_name(&d.key);
+    // (drawn at its size times z about the pointer)
+    let z = (0.86 + 0.14 * k).max(0.5);
+    let s = s * z;
     let w = p.width_k(name, 12.0 * s, 5) / s + 17.0 + 6.0 + 24.0;
-    let (x, y) = (d.at.0 - w / 2.0, d.at.1 - 19.0);
+    let (x, y) = (d.at.0 / z - w / 2.0, d.at.1 / z - 19.0);
     edged(pm, x, y, w, 38.0, 10.0, t.acc_box, 2.0, t.accent, s);
     glyph_f(p, pm, icon, x + 12.0 + 8.5, y + 19.0, 17.0, t.on_acc_box, s, true);
     p.text_k(pm, name, (x + 35.0) * s, (y + 19.0) * s, 12.0 * s, t.on_acc_box, 5);

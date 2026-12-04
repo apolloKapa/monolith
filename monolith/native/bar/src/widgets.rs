@@ -65,19 +65,72 @@ fn parse(items: &serde_json::Value, lock: bool) -> Vec<Spec> {
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct Media { pub playing: bool, pub title: String, pub artist: String, pub art: Option<String>, pub pos: f64, pub len: f64, pub album: String, pub url: String }
 
+/// where a cover is, by the address the player gives for it
+#[derive(Debug, PartialEq)]
+enum Cover { None, File(String), Web(std::path::PathBuf) }
+
+/// A song's cover as the player names it: a file on this computer as it is; one on the web (Spotify
+/// and others give an https address) kept under ~/.cache/monolith/covers once fetched. Only
+/// files were taken: with Spotify playing no widget, nor the bar, nor the Media menu had a cover
+fn cover_of(url: &str) -> Cover {
+    if let Some(p) = url.strip_prefix("file://") { return if p.starts_with('/') { Cover::File(p.to_string()) } else { Cover::None }; }
+    // (https only: nothing asked for in the clear, nothing that isn't an address)
+    if !url.starts_with("https://") || url.len() > 2048 || url.chars().any(|c| c.is_whitespace() || c.is_control()) { return Cover::None; }
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    url.hash(&mut h);
+    let home = std::env::var("HOME").unwrap_or_default();
+    Cover::Web(std::path::PathBuf::from(format!("{home}/.cache/monolith/covers/{:016x}", h.finish())))
+}
+
+/// a cover fetched from the web into `to` (8 MB and 10 s at most; the 60 newest kept)
+fn fetch_cover(url: &str, to: &std::path::Path) -> bool {
+    let Some(dir) = to.parent() else { return false };
+    crate::secure::private_dir(dir);
+    let part = to.with_extension("part");
+    let ok = Command::new("curl").args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--tlsv1.2", "--max-time", "10", "--max-filesize", "8388608", "-o"]).arg(&part).arg("--").arg(url)
+        .stdin(std::process::Stdio::null()).status().is_ok_and(|st| st.success())
+        && std::fs::metadata(&part).is_ok_and(|m| m.is_file() && m.len() > 0 && m.len() <= 8 * 1024 * 1024)
+        && std::fs::rename(&part, to).is_ok();
+    if !ok { let _ = std::fs::remove_file(&part); return false; }
+    // (the oldest let go)
+    let mut all: Vec<(std::time::SystemTime, std::path::PathBuf)> = std::fs::read_dir(dir).into_iter().flatten().flatten()
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).collect();
+    all.sort();
+    for (_, old) in all.iter().rev().skip(60) { let _ = std::fs::remove_file(old); }
+    true
+}
+
 /// the media playing (playerctl), every 2 s while `on`
 pub fn watch_media(tx: Sender<Media>, on: Arc<AtomicBool>) {
     std::thread::spawn(move || {
         let mut last = None;
+        // (a cover that couldn't be fetched: not asked for again for a minute)
+        let mut missed: Option<(String, std::time::Instant)> = None;
         while on.load(Ordering::Relaxed) {
+            let mut want: Option<(String, std::path::PathBuf)> = None;
             let m = Command::new("playerctl").args(["metadata", "--format", "{{status}}\t{{title}}\t{{artist}}\t{{mpris:artUrl}}\t{{position}}\t{{mpris:length}}\t{{xesam:album}}\t{{xesam:url}}"]).output().ok()
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty()).map(|s| {
                     let p: Vec<&str> = s.split('\t').collect();
                     let g = |i: usize| p.get(i).copied().unwrap_or("").to_string();
-                    Media { playing: g(0) == "Playing", title: g(1), artist: g(2), art: Some(g(3)).filter(|a| a.starts_with("file://")).map(|a| a[7..].to_string()),
+                    let art = match cover_of(&g(3)) {
+                        Cover::File(f) => Some(f),
+                        Cover::Web(f) if f.is_file() => Some(f.to_string_lossy().to_string()),
+                        // (not here yet: the song is shown now, its cover when it has come)
+                        Cover::Web(f) => { want = Some((g(3), f)); None }
+                        Cover::None => None,
+                    };
+                    Media { playing: g(0) == "Playing", title: g(1), artist: g(2), art,
                         pos: g(4).parse::<f64>().unwrap_or(0.0) / 1e6, len: g(5).parse::<f64>().unwrap_or(0.0) / 1e6, album: g(6), url: g(7) }
                 }).unwrap_or_default();
             if last.as_ref() != Some(&m) { last = Some(m.clone()); if tx.send(m).is_err() { return; } }
+            if let Some((url, to)) = want {
+                if missed.as_ref().is_none_or(|(u, t)| *u != url || t.elapsed() >= Duration::from_secs(60)) {
+                    // (fetched: looked at again at once, with its cover)
+                    if fetch_cover(&url, &to) { missed = None; continue; }
+                    missed = Some((url, std::time::Instant::now()));
+                }
+            }
             std::thread::sleep(Duration::from_secs(2));
         }
     });
@@ -250,6 +303,24 @@ pub fn has_card(canvas: &[u8], pw: i32, ph: i32, sc: i32) -> bool {
     pw > 8 && ph > 8 && solid(2 * sc, ph / 2) && solid(pw - 3 * sc, ph / 2) && solid(pw / 2, 2 * sc) && solid(pw / 2, ph - 3 * sc)
 }
 
+/// How long between two pictures of a clock whose second hand sweeps (the clock `side` pixels
+/// across): often enough that the hand's tip moves 0.6 of a pixel a picture at most, between 30
+/// and 60 a second. It was 60 whatever the size: a 512 px clock's hand moved a third of a pixel a
+/// picture, most of the drawing for nothing anyone could see
+pub fn sweep_step(side: f32) -> Duration {
+    let tip = std::f32::consts::TAU * side * 0.41 / 60.0;
+    Duration::from_secs_f32(1.0 / (tip / 0.6).clamp(30.0, 60.0)) - Duration::from_micros(450)
+}
+
+thread_local! {
+    /// the shadows of cards as last made for with_shadow (what says which, the picture): a card's
+    /// shadow is its box's, the same whatever the card shows, and was worked out again with every
+    /// second of a clock or a meter on the lock screen
+    static CARD_SHADOWS: std::cell::RefCell<Vec<(String, std::rc::Rc<Vec<u8>>)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+/// the kept card shadows let go (the lock screen gone, the widget editor closed)
+pub fn forget_shadows() { CARD_SHADOWS.with(|c| c.borrow_mut().clear()); }
+
 /// a widget's picture (`face`, drawn `s` times its logical size) with its shadow or glow round it,
 /// for where it's drawn in one with what's behind it (the lock screen, the widget editor): the
 /// bigger picture and how far it reaches past the widget on each side (in its pixels). None: it
@@ -260,22 +331,52 @@ pub fn with_shadow(p: &crate::draw::Painter, face: &tiny_skia::Pixmap, spec: &Sp
     let (lw, lh) = (pw as f32 / s, ph as f32 / s);
     let pad = crate::shadow::pad(&l);
     let room = (pad * s).ceil() as i32;
-    let mut big = tiny_skia::Pixmap::new(pw + 2 * room as u32, ph + 2 * room as u32)?;
-    let (spw, sph) = (((lw + 2.0 * pad) * s).ceil() as u32, ((lh + 2.0 * pad) * s).ceil() as u32);
-    let mut sp = tiny_skia::Pixmap::new(spw.max(1), sph.max(1))?;
+    let (bw, bh) = (pw + 2 * room as u32, ph + 2 * room as u32);
+    let mut big = tiny_skia::Pixmap::new(bw, bh)?;
+    let off = |d: f32| room - (pad * s).round() as i32 + (d * s).round() as i32;
+    let whole = (s - s.round()).abs() < 0.01 && s >= 1.0;
     if has_card(face.data(), pw as i32, ph as i32, s.round() as i32) {
-        crate::shadow::paint(sp.data_mut(), spw.max(1), sph.max(1), 1.0 / s, lw, lh, radius(spec) as f32, pad, &l, 1.0);
+        // (its box's shadow: made once for a box this size with this look, then kept)
+        let r = radius(spec) as f32;
+        let key = format!("{pw} {ph} {s} {r} {l:?}");
+        let kept = CARD_SHADOWS.with(|c| c.borrow().iter().find(|e| e.0 == key).map(|e| e.1.clone()));
+        let pic = match kept {
+            Some(pic) => pic,
+            None => {
+                let (spw, sph) = ((((lw + 2.0 * pad) * s).ceil() as u32).max(1), (((lh + 2.0 * pad) * s).ceil() as u32).max(1));
+                let mut sp = vec![0u8; (spw * sph * 4) as usize];
+                crate::shadow::paint(&mut sp, spw, sph, 1.0 / s, lw, lh, r, pad, &l, 1.0);
+                // (set where it lies in the bigger picture; what would fall outside is left out)
+                let mut pic = vec![0u8; (bw * bh * 4) as usize];
+                let (ox, oy) = (off(l.dx), off(l.dy));
+                let (x0, x1) = (ox.max(0), (ox + spw as i32).min(bw as i32));
+                if x0 < x1 {
+                    for y in oy.max(0)..(oy + sph as i32).min(bh as i32) {
+                        let from = ((y - oy) * spw as i32 + (x0 - ox)) as usize * 4;
+                        let to = (y * bw as i32 + x0) as usize * 4;
+                        let n = (x1 - x0) as usize * 4;
+                        pic[to..to + n].copy_from_slice(&sp[from..from + n]);
+                    }
+                }
+                let pic = std::rc::Rc::new(pic);
+                CARD_SHADOWS.with(|c| { let mut c = c.borrow_mut(); if c.len() >= 12 { c.remove(0); } c.push((key, pic.clone())); });
+                pic
+            }
+        };
+        if pic.len() == big.data().len() { big.data_mut().copy_from_slice(&pic); }
+    } else if !l.hard && whole {
+        // (what it draws casts it, its text, its rings, a hand that moves every frame: the quick way)
+        crate::shadow::paint_under(big.data_mut(), bw as usize, bh as usize, room, face.data(), pw as usize, ph as usize, s.round() as usize, &l);
     } else {
+        // (a hard shadow, a solid copy with sharp edges: a logical pixel a cell, then stretched to the picture's)
+        let (spw, sph) = (((lw + 2.0 * pad) * s).ceil() as u32, ((lh + 2.0 * pad) * s).ceil() as u32);
         let m = crate::shadow::mask_of(face.data(), pw as usize, ph as usize, (s.round() as usize).max(1));
-        // (the mask a logical pixel a cell: drawn that size, then stretched to the picture's)
         let (mw, mh) = (((lw + 2.0 * pad).ceil() as u32).max(1), ((lh + 2.0 * pad).ceil() as u32).max(1));
         let mut small = tiny_skia::Pixmap::new(mw, mh)?;
         crate::shadow::paint_mask(small.data_mut(), mw, mh, 1.0, pad, &l, 1.0, &m);
-        sp.draw_pixmap(0, 0, small.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, tiny_skia::Transform::from_scale(spw as f32 / mw as f32, sph as f32 / mh as f32), None);
+        big.draw_pixmap(off(l.dx), off(l.dy), small.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, tiny_skia::Transform::from_scale(spw.max(1) as f32 / mw as f32, sph.max(1) as f32 / mh as f32), None);
     }
-    let off = |d: f32| room - (pad * s).round() as i32 + (d * s).round() as i32;
-    big.draw_pixmap(off(l.dx), off(l.dy), sp.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
-    big.draw_pixmap(room, room, face.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+    crate::lock::blit(big.data_mut(), bw as usize, bh as usize, face, room, room);
     Some((big, room))
 }
 
@@ -360,4 +461,40 @@ pub fn well() -> crate::faces::Well {
 pub fn art(path: &str, px: u32) -> Option<Pixmap> {
     let v = crate::wall::render(&std::path::PathBuf::from(path), px, px)?;
     Pixmap::from_vec(v, tiny_skia::IntSize::from_wh(px, px)?)
+}
+
+#[cfg(test)]
+mod cover_test {
+    use super::*;
+
+    /// a small clock's hand is drawn 30 times a second, a big one's up to 60: never more than
+    /// 0.6 of a pixel between two pictures
+    #[test]
+    fn a_sweeping_hand_is_drawn_as_often_as_shows() {
+        let fps = |side: f32| 1.0 / (sweep_step(side).as_secs_f32() + 0.00045);
+        assert!((fps(200.0) - 30.0).abs() < 0.1);
+        assert!((fps(512.0) - 36.6).abs() < 0.5, "{}", fps(512.0));
+        assert!((fps(1024.0) - 60.0).abs() < 0.1);
+        for side in [300.0f32, 512.0, 700.0, 838.0] {
+            let step = std::f32::consts::TAU * side * 0.41 / 60.0 / fps(side);
+            assert!(step <= 0.61, "{side} px: {step} px a picture");
+        }
+    }
+
+    /// a cover is a file here, or an https address kept in the cache; nothing else is taken
+    #[test]
+    fn a_cover_is_a_file_or_an_https_address() {
+        assert_eq!(cover_of("file:///home/me/.cache/art/1.jpg"), Cover::File("/home/me/.cache/art/1.jpg".into()));
+        assert_eq!(cover_of(""), Cover::None);
+        assert_eq!(cover_of("file://relative.jpg"), Cover::None);
+        assert_eq!(cover_of("http://example.com/a.jpg"), Cover::None);
+        assert_eq!(cover_of("https://example.com/a b.jpg"), Cover::None);
+        assert_eq!(cover_of("-o/tmp/x"), Cover::None);
+        let (a, b) = (cover_of("https://i.scdn.co/image/abc"), cover_of("https://i.scdn.co/image/abd"));
+        let Cover::Web(pa) = &a else { panic!("{a:?}") };
+        assert!(pa.to_string_lossy().contains("/.cache/monolith/covers/"));
+        // (the same address, the same file; another address, another)
+        assert_eq!(a, cover_of("https://i.scdn.co/image/abc"));
+        assert_ne!(a, b);
+    }
 }

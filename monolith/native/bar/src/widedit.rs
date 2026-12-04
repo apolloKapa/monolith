@@ -755,8 +755,8 @@ impl Edit {
     pub fn wheel(&mut self, hit: Option<Hit>, dy: f32) -> bool {
         match hit {
             Some(Hit::DropItem(_)) | Some(Hit::DropList) => { self.drop_scroll(dy); true }
-            Some(Hit::Slide(k)) | Some(Hit::Less(k)) | Some(Hit::More(k)) if self.drop.is_none() => { self.slide_step(k, if dy < 0.0 { 1.0 } else { -1.0 }); true }
-            Some(Hit::Panel | Hit::Toggle(_) | Hit::Drop(_) | Hit::Choice(..) | Hit::Colour(..) | Hit::Field(_) | Hit::FileChoose(_) | Hit::FileClear(_) | Hit::Recent(..)) if self.drop.is_none() => {
+            // (over a slider the options scroll: the wheel never changes a value)
+            Some(Hit::Panel | Hit::Slide(_) | Hit::Less(_) | Hit::More(_) | Hit::Toggle(_) | Hit::Drop(_) | Hit::Choice(..) | Hit::Colour(..) | Hit::Field(_) | Hit::FileChoose(_) | Hit::FileClear(_) | Hit::Recent(..)) if self.drop.is_none() => {
                 self.opt_scroll = (self.opt_scroll + dy).clamp(0.0, self.opt_room.max(0.0)); true
             }
             Some(Hit::Strip | Hit::Card(_) | Hit::Cat(_)) => { self.strip_scroll = (self.strip_scroll + dy).max(0.0); true }

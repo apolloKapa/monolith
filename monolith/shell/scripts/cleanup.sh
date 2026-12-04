@@ -41,26 +41,70 @@ status() {
 
 ask() { printf '\n%s [y/N] ' "$1"; read -r a; [ "$a" = y ] || [ "$a" = Y ]; }
 
+# as root: sudo, else doas, else su (each asks for the password here in the terminal)
+root() {
+    if command -v sudo >/dev/null; then sudo "$@"
+    elif command -v doas >/dev/null; then doas "$@"
+    else su -c "$(printf '%s ' "$@")"; fi
+}
+
 run() {
     case "$1" in
-        world) echo "Your world set (packages you asked for). Remove one with: sudo emerge --ask --deselect <name> && sudo emerge --ask --depclean"; echo; cat /var/lib/portage/world ;;
-        depclean) sudo emerge --ask --depclean ;;
-        distfiles) command -v eclean-dist >/dev/null && sudo eclean-dist --deep || { ask "eclean-dist (gentoolkit) isn't installed. Delete everything in /var/cache/distfiles?" && sudo rm -rf /var/cache/distfiles/*; } ;;
+        world)
+            echo "Your world set (packages you asked for). Remove one with:"
+            echo "  sudo emerge --ask --deselect <name> && sudo emerge --ask --depclean"
+            echo
+            if [ -r /var/lib/portage/world ]; then
+                # (in columns when they fit, so the list isn't one long strip)
+                if command -v column >/dev/null; then sort /var/lib/portage/world | column -c "$(tput cols 2>/dev/null || echo 80)"; else sort /var/lib/portage/world; fi
+            else echo "No world file (/var/lib/portage/world)."; fi ;;
+        # (emerge lists what would go and asks before it removes anything)
+        depclean) root emerge --ask --depclean ;;
+        distfiles)
+            if command -v eclean-dist >/dev/null; then
+                # (what would go is shown first, without root; nothing is deleted until you say so.
+                # The downloads of packages you still have installed are kept)
+                eclean-dist --deep --pretend
+                ask "Delete these source downloads?" && root eclean-dist --deep
+            else
+                ask "eclean-dist (gentoolkit) isn't installed. Delete everything in /var/cache/distfiles ($(size /var/cache/distfiles))?" && root find /var/cache/distfiles -mindepth 1 -delete
+            fi ;;
         orphans)
-            if command -v pacman >/dev/null; then o=$(pacman -Qdtq); [ -n "$o" ] && sudo pacman -Rns $o || echo "Nothing to remove."
-            else sudo dnf autoremove; fi ;;
+            if command -v pacman >/dev/null; then
+                o=$(pacman -Qdtq)
+                if [ -n "$o" ]; then root pacman -Rns $o; else echo "Nothing to remove."; fi
+            else root dnf autoremove; fi ;;
         pkgcache)
-            if command -v pacman >/dev/null; then command -v paccache >/dev/null && sudo paccache -rk2 || sudo pacman -Sc
-            else sudo dnf clean packages; fi ;;
-        aurcache) for h in yay paru; do [ -d "$HOME/.cache/$h" ] && ask "Delete ~/.cache/$h ($(size "$HOME/.cache/$h"))?" && rm -rf "$HOME/.cache/$h"; done ;;
+            if command -v pacman >/dev/null; then
+                if command -v paccache >/dev/null; then root paccache -rk2; else root pacman -Sc; fi
+            else ask "Delete the downloaded packages?" && root dnf clean packages; fi ;;
+        aurcache)
+            found=0
+            for h in yay paru; do
+                [ -d "$HOME/.cache/$h" ] || continue
+                found=1
+                ask "Delete ~/.cache/$h ($(size "$HOME/.cache/$h"))?" && rm -rf "$HOME/.cache/$h"
+            done
+            [ "$found" = 1 ] || echo "Nothing to remove." ;;
+        # (flatpak lists them and asks)
         flatunused) flatpak uninstall --unused ;;
         flatdata)
-            apps=$(flatpak list --app --columns=application)
+            # (the apps you have couldn't be listed: no folder is taken for a leftover)
+            if ! apps=$(flatpak list --app --columns=application); then
+                echo "flatpak couldn't list your apps: nothing was touched."
+                printf '\nDone. Press Enter to close.'; read -r _
+                return
+            fi
+            found=0
             for d in "$HOME"/.var/app/*/; do
+                [ -d "$d" ] || continue
                 id=$(basename "$d")
                 printf '%s\n' "$apps" | grep -qx "$id" && continue
+                found=1
                 ask "Delete the data of $id ($(size "$d"))?" && rm -rf "$d"
-            done ;;
+            done
+            [ "$found" = 1 ] || echo "Nothing to remove: every folder in ~/.var/app belongs to an app you have." ;;
+        *) echo "No such clean-up: $1" ;;
     esac
     printf '\nDone. Press Enter to close.'; read -r _
 }

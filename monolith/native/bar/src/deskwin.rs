@@ -35,6 +35,9 @@ pub struct DeskWin {
     float_pending: bool,
     min_ids: HashSet<u64>,
     last_ws: Option<Value>,
+    /// the windows the desktop was shown by minimising (each with the workspace it was on), and the one focused then
+    shown: Vec<(u64, String)>,
+    shown_focus: Option<u64>,
     seen: Option<HashSet<u64>>,
     was_floating: HashMap<u64, bool>,
     last_float: HashMap<u64, ([f64; 2], [f64; 2])>,
@@ -337,6 +340,33 @@ impl DeskWin {
         if last == 0 { return; }
         self.min_ids.insert(id);
         niri(&["move-window-to-workspace", "--window-id", &id.to_string(), "--focus", "false", &last.to_string()]);
+    }
+
+    /// The desktop shown: every window of the workspaces in view minimised. Again: those of them
+    /// still minimised back where they were, the one you were in focused
+    pub fn show_desktop(&mut self) {
+        if !self.on { return; }
+        let back: Vec<(u64, String)> = std::mem::take(&mut self.shown).into_iter().filter(|(id, _)| self.min_ids.contains(id) && self.wins.contains_key(id)).collect();
+        if !back.is_empty() {
+            for (id, ws) in &back {
+                self.min_ids.remove(id);
+                niri(&["move-window-to-workspace", "--window-id", &id.to_string(), "--focus", "false", ws]);
+            }
+            let f = self.shown_focus.take().filter(|f| back.iter().any(|b| b.0 == *f)).unwrap_or(back[back.len() - 1].0);
+            niri(&["focus-window", "--id", &f.to_string()]);
+            return;
+        }
+        let mut ids = Vec::new();
+        for (id, w) in &self.wins {
+            if self.min_ids.contains(id) { continue; }
+            let Some(ws) = self.workspaces.iter().find(|x| x["id"].as_u64() == w["workspace_id"].as_u64()) else { continue };
+            if ws["is_active"].as_bool() != Some(true) { continue; }
+            ids.push((*id, ws["name"].as_str().map(String::from).unwrap_or_else(|| ws["idx"].as_u64().unwrap_or(1).to_string())));
+        }
+        ids.sort();
+        self.shown_focus = self.focused;
+        for (id, _) in &ids { self.minimize(*id); }
+        self.shown = ids;
     }
 
     /// Meta+T: maximised (Desktop mode: floating, our way), or back

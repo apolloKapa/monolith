@@ -261,6 +261,7 @@ pub fn options_for(t: &str, face: &str, opts: &Value) -> Vec<Opt> {
     if t == "image" { v.insert(0, o("imagePath", "Picture", Ctl::File)); }
     if t == "github" { v.push(o("store:widgets.github.user", "GitHub username", Ctl::Text(String::new()))); }
     if t == "visualizer" { v.extend(visualiser(id)); }
+    if t == "media" && id == "round" { v.extend(record(opts)); }
     if t == "wellbeing" {
         if id != "ring" { v.push(col("mainColor", "Main colour")); }
         v.push(col("accentColor", "Accent colour"));
@@ -289,6 +290,36 @@ fn wellbeing(id: &str) -> Vec<Opt> {
     v
 }
 
+/// the record (Music → Round): how it turns and what's on it, the bars around it (they are the
+/// sound's levels, as a visualiser's), then cava's settings
+fn record(opts: &Value) -> Vec<Opt> {
+    let style = opts["ringStyle"].as_str().unwrap_or("bars");
+    let mut v = vec![head("Record"),
+        dd("spinSpeed", "Turning speed", "1", &[("0", "Still"), ("0.5", "Slow"), ("1", "Normal"), ("2", "Fast"), ("4", "Faster"), ("13.33", "33 rpm, as a real LP"), ("18", "45 rpm, as a single")]),
+        ch("spinDir", "Turns", "cw", &[("cw", "Clockwise"), ("ccw", "Anticlockwise")]),
+        sl("discSize", "Size of the record (% of the widget)", 78.0, 40.0, 95.0, 1.0),
+        tg("showCover", "The song's cover on it", true), tg("showGrooves", "Grooves", true), tg("showLabel", "Label in the middle", true),
+        head("Sound around it"),
+        dd("ringStyle", "Shape", "bars", &[("bars", "Bars"), ("dots", "Dots"), ("wave", "A wave"), ("none", "Nothing")])];
+    if style == "none" { return v; }
+    v.push(ddv("ringBars", if style == "wave" { "Detail" } else { "How many" }, "64", nums(&[16, 24, 32, 48, 64, 96, 128, 180], "")));
+    if style != "wave" {
+        v.push(dd("ringWidth", "Thickness", "0.6", &[("0.3", "Thin"), ("0.6", "Normal"), ("0.85", "Thick"), ("1", "Touching")]));
+        if style == "bars" { v.push(tg("ringRound", "Round ends", false)); }
+    } else { v.push(dd("fillOpacity", "Fill", "0.6", &[("0", "Only its outline"), ("0.3", "Faint"), ("0.6", "Soft"), ("0.9", "Strong"), ("1", "Solid")])); }
+    v.extend([dd("heightScale", "Height", "1", &[("0.4", "40 %"), ("0.6", "60 %"), ("0.8", "80 %"), ("1", "100 %"), ("1.25", "125 %"), ("1.5", "150 %")]),
+        ddv("restHeight", "Height when silent", "3", nums(&[0, 1, 2, 3, 4, 6, 8, 12], " px")),
+        ddv("ringGap", "Gap to the record", "0", nums(&[0, 2, 4, 6, 8, 12, 16], " px")),
+        tg("ringMirror", "Both halves the same (mirrored)", true),
+        dd("ringStart", "The bass sits at", "top", &[("top", "The top"), ("right", "The right"), ("bottom", "The bottom"), ("left", "The left")]),
+        tg("ringTurns", "Turns with the record", false),
+        tg("ringAlways", "Moves to any sound, not only the song", false),
+        tg("dynamicOpacity", "Quiet parts are dimmer", true),
+        col("barColor", "Colour"), col("barColor2", "Blend into (the loud parts)")]);
+    v.extend(cava_shared());
+    v
+}
+
 /// the visualiser: its own look, then cava's settings (shared by every visualiser: "store:cava.*")
 fn visualiser(id: &str) -> Vec<Opt> {
     let mut bars = vec![("0".to_string(), "As many as fit".to_string())];
@@ -304,7 +335,15 @@ fn visualiser(id: &str) -> Vec<Opt> {
     } else { v.push(dd("fillOpacity", "Fill", "0.9", &[("0.4", "Faint"), ("0.6", "Soft"), ("0.9", "Strong"), ("1", "Solid")])); }
     v.extend([ddv("restHeight", "Height when silent", "3", nums(&[0, 1, 2, 3, 4, 6, 8, 12], " px")),
         dd("heightScale", "Height", "1", &[("0.4", "40 %"), ("0.6", "60 %"), ("0.8", "80 %"), ("1", "100 %"), ("1.25", "125 %"), ("1.5", "150 %")]),
-        tg("edgeFade", "Fade towards the edges", true), col("barColor", "Colour"), col("barColor2", "Blend into (across the widget)"),
+        tg("edgeFade", "Fade towards the edges", true), col("barColor", "Colour"), col("barColor2", "Blend into (across the widget)")]);
+    v.extend(cava_shared());
+    v
+}
+
+/// cava's own settings, the same for everything that shows the sound ("store:cava.*"): the
+/// visualiser widgets, the record's bars, the bar's module
+fn cava_shared() -> Vec<Opt> {
+    let mut v = vec![
         head("Sound (cava, for every visualiser)"),
         dd("store:cava.method", "Input", "pipewire", &[("pipewire", "PipeWire"), ("pulse", "PulseAudio"), ("alsa", "ALSA"), ("jack", "JACK")]),
         o("store:cava.source", "Source (auto, or a device / monitor name)", Ctl::Text("auto".into())),
@@ -322,7 +361,7 @@ fn visualiser(id: &str) -> Vec<Opt> {
         dd("store:cava.monstercat", "Monstercat smoothing", "0", &[("0", "Off"), ("1", "On"), ("1.5", "Strong"), ("2", "Stronger")]),
         tg("store:cava.waves", "Waves smoothing", false),
         dd("store:cava.sleepTimer", "Stop after silence", "0", &[("0", "Never"), ("1", "1 s"), ("3", "3 s"), ("5", "5 s"), ("10", "10 s"), ("30", "30 s")]),
-        head("Equaliser (bass → treble)")]);
+        head("Equaliser (bass → treble)")];
     for (i, name) in ["Bass", "Low mids", "Mids", "High mids", "Treble"].iter().enumerate() {
         v.push(dd(&format!("store:cava.eq{}", i + 1), name, "1", &[("0", "Off"), ("0.25", "25 %"), ("0.5", "50 %"), ("0.75", "75 %"), ("1", "100 %"), ("1.5", "150 %"), ("2", "200 %"), ("3", "300 %")]));
     }

@@ -13,6 +13,7 @@
 //! corners, borders and whatever the style draws along the edge stay their own shape while the
 //! box changes size.
 
+use crate::ExactBuffer as _;
 use std::time::{Duration, Instant};
 
 use smithay_client_toolkit::shell::wlr_layer::LayerSurface;
@@ -88,7 +89,7 @@ impl Morph {
         let (w, h) = (self.bbox[2] * s, self.bbox[3] * s);
         if self.pool.is_none() { self.pool = SlotPool::new((w * h * 4) as usize * 2, shm).ok(); }
         let Some(pool) = &mut self.pool else { return false };
-        let Ok((buffer, canvas)) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888) else { return false };
+        let Ok((buffer, canvas)) = pool.buffer_exact(w, h, w * 4, wl_shm::Format::Argb8888) else { return false };
         canvas.fill(0);
         if self.new.is_some() && self.t0.is_none() { self.t0 = Some(Instant::now()); }
         let t = match self.t0 { Some(t0) => (t0.elapsed().as_secs_f32() * 1000.0 / self.dur).min(1.0), None => 0.0 };

@@ -140,6 +140,7 @@ fn inside(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32, r: f32) -> bool {
 /// at scale `s`; `accent` for the edge light. Only on what's already drawn there (its fill).
 #[allow(clippy::too_many_arguments)]
 pub fn panel(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32, accent: Color) {
+    let _part = crate::prof::Part::new(&crate::prof::BACK_NS);
     let lk = crate::draw::look();
     if lk.chamfer { cyber(pm, x, y, w, h, s, accent); }
     if lk.festive { knit(pm, x, y, w, h, s); festive(pm, x, y, w, h, s); }
@@ -332,6 +333,7 @@ fn lava_colours(l: &serde_json::Value, accent: Color) -> Vec<[f32; 3]> {
 /// colour rising and sinking, melting together where they meet (a metaball field), drawn at a
 /// quarter of the size and stretched, laid only over the panel (not past its rounded edge)
 pub fn lava(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, accent: Color, t: f32) {
+    let _part = crate::prof::Part::new(&crate::prof::BACK_NS);
     if !lava_on() || w < 8.0 || h < 8.0 { return; }
     let v = crate::settings::current();
     let l = &v["theme"]["lava"];
@@ -495,6 +497,7 @@ pub fn glass(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, shine: 
 
 /// Liquid glass's light on a menu's own pane (nothing for other styles)
 pub fn glass_pane(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32) {
+    let _part = crate::prof::Part::new(&crate::prof::BACK_NS);
     if !crate::draw::look().liquid { return; }
     if glass_card(pm, x, y, w, h, r, 1.0, None).is_some() { return; }
     // (no wallpaper to bend yet: the first moment after Liquid glass is picked, while its copy is
@@ -519,6 +522,7 @@ pub fn waves_on() -> bool { crate::draw::look().blobs && crate::settings::curren
 /// rounded edge). `k`: how strong (1: as the concept; less where words lie straight on them)
 #[allow(clippy::too_many_arguments)]
 pub fn waves(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, accent: Color, t: f32, k: f32) {
+    let _part = crate::prof::Part::new(&crate::prof::BACK_NS);
     if !waves_on() || w < 200.0 || h < 120.0 { return; }
     use tiny_skia::{GradientStop, LinearGradient, Paint, PathBuilder, Point, SpreadMode, Transform};
     let sw = |period: f32, ph: f32| (t * std::f32::consts::TAU / period + ph).sin();
