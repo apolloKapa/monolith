@@ -97,7 +97,7 @@ def active():
         m = re.search(r'the "(.+?)" preset', open(TARGET).readline())
         return m.group(1) if m else ""
     except OSError:
-        return None
+        return ""
 
 
 def keep_defaults():
@@ -165,27 +165,28 @@ def strip_jsonc(text):
     out, i, n, in_str = [], 0, len(text), False
     while i < n:
         ch = text[i]
-        if in_str:
-            out.append(ch)
-            if ch == "\\":
-                out.append(text[i + 1:i + 2])
-                i += 2
+        match (in_str, ch):
+            case (True, _):
+                out.append(ch)
+                if ch == "\\":
+                    out.append(text[i + 1:i + 2])
+                    i += 2
+                    continue
+                if ch == '"':
+                    in_str = False
+            case (False, '"'):
+                in_str = True
+                out.append(ch)
+            case _ if text.startswith("//", i):
+                j = text.find("\n", i)
+                i = n if j < 0 else j
                 continue
-            if ch == '"':
-                in_str = False
-        elif ch == '"':
-            in_str = True
-            out.append(ch)
-        elif text.startswith("//", i):
-            j = text.find("\n", i)
-            i = n if j < 0 else j
-            continue
-        elif text.startswith("/*", i):
-            j = text.find("*/", i + 2)
-            i = n if j < 0 else j + 2
-            continue
-        else:
-            out.append(ch)
+            case _ if text.startswith("/*", i):
+                j = text.find("*/", i + 2)
+                i = n if j < 0 else j + 2
+                continue
+            case _:
+                out.append(ch)
         i += 1
     return re.sub(r",(\s*[}\]])", r"\1", "".join(out))
 
@@ -405,43 +406,46 @@ def to_html(out):
                 continue
             args = [int(x) if x.isdigit() else 0 for x in m.group(1).replace("?", "").split(";")] if m.group(1) else []
             cmd, n = m.group(2), (args[0] if args and args[0] else 1)
-            if cmd == "m":
-                k = 0
-                args = args or [0]
-                while k < len(args):
-                    a = args[k]
-                    if a == 0:
-                        style = {"fg": None, "bold": False}
-                    elif a == 1:
-                        style["bold"] = True
-                    elif a == 22:
-                        style["bold"] = False
-                    elif 30 <= a <= 37:
-                        style["fg"] = PALETTE16[a - 30]
-                    elif 90 <= a <= 97:
-                        style["fg"] = PALETTE16[a - 90 + 8]
-                    elif a == 39:
-                        style["fg"] = None
-                    elif a == 38 and k + 1 < len(args):
-                        if args[k + 1] == 2 and k + 4 < len(args):
-                            style["fg"] = "#%02x%02x%02x" % tuple(args[k + 2:k + 5])
-                            k += 4
-                        elif args[k + 1] == 5 and k + 2 < len(args):
-                            style["fg"] = xterm256(args[k + 2])
-                            k += 2
-                    k += 1
-            elif cmd == "A":
-                r = max(0, r - n)
-            elif cmd == "B":
-                r += n
-            elif cmd == "C":
-                c += n
-            elif cmd == "D":
-                c = max(0, c - n)
-            elif cmd == "G":
-                c = n - 1
-            elif cmd == "H":
-                r, c = (args[0] - 1 if args else 0), (args[1] - 1 if len(args) > 1 else 0)
+            match cmd:
+                case "m":
+                    k = 0
+                    args = args or [0]
+                    while k < len(args):
+                        a = args[k]
+                        match a:
+                            case 0:
+                                style = {"fg": None, "bold": False}
+                            case 1:
+                                style["bold"] = True
+                            case 22:
+                                style["bold"] = False
+                            case _ if 30 <= a <= 37:
+                                style["fg"] = PALETTE16[a - 30]
+                            case _ if 90 <= a <= 97:
+                                style["fg"] = PALETTE16[a - 90 + 8]
+                            case 39:
+                                style["fg"] = None
+                            case 38 if k + 1 < len(args):
+                                match args[k + 1]:
+                                    case 2 if k + 4 < len(args):
+                                        style["fg"] = "#%02x%02x%02x" % tuple(args[k + 2:k + 5])
+                                        k += 4
+                                    case 5 if k + 2 < len(args):
+                                        style["fg"] = xterm256(args[k + 2])
+                                        k += 2
+                        k += 1
+                case "A":
+                    r = max(0, r - n)
+                case "B":
+                    r += n
+                case "C":
+                    c += n
+                case "D":
+                    c = max(0, c - n)
+                case "G":
+                    c = n - 1
+                case "H":
+                    r, c = (args[0] - 1 if args else 0), (args[1] - 1 if len(args) > 1 else 0)
             i += len(m.group(0))
             continue
         if ch == "\x1b":           # other escapes (images, titles): skip to their end
@@ -450,15 +454,16 @@ def to_html(out):
             ends = [x for x in (j + 2 if j >= 0 else -1, k + 1 if k >= 0 else -1) if x > 0]
             i = min(ends) if ends else i + 2
             continue
-        if ch == "\n":
-            r += 1
-            c = 0
-        elif ch == "\r":
-            c = 0
-        elif ch == "\t":
-            c = (c // 8 + 1) * 8
-        elif ch >= " ":
-            put(ch)
+        match ch:
+            case "\n":
+                r += 1
+                c = 0
+            case "\r":
+                c = 0
+            case "\t":
+                c = (c // 8 + 1) * 8
+            case _ if ch >= " ":
+                put(ch)
         i += 1
 
     lines = []
@@ -565,55 +570,56 @@ def main():
     a = sys.argv[1:]
     if not a:
         sys.exit(__doc__)
-    if a[0] == "list":
-        seed()
-        cur = active()
-        items = []
-        for n in presets():
-            pic = {}
-            try:
-                logo = picture_of(read_preset(n)[1])
-                if logo:
-                    size = next((k for k, v in SIZES.items() if v == logo.get("width")), "")
-                    pic = {"image": logo.get("source", ""), "cols": logo.get("width", 0), "rows": logo.get("height", 0),
-                           "size": size, "padTop": (logo.get("padding") or {}).get("top", 0),
-                           "padLeft": (logo.get("padding") or {}).get("left", 0)}
-            except (OSError, ValueError):
-                pass
-            items.append({"name": n, "active": n == cur, "html": preview(n), **pic})
-        print(json.dumps(items))
-    elif a[0] == "apply":
-        write_target(a[1])
-    elif a[0] == "render":
-        cur = active()
-        if cur and os.path.exists(path(cur)):
-            write_target(cur)
-    elif a[0] == "new":
-        name = fresh_name("New preset")
-        out = subprocess.run(["fastfetch", "--gen-config", path(name)], capture_output=True)
-        if not os.path.exists(path(name)):
-            open(path(name), "w").write('{\n  "modules": ["title", "separator", "os", "kernel", "uptime", "packages", "shell", "wm", "cpu", "gpu", "memory", "colors"]\n}\n')
-        print(name)
-    elif a[0] == "duplicate":
-        name = fresh_name(a[1] + " copy")
-        shutil.copy(path(a[1]), path(name))
-        print(name)
-    elif a[0] == "delete":
-        if a[1] != active() and os.path.exists(path(a[1])):
-            os.remove(path(a[1]))
-            for f in (IMAGES + "/" + a[1] + ".png", IMAGES + "/" + a[1] + ".logo.json"):
-                if os.path.exists(f):
-                    os.remove(f)
-    elif a[0] == "picture":
-        set_picture(a[1], a[2], a[3] if len(a) > 3 else "medium")
-    elif a[0] == "picsize":
-        set_size(a[1], a[2])
-    elif a[0] == "text":
-        back_to_text(a[1])
-    elif a[0] == "seed":
-        seed()
-    elif a[0] == "support":
-        print("yes" if image_support() else "no")
+    match a[0]:
+        case "list":
+            seed()
+            cur = active()
+            items = []
+            for n in presets():
+                pic = {}
+                try:
+                    logo = picture_of(read_preset(n)[1])
+                    if logo:
+                        size = next((k for k, v in SIZES.items() if v == logo.get("width")), "")
+                        pic = {"image": logo.get("source", ""), "cols": logo.get("width", 0), "rows": logo.get("height", 0),
+                               "size": size, "padTop": (logo.get("padding") or {}).get("top", 0),
+                               "padLeft": (logo.get("padding") or {}).get("left", 0)}
+                except (OSError, ValueError):
+                    pass
+                items.append({"name": n, "active": n == cur, "html": preview(n), **pic})
+            print(json.dumps(items))
+        case "apply":
+            write_target(a[1])
+        case "render":
+            cur = active()
+            if cur and os.path.exists(path(cur)):
+                write_target(cur)
+        case "new":
+            name = fresh_name("New preset")
+            out = subprocess.run(["fastfetch", "--gen-config", path(name)], capture_output=True)
+            if not os.path.exists(path(name)):
+                open(path(name), "w").write('{\n  "modules": ["title", "separator", "os", "kernel", "uptime", "packages", "shell", "wm", "cpu", "gpu", "memory", "colors"]\n}\n')
+            print(name)
+        case "duplicate":
+            name = fresh_name(a[1] + " copy")
+            shutil.copy(path(a[1]), path(name))
+            print(name)
+        case "delete":
+            if a[1] != active() and os.path.exists(path(a[1])):
+                os.remove(path(a[1]))
+                for f in (IMAGES + "/" + a[1] + ".png", IMAGES + "/" + a[1] + ".logo.json"):
+                    if os.path.exists(f):
+                        os.remove(f)
+        case "picture":
+            set_picture(a[1], a[2], a[3] if len(a) > 3 else "medium")
+        case "picsize":
+            set_size(a[1], a[2])
+        case "text":
+            back_to_text(a[1])
+        case "seed":
+            seed()
+        case "support":
+            print("yes" if image_support() else "no")
 
 
 if __name__ == "__main__":
