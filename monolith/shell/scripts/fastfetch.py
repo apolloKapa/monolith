@@ -97,7 +97,7 @@ def active():
         m = re.search(r'the "(.+?)" preset', open(TARGET).readline())
         return m.group(1) if m else ""
     except OSError:
-        return ""
+        return None
 
 
 def keep_defaults():
