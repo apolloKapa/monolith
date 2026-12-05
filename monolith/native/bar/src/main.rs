@@ -439,6 +439,9 @@ struct Wall {
     /// one wallpaper giving way to the next (Settings → Wallpaper → Transition), while it does
     fx: Option<WallFx>,
     turn: u32,
+    /// a video wallpaper playing (wall::Live), and its pictures' buffers
+    live: Option<wall::Live>,
+    live_pool: Option<SlotPool>,
 }
 
 /// a wallpaper change under way: both pictures at the screen's size, which transition, how long,
@@ -1107,6 +1110,8 @@ struct App {
     palette_stamp: Option<std::time::SystemTime>,
     wall_stamp: Option<std::time::SystemTime>,
     wall_tx: channel::Sender<(String, std::path::PathBuf, u32, u32, Vec<u8>, Option<Vec<u8>>)>,
+    live_tx: channel::Sender<wall::LiveFrame>,
+    live_turn: u32,
     /// the desktop's icons (Desktop mode, iconwin.rs)
     icons: iconwin::DeskIcons,
     osd: Option<Osd>,
@@ -1572,6 +1577,7 @@ fn main() {
     let (hub_tx, hub_rx) = channel::channel::<hub::Data>();
     let (note_tx, note_rx) = channel::channel::<notify::Msg>();
     let (wall_tx, wall_rx) = channel::channel::<(String, std::path::PathBuf, u32, u32, Vec<u8>, Option<Vec<u8>>)>();
+    let (live_tx, live_rx) = channel::channel::<wall::LiveFrame>();
     let (auth_tx, auth_rx) = channel::channel::<bool>();
     let (thumb_tx, thumb_rx) = channel::channel::<wallpick::ThumbResult>();
     let (media_tx, media_rx) = channel::channel::<widgets::Media>();
@@ -1639,6 +1645,8 @@ fn main() {
         palette_stamp: palette::stamp(),
         wall_stamp: wall::stamp(),
         wall_tx,
+        live_tx,
+        live_turn: 0,
         icons: iconwin::DeskIcons::default(),
         osd: None,
         osd_was: None,
@@ -2035,6 +2043,10 @@ fn main() {
     ev.handle().insert_source(wall_rx, |e, _, app: &mut App| {
         if let channel::Event::Msg((name, path, w, h, px, old)) = e { app.show_wall(&name, path, w, h, px, old); }
     }).expect("wallpaper source");
+
+    ev.handle().insert_source(live_rx, |e, _, app: &mut App| {
+        if let channel::Event::Msg((name, turn, px)) = e { app.live_frame(&name, turn, px); }
+    }).expect("live wallpaper source");
 
     // the brightness changed (the keys, through `monolith brightness`)
     ev.handle().insert_source(bright_lvl_rx, |e, _, app: &mut App| {
@@ -4139,13 +4151,14 @@ impl App {
         wl.set_exclusive_zone(-1);
         wl.set_keyboard_interactivity(KeyboardInteractivity::None);
         wl.commit();
-        let wall = Wall { layer: wl, size: (0, 0), path: None, pool: None, shown: None, fx: None, turn: 0 };
+        let wall = Wall { layer: wl, size: (0, 0), path: None, pool: None, shown: None, fx: None, turn: 0, live: None, live_pool: None };
         let bar_shadow = self.make_shadow(&layer);
         self.bars.push(Bar { mini_zones: Vec::new(), zone_min: 0, kept: None, shadow: bar_shadow, morph: None, size_set: None, click: ClickPulse::default(), blur: BarBlur::new(self.blur.as_ref(), &layer, qh), output, name, layer, width: 600, scale, configured: false, drawn: String::new(), hover_x: None, frame_asked: false, drawn_at: Instant::now(), fade: Default::default(), hits: Vec::new(), hidden, tucked: false, hovered: false, applied: String::new(), slide: draw::Tween::at(1.0), away_set: false, extra: 0, edge: None, edge_hovered: false, left_at: None, minis, wall, dock: None });
     }
 
     /// a monitor's wallpaper decoded (on a thread) when its picture isn't the one shown
     fn load_wall(&mut self, i: usize) {
+        self.sync_live(i);
         let b = &mut self.bars[i];
         if b.wall.size.0 == 0 { return; }
         let Some(path) = wall::path_for(&b.name) else { return };
@@ -4190,6 +4203,49 @@ impl App {
             #[cfg(target_env = "gnu")]
             unsafe { libc::malloc_trim(0); }
         }
+    }
+
+    /// a monitor's video wallpaper started, changed or stopped, as its wallpaper is now
+    fn sync_live(&mut self, i: usize) {
+        let Some(b) = self.bars.get_mut(i) else { return };
+        let (w, h) = (b.wall.size.0 * b.scale.max(1) as u32, b.wall.size.1 * b.scale.max(1) as u32);
+        let want = if w == 0 || h == 0 { None } else { wall::live_for(&b.name) };
+        if b.wall.live.as_ref().map(|l| (&l.src, l.size)) == want.as_ref().map(|p| (p, (w, h))) { return; }
+        b.wall.live = None;
+        b.wall.live_pool = None;
+        let Some(src) = want else { return };
+        self.live_turn = self.live_turn.wrapping_add(1);
+        b.wall.live = wall::play(src, w, h, self.live_turn, b.name.clone(), self.live_tx.clone());
+    }
+
+    /// a picture of a video wallpaper: onto the wallpaper. Its memory goes back to the player (which
+    /// then reads the next one) once the screen has shown it, so nothing is decoded for a wallpaper
+    /// that isn't seen (under a full screen app); at once with "Pause under fullscreen apps" off
+    fn live_frame(&mut self, name: &str, turn: u32, px: Vec<u8>) {
+        let qh = self.qh.clone();
+        let Some(b) = self.bars.iter_mut().find(|b| b.name == name) else { return };
+        let (w, h) = (b.wall.size.0 * b.scale.max(1) as u32, b.wall.size.1 * b.scale.max(1) as u32);
+        let Some(lv) = b.wall.live.as_mut().filter(|l| l.turn == turn) else { return };
+        // (its still coming in over the last wallpaper: after that)
+        if b.wall.fx.is_some() || lv.size != (w, h) || px.len() != (w * h * 4) as usize { let _ = lv.back.send(px); return; }
+        if b.wall.live_pool.is_none() { b.wall.live_pool = SlotPool::new(px.len() * 3, &self.shm).ok(); }
+        let Some(pool) = b.wall.live_pool.as_mut() else { let _ = lv.back.send(px); return };
+        let Ok((buffer, canvas)) = pool.buffer_exact(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Xrgb8888) else { let _ = lv.back.send(px); return };
+        canvas.copy_from_slice(&px);
+        let s = b.wall.layer.wl_surface().clone();
+        s.set_buffer_scale(b.scale);
+        s.damage_buffer(0, 0, w as i32, h as i32);
+        let wait = settings::current()["wallpaper"]["livePause"].as_bool() != Some(false);
+        if wait { s.frame(&qh, LiveFrame(s.clone(), turn)); }
+        if buffer.attach_to(&s).is_ok() { b.wall.layer.commit(); }
+        if wait { if let Some(old) = lv.held.replace(px) { let _ = lv.back.send(old); } } else { let _ = lv.back.send(px); }
+    }
+
+    /// the screen showed a video wallpaper's picture: the next one
+    fn live_shown(&mut self, s: &wl_surface::WlSurface, turn: u32) {
+        let Some(b) = self.bars.iter_mut().find(|b| b.wall.layer.wl_surface() == s) else { return };
+        let Some(lv) = b.wall.live.as_mut().filter(|l| l.turn == turn) else { return };
+        if let Some(px) = lv.held.take() { let _ = lv.back.send(px); }
     }
 
     fn wall_frame(&mut self, s: &wl_surface::WlSurface, turn: u32) {
@@ -13257,6 +13313,14 @@ struct WallFrame(wl_surface::WlSurface, u32);
 impl smithay_client_toolkit::dispatch2::Dispatch2<wl_callback::WlCallback, App> for WallFrame {
     fn event(&self, app: &mut App, _: &wl_callback::WlCallback, e: wl_callback::Event, _: &Connection, _: &QueueHandle<App>) {
         if let wl_callback::Event::Done { .. } = e { app.wall_frame(&self.0, self.1); }
+    }
+}
+
+/// a video wallpaper's picture shown (App::live_shown): its surface, and which playing (wall::Live::turn)
+struct LiveFrame(wl_surface::WlSurface, u32);
+impl smithay_client_toolkit::dispatch2::Dispatch2<wl_callback::WlCallback, App> for LiveFrame {
+    fn event(&self, app: &mut App, _: &wl_callback::WlCallback, e: wl_callback::Event, _: &Connection, _: &QueueHandle<App>) {
+        if let wl_callback::Event::Done { .. } = e { app.live_shown(&self.0, self.1); }
     }
 }
 

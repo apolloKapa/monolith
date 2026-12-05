@@ -3,6 +3,9 @@
 What changed in each version of Monolith, newest first. The shell shows this in
 Settings → Updates & about.
 
+## 7.0.6 (5 December 2026)
+- Live wallpapers play. A video (or GIF) picked in the wallpaper picker's Live tab showed only its still picture: the shell had nothing to play it with since its rewrite. It now plays on the wallpaper, cropped to fill each screen, 30 pictures a second, over and over (decoded by ffmpeg, on the graphics card where it can). With "Pause under fullscreen apps" on, nothing is decoded while the wallpaper isn't on screen. No sound yet: the Sound switch does nothing for now.
+
 ## 7.0.5 (5 December 2026)
 - New: wallpaper transitions (Settings → Wallpaper → Transition). Fade (the default), Slide, Wipe, Grow, Shuffle (tiles turning over one by one in a shuffled order), or a different one each time, with their length (200 ms to 3 s). They play whenever the wallpaper changes: picked in the picker, by the playlist, or `wallpaper next`, on each screen by itself, and not with animations off. A frame of a 1440p screen takes about a millisecond.
 - New: a start button on the dock (Settings → Dock → Start button): Desktop mode's button with your distribution's logo (or a grid) at the start of the dock; it opens the launcher.

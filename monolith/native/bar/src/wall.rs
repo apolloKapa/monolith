@@ -37,6 +37,61 @@ pub fn path_for(output: &str) -> Option<PathBuf> {
     Some(PathBuf::from(p))
 }
 
+/// the video (or animated picture) a monitor's wallpaper is, when it's one: played over its still
+pub fn live_for(output: &str) -> Option<PathBuf> {
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(settings()).ok()?).ok()?;
+    let w = &v["wallpaper"];
+    let p = w["screens"][output].as_str().filter(|s| !s.is_empty()).or(w["path"].as_str())?;
+    (is_live(p) && std::path::Path::new(p).is_file()).then(|| PathBuf::from(p))
+}
+
+/// A video wallpaper playing: ffmpeg decodes it (on the graphics card where it can), cropped to
+/// fill the monitor, 30 pictures a second, over and over, and a thread hands each picture to the
+/// shell (`tx`: the monitor, which playing this is, the picture). The next one is read only when
+/// the shell gives the picture's memory back (`back`): held while the wallpaper isn't on screen,
+/// ffmpeg waits with its pipe full and does nothing.
+pub struct Live { pub src: PathBuf, pub size: (u32, u32), pub turn: u32, child: std::process::Child, pub back: std::sync::mpsc::Sender<Vec<u8>>,
+    /// the picture on screen, kept until the screen has shown it
+    pub held: Option<Vec<u8>> }
+
+impl Drop for Live {
+    fn drop(&mut self) { let _ = self.child.kill(); let _ = self.child.wait(); }
+}
+
+pub type LiveFrame = (String, u32, Vec<u8>);
+
+pub fn play(src: PathBuf, w: u32, h: u32, turn: u32, name: String, tx: calloop::channel::Sender<LiveFrame>) -> Option<Live> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    if w == 0 || h == 0 { return None; }
+    let vf = format!("fps=30,scale={w}:{h}:force_original_aspect_ratio=increase:flags=bilinear,crop={w}:{h}");
+    let mut child = Command::new("ffmpeg").args(["-nostdin", "-hide_banner", "-loglevel", "error", "-hwaccel", "auto", "-stream_loop", "-1", "-i"]).arg(&src)
+        .args(["-an", "-sn", "-vf", &vf, "-pix_fmt", "bgr0", "-f", "rawvideo", "pipe:1"])
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut out = child.stdout.take()?;
+    {
+        // (a bigger pipe: a picture is megabytes)
+        use std::os::fd::AsRawFd;
+        unsafe { libc::fcntl(out.as_raw_fd(), libc::F_SETPIPE_SZ, 1 << 20); }
+    }
+    let (back, free) = std::sync::mpsc::channel::<Vec<u8>>();
+    let n = w as usize * h as usize * 4;
+    let _ = std::thread::Builder::new().name("livewall".into()).spawn(move || {
+        let mut buf = vec![0u8; n];
+        let step = Duration::from_micros(33_333);
+        let mut next = Instant::now();
+        loop {
+            if out.read_exact(&mut buf).is_err() { return; }
+            let now = Instant::now();
+            if next > now { std::thread::sleep(next - now); next += step; } else { next = now + step; }
+            if tx.send((name.clone(), turn, buf)).is_err() { return; }
+            buf = match free.recv() { Ok(b) if b.len() == n => b, Ok(_) => vec![0u8; n], Err(_) => return };
+        }
+    });
+    Some(Live { src, size: (w, h), turn, child, back, held: None })
+}
+
 pub fn decode(path: &PathBuf) -> Option<Pixmap> {
     let bytes = std::fs::read(path).ok()?;
     if bytes.starts_with(&[0x89, b'P', b'N', b'G']) { return Pixmap::decode_png(&bytes).ok(); }
