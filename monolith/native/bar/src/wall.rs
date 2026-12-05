@@ -68,3 +68,133 @@ pub fn render_pixmap(src: &Pixmap, w: u32, h: u32) -> Option<Pixmap> {
     out.draw_pixmap(0, 0, src.as_ref(), &PixmapPaint { quality: FilterQuality::Bicubic, ..Default::default() }, Transform::from_row(k, 0.0, 0.0, k, dx, dy), None);
     Some(out)
 }
+
+// ── one wallpaper giving way to the next (Settings → Wallpaper → Transition) ──
+
+/// the transitions there are (wallpaper.transition; "random" picks one of them each time)
+pub const TRANSITIONS: &[&str] = &["fade", "slide", "wipe", "grow", "shuffle"];
+
+/// the transition wanted and how long it takes, None with it (or animations) off
+pub fn transition(v: &serde_json::Value) -> Option<(&'static str, f32)> {
+    if !crate::draw::animations_on() { return None; }
+    let w = &v["wallpaper"];
+    let ms = w["transitionMs"].as_f64().unwrap_or(700.0).clamp(100.0, 5000.0) as f32;
+    let kind = match w["transition"].as_str().unwrap_or("fade") {
+        "none" => return None,
+        "random" => { let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos() as usize / 1000).unwrap_or(0); TRANSITIONS[n % TRANSITIONS.len()] }
+        k => TRANSITIONS.iter().copied().find(|t| *t == k).unwrap_or("fade"),
+    };
+    Some((kind, ms))
+}
+
+/// `a` towards `b` by `k` 256ths
+#[inline]
+fn mix(dst: &mut [u8], a: &[u8], b: &[u8], k: u32) {
+    let j = 256 - k;
+    for ((d, x), y) in dst.iter_mut().zip(a).zip(b) { *d = ((*x as u32 * j + *y as u32 * k) >> 8) as u8; }
+}
+
+/// rows `y0..` of a frame of the change (`dst`: those rows of it), `t` from 0 to 1
+fn blend_rows(kind: &str, t: f32, old: &[u8], new: &[u8], dst: &mut [u8], w: usize, h: usize, y0: usize) {
+    let stride = w * 4;
+    let ease = |t: f32| if t < 0.5 { 4.0 * t * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(3) / 2.0 };
+    for (r, row) in dst.chunks_exact_mut(stride).enumerate() {
+        let y = y0 + r;
+        let (o, n) = (&old[y * stride..(y + 1) * stride], &new[y * stride..(y + 1) * stride]);
+        match kind {
+            // the new one comes in from the right, pushing the old one out
+            "slide" => {
+                let off = ((ease(t) * w as f32).round() as usize).min(w) * 4;
+                row[..stride - off].copy_from_slice(&o[off..]);
+                row[stride - off..].copy_from_slice(&n[..off]);
+            }
+            // a soft edge crossing from the left, the new one behind it
+            "wipe" => {
+                let f = (w as f32 * 0.22).max(8.0);
+                let e = ease(t) * (w as f32 + f);
+                let (x0, x1) = (((e - f).max(0.0) as usize).min(w), (e.max(0.0).ceil() as usize).min(w));
+                row[..x0 * 4].copy_from_slice(&n[..x0 * 4]);
+                row[x1 * 4..].copy_from_slice(&o[x1 * 4..]);
+                for x in x0..x1 {
+                    let k = (((e - x as f32) / f).clamp(0.0, 1.0) * 256.0) as u32;
+                    mix(&mut row[x * 4..x * 4 + 4], &o[x * 4..x * 4 + 4], &n[x * 4..x * 4 + 4], k);
+                }
+            }
+            // a circle of the new one growing from the middle, soft at its rim
+            "grow" => {
+                let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+                let f = (w.min(h) as f32 * 0.16).max(8.0);
+                let big = ease(t) * ((cx * cx + cy * cy).sqrt() + f);
+                let dy = y as f32 + 0.5 - cy;
+                let half = |rad: f32| if rad > dy.abs() { (rad * rad - dy * dy).sqrt() } else { 0.0 };
+                let (ho, hi) = (half(big), half(big - f));
+                let px = |v: f32| (v.max(0.0) as usize).min(w);
+                let (a, b, c, d) = (px(cx - ho), px(cx - hi), px(cx + hi), px((cx + ho).ceil()));
+                let (b, c) = (b.max(a), c.max(b.max(a)));
+                let d = d.max(c);
+                row[..a * 4].copy_from_slice(&o[..a * 4]);
+                row[b * 4..c * 4].copy_from_slice(&n[b * 4..c * 4]);
+                row[d * 4..].copy_from_slice(&o[d * 4..]);
+                for x in (a..b).chain(c..d) {
+                    let dx = x as f32 + 0.5 - cx;
+                    let k = (((big - (dx * dx + dy * dy).sqrt()) / f).clamp(0.0, 1.0) * 256.0) as u32;
+                    mix(&mut row[x * 4..x * 4 + 4], &o[x * 4..x * 4 + 4], &n[x * 4..x * 4 + 4], k);
+                }
+            }
+            // tiles turning over one by one, in a shuffled order (each fades quickly in its turn)
+            "shuffle" => {
+                let cols = 16usize;
+                let side = w.div_ceil(cols).max(1);
+                let ty = y / side;
+                for (tx, x0) in (0..w).step_by(side).enumerate() {
+                    let x1 = (x0 + side).min(w);
+                    // (the tile's turn: a fixed shuffle of all of them, so each comes once)
+                    let mut z = ((ty * cols + tx) as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                    z ^= z >> 29; z = z.wrapping_mul(0xBF58_476D_1CE4_E5B9); z ^= z >> 32;
+                    let turn = (z % 1000) as f32 / 1000.0 * 0.7;
+                    let k = ((t - turn) / 0.3).clamp(0.0, 1.0);
+                    let k = (k * k * (3.0 - 2.0 * k) * 256.0) as u32;
+                    let (a, b) = (x0 * 4, x1 * 4);
+                    match k { 0 => row[a..b].copy_from_slice(&o[a..b]), 256 => row[a..b].copy_from_slice(&n[a..b]), _ => mix(&mut row[a..b], &o[a..b], &n[a..b], k) }
+                }
+            }
+            // one fading into the other
+            _ => mix(row, o, n, ((t * t * (3.0 - 2.0 * t)).clamp(0.0, 1.0) * 256.0) as u32),
+        }
+    }
+}
+
+/// a frame of the change from `old` to `new` (each `w` x `h`, four bytes a pixel) into `out`, `t`
+/// from 0 to 1. On a few threads: a 4K frame is 33 MB to go through
+pub fn blend(kind: &str, t: f32, old: &[u8], new: &[u8], out: &mut [u8], w: usize, h: usize) {
+    let stride = w * 4;
+    if stride == 0 || old.len() < stride * h || new.len() < stride * h || out.len() < stride * h { return; }
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(1, 6);
+    let rows = h.div_ceil(threads).max(1);
+    std::thread::scope(|sc| {
+        for (i, part) in out[..stride * h].chunks_mut(rows * stride).enumerate() {
+            sc.spawn(move || blend_rows(kind, t, old, new, part, w, h, i * rows));
+        }
+    });
+}
+
+#[cfg(test)]
+mod transition_test {
+    /// every transition starts as the old picture and ends as the new one, and never reads or
+    /// writes outside the frame on the way (odd sizes too)
+    #[test]
+    fn starts_old_ends_new() {
+        for (w, h) in [(64usize, 36usize), (37, 23), (1, 1), (5, 300)] {
+            let old: Vec<u8> = (0..w * h * 4).map(|i| (i % 251) as u8).collect();
+            let new: Vec<u8> = (0..w * h * 4).map(|i| 255 - (i % 239) as u8).collect();
+            for kind in super::TRANSITIONS {
+                let mut out = vec![0u8; w * h * 4];
+                super::blend(kind, 0.0, &old, &new, &mut out, w, h);
+                assert_eq!(out, old, "{kind} {w}x{h} at 0");
+                super::blend(kind, 1.0, &old, &new, &mut out, w, h);
+                assert_eq!(out, new, "{kind} {w}x{h} at 1");
+                for t in [0.1, 0.33, 0.5, 0.77, 0.95] { super::blend(kind, t, &old, &new, &mut out, w, h); }
+            }
+        }
+    }
+}

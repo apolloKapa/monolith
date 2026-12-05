@@ -20,7 +20,10 @@ pub struct Spec { pub enabled: bool, pub cell: f32, pub spacing: f32, pub opacit
     pub scope: String, pub own_screen: bool, pub max_apps: usize,
     /// the icons' look ("normal", "tinted", "clear", "dark") and the tint (None: the accent);
     /// liquid glass of its own (Dock → Glass)
-    pub icon_look: String, pub icon_tint: Option<(u8, u8, u8)>, pub glass: bool }
+    pub icon_look: String, pub icon_tint: Option<(u8, u8, u8)>, pub glass: bool,
+    /// Desktop mode's start button first in the dock (Dock → Start button): None off, Some(grid)
+    /// the app grid instead of the distribution's logo
+    pub start: Option<bool> }
 
 impl Spec {
     pub fn load() -> Spec {
@@ -54,6 +57,7 @@ impl Spec {
                 Some((u8::from_str_radix(&t[0..2], 16).ok()?, u8::from_str_radix(&t[2..4], 16).ok()?, u8::from_str_radix(&t[4..6], 16).ok()?))
             }),
             glass: d["glass"].as_str() == Some("liquid") && !crate::draw::look().liquid,
+            start: match d["start"].as_str() { Some("distro") => Some(false), Some("grid") => Some(true), _ => None },
         }
     }
     /// where a dragged app lands (arranging): its slot, dragged `d` px from slot `f`
@@ -64,7 +68,7 @@ impl Spec {
     pub fn vert(&self) -> bool { self.edge == "left" || self.edge == "right" }
     /// the capsule's size for this many apps (logical): along its edge, then across
     pub fn size(&self, n: usize) -> (u32, u32) {
-        let n = n.max(1) as f32;
+        let n = (n + self.start.is_some() as usize).max(1) as f32;
         ((n * self.cell + (n - 1.0) * self.spacing + 16.0).ceil() as u32, (self.cell + 16.0).ceil() as u32)
     }
 }
@@ -112,6 +116,21 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &
     let y = 8.0 * s;
     let slot = cell + spec.spacing * s;
     let target = ed.drag.map(|(f, d)| spec.drop_index(f, d / s, ed.pinned_n));
+    // (the start button, first: the distribution's logo or the app grid, in the accent; it opens
+    // the launcher. Lit under the pointer like an app)
+    if let Some(grid) = spec.start {
+        if hover == Some(usize::MAX) && !ed.on { let (px, py) = at(x, y); Painter::pill(&mut pm, px, py, cell, cell, (cell / 2.0).min(14.0 * s), hi); }
+        let (cx, cy) = at(x + cell / 2.0, y + cell / 2.0);
+        let px = (spec.cell * 0.5).clamp(14.0, 64.0);
+        if grid { crate::cc::glyph_f(p, &mut pm, "apps", cx / s, cy / s, px, p.colors.accent, s, true); }
+        else {
+            let g = crate::desk::distro_logo().to_string();
+            let gw = p.width_k(&g, px * s, 4);
+            p.text_k(&mut pm, &g, cx - gw / 2.0, cy, px * s, p.colors.accent, 4);
+        }
+        hits.push((x / s, (x + cell) / s, Hit::Start));
+        x += slot;
+    }
     let mut held: Option<(usize, f32, f32)> = None;
     for (i, a) in apps.iter().enumerate() {
         let x_slot = x;

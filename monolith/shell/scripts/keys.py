@@ -53,7 +53,8 @@ MODULES = next((d for d in (os.path.join(HOME, ".local", "share", "monolith", "i
 def mango_keymap():
     """The keymap mango's keys come from: its own copy, made the first time it's needed."""
     if not os.path.exists(MANGO_MAP):
-        for src in (NIRI_KEYS, os.path.join(MODULES or "", "..", "niri-keybinds.kdl")):
+        for src in (NIRI_KEYS, os.path.join(MODULES or "", "..", "niri-keybinds.kdl"),
+                    os.path.join(MODULES or "", "..", "..", "config", "niri", "config", "keybinds.kdl")):
             if os.path.isfile(src):
                 os.makedirs(os.path.dirname(MANGO_MAP), exist_ok=True)
                 shutil.copyfile(src, MANGO_MAP)
@@ -778,7 +779,7 @@ def main():
     cmd = a[0] if a else "list"
     if cmd == "list":
         try:
-            out({"ok": True, "compositor": "hyprland" if HYPR else "niri", "items": items()})
+            out({"ok": True, "compositor": "hyprland" if HYPR else "mango" if MANGO else "niri", "items": items()})
         except OSError as e:
             out({"ok": False, "error": "No keybinds file: " + str(e.filename), "items": []})
     if cmd == "monolith-list":

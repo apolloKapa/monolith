@@ -141,7 +141,24 @@ fn keys() -> Vec<Entry> {
         return out;
     }
     let home = std::env::var("HOME").unwrap_or_default();
-    for f in [format!("{home}/.config/niri/config/keybinds.kdl"), format!("{home}/.config/niri/config.kdl")] {
+    // (mango: its keys are made from its own copy of the niri keymap, the one Settings changes;
+    // before that copy is made, from niri's, or the keymap Monolith installs)
+    let mut files = vec![format!("{home}/.config/niri/config/keybinds.kdl"), format!("{home}/.config/niri/config.kdl")];
+    let mango = crate::mango::here();
+    if mango {
+        let conf = std::env::var("XDG_CONFIG_HOME").ok().filter(|c| !c.is_empty()).unwrap_or_else(|| format!("{home}/.config"));
+        let mine = format!("{conf}/mango/monolith/keymap.kdl");
+        files = if std::path::Path::new(&mine).is_file() { vec![mine] } else {
+            let mut f = vec![format!("{conf}/niri/config/keybinds.kdl")];
+            if let Some(d) = crate::makepal::shell_dir() {
+                for k in ["../install/niri-keybinds.kdl", "../../config/niri/config/keybinds.kdl"] { f.push(d.join(k).to_string_lossy().to_string()); }
+            }
+            f.push(format!("{home}/.local/share/monolith/install/niri-keybinds.kdl"));
+            f
+        };
+    }
+    for f in files {
+        if mango && !out.is_empty() { break; }
         let Ok(text) = std::fs::read_to_string(&f) else { continue };
         for line in text.lines() {
             let l = line.trim();
@@ -222,8 +239,8 @@ fn clipboard() -> Vec<Entry> {
 
 /// the shell's emoji list (core/emoji.js: [emoji, name, group, short names, tags])
 fn emoji() -> Vec<Entry> {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let Ok(js) = std::fs::read_to_string(format!("{home}/.local/share/monolith/shell/core/emoji.js")) else { return Vec::new() };
+    let Some(dir) = crate::makepal::shell_dir() else { return Vec::new() };
+    let Ok(js) = std::fs::read_to_string(dir.join("core/emoji.js")) else { return Vec::new() };
     let Some(start) = js.find("var list = ") else { return Vec::new() };
     let rest = &js[start + 11..];
     let Some(end) = rest.find("];") else { return Vec::new() };

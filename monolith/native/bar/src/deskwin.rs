@@ -45,6 +45,8 @@ pub struct DeskWin {
     max_busy: HashMap<u64, Instant>,
     max_pending: HashMap<u64, (Geo, bool)>,
     max_at: Option<Instant>,
+    /// an X11 app's own maximise button (xbuttons.rs): the window, its size when asked, when to do it
+    x_max: Vec<(u64, Option<[f64; 2]>, Instant)>,
     fs_now: HashSet<u64>,
     fs_end: HashMap<u64, Instant>,
     work_areas: HashMap<String, [f64; 2]>,
@@ -58,6 +60,8 @@ pub struct DeskWin {
     sizes: serde_json::Map<String, Value>,
     /// each screen's logical size, by name
     screens: HashMap<String, [f64; 2]>,
+    /// each screen's working area as the shell works it out (the screen less the bar's room)
+    areas: HashMap<String, [f64; 2]>,
     /// the taskbar's strip (until niri says the working area)
     strip: f64,
     /// the outline of where a dragged window goes: its screen, and the box on it
@@ -105,6 +109,7 @@ impl DeskWin {
     pub fn new() -> DeskWin { DeskWin::default() }
 
     pub fn set_screens(&mut self, s: HashMap<String, [f64; 2]>) { self.screens = s; }
+    pub fn set_areas(&mut self, a: HashMap<String, [f64; 2]>) { self.areas = a; }
 
     /// the settings read again: Desktop mode on or off (switched as it changes), its options
     pub fn settings(&mut self, v: &Value) {
@@ -145,6 +150,7 @@ impl DeskWin {
 
     fn work_area(&self, out: &str) -> Option<[f64; 2]> {
         if let Some(a) = self.work_areas.get(out) { return Some(*a); }
+        if let Some(a) = self.areas.get(out) { return Some(*a); }
         let s = self.screens.get(out)?;
         Some([s[0], s[1] - self.strip])
     }
@@ -195,6 +201,7 @@ impl DeskWin {
             }
             "WindowFocusChanged" => self.focus_changed(body["id"].as_u64()),
             "WindowMinimizeRequested" => { if let Some(id) = body["id"].as_u64() { self.minimize(id); } }
+            "XButton" => self.x_button(body),
             "WindowDragEdge" => {
                 let area = body["working_area"].as_array().map(|a| { let g = |i: usize| a.get(i).and_then(|x| x.as_f64()).unwrap_or(0.0); [g(0), g(1), g(2), g(3)] }).unwrap_or([0.0; 4]);
                 self.drag_edge(body["id"].as_u64().unwrap_or(0), body["output"].as_str().unwrap_or(""), body["zone"].as_str().unwrap_or(""), area, body["ended"].as_bool() == Some(true));
@@ -369,6 +376,32 @@ impl DeskWin {
         self.shown = ids;
     }
 
+    /// An X11 app's own maximise or minimise button (xbuttons.rs: niri's xwayland-satellite passes
+    /// on neither). Its window by its class (the one you're in when its app has several, else
+    /// the one with that title); maximised a moment later, unless something else already did it
+    fn x_button(&mut self, b: &Value) {
+        let word = |k: &str| b[k].as_str().unwrap_or("").to_lowercase();
+        let (inst, class, title) = (word("instance"), word("class"), b["title"].as_str().unwrap_or(""));
+        let mut ids: Vec<u64> = self.wins.iter().filter(|(_, w)| { let a = app(w); !a.is_empty() && (a == inst || a == class) }).map(|(k, _)| *k).collect();
+        if ids.is_empty() && !title.is_empty() { ids = self.wins.iter().filter(|(_, w)| w["title"].as_str() == Some(title)).map(|(k, _)| *k).collect(); }
+        ids.sort_unstable();
+        let titled: Vec<u64> = ids.iter().copied().filter(|k| !title.is_empty() && self.wins[k]["title"].as_str() == Some(title)).collect();
+        let id = match (self.focused.filter(|f| ids.contains(f)), titled.as_slice(), ids.as_slice()) {
+            (_, [one], _) => *one,
+            (Some(f), _, _) => f,
+            (None, [first, ..], _) | (None, [], [first, ..]) => *first,
+            _ => return,
+        };
+        match b["kind"].as_str() {
+            Some("min") => { if self.on && !self.min_ids.contains(&id) { self.minimize(id); } }
+            Some("max") => {
+                if self.x_max.iter().any(|x| x.0 == id) || self.max_busy.get(&id).is_some_and(|t| t.elapsed() < Duration::from_millis(400)) { return; }
+                self.x_max.push((id, self.wins.get(&id).and_then(size_of), Instant::now() + Duration::from_millis(120)));
+            }
+            _ => {}
+        }
+    }
+
     /// Meta+T: maximised (Desktop mode: floating, our way), or back
     pub fn toggle_max(&mut self) {
         let Some(id) = self.focused else { return };
@@ -502,6 +535,23 @@ impl DeskWin {
                 self.float_max(&w, before, keep);
             }
         }
+        // an X11 app's maximise button: done here unless the compositor did (a satellite that
+        // passes it on: the window's size changed, or it's on its way to being floated by us)
+        if self.x_max.iter().any(|x| now >= x.2) {
+            let due: Vec<(u64, Option<[f64; 2]>, Instant)> = self.x_max.iter().filter(|x| now >= x.2).cloned().collect();
+            self.x_max.retain(|x| now < x.2);
+            for (id, was, _) in due {
+                let Some(w) = self.wins.get(&id).cloned() else { continue };
+                let moved = matches!((was, size_of(&w)), (Some(a), Some(z)) if (a[0] - z[0]).abs() > 2.0 || (a[1] - z[1]).abs() > 2.0);
+                if moved || self.max_pending.contains_key(&id) || self.fs_now.contains(&id) || self.is_min(&w) || self.max_busy.get(&id).is_some_and(|t| t.elapsed() < Duration::from_millis(1500)) { continue; }
+                if self.on && (self.floating || floating(&w)) { self.float_max(&w, None, false); }
+                else {
+                    let s = id.to_string();
+                    let cmd = if floating(&w) { format!("niri msg action focus-window --id {s}; niri msg action toggle-window-floating --id {s}; niri msg action maximize-column") } else { format!("niri msg action focus-window --id {s}; niri msg action maximize-column") };
+                    let _ = Command::new("sh").args(["-c", &cmd]).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+                }
+            }
+        }
         if self.dwell_at.is_some_and(|t| now >= t) {
             self.dwell_at = None;
             if let Some(d) = &mut self.drag {
@@ -513,7 +563,7 @@ impl DeskWin {
             }
         }
         if self.size_at.is_some_and(|t| now >= t) { self.size_at = None; self.note_sizes(); }
-        [self.center_at, self.max_at, self.dwell_at, self.size_at].into_iter().flatten().min().map(|t| t.saturating_duration_since(now))
+        [self.center_at, self.max_at, self.dwell_at, self.size_at, self.x_max.iter().map(|x| x.2).min()].into_iter().flatten().min().map(|t| t.saturating_duration_since(now))
     }
 }
 

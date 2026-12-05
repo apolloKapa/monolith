@@ -36,6 +36,7 @@ mod helper;
 mod makepal;
 mod niriconf;
 mod deskwin;
+mod xbuttons;
 mod nightlight;
 mod playlist;
 mod polkit;
@@ -287,6 +288,8 @@ struct Bar {
     /// keeps it itself. (A strip of their own there pushed the bar away from its edge: the
     /// compositor places it after the strip)
     zone_min: i32,
+    /// the room the bar keeps from windows: its edge and how much (None: none)
+    kept: Option<(&'static str, i32)>,
     wall: Wall,
     /// Desktop mode off: the dock (your apps) on a surface of its own
     dock: Option<DockSurf>,
@@ -431,7 +434,18 @@ struct Wall {
     /// what it shows, or is being decoded
     path: Option<std::path::PathBuf>,
     pool: Option<SlotPool>,
+    /// the picture on screen (the one a change starts from)
+    shown: Option<std::path::PathBuf>,
+    /// one wallpaper giving way to the next (Settings → Wallpaper → Transition), while it does
+    fx: Option<WallFx>,
+    turn: u32,
 }
+
+/// a wallpaper change under way: both pictures at the screen's size, which transition, how long,
+/// since when; its own buffers. All of it let go at the end
+struct WallFx { old: Vec<u8>, new: Vec<u8>, w: u32, h: u32, kind: &'static str, ms: f32, start: Instant, pool: SlotPool,
+    /// frames drawn and the time they took (said at the end with MONOLITH_BAR_DEBUG)
+    frames: u32, spent: Duration }
 
 /// a panel over the screen (the hub, the launcher): its surface, a see-through cover under it that
 /// takes a click outside, the compositor's blur, its own buffers. Gone when it closes
@@ -1092,7 +1106,7 @@ struct App {
     mains_at: Instant,
     palette_stamp: Option<std::time::SystemTime>,
     wall_stamp: Option<std::time::SystemTime>,
-    wall_tx: channel::Sender<(String, std::path::PathBuf, u32, u32, Vec<u8>)>,
+    wall_tx: channel::Sender<(String, std::path::PathBuf, u32, u32, Vec<u8>, Option<Vec<u8>>)>,
     /// the desktop's icons (Desktop mode, iconwin.rs)
     icons: iconwin::DeskIcons,
     osd: Option<Osd>,
@@ -1287,6 +1301,8 @@ struct App {
     task_anim_at: Instant,
     /// the taskbar's app under the pointer; the last scroll or key (changes then show at once, no fade)
     task_hover: Option<usize>,
+    /// the pointer on the dock's start button (Dock → Start button)
+    start_hover: bool,
     snap_at: Instant,
     /// typed letters arriving: the window with the keyboard is drawn again each frame (typing_kick)
     typing_on: bool, typing_key: Instant, typing_drawn: Instant, typing_asked: Option<(wl_surface::WlSurface, Instant)>,
@@ -1555,7 +1571,7 @@ fn main() {
     let pool = SlotPool::new(1920 * HEIGHT as usize * 4 * 2, &shm).expect("shm pool");
     let (hub_tx, hub_rx) = channel::channel::<hub::Data>();
     let (note_tx, note_rx) = channel::channel::<notify::Msg>();
-    let (wall_tx, wall_rx) = channel::channel::<(String, std::path::PathBuf, u32, u32, Vec<u8>)>();
+    let (wall_tx, wall_rx) = channel::channel::<(String, std::path::PathBuf, u32, u32, Vec<u8>, Option<Vec<u8>>)>();
     let (auth_tx, auth_rx) = channel::channel::<bool>();
     let (thumb_tx, thumb_rx) = channel::channel::<wallpick::ThumbResult>();
     let (media_tx, media_rx) = channel::channel::<widgets::Media>();
@@ -1733,6 +1749,7 @@ fn main() {
         task_offs: Vec::new(),
         task_anim_at: Instant::now(),
         task_hover: None,
+        start_hover: false,
         snap_at: Instant::now(),
         typing_on: false, typing_key: Instant::now(), typing_drawn: Instant::now(), typing_asked: None,
         task_zoom: Vec::new(),
@@ -1933,7 +1950,8 @@ fn main() {
 
     // the compositor's workspaces and windows: Hyprland's when it's Hyprland, else niri's
     let (tx, rx) = channel::channel::<niri::Event>();
-    if hypr::here() { hypr::listen(tx); } else if mango::here() { mango::listen(tx); } else { niri::listen(tx); }
+    // (niri: an X11 app's own maximise and minimise buttons, heard by the shell: xbuttons.rs)
+    if hypr::here() { hypr::listen(tx); } else if mango::here() { mango::listen(tx); } else { xbuttons::listen(tx.clone()); niri::listen(tx); }
     // (mango keeps its tag slide in its own config: told at start which way and how long, so it
     // goes the way the shell's effect and the workspace keys do)
     if mango::here() { wsfx::apply(); }
@@ -2015,7 +2033,7 @@ fn main() {
     }).expect("editor source");
 
     ev.handle().insert_source(wall_rx, |e, _, app: &mut App| {
-        if let channel::Event::Msg((name, path, w, h, px)) = e { app.show_wall(&name, path, w, h, px); }
+        if let channel::Event::Msg((name, path, w, h, px, old)) = e { app.show_wall(&name, path, w, h, px, old); }
     }).expect("wallpaper source");
 
     // the brightness changed (the keys, through `monolith brightness`)
@@ -3170,6 +3188,7 @@ impl App {
             // (keeping no room, it's placed whatever else keeps some: a mini bar's strip at its edge
             // pushed it down the screen)
             bar.layer.set_exclusive_zone(if hidden || !always { -1 } else { spec.reserve().max(bar.zone_min) });
+            bar.kept = if hidden || !always { None } else { Some((spec.edge(), spec.reserve().max(bar.zone_min))) };
             bar.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             bar.layer.set_size(size_now.0, size_now.1);
             if !hidden { bar.layer.wl_surface().set_input_region(None); }
@@ -3385,7 +3404,7 @@ impl App {
             if !(dk.configured && size_with_picture()) { dk.configured = false; dk.layer.commit(); return; }
         }
         if !dk.configured { return; }
-        let key = format!("{apps:?}|{spec:?}|{ed:?}|{zoom:?}|{k}|{away}|{:?}|{}|{}|{:?}", self.task_hover, self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default(), finish::glass_stamp(), shadow::look_in(&self.painter.colors));
+        let key = format!("{apps:?}|{spec:?}|{ed:?}|{zoom:?}|{k}|{away}|{:?}|{}|{}|{:?}|{}", self.task_hover, self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default(), finish::glass_stamp(), shadow::look_in(&self.painter.colors), self.start_hover);
         if dk.drawn == key && dk.click.0.is_none() { return; }
         let (w, h) = (size.0 as i32 * sc, size.1 as i32 * sc);
         let (cw, ch) = if vert { (cap.1 as i32 * sc, cap.0 as i32 * sc) } else { (cap.0 as i32 * sc, cap.1 as i32 * sc) };
@@ -3395,7 +3414,7 @@ impl App {
         // the capsule drawn by itself, then set where it is on its way (and as faint as it's far)
         let mut face = vec![0u8; (cw * ch * 4) as usize];
         // (the app under the pointer: its tile lit, as the shell's dock)
-        let hover = self.task_hover.and_then(|h| listed.iter().position(|(k, _)| *k == h));
+        let hover = if self.start_hover { Some(usize::MAX) } else { self.task_hover.and_then(|h| listed.iter().position(|(k, _)| *k == h)) };
         self.dock_mo.begin();
         let t = self.started.elapsed().as_secs_f32();
         let hits = dock::paint(&mut self.painter, &mut face, cw as u32, ch as u32, sc as f32, &spec, &apps, hover, ed, &zoom, &mut self.dock_mo, t);
@@ -4120,9 +4139,9 @@ impl App {
         wl.set_exclusive_zone(-1);
         wl.set_keyboard_interactivity(KeyboardInteractivity::None);
         wl.commit();
-        let wall = Wall { layer: wl, size: (0, 0), path: None, pool: None };
+        let wall = Wall { layer: wl, size: (0, 0), path: None, pool: None, shown: None, fx: None, turn: 0 };
         let bar_shadow = self.make_shadow(&layer);
-        self.bars.push(Bar { mini_zones: Vec::new(), zone_min: 0, shadow: bar_shadow, morph: None, size_set: None, click: ClickPulse::default(), blur: BarBlur::new(self.blur.as_ref(), &layer, qh), output, name, layer, width: 600, scale, configured: false, drawn: String::new(), hover_x: None, frame_asked: false, drawn_at: Instant::now(), fade: Default::default(), hits: Vec::new(), hidden, tucked: false, hovered: false, applied: String::new(), slide: draw::Tween::at(1.0), away_set: false, extra: 0, edge: None, edge_hovered: false, left_at: None, minis, wall, dock: None });
+        self.bars.push(Bar { mini_zones: Vec::new(), zone_min: 0, kept: None, shadow: bar_shadow, morph: None, size_set: None, click: ClickPulse::default(), blur: BarBlur::new(self.blur.as_ref(), &layer, qh), output, name, layer, width: 600, scale, configured: false, drawn: String::new(), hover_x: None, frame_asked: false, drawn_at: Instant::now(), fade: Default::default(), hits: Vec::new(), hidden, tucked: false, hovered: false, applied: String::new(), slide: draw::Tween::at(1.0), away_set: false, extra: 0, edge: None, edge_hovered: false, left_at: None, minis, wall, dock: None });
     }
 
     /// a monitor's wallpaper decoded (on a thread) when its picture isn't the one shown
@@ -4134,14 +4153,77 @@ impl App {
         b.wall.path = Some(path.clone());
         let (w, h) = (b.wall.size.0 * b.scale as u32, b.wall.size.1 * b.scale as u32);
         let (tx, name) = (self.wall_tx.clone(), b.name.clone());
-        std::thread::spawn(move || { if let Some(px) = wall::render(&path, w, h) { let _ = tx.send((name, path, w, h, px)); } });
+        // (a change with a transition: the picture it starts from decoded again beside the new
+        // one, as none is kept between changes)
+        let from = b.wall.shown.clone().filter(|o| *o != path && wall::transition(&settings::current()).is_some());
+        std::thread::spawn(move || {
+            let Some(px) = wall::render(&path, w, h) else { return };
+            let old = from.and_then(|o| wall::render(&o, w, h));
+            let _ = tx.send((name, path, w, h, px, old));
+        });
     }
 
-    fn show_wall(&mut self, name: &str, path: std::path::PathBuf, w: u32, h: u32, px: Vec<u8>) {
+    /// the next frame of a wallpaper change (`end`: its last one now), then the pictures let go
+    fn wall_step(&mut self, i: usize, end: bool) {
+        let qh = self.qh.clone();
+        let Some(b) = self.bars.get_mut(i) else { return };
+        let Some(fx) = b.wall.fx.as_mut() else { return };
+        let t = if end { 1.0 } else { (fx.start.elapsed().as_secs_f32() * 1000.0 / fx.ms.max(1.0)).min(1.0) };
+        let (w, h) = (fx.w, fx.h);
+        let s = b.wall.layer.wl_surface().clone();
+        if let Ok((buffer, canvas)) = fx.pool.buffer_exact(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Xrgb8888) {
+            let began = Instant::now();
+            if t >= 1.0 { canvas.copy_from_slice(&fx.new); } else { wall::blend(fx.kind, t, &fx.old, &fx.new, canvas, w as usize, h as usize); }
+            fx.frames += 1; fx.spent += began.elapsed();
+            s.set_buffer_scale(b.scale);
+            s.damage_buffer(0, 0, w as i32, h as i32);
+            if t < 1.0 { s.frame(&qh, WallFrame(s.clone(), b.wall.turn)); }
+            if buffer.attach_to(&s).is_ok() { b.wall.layer.commit(); }
+        } else if t < 1.0 {
+            // (no buffer free yet: the screen hasn't let the last one go. At its next frame)
+            s.frame(&qh, WallFrame(s.clone(), b.wall.turn));
+            b.wall.layer.commit();
+        }
+        if t >= 1.0 {
+            if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("wall change {} {}x{}: {} frames in {:.0} ms, {:.2} ms each", fx.kind, w, h, fx.frames, fx.start.elapsed().as_secs_f32() * 1000.0, fx.spent.as_secs_f32() * 1000.0 / fx.frames.max(1) as f32); }
+            b.wall.fx = None;
+            #[cfg(target_env = "gnu")]
+            unsafe { libc::malloc_trim(0); }
+        }
+    }
+
+    fn wall_frame(&mut self, s: &wl_surface::WlSurface, turn: u32) {
+        if let Some(i) = self.bars.iter().position(|b| b.wall.layer.wl_surface() == s && b.wall.turn == turn) { self.wall_step(i, false); }
+    }
+
+    fn show_wall(&mut self, name: &str, path: std::path::PathBuf, w: u32, h: u32, px: Vec<u8>, old: Option<Vec<u8>>) {
+        // (the change shown over a moment: Settings → Wallpaper → Transition)
+        if let Some(old) = old.filter(|o| o.len() == px.len()) {
+            let Some(i) = self.bars.iter().position(|b| b.name == name) else { return };
+            let b = &mut self.bars[i];
+            if b.wall.path.as_ref() != Some(&path) || w != b.wall.size.0 * b.scale as u32 { return; }
+            if let (Some((kind, ms)), Ok(pool)) = (wall::transition(&settings::current()), SlotPool::new(px.len() * 2, &self.shm)) {
+                if draw::look().liquid { drop(finish::glass_ctx(name, Some(path.clone()), b.wall.size, (0, 0), b.scale as f32)); }
+                b.wall.shown = Some(path);
+                b.wall.turn = b.wall.turn.wrapping_add(1);
+                b.wall.fx = Some(WallFx { old, new: px, w, h, kind, ms, start: Instant::now(), pool, frames: 0, spent: Duration::ZERO });
+                // (a wallpaper nothing shows, under a full screen app, gets no frames: ended by the clock then)
+                let (who, turn) = (name.to_string(), b.wall.turn);
+                let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(ms as u64 + 400)), move |_, _, app: &mut App| {
+                    if let Some(i) = app.bars.iter().position(|b| b.name == who && b.wall.turn == turn) { app.wall_step(i, true); }
+                    TimeoutAction::Drop
+                });
+                self.wall_step(i, false);
+                return;
+            }
+        }
         let Some(b) = self.bars.iter_mut().find(|b| b.name == name) else { return };
+        b.wall.fx = None;
+        b.wall.turn = b.wall.turn.wrapping_add(1);
         // (only the newest wish: a slower decode of an older one doesn't win)
         if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("wall decoded {w}x{h}, surface {:?} scale {}", b.wall.size, b.scale); }
         if b.wall.path.as_ref() != Some(&path) || w != b.wall.size.0 * b.scale as u32 { return; }
+        b.wall.shown = Some(path.clone());
         // (Liquid glass: its copy of this wallpaper made now, before a menu wants it)
         if draw::look().liquid { drop(finish::glass_ctx(name, Some(path.clone()), b.wall.size, (0, 0), b.scale as f32)); }
         let mut pool = match SlotPool::new(px.len(), &self.shm) { Ok(p) => p, Err(_) => return };
@@ -5713,10 +5795,19 @@ impl App {
     fn screens_for_desk(&mut self) {
         let m = self.bars.iter().filter_map(|b| { let (w, h) = self.outputs.info(&b.output)?.logical_size?; Some((b.name.clone(), [w as f64, h as f64])) }).collect();
         self.deskwin.set_screens(m);
+        // (each screen's working area, as far as the shell knows it: the screen less the bar's room;
+        // niri's own word for it, when it has said, comes first)
+        let areas = self.bars.iter().filter_map(|b| {
+            let (w, h) = self.outputs.info(&b.output)?.logical_size?;
+            let (dw, dh) = match b.kept { Some(("left" | "right", r)) => (r, 0), Some((_, r)) => (0, r), None => (0, 0) };
+            Some((b.name.clone(), [(w - dw) as f64, (h - dh) as f64]))
+        }).collect();
+        self.deskwin.set_areas(areas);
     }
 
     /// Desktop mode's windows: their next timer, and the outline shown or gone
     fn desk_due(&mut self) {
+        if niri_here() { self.screens_for_desk(); }
         if self.deskwin.preview_changed { self.deskwin.preview_changed = false; self.show_preview(); }
         let Some(next) = self.deskwin.tick() else { return };
         if let Some(t) = self.desk_timer.take() { self.handle.remove(t); }
@@ -6234,12 +6325,18 @@ impl App {
                         let (cw, ch) = if d.vert { (d.cap.1 as f32, d.cap.0 as f32) } else { (d.cap.0 as f32, d.cap.1 as f32) };
                         let (dw, dh) = (d.size.0 as f32, d.size.1 as f32);
                         let r = (cw.min(ch) / 2.0).min(22.0);
-                        l.push(match self.dock_spec.edge.as_str() {
-                            "top" => ((sw - cw) / 2.0, dh - ch, cw, ch, r),
-                            "left" => (dw - cw, (sh - ch) / 2.0, cw, ch, r),
-                            "right" => (sw - dw, (sh - ch) / 2.0, cw, ch, r),
-                            _ => ((sw - cw) / 2.0, sh - dh, cw, ch, r),
-                        });
+                        // (where the dock is on its way in or out: the hole at its resting place stayed
+                        // behind as it slid away, a dark capsule in the effect until it was all gone)
+                        let k = d.show.now() as f32;
+                        let travel = ((if d.vert { dw } else { dh }) + 8.0) * (1.0 - k);
+                        if k > 0.02 {
+                            l.push(match self.dock_spec.edge.as_str() {
+                                "top" => ((sw - cw) / 2.0, dh - ch - travel, cw, ch, r),
+                                "left" => (dw - cw - travel, (sh - ch) / 2.0, cw, ch, r),
+                                "right" => (sw - dw + travel, (sh - ch) / 2.0, cw, ch, r),
+                                _ => ((sw - cw) / 2.0, sh - dh + travel, cw, ch, r),
+                            });
+                        }
                     }
                 }
             }
@@ -11621,7 +11718,7 @@ impl LayerShellHandler for App {
         if let Some(i) = self.bars.iter().position(|b| &b.wall.layer == layer) {
             let b = &mut self.bars[i];
             if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("wall configure {:?} (was {:?}) scale {}", c.new_size, b.wall.size, b.scale); }
-            if c.new_size != b.wall.size { b.wall.size = c.new_size; b.wall.path = None; }
+            if c.new_size != b.wall.size { b.wall.size = c.new_size; b.wall.path = None; b.wall.shown = None; b.wall.fx = None; b.wall.turn = b.wall.turn.wrapping_add(1); }
             self.load_wall(i);
             self.place_widgets();
             return;
@@ -12007,6 +12104,8 @@ impl PointerHandler for App {
                     PointerEventKind::Leave { .. } => None,
                     _ => { let x = e.position.0; hits.iter().find(|(a, z, h)| x >= *a && x <= *z && matches!(h, desk::Hit::App(_))).and_then(|(_, _, h)| if let desk::Hit::App(k) = h { Some(*k) } else { None }) }
                 };
+                let on_start = !matches!(e.kind, PointerEventKind::Leave { .. }) && self.bars[i].dock.as_ref().is_some_and(|d| d.layer.wl_surface().id() == id)
+                    && hits.iter().any(|(a, z, h)| e.position.0 >= *a && e.position.0 <= *z && *h == desk::Hit::Start);
                 // (the bar's module under the pointer lights up)
                 if self.island.is_some() && self.bars[i].layer.wl_surface().id() == id {
                     let hx = match e.kind { PointerEventKind::Leave { .. } => None, _ => Some(e.position.0 as f32) };
@@ -12037,6 +12136,7 @@ impl PointerHandler for App {
                         }
                     }
                 }
+                if on_start != self.start_hover { self.start_hover = on_start; self.redraw_bars(); }
                 if hv != self.task_hover {
                     self.task_hover = hv;
                     if hv.is_some() { self.zoom_big = settings::get("dock.magnify").as_bool() == Some(true); }
@@ -13149,6 +13249,14 @@ struct ScanFrame(wl_surface::WlSurface, u32);
 impl smithay_client_toolkit::dispatch2::Dispatch2<wl_callback::WlCallback, App> for ScanFrame {
     fn event(&self, app: &mut App, _: &wl_callback::WlCallback, e: wl_callback::Event, _: &Connection, _: &QueueHandle<App>) {
         if let wl_callback::Event::Done { .. } = e { app.scan_frame(&self.0, self.1); }
+    }
+}
+
+/// a frame of a wallpaper change (App::wall_frame): its surface, and which change (Wall::turn)
+struct WallFrame(wl_surface::WlSurface, u32);
+impl smithay_client_toolkit::dispatch2::Dispatch2<wl_callback::WlCallback, App> for WallFrame {
+    fn event(&self, app: &mut App, _: &wl_callback::WlCallback, e: wl_callback::Event, _: &Connection, _: &QueueHandle<App>) {
+        if let wl_callback::Event::Done { .. } = e { app.wall_frame(&self.0, self.1); }
     }
 }
 
