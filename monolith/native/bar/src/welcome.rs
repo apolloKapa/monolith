@@ -776,7 +776,7 @@ fn page(p: &mut Painter, pm: &mut PixmapMut, s: f32, t: &mut Tour, step: usize, 
             }
         }
         4 => {
-            let y = head(p, pm, &c, "Getting around", &format!("The keys worth knowing (yours, from {}'s config), and a few things to try.", if crate::hypr::here() { "Hyprland" } else { "niri" }), ox, oy, pw, s);
+            let y = head(p, pm, &c, "Getting around", &format!("The keys worth knowing (yours, from {}'s config), and a few things to try.", if crate::hypr::here() { "Hyprland" } else if crate::mango::here() { "mango" } else { "niri" }), ox, oy, pw, s);
             // your keys, two across: what it is, a line, and the keys as keycaps
             let (gw, gh) = ((pw - 10.0) / 2.0, 50.0);
             let r = crate::draw::theme_corner(gh, 6.0);

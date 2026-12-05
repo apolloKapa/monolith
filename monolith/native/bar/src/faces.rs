@@ -78,10 +78,13 @@ pub fn opt_on(o: &serde_json::Value, key: &str, d: bool) -> bool { o[key].as_boo
 pub fn opt_num(o: &serde_json::Value, key: &str, d: f64) -> f64 { o[key].as_f64().or_else(|| o[key].as_str().and_then(|x| x.parse().ok())).unwrap_or(d) }
 pub fn opt_str<'a>(o: &'a serde_json::Value, key: &str, d: &'a str) -> &'a str { o[key].as_str().unwrap_or(d) }
 
-/// a card's corner: the widget's Rounding when set, else the look's own `base` (logical px)
+/// a card's corner as it's drawn: the widget's Rounding when set (exactly that), else `base`, the
+/// look's own with Roundness already in it (Theme.corner, draw::themed) (logical px). Square
+/// styles: square
 pub fn plate_r(o: &serde_json::Value, base: f32, lw: f32, lh: f32) -> f32 {
+    if crate::draw::look().square { return 0.0; }
     let r = opt_num(o, "radius", -1.0) as f32;
-    (if r >= 0.0 { r } else { base }).min(lw.min(lh) / 2.0)
+    (if r >= 0.0 { r } else { base }).max(0.0).min(lw.min(lh) / 2.0)
 }
 /// a widget's card as its Background says (the shell's faces/Glass.qml): "blur" the theme's
 /// surface as a light tint over what the compositor frosts behind it (85 % where nothing does),
@@ -92,7 +95,8 @@ pub fn plate(p: &Painter, pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, s:
     let r = plate_r(n.o, base, w / s, h / s) * s;
     let (a, edge_a) = if mode == "normal" { let k = (opt_num(n.o, "bgOpacity", 1.0) as f32).clamp(0.0, 1.0); (k, (k * 4.0).min(1.0)) } else { (if n.frost { 0.38 } else { 0.85 }, 1.0) };
     if a <= 0.001 && edge_a <= 0.001 { return; }
-    card_raw(pm, x, y, w, h, r, rgb(p, "surface_container", (5, 5, 5), a), Some((alpha(outline(p), edge_a), s)), mode == "normal");
+    // (exactly that corner: Roundness is in it already)
+    crate::draw::exact(|| card_raw(pm, x, y, w, h, r, rgb(p, "surface_container", (5, 5, 5), a), Some((alpha(outline(p), edge_a), s)), mode == "normal"));
 }
 
 /// the card's colours as its Background says (its body, its edge), for a card that isn't a box; None: no card
@@ -454,7 +458,7 @@ pub fn fmt_short(s: u64) -> String { let (h, m) = (s / 3600, s % 3600 / 60); if 
 #[allow(clippy::too_many_arguments)]
 pub fn wellbeing(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, d: &Well, n: &Now, icons: &mut dyn FnMut(&str, u32) -> Option<Pixmap>) {
     let (main, accent, sub) = inks(p, n);
-    plate(p, pm, 0.0, 0.0, w, h, s, n, 26.0);
+    plate(p, pm, 0.0, 0.0, w, h, s, n, crate::draw::themed(26.0));
     // (what it shows: so many of the busiest apps, against yesterday, the week's little bars)
     let apps = opt_num(n.o, "apps", 3.0).clamp(0.0, 5.0) as usize;
     let top: Vec<&(String, String, u64)> = d.top.iter().take(apps).collect();
@@ -532,7 +536,7 @@ pub fn wellbeing(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, d:
 
 pub fn user(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) -> Buttons {
     let mut out = Vec::new();
-    plate(p, pm, 0.0, 0.0, w, h, s, n, 24.0);
+    plate(p, pm, 0.0, 0.0, w, h, s, n, crate::draw::themed(24.0));
     let k = (w / 280.0).min(h / 150.0);
     let (iw, ih) = (w / k, h / k);
     let control = rgb(p, "surface_container_highest", (42, 42, 42), 0.85);
@@ -733,7 +737,7 @@ pub(crate) fn stamp(sec: f64) -> String { let t = sec.max(0.0) as u64; format!("
 pub fn controls(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) -> Buttons {
     let mut out = Vec::new();
     let (lw, lh) = (w / s, h / s);
-    plate(p, pm, 0.0, 0.0, w, h, s, n, (26.0f32).min(lh.min(120.0) / 2.0));
+    plate(p, pm, 0.0, 0.0, w, h, s, n, crate::draw::themed((26.0f32).min(lh.min(120.0) / 2.0)));
     let gutter = (lh * 0.12).clamp(8.0, 20.0);
     let button = (lh * 0.4).clamp(24.0, 64.0);
     let time_px = (lh * 0.14).clamp(9.0, 18.0);

@@ -57,3 +57,50 @@ pub fn sync(v: &Value, accent: &str, danger: &str, corner: i64, scripts: &std::p
     let cur = have[keys[2]].as_f64().or_else(|| have[keys[2]].as_str().and_then(|s| s.parse().ok()));
     if cur != Some(corner as f64) { let _ = Command::new("python3").arg(&conf).args(["set", &dir, "recent-windows/highlight", "corner-radius", &corner.to_string()]).status(); }
 }
+
+/// mango's part of the same (the shell's own settings asked of mango, scripts/mango_conf.py shell):
+/// the blur behind Monolith's panels (mango's layer blur: only those of its surfaces that ask for
+/// blur on niri, no window blurred), and Desktop mode's windows (floating, each app at its size,
+/// apps drawing their own title bars). Sent when it says something else than last time, on a thread
+pub fn mango_sync(v: &Value, blur: bool) {
+    use std::sync::Mutex;
+    static LAST: Mutex<String> = Mutex::new(String::new());
+    if !crate::mango::here() { return; }
+    let passes = v["theme"]["blurStrength"].as_f64().unwrap_or(3.0).clamp(1.0, 8.0).round();
+    let on = |b: bool| Value::String((if b { "1" } else { "0" }).into());
+    let mut options = serde_json::Map::new();
+    options.insert("blur".into(), on(blur));
+    options.insert("blur_layer".into(), on(blur));
+    options.insert("blur_params_num_passes".into(), if blur { Value::String(format!("{passes}")) } else { Value::Null });
+    options.insert("blur_params_radius".into(), if blur { Value::String(format!("{}", passes + 2.0)) } else { Value::Null });
+    let mut lines: Vec<String> = Vec::new();
+    if blur {
+        // (windows never: blur is for Monolith's panels, as on niri)
+        lines.push("window_rule=no_blur:1,app_id:.*".into());
+        // (its surfaces that aren't panels (the wallpaper, edges, shadows, the switch effect,
+        // screenshots) not blurred behind either: one rule, as mango's rules only add)
+        lines.push("layer_rule=no_blur:1,layer_name:^(?!monolith-(native-(bar|dock|taskbar|mini|menu|hub|settings|launcher|appimages|notifications|notifications-list|osd|sidebar|window-menu|system|sound|wallpapers|morph|polkit|rename|welcome|widgets)|quick|alttab)$).*$".into());
+    }
+    let desk = crate::prefs::desk_on(v);
+    if desk && v["desktop"]["floating"].as_bool() != Some(false) {
+        lines.push("window_rule=is_floating:1,app_id:.*".into());
+        for (id, s) in v["desktop"]["sizes"].as_object().into_iter().flatten() {
+            let (Some(w), Some(h)) = (s.get(0).and_then(|x| x.as_f64()), s.get(1).and_then(|x| x.as_f64())) else { continue };
+            if id.is_empty() || id.contains(',') || id.contains('\n') || w < 50.0 || h < 50.0 { continue; }
+            lines.push(format!("window_rule=width:{},height:{},app_id:^{}$", w.round(), h.round(), regex_escape(id)));
+        }
+    }
+    // (title bars: the apps' own, as mango draws none)
+    if desk && v["desktop"]["titlebars"].as_bool() != Some(false) { lines.push("window_rule=allow_csd:1,app_id:.*".into()); }
+    let want = serde_json::json!({ "options": options, "lines": lines }).to_string();
+    {
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if *last == want { return; }
+        *last = want.clone();
+    }
+    if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("mango shell rules: {want}"); }
+    std::thread::spawn(move || {
+        let Some(d) = crate::makepal::shell_dir() else { return };
+        let _ = Command::new("python3").arg(d.join("scripts/mango_conf.py")).arg("shell").arg(&want).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    });
+}

@@ -24,6 +24,8 @@ import json
 import os
 import re
 import shlex
+import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -37,6 +39,63 @@ NIRI_MAIN = os.path.join(CONF, "niri", "config.kdl")
 OVERRIDES = os.path.join(CONF, "monolith", "keys-hyprland.json")
 MONOLITH = os.path.join(HOME, ".local", "bin", "monolith")
 HYPR = bool(os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")) or "--hyprland" in sys.argv
+# mango: its keys are made from a niri keymap (install/modules/mango_keys.py). Shortcuts changed in
+# Settings go into mango's own copy of it (~/.config/mango/monolith/keymap.kdl: made from niri's, or
+# Monolith's, the first time), and mango's keybinds.conf is made again from that
+MANGO = bool(os.environ.get("MANGO_INSTANCE_SIGNATURE")) and not HYPR
+MANGO_DIR = os.path.join(CONF, "mango")
+MANGO_MAP = os.path.join(MANGO_DIR, "monolith", "keymap.kdl")
+MODULES = next((d for d in (os.path.join(HOME, ".local", "share", "monolith", "install", "modules"),
+                            os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "install", "modules")))
+                if os.path.isfile(os.path.join(d, "mango_keys.py"))), None)
+
+
+def mango_keymap():
+    """The keymap mango's keys come from: its own copy, made the first time it's needed."""
+    if not os.path.exists(MANGO_MAP):
+        for src in (NIRI_KEYS, os.path.join(MODULES or "", "..", "niri-keybinds.kdl")):
+            if os.path.isfile(src):
+                os.makedirs(os.path.dirname(MANGO_MAP), exist_ok=True)
+                shutil.copyfile(src, MANGO_MAP)
+                break
+    return MANGO_MAP
+
+
+def mango_keys():
+    """mango's keybinds.conf made again from the keymap, and mango's config read again. False when
+    that couldn't be done."""
+    if not MODULES:
+        return False
+    d = os.path.join(MANGO_DIR, "monolith")
+    mine = [os.path.join(r, f) for r, _, fs in os.walk(MANGO_DIR) for f in fs
+            if f.endswith(".conf") and not os.path.realpath(r).startswith(os.path.realpath(d)) and r.count(os.sep) - MANGO_DIR.count(os.sep) <= 1]
+    try:
+        made = subprocess.run(["python3", os.path.join(MODULES, "mango_keys.py"), MANGO_MAP, MONOLITH, os.path.join(d, "my-keys.conf")] + sorted(mine),
+                              capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if made.returncode != 0 or not made.stdout.strip():
+        return False
+    head = ("# Monolith's keys, the same layout as on niri. Rewritten on every update: keys of your own go\n"
+            "# in my-keys.conf (a key you set there wins, and Monolith leaves it out of this file).\n\n")
+    path = os.path.join(d, "keybinds.conf")
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        f.write(head + made.stdout)
+    os.replace(path + ".tmp", path)
+    try:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(3)
+        s.connect(os.environ["MANGO_INSTANCE_SIGNATURE"])
+        s.sendall(b"dispatch reload_config\n")
+        s.recv(4096)
+        s.close()
+    except (OSError, KeyError):
+        pass
+    return True
+
+
+if MANGO:
+    NIRI_KEYS = mango_keymap()
 
 MODS = ["Super", "Ctrl", "Alt", "Shift"]
 MODIN = {"MOD": "Super", "SUPER": "Super", "WIN": "Super", "LOGO": "Super", "META": "Super", "MOD4": "Super",
@@ -296,6 +355,11 @@ def niri_edit(fn):
     if isinstance(res, str):
         out({"ok": False, "error": res})
     open(NIRI_KEYS, "w", encoding="utf-8").write("\n".join(res))
+    if MANGO:
+        if not mango_keys():
+            open(NIRI_KEYS, "w", encoding="utf-8").write(old)
+            out({"ok": False, "error": "mango's keys couldn't be made from that, so nothing changed"})
+        out({"ok": True})
     if not niri_valid():
         open(NIRI_KEYS, "w", encoding="utf-8").write(old)
         out({"ok": False, "error": "niri didn't accept that, so nothing changed"})

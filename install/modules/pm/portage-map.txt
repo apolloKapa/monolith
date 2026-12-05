@@ -92,6 +92,10 @@ nano                      app-editors/nano
 niri                      gui-wm/niri                         # (guru)
 xwayland-satellite        gui-apps/xwayland-satellite         # (guru)
 xdg-desktop-portal-gnome  sys-apps/xdg-desktop-portal-gnome
+# (mango as the desktop: mango, the effects library it's drawn with, its screen-sharing portal)
+mangowm                   gui-wm/mangowm                      # (guru)
+scenefx                   gui-libs/scenefx                    # (guru)
+xdg-desktop-portal-wlr    gui-libs/xdg-desktop-portal-wlr
 swaylock                  gui-apps/swaylock
 thunar                    xfce-base/thunar
 tumbler                   xfce-base/tumbler                  # Thunar's image/video previews

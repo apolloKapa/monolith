@@ -113,7 +113,7 @@ $(tail -n 15 "$log")"
             *) set -- "$t" -e ;;
         esac
         # (started by the compositor, so it's a window there whatever started this)
-        if on_hyprland; then setsid -f "$@" sh -c 'printf "%s\n\n" "$1"; exec "${SHELL:-/bin/sh}" -i' _ "$msg" >/dev/null 2>&1 < /dev/null
+        if on_hyprland || on_mango; then setsid -f "$@" sh -c 'printf "%s\n\n" "$1"; exec "${SHELL:-/bin/sh}" -i' _ "$msg" >/dev/null 2>&1 < /dev/null
         else niri msg action spawn -- "$@" sh -c 'printf "%s\n\n" "$1"; exec "${SHELL:-/bin/sh}" -i' _ "$msg" 2>/dev/null; fi
         return
     done
@@ -159,7 +159,7 @@ native_run() {
     done
 }
 compositor_alive() {
-    if on_hyprland; then hyprctl version >/dev/null 2>&1; else niri msg version >/dev/null 2>&1; fi
+    if on_hyprland; then hyprctl version >/dev/null 2>&1; elif on_mango; then mmsg get version >/dev/null 2>&1; else niri msg version >/dev/null 2>&1; fi
 }
 # a menu by its keybind name, in the native shell: what it has, and a word about the rest
 native_msg() {
@@ -191,6 +191,46 @@ native_msg() {
 running() { [ -n "$(shell_pids)" ]; }
 # started by the compositor (so it gets the session's environment): niri, or Hyprland
 on_hyprland() { [ -n "$HYPRLAND_INSTANCE_SIGNATURE" ]; }
+# mango (mangowm): its IPC socket's path, set for everything it starts
+on_mango() { [ -n "$MANGO_INSTANCE_SIGNATURE" ]; }
+# A session D-Bus for mango where the login has none. mango's own login entry starts it bare
+# (Exec=mango; niri's and Hyprland's go through dbus-run-session), so without systemd's user bus
+# there was none at all: no notifications, no tray, no media keys, no portals (file pickers,
+# screen sharing), and GTK apps didn't take a new cursor or theme (gsettings goes over it). One is
+# started at the usual place, $XDG_RUNTIME_DIR/bus (where apps look when nothing tells them), told
+# to mango so everything it starts from now on has it, and ended with mango. A bus that's there
+# already (systemd's, or a login through dbus-run-session) is left as it is.
+session_bus() {
+    on_mango || return 0
+    local rt="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" bus d
+    bus="$rt/bus"
+    if [ -z "$DBUS_SESSION_BUS_ADDRESS" ]; then
+        command -v dbus-daemon >/dev/null 2>&1 || return 0
+        # (a socket left by a bus that's gone: taken away, or the new one can't listen there)
+        if [ -S "$bus" ] && ! DBUS_SESSION_BUS_ADDRESS="unix:path=$bus" timeout 3 dbus-send --session --dest=org.freedesktop.DBus --type=method_call --print-reply \
+                /org/freedesktop/DBus org.freedesktop.DBus.GetId >/dev/null 2>&1; then rm -f "$bus"; fi
+        if [ ! -S "$bus" ]; then
+            setsid -f sh -c 'dbus-daemon --session --nofork --nopidfile --address="unix:path=$1" & d=$!
+                # (until mango goes: its socket closes this watch; then the bus, and what it started, end)
+                while [ -S "$2" ]; do mmsg watch keyboardlayout >/dev/null 2>&1 || sleep 5; [ -S "$2" ] && sleep 2; done
+                kill "$d" 2>/dev/null' _ "$bus" "$MANGO_INSTANCE_SIGNATURE" >/dev/null 2>&1 < /dev/null
+            for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -S "$bus" ] && break; sleep 0.1; done
+        fi
+        [ -S "$bus" ] || return 0
+        export DBUS_SESSION_BUS_ADDRESS="unix:path=$bus"
+        # (mango's own environment: what its keybinds start has the bus too)
+        mmsg dispatch "setoption,env,DBUS_SESSION_BUS_ADDRESS,unix:path=$bus" >/dev/null 2>&1
+    fi
+    # (what the bus starts by itself, the portals above all, needs to know the session it's in)
+    if command -v dbus-update-activation-environment >/dev/null 2>&1; then
+        set --
+        for d in WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE MANGO_INSTANCE_SIGNATURE XCURSOR_THEME XCURSOR_SIZE; do
+            eval "[ -n \"\${$d}\" ]" && set -- "$@" "$d"
+        done
+        [ $# -gt 0 ] && dbus-update-activation-environment "$@" >/dev/null 2>&1
+    fi
+    return 0
+}
 start() {
     running && return
     if ! native_on; then
@@ -199,7 +239,7 @@ start() {
         return 1
     fi
     self=$(readlink -f "$0")
-    if on_hyprland; then setsid -f sh "$self" native-run >/dev/null 2>&1 < /dev/null
+    if on_hyprland || on_mango; then setsid -f sh "$self" native-run >/dev/null 2>&1 < /dev/null
     else niri msg action spawn -- sh "$self" native-run; fi
 }
 # any copy of the shell (an installed one, a checkout)
@@ -256,6 +296,20 @@ reclaim_notifications() {
             up=$(ps -o etimes= -p "$p" | tr -d ' ')
             [ -n "$up" ] && [ $((now - up)) -ge "$since" ] && kill "$p" 2>/dev/null
         done
+    done
+}
+
+# another shell's bar next to Monolith's: whatever started it this login (a line in the compositor's
+# config the installer didn't recognise, a service, an autostart entry, a script of yours), it's
+# stopped in this session, a few times over the first half minute (some start late). Recognised
+# however it was started (shell/scripts/other_shells.py); other sessions' are left alone, and
+# Serpantinum, which keeps running in its own sessions
+reclaim_shell() {
+    local d out
+    for d in 3 7 20; do
+        sleep "$d"
+        out=$(python3 "$here/shell/scripts/other_shells.py" stop --session --except Serpantinum 2>/dev/null)
+        [ -n "$out" ] && echo "$(date '+%F %T') stopped another shell running in this session: $out" >> "${XDG_STATE_HOME:-$HOME/.local/state}/monolith/shell.log"
     done
 }
 
@@ -372,11 +426,18 @@ start_sound() {
 case "$1" in
     start)
         t0=$(date +%s)
+        session_bus
         [ "$2" = "--login" ] && start_sound
         start
         keep_clipboard
         [ "$2" = "--login" ] && (reclaim_notifications "$t0") >/dev/null 2>&1 &
+        [ "$2" = "--login" ] && (reclaim_shell) >/dev/null 2>&1 &
         [ "$2" = "--login" ] && (sleep 2; python3 "$here/shell/scripts/startup.py" run) &
+        # (mango: an option a newer mango took out is turned off in your config, or its error bar
+        # sits across the top of the screen at every login; said once as a notification)
+        if [ "$2" = "--login" ] && on_mango; then
+            (said=$("$0" mango tidy 2>/dev/null); [ -n "$said" ] && { sleep 4; notify-send -a Monolith "mango's config" "$said" 2>/dev/null; }) >/dev/null 2>&1 &
+        fi
         ;;
     stop) stop ;;
     # the sound looked at as at login (and put right if it's broken), saying what it found
@@ -393,6 +454,7 @@ case "$1" in
             sleep 0.15
         done
         for p in $(shell_pids); do kill -9 "$p" 2>/dev/null; done
+        session_bus
         start
         (reclaim_notifications "$t0") >/dev/null 2>&1 &
         ;;
@@ -449,10 +511,11 @@ case "$1" in
             exec "$(native_bin)" msg capture photo "$([ $full = 1 ] && echo screen || echo region)" "$([ $edit = 1 ] && echo edit)"
         fi
         # --full alone (or the shell not running): the compositor's own, saved and copied
-        if ! on_hyprland; then [ $full = 1 ] && exec niri msg action screenshot-screen; exec niri msg action screenshot; fi
+        if ! on_hyprland && ! on_mango; then [ $full = 1 ] && exec niri msg action screenshot-screen; exec niri msg action screenshot; fi
         mkdir -p "$shots"; f="$shots/Screenshot from $(date '+%Y-%m-%d %H-%M-%S').png"
         if [ $full = 1 ]; then
-            mon=$(hyprctl monitors -j | python3 -c 'import json,sys; print(next(m["name"] for m in json.load(sys.stdin) if m.get("focused")))')
+            if on_mango; then mon=$(mmsg get all-monitors | python3 -c 'import json,sys; print(next(m["name"] for m in json.load(sys.stdin)["monitors"] if m.get("active")))')
+            else mon=$(hyprctl monitors -j | python3 -c 'import json,sys; print(next(m["name"] for m in json.load(sys.stdin) if m.get("focused")))'); fi
             grim -o "$mon" "$f" || exit 1
         else area=$(slurp) || exit 0; grim -g "$area" "$f" || exit 1; fi
         wl-copy < "$f" && notify-send -a Monolith -i "$f" "Screenshot saved" "$(basename "$f")"
@@ -557,6 +620,27 @@ case "$1" in
             *) echo "monolith hyprland on   use Monolith as the shell on Hyprland (backs up ~/.config/hypr)"
                echo "monolith hyprland off  put Hyprland's config back as it was"
                if hypr_switched; then echo "(now: on)"; else echo "(now: off)"; fi ;;
+        esac
+        ;;
+    # Monolith as the shell on mango (mangowm) too (or not): changes ~/.config/mango, with a backup
+    mango)
+        # (the module is bash's: run by it, whatever /bin/sh is here)
+        if [ -z "$MONOLITH_BASH" ] && command -v bash >/dev/null 2>&1; then MONOLITH_BASH=1; export MONOLITH_BASH; exec bash "$0" "$@"; fi
+        mod=""
+        for i in "$HOME/.local/share/monolith/install/modules/mango.sh" "$here/../install/modules/mango.sh"; do
+            [ -f "$i" ] && { mod="$i"; break; }
+        done
+        [ -n "$mod" ] || { echo "Monolith's installer files aren't here; run: monolith install" >&2; exit 1; }
+        C_GREEN=$'\e[32m'; C_YELLOW=$'\e[33m'; C_RED=$'\e[31m'; C_CYAN=$'\e[36m'; RESET=$'\e[0m'
+        . "$mod"
+        case "$2" in
+            on) mango_switch ;;
+            off) mango_undo ;;
+            # (at each login there: options a newer mango dropped, turned off in your config)
+            tidy) mango_tidy ;;
+            *) echo "monolith mango on   use Monolith as the shell on mango (backs up ~/.config/mango)"
+               echo "monolith mango off  put mango's config back as it was"
+               if mango_switched; then echo "(now: on)"; else echo "(now: off)"; fi ;;
         esac
         ;;
     # fastfetch that fits the terminal: the preset as it is, with a small logo, or without one,

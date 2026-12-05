@@ -99,6 +99,14 @@ pub fn apply() {
         let _ = std::process::Command::new("python3").arg(dir.join("scripts/hypr_anims.py")).args(["apply", &c]).spawn();
         return;
     }
+    // (mango slides its tags itself: how long, and which way (sideways for "Slide sideways", else
+    // up and down, as niri's workspaces go); the effects are light over that slide)
+    if crate::mango::here() {
+        let ms = match speed.as_str() { "relaxed" => 450, "fast" => 230, "fastest" => 160, _ => 320 };
+        let sideways = if style == "slide" { "1" } else { "0" };
+        std::thread::spawn(move || { crate::prefs::mango_set(&[("animation_duration_tag", ms.to_string()), ("tag_animation_direction", sideways.to_string())]); });
+        return;
+    }
     let stiff = match speed.as_str() { "relaxed" => 450, "fast" => 1500, "fastest" => 2500, _ => 900 };
     let ratio = if feel == "bouncy" { 0.6 } else { 1.0 };
     let instant = ["off", "fade", "slide"].contains(&style.as_str()) || kind_of(&style, false).is_some_and(|k| k.reveal());

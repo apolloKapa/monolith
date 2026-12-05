@@ -701,6 +701,49 @@ impl Painter {
         }
         Painter::pill_plain(pm, x, y, w, h, r, col);
     }
+    /// the edge of a rounded box, `width` thick inside it, with the very corners pill_plain gives
+    /// the box (Roundness, the style, continuous corners): an outline stroked as a plain rounded
+    /// rectangle ran apart from the fill inside it at the corners, a dark gap between the two
+    #[allow(clippy::too_many_arguments)]
+    pub fn ring_plain(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, width: f32, col: Color) {
+        if !(w > 0.0 && h > 0.0 && width > 0.0) || col.alpha() <= 0.0 { return; }
+        let lk = look();
+        let r = corner(r.max(0.0).min(w / 2.0).min(h / 2.0), w, h, &lk);
+        let (cw, ch) = (pm.width() as i32, pm.height() as i32);
+        let cp = col.premultiply().to_color_u8();
+        let src = [cp.red(), cp.green(), cp.blue(), cp.alpha()];
+        let sa = cp.alpha() as u32;
+        let (hx, hy) = (w / 2.0, h / 2.0);
+        let (mx, my) = (x + hx, y + hy);
+        let cut = lk.chamfer && r > 1.5;
+        let r = if cut { (w.min(h) * 0.24).clamp(4.0, 18.0).min(r * 1.4) } else { r };
+        let corner_sn = smooth_corner(r, hx.min(hy), lk.smooth);
+        let hw = width / 2.0;
+        let (y0, y1) = ((y.floor() as i32).max(0), ((y + h).ceil() as i32).min(ch));
+        let (x0, x1) = ((x.floor() as i32).max(0), ((x + w).ceil() as i32).min(cw));
+        if x0 >= x1 || y0 >= y1 { return; }
+        let data = pm.data_mut();
+        // (only near the edge: rows in the middle need just their two ends looked at)
+        let reach = (r + width + 2.0).ceil() as i32;
+        for py in y0..y1 {
+            let yc = py as f32 + 0.5;
+            let row = &mut data[(py * cw * 4) as usize..((py + 1) * cw * 4) as usize];
+            let near_top_bottom = py < y0 + reach || py >= y1 - reach;
+            let mut px = x0;
+            while px < x1 {
+                if !near_top_bottom && px >= x0 + reach && px < x1 - reach { px = x1 - reach; continue; }
+                // (in the band between the edge and `width` inside it)
+                let d = box_sdf(px as f32 + 0.5, yc, mx, my, hx, hy, r, cut, corner_sn);
+                let cov = ((0.5 - ((d + hw).abs() - hw)).clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+                if cov > 0 {
+                    let a = sa * cov / 255;
+                    let dp = &mut row[(px * 4) as usize..(px * 4 + 4) as usize];
+                    for k in 0..4 { dp[k] = ((src[k] as u32 * cov / 255) + (dp[k] as u32 * (255 - a) + 127) / 255) as u8; }
+                }
+                px += 1;
+            }
+        }
+    }
     /// a rounded box, plain (no bubble, no glass)
     pub fn pill_plain(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color) {
         if !(w > 0.0 && h > 0.0) || col.alpha() <= 0.0 { return; }
@@ -867,7 +910,23 @@ pub fn theme_corner(h: f32, extra: f32) -> f32 { if look().square { 0.0 } else {
 /// once they're round enough to cut into what sits near them (text and controls stay clear of the curve)
 pub fn inset(r: f32, base: f32) -> f32 { base.max((r * 0.3 + base * 0.4).round()) }
 
-thread_local! { static CAP: std::cell::Cell<f32> = const { std::cell::Cell::new(f32::MAX) }; }
+thread_local! { static CAP: std::cell::Cell<f32> = const { std::cell::Cell::new(f32::MAX) }; static EXACT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+/// what's drawn in `f` has its corners exactly as given: a widget's card, whose corner was already
+/// worked out with Roundness (Theme.corner, or the widget's own Rounding). Drawn the usual way,
+/// Roundness went on a second time: at Roundness 30 the cards were pills, and the Disk and
+/// Battery fills (cut with the corner as given) poked out past the card's rounder corners
+pub fn exact<R>(f: impl FnOnce() -> R) -> R {
+    let was = EXACT.with(|c| c.replace(true));
+    let out = f();
+    EXACT.with(|c| c.set(was));
+    out
+}
+/// a fixed base corner (26: a card's) with Roundness and the style applied once, as it's drawn on
+/// a big box: for what's then drawn exactly
+pub fn themed(r: f32) -> f32 {
+    let l = look();
+    if l.square { 0.0 } else if r < 6.0 { r } else { (r + l.round).max(2.0) }
+}
 /// what's drawn in `f` keeps its corners to at most `cap` pixels: a big box the shell rounded as a
 /// smaller one (Theme.corner(56) on a tall panel), so turned-up Roundness doesn't make it a blob
 pub fn capped<R>(cap: f32, f: impl FnOnce() -> R) -> R {
@@ -882,6 +941,7 @@ fn corner(r: f32, w: f32, h: f32, l: &Look) -> f32 {
     if l.square { return 0.0; }
     let cap = CAP.with(|c| c.get());
     let half = (w.min(h) / 2.0).min(cap);
+    if EXACT.with(|c| c.get()) { return r.min(half); }
     // (small fixed corners, a mark's, a handle's, stay as they are: the shell's Theme.rnd; the
     // rest are Roundness and a little, the shell's Theme.corner)
     if r < 6.0 || r >= half - 0.75 { return r.min(half); }
@@ -1358,7 +1418,11 @@ fn blob_make(xr: f32, yr: f32, w: f32, h: f32, radii: [f32; 4], seed: f32, t: f3
 /// move): a change isn't faded in, it would trail behind
 pub fn no_fade() -> bool { blobs_on() || crate::finish::glass_moving() }
 /// seconds since the shell started: the bubbles' clock (the same in every menu)
-pub fn clock_s() -> f32 { static T: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new(); T.get_or_init(std::time::Instant::now).elapsed().as_secs_f32() }
+pub fn clock_s() -> f32 { clock_start().elapsed().as_secs_f32() }
+fn clock_start() -> std::time::Instant { static T: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new(); *T.get_or_init(std::time::Instant::now) }
+/// the same clock in whole milliseconds (clock_s's steps grow as the shell runs: a 64th of a second
+/// after a day and a half)
+pub fn clock_ms() -> u64 { clock_start().elapsed().as_millis() as u64 }
 
 pub fn smooth_corner(r: f32, half: f32, sm: f32) -> (f32, f32) {
     if sm <= 0.01 || r < 4.0 { return (r, 2.0); }

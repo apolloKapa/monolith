@@ -36,6 +36,13 @@ fn keys_for(mask: u64, key: &str) -> Vec<String> {
 
 fn hyprctl(args: &[&str]) { let _ = std::process::Command::new("hyprctl").args(args).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status(); }
 
+/// the bindings written down as switched off by a menu (hypr.mouseHeld); whether those were Lua
+fn left() -> (Vec<Bind>, bool) {
+    let left = crate::settings::get("hypr.mouseHeld");
+    let l: Vec<Bind> = left.as_array().into_iter().flatten().filter_map(|b| Some(Bind { mods: b["mods"].as_u64()?, key: b["key"].as_str()?.into(), what: b["what"].as_str()?.into() })).collect();
+    (l, left[0]["lua"].as_bool() != Some(false))
+}
+
 /// the mouse bindings that move or resize windows (left / right button); whether the config is Lua
 fn read() -> (Vec<Bind>, bool) {
     let out = std::process::Command::new("hyprctl").args(["binds", "-j"]).output().map(|o| o.stdout).unwrap_or_default();
@@ -60,19 +67,24 @@ impl HyprMouse {
     pub fn tick(&mut self, wanted: bool) {
         let started = *self.started.get_or_insert_with(Instant::now);
         // (what a shell that stopped mid-menu left switched off: back, a moment after start)
-        if !self.restored_left && started.elapsed() > Duration::from_millis(2500) {
+        // (not while a menu is open: a shell restarted from Settings opens it again at once, and
+        // looking only then left them off for good; it waits for the first moment none is open)
+        if !self.restored_left && !wanted && started.elapsed() > Duration::from_millis(2500) {
             self.restored_left = true;
-            let left = crate::settings::get("hypr.mouseHeld");
-            let l: Vec<Bind> = left.as_array().into_iter().flatten().filter_map(|b| Some(Bind { mods: b["mods"].as_u64()?, key: b["key"].as_str()?.into(), what: b["what"].as_str()?.into() })).collect();
-            if !l.is_empty() && self.held.is_empty() && !wanted {
-                self.lua = left[0]["lua"].as_bool() != Some(false);
-                self.held = l;
-                self.restore();
+            if self.held.is_empty() {
+                let (l, lua) = left();
+                if !l.is_empty() { self.lua = lua; self.held = l; self.restore(); }
             }
         }
         if wanted && self.held.is_empty() {
             let (l, lua) = read();
-            if l.is_empty() { return; }
+            if l.is_empty() {
+                // (none there to switch off, but the ones a menu switched off before are written
+                // down: still off from then. Taken as this menu's, so closing it puts them back)
+                let (l, lua) = left();
+                if !l.is_empty() { self.lua = lua; self.held = l; }
+                return;
+            }
             self.lua = lua;
             crate::settings::write("hypr.mouseHeld", Value::Array(l.iter().map(|b| json!({ "mods": b.mods, "key": b.key, "what": b.what, "lua": lua })).collect()));
             for b in &l {

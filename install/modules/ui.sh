@@ -154,12 +154,14 @@ fit() {
 }
 # a text in lines at most `w` wide (plain text), in the array WRAP
 wrap() {
-    local text=$1 w=$2 line="" word
+    local text=$1 w=$2 line="" word n=0 v
     WRAP=()
+    # (lengths without colour codes: a bold word is no wider on screen)
     for word in $text; do
-        if [ -z "$line" ]; then line=$word
-        elif (( ${#line} + 1 + ${#word} <= w )); then line+=" $word"
-        else WRAP+=("$line"); line=$word; fi
+        v=${word//$'\e'\[*([0-9;])m/}
+        if [ -z "$line" ]; then line=$word; n=${#v}
+        elif (( n + 1 + ${#v} <= w )); then line+=" $word"; n=$(( n + 1 + ${#v} ))
+        else WRAP+=("$line"); line=$word; n=${#v}; fi
     done
     [ -n "$line" ] && WRAP+=("$line")
 }
@@ -582,9 +584,16 @@ run_installer_ui() {
         menu_add gap
 
         menu_add head "Setup"
-        menu_add item "Desktop" "$([ "$DESKTOP" = hyprland ] && v_word Hyprland || v_word niri)" \
-            "$([ "$DESKTOP" = hyprland ] && echo "Monolith runs as Hyprland's shell (your Hyprland config is backed up first). Enter switches to niri." || echo "Monolith on niri: a scrolling desktop with Monolith's own keybinds and layout. Enter switches to Hyprland.")" desktop
-        if [ "$DESKTOP" = hyprland ]; then
+        local dname ddesc
+        case "$DESKTOP" in
+            hyprland) dname=Hyprland; ddesc="Monolith runs as Hyprland's shell (your Hyprland config is backed up first). Enter switches to mango." ;;
+            mango) dname=mango; ddesc="Monolith runs as mango's shell, with Monolith's keys (your mango config is backed up first). Enter switches to niri." ;;
+            *) dname=niri; ddesc="Monolith on niri: a scrolling desktop with Monolith's own keybinds and layout. Enter switches to Hyprland." ;;
+        esac
+        menu_add item "Desktop" "$(v_word "$dname")" "$ddesc" desktop
+        if [ "$DESKTOP" = mango ]; then
+            :
+        elif [ "$DESKTOP" = hyprland ]; then
             menu_add item "Keybinds" "$([ "$HYPR_KEYS" = monolith ] && v_word "Monolith's" || v_word "Keep mine")" \
                 "$([ "$HYPR_KEYS" = monolith ] && echo "Monolith's keys, the same as on niri (your other Hyprland keys are turned off)." || echo "Your own Hyprland keybinds stay as they are.")" hyprkeys
         else
@@ -611,9 +620,9 @@ run_installer_ui() {
 
         menu_add gap
         menu_add head "Rebuilds (take a while)"
-        menu_add item "HDMI scaling for TVs" "$(v_on "$OPT_HDMI")" \
+        [ "$DESKTOP" = mango ] || menu_add item "HDMI scaling for TVs" "$(v_on "$OPT_HDMI")" \
             "For a TV that cuts off the edges of the picture: rebuilds $(hdmi_target) with Monolith's patch, then Settings → Displays can shrink the picture to fit." hdmi
-        if [ "$DESKTOP" != hyprland ]; then
+        if [ "$DESKTOP" = niri ]; then
             menu_add text "  niri extras add what niri lacks for Desktop mode: minimise buttons, windows"
             menu_add text "  tiled when dragged to an edge, shown on both screens while dragged across."
             menu_add text "  niri is built from source for them: the first build can take 10+ minutes."
@@ -632,7 +641,7 @@ run_installer_ui() {
         menu_show "Monolith installer" 84
         case "$MENU_PICK" in
             "") ;;
-            desktop) DESKTOP=$([ "$DESKTOP" = hyprland ] && echo niri || echo hyprland) ;;
+            desktop) case "$DESKTOP" in niri) DESKTOP=hyprland ;; hyprland) DESKTOP=mango ;; *) DESKTOP=niri ;; esac ;;
             hyprkeys) HYPR_KEYS=$([ "$HYPR_KEYS" = monolith ] && echo mine || echo monolith) ;;
             hdmi) OPT_HDMI=$([ "$OPT_HDMI" = true ] && echo false || echo true) ;;
             niriextras) OPT_NIRI_EXTRAS=$([ "$OPT_NIRI_EXTRAS" = true ] && echo false || echo true) ;;
@@ -835,6 +844,16 @@ completion_lines() {
     local msgs=()
     if [ "$UPDATE_ONLY" = true ]; then
         msgs+=("A restart makes sure everything (keybinds, login screen, services) uses the new version.")
+    elif [ "$DESKTOP" = mango ] && [ "$MONOLITH_STARTED" = true ]; then
+        msgs+=("Monolith is running again on mango, updated."
+               "Your keys are in the welcome tour (monolith welcome). \`monolith mango off\` puts your old config back.")
+    elif [ "$DESKTOP" = mango ]; then
+        if command -v mango >/dev/null 2>&1; then
+            msgs+=("Log out and pick Mango on the login screen: Monolith starts there, with the same keys as on niri."
+                   "Your own keys go in ~/.config/mango/monolith/my-keys.conf. \`monolith mango off\` undoes the switch.")
+        else
+            msgs+=("${BOLD}${C_YELLOW}mango isn't installed${RESET} (it couldn't be installed from your distribution's packages). Install mango (mangowm), then run \`monolith mango on\`.")
+        fi
     elif [ "$DESKTOP" = hyprland ] && [ "$MONOLITH_STARTED" = true ]; then
         msgs+=("Monolith is running again on Hyprland, updated."
                "Your keys are in the welcome tour (monolith welcome). \`monolith hyprland off\` puts your old config back.")
@@ -848,9 +867,19 @@ completion_lines() {
         msgs+=("Log in to niri and Monolith starts by itself."
                "Super+Space opens the hub: search, settings and everything else.")
     fi
-    # niri chosen, Hyprland here too
-    if [ "$UPDATE_ONLY" != true ] && [ "$DESKTOP" != hyprland ] && hypr_present && ! hypr_switched; then
-        msgs+=("To use Monolith on Hyprland too: \`monolith hyprland on\` (backs up ~/.config/hypr first).")
+    # niri chosen, Hyprland here too: Hyprland is left as it was (its own default config)
+    if [ "$UPDATE_ONLY" != true ] && [ "$DESKTOP" = niri ] && hypr_present && ! hypr_switched; then
+        msgs+=("${BOLD}Monolith is set up on niri only.${RESET} Hyprland is left as it was, so logging in to it shows Hyprland's own default config. To use Monolith there too: \`monolith hyprland on\` (backs up ~/.config/hypr first).")
+    fi
+    # niri can't draw without a GPU: a black screen at login (a VM without 3D acceleration)
+    if [ "$DESKTOP" = niri ] && ! gpu_node_here; then
+        if vm_here; then
+            msgs+=("${BOLD}${C_YELLOW}This virtual machine has no 3D acceleration:${RESET} niri needs it, and logging in to niri shows a black screen without it. Turn on 3D acceleration in the VM's settings (GNOME Boxes: Preferences → 3D acceleration; VirtualBox: Display → Enable 3D acceleration; virt-manager: Video Virtio with 3D, OpenGL display), then restart the VM.")
+        else
+            msgs+=("${BOLD}${C_YELLOW}No graphics driver found${RESET} (nothing in /dev/dri): niri needs one, and logging in to niri shows a black screen without it. Install your GPU's driver, then restart.")
+        fi
+    elif [ "$DESKTOP" = niri ] && vm_here; then
+        msgs+=("In a virtual machine: if niri shows a black screen, turn on 3D acceleration in the VM's settings.")
     fi
     [ "$UPDATE_ONLY" = true ] || msgs+=("Run \`monolith install\` any time to update or change these choices.")
     for line in "${msgs[@]}"; do

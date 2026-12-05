@@ -36,6 +36,8 @@ pub enum Show { Always, Is(&'static str, Lit, Lit), Not(&'static str, Lit, Lit),
     Niri, NiriHas(&'static str), NiriLacks(&'static str),
     /// on Hyprland only
     Hypr,
+    /// on mango only
+    Mango,
     /// whatever the old page's rule was, worked out from the settings
     When(fn(&Value) -> bool) }
 
@@ -334,6 +336,9 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Windows", key: "border:active:angle", def: Lit::N(180.0), icon: "gradient", title: "Fades to", desc: "And the direction it fades in", ctl: Ctl::Number { from: 0.0, to: 359.0, step: 1.0, scale: 1.0, unit: "°", zero: "" }, show: Show::All(&[Show::Niri, Show::NiriHas("layout/border|active-gradient")]) },
     Row { page: "Windows", key: "border:inactive:mode", def: Lit::S("solid"), icon: "tab_unselected", title: "Other windows' border", desc: "One colour, or fading from one to another", ctl: Ctl::Choice(&[(Lit::S("solid"), "Solid"), (Lit::S("fade"), "Fade")]), show: Show::Niri },
     Row { page: "Windows", key: "border:inactive:angle", def: Lit::N(180.0), icon: "gradient", title: "Fades to", desc: "And the direction it fades in", ctl: Ctl::Number { from: 0.0, to: 359.0, step: 1.0, scale: 1.0, unit: "°", zero: "" }, show: Show::All(&[Show::Niri, Show::NiriHas("layout/border|inactive-gradient")]) },
+    // (mango's borders are one colour each: the colour alone, no fade)
+    Row { page: "Windows", key: "border:active:solid", def: Lit::Null, icon: "select_window", title: "Focused window's border", desc: "Its colour", ctl: Ctl::Info, show: Show::Mango },
+    Row { page: "Windows", key: "border:inactive:solid", def: Lit::Null, icon: "tab_unselected", title: "Other windows' border", desc: "Their colour", ctl: Ctl::Info, show: Show::Mango },
     Row { page: "Idle", key: "lock:perScreen", def: Lit::B(false), icon: "monitor", title: "Each screen its own lock screen", desc: "Every screen its own widgets and its own place for the password box (arranged in the lock screen's editor)", ctl: Ctl::Toggle, show: Show::When(many_screens) },
     Row { page: "Devices", key: "", def: Lit::Null, icon: "videocam", title: "Look through the camera", desc: "Opens your camera's picture in a window (mpv or ffplay)", ctl: Ctl::Button { label: "Show", act: "camera" }, show: Show::Always },
     Row { page: "General", key: "lyrics.online", def: Lit::B(true), icon: "lyrics", title: "Lyrics from the internet", desc: "The song's name goes to lrclib.net to find its lyrics", ctl: Ctl::Toggle, show: Show::Always },
@@ -559,6 +564,11 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
         let on = prefs_on("sounds.enabled");
         return if on { crate::sounds::EVENTS.iter().map(|(id, name)| intern_row(Row { page: "SoundEffects", key: intern(&format!("sndev:{id}")), def: Lit::B(true), icon: "graphic_eq", title: name, desc: "", ctl: Ctl::Toggle, show: Show::Always })).collect() } else { Vec::new() };
     }
+    if page == "Workspaces" && crate::mango::here() {
+        // (mango: one number of workspaces for every screen)
+        return vec![intern_row(Row { page: "Workspaces", key: "wscount:*", def: Lit::N(0.0), icon: "monitor", title: "Every screen",
+            desc: "mango gives each screen the same number of workspaces", ctl: Ctl::Number { from: 0.0, to: 31.0, step: 1.0, scale: 1.0, unit: "", zero: "Auto (9)" }, show: Show::Always })];
+    }
     if page == "Workspaces" {
         let w = workspaces().lock().unwrap_or_else(|e| e.into_inner()).clone();
         let mut out = Vec::new();
@@ -758,7 +768,7 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
     }
     if page != "Display" { return Vec::new(); }
     // (as Display.qml: the arrangement, the screen to set up, then that screen's card)
-    let mut out = vec![intern_row(Row { page: "Display", key: "arrange", def: Lit::Null, icon: "drag_pan", title: "Arrangement", desc: "Drag a screen: it snaps against the others, lined up with their edges or middles (no gaps, no overlaps)", ctl: Ctl::Arrange, show: Show::Always })];
+    let mut out = vec![intern_row(Row { page: "Display", key: "arrange", def: Lit::Null, icon: "drag_pan", title: "Arrangement", desc: "Click a screen to set it up below. Drag it to move it: it snaps against the others, lined up with their edges or middles (no gaps, no overlaps)", ctl: Ctl::Arrange, show: Show::Always })];
     let v = outputs();
     if !v.is_object() { return out; }
     let mut names: Vec<String> = v.as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default();
@@ -819,7 +829,7 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
                     ctl: Ctl::Number { from: 0.0, to: most.max(0.5), step: 0.5, scale: 1.0, unit: "%", zero: "" }, show: Show::Always }));
             } else {
                 let why = if !driver_ok { format!("Edges cut off on a TV? This graphics driver ({driver}) can't draw the picture smaller (only AMD's and nouveau can), so turn the zoom off on the TV: Samsung, Picture Size → Fit to Screen; LG, Just Scan; Sony, Full Pixel") }
-                    else if us["restart"].as_bool() == Some(true) { format!("Installed: log out and in to start using it ({} is still running the version from before)", if crate::hypr::here() { "Hyprland" } else { "niri" }) }
+                    else if us["restart"].as_bool() == Some(true) { format!("Installed: log out and in to start using it ({} is still running the version from before)", if crate::hypr::here() { "Hyprland" } else if crate::mango::here() { "mango" } else { "niri" }) }
                     else { format!("Edges cut off on a TV? This needs {} with Monolith's HDMI scaling patch: turn on \"HDMI scaling\" in the installer's menu (monolith install). Until then, on the TV: Samsung, Picture Size → Fit to Screen; LG, Just Scan; Sony, Full Pixel", if crate::hypr::here() { "Hyprland's display library" } else { "niri" }) };
                 out.push(intern_row(Row { page: "Display", key: "", def: Lit::Null, icon: "fit_screen", title: "HDMI scaling", desc: intern(&why), ctl: Ctl::Info, show: Show::Always }));
             }
@@ -833,7 +843,7 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
                 defapps().insert(format!("mirror:{name}"), (mirror.clone(), intern_opts(opts)));
                 out.push(intern_row(Row { page: "Display", key: intern(&format!("hyprmirror:{name}")), def: Lit::S(""), icon: "screen_share", title: "Mirror", desc: if mirror.is_empty() { "Show the same picture as another screen, say on a TV or projector" } else { "Shows the same as another screen (turns on with it)" }, ctl: Ctl::DynChoice(intern(&format!("mirror:{name}"))), show: Show::Always }));
             } else {
-                out.push(intern_row(Row { page: "Display", key: "", def: Lit::Null, icon: "screen_share", title: "Mirror", desc: "niri can't mirror screens yet", ctl: Ctl::Info, show: Show::Always }));
+                out.push(intern_row(Row { page: "Display", key: "", def: Lit::Null, icon: "screen_share", title: "Mirror", desc: if crate::mango::here() { "mango can't mirror screens" } else { "niri can't mirror screens yet" }, ctl: Ctl::Info, show: Show::Always }));
             }
         }
     }
@@ -1052,6 +1062,8 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
         // (a tint: any colour is on)
         "dock.iconTint" => return get(v, "dock.iconTint").as_str().is_some_and(|x| !x.is_empty()).into(),
         "dock.radius" => return get(v, "dock.radius").as_f64().is_some_and(|x| x >= 0.0).into(),
+        // (mango has no screenshot folder of its own: Monolith keeps it)
+        "niri-shotdir" if crate::mango::here() => return Value::String(get(v, "capture.folder").as_str().unwrap_or("").to_string()),
         "niri-shotdir" => {
             let p = raw("-|screenshot-path").unwrap_or_default();
             let home = std::env::var("HOME").unwrap_or_default();
@@ -1075,7 +1087,8 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if r.key == "anim:preset" {
         // (the set that matches niri's config now; "" when they were changed one by one)
         let norm = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
-        let found = ANIM_PRESETS.iter().find(|(_, vals)| ANIM_KINDS.iter().all(|k| {
+        let kinds: &[&str] = if crate::mango::here() { crate::pages::MANGO_ANIMS } else { ANIM_KINDS };
+        let found = ANIM_PRESETS.iter().find(|(_, vals)| kinds.iter().all(|k| {
             let have = niri.get(&format!("animations|{k}")).and_then(|x| x.as_str()).map(norm);
             match vals.iter().find(|(n, _)| n == k) { Some((_, want)) => have.as_deref() == Some(norm(want).as_str()), None => have.is_none() }
         })).map(|(n, _)| *n).unwrap_or("");
@@ -1091,6 +1104,10 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
         // (the switches before there was one for every event: a kind covered a few)
         let ev = &v["sounds"]["events"];
         return Value::Bool(ev[e].as_bool().unwrap_or_else(|| crate::sounds::legacy(e).is_none_or(|k| ev[k].as_bool() != Some(false))));
+    }
+    if r.key == "wscount:*" {
+        let conf: Value = mango_script(&["read"]).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        return num(conf["tag_num"].as_str().and_then(|t| t.trim().parse::<f64>().ok()).unwrap_or(0.0));
     }
     if let Some(n) = r.key.strip_prefix("wscount:") { return num(workspaces().lock().unwrap_or_else(|e| e.into_inner()).1[n].as_f64().unwrap_or(0.0)); }
     if let Some(i) = r.key.strip_prefix("pltime:") {
@@ -1179,6 +1196,7 @@ fn niri_dir() -> String { format!("{}/niri", std::env::var("XDG_CONFIG_HOME").un
 pub fn niri_read(specs: &[String]) -> serde_json::Map<String, Value> {
     if specs.is_empty() { return Default::default(); }
     if crate::hypr::here() { return hypr_read(specs); }
+    if crate::mango::here() { return mango_read(specs); }
     let Some(dir) = crate::makepal::shell_dir() else { return Default::default() };
     std::process::Command::new("python3").arg(dir.join("scripts/niri_conf.py")).arg("json").arg(niri_dir()).args(specs)
         .stderr(std::process::Stdio::null()).output().ok().and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default()
@@ -1187,6 +1205,7 @@ pub fn niri_read(specs: &[String]) -> serde_json::Map<String, Value> {
 /// a niri row written into niri's config (niri reads it again by itself)
 pub fn niri_write(key: &str, val: &Value) -> bool {
     if crate::hypr::here() { return hypr_write(key, val); }
+    if crate::mango::here() { return mango_write(key, val); }
     let Some(dir) = crate::makepal::shell_dir() else { return false };
     let script = dir.join("scripts/niri_conf.py");
     let nd = niri_dir();
@@ -1242,8 +1261,9 @@ fn shown(v: &Value, niri: &serde_json::Map<String, Value>, s: &Show) -> bool {
         Show::Is(k, d, l) => matches(&cur(k, d), l),
         Show::Not(k, d, l) => !matches(&cur(k, d), l),
         Show::All(l) => l.iter().all(|x| shown(v, niri, x)),
-        Show::Niri => !crate::hypr::here(),
+        Show::Niri => !crate::hypr::here() && !crate::mango::here(),
         Show::Hypr => crate::hypr::here(),
+        Show::Mango => crate::mango::here(),
         Show::NiriHas(k) => niri.get(*k).is_some_and(|x| !x.is_null()),
         Show::NiriLacks(k) => niri.get(*k).is_none_or(|x| x.is_null()),
         Show::When(f) => f(v),
@@ -1283,9 +1303,33 @@ pub fn rows_of(v: &Value, niri: &serde_json::Map<String, Value>, page: &str) -> 
         return with_lines(crate::pages::sound_rows(&all, v).into_iter().filter(|r| shown(v, niri, &r.show)).collect());
     }
     let extra: Vec<&'static Row> = CUSTOM.iter().filter(|r| r.page == page && (r.key.is_empty() || !made.iter().any(|g| g.key == r.key))).collect();
-    let have: Vec<&'static Row> = made.into_iter().chain(extra).chain(dyn_rows(page)).filter(|r| if crate::hypr::here() { hypr_has(r.key) && hypr_shown(v, niri, r) } else { shown(v, niri, &r.show) }).filter(|r| crate::pages::keep(r.key, niri)).collect();
-    with_lines(in_order(page, have))
+    let have: Vec<&'static Row> = made.into_iter().chain(extra).chain(dyn_rows(page)).filter(|r| if crate::hypr::here() { hypr_has(r.key) && hypr_shown(v, niri, r) } else if crate::mango::here() { mango_has(r.key) && mango_shown(v, niri, r) } else { shown(v, niri, &r.show) }).filter(|r| crate::pages::keep(r.key, niri)).collect();
+    let rows = with_lines(in_order(page, have));
+    if crate::mango::here() { rows.into_iter().map(mango_words).collect() } else { rows }
 }
+
+/// a row as said on mango: "niri" in its words (headings, what it does, its choices) is mango
+fn mango_words(r: &'static Row) -> &'static Row {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    static MADE: Mutex<Option<HashMap<usize, &'static Row>>> = Mutex::new(None);
+    let says = |t: &str| t.contains("niri");
+    let choices = match r.ctl { Ctl::Choice(c) if c.iter().any(|x| says(x.1)) => Some(c), _ => None };
+    if !says(r.title) && !says(r.desc) && choices.is_none() { return r; }
+    let mut g = MADE.lock().unwrap_or_else(|e| e.into_inner());
+    let m = g.get_or_insert_with(HashMap::new);
+    let id = r as *const Row as usize;
+    if let Some(x) = m.get(&id) { return x; }
+    let word = |t: &str| intern(&t.replace("niri's slowdown is 1 ÷ this", "each one's length ÷ this").replace("niri", "mango"));
+    let mut n = *r;
+    n.title = word(r.title);
+    n.desc = word(r.desc);
+    if let Some(c) = choices { n.ctl = Ctl::Choice(Box::leak(c.iter().map(|(l, t)| (*l, word(t))).collect::<Vec<_>>().into_boxed_slice())); }
+    let x = intern_row(n);
+    m.insert(id, x);
+    x
+}
+
 
 /// the settings a row's showing goes by (a switch's settings name the switch)
 fn show_keys(s: &Show, out: &mut Vec<&'static str>) {
@@ -1490,6 +1534,8 @@ pub struct Prefs {
     pub pop_q: String,
     pub query: String,
     pub searching: bool,
+    /// the search box's last click (a second one soon after: all of its text selected)
+    pub search_click: Option<std::time::Instant>,
     /// niri's config, what this page's rows need of it
     pub niri: serde_json::Map<String, Value>,
     pub rows: Vec<&'static Row>,
@@ -1573,7 +1619,7 @@ impl Prefs {
         let cats = cats_now();
         let tab = place(at).map(|(_, t)| t.0).or_else(|| cats.iter().find(|c| c.id == at).map(|c| c.tabs[0].0)).unwrap_or(cats[0].tabs[0].0);
         let open_cat = cats.iter().position(|c| c.tabs.iter().any(|t| t.0 == tab));
-        let mut p = Prefs { pending_scroll: false, side: SideAnim::default(), tab, open_cat, scroll: 0.0, side_scroll: 0.0, glide: Default::default(), side_glide: Default::default(), max_scroll: 0.0, max_side: 0.0, v: load(), hover: None, editing: None, recording: None, bind_msg: None, arr: Arr::default(), popup: None, popup_top: 0, pop_q: String::new(), query: String::new(), searching: false, niri: Default::default(), rows: Vec::new(), results: Vec::new(), motion: Default::default(), pressed: None, slide: None, slide_geo: Default::default(), pgen: 0, page_dir: 1.0, rising: true, popup_drawn: None, res_gen: 0, zdrag: None, cpick: None, adrag: None, cdrag: None, cp_rects: Default::default(), cp_bounds: (0.0, 0.0, 0.0, 0.0), zgeo: Vec::new(), chrome: None };
+        let mut p = Prefs { pending_scroll: false, side: SideAnim::default(), tab, open_cat, scroll: 0.0, side_scroll: 0.0, glide: Default::default(), side_glide: Default::default(), max_scroll: 0.0, max_side: 0.0, v: load(), hover: None, editing: None, recording: None, bind_msg: None, arr: Arr::default(), popup: None, popup_top: 0, pop_q: String::new(), query: String::new(), searching: false, search_click: None, niri: Default::default(), rows: Vec::new(), results: Vec::new(), motion: Default::default(), pressed: None, slide: None, slide_geo: Default::default(), pgen: 0, page_dir: 1.0, rising: true, popup_drawn: None, res_gen: 0, zdrag: None, cpick: None, adrag: None, cdrag: None, cp_rects: Default::default(), cp_bounds: (0.0, 0.0, 0.0, 0.0), zgeo: Vec::new(), chrome: None };
         p.refresh();
         p
     }
@@ -1843,7 +1889,13 @@ impl Prefs {
             Hit::Unkey(i) => { self.recording = None; self.bind_msg = None; self.rows.get(i).map_or(Do::Nothing, |r| Do::Write(r.key, serde_json::json!({ "clear": true }))) }
             // (the keys another shortcut has: it gives them up)
             Hit::Replace(i) => match self.bind_msg.take() { Some((j, keys, _, true)) if j == i => self.rows.get(i).map_or(Do::Nothing, |r| Do::Write(r.key, serde_json::json!({ "keys": keys, "replace": true }))), _ => Do::Nothing },
-            Hit::Search => { self.searching = true; Do::Nothing }
+            Hit::Search => {
+                // (a double click: all of it selected, to type over, delete, copy)
+                let double = self.search_click.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(400));
+                self.search_click = if double { None } else { Some(std::time::Instant::now()) };
+                if double { crate::typed::select_all(&self.query); } else { crate::typed::unselect(); }
+                self.searching = true; Do::Nothing
+            }
             Hit::Result(i) => { if let Some((t, _, _)) = self.results.get(i).cloned() { self.go(t); } Do::Nothing }
         }
     }
@@ -1891,15 +1943,18 @@ impl Prefs {
     }
 
     /// a key: typing in a text box or the search; Escape closes what's open, then the window
-    pub fn key(&mut self, sym: smithay_client_toolkit::seat::keyboard::Keysym, utf8: Option<&str>) -> Do {
+    pub fn key(&mut self, sym: smithay_client_toolkit::seat::keyboard::Keysym, utf8: Option<&str>, ctrl: bool, shift: bool) -> Do {
         use smithay_client_toolkit::seat::keyboard::Keysym;
+        use crate::typed::{edit, Edit};
         if let Some(c) = &mut self.cpick {
             if let Some(text) = &mut c.typing {
                 match sym {
                     Keysym::Escape => { c.typing = None; }
                     Keysym::Return | Keysym::KP_Enter => { let t = text.clone(); c.typing = None; if c.set_code(&t) { return Do::Write(c.key, Value::String(c.code())); } }
-                    Keysym::BackSpace => { text.pop(); }
-                    _ => if let Some(t) = utf8.filter(|t| !t.is_empty() && t.chars().all(|ch| ch.is_ascii_hexdigit() || ch == '#')) { if text.len() < 9 { text.push_str(t); } },
+                    // (a colour's code: select, copy, paste as anywhere; what's pasted kept to a code)
+                    _ => if edit(text, sym, utf8.filter(|t| t.chars().all(|ch| ch.is_ascii_hexdigit() || ch == '#')), ctrl, shift, None, 9) == Edit::Changed && !text.chars().all(|ch| ch.is_ascii_hexdigit() || ch == '#') {
+                        let t: String = text.chars().filter(|ch| ch.is_ascii_hexdigit() || *ch == '#').take(9).collect(); *text = t;
+                    },
                 }
                 return Do::Nothing;
             }
@@ -1909,8 +1964,7 @@ impl Prefs {
             match sym {
                 Keysym::Escape => { self.editing = None; }
                 Keysym::Return | Keysym::KP_Enter => { return self.commit_field(&Hit::Row(usize::MAX)).unwrap_or(Do::Nothing); }
-                Keysym::BackSpace => { text.pop(); }
-                _ => if let Some(t) = utf8.filter(|t| !t.is_empty() && t.chars().all(|c| !c.is_control())) { if text.chars().count() < 200 { text.push_str(t); } },
+                _ => { edit(text, sym, utf8, ctrl, shift, None, 200); }
             }
             return Do::Nothing;
         }
@@ -1919,9 +1973,9 @@ impl Prefs {
         if let Some(i) = self.popup.filter(|&i| self.rows.get(i).and_then(|r| opts_of(&r.ctl)).is_some_and(|o| o.len() > POP_ROWS)) {
             match sym {
                 Keysym::Escape => { if self.pop_q.is_empty() { self.popup = None; } else { self.pop_q.clear(); self.popup_top = 0; } }
-                Keysym::BackSpace => { self.pop_q.pop(); self.popup_top = 0; }
+                Keysym::BackSpace if !ctrl => { if edit(&mut self.pop_q, sym, utf8, ctrl, shift, None, 40) == Edit::Changed { self.popup_top = 0; } }
                 Keysym::Return | Keysym::KP_Enter => { if let Some(&k) = self.pop_list(i).first() { return self.choose(i, k); } }
-                _ => if let Some(t) = utf8.filter(|t| !t.is_empty() && t.chars().all(|c| !c.is_control())) { if self.pop_q.chars().count() < 40 { self.pop_q.push_str(t); self.popup_top = 0; } },
+                _ => { if edit(&mut self.pop_q, sym, utf8, ctrl, shift, None, 40) == Edit::Changed { self.popup_top = 0; } },
             }
             return Do::Nothing;
         }
@@ -1931,7 +1985,8 @@ impl Prefs {
                 if self.searching || !self.query.is_empty() { self.searching = false; self.query.clear(); self.res_gen += 1; self.refresh(); return Do::Nothing; }
                 Do::Close
             }
-            Keysym::BackSpace => { self.query.pop(); if self.query.is_empty() { self.res_gen += 1; } self.find(); Do::Nothing }
+            // (the search: select all, copy, paste, delete as in any field)
+            _ if !matches!(sym, Keysym::Escape | Keysym::Return | Keysym::KP_Enter) && { let r = edit(&mut self.query, sym, utf8, ctrl, shift, None, 200); if r == Edit::Changed { if self.query.is_empty() { self.res_gen += 1; } else { self.searching = true; } self.find(); } r != Edit::None } => Do::Nothing,
             // (Enter in the search: the first thing found)
             Keysym::Return | Keysym::KP_Enter if !self.query.trim().is_empty() => { if let Some((t, _, _)) = self.results.first().cloned() { self.go(t); } Do::Nothing }
             _ => {
@@ -2123,7 +2178,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     // (the lava lamp moves: the window's background drawn again each frame while it's on; its
     // settings too, so a change shows at once when animations are off)
     // (Cyberpunk's static crawls on the window: its background drawn again on each step, 50 ms)
-    let bg_key = if crate::draw::look().chamfer && crate::draw::animations_on() { format!("{bg_key} cy {}", (crate::draw::clock_s() * 20.0) as u64) } else { bg_key };
+    // (no more: the background is kept without its moving lines, laid on each draw: scan below)
+    let scan = crate::draw::look().chamfer && crate::draw::animations_on();
     // (Christmas: the snow falls through the window too: its background drawn again as it does.
     // Kept, the flakes on it hung still while those on the cards fell)
     let bg_key = if crate::finish::knit_on() { format!("{bg_key} knit") } else { bg_key };
@@ -2158,10 +2214,12 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let top = 64.0;
     let (sx, sw) = (PAD, SIDE - PAD);
     let side_h = hl - top - PAD;
+    let fw = if crate::draw::edges() { ow.max(1.0) } else { 0.0 };
     if !cached {
+        // (Cyberpunk moving: its lines left off what's kept)
+        let _later = scan.then(crate::finish::scan_later);
         // the window: the frame's fill with a hairline
         // (Windows → Borders off: none)
-        let fw = if crate::draw::edges() { ow.max(1.0) } else { 0.0 };
         if fw > 0.0 { Painter::pill(&mut pm, 0.0, 0.0, wl * s, hl * s, 22.0 * s, if ow > 0.0 { oc } else { hair }); }
         crate::notify::clear_inside(&mut pm, fw * s, fw * s, (wl - 2.0 * fw) * s, (hl - 2.0 * fw) * s, (22.0 - fw) * s);
         Painter::pill(&mut pm, fw * s, fw * s, (wl - 2.0 * fw) * s, (hl - 2.0 * fw) * s, (22.0 - fw) * s, frame);
@@ -2169,6 +2227,11 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         crate::finish::glass_pane(&mut pm, fw * s, fw * s, (wl - 2.0 * fw) * s, (hl - 2.0 * fw) * s, (22.0 - fw) * s);
         crate::finish::lava(&mut pm, fw * s, fw * s, (wl - 2.0 * fw) * s, (hl - 2.0 * fw) * s, p.colors.accent, crate::draw::clock_s());
         crate::finish::waves(&mut pm, fw * s, fw * s, (wl - 2.0 * fw) * s, (hl - 2.0 * fw) * s, p.colors.accent, 0.0, 0.5);
+        // (kept from here when the lines move: they go over this, under the title and the list)
+        if scan { st.chrome = Some((bg_key.clone(), pm.as_ref().data().to_vec())); }
+    }
+    if scan { crate::finish::cyber_scan(&mut pm, fw * s, fw * s, (wl - 2.0 * fw) * s, (hl - 2.0 * fw) * s, s, accent); }
+    if !cached || scan {
         // the title
         Painter::pill(&mut pm, 18.0 * s, 18.0 * s, 32.0 * s, 32.0 * s, 9.0 * s, accent);
         glyph_f(p, &mut pm, "settings", 34.0, 34.0, 20.0, on_accent, s, true);
@@ -2176,7 +2239,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         // the list of sections' card
         // (rounded as the shell's sidebar: Theme.corner(56, 6), however tall it is)
         crate::draw::capped(crate::draw::theme_corner(56.0, 6.0) * s, || boxed(&mut pm, sx, top, sw, side_h, 16.0, container, ow, oc, s));
-        st.chrome = Some((bg_key, pm.as_ref().data().to_vec()));
+        if !scan { st.chrome = Some((bg_key, pm.as_ref().data().to_vec())); }
     }
 
     // ── the list of sections (264 wide) ──
@@ -2663,7 +2726,9 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                                 else { (ax + st.motion.to(id("arrx", j), rx - ax, 250.0, STANDARD), ay + st.motion.to(id("arry", j), ry - ay, 250.0, STANDARD)) };
                             let held = st.arr.drag.is_some_and(|d| d.0 == j);
                             let hov = st.hover == Some(Hit::Screen(j));
-                            Painter::pill(&mut pm, rx * s, ry * s, rw * s, rh2 * s, 8.0 * s, if held { accent } else if hov { highest } else { high });
+                            // (the one being set up below: outlined in the accent)
+                            let picked = DISPLAY_PICK.lock().map(|p| if p.is_empty() { j == 0 } else { *p == sc.0 }).unwrap_or(false);
+                            Painter::pill(&mut pm, rx * s, ry * s, rw * s, rh2 * s, 8.0 * s, if held || picked { accent } else if hov { highest } else { high });
                             Painter::pill(&mut pm, (rx + 2.0) * s, (ry + 2.0) * s, (rw - 4.0) * s, (rh2 - 4.0) * s, 6.0 * s, if held { alpha(accent, 0.85) } else { card });
                             let fg = if held { on_accent } else { text };
                             let tw = p.width(&sc.0, 13.0 * s) / s;
@@ -3173,8 +3238,7 @@ pub fn workspaces_load() {
         std::process::Command::new("hyprctl").args(["monitors", "-j"]).output().ok().and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
             .and_then(|v| v.as_array().cloned()).unwrap_or_default().iter().filter_map(|m| Some((m["x"].as_i64().unwrap_or(0), m["name"].as_str()?.to_string()))).collect()
     } else {
-        std::process::Command::new("niri").args(["msg", "-j", "outputs"]).output().ok().and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
-            .and_then(|v| v.as_object().cloned()).unwrap_or_default().iter().map(|(n, o)| (o["logical"]["x"].as_i64().unwrap_or(i64::MAX), n.clone())).collect()
+        outputs().as_object().cloned().unwrap_or_default().iter().map(|(n, o)| (o["logical"]["x"].as_i64().unwrap_or(i64::MAX), n.clone())).collect()
     };
     screens.sort();
     let counts = crate::makepal::shell_dir().and_then(|d| std::process::Command::new("python3").arg(d.join("scripts/workspaces.py")).arg("read").stderr(std::process::Stdio::null()).output().ok())
@@ -3187,6 +3251,8 @@ fn prefs_on(key: &str) -> bool { get(&load(), key).as_bool() == Some(true) }
 
 /// the screens, in `niri msg -j outputs`' shape (Hyprland's by scripts/hypr_monitors.py)
 pub fn outputs() -> Value {
+    // (mango: asked over Wayland, wlr-output-management; its own IPC has no list of sizes and rates)
+    if crate::mango::here() { return crate::mangoout::outputs(); }
     let out = if crate::hypr::here() {
         crate::makepal::shell_dir().and_then(|d| std::process::Command::new("python3").arg(d.join("scripts/hypr_monitors.py")).arg("read").stderr(std::process::Stdio::null()).output().ok())
     } else {
@@ -3314,6 +3380,8 @@ pub fn pointer_hide_apply(on: bool, secs: f64) -> bool {
         let t = if on { format!("{secs}") } else { "0".to_string() };
         return hypr_script("hypr_input.py", &["set", "cursor:inactive_timeout", &t]).is_some_and(|o| o.contains("\"ok\": true"));
     }
+    // (mango: whole seconds, 0 never)
+    if crate::mango::here() { return mango_set(&[("cursor_hide_timeout", if on { format!("{}", secs.round().max(1.0) as u64) } else { "0".into() })]); }
     let Some(dir) = crate::makepal::shell_dir() else { return false };
     let nd = niri_dir();
     let mut c = std::process::Command::new("python3");
@@ -3338,6 +3406,302 @@ pub fn hypr_blur_live(strength: f64) -> bool {
 pub fn hypr_blur_write(strength: f64) -> bool {
     let (size, passes) = hypr_blur_of(strength);
     hypr_script("hypr_input.py", &["set", "decoration:blur:size", &size.to_string(), "decoration:blur:passes", &passes.to_string()]).is_some_and(|o| o.contains("\"ok\": true"))
+}
+
+// ── mango: the niri rows read and written as mango's options ──
+// (as Hyprland's above. scripts/mango_conf.py keeps them in ~/.config/mango/monolith/settings.conf
+// and tells the running mango; the screens come from wlr-output-management, mangoout.rs)
+
+/// a niri setting's mango option, and what mango uses when no config sets it
+fn mango_opt(spec: &str) -> Option<(&'static str, &'static str)> {
+    Some(match spec {
+        "layout|gaps" => ("gap_outer_horizontal", "10"),
+        "layout/border|width" => ("border_px", "4"),
+        "window-rule|geometry-corner-radius" => ("border_radius", "0"),
+        "input/keyboard|repeat-delay" => ("repeat_delay", "600"),
+        "input/keyboard|repeat-rate" => ("repeat_rate", "25"),
+        "input/keyboard|numlock" => ("numlock_on", "0"),
+        "input/keyboard/xkb|layout" => ("xkb_rules_layout", "us"),
+        "input/mouse|accel-speed" => ("mouse_accel_speed", "0"),
+        "input/mouse|accel-profile" => ("mouse_accel_profile", "2"),
+        "input/mouse|scroll-factor" => ("axis_scroll_factor", "1"),
+        "input/mouse|natural-scroll" => ("mouse_natural_scrolling", "0"),
+        "input/touchpad|tap" => ("tap_to_click", "1"),
+        "input/touchpad|natural-scroll" => ("trackpad_natural_scrolling", "0"),
+        "input/touchpad|dwt" => ("trackpad_disable_while_typing", "1"),
+        "input/touchpad|accel-speed" => ("trackpad_accel_speed", "0"),
+        "cursor|xcursor-size" => ("cursor_size", "24"),
+        "cursor|xcursor-theme" => ("cursor_theme", ""),
+        _ => return None,
+    })
+}
+
+/// whether a row means something on mango (a niri one only if mango has its like)
+fn mango_has(key: &str) -> bool {
+    // (window animations: the ones mango has, opening, closing and moving; the rest are niri's own)
+    if let Some(rest) = key.strip_prefix("anim:") { return rest == "preset" || rest.split(':').next().is_some_and(|k| crate::pages::MANGO_ANIMS.contains(&k)); }
+    // (borders are one colour on mango; Alt+Tab is mango's own switcher; its layer blur shows the
+    // wallpaper, over a fullscreen app too)
+    if matches!(key, "border:active:mode" | "border:inactive:mode" | "border:active:angle" | "border:inactive:angle" | "alttab.theme" | "theme.blurOverFullscreen") { return false; }
+    if !is_niri_key(key) { return true; }
+    let spec = key.split_once(':').map_or("", |x| x.1);
+    mango_opt(spec).is_some() || spec.starts_with("output \"") || matches!(key, "niri-flat:input/mouse" | "niri-off:animations" | "niri-onoff:layout/border" | "niri-speed:animations" | "niri-shotdir")
+}
+
+/// a row shown on mango: a niri row mango has the like of, as if it were niri
+fn mango_shown(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> bool {
+    fn go(v: &Value, niri: &serde_json::Map<String, Value>, s: &Show) -> bool {
+        match s { Show::Niri => true, Show::All(l) => l.iter().all(|x| go(v, niri, x)), other => shown(v, niri, other) }
+    }
+    // (the window animations' rows are niri's, as is its switch)
+    if is_niri_key(r.key) || r.key.starts_with("anim:") { go(v, niri, &r.show) } else { shown(v, niri, &r.show) }
+}
+
+fn mango_script(args: &[&str]) -> Option<String> { hypr_script("mango_conf.py", args) }
+
+/// mango's number of workspaces (None: its own, 9)
+pub fn mango_tags(n: Option<&str>) {
+    match n { Some(n) => { mango_set(&[("tag_num", n.to_string())]); } None => { mango_script(&["unset", "tag_num"]); } }
+}
+
+/// a window animation on mango, as niri's config writes it (None: mango's own), or "slowdown"
+pub fn mango_anim(kind: &str, text: Option<&str>) -> bool {
+    mango_script(&["anim", kind, text.unwrap_or("-")]).is_some_and(|o| o.contains("\"ok\": true"))
+}
+
+/// options kept in Monolith's mango file and set in the running mango
+pub fn mango_set(pairs: &[(&str, String)]) -> bool {
+    let mut a = vec!["set"];
+    for (k, v) in pairs { a.push(k); a.push(v); }
+    mango_script(&a).is_some_and(|o| o.contains("\"ok\": true"))
+}
+
+/// mango's 0xrrggbbaa as "#rrggbb" ("#rrggbbaa" when it's see-through)
+fn mango_colour(c: &str) -> Option<String> {
+    let h = c.trim().trim_start_matches("0x").trim_start_matches("0X").trim_start_matches('#').to_lowercase();
+    if !(h.len() == 6 || h.len() == 8) || !h.chars().all(|c| c.is_ascii_hexdigit()) { return None; }
+    Some(if h.len() == 8 && h.ends_with("ff") { format!("#{}", &h[..6]) } else { format!("#{h}") })
+}
+/// "#rrggbb" or "#rrggbbaa" as mango's 0xrrggbbaa
+pub fn mango_colour_out(c: &str) -> Option<String> {
+    let h = c.trim().trim_start_matches('#').to_lowercase();
+    if !(h.len() == 6 || h.len() == 8) || !h.chars().all(|c| c.is_ascii_hexdigit()) { return None; }
+    Some(if h.len() == 6 { format!("0x{h}ff") } else { format!("0x{h}") })
+}
+
+fn mango_read(specs: &[String]) -> serde_json::Map<String, Value> {
+    let mut m = serde_json::Map::new();
+    let conf: Value = mango_script(&["read"]).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let outs = if specs.iter().any(|s| s.starts_with("output \"")) { outputs() } else { Value::Null };
+    // (the window animations as niri writes them, kept by mango_conf.py and made into mango's own)
+    let anims: Value = if specs.iter().any(|s| s.starts_with("animations|") && s != "animations|off") { mango_script(&["anims"]).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default() } else { Value::Null };
+    let opt = |k: &str, d: &str| conf[k].as_str().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).unwrap_or_else(|| d.to_string());
+    let width = opt("border_px", "4").parse::<f64>().unwrap_or(4.0);
+    for spec in specs {
+        let x = match spec.as_str() {
+            "layout/border|width" => if width > 0.0 { Value::String(format!("{width}")) } else { Value::Null },
+            "layout/border|on" => if width > 0.0 { Value::Bool(true) } else { Value::Null },
+            "layout/border|active-color" => mango_colour(&opt("focus_color", "0xc66b25ff")).map_or(Value::Null, |c| Value::String(format!("\"{c}\""))),
+            "layout/border|inactive-color" => mango_colour(&opt("border_color", "0x444444ff")).map_or(Value::Null, |c| Value::String(format!("\"{c}\""))),
+            "animations|off" => if opt("animations", "1") == "0" { Value::Bool(true) } else { Value::Null },
+            s if s.starts_with("animations|") => anims[&s[11..]].as_str().map_or(Value::Null, |t| Value::String(t.to_string())),
+            "input/mouse|accel-profile" => if opt("mouse_accel_profile", "2") == "1" { Value::String("\"flat\"".into()) } else { Value::Null },
+            "input/keyboard|numlock" | "input/mouse|natural-scroll" | "input/touchpad|tap" | "input/touchpad|natural-scroll" | "input/touchpad|dwt" => {
+                let (k, d) = mango_opt(spec).unwrap_or(("", "0"));
+                if opt(k, d) == "0" { Value::Null } else { Value::Bool(true) }
+            }
+            s if s.starts_with("output \"") => {
+                let (name, what) = s[8..].split_once("\"|").unwrap_or(("", ""));
+                if what == "off" && outs[name].is_object() && !outs[name]["logical"].is_object() { Value::Bool(true) } else { Value::Null }
+            }
+            s => match mango_opt(s) {
+                Some((k, d)) => { let t = opt(k, d); if t.is_empty() { Value::Null } else if t.parse::<f64>().is_ok() { Value::String(t) } else { Value::String(format!("\"{t}\"")) } }
+                None => Value::Null,
+            },
+        };
+        m.insert(spec.clone(), x);
+    }
+    m
+}
+
+/// A slider being dragged on mango: its option set in the running mango, no file written (the
+/// file once, when it's let go: niri_write). False when this one can't be set like that
+pub fn mango_live(key: &str, val: &Value) -> bool {
+    let Some(n) = val.as_f64() else { return false };
+    let spec = key.split_once(':').map_or("", |x| x.1);
+    match key {
+        "niri:layout|gaps" => for k in ["gap_inner_horizontal", "gap_inner_vertical", "gap_outer_horizontal", "gap_outer_vertical"] { crate::mango::setoption(k, &format!("{}", n.round())); },
+        _ => match mango_opt(spec) { Some((k, _)) if !spec.starts_with("cursor") && k != "xkb_rules_layout" => crate::mango::setoption(k, &mango_num(k, n)), _ => return false },
+    }
+    true
+}
+
+/// a number as mango takes it: whole, but for the speeds and the scroll factor
+fn mango_num(opt: &str, n: f64) -> String {
+    if matches!(opt, "mouse_accel_speed" | "trackpad_accel_speed" | "axis_scroll_factor") { format!("{:.2}", n) } else { format!("{}", n.round() as i64) }
+}
+
+fn mango_write(key: &str, val: &Value) -> bool {
+    let on = val.as_bool() == Some(true);
+    let spec = key.split_once(':').map_or("", |x| x.1);
+    match key {
+        // (niri's gaps are between windows and round the edge alike: mango's four)
+        "niri:layout|gaps" => { let n = format!("{}", val.as_f64().unwrap_or(16.0).round()); return mango_set(&[("gap_inner_horizontal", n.clone()), ("gap_inner_vertical", n.clone()), ("gap_outer_horizontal", n.clone()), ("gap_outer_vertical", n)]); }
+        "niri-flat:input/mouse" => return mango_set(&[("mouse_accel_profile", if on { "1".into() } else { "2".into() })]),
+        "niri-off:animations" => return mango_set(&[("animations", if on { "1".into() } else { "0".into() })]),
+        "niri-shotdir" => {
+            let d = val.as_str().unwrap_or("").trim().trim_end_matches('/').to_string();
+            if d.contains('\n') { return false; }
+            crate::settings::write("capture.folder", Value::String(d));
+            return true;
+        }
+        // (niri's slowdown: every window animation's length times it)
+        "niri-speed:animations" => { let x = val.as_f64().unwrap_or(1.0).max(0.05); return mango_anim("slowdown", Some(&format!("{:.3}", 1.0 / x))); }
+        // (no border: 0 wide; on again: 2, Monolith's own)
+        "niri-onoff:layout/border" => return mango_set(&[("border_px", if on { "2".into() } else { "0".into() })]),
+        _ => {}
+    }
+    if let Some((o, _)) = mango_opt(spec) {
+        let t = match (o, val) {
+            ("xkb_rules_layout", _) => val.as_str().unwrap_or("").split(',').map(|x| x.trim()).filter(|x| !x.is_empty() && x.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).collect::<Vec<_>>().join(","),
+            (_, Value::Bool(b)) => (if *b { "1" } else { "0" }).to_string(),
+            (_, Value::Number(n)) => mango_num(o, n.as_f64().unwrap_or(0.0)),
+            (_, Value::String(t)) => t.trim_matches('"').to_string(),
+            _ => String::new(),
+        };
+        if t.is_empty() || t.contains('\n') { return false; }
+        return mango_set(&[(o, t)]);
+    }
+    if let Some(rest) = spec.strip_prefix("output \"") {
+        let (name, what) = rest.split_once("\"|").unwrap_or((rest.trim_end_matches('"'), "off"));
+        let what = if key.starts_with("niri-off:") { "off" } else { what };
+        return mango_screens(&[(name.to_string(), what.to_string(), val.clone())]);
+    }
+    false
+}
+
+/// The screens changed on mango (Settings → Displays): every screen's rule written whole, as it is
+/// now but for the changes (name, what: off / mode "WxH@R" / scale / transform / position
+/// "x=10 y=0"; an "off" value true means the screen is on, as the row's switch). A rule with a
+/// place for some screens only left the others wherever mango put them, so all get one. The ones
+/// beside a screen that grew or shrank move along with its edge (a gap between two screens is a
+/// wall to the pointer), and the whole layout starts at 0, 0 (X11 apps want no negative places).
+pub fn mango_screens(changes: &[(String, String, Value)]) -> bool {
+    let outs = outputs();
+    let Some(all) = outs.as_object() else { return false };
+    let saved: Value = mango_script(&["read"]).and_then(|t| serde_json::from_str::<Value>(&t).ok()).map(|v| v["monitors"].clone()).unwrap_or_default();
+    // (on or off as mango has it: a screen mango can't switch off can still be listed as on by
+    // wlr-output-management, with no room in mango's layout)
+    let shown: Option<Vec<(String, bool)>> = crate::mango::monitors().map(|ms| ms.iter().filter_map(|m| Some((m["name"].as_str()?.to_string(), m["width"].as_i64().unwrap_or(0) > 0))).collect());
+    let mango_off = |name: &str| shown.as_ref().is_some_and(|s| s.iter().any(|(n, on)| n == name && !on));
+    #[derive(Clone)]
+    struct R { name: String, w: i64, h: i64, hz: f64, x: i64, y: i64, scale: f64, rr: i64, off: bool, placed: bool }
+    impl R { fn size(&self) -> (i64, i64) { let (w, h) = ((self.w as f64 / self.scale).round() as i64, (self.h as f64 / self.scale).round() as i64); if self.rr % 2 == 1 { (h, w) } else { (w, h) } } }
+    let num = |v: &Value| v.as_f64().or_else(|| v.as_str().and_then(|t| t.parse().ok()));
+    let mut rs: Vec<R> = Vec::new();
+    for (name, o) in all {
+        let s = &saved[name.as_str()];
+        let modes: Vec<(i64, i64, f64)> = o["modes"].as_array().into_iter().flatten().filter_map(|m| Some((m["width"].as_i64()?, m["height"].as_i64()?, m["refresh_rate"].as_f64()? / 1000.0))).collect();
+        let cur = o["current_mode"].as_u64().and_then(|i| modes.get(i as usize)).copied();
+        let l = &o["logical"];
+        let r = if let (Some((w, h, hz)), true, false) = (cur, l.is_object(), mango_off(name)) {
+            R { name: name.clone(), w, h, hz, x: l["x"].as_i64().unwrap_or(0), y: l["y"].as_i64().unwrap_or(0), scale: l["scale"].as_f64().filter(|s| *s > 0.0).unwrap_or(1.0), rr: l["transform"].as_i64().unwrap_or(0), off: false, placed: true }
+        } else {
+            // (off: what its rule kept, else its biggest picture at its fastest)
+            let best = modes.iter().copied().max_by(|a, b| (a.0 * a.1).cmp(&(b.0 * b.1)).then(a.2.total_cmp(&b.2)));
+            let (w, h, hz) = match (num(&s["width"]), num(&s["height"]), num(&s["refresh"])) { (Some(w), Some(h), Some(hz)) if w > 0.0 && h > 0.0 => (w as i64, h as i64, hz), _ => best.unwrap_or((0, 0, 60.0)) };
+            R { name: name.clone(), w, h, hz, x: num(&s["x"]).unwrap_or(0.0) as i64, y: num(&s["y"]).unwrap_or(0.0) as i64, scale: num(&s["scale"]).filter(|s| *s > 0.0).unwrap_or(1.0), rr: num(&s["rr"]).unwrap_or(0.0) as i64, off: true, placed: num(&s["x"]).is_some() }
+        };
+        rs.push(r);
+    }
+    for (name, what, val) in changes {
+        let Some(i) = rs.iter().position(|r| r.name == *name) else { return false };
+        let before = if rs[i].off { (0, 0) } else { rs[i].size() };
+        let (bx, by) = (rs[i].x, rs[i].y);
+        match what.as_str() {
+            "off" => {
+                let on = val.as_bool() == Some(true);
+                if on && rs[i].off {
+                    // (back on: where it was if that's free, else after the last screen on the right)
+                    let (w, h) = rs[i].size();
+                    let hit = !rs[i].placed || rs.iter().enumerate().any(|(k, o)| k != i && !o.off && { let (ow, oh) = o.size(); bx < o.x + ow && o.x < bx + w && by < o.y + oh && o.y < by + h });
+                    if hit { rs[i].x = rs.iter().filter(|o| !o.off).map(|o| o.x + o.size().0).max().unwrap_or(0); rs[i].y = 0; }
+                    rs[i].off = false;
+                    continue;
+                }
+                rs[i].off = !on;
+            }
+            "mode" => {
+                let t = val.as_str().unwrap_or("");
+                let Some((size, hz)) = t.split_once('@') else { return false };
+                let Some((w, h)) = size.split_once('x') else { return false };
+                let (Ok(w), Ok(h), Ok(hz)) = (w.parse::<i64>(), h.parse::<i64>(), hz.parse::<f64>()) else { return false };
+                rs[i].w = w; rs[i].h = h; rs[i].hz = hz;
+            }
+            "scale" => { let s = val.as_f64().unwrap_or(1.0); if !(0.25..=8.0).contains(&s) { return false; } rs[i].scale = (s * 100.0).round() / 100.0; }
+            "transform" => rs[i].rr = TURNS.iter().position(|t| Some(t.0) == val.as_str()).unwrap_or(0) as i64,
+            "position" => {
+                let t = val.as_str().unwrap_or("");
+                let part = |k: &str| t.split_whitespace().find_map(|p| p.strip_prefix(k)).and_then(|n| n.parse::<i64>().ok());
+                let (Some(x), Some(y)) = (part("x="), part("y=")) else { return false };
+                rs[i].x = x; rs[i].y = y;
+                continue;
+            }
+            _ => return false,
+        }
+        // (its size changed: the screens touching its right or bottom edge keep touching it, when
+        // that lands them on no other screen. Switched off or on: the others stay where they are)
+        if what == "off" { continue; }
+        let after = rs[i].size();
+        let (dx, dy) = (after.0 - before.0, after.1 - before.1);
+        let overlaps = |rs: &[R], k: usize, x: i64, y: i64| { let (w, h) = rs[k].size(); rs.iter().enumerate().any(|(j, o)| j != k && !o.off && { let (ow, oh) = o.size(); x < o.x + ow && o.x < x + w && y < o.y + oh && o.y < y + h }) };
+        for k in 0..rs.len() {
+            if k == i || rs[k].off { continue; }
+            let (ow, oh) = rs[k].size();
+            let (ox, oy) = (rs[k].x, rs[k].y);
+            let beside = ox == bx + before.0 && oy < by + before.1 && by < oy + oh;
+            let below = oy == by + before.1 && ox < bx + before.0 && bx < ox + ow;
+            let (nx, ny) = (if dx != 0 && beside { ox + dx } else { ox }, if dy != 0 && below { oy + dy } else { oy });
+            if (nx, ny) != (ox, oy) && !overlaps(&rs, k, nx, ny) { rs[k].x = nx; rs[k].y = ny; }
+        }
+    }
+    let (mx, my) = (rs.iter().filter(|r| !r.off).map(|r| r.x).min().unwrap_or(0), rs.iter().filter(|r| !r.off).map(|r| r.y).min().unwrap_or(0));
+    let mut j = serde_json::Map::new();
+    for r in &rs {
+        if r.w <= 0 || r.h <= 0 { continue; }
+        let (x, y) = if r.off { (r.x.max(0), r.y.max(0)) } else { (r.x - mx, r.y - my) };
+        j.insert(r.name.clone(), serde_json::json!({ "width": r.w, "height": r.h, "refresh": (r.hz * 1000.0).round() / 1000.0, "x": x, "y": y, "scale": r.scale, "rr": r.rr, "disable": r.off as u8 }));
+    }
+    let ok = mango_script(&["monitors", &Value::Object(j).to_string()]).is_some_and(|o| o.contains("\"ok\": true"));
+    if ok { std::thread::sleep(std::time::Duration::from_millis(250)); mango_stuck_off(); }
+    ok
+}
+
+/// mango: the check below a moment after the shell starts or a screen comes (one at a time: every
+/// screen there is comes one after the other at the start)
+pub fn mango_settle_soon() {
+    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !crate::mango::here() || BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) { return; }
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+        mango_stuck_off();
+    });
+}
+
+/// mango: a screen its rule switches off that mango still has in its layout (frames asked for it
+/// that all fail, an unseen screen the pointer and windows can go to) switched off for real. Done
+/// when the shell starts and after the screens change. The names it had to switch off
+pub fn mango_stuck_off() -> Vec<String> {
+    let saved: Value = mango_script(&["read"]).and_then(|t| serde_json::from_str::<Value>(&t).ok()).map(|v| v["monitors"].clone()).unwrap_or_default();
+    let Some(ms) = crate::mango::monitors() else { return Vec::new() };
+    let off = |name: &str| { let d = &saved[name]["disable"]; d.as_f64().or_else(|| d.as_str().and_then(|t| t.parse().ok())).unwrap_or(0.0) > 0.0 || d.as_bool() == Some(true) };
+    let mut done = Vec::new();
+    for m in &ms {
+        let Some(name) = m["name"].as_str() else { continue };
+        if m["width"].as_i64().unwrap_or(0) > 0 && off(name) && crate::mangoout::switch_off(name) { done.push(name.to_string()); }
+    }
+    done
 }
 
 /// a compositor row's value as it shows, ahead of reading it back (a slider being dragged)

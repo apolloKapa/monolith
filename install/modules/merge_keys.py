@@ -459,6 +459,64 @@ def layout_hypr(cfg_dir, keymap, monolith, fmt):
     print("\n".join(hk.scroll_delay(keymap, lua) + (hk.helpers(keys) if lua else []) + keys + mouse_binds(cfg_dir, lua)))
 
 
+def call_end(text, i):
+    """Where the call whose "(" is at `i` closes (strings skipped), or -1."""
+    d, q, j = 0, None, i
+    while j < len(text):
+        ch = text[j]
+        if q:
+            if ch == "\\":
+                j += 2
+                continue
+            if ch == q:
+                q = None
+        elif ch in "\"'":
+            q = ch
+        elif ch == "(":
+            d += 1
+        elif ch == ")":
+            d -= 1
+            if d == 0:
+                return j
+        j += 1
+    return -1
+
+
+def inline_starts_off(line):
+    """Another shell's start-up call inside a line that starts with something else, as a Lua config
+    writes it on one line: hl.on("hyprland.start", function() hl.exec_cmd("qs -c noctalia-shell") end).
+    Only a line starting with hl.exec_cmd was looked at, so that one stayed and Noctalia's bar came
+    up next to Monolith's. The call alone goes into a block comment, --[[ monolith-off: … ]] (the
+    rest of the line works as before; `monolith hyprland off` takes the comment away again)."""
+    body = line.lstrip()
+    if not body or body.startswith("--"):
+        return line, 0
+    lead = len(line) - len(body)
+    out, n, i = line, 0, lead + 1
+    while True:
+        m = re.compile(r"(?<![\w.])hl\.exec_cmd\s*\(").search(out, i)
+        if not m:
+            break
+        before = out[:m.start()]
+        # (in a block comment already, or after a line comment: not code)
+        if before.rfind("--[[") > before.rfind("]]") or re.search(r"--(?!\[\[)", re.sub(r"--\[\[.*?\]\]", "", before)):
+            i = m.end()
+            continue
+        end = call_end(out, m.end() - 1)
+        if end < 0:
+            break
+        call = out[m.start():end + 1]
+        cm = re.match(r'hl\.exec_cmd\s*\(\s*"((?:[^"\\]|\\.)*)"', call)
+        if cm and autostart_off(cm.group(1)) and "]]" not in call:
+            rep = "--[[ " + MARK + call + " ]]"
+            out = out[:m.start()] + rep + out[end + 1:]
+            i = m.start() + len(rep)
+            n += 1
+        else:
+            i = end + 1
+    return out, n
+
+
 def merge_hypr(cfg_dir, keymap, monolith, fmt):
     lua = fmt == "lua"
     ext = ".lua" if lua else ".conf"
@@ -484,6 +542,13 @@ def merge_hypr(cfg_dir, keymap, monolith, fmt):
     for path in files:
         lines = open(path, encoding="utf-8").read().split("\n")
         changed = False
+        # (another shell's start-up call inside a line that starts with something else: hl.on(…))
+        if lua:
+            for i, line in enumerate(lines):
+                new, k = inline_starts_off(line)
+                if k:
+                    lines[i] = new; changed = True
+                    counts["autostart off"] = counts.get("autostart off", 0) + k
         for a, b, text, again in statements(lines, lua, c):
             # start-up lines of another shell's
             if lua:

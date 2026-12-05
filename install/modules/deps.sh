@@ -82,7 +82,21 @@ OPT_KEYBIND_APPS=true
 # the desktop Monolith runs on: niri (its own setup) or Hyprland (Monolith takes over as its shell,
 # see hyprland.sh). Guessed: Hyprland if you're in it now, or Monolith already runs there, or it's
 # installed and niri isn't
+# a virtual machine (the CPU says so: works with or without systemd)
+vm_here() {
+    grep -qw hypervisor /proc/cpuinfo 2>/dev/null
+}
+# a GPU niri can draw with (a render node). Without one (a VM with no 3D acceleration, QXL) niri
+# can't start its session: a black screen at login
+gpu_node_here() {
+    compgen -G "/dev/dri/renderD*" >/dev/null
+}
+
 guess_desktop() {
+    # (mango: when this runs inside it, or Monolith was set up there before)
+    if [ -n "${MANGO_INSTANCE_SIGNATURE:-}" ] || { declare -f mango_switched >/dev/null && mango_switched && [ -z "$HYPRLAND_INSTANCE_SIGNATURE" ] && [ -z "${NIRI_SOCKET:-}" ]; }; then
+        echo mango; return
+    fi
     if [ -n "$HYPRLAND_INSTANCE_SIGNATURE" ] || hypr_switched \
         || { hypr_present && ! command -v niri >/dev/null 2>&1; }; then echo hyprland; else echo niri; fi
 }
@@ -148,7 +162,12 @@ pkg_needed() {
     if [ "$PKG_NEEDED_FOR" != "${DESKTOP:-}" ]; then
         PKG_NEEDED_FOR="${DESKTOP:-}"
         PKG_NEEDED_LIST=" qt6-wayland python matugen jq git wl-clipboard pipewire wireplumber grim procps-ng "
-        [ "${DESKTOP:-}" = hyprland ] || PKG_NEEDED_LIST+="niri xwayland-satellite "
+        case "${DESKTOP:-}" in
+            hyprland) ;;
+            # (mango: it, and the portal its screen sharing goes through)
+            mango) PKG_NEEDED_LIST+="mangowm xdg-desktop-portal-wlr " ;;
+            *) PKG_NEEDED_LIST+="niri xwayland-satellite " ;;
+        esac
     fi
     [[ "$PKG_NEEDED_LIST" == *" $1 "* ]]
 }
@@ -160,12 +179,14 @@ all_target_packages() {
     for p in "${REQUIRED_PKGS[@]}"; do echo "$p"; done
     # (Hyprland as the desktop: no niri, its Xwayland helper or its portal; Hyprland brings its own)
     local skip=" "
-    [ "$DESKTOP" = hyprland ] && skip=" niri xwayland-satellite xdg-desktop-portal-gnome "
+    { [ "$DESKTOP" = hyprland ] || [ "$DESKTOP" = mango ]; } && skip=" niri xwayland-satellite xdg-desktop-portal-gnome "
     if [ "$OPT_KEYBIND_APPS" = true ]; then
         for p in "${KEYBIND_PKGS[@]}"; do [[ "$skip" == *" $p "* ]] || resolve_pkg "$p"; done
-    elif [ "$DESKTOP" != hyprland ]; then
+    elif [ "$DESKTOP" = niri ]; then
         echo niri
     fi
+    # (mango as the desktop: mango itself, Xwayland in it, and the screen-sharing portal)
+    [ "$DESKTOP" = mango ] && printf '%s\n' mangowm xdg-desktop-portal-wlr
     if [ "$OPT_SDDM" = true ]; then sddm_packages; fi
     for p in "${PM_EXTRA_PKGS[@]}"; do echo "$p"; done
     # (Artix: the services' start scripts, their own packages there)

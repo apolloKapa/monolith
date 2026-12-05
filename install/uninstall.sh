@@ -62,10 +62,12 @@ for p in "$SHELL_HOME" "$BIN/monolith" "$BIN/monolith-bar" "$STATE/monolith"; do
 login_theme=false
 { [ -e "$SDDM_THEME" ] || [ -e "$SDDM_CONF" ] || [ -e /etc/pam.d/monolith ] || [ -d /var/lib/monolith ]; } && login_theme=true
 niri_backup="$(ls -d "${NIRI_DIR}_backup"/backup_* 2>/dev/null | sort | head -n 1)"
+mango_on=false
+[ -f "$CONF/mango/monolith/init.conf" ] && mango_on=true
 hypr_on=false
 { [ -f "$HYPR_DIR/monolith/init.lua" ] || [ -f "$HYPR_DIR/monolith/init.conf" ] || [ -f "$HYPR_DIR/monolith.lua" ] || [ -f "$HYPR_DIR/monolith.conf" ]; } && hypr_on=true
 
-if [ "$installed" = false ] && [ "$login_theme" = false ] && [ "$hypr_on" = false ]; then
+if [ "$installed" = false ] && [ "$login_theme" = false ] && [ "$hypr_on" = false ] && [ "$mango_on" = false ]; then
     echo "Monolith doesn't seem to be installed for $USER (nothing of it in ~/.local or the login screen)."
     exit 0
 fi
@@ -81,6 +83,7 @@ echo "  • its colours in GTK, Qt and kitty (and fastfetch's config from before
 [ "$login_theme" = true ] && echo "  • its login screen theme and lock screen sign-in file (asks for your password)"
 [ -d "$NIRI_DIR" ] && echo "  • niri: your config stays as it is; only Monolith's startup line and keybinds come out of it"
 [ "$hypr_on" = true ] && echo "  • Hyprland: your config stays as it is; only Monolith's part comes out (and lines it turned off are on again)"
+[ "$mango_on" = true ] && echo "  • mango: your config stays as it is; only Monolith's part comes out (and lines it turned off are on again)"
 echo
 echo "Kept: your wallpapers, your AppImages and the packages Monolith installed (niri, kitty, …)."
 echo "Your settings (~/.config/monolith) are kept unless you say otherwise below."
@@ -132,6 +135,17 @@ if [ "$hypr_on" = true ]; then
         [ -d "$CONF/hypr.before-monolith" ] && note "your Hyprland config from before Monolith is still in ~/.config/hypr.before-monolith, if you ever want it"
     else
         warn "Hyprland: Monolith's part is in $HYPR_DIR/monolith; remove it and the lines that load it from hyprland.conf"
+    fi
+fi
+# mango: the same (the installer's own undo, without swapping in the backup)
+if [ "$mango_on" = true ]; then
+    mod=""
+    for m in "$SHELL_HOME/install/modules/mango.sh" "$(dirname "$0")/modules/mango.sh"; do [ -f "$m" ] && { mod="$m"; break; }; done
+    if [ -n "$mod" ]; then
+        ( C_GREEN=$G; C_YELLOW=$Y; C_RED=$R; C_CYAN=$C; RESET=$X; . "$mod"; MANGO_BACKUP="/nonexistent/monolith-keep-current"; mango_undo >/dev/null ) && done_ "Monolith's part taken out of your mango config"
+        [ -d "$CONF/mango.before-monolith" ] && note "your mango config from before Monolith is still in ~/.config/mango.before-monolith, if you ever want it"
+    else
+        warn "mango: Monolith's part is in $CONF/mango/monolith; remove it and the line that loads it from config.conf"
     fi
 fi
 # niri: your config as it is now, only Monolith's lines out (the backup from before Monolith stays where it is)

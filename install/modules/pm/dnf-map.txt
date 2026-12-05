@@ -93,6 +93,10 @@ xdg-utils                 xdg-utils
 niri                      niri
 xwayland-satellite        xwayland-satellite
 xdg-desktop-portal-gnome  xdg-desktop-portal-gnome
+# (mango as the desktop: built from its source against Fedora's wlroots 0.20 and scenefx 0.5,
+# Fedora 44 and later; and the portal its screen sharing goes through)
+mangowm                   src:mango
+xdg-desktop-portal-wlr    xdg-desktop-portal-wlr
 swaylock                  swaylock
 thunar                    Thunar
 tumbler                   tumbler

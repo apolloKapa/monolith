@@ -130,6 +130,8 @@ portage_write_conf() {
             "# setpriv, which Monolith starts its idle/lock, clipboard and file watchers with" \
             "sys-apps/util-linux caps" \
             "gui-wm/niri screencast dbus" \
+            "# mango: X11 apps (Steam, games) in it" \
+            "gui-wm/mangowm X" \
             "media-gfx/imagemagick jpeg png webp svg" \
             "app-text/tessdata_fast l10n_en" \
             "media-sound/cava pipewire" \

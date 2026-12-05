@@ -33,6 +33,17 @@ share_with_other_shell() {
 OTHER_SHELLS_RX='noctalia|caelestia|illogical|end-4|dms|dankmaterial|inir|serpantinum|hyprpanel|waybar|ags|astal|eww|nwg-panel|nwg-dock|ironbar|yambar|swaync|mako|dunst|fnott|hyprpaper|swww|awww|swaybg|mpvpaper|wpaperd'
 OTHER_SHELL_PROC_RX='(^|/)(qs|quickshell) (-c|--config) *(noctalia|caelestia|ii|dms|illogical)|noctalia-shell|caelestia|(^|/)waybar( |$)|(^|/)ags( |$)|(^|/)hyprpanel|(^|/)dms run'
 
+# other shells' processes, recognised however they were started (shell/scripts/other_shells.py:
+# qs -c / --config / -p with Noctalia's, Caelestia's … config, their own programs)
+MIGRATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+other_shells_py() {
+    local f
+    for f in "$MIGRATE_DIR/../../monolith/shell/scripts/other_shells.py" "$HOME/.local/share/monolith/shell/scripts/other_shells.py"; do
+        [ -f "$f" ] && { python3 "$f" "$@"; return; }
+    done
+    return 1
+}
+
 other_shell_cmd() {   # is this command line another shell's (and not Monolith's)?
     local c="$1"
     [[ "$c" == *monolith* ]] && return 1
@@ -40,8 +51,8 @@ other_shell_cmd() {   # is this command line another shell's (and not Monolith's
 }
 
 in_monolith_session() {
-    case "${XDG_CURRENT_DESKTOP:-}" in *[Nn]iri*|*Hyprland*) return 0 ;; esac
-    [ -n "${NIRI_SOCKET:-}" ] || [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]
+    case "${XDG_CURRENT_DESKTOP:-}" in *[Nn]iri*|*Hyprland*|*mango*) return 0 ;; esac
+    [ -n "${NIRI_SOCKET:-}" ] || [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] || [ -n "${MANGO_INSTANCE_SIGNATURE:-}" ]
 }
 
 quiet_other_shells() {
@@ -56,12 +67,13 @@ quiet_other_shells() {
             dir="$HOME/.config/systemd/user/$unit.d"
             mkdir -p "$dir"
             cat > "$dir/monolith-off.conf" <<'UNIT'
-# Monolith's installer: not started in niri or Hyprland sessions, where Monolith is the shell (other
-# desktops still start it). Delete this file and run `systemctl --user daemon-reload` to undo.
+# Monolith's installer: not started in niri, Hyprland or mango sessions, where Monolith is the shell
+# (other desktops still start it). Delete this file and run `systemctl --user daemon-reload` to undo.
 [Unit]
 ConditionEnvironment=!XDG_CURRENT_DESKTOP=niri
 ConditionEnvironment=!XDG_CURRENT_DESKTOP=Niri
 ConditionEnvironment=!XDG_CURRENT_DESKTOP=Hyprland
+ConditionEnvironment=!XDG_CURRENT_DESKTOP=mango
 UNIT
             quieted+=("$unit (systemd)")
             in_monolith_session && systemctl --user stop "$unit" 2>/dev/null
@@ -99,6 +111,11 @@ UNIT
             [[ "$cmd" == *monolith* ]] && continue
             kill "$pid" 2>/dev/null && stopped+=("$comm")
         done
+        # (and however else they were started: qs -n -c noctalia, qs -p …/noctalia-shell, …;
+        # this session's only. Serpantinum keeps running in its own sessions)
+        local more
+        more="$(other_shells_py stop --session --except Serpantinum 2>/dev/null)"
+        [ -n "$more" ] && stopped+=($more)
         [ ${#stopped[@]} -gt 0 ] && quieted+=("running: ${stopped[*]}")
     fi
     [ ${#quieted[@]} -eq 0 ] && return 0

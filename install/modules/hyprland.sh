@@ -191,6 +191,8 @@ hypr_undo() {
         sed -i '/^require("monolith")$/d' "$HYPR_DIR/hyprland.lua" 2>/dev/null
         sed -i "\|^source = $HYPR_DIR/monolith.conf$|d" "$HYPR_DIR/hyprland.conf" 2>/dev/null
         find "$HYPR_DIR" \( -name "*.lua" -o -name "*.conf" \) -type f -exec sed -i -E "s/^([[:space:]]*)(-- |# )${HYPR_MARK}/\1/" {} +
+        # (and a start-up call turned off inside a line: --[[ monolith-off: hl.exec_cmd("…") ]])
+        find "$HYPR_DIR" -name "*.lua" -type f -exec sed -i -E 's/--\[\[ '"${HYPR_MARK}"'(([^]]|\][^]])*) \]\]/\1/g' {} +
     else
         local keep="$HOME/.config/hypr.with-monolith"
         rm -rf "$keep"

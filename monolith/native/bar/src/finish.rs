@@ -1028,41 +1028,303 @@ pub fn glass_atop(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32) {
 /// the accent with a bright leading edge) sweeps down it every 4.5 s; the bar and the dock stay still
 pub fn cyber(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, s: f32, accent: Color) {
     if w < 8.0 || h < 8.0 { return; }
+    // (a menu that lays its moving lines on by itself each frame (cyber_scan): only the marks here)
+    if !SCAN_LATER.with(|c| c.get()) { cyber_scan(pm, x, y, w, h, s, accent); }
+    cyber_marks(pm, x, y, w, h, s, accent);
+}
+
+thread_local! {
+    /// a menu's background is being kept to be used again: Cyberpunk's lines are left off it, laid
+    /// on each frame with cyber_scan (the background drawn again 20 times a second for them was
+    /// most of what it took to draw Settings: it went in jerks)
+    static SCAN_LATER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// Cyberpunk's moving lines left off what's drawn until the returned guard goes (see SCAN_LATER)
+pub struct ScanLater(bool);
+impl Drop for ScanLater { fn drop(&mut self) { SCAN_LATER.with(|c| c.set(self.0)); } }
+pub fn scan_later() -> ScanLater { ScanLater(SCAN_LATER.with(|c| c.replace(true))) }
+
+/// Cyberpunk's lines move on menus now (the style, animations on)
+pub fn scan_live() -> bool { crate::draw::look().chamfer && crate::draw::animations_on() }
+
+/// How a menu's moving lines are drawn. Live: as they are now. The other three are for ScanKeep:
+/// without them, and with the panel all the lines' white or all the bar's accent under what's on it
+#[derive(Clone, Copy, PartialEq)]
+pub enum ScanMode { Live, Plain, White, Accent }
+thread_local! {
+    static SCAN_MODE: std::cell::Cell<ScanMode> = const { std::cell::Cell::new(ScanMode::Live) };
+    /// the panels whose lines moved in what was just drawn (ScanKeep::build: one, or it isn't kept)
+    static SCAN_RECTS: std::cell::RefCell<Vec<[f32; 5]>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// the lines as at this moment (ms) instead of now (the tests, and the check of a kept menu)
+    static SCAN_AT: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+struct ScanModeWas(ScanMode);
+impl Drop for ScanModeWas { fn drop(&mut self) { SCAN_MODE.with(|c| c.set(self.0)); } }
+fn scan_mode(m: ScanMode) -> ScanModeWas { ScanModeWas(SCAN_MODE.with(|c| c.replace(m))) }
+
+/// where the lines are at a moment: how far the light rows have crawled, the scan bar's leading
+/// edge and its height (logical px; no edge: between two sweeps, or nothing moves)
+struct ScanAt { drift: i32, sweep: f32, bar_h: f32 }
+fn scan_at(lh: f32, moving: bool) -> ScanAt {
+    // (whole milliseconds: counted in f32 seconds the clock's steps grow with the hours the shell
+    // has run, 16 ms after a day and a half, and the bar went down in those steps)
+    let ms = SCAN_AT.with(|c| c.get()).unwrap_or_else(crate::draw::clock_ms);
+    let bar_h = (lh * 0.45).min(160.0);
+    if !moving { return ScanAt { drift: 0, sweep: 0.0, bar_h }; }
+    let t = (ms % 5400) as f32 / 4500.0;
+    ScanAt { drift: ((ms / 50) % 384) as i32, sweep: if t <= 1.0 { 1.0 + t * (lh + bar_h) } else { 0.0 }, bar_h }
+}
+impl ScanAt {
+    /// a row's light line (one in three, in logical px)
+    fn lit(&self, ly: f32) -> bool { (ly.floor() as i32 - self.drift).rem_euclid(3) == 0 }
+    /// how much of the bar's accent a row gets, in 256ths (90 at most, at its leading edge)
+    fn bar(&self, ly: f32) -> i32 {
+        let t = if self.sweep > 0.0 { (ly - (self.sweep - self.bar_h)) / self.bar_h } else { -1.0 };
+        let a = if t > 0.0 && t < 1.0 { if t < 0.8 { 0.07 * t / 0.8 } else if t < 0.97 { 0.07 + 0.09 * (t - 0.8) / 0.17 } else { 0.16 + 0.19 * (t - 0.97) / 0.03 } } else { 0.0 };
+        (a * 256.0).round() as i32
+    }
+}
+/// the light lines' strength, in 256ths
+const SCAN_LINE: i32 = 19;
+
+/// Cyberpunk's lines on a panel: one light row in three (crawling on a menu) and the scan bar
+pub fn cyber_scan(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, s: f32, accent: Color) {
+    if w < 8.0 || h < 8.0 { return; }
     let (cw, ch) = (pm.width() as i32, pm.height() as i32);
     let moving = crate::draw::in_menu() && crate::draw::animations_on();
-    let ms = (crate::draw::clock_s() * 1000.0) as u64;
-    let drift = if moving { ((ms / 50) % 384) as i32 } else { 0 };
-    // the scan bar (logical px): its leading edge, its height
-    let (lw, lh) = (w / s, h / s);
-    let bar_h = (lh * 0.45).min(160.0);
-    let sweep = if moving { let t = (ms % 5400) as f32 / 4500.0; if t <= 1.0 { 1.0 + t * (lh + bar_h) } else { 0.0 } } else { 0.0 };
     let acc = [(accent.red() * 255.0) as i32, (accent.green() * 255.0) as i32, (accent.blue() * 255.0) as i32];
     let (x0, x1) = ((x.floor() as i32).max(0), ((x + w).ceil() as i32).min(cw));
     let (y0, y1) = ((y.floor() as i32).max(0), ((y + h).ceil() as i32).min(ch));
+    let mode = SCAN_MODE.with(|c| c.get());
+    if moving && mode != ScanMode::Live {
+        // (for ScanKeep: the panel without its lines, or all of what a line or the bar goes towards)
+        SCAN_RECTS.with(|r| r.borrow_mut().push([x, y, w, h, s]));
+        if mode == ScanMode::Plain { return; }
+        let data = pm.data_mut();
+        for py in y0..y1 {
+            let row = (py * cw) as usize * 4;
+            for px in data[row + x0 as usize * 4..row + x1 as usize * 4].chunks_exact_mut(4) {
+                let pa = px[3] as i32;
+                if pa == 0 { continue; }
+                for c in 0..3 { px[c] = if mode == ScanMode::White { pa } else { (acc[c] * pa * 257) >> 16 } as u8; }
+            }
+        }
+        return;
+    }
+    let at = scan_at(h / s, moving);
     let data = pm.data_mut();
     for py in y0..y1 {
         let ly = (py as f32 + 0.5 - y) / s;
-        // (one light row in three, in logical px: crawling down on a menu)
-        let lit = ((ly.floor() as i32 - drift).rem_euclid(3)) == 0;
-        let a_line = if lit { 0.075 } else { 0.0 };
-        let t = if sweep > 0.0 { (ly - (sweep - bar_h)) / bar_h } else { -1.0 };
-        let a_bar = if t > 0.0 && t < 1.0 { if t < 0.8 { 0.07 * t / 0.8 } else if t < 0.97 { 0.07 + 0.09 * (t - 0.8) / 0.17 } else { 0.16 + 0.19 * (t - 0.97) / 0.03 } } else { 0.0 };
-        if a_line == 0.0 && a_bar == 0.0 { continue; }
+        let a_line: i32 = if at.lit(ly) { SCAN_LINE } else { 0 };
+        // (in 256ths, whole numbers: each pixel's sums in floats took most of a frame on a big menu)
+        let a_bar = at.bar(ly);
+        if a_line == 0 && a_bar == 0 { continue; }
         let row = (py * cw) as usize * 4;
-        for px in x0..x1 {
-            let i = row + px as usize * 4;
-            let pa = data[i + 3] as i32;
+        for px in data[row + x0 as usize * 4..row + x1 as usize * 4].chunks_exact_mut(4) {
+            let pa = px[3] as i32;
             if pa == 0 { continue; }
             // (over what's there, only as much as the panel is there)
             for c in 0..3 {
-                let mut v = data[i + c] as f32;
-                if a_line > 0.0 { v += (pa as f32 - v) * a_line; }
-                if a_bar > 0.0 { v += ((acc[c] * pa / 255) as f32 - v) * a_bar; }
-                data[i + c] = v.round().clamp(0.0, pa as f32) as u8;
+                let mut v = px[c] as i32;
+                if a_line > 0 { v += ((pa - v) * a_line + 128) >> 8; }
+                if a_bar > 0 { v += ((((acc[c] * pa * 257) >> 16) - v) * a_bar + 128) >> 8; }
+                px[c] = v.clamp(0, pa) as u8;
             }
         }
     }
-    // the HUD marks
+}
+
+/// `dst` a part of the way to `to` (`k` 256ths, 128 at most), a byte at a time
+fn toward(dst: &mut [u8], to: &[u8], k: i32) {
+    let k = k.clamp(0, 128) as i16;
+    for (d, t) in dst.iter_mut().zip(to) {
+        let v = *d as i16;
+        *d = (v + (((*t as i16 - v) * k + 128) >> 8)) as u8;
+    }
+}
+
+/// A menu kept for Cyberpunk's moving lines, so they go with every frame of the screen without
+/// the menu drawn again each time (a whole menu takes 4 ms; a 240 Hz screen's frame is 4 ms long.
+/// Drawn 50 times a second off a timer instead, the bar went down in jerks). The lines lie
+/// under what's on the menu, so three pictures of it are kept: without the lines, and with the
+/// panel all white, all accent under it. A row with a line is the first a part of the way to the
+/// second, the bar's rows on to the third: the same sums as drawing them, whatever is on top.
+#[derive(Default)]
+pub struct ScanKeep {
+    plain: Vec<u8>, white: Vec<u8>, accent: Vec<u8>,
+    /// `plain` with the light rows as they are at `base_drift`: what a frame starts from
+    base: Vec<u8>, base_drift: Option<i32>,
+    /// the panel the lines are on (x, y, w, h in the picture's px, its scale); the picture's width
+    rect: [f32; 5], w: usize,
+    ok: bool,
+    /// the bar's rows in the frame last made from this (None: none made yet)
+    shown: Option<(usize, usize)>,
+    /// the menu is being drawn whole again: kept on if that turns out the same (still_same)
+    held: bool,
+    tmp: Vec<u8>,
+}
+
+/// The moving lines stay where they are while this lives (a whole draw of a menu: what's kept of
+/// it is compared with it, at one moment)
+pub struct ScanClock(bool);
+impl Drop for ScanClock { fn drop(&mut self) { if self.0 { SCAN_AT.with(|c| c.set(None)); } } }
+pub fn scan_clock() -> ScanClock {
+    ScanClock(SCAN_AT.with(|c| if c.get().is_none() { c.set(Some(crate::draw::clock_ms())); true } else { false }))
+}
+
+impl ScanKeep {
+    /// what's on the menu changed (it's drawn whole again): nothing kept holds
+    pub fn clear(&mut self) { self.ok = false; self.held = false; self.shown = None; self.base_drift = None; }
+    /// the menu is about to be drawn whole: what's kept isn't used until it's seen to be the same
+    pub fn doubt(&mut self) { if self.ok { self.ok = false; self.held = true; } }
+    /// the menu drawn whole (under scan_clock): what was kept holds if it gives this very picture.
+    /// A draw that changed nothing to see (something looked up again, the same as before) used to
+    /// cost the menu kept anew, three drawings of it: the bar stood still for two frames each time
+    pub fn still_same(&mut self, canvas: &[u8]) {
+        if !std::mem::take(&mut self.held) { return; }
+        self.ok = true;
+        let mut tmp = std::mem::take(&mut self.tmp);
+        tmp.resize(canvas.len(), 0);
+        let same = self.paint(&mut tmp).is_some()
+            && canvas.chunks(4096).zip(tmp.chunks(4096)).all(|(a, b)| a.iter().zip(b).fold(0u8, |m, (x, y)| m.max(x.abs_diff(*y))) <= 2);
+        self.tmp = tmp;
+        if !same { self.clear(); }
+    }
+    pub fn ready(&self) -> bool { self.ok }
+    /// the kept picture's size (px)
+    pub fn size(&self) -> (usize, usize) { (self.w, if self.w > 0 { self.plain.len() / (self.w * 4) } else { 0 }) }
+
+    /// keeps the menu: `paint` draws it whole into the canvas (called three times), and the canvas
+    /// ends as it is now. False: nothing kept (no panel with moving lines on it, or more than one),
+    /// the canvas drawn the usual way
+    pub fn build(&mut self, canvas: &mut [u8], w: usize, mut paint: impl FnMut(&mut [u8])) -> bool {
+        self.clear();
+        SCAN_RECTS.with(|r| r.borrow_mut().clear());
+        for (mode, keep) in [(ScanMode::Plain, &mut self.plain), (ScanMode::White, &mut self.white), (ScanMode::Accent, &mut self.accent)] {
+            let _m = scan_mode(mode);
+            paint(canvas);
+            keep.clear();
+            keep.extend_from_slice(canvas);
+        }
+        let rects = SCAN_RECTS.with(|r| std::mem::take(&mut *r.borrow_mut()));
+        // (each drawing told of its panel: the same one three times)
+        if w == 0 || rects.len() != 3 || rects[1] != rects[0] || rects[2] != rects[0] { paint(canvas); return false; }
+        self.rect = rects[0];
+        self.w = w;
+        self.ok = true;
+        if self.paint(canvas).is_none() { self.clear(); paint(canvas); return false; }
+        if std::env::var_os("MONOLITH_SCAN_CHECK").is_some() {
+            // (the test session: the kept menu against the menu drawn the usual way, at one moment)
+            let was = SCAN_AT.with(|c| c.get());
+            let ms = was.unwrap_or_else(crate::draw::clock_ms);
+            SCAN_AT.with(|c| c.set(Some(ms)));
+            let mut live = vec![0u8; canvas.len()];
+            paint(&mut live);
+            self.clear(); self.ok = true;
+            let mut kept = vec![0u8; canvas.len()];
+            let _ = self.paint(&mut kept);
+            SCAN_AT.with(|c| c.set(was));
+            let (worst, off) = live.iter().zip(&kept).fold((0u8, 0usize), |(m, n), (a, b)| { let d = a.abs_diff(*b); (m.max(d), n + (d > 2) as usize) });
+            eprintln!("scan check: kept against drawn, worst difference {worst} of 255, {off} of {} values more than 2 apart", live.len());
+            self.clear(); self.ok = true;
+            let _ = self.paint(canvas);
+        }
+        true
+    }
+
+    /// a frame from what's kept, the lines where they are now. The rows that differ from the
+    /// frame made before (first, one past the last); None: the canvas isn't the kept size
+    pub fn paint(&mut self, canvas: &mut [u8]) -> Option<(usize, usize)> {
+        let row = self.w * 4;
+        if !self.ok || row == 0 || canvas.len() != self.plain.len() || self.white.len() != self.plain.len() || self.accent.len() != self.plain.len() { return None; }
+        let rows = canvas.len() / row;
+        let [_, y, _, h, s] = self.rect;
+        let at = scan_at(h / s, true);
+        let (y0, y1) = ((y.floor() as i32).clamp(0, rows as i32) as usize, ((y + h).ceil() as i32).clamp(0, rows as i32) as usize);
+        let ly = |py: usize| (py as f32 + 0.5 - y) / s;
+        let mut all = self.shown.is_none();
+        if self.base_drift != Some(at.drift) || self.base.len() != self.plain.len() {
+            // (the light rows moved on, 20 times a second: where a frame starts from made again)
+            self.base.clear();
+            self.base.extend_from_slice(&self.plain);
+            for py in (y0..y1).filter(|py| at.lit(ly(*py))) { toward(&mut self.base[py * row..(py + 1) * row], &self.white[py * row..(py + 1) * row], SCAN_LINE); }
+            self.base_drift = Some(at.drift);
+            all = true;
+        }
+        canvas.copy_from_slice(&self.base);
+        let mut band = (0usize, 0usize);
+        for py in y0..y1 {
+            let k = at.bar(ly(py));
+            if k <= 0 { continue; }
+            toward(&mut canvas[py * row..(py + 1) * row], &self.accent[py * row..(py + 1) * row], k);
+            band = if band.1 == 0 { (py, py + 1) } else { (band.0, py + 1) };
+        }
+        let was = self.shown.replace(band);
+        if all { return Some((0, rows)); }
+        Some(match (was.filter(|b| b.1 > b.0), band.1 > band.0) {
+            (Some(b), true) => (b.0.min(band.0), b.1.max(band.1)),
+            (Some(b), false) => b,
+            (None, true) => band,
+            (None, false) => (0, 0),
+        })
+    }
+}
+
+#[cfg(test)]
+mod scan_test {
+    use super::*;
+    // a kept menu's frame is the menu drawn with its lines, under whatever lies on the panel
+    #[test]
+    fn kept_is_as_drawn() {
+        let (w, h) = (96u32, 400u32);
+        let accent = Color::from_rgba8(0, 229, 255, 255);
+        let paint = |canvas: &mut [u8]| {
+            canvas.fill(0);
+            let mut pm = PixmapMut::from_bytes(canvas, w, h).unwrap();
+            let _menu = crate::draw::bubbly();
+            // (a see-through panel, its lines, then things over it: solid, see-through, soft-edged)
+            crate::draw::Painter::pill_plain(&mut pm, 2.0, 2.0, 92.0, 396.0, 12.0, Color::from_rgba8(14, 16, 24, 230));
+            cyber_scan(&mut pm, 2.0, 2.0, 92.0, 396.0, 1.0, accent);
+            crate::draw::Painter::pill_plain(&mut pm, 10.0, 20.0, 40.0, 120.0, 9.0, Color::from_rgba8(240, 240, 240, 255));
+            crate::draw::Painter::pill_plain(&mut pm, 30.0, 100.0, 60.0, 200.0, 20.0, Color::from_rgba8(200, 30, 60, 120));
+            crate::draw::Painter::pill_plain(&mut pm, 6.0, 330.0, 84.0, 50.0, 25.0, Color::from_rgba8(0, 0, 0, 60));
+        };
+        if !crate::draw::animations_on() { return; }
+        let mut keep = ScanKeep::default();
+        let mut canvas = vec![0u8; (w * h * 4) as usize];
+        // (moments with the bar at the top, half-way, leaving, and between two sweeps)
+        for ms in [40u64, 1210, 2377, 3333, 4444, 5000, 123_456_789] {
+            SCAN_AT.with(|c| c.set(Some(ms)));
+            assert!(keep.build(&mut canvas, w as usize, paint), "kept");
+            let mut live = vec![0u8; canvas.len()];
+            paint(&mut live);
+            let worst = live.iter().zip(&canvas).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+            assert!(worst <= 2, "at {ms} ms the kept frame is {worst} of 255 off the drawn one");
+            // (and a frame later, from what's kept alone)
+            SCAN_AT.with(|c| c.set(Some(ms + 4)));
+            let rows = keep.paint(&mut canvas).expect("a frame");
+            paint(&mut live);
+            let worst = live.iter().zip(&canvas).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+            assert!(worst <= 2, "at {} ms the next frame is {worst} of 255 off the drawn one", ms + 4);
+            assert!(rows.1 <= h as usize);
+            // (drawn whole again and the same: still kept; with something else on it: not)
+            keep.doubt();
+            assert!(!keep.ready());
+            keep.still_same(&live);
+            assert!(keep.ready(), "the same picture keeps it");
+            let mut other = live.clone();
+            for v in other[4000..4400].iter_mut() { *v = v.wrapping_add(40); }
+            keep.doubt();
+            keep.still_same(&other);
+            assert!(!keep.ready(), "another picture doesn't");
+        }
+        SCAN_AT.with(|c| c.set(None));
+    }
+}
+
+/// Cyberpunk's HUD marks on a panel (a yellow tick along the top, an accent bracket bottom right)
+fn cyber_marks(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, s: f32, accent: Color) {
+    let (lw, lh) = (w / s, h / s);
     let yellow = crate::draw::c(0xfc, 0xee, 0x0a, 255);
     let cut = (w.min(h) * 0.24).clamp(4.0 * s, 18.0 * s);
     if lw > 120.0 { crate::draw::Painter::pill_plain(pm, x + cut + 10.0 * s, y, 38.0 * s, 2.0 * s, 0.0, yellow); }

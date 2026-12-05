@@ -47,7 +47,19 @@ pub struct Sounds {
     /// next.json's time when read (read again when it changes)
     stamp: Option<SystemTime>,
     born: Option<Instant>,
+    /// the effects playing now: each one waited for once it ends. They never were, and every
+    /// sound played left a dead process behind for as long as the shell ran
+    playing: Vec<std::process::Child>,
 }
+
+/// sounds asked for so far (played or not): a click with nothing else to say anything plays
+/// "click" (`asked`, `click_if_quiet`)
+static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub fn asked() -> u64 { ASKED.load(std::sync::atomic::Ordering::Relaxed) }
+/// a press on something that can be clicked: its "click", unless it played a sound of its own
+/// (opening, switching, closing…) since `before`. Most menus had no sound of their own when
+/// clicked: the effects were heard in Settings and a few tools only
+pub fn click_if_quiet(before: u64) { if asked() == before { play("click"); } }
 
 fn all() -> &'static Mutex<Sounds> { static S: OnceLock<Mutex<Sounds>> = OnceLock::new(); S.get_or_init(|| Mutex::new(Sounds::default())) }
 fn with<R>(f: impl FnOnce(&mut Sounds) -> R) -> R { let mut g = all().lock().unwrap_or_else(|e| e.into_inner()); g.fresh(); f(&mut g) }
@@ -72,7 +84,7 @@ pub fn welcome(name: &str) {
         if v <= 0.0 || s.script.is_empty() { return; }
         let c = std::process::Command::new("sh").arg(&s.script).arg(format!("{v:.2}")).arg(format!("{}/welcome/{name}.wav", s.base))
             .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().ok();
-        if name == "intro" { s.intro = c; }
+        if name == "intro" { s.intro = c; } else if let Some(c) = c { s.playing.push(c); }
     });
 }
 /// the intro stopped (the tour skipped or closed)
@@ -120,6 +132,7 @@ impl Sounds {
     }
 
     fn play(&mut self, name: &str) {
+        ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if !self.on || self.volume <= 0.0 || !self.event_on(name) { return; }
         // (a burst of the same sound plays once)
         if self.last.get(name).is_some_and(|t| t.elapsed().as_millis() < 35) { return; }
@@ -130,26 +143,32 @@ impl Sounds {
     }
 
     /// a file played (the fallback when it isn't there)
-    fn file(&self, f: &str, v: f64, fallback: &str) {
+    fn file(&mut self, f: &str, v: f64, fallback: &str) {
+        ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if self.script.is_empty() { return; }
-        let _ = std::process::Command::new("sh").arg(&self.script).arg(format!("{:.2}", v.clamp(0.0, 1.0))).arg(f).arg(fallback)
-            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+        // (those that ended waited for; pressed fast, the oldest still sounding cut short past a
+        // few at once, so a burst of clicks stays clicks and not a pile of streams)
+        self.playing.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
+        while self.playing.len() >= 6 { let mut c = self.playing.remove(0); let _ = c.kill(); let _ = c.wait(); }
+        if let Ok(c) = std::process::Command::new("sh").arg(&self.script).arg(format!("{:.2}", v.clamp(0.0, 1.0))).arg(f).arg(fallback)
+            .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() { self.playing.push(c); }
     }
 
     /// the chosen pack heard: a little tune of it
     fn demo(&self) {
+        ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = self.dir.clone();
         let (script, v) = (self.script.clone(), self.volume.max(0.1));
         std::thread::spawn(move || {
             for e in ["open", "toggle-on", "click", "close"] {
-                let _ = std::process::Command::new("sh").arg(&script).arg(format!("{v:.2}")).arg(format!("{dir}/{e}.wav")).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+                if let Ok(mut c) = std::process::Command::new("sh").arg(&script).arg(format!("{v:.2}")).arg(format!("{dir}/{e}.wav")).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() { std::thread::spawn(move || { let _ = c.wait(); }); }
                 std::thread::sleep(std::time::Duration::from_millis(170));
             }
         });
     }
 
     /// a notification's sound (whether the effects are on or not)
-    fn notify(&self, urgent: bool) {
+    fn notify(&mut self, urgent: bool) {
         let n = &self.notif;
         let style = n["soundStyle"].as_str().map(String::from).unwrap_or_else(|| if n["soundFile"].as_str().is_some_and(|f| !f.is_empty()) { "file".into() } else { "tone".into() });
         let vol = n["soundVolume"].as_f64().unwrap_or(0.8).clamp(0.05, 1.0);

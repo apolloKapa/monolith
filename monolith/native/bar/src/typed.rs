@@ -46,6 +46,101 @@ thread_local! {
     static BUSY: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
+thread_local! {
+    /// the text shown in the field whose whole text is selected (Ctrl+A, a double click): drawn
+    /// with a highlight behind it, replaced by what's typed or pasted, gone with Backspace
+    static SELECTED: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// what a key did to a field's text (`edit`)
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Edit {
+    /// not a key for the text: the field's own handling goes on (Enter, Escape, arrows…)
+    None,
+    /// the text is another now (typed, pasted, cut, deleted): search again, check again…
+    Changed,
+    /// taken (selected, copied), the text as it was: drawn again
+    Handled,
+}
+
+/// the whole text of a field is selected (what `shown` is: the text, or its dots for a password)
+pub fn select_all(shown: &str) {
+    SELECTED.with(|s| *s.borrow_mut() = (!shown.is_empty()).then(|| shown.to_string()));
+}
+pub fn unselect() { SELECTED.with(|s| *s.borrow_mut() = None); }
+fn selected(shown: &str) -> bool { !shown.is_empty() && SELECTED.with(|s| s.borrow().as_deref() == Some(shown)) }
+
+/// what's on the clipboard, as one line of text (nothing if it isn't text, or wl-paste isn't there)
+fn clipboard_text() -> String {
+    let out = std::process::Command::new("timeout").args(["1", "wl-paste", "--no-newline", "--type", "text"]).stderr(std::process::Stdio::null()).output();
+    let t = out.ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    // (a field is one line: line breaks and tabs become spaces, other control characters go)
+    t.chars().map(|c| if c == '\n' || c == '\t' || c == '\r' { ' ' } else { c }).filter(|c| !c.is_control()).collect::<String>().trim_end().to_string()
+}
+fn copy(t: &str) {
+    if t.is_empty() { return; }
+    let mut c = std::process::Command::new("wl-copy");
+    c.arg("--").arg(t).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    if let Ok(mut ch) = c.spawn() { std::thread::spawn(move || { let _ = ch.wait(); }); }
+}
+
+/// the keys every text field has, the same everywhere: Ctrl+A selects all of it, Ctrl+C copies
+/// (what's selected, else all of it) and Ctrl+X cuts, Ctrl+V pastes, Ctrl+Backspace takes the
+/// last word, Backspace / Delete take what's selected (else a letter), and what's typed takes the
+/// place of what's selected. Fields only took letters typed and Backspace: nothing could be
+/// selected, copied or pasted. `secret`: a password (shown as `dot`s): never copied or cut.
+/// `max`: letters it takes at most. Keys it doesn't handle: Edit::None, for the field's own
+#[allow(clippy::too_many_arguments)]
+pub fn edit(text: &mut String, sym: smithay_client_toolkit::seat::keyboard::Keysym, utf8: Option<&str>, ctrl: bool, shift: bool, secret: Option<char>, max: usize) -> Edit {
+    use smithay_client_toolkit::seat::keyboard::Keysym;
+    let shown = match secret { Some(d) => d.to_string().repeat(text.chars().count()), None => text.clone() };
+    let sel = selected(&shown) || (secret.is_some() && !text.is_empty() && SELECTED.with(|s| s.borrow().as_deref().is_some_and(|x| x.chars().all(|c| Some(c) == secret) && x.chars().count() == text.chars().count())));
+    let fit = |t: &str, room: usize| -> String { t.chars().take(room).collect() };
+    let room = |t: &String| max.saturating_sub(t.chars().count());
+    let out = match sym {
+        Keysym::a | Keysym::A if ctrl => { if text.is_empty() { Edit::Handled } else { select_all(&shown); return Edit::Handled } }
+        Keysym::Home if shift => { if !text.is_empty() { select_all(&shown); } return Edit::Handled }
+        Keysym::c | Keysym::C | Keysym::Insert if ctrl => { if secret.is_none() { copy(text); } return Edit::Handled }
+        Keysym::x | Keysym::X if ctrl => {
+            if secret.is_some() || text.is_empty() { return Edit::Handled }
+            copy(text); text.clear(); Edit::Changed
+        }
+        Keysym::v | Keysym::V if ctrl => paste(text, sel, max),
+        Keysym::Insert if shift => paste(text, sel, max),
+        Keysym::BackSpace | Keysym::Delete if sel => { text.clear(); Edit::Changed }
+        Keysym::BackSpace if ctrl => {
+            // (the last word, and the spaces after it)
+            let t = text.trim_end().to_string();
+            let cut = t.rfind(|c: char| c.is_whitespace()).map(|i| i + 1).unwrap_or(0);
+            text.truncate(cut);
+            Edit::Changed
+        }
+        Keysym::BackSpace => { if text.pop().is_some() { Edit::Changed } else { Edit::Handled } }
+        _ if ctrl => Edit::None,
+        _ => match utf8.filter(|t| !t.is_empty() && t.chars().all(|c| !c.is_control())) {
+            Some(t) => {
+                if sel { text.clear(); }
+                let add = fit(t, room(text));
+                if add.is_empty() && !sel { return Edit::Handled }
+                text.push_str(&add);
+                Edit::Changed
+            }
+            None => { if matches!(sym, Keysym::Escape | Keysym::Left | Keysym::Right | Keysym::End | Keysym::Home) { unselect(); } return Edit::None }
+        },
+    };
+    unselect();
+    out
+}
+
+fn paste(text: &mut String, sel: bool, max: usize) -> Edit {
+    let t = clipboard_text();
+    if t.is_empty() { return Edit::Handled; }
+    if sel { text.clear(); }
+    let room = max.saturating_sub(text.chars().count());
+    text.extend(t.chars().take(room));
+    Edit::Changed
+}
+
 /// something typed is still on its way: another frame is wanted
 pub fn moving() -> bool { BUSY.with(|b| b.get().is_some_and(|t| Instant::now() < t)) }
 
@@ -77,6 +172,11 @@ impl Painter {
     #[allow(clippy::too_many_arguments)]
     pub fn typed(&mut self, pm: &mut PixmapMut, id: u64, s: &str, x: f32, mid: f32, px: f32, col: Color, k: u8) -> f32 {
         let width = self.width_k(s, px, k);
+        // (all of it selected: a highlight behind it)
+        if selected(s) {
+            let hl = Color::from_rgba(col.red(), col.green(), col.blue(), 0.22).unwrap_or(col);
+            Painter::pill_plain(pm, x - px * 0.15, mid - px * 0.72, width + px * 0.3, px * 1.44, px * 0.2, hl);
+        }
         let (t_in, t_out) = (draw::ms(IN_MS), draw::ms(OUT_MS));
         // (animations off, or emoji in their own colours: as it is)
         if t_in <= 0.0 || k == 2 {

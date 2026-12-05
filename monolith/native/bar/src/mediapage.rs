@@ -350,12 +350,9 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
     // inside used to be cleared to nothing before the faint fill, panel and all: a hole in the
     // menu, what's behind it seen through the tab, and sharp, since nothing that faint is blurred)
     Painter::pill_plain(pm, (sx + 1.0) * s, (tby + 5.0) * s, (seg - 2.0) * s, 30.0 * s, 9.0 * s, alpha(tone, 0.22));
-    if let Some(path) = crate::pages::round_rect_path((sx + 0.5) * s, (tby + 4.5) * s, (seg - 1.0) * s, 31.0 * s, 9.5 * s) {
-        let mut paint = tiny_skia::Paint::default();
-        paint.set_color(alpha(tone, 0.45));
-        paint.anti_alias = true;
-        pm.stroke_path(&path, &paint, &tiny_skia::Stroke { width: s, ..Default::default() }, Transform::identity(), None);
-    }
+    // (its edge with the very corners of the fill inside it: Roundness and continuous corners
+    // too. Stroked as a plain rounded rectangle, the two parted at the corners)
+    Painter::ring_plain(pm, sx * s, (tby + 4.0) * s, seg * s, 32.0 * s, 10.0 * s, s, alpha(tone, 0.45));
     for (i, (ic, label)) in [("equalizer", "Equaliser"), ("tune", "Audio"), ("lyrics", "Lyrics")].iter().enumerate() {
         let on = i == v.tab;
         let k = if on { 3 } else { 0 };

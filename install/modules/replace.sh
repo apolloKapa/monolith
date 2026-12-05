@@ -61,7 +61,10 @@ remove_other_shells() {
         backup="$HOME/.local/share/monolith/replaced/$(echo "$name" | tr ' A-Z' '-a-z')-$when"
         mkdir -p "$backup"
 
-        # stopped (never a shell interpreter, never this installer, never anything of Monolith's)
+        # stopped (never a shell interpreter, never this installer, never anything of Monolith's):
+        # however it was started (qs -c noctalia, qs --config …, qs -p /etc/xdg/quickshell/…),
+        # then by its command, as before
+        other_shells_py stop --shell "$name" >/dev/null 2>&1
         if [ -n "$cmd" ]; then
             local pid comm
             for pid in $(pgrep -u "$(id -u)" -f -- "(^|/)$cmd( |$)|quickshell.*$cmd|qs .*-c *$cmd" 2>/dev/null); do

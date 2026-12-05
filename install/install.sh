@@ -89,6 +89,7 @@ source "$MODULES_DIR/wallpapers.sh"
 source "$MODULES_DIR/migrate.sh"
 source "$MODULES_DIR/replace.sh"
 source "$MODULES_DIR/hyprland.sh"
+source "$MODULES_DIR/mango.sh"
 source "$MODULES_DIR/hdmi.sh"
 source "$MODULES_DIR/niripatches.sh"
 source "$MODULES_DIR/ui.sh"
@@ -134,7 +135,7 @@ fi
 STEP_PLAN=("Packages")
 [ "$OPT_REPLACE_SHELLS" = true ] && STEP_PLAN+=("Other shells")
 STEP_PLAN+=("Monolith shell")
-if [ "$DESKTOP" = hyprland ]; then STEP_PLAN+=("Hyprland"); else STEP_PLAN+=("niri"); fi
+case "$DESKTOP" in hyprland) STEP_PLAN+=("Hyprland") ;; mango) STEP_PLAN+=("mango") ;; *) STEP_PLAN+=("niri") ;; esac
 [ "$OPT_HDMI" = true ] && [ "$(hdmi_target)" = aquamarine ] && ! hdmi_patched && STEP_PLAN+=("HDMI scaling")
 [ "$(hdmi_target)" = niri ] && niri_patches_wanted && ! niri_all_patched && STEP_PLAN+=("niri patches")
 [ "$OPT_SDDM" = true ] && STEP_PLAN+=("Login screen")
@@ -205,6 +206,11 @@ if [ "$DESKTOP" = hyprland ]; then
     step "Hyprland"
     hypr_safe_switch || true
     upgrade_local_bin_commands
+elif [ "$DESKTOP" = mango ]; then
+    # Monolith as mango's shell (backs up ~/.config/mango; `monolith mango off` undoes it)
+    step "mango"
+    mango_switch || true
+    upgrade_local_bin_commands
 else
 step "niri"
 setup_niri_config "$PROJECT_ROOT" "$NIRI_MODE"
@@ -271,6 +277,10 @@ if [ -n "$WAYLAND_DISPLAY" ] && [ -n "$NIRI_SOCKET" ] && { [ "$UPDATE_ONLY" != t
 # stayed gone until the next login after every update). Not when another shell is still running
 # this session (switching over happens at the next login)
 elif [ -n "$HYPRLAND_INSTANCE_SIGNATURE" ] && [ "$SHELL_WAS_RUNNING" = true ] && hypr_switched; then
+    "$BIN_DIR/monolith" start >/dev/null 2>&1 < /dev/null
+    MONOLITH_STARTED=true
+# (mango with Monolith as its shell: the same)
+elif [ -n "${MANGO_INSTANCE_SIGNATURE:-}" ] && [ "$SHELL_WAS_RUNNING" = true ] && mango_switched; then
     "$BIN_DIR/monolith" start >/dev/null 2>&1 < /dev/null
     MONOLITH_STARTED=true
 fi

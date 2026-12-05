@@ -152,8 +152,30 @@ pub fn sizes_lua(sizes: &[(String, u64, u64)]) -> String {
     format!("MonolithDesk.sizes = {{ {} }};", parts.join(", "))
 }
 
+/// what a title bar button does, whole: the window under the pointer (the focused one when it's
+/// there, else whichever's bar is under it) closed, maximised or minimised. Self-contained, as
+/// `hyprctl eval` code goes with the next config reload
+fn bar_act_lua(kind: &str) -> String {
+    let what = match kind {
+        "close" => "hl.dispatch(hl.dsp.window.close({ window = s }))".to_string(),
+        "max" => "hl.dispatch(hl.dsp.window.fullscreen({ mode = \"maximized\", action = \"toggle\", window = s }))".to_string(),
+        _ => format!("if MonolithDesk and MonolithDesk.minimizeWin then MonolithDesk.minimizeWin(s) else hl.dispatch(hl.dsp.window.move({{ workspace = \"special:{MIN}\", follow = false, window = s }})) end"),
+    };
+    format!("local c = hl.get_cursor_pos(); if not c then return end; local cx, cy = c.x or c[1], c.y or c[2]; \
+local bh = tonumber((hl.get_config(\"plugin:hyprbars:bar_height\"))) or 34; \
+local function xy(v) if type(v) == \"table\" then return (v.x or v[1] or 0), (v.y or v[2] or 0) end return 0, 0 end; \
+local function hit(w) if not w then return false end; local ax, ay = xy(w.at); local zw, zh = xy(w.size); return cx >= ax and cx <= ax + zw and cy >= ay - bh - 6 and cy <= ay + zh end; \
+local win = hl.get_active_window(); \
+if not hit(win) then win = nil; for _, w in ipairs(hl.get_windows()) do if w.mapped and w.visible and hit(w) then win = w; break end end end; \
+if not win then return end; \
+local a = tostring(win.address); if a:sub(1, 2) ~= \"0x\" then a = \"0x\" .. a end; local s = \"address:\" .. a; {what}")
+}
+
 fn bars_lua(w: &Want, c: &crate::palette::Colors, font: &str, blur: bool) -> String {
-    let act = |k: &str| format!("[[hyprctl eval 'MonolithDesk.barAct(\"{k}\")']]");
+    // (each button runs all of its own Lua: Hyprland reading its config again wipes everything
+    // set up with `hyprctl eval`, and a button that called MonolithDesk.barAct did nothing from
+    // then on, until the shell had sent it again; a reload it missed left them dead for good)
+    let act = |k: &str| { let l = bar_act_lua(k); debug_assert!(!l.contains("]]") && !l.contains('\'')); format!("[[hyprctl eval '{l}']]") };
     let frame = c.frame();
     let bg = alpha(frame, frame.alpha().max(0.55));
     let pat: Vec<String> = w.no_bar.iter().filter(|x| x.chars().all(|ch| ch.is_ascii_alphanumeric() || "_.*+-".contains(ch))).map(|x| x.replace('.', "\\.").replace('*', ".*")).collect();
@@ -164,17 +186,6 @@ fn bars_lua(w: &Want, c: &crate::palette::Colors, font: &str, blur: bool) -> Str
     s += &format!("hl.config({{ plugin = {{ hyprbars = {{ enabled = true, bar_height = 34, bar_color = \"{}\", col = {{ text = \"{}\" }}, bar_text_size = 12, bar_text_weight = \"medium\", bar_text_font = {}, bar_text_align = \"center\", bar_blur = {}, bar_part_of_window = true, bar_precedence_over_border = true, bar_padding = 10, bar_button_padding = 6, inactive_button_color = \"{}\", on_double_click = {} }} }} }}); ",
         hex(bg), hex(c.text), q(&format!("{font}, Material Symbols Rounded")), blur, hex(alpha(sub, 0.35)), act("max"));
     s += &format!("if hl.get_config(\"plugin:hyprbars:double_click_ms\") ~= nil then hl.config({{ plugin = {{ hyprbars = {{ double_click_ms = {} }} }} }}) end; ", w.double_ms);
-    s += "MonolithDesk.barAct = function(kind) local c = hl.get_cursor_pos(); if not c then return end; local cx, cy = c.x or c[1], c.y or c[2]; \
-local bh = tonumber(hl.get_config(\"plugin:hyprbars:bar_height\")) or 34; \
-local function xy(v) if type(v) == \"table\" then return (v.x or v[1] or 0), (v.y or v[2] or 0) end return 0, 0 end; \
-local function hit(w) if not w then return false end; local ax, ay = xy(w.at); local zw, zh = xy(w.size); return cx >= ax and cx <= ax + zw and cy >= ay - bh - 6 and cy <= ay + zh end; \
-local win = hl.get_active_window(); \
-if not hit(win) then win = nil; for _, w in ipairs(hl.get_windows()) do if w.mapped and w.visible and hit(w) then win = w; break end end end; \
-if not win then return end; \
-local a = tostring(win.address); if a:sub(1, 2) ~= \"0x\" then a = \"0x\" .. a end; local s = \"address:\" .. a; \
-if kind == \"close\" then hl.dispatch(hl.dsp.window.close({ window = s })) \
-elseif kind == \"max\" then hl.dispatch(hl.dsp.window.fullscreen({ mode = \"maximized\", action = \"toggle\", window = s })) \
-elseif kind == \"min\" then MonolithDesk.minimizeWin(s) end end; ";
     s += "if not MonolithDesk.reloadHook then MonolithDesk.reloadHook = hl.on(\"config.reloaded\", function() MonolithDesk.barButtons = nil end) end; ";
     s += &format!("if MonolithDesk.barButtons ~= 2 then MonolithDesk.barButtons = 2; \
 hl.plugin.hyprbars.add_button({{ bg_color = \"{}\", fg_color = \"{}\", size = 22, icon = \"\u{e5cd}\", action = {} }}); \
@@ -331,6 +342,20 @@ impl HyprDesk {
         }
     }
 
+    /// the title bars' setup gone without the shell hearing of it: Hyprland read its config again
+    /// (which clears the plugin's buttons and puts its settings back to their own) and the
+    /// reload's notice never came, so the bars stayed without buttons, or with buttons that did
+    /// nothing. Looked at every few seconds while Desktop mode has title bars: the bar's height
+    /// isn't ours (34) any more
+    pub fn bars_lost(&self, v: &Value) -> bool {
+        let w = want(v);
+        if !w.on || !w.titlebars || !self.bars_loaded || self.bars_failed { return false; }
+        let out = std::process::Command::new("hyprctl").args(["getoption", "plugin:hyprbars:bar_height", "-j"]).output().map(|o| o.stdout).unwrap_or_default();
+        let j: Value = serde_json::from_slice(&out).unwrap_or_default();
+        // (no answer, or one without a number: nothing to go on, left as it is)
+        j["int"].as_i64().is_some_and(|h| h != 34)
+    }
+
     /// Hyprland says nothing when a window is resized: read every couple of seconds while windows
     /// float, the focused one's size noted for its app (not a little window, nor one as big as the screen)
     pub fn note_sizes(&mut self, v: &Value) -> Option<Value> {
@@ -393,4 +418,19 @@ pub fn activate(app_id: &str) -> bool {
     } else if w["focusHistoryID"].as_i64() == Some(0) { act("min", &addr, 0); }
     else { act("focus", &addr, 0); }
     true
+}
+
+#[cfg(test)]
+mod bar_buttons {
+    /// each title bar button's command stands alone (no MonolithDesk.barAct, gone after a reload)
+    /// and fits in the [[…]] and '…' it's written in
+    #[test]
+    fn self_contained() {
+        for k in ["close", "max", "min"] {
+            let l = super::bar_act_lua(k);
+            assert!(!l.contains("]]") && !l.contains('\''), "{k}");
+            assert!(!l.contains("barAct"));
+            if std::env::var("PRINT_BAR_ACT").is_ok() { println!("ACT {k} {l}"); }
+        }
+    }
 }

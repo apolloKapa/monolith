@@ -61,7 +61,7 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
         ("About", "Experimental features") => if on(v, "experimental.enabled", false) { "On: Desktop mode is in Settings → Desktop. Turning this off turns Desktop mode off too".into() } else { "Things still being made, like Desktop mode (a taskbar, a start menu and floating windows)".into() },
         ("Appearance", "Font") => format!("Used everywhere in the shell{}. + adds fonts from files", if word(v, "theme.font", "").is_empty() { format!(" (the style's own, {})", crate::draw::style_value("font").as_str().unwrap_or("JetBrains Mono")) } else { String::new() }),
         ("Appearance", "Icons") => { let now = themes_now().icon_theme; format!("The icon pack apps and the shell use{}. The shell restarts for a moment to load a new one. + adds one from a folder", if now.is_empty() { String::new() } else { format!(" (now {now})") }) }
-        ("Appearance", "Cursor") => { let now = themes_now().cursor_theme; format!("Theme and size, for {} and apps{}. + adds one from a folder", if crate::hypr::here() { "Hyprland" } else { "niri" }, if now.is_empty() { String::new() } else { format!(" (now {now})") }) }
+        ("Appearance", "Cursor") => { let now = themes_now().cursor_theme; format!("Theme and size, for {} and apps{}. + adds one from a folder", if crate::hypr::here() { "Hyprland" } else if crate::mango::here() { "mango" } else { "niri" }, if now.is_empty() { String::new() } else { format!(" (now {now})") }) }
         ("Animations", "Speed") => { let x = num(v, "theme.animSpeed", 1.0); if (x - 1.0).abs() < 1e-9 { "1 × is normal. Higher is faster, lower is slower".into() } else { format!("Animations take {} × as long as normal ({})", times(x), if x > 1.0 { "faster" } else { "slower" }) } }
         ("Wallpaper", "Pick a wallpaper") => format!("{} pictures and videos, for every screen", crate::wallpick::list().len()),
         ("Styles", "Edit colours") => {
@@ -446,6 +446,8 @@ pub fn colour_slot(key: &str) -> Option<(&'static str, bool, bool)> {
     match key {
         "border:active:mode" => Some(("border:active:a", false, true)),
         "border:inactive:mode" => Some(("border:inactive:a", false, true)),
+        "border:active:solid" => Some(("border:active:a", false, true)),
+        "border:inactive:solid" => Some(("border:inactive:a", false, true)),
         "border:active:angle" => Some(("border:active:b", true, true)),
         "border:inactive:angle" => Some(("border:inactive:b", true, true)),
         "dock.iconTint" => Some(("colour:dock.iconTint", false, false)),
@@ -1164,6 +1166,7 @@ pub fn themes_load(kind: &'static str) {
             let now = if crate::hypr::here() {
                 std::process::Command::new("sh").arg(dir.join("scripts/hypr_cursor.sh")).arg("read").output().map(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().next().unwrap_or("").to_string()).unwrap_or_default()
             } else {
+                // (niri's config, or mango's: niri_read gives mango's cursor_theme in niri's shape)
                 crate::prefs::niri_read(&["cursor|xcursor-theme".to_string()]).get("cursor|xcursor-theme").and_then(|v| v.as_str().map(|t| t.trim_matches('"').to_string())).unwrap_or_default()
             };
             themes(|t| { t.cursors = l; if !now.is_empty() { t.cursor_theme = now; } });
@@ -1327,8 +1330,15 @@ pub fn anim_change(key: &str, value: &Value, niri: &serde_json::Map<String, Valu
 /// changes waiting to go into niri's config (written a moment after the last one, as the page did)
 pub static ANIM_PENDING: std::sync::Mutex<Vec<(String, Option<String>)>> = std::sync::Mutex::new(Vec::new());
 pub static ANIM_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// the window animations mango has (opening, closing, moving and resizing as one)
+pub const MANGO_ANIMS: &[&str] = &["window-open", "window-close", "window-movement"];
+
 pub fn anim_flush() {
     let list = ANIM_PENDING.lock().map(|mut l| std::mem::take(&mut *l)).unwrap_or_default();
+    if crate::mango::here() {
+        for (name, val) in list { crate::prefs::mango_anim(&name, val.as_deref()); }
+        return;
+    }
     let Some(d) = crate::helper::shell_dir() else { return };
     let nd = format!("{}/niri", std::env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| format!("{}/.config", std::env::var("HOME").unwrap_or_default())));
     for (name, val) in list {

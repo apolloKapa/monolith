@@ -691,7 +691,7 @@ pub fn weather_compact(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f
 }
 
 pub fn weather_full(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
-    plate(p, pm, 0.0, 0.0, w, h, s, n, 26.0);
+    plate(p, pm, 0.0, 0.0, w, h, s, n, crate::draw::themed(26.0));
     crate::faces::weather_full(p, pm, w, h, s, n.weather, n.hms.0, false);
 }
 
@@ -851,7 +851,7 @@ pub fn picture(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &
     let (fx, fy) = ((w - fw) / 2.0, (h - fh) / 2.0);
     let corner = crate::draw::theme_corner(80.0, 14.0) * s;
     let pic = pic_for(&path, round, shape, fw, fh);
-    draw_picture(p, pm, w, h, s, pic, &path, shape, (fx, fy, fw, fh), corner);
+    crate::draw::exact(|| draw_picture(p, pm, w, h, s, pic, &path, shape, (fx, fy, fw, fh), corner));
 }
 
 /// the picture file made for a `fw` x `fh` box (`fill`: filling it, what doesn't fit cut off; else
@@ -1067,7 +1067,7 @@ pub fn music_full(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n
         let r = crate::draw::theme_corner(c / s, 8.0) * s;
         match n.art.filter(|_| has) {
             Some(a) => cover(pm, a, x, cy, c, c, r, 1.0),
-            None => { Painter::pill(pm, x, cy, c, c, r, p.colors.soft); icon(p, pm, "music_note", x + c / 2.0, cy + c / 2.0, c * 0.38, subc, false); }
+            None => { crate::draw::exact(|| Painter::pill(pm, x, cy, c, c, r, p.colors.soft)); icon(p, pm, "music_note", x + c / 2.0, cy + c / 2.0, c * 0.38, subc, false); }
         }
         x += c + gap;
     }
@@ -1140,7 +1140,7 @@ pub fn music_cover(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, 
     let m = n.media;
     let has = !m.title.is_empty();
     let subc = sub(p);
-    Painter::pill(pm, 0.0, 0.0, w, h, r, rgb(p, "surface_container_high", (40, 40, 40), 1.0));
+    crate::draw::exact(|| Painter::pill(pm, 0.0, 0.0, w, h, r, rgb(p, "surface_container_high", (40, 40, 40), 1.0)));
     match n.art.filter(|_| has) {
         Some(a) => cover(pm, a, 0.0, 0.0, w, h, r, 1.0),
         None => icon(p, pm, "music_note", w / 2.0, h / 2.0, w.min(h) * 0.3, subc, false),

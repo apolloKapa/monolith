@@ -386,7 +386,7 @@ pub fn radius(spec: &Spec) -> i32 {
     let small = (spec.h as f32) < 100.0 || (spec.w as f32) < 140.0;
     if spec.face == "dot" { return crate::wdot::radius(spec.w as f32, spec.h as f32).round() as i32; }
     let base = match (spec.kind.as_str(), spec.face.as_str()) {
-        ("user", _) => 24.0, ("media", "controls") => 26f32.min((spec.h as f32).min(120.0) / 2.0),
+        ("user", _) => crate::draw::themed(24.0), ("media", "controls") => crate::draw::themed(26f32.min((spec.h as f32).min(120.0) / 2.0)),
         // (the round ones: their shadow, glow and blur round too, not a rounded square about them)
         ("clock", "analog") | ("cpu" | "ram" | "temp" | "disk" | "battery", "circle") | ("media", "round") | ("wellbeing", "ring") => return (spec.w.min(spec.h) as f32 / 2.0).round() as i32,
         ("cpu" | "ram" | "temp" | "disk", _) => crate::draw::theme_corner(80.0, if small { 10.0 } else { 12.0 }),
@@ -395,9 +395,9 @@ pub fn radius(spec: &Spec) -> i32 {
         ("usage" | "calendar" | "notes", _) | ("wellbeing", "week" | "apps") | ("media", "lyrics" | "card") => crate::draw::theme_corner(80.0, 16.0),
         ("media", "full") => crate::draw::theme_corner(80.0, 14.0),
         ("notifications", _) => crate::draw::theme_corner(54.0, 8.0),
-        _ => 26.0 };
-    let r = crate::faces::plate_r(&spec.opts, base, spec.w as f32, spec.h as f32);
-    crate::draw::corner_now(r, spec.w as f32, spec.h as f32).round() as i32
+        _ => crate::draw::themed(26.0) };
+    // (as the card is drawn: Roundness once, in `base`, or the widget's own Rounding exactly)
+    crate::faces::plate_r(&spec.opts, base, spec.w as f32, spec.h as f32).round() as i32
 }
 
 /// what's frosted behind the widget, as boxes on its surface: its card, with its corners. Some

@@ -71,6 +71,15 @@ fn windows() -> Vec<Entry> {
         }
         return out;
     }
+    // (mango: its windows from its socket, picked through mmsg)
+    if crate::mango::here() {
+        let mut list = crate::mango::windows();
+        list.sort_by_key(|w| !w.3);
+        for (id, app, title, _) in list {
+            out.push(mk(title, app, Do::Cmd(vec!["mmsg".into(), "dispatch".into(), "focusid".into(), format!("client,{id}")])));
+        }
+        return out;
+    }
     if let Ok(o) = Command::new("niri").args(["msg", "-j", "windows"]).output() {
         let mut list: Vec<serde_json::Value> = serde_json::from_slice(&o.stdout).unwrap_or_default();
         list.sort_by_key(|w| !w["is_focused"].as_bool().unwrap_or(false));
@@ -229,7 +238,8 @@ fn emoji() -> Vec<Entry> {
 
 fn power() -> Vec<Entry> {
     let e = |name: &str, sub: &str, g: &str, act: Do| Entry { cats: String::new(), id: String::new(), name: name.into(), sub: sub.into(), keywords: String::new(), icon: String::new(), glyph: Some((g.into(), 1)), act };
-    let quit = if crate::hypr::here() { vec!["hyprctl".into(), "dispatch".into(), "hl.dsp.exit()".into()] } else { vec!["niri".into(), "msg".into(), "action".into(), "quit".into(), "--skip-confirmation".into()] };
+    let quit = if crate::mango::here() { vec!["mmsg".into(), "dispatch".into(), "quit".into()] }
+        else if crate::hypr::here() { vec!["hyprctl".into(), "dispatch".into(), "hl.dsp.exit()".into()] } else { vec!["niri".into(), "msg".into(), "action".into(), "quit".into(), "--skip-confirmation".into()] };
     vec![
         e("Lock", "Your session stays as it is", "\u{e897}", Do::Lock),
         e("Log out", "Back to the login screen", "\u{e9ba}", Do::Cmd(quit)),
