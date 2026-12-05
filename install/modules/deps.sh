@@ -57,6 +57,7 @@ REQUIRED_PKGS=(
                          # bitmap default sans left the whole shell without a word in it); the terminal's font too
     "fontconfig"         # fc-match, fc-list: how the shell finds fonts
     "ffmpeg" "unzip" "python-websockets" "python-jeepney" "python-pillow"
+    "mpv"                # libmpv: live wallpapers played on the graphics card (about 1% of a core; ffmpeg's way without it)
     "grim" "playerctl" "satty" "xdg-desktop-portal-gtk" "slurp" "wmctrl" "power-profiles-daemon" "easyeffects" "lsp-plugins-lv2" "qt5-wayland" "qt5-quickcontrols" "qt5-quickcontrols2" "qt5-graphicaleffects" "qt6-wayland"
     "qt5ct" "qt6ct" "adwaita-icon-theme" "gpu-screen-recorder" "wf-recorder" "adw-gtk-theme" "wl-gammarelay-rs"
     "wlsunset" "upower"   # night light, and batteries (the battery widgets, a mouse's or headset's)
@@ -91,6 +92,17 @@ vm_here() {
 gpu_node_here() {
     compgen -G "/dev/dri/renderD*" >/dev/null
 }
+
+# the desktop picked ($DESKTOP): installed, its name, the packages that install it
+compositor_present() {
+    case "${DESKTOP:-niri}" in
+        hyprland) command -v Hyprland >/dev/null 2>&1 || command -v hyprland >/dev/null 2>&1 || command -v start-hyprland >/dev/null 2>&1 ;;
+        mango) command -v mango >/dev/null 2>&1 ;;
+        *) command -v niri >/dev/null 2>&1 ;;
+    esac
+}
+compositor_name() { case "${DESKTOP:-niri}" in hyprland) echo Hyprland ;; mango) echo mango ;; *) echo niri ;; esac; }
+compositor_packages() { case "${DESKTOP:-niri}" in hyprland) echo "hyprland xdg-desktop-portal-hyprland " ;; mango) echo "mangowm xdg-desktop-portal-wlr " ;; *) echo "niri xwayland-satellite " ;; esac; }
 
 guess_desktop() {
     # (mango: when this runs inside it, or Monolith was set up there before)
@@ -163,10 +175,9 @@ pkg_needed() {
         PKG_NEEDED_FOR="${DESKTOP:-}"
         PKG_NEEDED_LIST=" qt6-wayland python matugen jq git wl-clipboard pipewire wireplumber grim procps-ng "
         case "${DESKTOP:-}" in
-            hyprland) ;;
-            # (mango: it, and the portal its screen sharing goes through)
-            mango) PKG_NEEDED_LIST+="mangowm xdg-desktop-portal-wlr " ;;
-            *) PKG_NEEDED_LIST+="niri xwayland-satellite " ;;
+            # (Hyprland, mango or niri: the desktop itself, and what it needs; installed when it isn't
+            # there, which the installer asks about first: ask_compositor)
+            *) PKG_NEEDED_LIST+="$(compositor_packages)" ;;
         esac
     fi
     [[ "$PKG_NEEDED_LIST" == *" $1 "* ]]
@@ -187,6 +198,8 @@ all_target_packages() {
     fi
     # (mango as the desktop: mango itself, Xwayland in it, and the screen-sharing portal)
     [ "$DESKTOP" = mango ] && printf '%s\n' mangowm xdg-desktop-portal-wlr
+    # (Hyprland as the desktop: Hyprland itself, and its portal)
+    [ "$DESKTOP" = hyprland ] && printf '%s\n' hyprland xdg-desktop-portal-hyprland
     if [ "$OPT_SDDM" = true ]; then sddm_packages; fi
     for p in "${PM_EXTRA_PKGS[@]}"; do echo "$p"; done
     # (Artix: the services' start scripts, their own packages there)

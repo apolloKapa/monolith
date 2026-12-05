@@ -116,9 +116,19 @@ fn box3(s: &[f32], w: usize, h: usize) -> Vec<f32> {
     o
 }
 
+/// which goodbye plays (Settings → Animations → Goodbye): the card with its ring (Glow), the
+/// words alone, letter by letter (Quiet), or an old television switched off (Old TV)
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Style { Glow, Quiet, Tv }
+
+impl Style {
+    pub fn now() -> Style { Style::from(crate::settings::get("theme.goodbyeStyle").as_str().unwrap_or("")) }
+    pub fn from(name: &str) -> Style { match name { "quiet" => Style::Quiet, "tv" => Style::Tv, _ => Style::Glow } }
+}
+
 /// how far along: `bg` the blur (0..1, eased), `card` the card's pieces (0..1, linear),
-/// `black` the last fade (0..1)
-pub struct At { pub bg: f32, pub card: f32, pub black: f32, pub ms: f32, pub moving: bool }
+/// `black` the last fade (0..1, eased), `close` that fade's own 0..1 (linear)
+pub struct At { pub bg: f32, pub card: f32, pub black: f32, pub close: f32, pub ms: f32, pub moving: bool }
 
 impl At {
     pub fn new(ms_in: f32, closing_ms: Option<f32>, speed: f32) -> At {
@@ -126,38 +136,127 @@ impl At {
         let span = |ms: f32| if sc > 0.0 { ms / sc } else { 1.0 };
         let bg = curve(ENTER, (ms_in / span(700.0)).clamp(0.0, 1.0));
         let card = (ms_in / span(900.0)).clamp(0.0, 1.0);
-        let black = closing_ms.map_or(0.0, |c| { let x = (c / span(420.0)).clamp(0.0, 1.0); x * x * x });
-        At { bg, card, black, ms: ms_in, moving: sc > 0.0 }
+        let close = closing_ms.map_or(0.0, |c| (c / span(420.0)).clamp(0.0, 1.0));
+        At { bg, card, black: close * close * close, close, ms: ms_in, moving: sc > 0.0 }
     }
     /// a piece's own 0 → 1, starting `at` of the way into the card, eased
     fn piece(&self, at: f32) -> f32 { let x = ((self.card - at) / 0.55).clamp(0.0, 1.0); 1.0 - (1.0 - x).powi(3) }
 }
 
-/// the background at `bg`: the sharp picture fading into the blurred one, then a little black;
-/// without a picture, the screen dims more
-pub fn back(canvas: &mut [u8], shot: Option<&Shot>, bg: f32) {
+/// how many threads a whole-screen step is shared between
+fn hands() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(1, 8))
+}
+
+/// `buf` (rows of `row` bytes) in bands, each on a thread of its own: `f(first row, band)`. A
+/// 1440p screen is 15 MB a frame; on one thread a frame took 9 to 15 ms, two screens one after the
+/// other more than a 60 Hz frame (the goodbye moved at about 30 a second)
+pub fn bands<F: Fn(usize, &mut [u8]) + Sync>(buf: &mut [u8], row: usize, f: F) {
+    if row == 0 || buf.is_empty() { return; }
+    let rows = buf.len() / row;
+    let per = rows.div_ceil(hands().min(rows).max(1)).max(1);
+    if per >= rows { f(0, buf); return; }
+    std::thread::scope(|sc| {
+        let f = &f;
+        for (i, band) in buf.chunks_mut(per * row).enumerate() { sc.spawn(move || f(i * per, band)); }
+    });
+}
+
+/// the background at `bg`: the sharp picture fading into the blurred one, then a little black
+/// (Quiet: darker, for its thin words; Old TV: grey, with scan lines); without a picture, the
+/// screen dims more. `w`: the screen's width in pixels
+pub fn back(canvas: &mut [u8], w: usize, shot: Option<&Shot>, bg: f32, style: Style) {
+    let row = w * 4;
     match shot {
-        Some(sh) if sh.sharp.data().len() == canvas.len() => {
+        Some(sh) if sh.sharp.data().len() == canvas.len() && row > 0 => {
             let a = (bg.clamp(0.0, 1.0) * 256.0) as u32;
-            let dim = 256 - (0.22 * bg * 256.0) as u32;
-            for ((o, s), b) in canvas.chunks_exact_mut(4).zip(sh.sharp.data().chunks_exact(4)).zip(sh.soft.data().chunks_exact(4)) {
-                for c in 0..3 { o[c] = (((s[c] as u32 * (256 - a) + b[c] as u32 * a) >> 8) * dim >> 8) as u8; }
-                o[3] = 255;
-            }
+            let dark = match style { Style::Glow => 0.22, Style::Quiet => 0.45, Style::Tv => 0.5 };
+            let dim = 256 - (dark * bg * 256.0) as u32;
+            let (sharp, soft) = (sh.sharp.data(), sh.soft.data());
+            bands(canvas, row, |y0, band| {
+                let from = y0 * row;
+                let (sp, so) = (&sharp[from..from + band.len()], &soft[from..from + band.len()]);
+                if style == Style::Tv {
+                    for (r, ((o, s), _)) in band.chunks_exact_mut(row).zip(sp.chunks_exact(row)).zip(so.chunks_exact(row)).enumerate() {
+                        // (every third line darker: the screen's lines)
+                        let line = if (y0 + r) % 3 == 0 { 180 } else { 256 };
+                        for (o, s) in o.chunks_exact_mut(4).zip(s.chunks_exact(4)) {
+                            let grey = (s[0] as u32 * 29 + s[1] as u32 * 150 + s[2] as u32 * 77) >> 8;
+                            let g = grey * dim >> 8;
+                            let g = g * line >> 8;
+                            for c in 0..3 { o[c] = ((s[c] as u32 * (256 - a) + g * a) >> 8) as u8; }
+                            o[3] = 255;
+                        }
+                    }
+                } else {
+                    for ((o, s), b) in band.chunks_exact_mut(4).zip(sp.chunks_exact(4)).zip(so.chunks_exact(4)) {
+                        for c in 0..3 { o[c] = (((s[c] as u32 * (256 - a) + b[c] as u32 * a) >> 8) * dim >> 8) as u8; }
+                        o[3] = 255;
+                    }
+                }
+            });
         }
         _ => {
             // (nothing under it to show: it's a see-through shade, the screen dimming behind it)
-            let a = (0.7 * bg * 255.0) as u8;
+            let a = ((if style == Style::Glow { 0.7 } else { 0.82 }) * bg * 255.0) as u8;
             for o in canvas.chunks_exact_mut(4) { o[0] = 0; o[1] = 0; o[2] = 0; o[3] = a; }
         }
     }
 }
 
-/// the card over the background, and the last fade to black
-#[allow(clippy::too_many_arguments)]
-pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, action: &str, at: &At, square: bool) {
-    let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return };
+/// where the moving part of a style is, in pixels (x, y, w, h): once the background has settled,
+/// only this is drawn again each frame (the rest of the buffer is the same picture)
+pub fn card_box(w: u32, h: u32, s: f32, style: Style) -> [i32; 4] {
     let (lw, lh) = (w as f32 / s, h as f32 / s);
+    let (cx, cy) = (lw / 2.0, lh / 2.0);
+    let (hw, top, bottom) = match style {
+        Style::Glow => { let top = (lh - 226.0) / 2.0; (270.0, top - 112.0, top + 226.0 + 40.0) }
+        Style::Quiet => (440.0, cy - 80.0, cy + 80.0),
+        Style::Tv => (420.0, cy - 80.0, cy + 100.0),
+    };
+    let x0 = ((cx - hw) * s).floor().max(0.0) as i32;
+    let y0 = (top * s).floor().max(0.0) as i32;
+    let x1 = ((cx + hw) * s).ceil().min(w as f32) as i32;
+    let y1 = (bottom * s).ceil().min(h as f32) as i32;
+    [x0, y0, (x1 - x0).max(0), (y1 - y0).max(0)]
+}
+
+/// the card over the background, and the last fade (`at.black`: to black; Old TV: the picture
+/// squeezed to a line, then a dot). `black_here`: the fade to black drawn into the picture (the
+/// lock screen's); false, a black layer over it does that (the shell's own goodbye)
+#[allow(clippy::too_many_arguments)]
+pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, action: &str, at: &At, square: bool, style: Style, black_here: bool) {
+    {
+        let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return };
+        match style {
+            Style::Glow => glow_card(p, &mut pm, s, action, at, square),
+            Style::Quiet => quiet_card(p, &mut pm, s, action, at),
+            Style::Tv => tv_card(p, &mut pm, s, action, at),
+        }
+    }
+    if style == Style::Tv {
+        if at.close > 0.0 { collapse(canvas, w as usize, h as usize, s, at.close); }
+        return;
+    }
+    // as the action runs: everything goes to black
+    if black_here && at.black > 0.0 { darken(canvas, w as usize, at.black); }
+}
+
+/// everything darkened by `k` (0..1) and made solid
+pub fn darken(canvas: &mut [u8], w: usize, k: f32) {
+    let keep = (255.0 * (1.0 - k)) as u32;
+    let lift = (255.0 * k) as u32;
+    bands(canvas, w * 4, |_, band| {
+        for o in band.chunks_exact_mut(4) {
+            for c in 0..3 { o[c] = (o[c] as u32 * keep / 255) as u8; }
+            o[3] = (o[3] as u32 + (255 - o[3] as u32) * lift / 255) as u8;
+        }
+    });
+}
+
+fn glow_card(p: &mut Painter, pm: &mut PixmapMut, s: f32, action: &str, at: &At, square: bool) {
+    let (lw, lh) = (pm.width() as f32 / s, pm.height() as f32 / s);
     let (icon, title, sub) = words(action);
     let accent = p.colors.accent;
     let text = p.colors.text;
@@ -176,7 +275,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, action:
         let (bx, by) = (cx, top + 64.0 + (1.0 - bp) * 24.0);
         // the glow, breathing (0.10 ↔ 0.26 over 1.4 s each way)
         let breath = if at.moving { 0.10 + 0.16 * (0.5 - 0.5 * (t * std::f32::consts::PI / 1.4).cos()) } else { 0.18 };
-        glow(&mut pm, bx * s, by * s, 128.0 * 0.8 * sc * s, accent, breath * bp);
+        glow(pm, bx * s, by * s, 128.0 * 0.8 * sc * s, accent, breath * bp);
         // the disc
         let r = 54.0 * sc;
         let mut fill = frame; fill.set_alpha(0.78 * bp);
@@ -191,16 +290,16 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, action:
         // while it grows 40° → 250° and back (0.75 s each way)
         let spin_back = if at.moving { -(t / 5.2) * 360.0 } else { 0.0 };
         let mut faint = text; faint.set_alpha(0.16 * bp);
-        arc(&mut pm, bx * s, by * s, 61.0 * sc * s, spin_back, 300.0, 2.0 * s, faint);
+        arc(pm, bx * s, by * s, 61.0 * sc * s, spin_back, 300.0, 2.0 * s, faint);
         let (spin, sweep) = if at.moving {
             let ph = (t / 0.75) % 2.0;
             let k = curve([0.65, 0.0, 0.35, 1.0], if ph < 1.0 { ph } else { 2.0 - ph });
             ((t / 1.3) * 360.0, 40.0 + 210.0 * k)
         } else { (0.0, 250.0) };
         let mut ac = accent; ac.set_alpha(bp);
-        arc(&mut pm, bx * s, by * s, 55.0 * sc * s, -90.0 + spin, sweep, 4.0 * s, ac);
+        arc(pm, bx * s, by * s, 55.0 * sc * s, -90.0 + spin, sweep, 4.0 * s, ac);
         let mut ink = text; ink.set_alpha(bp);
-        crate::cc::glyph(p, &mut pm, icon, bx, by, 44.0 * sc, ink, s);
+        crate::cc::glyph(p, pm, icon, bx, by, 44.0 * sc, ink, s);
     }
     // what's happening, the dots after it one after another (the title stays centred)
     let tp = at.piece(0.18);
@@ -208,25 +307,159 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, action:
         let y = top + 128.0 + 20.0 + 19.0 + (1.0 - tp) * 16.0;
         let mut ink = white; ink.set_alpha(tp);
         let tw = p.width_k(title, 30.0 * s, 5);
-        p.text_k(&mut pm, title, cx * s - tw / 2.0, y * s, 30.0 * s, ink, 5);
+        p.text_k(pm, title, cx * s - tw / 2.0, y * s, 30.0 * s, ink, 5);
         let n = if at.moving { (3 + (at.ms / 420.0) as usize) % 4 } else { 3 };
-        if n > 0 { p.text_k(&mut pm, &".".repeat(n), cx * s + tw / 2.0, y * s, 30.0 * s, ink, 5); }
+        if n > 0 { p.text_k(pm, &".".repeat(n), cx * s + tw / 2.0, y * s, 30.0 * s, ink, 5); }
     }
     let sp = at.piece(0.32);
     if sp > 0.0 {
         let y = top + 128.0 + 20.0 + 38.0 + 20.0 + 10.0 + (1.0 - sp) * 12.0;
         let mut ink = white; ink.set_alpha(0.72 * sp);
         let sw = p.width_k(sub, 14.0 * s, 0);
-        p.text_k(&mut pm, sub, cx * s - sw / 2.0, y * s, 14.0 * s, ink, 0);
+        p.text_k(pm, sub, cx * s - sw / 2.0, y * s, 14.0 * s, ink, 0);
     }
-    // as the action runs: everything goes to black
-    if at.black > 0.0 {
-        let k = (255.0 * (1.0 - at.black)) as u32;
-        let lift = (255.0 * at.black) as u32;
-        for o in pm.data_mut().chunks_exact_mut(4) {
-            for c in 0..3 { o[c] = (o[c] as u32 * k / 255) as u8; }
-            o[3] = (o[3] as u32 + (255 - o[3] as u32) * lift / 255) as u8;
+}
+
+/// Quiet: the words alone, big, each letter rising in after the one before; a thin accent line
+/// opening out from the middle under them, the smaller words last. As it closes, the letters
+/// go again, last first
+fn quiet_card(p: &mut Painter, pm: &mut PixmapMut, s: f32, action: &str, at: &At) {
+    let (lw, lh) = (pm.width() as f32 / s, pm.height() as f32 / s);
+    let (_, title, sub) = words(action);
+    let (cx, cy) = (lw / 2.0, lh / 2.0);
+    let size = 46.0;
+    let tw = p.width_k(title, size * s, 0) / s;
+    let x0 = cx - tw / 2.0;
+    let n = title.chars().count().max(1);
+    let ms = if at.moving { at.ms } else { 100_000.0 };
+    let out = at.close;
+    let ease = |x: f32| { let x = x.clamp(0.0, 1.0); 1.0 - (1.0 - x).powi(3) };
+    let mut x = x0;
+    for (i, ch) in title.chars().enumerate() {
+        let st = ch.to_string();
+        let cw = p.width_k(&st, size * s, 0) / s;
+        let k = ease((ms - 120.0 - i as f32 * 42.0) / 460.0);
+        // (going: the last letters first, all of them gone two thirds of the way in)
+        let gone = ease((out * 1.5 - (n - 1 - i) as f32 / n as f32 * 0.6) / 0.4);
+        let a = k * (1.0 - gone);
+        if a > 0.003 && ch != ' ' {
+            let mut ink = Color::WHITE; ink.set_alpha(a);
+            let y = cy - 14.0 + (1.0 - k) * 18.0 - gone * 10.0;
+            p.text_k(pm, &st, x * s, y * s, size * s, ink, 0);
         }
+        x += cw;
+    }
+    // the line, opening out from the middle (and closing in again)
+    let lk = ease((ms - 380.0) / 700.0) * (1.0 - ease(out * 1.6));
+    if lk > 0.003 {
+        let half = (tw / 2.0 + 30.0) * lk;
+        let mut ac = p.colors.accent; ac.set_alpha(0.9 * lk.min(1.0));
+        let mut pt = Paint::default(); pt.anti_alias = true;
+        let Some(sh) = tiny_skia::LinearGradient::new(tiny_skia::Point::from_xy((cx - half) * s, 0.0), tiny_skia::Point::from_xy((cx + half) * s, 0.0),
+            vec![tiny_skia::GradientStop::new(0.0, { let mut c = ac; c.set_alpha(0.0); c }), tiny_skia::GradientStop::new(0.5, ac), tiny_skia::GradientStop::new(1.0, { let mut c = ac; c.set_alpha(0.0); c })],
+            tiny_skia::SpreadMode::Pad, Transform::identity()) else { return };
+        pt.shader = sh;
+        if let Some(r) = Rect::from_xywh((cx - half) * s, (cy + 22.0) * s, 2.0 * half * s, (1.5 * s).max(1.0)) { pm.fill_rect(r, &pt, Transform::identity(), None); }
+    }
+    let sk = ease((ms - 700.0) / 600.0) * (1.0 - ease(out * 2.0));
+    if sk > 0.003 {
+        let mut ink = Color::WHITE; ink.set_alpha(0.6 * sk);
+        let sw = p.width_k(sub, 15.0 * s, 0);
+        p.text_k(pm, sub, cx * s - sw / 2.0, (cy + 48.0 + (1.0 - sk) * 8.0) * s, 15.0 * s, ink, 0);
+    }
+}
+
+/// Old TV: the screen gone grey with lines; the words typed out in capitals with a block cursor
+/// blinking after them, a bar filling under them as the time runs out. As it closes, the picture
+/// squeezes to a bright line, the line to a dot, and the dot goes out (`collapse`)
+fn tv_card(p: &mut Painter, pm: &mut PixmapMut, s: f32, action: &str, at: &At) {
+    let (lw, lh) = (pm.width() as f32 / s, pm.height() as f32 / s);
+    let (_, title, sub) = words(action);
+    let (cx, cy) = (lw / 2.0, lh / 2.0);
+    let ms = if at.moving { at.ms } else { 100_000.0 };
+    let up = title.to_uppercase();
+    let size = 32.0;
+    let gap = 6.0;
+    let chars: Vec<char> = up.chars().collect();
+    let widths: Vec<f32> = chars.iter().map(|c| p.width_k(&c.to_string(), size * s, 5) / s).collect();
+    let full: f32 = widths.iter().sum::<f32>() + gap * chars.len().saturating_sub(1) as f32;
+    // typed: a letter each 55 ms from 0.25 s
+    let typed = (((ms - 250.0) / 55.0).floor().max(0.0) as usize).min(chars.len());
+    let green = Color::from_rgba8(150, 255, 170, 255);
+    let mut x = cx - full / 2.0;
+    let y = cy - 18.0;
+    // (a soft light behind the words, as a tube's glow)
+    if typed > 0 { glow(pm, cx * s, y * s, 140.0 * s, green, 0.06); }
+    for (i, c) in chars.iter().enumerate() {
+        if i >= typed { break; }
+        let st = c.to_string();
+        // (each letter a little off and blurred: drawn twice, the second faint and to the right)
+        let mut ghost = green; ghost.set_alpha(0.25);
+        p.text_k(pm, &st, (x + 2.0) * s, y * s, size * s, ghost, 5);
+        p.text_k(pm, &st, x * s, y * s, size * s, green, 5);
+        x += widths[i] + gap;
+    }
+    // the cursor: after the typed letters, blinking every 0.5 s once they're all in
+    let blink = typed < chars.len() || ((ms / 500.0) as i32) % 2 == 0;
+    if ms > 250.0 && blink {
+        let mut pt = Paint::default(); pt.set_color(green);
+        if let Some(r) = Rect::from_xywh((x + 2.0) * s, (y - size * 0.42) * s, 16.0 * s, size * 0.84 * s) { pm.fill_rect(r, &pt, Transform::identity(), None); }
+    }
+    // the bar: 320 wide, filling from 0.4 s over the time it shows (1.7 s)
+    let bw = 320.0;
+    let (bx, by) = (cx - bw / 2.0, cy + 26.0);
+    let fill = ((ms - 400.0) / 1300.0).clamp(0.0, 1.0);
+    let mut edge = green; edge.set_alpha(0.55);
+    let mut pt = Paint::default(); pt.anti_alias = true; pt.set_color(edge);
+    if let Some(r) = Rect::from_xywh(bx * s, by * s, bw * s, 10.0 * s).map(PathBuilder::from_rect) { pm.stroke_path(&r, &pt, &Stroke { width: s, ..Default::default() }, Transform::identity(), None); }
+    // (in blocks, as an old screen would)
+    let blocks = (fill * 32.0).floor() as i32;
+    pt.set_color(green);
+    for i in 0..blocks {
+        if let Some(r) = Rect::from_xywh((bx + 2.0 + i as f32 * 10.0) * s, (by + 2.0) * s, 8.0 * s, 6.0 * s) { pm.fill_rect(r, &pt, Transform::identity(), None); }
+    }
+    let mut ink = green; ink.set_alpha(0.6 * ((ms - 600.0) / 400.0).clamp(0.0, 1.0));
+    let sub = sub.to_uppercase();
+    let sw = p.width_k(&sub, 13.0 * s, 0);
+    p.text_k(pm, &sub, cx * s - sw / 2.0, (cy + 62.0) * s, 13.0 * s, ink, 0);
+}
+
+/// the old TV going off (`k` 0..1): the picture squeezed to the middle line, brighter as it
+/// thins (to 0.55), the line drawn in from both sides to a dot (to 0.85), the dot going out
+fn collapse(canvas: &mut [u8], w: usize, h: usize, s: f32, k: f32) {
+    let row = w * 4;
+    if canvas.len() != row * h || h == 0 { return; }
+    let mid = h / 2;
+    if k < 0.55 {
+        // (the rows kept: each line of the new picture is a line of the old one, copied whole)
+        let e = k / 0.55;
+        let tall = ((1.0 - e * e) * h as f32).max(2.0 * s);
+        let src = canvas.to_vec();
+        let lift = (e * e * 200.0) as u32;
+        let top = mid as f32 - tall / 2.0;
+        bands(canvas, row, |y0, band| {
+            for (r, o) in band.chunks_exact_mut(row).enumerate() {
+                let y = (y0 + r) as f32;
+                if y < top || y >= top + tall { o.fill(0); for p in o.chunks_exact_mut(4) { p[3] = 255; } continue; }
+                let sy = (((y - top) / tall) * h as f32) as usize;
+                let from = sy.min(h - 1) * row;
+                o.copy_from_slice(&src[from..from + row]);
+                if lift > 0 { for p in o.chunks_exact_mut(4) { for c in 0..3 { p[c] = (p[c] as u32 + (255 - p[c] as u32) * lift / 255) as u8; } } }
+            }
+        });
+        return;
+    }
+    // black all over, then the line or the dot, white
+    bands(canvas, row, |_, band| { for p in band.chunks_exact_mut(4) { p[0] = 0; p[1] = 0; p[2] = 0; p[3] = 255; } });
+    let (lw, lt) = if k < 0.85 { let e = (k - 0.55) / 0.3; ((1.0 - e * e) * w as f32, 2.0 * s) } else { (4.0 * s, 4.0 * s) };
+    let a = if k < 0.85 { 1.0 } else { 1.0 - (k - 0.85) / 0.15 };
+    if let Some(mut pm) = PixmapMut::from_bytes(canvas, w as u32, h as u32) {
+        let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+        glow(&mut pm, cx, cy, (lw / 2.0).max(12.0 * s).min(160.0 * s), Color::WHITE, 0.35 * a);
+        let mut pt = Paint::default(); pt.anti_alias = true;
+        let mut c = Color::WHITE; c.set_alpha(a); pt.set_color(c);
+        let r = if k < 0.85 { Rect::from_xywh(cx - lw.max(lt) / 2.0, cy - lt / 2.0, lw.max(lt), lt).map(PathBuilder::from_rect) } else { PathBuilder::from_circle(cx, cy, lw / 2.0) };
+        if let Some(r) = r { pm.fill_path(&r, &pt, FillRule::Winding, Transform::identity(), None); }
     }
 }
 
@@ -259,6 +492,33 @@ fn arc(pm: &mut PixmapMut, cx: f32, cy: f32, r: f32, start: f32, sweep: f32, wid
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore]
+    fn bench_frame() {
+        let (w, h) = (2560u32, 1440u32);
+        let mut px = Pixmap::new(w, h).unwrap();
+        for (i, b) in px.data_mut().iter_mut().enumerate() { *b = (i * 7 % 251) as u8; }
+        let sh = shot(&px, w, h).unwrap();
+        let mut p = Painter::new();
+        let mut canvas = vec![0u8; (w * h * 4) as usize];
+        for (label, ms, closing) in [("blend", 300.0, None), ("settled", 1200.0, None), ("fading", 1900.0, Some(200.0))] {
+            let at = At::new(ms, closing, 1.0);
+            let t = std::time::Instant::now();
+            for _ in 0..20 { back(&mut canvas, w as usize, Some(&sh), at.bg, Style::Glow); paint(&mut p, &mut canvas, w, h, 1.0, "poweroff", &at, false, Style::Glow, true); }
+            eprintln!("{label}: {:.2} ms a frame", t.elapsed().as_secs_f64() * 1000.0 / 20.0);
+        }
+        let t = std::time::Instant::now();
+        let bk = canvas.clone();
+        for _ in 0..20 { canvas.copy_from_slice(&bk); }
+        eprintln!("copy: {:.2} ms", t.elapsed().as_secs_f64() * 1000.0 / 20.0);
+        let at = At::new(1200.0, None, 1.0);
+        let _ = std::time::Instant::now();
+        for st in [Style::Glow, Style::Quiet, Style::Tv] { let t = std::time::Instant::now(); for _ in 0..20 { paint(&mut p, &mut canvas, w, h, 1.0, "poweroff", &at, false, st, false); } eprintln!("{st:?} card: {:.2} ms", t.elapsed().as_secs_f64() * 1000.0 / 20.0); }
+        let at = At::new(1900.0, Some(150.0), 1.0);
+        let t = std::time::Instant::now();
+        for _ in 0..20 { paint(&mut p, &mut canvas, w, h, 1.0, "poweroff", &at, false, Style::Tv, false); }
+        eprintln!("tv collapse: {:.2} ms", t.elapsed().as_secs_f64() * 1000.0 / 20.0);
+    }
     #[test]
     fn reads_ppm() {
         let mut b = b"P6\n# hi\n2 1\n255\n".to_vec();

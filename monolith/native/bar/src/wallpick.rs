@@ -59,24 +59,114 @@ pub fn list() -> Vec<PathBuf> {
             let p = f.path();
             if p.is_dir() { if deeper { more.push(p); } continue; }
             let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-            if p.is_file() && ["jpg", "jpeg", "png", "webp", "gif", "mp4", "webm", "mkv", "mov"].contains(&ext.as_str()) { out.push(p); }
+            if p.is_file() && (["jpg", "jpeg", "png", "webp"].contains(&ext.as_str()) || VIDEO_EXTS.contains(&ext.as_str())) { out.push(p); }
         }
     };
     let mut subs = Vec::new();
     walk(&d, true, &mut out, &mut subs);
     for sd in subs { walk(&sd, false, &mut out, &mut Vec::new()); }
     out.sort_by_key(|p| p.to_string_lossy().to_lowercase());
+    // (Wallpaper Engine's videos after your own, by their titles: wengine.rs)
+    for it in crate::wengine::found().items { if !out.contains(&it.video) { out.push(it.video); } }
     out
 }
 
+/// what a wallpaper is called in the picker: a Wallpaper Engine one's title, else its file's name
+pub fn name_of(p: &Path, ext: bool) -> String {
+    crate::wengine::title_of(p).unwrap_or_else(|| (if ext { p.file_name() } else { p.file_stem() }).map(|x| x.to_string_lossy().to_string()).unwrap_or_default())
+}
+
+/// the still a video shows until it plays (the picker's card, the wallpaper before its first
+/// picture, the lock and login screens): made for each video that has none, one at a time, on a
+/// thread of its own; a Wallpaper Engine one from its own preview picture. True for each one
+/// made: the picker is drawn again
+pub fn make_stills(list: Vec<PathBuf>) {
+    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) { return; }
+    std::thread::spawn(move || {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let dir = PathBuf::from(format!("{home}/.cache/monolith/live-thumbs"));
+        let _ = std::fs::create_dir_all(&dir);
+        let previews: std::collections::HashMap<PathBuf, PathBuf> = crate::wengine::found().items.into_iter().filter_map(|i| Some((i.video, i.preview?))).collect();
+        // (the ones without a still, in the list's order: the first cards first)
+        let todo: Vec<PathBuf> = list.into_iter().filter(|v| moving(v) && !dir.join(format!("{:x}.jpg", md5::compute(v.to_string_lossy().as_bytes()))).is_file()).collect();
+        let queue = std::sync::Arc::new(std::sync::Mutex::new(todo.into_iter()));
+        let previews = std::sync::Arc::new(previews);
+        // (three at once, each ffmpeg on two threads: a long list done in a few seconds, the
+        // processor not filled)
+        let workers: Vec<_> = (0..3).map(|n| {
+            let (queue, previews, dir) = (queue.clone(), previews.clone(), dir.clone());
+            std::thread::spawn(move || loop {
+                let Some(v) = queue.lock().ok().and_then(|mut q| q.next()) else { return };
+                let out = dir.join(format!("{:x}.jpg", md5::compute(v.to_string_lossy().as_bytes())));
+                let tmp = dir.join(format!(".{}-{n}.part.jpg", std::process::id()));
+                let run = |args: Vec<std::ffi::OsString>| std::process::Command::new("ffmpeg").args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-threads", "2"]).args(args)
+                    .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success()) && std::fs::metadata(&tmp).is_ok_and(|m| m.len() > 0);
+                let frame = |from: Option<&str>, src: &Path, pick: bool| -> Vec<std::ffi::OsString> {
+                    let mut a: Vec<std::ffi::OsString> = Vec::new();
+                    if let Some(t) = from { a.extend(["-ss".into(), t.into()]); }
+                    // (a GIF or a preview: the one picture of its first few that shows it best, not a black first one)
+                    let vf = if pick { "thumbnail=30,scale='min(1920,iw)':-2" } else { "scale='min(1920,iw)':-2" };
+                    a.extend(["-i".into(), src.as_os_str().to_owned(), "-frames:v".into(), "1".into(), "-vf".into(), vf.into(), "-q:v".into(), "3".into(), tmp.as_os_str().to_owned()]);
+                    a
+                };
+                let gif = v.extension().is_some_and(|e| e.eq_ignore_ascii_case("gif"));
+                // (its own preview when it's a sharp one; else a second in, else its first picture)
+                let sharp = |p: &Path| std::process::Command::new("ffprobe").args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width", "-of", "csv=p=0"]).arg(p)
+                    .output().ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u32>().ok()).is_some_and(|w| w >= 1280);
+                let ok = previews.get(&v).is_some_and(|pv| sharp(pv) && run(frame(None, pv, true)))
+                    || (gif && run(frame(None, &v, true)))
+                    || run(frame(Some("1"), &v, false)) || run(frame(None, &v, false));
+                if ok && std::fs::rename(&tmp, &out).is_ok() { STILLS.store(true, std::sync::atomic::Ordering::SeqCst); redraw(); }
+                let _ = std::fs::remove_file(&tmp);
+            })
+        }).collect();
+        for w in workers { let _ = w.join(); }
+        BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+    });
+}
+
+/// a video's still was made since the picker last looked (its empty cards are asked for again)
+pub static STILLS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// the list changed on disk (a wallpaper subscribed to in Steam arrived, or went)
+pub static LISTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// the picker is open (the watch below looks only then)
+pub static OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// While the picker is open (or a wallpaper picked in its Workshop view is downloading),
+/// Wallpaper Engine's folders are looked at every two seconds: a wallpaper Steam finished
+/// downloading shows up by itself (the picked one goes on), one unsubscribed from goes
+pub fn watch() {
+    static ON: std::sync::Once = std::sync::Once::new();
+    ON.call_once(|| {
+        let _ = std::thread::Builder::new().name("wallwatch".into()).spawn(|| {
+            let mut last: Option<Vec<PathBuf>> = None;
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                // (also while one picked in the Workshop view is still downloading, picker closed or not)
+                let open = OPEN.load(std::sync::atomic::Ordering::SeqCst);
+                if !open && crate::wengine::ws(|d| d.want.is_none()) { last = None; continue; }
+                let now: Vec<PathBuf> = crate::wengine::found().items.into_iter().map(|i| i.video).collect();
+                if last.as_ref().is_some_and(|l| *l != now) {
+                    if open { LISTED.store(true, std::sync::atomic::Ordering::SeqCst); redraw(); } else { crate::wengine::arrived(); }
+                }
+                last = Some(now);
+            }
+        });
+    });
+}
+
 /// a video or a GIF (the Live tab)
-pub fn moving(p: &Path) -> bool { p.extension().is_some_and(|e| ["mp4", "webm", "mkv", "mov", "gif"].contains(&e.to_string_lossy().to_lowercase().as_str())) }
+pub fn moving(p: &Path) -> bool { p.extension().is_some_and(|e| VIDEO_EXTS.contains(&e.to_string_lossy().to_lowercase().as_str())) }
+/// the files that play (videos and GIFs): their cards show a still made from them, and play when hovered
+pub const VIDEO_EXTS: &[&str] = &["mp4", "webm", "mkv", "mov", "m4v", "avi", "gif"];
 
 /// a thumbnail `w` x `h` (cropped to fill): the shell's (pictures' 960 px ones, videos' stills), else the picture
 fn thumb(p: &Path, (w, h): (u32, u32)) -> Option<Pixmap> {
     let home = std::env::var("HOME").unwrap_or_default();
     let key = format!("{:x}", md5::compute(p.to_string_lossy().as_bytes()));
-    let video = p.extension().is_some_and(|e| ["mp4", "webm", "mkv", "mov"].contains(&e.to_string_lossy().to_lowercase().as_str()));
+    // (a GIF too: the picture reader here reads PNG and JPEG only, so its still is made like a video's)
+    let video = moving(p);
     let cached = if video { PathBuf::from(format!("{home}/.cache/monolith/live-thumbs/{key}.jpg")) } else { PathBuf::from(format!("{home}/.cache/monolith/wall-thumbs/{key}-960.jpg")) };
     let src = if cached.is_file() { cached } else if video { return None } else { p.to_path_buf() };
     let px = crate::wall::render(&src, w, h)?;
@@ -138,6 +228,11 @@ pub fn set(p: &Path) -> bool {
 
 // ── the picker as wall/WallpaperPicker.qml drew it ──
 
+/// the gear's side panel: what's pressed in it (sliders: the value comes from where)
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Tune { Panel, Close, Fps, FpsPick, Quality, Fit, Speed, Sound, Volume, Reset }
+impl Tune { pub fn slider(self) -> bool { matches!(self, Tune::Fps | Tune::Speed | Tune::Volume) } }
+
 /// what's under the pointer
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Hit {
@@ -158,8 +253,20 @@ pub enum Hit {
     /// a card beside the middle one in the coverflow: steps there
     Step(i64),
     LiveAdd, LiveOpen, LiveSound, LivePause,
+    /// the Live tab's gear: the side panel tuning the live wallpaper on now; something in it
+    LiveTune, Tune(Tune, i32),
+    /// Wallpaper Engine's Workshop (its video wallpapers), or its store page when it isn't installed
+    LiveWe,
     /// Wallhaven: the search field, an order, the kinds, sharp on my screen, a result's download, try again
     WhField, WhSort(usize), WhCats(usize), WhFit, WhGet(usize), WhRetry,
+    /// the Steam Workshop (Wallpaper Engine's videos): the view, an order, the filters shown,
+    /// a time range, an age rating, a resolution, a genre, another tag, filters cleared, a
+    /// result, try again, Wallpaper Engine's store page
+    Workshop, WsSort(usize), WsFilters, WsDays(usize), WsAge(usize), WsRes(usize), WsGenre(usize), WsMisc(usize), WsReset, WsGet(usize), WsRetry, WsInstall,
+    /// the "you need Wallpaper Engine" notice: browse anyway, and don't show it again
+    WsWarnOk, WsWarnNever,
+    /// Settings → Wallpaper → Wallpaper Engine (how they play)
+    WsSettings,
     /// the panel itself (a click there stays there)
     Panel,
 }
@@ -191,6 +298,14 @@ pub struct State {
     pub online: bool,
     pub wh: WhSearch,
     pub wh_typing: Option<String>,
+    /// the online view is the Steam Workshop (not Wallhaven); its search; its filters shown
+    pub ws: bool,
+    pub ws_q: crate::wengine::Search,
+    pub ws_filters: bool,
+    /// each key typed in the search box (a search follows when no other comes for a moment)
+    pub type_gen: u64,
+    /// the "you need Wallpaper Engine" notice over the Workshop view
+    pub ws_warn: bool,
     pub wh_scroll: f32, pub wh_scroll_to: f32,
     pub wh_more: bool,
     /// when each result first showed (it rises in), their cards as drawn, still animating
@@ -201,13 +316,20 @@ pub struct State {
     pub skel: Option<(u32, u32, Pixmap, Pixmap)>,
     /// when the picker opened (the spinner and the shimmer turn by it)
     pub born: std::time::Instant,
+    /// a live card hovered: its video playing in it (the player, for which card) and its latest picture
+    /// the gear's side panel open; a slider held (which, and its track: x, width); its value meanwhile
+    pub tune_open: bool,
+    pub tune_drag: Option<(Tune, f32, f32)>,
+    pub tune_val: Option<(Tune, f64)>,
+    pub preview_play: Option<(usize, crate::wall::Live)>,
+    pub preview: Option<(usize, Pixmap)>,
 }
 
 impl State {
     pub fn new(list: Vec<PathBuf>, current: Option<&str>, favs: Vec<String>, tab: usize, flow: bool) -> State {
         let mut st = State { list, tab, flow, flow_to: 0.0, flow_at: crate::draw::Tween::at(0.0), scroll: [0.0; 3], scroll_to: [0.0; 3], sel: [0; 3], keyed: false, hover: None, favs, thumbs: Default::default(), cards: Default::default(), tiles: Default::default(), tab_k: crate::draw::Tween::at(1.0), tab_from: tab,
-            online: false, wh: WhSearch { query: String::new(), sort: "toplist".into(), cats: "100".into(), fit: true, screen: String::new() }, wh_typing: None, wh_scroll: 0.0, wh_scroll_to: 0.0, wh_more: false,
-            wh_seen: Default::default(), wh_tiles: Default::default(), wh_anim: false, skel: None, born: std::time::Instant::now() };
+            online: false, wh: WhSearch { query: String::new(), sort: "toplist".into(), cats: "100".into(), fit: true, screen: String::new() }, wh_typing: None, ws: false, ws_q: crate::wengine::Search { query: String::new(), sort: "trend".into(), days: 7, age: "Everyone".into(), res: String::new(), genres: Vec::new(), misc: Vec::new(), screen: String::new() }, ws_filters: false, type_gen: 0, ws_warn: false, wh_scroll: 0.0, wh_scroll_to: 0.0, wh_more: false,
+            wh_seen: Default::default(), wh_tiles: Default::default(), wh_anim: false, skel: None, born: std::time::Instant::now(), preview_play: None, preview: None, tune_open: false, tune_drag: None, tune_val: None };
         let pics = st.of(0);
         if let Some(c) = current {
             if let Some(i) = pics.iter().position(|&k| st.list[k].to_string_lossy() == c) { st.flow_to = i as f32; st.flow_at = crate::draw::Tween::at(i as f32); st.sel[0] = i; }
@@ -459,8 +581,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let mut want: Vec<usize> = Vec::new();
     let t = tones(p);
     let (wl, hl) = (w as f32 / s, h as f32 / s);
-    let header_hover = st.hover.filter(|h| matches!(h, Hit::Tab(_) | Hit::Wallhaven | Hit::Aim(_) | Hit::View(_) | Hit::Mode(_) | Hit::Close));
-    let chrome_key = format!("{w}x{h} {s} {} {} {} {} {} {:?} {:?} {} {} {} {} {}", st.online, st.tab, st.flow, cx.aim, cx.dark, header_hover, cx.screens, cx.dir, st.of(0).len(), st.of(1).len(), st.of(2).len(), p.colors.text_hex);
+    let header_hover = st.hover.filter(|h| matches!(h, Hit::Tab(_) | Hit::Wallhaven | Hit::Workshop | Hit::Aim(_) | Hit::View(_) | Hit::Mode(_) | Hit::Close));
+    let chrome_key = format!("{w}x{h} {s} {} {} {} {} {} {} {:?} {:?} {} {} {} {} {}", st.online, st.ws, st.tab, st.flow, cx.aim, cx.dark, header_hover, cx.screens, cx.dir, st.of(0).len(), st.of(1).len(), st.of(2).len(), p.colors.text_hex);
     thread_local! { static CHROME: std::cell::RefCell<Option<(String, Vec<u8>, Vec<(f32, f32, f32, f32, Hit)>)>> = const { std::cell::RefCell::new(None) }; }
     let _a = crate::prof::Span::new("wp_chrome");
     let kept = CHROME.with(|c| c.borrow().as_ref().filter(|c| c.0 == chrome_key && c.1.len() == canvas.len()).map(|c| { canvas.copy_from_slice(&c.1); c.2.clone() }));
@@ -486,10 +608,19 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     {
         let tw = p.width("Wallhaven", 11.0 * s) / s;
         let bw = 18.0 + 6.0 + tw + 26.0;
-        if let Some(path) = round_rect(x * s, (y0 + 2.0) * s, bw * s, 36.0 * s, 10.0 * s) { fill(&mut pm, &path, if st.online { t.selected } else if hov == Some(Hit::Wallhaven) { t.high } else { t.container }); }
+        let on = st.online && !st.ws;
+        if let Some(path) = round_rect(x * s, (y0 + 2.0) * s, bw * s, 36.0 * s, 10.0 * s) { fill(&mut pm, &path, if on { t.selected } else if hov == Some(Hit::Wallhaven) { t.high } else { t.container }); }
         crate::cc::glyph_f(p, &mut pm, "travel_explore", x + 13.0 + 9.0, mid, 18.0, t.text, s, false);
-        p.text_k(&mut pm, "Wallhaven", (x + 13.0 + 24.0) * s, mid * s, 11.0 * s, t.text, if st.online { 5 } else { 0 });
+        p.text_k(&mut pm, "Wallhaven", (x + 13.0 + 24.0) * s, mid * s, 11.0 * s, t.text, if on { 5 } else { 0 });
         hits.push((x, y0 + 2.0, bw, 36.0, Hit::Wallhaven));
+        x += bw + 5.0;
+        // (the Steam Workshop: Wallpaper Engine's video wallpapers)
+        let on = st.online && st.ws;
+        let bw = 18.0 + 6.0 + p.width("Workshop", 11.0 * s) / s + 26.0;
+        if let Some(path) = round_rect(x * s, (y0 + 2.0) * s, bw * s, 36.0 * s, 10.0 * s) { fill(&mut pm, &path, if on { t.selected } else if hov == Some(Hit::Workshop) { t.high } else { t.container }); }
+        crate::cc::glyph_f(p, &mut pm, "sports_esports", x + 13.0 + 9.0, mid, 18.0, t.text, s, false);
+        p.text_k(&mut pm, "Workshop", (x + 13.0 + 24.0) * s, mid * s, 11.0 * s, t.text, if on { 5 } else { 0 });
+        hits.push((x, y0 + 2.0, bw, 36.0, Hit::Workshop));
         x += bw + 5.0;
     }
     if cx.screens.len() > 1 {
@@ -523,7 +654,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     // (what's in the tab: in between, cut to the room)
     {
         let pics = st.of(0).len();
-        let info = if st.online { format!("wallhaven.cc   ·   the download button saves it to {} and puts it on", cx.dir) } else { match st.tab {
+        let info = if st.online && st.ws { "Wallpaper Engine's video wallpapers on the Steam Workshop   ·   subscribe in Steam and it goes on by itself".to_string() } else if st.online { format!("wallhaven.cc   ·   the download button saves it to {} and puts it on", cx.dir) } else { match st.tab {
             1 => { let n = st.of(1).len(); format!("{n} {}   ·   hover to preview", if n == 1 { "live wallpaper" } else { "live wallpapers" }) }
             2 => { let n = st.of(2).len(); format!("{n} {}   ·   S or the star to add or remove", if n == 1 { "favourite" } else { "favourites" }) }
             _ => format!("{}   ·   {pics} pictures", cx.dir),
@@ -552,6 +683,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             let rows = &mut data[r0 * w as usize * 4..r1 * w as usize * 4];
             if let Some(mut b) = PixmapMut::from_bytes(rows, w, (r1 - r0) as u32) {
                 match st.tab {
+                    _ if st.online && st.ws => ws_view(p, &mut b, &t, st, x0, cwid, body_h, s, &mut bhits),
                     _ if st.online => wh_view(p, &mut b, &t, st, x0, cwid, body_h, s, &mut bhits),
                     0 if st.flow => flow_view(p, &mut b, &t, st, cx, x0, cwid, body_h, s, &mut bhits, &mut want),
                     tab => grid_view(p, &mut b, &t, st, cx, tab, x0, cwid, body_h, s, &mut bhits, &mut want),
@@ -709,7 +841,7 @@ fn flow_view(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, cx:
     st.cards.retain(|k, _| keep.contains(k));
     st.thumbs.retain(|k, _| keep.contains(&(*k & !BIG_KEY)));
     let i = centre.rem_euclid(n as i64) as usize;
-    let name = st.list[pics[i]].file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+    let name = name_of(&st.list[pics[i]], true);
     let label = format!("{name}   ·   {} / {n}", i + 1);
     let lw = p.width(&label, 11.0 * s) / s;
     p.text_k(pm, &label, ((w - lw) / 2.0 + ox) * s, (hero_top + card_h + 24.0) * s, 11.0 * s, t.sub, 0);
@@ -736,7 +868,7 @@ fn grid_view(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, cx:
     let gh = h - top;
     if items.is_empty() {
         let (icon, title, sub) = match tab {
-            1 => ("animated_images", "No live wallpapers yet", "Add a video (mp4, webm, mkv, mov) or a GIF and it plays behind your windows. They're kept in your wallpapers folder's Live folder."),
+            1 => ("animated_images", "No live wallpapers yet", "Add a video (mp4, webm, mkv, mov) or a GIF and it plays behind your windows, or get some from Wallpaper Engine: the video wallpapers you subscribe to in Steam show up here by themselves."),
             2 => ("star", "No favourites yet", "Star a wallpaper (the star in a card's corner, or S on the one you're on) and it shows up here. The playlist can play just your favourites too."),
             _ => ("wallpaper", "No pictures yet", "Put pictures in your wallpapers folder (Settings → Wallpaper) and they show up here."),
         };
@@ -792,8 +924,11 @@ fn grid_view(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, cx:
                 }
             }
             if let Some((_, _, tp)) = st.tiles.get(&idx) { blit(lm, tp, (x * s).round() as i32, (y * s).round() as i32, 1.0, (0, i32::MAX)); }
+            // (hovered: its video playing in the card)
+            if let Some((_, pv)) = st.preview.as_ref().filter(|p| p.0 == idx) { card(lm, t, Some(pv), (x * s).round(), (y * s).round(), tw_ as f32, th_ as f32, r * s, ring); }
+            let shown = pic.is_some() || st.preview.as_ref().is_some_and(|p| p.0 == idx);
             if live {
-                if pic.is_none() { crate::cc::glyph_f(p, lm, "movie", x + ww / 2.0, y + hh / 2.0, 40.0, t.faint, s, false); }
+                if !shown { crate::cc::glyph_f(p, lm, "movie", x + ww / 2.0, y + hh / 2.0, 40.0, t.faint, s, false); }
                 // (a dark fall at the bottom with its name, LIVE or GIF in the corner)
                 if let Some(path_) = round_rect(x * s, (y + hh * 0.58) * s, ww * s, hh * 0.42 * s, 0.0) {
                     let mut paint = tiny_skia::Paint::default();
@@ -802,7 +937,7 @@ fn grid_view(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, cx:
                     if let (Some(m), Some(rp)) = (&mut cm, round_rect(x * s, y * s, ww * s, hh * s, r * s)) { m.fill_path(&rp, tiny_skia::FillRule::Winding, true, Transform::identity()); }
                     lm.fill_path(&path_, &paint, tiny_skia::FillRule::Winding, Transform::identity(), cm.as_ref());
                 }
-                let mut nm = path.file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+                let mut nm = name_of(path, false);
                 let room = (ww - 24.0) * s;
                 if p.width_k(&nm, 11.0 * s, 5) > room { while !nm.is_empty() && p.width_k(&format!("{nm}…"), 11.0 * s, 5) > room { nm.pop(); } nm.push('…'); }
                 p.text_k(lm, &nm, (x + 12.0) * s, (y + hh - 12.0 - 7.0) * s, 11.0 * s, Color::WHITE, 5);
@@ -834,17 +969,29 @@ fn grid_view(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, cx:
         let hk2 = (st.hover == Some(Hit::LiveOpen)) as u8 as f32;
         crate::prefs::button(p, pm, bw + 8.0, mid, bw2, "Open folder", "folder_open", t.highest, t.text, hk2, 0.0, s);
         hits.push((bw + 8.0, 0.0, bw2, 40.0, Hit::LiveOpen));
+        // (Wallpaper Engine: its Workshop, where a subscribe is all it takes; "Workshop" when there's little room)
+        let we_label = if w >= 980.0 { "Wallpaper Engine" } else { "Workshop" };
+        let bw3 = crate::prefs::button_w(p, we_label, "travel_explore", s);
+        let hk3 = (st.hover == Some(Hit::LiveWe)) as u8 as f32;
+        crate::prefs::button(p, pm, bw + bw2 + 16.0, mid, bw3, we_label, "travel_explore", t.highest, t.text, hk3, 0.0, s);
+        hits.push((bw + bw2 + 16.0, 0.0, bw3, 40.0, Hit::LiveWe));
         let mut rx = w - 52.0;
         toggle(pm, t, rx, mid, cx.live_pause, s);
         hits.push((rx, mid - 16.0, 52.0, 32.0, Hit::LivePause));
-        let l1 = p.width("Pause under fullscreen apps", 11.0 * s) / s;
+        let l1 = p.width("Pause when covered", 11.0 * s) / s;
         rx -= 8.0 + l1;
-        p.text_k(pm, "Pause under fullscreen apps", rx * s, mid * s, 11.0 * s, t.sub, 0);
+        p.text_k(pm, "Pause when covered", rx * s, mid * s, 11.0 * s, t.sub, 0);
         rx -= 10.0 + 8.0 + 52.0;
         toggle(pm, t, rx, mid, cx.live_sound, s);
         hits.push((rx, mid - 16.0, 52.0, 32.0, Hit::LiveSound));
         let l2 = p.width("Sound", 11.0 * s) / s;
         p.text_k(pm, "Sound", (rx - 8.0 - l2) * s, mid * s, 11.0 * s, t.sub, 0);
+        // (the gear: this wallpaper's own frame rate, quality and the rest, in a panel at the side)
+        let gx = rx - 8.0 - l2 - 14.0 - 40.0;
+        if let Some(path) = round_rect(gx * s, 0.0, 40.0 * s, 40.0 * s, 10.0 * s) { fill(pm, &path, if st.tune_open { t.selected } else if st.hover == Some(Hit::LiveTune) { t.high } else { t.container }); }
+        crate::cc::glyph_f(p, pm, "settings", gx + 20.0, mid, 20.0, t.text, s, false);
+        hits.push((gx, 0.0, 40.0, 40.0, Hit::LiveTune));
+        if st.tune_open { tune_panel(p, pm, t, st, cx, w, h, s, hits); }
     }
     // (thumbnails far from view let go)
     let lo = first.saturating_sub(cols * 8);
@@ -857,7 +1004,7 @@ fn grid_view(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, cx:
     st.tiles.retain(|k, _| near2.contains(k));
     let _ = keep;
     // (the star's hits first: they're over their cards)
-    hits.sort_by_key(|h| matches!(h.4, Hit::Star(_)) as u8);
+    hits.sort_by_key(|h| match h.4 { Hit::Star(_) => 1u8, Hit::Tune(..) => 2, _ => 0 });
 }
 
 use tiny_skia::Color;
@@ -896,7 +1043,7 @@ pub struct WhData {
 pub static WH: std::sync::Mutex<Option<WhData>> = std::sync::Mutex::new(None);
 /// asks the picker to be drawn again (results, thumbnails, downloads arriving)
 pub static REDRAW: std::sync::OnceLock<Sender<()>> = std::sync::OnceLock::new();
-fn redraw() { if let Some(tx) = REDRAW.get() { let _ = tx.send(()); } }
+pub fn redraw() { if let Some(tx) = REDRAW.get() { let _ = tx.send(()); } }
 pub fn wh<R>(f: impl FnOnce(&mut WhData) -> R) -> R { let mut g = WH.lock().unwrap_or_else(|e| e.into_inner()); f(g.get_or_insert_with(|| WhData { phase: "idle", last: 1, ..Default::default() })) }
 
 /// the search: what's typed, the order, the kinds, only pictures sharp on the biggest screen
@@ -1176,6 +1323,288 @@ fn wh_view(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, ox: f
     if st.wh_tiles.len() > 120 { st.wh_tiles.clear(); }
 }
 
+/// a row of chips that wrap (the Workshop's filters): each one's hit made by `hit`; the height used
+#[allow(clippy::too_many_arguments)]
+fn chips(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, ox: f32, x: f32, y: f32, w: f32, opts: &[&str], on: &dyn Fn(usize) -> bool, hover: Option<Hit>, hit: &dyn Fn(usize) -> Hit, s: f32, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> f32 {
+    let (ch, gap) = (30.0, 6.0);
+    let (mut cx, mut cy) = (x, y);
+    for (i, o) in opts.iter().enumerate() {
+        let sel = on(i);
+        let cw = p.width(o, 11.0 * s) / s + 28.0 + if sel { 18.0 } else { 0.0 };
+        if cx + cw > x + w && cx > x { cx = x; cy += ch + gap; }
+        let h = hover == Some(hit(i));
+        if let Some(path) = round_rect((ox + cx) * s, cy * s, cw * s, ch * s, 15.0 * s) {
+            fill(pm, &path, if sel { t.accent } else if h { t.high } else { t.container });
+            if !sel && t.ow > 0.0 { stroke(pm, &path, t.oc, t.ow * s); }
+        }
+        let ink = if sel { t.on_accent } else { t.text };
+        let mut tx = cx + 14.0;
+        if sel { crate::cc::glyph_f(p, pm, "check", ox + tx + 7.0, cy + ch / 2.0, 15.0, ink, s, false); tx += 18.0; }
+        p.text_k(pm, o, (ox + tx) * s, (cy + ch / 2.0) * s, 11.0 * s, ink, if sel { 5 } else { 0 });
+        hits.push((cx, cy, cw, ch, hit(i)));
+        cx += cw + gap;
+    }
+    cy + ch - y
+}
+
+fn short_num(n: u64) -> String { if n >= 1_000_000 { format!("{:.1}M", n as f64 / 1e6) } else if n >= 10_000 { format!("{}k", n / 1000) } else if n >= 1000 { format!("{:.1}k", n as f64 / 1e3) } else { n.to_string() } }
+fn short_size(b: u64) -> String { if b >= 1 << 30 { format!("{:.1} GB", b as f64 / (1u64 << 30) as f64) } else if b >= 1 << 20 { format!("{} MB", b >> 20) } else if b > 0 { format!("{} KB", (b >> 10).max(1)) } else { String::new() } }
+
+/// the Steam Workshop view: the search bar (words, order, the Filters button), the filters when
+/// shown, then Wallpaper Engine's video wallpapers four across with their titles, sizes and
+/// subscribers; more come as you scroll to the end. A card: on as the wallpaper when Steam has it,
+/// else its page in Steam to subscribe
+#[allow(clippy::too_many_arguments)]
+fn ws_view(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, ox: f32, w: f32, h: f32, s: f32, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) {
+    if !st.ws_warn { ws_body(p, pm, t, st, ox, w, h, s, hits); return; }
+    // (the notice over it: what's under it can't be pressed)
+    ws_body(p, pm, t, st, ox, w, h, s, &mut Vec::new());
+    if let Some(path) = round_rect(ox * s, 0.0, w * s, h * s, 16.0 * s) { fill(pm, &path, fade(t.frame, 0.82)); }
+    // (the last hit that fits wins: this one first, under the notice's buttons)
+    hits.push((0.0, 0.0, w, h, Hit::Panel));
+    let (cw, ch) = (640.0_f32.min(w - 40.0), 250.0);
+    let (cx, cy) = (ox + (w - cw) / 2.0, (h - ch) / 2.0);
+    if let Some(path) = round_rect(cx * s, cy * s, cw * s, ch * s, 24.0 * s) { fill(pm, &path, t.container); stroke(pm, &path, fade(t.accent, 0.6), 1.5 * s); }
+    crate::cc::glyph_f(p, pm, "warning", cx + 28.0 + 14.0, cy + 40.0, 28.0, t.accent, s, true);
+    p.text_k(pm, "You need Wallpaper Engine for these", (cx + 70.0) * s, (cy + 40.0) * s, 17.0 * s, t.text, 5);
+    let lines = ["Browsing is free, but Steam only downloads Workshop wallpapers for", "people who own Wallpaper Engine (a paid app on Steam) and have it", "installed. It never has to run: Monolith plays its video wallpapers", "itself. Scenes and web wallpapers only work in Wallpaper Engine."];
+    for (i, l) in lines.iter().enumerate() { p.text_k(pm, l, (cx + 28.0) * s, (cy + 88.0 + i as f32 * 22.0) * s, 12.0 * s, t.sub, 0); }
+    let by = cy + ch - 28.0 - 20.0;
+    let hv = st.hover;
+    let b1 = crate::prefs::button_w(p, "Get it on Steam", "open_in_new", s);
+    crate::prefs::button(p, pm, cx + 28.0, by, b1, "Get it on Steam", "open_in_new", t.accent, t.on_accent, (hv == Some(Hit::WsInstall)) as u8 as f32, 0.0, s);
+    hits.push((cx + 28.0 - ox, by - 20.0, b1, 40.0, Hit::WsInstall));
+    let b2 = crate::prefs::button_w(p, "Browse anyway", "travel_explore", s);
+    crate::prefs::button(p, pm, cx + 28.0 + b1 + 10.0, by, b2, "Browse anyway", "travel_explore", t.highest, t.text, (hv == Some(Hit::WsWarnOk)) as u8 as f32, 0.0, s);
+    hits.push((cx + 28.0 + b1 + 10.0 - ox, by - 20.0, b2, 40.0, Hit::WsWarnOk));
+    let nw = p.width("Don't show again", 11.0 * s) / s;
+    let nx = cx + cw - 28.0 - nw;
+    p.text_k(pm, "Don't show again", nx * s, by * s, 11.0 * s, if hv == Some(Hit::WsWarnNever) { t.text } else { t.sub }, 0);
+    hits.push((nx - 8.0 - ox, by - 16.0, nw + 16.0, 32.0, Hit::WsWarnNever));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ws_body(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, ox: f32, w: f32, h: f32, s: f32, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) {
+    use crate::wengine::{AGES, DAYS, GENRES, MISC, RESOLUTIONS, SORTS};
+    let mid = 20.0;
+    let sort_w = 560.0;
+    let nf = st.ws_q.filters_on();
+    let f_label = if nf > 0 { format!("Filters · {nf}") } else { "Filters".to_string() };
+    let f_w = 18.0 + 6.0 + p.width(&f_label, 11.0 * s) / s + 26.0;
+    let field_w = (w - sort_w - f_w - 40.0 - 30.0).max(200.0);
+    {
+        let typing = st.wh_typing.as_ref();
+        let text = typing.cloned().unwrap_or_else(|| st.ws_q.query.clone());
+        if let Some(path) = round_rect(ox * s, 0.0, field_w * s, 40.0 * s, 10.0 * s) {
+            fill(pm, &path, t.container);
+            if typing.is_some() { stroke(pm, &path, t.accent, 2.0 * s); } else if t.ow > 0.0 { stroke(pm, &path, t.oc, t.ow * s); }
+        }
+        let (shown, col) = if text.is_empty() { ("Search the Workshop: rain, city, anime, space…".to_string(), t.sub) } else { (text.clone(), t.text) };
+        let room = (field_w - 28.0) * s;
+        let mut sh = shown;
+        if p.width(&sh, 12.0 * s) > room { if text.is_empty() { while !sh.is_empty() && p.width(&format!("{sh}…"), 12.0 * s) > room { sh.pop(); } sh.push('…'); } else { while !sh.is_empty() && p.width(&format!("…{sh}"), 12.0 * s) > room { sh.remove(0); } sh = format!("…{sh}"); } }
+        if typing.is_some() && !sh.starts_with('…') {
+            let tid = crate::draw::mid("typed-workshop", 0);
+            let end = p.typed(pm, tid, &text, (ox + 14.0) * s, mid * s, 12.0 * s, t.text, 0) / s;
+            let ha = crate::typed::hint(tid, text.is_empty());
+            if ha > 0.01 { let hint = if text.is_empty() { sh.clone() } else { "Search the Workshop…".to_string() }; p.text_k(pm, &hint, (ox + 14.0) * s, mid * s, 12.0 * s, crate::typed::faded(t.sub, ha), 0); }
+            if let Some(c) = round_rect((end + 1.0 - ha) * s, (mid - 9.0) * s, 1.5 * s, 18.0 * s, 0.0) { fill(pm, &c, t.accent); }
+        } else {
+            let end = p.text_k(pm, &sh, (ox + 14.0) * s, mid * s, 12.0 * s, col, 0) / s;
+            if typing.is_some() { if let Some(c) = round_rect((if text.is_empty() { ox + 14.0 } else { end + 1.0 }) * s, (mid - 9.0) * s, 1.5 * s, 18.0 * s, 0.0) { fill(pm, &c, t.accent); } }
+        }
+        hits.push((0.0, 0.0, field_w, 40.0, Hit::WhField));
+    }
+    let mut x = field_w + 10.0;
+    let names: Vec<&str> = SORTS.iter().map(|x| x.1).collect();
+    let sh = match st.hover { Some(Hit::WsSort(i)) => Some(i), _ => None };
+    let c = segmented_h(p, pm, t, ox + x, 0.0, sort_w, 40.0, &names, SORTS.iter().position(|x| x.0 == st.ws_q.sort), sh, s);
+    for i in 0..SORTS.len() { hits.push((x + 4.0 + i as f32 * c, 0.0, c, 40.0, Hit::WsSort(i))); }
+    x += sort_w + 10.0;
+    if let Some(path) = round_rect((ox + x) * s, 0.0, f_w * s, 40.0 * s, 10.0 * s) { fill(pm, &path, if st.ws_filters || nf > 0 { t.selected } else if st.hover == Some(Hit::WsFilters) { t.high } else { t.container }); }
+    crate::cc::glyph_f(p, pm, if st.ws_filters { "close" } else { "filter_alt" }, ox + x + 12.0 + 9.0, mid, 18.0, t.text, s, false);
+    p.text_k(pm, &f_label, (ox + x + 12.0 + 24.0) * s, mid * s, 11.0 * s, t.text, if nf > 0 { 5 } else { 0 });
+    hits.push((x, 0.0, f_w, 40.0, Hit::WsFilters));
+    // (how they play: frame rate, quality, sound… in Settings)
+    x += f_w + 10.0;
+    if let Some(path) = round_rect((ox + x) * s, 0.0, 40.0 * s, 40.0 * s, 10.0 * s) { fill(pm, &path, if st.hover == Some(Hit::WsSettings) { t.high } else { t.container }); }
+    crate::cc::glyph_f(p, pm, "settings", ox + x + 20.0, mid, 20.0, t.text, s, false);
+    hits.push((x, 0.0, 40.0, 40.0, Hit::WsSettings));
+    let mut top = 40.0 + 14.0;
+    // (Wallpaper Engine not installed: Steam won't download what's subscribed to)
+    let (installed, steam) = crate::wengine::ws(|d| (d.installed, d.steam));
+    if !installed {
+        let msg = if steam { "Install Wallpaper Engine in Steam so Steam can download what you subscribe to. It never has to run." } else { "These are downloaded by Steam: install Steam, then Wallpaper Engine in it. It never has to run." };
+        if let Some(path) = round_rect(ox * s, top * s, w * s, 44.0 * s, 12.0 * s) { fill(pm, &path, t.high); }
+        crate::cc::glyph_f(p, pm, "info", ox + 14.0 + 10.0, top + 22.0, 20.0, t.accent, s, false);
+        p.text_k(pm, msg, (ox + 44.0) * s, (top + 22.0) * s, 11.5 * s, t.text, 0);
+        let bw = crate::prefs::button_w(p, "Get it in Steam", "open_in_new", s);
+        crate::prefs::button(p, pm, ox + w - bw - 6.0, top + 22.0, bw, "Get it in Steam", "open_in_new", t.accent, t.on_accent, (st.hover == Some(Hit::WsInstall)) as u8 as f32, 0.0, s);
+        hits.push((w - bw - 6.0, top + 2.0, bw, 40.0, Hit::WsInstall));
+        top += 44.0 + 12.0;
+    }
+    // the filters, over the results
+    if st.ws_filters {
+        let lab = 130.0;
+        let cw = w - lab - 10.0;
+        let mut y = top + 4.0;
+        let hv = st.hover;
+        let row = |p: &mut Painter, pm: &mut PixmapMut, y: f32, name: &str, sub: &str| {
+            p.text_k(pm, name, (ox + 4.0) * s, (y + 15.0) * s, 12.0 * s, t.text, 5);
+            if !sub.is_empty() { p.text_k(pm, sub, (ox + 4.0) * s, (y + 31.0) * s, 10.0 * s, t.sub, 0); }
+        };
+        let q = st.ws_q.clone();
+        let popular = q.sort == "trend";
+        row(p, pm, y, "Time range", if popular { "for Popular" } else { "Popular only" });
+        let days: Vec<&str> = DAYS.iter().map(|d| d.1).collect();
+        y += chips(p, pm, t, ox, lab, y, cw, &days, &|i| popular && DAYS[i].0 == q.days, hv, &Hit::WsDays, s, hits) + 18.0;
+        row(p, pm, y, "Age rating", "");
+        y += chips(p, pm, t, ox, lab, y, cw, AGES, &|i| AGES[i] == q.age, hv, &Hit::WsAge, s, hits) + 18.0;
+        row(p, pm, y, "Resolution", "");
+        let mut res: Vec<String> = vec!["Any".into(), if q.screen.is_empty() { "My screen".into() } else { format!("My screen ({})", q.screen.replace('x', " × ")) }];
+        res.extend(RESOLUTIONS.iter().map(|r| r.to_string()));
+        let res_r: Vec<&str> = res.iter().map(|x| x.as_str()).collect();
+        y += chips(p, pm, t, ox, lab, y, cw, &res_r, &|i| match i { 0 => q.res.is_empty(), 1 => q.res == "screen", _ => q.res == RESOLUTIONS[i - 2] }, hv, &Hit::WsRes, s, hits) + 18.0;
+        row(p, pm, y, "Genres", "all picked must match");
+        y += chips(p, pm, t, ox, lab, y, cw, GENRES, &|i| q.genres.iter().any(|g| g == GENRES[i]), hv, &Hit::WsGenre, s, hits) + 18.0;
+        row(p, pm, y, "Other", "all picked must match");
+        y += chips(p, pm, t, ox, lab, y, cw, MISC, &|i| q.misc.iter().any(|g| g == MISC[i]), hv, &Hit::WsMisc, s, hits) + 22.0;
+        let bw = crate::prefs::button_w(p, "Clear filters", "restart_alt", s);
+        crate::prefs::button(p, pm, ox + lab, y + 20.0, bw, "Clear filters", "restart_alt", t.highest, t.text, (hv == Some(Hit::WsReset)) as u8 as f32, 0.0, s);
+        hits.push((lab, y, bw, 40.0, Hit::WsReset));
+        let bw2 = crate::prefs::button_w(p, "Show results", "check", s);
+        crate::prefs::button(p, pm, ox + lab + bw + 10.0, y + 20.0, bw2, "Show results", "check", t.accent, t.on_accent, (hv == Some(Hit::WsFilters)) as u8 as f32, 0.0, s);
+        hits.push((lab + bw + 10.0, y, bw2, 40.0, Hit::WsFilters));
+        p.text_k(pm, "Only video wallpapers are shown: scenes and web wallpapers only play in Wallpaper Engine itself.", (ox + lab) * s, (y + 62.0) * s, 10.5 * s, t.sub, 0);
+        st.wh_anim = false;
+        return;
+    }
+    // the results
+    let gh = h - top;
+    let now = std::time::Instant::now();
+    let spin = (st.born.elapsed().as_secs_f32() * 360.0) % 360.0;
+    let shimmer = (st.born.elapsed().as_secs_f32() / 1.4).fract();
+    let cw = w / 4.0;
+    let chh = cw * 0.62;
+    let g = crate::wengine::WS.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(d) = g.as_ref() else { return };
+    let mut anim = d.phase == "loading" || d.phase == "more" || !d.pending.is_empty();
+    if d.items.is_empty() {
+        if d.phase == "loading" || d.phase == "idle" {
+            for n in 0..((gh / chh).ceil() as usize * 4).min(16) {
+                let (x, y) = (ox + (n % 4) as f32 * cw + 6.0, top + (n / 4) as f32 * chh + 6.0);
+                if y > h { break; }
+                skeleton(pm, t, &mut st.skel, x, y, cw - 12.0, chh - 12.0, shimmer, n, s);
+            }
+            spinner(pm, t.accent, ox + w / 2.0, top + gh / 2.0 - 18.0, 30.0, spin, s);
+            let lw = p.width_k("Searching the Workshop…", 13.0 * s, 5) / s;
+            if let Some(bp) = round_rect((ox + w / 2.0 - lw / 2.0 - 14.0) * s, (top + gh / 2.0 + 8.0) * s, (lw + 28.0) * s, 30.0 * s, 15.0 * s) { fill(pm, &bp, fade(t.frame, 0.9)); }
+            p.text_k(pm, "Searching the Workshop…", (ox + w / 2.0 - lw / 2.0) * s, (top + gh / 2.0 + 23.0) * s, 13.0 * s, t.text, 5);
+            drop(g);
+            st.wh_anim = true;
+            return;
+        }
+        let err = d.phase == "error";
+        let (icon, title, sub) = if err { ("cloud_off", "The Workshop didn't answer", d.error.clone()) } else { ("image_search", "Nothing found", if st.ws_q.filters_on() > 0 { "Try other words, or fewer filters.".to_string() } else { "Try other words.".to_string() }) };
+        drop(g);
+        empty(p, pm, t, ox, w, h + top, icon, title, &sub, s);
+        if err {
+            let bw = crate::prefs::button_w(p, "Try again", "refresh", s);
+            let by = (h + top) / 2.0 + 120.0;
+            crate::prefs::button(p, pm, ox + (w - bw) / 2.0, by, bw, "Try again", "refresh", t.accent, t.on_accent, (st.hover == Some(Hit::WsRetry)) as u8 as f32, 0.0, s);
+            hits.push(((w - bw) / 2.0, by - 20.0, bw, 40.0, Hit::WsRetry));
+        }
+        st.wh_anim = false;
+        return;
+    }
+    let rows = d.items.len().div_ceil(4);
+    let foot = if d.phase == "more" { 60.0 } else { 10.0 };
+    let max = (rows as f32 * chh + foot - gh).max(0.0);
+    st.wh_scroll_to = st.wh_scroll_to.clamp(0.0, max);
+    let dd = st.wh_scroll_to - st.wh_scroll;
+    st.wh_scroll += if dd.abs() < 0.5 { dd } else { dd * 0.3 };
+    let sc = st.wh_scroll;
+    st.wh_more = d.phase == "done" && !d.stale && d.page < d.last && sc + gh > rows as f32 * chh - chh * 1.5;
+    let first = ((sc / chh).floor().max(0.0) as usize) * 4;
+    let last = ((((sc + gh) / chh).ceil() as usize + 1) * 4).min(d.items.len());
+    let speed = crate::draw::anim_speed().max(0.05);
+    let current = current().unwrap_or_default();
+    for n in first..last {
+        let it = &d.items[n];
+        let key_id = format!("ws:{}", it.id);
+        let born = *st.wh_seen.entry(key_id.clone()).or_insert_with(|| now + std::time::Duration::from_millis(((n % 12) as u64 * 35).min(400)));
+        let e = if now < born { 0.0 } else { (now.duration_since(born).as_secs_f32() * speed / 0.38).min(1.0) };
+        let e = 1.0 - (1.0 - e).powi(3);
+        let (gx, gy) = ((n % 4) as f32 * cw, top + (n / 4) as f32 * chh - sc);
+        let (x, y, ww, hh) = (gx + 6.0, gy + 6.0 + 18.0 * (1.0 - e), cw - 12.0, chh - 12.0);
+        if gy + chh < top { continue; }
+        if e < 1.0 { anim = true; }
+        if e <= 0.0 { hits.push((gx, gy, cw, chh, Hit::WsGet(n))); continue; }
+        let r = (hh / 2.0).min(22.0);
+        let hov = st.hover == Some(Hit::WsGet(n));
+        let thumb = d.thumbs.get(&it.id);
+        let te = thumb.map_or(0.0, |x| (now.duration_since(x.1).as_secs_f32() * speed / 0.3).min(1.0));
+        if te < 1.0 { anim = true; }
+        if thumb.is_none() || te < 1.0 { skeleton_op(pm, t, &mut st.skel, ox + x, y, ww, hh, shimmer, n, e, s); }
+        let key = format!("{key_id}|{}x{}", (ww * s) as u32, (hh * s) as u32);
+        if thumb.is_some() && !st.wh_tiles.contains_key(&key) {
+            if let Some(mut tp) = Pixmap::new((ww * s).round() as u32, (hh * s).round() as u32) {
+                let (tw, th) = (tp.width() as f32, tp.height() as f32);
+                let pic = thumb.and_then(|x| x.0.as_ref());
+                card(&mut tp.as_mut(), t, pic, 0.0, 0.0, tw, th, r * s, false);
+                if pic.is_none() { crate::cc::glyph_f(p, &mut tp.as_mut(), "movie", tw / s / 2.0, th / s / 2.0, 40.0, t.faint, s, false); }
+                // (a dark fall at the bottom for the title)
+                if let Some(path_) = round_rect(0.0, th * 0.5, tw, th * 0.5, 0.0) {
+                    let mut paint = tiny_skia::Paint::default();
+                    paint.shader = tiny_skia::LinearGradient::new(tiny_skia::Point::from_xy(0.0, th * 0.5), tiny_skia::Point::from_xy(0.0, th), vec![tiny_skia::GradientStop::new(0.0, Color::from_rgba8(0, 0, 0, 0)), tiny_skia::GradientStop::new(1.0, Color::from_rgba8(0, 0, 0, 170))], tiny_skia::SpreadMode::Pad, Transform::identity()).unwrap_or(paint.shader);
+                    let mut cm = tiny_skia::Mask::new(tp.width(), tp.height());
+                    if let (Some(m), Some(rp)) = (&mut cm, round_rect(0.0, 0.0, tw, th, r * s)) { m.fill_path(&rp, tiny_skia::FillRule::Winding, true, Transform::identity()); }
+                    tp.fill_path(&path_, &paint, tiny_skia::FillRule::Winding, Transform::identity(), cm.as_ref());
+                }
+                st.wh_tiles.insert(key.clone(), tp);
+            }
+        }
+        if let Some(tp) = st.wh_tiles.get(&key) { blit(pm, tp, ((ox + x) * s).round() as i32, (y * s).round() as i32, e * te, (0, i32::MAX)); }
+        let local = d.local.contains(&it.id);
+        let using = local && !current.is_empty() && current.contains(&format!("/431960/{}/", it.id));
+        if hov || using { if let Some(path) = round_rect((ox + x) * s + 1.0, y * s + 1.0, ww * s - 2.0, hh * s - 2.0, r * s - 1.0) { stroke(pm, &path, fade(t.accent, if using { 1.0 } else { 0.9 }), 2.0 * s); } }
+        // (title and what it is, bottom left; the button, bottom right)
+        let room = (ww - 24.0 - 48.0) * s;
+        let mut nm = it.title.clone();
+        if p.width_k(&nm, 11.5 * s, 5) > room { while !nm.is_empty() && p.width_k(&format!("{nm}…"), 11.5 * s, 5) > room { nm.pop(); } nm.push('…'); }
+        p.text_k(pm, &nm, (ox + x + 14.0) * s, (y + hh - 34.0) * s, 11.5 * s, fade(Color::WHITE, e), 5);
+        let meta: Vec<String> = [it.res.clone(), short_size(it.size), if it.subs > 0 { format!("{} subscribers", short_num(it.subs)) } else { String::new() }].into_iter().filter(|x| !x.is_empty()).collect();
+        let mut meta = meta.join("  ·  ");
+        if p.width(&meta, 10.0 * s) > room { while !meta.is_empty() && p.width(&format!("{meta}…"), 10.0 * s) > room { meta.pop(); } meta.push('…'); }
+        p.text_k(pm, &meta, (ox + x + 14.0) * s, (y + hh - 16.0) * s, 10.0 * s, fade(Color::from_rgba8(255, 255, 255, 190), e), 0);
+        let pending = d.pending.contains(&it.id);
+        let (bx, by) = (x + ww - 8.0 - 40.0, y + hh - 8.0 - 40.0);
+        let fillc = if local { t.accent } else if hov { t.accent } else { Color::from_rgba8(0, 0, 0, 153) };
+        if let Some(bp) = round_rect((ox + bx) * s, by * s, 40.0 * s, 40.0 * s, 12.0 * s) { fill(pm, &bp, fade(fillc, e)); }
+        let ink = if local || hov { t.on_accent } else { Color::WHITE };
+        if pending { spinner(pm, fade(Color::WHITE, e), ox + bx + 20.0, by + 20.0, 18.0, spin, s); }
+        else { crate::cc::glyph_f(p, pm, if using { "check" } else if local { "wallpaper" } else { "add" }, ox + bx + 20.0, by + 20.0, 22.0, fade(ink, e), s, false); }
+        // (on the card: what pressing it does)
+        if hov && !pending {
+            let tip = if local { if using { "Your wallpaper" } else { "Set as wallpaper" } } else { "Subscribe in Steam" };
+            let tw2 = p.width_k(tip, 10.5 * s, 5) / s + 20.0;
+            if let Some(bp) = round_rect((ox + x + 10.0) * s, (y + 10.0) * s, tw2 * s, 24.0 * s, 12.0 * s) { fill(pm, &bp, Color::from_rgba8(0, 0, 0, 170)); }
+            p.text_k(pm, tip, (ox + x + 20.0) * s, (y + 22.0) * s, 10.5 * s, Color::WHITE, 5);
+        } else if pending {
+            let tip = "Waiting for Steam…";
+            let tw2 = p.width_k(tip, 10.5 * s, 5) / s + 20.0;
+            if let Some(bp) = round_rect((ox + x + 10.0) * s, (y + 10.0) * s, tw2 * s, 24.0 * s, 12.0 * s) { fill(pm, &bp, Color::from_rgba8(0, 0, 0, 170)); }
+            p.text_k(pm, tip, (ox + x + 20.0) * s, (y + 22.0) * s, 10.5 * s, Color::WHITE, 5);
+        }
+        hits.push((gx, gy, cw, chh, Hit::WsGet(n)));
+    }
+    if d.phase == "more" { spinner(pm, t.accent, ox + w / 2.0, top + rows as f32 * chh - sc + 30.0, 24.0, spin, s); }
+    if d.stale || d.phase == "loading" { spinner(pm, t.accent, ox + w - 14.0, top - 14.0, 12.0, spin, s); anim = true; }
+    drop(g);
+    st.wh_anim = anim;
+    if st.wh_tiles.len() > 120 { st.wh_tiles.clear(); }
+}
+
 /// a turning arc (the loading mark), `d` across, `deg` round
 fn spinner(pm: &mut PixmapMut, c: Color, cx: f32, cy: f32, d: f32, deg: f32, s: f32) {
     let r = d / 2.0 * s;
@@ -1251,4 +1680,127 @@ mod first_test {
         assert_eq!(first_of(&[p("/w/Live/a.mp4"), p("/w/Live/b.webm")]), Some(&p("/w/Live/a.mp4")));
         assert_eq!(first_of(&[]), None);
     }
+}
+
+/// a file asked for with whichever chooser there is (zenity, kdialog, yad, qarma): Ok(None) when
+/// it was cancelled, Err when there's no chooser that works
+pub fn ask_file(title: &str, filter: &str, exts: &[&str], start: &str) -> Result<Option<String>, ()> {
+    use std::process::{Command, Stdio};
+    let globs: Vec<String> = exts.iter().flat_map(|e| [format!("*.{e}"), format!("*.{}", e.to_uppercase())]).collect();
+    let start = if start.ends_with('/') { start.to_string() } else { format!("{start}/") };
+    let tries: Vec<(&str, Vec<String>)> = vec![
+        ("zenity", vec!["--file-selection".into(), format!("--title={title}"), format!("--filename={start}"), format!("--file-filter={filter} | {}", globs.join(" ")), "--file-filter=All files | *".into()]),
+        ("kdialog", vec!["--title".into(), title.into(), "--getopenfilename".into(), start.clone(), format!("{filter} ({})", globs.join(" "))]),
+        ("yad", vec!["--file".into(), format!("--title={title}"), format!("--filename={start}"), format!("--file-filter={filter} | {}", globs.join(" "))]),
+        ("qarma", vec!["--file-selection".into(), format!("--title={title}"), format!("--filename={start}")]),
+    ];
+    for (tool, args) in tries {
+        let Ok(o) = Command::new(tool).args(&args).stdin(Stdio::null()).stderr(Stdio::null()).output() else { continue };
+        let f = String::from_utf8_lossy(&o.stdout).trim().to_string();
+        if o.status.success() && !f.is_empty() { return Ok(Some(f)); }
+        // (1: cancelled; anything else: it didn't start, the next one)
+        if o.status.code() == Some(1) { return Ok(None); }
+    }
+    Err(())
+}
+
+/// the gear's side panel: the live wallpaper on now, its own frame rate (1 to the video's own),
+/// quality, fit, speed, sound and volume over the general settings, and back to those
+#[allow(clippy::too_many_arguments)]
+fn tune_panel(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, cx: &Ctx, w: f32, h: f32, s: f32, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) {
+    let (pw, py) = (340.0f32.min(w * 0.6), 52.0);
+    let (px, ph) = (w - pw, (h - py).max(100.0));
+    if let Some(path) = round_rect(px * s, py * s, pw * s, ph * s, 16.0 * s) {
+        fill(pm, &path, Color::from_rgba8(0, 0, 0, 70));
+    }
+    if let Some(path) = round_rect((px + 2.0) * s, (py + 2.0) * s, (pw - 4.0) * s, (ph - 4.0) * s, 15.0 * s) { fill(pm, &path, t.frame); fill(pm, &path, fade(t.container, 0.6)); stroke(pm, &path, fade(t.text, 0.08), 1.0 * s); }
+    // (a click on it stays on it: the cards under it don't take it)
+    hits.push((px, py, pw, ph, Hit::Tune(Tune::Panel, 0)));
+    let (lx, iw) = (px + 20.0, pw - 40.0);
+    let mut y = py + 30.0;
+    p.text_k(pm, "This wallpaper", lx * s, y * s, 14.0 * s, t.text, 5);
+    let cbx = px + pw - 16.0 - 32.0;
+    if let Some(path) = round_rect(cbx * s, (y - 16.0) * s, 32.0 * s, 32.0 * s, 16.0 * s) { fill(pm, &path, if st.hover == Some(Hit::Tune(Tune::Close, 0)) { t.high } else { t.container }); }
+    crate::cc::glyph_f(p, pm, "close", cbx + 16.0, y, 18.0, t.text, s, false);
+    hits.push((cbx, y - 16.0, 32.0, 32.0, Hit::Tune(Tune::Close, 0)));
+    let path = cx.current.map(std::path::PathBuf::from).filter(|p| moving(p));
+    let Some(path) = path else {
+        y += 34.0;
+        for line in ["Put on a live wallpaper, then tune", "its frame rate, quality and the rest here."] { p.text_k(pm, line, lx * s, y * s, 11.0 * s, t.sub, 0); y += 18.0; }
+        return;
+    };
+    y += 22.0;
+    let mut nm = name_of(&path, false);
+    let room = iw * s;
+    if p.width(&nm, 11.0 * s) > room { while !nm.is_empty() && p.width(&format!("{nm}…"), 11.0 * s) > room { nm.pop(); } nm.push('…'); }
+    p.text_k(pm, &nm, lx * s, y * s, 11.0 * s, t.sub, 0);
+    let v = crate::settings::current();
+    let vals = crate::wall::live_values(&v, &path);
+    let own = crate::wall::each_of(&v, &path);
+    let held = |k: Tune| st.tune_val.filter(|x| x.0 == k).map(|x| x.1);
+    let max = crate::wall::own_fps(&path);
+    let maxf = max.unwrap_or(60.0).max(1.0);
+    // (a slider: its label and value over it, the track; the value from where it's pressed, in main)
+    let mut slider = |p: &mut Painter, pm: &mut PixmapMut, y: &mut f32, label: &str, value: String, mine: bool, frac: f32, kind: Tune, hits: &mut Vec<(f32, f32, f32, f32, Hit)>| {
+        p.text_k(pm, label, lx * s, *y * s, 12.0 * s, t.text, 5);
+        let vw = p.width_k(&value, 11.0 * s, 5) / s;
+        p.text_k(pm, &value, (lx + iw - vw) * s, *y * s, 11.0 * s, if mine { t.accent } else { t.sub }, 5);
+        *y += 22.0;
+        let f = frac.clamp(0.0, 1.0);
+        if let Some(tr) = round_rect(lx * s, (*y - 3.0) * s, iw * s, 6.0 * s, 3.0 * s) { fill(pm, &tr, t.highest); }
+        if let Some(tr) = round_rect(lx * s, (*y - 3.0) * s, (iw * f).max(6.0) * s, 6.0 * s, 3.0 * s) { fill(pm, &tr, t.accent); }
+        let kx = lx + iw * f;
+        let hot = st.hover == Some(Hit::Tune(kind, 0)) || st.tune_drag.is_some_and(|d| d.0 == kind);
+        let d = if hot { 20.0 } else { 18.0 };
+        if let Some(k) = round_rect((kx - d / 2.0) * s, (*y - d / 2.0) * s, d * s, d * s, d / 2.0 * s) { fill(pm, &k, t.accent); }
+        hits.push((lx - 10.0, *y - 14.0, iw + 20.0, 28.0, Hit::Tune(kind, 0)));
+        *y += 30.0;
+    };
+    y += 30.0;
+    // frame rate: 1 to the video's own
+    let fps_set = vals["liveFps"].as_f64().unwrap_or(30.0);
+    let fps = held(Tune::Fps).unwrap_or(if fps_set <= 0.0 { maxf } else { fps_set.min(maxf) });
+    let ftext = if max.is_none() { format!("{fps:.0} fps") } else if fps >= maxf { format!("{fps:.0} fps · its own") } else { format!("{fps:.0} fps") };
+    slider(p, pm, &mut y, "Frame rate", ftext, !own["fps"].is_null(), if maxf > 1.0 { ((fps - 1.0) / (maxf - 1.0)) as f32 } else { 1.0 }, Tune::Fps, hits);
+    // (quick picks up to its own)
+    let picks: Vec<u32> = [15u32, 24, 30, 60, 120, 144, 165, 240].into_iter().filter(|&n| (n as f64) < maxf).collect();
+    let mut labels: Vec<String> = picks.iter().map(|n| n.to_string()).collect();
+    labels.push(format!("Own ({maxf:.0})"));
+    let refs: Vec<&str> = labels.iter().map(|x| x.as_str()).collect();
+    let picked_fps = fps.round() as u32;
+    let used = chips(p, pm, t, 0.0, lx, y - 6.0, iw, &refs, &|i| if i < picks.len() { picks[i] == picked_fps } else { fps >= maxf }, st.hover, &|i| Hit::Tune(Tune::FpsPick, if i < picks.len() { picks[i] as i32 } else { 0 }), s, hits);
+    y += used + 22.0;
+    // quality, fit
+    for (label, kind, opts, now) in [
+        ("Quality", Tune::Quality, ["Full", "High", "Medium", "Low"].as_slice(), match vals["liveQuality"].as_str() { Some("high") => 1, Some("medium") => 2, Some("low") => 3, _ => 0 }),
+        ("Fit", Tune::Fit, ["Fill", "Fit", "Stretch"].as_slice(), match vals["liveFit"].as_str() { Some("fit") => 1, Some("stretch") => 2, _ => 0 }),
+    ] {
+        let mine = !own[if kind == Tune::Quality { "quality" } else { "fit" }].is_null();
+        p.text_k(pm, label, lx * s, y * s, 12.0 * s, t.text, 5);
+        if mine { let ow_ = p.width("its own", 10.0 * s) / s; p.text_k(pm, "its own", (lx + iw - ow_) * s, y * s, 10.0 * s, t.accent, 0); }
+        y += 14.0;
+        let hov = match st.hover { Some(Hit::Tune(k, i)) if k == kind => Some(i as usize), _ => None };
+        let cell = segmented(p, pm, t, lx, y, iw, opts, Some(now), hov, s);
+        for i in 0..opts.len() { hits.push((lx + 4.0 + i as f32 * cell, y, cell, 36.0, Hit::Tune(kind, i as i32))); }
+        y += 36.0 + 26.0;
+    }
+    // speed
+    let sp = held(Tune::Speed).unwrap_or(vals["liveSpeed"].as_f64().unwrap_or(100.0)).clamp(25.0, 300.0);
+    slider(p, pm, &mut y, "Speed", format!("{sp:.0}%"), !own["speed"].is_null(), ((sp - 25.0) / 275.0) as f32, Tune::Speed, hits);
+    // sound and its volume
+    let snd = vals["liveSound"].as_bool() == Some(true);
+    p.text_k(pm, "Sound", lx * s, y * s, 12.0 * s, t.text, 5);
+    toggle(pm, t, lx + iw - 52.0, y, snd, s);
+    hits.push((lx + iw - 52.0, y - 16.0, 52.0, 32.0, Hit::Tune(Tune::Sound, 0)));
+    y += 34.0;
+    let vol = held(Tune::Volume).unwrap_or(vals["liveVolume"].as_f64().unwrap_or(50.0)).clamp(0.0, 100.0);
+    slider(p, pm, &mut y, "Volume", format!("{vol:.0}%"), !own["volume"].is_null(), (vol / 100.0) as f32, Tune::Volume, hits);
+    // back to the general settings
+    let mine_any = own.as_object().is_some_and(|o| o.keys().any(|k| k != "path"));
+    let label = "Use the general settings";
+    let bw = crate::prefs::button_w(p, label, "restart_alt", s);
+    let hk = (st.hover == Some(Hit::Tune(Tune::Reset, 0))) as u8 as f32;
+    y += 2.0;
+    crate::prefs::button(p, pm, lx, y, bw, label, "restart_alt", if mine_any { t.highest } else { t.container }, if mine_any { t.text } else { t.faint }, hk, 0.0, s);
+    if mine_any { hits.push((lx, y - 20.0, bw, 40.0, Hit::Tune(Tune::Reset, 0))); }
 }

@@ -3,7 +3,7 @@
 #   <arch name>  <atom> [<atom>...]
 #   <arch name>  -            nothing to install (built into another package, or Qt 5, which Gentoo dropped)
 #   <arch name>  src:<name>   not packaged for Gentoo: built from source into ~/.local (portage.sh)
-# Overlays: (guru) needs ::guru, (librewolf) needs ::librewolf; portage.sh enables them.
+# Overlays: (guru) needs ::guru, (librewolf) needs ::librewolf, (hyproverlay) ::hyproverlay; portage.sh enables them.
 # (guru), (librewolf) and (testing: Gentoo has it, as testing only) get the testing keyword.
 
 # --- installer bootstrap ---
@@ -58,6 +58,7 @@ file                      sys-apps/file
 psmisc                    sys-process/psmisc
 procps-ng                 sys-process/procps
 ffmpeg                    media-video/ffmpeg
+mpv                       media-video/mpv
 quickshell                gui-apps/quickshell                 # (guru)
 python-websockets         dev-python/websockets
 python-jeepney            dev-python/jeepney
@@ -93,6 +94,8 @@ niri                      gui-wm/niri                         # (guru)
 xwayland-satellite        gui-apps/xwayland-satellite         # (guru)
 xdg-desktop-portal-gnome  sys-apps/xdg-desktop-portal-gnome
 # (mango as the desktop: mango, the effects library it's drawn with, its screen-sharing portal)
+hyprland                  gui-wm/hyprland                     # (hyproverlay)
+xdg-desktop-portal-hyprland gui-libs/xdg-desktop-portal-hyprland # (hyproverlay)
 mangowm                   gui-wm/mangowm                      # (guru)
 scenefx                   gui-libs/scenefx                    # (guru)
 xdg-desktop-portal-wlr    gui-libs/xdg-desktop-portal-wlr

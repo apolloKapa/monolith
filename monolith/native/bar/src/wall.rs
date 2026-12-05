@@ -56,11 +56,69 @@ pub fn live_for(output: &str) -> Option<PathBuf> {
 /// cost several times more). Where that doesn't start (no VA-API, an older ffmpeg), decoded on
 /// the processor: most of a core for a 4K video.
 pub struct Live { pub src: PathBuf, pub size: (u32, u32), pub turn: u32, pub back: std::sync::mpsc::Sender<Vec<u8>>,
+    /// how it plays (Settings → Wallpaper → Live wallpapers): played again when that changes
+    pub cfg: LiveCfg,
+    /// the pictures' own size (smaller than the screen at a lower quality: the compositor scales them up)
+    pub pic: (u32, u32),
     /// the picture on screen, kept until the screen has shown it (or while it's paused)
     pub held: Option<Vec<u8>>,
     /// held back under a full screen app
     pub paused: bool,
+    /// played on the graphics card by `monolith-bar livewall` (livegpu.rs), in a surface of its
+    /// own: told "pause" and "play" here; no pictures come through the shell
+    pub gpu: Option<std::process::ChildStdin>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>, child: std::sync::Arc<std::sync::Mutex<Option<std::process::Child>>> }
+
+/// the graphics card player failed once (no libmpv, no EGL, …): the older way from then on
+pub static GPU_BAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+impl Live {
+    /// a GPU player told to hold still (or go on); nothing if it already does
+    pub fn hold(&mut self, still: bool) {
+        if self.paused == still { return; }
+        self.paused = still;
+        if let Some(i) = self.gpu.as_mut() { use std::io::Write; let _ = i.write_all(if still { b"pause\n" } else { b"play\n" }); let _ = i.flush(); }
+    }
+}
+
+/// a video wallpaper played on the graphics card (livegpu.rs) on the screen `name`, its still under
+/// it in the shell's own wallpaper; None if it can't be started at all. If it fails after, an empty
+/// picture comes through `tx` and the shell plays it the older way (play)
+pub fn play_gpu(src: PathBuf, w: u32, h: u32, scale: i32, turn: u32, name: String, tx: calloop::channel::Sender<LiveFrame>, cfg: LiveCfg) -> Option<Live> {
+    use std::io::BufRead;
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::Ordering;
+    if w == 0 || h == 0 || GPU_BAD.load(Ordering::SeqCst) || std::env::var("MONOLITH_LIVE_GPU").is_ok_and(|v| v == "0") { return None; }
+    let exe = std::env::current_exe().ok()?;
+    let sound = cfg.sound && cfg.volume > 0.0 && has_audio(&src);
+    let c = serde_json::json!({"fps": cfg.fps, "quality": cfg.quality, "speed": cfg.speed, "fit": cfg.fit, "sound": sound, "volume": cfg.volume, "scale": scale});
+    let mut child = Command::new(exe).arg("livewall").arg(&name).arg(&src).env("MONOLITH_LIVE_CFG", c.to_string())
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let input = child.stdin.take();
+    let out = child.stdout.take();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop2 = stop.clone();
+    let child = std::sync::Arc::new(std::sync::Mutex::new(Some(child)));
+    let child2 = child.clone();
+    let (back, _free) = std::sync::mpsc::channel::<Vec<u8>>();
+    let who = name.clone();
+    std::thread::Builder::new().name("livewall-gpu".into()).spawn(move || {
+        let mut why = String::from("ended");
+        if let Some(out) = out {
+            for l in std::io::BufReader::new(out).lines() {
+                let Ok(l) = l else { break };
+                if let Some(e) = l.strip_prefix("fail ") { why = e.to_string(); }
+            }
+        }
+        // (it ended without being told to: the older way from now on)
+        if stop2.load(Ordering::SeqCst) { return; }
+        if let Ok(mut c) = child2.lock() { if let Some(mut c) = c.take() { let _ = c.kill(); let _ = c.wait(); } }
+        GPU_BAD.store(true, Ordering::SeqCst);
+        eprintln!("live wallpaper on the graphics card stopped ({why}): played the older way");
+        let _ = tx.send((who, turn, Vec::new()));
+    }).ok()?;
+    Some(Live { src, size: (w, h), turn, back, cfg, pic: (w, h), held: None, paused: false, gpu: input, stop, child })
+}
 
 impl Drop for Live {
     fn drop(&mut self) {
@@ -71,6 +129,66 @@ impl Drop for Live {
 
 pub type LiveFrame = (String, u32, Vec<u8>);
 
+/// on a laptop's battery (not charging): looked at every 10 seconds. A mouse's or a headset's
+/// battery doesn't count (their scope is "Device")
+pub fn on_battery() -> bool {
+    static SEEN: std::sync::Mutex<Option<(std::time::Instant, bool)>> = std::sync::Mutex::new(None);
+    let mut g = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, v)) = *g { if at.elapsed() < std::time::Duration::from_secs(10) { return v; } }
+    let mut on = false;
+    if let Ok(rd) = std::fs::read_dir("/sys/class/power_supply") {
+        let read = |p: &std::path::Path, f: &str| std::fs::read_to_string(p.join(f)).map(|x| x.trim().to_string()).unwrap_or_default();
+        let all: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+        let plugged = all.iter().any(|p| read(p, "type") == "Mains" && read(p, "online") == "1");
+        on = !plugged && all.iter().any(|p| read(p, "type") == "Battery" && read(p, "scope") != "Device" && read(p, "status") == "Discharging");
+    }
+    *g = Some((std::time::Instant::now(), on));
+    on
+}
+
+/// how live wallpapers play, as Wallpaper Engine's settings: the most pictures a second (0: the
+/// video's own), the quality (the share of the screen's pixels decoded), the speed, how it fits the
+/// screen, and its sound (on one screen only) at a volume
+#[derive(Clone, PartialEq, Debug)]
+pub struct LiveCfg { pub fps: f64, pub quality: f64, pub speed: f64, pub fit: String, pub sound: bool, pub volume: f64 }
+
+impl LiveCfg {
+    /// from the settings; `sound_here`: this screen is the one that may play the sound
+    pub fn from(v: &serde_json::Value, sound_here: bool) -> LiveCfg { LiveCfg::of(v, sound_here, false) }
+    /// `engine`: a Wallpaper Engine wallpaper, with its own settings (wallpaper.engine.*)
+    pub fn of(v: &serde_json::Value, sound_here: bool, engine: bool) -> LiveCfg {
+        if engine {
+            let e = &v["wallpaper"]["engine"];
+            let w = serde_json::json!({"wallpaper": {"liveFps": e["fps"], "liveQuality": e["quality"], "liveSpeed": e["speed"], "liveFit": e["fit"], "liveSound": e["sound"], "liveVolume": e["volume"]}});
+            return LiveCfg::of(&w, sound_here, false);
+        }
+        let w = &v["wallpaper"];
+        LiveCfg {
+            fps: w["liveFps"].as_f64().filter(|x| x.is_finite()).unwrap_or(30.0).clamp(0.0, 240.0).round(),
+            quality: match w["liveQuality"].as_str() { Some("high") => 0.75, Some("medium") => 0.5, Some("low") => 0.34, _ => 1.0 },
+            speed: (w["liveSpeed"].as_f64().filter(|x| x.is_finite()).unwrap_or(100.0) / 100.0).clamp(0.25, 3.0),
+            fit: match w["liveFit"].as_str() { Some("fit") => "fit", Some("stretch") => "stretch", _ => "fill" }.into(),
+            sound: sound_here && w["liveSound"].as_bool() == Some(true),
+            volume: (w["liveVolume"].as_f64().filter(|x| x.is_finite()).unwrap_or(50.0) / 100.0).clamp(0.0, 1.0),
+        }
+    }
+    /// for one wallpaper: its own settings (the picker's gear: wallpaper.liveEach) over the
+    /// general ones (Wallpaper Engine's own for its wallpapers)
+    pub fn for_path(v: &serde_json::Value, sound_here: bool, path: &std::path::Path) -> LiveCfg {
+        LiveCfg::of(&serde_json::json!({"wallpaper": live_values(v, path)}), sound_here, false)
+    }
+    /// the size pictures are decoded at for a `w` x `h` screen (even, at least 2)
+    pub fn pic(&self, w: u32, h: u32) -> (u32, u32) {
+        let f = |x: u32| (((x as f64 * self.quality).round() as u32) & !1).clamp(2, x.max(2));
+        (f(w), f(h))
+    }
+    /// the pictures a second wanted, for a video of `own` a second
+    pub fn rate(&self, own: f64) -> f64 {
+        let r = own * self.speed;
+        (if self.fps > 0.0 { r.min(self.fps) } else { r.min(240.0) }).max(1.0)
+    }
+}
+
 /// a video's pictures a second (ffprobe), 30 at most and when it can't be told
 fn live_rate(src: &std::path::Path) -> f64 {
     let o = std::process::Command::new("ffprobe").args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=avg_frame_rate", "-of", "csv=p=0"]).arg(src)
@@ -79,7 +197,22 @@ fn live_rate(src: &std::path::Path) -> f64 {
     let mut p = t.split('/');
     let (a, b) = (p.next().and_then(|x| x.trim().parse::<f64>().ok()).unwrap_or(0.0), p.next().and_then(|x| x.trim().parse::<f64>().ok()).unwrap_or(1.0));
     let r = if b > 0.0 { a / b } else { 0.0 };
-    if r.is_finite() && r >= 1.0 { r.min(30.0) } else { 30.0 }
+    if r.is_finite() && r >= 1.0 { r.min(240.0) } else { 30.0 }
+}
+
+/// the video has sound
+fn has_audio(src: &std::path::Path) -> bool {
+    std::process::Command::new("ffprobe").args(["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=index", "-of", "csv=p=0"]).arg(src)
+        .stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok().is_some_and(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+}
+
+/// the sound slowed or sped up as the picture (atempo takes 0.5 to 2 at a time)
+fn atempo(mut k: f64) -> String {
+    let mut parts = Vec::new();
+    while k > 2.0 { parts.push("atempo=2".to_string()); k /= 2.0; }
+    while k < 0.5 { parts.push("atempo=0.5".to_string()); k /= 0.5; }
+    if (k - 1.0).abs() > 0.001 { parts.push(format!("atempo={k:.4}")); }
+    parts.join(",")
 }
 
 /// A video's picture as ffmpeg sends it (NV12: the brightness of each pixel, then one colour pair
@@ -113,44 +246,68 @@ pub fn nv12_to_bgrx(src: &[u8], out: &mut [u8], w: usize, h: usize) {
 
 /// ffmpeg's arguments for a video as `w` x `h` pictures (NV12) on its output, `rate` a second: on
 /// the graphics card, or on the processor
-fn live_args(src: &std::path::Path, w: u32, h: u32, rate: f64, gpu: bool) -> Vec<std::ffi::OsString> {
+pub fn live_args(src: &std::path::Path, w: u32, h: u32, rate: f64, gpu: bool, cfg: &LiveCfg, sound: bool) -> Vec<std::ffi::OsString> {
     let mut a: Vec<std::ffi::OsString> = ["-nostdin", "-hide_banner", "-loglevel", "error"].iter().map(|s| s.into()).collect();
+    let speed = if (cfg.speed - 1.0).abs() > 0.001 { format!("setpts=PTS/{:.4},", cfg.speed) } else { String::new() };
+    // (fill: cropped to the screen; fit: all of it, black bars; stretch: pulled to the screen)
     let vf = if gpu {
         a.extend(["-hwaccel", "vaapi", "-hwaccel_output_format", "vaapi", "-threads", "1"].iter().map(|s| s.into()));
-        format!("fps={rate},scale_vaapi=w={w}:h={h}:force_original_aspect_ratio=increase,hwdownload,format=nv12,crop={w}:{h}")
+        match cfg.fit.as_str() {
+            "stretch" => format!("{speed}fps={rate},scale_vaapi=w={w}:h={h},hwdownload,format=nv12"),
+            "fit" => format!("{speed}fps={rate},scale_vaapi=w={w}:h={h}:force_original_aspect_ratio=decrease,hwdownload,format=nv12,scale=trunc(iw/2)*2:trunc(ih/2)*2,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2"),
+            _ => format!("{speed}fps={rate},scale_vaapi=w={w}:h={h}:force_original_aspect_ratio=increase,hwdownload,format=nv12,crop={w}:{h}"),
+        }
     } else {
         a.extend(["-hwaccel", "auto"].iter().map(|s| s.into()));
-        format!("fps={rate},scale={w}:{h}:force_original_aspect_ratio=increase:flags=fast_bilinear,crop={w}:{h},format=nv12")
+        match cfg.fit.as_str() {
+            "stretch" => format!("{speed}fps={rate},scale={w}:{h}:flags=fast_bilinear,format=nv12"),
+            "fit" => format!("{speed}fps={rate},scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=fast_bilinear,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=nv12"),
+            _ => format!("{speed}fps={rate},scale={w}:{h}:force_original_aspect_ratio=increase:flags=fast_bilinear,crop={w}:{h},format=nv12"),
+        }
     };
     a.extend(["-stream_loop", "-1", "-i"].iter().map(|s| s.into()));
     a.push(src.into());
-    a.extend(["-an", "-sn", "-vf", vf.as_str()].iter().map(|s| s.into()));
+    a.extend(["-map", "0:v:0", "-an", "-sn", "-vf", vf.as_str()].iter().map(|s| s.into()));
     if gpu { a.extend(["-threads", "1"].iter().map(|s| s.into())); }
     a.extend(["-pix_fmt", "nv12", "-f", "rawvideo", "pipe:1"].iter().map(|s| s.into()));
+    // (its sound, to the sound server as "Live wallpaper": it keeps time, and stops while the
+    // picture is held)
+    if sound {
+        let mut af = format!("volume={:.3}", cfg.volume);
+        let t = atempo(cfg.speed);
+        if !t.is_empty() { af = format!("{t},{af}"); }
+        a.extend(["-map", "0:a:0", "-vn", "-sn", "-af", af.as_str(), "-f", "pulse", "-name", "Monolith", "Live wallpaper"].iter().map(|s| s.into()));
+    }
     a
 }
 
-pub fn play(src: PathBuf, w: u32, h: u32, turn: u32, name: String, tx: calloop::channel::Sender<LiveFrame>) -> Option<Live> {
+pub fn play(src: PathBuf, w: u32, h: u32, turn: u32, name: String, tx: calloop::channel::Sender<LiveFrame>, cfg: LiveCfg) -> Option<Live> {
     use std::io::Read;
     use std::process::{Command, Stdio};
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
     if w == 0 || h == 0 { return None; }
+    let size = (w, h);
+    let (w, h) = cfg.pic(w, h);
     let (back, free) = std::sync::mpsc::channel::<Vec<u8>>();
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let child = std::sync::Arc::new(std::sync::Mutex::new(None::<std::process::Child>));
     let n = w as usize * h as usize * 4;
-    let (stop2, child2, src2) = (stop.clone(), child.clone(), src.clone());
+    let (stop2, child2, src2, cfg2) = (stop.clone(), child.clone(), src.clone(), cfg.clone());
     std::thread::Builder::new().name("livewall".into()).spawn(move || {
-        let rate = live_rate(&src2);
+        let rate = cfg2.rate(live_rate(&src2));
+        let sound = cfg2.sound && cfg2.volume > 0.0 && has_audio(&src2);
+        // (with its sound, ffmpeg keeps time itself: the sound server takes it at its own pace)
         let step = Duration::from_secs_f64(1.0 / rate);
         let mut buf = vec![0u8; n];
         // (the picture as ffmpeg sends it: a third of the size, turned into the screen's colours here)
         let mut raw = vec![0u8; w as usize * h as usize + (w as usize).div_ceil(2) * 2 * (h as usize).div_ceil(2)];
         // (on the graphics card; if not one picture comes of that, on the processor)
-        for gpu in [true, false] {
+        // (and with its sound first; if that plays nothing (no sound server), without it)
+        let tries: Vec<(bool, bool)> = if sound { vec![(true, true), (false, true), (true, false), (false, false)] } else { vec![(true, false), (false, false)] };
+        for (gpu, with_sound) in tries {
             if stop2.load(Ordering::SeqCst) { return; }
-            let Ok(mut c) = Command::new("ffmpeg").args(live_args(&src2, w, h, rate, gpu)).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return };
+            let Ok(mut c) = Command::new("ffmpeg").args(live_args(&src2, w, h, rate, gpu, &cfg2, with_sound)).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return };
             let Some(mut out) = c.stdout.take() else { let _ = c.kill(); let _ = c.wait(); return };
             {
                 // (a bigger pipe: a picture is megabytes)
@@ -163,7 +320,7 @@ pub fn play(src: PathBuf, w: u32, h: u32, turn: u32, name: String, tx: calloop::
             while out.read_exact(&mut raw).is_ok() {
                 nv12_to_bgrx(&raw, &mut buf, w as usize, h as usize);
                 let now = Instant::now();
-                if next > now { std::thread::sleep(next - now); next += step; } else { next = now + step; }
+                if with_sound { next = now; } else if next > now { std::thread::sleep(next - now); next += step; } else { next = now + step; }
                 if tx.send((name.clone(), turn, buf)).is_err() { return; }
                 shown += 1;
                 buf = match free.recv() { Ok(b) if b.len() == n => b, Ok(_) => vec![0u8; n], Err(_) => return };
@@ -173,7 +330,7 @@ pub fn play(src: PathBuf, w: u32, h: u32, turn: u32, name: String, tx: calloop::
             if shown > 0 || stop2.load(Ordering::SeqCst) { return; }
         }
     }).ok()?;
-    Some(Live { src, size: (w, h), turn, back, held: None, paused: false, stop, child })
+    Some(Live { src, size, turn, back, cfg, pic: (w, h), held: None, paused: false, gpu: None, stop, child })
 }
 
 pub fn decode(path: &PathBuf) -> Option<Pixmap> {
@@ -344,6 +501,43 @@ mod live_test {
 }
 
 #[cfg(test)]
+mod live_args_test {
+    use super::*;
+    /// every way it can play, run for real (ffmpeg, VA-API where there is one): pictures of the
+    /// right size come out. The sound goes nowhere (the null output) instead of the speakers
+    #[test]
+    #[ignore]
+    fn plays() {
+        let dir = std::env::temp_dir().join(format!("monolith-live-args-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("v.mp4");
+        assert!(std::process::Command::new("ffmpeg").args(["-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1920x800:rate=60", "-f", "lavfi", "-i", "sine=frequency=440", "-t", "3", "-pix_fmt", "yuv420p", "-shortest"]).arg(&src).status().unwrap().success());
+        assert!(has_audio(&src));
+        for fit in ["fill", "fit", "stretch"] {
+            for (q, speed, fps) in [("full", 100.0, 30.0), ("medium", 150.0, 0.0), ("low", 50.0, 24.0)] {
+                let v = serde_json::json!({"wallpaper": {"liveFit": fit, "liveQuality": q, "liveSpeed": speed, "liveFps": fps, "liveSound": true, "liveVolume": 40}});
+                let cfg = LiveCfg::from(&v, true);
+                let (w, h) = cfg.pic(2560, 1440);
+                let rate = cfg.rate(live_rate(&src));
+                for gpu in [true, false] {
+                    let mut a: Vec<String> = live_args(&src, w, h, rate, gpu, &cfg, true).into_iter().map(|x| x.to_string_lossy().to_string()).collect();
+                    let k = a.iter().position(|x| x == "pulse").unwrap();
+                    a[k] = "null".into();
+                    a.truncate(k + 1);
+                    a.push("-".into());
+                    let out = std::process::Command::new("timeout").arg("4").arg("ffmpeg").args(&a).output().unwrap();
+                    let frame = (w as usize * h as usize) * 3 / 2;
+                    let n = out.stdout.len() / frame;
+                    eprintln!("{fit} {q} speed {speed} fps {fps} gpu {gpu}: {w}x{h} @ {rate}: {n} pictures {}", String::from_utf8_lossy(&out.stderr).lines().next().unwrap_or(""));
+                    assert!(n >= 10, "{fit} {q} gpu {gpu}");
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
 mod transition_test {
     /// every transition starts as the old picture and ends as the new one, and never reads or
     /// writes outside the frame on the way (odd sizes too)
@@ -362,4 +556,69 @@ mod transition_test {
             }
         }
     }
+}
+
+// ── each live wallpaper's own settings (the picker's gear) ──
+
+/// a wallpaper's key in wallpaper.liveEach
+pub fn each_key(p: &std::path::Path) -> String { format!("{:x}", md5::compute(p.to_string_lossy().as_bytes())) }
+
+/// a wallpaper's own settings as they are (fps, quality, fit, speed, sound, volume: only those set)
+pub fn each_of(v: &serde_json::Value, p: &std::path::Path) -> serde_json::Value { v["wallpaper"]["liveEach"][each_key(p)].clone() }
+
+/// how a wallpaper plays, as the general settings say it (liveFps, liveQuality, …), its own over them
+pub fn live_values(v: &serde_json::Value, p: &std::path::Path) -> serde_json::Value {
+    let w = &v["wallpaper"];
+    let mut out = if crate::wengine::is_engine(p) {
+        let e = &w["engine"];
+        serde_json::json!({"liveFps": e["fps"], "liveQuality": e["quality"], "liveSpeed": e["speed"], "liveFit": e["fit"], "liveSound": e["sound"], "liveVolume": e["volume"]})
+    } else {
+        serde_json::json!({"liveFps": w["liveFps"], "liveQuality": w["liveQuality"], "liveSpeed": w["liveSpeed"], "liveFit": w["liveFit"], "liveSound": w["liveSound"], "liveVolume": w["liveVolume"]})
+    };
+    let own = each_of(v, p);
+    for (k, to) in [("fps", "liveFps"), ("quality", "liveQuality"), ("speed", "liveSpeed"), ("fit", "liveFit"), ("sound", "liveSound"), ("volume", "liveVolume")] {
+        if !own[k].is_null() { out[to] = own[k].clone(); }
+    }
+    out
+}
+
+/// one of a wallpaper's own settings set (None: back to the general one; all None: the entry goes)
+pub fn each_write(p: &std::path::Path, field: Option<&str>, val: Option<serde_json::Value>) {
+    let mut all = crate::settings::get("wallpaper.liveEach");
+    if !all.is_object() { all = serde_json::json!({}); }
+    let key = each_key(p);
+    if let Some(m) = all.as_object_mut() {
+        match field {
+            None => { m.remove(&key); }
+            Some(f) => {
+                let e = m.entry(key.clone()).or_insert_with(|| serde_json::json!({}));
+                if !e.is_object() { *e = serde_json::json!({}); }
+                if let Some(o) = e.as_object_mut() {
+                    match val { Some(x) => { o.insert(f.into(), x); } None => { o.remove(f); } }
+                    // (its path too, to know whose it is)
+                    o.insert("path".into(), serde_json::Value::String(p.to_string_lossy().to_string()));
+                    if o.len() == 1 { m.remove(&key); }
+                }
+            }
+        }
+    }
+    crate::settings::write("wallpaper.liveEach", all);
+}
+
+/// a video's own pictures a second, read once (on a thread: None until then, and the picker's
+/// drawn again when it's known)
+pub fn own_fps(p: &std::path::Path) -> Option<f64> {
+    static KNOWN: std::sync::Mutex<Option<std::collections::HashMap<std::path::PathBuf, f64>>> = std::sync::Mutex::new(None);
+    static ASKED: std::sync::Mutex<Option<std::collections::HashSet<std::path::PathBuf>>> = std::sync::Mutex::new(None);
+    if let Some(r) = KNOWN.lock().ok().and_then(|k| k.as_ref().and_then(|k| k.get(p).copied())) { return Some(r); }
+    let first = ASKED.lock().map(|mut a| a.get_or_insert_with(Default::default).insert(p.to_path_buf())).unwrap_or(false);
+    if first {
+        let p = p.to_path_buf();
+        std::thread::spawn(move || {
+            let r = live_rate(&p).round().max(1.0);
+            if let Ok(mut k) = KNOWN.lock() { k.get_or_insert_with(Default::default).insert(p, r); }
+            crate::wallpick::redraw();
+        });
+    }
+    None
 }

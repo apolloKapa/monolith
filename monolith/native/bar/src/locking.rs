@@ -523,7 +523,7 @@ impl App {
             if let Some((action, ms_in, closing)) = bye {
                 let at = goodbye::At::new(ms_in, closing, draw::anim_speed());
                 let square = { let lk = draw::look(); lk.square || lk.chamfer };
-                goodbye::paint(&mut self.painter, canvas, w, h, s, action, &at, square);
+                goodbye::paint(&mut self.painter, canvas, w, h, s, action, &at, square, goodbye::Style::now(), true);
             }
             match ls.last.take().filter(|_| still_ground) {
                 Some(was) => for r in was.iter().chain(rects.iter()) { sf.damage_buffer(r.0, r.1, r.2, r.3); },

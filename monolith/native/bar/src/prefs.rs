@@ -104,8 +104,14 @@ fn cats_now() -> &'static [Cat] {
     }).collect())
 }
 
+fn we_missing(_: &Value) -> bool { !crate::wengine::found().installed }
+fn we_installed(_: &Value) -> bool { crate::wengine::found().installed }
+
 /// rows ported by hand: buttons for what the shell does, and settings the generator couldn't read
 pub static CUSTOM: &[Row] = &[
+    Row { page: "WallEngine", key: "", def: Lit::Null, icon: "travel_explore", title: "Steam Workshop", desc: "Browse Wallpaper Engine's video wallpapers in the wallpaper picker", ctl: Ctl::Button { label: "Browse", act: "wengine.browse" }, show: Show::Always },
+    Row { page: "WallEngine", key: "", def: Lit::Null, icon: "shopping_cart", title: "Get Wallpaper Engine", desc: "A paid app on Steam. Steam only downloads Workshop wallpapers for an installed copy; it never has to run here", ctl: Ctl::Button { label: "Open in Steam", act: "wengine.store" }, show: Show::When(we_missing) },
+    Row { page: "WallEngine", key: "", def: Lit::Null, icon: "folder_open", title: "Downloaded wallpapers", desc: "", ctl: Ctl::Button { label: "Open folder", act: "wengine.folder" }, show: Show::When(we_installed) },
     Row { page: "Wallpaper", key: "", def: Lit::Null, icon: "wallpaper", title: "Pick a wallpaper", desc: "Every picture and video in your wallpapers folder", ctl: Ctl::Button { label: "Open", act: "wallpaper.pick" }, show: Show::Always },
     Row { page: "WallPlaylist", key: "", def: Lit::Null, icon: "skip_next", title: "Next wallpaper", desc: "Move on now (the timer starts again)", ctl: Ctl::Button { label: "Next", act: "wallpaper.next" }, show: Show::When(playlist_every) },
     Row { page: "Idle", key: "lock.now", def: Lit::Null, icon: "lock", title: "Lock now", desc: "", ctl: Ctl::Button { label: "Lock", act: "lock" }, show: Show::Always },
@@ -213,6 +219,8 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Input", key: "niri-flag:input/touchpad|dwt", def: Lit::B(false), icon: "keyboard_hide", title: "Off while typing", desc: "", ctl: Ctl::Toggle, show: Show::Niri },
     Row { page: "Input", key: "niri:input/touchpad|accel-speed", def: Lit::N(0.0), icon: "speed", title: "Touchpad speed", desc: "", ctl: Ctl::Number { from: -1.0, to: 1.0, step: 0.05, scale: 1.0, unit: "", zero: "" }, show: Show::Niri },
     Row { page: "Animations", key: "theme.smoothSailing", def: Lit::B(false), icon: "sailing", title: "Smooth sailing", desc: "When you log in, the bar glides in from its edge, the desktop's widgets rise in one after another and the dock comes up last (once per login; restarting the shell doesn't play it again)", ctl: Ctl::Toggle, show: Show::Not("theme.animations", Lit::B(true), Lit::B(false)) },
+    Row { page: "Animations", key: "theme.goodbyeStyle", def: Lit::S("glow"), icon: "power_settings_new", title: "Goodbye", desc: "What plays when you shut down, restart, log out or go to sleep", ctl: Ctl::Choice(&[(Lit::S("glow"), "Glow"), (Lit::S("quiet"), "Quiet"), (Lit::S("tv"), "Old TV")]), show: Show::Always },
+    Row { page: "Animations", key: "", def: Lit::Null, icon: "play_circle", title: "Try the goodbye", desc: "Plays it now; nothing shuts down", ctl: Ctl::Button { label: "Preview", act: "goodbye.preview" }, show: Show::Always },
     Row { page: "Animations", key: "theme.animSpeed", def: Lit::N(1.0), icon: "speed", title: "Speed", desc: "How fast menus and pop-ups move", ctl: Ctl::Number { from: 0.25, to: 3.0, step: 0.05, scale: 1.0, unit: "×", zero: "" }, show: Show::Not("theme.animations", Lit::B(true), Lit::B(false)) },
     Row { page: "Animations", key: "niri-off:animations", def: Lit::B(true), icon: "animation", title: "Window animations", desc: "Off: windows, workspaces and the overview move at once", ctl: Ctl::Toggle, show: Show::Niri },
     Row { page: "Animations", key: "niri-speed:animations", def: Lit::N(1.0), icon: "speed", title: "Overall speed", desc: "Every window animation at once (niri's slowdown is 1 ÷ this). Each one's own speed is below", ctl: Ctl::Number { from: 0.1, to: 10.0, step: 0.05, scale: 1.0, unit: "×", zero: "" }, show: Show::All(&[Show::Niri, Show::NiriLacks("animations|off")]) },

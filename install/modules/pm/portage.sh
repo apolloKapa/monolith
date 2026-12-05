@@ -4,7 +4,7 @@
 # no -bin packages, and the two tools Gentoo doesn't package (wooz, wl-gammarelay-rs) are
 # compiled into ~/.local.
 #
-# Overlays: ::guru (niri, matugen, ...) and ::librewolf (the browser bind).
+# Overlays: ::guru (niri, matugen, ...), ::librewolf (the browser bind), ::hyproverlay (Hyprland, when picked).
 # Portage config Monolith writes lives in files named "monolith" / "zz-monolith-autounmask"
 # under /etc/portage/package.*, so it's easy to see and to remove.
 
@@ -156,7 +156,7 @@ portage_write_conf() {
         {
             echo "# Written by the Monolith installer: overlay packages Monolith uses (testing keyword only)."
             # map lines only: a comment that mentions "(guru)" isn't a package
-            grep -E '^[^#[:space:]]+[[:space:]]+[a-z0-9-]+/[^[:space:]]+.*\((guru|librewolf|testing)\)' "$PORTAGE_MAP_FILE" \
+            grep -E '^[^#[:space:]]+[[:space:]]+[a-z0-9-]+/[^[:space:]]+.*\((guru|librewolf|hyproverlay|testing)\)' "$PORTAGE_MAP_FILE" \
                 | awk -v k="~$arch" '{print $2, k}' | sort -u
             # (LibreWolf picked as Binary comes as the overlay's librewolf-bin)
             echo "www-client/librewolf-bin ~$arch"
@@ -183,6 +183,8 @@ pm_prepare_repos() {
         || sudo emerge --ask=n --noreplace app-eselect/eselect-repository dev-vcs/git
     portage_enable_repo guru https://github.com/gentoo-mirror/guru.git
     portage_enable_repo librewolf https://codeberg.org/librewolf/gentoo.git
+    # (Hyprland as the desktop: Gentoo's own tree has none, ::hyproverlay has it and its portal)
+    [ "${DESKTOP:-}" = hyprland ] && portage_enable_repo hyproverlay https://codeberg.org/hyproverlay/hyproverlay.git
     portage_write_conf
 }
 

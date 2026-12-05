@@ -569,6 +569,27 @@ show_package_overview() {
 
 on_off() { [ "$1" = true ] && printf "%s[ON]%s" "$C_GREEN" "$RESET" || printf "%s[OFF]%s" "$DIM" "$RESET"; }
 
+# The desktop picked isn't installed: asked whether to install it (0) or go back and pick another (1)
+ask_compositor() {
+    compositor_present && return 0
+    local name keep_cur=$MENU_CUR
+    name="$(compositor_name)"
+    MENU_CUR=0
+    while true; do
+        menu_reset
+        menu_add text "$name isn't installed on this PC."
+        menu_add text "Monolith runs on it, so it has to be installed too ($(compositor_packages | sed 's/ $//; s/ /, /g'))."
+        menu_add gap
+        menu_add btn "Install $name" "" "Install $name with Monolith; your other desktops and their shells are left as they are." yes
+        menu_add btn "Pick another desktop" "" "Back to the menu, to pick niri, Hyprland or mango." back
+        menu_show "$name isn't installed" 84
+        case "$MENU_PICK" in
+            yes) MENU_CUR=$keep_cur; return 0 ;;
+            back|exit) MENU_CUR=$keep_cur; return 1 ;;
+        esac
+    done
+}
+
 # The main menu: what Monolith sets up, in groups, each choice's value on the right and what it
 # does under the menu; Install (or Update / Reinstall) and Exit along the bottom
 run_installer_ui() {
@@ -590,6 +611,7 @@ run_installer_ui() {
             mango) dname=mango; ddesc="Monolith runs as mango's shell, with Monolith's keys (your mango config is backed up first). Enter switches to niri." ;;
             *) dname=niri; ddesc="Monolith on niri: a scrolling desktop with Monolith's own keybinds and layout. Enter switches to Hyprland." ;;
         esac
+        compositor_present || ddesc="$dname isn't installed yet: Monolith asks before installing it. ${ddesc}"
         menu_add item "Desktop" "$(v_word "$dname")" "$ddesc" desktop
         if [ "$DESKTOP" = mango ]; then
             :
@@ -613,6 +635,8 @@ run_installer_ui() {
         case "$WALLPAPERS" in full) wp="Full pack" ;; random) wp="3 + 1 live" ;; *) wp="None" ;; esac
         menu_add item "Wallpapers" "$(v_word "$wp")" \
             "3 random wallpapers and a live one, the full pack (about 1.1 GB with the live ones), or none. Enter goes through them." wallpapers
+        # (shells on other desktops: said so, and left alone)
+        [ -n "${OTHER_SHELLS_ELSEWHERE:-}" ] && menu_add text "  Left as they are (on another desktop): $OTHER_SHELLS_ELSEWHERE"
         if [ -n "${OTHER_SHELLS_FOUND:-}" ]; then
             menu_add item "Other shells ($OTHER_SHELLS_FOUND)" "$([ "$OPT_REPLACE_SHELLS" = true ] && v_word Remove || v_word Keep)" \
                 "$([ "$OPT_REPLACE_SHELLS" = true ] && echo "Uninstalled, their files backed up, their keybinds become Monolith's." || echo "They stay installed, kept out of Monolith's sessions.")" replace
@@ -641,7 +665,9 @@ run_installer_ui() {
         menu_show "Monolith installer" 84
         case "$MENU_PICK" in
             "") ;;
-            desktop) case "$DESKTOP" in niri) DESKTOP=hyprland ;; hyprland) DESKTOP=mango ;; *) DESKTOP=niri ;; esac ;;
+            desktop) case "$DESKTOP" in niri) DESKTOP=hyprland ;; hyprland) DESKTOP=mango ;; *) DESKTOP=niri ;; esac
+                # (which other shells are on this desktop: those, and only those, offered for removal)
+                other_shells_refresh ;;
             hyprkeys) HYPR_KEYS=$([ "$HYPR_KEYS" = monolith ] && echo mine || echo monolith) ;;
             hdmi) OPT_HDMI=$([ "$OPT_HDMI" = true ] && echo false || echo true) ;;
             niriextras) OPT_NIRI_EXTRAS=$([ "$OPT_NIRI_EXTRAS" = true ] && echo false || echo true) ;;
@@ -652,8 +678,8 @@ run_installer_ui() {
             sddm) manage_sddm_menu ;;
             wallpapers)
                 case "$WALLPAPERS" in random) WALLPAPERS=full ;; full) WALLPAPERS=none ;; *) WALLPAPERS=random ;; esac ;;
-            install) IS_REINSTALL=false; cleanup_terminal; clear; return 0 ;;
-            reinstall) IS_REINSTALL=true; cleanup_terminal; clear; return 0 ;;
+            install) ask_compositor || continue; IS_REINSTALL=false; cleanup_terminal; clear; return 0 ;;
+            reinstall) ask_compositor || continue; IS_REINSTALL=true; cleanup_terminal; clear; return 0 ;;
             exit) cleanup_terminal; clear; exit 0 ;;
         esac
     done

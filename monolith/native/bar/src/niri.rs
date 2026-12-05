@@ -145,6 +145,22 @@ impl State {
         })
     }
 
+    /// a window on the screen's shown workspace
+    pub fn has_windows(&self, output: &str) -> bool {
+        let Some(ws) = self.workspaces.iter().find(|z| z.output.as_deref() == Some(output) && z.active) else { return false };
+        self.windows.values().any(|win| win.1 == Some(ws.id))
+    }
+
+    /// a window there filling most of the screen (maximised, or full screen)
+    pub fn covers_most(&self, output: &str, w: f64, h: f64) -> bool {
+        if self.covers(output, w, h) { return true; }
+        let Some(ws) = self.workspaces.iter().find(|z| z.output.as_deref() == Some(output) && z.active) else { return false };
+        self.windows.iter().filter(|(_, win)| win.1 == Some(ws.id)).any(|(id, _)| {
+            let size = match (self.tiles.get(id), self.sizes.get(id)) { (Some((Some([_, _, tw, th]), _)), _) => Some((*tw, *th)), (_, Some([tw, th])) => Some((*tw, *th)), _ => None };
+            size.is_some_and(|(tw, th)| tw >= w * 0.85 && th >= h * 0.8)
+        })
+    }
+
     /// every window: the workspace it's on and its app
     pub fn window_apps(&self) -> Vec<(Option<u64>, String)> { self.windows.values().map(|w| (w.1, w.2.clone())).collect() }
 

@@ -55,8 +55,35 @@ in_monolith_session() {
     [ -n "${NIRI_SOCKET:-}" ] || [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] || [ -n "${MANGO_INSTANCE_SIGNATURE:-}" ]
 }
 
+# the desktops Monolith is the shell of: the one being set up, and the others it was set up on
+# before. Other shells are kept out of these sessions only: their own desktop (Serpantinum's
+# Hyprland while Monolith goes on niri) is left exactly as it was
+monolith_desktops() {
+    local out=" ${DESKTOP:-niri} "
+    { declare -f hypr_switched >/dev/null && hypr_switched; } && out+="hyprland "
+    { declare -f mango_switched >/dev/null && mango_switched; } && out+="mango "
+    grep -rqs monolith "${XDG_CONFIG_HOME:-$HOME/.config}/niri" 2>/dev/null && out+="niri "
+    echo "$out"
+}
+
 quiet_other_shells() {
-    local quieted=()
+    local quieted=() mine conds="" names="" here=false
+    mine="$(monolith_desktops)"
+    [[ "$mine" == *" niri "* ]] && { conds+=$'ConditionEnvironment=!XDG_CURRENT_DESKTOP=niri\nConditionEnvironment=!XDG_CURRENT_DESKTOP=Niri\n'; names+="niri;Niri;"; }
+    [[ "$mine" == *" hyprland "* ]] && { conds+=$'ConditionEnvironment=!XDG_CURRENT_DESKTOP=Hyprland\n'; names+="Hyprland;"; }
+    [[ "$mine" == *" mango "* ]] && { conds+=$'ConditionEnvironment=!XDG_CURRENT_DESKTOP=mango\n'; names+="mango;"; }
+    # (this session: one of Monolith's, so what runs in it now may be stopped)
+    case "${XDG_CURRENT_DESKTOP:-}" in
+        *[Nn]iri*) [[ "$mine" == *" niri "* ]] && here=true ;;
+        *Hyprland*) [[ "$mine" == *" hyprland "* ]] && here=true ;;
+        *mango*) [[ "$mine" == *" mango "* ]] && here=true ;;
+    esac
+    if [ -z "${XDG_CURRENT_DESKTOP:-}" ]; then
+        if [ -n "${NIRI_SOCKET:-}" ]; then [[ "$mine" == *" niri "* ]] && here=true
+        elif [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then [[ "$mine" == *" hyprland "* ]] && here=true
+        elif [ -n "${MANGO_INSTANCE_SIGNATURE:-}" ]; then [[ "$mine" == *" mango "* ]] && here=true
+        fi
+    fi
     # systemd user services
     if command -v systemctl &>/dev/null && systemctl --user show-environment &>/dev/null; then
         local unit exec dir
@@ -66,17 +93,11 @@ quiet_other_shells() {
             other_shell_cmd "$unit $exec" || continue
             dir="$HOME/.config/systemd/user/$unit.d"
             mkdir -p "$dir"
-            cat > "$dir/monolith-off.conf" <<'UNIT'
-# Monolith's installer: not started in niri, Hyprland or mango sessions, where Monolith is the shell
-# (other desktops still start it). Delete this file and run `systemctl --user daemon-reload` to undo.
-[Unit]
-ConditionEnvironment=!XDG_CURRENT_DESKTOP=niri
-ConditionEnvironment=!XDG_CURRENT_DESKTOP=Niri
-ConditionEnvironment=!XDG_CURRENT_DESKTOP=Hyprland
-ConditionEnvironment=!XDG_CURRENT_DESKTOP=mango
-UNIT
+            printf '%s\n%s\n%s' "# Monolith's installer: not started in the sessions where Monolith is the shell (other desktops" \
+                "# still start it). Delete this file and run \`systemctl --user daemon-reload\` to undo." "[Unit]" > "$dir/monolith-off.conf"
+            printf '\n%b' "$conds" >> "$dir/monolith-off.conf"
             quieted+=("$unit (systemd)")
-            in_monolith_session && systemctl --user stop "$unit" 2>/dev/null
+            [ "$here" = true ] && systemctl --user stop "$unit" 2>/dev/null
         done < <(systemctl --user list-unit-files --type=service --state=enabled --no-legend 2>/dev/null)
         [ ${#quieted[@]} -gt 0 ] && systemctl --user daemon-reload 2>/dev/null
     fi
@@ -89,16 +110,19 @@ UNIT
         name="$(basename "$f")"
         dst="$HOME/.config/autostart/$name"
         [ "$f" != "$dst" ] && { [ -f "$dst" ] || { mkdir -p "$HOME/.config/autostart"; cp "$f" "$dst"; }; }
-        grep -q 'niri;' "$dst" 2>/dev/null && continue
+        # (only Monolith's desktops added; ones already there kept)
+        local miss="" n
+        for n in ${names//;/ }; do grep -Eq "^NotShowIn=(.*;)?$n;" "$dst" 2>/dev/null || miss+="$n;"; done
+        [ -n "$miss" ] || continue
         if grep -q '^NotShowIn=' "$dst"; then
-            sed -i 's/^NotShowIn=\(.*\)$/NotShowIn=\1;niri;Niri;Hyprland;/; s/;;/;/g' "$dst"
+            sed -i "s/^NotShowIn=\(.*\)\$/NotShowIn=\1;$miss/; s/;;/;/g" "$dst"
         else
-            sed -i '/^\[Desktop Entry\]/a NotShowIn=niri;Niri;Hyprland;' "$dst"
+            sed -i "/^\[Desktop Entry\]/a NotShowIn=$miss" "$dst"
         fi
         quieted+=("$name (autostart)")
     done
     # running now in this niri / Hyprland session (started some other way): stopped
-    if in_monolith_session; then
+    if [ "$here" = true ]; then
         # (never a shell interpreter, whose command line can merely mention one, never anything of
         # Monolith's, never this installer or what started it)
         local pid comm cmd ancestors=" $$ " p=$$ stopped=()
@@ -119,5 +143,5 @@ UNIT
         [ ${#stopped[@]} -gt 0 ] && quieted+=("running: ${stopped[*]}")
     fi
     [ ${#quieted[@]} -eq 0 ] && return 0
-    echo -e "  ${C_CYAN}other shells:${RESET} kept out of niri and Hyprland sessions: ${quieted[*]}"
+    echo -e "  ${C_CYAN}other shells:${RESET} kept out of Monolith's sessions (${names//;/ }): ${quieted[*]}"
 }

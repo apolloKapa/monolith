@@ -332,13 +332,131 @@ fn warm(path: String, mode: String) {
     });
 }
 
+/// the files played as videos (their colours: a picture from them)
+pub fn is_video(path: &str) -> bool {
+    let p = path.to_lowercase();
+    [".mp4", ".webm", ".mkv", ".mov", ".m4v", ".avi", ".ogv", ".wmv", ".flv"].iter().any(|e| p.ends_with(e))
+}
+
+/// the wallpaper's colours into `out` (matugen's JSON: colors.<role>.{dark,light,default}.color).
+/// Never nothing: a video by a picture from it (one that shows it, not a black first frame); an
+/// older matugen without --source-color-index asked without it; matugen 2's layout turned into
+/// this one; and with no matugen at all (or it failing), colours made here from the picture's own,
+/// dark and light both, so Dark or light works for everyone
 fn matugen_to(path: &str, mode: &str, out: &str) -> bool {
-    let out = out.to_string();
-    Command::new("sh").args(["-c",
-        "mkdir -p \"$(dirname \"$2\")\"; src=\"$1\"; \
-         case \"$src\" in *.mp4|*.webm|*.mkv|*.mov|*.MP4|*.WEBM) ffmpeg -loglevel error -y -i \"$src\" -frames:v 1 \"$2.frame.png\" && src=\"$2.frame.png\";; esac; \
-         matugen image \"$src\" --dry-run -j hex -m \"$3\" --source-color-index 0 > \"$2.tmp\" && mv \"$2.tmp\" \"$2\"",
-        "_", path, &out, mode]).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+    if let Some(d) = Path::new(out).parent() { let _ = std::fs::create_dir_all(d); }
+    // (a video: its still if there's one, else a picture from it; anything else ffmpeg can read,
+    // as a small PNG too, for the colours made here)
+    let small = format!("{out}.frame.png");
+    let mut src = path.to_string();
+    if is_video(path) {
+        let still = format!("{}/.cache/monolith/live-thumbs/{:x}.jpg", home(), md5::compute(path.as_bytes()));
+        if std::fs::metadata(&still).is_ok_and(|m| m.len() > 0) { src = still; }
+        else if frame(path, &small, false) { src = small.clone(); }
+    }
+    let tmp = format!("{out}.tmp");
+    let try_matugen = |extra: &[&str]| -> Option<Value> {
+        let o = Command::new("matugen").args(["image", &src, "--dry-run", "-j", "hex", "-m", mode]).args(extra).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+        if !o.status.success() { return None; }
+        let v: Value = serde_json::from_slice(&o.stdout).ok()?;
+        let v = newer_layout(v);
+        let ok = v["colors"].as_object().is_some_and(|c| c.contains_key("primary") && c.contains_key("surface"));
+        ok.then_some(v)
+    };
+    let made = try_matugen(&["--source-color-index", "0"]).or_else(|| try_matugen(&[])).or_else(|| {
+        if src == path && !frame(path, &small, true) { return None; }
+        let png = if src == path || src == small { small.clone() } else { src.clone() };
+        let png = if png.ends_with(".png") { png } else if frame(&png, &small, true) { small.clone() } else { return None };
+        let px = std::fs::read(&png).ok().and_then(|b| tiny_skia::Pixmap::decode_png(&b).ok())?;
+        Some(own_palette(seed(px.data()), mode))
+    });
+    let Some(v) = made else { return false };
+    let text = serde_json::to_string_pretty(&v).unwrap_or_default();
+    std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, out).is_ok()
+}
+
+/// a small picture (`out`, PNG) from a video or picture: for a video a frame that shows it
+fn frame(src: &str, out: &str, small: bool) -> bool {
+    let vf = if small { "thumbnail=30,scale=96:-2" } else { "thumbnail=30" };
+    let vf = if is_video(src) { vf } else if small { "scale=96:-2" } else { "null" };
+    Command::new("ffmpeg").args(["-loglevel", "error", "-y", "-i", src, "-vf", vf, "-frames:v", "1", out]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+        .status().is_ok_and(|s| s.success()) && std::fs::metadata(out).is_ok_and(|m| m.len() > 0)
+}
+
+/// matugen 2's JSON (colors.dark.<role>, colors.light.<role>) as the newer one
+fn newer_layout(mut v: Value) -> Value {
+    let c = &v["colors"];
+    if c["primary"].is_object() || !(c["dark"].is_object() && c["light"].is_object()) { return v; }
+    let (d, l) = (c["dark"].clone(), c["light"].clone());
+    let mut m = Map::new();
+    for (k, dc) in d.as_object().cloned().unwrap_or_default() {
+        let lc = l[&k].clone();
+        m.insert(k, json!({"dark": {"color": dc}, "light": {"color": lc}, "default": {"color": dc}}));
+    }
+    v["colors"] = Value::Object(m);
+    v
+}
+
+/// the picture's own colour (RGBA pixels): its most common hue among its coloured pixels, and how
+/// coloured; a grey picture's is grey
+pub fn seed(px: &[u8]) -> (f64, f64) {
+    let mut bins = [0f64; 36];
+    let mut sat = [0f64; 36];
+    let mut all = 0f64;
+    for p in px.chunks_exact(4) {
+        let c = C { r: p[0] as f64 / 255.0, g: p[1] as f64 / 255.0, b: p[2] as f64 / 255.0, a: 1.0 };
+        let (h, s, l) = c.hsl();
+        all += 1.0;
+        if s < 0.12 || !(0.12..=0.9).contains(&l) { continue; }
+        let w = s * (1.0 - (l - 0.5).abs() * 1.6);
+        let b = ((h.max(0.0) * 36.0) as usize).min(35);
+        bins[b] += w;
+        sat[b] += s * w;
+    }
+    // (the best three bins together, so a hue between two bins isn't split)
+    let score = |i: usize| bins[(i + 35) % 36] * 0.5 + bins[i] + bins[(i + 1) % 36] * 0.5;
+    let best = (0..36).max_by(|a, b| score(*a).total_cmp(&score(*b))).unwrap_or(0);
+    let weight: f64 = bins.iter().sum();
+    if all == 0.0 || weight / all < 0.02 { return (220.0, 0.04); }
+    let (wsum, hsum) = [35, 0, 1].iter().map(|o| (best + o) % 36).fold((0.0, 0.0), |(w, h), i| {
+        let mut hue = i as f64 * 10.0 + 5.0;
+        if best == 0 && i == 35 { hue -= 360.0; } else if best == 35 && i == 0 { hue += 360.0; }
+        (w + bins[i], h + bins[i] * hue)
+    });
+    let hue = if wsum > 0.0 { (hsum / wsum).rem_euclid(360.0) } else { best as f64 * 10.0 + 5.0 };
+    let s = if bins[best] > 0.0 { sat[best] / bins[best] } else { 0.5 };
+    (hue, s.clamp(0.3, 0.85))
+}
+
+/// colours made here, as matugen's roles (dark, light, and `mode` as the default): Material's
+/// tones on the picture's hue
+pub fn own_palette((hue, s): (f64, f64), mode: &str) -> Value {
+    let col = |h: f64, s: f64, tone: f64| C::hsla(h.rem_euclid(360.0) / 360.0, s, tone / 100.0, 1.0).hex();
+    let grey = s < 0.1;
+    let (ps, ss, ts) = if grey { (0.06, 0.04, 0.06) } else { (s, (s * 0.35).max(0.12), s * 0.6) };
+    let (ns, nvs) = if grey { (0.02, 0.03) } else { (0.08, 0.14) };
+    let th = hue + 60.0;
+    // (role, hue, saturation, tone dark, tone light)
+    let roles: [(&str, f64, f64, f64, f64); 37] = [
+        ("primary", hue, ps, 80.0, 40.0), ("on_primary", hue, ps, 20.0, 100.0), ("primary_container", hue, ps, 30.0, 90.0), ("on_primary_container", hue, ps, 90.0, 10.0),
+        ("secondary", hue, ss, 80.0, 40.0), ("on_secondary", hue, ss, 20.0, 100.0), ("secondary_container", hue, ss, 30.0, 90.0), ("on_secondary_container", hue, ss, 90.0, 10.0),
+        ("tertiary", th, ts, 80.0, 40.0), ("on_tertiary", th, ts, 20.0, 100.0), ("tertiary_container", th, ts, 30.0, 90.0), ("on_tertiary_container", th, ts, 90.0, 10.0),
+        ("error", 4.0, 0.75, 80.0, 40.0), ("on_error", 4.0, 0.75, 20.0, 100.0), ("error_container", 4.0, 0.75, 30.0, 90.0), ("on_error_container", 4.0, 0.75, 90.0, 10.0),
+        ("background", hue, ns, 6.0, 98.0), ("on_background", hue, ns, 90.0, 10.0), ("surface", hue, ns, 6.0, 98.0), ("surface_dim", hue, ns, 6.0, 87.0), ("surface_bright", hue, ns, 24.0, 98.0),
+        ("surface_container_lowest", hue, ns, 4.0, 100.0), ("surface_container_low", hue, ns, 10.0, 96.0), ("surface_container", hue, ns, 12.0, 94.0),
+        ("surface_container_high", hue, ns, 17.0, 92.0), ("surface_container_highest", hue, ns, 22.0, 90.0), ("on_surface", hue, ns, 90.0, 10.0),
+        ("surface_variant", hue, nvs, 30.0, 90.0), ("on_surface_variant", hue, nvs, 80.0, 30.0), ("outline", hue, nvs, 60.0, 50.0), ("outline_variant", hue, nvs, 30.0, 80.0),
+        ("inverse_surface", hue, ns, 90.0, 20.0), ("inverse_on_surface", hue, ns, 20.0, 95.0), ("inverse_primary", hue, ps, 40.0, 80.0),
+        ("surface_tint", hue, ps, 80.0, 40.0), ("source_color", hue, ps, 50.0, 50.0), ("shadow", 0.0, 0.0, 0.0, 0.0),
+    ];
+    let mut m = Map::new();
+    for (k, h, sat, d, l) in roles {
+        let (dc, lc) = (col(h, sat, d), col(h, sat, l));
+        let def = if mode == "light" { lc.clone() } else { dc.clone() };
+        m.insert(k.into(), json!({"dark": {"color": dc}, "light": {"color": lc}, "default": {"color": def}}));
+    }
+    m.insert("scrim".into(), json!({"dark": {"color": "#000000"}, "light": {"color": "#000000"}, "default": {"color": "#000000"}}));
+    json!({"colors": m, "mode": Value::Null, "is_dark_mode": mode != "light", "made_by": "monolith"})
 }
 
 #[derive(Default)]
@@ -424,7 +542,7 @@ fn run(last: &Mutex<Last>, wake: Option<&calloop::ping::Ping>) {
         }
     }
     // the login screen follows (LoginSync): the wallpaper's still, your picture, the font, the colours
-    let still = if [".mp4", ".webm", ".mkv", ".mov"].iter().any(|e| path.to_lowercase().ends_with(e)) {
+    let still = if is_video(&path) {
         format!("{}/.cache/monolith/live-thumbs/{:x}.jpg", home(), md5::compute(path.as_bytes()))
     } else { path.clone() };
     // (the picture the shell itself shows: avatar_path; none: the login screen drops its copy)
@@ -436,5 +554,32 @@ fn run(last: &Mutex<Last>, wake: Option<&calloop::ping::Ping>) {
         let mut args = vec![still, avatar, font];
         args.extend(made.login.iter().cloned());
         if let Ok(mut c) = Command::new("python3").arg(scripts.join("login_sync.py")).args(&args).stdout(Stdio::null()).stderr(Stdio::null()).spawn() { std::thread::spawn(move || { let _ = c.wait(); }); }
+    }
+}
+
+#[cfg(test)]
+mod own_colours {
+    use super::*;
+    #[test]
+    fn seed_and_palette() {
+        // (an orange picture: its hue near 30 degrees; light and dark both made, the default the mode's)
+        let px: Vec<u8> = (0..400).flat_map(|i| if i % 4 == 0 { [20u8, 20, 20, 255] } else { [230u8, 120, 30, 255] }).collect();
+        let (h, s) = seed(&px);
+        assert!((20.0..40.0).contains(&h), "hue {h}");
+        assert!(s > 0.5);
+        let v = own_palette((h, s), "light");
+        let c = &v["colors"];
+        let lum = |x: &Value| C::of(x).unwrap().lum();
+        assert!(lum(&c["surface"]["light"]["color"]) > 0.9 && lum(&c["surface"]["dark"]["color"]) < 0.1);
+        assert_eq!(c["surface"]["default"], c["surface"]["light"]);
+        assert!(lum(&c["on_surface"]["light"]["color"]) < 0.2);
+        // (a grey picture: greys)
+        let (_, gs) = seed(&[128u8, 128, 128, 255].repeat(100));
+        assert!(gs < 0.1);
+        // (matugen 2's layout read as the newer one)
+        let old = json!({"colors": {"dark": {"primary": "#ffaa00", "surface": "#101010"}, "light": {"primary": "#aa5500", "surface": "#fafafa"}}});
+        let n = newer_layout(old);
+        assert_eq!(n["colors"]["primary"]["light"]["color"], "#aa5500");
+        assert_eq!(n["colors"]["surface"]["dark"]["color"], "#101010");
     }
 }

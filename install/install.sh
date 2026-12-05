@@ -114,10 +114,10 @@ OPT_HDMI=false
 OPT_NIRI_EXTRAS=false
 { niri_extras_wanted || niri_extras_patched; } && OPT_NIRI_EXTRAS=true
 
-# other shells on this PC (Noctalia, Caelestia, Waybar …): Monolith replaces them unless told not to
-OTHER_SHELLS_FOUND="$(found_shells | paste -sd ',' - | sed 's/,/, /g')"
-OPT_REPLACE_SHELLS=false
-[ -n "$OTHER_SHELLS_FOUND" ] && OPT_REPLACE_SHELLS=true
+# other shells on this PC (Noctalia, Caelestia, Waybar …): the ones on the desktop Monolith is
+# set up on are replaced unless told not to. One on another desktop (Serpantinum on Hyprland
+# while Monolith goes on niri or mango) is left as it is (other_shells_refresh, ui.sh)
+other_shells_refresh
 
 if [ "$UPDATE_ONLY" = true ]; then
     NIRI_MODE=keep
@@ -164,7 +164,8 @@ install_dependencies "$PROJECT_ROOT" "$INSTALL_STATE"
 # another shell, replaced: gone before Monolith's keys go into the niri / Hyprland config
 if [ "$OPT_REPLACE_SHELLS" = true ]; then
     step "Other shells"
-    remove_other_shells
+    mapfile -t _here < <(printf '%s\n' "$OTHER_SHELLS_HERE_LIST" | sed '/^$/d')
+    [ ${#_here[@]} -gt 0 ] && remove_other_shells "${_here[@]}"
 fi
 
 step "Monolith shell"

@@ -17,6 +17,7 @@ fontconfig                fontconfig
 base-devel                gcc make pkgconf-pkg-config
 
 # --- REQUIRED_PKGS ---
+mpv                       mpv-libs
 kitty                     kitty
 cava                      cava
 zbar                      zbar
@@ -95,6 +96,8 @@ xwayland-satellite        xwayland-satellite
 xdg-desktop-portal-gnome  xdg-desktop-portal-gnome
 # (mango as the desktop: built from its source against Fedora's wlroots 0.20 and scenefx 0.5,
 # Fedora 44 and later; and the portal its screen sharing goes through)
+hyprland                  hyprland@hyprland   # the sdegler/hyprland COPR (Fedora 44 and later; Fedora has no Hyprland)
+xdg-desktop-portal-hyprland xdg-desktop-portal-hyprland
 mangowm                   src:mango
 xdg-desktop-portal-wlr    xdg-desktop-portal-wlr
 swaylock                  swaylock

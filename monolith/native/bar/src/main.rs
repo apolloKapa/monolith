@@ -37,6 +37,8 @@ mod makepal;
 mod niriconf;
 mod deskwin;
 mod xbuttons;
+mod wengine;
+mod livegpu;
 mod nightlight;
 mod playlist;
 mod polkit;
@@ -442,6 +444,8 @@ struct Wall {
     /// a video wallpaper playing (wall::Live), and its pictures' buffers
     live: Option<wall::Live>,
     live_pool: Option<SlotPool>,
+    /// scales a live wallpaper's smaller pictures (a lower quality) up to the screen
+    live_view: Option<WpViewport>,
 }
 
 /// a wallpaper change under way: both pictures at the screen's size, which transition, how long,
@@ -740,9 +744,20 @@ struct WSurf { name: String, layer: LayerSurface, pool: Option<SlotPool>, bufs: 
 
 /// a workspace switch's effect playing on a screen (wsfx.rs)
 /// shutting down, restarting, logging out, going to sleep: the goodbye that plays first (goodbye.rs)
+/// (`style`: which one plays; `preview`: Settings' Preview, nothing done at its end)
 struct ByeWin { action: String, began: Instant, shown: Option<Instant>, closing: Option<Instant>, acted: Option<Instant>,
-    shots: Arc<std::sync::Mutex<(usize, Vec<(String, goodbye::Shot)>)>>, want: usize, surfs: Vec<ByeSurf> }
-struct ByeSurf { name: String, layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32), scale: i32, configured: bool, shot: Option<goodbye::Shot>, back: Option<Vec<u8>> }
+    shots: Arc<std::sync::Mutex<(usize, Vec<(String, goodbye::Shot)>)>>, want: usize, surfs: Vec<ByeSurf>, style: goodbye::Style, preview: bool }
+/// a screen's goodbye. Its buffers are kept, each with whether it holds the settled background
+/// (then only the card's box is drawn again); `fade`: a black pixel on a subsurface stretched
+/// over the screen, its opacity the last fade (the whole screen darkened by hand was 15 ms a frame)
+struct ByeSurf { name: String, layer: LayerSurface, pool: Option<SlotPool>, bufs: Vec<(smithay_client_toolkit::shm::slot::Buffer, bool)>, size: (u32, u32), scale: i32, configured: bool, shot: Option<goodbye::Shot>, back: Option<Vec<u8>>,
+    fade: Option<(wl_surface::WlSurface, WlSubsurface, WpViewport, SlotPool)> }
+
+impl Drop for ByeSurf {
+    fn drop(&mut self) {
+        if let Some((s, sub, vp, _)) = self.fade.take() { vp.destroy(); sub.destroy(); s.destroy(); }
+    }
+}
 struct WsAnim { name: String, layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32), scale: i32, configured: bool, start: Instant, ms: u64, kind: wsfx::Kind, dir: f32, seed: f32,
     /// drawn smaller and scaled up by the compositor (wsfx::shrink); None: no viewporter, drawn full size
     viewport: Option<WpViewport> }
@@ -989,7 +1004,7 @@ struct Popups {
     hover: Option<u32>,
 }
 
-enum Ipc { List(launcher::Kind), Hub, Cc(usize), Page(String), WallNext, DeskMax, DeskShow, DeskBars, AutoHide, AppImages, Capture(bool, bool, bool), WidEdit(bool), PinFile(String), EditFile(String), Record, Timer(u32), Welcome, DockEdit, DeskPreview(Option<(i32, i32, i32, i32)>), DeskMenu(String, i32, i32, bool, bool, String), Lock, Brightness(bright::Ask), Wallpapers, Settings }
+enum Ipc { Goodbye(Option<String>), List(launcher::Kind), Hub, Cc(usize), Page(String), WallNext, DeskMax, DeskShow, DeskBars, AutoHide, AppImages, Capture(bool, bool, bool), WidEdit(bool), PinFile(String), EditFile(String), Record, Timer(u32), Welcome, DockEdit, DeskPreview(Option<(i32, i32, i32, i32)>), DeskMenu(String, i32, i32, bool, bool, String), Lock, Brightness(bright::Ask), Wallpapers, Settings }
 
 /// a side of a screen that opens a menu when the pointer rests on it (App::edge_sync)
 struct EdgeSensor { name: String, edge: String, page: String, layer: LayerSurface, viewport: Option<WpViewport>, pool: SlotPool }
@@ -1523,6 +1538,7 @@ fn main() {
     }
     // (every Settings page's rows as it lays them out: to hold against the old shell's pages)
     if args.get(1).map(String::as_str) == Some("rows") { prefs::dump_rows(); return; }
+    if args.get(1).map(String::as_str) == Some("livewall") { std::process::exit(livegpu::main(&args[2..])); }
     if args.get(1).map(String::as_str) == Some("check") { std::process::exit(check::run(args.iter().any(|a| a == "--json"))); }
     // (the screens as Settings → Displays reads them, as JSON: for a look from a terminal)
     // (on mango, with NAME WHAT VALUE: a screen changed as Settings does it; WHAT: off (VALUE on / off), mode, scale, transform, position)
@@ -1841,7 +1857,18 @@ fn main() {
     let _ = wallpick::REDRAW.set(wh_tx);
     ev.handle().insert_source(wh_rx, |e, _, app: &mut App| {
         if let channel::Event::Msg(()) = e {
-            if let Some(pk) = &mut app.picker { if pk.st.online { let l = wallpick::list(); if l.len() != pk.st.list.len() { pk.st.list = l; pk.st.thumbs.clear(); } } }
+            if let Some(pk) = &mut app.picker {
+                if pk.st.online { let l = wallpick::list(); if l.len() != pk.st.list.len() { pk.st.list = l; pk.st.thumbs.clear(); } }
+                // (Wallpaper Engine's list changed in Steam: read again, the new ones' stills made)
+                if wallpick::LISTED.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                    // (one opened in Steam from the Workshop view downloaded: put on)
+                    wengine::arrived();
+                    let l = wallpick::list();
+                    if l != pk.st.list { pk.st.list = l.clone(); pk.st.thumbs.clear(); pk.asked.clear(); wallpick::make_stills(l); }
+                }
+                // (a video's still was made: its empty card asked for again)
+                if wallpick::STILLS.swap(false, std::sync::atomic::Ordering::SeqCst) { pk.st.thumbs.retain(|_, v| v.is_some()); pk.asked.retain(|k| pk.st.thumbs.contains_key(k)); }
+            }
             app.draw_picker();
         }
     }).expect("wallhaven source");
@@ -2125,6 +2152,8 @@ fn main() {
                     let g = |i: usize| w.get(i).map(|x| x.trim_matches('"')).unwrap_or("");
                     Ipc::DeskMenu(g(0).to_string(), g(1).parse().unwrap_or(0), g(2).parse().unwrap_or(0), g(3) == "true", g(4) == "true", g(5).to_string())
                 }
+                // (`msg goodbye preview [glow|quiet|tv]`: the goodbye played, nothing done at its end)
+                b if b.starts_with("goodbye preview") => Ipc::Goodbye(b[15..].split_whitespace().next().map(str::to_string)),
                 b if b.starts_with("timer ") => Ipc::Timer(b[6..].trim().parse().unwrap_or(0)),
                 b if b.starts_with("pin ") => Ipc::PinFile(b[4..].to_string()),
                 b if b.starts_with("edit ") => Ipc::EditFile(b[5..].to_string()),
@@ -2146,6 +2175,7 @@ fn main() {
             if let Ipc::PinFile(f) = &m { app.pin_file(f); return; }
             if let Ipc::EditFile(f) = &m { if std::path::Path::new(f).is_file() { capture::edit_file(f.clone(), None); } return; }
             if let Ipc::Record = m { app.toggle_recording(); return; }
+            if let Ipc::Goodbye(st) = &m { if app.lock.is_none() { app.goodbye_preview(st.as_deref().map(goodbye::Style::from)); } return; }
             if let Ipc::Timer(min) = m { app.start_timer(min); return; }
             if let Ipc::DeskPreview(r) = m { app.hypr_preview(r); return; }
             if let Ipc::DeskMenu(a, x, y, max, pin, title) = m { app.open_winmenu(a, x, y, max, pin, title); return; }
@@ -4151,7 +4181,7 @@ impl App {
         wl.set_exclusive_zone(-1);
         wl.set_keyboard_interactivity(KeyboardInteractivity::None);
         wl.commit();
-        let wall = Wall { layer: wl, size: (0, 0), path: None, pool: None, shown: None, fx: None, turn: 0, live: None, live_pool: None };
+        let wall = Wall { layer: wl, size: (0, 0), path: None, pool: None, shown: None, fx: None, turn: 0, live: None, live_pool: None, live_view: None };
         let bar_shadow = self.make_shadow(&layer);
         self.bars.push(Bar { mini_zones: Vec::new(), zone_min: 0, kept: None, shadow: bar_shadow, morph: None, size_set: None, click: ClickPulse::default(), blur: BarBlur::new(self.blur.as_ref(), &layer, qh), output, name, layer, width: 600, scale, configured: false, drawn: String::new(), hover_x: None, frame_asked: false, drawn_at: Instant::now(), fade: Default::default(), hits: Vec::new(), hidden, tucked: false, hovered: false, applied: String::new(), slide: draw::Tween::at(1.0), away_set: false, extra: 0, edge: None, edge_hovered: false, left_at: None, minis, wall, dock: None });
     }
@@ -4207,26 +4237,83 @@ impl App {
 
     /// a monitor's video wallpaper started, changed or stopped, as its wallpaper is now
     fn sync_live(&mut self, i: usize) {
+        // (the sound plays on one screen only: the first that has a live wallpaper)
+        let first = self.bars.iter().position(|b| b.wall.size.0 > 0 && wall::live_for(&b.name).is_some());
+        let v = settings::current();
         let Some(b) = self.bars.get_mut(i) else { return };
         let (w, h) = (b.wall.size.0 * b.scale.max(1) as u32, b.wall.size.1 * b.scale.max(1) as u32);
         let want = if w == 0 || h == 0 { None } else { wall::live_for(&b.name) };
-        if b.wall.live.as_ref().map(|l| (&l.src, l.size)) == want.as_ref().map(|p| (p, (w, h))) { return; }
+        let cfg = match want.as_ref() { Some(p) => wall::LiveCfg::for_path(&v, first == Some(i), p), None => wall::LiveCfg::of(&v, false, false) };
+        if b.wall.live.as_ref().map(|l| (&l.src, l.size, &l.cfg)) == want.as_ref().map(|p| (p, (w, h), &cfg)) { return; }
         b.wall.live = None;
         b.wall.live_pool = None;
-        let Some(src) = want else { return };
+        let Some(src) = want else {
+            // (no video any more: the screen's own size again for the still that comes)
+            if let Some(vp) = b.wall.live_view.take() { vp.destroy(); }
+            return;
+        };
         self.live_turn = self.live_turn.wrapping_add(1);
-        b.wall.live = wall::play(src, w, h, self.live_turn, b.name.clone(), self.live_tx.clone());
+        // (on the graphics card if it can: no pictures through here; else the older way)
+        b.wall.live = wall::play_gpu(src.clone(), w, h, b.scale.max(1), self.live_turn, b.name.clone(), self.live_tx.clone(), cfg.clone());
+        if b.wall.live.is_some() {
+            if let Some(vp) = b.wall.live_view.take() { vp.destroy(); }
+            let (who, turn) = (b.name.clone(), self.live_turn);
+            // (held still under what covers the screen, as "Pause under" says: looked at twice a second)
+            let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(500)), move |_, _, app: &mut App| {
+                let still = app.live_hold(&who);
+                let Some(b) = app.bars.iter_mut().find(|b| b.name == who) else { return TimeoutAction::Drop };
+                let Some(lv) = b.wall.live.as_mut().filter(|l| l.turn == turn && l.gpu.is_some()) else { return TimeoutAction::Drop };
+                lv.hold(still);
+                TimeoutAction::ToDuration(Duration::from_millis(500))
+            });
+        } else {
+            b.wall.live = wall::play(src, w, h, self.live_turn, b.name.clone(), self.live_tx.clone(), cfg);
+        }
+        // (sound moves to another screen when the first one's changes)
+        if first == Some(i) { for k in 0..self.bars.len() { if k != i && self.bars[k].wall.live.as_ref().is_some_and(|l| l.cfg.sound) { self.sync_live(k); } } }
+    }
+
+    /// a live wallpaper held still on this screen now (Settings → Wallpaper → Live wallpapers):
+    /// on battery with that on; else what covers the screen, as "Pause under" says
+    fn live_hold(&self, name: &str) -> bool {
+        let v = settings::current();
+        let w = &v["wallpaper"];
+        if w["liveBattery"].as_bool() == Some(true) && wall::on_battery() { return true; }
+        if w["livePause"].as_bool() == Some(false) { return false; }
+        let Some(size) = self.bars.iter().find(|b| b.name == name).map(|b| b.wall.size) else { return false };
+        match w["livePauseWhen"].as_str() {
+            Some("windows") => self.niri.has_windows(name),
+            Some("maximized") => self.niri.covers_most(name, size.0 as f64, size.1 as f64),
+            _ => self.quick_fullscreen(name),
+        }
     }
 
     /// a picture of a video wallpaper: onto the wallpaper. Its memory goes back to the player (which
     /// then reads the next one) once the screen has shown it, so nothing is decoded for a wallpaper
     /// that isn't seen (under a full screen app); at once with "Pause under fullscreen apps" off
     fn live_frame(&mut self, name: &str, turn: u32, px: Vec<u8>) {
+        // (a hovered card's video in the picker)
+        if name == PREVIEW {
+            let Some(pk) = &mut self.picker else { return };
+            let Some((idx, lv)) = pk.st.preview_play.as_ref().filter(|p| p.1.turn == turn) else { return };
+            let (w, h) = lv.pic;
+            let _ = lv.back.send(Vec::new());
+            if px.len() == (w * h * 4) as usize { if let Some(pm) = tiny_skia::IntSize::from_wh(w, h).and_then(|sz| tiny_skia::Pixmap::from_vec(px, sz)) { pk.st.preview = Some((*idx, pm)); } }
+            self.draw_picker();
+            return;
+        }
+        // (the graphics card player stopped: played the older way)
+        if px.is_empty() {
+            let Some(i) = self.bars.iter().position(|b| b.name == name) else { return };
+            if self.bars[i].wall.live.as_ref().is_some_and(|l| l.turn == turn && l.gpu.is_some()) { self.bars[i].wall.live = None; self.sync_live(i); }
+            return;
+        }
         let qh = self.qh.clone();
         let wait = settings::current()["wallpaper"]["livePause"].as_bool() != Some(false);
-        // (under a full screen app, "Pause under fullscreen apps" on: this picture is held, so the
-        // player stops; looked at again twice a second, and on it goes once the app is gone)
-        let covered = wait && self.quick_fullscreen(name);
+        // (under a full screen app, "Pause under fullscreen apps" on (or what else it's set to
+        // pause under, or on battery): this picture is held, so the player stops; looked at again
+        // twice a second, and on it goes once the app is gone)
+        let covered = self.live_hold(name);
         if std::env::var_os("MONOLITH_LIVE_DEBUG").is_some() { eprintln!("live {name}: covered {covered} size {:?} {}", self.bars.iter().find(|b| b.name == name).map(|b| b.wall.size), self.niri.debug_tiles()); }
         if covered {
             let Some(b) = self.bars.iter_mut().find(|b| b.name == name) else { return };
@@ -4236,7 +4323,7 @@ impl App {
                 lv.paused = true;
                 let who = name.to_string();
                 let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(500)), move |_, _, app: &mut App| {
-                    let still = app.quick_fullscreen(&who) && settings::current()["wallpaper"]["livePause"].as_bool() != Some(false);
+                    let still = app.live_hold(&who);
                     let Some(b) = app.bars.iter_mut().find(|b| b.name == who) else { return TimeoutAction::Drop };
                     let Some(lv) = b.wall.live.as_mut().filter(|l| l.turn == turn && l.paused) else { return TimeoutAction::Drop };
                     if still { return TimeoutAction::ToDuration(Duration::from_millis(500)); }
@@ -4247,17 +4334,24 @@ impl App {
             }
             return;
         }
+        let viewporter = self.viewporter.get().ok().cloned();
         let Some(b) = self.bars.iter_mut().find(|b| b.name == name) else { return };
-        let (w, h) = (b.wall.size.0 * b.scale.max(1) as u32, b.wall.size.1 * b.scale.max(1) as u32);
+        let (sw, sh) = (b.wall.size.0 * b.scale.max(1) as u32, b.wall.size.1 * b.scale.max(1) as u32);
         let Some(lv) = b.wall.live.as_mut().filter(|l| l.turn == turn) else { return };
+        let (w, h) = lv.pic;
         // (its still coming in over the last wallpaper: after that)
-        if b.wall.fx.is_some() || lv.size != (w, h) || px.len() != (w * h * 4) as usize { let _ = lv.back.send(px); return; }
+        if b.wall.fx.is_some() || lv.size != (sw, sh) || px.len() != (w * h * 4) as usize { let _ = lv.back.send(px); return; }
+        // (smaller than the screen: the compositor scales it up)
+        let small = (w, h) != (sw, sh);
+        if small && b.wall.live_view.is_none() { b.wall.live_view = viewporter.map(|v| v.get_viewport(b.wall.layer.wl_surface(), &qh, ())); }
+        if small && b.wall.live_view.is_none() { let _ = lv.back.send(px); return; }
+        if let Some(vp) = &b.wall.live_view { vp.set_destination(b.wall.size.0 as i32, b.wall.size.1 as i32); }
         if b.wall.live_pool.is_none() { b.wall.live_pool = SlotPool::new(px.len() * 3, &self.shm).ok(); }
         let Some(pool) = b.wall.live_pool.as_mut() else { let _ = lv.back.send(px); return };
         let Ok((buffer, canvas)) = pool.buffer_exact(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Xrgb8888) else { let _ = lv.back.send(px); return };
         canvas.copy_from_slice(&px);
         let s = b.wall.layer.wl_surface().clone();
-        s.set_buffer_scale(b.scale);
+        s.set_buffer_scale(if small { 1 } else { b.scale });
         s.damage_buffer(0, 0, w as i32, h as i32);
         if wait { s.frame(&qh, LiveFrame(s.clone(), turn)); }
         if buffer.attach_to(&s).is_ok() { b.wall.layer.commit(); }
@@ -4968,7 +5062,12 @@ impl App {
     /// the goodbye: each screen pictured first (grim, all at once), then shown once they're in (or
     /// after 0.7 s without them, dimmed instead); it plays 1.7 s, fades to black in 0.45 s and the
     /// action runs; if nothing happened (or after sleep) it goes again
-    fn goodbye_start(&mut self, action: &str) {
+    fn goodbye_start(&mut self, action: &str) { self.goodbye_play(action, goodbye::Style::now(), false); }
+
+    /// the goodbye as Settings' Preview plays it: shutting down, done at its end without shutting down
+    fn goodbye_preview(&mut self, style: Option<goodbye::Style>) { self.goodbye_play("poweroff", style.unwrap_or_else(goodbye::Style::now), true); }
+
+    fn goodbye_play(&mut self, action: &str, style: goodbye::Style, preview: bool) {
         if self.bye.is_some() { return; }
         let names: Vec<String> = self.bars.iter().map(|b| b.name.clone()).collect();
         let shots = Arc::new(std::sync::Mutex::new((0usize, Vec::new())));
@@ -4979,9 +5078,12 @@ impl App {
                 if let Ok(mut g) = shots.lock() { g.0 += 1; if let Some(sh) = got { g.1.push((n, sh)); } }
             });
         }
-        self.bye = Some(ByeWin { action: action.into(), began: Instant::now(), shown: None, closing: None, acted: None, shots, want: names.len(), surfs: Vec::new() });
-        let _ = self.handle.insert_source(calloop::timer::Timer::from_duration(Duration::from_millis(16)), |_, _, app: &mut App| {
-            if app.goodbye_tick() { calloop::timer::TimeoutAction::ToDuration(Duration::from_millis(16)) } else { calloop::timer::TimeoutAction::Drop }
+        self.bye = Some(ByeWin { action: action.into(), began: Instant::now(), shown: None, closing: None, acted: None, shots, want: names.len(), surfs: Vec::new(), style, preview });
+        // (looked at each 3 ms: a screen is drawn as soon as it has shown the frame before (hold),
+        // so as often as it refreshes. Each 16 ms it was 60 a second at most, less once a frame
+        // took longer)
+        let _ = self.handle.insert_source(calloop::timer::Timer::from_duration(Duration::from_millis(3)), |_, _, app: &mut App| {
+            if app.goodbye_tick() { calloop::timer::TimeoutAction::ToDuration(Duration::from_millis(3)) } else { calloop::timer::TimeoutAction::Drop }
         });
     }
 
@@ -5003,7 +5105,19 @@ impl App {
                 layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
                 layer.commit();
                 let shot = got.iter().position(|(n, _)| *n == bar.name).map(|i| got.swap_remove(i).1);
-                surfs.push(ByeSurf { name: bar.name.clone(), layer, pool: None, size: (0, 0), scale: bar.scale, configured: false, shot, back: None });
+                // (the black over it all, for the last fade: a subsurface, above its parent)
+                let fade = match (&self.subcomp, self.viewporter.get().ok(), SlotPool::new(64, &self.shm).ok()) {
+                    (Some(sc), Some(vpr), Some(fp)) => {
+                        let fs = self.compositor.create_surface(&self.qh);
+                        let sub = sc.get_subsurface(&fs, layer.wl_surface(), &self.qh, ());
+                        sub.set_desync();
+                        if let Ok(r) = Region::new(&self.compositor) { fs.set_input_region(Some(r.wl_region())); }
+                        let vp = vpr.get_viewport(&fs, &self.qh, ());
+                        Some((fs, sub, vp, fp))
+                    }
+                    _ => None,
+                };
+                surfs.push(ByeSurf { name: bar.name.clone(), layer, pool: None, bufs: Vec::new(), size: (0, 0), scale: bar.scale, configured: false, shot, back: None, fade });
             }
             b.surfs = surfs;
             b.shown = Some(Instant::now());
@@ -5017,10 +5131,11 @@ impl App {
             b.acted = Some(Instant::now());
             let name = match b.action.as_str() { "suspend" => "Suspend", "logout" => "Log out", "reboot" => "Restart", _ => "Shut down" };
             // (MONOLITH_POWER=off: test sessions say what they'd do instead of doing it)
-            if std::env::var("MONOLITH_POWER").as_deref() == Ok("off") { eprintln!("goodbye: would {name} now"); }
+            if b.preview { }
+            else if std::env::var("MONOLITH_POWER").as_deref() == Ok("off") { eprintln!("goodbye: would {name} now"); }
             else { launcher::load(launcher::Kind::Power).iter().find(|e| e.name == name).map(launcher::launch); }
         }
-        let back_in = if b.action == "suspend" { 2500 } else { 12000 };
+        let back_in = if b.preview { 250 } else if b.action == "suspend" { 2500 } else { 12000 };
         if b.acted.is_some_and(|t| t.elapsed() >= Duration::from_millis(back_in)) {
             self.bye = None;
             #[cfg(target_env = "gnu")]
@@ -5039,7 +5154,7 @@ impl App {
         let Some(b) = &self.bye else { return };
         let ms_in = b.shown.map_or(0.0, |t| t.elapsed().as_secs_f32() * 1000.0);
         let at = goodbye::At::new(ms_in, b.closing.map(|c| c.elapsed().as_secs_f32() * 1000.0), speed);
-        let action = b.action.clone();
+        let (action, style) = (b.action.clone(), b.style);
         for i in 0..self.bye.as_ref().map_or(0, |b| b.surfs.len()) {
             let surface = { let sf = &self.bye.as_ref().unwrap().surfs[i]; if !sf.configured || sf.size.0 == 0 { continue; } sf.layer.wl_surface().clone() };
             if self.hold(&surface) { continue; }
@@ -5052,20 +5167,55 @@ impl App {
                 sf.shot = sf.shot.take().and_then(|sh| goodbye::shot(&sh.sharp, w as u32, h as u32));
             }
             let Some(pool) = &mut sf.pool else { continue };
-            let Ok((buffer, canvas)) = pool.buffer_exact(w, h, w * 4, wl_shm::Format::Argb8888) else { continue };
-            // (the background stops changing once blurred: kept and copied from then on)
-            match &sf.back {
-                Some(bk) if bk.len() == canvas.len() => canvas.copy_from_slice(bk),
-                _ => {
-                    goodbye::back(canvas, sf.shot.as_ref(), at.bg);
-                    if at.bg >= 1.0 { sf.back = Some(canvas.to_vec()); sf.shot = None; }
+            // (buffers of another size: gone)
+            if sf.bufs.first().is_some_and(|b| (b.0.height(), b.0.stride()) != (h, w * 4)) { sf.bufs.clear(); sf.back = None; }
+            let mut at_i = (0..sf.bufs.len()).find(|i| sf.bufs[*i].0.canvas(pool).is_some());
+            if at_i.is_none() && sf.bufs.len() < 3 {
+                if let Ok((bf, _)) = pool.buffer_exact(w, h, w * 4, wl_shm::Format::Argb8888) { sf.bufs.push((bf, false)); at_i = Some(sf.bufs.len() - 1); }
+            }
+            // (none free: the next look)
+            let Some(at_i) = at_i else { continue };
+            let held = sf.bufs[at_i].1;
+            let Some(canvas) = sf.bufs[at_i].0.canvas(pool) else { continue };
+            let black_here = sf.fade.is_none();
+            let bx = goodbye::card_box(w as u32, h as u32, sf.scale as f32, style);
+            // (the whole picture changes: the background still moving, Old TV going off, or the
+            // black drawn into it)
+            let whole = !held || sf.back.as_ref().is_none_or(|bk| bk.len() != canvas.len()) || (style == goodbye::Style::Tv && at.close > 0.0) || (black_here && at.black > 0.0);
+            let s = sf.layer.wl_surface();
+            if whole {
+                match &sf.back {
+                    Some(bk) if bk.len() == canvas.len() => canvas.copy_from_slice(bk),
+                    _ => {
+                        goodbye::back(canvas, w as usize, sf.shot.as_ref(), at.bg, style);
+                        if at.bg >= 1.0 { sf.back = Some(canvas.to_vec()); sf.shot = None; }
+                    }
+                }
+                goodbye::paint(&mut self.painter, canvas, w as u32, h as u32, sf.scale as f32, &action, &at, square, style, black_here);
+                s.damage_buffer(0, 0, w, h);
+            } else if let Some(bk) = &sf.back {
+                // (only the card's box: back to the background there, the card drawn again)
+                let (row, x0, x1) = (w as usize * 4, bx[0] as usize * 4, (bx[0] + bx[2]) as usize * 4);
+                for y in bx[1] as usize..(bx[1] + bx[3]) as usize { let o = y * row; canvas[o + x0..o + x1].copy_from_slice(&bk[o + x0..o + x1]); }
+                goodbye::paint(&mut self.painter, canvas, w as u32, h as u32, sf.scale as f32, &action, &at, square, style, black_here);
+                s.damage_buffer(bx[0], bx[1], bx[2], bx[3]);
+            }
+            // (this buffer holds the settled background now, but for the box: unless it's
+            // been darkened or squeezed)
+            let spoilt = (style == goodbye::Style::Tv && at.close > 0.0) || (black_here && at.black > 0.0);
+            sf.bufs[at_i].1 = sf.back.is_some() && !spoilt;
+            // the last fade: the black pixel over it at its opacity
+            if let Some((fs, _, vp, fp)) = &mut sf.fade {
+                if style != goodbye::Style::Tv && at.black > 0.0 {
+                    if let Ok((fb, px)) = fp.buffer_exact(1, 1, 4, wl_shm::Format::Argb8888) {
+                        px[..4].copy_from_slice(&[0, 0, 0, (at.black * 255.0).round() as u8]);
+                        vp.set_destination(sf.size.0 as i32, sf.size.1 as i32);
+                        if fb.attach_to(fs).is_ok() { fs.damage_buffer(0, 0, 1, 1); fs.commit(); }
+                    }
                 }
             }
-            goodbye::paint(&mut self.painter, canvas, w as u32, h as u32, sf.scale as f32, &action, &at, square);
-            let s = sf.layer.wl_surface();
             s.set_buffer_scale(sf.scale);
-            s.damage_buffer(0, 0, w, h);
-            if buffer.attach_to(s).is_ok() { sf.layer.commit(); }
+            if sf.bufs[at_i].0.attach_to(s).is_ok() { sf.layer.commit(); }
         }
     }
 
@@ -7922,6 +8072,8 @@ impl App {
         self.icons_restyle();
         self.refresh();
         self.draw_widgets(); self.draw_hub(); self.draw_launcher(); self.draw_popups(); self.draw_settings();
+        // (the wallpaper picker too: its Dark and Light show at once)
+        self.draw_picker();
     }
 
     /// The pointer hiding by itself (Devices → Keyboard & mouse) is the compositor's to do: told a
@@ -8617,7 +8769,9 @@ impl App {
                     self.draw_settings();
                     return;
                 }
-                let more = self.settings_win.as_ref().map(|w| prefs::also(key, &value, &w.st.v)).unwrap_or_default();
+                // (also with the Settings window closed: the picker's Dark and Light, a style with
+                // colours of its own flipped with it)
+                let more = match self.settings_win.as_ref() { Some(w) => prefs::also(key, &value, &w.st.v), None => prefs::also(key, &value, &settings::current()) };
                 settings::write(key, value.clone());
                 // (Blur strength on Hyprland: Hyprland's own blur, as niri's is on niri. Live at
                 // once; its file written when a slider is let go, or now when it was a click)
@@ -8683,6 +8837,15 @@ impl App {
                     "wallpaper.pick" => { if let Ok(mut a) = wallpick::AIM.lock() { a.clear(); } self.close_settings(); if let Some(o) = out { self.toggle_picker(&o); } return; }
                     a if a.starts_with("wall.pick:") => { if let Ok(mut aim) = wallpick::AIM.lock() { *aim = a[10..].to_string(); } self.close_settings(); if let Some(o) = out { self.toggle_picker(&o); } return; }
                     a if a.starts_with("wall.shared:") => { wallpick::set_for(&a[12..], ""); }
+                    "goodbye.preview" => { self.goodbye_preview(None); return; }
+                    "wengine.browse" => {
+                        if let Ok(mut a) = wallpick::AIM.lock() { a.clear(); }
+                        self.close_settings();
+                        if let Some(o) = out { if self.picker.is_none() { self.toggle_picker(&o); } if self.picker.as_ref().is_some_and(|p| !(p.st.online && p.st.ws)) { self.picker_press(wallpick::Hit::Workshop, false); } }
+                        return;
+                    }
+                    "wengine.store" => wengine::open_store(),
+                    "wengine.folder" => wengine::open_folder(),
                     "wallpaper.next" => { let sc: Vec<String> = self.bars.iter().map(|b| b.name.clone()).collect(); self.playlist.next_now(&sc); }
                     "lock" => { self.close_settings(); self.lock_now(); return; }
                     "location.ip" => { self.find_place(None); }
@@ -9231,7 +9394,12 @@ impl App {
         let flow = v["wallpaper"]["view"].as_str().unwrap_or("flow") == "flow";
         let favs: Vec<String> = v["wallpaper"]["favourites"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
         let current = self.picker_current(output);
-        let st = wallpick::State::new(wallpick::list(), current.as_deref(), favs, tab, flow);
+        let list = wallpick::list();
+        wallpick::make_stills(list.clone());
+        wallpick::OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
+        wallpick::watch();
+        std::thread::spawn(wengine::refresh_local);
+        let st = wallpick::State::new(list, current.as_deref(), favs, tab, flow);
         let (asks, rx) = std::sync::mpsc::channel();
         wallpick::worker(rx, self.thumb_tx.clone());
         self.picker = Some(PickWin { p, st, asked: Default::default(), asks, hits: Vec::new(), cover_ok: false, hold: None, hold_gen: 0, frame_pending: false, dirty: false });
@@ -9246,7 +9414,106 @@ impl App {
         v["wallpaper"]["screens"][name.replace('.', "_")].as_str().filter(|x| !x.is_empty()).or(v["wallpaper"]["path"].as_str()).map(String::from)
     }
 
+    /// the live wallpaper the gear's panel tunes: the one on now on the picker's screen
+    fn tune_path(&self) -> Option<std::path::PathBuf> {
+        let out = self.picker.as_ref()?.p.output.clone();
+        self.picker_current(&out).map(std::path::PathBuf::from).filter(|p| wallpick::moving(p))
+    }
+
+    /// something in the gear's panel pressed (not a slider: those are dragged)
+    fn tune_press(&mut self, k: wallpick::Tune, v: i32) {
+        use wallpick::Tune;
+        if k == Tune::Close { if let Some(pk) = &mut self.picker { pk.st.tune_open = false; } return; }
+        let Some(path) = self.tune_path() else { return };
+        let cur = settings::current();
+        match k {
+            Tune::FpsPick => wall::each_write(&path, Some("fps"), Some((v.max(0) as f64).into())),
+            Tune::Quality => wall::each_write(&path, Some("quality"), Some(["full", "high", "medium", "low"][(v.max(0) as usize).min(3)].into())),
+            Tune::Fit => wall::each_write(&path, Some("fit"), Some(["fill", "fit", "stretch"][(v.max(0) as usize).min(2)].into())),
+            Tune::Sound => { let on = wall::live_values(&cur, &path)["liveSound"].as_bool() == Some(true); wall::each_write(&path, Some("sound"), Some((!on).into())); }
+            Tune::Reset => wall::each_write(&path, None, None),
+            _ => {}
+        }
+        sounds::play("click");
+    }
+
+    /// a slider of the gear's panel pressed: held from here (true), its value where it's pressed
+    fn tune_grab(&mut self, h: wallpick::Hit, x: f32, y: f32) -> bool {
+        let wallpick::Hit::Tune(k, _) = h else { return false };
+        if !k.slider() { return false; }
+        let Some(pk) = &mut self.picker else { return false };
+        let Some(r) = pk.hits.iter().rev().find(|t| t.4 == h && x >= t.0 && x <= t.0 + t.2 && y >= t.1 && y <= t.1 + t.3) else { return false };
+        pk.st.tune_drag = Some((k, r.0 + 10.0, (r.2 - 20.0).max(1.0)));
+        self.tune_drag_to(x);
+        true
+    }
+
+    /// the held slider's value where the pointer is (shown; kept when it's let go)
+    fn tune_drag_to(&mut self, x: f32) {
+        use wallpick::Tune;
+        let path = self.tune_path();
+        let Some(pk) = &mut self.picker else { return };
+        let Some((k, tx, tw)) = pk.st.tune_drag else { return };
+        let f = ((x - tx) / tw).clamp(0.0, 1.0) as f64;
+        let max = path.as_ref().and_then(|p| wall::own_fps(p)).unwrap_or(60.0).max(1.0);
+        let val = match k {
+            Tune::Fps => (1.0 + f * (max - 1.0)).round(),
+            Tune::Speed => ((25.0 + f * 275.0) / 5.0).round() * 5.0,
+            _ => (f * 100.0).round(),
+        };
+        if pk.st.tune_val != Some((k, val)) { pk.st.tune_val = Some((k, val)); self.draw_picker(); }
+    }
+
+    /// the held slider let go: its value kept for this wallpaper (it plays so at once)
+    fn tune_let_go(&mut self) {
+        use wallpick::Tune;
+        let path = self.tune_path();
+        let Some(pk) = &mut self.picker else { return };
+        let drag = pk.st.tune_drag.take();
+        let val = pk.st.tune_val.take();
+        let (Some((k, _, _)), Some((vk, v)), Some(path)) = (drag, val, path) else { self.draw_picker(); return };
+        if k != vk { self.draw_picker(); return; }
+        let max = wall::own_fps(&path).unwrap_or(60.0).max(1.0);
+        match k {
+            // (its own rate at the top: 0, "the video's own", so a faster copy of it plays faster too)
+            Tune::Fps => wall::each_write(&path, Some("fps"), Some((if v >= max { 0.0 } else { v }).into())),
+            Tune::Speed => wall::each_write(&path, Some("speed"), Some(v.into())),
+            Tune::Volume => wall::each_write(&path, Some("volume"), Some(v.into())),
+            _ => {}
+        }
+        self.draw_picker();
+    }
+
+    /// the hovered live card's video played in it (a moment after the pointer stops on it), and
+    /// stopped when it leaves: small, so it costs little
+    fn picker_preview(&mut self) {
+        let Some(pk) = &mut self.picker else { return };
+        let target = match pk.st.hover {
+            Some(wallpick::Hit::Card(i)) if !pk.st.online && pk.st.tab != 0 && pk.p.closing.is_none() && pk.st.list.get(i).is_some_and(|p| wallpick::moving(p)) => Some(i),
+            _ => None,
+        };
+        if pk.st.preview_play.as_ref().map(|p| p.0) == target { return; }
+        let had = pk.st.preview.is_some();
+        pk.st.preview_play = None;
+        pk.st.preview = None;
+        if had { self.draw_picker(); }
+        let Some(i) = target else { return };
+        let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(250)), move |_, _, app: &mut App| {
+            app.live_turn = app.live_turn.wrapping_add(1);
+            let turn = app.live_turn;
+            let tx = app.live_tx.clone();
+            let Some(pk) = &mut app.picker else { return TimeoutAction::Drop };
+            if pk.st.hover != Some(wallpick::Hit::Card(i)) || pk.st.preview_play.is_some() || pk.p.closing.is_some() { return TimeoutAction::Drop; }
+            let Some(path) = pk.st.list.get(i).cloned() else { return TimeoutAction::Drop };
+            let cfg = wall::LiveCfg { fps: 24.0, quality: 1.0, speed: 1.0, fit: "fill".into(), sound: false, volume: 0.0 };
+            if let Some(lv) = wall::play(path, 640, 360, turn, PREVIEW.into(), tx, cfg) { pk.st.preview_play = Some((i, lv)); }
+            TimeoutAction::Drop
+        });
+    }
+
     fn close_picker(&mut self) {
+        if let Some(pk) = &mut self.picker { pk.st.preview_play = None; pk.st.preview = None; }
+        wallpick::OPEN.store(false, std::sync::atomic::Ordering::SeqCst);
         if let Some(pk) = &mut self.picker { if pk.p.closing.is_none() { pk.p.closing = Some(Instant::now()); self.draw_picker(); } }
         // (the welcome sent you here: back to its look page)
         if self.welcome_resume { self.start_welcome(1); self.welcome_resume = false; }
@@ -9321,7 +9588,7 @@ impl App {
         s.frame(&self.qh, FrameCallbackData(s.clone()));
         pk.frame_pending = true;
         pk.dirty = !(pk.p.closing.is_none() && progress >= 1.0 && !pk.st.moving());
-        if pk.st.online && pk.st.wh_more { pk.st.wh_more = false; wallpick::wh_load(false, pk.st.wh.clone()); }
+        if pk.st.online && pk.st.wh_more { pk.st.wh_more = false; if pk.st.ws { wengine::load(false, pk.st.ws_q.clone()); } else { wallpick::wh_load(false, pk.st.wh.clone()); } }
         let s = &s.clone();
         pk.p.shadow_frame(None, pk.p.beside_alpha(), &self.painter.colors);
         if buffer.attach_to(s).is_ok() { pk.p.layer.commit(); }
@@ -9357,11 +9624,54 @@ impl App {
                 if let Ok(mut aim) = wallpick::AIM.lock() { *aim = name; }
             }
             Hit::Star(i) => self.picker_fav(i),
+            Hit::LiveTune => { if let Some(pk) = &mut self.picker { pk.st.tune_open = !pk.st.tune_open; } }
+            Hit::Tune(k, v) => self.tune_press(k, v),
+            Hit::Workshop => {
+                let screen = self.biggest_screen();
+                // (Wallpaper Engine not installed: a notice first, that it's needed (and paid))
+                let warn = settings::current()["wallpaper"]["engine"]["warn"].as_bool() != Some(false) && !wengine::found().installed;
+                if let Some(pk) = &mut self.picker {
+                    pk.st.ws_warn = warn;
+                    let open = !(pk.st.online && pk.st.ws);
+                    pk.st.online = open; pk.st.ws = open;
+                    pk.st.wh_typing = None; pk.st.wh_scroll = 0.0; pk.st.wh_scroll_to = 0.0; pk.st.ws_filters = false;
+                    if open {
+                        pk.st.ws_q = wengine::Search::saved(screen);
+                        std::thread::spawn(wengine::refresh_local);
+                        if wengine::ws(|d| d.items.is_empty() && d.phase != "loading") { wengine::load(true, pk.st.ws_q.clone()); }
+                    }
+                }
+            }
+            Hit::WsSort(i) => { let v = wengine::SORTS[i.min(wengine::SORTS.len() - 1)].0; self.ws_search(|q| q.sort = v.into()); }
+            Hit::WsFilters => {
+                // (closing the filters searches with them)
+                let Some(pk) = &mut self.picker else { return };
+                pk.st.ws_filters = !pk.st.ws_filters;
+                if !pk.st.ws_filters { self.ws_search(|_| {}); }
+            }
+            Hit::WsDays(i) => { let v = wengine::DAYS[i.min(wengine::DAYS.len() - 1)].0; self.ws_filter(|q| { q.days = v; q.sort = "trend".into(); }); }
+            Hit::WsAge(i) => { let v = wengine::AGES[i.min(wengine::AGES.len() - 1)]; self.ws_filter(|q| q.age = v.into()); }
+            Hit::WsRes(i) => { self.ws_filter(|q| q.res = match i { 0 => String::new(), 1 => "screen".into(), _ => wengine::RESOLUTIONS.get(i - 2).map(|x| x.to_string()).unwrap_or_default() }); }
+            Hit::WsGenre(i) => { let g = wengine::GENRES[i.min(wengine::GENRES.len() - 1)].to_string(); self.ws_filter(|q| { if let Some(k) = q.genres.iter().position(|x| *x == g) { q.genres.remove(k); } else { q.genres.push(g); } }); }
+            Hit::WsMisc(i) => { let g = wengine::MISC[i.min(wengine::MISC.len() - 1)].to_string(); self.ws_filter(|q| { if let Some(k) = q.misc.iter().position(|x| *x == g) { q.misc.remove(k); } else { q.misc.push(g); } }); }
+            Hit::WsReset => { self.ws_filter(|q| { q.age = "Everyone".into(); q.res.clear(); q.genres.clear(); q.misc.clear(); q.days = 7; }); }
+            Hit::WsRetry => self.ws_search(|_| {}),
+            Hit::WsInstall => wengine::open_store(),
+            Hit::WsSettings => {
+                let Some(o) = self.picker.as_ref().map(|p| p.p.output.clone()) else { return };
+                self.close_picker();
+                self.open_settings(&o, "engine");
+                return;
+            }
+            Hit::WsWarnOk => { if let Some(pk) = &mut self.picker { pk.st.ws_warn = false; } }
+            Hit::WsWarnNever => { settings::write("wallpaper.engine.warn", false.into()); if let Some(pk) = &mut self.picker { pk.st.ws_warn = false; } }
+            Hit::WsGet(n) => { if let Some(id) = wengine::ws(|d| d.items.get(n).map(|i| i.id.clone())) { wengine::get(id); } }
             Hit::Wallhaven => {
                 let screen = self.biggest_screen();
                 if let Some(pk) = &mut self.picker {
-                    pk.st.online = !pk.st.online;
-                    pk.st.wh_typing = None;
+                    pk.st.online = !(pk.st.online && !pk.st.ws);
+                    pk.st.ws = false;
+                    pk.st.wh_typing = None; pk.st.wh_scroll = 0.0; pk.st.wh_scroll_to = 0.0;
                     if pk.st.online {
                         pk.st.wh = wh_saved(screen);
                         if wallpick::wh(|d| d.items.is_empty() && d.phase != "loading") { wallpick::wh_load(true, pk.st.wh.clone()); }
@@ -9370,7 +9680,7 @@ impl App {
                     }
                 }
             }
-            Hit::WhField => { if let Some(pk) = &mut self.picker { pk.st.wh_typing = Some(pk.st.wh.query.clone()); } }
+            Hit::WhField => { if let Some(pk) = &mut self.picker { pk.st.wh_typing = Some(if pk.st.ws { pk.st.ws_q.query.clone() } else { pk.st.wh.query.clone() }); } }
             Hit::WhSort(i) => { let v = ["toplist", "date_added", "views", "random"][i.min(3)]; settings::write("wallpaper.whSort", v.into()); self.wh_search(|q| q.sort = v.into()); }
             Hit::WhCats(i) => { let v = ["100", "010", "110"][i.min(2)]; settings::write("wallpaper.whCats", v.into()); self.wh_search(|q| q.cats = v.into()); }
             Hit::WhFit => { let on = !self.picker.as_ref().is_some_and(|p| p.st.wh.fit); settings::write("wallpaper.whFit", on.into()); self.wh_search(|q| q.fit = on); }
@@ -9380,22 +9690,52 @@ impl App {
             }
             Hit::LiveSound => { let on = prefs::load()["wallpaper"]["liveSound"].as_bool() == Some(true); settings::write("wallpaper.liveSound", (!on).into()); }
             Hit::LivePause => { let on = prefs::load()["wallpaper"]["livePause"].as_bool() != Some(false); settings::write("wallpaper.livePause", (!on).into()); }
+            Hit::LiveWe => {
+                std::thread::spawn(|| {
+                    let f = wengine::found();
+                    wengine::open_workshop(f.installed);
+                    let (title, body) = if !f.steam { ("Wallpaper Engine needs Steam", "Install Steam, then Wallpaper Engine in it. The video wallpapers you subscribe to show up in Live by themselves.".to_string()) }
+                        else if !f.installed { ("Install Wallpaper Engine in Steam", "It never has to run here: Steam downloads the wallpapers you subscribe to, and the video ones show up in Live by themselves.".to_string()) }
+                        else {
+                            let other = if f.other > 0 { format!(" {} of yours are scenes or web pages, which only Wallpaper Engine can play.", f.other) } else { String::new() };
+                            ("Subscribe to a video wallpaper", format!("It shows up in Live by itself once Steam has downloaded it. Only videos play here.{other}"))
+                        };
+                    let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "-i", "preferences-desktop-wallpaper", title, &body]).status();
+                });
+            }
             Hit::LiveOpen => {
                 let d = format!("{}/Live", wallpick::dir().to_string_lossy());
                 let _ = std::fs::create_dir_all(&d);
                 let _ = std::process::Command::new("xdg-open").arg(&d).spawn();
             }
             Hit::LiveAdd => {
-                // (a video or a GIF picked, copied into the Live folder and put on; the list read again)
+                // (a video or a GIF picked, copied into the Live folder and put on; the list read
+                // again. The picker goes first: over everything with the keyboard, the chooser
+                // opened under it where it couldn't be seen or typed in)
+                self.close_picker();
                 let d = format!("{}/Live", wallpick::dir().to_string_lossy());
+                let home = std::env::var("HOME").unwrap_or_default();
                 std::thread::spawn(move || {
-                    let Ok(o) = std::process::Command::new("zenity").args(["--file-selection", "--title=Add a live wallpaper", "--file-filter=Videos and GIFs | *.mp4 *.webm *.mkv *.mov *.gif *.MP4 *.WEBM *.MKV *.MOV *.GIF"]).output() else { return };
-                    let f = String::from_utf8_lossy(&o.stdout).trim().to_string();
-                    if f.is_empty() { return; }
+                    let exts = ["mp4", "webm", "mkv", "mov", "m4v", "avi", "gif"];
+                    let f = match wallpick::ask_file("Add a live wallpaper", "Videos and GIFs", &exts, &format!("{home}/Videos")) {
+                        Ok(Some(f)) => f,
+                        Ok(None) => return,
+                        Err(()) => {
+                            // (no file chooser at all: the folder, to put videos in by hand)
+                            let _ = std::fs::create_dir_all(&d);
+                            wengine::notify("No file chooser found", "Install zenity (or kdialog) to pick videos. Videos put in this folder show up as live wallpapers.");
+                            let _ = std::process::Command::new("xdg-open").arg(&d).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map(|mut c| std::thread::spawn(move || { let _ = c.wait(); }));
+                            return;
+                        }
+                    };
+                    let from = std::path::Path::new(&f);
+                    if !from.is_file() { return; }
                     let _ = std::fs::create_dir_all(&d);
-                    let to = std::path::Path::new(&d).join(std::path::Path::new(&f).file_name().unwrap_or_default());
-                    if !to.exists() { let _ = std::fs::copy(&f, &to); }
+                    let to = std::path::Path::new(&d).join(from.file_name().unwrap_or_default());
+                    let ok = to.exists() || std::fs::copy(from, &to).is_ok();
+                    if !ok { wengine::notify("Couldn't add the video", &format!("It couldn't be copied into {d}")); return; }
                     wallpick::set(&to);
+                    wallpick::redraw();
                 });
             }
         }
@@ -9414,6 +9754,22 @@ impl App {
     /// the biggest screen in pixels ("2560x1440"): what Wallhaven's "sharp on my screen" asks for
     fn biggest_screen(&self) -> String {
         self.bars.iter().map(|b| (b.wall.size.0 * b.scale as u32, b.wall.size.1 * b.scale as u32)).max_by_key(|(w, h)| w * h).filter(|(w, h)| *w > 0 && *h > 0).map(|(w, h)| format!("{w}x{h}")).unwrap_or_default()
+    }
+
+    /// the Workshop searched again (and the search kept), with `f` changing it first
+    fn ws_search(&mut self, f: impl FnOnce(&mut wengine::Search)) {
+        let Some(pk) = &mut self.picker else { return };
+        f(&mut pk.st.ws_q);
+        pk.st.ws_q.save();
+        pk.st.ws_filters = false;
+        pk.st.wh_scroll = 0.0; pk.st.wh_scroll_to = 0.0;
+        wengine::load(true, pk.st.ws_q.clone());
+    }
+    /// a filter changed (kept; searched when the filters close)
+    fn ws_filter(&mut self, f: impl FnOnce(&mut wengine::Search)) {
+        let Some(pk) = &mut self.picker else { return };
+        f(&mut pk.st.ws_q);
+        pk.st.ws_q.save();
     }
 
     /// Wallhaven searched again, with `f` changing the search first
@@ -9448,6 +9804,27 @@ impl App {
         settings::write("wallpaper.favourites", serde_json::Value::Array(pk.st.favs.iter().cloned().map(serde_json::Value::String).collect()));
     }
 
+    /// what's typed in the online view's search box searched for (if it's another search than the
+    /// one shown); `end`: typing's over too
+    fn picker_query(&mut self, end: bool) {
+        let Some(pk) = &mut self.picker else { return };
+        let Some(q) = pk.st.wh_typing.as_ref().map(|t| t.trim().to_string()) else { return };
+        if end { pk.st.wh_typing = None; }
+        if pk.st.ws { if q != pk.st.ws_q.query { self.ws_search(|w| w.query = q); } }
+        else if q != pk.st.wh.query { settings::write("wallpaper.whQuery", q.clone().into()); self.wh_search(|w| w.query = q); }
+    }
+
+    /// searched as you type: once the typing stops for a moment
+    fn picker_query_soon(&mut self) {
+        let Some(pk) = &mut self.picker else { return };
+        pk.st.type_gen = pk.st.type_gen.wrapping_add(1);
+        let g = pk.st.type_gen;
+        let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(550)), move |_, _, app: &mut App| {
+            if app.picker.as_ref().is_some_and(|p| p.st.type_gen == g && p.st.online && p.st.wh_typing.is_some()) { app.picker_query(false); app.draw_picker(); }
+            TimeoutAction::Drop
+        });
+    }
+
     fn picker_key(&mut self, e: &KeyEvent) {
         let speed = draw::anim_speed();
         // (Wallhaven: what's typed in its search; Escape stops typing, then goes back)
@@ -9455,20 +9832,26 @@ impl App {
             if pk.st.online {
                 if let Some(tx) = &mut pk.st.wh_typing {
                     match e.keysym {
-                        Keysym::Escape => { pk.st.wh_typing = None; }
-                        Keysym::Return | Keysym::KP_Enter => {
-                            let q = tx.trim().to_string();
-                            pk.st.wh_typing = None;
-                            if q != pk.st.wh.query { settings::write("wallpaper.whQuery", q.clone().into()); self.wh_search(|w| w.query = q); }
+                        // (Escape or Enter: done typing, and what's in the box is the search, even
+                        // nothing: emptied, everything shows again)
+                        Keysym::Escape | Keysym::Return | Keysym::KP_Enter => { self.picker_query(true); }
+                        Keysym::BackSpace => {
+                            if self.ctrl { tx.clear(); } else { tx.pop(); }
+                            self.picker_query_soon();
                         }
-                        Keysym::BackSpace => { if self.ctrl { tx.clear(); } else { tx.pop(); } }
-                        _ => { match e.utf8.as_deref() { Some(c) if !c.chars().any(|c| c.is_control()) && !c.is_empty() => tx.push_str(c), _ => return } }
+                        _ => {
+                            match e.utf8.as_deref() { Some(c) if !c.chars().any(|c| c.is_control()) && !c.is_empty() => tx.push_str(c), _ => return }
+                            self.picker_query_soon();
+                        }
                     }
                     self.draw_picker();
                     return;
                 }
                 match e.keysym {
-                    Keysym::Escape => { pk.st.online = false; }
+                    Keysym::Escape if pk.st.ws_warn => { pk.st.ws_warn = false; self.draw_picker(); return; }
+                    _ if pk.st.ws_warn => return,
+                    Keysym::Escape if pk.st.ws_filters => { pk.st.ws_filters = false; self.ws_search(|_| {}); self.draw_picker(); return; }
+                    Keysym::Escape => { pk.st.online = false; pk.st.ws = false; }
                     _ => match e.utf8.as_deref() { Some(c) if !c.chars().any(|c| c.is_control()) && !c.is_empty() => { pk.st.wh_typing = Some(c.to_string()); } _ => return },
                 }
                 self.draw_picker();
@@ -12523,7 +12906,7 @@ impl PointerHandler for App {
                         // (its header, off its buttons: held to move it, like a window's title bar)
                         else if y < 76.0 { self.start_move(&id); }
                     }
-                    else if on_picker { if let Some(h) = tile_at(self) { self.picker_press(h, false); } }
+                    else if on_picker { if let Some(h) = tile_at(self) { if !self.tune_grab(h, x as f32, y as f32) { self.picker_press(h, false); } } }
                     else if on_menu {
                         if let Some(i) = self.menu_row(x, y) {
                             let picked = self.menu.as_ref().map(|m| (m.key.clone(), m.entries[i].id));
@@ -12702,6 +13085,8 @@ impl PointerHandler for App {
                     }
                 }
                 PointerEventKind::Release { button: 0x110, .. } => {
+                    // (a slider of the picker's gear panel let go: kept)
+                    if self.picker.as_ref().is_some_and(|p| p.st.tune_drag.is_some()) { self.tune_let_go(); }
                     // (a slider of the Media page let go: where it is; a band's gain kept from here)
                     if let Some((m, r)) = self.hub.as_mut().and_then(|h| h.mp_drag.take()) {
                         if matches!(m, mediapage::Hit::Band(_)) { if let Some(h) = &self.hub { mediapage::eq_apply(&h.mp_eq); } }
@@ -12871,9 +13256,11 @@ impl PointerHandler for App {
                         let (x, y) = self.widgets[wi].own(x, y);
                         let b = self.widgets[wi].buttons.iter().find(|b| (x as f32) >= b.0 && (x as f32) <= b.0 + b.2 && (y as f32) >= b.1 && (y as f32) <= b.1 + b.3).map(|b| b.4);
                         if self.widgets[wi].hover != b { self.widgets[wi].hover = b; self.draw_widget(wi); }
+                    } else if on_picker && self.picker.as_ref().is_some_and(|p| p.st.tune_drag.is_some()) {
+                        self.tune_drag_to(x as f32);
                     } else if on_picker {
                         let t = tile_at(self).filter(|h| *h != wallpick::Hit::Panel);
-                        if let Some(pk) = &mut self.picker { if pk.st.hover != t { pk.st.hover = t; self.draw_picker(); } }
+                        if let Some(pk) = &mut self.picker { if pk.st.hover != t { pk.st.hover = t; self.draw_picker(); self.picker_preview(); } }
                     } else if on_menu {
                         let row = self.menu_row(x, y);
                         if let Some(m) = &mut self.menu { if m.hover != row { m.hover = row; self.draw_menu(); } }
@@ -12890,6 +13277,9 @@ impl PointerHandler for App {
                     if on_launcher { if let Some(l) = &mut self.launcher { l.hover = None; } self.draw_launcher(); }
                     if on_popups { if let Some(p) = &mut self.popups { p.hover = None; } self.draw_popups(); }
                     if on_settings { if let Some(w) = &mut self.settings_win { if w.st.hover.is_some() && w.st.slide.is_none() { w.st.hover = None; self.draw_settings(); } } }
+                    // (the pointer gone from the picker: a hovered video stops)
+                    if on_picker && self.picker.as_ref().is_some_and(|p| p.st.tune_drag.is_some()) { self.tune_let_go(); }
+                    if on_picker { if let Some(pk) = &mut self.picker { pk.st.hover = None; } self.picker_preview(); self.draw_picker(); }
                 }
                 // the wheel over the bar (or a mini bar): the next or previous workspace over the
                 // workspaces, the volume over the sound module (Bar → Workspaces / Sound: on unless switched off)
@@ -13341,6 +13731,8 @@ impl smithay_client_toolkit::dispatch2::Dispatch2<wl_callback::WlCallback, App> 
 
 /// a video wallpaper's picture shown (App::live_shown): its surface, and which playing (wall::Live::turn)
 struct LiveFrame(wl_surface::WlSurface, u32);
+/// the name a hovered card's video plays under (no screen has it)
+const PREVIEW: &str = "\u{1}preview";
 impl smithay_client_toolkit::dispatch2::Dispatch2<wl_callback::WlCallback, App> for LiveFrame {
     fn event(&self, app: &mut App, _: &wl_callback::WlCallback, e: wl_callback::Event, _: &Connection, _: &QueueHandle<App>) {
         if let wl_callback::Event::Done { .. } = e { app.live_shown(&self.0, self.1); }

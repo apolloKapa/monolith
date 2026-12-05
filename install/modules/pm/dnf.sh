@@ -101,6 +101,10 @@ dnf_add_repo() {
     [ -f "$f" ] && return 0
     case "$repo" in
         librewolf) url="https://repo.librewolf.net/librewolf.repo" ;;
+        # (Hyprland: Fedora has none of its own; its Fedora packager's COPR, for this release)
+        hyprland) local ver; ver="$(. /etc/os-release 2>/dev/null; echo "${VERSION_ID:-}")"
+            [ -n "$ver" ] || return 1
+            url="https://copr.fedorainfracloud.org/coprs/sdegler/hyprland/repo/fedora-$ver/sdegler-hyprland-fedora-$ver.repo" ;;
         *) return 1 ;;
     esac
     echo -e "\e[36m[ INFO ]\e[0m Adding $repo's own repository ($url)"
