@@ -45,51 +45,135 @@ pub fn live_for(output: &str) -> Option<PathBuf> {
     (is_live(p) && std::path::Path::new(p).is_file()).then(|| PathBuf::from(p))
 }
 
-/// A video wallpaper playing: ffmpeg decodes it (on the graphics card where it can), cropped to
-/// fill the monitor, 30 pictures a second, over and over, and a thread hands each picture to the
+/// A video wallpaper playing: ffmpeg decodes it, cropped to fill the monitor, at the video's own
+/// rate (30 pictures a second at most), over and over, and a thread hands each picture to the
 /// shell (`tx`: the monitor, which playing this is, the picture). The next one is read only when
-/// the shell gives the picture's memory back (`back`): held while the wallpaper isn't on screen,
+/// the shell gives the picture's memory back (`back`): held while the wallpaper isn't seen,
 /// ffmpeg waits with its pipe full and does nothing.
-pub struct Live { pub src: PathBuf, pub size: (u32, u32), pub turn: u32, child: std::process::Child, pub back: std::sync::mpsc::Sender<Vec<u8>>,
-    /// the picture on screen, kept until the screen has shown it
-    pub held: Option<Vec<u8>> }
+///
+/// Decoded and scaled on the graphics card (VA-API) with one thread, and sent as it is (NV12, a
+/// third of the size of the screen's own format: sending that, and fetching it from the card,
+/// cost several times more). Where that doesn't start (no VA-API, an older ffmpeg), decoded on
+/// the processor: most of a core for a 4K video.
+pub struct Live { pub src: PathBuf, pub size: (u32, u32), pub turn: u32, pub back: std::sync::mpsc::Sender<Vec<u8>>,
+    /// the picture on screen, kept until the screen has shown it (or while it's paused)
+    pub held: Option<Vec<u8>>,
+    /// held back under a full screen app
+    pub paused: bool,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>, child: std::sync::Arc<std::sync::Mutex<Option<std::process::Child>>> }
 
 impl Drop for Live {
-    fn drop(&mut self) { let _ = self.child.kill(); let _ = self.child.wait(); }
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Ok(mut c) = self.child.lock() { if let Some(c) = c.as_mut() { let _ = c.kill(); let _ = c.wait(); } }
+    }
 }
 
 pub type LiveFrame = (String, u32, Vec<u8>);
 
+/// a video's pictures a second (ffprobe), 30 at most and when it can't be told
+fn live_rate(src: &std::path::Path) -> f64 {
+    let o = std::process::Command::new("ffprobe").args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=avg_frame_rate", "-of", "csv=p=0"]).arg(src)
+        .stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok();
+    let t = o.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    let mut p = t.split('/');
+    let (a, b) = (p.next().and_then(|x| x.trim().parse::<f64>().ok()).unwrap_or(0.0), p.next().and_then(|x| x.trim().parse::<f64>().ok()).unwrap_or(1.0));
+    let r = if b > 0.0 { a / b } else { 0.0 };
+    if r.is_finite() && r >= 1.0 { r.min(30.0) } else { 30.0 }
+}
+
+/// A video's picture as ffmpeg sends it (NV12: the brightness of each pixel, then one colour pair
+/// for every four; BT.709, video range) into the screen's B, G, R, x. Whole numbers, 64ths, a
+/// row at a time with the colour terms worked out first, so the compiler can do pixels in batches
+pub fn nv12_to_bgrx(src: &[u8], out: &mut [u8], w: usize, h: usize) {
+    let cw = w.div_ceil(2);
+    if src.len() < w * h + cw * 2 * h.div_ceil(2) || out.len() < w * h * 4 { return; }
+    let (ys, uv) = src.split_at(w * h);
+    let (mut rv, mut gg, mut bu) = (vec![0i16; cw * 2], vec![0i16; cw * 2], vec![0i16; cw * 2]);
+    for row in 0..h {
+        if row % 2 == 0 {
+            let c = &uv[(row / 2) * cw * 2..(row / 2 + 1) * cw * 2];
+            for (i, p) in c.chunks_exact(2).enumerate() {
+                let (u, v) = (p[0] as i16 - 128, p[1] as i16 - 128);
+                let (r, g, b) = (115 * v, -14 * u - 34 * v, 135 * u);
+                rv[2 * i] = r; rv[2 * i + 1] = r; gg[2 * i] = g; gg[2 * i + 1] = g; bu[2 * i] = b; bu[2 * i + 1] = b;
+            }
+        }
+        let y = &ys[row * w..(row + 1) * w];
+        let o = &mut out[row * w * 4..(row + 1) * w * 4];
+        for (((px, y), (r, g)), b) in o.chunks_exact_mut(4).zip(y).zip(rv.iter().zip(&gg)).zip(&bu) {
+            let c = (*y as i16 - 16) * 75;
+            px[0] = (c.saturating_add(*b) >> 6).clamp(0, 255) as u8;
+            px[1] = (c.saturating_add(*g) >> 6).clamp(0, 255) as u8;
+            px[2] = (c.saturating_add(*r) >> 6).clamp(0, 255) as u8;
+            px[3] = 255;
+        }
+    }
+}
+
+/// ffmpeg's arguments for a video as `w` x `h` pictures (NV12) on its output, `rate` a second: on
+/// the graphics card, or on the processor
+fn live_args(src: &std::path::Path, w: u32, h: u32, rate: f64, gpu: bool) -> Vec<std::ffi::OsString> {
+    let mut a: Vec<std::ffi::OsString> = ["-nostdin", "-hide_banner", "-loglevel", "error"].iter().map(|s| s.into()).collect();
+    let vf = if gpu {
+        a.extend(["-hwaccel", "vaapi", "-hwaccel_output_format", "vaapi", "-threads", "1"].iter().map(|s| s.into()));
+        format!("fps={rate},scale_vaapi=w={w}:h={h}:force_original_aspect_ratio=increase,hwdownload,format=nv12,crop={w}:{h}")
+    } else {
+        a.extend(["-hwaccel", "auto"].iter().map(|s| s.into()));
+        format!("fps={rate},scale={w}:{h}:force_original_aspect_ratio=increase:flags=fast_bilinear,crop={w}:{h},format=nv12")
+    };
+    a.extend(["-stream_loop", "-1", "-i"].iter().map(|s| s.into()));
+    a.push(src.into());
+    a.extend(["-an", "-sn", "-vf", vf.as_str()].iter().map(|s| s.into()));
+    if gpu { a.extend(["-threads", "1"].iter().map(|s| s.into())); }
+    a.extend(["-pix_fmt", "nv12", "-f", "rawvideo", "pipe:1"].iter().map(|s| s.into()));
+    a
+}
+
 pub fn play(src: PathBuf, w: u32, h: u32, turn: u32, name: String, tx: calloop::channel::Sender<LiveFrame>) -> Option<Live> {
     use std::io::Read;
     use std::process::{Command, Stdio};
+    use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
     if w == 0 || h == 0 { return None; }
-    let vf = format!("fps=30,scale={w}:{h}:force_original_aspect_ratio=increase:flags=bilinear,crop={w}:{h}");
-    let mut child = Command::new("ffmpeg").args(["-nostdin", "-hide_banner", "-loglevel", "error", "-hwaccel", "auto", "-stream_loop", "-1", "-i"]).arg(&src)
-        .args(["-an", "-sn", "-vf", &vf, "-pix_fmt", "bgr0", "-f", "rawvideo", "pipe:1"])
-        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
-    let mut out = child.stdout.take()?;
-    {
-        // (a bigger pipe: a picture is megabytes)
-        use std::os::fd::AsRawFd;
-        unsafe { libc::fcntl(out.as_raw_fd(), libc::F_SETPIPE_SZ, 1 << 20); }
-    }
     let (back, free) = std::sync::mpsc::channel::<Vec<u8>>();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let child = std::sync::Arc::new(std::sync::Mutex::new(None::<std::process::Child>));
     let n = w as usize * h as usize * 4;
-    let _ = std::thread::Builder::new().name("livewall".into()).spawn(move || {
+    let (stop2, child2, src2) = (stop.clone(), child.clone(), src.clone());
+    std::thread::Builder::new().name("livewall".into()).spawn(move || {
+        let rate = live_rate(&src2);
+        let step = Duration::from_secs_f64(1.0 / rate);
         let mut buf = vec![0u8; n];
-        let step = Duration::from_micros(33_333);
-        let mut next = Instant::now();
-        loop {
-            if out.read_exact(&mut buf).is_err() { return; }
-            let now = Instant::now();
-            if next > now { std::thread::sleep(next - now); next += step; } else { next = now + step; }
-            if tx.send((name.clone(), turn, buf)).is_err() { return; }
-            buf = match free.recv() { Ok(b) if b.len() == n => b, Ok(_) => vec![0u8; n], Err(_) => return };
+        // (the picture as ffmpeg sends it: a third of the size, turned into the screen's colours here)
+        let mut raw = vec![0u8; w as usize * h as usize + (w as usize).div_ceil(2) * 2 * (h as usize).div_ceil(2)];
+        // (on the graphics card; if not one picture comes of that, on the processor)
+        for gpu in [true, false] {
+            if stop2.load(Ordering::SeqCst) { return; }
+            let Ok(mut c) = Command::new("ffmpeg").args(live_args(&src2, w, h, rate, gpu)).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return };
+            let Some(mut out) = c.stdout.take() else { let _ = c.kill(); let _ = c.wait(); return };
+            {
+                // (a bigger pipe: a picture is megabytes)
+                use std::os::fd::AsRawFd;
+                unsafe { libc::fcntl(out.as_raw_fd(), libc::F_SETPIPE_SZ, 1 << 20); }
+            }
+            match child2.lock() { Ok(mut slot) => { if stop2.load(Ordering::SeqCst) { let _ = c.kill(); let _ = c.wait(); return; } *slot = Some(c); } Err(_) => { let _ = c.kill(); return; } }
+            let mut shown = 0u64;
+            let mut next = Instant::now();
+            while out.read_exact(&mut raw).is_ok() {
+                nv12_to_bgrx(&raw, &mut buf, w as usize, h as usize);
+                let now = Instant::now();
+                if next > now { std::thread::sleep(next - now); next += step; } else { next = now + step; }
+                if tx.send((name.clone(), turn, buf)).is_err() { return; }
+                shown += 1;
+                buf = match free.recv() { Ok(b) if b.len() == n => b, Ok(_) => vec![0u8; n], Err(_) => return };
+            }
+            // (it ended: by itself with nothing shown, the other way is tried; else that's all)
+            if let Ok(mut slot) = child2.lock() { if let Some(mut c) = slot.take() { let _ = c.kill(); let _ = c.wait(); } }
+            if shown > 0 || stop2.load(Ordering::SeqCst) { return; }
         }
-    });
-    Some(Live { src, size: (w, h), turn, child, back, held: None })
+    }).ok()?;
+    Some(Live { src, size: (w, h), turn, back, held: None, paused: false, stop, child })
 }
 
 pub fn decode(path: &PathBuf) -> Option<Pixmap> {
@@ -231,6 +315,32 @@ pub fn blend(kind: &str, t: f32, old: &[u8], new: &[u8], out: &mut [u8], w: usiz
             sc.spawn(move || blend_rows(kind, t, old, new, part, w, h, i * rows));
         }
     });
+}
+
+#[cfg(test)]
+mod live_test {
+    /// grey stays grey, black and white land on black and white, a strong red is red; odd sizes
+    /// stay inside the picture; and how long a 1440p picture takes is said (cargo test -- --nocapture)
+    #[test]
+    fn nv12_colours() {
+        let one = |y: u8, u: u8, v: u8| { let mut o = [0u8; 16]; super::nv12_to_bgrx(&[y, y, y, y, u, v], &mut o, 2, 2); [o[2], o[1], o[0]] };
+        assert_eq!(one(16, 128, 128), [0, 0, 0]);
+        let w = one(235, 128, 128); assert!(w.iter().all(|c| *c >= 254), "{w:?}");
+        let g = one(126, 128, 128); assert!(g[0] == g[1] && g[1] == g[2] && (126..=130).contains(&g[0]), "{g:?}");
+        let r = one(63, 102, 240); assert!(r[0] > 240 && r[1] < 12 && r[2] < 12, "{r:?}");
+        for (w, h) in [(5usize, 3usize), (1, 1), (64, 37)] {
+            let src = vec![90u8; w * h + w.div_ceil(2) * 2 * h.div_ceil(2)];
+            let mut out = vec![0u8; w * h * 4];
+            super::nv12_to_bgrx(&src, &mut out, w, h);
+            assert!(out.chunks_exact(4).all(|p| p[3] == 255));
+        }
+        let (w, h) = (2560usize, 1440usize);
+        let src: Vec<u8> = (0..w * h * 3 / 2).map(|i| (i * 7 % 251) as u8).collect();
+        let mut out = vec![0u8; w * h * 4];
+        let t = std::time::Instant::now();
+        for _ in 0..20 { super::nv12_to_bgrx(&src, &mut out, w, h); }
+        eprintln!("nv12 to bgrx 2560x1440: {:.2} ms a picture", t.elapsed().as_secs_f64() * 1000.0 / 20.0);
+    }
 }
 
 #[cfg(test)]

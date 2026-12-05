@@ -182,7 +182,10 @@ pub fn listen(tx: Sender<Value>) {
                 if ev == "configreloaded" { let _ = tx.send(json!({ "HyprConfigReloaded": {} })); }
                 if matches!(ev, "workspace" | "workspacev2" | "focusedmon" | "focusedmonv2" | "activewindow" | "activewindowv2" | "openwindow"
                     | "closewindow" | "movewindow" | "movewindowv2" | "createworkspace" | "createworkspacev2" | "destroyworkspace"
-                    | "destroyworkspacev2" | "monitoradded" | "monitoraddedv2" | "monitorremoved" | "windowtitle" | "windowtitlev2") {
+                    | "destroyworkspacev2" | "monitoradded" | "monitoraddedv2" | "monitorremoved" | "windowtitle" | "windowtitlev2"
+                    // (a window to full screen or back: its size is what says a screen is covered, for a
+                    // live wallpaper's pause and the blur over full screen apps)
+                    | "fullscreen" | "changefloatingmode") {
                     dirty.store(true, Ordering::Relaxed);
                 }
             }

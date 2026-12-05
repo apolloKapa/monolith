@@ -3,6 +3,10 @@
 What changed in each version of Monolith, newest first. The shell shows this in
 Settings → Updates & about.
 
+## 7.0.7 (5 December 2026)
+- Live wallpapers take a third of the processor they did, and far less memory. 7.0.6 decoded and scaled each picture on the processor and sent it in the screen's own format: most of a core and over half a gigabyte for a 4K video on one screen. The video is now decoded and scaled on the graphics card (VA-API; on the processor where there's none), sent as it is, and turned into the screen's colours in the shell: about a quarter of a core and 150 MB a screen at 1440p. It plays at the video's own rate (30 pictures a second at most) instead of always 30.
+- Hyprland: "Pause under fullscreen apps" really pauses a live wallpaper (Hyprland keeps drawing the wallpaper under a full screen window, so 7.0.6 kept playing), and the shell notices a window going full screen at once: blur over full screen apps and the other things that go by it were a step behind.
+
 ## 7.0.6 (5 December 2026)
 - Live wallpapers play. A video (or GIF) picked in the wallpaper picker's Live tab showed only its still picture: the shell had nothing to play it with since its rewrite. It now plays on the wallpaper, cropped to fill each screen, 30 pictures a second, over and over (decoded by ffmpeg, on the graphics card where it can). With "Pause under fullscreen apps" on, nothing is decoded while the wallpaper isn't on screen. No sound yet: the Sound switch does nothing for now.
 

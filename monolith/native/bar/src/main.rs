@@ -4223,6 +4223,30 @@ impl App {
     /// that isn't seen (under a full screen app); at once with "Pause under fullscreen apps" off
     fn live_frame(&mut self, name: &str, turn: u32, px: Vec<u8>) {
         let qh = self.qh.clone();
+        let wait = settings::current()["wallpaper"]["livePause"].as_bool() != Some(false);
+        // (under a full screen app, "Pause under fullscreen apps" on: this picture is held, so the
+        // player stops; looked at again twice a second, and on it goes once the app is gone)
+        let covered = wait && self.quick_fullscreen(name);
+        if std::env::var_os("MONOLITH_LIVE_DEBUG").is_some() { eprintln!("live {name}: covered {covered} size {:?} {}", self.bars.iter().find(|b| b.name == name).map(|b| b.wall.size), self.niri.debug_tiles()); }
+        if covered {
+            let Some(b) = self.bars.iter_mut().find(|b| b.name == name) else { return };
+            let Some(lv) = b.wall.live.as_mut().filter(|l| l.turn == turn) else { return };
+            lv.held = Some(px);
+            if !lv.paused {
+                lv.paused = true;
+                let who = name.to_string();
+                let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(500)), move |_, _, app: &mut App| {
+                    let still = app.quick_fullscreen(&who) && settings::current()["wallpaper"]["livePause"].as_bool() != Some(false);
+                    let Some(b) = app.bars.iter_mut().find(|b| b.name == who) else { return TimeoutAction::Drop };
+                    let Some(lv) = b.wall.live.as_mut().filter(|l| l.turn == turn && l.paused) else { return TimeoutAction::Drop };
+                    if still { return TimeoutAction::ToDuration(Duration::from_millis(500)); }
+                    lv.paused = false;
+                    if let Some(px) = lv.held.take() { let _ = lv.back.send(px); }
+                    TimeoutAction::Drop
+                });
+            }
+            return;
+        }
         let Some(b) = self.bars.iter_mut().find(|b| b.name == name) else { return };
         let (w, h) = (b.wall.size.0 * b.scale.max(1) as u32, b.wall.size.1 * b.scale.max(1) as u32);
         let Some(lv) = b.wall.live.as_mut().filter(|l| l.turn == turn) else { return };
@@ -4235,7 +4259,6 @@ impl App {
         let s = b.wall.layer.wl_surface().clone();
         s.set_buffer_scale(b.scale);
         s.damage_buffer(0, 0, w as i32, h as i32);
-        let wait = settings::current()["wallpaper"]["livePause"].as_bool() != Some(false);
         if wait { s.frame(&qh, LiveFrame(s.clone(), turn)); }
         if buffer.attach_to(&s).is_ok() { b.wall.layer.commit(); }
         if wait { if let Some(old) = lv.held.replace(px) { let _ = lv.back.send(old); } } else { let _ = lv.back.send(px); }
@@ -4244,7 +4267,7 @@ impl App {
     /// the screen showed a video wallpaper's picture: the next one
     fn live_shown(&mut self, s: &wl_surface::WlSurface, turn: u32) {
         let Some(b) = self.bars.iter_mut().find(|b| b.wall.layer.wl_surface() == s) else { return };
-        let Some(lv) = b.wall.live.as_mut().filter(|l| l.turn == turn) else { return };
+        let Some(lv) = b.wall.live.as_mut().filter(|l| l.turn == turn && !l.paused) else { return };
         if let Some(px) = lv.held.take() { let _ = lv.back.send(px); }
     }
 
