@@ -151,8 +151,11 @@ pub fn found() -> Found {
 fn scan(libs: &[PathBuf], steam: bool) -> Found {
     let mut f = Found { steam, ..Default::default() };
     let mut seen = HashSet::new();
+    // (installed: Steam's record of it and its folder, in the same library. A folder left behind
+    // after it's uninstalled doesn't count; without it, nothing of the Workshop is listed or shown)
+    f.installed = libs.iter().any(|lib| lib.join("steamapps/common/wallpaper_engine").is_dir() && lib.join(format!("steamapps/appmanifest_{APP}.acf")).is_file());
+    if !f.installed { return f; }
     for lib in libs {
-        if lib.join("steamapps/common/wallpaper_engine").is_dir() || lib.join(format!("steamapps/appmanifest_{APP}.acf")).is_file() { f.installed = true; }
         for d in wallpaper_dirs(lib) {
             let Ok(rd) = std::fs::read_dir(&d) else { continue };
             let mut dirs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
@@ -233,7 +236,8 @@ impl Search {
         crate::settings::write("wallpaper.workshop", serde_json::json!({ "query": self.query, "sort": self.sort, "days": self.days, "age": self.age, "res": self.res, "genres": self.genres, "misc": self.misc }));
     }
     /// how many filters are on (shown on the Filters button)
-    pub fn filters_on(&self) -> usize { (self.age != "Everyone") as usize + (!self.res.is_empty()) as usize + self.genres.len() + self.misc.len() }
+    /// (the resolution isn't one of them: it's in the gear's menu)
+    pub fn filters_on(&self) -> usize { (self.age != "Everyone") as usize + self.genres.len() + self.misc.len() }
     /// the resolution tag asked for ("screen": the biggest screen's when Steam has one like it)
     fn res_tag(&self) -> Option<String> {
         match self.res.as_str() {
@@ -546,14 +550,10 @@ mod tests {
     fn engine_settings() {
         assert!(is_engine(Path::new("/mnt/g/SteamLibrary/steamapps/workshop/content/431960/123/v.mp4")));
         assert!(!is_engine(Path::new("/home/x/Pictures/Wallpapers/Live/v.mp4")));
-        let v = serde_json::json!({"wallpaper": {"liveFps": 60, "liveQuality": "full", "engine": {"fps": 24, "quality": "low", "fit": "stretch", "sound": true, "volume": 30}}});
-        let own = crate::wall::LiveCfg::of(&v, true, false);
-        let we = crate::wall::LiveCfg::of(&v, true, true);
-        assert_eq!((own.fps, own.quality, own.sound), (60.0, 1.0, false));
-        assert_eq!((we.fps, we.quality, we.fit.as_str(), we.sound, we.volume), (24.0, 0.34, "stretch", true, 0.3));
-        // (nothing set for Wallpaper Engine: the defaults, not the Live tab's)
-        let d = crate::wall::LiveCfg::of(&serde_json::json!({"wallpaper": {"liveFps": 60}}), false, true);
-        assert_eq!((d.fps, d.quality, d.speed), (30.0, 1.0, 1.0));
+        // (its wallpapers play with the general live settings)
+        let v = serde_json::json!({"wallpaper": {"liveFps": 60, "liveQuality": "low"}});
+        let we = crate::wall::LiveCfg::for_path(&v, false, Path::new("/mnt/g/SteamLibrary/steamapps/workshop/content/431960/123/v.mp4"));
+        assert_eq!((we.fps, we.quality), (60.0, 0.34));
     }
 
     #[test]
@@ -581,6 +581,10 @@ mod tests {
             std::fs::write(p.join("v.mp4"), vec![0u8; 2048]).unwrap();
         }
         std::fs::create_dir_all(ws.join("4")).unwrap(); // (still downloading: no project.json yet)
+        // (only its folder, left behind after an uninstall: not installed, nothing listed)
+        let left = scan(&libs, steam);
+        assert!(!left.installed && left.items.is_empty());
+        std::fs::write(other.join("steamapps/appmanifest_431960.acf"), "\"AppState\" {}").unwrap();
         let f = scan(&libs, steam);
         assert!(f.installed); assert_eq!(f.other, 1);
         assert_eq!(f.items.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), vec!["A clip", "b clip"]);

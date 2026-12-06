@@ -88,12 +88,14 @@ pub fn plate_r(o: &serde_json::Value, base: f32, lw: f32, lh: f32) -> f32 {
 }
 /// a widget's card as its Background says (the shell's faces/Glass.qml): "blur" the theme's
 /// surface as a light tint over what the compositor frosts behind it (85 % where nothing does),
-/// "normal" a card as see-through as its Background opacity, "clear" no card
+/// (solid with Transparency off), "normal" a card as see-through as its Background opacity, "clear" no card
 pub fn plate(p: &Painter, pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, s: f32, n: &Now, base: f32) {
     let mode = opt_str(n.o, "background", "blur");
     if mode == "clear" { return; }
     let r = plate_r(n.o, base, w / s, h / s) * s;
     let (a, edge_a) = if mode == "normal" { let k = (opt_num(n.o, "bgOpacity", 1.0) as f32).clamp(0.0, 1.0); (k, (k * 4.0).min(1.0)) } else { (if n.frost { 0.38 } else { 0.85 }, 1.0) };
+    // (Blur with Transparency off: a solid card, as every other card then)
+    let a = if mode == "normal" || crate::draw::see_through() { a } else { 1.0 };
     if a <= 0.001 && edge_a <= 0.001 { return; }
     // (exactly that corner: Roundness is in it already)
     crate::draw::exact(|| card_raw(pm, x, y, w, h, r, rgb(p, "surface_container", (5, 5, 5), a), Some((alpha(outline(p), edge_a), s)), mode == "normal"));
@@ -262,20 +264,29 @@ fn digit_path(d: char, ox: f32, oy: f32, w: f32, h: f32, pen: f32) -> Option<tin
     pb.finish()
 }
 
-pub fn stretched(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, n: &Now, main: Color) {
+pub fn stretched(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, n: &Now, main: Color, accent: Color) {
     let tall = (h * 0.94).max(1.0);
     let dw = (tall * 0.32).min(w * 0.94 / 4.88).max(1.0);
-    let pen = dw * 0.24;
+    // (Line thickness: % of a digit's width, 24 as it always was)
+    let pen = dw * (opt_num(n.o, "penWidth", 24.0).clamp(8.0, 40.0) as f32 / 100.0);
     let gap = dw * 0.12;
     let shown = format!("{:02}:{:02}", n.hms.0, n.hms.1);
     let total = 4.0 * dw + 0.4 * dw + 4.0 * gap;
     let (mut x, y) = ((w - total) / 2.0, (h - tall) / 2.0);
-    let ink = alpha(Color::from_rgba(main.red(), main.green(), main.blue(), 1.0).unwrap_or(main), 0.85 * main.alpha());
-    let _ = p;
+    // (as solid as its colour: Opacity is the widget's own setting. It was 85 % at most, see-through
+    // at full Opacity)
+    let solid = |c: Color| c;
+    // (Colouring: one colour, each digit its own, or a gradient over it all (drawn white, tinted
+    // after); the colon in the accent colour when one is picked)
+    let mode = opt_str(n.o, "colorMode", "solid");
+    let grad = mode == "gradient";
+    let ink = if grad { solid(Color::WHITE) } else { solid(main) };
+    let dots = if grad { ink } else if n.o["accentColor"].as_str().is_some_and(|v| !v.is_empty()) { solid(accent) } else { ink };
+    let mut digit = 0;
     for (i, ch) in shown.chars().enumerate() {
         if i == 2 {
             let sw = dw * 0.4;
-            for f in [0.35, 0.65] { circle(pm, x + sw / 2.0, y + tall * f, pen * 0.55, ink); }
+            for f in [0.35, 0.65] { circle(pm, x + sw / 2.0, y + tall * f, pen * 0.55, dots); }
             x += sw + gap;
             continue;
         }
@@ -283,10 +294,13 @@ pub fn stretched(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, n: &Now, m
         let (d, flip) = if ch == '9' { ('6', true) } else { (ch, false) };
         if let Some(path) = digit_path(d, x, y, dw, tall, pen) {
             let path = if flip { path.clone().transform(Transform::from_rotate_at(180.0, x + dw / 2.0, y + tall / 2.0)).unwrap_or(path) } else { path };
-            stroke(pm, &path, ink, pen);
+            digit += 1;
+            let col = if mode == "digits" { solid(opt_col(p, n.o, &format!("digit{digit}"), main)) } else { ink };
+            stroke(pm, &path, col, pen);
         }
         x += dw + gap;
     }
+    if grad { crate::wfaces::tint(p, pm, n); }
 }
 
 // ── Lumen ──

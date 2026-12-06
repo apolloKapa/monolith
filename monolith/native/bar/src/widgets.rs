@@ -180,7 +180,10 @@ fn paint_face(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: 
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
     let (wf, hf) = (w as f32, h as f32);
     let user = std::env::var("USER").unwrap_or_else(|_| crate::lock::user());
-    let now = crate::faces::Now { hms: crate::stats::clock_parts().0, user: &user, notes: c.notes, media: c.media, art: c.art, hover: c.hover, avatar: c.avatar, volume: c.volume, levels: c.levels , hold: c.hold, o: &spec.opts, frost: c.frost, sys: c.sys, weather: c.weather, feed: c.feed, editing: c.editing, fp: c.fp };
+    // (a clock set to 12-hour: its hours 1 to 12; the Dot and Cyberpunk looks do their own)
+    let mut hms = crate::stats::clock_parts().0;
+    if spec.kind == "clock" && !matches!(spec.face.as_str(), "dot" | "cyber") && spec.opts["hour12"].as_bool() == Some(true) { hms.0 = match hms.0 % 12 { 0 => 12, x => x }; }
+    let now = crate::faces::Now { hms, user: &user, notes: c.notes, media: c.media, art: c.art, hover: c.hover, avatar: c.avatar, volume: c.volume, levels: c.levels , hold: c.hold, o: &spec.opts, frost: c.frost, sys: c.sys, weather: c.weather, feed: c.feed, editing: c.editing, fp: c.fp };
     let o = &spec.opts;
     use crate::wfaces as wf_;
     match (spec.kind.as_str(), spec.face.as_str()) {
@@ -236,7 +239,7 @@ fn paint_face(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: 
         ("text", _) => wf_::text_plain(p, &mut pm, wf, hf, s, &now),
         ("image", f) => wf_::picture(p, &mut pm, wf, hf, s, &now, match f { "round" => 2, "rect" => 1, _ => 0 }),
         ("notifications", _) => wf_::notifications_list(p, &mut pm, wf, hf, s, &now),
-        ("clock", _) => { let main = crate::faces::opt_col(p, o, "mainColor", p.colors.text); crate::faces::stretched(p, &mut pm, wf, hf, &now, main) }
+        ("clock", _) => { let (main, accent, _) = crate::faces::inks(p, &now); crate::faces::stretched(p, &mut pm, wf, hf, &now, main, accent) }
         ("greeting", _) => crate::faces::greeting(p, &mut pm, wf, hf, &now),
         ("user", _) => return crate::faces::user(p, &mut pm, wf, hf, s, &now),
         ("media", "round") => return crate::faces::record(p, &mut pm, wf, hf, s, &now),

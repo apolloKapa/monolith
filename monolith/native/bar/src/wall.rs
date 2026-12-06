@@ -67,12 +67,29 @@ pub struct Live { pub src: PathBuf, pub size: (u32, u32), pub turn: u32, pub bac
     /// played on the graphics card by `monolith-bar livewall` (livegpu.rs), in a surface of its
     /// own: told "pause" and "play" here; no pictures come through the shell
     pub gpu: Option<std::process::ChildStdin>,
+    /// the GPU player is all in (its transition over): what it took over from can go
+    pub shown: bool,
+    /// replaced by a still: it plays its transition out once that still is under it
+    pub leave_out: bool,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>, child: std::sync::Arc<std::sync::Mutex<Option<std::process::Child>>> }
 
 /// the graphics card player failed once (no libmpv, no EGL, …): the older way from then on
 pub static GPU_BAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 impl Live {
+    /// a line to the GPU player
+    pub fn tell(&mut self, line: &str) {
+        if let Some(i) = self.gpu.as_mut() { use std::io::Write; let _ = i.write_all(format!("{line}\n").as_bytes()); let _ = i.flush(); }
+    }
+    /// how it plays changed: the GPU player told, nothing started again (a restart showed the
+    /// wallpaper under it for a moment, each step of a slider)
+    pub fn set_cfg(&mut self, cfg: LiveCfg) {
+        let c = serde_json::json!({"fps": cfg.fps, "quality": cfg.quality, "speed": cfg.speed, "fit": cfg.fit, "sound": cfg.sound, "volume": cfg.volume});
+        self.tell(&format!("cfg {c}"));
+        self.cfg = cfg;
+    }
+    /// its end is expected from now on (not a failure that sends the next ones the older way)
+    pub fn let_go(&self) { self.stop.store(true, std::sync::atomic::Ordering::SeqCst); }
     /// a GPU player told to hold still (or go on); nothing if it already does
     pub fn hold(&mut self, still: bool) {
         if self.paused == still { return; }
@@ -84,7 +101,9 @@ impl Live {
 /// a video wallpaper played on the graphics card (livegpu.rs) on the screen `name`, its still under
 /// it in the shell's own wallpaper; None if it can't be started at all. If it fails after, an empty
 /// picture comes through `tx` and the shell plays it the older way (play)
-pub fn play_gpu(src: PathBuf, w: u32, h: u32, scale: i32, turn: u32, name: String, tx: calloop::channel::Sender<LiveFrame>, cfg: LiveCfg) -> Option<Live> {
+/// (`come_in`: the wallpaper transition it comes in with, over what's under it)
+#[allow(clippy::too_many_arguments)]
+pub fn play_gpu(src: PathBuf, w: u32, h: u32, scale: i32, turn: u32, name: String, tx: calloop::channel::Sender<LiveFrame>, cfg: LiveCfg, come_in: Option<(&str, f32)>) -> Option<Live> {
     use std::io::BufRead;
     use std::process::{Command, Stdio};
     use std::sync::atomic::Ordering;
@@ -92,7 +111,10 @@ pub fn play_gpu(src: PathBuf, w: u32, h: u32, scale: i32, turn: u32, name: Strin
     let exe = std::env::current_exe().ok()?;
     let sound = cfg.sound && cfg.volume > 0.0 && has_audio(&src);
     let c = serde_json::json!({"fps": cfg.fps, "quality": cfg.quality, "speed": cfg.speed, "fit": cfg.fit, "sound": sound, "volume": cfg.volume, "scale": scale});
-    let mut child = Command::new(exe).arg("livewall").arg(&name).arg(&src).env("MONOLITH_LIVE_CFG", c.to_string())
+    let mut cmd = Command::new(exe);
+    cmd.arg("livewall").arg(&name).arg(&src).env("MONOLITH_LIVE_CFG", c.to_string());
+    if let Some((kind, ms)) = come_in { cmd.env("MONOLITH_LIVE_IN", format!("{kind} {ms:.0}")); }
+    let mut child = cmd
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let input = child.stdin.take();
     let out = child.stdout.take();
@@ -108,6 +130,8 @@ pub fn play_gpu(src: PathBuf, w: u32, h: u32, scale: i32, turn: u32, name: Strin
             for l in std::io::BufReader::new(out).lines() {
                 let Ok(l) = l else { break };
                 if let Some(e) = l.strip_prefix("fail ") { why = e.to_string(); }
+                // (all in: told to the shell as a one-byte picture)
+                if l == "shown" { let _ = tx.send((who.clone(), turn, vec![1])); }
             }
         }
         // (it ended without being told to: the older way from now on)
@@ -117,7 +141,7 @@ pub fn play_gpu(src: PathBuf, w: u32, h: u32, scale: i32, turn: u32, name: Strin
         eprintln!("live wallpaper on the graphics card stopped ({why}): played the older way");
         let _ = tx.send((who, turn, Vec::new()));
     }).ok()?;
-    Some(Live { src, size: (w, h), turn, back, cfg, pic: (w, h), held: None, paused: false, gpu: input, stop, child })
+    Some(Live { src, size: (w, h), turn, back, cfg, pic: (w, h), held: None, paused: false, gpu: input, shown: false, leave_out: false, stop, child })
 }
 
 impl Drop for Live {
@@ -155,13 +179,8 @@ pub struct LiveCfg { pub fps: f64, pub quality: f64, pub speed: f64, pub fit: St
 impl LiveCfg {
     /// from the settings; `sound_here`: this screen is the one that may play the sound
     pub fn from(v: &serde_json::Value, sound_here: bool) -> LiveCfg { LiveCfg::of(v, sound_here, false) }
-    /// `engine`: a Wallpaper Engine wallpaper, with its own settings (wallpaper.engine.*)
-    pub fn of(v: &serde_json::Value, sound_here: bool, engine: bool) -> LiveCfg {
-        if engine {
-            let e = &v["wallpaper"]["engine"];
-            let w = serde_json::json!({"wallpaper": {"liveFps": e["fps"], "liveQuality": e["quality"], "liveSpeed": e["speed"], "liveFit": e["fit"], "liveSound": e["sound"], "liveVolume": e["volume"]}});
-            return LiveCfg::of(&w, sound_here, false);
-        }
+    /// (`_engine`: once Wallpaper Engine's own settings; its wallpapers play with these now)
+    pub fn of(v: &serde_json::Value, sound_here: bool, _engine: bool) -> LiveCfg {
         let w = &v["wallpaper"];
         LiveCfg {
             fps: w["liveFps"].as_f64().filter(|x| x.is_finite()).unwrap_or(30.0).clamp(0.0, 240.0).round(),
@@ -330,7 +349,7 @@ pub fn play(src: PathBuf, w: u32, h: u32, turn: u32, name: String, tx: calloop::
             if shown > 0 || stop2.load(Ordering::SeqCst) { return; }
         }
     }).ok()?;
-    Some(Live { src, size, turn, back, cfg, pic: (w, h), held: None, paused: false, gpu: None, stop, child })
+    Some(Live { src, size, turn, back, cfg, pic: (w, h), held: None, paused: false, gpu: None, shown: true, leave_out: false, stop, child })
 }
 
 pub fn decode(path: &PathBuf) -> Option<Pixmap> {
@@ -569,12 +588,7 @@ pub fn each_of(v: &serde_json::Value, p: &std::path::Path) -> serde_json::Value 
 /// how a wallpaper plays, as the general settings say it (liveFps, liveQuality, …), its own over them
 pub fn live_values(v: &serde_json::Value, p: &std::path::Path) -> serde_json::Value {
     let w = &v["wallpaper"];
-    let mut out = if crate::wengine::is_engine(p) {
-        let e = &w["engine"];
-        serde_json::json!({"liveFps": e["fps"], "liveQuality": e["quality"], "liveSpeed": e["speed"], "liveFit": e["fit"], "liveSound": e["sound"], "liveVolume": e["volume"]})
-    } else {
-        serde_json::json!({"liveFps": w["liveFps"], "liveQuality": w["liveQuality"], "liveSpeed": w["liveSpeed"], "liveFit": w["liveFit"], "liveSound": w["liveSound"], "liveVolume": w["liveVolume"]})
-    };
+    let mut out = serde_json::json!({"liveFps": w["liveFps"], "liveQuality": w["liveQuality"], "liveSpeed": w["liveSpeed"], "liveFit": w["liveFit"], "liveSound": w["liveSound"], "liveVolume": w["liveVolume"]});
     let own = each_of(v, p);
     for (k, to) in [("fps", "liveFps"), ("quality", "liveQuality"), ("speed", "liveSpeed"), ("fit", "liveFit"), ("sound", "liveSound"), ("volume", "liveVolume")] {
         if !own[k].is_null() { out[to] = own[k].clone(); }

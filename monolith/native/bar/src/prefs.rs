@@ -104,14 +104,9 @@ fn cats_now() -> &'static [Cat] {
     }).collect())
 }
 
-fn we_missing(_: &Value) -> bool { !crate::wengine::found().installed }
-fn we_installed(_: &Value) -> bool { crate::wengine::found().installed }
 
 /// rows ported by hand: buttons for what the shell does, and settings the generator couldn't read
 pub static CUSTOM: &[Row] = &[
-    Row { page: "WallEngine", key: "", def: Lit::Null, icon: "travel_explore", title: "Steam Workshop", desc: "Browse Wallpaper Engine's video wallpapers in the wallpaper picker", ctl: Ctl::Button { label: "Browse", act: "wengine.browse" }, show: Show::Always },
-    Row { page: "WallEngine", key: "", def: Lit::Null, icon: "shopping_cart", title: "Get Wallpaper Engine", desc: "A paid app on Steam. Steam only downloads Workshop wallpapers for an installed copy; it never has to run here", ctl: Ctl::Button { label: "Open in Steam", act: "wengine.store" }, show: Show::When(we_missing) },
-    Row { page: "WallEngine", key: "", def: Lit::Null, icon: "folder_open", title: "Downloaded wallpapers", desc: "", ctl: Ctl::Button { label: "Open folder", act: "wengine.folder" }, show: Show::When(we_installed) },
     Row { page: "Wallpaper", key: "", def: Lit::Null, icon: "wallpaper", title: "Pick a wallpaper", desc: "Every picture and video in your wallpapers folder", ctl: Ctl::Button { label: "Open", act: "wallpaper.pick" }, show: Show::Always },
     Row { page: "WallPlaylist", key: "", def: Lit::Null, icon: "skip_next", title: "Next wallpaper", desc: "Move on now (the timer starts again)", ctl: Ctl::Button { label: "Next", act: "wallpaper.next" }, show: Show::When(playlist_every) },
     Row { page: "Idle", key: "lock.now", def: Lit::Null, icon: "lock", title: "Lock now", desc: "", ctl: Ctl::Button { label: "Lock", act: "lock" }, show: Show::Always },
@@ -1557,6 +1552,11 @@ pub struct Prefs {
     pub slide: Option<usize>,
     /// where each number's track is (row: its left edge and width), for dragging it
     slide_geo: std::collections::HashMap<usize, (f32, f32)>,
+    /// a switch held: its row, where the press was, whether it was on, how far over its knob is
+    /// now (0 off … 1 on), and whether it's been dragged (else it's a click, let go)
+    pub tdrag: Option<(usize, f32, bool, f32, bool)>,
+    /// where each switch is (row: its left edge), for grabbing it
+    tog_geo: std::collections::HashMap<usize, f32>,
     /// counts the pages shown (a page's rows arrive anew each time), and which way the last one
     /// came from in the list (1: from above), and whether rows are still rising
     pgen: usize,
@@ -1627,7 +1627,7 @@ impl Prefs {
         let cats = cats_now();
         let tab = place(at).map(|(_, t)| t.0).or_else(|| cats.iter().find(|c| c.id == at).map(|c| c.tabs[0].0)).unwrap_or(cats[0].tabs[0].0);
         let open_cat = cats.iter().position(|c| c.tabs.iter().any(|t| t.0 == tab));
-        let mut p = Prefs { pending_scroll: false, side: SideAnim::default(), tab, open_cat, scroll: 0.0, side_scroll: 0.0, glide: Default::default(), side_glide: Default::default(), max_scroll: 0.0, max_side: 0.0, v: load(), hover: None, editing: None, recording: None, bind_msg: None, arr: Arr::default(), popup: None, popup_top: 0, pop_q: String::new(), query: String::new(), searching: false, search_click: None, niri: Default::default(), rows: Vec::new(), results: Vec::new(), motion: Default::default(), pressed: None, slide: None, slide_geo: Default::default(), pgen: 0, page_dir: 1.0, rising: true, popup_drawn: None, res_gen: 0, zdrag: None, cpick: None, adrag: None, cdrag: None, cp_rects: Default::default(), cp_bounds: (0.0, 0.0, 0.0, 0.0), zgeo: Vec::new(), chrome: None };
+        let mut p = Prefs { pending_scroll: false, side: SideAnim::default(), tab, open_cat, scroll: 0.0, side_scroll: 0.0, glide: Default::default(), side_glide: Default::default(), max_scroll: 0.0, max_side: 0.0, v: load(), hover: None, editing: None, recording: None, bind_msg: None, arr: Arr::default(), popup: None, popup_top: 0, pop_q: String::new(), query: String::new(), searching: false, search_click: None, niri: Default::default(), rows: Vec::new(), results: Vec::new(), motion: Default::default(), pressed: None, slide: None, slide_geo: Default::default(), tdrag: None, tog_geo: Default::default(), pgen: 0, page_dir: 1.0, rising: true, popup_drawn: None, res_gen: 0, zdrag: None, cpick: None, adrag: None, cdrag: None, cp_rects: Default::default(), cp_bounds: (0.0, 0.0, 0.0, 0.0), zgeo: Vec::new(), chrome: None };
         p.refresh();
         p
     }
@@ -1764,6 +1764,31 @@ impl Prefs {
             out.push_str(&format!("{}\t{}\t{tx:.1}\t{:.1}\t{tw:.1}\t{from}\t{end}\t{step}\t{scale}\t{cur:?};;", r.page, r.key, h.1 + h.3 / 2.0));
         }
         out
+    }
+
+    /// a press on a switch itself (not its row): held, its knob follows the pointer. True: taken
+    pub fn tog_grab(&mut self, i: usize, x: f32) -> bool {
+        let (Some(r), Some(cx)) = (self.rows.get(i).copied(), self.tog_geo.get(&i).copied()) else { return false };
+        if !matches!(r.ctl, Ctl::Toggle) || x < cx - 6.0 || x > cx + 58.0 { return false; }
+        let on = value(&self.v, &self.niri, r).as_bool().unwrap_or(false);
+        self.tdrag = Some((i, x, on, on as u8 as f32, false));
+        true
+    }
+    /// the held switch's knob, where the pointer has taken it (its travel: 24 px)
+    pub fn tog_move(&mut self, x: f32) -> bool {
+        let Some((i, x0, on, _, moved)) = self.tdrag else { return false };
+        let dx = x - x0;
+        let f = ((on as u8 as f32) + dx / 24.0).clamp(0.0, 1.0);
+        self.tdrag = Some((i, x0, on, f, moved || dx.abs() > 3.0));
+        true
+    }
+    /// the switch let go: dragged, it's on if its knob is past the middle; not dragged, a click
+    pub fn tog_release(&mut self) -> Do {
+        let Some((i, _, on, f, moved)) = self.tdrag.take() else { return Do::Nothing };
+        if !moved { return self.press(Hit::Row(i)); }
+        let now = f > 0.5;
+        if now == on { return Do::Nothing; }
+        match self.rows.get(i).copied() { Some(r) => Do::Write(r.key, now.into()), None => Do::Nothing }
     }
 
     pub fn slide_to(&mut self, i: usize, x: f32) -> Do {
@@ -2752,8 +2777,13 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                 // ui/Toggle.qml: 52 × 32, its knob growing and sliding over as it goes on
                 Ctl::Toggle => {
                     let on = val.as_bool().unwrap_or(false);
-                    let kx = st.motion.to(id("togx", rid), on as u8 as f32, 260.0, STANDARD);
-                    let kc = st.motion.to(id("togc", rid), on as u8 as f32, 200.0, OUT_CUBIC);
+                    // (held and dragged: the knob where the pointer has it, its colour going along)
+                    let held = st.tdrag.filter(|d| d.0 == i && d.4).map(|d| d.3);
+                    if let Some(f) = held { st.motion.set(id("togx", rid), f); st.motion.set(id("togc", rid), f); }
+                    let goal = held.unwrap_or(on as u8 as f32);
+                    let kx = st.motion.to(id("togx", rid), goal, 260.0, STANDARD);
+                    let kc = st.motion.to(id("togc", rid), goal, 200.0, OUT_CUBIC);
+                    st.tog_geo.insert(i, cx);
                     boxed(&mut pm, cx, mid - 16.0, 52.0, 32.0, 16.0, lerp(highest, accent, kc), 2.0 * (1.0 - kc), alpha(faint, 1.0 - kc), s);
                     let d = 16.0 + 8.0 * kc;
                     let x = cx + 8.0 + (52.0 - 24.0 - 4.0 - 8.0) * kx;

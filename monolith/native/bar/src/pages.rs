@@ -63,13 +63,6 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
         ("Appearance", "Icons") => { let now = themes_now().icon_theme; format!("The icon pack apps and the shell use{}. The shell restarts for a moment to load a new one. + adds one from a folder", if now.is_empty() { String::new() } else { format!(" (now {now})") }) }
         ("Appearance", "Cursor") => { let now = themes_now().cursor_theme; format!("Theme and size, for {} and apps{}. + adds one from a folder", if crate::hypr::here() { "Hyprland" } else if crate::mango::here() { "mango" } else { "niri" }, if now.is_empty() { String::new() } else { format!(" (now {now})") }) }
         ("Animations", "Speed") => { let x = num(v, "theme.animSpeed", 1.0); if (x - 1.0).abs() < 1e-9 { "1 × is normal. Higher is faster, lower is slower".into() } else { format!("Animations take {} × as long as normal ({})", times(x), if x > 1.0 { "faster" } else { "slower" }) } }
-        ("WallEngine", "Steam Workshop") => {
-            let f = crate::wengine::found();
-            if !f.steam { "Browse its video wallpapers in the picker. To download them: Steam, with Wallpaper Engine in it".into() }
-            else if !f.installed { "Browse its video wallpapers in the picker. Wallpaper Engine isn't installed in Steam, so nothing downloads yet".into() }
-            else { format!("Wallpaper Engine is installed · {} video {} here{}", f.items.len(), if f.items.len() == 1 { "wallpaper" } else { "wallpapers" }, if f.other > 0 { format!(" ({} scenes or web wallpapers only it can play)", f.other) } else { String::new() }) }
-        }
-        ("WallEngine", "Downloaded wallpapers") => "Where Steam keeps what you subscribe to (unsubscribe in Steam to remove one)".into(),
         ("Wallpaper", "Pick a wallpaper") => format!("{} pictures and videos, for every screen", crate::wallpick::list().len()),
         ("Styles", "Edit colours") => {
             let Some((key, _, _)) = edit_theme(v) else { return None };

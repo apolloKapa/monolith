@@ -411,7 +411,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                     Painter::pill(pm, mx * s, my * s, mw * s, mh * s, 18.0 * s, t.low);
                     crate::pages::wall_thumb(pm, &st.v, mx, my, mw, mh, 14.0, s);
                     let (wx, wy) = (if *id == "frame" { 9.0 } else { 8.0 }, if *id == "island" { 18.0 } else { 22.0 });
-                    edged(pm, mx + wx, my + wy, mw - 2.0 * wx, mh - wy - if *id == "frame" { 9.0 } else { 7.0 }, 4.0, alpha(t.low, 0.85), 1.0, alpha(t.text, 0.1), s);
+                    edged(pm, mx + wx, my + wy, mw - 2.0 * wx, mh - wy - if *id == "frame" { 9.0 } else { 7.0 }, 4.0, t.low, 1.0, alpha(t.text, 0.1), s);
                     for (k, c) in [(255u8, 97u8, 89u8), (255, 189, 46), (40, 201, 65)].iter().enumerate() { Painter::pill(pm, (mx + wx + 5.0 + k as f32 * 6.0) * s, (my + wy + 4.0) * s, 4.0 * s, 4.0 * s, 2.0 * s, crate::draw::c(c.0, c.1, c.2, 204)); }
                     for k in 0..3 { Painter::pill(pm, (mx + wx + 6.0) * s, (my + wy + 13.0 + k as f32 * 6.5) * s, (if k % 2 == 1 { 0.45 } else { 0.65 }) * (mw - 40.0).min(120.0) * s, 2.5 * s, 1.25 * s, alpha(t.text, 0.15)); }
                     // (the marks on the bar: a dot and a line, a line in the middle, three dots)
@@ -433,7 +433,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                         "island" => { let bw = (mw - 24.0).min(96.0); Painter::pill(pm, (mx + (mw - bw) / 2.0) * s, my * s, bw * s, 14.0 * s, 7.0 * s, t.frame); Painter::pill(pm, (mx + (mw - bw) / 2.0) * s, my * s, bw * s, 7.0 * s, 0.0, t.frame); bits(pm, mx + (mw - bw) / 2.0, my + 2.0, bw, 11.0, "all"); }
                         "fill" | "frame" => {
                             if *id == "frame" { Painter::pill(pm, mx * s, my * s, mw * s, mh * s, 18.0 * s, t.frame); Painter::pill(pm, (mx + 4.0) * s, (my + 14.0) * s, (mw - 8.0) * s, (mh - 18.0) * s, 6.0 * s, t.low);
-                                edged(pm, mx + wx, my + wy, mw - 2.0 * wx, mh - wy - 9.0, 4.0, alpha(t.low, 0.85), 1.0, alpha(t.text, 0.1), s); }
+                                edged(pm, mx + wx, my + wy, mw - 2.0 * wx, mh - wy - 9.0, 4.0, t.low, 1.0, alpha(t.text, 0.1), s); }
                             else { Painter::pill(pm, mx * s, my * s, mw * s, 28.0 * s, 18.0 * s, t.frame); Painter::pill(pm, mx * s, (my + 14.0) * s, mw * s, 14.0 * s, 0.0, t.low); }
                             bits(pm, mx, my + 2.0, mw, 11.0, "all");
                         }

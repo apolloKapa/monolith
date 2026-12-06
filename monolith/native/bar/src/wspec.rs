@@ -241,7 +241,11 @@ pub fn options_for(t: &str, face: &str, opts: &Value) -> Vec<Opt> {
     if t == "media" && id == "full" { v.extend([tg("showBars", "Visualiser behind it", true), tg("continuous", "Smooth visualiser", false)]); }
     if t == "clock" && matches!(id, "analog" | "materialAnalog" | "lumen") { v.push(tg("showSeconds", "Seconds hand", true)); }
     if t == "clock" && matches!(id, "digital" | "minimal" | "lockscreen" | "stacked" | "material" | "lumen" | "cyber") { v.push(o("font", "Font", Ctl::Font)); }
-    if t == "clock" && matches!(id, "digital" | "minimal" | "lockscreen" | "stacked" | "material" | "cyber") {
+    // (12-hour for every clock with digits; the Dot and Cyberpunk ones have their own above/below)
+    if t == "clock" && matches!(id, "digital" | "minimal" | "lockscreen" | "stacked" | "material" | "stretched") { v.push(tg("hour12", "12-hour", false)); }
+    // (the stretched clock: how thick its lines are)
+    if t == "clock" && id == "stretched" { v.push(sl("penWidth", "Line thickness", 24.0, 8.0, 40.0, 1.0)); }
+    if t == "clock" && matches!(id, "digital" | "minimal" | "lockscreen" | "stacked" | "material" | "cyber" | "stretched") {
         let mode = opts["colorMode"].as_str().unwrap_or("solid");
         v.push(dd("colorMode", "Colouring", "solid", &[("solid", "One colour"), ("gradient", "A gradient"), ("digits", "A colour for each digit")]));
         if mode == "gradient" {

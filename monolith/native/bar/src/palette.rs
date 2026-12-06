@@ -80,8 +80,12 @@ pub fn load() -> Colors {
     let primary = role("primary", (198, 191, 255));
     let on_primary = role("on_primary", (29, 26, 46));
     let rgba = |(r, g, b): (u8, u8, u8), a: u8| c(r, g, b, a);
+    // (how see-through panels are: Transparency and Panel opacity, as the style has it. The lists'
+    // and menus' fill was a fixed 80 %: see-through, unblurred, with transparency off)
+    let see = v["shell"]["see"].as_f64().unwrap_or(0.75).clamp(0.0, 1.0) as f32;
+    let _ = light;
     Colors {
-        panel: rgba(surface, if light { 215 } else { 205 }),
+        panel: rgba(surface, (see * 255.0).round() as u8),
         edge: rgba(on, 26),
         soft: rgba(on, 16),
         softer: rgba(on, 30),
@@ -94,7 +98,7 @@ pub fn load() -> Colors {
         // (written by the shell; an older one: mixed as a picked palette does)
         frame: v["shell"]["frame"].as_str().and_then(hex).unwrap_or_else(|| mix(surface, role("surface_container_high", (26, 26, 26)), 0.35)),
         card: v["shell"]["card"].as_str().and_then(hex).unwrap_or_else(|| mix(surface, role("surface_container_high", (26, 26, 26)), 0.55)),
-        see: v["shell"]["see"].as_f64().unwrap_or(0.75) as f32,
+        see,
         hair: match v["shell"]["hairline"].as_str().and_then(hex) {
             Some((r, g, b)) => c(r, g, b, (v["shell"]["hairlineAlpha"].as_f64().unwrap_or(0.55).clamp(0.0, 1.0) * 255.0).round() as u8),
             None => match v["colors"]["outline_variant"]["default"]["color"].as_str().and_then(hex) { Some((r, g, b)) => c(r, g, b, 140), None => c(255, 255, 255, 20) },

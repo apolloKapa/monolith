@@ -7,9 +7,13 @@
 //! anything missing or failing says "fail …" on its output and the shell plays the video its
 //! older way (ffmpeg, wall::play).
 //!
-//! What it's told on its input, one per line: "pause", "play". Its input closing (the shell gone
-//! or done with it) ends it. How it plays comes in MONOLITH_LIVE_CFG (wall::LiveCfg as JSON).
-//! It says "ready" once its first picture is on the screen.
+//! What it's told on its input, one per line: "pause", "play", "cfg <json>" (how it plays, changed
+//! while it plays: nothing started again, so nothing flashes), "out <kind> <ms>" (the wallpaper's
+//! transition played backwards, the picture under it showing through, then it ends). Its input
+//! closing (the shell gone or done with it) ends it. How it plays comes in MONOLITH_LIVE_CFG
+//! (wall::LiveCfg as JSON), and MONOLITH_LIVE_IN ("<kind> <ms>") has it come in over what's under
+//! it with the wallpaper's transition (fade, slide, wipe, grow, shuffle).
+//! It says "ready" once its first picture is on the screen, "shown" once it's all in.
 
 #![allow(non_camel_case_types, clippy::missing_safety_doc, unsafe_op_in_unsafe_fn)]
 
@@ -203,6 +207,134 @@ impl Mpv {
     }
 }
 
+// ── OpenGL ES, for the transitions: mpv draws into a texture, drawn onto the screen through a
+// little shader that fades it or shapes it (a slide, a wipe, a circle, tiles) ──
+
+const VS: &str = "attribute vec2 p; varying vec2 uv; void main() { uv = p * 0.5 + 0.5; gl_Position = vec4(p, 0.0, 1.0); }\0";
+const FS: &str = "precision mediump float; varying vec2 uv; uniform sampler2D t; uniform float k; uniform float kind; uniform float asp;
+float ease(float x) { return x < 0.5 ? 4.0 * x * x * x : 1.0 - pow(-2.0 * x + 2.0, 3.0) / 2.0; }
+void main() {
+    float e = ease(clamp(k, 0.0, 1.0));
+    vec2 q = uv; float a = 1.0;
+    if (kind < 0.5) { a = e; }
+    else if (kind < 1.5) { float off = 1.0 - e; q.x = uv.x - off; a = q.x >= 0.0 ? 1.0 : 0.0; }
+    else if (kind < 2.5) { float f = 0.22; float edge = e * (1.0 + f); a = clamp((edge - uv.x) / f, 0.0, 1.0); }
+    else if (kind < 3.5) { vec2 d = (uv - 0.5) * vec2(asp, 1.0); float big = length(vec2(asp, 1.0) * 0.5); float f = 0.16 * min(asp, 1.0); float r = e * (big + f); a = clamp((r - length(d)) / f, 0.0, 1.0); }
+    else { vec2 g = floor(vec2(uv.x * 12.0, uv.y * 12.0 / asp)); float n = fract(sin(dot(g, vec2(12.9898, 78.233))) * 43758.5453); a = clamp((k - n * 0.7) / 0.3, 0.0, 1.0); }
+    vec4 c = texture2D(t, q);
+    gl_FragColor = vec4(c.rgb * a, a);
+}\0";
+
+pub fn kind_no(name: &str) -> f32 { match name { "slide" => 1.0, "wipe" => 2.0, "grow" => 3.0, "shuffle" => 4.0, _ => 0.0 } }
+
+struct Gl {
+    _lib: Option<Lib>,
+    gen_textures: unsafe extern "C" fn(c_int, *mut u32), bind_texture: unsafe extern "C" fn(u32, u32),
+    tex_image_2d: unsafe extern "C" fn(u32, c_int, c_int, c_int, c_int, c_int, u32, u32, *const c_void),
+    tex_parameteri: unsafe extern "C" fn(u32, u32, c_int), gen_framebuffers: unsafe extern "C" fn(c_int, *mut u32),
+    bind_framebuffer: unsafe extern "C" fn(u32, u32), framebuffer_texture_2d: unsafe extern "C" fn(u32, u32, u32, u32, c_int),
+    check_framebuffer_status: unsafe extern "C" fn(u32) -> u32, create_shader: unsafe extern "C" fn(u32) -> u32,
+    shader_source: unsafe extern "C" fn(u32, c_int, *const *const c_char, *const c_int), compile_shader: unsafe extern "C" fn(u32),
+    get_shaderiv: unsafe extern "C" fn(u32, u32, *mut c_int), create_program: unsafe extern "C" fn() -> u32,
+    attach_shader: unsafe extern "C" fn(u32, u32), bind_attrib_location: unsafe extern "C" fn(u32, u32, *const c_char),
+    link_program: unsafe extern "C" fn(u32), get_programiv: unsafe extern "C" fn(u32, u32, *mut c_int), use_program: unsafe extern "C" fn(u32),
+    get_uniform_location: unsafe extern "C" fn(u32, *const c_char) -> c_int, uniform1f: unsafe extern "C" fn(c_int, f32), uniform1i: unsafe extern "C" fn(c_int, c_int),
+    vertex_attrib_pointer: unsafe extern "C" fn(u32, c_int, u32, u8, c_int, *const c_void), enable_vertex_attrib_array: unsafe extern "C" fn(u32),
+    draw_arrays: unsafe extern "C" fn(u32, c_int, c_int), viewport: unsafe extern "C" fn(c_int, c_int, c_int, c_int),
+    clear_color: unsafe extern "C" fn(f32, f32, f32, f32), clear: unsafe extern "C" fn(u32), disable: unsafe extern "C" fn(u32),
+    active_texture: unsafe extern "C" fn(u32), bind_buffer: unsafe extern "C" fn(u32, u32),
+    bind_vertex_array: Option<unsafe extern "C" fn(u32)>,
+    // (made by `setup`)
+    tex: u32, fbo: u32, prog: u32, u_k: c_int, u_kind: c_int, u_asp: c_int, size: (c_int, c_int),
+}
+
+impl Gl {
+    /// its functions: from libGLESv2, or EGL's lookup
+    unsafe fn load(egl: &Egl) -> Option<Gl> {
+        let lib = Lib::open(&["libGLESv2.so.2", "libGLESv2.so"]).ok();
+        let f = |n: &[u8]| -> Option<*mut c_void> {
+            let p = lib.as_ref().and_then(|l| l.ptr(n).ok()).unwrap_or(null_mut());
+            let p = if p.is_null() { (egl.get_proc_address)(n.as_ptr() as *const c_char) } else { p };
+            (!p.is_null()).then_some(p)
+        };
+        macro_rules! g { ($n:literal) => { std::mem::transmute_copy(&f($n)?) } }
+        Some(Gl {
+            gen_textures: g!(b"glGenTextures\0"), bind_texture: g!(b"glBindTexture\0"), tex_image_2d: g!(b"glTexImage2D\0"), tex_parameteri: g!(b"glTexParameteri\0"),
+            gen_framebuffers: g!(b"glGenFramebuffers\0"), bind_framebuffer: g!(b"glBindFramebuffer\0"), framebuffer_texture_2d: g!(b"glFramebufferTexture2D\0"),
+            check_framebuffer_status: g!(b"glCheckFramebufferStatus\0"), create_shader: g!(b"glCreateShader\0"), shader_source: g!(b"glShaderSource\0"),
+            compile_shader: g!(b"glCompileShader\0"), get_shaderiv: g!(b"glGetShaderiv\0"), create_program: g!(b"glCreateProgram\0"), attach_shader: g!(b"glAttachShader\0"),
+            bind_attrib_location: g!(b"glBindAttribLocation\0"), link_program: g!(b"glLinkProgram\0"), get_programiv: g!(b"glGetProgramiv\0"), use_program: g!(b"glUseProgram\0"),
+            get_uniform_location: g!(b"glGetUniformLocation\0"), uniform1f: g!(b"glUniform1f\0"), uniform1i: g!(b"glUniform1i\0"),
+            vertex_attrib_pointer: g!(b"glVertexAttribPointer\0"), enable_vertex_attrib_array: g!(b"glEnableVertexAttribArray\0"), draw_arrays: g!(b"glDrawArrays\0"),
+            viewport: g!(b"glViewport\0"), clear_color: g!(b"glClearColor\0"), clear: g!(b"glClear\0"), disable: g!(b"glDisable\0"), active_texture: g!(b"glActiveTexture\0"),
+            bind_buffer: g!(b"glBindBuffer\0"),
+            bind_vertex_array: f(b"glBindVertexArray\0").map(|p| std::mem::transmute_copy(&p)),
+            _lib: lib, tex: 0, fbo: 0, prog: 0, u_k: -1, u_kind: -1, u_asp: -1, size: (0, 0),
+        })
+    }
+
+    /// the texture (`w`×`h`) mpv draws into, and the shader; false if the driver won't
+    unsafe fn setup(&mut self, w: c_int, h: c_int) -> bool {
+        let shader = |kind: u32, src: &str| -> Option<u32> {
+            let sh = (self.create_shader)(kind);
+            let p = src.as_ptr() as *const c_char;
+            (self.shader_source)(sh, 1, &p, null());
+            (self.compile_shader)(sh);
+            let mut ok = 0; (self.get_shaderiv)(sh, 0x8B81, &mut ok);
+            (ok != 0).then_some(sh)
+        };
+        let (Some(vs), Some(fs)) = (shader(0x8B31, VS), shader(0x8B30, FS)) else { return false };
+        self.prog = (self.create_program)();
+        (self.attach_shader)(self.prog, vs); (self.attach_shader)(self.prog, fs);
+        (self.bind_attrib_location)(self.prog, 0, b"p\0".as_ptr() as *const c_char);
+        (self.link_program)(self.prog);
+        let mut ok = 0; (self.get_programiv)(self.prog, 0x8B82, &mut ok);
+        if ok == 0 { return false; }
+        self.u_k = (self.get_uniform_location)(self.prog, b"k\0".as_ptr() as *const c_char);
+        self.u_kind = (self.get_uniform_location)(self.prog, b"kind\0".as_ptr() as *const c_char);
+        self.u_asp = (self.get_uniform_location)(self.prog, b"asp\0".as_ptr() as *const c_char);
+        (self.gen_textures)(1, &mut self.tex);
+        (self.gen_framebuffers)(1, &mut self.fbo);
+        self.resize(w, h)
+    }
+
+    /// the texture made `w`×`h` (a quality change)
+    unsafe fn resize(&mut self, w: c_int, h: c_int) -> bool {
+        (self.bind_texture)(0x0DE1, self.tex);
+        (self.tex_image_2d)(0x0DE1, 0, 0x1908, w, h, 0, 0x1908, 0x1401, null());
+        for (k, v) in [(0x2801, 0x2601), (0x2800, 0x2601), (0x2802, 0x812F), (0x2803, 0x812F)] { (self.tex_parameteri)(0x0DE1, k, v); }
+        (self.bind_framebuffer)(0x8D40, self.fbo);
+        (self.framebuffer_texture_2d)(0x8D40, 0x8CE0, 0x0DE1, self.tex, 0);
+        let ok = (self.check_framebuffer_status)(0x8D40) == 0x8CD5;
+        (self.bind_framebuffer)(0x8D40, 0);
+        self.size = (w, h);
+        ok
+    }
+
+    /// the texture onto the screen (`w`×`h`), `k` of the way in with transition `kind`
+    unsafe fn draw(&self, w: c_int, h: c_int, k: f32, kind: f32) {
+        // (mpv leaves its own state behind: all of it that matters set again)
+        if let Some(bva) = self.bind_vertex_array { bva(0); }
+        (self.bind_buffer)(0x8892, 0);
+        (self.bind_framebuffer)(0x8D40, 0);
+        (self.viewport)(0, 0, w, h);
+        (self.disable)(0x0BE2); (self.disable)(0x0C11);
+        (self.clear_color)(0.0, 0.0, 0.0, 0.0);
+        (self.clear)(0x4000);
+        (self.use_program)(self.prog);
+        (self.active_texture)(0x84C0);
+        (self.bind_texture)(0x0DE1, self.tex);
+        (self.uniform1f)(self.u_k, k);
+        (self.uniform1f)(self.u_kind, kind);
+        (self.uniform1f)(self.u_asp, w as f32 / h.max(1) as f32);
+        let _ = self.uniform1i;
+        static QUAD: [f32; 8] = [-1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, 1.0];
+        (self.vertex_attrib_pointer)(0, 2, 0x1406, 0, 0, QUAD.as_ptr() as *const c_void);
+        (self.enable_vertex_attrib_array)(0);
+        (self.draw_arrays)(0x0005, 0, 4);
+    }
+}
+
 // ── the state the listeners fill in ──
 
 #[derive(Default)]
@@ -320,10 +452,13 @@ unsafe fn run(screen: &str, file: &str, cfg: &serde_json::Value) -> Result<(), S
     let dpy = (egl.get_display)(display);
     if dpy.is_null() || (egl.initialize)(dpy, null_mut(), null_mut()) == 0 { return Err("EGL didn't start".into()) }
     (egl.bind_api)(0x30A0); // OpenGL ES
-    let attrs = [0x3033, 0x0004, 0x3024, 8, 0x3023, 8, 0x3022, 8, 0x3040, 0x0040, EGL_NONE]; // window, RGB888, ES 3
+    // (with an alpha channel, for the transitions: see-through where it isn't in yet)
     let mut config: *mut c_void = null_mut();
     let mut n = 0;
-    if (egl.choose_config)(dpy, attrs.as_ptr(), &mut config, 1, &mut n) == 0 || n < 1 {
+    let alpha_attrs = [0x3033, 0x0004, 0x3024, 8, 0x3023, 8, 0x3022, 8, 0x3021, 8, 0x3040, 0x0040, EGL_NONE];
+    let has_alpha = (egl.choose_config)(dpy, alpha_attrs.as_ptr(), &mut config, 1, &mut n) != 0 && n >= 1;
+    let attrs = [0x3033, 0x0004, 0x3024, 8, 0x3023, 8, 0x3022, 8, 0x3040, 0x0040, EGL_NONE]; // window, RGB888, ES 3
+    if !has_alpha && ((egl.choose_config)(dpy, attrs.as_ptr(), &mut config, 1, &mut n) == 0 || n < 1) {
         let attrs2 = [0x3033, 0x0004, 0x3024, 8, 0x3023, 8, 0x3022, 8, 0x3040, 0x0004, EGL_NONE]; // ES 2
         if (egl.choose_config)(dpy, attrs2.as_ptr(), &mut config, 1, &mut n) == 0 || n < 1 { return Err("no EGL config".into()) }
     }
@@ -335,7 +470,10 @@ unsafe fn run(screen: &str, file: &str, cfg: &serde_json::Value) -> Result<(), S
     let esurf = (egl.create_window_surface)(dpy, config, win, null());
     if esurf.is_null() || (egl.make_current)(dpy, esurf, esurf, ctx) == 0 { return Err("EGL surface failed".into()) }
     (egl.swap_interval)(dpy, 0);
-    let _ = egl.window_resize;
+    // (the transitions' texture and shader; without them it's drawn straight on, nothing animated)
+    let mut gl = if has_alpha { Gl::load(&egl) } else { None };
+    if let Some(g) = gl.as_mut() { if !g.setup(bw, bh) { gl = None; } }
+    let (mut bw, mut bh) = (bw, bh);
 
     // mpv: drawn here, decoded on the card, quietly, over and over
     let h = (mpv.create)();
@@ -367,8 +505,15 @@ unsafe fn run(screen: &str, file: &str, cfg: &serde_json::Value) -> Result<(), S
     (mpv.command)(h, argv.as_ptr());
 
     // the loop: Wayland's events, mpv's wake-ups, the shell's lines
-    let fps = cfg["fps"].as_f64().unwrap_or(30.0);
-    let min_gap = if fps > 0.0 { std::time::Duration::from_secs_f64(1.0 / fps) } else { std::time::Duration::ZERO };
+    let gap = |fps: f64| if fps > 0.0 { std::time::Duration::from_secs_f64(1.0 / fps) } else { std::time::Duration::ZERO };
+    let mut min_gap = gap(cfg["fps"].as_f64().unwrap_or(30.0));
+    let mut cur_quality = quality;
+    // (a transition playing: its kind, how long, coming in (or going out), and since when (its
+    // first picture); "shown" said once in)
+    let parse = |t: &str| { let mut w = t.split_whitespace(); let k = kind_no(w.next().unwrap_or("fade")); let ms = w.next().and_then(|x| x.parse::<f64>().ok()).unwrap_or(700.0).clamp(50.0, 5000.0); (k, ms) };
+    let mut anim: Option<(f32, f64, bool, Option<std::time::Instant>)> = std::env::var("MONOLITH_LIVE_IN").ok().filter(|_| gl.is_some()).map(|t| { let (k, ms) = parse(&t); (k, ms, true, None) });
+    let mut shown = false;
+    let mut leaving = false;
     let mut last = std::time::Instant::now() - std::time::Duration::from_secs(1);
     let mut waiting_frame = false;
     let debug = std::env::var_os("MONOLITH_LIVE_DEBUG").is_some();
@@ -398,8 +543,32 @@ unsafe fn run(screen: &str, file: &str, cfg: &serde_json::Value) -> Result<(), S
             line.extend_from_slice(&buf[..n as usize]);
             while let Some(i) = line.iter().position(|&b| b == b'\n') {
                 let l: Vec<u8> = line.drain(..=i).collect();
-                let want = match String::from_utf8_lossy(&l).trim() { "pause" => Some(true), "play" => Some(false), _ => None };
-                if let Some(w) = want { if w != paused { paused = w; let (k, v) = (CString::new("pause").unwrap_or_default(), CString::new(if w { "yes" } else { "no" }).unwrap_or_default()); (mpv.set_property_string)(h, k.as_ptr(), v.as_ptr()); } }
+                let l = String::from_utf8_lossy(&l).trim().to_string();
+                let prop = |k: &str, v: &str| { let (k, v) = (CString::new(k).unwrap_or_default(), CString::new(v).unwrap_or_default()); (mpv.set_property_string)(h, k.as_ptr(), v.as_ptr()); };
+                let want = match l.as_str() { "pause" => Some(true), "play" => Some(false), _ => None };
+                if let Some(w) = want { if w != paused { paused = w; prop("pause", if w { "yes" } else { "no" }); } }
+                // (how it plays, changed in place: Settings' sliders while it plays)
+                if let Some(j) = l.strip_prefix("cfg ").and_then(|j| serde_json::from_str::<serde_json::Value>(j).ok()) {
+                    min_gap = gap(j["fps"].as_f64().unwrap_or(30.0));
+                    prop("speed", &format!("{:.3}", j["speed"].as_f64().unwrap_or(1.0).clamp(0.25, 3.0)));
+                    match j["fit"].as_str() { Some("fit") => { prop("keepaspect", "yes"); prop("panscan", "0"); } Some("stretch") => { prop("keepaspect", "no"); prop("panscan", "0"); } _ => { prop("keepaspect", "yes"); prop("panscan", "1.0"); } }
+                    if j["sound"].as_bool() == Some(true) && j["volume"].as_f64().unwrap_or(0.0) > 0.0 { prop("aid", "auto"); prop("volume", &format!("{:.0}", j["volume"].as_f64().unwrap_or(0.5) * 100.0)); } else { prop("aid", "no"); }
+                    let q = j["quality"].as_f64().unwrap_or(1.0).clamp(0.2, 1.0);
+                    if (q - cur_quality).abs() > 0.001 && viewport.is_some() {
+                        cur_quality = q;
+                        (bw, bh) = if q < 0.99 { (((sw * scale) as f64 * q) as i32 & !1, ((sh * scale) as f64 * q) as i32 & !1) } else { (sw * scale, sh * scale) };
+                        (egl.window_resize)(win, bw, bh, 0, 0);
+                        if let Some(g) = gl.as_mut() { if !g.resize(bw, bh) { break 'run Err("the texture can't be resized".into()); } }
+                        pending = true;
+                    }
+                }
+                // (going: the transition backwards, then the end)
+                if let Some(t) = l.strip_prefix("out ") {
+                    if gl.is_none() || !ready { break 'run Ok(()); }
+                    let (k, ms) = parse(t);
+                    anim = Some((k, ms, false, Some(std::time::Instant::now())));
+                    leaving = true;
+                }
             }
         }
         if p[1].revents & libc::POLLIN != 0 {
@@ -421,16 +590,31 @@ unsafe fn run(screen: &str, file: &str, cfg: &serde_json::Value) -> Result<(), S
         let screen_ready = !waiting_frame || (*st).frame_done;
         let gap_left = min_gap.saturating_sub(std::time::Duration::from_millis(2)).saturating_sub(now.duration_since(last));
         wait_ms = 1000;
-        if pending && screen_ready && gap_left.is_zero() {
-            let mut fbo = MpvFbo { fbo: 0, w: bw, h: bh, internal_format: 0 };
+        // (a transition's next step: drawn each frame of the screen, a new picture or not)
+        let moving = anim.is_some_and(|a| a.3.is_some());
+        let fresh = pending && gap_left.is_zero();
+        if screen_ready && (fresh || (moving && ready)) {
+            if fresh {
+                let mut fbo = MpvFbo { fbo: gl.as_ref().map_or(0, |g| g.fbo as c_int), w: bw, h: bh, internal_format: 0 };
             let mut flip: c_int = 1;
             let mut block: c_int = 0;
             let mut rp = [MpvParam { kind: 3, data: &mut fbo as *mut _ as *mut c_void }, MpvParam { kind: 4, data: &mut flip as *mut _ as *mut c_void },
                 MpvParam { kind: 12, data: &mut block as *mut _ as *mut c_void }, MpvParam { kind: 0, data: null_mut() }];
-            (mpv.render_render)(rctx, rp.as_mut_ptr());
+                (mpv.render_render)(rctx, rp.as_mut_ptr());
+                pending = false;
+            }
+            // (through the texture: how far in, by the clock since the first picture)
+            let mut k = 1.0f32;
+            let mut kind = 0.0f32;
+            if let Some(a) = anim.as_mut() {
+                let t0 = *a.3.get_or_insert(now);
+                let t = (now.duration_since(t0).as_secs_f64() * 1000.0 / a.1).min(1.0) as f32;
+                k = if a.2 { t } else { 1.0 - t };
+                kind = a.0;
+            }
+            if let Some(g) = &gl { g.draw(bw, bh, k, kind); }
             (*st).frame_done = false;
             waiting_frame = true;
-            pending = false;
             let cb = m(surface, 3, wl.callback_iface, (wl.get_version)(surface), 0, null_mut::<c_void>());
             (wl.add_listener)(cb, FRAME_LISTENER.as_ptr() as *const c_void, st as *mut c_void);
             (egl.swap_buffers)(dpy, esurf);
@@ -438,7 +622,11 @@ unsafe fn run(screen: &str, file: &str, cfg: &serde_json::Value) -> Result<(), S
             last = now;
             if debug { drawn += 1; }
             if !ready { ready = true; say("ready"); }
-        } else if pending && screen_ready {
+            // (all in: said; all out: done)
+            let over = anim.is_some_and(|a| a.3.is_some_and(|t0| now.duration_since(t0).as_secs_f64() * 1000.0 >= a.1));
+            if over { anim = None; if leaving { break 'run Ok(()); } }
+            if anim.is_none() && !shown { shown = true; say("shown"); }
+        } else if pending && screen_ready && !moving {
             // (woken again when the frame rate allows it)
             wait_ms = (gap_left.as_millis() as c_int).max(1);
         }

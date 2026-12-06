@@ -157,6 +157,52 @@ pub fn watch() {
 }
 
 /// a video or a GIF (the Live tab)
+/// a header group's mark (the picked one's fill) going from one to another: sliding inside a
+/// joined control, fading out and in between separate buttons
+pub struct Mark { from: usize, from_pos: f32, to: usize, k: crate::draw::Tween, set: bool }
+impl Mark {
+    fn new() -> Mark { Mark { from: 0, from_pos: 0.0, to: 0, k: crate::draw::Tween::at(1.0), set: false } }
+    /// where it's going now (the first time: there already)
+    fn aim(&mut self, now: usize) {
+        if !self.set { self.set = true; (self.from, self.from_pos, self.to) = (now, now as f32, now); return; }
+        if now == self.to { return; }
+        // (from where it is: one changed again before it got there slides on from there)
+        self.from_pos = self.pos();
+        self.from = self.to;
+        self.to = now;
+        self.k = crate::draw::Tween::at(0.0);
+        self.k.go(1.0, crate::draw::ms(280.0), crate::draw::OUT_CUBIC);
+    }
+    fn pos(&self) -> f32 { let k = self.k.now(); self.from_pos + (self.to as f32 - self.from_pos) * k }
+    /// how much of the mark `i` has, fading (1 - k for the one left, k for the new one)
+    fn alpha(&self, i: usize) -> f32 { let k = self.k.now(); (if self.to == i { k } else { 0.0 }) + (if self.from == i && self.from != self.to { 1.0 - k } else { 0.0 }) }
+    /// the marks inside a joined control of `n` (cells 0..n): one sliding when it goes from one
+    /// of them to another, else fading
+    fn marks(&self, n: usize) -> Vec<(f32, f32)> {
+        if self.from < n && self.to < n { return vec![(self.pos(), 1.0)]; }
+        let mut v = Vec::new();
+        if self.from < n && self.from != self.to { v.push((self.from as f32, self.alpha(self.from))); }
+        if self.to < n { v.push((self.to as f32, self.alpha(self.to))); }
+        v
+    }
+}
+
+/// the picker's made cards kept while it's closed (only those near where it was: a few dozen)
+struct Kept {
+    list: Vec<PathBuf>,
+    thumbs: std::collections::HashMap<usize, Option<Pixmap>>,
+    tiles: std::collections::HashMap<usize, (bool, u32, Pixmap)>,
+    overlays: std::collections::HashMap<usize, (u32, Pixmap)>,
+    cards: std::collections::HashMap<usize, (bool, u32, Pixmap)>,
+}
+thread_local! { static KEPT: std::cell::RefCell<Option<Kept>> = const { std::cell::RefCell::new(None) }; }
+impl Drop for State {
+    fn drop(&mut self) {
+        let k = Kept { list: std::mem::take(&mut self.list), thumbs: std::mem::take(&mut self.thumbs), tiles: std::mem::take(&mut self.tiles), overlays: std::mem::take(&mut self.overlays), cards: std::mem::take(&mut self.cards) };
+        KEPT.with(|x| *x.borrow_mut() = Some(k));
+    }
+}
+
 pub fn moving(p: &Path) -> bool { p.extension().is_some_and(|e| VIDEO_EXTS.contains(&e.to_string_lossy().to_lowercase().as_str())) }
 /// the files that play (videos and GIFs): their cards show a still made from them, and play when hovered
 pub const VIDEO_EXTS: &[&str] = &["mp4", "webm", "mkv", "mov", "m4v", "avi", "gif"];
@@ -264,7 +310,7 @@ pub enum Hit {
     /// result, try again, Wallpaper Engine's store page
     Workshop, WsSort(usize), WsFilters, WsDays(usize), WsAge(usize), WsRes(usize), WsGenre(usize), WsMisc(usize), WsReset, WsGet(usize), WsRetry, WsInstall,
     /// the "you need Wallpaper Engine" notice: browse anyway, and don't show it again
-    WsWarnOk, WsWarnNever,
+    WsWarnOk,
     /// Settings → Wallpaper → Wallpaper Engine (how they play)
     WsSettings,
     /// the panel itself (a click there stays there)
@@ -291,6 +337,9 @@ pub struct State {
     cards: std::collections::HashMap<usize, (bool, u32, Pixmap)>,
     /// the grids' cards as drawn, at their size (rounded, ringed when in use or picked): by place in the list
     tiles: std::collections::HashMap<usize, (bool, u32, Pixmap)>,
+    /// a live card's dark fall, name and LIVE/GIF badge, drawn once at its size (made each frame,
+    /// with a mask the whole body's size, they were most of a frame)
+    overlays: std::collections::HashMap<usize, (u32, Pixmap)>,
     pub tab_k: crate::draw::Tween,
     pub tab_from: usize,
     /// Wallhaven: shown in place of the tabs, its search, what's being typed, where it's scrolled,
@@ -318,22 +367,35 @@ pub struct State {
     pub born: std::time::Instant,
     /// a live card hovered: its video playing in it (the player, for which card) and its latest picture
     /// the gear's side panel open; a slider held (which, and its track: x, width); its value meanwhile
-    pub tune_open: bool,
+    /// the side menu: 0 none, 1 the live wallpapers' (the gear in Live), 2 the Workshop's (what
+    /// resolution shows); `side_k` 0 → 1 as it slides in, back to 0 as it goes (`side` kept then)
+    pub side: u8,
+    pub side_k: crate::draw::Tween,
+    /// when the search field was last pressed (a second press soon after: all of it selected)
+    pub field_press: Option<std::time::Instant>,
     pub tune_drag: Option<(Tune, f32, f32)>,
     pub tune_val: Option<(Tune, f64)>,
     pub preview_play: Option<(usize, crate::wall::Live)>,
     pub preview: Option<(usize, Pixmap)>,
+    /// the header's marks: what's shown (Pictures, Live, Favourites, Wallhaven, Workshop), the
+    /// screen it's set on, dark or light, coverflow or grid
+    pub marks: [Mark; 4],
 }
 
 impl State {
     pub fn new(list: Vec<PathBuf>, current: Option<&str>, favs: Vec<String>, tab: usize, flow: bool) -> State {
-        let mut st = State { list, tab, flow, flow_to: 0.0, flow_at: crate::draw::Tween::at(0.0), scroll: [0.0; 3], scroll_to: [0.0; 3], sel: [0; 3], keyed: false, hover: None, favs, thumbs: Default::default(), cards: Default::default(), tiles: Default::default(), tab_k: crate::draw::Tween::at(1.0), tab_from: tab,
+        let mut st = State { list, tab, flow, flow_to: 0.0, flow_at: crate::draw::Tween::at(0.0), scroll: [0.0; 3], scroll_to: [0.0; 3], sel: [0; 3], keyed: false, hover: None, favs, thumbs: Default::default(), cards: Default::default(), tiles: Default::default(), overlays: Default::default(), tab_k: crate::draw::Tween::at(1.0), tab_from: tab,
             online: false, wh: WhSearch { query: String::new(), sort: "toplist".into(), cats: "100".into(), fit: true, screen: String::new() }, wh_typing: None, ws: false, ws_q: crate::wengine::Search { query: String::new(), sort: "trend".into(), days: 7, age: "Everyone".into(), res: String::new(), genres: Vec::new(), misc: Vec::new(), screen: String::new() }, ws_filters: false, type_gen: 0, ws_warn: false, wh_scroll: 0.0, wh_scroll_to: 0.0, wh_more: false,
-            wh_seen: Default::default(), wh_tiles: Default::default(), wh_anim: false, skel: None, born: std::time::Instant::now(), preview_play: None, preview: None, tune_open: false, tune_drag: None, tune_val: None };
+            wh_seen: Default::default(), wh_tiles: Default::default(), wh_anim: false, skel: None, born: std::time::Instant::now(), preview_play: None, preview: None, marks: [Mark::new(), Mark::new(), Mark::new(), Mark::new()], side: 0, side_k: crate::draw::Tween::at(0.0), field_press: None, tune_drag: None, tune_val: None };
         let pics = st.of(0);
         if let Some(c) = current {
             if let Some(i) = pics.iter().position(|&k| st.list[k].to_string_lossy() == c) { st.flow_to = i as f32; st.flow_at = crate::draw::Tween::at(i as f32); st.sel[0] = i; }
             for t in 1..3 { if let Some(i) = st.of(t).iter().position(|&k| st.list[k].to_string_lossy() == c) { st.sel[t] = i; } }
+        }
+        // (the cards made last time it was open, when the wallpapers are the same: it opens
+        // with them all there, nothing made again or popping in)
+        if let Some(k) = KEPT.with(|k| k.borrow_mut().take()).filter(|k| k.list == st.list) {
+            (st.thumbs, st.tiles, st.overlays, st.cards) = (k.thumbs, k.tiles, k.overlays, k.cards);
         }
         st
     }
@@ -363,7 +425,23 @@ impl State {
         self.of(self.tab).get(self.sel[self.tab]).copied()
     }
     /// still moving (frames wanted)
-    pub fn moving(&self) -> bool { self.flow_at.moving() || self.tab_k.moving() || (0..3).any(|t| (self.scroll[t] - self.scroll_to[t]).abs() > 0.5) || (self.wh_scroll - self.wh_scroll_to).abs() > 0.5 || (self.online && self.wh_anim) }
+    /// the side menu `which` is open (or opening)
+    pub fn side_on(&self, which: u8) -> bool { self.side == which && self.side_k.goal() > 0.5 }
+    /// the side menu `which` opened, or closed if it's the one open
+    pub fn side_toggle(&mut self, which: u8) {
+        if self.side_on(which) { self.side_close(); return; }
+        let from = if self.side == which { self.side_k.now() } else { 0.0 };
+        self.side = which;
+        self.side_k = crate::draw::Tween::at(from);
+        self.side_k.go(1.0, crate::draw::ms(320.0), crate::draw::ENTER);
+    }
+    pub fn side_close(&mut self) {
+        if self.side_k.goal() < 0.5 { return; }
+        let from = self.side_k.now();
+        self.side_k = crate::draw::Tween::at(from);
+        self.side_k.go(0.0, crate::draw::ms(200.0), crate::draw::EXIT);
+    }
+    pub fn moving(&self) -> bool { self.marks.iter().any(|m| m.k.moving()) || self.side_k.moving() || self.flow_at.moving() || self.tab_k.moving() || (0..3).any(|t| (self.scroll[t] - self.scroll_to[t]).abs() > 0.5) || (self.wh_scroll - self.wh_scroll_to).abs() > 0.5 || (self.online && self.wh_anim) }
 }
 
 fn fade(c: Color, a: f32) -> Color { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
@@ -399,12 +477,25 @@ fn tones(p: &Painter) -> Tones {
 /// a segmented choice (ui/Segmented.qml), 36 high: the picked one on a tile
 #[allow(clippy::too_many_arguments)]
 fn segmented(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, x: f32, y: f32, w: f32, opts: &[&str], picked: Option<usize>, hover: Option<usize>, s: f32) -> f32 {
+    let marks: Vec<(f32, f32)> = picked.map(|i| (i as f32, 1.0)).into_iter().collect();
+    segmented_m(p, pm, t, x, y, w, opts, picked, &marks, hover, s)
+}
+/// a joined control whose picked fill is `marks` (where, in cells, and how much of it): sliding
+/// or fading from one to another
+#[allow(clippy::too_many_arguments)]
+fn segmented_m(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, x: f32, y: f32, w: f32, opts: &[&str], picked: Option<usize>, marks: &[(f32, f32)], hover: Option<usize>, s: f32) -> f32 {
     if let Some(path) = round_rect(x * s, y * s, w * s, 36.0 * s, 10.0 * s) { fill(pm, &path, t.container); if t.ow > 0.0 { stroke(pm, &path, t.oc, t.ow * s); } }
     let cell = (w - 8.0) / opts.len() as f32;
+    for i in 0..opts.len() {
+        if Some(i) != picked && Some(i) == hover { let cx = x + 4.0 + i as f32 * cell; if let Some(path) = round_rect(cx * s, (y + 4.0) * s, cell * s, 28.0 * s, 8.0 * s) { fill(pm, &path, fade(t.text, 0.08)); } }
+    }
+    for &(at, a) in marks {
+        if a <= 0.002 { continue; }
+        let cx = x + 4.0 + at * cell;
+        if let Some(path) = round_rect(cx * s, (y + 4.0) * s, cell * s, 28.0 * s, 8.0 * s) { fill(pm, &path, fade(t.selected, a.min(1.0))); }
+    }
     for (i, o) in opts.iter().enumerate() {
         let cx = x + 4.0 + i as f32 * cell;
-        if Some(i) == picked { if let Some(path) = round_rect(cx * s, (y + 4.0) * s, cell * s, 28.0 * s, 8.0 * s) { fill(pm, &path, t.selected); } }
-        else if Some(i) == hover { if let Some(path) = round_rect(cx * s, (y + 4.0) * s, cell * s, 28.0 * s, 8.0 * s) { fill(pm, &path, fade(t.text, 0.08)); } }
         let k = if Some(i) == picked { 5 } else { 0 };
         let tw = p.width_k(o, 11.0 * s, k) / s;
         p.text_k(pm, o, (cx + (cell - tw) / 2.0) * s, (y + 18.0) * s, 11.0 * s, t.text, k);
@@ -582,7 +673,13 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let t = tones(p);
     let (wl, hl) = (w as f32 / s, h as f32 / s);
     let header_hover = st.hover.filter(|h| matches!(h, Hit::Tab(_) | Hit::Wallhaven | Hit::Workshop | Hit::Aim(_) | Hit::View(_) | Hit::Mode(_) | Hit::Close));
-    let chrome_key = format!("{w}x{h} {s} {} {} {} {} {} {} {:?} {:?} {} {} {} {} {}", st.online, st.ws, st.tab, st.flow, cx.aim, cx.dark, header_hover, cx.screens, cx.dir, st.of(0).len(), st.of(1).len(), st.of(2).len(), p.colors.text_hex);
+    // (the header's marks: where each is going; while any moves, the header is drawn each frame)
+    st.marks[0].aim(if st.online { if st.ws { 4 } else { 3 } } else { st.tab });
+    st.marks[1].aim(cx.aim);
+    st.marks[2].aim(if cx.dark { 0 } else { 1 });
+    st.marks[3].aim(if st.flow { 0 } else { 1 });
+    let mk = st.marks.iter().map(|m| if m.k.moving() { format!("{:.3}", m.k.now()) } else { String::new() }).collect::<Vec<_>>().join(",");
+    let chrome_key = format!("{w}x{h} {s} {mk} {} {} {} {} {} {} {:?} {:?} {} {} {} {} {}", st.online, st.ws, st.tab, st.flow, cx.aim, cx.dark, header_hover, cx.screens, cx.dir, st.of(0).len(), st.of(1).len(), st.of(2).len(), p.colors.text_hex);
     thread_local! { static CHROME: std::cell::RefCell<Option<(String, Vec<u8>, Vec<(f32, f32, f32, f32, Hit)>)>> = const { std::cell::RefCell::new(None) }; }
     let _a = crate::prof::Span::new("wp_chrome");
     let kept = CHROME.with(|c| c.borrow().as_ref().filter(|c| c.0 == chrome_key && c.1.len() == canvas.len()).map(|c| { canvas.copy_from_slice(&c.1); c.2.clone() }));
@@ -602,14 +699,15 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     x += p.text_k(&mut pm, "Wallpaper", x * s, mid * s, 18.0 * s, t.text, 5) / s - x + 5.0 + 10.0;
     let tab_opts = ["Pictures", "Live", "Favourites"];
     let tab_hover = match hov { Some(Hit::Tab(i)) => Some(i), _ => None };
-    let cell = segmented(p, &mut pm, &t, x, y0 + 2.0, 330.0, &tab_opts, if st.online { None } else { Some(st.tab) }, tab_hover, s);
+    let cell = segmented_m(p, &mut pm, &t, x, y0 + 2.0, 330.0, &tab_opts, if st.online { None } else { Some(st.tab) }, &st.marks[0].marks(3), tab_hover, s);
     for i in 0..3 { hits.push((x + 4.0 + i as f32 * cell, y0 + 2.0, cell, 36.0, Hit::Tab(i))); }
     x += 330.0 + 5.0;
     {
         let tw = p.width("Wallhaven", 11.0 * s) / s;
         let bw = 18.0 + 6.0 + tw + 26.0;
         let on = st.online && !st.ws;
-        if let Some(path) = round_rect(x * s, (y0 + 2.0) * s, bw * s, 36.0 * s, 10.0 * s) { fill(&mut pm, &path, if on { t.selected } else if hov == Some(Hit::Wallhaven) { t.high } else { t.container }); }
+        let a = st.marks[0].alpha(3);
+        if let Some(path) = round_rect(x * s, (y0 + 2.0) * s, bw * s, 36.0 * s, 10.0 * s) { fill(&mut pm, &path, if hov == Some(Hit::Wallhaven) && !on { t.high } else { t.container }); if a > 0.002 { fill(&mut pm, &path, fade(t.selected, a.min(1.0))); } }
         crate::cc::glyph_f(p, &mut pm, "travel_explore", x + 13.0 + 9.0, mid, 18.0, t.text, s, false);
         p.text_k(&mut pm, "Wallhaven", (x + 13.0 + 24.0) * s, mid * s, 11.0 * s, t.text, if on { 5 } else { 0 });
         hits.push((x, y0 + 2.0, bw, 36.0, Hit::Wallhaven));
@@ -617,7 +715,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         // (the Steam Workshop: Wallpaper Engine's video wallpapers)
         let on = st.online && st.ws;
         let bw = 18.0 + 6.0 + p.width("Workshop", 11.0 * s) / s + 26.0;
-        if let Some(path) = round_rect(x * s, (y0 + 2.0) * s, bw * s, 36.0 * s, 10.0 * s) { fill(&mut pm, &path, if on { t.selected } else if hov == Some(Hit::Workshop) { t.high } else { t.container }); }
+        let a = st.marks[0].alpha(4);
+        if let Some(path) = round_rect(x * s, (y0 + 2.0) * s, bw * s, 36.0 * s, 10.0 * s) { fill(&mut pm, &path, if hov == Some(Hit::Workshop) && !on { t.high } else { t.container }); if a > 0.002 { fill(&mut pm, &path, fade(t.selected, a.min(1.0))); } }
         crate::cc::glyph_f(p, &mut pm, "sports_esports", x + 13.0 + 9.0, mid, 18.0, t.text, s, false);
         p.text_k(&mut pm, "Workshop", (x + 13.0 + 24.0) * s, mid * s, 11.0 * s, t.text, if on { 5 } else { 0 });
         hits.push((x, y0 + 2.0, bw, 36.0, Hit::Workshop));
@@ -630,7 +729,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         opts.extend(cx.screens.iter().map(|x| x.as_str()));
         let sw = 90.0 * opts.len() as f32;
         let aim_hover = match hov { Some(Hit::Aim(i)) => Some(i), _ => None };
-        let c2 = segmented(p, &mut pm, &t, x, y0 + 2.0, sw, &opts, Some(cx.aim), aim_hover, s);
+        let c2 = segmented_m(p, &mut pm, &t, x, y0 + 2.0, sw, &opts, Some(cx.aim), &st.marks[1].marks(opts.len()), aim_hover, s);
         for i in 0..opts.len() { hits.push((x + 4.0 + i as f32 * c2, y0 + 2.0, c2, 36.0, Hit::Aim(i))); }
         x += sw + 5.0;
     }
@@ -641,13 +740,13 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     hits.push((rx, y0 + 2.0, 36.0, 36.0, Hit::Close));
     rx -= 5.0 + 160.0;
     let mode_hover = match hov { Some(Hit::Mode(d)) => Some(if d { 0 } else { 1 }), _ => None };
-    let c3 = segmented(p, &mut pm, &t, rx, y0 + 2.0, 160.0, &["Dark", "Light"], Some(if cx.dark { 0 } else { 1 }), mode_hover, s);
+    let c3 = segmented_m(p, &mut pm, &t, rx, y0 + 2.0, 160.0, &["Dark", "Light"], Some(if cx.dark { 0 } else { 1 }), &st.marks[2].marks(2), mode_hover, s);
     hits.push((rx + 4.0, y0 + 2.0, c3, 36.0, Hit::Mode(true)));
     hits.push((rx + 4.0 + c3, y0 + 2.0, c3, 36.0, Hit::Mode(false)));
     if st.tab == 0 && !st.online {
         rx -= 5.0 + 180.0;
         let view_hover = match hov { Some(Hit::View(f)) => Some(if f { 0 } else { 1 }), _ => None };
-        let c4 = segmented(p, &mut pm, &t, rx, y0 + 2.0, 180.0, &["Coverflow", "Grid"], Some(if st.flow { 0 } else { 1 }), view_hover, s);
+        let c4 = segmented_m(p, &mut pm, &t, rx, y0 + 2.0, 180.0, &["Coverflow", "Grid"], Some(if st.flow { 0 } else { 1 }), &st.marks[3].marks(2), view_hover, s);
         hits.push((rx + 4.0, y0 + 2.0, c4, 36.0, Hit::View(true)));
         hits.push((rx + 4.0 + c4, y0 + 2.0, c4, 36.0, Hit::View(false)));
     }
@@ -714,7 +813,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         }
     }
     let op = if k < 0.999 { k } else { 1.0 };
-    pm.draw_pixmap(((x0 + shift) * s).round() as i32, (body_y * s).round() as i32, body.as_ref(), &PixmapPaint { opacity: op, ..Default::default() }, Transform::identity(), None);
+    // (row copies: tiny-skia's general draw was 5 ms a frame for this)
+    blit(&mut pm, &body, ((x0 + shift) * s).round() as i32, (body_y * s).round() as i32, op, (0, i32::MAX));
     BODY.with(|b| *b.borrow_mut() = Some(body));
     for (bx, by, bw, bh, hit) in bhits {
         // (only what's in the room: a card scrolled half away answers for its part in view)
@@ -910,42 +1010,53 @@ fn grid_view(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, cx:
             let live = moving(path);
             let size_key = if tab == 1 || (tab == 2 && cw * s > SMALL.0 as f32) { idx | BIG_KEY } else { idx };
             if !st.thumbs.contains_key(&size_key) { want.push(size_key); }
-            let pic = st.thumbs.get(&size_key).and_then(|x| x.as_ref()).cloned();
+            // (a look, not a copy: copying every card's picture each frame was most of a frame)
+            let has_pic = st.thumbs.get(&size_key).is_some_and(|x| x.is_some());
             let hot = matches!(st.hover, Some(Hit::Card(i)) | Some(Hit::Star(i)) if i == idx);
             let r = (hh / 2.0).min(16.0);
             // (drawn once at its size, then copied: scaling every card again each frame was slow)
             let (tw_, th_) = ((ww * s).round() as u32, (hh * s).round() as u32);
-            let stamp = (pic.is_some() as u32) << 1 | ((size_key >= BIG_KEY) as u32) << 2 | tw_ << 3;
+            let stamp = (has_pic as u32) << 1 | ((size_key >= BIG_KEY) as u32) << 2 | tw_ << 3;
             let ring = current || keyed;
             if st.tiles.get(&idx).is_none_or(|c| c.0 != ring || c.1 != stamp) {
                 if let Some(mut tp) = Pixmap::new(tw_.max(1), th_.max(1)) {
-                    card(&mut tp.as_mut(), t, pic.as_ref(), 0.0, 0.0, tw_ as f32, th_ as f32, r * s, ring);
+                    let pic = st.thumbs.get(&size_key).and_then(|x| x.as_ref());
+                    card(&mut tp.as_mut(), t, pic, 0.0, 0.0, tw_ as f32, th_ as f32, r * s, ring);
                     st.tiles.insert(idx, (ring, stamp, tp));
                 }
             }
             if let Some((_, _, tp)) = st.tiles.get(&idx) { blit(lm, tp, (x * s).round() as i32, (y * s).round() as i32, 1.0, (0, i32::MAX)); }
             // (hovered: its video playing in the card)
             if let Some((_, pv)) = st.preview.as_ref().filter(|p| p.0 == idx) { card(lm, t, Some(pv), (x * s).round(), (y * s).round(), tw_ as f32, th_ as f32, r * s, ring); }
-            let shown = pic.is_some() || st.preview.as_ref().is_some_and(|p| p.0 == idx);
+            let shown = has_pic || st.preview.as_ref().is_some_and(|p| p.0 == idx);
             if live {
                 if !shown { crate::cc::glyph_f(p, lm, "movie", x + ww / 2.0, y + hh / 2.0, 40.0, t.faint, s, false); }
-                // (a dark fall at the bottom with its name, LIVE or GIF in the corner)
-                if let Some(path_) = round_rect(x * s, (y + hh * 0.58) * s, ww * s, hh * 0.42 * s, 0.0) {
-                    let mut paint = tiny_skia::Paint::default();
-                    paint.shader = tiny_skia::LinearGradient::new(tiny_skia::Point::from_xy(0.0, (y + hh * 0.58) * s), tiny_skia::Point::from_xy(0.0, (y + hh) * s), vec![tiny_skia::GradientStop::new(0.0, Color::from_rgba8(0, 0, 0, 0)), tiny_skia::GradientStop::new(1.0, Color::from_rgba8(0, 0, 0, 153))], tiny_skia::SpreadMode::Pad, Transform::identity()).unwrap_or(paint.shader);
-                    let mut cm = tiny_skia::Mask::new(lm.width(), lm.height());
-                    if let (Some(m), Some(rp)) = (&mut cm, round_rect(x * s, y * s, ww * s, hh * s, r * s)) { m.fill_path(&rp, tiny_skia::FillRule::Winding, true, Transform::identity()); }
-                    lm.fill_path(&path_, &paint, tiny_skia::FillRule::Winding, Transform::identity(), cm.as_ref());
+                // (a dark fall at the bottom with its name, LIVE or GIF in the corner: made once)
+                let ostamp = tw_ << 12 | th_.min(4095);
+                if st.overlays.get(&idx).is_none_or(|o| o.0 != ostamp) {
+                    if let Some(mut op) = Pixmap::new(tw_.max(1), th_.max(1)) {
+                        let mut om = op.as_mut();
+                        let (x, y) = (0.0, 0.0);
+                        if let Some(path_) = round_rect(x * s, (y + hh * 0.58) * s, ww * s, hh * 0.42 * s, 0.0) {
+                            let mut paint = tiny_skia::Paint::default();
+                            paint.shader = tiny_skia::LinearGradient::new(tiny_skia::Point::from_xy(0.0, (y + hh * 0.58) * s), tiny_skia::Point::from_xy(0.0, (y + hh) * s), vec![tiny_skia::GradientStop::new(0.0, Color::from_rgba8(0, 0, 0, 0)), tiny_skia::GradientStop::new(1.0, Color::from_rgba8(0, 0, 0, 153))], tiny_skia::SpreadMode::Pad, Transform::identity()).unwrap_or(paint.shader);
+                            let mut cm = tiny_skia::Mask::new(tw_.max(1), th_.max(1));
+                            if let (Some(m), Some(rp)) = (&mut cm, round_rect(0.0, 0.0, tw_ as f32, th_ as f32, r * s)) { m.fill_path(&rp, tiny_skia::FillRule::Winding, true, Transform::identity()); }
+                            om.fill_path(&path_, &paint, tiny_skia::FillRule::Winding, Transform::identity(), cm.as_ref());
+                        }
+                        let mut nm = name_of(path, false);
+                        let room = (ww - 24.0) * s;
+                        if p.width_k(&nm, 11.0 * s, 5) > room { while !nm.is_empty() && p.width_k(&format!("{nm}…"), 11.0 * s, 5) > room { nm.pop(); } nm.push('…'); }
+                        p.text_k(&mut om, &nm, (x + 12.0) * s, (y + hh - 12.0 - 7.0) * s, 11.0 * s, Color::WHITE, 5);
+                        let word = if path.extension().is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case("gif")) { "GIF" } else { "LIVE" };
+                        let bwid = 7.0 + 5.0 + p.width_k(word, 10.0 * s, 5) / s + 18.0;
+                        if let Some(bp) = round_rect((x + 10.0) * s, (y + 10.0) * s, bwid * s, 22.0 * s, 11.0 * s) { fill(&mut om, &bp, Color::from_rgba8(0, 0, 0, 140)); }
+                        if let Some(dp) = round_rect((x + 19.0) * s, (y + 17.5) * s, 7.0 * s, 7.0 * s, 3.5 * s) { fill(&mut om, &dp, Color::from_rgba8(0xff, 0x5a, 0x6e, 255)); }
+                        p.text_k(&mut om, word, (x + 31.0) * s, (y + 21.0) * s, 10.0 * s, Color::WHITE, 5);
+                        st.overlays.insert(idx, (ostamp, op));
+                    }
                 }
-                let mut nm = name_of(path, false);
-                let room = (ww - 24.0) * s;
-                if p.width_k(&nm, 11.0 * s, 5) > room { while !nm.is_empty() && p.width_k(&format!("{nm}…"), 11.0 * s, 5) > room { nm.pop(); } nm.push('…'); }
-                p.text_k(lm, &nm, (x + 12.0) * s, (y + hh - 12.0 - 7.0) * s, 11.0 * s, Color::WHITE, 5);
-                let word = if path.extension().is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case("gif")) { "GIF" } else { "LIVE" };
-                let bwid = 7.0 + 5.0 + p.width_k(word, 10.0 * s, 5) / s + 18.0;
-                if let Some(bp) = round_rect((x + 10.0) * s, (y + 10.0) * s, bwid * s, 22.0 * s, 11.0 * s) { fill(lm, &bp, Color::from_rgba8(0, 0, 0, 140)); }
-                if let Some(dp) = round_rect((x + 19.0) * s, (y + 17.5) * s, 7.0 * s, 7.0 * s, 3.5 * s) { fill(lm, &dp, Color::from_rgba8(0xff, 0x5a, 0x6e, 255)); }
-                p.text_k(lm, word, (x + 31.0) * s, (y + 21.0) * s, 10.0 * s, Color::WHITE, 5);
+                if let Some((_, op)) = st.overlays.get(&idx) { blit(lm, op, (x * s).round() as i32, (y * s).round() as i32, 1.0, (0, i32::MAX)); }
             }
             if current && (tab != 0) { bubble(p, lm, t, x + ww - 10.0 - 13.0, y + 10.0 + 13.0, 26.0, s); }
             let fav = st.favs.iter().any(|f| *f == path.to_string_lossy());
@@ -975,23 +1086,13 @@ fn grid_view(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, cx:
         let hk3 = (st.hover == Some(Hit::LiveWe)) as u8 as f32;
         crate::prefs::button(p, pm, bw + bw2 + 16.0, mid, bw3, we_label, "travel_explore", t.highest, t.text, hk3, 0.0, s);
         hits.push((bw + bw2 + 16.0, 0.0, bw3, 40.0, Hit::LiveWe));
-        let mut rx = w - 52.0;
-        toggle(pm, t, rx, mid, cx.live_pause, s);
-        hits.push((rx, mid - 16.0, 52.0, 32.0, Hit::LivePause));
-        let l1 = p.width("Pause when covered", 11.0 * s) / s;
-        rx -= 8.0 + l1;
-        p.text_k(pm, "Pause when covered", rx * s, mid * s, 11.0 * s, t.sub, 0);
-        rx -= 10.0 + 8.0 + 52.0;
-        toggle(pm, t, rx, mid, cx.live_sound, s);
-        hits.push((rx, mid - 16.0, 52.0, 32.0, Hit::LiveSound));
-        let l2 = p.width("Sound", 11.0 * s) / s;
-        p.text_k(pm, "Sound", (rx - 8.0 - l2) * s, mid * s, 11.0 * s, t.sub, 0);
-        // (the gear: this wallpaper's own frame rate, quality and the rest, in a panel at the side)
-        let gx = rx - 8.0 - l2 - 14.0 - 40.0;
-        if let Some(path) = round_rect(gx * s, 0.0, 40.0 * s, 40.0 * s, 10.0 * s) { fill(pm, &path, if st.tune_open { t.selected } else if st.hover == Some(Hit::LiveTune) { t.high } else { t.container }); }
+        // (the gear, at the edge: sound, pausing and this wallpaper's own frame rate, quality and
+        // the rest, in the side menu)
+        let gx = w - 40.0;
+        if let Some(path) = round_rect(gx * s, 0.0, 40.0 * s, 40.0 * s, 10.0 * s) { fill(pm, &path, if st.side_on(1) { t.selected } else if st.hover == Some(Hit::LiveTune) { t.high } else { t.container }); }
         crate::cc::glyph_f(p, pm, "settings", gx + 20.0, mid, 20.0, t.text, s, false);
         hits.push((gx, 0.0, 40.0, 40.0, Hit::LiveTune));
-        if st.tune_open { tune_panel(p, pm, t, st, cx, w, h, s, hits); }
+        if st.side == 1 { let k = st.side_k.now(); side_layer(pm, k, st.side_k.goal() > 0.5, s, w - 340.0f32.min(w * 0.6), hits, |pm, hits| tune_panel(p, pm, t, st, cx, w, h, s, hits)); }
     }
     // (thumbnails far from view let go)
     let lo = first.saturating_sub(cols * 8);
@@ -1002,6 +1103,7 @@ fn grid_view(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, cx:
     let hi2 = (last + cols * 3).min(items.len());
     let near2: std::collections::HashSet<usize> = items[lo2..hi2].iter().copied().collect();
     st.tiles.retain(|k, _| near2.contains(k));
+    st.overlays.retain(|k, _| near2.contains(k));
     let _ = keep;
     // (the star's hits first: they're over their cards)
     hits.sort_by_key(|h| match h.4 { Hit::Star(_) => 1u8, Hit::Tune(..) => 2, _ => 0 });
@@ -1047,6 +1149,15 @@ pub fn redraw() { if let Some(tx) = REDRAW.get() { let _ = tx.send(()); } }
 pub fn wh<R>(f: impl FnOnce(&mut WhData) -> R) -> R { let mut g = WH.lock().unwrap_or_else(|e| e.into_inner()); f(g.get_or_insert_with(|| WhData { phase: "idle", last: 1, ..Default::default() })) }
 
 /// the search: what's typed, the order, the kinds, only pictures sharp on the biggest screen
+/// how far down Wallhaven [0] and the Workshop [1] were scrolled when last left (another tab, the
+/// picker closed): they open there again, their results being kept too, instead of at the top
+pub static ONLINE_SCROLL: std::sync::Mutex<[f32; 2]> = std::sync::Mutex::new([0.0; 2]);
+/// the view shown now (Wallhaven or the Workshop) noted as left where it is
+pub fn keep_scroll(st: &State) {
+    if st.online && !st.ws_warn { if let Ok(mut k) = ONLINE_SCROLL.lock() { k[st.ws as usize] = st.wh_scroll_to; } }
+}
+pub fn kept_scroll(ws: bool) -> f32 { ONLINE_SCROLL.lock().map(|k| k[ws as usize]).unwrap_or(0.0) }
+
 #[derive(Clone)]
 pub struct WhSearch { pub query: String, pub sort: String, pub cats: String, pub fit: bool, pub screen: String }
 
@@ -1223,102 +1334,110 @@ fn wh_view(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, ox: f
     let shimmer = (st.born.elapsed().as_secs_f32() / 1.4).fract();
     let cw = w / 4.0;
     let chh = cw * 0.62;
-    let g = WH.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(d) = g.as_ref() else { return };
-    let mut anim = d.phase == "loading" || d.phase == "more" || d.downloads.values().any(|x| *x == "loading");
-    if d.items.is_empty() {
-        if d.phase == "loading" || d.phase == "idle" {
-            // (cards waiting, shimmering, and the spinner over them)
-            for n in 0..((gh / chh).ceil() as usize * 4).min(16) {
-                let (x, y) = (ox + (n % 4) as f32 * cw + 6.0, top + (n / 4) as f32 * chh + 6.0);
-                if y > h { break; }
-                skeleton(pm, t, &mut st.skel, x, y, cw - 12.0, chh - 12.0, shimmer, n, s);
-            }
-            spinner(pm, t.accent, ox + w / 2.0, top + gh / 2.0 - 18.0, 30.0, spin, s);
-            let lw = p.width_k("Searching Wallhaven…", 13.0 * s, 5) / s;
-            if let Some(bp) = round_rect((ox + w / 2.0 - lw / 2.0 - 14.0) * s, (top + gh / 2.0 + 8.0) * s, (lw + 28.0) * s, 30.0 * s, 15.0 * s) { fill(pm, &bp, fade(t.frame, 0.9)); }
-            p.text_k(pm, "Searching Wallhaven…", (ox + w / 2.0 - lw / 2.0) * s, (top + gh / 2.0 + 23.0) * s, 13.0 * s, t.text, 5);
-            drop(g);
-            st.wh_anim = true;
-            return;
-        }
-        let (icon, title, sub) = match d.phase {
-            "error" => ("cloud_off", "Wallhaven didn't answer", d.error.clone()),
-            _ => ("image_search", "Nothing found", if st.wh.fit { "Try other words, or turn off \"Sharp on my screen\" to see smaller pictures too.".into() } else { "Try other words.".into() }),
-        };
-        drop(g);
-        empty(p, pm, t, ox, w, h + top, icon, title, &sub, s);
-        if title == "Wallhaven didn't answer" {
-            let bw = crate::prefs::button_w(p, "Try again", "refresh", s);
-            let by = (h + top) / 2.0 + 120.0;
-            crate::prefs::button(p, pm, ox + (w - bw) / 2.0, by, bw, "Try again", "refresh", t.accent, t.on_accent, (st.hover == Some(Hit::WhRetry)) as u8 as f32, 0.0, s);
-            hits.push(((w - bw) / 2.0, by - 20.0, bw, 40.0, Hit::WhRetry));
-        }
-        st.wh_anim = false;
-        return;
-    }
-    let rows = d.items.len().div_ceil(4);
-    let foot = if d.phase == "more" { 60.0 } else { 10.0 };
-    let max = (rows as f32 * chh + foot - gh).max(0.0);
-    st.wh_scroll_to = st.wh_scroll_to.clamp(0.0, max);
-    let dd = st.wh_scroll_to - st.wh_scroll;
-    st.wh_scroll += if dd.abs() < 0.5 { dd } else { dd * 0.3 };
-    let sc = st.wh_scroll;
-    st.wh_more = d.phase == "done" && !d.stale && d.page < d.last && sc + gh > rows as f32 * chh - chh * 1.5;
-    let first = ((sc / chh).floor().max(0.0) as usize) * 4;
-    let last = ((((sc + gh) / chh).ceil() as usize + 1) * 4).min(d.items.len());
-    let speed = crate::draw::anim_speed().max(0.05);
-    for n in first..last {
-        let it = &d.items[n];
-        // (each one rises in as it first shows, one after another; its picture fades in as it comes)
-        let born = *st.wh_seen.entry(it.id.clone()).or_insert_with(|| now + std::time::Duration::from_millis(((n % 12) as u64 * 35).min(400)));
-        let e = if now < born { 0.0 } else { (now.duration_since(born).as_secs_f32() * speed / 0.38).min(1.0) };
-        let e = 1.0 - (1.0 - e).powi(3);
-        let (gx, gy) = ((n % 4) as f32 * cw, top + (n / 4) as f32 * chh - sc);
-        let (x, y, ww, hh) = (gx + 6.0, gy + 6.0 + 18.0 * (1.0 - e), cw - 12.0, chh - 12.0);
-        if gy + chh < top { continue; }
-        if e < 1.0 { anim = true; }
-        if e <= 0.0 { hits.push((gx, gy, cw, chh, Hit::WhGet(n))); continue; }
-        let r = (hh / 2.0).min(22.0);
-        let hov = st.hover == Some(Hit::WhGet(n));
-        let thumb = d.thumbs.get(&it.id);
-        let te = thumb.filter(|x| x.0.is_some()).map_or(0.0, |x| (now.duration_since(x.1).as_secs_f32() * speed / 0.3).min(1.0));
-        if te < 1.0 { anim = true; }
-        if te < 1.0 { skeleton_op(pm, t, &mut st.skel, ox + x, y, ww, hh, shimmer, n, e, s); }
-        if let Some(pic) = thumb.and_then(|x| x.0.as_ref()) {
-            let key = format!("{}|{}x{}", it.id, (ww * s) as u32, (hh * s) as u32);
-            if !st.wh_tiles.contains_key(&key) {
-                if let Some(mut tp) = Pixmap::new((ww * s).round() as u32, (hh * s).round() as u32) {
-                    let (tw, th) = (tp.width() as f32, tp.height() as f32);
-                    card(&mut tp.as_mut(), t, Some(pic), 0.0, 0.0, tw, th, r * s, false);
-                    st.wh_tiles.insert(key.clone(), tp);
+    // (the bar stays over the results: whatever scrolls up under it is cut away after, there)
+    let keep_rows = ((top * s).round() as usize * pm.width() as usize * 4).min(pm.data_mut().len());
+    let keep: Vec<u8> = pm.data_mut()[..keep_rows].to_vec();
+    let hits_from = hits.len();
+    'res: {
+        let g = WH.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(d) = g.as_ref() else { break 'res };
+        let mut anim = d.phase == "loading" || d.phase == "more" || d.downloads.values().any(|x| *x == "loading");
+        if d.items.is_empty() {
+            if d.phase == "loading" || d.phase == "idle" {
+                // (cards waiting, shimmering, and the spinner over them)
+                for n in 0..((gh / chh).ceil() as usize * 4).min(16) {
+                    let (x, y) = (ox + (n % 4) as f32 * cw + 6.0, top + (n / 4) as f32 * chh + 6.0);
+                    if y > h { break; }
+                    skeleton(pm, t, &mut st.skel, x, y, cw - 12.0, chh - 12.0, shimmer, n, s);
                 }
+                spinner(pm, t.accent, ox + w / 2.0, top + gh / 2.0 - 18.0, 30.0, spin, s);
+                let lw = p.width_k("Searching Wallhaven…", 13.0 * s, 5) / s;
+                if let Some(bp) = round_rect((ox + w / 2.0 - lw / 2.0 - 14.0) * s, (top + gh / 2.0 + 8.0) * s, (lw + 28.0) * s, 30.0 * s, 15.0 * s) { fill(pm, &bp, fade(t.frame, 0.9)); }
+                p.text_k(pm, "Searching Wallhaven…", (ox + w / 2.0 - lw / 2.0) * s, (top + gh / 2.0 + 23.0) * s, 13.0 * s, t.text, 5);
+                drop(g);
+                st.wh_anim = true;
+                break 'res;
             }
-            if let Some(tp) = st.wh_tiles.get(&key) { blit(pm, tp, ((ox + x) * s).round() as i32, (y * s).round() as i32, e * te, (0, i32::MAX)); }
+            let (icon, title, sub) = match d.phase {
+                "error" => ("cloud_off", "Wallhaven didn't answer", d.error.clone()),
+                _ => ("image_search", "Nothing found", if st.wh.fit { "Try other words, or turn off \"Sharp on my screen\" to see smaller pictures too.".into() } else { "Try other words.".into() }),
+            };
+            drop(g);
+            empty(p, pm, t, ox, w, h + top, icon, title, &sub, s);
+            if title == "Wallhaven didn't answer" {
+                let bw = crate::prefs::button_w(p, "Try again", "refresh", s);
+                let by = (h + top) / 2.0 + 120.0;
+                crate::prefs::button(p, pm, ox + (w - bw) / 2.0, by, bw, "Try again", "refresh", t.accent, t.on_accent, (st.hover == Some(Hit::WhRetry)) as u8 as f32, 0.0, s);
+                hits.push(((w - bw) / 2.0, by - 20.0, bw, 40.0, Hit::WhRetry));
+            }
+            st.wh_anim = false;
+            break 'res;
         }
-        if hov { if let Some(path) = round_rect((ox + x) * s + 1.0, y * s + 1.0, ww * s - 2.0, hh * s - 2.0, r * s - 1.0) { stroke(pm, &path, fade(t.accent, 0.9), 2.0 * s); } }
-        // (its size, bottom left; the download button, bottom right)
-        let res = it.res.replace('x', " × ");
-        let rw = p.width(&res, 10.0 * s) / s + 16.0;
-        if let Some(bp) = round_rect((ox + x + 10.0) * s, (y + hh - 10.0 - 24.0) * s, rw * s, 24.0 * s, 10.0 * s) { fill(pm, &bp, Color::from_rgba8(0, 0, 0, (140.0 * e) as u8)); }
-        p.text_k(pm, &res, (ox + x + 18.0) * s, (y + hh - 10.0 - 12.0) * s, 10.0 * s, fade(Color::WHITE, e), 0);
-        let state = d.downloads.get(&it.id).copied().unwrap_or("");
-        let (bx, by) = (x + ww - 8.0 - 40.0, y + hh - 8.0 - 40.0);
-        let fillc = match state { "done" => t.accent, "failed" => p.colors.m("error", (255, 180, 171), 1.0), _ => if hov { t.accent } else { Color::from_rgba8(0, 0, 0, 153) } };
-        if let Some(bp) = round_rect((ox + bx) * s, by * s, 40.0 * s, 40.0 * s, 12.0 * s) { fill(pm, &bp, fade(fillc, e)); }
-        let ink = if state == "done" || (hov && state.is_empty()) { t.on_accent } else { Color::WHITE };
-        if state == "loading" { spinner(pm, fade(Color::WHITE, e), ox + bx + 20.0, by + 20.0, 18.0, spin, s); }
-        else { crate::cc::glyph_f(p, pm, match state { "done" => "check", "failed" => "refresh", _ => "download" }, ox + bx + 20.0, by + 20.0, 22.0, fade(ink, e), s, false); }
-        hits.push((gx, gy, cw, chh, Hit::WhGet(n)));
+        let rows = d.items.len().div_ceil(4);
+        let foot = if d.phase == "more" { 60.0 } else { 10.0 };
+        let max = (rows as f32 * chh + foot - gh).max(0.0);
+        st.wh_scroll_to = st.wh_scroll_to.clamp(0.0, max);
+        let dd = st.wh_scroll_to - st.wh_scroll;
+        st.wh_scroll += if dd.abs() < 0.5 { dd } else { dd * 0.3 };
+        let sc = st.wh_scroll;
+        st.wh_more = d.phase == "done" && !d.stale && d.page < d.last && sc + gh > rows as f32 * chh - chh * 1.5;
+        let first = ((sc / chh).floor().max(0.0) as usize) * 4;
+        let last = ((((sc + gh) / chh).ceil() as usize + 1) * 4).min(d.items.len());
+        let speed = crate::draw::anim_speed().max(0.05);
+        for n in first..last {
+            let it = &d.items[n];
+            // (each one rises in as it first shows, one after another; its picture fades in as it comes)
+            let born = *st.wh_seen.entry(it.id.clone()).or_insert_with(|| now + std::time::Duration::from_millis(((n % 12) as u64 * 35).min(400)));
+            let e = if now < born { 0.0 } else { (now.duration_since(born).as_secs_f32() * speed / 0.38).min(1.0) };
+            let e = 1.0 - (1.0 - e).powi(3);
+            let (gx, gy) = ((n % 4) as f32 * cw, top + (n / 4) as f32 * chh - sc);
+            let (x, y, ww, hh) = (gx + 6.0, gy + 6.0 + 18.0 * (1.0 - e), cw - 12.0, chh - 12.0);
+            if gy + chh < top { continue; }
+            if e < 1.0 { anim = true; }
+            if e <= 0.0 { hits.push((gx, gy, cw, chh, Hit::WhGet(n))); continue; }
+            let r = (hh / 2.0).min(22.0);
+            let hov = st.hover == Some(Hit::WhGet(n));
+            let thumb = d.thumbs.get(&it.id);
+            let te = thumb.filter(|x| x.0.is_some()).map_or(0.0, |x| (now.duration_since(x.1).as_secs_f32() * speed / 0.3).min(1.0));
+            if te < 1.0 { anim = true; }
+            if te < 1.0 { skeleton_op(pm, t, &mut st.skel, ox + x, y, ww, hh, shimmer, n, e, s); }
+            if let Some(pic) = thumb.and_then(|x| x.0.as_ref()) {
+                let key = format!("{}|{}x{}", it.id, (ww * s) as u32, (hh * s) as u32);
+                if !st.wh_tiles.contains_key(&key) {
+                    if let Some(mut tp) = Pixmap::new((ww * s).round() as u32, (hh * s).round() as u32) {
+                        let (tw, th) = (tp.width() as f32, tp.height() as f32);
+                        card(&mut tp.as_mut(), t, Some(pic), 0.0, 0.0, tw, th, r * s, false);
+                        st.wh_tiles.insert(key.clone(), tp);
+                    }
+                }
+                if let Some(tp) = st.wh_tiles.get(&key) { blit(pm, tp, ((ox + x) * s).round() as i32, (y * s).round() as i32, e * te, (0, i32::MAX)); }
+            }
+            if hov { if let Some(path) = round_rect((ox + x) * s + 1.0, y * s + 1.0, ww * s - 2.0, hh * s - 2.0, r * s - 1.0) { stroke(pm, &path, fade(t.accent, 0.9), 2.0 * s); } }
+            // (its size, bottom left; the download button, bottom right)
+            let res = it.res.replace('x', " × ");
+            let rw = p.width(&res, 10.0 * s) / s + 16.0;
+            if let Some(bp) = round_rect((ox + x + 10.0) * s, (y + hh - 10.0 - 24.0) * s, rw * s, 24.0 * s, 10.0 * s) { fill(pm, &bp, Color::from_rgba8(0, 0, 0, (140.0 * e) as u8)); }
+            p.text_k(pm, &res, (ox + x + 18.0) * s, (y + hh - 10.0 - 12.0) * s, 10.0 * s, fade(Color::WHITE, e), 0);
+            let state = d.downloads.get(&it.id).copied().unwrap_or("");
+            let (bx, by) = (x + ww - 8.0 - 40.0, y + hh - 8.0 - 40.0);
+            let fillc = match state { "done" => t.accent, "failed" => p.colors.m("error", (255, 180, 171), 1.0), _ => if hov { t.accent } else { Color::from_rgba8(0, 0, 0, 153) } };
+            if let Some(bp) = round_rect((ox + bx) * s, by * s, 40.0 * s, 40.0 * s, 12.0 * s) { fill(pm, &bp, fade(fillc, e)); }
+            let ink = if state == "done" || (hov && state.is_empty()) { t.on_accent } else { Color::WHITE };
+            if state == "loading" { spinner(pm, fade(Color::WHITE, e), ox + bx + 20.0, by + 20.0, 18.0, spin, s); }
+            else { crate::cc::glyph_f(p, pm, match state { "done" => "check", "failed" => "refresh", _ => "download" }, ox + bx + 20.0, by + 20.0, 22.0, fade(ink, e), s, false); }
+            hits.push((gx, gy, cw, chh, Hit::WhGet(n)));
+        }
+        if d.phase == "more" { spinner(pm, t.accent, ox + w / 2.0, top + rows as f32 * chh - sc + 30.0, 24.0, spin, s); }
+        if d.stale || d.phase == "loading" {
+            // (old results up while new ones come: a small spinner by the search)
+            spinner(pm, t.accent, ox + w - 14.0, top - 7.0 - 14.0 + 7.0, 12.0, spin, s);
+            anim = true;
+        }
+        drop(g);
+        st.wh_anim = anim;
     }
-    if d.phase == "more" { spinner(pm, t.accent, ox + w / 2.0, top + rows as f32 * chh - sc + 30.0, 24.0, spin, s); }
-    if d.stale || d.phase == "loading" {
-        // (old results up while new ones come: a small spinner by the search)
-        spinner(pm, t.accent, ox + w - 14.0, top - 7.0 - 14.0 + 7.0, 12.0, spin, s);
-        anim = true;
-    }
-    drop(g);
-    st.wh_anim = anim;
+    pm.data_mut()[..keep_rows].copy_from_slice(&keep);
+    for hh in hits[hits_from..].iter_mut() { let b = hh.1 + hh.3; hh.1 = hh.1.max(top); hh.3 = (b - hh.1).max(0.0); }
     // (tiles far from view let go)
     if st.wh_tiles.len() > 120 { st.wh_tiles.clear(); }
 }
@@ -1356,9 +1475,12 @@ fn short_size(b: u64) -> String { if b >= 1 << 30 { format!("{:.1} GB", b as f64
 /// else its page in Steam to subscribe
 #[allow(clippy::too_many_arguments)]
 fn ws_view(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, ox: f32, w: f32, h: f32, s: f32, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) {
-    if !st.ws_warn { ws_body(p, pm, t, st, ox, w, h, s, hits); return; }
-    // (the notice over it: what's under it can't be pressed)
-    ws_body(p, pm, t, st, ox, w, h, s, &mut Vec::new());
+    if !st.ws_warn {
+        ws_body(p, pm, t, st, ox, w, h, s, hits);
+        if st.side == 2 { let k = st.side_k.now(); side_layer(pm, k, st.side_k.goal() > 0.5, s, ox + w - 340.0f32.min(w * 0.6), hits, |pm, hits| res_panel(p, pm, t, st, ox, w, h, s, hits)); }
+        return;
+    }
+    // (Wallpaper Engine not installed: the notice alone, nothing of the Workshop under it)
     if let Some(path) = round_rect(ox * s, 0.0, w * s, h * s, 16.0 * s) { fill(pm, &path, fade(t.frame, 0.82)); }
     // (the last hit that fits wins: this one first, under the notice's buttons)
     hits.push((0.0, 0.0, w, h, Hit::Panel));
@@ -1366,26 +1488,22 @@ fn ws_view(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, ox: f
     let (cx, cy) = (ox + (w - cw) / 2.0, (h - ch) / 2.0);
     if let Some(path) = round_rect(cx * s, cy * s, cw * s, ch * s, 24.0 * s) { fill(pm, &path, t.container); stroke(pm, &path, fade(t.accent, 0.6), 1.5 * s); }
     crate::cc::glyph_f(p, pm, "warning", cx + 28.0 + 14.0, cy + 40.0, 28.0, t.accent, s, true);
-    p.text_k(pm, "You need Wallpaper Engine for these", (cx + 70.0) * s, (cy + 40.0) * s, 17.0 * s, t.text, 5);
-    let lines = ["Browsing is free, but Steam only downloads Workshop wallpapers for", "people who own Wallpaper Engine (a paid app on Steam) and have it", "installed. It never has to run: Monolith plays its video wallpapers", "itself. Scenes and web wallpapers only work in Wallpaper Engine."];
+    p.text_k(pm, "You need Wallpaper Engine for this", (cx + 70.0) * s, (cy + 40.0) * s, 17.0 * s, t.text, 5);
+    let lines = ["The Workshop's wallpapers are made for Wallpaper Engine, a paid app", "on Steam, and Steam only downloads them for people who own it and", "have it installed. Install it in Steam and this opens; it never has", "to run: Monolith plays its video wallpapers itself."];
     for (i, l) in lines.iter().enumerate() { p.text_k(pm, l, (cx + 28.0) * s, (cy + 88.0 + i as f32 * 22.0) * s, 12.0 * s, t.sub, 0); }
     let by = cy + ch - 28.0 - 20.0;
     let hv = st.hover;
     let b1 = crate::prefs::button_w(p, "Get it on Steam", "open_in_new", s);
     crate::prefs::button(p, pm, cx + 28.0, by, b1, "Get it on Steam", "open_in_new", t.accent, t.on_accent, (hv == Some(Hit::WsInstall)) as u8 as f32, 0.0, s);
     hits.push((cx + 28.0 - ox, by - 20.0, b1, 40.0, Hit::WsInstall));
-    let b2 = crate::prefs::button_w(p, "Browse anyway", "travel_explore", s);
-    crate::prefs::button(p, pm, cx + 28.0 + b1 + 10.0, by, b2, "Browse anyway", "travel_explore", t.highest, t.text, (hv == Some(Hit::WsWarnOk)) as u8 as f32, 0.0, s);
+    let b2 = crate::prefs::button_w(p, "Back", "arrow_back", s);
+    crate::prefs::button(p, pm, cx + 28.0 + b1 + 10.0, by, b2, "Back", "arrow_back", t.highest, t.text, (hv == Some(Hit::WsWarnOk)) as u8 as f32, 0.0, s);
     hits.push((cx + 28.0 + b1 + 10.0 - ox, by - 20.0, b2, 40.0, Hit::WsWarnOk));
-    let nw = p.width("Don't show again", 11.0 * s) / s;
-    let nx = cx + cw - 28.0 - nw;
-    p.text_k(pm, "Don't show again", nx * s, by * s, 11.0 * s, if hv == Some(Hit::WsWarnNever) { t.text } else { t.sub }, 0);
-    hits.push((nx - 8.0 - ox, by - 16.0, nw + 16.0, 32.0, Hit::WsWarnNever));
 }
 
 #[allow(clippy::too_many_arguments)]
 fn ws_body(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, ox: f32, w: f32, h: f32, s: f32, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) {
-    use crate::wengine::{AGES, DAYS, GENRES, MISC, RESOLUTIONS, SORTS};
+    use crate::wengine::{AGES, DAYS, GENRES, MISC, SORTS};
     let mid = 20.0;
     let sort_w = 560.0;
     let nf = st.ws_q.filters_on();
@@ -1427,7 +1545,7 @@ fn ws_body(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, ox: f
     hits.push((x, 0.0, f_w, 40.0, Hit::WsFilters));
     // (how they play: frame rate, quality, sound… in Settings)
     x += f_w + 10.0;
-    if let Some(path) = round_rect((ox + x) * s, 0.0, 40.0 * s, 40.0 * s, 10.0 * s) { fill(pm, &path, if st.hover == Some(Hit::WsSettings) { t.high } else { t.container }); }
+    if let Some(path) = round_rect((ox + x) * s, 0.0, 40.0 * s, 40.0 * s, 10.0 * s) { fill(pm, &path, if st.side_on(2) || !st.ws_q.res.is_empty() { t.selected } else if st.hover == Some(Hit::WsSettings) { t.high } else { t.container }); }
     crate::cc::glyph_f(p, pm, "settings", ox + x + 20.0, mid, 20.0, t.text, s, false);
     hits.push((x, 0.0, 40.0, 40.0, Hit::WsSettings));
     let mut top = 40.0 + 14.0;
@@ -1460,11 +1578,6 @@ fn ws_body(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, ox: f
         y += chips(p, pm, t, ox, lab, y, cw, &days, &|i| popular && DAYS[i].0 == q.days, hv, &Hit::WsDays, s, hits) + 18.0;
         row(p, pm, y, "Age rating", "");
         y += chips(p, pm, t, ox, lab, y, cw, AGES, &|i| AGES[i] == q.age, hv, &Hit::WsAge, s, hits) + 18.0;
-        row(p, pm, y, "Resolution", "");
-        let mut res: Vec<String> = vec!["Any".into(), if q.screen.is_empty() { "My screen".into() } else { format!("My screen ({})", q.screen.replace('x', " × ")) }];
-        res.extend(RESOLUTIONS.iter().map(|r| r.to_string()));
-        let res_r: Vec<&str> = res.iter().map(|x| x.as_str()).collect();
-        y += chips(p, pm, t, ox, lab, y, cw, &res_r, &|i| match i { 0 => q.res.is_empty(), 1 => q.res == "screen", _ => q.res == RESOLUTIONS[i - 2] }, hv, &Hit::WsRes, s, hits) + 18.0;
         row(p, pm, y, "Genres", "all picked must match");
         y += chips(p, pm, t, ox, lab, y, cw, GENRES, &|i| q.genres.iter().any(|g| g == GENRES[i]), hv, &Hit::WsGenre, s, hits) + 18.0;
         row(p, pm, y, "Other", "all picked must match");
@@ -1486,122 +1599,132 @@ fn ws_body(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, ox: f
     let shimmer = (st.born.elapsed().as_secs_f32() / 1.4).fract();
     let cw = w / 4.0;
     let chh = cw * 0.62;
-    let g = crate::wengine::WS.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(d) = g.as_ref() else { return };
-    let mut anim = d.phase == "loading" || d.phase == "more" || !d.pending.is_empty();
-    if d.items.is_empty() {
-        if d.phase == "loading" || d.phase == "idle" {
-            for n in 0..((gh / chh).ceil() as usize * 4).min(16) {
-                let (x, y) = (ox + (n % 4) as f32 * cw + 6.0, top + (n / 4) as f32 * chh + 6.0);
-                if y > h { break; }
-                skeleton(pm, t, &mut st.skel, x, y, cw - 12.0, chh - 12.0, shimmer, n, s);
-            }
-            spinner(pm, t.accent, ox + w / 2.0, top + gh / 2.0 - 18.0, 30.0, spin, s);
-            let lw = p.width_k("Searching the Workshop…", 13.0 * s, 5) / s;
-            if let Some(bp) = round_rect((ox + w / 2.0 - lw / 2.0 - 14.0) * s, (top + gh / 2.0 + 8.0) * s, (lw + 28.0) * s, 30.0 * s, 15.0 * s) { fill(pm, &bp, fade(t.frame, 0.9)); }
-            p.text_k(pm, "Searching the Workshop…", (ox + w / 2.0 - lw / 2.0) * s, (top + gh / 2.0 + 23.0) * s, 13.0 * s, t.text, 5);
-            drop(g);
-            st.wh_anim = true;
-            return;
-        }
-        let err = d.phase == "error";
-        let (icon, title, sub) = if err { ("cloud_off", "The Workshop didn't answer", d.error.clone()) } else { ("image_search", "Nothing found", if st.ws_q.filters_on() > 0 { "Try other words, or fewer filters.".to_string() } else { "Try other words.".to_string() }) };
-        drop(g);
-        empty(p, pm, t, ox, w, h + top, icon, title, &sub, s);
-        if err {
-            let bw = crate::prefs::button_w(p, "Try again", "refresh", s);
-            let by = (h + top) / 2.0 + 120.0;
-            crate::prefs::button(p, pm, ox + (w - bw) / 2.0, by, bw, "Try again", "refresh", t.accent, t.on_accent, (st.hover == Some(Hit::WsRetry)) as u8 as f32, 0.0, s);
-            hits.push(((w - bw) / 2.0, by - 20.0, bw, 40.0, Hit::WsRetry));
-        }
-        st.wh_anim = false;
-        return;
-    }
-    let rows = d.items.len().div_ceil(4);
-    let foot = if d.phase == "more" { 60.0 } else { 10.0 };
-    let max = (rows as f32 * chh + foot - gh).max(0.0);
-    st.wh_scroll_to = st.wh_scroll_to.clamp(0.0, max);
-    let dd = st.wh_scroll_to - st.wh_scroll;
-    st.wh_scroll += if dd.abs() < 0.5 { dd } else { dd * 0.3 };
-    let sc = st.wh_scroll;
-    st.wh_more = d.phase == "done" && !d.stale && d.page < d.last && sc + gh > rows as f32 * chh - chh * 1.5;
-    let first = ((sc / chh).floor().max(0.0) as usize) * 4;
-    let last = ((((sc + gh) / chh).ceil() as usize + 1) * 4).min(d.items.len());
-    let speed = crate::draw::anim_speed().max(0.05);
-    let current = current().unwrap_or_default();
-    for n in first..last {
-        let it = &d.items[n];
-        let key_id = format!("ws:{}", it.id);
-        let born = *st.wh_seen.entry(key_id.clone()).or_insert_with(|| now + std::time::Duration::from_millis(((n % 12) as u64 * 35).min(400)));
-        let e = if now < born { 0.0 } else { (now.duration_since(born).as_secs_f32() * speed / 0.38).min(1.0) };
-        let e = 1.0 - (1.0 - e).powi(3);
-        let (gx, gy) = ((n % 4) as f32 * cw, top + (n / 4) as f32 * chh - sc);
-        let (x, y, ww, hh) = (gx + 6.0, gy + 6.0 + 18.0 * (1.0 - e), cw - 12.0, chh - 12.0);
-        if gy + chh < top { continue; }
-        if e < 1.0 { anim = true; }
-        if e <= 0.0 { hits.push((gx, gy, cw, chh, Hit::WsGet(n))); continue; }
-        let r = (hh / 2.0).min(22.0);
-        let hov = st.hover == Some(Hit::WsGet(n));
-        let thumb = d.thumbs.get(&it.id);
-        let te = thumb.map_or(0.0, |x| (now.duration_since(x.1).as_secs_f32() * speed / 0.3).min(1.0));
-        if te < 1.0 { anim = true; }
-        if thumb.is_none() || te < 1.0 { skeleton_op(pm, t, &mut st.skel, ox + x, y, ww, hh, shimmer, n, e, s); }
-        let key = format!("{key_id}|{}x{}", (ww * s) as u32, (hh * s) as u32);
-        if thumb.is_some() && !st.wh_tiles.contains_key(&key) {
-            if let Some(mut tp) = Pixmap::new((ww * s).round() as u32, (hh * s).round() as u32) {
-                let (tw, th) = (tp.width() as f32, tp.height() as f32);
-                let pic = thumb.and_then(|x| x.0.as_ref());
-                card(&mut tp.as_mut(), t, pic, 0.0, 0.0, tw, th, r * s, false);
-                if pic.is_none() { crate::cc::glyph_f(p, &mut tp.as_mut(), "movie", tw / s / 2.0, th / s / 2.0, 40.0, t.faint, s, false); }
-                // (a dark fall at the bottom for the title)
-                if let Some(path_) = round_rect(0.0, th * 0.5, tw, th * 0.5, 0.0) {
-                    let mut paint = tiny_skia::Paint::default();
-                    paint.shader = tiny_skia::LinearGradient::new(tiny_skia::Point::from_xy(0.0, th * 0.5), tiny_skia::Point::from_xy(0.0, th), vec![tiny_skia::GradientStop::new(0.0, Color::from_rgba8(0, 0, 0, 0)), tiny_skia::GradientStop::new(1.0, Color::from_rgba8(0, 0, 0, 170))], tiny_skia::SpreadMode::Pad, Transform::identity()).unwrap_or(paint.shader);
-                    let mut cm = tiny_skia::Mask::new(tp.width(), tp.height());
-                    if let (Some(m), Some(rp)) = (&mut cm, round_rect(0.0, 0.0, tw, th, r * s)) { m.fill_path(&rp, tiny_skia::FillRule::Winding, true, Transform::identity()); }
-                    tp.fill_path(&path_, &paint, tiny_skia::FillRule::Winding, Transform::identity(), cm.as_ref());
+    // (the bar stays over the results: whatever scrolls up under it is cut away after, there)
+    let keep_rows = ((top * s).round() as usize * pm.width() as usize * 4).min(pm.data_mut().len());
+    let keep: Vec<u8> = pm.data_mut()[..keep_rows].to_vec();
+    let hits_from = hits.len();
+    let mut stale_spin = false;
+    'res: {
+        let g = crate::wengine::WS.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(d) = g.as_ref() else { break 'res };
+        let mut anim = d.phase == "loading" || d.phase == "more" || !d.pending.is_empty();
+        if d.items.is_empty() {
+            if d.phase == "loading" || d.phase == "idle" {
+                for n in 0..((gh / chh).ceil() as usize * 4).min(16) {
+                    let (x, y) = (ox + (n % 4) as f32 * cw + 6.0, top + (n / 4) as f32 * chh + 6.0);
+                    if y > h { break; }
+                    skeleton(pm, t, &mut st.skel, x, y, cw - 12.0, chh - 12.0, shimmer, n, s);
                 }
-                st.wh_tiles.insert(key.clone(), tp);
+                spinner(pm, t.accent, ox + w / 2.0, top + gh / 2.0 - 18.0, 30.0, spin, s);
+                let lw = p.width_k("Searching the Workshop…", 13.0 * s, 5) / s;
+                if let Some(bp) = round_rect((ox + w / 2.0 - lw / 2.0 - 14.0) * s, (top + gh / 2.0 + 8.0) * s, (lw + 28.0) * s, 30.0 * s, 15.0 * s) { fill(pm, &bp, fade(t.frame, 0.9)); }
+                p.text_k(pm, "Searching the Workshop…", (ox + w / 2.0 - lw / 2.0) * s, (top + gh / 2.0 + 23.0) * s, 13.0 * s, t.text, 5);
+                drop(g);
+                st.wh_anim = true;
+                break 'res;
             }
+            let err = d.phase == "error";
+            let (icon, title, sub) = if err { ("cloud_off", "The Workshop didn't answer", d.error.clone()) } else { ("image_search", "Nothing found", if st.ws_q.filters_on() > 0 { "Try other words, or fewer filters.".to_string() } else { "Try other words.".to_string() }) };
+            drop(g);
+            empty(p, pm, t, ox, w, h + top, icon, title, &sub, s);
+            if err {
+                let bw = crate::prefs::button_w(p, "Try again", "refresh", s);
+                let by = (h + top) / 2.0 + 120.0;
+                crate::prefs::button(p, pm, ox + (w - bw) / 2.0, by, bw, "Try again", "refresh", t.accent, t.on_accent, (st.hover == Some(Hit::WsRetry)) as u8 as f32, 0.0, s);
+                hits.push(((w - bw) / 2.0, by - 20.0, bw, 40.0, Hit::WsRetry));
+            }
+            st.wh_anim = false;
+            break 'res;
         }
-        if let Some(tp) = st.wh_tiles.get(&key) { blit(pm, tp, ((ox + x) * s).round() as i32, (y * s).round() as i32, e * te, (0, i32::MAX)); }
-        let local = d.local.contains(&it.id);
-        let using = local && !current.is_empty() && current.contains(&format!("/431960/{}/", it.id));
-        if hov || using { if let Some(path) = round_rect((ox + x) * s + 1.0, y * s + 1.0, ww * s - 2.0, hh * s - 2.0, r * s - 1.0) { stroke(pm, &path, fade(t.accent, if using { 1.0 } else { 0.9 }), 2.0 * s); } }
-        // (title and what it is, bottom left; the button, bottom right)
-        let room = (ww - 24.0 - 48.0) * s;
-        let mut nm = it.title.clone();
-        if p.width_k(&nm, 11.5 * s, 5) > room { while !nm.is_empty() && p.width_k(&format!("{nm}…"), 11.5 * s, 5) > room { nm.pop(); } nm.push('…'); }
-        p.text_k(pm, &nm, (ox + x + 14.0) * s, (y + hh - 34.0) * s, 11.5 * s, fade(Color::WHITE, e), 5);
-        let meta: Vec<String> = [it.res.clone(), short_size(it.size), if it.subs > 0 { format!("{} subscribers", short_num(it.subs)) } else { String::new() }].into_iter().filter(|x| !x.is_empty()).collect();
-        let mut meta = meta.join("  ·  ");
-        if p.width(&meta, 10.0 * s) > room { while !meta.is_empty() && p.width(&format!("{meta}…"), 10.0 * s) > room { meta.pop(); } meta.push('…'); }
-        p.text_k(pm, &meta, (ox + x + 14.0) * s, (y + hh - 16.0) * s, 10.0 * s, fade(Color::from_rgba8(255, 255, 255, 190), e), 0);
-        let pending = d.pending.contains(&it.id);
-        let (bx, by) = (x + ww - 8.0 - 40.0, y + hh - 8.0 - 40.0);
-        let fillc = if local { t.accent } else if hov { t.accent } else { Color::from_rgba8(0, 0, 0, 153) };
-        if let Some(bp) = round_rect((ox + bx) * s, by * s, 40.0 * s, 40.0 * s, 12.0 * s) { fill(pm, &bp, fade(fillc, e)); }
-        let ink = if local || hov { t.on_accent } else { Color::WHITE };
-        if pending { spinner(pm, fade(Color::WHITE, e), ox + bx + 20.0, by + 20.0, 18.0, spin, s); }
-        else { crate::cc::glyph_f(p, pm, if using { "check" } else if local { "wallpaper" } else { "add" }, ox + bx + 20.0, by + 20.0, 22.0, fade(ink, e), s, false); }
-        // (on the card: what pressing it does)
-        if hov && !pending {
-            let tip = if local { if using { "Your wallpaper" } else { "Set as wallpaper" } } else { "Subscribe in Steam" };
-            let tw2 = p.width_k(tip, 10.5 * s, 5) / s + 20.0;
-            if let Some(bp) = round_rect((ox + x + 10.0) * s, (y + 10.0) * s, tw2 * s, 24.0 * s, 12.0 * s) { fill(pm, &bp, Color::from_rgba8(0, 0, 0, 170)); }
-            p.text_k(pm, tip, (ox + x + 20.0) * s, (y + 22.0) * s, 10.5 * s, Color::WHITE, 5);
-        } else if pending {
-            let tip = "Waiting for Steam…";
-            let tw2 = p.width_k(tip, 10.5 * s, 5) / s + 20.0;
-            if let Some(bp) = round_rect((ox + x + 10.0) * s, (y + 10.0) * s, tw2 * s, 24.0 * s, 12.0 * s) { fill(pm, &bp, Color::from_rgba8(0, 0, 0, 170)); }
-            p.text_k(pm, tip, (ox + x + 20.0) * s, (y + 22.0) * s, 10.5 * s, Color::WHITE, 5);
+        let rows = d.items.len().div_ceil(4);
+        let foot = if d.phase == "more" { 60.0 } else { 10.0 };
+        let max = (rows as f32 * chh + foot - gh).max(0.0);
+        st.wh_scroll_to = st.wh_scroll_to.clamp(0.0, max);
+        let dd = st.wh_scroll_to - st.wh_scroll;
+        st.wh_scroll += if dd.abs() < 0.5 { dd } else { dd * 0.3 };
+        let sc = st.wh_scroll;
+        st.wh_more = d.phase == "done" && !d.stale && d.page < d.last && sc + gh > rows as f32 * chh - chh * 1.5;
+        let first = ((sc / chh).floor().max(0.0) as usize) * 4;
+        let last = ((((sc + gh) / chh).ceil() as usize + 1) * 4).min(d.items.len());
+        let speed = crate::draw::anim_speed().max(0.05);
+        let current = current().unwrap_or_default();
+        for n in first..last {
+            let it = &d.items[n];
+            let key_id = format!("ws:{}", it.id);
+            let born = *st.wh_seen.entry(key_id.clone()).or_insert_with(|| now + std::time::Duration::from_millis(((n % 12) as u64 * 35).min(400)));
+            let e = if now < born { 0.0 } else { (now.duration_since(born).as_secs_f32() * speed / 0.38).min(1.0) };
+            let e = 1.0 - (1.0 - e).powi(3);
+            let (gx, gy) = ((n % 4) as f32 * cw, top + (n / 4) as f32 * chh - sc);
+            let (x, y, ww, hh) = (gx + 6.0, gy + 6.0 + 18.0 * (1.0 - e), cw - 12.0, chh - 12.0);
+            if gy + chh < top { continue; }
+            if e < 1.0 { anim = true; }
+            if e <= 0.0 { hits.push((gx, gy, cw, chh, Hit::WsGet(n))); continue; }
+            let r = (hh / 2.0).min(22.0);
+            let hov = st.hover == Some(Hit::WsGet(n));
+            let thumb = d.thumbs.get(&it.id);
+            let te = thumb.map_or(0.0, |x| (now.duration_since(x.1).as_secs_f32() * speed / 0.3).min(1.0));
+            if te < 1.0 { anim = true; }
+            if thumb.is_none() || te < 1.0 { skeleton_op(pm, t, &mut st.skel, ox + x, y, ww, hh, shimmer, n, e, s); }
+            let key = format!("{key_id}|{}x{}", (ww * s) as u32, (hh * s) as u32);
+            if thumb.is_some() && !st.wh_tiles.contains_key(&key) {
+                if let Some(mut tp) = Pixmap::new((ww * s).round() as u32, (hh * s).round() as u32) {
+                    let (tw, th) = (tp.width() as f32, tp.height() as f32);
+                    let pic = thumb.and_then(|x| x.0.as_ref());
+                    card(&mut tp.as_mut(), t, pic, 0.0, 0.0, tw, th, r * s, false);
+                    if pic.is_none() { crate::cc::glyph_f(p, &mut tp.as_mut(), "movie", tw / s / 2.0, th / s / 2.0, 40.0, t.faint, s, false); }
+                    // (a dark fall at the bottom for the title)
+                    if let Some(path_) = round_rect(0.0, th * 0.5, tw, th * 0.5, 0.0) {
+                        let mut paint = tiny_skia::Paint::default();
+                        paint.shader = tiny_skia::LinearGradient::new(tiny_skia::Point::from_xy(0.0, th * 0.5), tiny_skia::Point::from_xy(0.0, th), vec![tiny_skia::GradientStop::new(0.0, Color::from_rgba8(0, 0, 0, 0)), tiny_skia::GradientStop::new(1.0, Color::from_rgba8(0, 0, 0, 170))], tiny_skia::SpreadMode::Pad, Transform::identity()).unwrap_or(paint.shader);
+                        let mut cm = tiny_skia::Mask::new(tp.width(), tp.height());
+                        if let (Some(m), Some(rp)) = (&mut cm, round_rect(0.0, 0.0, tw, th, r * s)) { m.fill_path(&rp, tiny_skia::FillRule::Winding, true, Transform::identity()); }
+                        tp.fill_path(&path_, &paint, tiny_skia::FillRule::Winding, Transform::identity(), cm.as_ref());
+                    }
+                    st.wh_tiles.insert(key.clone(), tp);
+                }
+            }
+            if let Some(tp) = st.wh_tiles.get(&key) { blit(pm, tp, ((ox + x) * s).round() as i32, (y * s).round() as i32, e * te, (0, i32::MAX)); }
+            let local = d.local.contains(&it.id);
+            let using = local && !current.is_empty() && current.contains(&format!("/431960/{}/", it.id));
+            if hov || using { if let Some(path) = round_rect((ox + x) * s + 1.0, y * s + 1.0, ww * s - 2.0, hh * s - 2.0, r * s - 1.0) { stroke(pm, &path, fade(t.accent, if using { 1.0 } else { 0.9 }), 2.0 * s); } }
+            // (title and what it is, bottom left; the button, bottom right)
+            let room = (ww - 24.0 - 48.0) * s;
+            let mut nm = it.title.clone();
+            if p.width_k(&nm, 11.5 * s, 5) > room { while !nm.is_empty() && p.width_k(&format!("{nm}…"), 11.5 * s, 5) > room { nm.pop(); } nm.push('…'); }
+            p.text_k(pm, &nm, (ox + x + 14.0) * s, (y + hh - 34.0) * s, 11.5 * s, fade(Color::WHITE, e), 5);
+            let meta: Vec<String> = [it.res.clone(), short_size(it.size), if it.subs > 0 { format!("{} subscribers", short_num(it.subs)) } else { String::new() }].into_iter().filter(|x| !x.is_empty()).collect();
+            let mut meta = meta.join("  ·  ");
+            if p.width(&meta, 10.0 * s) > room { while !meta.is_empty() && p.width(&format!("{meta}…"), 10.0 * s) > room { meta.pop(); } meta.push('…'); }
+            p.text_k(pm, &meta, (ox + x + 14.0) * s, (y + hh - 16.0) * s, 10.0 * s, fade(Color::from_rgba8(255, 255, 255, 190), e), 0);
+            let pending = d.pending.contains(&it.id);
+            let (bx, by) = (x + ww - 8.0 - 40.0, y + hh - 8.0 - 40.0);
+            let fillc = if local { t.accent } else if hov { t.accent } else { Color::from_rgba8(0, 0, 0, 153) };
+            if let Some(bp) = round_rect((ox + bx) * s, by * s, 40.0 * s, 40.0 * s, 12.0 * s) { fill(pm, &bp, fade(fillc, e)); }
+            let ink = if local || hov { t.on_accent } else { Color::WHITE };
+            if pending { spinner(pm, fade(Color::WHITE, e), ox + bx + 20.0, by + 20.0, 18.0, spin, s); }
+            else { crate::cc::glyph_f(p, pm, if using { "check" } else if local { "wallpaper" } else { "add" }, ox + bx + 20.0, by + 20.0, 22.0, fade(ink, e), s, false); }
+            // (on the card: what pressing it does)
+            if hov && !pending {
+                let tip = if local { if using { "Your wallpaper" } else { "Set as wallpaper" } } else { "Subscribe in Steam" };
+                let tw2 = p.width_k(tip, 10.5 * s, 5) / s + 20.0;
+                if let Some(bp) = round_rect((ox + x + 10.0) * s, (y + 10.0) * s, tw2 * s, 24.0 * s, 12.0 * s) { fill(pm, &bp, Color::from_rgba8(0, 0, 0, 170)); }
+                p.text_k(pm, tip, (ox + x + 20.0) * s, (y + 22.0) * s, 10.5 * s, Color::WHITE, 5);
+            } else if pending {
+                let tip = "Waiting for Steam…";
+                let tw2 = p.width_k(tip, 10.5 * s, 5) / s + 20.0;
+                if let Some(bp) = round_rect((ox + x + 10.0) * s, (y + 10.0) * s, tw2 * s, 24.0 * s, 12.0 * s) { fill(pm, &bp, Color::from_rgba8(0, 0, 0, 170)); }
+                p.text_k(pm, tip, (ox + x + 20.0) * s, (y + 22.0) * s, 10.5 * s, Color::WHITE, 5);
+            }
+            hits.push((gx, gy, cw, chh, Hit::WsGet(n)));
         }
-        hits.push((gx, gy, cw, chh, Hit::WsGet(n)));
+        if d.phase == "more" { spinner(pm, t.accent, ox + w / 2.0, top + rows as f32 * chh - sc + 30.0, 24.0, spin, s); }
+        if d.stale || d.phase == "loading" { stale_spin = true; anim = true; }
+        drop(g);
+        st.wh_anim = anim;
     }
-    if d.phase == "more" { spinner(pm, t.accent, ox + w / 2.0, top + rows as f32 * chh - sc + 30.0, 24.0, spin, s); }
-    if d.stale || d.phase == "loading" { spinner(pm, t.accent, ox + w - 14.0, top - 14.0, 12.0, spin, s); anim = true; }
-    drop(g);
-    st.wh_anim = anim;
+    pm.data_mut()[..keep_rows].copy_from_slice(&keep);
+    for hh in hits[hits_from..].iter_mut() { let b = hh.1 + hh.3; hh.1 = hh.1.max(top); hh.3 = (b - hh.1).max(0.0); }
+    if stale_spin { spinner(pm, t.accent, ox + w - 14.0, top - 14.0, 12.0, spin, s); }
     if st.wh_tiles.len() > 120 { st.wh_tiles.clear(); }
 }
 
@@ -1707,6 +1830,57 @@ pub fn ask_file(title: &str, filter: &str, exts: &[&str], start: &str) -> Result
 /// the gear's side panel: the live wallpaper on now, its own frame rate (1 to the video's own),
 /// quality, fit, speed, sound and volume over the general settings, and back to those
 #[allow(clippy::too_many_arguments)]
+/// a side menu drawn by `f`, `k` of the way in: sliding in from the right as it fades in (on a
+/// layer of its own while it moves); pressable only while open or opening
+/// (`left`: where the menu starts, in pixels: only from there is the layer cleared and laid
+/// over. A layer the whole body's size made and laid over each frame was most of the slide)
+#[allow(clippy::too_many_arguments)]
+fn side_layer(pm: &mut PixmapMut, k: f32, open: bool, s: f32, left: f32, hits: &mut Vec<(f32, f32, f32, f32, Hit)>, f: impl FnOnce(&mut PixmapMut, &mut Vec<(f32, f32, f32, f32, Hit)>)) {
+    let k = k.clamp(0.0, 1.0);
+    if k <= 0.002 { return; }
+    let mut mine = Vec::new();
+    let dx = (1.0 - k) * 48.0;
+    if k >= 0.998 { f(pm, &mut mine); }
+    else {
+        thread_local! { static LAYER: std::cell::RefCell<Option<Pixmap>> = const { std::cell::RefCell::new(None) }; }
+        let (w, h) = (pm.width(), pm.height());
+        let Some(mut layer) = LAYER.with(|l| l.borrow_mut().take()).filter(|l| l.width() == w && l.height() == h).or_else(|| Pixmap::new(w, h)) else { return };
+        let x0 = ((left * s).floor() as i32 - 4).clamp(0, w as i32) as usize;
+        for row in layer.data_mut().chunks_exact_mut(w as usize * 4) { row[x0 * 4..].fill(0); }
+        f(&mut layer.as_mut(), &mut mine);
+        let sx = (dx * s).round() as i32;
+        blit(pm, &layer, sx, 0, k, (x0 as i32 + sx, i32::MAX));
+        LAYER.with(|l| *l.borrow_mut() = Some(layer));
+    }
+    if open { hits.extend(mine.into_iter().map(|(x, y, w, h, hit)| (x + dx, y, w, h, hit))); }
+}
+
+/// the Workshop's side menu (its gear): which resolution shows, only that one
+#[allow(clippy::too_many_arguments)]
+fn res_panel(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, ox: f32, w: f32, h: f32, s: f32, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) {
+    let (pw, py) = (340.0f32.min(w * 0.6), 52.0);
+    let (px, ph) = (w - pw, (h - py).max(100.0));
+    if let Some(path) = round_rect((ox + px) * s, py * s, pw * s, ph * s, 16.0 * s) { fill(pm, &path, Color::from_rgba8(0, 0, 0, 70)); }
+    if let Some(path) = round_rect((ox + px + 2.0) * s, (py + 2.0) * s, (pw - 4.0) * s, (ph - 4.0) * s, 15.0 * s) { fill(pm, &path, t.frame); fill(pm, &path, fade(t.container, 0.6)); stroke(pm, &path, fade(t.text, 0.08), 1.0 * s); }
+    hits.push((px, py, pw, ph, Hit::Panel));
+    let (lx, iw) = (px + 20.0, pw - 40.0);
+    let mut y = py + 30.0;
+    p.text_k(pm, "Show only", (ox + lx) * s, y * s, 14.0 * s, t.text, 5);
+    let cbx = px + pw - 16.0 - 32.0;
+    if let Some(path) = round_rect((ox + cbx) * s, (y - 16.0) * s, 32.0 * s, 32.0 * s, 16.0 * s) { fill(pm, &path, if st.hover == Some(Hit::WsSettings) { t.high } else { t.container }); }
+    crate::cc::glyph_f(p, pm, "close", ox + cbx + 16.0, y, 18.0, t.text, s, false);
+    hits.push((cbx, y - 16.0, 32.0, 32.0, Hit::WsSettings));
+    y += 22.0;
+    p.text_k(pm, "Wallpapers made for this resolution", (ox + lx) * s, y * s, 11.0 * s, t.sub, 0);
+    y += 22.0;
+    let q = st.ws_q.clone();
+    let mut res: Vec<String> = vec!["Any".into(), if q.screen.is_empty() { "My screen".into() } else { format!("My screen ({})", q.screen.replace('x', " × ")) }];
+    use crate::wengine::RESOLUTIONS;
+    res.extend(RESOLUTIONS.iter().map(|r| r.to_string()));
+    let res_r: Vec<&str> = res.iter().map(|x| x.as_str()).collect();
+    chips(p, pm, t, ox, lx, y, iw, &res_r, &|i| match i { 0 => q.res.is_empty(), 1 => q.res == "screen", _ => q.res == RESOLUTIONS[i - 2] }, st.hover, &Hit::WsRes, s, hits);
+}
+
 fn tune_panel(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, cx: &Ctx, w: f32, h: f32, s: f32, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) {
     let (pw, py) = (340.0f32.min(w * 0.6), 52.0);
     let (px, ph) = (w - pw, (h - py).max(100.0));
@@ -1718,11 +1892,22 @@ fn tune_panel(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, cx
     hits.push((px, py, pw, ph, Hit::Tune(Tune::Panel, 0)));
     let (lx, iw) = (px + 20.0, pw - 40.0);
     let mut y = py + 30.0;
-    p.text_k(pm, "This wallpaper", lx * s, y * s, 14.0 * s, t.text, 5);
+    p.text_k(pm, "Live wallpapers", lx * s, y * s, 14.0 * s, t.text, 5);
     let cbx = px + pw - 16.0 - 32.0;
     if let Some(path) = round_rect(cbx * s, (y - 16.0) * s, 32.0 * s, 32.0 * s, 16.0 * s) { fill(pm, &path, if st.hover == Some(Hit::Tune(Tune::Close, 0)) { t.high } else { t.container }); }
     crate::cc::glyph_f(p, pm, "close", cbx + 16.0, y, 18.0, t.text, s, false);
     hits.push((cbx, y - 16.0, 32.0, 32.0, Hit::Tune(Tune::Close, 0)));
+    // (all of them: sound, pausing under fullscreen apps)
+    y += 40.0;
+    for (label, on, hit) in [("Sound", cx.live_sound, Hit::LiveSound), ("Pause when covered", cx.live_pause, Hit::LivePause)] {
+        p.text_k(pm, label, lx * s, y * s, 12.0 * s, t.text, 5);
+        toggle(pm, t, lx + iw - 52.0, y, on, s);
+        hits.push((lx - 10.0, y - 16.0, iw + 20.0, 32.0, hit));
+        y += 38.0;
+    }
+    if let Some(d) = round_rect(lx * s, (y - 12.0) * s, iw * s, 1.0 * s, 0.0) { fill(pm, &d, fade(t.text, 0.1)); }
+    y += 22.0;
+    p.text_k(pm, "This wallpaper", lx * s, y * s, 14.0 * s, t.text, 5);
     let path = cx.current.map(std::path::PathBuf::from).filter(|p| moving(p));
     let Some(path) = path else {
         y += 34.0;
