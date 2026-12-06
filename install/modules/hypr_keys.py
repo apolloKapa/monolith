@@ -267,7 +267,9 @@ COOLDOWN_LUA = [
 
 
 # the next (d = 1) or previous (-1) workspace of the focused screen, by number, empty ones too,
-# stopping at the first and last (move: take the window there)
+# stopping at the first and last (move: take the window there). Special workspaces (the minimised
+# windows' special:monolith-min) have no number: left out, or the comparison stopped the key with
+# "attempt to compare number with nil"
 WS_STEP_LUA = [
     "local function monolith_ws_step(d, move)",
     "  return function()",
@@ -275,7 +277,7 @@ WS_STEP_LUA = [
     "    if not mon or not cur then return end",
     "    local ids = {}",
     "    for _, w in ipairs(hl.get_workspaces()) do",
-    "      if w.id > 0 and w.monitor and w.monitor.name == mon.name then ids[#ids + 1] = w.id end",
+    "      if type(w.id) == \"number\" and w.id > 0 and w.monitor and w.monitor.name == mon.name then ids[#ids + 1] = w.id end",
     "    end",
     "    table.sort(ids)",
     "    for i, id in ipairs(ids) do",

@@ -44,6 +44,8 @@ pub struct Painter {
     spare: HashMap<char, Option<String>>,
     /// those fonts while text is being written (let go with the others)
     spare_fonts: HashMap<String, Font>,
+    /// a search for other fonts running (one at a time)
+    spare_busy: bool,
     /// characters whose other font is being found and read on a thread of its own (a big one, a
     /// whole Chinese or Japanese font, took half a second on the drawing thread: everything froze,
     /// the lyrics most): they're left out until it's there, then drawn
@@ -134,13 +136,16 @@ enum Spare { Got((Metrics, Vec<u8>)), Wait, None }
 
 /// for each character, the font fontconfig has for it (not one of `own`), and each of those fonts
 /// read: run on a thread of its own (a whole CJK font takes half a second to read)
-pub fn find_spares(chars: &[char], own: &[String]) -> (Vec<(char, Option<String>)>, Vec<(String, Font)>) {
+/// (`have`: the other fonts read already, not read again: a CJK one is tens of megabytes)
+pub fn find_spares(chars: &[char], own: &[String], have: &[String]) -> (Vec<(char, Option<String>)>, Vec<(String, Font)>) {
     let mut found = Vec::new();
     let mut fonts: Vec<(String, Font)> = Vec::new();
     for &ch in chars {
-        let file = font_file(&format!(":charset={:x}:weight=medium", ch as u32)).filter(|f| !own.contains(f));
-        if let Some(f) = &file {
-            if !fonts.iter().any(|x| &x.0 == f) { if let Some(font) = load(f) { fonts.push((f.clone(), font)); } }
+        let mut file = font_file(&format!(":charset={:x}:weight=medium", ch as u32)).filter(|f| !own.contains(f));
+        if let Some(f) = file.clone() {
+            if !have.contains(&f) && !fonts.iter().any(|x| x.0 == f) {
+                match load(&f) { Some(font) => fonts.push((f, font)), None => file = None }
+            }
         }
         found.push((ch, file));
     }
@@ -303,7 +308,7 @@ impl Painter {
             semi: None,
             glyphs: HashMap::new(),
             custom: Vec::new(),
-            missing: Default::default(), spare: Default::default(), spare_fonts: Default::default(), spare_want: Vec::new(), spare_asked: Default::default(),
+            missing: Default::default(), spare: Default::default(), spare_fonts: Default::default(), spare_want: Vec::new(), spare_busy: false, spare_asked: Default::default(),
             src,
             lines: HashMap::new(),
             font_used: std::time::Instant::now(),
@@ -515,6 +520,11 @@ impl Painter {
     /// in a font without arrows (Google Sans Flex) or a song's title in another script was written
     fn spare_glyph(&mut self, ch: char, px: f32) -> Spare {
         // (not known yet, or its font not read (or let go since): asked of the thread)
+        // (one of the other fonts read already has it: that one, without asking: a page of titles
+        // in Chinese asks once, not for each new letter)
+        if !self.spare.contains_key(&ch) {
+            if let Some(file) = self.spare_fonts.iter().find(|(_, f)| f.lookup_glyph_index(ch) != 0).map(|x| x.0.clone()) { self.spare.insert(ch, Some(file)); }
+        }
         let ready = match self.spare.get(&ch) { None => false, Some(None) => return Spare::None, Some(Some(f)) => self.spare_fonts.contains_key(f) };
         if !ready {
             if self.spare_asked.insert(ch) { self.spare_want.push(ch); }
@@ -529,9 +539,18 @@ impl Painter {
 
     /// the characters to find another font for, and the shell's own files (not those): for
     /// `find_spares` on a thread; None when there are none
-    pub fn spare_wants(&mut self) -> Option<(Vec<char>, Vec<String>)> {
-        if self.spare_want.is_empty() { return None; }
-        Some((std::mem::take(&mut self.spare_want), self.src.iter().flatten().cloned().collect()))
+    pub fn spare_wants(&mut self) -> Option<(Vec<char>, Vec<String>, Vec<String>)> {
+        // (one search at a time: the letters asked meanwhile wait for it, and most are then in
+        // the font it read)
+        if self.spare_want.is_empty() || self.spare_busy { return None; }
+        let mut want = std::mem::take(&mut self.spare_want);
+        want.retain(|ch| {
+            let had = self.spare_fonts.iter().find(|(_, f)| f.lookup_glyph_index(*ch) != 0).map(|x| x.0.clone());
+            if let Some(f) = had { self.spare.insert(*ch, Some(f)); self.spare_asked.remove(ch); false } else { true }
+        });
+        if want.is_empty() { return None; }
+        self.spare_busy = true;
+        Some((want, self.src.iter().flatten().cloned().collect(), self.spare_fonts.keys().cloned().collect()))
     }
 
     /// a character's font is still being read: what's drawn now lacks it (not to be kept)
@@ -543,12 +562,15 @@ impl Painter {
 
     /// what `find_spares` found: each character's font file (or none) and the fonts read
     pub fn spares_found(&mut self, found: Vec<(char, Option<String>)>, fonts: Vec<(String, Font)>) {
+        self.spare_busy = false;
         for (f, font) in fonts { self.spare_fonts.entry(f).or_insert(font); }
         for (ch, f) in found {
             self.spare_asked.remove(&ch);
-            // (its file couldn't be read: none)
-            let f = f.filter(|f| self.spare_fonts.contains_key(f));
-            self.spare.insert(ch, f);
+            match f {
+                // (a font read before, let go since: not known, asked again when it's drawn)
+                Some(f) if !self.spare_fonts.contains_key(&f) => {}
+                f => { self.spare.insert(ch, f); }
+            }
         }
     }
 
@@ -558,6 +580,26 @@ impl Painter {
 
     pub fn width_k(&mut self, s: &str, px: f32, k: u8) -> f32 {
         s.chars().map(|ch| self.glyph_k(ch, px, k).map_or(0.0, |(m, _)| m.advance_width)).sum()
+    }
+
+    /// `s` as it fits in `room` at `px` (weight `k`, 0 plain): whole, or cut with an ellipsis. One
+    /// pass over its letters: cut one letter at a time, measuring all of it again each time, a
+    /// long name took a good part of a frame, at every frame
+    pub fn fit(&mut self, s: &str, px: f32, k: u8, room: f32) -> String {
+        let adv = |p: &mut Self, ch: char| if k == 0 { p.glyph(ch, px, false) } else { p.glyph_k(ch, px, k) }.map_or(0.0, |(m, _)| m.advance_width);
+        let mut total = 0.0;
+        for ch in s.chars() { total += adv(self, ch); }
+        if total <= room { return s.to_string(); }
+        let ell = adv(self, '…');
+        let mut acc = 0.0;
+        let mut cut = 0;
+        for (i, ch) in s.char_indices() {
+            let w = adv(self, ch);
+            if acc + w + ell > room { break; }
+            acc += w;
+            cut = i + ch.len_utf8();
+        }
+        format!("{}…", &s[..cut])
     }
 
     /// the font's ascent and descent (negative) at `px`
@@ -1484,6 +1526,34 @@ pub fn smooth_corner(r: f32, half: f32, sm: f32) -> (f32, f32) {
 /// a thin line across, waving when wavy lines are on (a divider)
 pub fn divider(pm: &mut PixmapMut, x: f32, y: f32, w: f32, s: f32, col: Color) {
     if !look().wavy || w < 24.0 * s { Painter::pill(pm, x, y, w, s.max(1.0), 0.0, col); return; }
+    // (stroked once and kept: a page has a dozen of these, each a path of hundreds of points
+    // drawn smooth, a fifth of a millisecond at every frame of a scroll. Kept for where it falls
+    // within a pixel too, in quarters, so a scroll's in-between places stay as smooth)
+    let (fx, fy) = ((x.fract() * 4.0).round() as u8 % 4, (y.fract() * 4.0).round() as u8 % 4);
+    let c = col.to_color_u8();
+    let key = (w.round() as i32, (s * 100.0).round() as u32, u32::from_be_bytes([c.red(), c.green(), c.blue(), c.alpha()]), fx, fy);
+    let pad = (3.0 * s).ceil() + 2.0;
+    let drawn = DIVIDERS.with(|d| {
+        let mut d = d.borrow_mut();
+        if !d.contains_key(&key) {
+            if d.len() > 48 { d.clear(); }
+            let (cw, ch) = ((w + 2.0 * pad).ceil() as u32 + 1, (2.0 * pad).ceil() as u32 + 1);
+            let Some(mut px) = tiny_skia::Pixmap::new(cw, ch) else { return false };
+            wavy_line(&mut px.as_mut(), pad + fx as f32 / 4.0, pad + fy as f32 / 4.0, w, s, col);
+            d.insert(key, px);
+        }
+        let Some(px) = d.get(&key) else { return false };
+        pm.draw_pixmap((x.floor() - pad) as i32, (y.floor() - pad) as i32, px.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+        true
+    });
+    if !drawn { wavy_line(pm, x, y, w, s, col); }
+}
+
+thread_local! {
+    static DIVIDERS: std::cell::RefCell<std::collections::HashMap<(i32, u32, u32, u8, u8), tiny_skia::Pixmap>> = std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+fn wavy_line(pm: &mut PixmapMut, x: f32, y: f32, w: f32, s: f32, col: Color) {
     let (amp, wl) = (1.5 * s, 18.0 * s);
     let mut pb = tiny_skia::PathBuilder::new();
     let mut xx = 0.0f32;

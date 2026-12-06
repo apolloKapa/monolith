@@ -41,17 +41,27 @@ pub fn ppm(b: &[u8]) -> Option<Pixmap> {
 
 /// every screen frozen: (name, logical size, position) each
 pub fn freeze(screens: &[(String, (u32, u32), (i32, i32))]) -> Vec<Frozen> {
-    let jobs: Vec<_> = screens.iter().map(|(n, l, at)| {
-        let child = Command::new("grim").args(["-t", "ppm", "-o", n, "-"]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
-        (n.clone(), *l, *at, child)
-    }).collect();
-    jobs.into_iter().filter_map(|(name, logical, at, child)| {
-        let mut c = child.ok()?;
-        let mut buf = Vec::new();
-        c.stdout.take()?.read_to_end(&mut buf).ok()?;
-        let _ = c.wait();
-        Some(Frozen { name, px: ppm(&buf)?, logical, at })
-    }).collect()
+    // (each screen's grim read on a thread of its own, all given 4 s together: waited on with no
+    // end, a grim that never answered (a compositor slow to hand over the screen) froze the whole
+    // shell with it, and the picture never came. One that's late is stopped and left out)
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut kids = Vec::new();
+    for (k, (n, _, _)) in screens.iter().enumerate() {
+        let Ok(mut c) = Command::new("grim").args(["-t", "ppm", "-o", n, "-"]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { continue };
+        let Some(mut out) = c.stdout.take() else { continue };
+        kids.push(c);
+        let tx = tx.clone();
+        std::thread::spawn(move || { let mut buf = Vec::new(); let ok = out.read_to_end(&mut buf).is_ok(); let _ = tx.send((k, ok.then_some(buf))); });
+    }
+    drop(tx);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    let mut got: Vec<(usize, Vec<u8>)> = Vec::new();
+    while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
+        match rx.recv_timeout(left) { Ok((k, Some(b))) => got.push((k, b)), Ok((_, None)) => {}, Err(_) => break }
+    }
+    for mut c in kids { if !matches!(c.try_wait(), Ok(Some(_))) { let _ = c.kill(); } let _ = c.wait(); }
+    got.sort_by_key(|g| g.0);
+    got.into_iter().filter_map(|(k, buf)| { let (name, logical, at) = screens[k].clone(); Some(Frozen { name, px: ppm(&buf)?, logical, at }) }).collect()
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]

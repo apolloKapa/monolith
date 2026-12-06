@@ -40,6 +40,15 @@ if [ -f "$patch" ] && git -C "$src" apply --check "$patch" 2>/dev/null; then
 else
     echo "(Without the double-click speed setting: it doesn't fit this version)"
 fi
+# and apps' own minimise buttons working: Hyprland tells windows it can't minimise them, so GTK
+# greys its button out and Electron's does nothing. With this the request comes through, and
+# Desktop mode puts the window away as with the title bars' own button
+patch="$(dirname "$0")/hyprbars-minimize.patch"
+if [ -f "$patch" ] && git -C "$src" apply --check "$patch" 2>/dev/null; then
+    git -C "$src" apply "$patch" && echo "With apps' own minimise buttons working" && features="${features:+$features }minimize"
+else
+    echo "(Without apps' own minimise buttons: the change doesn't fit this version)"
+fi
 
 echo "Building hyprbars…"
 # Lua's headers (Hyprland's config is Lua): some distros keep them in a folder of their own

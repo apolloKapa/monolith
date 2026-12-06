@@ -43,6 +43,10 @@ pub struct HyprDesk {
     /// the title bars' plugin wouldn't load into this Hyprland: not asked for again
     bars_failed: bool,
     last_sizes: Option<std::time::Instant>,
+    /// Desktop mode as it was at the last sync (None: not synced yet this run), and the windows it
+    /// floated as it came on (put back into their tiles as it goes off)
+    was_on: Option<bool>,
+    floated: Vec<String>,
 }
 
 /// Desktop mode's settings that matter here
@@ -99,7 +103,17 @@ fn build_id() -> String {
     let v: Value = std::process::Command::new("hyprctl").args(["version", "-j"]).output().ok().and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or_default();
     let head = std::fs::read_to_string("/usr/include/hyprland/src/version.h").unwrap_or_default();
     let abi: Vec<&str> = head.lines().filter(|x| x.contains("_VERSION ")).collect();
-    format!("{} {}", v["commit"].as_str().unwrap_or(""), abi.join(" "))
+    format!("{} {} {}", v["commit"].as_str().unwrap_or(""), abi.join(" "), BAR_FEATURES.join(" "))
+}
+
+/// what Monolith's own changes to the plugin add (hyprbars.sh writes those that fitted into
+/// hyprbars.features): apps' own minimise buttons working
+const BAR_FEATURES: &[&str] = &["minimize"];
+
+/// the build there is from before one of them: built again (once), for the next login
+fn bars_behind() -> bool {
+    let f = std::fs::read_to_string(format!("{}/hyprbars.features", plugins_dir())).unwrap_or_default();
+    BAR_FEATURES.iter().any(|x| !f.split_whitespace().any(|h| h == *x))
 }
 
 fn notice(title: &str, body: &str, warn: bool) {
@@ -114,7 +128,10 @@ fn notice(title: &str, body: &str, warn: bool) {
 /// Desktop mode without it simply had no title bars, and said nothing. `again`: the ones there
 /// were refused by the Hyprland that's running, so they're built anew whatever was tried (once:
 /// it's refused once in a session), for the next time Hyprland starts
-fn build_bars(script: std::path::PathBuf, me: String, again: bool) {
+fn build_bars(script: std::path::PathBuf, me: String, again: bool) { build_bars_as(script, me, again, false) }
+
+/// `newer`: the ones there work and stay; these, with something new, are for the next login
+fn build_bars_as(script: std::path::PathBuf, me: String, again: bool, newer: bool) {
     static BUILDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let id = build_id();
     let tried = format!("{}/hyprbars.tried", plugins_dir());
@@ -122,13 +139,19 @@ fn build_bars(script: std::path::PathBuf, me: String, again: bool) {
     if BUILDING.swap(true, std::sync::atomic::Ordering::Relaxed) { return; }
     let _ = std::fs::create_dir_all(plugins_dir());
     let _ = std::fs::write(&tried, &id);
-    if again { notice("Title bars come back when you log in again", "The Hyprland that's running has changed since they were built, and takes no others until it starts anew. They're being built again now: log out and back in, and windows get them", true); }
+    if newer { notice("Updating title bars", "So apps' own minimise buttons work too: a minute or so, once. Log out and back in afterwards", false); }
+    else if again { notice("Title bars come back when you log in again", "The Hyprland that's running has changed since they were built, and takes no others until it starts anew. They're being built again now: log out and back in, and windows get them", true); }
     else { notice("Setting up title bars", "Building them for this Hyprland: a minute or so, once. Windows get them when it's done", false); }
     std::thread::spawn(move || {
         let out = std::process::Command::new("sh").arg(&script).stdin(std::process::Stdio::null()).output();
         BUILDING.store(false, std::sync::atomic::Ordering::Relaxed);
         match out {
             Ok(o) if o.status.success() => {
+                if newer {
+                    // (built without it after all: the change doesn't fit this plugin version)
+                    if !bars_behind() { notice("Title bars updated", "Log out and back in: apps' own minimise buttons work then", false); }
+                    return;
+                }
                 let _ = std::process::Command::new(&me).args(["msg", "desk", "bars"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
             }
             Ok(o) => {
@@ -205,7 +228,7 @@ fn rules_lua(w: &Want, bars: bool, cmd: &str, script: &str) -> String {
     let mut s = String::from("MonolithDesk = MonolithDesk or {}; ");
     s += if w.on { "if MonolithDesk.dragWas == nil then MonolithDesk.dragWas = hl.get_config(\"binds.drag_center_window\") end; hl.config({ binds = { drag_center_window = false } }); " }
          else { "if MonolithDesk.dragWas ~= nil then hl.config({ binds = { drag_center_window = MonolithDesk.dragWas } }); MonolithDesk.dragWas = nil end; " };
-    s += "if MonolithDesk.hv ~= 9 then for _, k in ipairs({ \"min\", \"open\", \"reloadHook\", \"spHook\", \"fsHook\" }) do if MonolithDesk[k] then pcall(function() MonolithDesk[k]:remove() end); MonolithDesk[k] = nil end end; MonolithDesk.hv = 9 end; ";
+    s += "if MonolithDesk.hv ~= 9 then for _, k in ipairs({ \"min\", \"open\", \"reloadHook\", \"spHook\", \"fsHook\", \"casc\" }) do if MonolithDesk[k] then pcall(function() MonolithDesk[k]:remove() end); MonolithDesk[k] = nil end end; MonolithDesk.hv = 10 end; ";
     // out of fullscreen, back to maximised when it was (Electron asks for the opposite as it leaves)
     s += "if not MonolithDesk.fsHook then MonolithDesk.fsMode = { }; MonolithDesk.fsBack = { }; \
 for _, v in ipairs(hl.get_windows() or { }) do local a = tostring(v.address); if a:sub(1, 2) ~= \"0x\" then a = \"0x\" .. a end; MonolithDesk.fsMode[a] = v.fullscreen or 0 end; \
@@ -239,6 +262,11 @@ if not MonolithDesk.justMin and w and w.workspace and w.workspace.name == \"spec
 local a = tostring(w.address); if a:sub(1, 2) ~= \"0x\" then a = \"0x\" .. a end; \
 hl.dispatch(hl.dsp.window.move({{ workspace = ws.id, window = \"address:\" .. a }})); hl.dispatch(hl.dsp.focus({{ window = \"address:\" .. a }})) end \
 end end end) end; ");
+    // (Desktop mode off: the windows opened in it, floating by its rule, back into tiles)
+    if !w.on {
+        s += "if MonolithDesk.on and MonolithDesk.opened then for a in pairs(MonolithDesk.opened) do local v = hl.get_window(\"address:\" .. a); \
+if v and v.floating and (v.fullscreen or 0) == 0 and v.workspace and (v.workspace.id or -1) >= 0 then hl.dispatch(hl.dsp.window.float({ action = \"disable\", window = \"address:\" .. a })) end end end; MonolithDesk.opened = { }; ";
+    }
     s += &format!("MonolithDesk.on = {}; ", w.on);
     s += &format!("if MonolithDesk.rule then MonolithDesk.rule:set_enabled(MonolithDesk.on and {fl}) \
 elseif MonolithDesk.on and {fl} then MonolithDesk.rule = hl.window_rule({{ name = \"monolith-desktop\", match = {{ class = \".*\" }}, float = true }}) end; ");
@@ -246,6 +274,24 @@ elseif MonolithDesk.on and {fl} then MonolithDesk.rule = hl.window_rule({{ name 
 if not MonolithDesk.on or not w or not (m == true or m == 1) then return end; \
 local a = tostring(w.address); if a:sub(1, 2) ~= \"0x\" then a = \"0x\" .. a end; \
 MonolithDesk.minimizeWin(\"address:\" .. a) end) end; ";
+    // (a window opening right on top of another of the workspace (every one centred): a step down
+    // and right, as a desktop does, while it still fits on its screen)
+    s += "if not MonolithDesk.casc then MonolithDesk.casc = hl.on(\"window.open\", function(w) \
+if not MonolithDesk.on or not w then return end; local a = tostring(w.address); if a:sub(1, 2) ~= \"0x\" then a = \"0x\" .. a end; \
+local first = true; for _, o in ipairs(hl.get_windows() or { }) do if tostring(o.address) ~= tostring(w.address) and o.pid == w.pid then first = false end end; \
+hl.timer(function() local s = \"address:\" .. a; local v = hl.get_window(s); \
+if not v or not v.floating or (v.fullscreen or 0) ~= 0 or not v.workspace then return end; \
+local function xy(t) if type(t) == \"table\" then return (t.x or t[1] or 0), (t.y or t[2] or 0) end; return 0, 0 end; \
+local x, y = xy(v.at); local ww, wh = xy(v.size); local d = 0; \
+if first and ww >= 300 and wh >= 200 then MonolithDesk.opened = MonolithDesk.opened or { }; MonolithDesk.opened[a] = true end; \
+for _ = 1, 12 do local hit = false; \
+for _, o in ipairs(hl.get_windows() or { }) do if tostring(o.address) ~= tostring(v.address) and o.floating and o.workspace and o.workspace.id == v.workspace.id then \
+local ox, oy = xy(o.at); if math.abs(ox - (x + d)) < 8 and math.abs(oy - (y + d)) < 8 then hit = true; break end end end; \
+if not hit then break end; d = d + 40 end; \
+if d == 0 then return end; local m = v.monitor; \
+if type(m) == \"table\" and m.width then local mx = m.x or (type(m.position) == \"table\" and m.position.x) or 0; local my = m.y or (type(m.position) == \"table\" and m.position.y) or 0; \
+if x + d + ww > mx + m.width or y + d + wh > my + m.height then return end end; \
+hl.dispatch(hl.dsp.window.move({ x = math.floor(x + d), y = math.floor(y + d), window = s })) end, { timeout = 90, type = \"oneshot\" }) end) end; ";
     s += &sizes_lua(&w.sizes);
     s += " if not MonolithDesk.open then MonolithDesk.open = hl.on(\"window.open\", function(w) \
 if not MonolithDesk.on or not w or not w.floating then return end; \
@@ -296,6 +342,12 @@ impl HyprDesk {
     /// Desktop mode's state handed to Hyprland, once per change (`force`: after a config reload)
     pub fn sync(&mut self, v: &Value, c: &crate::palette::Colors, force: bool) {
         let w = want(v);
+        // (switched on: the windows already open float too, as on niri and as the shell did;
+        // switched off: those back into their tiles. Only as it changes, never on a sync after:
+        // a window you tiled yourself stays tiled)
+        let was = self.was_on.replace(w.on);
+        if was == Some(false) && w.on && w.floating { self.floated = float_open(&w.sizes); }
+        if was == Some(true) && !w.on { tile_back(&std::mem::take(&mut self.floated)); }
         let Some(dir) = crate::makepal::shell_dir() else { return };
         let script = dir.join("scripts/desk-windows.lua").to_string_lossy().to_string();
         let me = std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|_| "monolith-bar".into());
@@ -306,6 +358,8 @@ impl HyprDesk {
         if w.on && w.titlebars && !ready && !self.bars_failed && !std::fs::read_to_string(format!("{}/hyprbars.failed", plugins_dir())).is_ok_and(|f| f.trim() == running()) {
             build_bars(dir.join("scripts/hyprbars.sh"), me.clone(), false);
         }
+        // (working, but from before something of Monolith's own: a new build beside it, once)
+        if ready && bars_behind() { build_bars_as(dir.join("scripts/hyprbars.sh"), me.clone(), false, true); }
         let font = v["theme"]["font"].as_str().filter(|f| !f.is_empty()).unwrap_or("Google Sans").to_string();
         let blur = v["theme"]["blur"].as_bool() == Some(true);
         let rules = rules_lua(&w, ready, &cmd, &script);
@@ -380,6 +434,69 @@ impl HyprDesk {
         all.insert(id, serde_json::json!([sw, sh]));
         Some(Value::Object(all))
     }
+}
+
+fn hyprctl_json(what: &str) -> Value {
+    std::process::Command::new("hyprctl").args([what, "-j"]).output().ok().and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or_default()
+}
+
+fn addr_ok(a: &str) -> bool { a.starts_with("0x") && a.len() > 2 && a[2..].chars().all(|c| c.is_ascii_hexdigit()) }
+
+/// the tiled windows of the workspaces floated, each at its app's size (else about two thirds of
+/// its screen) and centred; full-screen, maximised and minimised ones left as they are. Their addresses
+fn float_open(sizes: &[(String, u64, u64)]) -> Vec<String> {
+    let clients = hyprctl_json("clients");
+    let monitors = hyprctl_json("monitors");
+    let mut lua = String::new();
+    let mut done = Vec::new();
+    let tiled: Vec<&Value> = clients.as_array().into_iter().flatten().filter(|c| c["floating"].as_bool() == Some(false) && c["fullscreen"].as_i64().unwrap_or(0) == 0 && c["workspace"]["id"].as_i64().unwrap_or(-1) >= 0).collect();
+    // (each screen's windows a step apart, as a desktop cascades them, the pile centred)
+    let mut placed: std::collections::HashMap<i64, i64> = Default::default();
+    for c in clients.as_array().into_iter().flatten() {
+        let a = c["address"].as_str().unwrap_or("");
+        if !addr_ok(a) || c["floating"].as_bool() != Some(false) || c["fullscreen"].as_i64().unwrap_or(0) != 0 || c["workspace"]["id"].as_i64().unwrap_or(-1) < 0 || c["mapped"].as_bool() == Some(false) { continue; }
+        let class = c["class"].as_str().unwrap_or("").to_lowercase();
+        let m = monitors.as_array().into_iter().flatten().find(|m| m["id"] == c["monitor"]);
+        let (mw, mh) = m.map_or((1920, 1080), |m| {
+            let sc = m["scale"].as_f64().unwrap_or(1.0).max(0.5);
+            let t = m["transform"].as_i64().unwrap_or(0) % 2 == 1;
+            let (w, h) = ((m["width"].as_f64().unwrap_or(1920.0) / sc) as u64, (m["height"].as_f64().unwrap_or(1080.0) / sc) as u64);
+            if t { (h, w) } else { (w, h) }
+        });
+        let (w, h) = sizes.iter().find(|x| x.0 == class).map_or((mw * 62 / 100, mh * 68 / 100), |x| (x.1, x.2));
+        let (w, h) = (w.min(mw.saturating_sub(40)).max(300), h.min(mh.saturating_sub(80)).max(200));
+        let s = format!("address:{a}");
+        let mon = c["monitor"].as_i64().unwrap_or(0);
+        let n = tiled.iter().filter(|o| o["monitor"].as_i64().unwrap_or(0) == mon).count() as i64;
+        let k = { let e = placed.entry(mon).or_insert(0); *e += 1; *e - 1 };
+        let step = 40;
+        let (ox, oy) = m.map_or((0, 0), |m| (m["x"].as_i64().unwrap_or(0), m["y"].as_i64().unwrap_or(0)));
+        let x = ox + (mw as i64 - w as i64) / 2 + k * step - (n - 1) * step / 2;
+        let y = oy + (mh as i64 - h as i64) / 2 + k * step - (n - 1) * step / 2;
+        lua += &format!("hl.dispatch(hl.dsp.window.float({{ action = 'enable', window = '{s}' }})); hl.dispatch(hl.dsp.window.resize({{ x = {w}, y = {h}, window = '{s}' }})); hl.dispatch(hl.dsp.window.move({{ x = {}, y = {}, window = '{s}' }})); ", x.max(ox), y.max(oy));
+        done.push(a.to_string());
+    }
+    if !lua.is_empty() { hyprctl_eval(&lua); }
+    done
+}
+
+/// the windows Desktop mode floated, back into their tiles (those still there and still floating)
+fn tile_back(addrs: &[String]) {
+    if addrs.is_empty() { return; }
+    let clients = hyprctl_json("clients");
+    let mut lua = String::new();
+    for c in clients.as_array().into_iter().flatten() {
+        let a = c["address"].as_str().unwrap_or("");
+        if !addr_ok(a) || !addrs.iter().any(|x| x == a) || c["floating"].as_bool() != Some(true) { continue; }
+        lua += &format!("hl.dispatch(hl.dsp.window.float({{ action = 'disable', window = 'address:{a}' }})); ");
+    }
+    if !lua.is_empty() { hyprctl_eval(&lua); }
+}
+
+/// the focused window maximised, or back (`monolith desk maximize` on Hyprland)
+pub fn toggle_max_focused() {
+    let w = hyprctl_json("activewindow");
+    if let Some(a) = w["address"].as_str() { act("max", a, 0); }
 }
 
 /// a window's actions (the taskbar, the window menu): Hyprland's address "0x…"

@@ -25,7 +25,7 @@ pub struct State {
     pub workspaces: Vec<Workspace>,
     /// window id -> (title, its workspace, its app id)
     windows: HashMap<u64, (String, Option<u64>, String)>,
-    focused: Option<u64>,
+    pub focused: Option<u64>,
     /// Hyprland: each window's place in its focus history (0: the one focused)
     hist: HashMap<u64, i64>,
     /// the keyboard layouts' names, the one in use
@@ -104,6 +104,7 @@ impl State {
 
     fn window(&mut self, w: &Value) {
         let Some(id) = w["id"].as_u64() else { return };
+        if helper_window(w["app_id"].as_str().unwrap_or("")) { self.windows.remove(&id); self.tiles.remove(&id); self.sizes.remove(&id); return; }
         self.windows.insert(id, (w["title"].as_str().unwrap_or("").to_string(), w["workspace_id"].as_u64(), w["app_id"].as_str().unwrap_or("").to_string()));
         self.tiles.insert(id, tile_of(w));
         if let Some(sz) = tile_size(&w["layout"]) { self.sizes.insert(id, sz); }
@@ -229,5 +230,84 @@ pub fn listen(tx: Sender<Event>) {
 pub fn focus_workspace(id: u64) {
     if let Some(mut s) = connect() {
         let _ = s.write_all(format!("{{\"Action\":{{\"FocusWorkspace\":{{\"reference\":{{\"Id\":{id}}}}}}}}}\n").as_bytes());
+    }
+}
+
+/// a helper's window that's never one of yours: KDE's xwaylandvideobridge (screen sharing for X11
+/// apps). Plasma hides it; niri (through xwayland-satellite), mango and Hyprland show it as a black
+/// window. Left out of the taskbar, the dock, Alt+Tab and search
+pub fn helper_window(app_id: &str) -> bool {
+    app_id.to_ascii_lowercase().contains("xwaylandvideobridge")
+}
+
+/// xwaylandvideobridge on niri or mango: autostarted at every login (its XDG autostart entry), it
+/// shows only a black window there that can't be closed, and screen sharing works without it. Kept
+/// out of these sessions: NotShowIn= on a copy in ~/.config/autostart (Plasma and other desktops
+/// still start it; deleting the copy undoes it), and stopped now, for a while after login (it can
+/// start after the shell). Hyprland keeps it (its users hide it with window rules)
+pub fn keep_out_video_bridge() {
+    if crate::hypr::here() || (std::env::var_os("NIRI_SOCKET").is_none() && !crate::mango::here()) { return; }
+    std::thread::spawn(|| {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let cfg = std::env::var("XDG_CONFIG_HOME").ok().filter(|s| !s.is_empty()).unwrap_or(format!("{home}/.config"));
+        let mut names: Vec<String> = Vec::new();
+        for dir in [format!("{cfg}/autostart"), "/etc/xdg/autostart".into()] {
+            for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let n = e.file_name().to_string_lossy().to_string();
+                if n.to_ascii_lowercase().contains("xwaylandvideobridge") && n.ends_with(".desktop") && !names.contains(&n) { names.push(n); }
+            }
+        }
+        for n in &names {
+            let mine = format!("{cfg}/autostart/{n}");
+            let text = std::fs::read_to_string(&mine).or_else(|_| std::fs::read_to_string(format!("/etc/xdg/autostart/{n}"))).unwrap_or_default();
+            if text.is_empty() { continue; }
+            if let Some(t) = not_show_in(&text, &["niri", "Niri", "mango"]) {
+                let _ = std::fs::create_dir_all(format!("{cfg}/autostart"));
+                let _ = std::fs::write(&mine, t);
+            }
+        }
+        // (running now: stopped; looked for again for a minute, autostart can come later)
+        let uid = unsafe { libc::getuid() };
+        for _ in 0..12 {
+            for e in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+                let Ok(pid) = e.file_name().to_string_lossy().parse::<i32>() else { continue };
+                let Ok(cmd) = std::fs::read(format!("/proc/{pid}/cmdline")) else { continue };
+                let argv0 = String::from_utf8_lossy(cmd.split(|b| *b == 0).next().unwrap_or_default()).to_string();
+                if argv0.rsplit('/').next() != Some("xwaylandvideobridge") { continue; }
+                let owner = std::fs::metadata(format!("/proc/{pid}")).map(|m| std::os::unix::fs::MetadataExt::uid(&m)).ok();
+                if owner == Some(uid) { unsafe { libc::kill(pid, libc::SIGTERM); } }
+            }
+            std::thread::sleep(Duration::from_secs(5));
+        }
+    });
+}
+
+/// a .desktop file's text with these desktops added to its NotShowIn= (in [Desktop Entry]), or
+/// None when they're all there already
+fn not_show_in(text: &str, desktops: &[&str]) -> Option<String> {
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
+    let start = lines.iter().position(|l| l.trim() == "[Desktop Entry]")?;
+    let end = lines.iter().skip(start + 1).position(|l| l.trim_start().starts_with('[')).map_or(lines.len(), |k| start + 1 + k);
+    let at = (start + 1..end).find(|&k| lines[k].trim_start().starts_with("NotShowIn="));
+    let have: Vec<String> = at.map(|k| lines[k].trim().trim_start_matches("NotShowIn=").split(';').filter(|x| !x.is_empty()).map(String::from).collect()).unwrap_or_default();
+    let miss: Vec<&str> = desktops.iter().copied().filter(|d| !have.iter().any(|h| h == d)).collect();
+    if miss.is_empty() { return None; }
+    let line = format!("NotShowIn={};", have.iter().map(String::as_str).chain(miss).collect::<Vec<_>>().join(";"));
+    match at { Some(k) => lines[k] = line, None => lines.insert(start + 1, line) }
+    Some(lines.join("\n") + "\n")
+}
+
+#[cfg(test)]
+mod bridge_tests {
+    use super::*;
+    #[test]
+    fn not_show_in_adds() {
+        let a = "[Desktop Entry]\nName=X\nExec=xwaylandvideobridge\n\n[Desktop Action a]\nName=A\n";
+        let b = not_show_in(a, &["niri", "Niri", "mango"]).unwrap();
+        assert_eq!(b, "[Desktop Entry]\nNotShowIn=niri;Niri;mango;\nName=X\nExec=xwaylandvideobridge\n\n[Desktop Action a]\nName=A\n");
+        assert!(not_show_in(&b, &["niri", "Niri", "mango"]).is_none());
+        let c = not_show_in("[Desktop Entry]\nNotShowIn=GNOME\nName=X\n", &["niri"]).unwrap();
+        assert_eq!(c, "[Desktop Entry]\nNotShowIn=GNOME;niri;\nName=X\n");
+        assert!(helper_window("org.kde.xwaylandvideobridge") && helper_window("XwaylandVideoBridge") && !helper_window("firefox"));
     }
 }

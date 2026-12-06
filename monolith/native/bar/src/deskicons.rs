@@ -132,8 +132,9 @@ pub fn scan(dir: &Path, o: &Opts) -> Vec<Item> {
 
 /// Each item its cell: the one kept for it when that's on the grid and free, else the first
 /// free one, down each column from the left (Windows' order). More items than cells: the last
-/// ones share the last cell rather than go off the screen
-pub fn place(items: &mut [Item], saved: &HashMap<String, (u32, u32)>, cols: u32, rows: u32) {
+/// ones share the last cell rather than go off the screen. `blocked`: cells a widget covers, where
+/// an icon goes only if you put it there yourself (or there's no room left anywhere else)
+pub fn place(items: &mut [Item], saved: &HashMap<String, (u32, u32)>, cols: u32, rows: u32, blocked: &HashSet<(u32, u32)>) {
     let (cols, rows) = (cols.max(1), rows.max(1));
     let mut taken: HashSet<(u32, u32)> = HashSet::new();
     let mut loose = Vec::new();
@@ -141,7 +142,8 @@ pub fn place(items: &mut [Item], saved: &HashMap<String, (u32, u32)>, cols: u32,
         match saved.get(&it.key) { Some(&c) if c.0 < cols && c.1 < rows && taken.insert(c) => it.cell = c, _ => loose.push(i) }
     }
     for i in loose {
-        let c = first_free(&taken, cols, rows).unwrap_or((cols - 1, rows - 1));
+        let both: HashSet<(u32, u32)> = taken.union(blocked).copied().collect();
+        let c = first_free(&both, cols, rows).or_else(|| first_free(&taken, cols, rows)).unwrap_or((cols - 1, rows - 1));
         taken.insert(c);
         items[i].cell = c;
     }
@@ -457,10 +459,10 @@ mod tests {
     #[test]
     fn icons_go_down_the_left_and_stay_where_put() {
         let mut items: Vec<Item> = ["a", "b", "c", "d", "e"].iter().map(|k| item(k, Kind::File)).collect();
-        place(&mut items, &HashMap::new(), 3, 2);
+        place(&mut items, &HashMap::new(), 3, 2, &HashSet::new());
         assert_eq!(items.iter().map(|i| i.cell).collect::<Vec<_>>(), vec![(0, 0), (0, 1), (1, 0), (1, 1), (2, 0)]);
         let saved: HashMap<String, (u32, u32)> = [("c".to_string(), (0, 0)), ("d".to_string(), (9, 9)), ("e".to_string(), (0, 0))].into();
-        place(&mut items, &saved, 3, 2);
+        place(&mut items, &saved, 3, 2, &HashSet::new());
         let at = |k: &str| items.iter().find(|i| i.key == k).unwrap().cell;
         assert_eq!(at("c"), (0, 0));
         assert_eq!((at("a"), at("b"), at("d"), at("e")), ((0, 1), (1, 0), (1, 1), (2, 0)));
@@ -468,11 +470,23 @@ mod tests {
         let cells: HashSet<(u32, u32)> = items.iter().map(|i| i.cell).collect();
         assert_eq!(cells.len(), 5);
         // (more icons than cells: none off the grid)
-        place(&mut items, &HashMap::new(), 2, 2);
+        place(&mut items, &HashMap::new(), 2, 2, &HashSet::new());
         assert!(items.iter().all(|i| i.cell.0 < 2 && i.cell.1 < 2));
     }
 
     /// let go over a taken cell, an icon lands in the nearest free one
+    #[test]
+    fn icons_go_round_a_widget() {
+        let mut items = vec![item("a", Kind::File), item("b", Kind::File), item("c", Kind::File)];
+        let blocked: HashSet<(u32, u32)> = [(0, 0), (0, 1)].into_iter().collect();
+        place(&mut items, &HashMap::new(), 2, 3, &blocked);
+        assert_eq!(items.iter().map(|i| i.cell).collect::<Vec<_>>(), vec![(0, 2), (1, 0), (1, 1)]);
+        // (put there by you: it stays)
+        let saved: HashMap<String, (u32, u32)> = [("a".to_string(), (0, 0))].into_iter().collect();
+        place(&mut items, &saved, 2, 3, &blocked);
+        assert_eq!(items[0].cell, (0, 0));
+    }
+
     #[test]
     fn an_icon_lands_beside_a_taken_cell() {
         let taken: HashSet<(u32, u32)> = [(1, 1), (1, 2)].into();

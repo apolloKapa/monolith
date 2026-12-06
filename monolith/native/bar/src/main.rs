@@ -395,7 +395,13 @@ struct Mini { click: ClickPulse, blur: BarBlur, spec: MiniSpec,
     /// surface became the strip at its edge
     left_at: Option<Instant>, strip_at: Option<Instant>,
     /// the pointer is on the dock's edge strip before it (mini_edge_touch)
-    strip_held: bool }
+    strip_held: bool,
+    /// the pointer on its strip while it's away: since when, and where (it comes out once it's rested there)
+    strip_rest: Option<(Instant, (f64, f64))> }
+
+/// how long the pointer rests on an away mini bar's strip before it comes out (ms): out at the
+/// first touch, it came out whenever the pointer went along the screen's edge on its way elsewhere
+const MINI_REST: u64 = 250;
 
 /// how long a mini bar that goes away when it isn't touched stays once the pointer's off it (ms)
 const MINI_STAY: u64 = 500;
@@ -1011,7 +1017,7 @@ struct Popups {
     hover: Option<u32>,
 }
 
-enum Ipc { Goodbye(Option<String>), List(launcher::Kind), Hub, Cc(usize), Page(String), WallNext, DeskMax, DeskShow, DeskBars, AutoHide, AppImages, Capture(bool, bool, bool), WidEdit(bool), PinFile(String), EditFile(String), Record, Timer(u32), Welcome, DockEdit, DeskPreview(Option<(i32, i32, i32, i32)>), DeskMenu(String, i32, i32, bool, bool, String), Lock, Brightness(bright::Ask), Wallpapers, Settings }
+enum Ipc { Goodbye(Option<String>), List(launcher::Kind), Hub, Cc(usize), Page(String), WallNext, DeskMax, DeskShow, DeskIconUp, DeskBars, AutoHide, AppImages, Capture(bool, bool, bool), WidEdit(bool), PinFile(String), EditFile(String), Record, Timer(u32), Welcome, DockEdit, DeskPreview(Option<(i32, i32, i32, i32)>), DeskMenu(String, i32, i32, bool, bool, String), Lock, Brightness(bright::Ask), Wallpapers, Settings }
 
 /// a side of a screen that opens a menu when the pointer rests on it (App::edge_sync)
 struct EdgeSensor { name: String, edge: String, page: String, layer: LayerSurface, viewport: Option<WpViewport>, pool: SlotPool }
@@ -1186,7 +1192,7 @@ struct App {
     ddm: Option<smithay_client_toolkit::data_device_manager::DataDeviceManagerState>,
     data_dev: Option<smithay_client_toolkit::data_device_manager::data_device::DataDevice>,
     appimg_tx: Option<calloop::channel::Sender<(String, serde_json::Value)>>,
-    drop_tx: Option<calloop::channel::Sender<String>>,
+    drop_tx: Option<calloop::channel::Sender<(DropTo, String)>>,
     capture: Option<CapWin>,
     /// Tools' timer
     timer: toolspage::Timer,
@@ -1318,6 +1324,8 @@ struct App {
     bar_blur: bool,
     bar_show: String,
     task_press: Option<(usize, Instant)>,
+    /// where the pointer last really was on the surface it's over (Hyprland enters again at -1,-1)
+    ptr_last: std::collections::HashMap<wayland_client::backend::ObjectId, (f64, f64)>,
     task_held: bool,
     task_drag: Option<(usize, f64, f32)>,
     /// the app pressed or carried is on the dock (not on the bar's own apps): the dock's slots count
@@ -1779,6 +1787,7 @@ fn main() {
         bar_blur: blur_wanted(),
         bar_show: settings::get("bar.show").as_str().unwrap_or("always").to_string(),
         task_press: None,
+        ptr_last: std::collections::HashMap::new(),
         task_held: false,
         task_drag: None, task_dock: false,
         task_offs: Vec::new(),
@@ -1870,13 +1879,13 @@ fn main() {
     ev.handle().insert_source(wh_rx, |e, _, app: &mut App| {
         if let channel::Event::Msg(()) = e {
             if let Some(pk) = &mut app.picker {
-                if pk.st.online { let l = wallpick::list(); if l.len() != pk.st.list.len() { pk.st.list = l; pk.st.thumbs.clear(); } }
+                if pk.st.online { let l = wallpick::list(); if l.len() != pk.st.list.len() { pk.st.relist(l); } }
                 // (Wallpaper Engine's list changed in Steam: read again, the new ones' stills made)
                 if wallpick::LISTED.swap(false, std::sync::atomic::Ordering::SeqCst) {
                     // (one opened in Steam from the Workshop view downloaded: put on)
                     wengine::arrived();
                     let l = wallpick::list();
-                    if l != pk.st.list { pk.st.list = l.clone(); pk.st.thumbs.clear(); pk.asked.clear(); wallpick::make_stills(l); }
+                    if l != pk.st.list { pk.st.relist(l.clone()); pk.asked.clear(); wallpick::make_stills(l); }
                 }
                 // (a video's still was made: its empty card asked for again)
                 if wallpick::STILLS.swap(false, std::sync::atomic::Ordering::SeqCst) { pk.st.thumbs.retain(|_, v| v.is_some()); pk.asked.retain(|k| pk.st.thumbs.contains_key(k)); }
@@ -2014,6 +2023,8 @@ fn main() {
 
     // the compositor's workspaces and windows: Hyprland's when it's Hyprland, else niri's
     let (tx, rx) = channel::channel::<niri::Event>();
+    // (niri and mango: KDE's xwaylandvideobridge kept out, only a black window there)
+    niri::keep_out_video_bridge();
     // (niri: an X11 app's own maximise and minimise buttons, heard by the shell: xbuttons.rs)
     if hypr::here() { hypr::listen(tx); } else if mango::here() { mango::listen(tx); } else { xbuttons::listen(tx.clone()); niri::listen(tx); }
     // (mango keeps its tag slide in its own config: told at start which way and how long, so it
@@ -2029,7 +2040,11 @@ fn main() {
             }
             let reloaded = e.get("HyprConfigReloaded").is_some();
             let wins = app.niri.window_count();
+            let focus_was = app.niri.focused;
             app.niri.apply(e);
+            // (a window taking the focus: the desktop's icons let go of their selection, as a click
+            // anywhere else on the desktop does)
+            if app.niri.focused.is_some() && app.niri.focused != focus_was { app.icons_deselect(); }
             // (its sound; a whole list changing at once is the compositor reconnecting, not windows)
             match app.niri.window_count() as i64 - wins as i64 { 1 | 2 => sounds::ambient("window-open"), -2 | -1 => sounds::ambient("window-close"), _ => {} }
             app.ws_switched();
@@ -2164,6 +2179,7 @@ fn main() {
                 "wallpaper next" => Ipc::WallNext,
                 "desk maximize" => Ipc::DeskMax,
                 "desk show" => Ipc::DeskShow,
+                "desk iconUp" | "desk \"iconUp\"" => Ipc::DeskIconUp,
                 "desk bars" => Ipc::DeskBars,
                 "autohide" => Ipc::AutoHide,
                 "appimages" => Ipc::AppImages,
@@ -2233,8 +2249,9 @@ fn main() {
                 }
                 return;
             }
-            if let Ipc::DeskMax = m { app.deskwin.toggle_max(); app.desk_due(); return; }
+            if let Ipc::DeskMax = m { if hypr::here() { hyprdesk::toggle_max_focused(); } else { app.deskwin.toggle_max(); app.desk_due(); } return; }
             if let Ipc::DeskShow = m { app.show_desktop(); return; }
+            if let Ipc::DeskIconUp = m { app.icon_up(); return; }
             // (the title bars have just been built: loaded now)
             if let Ipc::DeskBars = m { if hypr::here() { let v = prefs::load(); app.hyprdesk.sync(&v, &app.painter.colors, true); } return; }
             if let Ipc::WallNext = m { let sc: Vec<String> = app.bars.iter().map(|b| b.name.clone()).collect(); app.playlist.next_now(&sc); return; }
@@ -2340,9 +2357,14 @@ fn main() {
         let (tx, rx) = calloop::channel::channel::<(String, serde_json::Value)>();
         app.appimg_tx = Some(tx);
         let _ = ev.handle().insert_source(rx, |e, _, app: &mut App| if let calloop::channel::Event::Msg((file, v)) = e { app.appimg_done(file, v); });
-        let (tx, rx) = calloop::channel::channel::<String>();
+        let (tx, rx) = calloop::channel::channel::<(DropTo, String)>();
         app.drop_tx = Some(tx);
-        let _ = ev.handle().insert_source(rx, |e, _, app: &mut App| if let calloop::channel::Event::Msg(uris) = e { let files = appimages::dropped(&uris); app.add_appimages(files); });
+        let _ = ev.handle().insert_source(rx, |e, _, app: &mut App| if let calloop::channel::Event::Msg((to, uris)) = e {
+            match to {
+                DropTo::AppImages => { let files = appimages::dropped(&uris); app.add_appimages(files); }
+                to => { std::thread::spawn(move || drop_files(to, &uris)); }
+            }
+        });
     }
     // (new colours written by the palette maker: taken at once)
     if let Ok((ping, src)) = calloop::ping::make_ping() {
@@ -2465,9 +2487,9 @@ fn main() {
         ev.dispatch(None, &mut app).expect("dispatch");
         // (letters the shell's font hasn't, wanted in this round's drawing: their fonts found and
         // read on a thread, the drawing goes on without them meanwhile)
-        if let Some((chars, own)) = app.painter.spare_wants() {
+        if let Some((chars, own, have)) = app.painter.spare_wants() {
             let tx = spare_tx.clone();
-            std::thread::spawn(move || { let _ = tx.send(draw::find_spares(&chars, &own)); });
+            std::thread::spawn(move || { let _ = tx.send(draw::find_spares(&chars, &own, &have)); });
         }
         // (the sound's bars, with the newest levels: once a round, after the screen's messages)
         if app.levels_due { app.draw_levels(); }
@@ -2630,6 +2652,9 @@ impl App {
             || self.hub.as_ref().is_some_and(|h| h.tab == 6 && h.mp_tab == 0 && h.p.closing.is_none()))
             // (the Visualiser widget shows any sound, a song or not)
             || self.widgets.iter().any(|w| w.spec.kind == "visualizer")
+            // (the bar's own visualiser: its bars only moved when something else had cava running,
+            // and then only with the bar's other changes, about once a second)
+            || self.island_vis()
             // (the lock screen's visualiser or record, while it's up)
             || self.lock_sound
             // (the widget editor's)
@@ -3099,6 +3124,7 @@ impl App {
     }
 
     fn draw_island(&mut self, i: usize) {
+        let vis_on = self.island_vis();
         // (Blur behind panels, not over a fullscreen app when Blur over fullscreen apps is off or Game mode is on)
         let blur_on = self.blur_here(i);
         // (Smooth sailing: the bar glides in first)
@@ -3294,6 +3320,8 @@ impl App {
         // (the Christmas lights twinkle: drawn again with the clock)
         let twinkle = if finish::lights_on() && draw::animations_on() { (draw::clock_s() * 2.0) as u64 } else { 0 };
         let key = format!("{d:?}|{}|{}|{k_slide:.4}|{}|{}|{:?}|{twinkle}", self.model.tray_rev, self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default(), bar.away_set, finish::glass_stamp(), shadow::look_in(&self.painter.colors));
+        // (its visualiser: the levels it shows are part of the picture)
+        let key = if vis_on { format!("{key}|{:?}", self.bar_levels.iter().map(|v| (v * 200.0) as u16).collect::<Vec<_>>()) } else { key };
         if bar.drawn == key && bar.click.0.is_none() { return; }
         let (w, h) = if side { (spec.height as i32 * bar.scale, bar.width as i32 * bar.scale) } else { (bar.width as i32 * bar.scale, spec.height as i32 * bar.scale) };
         let Ok((buffer, canvas)) = self.pool.buffer_exact(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
@@ -3845,6 +3873,17 @@ impl App {
                 // strip arrives under that pointer. That isn't a touch: it comes out for a pointer
                 // that comes onto the strip or moves on it, else it went in and out for ever)
                 if entered && m.away_set && m.strip_at.is_some_and(|t| t.elapsed() < Duration::from_millis(500)) { return; }
+                // (away, only its strip touched: out once the pointer has rested there a moment)
+                if m.away_set && !m.hovered {
+                    let since = match m.strip_rest { Some((t, _)) => t, None => {
+                        let idc = id.clone();
+                        let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(MINI_REST + 10)), move |_, _, app: &mut App| { app.mini_rested(&idc); TimeoutAction::Drop });
+                        Instant::now()
+                    } };
+                    m.strip_rest = Some((since, (x, y)));
+                    if since.elapsed() < Duration::from_millis(MINI_REST) { return; }
+                }
+                m.strip_rest = None;
                 let hit = m.hits.iter().enumerate().position(|(k, (a, z, _))| x >= *a && x <= *z && m.ys.get(k).is_none_or(|(t, b)| y >= *t && y <= *b));
                 let same = m.hovered && m.hover_hit == hit;
                 m.hovered = true;
@@ -3854,6 +3893,7 @@ impl App {
                 if !same { m.drawn.clear(); self.draw_minis(i); }
             }
             None => {
+                m.strip_rest = None;
                 if !m.hovered { return; }
                 // (off it: where the pointer last was kept, so what was lit fades out in its place;
                 // one that goes away when it's not touched stays its moment first: the pointer
@@ -3866,6 +3906,12 @@ impl App {
                 let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(MINI_STAY + 20)), move |_, _, app: &mut App| { if i < app.bars.len() { app.draw_minis(i); } TimeoutAction::Drop });
             }
         }
+    }
+
+    /// the pointer still on an away mini bar's strip after its moment there: it comes out
+    fn mini_rested(&mut self, id: &wayland_client::backend::ObjectId) {
+        let found = self.bars.iter().flat_map(|b| b.minis.iter()).find(|m| m.layer.wl_surface().id() == *id).and_then(|m| m.strip_rest);
+        if let Some((t, at)) = found { if t.elapsed() >= Duration::from_millis(MINI_REST) { self.mini_hover(id, Some(at), false); } }
     }
 
     /// the pointer on the dock's strip along a screen edge, `along` that edge (None: gone from it):
@@ -4147,7 +4193,7 @@ impl App {
         ml.set_keyboard_interactivity(KeyboardInteractivity::None);
         ml.commit();
         Mini { shadow: self.make_shadow(&ml), click: ClickPulse::default(), blur: BarBlur::new(self.blur.as_ref(), &ml, qh), layer: ml, width: 40, configured: false, drawn: String::new(), frame_asked: false, hits: Vec::new(), pool: None, dodge: spec.show == "dodge", tucked: false, hovered: false, shown: true,
-            top: 0, slide: draw::Tween::at(1.0), away_set: false, leaving: false, size: (0, 0), at: (0, -200), home: (0, 0), glide: None, placed: false, level: false, ys: Vec::new(), pic: None, hover_at: None, hover_hit: None, hover_k: draw::Tween::at(0.0), left_at: None, strip_at: None, strip_held: false, spec }
+            top: 0, slide: draw::Tween::at(1.0), away_set: false, leaving: false, size: (0, 0), at: (0, -200), home: (0, 0), glide: None, placed: false, level: false, ys: Vec::new(), pic: None, hover_at: None, hover_hit: None, hover_k: draw::Tween::at(0.0), left_at: None, strip_at: None, strip_held: false, strip_rest: None, spec }
     }
 
     /// bar.minis changed: each keeps its surface and takes its new settings (another place: it
@@ -7579,8 +7625,8 @@ impl App {
         let frozen = capture::freeze(&screens);
         // (open menus stay open and are in the picture, as the shell did it: a screenshot of a menu
         // is often the point. They let the keyboard go while the capture's over them)
+        if frozen.is_empty() { let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Couldn't take a screenshot", "The screen couldn't be read (grim didn't answer)"]).spawn(); return; }
         self.menus_keys(false);
-        if frozen.is_empty() { let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Couldn't take a screenshot", "grim didn't work"]).spawn(); return; }
         let focused = self.focused_output().and_then(|o| self.bars.iter().find(|b| b.output == o).map(|b| b.name.clone())).unwrap_or_default();
         let mut surfs = Vec::new();
         for b in &self.bars {
@@ -7990,7 +8036,8 @@ impl App {
         let at = last.as_ref().map_or(at, |l| l.0.as_str()).to_string();
         let at = at.as_str();
         let put_back = |st: &mut prefs::Prefs| if let Some((tab, scroll)) = &last { if st.tab == tab.as_str() { st.scroll = *scroll; st.pending_scroll = true; } };
-        if let Some(w) = &mut self.settings_win { if w.p.closing.is_none() { w.st = prefs::Prefs::new(at); put_back(&mut w.st); self.draw_settings(); return; } w.p.gone(); }
+        // (the window's background kept: it's the same window, only at another page)
+        if let Some(w) = &mut self.settings_win { if w.p.closing.is_none() { let chrome = w.st.chrome.take(); w.st = prefs::Prefs::new(at); w.st.chrome = chrome; put_back(&mut w.st); self.draw_settings(); return; } w.p.gone(); }
         self.close_hub(); self.close_launcher(); self.close_picker();
         let sh = self.outputs.info(output).and_then(|i| i.logical_size).map_or(1080, |(_, h)| h.max(400) as u32);
         // (in the middle, or where you dragged Settings to: menus.moved.settings)
@@ -8652,6 +8699,16 @@ impl App {
                 return;
             }
             prefs::Do::Unset(key) => {
+                // (the style put back to the default: the workspaces the Christmas style took back too)
+                if key == "theme.style" {
+                    let kept = settings::get("bar.wsBeforeChristmas");
+                    if !kept.is_null() {
+                        if settings::get("bar.workspaces").as_str() == Some("stockings") {
+                            match kept.as_str() { Some(k) if !k.is_empty() => { settings::write("bar.workspaces", k.into()); } _ => { settings::unset("bar.workspaces"); } }
+                        }
+                        settings::unset("bar.wsBeforeChristmas");
+                    }
+                }
                 settings::unset(key);
                 if key == "input.hidePointer" || key == "input.hidePointerAfter" { self.pointer_hide_sync(key, None); }
                 if key.starts_with("theme.") { self.makepal.request(); }
@@ -8739,6 +8796,22 @@ impl App {
                 }
                 // (a style picked: its own colours with it, as Look.pickStyle did)
                 if key == "theme.style" { settings::write("theme.palette", "".into()); }
+                // (the Christmas style hangs stockings for the workspaces, the style picked before
+                // kept; another style later gives it back, unless they were changed meanwhile)
+                if key == "theme.style" {
+                    let xmas = value.as_str() == Some("christmas");
+                    let ws = settings::get("bar.workspaces");
+                    let kept = settings::get("bar.wsBeforeChristmas");
+                    if xmas && ws.as_str() != Some("stockings") {
+                        settings::write("bar.wsBeforeChristmas", if ws.is_null() { "".into() } else { ws });
+                        settings::write("bar.workspaces", "stockings".into());
+                    } else if !xmas && !kept.is_null() {
+                        if ws.as_str() == Some("stockings") {
+                            let _ = match kept.as_str() { Some(k) if !k.is_empty() => settings::write("bar.workspaces", k.into()), _ => settings::unset("bar.workspaces") };
+                        }
+                        settings::unset("bar.wsBeforeChristmas");
+                    }
+                }
                 // (Style & colours: what's typed to find a colour theme)
                 if key == "look:themefilter" {
                     if let Ok(mut f) = pages::THEME_FILTER.lock() { *f = value.as_str().unwrap_or("").to_string(); }
@@ -9303,6 +9376,7 @@ impl App {
         // (behind the lock screen nothing of the desktop shows: only the lock's own are drawn)
         if !self.lock_covers() {
             for i in 0..self.bars.len() { self.draw_minis(i); }
+            if self.island_vis() { for i in 0..self.bars.len() { self.draw_island(i); } }
             for i in 0..self.widgets.len() { if self.widgets[i].spec.kind == "visualizer" || (self.widgets[i].spec.kind == "media" && matches!(self.widgets[i].spec.face.as_str(), "round" | "full")) { self.draw_widget(i); } }
             if self.hub.as_ref().is_some_and(|h| h.tab == 6 && h.mp_tab == 0) { self.draw_hub(); }
         }
@@ -9312,6 +9386,12 @@ impl App {
         let took = t.elapsed();
         self.levels_took = if took < Duration::from_millis(6) { Duration::ZERO } else { took };
         self.levels_drawn = Instant::now();
+    }
+
+    /// the bar shows a visualiser that moves now (a song playing, or set to show any sound)
+    fn island_vis(&self) -> bool {
+        self.island.as_ref().is_some_and(|sp| (self.media.playing || sp.vis_always)
+            && (sp.zones.iter().flatten().any(|x| x == "visualizer") || sp.free.iter().any(|f| f.0 == "visualizer")))
     }
 
     fn advance_levels(&mut self) -> bool {
@@ -9580,7 +9660,8 @@ impl App {
     fn picker_current(&self, output: &wl_output::WlOutput) -> Option<String> {
         let aim = wallpick::AIM.lock().map(|a| a.clone()).unwrap_or_default();
         let name = if aim.is_empty() { self.bars.iter().find(|b| &b.output == output).map(|b| b.name.clone()).unwrap_or_default() } else { aim };
-        let v = prefs::load();
+        // (the settings as kept, not a copy of them all: asked on every frame the picker draws)
+        let v = settings::current();
         v["wallpaper"]["screens"][name.replace('.', "_")].as_str().filter(|x| !x.is_empty()).or(v["wallpaper"]["path"].as_str()).map(String::from)
     }
 
@@ -9724,7 +9805,7 @@ impl App {
         let Ok((buffer, canvas)) = pk.p.pool.buffer_exact(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
         drop(_c);
         let _d = prof::Span::new("wp_prefs");
-        let v = prefs::load();
+        let v = settings::current();
         drop(_d);
         let aim_name = wallpick::AIM.lock().map(|a| a.clone()).unwrap_or_default();
         let home = std::env::var("HOME").unwrap_or_default();
@@ -9782,6 +9863,8 @@ impl App {
         use wallpick::Hit;
         let speed = draw::anim_speed();
         match hit {
+            Hit::MenuOff => { if let Some(pk) = &mut self.picker { pk.st.close_menu(); } }
+            Hit::MenuDo(d) => { self.card_menu_do(d); }
             Hit::Panel => return,
             Hit::Close => { self.close_picker(); return; }
             Hit::Card(i) => { self.pick_wall(i, right); return; }
@@ -9958,6 +10041,44 @@ impl App {
         settings::write("wallpaper.favourites", serde_json::Value::Array(pk.st.favs.iter().cloned().map(serde_json::Value::String).collect()));
     }
 
+    /// what a wallpaper's right-click menu was asked to do, for its wallpaper; the menu closes
+    fn card_menu_do(&mut self, d: wallpick::MenuDo) {
+        use wallpick::MenuDo;
+        let screens: Vec<String> = self.bars.iter().map(|b| b.name.clone()).collect();
+        let Some(pk) = &mut self.picker else { return };
+        let Some(card) = pk.st.menu.as_ref().map(|m| m.card) else { return };
+        pk.st.close_menu();
+        let Some(path) = pk.st.list.get(card).cloned() else { return };
+        let name = path.to_string_lossy().to_string();
+        match d {
+            MenuDo::Set => {
+                if settings::write("wallpaper.path", name.into()) && settings::write("wallpaper.screens", serde_json::json!({})) { self.walls_changed(); }
+            }
+            MenuDo::SetOn(i) => { if let Some(sn) = screens.get(i) { if wallpick::set_for(sn, &name) { self.walls_changed(); } } }
+            MenuDo::Fav => self.picker_fav(card),
+            MenuDo::Folder => { std::thread::spawn(move || wallpick::show_in_folder(&path)); }
+            MenuDo::CopyPath => {
+                std::thread::spawn(move || {
+                    if let Ok(mut c) = std::process::Command::new("wl-copy").arg("--").arg(&name).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() { let _ = c.wait(); }
+                });
+            }
+            MenuDo::Steam => { if let Some(id) = wallpick::workshop_id(&path) { wengine::open_page(&id); } }
+            MenuDo::Trash => {
+                std::thread::spawn(move || {
+                    if deskicons::to_trash(std::slice::from_ref(&path)) { wallpick::LISTED.store(true, std::sync::atomic::Ordering::SeqCst); wallpick::redraw(); }
+                    else { wengine::notify("Couldn't move it to the trash", "Monolith uses gio (from GLib) for the trash, and it didn't work here. The wallpaper is still where it was."); }
+                });
+            }
+        }
+        self.draw_picker();
+    }
+
+    /// the wallpaper settings changed: each screen's wallpaper read again
+    fn walls_changed(&mut self) {
+        self.wall_stamp = wall::stamp();
+        for b in 0..self.bars.len() { self.load_wall(b); }
+    }
+
     /// what's typed in the online view's search box searched for (if it's another search than the
     /// one shown); `end`: typing's over too
     fn picker_query(&mut self, end: bool) {
@@ -9981,6 +10102,11 @@ impl App {
 
     fn picker_key(&mut self, e: &KeyEvent) {
         let speed = draw::anim_speed();
+        // (a wallpaper's menu open: Escape closes it, nothing else goes past it)
+        if self.picker.as_ref().is_some_and(|p| p.st.menu_open()) {
+            if e.keysym == Keysym::Escape { if let Some(pk) = &mut self.picker { pk.st.close_menu(); } self.draw_picker(); }
+            return;
+        }
         // (Wallhaven: what's typed in its search; Escape stops typing, then goes back)
         if let Some(pk) = &mut self.picker {
             if pk.st.online {
@@ -11328,6 +11454,14 @@ impl App {
             if vertical { b.layer.set_size(n, 0); } else { b.layer.set_size(0, n); }
             let bytes = (n as f32 * long_s * 4.0) as usize * (b.scale * b.scale) as usize * 2;
             if b.pool.len() < bytes { let _ = b.pool.resize(bytes); }
+            // (Hyprland: the new size goes with the picture drawn for it, in one commit. Sent on
+            // its own, the picture it had was shown stretched to the new size until the next came:
+            // the bar pulled out sideways each time it opened a tool or folded back)
+            if size_with_picture() {
+                b.size = if vertical { (n, b.size.1) } else { (b.size.0, n) };
+                self.draw_quick(qi);
+                return;
+            }
             b.layer.commit();
             b.configured = false;
             return;
@@ -11441,9 +11575,19 @@ impl App {
         s.set_buffer_scale(sc);
         // (what changed: where it's drawn now and where it was; all of it on a new size)
         let bb = quick::body_box(&b.edge, &g);
+        // (and the open tool's room: folding, the bar narrows while the tool keeps its size as it
+        // fades, so the tool reaches past the bar. Left out, the compositor was never told that
+        // part was cleared, and a slice of the calculator stayed on the screen after it had gone)
+        let dr = if k_open > 0.7 {
+            let cb = quick::content_box(&b.edge, &g);
+            let t = 36.0;
+            let cb = if vertical { (cb.0, cb.1 - t, cb.2, cb.3 + 2.0 * t) } else { (cb.0 - t, cb.1, cb.2 + 2.0 * t, cb.3) };
+            let (x0, y0) = (bb.0.min(cb.0), bb.1.min(cb.1));
+            (x0, y0, (bb.0 + bb.2).max(cb.0 + cb.2) - x0, (bb.1 + bb.3).max(cb.1 + cb.3) - y0)
+        } else { bb };
         let pad = e + 24.0;
-        let now_r = { let (x0, y0) = (((bb.0 - pad) * sc as f32).floor().max(0.0) as i32, ((bb.1 - pad) * sc as f32).floor().max(0.0) as i32);
-            let (x1, y1) = ((((bb.0 + bb.2 + pad) * sc as f32).ceil() as i32).min(w), (((bb.1 + bb.3 + pad) * sc as f32).ceil() as i32).min(h)); (x0, y0, x1, y1) };
+        let now_r = { let (x0, y0) = (((dr.0 - pad) * sc as f32).floor().max(0.0) as i32, ((dr.1 - pad) * sc as f32).floor().max(0.0) as i32);
+            let (x1, y1) = ((((dr.0 + dr.2 + pad) * sc as f32).ceil() as i32).min(w), (((dr.1 + dr.3 + pad) * sc as f32).ceil() as i32).min(h)); (x0, y0, x1, y1) };
         let r = match b.dmg { Some(p) if p.2 <= w && p.3 <= h => (p.0.min(now_r.0), p.1.min(now_r.1), p.2.max(now_r.2), p.3.max(now_r.3)), _ => (0, 0, w, h) };
         b.dmg = Some(now_r);
         s.damage_buffer(r.0, r.1, (r.2 - r.0).max(1), (r.3 - r.1).max(1));
@@ -12488,8 +12632,12 @@ impl SeatHandler for App {
 }
 
 impl KeyboardHandler for App {
-    fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, s: &wl_surface::WlSurface, _: u32, _: &[u32], _: &[Keysym]) { self.kb_on = Some(s.clone()); }
-    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, s: &wl_surface::WlSurface, _: u32) { if self.kb_on.as_ref() == Some(s) { self.kb_on = None; } }
+    fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, s: &wl_surface::WlSurface, _: u32, _: &[u32], _: &[Keysym]) { self.kb_on = Some(s.clone()); if self.icon_has_keys(s) { self.icon_keys_here(); } }
+    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, s: &wl_surface::WlSurface, _: u32) {
+        if self.kb_on.as_ref() == Some(s) { self.kb_on = None; }
+        // (the keyboard gone from the icon that had it, to a window or a menu: it doesn't keep asking)
+        if self.icon_has_keys(s) { self.icon_keys_off(); }
+    }
     fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
         // (typing shows at once: no fade on every letter)
         self.snap_at = Instant::now();
@@ -12497,6 +12645,7 @@ impl KeyboardHandler for App {
         else if self.capture.is_some() { self.capture_key(&e); }
         else if self.mini_edit.is_some() { if matches!(e.keysym, Keysym::Escape | Keysym::Return | Keysym::KP_Enter) { self.mini_edit_end(); } }
         else if self.icon_renaming() { self.icon_rename_key(&e); }
+        else if self.kb_on.as_ref().is_some_and(|s| self.icon_has_keys(s)) { self.icon_key(&e); }
         // (Menus share one window with tabs: Tab and Shift+Tab go from menu to menu)
         else if matches!(e.keysym, Keysym::Tab | Keysym::ISO_Left_Tab) && menutabs::on() && self.tab_now().is_some()
             && !self.hub.as_ref().is_some_and(|h| (h.tab == 8 && (h.tl.editing || h.tl.amount_on)) || (h.tab == 5 && h.net.asking)) {
@@ -12575,10 +12724,27 @@ impl PointerHandler for App {
         let mut jig_kick: Option<wl_surface::WlSurface> = None;
         // (on a menu shown smaller than it's drawn: where the pointer is on it as drawn)
         let scaled: Vec<PointerEvent>;
-        let events = if self.zooms.is_empty() { events } else {
-            scaled = events.iter().map(|e| { let mut e = e.clone(); if let Some(z) = self.zooms.iter().find(|z| z.0 == e.surface) { e.position = (e.position.0 / z.1, e.position.1 / z.1); } e }).collect();
+        // (Hyprland, a window under the pointer gone (minimised from the taskbar): the pointer
+        // "enters" the surface it never left at -1,-1, and a click without moving came there too,
+        // on nothing. Where it last really was on that surface instead)
+        let off = |e: &PointerEvent| e.position.0 < 0.0 && e.position.1 < 0.0;
+        // (kept through a leave: Hyprland leaves and enters again at -1,-1 as the focus changes)
+        let fix = events.iter().any(|e| off(e) && self.ptr_last.contains_key(&e.surface.id()));
+        let events = if self.zooms.is_empty() && !fix { events } else {
+            scaled = events.iter().map(|e| {
+                let mut e = e.clone();
+                if off(&e) { if let Some(p) = self.ptr_last.get(&e.surface.id()) { e.position = *p; } }
+                if let Some(z) = self.zooms.iter().find(|z| z.0 == e.surface) { e.position = (e.position.0 / z.1, e.position.1 / z.1); }
+                e
+            }).collect();
             &scaled[..]
         };
+        for e in events {
+            if e.position.0 >= 0.0 && e.position.1 >= 0.0 && !matches!(e.kind, PointerEventKind::Leave { .. }) {
+                if self.ptr_last.len() > 64 { self.ptr_last.clear(); }
+                self.ptr_last.insert(e.surface.id(), e.position);
+            }
+        }
         for e in events {
             match e.kind {
                 PointerEventKind::Enter { serial } => { self.cursor_serial = serial; self.cursor_now = None; self.cursor_for(&e.surface.id(), e.position.0, e.position.1); }
@@ -12964,7 +13130,12 @@ impl PointerHandler for App {
                     else if let Some(out) = wall_of { self.open_desk_menu(&out, x, y, None); }
                     else if let Some((out, (wx, wy))) = widget_on { self.open_desk_menu(&out, wx as f64 + x, wy as f64 + y, on_widget); }
                     // (a wallpaper right-clicked: on this screen only, as the shell did)
-                    else if on_picker { if let Some(h @ wallpick::Hit::Card(_)) = tile_at(self) { self.picker_press(h, true); } }
+                    else if on_picker {
+                        match tile_at(self) {
+                            Some(wallpick::Hit::Card(i)) => { if let Some(pk) = &mut self.picker { pk.st.open_menu(i, x as f32, y as f32); } sounds::play("menu"); self.draw_picker(); }
+                            _ => { if let Some(pk) = &mut self.picker { pk.st.close_menu(); } self.draw_picker(); }
+                        }
+                    }
                     else if on_cover { self.close_hub(); self.close_launcher(); self.close_menu(); }
                     else if on_hub {
                         let hit = self.hub.as_ref().filter(|h| h.tab == 5).and_then(|h| h.net_hits.borrow().iter().find(|t| (x as f32) >= t.0 && (x as f32) <= t.0 + t.2 && (y as f32) >= t.1 && (y as f32) <= t.1 + t.3).map(|t| t.4.clone()));
@@ -12990,6 +13161,8 @@ impl PointerHandler for App {
                             desk::Hit::Stats => self.sysdrop.as_ref().is_some_and(|n| n.p.closing.is_none()) && settings::get("sysmon.dropdown").as_bool() != Some(false),
                             desk::Hit::Sound => self.sound.as_ref().is_some_and(|n| n.p.closing.is_none()),
                             desk::Hit::Power => hub_tab.is_some(),
+                            // (the start button with the apps' list open: it closed, then opened again)
+                            desk::Hit::Start => self.launcher.as_ref().is_some_and(|l| l.p.closing.is_none() && l.kind == launcher::Kind::Apps),
                             _ => false,
                         };
                         let stats_page = settings::get("sysmon.dropdown").as_bool() == Some(false);
@@ -13501,6 +13674,8 @@ impl PointerHandler for App {
                     let speed = draw::anim_speed();
                     if let Some(pk) = &mut self.picker {
                         let st = &mut pk.st;
+                        // (scrolling away from a wallpaper's menu closes it)
+                        st.close_menu();
                         if st.online {
                             let d = draw::wheel_px(&vertical).0;
                             st.wh_scroll_to = (st.wh_scroll_to + d).max(0.0);
@@ -13637,34 +13812,126 @@ fn sleep_watch(tx: channel::Sender<()>, locked: std::sync::mpsc::Receiver<()>) {
     drop(hold);
 }
 
-// ── drag and drop: AppImages dropped on their window (text/uri-list) ──
+// ── drag and drop: files from an app (text/uri-list) on the AppImages window, or on a desktop
+// icon that takes them (the Trash, Home, a folder) ──
 use smithay_client_toolkit::data_device_manager::{data_device::DataDeviceHandler, data_offer::{DataOfferHandler, DragOffer}};
 use smithay_client_toolkit::reexports::client::protocol::{wl_data_device, wl_data_device_manager::DndAction};
+
+/// where dropped files go
+#[derive(Clone, Debug, PartialEq)]
+pub enum DropTo { AppImages, Trash, Into(std::path::PathBuf) }
+
+/// Dropped files put where they were dropped (on a thread: a big folder moved to another drive takes
+/// a while). Only local files; nothing is ever written over: a name the folder has already stays put
+fn drop_files(to: DropTo, uris: &str) {
+    let files: Vec<std::path::PathBuf> = uris.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|l| l.strip_prefix("file://")).map(|p| std::path::PathBuf::from(pct_decode(p)))
+        .filter(|p| p.is_absolute() && (p.exists() || p.is_symlink())).collect();
+    if files.is_empty() { return; }
+    match to {
+        DropTo::Trash => { deskicons::to_trash(&files); }
+        DropTo::Into(dir) => {
+            for f in files {
+                let Some(n) = f.file_name() else { continue };
+                let to = dir.join(n);
+                // (into itself, or where it already is: left alone)
+                if to.exists() || to.is_symlink() || dir.starts_with(&f) { continue; }
+                if std::fs::rename(&f, &to).is_err() {
+                    // (another drive: mv copies then removes; -n never writes over)
+                    let _ = std::process::Command::new("mv").arg("-n").arg("--").arg(&f).arg(&dir).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+                }
+            }
+        }
+        DropTo::AppImages => {}
+    }
+}
+
+/// a uri's %xx decoded (names with spaces and the like)
+fn pct_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Some(v) = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()) { out.push(v); i += 3; continue; }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(test)]
+mod drop_tests {
+    use super::*;
+    #[test]
+    fn names_decoded() {
+        assert_eq!(pct_decode("/a%20b%20%C3%A9.txt"), "/a b é.txt");
+        // (a stray % or one before a non-ASCII letter stays as it is: no panic)
+        assert_eq!(pct_decode("/50%"), "/50%");
+        assert_eq!(pct_decode("/x%é1"), "/x%é1");
+    }
+    #[test]
+    fn dropped_into_a_folder_never_overwrites() {
+        let d = std::env::temp_dir().join(format!("monolith-drop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("into")).unwrap();
+        std::fs::write(d.join("new.txt"), "new").unwrap();
+        std::fs::write(d.join("same.txt"), "mine").unwrap();
+        std::fs::write(d.join("into/same.txt"), "theirs").unwrap();
+        let uris = format!("file://{0}/new.txt\r\nfile://{0}/same.txt\r\nfile://{0}/into\r\n", d.display());
+        drop_files(DropTo::Into(d.join("into")), &uris);
+        assert_eq!(std::fs::read_to_string(d.join("into/new.txt")).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(d.join("into/same.txt")).unwrap(), "theirs");
+        assert!(d.join("same.txt").exists() && d.join("into").is_dir());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+impl App {
+    /// where files held over a surface would go
+    fn drop_target(&self, surface: &wl_surface::WlSurface) -> Option<DropTo> {
+        if self.appimg_win.as_ref().is_some_and(|w| w.p.layer.wl_surface() == surface && w.p.closing.is_none()) { return Some(DropTo::AppImages); }
+        self.icon_drop_into(surface).map(|(_, to)| to)
+    }
+}
+
 impl DataDeviceHandler for App {
     fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, dev: &wl_data_device::WlDataDevice, _: f64, _: f64, surface: &wl_surface::WlSurface) {
         let Some(offer) = self.data_dev.as_ref().filter(|d| d.inner() == dev).and_then(|d| d.data().drag_offer()) else { return };
-        let on_win = self.appimg_win.as_ref().is_some_and(|w| w.p.layer.wl_surface() == surface && w.p.closing.is_none());
         let files = offer.with_mime_types(|m| m.iter().any(|t| t == "text/uri-list"));
-        if on_win && files {
-            offer.accept_mime_type(offer.serial, Some("text/uri-list".into()));
-            offer.set_actions(DndAction::Copy | DndAction::Move, DndAction::Copy);
-            if let Some(w) = &mut self.appimg_win { w.st.drop_hover = true; }
-            self.draw_appimages();
-        } else {
-            offer.accept_mime_type(offer.serial, None);
-            offer.set_actions(DndAction::empty(), DndAction::empty());
+        let to = if files { self.drop_target(surface) } else { None };
+        match &to {
+            Some(DropTo::AppImages) => {
+                offer.accept_mime_type(offer.serial, Some("text/uri-list".into()));
+                offer.set_actions(DndAction::Copy | DndAction::Move, DndAction::Copy);
+                if let Some(w) = &mut self.appimg_win { w.st.drop_hover = true; }
+                self.draw_appimages();
+            }
+            Some(_) => {
+                // (moved: the file manager shows a move, and these are moved, not copied)
+                offer.accept_mime_type(offer.serial, Some("text/uri-list".into()));
+                offer.set_actions(DndAction::Copy | DndAction::Move, DndAction::Move);
+                let key = self.icon_drop_into(surface).map(|(k, _)| k);
+                self.icon_drop_hover(key);
+            }
+            None => {
+                offer.accept_mime_type(offer.serial, None);
+                offer.set_actions(DndAction::empty(), DndAction::empty());
+            }
         }
     }
     fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_data_device::WlDataDevice) {
         if let Some(w) = &mut self.appimg_win { if w.st.drop_hover { w.st.drop_hover = false; self.draw_appimages(); } }
+        self.icon_drop_hover(None);
     }
     fn motion(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_data_device::WlDataDevice, _: f64, _: f64) {}
     fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_data_device::WlDataDevice) {}
     fn drop_performed(&mut self, conn: &Connection, _: &QueueHandle<Self>, dev: &wl_data_device::WlDataDevice) {
         if let Some(w) = &mut self.appimg_win { w.st.drop_hover = false; }
+        self.icon_drop_hover(None);
         let Some(offer) = self.data_dev.as_ref().filter(|d| d.inner() == dev).and_then(|d| d.data().drag_offer()) else { return };
-        let on_win = self.appimg_win.as_ref().is_some_and(|w| w.p.layer.wl_surface() == &offer.surface);
-        if !on_win { return; }
+        let Some(to) = self.drop_target(&offer.surface) else { return };
         // (what was dropped, read off the pipe on a thread: the other app writes it once asked)
         if let Ok(pipe) = offer.receive("text/uri-list".into()) {
             let _ = conn.flush();
@@ -13678,7 +13945,7 @@ impl DataDeviceHandler for App {
                     let mut f = unsafe { std::fs::File::from_raw_fd(fd) };
                     let mut text = String::new();
                     let _ = f.read_to_string(&mut text);
-                    if let Some(tx) = tx { let _ = tx.send(text); }
+                    if let Some(tx) = tx { let _ = tx.send((to, text)); }
                 });
             }
         }
@@ -13689,7 +13956,11 @@ impl DataDeviceHandler for App {
 }
 impl DataOfferHandler for App {
     fn source_actions(&mut self, _: &Connection, _: &QueueHandle<Self>, offer: &mut DragOffer, _: DndAction) {
-        if self.appimg_win.as_ref().is_some_and(|w| w.p.layer.wl_surface() == &offer.surface) { offer.set_actions(DndAction::Copy | DndAction::Move, DndAction::Copy); }
+        match self.drop_target(&offer.surface) {
+            Some(DropTo::AppImages) => offer.set_actions(DndAction::Copy | DndAction::Move, DndAction::Copy),
+            Some(_) => offer.set_actions(DndAction::Copy | DndAction::Move, DndAction::Move),
+            None => {}
+        }
     }
     fn selected_action(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &mut DragOffer, _: DndAction) {}
 }

@@ -476,8 +476,8 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             // each theme or style on a little bar, as the module would draw it
             let clock = kind == "samples:clock";
             let opts: &[(&'static str, &str)] = if clock { &[("digital", "Digital"), ("pill", "Pill"), ("segment", "Segment"), ("flip", "Flip"), ("dots", "Dots"), ("analog", "Analog"), ("words", "Words"), ("binary", "Binary")] }
-                else { &[("pills", "Pills"), ("dots", "Dots"), ("lines", "Lines"), ("rings", "Rings"), ("squares", "Squares"), ("numbers", "Numbers"), ("numberPills", "Numbered pill"), ("bubbles", "Bubbles")] };
-            let cur = if clock { bar["clock"]["theme"].as_str().unwrap_or("digital").to_string() } else { bar["workspaces"].as_str().unwrap_or("pills").to_string() };
+                else { &[("pills", "Pills"), ("dots", "Dots"), ("lines", "Lines"), ("rings", "Rings"), ("squares", "Squares"), ("numbers", "Numbers"), ("numberPills", "Numbered pill"), ("bubbles", "Bubbles"), ("stockings", "Stockings")] };
+            let cur = if clock { bar["clock"]["theme"].as_str().unwrap_or("digital").to_string() } else { bar["workspaces"].as_str().unwrap_or(crate::island::ws_default()).to_string() };
             let d = crate::island::Data::sample();
             let specs: Vec<crate::island::Spec> = opts.iter().map(|o| { let mut sp = spec.clone(); if clock { sp.opts["clock"]["theme"] = o.0.into(); } else { sp.opts["workspaces"] = o.0.into(); } sp }).collect();
             let module = if clock { "clock" } else { "workspaces" };
@@ -558,7 +558,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                         glyph_f(p, pm, icon, cx + 12.0 + 8.5, cy + 18.0, 17.0, alpha(t.accent, a), s, false);
                         let mut label = name.to_string();
                         let room = (cw - 12.0 - 23.0 - 10.0) * s;
-                        if p.width(&label, 12.0 * s) > room { while !label.is_empty() && p.width(&format!("{label}…"), 12.0 * s) > room { label.pop(); } label.push('…'); }
+                        label = p.fit(&label, 12.0 * s, 0, room);
                         p.text_k(pm, &label, (cx + 12.0 + 23.0) * s, (cy + 18.0) * s, 12.0 * s, alpha(t.text, a), 0);
                     }
                     hits.push((cx, cy, cw, 36.0, hit));

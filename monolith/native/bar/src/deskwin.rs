@@ -179,13 +179,13 @@ impl DeskWin {
                 self.note_ws();
             }
             "WindowsChanged" => {
-                self.wins = body["windows"].as_array().into_iter().flatten().filter_map(|w| Some((w["id"].as_u64()?, w.clone()))).collect();
+                self.wins = body["windows"].as_array().into_iter().flatten().filter(|w| !crate::niri::helper_window(w["app_id"].as_str().unwrap_or(""))).filter_map(|w| Some((w["id"].as_u64()?, w.clone()))).collect();
                 self.focused = self.wins.values().find(|w| w["is_focused"].as_bool() == Some(true)).and_then(|w| w["id"].as_u64());
                 self.windows_changed();
             }
             "WindowOpenedOrChanged" => {
                 let w = &body["window"];
-                if let Some(id) = w["id"].as_u64() {
+                if let Some(id) = w["id"].as_u64().filter(|_| !crate::niri::helper_window(w["app_id"].as_str().unwrap_or(""))) {
                     if w["is_focused"].as_bool() == Some(true) { self.focus_changed(Some(id)); }
                     self.wins.insert(id, w.clone());
                 }
@@ -294,10 +294,13 @@ impl DeskWin {
         for id in fresh {
             let Some(w) = self.wins.get(&id).cloned() else { continue };
             let a = app(&w);
-            let Some(s) = self.sizes.get(&a).and_then(pair) else { continue };
             if !floating(&w) { continue; }
             // (not one an open window of the same process opened: a dialog, a picker)
             if self.wins.iter().any(|(j, o)| *j != id && app(o) == a && o["pid"] == w["pid"]) { continue; }
+            // (floating by Desktop mode's rule: back into the tiles with the rest as it goes off.
+            // Not a little one, that'd float anyway)
+            if size_of(&w).is_some_and(|z| z[0] >= 300.0 && z[1] >= 200.0) && !self.floated.contains(&id) { self.floated.push(id); }
+            let Some(s) = self.sizes.get(&a).and_then(pair) else { continue };
             niri(&["set-window-width", "--id", &id.to_string(), &(s[0].round() as i64).to_string()]);
             niri(&["set-window-height", "--id", &id.to_string(), &(s[1].round() as i64).to_string()]);
             self.center_later(id);

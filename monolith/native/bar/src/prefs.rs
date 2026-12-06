@@ -2333,7 +2333,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                 let icon = place(tab).map(|(c, _)| c.icon).unwrap_or("tune");
                 glyph_f(p, &mut pm, icon, lx + 19.5, ry + 19.5, 19.0, alpha(sub, e), s, false);
                 let room = (lw - 47.0) * s;
-                let fit = |p: &mut Painter, t: &str, px: f32, k: u8| -> String { let mut t = t.to_string(); if p.width_k(&t, px, k) > room { while !t.is_empty() && p.width_k(&format!("{t}…"), px, k) > room { t.pop(); } t.push('…'); } t };
+                let fit = |p: &mut Painter, t: &str, px: f32, k: u8| -> String { let mut t = t.to_string(); t = p.fit(&t, px, k, room); t };
                 let t1 = fit(p, title, 12.0 * s, 5);
                 p.text_k(&mut pm, &t1, (lx + 39.0) * s, (ry + 16.0) * s, 12.0 * s, alpha(text, e), 5);
                 let t2 = fit(p, wher, 10.0 * s, 0);
@@ -2605,7 +2605,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             let t0 = y + (rh - pre - texts_h) / 2.0;
             let mut title = r.title.to_string();
             let title_room = (text_room - if changed { 14.0 } else { 0.0 }) * s;
-            if p.width_k(&title, 13.0 * s, 5) > title_room { while !title.is_empty() && p.width_k(&format!("{title}…"), 13.0 * s, 5) > title_room { title.pop(); } title.push('…'); }
+            title = p.fit(&title, 13.0 * s, 5, title_room);
             let te = p.text_k(&mut pm, &title, (px0 + 62.0) * s, (t0 + 8.5) * s, 13.0 * s, text, 5) / s;
             // changed from its default: a dot by its title, and a button that puts it back
             if chk > 0.01 {
@@ -2854,7 +2854,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                         boxed(&mut pm, cx, mid - 20.0, ctl_w, 40.0, 10.0, lerp(container, high, hk), if open { 2.0 } else { ow.max(1.0) }, if open { accent } else if ow > 0.0 { oc } else { ring }, s);
                         let mut t = label.to_string();
                         let room = (ctl_w - 16.0 - 40.0) * s;
-                        if p.width_k(&t, 12.0 * s, 5) > room { while !t.is_empty() && p.width_k(&format!("{t}…"), 12.0 * s, 5) > room { t.pop(); } t.push('…'); }
+                        t = p.fit(&t, 12.0 * s, 5, room);
                         p.text_k(&mut pm, &t, (cx + 16.0) * s, mid * s, 12.0 * s, text, 5);
                         let rot = st.motion.to(id("ddr", rid), if open { 180.0 } else { 0.0 }, 160.0, OUT_CUBIC);
                         glyph_turn(p, &mut pm, "expand_more", cx + ctl_w - 22.0, mid, 20.0, text, s, false, rot, 1.0);
@@ -3114,7 +3114,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     p.text_k(&mut t, &tt, 18.0 * s, (oy + if note.is_some() { 18.0 } else { 19.0 }) * s, 12.0 * s, if pick { on_acc_box } else { text }, if pick { 5 } else { 0 });
                     if let Some(n) = note {
                         let mut nt = n.to_string();
-                        if p.width(&nt, 10.0 * s) > room { while !nt.is_empty() && p.width(&format!("{nt}…"), 10.0 * s) > room { nt.pop(); } nt.push('…'); }
+                        nt = p.fit(&nt, 10.0 * s, 0, room);
                         p.text_k(&mut t, &nt, 18.0 * s, (oy + 35.0) * s, 10.0 * s, sub, 0);
                     }
                     if pick { glyph_f(p, &mut t, "check", lw - 6.0 - 10.0 - 9.0, oy + h1 / 2.0, 18.0, on_acc_box, s, false); }

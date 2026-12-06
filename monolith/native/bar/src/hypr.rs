@@ -28,6 +28,13 @@ fn ask(cmd: &str) -> Option<String> {
     Some(out)
 }
 
+/// where the pointer is, in the layout's logical pixels (also while a button is held: Hyprland
+/// stops telling a layer surface held from its own edge on)
+pub fn cursor_pos() -> Option<(f64, f64)> {
+    let v: serde_json::Value = serde_json::from_str(&ask("j/cursorpos")?).ok()?;
+    Some((v["x"].as_f64()?, v["y"].as_f64()?))
+}
+
 /// Lua run in Hyprland's config at once (Hyprland 0.57's `hyprctl eval`): an option set live, no
 /// reload. False when it said anything but ok (an older Hyprland, a config of the older kind)
 pub fn eval(code: &str) -> bool {
@@ -88,7 +95,10 @@ pub fn menu_rules() {
         // its picture on the way. A menu that changes size (the control center going to another
         // tab, a list growing) already glides there itself, so it was seen jumping back and
         // gliding a second time, stretched. All of them come and go their own way)
-        let _ = ask("eval hl.layer_rule({ name = \"monolith-menus\", match = { namespace = \"^monolith-native-.*$\" }, no_anim = true })");
+        // (every surface of the shell's: the quick access bar, the screen dim, the screenshot's
+        // preview and pins, Alt+Tab and the goodbye are named outside monolith-native-: Hyprland
+        // stretched the quick access bar sideways each time it grew to open a tool or shrank back)
+        let _ = ask("eval hl.layer_rule({ name = \"monolith-menus\", match = { namespace = \"^monolith-.*$\" }, no_anim = true })");
     });
 }
 

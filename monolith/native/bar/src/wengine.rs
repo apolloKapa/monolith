@@ -450,6 +450,14 @@ fn thumbs(list: Vec<WsItem>, n: u64) {
 fn steam_handler() -> bool {
     std::process::Command::new("xdg-mime").args(["query", "default", "x-scheme-handler/steam"]).output().ok().is_some_and(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
 }
+/// a Workshop wallpaper's page: in Steam when it's there (its Unsubscribe button), else the web page
+pub fn open_page(id: &str) {
+    let id = id.to_string();
+    std::thread::spawn(move || {
+        if steam_handler() { open(&format!("steam://url/CommunityFilePage/{id}")); } else { open(&format!("https://steamcommunity.com/sharedfiles/filedetails/?id={id}")); }
+    });
+}
+
 fn open(url: &str) {
     if let Ok(mut c) = std::process::Command::new("xdg-open").arg(url).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() { std::thread::spawn(move || { let _ = c.wait(); }); }
 }

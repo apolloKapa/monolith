@@ -188,7 +188,8 @@ impl Spec {
     pub fn num(&self, k: &str, d: f64) -> f32 { self.opt(k).as_f64().unwrap_or(d) as f32 }
     pub fn word(&self, k: &str, d: &str) -> String { self.opt(k).as_str().filter(|x| !x.is_empty()).unwrap_or(d).to_string() }
     /// the workspaces' style (bar.workspaces)
-    pub fn ws_style(&self) -> String { self.word("workspaces", "pills") }
+    /// the workspaces' style: the Christmas style's stockings unless one was picked
+    pub fn ws_style(&self) -> String { self.word("workspaces", ws_default()) }
 
     /// the room it keeps from the windows
     pub fn reserve(&self) -> i32 { (self.height + if self.side != 0 { self.side_gap() } else { self.margin }) as i32 }
@@ -403,6 +404,9 @@ thread_local! {
 }
 pub fn set_art(px: Option<&Pixmap>) { ART.with(|a| *a.borrow_mut() = px.cloned()); }
 
+/// the workspaces' style when none was picked: stockings under the Christmas style, else pills
+pub fn ws_default() -> &'static str { if crate::draw::look().fx == "christmas" { "stockings" } else { "pills" } }
+
 /// a workspace's mark in a style (the shell's wsLook): how long along the bar, how thick across,
 /// how round (1: a pill), its fill, its edge's width, whether it's numbered
 struct WsLook { along: f32, across: f32, round: f32, fill: Color, edge: f32, num: bool }
@@ -418,6 +422,8 @@ fn ws_look(st: &str, active: bool, busy: bool, accent: Color, mid: Color, text: 
         "squares" => l(13.0, 13.0, 0.3, if active { accent } else if busy { mid } else { none }, if active || busy { 0.0 } else { 1.5 }, false),
         "rings" => l(if active { 13.0 } else { 11.0 }, if active { 13.0 } else { 11.0 }, 1.0, if active { accent } else { none }, if active { 0.0 } else if busy { 3.0 } else { 1.5 }, false),
         "bubbles" => l(22.0, 22.0, 1.0, if active { accent } else if busy { high } else { alpha(text, 0.04) }, 0.0, true),
+        // (a Christmas stocking hanging from its hook: the one you're on full and in the accent)
+        "stockings" => l(if active { 17.0 } else { 14.0 }, if active { 24.0 } else { 21.0 }, 0.0, if active { accent } else if busy { mid } else { alpha(text, 0.2) }, 0.0, false),
         _ => l(if active { 26.0 } else { 9.0 }, 9.0, 1.0, if active { accent } else if busy { mid } else { faint }, 0.0, false),
     }
 }
@@ -450,6 +456,76 @@ thread_local! {
     /// a mark just clicked (by workspace), when
     static WS_TAP: std::cell::RefCell<std::collections::HashMap<u64, std::time::Instant>> = std::cell::RefCell::new(Default::default());
 }
+thread_local! {
+    /// stockings: the workspace each bar had lit last, and when each stocking was set swinging
+    /// (by ws_key) and how hard (degrees; the sign is the way it goes first)
+    static WS_LIT: std::cell::RefCell<std::collections::HashMap<usize, u64>> = std::cell::RefCell::new(Default::default());
+    static WS_SWING: std::cell::RefCell<std::collections::HashMap<usize, (std::time::Instant, f32)>> = std::cell::RefCell::new(Default::default());
+}
+
+/// stockings: another workspace lit sets the new one swinging on its hook and the old one too,
+/// the other way and less, as if brushed past on the way
+fn ws_swing_note(d: &Data, list: &[&crate::niri::Workspace], anim: &str) {
+    if !ws_live(d, anim) { return; }
+    let Some(now) = list.iter().find(|w| w.active).map(|w| w.id) else { return };
+    let was = WS_LIT.with(|l| l.borrow_mut().insert(d.bar_id, now));
+    let Some(was) = was.filter(|w| *w != now) else { return };
+    // (the way it swings: away from where the light came from)
+    let right = list.iter().position(|w| w.id == now) > list.iter().position(|w| w.id == was);
+    let dir = if right { 1.0 } else { -1.0 };
+    let t = std::time::Instant::now();
+    WS_SWING.with(|sw| { let mut sw = sw.borrow_mut(); sw.insert(ws_key(d, now), (t, 24.0 * dir)); sw.insert(ws_key(d, was), (t, -13.0 * dir)); });
+}
+
+/// how far a stocking leans just now (degrees): a swing dying away over about a second and a half
+fn ws_swing(d: &Data, anim: &str, id: u64) -> f32 {
+    if !ws_live(d, anim) { return 0.0; }
+    let k = ws_key(d, id);
+    WS_SWING.with(|sw| {
+        let mut sw = sw.borrow_mut();
+        let Some((t0, amp)) = sw.get(&k).copied() else { return 0.0 };
+        let dur = crate::draw::ms(1600.0);
+        let e = t0.elapsed().as_secs_f32();
+        if dur <= 0.0 || e >= dur { sw.remove(&k); return 0.0; }
+        HOVER.with(|h| h.borrow_mut().moving = true);
+        // (the time as the speed setting has it: its swings as many, quicker or slower)
+        let u = e / dur * 1.6;
+        amp * (-u / 0.42).exp() * (u * std::f32::consts::TAU * 1.7).sin()
+    })
+}
+
+/// a Christmas stocking in the box (x, y, w, h), hanging from its hook at the top, leaning `deg`
+fn stocking(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, deg: f32, fill: Color, cuff: Color, hook: Color, s: f32) {
+    use tiny_skia::{FillRule, Paint, PathBuilder, Stroke, Transform};
+    let (px, py) = (x + w * 0.42, y);
+    let tf = if deg.abs() > 0.01 { Transform::from_rotate_at(deg, px, py) } else { Transform::identity() };
+    let paint = |c: Color| { let mut p = Paint { anti_alias: true, ..Default::default() }; p.set_color(c); p };
+    // (the leg down, the heel round, the foot out to its toe)
+    let mut b = PathBuilder::new();
+    b.move_to(x + w * 0.16, y + h * 0.24);
+    b.line_to(x + w * 0.16, y + h * 0.72);
+    b.cubic_to(x + w * 0.16, y + h * 0.90, x + w * 0.28, y + h, x + w * 0.48, y + h);
+    b.line_to(x + w * 0.78, y + h);
+    b.cubic_to(x + w * 1.02, y + h, x + w * 1.02, y + h * 0.68, x + w * 0.78, y + h * 0.68);
+    b.line_to(x + w * 0.70, y + h * 0.68);
+    b.line_to(x + w * 0.70, y + h * 0.24);
+    b.close();
+    if let Some(path) = b.finish() { pm.fill_path(&path, &paint(fill), FillRule::Winding, tf, None); }
+    // (its fluffy cuff, a little wider than the leg)
+    let (cx0, cy0, cw, ch) = (x + w * 0.06, y + h * 0.08, w * 0.74, h * 0.22);
+    let r = ch * 0.45;
+    let mut c = PathBuilder::new();
+    c.move_to(cx0 + r, cy0); c.line_to(cx0 + cw - r, cy0); c.quad_to(cx0 + cw, cy0, cx0 + cw, cy0 + r);
+    c.line_to(cx0 + cw, cy0 + ch - r); c.quad_to(cx0 + cw, cy0 + ch, cx0 + cw - r, cy0 + ch);
+    c.line_to(cx0 + r, cy0 + ch); c.quad_to(cx0, cy0 + ch, cx0, cy0 + ch - r);
+    c.line_to(cx0, cy0 + r); c.quad_to(cx0, cy0, cx0 + r, cy0); c.close();
+    if let Some(path) = c.finish() { pm.fill_path(&path, &paint(cuff), FillRule::Winding, tf, None); }
+    // (the little loop it hangs from)
+    let mut l = PathBuilder::new();
+    l.move_to(px, cy0); l.line_to(px, y - h * 0.06);
+    if let Some(path) = l.finish() { pm.stroke_path(&path, &paint(hook), &Stroke { width: (1.2 * s).max(1.0), line_cap: tiny_skia::LineCap::Round, ..Default::default() }, tf, None); }
+}
+
 /// a workspace's mark clicked: it gives and bounces back
 pub fn ws_tap(id: u64) { if crate::draw::animations_on() { WS_TAP.with(|t| { t.borrow_mut().insert(id, std::time::Instant::now()); }); } }
 
@@ -516,7 +592,7 @@ fn ws_scale(d: &Data, anim: &str, m: &WsMark, hovered: bool) -> f32 {
 
 /// a mark drawn: `l` long and `t` thick about (cx, cy), in the look it has between empty and busy
 #[allow(clippy::too_many_arguments)]
-fn ws_draw(p: &mut Painter, pm: &mut PixmapMut, st: &str, m: &WsMark, lit: bool, cx: f32, cy: f32, w: f32, h: f32, sc: f32, s: f32, cols: (Color, Color, Color, Color, Color), small: f32) {
+fn ws_draw(p: &mut Painter, pm: &mut PixmapMut, st: &str, m: &WsMark, lit: bool, cx: f32, cy: f32, w: f32, h: f32, sc: f32, s: f32, cols: (Color, Color, Color, Color, Color), small: f32, swing: f32) {
     let (accent, dim, text, high, on_accent) = cols;
     let (la, lb) = (ws_look(st, lit, false, accent, dim, text, high), ws_look(st, lit, true, accent, dim, text, high));
     let fill = alpha(blend(la.fill, lb.fill, m.kb), m.there);
@@ -524,6 +600,14 @@ fn ws_draw(p: &mut Painter, pm: &mut PixmapMut, st: &str, m: &WsMark, lit: bool,
     let (w, h) = (w * sc, h * sc);
     if w < 0.5 || h < 0.5 { return; }
     let (x, y) = (cx - w / 2.0, cy - h / 2.0);
+    if st == "stockings" {
+        // (the cuff white on the lit one and a busy one, faint on an empty one)
+        // (a light accent: the cuff darker instead, or it was lost in the stocking)
+        let light = |c: Color| 0.2126 * c.red() + 0.7152 * c.green() + 0.0722 * c.blue() > 0.62;
+        let cuff = alpha(if lit { if light(accent) { blend(accent, on_accent, 0.55) } else { Color::WHITE } } else { blend(alpha(text, 0.35), alpha(text, 0.8), m.kb) }, m.there);
+        stocking(pm, x, y + h * 0.04, w, h * 0.94, swing, fill, cuff, alpha(text, 0.45 * m.there), s);
+        return;
+    }
     let r = if lb.round >= 1.0 { w.min(h) / 2.0 } else { (w.min(h) / 2.0).min(10.0 * s * lb.round) };
     if edge > 0.05 {
         Painter::pill(pm, x, y, w, h, r, alpha(blend(alpha(text, 0.3), dim, m.kb), m.there));
@@ -737,13 +821,15 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
             // it has so far, and the space after it with it)
             let anim = spec.word("ws.anim", "worm");
             let marks = ws_marks(&st, &list, d, &anim);
+            if st == "stockings" { ws_swing_note(d, &list, &anim); }
             let mut slots: Vec<f32> = Vec::with_capacity(marks.len());
             let mut cx = x + 7.0 * s;
             for m in &marks { slots.push(cx); cx += m.along * s + gap * m.there; }
             if !marks.is_empty() { cx -= gap; }
             // (where the lit mark is going: its place and width)
             let lit_at: Option<(f32, f32, u64)> = marks.iter().zip(&slots).find(|(m, _)| m.active && !m.gone).map(|(m, at)| (*at, m.along * s, m.id));
-            let moving = (anim != "none" && crate::draw::animations_on()).then(|| lit_at).flatten().and_then(|(lx, lw, id)| WS_MOVE.with(|w| {
+            // (stockings don't slide a light along: the lit one swings on its hook instead)
+            let moving = (anim != "none" && st != "stockings" && crate::draw::animations_on()).then(|| lit_at).flatten().and_then(|(lx, lw, id)| WS_MOVE.with(|w| {
                 let mut w = w.borrow_mut();
                 let e = w.entry(d.bar_id).or_insert(((lx, lw), (lx, lw), std::time::Instant::now() - std::time::Duration::from_secs(5), 0.0, id));
                 if e.4 != id {
@@ -764,7 +850,7 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
                 let over = !m.gone && d.hover.is_some_and(|hx| hx * s >= at - 4.0 * s && hx * s <= at + lw + 4.0 * s);
                 let sc = ws_scale(d, &anim, m, over);
                 // (the lit one drawn by the switch's animation while it's on its way, below)
-                if let Some(pm) = pm.as_deref_mut() { ws_draw(p, pm, &st, m, m.active && moving.is_none(), at + lw / 2.0, mid, lw, m.across * s, sc, s, cols, small); }
+                if let Some(pm) = pm.as_deref_mut() { ws_draw(p, pm, &st, m, m.active && moving.is_none(), at + lw / 2.0, mid, lw, m.across * s, sc, s, cols, small, ws_swing(d, &anim, m.id)); }
                 if !m.gone { hits.push(((at - 4.0 * s) / s, (at + lw + 4.0 * s) / s, Hit::Workspace(m.id))); }
             }
             // the switch on its way: the lit mark from the one before to this one, as picked
@@ -1322,15 +1408,17 @@ fn module_v(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, y: f32,
             let on_accent = p.colors.m("on_primary", (0, 0, 0), 1.0);
             let anim = spec.word("ws.anim", "worm");
             let marks = ws_marks(&st, &list, d, &anim);
+            if st == "stockings" { ws_swing_note(d, &list, &anim); }
             let cols = (accent, dim, text, high, on_accent);
             let mut cy = y + 7.0 * s;
             for m in &marks {
                 // (a numbered one as it is, the others turned: long down the bar)
-                let (lw, lh) = if numbered { ((m.along * s).min(across - 8.0 * s), m.across * s) } else { (m.across * s, m.along * s) };
+                // (a stocking hangs upright down a side bar too)
+                let (lw, lh) = if numbered || st == "stockings" { ((m.along * s).min(across - 8.0 * s), m.across * s) } else { (m.across * s, m.along * s) };
                 let cell = if numbered { lh * m.there } else { lh };
                 let over = !m.gone && d.hover.is_some_and(|hy| hy * s >= cy - gap / 2.0 && hy * s <= cy + cell + gap / 2.0);
                 let sc = ws_scale(d, &anim, m, over);
-                if let Some(pm) = pm.as_deref_mut() { ws_draw(p, pm, &st, m, m.active, cx, cy + cell / 2.0, lw, lh, sc, s, cols, small); }
+                if let Some(pm) = pm.as_deref_mut() { ws_draw(p, pm, &st, m, m.active, cx, cy + cell / 2.0, lw, lh, sc, s, cols, small, ws_swing(d, &anim, m.id)); }
                 if !m.gone { hits.push(((cy - gap / 2.0) / s, (cy + cell + gap / 2.0) / s, Hit::Workspace(m.id))); }
                 cy += cell + gap * m.there;
             }

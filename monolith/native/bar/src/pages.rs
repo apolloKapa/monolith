@@ -321,6 +321,19 @@ fn fetch_upcoming() -> Option<String> {
     o.status.success().then(|| String::from_utf8_lossy(&o.stdout).to_string())
 }
 
+thread_local! {
+    /// the Bar page's preview: the little screen and the strip at real size, and what they were made of
+    static BAR_PREVIEW: std::cell::RefCell<Option<(String, Option<std::rc::Rc<tiny_skia::Pixmap>>, Option<std::rc::Rc<tiny_skia::Pixmap>>)>> = const { std::cell::RefCell::new(None) };
+    /// the Wallpaper page's picture of the wallpaper, its corners cut (the picture, its size)
+    static WALL_NOW: std::cell::RefCell<Option<((String, u32, u32, u32), std::rc::Rc<tiny_skia::Pixmap>)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// a version's card on the About page, its notes wrapped to the room there
+struct ClRow { i: usize, open: bool, lines: Vec<(bool, Vec<String>)>, h: f32 }
+thread_local! {
+    static CL_ROWS: std::cell::RefCell<Option<((Vec<usize>, bool, Vec<usize>, u32, u32), std::rc::Rc<Vec<ClRow>>)>> = const { std::cell::RefCell::new(None) };
+}
+
 /// the changelog to show: the update's when one is waiting (with the versions it brings first),
 /// else this build's; and how many of the first versions come with the update
 fn changelog_shown() -> (Vec<&'static Version>, usize) {
@@ -778,7 +791,7 @@ fn edit_colours(p: &mut Painter, pm: Option<&mut PixmapMut>, apps: bool, x: f32,
             let tx = sx + sw + if apps { 10.0 } else { 12.0 };
             let room = (cx + cw - tx - if changed { 40.0 } else { 10.0 }) * s;
             let mut l = label.clone();
-            if p.width_k(&l, 12.0 * s, 5) > room { while !l.is_empty() && p.width_k(&format!("{l}…"), 12.0 * s, 5) > room { l.pop(); } l.push('…'); }
+            l = p.fit(&l, 12.0 * s, 5, room);
             p.text_k(pm, &l, tx * s, (cy + ch / 2.0 - 8.0) * s, if apps { 12.0 } else { 13.0 } * s, text, if changed { 5 } else { 0 });
             p.text_k(pm, &now.to_uppercase(), tx * s, (cy + ch / 2.0 + 9.0) * s, 11.0 * s, if changed { accent } else { sub }, 0);
             if changed { crate::cc::glyph_f(p, pm, "undo", cx + cw - 6.0 - 15.0, cy + ch / 2.0, 17.0, accent, s, false); }
@@ -864,10 +877,10 @@ fn apps_list(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32
             if let Some(ic) = app_icon(p, &a.icon, (26.0 * s).round() as u32) { pm.draw_pixmap(((x + 12.0) * s).round() as i32, ((yy + 13.0) * s).round() as i32, ic.as_ref(), &tiny_skia::PixmapPaint { opacity: op, ..Default::default() }, tiny_skia::Transform::identity(), None); }
             let room = (w - 50.0 - 110.0) * s;
             let mut n = a.name.clone();
-            if p.width(&n, 13.0 * s) > room { while !n.is_empty() && p.width(&format!("{n}…"), 13.0 * s) > room { n.pop(); } n.push('…'); }
+            n = p.fit(&n, 13.0 * s, 0, room);
             p.text_k(pm, &n, (x + 50.0) * s, (yy + 19.0) * s, 13.0 * s, fade(text, op), 0);
             let mut d = format!("{}{}", if shown { "" } else { "Hidden · " }, if a.sub.is_empty() { a.id.clone() } else { a.sub.clone() });
-            if p.width(&d, 10.0 * s) > room { while !d.is_empty() && p.width(&format!("{d}…"), 10.0 * s) > room { d.pop(); } d.push('…'); }
+            d = p.fit(&d, 10.0 * s, 0, room);
             p.text_k(pm, &d, (x + 50.0) * s, (yy + 35.0) * s, 10.0 * s, fade(sub, op), 0);
             let ob = x + w - 10.0 - 52.0 - 6.0 - 32.0;
             if st.hover.as_ref() == Some(&Hit::Set("app:open", id)) { Painter::pill(pm, ob * s, (yy + 10.0) * s, 32.0 * s, 32.0 * s, 10.0 * s, highest); }
@@ -1100,7 +1113,7 @@ fn sound_packs(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f
             p.text_k(pm, name, (cx + 14.0 + 24.0 + 12.0) * s, (cy + 28.0) * s, 13.0 * s, text, 5);
             let mut d = what.to_string();
             let room = (cw - 14.0 - 24.0 - 12.0 - 10.0) * s;
-            if p.width(&d, 11.0 * s) > room { while !d.is_empty() && p.width(&format!("{d}…"), 11.0 * s) > room { d.pop(); } d.push('…'); }
+            d = p.fit(&d, 11.0 * s, 0, room);
             p.text_k(pm, &d, (cx + 14.0 + 24.0 + 12.0) * s, (cy + 47.0) * s, 11.0 * s, sub, 0);
         }
         hits.push((cx, cy, cw, 74.0, hit));
@@ -1666,9 +1679,11 @@ static PICS_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 /// that keeps a drawn page (the welcome tour) draws it again when this has changed
 pub fn pictures_gen() -> u64 { PICS_GEN.load(std::sync::atomic::Ordering::Relaxed) }
 
-fn picture(path: &str, w: u32, h: u32) -> Option<tiny_skia::Pixmap> {
+/// (shared, not copied: a copy of the picture at every call, every frame, for each of the Bar
+/// page's six little screens)
+fn picture(path: &str, w: u32, h: u32) -> Option<std::sync::Arc<tiny_skia::Pixmap>> {
     type Key = (String, u32, u32);
-    static PICS: std::sync::Mutex<Vec<(Key, Option<Option<tiny_skia::Pixmap>>)>> = std::sync::Mutex::new(Vec::new());
+    static PICS: std::sync::Mutex<Vec<(Key, Option<Option<std::sync::Arc<tiny_skia::Pixmap>>>)>> = std::sync::Mutex::new(Vec::new());
     let key: Key = (path.to_string(), w, h);
     let mut c = PICS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(x) = c.iter().find(|x| x.0 == key) { return x.1.clone().flatten(); }
@@ -1676,7 +1691,7 @@ fn picture(path: &str, w: u32, h: u32) -> Option<tiny_skia::Pixmap> {
     c.push((key.clone(), None));
     drop(c);
     std::thread::spawn(move || {
-        let pic = crate::wall::render(&std::path::PathBuf::from(&key.0), key.1, key.2).and_then(|px| tiny_skia::Pixmap::from_vec(px, tiny_skia::IntSize::from_wh(key.1, key.2)?));
+        let pic = crate::wall::render(&std::path::PathBuf::from(&key.0), key.1, key.2).and_then(|px| tiny_skia::Pixmap::from_vec(px, tiny_skia::IntSize::from_wh(key.1, key.2)?)).map(std::sync::Arc::new);
         if let Ok(mut c) = PICS.lock() { if let Some(x) = c.iter_mut().find(|x| x.0 == key) { x.1 = Some(pic); } }
         PICS_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         redraw();
@@ -1750,6 +1765,9 @@ pub fn palette_name(v: &Value) -> String {
 }
 
 /// every style as a card: a little window as it draws things, its name and what it's like
+/// whether a part this high at y (page units) falls on the picture at all
+fn on_picture(pm: &PixmapMut, y: f32, h: f32, s: f32) -> bool { (y + h) * s >= 0.0 && y * s <= pm.height() as f32 }
+
 fn style_cards(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32, s: f32, st: &Prefs, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> f32 {
     let list = style_list();
     let cur = { let v = word(&st.v, "theme.style", "material"); if list.iter().any(|x| x["id"].as_str() == Some(v.as_str())) { v } else { "material".into() } };
@@ -1765,7 +1783,8 @@ fn style_cards(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f
         let id = sty["id"].as_str().unwrap_or("");
         let on = id == cur;
         let hit = Hit::Set("theme.style", crate::prefs::intern(id));
-        if let Some(pm) = pm.as_deref_mut() {
+        // (only the cards on the picture: a scroll showed a row or two of them, and drew all)
+        if let Some(pm) = pm.as_deref_mut().filter(|pm| on_picture(pm, cy, 138.0, s)) {
             let hov = st.hover.as_ref() == Some(&hit);
             Painter::pill(pm, cx * s, cy * s, cw * s, 138.0 * s, 16.0 * s, if on { acc_box } else if hov { highest } else { high });
             let pc = &sty["colors"];
@@ -1800,7 +1819,7 @@ fn style_cards(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f
             p.text_k(pm, sty["name"].as_str().unwrap_or(id), (cx + pad) * s, (cy + 92.0 + 8.5) * s, 13.0 * s, text, 5);
             let mut d = sty["desc"].as_str().unwrap_or("").to_string();
             let room = (cw - 2.0 * pad) * s;
-            if p.width(&d, 10.0 * s) > room { while !d.is_empty() && p.width(&format!("{d}…"), 10.0 * s) > room { d.pop(); } d.push('…'); }
+            d = p.fit(&d, 10.0 * s, 0, room);
             p.text_k(pm, &d, (cx + pad) * s, (cy + 110.0 + 7.0) * s, 10.0 * s, sub, 0);
             if on { crate::cc::glyph_f(p, pm, "check_circle", cx + cw - pad - 18.0 + 9.0, cy + 92.0 + 9.0, 18.0, accent, s, true); }
         }
@@ -1847,7 +1866,7 @@ fn theme_cards_all(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, 
                 let pad = crate::draw::inset(crate::draw::theme_corner(92.0, 4.0), 12.0);
                 let mut name = t.0.clone();
                 let room = (cw - 2.0 * pad - 30.0) * s;
-                if p.width_k(&name, 13.0 * s, 5) > room { while !name.is_empty() && p.width_k(&format!("{name}…"), 13.0 * s, 5) > room { name.pop(); } name.push('…'); }
+                name = p.fit(&name, 13.0 * s, 5, room);
                 p.text_k(pm, &name, (cx + pad) * s, (cy + 10.0 + 9.0) * s, 13.0 * s, ink, 5);
                 if on { crate::cc::glyph_f(p, pm, "check_circle", cx + cw - pad - 9.0, cy + 10.0 + 9.0, 18.0, hexc(&k["mauve"]).unwrap_or(accent), s, true); }
                 let a = if t.3.is_object() { &t.3 } else { k };
@@ -1956,9 +1975,16 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                 let k = bw / sw;
                 let wall = crate::wall::still_of(&word(&st.v, "wallpaper.path", ""));
                 let (tw, th) = ((bw * s).round() as u32, (bh * s).round() as u32);
-                if let Some(mut tmp) = tiny_skia::Pixmap::new(tw.max(1), th.max(1)) {
+                // (its two pictures kept: nothing on them answers the pointer, and made anew at every
+                // frame they took 3 ms of each. Kept by all they're made of: the bar's, the dock's and
+                // the wallpaper's settings, the colours, the sizes, the bar's clock, a picture come in)
+                let pkey = format!("{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{}|{}|{}|{}|{}|{}|{:?}", st.v["bar"], st.v["dock"], wall, container, high, text, p.colors.frame(), w, s, sw, sh, pictures_gen(), mh, crate::stats::clock_parts().0);
+                let kept = BAR_PREVIEW.with(|c| c.borrow().as_ref().filter(|x| x.0 == pkey).map(|x| (x.1.clone(), x.2.clone())));
+                let mut made: (Option<std::rc::Rc<tiny_skia::Pixmap>>, Option<std::rc::Rc<tiny_skia::Pixmap>>) = (None, None);
+                if let Some(tmp) = kept.as_ref().and_then(|k| k.0.clone()) { blit_round(pm, &tmp, (bx * s).round(), (by * s).round(), 18.0 * s); }
+                else if let Some(mut tmp) = tiny_skia::Pixmap::new(tw.max(1), th.max(1)) {
                     tmp.fill(container);
-                    if let Some(pic) = picture(&wall, tw.max(1), th.max(1)) { tmp.draw_pixmap(0, 0, pic.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None); }
+                    if let Some(pic) = picture(&wall, tw.max(1), th.max(1)) { tmp.draw_pixmap(0, 0, tiny_skia::Pixmap::as_ref(&pic), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None); }
                     let mut t = tmp.as_mut();
                     let bottom = spec.bottom;
                     let margin = spec.margin as f32;
@@ -1996,6 +2022,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                         p.text_k(&mut t, label, (bw - 8.0 - lw + 8.0) * s, (bh - 8.0 - 11.0) * s, 10.0 * s, text, 0);
                     }
                     blit_round(pm, &tmp, (bx * s).round(), (by * s).round(), 18.0 * s);
+                    made.0 = Some(std::rc::Rc::new(tmp));
                 }
                 // its stand
                 let sx = x + w / 2.0;
@@ -2004,11 +2031,12 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                 // the bar at its real size, on a strip of the wallpaper
                 let (cx, cy, cw) = (x + 12.0, my + mh + 19.0 + 14.0, w - 24.0);
                 let (tw, th) = ((cw * s).round() as u32, (close_h * s).round() as u32);
-                if let Some(mut tmp) = tiny_skia::Pixmap::new(tw.max(1), th.max(1)) {
+                if let Some(tmp) = kept.as_ref().and_then(|k| k.1.clone()) { blit_round(pm, &tmp, (cx * s).round(), (cy * s).round(), 20.0 * s); }
+                else if let Some(mut tmp) = tiny_skia::Pixmap::new(tw.max(1), th.max(1)) {
                     tmp.fill(high);
                     // (the wallpaper as wide as the strip: its top, or its bottom under a bar at the bottom)
                     let full_h = ((cw * sh / sw) * s).round() as u32;
-                    if let Some(pic) = picture(&wall, tw.max(1), full_h.max(1)) { tmp.draw_pixmap(0, if spec.bottom { th as i32 - full_h as i32 } else { 0 }, pic.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None); }
+                    if let Some(pic) = picture(&wall, tw.max(1), full_h.max(1)) { tmp.draw_pixmap(0, if spec.bottom { th as i32 - full_h as i32 } else { 0 }, tiny_skia::Pixmap::as_ref(&pic), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None); }
                     let mut t = tmp.as_mut();
                     if let Some(bar) = bar_picture(p, &st.v, sw as f64, s) {
                         let fit = if bar.width() as f32 > (cw - 16.0) * s { (cw - 16.0) * s / bar.width() as f32 } else { 1.0 };
@@ -2020,7 +2048,9 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                     Painter::pill(&mut t, 5.0 * s, (close_h - 5.0 - 16.0) * s, lw * s, 16.0 * s, 8.0 * s, fade(p.colors.frame(), 0.8));
                     p.text_k(&mut t, "Real size", 11.0 * s, (close_h - 5.0 - 8.0) * s, 9.0 * s, sub, 0);
                     blit_round(pm, &tmp, (cx * s).round(), (cy * s).round(), 20.0 * s);
+                    made.1 = Some(std::rc::Rc::new(tmp));
                 }
+                if kept.is_none() { BAR_PREVIEW.with(|c| *c.borrow_mut() = Some((pkey, made.0, made.1))); }
                 crate::cc::glyph_f(p, pm, "visibility", cx + 7.0, cy + close_h + 6.0 + 7.0, 14.0, sub, s, false);
                 p.text_k(pm, "A live preview: it changes as you change the settings below", (cx + 20.0) * s, (cy + close_h + 6.0 + 7.0) * s, 10.0 * s, sub, 0);
             }
@@ -2220,28 +2250,39 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                 Painter::pill(pm, x * s, y * s, w * s, h * s, 16.0 * s, container);
                 let path = word(&st.v, "wallpaper.path", "");
                 let shown = crate::wall::still_of(&path);
-                if let Some(pic) = picture(&shown, (w * s).round() as u32, (h * s).round() as u32) {
-                    // (inside the card's corners)
+                // (the picture inside the card's corners, made once and kept: cut out anew at every
+                // frame, with a copy of the picture each time, it took 1.4 ms of each)
+                let (pw0, ph0) = ((w * s).round() as u32, (h * s).round() as u32);
+                let key = (shown.clone(), pw0, ph0, s.to_bits());
+                let kept = WALL_NOW.with(|c| c.borrow().as_ref().filter(|(k, _)| *k == key).map(|(_, px)| px.clone()));
+                let kept = kept.or_else(|| {
+                    let pic = picture(&shown, pw0, ph0)?;
+                    let mut out = tiny_skia::Pixmap::new(pic.width(), pic.height())?;
                     let r = (16.0 * s).min(h * s / 2.0);
-                    let (x0, y0, w0, h0) = ((x * s).round(), (y * s).round(), pic.width() as f32, pic.height() as f32);
+                    let (x0, y0, w0, h0) = (0.0f32, 0.0f32, pic.width() as f32, pic.height() as f32);
                     let k = 0.5523 * r;
                     let mut pb = tiny_skia::PathBuilder::new();
                     pb.move_to(x0 + r, y0); pb.line_to(x0 + w0 - r, y0); pb.cubic_to(x0 + w0 - r + k, y0, x0 + w0, y0 + r - k, x0 + w0, y0 + r);
                     pb.line_to(x0 + w0, y0 + h0 - r); pb.cubic_to(x0 + w0, y0 + h0 - r + k, x0 + w0 - r + k, y0 + h0, x0 + w0 - r, y0 + h0);
                     pb.line_to(x0 + r, y0 + h0); pb.cubic_to(x0 + r - k, y0 + h0, x0, y0 + h0 - r + k, x0, y0 + h0 - r);
                     pb.line_to(x0, y0 + r); pb.cubic_to(x0, y0 + r - k, x0 + r - k, y0, x0 + r, y0); pb.close();
-                    if let Some(path) = pb.finish() {
-                        let mut paint = tiny_skia::Paint::default();
-                        paint.anti_alias = true;
-                        paint.shader = tiny_skia::Pattern::new(pic.as_ref(), tiny_skia::SpreadMode::Pad, tiny_skia::FilterQuality::Nearest, 1.0, tiny_skia::Transform::from_translate(x0, y0));
-                        pm.fill_path(&path, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
-                    }
+                    let path = pb.finish()?;
+                    let mut paint = tiny_skia::Paint::default();
+                    paint.anti_alias = true;
+                    paint.shader = tiny_skia::Pattern::new(tiny_skia::Pixmap::as_ref(&pic), tiny_skia::SpreadMode::Pad, tiny_skia::FilterQuality::Nearest, 1.0, tiny_skia::Transform::identity());
+                    out.fill_path(&path, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
+                    let out = std::rc::Rc::new(out);
+                    WALL_NOW.with(|c| *c.borrow_mut() = Some((key.clone(), out.clone())));
+                    Some(out)
+                });
+                if let Some(pic) = kept {
+                    pm.draw_pixmap((x * s).round() as i32, (y * s).round() as i32, pic.as_ref().as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
                 }
                 let name = path.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("No wallpaper").to_string();
                 let live = crate::wall::is_live(&path);
                 let mut label = format!("{}{name}", if live { "Live · " } else { "" });
                 let room = (w - 44.0) * s;
-                if p.width(&label, 11.0 * s) > room { while !label.is_empty() && p.width(&format!("{label}…"), 11.0 * s) > room { label.pop(); } label.push('…'); }
+                label = p.fit(&label, 11.0 * s, 0, room);
                 let lw = p.width(&label, 11.0 * s) / s + 20.0;
                 Painter::pill(pm, (x + 12.0) * s, (y + h - 12.0 - 28.0) * s, lw * s, 28.0 * s, 14.0 * s, fade(p.colors.frame(), 0.85));
                 p.text_k(pm, &label, (x + 22.0) * s, (y + h - 12.0 - 14.0) * s, 11.0 * s, text, 0);
@@ -2270,7 +2311,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                     let val = if *key == "shell" { format!("Monolith {} (native)", version()) } else { a.info.get(*key).cloned().unwrap_or_else(|| "…".into()) };
                     let mut val = val;
                     let room = (w - 2.0 * pad - 140.0) * s;
-                    if p.width(&val, 12.0 * s) > room { while !val.is_empty() && p.width(&format!("{val}…"), 12.0 * s) > room { val.pop(); } val.push('…'); }
+                    val = p.fit(&val, 12.0 * s, 0, room);
                     p.text_k(pm, &val, (x + pad + 140.0) * s, ly * s, 12.0 * s, text, 0);
                 }
             }
@@ -2395,15 +2436,26 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             let mine = version();
             let (pressed, all) = CHANGES_UI.lock().map(|u| (u.0.clone(), u.1)).unwrap_or_default();
             let room = (w - 2.0 * 12.0 - 16.0 - 18.0 - 16.0) * s;
-            struct Row { i: usize, open: bool, lines: Vec<(bool, Vec<String>)>, h: f32 }
-            let mut rows: Vec<Row> = Vec::new();
-            for (i, v) in log.iter().enumerate() {
-                if !all && i >= VERSIONS_FEW { break; }
-                let open = (i == 0) != pressed.contains(&i);
-                let lines: Vec<(bool, Vec<String>)> = if open { v.lines.iter().map(|(head, t)| (*head, if *head { vec![t.clone()] } else { wrap(p, t, 12.0 * s, room - 14.0 * s) })).collect() } else { Vec::new() };
-                let body: f32 = lines.iter().map(|(head, l)| if *head { 26.0 } else { l.len() as f32 * 17.0 + 5.0 }).sum();
-                rows.push(Row { i, open, lines, h: 40.0 + if open { body + 8.0 } else { 0.0 } });
-            }
+            // (the versions' notes wrapped once, and again only when what's shown or the room
+            // changes: wrapped anew twice at every frame of a scroll, they took 5 ms of it)
+            let mut pressed_k: Vec<usize> = pressed.iter().copied().collect();
+            pressed_k.sort_unstable();
+            let key = (log.iter().map(|v| *v as *const Version as usize).collect::<Vec<_>>(), all, pressed_k, room.to_bits(), s.to_bits());
+            let rows: std::rc::Rc<Vec<ClRow>> = CL_ROWS.with(|c| {
+                let mut c = c.borrow_mut();
+                if let Some((k, r)) = c.as_ref() { if *k == key { return r.clone(); } }
+                let mut rows: Vec<ClRow> = Vec::new();
+                for (i, v) in log.iter().enumerate() {
+                    if !all && i >= VERSIONS_FEW { break; }
+                    let open = (i == 0) != pressed.contains(&i);
+                    let lines: Vec<(bool, Vec<String>)> = if open { v.lines.iter().map(|(head, t)| (*head, if *head { vec![t.clone()] } else { wrap(p, t, 12.0 * s, room - 14.0 * s) })).collect() } else { Vec::new() };
+                    let body: f32 = lines.iter().map(|(head, l)| if *head { 26.0 } else { l.len() as f32 * 17.0 + 5.0 }).sum();
+                    rows.push(ClRow { i, open, lines, h: 40.0 + if open { body + 8.0 } else { 0.0 } });
+                }
+                let rows = std::rc::Rc::new(rows);
+                *c = Some((key, rows.clone()));
+                rows
+            });
             let more = log.len() > VERSIONS_FEW;
             let total = 46.0 + rows.iter().map(|r| r.h + 4.0).sum::<f32>() + if more { 44.0 } else { 8.0 };
             let mut pm = pm;
@@ -2418,7 +2470,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             }
             let (bx, bw) = (x + 12.0, w - 24.0);
             let mut ry = y + 46.0;
-            for r in &rows {
+            for r in rows.iter() {
                 let v = &log[r.i];
                 let hit = Hit::Set("about:changes", crate::prefs::intern(&r.i.to_string()));
                 let hov = st.hover.as_ref() == Some(&hit);
@@ -2441,7 +2493,11 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                     }
                     chevron(pm, bx + bw - 22.0, ry + 20.0, r.open, if hov || r.open { text } else { sub }, s);
                     let mut ly = ry + 40.0;
+                    // (only what's on the picture: a long version's notes are mostly out of it)
+                    let (top, bottom) = (-20.0, pm.height() as f32 / s + 20.0);
                     for (head, ls) in &r.lines {
+                        let lh = if *head { 26.0 } else { ls.len() as f32 * 17.0 + 5.0 };
+                        if ly + lh < top || ly > bottom { ly += lh; continue; }
                         if *head {
                             p.text_k(pm, &ls[0], (bx + 32.0) * s, (ly + 14.0) * s, 11.5 * s, accent, 5);
                             ly += 26.0;

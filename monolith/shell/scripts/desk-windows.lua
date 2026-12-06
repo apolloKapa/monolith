@@ -168,6 +168,9 @@ function D.pDown()
   if not D.dragTimer then D.dragTimer = hl.timer(function() D.safe(D.tick) end, { timeout = 16, type = "repeat" }) else D.dragTimer:set_enabled(true) end
 end
 function D.pUp()
+  -- (a desktop icon held: Hyprland told it the button came up as soon as the pointer left it, so
+  -- the shell hears of the real one here)
+  if D.iconHeld then D.iconHeld = nil; ipc("iconUp") end
   local d = D.drag
   D.drag = nil
   stopTimer()

@@ -1,0 +1,94 @@
+diff --git a/hyprbars/main.cpp b/hyprbars/main.cpp
+index 3d88b57..3f8a4f4 100644
+--- a/hyprbars/main.cpp
++++ b/hyprbars/main.cpp
+@@ -4,6 +4,9 @@
+ 
+ #include <any>
+ #include <hyprland/src/Compositor.hpp>
++#include <hyprland/protocols/xdg-shell.hpp>
++#include <hyprland/src/protocols/XDGShell.hpp>
++#include <hyprland/src/protocols/core/Compositor.hpp>
+ #include <hyprland/src/desktop/view/window/Window.hpp>
+ #include <hyprland/src/desktop/view/window/WindowPresentation.hpp>
+ #include <hyprland/src/desktop/state/WindowState.hpp>
+@@ -153,6 +156,63 @@ int setLuaTitle(lua_State* L) {
+     return 0;
+ }
+ 
++// Monolith: Hyprland tells windows it can't minimise them (xdg_toplevel wm_capabilities lists
++// maximise and full screen only), so GTK 4 greys out its own minimise button and a click on it
++// does nothing. Minimise added to that list: the app's request (set_minimized) comes through,
++// Hyprland reports it (window.minimize), and Monolith's Desktop mode puts the window away
++static CFunctionHook* g_pWmCapsHook = nullptr;
++typedef void (*origWmCaps)(CXdgToplevel*, wl_array*);
++static void hkSendWmCapabilities(CXdgToplevel* thisptr, wl_array* arr) {
++    if (arr) {
++        bool has = false;
++        for (auto* p = (uint32_t*)arr->data; (const char*)p < (const char*)arr->data + arr->size; ++p)
++            if (*p == XDG_TOPLEVEL_WM_CAPABILITIES_MINIMIZE)
++                has = true;
++        if (!has) {
++            auto* n = (uint32_t*)wl_array_add(arr, sizeof(uint32_t));
++            if (n)
++                *n = XDG_TOPLEVEL_WM_CAPABILITIES_MINIMIZE;
++        }
++    }
++    ((origWmCaps)g_pWmCapsHook->m_original)(thisptr, arr);
++}
++
++// the request itself: Hyprland takes it in (requestsMinimize) and does nothing with it. Passed on
++// as window.minimize, as a dock's (foreign-toplevel) minimise is
++static std::vector<std::pair<PHLWINDOWREF, CHyprSignalListener>> g_minListeners;
++static void watchMinimize(PHLWINDOW window) {
++    std::erase_if(g_minListeners, [](const auto& e) { return !e.first.lock(); });
++    auto surf = window->backend().surface();
++    if (!surf || !surf->m_role || surf->m_role->role() != SURFACE_ROLE_XDG_SHELL)
++        return;
++    auto xdg = ((CXDGSurfaceRole*)surf->m_role.get())->m_xdgSurface.lock();
++    if (!xdg)
++        return;
++    auto tl = xdg->m_toplevel.lock();
++    if (!tl)
++        return;
++    WP<CXDGToplevelResource> weakTl = tl;
++    PHLWINDOWREF             weakW  = window;
++    g_minListeners.emplace_back(weakW, tl->m_events.stateChanged.listen([weakTl, weakW] {
++        auto t = weakTl.lock();
++        auto w = weakW.lock();
++        if (!t || !w || !t->m_state.requestsMinimize.value_or(false))
++            return;
++        Event::bus()->m_events.window.minimize.emit(w, true);
++    }));
++}
++
++static void hookMinimizeCapability() {
++    for (auto& f : HyprlandAPI::findFunctionsByName(PHANDLE, "sendWmCapabilities")) {
++        if (f.demangled.find("CXdgToplevel::sendWmCapabilities(") != 0)
++            continue;
++        g_pWmCapsHook = HyprlandAPI::createFunctionHook(PHANDLE, f.address, (void*)&hkSendWmCapabilities);
++        if (g_pWmCapsHook && !g_pWmCapsHook->hook())
++            g_pWmCapsHook = nullptr;
++        return;
++    }
++}
++
+ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
+     PHANDLE = handle;
+ 
+@@ -165,12 +225,14 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
+         throw std::runtime_error("[hb] Version mismatch");
+     }
+ 
++    hookMinimizeCapability();
++
+     g_pGlobalState                    = makeUnique<SGlobalState>();
+     g_pGlobalState->nobarRuleIdx      = Desktop::Rule::windowEffects()->registerEffect("hyprbars:no_bar");
+     g_pGlobalState->barColorRuleIdx   = Desktop::Rule::windowEffects()->registerEffect("hyprbars:bar_color");
+     g_pGlobalState->titleColorRuleIdx = Desktop::Rule::windowEffects()->registerEffect("hyprbars:title_color");
+ 
+-    static auto P  = Event::bus()->m_events.window.open.listen([&](PHLWINDOW w) { onNewWindow(w); });
++    static auto P  = Event::bus()->m_events.window.open.listen([&](PHLWINDOW w) { onNewWindow(w); watchMinimize(w); });
+     static auto P3 = Event::bus()->m_events.window.updateRules.listen([&](PHLWINDOW w) { onUpdateWindowRules(w); });
+ 
+     g_pGlobalState->config.barColor            = makeShared<Config::Values::CColorValue>("plugin:hyprbars:bar_color", "Change the bar color", 0x88333333);

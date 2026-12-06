@@ -304,16 +304,28 @@ def ini_set(path, section, key, value):
         cp.write(f, space_around_delimiters=False)
 
 
-def follow(mode, palette_qt):
+def follow(mode, palette_qt, own_gtk=False):
     dark = mode != "light"
     gs = ["gsettings", "set", "org.gnome.desktop.interface"]
     subprocess.run(gs + ["color-scheme", "prefer-dark" if dark else "prefer-light"], stderr=subprocess.DEVNULL)
     # GTK 3 only changes with its theme: adw-gtk3 / Adwaita in the right variant (a theme of
     # your own, anything else, is left as it is)
     cur = gtk_theme_now()
+    # (the shell's own GTK colours on: its theme already follows the mode, and is left alone. Asked
+    # right after `apply` switched to it, gsettings could still say the theme before (dconf writes
+    # its file a moment later), and that was set back here: GTK 3 apps such as Thunar kept plain
+    # adw-gtk3. settings.ini, written by `apply` at once, says which it is too)
+    ini = configparser.ConfigParser()
+    try:
+        ini.read(CONF + "/gtk-3.0/settings.ini")
+        ini_theme = ini.get("Settings", "gtk-theme-name", fallback="")
+    except configparser.Error:
+        ini_theme = ""
+    if ini_theme in SLOTS and cur not in SLOTS:
+        cur = ini_theme
     # (our own theme, Monolith-a/-b: App colours rewrites it in the new mode itself. Plain Adwaita
     # becomes adw-gtk3 when that's there: the same look, and it takes the colours)
-    base = {"adw-gtk3": "adw-gtk3", "adw-gtk3-dark": "adw-gtk3", "Adwaita": "adw-gtk3", "Adwaita-dark": "adw-gtk3", "": "adw-gtk3"}.get(cur)
+    base = None if own_gtk else {"adw-gtk3": "adw-gtk3", "adw-gtk3-dark": "adw-gtk3", "Adwaita": "adw-gtk3", "Adwaita-dark": "adw-gtk3", "": "adw-gtk3"}.get(cur)
     if base:
         if base == "adw-gtk3" and not any(os.path.isdir(d + "/adw-gtk3") for d in ("/usr/share/themes", HOME + "/.themes", HOME + "/.local/share/themes")):
             base = "Adwaita"
@@ -338,7 +350,7 @@ def main():
         sys.exit(__doc__)
     cmd, targets = sys.argv[1], sys.argv[2:]
     if cmd == "mode":
-        follow(targets[0], "--palette-qt" in targets)
+        follow(targets[0], "--palette-qt" in targets, "--own-gtk" in targets)
         return
     c, mode = palette()
     if cmd == "apply":

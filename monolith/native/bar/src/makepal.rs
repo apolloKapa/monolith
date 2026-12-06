@@ -538,6 +538,7 @@ fn run(last: &Mutex<Last>, wake: Option<&calloop::ping::Ping>) {
             let mut c = Command::new("python3");
             c.arg(scripts.join("app_colours.py")).arg("mode").arg(if made.apps_mode == "light" { "light" } else { "dark" });
             if v["apps"]["qt"].as_bool() == Some(true) { c.arg("--palette-qt"); }
+            if v["apps"]["gtk"].as_bool() == Some(true) { c.arg("--own-gtk"); }
             if let Ok(mut c) = c.stdout(Stdio::null()).stderr(Stdio::null()).spawn() { std::thread::spawn(move || { let _ = c.wait(); }); }
         }
     }

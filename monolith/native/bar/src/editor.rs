@@ -284,7 +284,7 @@ impl Editor {
         let size = match self.crop { Some(c) => format!("{} × {} (cropped)", c[2].round(), c[3].round()), None => format!("{iw} × {ih}") };
         let mut note = format!("{size}   ·   P pen · H highlight · L line · A arrow · R box · O oval · T text · N steps · B pixelate · C crop · Ctrl+Z undo · Ctrl+S save · Ctrl+C copy · Esc close");
         let room = (rx - 8.0 - (m + 96.0)) * s;
-        if p.width(&note, 9.0 * s) > room { while !note.is_empty() && p.width(&format!("{note}…"), 9.0 * s) > room { note.pop(); } note.push('…'); }
+        note = p.fit(&note, 9.0 * s, 0, room);
         p.text_k(&mut pm, &note, (m + 96.0) * s, (by + 20.0) * s, 9.0 * s, sub, 0);
         // ── the picture ──
         let (sx, sy, sw, sh) = (m, m + 56.0 + 10.0, wl - 2.0 * m, by - 10.0 - (m + 56.0 + 10.0));

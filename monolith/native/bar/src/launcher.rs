@@ -76,6 +76,7 @@ fn windows() -> Vec<Entry> {
         let mut list = crate::mango::windows();
         list.sort_by_key(|w| !w.3);
         for (id, app, title, _) in list {
+            if crate::niri::helper_window(&app) { continue; }
             out.push(mk(title, app, Do::Cmd(vec!["mmsg".into(), "dispatch".into(), "focusid".into(), format!("client,{id}")])));
         }
         return out;
@@ -84,6 +85,7 @@ fn windows() -> Vec<Entry> {
         let mut list: Vec<serde_json::Value> = serde_json::from_slice(&o.stdout).unwrap_or_default();
         list.sort_by_key(|w| !w["is_focused"].as_bool().unwrap_or(false));
         for w in list {
+            if crate::niri::helper_window(w["app_id"].as_str().unwrap_or("")) { continue; }
             let id = w["id"].as_u64().unwrap_or(0);
             out.push(mk(w["title"].as_str().unwrap_or("").into(), w["app_id"].as_str().unwrap_or("").into(),
                 Do::Cmd(vec!["niri".into(), "msg".into(), "action".into(), "focus-window".into(), "--id".into(), id.to_string()])));
