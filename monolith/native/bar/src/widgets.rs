@@ -37,8 +37,8 @@ pub fn load_lock() -> (Vec<Spec>, Option<(f64, f64)>, String) {
 pub fn drawn(kind: &str, face: &str) -> bool {
     if face == "dot" && matches!(kind, "clock" | "date" | "weather" | "media" | "cpu" | "ram" | "temp" | "disk" | "battery" | "wellbeing") { return true; }
     if face == "cyber" || kind == "fingerprint" { return true; }
-    matches!((kind, face), ("clock", "stretched" | "lumen" | "digital" | "minimal" | "stacked" | "lockscreen" | "analog" | "material" | "materialAnalog")
-        | ("date", "full" | "compact") | ("greeting", "text") | ("user", "default") | ("media", "round" | "controls" | "simpleLyrics" | "lyrics")
+    matches!((kind, face), ("clock", "stretched" | "lumen" | "words" | "flip" | "orbit" | "binary" | "day" | "digital" | "minimal" | "stacked" | "lockscreen" | "analog" | "material" | "materialAnalog")
+        | ("date", "full" | "compact") | ("greeting", "text") | ("user", "default") | ("media", "round" | "controls" | "simpleLyrics" | "lyrics" | "karaoke")
         | ("media", "full" | "cover" | "card") | ("visualizer", "bars" | "continuous") | ("wellbeing", "card" | "ring" | "week" | "apps") | ("github", "default") | ("usage", "rings" | "bars") | ("weather", "full" | "compact" | "round")
         | ("cpu" | "ram" | "temp" | "disk", "default" | "circle") | ("battery", "default" | "circle" | "cell" | "tall" | "minimal")
         | ("calendar", "month") | ("notes", "default") | ("text", "default") | ("image", "rounded" | "rect" | "round") | ("notifications", "list"))
@@ -182,7 +182,7 @@ fn paint_face(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: 
     let user = std::env::var("USER").unwrap_or_else(|_| crate::lock::user());
     // (a clock set to 12-hour: its hours 1 to 12; the Dot and Cyberpunk looks do their own)
     let mut hms = crate::stats::clock_parts().0;
-    if spec.kind == "clock" && !matches!(spec.face.as_str(), "dot" | "cyber") && spec.opts["hour12"].as_bool() == Some(true) { hms.0 = match hms.0 % 12 { 0 => 12, x => x }; }
+    if spec.kind == "clock" && !matches!(spec.face.as_str(), "dot" | "cyber" | "day") && spec.opts["hour12"].as_bool() == Some(true) { hms.0 = match hms.0 % 12 { 0 => 12, x => x }; }
     let now = crate::faces::Now { hms, user: &user, notes: c.notes, media: c.media, art: c.art, hover: c.hover, avatar: c.avatar, volume: c.volume, levels: c.levels , hold: c.hold, o: &spec.opts, frost: c.frost, sys: c.sys, weather: c.weather, feed: c.feed, editing: c.editing, fp: c.fp };
     let o = &spec.opts;
     use crate::wfaces as wf_;
@@ -208,6 +208,11 @@ fn paint_face(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: 
         ("fingerprint", "cyber") => crate::wcyber::fingerprint(p, &mut pm, wf, hf, s, &now),
         ("fingerprint", _) => wf_::fingerprint(p, &mut pm, wf, hf, s, &now),
         ("clock", "dot") => crate::wdot::clock(p, &mut pm, wf, hf, s, &now),
+        ("clock", "words") => crate::wclocks::words(p, &mut pm, wf, hf, s, &now),
+        ("clock", "flip") => crate::wclocks::flip(p, &mut pm, wf, hf, s, &now),
+        ("clock", "orbit") => crate::wclocks::orbit(p, &mut pm, wf, hf, s, &now),
+        ("clock", "binary") => crate::wclocks::binary(p, &mut pm, wf, hf, s, &now),
+        ("clock", "day") => crate::wclocks::day(p, &mut pm, wf, hf, s, &now),
         ("date", "dot") => crate::wdot::date(p, &mut pm, wf, hf, s, &now),
         ("weather", "dot") => crate::wdot::weather(p, &mut pm, wf, hf, s, &now),
         ("media", "dot") => return crate::wdot::music(p, &mut pm, wf, hf, s, &now),
@@ -248,7 +253,11 @@ fn paint_face(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: 
         ("media", "cover") => return wf_::music_cover(p, &mut pm, wf, hf, s, &now),
         ("media", "lyrics") => return wf_::music_lyrics(p, &mut pm, wf, hf, s, &now, c.lyrics),
         ("visualizer", f) => wf_::visualizer(p, &mut pm, wf, hf, s, &now, f == "continuous"),
-        ("media", "simpleLyrics") => return crate::faces::lyric_lines(p, &mut pm, wf, hf, s, &now, c.lyrics, o["lyricsAlignment"].as_str().unwrap_or("left"), o["lyricsLines"].as_u64().unwrap_or(1) as usize),
+        ("media", "karaoke") if c.lyrics.is_some_and(|(l, _)| !l.lines.is_empty()) && !now.media.title.is_empty() => {
+            let (l, cur) = c.lyrics.unwrap();
+            crate::faces::lyric_karaoke(p, &mut pm, wf, hf, s, &now, l, cur, o["lyricsAlignment"].as_str().unwrap_or("center"));
+        }
+        ("media", "simpleLyrics" | "karaoke") => return crate::faces::lyric_lines(p, &mut pm, wf, hf, s, &now, c.lyrics, o["lyricsAlignment"].as_str().unwrap_or("left"), o["lyricsLines"].as_u64().unwrap_or(1) as usize),
         ("media", _) => return crate::faces::controls(p, &mut pm, wf, hf, s, &now),
         ("wellbeing", _) => {
             let d = well();
@@ -391,7 +400,7 @@ pub fn radius(spec: &Spec) -> i32 {
     let base = match (spec.kind.as_str(), spec.face.as_str()) {
         ("user", _) => crate::draw::themed(24.0), ("media", "controls") => crate::draw::themed(26f32.min((spec.h as f32).min(120.0) / 2.0)),
         // (the round ones: their shadow, glow and blur round too, not a rounded square about them)
-        ("clock", "analog") | ("cpu" | "ram" | "temp" | "disk" | "battery", "circle") | ("media", "round") | ("wellbeing", "ring") => return (spec.w.min(spec.h) as f32 / 2.0).round() as i32,
+        ("clock", "analog" | "orbit") | ("cpu" | "ram" | "temp" | "disk" | "battery", "circle") | ("media", "round") | ("wellbeing", "ring") => return (spec.w.min(spec.h) as f32 / 2.0).round() as i32,
         ("cpu" | "ram" | "temp" | "disk", _) => crate::draw::theme_corner(80.0, if small { 10.0 } else { 12.0 }),
         ("battery", _) => crate::draw::theme_corner(80.0, 12.0),
         ("weather", "compact") => crate::draw::theme_corner(80.0, 14.0),
@@ -408,7 +417,7 @@ pub fn radius(spec: &Spec) -> i32 {
 pub fn blur_shape(spec: &Spec, feed: usize) -> Vec<(i32, i32, i32, i32)> {
     let (w, h) = (spec.w as i32, spec.h as i32);
     match (spec.kind.as_str(), spec.face.as_str()) {
-        ("clock", "analog") => { let side = w.min(h); let (ox, oy) = ((w - side) / 2, (h - side) / 2); crate::hub::blur_rects(side, side, side / 2).into_iter().map(|(x, y, ww, hh)| (x + ox, y + oy, ww, hh)).collect() }
+        ("clock", "analog" | "orbit") => { let side = w.min(h); let (ox, oy) = ((w - side) / 2, (h - side) / 2); crate::hub::blur_rects(side, side, side / 2).into_iter().map(|(x, y, ww, hh)| (x + ox, y + oy, ww, hh)).collect() }
         ("notifications", _) => {
             let r = radius(&Spec { h: 54, ..spec.clone() });
             crate::wfaces::notification_rows(w as f32, h as f32, feed).into_iter().flat_map(|(_, ry, _, rh)| crate::hub::blur_rects(w, rh as i32, r).into_iter().map(move |(x, y, ww, hh)| (x, y + ry as i32, ww, hh))).collect()

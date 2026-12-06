@@ -65,8 +65,9 @@ pub struct Live { pub src: PathBuf, pub size: (u32, u32), pub turn: u32, pub bac
     /// held back under a full screen app
     pub paused: bool,
     /// played on the graphics card by `monolith-bar livewall` (livegpu.rs), in a surface of its
-    /// own: told "pause" and "play" here; no pictures come through the shell
-    pub gpu: Option<std::process::ChildStdin>,
+    /// own: told "pause" and "play" here; no pictures come through the shell. Shared with the
+    /// other screens playing the same video the same way (its surface on this screen: `turn`)
+    pub gpu: Option<std::sync::Arc<GpuPlayer>>,
     /// the GPU player is all in (its transition over): what it took over from can go
     pub shown: bool,
     /// replaced by a still: it plays its transition out once that still is under it
@@ -76,10 +77,39 @@ pub struct Live { pub src: PathBuf, pub size: (u32, u32), pub turn: u32, pub bac
 /// the graphics card player failed once (no libmpv, no EGL, …): the older way from then on
 pub static GPU_BAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// a GPU player (livegpu.rs): one for each video played the same way, on as many screens as show
+/// it. The same video on two screens is decoded once (two players cost twice the video engine's
+/// time, 150 MB each, and a core's 2 % each)
+pub struct GpuPlayer {
+    key: String,
+    input: std::sync::Mutex<Option<std::process::ChildStdin>>,
+    child: std::sync::Mutex<Option<std::process::Child>>,
+    /// its screens: the number each was given (its Live's turn) → (the screen, its end expected)
+    screens: std::sync::Mutex<std::collections::HashMap<u32, (String, bool)>>,
+    dead: std::sync::atomic::AtomicBool,
+}
+
+impl GpuPlayer {
+    fn tell(&self, line: &str) {
+        use std::io::Write;
+        if let Ok(mut i) = self.input.lock() { if let Some(i) = i.as_mut() { let _ = i.write_all(format!("{line}\n").as_bytes()); let _ = i.flush(); } }
+    }
+}
+
+impl Drop for GpuPlayer {
+    fn drop(&mut self) {
+        if let Ok(mut i) = self.input.lock() { i.take(); }
+        if let Ok(mut c) = self.child.lock() { if let Some(mut c) = c.take() { let _ = c.kill(); let _ = c.wait(); } }
+    }
+}
+
+/// the GPU players playing now (gone ones: let go by their last screen)
+static PLAYERS: std::sync::Mutex<Vec<std::sync::Weak<GpuPlayer>>> = std::sync::Mutex::new(Vec::new());
+
 impl Live {
-    /// a line to the GPU player
+    /// a line to the GPU player, about this screen ("cfg {…}", "out <kind> <ms>")
     pub fn tell(&mut self, line: &str) {
-        if let Some(i) = self.gpu.as_mut() { use std::io::Write; let _ = i.write_all(format!("{line}\n").as_bytes()); let _ = i.flush(); }
+        if let Some(g) = self.gpu.as_ref() { let (verb, rest) = line.split_once(' ').unwrap_or((line, "")); g.tell(&format!("{verb} {} {rest}", self.turn)); }
     }
     /// how it plays changed: the GPU player told, nothing started again (a restart showed the
     /// wallpaper under it for a moment, each step of a slider)
@@ -89,12 +119,15 @@ impl Live {
         self.cfg = cfg;
     }
     /// its end is expected from now on (not a failure that sends the next ones the older way)
-    pub fn let_go(&self) { self.stop.store(true, std::sync::atomic::Ordering::SeqCst); }
+    pub fn let_go(&self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(g) = self.gpu.as_ref() { if let Ok(mut m) = g.screens.lock() { if let Some(e) = m.get_mut(&self.turn) { e.1 = true; } } }
+    }
     /// a GPU player told to hold still (or go on); nothing if it already does
     pub fn hold(&mut self, still: bool) {
         if self.paused == still { return; }
         self.paused = still;
-        if let Some(i) = self.gpu.as_mut() { use std::io::Write; let _ = i.write_all(if still { b"pause\n" } else { b"play\n" }); let _ = i.flush(); }
+        if let Some(g) = self.gpu.as_ref() { g.tell(&format!("{} {}", if still { "pause" } else { "play" }, self.turn)); }
     }
 }
 
@@ -107,46 +140,70 @@ pub fn play_gpu(src: PathBuf, w: u32, h: u32, scale: i32, turn: u32, name: Strin
     use std::io::BufRead;
     use std::process::{Command, Stdio};
     use std::sync::atomic::Ordering;
+    use std::sync::Arc;
     if w == 0 || h == 0 || GPU_BAD.load(Ordering::SeqCst) || std::env::var("MONOLITH_LIVE_GPU").is_ok_and(|v| v == "0") { return None; }
-    let exe = std::env::current_exe().ok()?;
     let sound = cfg.sound && cfg.volume > 0.0 && has_audio(&src);
+    let (_back, _) = std::sync::mpsc::channel::<Vec<u8>>();
+    let live = |g: Arc<GpuPlayer>| Live { src: src.clone(), size: (w, h), turn, back: _back.clone(), cfg: cfg.clone(), pic: (w, h), held: None, paused: false, gpu: Some(g), shown: false, leave_out: false,
+        stop: Arc::new(std::sync::atomic::AtomicBool::new(false)), child: Arc::new(std::sync::Mutex::new(None)) };
+    // (shared by screens showing the same video the same way, as wide for its height: one
+    // picture made fits them all)
+    let key = format!("{}|{}|{}|{}|{}|{}|{}", src.display(), cfg.fps, cfg.quality, cfg.speed, cfg.fit, cfg.volume, (w as f64 / h as f64 * 100.0).round());
+    let mut players = PLAYERS.lock().unwrap_or_else(|e| e.into_inner());
+    players.retain(|p| p.upgrade().is_some_and(|p| !p.dead.load(Ordering::SeqCst)));
+    if let Some(g) = players.iter().filter_map(|p| p.upgrade()).find(|p| p.key == key) {
+        if let Ok(mut m) = g.screens.lock() { m.insert(turn, (name.clone(), false)); }
+        let tr = come_in.map(|(k, ms)| format!(" {k} {ms:.0}")).unwrap_or_default();
+        g.tell(&format!("add {turn} {name} {scale}{tr}"));
+        if sound { g.tell(&format!("cfg {turn} {}", serde_json::json!({"fps": cfg.fps, "quality": cfg.quality, "speed": cfg.speed, "fit": cfg.fit, "sound": true, "volume": cfg.volume}))); }
+        return Some(live(g));
+    }
+    let exe = std::env::current_exe().ok()?;
     let c = serde_json::json!({"fps": cfg.fps, "quality": cfg.quality, "speed": cfg.speed, "fit": cfg.fit, "sound": sound, "volume": cfg.volume, "scale": scale});
     let mut cmd = Command::new(exe);
-    cmd.arg("livewall").arg(&name).arg(&src).env("MONOLITH_LIVE_CFG", c.to_string());
+    cmd.arg("livewall").arg(&name).arg(&src).env("MONOLITH_LIVE_CFG", c.to_string()).env("MONOLITH_LIVE_ID", turn.to_string());
     if let Some((kind, ms)) = come_in { cmd.env("MONOLITH_LIVE_IN", format!("{kind} {ms:.0}")); }
-    let mut child = cmd
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let input = child.stdin.take();
     let out = child.stdout.take();
-    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let stop2 = stop.clone();
-    let child = std::sync::Arc::new(std::sync::Mutex::new(Some(child)));
-    let child2 = child.clone();
-    let (back, _free) = std::sync::mpsc::channel::<Vec<u8>>();
-    let who = name.clone();
+    let g = Arc::new(GpuPlayer { key, input: std::sync::Mutex::new(input), child: std::sync::Mutex::new(Some(child)),
+        screens: std::sync::Mutex::new(std::collections::HashMap::from([(turn, (name.clone(), false))])), dead: std::sync::atomic::AtomicBool::new(false) });
+    players.push(Arc::downgrade(&g));
+    drop(players);
+    let weak = Arc::downgrade(&g);
     std::thread::Builder::new().name("livewall-gpu".into()).spawn(move || {
         let mut why = String::from("ended");
+        let who = |id: &str| -> Option<(String, u32)> { let id: u32 = id.trim().parse().ok()?; let g = weak.upgrade()?; let m = g.screens.lock().ok()?; m.get(&id).map(|e| (e.0.clone(), id)) };
         if let Some(out) = out {
             for l in std::io::BufReader::new(out).lines() {
                 let Ok(l) = l else { break };
                 if let Some(e) = l.strip_prefix("fail ") { why = e.to_string(); }
-                // (all in: told to the shell as a one-byte picture)
-                if l == "shown" { let _ = tx.send((who.clone(), turn, vec![1])); }
+                // (all in on a screen: told to the shell as a one-byte picture)
+                if let Some((n, id)) = l.strip_prefix("shown ").and_then(who) { let _ = tx.send((n, id, vec![1])); }
             }
         }
-        // (it ended without being told to: the older way from now on)
-        if stop2.load(Ordering::SeqCst) { return; }
-        if let Ok(mut c) = child2.lock() { if let Some(mut c) = c.take() { let _ = c.kill(); let _ = c.wait(); } }
+        // (it ended: its screens whose end wasn't expected play the older way from now on)
+        let Some(g) = weak.upgrade() else { return };
+        g.dead.store(true, Ordering::SeqCst);
+        let lost: Vec<(u32, String)> = g.screens.lock().map(|m| m.iter().filter(|e| !e.1 .1).map(|(id, e)| (*id, e.0.clone())).collect()).unwrap_or_default();
+        if lost.is_empty() { return; }
+        if let Ok(mut c) = g.child.lock() { if let Some(mut c) = c.take() { let _ = c.kill(); let _ = c.wait(); } }
         GPU_BAD.store(true, Ordering::SeqCst);
         eprintln!("live wallpaper on the graphics card stopped ({why}): played the older way");
-        let _ = tx.send((who, turn, Vec::new()));
+        for (id, n) in lost { let _ = tx.send((n, id, Vec::new())); }
     }).ok()?;
-    Some(Live { src, size: (w, h), turn, back, cfg, pic: (w, h), held: None, paused: false, gpu: input, shown: false, leave_out: false, stop, child })
+    Some(live(g))
 }
 
 impl Drop for Live {
     fn drop(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        // (its screen let go of the shared player: its surface gone; the player itself goes with
+        // its last screen)
+        if let Some(g) = self.gpu.take() {
+            if let Ok(mut m) = g.screens.lock() { m.remove(&self.turn); }
+            g.tell(&format!("drop {}", self.turn));
+        }
         if let Ok(mut c) = self.child.lock() { if let Some(c) = c.as_mut() { let _ = c.kill(); let _ = c.wait(); } }
     }
 }

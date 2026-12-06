@@ -1053,7 +1053,7 @@ fn grid_view(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, cx:
                         if let Some(bp) = round_rect((x + 10.0) * s, (y + 10.0) * s, bwid * s, 22.0 * s, 11.0 * s) { fill(&mut om, &bp, Color::from_rgba8(0, 0, 0, 140)); }
                         if let Some(dp) = round_rect((x + 19.0) * s, (y + 17.5) * s, 7.0 * s, 7.0 * s, 3.5 * s) { fill(&mut om, &dp, Color::from_rgba8(0xff, 0x5a, 0x6e, 255)); }
                         p.text_k(&mut om, word, (x + 31.0) * s, (y + 21.0) * s, 10.0 * s, Color::WHITE, 5);
-                        st.overlays.insert(idx, (ostamp, op));
+                        if !p.waits_for(&name_of(path, false)) { st.overlays.insert(idx, (ostamp, op)); }
                     }
                 }
                 if let Some((_, op)) = st.overlays.get(&idx) { blit(lm, op, (x * s).round() as i32, (y * s).round() as i32, 1.0, (0, i32::MAX)); }

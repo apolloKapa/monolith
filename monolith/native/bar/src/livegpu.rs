@@ -89,6 +89,7 @@ struct Wl {
     marshal: Marshal,
     add_listener: unsafe extern "C" fn(*mut Proxy, *const c_void, *mut c_void) -> c_int,
     get_version: unsafe extern "C" fn(*mut Proxy) -> u32,
+    proxy_destroy: unsafe extern "C" fn(*mut Proxy),
     registry_iface: *const wl_interface,
     compositor_iface: *const wl_interface,
     surface_iface: *const wl_interface,
@@ -127,6 +128,7 @@ impl Wl {
             dispatch_pending: sym(&lib, b"wl_display_dispatch_pending\0")?, flush: sym(&lib, b"wl_display_flush\0")?, get_fd: sym(&lib, b"wl_display_get_fd\0")?,
             prepare_read: sym(&lib, b"wl_display_prepare_read\0")?, read_events: sym(&lib, b"wl_display_read_events\0")?, cancel_read: sym(&lib, b"wl_display_cancel_read\0")?,
             marshal: sym(&lib, b"wl_proxy_marshal_flags\0")?, add_listener: sym(&lib, b"wl_proxy_add_listener\0")?, get_version: sym(&lib, b"wl_proxy_get_version\0")?,
+            proxy_destroy: sym(&lib, b"wl_proxy_destroy\0")?,
             registry_iface: data(b"wl_registry_interface\0")?, compositor_iface: data(b"wl_compositor_interface\0")?, surface_iface: data(b"wl_surface_interface\0")?,
             region_iface: data(b"wl_region_interface\0")?, output_iface: data(b"wl_output_interface\0")?, callback_iface: data(b"wl_callback_interface\0")?,
             _lib: lib,
@@ -151,6 +153,8 @@ struct Egl {
     get_proc_address: unsafe extern "C" fn(*const c_char) -> *mut c_void,
     window_create: unsafe extern "C" fn(*mut Proxy, c_int, c_int) -> *mut c_void,
     window_resize: unsafe extern "C" fn(*mut c_void, c_int, c_int, c_int, c_int),
+    window_destroy: unsafe extern "C" fn(*mut c_void),
+    destroy_surface: unsafe extern "C" fn(*mut c_void, *mut c_void) -> u32,
 }
 impl Egl {
     unsafe fn load() -> Result<Egl, String> {
@@ -161,6 +165,7 @@ impl Egl {
             choose_config: sym(&lib, b"eglChooseConfig\0")?, create_context: sym(&lib, b"eglCreateContext\0")?, create_window_surface: sym(&lib, b"eglCreateWindowSurface\0")?,
             make_current: sym(&lib, b"eglMakeCurrent\0")?, swap_buffers: sym(&lib, b"eglSwapBuffers\0")?, swap_interval: sym(&lib, b"eglSwapInterval\0")?,
             get_proc_address: sym(&lib, b"eglGetProcAddress\0")?, window_create: sym(&wle, b"wl_egl_window_create\0")?, window_resize: sym(&wle, b"wl_egl_window_resize\0")?,
+            window_destroy: sym(&wle, b"wl_egl_window_destroy\0")?, destroy_surface: sym(&lib, b"eglDestroySurface\0")?,
             _lib: lib, _wle: wle,
         })
     }
@@ -341,8 +346,11 @@ impl Gl {
 struct State {
     compositor: Option<(u32, u32)>, layer_shell: Option<(u32, u32)>, viewporter: Option<(u32, u32)>,
     outputs: Vec<(u32, *mut Proxy, String)>,
-    configured: Option<(u32, u32, u32)>, closed: bool, frame_done: bool,
 }
+
+/// one screen's surface's news (its listeners' data)
+#[derive(Default)]
+struct Ev { configured: Option<(u32, u32, u32)>, closed: bool, frame_done: bool }
 
 unsafe extern "C" fn reg_global(data: *mut c_void, _r: *mut Proxy, name: u32, iface: *const c_char, version: u32) {
     let st = &mut *(data as *mut State);
@@ -373,11 +381,19 @@ static OUT_LISTENER: [unsafe extern "C" fn(); 6] = unsafe { [
     std::mem::transmute::<*const (), unsafe extern "C" fn()>(out_name as *const ()), std::mem::transmute::<*const (), unsafe extern "C" fn()>(out_desc as *const ()),
 ] };
 
-unsafe extern "C" fn ls_configure(data: *mut c_void, _s: *mut Proxy, serial: u32, w: u32, h: u32) { (*(data as *mut State)).configured = Some((serial, w, h)); }
-unsafe extern "C" fn ls_closed(data: *mut c_void, _s: *mut Proxy) { (*(data as *mut State)).closed = true; }
+unsafe extern "C" fn ls_configure(data: *mut c_void, _s: *mut Proxy, serial: u32, w: u32, h: u32) { (*(data as *mut Ev)).configured = Some((serial, w, h)); }
+unsafe extern "C" fn ls_closed(data: *mut c_void, _s: *mut Proxy) { (*(data as *mut Ev)).closed = true; }
 static LS_LISTENER: [unsafe extern "C" fn(); 2] = unsafe { [std::mem::transmute::<*const (), unsafe extern "C" fn()>(ls_configure as *const ()), std::mem::transmute::<*const (), unsafe extern "C" fn()>(ls_closed as *const ())] };
 
-unsafe extern "C" fn frame_done(data: *mut c_void, _cb: *mut Proxy, _t: u32) { (*(data as *mut State)).frame_done = true; }
+/// wl_proxy_destroy, for the frame callbacks (set once libwayland is loaded)
+static PROXY_DESTROY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// the screen took the last picture: its callback done with and let go (kept, one a frame grew
+/// the player by 2.8 MB a minute, 150 MB an hour)
+unsafe extern "C" fn frame_done(data: *mut c_void, cb: *mut Proxy, _t: u32) {
+    (*(data as *mut Ev)).frame_done = true;
+    let d = PROXY_DESTROY.load(std::sync::atomic::Ordering::Relaxed);
+    if d != 0 && !cb.is_null() { std::mem::transmute::<usize, unsafe extern "C" fn(*mut Proxy)>(d)(cb); }
+}
 static FRAME_LISTENER: [unsafe extern "C" fn(); 1] = unsafe { [std::mem::transmute::<*const (), unsafe extern "C" fn()>(frame_done as *const ())] };
 
 // (mpv's threads say "something to do" by writing to a pipe the loop below waits on)
@@ -391,17 +407,88 @@ unsafe extern "C" fn gl_proc(ctx: *mut c_void, name: *const c_char) -> *mut c_vo
 fn say(s: &str) { let mut o = std::io::stdout(); let _ = writeln!(o, "{s}"); let _ = o.flush(); }
 fn fail(s: &str) -> i32 { say(&format!("fail {s}")); 2 }
 
-/// `monolith-bar livewall <screen> <file>`: plays until its input closes
+/// `monolith-bar livewall <screen> <file>`: plays until its input closes, or every screen it
+/// plays on has gone. One player plays its video on as many screens as the shell gives it (the
+/// same video on two screens: decoded once, not twice). Its lines, each screen's by the number
+/// the shell gave it (MONOLITH_LIVE_ID for the first):
+///   in:  "add <id> <screen> <scale> [<kind> <ms>]", "pause <id>", "play <id>", "out <id> <kind> <ms>",
+///        "drop <id>", "cfg <id> <json>"
+///   out: "ready <id>", "shown <id>", "gone <id>", "fail <why>" (all of it)
 pub fn main(args: &[String]) -> i32 {
     let (Some(screen), Some(file)) = (args.first(), args.get(1)) else { return fail("usage: livewall <screen> <file>") };
     let cfg: serde_json::Value = std::env::var("MONOLITH_LIVE_CFG").ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     match unsafe { run(screen, file, &cfg) } { Ok(()) => 0, Err(e) => fail(&e) }
 }
 
+/// a transition: its kind, how long (ms), coming in (or going out), since when (its first picture)
+type Anim = (f32, f64, bool, Option<std::time::Instant>);
+
+/// a screen the video plays on
+struct Screen {
+    id: u32, ev: *mut Ev, surface: *mut Proxy, ls: *mut Proxy, viewport: Option<*mut Proxy>,
+    win: *mut c_void, esurf: *mut c_void, sw: i32, sh: i32, scale: i32, bw: i32, bh: i32,
+    anim: Option<Anim>, leaving: bool, shown: bool, ready: bool, opaque: bool, waiting: bool, paused: bool, sound: bool,
+    /// its picture has to come from the texture again (it was drawn straight on, or it's new)
+    stale: bool,
+}
+
+/// what everything shares: the connection, EGL, the protocols
+struct Ctx { wl: Wl, egl: Egl, display: *mut Proxy, st: *mut State, compositor: *mut Proxy, layer_shell: *mut Proxy, viewporter: Option<*mut Proxy>, dpy: *mut c_void, config: *mut c_void, ctx: *mut c_void }
+
+/// its size at quality `q`: the screen's pixels, or fewer scaled up by the compositor
+fn buf_size(sw: i32, sh: i32, scale: i32, q: f64, vp: bool) -> (i32, i32) {
+    if q < 0.99 && vp { (((sw * scale) as f64 * q) as i32 & !1, ((sh * scale) as f64 * q) as i32 & !1) } else { (sw * scale, sh * scale) }
+}
+
+/// a surface on screen `name`'s background layer, the whole screen, taking no input, with EGL on it
+unsafe fn add_screen(c: &Ctx, id: u32, name: &str, scale: i32, quality: f64, anim: Option<Anim>) -> Result<Screen, String> {
+    let (wl, m) = (&c.wl, c.wl.marshal);
+    let Some(output) = (&*c.st).outputs.iter().find(|o| o.2 == name).map(|o| o.1) else { return Err(format!("no screen {name}")) };
+    let ev: *mut Ev = Box::into_raw(Box::default());
+    let surface = m(c.compositor, 0, wl.surface_iface, (wl.get_version)(c.compositor), 0, null_mut::<c_void>());
+    let region = m(c.compositor, 1, wl.region_iface, (wl.get_version)(c.compositor), 0, null_mut::<c_void>());
+    m(surface, 5, null(), (wl.get_version)(surface), 0, region);
+    m(region, 0, null(), (wl.get_version)(region), 1);
+    let ns = CString::new("monolith-native-wallpaper-video").unwrap_or_default();
+    let ls = m(c.layer_shell, 0, &LAYER_SURFACE, 1, 0, null_mut::<c_void>(), surface, output, 0u32, ns.as_ptr());
+    (wl.add_listener)(ls, LS_LISTENER.as_ptr() as *const c_void, ev as *mut c_void);
+    m(ls, 1, null(), 1, 0, 15u32); // anchored to every edge
+    m(ls, 2, null(), 1, 0, -1i32); // over the bars' room too
+    m(surface, 6, null(), (wl.get_version)(surface), 0); // commit, for its size
+    (wl.roundtrip)(c.display);
+    let Some((serial, sw, sh)) = (*ev).configured.take() else { return Err("not configured".into()) };
+    m(ls, 6, null(), 1, 0, serial);
+    let (sw, sh) = (sw.max(1) as i32, sh.max(1) as i32);
+    let viewport = c.viewporter.map(|vp| m(vp, 1, &VIEWPORT, 1, 0, null_mut::<c_void>(), surface));
+    let (bw, bh) = buf_size(sw, sh, scale, quality, viewport.is_some());
+    if let Some(v) = viewport { m(v, 2, null(), 1, 0, sw, sh); }
+    else if scale > 1 { m(surface, 8, null(), (wl.get_version)(surface), 0, scale); }
+    let win = (c.egl.window_create)(surface, bw, bh);
+    if win.is_null() { return Err("no EGL window".into()) }
+    let esurf = (c.egl.create_window_surface)(c.dpy, c.config, win, null());
+    if esurf.is_null() || (c.egl.make_current)(c.dpy, esurf, esurf, c.ctx) == 0 { return Err("EGL surface failed".into()) }
+    (c.egl.swap_interval)(c.dpy, 0);
+    Ok(Screen { id, ev, surface, ls, viewport, win, esurf, sw, sh, scale, bw, bh, anim, leaving: false, shown: false, ready: false, opaque: false, waiting: false, paused: false, sound: false, stale: true })
+}
+
+/// a screen's surface gone
+unsafe fn drop_screen(c: &Ctx, sc: Screen) {
+    let m = c.wl.marshal;
+    (c.egl.make_current)(c.dpy, null_mut(), null_mut(), null_mut());
+    (c.egl.destroy_surface)(c.dpy, sc.esurf);
+    (c.egl.window_destroy)(sc.win);
+    if let Some(v) = sc.viewport { m(v, 0, null(), 1, 1); }
+    m(sc.ls, 7, null(), 1, 1);
+    m(sc.surface, 0, null(), (c.wl.get_version)(sc.surface), 1);
+    drop(Box::from_raw(sc.ev));
+    (c.wl.flush)(c.display);
+}
+
 unsafe fn run(screen: &str, file: &str, cfg: &serde_json::Value) -> Result<(), String> {
     let mpv = Mpv::load()?;
     let egl = Egl::load()?;
     let wl = Wl::load()?;
+    PROXY_DESTROY.store(wl.proxy_destroy as usize, std::sync::atomic::Ordering::Relaxed);
     let display = (wl.connect)(null());
     if display.is_null() { return Err("no Wayland display".into()); }
     let st: *mut State = Box::into_raw(Box::default());
@@ -423,32 +510,8 @@ unsafe fn run(screen: &str, file: &str, cfg: &serde_json::Value) -> Result<(), S
         (wl.add_listener)(o, OUT_LISTENER.as_ptr() as *const c_void, st as *mut c_void);
     }
     (wl.roundtrip)(display);
-    let Some(output) = (&mut *st).outputs.iter().find(|o| o.2 == screen).map(|o| o.1) else { return Err(format!("no screen {screen}")) };
 
-    // the surface: on the background layer, the whole screen, taking no input
-    let surface = m(compositor, 0, wl.surface_iface, (wl.get_version)(compositor), 0, null_mut::<c_void>());
-    let region = m(compositor, 1, wl.region_iface, (wl.get_version)(compositor), 0, null_mut::<c_void>());
-    m(surface, 5, null(), (wl.get_version)(surface), 0, region);
-    m(region, 0, null(), (wl.get_version)(region), 1);
-    let ns = CString::new("monolith-native-wallpaper-video").unwrap_or_default();
-    let ls = m(layer_shell, 0, &LAYER_SURFACE, 1, 0, null_mut::<c_void>(), surface, output, 0u32, ns.as_ptr());
-    (wl.add_listener)(ls, LS_LISTENER.as_ptr() as *const c_void, st as *mut c_void);
-    m(ls, 1, null(), 1, 0, 15u32); // anchored to every edge
-    m(ls, 2, null(), 1, 0, -1i32); // over the bars' room too
-    m(surface, 6, null(), (wl.get_version)(surface), 0); // commit, for its size
-    (wl.roundtrip)(display);
-    let Some((serial, sw, sh)) = (*st).configured.take() else { return Err("not configured".into()) };
-    m(ls, 6, null(), 1, 0, serial);
-    let (sw, sh) = (sw.max(1) as i32, sh.max(1) as i32);
-    // (how sharp: the screen's pixels, or fewer scaled up by the compositor)
-    let scale = cfg["scale"].as_i64().unwrap_or(1).clamp(1, 4) as i32;
-    let quality = cfg["quality"].as_f64().unwrap_or(1.0).clamp(0.2, 1.0);
-    let viewport = viewporter.map(|vp| m(vp, 1, &VIEWPORT, 1, 0, null_mut::<c_void>(), surface));
-    let (bw, bh) = if quality < 0.99 && viewport.is_some() { (((sw * scale) as f64 * quality) as i32 & !1, ((sh * scale) as f64 * quality) as i32 & !1) } else { (sw * scale, sh * scale) };
-    if let Some(v) = viewport { m(v, 2, null(), 1, 0, sw, sh); }
-    else if scale > 1 { m(surface, 8, null(), (wl.get_version)(surface), 0, scale); }
-
-    // EGL on that surface
+    // EGL: one context for every screen's surface
     let dpy = (egl.get_display)(display);
     if dpy.is_null() || (egl.initialize)(dpy, null_mut(), null_mut()) == 0 { return Err("EGL didn't start".into()) }
     (egl.bind_api)(0x30A0); // OpenGL ES
@@ -465,15 +528,21 @@ unsafe fn run(screen: &str, file: &str, cfg: &serde_json::Value) -> Result<(), S
     let ctx = (egl.create_context)(dpy, config, null_mut(), [0x3098, 3, EGL_NONE].as_ptr());
     let ctx = if ctx.is_null() { (egl.create_context)(dpy, config, null_mut(), [0x3098, 2, EGL_NONE].as_ptr()) } else { ctx };
     if ctx.is_null() { return Err("no EGL context".into()) }
-    let win = (egl.window_create)(surface, bw, bh);
-    if win.is_null() { return Err("no EGL window".into()) }
-    let esurf = (egl.create_window_surface)(dpy, config, win, null());
-    if esurf.is_null() || (egl.make_current)(dpy, esurf, esurf, ctx) == 0 { return Err("EGL surface failed".into()) }
-    (egl.swap_interval)(dpy, 0);
-    // (the transitions' texture and shader; without them it's drawn straight on, nothing animated)
-    let mut gl = if has_alpha { Gl::load(&egl) } else { None };
-    if let Some(g) = gl.as_mut() { if !g.setup(bw, bh) { gl = None; } }
-    let (mut bw, mut bh) = (bw, bh);
+    let c = Ctx { wl, egl, display, st, compositor, layer_shell, viewporter, dpy, config, ctx };
+    let (wl, egl) = (&c.wl, &c.egl);
+
+    let parse = |t: &str| { let mut w = t.split_whitespace(); let k = kind_no(w.next().unwrap_or("fade")); let ms = w.next().and_then(|x| x.parse::<f64>().ok()).unwrap_or(700.0).clamp(50.0, 5000.0); (k, ms) };
+    let mut quality = cfg["quality"].as_f64().unwrap_or(1.0).clamp(0.2, 1.0);
+    let first_id: u32 = std::env::var("MONOLITH_LIVE_ID").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let first_in: Option<Anim> = std::env::var("MONOLITH_LIVE_IN").ok().filter(|_| has_alpha).map(|t| { let (k, ms) = parse(&t); (k, ms, true, None) });
+    let mut screens: Vec<Screen> = vec![add_screen(&c, first_id, screen, cfg["scale"].as_i64().unwrap_or(1).clamp(1, 4) as i32, quality, first_in)?];
+    screens[0].sound = cfg["sound"].as_bool() == Some(true);
+    // (the transitions' texture and shader, as big as the biggest screen; without them each
+    // picture's drawn straight on, nothing animated)
+    let tex_size = |screens: &[Screen]| screens.iter().fold((1, 1), |a, s| (a.0.max(s.bw), a.1.max(s.bh)));
+    let mut gl = if has_alpha { Gl::load(egl) } else { None };
+    { let (tw, th) = tex_size(&screens); if let Some(g) = gl.as_mut() { if !g.setup(tw, th) { gl = None; } } }
+    if gl.is_none() { screens[0].anim = None; }
 
     // mpv: drawn here, decoded on the card, quietly, over and over
     let h = (mpv.create)();
@@ -485,9 +554,8 @@ unsafe fn run(screen: &str, file: &str, cfg: &serde_json::Value) -> Result<(), S
     match cfg["fit"].as_str() { Some("fit") => { opt("panscan", "0"); } Some("stretch") => { opt("keepaspect", "no"); } _ => { opt("panscan", "1.0"); } }
     let speed = cfg["speed"].as_f64().unwrap_or(1.0).clamp(0.25, 3.0);
     opt("speed", &format!("{speed:.3}"));
-    if cfg["sound"].as_bool() == Some(true) && cfg["volume"].as_f64().unwrap_or(0.0) > 0.0 {
-        opt("volume", &format!("{:.0}", cfg["volume"].as_f64().unwrap_or(0.5) * 100.0));
-    } else { opt("aid", "no"); opt("audio", "no"); }
+    let mut volume = cfg["volume"].as_f64().unwrap_or(0.5);
+    if screens[0].sound && volume > 0.0 { opt("volume", &format!("{:.0}", volume * 100.0)); } else { opt("aid", "no"); }
     if (mpv.initialize)(h) < 0 { return Err("mpv didn't initialize".into()) }
     let api = CString::new("opengl").unwrap_or_default();
     let mut init = MpvGlInit { get_proc_address: gl_proc, ctx: egl.get_proc_address as *mut c_void };
@@ -503,26 +571,24 @@ unsafe fn run(screen: &str, file: &str, cfg: &serde_json::Value) -> Result<(), S
     let cmd = [CString::new("loadfile").unwrap_or_default(), CString::new(file).unwrap_or_default()];
     let argv = [cmd[0].as_ptr(), cmd[1].as_ptr(), null()];
     (mpv.command)(h, argv.as_ptr());
+    let prop = |k: &str, v: &str| { let (k, v) = (CString::new(k).unwrap_or_default(), CString::new(v).unwrap_or_default()); (mpv.set_property_string)(h, k.as_ptr(), v.as_ptr()); };
 
     // the loop: Wayland's events, mpv's wake-ups, the shell's lines
     let gap = |fps: f64| if fps > 0.0 { std::time::Duration::from_secs_f64(1.0 / fps) } else { std::time::Duration::ZERO };
     let mut min_gap = gap(cfg["fps"].as_f64().unwrap_or(30.0));
-    let mut cur_quality = quality;
-    // (a transition playing: its kind, how long, coming in (or going out), and since when (its
-    // first picture); "shown" said once in)
-    let parse = |t: &str| { let mut w = t.split_whitespace(); let k = kind_no(w.next().unwrap_or("fade")); let ms = w.next().and_then(|x| x.parse::<f64>().ok()).unwrap_or(700.0).clamp(50.0, 5000.0); (k, ms) };
-    let mut anim: Option<(f32, f64, bool, Option<std::time::Instant>)> = std::env::var("MONOLITH_LIVE_IN").ok().filter(|_| gl.is_some()).map(|t| { let (k, ms) = parse(&t); (k, ms, true, None) });
-    let mut shown = false;
-    let mut leaving = false;
-    let mut last = std::time::Instant::now() - std::time::Duration::from_secs(1);
-    let mut waiting_frame = false;
     let debug = std::env::var_os("MONOLITH_LIVE_DEBUG").is_some();
     let mut drawn = 0u32;
     let mut pending = false;
     let mut wait_ms: c_int = 1000;
     let mut stat_at = std::time::Instant::now();
-    let mut ready = false;
-    let mut paused = false;
+    let mut last = std::time::Instant::now() - std::time::Duration::from_secs(1);
+    // (mpv held still: every screen's paused)
+    let mut mpv_paused = false;
+    let mut sound_on = screens[0].sound && volume > 0.0;
+    // (the texture holds the newest picture: else, drawn straight onto the one screen's surface
+    // (a whole screen's copy a picture less, 2560x1440 60 times a second). Once it's all in on a
+    // screen, the compositor's told that surface is opaque: it needn't draw what's under it)
+    let mut tex_fresh = false;
     let mut line = Vec::<u8>::new();
     let wfd = (wl.get_fd)(display);
     let result: Result<(), String> = 'run: loop {
@@ -530,47 +596,98 @@ unsafe fn run(screen: &str, file: &str, cfg: &serde_json::Value) -> Result<(), S
         let mut p = [libc::pollfd { fd: wfd, events: libc::POLLIN, revents: 0 }, libc::pollfd { fd: fds[0], events: libc::POLLIN, revents: 0 }, libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 }];
         while (wl.prepare_read)(display) != 0 { (wl.dispatch_pending)(display); }
         let r = libc::poll(p.as_mut_ptr(), 3, wait_ms);
+        wait_ms = 1000;
         if r > 0 && p[0].revents & libc::POLLIN != 0 { (wl.read_events)(display); } else { (wl.cancel_read)(display); }
         if (wl.dispatch_pending)(display) < 0 { break 'run Err("Wayland connection lost".into()); }
         if p[0].revents & (libc::POLLERR | libc::POLLHUP) != 0 { break 'run Err("Wayland connection lost".into()); }
-        if (*st).closed { break 'run Ok(()); }
-        if let Some((serial, _, _)) = (*st).configured.take() { m(ls, 6, null(), 1, 0, serial); }
-        // (the shell: pause, play; its end is ours)
+        // (a screen gone (unplugged): its surface let go)
+        let mut k = 0;
+        while k < screens.len() {
+            if (*screens[k].ev).closed { let sc = screens.remove(k); say(&format!("gone {}", sc.id)); drop_screen(&c, sc); } else {
+                if let Some((serial, _, _)) = (*screens[k].ev).configured.take() { m(screens[k].ls, 6, null(), 1, 0, serial); }
+                k += 1;
+            }
+        }
+        // (the shell's lines)
+        let mut sound_changed = false;
         if p[2].revents & (libc::POLLIN | libc::POLLHUP) != 0 {
-            let mut buf = [0u8; 256];
+            let mut buf = [0u8; 512];
             let n = libc::read(0, buf.as_mut_ptr() as *mut c_void, buf.len());
             if n <= 0 { break 'run Ok(()); }
             line.extend_from_slice(&buf[..n as usize]);
             while let Some(i) = line.iter().position(|&b| b == b'\n') {
                 let l: Vec<u8> = line.drain(..=i).collect();
                 let l = String::from_utf8_lossy(&l).trim().to_string();
-                let prop = |k: &str, v: &str| { let (k, v) = (CString::new(k).unwrap_or_default(), CString::new(v).unwrap_or_default()); (mpv.set_property_string)(h, k.as_ptr(), v.as_ptr()); };
-                let want = match l.as_str() { "pause" => Some(true), "play" => Some(false), _ => None };
-                if let Some(w) = want { if w != paused { paused = w; prop("pause", if w { "yes" } else { "no" }); } }
-                // (how it plays, changed in place: Settings' sliders while it plays)
-                if let Some(j) = l.strip_prefix("cfg ").and_then(|j| serde_json::from_str::<serde_json::Value>(j).ok()) {
-                    min_gap = gap(j["fps"].as_f64().unwrap_or(30.0));
-                    prop("speed", &format!("{:.3}", j["speed"].as_f64().unwrap_or(1.0).clamp(0.25, 3.0)));
-                    match j["fit"].as_str() { Some("fit") => { prop("keepaspect", "yes"); prop("panscan", "0"); } Some("stretch") => { prop("keepaspect", "no"); prop("panscan", "0"); } _ => { prop("keepaspect", "yes"); prop("panscan", "1.0"); } }
-                    if j["sound"].as_bool() == Some(true) && j["volume"].as_f64().unwrap_or(0.0) > 0.0 { prop("aid", "auto"); prop("volume", &format!("{:.0}", j["volume"].as_f64().unwrap_or(0.5) * 100.0)); } else { prop("aid", "no"); }
-                    let q = j["quality"].as_f64().unwrap_or(1.0).clamp(0.2, 1.0);
-                    if (q - cur_quality).abs() > 0.001 && viewport.is_some() {
-                        cur_quality = q;
-                        (bw, bh) = if q < 0.99 { (((sw * scale) as f64 * q) as i32 & !1, ((sh * scale) as f64 * q) as i32 & !1) } else { (sw * scale, sh * scale) };
-                        (egl.window_resize)(win, bw, bh, 0, 0);
-                        if let Some(g) = gl.as_mut() { if !g.resize(bw, bh) { break 'run Err("the texture can't be resized".into()); } }
-                        pending = true;
+                let mut w = l.splitn(3, ' ');
+                let (verb, id, rest) = (w.next().unwrap_or(""), w.next().and_then(|x| x.parse::<u32>().ok()), w.next().unwrap_or(""));
+                let Some(id) = id else { continue };
+                let at = screens.iter().position(|s| s.id == id);
+                match (verb, at) {
+                    ("add", None) => {
+                        let mut a = rest.split_whitespace();
+                        let name = a.next().unwrap_or("").to_string();
+                        let scale = a.next().and_then(|x| x.parse::<i32>().ok()).unwrap_or(1).clamp(1, 4);
+                        let t: String = a.collect::<Vec<_>>().join(" ");
+                        let anim = (!t.is_empty() && gl.is_some()).then(|| { let (k, ms) = parse(&t); (k, ms, true, None) });
+                        match add_screen(&c, id, &name, scale, quality, anim) {
+                            Ok(sc) => {
+                                screens.push(sc);
+                                let (tw, th) = tex_size(&screens);
+                                if let Some(g) = gl.as_mut() { if g.size != (tw, th) && !g.resize(tw, th) { break 'run Err("the texture can't be resized".into()); } }
+                                tex_fresh = false;
+                                pending = true;
+                            }
+                            Err(e) => say(&format!("fail {e}")),
+                        }
                     }
-                }
-                // (going: the transition backwards, then the end)
-                if let Some(t) = l.strip_prefix("out ") {
-                    if gl.is_none() || !ready { break 'run Ok(()); }
-                    let (k, ms) = parse(t);
-                    anim = Some((k, ms, false, Some(std::time::Instant::now())));
-                    leaving = true;
+                    ("pause", Some(i)) => screens[i].paused = true,
+                    ("play", Some(i)) => screens[i].paused = false,
+                    ("drop", Some(i)) => { let sc = screens.remove(i); drop_screen(&c, sc); sound_changed = true; }
+                    // (going: the transition backwards, then the end; no transitions: at once)
+                    ("out", Some(i)) => {
+                        if gl.is_none() || !screens[i].ready { let sc = screens.remove(i); say(&format!("gone {id}")); drop_screen(&c, sc); sound_changed = true; continue; }
+                        let (k, ms) = parse(rest);
+                        screens[i].anim = Some((k, ms, false, Some(std::time::Instant::now())));
+                        screens[i].leaving = true;
+                        screens[i].stale = true;
+                    }
+                    // (how it plays, changed in place: Settings' sliders while it plays)
+                    ("cfg", Some(i)) => {
+                        let Ok(j) = serde_json::from_str::<serde_json::Value>(rest) else { continue };
+                        min_gap = gap(j["fps"].as_f64().unwrap_or(30.0));
+                        prop("speed", &format!("{:.3}", j["speed"].as_f64().unwrap_or(1.0).clamp(0.25, 3.0)));
+                        match j["fit"].as_str() { Some("fit") => { prop("keepaspect", "yes"); prop("panscan", "0"); } Some("stretch") => { prop("keepaspect", "no"); prop("panscan", "0"); } _ => { prop("keepaspect", "yes"); prop("panscan", "1.0"); } }
+                        screens[i].sound = j["sound"].as_bool() == Some(true);
+                        volume = j["volume"].as_f64().unwrap_or(0.5);
+                        sound_changed = true;
+                        let q = j["quality"].as_f64().unwrap_or(1.0).clamp(0.2, 1.0);
+                        if (q - quality).abs() > 0.001 {
+                            quality = q;
+                            for sc in screens.iter_mut() {
+                                if sc.viewport.is_none() { continue; }
+                                (sc.bw, sc.bh) = buf_size(sc.sw, sc.sh, sc.scale, q, true);
+                                (egl.window_resize)(sc.win, sc.bw, sc.bh, 0, 0);
+                            }
+                            let (tw, th) = tex_size(&screens);
+                            if let Some(g) = gl.as_mut() { if !g.resize(tw, th) { break 'run Err("the texture can't be resized".into()); } }
+                            tex_fresh = false;
+                            pending = true;
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
+        if screens.is_empty() { break 'run Ok(()); }
+        // (the sound: on if a screen it plays on wants it (only the first screen with a live wallpaper does))
+        if sound_changed {
+            let want = volume > 0.0 && screens.iter().any(|s| s.sound);
+            if want { prop("aid", "auto"); prop("volume", &format!("{:.0}", volume * 100.0)); } else if sound_on { prop("aid", "no"); }
+            sound_on = want;
+        }
+        // (held still when no screen shows it)
+        let all_paused = screens.iter().all(|s| s.paused);
+        if all_paused != mpv_paused { mpv_paused = all_paused; prop("pause", if all_paused { "yes" } else { "no" }); }
         if p[1].revents & libc::POLLIN != 0 {
             let mut drain = [0u8; 64];
             while libc::read(fds[0], drain.as_mut_ptr() as *mut c_void, drain.len()) > 0 {}
@@ -582,58 +699,87 @@ unsafe fn run(screen: &str, file: &str, cfg: &serde_json::Value) -> Result<(), S
             if (*e).event_id == 1 { break 'run Err("mpv stopped".into()); }
             if (*e).event_id == 7 && !(*e).data.is_null() && *((*e).data as *const c_int) == 4 { break 'run Err("the video can't be played".into()); }
         }
-        // (a new picture: drawn once the screen took the last one and the frame rate allows; until
-        // then it waits (mpv keeps only the newest). Telling mpv to skip pictures instead threw its
-        // timing off: it then offered only a few a second)
-        if (mpv.render_update)(rctx) & 1 != 0 { pending = true; }
+        // (a new picture: drawn once the frame rate allows; a screen that hasn't taken the last one
+        // yet gets the next. Telling mpv to skip pictures instead threw its timing off: it then
+        // offered only a few a second)
+        if (mpv.render_update)(rctx) & 1 != 0 { pending = true; tex_fresh = false; }
         let now = std::time::Instant::now();
-        let screen_ready = !waiting_frame || (*st).frame_done;
         let gap_left = min_gap.saturating_sub(std::time::Duration::from_millis(2)).saturating_sub(now.duration_since(last));
-        wait_ms = 1000;
-        // (a transition's next step: drawn each frame of the screen, a new picture or not)
-        let moving = anim.is_some_and(|a| a.3.is_some());
         let fresh = pending && gap_left.is_zero();
-        if screen_ready && (fresh || (moving && ready)) {
-            if fresh {
-                let mut fbo = MpvFbo { fbo: gl.as_ref().map_or(0, |g| g.fbo as c_int), w: bw, h: bh, internal_format: 0 };
-            let mut flip: c_int = 1;
-            let mut block: c_int = 0;
-            let mut rp = [MpvParam { kind: 3, data: &mut fbo as *mut _ as *mut c_void }, MpvParam { kind: 4, data: &mut flip as *mut _ as *mut c_void },
-                MpvParam { kind: 12, data: &mut block as *mut _ as *mut c_void }, MpvParam { kind: 0, data: null_mut() }];
+        // the screens to draw on now: the screen's taken the last picture, and there's a new one,
+        // or its transition moves on
+        let due: Vec<usize> = (0..screens.len()).filter(|&i| {
+            let sc = &screens[i];
+            let ready = !sc.waiting || (*sc.ev).frame_done;
+            let moving = sc.anim.is_some_and(|a| a.3.is_some()) || (sc.anim.is_some() && !sc.ready);
+            ready && !sc.paused && (fresh || (moving && sc.ready) || sc.stale && tex_fresh && gl.is_some())
+        }).collect();
+        if !due.is_empty() {
+            // (straight onto the screen: one screen showing it, all in; else into the texture)
+            let direct = gl.is_none() || (screens.len() == 1 && screens[0].anim.is_none());
+            if fresh || (!direct && !tex_fresh) {
+                let (fbo, fw, fh, tgt) = if direct { (0, screens[due[0]].bw, screens[due[0]].bh, due[0]) } else { let g = gl.as_ref().unwrap(); (g.fbo as c_int, g.size.0, g.size.1, due[0]) };
+                (egl.make_current)(dpy, screens[tgt].esurf, screens[tgt].esurf, ctx);
+                let mut fbo = MpvFbo { fbo, w: fw, h: fh, internal_format: 0 };
+                let mut flip: c_int = 1;
+                let mut block: c_int = 0;
+                let mut rp = [MpvParam { kind: 3, data: &mut fbo as *mut _ as *mut c_void }, MpvParam { kind: 4, data: &mut flip as *mut _ as *mut c_void },
+                    MpvParam { kind: 12, data: &mut block as *mut _ as *mut c_void }, MpvParam { kind: 0, data: null_mut() }];
                 (mpv.render_render)(rctx, rp.as_mut_ptr());
-                pending = false;
+                if fresh { pending = false; last = now; }
+                tex_fresh = !direct;
             }
-            // (through the texture: how far in, by the clock since the first picture)
-            let mut k = 1.0f32;
-            let mut kind = 0.0f32;
-            if let Some(a) = anim.as_mut() {
-                let t0 = *a.3.get_or_insert(now);
-                let t = (now.duration_since(t0).as_secs_f64() * 1000.0 / a.1).min(1.0) as f32;
-                k = if a.2 { t } else { 1.0 - t };
-                kind = a.0;
+            for &i in &due {
+                let sc = &mut screens[i];
+                (egl.make_current)(dpy, sc.esurf, sc.esurf, ctx);
+                // (through the texture: how far in, by the clock since the first picture)
+                let mut k = 1.0f32;
+                let mut kind = 0.0f32;
+                if let Some(a) = sc.anim.as_mut() {
+                    let t0 = *a.3.get_or_insert(now);
+                    let t = (now.duration_since(t0).as_secs_f64() * 1000.0 / a.1).min(1.0) as f32;
+                    k = if a.2 { t } else { 1.0 - t };
+                    kind = a.0;
+                }
+                if !direct { if let Some(g) = &gl { g.draw(sc.bw, sc.bh, k, kind); } }
+                sc.stale = false;
+                let want_opaque = sc.anim.is_none();
+                if want_opaque != sc.opaque {
+                    sc.opaque = want_opaque;
+                    let sv = (wl.get_version)(sc.surface);
+                    if sc.opaque {
+                        let r = m(compositor, 1, wl.region_iface, (wl.get_version)(compositor), 0, null_mut::<c_void>());
+                        m(r, 1, null(), (wl.get_version)(r), 0, 0i32, 0i32, sc.sw, sc.sh);
+                        m(sc.surface, 4, null(), sv, 0, r);
+                        m(r, 0, null(), (wl.get_version)(r), 1);
+                    } else { m(sc.surface, 4, null(), sv, 0, null_mut::<c_void>()); }
+                }
+                (*sc.ev).frame_done = false;
+                sc.waiting = true;
+                let cb = m(sc.surface, 3, wl.callback_iface, (wl.get_version)(sc.surface), 0, null_mut::<c_void>());
+                (wl.add_listener)(cb, FRAME_LISTENER.as_ptr() as *const c_void, sc.ev as *mut c_void);
+                (egl.swap_buffers)(dpy, sc.esurf);
+                if !sc.ready { sc.ready = true; say(&format!("ready {}", sc.id)); }
             }
-            if let Some(g) = &gl { g.draw(bw, bh, k, kind); }
-            (*st).frame_done = false;
-            waiting_frame = true;
-            let cb = m(surface, 3, wl.callback_iface, (wl.get_version)(surface), 0, null_mut::<c_void>());
-            (wl.add_listener)(cb, FRAME_LISTENER.as_ptr() as *const c_void, st as *mut c_void);
-            (egl.swap_buffers)(dpy, esurf);
             (mpv.render_report_swap)(rctx);
-            last = now;
             if debug { drawn += 1; }
-            if !ready { ready = true; say("ready"); }
-            // (all in: said; all out: done)
-            let over = anim.is_some_and(|a| a.3.is_some_and(|t0| now.duration_since(t0).as_secs_f64() * 1000.0 >= a.1));
-            if over { anim = None; if leaving { break 'run Ok(()); } }
-            if anim.is_none() && !shown { shown = true; say("shown"); }
-        } else if pending && screen_ready && !moving {
-            // (woken again when the frame rate allows it)
-            wait_ms = (gap_left.as_millis() as c_int).max(1);
+            // (all in: said; all out: gone)
+            let mut k = 0;
+            while k < screens.len() {
+                let sc = &mut screens[k];
+                let over = sc.anim.is_some_and(|a| a.3.is_some_and(|t0| now.duration_since(t0).as_secs_f64() * 1000.0 >= a.1));
+                if over { sc.anim = None; if sc.leaving { let sc = screens.remove(k); say(&format!("gone {}", sc.id)); drop_screen(&c, sc); continue; } }
+                if sc.anim.is_none() && sc.ready && !sc.shown { sc.shown = true; say(&format!("shown {}", sc.id)); }
+                k += 1;
+            }
+            if screens.is_empty() { break 'run Ok(()); }
         }
+        // (woken again when the frame rate allows it, or a screen takes its picture)
+        if pending && !fresh { wait_ms = (gap_left.as_millis() as c_int).max(1); }
         if debug && stat_at.elapsed().as_secs() >= 1 { eprintln!("livewall: drawn {drawn} a second"); drawn = 0; stat_at = std::time::Instant::now(); }
     };
     (mpv.render_free)(rctx);
     (mpv.terminate_destroy)(h);
-    (wl.disconnect)(display);
+    (c.wl.disconnect)(display);
     result
 }

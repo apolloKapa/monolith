@@ -315,8 +315,25 @@ fn lighter(col: (u8, u8, u8), k: f32) -> (f32, f32, f32) {
 }
 
 struct LumenPx { i: u32, dist: f32, hour: u8, shape: f32, col: (f32, f32, f32) }
+/// one pixel of the lumen disc's edge, its hour lit `lit` (0 at rest), written whole when it shows
+#[inline]
+fn lumen_edge_px(data: &mut [u8], e: &LumenPx, base: f32, swell: f32, rim_w: f32, lit: f32) {
+    let r = base + swell * (0.28 + 0.72 * lit) * e.shape;
+    let fa = (r - e.dist + 0.5).clamp(0.0, 1.0);
+    let ra = (rim_w * 0.5 - (e.dist - r).abs() + 0.5).clamp(0.0, 1.0) * 0.12;
+    let oa = ra + fa * (1.0 - ra);
+    if oa <= 0.0 { return; }
+    let col = e.col;
+    let pre = (ra + col.0 * fa * (1.0 - ra), ra + col.1 * fa * (1.0 - ra), ra + col.2 * fa * (1.0 - ra));
+    let i = e.i as usize;
+    // (the buffer is B, G, R, A)
+    data[i] = (pre.2 * 255.0) as u8; data[i + 1] = (pre.1 * 255.0) as u8; data[i + 2] = (pre.0 * 255.0) as u8; data[i + 3] = (oa * 255.0) as u8;
+}
+
 /// (spans: each row's run of the inside, as (first byte, last byte), copied whole)
-struct LumenCache { key: String, inside: Vec<u8>, spans: Vec<(usize, usize)>, edge: Vec<LumenPx> }
+/// (inside: the disc with its edge at rest (no hand near any hour) already in; edge: its pixels by
+/// hour, `by_hour[h]` the range of hour h's, so only the hours a hand lights are worked out again)
+struct LumenCache { key: String, inside: Vec<u8>, spans: Vec<(usize, usize)>, edge: Vec<LumenPx>, by_hour: [(u32, u32); 12] }
 thread_local! { static LUMEN: std::cell::RefCell<Option<LumenCache>> = const { std::cell::RefCell::new(None) }; }
 
 /// the second hand's second, with its part gone: `ss` the clock's second (from time(), which can
@@ -392,6 +409,15 @@ pub fn lumen(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, n: &Now) {
                     }
                 }
             }
+            // (the edge at rest baked in: a frame then works out only the hours a hand is near)
+            edge.sort_by_key(|e| e.hour);
+            let mut by_hour = [(0u32, 0u32); 12];
+            for h in 0..12u8 {
+                let a = edge.partition_point(|e| e.hour < h) as u32;
+                let b = edge.partition_point(|e| e.hour <= h) as u32;
+                by_hour[h as usize] = (a, b);
+            }
+            for e in &edge { lumen_edge_px(&mut inside, e, base, swell, rim_w, 0.0); }
             // (each row's inside is one run from its first opaque pixel to its last: the disc)
             let row = (pw * 4) as usize;
             let spans = inside.chunks_exact(row).enumerate().filter_map(|(y, r)| {
@@ -399,7 +425,7 @@ pub fn lumen(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, n: &Now) {
                 let last = r.chunks_exact(4).rposition(|px| px[3] != 0)?;
                 Some((y * row + first * 4, y * row + last * 4 + 4))
             }).collect();
-            *cache = Some(LumenCache { key: key.clone(), inside, spans, edge });
+            *cache = Some(LumenCache { key: key.clone(), inside, spans, edge, by_hour });
         }
         let Some(c) = cache.as_ref() else { return };
         let data = pm.data_mut();
@@ -408,17 +434,13 @@ pub fn lumen(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, n: &Now) {
             // pixel it was most of a frame's time))
             for &(a, b) in &c.spans { data[a..b].copy_from_slice(&c.inside[a..b]); }
         }
-        for e in &c.edge {
-            let r = base + swell * (0.28 + 0.72 * lit[e.hour as usize]) * e.shape;
-            let fa = (r - e.dist + 0.5).clamp(0.0, 1.0);
-            let ra = (rim_w * 0.5 - (e.dist - r).abs() + 0.5).clamp(0.0, 1.0) * 0.12;
-            let oa = ra + fa * (1.0 - ra);
-            if oa <= 0.0 { continue; }
-            let col = e.col;
-            let pre = (ra + col.0 * fa * (1.0 - ra), ra + col.1 * fa * (1.0 - ra), ra + col.2 * fa * (1.0 - ra));
-            let i = e.i as usize;
-            // (the buffer is B, G, R, A)
-            data[i] = (pre.2 * 255.0) as u8; data[i + 1] = (pre.1 * 255.0) as u8; data[i + 2] = (pre.0 * 255.0) as u8; data[i + 3] = (oa * 255.0) as u8;
+        // (a hand's swell only grows the edge out from rest: every pixel it covers is worked out
+        // and written, and one it doesn't reach was clear at rest too)
+        if c.inside.len() == data.len() {
+            for (h, &(a, b)) in c.by_hour.iter().enumerate() {
+                if lit[h] <= 0.0 { continue; }
+                for e in &c.edge[a as usize..b as usize] { lumen_edge_px(data, e, base, swell, rim_w, lit[h]); }
+            }
         }
     });
     let hour_ink = rgb(p, "secondary", (255, 255, 255), 1.0);
@@ -1065,6 +1087,222 @@ fn lyric_pos(cur: usize) -> f32 {
     })
 }
 
+thread_local! {
+    /// the one-line lyrics (pop, slide, words): the song and line shown, when it came, and the
+    /// line before it on its way out
+    static POP: std::cell::RefCell<(String, Option<usize>, std::time::Instant, String)> = std::cell::RefCell::new((String::new(), None, std::time::Instant::now(), String::new()));
+}
+
+/// cubic out, and "back" out (past 1, then back: `over` how far) for 0..1
+fn out_cubic(k: f32) -> f32 { 1.0 - (1.0 - k.clamp(0.0, 1.0)).powi(3) }
+fn out_back(k: f32, over: f32) -> f32 { let t = k.clamp(0.0, 1.0) - 1.0; 1.0 + (over + 1.0) * t * t * t + over * t * t }
+fn in_cubic(k: f32) -> f32 { k.clamp(0.0, 1.0).powi(3) }
+
+/// Lyrics, one line at a time (the shell's LyricPop): the line being sung alone in the middle in
+/// the accent colour; when the next comes
+///   pop    it pops in with a little bounce, the last one floating up and away
+///   slide  it slides in from the side, the last one sliding off the other way
+///   words  its words rise in one by one as they're sung (the file's word times, else spread
+///          over the line's time), the last line floating up and away
+#[allow(clippy::too_many_arguments)]
+fn lyric_pop(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now, l: &crate::lyrics::Lyrics, cur: Option<usize>, mode: &str, align: &str) {
+    let k = (((w / s / 320.0) * (h / s / 100.0)).sqrt().max(0.3)).powf(0.38);
+    let size = (h / s * 0.3).min(17.0 * k).max(11.0);
+    let side = (w / s * 0.05).max(12.0);
+    let (lw, lh) = (w / s, h / s);
+    let ink = opt_col(p, n.o, "lyricsSungColor", p.colors.accent);
+    let anim = crate::draw::animations_on();
+    let ms = |v: f32| if anim { crate::draw::ms(v) } else { 0.0 };
+    let text_of = |i: Option<usize>| i.and_then(|i| l.lines.get(i)).map(|x| if x.1.is_empty() { "\u{266a}".to_string() } else { x.1.clone() }).unwrap_or_default();
+    // (the line changed: the old one leaves, the new comes)
+    let (since, leaving) = POP.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.0 != l.key || c.1 != cur {
+            let quiet = c.0 != l.key;
+            let old = if quiet { String::new() } else { text_of(c.1) };
+            *c = (l.key.clone(), cur, std::time::Instant::now(), old);
+        }
+        (c.2.elapsed().as_secs_f32(), c.3.clone())
+    });
+    let t = |d: f32| if d <= 0.0 { 1.0 } else { since / d };
+    let room = (lw - 2.0 * side) * s;
+    let px = size * s;
+    let row_h = size * 1.3 * s;
+    // a line's rows, its block's height
+    let rows_of = |p: &mut Painter, text: &str| wrap_words(p, text, px, room, 3);
+    // draw a block of rows at scale `sc`, moved (dx, dy), at `op`
+    let draw_block = |p: &mut Painter, pm: &mut PixmapMut, rows: &[String], sc: f32, dx: f32, dy: f32, op: f32| {
+        if op <= 0.003 { return; }
+        let bh = rows.len() as f32 * row_h * sc;
+        let mut y = (lh * s - bh) / 2.0 + dy;
+        let (a, _) = p.metrics(px * sc, 3);
+        for r in rows {
+            let tw = p.width_k(r, px * sc, 3);
+            let x = match align { "center" => (lw * s - tw) / 2.0, "right" => lw * s - side * s - tw, _ => side * s } + dx;
+            p.text_shadow(pm, r, x, y + (row_h * sc - (a - p.metrics(px * sc, 3).1)) / 2.0 + a, px * sc, alpha(ink, op), 3, 0.55 * op, 1.5 * s, 2.0 * s);
+            y += row_h * sc;
+        }
+    };
+    let mut moving = false;
+    // the last line, on its way out: up and away (pop, words) or off to the left (slide)
+    if !leaving.is_empty() {
+        let slide = mode == "slide";
+        let op = 1.0 - out_cubic(t(ms(if slide { 320.0 } else { 280.0 })));
+        if op > 0.003 {
+            moving = true;
+            let rows = rows_of(p, &leaving);
+            let sc = if slide { 1.0 } else { 1.0 + 0.05 * out_cubic(t(ms(320.0))) };
+            let dx = if slide { -size * 3.0 * s * in_cubic(t(ms(360.0))) } else { 0.0 };
+            let dy = if slide { 0.0 } else { -size * 0.9 * s * out_cubic(t(ms(340.0))) };
+            draw_block(p, pm, &rows, sc, dx, dy, op);
+        }
+    }
+    let text = text_of(cur);
+    if text.is_empty() { crate::faces::LYRIC_MOVING.store(moving, std::sync::atomic::Ordering::Relaxed); return; }
+    if mode == "typewriter" {
+        // (typed out: its letters in as the words are sung, over the line's own time, a caret after)
+        let at = n.media.pos as f32 - opt_num(n.o, "lyricsOffset", 0.0) as f32;
+        let words = cur.map(|i| crate::lyrics::words_of(l, i)).unwrap_or_default();
+        let start = words.first().map_or(0.0, |w| w.t);
+        let end = words.last().map_or(start, |w| w.t) + 0.35;
+        let total = text.chars().count();
+        let k = if anim { ((at - start) / (end - start).max(0.1)).clamp(0.0, 1.0) } else { 1.0 };
+        let shown = ((total as f32) * k).ceil() as usize;
+        if shown < total { moving = true; }
+        let rows = rows_of(p, &text);
+        let (a, d) = p.metrics(px, 3);
+        let top = (lh * s - rows.len() as f32 * row_h) / 2.0;
+        let mut left = shown;
+        for (r, row) in rows.iter().enumerate() {
+            let n_ch = row.chars().count();
+            let part: String = row.chars().take(left).collect();
+            let full_w = p.width_k(row, px, 3);
+            let x = match align { "center" => (lw * s - full_w) / 2.0, "right" => lw * s - side * s - full_w, _ => side * s };
+            let base = top + r as f32 * row_h + (row_h - (a - d)) / 2.0 + a;
+            p.text_shadow(pm, &part, x, base, px, ink, 3, 0.55, 1.5 * s, 2.0 * s);
+            let typing_here = left <= n_ch && shown < total;
+            if typing_here {
+                let cx = x + p.width_k(&part, px, 3) + 2.0 * s;
+                Painter::pill(pm, cx, base - a * 0.95, (2.0 * s).max(1.0), a * 1.15, s, opt_col(p, n.o, "lyricsColor", c(255, 255, 255, 255)));
+                break;
+            }
+            left = left.saturating_sub(n_ch + 1);
+        }
+    } else if mode != "words" {
+        // (pop and slide: all of it at once)
+        let op = out_cubic(t(ms(260.0)));
+        let sc = if mode == "pop" { 0.8 + 0.2 * out_back(t(ms(460.0)), 1.8) } else { 1.0 };
+        let dx = if mode == "slide" { size * 3.0 * s * (1.0 - out_cubic(t(ms(420.0)))) } else { 0.0 };
+        let dy = if mode == "pop" { size * 0.5 * s * (1.0 - out_cubic(t(ms(420.0)))) } else { 0.0 };
+        if since < ms(460.0) { moving = true; }
+        let rows = rows_of(p, &text);
+        draw_block(p, pm, &rows, sc, dx, dy, op);
+    } else if let Some(i) = cur {
+        // word by word: laid out as the line would be (wrapped, aligned), each rising in as it's sung
+        let at = n.media.pos as f32 - opt_num(n.o, "lyricsOffset", 0.0) as f32;
+        let words = crate::lyrics::words_of(l, i);
+        let space = p.width_k(" ", px, 3);
+        let mut rows: Vec<Vec<(usize, f32)>> = vec![Vec::new()];
+        let mut x = 0.0;
+        for (k, wd) in words.iter().enumerate() {
+            let ww = p.width_k(&wd.text, px, 3);
+            if x > 0.0 && x + ww > room { rows.push(Vec::new()); x = 0.0; }
+            rows.last_mut().unwrap().push((k, ww));
+            x += ww + if wd.space { space } else { 0.0 };
+        }
+        let (a, d) = p.metrics(px, 3);
+        let top = (lh * s - rows.len() as f32 * row_h) / 2.0;
+        for (r, row) in rows.iter().enumerate() {
+            let used: f32 = row.iter().enumerate().map(|(j, (k, ww))| ww + if j + 1 < row.len() && words[*k].space { space } else { 0.0 }).sum();
+            let mut x = match align { "center" => (lw * s - used) / 2.0, "right" => lw * s - side * s - used, _ => side * s };
+            let base = top + r as f32 * row_h + (row_h - (a - d)) / 2.0 + a;
+            for (k, ww) in row {
+                let wd = &words[*k];
+                // (how long since its moment: in over 240-380 ms)
+                let e = at - wd.t;
+                if e >= 0.0 {
+                    let tt = |dd: f32| if dd <= 0.0 { 1.0 } else { e / dd };
+                    let op = out_cubic(tt(ms(240.0)));
+                    let sc = 0.85 + 0.15 * out_back(tt(ms(380.0)), 1.70158);
+                    let dy = size * 0.55 * s * (1.0 - out_back(tt(ms(380.0)), 1.6));
+                    if e < ms(380.0) { moving = true; }
+                    // (scaled about the word's middle)
+                    let cx = x + ww / 2.0;
+                    let wpx = px * sc;
+                    let w2 = p.width_k(&wd.text, wpx, 3);
+                    p.text_shadow(pm, &wd.text, cx - w2 / 2.0, base + dy, wpx, alpha(ink, op), 3, 0.55 * op, 1.5 * s, 2.0 * s);
+                }
+                x += ww + if wd.space { space } else { 0.0 };
+            }
+        }
+    }
+    crate::faces::LYRIC_MOVING.store(moving, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Lyrics, karaoke: two lines, the one being sung and the next; the words light up in the accent
+/// as they're sung (the file's word times, else spread over the line). The lines take turns on
+/// top and bottom, as karaoke screens do, so the one being read never jumps
+#[allow(clippy::too_many_arguments)]
+pub fn lyric_karaoke(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now, l: &crate::lyrics::Lyrics, cur: Option<usize>, align: &str) {
+    let k = (((w / s / 320.0) * (h / s / 120.0)).sqrt().max(0.3)).powf(0.38);
+    let px = (h / s * 0.2).min(18.0 * k).max(11.0) * s;
+    let side = (w * 0.05).max(12.0 * s);
+    let room = w - 2.0 * side;
+    let at = n.media.pos as f32 - opt_num(n.o, "lyricsOffset", 0.0) as f32;
+    let accent = opt_col(p, n.o, "lyricsSungColor", p.colors.accent);
+    let white = opt_col(p, n.o, "lyricsColor", c(255, 255, 255, 255));
+    let anim = crate::draw::animations_on();
+    let fade = if anim { crate::draw::ms(180.0) } else { 0.0 };
+    let mut moving = false;
+    // (before the first line: the first one waits on top)
+    let i = cur.unwrap_or(0);
+    let started = cur.is_some();
+    let (top_i, bottom_i) = if i % 2 == 0 { (i, i + 1) } else { (i + 1, i) };
+    let row_h = px * 1.35;
+    let (a, d) = p.metrics(px, 3);
+    // each of the two: its words, laid out on as many rows as they take (two at most)
+    let block = |p: &mut Painter, idx: usize| -> Vec<Vec<(usize, f32, f32)>> {
+        let words = crate::lyrics::words_of(l, idx);
+        let space = p.width_k(" ", px, 3);
+        let mut rows: Vec<Vec<(usize, f32, f32)>> = vec![Vec::new()];
+        let mut x = 0.0;
+        for (k, wd) in words.iter().enumerate() {
+            let ww = p.width_k(&wd.text, px, 3);
+            if x > 0.0 && x + ww > room { rows.push(Vec::new()); x = 0.0; }
+            rows.last_mut().unwrap().push((k, x, ww));
+            x += ww + if wd.space { space } else { 0.0 };
+        }
+        rows
+    };
+    let blocks: Vec<(usize, Vec<Vec<(usize, f32, f32)>>)> = [top_i, bottom_i].into_iter().map(|idx| (idx, if idx < l.lines.len() { block(p, idx) } else { Vec::new() })).collect();
+    let total_rows: usize = blocks.iter().map(|b| b.1.len().max(1)).sum();
+    let gap = row_h * 0.35;
+    let mut y = (h - (total_rows as f32 * row_h + gap)) / 2.0;
+    for (idx, rows) in &blocks {
+        let words = if *idx < l.lines.len() { crate::lyrics::words_of(l, *idx) } else { Vec::new() };
+        let singing = started && *idx == i;
+        let sung_line = started && *idx < i;
+        for row in rows {
+            let used = row.last().map_or(0.0, |r| r.1 + r.2);
+            let x0 = match align { "center" => (w - used) / 2.0, "right" => w - side - used, _ => side };
+            let base = y + (row_h - (a - d)) / 2.0 + a;
+            for (k, x, _) in row {
+                let wd = &words[*k];
+                // (lit: sung already, fading to the accent over 180 ms as it comes)
+                let lit = if sung_line { 1.0 } else if singing { let e = at - wd.t; if e < 0.0 { 0.0 } else if fade <= 0.0 { 1.0 } else { (e / fade).min(1.0) } } else { 0.0 };
+                if lit > 0.0 && lit < 1.0 { moving = true; }
+                let base_col = if singing || !started { white } else { alpha(white, 0.55) };
+                let col = mix_col(base_col, accent, lit);
+                p.text_shadow(pm, &wd.text, x0 + x, base, px, col, 3, 0.55, 1.5 * s, 2.0 * s);
+            }
+            y += row_h;
+        }
+        if rows.is_empty() { y += row_h; }
+        y += gap;
+    }
+    crate::faces::LYRIC_MOVING.store(moving, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn lyric_lines(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now, ly: Option<(&crate::lyrics::Lyrics, Option<usize>)>, align: &str, lines: usize) -> Buttons {
     let mut out = Vec::new();
     // (nothing playing: nothing, as the shell does)
@@ -1075,8 +1313,19 @@ pub fn lyric_lines(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, 
     let (lw, lh) = (w / s, h / s);
     let accent = p.colors.accent;
     let sub = rgb(p, "on_surface_variant", (160, 160, 160), 1.0);
-    let white = c(255, 255, 255, 255);
+    // (the lines' colour, and the one being sung: white and the accent unless picked)
+    let white = opt_col(p, n.o, "lyricsColor", c(255, 255, 255, 255));
+    let sung = opt_col(p, n.o, "lyricsSungColor", accent);
     let have = ly.is_some_and(|(l, _)| !l.lines.is_empty());
+    // ("Say when there are no lyrics" off: nothing then)
+    if !have && !opt_on(n.o, "showNoLyrics", true) { return out; }
+    // (How lines come in: one line at a time, popping, sliding or word by word)
+    let style = opt_str(n.o, "lyricsStyle", "scroll");
+    if have && matches!(style, "pop" | "slide" | "words" | "typewriter") {
+        let (l, cur) = ly.unwrap();
+        lyric_pop(p, pm, w, h, s, n, l, cur, style, align);
+        return out;
+    }
     if !have {
         let loading = ly.is_none_or(|(l, _)| l.state == crate::lyrics::State::Loading);
         let t = if loading { "Looking for lyrics…" } else { "No lyrics for this song" };
@@ -1144,14 +1393,14 @@ pub fn lyric_lines(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, 
                 let g = icon("music_note").to_string();
                 let gw = p.width_k(&g, px * s, 6) / s;
                 let x = match align { "center" => (lw - gw) / 2.0, "right" => lw - side - gw, _ => side };
-                p.text_k(pm, &g, x * s, (ry + row_h * sc / 2.0) * s, px * s, alpha(mix_col(white, accent, on_k), op), 6);
+                p.text_k(pm, &g, x * s, (ry + row_h * sc / 2.0) * s, px * s, alpha(mix_col(white, sung, on_k), op), 6);
                 ry += row_h * sc;
                 continue;
             }
             let tw = p.width_k(line, px * s, 3) / s;
             let x = match align { "center" => (lw - tw) / 2.0, "right" => lw - side - tw, _ => side };
             let (a, _) = p.metrics(px * s, 3);
-            let col = alpha(mix_col(white, accent, on_k), op);
+            let col = alpha(mix_col(white, sung, on_k), op);
             p.text_shadow(pm, line, x * s, ry * s + a, px * s, col, 3, 0.55 * op, 1.5 * s, 2.0 * s);
             ry += row_h * sc;
         }
@@ -1237,6 +1486,24 @@ mod bench {
         // (the minute's turn)
         assert!((super::sweep_sec(59, 0, 0.003) - 60.003).abs() < 1e-3);
         assert!((super::sweep_sec(10, 30, 0.5) - 10.0).abs() < 1e-3);
+    }
+    /// how long a lumen frame takes (cargo test --release lumen_timing -- --ignored --nocapture)
+    #[test]
+    #[ignore]
+    fn lumen_timing() {
+        let mut p = crate::draw::Painter::new();
+        let media = crate::widgets::Media::default();
+        let now = super::Now { hms: (10, 9, 30), user: "u", notes: 0, media: &media, art: None, hover: None, avatar: None, volume: 0.5, levels: &[], hold: None, o: super::no_opts(), frost: false, sys: Default::default(), weather: None, feed: &[], editing: false, fp: Default::default() };
+        let mut px = tiny_skia::Pixmap::new(512, 512).unwrap();
+        super::SWEEP.store(true, std::sync::atomic::Ordering::Relaxed);
+        for round in 0..2 {
+            let t = std::time::Instant::now();
+            for _ in 0..300 { px.fill(tiny_skia::Color::TRANSPARENT); let mut pm = px.as_mut(); super::lumen(&mut p, &mut pm, 512.0, 512.0, &now); }
+            eprintln!("round {round}: lumen 512: {:.3} ms a frame", t.elapsed().as_secs_f64() * 1000.0 / 300.0);
+        }
+        let t = std::time::Instant::now();
+        for _ in 0..300 { px.fill(tiny_skia::Color::TRANSPARENT); }
+        eprintln!("clear alone: {:.3} ms", t.elapsed().as_secs_f64() * 1000.0 / 300.0);
     }
     #[test]
     fn record_frame() {

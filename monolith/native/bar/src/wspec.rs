@@ -20,14 +20,16 @@ pub static KINDS: &[Kind] = &[
         fa("digital", "Digital", (1.2, 5.0)), fa("minimal", "Minimal", (1.2, 5.0)), fs("analog", "Analog", (1.0, 1.0), (220, 220)),
         fs("material", "Material", (0.7, 1.3), (230, 230)), fs("materialAnalog", "Material analog", (1.0, 1.0), (230, 230)),
         fs("lumen", "Lumen", (1.0, 1.0), (240, 240)), fs("lockscreen", "Lock screen", (0.6, 4.0), (520, 260)),
-        fs("stretched", "Stretched", (0.3, 2.5), (300, 280)), fs("stacked", "Stacked", (0.5, 1.2), (180, 260)), fs("dot", "Dot", (1.0, 2.6), (320, 180)), fs("cyber", "Cyberpunk", (1.4, 4.0), (440, 190))] },
+        fs("stretched", "Stretched", (0.3, 2.5), (300, 280)), fs("stacked", "Stacked", (0.5, 1.2), (180, 260)), fs("dot", "Dot", (1.0, 2.6), (320, 180)), fs("cyber", "Cyberpunk", (1.4, 4.0), (440, 190)),
+        fs("words", "Word clock", (0.9, 1.4), (300, 280)), fs("flip", "Flip", (1.6, 4.0), (420, 180)), fs("orbit", "Orbit", (1.0, 1.0), (240, 240)),
+        fs("binary", "Binary", (1.0, 3.0), (300, 170)), fs("day", "Day", (2.2, 6.0), (440, 140))] },
     Kind { id: "date", name: "Date", icon: "today", size: (300, 100), lim: [100.0, 40.0, 900.0, 400.0], aspect: (1.0, 6.0), faces: &[
         f("full", "Full"), f("compact", "Compact"), fs("dot", "Dot", (1.2, 3.5), (320, 140)), fs("cyber", "Cyberpunk", (1.6, 4.0), (380, 150))] },
     Kind { id: "weather", name: "Weather", icon: "partly_cloudy_day", size: (250, 120), lim: [90.0, 70.0, 800.0, 500.0], aspect: (0.8, 4.0), faces: &[
         fa("compact", "Compact", (0.8, 3.5)), fs("full", "Full", (1.6, 3.5), (400, 170)), fs("round", "Round", (1.0, 1.0), (200, 200)), fs("dot", "Dot", (0.9, 2.2), (260, 170)), fs("cyber", "Cyberpunk", (1.2, 3.0), (320, 190))] },
     Kind { id: "media", name: "Music", icon: "music_note", size: (360, 130), lim: [120.0, 60.0, 1200.0, 700.0], aspect: (0.8, 6.0), faces: &[
-        fs("full", "Full", (2.4, 4.4), (400, 140)), fs("round", "Round", (0.8, 1.25), (300, 300)), fs("lyrics", "Lyrics", (0.8, 4.0), (460, 240)),
-        fs("simpleLyrics", "Simple lyrics", (1.0, 8.0), (600, 130)), fs("cover", "Cover", (0.8, 1.25), (220, 220)), fs("controls", "Controls", (1.6, 8.0), (420, 110)),
+        fs("full", "Full", (0.75, 4.4), (400, 140)), fs("round", "Round", (0.8, 1.25), (300, 300)), fs("lyrics", "Lyrics", (0.8, 4.0), (460, 240)),
+        fs("simpleLyrics", "Simple lyrics", (1.0, 8.0), (600, 130)), fs("karaoke", "Karaoke", (1.4, 8.0), (620, 160)), fs("cover", "Cover", (0.8, 1.25), (220, 220)), fs("controls", "Controls", (1.6, 8.0), (420, 110)),
         fs("card", "Player card", (2.0, 4.0), (380, 160)), fs("dot", "Dot", (1.8, 3.6), (400, 150)), fs("cyber", "Cyberpunk", (1.4, 3.4), (400, 200))] },
     Kind { id: "visualizer", name: "Visualiser", icon: "graphic_eq", size: (900, 180), lim: [160.0, 40.0, 3840.0, 600.0], aspect: (1.0, 20.0), faces: &[
         f("bars", "Bars"), f("continuous", "Continuous"), f("cyber", "Cyberpunk")] },
@@ -92,10 +94,11 @@ fn look(t: &str, id: &str) -> Option<[f32; 6]> {
     Some(match (t, id) {
         ("clock", "digital") => [120., 60., 1400., 700., 1.2, 5.], ("clock", "minimal") => [80., 40., 1200., 600., 1.2, 5.],
         ("clock", "analog" | "materialAnalog" | "lumen") => [100., 100., 800., 800., 1., 1.], ("clock", "material") => [100., 100., 900., 900., 0.7, 1.3],
-        ("clock", "lockscreen") => [160., 80., 1600., 800., 0.8, 2.8], ("clock", "stretched") => [100., 120., 900., 1200., 0.3, 2.5],
+        ("clock", "lockscreen") => [160., 80., 1600., 800., 0.8, 2.8], ("clock", "words") => [150., 140., 1000., 1000., 0.9, 1.4], ("clock", "flip") => [180., 70., 1600., 600., 1.6, 4.],
+        ("clock", "orbit") => [110., 110., 900., 900., 1., 1.], ("clock", "binary") => [120., 70., 1200., 700., 1., 3.], ("clock", "day") => [220., 70., 1600., 500., 2.2, 6.], ("clock", "stretched") => [100., 120., 900., 1200., 0.3, 2.5],
         ("weather", "compact") => [90., 90., 600., 600., 0.7, 2.2], ("weather", "full") => [340., 160., 820., 500., 1.5, 2.2], ("weather", "round") => [90., 90., 600., 600., 1., 1.],
-        ("media", "full") => [150., 64., 800., 300., 2.4, 4.4], ("media", "round") => [150., 150., 1000., 1000., 1., 1.],
-        ("media", "lyrics") => [180., 60., 1200., 600., 1.2, 5.], ("media", "controls") => [200., 70., 1400., 260., 1.6, 8.], ("media", "simpleLyrics") => [180., 60., 2400., 1200., 0.5, 8.],
+        ("media", "full") => [150., 64., 800., 800., 0.75, 4.4], ("media", "round") => [150., 150., 1000., 1000., 1., 1.],
+        ("media", "lyrics") => [180., 60., 1200., 600., 1.2, 5.], ("media", "controls") => [200., 70., 1400., 260., 1.6, 8.], ("media", "simpleLyrics") => [180., 60., 2400., 1200., 0.5, 8.], ("media", "karaoke") => [220., 80., 2400., 900., 1.4, 8.],
         ("visualizer", "bars" | "continuous") => [50., 50., 3840., 1200., 0.1, 80.],
         ("cpu" | "ram" | "temp" | "disk", "default") => [100., 70., 600., 400., 0.6, 3.],
         ("cpu" | "ram" | "temp" | "disk" | "battery", "circle") => [90., 90., 600., 600., 0.5, 2.],
@@ -201,7 +204,7 @@ pub const COLOURS: &[(&str, &str)] = &[("", "Theme"), ("text", "Text"), ("accent
 pub fn carded(t: &str, id: &str) -> bool {
     matches!((t, id), ("battery", "default") | ("media", "full" | "lyrics" | "controls" | "card") | ("notes", "default") | ("github", "default")
         | ("weather", "compact" | "full" | "round") | ("notifications", "list") | ("cpu" | "ram" | "temp" | "disk", "default")
-        | ("calendar", "month") | ("usage", "rings" | "bars") | ("clock", "analog") | ("user", "default") | ("wellbeing", "card" | "week" | "apps"))
+        | ("calendar", "month") | ("usage", "rings" | "bars") | ("clock", "analog" | "words" | "orbit" | "binary" | "day") | ("user", "default") | ("wellbeing", "card" | "week" | "apps"))
 }
 fn background() -> Vec<Opt> {
     vec![dd("background", "Background", "blur", &[("blur", "Blur"), ("normal", "Opacity"), ("clear", "Clear")]),
@@ -231,18 +234,21 @@ pub fn options_for(t: &str, face: &str, opts: &Value) -> Vec<Opt> {
     }
     if t == "clock" || (t == "media" && id == "controls") { v.extend([col("mainColor", "Main colour"), col("accentColor", "Accent colour")]); }
     if matches!(t, "cpu" | "ram" | "temp" | "disk" | "battery") && id == "circle" { v.extend([tg("sineWave", "Wavy ring", true), sl("lineThickness", "Line thickness", 8.0, 3.0, 16.0, 1.0)]); }
-    if t == "media" && id == "simpleLyrics" { v.push(ch("lyricsStyle", "How lines come in", "scroll", &[("scroll", "Scroll"), ("pop", "Pop"), ("slide", "Slide"), ("words", "Word by word")])); }
-    if t == "media" && (id == "lyrics" || id == "simpleLyrics") {
-        v.extend([sl("lyricsLines", "Lines before and after", if id == "lyrics" { 2.0 } else { 1.0 }, 0.0, 4.0, 1.0),
-            ch("lyricsAlignment", "Alignment", "left", &[("left", "Left"), ("center", "Centre"), ("right", "Right")]),
+    if t == "media" && id == "simpleLyrics" { v.push(ch("lyricsStyle", "How lines come in", "scroll", &[("scroll", "Scroll"), ("pop", "Pop"), ("slide", "Slide"), ("words", "Word by word"), ("typewriter", "Typed")])); }
+    if t == "media" && matches!(id, "lyrics" | "simpleLyrics" | "karaoke") {
+        if id != "karaoke" { v.push(sl("lyricsLines", "Lines before and after", if id == "lyrics" { 2.0 } else { 1.0 }, 0.0, 4.0, 1.0)); }
+        v.extend([ch("lyricsAlignment", "Alignment", if id == "karaoke" { "center" } else { "left" }, &[("left", "Left"), ("center", "Centre"), ("right", "Right")]),
             tg("showNoLyrics", "Say when there are no lyrics", true),
+            col("lyricsColor", "Lyrics colour"), col("lyricsSungColor", "Colour of the line being sung"),
             sl("lyricsOffset", "Timing: later (+) or earlier (−), seconds", 0.0, -3.0, 3.0, 0.1)]);
     }
     if t == "media" && id == "full" { v.extend([tg("showBars", "Visualiser behind it", true), tg("continuous", "Smooth visualiser", false)]); }
     if t == "clock" && matches!(id, "analog" | "materialAnalog" | "lumen") { v.push(tg("showSeconds", "Seconds hand", true)); }
+    if t == "clock" && matches!(id, "orbit" | "binary") { v.push(tg("showSeconds", "Seconds", true)); }
+    if t == "clock" && id == "binary" { v.push(tg("showDigits", "The digits under it", true)); }
     if t == "clock" && matches!(id, "digital" | "minimal" | "lockscreen" | "stacked" | "material" | "lumen" | "cyber") { v.push(o("font", "Font", Ctl::Font)); }
     // (12-hour for every clock with digits; the Dot and Cyberpunk ones have their own above/below)
-    if t == "clock" && matches!(id, "digital" | "minimal" | "lockscreen" | "stacked" | "material" | "stretched") { v.push(tg("hour12", "12-hour", false)); }
+    if t == "clock" && matches!(id, "digital" | "minimal" | "lockscreen" | "stacked" | "material" | "stretched" | "flip" | "orbit" | "binary" | "day") { v.push(tg("hour12", "12-hour", false)); }
     // (the stretched clock: how thick its lines are)
     if t == "clock" && id == "stretched" { v.push(sl("penWidth", "Line thickness", 24.0, 8.0, 40.0, 1.0)); }
     if t == "clock" && matches!(id, "digital" | "minimal" | "lockscreen" | "stacked" | "material" | "cyber" | "stretched") {

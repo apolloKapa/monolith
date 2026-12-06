@@ -26,6 +26,7 @@ mod widedit;
 mod locking;
 mod power;
 mod wcyber;
+mod wclocks;
 mod wdot;
 mod wfaces;
 mod widpaint;
@@ -1384,6 +1385,8 @@ struct App {
     media_said: f64,
     media_own: bool,
     lyric_line: Option<usize>,
+    /// each lyrics widget's line and words in, as drawn last (lyric_ticks)
+    lyric_ticks_seen: Vec<(Option<usize>, usize)>,
     notelist: Option<NoteListWin>,
     /// stay awake (no idle lock, screens off or sleep), game mode (what it changed, to put back)
     awake: bool,
@@ -1604,6 +1607,8 @@ fn main() {
     let (thumb_tx, thumb_rx) = channel::channel::<wallpick::ThumbResult>();
     let (media_tx, media_rx) = channel::channel::<widgets::Media>();
     let (lyrics_tx, lyrics_rx) = channel::channel::<lyrics::Lyrics>();
+    // (another font for letters the shell's hasn't, read on a thread: draw::find_spares)
+    let (spare_tx, spare_rx) = channel::channel::<(Vec<(char, Option<String>)>, Vec<(String, fontdue::Font)>)>();
     let (levels_tx, levels_rx) = channel::channel::<Vec<f32>>();
     let (sound_tx, sound_rx) = channel::channel::<sound::Data>();
     let (polkit_tx, polkit_rx) = channel::channel::<polkit::Ev>();
@@ -1818,6 +1823,7 @@ fn main() {
         media_said: 0.0,
         media_own: false,
         lyric_line: None,
+        lyric_ticks_seen: Vec::new(),
         notelist: None,
         awake: false,
         game: None,
@@ -1923,7 +1929,7 @@ fn main() {
             }
             // (a new song, and a lyrics widget showing: its lyrics looked for)
             let key = format!("{}\u{1}{}", m.artist, m.title);
-            let wants = app.widgets.iter().any(|w| w.spec.kind == "media" && ["lyrics", "simpleLyrics"].contains(&w.spec.face.as_str()));
+            let wants = app.widgets.iter().any(|w| w.spec.kind == "media" && ["lyrics", "simpleLyrics", "karaoke"].contains(&w.spec.face.as_str()));
             if wants && key != app.lyrics.key {
                 app.lyrics = lyrics::Lyrics { key: key.clone(), state: if m.title.is_empty() { lyrics::State::None } else { lyrics::State::Loading }, ..Default::default() };
                 if !m.title.is_empty() { let (mm, tx) = (m.clone(), app.lyrics_tx.clone()); std::thread::spawn(move || { let _ = tx.send(lyrics::fetch(&mm)); }); }
@@ -1961,8 +1967,25 @@ fn main() {
         }
     }).expect("levels source");
     // a song's lyrics found (or not)
+    ev.handle().insert_source(spare_rx, |e, _, app: &mut App| {
+        if let channel::Event::Msg((found, fonts)) = e {
+            app.painter.spares_found(found, fonts);
+            // (drawn again with those letters: the widgets (lyrics, the song's name), the bar's
+            // song and window titles, the picker's names)
+            for w in &mut app.widgets { w.drawn.clear(); }
+            app.draw_widgets();
+            app.refresh();
+            if app.picker.is_some() { app.draw_picker(); }
+        }
+    }).expect("spare fonts source");
     ev.handle().insert_source(lyrics_rx, |e, _, app: &mut App| {
-        if let channel::Event::Msg(l) = e { if l.key == app.lyrics.key { app.lyrics = l; app.draw_widgets(); } }
+        if let channel::Event::Msg(l) = e { if l.key == app.lyrics.key {
+            // (the fonts for all its words asked for now, on their thread: a line in another
+            // script has them by the time it comes)
+            let all: String = l.lines.iter().map(|x| x.1.as_str()).chain(std::iter::once(l.plain.as_str())).collect();
+            app.painter.want_for(&all);
+            app.lyrics = l; app.draw_widgets();
+        } }
     }).expect("lyrics source");
     // a wallpaper's thumbnail made
     ev.handle().insert_source(thumb_rx, |e, _, app: &mut App| {
@@ -2348,9 +2371,13 @@ fn main() {
         // (a power button's "Hold…" gone again)
         if app.hub.as_ref().is_some_and(|h| h.hint.is_some_and(|(_, t)| t.elapsed() > Duration::from_millis(1600))) { app.draw_hub(); }
         // (the next lyric line: drawn on time, not at the next second)
+        // (the next lyric line, or word: drawn on time; the timer set for just then, not a
+        // quarter of a second's look, which had lines up to 250 ms late)
         let line = app.lyric_now();
-        if line != app.lyric_line { app.lyric_line = line; app.draw_widgets(); }
-        TimeoutAction::ToDuration(Duration::from_millis(250))
+        let (ticks, next) = app.lyric_ticks();
+        if line != app.lyric_line || ticks != app.lyric_ticks_seen { app.lyric_line = line; app.lyric_ticks_seen = ticks; app.draw_widgets(); }
+        let wait = next.map_or(250, |d| ((d * 1000.0).ceil() as u64 + 2).clamp(4, 250));
+        TimeoutAction::ToDuration(Duration::from_millis(wait))
     }).expect("expiry timer");
 
     app.fx_colors();
@@ -2436,6 +2463,12 @@ fn main() {
     app.sail_start();
     loop {
         ev.dispatch(None, &mut app).expect("dispatch");
+        // (letters the shell's font hasn't, wanted in this round's drawing: their fonts found and
+        // read on a thread, the drawing goes on without them meanwhile)
+        if let Some((chars, own)) = app.painter.spare_wants() {
+            let tx = spare_tx.clone();
+            std::thread::spawn(move || { let _ = tx.send(draw::find_spares(&chars, &own)); });
+        }
         // (the sound's bars, with the newest levels: once a round, after the screen's messages)
         if app.levels_due { app.draw_levels(); }
         // (a menu's key came with another menu open: the new one is made now, the journey starts)
@@ -9182,6 +9215,27 @@ impl App {
         }
     }
 
+    /// where the song is now, seconds (the position read last, moved on while playing)
+    fn song_now(&self) -> f64 { self.media.pos + if self.media.playing { self.media_at.elapsed().as_secs_f64() } else { 0.0 } }
+
+    /// each lyrics widget's line and how many of its words are in (word by word), with its own
+    /// Timing; and when the next of those comes, seconds from now
+    fn lyric_ticks(&self) -> (Vec<(Option<usize>, usize)>, Option<f64>) {
+        let pos = self.song_now();
+        let mut out = Vec::new();
+        let mut next: Option<f64> = None;
+        for w in &self.widgets {
+            if w.spec.kind != "media" || !matches!(w.spec.face.as_str(), "lyrics" | "simpleLyrics" | "karaoke") { continue; }
+            let off = faces::opt_num(&w.spec.opts, "lyricsOffset", 0.0);
+            let at = pos - off;
+            let words = w.spec.face == "karaoke" || (w.spec.face == "simpleLyrics" && matches!(w.spec.opts["lyricsStyle"].as_str(), Some("words" | "typewriter")));
+            let line = lyrics::index_at(&self.lyrics.lines, at);
+            out.push((line, if words { line.map_or(0, |i| lyrics::words_due(&self.lyrics, i, at)) } else { 0 }));
+            if self.media.playing { if let Some(t) = lyrics::next_after(&self.lyrics, line, at, words) { let d = t - at; next = Some(next.map_or(d, |n: f64| n.min(d))); } }
+        }
+        (out, next)
+    }
+
     /// the lyric line playing now (the position read last, moved on while playing)
     fn lyric_now(&self) -> Option<usize> {
         if self.lyrics.lines.is_empty() { return None; }
@@ -9298,7 +9352,7 @@ impl App {
         // (timed under its kind's own name: which widget costs what, read from a profile)
         let _prof = prof::Span::new(match self.widgets.get(i).map(|w| (w.spec.kind.as_str(), w.spec.face.as_str())) {
             Some(("clock", "lumen")) => "widget_lumen", Some(("clock", _)) => "widget_clock",
-            Some(("media", "round")) => "widget_record", Some(("media", "lyrics" | "simpleLyrics")) => "widget_lyrics", Some(("media", "cover")) => "widget_cover", Some(("media", _)) => "widget_media",
+            Some(("media", "round")) => "widget_record", Some(("media", "lyrics" | "simpleLyrics" | "karaoke")) => "widget_lyrics", Some(("media", "cover")) => "widget_cover", Some(("media", _)) => "widget_media",
             Some(("visualizer", _)) => "widget_visualizer", _ => "draw_widget" });
         let sail_w = { let j = i.min(6) as f32; self.sail_k(0.25 + j * 0.07, 0.7 + j * 0.05) };
         // (the record: drawn every frame while it turns or its bars move)
@@ -9306,16 +9360,25 @@ impl App {
         // hand swept 60 times a second where nobody could see it)
         // (the media controls: the played part of their line is a wave that runs while it plays,
         // and the knob and the times go on between playerctl's answers, 2 s apart)
-        let controls = self.widgets.get(i).is_some_and(|w| w.spec.kind == "media" && !matches!(w.spec.face.as_str(), "round" | "lyrics" | "simpleLyrics" | "cover" | "dot" | "cyber"));
+        let controls = self.widgets.get(i).is_some_and(|w| w.spec.kind == "media" && !matches!(w.spec.face.as_str(), "round" | "lyrics" | "simpleLyrics" | "karaoke" | "cover" | "dot" | "cyber"));
         let covered = (controls || self.widgets.get(i).is_some_and(|w| (w.spec.kind == "media" && w.spec.face == "round") || (w.spec.kind == "clock" && w.spec.face == "lumen"))) && self.widget_covered(i);
         let waves = controls && !covered && self.media.playing && !self.media.title.is_empty() && draw::animations_on();
         let live = !covered && self.widgets.get(i).is_some_and(|w| w.spec.kind == "media" && w.spec.face == "round") && self.advance_levels();
         // (the lumen clock: its second hand sweeps, so it's drawn every frame too, 60 a second at most)
         let sweeps = !covered && self.widgets.get(i).is_some_and(|w| w.spec.kind == "clock" && w.spec.face == "lumen");
         let live = live || sweeps || waves;
+        let flip = !covered && self.widgets.get(i).is_some_and(|w| w.spec.kind == "clock" && w.spec.face == "flip");
         faces::SWEEP.store(sweeps, std::sync::atomic::Ordering::Relaxed);
         let date = stats::date();
-        let line = self.lyric_now();
+        // (a lyrics widget's line by its own Timing, and how many words are in: word by word)
+        let (line, words_in) = match self.widgets.get(i) {
+            Some(w) if w.spec.kind == "media" && matches!(w.spec.face.as_str(), "lyrics" | "simpleLyrics" | "karaoke") => {
+                let at = self.song_now() - faces::opt_num(&w.spec.opts, "lyricsOffset", 0.0);
+                let l = lyrics::index_at(&self.lyrics.lines, at);
+                (l, if w.spec.face == "karaoke" || matches!(w.spec.opts["lyricsStyle"].as_str(), Some("words" | "typewriter")) { l.map_or(0, |k| lyrics::words_due(&self.lyrics, k, at)) } else { 0 })
+            }
+            _ => (self.lyric_now(), 0),
+        };
         let _glass = match self.widgets.get(i) { Some(w) => self.glass_for(&w.output, self.glass_at.get(&w.layer.wl_surface().id()).copied(), w.spec.w as f32), None => finish::GlassCtx };
         let Some(w) = self.widgets.get_mut(i) else { return };
         if !w.configured { return; }
@@ -9346,7 +9409,7 @@ impl App {
         // (what it shows: nothing new, no drawing)
         let (hms, _, _) = stats::clock_parts();
         let key = match (w.spec.kind.as_str(), w.spec.face.as_str()) {
-            ("media", "lyrics" | "simpleLyrics") => format!("{}|{:?}|{:?}|{:?}|{}", self.media.title, self.lyrics.state, line, w.hover, self.lyrics.lines.len()),
+            ("media", "lyrics" | "simpleLyrics" | "karaoke") => format!("{}|{:?}|{:?}|{:?}|{}|{words_in}|{:?}", self.media.title, self.lyrics.state, line, w.hover, self.lyrics.lines.len(), w.spec.opts),
             ("media", "round") => format!("{:?}|{:?}|{:?}|{:.2}", self.media.title, self.levels, self.media_art.is_some(), self.spin),
             ("visualizer", _) => format!("{:?}", self.levels),
             ("media", "cover") => format!("{:?}|{:?}|{:?}", self.media.title, self.media.artist, self.media_art.as_ref().map(|a| &a.0)),
@@ -9367,8 +9430,8 @@ impl App {
         };
         let key = format!("{key}|{}|{sail_w:.3}", self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default());
         // (the lyrics scrolling to the next line: drawn every frame until they're there)
-        let lyrics = w.spec.kind == "media" && matches!(w.spec.face.as_str(), "lyrics" | "simpleLyrics");
-        let scrolling = lyrics && faces::LYRIC_MOVING.load(std::sync::atomic::Ordering::Relaxed);
+        let lyrics = w.spec.kind == "media" && matches!(w.spec.face.as_str(), "lyrics" | "simpleLyrics" | "karaoke");
+        let scrolling = (lyrics && faces::LYRIC_MOVING.load(std::sync::atomic::Ordering::Relaxed)) || (flip && wclocks::MOVING.load(std::sync::atomic::Ordering::Relaxed));
         let key = format!("{key}|{}|{}|{:?}|{}", finish::glass_stamp(), settings::get("widgets.shadow"), shadow::look_in(&self.painter.colors), draw::see_through());
         if key == w.drawn && !scrolling { return; }
         let sc = w.scale;
@@ -9386,7 +9449,7 @@ impl App {
         let media = if let Some(at) = held {
             media_now = widgets::Media { pos: at, ..self.media.clone() };
             &media_now
-        } else if controls && self.media.playing {
+        } else if (controls || lyrics) && self.media.playing {
             let at = self.media.pos + self.media_at.elapsed().as_secs_f64();
             media_now = widgets::Media { pos: if self.media.len > 0.0 { at.min(self.media.len) } else { at }, ..self.media.clone() };
             &media_now
@@ -9411,6 +9474,8 @@ impl App {
         // (Smooth sailing: each widget rises in a little after the one before)
         if sail_w < 1.0 { slide_rows(canvas, pw as usize, ph as usize, ((1.0 - sail_w) * 24.0 * sc as f32).round() as usize, true, sail_w); }
         let live = live || (lyrics && faces::LYRIC_MOVING.load(std::sync::atomic::Ordering::Relaxed));
+        // (a flip clock turning a card: known once it's drawn)
+        let live = live || (flip && wclocks::MOVING.load(std::sync::atomic::Ordering::Relaxed));
         let s = w.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, pw, ph);

@@ -1036,7 +1036,7 @@ pub fn visualizer(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n
 
 /// the player as a card: the cover, the song, the line to seek on and the three keys (MusicFull)
 pub fn music_full(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) -> crate::faces::Buttons {
-    use crate::faces::{NEXT, PLAY, PREV, SEEK};
+    use crate::faces::{NEXT, PLAY, PREV};
     let mut out = Vec::new();
     let base = crate::draw::theme_corner(80.0, 14.0);
     plate(p, pm, 0.0, 0.0, w, h, s, n, base);
@@ -1059,6 +1059,9 @@ pub fn music_full(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n
             cava_bars(pm, 0.0, h - bh, w, bh, if m.playing { n.levels } else { &[] }, false, &v, 0.2, Some(&mask));
         }
     }
+    // (square-ish or tall: stacked, the cover on top, the words, the bar and the keys under it,
+    // all centred)
+    if w / h < 1.6 { return music_full_tall(p, pm, w, h, s, n, out); }
     let (ix, iy, iw, ih) = (pad, pad, w - 2.0 * pad, h - 2.0 * pad);
     let mut x = ix;
     if room_cover {
@@ -1084,9 +1087,75 @@ pub fn music_full(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n
         y += al;
     }
     let keys_top = iy + ih - key;
-    if room_time && has {
+    if room_time && has { seek_row(p, pm, n, x, cw, (y + keys_top) / 2.0, spx, gap, s, &mut out); }
+    let ksp = (gap / 2.0).max(2.0 * s);
+    for (i, (glyph, id)) in [("skip_previous", PREV), (if has && m.playing { "pause" } else { "play_arrow" }, PLAY), ("skip_next", NEXT)].into_iter().enumerate() {
+        let kx = x + i as f32 * (key + ksp);
+        let hov = n.hover == Some(id);
+        Painter::pill(pm, kx, keys_top, key, key, rnd((key / 5.0).max(4.0 * s)), if hov { rgb(p, "surface_container_high", (40, 40, 40), 1.0) } else { p.colors.soft });
+        icon(p, pm, glyph, kx + key / 2.0, keys_top + key / 2.0, (key / 2.0).max(12.0 * s), if id == PLAY { if hov { accent } else { text } } else if hov { text } else { subc }, true);
+        out.push((kx / s, keys_top / s, key / s, key / s, id));
+    }
+    out
+}
+
+/// Music → Full when it's square or taller: the cover, the title and artist, the song's place and
+/// the keys, one under the other
+fn music_full_tall(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now, mut out: crate::faces::Buttons) -> crate::faces::Buttons {
+    use crate::faces::{NEXT, PLAY, PREV};
+    let m = n.media;
+    let has = !m.title.is_empty();
+    let (text, subc, accent) = (p.colors.text, sub(p), p.colors.accent);
+    let d = w.min(h * 1.2);
+    let band = |part: f32, lo: f32, hi: f32| (d * part).clamp(lo * s, hi * s);
+    let (pad, gap, key, tpx, spx) = (band(0.07, 8.0, 26.0), band(0.04, 4.0, 16.0), band(0.15, 20.0, 60.0), band(0.075, 11.0, 28.0), band(0.052, 9.0, 18.0));
+    let (ix, iw) = (pad, w - 2.0 * pad);
+    let (tl, al) = (lh(p, tpx, 3), lh(p, spx, 0));
+    let time_h = (spx * 1.8).max(18.0 * s);
+    // (from the bottom up: the keys, the bar, the artist, the title; the cover in what's left)
+    let keys_top = h - pad - key;
+    let time_mid = keys_top - gap - time_h / 2.0;
+    let artist_mid = time_mid - time_h / 2.0 - gap * 0.5 - al / 2.0;
+    let title_mid = artist_mid - al / 2.0 - (gap / 5.0).max(s) - tl / 2.0;
+    let text_top = title_mid - tl / 2.0;
+    let room = text_top - gap - pad;
+    if room >= 40.0 * s {
+        let c = room.min(iw);
+        let (cx, cy) = ((w - c) / 2.0, pad);
+        let r = crate::draw::theme_corner(c / s, 10.0) * s;
+        match n.art.filter(|_| has) {
+            Some(a) => cover(pm, a, cx, cy, c, c, r, 1.0),
+            None => { crate::draw::exact(|| Painter::pill(pm, cx, cy, c, c, r, p.colors.soft)); icon(p, pm, "music_note", cx + c / 2.0, cy + c / 2.0, c * 0.38, subc, false); }
+        }
+    }
+    let centred = |p: &mut Painter, pm: &mut PixmapMut, t: &str, mid: f32, px: f32, k: u8, col: Color| {
+        let t = elide(p, t, px, k, iw);
+        let tw = p.width_k(&t, px, k);
+        p.text_k(pm, &t, (w - tw) / 2.0, mid, px, col, k);
+    };
+    centred(p, pm, if has { &m.title } else { "Nothing playing" }, title_mid, tpx, 3, text);
+    if has { centred(p, pm, if m.artist.is_empty() { "Unknown artist" } else { &m.artist }, artist_mid, spx, 0, subc); }
+    if has { seek_row(p, pm, n, ix, iw, time_mid, spx, gap, s, &mut out); }
+    let ksp = (gap * 1.5).max(6.0 * s);
+    let kx0 = (w - (3.0 * key + 2.0 * ksp)) / 2.0;
+    for (i, (glyph, id)) in [("skip_previous", PREV), (if has && m.playing { "pause" } else { "play_arrow" }, PLAY), ("skip_next", NEXT)].into_iter().enumerate() {
+        let kx = kx0 + i as f32 * (key + ksp);
+        let hov = n.hover == Some(id);
+        Painter::pill(pm, kx, keys_top, key, key, rnd((key / 5.0).max(4.0 * s)), if hov { rgb(p, "surface_container_high", (40, 40, 40), 1.0) } else { p.colors.soft });
+        icon(p, pm, glyph, kx + key / 2.0, keys_top + key / 2.0, (key / 2.0).max(12.0 * s), if id == PLAY { if hov { accent } else { text } } else if hov { text } else { subc }, true);
+        out.push((kx / s, keys_top / s, key / s, key / s, id));
+    }
+    out
+}
+
+/// the song's place: its time, the bar (a wave while it plays) and its length, across `cw` from
+/// `x` around `mid` (pressed or dragged: SEEK)
+#[allow(clippy::too_many_arguments)]
+fn seek_row(p: &mut Painter, pm: &mut PixmapMut, n: &Now, x: f32, cw: f32, mid: f32, spx: f32, gap: f32, s: f32, out: &mut crate::faces::Buttons) {
+    use crate::faces::SEEK;
+    let m = n.media;
+    let (subc, accent) = (sub(p), p.colors.accent);
         let px = (spx * 0.85).max(7.0 * s);
-        let mid = (y + keys_top) / 2.0;
         let (t1, t2) = (stamp2(m.pos), if m.len > 0.0 { stamp2(m.len) } else { "--:--".into() });
         let sp = (gap * 0.4).max(4.0 * s);
         let (w1, w2) = (p.width_k(&t1, px, 3), p.width_k(&t2, px, 3));
@@ -1123,16 +1192,6 @@ pub fn music_full(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n
         Painter::pill(pm, at - hw / 2.0, mid - hh / 2.0, hw, hh, hw / 2.0, accent);
         if m.len > 0.0 { out.push((sx0 / s, (mid - sh / 2.0) / s - 4.0, sw / s, sh / s + 8.0, SEEK)); }
     }
-    let ksp = (gap / 2.0).max(2.0 * s);
-    for (i, (glyph, id)) in [("skip_previous", PREV), (if has && m.playing { "pause" } else { "play_arrow" }, PLAY), ("skip_next", NEXT)].into_iter().enumerate() {
-        let kx = x + i as f32 * (key + ksp);
-        let hov = n.hover == Some(id);
-        Painter::pill(pm, kx, keys_top, key, key, rnd((key / 5.0).max(4.0 * s)), if hov { rgb(p, "surface_container_high", (40, 40, 40), 1.0) } else { alpha(p.colors.soft, 0.85) });
-        icon(p, pm, glyph, kx + key / 2.0, keys_top + key / 2.0, (key / 2.0).max(12.0 * s), if id == PLAY { if hov { accent } else { text } } else if hov { text } else { subc }, true);
-        out.push((kx / s, keys_top / s, key / s, key / s, id));
-    }
-    out
-}
 
 /// the song's cover as the whole widget, its name over the bottom; a press plays or pauses (MusicCover)
 pub fn music_cover(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) -> crate::faces::Buttons {
@@ -1172,13 +1231,24 @@ pub fn music_lyrics(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32,
     plate(p, pm, 0.0, 0.0, w, h, s, n, base);
     let r = (crate::faces::plate_r(n.o, base, w / s, h / s) * s).min(w / 2.0).min(h / 2.0);
     if let Some(a) = n.art.filter(|_| !n.media.title.is_empty()) {
-        // (blurred: the cover drawn tiny, then stretched over the card)
-        if let Some(mut tiny) = Pixmap::new(12, 12) {
+        // (blurred: the cover drawn tiny, then stretched over the card; made once per cover and
+        // size, not each frame the lyrics glide)
+        thread_local! { static BACK: std::cell::RefCell<Option<((usize, u32, u32, u32, u32, u32), Pixmap)>> = const { std::cell::RefCell::new(None) }; }
+        let key = (a.data().as_ptr() as usize, a.width(), a.height(), pm.width(), pm.height(), (r * 4.0) as u32);
+        let kept = BACK.with(|b| b.borrow().as_ref().filter(|b| b.0 == key).map(|b| b.1.clone()));
+        let back = kept.or_else(|| {
+            let mut tiny = Pixmap::new(12, 12)?;
             let k = 12.0 / a.width().min(a.height()) as f32;
             tiny.draw_pixmap(0, 0, a.as_ref(), &PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, Transform::from_scale(k, k), None);
-            if let Some(mid) = crate::wall::render_pixmap(&tiny, 48, 48) { cover(pm, &mid, 0.0, 0.0, w, h, r, 0.6); }
-        }
-        Painter::pill(pm, 0.0, 0.0, w, h, r, c(0, 0, 0, 102));
+            let mid = crate::wall::render_pixmap(&tiny, 48, 48)?;
+            let mut out = Pixmap::new(pm.width(), pm.height())?;
+            let mut om = out.as_mut();
+            cover(&mut om, &mid, 0.0, 0.0, w, h, r, 0.6);
+            Painter::pill(&mut om, 0.0, 0.0, w, h, r, c(0, 0, 0, 102));
+            BACK.with(|b| *b.borrow_mut() = Some((key, out.clone())));
+            Some(out)
+        });
+        if let Some(b) = back { pm.draw_pixmap(0, 0, b.as_ref(), &PixmapPaint::default(), Transform::identity(), None); }
     }
     crate::faces::lyric_lines(p, pm, w, h, s, n, ly, opt_str(n.o, "lyricsAlignment", "left"), opt_num(n.o, "lyricsLines", 2.0) as usize)
 }

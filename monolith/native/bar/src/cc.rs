@@ -1232,7 +1232,17 @@ fn calendar(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, v: &
     let (cx, mut cy) = (x0 + 20.0, top + 20.0);
     p.text_k(pm, DAYS[wday], cx * s, (cy + 8.5) * s, 13.0 * s, sub, 0);
     cy += 17.0 + 2.0;
-    p.text_k(pm, &format!("{:02}:{:02}", hms.0, hms.1), (cx - 2.0) * s, (cy + 42.0) * s, 64.0 * s, text, 0);
+    // (12-hour when the bar's clock is: "8:33" with a small PM after it)
+    let h12 = crate::settings::current()["bar"]["clock"]["hour12"].as_bool().unwrap_or(false);
+    if h12 {
+        let t = format!("{}:{:02}", if hms.0 % 12 == 0 { 12 } else { hms.0 % 12 }, hms.1);
+        p.text_k(pm, &t, (cx - 2.0) * s, (cy + 42.0) * s, 64.0 * s, text, 0);
+        let tw = p.width_k(&t, 64.0 * s, 0) / s;
+        // (sitting low, on the line of the big digits)
+        p.text_k(pm, if hms.0 < 12 { "AM" } else { "PM" }, (cx - 2.0 + tw + 8.0) * s, (cy + 58.0) * s, 20.0 * s, sub, 0);
+    } else {
+        p.text_k(pm, &format!("{:02}:{:02}", hms.0, hms.1), (cx - 2.0) * s, (cy + 42.0) * s, 64.0 * s, text, 0);
+    }
     cy += 84.0 + 2.0;
     p.text_k(pm, &format!("{} {} {}", today.2, MONTHS[today.1 as usize], today.0), cx * s, (cy + 10.5) * s, 16.0 * s, text, 0);
     let leap = (today.0 % 4 == 0 && today.0 % 100 != 0) || today.0 % 400 == 0;

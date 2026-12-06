@@ -44,6 +44,11 @@ pub struct Painter {
     spare: HashMap<char, Option<String>>,
     /// those fonts while text is being written (let go with the others)
     spare_fonts: HashMap<String, Font>,
+    /// characters whose other font is being found and read on a thread of its own (a big one, a
+    /// whole Chinese or Japanese font, took half a second on the drawing thread: everything froze,
+    /// the lyrics most): they're left out until it's there, then drawn
+    spare_want: Vec<char>,
+    spare_asked: std::collections::HashSet<char>,
     /// where each text weight's file is (medium, heaviest, semi-bold): a font let go is read again
     src: [Option<String>; 3],
     /// each font's ascent and descent per px of size, kept while the font itself is let go
@@ -122,6 +127,24 @@ fn weight_cut(file: &str, weight: &str) -> Option<String> {
     let ext = p.extension()?.to_str()?;
     let cut = p.with_file_name(format!("{stem}-{name}.{ext}")).to_str()?.to_string();
     (std::path::Path::new(&cut).is_file() && writes(&cut)).then_some(cut)
+}
+
+/// a character from another font: there, on its way (being read on a thread), or none has it
+enum Spare { Got((Metrics, Vec<u8>)), Wait, None }
+
+/// for each character, the font fontconfig has for it (not one of `own`), and each of those fonts
+/// read: run on a thread of its own (a whole CJK font takes half a second to read)
+pub fn find_spares(chars: &[char], own: &[String]) -> (Vec<(char, Option<String>)>, Vec<(String, Font)>) {
+    let mut found = Vec::new();
+    let mut fonts: Vec<(String, Font)> = Vec::new();
+    for &ch in chars {
+        let file = font_file(&format!(":charset={:x}:weight=medium", ch as u32)).filter(|f| !own.contains(f));
+        if let Some(f) = &file {
+            if !fonts.iter().any(|x| &x.0 == f) { if let Some(font) = load(f) { fonts.push((f.clone(), font)); } }
+        }
+        found.push((ch, file));
+    }
+    (found, fonts)
 }
 
 /// the file of a font family (fontconfig's pick)
@@ -280,7 +303,7 @@ impl Painter {
             semi: None,
             glyphs: HashMap::new(),
             custom: Vec::new(),
-            missing: Default::default(), spare: Default::default(), spare_fonts: Default::default(),
+            missing: Default::default(), spare: Default::default(), spare_fonts: Default::default(), spare_want: Vec::new(), spare_asked: Default::default(),
             src,
             lines: HashMap::new(),
             font_used: std::time::Instant::now(),
@@ -472,7 +495,14 @@ impl Painter {
             // (a character the text font hasn't: from the font fontconfig has for it)
             if matches!(k, 0 | 3 | 5) && spare_worth(ch) {
                 let lacks = match k { 3 => self.bold.as_ref().or(self.font.as_ref()), 5 => self.semi.as_ref().or(self.font.as_ref()), _ => self.font.as_ref() }.is_some_and(|f| f.lookup_glyph_index(ch) == 0);
-                if lacks { if let Some(g) = self.spare_glyph(ch, px, k) { self.glyphs.insert(key, g); return self.glyphs.get(&key); } }
+                if lacks {
+                    match self.spare_glyph(ch, px) {
+                        Spare::Got(g) => { self.glyphs.insert(key, g); return self.glyphs.get(&key); }
+                        // (its font on its way: nothing yet, nothing kept)
+                        Spare::Wait => return None,
+                        Spare::None => {}
+                    }
+                }
             }
             let f = match k { 0 => self.font.as_ref()?, 1 => self.icons.as_ref()?, 3 => self.bold.as_ref().or(self.font.as_ref())?, 4 => self.nerd.as_ref()?.as_ref()?, 5 => self.semi.as_ref().or(self.font.as_ref())?, 6 => self.filled.as_ref()?.as_ref()?, _ => self.emoji.as_ref()? };
             if k > 0 && k != 3 && k != 5 && f.lookup_glyph_index(ch) == 0 { self.missing.insert((ch, k)); return None; }
@@ -483,23 +513,43 @@ impl Painter {
 
     /// `ch` from another font, when the text font hasn't it: Qt did this for the shell, so an arrow
     /// in a font without arrows (Google Sans Flex) or a song's title in another script was written
-    fn spare_glyph(&mut self, ch: char, px: f32, k: u8) -> Option<(Metrics, Vec<u8>)> {
-        if !self.spare.contains_key(&ch) {
-            let weight = match k { 3 => "black", 5 => "demibold", _ => "medium" };
-            let own: Vec<&String> = self.src.iter().flatten().collect();
-            let file = font_file(&format!(":charset={:x}:weight={weight}", ch as u32)).filter(|f| !own.contains(&f));
-            self.spare.insert(ch, file);
+    fn spare_glyph(&mut self, ch: char, px: f32) -> Spare {
+        // (not known yet, or its font not read (or let go since): asked of the thread)
+        let ready = match self.spare.get(&ch) { None => false, Some(None) => return Spare::None, Some(Some(f)) => self.spare_fonts.contains_key(f) };
+        if !ready {
+            if self.spare_asked.insert(ch) { self.spare_want.push(ch); }
+            return Spare::Wait;
         }
-        let file = self.spare.get(&ch)?.clone()?;
-        if !self.spare_fonts.contains_key(&file) {
-            let Some(f) = load(&file) else { self.spare.insert(ch, None); return None };
-            self.spare_fonts.insert(file.clone(), f);
-        }
-        let f = self.spare_fonts.get(&file)?;
+        let Some(Some(file)) = self.spare.get(&ch).cloned() else { return Spare::None };
+        let Some(f) = self.spare_fonts.get(&file) else { return Spare::Wait };
         let g = if f.lookup_glyph_index(ch) != 0 { Some(f.rasterize(ch, px)) } else { None }.filter(|(m, b)| m.width > 0 && b.iter().any(|v| *v > 0));
         // (a font that has it only as a picture, or not after all: not asked again)
-        if g.is_none() { self.spare.insert(ch, None); }
-        g
+        match g { Some(g) => Spare::Got(g), None => { self.spare.insert(ch, None); Spare::None } }
+    }
+
+    /// the characters to find another font for, and the shell's own files (not those): for
+    /// `find_spares` on a thread; None when there are none
+    pub fn spare_wants(&mut self) -> Option<(Vec<char>, Vec<String>)> {
+        if self.spare_want.is_empty() { return None; }
+        Some((std::mem::take(&mut self.spare_want), self.src.iter().flatten().cloned().collect()))
+    }
+
+    /// a character's font is still being read: what's drawn now lacks it (not to be kept)
+    pub fn waiting(&self) -> bool { !self.spare_asked.is_empty() }
+    /// `t` has a character whose font is still being read
+    pub fn waits_for(&self, t: &str) -> bool { !self.spare_asked.is_empty() && t.chars().any(|c| self.spare_asked.contains(&c)) }
+    /// the fonts for `t`'s characters asked for now, before it's shown (a song's lyrics as they come)
+    pub fn want_for(&mut self, t: &str) { for k in [3u8, 0] { let _ = self.width_k(t, 16.0, k); } }
+
+    /// what `find_spares` found: each character's font file (or none) and the fonts read
+    pub fn spares_found(&mut self, found: Vec<(char, Option<String>)>, fonts: Vec<(String, Font)>) {
+        for (f, font) in fonts { self.spare_fonts.entry(f).or_insert(font); }
+        for (ch, f) in found {
+            self.spare_asked.remove(&ch);
+            // (its file couldn't be read: none)
+            let f = f.filter(|f| self.spare_fonts.contains_key(f));
+            self.spare.insert(ch, f);
+        }
     }
 
     pub fn width(&mut self, s: &str, px: f32) -> f32 {
