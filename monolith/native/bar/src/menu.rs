@@ -86,6 +86,8 @@ pub const A_NEW: i32 = 30;
 pub const A_PIN: i32 = 31;
 pub const A_UNPIN: i32 = 32;
 pub const A_CLOSE: i32 = 33;
+/// the app's programs ended outright (endtask.rs)
+pub const A_END: i32 = 34;
 pub const A_ACT: i32 = 300;
 
 /// the desktop's icons (Desktop mode): an icon's menu, and what the desktop's own menu gains
@@ -104,7 +106,7 @@ pub const I_KEEP: i32 = 49;
 fn row_icon(id: i32) -> &'static str {
     match id { 1 => "wallpaper", 3 => "widgets", 10 => "desktop_windows", 6 => "palette", 7 => "settings", W_MOVE => "open_with", W_ADD => "add", W_REMOVE => "delete",
         I_OPEN => "open_in_new", I_FOLDER => "folder_open", I_RENAME => "edit", I_COPY => "content_copy", I_TRASH | I_EMPTY | I_EMPTY_YES => "delete", I_NEW_FOLDER => "folder", I_SORT => "apps", I_KEEP => "close",
-        A_NEW => "open_in_new", A_PIN => "keep", A_UNPIN => "keep_off", A_CLOSE => "close", k if (A_ACT..A_ACT + 16).contains(&k) => "bolt", _ => "chevron_right" }
+        A_NEW => "open_in_new", A_PIN => "keep", A_UNPIN => "keep_off", A_CLOSE => "close", A_END => "dangerous", k if (A_ACT..A_ACT + 16).contains(&k) => "bolt", _ => "chevron_right" }
 }
 /// a row's height: the widget's name stands taller, a small heading lower, the look's box with room under it
 fn row_h(e: &Entry) -> f32 {
@@ -193,7 +195,7 @@ pub fn paint_desk(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, pr
             y += rh;
             continue;
         }
-        let danger = e.id == W_REMOVE || e.id == A_CLOSE;
+        let danger = e.id == W_REMOVE || e.id == A_CLOSE || e.id == A_END;
         let red = p.colors.m("error", (255, 110, 110), 1.0);
         if hov { Painter::pill(&mut pm, 6.0 * s, y * s, wf - 12.0 * s, rh * s, 11.0 * s, if danger { tint(red, 0.16) } else { p.colors.softer }); }
         crate::cc::glyph(p, &mut pm, row_icon(e.id), 26.0, y + rh / 2.0, 19.0, if danger { red } else if hov { accent } else { dim }, s);

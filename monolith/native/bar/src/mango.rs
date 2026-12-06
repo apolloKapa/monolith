@@ -179,6 +179,12 @@ pub fn focused_pid() -> Option<u64> { ask_json("get focusing-client")?["pid"].as
 /// whether the focused window is fullscreen
 pub fn fullscreen_now() -> bool { ask_json("get focusing-client").is_some_and(|c| c["is_fullscreen"].as_bool() == Some(true)) }
 
+/// the processes of these windows (End task)
+pub fn window_pids(ids: &[u64]) -> Vec<i32> {
+    ask_json("get all-clients").and_then(|v| v["clients"].as_array().cloned()).unwrap_or_default().iter()
+        .filter(|c| c["id"].as_u64().is_some_and(|i| ids.contains(&i))).filter_map(|c| c["pid"].as_i64().map(|p| p as i32)).collect()
+}
+
 /// the windows as (id, app id, title, focused): the launcher's list of them
 pub fn windows() -> Vec<(u64, String, String, bool)> {
     ask_json("get all-clients").and_then(|v| v["clients"].as_array().cloned()).unwrap_or_default().iter().map(|c| (

@@ -94,13 +94,28 @@ pub fn words_of(l: &Lyrics, i: usize) -> Vec<Word> {
         }
         if !cur.is_empty() { out.push(Word { t: 0.0, text: cur, space: true }); }
     }
-    let weight = |t: &str| t.chars().map(|c| if cjk(c) { 2.5 } else if c.is_whitespace() { 0.0 } else { 1.0 }).sum::<f32>().max(1.0);
     let total: f32 = out.iter().map(|w| weight(&w.text)).sum::<f32>().max(1.0);
+    // (over as long as this singer takes for that many letters (the song's own pace), never past
+    // the next line. A fixed 75 ms a letter ran ahead of anyone singing slower: a slow line's
+    // words were all in with half of it still to sing)
     let end = l.lines.get(i + 1).map_or(at + 4.0, |n| n.0);
-    let span = ((end - at).max(0.3) * 0.9).min(total * 0.075).max(0.3);
+    let span = ((end - at).max(0.3) * 0.92).min(total * pace(l) * 1.1).max(0.3);
     let mut before = 0.0;
     for w in &mut out { w.t = at + span * before / total; before += weight(&w.text); }
     out
+}
+
+/// how long a letter's worth takes (letters 1, Chinese and Japanese characters 2.5)
+fn weight(t: &str) -> f32 { t.chars().map(|c| if cjk(c) { 2.5 } else if c.is_whitespace() { 0.0 } else { 1.0 }).sum::<f32>().max(1.0) }
+
+/// how long this song's singer takes for a letter, seconds: from the lines sung one straight after
+/// another (a line's time to the next is then about as long as singing it; one before a pause or
+/// a solo is far longer, so the quicker third of them is taken). 75 ms with too few lines to tell
+pub fn pace(l: &Lyrics) -> f32 {
+    let mut r: Vec<f32> = l.lines.windows(2).filter(|w| !w[0].1.trim().is_empty()).map(|w| (w[1].0 - w[0].0) / weight(&w[0].1)).filter(|r| r.is_finite() && *r > 0.0).collect();
+    if r.len() < 4 { return 0.075; }
+    r.sort_by(|a, b| a.total_cmp(b));
+    r[r.len() / 3].clamp(0.045, 0.3)
 }
 
 /// how many of line `i`'s words have been sung by `pos` (seconds)
@@ -179,6 +194,27 @@ pub fn pick(m: &crate::widgets::Media) -> bool {
 #[cfg(test)]
 mod word_tests {
     use super::*;
+    fn song(lines: &[(f32, &str)]) -> Lyrics { Lyrics { lines: lines.iter().map(|(t, x)| (*t, x.to_string())).collect(), ..Default::default() } }
+
+    #[test]
+    fn slow_singer_words_keep_pace() {
+        // (30-letter lines 4 s apart: the last word comes near the end of the line, not halfway)
+        let l = song(&[(10.0, "slowly the evening comes to me"), (14.0, "under a sky made of old songs"), (18.0, "nothing to say and all to hold"),
+            (22.0, "every word sung like a promise"), (26.0, "and the night keeps all of it"), (30.0, "end")]);
+        let w = words_of(&l, 1);
+        let last = w.last().unwrap().t;
+        assert!(last > 14.0 + 2.8 && last < 18.0, "last word at {last}");
+        assert_eq!(words_due(&l, 1, 15.0), 3, "{w:?}");
+    }
+
+    #[test]
+    fn line_before_a_solo_is_sung_at_the_songs_pace() {
+        // (the same singer, then 20 s of guitar: the words don't crawl across the solo)
+        let l = song(&[(10.0, "slowly the evening comes to me"), (14.0, "under a sky made of old songs"), (18.0, "nothing to say and all to hold"),
+            (22.0, "every word sung like a promise"), (26.0, "and the night keeps all of it"), (46.0, "end")]);
+        let last = words_of(&l, 4).last().unwrap().t;
+        assert!(last > 26.0 + 2.5 && last < 26.0 + 4.5, "last word at {last}");
+    }
     #[test]
     fn enhanced_lrc_words() {
         let (lines, words) = parse_full("[00:10.00]<00:10.00>Hello <00:10.50>big <00:11.20>world\n[00:12.00]plain line");

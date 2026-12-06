@@ -40,11 +40,13 @@ pub fn drawn(kind: &str, face: &str) -> bool {
     matches!((kind, face), ("clock", "stretched" | "lumen" | "words" | "flip" | "orbit" | "binary" | "day" | "digital" | "minimal" | "stacked" | "lockscreen" | "analog" | "material" | "materialAnalog")
         | ("date", "full" | "compact") | ("greeting", "text") | ("user", "default") | ("media", "round" | "controls" | "simpleLyrics" | "lyrics" | "karaoke")
         | ("media", "full" | "cover" | "card") | ("visualizer", "bars" | "continuous") | ("wellbeing", "card" | "ring" | "week" | "apps") | ("github", "default") | ("usage", "rings" | "bars") | ("weather", "full" | "compact" | "round")
+        | ("apps", "grid" | "staggered" | "honeycomb" | "circle" | "diamond" | "pyramid" | "wave" | "zigzag")
         | ("cpu" | "ram" | "temp" | "disk", "default" | "circle") | ("battery", "default" | "circle" | "cell" | "tall" | "minimal")
         | ("calendar", "month") | ("notes", "default") | ("text", "default") | ("image", "rounded" | "rect" | "round") | ("notifications", "list"))
 }
 /// a kind the lock screen can show: every one (they're only looked at there: nothing on them is pressed)
-pub fn on_lock(_kind: &str) -> bool { true }
+/// (the Apps widget starts apps: not on the lock screen)
+pub fn on_lock(kind: &str) -> bool { kind != "apps" }
 /// a kind the desktop shows
 pub fn on_desktop(kind: &str) -> bool { kind != "fingerprint" }
 
@@ -274,9 +276,19 @@ fn paint_face(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: 
             }
         }
         ("github", _) => crate::github::paint(p, &mut pm, wf, hf, s, &now),
+        ("apps", f) => return crate::wapps::paint(p, &mut pm, wf, hf, s, &now, f),
         _ => {}
     }
     Vec::new()
+}
+
+/// an app's icon `px` across (an icon theme's name or a path), from the widgets' cache
+pub fn app_icon(name: &str, px: u32) -> Option<Pixmap> {
+    ICONS.with(|ic| {
+        let mut ic = ic.borrow_mut();
+        if ic.is_none() { *ic = Some(crate::icons::Icons::new("#ffffff")); }
+        ic.as_mut()?.get(name, px).cloned()
+    })
 }
 
 thread_local! {
@@ -404,7 +416,7 @@ pub fn radius(spec: &Spec) -> i32 {
         ("cpu" | "ram" | "temp" | "disk", _) => crate::draw::theme_corner(80.0, if small { 10.0 } else { 12.0 }),
         ("battery", _) => crate::draw::theme_corner(80.0, 12.0),
         ("weather", "compact") => crate::draw::theme_corner(80.0, 14.0),
-        ("usage" | "calendar" | "notes", _) | ("wellbeing", "week" | "apps") | ("media", "lyrics" | "card") => crate::draw::theme_corner(80.0, 16.0),
+        ("usage" | "calendar" | "notes" | "apps", _) | ("wellbeing", "week" | "apps") | ("media", "lyrics" | "card") => crate::draw::theme_corner(80.0, 16.0),
         ("media", "full") => crate::draw::theme_corner(80.0, 14.0),
         ("notifications", _) => crate::draw::theme_corner(54.0, 8.0),
         _ => crate::draw::themed(26.0) };

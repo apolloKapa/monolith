@@ -377,6 +377,8 @@ fn opt_height(e: &mut Edit, o: &Opt, v: &Value, cw: f32) -> f32 {
         Ctl::Header => 26.0,
         Ctl::Dropdown(..) | Ctl::Font | Ctl::Choice(..) | Ctl::Text(_) => 20.0 + 34.0,
         Ctl::Slider { .. } => 20.0 + 30.0,
+        // (a row each, then the box to add one)
+        Ctl::Apps => 20.0 + v.as_array().map_or(0, |l| l.len()) as f32 * 32.0 + 34.0,
         Ctl::Colour => 20.0 + 30.0 + 6.0 + 30.0,
         Ctl::File => {
             let n = e.recent_list().len();
@@ -532,6 +534,31 @@ fn opt_row(ui: &mut Ui, e: &mut Edit, k: usize, o: &Opt, v: &Value, x: f32, y: f
             let (active, text) = match &typing { Some((FieldKind::Path, b)) => (true, b.clone()), _ => (false, String::new()) };
             ui.field(x, yy, cw, 34.0, &text, "…or type a path, then Enter", active);
             zones.push(Zone { r: [x, yy, cw, 34.0], turn: None, hit: Hit::Field(k) });
+        }
+        Ctl::Apps => {
+            let list: Vec<crate::wapps::App> = crate::wapps::chosen(&serde_json::json!({ "apps": v.clone() }));
+            let mut yy = y;
+            for (j, a) in list.iter().enumerate() {
+                ui.rect(x, yy, cw, 28.0, 9.0, c.high);
+                // (its own icon, as the widget shows it)
+                let ip = (18.0 * ui.s).round() as u32;
+                if let Some(pic) = crate::widgets::app_icon(&a.icon, ip) {
+                    let (dx, dy) = (((x + 6.0 - ui.ox) * ui.s).round() as i32, ((yy + 5.0 - ui.oy) * ui.s).round() as i32);
+                    crate::draw::blit_over(&mut ui.pm, &pic, dx, dy, None);
+                } else { ui.icon("apps", x + 15.0, yy + 14.0, 15.0, c.sub, false); }
+                let nm = ui.fit(&a.name, 12.0, 0, cw - 32.0 - 60.0);
+                ui.text(&nm, x + 32.0, yy + 14.0, 12.0, c.text, 0);
+                for (bx, ic, hit) in [(x + cw - 56.0, "arrow_upward", Hit::AppUp(k, j)), (x + cw - 28.0, "close", Hit::AppDel(k, j))] {
+                    if ic == "arrow_upward" && j == 0 { continue; }
+                    let hk = ui.hov(hit, hov == Some(hit));
+                    ui.rect(bx, yy + 2.0, 24.0, 24.0, 12.0, lerp(c.high, c.control, hk));
+                    ui.icon(ic, bx + 12.0, yy + 14.0, 14.0, c.text, false);
+                    zones.push(Zone { r: [bx, yy + 2.0, 24.0, 24.0], turn: None, hit });
+                }
+                yy += 32.0;
+            }
+            let open = matches!(&e.drop, Some(d) if d.what == DropWhat::Opt(k));
+            ui.drop_field(zones, x, yy, cw, 34.0, 9.0, if list.is_empty() { "Add an app (type to find one)" } else { "Add another app" }, open, hov == Some(Hit::Drop(k)), Hit::Drop(k));
         }
         Ctl::Toggle(_) | Ctl::Header => {}
     }
@@ -1069,7 +1096,7 @@ fn lay(out: &mut [u8], w: i32, row0: i32, clip: [i32; 4], src: &Pixmap, x0: f32,
 fn part_of(h: &Hit) -> Option<Part> {
     Some(match h {
         Hit::Bar | Hit::Look(_) | Hit::Picture(_) | Hit::Turn(_) | Hit::Tune | Hit::Remove(_) => Part::Bar,
-        Hit::Panel | Hit::Toggle(_) | Hit::Slide(_) | Hit::Less(_) | Hit::More(_) | Hit::Drop(_) | Hit::Choice(..) | Hit::Colour(..) | Hit::Field(_) | Hit::FileChoose(_) | Hit::FileClear(_) | Hit::Recent(..) => Part::Opts,
+        Hit::Panel | Hit::Toggle(_) | Hit::Slide(_) | Hit::Less(_) | Hit::More(_) | Hit::Drop(_) | Hit::Choice(..) | Hit::Colour(..) | Hit::Field(_) | Hit::FileChoose(_) | Hit::FileClear(_) | Hit::Recent(..) | Hit::AppUp(..) | Hit::AppDel(..) => Part::Opts,
         Hit::DropItem(_) | Hit::DropList => Part::List,
         Hit::Tool | Hit::Mode(_) | Hit::Screen | Hit::Add | Hit::Presets | Hit::Grid | Hit::GridSize | Hit::Distances | Hit::Reset | Hit::Done => Part::Tool,
         Hit::Strip | Hit::Cat(_) | Hit::Card(_) => Part::Add,

@@ -7,14 +7,16 @@ use std::process::{Child, Command, Stdio};
 
 use calloop::channel::Sender;
 
-pub struct Cava { child: Child }
+/// cava running, and the settings it was started with (changed: started again with the new ones)
+pub struct Cava { child: Child, pub conf: String }
 
 impl Drop for Cava {
     fn drop(&mut self) { let _ = self.child.kill(); let _ = self.child.wait(); }
 }
 
-fn config() -> String {
-    let v: serde_json::Value = (*crate::settings::current()).clone();
+/// cava's config as the settings say now
+pub fn config() -> String {
+    let v = crate::settings::current();
     let c = &v["cava"];
     let n = |k: &str, d: f64, lo: f64, hi: f64| c[k].as_f64().unwrap_or(d).clamp(lo, hi);
     let b = |k: &str, d: bool| if c[k].as_bool().unwrap_or(d) { 1 } else { 0 };
@@ -35,7 +37,8 @@ fn config() -> String {
 pub fn start(tx: Sender<Vec<f32>>) -> Option<Cava> {
     // (in a folder only you can write to: a fixed name in a shared /tmp could be someone's link)
     let conf = crate::secure::runtime_dir().join("monolith-native-cava.conf");
-    if !crate::secure::write_private(&conf, config().as_bytes()) { return None; }
+    let text = config();
+    if !crate::secure::write_private(&conf, text.as_bytes()) { return None; }
     let conf = conf.to_string_lossy().to_string();
     let mut child = Command::new("cava").args(["-p", &conf]).stdout(Stdio::piped()).stderr(Stdio::null()).stdin(Stdio::null()).spawn().ok()?;
     let out = child.stdout.take()?;
@@ -47,7 +50,7 @@ pub fn start(tx: Sender<Vec<f32>>) -> Option<Cava> {
             if tx.send(v).is_err() { return; }
         }
     });
-    Some(Cava { child })
+    Some(Cava { child, conf: text })
 }
 
 /// `count` levels resampled from cava's (none, or all quiet: zeros)

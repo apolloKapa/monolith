@@ -56,6 +56,10 @@ pub static KINDS: &[Kind] = &[
     Kind { id: "wellbeing", name: "Wellbeing", icon: "self_improvement", size: (340, 220), lim: [180.0, 100.0, 1000.0, 800.0], aspect: (0.8, 3.2), faces: &[
         fs("card", "Card", (1.1, 2.6), (340, 240)), fs("ring", "Ring", (1.0, 1.0), (200, 200)), fs("week", "Week", (1.2, 3.2), (360, 200)), fs("apps", "Top apps", (0.8, 2.2), (320, 240)),
         fs("dot", "Dot", (1.4, 2.6), (320, 170)), fs("cyber", "Cyberpunk", (1.1, 2.4), (320, 240))] },
+    Kind { id: "apps", name: "Apps", icon: "apps", size: (300, 220), lim: [60.0, 60.0, 2400.0, 2400.0], aspect: (0.1, 12.0), faces: &[
+        fs("grid", "Grid", (0.1, 12.0), (300, 220)), fs("staggered", "Staggered", (0.1, 12.0), (300, 250)), fs("honeycomb", "Honeycomb", (0.1, 12.0), (320, 260)),
+        fs("circle", "Circle", (0.5, 2.0), (260, 260)), fs("diamond", "Diamond", (0.5, 2.0), (260, 260)), fs("pyramid", "Pyramid", (0.5, 2.5), (320, 240)),
+        fs("wave", "Wave", (0.3, 12.0), (520, 170)), fs("zigzag", "Zigzag", (0.3, 12.0), (480, 190))] },
     Kind { id: "fingerprint", name: "Fingerprint", icon: "fingerprint", size: (150, 150), lim: [70.0, 70.0, 500.0, 500.0], aspect: (1.0, 1.0), faces: &[
         f("default", "Normal"), fs("dot", "Dot", (1.0, 1.0), (170, 170)), fs("cyber", "Cyberpunk", (0.8, 1.3), (190, 220))] },
 ];
@@ -180,6 +184,8 @@ pub enum Ctl {
     Text(String),
     Font,
     File,
+    /// a list of apps (opts.apps: {id, name, icon}): each to move up or take out, and one to add
+    Apps,
     Header,
 }
 /// a setting: where it's kept (the item's opts; "store:a.b": the shell's own setting a.b), its name
@@ -204,7 +210,7 @@ pub const COLOURS: &[(&str, &str)] = &[("", "Theme"), ("text", "Text"), ("accent
 pub fn carded(t: &str, id: &str) -> bool {
     matches!((t, id), ("battery", "default") | ("media", "full" | "lyrics" | "controls" | "card") | ("notes", "default") | ("github", "default")
         | ("weather", "compact" | "full" | "round") | ("notifications", "list") | ("cpu" | "ram" | "temp" | "disk", "default")
-        | ("calendar", "month") | ("usage", "rings" | "bars") | ("clock", "analog" | "words" | "orbit" | "binary" | "day") | ("user", "default") | ("wellbeing", "card" | "week" | "apps"))
+        | ("calendar", "month") | ("usage", "rings" | "bars") | ("clock", "analog" | "words" | "orbit" | "binary" | "day") | ("user", "default") | ("wellbeing", "card" | "week" | "apps") | ("apps", _))
 }
 fn background() -> Vec<Opt> {
     vec![dd("background", "Background", "blur", &[("blur", "Blur"), ("normal", "Opacity"), ("clear", "Clear")]),
@@ -270,6 +276,8 @@ pub fn options_for(t: &str, face: &str, opts: &Value) -> Vec<Opt> {
     if t == "text" { v.push(o("textContent", "Text", Ctl::Text(String::new()))); }
     if t == "image" { v.insert(0, o("imagePath", "Picture", Ctl::File)); }
     if t == "github" { v.push(o("store:widgets.github.user", "GitHub username", Ctl::Text(String::new()))); }
+    // (the Apps widget: its apps first, the reason it's there; the rest after the usual ones)
+    if t == "apps" { v.splice(0..0, [head("Apps"), o("apps", "Apps (a click starts one)", Ctl::Apps), head("Widget")]); v.extend(apps(id, opts)); }
     if t == "visualizer" { v.extend(visualiser(id)); }
     if t == "media" && id == "round" { v.extend(record(opts)); }
     if t == "wellbeing" {
@@ -277,6 +285,30 @@ pub fn options_for(t: &str, face: &str, opts: &Value) -> Vec<Opt> {
         v.push(col("accentColor", "Accent colour"));
         v.extend(wellbeing(id));
     }
+    v
+}
+
+/// the Apps widget: which apps (in order), then how their tiles look and sit
+fn apps(id: &str, opts: &Value) -> Vec<Opt> {
+    let shape = opts["tileShape"].as_str().unwrap_or("");
+    let mut v = vec![head("Tiles"),
+        dd("tileShape", "Shape", "", &[("", if id == "honeycomb" { "Hexagon (the pattern's own)" } else { "Squircle (the pattern's own)" }), ("squircle", "Squircle"), ("rounded", "Rounded square"),
+            ("circle", "Circle"), ("hexagon", "Hexagon"), ("none", "None (only the icons)")])];
+    let shape = if shape.is_empty() { if id == "honeycomb" { "hexagon" } else { "squircle" } } else { shape };
+    if matches!(shape, "squircle" | "rounded" | "hexagon") { v.push(sl("tileRadius", "Corner size (% of the tile)", 28.0, 0.0, 50.0, 1.0)); }
+    if shape == "squircle" { v.push(sl("cornerSmoothing", "Corner smoothing", 0.8, 0.0, 1.0, 0.05)); }
+    if shape != "none" {
+        v.extend([sl("tileOpacity", "Tile opacity (with Transparency)", 0.85, 0.0, 1.0, 0.05), col("tileColor", "Tile colour"), tg("tileBorder", "A thin edge", true)]);
+    }
+    v.push(sl("iconSize", "Icon size (% of the tile)", if shape == "none" { 100.0 } else { 62.0 }, 20.0, 100.0, 1.0));
+    v.push(head("Layout"));
+    if !matches!(id, "circle" | "diamond" | "pyramid") {
+        let mut l = vec![("0".to_string(), "As many as fit best".to_string())];
+        l.extend(nums(&[1, 2, 3, 4, 5, 6, 7, 8, 10, 12], ""));
+        v.push(ddv("columns", if matches!(id, "wave" | "zigzag") { "Apps in a row" } else { "Columns" }, "0", l));
+    }
+    v.extend([sl("gap", "Gap (% of a tile)", 22.0, 0.0, 100.0, 1.0), sl("maxTile", "Biggest a tile gets", 160.0, 32.0, 400.0, 4.0),
+        tg("labels", "Names under them", false), col("labelColor", "Name colour")]);
     v
 }
 
@@ -385,7 +417,7 @@ pub const CATEGORIES: &[(&str, &str, &[&str])] = &[
     ("media", "Media", &["media", "visualizer", "image"]),
     ("system", "System", &["usage", "cpu", "ram", "temp", "disk", "battery"]),
     ("info", "Info", &["weather", "notifications", "github"]),
-    ("you", "Personal", &["user", "greeting", "notes", "text", "wellbeing", "fingerprint"]),
+    ("you", "Personal", &["user", "greeting", "notes", "text", "wellbeing", "apps", "fingerprint"]),
 ];
 
 /// ready-made arrangements: id, name, icon, its widgets (kind, look, x, y, w, h)

@@ -26,6 +26,8 @@ pub enum Hit {
     // its settings (the option's place in the list)
     Panel, Toggle(usize), Slide(usize), Less(usize), More(usize), Drop(usize), Choice(usize, usize), Colour(usize, usize), Field(usize),
     FileChoose(usize), FileClear(usize), Recent(usize, usize),
+    // an Apps list: app j moved up a place, taken out
+    AppUp(usize, usize), AppDel(usize, usize),
     // an open list
     DropItem(usize), DropList,
     // the toolbar
@@ -131,6 +133,8 @@ pub struct Edit {
     pub previews: std::collections::HashMap<String, Pixmap>,
     /// the font families (read once it's wanted)
     pub fonts: Option<Vec<String>>,
+    /// the apps there are (an Apps widget's list to add from)
+    pub apps: Option<Vec<crate::launcher::Entry>>,
     /// recent pictures (~/Pictures, newest first) and their small pictures
     pub recent: Option<Vec<String>>,
     pub thumbs: std::collections::HashMap<String, Option<Pixmap>>,
@@ -188,7 +192,7 @@ impl Edit {
     pub fn new(screens: Vec<(String, (f32, f32))>, focused: String, lock: bool) -> Edit {
         let mut e = Edit { lock, pw: None, items: Vec::new(), screens, drag: None, hover: None, focused, selected: None, adding: false, cat: 0, strip_scroll: 0.0, presets_open: false,
             opts_open: false, opt_scroll: 0.0, opt_room: 0.0, drop: None, drop_room: 0.0, field: None, guides: Vec::new(), measures: Vec::new(), guide_screen: String::new(), reset_armed: None,
-            ctrl: false, shift: false, last_press: None, cache: Vec::new(), previews: Default::default(), fonts: None, recent: None, thumbs: Default::default(), changed: false, more: false, settled: 0 };
+            ctrl: false, shift: false, last_press: None, cache: Vec::new(), previews: Default::default(), fonts: None, apps: None, recent: None, thumbs: Default::default(), changed: false, more: false, settled: 0 };
         e.load(lock);
         e
     }
@@ -402,6 +406,8 @@ impl Edit {
     }
     /// a setting's value now (its own, the shell's for a "store:" one, else what it starts as)
     pub fn value(&self, i: usize, o: &Opt) -> Value {
+        // (the Apps widget's list: its own, else the dock's it starts from)
+        if o.ctl == Ctl::Apps { return Value::Array(self.items.get(i).map(|it| crate::wapps::chosen_raw(&it["opts"])).unwrap_or_default()); }
         let own = match o.key.strip_prefix("store:") { Some(k) => crate::settings::get(k), None => self.items.get(i).map(|it| it["opts"][&o.key].clone()).unwrap_or(Value::Null) };
         if !own.is_null() { return own; }
         match &o.ctl {
@@ -450,12 +456,26 @@ impl Edit {
                 match self.options(i).get(k).map(|o| o.ctl.clone()) {
                     Some(Ctl::Dropdown(_, l)) => l,
                     Some(Ctl::Font) => { let mut l = vec![(String::new(), "The look's own".to_string())]; l.extend(self.font_list().iter().map(|f| (f.clone(), f.clone()))); l }
+                    // (every app not in the list yet, A to Z)
+                    Some(Ctl::Apps) => {
+                        let have: Vec<String> = self.items.get(i).map(|it| crate::wapps::chosen(&it["opts"]).into_iter().map(|a| a.id).collect()).unwrap_or_default();
+                        self.app_list().iter().filter(|e| !have.contains(&e.id)).map(|e| (e.id.clone(), e.name.clone())).collect()
+                    }
                     _ => Vec::new(),
                 }
             }
         };
         let f = self.drop.as_ref().map(|d| d.filter.to_lowercase()).unwrap_or_default();
         if f.is_empty() { all } else { all.into_iter().filter(|(_, n)| n.to_lowercase().contains(&f)).collect() }
+    }
+    /// the apps there are (read once it's wanted), A to Z
+    pub fn app_list(&mut self) -> &Vec<crate::launcher::Entry> {
+        self.apps.get_or_insert_with(|| {
+            let mut l: Vec<crate::launcher::Entry> = crate::launcher::apps().into_iter().filter(|e| !e.id.is_empty()).collect();
+            l.sort_by_key(|e| e.name.to_lowercase());
+            l.dedup_by(|a, b| a.id == b.id);
+            l
+        })
     }
     /// the font families installed: one per family, no symbol fonts (as Settings → Appearance)
     pub fn font_list(&mut self) -> &Vec<String> {
@@ -608,6 +628,13 @@ impl Edit {
                 } }
             }
             Some(Hit::FileChoose(k)) => { if let Some(i) = self.selected { if let Some(o) = self.options(i).get(k) { return Act::Pick(self.items[i]["id"].as_str().unwrap_or("").into(), o.key.clone()); } } }
+            Some(Hit::AppUp(k, j)) | Some(Hit::AppDel(k, j)) => {
+                if let Some(i) = self.selected { if let Some(o) = self.options(i).get(k).cloned() {
+                    let mut l = crate::wapps::chosen_raw(&self.items[i]["opts"]);
+                    if matches!(hit, Some(Hit::AppDel(..))) { if j < l.len() { l.remove(j); } } else if j > 0 && j < l.len() { l.swap(j, j - 1); }
+                    self.set_opt(i, &o.key, Value::Array(l));
+                } }
+            }
             Some(Hit::FileClear(k)) => { if let Some(i) = self.selected { if let Some(o) = self.options(i).get(k).cloned() { self.set_opt(i, &o.key, json!("")); } } }
             Some(Hit::Recent(k, j)) => { if let Some(i) = self.selected { if let Some(o) = self.options(i).get(k).cloned() { if let Some(f) = self.recent_list().get(j).cloned() { self.set_opt(i, &o.key, json!(f)); } } } }
             Some(Hit::Mode(lock)) => self.switch(lock),
@@ -642,7 +669,14 @@ impl Edit {
         match d.what {
             DropWhat::Look(i) => self.set_face(i, v),
             DropWhat::Grid => { crate::settings::write("widgets.gridSize", json!(v.parse::<f64>().unwrap_or(40.0))); }
-            DropWhat::Opt(k) => { if let Some(i) = self.selected { if let Some(o) = self.options(i).get(k).cloned() { self.set_opt(i, &o.key, json!(v)); } } }
+            DropWhat::Opt(k) => { if let Some(i) = self.selected { if let Some(o) = self.options(i).get(k).cloned() {
+                if o.ctl == Ctl::Apps {
+                    // (added at the end, as the dock keeps one: its id, name and icon)
+                    let mut l = crate::wapps::chosen_raw(&self.items[i]["opts"]);
+                    if let Some(e) = self.app_list().iter().find(|e| e.id == *v) { l.push(json!({ "id": e.id, "name": e.name, "icon": e.icon })); }
+                    self.set_opt(i, &o.key, Value::Array(l));
+                } else { self.set_opt(i, &o.key, json!(v)); }
+            } } }
         }
     }
     fn slide_to(&mut self, k: usize, x0: f32, len: f32, x: f32) {
@@ -756,7 +790,7 @@ impl Edit {
         match hit {
             Some(Hit::DropItem(_)) | Some(Hit::DropList) => { self.drop_scroll(dy); true }
             // (over a slider the options scroll: the wheel never changes a value)
-            Some(Hit::Panel | Hit::Slide(_) | Hit::Less(_) | Hit::More(_) | Hit::Toggle(_) | Hit::Drop(_) | Hit::Choice(..) | Hit::Colour(..) | Hit::Field(_) | Hit::FileChoose(_) | Hit::FileClear(_) | Hit::Recent(..)) if self.drop.is_none() => {
+            Some(Hit::Panel | Hit::Slide(_) | Hit::Less(_) | Hit::More(_) | Hit::Toggle(_) | Hit::Drop(_) | Hit::Choice(..) | Hit::Colour(..) | Hit::Field(_) | Hit::FileChoose(_) | Hit::FileClear(_) | Hit::Recent(..) | Hit::AppUp(..) | Hit::AppDel(..)) if self.drop.is_none() => {
                 self.opt_scroll = (self.opt_scroll + dy).clamp(0.0, self.opt_room.max(0.0)); true
             }
             Some(Hit::Strip | Hit::Card(_) | Hit::Cat(_)) => { self.strip_scroll = (self.strip_scroll + dy).max(0.0); true }

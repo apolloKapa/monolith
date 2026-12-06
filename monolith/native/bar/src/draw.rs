@@ -1044,7 +1044,7 @@ fn corner(r: f32, w: f32, h: f32, l: &Look) -> f32 {
 /// across (chamfer: `r` is then how big the cut is)
 #[inline]
 #[allow(clippy::too_many_arguments)]
-fn box_sdf(px: f32, py: f32, mx: f32, my: f32, hx: f32, hy: f32, r: f32, chamfer: bool, (e, n): (f32, f32)) -> f32 {
+pub(crate) fn box_sdf(px: f32, py: f32, mx: f32, my: f32, hx: f32, hy: f32, r: f32, chamfer: bool, (e, n): (f32, f32)) -> f32 {
     if chamfer {
         // (the Cyberpunk style cuts one corner, the bottom right, as the shell's SmoothRect did; the
         // others square. It cut all four)

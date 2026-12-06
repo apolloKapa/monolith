@@ -107,6 +107,8 @@ mod stats;
 mod tray;
 mod goodbye;
 mod dockpick;
+mod endtask;
+mod wapps;
 mod wall;
 mod wallpick;
 mod widgets;
@@ -874,6 +876,13 @@ impl WidgetWin {
 }
 
 struct WidgetWin {
+    /// a Visualiser widget: what it last drew (only what moved is drawn again), its own levels
+    /// gliding after the sound's as its Movement says, and when its shadow was last worked out
+    vis: wfaces::VisKeep,
+    vis_levels: Vec<f32>,
+    vis_at: Instant,
+    shadow_at: Instant,
+    shadow_wait: bool,
     /// turned by so many degrees (its Angle), in a box this big (its own size when upright)
     rot: f32,
     boxed: (u32, u32),
@@ -2659,6 +2668,10 @@ impl App {
             || self.lock_sound
             // (the widget editor's)
             || self.widedit.as_ref().is_some_and(|we| we.e.items.iter().any(|it| it["type"] == "visualizer" || (it["type"] == "media" && matches!(it["face"].as_str(), Some("round" | "full")))));
+        // (its settings changed (Frame rate, Detail, Sensitivity…, from any visualiser's settings):
+        // started again with them. It was only ever started with the ones it had at first, so with
+        // a Visualiser widget keeping it running none of them did anything)
+        if wants && self.cava.as_ref().is_some_and(|c| c.conf != cava::config()) { self.cava = None; }
         if wants && self.cava.is_none() { self.cava = cava::start(self.levels_tx.clone()); }
         if !wants && self.cava.is_some() { self.cava = None; self.levels.clear(); }
         for i in 0..self.bars.len() { self.draw(i); }
@@ -3558,6 +3571,9 @@ impl App {
         if let Some(sh) = &mut dk.shadow {
             let (lx, ly, lw, lh) = (x0 as f32 / sc as f32, y0 as f32 / sc as f32, cw as f32 / sc as f32, ch as f32 / sc as f32);
             let r = if spec.radius >= 0.0 { (spec.radius as f32).min(lw.min(lh) / 2.0) } else { (lw.min(lh) / 2.0).min(22.0) };
+            // (the corners the dock is drawn with: Roundness and the style on them, as on its pill;
+            // the plain radius gave a squarer shadow poking out round its ends)
+            let r = draw::corner_now(r, lw, lh);
             let l = shadow::look_in(&self.painter.colors).filter(|_| !away && spec.opacity > 0.15);
             shadow::frame(sh, (lx, ly, lw, lh), r, fade as f32 / 256.0, l);
         }
@@ -9262,7 +9278,7 @@ impl App {
             let blur = (widgets::glass(&spec) && rot == 0.0).then(|| self.blur.as_ref().map(|m| m.get_background_effect(layer.wl_surface(), &self.qh, ()))).flatten();
             layer.commit();
             let w_shadow = self.make_shadow(&layer);
-            self.widgets.push(WidgetWin { rot, boxed, spec, output: b.output.clone(), layer, blur, pool: None, scale: b.scale, configured: false, buttons: Vec::new(), hover: None, drawn: String::new(), frame_asked: false, drawn_at: Instant::now(), sweep_wait: false, shadow: w_shadow });
+            self.widgets.push(WidgetWin { vis: Default::default(), vis_levels: Vec::new(), vis_at: Instant::now(), shadow_at: Instant::now(), shadow_wait: false, rot, boxed, spec, output: b.output.clone(), layer, blur, pool: None, scale: b.scale, configured: false, buttons: Vec::new(), hover: None, drawn: String::new(), frame_asked: false, drawn_at: Instant::now(), sweep_wait: false, shadow: w_shadow });
         }
         self.glass_at.extend(placed);
         // the media playing read only while a media widget shows it (or idle waits on it)
@@ -9384,7 +9400,10 @@ impl App {
         self.widedit_live();
         // (quick rounds, a few ms: every line of levels gets its picture, as before)
         let took = t.elapsed();
-        self.levels_took = if took < Duration::from_millis(6) { Duration::ZERO } else { took };
+        // (slow ones, a big Visualiser at an odd angle: as long again twice over before the next,
+        // so the shell is busy with them a third of the time at most, and the rest of it (the
+        // bar, the dock, menus opening) keeps its pace. It was once as long: half the time)
+        self.levels_took = if took < Duration::from_millis(3) { Duration::ZERO } else { took * 2 };
         self.levels_drawn = Instant::now();
     }
 
@@ -9462,6 +9481,17 @@ impl App {
         let _glass = match self.widgets.get(i) { Some(w) => self.glass_for(&w.output, self.glass_at.get(&w.layer.wl_surface().id()).copied(), w.spec.w as f32), None => finish::GlassCtx };
         let Some(w) = self.widgets.get_mut(i) else { return };
         if !w.configured { return; }
+        // (a Visualiser's own levels: after the sound's as fast as its Movement says, Instant to
+        // Slow. The setting was there and did nothing: every one glided the same 45 ms)
+        if w.spec.kind == "visualizer" {
+            let dt = w.vis_at.elapsed().as_secs_f32().min(0.25);
+            w.vis_at = Instant::now();
+            let target: &[f32] = if self.levels.is_empty() { &[] } else { &self.levels_target };
+            if w.vis_levels.len() != target.len() { w.vis_levels = target.to_vec(); }
+            let ms = faces::opt_num(&w.spec.opts, "smoothing", 70.0).clamp(0.0, 400.0) as f32;
+            let k = if ms <= 0.5 { 1.0 } else { 1.0 - (-dt / (ms / 1000.0 * 0.65)).exp() };
+            for (l, t) in w.vis_levels.iter_mut().zip(target) { *l += (t - *l) * k; if (t - *l).abs() <= 0.002 { *l = *t; } }
+        }
         // (one that moves all the time, the lumen clock's hand, the turning record: 60 pictures a
         // second at most. On a 240 Hz screen it was drawn 240 times a second, and the compositor put
         // the screen together as often, for a hand that moves a third of a px a picture. Too soon
@@ -9491,12 +9521,13 @@ impl App {
         let key = match (w.spec.kind.as_str(), w.spec.face.as_str()) {
             ("media", "lyrics" | "simpleLyrics" | "karaoke") => format!("{}|{:?}|{:?}|{:?}|{}|{words_in}|{:?}", self.media.title, self.lyrics.state, line, w.hover, self.lyrics.lines.len(), w.spec.opts),
             ("media", "round") => format!("{:?}|{:?}|{:?}|{:.2}", self.media.title, self.levels, self.media_art.is_some(), self.spin),
-            ("visualizer", _) => format!("{:?}", self.levels),
+            ("visualizer", _) => format!("{:?}", w.vis_levels),
             ("media", "cover") => format!("{:?}|{:?}|{:?}", self.media.title, self.media.artist, self.media_art.as_ref().map(|a| &a.0)),
             ("media", "full") => format!("{:?}|{:?}|{:?}|{}|{:?}|{:?}|{:?}", self.media, w.hover, self.media_art.as_ref().map(|a| &a.0), if waves { self.media_at.elapsed().as_micros() / 500 } else { 0 }, self.wseek.filter(|k| k.0 == i).map(|k| k.3), self.levels, 0),
             ("media", _) => format!("{:?}|{:?}|{:?}|{}|{:?}", self.media, w.hover, self.status.volume, if waves { self.media_at.elapsed().as_micros() / 500 } else { 0 }, self.wseek.filter(|k| k.0 == i).map(|k| k.3)),
             ("wellbeing", _) => format!("{}", self.model.clock),
             ("user", _) => format!("user|{:?}|{}", w.hover, self.avatar.is_some()),
+            ("apps", _) => format!("apps|{:?}|{:?}|{}", w.hover, w.spec.opts, if w.spec.opts["apps"].is_array() { String::new() } else { settings::get("dock.pinned").to_string() }),
             ("clock", "lumen") => format!("{hms:?} {}", if sweeps { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_micros() / 500) } else { 0 }),
             ("greeting", _) => format!("{}|{}", hms.0, self.history.len()),
             ("github", _) => format!("gh|{}|{}", github::GEN.load(Ordering::Relaxed), settings::get("widgets.github.user")),
@@ -9534,8 +9565,32 @@ impl App {
             media_now = widgets::Media { pos: if self.media.len > 0.0 { at.min(self.media.len) } else { at }, ..self.media.clone() };
             &media_now
         } else { &self.media };
-        let ctx = widgets::Ctx { fp: Default::default(), sys: sys_of(&self.stats), weather: self.status.weather.as_ref(), feed: &self.history, editing: false, frost: w.blur.is_some(), hold, media, art: self.media_art.as_ref().map(|a| &a.1), hover: w.hover, notes: self.history.len(), volume: vol, avatar: self.avatar.as_ref(), lyrics: Some((&self.lyrics, line)), levels: &self.levels };
-        if turned {
+        let own_levels = if w.spec.kind == "visualizer" { w.vis_levels.clone() } else { Vec::new() };
+        let ctx = widgets::Ctx { fp: Default::default(), sys: sys_of(&self.stats), weather: self.status.weather.as_ref(), feed: &self.history, editing: false, frost: w.blur.is_some(), hold, media, art: self.media_art.as_ref().map(|a| &a.1), hover: w.hover, notes: self.history.len(), volume: vol, avatar: self.avatar.as_ref(), lyrics: Some((&self.lyrics, line)), levels: if w.spec.kind == "visualizer" { &own_levels } else { &self.levels } };
+        // (a Visualiser's bars, upright or turned by quarter turns: straight into the buffer, only
+        // what moved (wfaces::visualizer_bars); what differs from the screen's picture is all the
+        // compositor is told to take in)
+        let quarter = (w.rot / 90.0).round();
+        let (vis_face, wave) = (w.spec.kind == "visualizer" && matches!(w.spec.face.as_str(), "bars" | "continuous"), w.spec.face == "continuous");
+        let fast = vis_face && (w.rot - quarter * 90.0).abs() < 0.01 && sail_w >= 1.0;
+        let mut changed: Option<Vec<[i32; 4]>> = None;
+        let a = if settings::lean() { 1.0 } else { w.spec.opts["opacity"].as_f64().unwrap_or(1.0).clamp(0.05, 1.0) as f32 };
+        if fast {
+            let turn = (quarter as i32).rem_euclid(4) as u8;
+            changed = if wave { wfaces::visualizer_wave(&self.painter, canvas, pw as u32, ph as u32, sc as f32, &w.spec.opts, &own_levels, (fw as f32, fh as f32), turn, a, &mut w.vis) }
+                else { wfaces::visualizer_bars(&self.painter, canvas, pw as u32, ph as u32, sc as f32, &w.spec.opts, &own_levels, (fw as f32, fh as f32), turn, a, &mut w.vis) };
+            w.buttons.clear();
+            // (nothing of it moved, and no shadow of it waiting to be brought up to date)
+            let casts = w.shadow.is_some() && widgets::shadow_look(&self.painter, &w.spec.opts).is_some();
+            if !casts && changed.as_ref().is_some_and(|l| l.is_empty()) { w.drawn = key; return; }
+        } else { w.vis.forget(); }
+        if fast {
+        } else if turned && vis_face && sail_w >= 1.0 {
+            // (at any other angle: its bars or its wave drawn turned, not a picture of them resampled)
+            canvas.fill(0);
+            if let Some(mut pm) = tiny_skia::PixmapMut::from_bytes(canvas, pw as u32, ph as u32) { wfaces::visualizer_turned(&self.painter, &mut pm, sc as f32, &w.spec.opts, &own_levels, (fw as f32, fh as f32), w.rot, a, wave); }
+            w.buttons.clear();
+        } else if turned {
             // (its own picture, then turned about the middle of the box it takes)
             canvas.fill(0);
             if let (Some(mut face), Some(mut pm)) = (tiny_skia::Pixmap::new(fw as u32, fh as u32), tiny_skia::PixmapMut::from_bytes(canvas, pw as u32, ph as u32)) {
@@ -9558,7 +9613,7 @@ impl App {
         let live = live || (flip && wclocks::MOVING.load(std::sync::atomic::Ordering::Relaxed));
         let s = w.layer.wl_surface();
         s.set_buffer_scale(sc);
-        s.damage_buffer(0, 0, pw, ph);
+        match &changed { Some(l) => for r in l { s.damage_buffer(r[0], r[1], r[2], r[3]); }, None => s.damage_buffer(0, 0, pw, ph) }
         w.drawn_at = Instant::now();
         if live && !w.frame_asked { w.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
         // (its shadow, as the shell's: under widgets that have a card (its left and right edges'
@@ -9566,9 +9621,23 @@ impl App {
         if let Some(sh) = &mut w.shadow {
             // (one with a card: the card's; any other, what it draws, its text, its rings…)
             let l = widgets::shadow_look(&self.painter, &w.spec.opts);
-            if l.is_none() || (!turned && widgets::has_card(canvas, pw, ph, sc)) {
+            // (a Visualiser's shadow is the shape of its bars, worked out from the whole picture:
+            // 20 times a second at most, a soft shadow that far behind doesn't show; and once
+            // more after the last picture, so it never stays as the bars were)
+            if fast && l.is_some() && w.shadow_at.elapsed() < Duration::from_millis(50) {
+                if !w.shadow_wait {
+                    w.shadow_wait = true;
+                    let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(60)), move |_, _, app: &mut App| {
+                        if let Some(w) = app.widgets.get_mut(i) { w.shadow_wait = false; w.drawn.clear(); }
+                        app.draw_widget(i);
+                        TimeoutAction::Drop
+                    });
+                }
+            } else if l.is_none() || (!turned && widgets::has_card(canvas, pw, ph, sc)) {
+                w.shadow_at = Instant::now();
                 shadow::frame(sh, (0.0, 0.0, w.spec.w as f32, w.spec.h as f32), widgets::radius(&w.spec) as f32, 1.0, l);
             } else {
+                w.shadow_at = Instant::now();
                 let m = shadow::mask_of(canvas, pw as usize, ph as usize, sc as usize);
                 shadow::frame_mask(sh, (0.0, 0.0, w.boxed.0 as f32, w.boxed.1 as f32), 1.0, l, &m);
             }
@@ -10317,6 +10386,7 @@ impl App {
         entries.push(sep());
         entries.push(if pinned { e(menu::A_UNPIN, "Unpin") } else { e(menu::A_PIN, "Pin") });
         if !wins.is_empty() { entries.push(e(menu::A_CLOSE, &if wins.len() > 1 { format!("Close {} windows", wins.len()) } else { "Close window".to_string() })); }
+        if !wins.is_empty() { entries.push(e(menu::A_END, "End task")); }
         let key = format!("app:{}", app.id);
         // (the same app's menu asked for again: it goes, as a second click on a tray icon does)
         if self.menu.as_ref().is_some_and(|m| m.p.closing.is_none() && m.key == key) { self.close_menu(); return true; }
@@ -10363,6 +10433,8 @@ impl App {
                     else { let _ = std::process::Command::new("niri").args(["msg", "action", "close-window", "--id", &w.to_string()]).spawn(); }
                 }
             }
+            // (not asked to close: its programs ended, as a task manager's End task)
+            menu::A_END => endtask::end(a.wins.clone()),
             k if k >= menu::A_ACT => { if let Some(exec) = a.actions.get((k - menu::A_ACT) as usize) { launcher::run_exec(exec); } }
             _ => {}
         }
@@ -13325,6 +13397,10 @@ impl PointerHandler for App {
                             }
                             Some(faces::SETTINGS) => { let out = self.widgets[wi].output.clone(); self.toggle_settings(&out); }
                             Some(id @ (faces::SLEEP | faces::REBOOT | faces::OFF)) => self.whold_start(wi, id),
+                            // (the Apps widget: its app started)
+                            Some(b) if b >= wapps::BASE && self.widgets[wi].spec.kind == "apps" => {
+                                if let Some(a) = wapps::chosen(&self.widgets[wi].spec.opts).get((b - wapps::BASE) as usize) { launcher::start(&a.id); }
+                            }
                             _ => {}
                         }
                     }
