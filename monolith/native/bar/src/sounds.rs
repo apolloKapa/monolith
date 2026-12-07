@@ -103,12 +103,11 @@ pub fn notify_on(fullscreen: bool) -> bool {
 impl Sounds {
     /// the settings read again when they've changed
     fn fresh(&mut self) {
-        let path = format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default());
-        let t = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        let t = crate::settings::stamp().map(|s| s.0);
         if self.born.is_some() && t == self.stamp { return; }
         self.born.get_or_insert_with(Instant::now);
         self.stamp = t;
-        let v: Value = std::fs::read_to_string(&path).ok().and_then(|x| serde_json::from_str(&x).ok()).unwrap_or_default();
+        let v: Value = (*crate::settings::raw()).clone();
         self.load(&v);
     }
 

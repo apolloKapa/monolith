@@ -49,18 +49,39 @@ fn strip(v: &mut serde_json::Value, lean: bool, tuck: bool) {
     }
 }
 
-fn kept(lean_too: bool) -> std::sync::Arc<serde_json::Value> {
-    // (the file as read, and as game mode has it)
-    type Kept = (Option<(std::time::SystemTime, u64)>, std::sync::Arc<serde_json::Value>, Option<((bool, bool), std::sync::Arc<serde_json::Value>)>);
-    static KEPT: std::sync::Mutex<Option<Kept>> = std::sync::Mutex::new(None);
-    let f = file();
-    let stamp = std::fs::metadata(&f).ok().and_then(|m| Some((m.modified().ok()?, m.len())));
+/// the settings file written by the shell itself: what's kept is read again at once
+pub fn changed() { KEPT.lock().unwrap_or_else(|e| e.into_inner()).take(); }
+
+/// the settings file's time and size, looked at no more than every 50 ms (it was looked at on
+/// every read, 800 times a second while the lumen clock swept). A file written by the shell
+/// itself is seen at once (changed); by something else (`monolith set`), within 50 ms
+pub fn stamp() -> Option<(std::time::SystemTime, u64)> {
     let mut k = KEPT.lock().unwrap_or_else(|e| e.into_inner());
-    if !k.as_ref().is_some_and(|(st, ..)| *st == stamp && stamp.is_some()) {
-        let v: serde_json::Value = std::fs::read_to_string(&f).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-        *k = Some((stamp, std::sync::Arc::new(v), None));
+    fresh(&mut k);
+    k.as_ref().and_then(|c| c.0)
+}
+
+// (the file as read, and as game mode has it; when and for which file it was last looked at)
+type Kept = (Option<(std::time::SystemTime, u64)>, std::sync::Arc<serde_json::Value>, Option<((bool, bool), std::sync::Arc<serde_json::Value>)>, std::time::Instant, std::path::PathBuf);
+static KEPT: std::sync::Mutex<Option<Kept>> = std::sync::Mutex::new(None);
+
+fn fresh(k: &mut Option<Kept>) {
+    let f = file();
+    if k.as_ref().is_some_and(|c| c.4 == f && c.3.elapsed() < std::time::Duration::from_millis(50)) { return; }
+    let stamp = std::fs::metadata(&f).ok().and_then(|m| Some((m.modified().ok()?, m.len())));
+    match k.as_mut() {
+        Some(c) if c.0 == stamp && stamp.is_some() && c.4 == f => c.3 = std::time::Instant::now(),
+        _ => {
+            let v: serde_json::Value = std::fs::read_to_string(&f).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+            *k = Some((stamp, std::sync::Arc::new(v), None, std::time::Instant::now(), f));
+        }
     }
-    let Some((_, raw, lean)) = k.as_mut() else { return std::sync::Arc::new(serde_json::Value::Null) };
+}
+
+fn kept(lean_too: bool) -> std::sync::Arc<serde_json::Value> {
+    let mut k = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    fresh(&mut k);
+    let Some((_, raw, lean, ..)) = k.as_mut() else { return std::sync::Arc::new(serde_json::Value::Null) };
     let flags = (self::lean(), tuck());
     if !lean_too || flags == (false, false) { return raw.clone(); }
     if lean.as_ref().is_none_or(|(f, _)| *f != flags) { let mut v = (**raw).clone(); strip(&mut v, flags.0, flags.1); *lean = Some((flags, std::sync::Arc::new(v))); }

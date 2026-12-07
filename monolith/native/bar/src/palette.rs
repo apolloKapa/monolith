@@ -48,7 +48,36 @@ impl Colors {
     /// a role's colour at `a` (0–1), else `d`
     pub fn m(&self, name: &str, d: (u8, u8, u8), a: f32) -> Color {
         let (r, g, b) = self.roles.get(name).copied().unwrap_or(d);
+        // (danger stays red: a black and white theme's error colour is a grey, and Remove, Close,
+        // End task… looked greyed out, as if they couldn't be pressed)
+        let (r, g, b) = if name == "error" { reddened((r, g, b)) } else { (r, g, b) };
         c(r, g, b, (a.clamp(0.0, 1.0) * 255.0).round() as u8)
+    }
+}
+
+/// a colour with next to no colour in it (a grey) made a red as light as it; any other kept
+fn reddened((r, g, b): (u8, u8, u8)) -> (u8, u8, u8) {
+    let (mx, mn) = (r.max(g).max(b) as f32, r.min(g).min(b) as f32);
+    if mx - mn > 40.0 { return (r, g, b); }
+    // (its lightness, kept where a red still reads as red on dark or light)
+    let l = ((mx + mn) / 2.0 / 255.0).clamp(0.42, 0.78);
+    let sat = 0.85f32;
+    let q = if l < 0.5 { l * (1.0 + sat) } else { l + sat - l * sat };
+    let p = 2.0 * l - q;
+    let ch = |t: f32| { let t = t.rem_euclid(1.0);
+        let v = if t < 1.0 / 6.0 { p + (q - p) * 6.0 * t } else if t < 0.5 { q } else if t < 2.0 / 3.0 { p + (q - p) * (2.0 / 3.0 - t) * 6.0 } else { p };
+        (v * 255.0).round() as u8 };
+    (ch(1.0 / 3.0), ch(0.0), ch(-1.0 / 3.0))
+}
+
+#[cfg(test)]
+mod danger_tests {
+    #[test]
+    fn a_grey_error_colour_is_made_red_and_a_red_one_is_kept() {
+        let (r, g, b) = super::reddened((160, 160, 160));
+        assert!(r > 200 && g < 120 && b < 120, "{r} {g} {b}");
+        assert_eq!(super::reddened((255, 180, 171)), (255, 180, 171));
+        assert_eq!(super::reddened((186, 26, 26)), (186, 26, 26));
     }
 }
 

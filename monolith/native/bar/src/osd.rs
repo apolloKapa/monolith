@@ -2,8 +2,7 @@
 //! hub), from one `pactl subscribe` (PipeWire's PulseAudio side) that says when something changed.
 //! (A prototype: the real thing would listen to PipeWire itself.)
 
-use std::io::{BufRead, BufReader};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::Duration;
 
 use calloop::channel::Sender;
@@ -105,23 +104,12 @@ impl Glide {
 /// a Level each time the output's volume or mute changes (not at the start: that's no change)
 pub fn watch(tx: Sender<Level>) {
     let (said, heard) = std::sync::mpsc::channel::<()>();
-    // (one listens: a word for each change to an output)
-    std::thread::spawn(move || loop {
-        // (it ends when the shell does: see balance.rs)
-        let mut cmd = Command::new("pactl");
-        cmd.arg("subscribe").stdout(Stdio::piped()).stderr(Stdio::null());
-        unsafe { use std::os::unix::process::CommandExt; cmd.pre_exec(|| { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM); Ok(()) }); }
-        if let Ok(mut child) = cmd.spawn() {
-            if let Some(out) = child.stdout.take() {
-                for line in BufReader::new(out).lines() {
-                    let Ok(line) = line else { break };
-                    if line.contains("'change'") && line.contains(" sink ") && said.send(()).is_err() { let _ = child.kill(); return; }
-                }
-            }
-            let _ = child.kill();
-            let _ = child.wait();
+    // (one listens: a word for each change to an output; the shell's one `pactl subscribe`)
+    let lines = crate::pulse::listen();
+    std::thread::spawn(move || {
+        for line in lines {
+            if line.contains("'change'") && line.contains(" sink ") && said.send(()).is_err() { return; }
         }
-        std::thread::sleep(Duration::from_secs(3));
     });
     // (the other looks, at once: one look for all that was said meanwhile. It used to wait 25 ms
     // and then look, once for every word, one after another: the pop-up moved that much after

@@ -29,7 +29,10 @@ pub fn write_private(path: &Path, data: &[u8]) -> bool {
     let ok = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)
         .and_then(|mut f| { f.write_all(data)?; f.sync_all() }).is_ok();
     // (an old file kept its mode through the rename of a new one: the new one's is 0600 already)
-    ok && std::fs::rename(&tmp, path).is_ok() || { let _ = std::fs::remove_file(&tmp); false }
+    let done = ok && std::fs::rename(&tmp, path).is_ok() || { let _ = std::fs::remove_file(&tmp); false };
+    // (the settings written: read again at once by what asks next, not when it next looks)
+    if path.ends_with(".config/monolith/next.json") { crate::settings::changed(); }
+    done
 }
 
 /// a folder of Monolith's own made private (0700): its screen time, palette state

@@ -3,7 +3,8 @@
 //! darkened; a card rises in, piece by piece: a ring (an accent arc that grows and shrinks as it
 //! spins, a faint one turning the other way) round the action's icon with a soft glow breathing
 //! behind it, then what's happening, then a word or two. As the action runs, everything fades to
-//! black.
+//! black (or, in the styles that go out their own way, closes in a circle, behind blinds, block
+//! by block, or as an old TV).
 
 use crate::draw::{curve, Painter, ENTER};
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, PixmapMut, Rect, Stroke, LineCap, Transform};
@@ -117,13 +118,29 @@ fn box3(s: &[f32], w: usize, h: usize) -> Vec<f32> {
 }
 
 /// which goodbye plays (Settings → Animations → Goodbye): the card with its ring (Glow), the
-/// words alone, letter by letter (Quiet), or an old television switched off (Old TV)
+/// words alone, letter by letter (Quiet), an old television switched off (Old TV), the screen
+/// closing in a circle (Iris), black slats closing down it (Blinds), or the screen going coarse
+/// and out block by block (Pixels)
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Style { Glow, Quiet, Tv }
+pub enum Style { Glow, Quiet, Tv, Iris, Blinds, Pixels }
 
 impl Style {
+    pub const ALL: [Style; 6] = [Style::Glow, Style::Quiet, Style::Tv, Style::Iris, Style::Blinds, Style::Pixels];
     pub fn now() -> Style { Style::from(crate::settings::get("theme.goodbyeStyle").as_str().unwrap_or("")) }
-    pub fn from(name: &str) -> Style { match name { "quiet" => Style::Quiet, "tv" => Style::Tv, _ => Style::Glow } }
+    pub fn from(name: &str) -> Style { match name { "quiet" => Style::Quiet, "tv" => Style::Tv, "iris" => Style::Iris, "blinds" => Style::Blinds, "pixels" => Style::Pixels, _ => Style::Glow } }
+    /// it goes to black its own way, the whole picture changing each frame (not the black layer's fade)
+    pub fn own_close(self) -> bool { matches!(self, Style::Tv | Style::Iris | Style::Blinds | Style::Pixels) }
+}
+
+/// Blinds: how many slats down a screen `h` px tall (each about 60 px at 1080p)
+fn slats(h: usize) -> usize { (h / 60).clamp(8, 40) }
+/// Pixels: a block's side, px, on a screen `w` px wide (24 at 1920)
+fn block(w: usize) -> usize { (w / 80).max(4) }
+/// a number 0..1 for a block, the same each frame
+fn dice(x: usize, y: usize) -> f32 {
+    let mut v = (x as u32).wrapping_mul(0x9E37_79B1) ^ (y as u32).wrapping_mul(0x85EB_CA77);
+    v ^= v >> 15; v = v.wrapping_mul(0x2C1B_3C6D); v ^= v >> 12;
+    (v & 0xFFFF) as f32 / 65535.0
 }
 
 /// how far along: `bg` the blur (0..1, eased), `card` the card's pieces (0..1, linear),
@@ -171,13 +188,28 @@ pub fn back(canvas: &mut [u8], w: usize, shot: Option<&Shot>, bg: f32, style: St
     match shot {
         Some(sh) if sh.sharp.data().len() == canvas.len() && row > 0 => {
             let a = (bg.clamp(0.0, 1.0) * 256.0) as u32;
-            let dark = match style { Style::Glow => 0.22, Style::Quiet => 0.45, Style::Tv => 0.5 };
+            let dark = match style { Style::Glow | Style::Iris => 0.22, Style::Quiet | Style::Blinds => 0.45, Style::Tv => 0.5, Style::Pixels => 0.35 };
             let dim = 256 - (dark * bg * 256.0) as u32;
             let (sharp, soft) = (sh.sharp.data(), sh.soft.data());
             bands(canvas, row, |y0, band| {
                 let from = y0 * row;
                 let (sp, so) = (&sharp[from..from + band.len()], &soft[from..from + band.len()]);
-                if style == Style::Tv {
+                if style == Style::Pixels {
+                    // (the picture coarser and coarser: a block a colour, read at its middle, the
+                    // blocks growing to their full size as it settles)
+                    let bs = 1 + ((block(w) - 1) as f32 * bg.clamp(0.0, 1.0)).round() as usize;
+                    let h_all = sharp.len() / row;
+                    for (r, o) in band.chunks_exact_mut(row).enumerate() {
+                        let y = y0 + r;
+                        let sy = ((y / bs) * bs + bs / 2).min(h_all - 1);
+                        let src = &sharp[sy * row..sy * row + row];
+                        for (x, o) in o.chunks_exact_mut(4).enumerate() {
+                            let sx = ((x / bs) * bs + bs / 2).min(w - 1) * 4;
+                            for c in 0..3 { o[c] = (src[sx + c] as u32 * dim >> 8) as u8; }
+                            o[3] = 255;
+                        }
+                    }
+                } else if style == Style::Tv {
                     for (r, ((o, s), _)) in band.chunks_exact_mut(row).zip(sp.chunks_exact(row)).zip(so.chunks_exact(row)).enumerate() {
                         // (every third line darker: the screen's lines)
                         let line = if (y0 + r) % 3 == 0 { 180 } else { 256 };
@@ -193,6 +225,16 @@ pub fn back(canvas: &mut [u8], w: usize, shot: Option<&Shot>, bg: f32, style: St
                     for ((o, s), b) in band.chunks_exact_mut(4).zip(sp.chunks_exact(4)).zip(so.chunks_exact(4)) {
                         for c in 0..3 { o[c] = (((s[c] as u32 * (256 - a) + b[c] as u32 * a) >> 8) * dim >> 8) as u8; }
                         o[3] = 255;
+                    }
+                    // (Blinds: each slat's lowest lines a little darker, as the edges of blinds)
+                    if style == Style::Blinds {
+                        let h_all = sharp.len() / row;
+                        let sh = (h_all / slats(h_all)).max(1);
+                        let shade = 256 - (70.0 * bg) as u32;
+                        for (r, o) in band.chunks_exact_mut(row).enumerate() {
+                            if (y0 + r) % sh < sh.saturating_sub(3) { continue; }
+                            for o in o.chunks_exact_mut(4) { for c in 0..3 { o[c] = (o[c] as u32 * shade >> 8) as u8; } }
+                        }
                     }
                 }
             });
@@ -214,6 +256,9 @@ pub fn card_box(w: u32, h: u32, s: f32, style: Style) -> [i32; 4] {
         Style::Glow => { let top = (lh - 226.0) / 2.0; (270.0, top - 112.0, top + 226.0 + 40.0) }
         Style::Quiet => (440.0, cy - 80.0, cy + 80.0),
         Style::Tv => (420.0, cy - 80.0, cy + 100.0),
+        Style::Iris => (250.0, cy - 160.0, cy + 112.0),
+        Style::Blinds => (470.0, cy - 72.0, cy + 72.0),
+        Style::Pixels => (270.0, cy - 104.0, cy + 118.0),
     };
     let x0 = ((cx - hw) * s).floor().max(0.0) as i32;
     let y0 = (top * s).floor().max(0.0) as i32;
@@ -233,10 +278,21 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, action:
             Style::Glow => glow_card(p, &mut pm, s, action, at, square),
             Style::Quiet => quiet_card(p, &mut pm, s, action, at),
             Style::Tv => tv_card(p, &mut pm, s, action, at),
+            Style::Iris => iris_card(p, &mut pm, s, action, at),
+            Style::Blinds => blinds_card(p, &mut pm, s, action, at),
+            Style::Pixels => pixels_card(p, &mut pm, s, action, at),
         }
     }
-    if style == Style::Tv {
-        if at.close > 0.0 { collapse(canvas, w as usize, h as usize, s, at.close); }
+    if style.own_close() {
+        if at.close > 0.0 {
+            let (wu, hu) = (w as usize, h as usize);
+            match style {
+                Style::Tv => collapse(canvas, wu, hu, s, at.close),
+                Style::Iris => iris_close(canvas, wu, hu, s, at.close, p.colors.accent),
+                Style::Blinds => blinds_close(canvas, wu, hu, at.close, p.colors.accent),
+                _ => pixels_close(canvas, wu, hu, at.close, p.colors.accent),
+            }
+        }
         return;
     }
     // as the action runs: everything goes to black
@@ -463,6 +519,203 @@ fn collapse(canvas: &mut [u8], w: usize, h: usize, s: f32, k: f32) {
     }
 }
 
+/// Iris: the icon inside an accent ring that draws itself closed and settles in, a dot running
+/// round it, the words under it
+fn iris_card(p: &mut Painter, pm: &mut PixmapMut, s: f32, action: &str, at: &At) {
+    let (lw, lh) = (pm.width() as f32 / s, pm.height() as f32 / s);
+    let (icon, title, sub) = words(action);
+    let (cx, cy) = (lw / 2.0, lh / 2.0);
+    let (ix, iy) = (cx, cy - 34.0);
+    let t = at.ms / 1000.0;
+    let rk = at.piece(0.0);
+    if rk > 0.0 {
+        let r = 58.0 + 40.0 * (1.0 - rk);
+        glow(pm, ix * s, iy * s, 58.0 * s, p.colors.accent, 0.14 * rk);
+        let mut faint = p.colors.text; faint.set_alpha(0.14 * rk);
+        arc(pm, ix * s, iy * s, r * s, 0.0, 359.9, 1.5 * s, faint);
+        let mut ac = p.colors.accent; ac.set_alpha(rk);
+        arc(pm, ix * s, iy * s, r * s, -90.0, 360.0 * rk.min(0.9999), 3.0 * s, ac);
+        if at.moving && rk >= 1.0 {
+            let a = (t * 240.0 - 90.0).to_radians();
+            let mut pt = Paint::default(); pt.anti_alias = true; pt.set_color(Color::WHITE);
+            if let Some(d) = PathBuilder::from_circle((ix + r * a.cos()) * s, (iy + r * a.sin()) * s, 3.5 * s) { pm.fill_path(&d, &pt, FillRule::Winding, Transform::identity(), None); }
+        }
+    }
+    let ik = at.piece(0.1);
+    if ik > 0.0 { let mut ink = p.colors.text; ink.set_alpha(ik); crate::cc::glyph(p, pm, icon, ix, iy, (34.0 + 10.0 * ik) * 1.0, ink, s); }
+    let tk = at.piece(0.2);
+    if tk > 0.0 {
+        let mut ink = Color::WHITE; ink.set_alpha(tk);
+        let tw = p.width_k(title, 28.0 * s, 5);
+        p.text_k(pm, title, cx * s - tw / 2.0, (cy + 58.0 + (1.0 - tk) * 12.0) * s, 28.0 * s, ink, 5);
+    }
+    let sk = at.piece(0.32);
+    if sk > 0.0 {
+        let mut ink = Color::WHITE; ink.set_alpha(0.7 * sk);
+        let sw = p.width_k(sub, 14.0 * s, 0);
+        p.text_k(pm, sub, cx * s - sw / 2.0, (cy + 90.0 + (1.0 - sk) * 8.0) * s, 14.0 * s, ink, 0);
+    }
+}
+
+/// Iris closing (`k` 0..1): everything outside a circle black, the circle shrinking from the
+/// screen's corners to its middle (gone at 0.8), an accent edge round it
+fn iris_close(canvas: &mut [u8], w: usize, h: usize, s: f32, k: f32, accent: Color) {
+    let row = w * 4;
+    if canvas.len() != row * h || h == 0 { return; }
+    let e = (k / 0.8).clamp(0.0, 1.0);
+    // (closing on the icon, a little above the middle)
+    let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0 - 34.0 * s);
+    let far = (cx * cx + (h as f32 - cy).powi(2)).sqrt();
+    let r = far * (1.0 - e * e * (3.0 - 2.0 * e));
+    bands(canvas, row, |y0, band| {
+        for (ri, o) in band.chunks_exact_mut(row).enumerate() {
+            let dy = (y0 + ri) as f32 + 0.5 - cy;
+            let inside = r * r - dy * dy;
+            let half = if inside > 0.0 { inside.sqrt() } else { -1.0 };
+            for (x, px) in o.chunks_exact_mut(4).enumerate() {
+                let dx = (x as f32 + 0.5 - cx).abs();
+                if dx < half - 1.5 { continue; }
+                // (the edge: soft over a pixel or two)
+                let d = if half < 0.0 { 2.0 } else { ((dx * dx + dy * dy).sqrt() - r).clamp(-0.5, 2.0) };
+                let keep = (0.5 - d).clamp(0.0, 1.0);
+                for c in 0..3 { px[c] = (px[c] as f32 * keep) as u8; }
+                px[3] = 255;
+            }
+        }
+    });
+    if r > 1.0 {
+        if let Some(mut pm) = PixmapMut::from_bytes(canvas, w as u32, h as u32) {
+            let mut ac = accent; ac.set_alpha(0.9 * (1.0 - e).max(0.25));
+            let mut pt = Paint::default(); pt.anti_alias = true; pt.set_color(ac);
+            if let Some(c) = PathBuilder::from_circle(cx, cy, r) { pm.stroke_path(&c, &pt, &Stroke { width: (3.0 * s).min(r * 0.4), ..Default::default() }, Transform::identity(), None); }
+        }
+    } else { canvas.chunks_exact_mut(4).for_each(|p| { p[0] = 0; p[1] = 0; p[2] = 0; p[3] = 255; }); }
+}
+
+/// Blinds: the words, their letters drawing together from wide apart, a short accent bar
+/// opening above them, the smaller words under
+fn blinds_card(p: &mut Painter, pm: &mut PixmapMut, s: f32, action: &str, at: &At) {
+    let (lw, lh) = (pm.width() as f32 / s, pm.height() as f32 / s);
+    let (_, title, sub) = words(action);
+    let (cx, cy) = (lw / 2.0, lh / 2.0);
+    let size = 38.0;
+    let k = at.piece(0.0);
+    if k > 0.0 {
+        let chars: Vec<String> = title.chars().map(|c| c.to_string()).collect();
+        let widths: Vec<f32> = chars.iter().map(|c| p.width_k(c, size * s, 5) / s).collect();
+        let track = 16.0 * (1.0 - k) + 1.5;
+        let full = widths.iter().sum::<f32>() + track * chars.len().saturating_sub(1) as f32;
+        let mut x = cx - full / 2.0;
+        let mut ink = Color::WHITE; ink.set_alpha(k);
+        for (c, cw) in chars.iter().zip(&widths) { p.text_k(pm, c, x * s, (cy - 6.0) * s, size * s, ink, 5); x += cw + track; }
+    }
+    let bk = at.piece(0.15);
+    if bk > 0.0 {
+        let mut pt = Paint::default(); pt.anti_alias = true; pt.set_color(p.colors.accent);
+        let bw = 56.0 * bk;
+        if let Some(r) = Rect::from_xywh((cx - bw / 2.0) * s, (cy - 50.0) * s, bw * s, 3.0 * s) { pm.fill_rect(r, &pt, Transform::identity(), None); }
+    }
+    let sk = at.piece(0.3);
+    if sk > 0.0 {
+        let mut ink = Color::WHITE; ink.set_alpha(0.65 * sk);
+        let sw = p.width_k(sub, 15.0 * s, 0);
+        p.text_k(pm, sub, cx * s - sw / 2.0, (cy + 38.0 + (1.0 - sk) * 8.0) * s, 15.0 * s, ink, 0);
+    }
+}
+
+/// Blinds closing (`k` 0..1): each slat goes black from its top down, the top ones first, a thin
+/// accent line at each one's edge as it comes down
+fn blinds_close(canvas: &mut [u8], w: usize, h: usize, k: f32, accent: Color) {
+    let row = w * 4;
+    if canvas.len() != row * h || h == 0 { return; }
+    let n = slats(h);
+    let sh = h.div_ceil(n);
+    let ac = accent.premultiply().to_color_u8();
+    // (the palette's colours are already in the buffer's order: draw::c)
+    let ac = [ac.red(), ac.green(), ac.blue()];
+    bands(canvas, row, |y0, band| {
+        for (ri, o) in band.chunks_exact_mut(row).enumerate() {
+            let y = y0 + ri;
+            let i = y / sh;
+            // (the top one closed by 0.5, the bottom one by 0.9)
+            let f = (k * 2.5 - i as f32 / n as f32).clamp(0.0, 1.0);
+            let f = f * f * (3.0 - 2.0 * f);
+            let down = f * sh as f32;
+            let pos = (y % sh) as f32;
+            if pos + 1.0 <= down {
+                for px in o.chunks_exact_mut(4) { px[0] = 0; px[1] = 0; px[2] = 0; px[3] = 255; }
+            } else if f > 0.0 && f < 1.0 && pos < down + 2.0 {
+                // (the edge coming down: the accent, over the picture)
+                for px in o.chunks_exact_mut(4) { px[..3].copy_from_slice(&ac); px[3] = 255; }
+            }
+        }
+    });
+}
+
+/// Pixels: the icon big, the words, and a row of squares filling one after another
+fn pixels_card(p: &mut Painter, pm: &mut PixmapMut, s: f32, action: &str, at: &At) {
+    let (lw, lh) = (pm.width() as f32 / s, pm.height() as f32 / s);
+    let (icon, title, sub) = words(action);
+    let (cx, cy) = (lw / 2.0, lh / 2.0);
+    // (in steps, as an old screen would)
+    let step = |x: f32| (x * 4.0).floor() / 4.0;
+    let ms = if at.moving { at.ms } else { 100_000.0 };
+    let ik = step(at.piece(0.0));
+    if ik > 0.0 { let mut ink = p.colors.text; ink.set_alpha(ik); crate::cc::glyph(p, pm, icon, cx, cy - 46.0, 56.0, ink, s); }
+    let tk = step(at.piece(0.15));
+    if tk > 0.0 {
+        let mut ink = Color::WHITE; ink.set_alpha(tk);
+        let tw = p.width_k(title, 26.0 * s, 5);
+        p.text_k(pm, title, cx * s - tw / 2.0, (cy + 22.0) * s, 26.0 * s, ink, 5);
+    }
+    // twelve squares, one more each 110 ms from 0.3 s
+    let n = 12;
+    let filled = (((ms - 300.0) / 110.0).floor().max(0.0) as usize).min(n);
+    let (sq, gap) = (10.0, 6.0);
+    let x0 = cx - (n as f32 * sq + (n - 1) as f32 * gap) / 2.0;
+    let rk = step(at.piece(0.2));
+    if rk > 0.0 {
+        let mut pt = Paint::default();
+        for i in 0..n {
+            let mut c = if i < filled { p.colors.accent } else { p.colors.text };
+            c.set_alpha(if i < filled { rk } else { 0.18 * rk });
+            pt.set_color(c);
+            if let Some(r) = Rect::from_xywh((x0 + i as f32 * (sq + gap)) * s, (cy + 54.0) * s, sq * s, sq * s) { pm.fill_rect(r, &pt, Transform::identity(), None); }
+        }
+    }
+    let sk = step(at.piece(0.32));
+    if sk > 0.0 {
+        let mut ink = Color::WHITE; ink.set_alpha(0.6 * sk);
+        let sw = p.width_k(sub, 13.0 * s, 0);
+        p.text_k(pm, sub, cx * s - sw / 2.0, (cy + 94.0) * s, 13.0 * s, ink, 0);
+    }
+}
+
+/// Pixels closing (`k` 0..1): block by block in no order the screen goes out, each block
+/// flashing the accent on its way to black
+fn pixels_close(canvas: &mut [u8], w: usize, h: usize, k: f32, accent: Color) {
+    let row = w * 4;
+    if canvas.len() != row * h || h == 0 { return; }
+    let bs = block(w);
+    let ac = accent.to_color_u8();
+    let ac = [ac.red() as f32, ac.green() as f32, ac.blue() as f32];
+    bands(canvas, row, |y0, band| {
+        for (ri, o) in band.chunks_exact_mut(row).enumerate() {
+            let by = (y0 + ri) / bs;
+            for (bx, run) in o.chunks_mut(bs * 4).enumerate() {
+                let t = ((k * 1.4 - dice(bx, by)) / 0.3).clamp(0.0, 1.0);
+                if t <= 0.0 { continue; }
+                let flash = (t * std::f32::consts::PI).sin() * 0.6;
+                let keep = 1.0 - t;
+                for px in run.chunks_exact_mut(4) {
+                    for c in 0..3 { px[c] = ((px[c] as f32 * (1.0 - flash) + ac[c] * flash) * keep) as u8; }
+                    px[3] = 255;
+                }
+            }
+        }
+    });
+}
+
 /// a soft round light: a radial gradient, `r` its radius
 fn glow(pm: &mut PixmapMut, cx: f32, cy: f32, r: f32, col: Color, a: f32) {
     if a <= 0.0 { return; }
@@ -513,11 +766,45 @@ mod tests {
         eprintln!("copy: {:.2} ms", t.elapsed().as_secs_f64() * 1000.0 / 20.0);
         let at = At::new(1200.0, None, 1.0);
         let _ = std::time::Instant::now();
-        for st in [Style::Glow, Style::Quiet, Style::Tv] { let t = std::time::Instant::now(); for _ in 0..20 { paint(&mut p, &mut canvas, w, h, 1.0, "poweroff", &at, false, st, false); } eprintln!("{st:?} card: {:.2} ms", t.elapsed().as_secs_f64() * 1000.0 / 20.0); }
+        for st in Style::ALL { let t = std::time::Instant::now(); for _ in 0..20 { paint(&mut p, &mut canvas, w, h, 1.0, "poweroff", &at, false, st, false); } eprintln!("{st:?} card: {:.2} ms", t.elapsed().as_secs_f64() * 1000.0 / 20.0); }
         let at = At::new(1900.0, Some(150.0), 1.0);
         let t = std::time::Instant::now();
         for _ in 0..20 { paint(&mut p, &mut canvas, w, h, 1.0, "poweroff", &at, false, Style::Tv, false); }
         eprintln!("tv collapse: {:.2} ms", t.elapsed().as_secs_f64() * 1000.0 / 20.0);
+        for st in [Style::Iris, Style::Blinds, Style::Pixels] {
+            let t = std::time::Instant::now();
+            for _ in 0..20 { back(&mut canvas, w as usize, Some(&sh), 0.5, st); }
+            eprintln!("{st:?} back: {:.2} ms", t.elapsed().as_secs_f64() * 1000.0 / 20.0);
+            let t = std::time::Instant::now();
+            for _ in 0..20 { paint(&mut p, &mut canvas, w, h, 1.0, "poweroff", &at, false, st, false); }
+            eprintln!("{st:?} closing: {:.2} ms", t.elapsed().as_secs_f64() * 1000.0 / 20.0);
+        }
+    }
+    /// the closing frames of the styles that close their own way, side by side (BYE_OUT: a PNG)
+    #[test]
+    #[ignore]
+    fn closing_sheet() {
+        let Ok(out) = std::env::var("BYE_OUT") else { return };
+        let (w, h) = (640u32, 360u32);
+        let mut px = Pixmap::new(w, h).unwrap();
+        for (i, b) in px.data_mut().chunks_exact_mut(4).enumerate() { let (x, y) = (i as u32 % w, i as u32 / w); b[0] = (x * 255 / w) as u8; b[1] = (y * 255 / h) as u8; b[2] = 160; b[3] = 255; }
+        let sh = shot(&px, w, h).unwrap();
+        let mut p = Painter::new();
+        let ks = [0.0f32, 0.15, 0.35, 0.55, 0.75];
+        let mut sheet = Pixmap::new(w * ks.len() as u32, h * 3).unwrap();
+        for (r, st) in [Style::Iris, Style::Blinds, Style::Pixels].into_iter().enumerate() {
+            for (c, k) in ks.iter().enumerate() {
+                let mut canvas = vec![0u8; (w * h * 4) as usize];
+                back(&mut canvas, w as usize, Some(&sh), 1.0, st);
+                let at = At::new(1700.0 + k * 420.0, Some(k * 420.0), 1.0);
+                paint(&mut p, &mut canvas, w, h, 1.0, "reboot", &at, false, st, true);
+                // (BGRA → RGBA for the PNG)
+                for q in canvas.chunks_exact_mut(4) { q.swap(0, 2); }
+                let fr = Pixmap::from_vec(canvas, tiny_skia::IntSize::from_wh(w, h).unwrap()).unwrap();
+                sheet.draw_pixmap((c as u32 * w) as i32, (r as u32 * h) as i32, fr.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), None);
+            }
+        }
+        sheet.save_png(out).unwrap();
     }
     #[test]
     fn reads_ppm() {

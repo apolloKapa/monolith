@@ -539,6 +539,11 @@ pub fn activate(app_id: &str) -> bool {
 
 #[cfg(test)]
 mod bar_buttons {
+    /// prints a title bar button's Lua (BAR_ACT=min|max|close), to try it with `hyprctl eval`
+    #[test]
+    #[ignore]
+    fn print_bar_act() { println!("{}", super::bar_act_lua(&std::env::var("BAR_ACT").unwrap_or_else(|_| "min".into()))); }
+
     /// each title bar button's command stands alone (no MonolithDesk.barAct, gone after a reload)
     /// and fits in the [[…]] and '…' it's written in
     #[test]

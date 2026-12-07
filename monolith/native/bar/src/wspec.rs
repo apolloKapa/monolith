@@ -222,7 +222,8 @@ pub fn options_for(t: &str, face: &str, opts: &Value) -> Vec<Opt> {
     let id = face_id(t, face);
     let mut v = vec![sl("opacity", "Opacity", 1.0, 0.15, 1.0, 0.05), sl("rotation", "Angle (or twist it by its corner)", 0.0, 0.0, 359.0, 1.0),
         dd("shadow", "Shadow", "", &[("", "Like Settings"), ("off", "Off"), ("soft", "Soft"), ("strong", "Strong"), ("glow", "Glow")]),
-        sl("shadowDistance", "Shadow distance", 6.0, 0.0, 30.0, 1.0), col("shadowColor", "Shadow or glow colour")];
+        sl("shadowDistance", "Shadow distance", 6.0, 0.0, 30.0, 1.0), col("shadowColor", "Shadow or glow colour"),
+        dd("frame", "Frame (Windows → Frame theme)", "", &[("", "Like Settings"), ("on", "On"), ("off", "Off")])];
     if carded(t, id) {
         v.extend(background());
         v.push(sl("blurStrength", "Blur strength", 0.8, 0.1, 1.0, 0.05));

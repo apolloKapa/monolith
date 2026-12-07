@@ -112,6 +112,18 @@ impl State {
         if w["is_focused"].as_bool() == Some(true) { self.focused = Some(id); }
     }
 
+    /// the windows to frame on `output`'s active workspace: id, box (logical, on the screen), focused;
+    /// back to front (the tiled ones, then the floating, the focused one last)
+    pub fn frames_on(&self, output: &str) -> Vec<(u64, [f64; 4], bool)> {
+        let Some(ws) = self.workspaces.iter().find(|w| w.output.as_deref() == Some(output) && w.active) else { return Vec::new() };
+        let mut l: Vec<(u64, [f64; 4], bool, bool, i64)> = self.windows.iter().filter(|(_, win)| win.1 == Some(ws.id)).filter_map(|(id, _)| {
+            let (Some(r), fl) = *self.tiles.get(id)? else { return None };
+            (r[2] > 4.0 && r[3] > 4.0).then(|| (*id, r, self.focused == Some(*id), fl, self.hist.get(id).copied().unwrap_or(0)))
+        }).collect();
+        l.sort_by_key(|w| (w.2, w.3, -w.4, w.0));
+        l.into_iter().map(|w| (w.0, w.1, w.2)).collect()
+    }
+
     /// a window over this box (logical, on `output`'s active workspace), as the shell's
     /// Niri.overlaps: within 4 px; a tiled window with no place known counts
     pub fn overlaps(&self, output: &str, x: f64, y: f64, w: f64, h: f64) -> bool {
@@ -175,6 +187,7 @@ impl State {
     }
     pub fn focused_id(&self) -> Option<u64> { self.focused }
     pub fn window_count(&self) -> usize { self.windows.len() }
+    pub fn has_window(&self, id: u64) -> bool { self.windows.contains_key(&id) }
 
     pub fn focused_title(&self) -> String {
         self.focused.and_then(|id| self.windows.get(&id)).map(|(t, _, _)| t.clone()).unwrap_or_default()

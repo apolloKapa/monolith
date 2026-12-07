@@ -52,7 +52,8 @@ fn read() -> Data {
         d.volume = v.split_whitespace().nth(1).and_then(|x| x.parse().ok()).unwrap_or(0.0);
         d.muted = v.contains("MUTED");
     }
-    if let Some(m) = run("playerctl", &["metadata", "--format", "{{status}}\t{{title}}\t{{artist}}"]) {
+    // (none without a player on the bus: playerctl not run to say so)
+    if crate::bus::players_there() == Some(false) {} else if let Some(m) = run("playerctl", &["metadata", "--format", "{{status}}\t{{title}}\t{{artist}}"]) {
         let p: Vec<&str> = m.splitn(3, '\t').collect();
         if p.len() == 3 && !p[1].is_empty() { d.media = Some((p[0] == "Playing", p[1].into(), p[2].into())); }
     }
@@ -69,7 +70,7 @@ fn read() -> Data {
         // (niri's: from its event stream, in the app)
         String::new()
     };
-    d.wifi = run("nmcli", &["-t", "radio", "wifi"]).map(|s| s == "enabled");
+    d.wifi = crate::bus::wifi_on().or_else(|| run("nmcli", &["-t", "radio", "wifi"]).map(|s| s == "enabled"));
     let adapter = std::fs::read_dir("/sys/class/bluetooth").map(|mut d| d.next().is_some()).unwrap_or(false);
     d.bluetooth = if !adapter { None } else { run("bluetoothctl", &["show"]) }.filter(|s| s.contains("Powered:")).map(|s| s.contains("Powered: yes"));
     d
@@ -103,7 +104,7 @@ fn ppd_props(conn: &zbus::blocking::Connection, name: &'static str, path: &'stat
 
 /// the power profile now ("power-saver", "balanced", "performance"; "" without a daemon)
 pub fn profile_get() -> String {
-    if let Ok(conn) = zbus::blocking::Connection::system() {
+    if let Some(conn) = crate::bus::system() {
         for (name, path) in PPD {
             let Some(p) = ppd_props(&conn, name, path) else { continue };
             let Ok(iface) = zbus::names::InterfaceName::try_from(name) else { continue };

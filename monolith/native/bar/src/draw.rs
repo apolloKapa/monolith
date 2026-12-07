@@ -1795,8 +1795,7 @@ pub fn menu_timing() -> (f32, f32) {
 fn anim_prefs() -> (bool, f32, f32) {
     use std::sync::Mutex;
     static C: Mutex<(Option<std::time::SystemTime>, bool, f32, bool, f32)> = Mutex::new((None, true, 140.0, false, 1.0));
-    let path = format!("{}/.config/monolith/next.json", std::env::var("HOME").unwrap_or_default());
-    let t = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+    let t = crate::settings::stamp().map(|s| s.0);
     let mut c = C.lock().unwrap_or_else(|e| e.into_inner());
     // (game mode stripping the shell down, or not any more: read again)
     static LEAN_WAS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

@@ -72,6 +72,24 @@ pub fn lean(on: bool) {
     });
 }
 
+/// Window frames making room (winframes.rs): the gaps between windows and round them set live
+/// to at least `gin` and `gout` px (each of your own kept where it's wider), nothing written; off
+/// again: Hyprland's config read again, which puts back its own. (A reload while they're on comes
+/// back here: see HyprConfigReloaded)
+pub fn frame_room(on: bool, gin: i64, gout: i64) {
+    if !here() { return; }
+    std::thread::spawn(move || {
+        if !on { let _ = ask("reload"); return; }
+        // (a gap is four numbers, "5 5 5 5", or one: the widest of them)
+        let now = |name: &str| -> i64 {
+            let v: Option<Value> = ask(&format!("j/getoption general:{name}")).and_then(|t| serde_json::from_str(&t).ok());
+            v.map_or(0, |v| v["css"].as_str().or(v["custom"].as_str()).map(|c| c.split_whitespace().filter_map(|x| x.parse::<f64>().ok()).fold(0.0f64, f64::max) as i64).or_else(|| v["int"].as_i64()).unwrap_or(0))
+        };
+        let (i, o) = (now("gaps_in").max(gin), now("gaps_out").max(gout));
+        let _ = eval(&format!("hl.config({{ general = {{ gaps_in = {i}, gaps_out = {o} }} }})")) || ask(&format!("[[BATCH]]keyword general:gaps_in {i};keyword general:gaps_out {o}")).is_some();
+    });
+}
+
 /// the focused window's process (game mode's End the focused program)
 pub fn focused_pid() -> Option<u64> {
     let v: Value = serde_json::from_str(&ask("j/activewindow")?).ok()?;
@@ -172,16 +190,48 @@ fn look() -> Option<Vec<Value>> {
     ])
 }
 
+/// windows are framed (winframes.rs): looked at all the time, as Hyprland says nothing of a
+/// window dragged or resized
+pub static FOLLOW: AtomicBool = AtomicBool::new(false);
+
 pub fn listen(tx: Sender<Value>) {
     let dirty = Arc::new(AtomicBool::new(true));
-    // (events come in bursts: one fresh look at most every 40 ms)
+    // (events come in bursts: one fresh look at most every 40 ms; while windows are framed, a
+    // look every 33 ms, sent only when something in it changed)
     let d = dirty.clone();
     let tx2 = tx.clone();
-    std::thread::spawn(move || loop {
-        if d.swap(false, Ordering::Relaxed) {
-            if let Some(evs) = look() { for e in evs { if tx2.send(e).is_err() { return; } } }
+    std::thread::spawn(move || {
+        let mut last = String::new();
+        let mut last_clients = String::new();
+        let mut full_at = std::time::Instant::now();
+        // (when the windows last moved: looked at every 6 ms for a while after, every 16 ms (a
+        // frame at 60 Hz) when they've been still. 160 asks a second all day, each the whole list
+        // of windows made up by Hyprland, for frames round windows nobody was moving)
+        let mut moved_at = std::time::Instant::now();
+        let pause = |moved_at: std::time::Instant| Duration::from_millis(if moved_at.elapsed() < Duration::from_secs(2) { 6 } else { 16 });
+        loop {
+            let asked = d.swap(false, Ordering::Relaxed);
+            // (windows framed: only where the windows are, looked at every few ms (one small ask);
+            // the whole look when that changed, or now and then. At 33 ms the frames trailed the
+            // window as it was dragged or resized)
+            if !asked && FOLLOW.load(Ordering::Relaxed) {
+                let Some(c) = ask("j/clients") else { std::thread::sleep(Duration::from_millis(40)); continue };
+                if c == last_clients && full_at.elapsed() < Duration::from_millis(500) { std::thread::sleep(pause(moved_at)); continue; }
+                if c != last_clients { moved_at = std::time::Instant::now(); }
+                last_clients = c;
+            }
+            full_at = std::time::Instant::now();
+            if asked || FOLLOW.load(Ordering::Relaxed) {
+                if let Some(evs) = look() {
+                    let now = serde_json::to_string(&evs).unwrap_or_default();
+                    if asked || now != last {
+                        last = now;
+                        for e in evs { if tx2.send(e).is_err() { return; } }
+                    }
+                }
+            }
+            std::thread::sleep(if FOLLOW.load(Ordering::Relaxed) { pause(moved_at) } else { Duration::from_millis(40) });
         }
-        std::thread::sleep(Duration::from_millis(40));
     });
     std::thread::spawn(move || loop {
         if let Some(s) = dir().and_then(|d| UnixStream::connect(format!("{d}/.socket2.sock")).ok()) {

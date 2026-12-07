@@ -10,7 +10,44 @@ use calloop::channel::Sender;
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Status { pub net: String, pub volume: Option<(f32, bool)>, pub weather: Option<crate::desk::Weather> }
 
-fn net() -> String {
+/// NetworkManager asked over D-Bus, as nmcli would have said it: an ethernet or Wi-Fi device
+/// "connected" (activated, and not by something other than NetworkManager). Running nmcli every
+/// 3 s cost more than the whole shell's drawing; this is a few questions on the system bus
+struct Nm { kinds: std::collections::HashMap<String, u32> }
+
+const NM: &str = "org.freedesktop.NetworkManager";
+
+impl Nm {
+    fn new() -> Option<Nm> { crate::bus::system().map(|_| Nm { kinds: Default::default() }) }
+    fn net(&mut self) -> Option<String> {
+        use zbus::zvariant::OwnedObjectPath;
+        let conn = crate::bus::system()?;
+        let proxy = |path: &str, iface: &'static str| crate::bus::proxy(&conn, NM, path.to_string(), iface);
+        // (not there: not started by asking it something, which the bus can do)
+        if !crate::bus::there(&conn, NM)? { return None; }
+        let devs: Vec<OwnedObjectPath> = proxy("/org/freedesktop/NetworkManager", NM)?.get_property("Devices").ok()?;
+        // (a device's kind never changes, and its path is never used again: asked once)
+        self.kinds.retain(|k, _| devs.iter().any(|d| d.as_str() == k));
+        let (mut lan, mut wifi) = (false, false);
+        for d in &devs {
+            let kind = match self.kinds.get(d.as_str()) { Some(k) => *k, None => { let k: u32 = proxy(d.as_str(), "org.freedesktop.NetworkManager.Device")?.get_property("DeviceType").ok()?; self.kinds.insert(d.to_string(), k); k } };
+            // (1 ethernet, 2 Wi-Fi)
+            if kind != 1 && kind != 2 { continue; }
+            let dev = proxy(d.as_str(), "org.freedesktop.NetworkManager.Device")?;
+            if dev.get_property::<u32>("State").ok()? != 100 { continue; }
+            // (nmcli's "connected (externally)": its connection made by something else)
+            let ac: OwnedObjectPath = dev.get_property("ActiveConnection").ok()?;
+            if ac.as_str() != "/" {
+                let flags: u32 = proxy(ac.as_str(), "org.freedesktop.NetworkManager.Connection.Active").and_then(|a| a.get_property("StateFlags").ok()).unwrap_or(0);
+                if flags & 0x80 != 0 { continue; }
+            }
+            if kind == 1 { lan = true; } else { wifi = true; }
+        }
+        Some(if lan { "lan" } else if wifi { "wifi" } else { "signal_disconnected" }.into())
+    }
+}
+
+fn net_nmcli() -> String {
     let out = Command::new("nmcli").args(["-t", "-f", "TYPE,STATE", "device"]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
     if out.lines().any(|l| l == "ethernet:connected") { "lan".into() } else if out.lines().any(|l| l == "wifi:connected") { "wifi".into() } else { "signal_disconnected".into() }
 }
@@ -75,8 +112,18 @@ pub fn watch(tx: Sender<Status>) {
     std::thread::spawn(move || {
         let mut st = Status::default();
         let mut first = true;
+        let sound = crate::pulse::listen();
+        let mut vol_at = std::time::Instant::now();
+        let mut nm = Nm::new();
+        let mut nm_tries = 0u32;
         loop {
-            let mut now = Status { net: net(), volume: volume(), weather: st.weather.clone() };
+            // (the volume read again only when the sound server said something changed, or now and
+            // then without that word, as it was every 3 s)
+            let mut heard = false;
+            while let Ok(l) = sound.try_recv() { heard |= l.contains(" sink ") || l.contains(" server "); }
+            let vol = if first || heard || !crate::pulse::running() || vol_at.elapsed() >= Duration::from_secs(30) { vol_at = std::time::Instant::now(); volume() } else { st.volume };
+            let net = match nm.as_mut().and_then(|n| n.net()) { Some(n) => n, None => { if nm_tries < 3 { nm_tries += 1; nm = Nm::new(); } net_nmcli() } };
+            let mut now = Status { net, volume: vol, weather: st.weather.clone() };
             // (the weather that came meanwhile: the newest)
             while let Ok(w) = wrx.try_recv() { now.weather = Some(w); }
             if now != st || first { first = false; st = now; if tx.send(st.clone()).is_err() { return; } }

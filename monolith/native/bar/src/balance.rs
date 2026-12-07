@@ -4,8 +4,7 @@
 //! put back), as the shell does.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -20,8 +19,7 @@ fn side(pos: &str, i: usize, n: usize) -> Option<usize> {
 
 /// the balance set for an output (-1 left .. 1 right)
 pub fn value(sink: &str) -> f64 {
-    let v: serde_json::Value = (*crate::settings::current()).clone();
-    v["audio"]["balance"][sink].as_f64().unwrap_or(0.0)
+    crate::settings::current()["audio"]["balance"][sink].as_f64().unwrap_or(0.0)
 }
 
 /// a balance kept for an output (0: none)
@@ -46,6 +44,9 @@ fn same(a: &[f64], b: &[f64]) -> bool { a.len() == b.len() && a.iter().zip(b).al
 
 /// the balance put on (or taken off) the default sink, if it isn't what it should be
 fn apply(state: &mut HashMap<u32, (Vec<f64>, Vec<f64>)>) {
+    // (no balance set for any output and none put on: nothing to do, and nothing asked of pactl
+    // and pw-dump. They were run every 5 s, three programs, for nothing)
+    if state.is_empty() && crate::settings::current()["audio"]["balance"].as_object().is_none_or(|o| o.values().all(|v| v.as_f64().unwrap_or(0.0) == 0.0)) { return; }
     let Some((name, id)) = sink() else { return };
     let value = value(&name);
     let Some(dump) = Command::new("pw-dump").arg(id.to_string()).output().ok().and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok()) else { return };
@@ -68,23 +69,12 @@ fn apply(state: &mut HashMap<u32, (Vec<f64>, Vec<f64>)>) {
 /// kept on for good: on each change to a sink (a little after), and every few seconds
 pub fn watch() {
     let (tx, rx) = mpsc::channel::<()>();
-    std::thread::spawn(move || loop {
-        // (it ends when the shell does: left behind, one a restart, they filled the sound server's
-        // room for clients and nothing new could listen)
-        let mut cmd = Command::new("pactl");
-        cmd.arg("subscribe").stdout(Stdio::piped()).stderr(Stdio::null());
-        unsafe { use std::os::unix::process::CommandExt; cmd.pre_exec(|| { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM); Ok(()) }); }
-        if let Ok(mut c) = cmd.spawn() {
-            if let Some(out) = c.stdout.take() {
-                for line in BufReader::new(out).lines() {
-                    let Ok(l) = line else { break };
-                    if l.contains(" sink ") || l.contains(" server ") { if tx.send(()).is_err() { let _ = c.kill(); return; } }
-                }
-            }
-            let _ = c.kill();
-            let _ = c.wait();
+    // (the shell's one `pactl subscribe`)
+    let lines = crate::pulse::listen();
+    std::thread::spawn(move || {
+        for l in lines {
+            if (l.contains(" sink ") || l.contains(" server ")) && tx.send(()).is_err() { return; }
         }
-        std::thread::sleep(Duration::from_secs(3));
     });
     std::thread::spawn(move || {
         let mut state = HashMap::new();

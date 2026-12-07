@@ -109,9 +109,12 @@ pub fn watch_media(tx: Sender<Media>, on: Arc<AtomicBool>) {
         let mut last = None;
         // (a cover that couldn't be fetched: not asked for again for a minute)
         let mut missed: Option<(String, std::time::Instant)> = None;
+        // (no player on the session bus: nothing playing, without running playerctl to say so.
+        // It was run every 2 s all day, a player there or not)
+        let none_there = || crate::bus::players_there() == Some(false);
         while on.load(Ordering::Relaxed) {
             let mut want: Option<(String, std::path::PathBuf)> = None;
-            let m = Command::new("playerctl").args(["metadata", "--format", "{{status}}\t{{title}}\t{{artist}}\t{{mpris:artUrl}}\t{{position}}\t{{mpris:length}}\t{{xesam:album}}\t{{xesam:url}}"]).output().ok()
+            let m = if none_there() { Media::default() } else { Command::new("playerctl").args(["metadata", "--format", "{{status}}\t{{title}}\t{{artist}}\t{{mpris:artUrl}}\t{{position}}\t{{mpris:length}}\t{{xesam:album}}\t{{xesam:url}}"]).output().ok()
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty()).map(|s| {
                     let p: Vec<&str> = s.split('\t').collect();
                     let g = |i: usize| p.get(i).copied().unwrap_or("").to_string();
@@ -124,7 +127,7 @@ pub fn watch_media(tx: Sender<Media>, on: Arc<AtomicBool>) {
                     };
                     Media { playing: g(0) == "Playing", title: g(1), artist: g(2), art,
                         pos: g(4).parse::<f64>().unwrap_or(0.0) / 1e6, len: g(5).parse::<f64>().unwrap_or(0.0) / 1e6, album: g(6), url: g(7) }
-                }).unwrap_or_default();
+                }).unwrap_or_default() };
             if last.as_ref() != Some(&m) { last = Some(m.clone()); if tx.send(m).is_err() { return; } }
             if let Some((url, to)) = want {
                 if missed.as_ref().is_none_or(|(u, t)| *u != url || t.elapsed() >= Duration::from_secs(60)) {
