@@ -507,7 +507,7 @@ impl State {
 fn fade(c: Color, a: f32) -> Color { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
 
 fn round_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
-    let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
+    let r = if crate::draw::look().square { 0.0 } else { r.min(w / 2.0).min(h / 2.0).max(0.0) };
     if r < 0.01 { return tiny_skia::Rect::from_xywh(x, y, w, h).map(tiny_skia::PathBuilder::from_rect); }
     rounded(x, y, w, h, r)
 }

@@ -1076,7 +1076,8 @@ pub fn blobs_on() -> bool { (look().blobs || look().chamfer || crate::finish::sn
 /// its own box (at the canvas's edge), nor lines, tracks and dots (under 70 px across). A card's
 /// edge and its inside (a px in) count the same, so both are bubbles or neither is
 fn bubbles_here(pm: &PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32) -> bool {
-    if !BUBBLY.with(|b| b.get()) || r <= 2.0 { return false; }
+    // (square corners asked for (Roundness 0): plain square boxes, no bubbles; they stayed round)
+    if !BUBBLY.with(|b| b.get()) || r <= 2.0 || look().square { return false; }
     // (only on the menu's own canvas: a picture made on the side, a preview's little stage, is drawn plain)
     if BLOB_CANVAS.with(|c| c.get()).is_some_and(|c| c != (pm.width(), pm.height())) { return false; }
     // (sized and placed as the edge would be: an inside a px or two in is measured out to it)
@@ -1756,6 +1757,9 @@ pub fn still_mode(still: &Option<Vec<u8>>, len: usize, progress: f32, _in_frame:
 pub enum Anim { Zoom, Pop, Slide, Drop, Fade, Unfold, Rise,
     /// the side panel (sidepanel.rs): in from the screen's right edge, its whole width
     Side,
+    /// out of the bar (Where menus open → From the bar): it unrolls from the bar's edge (0 top,
+    /// 1 bottom, 2 left, 3 right), first narrow then settling to its width, and rolls back into it
+    Grow(u8),
     /// the style's own effect (fx.rs): it draws the menu in and out itself
     Fx(crate::fx::Kind) }
 
@@ -1769,6 +1773,14 @@ pub fn outline(text: Color, accent: Color) -> (f32, Color) {
     let l = look();
     let a = |c: Color, k: f32| Color::from_rgba(c.red(), c.green(), c.blue(), c.alpha() * k).unwrap_or(c);
     (l.outline, match l.outline_role { "accent" => accent, "accentSoft" => a(accent, 0.5), "ink" | "text" => text, _ => a(text, 0.22) })
+}
+
+/// a menu's way in for `page`: out of the bar when it's set to come from the bar (not with a
+/// style's own effect, nor Dynamic, which has its own way out of the bar's module)
+pub fn menu_anim_for(page: &str) -> Anim {
+    let a = menu_anim();
+    if matches!(a, Anim::Fx(_)) || menu_dynamic() { return a; }
+    match crate::menu_bar_edge(page) { Some(e) => Anim::Grow(e), None => a }
 }
 
 pub fn menu_anim() -> Anim {
@@ -1839,7 +1851,7 @@ pub const BLUR_FROM: f32 = 0.9;
 /// a menu's shape at `t` of its way in: how wide and tall it is (of its full size, about its
 /// middle) and how far down it's moved (pixels at scale `s`). The picture and the blur behind it
 /// both go by this, so the blur doesn't stand out around a menu still growing
-pub fn anim_box(anim: Anim, t: f32, s: f32) -> (f32, f32, f32) {
+pub fn anim_box(anim: Anim, t: f32, s: f32, h: f32) -> (f32, f32, f32) {
     let back_out = |t: f32| { let (c1, c3, u) = (1.5f32, 2.5f32, t - 1.0); 1.0 + c3 * u * u * u + c1 * u * u };
     match anim {
         Anim::Zoom => { let z = 0.94 + 0.06 * t; (z, z, 0.0) }
@@ -1850,13 +1862,33 @@ pub fn anim_box(anim: Anim, t: f32, s: f32) -> (f32, f32, f32) {
         Anim::Unfold => (0.96 + 0.04 * t, t.max(0.006), 0.0),
         // (the start menu: up out of the taskbar)
         Anim::Rise => { let z = 0.95 + 0.05 * t; (z, z, (1.0 - t) * 56.0 * s) }
+        Anim::Grow(e) => {
+            // (along: out of the bar on a quick ease that settles softly; across: a touch narrower
+            // at first, widening a hair past and back)
+            let tt = t.clamp(0.0, 1.0);
+            // (t is already on the menus' curve: used as it is)
+            let along = tt.max(0.004);
+            let across = (0.9 + 0.1 * back_out(tt)).clamp(0.9, 1.012);
+            match e {
+                0 => (across, along, -(1.0 - along) * h / 2.0),
+                1 => (across, along, (1.0 - along) * h / 2.0),
+                _ => (along, across, 0.0),
+            }
+        }
         Anim::Side | Anim::Fx(_) => (1.0, 1.0, 0.0),
     }
 }
 
 /// how far right of its place a picture is drawn `t` of its way in (px, `w` its width): only the
 /// side panel moves across
-pub fn anim_dx(anim: Anim, t: f32, w: f32) -> f32 { if anim == Anim::Side { (1.0 - t.clamp(0.0, 1.0)) * w } else { 0.0 } }
+pub fn anim_dx(anim: Anim, t: f32, w: f32) -> f32 {
+    match anim {
+        Anim::Side => (1.0 - t.clamp(0.0, 1.0)) * w,
+        // (out of a bar down a side: its edge against the bar, the rest unrolling from it)
+        Anim::Grow(e @ (2 | 3)) => { let along = anim_box(anim, t, 1.0, 0.0).0; (1.0 - along) * w / 2.0 * if e == 2 { -1.0 } else { 1.0 } }
+        _ => 0.0,
+    }
+}
 
 /// the finished picture `progress` of its way in (0..1, on its curve: where it is), `alpha` there
 /// (its fade has a curve of its own), moved as `anim` says; `s` the screen's scale (for the
@@ -1868,7 +1900,7 @@ pub fn still_apply(src: &[u8], dst: &mut [u8], w: u32, h: u32, progress: f32, al
     if let Anim::Fx(kind) = anim { crate::fx::apply(kind, src, dst, w, h, alpha.abs(), alpha < 0.0, s); return; }
     let t = progress.clamp(0.0, 1.0);
     let k = (alpha.clamp(0.0, 1.0) * 256.0) as u32;
-    let (sx, sy, dy) = anim_box(anim, t, s);
+    let (sx, sy, dy) = anim_box(anim, t, s, h as f32);
     let row = w * 4;
     let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
     let dx = anim_dx(anim, t, w as f32).round();
@@ -1977,6 +2009,14 @@ pub struct Fade {
     changed: Option<std::time::Instant>,
 }
 
+// the pointer's last doing: moved over things (when), or pressed / scrolled after
+static HOVERED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+/// the pointer moved (true) or pressed, let go or scrolled (false)
+pub fn pointer_hovered(moved: bool) { *HOVERED.lock().unwrap_or_else(|e| e.into_inner()) = moved.then(std::time::Instant::now); }
+/// a change now is the pointer moving over things (a highlight): shown at once, never faded. The
+/// fade trailed the pointer, the highlight a beat behind it, slower still at a slower animation speed
+fn hover_change() -> bool { HOVERED.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| t.elapsed().as_millis() < 250) }
+
 /// how long such a fade takes (ms): 140 over the animation speed, 70 to 300
 pub fn fade_ms() -> f32 { anim_prefs().1 }
 
@@ -2032,7 +2072,7 @@ impl Fade {
         // fade each would trail behind)
         let busy = self.changed.is_some_and(|t| t.elapsed().as_millis() < 160);
         self.changed = Some(std::time::Instant::now());
-        if !allow || busy { self.shown.copy_from_slice(canvas); self.from = None; return false; }
+        if !allow || busy || hover_change() { self.shown.copy_from_slice(canvas); self.from = None; return false; }
         // the rows that differ
         let rows = canvas.len() / row;
         let y0 = (0..rows).find(|y| canvas[y * row..(y + 1) * row] != self.shown[y * row..(y + 1) * row]).unwrap_or(0);

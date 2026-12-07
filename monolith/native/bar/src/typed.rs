@@ -46,10 +46,47 @@ thread_local! {
     static BUSY: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
+/// the caret and the selection of the field being typed in: the text it's for (as shown: a
+/// password's dots), where the caret is and where the selection started (letters from the start;
+/// the same: nothing selected). A field whose text is another has its caret at its end
+struct Cur { shown: String, caret: usize, anchor: usize }
 thread_local! {
-    /// the text shown in the field whose whole text is selected (Ctrl+A, a double click): drawn
-    /// with a highlight behind it, replaced by what's typed or pasted, gone with Backspace
-    static SELECTED: RefCell<Option<String>> = const { RefCell::new(None) };
+    static CUR: RefCell<Option<Cur>> = const { RefCell::new(None) };
+    /// where each field's letters end as last drawn (canvas pixels from its start; by its text as
+    /// shown, and where it starts): a click is put between the nearest two
+    static GEO: RefCell<Vec<(String, f32, f32, f32, Vec<f32>)>> = const { RefCell::new(Vec::new()) };
+}
+/// a field's caret and the selection's other end (letters), its text `shown`
+fn cur_for(shown: &str) -> (usize, usize) {
+    let n = shown.chars().count();
+    CUR.with(|c| c.borrow().as_ref().filter(|c| c.shown == shown).map_or((n, n), |c| (c.caret.min(n), c.anchor.min(n))))
+}
+fn set_cur(shown: String, caret: usize, anchor: usize) { CUR.with(|c| *c.borrow_mut() = Some(Cur { shown, caret, anchor })); }
+/// the selected part of a field's text (letters from, to), if any
+pub fn selection(shown: &str) -> Option<(usize, usize)> { let (c, a) = cur_for(shown); (c != a).then(|| (c.min(a), c.max(a))) }
+/// a press at `x`, `y` (canvas pixels) on a field drawn there with text in it: its caret put
+/// there (Shift: selecting to there); the field's text, to drag the selection on with
+pub fn press_at(x: f32, y: f32, extend: bool) -> Option<String> {
+    let shown = GEO.with(|g| g.borrow().iter().rev().find(|f| {
+        let (x0, mid, px, end) = (f.1, f.2, f.3, f.4.last().copied().unwrap_or(0.0));
+        !f.0.is_empty() && (y - mid).abs() < px * 0.9 && x >= x0 - px && x <= x0 + end + px * 3.0
+    }).map(|f| f.0.clone()))?;
+    click(&shown, x, extend).then_some(shown)
+}
+/// a click in a field showing `shown` at `x` (canvas pixels): the caret there; with `extend` (Shift
+/// held, or dragged) the selection runs from where it was to there. False: no such field drawn
+pub fn click(shown: &str, x: f32, extend: bool) -> bool {
+    let Some(at) = GEO.with(|g| g.borrow().iter().find(|f| f.0 == shown).map(|f| {
+        let (x0, ends) = (f.1, &f.4);
+        let mut best = (0usize, (x - x0).abs());
+        for (i, e) in ends.iter().enumerate() { let d = (x - (x0 + e)).abs(); if d < best.1 { best = (i + 1, d); } }
+        best.0
+    })) else { return false };
+    let (_, anchor) = cur_for(shown);
+    let (c0, _) = cur_for(shown);
+    let anchor = if extend { if selection(shown).is_some() { anchor } else { c0 } } else { at };
+    set_cur(shown.to_string(), at, anchor);
+    true
 }
 
 /// what a key did to a field's text (`edit`)
@@ -65,10 +102,10 @@ pub enum Edit {
 
 /// the whole text of a field is selected (what `shown` is: the text, or its dots for a password)
 pub fn select_all(shown: &str) {
-    SELECTED.with(|s| *s.borrow_mut() = (!shown.is_empty()).then(|| shown.to_string()));
+    if shown.is_empty() { unselect(); } else { set_cur(shown.to_string(), shown.chars().count(), 0); }
 }
-pub fn unselect() { SELECTED.with(|s| *s.borrow_mut() = None); }
-fn selected(shown: &str) -> bool { !shown.is_empty() && SELECTED.with(|s| s.borrow().as_deref() == Some(shown)) }
+/// nothing selected, the caret back at the end
+pub fn unselect() { CUR.with(|c| *c.borrow_mut() = None); }
 
 /// what's on the clipboard, as one line of text (nothing if it isn't text, or wl-paste isn't there)
 fn clipboard_text() -> String {
@@ -93,53 +130,75 @@ fn copy(t: &str) {
 #[allow(clippy::too_many_arguments)]
 pub fn edit(text: &mut String, sym: smithay_client_toolkit::seat::keyboard::Keysym, utf8: Option<&str>, ctrl: bool, shift: bool, secret: Option<char>, max: usize) -> Edit {
     use smithay_client_toolkit::seat::keyboard::Keysym;
-    let shown = match secret { Some(d) => d.to_string().repeat(text.chars().count()), None => text.clone() };
-    let sel = selected(&shown) || (secret.is_some() && !text.is_empty() && SELECTED.with(|s| s.borrow().as_deref().is_some_and(|x| x.chars().all(|c| Some(c) == secret) && x.chars().count() == text.chars().count())));
-    let fit = |t: &str, room: usize| -> String { t.chars().take(room).collect() };
-    let room = |t: &String| max.saturating_sub(t.chars().count());
+    let shown_of = |t: &[char]| -> String { match secret { Some(d) => d.to_string().repeat(t.len()), None => t.iter().collect() } };
+    let mut chars: Vec<char> = text.chars().collect();
+    let n = chars.len();
+    let (mut caret, mut anchor) = cur_for(&shown_of(&chars));
+    let (a, b) = (caret.min(anchor), caret.max(anchor));
+    let sel = a != b;
+    // (a word's start before `i`, its end after it)
+    let word_left = |c: &[char], i: usize| { let mut j = i; while j > 0 && c[j - 1].is_whitespace() { j -= 1; } while j > 0 && !c[j - 1].is_whitespace() { j -= 1; } j };
+    let word_right = |c: &[char], i: usize| { let mut j = i; while j < c.len() && c[j].is_whitespace() { j += 1; } while j < c.len() && !c[j].is_whitespace() { j += 1; } j };
     let out = match sym {
-        Keysym::a | Keysym::A if ctrl => { if text.is_empty() { Edit::Handled } else { select_all(&shown); return Edit::Handled } }
-        Keysym::Home if shift => { if !text.is_empty() { select_all(&shown); } return Edit::Handled }
-        Keysym::c | Keysym::C | Keysym::Insert if ctrl => { if secret.is_none() { copy(text); } return Edit::Handled }
+        Keysym::a | Keysym::A if ctrl => { if n == 0 { return Edit::Handled; } caret = n; anchor = 0; Edit::Handled }
+        Keysym::c | Keysym::C | Keysym::Insert if ctrl => {
+            if secret.is_none() && n > 0 { let (f, t) = if sel { (a, b) } else { (0, n) }; copy(&chars[f..t].iter().collect::<String>()); }
+            return Edit::Handled;
+        }
         Keysym::x | Keysym::X if ctrl => {
-            if secret.is_some() || text.is_empty() { return Edit::Handled }
-            copy(text); text.clear(); Edit::Changed
+            if secret.is_some() || n == 0 { return Edit::Handled; }
+            let (f, t) = if sel { (a, b) } else { (0, n) };
+            copy(&chars[f..t].iter().collect::<String>());
+            chars.drain(f..t); caret = f; anchor = f; Edit::Changed
         }
-        Keysym::v | Keysym::V if ctrl => paste(text, sel, max),
-        Keysym::Insert if shift => paste(text, sel, max),
-        Keysym::BackSpace | Keysym::Delete if sel => { text.clear(); Edit::Changed }
-        Keysym::BackSpace if ctrl => {
-            // (the last word, and the spaces after it)
-            let t = text.trim_end().to_string();
-            let cut = t.rfind(|c: char| c.is_whitespace()).map(|i| i + 1).unwrap_or(0);
-            text.truncate(cut);
-            Edit::Changed
+        Keysym::v | Keysym::V if ctrl => { let t = clipboard_text(); if t.is_empty() { return Edit::Handled; } chars.drain(a..b); let add: Vec<char> = t.chars().take(max.saturating_sub(chars.len())).collect(); let k = add.len(); chars.splice(a..a, add); caret = a + k; anchor = caret; Edit::Changed }
+        Keysym::Insert if shift => { let t = clipboard_text(); if t.is_empty() { return Edit::Handled; } chars.drain(a..b); let add: Vec<char> = t.chars().take(max.saturating_sub(chars.len())).collect(); let k = add.len(); chars.splice(a..a, add); caret = a + k; anchor = caret; Edit::Changed }
+        Keysym::BackSpace | Keysym::Delete if sel => { chars.drain(a..b); caret = a; anchor = a; Edit::Changed }
+        Keysym::BackSpace => {
+            let from = if ctrl { word_left(&chars, caret) } else { caret.saturating_sub(1) };
+            if from == caret { return Edit::Handled; }
+            chars.drain(from..caret); caret = from; anchor = from; Edit::Changed
         }
-        Keysym::BackSpace => { if text.pop().is_some() { Edit::Changed } else { Edit::Handled } }
+        Keysym::Delete => {
+            let to = if ctrl { word_right(&chars, caret) } else { (caret + 1).min(n) };
+            if to == caret { return Edit::Handled; }
+            chars.drain(caret..to); anchor = caret; Edit::Changed
+        }
+        // (the caret along the text, Ctrl a word at a time, Shift selecting; at its end with nothing
+        // selected an arrow is the field's own (the next result, say))
+        Keysym::Left | Keysym::KP_Left => {
+            if n == 0 || (!sel && !shift && caret == 0) { return Edit::None; }
+            if sel && !shift { caret = a; } else { caret = if ctrl { word_left(&chars, caret) } else { caret.saturating_sub(1) }; }
+            if !shift { anchor = caret; }
+            Edit::Handled
+        }
+        Keysym::Right | Keysym::KP_Right => {
+            if n == 0 || (!sel && !shift && caret == n) { return Edit::None; }
+            if sel && !shift { caret = b; } else { caret = if ctrl { word_right(&chars, caret) } else { (caret + 1).min(n) }; }
+            if !shift { anchor = caret; }
+            Edit::Handled
+        }
+        Keysym::Home | Keysym::KP_Home => { if n == 0 { return Edit::None; } caret = 0; if !shift { anchor = 0; } Edit::Handled }
+        Keysym::End | Keysym::KP_End => { if n == 0 { return Edit::None; } caret = n; if !shift { anchor = n; } Edit::Handled }
         _ if ctrl => Edit::None,
         _ => match utf8.filter(|t| !t.is_empty() && t.chars().all(|c| !c.is_control())) {
             Some(t) => {
-                if sel { text.clear(); }
-                let add = fit(t, room(text));
-                if add.is_empty() && !sel { return Edit::Handled }
-                text.push_str(&add);
+                chars.drain(a..b);
+                let add: Vec<char> = t.chars().take(max.saturating_sub(chars.len())).collect();
+                if add.is_empty() && !sel { return Edit::Handled; }
+                let k = add.len();
+                chars.splice(a..a, add);
+                caret = a + k; anchor = caret;
                 Edit::Changed
             }
-            None => { if matches!(sym, Keysym::Escape | Keysym::Left | Keysym::Right | Keysym::End | Keysym::Home) { unselect(); } return Edit::None }
+            None => { if sym == Keysym::Escape { unselect(); } return Edit::None }
         },
     };
-    unselect();
+    *text = chars.iter().collect();
+    set_cur(shown_of(&chars), caret, anchor);
     out
 }
 
-fn paste(text: &mut String, sel: bool, max: usize) -> Edit {
-    let t = clipboard_text();
-    if t.is_empty() { return Edit::Handled; }
-    if sel { text.clear(); }
-    let room = max.saturating_sub(text.chars().count());
-    text.extend(t.chars().take(room));
-    Edit::Changed
-}
 
 /// something typed is still on its way: another frame is wanted
 pub fn moving() -> bool { BUSY.with(|b| b.get().is_some_and(|t| Instant::now() < t)) }
@@ -172,17 +231,27 @@ impl Painter {
     #[allow(clippy::too_many_arguments)]
     pub fn typed(&mut self, pm: &mut PixmapMut, id: u64, s: &str, x: f32, mid: f32, px: f32, col: Color, k: u8) -> f32 {
         let width = self.width_k(s, px, k);
-        // (all of it selected: a highlight behind it)
-        if selected(s) {
+        // (where each letter ends: the caret's place, a selection's, a click's)
+        let all: Vec<char> = s.chars().collect();
+        let mut sum = 0.0;
+        let mut ends: Vec<f32> = all.iter().map(|&c| { sum += self.advance(c, px, k); sum }).collect();
+        if sum > 0.0 { let fix = width / sum; for e in &mut ends { *e *= fix; } }
+        let at = |i: usize| if i == 0 { 0.0 } else { ends.get(i - 1).copied().unwrap_or(width) };
+        GEO.with(|g| { let mut g = g.borrow_mut(); g.retain(|f| f.0 != s); if g.len() > 16 { g.remove(0); } g.push((s.to_string(), x, mid, px, ends.clone())); });
+        let (caret_i, _) = cur_for(s);
+        let caret_w = at(caret_i);
+        // (what's selected: a highlight behind it)
+        if let Some((f, t)) = selection(s) {
             let hl = Color::from_rgba(col.red(), col.green(), col.blue(), 0.22).unwrap_or(col);
-            Painter::pill_plain(pm, x - px * 0.15, mid - px * 0.72, width + px * 0.3, px * 1.44, px * 0.2, hl);
+            let (x0, x1) = (at(f), at(t));
+            Painter::pill_plain(pm, x + x0 - px * 0.1, mid - px * 0.72, x1 - x0 + px * 0.2, px * 1.44, px * 0.2, hl);
         }
         let (t_in, t_out) = (draw::ms(IN_MS), draw::ms(OUT_MS));
         // (animations off, or emoji in their own colours: as it is)
         if t_in <= 0.0 || k == 2 {
             FIELDS.with(|m| m.borrow_mut().remove(&id));
             self.text_k(pm, s, x, mid, px, col, k);
-            return x + width;
+            return x + caret_w;
         }
         let now = Instant::now();
         let mut f = FIELDS.with(|m| m.borrow_mut().remove(&id)).unwrap_or_else(|| Field::at(s, width, now));
@@ -209,7 +278,7 @@ impl Painter {
             }
         }
         f.seen = now;
-        f.caret.go(width, draw::ms(CARET_MS), draw::OUT_CUBIC);
+        f.caret.go(caret_w, draw::ms(CARET_MS), draw::OUT_CUBIC);
 
         let mut busy = 0f32;
         // the letters taken out: lifting off, shrinking, fading

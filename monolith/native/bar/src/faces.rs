@@ -361,7 +361,12 @@ pub fn lumen(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, n: &Now) {
     let light = |hand: f32, mark: f32, reach: f32| { let off = ((hand - mark) % 360.0 + 360.0) % 360.0; let gap = off.min(360.0 - off); if gap >= reach { 0.0 } else { (gap / reach * std::f32::consts::FRAC_PI_2).cos().powi(2) } };
     let lights: Vec<(f32, f32, f32)> = (0..12).map(|k| { let m = k as f32 * 30.0; (light(hour_deg, m, 45.0), light(minute_deg, m, 40.0), light(second_deg, m, 32.0) * 0.85) }).collect();
     let lit: Vec<f32> = lights.iter().map(|l| l.0.max(l.1).max(l.2)).collect();
-    let dial = p.colors.roles.get("primary_container").copied().unwrap_or((100, 100, 100));
+    // (its Main colour: the hour and minute hands and the dial's shade (a deep tone of it, blue
+    // first as the dial's tones are kept); the
+    // Accent: the seconds. Neither was used: the clock stayed the theme's whatever they were)
+    let has = |key: &str| n.o[key].as_str().is_some_and(|v| !v.is_empty());
+    let (main, accent, _) = inks(p, n);
+    let dial = if has("mainColor") { let t = |v: f32| ((v * 0.34 + 0.04) * 255.0) as u8; (t(main.blue()), t(main.green()), t(main.red())) } else { p.colors.roles.get("primary_container").copied().unwrap_or((100, 100, 100)) };
     let (il, ik, id) = (lighter(dial, 1.16), lighter(dial, 1.0), lighter(dial, 1.0 / 1.1));
     // the disc (lumendial.frag, pixel for pixel)
     let base = side * 0.435;
@@ -443,10 +448,10 @@ pub fn lumen(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, n: &Now) {
             }
         }
     });
-    let hour_ink = rgb(p, "secondary", (255, 255, 255), 1.0);
-    let minute_ink = rgb(p, "primary", (208, 208, 208), 1.0);
-    let second_ink = rgb(p, "tertiary", (192, 192, 192), 1.0);
-    let figure = rgb(p, "on_primary_container", (0, 0, 0), 1.0);
+    let hour_ink = if has("mainColor") { main } else { rgb(p, "secondary", (255, 255, 255), 1.0) };
+    let minute_ink = if has("mainColor") { crate::draw::lerp(main, c(255, 255, 255, 255), 0.25) } else { rgb(p, "primary", (208, 208, 208), 1.0) };
+    let second_ink = if has("accentColor") { accent } else { rgb(p, "tertiary", (192, 192, 192), 1.0) };
+    let figure = if has("mainColor") { crate::draw::lerp(main, c(255, 255, 255, 255), 0.5) } else { rgb(p, "on_primary_container", (0, 0, 0), 1.0) };
     // the hour marks: a dot, or (near a hand) a lit circle with the number
     for k in 0..12 {
         let hour = k + 1;

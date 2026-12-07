@@ -509,15 +509,17 @@ pub fn put(canvas: &mut [u8], cw: i32, ch: i32, x: i32, y: i32, p: &Pixmap) {
 /// how far into its way in (`t_in`, 0..1) or out (`t_out`) a frame is: its opacity, and its size
 /// (1: its own; a little smaller on its way in, it grows into place)
 pub fn anim(t_in: f32, t_out: f32) -> (f32, f32) {
-    let e = |t: f32| { let t = t.clamp(0.0, 1.0); 1.0 - (1.0 - t).powi(3) };
-    let (ei, eo) = (e(t_in), e(t_out));
-    (ei * (1.0 - eo), (0.9 + 0.1 * ei) * (1.0 - 0.05 * eo))
+    // (its size eases out, no sudden stop; its opacity starts and ends gently, no pop)
+    let out = |t: f32| { let t = t.clamp(0.0, 1.0); 1.0 - (1.0 - t).powi(4) };
+    let soft = |t: f32| { let t = t.clamp(0.0, 1.0); t * t * t * (t * (t * 6.0 - 15.0) + 10.0) };
+    let a = soft((t_in * 1.25).min(1.0)) * (1.0 - soft(t_out));
+    (a, (0.92 + 0.08 * out(t_in)) * (1.0 - 0.06 * out(t_out)))
 }
 
 /// how long a frame's way in and out take (ms), at the animations' speed; None: no animations
 pub fn anim_ms() -> Option<(f32, f32)> {
     let sp = crate::draw::anim_speed();
-    (sp > 0.0).then(|| (320.0 / sp, 220.0 / sp))
+    (sp > 0.0).then(|| (380.0 / sp, 260.0 / sp))
 }
 
 /// a strip as `put` does, at opacity `a`, its place drawn in towards (`cx`, `cy`) (px) as the

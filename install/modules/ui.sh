@@ -139,8 +139,19 @@ term_size() {
     [[ "$TR" =~ ^[0-9]+$ ]] || TR=24
     [[ "$TC" =~ ^[0-9]+$ ]] || TC=80
 }
+# a text without its colour codes ($SP). (A loop over them, not ${1//pattern/}: an extglob
+# substitution took half a second on a gradient line, a code before every letter, and the finish
+# screen measures one on every key, so moving between its buttons lagged)
+strip_sgr() {
+    local s=$1 out=""
+    while [[ $s == *$'\e['* ]]; do
+        out+=${s%%$'\e['*}; s=${s#*$'\e['}
+        if [[ $s =~ ^[0-9\;]*m ]]; then s=${s:${#BASH_REMATCH}}; else out+=$'\e['; fi
+    done
+    SP=$out$s
+}
 # how wide a text is on screen ($VL), its colours not counted
-vlen() { local s="${1//$'\e['*([0-9;])m/}"; VL=${#s}; }
+vlen() { strip_sgr "$1"; VL=${#SP}; }
 # a text made exactly `w` wide ($FT): padded with spaces, or cut with … when it's longer
 fit() {
     local text=$1 w=$2
@@ -148,8 +159,8 @@ fit() {
     if (( VL <= w )); then
         printf -v FT '%s%*s' "$text" $(( w - VL )) ''
     else
-        local plain="${text//$'\e['*([0-9;])m/}"
-        FT="${plain:0:$(( w - 1 ))}…"
+        strip_sgr "$text"
+        FT="${SP:0:$(( w - 1 ))}…"
     fi
 }
 # a text in lines at most `w` wide (plain text), in the array WRAP
@@ -196,8 +207,15 @@ panel_draw() {
     PANEL_KEY=$key
     if [ "$logo" = true ]; then
         local ll=$(( (TC - lw) / 2 + 1 )) r=$top l
-        for l in "${MONO_LOGO[@]}"; do
-            grad_build "$l"; buf+=$'\e['"${r};${ll}H${BOLD}${GL}"; r=$(( r + 1 ))
+        # (the logo's colours worked out once: letter by letter it was half a second of every
+        # redraw, so each arrow key on a menu took that long to move the highlight)
+        if [ "${LOGO_GL_TC:-}" != "$TRUECOLOR" ] || [ ${#LOGO_GL[@]} -eq 0 ]; then
+            LOGO_GL=()
+            for l in "${MONO_LOGO[@]}"; do grad_build "$l"; LOGO_GL+=("$GL"); done
+            LOGO_GL_TC=$TRUECOLOR
+        fi
+        for l in "${LOGO_GL[@]}"; do
+            buf+=$'\e['"${r};${ll}H${BOLD}${l}"; r=$(( r + 1 ))
         done
         local tag="A really good Linux shell :3"
         buf+=$'\e['"$(( r + 1 ));$(( (TC - ${#tag}) / 2 + 1 ))H${DIM}${tag}${RESET}"

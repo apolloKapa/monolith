@@ -32,11 +32,39 @@ thread_local! {
 }
 pub fn set_side(s: i8) { SIDE.with(|c| c.set(s.signum())); }
 pub fn side() -> i8 { SIDE.with(|c| c.get()) }
+
+thread_local! {
+    /// Island under a bar along the top: the newest card is part of the bar, its colour and its
+    /// ears' size (the curves joining it to the bar's underside). The surface's top is then
+    /// HEAD over the bar's bottom edge, and nothing is drawn over that edge: a card comes down out
+    /// of the bar and goes back up into it
+    static JOIN: std::cell::Cell<Option<(tiny_skia::Color, f32)>> = const { std::cell::Cell::new(None) };
+    /// a card drawn without its own background (the joined one has the bar's shape under it)
+    static BARE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+pub fn set_join(j: Option<(tiny_skia::Color, f32)>) { JOIN.with(|c| c.set(j)); }
+pub fn joined() -> Option<(tiny_skia::Color, f32)> { JOIN.with(|c| c.get()) }
+fn ear_room() -> f32 { joined().map_or(0.0, |j| j.1.ceil()) }
 /// the popups' surface: the cards and, at a side, the strip between them and the screen's edge
-/// (a card sliding off goes out over it, off the screen itself)
-pub fn width() -> u32 { W + if side() != 0 { EDGE } else { 0 } }
+/// (a card sliding off goes out over it, off the screen itself); joined to the bar, room for the ears
+pub fn width() -> u32 { W + if side() != 0 { EDGE } else { 0 } + 2 * ear_room() as u32 }
 /// where the cards start in that surface
-pub fn x0() -> f32 { if side() < 0 { EDGE as f32 } else { 0.0 } }
+pub fn x0() -> f32 { if side() < 0 { EDGE as f32 } else { ear_room() } }
+
+/// a card as the joined one is drawn: the bar's shape and colour under it (thrown.rs's copy)
+pub fn draw_joined(p: &mut Painter, pm: &mut PixmapMut, n: &Note, w: f32, ch: f32, s: f32, col: tiny_skia::Color) {
+    let r = 16.0 * s;
+    joined_body(pm, 0.0, 0.0, w * s, ch * s, r, col);
+    BARE.with(|b| b.set(true));
+    draw_card(p, pm, n, 0.0, 0.0, w, ch, s, true, false);
+    BARE.with(|b| b.set(false));
+}
+/// the joined card's shape: square along the bar, its other corners the system's (Roundness,
+/// square or cut, as every card's): a card reaching up past the picture's top, its top corners cut off
+fn joined_body(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: tiny_skia::Color) {
+    let up = h.max(r * 2.0) + 2.0;
+    crate::draw::Painter::pill_plain(pm, x, y - up, w, h + up, r, col);
+}
 
 // ── the popups' motion, as the shell's Popups.qml: a card drops in from above with a little
 // overshoot and fades in, a dismissed one slides off towards the screen's edge and fades, and the
@@ -269,7 +297,9 @@ pub fn draw_card(p: &mut Painter, pm: &mut PixmapMut, n: &Note, x: f32, y: f32, 
     let danger = p.colors.m("error", (255, 180, 171), 1.0);
     let selected = p.colors.m("secondary_container", (79, 79, 79), 1.0);
     let mut boxes = Vec::new();
-    if popup {
+    if popup && BARE.with(|b| b.get()) {
+        // (its shape is drawn already: the bar's, joined to it)
+    } else if popup {
         // (the hairline edge, its inside cleared, then the card: one layer of see-through)
         let hair = p.colors.hair;
         Painter::pill(pm, x * s, y * s, w * s, ch * s, 16.0 * s, crate::draw::rim(hair, p.colors.card()));
@@ -358,7 +388,11 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, notes: 
         let k_glide = if scale > 0.0 { 1.0 - (-dt / (0.075 * scale)).exp() } else { 1.0 };
         let mut y = 0.0;
         let mut moving = false;
-        for (n, ch) in notes.iter().zip(hs) {
+        let join = joined();
+        // (the joined card's bottom edge now: how far it's out of the bar, for the ears)
+        let mut lead_out: Option<(f32, f32)> = None;
+        for (i, (n, ch)) in notes.iter().zip(hs).enumerate() {
+            let lead = join.is_some() && i == 0;
             let e = mo.entry(n.id).or_insert(Motion { born: Instant::now(), y, gone: None, held: false });
             e.y += (y - e.y) * k_glide;
             if (y - e.y).abs() < 0.3 { e.y = y; } else { moving = true; }
@@ -374,18 +408,50 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, notes: 
             let side = side() as f32;
             let dx = x0() + away * W as f32 * 0.5 * side;
             let a = (drop * 1.6).clamp(0.0, 1.0) * (1.0 - away);
-            let (cy, cw, chh) = (HEAD + e.y + dy - if side == 0.0 { away * 22.0 } else { 0.0 }, W as f32, *ch);
+            let (mut cy, cw, chh) = (HEAD + e.y + dy - if side == 0.0 { away * 22.0 } else { 0.0 }, W as f32, *ch);
+            let (mut dx, mut a) = (dx, a);
+            if lead {
+                // (joined to the bar: straight down out of it, slowing to a stop, and back up into
+                // it when it goes; solid all the way, the bar's edge hides what's still inside)
+                let t = if in_ms > 0.0 { (e.born.elapsed().as_secs_f32() * 1000.0 / in_ms).clamp(0.0, 1.0) } else { 1.0 };
+                let out = 1.0 - (1.0 - t).powi(3);
+                let back = e.gone.map_or(0.0, |g| if out_ms > 0.0 { (g.elapsed().as_secs_f32() * 1000.0 / out_ms).clamp(0.0, 1.0) } else { 1.0 });
+                let back = back * back;
+                cy = HEAD + e.y - (1.0 - out) * (chh + 2.0) - back * (chh + 2.0);
+                dx = x0();
+                a = 1.0;
+                if !e.held { lead_out = Some((cy, cy + chh)); }
+            }
             if std::env::var_os("MONOLITH_NOTE_DEBUG").is_some() { eprintln!("note {} y {:.1} (to {:.1}) dy {:.1} dx {:.1} a {:.2} drop {:.2} away {:.2}", n.id, e.y, y, dy, dx, a, drop, away); }
             // (drawn on its own, then laid on at its place, as faint as it is)
             let (lw, lh) = ((cw * s).ceil() as u32, (chh * s).ceil() as u32 + 2);
             if e.held { y += ch + GAP; continue; }
             if let Some(mut layer) = tiny_skia::Pixmap::new(lw.max(1), lh.max(1)) {
+                if let (true, Some((col, _))) = (lead, join) {
+                    let r = 16.0 * s;
+                    joined_body(&mut layer.as_mut(), 0.0, 0.0, cw * s, chh * s, r, col);
+                    BARE.with(|b| b.set(true));
+                }
                 let mut b = draw_card(p, &mut layer.as_mut(), n, 0.0, 0.0, cw, chh, s, true, hover == Some(n.id));
+                BARE.with(|b| b.set(false));
                 let paint = tiny_skia::PixmapPaint { opacity: a, ..Default::default() };
                 pm.draw_pixmap((dx * s).round() as i32, (cy * s).round() as i32, layer.as_ref(), &paint, tiny_skia::Transform::identity(), None);
                 if e.gone.is_none() { for bx in &mut b { bx.0 += dx; bx.1 += cy; } boxes.extend(b); }
             }
             y += ch + GAP;
+        }
+        if let Some((col, ear)) = join {
+            // (over the bar's edge: nothing; the bar is there, a card still inside it hidden)
+            let cut = ((HEAD * s).round() as usize).min(h as usize) * w as usize * 4;
+            pm.data_mut()[..cut].fill(0);
+            // (and the ears, as far as the card is out)
+            if let Some((top_y, bottom)) = lead_out {
+                // (a card gliding up into the joined place grows them as it reaches the bar)
+                let e = ear.min(bottom - HEAD).min(ear - (top_y - HEAD)).max(0.0) * s;
+                let (xl, xr, top) = (x0() * s, (x0() + W as f32) * s, (HEAD * s).round());
+                crate::island::ear_px(&mut pm, xl - e, top, e, false, true, col);
+                crate::island::ear_px(&mut pm, xr, top, e, true, true, col);
+            }
         }
         MOVING.with(|c| c.set(moving));
     });

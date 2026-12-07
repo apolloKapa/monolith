@@ -264,12 +264,14 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "DefaultApps", key: "defapp:mail", def: Lit::S(""), icon: "mail", title: "Email", desc: "Email links (mailto:)", ctl: Ctl::DynChoice("defapp:mail"), show: Show::Always },
     Row { page: "DefaultApps", key: "defapp:archives", def: Lit::S(""), icon: "folder_zip", title: "Archive manager", desc: "ZIP, 7z, RAR and tar archives", ctl: Ctl::DynChoice("defapp:archives"), show: Show::Always },
     Row { page: "BarLayout", key: "", def: Lit::Null, icon: "desktop_windows", title: "Desktop mode is on", desc: "The taskbar is your bar, in its style, at the taskbar's edge with the apps in its middle; what you change here is kept (place and height come back when it's off)", ctl: Ctl::Button { label: "Open", act: "go:desktopmode" }, show: Show::Is("desktop.enabled", Lit::B(false), Lit::B(true)) },
-    Row { page: "BarLayout", key: "bar.position", def: Lit::S("top"), icon: "vertical_split", title: "Position", desc: "", ctl: Ctl::Choice(&[(Lit::S("top"), "Up (top)"), (Lit::S("bottom"), "Down (bottom)")]), show: Show::Not("desktop.enabled", Lit::B(false), Lit::B(true)) },
+    Row { page: "BarLayout", key: "bar.position", def: Lit::S("top"), icon: "vertical_split", title: "Position", desc: "", ctl: Ctl::Choice(&[(Lit::S("top"), "Up (top)"), (Lit::S("bottom"), "Down (bottom)"), (Lit::S("left"), "Left side"), (Lit::S("right"), "Right side")]), show: Show::Not("desktop.enabled", Lit::B(false), Lit::B(true)) },
     Row { page: "BarLayout", key: "desktop.edge", def: Lit::S("dock"), icon: "vertical_split", title: "Position", desc: "The taskbar's edge", ctl: Ctl::Choice(&[(Lit::S("dock"), "Where the dock is"), (Lit::S("bar"), "Where the bar is"), (Lit::S("bottom"), "Bottom"), (Lit::S("top"), "Top"), (Lit::S("left"), "Left side"), (Lit::S("right"), "Right side")]), show: Show::Is("desktop.enabled", Lit::B(false), Lit::B(true)) },
     Row { page: "BarLayout", key: "bar.show", def: Lit::S("always"), icon: "visibility", title: "When it shows", desc: "", ctl: Ctl::Choice(&[(Lit::S("always"), "Always"), (Lit::S("dodge"), "Dodge windows"), (Lit::S("edge"), "Only when you touch the edge")]), show: Show::Always },
     Row { page: "BarLayout", key: "bar.margin", def: Lit::N(8.0), icon: "vertical_align_top", title: "Space from the edge", desc: "How far the floating bar sits from the edge of the screen", ctl: Ctl::Number { from: 0.0, to: 40.0, step: 1.0, scale: 1.0, unit: "px", zero: "" }, show: Show::When(|v| matches!(v["bar"]["style"].as_str().unwrap_or("island"), "solid" | "modular")) },
     Row { page: "BarLayout", key: "bar.frameWidth", def: Lit::N(8.0), icon: "border_outer", title: "Border width", desc: "The frame round the screen", ctl: Ctl::Number { from: 2.0, to: 40.0, step: 1.0, scale: 1.0, unit: "px", zero: "" }, show: Show::Is("bar.style", Lit::S("island"), Lit::S("frame")) },
     Row { page: "BarLayout", key: "bar.frameRadius", def: Lit::N(20.0), icon: "rounded_corner", title: "Border's inside corners", desc: "", ctl: Ctl::Number { from: 0.0, to: 60.0, step: 1.0, scale: 1.0, unit: "px", zero: "" }, show: Show::Is("bar.style", Lit::S("island"), Lit::S("frame")) },
+    Row { page: "BarLayout", key: "bar.outline", def: Lit::S("style"), icon: "border_style", title: "Outline", desc: "A line round the bar (with Frame, round the frame too)", ctl: Ctl::Choice(&[(Lit::S("style"), "The style's"), (Lit::S("off"), "Off"), (Lit::S("accent"), "Accent colour"), (Lit::S("text"), "Text colour"), (Lit::S("subtle"), "Subtle")]), show: Show::Always },
+    Row { page: "BarLayout", key: "bar.outlineWidth", def: Lit::N(2.0), icon: "line_weight", title: "Outline width", desc: "", ctl: Ctl::Number { from: 1.0, to: 8.0, step: 1.0, scale: 1.0, unit: "px", zero: "" }, show: Show::Always },
     Row { page: "BarLayout", key: "bar.frameOutline", def: Lit::S("style"), icon: "border_style", title: "Frame outline", desc: "", ctl: Ctl::Choice(&[(Lit::S("style"), "The style's"), (Lit::S("off"), "Off"), (Lit::S("accent"), "Accent colour"), (Lit::S("text"), "Text colour"), (Lit::S("subtle"), "Subtle")]), show: Show::Is("bar.style", Lit::S("island"), Lit::S("frame")) },
     Row { page: "BarLayout", key: "bar.frameOutlineWidth", def: Lit::N(2.0), icon: "line_weight", title: "Outline width", desc: "", ctl: Ctl::Number { from: 1.0, to: 8.0, step: 1.0, scale: 1.0, unit: "px", zero: "" }, show: Show::Is("bar.style", Lit::S("island"), Lit::S("frame")) },
     Row { page: "BarLayout", key: "bar.lengthMode", def: Lit::S("fit"), icon: "width", title: "Length", desc: "", ctl: Ctl::Choice(&[(Lit::S("fit"), "Fit"), (Lit::S("percent"), "% of screen"), (Lit::S("px"), "Pixels")]), show: Show::All(&[Show::Not("bar.style", Lit::S("island"), Lit::S("frame")), Show::Not("desktop.enabled", Lit::B(false), Lit::B(true))]) },
@@ -303,6 +305,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "WallPlaylist", key: "", def: Lit::Null, icon: "star", title: "Favourites", desc: "Star wallpapers in the picker", ctl: Ctl::Button { label: "Open", act: "wallpaper.pick" }, show: Show::Always },
     Row { page: "Windows", key: "", def: Lit::Null, icon: "animation", title: "Window animations", desc: "How fast windows, workspaces and the overview move: in Animations → Speeds & windows", ctl: Ctl::Button { label: "Open", act: "go:animations" }, show: Show::Always },
     Row { page: "Capture", key: "niri-shotdir", def: Lit::S(""), icon: "folder", title: "Screenshot folder", desc: "Where screenshots are saved (Monolith's and niri's own)", ctl: Ctl::Field { placeholder: "~/Pictures/Screenshots" }, show: Show::Niri },
+    Row { page: "Input", key: "kb:switch", def: Lit::S("none"), icon: "translate", title: "Switch language with", desc: "The keys that change to the next keyboard language", ctl: Ctl::Choice(KB_SWITCH), show: Show::Always },
     Row { page: "Input", key: "kb:layouts", def: Lit::Null, icon: "language", title: "Keyboard languages", desc: "", ctl: Ctl::DynChoice("kblayouts"), show: Show::Always },
     Row { page: "Appearance", key: "niri:cursor|xcursor-size", def: Lit::N(24.0), icon: "arrow_selector_tool", title: "Cursor", desc: "Its size", ctl: Ctl::Number { from: 8.0, to: 128.0, step: 2.0, scale: 1.0, unit: "px", zero: "" }, show: Show::Niri },
     Row { page: "DesktopMode", key: "", def: Lit::Null, icon: "minimize", title: "Minimising", desc: "Click an app on the taskbar to minimise its window, and again to bring it back. Right-click it for its windows, maximise and close", ctl: Ctl::Info, show: Show::Always },
@@ -706,7 +709,10 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
         let k = keys().lock().unwrap_or_else(|e| e.into_inner());
         let want = keys_section(&k.0);
         let mut out = Vec::new();
-        if want.is_empty() {
+        let q = KEYS_FIND.lock().map(|f| f.trim().to_lowercase()).unwrap_or_default();
+        // (a box to find a shortcut by what it does, its section or its keys)
+        out.push(intern_row(Row { page: "Keybinds", key: "keys:find", def: Lit::S(""), icon: "search", title: "", desc: "", ctl: Ctl::Field { placeholder: "Find a shortcut: what it does, or its keys (super b)" }, show: Show::Always }));
+        if want.is_empty() && q.is_empty() {
             let all = BIND_ALL.load(std::sync::atomic::Ordering::Relaxed);
             out.push(intern_row(Row { page: "Keybinds", key: "bind-cmd", def: Lit::S(""), icon: "add", title: "Add a shortcut", desc: "An app (type its name and pick it) or a command", ctl: Ctl::FieldBtn { placeholder: "Type an app's name, or a command", label: if all { "Fewer" } else { "All apps" }, icon: "apps" }, show: Show::Always }));
             out.push(intern_row(Row { page: "Keybinds", key: "", def: Lit::Null, icon: "", title: "", desc: "", ctl: Ctl::Custom("bind:apps"), show: Show::Always }));
@@ -718,9 +724,23 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
             let sec = it["section"].as_str().unwrap_or("");
             let fits = want.is_empty() || sec == want || (want == "-" && !KEY_SECTIONS.contains(&sec));
             if !fits { continue; }
+            if !q.is_empty() {
+                // (its keys as words: "Super + Shift + B" found by "super b", "shift+b", "super shift b")
+                let keys = it["label"].as_str().or(it["key"].as_str()).unwrap_or("").to_lowercase();
+                let hay = format!("{} {} {}", title.to_lowercase(), sec.to_lowercase(), keys.replace('+', " "));
+                if !q.replace('+', " ").split_whitespace().all(|w| hay.contains(w)) { continue; }
+            }
             let icon = match sec { "Apps" => "apps", "Monolith" => "dashboard", "Windows" => "select_window", "Sizes" => "aspect_ratio", "Workspaces" => "view_carousel", "Monitors" => "monitor",
                 "Media, volume and brightness" => "volume_up", "Screenshots" => "screenshot_monitor", "Zoom" => "zoom_in", "Session" => "power_settings_new", _ => "keyboard" };
             out.push(intern_row(Row { page: "Keybinds", key: intern(&format!("bind:{key}")), def: Lit::S(""), icon, title: intern(title), desc: if want.is_empty() { intern(sec) } else { "" }, ctl: Ctl::Keybind, show: Show::Always }));
+        }
+        // (switching the keyboard's language: a keyboard option, not a shortcut, set here too)
+        let lang = "switch keyboard language layout input languages";
+        if (want.is_empty() || want == "-") && (q.is_empty() || q.split_whitespace().all(|w| lang.contains(w))) {
+            out.push(intern_row(Row { page: "Keybinds", key: "kb:switch", def: Lit::S("none"), icon: "translate", title: "Switch keyboard language", desc: "Also in Devices › Keyboard & mouse", ctl: Ctl::Choice(KB_SWITCH), show: Show::Always }));
+        }
+        if !q.is_empty() && out.len() == 1 {
+            out.push(intern_row(Row { page: "Keybinds", key: "", def: Lit::Null, icon: "search_off", title: "No shortcut matches", desc: "", ctl: Ctl::Info, show: Show::Always }));
         }
         return out;
     }
@@ -746,7 +766,7 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
         let mut own_float: Vec<(String, String)> = vec![(String::new(), "Same as the default".into())];
         own_float.extend(crate::pages::FLOAT_PLACES.iter().map(|p| (p.0.to_string(), p.1.to_string())));
         let (ob, of) = (leak_opts(own_bar), leak_opts(own_float));
-        let mut out = vec![intern_row(Row { page: "Menus", key: "menus:barplace", def: Lit::Null, icon: if v["bar"]["position"].as_str() == Some("bottom") { "vertical_align_top" } else { "vertical_align_bottom" }, title: if v["bar"]["style"].as_str() == Some("frame") { "Out of the bar or the frame" } else { "Out of the bar or a side" }, desc: "", ctl: Ctl::DynChoice("menus:bar"), show: Show::Always })];
+        let mut out = vec![intern_row(Row { page: "Menus", key: "menus:barplace", def: Lit::Null, icon: if v["bar"]["position"].as_str() == Some("bottom") { "vertical_align_top" } else { "vertical_align_bottom" }, title: "Menus come out of the bar", desc: "Like macOS: pick From the bar and every menu grows out of the bar there (or slides in from a side of the screen). Off: menus float where Floating says. Each menu can have its own below", ctl: Ctl::DynChoice("menus:bar"), show: Show::Always })];
         for (id, title, icon) in crate::pages::MENUS {
             let (b, f) = crate::pages::menu_own(&v, id);
             defapps().insert(format!("menus:ob:{id}"), (b, ob));
@@ -1155,10 +1175,12 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if let Some(n) = r.key.strip_prefix("hyprmirror:") { return Value::String(defapps().get(&format!("mirror:{n}")).map_or(String::new(), |x| x.0.clone())); }
     // (the keyboard languages in use, by code: shown as their names; the dropdown shows the first)
     if r.key == "dock:radiuspx" { return num(get(v, "dock.radius").as_f64().unwrap_or(24.0).max(0.0)); }
+    if r.key == "kb:switch" { return Value::String(kb_switch_of(&kb_options(niri))); }
     if r.key == "kb:layouts" { let raw = niri.get("input/keyboard/xkb|layout").and_then(|x| x.as_str()).map(|t| t.trim_matches('"').to_string()).unwrap_or_default(); return Value::String(raw); }
     if r.key == "menus:barplace" { return Value::String(defapps().get("menus:bar").map_or(String::new(), |x| x.0.clone())); }
     if let Some(id) = r.key.strip_prefix("menuown:") { return Value::String(defapps().get(&format!("menus:ob:{id}")).map_or(String::new(), |x| x.0.clone())); }
     if let Some(id) = r.key.strip_prefix("menufloat:") { return Value::String(defapps().get(&format!("menus:of:{id}")).map_or(String::new(), |x| x.0.clone())); }
+    if r.key == "keys:find" { return Value::String(KEYS_FIND.lock().map(|f| f.clone()).unwrap_or_default()); }
     if r.key == "apps:find" { return Value::String(crate::pages::APPS_FIND.lock().map(|f| f.clone()).unwrap_or_default()); }
     if r.key == "startup:find" { return Value::String(crate::pages::STARTUP_FIND.lock().map(|f| f.clone()).unwrap_or_default()); }
     if let Some(k) = r.key.strip_prefix("ovr:") { return Value::String(crate::pages::edit_theme(v).and_then(|t| t.2.get(k).and_then(|x| x.as_str()).map(String::from)).unwrap_or_default()); }
@@ -1176,6 +1198,17 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     let x = get(v, r.key); if x.is_null() { r.def.json() } else { x.clone() }
 }
 
+/// the keys that switch keyboard languages (xkb's grp: options)
+pub const KB_SWITCH: &[(Lit, &str)] = &[(Lit::S("grp:alt_shift_toggle"), "Alt + Shift"), (Lit::S("grp:win_space_toggle"), "Super + Space"), (Lit::S("grp:ctrl_shift_toggle"), "Ctrl + Shift"),
+    (Lit::S("grp:alt_space_toggle"), "Alt + Space"), (Lit::S("grp:ctrl_space_toggle"), "Ctrl + Space"), (Lit::S("grp:caps_toggle"), "Caps Lock"), (Lit::S("grp:shift_caps_toggle"), "Shift + Caps Lock"),
+    (Lit::S("grp:alt_caps_toggle"), "Alt + Caps Lock"), (Lit::S("grp:rctrl_toggle"), "Right Ctrl"), (Lit::S("grp:ralt_toggle"), "Right Alt"), (Lit::S("grp:menu_toggle"), "Menu key"), (Lit::S("none"), "No keys")];
+/// the keyboard's xkb options as the compositor has them (comma separated)
+pub fn kb_options(niri: &serde_json::Map<String, Value>) -> String { niri.get("input/keyboard/xkb|options").and_then(|x| x.as_str()).map(|t| t.trim_matches('"').to_string()).unwrap_or_default() }
+/// the keys picked to switch languages (a grp: option), "none" without
+pub fn kb_switch_of(opts: &str) -> String { opts.split(',').map(|x| x.trim()).find(|x| x.starts_with("grp:")).map_or("none".to_string(), String::from) }
+/// the keybinds page's search (Keyboard shortcuts → Find a shortcut)
+pub static KEYS_FIND: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
 /// the niri config's values a page's rows need ("layout|gaps", "layout/border|on"…)
 fn niri_specs(rows: &[&Row]) -> Vec<String> {
     let mut out = Vec::new();
@@ -1187,6 +1220,7 @@ fn niri_specs(rows: &[&Row]) -> Vec<String> {
         }
         if k == "niri-speed:animations" { out.push("animations|slowdown".into()); }
         if k == "kb:layouts" { out.push("input/keyboard/xkb|layout".into()); }
+        if k == "kb:switch" { out.push("input/keyboard/xkb|options".into()); }
         if let Some(side) = k.strip_prefix("border:").and_then(|r| r.split(':').next()) { out.push(format!("layout/border|{side}-color")); out.push(format!("layout/border|{side}-gradient")); }
         if k == "anim:preset" { for a in ANIM_KINDS { out.push(format!("animations|{a}")); } out.push("animations|off".into()); }
         if k == "niri-shotdir" { out.push("-|screenshot-path".into()); }
@@ -1241,6 +1275,12 @@ pub fn niri_write(key: &str, val: &Value) -> bool {
     if let Some(b) = key.strip_prefix("niri-off:") { return run(&["flag", &nd, b, "off", if on { "off" } else { "on" }]); }
     if let Some(b) = key.strip_prefix("niri-flat:") { return run(&["set", &nd, b, "accel-profile", if on { "\"flat\"" } else { "\"adaptive\"" }]); }
     if key == "niri-speed:animations" { let x = val.as_f64().unwrap_or(1.0).max(0.05); return run(&["set", &nd, "animations", "slowdown", &format!("{:.3}", 1.0 / x)]); }
+    if let Some(spec) = key.strip_prefix("niri-opts:") {
+        let Some((b, k)) = spec.split_once('|') else { return false };
+        let t = val.as_str().unwrap_or("");
+        if !t.chars().all(|c| c.is_ascii_alphanumeric() || "_:,+-".contains(c)) { return false; }
+        return run(&["set", &nd, b, k, &format!("\"{t}\"")]);
+    }
     if let Some(spec) = key.strip_prefix("niri-str:") {
         let Some((b, k)) = spec.split_once('|') else { return false };
         // (keyboard layouts: letters, digits, _ and - only, comma separated)
@@ -1539,6 +1579,8 @@ pub struct Prefs {
     pub popup: Option<usize>,
     /// how far its list is scrolled (a long one: ten at a time)
     pub popup_top: usize,
+    /// how many of its choices fit on the screen as drawn (the wheel scrolls it past that)
+    pub pop_shown: usize,
     /// what's typed while a long list is open: its choices narrowed to the ones with it in their name
     pub pop_q: String,
     pub query: String,
@@ -1633,7 +1675,7 @@ impl Prefs {
         let cats = cats_now();
         let tab = place(at).map(|(_, t)| t.0).or_else(|| cats.iter().find(|c| c.id == at).map(|c| c.tabs[0].0)).unwrap_or(cats[0].tabs[0].0);
         let open_cat = cats.iter().position(|c| c.tabs.iter().any(|t| t.0 == tab));
-        let mut p = Prefs { pending_scroll: false, side: SideAnim::default(), tab, open_cat, scroll: 0.0, side_scroll: 0.0, glide: Default::default(), side_glide: Default::default(), max_scroll: 0.0, max_side: 0.0, v: load(), hover: None, editing: None, recording: None, bind_msg: None, arr: Arr::default(), popup: None, popup_top: 0, pop_q: String::new(), query: String::new(), searching: false, search_click: None, niri: Default::default(), rows: Vec::new(), results: Vec::new(), motion: Default::default(), pressed: None, slide: None, slide_geo: Default::default(), tdrag: None, tog_geo: Default::default(), pgen: 0, page_dir: 1.0, rising: true, popup_drawn: None, res_gen: 0, zdrag: None, cpick: None, adrag: None, cdrag: None, cp_rects: Default::default(), cp_bounds: (0.0, 0.0, 0.0, 0.0), zgeo: Vec::new(), chrome: None };
+        let mut p = Prefs { pending_scroll: false, side: SideAnim::default(), tab, open_cat, scroll: 0.0, side_scroll: 0.0, glide: Default::default(), side_glide: Default::default(), max_scroll: 0.0, max_side: 0.0, v: load(), hover: None, editing: None, recording: None, bind_msg: None, arr: Arr::default(), popup: None, popup_top: 0, pop_shown: POP_ROWS, pop_q: String::new(), query: String::new(), searching: false, search_click: None, niri: Default::default(), rows: Vec::new(), results: Vec::new(), motion: Default::default(), pressed: None, slide: None, slide_geo: Default::default(), tdrag: None, tog_geo: Default::default(), pgen: 0, page_dir: 1.0, rising: true, popup_drawn: None, res_gen: 0, zdrag: None, cpick: None, adrag: None, cdrag: None, cp_rects: Default::default(), cp_bounds: (0.0, 0.0, 0.0, 0.0), zgeo: Vec::new(), chrome: None };
         p.refresh();
         p
     }
@@ -1932,7 +1974,8 @@ impl Prefs {
                 // (a double click: all of it selected, to type over, delete, copy)
                 let double = self.search_click.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(400));
                 self.search_click = if double { None } else { Some(std::time::Instant::now()) };
-                if double { crate::typed::select_all(&self.query); } else { crate::typed::unselect(); }
+                // (one click: the caret where it was clicked, put there already (typed::press_at))
+                if double { crate::typed::select_all(&self.query); }
                 self.searching = true; Do::Nothing
             }
             Hit::Result(i) => { if let Some((t, _, _)) = self.results.get(i).cloned() { self.go(t); } Do::Nothing }
@@ -1999,11 +2042,19 @@ impl Prefs {
             }
             if sym == Keysym::Escape { self.cpick = None; return Do::Nothing; }
         }
-        if let Some((_, text)) = &mut self.editing {
+        if let Some((i, text)) = &mut self.editing {
+            let finding = self.rows.get(*i).is_some_and(|r| r.key == "keys:find");
             match sym {
                 Keysym::Escape => { self.editing = None; }
-                Keysym::Return | Keysym::KP_Enter => { return self.commit_field(&Hit::Row(usize::MAX)).unwrap_or(Do::Nothing); }
+                Keysym::Return | Keysym::KP_Enter if !finding => { return self.commit_field(&Hit::Row(usize::MAX)).unwrap_or(Do::Nothing); }
+                Keysym::Return | Keysym::KP_Enter => {}
                 _ => { edit(text, sym, utf8, ctrl, shift, None, 200); }
+            }
+            // (the shortcuts found as it's typed: the box stays the page's first row)
+            if finding {
+                let t = self.editing.as_ref().map(|e| e.1.clone());
+                if let Ok(mut f) = KEYS_FIND.lock() { *f = t.unwrap_or_default(); }
+                self.rows = rows_of(&self.v, &self.niri, self.file());
             }
             return Do::Nothing;
         }
@@ -2060,9 +2111,13 @@ impl Prefs {
 
     /// the wheel: over the sidebar it, else the page
     pub fn wheel(&mut self, x: f32, dy: f32, notch: bool) {
+        // (a list open: the wheel goes through its choices when there are more than fit, and it
+        // stays open either way; it went to the page under it, which closed the list)
         if let Some(i) = self.popup {
             let n = self.pop_list(i).len();
-            if n > POP_ROWS { self.popup_top = (self.popup_top as i64 + dy.signum() as i64).clamp(0, (n - POP_ROWS) as i64) as usize; return; }
+            let fit = self.pop_shown.clamp(1, POP_ROWS);
+            if n > fit { self.popup_top = (self.popup_top as i64 + dy.signum() as i64).clamp(0, (n - fit) as i64) as usize; }
+            return;
         }
         if x < SIDE + PAD { self.side_glide.to = self.side_scroll; self.side_glide.by(dy, notch, 0.0, self.max_side); self.side_scroll = self.side_glide.to; }
         else { self.glide.to = self.scroll; self.glide.by(dy, notch, 0.0, self.max_scroll); self.scroll = self.glide.to; self.popup = None; }
@@ -3075,14 +3130,20 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             // (a long list: a line to search it on top, its choices the ones that match)
             let searchable = opts.len() > POP_ROWS;
             let list = st.pop_list(i);
-            let shown_n = list.len().min(POP_ROWS);
-            let top_i = st.popup_top.min(list.len().saturating_sub(shown_n));
             let find_h = if searchable { 40.0 } else { 0.0 };
             // (ui/Dropdown.qml: a choice that says something under its name is 52 high, else 38)
             let says: &[(&str, &str)] = crate::prefs_order::ctl(st.rows[i].page, st.rows[i].title).map_or(&[], |w| w.4);
             let said = |o: &(Lit, &'static str)| -> Option<&'static str> { let v = o.0.json(); let key = v.as_str().map(String::from).unwrap_or_else(|| v.to_string()); says.iter().find(|d| d.0 == key).map(|d| d.1) };
             let oh = |o: &(Lit, &'static str)| if said(o).is_some() { 52.0 } else { 38.0 };
-            let lh = list.iter().skip(top_i).take(shown_n).map(|&k| oh(&opts[k])).sum::<f32>() + (shown_n.max(1) - 1) as f32 * 2.0 + 12.0 + find_h + if list.is_empty() { 34.0 } else { 0.0 };
+            let height = |top_i: usize, n: usize| list.iter().skip(top_i).take(n).map(|&k| oh(&opts[k])).sum::<f32>() + (n.max(1) - 1) as f32 * 2.0 + 12.0 + find_h + if list.is_empty() { 34.0 } else { 0.0 };
+            // (as many as fit under its box or over it, whichever has more room: on a small screen
+            // the rest are a wheel away, not off the screen where nothing reached them)
+            let room = (page_bottom - (dy + dh + 4.0)).max(dy - 4.0 - top);
+            let mut shown_n = list.len().min(POP_ROWS);
+            while shown_n > 1 && (0..=list.len() - shown_n).any(|t| height(t, shown_n) > room) { shown_n -= 1; }
+            st.pop_shown = shown_n.max(1);
+            let top_i = st.popup_top.min(list.len().saturating_sub(shown_n));
+            let lh = height(top_i, shown_n);
             let up = dy + dh + 4.0 + lh > page_bottom && dy - 4.0 - lh > top;
             let (lx, ly, lw) = (dx, if up { dy - 4.0 - lh } else { dy + dh + 4.0 }, dw);
             let k = st.motion.to(id("pop", 0), 1.0, 320.0, ENTER);
@@ -3319,6 +3380,7 @@ fn hypr_opt(spec: &str) -> Option<&'static str> {
         "input/keyboard|repeat-rate" => "input:repeat_rate",
         "input/keyboard|numlock" => "input:numlock_by_default",
         "input/keyboard/xkb|layout" => "input:kb_layout",
+        "input/keyboard/xkb|options" => "input:kb_options",
         "input/mouse|accel-speed" => "input:sensitivity",
         "input/mouse|accel-profile" => "input:accel_profile",
         "input/mouse|scroll-factor" => "input:scroll_factor",
@@ -3466,6 +3528,7 @@ fn mango_opt(spec: &str) -> Option<(&'static str, &'static str)> {
         "input/keyboard|repeat-rate" => ("repeat_rate", "25"),
         "input/keyboard|numlock" => ("numlock_on", "0"),
         "input/keyboard/xkb|layout" => ("xkb_rules_layout", "us"),
+        "input/keyboard/xkb|options" => ("xkb_rules_options", ""),
         "input/mouse|accel-speed" => ("mouse_accel_speed", "0"),
         "input/mouse|accel-profile" => ("mouse_accel_profile", "2"),
         "input/mouse|scroll-factor" => ("axis_scroll_factor", "1"),
@@ -3613,7 +3676,7 @@ fn mango_write(key: &str, val: &Value) -> bool {
             (_, Value::String(t)) => t.trim_matches('"').to_string(),
             _ => String::new(),
         };
-        if t.is_empty() || t.contains('\n') { return false; }
+        if (t.is_empty() && o != "xkb_rules_options") || t.contains('\n') { return false; }
         return mango_set(&[(o, t)]);
     }
     if let Some(rest) = spec.strip_prefix("output \"") {
@@ -3784,7 +3847,8 @@ fn hypr_write(key: &str, val: &Value) -> bool {
         let t = if o == "input:kb_layout" {
             val.as_str().unwrap_or("").split(',').map(|x| x.trim()).filter(|x| !x.is_empty() && x.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).collect::<Vec<_>>().join(",")
         } else { text(val) };
-        if t.is_empty() { return false; }
+        // (no keyboard options at all: allowed, it's how a language switch is taken off)
+        if t.is_empty() && o != "input:kb_options" { return false; }
         return set(&[(o, t)]);
     }
     // the screens: hypr_monitors.py set NAME KEY VALUE

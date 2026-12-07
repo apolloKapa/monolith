@@ -571,6 +571,8 @@ impl Panel {
         if self.morph == 1 { return (0.0, true); }
         if self.morph == 2 && self.closing.is_none() { return (0.0, false); }
         let (i, o) = self.timing;
+        // (out of the bar: long enough to be seen unrolling, however fast menus are set)
+        let (i, o) = if matches!(self.anim, draw::Anim::Grow(_)) && i > 0.0 { (i.max(220.0), o.max(180.0)) } else { (i, o) };
         match self.closing {
             Some(t) => (if o <= 0.0 { 1.0 } else { (t.elapsed().as_secs_f32() * 1000.0 / o).min(1.0) }, true),
             None => (if i <= 0.0 { 1.0 } else { (self.opened.elapsed().as_secs_f32() * 1000.0 / i).min(1.0) }, false),
@@ -580,6 +582,13 @@ impl Panel {
     /// settle, out gathering then going. Exactly 1 only once it's open, 0 only once it's gone
     fn progress(&self, _open_ms: f32, _close_ms: f32) -> f32 {
         let (t, closing) = self.lin();
+        // (out of the bar: an even unroll that eases into place (the menus' own curve has it
+        // nearly all out in the first tenth: it looked like it just appeared), and rolls back
+        // in picking up speed)
+        if let draw::Anim::Grow(_) = self.anim {
+            return if closing { if t >= 1.0 { 0.0 } else { (1.0 - t * t * (3.0 - 2.0 * t)).clamp(0.0005, 0.9985) } }
+                else if t >= 1.0 { 1.0 } else { (1.0 - (1.0 - t).powi(3)).clamp(0.0, 0.9985) };
+        }
         if closing { if t >= 1.0 { 0.0 } else { (1.0 - draw::curve(draw::EXIT, t)).clamp(0.0005, 0.9985) } }
         else if t >= 1.0 { 1.0 } else { draw::curve(draw::ENTER, t).clamp(0.0, 0.9985) }
     }
@@ -589,6 +598,9 @@ impl Panel {
         let (t, closing) = self.lin();
         // (the style's own effect, fx.rs: how far along it is by the clock, under 0 when going)
         if let draw::Anim::Fx(_) = self.anim { return if closing { -(t.max(0.0001)) } else { t }; }
+        // (out of the bar: solid almost at once, as part of the bar; going, solid while it rolls
+        // back in, gone at the very end)
+        if let draw::Anim::Grow(_) = self.anim { return if closing { 1.0 - ((t - 0.75) / 0.25).clamp(0.0, 1.0) } else { (t * 5.0).min(1.0) }; }
         if closing { 1.0 - t * t } else { 1.0 - (1.0 - t).powi(3) }
     }
     /// How solid what goes with the menu is (its shadow under it, its row of tabs over it: surfaces
@@ -638,7 +650,7 @@ impl Panel {
     fn shadow_frame(&mut self, rect: Option<(f32, f32, f32, f32)>, alpha: f32, colors: &palette::Colors) {
         // (on its way in or out the menu is drawn smaller or moved, about the middle of its
         // surface: its shadow with it. It stood at the full size before, round a smaller menu)
-        let (sx, sy, dy) = draw::anim_box(self.anim, self.progress(0.0, 0.0), 1.0);
+        let (sx, sy, dy) = draw::anim_box(self.anim, self.progress(0.0, 0.0), 1.0, self.size.1 as f32);
         let (x, y, w, h) = rect.unwrap_or((0.0, 0.0, self.size.0 as f32, self.size.1 as f32));
         // (the side panel coming in from the right: its shadow with it)
         let x = x + draw::anim_dx(self.anim, self.progress(0.0, 0.0), self.size.0 as f32).round();
@@ -891,6 +903,10 @@ impl WidgetWin {
 struct PanelFrame {
     /// what it frames ("settings", "appimages", "w:<widget id>", "dock:<screen>", "bar:<screen>:<n>")
     which: String,
+    /// a window of the shell's (Settings, AppImages): the frame goes in and out with it, as solid
+    /// as it and as far along its way (its own clock: it came in only once the window had, apart
+    /// from it, and went at once when it closed)
+    drive: Option<(f32, f32)>,
     /// the layer it's on: the framed thing's own (a widget's frame under windows, Settings' over them)
     level: Layer,
     output: wl_output::WlOutput,
@@ -993,7 +1009,9 @@ struct PickWin {
 struct MenuWin { p: Panel, key: String, entries: Vec<tray::Entry>, rows: Vec<(f32, f32, f32, f32, usize)>, hover: Option<usize> }
 /// the app whose menu is open (a right click on it in the dock or the taskbar): the dock's name
 /// for it, its desktop file's, its actions' commands, its windows
-struct AppMenu { id: String, desktop: Option<String>, name: String, icon: String, actions: Vec<String>, wins: Vec<u64> }
+struct AppMenu { id: String, desktop: Option<String>, name: String, icon: String, actions: Vec<String>, wins: Vec<u64>,
+    /// the app as the launcher has it, when the menu is the launcher's (right-clicked there)
+    entry: Option<launcher::Entry> }
 
 struct LauncherWin { p: Panel, kind: launcher::Kind, icons: icons::Icons, apps: Vec<launcher::Entry>, results: Vec<usize>, query: String, sel: usize, top: usize, hover: Option<usize>, rows: Vec<(f32, f32, f32, f32, usize)>,
     /// the first row as drawn, in rows: gliding to where the wheel (or the arrows) took it; where
@@ -1452,6 +1470,8 @@ struct App {
     app_names: Vec<(String, String)>,
     polkit: polkit::Queue,
     polkit_win: Option<PolkitWin>,
+    /// a text field's selection being dragged: its text as shown, its surface's scale
+    text_drag: Option<(String, f32)>,
     polkit_tx: channel::Sender<polkit::Ev>,
     /// a screen recording under way (wf-recorder), since
     recording: Option<(std::process::Child, Instant)>,
@@ -1913,6 +1933,7 @@ fn main() {
         app_names: launcher::apps().into_iter().map(|e| (e.id, e.name)).collect(),
         polkit: polkit::Queue::default(),
         polkit_win: None,
+        text_drag: None,
         polkit_tx: polkit_tx.clone(),
         recording: None,
         media_mini: mini_has("top", "media"),
@@ -2454,7 +2475,10 @@ fn main() {
         }
         app.services_tick();
         app.refresh();
-        TimeoutAction::ToDuration(Duration::from_secs(1))
+        // (the next one just after the clock's next second, not a second after this one: a second
+        // counted after the work done here drifted, and each time it crossed a second's start the
+        // clocks with seconds skipped one)
+        TimeoutAction::ToDuration(until_next_second())
     }).expect("timer");
     // (an AppImage set up: its job's answer; a drop read: its files)
     {
@@ -3080,12 +3104,12 @@ impl App {
         let b = &v["bar"];
         let fw = b["frameWidth"].as_f64().unwrap_or(8.0).clamp(2.0, 40.0) as f32;
         let fr = b["frameRadius"].as_f64().unwrap_or(20.0).clamp(0.0, 60.0) as f32;
-        let ow = b["frameOutlineWidth"].as_f64().unwrap_or(2.0).clamp(1.0, 8.0) as f32;
+        let (opick, ow) = island::outline_pick(b);
         let colors = &self.painter.colors;
         let frame = colors.frame();
         let fill = tiny_skia::Color::from_rgba(frame.red(), frame.green(), frame.blue(), (spec.opacity).clamp(0.0, 1.0)).unwrap_or(frame);
         let (sow, soc) = draw::outline(colors.text, colors.accent);
-        let line = match b["frameOutline"].as_str().unwrap_or("style") {
+        let line = match opick.as_str() {
             "off" => None,
             "accent" => Some(colors.accent),
             "text" => Some(colors.text),
@@ -3399,7 +3423,9 @@ impl App {
             // (the edge it's on isn't its size: moved from the top to the bottom, no answer comes, and
             // waiting for one left the bar never drawn again, menus going to where it had been)
             let size_now = if side { (spec.height.max(1), want_w.max(1), true, hidden) } else { (want_w.max(1), spec.height.max(1), false, hidden) };
-            let resized = !bar.configured || bar.size_set != Some(size_now);
+            // (hidden or not isn't a size: switched off on a screen at the same size, no answer comes,
+            // and waiting for one left the bar as it was, on that screen for good)
+            let resized = !bar.configured || bar.size_set.is_none_or(|w| (w.0, w.1, w.2) != (size_now.0, size_now.1, size_now.2));
             bar.size_set = Some(size_now);
             bar.applied = key.clone();
             bar.hidden = hidden;
@@ -3426,6 +3452,8 @@ impl App {
         }
         if !bar.configured { return; }
         if hidden {
+            // (its shadow off too: a layer of its own on Hyprland, it stayed where the bar had been)
+            if let Some(sh) = &mut bar.shadow { shadow::frame(sh, (0.0, 0.0, 1.0, 1.0), 0.0, 0.0, None); }
             if bar.drawn.is_empty() && hide_layer(&bar.layer, &self.compositor, &mut self.pool) {
                 bar.blur.clear();
                 bar.layer.commit();
@@ -5055,6 +5083,8 @@ impl App {
         let Some(h) = &mut self.hub else { return };
         if !h.p.configured { return; }
         let closing = h.p.closing.is_some();
+        // (its way in and out: out of the bar for a page set to come from it)
+        if !matches!(h.p.anim, draw::Anim::Fx(_)) { h.p.anim = draw::menu_anim_for(hub_page(h.tab)); }
         // (Dynamic: out of its module of the bar, and back into the same one; on its spring, not the clock)
         if closing && h.dynm.is_none() && h.dyn_from.is_some() && draw::animations_on() { h.dyn_want = true; }
         let dynamic = h.dynm.is_some() || h.dyn_want;
@@ -5393,12 +5423,17 @@ impl App {
         let theme = winframes::Theme::now();
         let mut want: Vec<(String, wl_output::WlOutput, (i32, i32, u32, u32), Layer)> = Vec::new();
         let mut early = false;
+        let mut drives: Vec<(String, (f32, f32))> = Vec::new();
         if theme.is_some() && self.lock.is_none() {
             for (which, p) in [("settings", self.settings_win.as_ref().map(|w| &w.p)), ("appimages", self.appimg_win.as_ref().map(|w| &w.p))] {
                 let Some(p) = p else { continue };
-                if p.closing.is_some() || !p.configured || p.fresh != 0 || p.morph != 0 { continue; }
-                // (its frame comes in as the panel's own way in ends: around a panel still growing it stood apart)
-                if p.opened.elapsed() < Duration::from_millis(200) { early = true; continue; }
+                // (not shown yet: looked at again in a moment)
+                if !p.configured || p.fresh != 0 || p.morph != 0 { early = true; continue; }
+                // (in and out with the window: as solid as what goes with it (its shadow), as far along)
+                // (closing: the frame goes on its own clock from here, see draw_panel_frames)
+                if p.closing.is_some() { continue; }
+                let drive = (p.beside_alpha().clamp(0.0, 1.0), p.progress(0.0, 0.0).clamp(0.0, 1.0));
+                drives.push((which.to_string(), drive));
                 let (w, h) = ((p.size.0 as f32 * p.zoom).round() as u32, (p.size.1 as f32 * p.zoom).round() as u32);
                 let screen = self.bars.iter().find(|b| b.output == p.output).map(|b| b.wall.size).unwrap_or((0, 0));
                 let (x, y) = self.glass_at.get(&p.layer.wl_surface().id()).copied().unwrap_or(((screen.0 as i32 - w as i32) / 2, (screen.1 as i32 - h as i32) / 2));
@@ -5436,6 +5471,7 @@ impl App {
         let out_ms = winframes::anim_ms().map_or(0.0, |a| a.1);
         let mut going = false;
         for f in &mut self.panel_frames {
+            if let Some(d) = drives.iter().find(|d| d.0 == f.which) { f.drive = Some(d.1); }
             if want.iter().any(|w| w.0 == f.which && w.1 == f.output && w.3 == f.level) { continue; }
             if f.closing.is_none() { f.closing = Some(Instant::now()); f.key.clear(); }
             going = true;
@@ -5450,13 +5486,14 @@ impl App {
                 moved = true;
                 continue;
             }
-            self.panel_frames.push(PanelFrame { which, level, output, sides: Vec::new(), rect, key: String::new(), strips: None, born: None, closing: None });
+            let drive = drives.iter().find(|d| d.0 == which).map(|d| d.1);
+            self.panel_frames.push(PanelFrame { which, drive, level, output, sides: Vec::new(), rect, key: String::new(), strips: None, born: None, closing: None });
             moved = true;
         }
         if moved { self.draw_panel_frames(); }
         if early && !self.panel_frames_wait {
             self.panel_frames_wait = true;
-            let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(210)), |_, _, app: &mut App| {
+            let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(16)), |_, _, app: &mut App| {
                 app.panel_frames_wait = false;
                 app.panel_frames_sync();
                 TimeoutAction::Drop
@@ -5485,7 +5522,16 @@ impl App {
             let t_in = if in_ms > 0.0 { born.elapsed().as_secs_f32() * 1000.0 / in_ms } else { 1.0 };
             let t_out = f.closing.map_or(0.0, |c| if out_ms > 0.0 { c.elapsed().as_secs_f32() * 1000.0 / out_ms } else { 1.0 });
             if t_in < 1.0 || f.closing.is_some() { moving_any = true; }
-            let (a, k) = winframes::anim(t_in, t_out);
+            let (a, k) = match (f.drive, f.closing) {
+                // (with its window on its way in: as solid as it, drawn in a little towards its middle as it grows)
+                (Some((al, pr)), None) => { if al < 0.999 || pr < 0.999 { moving_any = true; } (al, 0.94 + 0.06 * pr) }
+                // (its window closing: from where it was, faded and drawn in on its own smooth curve)
+                (Some((al, pr)), Some(_)) => {
+                    let e = { let t = t_out.clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) };
+                    (al * (1.0 - e), (0.94 + 0.06 * pr) * (1.0 - 0.06 * e))
+                }
+                (None, _) => winframes::anim(t_in, t_out),
+            };
             let (Some(st), output, level) = (f.strips.as_ref().map(|s| s.1.clone()), f.output.clone(), f.level) else { continue };
             let r = [f.rect.0 as f64, f.rect.1 as f64, f.rect.2 as f64, f.rect.3 as f64];
             let mut sides = std::mem::take(&mut f.sides);
@@ -6435,10 +6481,17 @@ impl App {
         };
         // (opened from a mini bar: away from it, where it is)
         let (top, gap, left) = self.drop_from_mini(screen, size).unwrap_or((top, gap, left));
+        // (Where menus open: out of the bar or a side of the screen, as it says for this menu. These
+        // drop-downs always hung under their button, whatever was picked there; "Off" keeps that)
+        let page = match ns { "monolith-native-notifications-list" => Some("notifications"), "monolith-native-sound" => Some("sound"), _ => None };
+        let (top, gap, left) = match page.filter(|pg| menu_where(&prefs::load(), pg).0 != "off") {
+            Some(pg) => { let (t, l) = menu_place(screen, size, pg, (0, 0)); (true, t, l) }
+            None => (top, gap, left),
+        };
         self.drop_last = (top, gap, left);
         let mut p = self.make_panel(output, ns, Layer::Overlay, if top { Anchor::TOP | Anchor::LEFT } else { Anchor::BOTTOM | Anchor::LEFT }, size, (0, 0), KeyboardInteractivity::OnDemand);
         p.layer.set_exclusive_zone(-1);
-        p.anim = if top { draw::Anim::Drop } else { draw::Anim::Slide };
+        p.anim = match page.and_then(menu_bar_edge) { Some(e) if !matches!(draw::menu_anim(), draw::Anim::Fx(_)) => draw::Anim::Grow(e), _ => if top { draw::Anim::Drop } else { draw::Anim::Slide } };
         if top { p.layer.set_margin(gap, 0, 0, left); } else { p.layer.set_margin(0, 0, gap, left); }
         self.glass_at.insert(p.layer.wl_surface().id(), (left, if top { gap } else { -gap }));
         p.layer.commit();
@@ -8229,6 +8282,7 @@ impl App {
             let p = self.make_panel(output, "monolith-native-appimages", Layer::Overlay, Anchor::TOP | Anchor::LEFT, (appimages::W, appimages::H), (0, 0), KeyboardInteractivity::OnDemand);
             p.layer.set_exclusive_zone(-1);
             let (top, left) = menu_place(screen, (appimages::W, appimages::H), "appimages", (0, 0));
+            let mut p = p; p.anim = draw::menu_anim_for("appimages");
             p.layer.set_margin(top, 0, 0, left);
             self.glass_at.insert(p.layer.wl_surface().id(), (left, top));
             p.layer.commit();
@@ -8495,6 +8549,7 @@ impl App {
             let p = self.make_panel(output, "monolith-native-settings", Layer::Overlay, Anchor::TOP | Anchor::LEFT, (prefs::W, h), (0, 0), KeyboardInteractivity::OnDemand);
             p.layer.set_exclusive_zone(-1);
             let (top, left) = menu_place(screen, (prefs::W, h), "settings", (0, 0));
+            let mut p = p; p.anim = draw::menu_anim_for("settings");
             p.layer.set_margin(top, 0, 0, left);
             self.glass_at.insert(p.layer.wl_surface().id(), (left, top));
             p.layer.commit();
@@ -8519,6 +8574,8 @@ impl App {
         updates::ABOUT_OPEN.store(false, std::sync::atomic::Ordering::Relaxed);
         if let Some(w) = self.settings_win.as_ref().filter(|w| w.p.closing.is_none()) { settings_keep(w.st.tab, w.st.scroll); }
         if let Some(w) = &mut self.settings_win { if w.p.closing.is_none() { w.p.closing = Some(Instant::now()); self.draw_settings(); } }
+        // (its frame goes out with it)
+        if !self.panel_frames.is_empty() { self.panel_frames_sync(); self.draw_panel_frames(); }
     }
 
     /// the compositor's shortcuts paused while Settings records one, back as soon as it doesn't
@@ -8905,6 +8962,18 @@ impl App {
                 self.draw_settings();
                 return;
             }
+            // (the keys that switch keyboard languages: the grp: option swapped, the others kept)
+            prefs::Do::Write("kb:switch", value) => {
+                let pick = value.as_str().unwrap_or("none").to_string();
+                let cur = prefs::kb_options(&prefs::niri_read(&["input/keyboard/xkb|options".to_string()]));
+                let mut l: Vec<String> = cur.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty() && !x.starts_with("grp:")).collect();
+                if pick.starts_with("grp:") { l.push(pick); }
+                prefs::niri_write("niri-opts:input/keyboard/xkb|options", &serde_json::Value::String(l.join(",")));
+                if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+                self.draw_settings();
+                return;
+            }
+            prefs::Do::Write("keys:find", value) => { if let Ok(mut f) = prefs::KEYS_FIND.lock() { *f = value.as_str().unwrap_or("").to_string(); } if let Some(w) = &mut self.settings_win { w.st.refresh(); } self.draw_settings(); return; }
             prefs::Do::Write("dock:radiuspx", value) => { settings::write("dock.radius", value); if let Some(w) = &mut self.settings_win { w.st.refresh(); } self.draw_settings(); return; }
             prefs::Do::Write("apps:find", value) => { if let Ok(mut f) = pages::APPS_FIND.lock() { *f = value.as_str().unwrap_or("").to_string(); } self.draw_settings(); return; }
             prefs::Do::Write("app:toggle", value) => {
@@ -9908,12 +9977,15 @@ impl App {
         // (the media controls: the played part of their line is a wave that runs while it plays,
         // and the knob and the times go on between playerctl's answers, 2 s apart)
         let controls = self.widgets.get(i).is_some_and(|w| w.spec.kind == "media" && !matches!(w.spec.face.as_str(), "round" | "lyrics" | "simpleLyrics" | "karaoke" | "cover" | "dot" | "cyber"));
-        let covered = (controls || self.widgets.get(i).is_some_and(|w| (w.spec.kind == "media" && w.spec.face == "round") || (w.spec.kind == "clock" && w.spec.face == "lumen"))) && self.widget_covered(i);
+        let batt_face = self.widgets.get(i).is_some_and(|w| w.spec.kind == "battery" && !matches!(w.spec.face.as_str(), "dot" | "cyber"));
+        let covered = (controls || batt_face || self.widgets.get(i).is_some_and(|w| (w.spec.kind == "media" && w.spec.face == "round") || (w.spec.kind == "clock" && w.spec.face == "lumen"))) && self.widget_covered(i);
+        // (a battery widget whose charge glides, or that's charging: drawn by frames, 30 a second)
+        let batt = batt_face && !covered && wfaces::BATT_MOVING.load(std::sync::atomic::Ordering::Relaxed);
         let waves = controls && !covered && self.media.playing && !self.media.title.is_empty() && draw::animations_on();
         let live = !covered && self.widgets.get(i).is_some_and(|w| w.spec.kind == "media" && w.spec.face == "round") && self.advance_levels();
         // (the lumen clock: its second hand sweeps, so it's drawn every frame too, 60 a second at most)
         let sweeps = !covered && self.widgets.get(i).is_some_and(|w| w.spec.kind == "clock" && w.spec.face == "lumen");
-        let live = live || sweeps || waves;
+        let live = live || sweeps || waves || batt;
         let flip = !covered && self.widgets.get(i).is_some_and(|w| w.spec.kind == "clock" && w.spec.face == "flip");
         faces::SWEEP.store(sweeps, std::sync::atomic::Ordering::Relaxed);
         let date = stats::date();
@@ -9947,7 +10019,7 @@ impl App {
         if live && !w.drawn.is_empty() {
             // (a hand that only sweeps: as often as its tip's way shows, 30 to 60 a second)
             let only_sweeps = sweeps && !waves && !(w.spec.kind == "media");
-            let (since, step) = (w.drawn_at.elapsed(), if only_sweeps { widgets::sweep_step((w.spec.w.min(w.spec.h) as i32 * w.scale) as f32) } else { Duration::from_micros(16_200) });
+            let (since, step) = (w.drawn_at.elapsed(), if only_sweeps { widgets::sweep_step((w.spec.w.min(w.spec.h) as i32 * w.scale) as f32) } else if batt && !sweeps && !waves && w.spec.kind == "battery" { Duration::from_millis(33) } else { Duration::from_micros(16_200) });
             if since < step {
                 if !w.sweep_wait {
                     w.sweep_wait = true;
@@ -9990,7 +10062,9 @@ impl App {
         let key = format!("{key}|{}|{sail_w:.3}", self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default());
         // (the lyrics scrolling to the next line: drawn every frame until they're there)
         let lyrics = w.spec.kind == "media" && matches!(w.spec.face.as_str(), "lyrics" | "simpleLyrics" | "karaoke");
-        let scrolling = (lyrics && faces::LYRIC_MOVING.load(std::sync::atomic::Ordering::Relaxed)) || (flip && wclocks::MOVING.load(std::sync::atomic::Ordering::Relaxed));
+        let scrolling = (lyrics && faces::LYRIC_MOVING.load(std::sync::atomic::Ordering::Relaxed)) || (flip && wclocks::MOVING.load(std::sync::atomic::Ordering::Relaxed)) || batt;
+        // (set again by the battery's look as it's drawn: still moving or not)
+        if batt_face { wfaces::BATT_MOVING.store(false, std::sync::atomic::Ordering::Relaxed); }
         let key = format!("{key}|{}|{}|{:?}|{}", finish::glass_stamp(), settings::get("widgets.shadow"), shadow::look_in(&self.painter.colors), draw::see_through());
         if key == w.drawn && !scrolling { return; }
         let sc = w.scale;
@@ -10058,7 +10132,7 @@ impl App {
         if sail_w < 1.0 { slide_rows(canvas, pw as usize, ph as usize, ((1.0 - sail_w) * 24.0 * sc as f32).round() as usize, true, sail_w); }
         let live = live || (lyrics && faces::LYRIC_MOVING.load(std::sync::atomic::Ordering::Relaxed));
         // (a flip clock turning a card: known once it's drawn)
-        let live = live || (flip && wclocks::MOVING.load(std::sync::atomic::Ordering::Relaxed));
+        let live = live || (flip && wclocks::MOVING.load(std::sync::atomic::Ordering::Relaxed)) || (batt_face && !covered && wfaces::BATT_MOVING.load(std::sync::atomic::Ordering::Relaxed));
         // (one drawn over and over, the lumen clock's hand, the turning record, a line gliding:
         // only the strips that differ from its last picture are damaged. The whole picture was,
         // each frame, and the compositor took all of it in again and put it together anew, for a
@@ -10860,14 +10934,159 @@ impl App {
         p.layer.set_margin(top, 0, 0, left);
         self.glass_at.insert(p.layer.wl_surface().id(), (left, top));
         p.layer.commit();
-        self.app_menu = Some(AppMenu { id: app.id.clone(), desktop: file.map(|f| f.0), name, icon: app.icon.clone(), actions: acts.into_iter().map(|a| a.1).collect(), wins });
+        self.app_menu = Some(AppMenu { id: app.id.clone(), desktop: file.map(|f| f.0), name, icon: app.icon.clone(), actions: acts.into_iter().map(|a| a.1).collect(), wins, entry: None });
         self.menu = Some(MenuWin { p, key, entries, rows: Vec::new(), hover: None });
         true
+    }
+
+    /// the launcher's app at (x, y) on it (logical px): an app of the list, the grid or the
+    /// favourites; nothing for a command, an emoji, a file, a sum, a tab or a rail button
+    fn launcher_app_at(&self, x: f64, y: f64) -> Option<launcher::Entry> {
+        let l = self.launcher.as_ref().filter(|l| l.p.closing.is_none() && l.kind == launcher::Kind::Apps)?;
+        let i = l.rows.iter().find(|r| (x as f32) >= r.0 && (x as f32) <= r.0 + r.2 && (y as f32) >= r.1 && (y as f32) <= r.1 + r.3).map(|r| r.4)?;
+        let a = if l.start.is_some() {
+            if i >= startmenu::FAV_BASE { i - startmenu::FAV_BASE } else if i >= startmenu::RAIL_BASE { return None } else { i }
+        } else if i >= launcher::CAT_BASE { return None } else if i >= launcher::FAV_BASE { i - launcher::FAV_BASE } else { *l.results.get(i)? };
+        l.apps.get(a).filter(|e| a < l.base && !e.id.is_empty()).cloned()
+    }
+
+    /// where the launcher is on its screen (logical px, its top-left)
+    fn launcher_place(&self) -> Option<(f64, f64)> {
+        let l = self.launcher.as_ref()?;
+        if let Some(&(x, y)) = self.glass_at.get(&l.p.layer.wl_surface().id()) { return Some((x as f64, y as f64)); }
+        // (the start menu: at the taskbar's edge, as toggle_launcher put it)
+        let b = self.bars.iter().find(|b| b.output == l.p.output)?;
+        let (sw, sh) = (b.wall.size.0 as f64, b.wall.size.1 as f64);
+        let (pw, ph) = (l.p.size.0 as f64, l.p.size.1 as f64);
+        let (edge, keeps, room) = self.island.as_ref().map_or(("bottom", true, 0), |s| (s.edge(), s.show != "edge" && s.show != "dodge", s.reserve()));
+        let m = (14 + if keeps || b.hidden { 0 } else { room }) as f64;
+        Some(match edge { "top" => ((sw - pw) / 2.0, m), "left" => (m, (sh - ph) / 2.0), "right" => (sw - m - pw, (sh - ph) / 2.0), _ => ((sw - pw) / 2.0, sh - m - ph) })
+    }
+
+    /// A right click on an app in the launcher (or the start menu): its menu, at the pointer.
+    /// Open, the app's own actions, pinned to the dock or not, in your favourites or not, hidden
+    /// from the launcher, its windows closed. Whether it opened
+    fn open_launcher_app_menu(&mut self, x: f64, y: f64) -> bool {
+        if self.lock.is_some() || self.pin_pick { return false; }
+        let Some(app) = self.launcher_app_at(x, y) else { return false };
+        let Some((lx, ly)) = self.launcher_place() else { return false };
+        let Some(output) = self.launcher.as_ref().map(|l| l.p.output.clone()) else { return false };
+        let Some((sw, sh)) = self.bars.iter().find(|b| b.output == output).map(|b| (b.wall.size.0 as i32, b.wall.size.1 as i32)) else { return false };
+        let pinned = self.pinned.iter().any(|(id, _)| deskwin::DeskWin::same_app(id, &app.id));
+        let fav = settings::get("search.favorites").as_array().is_some_and(|l| l.iter().any(|f| f.as_str().is_some_and(|f| f.trim_end_matches(".desktop") == app.id)));
+        let file = launcher::desktop_file(&app.id);
+        let acts = file.as_ref().map(|f| launcher::actions(&f.1)).unwrap_or_default();
+        let wins = self.niri.windows_of(&app.id);
+        let e = |id: i32, label: &str| tray::Entry { id, label: label.into(), enabled: true, separator: false, toggle: None, depth: 0 };
+        let sep = || tray::Entry { id: 0, label: String::new(), enabled: false, separator: true, toggle: None, depth: 0 };
+        let mut entries = vec![tray::Entry { id: menu::W_HEAD, label: format!("app:{}\t{}\u{1f}{}", app.icon, app.id, app.name), enabled: false, separator: false, toggle: None, depth: 0 }];
+        let own_new = acts.iter().any(|(n, _)| { let n = n.to_lowercase(); n == "new window" || n == "open a new window" || n == "open new window" });
+        if !own_new { entries.push(e(menu::A_NEW, if wins.is_empty() { "Open" } else { "New window" })); }
+        for (i, (n, _)) in acts.iter().enumerate() { entries.push(e(menu::A_ACT + i as i32, n)); }
+        entries.push(sep());
+        entries.push(if pinned { e(menu::A_UNPIN, "Unpin from dock") } else { e(menu::A_PIN, "Pin to dock") });
+        entries.push(if fav { e(menu::A_UNFAV, "Remove from favourites") } else { e(menu::A_FAV, "Add to favourites") });
+        entries.push(e(menu::A_HIDE, "Hide from the launcher"));
+        if !wins.is_empty() {
+            entries.push(sep());
+            entries.push(e(menu::A_CLOSE, &if wins.len() > 1 { format!("Close {} windows", wins.len()) } else { "Close window".to_string() }));
+            entries.push(e(menu::A_END, "End task"));
+        }
+        let key = format!("app:{}", app.id);
+        // (the same app right-clicked again: its menu just goes, as a second click on a dock app's does)
+        if self.menu.as_ref().is_some_and(|m| m.p.closing.is_none() && m.key == key) { self.close_menu(); return true; }
+        // (the menu open already goes; the launcher stays)
+        if let Some(m) = &mut self.menu { if m.p.closing.is_none() { m.p.closing = Some(Instant::now()); } }
+        self.draw_menu();
+        let size = (menu::W, menu::desk_height(&entries));
+        // (at the pointer, opening down and to the right; turned back where the screen ends)
+        let (px, py) = ((lx + x).round() as i32, (ly + y).round() as i32);
+        let left = if px + size.0 as i32 + 8 > sw { px - size.0 as i32 } else { px }.clamp(8, (sw - size.0 as i32 - 8).max(8));
+        let top = if py + size.1 as i32 + 8 > sh { py - size.1 as i32 } else { py }.clamp(8, (sh - size.1 as i32 - 8).max(8));
+        let mut p = self.make_panel(&output, "monolith-native-menu", Layer::Overlay, Anchor::TOP | Anchor::LEFT, size, (0, 0), KeyboardInteractivity::None);
+        p.layer.set_exclusive_zone(-1);
+        p.anim = draw::Anim::Drop;
+        p.layer.set_margin(top, 0, 0, left);
+        self.glass_at.insert(p.layer.wl_surface().id(), (left, top));
+        p.layer.commit();
+        sounds::play("menu");
+        self.app_menu = Some(AppMenu { id: app.id.clone(), desktop: file.map(|f| f.0), name: app.name.clone(), icon: app.icon.clone(), actions: acts.into_iter().map(|a| a.1).collect(), wins, entry: Some(app) });
+        self.menu = Some(MenuWin { p, key, entries, rows: Vec::new(), hover: None });
+        true
+    }
+
+    /// the menu open is the launcher's menu of an app (it goes by itself; the launcher stays)
+    fn launcher_menu_open(&self) -> bool {
+        self.menu.as_ref().is_some_and(|m| m.p.closing.is_none() && m.key.starts_with("app:")) && self.app_menu.as_ref().is_some_and(|a| a.entry.is_some())
+    }
+
+    /// the launcher's apps read again (a favourite added or taken off, an app hidden), the list
+    /// and the favourites laid out anew where they are
+    fn launcher_reload_apps(&mut self) {
+        let Some(l) = &mut self.launcher else { return };
+        if l.kind != launcher::Kind::Apps || l.p.closing.is_some() { return; }
+        if l.start.is_some() {
+            l.start = Some(startmenu::Start::new(&l.apps[..l.base]));
+        } else if let Some(old) = l.lay.take() {
+            l.apps.truncate(l.base);
+            launcher::rank_apps(&mut l.apps);
+            l.base = l.apps.len();
+            let mut y = launcher::Lay::new(&l.apps);
+            y.cat = old.cat.min(y.cats.len().saturating_sub(1));
+            let resized = (y.w, y.h) != (old.w, old.h);
+            l.lay = Some(y);
+            let q = l.query.clone();
+            l.results = launcher::query_apps(&mut l.apps, l.base, &mut l.emojis, &q);
+            if q.trim().is_empty() { if let Some(y) = &l.lay { y.in_cat(&mut l.results); } }
+            l.sel = l.sel.min(l.results.len().saturating_sub(1));
+            l.hover = None;
+            // (more or fewer rows of favourites: its new size, from where it is)
+            if resized {
+                let size = l.lay.as_ref().map_or(l.p.size, |y| (y.w, y.h));
+                let sid = l.p.layer.wl_surface().id();
+                l.p.size = size;
+                l.p.configured = false;
+                l.p.layer.set_size(size.0, size.1);
+                if let Some(&(left, top)) = self.glass_at.get(&sid) { l.p.layer.set_margin(top, 0, 0, left); }
+                l.p.layer.commit();
+                return;
+            }
+        }
+        self.draw_launcher();
     }
 
     /// an entry of an app's menu picked
     fn app_menu_pick(&mut self, id: i32) {
         let Some(a) = self.app_menu.take() else { return };
+        // (the launcher's menu: started from it as a click on the app would, the launcher closed)
+        if let Some(entry) = a.entry.clone() {
+            match id {
+                menu::A_NEW => {
+                    if self.launcher.as_ref().is_some_and(|l| l.lay.is_some()) { launcher::count_launch(&entry); }
+                    let lock = launcher::launch(&entry);
+                    self.close_launcher();
+                    if lock { self.lock_now(); }
+                    return;
+                }
+                k if k >= menu::A_ACT => { if let Some(exec) = a.actions.get((k - menu::A_ACT) as usize) { launcher::run_exec(exec); } self.close_launcher(); return; }
+                menu::A_FAV | menu::A_UNFAV => {
+                    let mut l: Vec<serde_json::Value> = settings::get("search.favorites").as_array().cloned().unwrap_or_default();
+                    l.retain(|f| f.as_str().is_none_or(|f| f.trim_end_matches(".desktop") != entry.id));
+                    if id == menu::A_FAV { l.push(entry.id.clone().into()); }
+                    settings::write("search.favorites", serde_json::Value::Array(l));
+                    self.launcher_reload_apps();
+                    return;
+                }
+                menu::A_HIDE => {
+                    let mut l: Vec<serde_json::Value> = settings::get("search.hidden").as_array().cloned().unwrap_or_default();
+                    if !l.iter().any(|x| x.as_str() == Some(entry.id.as_str())) { l.push(entry.id.clone().into()); }
+                    settings::write("search.hidden", serde_json::Value::Array(l));
+                    self.launcher_reload_apps();
+                    return;
+                }
+                _ => {}
+            }
+        }
         match id {
             menu::A_NEW => { if !a.desktop.as_ref().is_some_and(|d| launcher::start(d)) { launcher::start(&a.id); } }
             menu::A_PIN => {
@@ -11156,6 +11375,7 @@ impl App {
                     // (each list its own place, as each was its own menu)
                     let page = match kind { launcher::Kind::Clipboard => "clipboard", launcher::Kind::Emoji => "emoji", launcher::Kind::Keys => "keys", launcher::Kind::Windows => "windows", launcher::Kind::Power => "power", _ => "search" };
                     let (top, left) = menu_place(screen, size, page, (0, 0));
+                    let mut p = p; p.anim = draw::menu_anim_for(page);
                     p.layer.set_margin(top, 0, 0, left);
                     self.glass_at.insert(p.layer.wl_surface().id(), (left, top));
                     p.layer.commit();
@@ -11186,6 +11406,7 @@ impl App {
     }
 
     fn close_launcher(&mut self) {
+        if self.launcher_menu_open() { self.close_menu(); }
         if let Some(l) = &mut self.launcher {
             if l.p.closing.is_none() { l.p.closing = Some(Instant::now()); sounds::play("close"); self.draw_launcher(); }
         }
@@ -12150,6 +12371,7 @@ impl App {
         match settings::get("notifications.throw").as_str().unwrap_or("theme") {
             "fall" => "fall",
             "slide" => "slide",
+            "rip" => "rip",
             _ => if draw::look().fx.is_empty() { "slide" } else { "theme" },
         }
     }
@@ -12186,7 +12408,19 @@ impl App {
         let ch = notify::card_height(&mut self.painter, &note, notify::W as f32, true);
         let s = scale as f32;
         let mut pic = tiny_skia::Pixmap::new((notify::W as f32 * s).ceil() as u32, (ch * s).ceil() as u32 + 2)?;
-        notify::draw_card(&mut self.painter, &mut pic.as_mut(), &note, 0.0, 0.0, notify::W as f32, ch, s, true, false);
+        // (Island's newest, joined to the bar: its copy is too, the bar's body under it known)
+        let lead = self.notes.iter().find(|n| !notify::leaving(n.id)).is_some_and(|n| n.id == id) && y.abs() < 0.5;
+        let join = notify::joined().filter(|_| lead).and_then(|(col, ear)| {
+            let spec = self.island.as_ref()?;
+            let b = self.bars.iter().find(|b| b.output == output)?;
+            let sh = self.outputs.info(&output).and_then(|i| i.logical_size).map_or(1080.0, |(_, h)| h as f32);
+            let bx = spec.place(sw, sh, b.width as f32)[0] + island::ear(spec);
+            Some((col, ear, bx, bx + b.width as f32 - 2.0 * island::ear(spec)))
+        });
+        match join {
+            Some((col, ..)) => notify::draw_joined(&mut self.painter, &mut pic.as_mut(), &note, notify::W as f32, ch, s, col),
+            None => { notify::draw_card(&mut self.painter, &mut pic.as_mut(), &note, 0.0, 0.0, notify::W as f32, ch, s, true, false); }
+        }
         // (where the popups are on the screen: the side and the height Notifications has them at.
         // It was taken to be the top right corner, 16 down: anywhere else, and under a bar at
         // the top, a card picked up jumped there)
@@ -12194,7 +12428,16 @@ impl App {
         let (pw, ph) = (notify::width() as f32, p.height as f32);
         let ox = if p.anchor.contains(Anchor::RIGHT) { sw - pw } else if p.anchor.contains(Anchor::LEFT) { 0.0 } else { ((sw - pw) / 2.0).round() };
         let oy = if p.anchor.contains(Anchor::TOP) { p.room.0 as f32 } else if p.anchor.contains(Anchor::BOTTOM) { sh - p.room.1 as f32 - ph } else { ((sh - ph) / 2.0).round() };
-        Some((output, scale, thrown::Card::new(id, pic, notify::W as f32, ch, (ox + notify::x0(), oy + notify::HEAD + y))))
+        let mut card = thrown::Card::new(id, pic, notify::W as f32, ch, (ox + notify::x0(), oy + notify::HEAD + y));
+        if join.is_some() {
+            // (and as a card of its own, for when it's torn off the bar)
+            if let Some(mut free) = tiny_skia::Pixmap::new((notify::W as f32 * s).ceil() as u32, (ch * s).ceil() as u32 + 2) {
+                notify::draw_card(&mut self.painter, &mut free.as_mut(), &note, 0.0, 0.0, notify::W as f32, ch, s, true, false);
+                card.free_pic = Some(free);
+            }
+        }
+        card.join = join;
+        Some((output, scale, card))
     }
 
     /// the same for a card in the notifications' list (one that shows)
@@ -12215,7 +12458,9 @@ impl App {
     }
 
     /// a card onto the throw layer (made now if it isn't there)
-    fn throw_add(&mut self, output: wl_output::WlOutput, scale: i32, card: thrown::Card) {
+    fn throw_add(&mut self, output: wl_output::WlOutput, scale: i32, mut card: thrown::Card) {
+        card.dangle = Self::throw_mode() == "fall" && card.join.is_none();
+        card.rip = Self::throw_mode() == "rip" && card.join.is_some();
         if self.thrown.as_ref().is_some_and(|t| t.output != output) { self.thrown = None; }
         match &mut self.thrown {
             Some(t) => { let (id, list) = (card.id, card.from_list); t.cards.retain(|c| !(c.id == id && c.from_list == list && c.hanging())); t.cards.push(card); }
@@ -12286,14 +12531,16 @@ impl App {
         // (a hand that stopped before letting go isn't flicking)
         let speed = if pp.last_t.elapsed() > Duration::from_millis(90) { 0.0 } else { pp.speed as f32 };
         let card_w = self.thrown.as_ref().and_then(|t| t.cards.iter().find(|c| c.id == pp.id && c.phase == thrown::Phase::Held)).map_or(notify::W as f32, |c| c.w);
-        let go = dx.abs() > card_w / 3.0 || speed.abs() > 1.2;
+        // (Rip off the bar: gone once it's ripped off, or flung hard; pulled and let go, it springs back)
+        let ripping = self.thrown.as_ref().and_then(|t| t.cards.iter().find(|c| c.id == pp.id && c.phase == thrown::Phase::Held)).filter(|c| c.rip).map(|c| c.ripped());
+        let go = match ripping { Some(torn) => torn || speed.abs() > 1.6, None => dx.abs() > card_w / 3.0 || speed.abs() > 1.2 };
         let dir = if dx != 0.0 { dx.signum() } else if speed != 0.0 { speed.signum() } else { 1.0 };
         let mode = Self::throw_mode();
         let held = self.thrown.as_mut().and_then(|t| t.cards.iter_mut().find(|c| c.id == pp.id && c.phase == thrown::Phase::Held));
         match held {
             Some(c) if go => {
                 let fast = speed.abs() * 1000.0;
-                let vx = dir * if mode == "fall" { fast.clamp(380.0, 2600.0) } else { fast.clamp(1100.0, 3200.0) };
+                let vx = dir * match mode { "fall" => fast.clamp(380.0, 2600.0), "rip" => fast.clamp(700.0, 2600.0), _ => fast.clamp(1100.0, 3200.0) };
                 c.let_go(vx, -520.0, mode);
                 if list { notelist::taken(pp.id); }
                 self.note_thrown(pp.id);
@@ -12328,8 +12575,11 @@ impl App {
         t.last = Instant::now();
         let screen = (t.size.0 as f32, t.size.1 as f32);
         let (scale, fx_ms) = (draw::anim_scale(), draw::look().fx_out);
-        // (a card held whose notification went meanwhile: it fades away where it is)
+        // (a card held whose notification went meanwhile: it fades away where it is; one held with
+        // no press holding it any more goes home)
+        let pressed = self.pop_press.as_ref().map(|p| (p.id, p.list.is_some()));
         for c in &mut t.cards {
+            if c.phase == thrown::Phase::Held && pressed != Some((c.id, c.from_list)) { c.spring_back(); }
             let there = if c.from_list { self.history.iter().any(|n| n.id == c.id) } else { self.notes.iter().any(|n| n.id == c.id) && !notify::leaving(c.id) };
             if c.hanging() && !there { c.drop_now(); }
         }
@@ -12375,6 +12625,7 @@ impl App {
 
     fn hide_popups(&mut self) {
         if let Some(mut p) = self.popups.take() { if let Some(b) = p.blur.take() { b.destroy(); } }
+        notify::set_join(None);
     }
 
     /// the popups' surface made, resized or let go as the notes come and go; then drawn
@@ -12407,7 +12658,20 @@ impl App {
             let bar_low = self.island.as_ref().is_some_and(|b| b.low());
             let bar_room = self.island.as_ref().map_or(0, |b| b.reserve());
             let desk_on = self.desk();
-            let top_m = (if bar_top && style != "corner" { bar_room + 6 } else if bar_top { 16.max(bar_room + 6) } else { 16 }) - notify::HEAD as i32;
+            // (Island under a bar along the top that shows all the time on this screen: the newest
+            // card is joined to the bar, coming down out of it, in its colour. Not under a bar that
+            // tucks away, nor one narrower than the card)
+            let join = (style != "corner" && bar_top && !desk_on).then(|| {
+                let spec = self.island.as_ref()?;
+                if spec.style == "modular" || spec.show != "always" { return None; }
+                let bar = self.bars.iter().find(|b| b.output == output && !b.hidden && !b.tucked)?;
+                let l = draw::look();
+                let ear = if spec.style == "island" { island::ear(spec) } else if l.square || l.chamfer { 0.0 } else { (draw::radius() * 5.0 / 3.0).clamp(4.0, 20.0).min(spec.height as f32 / 2.0) };
+                if (bar.width as f32) < notify::W as f32 + 2.0 * ear + 40.0 { return None; }
+                Some((island::bg_look(&self.painter, spec, 1.0).0, ear))
+            }).flatten();
+            notify::set_join(join);
+            let top_m = if join.is_some() { bar_room - notify::HEAD as i32 } else { (if bar_top && style != "corner" { bar_room + 6 } else if bar_top { 16.max(bar_room + 6) } else { 16 }) - notify::HEAD as i32 };
             // (and clear of the dock where it's along the bottom)
             let dock_room = if self.dock_spec.enabled && !desk_on && self.dock_spec.edge == "bottom" { (self.dock_spec.cell + 16.0) as i32 + self.dock_spec.margin as i32 + 8 } else { 0 };
             let bottom_m = (if bar_low { 16.max(bar_room + 6) } else { 16 }).max(dock_room);
@@ -12575,6 +12839,12 @@ impl App {
     /// a key pressed: while what was typed is still arriving (typed.rs: letters rising in, the
     /// caret gliding), the window with the keyboard is drawn again, a frame at a time (each draw
     /// waits for the screen's frame itself). It ends once the text has settled.
+    /// the scale of a window with text fields in it, by its surface
+    fn field_scale(&self, id: &wayland_client::backend::ObjectId) -> Option<f32> {
+        let ps = [self.hub.as_ref().map(|h| &h.p), self.launcher.as_ref().map(|l| &l.p), self.picker.as_ref().map(|p| &p.p), self.settings_win.as_ref().map(|w| &w.p), self.dock_pick.as_ref().map(|w| &w.p), self.polkit_win.as_ref().map(|w| &w.p)];
+        ps.into_iter().flatten().find(|p| p.layer.wl_surface().id() == *id).map(|p| p.scale as f32)
+    }
+
     fn typing_kick(&mut self) {
         self.typing_key = Instant::now();
         if self.typing_on || !draw::animations_on() { return; }
@@ -12815,6 +13085,12 @@ fn set_blur(p: &mut Panel, compositor: &CompositorState, r: i32) {
 /// drawn right after carries it; elsewhere it's sent and drawn once the compositor answers.
 fn size_with_picture() -> bool { hypr::here() }
 
+/// how long until just after the wall clock's next second (8 ms past it)
+fn until_next_second() -> Duration {
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_millis()) as u64;
+    Duration::from_millis(1000 - ms + 8)
+}
+
 /// a menu's surface made another size: true when it's to be drawn now (see size_with_picture),
 /// else it's drawn once it's configured
 fn panel_size(p: &mut Panel, size: (u32, u32)) -> bool {
@@ -12872,6 +13148,28 @@ fn blur_follow(p: &mut Panel, compositor: &CompositorState, progress: f32, alpha
     let t = progress.clamp(0.0, 1.0);
     // (a style's own effect: the blur comes on once the menu's there enough, as the shell timed it)
     if let draw::Anim::Fx(kind) = anim {
+        // (Fluid: the blur only under the liquid, rising and draining with it)
+        if kind == fx::Kind::Fluid && t < 0.999 {
+            let (w, h) = (p.size.0 as f32 * p.zoom, p.size.1 as f32 * p.zoom);
+            let cols = ((w / 4.0).ceil() as usize).max(1);
+            let cw = w / cols as f32;
+            let edges = fx::fluid_edges(w, h, alpha.abs(), alpha < 0.0, cols);
+            let r = draw::corner_now(p.blur_r as f32, p.size.0 as f32, p.size.1 as f32) * p.zoom;
+            let mut any = false;
+            if let Ok(region) = Region::new(compositor) {
+                for (k, &top) in edges.iter().enumerate() {
+                    let (x0, x1) = ((k as f32 * cw).round(), ((k + 1) as f32 * cw).round());
+                    // (inside the menu's round corners)
+                    let d = ((x0 + x1) / 2.0).min(w - (x0 + x1) / 2.0);
+                    let cut = if d < r { r - (r * r - (r - d) * (r - d)).max(0.0).sqrt() } else { 0.0 };
+                    let (y0, y1) = (top.max(cut).round(), (h - cut).round());
+                    if y1 > y0 && x1 > x0 { region.add(x0 as i32, y0 as i32, (x1 - x0) as i32, (y1 - y0) as i32); any = true; }
+                }
+                if any { b.set_blur_region(Some(region.wl_region())); p.blur_state = 1; }
+            }
+            if !any && p.blur_state != 0 { b.set_blur_region(None); p.blur_state = 0; }
+            return;
+        }
         let (come, go) = fx::blur_moments(kind);
         let on = t >= 0.999 || if alpha >= 0.0 { alpha >= come } else { 1.0 + alpha > go };
         if on { if p.blur_state != 2 { let r = p.blur_r; set_blur(p, compositor, r); } }
@@ -12882,7 +13180,7 @@ fn blur_follow(p: &mut Panel, compositor: &CompositorState, progress: f32, alpha
         if p.blur_state != 0 { b.set_blur_region(None); p.blur_state = 0; }
         return;
     }
-    let (sx, sy, dy) = draw::anim_box(anim, t, 1.0);
+    let (sx, sy, dy) = draw::anim_box(anim, t, 1.0, p.size.1 as f32);
     let dx = draw::anim_dx(anim, t, p.size.0 as f32 * p.zoom).round() as i32;
     if t >= 0.999 || ((sx, sy, dy) == (1.0, 1.0, 0.0) && dx == 0) {
         if p.blur_state != 2 { let r = p.blur_r; set_blur(p, compositor, r); }
@@ -13189,7 +13487,13 @@ impl SeatHandler for App {
             self.cursor_now = None;
             if let Some(p) = &self.pointer { self.rel_ptr = self.rel.get_relative_pointer(p, qh).ok(); }
         }
-        if cap == Capability::Keyboard && self.keyboard.is_none() { self.keyboard = self.seats.get_keyboard(qh, &seat, None).ok(); }
+        // (held keys repeat by the shell's own timer, at the rate the compositor gives: without it
+        // nothing repeated (Hyprland sends no repeats of its own), Backspace held took one letter)
+        if cap == Capability::Keyboard && self.keyboard.is_none() {
+            let handle = self.handle.clone();
+            self.keyboard = self.seats.get_keyboard_with_repeat(qh, &seat, None, handle, Box::new(|app: &mut App, _: &wl_keyboard::WlKeyboard, e: KeyEvent| app.key_repeated(e))).ok()
+                .or_else(|| self.seats.get_keyboard(qh, &seat, None).ok());
+        }
     }
     fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, cap: Capability) {
         if cap == Capability::Pointer { if let Some(p) = self.pointer.take() { p.release(); } }
@@ -13234,18 +13538,32 @@ impl KeyboardHandler for App {
         else if e.keysym == Keysym::Escape { self.close_hub(); self.close_menu(); self.close_settings(); self.close_notes(); self.close_sys(); self.close_sound(); }
         self.typing_kick();
     }
-    fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
+    fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) { self.key_repeated(e); }
+    fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
+        self.key_released(e);
+    }
+    fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, m: Modifiers, _: RawModifiers, _: u32) { self.ctrl = m.ctrl; self.mods4 = [m.logo, m.ctrl, m.alt, m.shift]; }
+}
+
+impl App {
+    /// a key held down, again: the keys that make sense again and again (taking letters out,
+    /// typing one, moving along the text or a list), never one that does something once (Enter, Escape, Tab)
+    fn key_repeated(&mut self, e: KeyEvent) {
+        if matches!(e.keysym, Keysym::Return | Keysym::KP_Enter | Keysym::Escape | Keysym::Tab | Keysym::ISO_Left_Tab) { return; }
+        let texty = matches!(e.keysym, Keysym::BackSpace | Keysym::Delete | Keysym::Left | Keysym::Right | Keysym::KP_Left | Keysym::KP_Right) || e.utf8.as_deref().is_some_and(|t| !t.is_empty() && t.chars().all(|c| !c.is_control()));
         self.snap_at = Instant::now();
         if self.lock.is_some() { if e.keysym == Keysym::BackSpace { self.lock_key(&e); } }
         else if self.icon_renaming() { if matches!(e.keysym, Keysym::BackSpace | Keysym::Delete | Keysym::Left | Keysym::Right) || e.utf8.is_some() { self.icon_rename_key(&e); } }
         else if self.editor.as_ref().is_some_and(|w| self.kb_on.as_ref() == Some(w.win.wl_surface())) { if e.keysym == Keysym::BackSpace || self.editor.as_ref().is_some_and(|w| w.ed.editing.is_some()) { self.editor_key(&e); } }
         else if self.picker.is_some() { if !matches!(e.keysym, Keysym::Left | Keysym::Right) || self.picker.as_ref().is_some_and(|p| !(p.st.tab == 0 && p.st.flow) || p.st.online) { self.picker_key(&e); } }
         else if self.launcher.is_some() { self.launcher_key(&e); }
-        else if self.settings_win.as_ref().is_some_and(|w| w.p.closing.is_none()) && e.keysym == Keysym::BackSpace { self.settings_key(&e); }
+        else if self.polkit_win.is_some() { if texty { self.polkit_key(&e); } }
+        else if self.settings_win.as_ref().is_some_and(|w| w.p.closing.is_none()) && texty { self.settings_key(&e); }
+        else if self.hub.as_ref().is_some_and(|h| h.tab == 5 && h.net.asking && h.net.open.is_some()) { if texty { self.net_key(&e); } }
         else if self.hub.as_ref().is_some_and(|h| h.tab == 8 && (h.tl.editing || h.tl.amount_on)) { self.tools_key(&e); }
         self.typing_kick();
     }
-    fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
+    fn key_released(&mut self, e: KeyEvent) {
         // (an arrow let go in the wallpaper picker: no more steps; it settles on the next one)
         if matches!(e.keysym, Keysym::Left | Keysym::Right) {
             let dir = if e.keysym == Keysym::Left { -1 } else { 1 };
@@ -13254,7 +13572,6 @@ impl KeyboardHandler for App {
             }
         }
     }
-    fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, m: Modifiers, _: RawModifiers, _: u32) { self.ctrl = m.ctrl; self.mods4 = [m.logo, m.ctrl, m.alt, m.shift]; }
 }
 
 impl smithay_client_toolkit::seat::relative_pointer::RelativePointerHandler for App {
@@ -13319,6 +13636,24 @@ impl PointerHandler for App {
                 _ => {}
             }
             if matches!(e.kind, PointerEventKind::Press { button: 0x110, .. }) && self.cursor_now == Some(CursorShape::Pointer) { clicked = true; }
+            // (a text field: pressed, its caret goes where the pointer is (Shift: selecting to there),
+            // and dragged, the selection follows)
+            match e.kind {
+                PointerEventKind::Press { button: 0x110, .. } => {
+                    self.text_drag = self.field_scale(&e.surface.id()).and_then(|sc| typed::press_at(e.position.0 as f32 * sc, e.position.1 as f32 * sc, self.mods4[3]).map(|t| (t, sc)));
+                    if self.text_drag.is_some() { let sf = e.surface.clone(); self.redraw_typing(&sf); }
+                }
+                PointerEventKind::Motion { .. } => if let Some((t, sc)) = self.text_drag.clone() {
+                    if typed::click(&t, e.position.0 as f32 * sc, true) { let sf = e.surface.clone(); self.redraw_typing(&sf); }
+                },
+                PointerEventKind::Release { button: 0x110, .. } => { self.text_drag = None; }
+                _ => {}
+            }
+            // (what the pointer did last: a highlight following it shows at once, a click's change fades)
+            match e.kind {
+                PointerEventKind::Motion { .. } | PointerEventKind::Enter { .. } | PointerEventKind::Leave { .. } => draw::pointer_hovered(true),
+                PointerEventKind::Press { .. } | PointerEventKind::Release { .. } | PointerEventKind::Axis { .. } => draw::pointer_hovered(false),
+            }
             // (the desktop's icons: all theirs)
             if self.icon_pointer(e) { continue; }
             // (the Fluid style's bubbles feel the pointer over the menus they're on)
@@ -13629,6 +13964,15 @@ impl PointerHandler for App {
             if self.quick_pointer(&id, e, &e.kind) { continue; }
             // (a popup: a click lets go in place, a swipe sideways takes it away; the press keeps
             // the pointer on the popups' surface, so it's followed past its edge)
+            // (a swipe under way ends wherever the button's let go, or when the pointer leaves the
+            // card's surface mid-swipe: the compositor may send the release elsewhere, and the card
+            // stayed held where it was, refusing to go, until the shell restarted)
+            let on_list_card = self.notelist.as_ref().is_some_and(|n| n.p.layer.wl_surface().id() == id);
+            if let Some(pp) = &self.pop_press {
+                let its = if pp.list.is_some() { on_list_card } else { on_popups };
+                let off = match e.kind { PointerEventKind::Release { button: 0x110, .. } => !its, PointerEventKind::Leave { .. } => its && pp.dragging, _ => false };
+                if off { self.pop_release(); if matches!(e.kind, PointerEventKind::Release { .. }) { continue; } }
+            }
             if on_popups {
                 match e.kind {
                     PointerEventKind::Press { button: 0x110, .. } => {
@@ -13692,6 +14036,17 @@ impl PointerHandler for App {
                     }
                     // (an app of the dock or the taskbar: its own menu)
                     else if !on_menu && self.open_app_menu(&id, x, y) {}
+                    // (an app in the launcher: its menu, the launcher kept open)
+                    else if on_launcher && self.open_launcher_app_menu(x, y) {}
+                    // (the launcher's menu open, the launcher right-clicked again outside it: the
+                    // menu of the app there instead, or just the menu gone)
+                    // (the menu opens at the pointer: a second right click on the same app lands on
+                    // the menu's corner, off its rows, and is taken as a click on the app)
+                    else if self.launcher_menu_open() && (self.menu.as_ref().is_some_and(|m| m.p.cover.wl_surface().id() == id) || (on_menu && self.menu_row(x, y).is_none())) {
+                        let (sx, sy) = if on_menu { self.menu.as_ref().and_then(|m| self.glass_at.get(&m.p.layer.wl_surface().id())).map_or((x, y), |&(l, t)| (l as f64 + x, t as f64 + y)) } else { (x, y) };
+                        let at = self.launcher_place().map(|(lx, ly)| (sx - lx, sy - ly));
+                        if !at.is_some_and(|(ax, ay)| self.open_launcher_app_menu(ax, ay)) { self.close_menu(); }
+                    }
                     // (on the menu itself: it stays as it is)
                     else if on_menu {}
                     else if let Some(out) = wall_of { self.open_desk_menu(&out, x, y, None); }
@@ -13716,6 +14071,8 @@ impl PointerHandler for App {
                 PointerEventKind::Press { button: 0x110, .. } => {
                     if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("press at {x:.0},{y:.0} hits {:?}", self.bars.iter().find(|b| b.layer.wl_surface().id() == id).map(|b| &b.hits)); }
                     if on_dock_pick { if let Some(h) = self.dock_pick_hit(x, y) { self.press_dock_pick(h); } continue; }
+                    // (the launcher's menu of an app open, a click outside it: only the menu goes)
+                    if on_cover && self.launcher_menu_open() && self.menu.as_ref().is_some_and(|m| m.p.cover.wl_surface().id() == id) { self.close_menu(); continue; }
                     // (a click outside a menu that lands on one of the bar's icons: the menu goes and the
                     // icon is clicked, in the one click. The cover that takes clicks outside lies over
                     // the bar too: the icon took a second click)
@@ -14791,6 +15148,9 @@ fn menu_place(screen: (u32, u32), size: (u32, u32), page: &str, nudge: (i32, i32
     // its place, floating it goes where the floating place says)
     let v = prefs::load();
     let (bar_place, float_place) = menu_where(&v, page);
+    // (out of the bar it stays against the bar: a place it was dragged to once, floating, would
+    // pull it off it)
+    let (mx, my) = if matches!(bar_place.as_str(), "start" | "center" | "end") { (0, 0) } else { (mx, my) };
     // (a small screen: the menu is shown smaller (fit_of), so its place is worked out on a screen
     // that much bigger, in the menu's own measure, and goes to the screen with it)
     let fit = fit_of(screen) as f64;
@@ -14832,6 +15192,15 @@ fn menu_place(screen: (u32, u32), size: (u32, u32), page: &str, nudge: (i32, i32
     let left = (bx + mx).clamp(0, (sw - w).max(0));
     let top = (by + my).clamp(0, (sh - h).max(0));
     (top, left)
+}
+
+/// the bar's edge a menu comes out of (0 top, 1 bottom, 2 left, 3 right), when it's set to come
+/// out of the bar; None: it floats or comes from a side of the screen
+pub fn menu_bar_edge(page: &str) -> Option<u8> {
+    let v = prefs::load();
+    if !matches!(menu_where(&v, page).0.as_str(), "start" | "center" | "end") { return None; }
+    let isl = island::Spec::of(&v);
+    Some(match isl.edge() { "bottom" => 1, "left" => 2, "right" => 3, _ => 0 })
 }
 
 /// where a menu opens (Settings → Where menus open): out of the bar ("off", "start", "center",

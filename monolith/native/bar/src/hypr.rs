@@ -190,6 +190,30 @@ fn look() -> Option<Vec<Value>> {
     ])
 }
 
+/// the main keyboard as Hyprland has it (j/devices): its layouts' names (the active one's full
+/// name, as "English (US)"; the rest as their codes until they've been active once), which is
+/// active, and Caps Lock, Num Lock
+pub fn keyboard() -> Option<(Vec<String>, usize, bool, bool)> {
+    use std::sync::Mutex;
+    static NAMES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+    let d: Value = serde_json::from_str(&ask("j/devices")?).ok()?;
+    let kbs = d["keyboards"].as_array()?;
+    let k = kbs.iter().find(|k| k["main"].as_bool() == Some(true)).or(kbs.first())?;
+    let codes: Vec<String> = k["layout"].as_str().unwrap_or("").split(',').map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).collect();
+    let idx = k["active_layout_index"].as_u64().unwrap_or(0) as usize;
+    let mut known = NAMES.lock().ok()?;
+    if let (Some(code), Some(full)) = (codes.get(idx), k["active_keymap"].as_str()) {
+        known.retain(|(c, _)| c != code);
+        known.push((code.clone(), full.to_string()));
+    }
+    let names = codes.iter().map(|c| known.iter().find(|(k, _)| k == c).map_or(c.clone(), |x| x.1.clone())).collect();
+    Some((names, idx, k["capsLock"].as_bool().unwrap_or(false), k["numLock"].as_bool().unwrap_or(false)))
+}
+fn layouts_event() -> Option<Value> {
+    let (names, idx, _, _) = keyboard()?;
+    Some(json!({ "KeyboardLayoutsChanged": { "keyboard_layouts": { "names": names, "current_idx": idx } } }))
+}
+
 /// windows are framed (winframes.rs): looked at all the time, as Hyprland says nothing of a
 /// window dragged or resized
 pub static FOLLOW: AtomicBool = AtomicBool::new(false);
@@ -233,6 +257,8 @@ pub fn listen(tx: Sender<Value>) {
             std::thread::sleep(if FOLLOW.load(Ordering::Relaxed) { pause(moved_at) } else { Duration::from_millis(40) });
         }
     });
+    // (the keyboard's layouts, as niri tells them: the layout's name flashes when it's switched)
+    if let Some(e) = layouts_event() { let _ = tx.send(e); }
     std::thread::spawn(move || loop {
         if let Some(s) = dir().and_then(|d| UnixStream::connect(format!("{d}/.socket2.sock")).ok()) {
             for line in BufReader::new(s).lines() {
@@ -240,6 +266,7 @@ pub fn listen(tx: Sender<Value>) {
                 let ev = line.split(">>").next().unwrap_or("");
                 // (a config reload forgets what Desktop mode sent at runtime: said, to send it again)
                 if ev == "configreloaded" { let _ = tx.send(json!({ "HyprConfigReloaded": {} })); }
+                if ev == "activelayout" || ev == "configreloaded" { if let Some(e) = layouts_event() { let _ = tx.send(e); } }
                 if matches!(ev, "workspace" | "workspacev2" | "focusedmon" | "focusedmonv2" | "activewindow" | "activewindowv2" | "openwindow"
                     | "closewindow" | "movewindow" | "movewindowv2" | "createworkspace" | "createworkspacev2" | "destroyworkspace"
                     | "destroyworkspacev2" | "monitoradded" | "monitoraddedv2" | "monitorremoved" | "windowtitle" | "windowtitlev2"

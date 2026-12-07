@@ -176,8 +176,9 @@ pub fn clock_stacked(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32
 pub fn clock_lockscreen(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, _s: f32, n: &Now) {
     let k = font(p, n, 3);
     let km = font(p, n, 0);
-    let (_, accent, subc) = crate::faces::inks(p, n);
-    let text = p.colors.text;
+    let (main, accent, subc) = crate::faces::inks(p, n);
+    // (the minutes in the Main colour: they stayed the theme's text whatever it was)
+    let text = main;
     let tall = w < h * 1.25;
     let dpx = if tall { 150.0 } else { 120.0 };
     let (hh, mm) = (format!("{:02}", n.hms.0), format!("{:02}", n.hms.1));
@@ -246,7 +247,7 @@ pub fn clock_analog(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32,
 pub fn clock_material(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, _s: f32, n: &Now) {
     let own = opt_str(n.o, "font", "");
     let k = p.font_k(if own.is_empty() { "Google Sans Flex" } else { own }, 3);
-    let (main, accent, _) = crate::faces::inks(p, n);
+    let (main, _, _) = crate::faces::inks(p, n);
     let mode = opt_str(n.o, "colorMode", "solid");
     // (the digits' own boxes, at a size to measure them by)
     let probe = 100.0;
@@ -260,7 +261,9 @@ pub fn clock_material(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, _s: f
         let bx = boxes[d.to_digit(10).unwrap_or(0) as usize];
         let x = x0 + (i % 2) as f32 * cw + (cw - bx.1 * px / probe) / 2.0 - bx.0 * px / probe;
         let base = y0 + (i / 2) as f32 * ch + ch;
-        let mine = if i == 0 || i == 3 { main } else { accent };
+        // (every digit the Main colour: two of them were the accent, so the Main colour coloured
+        // half the clock, and an accent like black hid those two)
+        let mine = main;
         let col = if mode == "gradient" { Color::WHITE } else if mode == "digits" { opt_col(p, n.o, &format!("digit{}", i + 1), mine) } else { mine };
         let t = d.to_string();
         for (drop, a) in [(0.045, 0.14), (0.022, 0.26)] { p.text_at(pm, &t, x, base + px * drop, px, c(0, 0, 0, (a * 255.0) as u8), k); }
@@ -362,11 +365,11 @@ fn metric(p: &Painter, n: &Now, kind: &str) -> Metric {
 /// a liquid filling a rounded box from the bottom (or from the left), its surface a wave while
 /// it's partly full (WaveFill)
 #[allow(clippy::too_many_arguments)]
-fn wave_fill(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, value: f32, col: Color, horizontal: bool, max_amp: f32) {
+fn wave_fill(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, value: f32, col: Color, horizontal: bool, max_amp: f32, phase: f32) {
     let level = value.clamp(0.0, 1.0);
     if level <= 0.001 { return; }
     let amp = if level > 0.01 && level < 0.99 { max_amp * (level * std::f32::consts::PI).sin() } else { 0.0 };
-    let wave = |i: usize| amp * (0.8 + std::f32::consts::TAU * i as f32 / 48.0).sin();
+    let wave = |i: usize| amp * (phase + std::f32::consts::TAU * i as f32 / 48.0).sin();
     let mut pb = PathBuilder::new();
     if horizontal {
         let at = x + w * level;
@@ -397,7 +400,7 @@ pub fn metric_card(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, 
     let base = crate::draw::theme_corner(80.0, if small { 10.0 } else { 12.0 });
     plate(p, pm, 0.0, 0.0, w, h, s, n, base);
     let r = crate::faces::plate_r(n.o, base, w / s, h / s) * s;
-    wave_fill(pm, 0.0, 0.0, w, h, r, m.value, m.col, false, if small { 4.0 } else { 5.0 } * s);
+    wave_fill(pm, 0.0, 0.0, w, h, r, m.value, m.col, false, if small { 4.0 } else { 5.0 } * s, 0.8);
     let surface = h * (1.0 - m.value.clamp(0.0, 1.0));
     let sunk = |y: f32| m.value > 0.01 && surface < y;
     let text = p.colors.text;
@@ -529,20 +532,55 @@ impl Batt {
     fn pct(&self) -> String { if self.present { format!("{}%", (self.level * 100.0).round()) } else { "—".into() } }
 }
 
+/// a battery widget moving: its charge gliding, or it's charging (main.rs draws it again by frames)
+pub static BATT_MOVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+thread_local! {
+    /// each battery widget's charge as shown (by its size and look): from, to, since when
+    static BATT_GLIDE: std::cell::RefCell<std::collections::HashMap<(u32, u32, &'static str), (f32, f32, std::time::Instant)>> = Default::default();
+}
+
+/// a battery widget's charge as it's shown now, and the time its charging moves by (s; 0: still).
+/// The charge fills up from empty when the widget comes, and glides to a new level; while it
+/// charges, its liquid waves, its blocks light up one after another, its bolt breathes. (Every
+/// look was a still picture: nothing on it ever moved)
+fn batt_now(b: &mut Batt, w: f32, h: f32, look: &'static str, n: &Now) -> f32 {
+    let on = crate::draw::animations_on() && !n.editing;
+    if !on || !b.present { return 0.0; }
+    let dur = crate::draw::ms(1100.0).max(0.001);
+    let target = b.level;
+    let shown = BATT_GLIDE.with(|g| {
+        let mut g = g.borrow_mut();
+        let e = g.entry((w as u32, h as u32, look)).or_insert((0.0, target, std::time::Instant::now()));
+        if (e.1 - target).abs() > 0.0005 {
+            let k = crate::draw::curve(crate::draw::OUT_CUBIC, (e.2.elapsed().as_secs_f32() / dur).min(1.0));
+            *e = (e.0 + (e.1 - e.0) * k, target, std::time::Instant::now());
+        }
+        let k = crate::draw::curve(crate::draw::OUT_CUBIC, (e.2.elapsed().as_secs_f32() / dur).min(1.0));
+        (e.0 + (e.1 - e.0) * k, k < 1.0)
+    });
+    b.level = shown.0;
+    let moving = shown.1 || b.charging && !b.full;
+    if moving { BATT_MOVING.store(true, std::sync::atomic::Ordering::Relaxed); }
+    if b.charging && !b.full { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| (d.as_millis() % 600_000) as f32 / 1000.0) } else { 0.0 }
+}
+
 /// the battery as a card its charge fills from the left (BatteryBar)
 pub fn battery_bar(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
-    let b = battery();
+    let mut b = battery();
+    let t = batt_now(&mut b, w, h, "bar", n);
+    let b = b;
     let base = crate::draw::theme_corner(80.0, 12.0);
     plate(p, pm, 0.0, 0.0, w, h, s, n, base);
     let r = crate::faces::plate_r(n.o, base, w / s, h / s) * s;
     let col = b.col(p);
-    wave_fill(pm, 0.0, 0.0, w, h, r, b.level, col, true, if b.charging { 10.0 } else { 6.5 } * s);
+    wave_fill(pm, 0.0, 0.0, w, h, r, b.level, col, true, if b.charging { 10.0 } else { 6.5 } * s, 0.8 + t * 2.4);
     let (text, subc) = (p.colors.text, sub(p));
     let dark = c(0x15, 0x16, 0x1a, 255);
     let (ipx, px1, px2) = ((h * 0.36).clamp(22.0 * s, 36.0 * s), (h * 0.26).clamp(14.0 * s, 24.0 * s), (h * 0.13).clamp(9.0 * s, 12.0 * s));
     let t1 = if b.present { b.pct() } else { "No battery found".into() };
     let t2 = b.time();
-    let mut readout = |p: &mut Painter, pm: &mut PixmapMut, darkened: bool| {
+    let readout = |p: &mut Painter, pm: &mut PixmapMut, darkened: bool| {
         icon(p, pm, b.icon(), 16.0 * s + ipx / 2.0, h / 2.0, ipx, if darkened { dark } else { col }, true);
         let x = 16.0 * s + ipx + 14.0 * s;
         let room = w - x - 16.0 * s;
@@ -563,10 +601,13 @@ pub fn battery_bar(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, 
 }
 
 pub fn battery_circle(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
-    let b = battery();
-    let col = b.col(p);
-    let t = if b.present { b.pct() } else { "--".into() };
-    ring_face(p, pm, w, h, s, n, b.level, col, (b.icon(), true, col), &t, b.charging.then_some("Charging"));
+    let mut b = battery();
+    let shown_pct = b.pct();
+    let t = batt_now(&mut b, w, h, "circle", n);
+    // (charging: its colour breathing)
+    let col = if t > 0.0 { alpha(b.col(p), 0.7 + 0.3 * (t * 2.6).cos().abs()) } else { b.col(p) };
+    let label = if b.present { shown_pct } else { "--".into() };
+    ring_face(p, pm, w, h, s, n, b.level, col, (b.icon(), true, col), &label, b.charging.then_some("Charging"));
 }
 
 /// text with a thin dark edge round it (on a fill of any colour)
@@ -585,7 +626,9 @@ fn frame(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, t: f32, col
 
 /// the battery as a cell lying down, five blocks in it (BatteryCell)
 pub fn battery_cell(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
-    let b = battery();
+    let mut b = battery();
+    let label = b.pct();
+    let tm = batt_now(&mut b, w, h, "cell", n);
     let (main, _, _) = crate::faces::inks(p, n);
     let col = b.col(p);
     let text = p.colors.text;
@@ -603,9 +646,16 @@ pub fn battery_cell(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32,
             let cx = x0 + pad + i as f32 * (cw + t);
             Painter::pill(pm, cx, y0 + pad, cw, ch, rnd(ch * 0.14), alpha(main, 0.12));
             if k > 0.02 { Painter::pill(pm, cx, y0 + pad, cw * k, ch, rnd(ch * 0.14).min(cw * k / 2.0), alpha(col, if b.charging { 0.85 } else { 1.0 })); }
+            // (charging: the empty blocks light up one after another, over and over)
+            if tm > 0.0 && k < 1.0 {
+                let first = (b.level * 5.0).floor() as i32;
+                let step = (tm * 2.5) as i32 % (6 - first).max(1);
+                if (i as i32) >= first && (i as i32) < first + step {
+                    Painter::pill(pm, cx, y0 + pad, cw, ch, rnd(ch * 0.14), alpha(col, 0.35));
+                }
+            }
         }
         let px = (bh * 0.38).max(10.0 * s);
-        let label = b.pct();
         let tw = p.width_k(&label, px, 3);
         edged(p, pm, &label, x0 + (sw - tw) / 2.0, y0 + bh / 2.0, px, text, 3, s, 0.45);
         let (nw, nh) = (bw * 0.045, bh * 0.36);
@@ -615,7 +665,9 @@ pub fn battery_cell(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32,
 
 /// the battery standing up, its charge rising in it (BatteryTall)
 pub fn battery_tall(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
-    let b = battery();
+    let mut b = battery();
+    let label = b.pct();
+    let tm = batt_now(&mut b, w, h, "tall", n);
     let (main, _, _) = crate::faces::inks(p, n);
     let col = b.col(p);
     let text = p.colors.text;
@@ -633,8 +685,14 @@ pub fn battery_tall(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32,
         let r = rnd(ww * 0.14);
         let fh = if b.present && b.level > 0.0 { (wh * b.level).max(2.0 * r) } else { 0.0 };
         if fh > 0.5 { Painter::pill(pm, x0 + pad, sy + pad + wh - fh, ww, fh, r, col); }
-        if b.charging { let g = crate::glyphs::icon("bolt").to_string(); let px = bw * 0.5; let gw = p.width_k(&g, px, 6); edged(p, pm, &g, x0 + (bw - gw) / 2.0, sy + sh / 2.0, px, text, 6, s, 0.4); }
-        let label = b.pct();
+        // (charging: a brighter band rising through the charge, and the bolt breathing)
+        if tm > 0.0 && fh > 4.0 * s {
+            let bandh = (fh * 0.35).max(3.0 * s);
+            let y = sy + pad + wh - ((tm * 0.6).fract() * (fh + bandh));
+            let (top, bot) = (y.max(sy + pad + wh - fh), (y + bandh).min(sy + pad + wh));
+            if bot > top { Painter::pill(pm, x0 + pad, top, ww, bot - top, r.min((bot - top) / 2.0), alpha(Color::WHITE, 0.18)); }
+        }
+        if b.charging { let g = crate::glyphs::icon("bolt").to_string(); let px = bw * 0.5 * if tm > 0.0 { 0.92 + 0.08 * (tm * 3.0).sin() } else { 1.0 }; let gw = p.width_k(&g, px, 6); edged(p, pm, &g, x0 + (bw - gw) / 2.0, sy + sh / 2.0, px, text, 6, s, 0.4); }
         let tw = p.width_k(&label, txt, 3);
         p.text_k(pm, &label, (w - tw) / 2.0, y0 + bh + txt * 0.35 + lh(p, txt, 3) / 2.0, txt, main, 3);
     });
@@ -642,7 +700,9 @@ pub fn battery_tall(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32,
 
 /// the battery as a number over a thin line (BatteryMinimal)
 pub fn battery_minimal(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
-    let b = battery();
+    let mut b = battery();
+    let real = b.level;
+    let t = batt_now(&mut b, w, h, "minimal", n);
     let (main, _, subc) = crate::faces::inks(p, n);
     let col = b.col(p);
     shadowed(pm, 1.5 * s, 6.0 * s, 0.5, |pm| {
@@ -655,10 +715,10 @@ pub fn battery_minimal(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f
         let texth = if h / s > 70.0 { lh(p, tpx, 0) + gap } else { 0.0 };
         let top = (h - (rowh + gap + barh + texth)) / 2.0;
         let (a, _) = p.metrics(big, 3);
-        let num = if b.present { format!("{}", (b.level * 100.0).round()) } else { "—".into() };
+        let num = if b.present { format!("{}", (real * 100.0).round()) } else { "—".into() };
         let mut cx = p.text_at(pm, &num, x, top + a, big, main, 3) + big * 0.2;
         if b.present { cx = p.text_at(pm, "%", cx, top + a, big * 0.42, subc, 0) + big * 0.2; }
-        if b.charging { icon(p, pm, "bolt", cx + big * 0.25, top + rowh / 2.0, big * 0.5, col, true); }
+        if b.charging { icon(p, pm, "bolt", cx + big * 0.25, top + rowh / 2.0, big * 0.5, if t > 0.0 { alpha(col, 0.55 + 0.45 * (t * 2.6).cos().abs()) } else { col }, true); }
         let by = top + rowh + gap;
         Painter::pill(pm, x, by, cw, barh, rnd(barh / 2.0), alpha(main, 0.16));
         if b.present { Painter::pill(pm, x, by, (cw * b.level).max(barh), barh, rnd(barh / 2.0), col); }

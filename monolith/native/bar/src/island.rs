@@ -87,12 +87,14 @@ impl Spec {
             }
             own
         } else {
+            // (the modules you put between the zones stay between them, either side of the apps.
+            // They went to the right end with the middle ones, so on the taskbar "between" did nothing)
             let wanted: Vec<String> = vec!["start".into(), "taskbar".into()];
             let left: Vec<String> = own[0].iter().chain(own[1].iter()).cloned().collect();
-            let right: Vec<String> = own[2].iter().chain(own[3].iter()).chain(own[4].iter()).chain(own[7].iter()).chain(own[5].iter()).chain(own[6].iter()).cloned().collect();
+            let right: Vec<String> = own[3].iter().chain(own[7].iter()).chain(own[5].iter()).chain(own[6].iter()).cloned().collect();
             let e = Vec::new;
-            if d["appsAt"].as_str() == Some("start") { vec![e(), wanted, e(), e(), e(), left.into_iter().chain(right).collect(), e(), e()] }
-            else { vec![e(), left, e(), wanted, e(), right, e(), e()] }
+            if d["appsAt"].as_str() == Some("start") { vec![e(), wanted, own[2].clone(), e(), own[4].clone(), left.into_iter().chain(right).collect(), e(), e()] }
+            else { vec![e(), left, own[2].clone(), wanted, own[4].clone(), right, e(), e()] }
         };
         // (its far end: the desktop shown, unless it's switched off or you've put it somewhere yourself)
         let mut mods = mods;
@@ -642,6 +644,87 @@ pub fn ear(spec: &Spec) -> f32 {
 /// a Fill bar's corners away from the edge: round when it doesn't reach the screen's sides (logical)
 pub fn fill_round(spec: &Spec) -> f32 { if short(spec) { island_radius() / 2.0 } else { 0.0 } }
 /// a full-width style that doesn't reach the screen's sides (its lower corners round then)
+/// the bar's outline (Bar → Outline): "style" (the style's own, on the styles that have one),
+/// "off", "accent", "text" or "subtle", and its width (logical). With Frame, one picked for the
+/// frame before this setting (bar.frameOutline) still counts
+pub fn outline_pick(b: &serde_json::Value) -> (String, f32) {
+    let frame = b["style"].as_str() == Some("frame");
+    let o = b["outline"].as_str().filter(|x| !x.is_empty()).or_else(|| if frame { b["frameOutline"].as_str() } else { None }).unwrap_or("style");
+    let w = b["outlineWidth"].as_f64().or_else(|| if frame { b["frameOutlineWidth"].as_f64() } else { None }).unwrap_or(2.0).clamp(1.0, 8.0);
+    (o.to_string(), w as f32)
+}
+/// the outline's colour and width (pixels) on a bar: the style's own (1 px) unless one was picked
+fn outline_of(p: &Painter, spec: &Spec, s: f32) -> (Color, f32, bool) {
+    let (pick, w) = outline_pick(&spec.opts);
+    let tint = |c: Color| alpha(c, spec.opacity.max(0.4));
+    match pick.as_str() {
+        "off" => (Color::TRANSPARENT, 0.0, true),
+        "accent" => (tint(p.colors.accent), w * s, true),
+        "text" => (tint(p.colors.text), w * s, true),
+        "subtle" => (tint(p.colors.hair), w * s, true),
+        _ => { let (ow, oc) = crate::draw::outline(p.colors.text, p.colors.accent); (if ow > 0.0 { tint(oc) } else { Color::TRANSPARENT }, s, false) }
+    }
+}
+/// a line `wpx` wide along the inside of whatever's drawn on the bar's surface so far (its
+/// background, any shape), as far as it goes: the edges marked `solid` (top, bottom, left, right)
+/// are the screen's own, the shape carries on past them, so no line runs along them. Worked out
+/// once for a shape and size
+fn outline_ring(pm: &mut PixmapMut, wpx: f32, col: Color, solid: [bool; 4]) {
+    use std::cell::RefCell;
+    thread_local! { static RING: RefCell<(u64, Vec<f32>)> = const { RefCell::new((0, Vec::new())) }; }
+    let (w, h) = (pm.width() as usize, pm.height() as usize);
+    if w == 0 || h == 0 || wpx <= 0.0 || col.alpha() <= 0.003 { return; }
+    let data = pm.data_mut();
+    let amax = data.chunks_exact(4).map(|p| p[3]).max().unwrap_or(0) as f32;
+    if amax <= 0.0 { return; }
+    let key = {
+        use std::hash::{Hash, Hasher};
+        let mut hs = std::collections::hash_map::DefaultHasher::new();
+        (w, h, wpx.to_bits(), solid).hash(&mut hs);
+        data.chunks_exact(4).for_each(|p| p[3].hash(&mut hs));
+        hs.finish()
+    };
+    RING.with(|r| {
+        let mut r = r.borrow_mut();
+        if r.0 != key || r.1.len() != w * h {
+            let cov: Vec<f32> = data.chunks_exact(4).map(|p| (p[3] as f32 / amax).min(1.0)).collect();
+            let at = |x: i64, y: i64| -> f32 {
+                if y < 0 { return if solid[0] { 1.0 } else { 0.0 }; }
+                if y >= h as i64 { return if solid[1] { 1.0 } else { 0.0 }; }
+                if x < 0 { return if solid[2] { 1.0 } else { 0.0 }; }
+                if x >= w as i64 { return if solid[3] { 1.0 } else { 0.0 }; }
+                cov[y as usize * w + x as usize]
+            };
+            // (the shape worn away by the line's width, round: what's left of it is the inside)
+            let k = wpx.ceil() as i64;
+            let disk: Vec<(i64, i64, f32)> = (-k..=k).flat_map(|dy| (-k..=k).map(move |dx| (dx, dy))).filter_map(|(dx, dy)| {
+                let d = ((dx * dx + dy * dy) as f32).sqrt();
+                (d < wpx + 0.5).then_some((dx, dy, (wpx + 0.5 - d).min(1.0)))
+            }).collect();
+            let mut ring = vec![0.0f32; w * h];
+            for y in 0..h as i64 {
+                for x in 0..w as i64 {
+                    let c = cov[y as usize * w + x as usize];
+                    if c <= 0.0 { continue; }
+                    let mut inner = c;
+                    for &(dx, dy, wt) in &disk {
+                        let v = 1.0 - wt * (1.0 - at(x + dx, y + dy));
+                        if v < inner { inner = v; if inner <= 0.0 { break; } }
+                    }
+                    ring[y as usize * w + x as usize] = (c - inner.max(0.0)).max(0.0);
+                }
+            }
+            *r = (key, ring);
+        }
+        let cp = col.premultiply();
+        let src = [cp.red() * 255.0, cp.green() * 255.0, cp.blue() * 255.0, cp.alpha() * 255.0];
+        for (px, &k) in data.chunks_exact_mut(4).zip(r.1.iter()) {
+            if k <= 0.0 { continue; }
+            let a = src[3] * k / 255.0;
+            for c in 0..4 { px[c] = (src[c] * k + px[c] as f32 * (1.0 - a)).round().clamp(0.0, 255.0) as u8; }
+        }
+    });
+}
 fn short(spec: &Spec) -> bool { !(spec.len_mode == "percent" && spec.len >= 0.999) }
 /// a box with exactly corner `r` (pixels), whatever Roundness adds elsewhere
 fn rbox(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color) {
@@ -649,7 +732,7 @@ fn rbox(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color) 
 }
 /// an ear: the corner square at (x, y), `e` across, less the quarter circle that curves the bar's
 /// side into the edge (`right` the right one, `up` hanging from the top)
-fn ear_px(pm: &mut PixmapMut, x: f32, y0: f32, e: f32, right: bool, up: bool, col: Color) {
+pub fn ear_px(pm: &mut PixmapMut, x: f32, y0: f32, e: f32, right: bool, up: bool, col: Color) {
     if e < 0.5 { return; }
     let (cw, ch) = (pm.width() as i32, pm.height() as i32);
     let cp = col.premultiply().to_color_u8();
@@ -1182,9 +1265,8 @@ pub fn paint_with(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, sp
     let frame = p.colors.frame();
     let look_solid = spec.word("look", if spec.style == "frame" { "solid" } else { "glass" }) == "solid";
     let fill = alpha(if look_solid { Color::from_rgba(frame.red(), frame.green(), frame.blue(), 1.0).unwrap_or(frame) } else { frame }, spec.opacity);
-    // (the style's own outline round it: none in Material)
-    let (ow, oc) = crate::draw::outline(p.colors.text, p.colors.accent);
-    let edge = if ow > 0.0 { alpha(oc, spec.opacity.max(0.4)) } else { Color::TRANSPARENT };
+    // (its outline: the style's own round Solid and Modular's pills (none in Material), or the one picked)
+    let (edge, ew, picked) = outline_of(p, spec, s);
     // (the corners as the shell's: Theme.barRound for the island, Solid and Modular's pills; a
     // short Fill bar half the island's radius; the island's ears joining it to the edge)
     let r = bar_round(hf / s) * s;
@@ -1194,10 +1276,10 @@ pub fn paint_with(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, sp
         _ if !bg => {}
         "modular" => {}
         "solid" => {
-            if edge.alpha() <= 0.003 { rbox(&mut pm, 0.0, 0.0, wf, hf, r, fill); } else {
+            if edge.alpha() <= 0.003 || ew <= 0.0 { rbox(&mut pm, 0.0, 0.0, wf, hf, r, fill); } else {
                 rbox(&mut pm, 0.0, 0.0, wf, hf, r, edge);
-                crate::notify::clear_inside(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, (r - s).max(0.0));
-                rbox(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, (r - s).max(0.0), fill);
+                crate::notify::clear_inside(&mut pm, ew, ew, wf - 2.0 * ew, hf - 2.0 * ew, (r - ew).max(0.0));
+                rbox(&mut pm, ew, ew, wf - 2.0 * ew, hf - 2.0 * ew, (r - ew).max(0.0), fill);
             }
             crate::draw::capped(r.max(0.0), || crate::finish::panel(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, wf.min(hf) / 2.0, s, p.colors.accent));
         }
@@ -1225,6 +1307,12 @@ pub fn paint_with(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, sp
             if spec.bottom { rbox(&mut pm, 0.0, 0.0, wf, hf + r, r, fill); } else { rbox(&mut pm, 0.0, -r, wf, hf + r, r, fill); }
         }
         _ => Painter::pill(&mut pm, 0.0, 0.0, wf, hf, 0.0, fill),
+    }
+    // (an outline picked for a style that hangs from its edge: along the inside of its shape, not
+    // along the screen's edges it meets; Fill and Frame reach the screen's sides too)
+    if bg && picked && ew > 0.0 && !matches!(spec.style.as_str(), "solid" | "modular") {
+        let wide = spec.style != "island" && !(spec.style == "fill" && short(spec));
+        outline_ring(&mut pm, ew, edge, [!spec.bottom, spec.bottom, wide, wide]);
     }
     // (the Christmas style: lights hung along the bar, under its edge on the screen's side)
     if bg && crate::draw::look().festive && spec.style != "modular" {
@@ -1258,10 +1346,10 @@ pub fn paint_with(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, sp
         // (Modular: each zone on its own pill)
         if spec.style == "modular" {
             let (px0, pw) = (x - 8.0 * s, zw + 16.0 * s);
-            if edge.alpha() <= 0.003 { rbox(&mut pm, px0, 0.0, pw, hf, r, fill); } else {
+            if edge.alpha() <= 0.003 || ew <= 0.0 { rbox(&mut pm, px0, 0.0, pw, hf, r, fill); } else {
                 rbox(&mut pm, px0, 0.0, pw, hf, r, edge);
-                crate::notify::clear_inside(&mut pm, px0 + s, s, pw - 2.0 * s, hf - 2.0 * s, (r - s).max(0.0));
-                rbox(&mut pm, px0 + s, s, pw - 2.0 * s, hf - 2.0 * s, (r - s).max(0.0), fill);
+                crate::notify::clear_inside(&mut pm, px0 + ew, ew, pw - 2.0 * ew, hf - 2.0 * ew, (r - ew).max(0.0));
+                rbox(&mut pm, px0 + ew, ew, pw - 2.0 * ew, hf - 2.0 * ew, (r - ew).max(0.0), fill);
             }
         }
         zone(p, Some(&mut pm), mods, x, mid, s, mh, spec, d, tray, levels, &mut hits);
@@ -1551,13 +1639,12 @@ pub fn paint_side(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, sp
     let (wf, hf) = (w as f32, h as f32);
     HOVER.with(|h| h.borrow_mut().begin());
     let (fill, _, _, _) = bg_look(p, spec, s);
-    let (ow, oc) = crate::draw::outline(p.colors.text, p.colors.accent);
-    let edge = if ow > 0.0 { alpha(oc, spec.opacity.max(0.4)) } else { Color::TRANSPARENT };
+    let (edge, ew, _) = outline_of(p, spec, s);
     let r = bar_round(wf / s) * s;
-    if edge.alpha() <= 0.003 { rbox(&mut pm, 0.0, 0.0, wf, hf, r, fill); } else {
+    if edge.alpha() <= 0.003 || ew <= 0.0 { rbox(&mut pm, 0.0, 0.0, wf, hf, r, fill); } else {
         rbox(&mut pm, 0.0, 0.0, wf, hf, r, edge);
-        crate::notify::clear_inside(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, (r - s).max(0.0));
-        rbox(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, (r - s).max(0.0), fill);
+        crate::notify::clear_inside(&mut pm, ew, ew, wf - 2.0 * ew, hf - 2.0 * ew, (r - ew).max(0.0));
+        rbox(&mut pm, ew, ew, wf - 2.0 * ew, hf - 2.0 * ew, (r - ew).max(0.0), fill);
     }
     crate::draw::capped(r.max(0.0), || crate::finish::panel(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, wf.min(hf) / 2.0, s, p.colors.accent));
     let groups = side_groups(spec);
@@ -1628,6 +1715,10 @@ mod desk_tests {
         assert_eq!(first.side, 2);
         assert_eq!(first.zones[1], vec!["start", "taskbar"]);
         assert_eq!(first.zones[5], vec!["clock", "media", "tray", "power"]);
+        // (between the zones: they stay there, either side of the apps)
+        let between = json!({ "modules": { "left": ["clock"], "leftMid": ["weather"], "center": ["media"], "midRight": ["stats"], "right": ["power"] } });
+        let b = Spec::of(&json!({ "bar": between, "desktop": { "enabled": true } }));
+        assert_eq!((b.zones[2].clone(), b.zones[3].clone(), b.zones[4].clone(), b.zones[5].clone()), (vec!["weather".to_string()], vec!["start".to_string(), "taskbar".to_string()], vec!["stats".to_string()], vec!["media".to_string(), "power".to_string()]));
         // (put in the bar by hand: they stay there, the missing one beside the other)
         let own = json!({ "modules": { "left": ["taskbar", "clock"], "center": [], "right": ["power"] } });
         let kept = Spec::of(&json!({ "bar": own, "desktop": { "enabled": true } }));

@@ -700,7 +700,7 @@ def hypr_live_items():
         return []
     items = []
     for b in binds if isinstance(binds, list) else []:
-        if b.get("mouse") or b.get("submap"):
+        if b.get("mouse"):
             continue
         key = str(b.get("key") or "")
         if not key:
@@ -723,6 +723,12 @@ def hypr_live_items():
             title = HYPR_WHAT.get(name, name.replace("_", " ").capitalize())
         else:
             title = describe_hypr(name + ", " + arg)
+        sub = str(b.get("submap") or "")
+        if sub:
+            # (a key in a key mode: only there, so not the same key as outside it)
+            items.append({"key": "submap:" + sub + ":" + "+".join(pk[0] + [pk[1]]), "label": label(*pk), "section": "Key mode: " + sub,
+                          "title": title, "action": d + (" " + arg if name == d and arg else ""), "mine": True})
+            continue
         items.append({"key": "+".join(pk[0] + [pk[1]]), "label": label(*pk), "section": "Set in Hyprland",
                       "title": title, "action": d + (" " + arg if name == d and arg else ""), "mine": True})
     return items
@@ -746,9 +752,108 @@ def hypr_all_items():
     return out
 
 
+def kdl_blocks(text, name):
+    """The insides of each top-level `name { ... }` block of a KDL text (comments taken out)."""
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    text = "\n".join(l.split("//", 1)[0] if '"' not in l.split("//", 1)[0] or l.count('"') % 2 == 0 else l for l in text.split("\n"))
+    out = []
+    for m in re.finditer(r"(?:^|\n)\s*" + re.escape(name) + r"\s*\{", text):
+        i, depth, q = m.end(), 1, False
+        j = i
+        while j < len(text) and depth:
+            c = text[j]
+            if c == '"' and text[j - 1] != "\\":
+                q = not q
+            elif not q and c == "{":
+                depth += 1
+            elif not q and c == "}":
+                depth -= 1
+            j += 1
+        out.append(text[i:j - 1])
+    return out
+
+
+def niri_config_items():
+    """Keys bound anywhere else in niri's config (config.kdl, the files it includes, a bind written
+    over several lines): listed so every key niri has shows, from what it does."""
+    root = os.path.join(CONF, "niri")
+    files = sorted(glob.glob(os.path.join(root, "**", "*.kdl"), recursive=True))
+    items = []
+    for path in files:
+        if os.path.realpath(path) == os.path.realpath(NIRI_KEYS):
+            continue
+        try:
+            text = open(path, encoding="utf-8").read()
+        except OSError:
+            continue
+        tag = "Your niri config (" + os.path.relpath(path, root) + ")"
+        for body in kdl_blocks(text, "binds"):
+            for m in re.finditer(r'([A-Za-z0-9_+]+)((?:\s+[a-z-]+=(?:"[^"]*"|\S+))*)\s*\{([^{}]*)\}', body):
+                pk = parse_key(m.group(1))
+                if not pk:
+                    continue
+                act = " ".join(m.group(3).split()).rstrip(";").strip()
+                try:
+                    words = shlex.split(act.split(";")[0])
+                except ValueError:
+                    words = act.split()
+                if not words:
+                    continue
+                t = re.search(r'hotkey-overlay-title="([^"]*)"', m.group(2))
+                items.append({"key": "+".join(pk[0] + [pk[1]]), "label": label(*pk), "section": tag,
+                              "title": t.group(1) if t else describe_niri(words), "action": act, "mine": True})
+    return items
+
+
+def mango_config_items():
+    """mango's own bind= lines (your config.conf, my-keys.conf and the files beside them), not the
+    ones Monolith makes from its keymap (those are listed already)."""
+    made = os.path.realpath(os.path.join(MANGO_DIR, "monolith", "keybinds.conf"))
+    items = []
+    for path in sorted(glob.glob(os.path.join(MANGO_DIR, "**", "*.conf"), recursive=True)):
+        if os.path.realpath(path) == made:
+            continue
+        try:
+            lines = open(path, encoding="utf-8").read().split("\n")
+        except OSError:
+            continue
+        tag = "Your mango config (" + os.path.relpath(path, MANGO_DIR) + ")"
+        for line in lines:
+            line = line.split("#", 1)[0].strip()
+            m = re.match(r"^bind[a-z]*\s*=\s*(.*)$", line)
+            if not m:
+                continue
+            parts = [x.strip() for x in m.group(1).split(",")]
+            if len(parts) < 3:
+                continue
+            mods = "NONE" if parts[0].lower() in ("", "none") else parts[0]
+            pk = parse_key(conf_key(mods.replace("+", " "), parts[1], {}))
+            if not pk:
+                continue
+            act = ", ".join(parts[2:])
+            what = parts[2].lower()
+            arg = ",".join(parts[3:]).strip()
+            title = (describe_cmd(arg) if what in ("spawn", "spawn_shell") and arg
+                     else what.replace("_", " ").capitalize() + (" " + arg if arg else ""))
+            items.append({"key": "+".join(pk[0] + [pk[1]]), "label": label(*pk), "section": tag,
+                          "title": title, "action": act, "mine": True})
+    return items
+
+
 # ── commands ──
 def items():
-    return hypr_all_items() if HYPR else niri_items()
+    if HYPR:
+        return hypr_all_items()
+    # (Monolith's keys file first, then everything else bound: a key listed once, where it's first found)
+    out, keys = [], set()
+    for group in (niri_items(), mango_config_items() if MANGO else niri_config_items()):
+        for it in group:
+            k = it["key"].lower()
+            if k in keys and not it.get("off"):
+                continue
+            keys.add(k)
+            out.append(it)
+    return out
 
 
 def taken_by(key, skip=None):

@@ -8,6 +8,11 @@
 //!   theme: a style with an effect of its own takes it (it drifts on a little and goes); without
 //!          one it slides off
 //!   not far or fast enough: it springs back, and the real card takes over again
+//! Island's newest card is joined to the bar: held, it stays joined and stretches after the hand,
+//! never past the bar's end. Thrown, it tears off the bar first (the bit of bar it hung from
+//! snaps back up, its top corners round off) and goes the way picked. "rip" (Rip off the bar):
+//! pulled, it stretches like taffy, harder the further it goes, until it rips off in the hand; let
+//! go, it flies on the way it was flung, fading
 
 use std::f32::consts::PI;
 use std::time::Instant;
@@ -15,7 +20,7 @@ use std::time::Instant;
 use tiny_skia::{FilterQuality, Pixmap, PixmapMut, PixmapPaint, Transform};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Phase { Held, Back, Fall, Slide, Wall, Drop }
+pub enum Phase { Held, Back, Fall, Slide, Wall, Drop, Fly }
 
 /// what a frame did to a card: still going, back home (the real card shows again), or gone
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -48,22 +53,73 @@ pub struct Card {
     /// from the notifications' list (not a popup); thrown by Clear (the real card hides once this
     /// one is on screen, though it's flying already)
     pub from_list: bool, pub scattered: bool,
+    /// held, it hangs off the stack and swings (Thrown away: Fall); else it slides flat with the hand
+    pub dangle: bool,
+    /// Island: a card joined to the bar (its colour, its ears' size, the bar's body from x to x):
+    /// held and sliding off it stays joined, its top along the bar's edge, the top lagging the
+    /// hand a little so it stretches as it's pulled and settles when the hand stops
+    pub join: Option<(tiny_skia::Color, f32, f32, f32)>,
+    /// where its top is (logical x), following the card's place
+    top_x: Option<f32>,
+    /// joined: its picture as a card of its own (round all round), shown once it's torn off
+    pub free_pic: Option<Pixmap>,
+    /// Rip off the bar: held, it stretches and rips off in the hand
+    pub rip: bool,
+    /// torn off the bar: when, where the hand had it then (the jump to the hand made up over a
+    /// moment) and where along the bar it tore (the bit of bar snapping back: its middle, width)
+    pub torn: Option<(Instant, f32, f32, f32)>,
 }
 
 impl Card {
     pub fn new(id: u32, pic: Pixmap, w: f32, h: f32, home: (f32, f32)) -> Card {
         Card { id, pic, w, h, home, phase: Phase::Held, dx: 0.0, px: home.0, py: home.1, vx: 0.0, vy: 0.0, spin: 0.0, rot: 0.0, travelled: 0.0,
-            theta: 0.0, omega: 0.0, last_dx: 0.0, ptr_v: 0.0, ptr_a: 0.0, since: Instant::now(), back_from: 0.0, fade: 1.0, frames: 0, from_list: false, scattered: false }
+            theta: 0.0, omega: 0.0, last_dx: 0.0, ptr_v: 0.0, ptr_a: 0.0, since: Instant::now(), back_from: 0.0, fade: 1.0, frames: 0, from_list: false, scattered: false, dangle: true, join: None, top_x: None, free_pic: None, rip: false, torn: None }
     }
     /// held or springing back: hanging off the stack
     pub fn hanging(&self) -> bool { matches!(self.phase, Phase::Held | Phase::Back) }
     /// follows the pointer
     pub fn drag(&mut self, dx: f32) { if self.phase == Phase::Held { self.dx = dx; } }
+    /// how far it's pulled before it rips off (Rip off the bar), as the hand moved
+    fn rip_at(&self) -> f32 { self.w * 0.55 }
+    /// joined and held: how far it's moved for the hand's `d` (Rip off: less and less the further
+    /// it's pulled; else as far as the bar lets it, its ears under the bar)
+    fn joined_off(&self, d: f32) -> f32 {
+        let Some((_, ear, b0, b1)) = self.join else { return d };
+        let d = if self.rip { let l = self.rip_at() * 0.9; d.signum() * l * (1.0 - (-d.abs() / l).exp()) } else { d };
+        d.clamp(b0 + ear - self.home.0, (b1 - ear - self.w - self.home.0).max(b0 + ear - self.home.0))
+    }
+    /// pulled far enough to rip off (Rip off the bar)
+    pub fn ripped(&self) -> bool { self.torn.is_some() }
+    /// tears off the bar where it is now (the bit of bar it hung from snaps back)
+    pub fn tear(&mut self) {
+        if self.join.is_none() || self.torn.is_some() { return; }
+        let x = self.at_x();
+        let top = self.top_x.unwrap_or(x);
+        let catch = x - (self.home.0 + self.dx);
+        self.torn = Some((Instant::now(), catch, top + self.w / 2.0, self.w * 0.5));
+    }
     /// where it crosses the stack's side, along its top edge
     fn pivot_x(&self) -> f32 { if self.dx < 0.0 { self.w.min(-self.dx) } else { (self.w - self.dx).max(0.0) } }
 
     /// let go far or fast enough: thrown (`mode`: "fall", "slide" or "theme")
     pub fn let_go(&mut self, vx: f32, vy: f32, mode: &str) {
+        if self.join.is_some() {
+            // (joined: torn off first, it flies from where it is, flat)
+            let (x, y) = (self.at_x(), self.at_y());
+            self.tear();
+            self.theta = 0.0;
+            self.travelled = 0.0;
+            self.vx = vx;
+            self.since = Instant::now();
+            self.px = x; self.py = y; self.rot = 0.0; self.spin = 0.0;
+            match mode {
+                "fall" => { self.vy = vy; self.spin = (vx * 0.25).clamp(-720.0, 720.0); self.phase = Phase::Fall; }
+                "theme" => { self.vy = 0.0; self.phase = Phase::Wall; }
+                "rip" => { self.vy = -80.0; self.spin = (vx * 0.012).clamp(-40.0, 40.0); self.phase = Phase::Fly; }
+                _ => { self.vy = 0.0; self.phase = Phase::Slide; }
+            }
+            return;
+        }
         // (the hang becomes the flight's own turn: the same angle about the middle, moved so the
         // card stays exactly where it hung)
         let a = self.theta * PI / 180.0;
@@ -95,6 +151,37 @@ impl Card {
     /// a frame, `dt` seconds on, on a screen `screen` big; `scale` how much longer animations take
     /// (0: off), `fx_ms` how long the style's own way out takes
     pub fn step(&mut self, dt: f32, screen: (f32, f32), scale: f32, fx_ms: f32) -> Step {
+        // (Rip off the bar: pulled past the point, it rips off in the hand)
+        if self.rip && self.phase == Phase::Held && self.join.is_some() && self.torn.is_none() && self.dx.abs() > self.rip_at() { self.tear(); }
+        let r = self.step_inner(dt, screen, scale, fx_ms);
+        if self.attached() {
+            // (its top follows where it is, a little behind: stretched while it moves, never
+            // more than a third of its height askew)
+            let dt = dt.clamp(0.001, 0.05);
+            let x = self.at_x();
+            let mut top = self.top_x.unwrap_or(x);
+            top += (x - top) * if scale > 0.0 { 1.0 - (-dt / (0.06 * scale)).exp() } else { 1.0 };
+            let most = self.h * 0.35;
+            top = top.clamp(x - most, x + most);
+            self.top_x = Some(top);
+        }
+        r
+    }
+    /// joined to the bar now: held, springing back or sliding off along it
+    fn attached(&self) -> bool { self.join.is_some() && self.torn.is_none() && matches!(self.phase, Phase::Held | Phase::Back) }
+    /// how far the jump to the hand at the tear is still to be made up (logical)
+    fn catch(&self) -> f32 { self.torn.map_or(0.0, |(t, c, _, _)| c * (-t.elapsed().as_secs_f32() / 0.09).exp()) }
+    /// where its body is (logical x)
+    fn at_x(&self) -> f32 {
+        if !self.hanging() { return self.px; }
+        if self.join.is_some() && self.torn.is_none() { self.home.0 + self.joined_off(self.dx) } else { self.home.0 + self.dx + self.catch() }
+    }
+    /// and its top (torn off in the hand: it comes away from the bar a little)
+    fn at_y(&self) -> f32 {
+        if !self.hanging() { return self.py; }
+        self.home.1 + self.torn.map_or(0.0, |(t, ..)| 10.0 * (1.0 - (-t.elapsed().as_secs_f32() / 0.08).exp()))
+    }
+    fn step_inner(&mut self, dt: f32, screen: (f32, f32), scale: f32, fx_ms: f32) -> Step {
         let dt = dt.clamp(0.001, 0.05);
         match self.phase {
             Phase::Held => { self.hang_step(dt); Step::Go }
@@ -118,6 +205,18 @@ impl Card {
                 let t = if scale > 0.0 && fx_ms > 0.0 { self.since.elapsed().as_secs_f32() * 1000.0 / (fx_ms * scale) } else { 1.0 };
                 self.fade = (1.0 - t).clamp(0.0, 1.0);
                 if t >= 1.0 { Step::Gone } else { Step::Go }
+            }
+            Phase::Fly => {
+                // (ripped off and flung: on the way it was going, dropping a little, turning a
+                // little, fading as it goes)
+                self.vy += G * 0.35 * dt;
+                self.vx *= (-dt * 1.2).exp();
+                self.px += self.vx * dt;
+                self.py += self.vy * dt;
+                self.rot += self.spin * dt;
+                let t = if scale > 0.0 { self.since.elapsed().as_secs_f32() / (0.42 * scale) } else { 1.0 };
+                self.fade = (1.0 - t * t).clamp(0.0, 1.0);
+                if t >= 1.0 || self.px > screen.0 || self.px + self.w < 0.0 { Step::Gone } else { Step::Go }
             }
             Phase::Fall | Phase::Slide => {
                 let falls = self.phase == Phase::Fall;
@@ -148,6 +247,9 @@ impl Card {
     // small steps along the way (at most 12 px or 4 ms each) and the card swings through each.
     fn hang_step(&mut self, dt: f32) {
         let (from, to) = (self.last_dx, self.dx);
+        // (Slide off: it moves with the hand, flat. It swung off its corner as if it would fall
+        // whatever was picked)
+        if !self.dangle { self.theta = 0.0; self.omega = 0.0; self.last_dx = to; return; }
         let n = (dt / 0.004).max((to - from).abs() / 12.0).ceil().clamp(1.0, 32.0) as usize;
         let h = dt / n as f32;
         // (the pointer's speed and its change, smoothed over time: the same at 60 Hz and 240 Hz)
@@ -185,6 +287,8 @@ impl Card {
 
     /// drawn at the screen's scale `s`; returns the box it may touch (pixels: x, y, w, h)
     pub fn draw(&self, pm: &mut PixmapMut, s: f32) -> (i32, i32, i32, i32) {
+        if let (true, Some((col, ear, b0, b1))) = (self.attached(), self.join) { return self.draw_joined(pm, s, col, ear, b0, b1); }
+        if let (Some(_), Some(torn)) = (self.join, self.torn) { return self.draw_torn(pm, s, torn); }
         let (pos, angle, pivot) = if self.hanging() || self.phase == Phase::Drop {
             ((self.home.0 + self.dx, self.home.1), self.theta, (self.pivot_x(), 0.0))
         } else { ((self.px, self.py), self.rot, (self.w / 2.0, self.h / 2.0)) };
@@ -198,6 +302,83 @@ impl Card {
         let (cx, cy) = (pos.0 + pivot.0 + mx * a.cos() - my * a.sin(), pos.1 + pivot.1 + mx * a.sin() + my * a.cos());
         let r = (self.w * self.w + self.h * self.h).sqrt() / 2.0 + 3.0;
         (((cx - r) * s).floor() as i32, ((cy - r) * s).floor() as i32, (2.0 * r * s).ceil() as i32, (2.0 * r * s).ceil() as i32)
+    }
+}
+
+impl Card {
+    // torn off the bar: the card (its joined picture turning into its own, round all round) where
+    // it is, and the bit of bar it hung from snapping back up
+    fn draw_torn(&self, pm: &mut PixmapMut, s: f32, torn: (Instant, f32, f32, f32)) -> (i32, i32, i32, i32) {
+        let (t0, _, nx, nw) = torn;
+        let since = t0.elapsed().as_secs_f32();
+        let (x, y) = (self.at_x(), self.at_y());
+        let fade = self.fade.clamp(0.0, 1.0);
+        let k = (since / 0.12).clamp(0.0, 1.0);
+        let t = Transform::from_rotate_at(self.rot, self.w / 2.0 * s, self.h / 2.0 * s).post_translate(x * s, y * s);
+        let q = if self.rot.abs() < 0.05 { FilterQuality::Nearest } else { FilterQuality::Bilinear };
+        if fade > 0.003 {
+            // (the card of its own, solid, and the joined one's square corners fading off it)
+            if let Some(f) = &self.free_pic { pm.draw_pixmap(0, 0, f.as_ref(), &PixmapPaint { opacity: fade, quality: q, ..Default::default() }, t, None); }
+            if k < 1.0 || self.free_pic.is_none() { pm.draw_pixmap(0, 0, self.pic.as_ref(), &PixmapPaint { opacity: fade * if self.free_pic.is_some() { 1.0 - k } else { 1.0 }, quality: q, ..Default::default() }, t, None); }
+        }
+        // (the bit of bar: a drop hanging from its edge, pulled up into it, quick then slow)
+        let e = (since / 0.26).clamp(0.0, 1.0);
+        let left = (1.0 - e).powi(3);
+        if left > 0.01 {
+            if let Some((col, ..)) = self.join {
+                let (a, b) = (nw / 2.0 * (0.4 + 0.6 * left) * s, 16.0 * left * s);
+                let (cx, y0) = (nx * s, self.home.1 * s);
+                let k = 0.5523;
+                let mut pb = tiny_skia::PathBuilder::new();
+                pb.move_to(cx - a - b, y0);
+                pb.quad_to(cx - a, y0, cx - a, y0 + b * 0.5);
+                pb.cubic_to(cx - a, y0 + b * (0.5 + k * 0.5), cx - k * a, y0 + b, cx, y0 + b);
+                pb.cubic_to(cx + k * a, y0 + b, cx + a, y0 + b * (0.5 + k * 0.5), cx + a, y0 + b * 0.5);
+                pb.quad_to(cx + a, y0, cx + a + b, y0);
+                pb.close();
+                if let Some(path) = pb.finish() {
+                    let mut paint = tiny_skia::Paint::default();
+                    paint.set_color(col);
+                    paint.anti_alias = true;
+                    pm.fill_path(&path, &paint, tiny_skia::FillRule::Winding, Transform::identity(), None);
+                }
+            }
+        }
+        // (anywhere the card could reach turned, and the bit of bar)
+        let r = (self.w * self.w + self.h * self.h).sqrt() / 2.0 + 3.0;
+        let (cx, cy) = (x + self.w / 2.0, y + self.h / 2.0);
+        let (bx0, bx1) = (nx - nw / 2.0 - 20.0, nx + nw / 2.0 + 20.0);
+        let (x0, y0) = ((cx - r).min(bx0), (cy - r).min(self.home.1 - 1.0));
+        let (x1, y1) = ((cx + r).max(bx1), (cy + r).max(self.home.1 + 20.0));
+        (((x0) * s).floor() as i32, (y0 * s).floor() as i32, ((x1 - x0) * s).ceil() as i32, ((y1 - y0) * s).ceil() as i32)
+    }
+    // joined to the bar: its top on the bar's edge where the top is, its bottom where the card
+    // is, and the ears at the top's two corners (the one it's pulled away from drawn out longer)
+    fn draw_joined(&self, pm: &mut PixmapMut, s: f32, col: tiny_skia::Color, ear: f32, b0: f32, b1: f32) -> (i32, i32, i32, i32) {
+        let x = self.at_x();
+        let y = if self.hanging() { self.home.1 } else { self.py };
+        let top = self.top_x.unwrap_or(x);
+        let lean = (x - top) / self.h.max(1.0);
+        let fade = self.fade.clamp(0.0, 1.0);
+        if fade > 0.003 {
+            let pull = (x - top).abs() * 0.6;
+            let (el, er) = (ear + if x > top { pull } else { 0.0 }, ear + if x < top { pull } else { 0.0 });
+            let el = el.min(top - b0).min(self.h / 2.0).max(0.0);
+            let er = er.min(b1 - top - self.w).min(self.h / 2.0).max(0.0);
+            // (the ears and the card one picture, leaned together: the ears' sides follow the card's)
+            let m = (el.max(er) * s).ceil();
+            if let Some(mut all) = Pixmap::new(self.pic.width() + 2 * m as u32, self.pic.height()) {
+                all.draw_pixmap(m as i32, 0, self.pic.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+                crate::island::ear_px(&mut all.as_mut(), m - el * s, 0.0, el * s, false, true, col);
+                crate::island::ear_px(&mut all.as_mut(), m + self.pic.width() as f32, 0.0, er * s, true, true, col);
+                let t = Transform::from_row(1.0, 0.0, lean, 1.0, top * s - m, y * s);
+                let paint = PixmapPaint { opacity: fade, quality: if lean.abs() < 0.001 { FilterQuality::Nearest } else { FilterQuality::Bilinear }, ..Default::default() };
+                pm.draw_pixmap(0, 0, all.as_ref(), &paint, t, None);
+            }
+        }
+        let reach = ear + self.h * 0.35 + 4.0;
+        let x0 = x.min(top) - reach;
+        (((x0) * s).floor() as i32, (y * s).floor() as i32 - 1, ((x.max(top) - x0 + self.w + reach) * s).ceil() as i32, ((self.h + 4.0) * s).ceil() as i32)
     }
 }
 
@@ -252,3 +433,4 @@ mod tests {
         assert!(c.theta < -20.0 && c.theta >= -100.0, "pulled left, the other way: {}", c.theta);
     }
 }
+

@@ -443,6 +443,26 @@ fn liquid(src: &[u8], dst: &mut [u8], w: usize, h: usize, p: f32, going: bool, s
     }
 }
 
+/// Fluid's liquid surface in a menu `w` × `h` (logical px) at `p` of its way, coming or `going`:
+/// for each of `cols` columns across it, from how far down the menu is there whole (where the
+/// blur behind it can be: a blur can only be on or off, so it rises and drains with the liquid
+/// instead of going all at once while most of the menu is still there)
+pub fn fluid_edges(w: f32, h: f32, p: f32, going: bool, cols: usize) -> Vec<f32> {
+    let p = p.clamp(0.0, 1.0);
+    let full = if going { (1.0 - p).powf(2.2) } else { 1.0 - (1.0 - p).powi(4) };
+    let calm = if going { p } else { 1.0 - p };
+    let amp = 5.0 + 26.0 * calm;
+    let tall = 12.0 * 1.4;
+    let level = h + amp + tall - full * (h + 2.0 * amp + 2.0 * tall);
+    let ph = p * 9.0;
+    let tau = std::f32::consts::TAU;
+    let across = w / 300.0;
+    (0..cols).map(|k| {
+        let u = (k as f32 + 0.5) / cols as f32;
+        level + amp * (0.6 * (tau * across * u + ph).sin() + 0.4 * (tau * across * 1.7 * u - ph * 1.3 + 1.0).sin()) + tall * 0.5
+    }).collect()
+}
+
 /// Fluid: the menu fills up like liquid poured into its shape: the level rises from its bottom
 /// to its top, the surface waving (high at first, calming as it settles) with a rim of the
 /// accent along it; going, it drains away downwards. It moves from the first frame and most of
@@ -601,5 +621,20 @@ mod speed_test {
                 println!("{kind:?} going {going}: {:.2} ms a frame, worst {:.2}", sum / 19.0, worst);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod fluid_edges_tests {
+    use super::*;
+    #[test]
+    fn blur_follows_the_level() {
+        // (whole at the start of going and the end of coming; gone at the end of going)
+        assert!(fluid_edges(280.0, 300.0, 0.0, true, 10).iter().all(|&y| y <= 0.0));
+        assert!(fluid_edges(280.0, 300.0, 1.0, false, 10).iter().all(|&y| y <= 0.0));
+        assert!(fluid_edges(280.0, 300.0, 1.0, true, 10).iter().all(|&y| y >= 300.0));
+        // (draining: lower as it goes)
+        let mid = |p: f32| { let e = fluid_edges(280.0, 300.0, p, true, 10); e.iter().sum::<f32>() / e.len() as f32 };
+        assert!(mid(0.2) < mid(0.5) && mid(0.5) < mid(0.8));
     }
 }

@@ -31,8 +31,8 @@ fn which_player() -> &'static str {
 /// a row's icon when it follows what's picked (else the row's own)
 pub fn icon(page: &str, title: &str, v: &Value) -> Option<&'static str> {
     match (page, title) {
-        ("Notifications", "Thrown away") => Some(match word(v, "notifications.throw", "theme").as_str() { "fall" => "sports_baseball", "slide" => "swipe_right", _ => "auto_awesome" }),
-        ("Menus", "Out of the bar or a side") | ("Menus", "Out of the bar or the frame") => Some(if word(v, "bar.position", "top") == "bottom" { "vertical_align_top" } else { "vertical_align_bottom" }),
+        ("Notifications", "Thrown away") => Some(match word(v, "notifications.throw", "theme").as_str() { "fall" => "sports_baseball", "slide" => "swipe_right", "rip" => "content_cut", _ => "auto_awesome" }),
+        ("Menus", "Menus come out of the bar") => Some(if word(v, "bar.position", "top") == "bottom" { "vertical_align_top" } else { "vertical_align_bottom" }),
         _ => None,
     }
 }
@@ -107,7 +107,7 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
                 "drop" => "A menu comes down into place, and lifts away",
                 "fade" => "A menu just fades in, and out",
                 "unfold" => "A menu opens out of a thin bright line through its middle, and folds back into it",
-                "dynamic" => "A menu grows out of its module on the bar on a spring, a touch past its size, and settles; closing, it goes back into the module. From a click or a keybind, for every menu that has a module on the bar. A menu set to come out of the bar floats instead",
+                "dynamic" => "A menu grows out of its module on the bar on a spring, a touch past its size, and settles; closing, it goes back into the module. From a click or a keybind, for every menu that has a module on the bar. A menu set to come out of the bar (Where menus open) unrolls out of it with any of these",
                 _ => "A menu fades in while growing a little, and shrinks away",
             }.into() }
         }
@@ -126,7 +126,7 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
             else if bar_now != "off" { "Out of the bar".into() }
             else { format!("Floats: {}", FLOAT_PLACES.iter().find(|p| p.0 == if f.is_empty() { word(v, "menus.position", "center") } else { f.clone() }).map_or("the default place".to_string(), |p| p.1.to_lowercase())) }
         }
-        ("Input", "Keyboard languages") => "The layouts you type in. Pick one to add it or take it out (up to four); the first is the one you start in. Mod+Space switches".into(),
+        ("Input", "Keyboard languages") => "The layouts you type in. Pick one to add it or take it out (up to four); the first is the one you start in. Switch language with (below) sets the keys that change it".into(),
         ("Apps", "Apps in the launcher") => { let n = get(v, "search.hidden").as_array().map_or(0, |a| a.len()); if n == 0 { "All shown. Switch one off to hide it (it stays installed), or right-click it in the launcher → Hide".into() } else { format!("{n} {}: still installed, just not in the launcher", if n == 1 { "app hidden" } else { "apps hidden" }) } }
         ("Software", "Startup apps") => { let n = startup_count(); format!("{} when you log in. Search for an app (or show them all) and switch it on", match n { 0 => "Nothing starts".to_string(), 1 => "1 app starts".to_string(), n => format!("{n} apps start") }) }
         ("SoundEffects", "How they're played") => format!("Now with {}{}", which_player(), if word(v, "sounds.player", "auto") == "auto" { ". Automatic: Qt's own audio, or the system's player when there's no sound server for Qt" } else { "" }),
@@ -138,8 +138,8 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
             _ => "The system's message sound (Monolith's tone when it has none)".to_string(),
         },
         ("Notifications", "While an app is fullscreen") => match word(v, "notifications.fullscreen", "other").as_str() { "show" => "They pop up over it as usual", "other" => "They pop up on another screen (with one screen, or all fullscreen: they wait). Urgent ones always show", _ => "They wait, then one summary comes up when you leave fullscreen. Urgent ones always show" }.into(),
-        ("Notifications", "Thrown away") => match word(v, "notifications.throw", "theme").as_str() { "fall" => "Swipe one away and it falls down the screen like a thrown ball: as fast as you flicked it, spinning, bouncing off the sides".to_string(), "slide" => "Swipe one away and it slides off to the side".to_string(), _ => if cyber() { "Swipe one away and it goes the way your style makes things go".to_string() } else { "Swipe one away and it goes the way your style makes things go (this one has no effect of its own, so it slides off)".to_string() } },
-        ("Notifications", "Style") => if matches!(word(v, "bar.position", "top").as_str(), "left" | "right") { "With the bar down the side there's no bar to drop out of: they come up at the side".into() } else if matches!(word(v, "notifications.style", "island").as_str(), "side" | "corner") { "Side: cards stack at an edge or corner of the screen, like before".into() } else { "Island: they drop out of the bar at the top (a card under a floating bar)".into() },
+        ("Notifications", "Thrown away") => match word(v, "notifications.throw", "theme").as_str() { "fall" => "Swipe one away and it falls down the screen like a thrown ball: as fast as you flicked it, spinning, bouncing off the sides".to_string(), "slide" => "Swipe one away and it slides off to the side".to_string(), "rip" => "Island: pull one and it stretches out of the bar, harder the further you pull, until it rips off; let go and it flies off the way you flung it. Elsewhere it slides off".to_string(), _ => if cyber() { "Swipe one away and it goes the way your style makes things go".to_string() } else { "Swipe one away and it goes the way your style makes things go (this one has no effect of its own, so it slides off)".to_string() } },
+        ("Notifications", "Style") => if matches!(word(v, "bar.position", "top").as_str(), "left" | "right") { "With the bar down a side there's no bar along the top to come out of: they drop in at the top of the screen".into() } else if matches!(word(v, "notifications.style", "island").as_str(), "side" | "corner") { "Side: cards stack at an edge or corner of the screen, like before".into() } else { "Island: they drop out of the bar at the top (a card under a floating bar)".into() },
         ("Desktop", "Desktop widgets") => { let it = get(v, "widgets.items"); let n = it.as_array().map(|a| a.len()).or_else(|| it.as_object().map(|o| o.len())).unwrap_or(5); format!("{n} on your desktops. Opens the editor on the screen you're on") }
         ("Desktop", "Picture widget's picture") => { let f = word(v, "widgets.imagePath", ""); let home = std::env::var("HOME").unwrap_or_default(); format!("{}. For picture widgets without their own (pick one per widget in the editor, or drop a picture on it)", if f.is_empty() { "None yet".to_string() } else if !home.is_empty() && f.starts_with(&home) { format!("~{}", &f[home.len()..]) } else { f }) }
         ("WallPlaylist", "Change the wallpaper by itself") | ("WallPlaylist", "From") | ("WallPlaylist", "Favourites") => {
@@ -745,7 +745,8 @@ fn edit_whole(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f3
     total
 }
 pub(crate) fn round_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
-    let r = r.min(w / 2.0).min(h / 2.0);
+    // (square corners asked for (Roundness 0): square, as every other box then)
+    let r = if crate::draw::look().square { 0.0 } else { r.min(w / 2.0).min(h / 2.0) };
     let k = 0.5523 * r;
     let mut pb = tiny_skia::PathBuilder::new();
     pb.move_to(x + r, y); pb.line_to(x + w - r, y); pb.cubic_to(x + w - r + k, y, x + w, y + r - k, x + w, y + r);
@@ -815,11 +816,11 @@ pub fn bar_places(v: &Value) -> Vec<(&'static str, String, String)> {
     let grows = if word(v, "bar.position", "top") == "bottom" { "up" } else if side { "in" } else { "down" };
     let edge = word(v, "bar.position", "top");
     let frame = if word(v, "bar.style", "") == "frame" { ", through the frame" } else { "" };
-    let mut out = vec![("off", "Off: float (below)".to_string(), "Menus open where the floating setting below says".to_string()),
-        ("start", (if side { "Top of the bar" } else { "Left of the bar" }).to_string(), format!("Grows {grows} out of the bar at its {} end", if side { "top" } else { "left" })),
-        ("center", "Middle of the bar".to_string(), format!("Grows {grows} out of the bar, in the middle")),
-        ("end", (if side { "Bottom of the bar" } else { "Right of the bar" }).to_string(), format!("Grows {grows} out of the bar at its {} end", if side { "bottom" } else { "right" }))];
-    for (id, name, what) in [("left", "Left side of the screen", "Slides out of the screen's left side"), ("right", "Right side of the screen", "Slides out of the screen's right side"), ("bottom", "Bottom of the screen", "Slides up out of the screen's bottom")] {
+    let mut out = vec![("off", "Off: menus float".to_string(), "Menus open where the floating setting below says".to_string()),
+        ("start", (if side { "From the bar, top" } else { "From the bar, left" }).to_string(), format!("Grows {grows} out of the bar at its {} end", if side { "top" } else { "left" })),
+        ("center", "From the bar, middle".to_string(), format!("Grows {grows} out of the bar, in the middle")),
+        ("end", (if side { "From the bar, bottom" } else { "From the bar, right" }).to_string(), format!("Grows {grows} out of the bar at its {} end", if side { "bottom" } else { "right" }))];
+    for (id, name, what) in [("left", "From the left edge", "Slides out of the screen's left side"), ("right", "From the right edge", "Slides out of the screen's right side"), ("bottom", "From the bottom edge", "Slides up out of the screen's bottom")] {
         if id != edge { out.push((id, name.to_string(), format!("{what}{frame}"))); }
     }
     out
@@ -862,15 +863,17 @@ fn apps_list(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32
         if let Some(pm) = pm { p.text_k(pm, if only { "No hidden apps" } else { "No app matches" }, (x + 6.0) * s, (y + 9.0) * s, 13.0 * s, sub, 0); }
         return 18.0;
     }
-    // (only the rows in view are drawn: the list can be long)
-    let (view0, view1) = (st.scroll + 60.0, st.scroll + 1400.0);
+    // (only the rows in view are drawn: the list can be long. `y` is already where it is on the
+    // window, scrolled: counting the scroll in again skipped the rows at the top once the page had
+    // scrolled a way down, an empty space where they were)
+    let (view0, view1) = (-60.0, pm.as_ref().map_or(1400.0, |m| m.height() as f32 / s) + 60.0);
     for (k, a) in list.iter().enumerate() {
         let yy = y + k as f32 * 60.0;
         let shown = !hidden.contains(&a.id);
         let id = crate::prefs::intern(&a.id);
         hits.push((x + w - 10.0 - 52.0 - 6.0 - 32.0, yy + 10.0, 32.0, 32.0, Hit::Set("app:open", id)));
         hits.push((x, yy, w, 52.0, Hit::Set("app:toggle", id)));
-        if yy + 52.0 < view0 - 400.0 || yy > view1 { continue; }
+        if yy + 52.0 < view0 || yy > view1 { continue; }
         if let Some(pm) = pm.as_deref_mut() {
             let op = if shown { 1.0 } else { 0.6 };
             crate::prefs::boxed(pm, x, yy, w, 52.0, 12.0, high, 0.0, high, s);
@@ -1636,8 +1639,11 @@ pub static DEVICES: std::sync::Mutex<Option<Devices>> = std::sync::Mutex::new(No
 fn devices<R>(f: impl FnOnce(&mut Devices) -> R) -> R { let mut g = DEVICES.lock().unwrap_or_else(|e| e.into_inner()); f(g.get_or_insert_with(Devices::default)) }
 pub fn devices_load() {
     std::thread::spawn(|| {
-        let out = std::process::Command::new("wpctl").arg("status").output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
-        let mut mics = Vec::new();
+        // (from PipeWire's own list: every real input, and the one in use by its name. `wpctl
+        // status` puts an interface's inputs under Filters when it splits its channels (the EVO4
+        // does): none of them was listed, so the one in use was never marked)
+        let mut mics = pw_mics();
+        let out = if mics.is_empty() { std::process::Command::new("wpctl").arg("status").output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default() } else { String::new() };
         let (mut audio, mut inside) = (false, false);
         for l in out.lines() {
             if l.starts_with("Audio") { audio = true; continue; }
@@ -1663,6 +1669,20 @@ pub fn devices_load() {
         devices(|d| { d.mics = mics; d.camera = camera; });
         redraw();
     });
+}
+/// the inputs (id, name, in use) as PipeWire lists them (pw-dump); none when it can't be asked
+fn pw_mics() -> Vec<(String, String, bool)> {
+    let Ok(o) = std::process::Command::new("pw-dump").stderr(std::process::Stdio::null()).output() else { return Vec::new() };
+    let Ok(Value::Array(all)) = serde_json::from_slice::<Value>(&o.stdout) else { return Vec::new() };
+    let def = all.iter().filter(|x| x["props"]["metadata.name"].as_str() == Some("default")).flat_map(|x| x["metadata"].as_array().cloned().unwrap_or_default())
+        .find(|m| m["key"].as_str() == Some("default.audio.source")).and_then(|m| m["value"]["name"].as_str().map(String::from)).unwrap_or_default();
+    all.iter().filter_map(|x| {
+        let p = &x["info"]["props"];
+        if p["media.class"].as_str() != Some("Audio/Source") { return None; }
+        let name = p["node.name"].as_str().unwrap_or("");
+        let label = p["node.description"].as_str().or(p["node.nick"].as_str()).unwrap_or(name).to_string();
+        Some((x["id"].as_u64()?.to_string(), label, !def.is_empty() && name == def))
+    }).collect()
 }
 fn devices_now() -> Devices { if !devices(|d| std::mem::replace(&mut d.asked, true)) { devices_load(); } devices(|d| d.clone()) }
 
@@ -1717,7 +1737,7 @@ fn lum_of(v: &Value) -> f32 {
 /// a plain rounded box, whatever the shell's own corners are (a style's or a theme's little picture)
 fn rrect(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: tiny_skia::Color) {
     if w <= 0.0 || h <= 0.0 { return; }
-    let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
+    let r = if crate::draw::look().square { 0.0 } else { r.min(w / 2.0).min(h / 2.0).max(0.0) };
     let mut pb = tiny_skia::PathBuilder::new();
     if r <= 0.01 { pb.push_rect(tiny_skia::Rect::from_xywh(x, y, w, h).unwrap_or(tiny_skia::Rect::from_xywh(0.0, 0.0, 1.0, 1.0).unwrap())); }
     else {

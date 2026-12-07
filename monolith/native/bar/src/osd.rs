@@ -39,9 +39,24 @@ pub enum Light { Caps(bool), Num(bool), Air(bool) }
 /// change (not at the start: that's no change). Plain file reads on a thread of their own.
 pub fn watch_lights(tx: Sender<Light>) {
     std::thread::spawn(move || {
-        let led = |end: &str| std::fs::read_dir("/sys/class/leds").ok().and_then(|d| d.flatten().map(|e| e.path()).find(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(end))));
+        // (every keyboard's light: one keyboard can be several devices, a mouse with keys
+        // another, and the first one found was often not the one typed on. Lit on any: on.
+        // Hyprland says what its main keyboard has, which is what's typed on)
+        let led = |end: &str| -> Vec<std::path::PathBuf> { std::fs::read_dir("/sys/class/leds").ok().into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(end))).collect() };
+        let hypr = crate::hypr::here();
         let (caps_p, num_p) = (led("::capslock"), led("::numlock"));
-        let on = |p: &Option<std::path::PathBuf>| p.as_ref().and_then(|p| std::fs::read_to_string(p.join("brightness")).ok()).and_then(|t| t.trim().parse::<u32>().ok()).map(|v| v > 0);
+        let leds = |ps: &Vec<std::path::PathBuf>| -> Option<bool> {
+            let v: Vec<bool> = ps.iter().filter_map(|p| std::fs::read_to_string(p.join("brightness")).ok()).filter_map(|t| t.trim().parse::<u32>().ok()).map(|v| v > 0).collect();
+            (!v.is_empty()).then(|| v.iter().any(|x| *x))
+        };
+        let on = |ps: &Vec<std::path::PathBuf>| -> Option<bool> {
+            if hypr {
+                // (asked only while a pop-up for them is wanted)
+                if !wanted("caps") && !wanted("num") { return None; }
+                if let Some((_, _, c, n)) = crate::hypr::keyboard() { return Some(if std::ptr::eq(ps, &caps_p) { c } else { n }); }
+            }
+            leds(ps)
+        };
         let air = || {
             let soft: Vec<String> = std::fs::read_dir("/sys/class/rfkill").ok().into_iter().flatten().flatten().filter_map(|e| std::fs::read_to_string(e.path().join("soft")).ok()).collect();
             (!soft.is_empty()).then(|| soft.iter().all(|t| t.trim() != "0"))

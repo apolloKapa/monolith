@@ -73,8 +73,7 @@ pub fn rows() -> Vec<&'static Row> {
     put(Some(head("Size and spacing")));
     if style == "solid" || style == "modular" { put(have("bar.margin")); }
     if frame {
-        put(have("bar.frameWidth")); put(have("bar.frameRadius")); put(have("bar.frameOutline"));
-        if !matches!(b["frameOutline"].as_str().unwrap_or("style"), "style" | "off") { put(have("bar.frameOutlineWidth")); }
+        put(have("bar.frameWidth")); put(have("bar.frameRadius"));
     }
     put(Some(number(if desk { "desktop.height" } else { "bar.height" }, 40.0, 28.0, 72.0, "px", "height", "Height", "")));
     if !frame {
@@ -93,6 +92,9 @@ pub fn rows() -> Vec<&'static Row> {
         put(Some(choice("bar.look", if frame { "solid" } else { "glass" }, "blur_on", if frame { "Frame background" } else { "Bar background" },
             "Solid: the theme's colour as it is. See-through: like the menus, blurred when Effects → Blur is on", LOOKS)));
     }
+    // (the outline: every style's, and with Frame the frame's too; one picked for the frame before is kept)
+    put(have("bar.outline"));
+    if !matches!(crate::island::outline_pick(b).0.as_str(), "style" | "off") { put(have("bar.outlineWidth")); }
     for k in ["bar.opacity", "bar.pills", "bar.gap", "bar.sectionGap"] { put(have(k)); }
     put(crate::prefs_data::ROWS.iter().chain(crate::prefs::CUSTOM.iter()).find(|r| r.page == "BarLayout" && r.title == "Screens with a bar"));
     // the modules: where each one sits

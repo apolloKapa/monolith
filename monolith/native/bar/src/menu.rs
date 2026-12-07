@@ -88,6 +88,10 @@ pub const A_UNPIN: i32 = 32;
 pub const A_CLOSE: i32 = 33;
 /// the app's programs ended outright (endtask.rs)
 pub const A_END: i32 = 34;
+/// (the launcher's menu of an app: in your favourites or not, hidden from the launcher)
+pub const A_FAV: i32 = 35;
+pub const A_UNFAV: i32 = 36;
+pub const A_HIDE: i32 = 37;
 pub const A_ACT: i32 = 300;
 
 /// the desktop's icons (Desktop mode): an icon's menu, and what the desktop's own menu gains
@@ -106,7 +110,7 @@ pub const I_KEEP: i32 = 49;
 fn row_icon(id: i32) -> &'static str {
     match id { 1 => "wallpaper", 3 => "widgets", 10 => "desktop_windows", 6 => "palette", 7 => "settings", W_MOVE => "open_with", W_ADD => "add", W_REMOVE => "delete",
         I_OPEN => "open_in_new", I_FOLDER => "folder_open", I_RENAME => "edit", I_COPY => "content_copy", I_TRASH | I_EMPTY | I_EMPTY_YES => "delete", I_NEW_FOLDER => "folder", I_SORT => "apps", I_KEEP => "close",
-        A_NEW => "open_in_new", A_PIN => "keep", A_UNPIN => "keep_off", A_CLOSE => "close", A_END => "dangerous", k if (A_ACT..A_ACT + 16).contains(&k) => "bolt", _ => "chevron_right" }
+        A_NEW => "open_in_new", A_PIN => "keep", A_UNPIN => "keep_off", A_CLOSE => "close", A_END => "dangerous", A_FAV => "star", A_UNFAV => "star_border", A_HIDE => "visibility_off", k if (A_ACT..A_ACT + 16).contains(&k) => "bolt", _ => "chevron_right" }
 }
 /// a row's height: the widget's name stands taller, a small heading lower, the look's box with room under it
 fn row_h(e: &Entry) -> f32 {
