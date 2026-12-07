@@ -143,26 +143,47 @@ pub fn check(user: String, cookie: String, password: String, tx: Sender<Ev>) {
             return;
         }
         let result = (|| -> Result<(), String> {
-            let path = helper_path().ok_or("polkit's helper isn't installed")?;
-            let mut c = Command::new(path).arg(&user).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
-            let mut stdin = c.stdin.take().ok_or("no helper input")?;
-            writeln!(stdin, "{cookie}").map_err(|e| e.to_string())?;
-            let out = BufReader::new(c.stdout.take().ok_or("no helper output")?);
+            // (polkit 126 and newer, on systemd: the helper isn't setuid any more and runs as a
+            // service behind this socket; spawned, it said "Incorrect permissions … needs to be
+            // setuid root" and every request failed (CachyOS). The user's name, then the cookie,
+            // then the same conversation; polkit's own agent does the same, and falls back as here)
+            const SOCKET: &str = "/run/polkit/agent-helper.socket";
+            let (mut input, out, mut child): (Box<dyn Write>, Box<dyn std::io::Read>, Option<std::process::Child>) =
+                match std::path::Path::new(SOCKET).exists().then(|| std::os::unix::net::UnixStream::connect(SOCKET)) {
+                    Some(Ok(sock)) => {
+                        let rd = sock.try_clone().map_err(|e| e.to_string())?;
+                        let mut w: Box<dyn Write> = Box::new(sock);
+                        writeln!(w, "{user}").map_err(|e| e.to_string())?;
+                        (w, Box::new(rd), None)
+                    }
+                    _ => {
+                        let path = helper_path().ok_or("polkit's helper isn't installed")?;
+                        let mut c = Command::new(path).arg(&user).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+                        let i: Box<dyn Write> = Box::new(c.stdin.take().ok_or("no helper input")?);
+                        let o: Box<dyn std::io::Read> = Box::new(c.stdout.take().ok_or("no helper output")?);
+                        (i, o, Some(c))
+                    }
+                };
+            let done = |c: &mut Option<std::process::Child>, kill: bool| if let Some(c) = c { if kill { let _ = c.kill(); } let _ = c.wait(); };
+            writeln!(input, "{cookie}").map_err(|e| e.to_string())?;
+            input.flush().map_err(|e| e.to_string())?;
+            let out = BufReader::new(out);
             let mut said = String::new();
             let mut answered = false;
             for line in out.lines() {
                 let Ok(l) = line else { break };
                 if l.starts_with("PAM_PROMPT_ECHO_OFF") || l.starts_with("PAM_PROMPT_ECHO_ON") {
                     // (one password per try: a second prompt is a step this dialog can't answer)
-                    if answered { let _ = c.kill(); break; }
+                    if answered { done(&mut child, true); child = None; break; }
                     answered = true;
-                    writeln!(stdin, "{password}").map_err(|e| e.to_string())?;
+                    writeln!(input, "{password}").map_err(|e| e.to_string())?;
+                    input.flush().map_err(|e| e.to_string())?;
                 } else if let Some(m) = l.strip_prefix("PAM_ERROR_MSG ").or_else(|| l.strip_prefix("PAM_TEXT_INFO ")) {
                     said = m.trim().to_string();
-                } else if l.trim() == "SUCCESS" { let _ = c.wait(); return Ok(()); }
+                } else if l.trim() == "SUCCESS" { done(&mut child, false); return Ok(()); }
                 else if l.trim() == "FAILURE" { break; }
             }
-            let _ = c.wait();
+            done(&mut child, false);
             Err(if said.is_empty() { "That password didn't work".into() } else { said })
         })();
         let _ = tx.send(Ev::Done { cookie, result });
@@ -240,4 +261,25 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         for b in pm.data_mut().iter_mut() { *b = (*b as u32 * k / 255) as u8; }
     }
     hits
+}
+
+#[cfg(test)]
+mod tests {
+    /// the socket polkit 126+ uses (systemd): run inside a sandbox with a stand-in helper at
+    /// /run/polkit/agent-helper.socket (it wants "user", "cookie", the password "right")
+    #[test]
+    #[ignore]
+    fn the_password_goes_through_polkits_socket() {
+        for (pw, ok) in [("right", true), ("wrong", false)] {
+            let (tx, rx) = calloop::channel::channel();
+            let mut lp = calloop::EventLoop::<Option<Result<(), String>>>::try_new().unwrap();
+            lp.handle().insert_source(rx, |e, _, got| if let calloop::channel::Event::Msg(super::Ev::Done { cookie, result }) = e { assert_eq!(cookie, "cookie"); *got = Some(result); }).unwrap();
+            super::check("user".into(), "cookie".into(), pw.into(), tx);
+            let mut got = None;
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while got.is_none() && std::time::Instant::now() < until { lp.dispatch(std::time::Duration::from_millis(100), &mut got).unwrap(); }
+            let result = got.expect("no answer");
+            assert_eq!(result.is_ok(), ok, "{result:?}");
+        }
+    }
 }

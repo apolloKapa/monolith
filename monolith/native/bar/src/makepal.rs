@@ -549,11 +549,14 @@ fn run(last: &Mutex<Last>, wake: Option<&calloop::ping::Ping>) {
     // (the picture the shell itself shows: avatar_path; none: the login screen drops its copy)
     let avatar = crate::avatar_path().unwrap_or_default();
     let font = v["theme"]["font"].as_str().filter(|s| !s.is_empty()).unwrap_or("Google Sans").to_string();
-    let login_key = format!("{still}|{avatar}|{font}|{}", made.login.join("|"));
+    // (the login screen's clock: 12-hour as the shell's is, Bar → Clock → 12-hour time)
+    let h12 = format!("hour12={}", v["bar"]["clock"]["hour12"].as_bool() == Some(true));
+    let login_key = format!("{still}|{avatar}|{font}|{}|{h12}", made.login.join("|"));
     if l.login != login_key {
         l.login = login_key;
         let mut args = vec![still, avatar, font];
         args.extend(made.login.iter().cloned());
+        args.push(h12);
         if let Ok(mut c) = Command::new("python3").arg(scripts.join("login_sync.py")).args(&args).stdout(Stdio::null()).stderr(Stdio::null()).spawn() { std::thread::spawn(move || { let _ = c.wait(); }); }
     }
 }

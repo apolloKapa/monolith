@@ -64,6 +64,20 @@ pub fn click_if_quiet(before: u64) { if asked() == before { play("click"); } }
 fn all() -> &'static Mutex<Sounds> { static S: OnceLock<Mutex<Sounds>> = OnceLock::new(); S.get_or_init(|| Mutex::new(Sounds::default())) }
 fn with<R>(f: impl FnOnce(&mut Sounds) -> R) -> R { let mut g = all().lock().unwrap_or_else(|e| e.into_inner()); g.fresh(); f(&mut g) }
 
+/// the players that ended collected every second while any play (they were only when the next
+/// sound came: the last ones stayed in the process table as zombies, pw-play's among them)
+fn sweep_soon() {
+    static ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if ON.swap(true, std::sync::atomic::Ordering::AcqRel) { return; }
+    let _ = std::thread::Builder::new().name("sounds-reap".into()).spawn(|| loop {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let mut g = all().lock().unwrap_or_else(|e| e.into_inner());
+        g.playing.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
+        if g.intro.as_mut().is_some_and(|c| !matches!(c.try_wait(), Ok(None))) { g.intro = None; }
+        if g.playing.is_empty() && g.intro.is_none() { ON.store(false, std::sync::atomic::Ordering::Release); return; }
+    });
+}
+
 /// the settings read and the clock started (at the shell's start)
 pub fn start() { with(|_| {}); }
 /// an event's sound (when the effects, and it, are on)
@@ -85,6 +99,7 @@ pub fn welcome(name: &str) {
         let c = std::process::Command::new("sh").arg(&s.script).arg(format!("{v:.2}")).arg(format!("{}/welcome/{name}.wav", s.base))
             .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().ok();
         if name == "intro" { s.intro = c; } else if let Some(c) = c { s.playing.push(c); }
+        sweep_soon();
     });
 }
 /// the intro stopped (the tour skipped or closed)
@@ -150,7 +165,7 @@ impl Sounds {
         self.playing.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
         while self.playing.len() >= 6 { let mut c = self.playing.remove(0); let _ = c.kill(); let _ = c.wait(); }
         if let Ok(c) = std::process::Command::new("sh").arg(&self.script).arg(format!("{:.2}", v.clamp(0.0, 1.0))).arg(f).arg(fallback)
-            .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() { self.playing.push(c); }
+            .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() { self.playing.push(c); sweep_soon(); }
     }
 
     /// the chosen pack heard: a little tune of it

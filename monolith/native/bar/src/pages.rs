@@ -1195,7 +1195,7 @@ pub fn themes_load(kind: &'static str) {
 pub fn themes_add(kind: &'static str) {
     std::thread::spawn(move || {
         let home = std::env::var("HOME").unwrap_or_default();
-        let say = |icon: &str, title: &str, body: &str| { let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "-i", icon, title, body]).spawn(); };
+        let say = |icon: &str, title: &str, body: &str| { crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "-i", icon, title, body]).spawn()); };
         if kind == "fonts" {
             let Ok(o) = std::process::Command::new("zenity").args(["--file-selection", "--multiple", "--separator=\n", "--title=Pick font files (.ttf, .otf)", &format!("--filename={home}/Downloads/"), "--file-filter=Fonts | *.ttf *.otf *.ttc *.TTF *.OTF *.TTC"]).output() else { return };
             let files: Vec<String> = String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();

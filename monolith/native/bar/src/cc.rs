@@ -769,7 +769,7 @@ fn overview(p: &mut Painter, pm: &mut PixmapMut, by: f32, s: f32, e: &Extra, hit
         Some(w) => {
             // (the row: the icon centred on the temperature over its words, 67 tall)
             glyph_f(p, pm, crate::desk::weather_icon(w.code, w.day), x + 27.0, y + 33.5, 54.0, accent, s, true);
-            p.text_k(pm, &format!("{}°C", w.temp.round()), (x + 54.0 + 14.0) * s, (y + 27.0) * s, 38.0 * s, text, 3);
+            p.text_k(pm, &format!("{}{}", w.temp.round(), crate::desk::unit()), (x + 54.0 + 14.0) * s, (y + 27.0) * s, 38.0 * s, text, 3);
             p.text_k(pm, crate::desk::describe(w.code), (x + 54.0 + 14.0) * s, (y + 58.5) * s, 13.0 * s, sub, 0);
             let row_y = y + 67.0 + 12.0;
             let col = inner / 6.0;
@@ -1306,7 +1306,7 @@ fn calendar(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, v: &
     let col_h = 50.0 + 2.0 + 17.0 + 2.0 + 14.5;
     let ct = wyy + (inner_h - col_h) / 2.0;
     glyph_f(p, pm, crate::desk::weather_icon(w.code, w.day), wx + 22.0, ct + 25.0, 44.0, accent, s, true);
-    p.text_k(pm, &format!("{}°C", w.temp.round()), (wx + 44.0 + 8.0) * s, (ct + 25.0) * s, 38.0 * s, text, 0);
+    p.text_k(pm, &format!("{}{}", w.temp.round(), crate::desk::unit()), (wx + 44.0 + 8.0) * s, (ct + 25.0) * s, 38.0 * s, text, 0);
     p.text_k(pm, crate::desk::describe(w.code), wx * s, (ct + 52.0 + 8.5) * s, 13.0 * s, text, 5);
     p.text_k(pm, &w.city, wx * s, (ct + 52.0 + 19.0 + 7.25) * s, 11.0 * s, sub, 0);
     let hx = wx + 170.0 + 16.0;

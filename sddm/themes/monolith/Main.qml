@@ -216,7 +216,7 @@ Rectangle {
         spacing: 2 * root.s
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
-            text: Qt.formatTime(now.date, "hh:mm")
+            text: root.cfg("hour12", "false") === "true" ? Qt.formatTime(now.date, "h:mm AP") : Qt.formatTime(now.date, "hh:mm")
             font.family: root.font
             font.pixelSize: 132 * root.s
             font.weight: Font.DemiBold

@@ -306,8 +306,8 @@ pub fn launch(e: &Entry) -> bool {
             });
             false
         }
-        Do::Copy(t) => { let mut c = Command::new("wl-copy"); c.arg("--").arg(t); quiet(&mut c); let _ = c.spawn(); false }
-        Do::Cmd(argv) => { let mut c = Command::new(&argv[0]); c.args(&argv[1..]); quiet(&mut c); let _ = c.spawn(); false }
+        Do::Copy(t) => { let mut c = Command::new("wl-copy"); c.arg("--").arg(t); quiet(&mut c); crate::reap::bg(c.spawn()); false }
+        Do::Cmd(argv) => { let mut c = Command::new(&argv[0]); c.args(&argv[1..]); quiet(&mut c); crate::reap::bg(c.spawn()); false }
         Do::Power(what) => { crate::power::act(what); false }
         Do::Lock => true,
         Do::Nothing => false,
@@ -370,8 +370,8 @@ fn run(exec: &str, terminal: bool) {
     let mut argv = exec_argv(exec);
     if argv.is_empty() { return; }
     if terminal { let mut t = terminal_argv(); t.append(&mut argv); argv = t; }
-    let _ = Command::new("setsid").arg("-f").args(&argv)
-        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+    crate::reap::bg(Command::new("setsid").arg("-f").args(&argv)
+        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn());
 }
 
 /// an app's colour: the same for a name every time

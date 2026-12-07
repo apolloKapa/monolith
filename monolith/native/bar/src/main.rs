@@ -6,6 +6,7 @@
 //!   monolith-bar                  the shell
 //!   monolith-bar msg launcher|hub  open or close one (for a keybind)
 
+mod reap;
 mod balance;
 mod bus;
 mod pulse;
@@ -1033,7 +1034,7 @@ struct PolkitWin { p: Panel, hits: Vec<(f32, f32, f32, f32, polkit::Hit)>, hover
 
 /// "Not in the native shell yet": a command it doesn't have, and no Quickshell to help
 fn notify_missing(what: &str) {
-    let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Not something Monolith has", &format!("\"{what}\"")]).spawn();
+    crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "Not something Monolith has", &format!("\"{what}\"")]).spawn());
 }
 
 /// the bell's list, open (over the bell; scrolled `scroll`)
@@ -2735,7 +2736,7 @@ impl App {
             let n = self.warn_over.entry(k).or_insert(0);
             if v > 0.0 && v >= max { *n = (*n).max(0) + 1; } else { *n = (*n).min(0) - 1; if *n <= -60 { self.warn_told.remove(k); } }
             if *n >= 10 && self.warn_told.insert(k) {
-                let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "-u", "critical", "-i", "dialog-warning", title, &body]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+                crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "-u", "critical", "-i", "dialog-warning", title, &body]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn());
             }
         }
     }
@@ -2919,7 +2920,7 @@ impl App {
     fn screens(&self, on: bool) {
         if hypr::here() { hypr::screens(on); }
         else if mango::here() { mango::screens(on); }
-        else { let _ = std::process::Command::new("niri").args(["msg", "action", if on { "power-on-monitors" } else { "power-off-monitors" }]).spawn(); }
+        else { crate::reap::bg(std::process::Command::new("niri").args(["msg", "action", if on { "power-on-monitors" } else { "power-off-monitors" }]).spawn()); }
     }
 
     /// the monitor you're on (niri's focused workspace's), else the first
@@ -6265,15 +6266,15 @@ impl App {
                     let pid = if hypr::here() { hypr::focused_pid() } else if mango::here() { mango::focused_pid() } else { std::process::Command::new("niri").args(["msg", "-j", "focused-window"]).output().ok()
                         .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok()).and_then(|v| v["pid"].as_u64()) };
                     if let Some(pid) = pid.filter(|p| *p > 1 && *p != std::process::id() as u64) {
-                        let _ = std::process::Command::new("kill").args(["-9", &pid.to_string()]).spawn();
+                        crate::reap::bg(std::process::Command::new("kill").args(["-9", &pid.to_string()]).spawn());
                     }
                 } else { self.kill_armed = Some(Instant::now()); }
             }
-            Lact => { let _ = std::process::Command::new("lact").arg("gui").spawn(); self.close_hub(); }
-            Steam => { let _ = std::process::Command::new("steam").spawn(); self.close_hub(); }
+            Lact => { crate::reap::bg(std::process::Command::new("lact").arg("gui").spawn()); self.close_hub(); }
+            Steam => { crate::reap::bg(std::process::Command::new("steam").spawn()); self.close_hub(); }
             Clip(i) => {
                 if let Some(line) = self.hub.as_ref().and_then(|h| h.clips.get(i).cloned()) {
-                    let _ = std::process::Command::new("sh").args(["-c", "printf '%s' \"$1\" | cliphist decode | wl-copy", "_", &line]).spawn();
+                    crate::reap::bg(std::process::Command::new("sh").args(["-c", "printf '%s' \"$1\" | cliphist decode | wl-copy", "_", &line]).spawn());
                 }
                 self.close_hub();
             }
@@ -6427,7 +6428,7 @@ impl App {
             sound::Hit::More => {
                 // (the full mixer: the first one installed)
                 self.close_sound();
-                for m in ["pavucontrol", "pwvucontrol", "pavucontrol-qt"] { if std::process::Command::new(m).spawn().is_ok() { break; } }
+                for m in ["pavucontrol", "pwvucontrol", "pavucontrol-qt"] { if crate::reap::ok(std::process::Command::new(m).spawn()) { break; } }
                 return;
             }
             sound::Hit::Device(i) => {
@@ -7351,7 +7352,7 @@ impl App {
     fn close_widedit(&mut self, keep: bool) {
         let Some(we) = &mut self.widedit else { return };
         if we.closing { return; }
-        if keep && !we.e.save() { let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Couldn't save the widgets"]).spawn(); }
+        if keep && !we.e.save() { crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "Couldn't save the widgets"]).spawn()); }
         we.closing = true;
         we.shut_at = Some(Instant::now());
         for sf in &we.surfs { sf.layer.set_keyboard_interactivity(KeyboardInteractivity::None); }
@@ -7379,7 +7380,7 @@ impl App {
                 std::thread::spawn(move || {
                     let home = std::env::var("HOME").unwrap_or_default();
                     let o = std::process::Command::new("zenity").args(["--file-selection", "--title=Choose a picture for the widget", &format!("--filename={home}/Pictures/"), "--file-filter=Pictures | *.png *.jpg *.jpeg *.webp *.gif *.bmp *.PNG *.JPG *.JPEG"]).output();
-                    let f = match o { Ok(o) => String::from_utf8_lossy(&o.stdout).trim().to_string(), Err(_) => { let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Couldn't open the file dialog", "Install zenity, or type the picture's path in the widget's settings"]).spawn(); String::new() } };
+                    let f = match o { Ok(o) => String::from_utf8_lossy(&o.stdout).trim().to_string(), Err(_) => { crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "Couldn't open the file dialog", "Install zenity, or type the picture's path in the widget's settings"]).spawn()); String::new() } };
                     widedit::PICKED.lock().unwrap_or_else(|e| e.into_inner()).push((item, key, f));
                     pages::redraw();
                 });
@@ -7475,7 +7476,7 @@ impl App {
         self.timer.remaining -= 1;
         if self.timer.remaining == 0 {
             self.timer.timing = false;
-            let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "-u", "critical", "Timer done", &format!("{} min are up", (self.timer.total as f64 / 60.0).round())]).spawn();
+            crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "-u", "critical", "Timer done", &format!("{} min are up", (self.timer.total as f64 / 60.0).round())]).spawn());
         }
         if self.hub.as_ref().is_some_and(|h| h.tab == 8) { self.draw_hub(); }
     }
@@ -8124,7 +8125,7 @@ impl App {
         let frozen = capture::freeze(&screens);
         // (open menus stay open and are in the picture, as the shell did it: a screenshot of a menu
         // is often the point. They let the keyboard go while the capture's over them)
-        if frozen.is_empty() { let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Couldn't take a screenshot", "The screen couldn't be read (grim didn't answer)"]).spawn(); return; }
+        if frozen.is_empty() { crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "Couldn't take a screenshot", "The screen couldn't be read (grim didn't answer)"]).spawn()); return; }
         self.menus_keys(false);
         let focused = self.focused_output().and_then(|o| self.bars.iter().find(|b| b.output == o).map(|b| b.name.clone())).unwrap_or_default();
         let mut surfs = Vec::new();
@@ -8506,10 +8507,10 @@ impl App {
     fn press_appimages(&mut self, hit: appimages::Hit) {
         use appimages::Hit::*;
         let Some(w) = &mut self.appimg_win else { return };
-        let run = |file: &str| { let _ = std::process::Command::new("setsid").arg("-f").arg(file).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn(); };
+        let run = |file: &str| { crate::reap::bg(std::process::Command::new("setsid").arg("-f").arg(file).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn()); };
         match hit {
             Close => { self.close_appimages(); return; }
-            Folder => { let f = appimages::folder(); let _ = std::fs::create_dir_all(&f); let _ = std::process::Command::new("xdg-open").arg(&f).spawn(); }
+            Folder => { let f = appimages::folder(); let _ = std::fs::create_dir_all(&f); crate::reap::bg(std::process::Command::new("xdg-open").arg(&f).spawn()); }
             KeepFiles => { settings::write("software.appimagesKeep", (!appimages::keep_files()).into()); }
             Run(i) => { if let Some(it) = w.st.items.get(i) { sounds::play("launch"); run(&it.file); } }
             OpenJob(k) => { if let Some(j) = w.st.jobs.get(k) { sounds::play("launch"); run(&j.file); } }
@@ -8795,7 +8796,7 @@ impl App {
                 let n_gen = self.underscan_gen;
                 let _ = self.handle.insert_source(calloop::timer::Timer::from_duration(Duration::from_millis(900)), move |_, _, app: &mut App| {
                     if app.underscan_gen == n_gen {
-                        if let Some(d) = makepal::shell_dir() { let _ = std::process::Command::new("python3").arg(d.join("scripts/underscan.py")).args(["set", &name, &format!("{pct:.1}")]).spawn(); }
+                        if let Some(d) = makepal::shell_dir() { crate::reap::bg(std::process::Command::new("python3").arg(d.join("scripts/underscan.py")).args(["set", &name, &format!("{pct:.1}")]).spawn()); }
                     }
                     calloop::timer::TimeoutAction::Drop
                 });
@@ -8896,7 +8897,7 @@ impl App {
                     "ff:edit" => {
                         let f = format!("{}/.config/monolith/fastfetch/{name}.jsonc", std::env::var("HOME").unwrap_or_default());
                         let t = launcher::terminal_argv();
-                        if let Some((first, rest)) = t.split_first() { let _ = std::process::Command::new(first).args(rest).args(["sh", "-c", "${EDITOR:-nano} \"$1\"", "_"]).arg(&f).spawn(); }
+                        if let Some((first, rest)) = t.split_first() { crate::reap::bg(std::process::Command::new(first).args(rest).args(["sh", "-c", "${EDITOR:-nano} \"$1\"", "_"]).arg(&f).spawn()); }
                         self.close_settings();
                         return;
                     }
@@ -8999,7 +9000,7 @@ impl App {
                 pages::software_load();
                 return;
             }
-            prefs::Do::Write("ai:run", value) => { if let Some(f) = value.as_str() { let _ = std::process::Command::new(f).spawn(); } return; }
+            prefs::Do::Write("ai:run", value) => { if let Some(f) = value.as_str() { crate::reap::bg(std::process::Command::new(f).spawn()); } return; }
             prefs::Do::Write("ai:add", value) => { if let Some(f) = value.as_str() { appimages::add(f, true); } pages::software_load(); return; }
             prefs::Do::Write("ai:remove", value) => { if let Some(f) = value.as_str() { appimages::remove(f, false); } pages::software_load(); return; }
             // (a sound pack picked: heard at once, the style's own sounds off then)
@@ -9242,7 +9243,7 @@ impl App {
                     let name = value.as_str().unwrap_or("").to_string();
                     let r = if key == "profile:apply" { profiles::apply(&name) } else { profiles::save(&name, settings::get("profile.withWallpaper").as_bool() != Some(false)) };
                     let msg = match &r { Ok(()) if key == "profile:apply" => format!("Switched to “{name}”"), Ok(()) => format!("Saved “{name}”"), Err(e) => e.clone() };
-                    let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Profiles", &msg]).spawn();
+                    crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "Profiles", &msg]).spawn());
                     self.makepal.request();
                     if let Some(w) = &mut self.settings_win { w.st.refresh(); }
                     self.draw_settings();
@@ -9338,7 +9339,7 @@ impl App {
                 // (Appearance: an icon pack or a cursor theme picked from its card)
                 if key == "look:icons" {
                     if let (Some(d), Some(name)) = (makepal::shell_dir(), value.as_str()) {
-                        if !name.is_empty() && pages::themes_now().icon_theme != name { pages::themes_set(Some(name), None); let _ = std::process::Command::new("sh").arg(d.join("scripts/icon_theme.sh")).arg(name).spawn(); }
+                        if !name.is_empty() && pages::themes_now().icon_theme != name { pages::themes_set(Some(name), None); crate::reap::bg(std::process::Command::new("sh").arg(d.join("scripts/icon_theme.sh")).arg(name).spawn()); }
                     }
                     self.draw_settings();
                     return;
@@ -9347,13 +9348,13 @@ impl App {
                     if let Some(name) = value.as_str().filter(|n| !n.is_empty() && n.chars().all(|c| c.is_alphanumeric() || " ._-+".contains(c))) {
                         pages::themes_set(None, Some(name));
                         let size = prefs::niri_read(&["cursor|xcursor-size".to_string()]).get("cursor|xcursor-size").and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|t| t.parse().ok()))).unwrap_or(24.0).round() as i64;
-                        if hypr::here() { if let Some(d) = makepal::shell_dir() { let _ = std::process::Command::new("sh").arg(d.join("scripts/hypr_cursor.sh")).arg(name).arg(size.to_string()).spawn(); } }
+                        if hypr::here() { if let Some(d) = makepal::shell_dir() { crate::reap::bg(std::process::Command::new("sh").arg(d.join("scripts/hypr_cursor.sh")).arg(name).arg(size.to_string()).spawn()); } }
                         // (mango: its cursor_theme and cursor_size, and GTK's, by scripts/mango_conf.py)
                         else if mango::here() { prefs::mango_set(&[("cursor_theme", name.to_string()), ("cursor_size", size.to_string())]); }
                         else {
                             prefs::niri_write("niri:cursor|xcursor-theme", &serde_json::Value::String(format!("\"{name}\"")));
-                            let _ = std::process::Command::new("gsettings").args(["set", "org.gnome.desktop.interface", "cursor-theme", name]).spawn();
-                            let _ = std::process::Command::new("gsettings").args(["set", "org.gnome.desktop.interface", "cursor-size", &size.to_string()]).spawn();
+                            crate::reap::bg(std::process::Command::new("gsettings").args(["set", "org.gnome.desktop.interface", "cursor-theme", name]).spawn());
+                            crate::reap::bg(std::process::Command::new("gsettings").args(["set", "org.gnome.desktop.interface", "cursor-size", &size.to_string()]).spawn());
                         }
                     }
                     if let Some(w) = &mut self.settings_win { w.st.refresh(); }
@@ -9367,7 +9368,7 @@ impl App {
                     std::thread::spawn(|| {
                         let home = std::env::var("HOME").unwrap_or_default();
                         let Ok(o) = std::process::Command::new("zenity").args(["--file-selection", "--title=Choose your picture", &format!("--filename={home}/Pictures/"), "--file-filter=Pictures | *.png *.jpg *.jpeg *.webp *.gif *.bmp *.svg"]).output() else {
-                            let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Couldn't open the file dialog", "Install zenity, or type the picture's path in the box"]).spawn();
+                            crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "Couldn't open the file dialog", "Install zenity, or type the picture's path in the box"]).spawn());
                             return;
                         };
                         let f = String::from_utf8_lossy(&o.stdout).trim().to_string();
@@ -9433,7 +9434,7 @@ impl App {
                 // (the last screen that's on stays on)
                 if key.starts_with("niri-off:output") && value.as_bool() == Some(false) {
                     let on = prefs::outputs().as_object().map_or(1, |m| m.values().filter(|o| !o["current_mode"].is_null()).count());
-                    if on <= 1 { let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Displays", "That's the only screen that's on: it stays on"]).spawn(); return; }
+                    if on <= 1 { crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "Displays", "That's the only screen that's on: it stays on"]).spawn()); return; }
                 }
                 // (a slider dragged on Hyprland: set live, shown at once, written when it's let go)
                 if prefs::is_niri_key(key) && (hypr::here() || mango::here()) && self.settings_win.as_ref().is_some_and(|w| w.st.slide.is_some()) {
@@ -9477,7 +9478,7 @@ impl App {
                 if key == "notifications.dnd" { self.set_dnd(value.as_bool() == Some(true)); }
                 if key.starts_with("nightlight.") { self.nightlight.tick(self.status.weather.as_ref()); }
                 if key.starts_with("theme.") || key.starts_with("apps.") || key.starts_with("wallpaper.") { self.makepal.request(); }
-                if key == "fastfetch.defaultColors" { if let Some(d) = makepal::shell_dir() { let _ = std::process::Command::new("python3").arg(d.join("scripts/fastfetch.py")).arg("render").spawn(); } }
+                if key == "fastfetch.defaultColors" { if let Some(d) = makepal::shell_dir() { crate::reap::bg(std::process::Command::new("python3").arg(d.join("scripts/fastfetch.py")).arg("render").spawn()); } }
                 if let Some(w) = &mut self.settings_win { w.st.refresh(); }
             }
             prefs::Do::Act(a) => {
@@ -9501,15 +9502,15 @@ impl App {
                     "look.addfonts" => pages::themes_add("fonts"),
                     "look.addicons" => pages::themes_add("icons"),
                     "look.addcursors" => pages::themes_add("cursors"),
-                    "open:github" => { let _ = std::process::Command::new("xdg-open").arg("https://github.com/apolloKapa/monolith").spawn(); }
+                    "open:github" => { crate::reap::bg(std::process::Command::new("xdg-open").arg("https://github.com/apolloKapa/monolith").spawn()); }
                     a if a.starts_with("clean:") => {
                         // (in your terminal: what it'd remove is shown and asked about there)
                         if let Some(script) = helper::shell_dir().map(|d| d.join("scripts/cleanup.sh")) {
                             let t = launcher::terminal_argv();
-                            let started = t.split_first().is_some_and(|(first, rest)| std::process::Command::new(first).args(rest).arg("sh").arg(&script).arg("run").arg(&a[6..]).spawn().is_ok());
+                            let started = t.split_first().is_some_and(|(first, rest)| crate::reap::ok(std::process::Command::new(first).args(rest).arg("sh").arg(&script).arg("run").arg(&a[6..]).spawn()));
                             // (no terminal to run it in: said, and Settings stays as it is)
                             if !started {
-                                let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Clean up", "No terminal could be started. Pick yours in Settings → Menus & launcher → Search → Terminal"]).spawn();
+                                crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "Clean up", "No terminal could be started. Pick yours in Settings → Menus & launcher → Search → Terminal"]).spawn());
                                 return;
                             }
                         }
@@ -9540,7 +9541,7 @@ impl App {
                                 let script = d.join("scripts/cleanup.sh").to_string_lossy().to_string();
                                 let mut argv = launcher::terminal_argv();
                                 argv.extend(["sh".into(), "-c".into(), "sh \"$1\" run \"$2\"; echo; echo 'You can close this window.'; read -r _".into(), "_".into(), script, id]);
-                                if let Some((cmd, rest)) = argv.split_first() { let _ = std::process::Command::new(cmd).args(rest).spawn(); }
+                                if let Some((cmd, rest)) = argv.split_first() { crate::reap::bg(std::process::Command::new(cmd).args(rest).spawn()); }
                             }
                         }
                     }
@@ -9562,7 +9563,7 @@ impl App {
                     }
                     "camera" => {
                         // (the first camera, in mpv or ffplay: whichever is there)
-                        let _ = std::process::Command::new("sh").args(["-c", "dev=$(ls /dev/video* 2>/dev/null | head -1); [ -n \"$dev\" ] || { notify-send -a Monolith 'No camera found'; exit; }; if command -v mpv >/dev/null; then exec mpv --profile=low-latency --untimed \"av://v4l2:$dev\"; elif command -v ffplay >/dev/null; then exec ffplay -f v4l2 \"$dev\"; else notify-send -a Monolith 'Looking through the camera' 'Needs mpv or ffplay'; fi"]).spawn();
+                        crate::reap::bg(std::process::Command::new("sh").args(["-c", "dev=$(ls /dev/video* 2>/dev/null | head -1); [ -n \"$dev\" ] || { notify-send -a Monolith 'No camera found'; exit; }; if command -v mpv >/dev/null; then exec mpv --profile=low-latency --untimed \"av://v4l2:$dev\"; elif command -v ffplay >/dev/null; then exec ffplay -f v4l2 \"$dev\"; else notify-send -a Monolith 'Looking through the camera' 'Needs mpv or ffplay'; fi"]).spawn());
                     }
                     "pl.add" => {
                         let mut l = settings::get("wallpaper.playlist.times").as_array().cloned().unwrap_or_default();
@@ -9620,7 +9621,7 @@ impl App {
                             let script = d.join("scripts/hyprbars.sh").to_string_lossy().to_string();
                             let mut argv = launcher::terminal_argv();
                             argv.extend(["sh".into(), "-c".into(), "sh \"$1\"; echo; echo 'You can close this window.'; read -r _".into(), "_".into(), script]);
-                            if let Some((cmd, rest)) = argv.split_first() { let _ = std::process::Command::new(cmd).args(rest).spawn(); }
+                            if let Some((cmd, rest)) = argv.split_first() { crate::reap::bg(std::process::Command::new(cmd).args(rest).spawn()); }
                         }
                     }
                     "dock.edit" => { self.close_settings(); self.task_edit = true; self.redraw_bars(); return; }
@@ -9661,7 +9662,7 @@ impl App {
                             }
                             _ => { if profiles::remove(name) { format!("“{name}” is gone") } else { format!("Couldn't remove “{name}”") } }
                         };
-                        let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Profiles", &msg]).spawn();
+                        crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "Profiles", &msg]).spawn());
                         self.makepal.request();
                         if let Some(w) = &mut self.settings_win { w.st.refresh(); }
                     }
@@ -9670,20 +9671,20 @@ impl App {
                             let name = settings::get("profile.current").as_str().filter(|n| !n.is_empty()).unwrap_or("My look").to_string();
                             let file: String = name.chars().map(|c| if c.is_alphanumeric() || " ._-".contains(c) { c } else { '_' }).collect();
                             let start = format!("--filename={}/{file}.monolith.json", std::env::var("HOME").unwrap_or_default());
-                            let Ok(o) = std::process::Command::new("zenity").args(["--file-selection", "--save", "--confirm-overwrite", "--title=Export a Monolith profile", &start]).output() else { let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Profiles", "That needs zenity (a file dialog)"]).spawn(); return };
+                            let Ok(o) = std::process::Command::new("zenity").args(["--file-selection", "--save", "--confirm-overwrite", "--title=Export a Monolith profile", &start]).output() else { crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "Profiles", "That needs zenity (a file dialog)"]).spawn()); return };
                             let path = String::from_utf8_lossy(&o.stdout).trim().to_string();
                             if path.is_empty() { return; }
                             let msg = profiles::share_out(&name, &path).unwrap_or_else(|e| e);
-                            let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Profiles", &msg]).spawn();
+                            crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "Profiles", &msg]).spawn());
                         });
                     }
                     "profile.share" | "profile.shareimport" => {
                         std::thread::spawn(|| {
-                            let Ok(o) = std::process::Command::new("zenity").args(["--file-selection", "--title=Import a Monolith profile", "--file-filter=Monolith profiles | *.json"]).output() else { let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Profiles", "That needs zenity (a file dialog)"]).spawn(); return };
+                            let Ok(o) = std::process::Command::new("zenity").args(["--file-selection", "--title=Import a Monolith profile", "--file-filter=Monolith profiles | *.json"]).output() else { crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "Profiles", "That needs zenity (a file dialog)"]).spawn()); return };
                             let path = String::from_utf8_lossy(&o.stdout).trim().to_string();
                             if path.is_empty() { return; }
                             let msg = profiles::share_in(&path).unwrap_or_else(|e| e);
-                            let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Profiles", &msg]).spawn();
+                            crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "Profiles", &msg]).spawn());
                         });
                     }
                     "profile.export" | "profile.import" => {
@@ -9691,11 +9692,11 @@ impl App {
                         let export = a == "profile.export";
                         std::thread::spawn(move || {
                             let args: Vec<&str> = if export { vec!["--file-selection", "--save", "--confirm-overwrite", "--title=Back up Monolith's settings", "--filename=monolith-backup.json"] } else { vec!["--file-selection", "--title=Bring back Monolith's settings", "--file-filter=*.json"] };
-                            let Ok(o) = std::process::Command::new("zenity").args(&args).output() else { let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Profiles", "That needs zenity (a file dialog)"]).spawn(); return };
+                            let Ok(o) = std::process::Command::new("zenity").args(&args).output() else { crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "Profiles", "That needs zenity (a file dialog)"]).spawn()); return };
                             let path = String::from_utf8_lossy(&o.stdout).trim().to_string();
                             if path.is_empty() { return; }
                             let msg = if export { profiles::export_to(&path) } else { profiles::import_from(&path) };
-                            let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Profiles", &msg.unwrap_or_else(|e| e)]).spawn();
+                            crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "Profiles", &msg.unwrap_or_else(|e| e)]).spawn());
                         });
                     }
                     "bar.modules.reset" => { settings::unset("bar.modules"); settings::unset("bar.freeAt"); self.refresh(); }
@@ -9704,7 +9705,7 @@ impl App {
                     "dock.pinned.reset" => { settings::unset("dock.pinned"); (self.pinned, self.hidden_screens) = bar_settings(); self.redraw_bars(); }
                     "colours.apply" => self.makepal.reapply_apps(),
                     "desktop.sizes.reset" => {  settings::unset("desktop.sizes"); self.makepal.request(); }
-                    "notify.test" => { let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "This is how it looks", "Notifications pop up like this."]).spawn(); }
+                    "notify.test" => { crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "This is how it looks", "Notifications pop up like this."]).spawn()); }
                     _ => {}
                 }
             }
@@ -10539,7 +10540,7 @@ impl App {
             Hit::LiveOpen => {
                 let d = format!("{}/Live", wallpick::dir().to_string_lossy());
                 let _ = std::fs::create_dir_all(&d);
-                let _ = std::process::Command::new("xdg-open").arg(&d).spawn();
+                crate::reap::bg(std::process::Command::new("xdg-open").arg(&d).spawn());
             }
             Hit::LiveAdd => {
                 // (a video or a GIF picked, copied into the Live folder and put on; the list read
@@ -11102,7 +11103,7 @@ impl App {
                 for w in &a.wins {
                     if hypr::here() { hypr::close_window(*w); }
                     else if mango::here() { mango::close_window(*w); }
-                    else { let _ = std::process::Command::new("niri").args(["msg", "action", "close-window", "--id", &w.to_string()]).spawn(); }
+                    else { crate::reap::bg(std::process::Command::new("niri").args(["msg", "action", "close-window", "--id", &w.to_string()]).spawn()); }
                 }
             }
             // (not asked to close: its programs ended, as a task manager's End task)
@@ -11509,7 +11510,7 @@ impl App {
         if i >= startmenu::RAIL_BASE {
             self.close_launcher();
             match i - startmenu::RAIL_BASE {
-                0 => { let _ = std::process::Command::new("xdg-open").arg(std::env::var("HOME").unwrap_or_default()).spawn(); }
+                0 => { crate::reap::bg(std::process::Command::new("xdg-open").arg(std::env::var("HOME").unwrap_or_default()).spawn()); }
                 1 => self.toggle_picker(&out),
                 3 => self.open_settings(&out, ""),
                 10 => self.open_settings(&out, "general"),
@@ -12044,7 +12045,7 @@ impl App {
     fn quick_tool_press(&mut self, qi: usize, hit: quicktools::Hit) {
         self.quick_gen += 1;
         use quicktools::Hit::*;
-        let copy = |t: &str| { if !t.is_empty() && t != "Error" { let _ = std::process::Command::new("wl-copy").arg("--").arg(t).stdin(std::process::Stdio::null()).spawn(); sounds::play("click"); } };
+        let copy = |t: &str| { if !t.is_empty() && t != "Error" { crate::reap::bg(std::process::Command::new("wl-copy").arg("--").arg(t).stdin(std::process::Stdio::null()).spawn()); sounds::play("click"); } };
         let st = &mut self.quick_tools;
         if !matches!(hit, NoteText | Note(_) | NewNote) && st.note.is_none() { st.typing = matches!(hit, Key(_) | Amount); }
         match hit {
@@ -12126,7 +12127,7 @@ impl App {
                             let _ = std::fs::create_dir_all(&dir);
                             let when = std::process::Command::new("date").arg("+%Y-%m-%d %H.%M.%S").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
                             let f = format!("{dir}/Drawing {when}.png");
-                            if std::fs::write(&f, &png).is_ok() { let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Drawing saved", &format!("{} (copied too)", f.replacen(&home, "~", 1))]).spawn(); }
+                            if std::fs::write(&f, &png).is_ok() { crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "Drawing saved", &format!("{} (copied too)", f.replacen(&home, "~", 1))]).spawn()); }
                         }
                     });
                     sounds::play(if save { "shutter" } else { "click" });
@@ -14340,8 +14341,8 @@ impl PointerHandler for App {
                             Some((desk::Hit::Title, out)) => self.toggle_launcher(&out, launcher::Kind::Windows),
                             Some((desk::Hit::Keyboard, _)) => {
                                 if mango::here() { mango::next_layout(); }
-                                else if hypr::here() { let _ = std::process::Command::new("hyprctl").args(["switchxkblayout", "all", "next"]).stdout(std::process::Stdio::null()).spawn(); }
-                                else { let _ = std::process::Command::new("niri").args(["msg", "action", "switch-layout", "next"]).spawn(); }
+                                else if hypr::here() { crate::reap::bg(std::process::Command::new("hyprctl").args(["switchxkblayout", "all", "next"]).stdout(std::process::Stdio::null()).spawn()); }
+                                else { crate::reap::bg(std::process::Command::new("niri").args(["msg", "action", "switch-layout", "next"]).spawn()); }
                             }
                             Some((desk::Hit::Gaming, out)) => self.bar_page(&out, 3),
                             // (a click beside the apps while arranging: done)
@@ -14703,8 +14704,8 @@ impl SessionLockHandler for App {
 impl Dispatch<ExtIdleNotificationV1, IdleWhat> for App {
     fn event(app: &mut Self, _: &ExtIdleNotificationV1, e: ext_idle_notification_v1::Event, what: &IdleWhat, _: &Connection, _: &QueueHandle<Self>) {
         match (e, what) {
-            (ext_idle_notification_v1::Event::Idled, IdleWhat::Action(cmd, _)) => { let _ = std::process::Command::new("sh").args(["-c", cmd]).spawn(); }
-            (ext_idle_notification_v1::Event::Resumed, IdleWhat::Action(_, back)) => { if !back.trim().is_empty() { let _ = std::process::Command::new("sh").args(["-c", back]).spawn(); } }
+            (ext_idle_notification_v1::Event::Idled, IdleWhat::Action(cmd, _)) => { crate::reap::bg(std::process::Command::new("sh").args(["-c", cmd]).spawn()); }
+            (ext_idle_notification_v1::Event::Resumed, IdleWhat::Action(_, back)) => { if !back.trim().is_empty() { crate::reap::bg(std::process::Command::new("sh").args(["-c", back]).spawn()); } }
             (ext_idle_notification_v1::Event::Idled, IdleWhat::Dim) => { if app.lock.is_none() { app.dim_screens(true); } }
             (ext_idle_notification_v1::Event::Resumed, IdleWhat::Dim) => app.dim_screens(false),
             (ext_idle_notification_v1::Event::Idled, IdleWhat::Lock) => { app.dim_screens(false); app.lock_now(); }

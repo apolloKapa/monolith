@@ -23,7 +23,7 @@ pub fn update() {
     // (your terminal as words, the script and folder as arguments: nothing built into a shell line)
     let t = crate::launcher::terminal_argv();
     let Some((first, rest)) = t.split_first() else { return };
-    let _ = Command::new(first).args(rest).args(["sh", "-c", cmd, "_"]).arg(&script).arg(&dir).spawn();
+    crate::reap::bg(Command::new(first).args(rest).args(["sh", "-c", cmd, "_"]).arg(&script).arg(&dir).spawn());
 }
 
 impl Updates {

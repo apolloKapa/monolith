@@ -103,7 +103,7 @@ pub fn clock(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &No
     let hot = c(0xff, 0x2a, 0x6d, 255);
     let fam = opt_str(n.o, "font", "");
     let (bold, semi) = (p.font_k(if fam.is_empty() { "Rajdhani" } else { fam }, 3), p.font_k(if fam.is_empty() { "Rajdhani" } else { fam }, 5));
-    let h12 = opt_on(n.o, "hour12", false);
+    let h12 = crate::faces::hour12(n.o);
     let u = (w / 3.2).min(h);
     let cut = u * 0.12;
     if opt_on(n.o, "frame", true) { panel(pm, w, h, cut, (u * 0.012).max(s), u, 0.62, neon, edge, (0.32, 0.18, 0.22, u * 0.02), s); }

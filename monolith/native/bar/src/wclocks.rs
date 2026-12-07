@@ -101,7 +101,7 @@ pub fn flip(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now
     // (each digit's flip: from what it was, how far over 0..1)
     let flips: [(u32, f32); 4] = FLIP.with(|all| {
         let mut all = all.borrow_mut();
-        let f = all.entry((w as u32, h as u32, opt_on(n.o, "hour12", false))).or_insert(([99; 4], [None; 4]));
+        let f = all.entry((w as u32, h as u32, crate::faces::hour12(n.o))).or_insert(([99; 4], [None; 4]));
         let mut out = [(0, 1.0); 4];
         for i in 0..4 {
             if f.0[i] != digits[i] {
@@ -262,7 +262,7 @@ pub fn day(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now)
     let (main, accent, subc) = inks(p, n);
     let (hh, mm, ss) = n.hms;
     let frac = (hh as f32 * 3600.0 + mm as f32 * 60.0 + ss as f32) / 86400.0;
-    let h12 = opt_on(n.o, "hour12", false);
+    let h12 = crate::faces::hour12(n.o);
     let t = if h12 { format!("{}:{:02} {}", match hh % 12 { 0 => 12, x => x }, mm, if hh < 12 { "AM" } else { "PM" }) } else { format!("{:02}:{:02}", hh, mm) };
     let part = match hh { 5..=11 => "Morning", 12..=16 => "Afternoon", 17..=20 => "Evening", _ => "Night" };
     plate(p, pm, 0.0, 0.0, w, h, s, n, crate::draw::themed(26.0));

@@ -75,6 +75,9 @@ pub fn inks(p: &Painter, n: &Now) -> (Color, Color, Color) {
     (main, opt_col(p, n.o, "accentColor", p.colors.accent), sub)
 }
 pub fn opt_on(o: &serde_json::Value, key: &str, d: bool) -> bool { o[key].as_bool().unwrap_or(d) }
+/// a clock's 12-hour time: its own setting, else the shell's (Bar → Clock → 12-hour time: a lock
+/// screen clock showed 24-hour while the bar showed 12)
+pub fn hour12(o: &serde_json::Value) -> bool { o["hour12"].as_bool().unwrap_or_else(|| crate::settings::get("bar.clock.hour12").as_bool() == Some(true)) }
 pub fn opt_num(o: &serde_json::Value, key: &str, d: f64) -> f64 { o[key].as_f64().or_else(|| o[key].as_str().and_then(|x| x.parse().ok())).unwrap_or(d) }
 pub fn opt_str<'a>(o: &'a serde_json::Value, key: &str, d: &'a str) -> &'a str { o[key].as_str().unwrap_or(d) }
 

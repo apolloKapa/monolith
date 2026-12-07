@@ -63,13 +63,18 @@ fn settings(name: &str) -> serde_json::Value {
     std::fs::read_to_string(format!("{home}/.config/monolith/{name}")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
 
+/// the temperature unit picked (General → Temperature units): imperial is °F and mph
+fn imperial() -> bool { settings("next.json")["weather"]["unit"].as_str() == Some("imperial") }
+
 fn weather() -> Option<crate::desk::Weather> {
     let next = settings("next.json");
+    // (asked in the unit picked: every number shown, the forecast's too, then is in it)
+    let units = if next["weather"]["unit"].as_str() == Some("imperial") { "&temperature_unit=fahrenheit&wind_speed_unit=mph&precipitation_unit=inch" } else { "" };
     let loc = if next["weather"]["location"].is_object() { next["weather"]["location"].clone() } else { settings("settings.json")["general"]["location"].clone() };
     // (to about a kilometre: all a forecast needs, and not where exactly you live)
     let (lat, lon) = ((loc["latitude"].as_f64()? * 100.0).round() / 100.0, (loc["longitude"].as_f64()? * 100.0).round() / 100.0);
     let tz = loc["timezone"].as_str().unwrap_or("auto").to_string();
-    let url = format!("https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&timezone={}&current=temperature_2m,apparent_temperature,weather_code,is_day&hourly=temperature_2m,weather_code,precipitation_probability&forecast_hours=24&daily=temperature_2m_max,temperature_2m_min,weather_code&forecast_days=6", tz.replace('/', "%2F"));
+    let url = format!("https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&timezone={}&current=temperature_2m,apparent_temperature,weather_code,is_day&hourly=temperature_2m,weather_code,precipitation_probability&forecast_hours=24&daily=temperature_2m_max,temperature_2m_min,weather_code&forecast_days=6{units}", tz.replace('/', "%2F"));
     let o = Command::new("curl").args(["-sf", "--proto", "=https", "--tlsv1.2", "--max-time", "15", &url]).output().ok()?;
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).ok()?;
     let h = &v["hourly"];
@@ -102,11 +107,18 @@ pub fn watch(tx: Sender<Status>) {
         let mut failed = 0u32;
         loop {
             let every = Duration::from_secs(60 * settings("next.json")["weather"]["interval"].as_u64().unwrap_or(5).clamp(1, 60));
+            let unit = imperial();
             match weather() {
                 Some(w) => { failed = 0; if wtx.send(w).is_err() { return; } }
                 None => failed += 1,
             }
-            std::thread::sleep(weather_wait(failed, every));
+            // (waiting for the next look; the unit changed meanwhile: asked again at once, so °F
+            // shows the moment it's picked instead of minutes later)
+            let until = std::time::Instant::now() + weather_wait(failed, every);
+            while std::time::Instant::now() < until {
+                std::thread::sleep(Duration::from_secs(1));
+                if imperial() != unit { failed = 0; break; }
+            }
         }
     });
     std::thread::spawn(move || {

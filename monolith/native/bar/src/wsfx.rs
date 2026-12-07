@@ -96,7 +96,7 @@ pub fn apply() {
     let Some(dir) = crate::makepal::shell_dir() else { return };
     if crate::hypr::here() {
         let c = serde_json::json!({ "style": style, "speed": speed, "feel": feel }).to_string();
-        let _ = std::process::Command::new("python3").arg(dir.join("scripts/hypr_anims.py")).args(["apply", &c]).spawn();
+        crate::reap::bg(std::process::Command::new("python3").arg(dir.join("scripts/hypr_anims.py")).args(["apply", &c]).spawn());
         return;
     }
     // (mango slides its tags itself: how long, and which way (sideways for "Slide sideways", else

@@ -160,6 +160,7 @@ if have_backdrop:
 look = colors.get('look', 'wallpaper')
 lines.append(f'look={look if look in ("wallpaper", "mono", "colours", "black") else "wallpaper"}')
 lines.append(f'animated={"false" if colors.get("animated") == "false" else "true"}')
+lines.append(f'hour12={"true" if colors.get("hour12") == "true" else "false"}')
 if have_face:
     lines.append(f'face={D}/face.png')
 for name in ('primary', 'onPrimary', 'surface', 'onSurface', 'onSurfaceVariant', 'container', 'error', 'outline'):

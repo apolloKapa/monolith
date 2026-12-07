@@ -65,14 +65,14 @@ impl Wellbeing {
         let k1 = format!("{today}{app}");
         if limit > 0 && day >= limit * 60 && !self.warned.contains(&k1) {
             self.warned.push(k1);
-            let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "-u", "critical", "Time limit reached", &format!("You've used {} for {} today", name(app), fmt(limit * 60))]).spawn();
+            crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "-u", "critical", "Time limit reached", &format!("You've used {} for {} today", name(app), fmt(limit * 60))]).spawn());
         }
         let goal = settings["wellbeing"]["goal"].as_u64().unwrap_or(0);
         let total: u64 = self.data["days"][&today].as_object().map(|o| o.values().filter_map(|x| x.as_u64()).sum()).unwrap_or(0);
         let k2 = format!("{today} goal");
         if goal > 0 && total >= goal * 60 && !self.warned.contains(&k2) {
             self.warned.push(k2);
-            let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "Daily screen time reached", &format!("You've been at the screen for {} today. Time for a break?", fmt(goal * 60))]).spawn();
+            crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "Daily screen time reached", &format!("You've been at the screen for {} today. Time for a break?", fmt(goal * 60))]).spawn());
         }
     }
 

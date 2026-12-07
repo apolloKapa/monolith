@@ -119,7 +119,7 @@ pub fn clock(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &No
     let cd = card(p, pm, w, h, s, n);
     let pad = w.min(h) * 0.12;
     let show_date = opt_on(n.o, "showDate", true);
-    let hm = if opt_on(n.o, "hour12", false) { format!("{}:{:02}", match n.hms.0 % 12 { 0 => 12, x => x }, n.hms.1) } else { format!("{:02}:{:02}", n.hms.0, n.hms.1) };
+    let hm = if crate::faces::hour12(n.o) { format!("{}:{:02}", match n.hms.0 % 12 { 0 => 12, x => x }, n.hms.1) } else { format!("{:02}:{:02}", n.hms.0, n.hms.1) };
     let cell = fit_cell(&hm, w - 2.0 * pad, (h - 2.0 * pad) * if show_date { 0.66 } else { 1.0 });
     let (bw, bh) = (text_w(&hm, cell), (7.0 * cell).ceil());
     dots(pm, &hm, (w - bw) / 2.0, if show_date { pad } else { (h - bh) / 2.0 }, cell, cd.ink, if opt_on(n.o, "offDots", true) { cd.off } else { Color::TRANSPARENT });

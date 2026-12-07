@@ -69,7 +69,7 @@ pub struct DeskWin {
     pub preview_changed: bool,
 }
 
-fn niri(args: &[&str]) { let _ = Command::new("niri").args(["msg", "action"]).args(args).stdout(Stdio::null()).stderr(Stdio::null()).spawn(); }
+fn niri(args: &[&str]) { crate::reap::bg(Command::new("niri").args(["msg", "action"]).args(args).stdout(Stdio::null()).stderr(Stdio::null()).spawn()); }
 
 /// size (and place) in order, one niri at a time
 fn niri_size(id: u64, w: f64, h: f64, at: Option<(f64, f64)>, float_first: bool) {
@@ -78,8 +78,8 @@ fn niri_size(id: u64, w: f64, h: f64, at: Option<(f64, f64)>, float_first: bool)
     cmd += "niri msg action set-window-width --id \"$1\" \"$2\"; niri msg action set-window-height --id \"$1\" \"$3\"";
     if at.is_some() { cmd += "; niri msg action move-floating-window --id \"$1\" -x \"$4\" -y \"$5\""; }
     let (x, y) = at.unwrap_or((0.0, 0.0));
-    let _ = Command::new("sh").args(["-c", &cmd, "_", &id.to_string(), &(w.round() as i64).to_string(), &(h.round() as i64).to_string(), &(x.round() as i64).to_string(), &(y.round() as i64).to_string()])
-        .stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    crate::reap::bg(Command::new("sh").args(["-c", &cmd, "_", &id.to_string(), &(w.round() as i64).to_string(), &(h.round() as i64).to_string(), &(x.round() as i64).to_string(), &(y.round() as i64).to_string()])
+        .stdout(Stdio::null()).stderr(Stdio::null()).spawn());
 }
 
 fn pair(v: &Value) -> Option<[f64; 2]> { Some([v.get(0)?.as_f64()?, v.get(1)?.as_f64()?]) }
@@ -412,7 +412,7 @@ impl DeskWin {
         if self.on { self.float_max(&w, None, false); return; }
         let s = id.to_string();
         let cmd = if floating(&w) { format!("niri msg action focus-window --id {s}; niri msg action toggle-window-floating --id {s}; niri msg action maximize-column") } else { format!("niri msg action focus-window --id {s}; niri msg action maximize-column") };
-        let _ = Command::new("sh").args(["-c", &cmd]).spawn();
+        crate::reap::bg(Command::new("sh").args(["-c", &cmd]).spawn());
     }
 
     fn float_max(&mut self, w: &Value, from: Geo, keep: bool) {
@@ -551,7 +551,7 @@ impl DeskWin {
                 else {
                     let s = id.to_string();
                     let cmd = if floating(&w) { format!("niri msg action focus-window --id {s}; niri msg action toggle-window-floating --id {s}; niri msg action maximize-column") } else { format!("niri msg action focus-window --id {s}; niri msg action maximize-column") };
-                    let _ = Command::new("sh").args(["-c", &cmd]).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+                    crate::reap::bg(Command::new("sh").args(["-c", &cmd]).stdout(Stdio::null()).stderr(Stdio::null()).spawn());
                 }
             }
         }

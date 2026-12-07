@@ -204,7 +204,7 @@ impl App {
             Err(_) => {
                 // (said, not only logged: an idle lock or one before sleep would leave you unlocked)
                 eprintln!("lock: the compositor has no ext-session-lock");
-                let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", "-u", "critical", "The screen couldn't be locked", "This compositor doesn't let Monolith lock the screen"]).spawn();
+                crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "-u", "critical", "The screen couldn't be locked", "This compositor doesn't let Monolith lock the screen"]).spawn());
                 return;
             }
         };

@@ -187,7 +187,7 @@ fn paint_face(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: 
     let user = std::env::var("USER").unwrap_or_else(|_| crate::lock::user());
     // (a clock set to 12-hour: its hours 1 to 12; the Dot and Cyberpunk looks do their own)
     let mut hms = crate::stats::clock_parts().0;
-    if spec.kind == "clock" && !matches!(spec.face.as_str(), "dot" | "cyber" | "day") && spec.opts["hour12"].as_bool() == Some(true) { hms.0 = match hms.0 % 12 { 0 => 12, x => x }; }
+    if spec.kind == "clock" && !matches!(spec.face.as_str(), "dot" | "cyber" | "day") && crate::faces::hour12(&spec.opts) { hms.0 = match hms.0 % 12 { 0 => 12, x => x }; }
     let now = crate::faces::Now { hms, user: &user, notes: c.notes, media: c.media, art: c.art, hover: c.hover, avatar: c.avatar, volume: c.volume, levels: c.levels , hold: c.hold, o: &spec.opts, frost: c.frost, sys: c.sys, weather: c.weather, feed: c.feed, editing: c.editing, fp: c.fp };
     let o = &spec.opts;
     use crate::wfaces as wf_;

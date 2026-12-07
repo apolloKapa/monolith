@@ -3,6 +3,12 @@
 What changed in each version of Monolith, newest first. The shell shows this in
 Settings → Updates & about.
 
+## 7.1.9 (8 December 2026)
+- Temperature units → Imperial shows the weather in °F everywhere. The weather was always fetched in Celsius and only the bar's label changed, so it read "8°F" for 8 °C, and the control center, the lock screen and the desktop kept saying °C. Now it's fetched in °F (wind in mph), and fetched again as soon as you switch, instead of at the next update minutes later.
+- The lock screen and login screen clocks follow 12-hour time (Bar → Clock → 12-hour time). Clock widgets that were never given their own 12-hour setting showed 24-hour on the lock screen and the desktop while the bar showed 12; they now follow the bar unless you set them yourself. The login screen showed 24-hour always; it now shows "1:25 AM" when 12-hour is on.
+- The password window for admin rights works with newer polkit (126 and later on systemd, as on CachyOS). There polkit's password helper no longer runs with root rights and is reached through a system socket instead; the shell only started it the old way, so every password ended with "Incorrect permissions … needs to be setuid root" and the app said "Request dismissed". It now uses the socket when there is one and the old way otherwise, as polkit's own agent does.
+- No more zombie processes. Helpers the shell starts and leaves to run (notifications, opening a folder, copying, apps from the launcher, sounds, compositor commands) were never collected when they ended, so they piled up in the process list as "defunct" for as long as the shell ran. Each is now collected when it ends.
+
 ## 7.1.8 (8 December 2026)
 - Clocks follow their Main colour all over. Lumen ignored both its colours (now the hands and the dial's shade take the Main colour, the seconds the Accent), the Lock screen clock's minutes stayed white, and the Material clock coloured two of its four digits with the Accent (an Accent like black hid them).
 - Roundness 0 makes everything square, the Fluid style's bubbles too: Settings' cards and other bubbles stayed round, and a few boxes in the control centre pages and the wallpaper picker kept their own rounded corners.

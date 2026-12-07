@@ -90,8 +90,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, img: Op
 pub fn act(hit: Hit, file: &str) {
     use std::process::Command;
     match hit {
-        Hit::Copy => { let _ = Command::new("sh").args(["-c", "wl-copy --type image/png < \"$1\" || magick \"$1\" png:- | wl-copy --type image/png", "_", file]).spawn(); }
-        Hit::Folder => { if let Some(d) = std::path::Path::new(file).parent() { let _ = Command::new("xdg-open").arg(d).spawn(); } }
+        Hit::Copy => { crate::reap::bg(Command::new("sh").args(["-c", "wl-copy --type image/png < \"$1\" || magick \"$1\" png:- | wl-copy --type image/png", "_", file]).spawn()); }
+        Hit::Folder => { if let Some(d) = std::path::Path::new(file).parent() { crate::reap::bg(Command::new("xdg-open").arg(d).spawn()); } }
         Hit::Delete => { let _ = std::fs::remove_file(file); }
         _ => {}
     }

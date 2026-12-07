@@ -339,7 +339,7 @@ const EAR: f32 = 6.0;
 pub fn island_size(p: &mut Painter, s: f32, weather: Option<&crate::desk::Weather>) -> (f32, f32) {
     let date = crate::stats::long_date();
     let mut parts_w = 17.0 + 10.0 + p.width_k(&date, 13.0 * s, 5) / s;
-    if let Some(wt) = weather { parts_w += 10.0 + 17.0 + 10.0 + p.width_k(&format!("{}°C", wt.temp.round()), 13.0 * s, 0) / s; }
+    if let Some(wt) = weather { parts_w += 10.0 + 17.0 + 10.0 + p.width_k(&format!("{}{}", wt.temp.round(), crate::desk::unit()), 13.0 * s, 0) / s; }
     (parts_w + 2.0 * 24.0 + 10.0 + 2.0 * EAR + 2.0, 51.0 + 2.0)
 }
 pub fn island(p: &mut Painter, pm: &mut PixmapMut, lw: f32, s: f32, weather: Option<&crate::desk::Weather>) {
@@ -378,7 +378,7 @@ pub fn island(p: &mut Painter, pm: &mut PixmapMut, lw: f32, s: f32, weather: Opt
         x += 10.0;
         p.text_k(pm, &crate::glyphs::icon(crate::desk::weather_icon(wt.code, wt.day)).to_string(), x * s, mid * s, 17.0 * s, accent, 1);
         x += 17.0 + 10.0;
-        p.text_k(pm, &format!("{}°C", wt.temp.round()), x * s, mid * s, 13.0 * s, text, 0);
+        p.text_k(pm, &format!("{}{}", wt.temp.round(), crate::desk::unit()), x * s, mid * s, 13.0 * s, text, 0);
     }
 }
 

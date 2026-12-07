@@ -163,7 +163,7 @@ pub fn clock_layout(p: &mut Painter, canvas: Option<(&mut [u8], u32, u32)>, s: f
     if let Some(wt) = weather {
         if let Some(pm) = pm.as_mut() { p.text(pm, &icon(weather_icon(wt.code, wt.day)).to_string(), x, mid, 17.0 * s, dim, true); }
         x += 22.0 * s;
-        let t = format!("{}°C", wt.temp.round());
+        let t = format!("{}{}", wt.temp.round(), unit());
         // (cold blue, warm amber: the shell's tint of the temperature)
         let tint = if wt.temp < 18.0 { c(176, 214, 245, 255) } else if wt.temp > 26.0 { c(245, 210, 160, 255) } else { text };
         if let Some(pm) = pm.as_mut() { p.text(pm, &t, x, mid, wpx, tint, false); }
@@ -391,3 +391,6 @@ pub fn media_layout(p: &mut Painter, canvas: Option<(&mut [u8], u32, u32)>, s: f
     }
     w.ceil() as u32
 }
+
+/// the weather's unit as shown: °C, or °F (General → Temperature units). The weather is asked for in it
+pub fn unit() -> &'static str { if crate::settings::get("weather.unit").as_str() == Some("imperial") { "°F" } else { "°C" } }

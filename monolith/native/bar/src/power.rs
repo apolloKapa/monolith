@@ -38,7 +38,7 @@ pub fn act(what: &str) {
         for (cmd, args) in commands(&what, std::path::Path::new("/run/systemd/system").exists()) { if ran(cmd, &args) { return; } }
         let said = match what.as_str() { "suspend" => "The computer couldn't be put to sleep", "reboot" => "The computer couldn't be restarted", _ => "The computer couldn't be shut down" };
         eprintln!("power: {what}: logind refused and no command worked");
-        let _ = Command::new("notify-send").args(["-a", "Monolith", "-u", "critical", said, "The system didn't allow it: logind said no and no power command worked"]).spawn();
+        crate::reap::bg(Command::new("notify-send").args(["-a", "Monolith", "-u", "critical", said, "The system didn't allow it: logind said no and no power command worked"]).spawn());
     });
 }
 

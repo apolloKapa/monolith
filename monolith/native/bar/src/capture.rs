@@ -378,7 +378,7 @@ pub fn copy_edited(shot: Pixmap) {
         if !crate::secure::write_private(&tmp, &png) { return; }
         let t = tmp.to_string_lossy().to_string();
         let _ = Command::new("sh").args(["-c", "wl-copy --type image/png < \"$1\"", "_", &t]).status();
-        let _ = Command::new("notify-send").args(["-a", "Monolith", "-i", &t, "Copied", "The edited screenshot is on the clipboard"]).spawn();
+        crate::reap::bg(Command::new("notify-send").args(["-a", "Monolith", "-i", &t, "Copied", "The edited screenshot is on the clipboard"]).spawn());
     });
 }
 
@@ -429,7 +429,7 @@ pub fn finish_to(shot: Pixmap, action: Hit, screen: String, to: Option<String>) 
         let date = Command::new("date").arg("+%Y%m%d_%H%M%S").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
         let out = to.unwrap_or_else(|| format!("{dir}/Screenshot_{date}.{format}"));
         let (dir, format) = (std::path::Path::new(&out).parent().map(|d| d.to_string_lossy().to_string()).unwrap_or(dir), std::path::Path::new(&out).extension().map(|e| e.to_string_lossy().to_string()).unwrap_or(format));
-        let notify = |title: &str, body: &str, icon: &str| { let _ = Command::new("notify-send").args(["-a", "Monolith", "-i", icon, title, body]).spawn(); };
+        let notify = |title: &str, body: &str, icon: &str| { crate::reap::bg(Command::new("notify-send").args(["-a", "Monolith", "-i", icon, title, body]).spawn()); };
         let copy = |f: &str| { let _ = Command::new("sh").args(["-c", "wl-copy --type image/png < \"$1\"", "_", f]).status(); };
         match action {
             Hit::Save => {
