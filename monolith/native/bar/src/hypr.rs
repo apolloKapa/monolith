@@ -183,11 +183,25 @@ fn look() -> Option<Vec<Value>> {
         let layout = json!({ "tile_pos_in_workspace_view": [at.0, at.1], "tile_size": c["size"] });
         json!({ "id": id, "title": c["title"], "workspace_id": c["workspace"]["id"], "is_focused": f, "app_id": c["class"], "layout": layout, "is_floating": c["floating"], "focus_history": c["focusHistoryID"] })
     }).collect();
+    // (the keyboard's layouts: Hyprland names them on the devices, it has no event of its own
+    // for them, and the bar's keyboard module had nothing to show on Hyprland without this)
+    let mut extra = Vec::new();
+    if let Some(devs) = ask("j/devices").and_then(|s| serde_json::from_str::<Value>(&s).ok()) {
+        let boards = devs["keyboards"].as_array().cloned().unwrap_or_default();
+        if let Some(k) = boards.iter().find(|k| k["main"].as_bool() == Some(true)).or(boards.first()) {
+            let names: Vec<Value> = k["layout"].as_str().unwrap_or("")
+                .split(',').map(|l| l.trim()).filter(|l| !l.is_empty()).map(|l| json!(l)).collect();
+            if !names.is_empty() {
+                let idx = k["active_layout_index"].as_u64().unwrap_or(0);
+                extra.push(json!({ "KeyboardLayoutsChanged": { "keyboard_layouts": { "names": names, "current_idx": idx } } }));
+            }
+        }
+    }
     Some(vec![
         json!({ "WorkspacesChanged": { "workspaces": workspaces } }),
         json!({ "WindowsChanged": { "windows": windows } }),
         json!({ "WindowFocusChanged": { "id": focus } }),
-    ])
+    ].into_iter().chain(extra).collect())
 }
 
 /// windows are framed (winframes.rs): looked at all the time, as Hyprland says nothing of a
@@ -245,7 +259,7 @@ pub fn listen(tx: Sender<Value>) {
                     | "destroyworkspacev2" | "monitoradded" | "monitoraddedv2" | "monitorremoved" | "windowtitle" | "windowtitlev2"
                     // (a window to full screen or back: its size is what says a screen is covered, for a
                     // live wallpaper's pause and the blur over full screen apps)
-                    | "fullscreen" | "changefloatingmode") {
+                    | "fullscreen" | "changefloatingmode" | "activelayout") {
                     dirty.store(true, Ordering::Relaxed);
                 }
             }
