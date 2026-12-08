@@ -612,9 +612,10 @@ fn ws_draw(p: &mut Painter, pm: &mut PixmapMut, st: &str, m: &WsMark, lit: bool,
     }
     let r = if lb.round >= 1.0 { w.min(h) / 2.0 } else { (w.min(h) / 2.0).min(10.0 * s * lb.round) };
     if edge > 0.05 {
-        Painter::pill(pm, x, y, w, h, r, alpha(blend(alpha(text, 0.3), dim, m.kb), m.there));
-        Painter::clear_box(pm, x + edge, y + edge, w - 2.0 * edge, h - 2.0 * edge, (r - edge).max(0.0));
-        if fill.alpha() > 0.003 { Painter::pill(pm, x + edge, y + edge, w - 2.0 * edge, h - 2.0 * edge, (r - edge).max(0.0), fill); }
+        let line = alpha(blend(alpha(text, 0.3), dim, m.kb), m.there);
+        // (filled: line and fill in one go, as everywhere; empty: its inside cut out as before)
+        if fill.alpha() > 0.003 { Painter::outlined(pm, x, y, w, h, r, fill, edge, line); }
+        else { Painter::pill(pm, x, y, w, h, r, line); Painter::clear_box(pm, x + edge, y + edge, w - 2.0 * edge, h - 2.0 * edge, (r - edge).max(0.0)); }
     } else if fill.alpha() > 0.003 { Painter::pill(pm, x, y, w, h, r, fill); }
     if lb.num && m.there > 0.3 {
         let t = m.idx.to_string();

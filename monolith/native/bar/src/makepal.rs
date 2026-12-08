@@ -309,7 +309,8 @@ fn matugen(path: &str, mode: &str) -> bool { matugen_to(path, mode, &format!("{}
 fn kept(path: &str, mode: &str) -> String {
     let m = std::fs::metadata(path).ok();
     let stamp = m.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-    let key = format!("{:x}", md5::compute(format!("{path}|{stamp}|{}", m.map_or(0, |m| m.len()))));
+    // ("grey": made again since a black-and-white picture's colours became grey too)
+    let key = format!("{:x}", md5::compute(format!("{path}|{stamp}|{}|grey2", m.map_or(0, |m| m.len()))));
     format!("{}/matugen/{key}-{mode}.json", state_dir())
 }
 fn matugen_kept(path: &str, mode: &str) -> bool {
@@ -355,8 +356,17 @@ fn matugen_to(path: &str, mode: &str, out: &str) -> bool {
         else if frame(path, &small, false) { src = small.clone(); }
     }
     let tmp = format!("{out}.tmp");
+    // (a black-and-white picture: its colours grey too. Matugen's usual scheme gives every picture
+    // a colour, a grey one a made-up green or blue; its monochrome one keeps it grey)
+    let grey = {
+        let png = if src.ends_with(".png") && src == small { Some(small.clone()) } else if frame(&src, &format!("{out}.grey.png"), true) { Some(format!("{out}.grey.png")) } else { None };
+        let g = png.as_deref().and_then(|f| std::fs::read(f).ok()).and_then(|b| tiny_skia::Pixmap::decode_png(&b).ok()).is_some_and(|px| seed(px.data()).1 < 0.1);
+        let _ = std::fs::remove_file(format!("{out}.grey.png"));
+        g
+    };
+    let kind: &[&str] = if grey { &["-t", "scheme-monochrome"] } else { &[] };
     let try_matugen = |extra: &[&str]| -> Option<Value> {
-        let o = Command::new("matugen").args(["image", &src, "--dry-run", "-j", "hex", "-m", mode]).args(extra).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+        let o = Command::new("matugen").args(["image", &src, "--dry-run", "-j", "hex", "-m", mode]).args(kind).args(extra).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
         if !o.status.success() { return None; }
         let v: Value = serde_json::from_slice(&o.stdout).ok()?;
         let v = newer_layout(v);
@@ -370,7 +380,17 @@ fn matugen_to(path: &str, mode: &str, out: &str) -> bool {
         let px = std::fs::read(&png).ok().and_then(|b| tiny_skia::Pixmap::decode_png(&b).ok())?;
         Some(own_palette(seed(px.data()), mode))
     });
-    let Some(v) = made else { return false };
+    let Some(mut v) = made else { return false };
+    // (matugen's monochrome scheme turns its containers over: the accent's light in dark mode and
+    // dark in light, where the shell's text, made for a tint of the background, can't be read on
+    // them (a picked card's title white on light grey); the secondary's, the right way round, there)
+    if grey {
+        if let Some(c) = v["colors"].as_object_mut() {
+            for (to, from) in [("primary_container", "secondary_container"), ("on_primary_container", "on_secondary_container"), ("tertiary_container", "secondary_container"), ("on_tertiary_container", "on_secondary_container")] {
+                if let Some(f) = c.get(from).cloned() { c.insert(to.to_string(), f); }
+            }
+        }
+    }
     let text = serde_json::to_string_pretty(&v).unwrap_or_default();
     std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, out).is_ok()
 }
@@ -502,7 +522,9 @@ fn run(last: &Mutex<Last>, wake: Option<&calloop::ping::Ping>) {
         l.first = false;
         l.wall = key.clone();
         let empty = std::fs::metadata(&pal_file).map(|m| m.len() == 0).unwrap_or(true);
-        if empty && !path.is_empty() { matugen_kept(&path, &mode); }
+        // (or made by an older Monolith, before a grey picture's colours were grey: none kept under today's key)
+        let stale = !path.is_empty() && !std::fs::metadata(kept(&path, &mode)).is_ok_and(|m| m.len() > 0);
+        if (empty || stale) && !path.is_empty() { matugen_kept(&path, &mode); }
     } else if key != l.wall && !path.is_empty() {
         l.wall = key.clone();
         matugen_kept(&path, &mode);

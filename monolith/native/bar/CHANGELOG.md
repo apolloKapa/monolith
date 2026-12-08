@@ -3,6 +3,15 @@
 What changed in each version of Monolith, newest first. The shell shows this in
 Settings → Updates & about.
 
+## 7.2.0 (8 December 2026)
+- Log out, Reboot and Shut down are now tiles at the top of the desktop's right-click menu. You hold one for a second to use it: red fills it as you hold, a tap just says "Hold…", and letting go early does nothing. Then the goodbye plays, as with the control center's buttons. The Restart tile still restarts Monolith itself.
+- New Settings tab: Desktop → Right-click menu. It shows the menu as it looks. Drag tiles and rows to move them, drag one out to the side to take it away, or drag one in to add it. Any item can be a tile or a row, and dividers can go between rows. "Back to the default menu" undoes it all.
+- Bar → Tray has new settings. Drag the tray's apps into the order you want, or drag one down to hide it from the bar (the app keeps running). The order is remembered for apps that aren't open right now. "Show idle icons" shows apps that say they've nothing to show. Icon size now goes from 10 to 40 px.
+- Matugen: a black-and-white wallpaper now gives grey colours. Before, Matugen made up a green or blue tint for it. Picked cards in a grey palette are dark grey with light text; before, they were light grey, and the white text on them was hard to read.
+- Keyboard shortcuts: every Monolith action is listed now, also the ones with no keys yet (Sound, Calendar, Notifications, Power menu, Show the desktop…), each with a "Set the keys" button. Before, only the ones that already had keys were listed. Bar position says Top and Bottom (not "Up (top)", "Down (bottom)").
+- Rounded corners are clean all over the shell (menus, widgets, cards, windows). Before, their edges had light, grainy specks where the outline met the fill.
+- Colours: the "From the wallpaper" button is now a Matugen card at the top of the colour themes, with your wallpaper behind it.
+
 ## 7.1.10 (8 December 2026)
 - Super+Q closes the window on Hyprland, as it does on niri and mango. With the installer's "Keep mine" keys (the default), the keys from Hyprland's own first-start config stayed, so Super+Q opened a terminal and Super+C closed the window. Monolith also missed that config's close key (it's written as `local closeWindowBind = hl.bind(...)`), so it put its own Super+C on the same key: Super+C closed the window and opened a terminal at once. Keys exactly as Hyprland's example config has them now give way to Monolith's on the keys Monolith uses (Super+Q closes, Super+C opens the terminal, Super+E the file manager, Super+M quits); keys you changed or added yourself stay. Applied by the next update.
 - Updates bring the login screen's fixes. An update skipped the login screen theme, so its changes (the 12-hour clock in 7.1.9) only came with a full `monolith install`. When Monolith's login theme is the one installed, an update now copies its changed files over; your login look and SDDM's settings stay as they are.

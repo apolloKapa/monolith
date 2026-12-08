@@ -264,7 +264,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "DefaultApps", key: "defapp:mail", def: Lit::S(""), icon: "mail", title: "Email", desc: "Email links (mailto:)", ctl: Ctl::DynChoice("defapp:mail"), show: Show::Always },
     Row { page: "DefaultApps", key: "defapp:archives", def: Lit::S(""), icon: "folder_zip", title: "Archive manager", desc: "ZIP, 7z, RAR and tar archives", ctl: Ctl::DynChoice("defapp:archives"), show: Show::Always },
     Row { page: "BarLayout", key: "", def: Lit::Null, icon: "desktop_windows", title: "Desktop mode is on", desc: "The taskbar is your bar, in its style, at the taskbar's edge with the apps in its middle; what you change here is kept (place and height come back when it's off)", ctl: Ctl::Button { label: "Open", act: "go:desktopmode" }, show: Show::Is("desktop.enabled", Lit::B(false), Lit::B(true)) },
-    Row { page: "BarLayout", key: "bar.position", def: Lit::S("top"), icon: "vertical_split", title: "Position", desc: "", ctl: Ctl::Choice(&[(Lit::S("top"), "Up (top)"), (Lit::S("bottom"), "Down (bottom)"), (Lit::S("left"), "Left side"), (Lit::S("right"), "Right side")]), show: Show::Not("desktop.enabled", Lit::B(false), Lit::B(true)) },
+    Row { page: "BarLayout", key: "bar.position", def: Lit::S("top"), icon: "vertical_split", title: "Position", desc: "", ctl: Ctl::Choice(&[(Lit::S("top"), "Top"), (Lit::S("bottom"), "Bottom"), (Lit::S("left"), "Left side"), (Lit::S("right"), "Right side")]), show: Show::Not("desktop.enabled", Lit::B(false), Lit::B(true)) },
     Row { page: "BarLayout", key: "desktop.edge", def: Lit::S("dock"), icon: "vertical_split", title: "Position", desc: "The taskbar's edge", ctl: Ctl::Choice(&[(Lit::S("dock"), "Where the dock is"), (Lit::S("bar"), "Where the bar is"), (Lit::S("bottom"), "Bottom"), (Lit::S("top"), "Top"), (Lit::S("left"), "Left side"), (Lit::S("right"), "Right side")]), show: Show::Is("desktop.enabled", Lit::B(false), Lit::B(true)) },
     Row { page: "BarLayout", key: "bar.show", def: Lit::S("always"), icon: "visibility", title: "When it shows", desc: "", ctl: Ctl::Choice(&[(Lit::S("always"), "Always"), (Lit::S("dodge"), "Dodge windows"), (Lit::S("edge"), "Only when you touch the edge")]), show: Show::Always },
     Row { page: "BarLayout", key: "bar.margin", def: Lit::N(8.0), icon: "vertical_align_top", title: "Space from the edge", desc: "How far the floating bar sits from the edge of the screen", ctl: Ctl::Number { from: 0.0, to: 40.0, step: 1.0, scale: 1.0, unit: "px", zero: "" }, show: Show::When(|v| matches!(v["bar"]["style"].as_str().unwrap_or("island"), "solid" | "modular")) },
@@ -674,7 +674,8 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
         let edit_row = intern_row(Row { page: "Styles", key: "", def: Lit::Null, icon: "format_color_fill", title: "Edit colours", desc: "", ctl: Ctl::Buttons(intern_btns(eb)), show: Show::When(named_colours) });
         let now = crate::pages::palette_name(&v);
         let st = crate::draw::style_now();
-        let mut b = vec![Btn { label: "From the wallpaper", icon: "wallpaper", act: "palette:wallpaper", primary: now == "wallpaper", danger: false }];
+        // (colours from the wallpaper are the Matugen card at the top of the colour themes now)
+        let mut b = Vec::new();
         if st["colors"].is_object() { b.push(Btn { label: intern(&format!("{}'s colours", st["name"].as_str().unwrap_or("The style"))), icon: "", act: "palette:style", primary: now == "style", danger: false }); }
         let part = |k: &'static str| intern_row(Row { page: "Styles", key: "", def: Lit::Null, icon: "", title: "", desc: "", ctl: Ctl::Custom(k), show: Show::Always });
         return vec![intern_row(Row { page: "Styles", key: "theme.palette", def: Lit::Null, icon: "palette", title: "Where the colours come from", desc: "", ctl: Ctl::Buttons(intern_btns(b)), show: Show::Always }), edit_row, part("edit:whole"), part("edit:shell"), part("edit:apps")];
@@ -725,6 +726,7 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
         if (want.is_empty() || want == "-") && (q.is_empty() || q.replace('+', " ").split_whitespace().all(|w| lang.contains(w))) {
             out.push(intern_row(Row { page: "Keybinds", key: "kb:switch", def: Lit::S("none"), icon: "translate", title: "Switch keyboard language", desc: "Also in Devices › Keyboard & mouse", ctl: Ctl::Choice(KB_SWITCH), show: Show::Always }));
         }
+        let mut mono_end: Option<usize> = None;
         for it in &k.1 {
             let (Some(key), Some(title)) = (it["key"].as_str(), it["title"].as_str()) else { continue };
             let sec = it["section"].as_str().unwrap_or("");
@@ -739,6 +741,19 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
             let icon = match sec { "Apps" => "apps", "Monolith" => "dashboard", "Windows" => "select_window", "Sizes" => "aspect_ratio", "Workspaces" => "view_carousel", "Monitors" => "monitor",
                 "Media, volume and brightness" => "volume_up", "Screenshots" => "screenshot_monitor", "Zoom" => "zoom_in", "Session" => "power_settings_new", _ => "keyboard" };
             out.push(intern_row(Row { page: "Keybinds", key: intern(&format!("bind:{key}")), def: Lit::S(""), icon, title: intern(title), desc: if want.is_empty() { intern(sec) } else { "" }, ctl: Ctl::Keybind, show: Show::Always }));
+            if sec == "Monolith" { mono_end = Some(out.len()); }
+        }
+        // (Monolith's own that have no keys yet: there too, under the ones that have, to give keys to.
+        // Only those with keys were listed: one without (Sound, Calendar, the power menu) was found
+        // only in the "Or one of Monolith's" list at the top)
+        if want.is_empty() || want == "Monolith" {
+            let mut at = mono_end.unwrap_or(out.len());
+            for (sub, title) in mono_list() {
+                if k.1.iter().any(|it| it["title"].as_str() == Some(title.as_str())) { continue; }
+                if !q.is_empty() && !q.replace('+', " ").split_whitespace().all(|w| format!("{} monolith", title.to_lowercase()).contains(w)) { continue; }
+                out.insert(at, intern_row(Row { page: "Keybinds", key: intern(&format!("bind-new:{sub}")), def: Lit::S(""), icon: "dashboard", title: intern(title), desc: if want.is_empty() { "Monolith" } else { "" }, ctl: Ctl::Keybind, show: Show::Always }));
+                at += 1;
+            }
         }
         if !q.is_empty() && out.len() == 1 {
             out.push(intern_row(Row { page: "Keybinds", key: "", def: Lit::Null, icon: "search_off", title: "No shortcut matches", desc: "", ctl: Ctl::Info, show: Show::Always }));
@@ -1106,7 +1121,7 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if let Some(name) = r.key.strip_prefix("hide:dock|") { return (!get(v, "dock.hiddenScreens").as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(name)))).into(); }
     if r.key == "profile:apply" { return get(v, "profile.current").clone(); }
     if let Some(k) = r.key.strip_prefix("bind:") { return Value::String(k.to_string()); }
-    if r.key == "bind-add" { return Value::String(String::new()); }
+    if r.key == "bind-add" || r.key.starts_with("bind-new:") { return Value::String(String::new()); }
     if r.key == "lock:perScreen" { return get(v, "lock.perScreen").as_bool().unwrap_or(false).into(); }
     if let Some(rest) = r.key.strip_prefix("border:") {
         let (side, what) = rest.split_once(':').unwrap_or(("active", "mode"));
@@ -1349,6 +1364,7 @@ fn arrange_one(v: &Value) -> bool { get(v, "lock.perScreen").as_bool() != Some(t
 pub fn rows_of(v: &Value, niri: &serde_json::Map<String, Value>, page: &str) -> Vec<&'static Row> {
     // (the Bar page is laid out by hand: barpage.rs)
     if page == "BarLayout" { return with_lines(crate::barpage::rows()); }
+    if page == "DeskMenu" { return crate::barpage::menu_rows(); }
     let made: Vec<&'static Row> = crate::prefs_data::ROWS.iter().filter(|r| r.page == page).collect();
     if page == "SoundEffects" {
         let extra: Vec<&'static Row> = CUSTOM.iter().filter(|r| r.page == page && !made.iter().any(|g| g.key == r.key)).collect();
@@ -1484,7 +1500,7 @@ pub fn dump_rows() {
     for c in cats_now() { for t in c.tabs {
         println!("=== {} ({}: {} › {})", t.2, t.0, c.title, t.1);
         let page = t.2;
-        let rows: Vec<&'static Row> = if page == "BarLayout" { with_lines(crate::barpage::rows()) } else {
+        let rows: Vec<&'static Row> = if page == "BarLayout" { with_lines(crate::barpage::rows()) } else if page == "DeskMenu" { crate::barpage::menu_rows() } else {
             let made: Vec<&'static Row> = crate::prefs_data::ROWS.iter().filter(|r| r.page == page).collect();
             let extra: Vec<&'static Row> = CUSTOM.iter().filter(|r| r.page == page && (r.key.is_empty() || !made.iter().any(|g| g.key == r.key))).collect();
             with_lines(in_order(page, made.into_iter().chain(extra).chain(dyn_rows(page)).collect()))
@@ -2192,20 +2208,15 @@ pub(crate) fn bubble(p: &mut Painter, pm: &mut PixmapMut, icon: &str, cx: f32, c
 /// a box with a line round it (a control's outline): `bw` thick, inside the box
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn boxed(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, fill: tiny_skia::Color, bw: f32, line: tiny_skia::Color, s: f32) {
-    if bw > 0.0 && line.alpha() > 0.003 {
-        Painter::pill(pm, x * s, y * s, w * s, h * s, r * s, line);
-        Painter::clear_box(pm, (x + bw) * s, (y + bw) * s, (w - 2.0 * bw) * s, (h - 2.0 * bw) * s, (r - bw).max(0.0) * s);
-        Painter::pill(pm, (x + bw) * s, (y + bw) * s, (w - 2.0 * bw) * s, (h - 2.0 * bw) * s, (r - bw).max(0.0) * s, fill);
-    } else { Painter::pill(pm, x * s, y * s, w * s, h * s, r * s, fill); }
+    // (line and fill in one go: cut out and filled, its corners came out whiter and grainy)
+    Painter::outlined(pm, x * s, y * s, w * s, h * s, r * s, fill, bw * s, line);
 }
 
 /// an open list's card (a choice's, the city search's), drawn in a picture of its own and laid over
 /// the page: always solid. Through `boxed` a card filling its whole picture was taken by Liquid
 /// glass for the menu's own box and left out, and the rows under the list showed through it
 fn list_card(pm: &mut PixmapMut, w: f32, h: f32, fill: tiny_skia::Color, line: tiny_skia::Color, s: f32) {
-    Painter::pill_plain(pm, 0.0, 0.0, w * s, h * s, 16.0 * s, line);
-    Painter::clear_box(pm, s, s, (w - 2.0) * s, (h - 2.0) * s, 15.0 * s);
-    Painter::pill_plain(pm, s, s, (w - 2.0) * s, (h - 2.0) * s, 15.0 * s, fill);
+    Painter::outlined_plain(pm, 0.0, 0.0, w * s, h * s, 16.0 * s, fill, s, line);
 }
 
 /// a button (ui/Button.qml): 40 tall, its words semi-bold, an icon before them; `k` how much the
@@ -2994,7 +3005,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                 }
                 Ctl::Keybind => {
                     let rec = st.recording == Some(i);
-                    let adding = r.key == "bind-add";
+                    let adding = r.key == "bind-add" || r.key.starts_with("bind-new:");
                     let conflict = st.bind_msg.as_ref().filter(|m| m.0 == i && m.3).map(|m| m.1.clone());
                     // (one whose keys were taken away: "No keys", and no button to take them away)
                     let off = val.as_str().is_some_and(|v| v.starts_with("off:"));

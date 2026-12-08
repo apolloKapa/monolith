@@ -172,12 +172,9 @@ fn card_raw(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, body: Co
     }
     match edge {
         Some((e, ew)) => {
-            Painter::pill(pm, x, y, w, h, r, e);
-            // (the edge drawn by cutting the body's colour in: body over a cleared inside)
-            // (cut with the same corners as the edge and the body: Roundness and the style; a plain
-            // corner here erased the edge at the corners once Roundness was turned up)
-            Painter::clear_box(pm, x + ew, y + ew, w - 2.0 * ew, h - 2.0 * ew, (r - ew).max(0.0));
-            Painter::pill(pm, x + ew, y + ew, w - 2.0 * ew, h - 2.0 * ew, (r - ew).max(0.0), body);
+            // (edge and body in one go, the body's edge exactly `ew` in all round: cut out and
+            // filled, the corners came out whiter and grainy)
+            Painter::outlined(pm, x, y, w, h, r, body, ew, e);
         }
         None => Painter::pill(pm, x, y, w, h, r, body),
     }

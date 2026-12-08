@@ -756,6 +756,68 @@ impl Painter {
         }
     }
 
+    /// a rounded box with a line round it, `bw` px thick, inside its edge (px, as pill): the line
+    /// and the fill worked out together from one distance to the edge, the fill's edge exactly `bw`
+    /// in all the way round. Drawn as a box in the line's colour, its inside cut out and filled, the
+    /// cut's soft pixels and the fill's met at the same spot and left it part see-through (the
+    /// light behind showing on every curve), and a fill drawn a px in with a corner a px smaller
+    /// isn't a px in along a continuous corner: the line came out thicker and whiter at the corners.
+    /// The Fluid style's bubbles and Liquid glass draw their own way (pill), as before
+    #[allow(clippy::too_many_arguments)]
+    pub fn outlined(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, fill: Color, bw: f32, line: Color) {
+        if bw <= 0.0 || line.alpha() <= 0.003 { Painter::pill(pm, x, y, w, h, r, fill); return; }
+        if bubbles_here(pm, x, y, w, h, r) || GLASSY.with(|b| b.get()) {
+            Painter::pill(pm, x, y, w, h, r, line);
+            Painter::clear_box(pm, x + bw, y + bw, w - 2.0 * bw, h - 2.0 * bw, (r - bw).max(0.0));
+            Painter::pill(pm, x + bw, y + bw, w - 2.0 * bw, h - 2.0 * bw, (r - bw).max(0.0), fill);
+            return;
+        }
+        Painter::outlined_plain(pm, x, y, w, h, r, fill, bw, line);
+    }
+
+    /// `outlined` always drawn plain (a card that must stay solid whatever the style)
+    #[allow(clippy::too_many_arguments)]
+    pub fn outlined_plain(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, fill: Color, bw: f32, line: Color) {
+        let _part = crate::prof::Part::new(&crate::prof::PILL_NS);
+        if !(w > 0.0 && h > 0.0) { return; }
+        let lk = look();
+        let r = corner(r.max(0.0).min(w / 2.0).min(h / 2.0), w, h, &lk);
+        let (cw, ch) = (pm.width() as i32, pm.height() as i32);
+        let (hx, hy) = (w / 2.0, h / 2.0);
+        let (mx, my) = (x + hx, y + hy);
+        let cut = lk.chamfer && r > 1.5;
+        let r = if cut { (w.min(h) * 0.24).clamp(4.0, 18.0).min(r * 1.4) } else { r };
+        let corner_sn = smooth_corner(r, hx.min(hy), lk.smooth);
+        let sdf = |px: f32, py: f32| -> f32 { box_sdf(px, py, mx, my, hx, hy, r, cut, corner_sn) };
+        let pre = |c: Color| { let c = c.premultiply(); [c.red(), c.green(), c.blue(), c.alpha()] };
+        let (lp, fp) = (pre(line), pre(fill));
+        // (a pixel: its share of the line and of the fill, over what's there)
+        let put = |d: &mut [u8], cl: f32, cf: f32| {
+            let a = lp[3] * cl + fp[3] * cf;
+            if a <= 0.0 { return; }
+            for k in 0..4 { d[k] = ((lp[k] * cl + fp[k] * cf) * 255.0 + d[k] as f32 * (1.0 - a)).round().clamp(0.0, 255.0) as u8; }
+        };
+        let (y0, y1) = ((y.floor() as i32).max(0), ((y + h).ceil() as i32).min(ch));
+        let (x0, x1) = ((x.floor() as i32).max(0), ((x + w).ceil() as i32).min(cw));
+        if x0 >= x1 || y0 >= y1 { return; }
+        let data = pm.data_mut();
+        for py in y0..y1 {
+            let yc = py as f32 + 0.5;
+            let row = &mut data[(py * cw * 4) as usize..((py + 1) * cw * 4) as usize];
+            let px_at = |row: &mut [u8], px: i32, d: f32| {
+                let co = (0.5 - d).clamp(0.0, 1.0);
+                let cf = (0.5 - d - bw).clamp(0.0, 1.0);
+                if co > 0.0 { put(&mut row[(px * 4) as usize..(px * 4 + 4) as usize], co - cf, cf); }
+            };
+            // (from either side until a pixel is wholly fill; between, the fill alone)
+            let mut l = x0;
+            while l < x1 { let d = sdf(l as f32 + 0.5, yc); if d + bw <= -0.5 { break; } px_at(row, l, d); l += 1; }
+            let mut rr = x1 - 1;
+            while rr >= l { let d = sdf(rr as f32 + 0.5, yc); if d + bw <= -0.5 { break; } px_at(row, rr, d); rr -= 1; }
+            if l <= rr { for px in l..=rr { put(&mut row[(px * 4) as usize..(px * 4 + 4) as usize], 0.0, 1.0); } }
+        }
+    }
+
     /// a rounded box, filled. Drawn here, not by tiny-skia's path filler (that was 5 of a hub's
     /// 7.5 ms): each row's solid middle blended straight, only the pixels at its edge given their
     /// share of coverage (from the distance to the rounded edge)

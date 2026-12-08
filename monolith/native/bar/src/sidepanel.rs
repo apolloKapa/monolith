@@ -106,9 +106,7 @@ pub fn paint_top(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, ctx
         canvas.fill(0);
         let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
         let edge = { let mut c = p.colors.accent; c.set_alpha(c.alpha() * 0.5); c };
-        Painter::pill(&mut pm, 0.0, 0.0, wf * s, hf * s, R * s, crate::draw::rim(edge, p.colors.drop_fill()));
-        crate::notify::clear_inside(&mut pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, (R - 1.0) * s);
-        Painter::pill(&mut pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, (R - 1.0) * s, p.colors.drop_fill());
+        Painter::outlined(&mut pm, 0.0, 0.0, wf * s, hf * s, R * s, p.colors.drop_fill(), s, crate::draw::rim(edge, p.colors.drop_fill()));
         crate::finish::panel(&mut pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, (R - 1.0) * s, s, p.colors.accent);
         crate::finish::glass_pane(&mut pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, (R - 1.0) * s);
         crate::finish::lava(&mut pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, p.colors.accent, 0.0);

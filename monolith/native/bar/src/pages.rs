@@ -571,7 +571,7 @@ fn ff_cards(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32,
         let name = crate::prefs::intern(&pr.name);
         if let Some(pm) = pm.as_deref_mut() {
             crate::prefs::boxed(pm, x, yy, w, card_h, 16.0, if pr.active { acc_box } else { container }, if pr.active { 2.0 } else { 0.0 }, accent, s);
-            p.text_k(pm, &pr.name, (x + 14.0) * s, (yy + 10.0 + 20.0) * s, 16.0 * s, text, 5);
+            p.text_k(pm, &pr.name, (x + 14.0) * s, (yy + 10.0 + 20.0) * s, 16.0 * s, if pr.active { p.colors.m("on_primary_container", (230, 230, 240), 1.0) } else { text }, 5);
         }
         // (its buttons, from the right: Delete, Copy, Edit, Picture…, Use)
         let armed = f.armed.as_ref().is_some_and(|a| a.0 == pr.name && a.1.elapsed().as_secs() < 4);
@@ -1867,11 +1867,24 @@ fn theme_cards_all(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, 
     let (_, high, _, text, sub, accent) = tones(p);
     let mut pm = pm;
     let mut yy = y;
-    if shown.is_empty() && !words.is_empty() {
+    let matu = words.iter().all(|w| "matugen wallpaper from your wallpaper material you".contains(w));
+    if shown.is_empty() && !matu && !words.is_empty() {
         if let Some(pm) = pm.as_deref_mut() { p.text_k(pm, &format!("No colour theme matches \u{201c}{}\u{201d}", filter.trim()), (x + 6.0) * s, (yy + 9.0) * s, 13.0 * s, sub, 0); }
         return 18.0;
     }
     let cw = (w - 24.0) / 4.0;
+    // (colours made from the wallpaper (Matugen): a card of its own, first, the wallpaper behind it)
+    if matu {
+        if let Some(pm) = pm.as_deref_mut() { p.text_k(pm, "From your wallpaper", (x + 6.0) * s, (yy + 7.0) * s, 11.0 * s, sub, 0); }
+        yy += 14.0 + 8.0;
+        let hit = Hit::Set("theme.palette", crate::prefs::intern("wallpaper"));
+        if let Some(pm) = pm.as_deref_mut().filter(|_| yy + 92.0 > 0.0 && yy < 1200.0) {
+            let hov = st.hover.as_ref() == Some(&hit);
+            matugen_card(p, pm, x, yy, cw, cur == "wallpaper", hov, s);
+        }
+        hits.push((x, yy, cw, 92.0, hit));
+        yy += 100.0 + 6.0;
+    }
     for (part, label) in [(true, "Dark themes"), (false, "Light themes")] {
         let list: Vec<&&(String, String, Value, Value)> = shown.iter().filter(|t| (lum_of(&t.2["base"]) < 0.5) == part).collect();
         if list.is_empty() { continue; }
@@ -1909,6 +1922,65 @@ fn theme_cards_all(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, 
     (yy - y - 8.0).max(0.0)
 }
 pub fn theme_count() -> usize { theme_list().len() }
+
+/// Matugen's colours as it last made them (the shell's state, next-palette.json): the picture it
+/// took them from, and seven of them for a card's dots; read again only when the file changes
+fn matugen_now() -> (String, Vec<tiny_skia::Color>) {
+    use std::cell::RefCell;
+    thread_local! { static KEPT: RefCell<Option<(std::time::SystemTime, String, Vec<tiny_skia::Color>)>> = const { RefCell::new(None) }; }
+    let state = std::env::var("XDG_STATE_HOME").unwrap_or_else(|_| format!("{}/.local/state", std::env::var("HOME").unwrap_or_default()));
+    let path = format!("{state}/monolith/next-palette.json");
+    let Some(at) = std::fs::metadata(&path).and_then(|m| m.modified()).ok() else { return (String::new(), Vec::new()) };
+    KEPT.with(|k| {
+        if let Some((t, img, dots)) = k.borrow().as_ref() { if *t == at { return (img.clone(), dots.clone()); } }
+        let v: Value = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+        // (a colour is "#rrggbb", or one per mode: the dark one, else the default)
+        let col = |c: &Value| c.as_str().or_else(|| c["dark"]["color"].as_str()).or_else(|| c["default"]["color"].as_str()).or_else(|| c["color"].as_str()).and_then(|h| hexc(&Value::String(h.into())));
+        let dots: Vec<tiny_skia::Color> = ["base08", "base09", "base0a", "base0b", "base0c", "base0d", "base0e"].iter().filter_map(|n| col(&v["base16"][*n])).collect();
+        let img = v["image"].as_str().unwrap_or_default().to_string();
+        *k.borrow_mut() = Some((at, img.clone(), dots.clone()));
+        (img, dots)
+    })
+}
+
+/// a picture `w` x `h` px, cropped to fill, kept for the next frame (the Matugen card's wallpaper)
+fn card_picture(path: &str, w: u32, h: u32) -> Option<tiny_skia::Pixmap> {
+    use std::cell::RefCell;
+    thread_local! { static KEPT: RefCell<Option<(String, u32, u32, Option<tiny_skia::Pixmap>)>> = const { RefCell::new(None) }; }
+    if path.is_empty() || w == 0 || h == 0 { return None; }
+    KEPT.with(|k| {
+        if let Some((p, kw, kh, pic)) = k.borrow().as_ref() { if p == path && *kw == w && *kh == h { return pic.clone(); } }
+        let pic = crate::wall::render(&std::path::PathBuf::from(path), w, h).and_then(|px| tiny_skia::Pixmap::from_vec(px, tiny_skia::IntSize::from_wh(w, h)?));
+        *k.borrow_mut() = Some((path.to_string(), w, h, pic.clone()));
+        pic
+    })
+}
+
+/// the Matugen card: colours made from your wallpaper, the wallpaper itself behind its name
+#[allow(clippy::too_many_arguments)]
+fn matugen_card(p: &mut Painter, pm: &mut PixmapMut, cx: f32, cy: f32, cw: f32, on: bool, hov: bool, s: f32) {
+    let (_, high, _, text, _, accent) = tones(p);
+    let (img, dots) = matugen_now();
+    let (ch, r) = (92.0, 14.0);
+    Painter::pill(pm, cx * s, cy * s, cw * s, ch * s, r * s, high);
+    if let Some(pic) = card_picture(&crate::wall::still_of(&img), (cw * s).round() as u32, (ch * s).round() as u32) {
+        if let Some(mut mask) = tiny_skia::Mask::new(pm.width(), pm.height()) {
+            crate::draw::pill_mask(&mut mask, cx * s, cy * s, cw * s, ch * s, r * s);
+            pm.draw_pixmap((cx * s).round() as i32, (cy * s).round() as i32, pic.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), Some(&mask));
+        }
+        // (darkened under the words and dots, so they read on any picture)
+        Painter::pill(pm, cx * s, cy * s, cw * s, ch * s, r * s, tiny_skia::Color::from_rgba(0.0, 0.0, 0.0, if hov { 0.28 } else { 0.38 }).unwrap_or(high));
+    }
+    let white = tiny_skia::Color::from_rgba(1.0, 1.0, 1.0, 1.0).unwrap_or(text);
+    let line = if on { accent } else { fade(white, if hov { 0.45 } else { 0.2 }) };
+    Painter::outlined(pm, cx * s, cy * s, cw * s, ch * s, r * s, tiny_skia::Color::TRANSPARENT, if on { 3.0 } else { 1.0 } * s, line);
+    let pad = crate::draw::pad_in(14.0, cw, ch, 12.0);
+    p.text_k(pm, "Matugen", (cx + pad) * s, (cy + 10.0 + 9.0) * s, 13.0 * s, white, 5);
+    if on { crate::cc::glyph_f(p, pm, "check_circle", cx + cw - pad - 9.0, cy + 10.0 + 9.0, 18.0, accent, s, true); }
+    for (n, c) in dots.iter().enumerate() {
+        rrect(pm, (cx + pad + n as f32 * 16.0) * s, (cy + ch - pad - 12.0) * s, 12.0 * s, 12.0 * s, 6.0 * s, *c);
+    }
+}
 
 thread_local! { static PREVIEW_CAP: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) }; }
 /// how tall the bar preview's little screen may be (250 when not said): the welcome tour's bar

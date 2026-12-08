@@ -17,7 +17,12 @@ pub const ICON_PX: u32 = 36;   // (drawn at the bar's size from this)
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 const WATCHER_PATH: &str = "/StatusNotifierWatcher";
 
-pub struct Item { pub key: String, pub title: String, pub icon: Option<Pixmap>, pub passive: bool }
+#[derive(Clone)]
+pub struct Item { pub key: String, pub id: String, pub title: String, pub icon: Option<Pixmap>, pub passive: bool }
+
+/// the apps in the tray now, as arranged (Settings → Bar → Tray): their own id, title, icon and
+/// whether they're hidden there, for the page that puts them in order
+pub static LIVE: Mutex<Vec<(String, String, Option<Pixmap>)>> = Mutex::new(Vec::new());
 
 #[derive(Clone, Debug)]
 pub struct Entry { pub id: i32, pub label: String, pub enabled: bool, pub separator: bool, pub toggle: Option<bool>, pub depth: u8 }
@@ -84,7 +89,7 @@ pub fn run(tx: Sender<Out>, ev_tx: StdSender<Ev>, ev_rx: Receiver<Ev>, text_hex:
         let mut known: Vec<Known> = Vec::new();
         let mut shown: HashMap<String, Item> = HashMap::new();
         let send_items = |known: &Vec<Known>, shown: &HashMap<String, Item>, tx: &Sender<Out>| {
-            let items = known.iter().filter_map(|k| shown.get(&key(k))).map(|i| Item { key: i.key.clone(), title: i.title.clone(), icon: i.icon.clone(), passive: i.passive }).collect();
+            let items = known.iter().filter_map(|k| shown.get(&key(k))).cloned().collect();
             tx.send(Out::Items(items)).is_ok()
         };
         for ev in ev_rx {
@@ -157,6 +162,8 @@ fn read(conn: &Connection, k: &mut Known, icons: &mut crate::icons::Icons) -> Op
     let p = Proxy::new(conn, k.bus.clone(), k.path.clone(), "org.kde.StatusNotifierItem").ok()?;
     let s = |n: &str| p.get_property::<String>(n).unwrap_or_default();
     let (title, status, name, theme) = (s("Title"), s("Status"), s("IconName"), s("IconThemePath"));
+    // (who it is, the same each time the app starts: its Id, else its title, else its icon's name)
+    let id = [s("Id"), title.clone(), name.clone()].into_iter().find(|x| !x.trim().is_empty()).unwrap_or_else(|| k.bus.clone());
     let menu = p.get_property::<OwnedObjectPath>("Menu").ok().map(|m| m.to_string()).filter(|m| m != "/");
     let item_is_menu = p.get_property::<bool>("ItemIsMenu").unwrap_or(false);
     let pixmap_list = p.get_property::<Vec<(i32, i32, Vec<u8>)>>("IconPixmap").ok();
@@ -172,7 +179,7 @@ fn read(conn: &Connection, k: &mut Known, icons: &mut crate::icons::Icons) -> Op
         if icon.is_none() { icon = icons.get(&name, ICON_PX).cloned(); }
     }
     if icon.is_none() { if let Some(list) = &pixmap_list { icon = pixels(list); } }
-    Some(Item { key: key(k), title, icon, passive: status == "Passive" })
+    Some(Item { key: key(k), id, title, icon, passive: status == "Passive" })
 }
 
 /// the pixels an app sends (ARGB32, big-endian), the size nearest the one drawn, as B, G, R, A

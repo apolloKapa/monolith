@@ -174,8 +174,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, v: &Vie
     let high = c.m("surface_container_high", (26, 26, 26), 1.0);
     let (wf, hf) = (w as f32, h as f32);
     let (sw, g) = (v.sw, v.geo);
-    Painter::pill(&mut pm, 0.0, 0.0, wf, hf, 26.0 * s, crate::draw::rim(alpha(text, 0.12), frame));
-    Painter::pill(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, 25.0 * s, frame);
+    Painter::outlined(&mut pm, 0.0, 0.0, wf, hf, 26.0 * s, frame, s, crate::draw::rim(alpha(text, 0.12), frame));
     let first = g.first_row(sw.index) * g.across;
     for (i, win) in sw.list.iter().enumerate().skip(first).take(3 * g.across) {
         let (x, y) = g.cell(i - first);

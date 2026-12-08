@@ -102,16 +102,16 @@ pub fn edged(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32,
     // left a 1 px ring the blur showed through, a light line along the window's straight edges)
     // (Windows → Borders off: no line around Monolith's windows either)
     if edge.alpha() <= 0.003 || !crate::draw::edges() { Painter::pill(pm, x * s, y * s, w * s, h * s, r * s, body); return; }
-    Painter::pill(pm, x * s, y * s, w * s, h * s, r * s, edge);
     // (the Fluid style's bubbles: the body over its outline, no hole cut (a hole is a plain rounded
     // box: the bubble's corners would show through))
     if crate::draw::look().blobs {
+        Painter::pill(pm, x * s, y * s, w * s, h * s, r * s, edge);
         let opaque = Color::from_rgba(body.red(), body.green(), body.blue(), 1.0).unwrap_or(body);
         Painter::pill(pm, (x + 1.0) * s, (y + 1.0) * s, (w - 2.0) * s, (h - 2.0) * s, (r - 1.0) * s, opaque);
         return;
     }
-    clear(pm, (x + 1.0) * s, (y + 1.0) * s, (w - 2.0) * s, (h - 2.0) * s, (r - 1.0) * s);
-    Painter::pill(pm, (x + 1.0) * s, (y + 1.0) * s, (w - 2.0) * s, (h - 2.0) * s, (r - 1.0) * s, body);
+    // (edge and body in one go: cut out and filled, its corners came out whiter and grainy)
+    Painter::outlined(pm, x * s, y * s, w * s, h * s, r * s, body, s, edge);
 }
 fn centered(p: &mut Painter, pm: &mut PixmapMut, t: &str, cx: f32, mid: f32, px: f32, col: Color, k: u8, s: f32) {
     let w = p.width_k(t, px * s, k);

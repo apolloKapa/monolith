@@ -156,9 +156,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return };
     let (wf, hf) = (w as f32 / s, h as f32 / s);
     let hair = p.colors.hair;
-    Painter::pill(&mut pm, 0.0, 0.0, wf * s, hf * s, 18.0 * s, crate::draw::rim(hair, p.colors.card()));
-    crate::notify::clear_inside(&mut pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, 17.0 * s);
-    Painter::pill(&mut pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, 17.0 * s, p.colors.card());
+    Painter::outlined(&mut pm, 0.0, 0.0, wf * s, hf * s, 18.0 * s, p.colors.card(), s, crate::draw::rim(hair, p.colors.card()));
     let mid = hf / 2.0;
     let ic = if let Some(i) = icon { i } else if layout.is_some() { "keyboard" } else if l.brightness { if l.volume < 0.34 { "brightness_low" } else if l.volume < 0.67 { "brightness_medium" } else { "brightness_high" } }
         else if l.muted || l.volume <= 0.001 { "volume_off" } else { "volume_up" };

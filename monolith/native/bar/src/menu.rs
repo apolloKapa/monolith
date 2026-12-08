@@ -24,8 +24,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     canvas.fill(0);
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
     let (wf, hf) = (w as f32, h as f32);
-    Painter::pill(&mut pm, 0.0, 0.0, wf, hf, 16.0 * s, crate::draw::rim(p.colors.edge, p.colors.panel));
-    Painter::pill(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, 15.0 * s, p.colors.panel);
+    Painter::outlined(&mut pm, 0.0, 0.0, wf, hf, 16.0 * s, p.colors.panel, s, crate::draw::rim(p.colors.edge, p.colors.panel));
     let mut rows = Vec::new();
     let mut y = pad() * s;
     for (i, e) in entries.iter().enumerate() {
@@ -62,13 +61,58 @@ pub const NIGHT: i32 = 4;
 pub const AWAKE: i32 = 5;
 pub const LOCK: i32 = 8;
 pub const RESTART: i32 = 9;
+/// the computer's own: log out, restart, shut down; tiles in a row of their own, held a second
+/// to do (as the control center's power buttons)
+pub const P_LOGOUT: i32 = 11;
+pub const P_REBOOT: i32 = 12;
+pub const P_OFF: i32 = 13;
+pub fn is_power(id: i32) -> bool { matches!(id % TILE_BASE, P_LOGOUT | P_REBOOT | P_OFF) }
+/// a tile's entry: its item's own id and this (any item can be a tile at the top or a row)
+pub const TILE_BASE: i32 = 1000;
+/// what the desktop's menu can hold (Settings → Desktop → Right-click menu): its key in the
+/// settings, its name as a row, its icon, its word on a tile, and its entry's id
+pub const DESK_ITEMS: &[(&str, &str, &str, &str, i32)] = &[
+    ("night", "Night light", "nightlight", "Night", NIGHT), ("awake", "Stay awake", "coffee", "Awake", AWAKE), ("lock", "Lock", "lock", "Lock", LOCK),
+    ("restart", "Restart Monolith", "restart_alt", "Restart", RESTART), ("logout", "Log out", "logout", "Log out", P_LOGOUT),
+    ("reboot", "Restart computer", "restart_alt", "Reboot", P_REBOOT), ("poweroff", "Shut down", "power_settings_new", "Shut down", P_OFF),
+    ("wallpaper", "Change wallpaper", "wallpaper", "Wallpaper", 1), ("widgets", "Edit widgets", "widgets", "Widgets", 3),
+    ("displays", "Displays", "desktop_windows", "Displays", 10), ("theme", "Theme", "palette", "Theme", 6), ("settings", "Settings", "settings", "Settings", 7),
+];
+/// the menu it comes with: these as tiles, these as rows ("sep": a line between rows)
+pub const DESK_TILES: &[&str] = &["night", "awake", "lock", "restart", "logout", "reboot", "poweroff"];
+pub const DESK_ROWS: &[&str] = &["wallpaper", "widgets", "sep", "displays", "theme", "settings"];
+pub fn desk_item(key: &str) -> Option<(&'static str, &'static str, &'static str, &'static str, i32)> { DESK_ITEMS.iter().find(|d| d.0 == key).copied() }
+/// the menu as set (desktop.menu: its tiles and rows), or as it comes; each item once at most
+pub fn desk_layout(v: &serde_json::Value) -> (Vec<String>, Vec<String>) {
+    let m = &v["desktop"]["menu"];
+    let given = m.is_object();
+    let list = |k: &str, d: &[&str]| -> Vec<String> {
+        if !given { return d.iter().map(|x| x.to_string()).collect(); }
+        m[k].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).map(String::from).collect()).unwrap_or_default()
+    };
+    let mut seen: Vec<String> = Vec::new();
+    let mut keep = |k: &String, rows: bool| -> bool {
+        if k == "sep" { return rows; }
+        if desk_item(k).is_none() || seen.contains(k) { return false; }
+        seen.push(k.clone()); true
+    };
+    let tiles: Vec<String> = list("tiles", DESK_TILES).into_iter().filter(|k| keep(k, false)).collect();
+    let rows: Vec<String> = list("rows", DESK_ROWS).into_iter().filter(|k| keep(k, true)).collect();
+    (tiles, rows)
+}
 const TILE: f32 = 60.0;
 const TILE_GAP: f32 = 6.0;
 const DESK_ROW: f32 = 36.0;
 
-/// an entry that's a tile in the top row: its icon and its word
-fn tile(id: i32) -> Option<(&'static str, &'static str)> {
-    Some(match id { NIGHT => ("nightlight", "Night"), AWAKE => ("coffee", "Awake"), LOCK => ("lock", "Lock"), RESTART => ("restart_alt", "Restart"), _ => return None })
+/// an entry that's a tile at the top: its icon and its word (the power ones a row under the rest)
+pub fn tile(id: i32) -> Option<(&'static str, &'static str)> {
+    if id < TILE_BASE { return None; }
+    DESK_ITEMS.iter().find(|d| d.4 == id - TILE_BASE).map(|d| (d.2, d.3))
+}
+/// the rows of tiles: four to a row, in their order
+fn tile_rows(entries: &[Entry]) -> Vec<Vec<usize>> {
+    let all: Vec<usize> = (0..entries.len()).filter(|i| tile(entries[*i].id).is_some()).collect();
+    all.chunks(4).map(|c| c.to_vec()).collect()
 }
 /// a widget's own menu (a right click on it): its name, its look in a box that opens the list of
 /// them (the shell's Dropdown), then what to do with it
@@ -110,7 +154,7 @@ pub const I_KEEP: i32 = 49;
 
 /// a row's icon
 fn row_icon(id: i32) -> &'static str {
-    match id { 1 => "wallpaper", 3 => "widgets", 10 => "desktop_windows", 6 => "palette", 7 => "settings", W_MOVE => "open_with", W_ADD => "add", W_REMOVE => "delete",
+    match id { NIGHT => "nightlight", AWAKE => "coffee", LOCK => "lock", RESTART | P_REBOOT => "restart_alt", P_LOGOUT => "logout", P_OFF => "power_settings_new", 1 => "wallpaper", 3 => "widgets", 10 => "desktop_windows", 6 => "palette", 7 => "settings", W_MOVE => "open_with", W_ADD => "add", W_REMOVE => "delete",
         I_OPEN => "open_in_new", I_FOLDER => "folder_open", I_RENAME => "edit", I_COPY => "content_copy", I_TRASH | I_EMPTY | I_EMPTY_YES => "delete", I_NEW_FOLDER => "folder", I_SORT => "apps", I_KEEP => "close",
         A_NEW => "open_in_new", A_PIN => "keep", A_UNPIN => "keep_off", A_CLOSE => "close", A_END => "dangerous", A_FAV | A_UNFAV => "star", A_HIDE => "visibility_off", k if (A_ACT..A_ACT + 16).contains(&k) => "bolt", _ => "chevron_right" }
 }
@@ -120,42 +164,62 @@ fn row_h(e: &Entry) -> f32 {
 }
 
 pub fn desk_height(entries: &[Entry]) -> u32 {
-    let tiles = entries.iter().any(|e| tile(e.id).is_some());
+    let n = tile_rows(entries).len() as f32;
     let rows: f32 = entries.iter().filter(|e| tile(e.id).is_none()).map(row_h).sum();
-    (pad() * 2.0 + if tiles { TILE } else { 0.0 } + rows).ceil() as u32
+    (pad() * 2.0 + n * TILE + (n - 1.0).max(0.0) * TILE_GAP + rows).ceil() as u32
 }
 
 /// the desktop's menu at `progress`; each tile's and row's box (logical) and its entry
-pub fn paint_desk(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progress: f32, entries: &[Entry], hover: Option<usize>) -> Vec<(f32, f32, f32, f32, usize)> {
+/// `hold`: a power tile held (its entry, how far: 0 to 1); `hint`: one let go too soon ("Hold…")
+#[allow(clippy::too_many_arguments)]
+pub fn paint_desk(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progress: f32, entries: &[Entry], hover: Option<usize>, hold: Option<(usize, f32)>, hint: Option<usize>) -> Vec<(f32, f32, f32, f32, usize)> {
     canvas.fill(0);
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
     let (wf, hf) = (w as f32, h as f32);
     let lw = wf / s;
-    Painter::pill(&mut pm, 0.0, 0.0, wf, hf, 18.0 * s, crate::draw::rim(p.colors.edge, p.colors.panel));
-    Painter::pill(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, 17.0 * s, p.colors.panel);
+    Painter::outlined(&mut pm, 0.0, 0.0, wf, hf, 18.0 * s, p.colors.panel, s, crate::draw::rim(p.colors.edge, p.colors.panel));
     let (text, dim, accent) = (p.colors.text, p.colors.dim, p.colors.accent);
     let tint = |c: tiny_skia::Color, a: f32| { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x };
     let mut rows = Vec::new();
     // the tiles: side by side, the same width each; one that's on is lit in the accent
-    let tiles: Vec<usize> = (0..entries.len()).filter(|i| tile(entries[*i].id).is_some()).collect();
     let mut y = pad();
-    if !tiles.is_empty() {
+    let danger = p.colors.m("error", (230, 80, 80), 1.0);
+    let danger_c = danger;
+    let on_error = p.colors.m("on_error", (255, 255, 255), 1.0);
+    for (r, tiles) in tile_rows(entries).iter().enumerate() {
+        if r > 0 { y += TILE_GAP; }
         let tw = (lw - 2.0 * pad() - TILE_GAP * (tiles.len() - 1) as f32) / tiles.len() as f32;
         for (k, i) in tiles.iter().enumerate() {
             let e = &entries[*i];
             let Some((icon, word)) = tile(e.id) else { continue };
             let x = pad() + k as f32 * (tw + TILE_GAP);
             let (on, hov) = (e.toggle == Some(true), hover == Some(*i));
-            let body = if on { tint(accent, if hov { 0.30 } else { 0.22 }) } else if hov { p.colors.soft } else { p.colors.softer };
-            Painter::pill(&mut pm, x * s, y * s, tw * s, TILE * s, 12.0 * s, body);
-            crate::cc::glyph_f(p, &mut pm, icon, x + tw / 2.0, y + 23.0, 21.0, if on { accent } else { text }, s, on);
+            let off = e.id % TILE_BASE == P_OFF;
+            let level = hold.filter(|h| h.0 == *i).map_or(0.0, |h| h.1);
+            // (a power tile tapped, or being held: it says to hold it)
+            let word = if is_power(e.id) && (level > 0.0 || hint == Some(*i)) { "Hold…" } else { word };
+            let body = if on { tint(accent, if hov { 0.30 } else { 0.22 }) } else if off { tint(danger, if hov { 0.30 } else { 0.18 }) } else if hov { p.colors.soft } else { p.colors.softer };
+            let ink = if off { danger } else if on { accent } else { text };
             // (the word smaller when the tile's narrower than it: Roundness takes room from the sides)
             let mut px = 10.5 * s;
             let room = (tw - 10.0) * s;
             let w0 = p.width_k(word, px, 5);
             if w0 > room { px *= (room / w0).max(0.75); }
             let ww = p.width_k(word, px, 5);
-            p.text_k(&mut pm, word, (x + tw / 2.0) * s - ww / 2.0, (y + 45.0) * s, px, if on { text } else { dim }, 5);
+            let face = |p: &mut Painter, pm: &mut PixmapMut, body: tiny_skia::Color, ink: tiny_skia::Color, wink: tiny_skia::Color| {
+                Painter::pill(pm, x * s, y * s, tw * s, TILE * s, 12.0 * s, body);
+                crate::cc::glyph_f(p, pm, icon, x + tw / 2.0, y + 23.0, 21.0, ink, s, on);
+                p.text_k(pm, word, (x + tw / 2.0) * s - ww / 2.0, (y + 45.0) * s, px, wink, 5);
+            };
+            face(p, &mut pm, body, ink, if off { danger } else if on { text } else { dim });
+            // (held: the error colour sweeping across it, the face in its ink over it, as the
+            // control center's power buttons)
+            if level > 0.0 {
+                if let Some(mut layer) = tiny_skia::Pixmap::new(pm.width(), pm.height()) {
+                    face(p, &mut layer.as_mut(), danger, on_error, on_error);
+                    crate::draw::blit_clip(&mut pm, &layer, x * s, y * s, (tw * level).max(0.5) * s, TILE * s);
+                }
+            }
             rows.push((x, y, tw, TILE, *i));
         }
         y += TILE;
@@ -205,12 +269,26 @@ pub fn paint_desk(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, pr
             y += rh;
             continue;
         }
-        let danger = e.id == W_REMOVE || e.id == A_CLOSE || e.id == A_END;
+        let danger = e.id == W_REMOVE || e.id == A_CLOSE || e.id == A_END || e.id == P_OFF;
         let red = p.colors.m("error", (255, 110, 110), 1.0);
         if hov { Painter::pill(&mut pm, 6.0 * s, y * s, wf - 12.0 * s, rh * s, 11.0 * s, if danger { tint(red, 0.16) } else { p.colors.softer }); }
+        // (a switch that's on (night light, stay awake): its icon lit and filled)
+        let on = e.toggle == Some(true);
+        // (a power row is held a second, as its tile: tapped, it says so)
+        let level = hold.filter(|h| h.0 == i).map_or(0.0, |h| h.1);
+        let label = if is_power(e.id) && (level > 0.0 || hint == Some(i)) { "Hold…" } else { e.label.as_str() };
         // (a favourite's star filled: "Remove from favourites" for one that is; an outline to add one)
-        crate::cc::glyph_f(p, &mut pm, row_icon(e.id), 26.0, y + rh / 2.0, 19.0, if danger { red } else if hov { accent } else { dim }, s, e.id == A_UNFAV);
-        p.text(&mut pm, &e.label, 48.0 * s, (y + rh / 2.0) * s, 13.5 * s, if danger { red } else { text }, false);
+        crate::cc::glyph_f(p, &mut pm, row_icon(e.id), 26.0, y + rh / 2.0, 19.0, if danger { red } else if hov || on { accent } else { dim }, s, e.id == A_UNFAV || on);
+        p.text(&mut pm, label, 48.0 * s, (y + rh / 2.0) * s, 13.5 * s, if danger { red } else { text }, false);
+        if level > 0.0 {
+            if let Some(mut layer) = tiny_skia::Pixmap::new(pm.width(), pm.height()) {
+                let mut lm = layer.as_mut();
+                Painter::pill(&mut lm, 6.0 * s, y * s, wf - 12.0 * s, rh * s, 11.0 * s, danger_c);
+                crate::cc::glyph_f(p, &mut lm, row_icon(e.id), 26.0, y + rh / 2.0, 19.0, on_error, s, true);
+                p.text(&mut lm, label, 48.0 * s, (y + rh / 2.0) * s, 13.5 * s, on_error, false);
+                crate::draw::blit_clip(&mut pm, &layer, 6.0 * s, y * s, ((lw - 12.0) * level).max(0.5) * s, rh * s);
+            }
+        }
         rows.push((6.0, y, lw - 12.0, rh, i));
         y += rh;
     }
@@ -255,8 +333,7 @@ pub fn paint_list(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, pr
     let lw = wf / s;
     // (solid: it lies over the menu's own rows, which would show through it)
     let body = { let f = p.colors.frame; crate::draw::c(f.0, f.1, f.2, 255) };
-    Painter::pill(&mut pm, 0.0, 0.0, wf, hf, 16.0 * s, crate::draw::rim(p.colors.edge, body));
-    Painter::pill(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, 15.0 * s, body);
+    Painter::outlined(&mut pm, 0.0, 0.0, wf, hf, 16.0 * s, body, s, crate::draw::rim(p.colors.edge, body));
     let (box_c, on_box) = (p.colors.m("primary_container", (60, 60, 60), 1.0), p.colors.m("on_primary_container", (230, 230, 230), 1.0));
     let mut rows = Vec::new();
     let mut y = 6.0;
@@ -285,8 +362,13 @@ mod desk_test {
     #[test]
     fn the_desktop_menu_fits_its_tiles_and_rows() {
         let e = |id: i32, sep: bool| Entry { id, label: String::new(), enabled: !sep, separator: sep, toggle: None, depth: 0 };
-        let all = [e(NIGHT, false), e(AWAKE, false), e(LOCK, false), e(RESTART, false), e(0, true), e(1, false), e(3, false), e(0, true), e(10, false), e(6, false), e(7, false)];
+        let tb = TILE_BASE;
+        let all = [e(tb + NIGHT, false), e(tb + AWAKE, false), e(tb + LOCK, false), e(tb + RESTART, false), e(0, true), e(1, false), e(3, false), e(0, true), e(10, false), e(6, false), e(7, false)];
         assert_eq!(desk_height(&all), (pad() * 2.0 + TILE + 2.0 * SEP + 5.0 * DESK_ROW).ceil() as u32);
+        // (more than four tiles: a second row of them)
+        let mut more = all.to_vec();
+        more.extend([e(tb + P_LOGOUT, false), e(tb + P_REBOOT, false), e(tb + P_OFF, false)]);
+        assert_eq!(desk_height(&more), (pad() * 2.0 + 2.0 * TILE + TILE_GAP + 2.0 * SEP + 5.0 * DESK_ROW).ceil() as u32);
         assert_eq!(desk_height(&all[5..7]), (pad() * 2.0 + 2.0 * DESK_ROW).ceil() as u32);
     }
 
@@ -296,12 +378,15 @@ mod desk_test {
     fn draw_the_desktop_menu() {
         let Ok(out) = std::env::var("MENU_PNG") else { return };
         let e = |id: i32, sep: bool, l: &str| Entry { id, label: l.into(), enabled: !sep, separator: sep, toggle: None, depth: 0 };
-        let all = [e(NIGHT, false, "Night light"), e(AWAKE, false, "Stay awake"), e(LOCK, false, "Lock"), e(RESTART, false, "Restart Monolith"), e(0, true, ""), e(1, false, "Change wallpaper"), e(3, false, "Edit widgets"), e(0, true, ""), e(10, false, "Displays"), e(6, false, "Theme"), e(7, false, "Settings")];
+        let tb = TILE_BASE;
+        let all = [e(tb + NIGHT, false, "Night light"), e(tb + AWAKE, false, "Stay awake"), e(tb + LOCK, false, "Lock"), e(tb + RESTART, false, "Restart Monolith"), e(tb + P_LOGOUT, false, "Log out"), e(tb + P_REBOOT, false, "Restart computer"), e(tb + P_OFF, false, "Shut down"), e(0, true, ""), e(1, false, "Change wallpaper"), e(3, false, "Edit widgets"), e(0, true, ""), e(10, false, "Displays"), e(6, false, "Theme"), e(7, false, "Settings")];
         let s = 2.0;
         let (w, h) = ((W as f32 * s) as u32, (desk_height(&all) as f32 * s) as u32);
         let mut buf = vec![0u8; (w * h * 4) as usize];
         let mut p = crate::draw::Painter::new();
-        paint_desk(&mut p, &mut buf, w, h, s, 1.0, &all, None);
+        // ($MENU_HOLD: the shut down tile half held)
+        let held = std::env::var("MENU_HOLD").ok().map(|_| (6, 0.5));
+        paint_desk(&mut p, &mut buf, w, h, s, 1.0, &all, None, held, None);
         let pm = tiny_skia::PixmapRef::from_bytes(&buf, w, h).unwrap();
         pm.to_owned().save_png(out).unwrap();
     }

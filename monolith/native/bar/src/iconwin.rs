@@ -700,7 +700,7 @@ impl App {
     }
 
     /// a menu of rows at a place on a screen (the desktop menu's look)
-    fn open_rows_menu(&mut self, output: &wl_output::WlOutput, x: f64, y: f64, key: String, entries: Vec<tray::Entry>) {
+    pub(crate) fn open_rows_menu(&mut self, output: &wl_output::WlOutput, x: f64, y: f64, key: String, entries: Vec<tray::Entry>) {
         let screen = self.bars.iter().find(|b| &b.output == output).map(|b| b.wall.size).unwrap_or((1920, 1080));
         self.close_menus();
         let size = (menu::W, menu::desk_height(&entries));
@@ -712,7 +712,7 @@ impl App {
         p.layer.set_margin(top, 0, 0, left);
         self.glass_at.insert(p.layer.wl_surface().id(), (left, top));
         p.layer.commit();
-        self.menu = Some(MenuWin { p, key, entries, rows: Vec::new(), hover: None });
+        self.menu = Some(MenuWin { p, key, entries, rows: Vec::new(), hover: None, hold: None, hint: None });
     }
 
     /// the selected icons' menu at a place on their screen (`sure`: the Trash's "for good?")

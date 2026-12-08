@@ -1007,7 +1007,8 @@ struct PickWin {
 }
 
 /// a tray app's menu, open
-struct MenuWin { p: Panel, key: String, entries: Vec<tray::Entry>, rows: Vec<(f32, f32, f32, f32, usize)>, hover: Option<usize> }
+/// (`hold`: a power tile of the desktop's held since; `hint`: one let go too soon, since)
+struct MenuWin { p: Panel, key: String, entries: Vec<tray::Entry>, rows: Vec<(f32, f32, f32, f32, usize)>, hover: Option<usize>, hold: Option<(usize, Instant)>, hint: Option<(usize, Instant)> }
 /// the app whose menu is open (a right click on it in the dock or the taskbar): the dock's name
 /// for it, its desktop file's, its actions' commands, its windows
 struct AppMenu { id: String, desktop: Option<String>, name: String, icon: String, actions: Vec<String>, wins: Vec<u64>,
@@ -1283,6 +1284,8 @@ struct App {
     locked_tx: Option<std::sync::mpsc::Sender<()>>,
     bright: std::sync::mpsc::Sender<bright::Ask>,
     tray: Vec<tray::Item>,
+    /// the tray's apps as they came, before Settings → Bar → Tray put them in order
+    tray_all: Vec<tray::Item>,
     tray_ev: Option<std::sync::mpsc::Sender<tray::Ev>>,
     menu: Option<MenuWin>,
     app_menu: Option<AppMenu>,
@@ -1829,6 +1832,7 @@ fn main() {
         locked_tx: None,
         bright: bright_tx,
         tray: Vec::new(),
+        tray_all: Vec::new(),
         tray_ev: None,
         menu: None,
         app_menu: None,
@@ -2144,7 +2148,7 @@ fn main() {
     ev.handle().insert_source(tray_rx, |e, _, app: &mut App| {
         if let channel::Event::Msg(m) = e {
             match m {
-                tray::Out::Items(items) => { app.tray = items; app.model.tray_rev += 1; app.refresh(); }
+                tray::Out::Items(items) => { app.tray_all = items; app.tray_arrange(); app.model.tray_rev += 1; pages::redraw(); app.refresh(); }
                 tray::Out::Menu { key, entries } => app.open_menu(key, entries),
             }
         }
@@ -3199,7 +3203,26 @@ impl App {
         }
     }
 
+    /// the tray in the order set (bar.tray.apps: order, hidden), apps not named after them as they
+    /// came; hidden ones, and idle ones unless bar.tray.showIdle, left off the bar
+    fn tray_arrange(&mut self) {
+        let v = settings::current();
+        let t = &v["bar"]["tray"];
+        let ids = |k: &str| -> Vec<String> { t["apps"][k].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).map(String::from).collect()).unwrap_or_default() };
+        let (order, hidden) = (ids("order"), ids("hidden"));
+        let idle = t["showIdle"].as_bool().unwrap_or(false);
+        let mut all = self.tray_all.clone();
+        all.sort_by_key(|i| order.iter().position(|o| *o == i.id).unwrap_or(usize::MAX));
+        if let Ok(mut l) = tray::LIVE.lock() { *l = all.iter().map(|i| (i.id.clone(), if i.title.trim().is_empty() { i.id.clone() } else { i.title.clone() }, i.icon.clone())).collect(); }
+        for i in &mut all { i.passive = (i.passive && !idle) || hidden.contains(&i.id); }
+        let before: Vec<(String, bool)> = self.tray.iter().map(|i| (i.key.clone(), i.passive)).collect();
+        let now: Vec<(String, bool)> = all.iter().map(|i| (i.key.clone(), i.passive)).collect();
+        self.tray = all;
+        if before != now { self.model.tray_rev += 1; pages::redraw(); }
+    }
+
     fn island_settings(&mut self) {
+        self.tray_arrange();
         // (Quick access's settings, and its strips as they say: the bar's edge may have moved too)
         let qs = quick::Spec::load();
         if qs != self.quick_spec { self.quick_spec = qs; }
@@ -9229,7 +9252,10 @@ impl App {
                 if value["clear"].as_bool() == Some(true) { self.keys_py(key, &["clear", &key[5..]]); return; }
                 let keys = value["keys"].as_str().unwrap_or("").to_string();
                 let replace = value["replace"].as_bool() == Some(true);
-                let mut args: Vec<String> = if key == "bind-add" {
+                let mut args: Vec<String> = if let Some(sub) = key.strip_prefix("bind-new:") {
+                    // (one of Monolith's that had no keys: given some)
+                    vec!["add".into(), keys.clone(), serde_json::json!({ "type": "monolith", "sub": sub }).to_string()]
+                } else if key == "bind-add" {
                     let cmd = prefs::bind_cmd().lock().unwrap_or_else(|e| e.into_inner()).clone();
                     let mono = prefs::bind_mono().lock().unwrap_or_else(|e| e.into_inner()).clone();
                     if cmd.is_empty() && mono.is_empty() { self.bind_said(key, &keys, "Pick an app, type a command or pick one of Monolith's first (the rows above)".into(), false); return; }
@@ -9238,7 +9264,7 @@ impl App {
                 } else { vec!["change".into(), key[5..].to_string(), keys.clone()] };
                 if replace { args.push("--replace".into()); }
                 let a: Vec<&str> = args.iter().map(|x| x.as_str()).collect();
-                if self.keys_py(key, &a) && key == "bind-add" { prefs::bind_cmd().lock().unwrap_or_else(|e| e.into_inner()).clear(); prefs::bind_mono().lock().unwrap_or_else(|e| e.into_inner()).clear(); if let Some(w) = &mut self.settings_win { w.st.refresh(); } self.draw_settings(); }
+                if self.keys_py(key, &a) && (key == "bind-add" || key.starts_with("bind-new:")) { prefs::bind_cmd().lock().unwrap_or_else(|e| e.into_inner()).clear(); prefs::bind_mono().lock().unwrap_or_else(|e| e.into_inner()).clear(); if let Some(w) = &mut self.settings_win { w.st.refresh(); } self.draw_settings(); }
                 return;
             }
             prefs::Do::Unset(key) => {
@@ -9521,6 +9547,8 @@ impl App {
                         });
                     }
                     "bar.style.reset" => { self.settings_do(prefs::Do::Unset("bar.shape")); self.settings_do(prefs::Do::Unset("bar.style")); return; }
+                    "bar.tray.apps.reset" => { self.settings_do(prefs::Do::Unset("bar.tray.apps")); return; }
+                    "desktop.menu.reset" => { self.settings_do(prefs::Do::Unset("desktop.menu")); return; }
                     "palette:wallpaper" => { self.settings_do(prefs::Do::Write("theme.palette", "wallpaper".into())); return; }
                     "palette:style" => { self.settings_do(prefs::Do::Write("theme.palette", "style".into())); return; }
                     "look.revert" => { self.settings_do(prefs::Do::Unset("theme.palette")); self.settings_do(prefs::Do::Unset("theme.style")); return; }
@@ -10820,7 +10848,7 @@ impl App {
             None => match self.focused_output() { Some(output) => (output, 0.0), None => return },
         };
         let p = self.drop_panel(&output, cx, "monolith-native-menu", (menu::W, menu::height(&entries)));
-        self.menu = Some(MenuWin { p, key, entries, rows: Vec::new(), hover: None });
+        self.menu = Some(MenuWin { p, key, entries, rows: Vec::new(), hover: None, hold: None, hint: None });
     }
 
     /// the desktop's menu (a right click on the wallpaper, as the shell's wall/DesktopMenu): where
@@ -10871,11 +10899,24 @@ impl App {
         // (its switches and the two things done at once as a row of tiles (menu.rs), then the
         // places it opens)
         let entries = if !entries.is_empty() { entries } else {
-            let mut all = vec![t(menu::NIGHT, "Night light", night), t(menu::AWAKE, "Stay awake", self.awake), e(menu::LOCK, "Lock"), e(menu::RESTART, "Restart Monolith"), sep()];
+            // (as set in Settings → Desktop → Right-click menu: its tiles, then its rows)
+            let (tiles, rows) = menu::desk_layout(&settings::current());
+            let awake = self.awake;
+            let item = |key: &str, tile: bool| -> Option<tray::Entry> {
+                let d = menu::desk_item(key)?;
+                let id = d.4 + if tile { menu::TILE_BASE } else { 0 };
+                Some(match d.4 { menu::NIGHT => t(id, d.1, night), menu::AWAKE => t(id, d.1, awake), _ => e(id, d.1) })
+            };
+            let mut all: Vec<tray::Entry> = tiles.iter().filter_map(|k| item(k, true)).collect();
+            all.push(sep());
             // (Desktop mode, the icons' screen: a folder made here, the icons put in order)
             all.extend(self.icon_desk_rows(output, x, y));
-            all.extend([e(1, "Change wallpaper"), e(3, "Edit widgets"), sep(), e(10, "Displays"), e(6, "Theme"), e(7, "Settings")]);
-            all
+            for k in &rows { if k == "sep" { all.push(sep()); } else if let Some(en) = item(k, false) { all.push(en); } }
+            // (no line at either end, nor two together)
+            let mut out: Vec<tray::Entry> = Vec::new();
+            for en in all { if en.separator && out.last().is_none_or(|l: &tray::Entry| l.separator) { continue; } out.push(en); }
+            while out.last().is_some_and(|l| l.separator) { out.pop(); }
+            out
         };
         let size = (menu::W, menu::desk_height(&entries));
         let left = (x.round() as i32).clamp(8, (screen.0 as i32 - size.0 as i32 - 8).max(8));
@@ -10886,7 +10927,7 @@ impl App {
         p.layer.set_margin(top, 0, 0, left);
         self.glass_at.insert(p.layer.wl_surface().id(), (left, top));
         p.layer.commit();
-        self.menu = Some(MenuWin { p, key, entries, rows: Vec::new(), hover: None });
+        self.menu = Some(MenuWin { p, key, entries, rows: Vec::new(), hover: None, hold: None, hint: None });
     }
 
     /// A right click on an app of the dock or the taskbar: its menu, beside it. A new window, the
@@ -10963,7 +11004,7 @@ impl App {
         self.glass_at.insert(p.layer.wl_surface().id(), (left, top));
         p.layer.commit();
         self.app_menu = Some(AppMenu { id: app.id.clone(), desktop: file.map(|f| f.0), name, icon: app.icon.clone(), actions: acts.into_iter().map(|a| a.1).collect(), wins, entry: None });
-        self.menu = Some(MenuWin { p, key, entries, rows: Vec::new(), hover: None });
+        self.menu = Some(MenuWin { p, key, entries, rows: Vec::new(), hover: None, hold: None, hint: None });
         true
     }
 
@@ -11039,7 +11080,7 @@ impl App {
         p.layer.commit();
         sounds::play("menu");
         self.app_menu = Some(AppMenu { id: app.id.clone(), desktop: file.map(|f| f.0), name: app.name.clone(), icon: app.icon.clone(), actions: acts.into_iter().map(|a| a.1).collect(), wins, entry: Some(app) });
-        self.menu = Some(MenuWin { p, key, entries, rows: Vec::new(), hover: None });
+        self.menu = Some(MenuWin { p, key, entries, rows: Vec::new(), hover: None, hold: None, hint: None });
         true
     }
 
@@ -11171,6 +11212,8 @@ impl App {
     /// an entry of the desktop's menu picked
     fn desk_menu_pick(&mut self, screen: &str, id: i32) {
         let Some(out) = self.bars.iter().find(|b| b.name == screen).map(|b| b.output.clone()) else { return };
+        // (a tile does what its row does)
+        let id = if id >= menu::TILE_BASE { id - menu::TILE_BASE } else { id };
         match id {
             1 => self.toggle_picker(&out),
             3 => self.start_widedit(false),
@@ -11226,7 +11269,7 @@ impl App {
         p.layer.set_margin(y, 0, 0, x);
         self.glass_at.insert(p.layer.wl_surface().id(), (x, y));
         p.layer.commit();
-        self.menu_list = Some(MenuWin { p, key: format!("wlook:{item}"), entries, rows: Vec::new(), hover: None });
+        self.menu_list = Some(MenuWin { p, key: format!("wlook:{item}"), entries, rows: Vec::new(), hover: None, hold: None, hint: None });
         if let Some(m) = &mut self.menu { if let Some(e) = m.entries.iter_mut().find(|e| e.id == menu::W_STYLE) { e.toggle = Some(true); } }
         self.draw_menu();
     }
@@ -11246,6 +11289,12 @@ impl App {
     /// a menu drawn: the tray's, the desktop's, a widget's (`list`: its list of looks)
     fn draw_menu_win(&mut self, list: bool) {
         let _prof = prof::Span::new("draw_menu");
+        // (a power tile held a whole second: done; the menu goes)
+        if !list {
+            let fire = self.menu.as_mut().and_then(|m| { let (i, t) = m.hold?; (t.elapsed() >= Duration::from_secs(1)).then(|| { m.hold = None; m.entries[i].id }) });
+            if let Some(id) = fire { self.close_menu(); self.power_action(match id % menu::TILE_BASE { menu::P_LOGOUT => 2, menu::P_REBOOT => 3, _ => 4 }); return; }
+            if let Some(m) = &mut self.menu { if m.hint.is_some_and(|(_, t)| t.elapsed() > Duration::from_millis(1600)) { m.hint = None; } }
+        }
         // (at most one frame at a time: asked again before it's shown, it's drawn once it is)
         if let Some(s) = (if list { &self.menu_list } else { &self.menu }).as_ref().filter(|h| h.p.configured).map(|h| h.p.layer.wl_surface().clone()) { if self.hold(&s) { return; } }
         let slot = if list { &mut self.menu_list } else { &mut self.menu };
@@ -11266,14 +11315,14 @@ impl App {
         let progress_now = progress;
         let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
         m.rows = if list { menu::paint_list(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, &m.entries, m.hover) }
-            else if m.key.starts_with("desk:") || m.key.starts_with("wmenu:") || m.key.starts_with("app:") || m.key.starts_with("icons:") { menu::paint_desk(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, &m.entries, m.hover) }
+            else if m.key.starts_with("desk:") || m.key.starts_with("wmenu:") || m.key.starts_with("app:") || m.key.starts_with("icons:") { menu::paint_desk(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, &m.entries, m.hover, m.hold.map(|(i, t)| (i, t.elapsed().as_secs_f32().min(1.0))), m.hint.map(|h| h.0)) }
             else { menu::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, &m.entries, m.hover) };
         if still_mode == draw::Still::Make { let v = canvas.to_vec(); if m.p.fresh == 2 { m.p.fresh = 0; m.p.opened = Instant::now(); } draw::still_apply(&v, canvas, w as u32, h as u32, progress_now, fade_a, fx_anim, 1.0); m.p.still = Some(v); m.p.fade.reset(); } else { m.p.still = None; if still_mode == draw::Still::Paint { m.p.more = m.p.fade.present(canvas, w as usize, m.p.timing.0 > 0.0 && self.snap_at.elapsed() > Duration::from_millis(150), draw::fade_ms()); } }
         }
         let s = m.p.layer.wl_surface();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, h);
-        if m.p.more || m.p.closing.is_some() || progress < 1.0 { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        if m.p.more || m.p.closing.is_some() || progress < 1.0 || m.hold.is_some() || m.hint.is_some() { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         let s = &s.clone();
         m.p.shadow_frame(None, m.p.beside_alpha(), &self.painter.colors);
         if buffer.attach_to(s).is_ok() { m.p.layer.commit(); }
@@ -14206,6 +14255,12 @@ impl PointerHandler for App {
                             // (a widget's Style box: its list drops out of it, the menu stays)
                             if picked.as_ref().is_some_and(|(key, id)| key.starts_with("wmenu:") && *id == menu::W_STYLE) { self.toggle_look_list(); continue; }
                             if self.menu_guard.elapsed() < Duration::from_millis(350) { continue; }
+                            // (a power tile: held a second to do, as the control center's; the menu stays)
+                            if picked.as_ref().is_some_and(|(key, id)| key.starts_with("desk:") && menu::is_power(*id)) {
+                                if let Some(m) = &mut self.menu { m.hold = Some((i, Instant::now())); m.hint = None; }
+                                self.draw_menu();
+                                continue;
+                            }
                             self.close_menu();
                             match picked {
                                 Some((key, id)) if key.starts_with("desk:") => self.desk_menu_pick(&key["desk:".len()..], id),
@@ -14442,6 +14497,8 @@ impl PointerHandler for App {
                         self.draw_sound();
                     }
                     if let Some(h) = &mut self.hub { if let Some((i, _)) = h.hold.take() { h.hint = Some((i, Instant::now())); self.draw_hub(); } }
+                    // (a desktop menu's power tile let go too soon: it says to hold it)
+                    if let Some(m) = &mut self.menu { if let Some((i, _)) = m.hold.take() { m.hint = Some((i, Instant::now())); self.draw_menu(); } }
                     if let Some((i, v)) = self.hub.as_ref().and_then(|h| h.drag) {
                         self.set_level(i, v, true);
                         match i { 0 => self.hub_data.volume = v, 1 => self.hub_data.mic = v, _ => self.brightness = Some(v) }

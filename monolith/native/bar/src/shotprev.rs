@@ -46,8 +46,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, img: Op
     let danger = c.m("error", (255, 180, 171), 0.2);
     // the card: the frame's colour with a hairline
     let (ow, oc) = crate::draw::outline(text, accent);
-    Painter::pill(&mut pm, 0.0, 0.0, wl * s, hl * s, 22.0 * s, crate::draw::rim(if ow > 0.0 { oc } else { hair }, frame));
-    Painter::pill(&mut pm, s, s, (wl - 2.0) * s, (hl - 2.0) * s, 21.0 * s, frame);
+    Painter::outlined(&mut pm, 0.0, 0.0, wl * s, hl * s, 22.0 * s, frame, s, crate::draw::rim(if ow > 0.0 { oc } else { hair }, frame));
     // the picture, fitted whole into its box
     let pd = pad();
     let (bx, by, bw, bh) = (pd, pd, wl - 2.0 * pd, 180.0);

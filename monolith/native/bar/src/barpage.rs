@@ -193,8 +193,12 @@ pub fn rows() -> Vec<&'static Row> {
             put(Some(toggle("bar.bt.hideOff", false, "visibility_off", "Hide when Bluetooth is off", "")));
         }
         _ => {
-            put(Some(number("bar.tray.size", 16.0, 12.0, 28.0, "px", "photo_size_select_small", "Icon size", "")));
+            put(Some(number("bar.tray.size", 16.0, 10.0, 40.0, "px", "photo_size_select_small", "Icon size", "How big the apps' icons are")));
             put(Some(number("bar.tray.gap", 2.0, 0.0, 16.0, "px", "space_bar", "Space between icons", "")));
+            put(Some(toggle("bar.tray.showIdle", false, "visibility", "Show idle icons", "Apps that say they've nothing to show right now")));
+            put(Some(bare("trayorder")));
+            static RESET: &[Btn] = &[Btn { label: "Back to the order they come in", icon: "restart_alt", act: "bar.tray.apps.reset", primary: false, danger: false }];
+            put(Some(make(Row { page: "BarLayout", key: "", def: Lit::Null, icon: "restart_alt", title: "Start over", desc: "Every app shown, in the order it started", ctl: Ctl::Buttons(RESET), show: Show::Always })));
         }
     }
     out
@@ -276,6 +280,19 @@ fn layout(p: &mut Painter, v: &Value, w: f32, s: f32) -> (Vec<ZBox>, f32) {
 
 /// the modules of a zone as the editor lists them (8: the ones not on the bar)
 fn zone_list(v: &Value, zi: usize) -> Vec<String> {
+    // (the desktop's menu: 20 its tiles, 21 its rows, 28 what's not in it, and always a line to add)
+    if zi >= 30 {
+        let (shown, hidden) = tray_lists(v);
+        return if zi == 30 { shown } else { hidden };
+    }
+    if zi >= 20 {
+        let (t, r) = crate::menu::desk_layout(v);
+        return match zi { 20 => t, 21 => r, _ => {
+            let mut u: Vec<String> = crate::menu::DESK_ITEMS.iter().map(|d| d.0).filter(|k| !t.iter().chain(&r).any(|x| x == k)).map(String::from).collect();
+            u.push("sep".into());
+            u
+        } };
+    }
     let z = zones(v);
     if zi < 8 { return z[zi].clone(); }
     let used: Vec<&String> = z.iter().flatten().collect();
@@ -304,6 +321,8 @@ pub fn zone_over(st: &Prefs) -> Option<usize> { st.zdrag.as_ref().filter(|d| d.m
 pub fn zone_release(st: &mut Prefs) -> crate::prefs::Do {
     use crate::prefs::Do;
     let Some(d) = st.zdrag.take() else { return Do::Nothing };
+    if d.from >= 30 { return tray_release(st, d); }
+    if d.from >= 20 { return menu_release(st, d); }
     // (let go: its chip glides to its place from where the pointer left it)
     if d.moved {
         if let Some(first) = st.zgeo.first() {
@@ -354,11 +373,7 @@ fn tones(p: &Painter) -> Tones {
 }
 
 fn edged(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, fill: Color, bw: f32, line: Color, s: f32) {
-    if bw > 0.0 && line.alpha() > 0.003 {
-        Painter::pill(pm, x * s, y * s, w * s, h * s, r * s, line);
-        Painter::clear_box(pm, (x + bw) * s, (y + bw) * s, (w - 2.0 * bw) * s, (h - 2.0 * bw) * s, (r - bw).max(0.0) * s);
-        Painter::pill(pm, (x + bw) * s, (y + bw) * s, (w - 2.0 * bw) * s, (h - 2.0 * bw) * s, (r - bw).max(0.0) * s, fill);
-    } else { Painter::pill(pm, x * s, y * s, w * s, h * s, r * s, fill); }
+    Painter::outlined(pm, x * s, y * s, w * s, h * s, r * s, fill, bw * s, line);
 }
 
 fn wrap(p: &mut Painter, t: &str, px: f32, room: f32) -> Vec<String> {
@@ -509,11 +524,15 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             }
             fh
         }
+        "deskmenu" => menu_editor(p, pm, x, y, w, s, st, hits),
+        "trayorder" => tray_editor(p, pm, x, y, w, s, st, hits),
         "zones" => {
             let (boxes, h) = layout(p, &st.v, w, s);
             let over = zone_over(st);
             let dragging = st.zdrag.as_ref().filter(|d| d.moved).cloned();
-            st.zgeo = boxes.iter().map(|b| ZBox { zone: b.zone, rect: [b.rect[0] + x, b.rect[1] + y, b.rect[2], b.rect[3]], chips: b.chips.iter().map(|c| [c[0] + x, c[1] + y, c[2], c[3]]).collect() }).collect();
+            // (the tray's apps' boxes, on this page too, kept)
+            st.zgeo.retain(|b| b.zone >= 30);
+            st.zgeo.extend(boxes.iter().map(|b| ZBox { zone: b.zone, rect: [b.rect[0] + x, b.rect[1] + y, b.rect[2], b.rect[3]], chips: b.chips.iter().map(|c| [c[0] + x, c[1] + y, c[2], c[3]]).collect() }));
             if let Some(pm) = pm.as_deref_mut() {
                 for (i, l) in wrap(p, "Drag the modules where you want them on the bar. Drag one off the bar to take it away, or from below onto the bar to add it. Click one to see its settings.", 11.0 * s, w * s).iter().enumerate() {
                     p.text_k(pm, l, x * s, (y + 8.0 + i as f32 * 15.0) * s, 11.0 * s, t.sub, 0);
@@ -596,13 +615,295 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
     }
 }
 
+// ── the desktop's right-click menu, as it looks: its tiles and rows dragged about (zones 20, 21),
+// out of it and into it from what's not in it (28) ──
+
+/// the page: the menu itself to arrange, and a way back to the menu it comes with
+pub fn menu_rows() -> Vec<&'static Row> {
+    let make = |r: Row| crate::prefs::intern_row(r);
+    static RESET: &[Btn] = &[Btn { label: "Back to the default menu", icon: "restart_alt", act: "desktop.menu.reset", primary: false, danger: false }];
+    vec![
+        make(Row { page: "DeskMenu", key: "", def: Lit::Null, icon: "", title: "Right-click menu", desc: "", ctl: Ctl::Head, show: Show::Always }),
+        make(Row { page: "DeskMenu", key: "", def: Lit::Null, icon: "", title: "", desc: "", ctl: Ctl::Custom("deskmenu"), show: Show::Always }),
+        make(Row { page: "DeskMenu", key: "", def: Lit::Null, icon: "restart_alt", title: "Start over", desc: "The menu Monolith comes with", ctl: Ctl::Buttons(RESET), show: Show::Always }),
+    ]
+}
+
+/// a menu item's name and icon (a line between rows: "Divider")
+fn menu_name(key: &str) -> (&'static str, &'static str) {
+    if key == "sep" { return ("Divider", "horizontal_rule"); }
+    crate::menu::desk_item(key).map_or(("?", "help"), |d| (d.1, d.2))
+}
+/// a menu chip's own number, for its glides (the lines by their place)
+fn menu_n(zone: usize, key: &str, k: usize) -> usize {
+    if key == "sep" { return 700 + zone * 40 + k; }
+    600 + crate::menu::DESK_ITEMS.iter().position(|d| d.0 == key).unwrap_or(0)
+}
+
+const MW: f32 = 280.0;
+const MTW: f32 = (MW - 24.0 - 18.0) / 4.0;
+
+/// where everything goes, from (0, 0) in `w`: the zones and their chips, the menu's box, how tall
+fn menu_layout(p: &mut Painter, v: &Value, w: f32, s: f32) -> (Vec<ZBox>, [f32; 4], f32) {
+    let (t, r) = crate::menu::desk_layout(v);
+    let top = 52.0;
+    let mut boxes = Vec::new();
+    // tiles, four to a row
+    let trows = t.len().div_ceil(4).max(1) as f32;
+    let chips: Vec<[f32; 4]> = (0..t.len()).map(|i| [12.0 + (i % 4) as f32 * (MTW + 6.0), top + (i / 4) as f32 * 66.0, MTW, 60.0]).collect();
+    boxes.push(ZBox { zone: 20, rect: [6.0, top - 6.0, MW - 12.0, trows * 66.0 + 6.0], chips });
+    // rows under them
+    let ry = top + trows * 66.0 + 10.0;
+    let mut yy = ry;
+    let chips: Vec<[f32; 4]> = r.iter().map(|k| { let h = if k == "sep" { 14.0 } else { 36.0 }; let c = [6.0, yy, MW - 12.0, h]; yy += h; c }).collect();
+    let rh = (yy - ry).max(36.0);
+    boxes.push(ZBox { zone: 21, rect: [6.0, ry - 4.0, MW - 12.0, rh + 8.0], chips });
+    let menu = [0.0, top - 12.0, MW, ry + rh + 12.0 - (top - 12.0)];
+    // what's not in it: beside the menu when there's room, else under it
+    let unused = zone_list(v, 28);
+    let side = w >= MW + 24.0 + 220.0;
+    let (tx, ty, tw) = if side { (MW + 24.0, menu[1], w - MW - 24.0) } else { (0.0, menu[1] + menu[3] + 12.0, w) };
+    let ws: Vec<f32> = unused.iter().map(|k| (p.width(menu_name(k).0, 12.0 * s) / s + 47.0).min(tw - 16.0)).collect();
+    let (at, fh) = flow(&ws, tw - 16.0, 6.0, 36.0);
+    let th = (fh + 40.0).max(if side { menu[3] } else { 0.0 });
+    boxes.push(ZBox { zone: 28, rect: [tx, ty, tw, th], chips: at.iter().zip(&ws).map(|(a, cw)| [tx + 8.0 + a.0, ty + 30.0 + a.1, *cw, 36.0]).collect() });
+    let h = (menu[1] + menu[3]).max(ty + th);
+    (boxes, menu, h)
+}
+
+/// let go of a menu item: put where it was dropped (its place among the others there), taken out
+/// of the menu (dropped on what's not in it), or nothing (a line can't be a tile)
+fn menu_release(st: &mut Prefs, d: ZDrag) -> crate::prefs::Do {
+    use crate::prefs::Do;
+    if !d.moved { return Do::Nothing; }
+    let Some(b) = zone_at(st, d.at.0, d.at.1).cloned().filter(|b| b.zone >= 20) else { return Do::Nothing };
+    if (b.zone == 20 && d.key == "sep") || (b.zone == 28 && d.from == 28) { return Do::Nothing; }
+    let (mut t, mut r) = crate::menu::desk_layout(&st.v);
+    match d.from { 20 if d.index < t.len() => { t.remove(d.index); } 21 if d.index < r.len() => { r.remove(d.index); } _ => {} }
+    if b.zone != 28 {
+        // (its place: after every one before the pointer; rows by height alone, tiles a row at a time)
+        let mut i = b.chips.iter().filter(|c| { let (cx, cy) = (c[0] + c[2] / 2.0, c[1] + c[3] / 2.0); if b.zone == 21 { cy < d.at.1 } else { cy < d.at.1 - c[3] / 2.0 || ((cy - d.at.1).abs() <= c[3] / 2.0 && cx < d.at.0) } }).count();
+        if b.zone == d.from && d.index < i { i -= 1; }
+        let l = if b.zone == 20 { &mut t } else { &mut r };
+        l.insert(i.min(l.len()), d.key.clone());
+    }
+    Do::Write("desktop.menu", serde_json::json!({ "tiles": t, "rows": r }))
+}
+
+/// the editor: the menu as it looks (tiles and rows to drag about) and what's not in it
+#[allow(clippy::too_many_arguments)]
+fn menu_editor(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32, s: f32, st: &mut Prefs, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> f32 {
+    let t = tones(p);
+    let (boxes, menu, h) = menu_layout(p, &st.v, w, s);
+    let over = zone_over(st);
+    let dragging = st.zdrag.as_ref().filter(|d| d.moved).cloned();
+    st.zgeo = boxes.iter().map(|b| ZBox { zone: b.zone, rect: [b.rect[0] + x, b.rect[1] + y, b.rect[2], b.rect[3]], chips: b.chips.iter().map(|c| [c[0] + x, c[1] + y, c[2], c[3]]).collect() }).collect();
+    if let Some(pm) = pm.as_deref_mut() {
+        for (i, l) in wrap(p, "This is your desktop's right-click menu. Drag tiles and rows to move them, drag one out to take it away, or drag one in from the side to add it. Shut down, Reboot and Log out are held a second to use.", 11.0 * s, w * s).iter().enumerate() {
+            p.text_k(pm, l, x * s, (y + 8.0 + i as f32 * 15.0) * s, 11.0 * s, t.sub, 0);
+        }
+        // (the menu's own box, as it opens on the desktop)
+        let panel = p.colors.panel;
+        Painter::outlined(pm, (x + menu[0]) * s, (y + menu[1]) * s, menu[2] * s, menu[3] * s, 18.0 * s, panel, s, crate::draw::rim(p.colors.edge, panel));
+        let (ry, ty) = (boxes[1].rect[1], boxes[0].rect[1] + boxes[0].rect[3]);
+        crate::draw::divider(pm, (x + 14.0) * s, (y + (ty + ry) / 2.0 + 1.0) * s, (MW - 28.0) * s, s, p.colors.soft);
+    }
+    let red = p.colors.m("error", (255, 110, 110), 1.0);
+    for b in &boxes {
+        let (bx, by, bw, bh) = (x + b.rect[0], y + b.rect[1], b.rect[2], b.rect[3]);
+        let hot = over == Some(b.zone) && !(b.zone == 20 && dragging.as_ref().is_some_and(|d| d.key == "sep"));
+        let list = zone_list(&st.v, b.zone);
+        if let Some(pm) = pm.as_deref_mut() {
+            let hk = st.motion.to(crate::draw::mid("zonehot", b.zone), hot as u8 as f32, 160.0, crate::draw::OUT_CUBIC);
+            if b.zone == 28 {
+                edged(pm, bx, by, bw, bh, 14.0, crate::draw::lerp(t.container, crate::draw::lerp(t.container, t.accent, 0.14), hk), 1.0 + hk, crate::draw::lerp(t.ring, t.accent, hk), s);
+                let label = if dragging.as_ref().is_some_and(|d| d.from != 28) { "Drop here to take it out of the menu" } else { "Not in the menu (drag one in to add it)" };
+                p.text_k(pm, label, (bx + 12.0) * s, (by + 16.0) * s, 10.0 * s, t.sub, 0);
+            } else if hk > 0.01 {
+                // (a place in the menu lit as something's carried over it)
+                Painter::outlined(pm, bx * s, by * s, bw * s, bh * s, 12.0 * s, alpha(t.accent, 0.08 * hk), (1.0 + hk) * s, alpha(t.accent, hk));
+            }
+            if list.is_empty() && b.zone != 28 {
+                let msg = if b.zone == 20 { "Drop items here for tiles" } else { "Drop items here for rows" };
+                let tw = p.width(msg, 11.0 * s) / s;
+                p.text_k(pm, msg, (bx + (bw - tw) / 2.0) * s, (by + bh / 2.0 + 4.0) * s, 11.0 * s, t.sub, 0);
+            }
+        }
+        for (k, (c, key)) in b.chips.iter().zip(&list).enumerate() {
+            let n = menu_n(b.zone, key, k);
+            let (mut cx, mut cy, cw, ch) = (x + c[0], y + c[1], c[2], c[3]);
+            let moving = dragging.as_ref().is_some_and(|d| d.from == b.zone && d.index == k);
+            let hit = Hit::Chip(b.zone, k);
+            if let Some(pm) = pm.as_deref_mut() {
+                cx = x + st.motion.to(crate::draw::mid("chipx", n), c[0], 380.0, crate::draw::SPRINGY);
+                cy = y + st.motion.to(crate::draw::mid("chipy", n), c[1], 380.0, crate::draw::SPRINGY);
+                let a = 1.0 - 0.7 * st.motion.to(crate::draw::mid("chipghost", n), moving as u8 as f32, 140.0, crate::draw::OUT_CUBIC);
+                let hov = st.hover.as_ref() == Some(&hit) && dragging.is_none();
+                let hk = st.motion.to(crate::draw::mid("chiphov", n), hov as u8 as f32, 160.0, crate::draw::OUT_CUBIC);
+                let (name, icon) = menu_name(key);
+                let off = key == "poweroff";
+                match b.zone {
+                    20 => {
+                        // a tile, as the menu has it
+                        let word = crate::menu::desk_item(key).map_or(name, |d| d.3);
+                        let body = if off { alpha(red, 0.18 + 0.1 * hk) } else { crate::draw::lerp(p.colors.softer, p.colors.soft, hk) };
+                        Painter::pill(pm, cx * s, cy * s, cw * s, ch * s, 12.0 * s, alpha(body, a));
+                        glyph_f(p, pm, icon, cx + cw / 2.0, cy + 23.0, 21.0, alpha(if off { red } else { t.text }, a), s, false);
+                        let mut px = 10.5 * s;
+                        let w0 = p.width_k(word, px, 5);
+                        if w0 > (cw - 8.0) * s { px *= ((cw - 8.0) * s / w0).max(0.7); }
+                        let ww = p.width_k(word, px, 5);
+                        p.text_k(pm, word, (cx + cw / 2.0) * s - ww / 2.0, (cy + 45.0) * s, px, alpha(if off { red } else { t.sub }, a), 5);
+                    }
+                    21 => {
+                        // a row, or a line between rows
+                        if hk > 0.01 { Painter::pill(pm, cx * s, cy * s, cw * s, ch * s, 11.0 * s, alpha(p.colors.softer, hk * a)); }
+                        if key == "sep" {
+                            crate::draw::divider(pm, (cx + 8.0) * s, (cy + ch / 2.0 - 0.5) * s, (cw - 16.0) * s, s, alpha(if hk > 0.01 { t.sub } else { p.colors.soft }, a));
+                        } else {
+                            glyph_f(p, pm, icon, cx + 20.0, cy + ch / 2.0, 19.0, alpha(if off { red } else { t.sub }, a), s, false);
+                            p.text(pm, name, (cx + 42.0) * s, (cy + ch / 2.0) * s, 13.5 * s, alpha(if off { red } else { t.text }, a), false);
+                        }
+                    }
+                    _ => {
+                        let base = crate::draw::lerp(t.control, crate::draw::lerp(t.high, t.text, 0.08), hk);
+                        edged(pm, cx, cy, cw, ch, 10.0, alpha(base, a), 1.0, alpha(t.ring, a), s);
+                        glyph_f(p, pm, icon, cx + 12.0 + 8.5, cy + 18.0, 17.0, alpha(t.accent, a), s, false);
+                        let label = p.fit(name, 12.0 * s, 0, (cw - 47.0) * s);
+                        p.text_k(pm, &label, (cx + 35.0) * s, (cy + 18.0) * s, 12.0 * s, alpha(t.text, a), 0);
+                    }
+                }
+            }
+            hits.push((cx, cy, cw, ch, hit));
+        }
+    }
+    h
+}
+
+// ── the tray's apps put in order (30: on the bar, 31: hidden), from the ones there now ──
+
+/// the tray's apps now: on the bar in their order, and hidden
+fn tray_lists(v: &Value) -> (Vec<String>, Vec<String>) {
+    let hidden: Vec<String> = get(v, "bar.tray.apps")["hidden"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).map(String::from).collect()).unwrap_or_default();
+    let live: Vec<String> = crate::tray::LIVE.lock().map(|l| l.iter().map(|a| a.0.clone()).collect()).unwrap_or_default();
+    let mut seen = Vec::new();
+    let live: Vec<String> = live.into_iter().filter(|k| { let n = !seen.contains(k); seen.push(k.clone()); n }).collect();
+    live.into_iter().partition(|k| !hidden.contains(k))
+}
+/// an app's name and icon, as the tray has it
+fn tray_app(id: &str) -> (String, Option<tiny_skia::Pixmap>) {
+    crate::tray::LIVE.lock().ok().and_then(|l| l.iter().find(|a| a.0 == id).map(|a| (a.1.clone(), a.2.clone()))).unwrap_or((id.to_string(), None))
+}
+fn tray_pic(pm: &mut PixmapMut, pic: Option<&tiny_skia::Pixmap>, x: f32, y: f32, size: f32, s: f32, a: f32) {
+    let Some(ic) = pic else { return };
+    let k = size * s / ic.width().max(1) as f32;
+    pm.draw_pixmap(0, 0, ic.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, opacity: a, ..Default::default() }, tiny_skia::Transform::from_row(k, 0.0, 0.0, k, x * s, y * s), None);
+}
+
+/// let go of a tray app: put in its place among the others, or hidden / shown again
+fn tray_release(st: &mut Prefs, d: ZDrag) -> crate::prefs::Do {
+    use crate::prefs::Do;
+    if !d.moved { return Do::Nothing; }
+    let Some(b) = zone_at(st, d.at.0, d.at.1).cloned().filter(|b| b.zone >= 30) else { return Do::Nothing };
+    let (mut shown, mut hidden) = tray_lists(&st.v);
+    match d.from { 30 if d.index < shown.len() => { shown.remove(d.index); } 31 if d.index < hidden.len() => { hidden.remove(d.index); } _ => return Do::Nothing }
+    let mut i = b.chips.iter().filter(|c| { let (cx, cy) = (c[0] + c[2] / 2.0, c[1] + c[3] / 2.0); cy < d.at.1 - c[3] / 2.0 || ((cy - d.at.1).abs() <= c[3] / 2.0 && cx < d.at.0) }).count();
+    if b.zone == d.from && d.index < i { i -= 1; }
+    let l = if b.zone == 30 { &mut shown } else { &mut hidden };
+    l.insert(i.min(l.len()), d.key.clone());
+    // (apps not running now keep their places after these, and stay hidden if they were)
+    let old = get(&st.v, "bar.tray.apps");
+    let words = |k: &str| -> Vec<String> { old[k].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).map(String::from).collect()).unwrap_or_default() };
+    let mut order: Vec<String> = shown.iter().chain(&hidden).cloned().collect();
+    order.extend(words("order").into_iter().filter(|k| !shown.contains(k) && !hidden.contains(k)));
+    let mut gone: Vec<String> = hidden.clone();
+    gone.extend(words("hidden").into_iter().filter(|k| !shown.contains(k) && !hidden.contains(k)));
+    Do::Write("bar.tray.apps", serde_json::json!({ "order": order, "hidden": gone }))
+}
+
+/// the editor: the tray's apps as chips, on the bar in their order, and the hidden ones
+#[allow(clippy::too_many_arguments)]
+fn tray_editor(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32, s: f32, st: &mut Prefs, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> f32 {
+    let t = tones(p);
+    let (shown, hidden) = tray_lists(&st.v);
+    let live: Vec<String> = crate::tray::LIVE.lock().map(|l| l.iter().map(|a| a.0.clone()).collect()).unwrap_or_default();
+    let dragging = st.zdrag.as_ref().filter(|d| d.moved).cloned();
+    let over = zone_over(st);
+    // where everything goes: a box of each, its chips flowed in rows
+    let mut boxes: Vec<ZBox> = Vec::new();
+    let mut yy = 34.0;
+    for (zone, list) in [(30usize, &shown), (31, &hidden)] {
+        let ws: Vec<f32> = list.iter().map(|k| (p.width(&tray_app(k).0, 12.0 * s) / s + 47.0).min(w - 32.0)).collect();
+        let (at, fh) = flow(&ws, w - 16.0, 6.0, 36.0);
+        let bh = fh.max(36.0) + 40.0;
+        boxes.push(ZBox { zone, rect: [0.0, yy, w, bh], chips: at.iter().zip(&ws).map(|(a, cw)| [8.0 + a.0, yy + 30.0 + a.1, *cw, 36.0]).collect() });
+        yy += bh + 10.0;
+    }
+    let h = yy - 10.0;
+    st.zgeo.retain(|b| b.zone < 30);
+    st.zgeo.extend(boxes.iter().map(|b| ZBox { zone: b.zone, rect: [b.rect[0] + x, b.rect[1] + y, b.rect[2], b.rect[3]], chips: b.chips.iter().map(|c| [c[0] + x, c[1] + y, c[2], c[3]]).collect() }));
+    if let Some(pm) = pm.as_deref_mut() {
+        for (i, l) in wrap(p, "The apps in the tray now. Drag them into the order you want, or down to hide one (it's still running).", 11.0 * s, w * s).iter().enumerate() {
+            p.text_k(pm, l, x * s, (y + 8.0 + i as f32 * 15.0) * s, 11.0 * s, t.sub, 0);
+        }
+    }
+    for b in &boxes {
+        let (bx, by, bw, bh) = (x + b.rect[0], y + b.rect[1], b.rect[2], b.rect[3]);
+        let list = if b.zone == 30 { &shown } else { &hidden };
+        if let Some(pm) = pm.as_deref_mut() {
+            let hk = st.motion.to(crate::draw::mid("zonehot", b.zone), (over == Some(b.zone)) as u8 as f32, 160.0, crate::draw::OUT_CUBIC);
+            edged(pm, bx, by, bw, bh, 14.0, crate::draw::lerp(t.container, crate::draw::lerp(t.container, t.accent, 0.14), hk), 1.0 + hk, crate::draw::lerp(t.ring, t.accent, hk), s);
+            let label = if b.zone == 30 { "On the bar, left to right" } else if dragging.as_ref().is_some_and(|d| d.from == 30) { "Drop here to hide it" } else { "Hidden (drag one up to show it again)" };
+            p.text_k(pm, label, (bx + 12.0) * s, (by + 16.0) * s, 10.0 * s, t.sub, 0);
+            if list.is_empty() {
+                let msg = if b.zone == 31 { "Nothing hidden" } else if live.is_empty() { "No apps in the tray right now" } else { "Every app is hidden" };
+                p.text_k(pm, msg, (bx + 12.0) * s, (by + 44.0) * s, 11.0 * s, t.sub, 0);
+            }
+        }
+        for (k, (c, id)) in b.chips.iter().zip(list).enumerate() {
+            let n = 900 + live.iter().position(|l| l == id).unwrap_or(k);
+            let (mut cx, mut cy, cw) = (x + c[0], y + c[1], c[2]);
+            let hit = Hit::Chip(b.zone, k);
+            let moving = dragging.as_ref().is_some_and(|d| d.from == b.zone && d.index == k);
+            if let Some(pm) = pm.as_deref_mut() {
+                cx = x + st.motion.to(crate::draw::mid("chipx", n), c[0], 380.0, crate::draw::SPRINGY);
+                cy = y + st.motion.to(crate::draw::mid("chipy", n), c[1], 380.0, crate::draw::SPRINGY);
+                let a = 1.0 - 0.7 * st.motion.to(crate::draw::mid("chipghost", n), moving as u8 as f32, 140.0, crate::draw::OUT_CUBIC);
+                let hov = st.hover.as_ref() == Some(&hit) && dragging.is_none();
+                let hk = st.motion.to(crate::draw::mid("chiphov", n), hov as u8 as f32, 160.0, crate::draw::OUT_CUBIC);
+                let base = if b.zone == 31 { t.control } else { t.high };
+                edged(pm, cx, cy, cw, 36.0, 10.0, alpha(crate::draw::lerp(base, crate::draw::lerp(t.high, t.text, 0.08), hk), a), 1.0, alpha(t.ring, a), s);
+                let (name, pic) = tray_app(id);
+                let a2 = if b.zone == 31 { a * 0.55 } else { a };
+                tray_pic(pm, pic.as_ref(), cx + 12.0, cy + 9.0, 18.0, s, a2);
+                let label = p.fit(&name, 12.0 * s, 0, (cw - 47.0) * s);
+                p.text_k(pm, &label, (cx + 35.0) * s, (cy + 18.0) * s, 12.0 * s, alpha(if b.zone == 31 { t.sub } else { t.text }, a), 0);
+            }
+            hits.push((cx, cy, cw, 36.0, hit));
+        }
+    }
+    h
+}
+
 /// the chip being dragged, drawn over everything at the pointer (picked up: it grows into place)
 pub fn drag_chip(p: &mut Painter, pm: &mut PixmapMut, s: f32, st: &mut Prefs) {
     let on = st.zdrag.as_ref().is_some_and(|d| d.moved);
     let k = st.motion.to(crate::draw::mid("chiplift", 0), on as u8 as f32, 160.0, crate::draw::OUT_BACK);
     let Some(d) = st.zdrag.as_ref().filter(|d| d.moved) else { return };
     let t = tones(p);
-    let (name, icon) = mod_name(&d.key);
+    if d.from >= 30 {
+        // (a tray app: its own icon and name)
+        let (name, pic) = tray_app(&d.key);
+        let z = (0.86 + 0.14 * k).max(0.5);
+        let s = s * z;
+        let w = p.width_k(&name, 12.0 * s, 5) / s + 17.0 + 6.0 + 24.0;
+        let (x, y) = (d.at.0 / z - w / 2.0, d.at.1 / z - 19.0);
+        edged(pm, x, y, w, 38.0, 10.0, t.acc_box, 2.0, t.accent, s);
+        tray_pic(pm, pic.as_ref(), x + 12.0, y + 19.0 - 9.0, 18.0, s, 1.0);
+        p.text_k(pm, &name, (x + 35.0) * s, (y + 19.0) * s, 12.0 * s, t.on_acc_box, 5);
+        return;
+    }
+    let (name, icon) = if d.from >= 20 { menu_name(&d.key) } else { mod_name(&d.key) };
     // (drawn at its size times z about the pointer)
     let z = (0.86 + 0.14 * k).max(0.5);
     let s = s * z;
