@@ -253,13 +253,15 @@ pub fn helper_window(app_id: &str) -> bool {
     app_id.to_ascii_lowercase().contains("xwaylandvideobridge")
 }
 
-/// xwaylandvideobridge on niri or mango: autostarted at every login (its XDG autostart entry), it
+/// xwaylandvideobridge on niri, mango or Hyprland: autostarted at every login (its XDG autostart entry), it
 /// shows only a black window there that can't be closed, and screen sharing works without it. Kept
 /// out of these sessions: NotShowIn= on a copy in ~/.config/autostart (Plasma and other desktops
 /// still start it; deleting the copy undoes it), and stopped now, for a while after login (it can
-/// start after the shell). Hyprland keeps it (its users hide it with window rules)
+/// start after the shell). Hyprland too since 7.1.10: it was left for window rules to hide, but
+/// Monolith sets none, and on Fedora (KDE spins, Nobara, Bazzite ship it) it stayed a black
+/// window nothing could close
 pub fn keep_out_video_bridge() {
-    if crate::hypr::here() || (std::env::var_os("NIRI_SOCKET").is_none() && !crate::mango::here()) { return; }
+    if !crate::hypr::here() && std::env::var_os("NIRI_SOCKET").is_none() && !crate::mango::here() { return; }
     std::thread::spawn(|| {
         let home = std::env::var("HOME").unwrap_or_default();
         let cfg = std::env::var("XDG_CONFIG_HOME").ok().filter(|s| !s.is_empty()).unwrap_or(format!("{home}/.config"));
@@ -274,7 +276,7 @@ pub fn keep_out_video_bridge() {
             let mine = format!("{cfg}/autostart/{n}");
             let text = std::fs::read_to_string(&mine).or_else(|_| std::fs::read_to_string(format!("/etc/xdg/autostart/{n}"))).unwrap_or_default();
             if text.is_empty() { continue; }
-            if let Some(t) = not_show_in(&text, &["niri", "Niri", "mango"]) {
+            if let Some(t) = not_show_in(&text, &["niri", "Niri", "mango", "Hyprland"]) {
                 let _ = std::fs::create_dir_all(format!("{cfg}/autostart"));
                 let _ = std::fs::write(&mine, t);
             }

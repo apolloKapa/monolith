@@ -8,8 +8,10 @@ use crate::cc::glyph_f;
 use crate::draw::Painter;
 
 /// the surface: the card's 340 wide, as tall as its picture and its row of buttons
-pub const W: u32 = 340;
-pub const H: u32 = 248;
+/// the margin: 10, more as Roundness makes its corners cut in; the window grows by it
+fn pad() -> f32 { crate::draw::pad_in(22.0, 340.0, 248.0, 10.0) }
+pub fn w() -> u32 { (320.0 + 2.0 * pad()).round() as u32 }
+pub fn h() -> u32 { (180.0 + 8.0 + 40.0 + 2.0 * pad()).round() as u32 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Hit { Picture, Edit, Copy, Pin, Folder, Delete, Close }
@@ -47,8 +49,11 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, img: Op
     Painter::pill(&mut pm, 0.0, 0.0, wl * s, hl * s, 22.0 * s, crate::draw::rim(if ow > 0.0 { oc } else { hair }, frame));
     Painter::pill(&mut pm, s, s, (wl - 2.0) * s, (hl - 2.0) * s, 21.0 * s, frame);
     // the picture, fitted whole into its box
-    let (bx, by, bw, bh) = (10.0, 10.0, wl - 20.0, 180.0);
-    Painter::pill(&mut pm, bx * s, by * s, bw * s, bh * s, 16.0 * s, if hover == Some(Hit::Picture) { high } else { container });
+    let pd = pad();
+    let (bx, by, bw, bh) = (pd, pd, wl - 2.0 * pd, 180.0);
+    // (its corner as the window's, less the margin: the two curves run side by side)
+    let inner_r = (crate::draw::drawn_corner(22.0, wl, hl) - pd).max(6.0);
+    crate::draw::capped(inner_r * s, || Painter::pill(&mut pm, bx * s, by * s, bw * s, bh * s, 16.0 * s, if hover == Some(Hit::Picture) { high } else { container }));
     if let Some(img) = img {
         let k = (bw * s / img.width() as f32).min(bh * s / img.height() as f32);
         let (dx, dy) = (bx * s + (bw * s - img.width() as f32 * k) / 2.0, by * s + (bh * s - img.height() as f32 * k) / 2.0);
@@ -56,7 +61,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, img: Op
         let mut mask = tiny_skia::Mask::new(w, h);
         if let Some(m) = &mut mask {
             let mut bytes = vec![0u8; (w * h * 4) as usize];
-            if let Some(mut mp) = PixmapMut::from_bytes(&mut bytes, w, h) { Painter::pill(&mut mp, bx * s, by * s, bw * s, bh * s, 16.0 * s, tiny_skia::Color::WHITE); }
+            if let Some(mut mp) = PixmapMut::from_bytes(&mut bytes, w, h) { crate::draw::capped(inner_r * s, || Painter::pill(&mut mp, bx * s, by * s, bw * s, bh * s, 16.0 * s, tiny_skia::Color::WHITE)); }
             for (d, px) in m.data_mut().iter_mut().zip(bytes.chunks_exact(4)) { *d = px[3]; }
         }
         pm.draw_pixmap(0, 0, img.as_ref(), &PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() }, Transform::from_row(k, 0.0, 0.0, k, dx, dy), mask.as_ref());
@@ -94,5 +99,23 @@ pub fn act(hit: Hit, file: &str) {
         Hit::Folder => { if let Some(d) = std::path::Path::new(file).parent() { crate::reap::bg(Command::new("xdg-open").arg(d).spawn()); } }
         Hit::Delete => { let _ = std::fs::remove_file(file); }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// (a look at it: the card drawn to $SHOT_PNG at the Roundness in $HOME's settings)
+    #[test]
+    #[ignore]
+    fn draw_the_card() {
+        let Ok(out) = std::env::var("SHOT_PNG") else { return };
+        let s = 2.0;
+        let (w, h) = ((super::w() as f32 * s) as u32, (super::h() as f32 * s) as u32);
+        let mut buf = vec![0u8; (w * h * 4) as usize];
+        let mut p = crate::draw::Painter::new();
+        let mut img = tiny_skia::Pixmap::new(640, 360).unwrap();
+        img.fill(tiny_skia::Color::from_rgba8(200, 120, 60, 255));
+        super::paint(&mut p, &mut buf, w, h, s, Some(&img), true, 1.0, 0.6, None);
+        tiny_skia::PixmapRef::from_bytes(&buf, w, h).unwrap().to_owned().save_png(out).unwrap();
     }
 }

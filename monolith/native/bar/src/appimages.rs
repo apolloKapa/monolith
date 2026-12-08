@@ -171,16 +171,19 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     Painter::pill(&mut pm, s, s, (wl - 2.0) * s, (hl - 2.0) * s, 21.0 * s, frame);
     crate::finish::panel(&mut pm, s, s, (wl - 2.0) * s, (hl - 2.0) * s, 21.0 * s, s, accent);
     crate::finish::glass_pane(&mut pm, s, s, (wl - 2.0) * s, (hl - 2.0) * s, 21.0 * s);
-    let m = 18.0;
+    // (the margin: 18, more as Roundness makes the window's corners cut in)
+    let m = crate::draw::pad_in(22.0, wl, hl, 18.0);
     // the header
     Painter::pill(&mut pm, m * s, m * s, 44.0 * s, 44.0 * s, 22.0 * s, accent);
     glyph_f(p, &mut pm, "deployed_code", m + 22.0, m + 22.0, 24.0, on_primary, s, true);
     p.text_k(&mut pm, "AppImages", (m + 56.0) * s, (m + 12.0) * s, 20.0 * s, text, 5);
     let home = std::env::var("HOME").unwrap_or_default();
     let fol = folder().replacen(&home, "~", 1);
-    p.text_k(&mut pm, &format!("Drop one here and it's ready to go: in {fol}, in the launcher and the dock, with its own icon"), (m + 56.0) * s, (m + 33.0) * s, 11.5 * s, sub, 0);
-    glyph_f(p, &mut pm, "close", wl - 34.0, 34.0, 22.0, if st.hover == Some(Hit::Close) { text } else { sub }, s, false);
-    hits.push((wl - 52.0, 16.0, 36.0, 36.0, Hit::Close));
+    // (shortened to fit before the close button: it ran off the window's edge)
+    let said = p.fit(&format!("Drop one here and it's ready to go: in {fol}, in the launcher and the dock, with its own icon"), 11.5 * s, 0, (wl - 2.0 * m - 56.0 - 40.0) * s);
+    p.text_k(&mut pm, &said, (m + 56.0) * s, (m + 33.0) * s, 11.5 * s, sub, 0);
+    glyph_f(p, &mut pm, "close", wl - m - 16.0, m + 16.0, 22.0, if st.hover == Some(Hit::Close) { text } else { sub }, s, false);
+    hits.push((wl - m - 34.0, m - 2.0, 36.0, 36.0, Hit::Close));
     // the drop zone: a dashed outline, lit while something's dragged over it
     let (zx, zy, zw, zh) = (m, m + 44.0 + 14.0, wl - 2.0 * m, 170.0);
     let on = st.drop_hover;

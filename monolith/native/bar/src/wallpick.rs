@@ -12,7 +12,8 @@ use crate::draw::Painter;
 
 /// the panel's size on a screen of `sw` x `sh` (wall/WallpaperPicker.qml: 80 and 100 in from the edges, at most 1560 x 860)
 pub fn size_for(sw: u32, sh: u32) -> (u32, u32) { (sw.saturating_sub(80).clamp(600, 1560), sh.saturating_sub(100).clamp(420, 860)) }
-const PAD: f32 = 18.0;
+/// the panel's margin: 18, more as Roundness makes its corners (24) cut in
+fn pad() -> f32 { crate::draw::pad_in(24.0, 2000.0, 2000.0, 18.0) }
 /// thumbnails: a grid's, and the big ones the coverflow shows (only near the one in the middle)
 pub const SMALL: (u32, u32) = (384, 240);
 pub const BIG: (u32, u32) = (768, 460);
@@ -808,7 +809,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     hits.push((0.0, 0.0, wl, hl, Hit::Panel));
     // the panel
     if let Some(path) = round_rect(0.0, 0.0, w as f32, h as f32, 24.0 * s) { fill(&mut pm, &path, t.frame); if t.ow > 0.0 { stroke(&mut pm, &path, t.oc, t.ow * s); } }
-    let (x0, y0, cwid) = (PAD, PAD, wl - 2.0 * PAD);
+    let (x0, y0, cwid) = (pad(), pad(), wl - 2.0 * pad());
     let hov = st.hover;
     // ── the header: 40 high ──
     let mid = y0 + 20.0;
@@ -884,10 +885,10 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     }
     CHROME.with(|c| *c.borrow_mut() = Some((chrome_key.clone(), pm.data_mut().to_vec(), hits.clone())));
     }
-    let (x0, y0, cwid) = (PAD, PAD, wl - 2.0 * PAD);
+    let (x0, y0, cwid) = (pad(), pad(), wl - 2.0 * pad());
     // ── the tab's content: under the header; sliding in from the side it's on ──
     let body_y = y0 + 40.0 + 12.0;
-    let body_h = hl - PAD - body_y;
+    let body_h = hl - pad() - body_y;
     let k = st.tab_k.now();
     let shift = (st.tab as f32 - st.tab_from as f32).signum() * 70.0 * (1.0 - k);
     drop(_a);
@@ -1805,7 +1806,7 @@ fn ws_body(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, ox: f
         y += chips(p, pm, t, ox, lab, y, cw, &days, &|i| popular && DAYS[i].0 == q.days, hv, &Hit::WsDays, s, hits) + 18.0;
         row(p, pm, y, "Age rating", "");
         y += chips(p, pm, t, ox, lab, y, cw, AGES, &|i| AGES[i] == q.age, hv, &Hit::WsAge, s, hits) + 18.0;
-        row(p, pm, y, "Genres", "all picked must match");
+        row(p, pm, y, "Genres", "only these: none picked, any");
         y += chips(p, pm, t, ox, lab, y, cw, GENRES, &|i| q.genres.iter().any(|g| g == GENRES[i]), hv, &Hit::WsGenre, s, hits) + 18.0;
         row(p, pm, y, "Other", "all picked must match");
         y += chips(p, pm, t, ox, lab, y, cw, MISC, &|i| q.misc.iter().any(|g| g == MISC[i]), hv, &Hit::WsMisc, s, hits) + 22.0;

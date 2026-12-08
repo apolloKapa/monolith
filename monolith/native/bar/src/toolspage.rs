@@ -144,7 +144,9 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, wf: f32, t: &
     // ── the timer ──
     let (tx, ty) = (x0, top);
     Painter::pill(pm, tx * s, ty * s, cw1 * s, ch * s, 16.0 * s, card);
-    p.text_k(pm, "Timer", (tx + 16.0) * s, (ty + 22.0) * s, 13.5 * s, text, 5);
+    // (a card's title moves in from its corner as far as Roundness makes it cut in)
+    let ce = (crate::draw::pad_in(16.0, cw1.min(cw2).min(cw3), ch, 16.0) - 16.0).max(0.0);
+    p.text_k(pm, "Timer", (tx + 16.0 + ce) * s, (ty + 22.0) * s, 13.5 * s, text, 5);
     // a ring that empties as the time runs out
     let (rcx, rcy, rr) = (tx + cw1 / 2.0, ty + 150.0, 78.0);
     let frac = if timer.total > 0 { timer.remaining as f32 / timer.total as f32 } else { 0.0 };
@@ -177,13 +179,17 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, wf: f32, t: &
     // ── the notes: the list, and the one open ──
     let (nx, ny) = (x0 + cw1 + gap, top);
     Painter::pill(pm, nx * s, ny * s, cw2 * s, ch * s, 16.0 * s, card);
-    p.text_k(pm, "Notes", (nx + 16.0) * s, (ny + 22.0) * s, 13.5 * s, text, 5);
-    Painter::pill(pm, (nx + cw2 - 44.0) * s, (ny + 8.0) * s, 30.0 * s, 30.0 * s, 15.0 * s, if hover == Some(Hit::NewNote) { highest } else { high });
-    glyph_f(p, pm, "add", nx + cw2 - 29.0, ny + 23.0, 18.0, text, s, false);
-    hits.push((nx + cw2 - 44.0, ny + 8.0, 30.0, 30.0, Hit::NewNote));
+    p.text_k(pm, "Notes", (nx + 16.0 + ce) * s, (ny + 22.0) * s, 13.5 * s, text, 5);
+    Painter::pill(pm, (nx + cw2 - 44.0 - ce) * s, (ny + 8.0) * s, 30.0 * s, 30.0 * s, 15.0 * s, if hover == Some(Hit::NewNote) { highest } else { high });
+    glyph_f(p, pm, "add", nx + cw2 - 29.0 - ce, ny + 23.0, 18.0, text, s, false);
+    hits.push((nx + cw2 - 44.0 - ce, ny + 8.0, 30.0, 30.0, Hit::NewNote));
     let list_w = 128.0;
     let mut ly = ny + 46.0;
-    if notes.is_empty() { p.text_k(pm, "No notes yet: + makes one", (nx + 16.0) * s, (ny + 70.0) * s, 11.5 * s, sub, 0); }
+    // (on two lines: on one it ran into the open note's box)
+    if notes.is_empty() {
+        p.text_k(pm, "No notes yet:", (nx + 16.0) * s, (ny + 70.0) * s, 11.5 * s, sub, 0);
+        p.text_k(pm, "+ makes one", (nx + 16.0) * s, (ny + 86.0) * s, 11.5 * s, sub, 0);
+    }
     for (i, n) in notes.iter().enumerate().take(9) {
         let open = t.sel.as_deref() == Some(n.id.as_str());
         let head = if !n.title.trim().is_empty() { n.title.clone() } else { n.content.lines().find(|l| !l.trim().is_empty()).unwrap_or("Empty note").to_string() };
@@ -198,28 +204,30 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, wf: f32, t: &
     // the open note: its words, wrapped, a cursor while writing
     let (ex, ey, ew, eh) = (nx + list_w + 18.0, ny + 46.0, cw2 - list_w - 28.0, ch - 56.0);
     Painter::pill(pm, ex * s, ey * s, ew * s, eh * s, 12.0 * s, if t.editing { highest } else { high });
+    // (its words keep in from its corners as far as Roundness makes them cut in)
+    let ep = crate::draw::pad_in(12.0, ew, eh, 12.0);
     if let Some(n) = t.sel.as_ref().and_then(|id| notes.iter().find(|n| &n.id == id)) {
         hits.push((ex, ey, ew, eh, Hit::Editor));
-        let ls = lines(p, &n.content, 12.0 * s, (ew - 24.0) * s);
-        let mut yy = ey + 20.0;
+        let ls = lines(p, &n.content, 12.0 * s, (ew - 2.0 * ep) * s);
+        let mut yy = ey + ep + 8.0;
         let total = n.content.chars().count();
         let cur = t.cursor.min(total);
         for (k, (start, l)) in ls.iter().enumerate() {
-            if yy > ey + eh - 40.0 { break; }
-            p.text_k(pm, l, (ex + 12.0) * s, yy * s, 12.0 * s, text, 0);
+            if yy > ey + eh - 40.0 - (ep - 12.0) { break; }
+            p.text_k(pm, l, (ex + ep) * s, yy * s, 12.0 * s, text, 0);
             let end = start + l.chars().count();
             let next_start = ls.get(k + 1).map_or(usize::MAX, |n| n.0);
             if t.editing && cur >= *start && (cur < next_start || k + 1 == ls.len()) && cur <= end.max(*start) + 1 {
                 let before: String = l.chars().take(cur - start).collect();
-                let cxp = ex + 12.0 + p.width(&before, 12.0 * s) / s;
+                let cxp = ex + ep + p.width(&before, 12.0 * s) / s;
                 Painter::pill(pm, cxp * s, (yy - 8.0) * s, 1.5 * s, 16.0 * s, 0.0, text);
             }
             yy += 18.0;
         }
-        if n.content.is_empty() && !t.editing { p.text_k(pm, "Click to write", (ex + 12.0) * s, (ey + 20.0) * s, 12.0 * s, sub, 0); }
+        if n.content.is_empty() && !t.editing { p.text_k(pm, "Click to write", (ex + ep) * s, (ey + ep + 8.0) * s, 12.0 * s, sub, 0); }
         // pin it, take it away
-        let by = ey + eh - 36.0;
-        let mut bx = ex + ew - 36.0;
+        let by = ey + eh - 36.0 - (ep - 12.0);
+        let mut bx = ex + ew - 36.0 - (ep - 12.0);
         for (ic, h, col) in [("delete", Hit::Delete, danger), ("push_pin", Hit::Pin, if n.pinned { accent } else { text })] {
             Painter::pill(pm, bx * s, by * s, 28.0 * s, 28.0 * s, 14.0 * s, if hover == Some(h) { highest } else { alpha(card, 0.8) });
             glyph_f(p, pm, ic, bx + 14.0, by + 14.0, 16.0, col, s, n.pinned && h == Hit::Pin);
@@ -227,12 +235,12 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, wf: f32, t: &
             bx -= 34.0;
         }
     } else {
-        p.text_k(pm, "Pick a note", (ex + 12.0) * s, (ey + 20.0) * s, 12.0 * s, sub, 0);
+        p.text_k(pm, "Pick a note", (ex + ep) * s, (ey + ep + 8.0) * s, 12.0 * s, sub, 0);
     }
     // ── the converter ──
     let (vx, vy) = (nx + cw2 + gap, top);
     Painter::pill(pm, vx * s, vy * s, cw3 * s, ch * s, 16.0 * s, card);
-    p.text_k(pm, "Convert", (vx + 16.0) * s, (vy + 22.0) * s, 13.5 * s, text, 5);
+    p.text_k(pm, "Convert", (vx + 16.0 + ce) * s, (vy + 22.0) * s, 13.5 * s, text, 5);
     let mut kx = vx + 16.0;
     let mut ky = vy + 44.0;
     for (i, (name, _)) in KINDS.iter().enumerate() {

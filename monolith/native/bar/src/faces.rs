@@ -527,6 +527,8 @@ pub fn wellbeing(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, d:
         let tx = x0 + p.width_k(&tot, 34.0, 3) + 10.0;
         let mid = y + line - 6.0 - 7.0;
         p.text(pm, &icon(if diff > 0 { "trending_up" } else { "trending_down" }).to_string(), tx * k, mid * k, 13.0 * k, sub, true);
+        // (shortened to fit: it ran off the card's right edge)
+        let dt = p.fit(&dt, 10.0 * k, 0, (iw - x0 - tx - 16.0).max(0.0) * k);
         p.text(pm, &dt, (tx + 16.0) * k, mid * k, 10.0 * k, sub, false);
     }
     y += line + 8.0;

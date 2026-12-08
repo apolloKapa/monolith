@@ -1002,6 +1002,33 @@ pub fn theme_corner(h: f32, extra: f32) -> f32 { if look().square { 0.0 } else {
 /// once they're round enough to cut into what sits near them (text and controls stay clear of the curve)
 pub fn inset(r: f32, base: f32) -> f32 { base.max((r * 0.3 + base * 0.4).round()) }
 
+/// the corner a box gets as drawn (logical): `r` as given to `Painter::pill` for a box `w`×`h`,
+/// with Roundness and the style on it as pill_plain does, and the Fluid style's rounder bubbles
+pub fn drawn_corner(r: f32, w: f32, h: f32) -> f32 {
+    let lk = look();
+    if lk.square { return 0.0; }
+    let c = corner(r.max(0.0).min(w / 2.0).min(h / 2.0), w, h, &lk);
+    // (a bubble: blob_draw's corner, a little wobble added)
+    if BUBBLY.with(|b| b.get()) && r > 2.0 && w >= 72.0 && h >= 56.0 { return c.max((r * 1.5).min(w.min(h) * 0.46) + 3.0); }
+    c
+}
+/// how far in from a box's edges text and controls keep (logical): at least `base`, more once its
+/// corners (as drawn: `drawn_corner`) are round enough to cut into what sits near them. A point
+/// that far in from both edges stays inside the curve with room to spare. Cards that place their
+/// text with this follow Roundness by themselves
+/// the room to keep at the top and bottom of a box with corners of `r` (as drawn, `w`×`h`) so a
+/// strip of content `side` in from its left and right stays clear of the curve: the sides kept as
+/// they are (a scrolling list's width, its text's wrapping, unchanged by Roundness)
+pub fn pad_v(r: f32, w: f32, h: f32, side: f32, base: f32) -> f32 {
+    let c = drawn_corner(r, w, h);
+    if c <= side { return base; }
+    (c - (c * c - (c - side) * (c - side)).sqrt() + 2.0).ceil().max(base)
+}
+pub fn pad_in(r: f32, w: f32, h: f32, base: f32) -> f32 {
+    let c = drawn_corner(r, w, h);
+    base.max((c * (1.0 - std::f32::consts::FRAC_1_SQRT_2) + 4.0).ceil())
+}
+
 thread_local! { static CAP: std::cell::Cell<f32> = const { std::cell::Cell::new(f32::MAX) }; static EXACT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 /// what's drawn in `f` has its corners exactly as given: a widget's card, whose corner was already
 /// worked out with Roundness (Theme.corner, or the widget's own Rounding). Drawn the usual way,
@@ -1513,6 +1540,32 @@ pub fn no_fade() -> bool { blobs_on() || crate::finish::glass_moving() }
 /// seconds since the shell started: the bubbles' clock (the same in every menu)
 pub fn clock_s() -> f32 { clock_start().elapsed().as_secs_f32() }
 fn clock_start() -> std::time::Instant { static T: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new(); *T.get_or_init(std::time::Instant::now) }
+/// A mask in the shape `Painter::pill` gives a box (Roundness, the style's smoothing, Cyberpunk's
+/// cut corners), added to `m` (canvas pixels). Pictures cut with a fixed radius poked out past the
+/// rounded box under them once Roundness was up (the system monitor's graphs, covers)
+pub fn pill_mask(m: &mut tiny_skia::Mask, x: f32, y: f32, w: f32, h: f32, r: f32) {
+    if !(w > 0.0 && h > 0.0) { return; }
+    let (fx, fy) = (x.floor(), y.floor());
+    let (pw, ph) = ((x + w).ceil() - fx, (y + h).ceil() - fy);
+    let Some(mut px) = tiny_skia::Pixmap::new(pw.max(1.0) as u32, ph.max(1.0) as u32) else { return };
+    Painter::pill_plain(&mut px.as_mut(), x - fx, y - fy, w, h, r, Color::WHITE);
+    let (mw, mh) = (m.width() as i32, m.height() as i32);
+    let (ox, oy, pw) = (fx as i32, fy as i32, px.width() as i32);
+    let src = px.data();
+    let dst = m.data_mut();
+    for yy in 0..px.height() as i32 {
+        let ty = oy + yy;
+        if ty < 0 || ty >= mh { continue; }
+        for xx in 0..pw {
+            let tx = ox + xx;
+            if tx < 0 || tx >= mw { continue; }
+            let a = src[((yy * pw + xx) * 4 + 3) as usize];
+            let d = &mut dst[(ty * mw + tx) as usize];
+            if a > *d { *d = a; }
+        }
+    }
+}
+
 /// the same clock in whole milliseconds (clock_s's steps grow as the shell runs: a 64th of a second
 /// after a day and a half)
 pub fn clock_ms() -> u64 { clock_start().elapsed().as_millis() as u64 }
@@ -2264,6 +2317,7 @@ pub fn edges_load() {
     let has = |k: &str| m.get(k).is_some_and(|x| !x.is_null());
     let on = has("layout/border|on") || (!has("layout/border|off") && has("layout/border|width"));
     EDGES.store(on, std::sync::atomic::Ordering::Relaxed);
+    if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("edges: borders {}", if on { "on" } else { "off" }); }
 }
 /// a window's outer line: its colour, or with Borders off the window's own fill (no line)
 pub fn rim(edge: Color, body: Color) -> Color { if edges() { edge } else { body } }

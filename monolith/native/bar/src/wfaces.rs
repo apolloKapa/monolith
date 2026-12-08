@@ -406,7 +406,8 @@ pub fn metric_card(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, 
     let text = p.colors.text;
     let on = rgb(p, "on_primary", (27, 27, 31), 1.0);
     let ink = |y: f32| if sunk(y) { on } else { text };
-    let pad = if small { 10.0 } else { 12.0 } * s;
+    // (in from the corners as far as they cut in: Roundness)
+    let pad = (if small { 10.0 } else { 12.0 } * s).max(r * (1.0 - std::f32::consts::FRAC_1_SQRT_2) * (1.0 + 0.6 * crate::draw::look().smooth) + 3.0 * s);
     let ic = if small { 26.0 } else { 30.0 } * s;
     let top = sunk(pad + ic / 2.0);
     let bubble = if top { c(0, 0, 0, 38) } else { alpha(p.colors.soft, 0.7) };

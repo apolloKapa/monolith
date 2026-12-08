@@ -13,8 +13,10 @@ pub const W: u32 = 560;
 pub const ROWS: usize = 8;
 pub const ROW: f32 = 50.0;
 const FIELD: f32 = 50.0;
-const PAD: f32 = 12.0;
-pub const H: u32 = (PAD * 2.0 + FIELD + 8.0 + ROW * ROWS as f32) as u32;
+/// the menu's margin: 12, more as Roundness makes its window's corners cut in
+fn pad() -> f32 { crate::draw::pad_in(24.0, 2000.0, 2000.0, 12.0) }
+/// the menu's height (as tall as its margin needs)
+pub fn h() -> u32 { (pad() * 2.0 + FIELD + 8.0 + ROW * ROWS as f32) as u32 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind { Apps, Clipboard, Emoji, Power, Keys, Windows }
@@ -414,7 +416,7 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
     crate::finish::waves(&mut pm, s, dy + s, wf - 2.0 * s, hf - dy - 2.0 * s, p.colors.accent, crate::draw::clock_s(), 0.8);
 
     // the search field
-    let (fx, fy, fw) = (PAD * s, dy + PAD * s, wf - 2.0 * PAD * s);
+    let (fx, fy, fw) = (pad() * s, dy + pad() * s, wf - 2.0 * pad() * s);
     Painter::pill(&mut pm, fx, fy, fw, FIELD * s, 18.0 * s, p.colors.soft);
     let mid = fy + FIELD * s / 2.0;
     p.text(&mut pm, "\u{e8b6}", fx + 14.0 * s, mid, 22.0 * s, dim, true);
@@ -571,7 +573,9 @@ const CATS_H: f32 = 44.0;
 /// the category tabs (Search → Category tabs): a name and the desktop Categories that count
 pub const CATS: &[(&str, &[&str])] = &[("All", &[]), ("Internet", &["Network", "WebBrowser", "Email", "Chat", "InstantMessaging"]), ("Games", &["Game"]),
     ("Media", &["AudioVideo", "Audio", "Video", "Graphics", "Photography"]), ("Office", &["Office"]), ("Development", &["Development"]), ("System", &["System", "Settings", "Utility"])];
-const LPAD: f32 = 11.0;
+/// the launcher's margin: 11, more as Roundness makes its window's corners cut in (the field and
+/// the grid's corners stayed out on the curve)
+fn lpad() -> f32 { crate::draw::pad_in(16.0, 2000.0, 2000.0, 11.0) }
 const LFIELD: f32 = 45.0;
 const LGAP: f32 = 9.0;
 pub const LROW: f32 = 52.0;
@@ -610,8 +614,8 @@ impl Lay {
         let list_h = if grid { (rows as f32 * GRID_H).min(apps.len().div_ceil(cols).max(1) as f32 * GRID_H) } else { rows.min(apps.len()).max(1) as f32 * LROW };
         let fixed = n("height", 0.0) as f32;
         l.page_h = if fixed > 0.0 { fixed } else if side { list_h.max(fav_block) } else { fav_block + list_h };
-        l.w = (page_w + 2.0 * LPAD).round() as u32;
-        l.h = (LPAD + LFIELD + LGAP + l.page_h + LPAD).round() as u32;
+        l.w = (page_w + 2.0 * lpad()).round() as u32;
+        l.h = (lpad() + LFIELD + LGAP + l.page_h + lpad()).round() as u32;
         l
     }
     fn side(&self) -> bool { self.place == "left" || self.place == "right" }
@@ -640,6 +644,16 @@ impl Lay {
             "bottom" => ((0.0, ph - fb, pw, fb), (0.0, 0.0, pw, ph - fb)),
             _ => ((0.0, 0.0, pw, fb), (0.0, fb, pw, ph - fb)),
         }
+    }
+    /// the favourites' box in the launcher (logical, as the hits) and how far they can scroll: a
+    /// column beside the apps holds more than fits when there are many (they were cut off, and the
+    /// wheel over them scrolled the apps)
+    pub fn fav_room(&self) -> ((f32, f32, f32, f32), f32) {
+        let fb = self.boxes().0;
+        let rows = self.favs.len().div_ceil(self.fav_cols.max(1));
+        let room = if self.side() { fb.3 } else { fb.3 - 12.0 };
+        let more = if self.favs.is_empty() { 0.0 } else { (rows as f32 * FAV_CELL - 4.0 - room).max(0.0) };
+        ((fb.0 + lpad(), fb.1 + lpad() + LFIELD + LGAP, fb.2, fb.3), more)
     }
     /// rows of the list that fit, and rows of the grid
     pub fn list_rows(&self) -> usize { ((self.boxes().1 .3 / LROW).floor() as usize).max(1) }
@@ -785,6 +799,9 @@ pub struct AppsView<'a> {
     pub top_f: f32,
     pub hover: Option<usize>,
     pub lay: &'a Lay,
+    /// the favourites scrolled down this far (logical px, gliding): a column beside the apps with
+    /// more than fit
+    pub fav_y: f32,
 }
 
 fn cut_to(p: &mut Painter, t: &str, px: f32, room: f32) -> String {
@@ -839,7 +856,7 @@ pub fn paint_apps(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut
     let mut hits = Vec::new();
 
     // the search field, its hints while it's empty
-    let (fx, fy, fw) = (LPAD * s, dy + LPAD * s, wf - 2.0 * LPAD * s);
+    let (fx, fy, fw) = (lpad() * s, dy + lpad() * s, wf - 2.0 * lpad() * s);
     Painter::pill(&mut pm, fx, fy, fw, LFIELD * s, 12.0 * s, hi);
     let mid = fy + LFIELD * s / 2.0;
     crate::cc::glyph_f(p, &mut pm, "search", fx + 26.0 * s, mid, 20.0, p.colors.accent, s, false);
@@ -850,25 +867,36 @@ pub fn paint_apps(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut
     if ha > 0.01 { p.text(&mut pm, "Search apps   ·   > run   ·   : emoji   ·   / files", tx, mid, 16.0 * s, crate::typed::faded(dim, ha), false); }
     Painter::pill(&mut pm, end + 1.0 * s - 3.0 * s * ha, mid - 10.0 * s, 2.0 * s, 20.0 * s, 1.0 * s, p.colors.accent);
 
-    let (px0, py0) = (LPAD * s, dy + (LPAD + LFIELD + LGAP) * s);
+    let (px0, py0) = (lpad() * s, dy + (lpad() + LFIELD + LGAP) * s);
     let (fb, ab) = v.lay.boxes();
     let fav_ids: HashSet<usize> = v.lay.favs.iter().copied().collect();
 
     // the favourites, and the line between them and the apps
     if !v.lay.favs.is_empty() {
         let cw = fb.2 / v.lay.fav_cols as f32;
-        for (k, &ai) in v.lay.favs.iter().enumerate() {
-            let (col, row) = (k % v.lay.fav_cols, k / v.lay.fav_cols);
-            let (tx, ty) = (fb.0 + col as f32 * cw, fb.1 + row as f32 * FAV_CELL);
-            if ty + 60.0 > fb.1 + fb.3 { break; }
-            let (x, y, tw) = (px0 + tx * s, py0 + ty * s, (cw - 4.0) * s);
-            if v.hover == Some(FAV_BASE + ai) { Painter::pill(&mut pm, x, y, tw, 84.0 * s, 12.0 * s, hi); }
-            let e = &v.apps[ai];
-            app_icon(p, icons, &mut pm, e, x + tw / 2.0, y + 31.5 * s, 40.0 * s, s);
-            let name = cut_to(p, &e.name, 11.5 * s, tw - 8.0 * s);
-            let nw = p.width(&name, 11.5 * s);
-            p.text(&mut pm, &name, x + (tw - nw) / 2.0, y + 66.0 * s, 11.5 * s, text, false);
-            hits.push((tx + LPAD, ty + LPAD + LFIELD + LGAP, cw - 4.0, 84.0, FAV_BASE + ai));
+        // (on a layer cut to their room, moved up by how far they're scrolled)
+        let room = if v.lay.side() { fb.3 } else { fb.3 - 12.0 };
+        let (bx, by, bh) = (px0 + fb.0 * s, py0 + fb.1 * s, (room * s).max(1.0));
+        let fy = v.fav_y.clamp(0.0, v.lay.fav_room().1);
+        if let Some(mut layer) = tiny_skia::Pixmap::new((fb.2 * s).ceil().max(1.0) as u32, bh.ceil() as u32) {
+            let mut lm = layer.as_mut();
+            for (k, &ai) in v.lay.favs.iter().enumerate() {
+                let (col, row) = (k % v.lay.fav_cols, k / v.lay.fav_cols);
+                let (tx, ty) = (col as f32 * cw, row as f32 * FAV_CELL - fy);
+                if ty * s > bh { break; }
+                if (ty + 84.0) < 0.0 { continue; }
+                let (x, y, tw) = (tx * s, ty * s, (cw - 4.0) * s);
+                if v.hover == Some(FAV_BASE + ai) { Painter::pill(&mut lm, x, y, tw, 84.0 * s, 12.0 * s, hi); }
+                let e = &v.apps[ai];
+                app_icon(p, icons, &mut lm, e, x + tw / 2.0, y + 31.5 * s, 40.0 * s, s);
+                let name = cut_to(p, &e.name, 11.5 * s, tw - 8.0 * s);
+                let nw = p.width(&name, 11.5 * s);
+                p.text(&mut lm, &name, x + (tw - nw) / 2.0, y + 66.0 * s, 11.5 * s, text, false);
+                // (only what shows can be pressed)
+                let (v0, v1) = (ty.max(0.0), (ty + 84.0).min(room));
+                if v1 > v0 + 4.0 { hits.push((fb.0 + tx + lpad(), fb.1 + v0 + lpad() + LFIELD + LGAP, cw - 4.0, v1 - v0, FAV_BASE + ai)); }
+            }
+            pm.draw_pixmap(bx.round() as i32, by.round() as i32, layer.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
         }
         let line = p.colors.hair;
         let (lx, ly, lw, lh) = match v.lay.place.as_str() {
@@ -896,7 +924,7 @@ pub fn paint_apps(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut
             let name = cut_to(p, CATS[*ci].0, 12.0 * s, (seg - 10.0) * s);
             let nw = p.width(&name, 12.0 * s);
             p.text(&mut pm, &name, px0 + (x + seg / 2.0) * s - nw / 2.0, py0 + (ty + th / 2.0) * s, 12.0 * s, if typing { dim } else { text }, false);
-            hits.push((x + LPAD, ty + LPAD + LFIELD + LGAP, seg, th, CAT_BASE + k));
+            hits.push((x + lpad(), ty + lpad() + LFIELD + LGAP, seg, th, CAT_BASE + k));
         }
     }
 

@@ -10,7 +10,9 @@ use crate::draw::Painter;
 use crate::glyphs::icon;
 use crate::launcher::Entry;
 
-pub const PAD: f32 = 11.0;
+/// the margin: 11.0, more as Roundness makes the window's corners cut in (what's inside stays
+/// clear of the curve; the window grows by it, what's inside keeps its size)
+pub fn pad() -> f32 { crate::draw::pad_in(16.0, 2000.0, 2000.0, 11.0) }
 const FIELD_H: f32 = 45.0;
 const RAIL: f32 = 56.0;
 const FAV_CELL: f32 = 88.0;
@@ -63,13 +65,20 @@ impl Start {
         }
     }
     /// the panel's size (logical)
-    pub fn size(&self) -> (u32, u32) { ((self.width + 2.0 * PAD).round() as u32, (12.0 + FIELD_H + 8.0 + self.height + 13.0).round() as u32) }
+    pub fn size(&self) -> (u32, u32) { ((self.width + 2.0 * pad()).round() as u32, (pad() + 1.0 + FIELD_H + 8.0 + self.height + pad() + 2.0).round() as u32) }
     fn fav_w(&self) -> f32 { self.fav_cols as f32 * FAV_CELL }
-    fn page_y(&self) -> f32 { 12.0 + FIELD_H + 8.0 }
+    fn page_y(&self) -> f32 { pad() + 1.0 + FIELD_H + 8.0 }
     /// the grid's rows in view
     pub fn rows_shown(&self) -> usize { (self.height / GRID_ROW).ceil() as usize }
     pub fn grid_rows(&self) -> usize { self.grid.len().div_ceil(self.cols) }
     pub fn list_rows(&self) -> usize { (self.height / LIST_ROW).floor() as usize }
+    /// the favourites' column (logical x, y, w, h in the menu) and how far it can scroll: more
+    /// favourites than fit scroll on their own, the apps beside them stay
+    pub fn fav_room(&self) -> ((f32, f32, f32, f32), f32) {
+        let rows = self.favs.len().div_ceil(self.fav_cols.max(1));
+        let more = if rows == 0 { 0.0 } else { (rows as f32 * (84.0 + 4.0) - 4.0 - self.height).max(0.0) };
+        ((pad() + RAIL, self.page_y(), self.fav_w(), self.height), more)
+    }
 }
 
 pub struct View<'a> {
@@ -83,6 +92,8 @@ pub struct View<'a> {
     pub top_f: f32,
     pub hover: Option<usize>,
     pub avatar: Option<&'a tiny_skia::Pixmap>,
+    /// the favourites scrolled down this far (logical px, gliding)
+    pub fav_y: f32,
 }
 
 fn alpha(col: tiny_skia::Color, a: f32) -> tiny_skia::Color { let mut x = col; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
@@ -131,7 +142,7 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
     Painter::pill(&mut pm, s, dy * s + s, wf * s - 2.0 * s, (hf - dy) * s - 2.0 * s, 15.0 * s, card);
     let mut out = Vec::new();
     // the search field
-    let (fx, fy, fw) = (PAD, dy + 12.0, wf - 2.0 * PAD);
+    let (fx, fy, fw) = (pad(), dy + pad() + 1.0, wf - 2.0 * pad());
     Painter::pill(&mut pm, fx * s, fy * s, fw * s, FIELD_H * s, 10.0 * s, high);
     let mid = fy + FIELD_H / 2.0;
     p.text(&mut pm, &icon("search").to_string(), (fx + 14.0) * s, mid * s, 20.0 * s, accent, true);
@@ -144,7 +155,7 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
     Painter::pill(&mut pm, end, (mid - 10.0) * s, 2.0 * s, 20.0 * s, s, text);
     // the rail: your picture at the top, the buttons at the bottom, a line beside
     let (py, ph) = (dy + st.page_y(), st.height);
-    let px0 = PAD;
+    let px0 = pad();
     let track = alpha(text, 0.14);
     Painter::pill(&mut pm, (px0 + RAIL - 8.0 + 3.0) * s, py * s, s, ph * s, 0.0, track);
     let (ax, ay) = (px0 + 2.0 + 3.0, py + 2.0 + 3.0);
@@ -175,17 +186,27 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
     let clip = (py, py + ph);
     // (the shell's favourites are 84 apart: its grid is a little narrower than their room)
     let cw = (st.fav_w() - 16.0) / st.fav_cols as f32;
-    for (k, &i) in st.favs.iter().enumerate() {
-        let (c, r) = (k % st.fav_cols, k / st.fav_cols);
-        let (x, y) = (fx0 + c as f32 * cw, py + r as f32 * (84.0 + 4.0));
-        if y > clip.1 { break; }
-        tile(p, icons, &mut pm, &v.apps[i], x, y, cw, 84.0, s, v.hover == Some(FAV_BASE + i), clip);
-        out.push((x, y, cw, 84.0, FAV_BASE + i));
+    // (on a layer cut to the page, moved up by how far they're scrolled)
+    let fy = v.fav_y.clamp(0.0, st.fav_room().1);
+    if let Some(mut layer) = tiny_skia::Pixmap::new((st.fav_w() * s).ceil().max(1.0) as u32, (ph * s).ceil().max(1.0) as u32) {
+        let mut lm = layer.as_mut();
+        for (k, &i) in st.favs.iter().enumerate() {
+            let (c, r) = (k % st.fav_cols, k / st.fav_cols);
+            let (x, y) = (c as f32 * cw, r as f32 * (84.0 + 4.0) - fy);
+            if y > ph { break; }
+            if y + 84.0 < 0.0 { continue; }
+            tile(p, icons, &mut lm, &v.apps[i], x, y, cw, 84.0, s, v.hover == Some(FAV_BASE + i), (0.0, ph));
+            // (only what shows can be pressed)
+            let (v0, v1) = (y.max(0.0), (y + 84.0).min(ph));
+            if v1 > v0 + 4.0 { out.push((fx0 + x, py + v0, cw, v1 - v0, FAV_BASE + i)); }
+        }
+        pm.draw_pixmap((fx0 * s).round() as i32, (py * s).round() as i32, layer.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), None);
     }
+    let _ = clip;
     Painter::pill(&mut pm, (fx0 + st.fav_w() - 4.0) * s, py * s, s, ph * s, 0.0, track);
     // every app (a grid), or what matches what's typed (a list)
     let gx = px0 + RAIL + st.fav_w() + 8.0;
-    let gw = wf - PAD - gx;
+    let gw = wf - pad() - gx;
     // (the grid and list cut at the page's edges)
     // (scrolled by pixels and gliding: rows start part-way, the layer below cuts them)
     let mut page = Vec::new();

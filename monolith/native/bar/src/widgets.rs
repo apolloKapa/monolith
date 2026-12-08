@@ -181,6 +181,29 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &
 }
 
 fn paint_face(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &Spec, c: &Ctx) -> Vec<(f32, f32, f32, f32, u8)> {
+    // (a Rounding rounder than the look's: the card at full size, what's on it drawn a little in
+    // from its edges, so it stays inside the rounder corners)
+    if let Some((e, base)) = rounding_inset(spec) {
+        let ep = (e * s).round();
+        let (iw, ih) = ((w as f32 - 2.0 * ep).max(1.0) as u32, (h as f32 - 2.0 * ep).max(1.0) as u32);
+        let mut inner = spec.clone();
+        inner.w = ((spec.w as f32 - 2.0 * e).max(1.0)) as u32;
+        inner.h = ((spec.h as f32 - 2.0 * e).max(1.0)) as u32;
+        if let Some(o) = inner.opts.as_object_mut() { o.insert("background".into(), "clear".into()); o.remove("radius"); o.insert("_inset".into(), true.into()); }
+        else { inner.opts = serde_json::json!({"background": "clear", "_inset": true}); }
+        let mut buf = vec![0u8; (iw * ih * 4) as usize];
+        let hits = paint_face(p, &mut buf, iw, ih, s, &inner, c);
+        canvas.fill(0);
+        let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
+        let user = std::env::var("USER").unwrap_or_else(|_| crate::lock::user());
+        let now = crate::faces::Now { hms: crate::stats::clock_parts().0, user: &user, notes: c.notes, media: c.media, art: c.art, hover: c.hover, avatar: c.avatar, volume: c.volume, levels: c.levels , hold: c.hold, o: &spec.opts, frost: c.frost, sys: c.sys, weather: c.weather, feed: c.feed, editing: c.editing, fp: c.fp };
+        // (its card at full size: the Dot looks' own, the rest the widgets' card)
+        if spec.face == "dot" { crate::wdot::card(p, &mut pm, w as f32, h as f32, s, &now); } else { crate::faces::plate(p, &mut pm, 0.0, 0.0, w as f32, h as f32, s, &now, base); }
+        if let Some(pic) = tiny_skia::PixmapRef::from_bytes(&buf, iw, ih) {
+            pm.draw_pixmap(ep as i32, ep as i32, pic, &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+        }
+        return hits.into_iter().map(|(x, y, bw, bh, k)| (x + e, y + e, bw, bh, k)).collect();
+    }
     canvas.fill(0);
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
     let (wf, hf) = (w as f32, h as f32);
@@ -410,12 +433,21 @@ pub fn with_shadow(p: &crate::draw::Painter, face: &tiny_skia::Pixmap, spec: &Sp
 /// its corners as drawn (for the blur behind it and its shadow: its Rounding, else the look's own,
 /// then Roundness and the style on its corner)
 pub fn radius(spec: &Spec) -> i32 {
+    match radius_base(spec) {
+        Ok(base) => crate::faces::plate_r(&spec.opts, base, spec.w as f32, spec.h as f32).round() as i32,
+        Err(r) => r,
+    }
+}
+
+/// the look's own corner for its card (logical, Roundness in it), or Err(the corner as drawn) for
+/// those whose shape is their own (round ones, the Dot look)
+fn radius_base(spec: &Spec) -> Result<f32, i32> {
     let small = (spec.h as f32) < 100.0 || (spec.w as f32) < 140.0;
-    if spec.face == "dot" { return crate::wdot::radius(spec.w as f32, spec.h as f32).round() as i32; }
+    if spec.face == "dot" { return Err(crate::wdot::radius(spec.w as f32, spec.h as f32).round() as i32); }
     let base = match (spec.kind.as_str(), spec.face.as_str()) {
         ("user", _) => crate::draw::themed(24.0), ("media", "controls") => crate::draw::themed(26f32.min((spec.h as f32).min(120.0) / 2.0)),
         // (the round ones: their shadow, glow and blur round too, not a rounded square about them)
-        ("clock", "analog" | "orbit") | ("cpu" | "ram" | "temp" | "disk" | "battery", "circle") | ("media", "round") | ("wellbeing", "ring") => return (spec.w.min(spec.h) as f32 / 2.0).round() as i32,
+        ("clock", "analog" | "orbit") | ("cpu" | "ram" | "temp" | "disk" | "battery", "circle") | ("media", "round") | ("wellbeing", "ring") => return Err((spec.w.min(spec.h) as f32 / 2.0).round() as i32),
         ("cpu" | "ram" | "temp" | "disk", _) => crate::draw::theme_corner(80.0, if small { 10.0 } else { 12.0 }),
         ("battery", _) => crate::draw::theme_corner(80.0, 12.0),
         ("weather", "compact") => crate::draw::theme_corner(80.0, 14.0),
@@ -424,7 +456,40 @@ pub fn radius(spec: &Spec) -> i32 {
         ("notifications", _) => crate::draw::theme_corner(54.0, 8.0),
         _ => crate::draw::themed(26.0) };
     // (as the card is drawn: Roundness once, in `base`, or the widget's own Rounding exactly)
-    crate::faces::plate_r(&spec.opts, base, spec.w as f32, spec.h as f32).round() as i32
+    Ok(base)
+}
+
+/// how far a card's content moves in from its edges (logical px), for a Rounding rounder than the
+/// look's own: the faces place their text for that corner, and a rounder one cuts deeper into the
+/// card (by 0.29 of the radius at the corner), so text near a corner stood outside the card
+fn rounding_inset(spec: &Spec) -> Option<(f32, f32)> {
+    let id = crate::wspec::face_id(&spec.kind, &spec.face);
+    // (the notifications list draws a card per notification: its own rows; the battery's and the
+    // meters' cards are filled by their level, right to the edge, their words well inside; the
+    // leaning weather pill isn't a box; drawn already moved in: not again)
+    let dot = spec.face == "dot";
+    if !(crate::wspec::carded(&spec.kind, id) || dot) || spec.kind == "notifications" || (matches!(spec.kind.as_str(), "battery" | "cpu" | "ram" | "temp" | "disk") && id == "default") || (spec.kind == "weather" && id == "round") || crate::draw::look().square || spec.opts["_inset"].as_bool() == Some(true) { return None; }
+    let (lw, lh) = (spec.w as f32, spec.h as f32);
+    // (the corner it has against the one its look was laid out for: Roundness at its default, 12,
+    // and no Rounding of its own. Both rounder ones, the global Roundness and its own Rounding, move
+    // what's on it in; a squarer one leaves it where it is)
+    let setting = crate::settings::current()["theme"]["radius"].as_f64().unwrap_or(12.0) as f32;
+    let extra = if setting > 12.0 { crate::draw::radius() * (1.0 - 12.0 / setting) } else { 0.0 };
+    let half = lw.min(lh) / 2.0;
+    let (r, r0, base) = if dot {
+        // (the Dot looks' card: a sixth of the widget, Roundness on it as the shell's boxes)
+        let rd = crate::wdot::radius(lw, lh);
+        let r = crate::draw::drawn_corner(rd, lw, lh);
+        (r, (r - extra).max(rd.min(half)), 0.0)
+    } else {
+        let base = radius_base(spec).ok()?;
+        (crate::faces::plate_r(&spec.opts, base, lw, lh), (base - extra).max(0.0).min(half), base)
+    };
+    // (smoothed corners reach further along the sides than round ones: a little more for them, and
+    // two pixels so nothing just touches the curve)
+    if r <= r0 + 0.5 { return None; }
+    let e = ((r - r0) * (1.0 - std::f32::consts::FRAC_1_SQRT_2) * (1.0 + 0.6 * crate::draw::look().smooth) + 2.0).min(lw.min(lh) / 4.0);
+    (e >= 1.0).then_some((e, base))
 }
 
 /// what's frosted behind the widget, as boxes on its surface: its card, with its corners. Some
@@ -523,5 +588,29 @@ mod cover_test {
         // (the same address, the same file; another address, another)
         assert_eq!(a, cover_of("https://i.scdn.co/image/abc"));
         assert_ne!(a, b);
+    }
+
+    /// (a look at them: every widget and look drawn to $WIDGETS_DIR at the Roundness in $HOME's settings)
+    #[test]
+    #[ignore]
+    fn draw_every_widget() {
+        let Ok(dir) = std::env::var("WIDGETS_DIR") else { return };
+        let media = Media { playing: true, title: "A song with a long name".into(), artist: "Someone".into(), pos: 40.0, len: 200.0, ..Default::default() };
+        let sys = Sys { cpu: 34.0, mem: 52.0, gpu: 20.0, temp: 51.0, gpu_temp: 48.0, mem_used: 8 << 30, mem_total: 16 << 30, cpu_avg: 30.0 };
+        let levels = [0.3f32; 32];
+        let c = Ctx { sys, weather: None, feed: &[], editing: false, frost: false, media: &media, art: None, hover: None, notes: 2, volume: 0.5, avatar: None, lyrics: None, levels: &levels, hold: None, fp: Fp::default() };
+        let mut p = Painter::new();
+        for k in crate::wspec::kinds(false) {
+            for (face, _) in crate::wspec::faces(k.id) {
+                let (w, h) = crate::wspec::default_size(k.id, face);
+                eprintln!("drawing {} {}", k.id, face);
+                if std::env::var("WIDGETS_SKIP").unwrap_or_default().split(',').any(|x| x == format!("{}-{}", k.id, face)) { continue; }
+                let spec = Spec { id: "t".into(), kind: k.id.into(), face: face.into(), screen: String::new(), x: 0.0, y: 0.0, w: w as u32, h: h as u32, opts: serde_json::json!({"background": "normal"}), dh: 0.0 };
+                let (pw, ph) = (w as u32, h as u32);
+                let mut buf = vec![0u8; (pw * ph * 4) as usize];
+                paint(&mut p, &mut buf, pw, ph, 1.0, &spec, &c);
+                if let Some(pm) = tiny_skia::PixmapRef::from_bytes(&buf, pw, ph) { let _ = pm.to_owned().save_png(format!("{dir}/{}-{}.png", k.id, face)); }
+            }
+        }
     }
 }

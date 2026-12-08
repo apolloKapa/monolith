@@ -85,19 +85,26 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, wf: f32, d: &
     for (i, (icon, label, big, small)) in [("hourglass_bottom", "Screen time", fmt(tot), cmp), ("schedule", "Busiest hour", peak.map_or("—".into(), |h| format!("{h:02}:00")), "When you were at the screen most".into()), ("avg_pace", "Daily average", fmt(avg), "Over the last 7 days".into())].into_iter().enumerate() {
         let cx = x0 + i as f32 * (cw + 10.0);
         Painter::pill(pm, cx * s, y * s, cw * s, ch * s, 16.0 * s, high);
-        glyph_f(p, pm, icon, cx + 26.0, y + 24.0, 16.0, sub, s, false);
-        p.text_k(pm, label, (cx + 40.0) * s, (y + 24.0) * s, 12.0 * s, sub, 0);
-        p.text_k(pm, &big, (cx + 18.0) * s, (y + 62.0) * s, if i == 0 { 30.0 } else { 26.0 } * s, text, 0);
-        p.text_k(pm, &crate::secure::cap(small, 44), (cx + 18.0) * s, (y + 98.0) * s, 11.0 * s, sub, 0);
+        // (in from the corners as far as they need (Roundness): the label, the number, the line
+        // under it spread between the room left at the top and the bottom)
+        let pad = crate::draw::pad_in(16.0, cw, ch, 18.0);
+        let (ly, sy) = (y + pad + 6.0, y + ch - pad - 6.0);
+        glyph_f(p, pm, icon, cx + pad + 8.0, ly, 16.0, sub, s, false);
+        p.text_k(pm, label, (cx + pad + 22.0) * s, ly * s, 12.0 * s, sub, 0);
+        p.text_k(pm, &big, (cx + pad) * s, ((ly + sy) / 2.0 + 2.0) * s, if i == 0 { 30.0 } else { 26.0 } * s, text, 0);
+        let small = p.fit(&crate::secure::cap(small, 44), 11.0 * s, 0, (cw - 2.0 * pad) * s);
+        p.text_k(pm, &small, (cx + pad) * s, sy * s, 11.0 * s, sub, 0);
     }
     y += ch + 10.0;
 
     // hour by hour
     let hh = 150.0;
     Painter::pill(pm, x0 * s, y * s, W * s, hh * s, 16.0 * s, high);
-    p.text_k(pm, "Hour by hour", (x0 + 18.0) * s, (y + 18.0) * s, 12.0 * s, sub, 0);
+    let pad = crate::draw::pad_in(16.0, W, hh, 18.0);
+    p.text_k(pm, "Hour by hour", (x0 + pad) * s, (y + pad) * s, 12.0 * s, sub, 0);
     let most = hours.iter().copied().max().unwrap_or(0).max(1) as f32;
-    let (bx0, bw_all, bh_max, base) = (x0 + 18.0, W - 36.0, 84.0, y + 34.0 + 84.0);
+    let base = y + hh - pad - 14.0;
+    let (bx0, bw_all, bh_max) = (x0 + pad, W - 2.0 * pad, (base - (y + pad + 16.0)).clamp(30.0, 84.0));
     let step = bw_all / 24.0;
     for (h, v) in hours.iter().enumerate() {
         let bh = (*v as f32 / most * bh_max).max(if *v > 0 { 3.0 } else { 2.0 });
@@ -116,14 +123,15 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, wf: f32, d: &
     Painter::pill(pm, x0 * s, y * s, W * s, ah * s, 16.0 * s, high);
     let mut apps: Vec<(String, u64)> = d["days"][&key].as_object().map(|o| o.iter().filter_map(|(k, v)| Some((k.clone(), v.as_u64()?))).collect()).unwrap_or_default();
     apps.sort_by(|a, b| b.1.cmp(&a.1));
-    p.text_k(pm, &format!("{} {}", apps.len(), if apps.len() == 1 { "app" } else { "apps" }), (x0 + 18.0) * s, (y + 18.0) * s, 12.0 * s, sub, 0);
-    if apps.is_empty() { p.text_k(pm, "Nothing tracked on this day", (x0 + 18.0) * s, (y + 50.0) * s, 13.0 * s, sub, 0); }
-    let rows = ((ah - 40.0) / 34.0).floor().max(0.0) as usize;
-    let mut ry = y + 40.0;
+    let pad = crate::draw::pad_in(16.0, W, ah, 18.0);
+    p.text_k(pm, &format!("{} {}", apps.len(), if apps.len() == 1 { "app" } else { "apps" }), (x0 + pad) * s, (y + pad) * s, 12.0 * s, sub, 0);
+    if apps.is_empty() { p.text_k(pm, "Nothing tracked on this day", (x0 + pad) * s, (y + pad + 32.0) * s, 13.0 * s, sub, 0); }
+    let rows = ((ah - pad - 22.0 - pad) / 34.0).floor().max(0.0) as usize;
+    let mut ry = y + pad + 22.0;
     for (id, secs) in apps.iter().take(rows) {
         let share = *secs as f32 / tot.max(1) as f32;
         let name = names(id);
-        p.text_k(pm, &crate::secure::cap(name, 28), (x0 + 18.0) * s, (ry + 10.0) * s, 13.0 * s, text, 5);
+        p.text_k(pm, &crate::secure::cap(name, 28), (x0 + pad) * s, (ry + 10.0) * s, 13.0 * s, text, 5);
         let (lx, lw) = (x0 + 250.0, W - 250.0 - 190.0);
         Painter::pill(pm, lx * s, (ry + 7.0) * s, lw * s, 6.0 * s, 3.0 * s, alpha(sub, 0.18));
         Painter::pill(pm, lx * s, (ry + 7.0) * s, (lw * share).max(6.0) * s, 6.0 * s, 3.0 * s, accent);
@@ -131,7 +139,7 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, wf: f32, d: &
         p.text_k(pm, &pct, (x0 + W - 170.0) * s, (ry + 10.0) * s, 12.0 * s, sub, 0);
         let t = fmt(*secs);
         let tw = p.width(&t, 12.5 * s) / s;
-        p.text_k(pm, &t, (x0 + W - 18.0 - tw) * s, (ry + 10.0) * s, 12.5 * s, text, 5);
+        p.text_k(pm, &t, (x0 + W - pad - tw) * s, (ry + 10.0) * s, 12.5 * s, text, 5);
         ry += 34.0;
     }
     hits

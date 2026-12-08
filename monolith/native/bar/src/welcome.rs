@@ -503,8 +503,14 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, t: &mut
     // tall 28 in from the card's edges), rising in piece by piece at the end of the intro
     if content > 0.0 {
         let nav = |k: f32| if intro { out_back(seg(clock, 2950.0 + k * 110.0, 3450.0 + k * 110.0)) } else { 1.0 };
-        let (nx0, nx1) = (full_x + 28.0, full_x + kw - 28.0);
-        let mid = full_y + kh - 28.0 - 24.0;
+        // (28 in, more as Roundness makes the card's corners cut in: the buttons sat on the curve)
+        let ni = if crate::draw::look().square { 28.0 } else {
+            let rad = crate::draw::radius();
+            let c = crate::draw::drawn_corner((rad + rad.min(12.0)).max(28.0), kw, kh);
+            (c * (1.0 - std::f32::consts::FRAC_1_SQRT_2) * (1.0 + 0.6 * crate::draw::look().smooth) + 4.0).max(28.0).ceil()
+        };
+        let (nx0, nx1) = (full_x + ni, full_x + kw - ni);
+        let mid = full_y + kh - ni - 24.0;
         let last = t.step + 1 >= STEPS;
         let n0 = nav(0.0);
         let skip_a = t.mo.to(id("welskip", 0), (!last) as u8 as f32, 220.0, OUT_CUBIC) * content * n0.min(1.0);

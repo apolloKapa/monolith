@@ -246,6 +246,8 @@ if [ "$OPT_SDDM" = true ]; then
     step "Login screen"
     setup_sddm "$PROJECT_ROOT" "$INSTALL_STATE" "$IS_REINSTALL"
 fi
+# (an update: the login theme's files brought up to date, when it's Monolith's)
+[ "$UPDATE_ONLY" = true ] && sddm_refresh_theme "$PROJECT_ROOT"
 
 if [ "$WALLPAPERS" != none ]; then
     step "Wallpapers"

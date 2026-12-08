@@ -1018,6 +1018,8 @@ struct LauncherWin { p: Panel, kind: launcher::Kind, icons: icons::Icons, apps: 
     /// the first row as drawn, in rows: gliding to where the wheel (or the arrows) took it; where
     /// the pointer last was on it (what's under it changes as the list glides under it)
     glide: draw::Glide, ptr: Option<(f64, f64)>,
+    /// the favourites column scrolled (logical px), on its own: the apps beside it scroll apart
+    fav_glide: draw::Glide,
     /// Desktop mode's start menu (the app search in its place)
     start: Option<startmenu::Start>,
     /// the app launcher laid out as the shell's search page (favourites, the grid); how many of
@@ -1190,6 +1192,11 @@ struct App {
     rel: smithay_client_toolkit::seat::relative_pointer::RelativePointerState,
     rel_ptr: Option<smithay_client_toolkit::reexports::protocols::wp::relative_pointer::zv1::client::zwp_relative_pointer_v1::ZwpRelativePointerV1>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
+    /// keyboards the seat lost, kept: a key-repeat timer still running for one would otherwise
+    /// drop its last reference while the event loop removes that timer, and the repeat's own
+    /// clean-up then removes it again: "RefCell already borrowed", the shell gone (seen on mango
+    /// when its only keyboard went away with a key down)
+    old_keyboards: Vec<wl_keyboard::WlKeyboard>,
     hub: Option<HubWin>,
     /// one menu turning into another (morph.rs): the journey under way; the menu it starts from,
     /// noted when the other's key came, until that other is made; a list of the launcher's kept
@@ -1772,6 +1779,7 @@ fn main() {
         rel,
         rel_ptr: None,
         keyboard: None,
+        old_keyboards: Vec::new(),
         hub: None,
         zooms: Vec::new(),
         drop_from: None, drop_last: (true, 0, 0), mini_edit: None, mini_hold: None,
@@ -2146,8 +2154,12 @@ fn main() {
 
     // the compositor's workspaces and windows: Hyprland's when it's Hyprland, else niri's
     let (tx, rx) = channel::channel::<niri::Event>();
-    // (niri and mango: KDE's xwaylandvideobridge kept out, only a black window there)
+    // (niri, mango and Hyprland: KDE's xwaylandvideobridge kept out, only a black window there)
     niri::keep_out_video_bridge();
+    // (Windows → Borders as the compositor has it: read only when it was switched before, so after
+    // each start every menu had its outline even with Borders off. Off the shell's thread: niri's is
+    // read through a script)
+    std::thread::spawn(draw::edges_load);
     // (niri: an X11 app's own maximise and minimise buttons, heard by the shell: xbuttons.rs)
     if hypr::here() { hypr::listen(tx); } else if mango::here() { mango::listen(tx); } else { xbuttons::listen(tx.clone()); niri::listen(tx); }
     // (mango keeps its tag slide in its own config: told at start which way and how long, so it
@@ -4424,6 +4436,19 @@ impl App {
         let wall = Wall { layer: wl, size: (0, 0), path: None, pool: None, shown: None, fx: None, turn: 0, live: None, live_pool: None, live_view: None, live_old: Vec::new(), still_wait: None };
         let bar_shadow = self.make_shadow(&layer);
         self.bars.push(Bar { conf_size: (0, 0), mini_zones: Vec::new(), zone_min: 0, kept: None, shadow: bar_shadow, morph: None, size_set: None, click: ClickPulse::default(), blur: BarBlur::new(self.blur.as_ref(), &layer, qh), output, name, layer, width: 600, scale, configured: false, drawn: String::new(), hover_x: None, frame_asked: false, drawn_at: Instant::now(), fade: Default::default(), hits: Vec::new(), hidden, tucked: false, hovered: false, applied: String::new(), slide: draw::Tween::at(1.0), away_set: false, extra: 0, edge: None, edge_hovered: false, left_at: None, minis, wall, dock: None });
+        self.sort_bars();
+    }
+
+    fn sort_bars(&mut self) {
+        // (the screens in a fixed order: the top-left one first, then by name. "The first screen" is
+        // where widgets with no screen of their own go, and what their size is reckoned against;
+        // in the order the compositor happened to announce the screens it changed from one start
+        // to the next, and after an update widgets jumped to the other screen or changed size)
+        let carried = self.mini_edit.as_ref().and_then(|e| self.bars.get(e.bar)).map(|b| b.name.clone());
+        let key = |app: &App, b: &Bar| { let at = app.outputs.info(&b.output).map_or((i32::MAX, i32::MAX), |i| (i.location.1, i.location.0)); (at.0, at.1, b.name.clone()) };
+        let keys: std::collections::HashMap<String, (i32, i32, String)> = self.bars.iter().map(|b| (b.name.clone(), key(self, b))).collect();
+        self.bars.sort_by(|a, b| keys.get(&a.name).cmp(&keys.get(&b.name)));
+        if let (Some(n), Some(e)) = (carried, self.mini_edit.as_mut()) { if let Some(k) = self.bars.iter().position(|b| b.name == n) { e.bar = k; } }
     }
 
     /// a monitor's wallpaper decoded (on a thread) when its picture isn't the one shown
@@ -6504,7 +6529,7 @@ impl App {
         if let Some(n) = &mut self.sysdrop { n.p.gone(); }
         self.sysdrop = None;
         self.close_hub(); self.close_launcher(); self.close_notes(); self.close_sound();
-        let p = self.drop_panel(output, cx, "monolith-native-system", (sysdrop::W, sysdrop::H));
+        let p = self.drop_panel(output, cx, "monolith-native-system", (sysdrop::W, sysdrop::h()));
         self.sysdrop = Some(SysWin { p, hits: Vec::new(), hover: None });
     }
 
@@ -6523,7 +6548,7 @@ impl App {
         let progress = n.p.progress(hub::OPEN_MS, hub::CLOSE_MS);
         if n.p.closing.is_some() && progress <= 0.0 { n.p.gone(); self.sysdrop = None; return; }
         let sc = n.p.scale;
-        let (w, h) = (sysdrop::W as i32 * sc, sysdrop::H as i32 * sc);
+        let (w, h) = (sysdrop::W as i32 * sc, sysdrop::h() as i32 * sc);
         let fx_anim = n.p.anim; let fade_a = n.p.alpha(); blur_follow(&mut n.p, &self.compositor, progress, fade_a, fx_anim);
         let Ok((buffer, canvas)) = n.p.pool.buffer_exact(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
         let still_mode = draw::still_mode(&n.p.still, canvas.len(), progress, self.in_frame);
@@ -7957,7 +7982,7 @@ impl App {
         layer.set_anchor((if top { Anchor::TOP } else { Anchor::BOTTOM }) | (if right { Anchor::RIGHT } else { Anchor::LEFT }));
         layer.set_exclusive_zone(-1);
         layer.set_margin(64, 24, 24, 24);
-        layer.set_size(shotprev::W, shotprev::H);
+        layer.set_size(shotprev::w(), shotprev::h());
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
         layer.commit();
         self.shot_prev = Some(ShotWin { file: d.file, saved: d.saved, img: d.thumb, output: out.0, layer, pool: None, scale: out.1, configured: false, hits: Vec::new(), hover: None, over: false,
@@ -7976,7 +8001,7 @@ impl App {
             Some(t) => { let k = if tout > 0.0 { t.elapsed().as_secs_f32() * 1000.0 / tout } else { 1.0 }; if k >= 1.0 { self.shot_prev = None; return; } 1.0 - draw::curve(draw::EXIT, k) }
             None => if tin > 0.0 { draw::curve(draw::ENTER, (w.shown.elapsed().as_secs_f32() * 1000.0 / tin).min(1.0)) } else { 1.0 },
         };
-        let (bw, bh) = (shotprev::W as i32 * w.scale, shotprev::H as i32 * w.scale);
+        let (bw, bh) = (shotprev::w() as i32 * w.scale, shotprev::h() as i32 * w.scale);
         if w.pool.is_none() { w.pool = SlotPool::new((bw * bh * 4) as usize * 2, &self.shm).ok(); }
         let Some(pool) = &mut w.pool else { return };
         let Ok((buffer, canvas)) = pool.buffer_exact(bw, bh, bw * 4, wl_shm::Format::Argb8888) else { return };
@@ -9750,7 +9775,9 @@ impl App {
         let first_h = self.bars.first().map(|b| b.wall.size.1).unwrap_or(0);
         let mut placed = Vec::new();
         for mut spec in specs {
-            let screen = if spec.screen.is_empty() { first.clone() } else { spec.screen.clone() };
+            // (no screen of its own, or one that isn't connected now (another port, a laptop off its
+            // dock): on the first screen, as the widget editor shows it. It was left out: gone)
+            let screen = if spec.screen.is_empty() || !self.bars.iter().any(|b| b.name == spec.screen) { first.clone() } else { spec.screen.clone() };
             let Some(b) = self.bars.iter().find(|b| b.name == screen) else { continue };
             if b.wall.size.0 == 0 { continue; }
             let (sw, sh) = b.wall.size;
@@ -11348,7 +11375,7 @@ impl App {
         let start = (kind == launcher::Kind::Apps && startmenu::wanted()).then(|| startmenu::Start::new(&apps));
         // (the apps as the shell's search page: in their order, hidden ones left out, its own size)
         let lay = (kind == launcher::Kind::Apps && start.is_none()).then(|| { launcher::rank_apps(&mut apps); results = launcher::search(&apps, ""); launcher::Lay::new(&apps) });
-        let size = lay.as_ref().map_or((launcher::W, launcher::H), |l| (l.w, l.h));
+        let size = lay.as_ref().map_or((launcher::W, launcher::h()), |l| (l.w, l.h));
         let p = match &start {
             Some(st) => {
                 // (just off the taskbar, at its edge: over one along the bottom, under one along the
@@ -11386,7 +11413,7 @@ impl App {
         };
         let icons = icons::Icons::new(&self.painter.colors.text_hex);
         let base = apps.len();
-        self.launcher = Some(LauncherWin { p, kind, icons, apps, results, query: String::new(), sel: 0, top: 0, glide: draw::Glide::default(), ptr: None, hover: None, rows: Vec::new(), start, lay, base, emojis: None, keyed: false });
+        self.launcher = Some(LauncherWin { p, kind, icons, apps, results, query: String::new(), sel: 0, top: 0, glide: draw::Glide::default(), fav_glide: draw::Glide::default(), ptr: None, hover: None, rows: Vec::new(), start, lay, base, emojis: None, keyed: false });
         // (the apps' icons loaded a few at a time while it's open, 2 ms each 8 ms: scrolled to rows
         // not shown yet, their icons were read and drawn then, a 7-20 ms frame)
         if kind == launcher::Kind::Apps {
@@ -11450,14 +11477,14 @@ impl App {
         let mut paint_rows = |canvas: &mut [u8]| match &l.start {
             Some(st) => {
                 if l.glide.to.floor() as usize != l.top { l.glide.go(l.top as f32, l.glide.to.floor() as usize + 1 >= l.top && l.top + 1 >= l.glide.to.floor() as usize); }
-                let view = startmenu::View { st, apps: &l.apps, results: &l.results, query: &l.query, sel: l.sel, top: l.top, top_f: l.glide.now(), hover: l.hover, avatar: self.avatar.as_ref() };
+                let view = startmenu::View { st, apps: &l.apps, results: &l.results, query: &l.query, sel: l.sel, top: l.top, top_f: l.glide.now(), hover: l.hover, avatar: self.avatar.as_ref(), fav_y: l.fav_glide.now() };
                 startmenu::paint(&mut self.painter, &mut l.icons, canvas, w as u32, h as u32, sc as f32, progress, &view)
             }
             None => match &l.lay {
                 Some(lay) => {
                     // (moved by the arrows or typing: it glides there; by the wheel, `glide` already has it)
                     if l.glide.to.floor() as usize != l.top { l.glide.go(l.top as f32, l.glide.to.floor() as usize + 1 >= l.top && l.top + 1 >= l.glide.to.floor() as usize); }
-                    let view = launcher::AppsView { apps: &l.apps, results: &l.results, query: &l.query, sel: l.sel, keyed: l.keyed, top: l.top, top_f: l.glide.now(), hover: l.hover, lay };
+                    let view = launcher::AppsView { apps: &l.apps, results: &l.results, query: &l.query, sel: l.sel, keyed: l.keyed, top: l.top, top_f: l.glide.now(), hover: l.hover, lay, fav_y: l.fav_glide.now() };
                     launcher::paint_apps(&mut self.painter, &mut l.icons, canvas, w as u32, h as u32, sc as f32, progress, &view)
                 }
                 None => {
@@ -11492,7 +11519,7 @@ impl App {
             if under != l.hover && l.lay.is_some() && l.start.is_none() { l.hover = under; l.p.more = true; }
         }
         morph_feed(&mut self.morph, l.p.morph, l.p.still.as_ref(), canvas, w as usize, h as usize);
-        if l.p.more || l.glide.moving() || l.p.closing.is_some() || progress < 1.0 || draw::jiggling() { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        if l.p.more || l.glide.moving() || l.fav_glide.moving() || l.p.closing.is_some() || progress < 1.0 || draw::jiggling() { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         // (nothing on it moves but Cyberpunk's lines: their next frame, scan_frame)
         else if scan_live { s.frame(&self.qh, ScanFrame(s.clone(), l.p.scan_turn)); }
         let s = &s.clone();
@@ -13018,6 +13045,7 @@ impl OutputHandler for App {
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
         let name = self.outputs.info(&output).and_then(|i| i.name).unwrap_or_default();
         if let Some(b) = self.bars.iter_mut().find(|b| b.output == output) { b.name = name; b.drawn.clear(); }
+        self.sort_bars();
         self.refresh();
         // (its name known only now: the widgets placed on it by name)
         self.place_widgets();
@@ -13492,13 +13520,16 @@ impl SeatHandler for App {
         // nothing repeated (Hyprland sends no repeats of its own), Backspace held took one letter)
         if cap == Capability::Keyboard && self.keyboard.is_none() {
             let handle = self.handle.clone();
-            self.keyboard = self.seats.get_keyboard_with_repeat(qh, &seat, None, handle, Box::new(|app: &mut App, _: &wl_keyboard::WlKeyboard, e: KeyEvent| app.key_repeated(e))).ok()
+            self.keyboard = self.seats.get_keyboard_with_repeat(qh, &seat, None, handle, Box::new(|app: &mut App, kb: &wl_keyboard::WlKeyboard, e: KeyEvent| {
+                // (a key held on a keyboard that's gone repeats no more)
+                if app.keyboard.as_ref() == Some(kb) { app.key_repeated(e); }
+            })).ok()
                 .or_else(|| self.seats.get_keyboard(qh, &seat, None).ok());
         }
     }
     fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, cap: Capability) {
         if cap == Capability::Pointer { if let Some(p) = self.pointer.take() { p.release(); } }
-        if cap == Capability::Keyboard { if let Some(k) = self.keyboard.take() { k.release(); } }
+        if cap == Capability::Keyboard { if let Some(k) = self.keyboard.take() { k.release(); self.old_keyboards.push(k); } }
     }
     fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
 }
@@ -14632,6 +14663,17 @@ impl PointerHandler for App {
                 PointerEventKind::Axis { vertical, .. } if on_launcher => {
                     if let Some(l) = &mut self.launcher {
                         // (the app launcher, the start menu and the other lists: by pixels, gliding)
+                        if let (Some(st), Some((px, py))) = (&l.start, l.ptr) {
+                            // (over the favourites with more than fit: they scroll, the apps stay)
+                            let ((fx, fy, fw, fh), more) = st.fav_room();
+                            let (px, py) = (px as f32, py as f32);
+                            if more > 0.0 && px >= fx && px < fx + fw && py >= fy && py < fy + fh {
+                                let (d, notch) = draw::wheel_px(&vertical);
+                                l.fav_glide.by(d, notch, 0.0, more);
+                                self.draw_launcher();
+                                continue;
+                            }
+                        }
                         if let Some(st) = &l.start {
                             let (max_top, row) = if l.query.is_empty() { (st.grid_rows().saturating_sub(st.rows_shown().saturating_sub(1)), startmenu::GRID_ROW) } else { (l.results.len().saturating_sub(st.list_rows()), startmenu::LIST_ROW) };
                             let (d, notch) = draw::wheel_px(&vertical);
@@ -14649,6 +14691,16 @@ impl PointerHandler for App {
                             l.top = l.glide.to.floor() as usize;
                             self.draw_launcher();
                             continue;
+                        }
+                        // (over the favourites with more than fit: they scroll, the apps stay)
+                        if let (None, Some(y), Some((px, py))) = (&l.start, &l.lay, l.ptr) {
+                            let ((fx, fy, fw, fh), more) = y.fav_room();
+                            if more > 0.0 && (px as f32) >= fx && (px as f32) < fx + fw && (py as f32) >= fy && (py as f32) < fy + fh {
+                                let (d, notch) = draw::wheel_px(&vertical);
+                                l.fav_glide.by(d, notch, 0.0, more);
+                                self.draw_launcher();
+                                continue;
+                            }
                         }
                         if let (None, Some(y)) = (&l.start, &l.lay) {
                             let grid = y.grid && l.query.trim().is_empty();

@@ -14,7 +14,9 @@ use zbus::zvariant::OwnedValue;
 use crate::draw::Painter;
 
 pub const W: u32 = 390;
-const PAD: f32 = 12.0;
+/// a card's margin: 12, more as Roundness makes its corners cut in (its picture and its words
+/// stay clear of the curve)
+fn pad() -> f32 { crate::draw::pad_in(16.0, 390.0, 2000.0, 12.0) }
 const GAP: f32 = 8.0;
 pub const IN_MS: f32 = 420.0;
 /// how long a dismissed card takes to slide off (Notifs.leaveMs)
@@ -244,7 +246,7 @@ pub fn invoked(conn: &zbus::blocking::Connection, id: u32, key: &str) {
 const SUM_LINE: f32 = 17.0;
 const BODY_LINE: f32 = 16.0;
 /// the text column's width in a card `w` wide
-fn col_w(w: f32) -> f32 { w - 2.0 * PAD - 52.0 }
+fn col_w(w: f32) -> f32 { w - 2.0 * pad() - 52.0 }
 
 /// up to `max` lines of `text` in `room`
 fn wrap_n(p: &mut Painter, text: &str, px: f32, room: f32, max: usize, k: u8) -> Vec<String> {
@@ -271,7 +273,7 @@ pub fn card_height(p: &mut Painter, n: &Note, w: f32, popup: bool) -> f32 {
     let sum = wrap_n(p, &n.summary, 13.0, col_w(w), 2, 5).len().max(1) as f32;
     let body = if n.body.is_empty() { 0.0 } else { 3.0 + wrap_n(p, &n.body, 12.0, col_w(w), if popup { 3 } else { 6 }, 0).len() as f32 * BODY_LINE };
     let acts = if n.actions.iter().any(|a| a.0 != "default") { 4.0 + 3.0 + 30.0 } else { 0.0 };
-    (24.0 + 3.0 + sum * SUM_LINE + body + acts).max(40.0) + 2.0 * PAD
+    (24.0 + 3.0 + sum * SUM_LINE + body + acts).max(40.0) + 2.0 * pad()
 }
 
 /// how tall each popup is
@@ -308,7 +310,7 @@ pub fn draw_card(p: &mut Painter, pm: &mut PixmapMut, n: &Note, x: f32, y: f32, 
     } else {
         Painter::pill(pm, x * s, y * s, w * s, ch * s, 16.0 * s, p.colors.m("surface_container_high", (26, 26, 26), 1.0));
     }
-    let (bx, by) = (x + PAD, y + PAD);
+    let (bx, by) = (x + pad(), y + pad());
     // its picture: an image, the app's icon on a tile, or a bell
     Painter::pill(pm, bx * s, by * s, 40.0 * s, 40.0 * s, 14.0 * s, if n.critical { alpha(danger, 0.3) } else { control });
     let pic = (!n.icon.is_empty()).then(|| {
@@ -322,7 +324,7 @@ pub fn draw_card(p: &mut Painter, pm: &mut PixmapMut, n: &Note, x: f32, y: f32, 
         Some((g, image)) => {
             let off = if image { 0.0 } else { 8.0 };
             let mut mask = tiny_skia::Mask::new(pm.width(), pm.height());
-            if image { if let Some(m) = &mut mask { crate::faces::round_mask(m, bx * s, by * s, 40.0 * s, 40.0 * s, 14.0 * s); } }
+            if image { if let Some(m) = &mut mask { crate::draw::pill_mask(m, bx * s, by * s, 40.0 * s, 40.0 * s, 14.0 * s); } }
             pm.draw_pixmap(((bx + off) * s).round() as i32, ((by + off) * s).round() as i32, g.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), if image { mask.as_ref() } else { None });
         }
         None => {
@@ -332,7 +334,7 @@ pub fn draw_card(p: &mut Painter, pm: &mut PixmapMut, n: &Note, x: f32, y: f32, 
         }
     }
     // the app's name and the ×
-    let cx = x + PAD + 52.0;
+    let cx = x + pad() + 52.0;
     let cw = col_w(w);
     let app = if n.app.is_empty() { "Notification" } else { &n.app };
     p.text_k(pm, app, cx * s, (by + 12.0) * s, 11.0 * s, sub, 0);

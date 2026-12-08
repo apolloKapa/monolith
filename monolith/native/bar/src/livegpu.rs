@@ -430,6 +430,9 @@ struct Screen {
     anim: Option<Anim>, leaving: bool, shown: bool, ready: bool, opaque: bool, waiting: bool, paused: bool, sound: bool,
     /// its picture has to come from the texture again (it was drawn straight on, or it's new)
     stale: bool,
+    /// pictures put on it, and since when it's waited for the compositor to show the last one
+    /// (MONOLITH_LIVE_DEBUG's counts)
+    drawn: u32, wait_since: Option<std::time::Instant>,
 }
 
 /// what everything shares: the connection, EGL, the protocols
@@ -468,7 +471,7 @@ unsafe fn add_screen(c: &Ctx, id: u32, name: &str, scale: i32, quality: f64, ani
     let esurf = (c.egl.create_window_surface)(c.dpy, c.config, win, null());
     if esurf.is_null() || (c.egl.make_current)(c.dpy, esurf, esurf, c.ctx) == 0 { return Err("EGL surface failed".into()) }
     (c.egl.swap_interval)(c.dpy, 0);
-    Ok(Screen { id, ev, surface, ls, viewport, win, esurf, sw, sh, scale, bw, bh, anim, leaving: false, shown: false, ready: false, opaque: false, waiting: false, paused: false, sound: false, stale: true })
+    Ok(Screen { id, ev, surface, ls, viewport, win, esurf, sw, sh, scale, bw, bh, anim, leaving: false, shown: false, ready: false, opaque: false, waiting: false, paused: false, sound: false, stale: true, drawn: 0, wait_since: None })
 }
 
 /// a screen's surface gone
@@ -584,6 +587,10 @@ unsafe fn run(screen: &str, file: &str, cfg: &serde_json::Value) -> Result<(), S
     let mut last = std::time::Instant::now() - std::time::Duration::from_secs(1);
     // (mpv held still: every screen's paused)
     let mut mpv_paused = false;
+    // (MONOLITH_LIVE_DEBUG: each screen's pictures a second, held or not, how long it's waited for
+    // the compositor, written each second to $XDG_RUNTIME_DIR/monolith-livewall.log)
+    let dlog = std::env::var_os("MONOLITH_LIVE_DEBUG").map(|_| std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into()) + "/monolith-livewall.log");
+    let mut debug_at = std::time::Instant::now();
     let mut sound_on = screens[0].sound && volume > 0.0;
     // (the texture holds the newest picture: else, drawn straight onto the one screen's surface
     // (a whole screen's copy a picture less, 2560x1440 60 times a second). Once it's all in on a
@@ -679,6 +686,13 @@ unsafe fn run(screen: &str, file: &str, cfg: &serde_json::Value) -> Result<(), S
             }
         }
         if screens.is_empty() { break 'run Ok(()); }
+        if let Some(f) = dlog.as_ref().filter(|_| debug_at.elapsed() >= std::time::Duration::from_secs(1)) {
+            debug_at = std::time::Instant::now();
+            let line = screens.iter().map(|sc| format!("[{} {}fps paused={} waiting={} {}ms]", sc.id, sc.drawn, sc.paused, sc.waiting && !(*sc.ev).frame_done,
+                sc.wait_since.filter(|_| sc.waiting && !(*sc.ev).frame_done).map_or(0, |t| t.elapsed().as_millis()))).collect::<Vec<_>>().join(" ");
+            for sc in screens.iter_mut() { sc.drawn = 0; }
+            if let Ok(mut o) = std::fs::OpenOptions::new().create(true).append(true).open(f) { use std::io::Write; let _ = writeln!(o, "{line} mpv_paused={mpv_paused}"); }
+        }
         // (the sound: on if a screen it plays on wants it (only the first screen with a live wallpaper does))
         if sound_changed {
             let want = volume > 0.0 && screens.iter().any(|s| s.sound);
@@ -756,6 +770,8 @@ unsafe fn run(screen: &str, file: &str, cfg: &serde_json::Value) -> Result<(), S
                 }
                 (*sc.ev).frame_done = false;
                 sc.waiting = true;
+                sc.drawn += 1;
+                sc.wait_since = Some(now);
                 let cb = m(sc.surface, 3, wl.callback_iface, (wl.get_version)(sc.surface), 0, null_mut::<c_void>());
                 (wl.add_listener)(cb, FRAME_LISTENER.as_ptr() as *const c_void, sc.ev as *mut c_void);
                 (egl.swap_buffers)(dpy, sc.esurf);

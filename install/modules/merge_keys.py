@@ -287,12 +287,18 @@ def statements(lines, lua, c):
         if not again and st.startswith(("--", "#")) or not body:
             i += 1
             continue
+        if lua:
+            # (a bind kept in a name, `local closeWindowBind = hl.bind(...)` as Hyprland's own
+            # config has it, is a bind all the same)
+            body = re.sub(r"^(?:local\s+)?[A-Za-z_]\w*\s*=\s*(?=hl\.bind\()", "", body)
         j, text = i, body
         if lua and re.match(r"hl\.(bind|exec_cmd)\(", body):
             while paren_depth(text) > 0 and j + 1 < n:
                 j += 1
                 nxt = lines[j].strip()
                 text += " " + (nxt[len(pre):] if again and nxt.startswith(pre) else nxt)
+            # (a comment after it isn't part of it: `hl.bind(...)    -- dwindle only`)
+            text = re.sub(r"\)\s*--[^\"]*$", ")", text)
         out.append((i, j, text, again))
         i = j + 1
     return out
@@ -517,6 +523,72 @@ def inline_starts_off(line):
     return out, n
 
 
+def bind_name(line):
+    """The name a Lua bind is kept in (`local closeWindowBind = hl.bind(...)`), or None."""
+    m = re.match(r"^\s*(?:local\s+)?([A-Za-z_]\w*)\s*=\s*hl\.bind\(", line)
+    return m.group(1) if m else None
+
+
+def names_off(lines, names, c):
+    """Lines using a turned-off bind's name (`closeWindowBind:set_enabled(false)`) turned off
+    too: with the bind gone the name is nil, and using it would stop the config."""
+    changed = False
+    for k, line in enumerate(lines):
+        st = line.strip()
+        if st and not st.startswith(("--", "#")) and any(re.match(r"^%s\s*[:.\[]" % re.escape(nm), st) for nm in names):
+            lines[k] = re.match(r"\s*", line).group(0) + c + MARK + st
+            changed = True
+    return changed
+
+
+# Hyprland's own example binds (the config it writes for a new user): not keys anyone chose, so
+# where Monolith has a key of its own, Monolith's wins (Super+Q closes a window, as on niri,
+# rather than opening a terminal; Super+C opens one). Read from Hyprland's example config when
+# it's installed, and these besides (the ones every version has had).
+STOCK_LUA = [
+    'hl.bind(mainMod .. " + Q", hl.dsp.exec_cmd(terminal))',
+    'hl.bind(mainMod .. " + C", hl.dsp.window.close())',
+    'hl.bind(mainMod .. " + M", hl.dsp.exit())',
+    'hl.bind(mainMod .. " + E", hl.dsp.exec_cmd(fileManager))',
+    'hl.bind(mainMod .. " + V", hl.dsp.window.float({ action = "toggle" }))',
+    'hl.bind(mainMod .. " + R", hl.dsp.exec_cmd(menu))',
+    'hl.bind(mainMod .. " + P", hl.dsp.window.pseudo())',
+    'hl.bind(mainMod .. " + J", hl.dsp.layout("togglesplit"))',
+]
+STOCK_CONF = [
+    "bind = $mainMod, Q, exec, $terminal",
+    "bind = $mainMod, C, killactive,",
+    "bind = $mainMod, M, exit,",
+    "bind = $mainMod, M, exec, command -v hyprshutdown >/dev/null 2>&1 && hyprshutdown || hyprctl dispatch exit",
+    "bind = $mainMod, E, exec, $fileManager",
+    "bind = $mainMod, V, togglefloating,",
+    "bind = $mainMod, R, exec, $menu",
+    "bind = $mainMod, P, pseudo, # dwindle",
+    "bind = $mainMod, P, pseudo,",
+    "bind = $mainMod, J, togglesplit, # dwindle",
+    "bind = $mainMod, J, togglesplit,",
+    "bind = $mainMod, J, layoutmsg, togglesplit",
+]
+
+
+def squash(text):
+    return re.sub(r"\s+", "", text)
+
+
+def stock_binds(lua):
+    """Hyprland's example binds, squashed (no spaces), as statements() gives them."""
+    got = {squash(t) for t in (STOCK_LUA if lua else STOCK_CONF)}
+    for path in ("/usr/share/hypr/hyprland.lua" if lua else "/usr/share/hypr/hyprland.conf",):
+        try:
+            lines = open(path, encoding="utf-8").read().split("\n")
+        except OSError:
+            continue
+        for a, b, text, again in statements(lines, lua, "-- " if lua else "# "):
+            if not again and (text.startswith("hl.bind(") if lua else CONF_BIND.match(text)):
+                got.add(squash(text))
+    return got
+
+
 def merge_hypr(cfg_dir, keymap, monolith, fmt):
     lua = fmt == "lua"
     ext = ".lua" if lua else ".conf"
@@ -529,6 +601,9 @@ def merge_hypr(cfg_dir, keymap, monolith, fmt):
             if m:
                 variables[m.group(1) if lua else "$" + m.group(1)] = m.group(2)
     used, have, out = set(), set(), []
+    # (Monolith's own keys, and Hyprland's example binds: one of those on a key Monolith has is off)
+    mine_keys = {sig(b[0], b[1]) for b in hk.translate(keymap, monolith)}
+    stock = stock_binds(lua)
     # (the keys in your my-keys file are yours too)
     used |= my_keys(cfg_dir, lua, variables)
     counts = {"kept": 0, "switched": 0, "off": 0, "added": 0}
@@ -542,6 +617,7 @@ def merge_hypr(cfg_dir, keymap, monolith, fmt):
     for path in files:
         lines = open(path, encoding="utf-8").read().split("\n")
         changed = False
+        names = set()
         # (another shell's start-up call inside a line that starts with something else: hl.on(…))
         if lua:
             for i, line in enumerate(lines):
@@ -598,6 +674,13 @@ def merge_hypr(cfg_dir, keymap, monolith, fmt):
                 continue
             if again and not (cmd and shellish(cmd)):
                 continue
+            # Hyprland's example bind on a key Monolith has: Monolith's goes there instead
+            if key and squash(text) in stock and sig(*key) in mine_keys:
+                turn_off(lines, a, b); changed = True
+                if lua and bind_name(lines[a].strip()[len(c + MARK):]):
+                    names.add(bind_name(lines[a].strip()[len(c + MARK):]))
+                counts["stock off"] = counts.get("stock off", 0) + 1
+                continue
             if key and lone_modifier(key) and cmd and (shellish(cmd) or "monolith" in cmd):
                 if not again:
                     turn_off(lines, a, b); changed = True
@@ -631,6 +714,8 @@ def merge_hypr(cfg_dir, keymap, monolith, fmt):
             counts["kept"] += 1
             if cmd and "monolith" in cmd:
                 have.add(re.sub(r"^\S*monolith\s+", "", cmd))
+        if names and names_off(lines, names, c):
+            changed = True
         if changed:
             open(path, "w", encoding="utf-8").write("\n".join(lines))
     # Monolith's keys on the free ones, in their sections
@@ -672,6 +757,7 @@ def off_all_hypr(cfg_dir, fmt):
     for path in user_files(cfg_dir, ".lua" if lua else ".conf"):
         lines = open(path, encoding="utf-8").read().split("\n")
         changed = False
+        names = set()
         for a, b, text, again in statements(lines, lua, c):
             if again:
                 continue
@@ -682,11 +768,15 @@ def off_all_hypr(cfg_dir, fmt):
                 m = CONF_BIND.match(text)
                 if not m or "m" in m.group(3):
                     continue
+            if lua and bind_name(lines[a]):
+                names.add(bind_name(lines[a]))
             for k in range(a, b + 1):
                 if lines[k].strip():
                     lines[k] = re.match(r"\s*", lines[k]).group(0) + c + MARK + lines[k].strip()
             changed = True
             n += 1
+        if names and names_off(lines, names, c):
+            changed = True
         if changed:
             open(path, "w", encoding="utf-8").write("\n".join(lines))
     return n
@@ -707,5 +797,6 @@ if __name__ == "__main__":
     else:
         r = merge_hypr(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5])
     r.setdefault("autostart off", 0)
-    sys.stderr.write("keys: kept %(kept)d, switched to Monolith %(switched)d, turned off %(off)d, Monolith's added %(added)d; "
+    r.setdefault("stock off", 0)
+    sys.stderr.write("keys: kept %(kept)d, switched to Monolith %(switched)d, turned off %(off)d, Hyprland's examples off %(stock off)d, Monolith's added %(added)d; "
                      "another shell's start-up lines turned off: %(autostart off)d\n" % r)

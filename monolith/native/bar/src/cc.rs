@@ -249,9 +249,11 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     // (the Fluid style's Controls page is laid out as its concept: controls_fluid draws all of it)
     let fluid_controls = crate::draw::look().blobs && v.tab == 0;
     if !fluid_controls {
-        Painter::pill(pm, 19.0 * s, (y0 + 19.0) * s, 32.0 * s, 32.0 * s, 8.0 * s, accent);
-        glyph_f(p, pm, pic, 35.0, y0 + 35.0, 20.0, on_accent, s, true);
-        p.text_k(pm, name, 57.0 * s, (y0 + 35.0) * s, 18.0 * s, text, 0);
+        // (in from the panel's corner as far as it needs: Roundness)
+        let t0 = (crate::draw::pad_in(16.0, wf, hf, PAD) + 8.0).max(19.0);
+        Painter::pill(pm, t0 * s, (y0 + t0) * s, 32.0 * s, 32.0 * s, 8.0 * s, accent);
+        glyph_f(p, pm, pic, t0 + 16.0, y0 + t0 + 16.0, 20.0, on_accent, s, true);
+        p.text_k(pm, name, (t0 + 38.0) * s, (y0 + t0 + 16.0) * s, 18.0 * s, text, 0);
     }
     // (the other menus' pages come in the same way: over the panel and its title as they are without them)
     let head_bg = if pg_moving && v.tab >= 5 { pm.data_mut().to_vec() } else { Vec::new() };
@@ -745,13 +747,19 @@ pub fn slider(p: &mut Painter, pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f3
 // ── Overview and Monitor ──
 
 /// a card (ui/Card.qml): its icon and title over what's in it; returns where that starts (logical)
+/// how far a card's content keeps from its edges: 14, more as Roundness makes its corners cut in
+fn card_pad(w: f32, h: f32) -> f32 { crate::draw::pad_in(20.0, w, h, 14.0) }
+
 fn card(p: &mut Painter, pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, s: f32, ic: &str, title: &str) -> (f32, f32) {
     let container = p.colors.m("surface_container", (5, 5, 5), 1.0);
     edged(pm, x, y, w, h, 20.0, s, container, alpha(p.colors.accent, 0.5));
-    if title.is_empty() { return (x + 14.0, y + 14.0); }
-    glyph_f(p, pm, ic, x + 14.0 + 8.5, y + 12.0 + 8.5, 17.0, p.colors.accent, s, true);
-    p.text_k(pm, title, (x + 14.0 + 17.0 + 7.0) * s, (y + 12.0 + 8.5) * s, 12.0 * s, p.colors.text, 5);
-    (x + 14.0, y + 12.0 + 17.0 + 10.0)
+    // (in from the corners as far as they need: at a high Roundness the title sat on the curve)
+    let pad = card_pad(w, h);
+    if title.is_empty() { return (x + pad, y + pad); }
+    let ty = y + (pad - 2.0).max(12.0);
+    glyph_f(p, pm, ic, x + pad + 8.5, ty + 8.5, 17.0, p.colors.accent, s, true);
+    p.text_k(pm, title, (x + pad + 17.0 + 7.0) * s, (ty + 8.5) * s, 12.0 * s, p.colors.text, 5);
+    (x + pad, ty + 17.0 + 10.0)
 }
 
 fn overview(p: &mut Painter, pm: &mut PixmapMut, by: f32, s: f32, e: &Extra, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) {
@@ -761,7 +769,7 @@ fn overview(p: &mut Painter, pm: &mut PixmapMut, by: f32, s: f32, e: &Extra, hit
     let high = p.colors.m("surface_container_high", (26, 26, 26), 1.0);
     let cw = (PAGE_W - 10.0) / 2.0;
     let (lx, rx) = (PAD, PAD + cw + 10.0);
-    let inner = cw - 28.0;
+    let inner = cw - 2.0 * card_pad(cw, 230.0);
     // the weather
     let title = e.weather.map(|w| w.city.clone()).filter(|c| !c.is_empty()).unwrap_or_else(|| "Weather".into());
     let (x, y) = card(p, pm, lx, by, cw, 230.0, s, "partly_cloudy_day", &title);
@@ -818,6 +826,8 @@ fn overview(p: &mut Painter, pm: &mut PixmapMut, by: f32, s: f32, e: &Extra, hit
     if e.clips.is_empty() { p.text_k(pm, "Nothing copied yet", x * s, (y + 9.0) * s, 13.0 * s, sub, 0); }
     for (i, c) in e.clips.iter().take(4).enumerate() {
         let ry = y + i as f32 * 42.0;
+        // (as many as fit above the card's bottom room)
+        if ry + 36.0 > by2 + 230.0 - card_pad(cw, 230.0) + 6.0 { break; }
         Painter::pill(pm, x * s, ry * s, inner * s, 36.0 * s, 12.0 * s, high);
         // (cliphist lists "id<TAB>text")
         let body = c.split_once('\t').map_or(c.as_str(), |(_, t)| t);
@@ -905,10 +915,11 @@ fn monitor(p: &mut Painter, pm: &mut PixmapMut, by: f32, s: f32, e: &Extra) {
             (st.gpu as f32 / 100.0, format!("{}%", st.gpu), if st.vram_total > 0 { format!("GPU · {}", gb(st.vram_used)) } else { "GPU".into() }, p.colors.m("secondary", (255, 255, 255), 1.0)),
             ((st.temp.max(st.gpu_temp) / 100.0).min(1.0), format!("{}°", st.temp.round()), if st.gpu_temp > 0.0 { format!("CPU · GPU {}°", st.gpu_temp.round()) } else { "CPU temp".into() }, if st.temp > 80.0 { danger } else { accent }),
         ];
-        let inner = PAGE_W - 28.0;
+        let pad = card_pad(PAGE_W, 200.0);
+        let inner = PAGE_W - 2.0 * pad;
         let cell = (inner - 30.0) / 4.0;
         for (i, (v, t, cap, col)) in rings.iter().enumerate() {
-            let cx = PAD + 14.0 + i as f32 * (cell + 10.0) + cell / 2.0;
+            let cx = PAD + pad + i as f32 * (cell + 10.0) + cell / 2.0;
             ring(p, pm, cx, by + 100.0, 150.0, 12.0, *v, *col, t, cap, s);
         }
     }
@@ -916,10 +927,11 @@ fn monitor(p: &mut Painter, pm: &mut PixmapMut, by: f32, s: f32, e: &Extra) {
     let ry = by + 200.0 + 10.0;
     let dw = (PAGE_W - 10.0) * 640.0 / 1000.0;
     let (x, y) = card(p, pm, PAD, ry, dw, 210.0, s, "hard_drive", "Disks");
-    let inner = dw - 28.0;
+    let inner = dw - 2.0 * card_pad(dw, 210.0);
     let control = alpha(text, 0.14);
     for (i, (at, size, used)) in e.disks.iter().take(4).enumerate() {
         let yy = y + i as f32 * 41.0;
+        if yy + 30.0 > ry + 210.0 - card_pad(dw, 210.0) + 4.0 { break; }
         p.text_k(pm, at, x * s, (yy + 8.0) * s, 12.0 * s, text, 5);
         let r = format!("{} of {}", gb(*used), gb(*size));
         let rw = p.width_k(&r, 11.0 * s, 0) / s;
@@ -1097,12 +1109,14 @@ fn gaming(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, v: &Vi
             let (ix, iy) = card(p, pm, cx, y, cw, 170.0, s, ic, title);
             p.text_k(pm, value, ix * s, (iy + 21.0) * s, 32.0 * s, text, 3);
             p.text_k(pm, detail, ix * s, (iy + 40.0 + 7.0) * s, 11.0 * s, sub, 0);
-            let sy = y + 170.0 - 14.0 - 56.0;
-            spark_line(pm, &st.hist[*hk], ix, sy, cw - 28.0, 56.0, *tint, s);
+            let pad = card_pad(cw, 170.0);
+            let sh = (170.0 - pad - (iy - y + 54.0)).clamp(28.0, 56.0);
+            let sy = y + 170.0 - pad - sh;
+            spark_line(pm, &st.hist[*hk], ix, sy, cw - 2.0 * pad, sh, *tint, s);
         }
         let cx = x0 + 2.0 * (cw + 10.0);
         let (ix, iy) = card(p, pm, cx, y, cw, 170.0, s, "data_usage", "Memory");
-        let iw = cw - 28.0;
+        let iw = cw - 2.0 * card_pad(cw, 170.0);
         let vr = if st.vram_total > 0 { st.vram_used as f32 / st.vram_total as f32 } else { 0.0 };
         let vtxt = if st.vram_total > 0 { format!("{:.1} / {:.0} GB", st.vram_used as f64 / 1073741824.0, st.vram_total as f64 / 1073741824.0) } else { "—".into() };
         for (k, (label, val, right)) in [("RAM", st.mem as f32 / 100.0, format!("{}%", st.mem)), ("VRAM", vr, vtxt)].iter().enumerate() {
@@ -1229,7 +1243,9 @@ fn calendar(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, v: &
         libc::localtime_r(&now, &mut tm);
         (tm.tm_wday as usize, tm.tm_yday as u32 + 1)
     };
-    let (cx, mut cy) = (x0 + 20.0, top + 20.0);
+    // (each card's content in from its corners as far as they need: Roundness)
+    let lp = crate::draw::pad_in(20.0, 300.0, 330.0, 20.0);
+    let (cx, mut cy) = (x0 + lp, top + lp);
     p.text_k(pm, DAYS[wday], cx * s, (cy + 8.5) * s, 13.0 * s, sub, 0);
     cy += 17.0 + 2.0;
     // (12-hour when the bar's clock is: "8:33" with a small PM after it)
@@ -1249,8 +1265,8 @@ fn calendar(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, v: &
     let ydays = if leap { 366 } else { 365 };
     let dayf = (hms.0 * 3600 + hms.1 * 60 + hms.2) as f32 / 86400.0;
     let bars = [("Day", dayf, format!("{}%", (dayf * 100.0).round())), ("Year", yday as f32 / ydays as f32, format!("{yday} / {ydays}"))];
-    let mut by = top + 330.0 - 20.0 - 2.0 * (6.0 + 14.5 + 4.0 + 6.0) - 6.0;
-    let iw = 300.0 - 40.0;
+    let mut by = top + 330.0 - lp - 2.0 * (6.0 + 14.5 + 4.0 + 6.0) - 6.0;
+    let iw = 300.0 - 2.0 * lp;
     for (label, val, note) in bars.iter() {
         by += 6.0 + 2.0;
         p.text_k(pm, label, cx * s, (by + 7.0) * s, 11.0 * s, sub, 0);
@@ -1265,7 +1281,8 @@ fn calendar(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, v: &
     let mx = x0 + 300.0 + 12.0;
     let mw = pw - 312.0;
     Painter::pill(pm, mx * s, top * s, mw * s, 330.0 * s, 20.0 * s, container);
-    let (ix, iy, iw) = (mx + 14.0, top + 14.0, mw - 28.0);
+    let mp = crate::draw::pad_in(20.0, mw, 330.0, 14.0);
+    let (ix, iy, iw) = (mx + mp, top + mp, mw - 2.0 * mp);
     p.text_k(pm, &title, (ix + 6.0) * s, (iy + 17.0) * s, 16.0 * s, text, 5);
     for (k, (ic, hit)) in [("chevron_left", Hit::MonthPrev), ("chevron_right", Hit::MonthNext)].iter().enumerate() {
         let bx = ix + iw - 72.0 + k as f32 * 38.0;
@@ -1274,7 +1291,7 @@ fn calendar(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, v: &
         hits.push((bx, iy, 34.0, 34.0, *hit));
     }
     let gy = iy + 34.0 + 6.0;
-    let gh = 330.0 - 28.0 - 34.0 - 6.0;
+    let gh = 330.0 - 2.0 * mp - 34.0 - 6.0;
     let cw = (iw - 12.0) / 7.0;
     let head = 14.5;
     let rh = (gh - head - 6.0 * 2.0) / 6.0;
@@ -1301,8 +1318,9 @@ fn calendar(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, v: &
         p.text_k(pm, t, (x0 + (pw - tw) / 2.0) * s, (wy + 75.0) * s, 13.0 * s, sub, 0);
         return;
     };
-    let (wx, wyy) = (x0 + 16.0, wy + 16.0);
-    let inner_h = 150.0 - 32.0;
+    let wp = crate::draw::pad_in(20.0, pw, 150.0, 16.0);
+    let (wx, wyy) = (x0 + wp, wy + wp);
+    let inner_h = 150.0 - 2.0 * wp;
     let col_h = 50.0 + 2.0 + 17.0 + 2.0 + 14.5;
     let ct = wyy + (inner_h - col_h) / 2.0;
     glyph_f(p, pm, crate::desk::weather_icon(w.code, w.day), wx + 22.0, ct + 25.0, 44.0, accent, s, true);
@@ -1310,7 +1328,7 @@ fn calendar(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, v: &
     p.text_k(pm, crate::desk::describe(w.code), wx * s, (ct + 52.0 + 8.5) * s, 13.0 * s, text, 5);
     p.text_k(pm, &w.city, wx * s, (ct + 52.0 + 19.0 + 7.25) * s, 11.0 * s, sub, 0);
     let hx = wx + 170.0 + 16.0;
-    let hw = pw - 32.0 - 170.0 - 150.0 - 32.0;
+    let hw = pw - 2.0 * wp - 170.0 - 150.0 - 32.0;
     let fits = (((hw + 6.0) / 60.0).floor() as usize).clamp(1, 8);
     for (k, (i, h)) in w.hours.iter().enumerate().filter(|(i, _)| i % 3 == 0).take(fits).enumerate() {
         let x = hx + k as f32 * 60.0;
@@ -1335,7 +1353,7 @@ fn calendar(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, v: &
             p.text_k(pm, &t, (mid_x - tw / 2.0) * s, (yy + 6.5) * s, 10.0 * s, sub, 0);
         }
     }
-    let dx = x0 + pw - 16.0 - 150.0;
+    let dx = x0 + pw - wp - 150.0;
     let days_h = 4.0 * 18.0 + 3.0 * 4.0;
     let mut dy = wyy + (inner_h - days_h) / 2.0;
     const SHORT: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];

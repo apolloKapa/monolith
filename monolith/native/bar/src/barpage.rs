@@ -409,7 +409,11 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                     edged(pm, cx, cy, cw, 156.0, 22.0, if on { t.acc_box } else if hov { t.high } else { t.container }, if on { 2.0 } else { 1.0 }, if on { t.accent } else { alpha(t.text, 0.06) }, s);
                     // the little screen: a window, and the bar (a miniature: drawn plain in every style)
                     let _plain = crate::draw::plain();
-                    let (mx, my, mw, mh) = (cx + 10.0, cy + 10.0, cw - 20.0, 78.0);
+                    // (in from the corners as far as they need (Roundness): the little screen shorter,
+                    // the name and words under it kept inside the curve)
+                    let pad = crate::draw::pad_in(22.0, cw, 156.0, 10.0);
+                    let (mx, my, mw, mh) = (cx + pad, cy + pad, cw - 2.0 * pad, (156.0 - 2.0 * pad - 46.0).clamp(48.0, 78.0));
+                    let ny = my + mh + 16.0;
                     Painter::pill(pm, mx * s, my * s, mw * s, mh * s, 18.0 * s, t.low);
                     crate::pages::wall_thumb(pm, &st.v, mx, my, mw, mh, 14.0, s);
                     let (wx, wy) = (if *id == "frame" { 9.0 } else { 8.0 }, if *id == "island" { 18.0 } else { 22.0 });
@@ -443,12 +447,15 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                         _ => { for (part, px_, pw_) in [("left", 5.0, 38.0), ("middle", (mw - 30.0) / 2.0, 30.0), ("right", mw - 35.0, 30.0)] { edged(pm, mx + px_, my + 5.0, pw_, 13.0, 6.5, t.frame, 1.0, alpha(t.text, 0.08), s); bits(pm, mx + px_ + 1.0, my + 6.0, pw_ - 2.0, 11.0, part); } }
                     }
                     if on {
-                        Painter::pill(pm, (cx + cw - 26.0) * s, (cy + 4.0) * s, 22.0 * s, 22.0 * s, 11.0 * s, t.acc_box);
-                        Painter::pill(pm, (cx + cw - 24.0) * s, (cy + 6.0) * s, 18.0 * s, 18.0 * s, 9.0 * s, t.accent);
-                        glyph_f(p, pm, "check", cx + cw - 15.0, cy + 15.0, 14.0, t.on_accent, s, false);
+                        // (its corner as far in as the card's: on its little screen's corner)
+                        let (kx, ky) = (cx + cw - pad - 16.0, cy + pad - 6.0);
+                        Painter::pill(pm, (kx - 11.0) * s, (ky - 11.0) * s, 22.0 * s, 22.0 * s, 11.0 * s, t.acc_box);
+                        Painter::pill(pm, (kx - 9.0) * s, (ky - 9.0) * s, 18.0 * s, 18.0 * s, 9.0 * s, t.accent);
+                        glyph_f(p, pm, "check", kx, ky, 14.0, t.on_accent, s, false);
                     }
-                    p.text_k(pm, name, (cx + 12.0) * s, (cy + 104.0) * s, 12.0 * s, if on { t.on_acc_box } else { t.text }, 5);
-                    for (k, l) in wrap(p, desc, 9.0 * s, (cw - 24.0) * s).iter().take(2).enumerate() { p.text_k(pm, l, (cx + 12.0) * s, (cy + 120.0 + k as f32 * 12.0) * s, 9.0 * s, t.sub, 0); }
+                    let tx = cx + pad.max(12.0);
+                    p.text_k(pm, name, tx * s, ny * s, 12.0 * s, if on { t.on_acc_box } else { t.text }, 5);
+                    for (k, l) in wrap(p, desc, 9.0 * s, (cw - 2.0 * pad.max(12.0)) * s).iter().take(2).enumerate() { p.text_k(pm, l, tx * s, (ny + 16.0 + k as f32 * 12.0) * s, 9.0 * s, t.sub, 0); }
                 }
                 hits.push((cx, cy, cw, 156.0, hit));
             }

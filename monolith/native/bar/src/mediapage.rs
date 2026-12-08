@@ -242,7 +242,7 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
                 if let Some(small) = v.art.and_then(|a| crate::wall::render_pixmap(a, 24, 24)) {
                     let k = (panel.0.max(panel.1) + 8.0) * s / 24.0;
                     let mut mask = tiny_skia::Mask::new(bm.width(), bm.height());
-                    if let Some(m) = &mut mask { crate::faces::round_mask(m, s, s, (panel.0 - 2.0) * s, (panel.1 - 2.0) * s, 23.0 * s); }
+                    if let Some(m) = &mut mask { crate::draw::pill_mask(m, s, s, (panel.0 - 2.0) * s, (panel.1 - 2.0) * s, 23.0 * s); }
                     let paint = tiny_skia::PixmapPaint { opacity: 0.42, quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() };
                     bm.draw_pixmap(0, 0, small.as_ref(), &paint, Transform::from_row(k, 0.0, 0.0, k, -4.0 * s, (panel.1 * s - 24.0 * k) / 2.0), mask.as_ref());
                 }
@@ -252,7 +252,7 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
                     let fade = gh * 0.55;
                     for i in 0..(fade as i32) { Painter::pill_plain(&mut lm, gx * s, (gy + i as f32) * s, gw * s, s, 0.0, alpha(tone, 0.10 * (1.0 - i as f32 / fade))); }
                     let mut mask = tiny_skia::Mask::new(bm.width(), bm.height());
-                    if let Some(m) = &mut mask { crate::faces::round_mask(m, gx * s, gy * s, gw * s, gh * s, 24.0 * s); }
+                    if let Some(m) = &mut mask { crate::draw::pill_mask(m, gx * s, gy * s, gw * s, gh * s, 24.0 * s); }
                     bm.draw_pixmap(0, 0, layer.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), mask.as_ref());
                 }
                 (key.clone(), back)
@@ -280,7 +280,7 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
                 if c.as_ref().is_none_or(|k| k.0 != key) {
                     *c = Pixmap::new(side, side).map(|mut pic| {
                         let mut mask = tiny_skia::Mask::new(side, side);
-                        if let Some(m) = &mut mask { crate::faces::round_mask(m, 0.0, 0.0, cs * s, cs * s, 20.0 * s); }
+                        if let Some(m) = &mut mask { crate::draw::pill_mask(m, 0.0, 0.0, cs * s, cs * s, 20.0 * s); }
                         let k = cs * s / a.width().min(a.height()) as f32;
                         pic.as_mut().draw_pixmap(0, 0, a.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, Transform::from_row(k, 0.0, 0.0, k, 0.0, 0.0), mask.as_ref());
                         (key.clone(), pic)

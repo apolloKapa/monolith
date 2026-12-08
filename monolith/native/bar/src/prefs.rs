@@ -719,6 +719,12 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
             out.push(intern_row(Row { page: "Keybinds", key: "bind-mono", def: Lit::S(""), icon: "dashboard", title: "Or one of Monolith's", desc: "Monolith's own shortcuts (\"used\": it has keys already)", ctl: Ctl::Choice(mono_opts(&k.1)), show: Show::Always }));
             out.push(intern_row(Row { page: "Keybinds", key: "bind-add", def: Lit::S(""), icon: "add_circle", title: "Its keys", desc: "Click, then press the keys (with Super, Ctrl, Alt or Shift)", ctl: Ctl::Keybind, show: Show::Always }));
         }
+        // (switching the keyboard's language: a keyboard option, not a shortcut, set here too. First
+        // in the list: at its end it sat under every shortcut, and only a few exact words found it)
+        let lang = format!("switch change keyboard keyboards language languages lang layout layouts input xkb toggle greek english {}", kb_switch_words());
+        if (want.is_empty() || want == "-") && (q.is_empty() || q.replace('+', " ").split_whitespace().all(|w| lang.contains(w))) {
+            out.push(intern_row(Row { page: "Keybinds", key: "kb:switch", def: Lit::S("none"), icon: "translate", title: "Switch keyboard language", desc: "Also in Devices › Keyboard & mouse", ctl: Ctl::Choice(KB_SWITCH), show: Show::Always }));
+        }
         for it in &k.1 {
             let (Some(key), Some(title)) = (it["key"].as_str(), it["title"].as_str()) else { continue };
             let sec = it["section"].as_str().unwrap_or("");
@@ -733,11 +739,6 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
             let icon = match sec { "Apps" => "apps", "Monolith" => "dashboard", "Windows" => "select_window", "Sizes" => "aspect_ratio", "Workspaces" => "view_carousel", "Monitors" => "monitor",
                 "Media, volume and brightness" => "volume_up", "Screenshots" => "screenshot_monitor", "Zoom" => "zoom_in", "Session" => "power_settings_new", _ => "keyboard" };
             out.push(intern_row(Row { page: "Keybinds", key: intern(&format!("bind:{key}")), def: Lit::S(""), icon, title: intern(title), desc: if want.is_empty() { intern(sec) } else { "" }, ctl: Ctl::Keybind, show: Show::Always }));
-        }
-        // (switching the keyboard's language: a keyboard option, not a shortcut, set here too)
-        let lang = "switch keyboard language layout input languages";
-        if (want.is_empty() || want == "-") && (q.is_empty() || q.split_whitespace().all(|w| lang.contains(w))) {
-            out.push(intern_row(Row { page: "Keybinds", key: "kb:switch", def: Lit::S("none"), icon: "translate", title: "Switch keyboard language", desc: "Also in Devices › Keyboard & mouse", ctl: Ctl::Choice(KB_SWITCH), show: Show::Always }));
         }
         if !q.is_empty() && out.len() == 1 {
             out.push(intern_row(Row { page: "Keybinds", key: "", def: Lit::Null, icon: "search_off", title: "No shortcut matches", desc: "", ctl: Ctl::Info, show: Show::Always }));
@@ -1202,6 +1203,9 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
 pub const KB_SWITCH: &[(Lit, &str)] = &[(Lit::S("grp:alt_shift_toggle"), "Alt + Shift"), (Lit::S("grp:win_space_toggle"), "Super + Space"), (Lit::S("grp:ctrl_shift_toggle"), "Ctrl + Shift"),
     (Lit::S("grp:alt_space_toggle"), "Alt + Space"), (Lit::S("grp:ctrl_space_toggle"), "Ctrl + Space"), (Lit::S("grp:caps_toggle"), "Caps Lock"), (Lit::S("grp:shift_caps_toggle"), "Shift + Caps Lock"),
     (Lit::S("grp:alt_caps_toggle"), "Alt + Caps Lock"), (Lit::S("grp:rctrl_toggle"), "Right Ctrl"), (Lit::S("grp:ralt_toggle"), "Right Alt"), (Lit::S("grp:menu_toggle"), "Menu key"), (Lit::S("none"), "No keys")];
+/// the keys that can switch languages, as words ("alt shift caps lock …"): typed in Find a shortcut,
+/// they find the language row
+fn kb_switch_words() -> String { KB_SWITCH.iter().map(|(_, l)| l.to_lowercase().replace('+', " ")).collect::<Vec<_>>().join(" ") }
 /// the keyboard's xkb options as the compositor has them (comma separated)
 pub fn kb_options(niri: &serde_json::Map<String, Value>) -> String { niri.get("input/keyboard/xkb|options").and_then(|x| x.as_str()).map(|t| t.trim_matches('"').to_string()).unwrap_or_default() }
 /// the keys picked to switch languages (a grp: option), "none" without
@@ -2305,9 +2309,15 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let (ow, oc) = crate::draw::outline(text, accent);
     let pgen = st.pgen;
     let mut hits: Vec<(f32, f32, f32, f32, Hit)> = Vec::new();
+    // (the window's margin: 10, more as Roundness makes its corners cut in, so the title, the
+    // list and the page all stay clear of the curve)
+    // (only the bottom margin grows with Roundness: the list and the page as wide as ever, so
+    // dragging Roundness's slider doesn't rewrap the rows and jump the page under the pointer.
+    // `wm` is as far up as the window's curve needs for a box 10 in from the side to clear it)
+    let wm = crate::draw::pad_v(22.0, wl, hl, PAD, PAD);
     let top = 64.0;
     let (sx, sw) = (PAD, SIDE - PAD);
-    let side_h = hl - top - PAD;
+    let side_h = hl - top - wm;
     let fw = if crate::draw::edges() { ow.max(1.0) } else { 0.0 };
     if !cached {
         // (Cyberpunk moving: its lines left off what's kept)
@@ -2327,9 +2337,11 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     if scan { crate::finish::cyber_scan(&mut pm, fw * s, fw * s, (wl - 2.0 * fw) * s, (hl - 2.0 * fw) * s, s, accent); }
     if !cached || scan {
         // the title
-        Painter::pill(&mut pm, 18.0 * s, 18.0 * s, 32.0 * s, 32.0 * s, 9.0 * s, accent);
-        glyph_f(p, &mut pm, "settings", 34.0, 34.0, 20.0, on_accent, s, true);
-        p.text_k(&mut pm, "Settings", 56.0 * s, 34.0 * s, 17.0 * s, text, 0);
+        // (in from the corner sideways, always at the same height)
+        let t0 = crate::draw::pad_in(22.0, wl, hl, PAD) * 1.3 + 4.6;
+        Painter::pill(&mut pm, t0 * s, 18.0 * s, 32.0 * s, 32.0 * s, 9.0 * s, accent);
+        glyph_f(p, &mut pm, "settings", t0 + 16.0, 34.0, 20.0, on_accent, s, true);
+        p.text_k(&mut pm, "Settings", (t0 + 38.0) * s, 34.0 * s, 17.0 * s, text, 0);
         // the list of sections' card
         // (rounded as the shell's sidebar: Theme.corner(56, 6), however tall it is)
         crate::draw::capped(crate::draw::theme_corner(56.0, 6.0) * s, || boxed(&mut pm, sx, top, sw, side_h, 16.0, container, ow, oc, s));
@@ -2372,7 +2384,9 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     }
     crate::draw::divider(&mut pm, (sx + 16.0) * s, (top + 126.0) * s, (sw - 32.0) * s, s, hair);
     let (lx, lw) = (sx + 8.0, sw - 16.0);
-    let (list_top, list_bottom) = (top + 133.0, top + side_h - 8.0);
+    // (the list's last row kept above its card's rounded bottom)
+    let side_r = crate::draw::drawn_corner(16.0, sw, side_h).min(crate::draw::theme_corner(56.0, 6.0));
+    let (list_top, list_bottom) = (top + 133.0, top + side_h - (side_r * (1.0 - std::f32::consts::FRAC_1_SQRT_2) + 4.0).ceil().max(8.0));
     // (the list scrolls inside its card: what's above and below is kept, and put back after)
     let side_out = crate::draw::Outside::keep(&pm, list_top * s, list_bottom * s);
     let seen_y = |y: f32, hh: f32| y + hh > list_top && y < list_bottom;
@@ -2486,7 +2500,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         p.text_k(&mut pm, cat.desc, tx * s, (top + 46.0) * s, 13.0 * s, alpha(sub, pop), 0);
     }
     let ptop = top + 76.0;
-    let page_bottom = hl - PAD;
+    let page_bottom = hl - wm;
     let in_view = |y: f32, h: f32| y + h > ptop && y < page_bottom;
     crate::prof::mark("side");
     // (the page scrolls between its banner and the window's edge: a row half out never shows over them)

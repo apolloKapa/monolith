@@ -70,6 +70,23 @@ sddm_cursor_theme() {
     return 1
 }
 
+# an update (no Login screen step): Monolith's login theme, when it's the one installed, gets this
+# version's files. Only the theme's own files that changed are copied; your look (theme.conf.user,
+# a link to /var/lib/monolith/login), the fonts and SDDM's settings stay as they are. Without this
+# a fix to the login screen (its 12-hour clock in 7.1.9) only came with a full `monolith install`
+sddm_refresh_theme() {
+    local src="$1/sddm/themes/monolith" dest="${MONOLITH_SDDM_THEME_DIR:-/usr/share/sddm/themes/monolith}" f mode n=0
+    [ -f "$dest/Main.qml" ] && [ -d "$src" ] || return 0
+    for f in Main.qml metadata.desktop theme.conf Xsetup; do
+        [ -f "$src/$f" ] || continue
+        cmp -s "$src/$f" "$dest/$f" && continue
+        mode=644; [ -x "$src/$f" ] && mode=755
+        sudo install -m "$mode" "$src/$f" "$dest/$f" && n=$((n + 1))
+    done
+    [ "$n" -gt 0 ] && echo -e "  \e[36m[ INFO ]\e[0m Login screen theme updated ($n file(s)); it shows from your next login"
+    return 0
+}
+
 setup_sddm() {
     local project_root="$1"
     local install_state="${2:-$INSTALL_STATE}"

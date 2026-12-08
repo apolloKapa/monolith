@@ -257,7 +257,14 @@ pub fn browse_url(q: &Search, page: u32) -> String {
     let mut tag = |t: &str| { u.push_str("&requiredtags%5B%5D="); u.push_str(&enc(t)); };
     if q.age != "Any" { tag(&q.age); }
     if let Some(r) = q.res_tag() { tag(&r); }
-    for g in q.genres.iter().chain(q.misc.iter()) { tag(g); }
+    // (genres: the ones picked, any of them; the rest kept out. As tags every one had to match,
+    // and none picked brought every genre: Anime came up though it wasn't picked)
+    for g in q.misc.iter() { tag(g); }
+    let mut no = |t: &str| { u.push_str("&excludedtags%5B%5D="); u.push_str(&enc(t)); };
+    if !q.genres.is_empty() { for g in GENRES.iter().filter(|g| !q.genres.iter().any(|x| x == *g)) { no(g); } }
+    // (Everyone: nothing also rated higher. The rating is a tag uploaders give themselves; the
+    // results are looked at again as they come: read_details)
+    for t in too_old_for(&q.age) { no(t); }
     let text = q.query.trim();
     let sort = if q.sort == "textsearch" && text.is_empty() { "trend" } else { q.sort.as_str() };
     u.push_str(&format!("&browsesort={sort}&actualsort={sort}"));
@@ -288,14 +295,27 @@ pub fn page_total(html: &str) -> Option<u64> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct WsItem { pub id: String, pub title: String, pub preview: String, pub subs: u64, pub size: u64, pub res: String }
 
-/// the details call's answer read: videos for Wallpaper Engine only, in the order asked
-pub fn read_details(v: &serde_json::Value, order: &[String]) -> Vec<WsItem> {
+/// the age ratings above `age` (Everyone: Questionable and Mature; Questionable: Mature)
+fn too_old_for(age: &str) -> &'static [&'static str] {
+    match age { "Any" | "Mature" => &[], "Questionable" => &["Mature"], _ => &["Questionable", "Mature"] }
+}
+
+/// the details call's answer read: videos for Wallpaper Engine only, in the order asked; with a
+/// search (`q`), only what fits its age rating and genres (Steam's own filter is a tag search, and
+/// a wallpaper tagged both Everyone and Mature came through it)
+pub fn read_details(v: &serde_json::Value, order: &[String], q: Option<&Search>) -> Vec<WsItem> {
     let mut got: HashMap<String, WsItem> = HashMap::new();
     for d in v["response"]["publishedfiledetails"].as_array().into_iter().flatten() {
         let id = d["publishedfileid"].as_str().unwrap_or("").to_string();
         if d["result"].as_i64() != Some(1) || d["consumer_app_id"].as_i64() != Some(431960) || d["banned"].as_i64().unwrap_or(0) != 0 { continue; }
         let tags: Vec<&str> = d["tags"].as_array().into_iter().flatten().filter_map(|t| t["tag"].as_str()).collect();
         if !tags.contains(&"Video") { continue; }
+        if let Some(q) = q {
+            let flagged = |k: &str| d[k].as_bool() == Some(true) || d[k].as_i64().is_some_and(|x| x != 0);
+            if too_old_for(&q.age).iter().any(|t| tags.contains(t)) { continue; }
+            if too_old_for(&q.age).len() == 2 && flagged("maybe_inappropriate_sex") { continue; }
+            if !q.genres.is_empty() && tags.iter().any(|t| GENRES.contains(t) && !q.genres.iter().any(|g| g == t)) { continue; }
+        }
         let preview = d["preview_url"].as_str().unwrap_or("").to_string();
         let preview = if preview.starts_with("https://") { preview } else { String::new() };
         let num = |k: &str| d[k].as_u64().or_else(|| d[k].as_str().and_then(|x| x.parse().ok())).unwrap_or(0);
@@ -349,7 +369,7 @@ fn fetch_page(q: &Search, page: u32) -> Result<(Vec<WsItem>, u64), String> {
     let (code, body) = curl(&["--data", &form, "https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/"]);
     let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
     if code != 0 || !v["response"]["publishedfiledetails"].is_array() { return Err("Steam didn't send the wallpapers' details. Try again in a moment.".into()); }
-    Ok((read_details(&v, &ids), total))
+    Ok((read_details(&v, &ids, Some(q)), total))
 }
 
 fn item_json(i: &WsItem) -> serde_json::Value { serde_json::json!({"id": i.id, "title": i.title, "preview": i.preview, "subs": i.subs, "size": i.size, "res": i.res}) }
@@ -537,7 +557,9 @@ mod tests {
         assert_eq!(page_total("nothing"), None);
         let mut q = Search { query: "city rain".into(), sort: "trend".into(), days: 7, age: "Everyone".into(), res: "screen".into(), genres: vec!["Anime".into()], misc: vec![], screen: "2560x1440".into() };
         let u = browse_url(&q, 2);
-        assert!(u.contains("requiredtags%5B%5D=Video") && u.contains("requiredtags%5B%5D=Everyone") && u.contains("requiredtags%5B%5D=2560%20x%201440") && u.contains("requiredtags%5B%5D=Anime"));
+        assert!(u.contains("requiredtags%5B%5D=Video") && u.contains("requiredtags%5B%5D=Everyone") && u.contains("requiredtags%5B%5D=2560%20x%201440"));
+        // (genres picked: the others kept out; Everyone: the higher ratings kept out)
+        assert!(!u.contains("excludedtags%5B%5D=Anime") && u.contains("excludedtags%5B%5D=Nature") && u.contains("excludedtags%5B%5D=Mature") && u.contains("excludedtags%5B%5D=Questionable"));
         assert!(u.contains("browsesort=trend") && u.contains("days=7") && u.contains("searchtext=city%20rain") && u.contains("p=2"));
         q.screen = "1234x567".into(); q.age = "Any".into(); q.sort = "textsearch".into(); q.query.clear();
         let u = browse_url(&q, 1);
@@ -548,10 +570,24 @@ mod tests {
             {"publishedfileid":"3","result":1,"consumer_app_id":431960,"title":"Scene","tags":[{"tag":"Scene"}]},
             {"publishedfileid":"4","result":9},
             {"publishedfileid":"5","result":1,"consumer_app_id":570,"tags":[{"tag":"Video"}]}]}}"#).unwrap();
-        let got = read_details(&v, &["1".into(), "2".into(), "3".into(), "4".into(), "5".into()]);
+        let got = read_details(&v, &["1".into(), "2".into(), "3".into(), "4".into(), "5".into()], None);
         assert_eq!(got.len(), 2);
         assert_eq!((got[0].id.as_str(), got[0].title.as_str(), got[0].preview.as_str()), ("1", "1", ""));
         assert_eq!((got[1].size, got[1].subs, got[1].res.as_str()), (192018384, 5, "3840 × 2160"));
+        // a search's rating and genres looked at again: Everyone keeps out what's also tagged Mature
+        // or flagged; picked genres keep out the others
+        let v: serde_json::Value = serde_json::from_str(r#"{"response":{"publishedfiledetails":[
+            {"publishedfileid":"1","result":1,"consumer_app_id":431960,"title":"ok","tags":[{"tag":"Video"},{"tag":"Everyone"},{"tag":"Nature"}]},
+            {"publishedfileid":"2","result":1,"consumer_app_id":431960,"title":"m","tags":[{"tag":"Video"},{"tag":"Everyone"},{"tag":"Mature"}]},
+            {"publishedfileid":"3","result":1,"consumer_app_id":431960,"title":"a","tags":[{"tag":"Video"},{"tag":"Everyone"},{"tag":"Anime"}]},
+            {"publishedfileid":"4","result":1,"consumer_app_id":431960,"title":"f","maybe_inappropriate_sex":true,"tags":[{"tag":"Video"},{"tag":"Everyone"}]}]}}"#).unwrap();
+        let ids: Vec<String> = ["1", "2", "3", "4"].iter().map(|x| x.to_string()).collect();
+        let q = Search { query: String::new(), sort: "trend".into(), days: 7, age: "Everyone".into(), res: String::new(), genres: vec![], misc: vec![], screen: String::new() };
+        assert_eq!(read_details(&v, &ids, Some(&q)).iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["1", "3"]);
+        let q = Search { genres: vec!["Nature".into()], ..q };
+        assert_eq!(read_details(&v, &ids, Some(&q)).iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["1"]);
+        let q = Search { age: "Any".into(), genres: vec![], ..q };
+        assert_eq!(read_details(&v, &ids, Some(&q)).len(), 4);
     }
 
     #[test]

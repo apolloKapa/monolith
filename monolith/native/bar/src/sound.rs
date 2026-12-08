@@ -14,7 +14,9 @@ use crate::cc::{edged, glyph, glyph_f, slider};
 use crate::draw::Painter;
 
 pub const W: u32 = 460;
-const PAD: f32 = 12.0;
+/// the margin: 12.0, more as Roundness makes the window's corners cut in (what's inside stays
+/// clear of the curve; the window grows by it, what's inside keeps its size)
+fn pad() -> f32 { crate::draw::pad_in(24.0, 2000.0, 2000.0, 12.0) }
 
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct Dev { pub name: String, pub desc: String, pub vol: f32, pub muted: bool }
@@ -83,7 +85,7 @@ pub fn height(d: &Data, expanded: bool) -> u32 {
     if d.source.is_some() { h += 10.0 + 100.0; }
     if !d.streams.is_empty() { h += 10.0 + 18.0 + d.streams.len() as f32 * 110.0; }
     h += 10.0 + 40.0;
-    (h + 2.0 * PAD).min(900.0).ceil() as u32
+    (h + 2.0 * pad()).min(900.0).ceil() as u32
 }
 
 pub struct View<'a> { pub data: &'a Data, pub expanded: bool, pub hover: Option<Hit>, pub drag: Option<(Level, f32)> }
@@ -110,8 +112,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     edged(pm, 0.0, 0.0, wf, hf, 24.0, s, p.colors.drop_fill(), edge);
     crate::finish::panel(pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, 23.0 * s, s, accent);
     crate::finish::glass_pane(pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, 23.0 * s);
-    let (x0, cw) = (PAD, wf - 2.0 * PAD);
-    let mut y = PAD;
+    let (x0, cw) = (pad(), wf - 2.0 * pad());
+    let mut y = pad();
     let level = |lv: Level, now: f32| match v.drag { Some((l, x)) if l == lv => x, _ => now };
     // the output playing now
     let cur = d.current();

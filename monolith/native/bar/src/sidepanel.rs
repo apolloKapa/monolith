@@ -14,7 +14,9 @@ use crate::notelist::Hit;
 
 /// as wide as the bell's list, so its cards are the same
 pub const W: u32 = crate::notelist::W;
-const PAD: f32 = 12.0;
+/// the margin: 12.0, more as Roundness makes the window's corners cut in (what's inside stays
+/// clear of the curve; the window grows by it, what's inside keeps its size)
+fn pad() -> f32 { crate::draw::pad_in(24.0, 2000.0, 2000.0, 12.0) }
 const GAP: f32 = 10.0;
 const HEAD: f32 = 58.0;
 const WEATHER_H: f32 = 132.0;
@@ -28,14 +30,14 @@ pub const R: f32 = 24.0;
 pub struct Lay { pub weather: (f32, f32), pub cal: (f32, f32), pub song: (f32, f32), pub list: f32 }
 
 pub fn lay(song: bool) -> Lay {
-    let mut y = PAD + HEAD + GAP;
+    let mut y = pad() + HEAD + GAP;
     let weather = (y, WEATHER_H);
     y += WEATHER_H + GAP;
     let cal = (y, CAL_H);
     y += CAL_H + GAP;
     let song = if song { let r = (y, SONG_H); y += SONG_H + GAP; r } else { (y, 0.0) };
     // (the list's own padding takes over from here)
-    Lay { weather, cal, song, list: y - PAD }
+    Lay { weather, cal, song, list: y - pad() }
 }
 
 /// what the top part shows, to know when it must be made again
@@ -122,16 +124,16 @@ pub fn paint_top(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, ctx
     let date = format!("{}, {} {} {}", crate::wfaces::DAYS[d.wday], d.mday, crate::wfaces::MONTHS[d.mon], d.year);
     let text = p.colors.text;
     let sub = p.colors.m("on_surface_variant", (160, 160, 160), 1.0);
-    p.text_k(&mut pm, &time, (PAD + 6.0) * s, (PAD + 18.0) * s, 30.0 * s, text, 5);
-    p.text_k(&mut pm, &date, (PAD + 7.0) * s, (PAD + 46.0) * s, 13.0 * s, sub, 0);
+    p.text_k(&mut pm, &time, (pad() + 6.0) * s, (pad() + 18.0) * s, 30.0 * s, text, 5);
+    p.text_k(&mut pm, &date, (pad() + 7.0) * s, (pad() + 46.0) * s, 13.0 * s, sub, 0);
     // the weather, this month, the song
     let l = lay(!ctx.media.title.is_empty());
-    let cw = wf - 2.0 * PAD;
-    part(p, &mut pm, s, "weather", "full", PAD, l.weather.0, cw, l.weather.1, ctx, key);
-    part(p, &mut pm, s, "calendar", "month", PAD, l.cal.0, cw, l.cal.1, ctx, key);
+    let cw = wf - 2.0 * pad();
+    part(p, &mut pm, s, "weather", "full", pad(), l.weather.0, cw, l.weather.1, ctx, key);
+    part(p, &mut pm, s, "calendar", "month", pad(), l.cal.0, cw, l.cal.1, ctx, key);
     let mut hits = Vec::new();
     if l.song.1 > 0.0 {
-        for (bx, by, bw, bh, b) in part(p, &mut pm, s, "media", "card", PAD, l.song.0, cw, l.song.1, ctx, key) {
+        for (bx, by, bw, bh, b) in part(p, &mut pm, s, "media", "card", pad(), l.song.0, cw, l.song.1, ctx, key) {
             if matches!(b, crate::faces::PREV | crate::faces::PLAY | crate::faces::NEXT) { hits.push((bx, by, bw, bh, Hit::Media(b))); }
         }
     }
@@ -143,8 +145,8 @@ mod lay_test {
     #[test]
     fn the_list_starts_under_what_shows() {
         let (a, b) = (super::lay(false), super::lay(true));
-        assert!(a.cal.0 > a.weather.0 + a.weather.1 && a.list + super::PAD >= a.cal.0 + a.cal.1);
+        assert!(a.cal.0 > a.weather.0 + a.weather.1 && a.list + super::pad() >= a.cal.0 + a.cal.1);
         assert_eq!(a.song.1, 0.0);
-        assert!(b.list > a.list + 100.0 && b.list + super::PAD >= b.song.0 + b.song.1);
+        assert!(b.list > a.list + 100.0 && b.list + super::pad() >= b.song.0 + b.song.1);
     }
 }

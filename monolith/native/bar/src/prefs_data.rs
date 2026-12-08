@@ -325,6 +325,8 @@ pub static INDEX: &[(&str, &str, &str)] = &[
     ("Idle", "Lock now", ""),
     ("Idle", "Run a command when you're away", ""),
     ("Input", "Keyboard languages", ""),
+    ("Input", "Switch language with", "The keys that switch keyboard languages (change language, layout shortcut, Alt Shift, Super Space)"),
+    ("Keybinds", "Switch keyboard language", "The keys that change the keyboard's language or layout"),
     ("Input", "Repeat delay", "How long a key is held before it repeats"),
     ("Input", "Repeat rate", ""),
     ("Input", "Num Lock on at login", ""),

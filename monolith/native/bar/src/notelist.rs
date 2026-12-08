@@ -8,7 +8,9 @@ use crate::glyphs::icon;
 use crate::notify::Note;
 
 pub const W: u32 = 420;
-const PAD: f32 = 12.0;
+/// the margin: 12.0, more as Roundness makes the window's corners cut in (what's inside stays
+/// clear of the curve; the window grows by it, what's inside keeps its size)
+fn pad() -> f32 { crate::draw::pad_in(24.0, 2000.0, 2000.0, 12.0) }
 const HEAD: f32 = 40.0;
 const MAX_LIST: f32 = 520.0;
 const EMPTY: f32 = 170.0;
@@ -82,18 +84,18 @@ pub fn tick(target: f32, notes: &[Note]) -> (f32, bool) {
 /// the list's height (logical) for these
 pub fn height(p: &mut Painter, notes: &[Note]) -> u32 {
     let list = if notes.is_empty() { EMPTY } else { content(p, notes).min(MAX_LIST) };
-    (PAD + HEAD + 8.0 + list + PAD).ceil() as u32
+    (pad() + HEAD + 8.0 + list + pad()).ceil() as u32
 }
 
 fn content(p: &mut Painter, notes: &[Note]) -> f32 {
-    let w = W as f32 - 2.0 * PAD;
+    let w = W as f32 - 2.0 * pad();
     notes.iter().map(|n| crate::notify::card_height(p, n, w, false)).sum::<f32>() + 8.0 * notes.len().saturating_sub(1) as f32
 }
 
 /// how far it can scroll (logical)
 pub fn max_scroll(p: &mut Painter, notes: &[Note]) -> f32 { (content(p, notes) - MAX_LIST).max(0.0) }
 /// the same for a list `h` tall in all (the side panel's: its head and list, as `paint` lays them)
-pub fn max_scroll_in(p: &mut Painter, notes: &[Note], h: f32) -> f32 { (content(p, notes) - (h - PAD - HEAD - 8.0 - PAD)).max(0.0) }
+pub fn max_scroll_in(p: &mut Painter, notes: &[Note], h: f32) -> f32 { (content(p, notes) - (h - pad() - HEAD - 8.0 - pad())).max(0.0) }
 
 fn alpha(col: tiny_skia::Color, a: f32) -> tiny_skia::Color { let mut x = col; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
 
@@ -125,10 +127,10 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     crate::finish::glass_pane(&mut pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, 23.0 * s);
     }
     // the head: how many, Do not disturb, Clear
-    let mid = PAD + HEAD / 2.0;
+    let mid = pad() + HEAD / 2.0;
     let title = if notes.is_empty() { "Notifications".to_string() } else { format!("{} notification{}", notes.len(), if notes.len() == 1 { "" } else { "s" }) };
-    p.text_k(&mut pm, &title, (PAD + 4.0) * s, mid * s, 13.0 * s, text, 5);
-    let mut x = wf - PAD;
+    p.text_k(&mut pm, &title, (pad() + 4.0) * s, mid * s, 13.0 * s, text, 5);
+    let mut x = wf - pad();
     if !notes.is_empty() {
         let lw = p.width_k("Clear", 11.0 * s, 0) / s;
         let bw = 18.0 + 6.0 + lw + 22.0;
@@ -147,9 +149,9 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     p.text_k(&mut pm, &g, (x + 17.0) * s - gw / 2.0, mid * s, 18.0 * s, text, if dnd { 6 } else { 1 });
     hits.push((x, mid - 17.0, 34.0, 34.0, Hit::Dnd));
     // the list, or nothing waiting
-    let ly = PAD + HEAD + 8.0;
-    let lh = hf - ly - PAD;
-    let lw = wf - 2.0 * PAD;
+    let ly = pad() + HEAD + 8.0;
+    let lh = hf - ly - pad();
+    let lw = wf - 2.0 * pad();
     let ghosts = MOTION.with(|m| { let m = m.borrow(); crate::draw::anim_scale() > 0.0 && m.opened && m.rows.iter().any(|r| !notes.iter().any(|n| n.id == r.id) && !m.taken.contains(&r.id) && !r.held) });
     if notes.is_empty() && !ghosts {
         MOTION.with(|m| { let mut m = m.borrow_mut(); m.rows.clear(); m.rects.clear(); m.taken.clear(); m.opened = true; m.moving = false; });
@@ -203,7 +205,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                 for i in order {
                     let r = &m.rows[i];
                     let y = ly - scroll + r.y;
-                    if r.held || y + r.h < ly || y > ly + lh { if !r.held && r.gone.is_none() { m.rects.push((r.id, PAD, y, lw, r.h, 0.0)); } continue; }
+                    if r.held || y + r.h < ly || y > ly + lh { if !r.held && r.gone.is_none() { m.rects.push((r.id, pad(), y, lw, r.h, 0.0)); } continue; }
                     // how it shows: growing in, fading out, or just there
                     let (a, sc) = if let Some(g) = r.gone {
                         let t = (g.elapsed().as_secs_f32() / (POP_OUT * scale).max(0.001)).clamp(0.0, 1.0);
@@ -217,7 +219,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     } else { (1.0, 1.0) };
                     let hc = hover == Some(&Hit::Close(r.id));
                     if a >= 0.999 && sc >= 0.999 {
-                        for (bx, by, bw, bh, id, act) in crate::notify::draw_card(p, &mut lm, &r.note, PAD, y, lw, r.h, s, false, hc) {
+                        for (bx, by, bw, bh, id, act) in crate::notify::draw_card(p, &mut lm, &r.note, pad(), y, lw, r.h, s, false, hc) {
                             // (only what shows can be clicked)
                             let (top, bottom) = (by.max(ly), (by + bh).min(ly + lh));
                             if bottom <= top { continue; }
@@ -227,13 +229,13 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     } else if let Some(mut one) = tiny_skia::Pixmap::new((lw * s).ceil() as u32, (r.h * s).ceil() as u32 + 2) {
                         // (on its own, then laid on smaller and fainter about its middle)
                         crate::notify::draw_card(p, &mut one.as_mut(), &r.note, 0.0, 0.0, lw, r.h, s, false, false);
-                        let (cx, cyy) = ((PAD + lw / 2.0) * s, (y + r.h / 2.0) * s);
+                        let (cx, cyy) = ((pad() + lw / 2.0) * s, (y + r.h / 2.0) * s);
                         let t = tiny_skia::Transform::from_translate(-lw * s / 2.0, -r.h * s / 2.0).post_scale(sc, sc).post_translate(cx, cyy);
                         lm.draw_pixmap(0, 0, one.as_ref(), &tiny_skia::PixmapPaint { opacity: a.clamp(0.0, 1.0), quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, t, None);
                     }
                     if r.gone.is_none() {
                         let seen = ((y + r.h).min(ly + lh) - y.max(ly)).max(0.0) / r.h.max(1.0);
-                        m.rects.push((r.id, PAD, y, lw, r.h, seen));
+                        m.rects.push((r.id, pad(), y, lw, r.h, seen));
                     }
                 }
                 m.moving = moving;

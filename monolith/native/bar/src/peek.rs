@@ -34,22 +34,14 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     crate::finish::panel(&mut pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, 17.0 * s, s, accent);
     crate::finish::glass_pane(&mut pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, 17.0 * s);
     // the cover
-    let (ax, ay, ad) = (12.0, 12.0, 104.0);
+    // (12 in, more as Roundness makes the corners cut in: the cover shrinks to keep clear of them)
+    let mg = crate::draw::pad_in(18.0, wf, hf, 12.0).min(24.0);
+    let (ax, ay, ad) = (mg, mg, hf - 2.0 * mg);
     Painter::pill(&mut pm, ax * s, ay * s, ad * s, ad * s, 14.0 * s, control);
     match art {
         Some(a) => {
             let mut mask = tiny_skia::Mask::new(pm.width(), pm.height());
-            if let Some(mk) = &mut mask {
-                let r = 14.0 * s;
-                let (x0, y0, x1, y1) = (ax * s, ay * s, (ax + ad) * s, (ay + ad) * s);
-                let k = 0.5523 * r;
-                let mut pb = tiny_skia::PathBuilder::new();
-                pb.move_to(x0 + r, y0); pb.line_to(x1 - r, y0); pb.cubic_to(x1 - r + k, y0, x1, y0 + r - k, x1, y0 + r);
-                pb.line_to(x1, y1 - r); pb.cubic_to(x1, y1 - r + k, x1 - r + k, y1, x1 - r, y1);
-                pb.line_to(x0 + r, y1); pb.cubic_to(x0 + r - k, y1, x0, y1 - r + k, x0, y1 - r);
-                pb.line_to(x0, y0 + r); pb.cubic_to(x0, y0 + r - k, x0 + r - k, y0, x0 + r, y0); pb.close();
-                if let Some(path) = pb.finish() { mk.fill_path(&path, tiny_skia::FillRule::Winding, true, tiny_skia::Transform::identity()); }
-            }
+            if let Some(mk) = &mut mask { crate::draw::pill_mask(mk, ax * s, ay * s, ad * s, ad * s, 14.0 * s); }
             let k = ad * s / a.width().min(a.height()).max(1) as f32;
             let (ox, oy) = (ax * s - (a.width() as f32 * k - ad * s) / 2.0, ay * s - (a.height() as f32 * k - ad * s) / 2.0);
             pm.draw_pixmap(0, 0, a.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, tiny_skia::Transform::from_row(k, 0.0, 0.0, k, ox, oy), mask.as_ref());
@@ -59,7 +51,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     hits.push((ax, ay, ad, ad, Hit::Art));
     // the title and artist
     let tx = ax + ad + 14.0;
-    let room = wf - tx - 14.0;
+    let room = wf - tx - mg.max(14.0);
     let cut = |p: &mut Painter, t: &str, px: f32, k: u8| -> String {
         let mut t = t.to_string();
         if p.width_k(&t, px * s, k) / s <= room { return t; }
@@ -67,13 +59,13 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         format!("{t}…")
     };
     let title = cut(p, if m.title.is_empty() { "Unknown track" } else { m.title.as_str() }, 14.0, 5);
-    p.text_k(&mut pm, &title, tx * s, (ay + 12.0) * s, 14.0 * s, text, 5);
+    p.text_k(&mut pm, &title, tx * s, (12.0 + 12.0) * s, 14.0 * s, text, 5);
     let artist = cut(p, &m.artist, 12.0, 0);
-    p.text_k(&mut pm, &artist, tx * s, (ay + 31.0) * s, 12.0 * s, sub, 0);
+    p.text_k(&mut pm, &artist, tx * s, (12.0 + 31.0) * s, 12.0 * s, sub, 0);
     // how far through it is
     let frac = if m.len > 0.0 { (at / m.len).clamp(0.0, 1.0) as f32 } else { 0.0 };
     let (by, bw) = (66.0, room);
-    if crate::draw::look().wavy { crate::cc::wavy_line(&mut pm, tx * s, by * s, bw * s, frac, s, accent, control); }
+    if crate::draw::look().wavy { crate::cc::wavy_line(&mut pm, tx, by, bw, frac, s, accent, control); }
     else {
         Painter::pill(&mut pm, tx * s, (by - 2.0) * s, bw * s, 4.0 * s, 2.0 * s, control);
         Painter::pill(&mut pm, tx * s, (by - 2.0) * s, (bw * frac).max(4.0) * s, 4.0 * s, 2.0 * s, accent);
@@ -96,4 +88,23 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         for b in pm.data_mut().iter_mut() { *b = (*b as u32 * k / 255) as u8; }
     }
     hits
+}
+
+#[cfg(test)]
+mod tests {
+    /// (a look at it: the peek drawn to $PEEK_PNG at the Roundness in $HOME's settings)
+    #[test]
+    #[ignore]
+    fn draw_the_peek() {
+        let Ok(out) = std::env::var("PEEK_PNG") else { return };
+        let s = 2.0;
+        let (w, h) = ((super::W as f32 * s) as u32, (super::H as f32 * s) as u32);
+        let mut buf = vec![0u8; (w * h * 4) as usize];
+        let mut p = crate::draw::Painter::new();
+        let m = crate::widgets::Media { playing: true, title: "A rather long song title that runs on".into(), artist: "Some artist with a long name".into(), len: 200.0, ..Default::default() };
+        let mut img = tiny_skia::Pixmap::new(300, 300).unwrap();
+        img.fill(tiny_skia::Color::from_rgba8(200, 120, 60, 255));
+        super::paint(&mut p, &mut buf, w, h, s, 1.0, &m, 80.0, Some(&img), None);
+        tiny_skia::PixmapRef::from_bytes(&buf, w, h).unwrap().to_owned().save_png(out).unwrap();
+    }
 }

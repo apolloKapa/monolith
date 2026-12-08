@@ -9,9 +9,11 @@ use crate::glyphs::icon;
 use crate::stats::Stats;
 
 pub const W: u32 = 520;
-const PAD: f32 = 12.0;
+/// the margin: 12.0, more as Roundness makes the window's corners cut in (what's inside stays
+/// clear of the curve; the window grows by it, what's inside keeps its size)
+fn pad() -> f32 { crate::draw::pad_in(24.0, 2000.0, 2000.0, 12.0) }
 const TILE_H: f32 = 92.0;
-pub const H: u32 = (PAD * 2.0 + 3.0 * TILE_H + 2.0 * 8.0 + 10.0 + 40.0) as u32;
+pub fn h() -> u32 { (pad() * 2.0 + 3.0 * TILE_H + 2.0 * 8.0 + 10.0 + 40.0) as u32 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Hit { More }
@@ -65,27 +67,31 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         ("thermostat", "CPU temperature", format!("{}°", st.temp.round()), String::new(), 3, st.temp / 100.0, 0.9),
         ("device_thermostat", "GPU temperature", if st.gpu_temp > 0.0 { format!("{}°", st.gpu_temp.round()) } else { "—".into() }, String::new(), 5, st.gpu_temp / 100.0, 0.9),
     ];
-    let tw = (wf - 2.0 * PAD - 8.0) / 2.0;
+    let tw = (wf - 2.0 * pad() - 8.0) / 2.0;
     for (i, (ic, name, value, detail, hk, now, hot)) in tiles.iter().enumerate() {
-        let (x, y) = (PAD + (i % 2) as f32 * (tw + 8.0), PAD + (i / 2) as f32 * (TILE_H + 8.0));
+        let (x, y) = (pad() + (i % 2) as f32 * (tw + 8.0), pad() + (i / 2) as f32 * (TILE_H + 8.0));
         Painter::pill(&mut pm, x * s, y * s, tw * s, TILE_H * s, 16.0 * s, edge);
         crate::notify::clear_inside(&mut pm, (x + 1.0) * s, (y + 1.0) * s, (tw - 2.0) * s, (TILE_H - 2.0) * s, 15.0 * s);
         Painter::pill(&mut pm, (x + 1.0) * s, (y + 1.0) * s, (tw - 2.0) * s, (TILE_H - 2.0) * s, 15.0 * s, high);
         let tint = if now >= hot { danger } else { accent };
         let mut mask = tiny_skia::Mask::new(w, h);
-        if let Some(m) = &mut mask { crate::faces::round_mask(m, (x + 1.0) * s, (y + 1.0) * s, (tw - 2.0) * s, (TILE_H - 2.0) * s, 15.0 * s); }
+        if let Some(m) = &mut mask { crate::draw::pill_mask(m, (x + 1.0) * s, (y + 1.0) * s, (tw - 2.0) * s, (TILE_H - 2.0) * s, 15.0 * s); }
         spark(&mut pm, &st.hist[*hk], (x + 1.0) * s, (y + TILE_H - 46.0) * s, (tw - 2.0) * s, (46.0 - 1.0) * s, tint, mask.as_ref());
-        p.text_k(&mut pm, &icon(ic).to_string(), (x + 12.0) * s, (y + 10.0 + 8.0) * s, 16.0 * s, sub, 1);
-        p.text_k(&mut pm, name, (x + 12.0 + 22.0) * s, (y + 18.0) * s, 11.0 * s, sub, 0);
+        // (in from the tile's corners as far as they cut in: Roundness)
+        let tp = crate::draw::pad_in(16.0, tw, TILE_H, 12.0);
+        let (tx, ty) = (x + tp, y + tp - 2.0);
+        p.text_k(&mut pm, &icon(ic).to_string(), tx * s, (ty + 8.0) * s, 16.0 * s, sub, 1);
         let vw = p.width_k(value, 16.0 * s, 5) / s;
-        p.text_k(&mut pm, value, (x + tw - 12.0 - vw) * s, (y + 8.0 + 10.5) * s, 16.0 * s, if now >= hot { danger } else { text }, 5);
-        if !detail.is_empty() { p.text_k(&mut pm, detail, (x + 12.0) * s, (y + 30.0 + 6.0) * s, 9.0 * s, sub, 0); }
+        let name = p.fit(name, 11.0 * s, 0, (tw - 2.0 * tp - 22.0 - vw - 6.0).max(0.0) * s);
+        p.text_k(&mut pm, &name, (tx + 22.0) * s, (ty + 8.0) * s, 11.0 * s, sub, 0);
+        p.text_k(&mut pm, value, (x + tw - tp - vw) * s, (ty + 8.5) * s, 16.0 * s, if now >= hot { danger } else { text }, 5);
+        if !detail.is_empty() { let d = p.fit(detail, 9.0 * s, 0, (tw - 2.0 * tp) * s); p.text_k(&mut pm, &d, tx * s, (ty + 26.0) * s, 9.0 * s, sub, 0); }
     }
     // More
-    let by = PAD + 3.0 * TILE_H + 2.0 * 8.0 + 10.0;
+    let by = pad() + 3.0 * TILE_H + 2.0 * 8.0 + 10.0;
     let lw = p.width_k("More", 13.0 * s, 5) / s;
     let bw = (18.0 + 6.0 + lw + 32.0).max(96.0);
-    let bx = wf - PAD - bw;
+    let bx = wf - pad() - bw;
     let ctl = p.colors.m("surface_container_highest", (42, 42, 42), 1.0);
     Painter::pill(&mut pm, bx * s, by * s, bw * s, 40.0 * s, 10.0 * s, if hover == Some(Hit::More) { high } else { ctl });
     let cx = bx + (bw - (18.0 + 6.0 + lw)) / 2.0;

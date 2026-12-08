@@ -1255,7 +1255,7 @@ fn theme_cards(p: &mut Painter, pm: Option<&mut PixmapMut>, cursors: bool, x: f3
             let hov = st.hover.as_ref() == Some(&hit);
             let fill = if on { acc_box } else if hov { tones(p).2 } else { high };
             crate::prefs::boxed(pm, cx, cy, cw, 96.0, 14.0, fill, if on { 2.0 } else { 0.0 }, accent, s);
-            let pad = crate::draw::inset(crate::draw::theme_corner(96.0, 4.0), 14.0);
+            let pad = crate::draw::pad_in(14.0, cw, 96.0, 14.0);
             p.text_k(pm, title, (cx + pad) * s, (cy + 10.0 + 8.5) * s, 13.0 * s, text, 5);
             if on { crate::cc::glyph_f(p, pm, "check_circle", cx + cw - pad - 16.0 + 9.0, cy + 9.0 + 9.0, 18.0, accent, s, true); }
             // (cursors on a light grey, so a dark and a light one both show)
@@ -1815,8 +1815,12 @@ fn style_cards(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f
             let sink = hexc(&pc["text"]).unwrap_or_else(|| role(p, "on_surface", (0xe6, 0xe6, 0xee)));
             let rad = if sty["square"].as_bool() == Some(true) { 0.0 } else { (6.0 * sty["radiusScale"].as_f64().unwrap_or(1.0) as f32).min(14.0) };
             // (in from the corners as far as their roundness needs, as the shell's StyleCard)
-            let pad = crate::draw::inset(crate::draw::theme_corner(138.0, 6.0), 10.0);
-            let (bx, by, bw, bh) = (cx + pad, cy + pad.min(14.0), cw - 2.0 * pad, 74.0);
+            // (as far as its corners as drawn need, Roundness and the style on them: the preview and
+            // the words keep inside the curve, the preview shorter when the corners take more room)
+            let pad = crate::draw::pad_in(16.0, cw, 138.0, 10.0);
+            let (bx, by, bw) = (cx + pad, cy + pad.max(10.0), cw - 2.0 * pad);
+            let bh = (138.0 - 2.0 * pad - 40.0).clamp(48.0, 74.0);
+            let (ny, dy) = (by + bh + 8.0 + 8.5, by + bh + 8.0 + 8.5 + 17.0);
             let see = if sty["opaque"].as_bool() == Some(false) { 0.8 } else { 1.0 };
             let hs = sty["hardShadow"].as_f64().unwrap_or(0.0) as f32;
             if hs > 0.0 { rrect(pm, (bx + hs) * s, (by + hs) * s, bw * s, bh * s, (rad + 4.0) * s, fade(sink, see)); }
@@ -1836,12 +1840,12 @@ fn style_cards(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f
             rrect(pm, lx * s, (my - 21.0) * s, 80.0 * s, 10.0 * s, rad.min(5.0) * s, panel);
             rrect(pm, lx * s, (my - 5.0) * s, 56.0 * s, 10.0 * s, rad.min(5.0) * s, panel);
             rrect(pm, lx * s, (my + 11.0) * s, 68.0 * s, 10.0 * s, rad.min(5.0) * s, fade(acc, 0.6));
-            p.text_k(pm, sty["name"].as_str().unwrap_or(id), (cx + pad) * s, (cy + 92.0 + 8.5) * s, 13.0 * s, text, 5);
+            p.text_k(pm, sty["name"].as_str().unwrap_or(id), (cx + pad) * s, ny * s, 13.0 * s, text, 5);
             let mut d = sty["desc"].as_str().unwrap_or("").to_string();
             let room = (cw - 2.0 * pad) * s;
             d = p.fit(&d, 10.0 * s, 0, room);
-            p.text_k(pm, &d, (cx + pad) * s, (cy + 110.0 + 7.0) * s, 10.0 * s, sub, 0);
-            if on { crate::cc::glyph_f(p, pm, "check_circle", cx + cw - pad - 18.0 + 9.0, cy + 92.0 + 9.0, 18.0, accent, s, true); }
+            p.text_k(pm, &d, (cx + pad) * s, dy * s, 10.0 * s, sub, 0);
+            if on { crate::cc::glyph_f(p, pm, "check_circle", cx + cw - pad - 18.0 + 9.0, ny + 0.5, 18.0, accent, s, true); }
         }
         hits.push((cx, cy, cw, 138.0, hit));
     }
@@ -1883,7 +1887,7 @@ fn theme_cards_all(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, 
                 let ink = hexc(&k["text"]).unwrap_or(text);
                 let hov = st.hover.as_ref() == Some(&hit);
                 crate::prefs::boxed(pm, cx, cy, cw, 92.0, 14.0, hexc(&k["base"]).unwrap_or(high), if on { 3.0 } else { 1.0 }, if on { accent } else { fade(ink, if hov { 0.4 } else { 0.15 }) }, s);
-                let pad = crate::draw::inset(crate::draw::theme_corner(92.0, 4.0), 12.0);
+                let pad = crate::draw::pad_in(14.0, cw, 92.0, 12.0);
                 let mut name = t.0.clone();
                 let room = (cw - 2.0 * pad - 30.0) * s;
                 name = p.fit(&name, 13.0 * s, 5, room);

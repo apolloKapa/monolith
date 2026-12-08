@@ -73,15 +73,18 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, st: &mu
     crate::finish::panel(&mut pm, s, s, (wl - 2.0) * s, (hl - 2.0) * s, (r - 1.0).max(0.0) * s, s, accent);
     crate::finish::glass_pane(&mut pm, s, s, (wl - 2.0) * s, (hl - 2.0) * s, (r - 1.0).max(0.0) * s);
 
+    // (how much further in than before everything sits: as far as Roundness makes the corners cut in)
+    let e = (crate::draw::pad_in(r, wl, hl, 14.0) - 14.0).max(0.0);
+    let gy = GRID_Y + e;
     // the title, and ×
-    p.text_k(&mut pm, "Add to the dock", 18.0 * s, 28.0 * s, 16.0 * s, text, 5);
+    p.text_k(&mut pm, "Add to the dock", (18.0 + e) * s, (28.0 + e) * s, 16.0 * s, text, 5);
     let hk = st.mo.to(id("dpclose", 0), (st.hover == Some(Hit::Close)) as u8 as f32, 150.0, OUT_CUBIC);
-    if hk > 0.01 { Painter::pill(&mut pm, (wl - 46.0) * s, 12.0 * s, 32.0 * s, 32.0 * s, 16.0 * s, alpha(highest, hk)); }
-    glyph_f(p, &mut pm, "close", wl - 30.0, 28.0, 20.0, crate::draw::lerp(sub, text, hk), s, false);
-    hits.push((wl - 48.0, 10.0, 36.0, 36.0, Hit::Close));
+    if hk > 0.01 { Painter::pill(&mut pm, (wl - 46.0 - e) * s, (12.0 + e) * s, 32.0 * s, 32.0 * s, 16.0 * s, alpha(highest, hk)); }
+    glyph_f(p, &mut pm, "close", wl - 30.0 - e, 28.0 + e, 20.0, crate::draw::lerp(sub, text, hk), s, false);
+    hits.push((wl - 48.0 - e, 10.0 + e, 36.0, 36.0, Hit::Close));
 
     // the search
-    let (fx, fy, fw, fh) = (16.0, 48.0, wl - 32.0, 40.0);
+    let (fx, fy, fw, fh) = (16.0 + e * 0.5, 48.0 + e, wl - 32.0 - e, 40.0);
     Painter::pill(&mut pm, fx * s, fy * s, fw * s, fh * s, (fh / 2.0).min(r) * s, container);
     glyph_f(p, &mut pm, "search", fx + 22.0, fy + fh / 2.0, 19.0, sub, s, false);
     let tx = fx + 42.0;
@@ -99,7 +102,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, st: &mu
 
     // the grid: drawn on a layer of its own, cut to its room
     let list = st.shown(pinned);
-    let (gx, gw, gh) = (12.0, wl - 24.0, hl - GRID_Y - 12.0);
+    let (gx, gw, gh) = (12.0, wl - 24.0, hl - gy - 12.0 - e);
     let cw = gw / COLS as f32;
     let rows = list.len().div_ceil(COLS);
     st.max_scroll = (rows as f32 * CELL_H - gh + 8.0).max(0.0);
@@ -109,7 +112,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, st: &mu
     if list.is_empty() {
         let msg = if st.query.trim().is_empty() { "Every app is in the dock already" } else { "No apps match" };
         let mw = p.width(msg, 13.0 * s) / s;
-        p.text_k(&mut pm, msg, (wl / 2.0 - mw / 2.0) * s, (GRID_Y + 60.0) * s, 13.0 * s, sub, 0);
+        p.text_k(&mut pm, msg, (wl / 2.0 - mw / 2.0) * s, (gy + 60.0) * s, 13.0 * s, sub, 0);
     }
     if let Some(mut layer) = Pixmap::new((gw * s).ceil() as u32, (gh * s).ceil() as u32) {
         {
@@ -134,17 +137,34 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, st: &mu
                 if name != e.name { name.push('…'); }
                 let nw = p.width(&name, 11.5 * s) / s;
                 p.text_k(&mut lm, &name, (ax + (cw - nw) / 2.0) * s, (ay + 68.0) * s, 11.5 * s, alpha(text, arrive), 0);
-                if ay + CELL_H > 0.0 && ay < gh { hits.push((gx + ax, GRID_Y + ay.max(0.0), cw, (CELL_H).min(gh - ay.max(0.0)), Hit::App(e.id.clone()))); }
+                if ay + CELL_H > 0.0 && ay < gh { hits.push((gx + ax, gy + ay.max(0.0), cw, (CELL_H).min(gh - ay.max(0.0)), Hit::App(e.id.clone()))); }
             }
         }
-        pm.draw_pixmap((gx * s).round() as i32, (GRID_Y * s).round() as i32, layer.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), None);
+        pm.draw_pixmap((gx * s).round() as i32, (gy * s).round() as i32, layer.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), None);
     }
     // (a thin bar showing where in the list it is)
     if st.max_scroll > 0.0 {
         let track = gh - 8.0;
         let bh = (gh / (st.max_scroll + gh) * track).max(28.0);
-        let by = GRID_Y + 4.0 + (track - bh) * (sy / st.max_scroll).clamp(0.0, 1.0);
+        let by = gy + 4.0 + (track - bh) * (sy / st.max_scroll).clamp(0.0, 1.0);
         Painter::pill(&mut pm, (wl - 9.0) * s, by * s, 3.0 * s, bh * s, 1.5 * s, alpha(text, 0.25));
     }
     hits
+}
+
+#[cfg(test)]
+mod tests {
+    /// (a look at it: the picker drawn to $PICK_PNG at the Roundness in $HOME's settings)
+    #[test]
+    #[ignore]
+    fn draw_the_picker() {
+        let Ok(out) = std::env::var("PICK_PNG") else { return };
+        let s = 2.0;
+        let (w, h) = ((super::W as f32 * s) as u32, (super::H as f32 * s) as u32);
+        let mut buf = vec![0u8; (w * h * 4) as usize];
+        let mut p = crate::draw::Painter::new();
+        let mut st = super::State::new("#ffffff");
+        super::paint(&mut p, &mut buf, w, h, s, &mut st, &[]);
+        tiny_skia::PixmapRef::from_bytes(&buf, w, h).unwrap().to_owned().save_png(out).unwrap();
+    }
 }

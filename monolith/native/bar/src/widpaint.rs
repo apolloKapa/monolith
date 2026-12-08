@@ -590,7 +590,8 @@ fn chosen_lay(p: &mut Painter, s: f32, e: &mut Edit, name: &str, lw: f32, lh: f3
     let rows: Vec<(Opt, Value, f32)> = opts.into_iter().map(|o| { let v = e.value(i, &o); let h = opt_height(e, &o, &v, cw); (o, v, h) }).collect();
     let shown = e.opts_open && !rows.is_empty();
     let content: f32 = rows.iter().map(|r| r.2).sum::<f32>() + 10.0 * rows.len().saturating_sub(1) as f32;
-    let want = content + 24.0;
+    // (its top and bottom kept clear of its corners as Roundness grows; the sides as they are)
+    let want = content + 2.0 * crate::draw::pad_v(16.0, panel_w, 2000.0, 12.0, 12.0);
     let (gap_, top_limit, bottom_limit) = (14.0, 104.0, lh - 20.0);
     let need = bar_h + if shown { 8.0 + want.min(240.0) } else { 0.0 };
     let full = bar_h + if shown { 8.0 + want } else { 0.0 };
@@ -667,7 +668,8 @@ fn opts(ui: &mut Ui, e: &mut Edit, l: &Chosen, zones: &mut Vec<Zone>) {
     let (cw, content) = (l.cw, l.content);
     ui.panel(panel_x, panel_y, panel_w, panel_h, 16.0);
     zones.push(Zone { r: [panel_x, panel_y, panel_w, panel_h], turn: None, hit: Hit::Panel });
-    let win = [panel_x + 12.0, panel_y + 12.0, cw, panel_h - 24.0];
+    let vp = crate::draw::pad_v(16.0, panel_w, panel_h, 12.0, 12.0);
+    let win = [panel_x + 12.0, panel_y + vp, cw, panel_h - 2.0 * vp];
     e.opt_room = (content - win[3]).max(0.0);
     e.opt_scroll = e.opt_scroll.clamp(0.0, e.opt_room);
     let scroll = e.opt_scroll;

@@ -727,10 +727,12 @@ const BK: f32 = 1.0;
 fn make_shape(w: usize, h: usize, r: f32, s: f32) -> Shape {
     let (hx, hy) = (w as f32 / 2.0 / s, h as f32 / 2.0 / s);
     let r = (r / s).min(hx).min(hy).max(0.0);
-    let zr = (hx.min(hy) * 0.8).clamp(6.0, 24.0);
+    // (a wide bevel, bending hard, a clear prism and a bright rim: with a narrow, gentle one the
+    // edges hardly showed it was glass)
+    let zr = (hx.min(hy) * 0.8).clamp(8.0, 34.0);
     // (the bevel follows a box rounded at least as deep as it: round contours, no mitres)
     let rb = r.max(zr).min(hx).min(hy);
-    let (refract, chroma) = (0.7f32, 0.35f32);
+    let (refract, chroma) = (1.15f32, 0.55f32);
     let norm = |v: [f32; 3]| { let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt(); [v[0] / l, v[1] / l, v[2] / l] };
     // lights (y down): the main one up and to the left, a bounce from below right, one straight on
     let h1 = norm([-0.2, -0.35, 1.5]);
@@ -792,12 +794,12 @@ fn make_shape(w: usize, h: usize, r: f32, s: f32) -> Shape {
             // the inner stroke, brighter towards the top
             let st = { let a = (sdf + 2.5).clamp(0.0, 1.0); let b = 1.0 - (sdf + 1.0).clamp(0.0, 1.0); a * b };
             let top_bias = 0.5 + 0.5 * (-py / hy).clamp(-1.0, 1.0);
-            let stroke = st * (0.4 + 0.6 * top_bias) * 0.33;
-            let glow = (1.0 - d / 5.0).clamp(0.0, 1.0) * 0.06;
+            let stroke = st * (0.4 + 0.6 * top_bias) * 0.5;
+            let glow = (1.0 - d / 5.0).clamp(0.0, 1.0) * 0.09;
             let env = (-ny * 0.5 + 0.5) * fres * 0.08;
             // (the lights only on the rim: further in, a light's glint lay as a line along every edge)
             let rim = (1.0 - depth) * (1.0 - depth);
-            let spec = if rim > 0.004 { spec_of(n) * 0.2 * rim } else { 0.0 };
+            let spec = if rim > 0.004 { spec_of(n) * 0.32 * rim } else { 0.0 };
             let add = ((spec + stroke + glow + env) * 255.0).clamp(0.0, 255.0) as u8;
             bev.push(Bev { cover: (cover * 255.0) as u8, mix, add, fres: (fres * 0.2 * 255.0).clamp(0.0, 255.0) as u8,
                 dx: (ofx * BK * 16.0).clamp(-32000.0, 32000.0) as i16, dy: (ofy * BK * 16.0).clamp(-32000.0, 32000.0) as i16, cx: cxy.0, cy: cxy.1 });
