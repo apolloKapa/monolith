@@ -355,7 +355,7 @@ fn metric(p: &Painter, n: &Now, kind: &str) -> Metric {
     let accent = p.colors.accent;
     match kind {
         "ram" => Metric { value: y.mem, text: format!("{:.1}G", y.mem_used as f64 / 1073741824.0), title: "Memory", detail: format!("{}% of {}", (y.mem * 100.0).round(), bytes(y.mem_total)), icon: "memory_alt", col: lighter_col(accent, 1.1) },
-        "temp" => Metric { value: (y.temp / 100.0).min(1.0), text: format!("{}°", y.temp.round()), title: "Temperature", detail: if y.gpu_temp > 0.0 { format!("GPU {}°", y.gpu_temp.round()) } else { String::new() }, icon: "device_thermostat", col: rgb(p, "tertiary", (192, 192, 192), 1.0) },
+        "temp" => Metric { value: (y.temp / 100.0).min(1.0), text: format!("{}°", y.temp.round()), title: "Temperature", detail: if y.gpu_temp > 0.0 { crate::i18n::trf("GPU {}°", &[&(y.gpu_temp.round())]) } else { String::new() }, icon: "device_thermostat", col: rgb(p, "tertiary", (192, 192, 192), 1.0) },
         "disk" => { let (used, all) = disk(); let v = if all > 0 { used as f32 / all as f32 } else { 0.0 };
             Metric { value: v, text: format!("{}%", (v * 100.0).round()), title: "Disk", detail: format!("{} of {}", bytes(used), bytes(all)), icon: "hard_drive", col: rgb(p, "secondary", (192, 192, 192), 1.0) } }
         _ => Metric { value: y.cpu, text: format!("{}%", (y.cpu * 100.0).round()), title: "CPU", detail: if y.cpu_avg > 0.0 { format!("avg {}%", (y.cpu_avg * 100.0).round()) } else { String::new() }, icon: "developer_board", col: lighter_col(accent, 1.3) },

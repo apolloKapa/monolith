@@ -3,7 +3,7 @@ MONOLITH IS IN BETA AT THE MOMENT!
 
 **A really good Linux shell :3**
 
-My Linux desktop (Arch, Gentoo or Fedora): [niri](https://github.com/YaLTeR/niri) or [Hyprland](https://hyprland.org) running **Monolith**, my desktop shell, plus my niri config, keybinds and helper scripts.
+My Linux desktop (Arch, Gentoo, Fedora, Void or NixOS): [niri](https://github.com/YaLTeR/niri) or [Hyprland](https://hyprland.org) running **Monolith**, my desktop shell, plus my niri config, keybinds and helper scripts.
 
 The shell is one Rust program, `monolith-bar`: the bar, the dock, every menu, Settings, the desktop widgets, notifications, the lock screen and the wallpaper. Since 7.0.0 it's written from scratch in Rust (it draws everything itself, straight to Wayland); it replaced the earlier Quickshell/QML shell, and needs neither Quickshell nor Qt. What changed in each version is in [the changelog](monolith/native/bar/CHANGELOG.md), which Settings → General → Updates & about shows too.
 
@@ -11,12 +11,14 @@ The shell is one Rust program, `monolith-bar`: the bar, the dock, every menu, Se
 
 ## Install
 
-One command, on Arch or an Arch-based distro (CachyOS, EndeavourOS, ...), on Gentoo, or on Fedora (Workstation or another
-Fedora with dnf; not the image-based Silverblue/Kinoite/Bazzite), as your normal user:
+One command, on Arch or an Arch-based distro (CachyOS, EndeavourOS, ...), on Gentoo, on Fedora (Workstation or another
+Fedora with dnf; not the image-based Silverblue/Kinoite/Bazzite) or on Void Linux (glibc or musl), as your normal user:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/apolloKapa/monolith/main/install/get.sh | bash
 ```
+
+**NixOS** doesn't use that command: Monolith is a flake with a NixOS module there. See [Install on NixOS](#install-on-nixos) below.
 
 Once it's installed, **`monolith install`** opens the installer again to update, reinstall or change options. Settings → About → Update does the same, and the bar shows when there's an update.
 
@@ -43,6 +45,7 @@ Then it:
    - **Arch**: official repos via pacman, AUR via yay/paru (it builds yay if you have neither)
    - **Gentoo**: Portage, all built from source. It enables the `::guru` overlay (niri, matugen, ...) and `::librewolf`, and keeps its Portage settings in `/etc/portage/package.use/monolith`, `package.accept_keywords/monolith` and `zz-monolith-autounmask` files. Those `monolith` files are rewritten on every update, so put your own lines in other files. Installed packages whose USE flags Monolith changes are rebuilt (util-linux gets `caps` for `setpriv`), and LibreWolf is pinned to the LLVM your Rust was built with, so it doesn't drag in a chain of older Rust versions. wooz and wl-gammarelay-rs have no ebuild, so they're built from source into `~/.local`. A fresh install syncs Portage but doesn't run a full `@world` update; run `sudo emerge -avuDN @world` yourself when you like.
    - **Fedora**: dnf, from Fedora's own repositories (no COPRs). What Fedora doesn't package comes the way its project offers it: matugen, satty, wl-gammarelay-rs and wl-clip-persist are built from their Rust source, cliphist from its Go source and wooz from its C source, all into `/usr/local/bin`; LibreWolf comes from its own repository (repo.librewolf.net) and Mission Center from Flathub. The login screen gets Fedora's small Weston (Wayland) or Xorg greeter package, never the KWin one; another login manager is only switched off, not uninstalled, when something else needs it (GDM on Fedora Workstation is part of GNOME). HDMI scaling and the niri extras rebuild Fedora's own niri package with the patches (rpmbuild; the patched one's release ends in `.monolith`).
+   - **Void Linux**: xbps, glibc and musl. What Void doesn't package is built from its source or comes from Flathub. On musl the shell's program is built on your PC (the ready-made build is for glibc)
 2. replaces other shells, if that's picked (see the table)
 3. installs the shell's program, `~/.local/bin/monolith-bar`: the build that comes with the release (x86_64, checked against its checksum, and tried once to see that it runs here), else it's built from source with cargo (a few minutes; Rust is installed for it). The shell you have keeps running until the new one is in place
 4. installs the shell's scripts and data into `~/.local/share/monolith` and links `monolith` into `~/.local/bin` (an older install's Quickshell or classic shell is replaced)
@@ -57,6 +60,57 @@ Then it:
 fastfetch always gets Monolith's look; the config that was there before is kept as `~/.config/fastfetch/config.jsonc.pre-monolith`. The installer also makes kitty show it when it opens: fish gets `~/.config/fish/conf.d/monolith-fastfetch.fish`, bash/zsh a marked block at the end of `~/.bashrc`/`~/.zshrc` (skipped if your shell already runs fastfetch; remove it and updates won't add it back).
 
 There's no telemetry in the installer or the shell.
+
+### Install on NixOS
+
+NixOS is set up from its configuration, so there Monolith is a flake with a module, and the installer isn't used (it stops on NixOS and points here).
+
+1. Flakes have to be on. If they aren't yet, add this to your `configuration.nix` and rebuild once:
+
+   ```nix
+   nix.settings.experimental-features = [ "nix-command" "flakes" ];
+   ```
+
+2. Add Monolith to the `flake.nix` of your system, and switch it on:
+
+   ```nix
+   {
+     inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+     inputs.monolith.url = "github:apolloKapa/monolith";
+     inputs.monolith.inputs.nixpkgs.follows = "nixpkgs";
+
+     outputs = { nixpkgs, monolith, ... }: {
+       nixosConfigurations.my-pc = nixpkgs.lib.nixosSystem {
+         system = "x86_64-linux";
+         modules = [
+           ./configuration.nix
+           monolith.nixosModules.default
+           { programs.monolith.enable = true; }
+         ];
+       };
+     };
+   }
+   ```
+
+   `my-pc` is your machine's name (what `hostname` prints).
+
+3. Rebuild, then log out and pick **niri** at the login screen:
+
+   ```sh
+   sudo nixos-rebuild switch --flake /etc/nixos#my-pc
+   ```
+
+   The shell is compiled on your PC the first time (a few minutes).
+
+4. To update later: `nix flake update monolith` in the folder with your `flake.nix`, then the same rebuild. Settings → Updates doesn't update it on NixOS.
+
+What `programs.monolith.enable` does: it installs the shell, the `monolith` command and every program the shell runs; switches niri on with Monolith's niri setup as the system default (if you already have `~/.config/niri/config.kdl`, niri uses yours: add `spawn-at-startup "monolith" "start" "--login"` to it); and turns on PipeWire, NetworkManager, Bluetooth, UPower, power-profiles-daemon, polkit, the portals, fonts and the lock screen's PAM service, each in a way your own settings override.
+
+Options: `programs.monolith.niriConfig = false;` keeps your own niri setup as it is, `programs.monolith.browser = false;` leaves LibreWolf out, `programs.monolith.package` takes another build.
+
+To have a look first without changing your system, `nix build github:apolloKapa/monolith` builds the shell into `./result`.
+
+Different from the other distros for now: the module sets up niri only (not Hyprland or mango), and the SDDM login theme isn't installed. The package builds and a whole NixOS system with the module evaluates (nixos-unstable), but it hasn't been run on a real NixOS machine by me yet, so [tell me](https://github.com/apolloKapa/monolith/issues) how it goes. More in [nix/README.md](nix/README.md).
 
 ### Uninstall
 
@@ -136,7 +190,8 @@ Settings → Desktop → Desktop mode turns Monolith into a classic desktop: the
 | Section | What's in it |
 |---|---|
 | General | you and the weather (your city or your connection's location), **profiles & backup** (save all settings under a name and switch, e.g. `monolith profile Gaming`; back up to a file and bring it back), updates and about (the changelog, and what a waiting update brings before you install it) |
-| Appearance | 12 styles that restyle the whole shell (Material, Liquid glass, Terminal, Paper, Fjord, Doodle, Cyberpunk, Concrete, Industrial, Fluid, Christmas, Luxe) and 124 colour themes, or colours from the wallpaper; dark or light (apps can follow), font, icons, cursor, effects (blur, opacity, shadows, grain, panel finishes), other apps' colours (kitty, GTK, Qt), Fastfetchlings (the terminal greeting: fastfetch presets with live previews) |
+| Appearance | 13 styles that restyle the whole shell (Material, Liquid glass, Frutiger Aero, Terminal, Paper, Fjord, Doodle, Cyberpunk, Concrete, Industrial, Fluid, Christmas, Luxe) and 124 colour themes, or colours from the wallpaper; dark or light (apps can follow), font, icons, cursor, effects (blur, opacity, shadows, grain, panel finishes), other apps' colours (kitty, GTK, Qt), Fastfetchlings (the terminal greeting: fastfetch presets with live previews) |
+| Language | the whole shell in 16 languages: English, Čeština, Deutsch, Ελληνικά, Español, Français, Italiano, 日本語, 한국어, Nederlands, Polski, Português, Română, Türkçe, Українська and 简体中文 (General → Language, or the welcome tour) |
 | Wallpaper | the wallpaper and the **playlist** |
 | Animations | overall speed, windows, how menus open, how workspaces switch |
 | Bar | style, position, layout and modules, auto-hide, mini bars, which screens have the bar and dock |

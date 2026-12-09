@@ -37,6 +37,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, m: &Men
     let (accent, frame) = (c.accent, c.frame());
     let (wf, hf) = (w as f32 / s, h as f32 / s);
     Painter::pill(&mut pm, 0.0, 0.0, wf * s, hf * s, 16.0 * s, frame);
+    crate::finish::glass_pane(&mut pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, 15.0 * s);
     let mut t = if m.title.is_empty() { "Window".to_string() } else { m.title.clone() };
     let e = extra();
     while p.width(&t, 11.5 * s) / s > W - 32.0 - 2.0 * e && t.chars().count() > 1 { t.pop(); }

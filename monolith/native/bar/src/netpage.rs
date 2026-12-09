@@ -42,7 +42,7 @@ impl Data {
 }
 
 fn out(cmd: &str, args: &[&str]) -> String {
-    Command::new(cmd).args(args).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default()
+    crate::reap::plain_words(&mut Command::new(cmd)).args(args).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default()
 }
 
 /// nmcli's terse fields ("a:b\:c" → ["a", "b:c"])
@@ -137,8 +137,9 @@ pub enum Hit { Tab(usize), Switch, Rescan, Row(String), Expand(String), Eye, Con
 
 /// connecting (on a thread): nmcli's code and what it said
 pub fn connect(ssid: &str, pw: &str) -> (i32, String) {
-    let o = if pw.is_empty() { Command::new("nmcli").args(["-w", "45", "dev", "wifi", "connect", ssid]).output() }
-        else { Command::new("sh").args(["-c", "if [ \"$(nmcli -g connection.type connection show id \"$1\" 2>/dev/null)\" = 802-11-wireless ]; then nmcli connection delete id \"$1\" >/dev/null 2>&1; fi; exec nmcli -w 45 dev wifi connect \"$1\" password \"$2\"", "sh", ssid, pw]).output() };
+    // (its words read by `trouble`: in English whatever the session's language)
+    let o = if pw.is_empty() { crate::reap::plain_words(&mut Command::new("nmcli")).args(["-w", "45", "dev", "wifi", "connect", ssid]).output() }
+        else { crate::reap::plain_words(&mut Command::new("sh")).args(["-c", "if [ \"$(nmcli -g connection.type connection show id \"$1\" 2>/dev/null)\" = 802-11-wireless ]; then nmcli connection delete id \"$1\" >/dev/null 2>&1; fi; exec nmcli -w 45 dev wifi connect \"$1\" password \"$2\"", "sh", ssid, pw]).output() };
     match o { Ok(o) => (o.status.code().unwrap_or(1), String::from_utf8_lossy(&o.stderr).to_string()), Err(e) => (1, e.to_string()) }
 }
 
@@ -362,7 +363,7 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, d: &
                                         Painter::pill(pm, (px + fw + 8.0) * s, py * s, bw * s, 44.0 * s, 10.0 * s, alpha(accent, if ok || busy { 1.0 } else { 0.45 }));
                                         p.text_k(pm, label, (px + fw + 8.0 + (bw - lw) / 2.0) * s, (py + 22.0) * s, 13.0 * s, alpha(on_accent, if ok || busy { 1.0 } else { 0.45 }), 5);
                                         if ok { hits.push((px + fw + 8.0, py, bw, 44.0, Hit::Connect(n.ssid.clone()))); }
-                                        let note = trouble.clone().unwrap_or_else(|| if !st.pw.is_empty() && st.pw.chars().count() < min { format!("At least {min} characters") } else { "Enter connects  ·  Esc cancels".into() });
+                                        let note = trouble.clone().unwrap_or_else(|| if !st.pw.is_empty() && st.pw.chars().count() < min { crate::i18n::trf("At least {} characters", &[&(min)]) } else { "Enter connects  ·  Esc cancels".into() });
                                         p.text_k(pm, &note, (px + 4.0) * s, (py + 44.0 + 8.0 + 7.0) * s, 11.0 * s, if trouble.is_some() { danger } else { sub }, 0);
                                     } else {
                                         let info = [if n.security.is_empty() { "Open".to_string() } else { n.security.clone() }, format!("{}% signal", n.strength), if n.active { d.ip(&dev.name) } else { String::new() }]
@@ -423,7 +424,7 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, d: &
                             bubble(p, pm, x0 + 10.0, y + 10.0, 36.0, ic, b.connected, s);
                             let name = if b.name.is_empty() { &b.addr } else { &b.name };
                             p.text_k(pm, name, (x0 + 58.0) * s, (y + 19.0) * s, 13.0 * s, text, 5);
-                            let sub_t = if b.connected { format!("Connected{}", b.battery.map(|v| format!("  ·  {v}% battery")).unwrap_or_default()) } else if b.paired { "Paired  ·  click to connect".into() } else { "Click to pair".into() };
+                            let sub_t = if b.connected { crate::i18n::trf("Connected{}", &[&(b.battery.map(|v| format!("  ·  {v}% battery")).unwrap_or_default())]) } else if b.paired { "Paired  ·  click to connect".into() } else { "Click to pair".into() };
                             p.text_k(pm, &sub_t, (x0 + 58.0) * s, (y + 37.0) * s, 11.0 * s, sub, 0);
                             let tr = if b.connected { "check_circle" } else if b.paired { "" } else { "add_link" };
                             if !tr.is_empty() { glyph(p, pm, tr, x0 + pw - 16.0 - 9.0, y + 28.0, 18.0, sub, s); }
@@ -449,6 +450,7 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, d: &
 
 /// wrapped to `room`, then evened out (the shell's Balance): the narrowest width that keeps as few lines
 pub fn balanced(p: &mut Painter, t: &str, px: f32, room: f32) -> Vec<String> {
+    let t = crate::i18n::tr(t);
     let first = crate::faces::wrap_pub(p, t, px, room, 0);
     if first.len() < 2 { return first; }
     let (mut lo, mut hi) = (room * 0.3, room);

@@ -195,12 +195,39 @@ struct Kept {
     tiles: std::collections::HashMap<usize, (bool, u32, Pixmap)>,
     overlays: std::collections::HashMap<usize, (u32, Pixmap)>,
     cards: std::collections::HashMap<usize, (bool, u32, Pixmap)>,
+    /// when the picker closed
+    at: std::time::Instant,
 }
 thread_local! { static KEPT: std::cell::RefCell<Option<Kept>> = const { std::cell::RefCell::new(None) }; }
+// (the picker's own scratch pictures, its size each (up to ~5 MB): kept between frames while it's
+// open, let go with the kept cards (kept_idle))
+thread_local! {
+    static CHROME: std::cell::RefCell<Option<(String, Vec<u8>, Vec<(f32, f32, f32, f32, Hit)>)>> = const { std::cell::RefCell::new(None) };
+    static BODY: std::cell::RefCell<Option<Pixmap>> = const { std::cell::RefCell::new(None) };
+    static LAYER: std::cell::RefCell<Option<Pixmap>> = const { std::cell::RefCell::new(None) };
+}
 impl Drop for State {
     fn drop(&mut self) {
-        let k = Kept { list: std::mem::take(&mut self.list), thumbs: std::mem::take(&mut self.thumbs), tiles: std::mem::take(&mut self.tiles), overlays: std::mem::take(&mut self.overlays), cards: std::mem::take(&mut self.cards) };
+        let k = Kept { list: std::mem::take(&mut self.list), thumbs: std::mem::take(&mut self.thumbs), tiles: std::mem::take(&mut self.tiles), overlays: std::mem::take(&mut self.overlays), cards: std::mem::take(&mut self.cards), at: std::time::Instant::now() };
         KEPT.with(|x| *x.borrow_mut() = Some(k));
+    }
+}
+/// the kept cards let go two minutes after the picker closed: opened again soon after it's
+/// instant, and it doesn't hold ~15 MB of pictures for the rest of the session (#23). Asked once
+/// a second (services_tick)
+pub fn kept_idle() {
+    let old = KEPT.with(|k| k.borrow().as_ref().is_some_and(|k| k.at.elapsed().as_secs() >= 120));
+    // (the scratch pictures go as soon as it's closed: they're made again in its first frame)
+    let scratch = CHROME.with(|c| c.borrow().is_some()) || BODY.with(|b| b.borrow().is_some()) || LAYER.with(|l| l.borrow().is_some());
+    if scratch {
+        CHROME.with(|c| *c.borrow_mut() = None); BODY.with(|b| *b.borrow_mut() = None); LAYER.with(|l| *l.borrow_mut() = None);
+        #[cfg(target_env = "gnu")]
+        unsafe { libc::malloc_trim(0); }
+    }
+    if old {
+        KEPT.with(|k| *k.borrow_mut() = None);
+        #[cfg(target_env = "gnu")]
+        unsafe { libc::malloc_trim(0); }
     }
 }
 
@@ -427,6 +454,9 @@ impl State {
             if let Some(i) = pics.iter().position(|&k| st.list[k].to_string_lossy() == c) { st.flow_to = i as f32; st.flow_at = crate::draw::Tween::at(i as f32); st.sel[0] = i; }
             for t in 1..3 { if let Some(i) = st.of(t).iter().position(|&k| st.list[k].to_string_lossy() == c) { st.sel[t] = i; } }
         }
+        // (the grids where they were left: not back at the top each time it opens; kept in range as
+        // they're drawn)
+        if let Ok(k) = LOCAL_SCROLL.lock() { st.scroll = *k; st.scroll_to = *k; }
         // (the cards made last time it was open, when the wallpapers are the same: it opens
         // with them all there, nothing made again or popping in)
         if let Some(k) = KEPT.with(|k| k.borrow_mut().take()).filter(|k| k.list == st.list) {
@@ -799,8 +829,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     st.marks[2].aim(if cx.dark { 0 } else { 1 });
     st.marks[3].aim(if st.flow { 0 } else { 1 });
     let mk = st.marks.iter().map(|m| if m.k.moving() { format!("{:.3}", m.k.now()) } else { String::new() }).collect::<Vec<_>>().join(",");
-    let chrome_key = format!("{w}x{h} {s} {mk} {} {} {} {} {} {} {:?} {:?} {} {} {} {} {}", st.online, st.ws, st.tab, st.flow, cx.aim, cx.dark, header_hover, cx.screens, cx.dir, st.of(0).len(), st.of(1).len(), st.of(2).len(), p.colors.text_hex);
-    thread_local! { static CHROME: std::cell::RefCell<Option<(String, Vec<u8>, Vec<(f32, f32, f32, f32, Hit)>)>> = const { std::cell::RefCell::new(None) }; }
+    let chrome_key = format!("{} {w}x{h} {s} {mk} {} {} {} {} {} {} {:?} {:?} {} {} {} {} {}", crate::finish::glass_stamp(), st.online, st.ws, st.tab, st.flow, cx.aim, cx.dark, header_hover, cx.screens, cx.dir, st.of(0).len(), st.of(1).len(), st.of(2).len(), p.colors.text_hex);
     let _a = crate::prof::Span::new("wp_chrome");
     let kept = CHROME.with(|c| c.borrow().as_ref().filter(|c| c.0 == chrome_key && c.1.len() == canvas.len()).map(|c| { canvas.copy_from_slice(&c.1); c.2.clone() }));
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return (hits, want) };
@@ -809,6 +838,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     hits.push((0.0, 0.0, wl, hl, Hit::Panel));
     // the panel
     if let Some(path) = round_rect(0.0, 0.0, w as f32, h as f32, 24.0 * s) { fill(&mut pm, &path, t.frame); if t.ow > 0.0 { stroke(&mut pm, &path, t.oc, t.ow * s); } }
+    crate::finish::glass_pane(&mut pm, s, s, w as f32 - 2.0 * s, h as f32 - 2.0 * s, 23.0 * s);
     let (x0, y0, cwid) = (pad(), pad(), wl - 2.0 * pad());
     let hov = st.hover;
     // ── the header: 40 high ──
@@ -921,7 +951,6 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         return (hits, want);
     }
     let (bw_, bh_) = ((cwid * s).ceil() as u32, (body_h * s).ceil() as u32);
-    thread_local! { static BODY: std::cell::RefCell<Option<Pixmap>> = const { std::cell::RefCell::new(None) }; }
     let mut body = BODY.with(|b| b.borrow_mut().take()).filter(|b| b.width() == bw_.max(1) && b.height() == bh_.max(1)).or_else(|| Pixmap::new(bw_.max(1), bh_.max(1)));
     let Some(mut body) = body.take() else { return (hits, want) };
     body.fill(Color::TRANSPARENT);
@@ -956,7 +985,7 @@ fn menu_items(st: &State, cx: &Ctx, card: usize) -> Vec<(&'static str, String, M
     let mut v = Vec::new();
     let many = cx.screens.len() > 1;
     v.push(("wallpaper", if many { "Set on every screen".to_string() } else { "Set as wallpaper".to_string() }, MenuDo::Set, false, false));
-    if many { for (i, n) in cx.screens.iter().enumerate() { v.push(("desktop_windows", format!("Set on {n}"), MenuDo::SetOn(i), false, false)); } }
+    if many { for (i, n) in cx.screens.iter().enumerate() { v.push(("desktop_windows", crate::i18n::trf("Set on {}", &[&(n)]), MenuDo::SetOn(i), false, false)); } }
     let fav = st.favs.iter().any(|f| *f == path.to_string_lossy());
     v.push((if fav { "star" } else { "star_outline" }, if fav { "Remove from favourites".to_string() } else { "Add to favourites".to_string() }, MenuDo::Fav, true, false));
     v.push(("folder_open", "Show in folder".to_string(), MenuDo::Folder, false, false));
@@ -1357,7 +1386,11 @@ pub static ONLINE_SCROLL: std::sync::Mutex<[f32; 2]> = std::sync::Mutex::new([0.
 /// the view shown now (Wallhaven or the Workshop) noted as left where it is
 pub fn keep_scroll(st: &State) {
     if st.online && !st.ws_warn { if let Ok(mut k) = ONLINE_SCROLL.lock() { k[st.ws as usize] = st.wh_scroll_to; } }
+    // (Pictures, Live and Favourites' grids too: the picker opens again where you'd scrolled to)
+    if let Ok(mut k) = LOCAL_SCROLL.lock() { *k = st.scroll_to; }
 }
+/// how far down each of the picker's own tabs' grids was when it was last closed or left
+pub static LOCAL_SCROLL: std::sync::Mutex<[f32; 3]> = std::sync::Mutex::new([0.0; 3]);
 pub fn kept_scroll(ws: bool) -> f32 { ONLINE_SCROLL.lock().map(|k| k[ws as usize]).unwrap_or(0.0) }
 
 #[derive(Clone)]
@@ -1418,7 +1451,8 @@ pub fn wh_load(fresh: bool, q: WhSearch) {
         let mut g = WH.lock().unwrap_or_else(|e| e.into_inner());
         let d = g.get_or_insert_with(|| WhData { phase: "idle", last: 1, ..Default::default() });
         if d.busy && !fresh { return; }
-        if fresh { d.items.clear(); d.page = 0; d.last = 1; d.asked += 1; d.stale = false; }
+        // (a new search: the old one's thumbnails go too, ~360 KB each, 24 a page; they stayed, #23)
+        if fresh { d.items.clear(); d.thumbs.clear(); d.page = 0; d.last = 1; d.asked += 1; d.stale = false; }
         if d.page >= d.last && !fresh { return; }
         d.busy = true;
         d.phase = if fresh { "loading" } else { "more" };
@@ -1449,8 +1483,11 @@ pub fn wh_load(fresh: bool, q: WhSearch) {
                 d.error = if code == 22 { "Wallhaven is busy or limiting searches. Try again in a minute.".into() } else if code == 0 { "Wallhaven sent something unexpected. Try again in a moment.".into() } else { "Couldn't reach Wallhaven. Check your connection.".into() };
                 return;
             }
-            if page == 1 && d.stale { d.items.clear(); d.stale = false; }
+            let replaced = page == 1 && d.stale;
+            if replaced { d.items.clear(); d.stale = false; }
             fresh_items = wh_take(d, &v, page);
+            // (the last time's results replaced: only the thumbnails still shown stay)
+            if replaced { let shown: std::collections::HashSet<String> = d.items.iter().map(|i| i.id.clone()).collect(); d.thumbs.retain(|id, _| shown.contains(id)); }
             d.phase = "done";
         });
         redraw();
@@ -1735,7 +1772,7 @@ fn ws_body(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, ox: f
     let mid = 20.0;
     let sort_w = 560.0;
     let nf = st.ws_q.filters_on();
-    let f_label = if nf > 0 { format!("Filters · {nf}") } else { "Filters".to_string() };
+    let f_label = if nf > 0 { crate::i18n::trf("Filters · {}", &[&(nf)]) } else { "Filters".to_string() };
     let f_w = 18.0 + 6.0 + p.width(&f_label, 11.0 * s) / s + 26.0;
     let field_w = (w - sort_w - f_w - 40.0 - 30.0).max(200.0);
     {
@@ -2077,7 +2114,6 @@ fn side_layer(pm: &mut PixmapMut, k: f32, open: bool, s: f32, left: f32, hits: &
     let dx = (1.0 - k) * 48.0;
     if k >= 0.998 { f(pm, &mut mine); }
     else {
-        thread_local! { static LAYER: std::cell::RefCell<Option<Pixmap>> = const { std::cell::RefCell::new(None) }; }
         let (w, h) = (pm.width(), pm.height());
         let Some(mut layer) = LAYER.with(|l| l.borrow_mut().take()).filter(|l| l.width() == w && l.height() == h).or_else(|| Pixmap::new(w, h)) else { return };
         let x0 = ((left * s).floor() as i32 - 4).clamp(0, w as i32) as usize;
@@ -2109,7 +2145,7 @@ fn res_panel(p: &mut Painter, pm: &mut PixmapMut, t: &Tones, st: &mut State, ox:
     p.text_k(pm, "Wallpapers made for this resolution", (ox + lx) * s, y * s, 11.0 * s, t.sub, 0);
     y += 22.0;
     let q = st.ws_q.clone();
-    let mut res: Vec<String> = vec!["Any".into(), if q.screen.is_empty() { "My screen".into() } else { format!("My screen ({})", q.screen.replace('x', " × ")) }];
+    let mut res: Vec<String> = vec!["Any".into(), if q.screen.is_empty() { "My screen".into() } else { crate::i18n::trf("My screen ({})", &[&(q.screen.replace('x', " × "))]) }];
     use crate::wengine::RESOLUTIONS;
     res.extend(RESOLUTIONS.iter().map(|r| r.to_string()));
     let res_r: Vec<&str> = res.iter().map(|x| x.as_str()).collect();

@@ -144,6 +144,7 @@ pub fn panel(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32,
     let lk = crate::draw::look();
     if lk.chamfer { cyber(pm, x, y, w, h, s, accent); }
     if lk.festive { knit(pm, x, y, w, h, s); festive(pm, x, y, w, h, s); }
+    if lk.aero { crate::aero::gloss(pm, x, y, w, h, crate::draw::corner_now(r, w, h), s, 0.7, accent); }
     if lk.material.is_empty() && !lk.grain && !lk.edge_light { return; }
     let r = crate::draw::corner_now(r, w, h);
     let (cw, ch) = (pm.width() as i32, pm.height() as i32);
@@ -287,7 +288,15 @@ pub fn panel(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32,
     // (kept for next time: a few panels' worth)
     let data = pm.data_mut();
     let out: Vec<u8> = copy_rows(data);
-    DONE.with(|d| { let mut d = d.borrow_mut(); d.retain(|e| e.0 != key); if d.len() >= 6 { d.remove(0); } d.push((key, under, out)); });
+    // (kept by bytes, as FINALS is: six by count was six menus' worth, two full pictures each, ~34 MB
+    // at Settings' size, kept for the life of the shell (#23); 12 MB keeps the last two or three)
+    DONE.with(|d| {
+        let mut d = d.borrow_mut();
+        d.retain(|e| e.0 != key);
+        let size = under.len() + out.len();
+        while !d.is_empty() && (d.len() >= 6 || d.iter().map(|e| e.1.len() + e.2.len()).sum::<usize>() + size > 12_000_000) { d.remove(0); }
+        d.push((key, under, out));
+    });
 }
 
 #[cfg(test)]
@@ -428,6 +437,38 @@ pub fn lava(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, accent: Color, t
     }
 }
 
+/// how much rounder a pane's contours get, per px further in from its outline
+const GROW: f32 = 0.5;
+
+/// Where a point sits in a glass pane's edge, and which way the surface leans there (out of the
+/// pane). `u`, `v`: how far in the point is from the nearer side wall and from the nearer of top
+/// and bottom; `r`: the pane's corners; `m`: half its shorter side. Gives the depth (the px in
+/// from the outline, counted in contours) and the lean's direction.
+///
+/// The contours are boxes inside the pane's own outline, each a little rounder than the one
+/// before it (`GROW` px of corner for every px in), down to a pill at most; the outline itself is
+/// the first. (The bent glass used the contours of a much rounder box: the gap between that box
+/// and the real corner bent as hard as the very edge all over, a bright and dark wedge in every
+/// corner and a ball inside every small tile. The drawn light used the outline's exact distance:
+/// past the corner's depth that has a crease down the diagonal, and the light changed sides on it)
+fn lean(u: f32, v: f32, r: f32, m: f32) -> (f32, f32, f32) {
+    let round_at = |d: f32| (r + GROW * d).min(m - d).max(0.0);
+    let (lo, hi, side) = if u <= v { (u, v, true) } else { (v, u, false) };
+    let flat = lo.max(0.0);
+    if hi >= flat + round_at(flat) { return if side { (flat, 1.0, 0.0) } else { (flat, 0.0, 1.0) }; }
+    // on a corner's arc: (c - u)² + (c - v)² = ρ², with ρ = r + GROW·d and c = d + ρ
+    let (k, a, b) = (1.0 + GROW, r - u, r - v);
+    let (qa, qb, qc) = (2.0 * k * k - GROW * GROW, 2.0 * (k * (a + b) - GROW * r), a * a + b * b - r * r);
+    let mut d = ((-qb + (qb * qb - 4.0 * qa * qc).max(0.0).sqrt()) / (2.0 * qa)).max(0.0);
+    // (past where the corners have met: a pill's own contours)
+    if r + GROW * d > m - d { d = (m - ((m - u).max(0.0).powi(2) + (m - v).max(0.0).powi(2)).sqrt()).max(0.0); }
+    let c = d + round_at(d);
+    let (nx, ny) = ((c - u).max(0.0), (c - v).max(0.0));
+    let l = (nx * nx + ny * ny).sqrt();
+    if l < 1e-4 { return if side { (d, 1.0, 0.0) } else { (d, 0.0, 1.0) }; }
+    (d, nx / l, ny / l)
+}
+
 /// Liquid glass's light on a pane (shaders/glass.frag's lighting, without the bending: the
 /// compositor frosts what's behind): a hair-thin bright rim, strong on the edges facing the light
 /// (top left) and a dim bounce opposite, a softer glow inside it, a sheen over the lit bezel, the
@@ -436,35 +477,71 @@ pub fn lava(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, accent: Color, t
 pub fn glass(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, shine: f32) {
     if w < 4.0 || h < 4.0 { return; }
     let r = crate::draw::corner_now(r, w, h).min(w / 2.0).min(h / 2.0).max(0.0);
-    // (a px of the hairline: the canvas's own)
+    let (cw, ch) = (pm.width() as i32, pm.height() as i32);
+    let (x0, y0) = (x.floor() as i32, y.floor() as i32);
+    // (what each pixel of the light is depends on the pane's size, corners and where it sits in a
+    // pixel alone: worked out once (exp, cos and powers for every pixel along the edge, 16 ms of a
+    // Settings frame with a card on every row) and laid from then on)
+    let key = ((w * 8.0) as u32, (h * 8.0) as u32, (r * 8.0) as u32, shine.to_bits(), (((x - x0 as f32) * 8.0) as u32) | ((((y - y0 as f32) * 8.0) as u32) << 8) | (((crate::draw::look().smooth * 100.0) as u32) << 16));
+    let lit = LIGHTS.with(|l| {
+        let mut l = l.borrow_mut();
+        if let Some(i) = l.iter().position(|e| e.0 == key) { let e = l.remove(i); let v = e.1.clone(); l.push(e); return v; }
+        let v = std::rc::Rc::new(light_px(x - x0 as f32, y - y0 as f32, w, h, r, shine));
+        while !l.is_empty() && l.iter().map(|e| e.1.len()).sum::<usize>() + v.len() > 600_000 { l.remove(0); }
+        l.push((key, v.clone()));
+        v
+    });
+    let data = pm.data_mut();
+    for p in lit.iter() {
+        let (px, py) = (x0 + p.dx as i32, y0 + p.dy as i32);
+        if px < 0 || py < 0 || px >= cw || py >= ch { continue; }
+        let i = ((py * cw + px) * 4) as usize;
+        let (dark, add) = (p.dark as f32 / 255.0, p.add as f32 / 255.0);
+        let a0 = data[i + 3] as f32;
+        // shade: black over it; then the light: white over it (premultiplied)
+        let mut a = a0 + (255.0 - a0) * dark;
+        let mut c = [0f32; 3];
+        for k in 0..3 { c[k] = data[i + k] as f32 * (1.0 - dark); }
+        a += (255.0 - a) * add;
+        for k in 0..3 { c[k] = c[k] * (1.0 - add) + 255.0 * add + p.rb[k] as f32 / 16.0; }
+        data[i + 3] = a.round().clamp(0.0, 255.0) as u8;
+        for k in 0..3 { data[i + k] = c[k].round().clamp(0.0, a.round().clamp(0.0, 255.0)) as u8; }
+    }
+}
+
+/// a pixel of `glass`'s light: where (from the pane's whole px), shade and light (255ths), the
+/// rainbow's colour (16ths of a level, blue, green, red)
+struct LightPx { dx: i16, dy: i16, dark: u8, add: u8, rb: [i16; 3] }
+type LightKey = (u32, u32, u32, u32, u32);
+thread_local! { static LIGHTS: RefCell<Vec<(LightKey, std::rc::Rc<Vec<LightPx>>)>> = const { RefCell::new(Vec::new()) }; }
+
+/// the light's pixels for a pane `w` x `h`, corners `r`, at (fx0, fy0) within its first pixel
+fn light_px(fx0: f32, fy0: f32, w: f32, h: f32, r: f32, shine: f32) -> Vec<LightPx> {
+    let mut out = Vec::new();
     let s = 1.0f32;
     let bz = (w.min(h) * 0.3).clamp(6.0, 28.0) * s;
     let reach = (bz + 2.0).ceil() as i32;
-    let (cw, ch) = (pm.width() as i32, pm.height() as i32);
-    let (x0, y0, x1, y1) = ((x.floor() as i32).max(0), (y.floor() as i32).max(0), ((x + w).ceil() as i32).min(cw), ((y + h).ceil() as i32).min(ch));
+    let (x1, y1) = ((fx0 + w).ceil() as i32, (fy0 + h).ceil() as i32);
     let (hx, hy) = (w / 2.0, h / 2.0);
-    let (mx, my) = (x + hx, y + hy);
+    let (mx, my) = (fx0 + hx, fy0 + hy);
     let light = (-0.6f32, -0.8f32);
-    let data = pm.data_mut();
-    for py in y0..y1 {
-        let near_y = py - y0 < reach || y1 - py <= reach;
+    let corner_sn = crate::draw::smooth_corner(r, hx.min(hy), crate::draw::look().smooth);
+    for py in 0..y1 {
+        let near_y = py < reach || y1 - py <= reach;
         let fy = py as f32 + 0.5 - my;
-        let mut px = x0;
+        let mut px = 0;
         while px < x1 {
             // (inside rows: only the strips at the sides)
-            if !near_y && px - x0 >= reach && x1 - px > reach { px = x1 - reach; continue; }
+            if !near_y && px >= reach && x1 - px > reach { px = x1 - reach; continue; }
             let fx = px as f32 + 0.5 - mx;
-            // the rounded box's distance and the edge's outward direction
-            let (qx, qy) = (fx.abs() - (hx - r), fy.abs() - (hy - r));
-            let (d, nx, ny) = if qx > 0.0 && qy > 0.0 {
-                let l = (qx * qx + qy * qy).sqrt().max(1e-4);
-                (l - r, qx / l * fx.signum(), qy / l * fy.signum())
-            } else if qx > qy { (qx - r, fx.signum(), 0.0) } else { (qy - r, 0.0, fy.signum()) };
-            let i = ((py * cw + px) * 4) as usize;
+            let d = crate::draw::box_sdf(fx, fy, 0.0, 0.0, hx, hy, r, false, corner_sn);
+            let at = px;
             px += 1;
             if d >= 0.5 { continue; }
             let cover = (0.5 - d).clamp(0.0, 1.0);
-            let inset = (-d).max(0.0);
+            // (how deep and which way it faces: from the pane's rounding contours, see `lean`)
+            let (inset, nx, ny) = lean(hx - fx.abs(), hy - fy.abs(), r, hx.min(hy));
+            let (nx, ny) = (nx * fx.signum(), ny * fy.signum());
             if inset > bz + 1.0 { continue; }
             let facing = nx * light.0 + ny * light.1;
             let lit = facing.max(0.0).powf(1.4);
@@ -475,24 +552,22 @@ pub fn glass(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, shine: 
             let sheen = (-inset / (bz * 0.5)).exp() * lit * lit * 0.18 * shine;
             let shade = 0.14 * (-inset / (bz * 0.5)).exp() * back;
             let band = (inset - bz * 0.45) / (bz * 0.2 + 1.0);
-            let bw = (-band * band).exp() * (0.035 + 0.07 * lit) * shine;
+            // (faint: stronger, it gathered in the corners as a smear of colour)
+            let bw = (-band * band).exp() * (0.014 + 0.028 * lit) * shine;
             let hue = nx * 0.6 + ny * 0.4 + inset / (bz * 1.7);
             let tau = std::f32::consts::TAU;
             // (blue, green, red: the canvas's order)
             let rb = [((tau * (hue + 0.67)).cos() * 0.5) * bw, ((tau * (hue + 0.33)).cos() * 0.5) * bw, ((tau * hue).cos() * 0.5) * bw];
             let add = ((rim + sheen) * cover).clamp(0.0, 1.0);
             let dark = (shade * cover).clamp(0.0, 1.0);
-            let a0 = data[i + 3] as f32;
-            // shade: black over it; then the light: white over it (premultiplied)
-            let mut a = a0 + (255.0 - a0) * dark;
-            let mut c = [0f32; 3];
-            for k in 0..3 { c[k] = data[i + k] as f32 * (1.0 - dark); }
-            a += (255.0 - a) * add;
-            for k in 0..3 { c[k] = c[k] * (1.0 - add) + 255.0 * add + rb[k] * 255.0 * cover; }
-            data[i + 3] = a.round().clamp(0.0, 255.0) as u8;
-            for k in 0..3 { data[i + k] = c[k].round().clamp(0.0, a.round().clamp(0.0, 255.0)) as u8; }
+            let q = |v: f32| (v * 255.0 * cover * 16.0).round() as i16;
+            let rbq = [q(rb[0]), q(rb[1]), q(rb[2])];
+            let (dq, aq) = ((dark * 255.0).round() as u8, (add * 255.0).round() as u8);
+            if dq == 0 && aq == 0 && rbq == [0, 0, 0] { continue; }
+            out.push(LightPx { dx: at as i16, dy: py as i16, dark: dq, add: aq, rb: rbq });
         }
     }
+    out
 }
 
 /// Liquid glass's light on a menu's own pane (nothing for other styles)
@@ -590,7 +665,8 @@ use std::sync::Arc;
 /// made vivid and tinted as the glass tints it, and frosted as much as Glass frost says
 pub struct Backdrop { pub w: usize, pub h: usize, pub px: Vec<u8> }
 
-struct Kept { path: std::path::PathBuf, screen: (u32, u32), dark: bool, frost: u32, bd: Option<Arc<Backdrop>> }
+/// (`failed`: when its picture couldn't be read: tried again 3 s on, not never)
+struct Kept { path: std::path::PathBuf, screen: (u32, u32), dark: bool, frost: u32, look: Material, bd: Option<Arc<Backdrop>>, failed: Option<std::time::Instant> }
 /// Settings → Style & colours → Glass frost, in px of blur (0: clear glass)
 fn frost_px() -> u32 { (crate::settings::current()["theme"]["glass"]["frost"].as_f64().unwrap_or(0.1).clamp(0.0, 1.0) * 14.0).round() as u32 }
 static BACKDROPS: std::sync::Mutex<Option<HashMap<String, Kept>>> = std::sync::Mutex::new(None);
@@ -599,10 +675,10 @@ static GLASS_GEN: AtomicU64 = AtomicU64::new(0);
 pub fn glass_gen() -> u64 { GLASS_GEN.load(AtOrd::Relaxed) }
 
 struct Ctx { bd: Arc<Backdrop>, ox: f32, oy: f32, s: f32, canvas: std::cell::Cell<Option<(u32, u32)>> }
-type FinalKey = (usize, i32, i32, usize, u32);
+type FinalKey = (usize, i32, i32, usize, u32, u8);
 thread_local! {
     static CTX: RefCell<Option<Ctx>> = const { RefCell::new(None) };
-    static SHAPES: RefCell<Vec<((u32, u32, u32, u32), std::rc::Rc<Shape>)>> = const { RefCell::new(Vec::new()) };
+    static SHAPES: RefCell<Vec<((u32, u32, u32, u32, u32), std::rc::Rc<Shape>)>> = const { RefCell::new(Vec::new()) };
     /// panes that stayed put, whole: (what for) -> pixels, least lately used first
     static FINALS: RefCell<Vec<(FinalKey, std::rc::Rc<Shape>, std::rc::Rc<Vec<u8>>)>> = const { RefCell::new(Vec::new()) };
     /// panes asked for once (kept whole the second time: one that moves every frame never is)
@@ -624,9 +700,17 @@ pub fn glass_live() -> bool { CTX.with(|c| c.borrow().is_some()) }
 /// the surface's own canvas is this size (px): glass is drawn on it alone, not on a picture made
 /// on the side and laid in later (its place there isn't its place on the screen)
 pub fn glass_canvas(w: u32, h: u32) { CTX.with(|c| if let Some(c) = c.borrow().as_ref() { c.canvas.set(Some((w, h))); }) }
+/// the canvas the glass takes as the surface's own now (to put back after a picture inside it: the
+/// bar's preview in Settings drawn as glass)
+pub fn glass_canvas_now() -> Option<(u32, u32)> { CTX.with(|c| c.borrow().as_ref().and_then(|c| c.canvas.get())) }
+/// that canvas put back
+pub fn glass_canvas_back(was: Option<(u32, u32)>) { CTX.with(|c| if let Some(c) = c.borrow().as_ref() { c.canvas.set(was); }) }
 
 /// what the glass drawn now depends on besides the pane itself (for what keeps a drawing: "" none)
-pub fn glass_stamp() -> String { CTX.with(|c| c.borrow().as_ref().map_or(String::new(), |c| format!("g{} {} {}", glass_gen(), c.ox, c.oy))) }
+pub fn glass_stamp() -> String {
+    let probe = PROBE.with(|p| p.borrow().as_ref().map_or(0, |p| p.1));
+    CTX.with(|c| c.borrow().as_ref().map_or(String::new(), |c| if probe == 0 { format!("g{} {} {}", glass_gen(), c.ox, c.oy) } else { format!("g{} {} {} probe{probe}", glass_gen(), c.ox, c.oy) }))
+}
 /// the wallpapers' copies and the panes kept, let go (the style isn't Liquid glass any more)
 pub fn glass_free() {
     let had = BACKDROPS.lock().unwrap_or_else(|e| e.into_inner()).take().is_some_and(|m| !m.is_empty());
@@ -634,9 +718,459 @@ pub fn glass_free() {
     SHAPES.with(|s| s.borrow_mut().clear()); FINALS.with(|s| s.borrow_mut().clear()); SEEN.with(|s| s.borrow_mut().clear());
 }
 
+/// while it's held, glass is drawn on a picture of its own (`canvas` px) that will be laid at
+/// (dx, dy) logical px from the surface's own top left (a notification card drawn on its own,
+/// then laid where it is): the wallpaper behind it is the one behind that place. Put back as it
+/// was when dropped
+pub struct GlassSub(Option<(f32, f32, Option<(u32, u32)>)>);
+impl Drop for GlassSub {
+    fn drop(&mut self) {
+        if let Some((ox, oy, cv)) = self.0 { CTX.with(|c| if let Some(c) = c.borrow_mut().as_mut() { c.ox = ox; c.oy = oy; c.canvas.set(cv); }); }
+    }
+}
+pub fn glass_sub(dx: f32, dy: f32, canvas: (u32, u32)) -> GlassSub {
+    GlassSub(CTX.with(|c| {
+        let mut c = c.borrow_mut();
+        let c = c.as_mut()?;
+        let was = (c.ox, c.oy, c.canvas.get());
+        c.ox += dx; c.oy += dy; c.canvas.set(Some(canvas));
+        Some(was)
+    }))
+}
+
+// ── A glass menu carried about (Super + drag) ──
+//
+// Every pixel of a glass menu is the wallpaper's copy somewhere behind it, dimmed and tinted by the
+// glass and by what's drawn on it, plus what's drawn on it: `base + gain × copy[where]`. Moving
+// the menu changes only `where`, by as far as it moved. So the menu is drawn twice when it's
+// picked up, over a black copy (that's `base`) and over a white one (`gain` is the difference),
+// with every pane noting where its pixels look (`Tap`); after that a frame of it anywhere on the
+// screen is one pass over its pixels, a millisecond or so, where drawing the whole menu again took
+// 8 ms and it could only follow the pointer 30 times a second.
+
+thread_local! {
+    /// the plain copy every glass_ctx hands out while a recipe is worked out, and its number (1 black, 2 white)
+    static PROBE: RefCell<Option<(Arc<Backdrop>, u8)>> = const { RefCell::new(None) };
+    static TAP: RefCell<Option<Tap>> = const { RefCell::new(None) };
+    /// the menu's pictures over the black and the white copy (its own canvas, as drawn)
+    static TAKEN: RefCell<Vec<(Vec<u8>, usize, usize)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// one look into the wallpaper's copy: where (1/16 px), how far red and blue look apart (a
+/// prism's pixel), the edge's light added to what's seen (then held at white: the one step that
+/// isn't a plain mix), and how much of the pixel it is (0: none)
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Look { at: [i32; 2], split: [i8; 2], add: u8, w: f32, smooth: bool }
+/// where each pixel of a canvas looks, as its panes are laid: the two looks that count most (a
+/// see-through card's rim looks one way, the pane under it another)
+struct Tap { w: i32, h: i32, a: Vec<Look>, b: Vec<Look> }
+impl Tap {
+    fn size(&mut self, w: i32, h: i32) {
+        let n = (w.max(0) * h.max(0)) as usize;
+        (self.w, self.h) = (w, h);
+        self.a = vec![Look::default(); n]; self.b = vec![Look::default(); n];
+    }
+    /// a pane laid over what's there, `cover` of 255 of the pixel, what it sees passed on by `pass`
+    /// (its tint and sheen take the rest)
+    #[inline]
+    fn put(&mut self, i: usize, x16: i32, y16: i32, cover: i32, pass: f32, split: Option<(i8, i8)>, add: u8, smooth: bool) {
+        if i >= self.a.len() || cover <= 0 { return; }
+        let k = (cover as f32 / 255.0).min(1.0);
+        let new = Look { at: [x16, y16], split: split.map_or([0, 0], |(x, y)| [x, y]), add, w: k * pass.max(0.004), smooth };
+        if k >= 0.999 || self.a[i].w == 0.0 { self.a[i] = new; self.b[i] = Look::default(); return; }
+        let (mut a, mut b) = (self.a[i], self.b[i]);
+        a.w *= 1.0 - k; b.w *= 1.0 - k;
+        let same = |l: &Look| l.w > 0.0 && l.at[0] >> 4 == new.at[0] >> 4 && l.at[1] >> 4 == new.at[1] >> 4 && l.split == new.split && l.add == new.add;
+        if same(&a) { a.w += new.w; } else if same(&b) { b.w += new.w; }
+        else if b.w == 0.0 { b = new; }
+        // (a third: the faintest of the three is let go)
+        else if new.w > b.w.min(a.w) { if a.w < b.w { a = new; } else { b = new; } }
+        if b.w > a.w { std::mem::swap(&mut a, &mut b); }
+        (self.a[i], self.b[i]) = (a, b);
+    }
+}
+
+/// where the canvas's rows above `y0` and from `y1` down look, kept with draw::Outside's pixels:
+/// a row drawn half out of its list and then covered again by what was there leaves no look behind
+pub struct TapOutside { y0: usize, y1: usize, w: usize, top: (Vec<Look>, Vec<Look>), bottom: (Vec<Look>, Vec<Look>) }
+pub fn tap_keep(w: usize, h: usize, y0: usize, y1: usize) -> Option<TapOutside> {
+    TAP.with(|t| {
+        let mut t = t.borrow_mut();
+        let t = t.as_mut()?;
+        if t.w == 0 { t.size(w as i32, h as i32); }
+        if (t.w as usize, t.h as usize) != (w, h) { return None; }
+        let (y0, y1) = (y0.min(h), y1.min(h));
+        Some(TapOutside { y0, y1, w, top: (t.a[..y0 * w].to_vec(), t.b[..y0 * w].to_vec()), bottom: (t.a[y1 * w..].to_vec(), t.b[y1 * w..].to_vec()) })
+    })
+}
+pub fn tap_back(k: &TapOutside, x0: usize, x1: usize) {
+    TAP.with(|t| {
+        let mut t = t.borrow_mut();
+        let Some(t) = t.as_mut() else { return };
+        let (w, h) = (t.w as usize, t.h as usize);
+        if w != k.w || x0 >= x1 || x1 > w { return; }
+        for y in (0..k.y0).chain(k.y1..h) {
+            let (src, at) = if y < k.y0 { (&k.top, y * w) } else { (&k.bottom, (y - k.y1) * w) };
+            t.a[y * w + x0..y * w + x1].copy_from_slice(&src.0[at + x0..at + x1]);
+            t.b[y * w + x0..y * w + x1].copy_from_slice(&src.1[at + x0..at + x1]);
+        }
+    });
+}
+
+/// a recipe is being worked out: the menu is drawn to be looked at, not shown (nothing waits for
+/// a frame, nothing is sent)
+pub fn carry_capturing() -> bool { PROBE.with(|p| p.borrow().is_some()) }
+
+/// the next draw is over the black copy (`n` 1; pixels noted) or the white one (2); 0: over
+pub fn carry_probe(n: u8) {
+    if n == 0 { PROBE.with(|p| *p.borrow_mut() = None); TAP.with(|t| *t.borrow_mut() = None); return; }
+    let v = if n == 1 { 0u8 } else { 255 };
+    PROBE.with(|p| *p.borrow_mut() = Some((Arc::new(Backdrop { w: 4, h: 4, px: vec![v; 4 * 4 * 3] }), n)));
+    if n == 1 {
+        TAKEN.with(|t| t.borrow_mut().clear());
+        TAP.with(|t| *t.borrow_mut() = Some(Tap { w: 0, h: 0, a: Vec::new(), b: Vec::new() }));
+    } else {
+        // (noted once: the second draw lays the same panes in the same places)
+        let tap = TAP.with(|t| t.borrow_mut().take());
+        HELD_TAP.with(|h| *h.borrow_mut() = tap);
+    }
+}
+thread_local! { static HELD_TAP: RefCell<Option<Tap>> = const { RefCell::new(None) }; }
+
+/// a menu's draw hands its picture over instead of showing it (`whole`: it's all there, not on
+/// its way in or out). Whether it was taken: the draw stops there
+pub fn carry_take(canvas: &[u8], w: usize, h: usize, whole: bool) -> bool {
+    if !carry_capturing() { return false; }
+    if whole && canvas.len() >= w * h * 4 { TAKEN.with(|t| t.borrow_mut().push((canvas[..w * h * 4].to_vec(), w, h))); }
+    true
+}
+
+/// how much of the copy shows in a pixel: its blue, green and red times `g` / 256, once held at
+/// `cap` (white less the edge's light there); `how` it reads the copy: 0 the nearest px (the flat
+/// middle), 1 smoothly with red and blue a little apart (a prism), 2 smoothly: as the menu is
+/// drawn when it stands still, so nothing sharpens when it's put down
+#[derive(Clone, Copy, Default)]
+struct Gain { g: [u16; 3], cap: u8, how: u8 }
+
+/// a carried menu's picture, for anywhere on its screen
+pub struct Recipe {
+    pub w: usize, pub h: usize,
+    /// its picture over black (the canvas's bytes)
+    base: Vec<u8>,
+    /// each pixel's share of the copy
+    gain: Vec<Gain>,
+    /// the flat middles, row by row: pixels side by side that look at the copy's pixels side by
+    /// side (the first pixel, how many, the copy's px the first looked at when this was worked
+    /// out). Nearly all of a menu, and a run is one plain pass along two rows of bytes
+    runs: Vec<(u32, u32, i32, i32)>,
+    /// the rest (the bevels): which pixel, where it looked (1/16 px of the copy), its prism's split
+    odd: Vec<(u32, [i32; 2], [i8; 2])>,
+    /// each row's runs and its odd pixels (where they start in the two lists; one more at the end)
+    row_runs: Vec<u32>,
+    row_odd: Vec<u32>,
+    /// the pixels that look a second way too (which, and that look as the first is kept)
+    more: Vec<(u32, Gain, [i32; 2], [i8; 2])>,
+    bd: Arc<Backdrop>,
+}
+
+/// the recipe from the two draws (carry_probe 1 and 2, each handed over by carry_take), for a
+/// menu whose canvas is at `origin` (logical px) on the screen called `name`, `scale` canvas px
+/// to a logical one. None: a draw didn't happen (the menu was on its way in), or no copy yet
+pub fn carry_end(name: &str, origin: (i32, i32), scale: f32) -> Option<Recipe> {
+    carry_probe(0);
+    let tap = HELD_TAP.with(|h| h.borrow_mut().take());
+    let mut taken = TAKEN.with(|t| std::mem::take(&mut *t.borrow_mut()));
+    if taken.len() != 2 { return None; }
+    let (white, w2, h2) = taken.pop()?;
+    let (black, w, h) = taken.pop()?;
+    if (w, h) != (w2, h2) || w == 0 || h == 0 { return None; }
+    if let Some(dir) = std::env::var_os("MONOLITH_CARRY_DUMP") {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, AtOrd::Relaxed);
+        for (name, px) in [("black", &black), ("white", &white)] {
+            if let Some(mut pm) = tiny_skia::Pixmap::new(w as u32, h as u32) {
+                pm.data_mut().copy_from_slice(&px[..w * h * 4]);
+                for q in pm.data_mut().chunks_exact_mut(4) { q.swap(0, 2); }
+                let _ = pm.save_png(std::path::Path::new(&dir).join(format!("carry{n}-{name}.png")));
+            }
+        }
+    }
+    let bd = BACKDROPS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(name)).and_then(|e| e.bd.clone())?;
+    let s = scale.max(0.5);
+    let tap = tap.filter(|t| t.w as usize == w && t.h as usize == h);
+    let n = w * h;
+    let (mut gain, mut at, mut split, mut more) = (vec![Gain::default(); n], vec![[0i32; 2]; n], vec![[0i8; 2]; n], Vec::new());
+    let mut any_split = false;
+    for i in 0..n {
+        let (b, wv) = (&black[i * 4..i * 4 + 4], &white[i * 4..i * 4 + 4]);
+        let g = [wv[0].saturating_sub(b[0]), wv[1].saturating_sub(b[1]), wv[2].saturating_sub(b[2])];
+        if g == [0, 0, 0] { continue; }
+        let (x, y) = ((i % w) as f32, (i / w) as f32);
+        // (no pane noted there, glass_atop's: it looks straight behind itself)
+        let own = Look { at: [((origin.0 as f32 + (x + 0.5) / s) * BK * 16.0) as i32, ((origin.1 as f32 + (y + 0.5) / s) * BK * 16.0) as i32], w: 1.0, ..Default::default() };
+        let (la, lb) = match &tap { Some(t) if t.a[i].w > 0.0 => (t.a[i], t.b[i]), _ => (own, Look::default()) };
+        // (over black a look saw its `add`, over white 255, a straight line between: the white
+        // picture less the black one is every look's share times that span, and the panes said how
+        // the shares stand to each other)
+        let span = |l: &Look| l.w * (255.0 - l.add as f32).max(1.0);
+        let all = span(&la) + span(&lb);
+        let of = |l: &Look| Gain { g: [0, 1, 2].map(|c| (g[c] as f32 * l.w / all * 256.0).round().min(65535.0) as u16), cap: (255 - l.add).max(1), how: if l.split != [0, 0] { 1 } else if l.smooth { 2 } else { 0 } };
+        gain[i] = of(&la); at[i] = la.at; split[i] = la.split;
+        any_split |= la.split != [0, 0];
+        if lb.w > 0.0 && lb.w * 50.0 > la.w { more.push((i as u32, of(&lb), lb.at, lb.split)); }
+    }
+    let _ = any_split;
+    let (mut runs, mut odd, mut row_runs, mut row_odd): (Vec<(u32, u32, i32, i32)>, Vec<(u32, [i32; 2], [i8; 2])>, Vec<u32>, Vec<u32>) = (Vec::new(), Vec::new(), Vec::with_capacity(h + 1), Vec::with_capacity(h + 1));
+    for y in 0..h {
+        row_runs.push(runs.len() as u32); row_odd.push(odd.len() as u32);
+        let mut open = false;
+        for x in 0..w {
+            let i = y * w + x;
+            let g = &gain[i];
+            if g.g == [0, 0, 0] { open = false; continue; }
+            if g.how != 0 { odd.push((i as u32, at[i], split[i])); open = false; continue; }
+            let (sx, sy) = (at[i][0] >> 4, at[i][1] >> 4);
+            if open { if let Some(r) = runs.last_mut() { if r.3 == sy && r.2 + r.1 as i32 == sx { r.1 += 1; continue; } } }
+            runs.push((i as u32, 1, sx, sy));
+            open = true;
+        }
+    }
+    row_runs.push(runs.len() as u32); row_odd.push(odd.len() as u32);
+    Some(Recipe { w, h, base: black, gain, runs, odd, row_runs, row_odd, more, bd })
+}
+
+impl Recipe {
+    /// what it's made of (the test session's log)
+    pub fn stats(&self) -> String { format!("{}x{}: {} runs ({} px), {} bevel px, {} looking twice", self.w, self.h, self.runs.len(), self.runs.iter().map(|r| r.1 as usize).sum::<usize>(), self.odd.len(), self.more.len()) }
+    /// its picture `d` logical px from where it was worked out, into `out` (the canvas's bytes)
+    pub fn frame(&self, out: &mut [u8], d: (i32, i32)) {
+        let n = self.w * self.h;
+        // (a big menu: its rows shared between a few threads, a 240 Hz screen leaves 4 ms a frame)
+        self.frame_by(out, d, if n >= 300_000 { std::thread::available_parallelism().map_or(1, |p| p.get()).clamp(1, 4) } else { 1 });
+    }
+    fn frame_by(&self, out: &mut [u8], d: (i32, i32), parts: usize) {
+        let n = self.w * self.h;
+        if out.len() < n * 4 { return; }
+        let (bw, bh) = (self.bd.w as i32, self.bd.h as i32);
+        let (dx, dy) = ((d.0 as f32 * BK * 16.0) as i32, (d.1 as f32 * BK * 16.0) as i32);
+        let px = &self.bd.px;
+        let near = |x16: i32, y16: i32| (((y16 >> 4).clamp(0, bh - 1) * bw + (x16 >> 4).clamp(0, bw - 1)) * 3) as usize;
+        // what a look adds to a pixel's blue, green and red
+        let seen = |g: &Gain, at: [i32; 2], split: [i8; 2]| -> [u32; 3] {
+            let (x16, y16) = (at[0] + dx, at[1] + dy);
+            let c = match g.how {
+                0 => { let j = near(x16, y16); [px[j] as u32, px[j + 1] as u32, px[j + 2] as u32] }
+                1 => { let (cx, cy) = (split[0] as i32, split[1] as i32); [tex1(px, self.bd.w, self.bd.h, x16 - cx, y16 - cy, 0) as u32, tex1(px, self.bd.w, self.bd.h, x16, y16, 1) as u32, tex1(px, self.bd.w, self.bd.h, x16 + cx, y16 + cy, 2) as u32] }
+                _ => tex3(px, self.bd.w, self.bd.h, x16, y16).map(|v| v as u32),
+            };
+            let cap = g.cap as u32;
+            [0, 1, 2].map(|k| (g.g[k] as u32 * c[k].min(cap) + 128) >> 8)
+        };
+        let (dpx, dpy) = (dx >> 4, dy >> 4);
+        let w = self.w;
+        let rows = |y0: usize, out: &mut [u8]| {
+            for (k, row) in out.chunks_exact_mut(w * 4).enumerate() {
+                let y = y0 + k;
+                // (what's drawn on it and the glass's own light first, then what shows through)
+                row.copy_from_slice(&self.base[y * w * 4..(y + 1) * w * 4]);
+                for &(i, len, sx, sy) in &self.runs[self.row_runs[y] as usize..self.row_runs[y + 1] as usize] {
+                    let (i, len) = (i as usize, len as usize);
+                    let x = i - y * w;
+                    let (sx, sy) = (sx + dpx, (sy + dpy).clamp(0, bh - 1));
+                    let (o, g) = (&mut row[x * 4..(x + len) * 4], &self.gain[i..i + len]);
+                    let line = &px[(sy * bw) as usize * 3..(sy * bw + bw) as usize * 3];
+                    if sx >= 0 && sx + len as i32 <= bw {
+                        let c = &line[sx as usize * 3..(sx as usize + len) * 3];
+                        for ((o, g), c) in o.chunks_exact_mut(4).zip(g).zip(c.chunks_exact(3)) {
+                            let (cap, a) = (g.cap as u32, o[3] as u32);
+                            o[0] = (o[0] as u32 + ((g.g[0] as u32 * (c[0] as u32).min(cap) + 128) >> 8)).min(a) as u8;
+                            o[1] = (o[1] as u32 + ((g.g[1] as u32 * (c[1] as u32).min(cap) + 128) >> 8)).min(a) as u8;
+                            o[2] = (o[2] as u32 + ((g.g[2] as u32 * (c[2] as u32).min(cap) + 128) >> 8)).min(a) as u8;
+                        }
+                    } else {
+                        // (past the screen's side: the copy's last pixel there)
+                        for (n, (o, g)) in o.chunks_exact_mut(4).zip(g).enumerate() {
+                            let j = (sx + n as i32).clamp(0, bw - 1) as usize * 3;
+                            let (cap, a) = (g.cap as u32, o[3] as u32);
+                            for k in 0..3 { o[k] = (o[k] as u32 + ((g.g[k] as u32 * (line[j + k] as u32).min(cap) + 128) >> 8)).min(a) as u8; }
+                        }
+                    }
+                }
+                // (the bevels: each pixel between four of the copy's, as tex1 and tex3 read it; a
+                // quarter of Settings, so written out here: through `seen` they took 13 ns each)
+                let (xmax, ymax, bw3) = ((bw - 2) * 16, (bh - 2) * 16, bw as usize * 3);
+                let four = |x16: i32, y16: i32| -> (usize, u32, u32, u32, u32) {
+                    let (x, y) = (x16.clamp(0, xmax), y16.clamp(0, ymax));
+                    let (fx, fy) = ((x & 15) as u32, (y & 15) as u32);
+                    (((y >> 4) * bw + (x >> 4)) as usize * 3, (16 - fx) * (16 - fy), fx * (16 - fy), (16 - fx) * fy, fx * fy)
+                };
+                for &(i, at, split) in &self.odd[self.row_odd[y] as usize..self.row_odd[y + 1] as usize] {
+                    let i = i as usize;
+                    let g = &self.gain[i];
+                    let (x16, y16) = (at[0] + dx, at[1] + dy);
+                    let c = if g.how == 2 {
+                        let (j, w00, w10, w01, w11) = four(x16, y16);
+                        let (p, q) = (&px[j..j + 6], &px[j + bw3..j + bw3 + 6]);
+                        [(p[0] as u32 * w00 + p[3] as u32 * w10 + q[0] as u32 * w01 + q[3] as u32 * w11) >> 8,
+                         (p[1] as u32 * w00 + p[4] as u32 * w10 + q[1] as u32 * w01 + q[4] as u32 * w11) >> 8,
+                         (p[2] as u32 * w00 + p[5] as u32 * w10 + q[2] as u32 * w01 + q[5] as u32 * w11) >> 8]
+                    } else {
+                        let (cx, cy) = (split[0] as i32, split[1] as i32);
+                        let one = |x16: i32, y16: i32, k: usize| { let (j, w00, w10, w01, w11) = four(x16, y16); let j = j + k; (px[j] as u32 * w00 + px[j + 3] as u32 * w10 + px[j + bw3] as u32 * w01 + px[j + bw3 + 3] as u32 * w11) >> 8 };
+                        [one(x16 - cx, y16 - cy, 0), one(x16, y16, 1), one(x16 + cx, y16 + cy, 2)]
+                    };
+                    let o = &mut row[(i - y * w) * 4..(i - y * w) * 4 + 4];
+                    let (cap, a) = (g.cap as u32, o[3] as u32);
+                    o[0] = (o[0] as u32 + ((g.g[0] as u32 * c[0].min(cap) + 128) >> 8)).min(a) as u8;
+                    o[1] = (o[1] as u32 + ((g.g[1] as u32 * c[1].min(cap) + 128) >> 8)).min(a) as u8;
+                    o[2] = (o[2] as u32 + ((g.g[2] as u32 * c[2].min(cap) + 128) >> 8)).min(a) as u8;
+                }
+            }
+        };
+        let out = &mut out[..n * 4];
+        if parts == 1 { rows(0, out); }
+        else {
+            let per = self.h.div_ceil(parts);
+            std::thread::scope(|sc| {
+                let rows = &rows;
+                for (k, chunk) in out.chunks_mut(per * self.w * 4).enumerate() { sc.spawn(move || rows(k * per, chunk)); }
+            });
+        }
+        for (i, g, at, split) in &self.more {
+            let i = *i as usize;
+            let v = seen(g, *at, *split);
+            let a = self.base[i * 4 + 3] as u32;
+            for k in 0..3 { out[i * 4 + k] = (out[i * 4 + k] as u32 + v[k]).min(a) as u8; }
+        }
+    }
+}
+
 /// while it's held, panes drawn bend the wallpaper behind them (see glass_ctx)
 pub struct GlassCtx;
 impl Drop for GlassCtx { fn drop(&mut self) { CTX.with(|c| *c.borrow_mut() = None); } }
+
+/// What the glass is made of, as the settings and the words drawn on it want it (Apple's "regular"
+/// Liquid Glass keeps what's on it legible by blurring and shifting the luminosity of what's
+/// behind it): how frosted, how much the busy detail behind is calmed, its
+/// tint, and how bright what shows through may get so the shell's text keeps its contrast. Worked
+/// out once for a wallpaper (on a thread), never per frame: nothing flickers as things move.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Material {
+    /// light text on it (a dark theme), else dark text
+    pub dark: bool,
+    /// blur, px (Glass frost; tinted glass never below a little: words over unblurred detail don't read)
+    pub blur: u32,
+    /// the text's relative luminance (the dimmer, secondary text: if that reads, the rest does), in 1/1000
+    pub text_y: u32,
+    /// the contrast the backdrop keeps against it (×10: 45 = 4.5:1, WCAG AA; 70 = 7:1 for Increase contrast)
+    pub ratio: u32,
+    /// how much of the tint is mixed in (1/100): more with Reduce transparency
+    pub tint: u32,
+    /// clear glass (Settings → Style & colours → Glass: Clear, the default): the wallpaper as it
+    /// is, only as frosted as Glass frost says, with the glass's plain tint. Not clear = Tinted:
+    /// what's behind is softened and kept dark (or light) enough for every word to read
+    pub clear: bool,
+}
+
+impl Material {
+    pub fn now(dark: bool, frost: u32) -> Material {
+        // (the secondary text: on_surface_variant, as panels draw it; the palette read again only
+        // when its file changed)
+        thread_local! { static DIM: std::cell::Cell<(Option<std::time::SystemTime>, f32, bool)> = const { std::cell::Cell::new((None, 0.5, false)) }; }
+        let stamp = crate::palette::stamp();
+        let y = DIM.with(|c| {
+            let (s, y, ok) = c.get();
+            if ok && s == stamp { return y; }
+            let d = crate::palette::load().dim;
+            let y = rel_lum(d.red(), d.green(), d.blue());
+            c.set((stamp, y, true));
+            y
+        });
+        let a = crate::settings::current();
+        let more = a["theme"]["a11y"]["contrast"].as_bool() == Some(true);
+        let solid = a["theme"]["a11y"]["solid"].as_bool() == Some(true);
+        // (clear unless Tinted is picked, or one of Accessibility's two switches asks for words that
+        // always read. The owner on 2026-12-09, seeing the tinted glass as the only one: "what
+        // happened to liquid glass": it had turned the whole style grey over a bright wallpaper)
+        let clear = a["theme"]["glass"]["material"].as_str() != Some("tinted") && !more && !solid;
+        if clear { return Material { dark, blur: frost, text_y: 0, ratio: 0, tint: if dark { 34 } else { 26 }, clear }; }
+        Material { dark, blur: if solid { frost.max(18) } else { frost.max(5) }, text_y: (y * 1000.0).round() as u32, ratio: if more { 70 } else { 45 }, tint: if solid { 55 } else if dark { 18 } else { 14 }, clear }
+    }
+}
+
+/// a colour's relative luminance (WCAG 2), its channels 0..1 in sRGB
+pub fn rel_lum(r: f32, g: f32, b: f32) -> f32 { 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b) }
+fn lin(c: f32) -> f32 { if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) } }
+fn unlin(c: f32) -> f32 { if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 } }
+/// two colours' contrast ratio (WCAG 2), from their relative luminances
+pub fn contrast(a: f32, b: f32) -> f32 { (a.max(b) + 0.05) / (a.min(b) + 0.05) }
+
+/// the brightest (dark theme) or darkest (light theme) a backdrop may get under text of luminance
+/// `ty` to keep `ratio` contrast with it
+pub fn limit(dark: bool, ty: f32, ratio: f32) -> f32 {
+    if dark { ((ty + 0.05) / ratio - 0.05).clamp(0.01, 0.6) } else { (ratio * (ty + 0.05) - 0.05).clamp(0.3, 0.97) }
+}
+
+/// The wallpaper's copy (B, G, R, x) made into the glass's backdrop, in place:
+/// 1. frosted (`blur` px), and where the wallpaper is busy (fine detail, sharp light/dark edges) its
+///    detail calmed further, towards a much wider blur: words over noise don't read, a smooth sky
+///    keeps all of its own shading;
+/// 2. a touch more vivid, then tinted towards the panel's own tone;
+/// 3. its brightness kept under (dark theme) or over (light) the limit for the text's contrast,
+///    smoothly (a soft knee, never a hard cut: what's behind still shows its shapes and colours),
+///    in linear light, each colour's hue kept. Over a white wallpaper a dark theme's glass comes out
+///    a tinted mid-dark grey, over black it stays near black: both read.
+pub fn adapt(px: &mut Vec<u8>, w: usize, h: usize, m: &Material) {
+    if w == 0 || h == 0 || px.len() < w * h * 4 { return; }
+    if m.clear {
+        // clear glass: a touch more vivid, the glass's tint, and Glass frost's blur (none at 0)
+        let tint = if m.dark { [20.0f32, 16.0, 16.0] } else { [255.0f32, 255.0, 255.0] };
+        let mix = m.tint as f32 / 100.0;
+        for p in px.chunks_exact_mut(4) {
+            let lum = p[0] as f32 * 0.114 + p[1] as f32 * 0.587 + p[2] as f32 * 0.299;
+            for i in 0..3 { let v = lum + (p[i] as f32 - lum) * 1.15; p[i] = (v + (tint[i] - v) * mix).clamp(0.0, 255.0) as u8; }
+        }
+        // (three passes of a box this wide come to about `blur` px of soft blur)
+        if m.blur > 0 { *px = box_blur(px, w, h, (m.blur as usize).div_ceil(2).max(1)); }
+        return;
+    }
+    let fine = box_blur(px, w, h, (m.blur as usize).div_ceil(2).max(1));
+    let wide = box_blur(&fine, w, h, 14);
+    // (the busier it is (the fine blur unlike the wide one), the more of the wide one)
+    let to_lin: Vec<f32> = (0..256).map(|i| lin(i as f32 / 255.0)).collect();
+    let mut out = fine;
+    for (o, wd) in out.chunks_exact_mut(4).zip(wide.chunks_exact(4)) {
+        let d = (0..3).map(|c| (o[c] as i32 - wd[c] as i32).abs()).max().unwrap_or(0) as f32 / 255.0;
+        let k = smooth(0.03, 0.22, d) * 0.75;
+        for c in 0..3 { o[c] = (o[c] as f32 + (wd[c] as f32 - o[c] as f32) * k).round() as u8; }
+    }
+    let tint = if m.dark { [20.0f32, 16.0, 16.0] } else { [250.0f32, 250.0, 252.0] };
+    let mix = m.tint as f32 / 100.0;
+    let ty = m.text_y as f32 / 1000.0;
+    // (a little past the ratio asked: colours land on whole 8-bit steps)
+    let lim = limit(m.dark, ty, m.ratio as f32 / 10.0 * 1.03);
+    for p in out.chunks_exact_mut(4) {
+        let lum = p[0] as f32 * 0.114 + p[1] as f32 * 0.587 + p[2] as f32 * 0.299;
+        let mut c = [0f32; 3];
+        for i in 0..3 { let v = lum + (p[i] as f32 - lum) * 1.15; c[i] = to_lin[(v + (tint[i] - v) * mix).clamp(0.0, 255.0) as usize]; }
+        // (B, G, R: luminance by the canvas's order)
+        let y = 0.0722 * c[0] + 0.7152 * c[1] + 0.2126 * c[2];
+        if m.dark {
+            // y' = lim·(1 − e^(−y/lim)): about y while it's dark, never past lim
+            let y2 = lim * (1.0 - (-y / lim).exp());
+            let k = if y > 1e-5 { y2 / y } else { 1.0 };
+            for v in &mut c { *v *= k; }
+        } else {
+            // the same from the white end: never darker than lim
+            let (d, dm) = (1.0 - y, 1.0 - lim);
+            let y2 = 1.0 - dm * (1.0 - (-d / dm).exp());
+            let k = if y < 0.9999 { (y2 - y) / (1.0 - y) } else { 0.0 };
+            for v in &mut c { *v += (1.0 - *v) * k; }
+        }
+        for i in 0..3 { p[i] = (unlin(c[i].clamp(0.0, 1.0)) * 255.0).round() as u8; }
+    }
+    *px = out;
+}
 
 fn box_blur(src: &[u8], w: usize, h: usize, r: usize) -> Vec<u8> {
     let mut a = src.to_vec();
@@ -676,36 +1210,45 @@ pub fn glass_ctx(name: &str, path: Option<std::path::PathBuf>, screen: (u32, u32
     let mut g = BACKDROPS.lock().unwrap_or_else(|e| e.into_inner());
     let shelf = g.get_or_insert_with(Default::default);
     let frost = frost_px();
-    let fresh = shelf.get(name).is_some_and(|e| e.path == path && e.screen == screen && e.dark == dark && e.frost == frost);
+    let look = Material::now(dark, frost);
+    // (its picture not read last time (a video's still not made yet): again, 3 s on. Never again,
+    // every card on every menu was drawn the slow way with no wallpaper to bend, for good)
+    let fresh = shelf.get(name).is_some_and(|e| e.path == path && e.screen == screen && e.dark == dark && e.frost == frost && e.look == look && !e.failed.is_some_and(|t| t.elapsed().as_secs() >= 3));
     if !fresh {
-        shelf.insert(name.to_string(), Kept { path: path.clone(), screen, dark, frost, bd: None });
+        shelf.insert(name.to_string(), Kept { path: path.clone(), screen, dark, frost, look, bd: None, failed: None });
         let name = name.to_string();
         std::thread::spawn(move || {
             let (w, h) = (screen.0.max(4), screen.1.max(4));
-            let Some(mut px) = crate::wall::render(&path, w, h) else { return };
+            // (a video's still made here when there's none: only the wallpaper picker made them)
+            let read = crate::wall::render(&path, w, h).or_else(|| {
+                if !path.to_string_lossy().contains("/live-thumbs/") { return None; }
+                let video = crate::wall::live_for(&name)?;
+                if crate::wall::make_still(&video, &path) { crate::wall::render(&path, w, h) } else { None }
+            });
+            let Some(mut px) = read else {
+                let mut g = BACKDROPS.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(e) = g.get_or_insert_with(Default::default).get_mut(&name) { if e.path == path && e.bd.is_none() { e.failed = Some(std::time::Instant::now()); } }
+                return;
+            };
             let (w, h) = (w as usize, h as usize);
             if px.len() < w * h * 4 { return; }
-            // a touch more vivid, then the glass's tint (so words on it read): once, here
-            let tint = if dark { [20.0f32, 16.0, 16.0] } else { [255.0f32, 255.0, 255.0] };
-            let mix = if dark { 0.34 } else { 0.26 };
-            for p in px.chunks_exact_mut(4) {
-                let lum = p[0] as f32 * 0.114 + p[1] as f32 * 0.587 + p[2] as f32 * 0.299;
-                for i in 0..3 { let v = lum + (p[i] as f32 - lum) * 1.15; p[i] = (v + (tint[i] - v) * mix).clamp(0.0, 255.0) as u8; }
-            }
-            // (three passes of a box this wide come to about `frost` px of soft blur)
-            if frost > 0 { px = box_blur(&px, w, h, (frost as usize).div_ceil(2).max(1)); }
+            // the glass as a material (see adapt): frosted, its busy detail calmed, a touch more
+            // vivid, tinted, and kept as dark (or light) as the words on it need: once, here
+            adapt(&mut px, w, h, &look);
             let mut packed = Vec::with_capacity(w * h * 3);
             for p in px.chunks_exact(4) { packed.extend_from_slice(&p[..3]); }
             drop(px);
             let bd = Arc::new(Backdrop { w, h, px: packed });
             let mut g = BACKDROPS.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(e) = g.get_or_insert_with(Default::default).get_mut(&name) {
-                if e.path == path && e.screen == screen && e.dark == dark && e.frost == frost { e.bd = Some(bd); GLASS_GEN.fetch_add(1, AtOrd::Relaxed); }
+                if e.path == path && e.screen == screen && e.dark == dark && e.frost == frost && e.look == look { e.bd = Some(bd); GLASS_GEN.fetch_add(1, AtOrd::Relaxed); }
             }
         });
         return GlassCtx;
     }
     let Some(bd) = shelf.get(name).and_then(|e| e.bd.clone()) else { return GlassCtx };
+    // (a carried menu's recipe being worked out: one plain colour behind it, see carry_probe)
+    let bd = PROBE.with(|p| p.borrow().as_ref().map(|p| p.0.clone())).unwrap_or(bd);
     CTX.with(|c| *c.borrow_mut() = Some(Ctx { bd, ox: origin.0 as f32, oy: origin.1 as f32, s: scale.max(0.5), canvas: std::cell::Cell::new(None) }));
     GlassCtx
 }
@@ -724,14 +1267,18 @@ struct Shape { w: usize, h: usize, rows: Vec<Row>, bev: Vec<Bev>, fxs: f32, fys:
 /// the wallpaper copy's px to a logical px
 const BK: f32 = 1.0;
 
-fn make_shape(w: usize, h: usize, r: f32, s: f32) -> Shape {
+fn make_shape(w: usize, h: usize, r: f32, s: f32, sm: f32) -> Shape {
     let (hx, hy) = (w as f32 / 2.0 / s, h as f32 / 2.0 / s);
+    // (the outline: continuous corners when they're on, as every box, line and fill of the shell
+    // has them. The glass kept plain round ones: a card's outline and its glass parted at each corner)
+    let corner_sn = { let (e, n) = crate::draw::smooth_corner(r.min(w as f32 / 2.0).min(h as f32 / 2.0).max(0.0), (w.min(h)) as f32 / 2.0, sm); (e / s, n) };
     let r = (r / s).min(hx).min(hy).max(0.0);
     // (a wide bevel, bending hard, a clear prism and a bright rim: with a narrow, gentle one the
     // edges hardly showed it was glass)
     let zr = (hx.min(hy) * 0.8).clamp(8.0, 34.0);
-    // (the bevel follows a box rounded at least as deep as it: round contours, no mitres)
-    let rb = r.max(zr).min(hx).min(hy);
+    let m = hx.min(hy);
+    let round_at = |d: f32| (r + GROW * d).min(m - d).max(0.0);
+    let lean = |u: f32, v: f32| lean(u, v, r, m);
     let (refract, chroma) = (1.15f32, 0.55f32);
     let norm = |v: [f32; 3]| { let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt(); [v[0] / l, v[1] / l, v[2] / l] };
     // lights (y down): the main one up and to the left, a bounce from below right, one straight on
@@ -751,9 +1298,9 @@ fn make_shape(w: usize, h: usize, r: f32, s: f32) -> Shape {
         // the flat span, where the surface is level: inside the bevel's box by `zr` (a rounded box too)
         let (mut xa, mut xb) = (0usize, 0usize);
         if py.abs() < hy - zr - 0.5 {
-            let ri = (rb - zr).max(0.0);
-            let dy = py.abs() - (hy - rb);
-            let xh = if dy > 0.0 { if dy < ri { (hx - rb) + (ri * ri - dy * dy).sqrt() } else { -1.0 } } else { hx - zr };
+            let ri = round_at(zr);
+            let dy = py.abs() - (hy - zr - ri);
+            let xh = if dy > 0.0 { if dy < ri { (hx - zr - ri) + (ri * ri - dy * dy).sqrt() } else { -1.0 } } else { hx - zr };
             let xh = xh - 0.75;
             if xh > 1.0 {
                 xa = (((-xh) * s + w as f32 / 2.0).ceil().max(0.0) as usize).min(w);
@@ -767,17 +1314,11 @@ fn make_shape(w: usize, h: usize, r: f32, s: f32) -> Shape {
         while xx < w {
             if xb > xa && xx == xa { xx = xb; continue; }
             let px = (xx as f32 + 0.5 - w as f32 / 2.0) / s;
-            let (qx, qy) = (px.abs() - (hx - r), py.abs() - (hy - r));
-            let sdf = if qx > 0.0 && qy > 0.0 { (qx * qx + qy * qy).sqrt() - r } else { qx.max(qy) - r };
+            let sdf = crate::draw::box_sdf(px, py, 0.0, 0.0, hx, hy, r, false, corner_sn);
             let cover = (0.5 - sdf * s).clamp(0.0, 1.0);
             if cover <= 0.0 { xx += 1; continue; }
-            // (the bevel's distance and direction, from the rounder box)
-            let (qx, qy) = (px.abs() - (hx - rb), py.abs() - (hy - rb));
-            let (bsdf, nx, ny) = if qx > 0.0 && qy > 0.0 {
-                let l = (qx * qx + qy * qy).sqrt().max(1e-4);
-                (l - rb, qx / l * px.signum(), qy / l * py.signum())
-            } else if qx > qy { (qx - rb, px.signum(), 0.0) } else { (qy - rb, 0.0, py.signum()) };
-            let d = (-bsdf).max(0.0);
+            let (d, nx, ny) = lean(hx - px.abs(), hy - py.abs());
+            let (nx, ny) = (nx * px.signum(), ny * py.signum());
             let slope = if d < zr { let dd = d.max(0.35); ((zr - dd) / (dd * (2.0 * zr - dd)).sqrt()).min(3.0) } else { 0.0 };
             let depth = { let t = (d / zr).min(1.0); t * t * (3.0 - 2.0 * t) };
             let pull = 14.0 * refract * slope * (zr / 40.0);
@@ -816,11 +1357,12 @@ fn make_shape(w: usize, h: usize, r: f32, s: f32) -> Shape {
 }
 
 fn shape_for(w: usize, h: usize, r: f32, s: f32) -> std::rc::Rc<Shape> {
-    let key = (w as u32, h as u32, r.to_bits(), s.to_bits());
+    let sm = crate::draw::look().smooth;
+    let key = (w as u32, h as u32, r.to_bits(), s.to_bits(), sm.to_bits());
     SHAPES.with(|c| {
         let mut c = c.borrow_mut();
         if let Some(i) = c.iter().position(|e| e.0 == key) { let e = c.remove(i); let v = e.1.clone(); c.push(e); return v; }
-        let v = std::rc::Rc::new(make_shape(w, h, r, s));
+        let v = std::rc::Rc::new(make_shape(w, h, r, s, sm));
         // (a few MB of lenses at most)
         while c.len() > 96 || c.iter().map(|e| e.1.bev.len() * 10).sum::<usize>() > 12_000_000 { c.remove(0); }
         c.push((key, v.clone()));
@@ -866,6 +1408,10 @@ fn lay(data: &mut [u8], cw: i32, ch: i32, x0: i32, y0: i32, sh: &Shape, bd: &Bac
     let plain = ta == 0 && sh.add_flat == 0;
     // (a canvas px's own place in the wallpaper's copy, in 1/16 px)
     let own = |v: i32, o: f32| ((o + (v as f32 + 0.5) / s) * BK * 16.0) as i32;
+    // (a carried menu's recipe: where each pixel of this pane looks, noted as it's laid)
+    let mut tap = TAP.with(|t| t.borrow_mut().take());
+    if let Some(t) = tap.as_mut() { if t.w == 0 { t.size(cw, ch); } }
+    let tapping = tap.as_ref().is_some_and(|t| t.w == cw && t.h == ch);
     for yy in 0..sh.h as i32 {
         let y = y0 + yy;
         if y < 0 || y >= ch { continue; }
@@ -885,6 +1431,15 @@ fn lay(data: &mut [u8], cw: i32, ch: i32, x0: i32, y0: i32, sh: &Shape, bd: &Bac
                 let max = (bw as i64 - 1) << 16;
                 let dst = &mut data[line + xa as usize * 4..line + xb as usize * 4];
                 let first = fp >> 16;
+                if tapping {
+                    let t = tap.as_mut().unwrap();
+                    let wt = if whole { 255 } else { (opq * 255) >> 8 };
+                    let pass = 1.0 - ta as f32 / 256.0;
+                    let mut f = fp;
+                    // (where it looks in the real copy: not held inside the probe's few pixels)
+                    let sy_real = ((oy + (y0 as f32 + sh.h as f32 / 2.0) / s + py * sh.fys) * BK) as i32;
+                    for x in xa..xb { t.put((y * cw + x) as usize, (f >> 16) as i32 * 16 + 8, sy_real * 16 + 8, wt, pass, None, sh.add_flat, false); f += step; }
+                }
                 if whole && step == 65536 && first >= 0 && first + (xb - xa) as i64 <= bw as i64 {
                     // (a px for a px: straight across)
                     let from = &src[first as usize * 3..(first as usize + (xb - xa) as usize) * 3];
@@ -925,6 +1480,7 @@ fn lay(data: &mut [u8], cw: i32, ch: i32, x0: i32, y0: i32, sh: &Shape, bd: &Bac
                 };
                 let (add, fr) = (bv.add as i32, bv.fres as i32);
                 let a = if whole { bv.cover as i32 } else { (bv.cover as i32 * opq) >> 8 };
+                if tapping && a > 0 { tap.as_mut().unwrap().put((y * cw + x) as usize, sx, sy, a, (1.0 - fr as f32 / 256.0) * (1.0 - ta as f32 / 256.0), (bv.mix != 255 && bv.mix != 1).then_some((bv.cx, bv.cy)), bv.add, bv.mix != 255); }
                 let d = &mut data[line + x as usize * 4..line + x as usize * 4 + 4];
                 for c in 0..3 {
                     let v = (col[c] + add).min(255);
@@ -936,6 +1492,7 @@ fn lay(data: &mut [u8], cw: i32, ch: i32, x0: i32, y0: i32, sh: &Shape, bd: &Bac
             }
         }
     }
+    if tap.is_some() { TAP.with(|t| *t.borrow_mut() = tap); }
 }
 
 /// the pane (x, y, w, h, corners r: canvas px) as glass bending the wallpaper behind it, as solid
@@ -958,17 +1515,26 @@ pub fn glass_card(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, op
     // (the card's colour over the glass, with it: its bytes as the canvas has them)
     let tn = tint.map_or(([0i32; 3], 0i32), |t| ([(t.red() * 255.0) as i32, (t.green() * 255.0) as i32, (t.blue() * 255.0) as i32], (t.alpha() * 256.0) as i32));
     let tkey = ((tn.0[0] as u32) << 24) | ((tn.0[1] as u32) << 16) | ((tn.0[2] as u32) << 8) | (tn.1.min(255) as u32);
-    if op < 0.999 { lay(pm.data_mut(), cw, ch, x0, y0, &sh, &bd, ox, oy, s, op, true, tn); return done; }
-    // (kept whole once it's asked for twice in the same place)
-    let key: FinalKey = (std::rc::Rc::as_ptr(&sh) as usize, (ox * s).round() as i32 + x0, (oy * s).round() as i32 + y0, Arc::as_ptr(&bd) as usize, tkey);
+    // (kept whole once it's asked for twice in the same place; a see-through one too, as much as it
+    // shows (in 255ths), over nothing. Only the solid ones were kept: most cards on a page are a
+    // little see-through, and each was worked out again for every frame drawn, 17 of Settings'
+    // 18 ms a frame; with the pointer on the move and a 240 Hz screen, more than a whole core)
+    let opk = (op.clamp(0.0, 1.0) * 255.0).round() as u8;
+    if opk == 0 { return done; }
+    let op = opk as f32 / 255.0;
+    let key: FinalKey = (std::rc::Rc::as_ptr(&sh) as usize, (ox * s).round() as i32 + x0, (oy * s).round() as i32 + y0, Arc::as_ptr(&bd) as usize, tkey, opk);
+    // (a carried menu's recipe being worked out: every pane laid straight on the canvas, so where
+    // each of its pixels looks is seen)
+    let tapped = PROBE.with(|p| p.borrow().is_some());
+    if tapped { lay(pm.data_mut(), cw, ch, x0, y0, &sh, &bd, ox, oy, s, op, true, tn); return done; }
     let kept = FINALS.with(|f| { let mut f = f.borrow_mut(); f.iter().position(|e| e.0 == key).map(|i| { let e = f.remove(i); let v = e.2.clone(); f.push(e); v }) });
     let pix = match kept {
         Some(v) => v,
         None => {
             let again = SEEN.with(|q| { let mut q = q.borrow_mut(); if q.contains(&key) { true } else { if q.len() >= 256 { q.pop_front(); } q.push_back(key); false } });
-            if !again { lay(pm.data_mut(), cw, ch, x0, y0, &sh, &bd, ox, oy, s, 1.0, true, tn); return done; }
+            if !again { lay(pm.data_mut(), cw, ch, x0, y0, &sh, &bd, ox, oy, s, op, true, tn); return done; }
             let mut v = vec![0u8; sh.w * sh.h * 4];
-            lay(&mut v, sh.w as i32, sh.h as i32, 0, 0, &sh, &bd, ox + x0 as f32 / s, oy + y0 as f32 / s, s, 1.0, false, tn);
+            lay(&mut v, sh.w as i32, sh.h as i32, 0, 0, &sh, &bd, ox + x0 as f32 / s, oy + y0 as f32 / s, s, op, false, tn);
             let v = std::rc::Rc::new(v);
             FINALS.with(|f| {
                 let mut f = f.borrow_mut();
@@ -991,8 +1557,9 @@ pub fn glass_card(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, op
         let src = &pix[(yy as usize * sh.w + (a - x0) as usize) * 4..(yy as usize * sh.w + (b - x0) as usize) * 4];
         let dst = &mut data[(yc * cw + a) as usize * 4..(yc * cw + b) as usize * 4];
         let (la, lb) = ((fa - a) as usize * 4, (fb - a) as usize * 4);
-        if lb > la { dst[la..lb].copy_from_slice(&src[la..lb]); }
-        for (range_a, range_b) in [(0, la), (lb, dst.len())] {
+        // (the flat span: solid, copied; see-through, laid over like the bevel)
+        let flat = if opk == 255 { if lb > la { dst[la..lb].copy_from_slice(&src[la..lb]); } None } else { Some((la, lb)) };
+        for (range_a, range_b) in [(0, la), (lb, dst.len())].into_iter().chain(flat) {
             for (d, sp) in dst[range_a..range_b].chunks_exact_mut(4).zip(src[range_a..range_b].chunks_exact(4)) {
                 let al = sp[3] as u32;
                 if al == 255 { d.copy_from_slice(sp); continue; }
@@ -1658,5 +2225,195 @@ mod knit_tests {
         let ms = t0.elapsed().as_secs_f32() * 1000.0;
         eprintln!("knit 1600x1000: {ms:.2} ms");
         assert!(ms < 12.0, "{ms} ms");
+    }
+}
+
+#[cfg(test)]
+mod glass_contrast_test {
+    use super::*;
+
+    fn wall(kind: u8, w: usize, h: usize) -> Vec<u8> {
+        let mut px = vec![0u8; w * h * 4];
+        for y in 0..h { for x in 0..w {
+            let i = (y * w + x) * 4;
+            let v: [u8; 3] = match kind {
+                0 => [255, 255, 255],
+                1 => [0, 0, 0],
+                2 => { let t = x as f32 / w as f32 * 6.0; let f = |o: f32| ((((t + o) % 6.0) - 3.0).abs() - 1.0).clamp(0.0, 1.0); [(f(4.0) * 255.0) as u8, (f(2.0) * 255.0) as u8, (f(0.0) * 255.0) as u8] }
+                3 => { let hsh = |a: usize| ((a.wrapping_mul(2654435761) >> 13) & 255) as u8; [hsh(x / 7 + y / 9 * 997), hsh(x / 5 * 31 + y / 11), hsh(x / 13 + y / 3 * 7)] }
+                _ => { if (x / 120) % 2 == 0 { [255, 255, 255] } else { [10, 10, 10] } }
+            };
+            px[i..i + 3].copy_from_slice(&v); px[i + 3] = 255;
+        } }
+        px
+    }
+
+    /// the worst contrast between the text and any pixel of the backdrop
+    fn worst(m: &Material, kind: u8) -> f32 {
+        let (w, h) = (240, 140);
+        let mut px = wall(kind, w, h);
+        adapt(&mut px, w, h, m);
+        let ty = m.text_y as f32 / 1000.0;
+        px.chunks_exact(4).map(|p| contrast(ty, rel_lum(p[2] as f32 / 255.0, p[1] as f32 / 255.0, p[0] as f32 / 255.0))).fold(f32::MAX, f32::min)
+    }
+
+    #[test]
+    fn glass_keeps_text_legible_over_any_wallpaper() {
+        // (Monolith's dark look: secondary text #c8c4d0; light look: #45464f)
+        let dark_y = rel_lum(200.0 / 255.0, 196.0 / 255.0, 208.0 / 255.0);
+        let light_y = rel_lum(69.0 / 255.0, 70.0 / 255.0, 79.0 / 255.0);
+        for (dark, ty) in [(true, dark_y), (false, light_y)] {
+            for (ratio, want) in [(45u32, 4.5f32), (70, 7.0)] {
+                let m = Material { dark, blur: 5, text_y: (ty * 1000.0).round() as u32, ratio, tint: 18, clear: false };
+                for kind in 0..5u8 {
+                    let c = worst(&m, kind);
+                    assert!(c >= want - 0.05, "dark {dark} ratio {ratio} wall {kind}: worst contrast {c:.2} < {want}");
+                }
+            }
+        }
+    }
+
+    /// clear glass (the default): the wallpaper as it is, only tinted: no blur at Glass frost 0,
+    /// and white stays bright (the tinted material made it a mid grey)
+    #[test]
+    fn clear_glass_keeps_the_wallpaper() {
+        let (w, h) = (64usize, 64usize);
+        // (white and black stripes, 1 px wide: any blur would grey them)
+        let mut px: Vec<u8> = (0..w * h).flat_map(|i| { let v = if (i % w) % 2 == 0 { 255u8 } else { 0 }; [v, v, v, 255] }).collect();
+        let m = Material { dark: true, blur: 0, text_y: 0, ratio: 0, tint: 34, clear: true };
+        adapt(&mut px, w, h, &m);
+        let (a, b) = (px[(10 * w + 10) * 4 + 1], px[(10 * w + 11) * 4 + 1]);
+        assert!(a > 160, "white through clear dark glass came out {a}");
+        assert!(b < 12, "black through clear dark glass came out {b}");
+    }
+
+    #[test]
+    fn dark_wallpapers_are_left_almost_alone() {
+        // (a dark wallpaper under a dark theme's glass: the glass doesn't flatten it)
+        let m = Material { dark: true, blur: 5, text_y: 550, ratio: 45, tint: 18, clear: false };
+        let (w, h) = (64, 32);
+        let mut px = vec![0u8; w * h * 4];
+        for (i, p) in px.chunks_exact_mut(4).enumerate() { let v = ((i % w) as f32 / w as f32 * 60.0) as u8; p[0] = v; p[1] = v; p[2] = v; p[3] = 255; }
+        let before: Vec<u8> = px.clone();
+        adapt(&mut px, w, h, &m);
+        let diff = px.chunks_exact(4).zip(before.chunks_exact(4)).map(|(a, b)| (a[1] as i32 - b[1] as i32).abs()).max().unwrap_or(0);
+        assert!(diff <= 22, "a dark wallpaper changed by {diff}");
+    }
+}
+
+#[cfg(test)]
+mod carry_test {
+    use super::*;
+
+    /// a small menu of glass at `origin`: its pane, a see-through tinted card on it, the light on
+    /// both, and things drawn on top (one solid, one see-through)
+    fn scene(real: &Arc<Backdrop>, origin: (i32, i32)) -> Vec<u8> {
+        let (w, h) = (300u32, 200u32);
+        let bd = PROBE.with(|p| p.borrow().as_ref().map(|p| p.0.clone())).unwrap_or(real.clone());
+        CTX.with(|c| *c.borrow_mut() = Some(Ctx { bd, ox: origin.0 as f32, oy: origin.1 as f32, s: 1.0, canvas: std::cell::Cell::new(None) }));
+        let mut data = vec![0u8; (w * h * 4) as usize];
+        {
+            let mut pm = PixmapMut::from_bytes(&mut data, w, h).unwrap();
+            glass_card(&mut pm, 0.0, 0.0, 300.0, 200.0, 24.0, 1.0, None).unwrap();
+            glass(&mut pm, 0.0, 0.0, 300.0, 200.0, 24.0, 0.5);
+            glass_card(&mut pm, 20.0, 30.0, 200.0, 60.0, 14.0, 0.7, Some(Color::from_rgba8(40, 60, 200, 60))).unwrap();
+            glass(&mut pm, 20.0, 30.0, 200.0, 60.0, 14.0, 0.5);
+            let mut paint = tiny_skia::Paint::default();
+            paint.set_color(Color::from_rgba8(250, 250, 250, 255));
+            pm.fill_rect(tiny_skia::Rect::from_xywh(40.0, 50.0, 90.0, 12.0).unwrap(), &paint, tiny_skia::Transform::identity(), None);
+            paint.set_color(Color::from_rgba8(20, 200, 90, 120));
+            pm.fill_rect(tiny_skia::Rect::from_xywh(10.0, 120.0, 250.0, 50.0).unwrap(), &paint, tiny_skia::Transform::identity(), None);
+        }
+        CTX.with(|c| *c.borrow_mut() = None);
+        data
+    }
+
+    /// a carried menu's picture from its recipe is the picture drawn there outright, wherever
+    /// it's carried: over a busy wallpaper, the worst pixel within a few levels
+    #[test]
+    fn a_recipe_frame_is_the_menu_drawn_there() {
+        let (bw, bh) = (640usize, 480usize);
+        let mut px = vec![0u8; bw * bh * 3];
+        let mut seed = 12345u32;
+        for y in 0..bh { for x in 0..bw {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let i = (y * bw + x) * 3;
+            // (as a photograph goes: shapes a few dozen px across, fine grain on top)
+            let (fx, fy) = (x as f32, y as f32);
+            let n = (seed >> 29) as f32;
+            px[i] = (127.0 + 90.0 * (fx / 23.0).sin() * (fy / 31.0).cos() + n) as u8;
+            px[i + 1] = (120.0 + 100.0 * ((fx + fy) / 41.0).sin() + n) as u8;
+            px[i + 2] = (110.0 + 80.0 * (fx / 17.0 - fy / 29.0).cos() + n) as u8;
+        } }
+        let real = Arc::new(Backdrop { w: bw, h: bh, px });
+        let name = "carry-test-screen";
+        BACKDROPS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(name.into(), Kept { path: "/none".into(), screen: (bw as u32, bh as u32), dark: true, frost: 0, look: Material { dark: true, blur: 0, text_y: 550, ratio: 45, tint: 18, clear: false }, bd: Some(real.clone()), failed: None });
+        let o0 = (120, 90);
+        carry_probe(1);
+        let a = scene(&real, o0);
+        assert!(carry_take(&a, 300, 200, true));
+        carry_probe(2);
+        let b = scene(&real, o0);
+        assert!(carry_take(&b, 300, 200, true));
+        let rec = carry_end(name, o0, 1.0).expect("a recipe");
+        assert!(!carry_capturing());
+        for d in [(0, 0), (37, 21), (-15, 40), (200, 150), (-119, -89), (220, 190), (-120, -90)] {
+            // (as it's drawn standing still: the second draw in a place is the smooth one)
+            let _ = scene(&real, (o0.0 + d.0, o0.1 + d.1));
+            let want = scene(&real, (o0.0 + d.0, o0.1 + d.1));
+            let mut got = vec![0u8; want.len()];
+            rec.frame(&mut got, d);
+            let (mut worst, mut sum) = (0i32, 0u64);
+            for (g, w) in got.iter().zip(want.iter()) { let e = (*g as i32 - *w as i32).abs(); worst = worst.max(e); sum += e as u64; }
+            let mean = sum as f64 / want.len() as f64;
+            if std::env::var_os("CARRY_DEBUG").is_some() {
+                let mut big = Vec::new();
+                for i in 0..(300 * 200) { let e = (0..4).map(|c| (got[i * 4 + c] as i32 - want[i * 4 + c] as i32).abs()).max().unwrap(); if e > 6 { big.push((i % 300, i / 300, e, rec.gain[i].g, rec.gain[i].cap, [want[i * 4], want[i * 4 + 1], want[i * 4 + 2]], [got[i * 4], got[i * 4 + 1], got[i * 4 + 2]])); } }
+                eprintln!("moved {d:?}: {} px off by more than 6; some: {:?}", big.len(), big.iter().step_by((big.len() / 12).max(1)).collect::<Vec<_>>());
+            }
+            assert!(worst <= 8 && mean < 0.3, "moved {d:?}: worst pixel off by {worst}, mean {mean:.3}");
+            if std::env::var_os("CARRY_DEBUG").is_some() { eprintln!("moved {d:?}: worst {worst}, mean {mean:.3}"); }
+        }
+        BACKDROPS.lock().unwrap_or_else(|e| e.into_inner()).as_mut().map(|m| m.remove(name));
+    }
+
+    /// how long a frame of a Settings-sized menu takes from its recipe (run with --ignored
+    /// --nocapture): as Settings is, a little over a quarter of it bevels read smoothly
+    #[test]
+    #[ignore]
+    fn recipe_frame_time() {
+        let (bw, bh) = (1920usize, 1080usize);
+        let real = Arc::new(Backdrop { w: bw, h: bh, px: (0..bw * bh * 3).map(|i| (i * 7 % 251) as u8).collect() });
+        let (w, h) = (1160usize, 875usize);
+        let n = w * h;
+        let (mut runs, mut odd, mut row_runs, mut row_odd) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut gain = vec![Gain { g: [180, 180, 180], cap: 255, how: 0 }; n];
+        for y in 0..h {
+            row_runs.push(runs.len() as u32); row_odd.push(odd.len() as u32);
+            // (of every 60 rows, 16 are a card's bevel: half of those a prism)
+            if y % 60 < 16 { for x in 0..w { let i = y * w + x; gain[i].how = if y % 60 < 8 { 1 } else { 2 }; gain[i].cap = 230; odd.push((i as u32, [(x as i32 + 300) * 16 + 5, (y as i32 + 100) * 16 + 11], [6, 3])); } }
+            else { runs.push(((y * w) as u32, w as u32, 300, y as i32 + 100)); }
+        }
+        row_runs.push(runs.len() as u32); row_odd.push(odd.len() as u32);
+        let rec = Recipe { w, h, base: vec![40; n * 4], gain, runs, odd, row_runs, row_odd, more: Vec::new(), bd: real };
+        let mut out = vec![0u8; n * 4];
+        for parts in [1usize, 4] {
+            let t = std::time::Instant::now();
+            for k in 0..100 { rec.frame_by(&mut out, (k % 50, k % 30), parts); }
+            eprintln!("recipe frame {}x{} ({}), {} thread(s): {:.2} ms", w, h, rec.stats(), parts, t.elapsed().as_secs_f64() * 1000.0 / 100.0);
+        }
+        let mut rec = rec;
+        let odd = std::mem::take(&mut rec.odd); let ro = std::mem::replace(&mut rec.row_odd, vec![0; h + 1]);
+        let t = std::time::Instant::now();
+        for k in 0..100 { rec.frame_by(&mut out, (k % 50, k % 30), 1); }
+        eprintln!("  runs alone, 1 thread: {:.2} ms", t.elapsed().as_secs_f64() * 1000.0 / 100.0);
+        rec.odd = odd; rec.row_odd = ro; rec.runs.clear(); rec.row_runs = vec![0; h + 1];
+        let t = std::time::Instant::now();
+        for k in 0..100 { rec.frame_by(&mut out, (k % 50, k % 30), 1); }
+        eprintln!("  bevels alone, 1 thread: {:.2} ms", t.elapsed().as_secs_f64() * 1000.0 / 100.0);
+        rec.odd.clear(); rec.row_odd = vec![0; h + 1];
+        let t = std::time::Instant::now();
+        for k in 0..100 { rec.frame_by(&mut out, (k % 50, k % 30), 1); }
+        eprintln!("  the copy of the base alone: {:.2} ms", t.elapsed().as_secs_f64() * 1000.0 / 100.0);
     }
 }

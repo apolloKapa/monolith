@@ -76,6 +76,8 @@ pub fn rows() -> Vec<&'static Row> {
         put(have("bar.frameWidth")); put(have("bar.frameRadius"));
     }
     put(Some(number(if desk { "desktop.height" } else { "bar.height" }, 40.0, 28.0, 72.0, "px", "height", "Height", "")));
+    // (its corners: the theme's Roundness, or its own. Frame has its border's corners above)
+    if !frame { put(have("bar.radius")); if b["radius"].as_f64().is_some_and(|x| x >= 0.0) { put(have("bar:radiuspx")); } }
     if !frame {
         put(have(if desk { "desktop.lengthMode" } else { "bar.lengthMode" }));
         match len_mode.as_str() { "percent" => put(have(if desk { "desktop.length" } else { "bar.length" })), "px" => put(have(if desk { "desktop.lengthPx" } else { "bar.lengthPx" })), _ => put(have("bar.minWidth")) }
@@ -377,10 +379,11 @@ fn edged(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, fill: Color
 }
 
 fn wrap(p: &mut Painter, t: &str, px: f32, room: f32) -> Vec<String> {
+    let t = crate::i18n::tr(t);
     let mut out: Vec<String> = Vec::new();
     let mut cur = String::new();
-    for w in t.split_whitespace() {
-        let next = if cur.is_empty() { w.to_string() } else { format!("{cur} {w}") };
+    for (sp, w) in crate::i18n::units(t) {
+        let next = crate::i18n::join(&cur, (sp, w));
         if p.width(&next, px) > room && !cur.is_empty() { out.push(std::mem::take(&mut cur)); cur = w.to_string(); } else { cur = next; }
     }
     if !cur.is_empty() { out.push(cur); }
@@ -454,7 +457,12 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                         "island" => { let bw = (mw - 24.0).min(96.0); Painter::pill(pm, (mx + (mw - bw) / 2.0) * s, my * s, bw * s, 14.0 * s, 7.0 * s, t.frame); Painter::pill(pm, (mx + (mw - bw) / 2.0) * s, my * s, bw * s, 7.0 * s, 0.0, t.frame); bits(pm, mx + (mw - bw) / 2.0, my + 2.0, bw, 11.0, "all"); }
                         "fill" | "frame" => {
                             if *id == "frame" { Painter::pill(pm, mx * s, my * s, mw * s, mh * s, 18.0 * s, t.frame); Painter::pill(pm, (mx + 4.0) * s, (my + 14.0) * s, (mw - 8.0) * s, (mh - 18.0) * s, 6.0 * s, t.low);
-                                edged(pm, mx + wx, my + wy, mw - 2.0 * wx, mh - wy - 9.0, 4.0, t.low, 1.0, alpha(t.text, 0.1), s); }
+                                // (the wallpaper inside the border, as on the other cards: the border's fill had covered it, and the middle was black)
+                                crate::pages::wall_thumb(pm, &st.v, mx + 4.0, my + 14.0, mw - 8.0, mh - 18.0, 6.0, s);
+                                edged(pm, mx + wx, my + wy, mw - 2.0 * wx, mh - wy - 9.0, 4.0, t.low, 1.0, alpha(t.text, 0.1), s);
+                                // (the window's buttons and lines again: the border's fill went over the first ones)
+                                for (k, c) in [(255u8, 97u8, 89u8), (255, 189, 46), (40, 201, 65)].iter().enumerate() { Painter::pill(pm, (mx + wx + 5.0 + k as f32 * 6.0) * s, (my + wy + 4.0) * s, 4.0 * s, 4.0 * s, 2.0 * s, crate::draw::c(c.0, c.1, c.2, 204)); }
+                                for k in 0..3 { Painter::pill(pm, (mx + wx + 6.0) * s, (my + wy + 13.0 + k as f32 * 6.5) * s, (if k % 2 == 1 { 0.45 } else { 0.65 }) * (mw - 40.0).min(120.0) * s, 2.5 * s, 1.25 * s, alpha(t.text, 0.15)); } }
                             else { Painter::pill(pm, mx * s, my * s, mw * s, 28.0 * s, 18.0 * s, t.frame); Painter::pill(pm, mx * s, (my + 14.0) * s, mw * s, 14.0 * s, 0.0, t.low); }
                             bits(pm, mx, my + 2.0, mw, 11.0, "all");
                         }
@@ -626,6 +634,15 @@ pub fn menu_rows() -> Vec<&'static Row> {
         make(Row { page: "DeskMenu", key: "", def: Lit::Null, icon: "", title: "Right-click menu", desc: "", ctl: Ctl::Head, show: Show::Always }),
         make(Row { page: "DeskMenu", key: "", def: Lit::Null, icon: "", title: "", desc: "", ctl: Ctl::Custom("deskmenu"), show: Show::Always }),
         make(Row { page: "DeskMenu", key: "", def: Lit::Null, icon: "restart_alt", title: "Start over", desc: "The menu Monolith comes with", ctl: Ctl::Buttons(RESET), show: Show::Always }),
+    ]
+}
+
+/// Desktop → Start button logo: the logos to pick from (pages.rs: start_logos)
+pub fn logo_rows() -> Vec<&'static Row> {
+    let make = |r: Row| crate::prefs::intern_row(r);
+    vec![
+        make(Row { page: "StartLogo", key: "", def: Lit::Null, icon: "", title: "Start button logo", desc: "", ctl: Ctl::Head, show: Show::Always }),
+        make(Row { page: "StartLogo", key: "", def: Lit::Null, icon: "", title: "", desc: "", ctl: Ctl::Custom("startlogo"), show: Show::Always }),
     ]
 }
 
@@ -818,7 +835,128 @@ fn tray_release(st: &mut Prefs, d: ZDrag) -> crate::prefs::Do {
     order.extend(words("order").into_iter().filter(|k| !shown.contains(k) && !hidden.contains(k)));
     let mut gone: Vec<String> = hidden.clone();
     gone.extend(words("hidden").into_iter().filter(|k| !shown.contains(k) && !hidden.contains(k)));
-    Do::Write("bar.tray.apps", serde_json::json!({ "order": order, "hidden": gone }))
+    // (what else is kept there stays: the apps always shown, and every app it has had)
+    let mut all = if old.is_object() { old.clone() } else { serde_json::json!({}) };
+    all["order"] = serde_json::json!(order);
+    all["hidden"] = serde_json::json!(gone);
+    if let Some(a) = all["shown"].as_array_mut() { a.retain(|x| x.as_str().is_none_or(|k| !gone.iter().any(|g| g == k))); }
+    Do::Write("bar.tray.apps", all)
+}
+
+/// every app the tray has had (bar.tray.apps.known, and the ones in it now): its id, its name and
+/// whether it's running; in the order set, the rest by name
+fn tray_known(v: &Value) -> Vec<(String, String, bool)> {
+    let apps = get(v, "bar.tray.apps");
+    let live: Vec<(String, String)> = crate::tray::LIVE.lock().map(|l| l.iter().map(|a| (a.0.clone(), a.1.clone())).collect()).unwrap_or_default();
+    let mut all: Vec<(String, String, bool)> = Vec::new();
+    for (id, name) in &live { if !all.iter().any(|a| &a.0 == id) { all.push((id.clone(), name.clone(), true)); } }
+    if let Some(k) = apps["known"].as_object() {
+        for (id, name) in k { if !all.iter().any(|a| &a.0 == id) { all.push((id.clone(), name.as_str().filter(|n| !n.trim().is_empty()).unwrap_or(id).to_string(), false)); } }
+    }
+    let order: Vec<&str> = apps["order"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+    all.sort_by(|a, b| {
+        let at = |x: &(String, String, bool)| order.iter().position(|o| *o == x.0).unwrap_or(usize::MAX);
+        at(a).cmp(&at(b)).then(b.2.cmp(&a.2)).then(a.1.to_lowercase().cmp(&b.1.to_lowercase()))
+    });
+    all
+}
+
+/// where an app of the tray always is: 0 shown (idle too), 1 as the app says, 2 hidden
+fn tray_mode_of(v: &Value, id: &str) -> u8 {
+    let apps = get(v, "bar.tray.apps");
+    let has = |k: &str| apps[k].as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(id)));
+    if has("hidden") { 2 } else if has("shown") { 0 } else { 1 }
+}
+
+/// a click in the list of every app: where one always is, or one that isn't running forgotten
+pub fn tray_pick(st: &Prefs, how: &str, id: &str) -> crate::prefs::Do {
+    let old = get(&st.v, "bar.tray.apps");
+    let mut all = if old.is_object() { old.clone() } else { serde_json::json!({}) };
+    let list = |k: &str| -> Vec<String> { old[k].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).filter(|x| *x != id).map(String::from).collect()).unwrap_or_default() };
+    let (mut shown, mut hidden) = (list("shown"), list("hidden"));
+    match how {
+        "tray:shown" => shown.push(id.to_string()),
+        "tray:hidden" => hidden.push(id.to_string()),
+        "tray:forget" => { all["order"] = serde_json::json!(list("order")); if let Some(k) = all["known"].as_object_mut() { k.remove(id); } }
+        _ => {}
+    }
+    all["shown"] = serde_json::json!(shown);
+    all["hidden"] = serde_json::json!(hidden);
+    crate::prefs::Do::Write("bar.tray.apps", all)
+}
+
+/// the list of every app the tray has had, as KDE Plasma's: for each, where it always is. Kept by
+/// the app, so it's set once and is so every time the app runs
+#[allow(clippy::too_many_arguments)]
+fn tray_every(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32, s: f32, st: &mut Prefs, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> f32 {
+    let t = tones(p);
+    let all = tray_known(&st.v);
+    let idle = get(&st.v, "bar.tray.showIdle").as_bool().unwrap_or(false);
+    let mut yy = y;
+    if let Some(pm) = pm.as_deref_mut() {
+        p.text_k(pm, "Every app", (x + 2.0) * s, (yy + 10.0) * s, 12.5 * s, t.text, 5);
+        for (i, l) in wrap(p, "Every app the tray has had. Pick where each one always is: it's remembered, also for the apps that aren't running now.", 11.0 * s, w * s).iter().enumerate() {
+            p.text_k(pm, l, x * s, (yy + 30.0 + i as f32 * 15.0) * s, 11.0 * s, t.sub, 0);
+        }
+    }
+    yy += 30.0 + 15.0 * wrap(p, "Every app the tray has had. Pick where each one always is: it's remembered, also for the apps that aren't running now.", 11.0 * s, w * s).len() as f32 + 4.0;
+    if all.is_empty() {
+        if let Some(pm) = pm.as_deref_mut() { edged(pm, x, yy, w, 44.0, 14.0, t.container, 1.0, t.ring, s); p.text_k(pm, "No app has been in the tray yet", (x + 14.0) * s, (yy + 22.0) * s, 11.5 * s, t.sub, 0); }
+        return yy + 44.0 - y;
+    }
+    const MODES: [(&str, &str); 3] = [("tray:shown", "Shown"), ("tray:auto", "Auto"), ("tray:hidden", "Hidden")];
+    let (rh, sw_) = (46.0f32, 74.0f32);
+    for (n, (id, name, running)) in all.iter().enumerate() {
+        let key = crate::prefs::intern(id);
+        let mode = tray_mode_of(&st.v, id);
+        let ry = yy + n as f32 * (rh + 6.0);
+        let segs_x = x + w - 10.0 - 3.0 * sw_ - if *running { 0.0 } else { 36.0 };
+        if let Some(pm) = pm.as_deref_mut() {
+            edged(pm, x, ry, w, rh, 14.0, t.container, 1.0, t.ring, s);
+            let dim = if *running { 1.0 } else { 0.55 };
+            // its icon: the tray's own while it runs, else the app's, else a dot
+            let (_, pic) = tray_app(id);
+            let pic = pic.or_else(|| crate::desk::icon_of(&crate::desk::App { id: id.clone(), icon: id.clone(), running: false, focused: false }, (22.0 * s).round() as u32));
+            match &pic { Some(ic) => tray_pic(pm, Some(ic), x + 14.0, ry + (rh - 22.0) / 2.0, 22.0, s, dim), None => Painter::pill(pm, (x + 19.0) * s, (ry + rh / 2.0 - 6.0) * s, 12.0 * s, 12.0 * s, 6.0 * s, alpha(t.sub, 0.5)) }
+            let room = (segs_x - (x + 48.0) - 12.0).max(40.0);
+            let label = p.fit(name, 12.5 * s, 0, room * s);
+            // (what it does now, under its name)
+            let now = if !*running { "Not running" } else { match mode { 0 => "Always on the bar", 2 => "Never on the bar", _ => if idle { "On the bar (idle ones show too)" } else { "On the bar unless it says it's idle" } } };
+            p.text_k(pm, &label, (x + 48.0) * s, (ry + 16.0) * s, 12.5 * s, alpha(t.text, dim.max(0.7)), 0);
+            let now = p.fit(now, 10.0 * s, 0, room * s);
+            p.text_k(pm, &now, (x + 48.0) * s, (ry + 32.0) * s, 10.0 * s, t.sub, 0);
+            // the three places, the one it has lit
+            edged(pm, segs_x - 3.0, ry + 7.0, 3.0 * sw_ + 6.0, rh - 14.0, 10.0, t.control, 1.0, t.ring, s);
+        }
+        for (k, (how, word)) in MODES.iter().enumerate() {
+            let (bx, by, bw, bh) = (segs_x + k as f32 * sw_, ry + 10.0, sw_, rh - 20.0);
+            let hit = Hit::Set(how, key);
+            if let Some(pm) = pm.as_deref_mut() {
+                let on = mode as usize == k;
+                let hov = st.hover.as_ref() == Some(&hit);
+                let ok = st.motion.to(crate::draw::mid("trayseg", n * 4 + k), on as u8 as f32, 180.0, crate::draw::OUT_CUBIC);
+                let hk = st.motion.to(crate::draw::mid("traysegh", n * 4 + k), (hov && !on) as u8 as f32, 140.0, crate::draw::OUT_CUBIC);
+                if ok > 0.01 || hk > 0.01 { Painter::pill(pm, bx * s, by * s, bw * s, bh * s, 8.0 * s, crate::draw::lerp(alpha(t.text, 0.08 * hk), t.acc_box, ok)); }
+                let px = 11.0 * s;
+                let ww = p.width_k(word, px, if on { 5 } else { 0 });
+                p.text_k(pm, word, (bx + bw / 2.0) * s - ww / 2.0, (by + bh / 2.0) * s, px, crate::draw::lerp(t.sub, t.on_acc_box, ok), if on { 5 } else { 0 });
+            }
+            hits.push((bx, by, bw, bh, hit));
+        }
+        // (one that isn't running: forgotten, off the list)
+        if !*running {
+            let (bx, by) = (x + w - 10.0 - 28.0, ry + (rh - 28.0) / 2.0);
+            let hit = Hit::Set("tray:forget", key);
+            if let Some(pm) = pm.as_deref_mut() {
+                let hov = st.hover.as_ref() == Some(&hit);
+                let hk = st.motion.to(crate::draw::mid("trayforget", n), hov as u8 as f32, 140.0, crate::draw::OUT_CUBIC);
+                Painter::pill(pm, bx * s, by * s, 28.0 * s, 28.0 * s, 9.0 * s, alpha(t.text, 0.05 + 0.07 * hk));
+                glyph_f(p, pm, "close", bx + 14.0, by + 14.0, 15.0, crate::draw::lerp(t.sub, t.text, hk), s, false);
+            }
+            hits.push((bx, by, 28.0, 28.0, hit));
+        }
+    }
+    yy + all.len() as f32 * (rh + 6.0) - 6.0 - y
 }
 
 /// the editor: the tray's apps as chips, on the bar in their order, and the hidden ones
@@ -843,7 +981,7 @@ fn tray_editor(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, y: f32, 
     st.zgeo.retain(|b| b.zone < 30);
     st.zgeo.extend(boxes.iter().map(|b| ZBox { zone: b.zone, rect: [b.rect[0] + x, b.rect[1] + y, b.rect[2], b.rect[3]], chips: b.chips.iter().map(|c| [c[0] + x, c[1] + y, c[2], c[3]]).collect() }));
     if let Some(pm) = pm.as_deref_mut() {
-        for (i, l) in wrap(p, "The apps in the tray now. Drag them into the order you want, or down to hide one (it's still running).", 11.0 * s, w * s).iter().enumerate() {
+        for (i, l) in wrap(p, "The apps in the tray now. Drag them into the order you want, or down to hide one (it's still running). The list under these has every app, running or not.", 11.0 * s, w * s).iter().enumerate() {
             p.text_k(pm, l, x * s, (y + 8.0 + i as f32 * 15.0) * s, 11.0 * s, t.sub, 0);
         }
     }
@@ -882,7 +1020,7 @@ fn tray_editor(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, y: f32, 
             hits.push((cx, cy, cw, 36.0, hit));
         }
     }
-    h
+    h + 18.0 + tray_every(p, pm, x, y + h + 18.0, w, s, st, hits)
 }
 
 /// the chip being dragged, drawn over everything at the pointer (picked up: it grows into place)

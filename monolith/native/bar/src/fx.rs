@@ -9,14 +9,15 @@
 use std::cell::RefCell;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Kind { Fjord, Paper, Terminal, Liquid, Industrial, Luxe, Concrete, Cyber, Doodle, Fluid, Christmas }
+pub enum Kind { Fjord, Paper, Terminal, Liquid, Industrial, Luxe, Concrete, Cyber, Doodle, Fluid, Christmas, Aero }
 
 /// the style's effect, when it has one drawn here and animations are on
 pub fn kind() -> Option<Kind> {
-    if !crate::draw::animations_on() { return None; }
+    // (Reduce motion: a plain fade instead of the style's moving effect)
+    if !crate::draw::animations_on() || crate::draw::reduced_motion() { return None; }
     match crate::draw::look().fx { "fjord" => Some(Kind::Fjord), "paper" => Some(Kind::Paper), "terminal" => Some(Kind::Terminal), "liquid" => Some(Kind::Liquid),
         "industrial" => Some(Kind::Industrial), "luxe" => Some(Kind::Luxe), "concrete" => Some(Kind::Concrete), "cyber" => Some(Kind::Cyber), "doodle" => Some(Kind::Doodle),
-        "fluid" => Some(Kind::Fluid), "christmas" => Some(Kind::Christmas), _ => None }
+        "fluid" => Some(Kind::Fluid), "christmas" => Some(Kind::Christmas), "aero" => Some(Kind::Aero), _ => None }
 }
 
 /// when the blur behind a menu comes on as it arrives (how far along), and until when it stays as
@@ -25,7 +26,7 @@ pub fn kind() -> Option<Kind> {
 pub fn blur_moments(k: Kind) -> (f32, f32) {
     match k { Kind::Cyber => (0.7, 0.75), Kind::Fjord => (0.16, 0.25), Kind::Industrial => (0.1, 0.3), Kind::Doodle => (0.15, 0.5), Kind::Liquid => (0.45, 0.55),
         Kind::Paper => (0.5, 0.55), Kind::Terminal => (0.55, 0.7), Kind::Concrete => (0.55, 0.6), Kind::Luxe => (0.5, 0.55),
-        Kind::Fluid => (0.45, 0.9), Kind::Christmas => (0.55, 0.45) }
+        Kind::Fluid => (0.45, 0.9), Kind::Christmas => (0.55, 0.45), Kind::Aero => (0.55, 0.5) }
 }
 
 /// the colours an effect draws with (canvas order, 0..1): the panels' own, the accent; and how
@@ -198,6 +199,7 @@ pub fn apply(kind: Kind, src: &[u8], dst: &mut [u8], w: usize, h: usize, p: f32,
         Kind::Doodle => return crate::fx2::doodle(src, dst, w, h, p.clamp(0.0, 1.0), going, s),
         Kind::Fluid => return fluid(src, dst, w, h, p.clamp(0.0, 1.0), going, s),
         Kind::Christmas => return present(src, dst, w, h, p.clamp(0.0, 1.0), going, s),
+        Kind::Aero => return crate::fx2::aero(src, dst, w, h, p.clamp(0.0, 1.0), going, s),
     }
     CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();

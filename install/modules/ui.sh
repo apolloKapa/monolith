@@ -684,6 +684,8 @@ run_installer_ui() {
         case "$MENU_PICK" in
             "") ;;
             desktop) case "$DESKTOP" in niri) DESKTOP=hyprland ;; hyprland) DESKTOP=mango ;; *) DESKTOP=niri ;; esac
+                # (Void doesn't package Hyprland: offered only when it's there already)
+                if [ "$DESKTOP" = hyprland ] && [ "$PM_NAME" = xbps ] && ! command -v Hyprland >/dev/null 2>&1; then DESKTOP=mango; fi
                 # (which other shells are on this desktop: those, and only those, offered for removal)
                 other_shells_refresh ;;
             hyprkeys) HYPR_KEYS=$([ "$HYPR_KEYS" = monolith ] && echo mine || echo monolith) ;;

@@ -1,0 +1,135 @@
+# Arch package name -> Void Linux package(s), for the xbps backend (xbps.sh).
+#   <arch name>  <pkg> [<pkg>...]       all of them (a|b: either one does; the first Void has is installed)
+#   <arch name>  -                      nothing to install (part of another package, or comes with Monolith)
+#   <arch name>  src:<name>             not packaged for Void: built from its source (xbps.sh)
+#   <arch name>  flatpak:<app id>       not packaged for Void: the app from Flathub, installed for you (--user)
+#   <arch name>  none                   not available on Void at all (the installer says so)
+# Checked against Void's x86_64 repository index (current), 2026-12-09. The same names are used
+# on musl (x86_64-musl), where everything here is built too.
+
+# --- installer bootstrap ---
+fzf                       fzf
+jq                        jq
+curl                      curl
+git                       git
+pciutils                  pciutils
+unzip                     unzip
+fontconfig                fontconfig
+base-devel                base-devel
+
+# --- REQUIRED_PKGS ---
+mpv                       mpv                  # libmpv.so comes with it
+kitty                     kitty
+cava                      cava
+zbar                      zbar
+tesseract                 tesseract-ocr
+tesseract-data-eng        tesseract-ocr-eng
+songrec                   songrec
+pavucontrol               pavucontrol
+alsa-utils                alsa-utils
+wl-clipboard              wl-clipboard
+fd                        fd
+ripgrep                   ripgrep
+cliphist                  cliphist
+wl-clip-persist           wl-clip-persist
+socat                     socat
+inotify-tools             inotify-tools
+pamixer                   pamixer
+brightnessctl             brightnessctl
+ddcutil                   ddcutil
+acpi                      acpi
+iw                        iw
+bluez                     bluez
+bluez-utils               -                    # bluetoothctl is in bluez
+libnotify                 libnotify
+networkmanager            NetworkManager
+lm_sensors                lm_sensors
+bc                        bc
+matugen                   matugen
+pipewire                  pipewire
+wireplumber               wireplumber
+pipewire-pulse            -                    # pipewire-pulse is in pipewire
+pipewire-alsa             alsa-pipewire
+libpulse                  libpulseaudio
+python                    python3
+imagemagick               ImageMagick
+wget                      wget
+file                      file
+psmisc                    psmisc
+procps-ng                 procps-ng
+ffmpeg                    ffmpeg
+python-websockets         python3-websockets
+python-jeepney            python3-jeepney
+python-pillow             python3-Pillow
+grim                      grim
+playerctl                 playerctl
+satty                     satty
+xdg-desktop-portal-gtk    xdg-desktop-portal-gtk
+slurp                     slurp
+wmctrl                    wmctrl
+power-profiles-daemon     power-profiles-daemon
+easyeffects               easyeffects
+lsp-plugins-lv2           lsp-plugins-lv2
+qt5-wayland               qt5-wayland
+qt5-quickcontrols         qt5-quickcontrols
+qt5-quickcontrols2        qt5-quickcontrols2
+qt5-graphicaleffects      qt5-graphicaleffects
+qt6-wayland               qt6-wayland
+qt5ct                     qt5ct
+qt6ct                     qt6ct
+adwaita-icon-theme        adwaita-icon-theme
+gpu-screen-recorder       gpu-screen-recorder
+wf-recorder               wf-recorder
+adw-gtk-theme             -                    # not packaged for Void; GTK apps keep Adwaita
+wl-gammarelay-rs          wl-gammarelay-rs
+wlsunset                  wlsunset
+upower                    upower
+fastfetch                 fastfetch
+nano                      nano
+zenity                    zenity
+qadwaitadecorations-qt6   -                    # not packaged for Void; Qt apps keep Qt's own title bars in Desktop mode
+xdg-utils                 xdg-utils
+
+# --- the desktop (niri / Hyprland / mango) and the keybinds' apps ---
+niri                      niri
+xwayland-satellite        xwayland-satellite
+xdg-desktop-portal-gnome  xdg-desktop-portal-gnome
+hyprland                  none                 # Void doesn't package Hyprland (its own choice); niri or mango
+xdg-desktop-portal-hyprland none
+mangowm                   src:mango            # built with Void's wlroots 0.20 and scenefx 0.5
+xdg-desktop-portal-wlr    xdg-desktop-portal-wlr
+swaylock                  swaylock
+thunar                    Thunar
+tumbler                   tumbler
+ffmpegthumbnailer         ffmpegthumbnailer
+mission-center            flatpak:io.missioncenter.MissionCenter
+librewolf                 flatpak:io.gitlab.librewolf-community
+librewolf-bin             flatpak:io.gitlab.librewolf-community
+wooz                      src:wooz
+ttf-jetbrains-mono        -                    # comes with Monolith (monolith/fonts, installed for you)
+noto-fonts-cjk            noto-fonts-cjk
+breeze                    breeze
+
+# --- login screen ---
+sddm                      sddm
+qt6-declarative           qt6-declarative
+qt6-svg                   qt6-svg
+weston                    weston
+xorg-server               xorg-server
+gdm                       gdm
+lightdm                   lightdm
+lxdm                      lxdm
+lxdm-gtk3                 none
+gdm3                      none
+ly                        none
+greetd                    greetd
+emptty                    emptty
+
+# --- building Monolith's shell (native.sh) ---
+rust                      rust cargo
+clang                     clang
+
+# --- Void's own: the session's seat and bus (service.sh switches them on) ---
+dbus                      dbus
+elogind                   elogind
+polkit                    polkit

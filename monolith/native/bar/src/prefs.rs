@@ -106,6 +106,14 @@ fn cats_now() -> &'static [Cat] {
 
 
 /// rows ported by hand: buttons for what the shell does, and settings the generator couldn't read
+/// the lock screen's transitions (locktrans.rs ALL), with the style's own first
+/// (each language by its own name: what someone who can't read the one shown looks for)
+const LANGUAGES: &[(Lit, &str)] = &[(Lit::S("auto"), "System language"), (Lit::S("en"), "English"), (Lit::S("el"), "Ελληνικά"), (Lit::S("tr"), "Türkçe"), (Lit::S("es"), "Español"),
+    (Lit::S("cs"), "Čeština"), (Lit::S("it"), "Italiano"), (Lit::S("fr"), "Français"), (Lit::S("de"), "Deutsch"), (Lit::S("pt"), "Português"), (Lit::S("pl"), "Polski"),
+    (Lit::S("nl"), "Nederlands"), (Lit::S("ro"), "Română"), (Lit::S("uk"), "Українська"), (Lit::S("ja"), "日本語"), (Lit::S("ko"), "한국어"), (Lit::S("zh-CN"), "简体中文")];
+const LOCK_IN: &[(Lit, &str)] = &[(Lit::S("theme"), "The style's own"), (Lit::S("blur"), "Smooth blur"), (Lit::S("fade"), "Cinematic fade"), (Lit::S("zoom"), "Soft zoom"), (Lit::S("depth"), "Depth"), (Lit::S("ripple"), "Water ripple"), (Lit::S("sweep"), "Light sweep"), (Lit::S("iris"), "Minimal reveal"), (Lit::S("frost"), "Frosted glass"), (Lit::S("dissolve"), "Particles"), (Lit::S("scan"), "Scanline"), (Lit::S("glitch"), "Glitch"), (Lit::S("glow"), "Warm glow"), (Lit::S("bubbles"), "Bubbles"), (Lit::S("instant"), "Instant")];
+const LOCK_OUT: &[(Lit, &str)] = &[(Lit::S("same"), "Same as locking"), (Lit::S("theme"), "The style's own"), (Lit::S("blur"), "Smooth blur"), (Lit::S("fade"), "Cinematic fade"), (Lit::S("zoom"), "Soft zoom"), (Lit::S("depth"), "Depth"), (Lit::S("ripple"), "Water ripple"), (Lit::S("sweep"), "Light sweep"), (Lit::S("iris"), "Minimal reveal"), (Lit::S("frost"), "Frosted glass"), (Lit::S("dissolve"), "Particles"), (Lit::S("scan"), "Scanline"), (Lit::S("glitch"), "Glitch"), (Lit::S("glow"), "Warm glow"), (Lit::S("bubbles"), "Bubbles"), (Lit::S("instant"), "Instant")];
+
 pub static CUSTOM: &[Row] = &[
     Row { page: "Wallpaper", key: "", def: Lit::Null, icon: "wallpaper", title: "Pick a wallpaper", desc: "Every picture and video in your wallpapers folder", ctl: Ctl::Button { label: "Open", act: "wallpaper.pick" }, show: Show::Always },
     Row { page: "WallPlaylist", key: "", def: Lit::Null, icon: "skip_next", title: "Next wallpaper", desc: "Move on now (the timer starts again)", ctl: Ctl::Button { label: "Next", act: "wallpaper.next" }, show: Show::When(playlist_every) },
@@ -124,7 +132,17 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Styles", key: "theme.christmas.lights", def: Lit::B(true), icon: "light", title: "Lights", desc: "A string of lights twinkling along the bar", ctl: Ctl::Toggle, show: Show::Is("theme.style", Lit::S("material"), Lit::S("christmas")) },
     Row { page: "Styles", key: "theme.christmas.snow", def: Lit::B(true), icon: "snowflake", title: "Snow", desc: "Snow on the menus and the dock, and falling in the menus", ctl: Ctl::Toggle, show: Show::Is("theme.style", Lit::S("material"), Lit::S("christmas")) },
     Row { page: "Styles", key: "theme.christmas.knit", def: Lit::B(true), icon: "texture", title: "Knitted pattern", desc: "The menus' background knitted like a winter jumper: reindeer, snowflakes and pines", ctl: Ctl::Toggle, show: Show::Is("theme.style", Lit::S("material"), Lit::S("christmas")) },
+    Row { page: "Styles", key: "theme.aero.gloss", def: Lit::N(1.0), icon: "flare", title: "Reflections", desc: "How glossy panels, cards and buttons are", ctl: Ctl::Number { from: 0.0, to: 1.5, step: 0.05, scale: 1.0, unit: "×", zero: "Off" }, show: Show::Is("theme.style", Lit::S("material"), Lit::S("aero")) },
+    Row { page: "Styles", key: "theme.aero.bubbles", def: Lit::B(true), icon: "bubble_chart", title: "Floating bubbles", desc: "A few glass bubbles drift up over your wallpaper, under your windows", ctl: Ctl::Toggle, show: Show::Is("theme.style", Lit::S("material"), Lit::S("aero")) },
+    Row { page: "Styles", key: "theme.aero.effects", def: Lit::B(true), icon: "animation", title: "Bubble animations", desc: "Menus are blown open like a bubble, notifications float in, and the lock screen comes in bubbles. Off: the plain animations", ctl: Ctl::Toggle, show: Show::Is("theme.style", Lit::S("material"), Lit::S("aero")) },
+    Row { page: "Styles", key: "theme.aero.rays", def: Lit::B(true), icon: "wb_sunny", title: "Light rays", desc: "Soft sunlight slanting across the wallpaper, slowly shifting", ctl: Ctl::Toggle, show: Show::Is("theme.style", Lit::S("material"), Lit::S("aero")) },
+    Row { page: "Styles", key: "theme.aero.shimmer", def: Lit::B(false), icon: "water", title: "Moving light", desc: "Light rippling over the wallpaper as on water (an animated background)", ctl: Ctl::Toggle, show: Show::Is("theme.style", Lit::S("material"), Lit::S("aero")) },
+    Row { page: "Styles", key: "theme.aero.fps", def: Lit::N(30.0), icon: "speed", title: "Ambient smoothness", desc: "How many times a second the bubbles and light move. Nothing is drawn while a window covers the screen", ctl: Ctl::Choice(&[(Lit::N(15.0), "Battery saver"), (Lit::N(30.0), "Normal"), (Lit::N(60.0), "Smooth")]), show: Show::Is("theme.style", Lit::S("material"), Lit::S("aero")) },
     Row { page: "Styles", key: "theme.fluid.waves", def: Lit::B(true), icon: "waves", title: "Waves", desc: "Waves of your accent colour flow in the menus' corners", ctl: Ctl::Toggle, show: Show::Is("theme.style", Lit::S("material"), Lit::S("fluid")) },
+    Row { page: "Access", key: "theme.a11y.contrast", def: Lit::B(false), icon: "contrast", title: "Increase contrast", desc: "Text and controls stand out more: glass and see-through panels keep a 7:1 contrast with their words instead of 4.5:1, and outlines get stronger", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Access", key: "theme.a11y.solid", def: Lit::B(false), icon: "opacity", title: "Reduce transparency", desc: "Glass is frostier and see-through panels more solid, so less of what's behind them shows", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Access", key: "theme.a11y.motion", def: Lit::B(false), icon: "animation", title: "Reduce motion", desc: "No bouncing, swinging or zooming: things fade or slide a short way instead. Animations stay on, only gentler", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Styles", key: "theme.glass.material", def: Lit::S("clear"), icon: "opacity", title: "Glass", desc: "Clear glass shows your wallpaper as it is. Tinted glass softens and darkens what's behind it so every word reads, on any wallpaper", ctl: Ctl::Choice(&[(Lit::S("clear"), "Clear glass"), (Lit::S("tinted"), "Tinted glass")]), show: Show::Is("theme.style", Lit::S("material"), Lit::S("liquid")) },
     Row { page: "Styles", key: "theme.glass.frost", def: Lit::N(0.1), icon: "blur_on", title: "Glass frost", desc: "How frosted Liquid glass is: clear at the low end, milky at the high end", ctl: Ctl::Number { from: 0.0, to: 100.0, step: 1.0, scale: 0.01, unit: "%", zero: "Clear" }, show: Show::Is("theme.style", Lit::S("material"), Lit::S("liquid")) },
     Row { page: "Styles", key: "theme.lava.on", def: Lit::B(false), icon: "bubble_chart", title: "Lava lamp", desc: "Slow blobs of colour rise, sink and melt into each other behind the menus", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Styles", key: "theme.lava.colours", def: Lit::S("accent"), icon: "palette", title: "Lava colours", desc: "", ctl: Ctl::Choice(&[(Lit::S("accent"), "My accent"), (Lit::S("sunset"), "Sunset"), (Lit::S("ocean"), "Ocean"), (Lit::S("aurora"), "Aurora"), (Lit::S("candy"), "Candy"), (Lit::S("custom"), "My own")]), show: Show::Is("theme.lava.on", Lit::B(false), Lit::B(true)) },
@@ -182,6 +200,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Osd", key: "osd.show.caps", def: Lit::B(true), icon: "keyboard_capslock", title: "Caps Lock", desc: "", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Osd", key: "osd.show.num", def: Lit::B(true), icon: "pin", title: "Num Lock", desc: "", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Osd", key: "osd.show.airplane", def: Lit::B(true), icon: "airplanemode_active", title: "Airplane mode", desc: "", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "General", key: "general.language", def: Lit::S("auto"), icon: "language", title: "Language", desc: "Monolith's words. System language follows your login's (LANG)", ctl: Ctl::Choice(LANGUAGES), show: Show::Always },
     Row { page: "General", key: "weather.unit", def: Lit::S("metric"), icon: "thermostat", title: "Temperature units", desc: "", ctl: Ctl::Choice(&[(Lit::S("metric"), "°C, km/h"), (Lit::S("imperial"), "°F, mph")]), show: Show::Always },
     Row { page: "General", key: "weather.interval", def: Lit::N(20.0), icon: "update", title: "Weather refresh", desc: "How often the weather is fetched", ctl: Ctl::Number { from: 1.0, to: 60.0, step: 1.0, scale: 1.0, unit: "min", zero: "" }, show: Show::Always },
     Row { page: "General", key: "general.avatar", def: Lit::S(""), icon: "account_circle", title: "Your picture", desc: "On the lock screen. An image file", ctl: Ctl::Field { placeholder: "~/.face" }, show: Show::Always },
@@ -223,6 +242,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Animations", key: "theme.goodbyeStyle", def: Lit::S("glow"), icon: "power_settings_new", title: "Goodbye", desc: "What plays when you shut down, restart, log out or go to sleep", ctl: Ctl::Choice(&[(Lit::S("glow"), "Glow"), (Lit::S("quiet"), "Quiet"), (Lit::S("tv"), "Old TV"), (Lit::S("iris"), "Iris"), (Lit::S("blinds"), "Blinds"), (Lit::S("pixels"), "Pixels")]), show: Show::Always },
     Row { page: "Animations", key: "", def: Lit::Null, icon: "play_circle", title: "Try the goodbye", desc: "Plays it now; nothing shuts down", ctl: Ctl::Button { label: "Preview", act: "goodbye.preview" }, show: Show::Always },
     Row { page: "Animations", key: "theme.animSpeed", def: Lit::N(1.0), icon: "speed", title: "Speed", desc: "How fast menus and pop-ups move", ctl: Ctl::Number { from: 0.25, to: 3.0, step: 0.05, scale: 1.0, unit: "×", zero: "" }, show: Show::Not("theme.animations", Lit::B(true), Lit::B(false)) },
+    Row { page: "Animations", key: "theme.animIntensity", def: Lit::N(1.0), icon: "waves", title: "Intensity", desc: "How lively things move: how far bounces overshoot and how far things travel. 0 keeps every animation but with no overshoot", ctl: Ctl::Number { from: 0.0, to: 1.5, step: 0.05, scale: 1.0, unit: "×", zero: "" }, show: Show::Not("theme.animations", Lit::B(true), Lit::B(false)) },
     Row { page: "Animations", key: "niri-off:animations", def: Lit::B(true), icon: "animation", title: "Window animations", desc: "Off: windows, workspaces and the overview move at once", ctl: Ctl::Toggle, show: Show::Niri },
     Row { page: "Animations", key: "niri-speed:animations", def: Lit::N(1.0), icon: "speed", title: "Overall speed", desc: "Every window animation at once (niri's slowdown is 1 ÷ this). Each one's own speed is below", ctl: Ctl::Number { from: 0.1, to: 10.0, step: 0.05, scale: 1.0, unit: "×", zero: "" }, show: Show::All(&[Show::Niri, Show::NiriLacks("animations|off")]) },
     Row { page: "Capture", key: "capture.quality", def: Lit::N(92.0), icon: "high_quality", title: "Quality", desc: "", ctl: Ctl::Number { from: 40.0, to: 100.0, step: 1.0, scale: 1.0, unit: "%", zero: "" }, show: Show::Not("capture.format", Lit::S("png"), Lit::S("png")) },
@@ -235,7 +255,8 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Dock", key: "dock.show", def: Lit::S("empty"), icon: "visibility", title: "When it shows", desc: "Dodge windows: out of the way while a window is where it sits. Touching its edge always brings it (the bar has the same choices: Bar → When it shows)", ctl: Ctl::Choice(&[(Lit::S("always"), "Always"), (Lit::S("dodge"), "Dodge windows"), (Lit::S("empty"), "On empty workspaces"), (Lit::S("edge"), "Only when you touch the edge")]), show: Show::Always },
     Row { page: "Dock", key: "", def: Lit::Null, icon: "push_pin", title: "Pinned apps", desc: "Right-click an app in the dock to pin or unpin it. Reset puts back the default list", ctl: Ctl::Button { label: "Reset", act: "dock.pinned.reset" }, show: Show::Always },
     Row { page: "SysMon", key: "sysmon.dropdown", def: Lit::B(true), icon: "monitoring", title: "Clicking the bar's stats", desc: "", ctl: Ctl::Choice(&[(Lit::B(true), "Dropdown"), (Lit::B(false), "Control center")]), show: Show::Always },
-    Row { page: "SysMon", key: "sysmon.warn.on", def: Lit::B(false), icon: "warning", title: "Warn me", desc: "A notification (it shows even over games) when one of these stays over its line for ten seconds", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "SysMon", key: "sysmon.warn.on", def: Lit::B(false), icon: "warning", title: "Warn me", desc: "A notification (it shows even over games and through Do Not Disturb) when one of these is over its line for ten seconds. Said again every five minutes while it stays over", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "SysMon", key: "", def: Lit::Null, icon: "science", title: "Try it", desc: "Send a warning now, with the numbers as they are, to see how one looks", ctl: Ctl::Button { label: "Send", act: "sysmon.warn.test" }, show: Show::Always },
     Row { page: "SysMon", key: "sysmon.warn.mem", def: Lit::N(95.0), icon: "data_usage", title: "Memory over", desc: "", ctl: Ctl::Number { from: 50.0, to: 100.0, step: 1.0, scale: 1.0, unit: "%", zero: "" }, show: Show::Is("sysmon.warn.on", Lit::B(false), Lit::B(true)) },
     Row { page: "SysMon", key: "sysmon.warn.vram", def: Lit::N(95.0), icon: "developer_board", title: "Video memory over", desc: "", ctl: Ctl::Number { from: 50.0, to: 100.0, step: 1.0, scale: 1.0, unit: "%", zero: "" }, show: Show::Is("sysmon.warn.on", Lit::B(false), Lit::B(true)) },
     Row { page: "SysMon", key: "sysmon.warn.cpuTemp", def: Lit::N(90.0), icon: "thermostat", title: "CPU hotter than", desc: "", ctl: Ctl::Number { from: 60.0, to: 110.0, step: 1.0, scale: 1.0, unit: "°C", zero: "" }, show: Show::Is("sysmon.warn.on", Lit::B(false), Lit::B(true)) },
@@ -274,6 +295,8 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "BarLayout", key: "bar.outlineWidth", def: Lit::N(2.0), icon: "line_weight", title: "Outline width", desc: "", ctl: Ctl::Number { from: 1.0, to: 8.0, step: 1.0, scale: 1.0, unit: "px", zero: "" }, show: Show::Always },
     Row { page: "BarLayout", key: "bar.frameOutline", def: Lit::S("style"), icon: "border_style", title: "Frame outline", desc: "", ctl: Ctl::Choice(&[(Lit::S("style"), "The style's"), (Lit::S("off"), "Off"), (Lit::S("accent"), "Accent colour"), (Lit::S("text"), "Text colour"), (Lit::S("subtle"), "Subtle")]), show: Show::Is("bar.style", Lit::S("island"), Lit::S("frame")) },
     Row { page: "BarLayout", key: "bar.frameOutlineWidth", def: Lit::N(2.0), icon: "line_weight", title: "Outline width", desc: "", ctl: Ctl::Number { from: 1.0, to: 8.0, step: 1.0, scale: 1.0, unit: "px", zero: "" }, show: Show::Is("bar.style", Lit::S("island"), Lit::S("frame")) },
+    Row { page: "BarLayout", key: "bar.radius", def: Lit::B(false), icon: "rounded_corner", title: "Its own roundness", desc: "Off: the theme's", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "BarLayout", key: "bar:radiuspx", def: Lit::N(14.0), icon: "rounded_corner", title: "Roundness", desc: "", ctl: Ctl::Number { from: 0.0, to: 40.0, step: 1.0, scale: 1.0, unit: "px", zero: "" }, show: Show::When(bar_own_radius) },
     Row { page: "BarLayout", key: "bar.lengthMode", def: Lit::S("fit"), icon: "width", title: "Length", desc: "", ctl: Ctl::Choice(&[(Lit::S("fit"), "Fit"), (Lit::S("percent"), "% of screen"), (Lit::S("px"), "Pixels")]), show: Show::All(&[Show::Not("bar.style", Lit::S("island"), Lit::S("frame")), Show::Not("desktop.enabled", Lit::B(false), Lit::B(true))]) },
     Row { page: "BarLayout", key: "desktop.lengthMode", def: Lit::S("fit"), icon: "width", title: "Length", desc: "The taskbar's", ctl: Ctl::Choice(&[(Lit::S("fit"), "Fit"), (Lit::S("percent"), "% of screen"), (Lit::S("px"), "Pixels")]), show: Show::Is("desktop.enabled", Lit::B(false), Lit::B(true)) },
     Row { page: "BarLayout", key: "bar.length", def: Lit::N(1.0), icon: "percent", title: "Share of the screen", desc: "Centred; it never gets shorter than its modules", ctl: Ctl::Number { from: 0.2, to: 1.0, step: 0.01, scale: 1.0, unit: "%", zero: "" }, show: Show::All(&[Show::Not("desktop.enabled", Lit::B(false), Lit::B(true)), Show::Is("bar.lengthMode", Lit::S("fit"), Lit::S("percent"))]) },
@@ -306,7 +329,8 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Windows", key: "", def: Lit::Null, icon: "animation", title: "Window animations", desc: "How fast windows, workspaces and the overview move: in Animations → Speeds & windows", ctl: Ctl::Button { label: "Open", act: "go:animations" }, show: Show::Always },
     Row { page: "Capture", key: "niri-shotdir", def: Lit::S(""), icon: "folder", title: "Screenshot folder", desc: "Where screenshots are saved (Monolith's and niri's own)", ctl: Ctl::Field { placeholder: "~/Pictures/Screenshots" }, show: Show::Niri },
     Row { page: "Input", key: "kb:switch", def: Lit::S("none"), icon: "translate", title: "Switch language with", desc: "The keys that change to the next keyboard language", ctl: Ctl::Choice(KB_SWITCH), show: Show::Always },
-    Row { page: "Input", key: "kb:layouts", def: Lit::Null, icon: "language", title: "Keyboard languages", desc: "", ctl: Ctl::DynChoice("kblayouts"), show: Show::Always },
+    Row { page: "Input", key: "kb:main", def: Lit::Null, icon: "keyboard", title: "Main keyboard language", desc: "The one every session starts with. The others are a switch away: the control center's keyboard tile, or the keys below", ctl: Ctl::DynChoice("kblayouts"), show: Show::Always },
+    Row { page: "Input", key: "kb:layouts", def: Lit::Null, icon: "language", title: "Keyboard languages", desc: "Pick one to add it, or to take it out when it's in (four at most)", ctl: Ctl::DynChoice("kblayouts"), show: Show::Always },
     Row { page: "Appearance", key: "niri:cursor|xcursor-size", def: Lit::N(24.0), icon: "arrow_selector_tool", title: "Cursor", desc: "Its size", ctl: Ctl::Number { from: 8.0, to: 128.0, step: 2.0, scale: 1.0, unit: "px", zero: "" }, show: Show::Niri },
     Row { page: "DesktopMode", key: "", def: Lit::Null, icon: "minimize", title: "Minimising", desc: "Click an app on the taskbar to minimise its window, and again to bring it back. Right-click it for its windows, maximise and close", ctl: Ctl::Info, show: Show::Always },
     Row { page: "DesktopMode", key: "", def: Lit::Null, icon: "info", title: "Your bar and dock", desc: "Desktop mode doesn't change their settings: the taskbar keeps your bar's style (Bar → Style), and it only stands in for where the bar is, how tall it is and its middle while it's on. They're as you left them when it's off", ctl: Ctl::Info, show: Show::Always },
@@ -314,6 +338,10 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Appearance", key: "theme.font", def: Lit::S(""), icon: "font_download", title: "Font", desc: "Used everywhere in the shell", ctl: Ctl::DynChoice("fonts"), show: Show::Always },
     Row { page: "Appearance", key: "", def: Lit::Null, icon: "interests", title: "Icons", desc: "", ctl: Ctl::Buttons(&[Btn { label: "", icon: "add", act: "look.addicons", primary: false, danger: false }]), show: Show::Always },
     Row { page: "Devices", key: "wpctl:source", def: Lit::N(1.0), icon: "mic", title: "Microphone level", desc: "How loud you are to others", ctl: Ctl::Number { from: 0.0, to: 1.5, step: 0.05, scale: 1.0, unit: "%", zero: "" }, show: Show::Always },
+    Row { page: "Idle", key: "lock.animIn", def: Lit::S("theme"), icon: "lock", title: "Locking animation", desc: "How your desktop turns into the lock screen. The screen is locked first; this only plays on the locked screen", ctl: Ctl::Choice(LOCK_IN), show: Show::Not("theme.animations", Lit::B(true), Lit::B(false)) },
+    Row { page: "Idle", key: "lock.animOut", def: Lit::S("same"), icon: "lock_open", title: "Unlocking animation", desc: "Plays only after the right password or finger: the lock screen dissolves into your desktop", ctl: Ctl::Choice(LOCK_OUT), show: Show::Not("theme.animations", Lit::B(true), Lit::B(false)) },
+    Row { page: "Idle", key: "lock.animLength", def: Lit::N(1.0), icon: "timer", title: "Animation length", desc: "Longer or shorter than made (Animations → Speed counts too)", ctl: Ctl::Number { from: 0.3, to: 3.0, step: 0.05, scale: 1.0, unit: "×", zero: "" }, show: Show::Not("theme.animations", Lit::B(true), Lit::B(false)) },
+    Row { page: "Idle", key: "", def: Lit::Null, icon: "play_circle", title: "Try the lock animation", desc: "Plays the way in and out over your desktop; nothing is locked", ctl: Ctl::Button { label: "Preview", act: "lock.preview" }, show: Show::Not("theme.animations", Lit::B(true), Lit::B(false)) },
     Row { page: "Idle", key: "lock.passwordScreen", def: Lit::S(""), icon: "password", title: "Password box on", desc: "You can type on any screen: the others show the dots and point you to it", ctl: Ctl::DynChoice("screens"), show: Show::When(many_screens) },
     Row { page: "General", key: "weather:city", def: Lit::S(""), icon: "location_on", title: "Location", desc: "", ctl: Ctl::FieldBtn { placeholder: "Find a city", label: "From my connection", icon: "my_location" }, show: Show::Always },
     Row { page: "BarLayout", key: "bar.vis.roundness", def: Lit::N(1.0), icon: "rounded_corner", title: "Bar ends", desc: "", ctl: Ctl::Choice(&[(Lit::N(0.0), "Square"), (Lit::N(0.35), "Slightly round"), (Lit::N(0.7), "Round"), (Lit::N(1.0), "Fully round")]), show: Show::Always },
@@ -395,7 +423,7 @@ pub fn dyn_opts(src: &str) -> &'static [(Lit, &'static str)] {
         "kblayouts" => {
             static L: OnceLock<Vec<(Lit, &'static str)>> = OnceLock::new();
             L.get_or_init(|| {
-                let text = ["/usr/share/X11/xkb/rules/evdev.lst", "/usr/share/X11/xkb/rules/base.lst", "/usr/share/xkeyboard-config-2/rules/evdev.lst"].iter().find_map(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+                let text = ["/usr/share/X11/xkb/rules/evdev.lst", "/usr/share/X11/xkb/rules/base.lst", "/usr/share/xkeyboard-config-2/rules/evdev.lst", "/run/current-system/sw/share/X11/xkb/rules/evdev.lst", "/etc/X11/xkb/rules/evdev.lst"].iter().find_map(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
                 let mut on = false;
                 let mut out: Vec<(String, String)> = Vec::new();
                 for l in text.lines() {
@@ -548,7 +576,7 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
             let on = *name == cur;
             // ("Saved 28 Nov 2026, 10:41")
             let when = std::process::Command::new("date").args(["-d", saved, "+%-d %b %Y, %H:%M"]).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
-            let desc = format!("Saved {when}{}", if *wall { "" } else { "   ·   keeps your wallpaper" });
+            let desc = crate::i18n::trf("Saved {}{}", &[&(when), &(if *wall { "" } else { "   ·   keeps your wallpaper" })]);
             // (made once for each state of a profile: these are kept for the program's life)
             static SEEN: std::sync::Mutex<Option<std::collections::HashMap<String, &'static [Btn]>>> = std::sync::Mutex::new(None);
             let key = format!("{name}\u{1}{on}");
@@ -661,7 +689,7 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
             if !own.is_empty() { b.push(Btn { label: "Use the shared one", icon: "", act: intern(&format!("wall.shared:{name}")), primary: false, danger: false }); }
             b.push(Btn { label: "Pick", icon: "", act: intern(&format!("wall.pick:{name}")), primary: false, danger: false });
             intern_row(Row { page: "Wallpaper", key: "", def: Lit::Null, icon: "monitor", title: intern(&format!("{name} ({w}×{h})")),
-                desc: intern(&if own.is_empty() { "Same as every screen".to_string() } else { format!("Its own: {}", own.rsplit('/').next().unwrap_or("")) }), ctl: Ctl::Buttons(intern_btns(b)), show: Show::Always })
+                desc: intern(&if own.is_empty() { "Same as every screen".to_string() } else { crate::i18n::trf("Its own: {}", &[&(own.rsplit('/').next().unwrap_or(""))]) }), ctl: Ctl::Buttons(intern_btns(b)), show: Show::Always })
         }).collect();
     }
     if page == "Styles" {
@@ -682,7 +710,7 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
     }
     if page == "About" {
         let a = crate::pages::about_now();
-        let mut out = vec![intern_row(Row { page: "About", key: "", def: Lit::Null, icon: "deployed_code", title: intern(&format!("Monolith {}", crate::pages::version())), desc: "A desktop shell for niri and Hyprland. GPL-3.0. Its settings are in ~/.config/monolith/next.json",
+        let mut out = vec![intern_row(Row { page: "About", key: "", def: Lit::Null, icon: "deployed_code", title: intern(&crate::i18n::trf("Monolith {}", &[&(crate::pages::version())])), desc: "A desktop shell for niri and Hyprland. GPL-3.0. Its settings are in ~/.config/monolith/next.json",
             ctl: Ctl::Buttons(&[Btn { label: "GitHub", icon: "open_in_new", act: "open:github", primary: false, danger: false }]), show: Show::Always })];
         for (id, title, what) in &a.checks {
             let icon = match id.as_str() { "world" => "list_alt", "depclean" | "orphans" => "account_tree", "distfiles" => "download", "pkgcache" => "inventory_2", "aurcache" => "build", "flatunused" => "deployed_code", "flatdata" => "folder_delete", _ => "cleaning_services" };
@@ -833,7 +861,7 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
     let mirror = o["mirror_of"].as_str().unwrap_or("").to_string();
     let card = |t: &'static str| intern_row(Row { page: "Display", key: "", def: Lit::Null, icon: "", title: "", desc: "", ctl: Ctl::Custom(t), show: Show::Always });
     out.push(card("disp:card:start"));
-    let state = if !mirror.is_empty() && on { format!("Showing the same as {mirror}") } else if let Some((w, h, r)) = cur { format!("{w} × {h} at {} Hz, scale {}", (r as f64 / 1000.0).round(), (scale * 100.0).round() / 100.0) } else { "Off".into() };
+    let state = if !mirror.is_empty() && on { crate::i18n::trf("Showing the same as {}", &[&(mirror)]) } else if let Some((w, h, r)) = cur { format!("{w} × {h} at {} Hz, scale {}", (r as f64 / 1000.0).round(), (scale * 100.0).round() / 100.0) } else { "Off".into() };
     out.push(intern_row(Row { page: "Display", key: intern(&format!("niri-off:{block}")), def: Lit::B(true), icon: "monitor", title: intern(&label(&name)), desc: intern(&state), ctl: Ctl::Toggle, show: Show::Always }));
     if let Some((cw, ch, cr)) = cur {
         // (the sizes, biggest first; the rates at this size, fastest first)
@@ -862,6 +890,17 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
         };
         defapps().insert(format!("rot:{name}"), (TURNS[turn].0.to_string(), intern_opts(TURNS.iter().map(|t| (t.0.to_string(), t.1.to_string())).collect())));
         out.push(intern_row(Row { page: "Display", key: intern(&format!("disprot:{block}")), def: Lit::S("normal"), icon: "screen_rotation", title: "Rotation", desc: "Turns the picture for a screen that stands on its side or hangs upside down", ctl: Ctl::DynChoice(intern(&format!("rot:{name}"))), show: Show::Always }));
+        // (HDR, Hyprland's, on a screen that has it and shows its own picture: 10 bits a colour
+        // and the HDR preset in its rule. niri and mango have none yet)
+        if crate::hypr::here() && o["hdr_ok"].as_bool() == Some(true) && mirror.is_empty() {
+            let hdr = o["hdr"].as_bool() == Some(true);
+            defapps().insert(format!("hdr:{name}"), (if hdr { "1" } else { "0" }.to_string(), &[]));
+            defapps().insert(format!("sdr:{name}"), (format!("{}", o["sdr_brightness"].as_f64().unwrap_or(1.0)), &[]));
+            out.push(intern_row(Row { page: "Display", key: intern(&format!("hyprhdr:{name}")), def: Lit::B(false), icon: "contrast", title: "HDR", desc: "Brighter highlights and more colours in games and videos made for it. Still experimental in Hyprland; the screen goes dark for a moment when it changes", ctl: Ctl::Toggle, show: Show::Always }));
+            if hdr {
+                out.push(intern_row(Row { page: "Display", key: intern(&format!("hyprsdr:{name}")), def: Lit::N(1.0), icon: "brightness_medium", title: "Brightness of everything else", desc: "How bright what isn't HDR is while HDR is on: the desktop and most apps", ctl: Ctl::Number { from: 0.5, to: 2.0, step: 0.05, scale: 1.0, unit: "%", zero: "" }, show: Show::Always }));
+            }
+        }
         // (HDMI: the picture drawn smaller for a TV that zooms in; niri with Monolith's patch)
         if name.starts_with("HDMI") {
             let us = underscan().lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -873,9 +912,9 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
                 out.push(intern_row(Row { page: "Display", key: intern(&format!("underscan:{name}")), def: Lit::N(0.0), icon: "fit_screen", title: "HDMI scaling", desc: "Makes the picture smaller so a TV that zooms in shows the edges. The screen goes dark for a moment when it changes",
                     ctl: Ctl::Number { from: 0.0, to: most.max(0.5), step: 0.5, scale: 1.0, unit: "%", zero: "" }, show: Show::Always }));
             } else {
-                let why = if !driver_ok { format!("Edges cut off on a TV? This graphics driver ({driver}) can't draw the picture smaller (only AMD's and nouveau can), so turn the zoom off on the TV: Samsung, Picture Size → Fit to Screen; LG, Just Scan; Sony, Full Pixel") }
-                    else if us["restart"].as_bool() == Some(true) { format!("Installed: log out and in to start using it ({} is still running the version from before)", if crate::hypr::here() { "Hyprland" } else if crate::mango::here() { "mango" } else { "niri" }) }
-                    else { format!("Edges cut off on a TV? This needs {} with Monolith's HDMI scaling patch: turn on \"HDMI scaling\" in the installer's menu (monolith install). Until then, on the TV: Samsung, Picture Size → Fit to Screen; LG, Just Scan; Sony, Full Pixel", if crate::hypr::here() { "Hyprland's display library" } else { "niri" }) };
+                let why = if !driver_ok { crate::i18n::trf("Edges cut off on a TV? This graphics driver ({}) can't draw the picture smaller (only AMD's and nouveau can), so turn the zoom off on the TV: Samsung, Picture Size → Fit to Screen; LG, Just Scan; Sony, Full Pixel", &[&(driver)]) }
+                    else if us["restart"].as_bool() == Some(true) { crate::i18n::trf("Installed: log out and in to start using it ({} is still running the version from before)", &[&(if crate::hypr::here() { "Hyprland" } else if crate::mango::here() { "mango" } else { "niri" })]) }
+                    else { crate::i18n::trf("Edges cut off on a TV? This needs {} with Monolith's HDMI scaling patch: turn on \"HDMI scaling\" in the installer's menu (monolith install). Until then, on the TV: Samsung, Picture Size → Fit to Screen; LG, Just Scan; Sony, Full Pixel", &[&(if crate::hypr::here() { "Hyprland's display library" } else { "niri" })]) };
                 out.push(intern_row(Row { page: "Display", key: "", def: Lit::Null, icon: "fit_screen", title: "HDMI scaling", desc: intern(&why), ctl: Ctl::Info, show: Show::Always }));
             }
         }
@@ -884,7 +923,7 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
         if !others.is_empty() || !mirror.is_empty() {
             if crate::hypr::here() {
                 let mut opts = vec![(String::new(), "Off (its own screen)".to_string())];
-                opts.extend(others.iter().map(|n| (n.clone(), format!("Same as {n}"))));
+                opts.extend(others.iter().map(|n| (n.clone(), crate::i18n::trf("Same as {}", &[&(n)]))));
                 defapps().insert(format!("mirror:{name}"), (mirror.clone(), intern_opts(opts)));
                 out.push(intern_row(Row { page: "Display", key: intern(&format!("hyprmirror:{name}")), def: Lit::S(""), icon: "screen_share", title: "Mirror", desc: if mirror.is_empty() { "Show the same picture as another screen, say on a TV or projector" } else { "Shows the same as another screen (turns on with it)" }, ctl: Ctl::DynChoice(intern(&format!("mirror:{name}"))), show: Show::Always }));
             } else {
@@ -1107,6 +1146,7 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
         // (a tint: any colour is on)
         "dock.iconTint" => return get(v, "dock.iconTint").as_str().is_some_and(|x| !x.is_empty()).into(),
         "dock.radius" => return get(v, "dock.radius").as_f64().is_some_and(|x| x >= 0.0).into(),
+        "bar.radius" => return get(v, "bar.radius").as_f64().is_some_and(|x| x >= 0.0).into(),
         // (mango has no screenshot folder of its own: Monolith keeps it)
         "niri-shotdir" if crate::mango::here() => return Value::String(get(v, "capture.folder").as_str().unwrap_or("").to_string()),
         "niri-shotdir" => {
@@ -1188,10 +1228,14 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if r.key == "display:pick" { return Value::String(defapps().get("displays").map_or(String::new(), |x| x.0.clone())); }
     if let Some(n) = r.key.strip_prefix("dispsize:").and_then(|b| b.strip_prefix("output \"")).and_then(|b| b.strip_suffix('"')) { return Value::String(defapps().get(&format!("sizes:{n}")).map_or(String::new(), |x| x.0.clone())); }
     if let Some(n) = r.key.strip_prefix("disprot:").and_then(|b| b.strip_prefix("output \"")).and_then(|b| b.strip_suffix('"')) { return Value::String(defapps().get(&format!("rot:{n}")).map_or(String::new(), |x| x.0.clone())); }
+    if let Some(n) = r.key.strip_prefix("hyprhdr:") { return (defapps().get(&format!("hdr:{n}")).is_some_and(|x| x.0 == "1")).into(); }
+    if let Some(n) = r.key.strip_prefix("hyprsdr:") { return num(defapps().get(&format!("sdr:{n}")).and_then(|x| x.0.parse::<f64>().ok()).unwrap_or(1.0)); }
     if let Some(n) = r.key.strip_prefix("hyprmirror:") { return Value::String(defapps().get(&format!("mirror:{n}")).map_or(String::new(), |x| x.0.clone())); }
     // (the keyboard languages in use, by code: shown as their names; the dropdown shows the first)
     if r.key == "dock:radiuspx" { return num(get(v, "dock.radius").as_f64().unwrap_or(24.0).max(0.0)); }
+    if r.key == "bar:radiuspx" { return num(get(v, "bar.radius").as_f64().unwrap_or(14.0).max(0.0)); }
     if r.key == "kb:switch" { return Value::String(kb_switch_of(&kb_options(niri))); }
+    if r.key == "kb:main" { let raw = niri.get("input/keyboard/xkb|layout").and_then(|x| x.as_str()).map(|t| t.trim_matches('"').to_string()).unwrap_or_default(); return Value::String(raw.split(',').next().unwrap_or("").trim().to_string()); }
     if r.key == "kb:layouts" { let raw = niri.get("input/keyboard/xkb|layout").and_then(|x| x.as_str()).map(|t| t.trim_matches('"').to_string()).unwrap_or_default(); return Value::String(raw); }
     if r.key == "menus:barplace" { return Value::String(defapps().get("menus:bar").map_or(String::new(), |x| x.0.clone())); }
     if let Some(id) = r.key.strip_prefix("menuown:") { return Value::String(defapps().get(&format!("menus:ob:{id}")).map_or(String::new(), |x| x.0.clone())); }
@@ -1238,7 +1282,7 @@ fn niri_specs(rows: &[&Row]) -> Vec<String> {
             if let Some(b) = k.strip_prefix(pre) { for e in ends { out.push(format!("{b}|{e}")); } }
         }
         if k == "niri-speed:animations" { out.push("animations|slowdown".into()); }
-        if k == "kb:layouts" { out.push("input/keyboard/xkb|layout".into()); }
+        if k == "kb:layouts" || k == "kb:main" { out.push("input/keyboard/xkb|layout".into()); }
         if k == "kb:switch" { out.push("input/keyboard/xkb|options".into()); }
         if let Some(side) = k.strip_prefix("border:").and_then(|r| r.split(':').next()) { out.push(format!("layout/border|{side}-color")); out.push(format!("layout/border|{side}-gradient")); }
         if k == "anim:preset" { for a in ANIM_KINDS { out.push(format!("animations|{a}")); } out.push("animations|off".into()); }
@@ -1352,6 +1396,7 @@ fn has_material(v: &Value) -> bool {
 /// (the feel is the compositor's spring: not for the switches Monolith draws itself on niri, nor when it's off)
 fn ws_feel(v: &Value) -> bool { let st = get(v, "animations.workspaceSwitch.style"); let st = st.as_str().unwrap_or("slidevert"); st != "off" && (crate::hypr::here() || (st != "fade" && st != "slide")) }
 fn dock_own_radius(v: &Value) -> bool { get(v, "dock.radius").as_f64().is_some_and(|x| x >= 0.0) }
+fn bar_own_radius(v: &Value) -> bool { get(v, "bar.radius").as_f64().is_some_and(|x| x >= 0.0) }
 fn fav_beside(v: &Value) -> bool { matches!(get(v, "search.favPlace").as_str(), Some("left" | "right")) }
 fn fav_above(v: &Value) -> bool { !fav_beside(v) }
 fn bar_hangs(v: &Value) -> bool { matches!(get(v, "bar.style").as_str().unwrap_or("solid"), "solid" | "fill") }
@@ -1365,6 +1410,7 @@ pub fn rows_of(v: &Value, niri: &serde_json::Map<String, Value>, page: &str) -> 
     // (the Bar page is laid out by hand: barpage.rs)
     if page == "BarLayout" { return with_lines(crate::barpage::rows()); }
     if page == "DeskMenu" { return crate::barpage::menu_rows(); }
+    if page == "StartLogo" { return crate::barpage::logo_rows(); }
     let made: Vec<&'static Row> = crate::prefs_data::ROWS.iter().filter(|r| r.page == page).collect();
     if page == "SoundEffects" {
         let extra: Vec<&'static Row> = CUSTOM.iter().filter(|r| r.page == page && !made.iter().any(|g| g.key == r.key)).collect();
@@ -1500,7 +1546,7 @@ pub fn dump_rows() {
     for c in cats_now() { for t in c.tabs {
         println!("=== {} ({}: {} › {})", t.2, t.0, c.title, t.1);
         let page = t.2;
-        let rows: Vec<&'static Row> = if page == "BarLayout" { with_lines(crate::barpage::rows()) } else if page == "DeskMenu" { crate::barpage::menu_rows() } else {
+        let rows: Vec<&'static Row> = if page == "BarLayout" { with_lines(crate::barpage::rows()) } else if page == "DeskMenu" { crate::barpage::menu_rows() } else if page == "StartLogo" { crate::barpage::logo_rows() } else {
             let made: Vec<&'static Row> = crate::prefs_data::ROWS.iter().filter(|r| r.page == page).collect();
             let extra: Vec<&'static Row> = CUSTOM.iter().filter(|r| r.page == page && (r.key.is_empty() || !made.iter().any(|g| g.key == r.key))).collect();
             with_lines(in_order(page, made.into_iter().chain(extra).chain(dyn_rows(page)).collect()))
@@ -1923,6 +1969,7 @@ impl Prefs {
                 Do::Nothing
             }
             Hit::Slide(_) | Hit::Over(_) | Hit::Chip(..) | Hit::CpOpen(_) | Hit::CpPart(_) => Do::Nothing,
+            Hit::Set(k, id) if k.starts_with("tray:") => crate::barpage::tray_pick(self, k, id),
             Hit::Set("act", act) => Do::Act(act),
             Hit::Set("noop", _) => Do::Nothing,
             Hit::Set("ovr:open" | "adj:track", _) => Do::Nothing,
@@ -2157,10 +2204,11 @@ fn number_text(v: f64, unit: &str, zero: &str, step: f64, from: f64) -> String {
 
 /// the words of `t` that fit in `room` at `px`, on up to `max` lines
 pub(crate) fn wrap(p: &mut Painter, t: &str, px: f32, room: f32, max: usize) -> Vec<String> {
+    let t = crate::i18n::tr(t);
     let mut out: Vec<String> = Vec::new();
     let mut cur = String::new();
-    for w in t.split_whitespace() {
-        let next = if cur.is_empty() { w.to_string() } else { format!("{cur} {w}") };
+    for (sp, w) in crate::i18n::units(t) {
+        let next = crate::i18n::join(&cur, (sp, w));
         if p.width(&next, px) > room && !cur.is_empty() {
             out.push(std::mem::replace(&mut cur, w.to_string()));
             if out.len() == max { break; }
@@ -2372,7 +2420,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         let me = crate::lock::user();
         p.text_k(&mut pm, &me, (sx + 72.0) * s, (ay - 9.0) * s, 14.0 * s, text, 5);
         let ver = std::fs::read_to_string(crate::helper::shell_dir().map(|d| d.join("../version.txt")).unwrap_or_default()).unwrap_or_default();
-        p.text_k(&mut pm, &format!("Monolith {}", ver.trim()), (sx + 72.0) * s, (ay + 10.0) * s, 11.0 * s, sub, 0);
+        p.text_k(&mut pm, &crate::i18n::trf("Monolith {}", &[&(ver.trim())]), (sx + 72.0) * s, (ay + 10.0) * s, 11.0 * s, sub, 0);
         hits.push((sx + 8.0, top + 8.0, sw - 16.0, 64.0, Hit::Me));
     }
     // the search box (ui/Field.qml: a line round it in the accent while it's typed in)
@@ -3380,6 +3428,12 @@ pub fn workspaces_load() {
 fn prefs_on(key: &str) -> bool { get(&load(), key).as_bool() == Some(true) }
 
 /// the screens, in `niri msg -j outputs`' shape (Hyprland's by scripts/hypr_monitors.py)
+/// a screen's HDR switch or its brightness as just set, shown before the compositor is read back
+pub fn hdr_said(name: &str, hdr: Option<bool>, sdr: Option<f64>) {
+    if let Some(h) = hdr { defapps().insert(format!("hdr:{name}"), (if h { "1" } else { "0" }.to_string(), &[])); }
+    if let Some(b) = sdr { defapps().insert(format!("sdr:{name}"), (format!("{b}"), &[])); }
+}
+
 pub fn outputs() -> Value {
     // (mango: asked over Wayland, wlr-output-management; its own IPC has no list of sizes and rates)
     if crate::mango::here() { return crate::mangoout::outputs(); }
@@ -4034,7 +4088,7 @@ fn gallery_height(src: &str) -> f32 {
 /// a card: a little window in its own colours (the wallpaper's, `now`, when it has none), with
 /// its corners and outline; the one picked ringed in the accent
 #[allow(clippy::too_many_arguments)]
-fn gallery_card(p: &mut Painter, pm: &mut PixmapMut, c: &Card, x: f32, y: f32, w: f32, h: f32, s: f32, picked: bool, hover: bool, now: (tiny_skia::Color, tiny_skia::Color, tiny_skia::Color, tiny_skia::Color, tiny_skia::Color)) {
+pub(crate) fn gallery_card(p: &mut Painter, pm: &mut PixmapMut, c: &Card, x: f32, y: f32, w: f32, h: f32, s: f32, picked: bool, hover: bool, now: (tiny_skia::Color, tiny_skia::Color, tiny_skia::Color, tiny_skia::Color, tiny_skia::Color)) {
     let col = |v: (u8, u8, u8)| crate::draw::c(v.0, v.1, v.2, 255);
     let (base, surf, text, sub, acc) = match c.own { Some(o) => (col(o[0]), col(o[1]), col(o[2]), col(o[3]), col(o[4])), None => now };
     // (its own corners, whatever the shell's are now: drawn as a path here, not through the look)

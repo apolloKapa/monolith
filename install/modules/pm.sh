@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Package manager backend: Arch and Arch-based distros (pacman + yay/paru), Gentoo and Gentoo-based
-# distros (Portage, everything built from source; see pm/portage.sh), or Fedora and Fedora-based
-# distros (dnf; see pm/dnf.sh).
+# distros (Portage, everything built from source; see pm/portage.sh), Fedora and Fedora-based
+# distros (dnf; see pm/dnf.sh), or Void Linux (xbps, glibc or musl; see pm/xbps.sh).
 
 PM_MODULES_DIR="$(dirname "$(realpath "${BASH_SOURCE[0]}")")/pm"
 # which distro: /etc/os-release, else /usr/lib/os-release (where the standard says to look next;
@@ -14,6 +14,8 @@ elif command -v emerge &>/dev/null; then
     PM_NAME="portage"
 elif command -v dnf &>/dev/null && command -v rpm &>/dev/null; then
     PM_NAME="dnf"
+elif command -v xbps-install &>/dev/null; then
+    PM_NAME="xbps"
 else
     PM_NAME="pacman"
 fi

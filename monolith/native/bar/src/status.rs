@@ -48,7 +48,7 @@ impl Nm {
 }
 
 fn net_nmcli() -> String {
-    let out = Command::new("nmcli").args(["-t", "-f", "TYPE,STATE", "device"]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+    let out = crate::reap::plain_words(Command::new("nmcli").args(["-t", "-f", "TYPE,STATE", "device"])).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
     if out.lines().any(|l| l == "ethernet:connected") { "lan".into() } else if out.lines().any(|l| l == "wifi:connected") { "wifi".into() } else { "signal_disconnected".into() }
 }
 

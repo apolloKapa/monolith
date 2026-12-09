@@ -56,13 +56,13 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
             let said = PLACE_SAID.lock().map(|s| s.clone()).unwrap_or_default();
             if said.is_empty() { place } else { format!("{place}   ·   {said}") }
         }
-        ("General", "Weather refresh") => { let n = num(v, "weather.interval", 20.0).round().clamp(1.0, 60.0) as i64; format!("How often it looks again: every {n} {}", if n == 1 { "minute" } else { "minutes" }) }
-        ("About", "Check automatically") => { let n = num(v, "updates.interval", 60.0).round().clamp(1.0, 60.0) as i64; format!("In the background, every {n} {}", if n == 1 { "minute" } else { "minutes" }) }
+        ("General", "Weather refresh") => { let n = num(v, "weather.interval", 20.0).round().clamp(1.0, 60.0) as i64; crate::i18n::trf("How often it looks again: every {} {}", &[&(n), &(if n == 1 { "minute" } else { "minutes" })]) }
+        ("About", "Check automatically") => { let n = num(v, "updates.interval", 60.0).round().clamp(1.0, 60.0) as i64; crate::i18n::trf("In the background, every {} {}", &[&(n), &(if n == 1 { "minute" } else { "minutes" })]) }
         ("About", "Experimental features") => if on(v, "experimental.enabled", false) { "On: Desktop mode is in Settings → Desktop. Turning this off turns Desktop mode off too".into() } else { "Things still being made, like Desktop mode (a taskbar, a start menu and floating windows)".into() },
-        ("Appearance", "Font") => format!("Used everywhere in the shell{}. + adds fonts from files", if word(v, "theme.font", "").is_empty() { format!(" (the style's own, {})", crate::draw::style_value("font").as_str().unwrap_or("JetBrains Mono")) } else { String::new() }),
-        ("Appearance", "Icons") => { let now = themes_now().icon_theme; format!("The icon pack apps and the shell use{}. The shell restarts for a moment to load a new one. + adds one from a folder", if now.is_empty() { String::new() } else { format!(" (now {now})") }) }
-        ("Appearance", "Cursor") => { let now = themes_now().cursor_theme; format!("Theme and size, for {} and apps{}. + adds one from a folder", if crate::hypr::here() { "Hyprland" } else if crate::mango::here() { "mango" } else { "niri" }, if now.is_empty() { String::new() } else { format!(" (now {now})") }) }
-        ("Animations", "Speed") => { let x = num(v, "theme.animSpeed", 1.0); if (x - 1.0).abs() < 1e-9 { "1 × is normal. Higher is faster, lower is slower".into() } else { format!("Animations take {} × as long as normal ({})", times(x), if x > 1.0 { "faster" } else { "slower" }) } }
+        ("Appearance", "Font") => crate::i18n::trf("Used everywhere in the shell{}. + adds fonts from files", &[&(if word(v, "theme.font", "").is_empty() { format!(" (the style's own, {})", crate::draw::style_value("font").as_str().unwrap_or("JetBrains Mono")) } else { String::new() })]),
+        ("Appearance", "Icons") => { let now = themes_now().icon_theme; crate::i18n::trf("The icon pack apps and the shell use{}. The shell restarts for a moment to load a new one. + adds one from a folder", &[&(if now.is_empty() { String::new() } else { format!(" (now {now})") })]) }
+        ("Appearance", "Cursor") => { let now = themes_now().cursor_theme; crate::i18n::trf("Theme and size, for {} and apps{}. + adds one from a folder", &[&(if crate::hypr::here() { "Hyprland" } else if crate::mango::here() { "mango" } else { "niri" }), &(if now.is_empty() { String::new() } else { format!(" (now {now})") })]) }
+        ("Animations", "Speed") => { let x = num(v, "theme.animSpeed", 1.0); if (x - 1.0).abs() < 1e-9 { "1 × is normal. Higher is faster, lower is slower".into() } else { crate::i18n::trf("Animations take {} × as long as normal ({})", &[&(times(x)), &(if x > 1.0 { "faster" } else { "slower" })]) } }
         ("Wallpaper", "Pick a wallpaper") => format!("{} pictures and videos, for every screen", crate::wallpick::list().len()),
         ("Styles", "Edit colours") => {
             let Some((key, _, _)) = edit_theme(v) else { return None };
@@ -75,14 +75,14 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
                 let t = parts.join(", ");
                 let mut c = t.chars();
                 format!("{}{} in {name}", c.next().map(|f| f.to_uppercase().collect::<String>()).unwrap_or_default(), c.as_str())
-            } else { format!("Change {name}: its hue, saturation, brightness and contrast, or any single colour") };
+            } else { crate::i18n::trf("Change {}: its hue, saturation, brightness and contrast, or any single colour", &[&(name)]) };
             format!("{what}. Each theme keeps its own changes")
         }
-        ("Styles", "The shell's look") => format!("Shapes, outlines, shadows and type, with colours to match. Now {}. You can still pick other colours below", style_name()),
+        ("Styles", "The shell's look") => crate::i18n::trf("Shapes, outlines, shadows and type, with colours to match. Now {}. You can still pick other colours below", &[&(style_name())]),
         ("Styles", "Where the colours come from") => {
             let pal = palette_name(v);
             let now = match pal.as_str() { "wallpaper" => "your wallpaper".to_string(), "style" => format!("the {} style", style_name()), x => format!("the {x} theme") };
-            format!("Now: {now}. A colour theme below works with any style")
+            crate::i18n::trf("Now: {}. A colour theme below works with any style", &[&(now)])
         }
         ("Effects", "Transparency") => if liquid() { "Liquid glass is glass: it's always see-through".into() } else if transparent { "The bar, menus, dock and pop-ups are see-through. Off: plain, solid panels".into() } else { "Off: the bar, menus, dock and pop-ups are plain and solid, with no blur".into() },
         ("Effects", "Blur behind panels") => if liquid() { "Off with Liquid glass: it's glass already, and bends and frosts what's behind it by itself".into() }
@@ -90,7 +90,7 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
             else { "Blurs what's behind the bar, menus, dock and pop-ups, so text on them stays readable".into() },
         ("Effects", "Material") => if liquid() { "Liquid glass is a material of its own".into() } else {
             let own = crate::draw::style_value("material").as_str().map(|m| match m { "concrete" => "concrete", "paper" => "paper", "steel" => "brushed steel", x => x }.to_string()).filter(|m| !m.is_empty());
-            format!("What the bar, menus and dock are made of{}", own.map(|m| format!(" ({}'s own: {m})", style_name())).unwrap_or_default())
+            crate::i18n::trf("What the bar, menus and dock are made of{}", &[&(own.map(|m| format!(" ({}'s own: {m})", style_name())).unwrap_or_default())])
         },
         ("Effects", "Shadows") => if crate::draw::look().hard_shadow > 0.0 { "Your style draws its own hard shadow; these settings change the soft one other styles use".into() } else { "The soft shadow under the bar, menus, the dock, pop-ups and cards".into() },
         ("Fastfetch", "Fastfetch's own colours") => if on(v, "fastfetch.defaultColors", false) { "On: the greeting keeps fastfetch's normal colours (your distribution's logo colours), not the shell's".into() } else { "Off: the greeting takes the shell's colours. On: it keeps fastfetch's normal ones".into() },
@@ -124,16 +124,16 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
             let bar_now = if b == "same" { bar_default(v) } else { b.clone() };
             if b == "same" && f.is_empty() { "Follows the defaults".into() }
             else if bar_now != "off" { "Out of the bar".into() }
-            else { format!("Floats: {}", FLOAT_PLACES.iter().find(|p| p.0 == if f.is_empty() { word(v, "menus.position", "center") } else { f.clone() }).map_or("the default place".to_string(), |p| p.1.to_lowercase())) }
+            else { crate::i18n::trf("Floats: {}", &[&(FLOAT_PLACES.iter().find(|p| p.0 == if f.is_empty() { word(v, "menus.position", "center") } else { f.clone() }).map_or("the default place".to_string(), |p| p.1.to_lowercase()))]) }
         }
         ("Input", "Keyboard languages") => "The layouts you type in. Pick one to add it or take it out (up to four); the first is the one you start in. Switch language with (below) sets the keys that change it".into(),
         ("Apps", "Apps in the launcher") => { let n = get(v, "search.hidden").as_array().map_or(0, |a| a.len()); if n == 0 { "All shown. Switch one off to hide it (it stays installed), or right-click it in the launcher → Hide".into() } else { format!("{n} {}: still installed, just not in the launcher", if n == 1 { "app hidden" } else { "apps hidden" }) } }
         ("Software", "Startup apps") => { let n = startup_count(); format!("{} when you log in. Search for an app (or show them all) and switch it on", match n { 0 => "Nothing starts".to_string(), 1 => "1 app starts".to_string(), n => format!("{n} apps start") }) }
-        ("SoundEffects", "How they're played") => format!("Now with {}{}", which_player(), if word(v, "sounds.player", "auto") == "auto" { ". Automatic: Qt's own audio, or the system's player when there's no sound server for Qt" } else { "" }),
-        ("SoundEffects", "Your sounds folder") => format!("One .wav for each sound; missing ones are silent. Names: {}, notify", SOUND_EVENTS.iter().map(|e| e.0).collect::<Vec<_>>().join(", ")),
+        ("SoundEffects", "How they're played") => crate::i18n::trf("Now with {}{}", &[&(which_player()), &(if word(v, "sounds.player", "auto") == "auto" { ". Automatic: Qt's own audio, or the system's player when there's no sound server for Qt" } else { "" })]),
+        ("SoundEffects", "Your sounds folder") => crate::i18n::trf("One .wav for each sound; missing ones are silent. Names: {}, notify", &[&(SOUND_EVENTS.iter().map(|e| e.0).collect::<Vec<_>>().join(", "))]),
         ("SoundEffects", "Its sound") => match word(v, "notifications.soundStyle", if word(v, "notifications.soundFile", "").is_empty() { "tone" } else { "file" }).as_str() {
             "tone" => "One of Monolith's tones (urgent ones get an alert)".to_string(),
-            "pack" => format!("The sound pack's chime ({})", SOUND_PACKS.iter().find(|p| p.0 == word(v, "sounds.pack", "soft")).map_or("Soft", |p| p.1)),
+            "pack" => crate::i18n::trf("The sound pack's chime ({})", &[&(SOUND_PACKS.iter().find(|p| p.0 == word(v, "sounds.pack", "soft")).map_or("Soft", |p| p.1))]),
             "file" => "A sound file of your own".to_string(),
             _ => "The system's message sound (Monolith's tone when it has none)".to_string(),
         },
@@ -149,7 +149,7 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
             let pool = match from.as_str() { "favourites" => favs, f => { let all = crate::wallpick::list(); all.iter().filter(|p| { let live = crate::wall::is_live(&p.to_string_lossy()); match f { "live" => live, "all" => true, _ => !live } }).count() } };
             if title == "From" { return Some(if from == "favourites" && favs == 0 { "No favourites yet: star wallpapers in the picker (the star on a card, or S)".into() } else { format!("{pool} wallpapers") }); }
             if !on(v, "wallpaper.playlist.on", false) { "Off".into() }
-            else { format!("{}   ·   not during Game mode", if word(v, "wallpaper.playlist.mode", "every") == "times" { "At the times below".to_string() } else { format!("Every {} min, from {pool} wallpapers", num(v, "wallpaper.playlist.minutes", 30.0).round() as i64) }) }
+            else { format!("{}   ·   not during Game mode", if word(v, "wallpaper.playlist.mode", "every") == "times" { "At the times below".to_string() } else { crate::i18n::trf("Every {} min, from {} wallpapers", &[&(num(v, "wallpaper.playlist.minutes", 30.0).round() as i64), &(pool)]) }) }
         }
         ("Devices", "Microphone level") => { let d = devices_now(); d.mics.iter().find(|m| m.2).or(d.mics.first()).map(|m| m.1.clone()).unwrap_or_else(|| "No microphone".into()) }
         ("Devices", "Look through the camera") => { let c = devices_now().camera; if c.is_empty() { "No camera found".into() } else { c } }
@@ -158,10 +158,10 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
         ("WorkspaceSwitch", "Feel") => if word(v, "animations.workspaceSwitch.feel", "smooth") == "bouncy" { "Goes a little past and settles back".into() } else { "Eases in and stops, no bounce".into() },
         ("Menus", "Hanging from the bar") => if word(v, "menus.hangLook", "same") == "under" { "A darker shade than the bar, as if the menu hung from behind it".into() } else { "The bar's own shade: the bar and the menu read as one piece".into() },
         ("Capture", "File type") => match word(v, "capture.format", "png").as_str() { "png" => "PNG: exact, bigger files", "jpg" => "JPEG: small, slightly blurry text", _ => "WebP: small and sharp" }.into(),
-        ("Capture", "Editor") => { let e = word(v, "capture.editor", "builtin"); if e == "builtin" { "Monolith's own: pen, highlighter, arrows, boxes, text, numbered steps, pixelate and crop".into() } else { format!("Opens in {e}") } }
+        ("Capture", "Editor") => { let e = word(v, "capture.editor", "builtin"); if e == "builtin" { "Monolith's own: pen, highlighter, arrows, boxes, text, numbered steps, pixelate and crop".into() } else { crate::i18n::trf("Opens in {}", &[&(e)]) } }
         ("Idle", "When you're away") => if on(v, "idle.enabled", false) { "Lock, dim, turn the screens off and sleep after the times below (playing media and Stay awake hold it off)".into() } else { "Off: nothing happens when you're away (no lock, the screens stay on, no sleep)".into() },
         ("Idle", "Each screen its own lock screen") => if on(v, "lock.perScreen", false) { "Every screen has its own widgets and its own place for the password box (e.g. the clock on one, the password and news on the other)".into() } else { "Off: every screen shows the same lock screen".into() },
-        ("Idle", "Password box on") => { let s = word(v, "lock.passwordScreen", ""); if s.is_empty() { "Every screen".into() } else { format!("Only {s}. You can type on any screen: the others show the dots and point you to it") } }
+        ("Idle", "Password box on") => { let s = word(v, "lock.passwordScreen", ""); if s.is_empty() { "Every screen".into() } else { crate::i18n::trf("Only {}. You can type on any screen: the others show the dots and point you to it", &[&(s)]) } }
         ("Idle", "Run a command when you're away") => if on(v, "idle.enabled", false) { "After the time you set; the second command runs when you're back (optional)".into() } else { "These run only while When you're away is on".into() },
         ("Night", "Schedule") => match word(v, "nightlight.schedule", "always").as_str() {
             "sun" => if get(v, "weather.location").is_object() { "From sunset to sunrise where you are" } else { "Sunset to sunrise needs your location (General → You & weather)" },
@@ -170,7 +170,7 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
         }.into(),
         ("Search", "Height") => if num(v, "search.height", 0.0) > 0.0 { "The apps' part is always this tall (the whole launcher a little more)".into() } else { "Auto: as tall as the results shown (below), plus the favourites".into() },
         ("Search", "Hide apps from the launcher") => { let n = get(v, "search.hidden").as_array().map_or(0, |a| a.len()); format!("{} hidden now. Pick which apps show in Apps in the launcher, the next tab (or right-click one in the launcher → Hide)", if n == 0 { "No".to_string() } else { n.to_string() }) }
-        ("Profiles", "Save these settings as a profile") => format!("Everything: style, bar, dock, widgets, menus, sounds… {}", if on(v, "profiles.withWallpaper", true) { "and the wallpaper" } else { "but not the wallpaper (switching keeps yours)" }),
+        ("Profiles", "Save these settings as a profile") => crate::i18n::trf("Everything: style, bar, dock, widgets, menus, sounds… {}", &[&(if on(v, "profiles.withWallpaper", true) { "and the wallpaper" } else { "but not the wallpaper (switching keeps yours)" })]),
         ("SysMon", "Clicking the bar's stats") => if on(v, "sysmon.dropdown", true) { "Drops down live graphs and the busiest apps (end one from there)".into() } else { "Opens the control center's Monitor".into() },
         _ => return None,
     })
@@ -817,9 +817,9 @@ pub fn bar_places(v: &Value) -> Vec<(&'static str, String, String)> {
     let edge = word(v, "bar.position", "top");
     let frame = if word(v, "bar.style", "") == "frame" { ", through the frame" } else { "" };
     let mut out = vec![("off", "Off: menus float".to_string(), "Menus open where the floating setting below says".to_string()),
-        ("start", (if side { "From the bar, top" } else { "From the bar, left" }).to_string(), format!("Grows {grows} out of the bar at its {} end", if side { "top" } else { "left" })),
-        ("center", "From the bar, middle".to_string(), format!("Grows {grows} out of the bar, in the middle")),
-        ("end", (if side { "From the bar, bottom" } else { "From the bar, right" }).to_string(), format!("Grows {grows} out of the bar at its {} end", if side { "bottom" } else { "right" }))];
+        ("start", (if side { "From the bar, top" } else { "From the bar, left" }).to_string(), crate::i18n::trf("Grows {} out of the bar at its {} end", &[&(grows), &(if side { "top" } else { "left" })])),
+        ("center", "From the bar, middle".to_string(), crate::i18n::trf("Grows {} out of the bar, in the middle", &[&(grows)])),
+        ("end", (if side { "From the bar, bottom" } else { "From the bar, right" }).to_string(), crate::i18n::trf("Grows {} out of the bar at its {} end", &[&(grows), &(if side { "bottom" } else { "right" })]))];
     for (id, name, what) in [("left", "From the left edge", "Slides out of the screen's left side"), ("right", "From the right edge", "Slides out of the screen's right side"), ("bottom", "From the bottom edge", "Slides up out of the screen's bottom")] {
         if id != edge { out.push((id, name.to_string(), format!("{what}{frame}"))); }
     }
@@ -1204,7 +1204,7 @@ pub fn themes_add(kind: &'static str) {
             let _ = std::fs::create_dir_all(&dir);
             let n = files.iter().filter(|f| std::path::Path::new(f).file_name().is_some_and(|b| std::fs::copy(f, std::path::Path::new(&dir).join(b)).is_ok())).count();
             let _ = std::process::Command::new("fc-cache").args(["-f", &dir]).status();
-            say("preferences-desktop-font", &if n == 1 { "Added a font".to_string() } else { format!("Added {n} fonts") }, if n > 0 { "Pick it in Settings → Appearance → Font" } else { "Nothing could be copied" });
+            say("preferences-desktop-font", &if n == 1 { "Added a font".to_string() } else { crate::i18n::trf("Added {} fonts", &[&(n)]) }, if n > 0 { "Pick it in Settings → Appearance → Font" } else { "Nothing could be copied" });
             return;
         }
         let what = if kind == "icons" { "icon pack" } else { "cursor theme" };
@@ -1214,10 +1214,10 @@ pub fn themes_add(kind: &'static str) {
         let Some(dir) = crate::helper::shell_dir() else { return };
         let out = std::process::Command::new("python3").arg(dir.join("scripts/themes.py")).args(["add", kind, &d]).output().map(|o| o.stdout).unwrap_or_default();
         let Ok(r) = serde_json::from_slice::<Value>(&out) else { return };
-        if let Some(e) = r["error"].as_str() { say("dialog-warning", &format!("Couldn't add that {what}"), e); return; }
+        if let Some(e) = r["error"].as_str() { say("dialog-warning", &crate::i18n::trf("Couldn't add that {}", &[&(what)]), e); return; }
         let added: Vec<&str> = r["added"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).collect();
         if added.is_empty() { return; }
-        say(if kind == "icons" { "preferences-desktop-icons" } else { "input-mouse" }, &if added.len() == 1 { format!("Added {}", added[0]) } else { format!("Added {} {what}s", added.len()) },
+        say(if kind == "icons" { "preferences-desktop-icons" } else { "input-mouse" }, &if added.len() == 1 { crate::i18n::trf("Added {}", &[&(added[0])]) } else { crate::i18n::trf("Added {} {}s", &[&(added.len()), &(what)]) },
             &format!("{} in Settings → Appearance now: pick {} to use it", if added.len() == 1 { "It's" } else { "They're" }, if added.len() == 1 { "it" } else { "one" }));
         themes_load(kind);
     });
@@ -1440,7 +1440,7 @@ pub fn ws_styles(v: &Value) -> Vec<(&'static str, String)> {
     if word(v, "animations.workspaceSwitch.style", "slidevert") == "fx" {
         let own = crate::wsfx::style_effect(crate::draw::style_now()["fx"].as_str().unwrap_or(""));
         let name = crate::wsfx::EFFECTS.iter().find(|e| e.0 == own).map_or("Glitch", |e| e.1);
-        out.push(("fx", format!("The style's own ({name})")));
+        out.push(("fx", crate::i18n::trf("The style's own ({})", &[&(name)])));
     }
     for (k, n) in crate::wsfx::EFFECTS { out.push((k, n.to_string())); }
     out.push(("off", "Off".into()));
@@ -1560,7 +1560,7 @@ fn mini_card(p: &mut Painter, pm: Option<&mut PixmapMut>, i: usize, x: f32, y: f
         let (ow, oc) = crate::draw::outline(text, accent);
         crate::prefs::boxed(pm, x, y, w, total, 20.0, container, ow, oc, s);
         crate::cc::glyph_f(p, pm, "view_agenda", ix + 9.0, iy + 14.0 + 20.0, 18.0, accent, s, true);
-        p.text_k(pm, &format!("Mini bar {}", i + 1), (ix + 26.0) * s, (iy + 14.0 + 20.0) * s, 13.0 * s, text, 5);
+        p.text_k(pm, &crate::i18n::trf("Mini bar {}", &[&(i + 1)]), (ix + 26.0) * s, (iy + 14.0 + 20.0) * s, 13.0 * s, text, 5);
         p.text_k(pm, "When it shows", ix * s, (iy + y_show + 20.0) * s, 11.0 * s, text, 0);
         p.text_k(pm, "Size", ix * s, (iy + y_size + 20.0) * s, 11.0 * s, text, 0);
         p.text_k(pm, "Modules: tap to add or take out", ix * s, (iy + y_words + 7.0) * s, 11.0 * s, sub, 0);
@@ -1869,7 +1869,7 @@ fn theme_cards_all(p: &mut Painter, pm: Option<&mut PixmapMut>, x: f32, y: f32, 
     let mut yy = y;
     let matu = words.iter().all(|w| "matugen wallpaper from your wallpaper material you".contains(w));
     if shown.is_empty() && !matu && !words.is_empty() {
-        if let Some(pm) = pm.as_deref_mut() { p.text_k(pm, &format!("No colour theme matches \u{201c}{}\u{201d}", filter.trim()), (x + 6.0) * s, (yy + 9.0) * s, 13.0 * s, sub, 0); }
+        if let Some(pm) = pm.as_deref_mut() { p.text_k(pm, &crate::i18n::trf("No colour theme matches \u{201c}{}\u{201d}", &[&filter.trim()]), (x + 6.0) * s, (yy + 9.0) * s, 13.0 * s, sub, 0); }
         return 18.0;
     }
     let cw = (w - 24.0) / 4.0;
@@ -1989,6 +1989,8 @@ pub fn preview_cap(h: Option<f32>) { PREVIEW_CAP.with(|c| c.set(h)); }
 
 /// a part of a page drawn by itself: its height (drawn too when there's a picture to draw on)
 pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: f32, _w: f32, s: f32, _st: &mut Prefs, _hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> Option<f32> {
+    // the start button's logo: Automatic, then every logo there is, as tiles to pick from
+    if kind == "startlogo" { return Some(start_logos(p, pm, x, y, _w, s, _st, _hits)); }
     // a line across the page between two of its parts (prefs.rs: with_lines): a hairline, wavy
     // when the dividers are (Styles → Wavy lines), as the one between the sidebar's groups
     if kind == "line" {
@@ -2016,7 +2018,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                 let (ow, oc) = crate::draw::outline(text, accent);
                 crate::prefs::boxed(pm, x, y, w, 104.0, 16.0, container, ow, oc, s);
                 let fam = get(&st.v, "theme.font").as_str().filter(|f| !f.is_empty()).map(String::from).or_else(|| crate::draw::style_value("font").as_str().map(String::from)).unwrap_or_else(|| "JetBrains Mono".into());
-                p.text_k(pm, &format!("Preview: {fam}"), (x + 18.0) * s, (y + 21.0) * s, 11.0 * s, sub, 0);
+                p.text_k(pm, &crate::i18n::trf("Preview: {}", &[&(fam)]), (x + 18.0) * s, (y + 21.0) * s, 11.0 * s, sub, 0);
                 p.text_k(pm, "The quick brown fox jumps over the lazy dog", (x + 18.0) * s, (y + 50.0) * s, 26.0 * s, text, 0);
                 p.text_k(pm, "Settings  ·  21:47  ·  Wi-Fi on  ·  0123456789  ·  Àéîõü", (x + 18.0) * s, (y + 81.0) * s, 15.0 * s, sub, 0);
             }
@@ -2027,8 +2029,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             return part(p, pm, &format!("text:{t}"), x, y, w, s, st, hits);
         }
         "ws:intro" => {
-            let t = format!("How workspaces move when you switch between them. Point at the preview to play it.{} The effects (Ripples, Frost, Pencil, Phosphor line, Fold, Dust, Shutter, Sheen, Glitch) slide the workspaces up and down with light over them going the same way; any of them goes with any style.",
-                if crate::hypr::here() { "" } else { " niri itself only slides workspaces up and down, so the others are drawn by Monolith over your wallpaper: Fade (the new workspace fades in), Slide and fade (it fades in as niri slides it) and Slide sideways (it's uncovered from one side to the other; the old workspace can't be shown leaving). niri's other animations are in Speeds & windows." });
+            let t = crate::i18n::trf("How workspaces move when you switch between them. Point at the preview to play it.{} The effects (Ripples, Frost, Pencil, Phosphor line, Fold, Dust, Shutter, Sheen, Glitch) slide the workspaces up and down with light over them going the same way; any of them goes with any style.", &[&(if crate::hypr::here() { "" } else { " niri itself only slides workspaces up and down, so the others are drawn by Monolith over your wallpaper: Fade (the new workspace fades in), Slide and fade (it fades in as niri slides it) and Slide sideways (it's uncovered from one side to the other; the old workspace can't be shown leaving). niri's other animations are in Speeds & windows." })]);
             return part(p, pm, &format!("text:{t}"), x, y, w, s, st, hits);
         }
         // "Style", and Back to default once another than Island is picked
@@ -2404,7 +2405,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                 for (i, (label, key)) in [("System", "os"), ("Kernel", "kernel"), ("CPU", "cpu"), ("GPU", "gpu"), ("Memory", "mem"), ("Compositor", "niri"), ("Shell", "shell")].iter().enumerate() {
                     let ly = y + pad - 2.0 + 18.0 + 10.0 + i as f32 * 22.0 + 11.0;
                     p.text_k(pm, label, (x + pad) * s, ly * s, 12.0 * s, sub, 0);
-                    let val = if *key == "shell" { format!("Monolith {} (native)", version()) } else { a.info.get(*key).cloned().unwrap_or_else(|| "…".into()) };
+                    let val = if *key == "shell" { crate::i18n::trf("Monolith {} (native)", &[&(version())]) } else { a.info.get(*key).cloned().unwrap_or_else(|| "…".into()) };
                     let mut val = val;
                     let room = (w - 2.0 * pad - 140.0) * s;
                     val = p.fit(&val, 12.0 * s, 0, room);
@@ -2465,9 +2466,9 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                 let icon = if a.state == "checking" { "progress_activity" } else if a.newer { "upgrade" } else if a.state == "offline" { "cloud_off" } else { "verified" };
                 crate::cc::glyph_f(p, pm, icon, x + 18.0 + 26.0, y + 18.0 + 26.0, 28.0, if a.newer { on_accent } else { accent }, s, true);
                 let head = if a.state == "checking" { "Looking for updates…".to_string() }
-                    else if a.newer { format!("A new version is here{}", if !a.new_version.is_empty() && !["new", "git", mine.as_str()].contains(&a.new_version.as_str()) { format!(": {}", a.new_version) } else { String::new() }) }
+                    else if a.newer { crate::i18n::trf("A new version is here{}", &[&(if !a.new_version.is_empty() && !["new", "git", mine.as_str()].contains(&a.new_version.as_str()) { format!(": {}", a.new_version) } else { String::new() })]) }
                     else if a.state == "offline" { "Couldn't reach GitHub".to_string() } else { "Monolith is up to date".to_string() };
-                let mut sub_t = format!("You have {}", if mine.is_empty() { "?" } else { &mine });
+                let mut sub_t = crate::i18n::trf("You have {}", &[&(if mine.is_empty() { "?" } else { &mine })]);
                 if a.newer && !a.log.is_empty() { sub_t += &format!("  ·  {} {} since", a.log.len(), if a.log.len() == 1 { "change" } else { "changes" }); }
                 if !a.checked.is_empty() { sub_t += &format!("  ·  checked {}", a.checked); }
                 if a.state == "offline" { sub_t += "  ·  check your connection"; }
@@ -2507,7 +2508,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                     ry += r.h + 4.0;
                 }
                 if more {
-                    let label = if all { "Show fewer".to_string() } else { format!("Show all {} changes", a.log.len()) };
+                    let label = if all { "Show fewer".to_string() } else { crate::i18n::trf("Show all {} changes", &[&(a.log.len())]) };
                     let hit = Hit::Set("about:log", "all");
                     let hov = st.hover.as_ref() == Some(&hit);
                     if let Some(pm) = pm.as_deref_mut() {
@@ -2573,7 +2574,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                 if let Some(pm) = pm.as_deref_mut() {
                     if r.open || hov { Painter::pill(pm, bx * s, ry * s, bw * s, r.h * s, 12.0 * s, if r.open { fade(highest, 0.8) } else { fade(highest, 0.45) }); }
                     Painter::pill(pm, (bx + 14.0) * s, (ry + 17.0) * s, 6.0 * s, 6.0 * s, 3.0 * s, accent);
-                    let name = format!("Monolith {}", v.number);
+                    let name = crate::i18n::trf("Monolith {}", &[&(v.number)]);
                     let nx = p.text_k(pm, &name, (bx + 32.0) * s, (ry + 20.0) * s, 13.0 * s, text, 5);
                     // (the one you have, and those the update brings: said beside their numbers)
                     if (!mine.is_empty() && mine == v.number) || r.i < coming {
@@ -2608,7 +2609,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                 ry += r.h + 4.0;
             }
             if more {
-                let label = if all { "Show fewer".to_string() } else { format!("Show all {} versions", log.len()) };
+                let label = if all { "Show fewer".to_string() } else { crate::i18n::trf("Show all {} versions", &[&(log.len())]) };
                 let hit = Hit::Set("about:changes", "all");
                 let hov = st.hover.as_ref() == Some(&hit);
                 if let Some(pm) = pm.as_deref_mut() {
@@ -2693,4 +2694,39 @@ mod changelog_test {
         let mut seen = std::collections::HashSet::new();
         assert!(real.iter().all(|r| seen.insert(&r.number)));
     }
+}
+
+/// Settings → Desktop mode (and Dock) → the start button's logo: a tile for each, the one picked lit
+#[allow(clippy::too_many_arguments)]
+fn start_logos(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32, s: f32, st: &Prefs, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> f32 {
+    let (_, high, highest, text, sub, accent) = tones(p);
+    let acc_box = p.colors.m("primary_container", (60, 60, 80), 1.0);
+    let on_box = p.colors.m("on_primary_container", (230, 230, 240), 1.0);
+    let cur = st.v["desktop"]["startLogo"].as_str().unwrap_or("auto").to_string();
+    let auto = crate::desk::distro_auto();
+    let all: Vec<(&'static str, &'static str, char)> = std::iter::once(("auto", "Automatic", auto)).chain(crate::desk::LOGOS.iter().copied()).collect();
+    if pm.is_some() { let cs: Vec<char> = all.iter().map(|a| a.2).collect(); p.logos_ready(&cs, 28.0 * s); }
+    if let Some(pm) = pm.as_deref_mut() { p.text_k(pm, "The start button's logo (on the taskbar and the dock). Hold or right-click the button to come here", (x + 6.0) * s, (y + 11.0) * s, 11.0 * s, sub, 0); }
+    let top = y + 24.0;
+    let cols = ((w + 8.0) / 104.0).floor().max(3.0) as usize;
+    let cw = (w - (cols - 1) as f32 * 8.0) / cols as f32;
+    let ch = 78.0;
+    for (i, (key, name, g)) in all.iter().enumerate() {
+        let (cx, cy) = (x + (i % cols) as f32 * (cw + 8.0), top + (i / cols) as f32 * (ch + 8.0));
+        let on = cur == *key;
+        let hit = Hit::Set("desktop.startLogo", key);
+        if let Some(pm) = pm.as_deref_mut() {
+            let hov = st.hover.as_ref() == Some(&hit);
+            crate::prefs::boxed(pm, cx, cy, cw, ch, 14.0, if on { acc_box } else if hov { highest } else { high }, if on { 2.0 } else { 0.0 }, accent, s);
+            let gs = g.to_string();
+            let px = 28.0 * s;
+            let gw = p.width_k(&gs, px, 4);
+            p.text_k(pm, &gs, (cx + cw / 2.0) * s - gw / 2.0, (cy + 30.0) * s, px, if on { on_box } else { accent }, 4);
+            let label = p.fit(name, 10.5 * s, 0, (cw - 10.0) * s);
+            let lw = p.width(&label, 10.5 * s);
+            p.text_k(pm, &label, (cx + cw / 2.0) * s - lw / 2.0, (cy + 62.0) * s, 10.5 * s, if on { on_box } else { text }, 0);
+        }
+        hits.push((cx, cy, cw, ch, hit));
+    }
+    24.0 + all.len().div_ceil(cols) as f32 * (ch + 8.0) - 8.0
 }

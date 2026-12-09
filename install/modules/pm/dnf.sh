@@ -156,7 +156,7 @@ pm_bootstrap_install() {
 pm_bootstrap_helper() { return 0; }
 
 pm_full_upgrade() {
-    echo -e "\n\e[36m[ INFO ]\e[0m $(t "installer.deps.syncing")"
+    echo -e "\n\e[36m[ INFO ]\e[0m $(t "installer.deps.syncing" "cmd=dnf upgrade")"
     sudo dnf upgrade -y --refresh "${DNF_SKIP[@]}" || true
 }
 

@@ -145,6 +145,9 @@ fn shape(pm: &mut PixmapMut, edge: &str, b: (f32, f32, f32, f32), r: f32, e: f32
         _ => (x, y, w, h + r),
     };
     crate::draw::capped(r * s, || Painter::pill(pm, bx * s, by * s, bw * s, bh * s, (bw.min(bh) / 2.0) * s, col));
+    // (Liquid glass: glass like the menus, frosted as Glass frost says. It had only its faint fill:
+    // the wallpaper showed sharp behind the tools)
+    if crate::finish::glass_live() { crate::draw::capped(r * s, || crate::finish::glass_pane(pm, bx * s, by * s, bw * s, bh * s, (bw.min(bh) / 2.0) * s)); }
     // the curves: each a square at the edge, beside the box, less a quarter circle
     let e = e.min(if vertical { w } else { h } / 2.0).max(0.0);
     if e < 0.5 { return; }

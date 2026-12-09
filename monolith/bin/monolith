@@ -52,6 +52,8 @@ native_bin() {
     for b in "$HOME/.local/bin/monolith-bar" "$here/native/bar/target/release/monolith-bar" "$HOME/dotfiles/monolith/native/bar/target/release/monolith-bar"; do
         [ -x "$b" ] && { echo "$b"; return 0; }
     done
+    # (installed as a system package, NixOS's: on the PATH)
+    command -v monolith-bar 2>/dev/null && return 0
     return 1
 }
 native_on() { native_bin >/dev/null; }

@@ -59,7 +59,7 @@ pub struct Bottom { pub cpu: u32, pub mem: u32, pub gpu: u32,
     pub apps_first: bool }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Hit { Media, Stats, Gaming, Start, App(usize), Tray(usize), Notes, Net, Sound, Power, Workspace(u64), Clock, Unpin(usize), Pin(usize), Add, Done, Night, Awake, Shuffle, Keyboard, Title, ShowDesk }
+pub enum Hit { Media, Stats, Gaming, Start, App(usize), Tray(usize), Notes, Net, Sound, Power, Workspace(u64), Clock, Unpin(usize), Pin(usize), Add, Done, Night, Awake, Shuffle, Keyboard, Title, ShowDesk, Updates }
 
 thread_local! {
     static ICONS: std::cell::RefCell<Option<crate::icons::Icons>> = const { std::cell::RefCell::new(None) };
@@ -199,69 +199,62 @@ pub fn clock_layout(p: &mut Painter, canvas: Option<(&mut [u8], u32, u32)>, s: f
     (x / s).ceil() as u32
 }
 
-/// your distribution's logo (Symbols Nerd Font, as the shell's start button shows it)
+/// the logos the start button can show (Settings → Desktop mode → Start button logo, or the start
+/// button held): its key, its name, the Symbols Nerd Font glyph. Distributions, then the BSDs and
+/// other systems, then desktops. (NetBSD, DragonFly and GhostBSD have no logo in the font;
+/// Exherbo's is the shell's own drawing, draw::own_logo.)
+pub const LOGOS: &[(&str, &str, char)] = &[
+    ("alpine", "Alpine", '\u{f300}'), ("almalinux", "AlmaLinux", '\u{f31d}'), ("aosc", "AOSC OS", '\u{f301}'), ("arch", "Arch Linux", '\u{f303}'),
+    ("archcraft", "Archcraft", '\u{f345}'), ("archlabs", "ArchLabs", '\u{f31e}'), ("arcolinux", "ArcoLinux", '\u{f346}'), ("artix", "Artix", '\u{f31f}'),
+    ("biglinux", "BigLinux", '\u{f347}'), ("cachyos", "CachyOS", '\u{f385}'), ("centos", "CentOS", '\u{f304}'), ("coreos", "CoreOS", '\u{f305}'),
+    ("crystal", "Crystal Linux", '\u{f348}'), ("debian", "Debian", '\u{f306}'), ("deepin", "deepin", '\u{f321}'), ("devuan", "Devuan", '\u{f307}'),
+    ("elementary", "elementary OS", '\u{f309}'), ("endeavouros", "EndeavourOS", '\u{f322}'), ("exherbo", "Exherbo", crate::draw::LOGO_EXHERBO), ("fedora", "Fedora", '\u{f30a}'), ("fedora-inverse", "Fedora (filled)", '\u{f30b}'),
+    ("garuda", "Garuda", '\u{f337}'), ("gentoo", "Gentoo", '\u{f30d}'), ("guix", "Guix", '\u{f325}'), ("hyperbola", "Hyperbola", '\u{f33a}'),
+    ("kali", "Kali", '\u{f327}'), ("neon", "KDE neon", '\u{f331}'), ("kubuntu", "Kubuntu", '\u{f333}'), ("linuxmint", "Linux Mint", '\u{f30e}'),
+    ("linuxmint-inverse", "Linux Mint (filled)", '\u{f30f}'), ("locos", "LocOS", '\u{f349}'), ("lxle", "LXLE", '\u{f33e}'), ("mageia", "Mageia", '\u{f310}'),
+    ("mandriva", "Mandriva", '\u{f311}'), ("manjaro", "Manjaro", '\u{f312}'), ("mx", "MX Linux", '\u{f33f}'), ("nixos", "NixOS", '\u{f313}'),
+    ("nobara", "Nobara", '\u{f380}'), ("opensuse", "openSUSE", '\u{f314}'), ("opensuse-tumbleweed", "openSUSE Tumbleweed", '\u{f37d}'), ("opensuse-leap", "openSUSE Leap", '\u{f37e}'),
+    ("openwrt", "OpenWrt", '\u{f382}'), ("parabola", "Parabola", '\u{f340}'), ("parrot", "Parrot", '\u{f329}'), ("pop", "Pop!_OS", '\u{f32a}'),
+    ("postmarketos", "postmarketOS", '\u{f374}'), ("puppy", "Puppy", '\u{f341}'), ("qubes", "Qubes", '\u{f342}'), ("raspbian", "Raspberry Pi OS", '\u{f315}'),
+    ("rhel", "Red Hat", '\u{f316}'), ("rocky", "Rocky Linux", '\u{f32b}'), ("sabayon", "Sabayon", '\u{f317}'), ("slackware", "Slackware", '\u{f318}'),
+    ("slackware-inverse", "Slackware (filled)", '\u{f319}'), ("solus", "Solus", '\u{f32d}'), ("tails", "Tails", '\u{f343}'), ("trisquel", "Trisquel", '\u{f344}'),
+    ("ubuntu", "Ubuntu", '\u{f31b}'), ("ubuntu-inverse", "Ubuntu (filled)", '\u{f31c}'), ("vanilla", "Vanilla OS", '\u{f366}'), ("void", "Void", '\u{f32e}'),
+    ("xerolinux", "XeroLinux", '\u{f34a}'), ("zorin", "Zorin OS", '\u{f32f}'),
+    // the BSDs and other systems
+    ("freebsd", "FreeBSD", '\u{f30c}'), ("freebsd-daemon", "FreeBSD (daemon)", '\u{f28f}'), ("openbsd", "OpenBSD", '\u{f328}'), ("illumos", "illumos", '\u{f326}'),
+    ("steamos", "SteamOS", '\u{f04d3}'), ("tux", "Tux", '\u{f31a}'),
+    // desktops
+    ("hyprland", "Hyprland", '\u{f359}'), ("sway", "Sway", '\u{f35d}'), ("river", "river", '\u{f381}'), ("i3", "i3", '\u{f35a}'), ("bspwm", "bspwm", '\u{f355}'),
+    ("kde", "KDE", '\u{f373}'), ("gnome", "GNOME", '\u{f361}'), ("xfce", "Xfce", '\u{f368}'), ("cinnamon", "Cinnamon", '\u{f35f}'), ("mate", "MATE", '\u{f365}'),
+    ("budgie", "Budgie", '\u{f320}'), ("lxqt", "LXQt", '\u{f364}'), ("wayland", "Wayland", '\u{f367}'),
+];
+
+/// the logo of the system this is (/etc/os-release: its ID, else what it's like), read once
+pub fn distro_auto() -> char {
+    static AUTO: std::sync::OnceLock<char> = std::sync::OnceLock::new();
+    *AUTO.get_or_init(|| {
+        // (os-release IDs that aren't the logo's own key)
+        static ALSO: &[(&str, &str)] = &[("funtoo", "gentoo"), ("calculate", "gentoo"), ("archarm", "arch"), ("pop_os", "pop"), ("suse", "opensuse"), ("opensuse-slowroll", "opensuse-tumbleweed"),
+            ("ghostbsd", "freebsd"), ("midnightbsd", "freebsd"), ("nomadbsd", "freebsd"), ("hellosystem", "freebsd"), ("openindiana", "illumos"), ("omnios", "illumos"), ("smartos", "illumos"),
+            ("bazzite", "fedora"), ("ultramarine", "fedora"), ("aurora", "fedora"), ("bluefin", "fedora"), ("holo", "steamos"), ("rhel", "rhel"), ("ol", "rhel"), ("endless", "debian")];
+        let os = std::fs::read_to_string("/etc/os-release").or_else(|_| std::fs::read_to_string("/usr/lib/os-release")).or_else(|_| std::fs::read_to_string("/var/run/os-release")).unwrap_or_default();
+        let field = |k: &str| os.lines().find_map(|l| l.strip_prefix(&format!("{k}="))).map(|v| v.trim_matches(|c| c == '"' || c == '\'').to_string()).unwrap_or_default();
+        // (a BSD without os-release: its kernel's name)
+        let id = { let i = field("ID"); if i.is_empty() { std::process::Command::new("uname").arg("-s").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_lowercase()).unwrap_or_default() } else { i } };
+        let like = field("ID_LIKE");
+        std::iter::once(id.as_str()).chain(like.split_whitespace())
+            .find_map(|i| { let k = ALSO.iter().find(|a| a.0 == i).map_or(i, |a| a.1); LOGOS.iter().find(|l| l.0 == k).map(|l| l.2) })
+            .unwrap_or('\u{f31a}')
+    })
+}
+
+/// the start button's logo: the one picked (desktop.startLogo), else your distribution's
 pub fn distro_logo() -> char {
-    static LOGOS: &[(&str, char)] = &[
-    ("gentoo", '\u{f30d}'),
-    ("funtoo", '\u{f30d}'),
-    ("calculate", '\u{f30d}'),
-    ("arch", '\u{f303}'),
-    ("archarm", '\u{f303}'),
-    ("cachyos", '\u{f385}'),
-    ("endeavouros", '\u{f322}'),
-    ("manjaro", '\u{f312}'),
-    ("garuda", '\u{f337}'),
-    ("artix", '\u{f31f}'),
-    ("arcolinux", '\u{f346}'),
-    ("archcraft", '\u{f345}'),
-    ("biglinux", '\u{f347}'),
-    ("crystal", '\u{f348}'),
-    ("hyperbola", '\u{f33a}'),
-    ("parabola", '\u{f340}'),
-    ("debian", '\u{f306}'),
-    ("raspbian", '\u{f315}'),
-    ("ubuntu", '\u{f31b}'),
-    ("kubuntu", '\u{f333}'),
-    ("neon", '\u{f331}'),
-    ("linuxmint", '\u{f30e}'),
-    ("pop", '\u{f32a}'),
-    ("elementary", '\u{f309}'),
-    ("zorin", '\u{f32f}'),
-    ("kali", '\u{f327}'),
-    ("parrot", '\u{f329}'),
-    ("deepin", '\u{f321}'),
-    ("mx", '\u{f33f}'),
-    ("tails", '\u{f343}'),
-    ("trisquel", '\u{f344}'),
-    ("vanilla", '\u{f366}'),
-    ("puppy", '\u{f341}'),
-    ("fedora", '\u{f30a}'),
-    ("nobara", '\u{f380}'),
-    ("rhel", '\u{f316}'),
-    ("centos", '\u{f304}'),
-    ("rocky", '\u{f32b}'),
-    ("almalinux", '\u{f31d}'),
-    ("qubes", '\u{f342}'),
-    ("opensuse", '\u{f314}'),
-    ("opensuse-tumbleweed", '\u{f314}'),
-    ("opensuse-leap", '\u{f314}'),
-    ("suse", '\u{f314}'),
-    ("nixos", '\u{f313}'),
-    ("guix", '\u{f325}'),
-    ("void", '\u{f32e}'),
-    ("alpine", '\u{f300}'),
-    ("postmarketos", '\u{f374}'),
-    ("slackware", '\u{f318}'),
-    ("mageia", '\u{f310}'),
-    ("solus", '\u{f32d}'),
-    ("sabayon", '\u{f317}'),
-    ("freebsd", '\u{f30c}')
-    ];
-    let os = std::fs::read_to_string("/etc/os-release").or_else(|_| std::fs::read_to_string("/usr/lib/os-release")).unwrap_or_default();
-    let field = |k: &str| os.lines().find_map(|l| l.strip_prefix(&format!("{k}="))).map(|v| v.trim_matches(|c| c == '"' || c == '\'').to_string()).unwrap_or_default();
-    let id = field("ID");
-    let like = field("ID_LIKE");
-    std::iter::once(id.as_str()).chain(like.split_whitespace()).find_map(|i| LOGOS.iter().find(|(k, _)| *k == i).map(|x| x.1)).unwrap_or('\u{f31a}')
+    let v = crate::settings::current();
+    match v["desktop"]["startLogo"].as_str() {
+        Some(k) if k != "auto" => LOGOS.iter().find(|l| l.0 == k).map_or_else(distro_auto, |l| l.2),
+        _ => distro_auto(),
+    }
 }
 
 // ── the media mini bar (media + visualizer, while a player has something) ──

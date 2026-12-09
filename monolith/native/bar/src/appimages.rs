@@ -178,7 +178,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let home = std::env::var("HOME").unwrap_or_default();
     let fol = folder().replacen(&home, "~", 1);
     // (shortened to fit before the close button: it ran off the window's edge)
-    let said = p.fit(&format!("Drop one here and it's ready to go: in {fol}, in the launcher and the dock, with its own icon"), 11.5 * s, 0, (wl - 2.0 * m - 56.0 - 40.0) * s);
+    let said = p.fit(&crate::i18n::trf("Drop one here and it's ready to go: in {}, in the launcher and the dock, with its own icon", &[&fol]), 11.5 * s, 0, (wl - 2.0 * m - 56.0 - 40.0) * s);
     p.text_k(&mut pm, &said, (m + 56.0) * s, (m + 33.0) * s, 11.5 * s, sub, 0);
     glyph_f(p, &mut pm, "close", wl - m - 16.0, m + 16.0, 22.0, if st.hover == Some(Hit::Close) { text } else { sub }, s, false);
     hits.push((wl - m - 34.0, m - 2.0, 36.0, 36.0, Hit::Close));

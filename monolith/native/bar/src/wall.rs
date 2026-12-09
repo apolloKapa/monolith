@@ -23,6 +23,16 @@ pub fn still_of(p: &str) -> String {
     if [".mp4", ".webm", ".mkv", ".mov"].iter().any(|e| l.ends_with(e)) { format!("{}/.cache/monolith/live-thumbs/{:x}.jpg", std::env::var("HOME").unwrap_or_default(), md5::compute(p.as_bytes())) } else { p.to_string() }
 }
 
+/// a still of a video (a frame that shows it, not a black first one), as a JPEG at `out`
+pub fn make_still(video: &std::path::Path, out: &std::path::Path) -> bool {
+    if let Some(d) = out.parent() { let _ = std::fs::create_dir_all(d); }
+    let tmp = out.with_extension("part.jpg");
+    let ok = std::process::Command::new("ffmpeg").args(["-loglevel", "error", "-y", "-i"]).arg(video).args(["-vf", "thumbnail=30", "-frames:v", "1"]).arg(&tmp)
+        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+        .status().is_ok_and(|s| s.success()) && std::fs::metadata(&tmp).is_ok_and(|m| m.len() > 0);
+    ok && std::fs::rename(&tmp, out).is_ok()
+}
+
 /// the picture for a monitor (by its name)
 pub fn path_for(output: &str) -> Option<PathBuf> {
     let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(settings()).ok()?).ok()?;
@@ -412,6 +422,20 @@ pub fn play(src: PathBuf, w: u32, h: u32, turn: u32, name: String, tx: calloop::
 pub fn decode(path: &PathBuf) -> Option<Pixmap> {
     let bytes = std::fs::read(path).ok()?;
     if bytes.starts_with(&[0x89, b'P', b'N', b'G']) { return Pixmap::decode_png(&bytes).ok(); }
+    // (anything but a PNG or JPEG (WebP, AVIF, GIF, BMP…): made a PNG once by ffmpeg, kept. Read
+    // as a JPEG it failed, and Liquid glass, with no wallpaper to bend, drew every card the slow way)
+    if !bytes.starts_with(&[0xFF, 0xD8]) {
+        let stamp = std::fs::metadata(path).ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+        let out = PathBuf::from(format!("{}/.cache/monolith/decoded/{:x}.png", std::env::var("HOME").unwrap_or_default(), md5::compute(format!("{}|{stamp}", path.display()))));
+        if !out.is_file() {
+            if let Some(d) = out.parent() { let _ = std::fs::create_dir_all(d); }
+            let tmp = out.with_extension("part.png");
+            let ok = std::process::Command::new("ffmpeg").args(["-loglevel", "error", "-y", "-i"]).arg(path).args(["-frames:v", "1"]).arg(&tmp)
+                .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
+            if !ok || std::fs::rename(&tmp, &out).is_err() { let _ = std::fs::remove_file(&tmp); return None; }
+        }
+        return Pixmap::decode_png(&std::fs::read(&out).ok()?).ok();
+    }
     let opts = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
     let mut d = JpegDecoder::new_with_options(ZCursor::new(&bytes), opts);
     let data = d.decode().ok()?;

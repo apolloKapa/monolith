@@ -29,8 +29,28 @@ pub fn eq_read() -> Eq {
     let v: serde_json::Value = (*crate::settings::current()).clone();
     let mut gains = [0.0; 10];
     for (i, g) in v["eq"]["gains"].as_array().into_iter().flatten().take(10).enumerate() { gains[i] = g.as_f64().unwrap_or(0.0) as f32; }
-    let missing = String::from_utf8_lossy(&Command::new("sh").args(["-c", "command -v easyeffects >/dev/null || { echo app; exit; }; for d in ${LV2_PATH:-} \"$HOME/.lv2\" /usr/lib64/lv2 /usr/lib/lv2 /usr/local/lib64/lv2 /usr/local/lib/lv2 /usr/lib/x86_64-linux-gnu/lv2; do [ -n \"$d\" ] && ls -d \"$d\"/lsp-plugins*.lv2 >/dev/null 2>&1 && { echo ok; exit; }; done; echo lv2"]).output().map(|o| o.stdout).unwrap_or_default()).trim().to_string();
+    // (Flathub's EasyEffects has LSP's plugins inside it)
+    let missing = if ee_flatpak() { "ok".to_string() } else { String::from_utf8_lossy(&Command::new("sh").args(["-c", "command -v easyeffects >/dev/null || { echo app; exit; }; IFS=:; for d in ${LV2_PATH:-} \"$HOME/.lv2\" /usr/lib64/lv2 /usr/lib/lv2 /usr/local/lib64/lv2 /usr/local/lib/lv2 /usr/lib/x86_64-linux-gnu/lv2 /run/current-system/sw/lib/lv2 \"$HOME/.nix-profile/lib/lv2\" \"/etc/profiles/per-user/$USER/lib/lv2\"; do [ -n \"$d\" ] && ls -d \"$d\"/lsp-plugins*.lv2 >/dev/null 2>&1 && { echo ok; exit; }; done; echo lv2"]).output().map(|o| o.stdout).unwrap_or_default()).trim().to_string() };
     Eq { gains, preset: v["eq"]["preset"].as_str().unwrap_or("Flat").into(), enabled: v["eq"]["enabled"].as_bool() == Some(true), missing: if missing == "ok" { String::new() } else { missing } }
+}
+
+const EE_ID: &str = "com.github.wwmm.easyeffects";
+
+/// EasyEffects is here only as Flathub's Flatpak (an installed program comes first): its presets,
+/// its socket and how it's started are the sandbox's. Without this the page said it wasn't
+/// installed, and the presets went where the Flatpak never looks
+pub fn ee_flatpak() -> bool { ee_flatpak_in(&std::env::var("HOME").unwrap_or_default(), &std::env::var("PATH").unwrap_or_default(), "/var/lib/flatpak") }
+
+fn ee_flatpak_in(home: &str, path: &str, system: &str) -> bool {
+    let on_path = path.split(':').any(|d| !d.is_empty() && std::path::Path::new(d).join("easyeffects").is_file());
+    !on_path && [format!("{home}/.local/share/flatpak/app/{EE_ID}/current"), format!("{system}/app/{EE_ID}/current")].iter().any(|d| std::path::Path::new(d).exists())
+}
+
+/// where EasyEffects reads its output presets from
+fn ee_presets(flatpak: bool) -> String {
+    let home = std::env::var("HOME").unwrap_or_default();
+    if flatpak { return format!("{home}/.var/app/{EE_ID}/data/easyeffects/output"); }
+    format!("{}/easyeffects/output", std::env::var("XDG_DATA_HOME").ok().filter(|d| !d.is_empty()).unwrap_or_else(|| format!("{home}/.local/share")))
 }
 
 /// how far a band's knob goes from the middle of its track, for a track this tall: it stays
@@ -61,7 +81,7 @@ pub fn eq_apply(e: &Eq) {
 }
 
 /// what's waiting to go to EasyEffects (the newest only), and whether its sender is at work
-static EQ_NEXT: std::sync::Mutex<(Option<(String, String)>, bool)> = std::sync::Mutex::new((None, false));
+static EQ_NEXT: std::sync::Mutex<(Option<(String, String, bool, bool)>, bool)> = std::sync::Mutex::new((None, false));
 
 /// the equaliser put on, nothing kept (a band while it's dragged): EasyEffects' preset written and
 /// loaded (started if it isn't). One at a time and the newest only: each change started a program
@@ -73,22 +93,29 @@ pub fn eq_send(e: &Eq) {
     for i in 0..10 { left.insert(format!("band{i}"), band(i)); }
     let preset = serde_json::json!({ "output": { "blocklist": [], "plugins_order": ["equalizer#0"], "equalizer#0": { "balance": 0.0, "bypass": !e.enabled, "input-gain": 0.0, "output-gain": 0.0,
         "mode": "IIR", "num-bands": 10, "split-channels": false, "pitch-left": 0.0, "pitch-right": 0.0, "left": left.clone(), "right": left } } });
-    let file = format!("{}/easyeffects/output/monolith.json", std::env::var("XDG_DATA_HOME").unwrap_or_else(|_| format!("{}/.local/share", std::env::var("HOME").unwrap_or_default())));
+    let flatpak = ee_flatpak();
+    let file = format!("{}/monolith.json", ee_presets(flatpak));
     let text = preset.to_string();
+    let on = e.enabled;
     {
         let mut n = EQ_NEXT.lock().unwrap_or_else(|p| p.into_inner());
-        n.0 = Some((file, text));
+        n.0 = Some((file, text, on, flatpak));
         if n.1 { return; }
         n.1 = true;
     }
-    std::thread::spawn(|| loop {
+    std::thread::spawn(move || loop {
         let job = { let mut n = EQ_NEXT.lock().unwrap_or_else(|p| p.into_inner()); let j = n.0.take(); if j.is_none() { n.1 = false; } j };
-        let Some((file, text)) = job else { return };
+        let Some((file, text, on, flatpak)) = job else { return };
         if let Some(dir) = std::path::Path::new(&file).parent() { let _ = std::fs::create_dir_all(dir); }
         if std::fs::write(&file, &text).is_err() { continue; }
         // (running: told over its own socket, as its "-l" does: at once, no program started)
-        if eq_tell("load_preset:output:monolith\n") { std::thread::sleep(std::time::Duration::from_millis(40)); continue; }
-        let _ = Command::new("sh").args(["-c", "pgrep -x easyeffects >/dev/null || setsid -f easyeffects --service-mode >/dev/null 2>&1; for i in $(seq 1 30); do pactl list short sinks 2>/dev/null | grep -q easyeffects_sink && { [ $i -gt 1 ] && sleep 0.5; exec easyeffects -l monolith; }; sleep 0.5; done; exit 1"]).status();
+        // (turned on: EasyEffects' own bypass off too. It's kept between its runs, so one switched
+        // on in its window or tray made this switch do nothing you could hear)
+        // (one line a connection: EasyEffects 7 read a single message from each)
+        if eq_tell("load_preset:output:monolith\n") { if on { eq_tell("global_bypass:0\n"); } std::thread::sleep(std::time::Duration::from_millis(40)); continue; }
+        let ee = if flatpak { format!("flatpak run --command=easyeffects {EE_ID}") } else { "easyeffects".into() };
+        let unbypass = if on { format!("; {ee} -b 2 >/dev/null 2>&1") } else { String::new() };
+        let _ = Command::new("sh").args(["-c", &format!("pgrep -x easyeffects >/dev/null || setsid -f {ee} --service-mode >/dev/null 2>&1; for i in $(seq 1 30); do pactl list short sinks 2>/dev/null | grep -q easyeffects_sink && {{ [ $i -gt 1 ] && sleep 0.5; {ee} -l monolith{unbypass}; exit 0; }}; sleep 0.5; done; exit 1")]).status();
     });
 }
 
@@ -98,7 +125,7 @@ fn eq_tell(line: &str) -> bool {
     let mut dirs: Vec<String> = Vec::new();
     if let Ok(t) = std::env::var("TMPDIR") { dirs.push(t); }
     dirs.push("/tmp".into());
-    if let Ok(r) = std::env::var("XDG_RUNTIME_DIR") { dirs.push(r); }
+    if let Ok(r) = std::env::var("XDG_RUNTIME_DIR") { dirs.push(format!("{r}/app/{EE_ID}")); dirs.push(r); }
     for d in dirs {
         let Ok(mut s) = std::os::unix::net::UnixStream::connect(format!("{d}/EasyEffectsServer")) else { continue };
         let _ = s.set_write_timeout(Some(std::time::Duration::from_millis(300)));
@@ -226,7 +253,7 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
     }
     let cut = |p: &mut Painter, t: &str, px: f32, k: u8, room: f32| { let mut x = t.to_string(); if p.width_k(&x, px, k) <= room { return x; } while p.width_k(&format!("{x}…"), px, k) > room && x.chars().count() > 1 { x.pop(); } format!("{x}…") };
     if !idle {
-    // the wash: the cover, blurred, over the panel at 42 %, and the tone fading down from the top
+    // the wash: the tone fading down from the top
     // (kept from one picture to the next: both were made anew with every picture, the 24 px
     // cover stretched over the whole menu and a second picture the menu's size for the tone,
     // 8 of the 12 ms a picture of this menu took with a song playing. Now they're made when the
@@ -239,13 +266,8 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
         if b.as_ref().is_none_or(|k| k.0 != key) {
             *b = Pixmap::new(pm.width(), pm.height()).map(|mut back| {
                 let mut bm = back.as_mut();
-                if let Some(small) = v.art.and_then(|a| crate::wall::render_pixmap(a, 24, 24)) {
-                    let k = (panel.0.max(panel.1) + 8.0) * s / 24.0;
-                    let mut mask = tiny_skia::Mask::new(bm.width(), bm.height());
-                    if let Some(m) = &mut mask { crate::draw::pill_mask(m, s, s, (panel.0 - 2.0) * s, (panel.1 - 2.0) * s, 23.0 * s); }
-                    let paint = tiny_skia::PixmapPaint { opacity: 0.42, quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() };
-                    bm.draw_pixmap(0, 0, small.as_ref(), &paint, Transform::from_row(k, 0.0, 0.0, k, -4.0 * s, (panel.1 * s - 24.0 * k) / 2.0), mask.as_ref());
-                }
+                // (no cover stretched behind the menu any more: a 24 px picture made that big always
+                // looked pixelated. Only the tone's glow)
                 // (the tone's glow: the page's box, rounded, from its top to 55 % down)
                 if let Some(mut layer) = Pixmap::new(bm.width(), bm.height()) {
                     let mut lm = layer.as_mut();
@@ -569,6 +591,45 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
     };
     match side.as_mut() { Some(t) => body(&mut t.as_mut()), None => body(whole) }
     if let Some(t) = &side { crate::draw::blit_shift(whole, t, (x0 * s, (by0 - 6.0) * s, (x0 + pw) * s, whole.height() as f32), -off * 28.0 * s, 1.0 - off.abs().min(1.0)); }
+}
+
+#[cfg(test)]
+mod ee_flatpak_test {
+    #[test]
+    fn flatpak_found_only_without_a_program() {
+        let d = std::env::temp_dir().join(format!("eefp-{}", std::process::id()));
+        let (home, bin, sys) = (d.join("home"), d.join("bin"), d.join("sys"));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&bin).unwrap(); std::fs::create_dir_all(&sys).unwrap();
+        let (h, b, s) = (home.to_str().unwrap(), bin.to_str().unwrap(), sys.to_str().unwrap());
+        assert!(!super::ee_flatpak_in(h, b, s), "nothing installed");
+        std::fs::create_dir_all(sys.join("app/com.github.wwmm.easyeffects/current")).unwrap();
+        assert!(super::ee_flatpak_in(h, b, s), "system Flatpak");
+        std::fs::write(bin.join("easyeffects"), "").unwrap();
+        assert!(!super::ee_flatpak_in(h, b, s), "a program on PATH comes first");
+        std::fs::remove_file(bin.join("easyeffects")).unwrap();
+        std::fs::remove_dir_all(sys.join("app")).unwrap();
+        std::fs::create_dir_all(home.join(".local/share/flatpak/app/com.github.wwmm.easyeffects/current")).unwrap();
+        assert!(super::ee_flatpak_in(h, b, s), "user Flatpak");
+        assert!(super::ee_presets(true).ends_with("/.var/app/com.github.wwmm.easyeffects/data/easyeffects/output"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+/// the real send, for the sandboxed EasyEffects test (MONO_EQ="1 6,5,4,…": on + gains)
+#[cfg(test)]
+mod eq_live_test {
+    #[test]
+    #[ignore]
+    fn eq_send_live() {
+        let a = std::env::var("MONO_EQ").expect("MONO_EQ");
+        let (on, g) = a.split_once(' ').unwrap();
+        let mut gains = [0.0f32; 10];
+        for (i, x) in g.split(',').enumerate() { gains[i] = x.parse().unwrap(); }
+        super::eq_send(&super::Eq { gains, preset: "Custom".into(), enabled: on == "1", missing: String::new() });
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        while super::EQ_NEXT.lock().unwrap().1 { std::thread::sleep(std::time::Duration::from_millis(50)); }
+    }
 }
 
 #[cfg(test)]

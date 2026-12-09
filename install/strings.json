@@ -2,7 +2,7 @@
   "installer": {
     "os": {
       "error_root": "Error: Do not run this script directly with root/sudo. Run as normal user.",
-      "error_unsupported": "Unsupported OS ({os}). Monolith supports Arch Linux, Gentoo, Fedora and distros based on them.",
+      "error_unsupported": "Unsupported OS ({os}). Monolith supports Arch Linux, Gentoo, Fedora, Void Linux and distros based on them (NixOS: the flake).",
       "error_not_found": "Cannot detect OS. /etc/os-release not found."
     },
     "ui": {
@@ -15,7 +15,7 @@
       "sddm_opt_wayland": "Force wayland backend"
     },
     "deps": {
-      "syncing": "Synchronizing and updating system packages (pacman -syyu)...",
+      "syncing": "Synchronizing and updating system packages ({cmd})...",
       "mirror_skipped": "The mirror {mirror} lists packages it doesn't have (it answers 404): leaving it out for this install.",
       "all_installed": "-> All packages are already installed! Skipping package download phase.",
       "missing_count": "-> Found {count} missing packages to install.",

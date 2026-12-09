@@ -276,7 +276,7 @@ pub fn metric(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &N
 
 pub fn github(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
     let (days, total, _, user) = crate::github::days();
-    let cd = card(p, pm, w, h, s, n, &format!("Commits // {}", if user.is_empty() { "set a user" } else { &user }));
+    let cd = card(p, pm, w, h, s, n, &crate::i18n::trf("Commits // {}", &[&(if user.is_empty() { "set a user" } else { &user })]));
     let tw = text(p, pm, &cd, &total.to_string(), cd.x, cd.y, cd.w * 0.4, cd.h * 0.42, cd.ink, cd.bold, true, 0);
     let px = (cd.u * 0.09).max(9.0 * s);
     label(p, pm, "THIS YEAR", cd.x + tw.min(cd.w * 0.4) + cd.u * 0.04, cd.y, cd.h * 0.42, px, cd.neon, cd.bold, cd.w * 0.5);
@@ -336,8 +336,8 @@ pub fn user(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now
     let host = std::fs::read_to_string("/etc/hostname").map(|s| s.trim().to_string()).ok().filter(|h| !h.is_empty()).unwrap_or("local".into());
     let up = std::fs::read_to_string("/proc/uptime").ok().and_then(|t| t.split_whitespace().next()?.parse::<f64>().ok()).map_or(String::new(), |t| crate::faces::fmt(t as u64));
     text(p, pm, &cd, &n.user.to_uppercase(), x, top, room, h1, cd.ink, cd.bold, true, 0);
-    text(p, pm, &cd, &format!("NODE // {}", host.to_uppercase()), x, top + h1 + sp, room, h2, cd.neon, cd.bold, false, 0);
-    text(p, pm, &cd, &format!("UPTIME {}", up.to_uppercase()), x, top + h1 + h2 + 2.0 * sp, room, h3, cd.dim, cd.semi, false, 0);
+    text(p, pm, &cd, &crate::i18n::trf("NODE // {}", &[&(host.to_uppercase())]), x, top + h1 + sp, room, h2, cd.neon, cd.bold, false, 0);
+    text(p, pm, &cd, &crate::i18n::trf("UPTIME {}", &[&(up.to_uppercase())]), x, top + h1 + h2 + 2.0 * sp, room, h3, cd.dim, cd.semi, false, 0);
 }
 
 pub fn greeting(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
@@ -353,7 +353,7 @@ pub fn greeting(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: 
 }
 
 pub fn notifications(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {
-    let cd = card(p, pm, w, h, s, n, &format!("Inbox // {}", n.feed.len()));
+    let cd = card(p, pm, w, h, s, n, &crate::i18n::trf("Inbox // {}", &[&(n.feed.len())]));
     if n.feed.is_empty() {
         let px = (cd.u * 0.12).max(10.0 * s);
         let tw = p.width_k("NO MESSAGES", px, cd.bold);

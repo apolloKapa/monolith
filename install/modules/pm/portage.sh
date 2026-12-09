@@ -283,7 +283,7 @@ pm_apply_use() {
 }
 
 pm_full_upgrade() {
-    echo -e "\n\e[36m[ INFO ]\e[0m $(t "installer.deps.syncing")"
+    echo -e "\n\e[36m[ INFO ]\e[0m $(t "installer.deps.syncing" "cmd=emaint sync")"
     sudo emaint sync -a || sudo emerge --sync
     # A full @world update can take hours on Gentoo, so it isn't done here: run
     # `sudo emerge -avuDN @world` yourself when you like. Monolith's packages pull in whatever

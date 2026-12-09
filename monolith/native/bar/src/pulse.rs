@@ -31,6 +31,7 @@ fn run() {
         // room for clients and nothing new could listen)
         let mut cmd = Command::new("pactl");
         cmd.arg("subscribe").stdout(Stdio::piped()).stderr(Stdio::null());
+        crate::reap::plain_words(&mut cmd);
         unsafe { use std::os::unix::process::CommandExt; cmd.pre_exec(|| { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM); Ok(()) }); }
         if let Ok(mut child) = cmd.spawn() {
             if let Some(out) = child.stdout.take() {

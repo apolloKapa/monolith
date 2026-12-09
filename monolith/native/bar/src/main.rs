@@ -7,6 +7,10 @@
 //!   monolith-bar msg launcher|hub  open or close one (for a keybind)
 
 mod reap;
+mod wink;
+mod locktrans;
+mod aero;
+mod aeroamb;
 mod balance;
 mod bus;
 mod pulse;
@@ -56,6 +60,7 @@ mod updates;
 mod wellbeing;
 mod wellpage;
 mod cava;
+mod i18n;
 mod cc;
 mod desk;
 mod dock;
@@ -247,12 +252,17 @@ impl ClickPulse {
 }
 
 struct Bar {
+    /// its dock was switched off on this screen (Bar & dock per screen): switched back on, it slides in
+    dock_off: bool,
     /// the size it was last configured to
     conf_size: (u32, u32),
     /// its shadow (Settings → Effects → Shadows; the shell's IslandBar CardShadow: centred under it)
     shadow: Option<shadow::Shadow>,
     /// changing style: the style it was, its width then, and when it started (a moment's morph)
     morph: Option<(island::Spec, u32, Instant)>,
+    /// that morph only its length changing (the media or the visualiser came or went, with Length
+    /// Fit): the new modules shown inside the growing or shrinking background, not crossfaded
+    morph_resize: bool,
     /// the size last asked of the compositor (bar width, height, at the bottom, hidden)
     size_set: Option<(u32, u32, bool, bool)>,
     click: ClickPulse,
@@ -272,6 +282,9 @@ struct Bar {
     /// a change on it (the focused app, a number, the app under the pointer) fades in
     fade: draw::Fade,
     hits: Vec<(f64, f64, desk::Hit)>,
+    /// the bar as it was last drawn standing (its picture, px wide and tall, where its modules
+    /// were): what it grows or shrinks from when its length changes
+    was: Option<(Vec<u8>, i32, i32, Vec<(f32, f32, desk::Hit)>)>,
     /// no taskbar here (bar.hiddenScreens)
     hidden: bool,
     /// tucked away below the screen's edge (auto-hide: bar.show "edge" or "dodge"), the pointer on it,
@@ -772,7 +785,11 @@ struct WEditWin { e: widedit::Edit, surfs: Vec<WSurf>, last: String,
     /// when its widgets were last drawn again for what they show (live_key), and how long its
     /// last picture took (ms): a visualiser's every sound step redrew it, 17 ms each, nothing
     /// else got a turn and dragging stuttered
-    live_at: Instant, took: f32 }
+    live_at: Instant, took: f32,
+    /// the desktop's dimming while it's arranged: a black pixel on each screen stretched over the
+    /// wallpaper, under the widgets (they show as they are, only the screen behind them dims), and
+    /// how dark it was last made
+    veil: Vec<DimSurf>, veil_a: f32 }
 /// (dirty: something on it changed; drawn once its screen shows a frame, one draw a frame. anim:
 /// something on it is on its way somewhere, the next frame moves it on.) Its picture is kept
 /// (widpaint::Stage) and its buffers too, each with the boxes it hasn't been given yet (None: all
@@ -815,6 +832,9 @@ struct EditWin { win: smithay_client_toolkit::shell::xdg::window::Window, pool: 
 
 /// the card after a screenshot (shotprev.rs): its file and whether that was saved, its picture small,
 /// since when its time runs (the pointer on it holds it), when it began to show and to go
+/// an app's name, shown beside its icon on the dock or the taskbar after the pointer rests on it
+struct TipWin { output: wl_output::WlOutput, at: (i32, i32), layer: LayerSurface, pool: Option<SlotPool>, scale: i32, configured: bool, text: String, size: (u32, u32), shown: Instant }
+
 struct ShotWin { file: String, saved: bool, img: Option<tiny_skia::Pixmap>, output: wl_output::WlOutput, layer: LayerSurface, pool: Option<SlotPool>, scale: i32, configured: bool,
     hits: Vec<(f32, f32, f32, f32, shotprev::Hit)>, hover: Option<shotprev::Hit>, over: bool, since: Instant, stay: f32, shown: Instant, closing: Option<Instant> }
 
@@ -986,6 +1006,8 @@ struct WidgetWin {
     last: Vec<u8>,
     /// the size it was last configured to
     conf_size: (u32, u32),
+    /// held in the widget editor: over the other widgets (the Top layer) meanwhile
+    raised: bool,
 }
 
 /// the wallpaper picker, open (its thumbnails made on a thread while it is)
@@ -1114,7 +1136,7 @@ struct Popups {
     hover: Option<u32>,
 }
 
-enum Ipc { Goodbye(Option<String>), List(launcher::Kind), Hub, Cc(usize), Page(String), WallNext, DeskMax, DeskShow, DeskIconUp, DeskBars, AutoHide, AppImages, Capture(bool, bool, bool), WidEdit(bool), PinFile(String), EditFile(String), Record, Timer(u32), Welcome, DockEdit, DeskPreview(Option<(i32, i32, i32, i32)>), DeskMenu(String, i32, i32, bool, bool, String), Lock, Brightness(bright::Ask), Wallpapers, Settings }
+enum Ipc { Goodbye(Option<String>), LockFx(Option<String>), List(launcher::Kind), Hub, Cc(usize), Page(String), WallNext, DeskMax, DeskShow, DeskIconUp, DeskBars, AutoHide, AppImages, Capture(bool, bool, bool), WidEdit(bool), PinFile(String), EditFile(String), Record, Timer(u32), Welcome, DockEdit, DeskPreview(Option<(i32, i32, i32, i32)>), DeskMenu(String, i32, i32, bool, bool, String), Lock, Brightness(bright::Ask), Wallpapers, Settings }
 
 /// a side of a screen that opens a menu when the pointer rests on it (App::edge_sync)
 struct EdgeSensor { name: String, edge: String, page: String, layer: LayerSurface, viewport: Option<WpViewport>, pool: SlotPool }
@@ -1130,6 +1152,10 @@ impl Drop for EdgeSensor {
 struct FramePart { screen: String, side: u8, layer: LayerSurface, pool: Option<SlotPool>, size: (u32, u32), configured: bool, drawn: String }
 
 struct DimSurf { layer: LayerSurface, viewport: Option<WpViewport>, pool: SlotPool, size: (u32, u32), configured: bool }
+/// one screen's Frutiger Aero atmosphere: drawn at half its size, scaled up by the compositor
+struct AmbWin { name: String, layer: LayerSurface, viewport: Option<WpViewport>, pool: Option<SlotPool>, logical: (u32, u32), configured: bool, first: bool, scene: aeroamb::Scene,
+    /// the light's own surface under the bubbles' (tiny, the compositor scales it up)
+    light: LayerSurface, light_vp: Option<WpViewport>, light_pool: Option<SlotPool>, light_shown: bool, bubbles_shown: bool }
 
 /// what being idle does (Settings → Power: idle.*)
 #[derive(Clone, Debug)]
@@ -1228,6 +1254,11 @@ struct App {
     launcher: Option<LauncherWin>,
     /// where menus sit on their screen (logical top left), for Liquid glass to bend the wallpaper there
     glass_at: std::collections::HashMap<wayland_client::backend::ObjectId, (i32, i32)>,
+    /// a glass menu being dragged (by kind, as glass_moved): when it was last drawn for it, whether
+    /// a drawing is waiting, and whether the one for when it stops is (see glass_moved)
+    glass_drawn: [Option<Instant>; 4],
+    glass_waiting: [bool; 4],
+    glass_settle: [bool; 4],
     /// the glass's wallpapers as last drawn with (finish::glass_gen)
     glass_seen: u64,
     notes: Vec<notify::Note>,
@@ -1268,6 +1299,11 @@ struct App {
     lock: Option<LockWin>,
     /// the screens being pictured before the lock goes up
     lock_pending: Option<locking::Pending>,
+    /// the lock screen dissolving into the desktop after unlocking (or a preview)
+    unveil: Option<locking::Unveil>,
+    /// Frutiger Aero's atmosphere, a surface a screen (aeroamb.rs)
+    ambient: Vec<AmbWin>,
+    ambient_ticking: bool,
     auth_tx: channel::Sender<bool>,
     idle_mgr: Option<ExtIdleNotifierV1>,
     /// while Settings waits for a new shortcut's keys: the compositor's own shortcuts paused on it
@@ -1343,7 +1379,7 @@ struct App {
     sail: Option<(Instant, f32)>,
     /// Settings → System monitor → Warn me: how many seconds in a row each has been over its limit
     /// (fine: below 0), and whether it was said (until it's been fine for a minute)
-    warn_over: std::collections::HashMap<&'static str, i32>, warn_told: std::collections::HashSet<&'static str>,
+    warn_over: std::collections::HashMap<&'static str, i32>, warn_told: std::collections::HashMap<&'static str, Instant>,
     /// notifications held back while a fullscreen app covered their screen (While an app is
     /// fullscreen): each with its screen's name; the screen the next popups go on
     held: Vec<(notify::Note, String)>, popup_on: Option<wl_output::WlOutput>,
@@ -1366,6 +1402,10 @@ struct App {
     move_wait: Option<Instant>,
     /// a carried menu had something to draw meanwhile (carried): drawn when it's let go
     carry_stale: bool,
+    /// a carried glass menu's recipe: which menu, where it was when the recipe was made, the
+    /// recipe; and when making one last didn't work (the menu was on its way in: tried again soon)
+    carry: Option<(u8, (i32, i32), finish::Recipe)>,
+    carry_tried: Option<Instant>,
     move_gap: Duration,
     move_timer: bool,
     move_last: Option<(String, Instant)>,
@@ -1392,6 +1432,10 @@ struct App {
     welcome_checked: bool,
     pins: Vec<PinWin>,
     shot_prev: Option<ShotWin>,
+    /// the app's name over the dock or the taskbar, and the app waited on for it (its surface, where
+    /// the pointer is on it, which app, since when)
+    tip: Option<TipWin>,
+    tip_wait: Option<(wayland_client::backend::ObjectId, f64, f64, usize, Instant)>,
     /// windows of the shell's own (the screenshot editor): the desktop's window manager, the editor
     /// while it's open, and the surface the keyboard is on
     xdg: Option<smithay_client_toolkit::shell::xdg::XdgShell>,
@@ -1403,6 +1447,9 @@ struct App {
     bar_wheel: f64,
     widedit: Option<WEditWin>,
     widedit_live_wait: bool,
+    /// widgets to draw again in a moment (widget_redraw_soon), and whether that's set
+    widget_redraw: Vec<wayland_client::backend::ObjectId>,
+    widget_redraw_wait: bool,
     /// a widget's menu's list of looks, dropped out of its Style box (a panel of its own by it)
     menu_list: Option<MenuWin>,
     /// when a look was last picked in it (a press on the menu right after isn't taken)
@@ -1443,6 +1490,8 @@ struct App {
     bar_blur: bool,
     bar_show: String,
     task_press: Option<(usize, Instant)>,
+    /// the start button pressed (where, when): let go soon, the launcher; held, its logo's picker
+    start_press: Option<(wl_output::WlOutput, Instant)>,
     /// where the pointer last really was on the surface it's over (Hyprland enters again at -1,-1)
     ptr_last: std::collections::HashMap<wayland_client::backend::ObjectId, (f64, f64)>,
     task_held: bool,
@@ -1632,7 +1681,9 @@ fn main() {
     // (big buffers (a wallpaper decoded, a menu's picture kept) from the system and back to it when
     // done, whatever was freed before: glibc raises the size it keeps in its heap to the biggest
     // block freed (a 15 MB wallpaper), and from then on every buffer under that stayed in the heap,
-    // which is given back only from its top)
+    // which is given back only from its top). glibc's only: musl (Void's, Alpine's) has none of these
+    // knobs, and its allocator gives big blocks back by itself)
+    #[cfg(target_env = "gnu")]
     unsafe {
         if std::env::var_os("MONOLITH_BAR_PLAIN_MALLOC").is_none() {
             libc::mallopt(libc::M_MMAP_THRESHOLD, 96 * 1024);
@@ -1640,6 +1691,7 @@ fn main() {
             libc::mallopt(libc::M_ARENA_MAX, 2);
         }
     }
+    #[cfg(target_env = "gnu")]
     if std::env::var_os("MONOLITH_BAR_MEM").is_some() {
         std::thread::spawn(|| loop {
             std::thread::sleep(std::time::Duration::from_secs(2));
@@ -1794,6 +1846,9 @@ fn main() {
         hub_tx,
         launcher: None,
         glass_at: Default::default(),
+        glass_drawn: [None; 4],
+        glass_waiting: [false; 4],
+        glass_settle: [false; 4],
         glass_seen: 0,
         notes: Vec::new(),
         history: Vec::new(),
@@ -1823,6 +1878,9 @@ fn main() {
         lock: None,
         auth_tx,
         lock_pending: None,
+        unveil: None,
+        ambient: Vec::new(),
+        ambient_ticking: false,
         idle_mgr: globals.bind::<ExtIdleNotifierV1, _, _>(&qh, 1..=1, ()).ok(),
         keys_inhibit_mgr: globals.bind::<ZwpKeyboardShortcutsInhibitManagerV1, _, _>(&qh, 1..=1, ()).ok(),
         keys_inhibit: None,
@@ -1882,6 +1940,8 @@ fn main() {
         welcome_checked: false,
         pins: Vec::new(),
         shot_prev: None,
+        tip: None,
+        tip_wait: None,
         xdg: smithay_client_toolkit::shell::xdg::XdgShell::bind(&globals, &qh).ok(),
         editor: None,
         kb_on: None,
@@ -1889,10 +1949,14 @@ fn main() {
         bar_wheel: 0.0,
         widedit: None,
         widedit_live_wait: false,
+        widget_redraw: Vec::new(),
+        widget_redraw_wait: false,
         menu_list: None,
         move_sent: (0, 0),
         move_wait: None,
         carry_stale: false,
+        carry: None,
+        carry_tried: None,
         move_gap: Duration::from_millis(4),
         move_timer: false,
         menu_guard: Instant::now(),
@@ -1921,6 +1985,7 @@ fn main() {
         bar_blur: blur_wanted(),
         bar_show: settings::get("bar.show").as_str().unwrap_or("always").to_string(),
         task_press: None,
+        start_press: None,
         ptr_last: std::collections::HashMap::new(),
         task_held: false,
         task_drag: None, task_dock: false,
@@ -2341,6 +2406,8 @@ fn main() {
                 }
                 // (`msg goodbye preview [glow|quiet|tv]`: the goodbye played, nothing done at its end)
                 b if b.starts_with("goodbye preview") => Ipc::Goodbye(b[15..].split_whitespace().next().map(str::to_string)),
+                // (`msg lockfx preview [name]`: the lock's transition played over the desktop, nothing locked)
+                b if b.starts_with("lockfx preview") => Ipc::LockFx(b[14..].split_whitespace().next().map(str::to_string)),
                 b if b.starts_with("timer ") => Ipc::Timer(b[6..].trim().parse().unwrap_or(0)),
                 b if b.starts_with("pin ") => Ipc::PinFile(b[4..].to_string()),
                 b if b.starts_with("edit ") => Ipc::EditFile(b[5..].to_string()),
@@ -2363,6 +2430,7 @@ fn main() {
             if let Ipc::EditFile(f) = &m { if std::path::Path::new(f).is_file() { capture::edit_file(f.clone(), None); } return; }
             if let Ipc::Record = m { app.toggle_recording(); return; }
             if let Ipc::Goodbye(st) = &m { if app.lock.is_none() { app.goodbye_preview(st.as_deref().map(goodbye::Style::from)); } return; }
+            if let Ipc::LockFx(n) = &m { app.lock_preview(n.as_deref()); return; }
             if let Ipc::Timer(min) = m { app.start_timer(min); return; }
             if let Ipc::DeskPreview(r) = m { app.hypr_preview(r); return; }
             if let Ipc::DeskMenu(a, x, y, max, pin, title) = m { app.open_winmenu(a, x, y, max, pin, title); return; }
@@ -2445,7 +2513,9 @@ fn main() {
             app.welcome_checked = true;
             if settings::get("welcome.done").as_bool() != Some(true) && app.lock.is_none() { app.start_welcome(0); }
         }
+        if crate::i18n::tick() { app.palette_stamp = Some(std::time::UNIX_EPOCH); }
         app.palette_check();
+        app.ambient_sync();
         // the look's shapes changed (Roundness, the style's corners, wavy lines): everything again too
         let lk = draw::look();
         // (and the finishes: Material, its strength, Film grain, Edge light)
@@ -2710,7 +2780,7 @@ impl App {
         let mark = crate::secure::runtime_dir().join("monolith-native-sailed");
         let first = !mark.exists();
         let _ = std::fs::write(&mark, b"");
-        if !first || settings::get("theme.smoothSailing").as_bool() != Some(true) || !draw::animations_on() { return; }
+        if !first || settings::get("theme.smoothSailing").as_bool() != Some(true) || !draw::animations_on() || draw::reduced_motion() { return; }
         // (a moment after starting: the wallpaper up first; as long as the shell's, scaled by the speed)
         let dur = (draw::ms(1800.0)).max(0.6);
         self.sail = Some((Instant::now() + Duration::from_millis(450), dur));
@@ -2733,28 +2803,59 @@ impl App {
     }
 
     /// a second's numbers against Settings → System monitor's limits (the shell's core/Stats.qml):
-    /// ten seconds over one, an urgent notification (it shows over games too); said again only
-    /// after it's been fine for a minute
+    /// ten seconds over one, a warning (it shows over games too). Said again after it's been fine
+    /// for a minute, and every five minutes while it stays over.
+    /// (The seconds over are counted up and down, not started again by one reading under the
+    /// line: a temperature hovering at its limit never had ten in a row and never warned. The
+    /// warning is the shell's own notification: it went out through notify-send, and said nothing
+    /// where that isn't installed.)
     fn sysmon_warn(&mut self) {
         let w = &prefs::load()["sysmon"]["warn"];
-        if w["on"].as_bool() != Some(true) { self.warn_over.clear(); return; }
-        let st = &self.stats;
-        let gb = |b: u64| format!("{:.1} GB", b as f64 / 1_073_741_824.0);
+        if w["on"].as_bool() != Some(true) { self.warn_over.clear(); self.warn_told.clear(); return; }
         let lim = |k: &str, d: f64| w[k].as_f64().unwrap_or(d) as f32;
-        let checks: [(&'static str, f32, f32, &str, String); 4] = [
-            ("vram", if st.vram_total > 0 { st.vram_used as f32 * 100.0 / st.vram_total as f32 } else { 0.0 }, lim("vram", 95.0), "Video memory almost full",
-                format!("{}% of {} is in use. Close a game or a heavy app, or the GPU may stall.", if st.vram_total > 0 { st.vram_used * 100 / st.vram_total } else { 0 }, gb(st.vram_total))),
-            ("cpuTemp", st.temp, lim("cpuTemp", 90.0), "The CPU is very hot", format!("{} °C", st.temp.round())),
-            ("gpuTemp", st.gpu_temp, lim("gpuTemp", 90.0), "The GPU is very hot", format!("{} °C (its hottest sensor can be higher)", st.gpu_temp.round())),
-            ("mem", st.mem as f32, lim("mem", 95.0), "Memory almost full", format!("{}% of {} is in use", st.mem, gb(st.mem_total))),
-        ];
-        for (k, v, max, title, body) in checks {
+        let limits = [lim("vram", 95.0), lim("cpuTemp", 90.0), lim("gpuTemp", 90.0), lim("mem", 95.0)];
+        for (i, (k, v, title, body)) in self.warn_checks().into_iter().enumerate() {
+            let over = v > 0.0 && v >= limits[i];
             let n = self.warn_over.entry(k).or_insert(0);
-            if v > 0.0 && v >= max { *n = (*n).max(0) + 1; } else { *n = (*n).min(0) - 1; if *n <= -60 { self.warn_told.remove(k); } }
-            if *n >= 10 && self.warn_told.insert(k) {
-                crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "-u", "critical", "-i", "dialog-warning", title, &body]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn());
+            // (n > 0: seconds over, up to 10; n < 0: seconds it's been fine since)
+            *n = if over { (*n).max(0) + 1 } else if *n > 1 { *n - 1 } else { (*n).min(0) - 1 }.clamp(-60, 10);
+            if *n <= -60 { self.warn_told.remove(k); }
+            let again = self.warn_told.get(k).is_none_or(|t| t.elapsed() >= Duration::from_secs(300));
+            if *n >= 10 && over && again {
+                self.warn_told.insert(k, Instant::now());
+                self.warn_say(&title, &body);
             }
         }
+    }
+
+    /// what the warnings watch, as it is now: its key, its number (0: not known on this
+    /// computer), and what a warning about it says
+    fn warn_checks(&self) -> [(&'static str, f32, String, String); 4] {
+        let st = &self.stats;
+        let gb = |b: u64| format!("{:.1} GB", b as f64 / 1_073_741_824.0);
+        let vram = if st.vram_total > 0 { st.vram_used as f32 * 100.0 / st.vram_total as f32 } else { 0.0 };
+        [
+            ("vram", vram, i18n::tr("Video memory almost full").to_string(), i18n::trf("{}% of {} is in use. Close a game or a heavy app, or the GPU may stall.", &[&(vram.round() as u32), &gb(st.vram_total)])),
+            ("cpuTemp", st.temp, i18n::tr("The CPU is very hot").to_string(), format!("{} °C", st.temp.round())),
+            ("gpuTemp", st.gpu_temp, i18n::tr("The GPU is very hot").to_string(), i18n::trf("{} °C (its hottest sensor can be higher)", &[&st.gpu_temp.round()])),
+            ("mem", st.mem as f32, i18n::tr("Memory almost full").to_string(), i18n::trf("{}% of {} is in use", &[&st.mem, &gb(st.mem_total)])),
+        ]
+    }
+
+    /// a warning shown: an urgent notification of the shell's own (over games and through Do Not
+    /// Disturb, with its sound); it goes by itself after a while and stays in the list
+    fn warn_say(&mut self, title: &str, body: &str) {
+        static ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX - 3000);
+        self.note(notify::Msg::New(notify::Note { id: ID.fetch_add(1, Ordering::Relaxed), app: "Monolith".into(), summary: title.into(), body: body.into(), actions: Vec::new(),
+            critical: true, quiet: false, icon: "dialog-warning".into(), expires: Some(Instant::now() + Duration::from_secs(15)), born: Instant::now() }));
+    }
+
+    /// Settings → System monitor → "Try it": a warning as one looks, with the numbers as they are now
+    fn warn_test(&mut self) {
+        let c = self.warn_checks();
+        let part = |i: usize, unit: &str, name: &str| (c[i].1 > 0.0).then(|| format!("{} {}{unit}", i18n::tr(name), c[i].1.round()));
+        let now: Vec<String> = [part(3, "%", "Memory"), part(0, "%", "Video memory"), part(1, " °C", "CPU"), part(2, " °C", "GPU")].into_iter().flatten().collect();
+        self.warn_say(&i18n::tr("This is how a warning looks"), &i18n::trf("Right now: {}", &[&now.join(", ")]));
     }
 
     /// the notifications held back while their screen had a fullscreen app: once it hasn't, one
@@ -3203,18 +3304,28 @@ impl App {
         }
     }
 
-    /// the tray in the order set (bar.tray.apps: order, hidden), apps not named after them as they
-    /// came; hidden ones, and idle ones unless bar.tray.showIdle, left off the bar
+    /// the tray in the order set (bar.tray.apps: order, hidden, shown), apps not named after them as
+    /// they came; hidden ones, and idle ones unless bar.tray.showIdle or always shown, left off the bar
     fn tray_arrange(&mut self) {
         let v = settings::current();
         let t = &v["bar"]["tray"];
         let ids = |k: &str| -> Vec<String> { t["apps"][k].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).map(String::from).collect()).unwrap_or_default() };
-        let (order, hidden) = (ids("order"), ids("hidden"));
+        let (order, hidden, shown) = (ids("order"), ids("hidden"), ids("shown"));
         let idle = t["showIdle"].as_bool().unwrap_or(false);
         let mut all = self.tray_all.clone();
+        // (every app it has had is kept by name, bar.tray.apps.known: Settings → Bar → Tray lists
+        // them all, running or not, to say where each always is)
+        let fresh: Vec<(String, String)> = all.iter().filter(|i| !i.id.is_empty() && t["apps"]["known"].get(&i.id).is_none())
+            .map(|i| (i.id.clone(), if i.title.trim().is_empty() { i.id.clone() } else { i.title.clone() })).collect();
+        if !fresh.is_empty() {
+            let mut apps = if t["apps"].is_object() { t["apps"].clone() } else { serde_json::json!({}) };
+            if !apps["known"].is_object() { apps["known"] = serde_json::json!({}); }
+            for (id, name) in fresh { apps["known"][id] = serde_json::json!(name); }
+            settings::write("bar.tray.apps", apps);
+        }
         all.sort_by_key(|i| order.iter().position(|o| *o == i.id).unwrap_or(usize::MAX));
         if let Ok(mut l) = tray::LIVE.lock() { *l = all.iter().map(|i| (i.id.clone(), if i.title.trim().is_empty() { i.id.clone() } else { i.title.clone() }, i.icon.clone())).collect(); }
-        for i in &mut all { i.passive = (i.passive && !idle) || hidden.contains(&i.id); }
+        for i in &mut all { i.passive = hidden.contains(&i.id) || (i.passive && !idle && !shown.contains(&i.id)); }
         let before: Vec<(String, bool)> = self.tray.iter().map(|i| (i.key.clone(), i.passive)).collect();
         let now: Vec<(String, bool)> = all.iter().map(|i| (i.key.clone(), i.passive)).collect();
         self.tray = all;
@@ -3264,7 +3375,7 @@ impl App {
         if let (Some(old), Some(new)) = (&self.island, &want) {
             let shape = |x: &island::Spec| (x.style.clone(), x.height, x.margin, x.len_mode.clone(), (x.len * 1000.0) as i64, x.len_px as i64, x.bottom);
             if shape(old) != shape(new) && old.bottom == new.bottom && old.desk == new.desk && old.side == 0 && new.side == 0 && draw::anim_speed() > 0.0 {
-                for b in &mut self.bars { if b.configured && !b.tucked { b.morph = Some((old.clone(), b.width, Instant::now())); } }
+                for b in &mut self.bars { if b.configured && !b.tucked { b.morph = Some((old.clone(), b.width, Instant::now())); b.morph_resize = false; } }
             }
         }
         if want != self.island {
@@ -3314,7 +3425,13 @@ impl App {
         let _prof = prof::Span::new("draw_island");
         let Some(spec) = self.island.clone() else { return };
         let name = self.bars[i].name.clone();
-        let hidden = spec.hidden.contains(&name);
+        // (switched off on this screen, Bar → Bar & dock per screen: it slides away first, the way
+        // it hides itself, and is only then gone; switched back on, it slides in. It went and came
+        // at once)
+        let off = spec.hidden.contains(&name);
+        let leaving = { let b = &self.bars[i]; off && b.configured && !b.hidden && draw::anim_speed() > 0.0 && !(b.tucked && !b.slide.moving()) };
+        let hidden = off && !leaving;
+        if !off && self.bars[i].hidden && draw::anim_speed() > 0.0 { let b = &mut self.bars[i]; b.tucked = true; b.slide = draw::Tween::at(0.0); }
         let falling = self.fall_hides(&name);
         // (one frame at a time: carrying an app drew the taskbar for every move of the mouse)
         if self.task_drag.is_some() && self.bars[i].configured && !hidden { let surf = self.bars[i].layer.wl_surface().clone(); if self.hold(&surf) { return; } }
@@ -3338,10 +3455,10 @@ impl App {
         let menus = self.hub.as_ref().is_some_and(|h| h.p.closing.is_none()) || self.launcher.as_ref().is_some_and(|l| l.p.closing.is_none())
             || self.sysdrop.as_ref().is_some_and(|d| d.p.closing.is_none()) || self.sound.as_ref().is_some_and(|d| d.p.closing.is_none()) || self.notelist.as_ref().is_some_and(|d| d.p.closing.is_none());
         let at = spec.place(sw as f32, sh as f32, want_w as f32);
-        let want_away = !hidden && !always && !bar.hovered && !bar.edge_hovered && !grace && !menus && !self.task_edit && match spec.show.as_str() {
+        let want_away = leaving || (!hidden && !always && !bar.hovered && !bar.edge_hovered && !grace && !menus && !self.task_edit && match spec.show.as_str() {
             "edge" => true,
             _ => self.niri.overlaps(&name, at[0] as f64, at[1] as f64, at[2] as f64, at[3] as f64),
-        };
+        });
         let edge_anchor = match spec.edge() { "left" => Anchor::LEFT, "right" => Anchor::RIGHT, "bottom" => Anchor::BOTTOM, _ => Anchor::TOP };
         let edge_t = self.edge_thickness(&self.bars[i].output, spec.edge());
         let bar = &mut self.bars[i];
@@ -3368,9 +3485,16 @@ impl App {
         // (changing style: the background moving from the old shape to the new over a moment, what's
         // on the bar crossfading; the surface as big as both meanwhile)
         if side { bar.morph = None; }
+        // (longer or shorter (Length: Fit, the media or the visualiser come or go): it grows or shrinks
+        // to the new length over a moment, as a style change morphs, instead of jumping to it)
+        if !side && !hidden && !away && bar.morph.is_none() && bar.configured && draw::anim_speed() > 0.0 && bar.applied.starts_with("island|") && bar.width > 0 && bar.width != want_w && !self.fall.is_some() {
+            bar.morph = Some((spec.clone(), bar.width, Instant::now()));
+            bar.morph_resize = true;
+        }
         if let Some((from, fw, t0)) = bar.morph.clone() {
+            let resize = bar.morph_resize;
             let speed = draw::anim_speed();
-            let t = if speed > 0.0 { t0.elapsed().as_secs_f32() / (0.38 / speed) } else { 1.0 };
+            let t = if speed > 0.0 { t0.elapsed().as_secs_f32() / ((if resize { 0.32 } else { 0.38 }) / speed) } else { 1.0 };
             if t < 1.0 && !hidden && !away {
                 let k = draw::curve(draw::OUT_CUBIC, t.clamp(0.0, 1.0));
                 let (w0, h0, m0, w1, h1, m1) = (fw.max(1), from.height.max(1), from.margin, want_w.max(1), spec.height.max(1), spec.margin);
@@ -3407,25 +3531,67 @@ impl App {
                 let (r, e) = (lerp(r0, r1), lerp(e0, e1));
                 let on = lerp(on0 as u8 as f32, on1 as u8 as f32, );
                 let mix = |c0: tiny_skia::Color, c1: tiny_skia::Color| tiny_skia::Color::from_rgba(lerp(c0.red(), c1.red()), lerp(c0.green(), c1.green()), lerp(c0.blue(), c1.blue()), lerp(c0.alpha(), c1.alpha()) * on).unwrap_or(c1);
+                // (Liquid glass: the moving background is glass too, bending the wallpaper where the
+                // surface sits (in the middle of its edge), not a flat fill)
+                let glass_now = resize && draw::look().liquid && !bar.away_set;
+                let _glass = if glass_now {
+                    let ox = ((sw - uw as f64) / 2.0).round() as i32;
+                    let oy = if spec.bottom { (sh - uh as f64).round() as i32 } else { 0 };
+                    finish::glass_ctx(&bar.name, wall::path_for(&bar.name), bar.wall.size, (ox, oy), sc as f32)
+                } else { finish::GlassCtx };
                 if let Some(mut pm) = tiny_skia::PixmapMut::from_bytes(canvas, cw as u32, ch as u32) {
                     let ey = if spec.bottom { 0.0 } else { e };
                     let c = mix(f0, f1);
-                    draw::capped(r.max(0.0), || draw::Painter::pill(&mut pm, ix, iy - ey, iw, ih + e, iw.min(ih + e) / 2.0, c));
+                    // (an island growing or shrinking: the bar's own background at the length it
+                    // has this frame, ears, glass and fill as it stands. It was a plain pill of
+                    // glass alone: a solid bar turned see-through for as long as it took, and its
+                    // ears went and came back)
+                    if resize && spec.style == "island" && from.style == "island" && iy.abs() < 0.5 && (ih - ch as f32).abs() < 1.0 {
+                        island::island_bg(&mut pm, &spec, ix, iw, ih, scf, f1);
+                    } else {
+                        draw::capped(r.max(0.0), || draw::Painter::pill(&mut pm, ix, iy - ey, iw, ih + e, iw.min(ih + e) / 2.0, c));
+                    }
                 }
                 // (what's on each, faded across, kept in the middle of the moving background)
-                for (sp, w, h, fade) in [(&from, w0, h0, 1.0 - k), (&spec, w1, h1, k)] {
+                // (a length change: only what's on it now, at its place, shown inside the background as
+                // that grows or shrinks round it)
+                // (an island's ears aren't room for what's on it: an icon showed in one, past the bar's side)
+                let inset = if spec.style == "island" { island::ear(&spec) * scf } else { 0.0 };
+                let (clip0, clip1) = if resize { ((ix + inset).floor() as i32, (ix + iw - inset).ceil() as i32) } else { (0, cw) };
+                // (a length change: each module glides from where it was to where it will be, with
+                // the end of the bar it sits at; what's new comes in as room opens, what's gone fades)
+                if resize {
+                    let (pw, ph) = (w1 as i32 * sc, h1 as i32 * sc);
+                    let mut layer = vec![0u8; (pw * ph * 4) as usize];
+                    let hits = island::paint_with(&mut self.painter, &mut layer, pw as u32, ph as u32, scf, &spec, &d, &tray, &levels, false);
+                    let now = island::pieces(&hits.iter().map(|h| (h.0 * scf, h.1 * scf, h.2)).collect::<Vec<_>>(), pw as f32);
+                    let oy = (iy + (ih - ph as f32) / 2.0).round() as i32;
+                    let was = self.bars[i].was.as_ref().filter(|o| (o.1, o.2) == (w0 as i32 * sc, ph));
+                    let moves = match was {
+                        Some(o) => island::glide(&island::pieces(&o.3.iter().map(|h| (h.0 * scf, h.1 * scf, h.2)).collect::<Vec<_>>(), o.1 as f32), a.0.round(), &now, b.0.round(), k),
+                        None => vec![island::Glide { new: true, x0: 0.0, x1: pw as f32, shift: b.0.round(), clip: (f32::MIN, f32::MAX), alpha: 1.0 }],
+                    };
+                    for g in &moves {
+                        match (g.new, was) {
+                            (true, _) => island::glide_put(canvas, cw, ch, &layer, pw, ph, g, oy, (clip0, clip1)),
+                            (false, Some(o)) => island::glide_put(canvas, cw, ch, &o.0, o.1, o.2, g, oy, (clip0, clip1)),
+                            _ => {}
+                        }
+                    }
+                }
+                for (sp, w, h, fade) in [(&from, w0, h0, if resize { 0.0 } else { 1.0 - k }), (&spec, w1, h1, if resize { 0.0 } else { k })] {
                     if fade <= 0.01 { continue; }
                     let (pw, ph) = (w as i32 * sc, h as i32 * sc);
                     let mut layer = vec![0u8; (pw * ph * 4) as usize];
                     let _ = island::paint_with(&mut self.painter, &mut layer, pw as u32, ph as u32, scf, sp, &d, &tray, &levels, false);
-                    let (ox, oy) = ((ix + (iw - pw as f32) / 2.0).round() as i32, (iy + (ih - ph as f32) / 2.0).round() as i32);
+                    let (ox, oy) = if resize { (b.0.round() as i32, (iy + (ih - ph as f32) / 2.0).round() as i32) } else { ((ix + (iw - pw as f32) / 2.0).round() as i32, (iy + (ih - ph as f32) / 2.0).round() as i32) };
                     let fa = (fade * 256.0) as u32;
                     for row in 0..ph {
                         let ty = oy + row;
                         if ty < 0 || ty >= ch { continue; }
                         for col in 0..pw {
                             let tx = ox + col;
-                            if tx < 0 || tx >= cw { continue; }
+                            if tx < clip0.max(0) || tx >= clip1.min(cw) { continue; }
                             let si = ((row * pw + col) * 4) as usize;
                             let sa = layer[si + 3] as u32 * fa >> 8;
                             if sa == 0 { continue; }
@@ -3436,6 +3602,20 @@ impl App {
                 }
                 let bar = &mut self.bars[i];
                 bar.hits.clear();
+                // (its shadow goes with it, the shape it has this frame. Left as it was until the
+                // bar had its new length, the old length's shadow lay there by itself while the bar
+                // shrank inside it: a dark box as long as the bar had been, with the bar in the middle)
+                if let Some(sh) = &mut bar.shadow {
+                    let rect = (ix / scf, iy / scf, iw / scf, ih / scf);
+                    let l = shadow::look_in(&self.painter.colors).filter(|_| !bar.away_set && spec.opacity > 0.15);
+                    let ks = bar.slide.now();
+                    match spec.style.as_str() {
+                        "island" => shadow::frame_edge(sh, rect, island::bar_round(rect.2.min(rect.3)), ks, l, shadow::Edge { e: island::ear(&spec), bottom: spec.bottom }),
+                        "fill" => shadow::frame_edge(sh, rect, island::fill_round(&spec), ks, l, shadow::Edge { e: 0.0, bottom: spec.bottom }),
+                        "solid" => shadow::frame(sh, rect, island::bar_round(rect.2.min(rect.3)), ks, l),
+                        _ => shadow::frame(sh, (0.0, 0.0, 1.0, 1.0), 0.0, 0.0, None),
+                    }
+                }
                 let s = bar.layer.wl_surface();
                 s.set_buffer_scale(sc);
                 s.damage_buffer(0, 0, cw, ch);
@@ -3446,6 +3626,7 @@ impl App {
                 return;
             }
             bar.morph = None;
+            bar.morph_resize = false;
             bar.applied.clear();
             bar.frame_asked = false;
         }
@@ -3506,6 +3687,7 @@ impl App {
         // (the Christmas lights twinkle: drawn again with the clock)
         let twinkle = if finish::lights_on() && draw::animations_on() { (draw::clock_s() * 2.0) as u64 } else { 0 };
         let key = format!("{d:?}|{}|{}|{k_slide:.4}|{}|{}|{:?}|{twinkle}", self.model.tray_rev, self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default(), bar.away_set, finish::glass_stamp(), shadow::look_in(&self.painter.colors));
+        let key = format!("{key}|{}|{}", desk::distro_logo(), updates::WAITING.load(std::sync::atomic::Ordering::Relaxed));
         // (its visualiser: the levels it shows are part of the picture)
         let key = if vis_on { format!("{key}|{:?}", self.bar_levels.iter().map(|v| (v * 200.0) as u16).collect::<Vec<_>>()) } else { key };
         if bar.drawn == key && bar.click.0.is_none() { return; }
@@ -3515,6 +3697,12 @@ impl App {
         bar.hits = if side { island::paint_side(&mut self.painter, canvas, w as u32, h as u32, bar.scale as f32, &spec, &d, &tray, &levels) }
             else { island::paint(&mut self.painter, canvas, w as u32, h as u32, bar.scale as f32, &spec, &d, &tray, &levels) }.into_iter().map(|(a, z, h)| (a as f64, z as f64, h)).collect();
         bar.drawn_at = Instant::now();
+        // (kept as it stands: what a change of length starts from)
+        if side { bar.was = None; } else {
+            let mut keep = bar.was.take().map(|o| o.0).unwrap_or_default();
+            keep.clear(); keep.extend_from_slice(&canvas[..(w * h * 4) as usize]);
+            bar.was = Some((keep, w, h, bar.hits.iter().map(|h| (h.0 as f32, h.1 as f32, h.2)).collect()));
+        }
         let s = bar.layer.wl_surface();
         s.set_buffer_scale(bar.scale);
         s.damage_buffer(0, 0, w, h);
@@ -3610,8 +3798,13 @@ impl App {
         let apps: Vec<desk::App> = listed.iter().map(|x| x.1.clone()).collect();
         // (Desktop mode: its apps are in the taskbar; it sinks into it as the bar goes there)
         let sunk = self.desk() && !self.fall.as_ref().is_some_and(|f| f.switched.is_none());
-        let want = spec.enabled && !spec.hidden.contains(&name) && !apps.is_empty() && !sunk;
-        if !want { self.bars[i].dock = None; return; }
+        // (switched off on this screen: it slides out first, the way it hides itself, and comes
+        // back sliding in)
+        let off = spec.hidden.contains(&name);
+        let want = spec.enabled && !apps.is_empty() && !sunk;
+        let leaving = off && want && draw::anim_speed() > 0.0 && self.bars[i].dock.as_ref().is_some_and(|d| d.configured && !d.hidden);
+        if off && !leaving { self.bars[i].dock_off = true; }
+        if !want || (off && !leaving) { self.bars[i].dock = None; return; }
         let cap = spec.size(apps.len() + if ed.on { 2 } else { 0 });
         // (on the bar's own edge it sits past the bar)
         let vert = spec.vert();
@@ -3641,6 +3834,7 @@ impl App {
         // (moved to another edge: made again there)
         if self.bars[i].dock.as_ref().is_some_and(|d| d.vert != vert || d.cross0 != cross0 || d.anchor != anchor) { self.bars[i].dock = None; }
         if self.bars[i].dock.is_none() {
+            let came_back = std::mem::take(&mut self.bars[i].dock_off) && draw::anim_speed() > 0.0;
             let surface = self.compositor.create_surface(&self.qh);
             let layer = self.make_layer(surface, layer_kind, "monolith-native-dock", &self.bars[i].output);
             layer.set_anchor(anchor);
@@ -3650,7 +3844,7 @@ impl App {
             layer.commit();
             let dock_shadow = self.make_shadow(&layer);
             self.bars[i].dock = Some(DockSurf { shadow: dock_shadow, click: ClickPulse::default(), blur: BarBlur::new(self.blur.as_ref(), &layer, &self.qh), layer, pool: None, size, configured: false, hidden: false, hits: Vec::new(), drawn: String::new(), frame_asked: false,
-                edge: None, hovering: false, edge_hover: false, left_at: None, grace: 0, show: draw::Tween::at(if base { 1.0 } else { 0.0 }), cap, vert, cross0, anchor });
+                edge: None, hovering: false, edge_hover: false, left_at: None, grace: 0, show: draw::Tween::at(if base && !came_back { 1.0 } else { 0.0 }), cap, vert, cross0, anchor });
             return;
         }
         let zooming = self.zoom_step();
@@ -3677,7 +3871,7 @@ impl App {
         }
         let stay = dk.hovering || dk.edge_hover || dk.left_at.is_some_and(|t| t.elapsed() < Duration::from_millis(dk.grace.max(spec.hide_delay)));
         // (the bar falling to the taskbar's place: the dock sinks out of its way)
-        let shown = (base || stay) && !sinking;
+        let shown = (base || stay) && !sinking && !off;
         // (in over half a second, out in a fifth, on the shell's curves)
         dk.show.go(if shown { 1.0 } else { 0.0 }, if speed > 0.0 { (if shown { 0.5 } else { 0.2 }) / speed } else { 0.0 }, if shown { draw::ENTER } else { draw::EXIT });
         let k = dk.show.now() * sail_dock;
@@ -3692,6 +3886,8 @@ impl App {
             if away { if let Ok(r) = Region::new(&self.compositor) { dk.layer.wl_surface().set_input_region(Some(r.wl_region())); } }
             else { dk.layer.wl_surface().set_input_region(None); }
         }
+        // (switched off on this screen and slid out: gone now)
+        if off && away { self.bars[i].dock_off = true; self.bars[i].dock = None; return; }
         if size != dk.size {
             dk.size = size; dk.cap = cap;
             dk.layer.set_size(size.0, size.1);
@@ -3701,6 +3897,8 @@ impl App {
         }
         if !dk.configured { return; }
         let key = format!("{apps:?}|{spec:?}|{ed:?}|{zoom:?}|{k}|{away}|{:?}|{}|{}|{:?}|{}", self.task_hover, self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default(), finish::glass_stamp(), shadow::look_in(&self.painter.colors), self.start_hover);
+        // (the start button's logo picked in Settings: drawn again with it)
+        let key = format!("{key}|{}", desk::distro_logo());
         if dk.drawn == key && dk.click.0.is_none() { return; }
         let (w, h) = (size.0 as i32 * sc, size.1 as i32 * sc);
         let (cw, ch) = if vert { (cap.1 as i32 * sc, cap.0 as i32 * sc) } else { (cap.0 as i32 * sc, cap.1 as i32 * sc) };
@@ -4458,7 +4656,7 @@ impl App {
         wl.commit();
         let wall = Wall { layer: wl, size: (0, 0), path: None, pool: None, shown: None, fx: None, turn: 0, live: None, live_pool: None, live_view: None, live_old: Vec::new(), still_wait: None };
         let bar_shadow = self.make_shadow(&layer);
-        self.bars.push(Bar { conf_size: (0, 0), mini_zones: Vec::new(), zone_min: 0, kept: None, shadow: bar_shadow, morph: None, size_set: None, click: ClickPulse::default(), blur: BarBlur::new(self.blur.as_ref(), &layer, qh), output, name, layer, width: 600, scale, configured: false, drawn: String::new(), hover_x: None, frame_asked: false, drawn_at: Instant::now(), fade: Default::default(), hits: Vec::new(), hidden, tucked: false, hovered: false, applied: String::new(), slide: draw::Tween::at(1.0), away_set: false, extra: 0, edge: None, edge_hovered: false, left_at: None, minis, wall, dock: None });
+        self.bars.push(Bar { was: None, dock_off: false, conf_size: (0, 0), mini_zones: Vec::new(), zone_min: 0, kept: None, shadow: bar_shadow, morph: None, morph_resize: false, size_set: None, click: ClickPulse::default(), blur: BarBlur::new(self.blur.as_ref(), &layer, qh), output, name, layer, width: 600, scale, configured: false, drawn: String::new(), hover_x: None, frame_asked: false, drawn_at: Instant::now(), fade: Default::default(), hits: Vec::new(), hidden, tucked: false, hovered: false, applied: String::new(), slide: draw::Tween::at(1.0), away_set: false, extra: 0, edge: None, edge_hovered: false, left_at: None, minis, wall, dock: None });
         self.sort_bars();
     }
 
@@ -4819,6 +5017,19 @@ impl App {
         let _prof = prof::Span::new("draw_osd");
         // (at most one frame at a time: asked again before it's shown, it's drawn once it is)
         if let Some(s) = self.osd.as_ref().filter(|h| h.configured).map(|h| h.layer.wl_surface().clone()) { if self.hold(&s) { return; } }
+        // (Liquid glass: the wallpaper behind where it sits, for its pane)
+        let _glass = match (&self.osd, draw::look().liquid) {
+            (Some(o), true) if o.configured => match self.bars.iter().find(|b| b.output == o.output) {
+                Some(b) => {
+                    let (fx, fy) = osd::place();
+                    let sz = b.wall.size;
+                    let at = ((fx * (sz.0 as f32 - o.size.0 as f32)).round() as i32, (fy * (sz.1 as f32 - o.size.1 as f32)).round() as i32);
+                    finish::glass_ctx(&b.name, wall::path_for(&b.name), sz, at, o.scale as f32)
+                }
+                None => finish::GlassCtx,
+            },
+            _ => finish::GlassCtx,
+        };
         let Some(o) = &mut self.osd else { return };
         if !o.configured { return; }
         let progress = ease_out(o.shown.elapsed().as_secs_f32() * 1000.0 / 120.0);
@@ -5120,6 +5331,25 @@ impl App {
         finish::glass_ctx(&b.name, wall::path_for(&b.name), b.wall.size, at, b.scale as f32)
     }
 
+    /// Liquid glass for a menu: where it is on its screen as noted when it was placed (glass_at),
+    /// else worked out from what its surface was told (anchors, size, margins). Every menu the
+    /// shell draws has it: the ones that had none (the desktop's and apps' menus, the window
+    /// menu, notifications, AppImages, the dock's picker, the wallpaper picker, the password
+    /// prompt, a tile's preview) showed the wallpaper sharp through a faint fill, whatever Glass
+    /// frost said
+    fn glass_panel(&self, p: &Panel) -> finish::GlassCtx {
+        if !draw::look().liquid { return finish::GlassCtx; }
+        let Some(b) = self.bars.iter().find(|b| b.output == p.output) else { return finish::GlassCtx };
+        // (a place noted from the bottom, a drop-down under a bar down there: glass_for_h's own way)
+        if let Some(at) = self.glass_at.get(&p.layer.wl_surface().id()).copied().filter(|at| at.1 < 0) { return self.glass_for_h(&p.output, Some(at), 0.0, p.size.1); }
+        let at = self.glass_at.get(&p.layer.wl_surface().id()).copied().unwrap_or_else(|| {
+            let kept = match b.kept { Some(("top", z)) => (z, 0, 0, 0), Some(("right", z)) => (0, z, 0, 0), Some(("bottom", z)) => (0, 0, z, 0), Some(("left", z)) => (0, 0, 0, z), _ => (0, 0, 0, 0) };
+            let o = shadow::origin(&p.layer.link.borrow().place, (b.wall.size.0 as i32, b.wall.size.1 as i32), kept);
+            (o.0.max(0), o.1.max(0))
+        });
+        finish::glass_ctx(&b.name, wall::path_for(&b.name), b.wall.size, at, b.scale as f32)
+    }
+
     fn draw_hub(&mut self) {
         let _prof = prof::Span::new("draw_hub");
         if self.morph_has(self.hub.as_ref().map(|h| &h.p)) { return; }
@@ -5347,6 +5577,8 @@ impl App {
                 }
             }
         }
+        // (a carried glass menu's recipe: this picture is to be looked at, not shown)
+        if finish::carry_take(canvas, w as usize, hh as usize, progress >= 1.0 && !closing) { return; }
         morph_feed(&mut self.morph, h.p.morph, h.p.still.as_ref(), canvas, w as usize, hh as usize);
         // (the blur behind it: the panel's shape as drawn while it glides, all of it after)
         if let Some(b) = &h.p.blur {
@@ -6611,6 +6843,7 @@ impl App {
         // (the fonts let go when nothing new's been written for a while; made again when your font or
         // the style changed, and everything drawn again in them)
         self.painter.rest();
+        if self.picker.is_none() { wallpick::kept_idle(); }
         if self.painter.fonts_changed() { self.redraw_bars(); self.draw_widgets(); if self.hub.is_some() { self.draw_hub(); } if self.launcher.is_some() { self.draw_launcher(); } if let Some(w) = &mut self.settings_win { w.st.chrome = None; } if self.settings_win.is_some() { self.draw_settings(); } }
         // (blur behind panels only while something shows through them: see blur_wanted)
         let blur = blur_wanted();
@@ -6870,6 +7103,7 @@ impl App {
 
     fn draw_polkit(&mut self) {
         let _prof = prof::Span::new("draw_polkit");
+        let _glass = match self.polkit_win.as_ref() { Some(x) => self.glass_panel(&x.p), None => finish::GlassCtx };
         // (at most one frame at a time: asked again before it's shown, it's drawn once it is)
         if let Some(s) = self.polkit_win.as_ref().filter(|h| h.p.configured).map(|h| h.p.layer.wl_surface().clone()) { if self.hold(&s) { return; } }
         let want = polkit::height(&mut self.painter, &self.polkit);
@@ -6938,6 +7172,7 @@ impl App {
 
     fn draw_notes(&mut self) {
         let _prof = prof::Span::new("draw_notes");
+        let _glass = match self.notelist.as_ref() { Some(x) => self.glass_panel(&x.p), None => finish::GlassCtx };
         // (at most one frame at a time: asked again before it's shown, it's drawn once it is)
         if let Some(s) = self.notelist.as_ref().filter(|h| h.p.configured).map(|h| h.p.layer.wl_surface().clone()) { if self.hold(&s) { return; } }
         if self.notelist.as_ref().is_some_and(|n| n.side) { self.draw_side(); return; }
@@ -7049,6 +7284,7 @@ impl App {
 
     fn draw_side(&mut self) {
         let _prof = prof::Span::new("draw_side");
+        let _glass = match self.notelist.as_ref() { Some(x) => self.glass_panel(&x.p), None => finish::GlassCtx };
         let hs = self.history.clone();
         let max = self.notes_max_scroll();
         let vol = self.status.volume.map(|(v, m)| if m { 0.0 } else { v }).unwrap_or(0.0);
@@ -7315,14 +7551,28 @@ impl App {
             layer.commit();
             surfs.push(WSurf { name: b.name.clone(), layer, pool: None, bufs: Vec::new(), stage: widpaint::Stage::new(), size: (0, 0), scale: b.scale, configured: false, hits: Vec::new(), dirty: true, anim: false });
         }
-        self.widedit = Some(WEditWin { live: Default::default(), e: widedit::Edit::new(screens, focused, lock), surfs, last: String::new(), picking: false, closing: false, shut_at: None, fading: false, live_at: Instant::now(), took: 0.0 });
-        // (the desktop's own widgets away meanwhile: the editor draws the ones being arranged)
-        self.widget_specs.clear();
-        self.place_widgets();
+        let mut veil = Vec::new();
+        for b in &self.bars {
+            let s = self.compositor.create_surface(&self.qh);
+            let layer = self.layer_shell.create_layer_surface(&self.qh, s, Layer::Background, Some("monolith-native-widgets-veil"), Some(&b.output));
+            layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+            layer.set_exclusive_zone(-1);
+            layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+            if let Ok(r) = Region::new(&self.compositor) { layer.wl_surface().set_input_region(Some(r.wl_region())); }
+            let viewport = self.viewporter.get().ok().map(|v| v.get_viewport(layer.wl_surface(), &self.qh, ()));
+            layer.commit();
+            let Ok(pool) = SlotPool::new(64, &self.shm) else { continue };
+            veil.push(DimSurf { layer, viewport, pool, size: (0, 0), configured: false });
+        }
+        self.widedit = Some(WEditWin { live: Default::default(), e: widedit::Edit::new(screens, focused, lock), surfs, last: String::new(), picking: false, closing: false, shut_at: None, fading: false, live_at: Instant::now(), took: 0.0, veil, veil_a: -1.0 });
+        // (the desktop's own widgets stay, live: the editor moves them as they're arranged. The
+        // lock screen's being arranged: the desktop's away meanwhile)
+        self.place_widget_surfaces();
     }
 
     /// the screens whose editor changed (None: all of them), drawn
     fn widedit_dirty(&mut self, names: Option<&[&str]>) {
+        self.widedit_sync();
         let Some(we) = &mut self.widedit else { return };
         for sf in &mut we.surfs { if names.is_none_or(|n| n.contains(&sf.name.as_str())) { sf.dirty = true; } }
         self.draw_widedit();
@@ -7361,7 +7611,7 @@ impl App {
             let t1 = t0.elapsed().as_secs_f64() * 1000.0;
             sf.hits.clone_from(&sf.stage.zones);
             // (the test session: where each thing to press is, said in the log)
-            if debug && fresh { for z in &sf.hits { if !matches!(z.hit, widedit::Hit::Edge(..)) { eprintln!("wz {:?} @ {:.0} {:.0}", z.hit, z.r[0] + z.r[2] / 2.0, z.r[1] + z.r[3] / 2.0); } } eprintln!("wz --"); }
+            if debug && fresh { for z in &sf.hits { if !matches!(z.hit, widedit::Hit::Edge(..)) { eprintln!("wz {:?} @ {:.0} {:.0}", z.hit, z.r[0] + z.r[2] / 2.0, z.r[1] + z.r[3] / 2.0); } } eprintln!("wz -- {} size {:?} scale {}", sf.name, sf.size, sf.scale); }
             let s = sf.layer.wl_surface();
             // (still moving: the next frame asked for with this one)
             if sf.stage.moving { sf.anim = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
@@ -7388,6 +7638,23 @@ impl App {
             if sf.bufs[at].0.attach_to(s).is_ok() { sf.layer.commit(); }
         }
         we.took = started.elapsed().as_secs_f32() * 1000.0;
+        // (the desktop's dimming, as solid as the editor is: only while its own widgets are
+        // arranged; the lock screen's are drawn on a dimmed scene of their own)
+        let a = if we.e.hosted() { we.surfs.iter().map(|sf| sf.stage.veil()).fold(0.0f32, f32::max) * widpaint::VEIL } else { 0.0 };
+        if (a - we.veil_a).abs() > 0.002 {
+            we.veil_a = a;
+            for d in &mut we.veil {
+                if !d.configured { continue; }
+                if let Ok((buffer, canvas)) = d.pool.buffer_exact(1, 1, 4, wl_shm::Format::Argb8888) {
+                    canvas[..4].copy_from_slice(&[0, 0, 0, (a * 255.0).round() as u8]);
+                    if let Some(v) = &d.viewport { v.set_destination(d.size.0.max(1) as i32, d.size.1.max(1) as i32); }
+                    let s = d.layer.wl_surface();
+                    let _ = buffer.attach_to(s);
+                    s.damage_buffer(0, 0, 1, 1);
+                    d.layer.commit();
+                }
+            }
+        }
         if std::mem::take(&mut we.e.more) {
             let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(15)), |_, _, app: &mut App| { app.widedit_dirty(None); TimeoutAction::Drop });
         }
@@ -7407,8 +7674,7 @@ impl App {
         // (the widgets not back in a moment: it goes anyway; a screen that shows no frames, switched off: not waited for)
         let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(260)), |_, _, app: &mut App| { app.widedit_dirty(None); TimeoutAction::Drop });
         let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(900)), |_, _, app: &mut App| { if app.widedit.as_ref().is_some_and(|w| w.closing) { app.widedit = None; } TimeoutAction::Drop });
-        self.widget_specs.clear();
-        self.place_widgets();
+        self.place_widget_surfaces();
         self.draw_widgets();
         self.widedit_dirty(None);
     }
@@ -7625,6 +7891,7 @@ impl App {
 
     fn draw_winmenu(&mut self) {
         let _prof = prof::Span::new("draw_winmenu");
+        let _glass = match self.winmenu.as_ref() { Some(x) => self.glass_panel(&x.p), None => finish::GlassCtx };
         let Some(w) = &mut self.winmenu else { return };
         if !w.p.configured { return; }
         let sc = w.p.scale;
@@ -7812,6 +8079,8 @@ impl App {
         let Some(pool) = &mut w.pool else { return };
         let Ok((buffer, canvas)) = pool.buffer_exact(pw, ph, pw * 4, wl_shm::Format::Argb8888) else { return };
         w.hits = welcome::paint(&mut self.painter, canvas, pw as u32, ph as u32, w.scale as f32, &mut w.tour, &v, w.hover.as_ref());
+        // (nothing changed and nothing moving: the frame on screen stays, nothing is sent)
+        if w.tour.skip { return; }
         let s = w.layer.wl_surface();
         s.set_buffer_scale(w.scale);
         // (only what changed is sent on: the card and the motes, once the rest is still)
@@ -7852,6 +8121,9 @@ impl App {
             Bar(b) => { settings::write("bar.style", b.into()); }
             DockOn => { let on = settings::get("dock.enabled").as_bool() != Some(false); settings::write("dock.enabled", (!on).into()); }
             DockShow(m) => { settings::write("dock.show", m.into()); }
+            Lang(code) => { settings::write("general.language", code.into()); crate::i18n::refresh(); self.palette_stamp = Some(std::time::UNIX_EPOCH); self.palette_check(); }
+            Moves(m) => { for (k, x) in welcome::moves_settings(m) { settings::write(k, x); } }
+            Perf(m) => { for (k, x) in welcome::perf_settings(m) { settings::write(k, x); } self.palette_stamp = Some(std::time::UNIX_EPOCH); self.palette_check(); }
         }
         // (a page turning has its sound; the last page its own)
         if let Some(w) = &self.welcome { if w.tour.step != before { sounds::welcome(if w.tour.step + 1 >= welcome::STEPS { "done" } else { "step" }); } }
@@ -8010,6 +8282,117 @@ impl App {
         layer.commit();
         self.shot_prev = Some(ShotWin { file: d.file, saved: d.saved, img: d.thumb, output: out.0, layer, pool: None, scale: out.1, configured: false, hits: Vec::new(), hover: None, over: false,
             since: Instant::now(), stay: shotprev::stay(), shown: Instant::now(), closing: None });
+    }
+
+    /// the app's name gone (the pointer moved off it, or clicked)
+    fn tip_hide(&mut self) { self.tip_wait = None; self.tip = None; }
+
+    /// the name of app `k` of the dock or taskbar surface `sid`, the pointer at (x, y) on it: just off
+    /// the dock or the bar, over the icon (beside it, down a side)
+    fn tip_show(&mut self, sid: &wayland_client::backend::ObjectId, x: f64, y: f64, k: usize) {
+        if self.lock.is_some() || self.task_edit || self.menu.is_some() || self.task_press.is_some() { return; }
+        let Some(b) = self.bars.iter().find(|b| b.layer.wl_surface().id() == *sid || b.dock.as_ref().is_some_and(|d| d.layer.wl_surface().id() == *sid)) else { return };
+        let dock = b.dock.as_ref().filter(|d| d.layer.wl_surface().id() == *sid);
+        let hits = match dock { Some(d) => &d.hits, None => &b.hits };
+        // (the middle of its icon, not where the pointer happens to be on it)
+        let x = hits.iter().find(|(_, _, h)| *h == desk::Hit::App(k)).map_or(x, |(a, z, _)| (a + z) / 2.0);
+        let Some(app) = self.bottom().apps.get(k).cloned() else { return };
+        let output = b.output.clone();
+        let scale = b.scale;
+        let (sw, sh) = (b.wall.size.0 as f64, b.wall.size.1 as f64);
+        let (px, py, edge, face) = match dock {
+            Some(d) => {
+                let (dw, dh) = (d.size.0 as f64, d.size.1 as f64);
+                match self.dock_spec.edge.as_str() {
+                    "top" => ((sw - dw) / 2.0 + x, y, "top", dh),
+                    "left" => (y, (sh - dh) / 2.0 + x, "left", dw),
+                    "right" => (sw - dw + y, (sh - dh) / 2.0 + x, "right", sw - dw),
+                    _ => ((sw - dw) / 2.0 + x, sh - dh + y, "bottom", sh - dh),
+                }
+            }
+            None => {
+                let Some(sp) = &self.island else { return };
+                let r = sp.place(sw as f32, sh as f32, b.width as f32).map(|v| v as f64);
+                match sp.edge() {
+                    "bottom" => (r[0] + x, r[1] + y, "bottom", r[1]),
+                    "left" => (r[0] + y, r[1] + x, "left", r[0] + r[2]),
+                    "right" => (r[0] + y, r[1] + x, "right", r[0]),
+                    _ => (r[0] + x, r[1] + y, "top", r[1] + r[3]),
+                }
+            }
+        };
+        let file = launcher::desktop_file(&app.id);
+        let name = self.app_names.iter().find(|(n, _)| file.as_ref().is_some_and(|f| f.0.eq_ignore_ascii_case(n)) || deskwin::DeskWin::same_app(n, &app.id)).map(|(_, n)| n.clone()).unwrap_or_else(|| app.id.clone());
+        if name.is_empty() { return; }
+        let tw = self.painter.width_k(&name, 13.0, 5);
+        let (w, h) = ((tw + 24.0).ceil().clamp(40.0, 420.0) as u32, 30u32);
+        let gap = 8.0;
+        let (left, top) = match edge {
+            "top" => (px - w as f64 / 2.0, face + gap),
+            "left" => (face + gap, py - h as f64 / 2.0),
+            "right" => (face - gap - w as f64, py - h as f64 / 2.0),
+            _ => (px - w as f64 / 2.0, face - gap - h as f64),
+        };
+        let left = (left.round() as i32).clamp(4, (sw as i32 - w as i32 - 4).max(4));
+        let top = (top.round() as i32).clamp(4, (sh as i32 - h as i32 - 4).max(4));
+        let surface = self.compositor.create_surface(&self.qh);
+        let layer = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Overlay, Some("monolith-native-tip"), Some(&output));
+        layer.set_anchor(Anchor::TOP | Anchor::LEFT);
+        layer.set_exclusive_zone(-1);
+        layer.set_margin(top, 0, 0, left);
+        layer.set_size(w, h);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        // (clicks go through it to what's under it)
+        if let Ok(r) = Region::new(&self.compositor) { layer.wl_surface().set_input_region(Some(r.wl_region())); }
+        layer.commit();
+        self.tip = Some(TipWin { output, at: (left, top), layer, pool: None, scale, configured: false, text: name, size: (w, h), shown: Instant::now() });
+    }
+
+    fn draw_tip(&mut self) {
+        // (Liquid glass: the wallpaper behind where it sits, for its pane)
+        let _glass = match (&self.tip, draw::look().liquid) {
+            (Some(t), true) if t.configured => match self.bars.iter().find(|b| b.output == t.output) {
+                Some(b) => finish::glass_ctx(&b.name, wall::path_for(&b.name), b.wall.size, t.at, t.scale as f32),
+                None => finish::GlassCtx,
+            },
+            _ => finish::GlassCtx,
+        };
+        let Some(w) = &mut self.tip else { return };
+        if !w.configured { return; }
+        let speed = draw::anim_speed();
+        let k = if speed > 0.0 { (w.shown.elapsed().as_secs_f32() / (0.14 / speed)).min(1.0) } else { 1.0 };
+        let see = draw::curve(draw::ENTER, k);
+        let sc = w.scale;
+        let (bw, bh) = (w.size.0 as i32 * sc, w.size.1 as i32 * sc);
+        if w.pool.is_none() { w.pool = SlotPool::new((bw * bh * 4) as usize * 2, &self.shm).ok(); }
+        let Some(pool) = &mut w.pool else { return };
+        let Ok((buffer, canvas)) = pool.buffer_exact(bw, bh, bw * 4, wl_shm::Format::Argb8888) else { return };
+        canvas.fill(0);
+        let s = sc as f32;
+        let p = &mut self.painter;
+        let fill = p.colors.m("surface_container_highest", (42, 42, 42), 1.0);
+        let ink = p.colors.text;
+        let fade = |c: tiny_skia::Color| tiny_skia::Color::from_rgba(c.red(), c.green(), c.blue(), c.alpha() * see).unwrap_or(c);
+        if let Some(mut pm) = tiny_skia::PixmapMut::from_bytes(canvas, bw as u32, bh as u32) {
+            let (fw, fh) = (bw as f32, bh as f32);
+            let tw = p.width_k(&w.text, 13.0 * s, 5);
+            if draw::look().liquid && finish::glass_live() {
+                // (Liquid glass: a pane of glass like the menus', not a solid tab; the whole of it
+                // comes in as faint as it is)
+                draw::Painter::outlined(&mut pm, 0.0, 0.0, fw, fh, fh / 2.0, p.colors.panel, s, draw::rim(p.colors.edge, p.colors.panel));
+                finish::glass_pane(&mut pm, s, s, fw - 2.0 * s, fh - 2.0 * s, fh / 2.0 - s);
+                p.text_k(&mut pm, &w.text, (fw - tw) / 2.0, fh / 2.0, 13.0 * s, ink, 5);
+                if see < 0.999 { let k = (see.clamp(0.0, 1.0) * 255.0) as u32; for b in pm.data_mut().iter_mut() { *b = (*b as u32 * k / 255) as u8; } }
+            } else {
+                draw::Painter::pill_plain(&mut pm, 0.0, 0.0, fw, fh, fh / 2.0, fade(fill));
+                p.text_k(&mut pm, &w.text, (fw - tw) / 2.0, fh / 2.0, 13.0 * s, fade(ink), 5);
+            }
+        }
+        let surf = w.layer.wl_surface();
+        surf.set_buffer_scale(sc);
+        surf.damage_buffer(0, 0, bw, bh);
+        if k < 1.0 { surf.frame(&self.qh, FrameCallbackData(surf.clone())); }
+        if buffer.attach_to(surf).is_ok() { w.layer.commit(); }
     }
 
     fn draw_shot(&mut self) {
@@ -8199,6 +8582,7 @@ impl App {
         let c = &self.painter.colors;
         let (card, acc) = (c.card(), c.accent);
         fx::set_colors(fx::Colors { panel: [card.red(), card.green(), card.blue()], accent: [acc.red(), acc.green(), acc.blue()], text: [c.text.red(), c.text.green(), c.text.blue()], danger: { let d = c.m("error", (255, 180, 171), 1.0); [d.red(), d.green(), d.blue()] }, see: card.alpha() });
+        draw::AERO_ACCENT.with(|a| a.set(acc));
     }
 
     /// the open menus' hold on the keyboard: let go for a capture, taken back after
@@ -8403,6 +8787,7 @@ impl App {
 
     fn draw_dock_pick(&mut self) {
         let _prof = prof::Span::new("draw_dock_pick");
+        let _glass = match self.dock_pick.as_ref() { Some(x) => self.glass_panel(&x.p), None => finish::GlassCtx };
         if let Some(s) = self.dock_pick.as_ref().filter(|h| h.p.configured).map(|h| h.p.layer.wl_surface().clone()) { if self.hold(&s) { return; } }
         let pinned: Vec<String> = self.pinned.iter().map(|(id, _)| id.clone()).collect();
         let Some(w) = &mut self.dock_pick else { return };
@@ -8470,6 +8855,7 @@ impl App {
     fn draw_appimages(&mut self) {
         self.panel_frames_sync();
         let _prof = prof::Span::new("draw_appimages");
+        let _glass = match self.appimg_win.as_ref() { Some(x) => self.glass_panel(&x.p), None => finish::GlassCtx };
         if self.morph_has(self.appimg_win.as_ref().map(|w| &w.p)) { return; }
         // (at most one frame at a time: asked again before it's shown, it's drawn once it is)
         if let Some(s) = self.appimg_win.as_ref().filter(|h| h.p.configured).map(|h| h.p.layer.wl_surface().clone()) { if self.hold(&s) { return; } }
@@ -8493,6 +8879,7 @@ impl App {
         w.hits = appimages::paint(&mut self.painter, canvas, pw as u32, ph as u32, sc as f32, progress, &mut w.st);
         if still_mode == draw::Still::Make { let v = canvas.to_vec(); if w.p.fresh == 2 { w.p.fresh = 0; w.p.opened = Instant::now(); } draw::still_apply(&v, canvas, pw as u32, ph as u32, progress_now, fade_a, fx_anim, 1.0); w.p.still = Some(v); w.p.fade.reset(); } else { w.p.still = None; if still_mode == draw::Still::Paint { w.p.more = w.p.fade.present(canvas, pw as usize, !draw::no_fade() && (w.p.timing.0 > 0.0 && self.snap_at.elapsed() > Duration::from_millis(150)), draw::fade_ms()); } }
         }
+        if finish::carry_take(canvas, pw as usize, ph as usize, progress >= 1.0 && w.p.closing.is_none()) { return; }
         morph_feed(&mut self.morph, w.p.morph, w.p.still.as_ref(), canvas, pw as usize, ph as usize);
         let s = w.p.layer.wl_surface();
         s.set_buffer_scale(sc);
@@ -8701,6 +9088,7 @@ impl App {
             w.p.more = moving || draw::jiggling();
         } }
         }
+        if finish::carry_take(canvas, pw as usize, ph as usize, progress >= 1.0 && w.p.closing.is_none()) { return; }
         morph_feed(&mut self.morph, w.p.morph, w.p.still.as_ref(), canvas, pw as usize, ph as usize);
         let s = w.p.layer.wl_surface();
         s.set_buffer_scale(sc);
@@ -8757,6 +9145,7 @@ impl App {
         let stamp = palette::stamp();
         if stamp == self.palette_stamp { return; }
         self.palette_stamp = stamp;
+        crate::i18n::refresh();
         self.painter.colors = palette::load();
         self.fx_colors();
         if hypr::here() { let v = prefs::load(); self.hyprdesk.sync(&v, &self.painter.colors, false); }
@@ -8788,7 +9177,7 @@ impl App {
         // (the colours' settings: made again at once, not on the next look at the settings file)
         let colours = matches!(&d, prefs::Do::Write(k, _) | prefs::Do::Unset(k) if k.starts_with("theme.") || k.starts_with("apps."));
         // (the bar's and the mini bars' settings: at once too, not on the next look a second later)
-        let bar_now = matches!(&d, prefs::Do::Write(k, _) | prefs::Do::Unset(k) if k.starts_with("bar.") || k.starts_with("quick.") || k.starts_with("dock."));
+        let bar_now = matches!(&d, prefs::Do::Write(k, _) | prefs::Do::Unset(k) if k.starts_with("bar.") || k.starts_with("quick.") || k.starts_with("dock.") || *k == "desktop.startLogo");
         let picture = matches!(&d, prefs::Do::Write(k, _) | prefs::Do::Unset(k) if *k == "general.avatar");
         self.settings_do_inner(d);
         if picture { pages::redraw(); }
@@ -8974,6 +9363,31 @@ impl App {
                 let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(1200)), |_, _, app: &mut App| { if let Some(w) = &mut app.settings_win { w.st.refresh(); } app.draw_settings(); TimeoutAction::Drop });
                 return;
             }
+            // (HDR on a screen: its rule written, read back once the screen has changed over)
+            prefs::Do::Write(key, value) if key.starts_with("hyprhdr:") => {
+                let on = value.as_bool() == Some(true);
+                prefs::hdr_said(&key[8..], Some(on), None);
+                if let Some(d) = makepal::shell_dir() { let _ = std::process::Command::new("python3").arg(d.join("scripts/hypr_monitors.py")).args(["set", &key[8..], "hdr", if on { "1" } else { "0" }]).status(); }
+                let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(1500)), |_, _, app: &mut App| { if let Some(w) = &mut app.settings_win { w.st.refresh(); } app.draw_settings(); TimeoutAction::Drop });
+                self.draw_settings();
+                return;
+            }
+            // (how bright the rest is in HDR: once the clicks stop, each change is a reload)
+            prefs::Do::Write(key, value) if key.starts_with("hyprsdr:") => {
+                let name = key[8..].to_string();
+                let b = value.as_f64().unwrap_or(1.0);
+                prefs::hdr_said(&name, None, Some(b));
+                self.underscan_gen += 1;
+                let n_gen = self.underscan_gen;
+                let _ = self.handle.insert_source(calloop::timer::Timer::from_duration(Duration::from_millis(500)), move |_, _, app: &mut App| {
+                    if app.underscan_gen == n_gen {
+                        if let Some(d) = makepal::shell_dir() { crate::reap::bg(std::process::Command::new("python3").arg(d.join("scripts/hypr_monitors.py")).args(["set", &name, "sdrbrightness", &format!("{b:.2}")]).spawn()); }
+                    }
+                    calloop::timer::TimeoutAction::Drop
+                });
+                self.draw_settings();
+                return;
+            }
             prefs::Do::Write(key, value) if key.starts_with("hyprmirror:") => {
                 if let Some(d) = makepal::shell_dir() { let _ = std::process::Command::new("python3").arg(d.join("scripts/hypr_monitors.py")).args(["set", &key[11..], "mirror", value.as_str().unwrap_or("")]).status(); }
                 if let Some(w) = &mut self.settings_win { w.st.refresh(); }
@@ -9011,6 +9425,24 @@ impl App {
                 self.draw_settings();
                 return;
             }
+            // (the main keyboard language: first in the list, so every session starts with it; put in
+            // when it wasn't, the last one making room when there are four)
+            prefs::Do::Write("kb:main", value) => {
+                let code = value.as_str().unwrap_or("").trim().to_string();
+                if !code.is_empty() {
+                    let cur = prefs::niri_read(&["input/keyboard/xkb|layout".to_string()]).get("input/keyboard/xkb|layout").and_then(|x| x.as_str()).map(|t| t.trim_matches('"').to_string()).unwrap_or_default();
+                    let mut l: Vec<String> = cur.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty() && *x != code).collect();
+                    l.insert(0, code);
+                    l.truncate(4);
+                    prefs::niri_write("niri-str:input/keyboard/xkb|layout", &serde_json::Value::String(l.join(",")));
+                    // (and on now: the switch goes to the first again)
+                    if hypr::here() { crate::reap::bg(std::process::Command::new("hyprctl").args(["switchxkblayout", "all", "0"]).stdout(std::process::Stdio::null()).spawn()); }
+                    else if !mango::here() { crate::reap::bg(std::process::Command::new("niri").args(["msg", "action", "switch-layout", "0"]).spawn()); }
+                }
+                if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+                self.draw_settings();
+                return;
+            }
             // (the keys that switch keyboard languages: the grp: option swapped, the others kept)
             prefs::Do::Write("kb:switch", value) => {
                 let pick = value.as_str().unwrap_or("none").to_string();
@@ -9024,6 +9456,7 @@ impl App {
             }
             prefs::Do::Write("keys:find", value) => { if let Ok(mut f) = prefs::KEYS_FIND.lock() { *f = value.as_str().unwrap_or("").to_string(); } if let Some(w) = &mut self.settings_win { w.st.refresh(); } self.draw_settings(); return; }
             prefs::Do::Write("dock:radiuspx", value) => { settings::write("dock.radius", value); if let Some(w) = &mut self.settings_win { w.st.refresh(); } self.draw_settings(); return; }
+            prefs::Do::Write("bar:radiuspx", value) => { settings::write("bar.radius", value); if let Some(w) = &mut self.settings_win { w.st.refresh(); } self.draw_settings(); return; }
             prefs::Do::Write("apps:find", value) => { if let Ok(mut f) = pages::APPS_FIND.lock() { *f = value.as_str().unwrap_or("").to_string(); } self.draw_settings(); return; }
             prefs::Do::Write("app:toggle", value) => {
                 let id = value.as_str().unwrap_or("").to_string();
@@ -9304,6 +9737,8 @@ impl App {
                 let value = match key {
                     "dock.iconTint" => if value.as_bool() == Some(true) { serde_json::Value::String(makepal::shell_dir().map(|d| makepal::compute(&prefs::load(), &d).accent).unwrap_or_default()) } else { "".into() },
                     "dock.radius" => if value.as_bool() == Some(true) { 24.into() } else { (-1).into() },
+                    // (switched on at the roundness it has now: nothing jumps, then it's yours to change)
+                    "bar.radius" => if value.as_bool() == Some(true) { (island::bar_round(settings::current()["bar"]["height"].as_f64().unwrap_or(45.0) as f32).round() as i64).into() } else { (-1).into() },
                     "software.appimages" | "sounds.customDir" => { let h = std::env::var("HOME").unwrap_or_default(); let t = value.as_str().unwrap_or("").trim().to_string(); if let Some(r) = t.strip_prefix('~') { format!("{h}{r}").into() } else { t.into() } }
                     _ => value,
                 };
@@ -9574,6 +10009,7 @@ impl App {
                     a if a.starts_with("wall.pick:") => { if let Ok(mut aim) = wallpick::AIM.lock() { *aim = a[10..].to_string(); } self.close_settings(); if let Some(o) = out { self.toggle_picker(&o); } return; }
                     a if a.starts_with("wall.shared:") => { wallpick::set_for(&a[12..], ""); }
                     "goodbye.preview" => { self.goodbye_preview(None); return; }
+                    "lock.preview" => { self.lock_preview(None); return; }
                     "wengine.browse" => {
                         if let Ok(mut a) = wallpick::AIM.lock() { a.clear(); }
                         self.close_settings();
@@ -9758,6 +10194,7 @@ impl App {
                     "dock.pinned.reset" => { settings::unset("dock.pinned"); (self.pinned, self.hidden_screens) = bar_settings(); self.redraw_bars(); }
                     "colours.apply" => self.makepal.reapply_apps(),
                     "desktop.sizes.reset" => {  settings::unset("desktop.sizes"); self.makepal.request(); }
+                    "sysmon.warn.test" => self.warn_test(),
                     "notify.test" => { crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "This is how it looks", "Notifications pop up like this."]).spawn()); }
                     _ => {}
                 }
@@ -9794,14 +10231,43 @@ impl App {
     /// the widgets made on their monitors (again when they changed in the settings)
     fn place_widgets(&mut self) {
         self.sync_icons();
-        let specs = if self.widedit.as_ref().is_some_and(|w| !w.closing) { Vec::new() } else { widgets::load() };
-        let key = format!("{specs:?}|{} {}|{}", draw::see_through(), draw::blur_on(), self.bars.iter().map(|b| format!("{}:{:?}", b.name, b.wall.size)).collect::<Vec<_>>().join(","));
+        self.place_widget_surfaces();
+    }
+
+    /// the widgets being arranged in the editor (the desktop's own) where it has them now
+    fn widedit_sync(&mut self) {
+        if self.widedit.as_ref().is_some_and(|w| !w.closing && w.e.hosted()) { self.place_widget_surfaces(); }
+    }
+
+    /// a widget's surface for each widget there is (kept, moved, resized, made or taken away)
+    fn place_widget_surfaces(&mut self) {
+        // (being arranged: the editor's items, as they are this moment; arranging the lock
+        // screen's: none of the desktop's meanwhile)
+        let specs = match self.widedit.as_ref().filter(|w| !w.closing) {
+            Some(we) if we.e.hosted() => widgets::from_items(&serde_json::Value::Array(we.e.items.clone()), we.e.lock),
+            Some(_) => Vec::new(),
+            None => widgets::load(),
+        };
+        // (the one held in the editor: over the others while it is, as it was drawn there)
+        let held = self.widedit.as_ref().filter(|w| !w.closing && w.e.hosted()).and_then(|we| match we.e.drag {
+            Some(widedit::Drag::Move { i, .. }) | Some(widedit::Drag::Resize { i, .. }) | Some(widedit::Drag::Twist { i, .. }) => we.e.items.get(i).and_then(|it| it["id"].as_str()).map(str::to_string),
+            _ => None,
+        });
+        let key = format!("{held:?}{specs:?}|{} {}|{}", draw::see_through(), draw::blur_on(), self.bars.iter().map(|b| format!("{}:{:?}", b.name, b.wall.size)).collect::<Vec<_>>().join(","));
         if key == self.widget_specs { return; }
+        // (the look of every one changed (blur, see-through, the screens): all made anew)
+        let base = key.split_once('|').map(|k| k.1.to_string()).unwrap_or_default();
+        let same_base = self.widget_specs.split_once('|').is_some_and(|k| k.1 == base);
         self.widget_specs = key;
-        for w in self.widgets.drain(..) { if let Some(b) = w.blur { b.destroy(); } }
+        let mut old: Vec<WidgetWin> = if same_base { self.widgets.drain(..).collect() } else {
+            for w in self.widgets.drain(..) { if let Some(b) = w.blur { b.destroy(); } if let Some(s) = w.shadow { s.destroy(); } }
+            Vec::new()
+        };
         let first = self.bars.first().map(|b| b.name.clone()).unwrap_or_default();
         let first_h = self.bars.first().map(|b| b.wall.size.1).unwrap_or(0);
         let mut placed = Vec::new();
+        let mut redraw = Vec::new();
+        let liquid = draw::look().liquid;
         for mut spec in specs {
             // (no screen of its own, or one that isn't connected now (another port, a laptop off its
             // dock): on the first screen, as the widget editor shows it. It was left out: gone)
@@ -9822,6 +10288,31 @@ impl App {
             // (kept on the screen, whatever its size now)
             let x = ((spec.x * sw as f64) as i32).clamp(0, (sw as i32 - boxed.0 as i32).max(0));
             let y = ((spec.y * sh as f64) as i32).clamp(0, (sh as i32 - boxed.1 as i32).max(0));
+            let wants_blur = widgets::glass(&spec) && rot == 0.0 && self.blur.is_some();
+            // (the same widget still there, on the same screen, frosted or not as before: kept, and
+            // only moved, resized or drawn again as it needs. Being dragged in the editor it's
+            // only moved: nothing of it is drawn again, it doesn't start over)
+            if let Some(k) = old.iter().position(|w| w.spec.id == spec.id && !spec.id.is_empty() && w.output == b.output && w.blur.is_some() == wants_blur) {
+                let mut w = old.remove(k);
+                let id = w.layer.wl_surface().id();
+                let was = self.glass_at.get(&id).copied();
+                let moved = was != Some((x, y));
+                let resized = w.boxed != boxed;
+                let looks = w.spec.kind != spec.kind || w.spec.face != spec.face || w.spec.opts != spec.opts || w.spec.w != spec.w || w.spec.h != spec.h || w.rot != rot;
+                let up = held.as_deref() == Some(spec.id.as_str());
+                let was_up = w.raised;
+                if up != w.raised { w.raised = up; w.layer.set_layer(if up { Layer::Top } else { Layer::Bottom }); }
+                if moved { w.layer.set_margin(y, 0, 0, x); }
+                if resized { w.layer.set_size(boxed.0, boxed.1); w.pool = None; w.last.clear(); }
+                if looks { w.vis.forget(); }
+                w.spec = spec; w.rot = rot; w.boxed = boxed;
+                // (Liquid glass bends what's behind it: moved, it's drawn again over its new place)
+                if looks || (moved && liquid) { w.drawn.clear(); if !resized { redraw.push(id.clone()); } }
+                if moved || resized || up != was_up { w.layer.commit(); }
+                placed.push((id, (x, y)));
+                self.widgets.push(w);
+                continue;
+            }
             let s = self.compositor.create_surface(&self.qh);
             let layer = self.make_layer(s, Layer::Bottom, "monolith-native-widget", &b.output);
             layer.set_anchor(Anchor::TOP | Anchor::LEFT);
@@ -9835,14 +10326,31 @@ impl App {
             let blur = (widgets::glass(&spec) && rot == 0.0).then(|| self.blur.as_ref().map(|m| m.get_background_effect(layer.wl_surface(), &self.qh, ()))).flatten();
             layer.commit();
             let w_shadow = self.make_shadow(&layer);
-            self.widgets.push(WidgetWin { vis: Default::default(), vis_levels: Vec::new(), vis_at: Instant::now(), shadow_at: Instant::now(), shadow_wait: false, rot, boxed, spec, output: b.output.clone(), layer, blur, pool: None, scale: b.scale, configured: false, buttons: Vec::new(), hover: None, drawn: String::new(), frame_asked: false, drawn_at: Instant::now(), sweep_wait: false, shadow: w_shadow, last: Vec::new(), conf_size: (0, 0) });
+            self.widgets.push(WidgetWin { vis: Default::default(), vis_levels: Vec::new(), vis_at: Instant::now(), shadow_at: Instant::now(), shadow_wait: false, rot, boxed, spec, output: b.output.clone(), layer, blur, pool: None, scale: b.scale, configured: false, buttons: Vec::new(), hover: None, drawn: String::new(), frame_asked: false, drawn_at: Instant::now(), sweep_wait: false, shadow: w_shadow, last: Vec::new(), conf_size: (0, 0), raised: false });
         }
+        // (taken away)
+        for w in old { self.glass_at.remove(&w.layer.wl_surface().id()); if let Some(b) = w.blur { b.destroy(); } if let Some(s) = w.shadow { s.destroy(); } }
+        if !redraw.is_empty() { self.widget_redraw_soon(redraw); }
         self.glass_at.extend(placed);
         self.frames_over_widgets();
         // the media playing read only while a media widget shows it (or idle waits on it)
         // (the widget editor's and the lock screen's media widgets too)
         let elsewhere = self.widedit.is_some() || widgets::load_lock().0.iter().any(|w| w.kind == "media");
         self.media_feed_sync(self.widgets.iter().any(|w| w.spec.kind == "media") || mini_has("top", "media") || bar_has_media() || elsewhere);
+    }
+
+    /// these widgets drawn again a moment from now (several asked for in that time: once)
+    fn widget_redraw_soon(&mut self, ids: Vec<wayland_client::backend::ObjectId>) {
+        for id in ids { if !self.widget_redraw.contains(&id) { self.widget_redraw.push(id); } }
+        if self.widget_redraw_wait { return; }
+        self.widget_redraw_wait = true;
+        // (60 a second at most: a widget dragged in the editor asks at the pointer's rate)
+        let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(16)), |_, _, app: &mut App| {
+            app.widget_redraw_wait = false;
+            let ids = std::mem::take(&mut app.widget_redraw);
+            for i in 0..app.widgets.len() { if ids.contains(&app.widgets[i].layer.wl_surface().id()) { app.draw_widget(i); } }
+            TimeoutAction::Drop
+        });
     }
 
     /// the media playing read (a thread) while something wants it: a media widget or mini bar
@@ -9922,7 +10430,8 @@ impl App {
     /// moved on): drawn again, as the placed ones are
     fn widedit_live(&mut self) {
         let Some(we) = &self.widedit else { return };
-        if we.closing { return; }
+        // (the desktop's own, live where they are: nothing of the editor's to bring up to date)
+        if we.closing || we.e.hosted() { return; }
         // (at most 30 times a second, and never more than a third of the time: what moved in the
         // meantime is still out of date, and caught up the next time)
         // (a heavy one, a big visualiser redrawn with all under it: 17 ms, so 10 a second)
@@ -10009,12 +10518,13 @@ impl App {
         moving || self.media.playing
     }
 
-    /// a window lies wholly over this widget: nothing of it shows (niri; elsewhere not known: no)
+    /// a window lies wholly over this widget: nothing of it shows (niri, and Hyprland's tiled
+    /// windows; mango: not known, no)
     fn widget_covered(&self, i: usize) -> bool {
-        if !niri_here() { return false; }
+        if mango::here() { return false; }
         let Some(w) = self.widgets.get(i) else { return false };
         let (Some(&(x, y)), Some(b)) = (self.glass_at.get(&w.layer.wl_surface().id()), self.bars.iter().find(|b| b.output == w.output)) else { return false };
-        self.niri.hides(&b.name, x as f64, y as f64, w.spec.w as f64, w.spec.h as f64)
+        self.niri.hides(&b.name, x as f64, y as f64, w.spec.w as f64, w.spec.h as f64, hypr::here())
     }
 
     fn draw_widget(&mut self, i: usize) {
@@ -10055,6 +10565,26 @@ impl App {
             _ => (self.lyric_now(), 0),
         };
         let _glass = match self.widgets.get(i) { Some(w) => self.glass_for(&w.output, self.glass_at.get(&w.layer.wl_surface().id()).copied(), w.spec.w as f32), None => finish::GlassCtx };
+        // (a widget without a card, its words straight on the wallpaper: the palette's other ink
+        // when the theme's can't be read on what's under it (wink.rs))
+        let flip_ink = self.widgets.get(i).and_then(|w| {
+            let s = &w.spec;
+            if matches!(s.face.as_str(), "dot" | "cyber") || s.kind == "image" { return None; }
+            let carded = wspec::carded(&s.kind, &s.face);
+            let bg = s.opts["background"].as_str().unwrap_or(if carded { "blur" } else { "clear" });
+            let cardless = !carded || bg == "clear" || (bg == "normal" && s.opts["bgOpacity"].as_f64().unwrap_or(1.0) < 0.35);
+            if !cardless { return None; }
+            let &(x, y) = self.glass_at.get(&w.layer.wl_surface().id())?;
+            let b = self.bars.iter().find(|b| b.output == w.output)?;
+            let (sw, sh) = b.wall.size;
+            if sw == 0 || sh == 0 { return None; }
+            let y = if y < 0 { sh as i32 + y - s.h as i32 } else { y };
+            let under = wink::under(&wink::wall_of(&b.name)?, (sw, sh), (x as f32 / sw as f32, y as f32 / sh as f32, s.w as f32 / sw as f32, s.h as f32 / sh as f32))?;
+            let c = &self.painter.colors;
+            let u8s = |c: tiny_skia::Color| { let c = c.to_color_u8(); (c.red(), c.green(), c.blue()) };
+            let other = c.roles.get("inverse_on_surface").copied().unwrap_or(c.card);
+            wink::pick(u8s(c.text), other, under).then_some(other)
+        });
         let Some(w) = self.widgets.get_mut(i) else { return };
         if !w.configured { return; }
         // (a Visualiser's own levels: after the sound's as fast as its Movement says, Instant to
@@ -10121,7 +10651,7 @@ impl App {
         let scrolling = (lyrics && faces::LYRIC_MOVING.load(std::sync::atomic::Ordering::Relaxed)) || (flip && wclocks::MOVING.load(std::sync::atomic::Ordering::Relaxed)) || batt;
         // (set again by the battery's look as it's drawn: still moving or not)
         if batt_face { wfaces::BATT_MOVING.store(false, std::sync::atomic::Ordering::Relaxed); }
-        let key = format!("{key}|{}|{}|{:?}|{}", finish::glass_stamp(), settings::get("widgets.shadow"), shadow::look_in(&self.painter.colors), draw::see_through());
+        let key = format!("{key}|{}|{}|{:?}|{}|{flip_ink:?}|{}", finish::glass_stamp(), settings::get("widgets.shadow"), shadow::look_in(&self.painter.colors), draw::see_through(), wink::GEN.load(Ordering::Relaxed));
         if key == w.drawn && !scrolling { return; }
         let sc = w.scale;
         let turned = w.rot != 0.0;
@@ -10148,6 +10678,18 @@ impl App {
         // (a Visualiser's bars, upright or turned by quarter turns: straight into the buffer, only
         // what moved (wfaces::visualizer_bars); what differs from the screen's picture is all the
         // compositor is told to take in)
+        // (the other ink, for this widget's drawing only)
+        let ink_was = flip_ink.map(|o| {
+            let c = &mut self.painter.colors;
+            let was = (c.text, c.dim, c.faint, c.text_hex.clone(), c.roles.get("on_surface").copied(), c.roles.get("on_surface_variant").copied());
+            c.text = draw::c(o.0, o.1, o.2, 255); c.dim = draw::c(o.0, o.1, o.2, 215); c.faint = draw::c(o.0, o.1, o.2, 70);
+            c.text_hex = format!("#{:02x}{:02x}{:02x}", o.0, o.1, o.2);
+            // (the faces' own roles for words: the main one, and the softer one a little toward grey)
+            let soft = |v: u8| ((v as u16 * 3 + 128) / 4) as u8;
+            c.roles.insert("on_surface".into(), o);
+            c.roles.insert("on_surface_variant".into(), (soft(o.0), soft(o.1), soft(o.2)));
+            was
+        });
         let quarter = (w.rot / 90.0).round();
         let (vis_face, wave) = (w.spec.kind == "visualizer" && matches!(w.spec.face.as_str(), "bars" | "continuous"), w.spec.face == "continuous");
         let fast = vis_face && (w.rot - quarter * 90.0).abs() < 0.01 && sail_w >= 1.0;
@@ -10160,7 +10702,10 @@ impl App {
             w.buttons.clear();
             // (nothing of it moved, and no shadow of it waiting to be brought up to date)
             let casts = w.shadow.is_some() && widgets::shadow_look(&self.painter, &w.spec.opts).is_some();
-            if !casts && changed.as_ref().is_some_and(|l| l.is_empty()) { w.drawn = key; return; }
+            if !casts && changed.as_ref().is_some_and(|l| l.is_empty()) {
+                if let Some(was) = ink_was { let c = &mut self.painter.colors; let (on, var); (c.text, c.dim, c.faint, c.text_hex, on, var) = was; for (k, v) in [("on_surface", on), ("on_surface_variant", var)] { match v { Some(v) => { c.roles.insert(k.into(), v); } None => { c.roles.remove(k); } } } }
+                w.drawn = key; return;
+            }
         } else { w.vis.forget(); }
         if fast {
         } else if turned && vis_face && sail_w >= 1.0 {
@@ -10177,6 +10722,7 @@ impl App {
                     tiny_skia::Transform::from_rotate_at(w.rot, pw as f32 / 2.0, ph as f32 / 2.0), None);
             }
         } else { w.buttons = widgets::paint(&mut self.painter, canvas, pw as u32, ph as u32, sc as f32, &w.spec, &ctx); }
+        if let Some(was) = ink_was { let c = &mut self.painter.colors; let (on, var); (c.text, c.dim, c.faint, c.text_hex, on, var) = was; for (k, v) in [("on_surface", on), ("on_surface_variant", var)] { match v { Some(v) => { c.roles.insert(k.into(), v); } None => { c.roles.remove(k); } } } }
         // (a card for each notification: what's frosted follows how many there are)
         if w.spec.kind == "notifications" {
             if let (Some(b), Ok(region)) = (&w.blur, Region::new(&self.compositor)) {
@@ -10424,6 +10970,7 @@ impl App {
 
     fn draw_picker(&mut self) {
         let _prof = prof::Span::new("draw_picker");
+        let _glass = match self.picker.as_ref() { Some(x) => self.glass_panel(&x.p), None => finish::GlassCtx };
         let screens: Vec<String> = self.bars.iter().map(|b| b.name.clone()).collect();
         let Some(out) = self.picker.as_ref().map(|p| p.p.output.clone()) else { return };
         let current = self.picker_current(&out);
@@ -10693,6 +11240,92 @@ impl App {
         settings::write("wallpaper.favourites", serde_json::Value::Array(pk.st.favs.iter().cloned().map(serde_json::Value::String).collect()));
     }
 
+    /// Frutiger Aero's atmosphere as the settings say: a surface on each screen while any of it is
+    /// on, none otherwise (looked at once a second, and when the look changes)
+    fn ambient_sync(&mut self) {
+        let Some(want) = aeroamb::want() else { self.ambient.clear(); return; };
+        let _ = want;
+        // (screens gone: theirs go too)
+        let names: Vec<String> = self.bars.iter().map(|b| b.name.clone()).collect();
+        self.ambient.retain(|a| names.contains(&a.name));
+        for b in &self.bars {
+            if self.ambient.iter().any(|a| a.name == b.name) { continue; }
+            let make = |app: &App, ns: &str| {
+                let s = app.compositor.create_surface(&app.qh);
+                let layer = app.layer_shell.create_layer_surface(&app.qh, s, Layer::Background, Some(ns), Some(&b.output));
+                layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+                layer.set_exclusive_zone(-1);
+                layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+                if let Ok(r) = Region::new(&app.compositor) { layer.wl_surface().set_input_region(Some(r.wl_region())); }
+                let vp = app.viewporter.get().ok().map(|v| v.get_viewport(layer.wl_surface(), &app.qh, ()));
+                layer.commit();
+                (layer, vp)
+            };
+            // (the light first: under the bubbles)
+            let (light, light_vp) = make(self, "monolith-native-ambient-light");
+            let (layer, viewport) = make(self, "monolith-native-ambient");
+            self.ambient.push(AmbWin { name: b.name.clone(), layer, viewport, pool: None, logical: (0, 0), configured: false, first: true, scene: aeroamb::Scene::new((1, 1)), light, light_vp, light_pool: None, light_shown: false, bubbles_shown: false });
+        }
+        if !self.ambient_ticking && !self.ambient.is_empty() {
+            self.ambient_ticking = true;
+            let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(30)), |_, _, app: &mut App| {
+                match app.ambient_tick() {
+                    Some(d) => TimeoutAction::ToDuration(d),
+                    None => { app.ambient_ticking = false; TimeoutAction::Drop }
+                }
+            });
+        }
+    }
+
+    /// a frame of the atmosphere on each screen it can be seen on; when the next is due (None: it's gone)
+    fn ambient_tick(&mut self) -> Option<Duration> {
+        let Some(want) = aeroamb::want() else { self.ambient.clear(); return None; };
+        if self.ambient.is_empty() { return None; }
+        let frame = Duration::from_secs_f32(1.0 / want.fps);
+        // (locked: nothing of the desktop is seen)
+        if self.lock.is_some() { return Some(Duration::from_millis(500)); }
+        let mut drew = false;
+        for i in 0..self.ambient.len() {
+            let (name, logical) = (self.ambient[i].name.clone(), self.ambient[i].logical);
+            if !self.ambient[i].configured || logical.0 == 0 { continue; }
+            // (a window over all of it: not drawn, not sent)
+            if self.quick_fullscreen(&name) || self.niri.covers_most(&name, logical.0 as f64, logical.1 as f64) { continue; }
+            let a = &mut self.ambient[i];
+            // the light: its own tiny picture, only when it looks different (or once, cleared, when it went off)
+            let light_on = want.rays || want.shimmer;
+            if (light_on && a.scene.light_due(want)) || (!light_on && a.light_shown) || a.first {
+                let (lw, lh) = a.scene.light_size();
+                if a.light_pool.is_none() { a.light_pool = SlotPool::new((lw * lh * 4) as usize * 2, &self.shm).ok(); }
+                if let Some(pool) = &mut a.light_pool {
+                    if let Ok((buffer, canvas)) = pool.create_buffer(lw as i32, lh as i32, lw as i32 * 4, wl_shm::Format::Argb8888) {
+                        if light_on { a.scene.light_frame(canvas, want); } else { canvas.fill(0); }
+                        let s = a.light.wl_surface();
+                        if let Some(v) = &a.light_vp { v.set_destination(logical.0 as i32, logical.1 as i32); }
+                        s.damage_buffer(0, 0, lw as i32, lh as i32);
+                        if buffer.attach_to(s).is_ok() { a.light.commit(); drew = true; a.light_shown = light_on; }
+                    }
+                }
+            }
+            // the bubbles: every frame, only the boxes they move through
+            if want.bubbles || a.bubbles_shown || a.first {
+                let (w, h) = a.scene.size;
+                if a.pool.is_none() { a.pool = SlotPool::new((w * h * 4) as usize * 2, &self.shm).ok(); }
+                let Some(pool) = &mut a.pool else { continue };
+                let Ok((buffer, canvas)) = pool.create_buffer(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Argb8888) else { continue };
+                let boxes = a.scene.bubbles_frame(canvas, want);
+                let s = a.layer.wl_surface();
+                if let Some(v) = &a.viewport { v.set_destination(logical.0 as i32, logical.1 as i32); }
+                if a.first { s.damage_buffer(0, 0, w as i32, h as i32); } else { if boxes.is_empty() { continue; } for (x, y, bw, bh) in boxes { s.damage_buffer(x, y, bw, bh); } }
+                a.first = false;
+                a.bubbles_shown = want.bubbles;
+                if buffer.attach_to(s).is_ok() { a.layer.commit(); drew = true; }
+            }
+            a.first = false;
+        }
+        // (nothing seen anywhere: looked at again in a while)
+        Some(if drew { frame } else { Duration::from_millis(400) })
+    }
+
     /// what a wallpaper's right-click menu was asked to do, for its wallpaper; the menu closes
     fn card_menu_do(&mut self, d: wallpick::MenuDo) {
         use wallpick::MenuDo;
@@ -10938,6 +11571,8 @@ impl App {
         let Some(b) = self.bars.iter().find(|b| b.layer.wl_surface().id() == *sid || b.dock.as_ref().is_some_and(|d| d.layer.wl_surface().id() == *sid)) else { return false };
         let dock = b.dock.as_ref().filter(|d| d.layer.wl_surface().id() == *sid);
         let hits = match dock { Some(d) => &d.hits, None => &b.hits };
+        // (the start button: its logo's picker)
+        if hits.iter().any(|(a, z, h)| *h == desk::Hit::Start && x >= *a && x <= *z) { let o = b.output.clone(); self.open_settings(&o, "startlogo"); return true; }
         let Some(k) = hits.iter().find_map(|(a, z, h)| match h { desk::Hit::App(k) if x >= *a && x <= *z => Some(*k), _ => None }) else { return false };
         let Some(app) = self.bottom().apps.get(k).cloned() else { return false };
         let output = b.output.clone();
@@ -11297,6 +11932,7 @@ impl App {
         }
         // (at most one frame at a time: asked again before it's shown, it's drawn once it is)
         if let Some(s) = (if list { &self.menu_list } else { &self.menu }).as_ref().filter(|h| h.p.configured).map(|h| h.p.layer.wl_surface().clone()) { if self.hold(&s) { return; } }
+        let _glass = match (if list { &self.menu_list } else { &self.menu }).as_ref() { Some(x) => self.glass_panel(&x.p), None => finish::GlassCtx };
         let slot = if list { &mut self.menu_list } else { &mut self.menu };
         let Some(m) = slot else { return };
         if !m.p.configured { return; }
@@ -11567,6 +12203,7 @@ impl App {
             let under = l.rows.iter().find(|r| px >= r.0 && px <= r.0 + r.2 && py >= r.1 && py <= r.1 + r.3).map(|r| r.4);
             if under != l.hover && l.lay.is_some() && l.start.is_none() { l.hover = under; l.p.more = true; }
         }
+        if finish::carry_take(canvas, w as usize, h as usize, progress >= 1.0 && l.p.closing.is_none()) { return; }
         morph_feed(&mut self.morph, l.p.morph, l.p.still.as_ref(), canvas, w as usize, h as usize);
         if l.p.more || l.glide.moving() || l.fav_glide.moving() || l.p.closing.is_some() || progress < 1.0 || draw::jiggling() { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         // (nothing on it moves but Cyberpunk's lines: their next frame, scan_frame)
@@ -12085,6 +12722,9 @@ impl App {
             "draw" if self.ctrl => match e.keysym {
                 Keysym::z => { st.draw.undo(); true }
                 Keysym::Z | Keysym::y => { st.draw.redo(); true }
+                Keysym::v | Keysym::V => { self.quick_draw_paste(_qi); true }
+                Keysym::c | Keysym::C => { self.quick_draw_export(false); true }
+                Keysym::s | Keysym::S => { self.quick_draw_export(true); true }
                 _ => false,
             },
             "convert" => match e.keysym {
@@ -12187,28 +12827,8 @@ impl App {
                     let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(2550)), move |_, _, app: &mut App| { app.draw_quick(qi); TimeoutAction::Drop });
                 }
             }
-            CopyDrawing | SaveDrawing => {
-                let (a, t, d, bg) = quicktools::real_tones(&self.painter);
-                if let Some(png) = st.draw.png(a, t, d, Some(bg)) {
-                    let save = hit == SaveDrawing;
-                    std::thread::spawn(move || {
-                        use std::io::Write;
-                        if let Ok(mut c) = std::process::Command::new("wl-copy").args(["-t", "image/png"]).stdin(std::process::Stdio::piped()).spawn() {
-                            if let Some(mut i) = c.stdin.take() { let _ = i.write_all(&png); }
-                            let _ = c.wait();
-                        }
-                        if save {
-                            let home = std::env::var("HOME").unwrap_or_default();
-                            let dir = format!("{home}/Pictures/Drawings");
-                            let _ = std::fs::create_dir_all(&dir);
-                            let when = std::process::Command::new("date").arg("+%Y-%m-%d %H.%M.%S").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
-                            let f = format!("{dir}/Drawing {when}.png");
-                            if std::fs::write(&f, &png).is_ok() { crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "Drawing saved", &format!("{} (copied too)", f.replacen(&home, "~", 1))]).spawn()); }
-                        }
-                    });
-                    sounds::play(if save { "shutter" } else { "click" });
-                }
-            }
+            CopyDrawing | SaveDrawing => self.quick_draw_export(hit == SaveDrawing),
+            PasteDrawing => self.quick_draw_paste(qi),
             Grid => { let next = match st.draw.grid.as_str() { "off" => "dots", "dots" => "lines", _ => "off" }; st.draw.grid = next.into(); settings::write("quick.drawGrid", next.into()); }
             Snap => { st.draw.snap = !st.draw.snap; settings::write("quick.drawSnap", st.draw.snap.into()); }
             ZoomOut | ZoomIn | Zoom100 | Fit => {
@@ -12225,6 +12845,91 @@ impl App {
         self.draw_hub();
     }
 
+    /// the drawing as a picture on the clipboard (Copy, Ctrl+C), and kept in ~/Pictures/Drawings
+    /// too (Save, Ctrl+S)
+    fn quick_draw_export(&mut self, save: bool) {
+        let (a, t, d, bg) = quicktools::real_tones(&self.painter);
+        let Some(png) = self.quick_tools.draw.png(a, t, d, Some(bg)) else { return };
+        std::thread::spawn(move || {
+            use std::io::Write;
+            let mut copied = false;
+            if let Ok(mut c) = std::process::Command::new("wl-copy").args(["-t", "image/png"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
+                if let Some(mut i) = c.stdin.take() { copied = i.write_all(&png).is_ok(); }
+                copied = c.wait().is_ok_and(|s| s.success()) && copied;
+            }
+            let say = |title: &str, body: &str| crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "-t", "2500", title, body]).spawn());
+            if save {
+                let home = std::env::var("HOME").unwrap_or_default();
+                let dir = format!("{home}/Pictures/Drawings");
+                let _ = std::fs::create_dir_all(&dir);
+                let when = std::process::Command::new("date").arg("+%Y-%m-%d %H.%M.%S").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+                let f = format!("{dir}/Drawing {when}.png");
+                let short = f.replacen(&home, "~", 1);
+                let body = if copied { i18n::trf("{} (copied too)", &[&short]) } else { short };
+                if std::fs::write(&f, &png).is_ok() { say(i18n::tr("Drawing saved"), &body); }
+            } else if copied { say(i18n::tr("Drawing copied"), i18n::tr("Paste it anywhere as a picture")); }
+            else { say(i18n::tr("The drawing wasn't copied"), i18n::tr("Install wl-clipboard to copy pictures")); }
+        });
+        sounds::play(if save { "shutter" } else { "click" });
+    }
+
+    /// a picture on the clipboard (copied in a browser, a screenshot, picture files copied in a
+    /// file manager) put on the drawing pad (Paste, Ctrl+V): read on a thread, its own copy kept
+    fn quick_draw_paste(&mut self, qi: usize) {
+        let Some((pw, ph)) = self.quick.get(qi).and_then(|q| q.bar.as_ref()).and_then(|b| b.tool_hits.iter().find(|h| h.4 == quicktools::Hit::Pad).map(|h| (h.2, h.3))) else { return };
+        let (tx, rx) = calloop::channel::channel::<Vec<String>>();
+        std::thread::spawn(move || {
+            let dir = quickdraw::pics_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            let stamp = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+            let run = |args: &[&str]| std::process::Command::new("wl-paste").args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok().filter(|o| o.status.success()).map(|o| o.stdout);
+            let types = run(&["--list-types"]).map(|o| String::from_utf8_lossy(&o).to_string()).unwrap_or_default();
+            let has = |t: &str| types.lines().any(|l| l.trim() == t);
+            let mut files: Vec<String> = Vec::new();
+            for t in ["image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp"] {
+                if !has(t) { continue; }
+                if let Some(bytes) = run(&["-n", "-t", t]).filter(|b| !b.is_empty()) {
+                    let f = format!("{dir}/{}.{}", stamp(), &t[6..]);
+                    if std::fs::write(&f, bytes).is_ok() { files.push(f); }
+                }
+                break;
+            }
+            if files.is_empty() && has("text/uri-list") {
+                let list = run(&["-n", "-t", "text/uri-list"]).map(|o| String::from_utf8_lossy(&o).to_string()).unwrap_or_default();
+                for line in list.lines().filter_map(|l| l.trim().strip_prefix("file://")).take(8) {
+                    // (percent signs undone: a file's name as it is)
+                    let (mut bytes, raw, mut i) = (Vec::new(), line.as_bytes(), 0);
+                    while i < raw.len() {
+                        if raw[i] == b'%' && i + 2 < raw.len() && line.is_char_boundary(i + 1) && line.is_char_boundary(i + 3) { if let Ok(v) = u8::from_str_radix(&line[i + 1..i + 3], 16) { bytes.push(v); i += 3; continue; } }
+                        bytes.push(raw[i]); i += 1;
+                    }
+                    let path = String::from_utf8_lossy(&bytes).to_string();
+                    let ext = std::path::Path::new(&path).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+                    if !["png", "jpg", "jpeg", "webp", "gif", "bmp", "avif"].contains(&ext.as_str()) { continue; }
+                    let f = format!("{dir}/{}.{ext}", stamp());
+                    if std::fs::copy(&path, &f).is_ok() { files.push(f); }
+                }
+            }
+            // (read here, off the shell's own thread: a big photo takes a moment)
+            files.retain(|f| { let ok = quickdraw::pic_readable(f); if !ok { let _ = std::fs::remove_file(f); } ok });
+            let _ = tx.send(files);
+        });
+        let _ = self.handle.insert_source(rx, move |e, _, app: &mut App| {
+            let calloop::channel::Event::Msg(files) = e else { return };
+            if files.is_empty() {
+                let title = i18n::tr("No picture to paste");
+                let body = i18n::tr("Copy a picture first: in a browser, a screenshot, or picture files in a file manager");
+                crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "-t", "3000", title, body]).spawn());
+                return;
+            }
+            for f in &files { if let Some((iw, ih)) = quickdraw::pic_size(f) { app.quick_tools.draw.add_picture(f, iw, ih, pw, ph); } }
+            app.quick_tools.draw.tidy_pictures();
+            sounds::play("click");
+            app.quick_gen += 1;
+            app.draw_quick(qi);
+        });
+    }
+
     /// the bar a frame on: out or going, folded or open
     fn draw_quick(&mut self, qi: usize) {
         let _prof = prof::Span::new("draw_quick");
@@ -12232,6 +12937,15 @@ impl App {
         let spec = self.quick_spec.clone();
         let (top_room, bottom_room) = self.quick_rooms();
         let sw_shows = self.quick_tools.sw.running() && self.quick_tools.sw_mode && !self.quick_tools.show_hist;
+        // (Liquid glass: its strip of the screen, along the edge it comes out of)
+        let _glass = match self.quick.get(qi).and_then(|q| q.bar.as_ref().map(|b| (q.output.clone(), b.edge.clone(), b.size))) {
+            Some((out, edge, size)) if draw::look().liquid && size.0 > 0 => {
+                let screen = self.bars.iter().find(|b| b.output == out).map(|b| b.wall.size).unwrap_or((0, 0));
+                let at = match edge.as_str() { "right" => (screen.0 as i32 - size.0 as i32, 0), "bottom" => (0, screen.1 as i32 - size.1 as i32), _ => (0, 0) };
+                self.glass_for(&out, Some(at), 0.0)
+            }
+            _ => finish::GlassCtx,
+        };
         let Some(q) = self.quick.get_mut(qi) else { return };
         let Some(b) = q.bar.as_mut() else { return };
         if !b.configured { return; }
@@ -12551,7 +13265,10 @@ impl App {
                 // (it takes no clicks: what's under it does)
                 if let Ok(r) = Region::new(&self.compositor) { layer.wl_surface().set_input_region(Some(r.wl_region())); }
                 layer.commit();
-                let Ok(pool) = SlotPool::new(1920 * 1080 * 4 * 2, &self.shm) else { return };
+                // (two pictures of its screen; it was 1080p's whatever the screen, #24. The pool
+                // grows past it when it has to; untouched room costs nothing)
+                let (sw, sh) = self.outputs.info(&output).and_then(|i| i.logical_size).map_or((1920, 1080), |(w, h)| (w.max(1) as usize, h.max(1) as usize));
+                let Ok(pool) = SlotPool::new(sw * sh * (scale.max(1) as usize).pow(2) * 4 * 2, &self.shm) else { return };
                 self.thrown = Some(ThrowWin { output, layer, pool, scale, size: (0, 0), configured: false, cards: vec![card], last: Instant::now(), frame_asked: false, prev: None });
             }
         }
@@ -12717,7 +13434,7 @@ impl App {
         let hs = notify::heights(&mut self.painter, &self.notes);
         // (and room over them for one dropping in; kept as tall while cards are still gliding up
         // into the room a gone one left, then made shorter)
-        let need = notify::total(&hs) + notify::HEAD as u32;
+        let need = notify::total(&hs) + notify::HEAD as u32 + notify::BLEED_B;
         let moving = notify::arriving(&self.notes);
         let height = match &self.popups { Some(p) if moving && need < p.height => p.height, _ => need };
         if self.popups.is_none() {
@@ -12759,7 +13476,8 @@ impl App {
             };
             layer.set_anchor(anchor);
             layer.set_exclusive_zone(-1);
-            let (mt, mb) = (if anchor.contains(Anchor::TOP) { top_m } else { 0 }, if anchor.contains(Anchor::BOTTOM) { bottom_m } else { 0 });
+            // (the room under the last card is part of the surface: the cards as far from the bottom as before)
+            let (mt, mb) = (if anchor.contains(Anchor::TOP) { top_m } else { 0 }, if anchor.contains(Anchor::BOTTOM) { bottom_m - notify::BLEED_B as i32 } else { 0 });
             // (at a side its surface reaches the screen's edge: the cards stand in from it inside the surface)
             notify::set_side(if anchor.contains(Anchor::RIGHT) { 1 } else if anchor.contains(Anchor::LEFT) { -1 } else { 0 });
             // (a taskbar down that side: clear of it)
@@ -12786,6 +13504,21 @@ impl App {
         if !p.configured { return; }
         let sc = p.scale;
         let (w, h) = (notify::width() as i32 * sc, height as i32 * sc);
+        // (Liquid glass: where the popups' surface sits on its screen, for the wallpaper behind it)
+        let _glass = if draw::look().liquid {
+            let (anchor, (mt, mb), out) = (p.anchor, p.room, p.output.clone());
+            match self.bars.iter().find(|b| b.output == out) {
+                Some(b) => {
+                    let (sw, sh) = (b.wall.size.0 as i32, b.wall.size.1 as i32);
+                    let pw = notify::width() as i32;
+                    let x = if anchor.contains(Anchor::RIGHT) && !anchor.contains(Anchor::LEFT) { sw - pw } else if anchor.contains(Anchor::LEFT) { 0 } else { (sw - pw) / 2 };
+                    let y = if anchor.contains(Anchor::TOP) { mt } else if anchor.contains(Anchor::BOTTOM) { sh - height as i32 - mb } else { (sh - height as i32) / 2 };
+                    finish::glass_ctx(&b.name, wall::path_for(&b.name), b.wall.size, (x, y), sc as f32)
+                }
+                None => finish::GlassCtx,
+            }
+        } else { finish::GlassCtx };
+        let Some(p) = self.popups.as_mut() else { return };
         let Ok((buffer, canvas)) = p.pool.buffer_exact(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
         p.boxes = notify::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, &self.notes, &hs, p.hover);
         if let (Some(b), Ok(region)) = (&p.blur, Region::new(compositor)) {
@@ -12877,6 +13610,7 @@ impl App {
         }
         else if self.capture.as_ref().is_some_and(|c| c.surfs.iter().any(|f| f.layer.wl_surface() == surface)) { self.draw_capture(); }
         else if self.shot_prev.as_ref().is_some_and(|w| w.layer.wl_surface() == surface) { self.draw_shot(); }
+        else if self.tip.as_ref().is_some_and(|w| w.layer.wl_surface() == surface) { self.draw_tip(); }
         else if self.editor.as_ref().is_some_and(|w| w.win.wl_surface() == surface) { self.draw_editor(); }
         else if self.widedit.as_ref().is_some_and(|we| we.surfs.iter().any(|sf| sf.layer.wl_surface() == surface)) { self.draw_widedit_on(Some(surface)); }
         else if let Some(i) = self.bars.iter().position(|b| b.layer.wl_surface() == surface) {
@@ -12958,6 +13692,8 @@ impl App {
     /// whether to wait with this draw: the surface's last frame isn't on screen yet (it's drawn
     /// once that frame is, by pace_done). Otherwise the compositor is asked to tell when this one is
     fn hold(&mut self, s: &wl_surface::WlSurface) -> bool {
+        // (a carried menu's recipe: drawn to be looked at now, whatever frame is waited for)
+        if finish::carry_capturing() { return false; }
         let e = self.pace.entry(s.id()).or_insert_with(|| (None, false, s.clone(), 0));
         if self.in_frame {
             // (a frame's own draw is this frame's picture too: what's asked for after it (the
@@ -13309,6 +14045,7 @@ impl LayerShellHandler for App {
         if self.appimg_win.as_ref().is_some_and(|w| &w.p.layer == layer || &w.p.cover == layer) { self.appimg_win = None; }
         if self.dock_pick.as_ref().is_some_and(|w| &w.p.layer == layer || &w.p.cover == layer) { self.dock_pick = None; }
         if self.shot_prev.as_ref().is_some_and(|w| &w.layer == layer) { self.shot_prev = None; }
+        if self.tip.as_ref().is_some_and(|w| &w.layer == layer) { self.tip = None; }
     }
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface, c: LayerSurfaceConfigure, _: u32) {
         // (a frame configured again, with nothing changed: nothing done. Some compositors (mango)
@@ -13477,6 +14214,7 @@ impl LayerShellHandler for App {
         if let Some(w) = self.welcome.as_mut().filter(|w| &w.layer == layer) { w.size = c.new_size; w.configured = true; self.draw_welcome(); return; }
         if let Some(i) = self.pins.iter().position(|p| &p.layer == layer) { self.pins[i].configured = true; self.draw_pin(i); return; }
         if let Some(w) = self.shot_prev.as_mut().filter(|w| &w.layer == layer) { w.configured = true; self.draw_shot(); return; }
+        if let Some(w) = self.tip.as_mut().filter(|w| &w.layer == layer) { w.configured = true; self.draw_tip(); return; }
         if let Some(a) = self.ws_anims.iter_mut().find(|a| &a.layer == layer) { a.size = c.new_size; a.configured = true; self.draw_ws(); return; }
         if let Some(sf) = self.bye.as_mut().and_then(|b| b.surfs.iter_mut().find(|sf| &sf.layer == layer)) { sf.size = c.new_size; sf.configured = true; self.draw_goodbye(); return; }
         if let Some(es) = self.edge_sensors.iter_mut().find(|e| &e.layer == layer) {
@@ -13491,6 +14229,17 @@ impl LayerShellHandler for App {
             return;
         }
         if let Some(d) = self.dim.iter_mut().find(|d| &d.layer == layer) { d.size = c.new_size; d.configured = true; self.dim_tick(); return; }
+        if self.unveil_configure(layer) { return; }
+        if let Some(a) = self.ambient.iter_mut().find(|a| &a.light == layer) { let _ = a; return; }
+        if let Some(a) = self.ambient.iter_mut().find(|a| &a.layer == layer) {
+            let (w, h) = (c.new_size.0.max(1), c.new_size.1.max(1));
+            if a.logical != (w, h) || !a.configured { a.logical = (w, h); a.scene = aeroamb::Scene::new(((w / 2).max(1), (h / 2).max(1))); a.pool = None; a.first = true; }
+            a.configured = true;
+            return;
+        }
+        if let Some(we) = &mut self.widedit {
+            if let Some(d) = we.veil.iter_mut().find(|d| &d.layer == layer) { d.size = c.new_size; d.configured = true; we.veil_a = -1.0; self.widedit_dirty(None); return; }
+        }
         if let Some(f) = self.frame_parts.iter_mut().find(|f| &f.layer == layer) { f.size = c.new_size; f.configured = true; f.drawn.clear(); self.draw_frame(); return; }
         if let Some(we) = &mut self.widedit {
             if let Some(sf) = we.surfs.iter_mut().find(|sf| &sf.layer == layer) { sf.size = c.new_size; sf.configured = true; sf.dirty = true; self.draw_widedit(); return; }
@@ -13911,6 +14660,15 @@ impl PointerHandler for App {
                 }
                 if on_start != self.start_hover { self.start_hover = on_start; self.redraw_bars(); }
                 if hv != self.task_hover {
+                    // (resting on an app 0.7 s: its name beside it; moved off, the name goes)
+                    self.tip_hide();
+                    self.tip_wait = hv.map(|k| (id.clone(), e.position.0, e.position.1, k, Instant::now()));
+                    if let Some((_, _, _, _, at)) = self.tip_wait.clone() {
+                        let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(700)), move |_, _, app: &mut App| {
+                            if let Some((sid, x, y, k, t)) = app.tip_wait.clone() { if t == at { app.tip_show(&sid, x, y, k); } }
+                            TimeoutAction::Drop
+                        });
+                    }
                     self.task_hover = hv;
                     if hv.is_some() { self.zoom_big = settings::get("dock.magnify").as_bool() == Some(true); }
                     self.redraw_bars();
@@ -14106,6 +14864,7 @@ impl PointerHandler for App {
             match e.kind {
                 // a right click on a tray icon: its menu
                 PointerEventKind::Press { button: 0x111, .. } => {
+                    if self.tip.is_some() || self.tip_wait.is_some() { self.tip_hide(); }
                     let found = self.bars.iter().find(|b| b.layer.wl_surface().id() == id)
                         .and_then(|b| b.hits.iter().find(|(a, z, _)| x >= *a && x <= *z).map(|t| t.2));
                     let wall_of = self.bars.iter().find(|b| b.wall.layer.wl_surface().id() == id).map(|b| b.output.clone());
@@ -14150,6 +14909,7 @@ impl PointerHandler for App {
                     }
                 }
                 PointerEventKind::Press { button: 0x110, .. } => {
+                    if self.tip.is_some() || self.tip_wait.is_some() { self.tip_hide(); }
                     if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("press at {x:.0},{y:.0} hits {:?}", self.bars.iter().find(|b| b.layer.wl_surface().id() == id).map(|b| &b.hits)); }
                     if on_dock_pick { if let Some(h) = self.dock_pick_hit(x, y) { self.press_dock_pick(h); } continue; }
                     // (the launcher's menu of an app open, a click outside it: only the menu goes)
@@ -14396,7 +15156,15 @@ impl PointerHandler for App {
                             Some((desk::Hit::Stats | desk::Hit::Notes | desk::Hit::Sound, out)) => self.toggle_hub(&out),
                             Some((desk::Hit::Power, out)) => self.toggle_hub(&out),
                             Some((desk::Hit::Media, out)) => self.bar_page(&out, 6),
-                            Some((desk::Hit::Start, out)) => self.toggle_launcher(&out, launcher::Kind::Apps),
+                            Some((desk::Hit::Start, out)) => {
+                                // (held half a second: the logo's picker in Settings; let go before, the launcher)
+                                let at = Instant::now();
+                                self.start_press = Some((out, at));
+                                let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(550)), move |_, _, app: &mut App| {
+                                    if app.start_press.as_ref().is_some_and(|p| p.1 == at) { if let Some((o, _)) = app.start_press.take() { sounds::play("click"); app.open_settings(&o, "startlogo"); } }
+                                    TimeoutAction::Drop
+                                });
+                            }
                             // (an app that's only a menu opens it on a left click too: under its icon)
                             Some((desk::Hit::Tray(i), _)) => { self.tray_menu_at(&id, i, x); self.tray_click(i, false, x, y) }
                             // (an app: opened on release; held a second, arranging. Arranging: a pinned one dragged)
@@ -14423,6 +15191,7 @@ impl PointerHandler for App {
                             Some((desk::Hit::Night, _)) => { nightlight::NightLight::toggle(); self.redraw_bars(); }
                             Some((desk::Hit::Awake, _)) => { self.awake = !self.awake; self.setup_idle(); self.redraw_bars(); }
                             Some((desk::Hit::ShowDesk, _)) => self.show_desktop(),
+                            Some((desk::Hit::Updates, out)) => { self.updates.check_now(); self.open_settings(&out, "about"); }
                             Some((desk::Hit::Shuffle, _)) => { let sc: Vec<String> = self.bars.iter().map(|b| b.name.clone()).collect(); self.playlist.next_now(&sc); }
                             Some((desk::Hit::Title, out)) => self.toggle_launcher(&out, launcher::Kind::Windows),
                             Some((desk::Hit::Keyboard, _)) => {
@@ -14437,6 +15206,8 @@ impl PointerHandler for App {
                     }
                 }
                 PointerEventKind::Release { button: 0x110, .. } => {
+                    // (the start button let go before it was held: the launcher)
+                    if let Some((o, _)) = self.start_press.take() { self.toggle_launcher(&o, launcher::Kind::Apps); }
                     // (a slider of the picker's gear panel let go: kept)
                     if self.picker.as_ref().is_some_and(|p| p.st.tune_drag.is_some()) { self.tune_let_go(); }
                     // (a slider of the Media page let go: where it is; a band's gain kept from here)
@@ -15357,13 +16128,18 @@ fn blur_wanted() -> bool {
     if th["blur"].as_bool() != Some(true) { return false; }
     let st = draw::style_now();
     if st["liquid"].as_bool() == Some(true) { return !finish::glass_ready(); }
+    if th["a11y"]["solid"].as_bool() == Some(true) { return false; }
     st["opaque"].as_bool() == Some(false) || (th["transparency"].as_bool() != Some(false) && th["panelOpacity"].as_f64().unwrap_or(1.0) < 0.995)
 }
 
 /// with MONOLITH_BAR_MEM: what's in use now, said with a name (where the memory goes at start)
 fn mem_mark(tag: &str) {
     if std::env::var_os("MONOLITH_BAR_MEM").is_none() { return; }
+    #[cfg(not(target_env = "gnu"))]
+    let _ = tag;
+    #[cfg(target_env = "gnu")]
     let m = unsafe { libc::mallinfo2() };
+    #[cfg(target_env = "gnu")]
     eprintln!("mem at {tag}: in use {:.1} MB, mapped apart {:.1}", m.uordblks as f64 / 1048576.0, m.hblkhd as f64 / 1048576.0);
 }
 
@@ -15420,6 +16196,36 @@ impl App {
         if !self.panel_frames.is_empty() { self.panel_frames_sync(); }
         if !draw::look().liquid { return; }
         finish::glass_moved_now();
+        // (the compositor moves the picture itself, as smoothly as the screen goes; only the
+        // wallpaper bent inside it needs drawing again, and a whole menu drawn for every frame of a
+        // 240 Hz screen took a core and more (Settings: 6 ms a time). So 30 times a second while
+        // it's moving, the last place always drawn, and once more when it stops, sharp again)
+        let k = (which as usize).min(3);
+        let gap = Duration::from_millis(33);
+        let since = self.glass_drawn[k].map_or(gap, |t| t.elapsed());
+        if since >= gap && !self.glass_waiting[k] {
+            self.glass_drawn[k] = Some(Instant::now());
+            self.glass_draw(which);
+        } else if !self.glass_waiting[k] {
+            self.glass_waiting[k] = true;
+            let _ = self.handle.insert_source(Timer::from_duration(gap.saturating_sub(since)), move |_, _, app: &mut App| {
+                app.glass_waiting[k] = false;
+                app.glass_drawn[k] = Some(Instant::now());
+                app.glass_draw(which);
+                TimeoutAction::Drop
+            });
+        }
+        if !self.glass_settle[k] {
+            self.glass_settle[k] = true;
+            let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(300)), move |_, _, app: &mut App| {
+                if finish::glass_moving() { return TimeoutAction::ToDuration(Duration::from_millis(100)); }
+                app.glass_settle[k] = false;
+                app.glass_draw(which);
+                TimeoutAction::Drop
+            });
+        }
+    }
+    fn glass_draw(&mut self, which: u8) {
         match which { 0 => self.draw_hub(), 1 => self.draw_settings(), 3 => self.draw_appimages(), _ => self.draw_launcher() }
     }
 
@@ -15737,10 +16543,13 @@ impl App {
     /// is drawn again meanwhile. Each of its pictures takes several of a fast screen's frames to
     /// draw (a page with a visualiser asks for one every frame), and while one is drawn the menu
     /// can't be told where the pointer has gone: it followed in jerks, a few times a second.
-    /// Liquid glass is drawn again as it moves on purpose (what's behind it bends where it is)
+    /// Liquid glass shows what's behind it where it is: its picture is made again for every frame
+    /// from a recipe (finish::Recipe, carry_frame), not drawn
     fn carried(&mut self, which: u8) -> bool {
-        if draw::look().liquid { return false; }
+        if finish::carry_capturing() { return false; }
         let on = self.moving.as_ref().is_some_and(|m| m.0 == which && m.5);
+        // (Liquid glass: once its recipe is made (carry_frame); until then it's drawn whole as it goes)
+        if draw::look().liquid && !(on && self.carry.as_ref().is_some_and(|c| c.0 == which)) { return false; }
         if on { self.carry_stale = true; }
         on
     }
@@ -15766,7 +16575,70 @@ impl App {
         // moved first and what's behind it caught up a frame later)
         if !draw::look().liquid { layer.commit(); }
         if which == 0 { if let Some(h) = &mut self.hub { h.at = (nl, nt); } }
+        if draw::look().liquid && self.carry_frame(which, &layer, (nl, nt)) { return; }
         self.glass_moved(which, &layer, (nl, nt));
+    }
+
+    /// A glass menu's recipe (finish::Recipe), made when it's picked up, before it has moved: two
+    /// draws of the whole menu, 20 to 60 ms that nobody sees while it stands still. Whether there's one
+    fn carry_make(&mut self, which: u8, layer: &LayerSurface, at: (i32, i32)) -> bool {
+        if self.carry.as_ref().is_some_and(|c| c.0 != which) { self.carry = None; }
+        if self.carry.is_some() { return true; }
+        if self.carry_tried.is_some_and(|t| t.elapsed() < Duration::from_millis(150)) { return false; }
+        let Some(p) = self.menu_panel(which) else { return false };
+        let (out, scale) = (p.output.clone(), p.scale);
+        let Some(name) = self.bars.iter().find(|b| b.output == out).map(|b| b.name.clone()) else { return false };
+        // (where the panes are drawn for: here)
+        self.glass_at.insert(layer.wl_surface().id(), at);
+        let _made = prof::Span::new("carry_make");
+        finish::carry_probe(1);
+        self.glass_draw(which);
+        finish::carry_probe(2);
+        self.glass_draw(which);
+        match finish::carry_end(&name, at, scale as f32) {
+            Some(r) => {
+                if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() { eprintln!("carry recipe {}", r.stats()); }
+                self.carry = Some((which, at, r)); self.carry_tried = None; true
+            }
+            None => { self.carry_tried = Some(Instant::now()); false }
+        }
+    }
+
+    /// A carried glass menu's frame, where it is now: its picture from its recipe (made the first
+    /// time, two draws of the menu), sent with its new place in one commit. Every frame of the
+    /// screen: drawn whole it took 8 ms and was held to 30 a second, and the menu moved only with
+    /// its picture, so on a 240 Hz screen it followed the pointer in steps. Whether it was sent
+    /// (false: no recipe, the menu is drawn the old way this once)
+    fn carry_frame(&mut self, which: u8, layer: &LayerSurface, at: (i32, i32)) -> bool {
+        let _prof = prof::Span::new("carry_frame");
+        if !self.carry_make(which, layer, at) { return false; }
+        self.glass_at.insert(layer.wl_surface().id(), at);
+        if !self.panel_frames.is_empty() { self.panel_frames_sync(); }
+        finish::glass_moved_now();
+        let Some((_, at0, rec)) = self.carry.take() else { return false };
+        let colors = self.painter.colors.clone();
+        let qh_ok = (|| {
+            let p = self.menu_panel(which)?;
+            let (pw, ph) = (rec.w as i32, rec.h as i32);
+            if (p.size.0 as i32 * p.scale, p.size.1 as i32 * p.scale) != (pw, ph) { return None; }
+            if p.pool.len() < (pw * ph * 4) as usize { p.pool.resize((pw * ph * 4) as usize * 2).ok()?; }
+            let (buffer, canvas) = p.pool.buffer_exact(pw, ph, pw * 4, wl_shm::Format::Argb8888).ok()?;
+            prof::mark("pool");
+            rec.frame(canvas, (at.0 - at0.0, at.1 - at0.1));
+            prof::mark("frame");
+            let s = p.layer.wl_surface().clone();
+            s.set_buffer_scale(p.scale);
+            s.damage_buffer(0, 0, pw, ph);
+            let beside = p.beside_alpha();
+            p.shadow_frame(None, beside, &colors);
+            prof::mark("shadow");
+            buffer.attach_to(&s).ok()?;
+            p.layer.commit();
+            prof::mark("commit");
+            Some(())
+        })();
+        // (its size changed under it: the recipe is no good, drawn whole)
+        if qh_ok.is_some() { self.carry = Some((which, at0, rec)); self.carry_stale = true; true } else { false }
     }
 
     /// one frame of `out` (its refresh rate; 240 Hz when it isn't known), less a little
@@ -15814,6 +16686,12 @@ impl App {
         let (top, left) = menu_place(screen, size, &page, nudge);
         self.moving = Some((which, page, (0.0, 0.0), (left, top), (left, top), false));
         self.move_sent = (left, top);
+        // (Liquid glass: its recipe made now, while it stands still)
+        self.carry = None; self.carry_tried = None;
+        if draw::look().liquid {
+            let layer = match which { 0 => self.hub.as_ref().map(|h| h.p.layer.clone()), 1 => self.settings_win.as_ref().map(|w| w.p.layer.clone()), 3 => self.appimg_win.as_ref().map(|w| w.p.layer.clone()), _ => self.launcher.as_ref().map(|l| l.p.layer.clone()) };
+            if let Some(layer) = layer { self.carry_make(which, &layer, (left, top)); }
+        }
         let out = match which { 0 => self.hub.as_ref().map(|h| h.p.output.clone()), 1 => self.settings_win.as_ref().map(|w| w.p.output.clone()), 3 => self.appimg_win.as_ref().map(|w| w.p.output.clone()), _ => self.launcher.as_ref().map(|l| l.p.output.clone()) };
         if let Some(o) = out { self.move_gap = self.frame_gap(&o); }
     }
@@ -15840,7 +16718,11 @@ impl App {
                 self.menu_move_send(true);
                 let Some((_, page, _, _, (left, top), moved)) = self.moving.take() else { return false };
                 // (what changed on it while it was carried: drawn now it's down)
-                if std::mem::take(&mut self.carry_stale) { self.draw_hub(); self.draw_settings(); self.draw_launcher(); }
+                // (a glass menu's recipe: done with; the menu drawn whole where it stands, sharp:
+                // at once, not faded to from what it showed where it was picked up)
+                if self.carry.is_some() { if let Some(p) = self.carry.as_ref().map(|c| c.0).and_then(|k| self.menu_panel(k)) { p.fade.reset(); } }
+                self.carry = None; self.carry_tried = None;
+                if std::mem::take(&mut self.carry_stale) { self.draw_hub(); self.draw_settings(); self.draw_launcher(); self.draw_appimages(); }
                 let twice = std::mem::take(&mut self.move_twice);
                 let Some((which, _, layer, size, screen, nudge)) = self.movable(&id) else { return true };
                 if moved {

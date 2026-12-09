@@ -1,0 +1,197 @@
+//! Frutiger Aero (the "aero" style): glossy, domed glass panels and controls lit like sky over
+//! water. Everything here is drawn over what a panel or a card already filled, the way the other
+//! styles' finishes are (finish.rs): a gradient, a white gloss over the top half with a crisp
+//! lower edge, a light rim, and light coming up from the bottom, as on the glossy "gel" buttons
+//! and sky-blue glass of the time (see `gloss`). Its strength is Settings → Styles → Reflections
+//! (theme.aero.gloss).
+
+use tiny_skia::{Color, PixmapMut};
+
+/// the style's own settings
+pub fn prefs() -> serde_json::Value { crate::settings::current()["theme"]["aero"].clone() }
+
+/// Reflections (0 … 1.5, 1 as made)
+pub fn gloss_k() -> f32 { prefs()["gloss"].as_f64().unwrap_or(1.0).clamp(0.0, 1.5) as f32 }
+
+/// whether the style is on (and not stripped down by game mode)
+pub fn on() -> bool { crate::draw::look().aero }
+
+#[inline]
+fn smooth(a: f32, b: f32, x: f32) -> f32 { let t = ((x - a) / (b - a)).clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) }
+
+/// signed distance to a rounded box (negative inside)
+#[inline]
+fn sdf(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32, r: f32) -> f32 {
+    let (hx, hy) = (w / 2.0, h / 2.0);
+    let (qx, qy) = ((px - (x + hx)).abs() - (hx - r), (py - (y + hy)).abs() - (hy - r));
+    let (ox, oy) = (qx.max(0.0), qy.max(0.0));
+    (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r
+}
+
+/// a premultiplied pixel (B, G, R, A) moved towards the colour `to` (straight, 0..1, canvas order)
+/// by `a`: only where something is (light on the glass, never a new opaque box)
+#[inline]
+fn toward(d: &mut [u8], to: [f32; 3], a: f32) {
+    if a <= 0.0 { return; }
+    let al = d[3] as f32;
+    if al <= 0.5 { return; }
+    let a = a.min(1.0);
+    for c in 0..3 {
+        let v = d[c] as f32;
+        d[c] = (v + (to[c] * al - v) * a).clamp(0.0, al) as u8;
+    }
+}
+
+#[inline]
+fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] { [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t] }
+
+/// The Frutiger Aero finish on one shape at (x, y), `w` × `h` px, corner `r`, scale `s`, over its
+/// flat fill; `k` how strong (cards 1, the big panels gentler), `accent` the style's blue. Made
+/// the way the glossy buttons of the time were drawn, in four layers:
+/// 1. a gradient down the shape: lighter at the top, deeper at the bottom;
+/// 2. the gloss: a white highlight over the top half, set in a little from the edge, bright at
+///    its top and ending in a crisp line across the middle;
+/// 3. a light rim round the edge with a fine darker line inside it;
+/// 4. light coming back up from the bottom edge.
+/// A shape filled with a strong colour (the accent, the red of Off: a button that's on) is made a
+/// gel button: cyan-white at the top, deep at the bottom. A pale one (a card, a panel) is made
+/// sky glass: white at the top, a little of the accent at the bottom.
+#[allow(clippy::too_many_arguments)]
+pub fn gloss(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32, k: f32, accent: Color) {
+    let k = k * gloss_k();
+    if k <= 0.01 || w < 6.0 || h < 6.0 { return; }
+    let r = r.max(0.0).min(w / 2.0).min(h / 2.0);
+    let (cw, ch) = (pm.width() as i32, pm.height() as i32);
+    let (x0, y0, x1, y1) = ((x.floor() as i32).max(0), (y.floor() as i32).max(0), ((x + w).ceil() as i32).min(cw), ((y + h).ceil() as i32).min(ch));
+    if x0 >= x1 || y0 >= y1 { return; }
+    // (the shell's colours are kept as the canvas takes them, blue first: draw::c)
+    let acc = [accent.red(), accent.green(), accent.blue()];
+    let data = pm.data_mut();
+    // what it's laid on: the fill, read at the shape's middle
+    let (sx, sy) = (((x + w / 2.0) as i32).clamp(0, cw - 1), ((y + h / 2.0) as i32).clamp(0, ch - 1));
+    let si = (sy * cw + sx) as usize * 4;
+    let sa = data[si + 3] as f32;
+    let base = if sa > 20.0 { [data[si] as f32 / sa, data[si + 1] as f32 / sa, data[si + 2] as f32 / sa] } else { [1.0, 0.94, 0.85] };
+    let (mx, mn) = (base[0].max(base[1]).max(base[2]), base[0].min(base[1]).min(base[2]));
+    let gel = sa > 140.0 && mx > 0.3 && (mx - mn) / mx.max(0.01) > 0.45;
+    let big = h > 150.0 * s;
+    let kk = k.min(1.0);
+    // (canvas order: blue first)
+    let white = [1.0f32, 1.0, 1.0];
+    let cyan = [1.0f32, 0.93, 0.45];
+    let (top, bottom, g_top, g_bot) = if gel { (mix3(base, cyan, 0.5), [base[0] * 0.8, base[1] * 0.62, base[2] * 0.5], 0.95, 0.9) }
+        else { (white, mix3(base, acc, 0.55), if big { 0.42 } else { 0.5 }, if big { 0.42 } else { 0.34 }) };
+    // the gloss: set in from the edge, over the top half (a band at most so tall on a big panel)
+    let m = (h * 0.07).clamp(1.2 * s, 3.5 * s);
+    let band_h = if big { 40.0 * s } else { (h * 0.5 - m).max(2.0) };
+    let (bx, by, bw) = (x + m, y + m, w - 2.0 * m);
+    let br = (r - m).max(1.0).min(band_h / 2.0).min(bw / 2.0);
+    let (b_hi, b_lo) = if gel { (0.62, 0.14) } else if big { (0.5, 0.06) } else { (0.66, 0.1) };
+    let rim_w = 1.25 * s;
+    let rim = if gel { mix3(mix3(base, cyan, 0.7), white, 0.45) } else { white };
+    let line = if gel { [base[0] * 0.55, base[1] * 0.45, base[2] * 0.4] } else { mix3(base, acc, 0.75) };
+    let glow_h = (h * 0.32).min(46.0 * s).max(1.0);
+    let glow = if gel { mix3(base, cyan, 0.7) } else { mix3(white, acc, 0.35) };
+    let fine = h >= 16.0 * s && w >= 16.0 * s;
+    for py in y0..y1 {
+        let yc = py as f32 + 0.5;
+        let row = (py * cw) as usize * 4;
+        let t = ((yc - y) / h).clamp(0.0, 1.0);
+        let (up, down) = ((1.0 - 2.0 * t).max(0.0), (2.0 * t - 1.0).max(0.0));
+        for px in x0..x1 {
+            let xc = px as f32 + 0.5;
+            let d = sdf(xc, yc, x, y, w, h, r);
+            if d > 0.5 { continue; }
+            let i = row + px as usize * 4;
+            let q = &mut data[i..i + 4];
+            // 1. the gradient
+            toward(q, top, up.powf(1.2) * g_top * kk);
+            toward(q, bottom, down.powf(1.2) * g_bot * kk);
+            // 4. light from the bottom edge
+            let fb = (y + h - yc) / glow_h;
+            if fb < 1.0 { toward(q, glow, (1.0 - fb).powi(2) * if gel { 0.5 } else { 0.22 } * kk); }
+            // 2. the gloss
+            if yc < by + band_h + 1.0 {
+                let db = sdf(xc, yc, bx, by, bw, band_h, br);
+                if db < 0.6 {
+                    let cov = smooth(0.6, -0.6, db);
+                    let f = ((yc - by) / band_h).clamp(0.0, 1.0);
+                    toward(q, white, cov * (b_hi + (b_lo - b_hi) * f) * kk);
+                }
+            }
+            // 3. the rim, and the fine line inside it
+            let inner = -d;
+            if inner < rim_w + 0.5 {
+                toward(q, rim, smooth(rim_w + 0.5, rim_w - 0.5, inner) * if gel { 0.9 } else { 0.85 - 0.3 * t } * kk);
+            } else if fine && inner < 2.0 * rim_w + 0.5 {
+                toward(q, line, smooth(2.0 * rim_w + 0.5, 2.0 * rim_w - 0.5, inner) * if gel { 0.45 } else { 0.22 } * kk);
+            }
+        }
+    }
+}
+
+/// a little glass bubble (a ring with a lit crescent and a speck of highlight) at (cx, cy), radius
+/// `r` px, `a` how visible, over what's there (premultiplied); used by the ambient layer, the menus'
+/// way in and the lock's
+pub fn bubble(pm: &mut PixmapMut, cx: f32, cy: f32, r: f32, a: f32, tint: [f32; 3]) {
+    if r < 0.8 || a <= 0.01 { return; }
+    let (cw, ch) = (pm.width() as i32, pm.height() as i32);
+    let (x0, y0, x1, y1) = (((cx - r - 1.0).floor() as i32).max(0), ((cy - r - 1.0).floor() as i32).max(0), ((cx + r + 1.0).ceil() as i32).min(cw), ((cy + r + 1.0).ceil() as i32).min(ch));
+    if x0 >= x1 || y0 >= y1 { return; }
+    let data = pm.data_mut();
+    let rim_w = (r * 0.12).max(1.0);
+    for py in y0..y1 {
+        for px in x0..x1 {
+            let (dx, dy) = (px as f32 + 0.5 - cx, py as f32 + 0.5 - cy);
+            let d = (dx * dx + dy * dy).sqrt();
+            if d > r + 0.5 { continue; }
+            let cov = (r + 0.5 - d).clamp(0.0, 1.0);
+            // (thin, light rim; the body nearly clear with a faint tint; lit up and to the left)
+            let rim = smooth(r - rim_w * 2.5, r - 0.2, d) * 0.55;
+            let body = 0.06;
+            let (nx, ny) = (dx / r.max(1.0), dy / r.max(1.0));
+            let crescent = (smooth(0.35, 0.9, -(nx * 0.6 + ny * 0.8)) * smooth(r * 0.95, r * 0.6, d)) * 0.35;
+            let spec = smooth(r * 0.22, r * 0.08, ((dx + r * 0.38).powi(2) + (dy + r * 0.42).powi(2)).sqrt()) * 0.9;
+            let w = ((rim + crescent + spec).min(1.0)) * a * cov;
+            let t = body * a * cov;
+            let i = (py * cw + px) as usize * 4;
+            let p = &mut data[i..i + 4];
+            // (white light and a tint, laid over: premultiplied "over")
+            let src_a = (w + t).min(1.0);
+            if src_a <= 0.0 { continue; }
+            for c in 0..3 {
+                let sc = (255.0 * w + tint[c] * 255.0 * t).min(255.0);
+                p[c] = (sc + p[c] as f32 * (1.0 - src_a)).min(255.0) as u8;
+            }
+            p[3] = (src_a * 255.0 + p[3] as f32 * (1.0 - src_a)).min(255.0) as u8;
+        }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    /// the gloss lightens what's under it and never reaches outside the shape or makes an empty
+    /// pixel solid
+    #[test]
+    fn gloss_stays_inside() {
+        let mut pix = tiny_skia::Pixmap::new(120, 80).unwrap();
+        // (a shape filled in the middle only)
+        let fill = tiny_skia::Color::from_rgba8(30, 80, 140, 255).premultiply();
+        for y in 10..70 { for x in 10..110 { let i = (y * 120 + x) * 4; let d = pix.data_mut(); d[i] = (fill.blue() * 255.0) as u8; d[i + 1] = (fill.green() * 255.0) as u8; d[i + 2] = (fill.red() * 255.0) as u8; d[i + 3] = 255; } }
+        let before = pix.data().to_vec();
+        gloss(&mut pix.as_mut(), 10.0, 10.0, 100.0, 60.0, 12.0, 1.0, 1.0, Color::from_rgba8(220, 160, 30, 255));
+        let after = pix.data();
+        let mut lit = 0;
+        for i in (0..after.len()).step_by(4) {
+            if before[i + 3] == 0 { assert_eq!(&after[i..i + 4], &[0, 0, 0, 0], "gloss outside the shape at {}", i / 4); continue; }
+            for c in 0..3 { assert!(after[i + c] <= after[i + 3]); }
+            if after[i + 2] > before[i + 2] { lit += 1; }
+        }
+        assert!(lit > 1000, "the dome lit too little ({lit})");
+        // (the top brighter than the bottom middle)
+        let at = |x: usize, y: usize| after[(y * 120 + x) * 4 + 2];
+        assert!(at(60, 14) > at(60, 60));
+    }
+}

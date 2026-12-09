@@ -54,7 +54,7 @@ pub const EFFECTS: &[(&str, &str)] = &[("ripples", "Ripples"), ("frost", "Frost"
 /// a style's own effect (its look's fx) as one of those
 pub fn style_effect(fx: &str) -> &'static str {
     match fx { "liquid" => "ripples", "fjord" => "frost", "doodle" => "pencil", "terminal" => "phosphor", "paper" => "fold", "concrete" => "dust",
-        "industrial" => "shutter", "luxe" => "sheen", "fluid" => "flow", "christmas" => "snow", _ => "glitch" }
+        "industrial" => "shutter", "luxe" => "sheen", "fluid" => "flow", "christmas" => "snow", "aero" => "ripples", _ => "glitch" }
 }
 
 /// the setting, with the shell's defaults
@@ -68,6 +68,8 @@ pub fn setting() -> (String, String, String) {
 /// what's drawn over a switch for a style (on niri; Hyprland animates every style itself, but
 /// Glitch and the style's effect are light over its slide there too)
 pub fn kind_of(style: &str, hyprland: bool) -> Option<Kind> {
+    // (Reduce motion: a fade at most)
+    if crate::draw::reduced_motion() && style != "off" { return (!hyprland).then_some(Kind::Fade); }
     match style {
         "fx" => kind_of(style_effect(crate::draw::style_now()["fx"].as_str().unwrap_or("")), hyprland),
         "glitch" => Some(Kind::Sweep),

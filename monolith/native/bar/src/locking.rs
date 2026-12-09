@@ -1,7 +1,9 @@
 //! The lock screen's life (the Quickshell shell's core/LockState.qml and lock/LockScreen.qml): each
-//! screen is pictured first, so the lock starts as your desktop and blurs into itself; the island
-//! drops in, the widgets rise one after another, the password box comes up last. Unlocking is the
-//! same backwards, quicker, and only then is the session unlocked. Every piece is a layer of its
+//! screen is pictured first, then the session is locked at once, and the lock starts as your
+//! desktop and turns into itself by its transition (locktrans.rs); the island drops in, the widgets
+//! rise one after another, the password box comes up last. Unlocking: only once the password (or
+//! finger) is right, the session is unlocked and the lock screen's picture dissolves into the
+//! desktop on overlay surfaces that take no input (`Unveil`). Every piece is a layer of its
 //! own: once all are in, only what changes is drawn again (a clock's hand, the dots you type), and
 //! only that part of the screen is sent to the compositor.
 
@@ -73,6 +75,11 @@ impl LockSurf {
     }
 }
 
+/// the lock screen dissolving into the desktop once unlocked (or a preview of a transition):
+/// overlay surfaces over each screen, no input
+pub struct Unveil { surfs: Vec<UnveilSurf>, trans: crate::locktrans::Trans, began: Option<Instant>, pub unlocked: bool, preview: bool, ms_in: f32, ms_out: f32, light: [f32; 3], intensity: f32, ticking: bool }
+struct UnveilSurf { layer: smithay_client_toolkit::shell::wlr_layer::LayerSurface, pool: Option<SlotPool>, scale: i32, size: (u32, u32), configured: bool, shown: bool, from: Vec<u8>, soft: Vec<u8>, back: Vec<u8> }
+
 /// a power button of the lock screen held: since when, how full it was then
 struct Hold { id: u8, pressed: bool, base: f32, at: Instant, done: bool }
 impl Hold {
@@ -120,8 +127,9 @@ impl LockWin {
     /// 0 → 1 as it locks, back to 0 as it unlocks (linear: each piece eases its own stretch of it)
     fn enter(&self) -> f32 {
         match self.leaving {
-            Some((t, from)) => { let d = draw::ms(680.0); if d <= 0.0 { 0.0 } else { (from * (1.0 - t.elapsed().as_secs_f32() / d)).max(0.0) } }
-            None => { let d = draw::ms(1150.0); if self.quick || d <= 0.0 { 1.0 } else { (self.began.elapsed().as_secs_f32() / d).min(1.0) } }
+            // (unlocking: held as it is; the overlay over it plays the way out)
+            Some((_, from)) => from,
+            None => { let d = crate::locktrans::length(false) / 1000.0; if self.quick || d <= 0.0 { 1.0 } else { (self.began.elapsed().as_secs_f32() / d).min(1.0) } }
         }
     }
     fn moving(&self) -> bool { self.leaving.is_some() || self.bye.is_some() || self.enter() < 1.0 }
@@ -145,7 +153,8 @@ impl App {
 
     fn lock_start(&mut self, quick: bool) {
         if self.lock.is_some() { return; }
-        if quick || !draw::animations_on() || self.bars.is_empty() { self.lock_pending = None; self.lock_begin(Vec::new(), quick); return; }
+        // (no way in to play: locked at once, no picture of the desktop taken at all)
+        if quick || crate::locktrans::pick(false).is_none() || self.bars.is_empty() { self.lock_pending = None; self.lock_begin(Vec::new(), quick); return; }
         if self.lock_pending.is_some() { return; }
         // (an open menu closes first, so it isn't in the picture)
         let open = self.hub.is_some() || self.launcher.is_some();
@@ -162,12 +171,13 @@ impl App {
                 std::thread::sleep(wait);
                 let px = goodbye::grab(&n);
                 let size = px.as_ref().map(|p| (p.width(), p.height()));
-                // (the two at once: the blurred desktop and the lock's own backdrop)
-                let (shot, back) = std::thread::scope(|sc| {
-                    let b = sc.spawn(move || size.and_then(|(w, h)| lock::backdrop(wp.as_ref(), w, h, frame)));
-                    let shot = px.as_ref().and_then(|px| goodbye::shot(px, px.width(), px.height()));
-                    (shot, b.join().ok().flatten())
-                });
+                // (the two at once: the blurred desktop and the lock's own backdrop; locked as soon
+                // as the desktop's picture is in: the backdrop, if it's not ready, is made after)
+                let back_slot = Arc::new(Mutex::new(None));
+                let bs = back_slot.clone();
+                std::thread::spawn(move || { let b = size.and_then(|(w, h)| lock::backdrop(wp.as_ref(), w, h, frame)); if let Ok(mut s) = bs.lock() { *s = b; } });
+                let shot = px.as_ref().and_then(|px| goodbye::shot(px, px.width(), px.height()));
+                let back = back_slot.lock().ok().and_then(|mut s| s.take());
                 if let Ok(mut g) = shots.lock() { g.0 += 1; g.1.push((n, shot, back)); }
             });
         }
@@ -176,7 +186,9 @@ impl App {
             let Some(p) = &app.lock_pending else { return TimeoutAction::Drop };
             let ready = p.shots.lock().map(|g| g.0 >= p.want).unwrap_or(true);
             // (never long for the pictures: locked without them then)
-            if !ready && p.began.elapsed() < Duration::from_millis(900) { return TimeoutAction::ToDuration(Duration::from_millis(6)); }
+            // (the lock waits for nothing decorative: at most a third of a second for the pictures)
+            if !ready && p.began.elapsed() < Duration::from_millis(350) { return TimeoutAction::ToDuration(Duration::from_millis(6)); }
+            if prof::on() { eprintln!("lock: locking after {:.0} ms of pictures ({})", p.began.elapsed().as_secs_f32() * 1000.0, if ready { "all in" } else { "gave up on them" }); }
             let got = p.shots.lock().map(|mut g| std::mem::take(&mut g.1)).unwrap_or_default();
             app.lock_pending = None;
             app.lock_begin(got, false);
@@ -225,7 +237,7 @@ impl App {
             std::thread::spawn(move || lock::fp_listen(tx, stop, child));
         }
         self.lock = Some(LockWin { session: Some(session), surfaces, password: String::new(), checking: false, wrong: false, message: String::new(), began: Instant::now(), started: false, leaving: None,
-            quick: quick || !draw::animations_on(), shake: None, hover: None, hold: None, bye: None, fp_st: 0, fp_since: Instant::now(), fp_there: false, fp_stop, fp_child, fp_token, ticking: false });
+            quick: quick || crate::locktrans::pick(false).is_none(), shake: None, hover: None, hold: None, bye: None, fp_st: 0, fp_since: Instant::now(), fp_there: false, fp_stop, fp_child, fp_token, ticking: false });
     }
 
     /// the reader said something
@@ -273,6 +285,9 @@ impl App {
         let media_now = if self.media.playing { let at = self.media.pos + self.media_at.elapsed().as_secs_f64(); widgets::Media { pos: if self.media.len > 0.0 { at.min(self.media.len) } else { at }, ..self.media.clone() } } else { self.media.clone() };
         let vol = self.status.volume.map(|(v, m)| if m { 0.0 } else { v }).unwrap_or(0.0);
         let anim = draw::animations_on();
+        let trans_in = crate::locktrans::pick(false);
+        let intensity = draw::intensity();
+        let light = { let a = self.painter.colors.accent; [crate::draw::lerp_f(a.blue(), 1.0, 0.6), crate::draw::lerp_f(a.green(), 1.0, 0.6), crate::draw::lerp_f(a.red(), 1.0, 0.6)] };
         let Some(l) = &mut self.lock else { return };
         let first = !l.started;
         if first { l.began = Instant::now(); }
@@ -486,9 +501,10 @@ impl App {
         let (wu, hu) = (w as usize, h as usize);
         if full {
             // (the desktop as it was, blurring and turning into the lock's own backdrop)
-            let bg_k = piece(e, 0.0, 0.55);
-            let ground = match &ls.shot {
-                Some(sh) if bg_k < 1.0 && sh.sharp.width() == w && sh.sharp.height() == h => lock::Ground::Mix(sh.sharp.data(), sh.soft.data(), back.data(), bg_k),
+            // (by the transition picked: Settings → Lock screen → Animation, else the style's own)
+            let bg_k = (e / 0.6).clamp(0.0, 1.0);
+            let ground = match (&ls.shot, trans_in) {
+                (Some(sh), Some(tr)) if bg_k < 1.0 && sh.sharp.width() == w && sh.sharp.height() == h => lock::Ground::Trans(sh.sharp.data(), sh.soft.data(), back.data(), bg_k, tr, light, intensity),
                 _ => lock::Ground::Flat(back.data()),
             };
             // (each piece over its own stretch of the way in: the island drops, the widgets rise
@@ -530,6 +546,8 @@ impl App {
                 None => sf.damage_buffer(0, 0, w as i32, h as i32),
             }
             ls.last = still_ground.then_some(rects);
+            // (in: the desktop's picture let go of at once; nothing of it is kept while locked)
+            if e >= 1.0 && ls.shot.is_some() { ls.shot = None; }
         } else {
             // (what changed, and every piece touching it: back to the backdrop there, drawn again)
             let mut layers: Vec<(&Layer, bool)> = ls.isl.iter().chain(ls.faces.iter()).chain(ls.who.iter()).map(|l| (l, false)).collect();
@@ -618,18 +636,150 @@ impl App {
         self.redraw_lock();
     }
 
-    /// the right password or finger: everything goes back out to your desktop, then it's unlocked
+    /// the right password or finger (never anything else: only `checked(true)` and a fingerprint
+    /// match come here): the session is unlocked, and the lock screen dissolves into the desktop
+    /// over it. The overlay is made and its first frame (the lock screen as it is) is on it before
+    /// the session is unlocked, so nothing flashes between; if it isn't up within a moment the
+    /// session is unlocked anyway
     fn lock_leave(&mut self) {
         let Some(l) = &mut self.lock else { return };
         if l.leaving.is_some() { return; }
-        let d = draw::ms(680.0);
-        if d <= 0.0 { self.lock_end(); return; }
         l.leaving = Some((Instant::now(), l.enter()));
         l.hold = None;
-        // (the desktop's widgets weren't drawn behind the lock screen: as they are by now)
-        for i in 0..self.widgets.len() { self.draw_widget(i); }
-        let _ = self.handle.insert_source(Timer::from_duration(Duration::from_secs_f32(d)), |_, _, app: &mut App| { app.lock_end(); TimeoutAction::Drop });
+        let tr = crate::locktrans::pick(true);
+        let pics: Vec<(wl_output::WlOutput, Vec<u8>, (u32, u32), i32)> = l.surfaces.iter()
+            .filter(|s| s.composed && s.size.0 > 0 && s.frame.len() == (s.size.0 * s.scale as u32 * s.size.1 * s.scale as u32 * 4) as usize)
+            .map(|s| (s.output.clone(), s.frame.clone(), (s.size.0 * s.scale as u32, s.size.1 * s.scale as u32), s.scale)).collect();
+        let all = pics.len() == l.surfaces.len();
+        let Some(tr) = tr.filter(|_| all && !l.quick) else { if prof::on() { eprintln!("unveil: none (trans {tr:?}, all {all})"); } self.lock_end(); return; };
+        if prof::on() { eprintln!("unveil: unlock start ({} screens)", pics.len()); }
+        self.unveil_start(pics, Vec::new(), tr, false);
+        // (never kept locked by the overlay: it was the right password)
+        let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(400)), |_, _, app: &mut App| {
+            if app.lock.as_ref().is_some_and(|l| l.leaving.is_some()) { app.lock_end(); if let Some(u) = &mut app.unveil { u.unlocked = true; u.began = Some(Instant::now()); } }
+            TimeoutAction::Drop
+        });
         self.redraw_lock();
+    }
+
+    /// overlay surfaces over each screen in `pics` (output, its picture, size px, scale), dissolving
+    /// by `tr`: on unlock the lock screen into the desktop; as a preview (`preview`: each screen's
+    /// desktop picture, sharp and blurred, and the lock's backdrop in `backs`) the desktop into the
+    /// lock's backdrop and back out, nothing locked
+    fn unveil_start(&mut self, pics: Vec<(wl_output::WlOutput, Vec<u8>, (u32, u32), i32)>, backs: Vec<(Vec<u8>, Vec<u8>)>, tr: crate::locktrans::Trans, preview: bool) {
+        use smithay_client_toolkit::shell::{wlr_layer::{Anchor, KeyboardInteractivity, Layer as WLayer}, WaylandSurface};
+        self.unveil = None;
+        let a = self.painter.colors.accent;
+        let light = [draw::lerp_f(a.blue(), 1.0, 0.6), draw::lerp_f(a.green(), 1.0, 0.6), draw::lerp_f(a.red(), 1.0, 0.6)];
+        let mut surfs = Vec::new();
+        for (n, (output, mut pic, size, scale)) in pics.into_iter().enumerate() {
+            for p in pic.chunks_exact_mut(4) { p[3] = 255; }
+            let (soft, back) = backs.get(n).cloned().unwrap_or_default();
+            let s = self.compositor.create_surface(&self.qh);
+            let layer = self.layer_shell.create_layer_surface(&self.qh, s, WLayer::Overlay, Some("monolith-native-unlock"), Some(&output));
+            layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+            layer.set_exclusive_zone(-1);
+            layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+            if let Ok(r) = smithay_client_toolkit::compositor::Region::new(&self.compositor) { layer.wl_surface().set_input_region(Some(r.wl_region())); }
+            layer.commit();
+            surfs.push(UnveilSurf { layer, pool: None, scale, size, configured: false, shown: false, from: pic, soft, back });
+        }
+        self.unveil = Some(Unveil { surfs, trans: tr, began: None, unlocked: preview, preview, ms_in: crate::locktrans::length(false), ms_out: crate::locktrans::length(true), light, intensity: draw::intensity(), ticking: false });
+        if preview { if let Some(u) = &mut self.unveil { u.began = Some(Instant::now()); } }
+    }
+
+    /// an overlay surface said its size
+    pub(crate) fn unveil_configure(&mut self, layer: &smithay_client_toolkit::shell::wlr_layer::LayerSurface) -> bool {
+        let Some(u) = &mut self.unveil else { return false };
+        let Some(s) = u.surfs.iter_mut().find(|s| &s.layer == layer) else { return false };
+        s.configured = true;
+        if prof::on() { eprintln!("unveil: configured (unlocked {}, preview {}, from {} back {} size {:?})", u.unlocked, u.preview, s.from.len(), s.back.len(), s.size); }
+        self.unveil_draw();
+        true
+    }
+
+    /// a frame of the overlay on each screen; unlocks once every screen shows the lock screen's
+    /// picture on it; gone once it's over
+    fn unveil_draw(&mut self) {
+        use smithay_client_toolkit::shell::WaylandSurface;
+        let Some(u) = &mut self.unveil else { return };
+        let t = u.began.map_or(0.0, |b| b.elapsed().as_secs_f32() * 1000.0);
+        // (preview: in, held a moment, out; unlock: out)
+        let hold = 700.0;
+        let (phase_out, k) = if u.preview {
+            if t < u.ms_in { (false, t / u.ms_in.max(1.0)) } else if t < u.ms_in + hold { (false, 1.0) } else { (true, (t - u.ms_in - hold) / u.ms_out.max(1.0)) }
+        } else { (true, t / u.ms_out.max(1.0)) };
+        let done = phase_out && k >= 1.0;
+        if done { self.unveil = None; return; }
+        let (tr, light, inten) = (u.trans, u.light, u.intensity);
+        for s in &mut u.surfs {
+            if !s.configured { continue; }
+            let (w, h) = s.size;
+            let bytes = (w * h * 4) as usize;
+            if s.pool.is_none() { s.pool = SlotPool::new(bytes * 2, &self.shm).ok(); }
+            let Some(pool) = &mut s.pool else { continue };
+            let Ok((buffer, canvas)) = pool.create_buffer(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Argb8888) else { continue };
+            let canvas = &mut canvas[..bytes];
+            if u.preview && !phase_out {
+                // (the desktop's picture into the backdrop)
+                crate::locktrans::frame(canvas, w as usize, h as usize, &s.from, if s.soft.len() == bytes { &s.soft } else { &s.from }, if s.back.len() == bytes { &s.back } else { &[] }, k, tr, light, inten);
+            } else {
+                let from = if u.preview && s.back.len() == bytes { &s.back } else { &s.from };
+                crate::locktrans::frame(canvas, w as usize, h as usize, from, from, &[], k, tr, light, inten);
+            }
+            let sf = s.layer.wl_surface();
+            sf.set_buffer_scale(s.scale);
+            sf.damage_buffer(0, 0, w as i32, h as i32);
+            if buffer.attach_to(sf).is_ok() { s.layer.commit(); s.shown = true; }
+        }
+        // (every screen covered by the lock screen's picture: now the session is unlocked)
+        if !u.unlocked && u.surfs.iter().all(|s| s.shown) {
+            u.unlocked = true;
+            u.began = Some(Instant::now());
+            self.lock_end();
+        }
+        let Some(u) = &mut self.unveil else { return };
+        if !u.ticking {
+            u.ticking = true;
+            let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(8)), |_, _, app: &mut App| {
+                if app.unveil.is_none() { return TimeoutAction::Drop; }
+                app.unveil_draw();
+                if app.unveil.is_none() { TimeoutAction::Drop } else { TimeoutAction::ToDuration(Duration::from_millis(8)) }
+            });
+        }
+    }
+
+    /// Settings → Lock screen → Try it (or `msg lockfx preview [name]`): the way in and out played
+    /// over the desktop on overlays, nothing locked (and nothing done while locked)
+    pub(crate) fn lock_preview(&mut self, name: Option<&str>) {
+        if self.lock.is_some() || self.lock_pending.is_some() || self.unveil.is_some() { return; }
+        let tr = match name.and_then(crate::locktrans::from_name).or_else(|| crate::locktrans::pick(false)) { Some(t) if t != crate::locktrans::Trans::Instant => t, _ => crate::locktrans::Trans::Fade };
+        let frame = self.painter.colors.frame;
+        let list: Vec<(String, wl_output::WlOutput, i32)> = self.bars.iter().map(|b| (b.name.clone(), b.output.clone(), b.scale)).collect();
+        let (tx, rx) = calloop::channel::channel::<Vec<(usize, Vec<u8>, Vec<u8>, Vec<u8>, (u32, u32))>>();
+        let jobs: Vec<(usize, String, Option<std::path::PathBuf>)> = list.iter().enumerate().map(|(i, (n, _, _))| (i, n.clone(), wall::path_for(n))).collect();
+        std::thread::spawn(move || {
+            let mut out = Vec::new();
+            for (i, n, wp) in jobs {
+                let Some(px) = goodbye::grab(&n) else { continue };
+                let (w, h) = (px.width(), px.height());
+                let Some(sh) = goodbye::shot(&px, w, h) else { continue };
+                let back = lock::backdrop(wp.as_ref(), w, h, frame).map(|b| b.data().to_vec()).unwrap_or_default();
+                out.push((i, sh.sharp.data().to_vec(), sh.soft.data().to_vec(), back, (w, h)));
+            }
+            let _ = tx.send(out);
+        });
+        let _ = self.handle.insert_source(rx, move |e, _, app: &mut App| {
+            if let calloop::channel::Event::Msg(got) = e {
+                if app.lock.is_some() || got.is_empty() { return; }
+                let mut pics = Vec::new(); let mut backs = Vec::new();
+                for (i, sharp, soft, back, size) in got {
+                    let Some((_, out, sc)) = list.get(i) else { continue };
+                    pics.push((out.clone(), sharp, size, *sc)); backs.push((soft, back));
+                }
+                app.unveil_start(pics, backs, tr, true);
+            }
+        });
     }
 
     /// the compositor ended the lock itself (another locker has the screen): nothing to unlock

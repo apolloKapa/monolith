@@ -27,7 +27,7 @@ pub enum Hit {
     // usage
     Graph(usize), CopyReport,
     // the drawing pad
-    DTool(&'static str), Ink(usize), Size, Undo, Redo, Clear, CopyDrawing, SaveDrawing, Grid, Snap, ZoomOut, Zoom100, ZoomIn, Fit, Pad,
+    DTool(&'static str), Ink(usize), Size, Undo, Redo, Clear, CopyDrawing, PasteDrawing, SaveDrawing, Grid, Snap, ZoomOut, Zoom100, ZoomIn, Fit, Pad,
 }
 
 /// each tool's own state, kept while the shell runs (what's typed, what's picked)
@@ -661,7 +661,7 @@ fn stopwatch(p: &mut Painter, pm: &mut PixmapMut, s: f32, (x, y, w, h): (f32, f3
         let split = at - sw.laps.get(i + 1).copied().unwrap_or(0.0);
         if i % 2 == 0 { rbox(pm, x, ly, w, 34.0, -4.0, ik.container, s); }
         let mid = ly + 17.0;
-        p.text_k(pm, &format!("Lap {}", n - i), (x + 12.0) * s, mid * s, 12.0 * s, ik.sub, 0);
+        p.text_k(pm, &crate::i18n::trf("Lap {}", &[&(n - i)]), (x + 12.0) * s, mid * s, 12.0 * s, ik.sub, 0);
         let sp = format!("+{}", fmt_ms(split));
         let spw = text_w(p, &sp, 12.0, 5, s);
         p.text_k(pm, &sp, (x + (w - spw) / 2.0) * s, mid * s, 12.0 * s, ik.text, 5);
@@ -695,8 +695,8 @@ fn history_list(p: &mut Painter, pm: &mut PixmapMut, s: f32, (x, y, w, h): (f32,
         if hover == Some(&row) || hover == Some(&copy) { rbox(pm, rx, ry, rw, 40.0, -4.0, ik.high, s); }
         hits.push((rx, ry, rw - 36.0, 40.0, row));
         let (icon, l1, l2) = match e {
-            Past::Timer { at, s: secs } => ("timer", format!("{} timer", fmt_long(*secs)), format!("Started {} · click to start again", ago((*at).max(0) as u64))),
-            Past::Run { at, ms, laps } => ("timer_play", format!("{}{}", fmt_ms(*ms), if laps.is_empty() { String::new() } else { format!(" · {} laps", laps.len()) }), format!("Stopwatch, {}", ago((*at).max(0) as u64))),
+            Past::Timer { at, s: secs } => ("timer", format!("{} timer", fmt_long(*secs)), crate::i18n::trf("Started {} · click to start again", &[&(ago((*at).max(0) as u64))])),
+            Past::Run { at, ms, laps } => ("timer_play", format!("{}{}", fmt_ms(*ms), if laps.is_empty() { String::new() } else { format!(" · {} laps", laps.len()) }), crate::i18n::trf("Stopwatch, {}", &[&(ago((*at).max(0) as u64))])),
         };
         glyph_f(p, pm, icon, rx + 18.0, ry + 20.0, 18.0, ik.accent, s, false);
         let room = rw - 38.0 - 40.0;
@@ -761,7 +761,7 @@ fn timer_body(p: &mut Painter, pm: &mut PixmapMut, s: f32, (x, y, w, h): (f32, f
     rbox(pm, x + 46.0, yy, 40.0, 44.0, 0.0, if hover == Some(&Hit::More) { ik.control } else { ik.high }, s);
     glyph_f(p, pm, "add", x + 66.0, yy + 22.0, 20.0, ik.text, s, false);
     hits.push((x + 46.0, yy, 40.0, 44.0, Hit::More));
-    let lbl = format!("Start {} min", st.mins);
+    let lbl = crate::i18n::trf("Start {} min", &[&(st.mins)]);
     button(p, pm, x + 92.0, yy, w - 92.0, 44.0, "play_arrow", &lbl, true, hover == Some(&Hit::Start), &ik, s);
     hits.push((x + 92.0, yy, w - 92.0, 44.0, Hit::Start));
     yy += 52.0;
@@ -781,9 +781,9 @@ fn bytes(b: u64) -> String { let g = b as f64 / 1_073_741_824.0; if g >= 1.0 { f
 
 /// the system's numbers as one text (Copy)
 pub fn report(st: &crate::stats::Stats) -> String {
-    let mut l = vec![format!("CPU {}% · {:.0}°", st.cpu, st.temp), format!("Memory {}% ({} / {})", st.mem, bytes(st.mem_used), bytes(st.mem_total))];
+    let mut l = vec![format!("CPU {}% · {:.0}°", st.cpu, st.temp), crate::i18n::trf("Memory {}% ({} / {})", &[&(st.mem), &(bytes(st.mem_used)), &(bytes(st.mem_total))])];
     if st.vram_total > 0 || st.gpu > 0 { l.push(format!("GPU {}% · {:.0}°{}", st.gpu, st.gpu_temp, if st.gpu_watts > 0.0 { format!(" · {:.0} W", st.gpu_watts) } else { String::new() })); }
-    if st.vram_total > 0 { l.push(format!("Video memory {} / {}", bytes(st.vram_used), bytes(st.vram_total))); }
+    if st.vram_total > 0 { l.push(crate::i18n::trf("Video memory {} / {}", &[&(bytes(st.vram_used)), &(bytes(st.vram_total))])); }
     l.join("\n")
 }
 
@@ -993,7 +993,7 @@ fn draw(p: &mut Painter, pm: &mut PixmapMut, s: f32, room: (f32, f32, f32, f32),
     // the size, then Clear (twice), Copy and Save
     let armed = sk.clear_armed.is_some_and(|t| t.elapsed().as_millis() < 2500);
     let clear_w = if armed { text_w(p, "Clear?", 12.0, 0, s) + 50.0 } else { 34.0 };
-    let tail = clear_w + 34.0 + 34.0 + 3.0 * 6.0;
+    let tail = clear_w + 34.0 + 34.0 + 34.0 + 4.0 * 6.0;
     let sw = w - tail;
     rbox(pm, x, ty, sw, 34.0, 0.0, ik.control, s);
     let frac = (sk.size - 1.0) / 39.0;
@@ -1012,6 +1012,11 @@ fn draw(p: &mut Painter, pm: &mut PixmapMut, s: f32, room: (f32, f32, f32, f32),
     if armed { p.text_k(pm, "Clear?", (bx + 32.0) * s, (ty + 17.0) * s, 12.0 * s, ik.on_accent, 0); }
     if has { hits.push((bx, ty, clear_w, 34.0, Hit::Clear)); }
     bx += clear_w + 6.0;
+    // (Paste: a picture from the clipboard; always there, an empty pad takes one too)
+    rbox(pm, bx, ty, 34.0, 34.0, 0.0, if hover == Some(&Hit::PasteDrawing) { ik.high } else { ik.control }, s);
+    glyph_f(p, pm, "content_paste", bx + 17.0, ty + 17.0, 17.0, ik.text, s, false);
+    hits.push((bx, ty, 34.0, 34.0, Hit::PasteDrawing));
+    bx += 40.0;
     rbox(pm, bx, ty, 34.0, 34.0, 0.0, dim(if hover == Some(&Hit::CopyDrawing) { ik.high } else { ik.control }), s);
     glyph_f(p, pm, "content_copy", bx + 17.0, ty + 17.0, 17.0, dim(ik.text), s, false);
     if has { hits.push((bx, ty, 34.0, 34.0, Hit::CopyDrawing)); }

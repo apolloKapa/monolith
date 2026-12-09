@@ -797,12 +797,12 @@ fn overview(p: &mut Painter, pm: &mut PixmapMut, by: f32, s: f32, e: &Extra, hit
     let (yy, mo, today, wday, first, days, week) = month();
     const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
     const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-    let (x, y) = card(p, pm, rx, by, cw, 230.0, s, "calendar_month", &format!("{} {yy}", MONTHS[mo]));
+    let (x, y) = card(p, pm, rx, by, cw, 230.0, s, "calendar_month", &format!("{} {yy}", crate::i18n::tr(MONTHS[mo])));
     hits.push((rx, by, cw, 230.0, Hit::Calendar));
     let d = today.to_string();
     p.text_k(pm, &d, x * s, (y + 37.0) * s, 52.0 * s, accent, 3);
-    p.text_k(pm, DAYS[wday], x * s, (y + 81.5) * s, 13.0 * s, text, 5);
-    p.text_k(pm, &format!("Week {week}"), x * s, (y + 99.0) * s, 11.0 * s, sub, 0);
+    p.text_k(pm, crate::i18n::tr(DAYS[wday]), x * s, (y + 81.5) * s, 13.0 * s, text, 5);
+    p.text_k(pm, &crate::i18n::trf("Week {}", &[&(week)]), x * s, (y + 99.0) * s, 11.0 * s, sub, 0);
     let gx = x + 92.0 + 16.0;
     let cell = (inner - 92.0 - 16.0) / 7.0;
     for (i, l) in ["M", "T", "W", "T", "F", "S", "S"].iter().enumerate() {
@@ -912,8 +912,8 @@ fn monitor(p: &mut Painter, pm: &mut PixmapMut, by: f32, s: f32, e: &Extra) {
         let rings = [
             (st.cpu as f32 / 100.0, format!("{}%", st.cpu), "CPU".to_string(), accent),
             (st.mem as f32 / 100.0, format!("{}%", st.mem), "Memory".to_string(), p.colors.m("tertiary", (192, 192, 192), 1.0)),
-            (st.gpu as f32 / 100.0, format!("{}%", st.gpu), if st.vram_total > 0 { format!("GPU · {}", gb(st.vram_used)) } else { "GPU".into() }, p.colors.m("secondary", (255, 255, 255), 1.0)),
-            ((st.temp.max(st.gpu_temp) / 100.0).min(1.0), format!("{}°", st.temp.round()), if st.gpu_temp > 0.0 { format!("CPU · GPU {}°", st.gpu_temp.round()) } else { "CPU temp".into() }, if st.temp > 80.0 { danger } else { accent }),
+            (st.gpu as f32 / 100.0, format!("{}%", st.gpu), if st.vram_total > 0 { crate::i18n::trf("GPU · {}", &[&(gb(st.vram_used))]) } else { "GPU".into() }, p.colors.m("secondary", (255, 255, 255), 1.0)),
+            ((st.temp.max(st.gpu_temp) / 100.0).min(1.0), format!("{}°", st.temp.round()), if st.gpu_temp > 0.0 { crate::i18n::trf("CPU · GPU {}°", &[&(st.gpu_temp.round())]) } else { "CPU temp".into() }, if st.temp > 80.0 { danger } else { accent }),
         ];
         let pad = card_pad(PAGE_W, 200.0);
         let inner = PAGE_W - 2.0 * pad;
@@ -1047,10 +1047,11 @@ pub fn toggle(p: &mut Painter, pm: &mut PixmapMut, x: f32, y: f32, on: bool, s: 
 
 /// lines of `t` that fit `room` at `px`
 fn wrap(p: &mut Painter, t: &str, px: f32, room: f32, k: u8) -> Vec<String> {
+    let t = crate::i18n::tr(t);
     let mut out: Vec<String> = Vec::new();
     let mut cur = String::new();
-    for w in t.split_whitespace() {
-        let next = if cur.is_empty() { w.to_string() } else { format!("{cur} {w}") };
+    for (sp, w) in crate::i18n::units(t) {
+        let next = crate::i18n::join(&cur, (sp, w));
         if p.width_k(&next, px, k) <= room || cur.is_empty() { cur = next; } else { out.push(std::mem::take(&mut cur)); cur = w.to_string(); }
     }
     if !cur.is_empty() { out.push(cur); }
@@ -1087,8 +1088,7 @@ fn gaming(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, v: &Vi
     let r = if g.active { 20.0 } else { 32.0 };
     Painter::pill(pm, (x0 + 14.0) * s, (y + 14.0) * s, 64.0 * s, 64.0 * s, r * s, if g.active { accent } else { control });
     glyph_f(p, pm, "sports_esports", x0 + 46.0, y + 46.0, 34.0, if g.active { on_accent } else { text }, s, g.active);
-    let desc = format!("Performance power profile, do not disturb, the screen stays awake{}{}. Off puts it all back.",
-        if g.lean { ", animations, blur, transparency, shadows and effects off" } else { "" }, if g.hide_island { ", the island tucked away" } else { "" });
+    let desc = crate::i18n::trf("Performance power profile, do not disturb, the screen stays awake{}{}. Off puts it all back.", &[&(if g.lean { ", animations, blur, transparency, shadows and effects off" } else { "" }), &(if g.hide_island { ", the island tucked away" } else { "" })]);
     let tx = x0 + 14.0 + 64.0 + 16.0;
     let room = pw - (tx - x0) - 18.0 - 52.0 - 16.0;
     let lines = wrap(p, &desc, 11.0 * s, room * s, 0);
@@ -1154,7 +1154,7 @@ fn gaming(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, v: &Vi
     }
     y += row_h + 10.0;
     // the buttons, sharing the width as their words do
-    let kill = if g.armed { format!("Sure? Ends {}", if g.focused_app.is_empty() { "it" } else { &g.focused_app }) } else { "End the focused program".into() };
+    let kill = if g.armed { crate::i18n::trf("Sure? Ends {}", &[&(if g.focused_app.is_empty() { "it" } else { &g.focused_app })]) } else { "End the focused program".into() };
     let items = [("dangerous", kill, Hit::Kill), ("tune", "GPU settings (LACT)".to_string(), Hit::Lact), ("stadia_controller", "Steam".to_string(), Hit::Steam)];
     let natural: Vec<f32> = items.iter().map(|(_, t, _)| (18.0 + 6.0 + p.width_k(t, 13.0 * s, 5) / s + 32.0).max(96.0)).collect();
     let k = (pw - 20.0) / natural.iter().sum::<f32>();
@@ -1219,7 +1219,7 @@ fn month_cells(offset: i32) -> (Vec<(i32, i32, i32)>, String, (i32, i32, i32)) {
         else if d > dim(y, m) { d -= dim(y, m); cm += 1; if cm > 11 { cm = 0; cy += 1; } }
         out.push((cy, cm, d));
     }
-    (out, format!("{} {y}", MONTHS[m as usize]), (ty, tm, td))
+    (out, format!("{} {y}", crate::i18n::tr(MONTHS[m as usize])), (ty, tm, td))
 }
 
 fn calendar(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, v: &View, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) {
@@ -1246,7 +1246,7 @@ fn calendar(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, v: &
     // (each card's content in from its corners as far as they need: Roundness)
     let lp = crate::draw::pad_in(20.0, 300.0, 330.0, 20.0);
     let (cx, mut cy) = (x0 + lp, top + lp);
-    p.text_k(pm, DAYS[wday], cx * s, (cy + 8.5) * s, 13.0 * s, sub, 0);
+    p.text_k(pm, crate::i18n::tr(DAYS[wday]), cx * s, (cy + 8.5) * s, 13.0 * s, sub, 0);
     cy += 17.0 + 2.0;
     // (12-hour when the bar's clock is: "8:33" with a small PM after it)
     let h12 = crate::settings::current()["bar"]["clock"]["hour12"].as_bool().unwrap_or(false);
@@ -1260,7 +1260,7 @@ fn calendar(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, v: &
         p.text_k(pm, &format!("{:02}:{:02}", hms.0, hms.1), (cx - 2.0) * s, (cy + 42.0) * s, 64.0 * s, text, 0);
     }
     cy += 84.0 + 2.0;
-    p.text_k(pm, &format!("{} {} {}", today.2, MONTHS[today.1 as usize], today.0), cx * s, (cy + 10.5) * s, 16.0 * s, text, 0);
+    p.text_k(pm, &format!("{} {} {}", today.2, crate::i18n::tr(MONTHS[today.1 as usize]), today.0), cx * s, (cy + 10.5) * s, 16.0 * s, text, 0);
     let leap = (today.0 % 4 == 0 && today.0 % 100 != 0) || today.0 % 400 == 0;
     let ydays = if leap { 366 } else { 365 };
     let dayf = (hms.0 * 3600 + hms.1 * 60 + hms.2) as f32 / 86400.0;

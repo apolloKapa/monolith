@@ -263,6 +263,7 @@ bootstrap_installer_deps() {
             base-devel) { pacman -Q base-devel || pacman -Qg base-devel; } &>/dev/null || missing+=("$tool") ;;
             pciutils) command -v lspci &>/dev/null || missing+=("$tool") ;;
             fontconfig) command -v fc-cache &>/dev/null || missing+=("$tool") ;;
+            python) command -v python3 &>/dev/null || missing+=("$tool") ;;
             *) command -v "$tool" &>/dev/null || missing+=("$tool") ;;
         esac
     done

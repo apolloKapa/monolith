@@ -34,6 +34,9 @@ pub struct Painter {
     /// its ascent and descent per pixel (kept, the font isn't)
     nerd_metrics: Option<(f32, f32)>,
     glyphs: HashMap<(char, u32, u8), (Metrics, Vec<u8>)>,
+    /// what the glyphs kept take, about (they were never let go: every size a zoom, a spring or a
+    /// drag in the widget editor went through stayed, #23)
+    glyph_bytes: usize,
     /// fonts a widget asked for by name (its Font setting): font 16 and up, in the order asked;
     /// (family + weight, the font, its line (ascent, descent per px), the font used when it has no such letter)
     custom: Vec<(String, Option<Font>, (f32, f32), u8)>,
@@ -219,6 +222,11 @@ fn any_text_font() -> Option<String> {
         if files.is_empty() {
             let home = std::env::var("HOME").unwrap_or_default();
             let mut dirs = vec![std::path::PathBuf::from("/usr/share/fonts"), "/usr/local/share/fonts".into(), format!("{home}/.local/share/fonts").into(), format!("{home}/.fonts").into()];
+            // (NixOS: no /usr; the system's fonts are under its profile's share folder)
+            for d in std::env::var("XDG_DATA_DIRS").unwrap_or_default().split(':').filter(|d| !d.is_empty() && !d.starts_with("/usr")) {
+                dirs.push(format!("{d}/fonts").into());
+                dirs.push(format!("{d}/X11/fonts").into());
+            }
             let mut seen = 0;
             while let Some(d) = dirs.pop() {
                 for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
@@ -306,7 +314,7 @@ impl Painter {
             nerd_metrics: None,
             filled: None,
             semi: None,
-            glyphs: HashMap::new(),
+            glyphs: HashMap::new(), glyph_bytes: 0,
             custom: Vec::new(),
             missing: Default::default(), spare: Default::default(), spare_fonts: Default::default(), spare_want: Vec::new(), spare_busy: false, spare_asked: Default::default(),
             src,
@@ -351,7 +359,7 @@ impl Painter {
         let want = shell_font();
         self.src = [text_font_file(&want, "medium"), text_font_file(&want, "black"), text_font_file(&want, "demibold")];
         self.font = None; self.bold = None; self.semi = None; self.icons = None; self.filled = None;
-        self.glyphs.clear(); self.missing.clear(); self.lines.clear(); self.spare.clear(); self.spare_fonts.clear(); self.custom.clear();
+        self.glyphs.clear(); self.glyph_bytes = 0; self.missing.clear(); self.lines.clear(); self.spare.clear(); self.spare_fonts.clear(); self.custom.clear();
         for k in [0u8, 3, 5, 1] { self.ensure(k); }
         true
     }
@@ -419,7 +427,7 @@ impl Painter {
     pub fn emoji_font(&mut self, on: bool) {
         if on && self.emoji.is_none() { self.emoji = emoji_file().and_then(|p| load(&p)); }
         if on && self.color_emoji.is_none() { self.color_emoji = color_emoji_file().and_then(|p| std::fs::read(p).ok()); }
-        if !on && self.emoji.is_some() { self.emoji = None; self.glyphs.retain(|k, _| k.2 != 2); }
+        if !on && self.emoji.is_some() { self.emoji = None; self.glyphs.retain(|k, _| k.2 != 2); self.glyph_bytes = self.glyphs.values().map(|g| g.1.len() + 48).sum(); }
         if !on && self.color_emoji.is_some() { self.color_emoji = None; self.emoji_pics.clear(); }
     }
 
@@ -464,6 +472,30 @@ impl Painter {
     }
 
     /// a glyph of the text font (0), the icon font (1) or the emoji font (2)
+    /// many logos at once (Settings' logo picker): the logos' font read once for all of them, not
+    /// once each (77 ms a time: a page of them held the shell up for seconds)
+    pub fn logos_ready(&mut self, chars: &[char], px: f32) {
+        let want: Vec<char> = chars.iter().copied().filter(|c| !self.glyphs.contains_key(&(*c, (px * 4.0) as u32, 4))).collect();
+        if want.is_empty() { return; }
+        let Some(f) = font_file("Symbols Nerd Font Mono").and_then(|p| load(&p)) else { return };
+        for ch in want { if let Some(g) = own_logo(ch, px) { self.keep_glyph((ch, (px * 4.0) as u32, 4), g); } else if f.lookup_glyph_index(ch) != 0 { let g = f.rasterize(ch, px); self.keep_glyph((ch, (px * 4.0) as u32, 4), g); } }
+        if self.nerd.is_none() { self.nerd = Some(None); self.nerd_metrics = f.horizontal_line_metrics(px).map(|m| (m.ascent / px, m.descent / px)); }
+        drop(f);
+        #[cfg(target_env = "gnu")]
+        unsafe { libc::malloc_trim(0); }
+    }
+
+    /// a glyph kept; past 16 MB of them all are let go first (drawn again as they're wanted: a
+    /// screenful of text is a few hundred KB, so this only ever trims sizes gone by)
+    fn keep_glyph(&mut self, key: (char, u32, u8), g: (Metrics, Vec<u8>)) {
+        let n = g.1.len() + 48;
+        if self.glyph_bytes + n > 16_000_000 {
+            if std::env::var_os("MONOLITH_BAR_MEM").is_some() { eprintln!("glyphs let go ({} kept, {} bytes)", self.glyphs.len(), self.glyph_bytes); }
+            self.glyphs.clear(); self.glyph_bytes = 0;
+        }
+        if let Some(old) = self.glyphs.insert(key, g) { self.glyph_bytes = self.glyph_bytes.saturating_sub(old.1.len() + 48); }
+        self.glyph_bytes += n;
+    }
     pub(crate) fn glyph_k(&mut self, ch: char, px: f32, k: u8) -> Option<&(Metrics, Vec<u8>)> {
         // (in text: nothing is drawn for one that isn't seen, and it takes no room)
         if (matches!(k, 0 | 3 | 5) || k >= 16) && unseen(ch) { return None; }
@@ -474,17 +506,19 @@ impl Painter {
                 let Some(c) = self.custom.get((k - 16) as usize) else { return None };
                 let back = c.3;
                 match c.1.as_ref().filter(|f| f.lookup_glyph_index(ch) != 0).map(|f| f.rasterize(ch, px)) {
-                    Some(g) => { self.glyphs.insert(key, g); }
+                    Some(g) => { self.keep_glyph(key, g); }
                     None => return self.glyph_k(ch, px, back),
                 }
             }
             return self.glyphs.get(&key);
         }
         // (the logos' font has 10 000 glyphs, ~20 MB of outlines: loaded for the one glyph, then let go)
+        if k == 4 && !self.glyphs.contains_key(&key) { if let Some(g) = own_logo(ch, px) { self.keep_glyph(key, g); } }
         if k == 4 && !self.glyphs.contains_key(&key) {
             let f = font_file("Symbols Nerd Font Mono").and_then(|p| load(&p))?;
             if f.lookup_glyph_index(ch) == 0 { return None; }
-            self.glyphs.insert(key, f.rasterize(ch, px));
+            let g = f.rasterize(ch, px);
+            self.keep_glyph(key, g);
             if self.nerd.is_none() { self.nerd = Some(None); self.nerd_metrics = f.horizontal_line_metrics(px).map(|m| (m.ascent / px, m.descent / px)); }
             drop(f);
             #[cfg(target_env = "gnu")]
@@ -502,7 +536,7 @@ impl Painter {
                 let lacks = match k { 3 => self.bold.as_ref().or(self.font.as_ref()), 5 => self.semi.as_ref().or(self.font.as_ref()), _ => self.font.as_ref() }.is_some_and(|f| f.lookup_glyph_index(ch) == 0);
                 if lacks {
                     match self.spare_glyph(ch, px) {
-                        Spare::Got(g) => { self.glyphs.insert(key, g); return self.glyphs.get(&key); }
+                        Spare::Got(g) => { self.keep_glyph(key, g); return self.glyphs.get(&key); }
                         // (its font on its way: nothing yet, nothing kept)
                         Spare::Wait => return None,
                         Spare::None => {}
@@ -511,7 +545,8 @@ impl Painter {
             }
             let f = match k { 0 => self.font.as_ref()?, 1 => self.icons.as_ref()?, 3 => self.bold.as_ref().or(self.font.as_ref())?, 4 => self.nerd.as_ref()?.as_ref()?, 5 => self.semi.as_ref().or(self.font.as_ref())?, 6 => self.filled.as_ref()?.as_ref()?, _ => self.emoji.as_ref()? };
             if k > 0 && k != 3 && k != 5 && f.lookup_glyph_index(ch) == 0 { self.missing.insert((ch, k)); return None; }
-            self.glyphs.insert(key, f.rasterize(ch, px));
+            let g = f.rasterize(ch, px);
+            self.keep_glyph(key, g);
         }
         self.glyphs.get(&key)
     }
@@ -575,10 +610,12 @@ impl Painter {
     }
 
     pub fn width(&mut self, s: &str, px: f32) -> f32 {
+        let s = crate::i18n::tr(s);
         s.chars().map(|ch| self.glyph(ch, px, false).map_or(0.0, |(m, _)| m.advance_width)).sum()
     }
 
     pub fn width_k(&mut self, s: &str, px: f32, k: u8) -> f32 {
+        let s = if k == 1 || k == 2 { s } else { crate::i18n::tr(s) };
         s.chars().map(|ch| self.glyph_k(ch, px, k).map_or(0.0, |(m, _)| m.advance_width)).sum()
     }
 
@@ -586,6 +623,7 @@ impl Painter {
     /// pass over its letters: cut one letter at a time, measuring all of it again each time, a
     /// long name took a good part of a frame, at every frame
     pub fn fit(&mut self, s: &str, px: f32, k: u8, room: f32) -> String {
+        let s = if k == 1 || k == 2 { s } else { crate::i18n::tr(s) };
         let adv = |p: &mut Self, ch: char| if k == 0 { p.glyph(ch, px, false) } else { p.glyph_k(ch, px, k) }.map_or(0.0, |(m, _)| m.advance_width);
         let mut total = 0.0;
         for ch in s.chars() { total += adv(self, ch); }
@@ -671,6 +709,8 @@ impl Painter {
     #[allow(clippy::too_many_arguments)]
     pub fn text_k(&mut self, pm: &mut PixmapMut, s: &str, mut x: f32, mid: f32, px: f32, col: Color, k: u8) -> f32 {
         let _part = crate::prof::Part::new(&crate::prof::TEXT_NS);
+        // (words of the shell's own in the language picked: i18n.rs; never icons or emoji)
+        let s = if k == 1 || k == 2 { s } else { crate::i18n::tr(s) };
         let (asc, desc) = self.line(px, k);
         let base = (mid + (asc + desc) / 2.0).round();
         let (w, h) = (pm.width() as i32, pm.height() as i32);
@@ -766,6 +806,14 @@ impl Painter {
     #[allow(clippy::too_many_arguments)]
     pub fn outlined(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, fill: Color, bw: f32, line: Color) {
         if bw <= 0.0 || line.alpha() <= 0.003 { Painter::pill(pm, x, y, w, h, r, fill); return; }
+        // (Liquid glass: one glass card the whole size, its outline drawn plainly over its edge. Two
+        // cards (the line's, and the fill's inside it) each brought their own rim and shadow: a ring
+        // inside the line and dark corners round it)
+        if GLASSY.with(|b| b.get()) && !bubbles_here(pm, x, y, w, h, r) {
+            Painter::pill(pm, x, y, w, h, r, fill);
+            Painter::outlined_plain(pm, x, y, w, h, r, Color::TRANSPARENT, bw, line);
+            return;
+        }
         if bubbles_here(pm, x, y, w, h, r) || GLASSY.with(|b| b.get()) {
             Painter::pill(pm, x, y, w, h, r, line);
             Painter::clear_box(pm, x + bw, y + bw, w - 2.0 * bw, h - 2.0 * bw, (r - bw).max(0.0));
@@ -791,6 +839,9 @@ impl Painter {
         let sdf = |px: f32, py: f32| -> f32 { box_sdf(px, py, mx, my, hx, hy, r, cut, corner_sn) };
         let pre = |c: Color| { let c = c.premultiply(); [c.red(), c.green(), c.blue(), c.alpha()] };
         let (lp, fp) = (pre(line), pre(fill));
+        // (the fill as bytes, premultiplied, for the solid middle)
+        let fs: [u8; 4] = std::array::from_fn(|k| (fp[k] * 255.0).round().clamp(0.0, 255.0) as u8);
+        let mut keep: Option<[u8; 256]> = None;
         // (a pixel: its share of the line and of the fill, over what's there)
         let put = |d: &mut [u8], cl: f32, cf: f32| {
             let a = lp[3] * cl + fp[3] * cf;
@@ -814,7 +865,17 @@ impl Painter {
             while l < x1 { let d = sdf(l as f32 + 0.5, yc); if d + bw <= -0.5 { break; } px_at(row, l, d); l += 1; }
             let mut rr = x1 - 1;
             while rr >= l { let d = sdf(rr as f32 + 0.5, yc); if d + bw <= -0.5 { break; } px_at(row, rr, d); rr -= 1; }
-            if l <= rr { for px in l..=rr { put(&mut row[(px * 4) as usize..(px * 4 + 4) as usize], 0.0, 1.0); } }
+            if l <= rr {
+                // (the solid middle as pill_plain does it: copied when the fill is opaque, else one
+                // table for what's kept of what's under; per pixel in floats it was most of a
+                // hub's draw in the outlined styles, 9 ms of 11)
+                let span = &mut row[(l * 4) as usize..((rr + 1) * 4) as usize];
+                if fs[3] == 255 { for d in span.chunks_exact_mut(4) { d.copy_from_slice(&fs); } }
+                else if fs[3] > 0 || fs != [0; 4] {
+                    let lut = keep.get_or_insert_with(|| { let ia = 255 - fs[3] as u32; std::array::from_fn::<u8, 256, _>(|v| ((v as u32 * ia + 127) / 255) as u8) });
+                    for d in span.chunks_exact_mut(4) { for k in 0..4 { d[k] = fs[k].saturating_add(lut[d[k] as usize]); } }
+                }
+            }
         }
     }
 
@@ -854,6 +915,15 @@ impl Painter {
             }
         }
         Painter::pill_plain(pm, x, y, w, h, r, col);
+        // (Frutiger Aero: cards, tiles, buttons and toggles in a menu are glossy; not the menu's own
+        // box (its gloss is the panel's), nor hairlines and dots)
+        if IN_MENU.with(|b| b.get()) && w >= 14.0 && h >= 12.0 && col.alpha() > 0.08 && look().aero {
+            let (cw, ch) = (pm.width() as f32, pm.height() as f32);
+            if !(x <= 2.0 && y <= 2.0 && w >= cw - 4.0 && h >= ch - 4.0) {
+                let accent = AERO_ACCENT.with(|a| a.get());
+                crate::aero::gloss(pm, x, y, w, h, r, 1.0, if h < 30.0 { 0.8 } else { 1.0 }, accent);
+            }
+        }
     }
     /// the edge of a rounded box, `width` thick inside it, with the very corners pill_plain gives
     /// the box (Roundness, the style, continuous corners): an outline stroked as a plain rounded
@@ -984,6 +1054,8 @@ pub struct Look { pub round: f32, pub square: bool, pub chamfer: bool, pub wavy:
     pub liquid: bool,
     /// the Christmas style: lights along the bar, snow on panels, snowfall in menus (finish::festive)
     pub festive: bool,
+    /// Frutiger Aero: glossy domed panels, cards and controls (aero.rs)
+    pub aero: bool,
     /// game mode stripping the shell down: the style's effects off (it's drawn plain)
     pub lean: bool }
 
@@ -1009,7 +1081,7 @@ pub fn style_value(key: &str) -> serde_json::Value { style_now()[key].clone() }
 pub fn look() -> Look {
     use std::cell::Cell;
     thread_local! {
-        static L: Cell<(Look, Option<std::time::Instant>, Option<std::time::SystemTime>)> = const { Cell::new((Look { round: 0.0, square: false, chamfer: false, wavy: false, outline: 0.0, outline_role: "rule", fx: "", fx_in: 420.0, fx_out: 560.0, hard_shadow: 0.0, material: "", mat_strength: 1.0, grain: false, edge_light: false, smooth: 0.0, blobs: false, liquid: false, festive: false, lean: false }, None, None)) };
+        static L: Cell<(Look, Option<std::time::Instant>, Option<std::time::SystemTime>)> = const { Cell::new((Look { round: 0.0, square: false, chamfer: false, wavy: false, outline: 0.0, outline_role: "rule", fx: "", fx_in: 420.0, fx_out: 560.0, hard_shadow: 0.0, material: "", mat_strength: 1.0, grain: false, edge_light: false, smooth: 0.0, blobs: false, liquid: false, festive: false, aero: false, lean: false }, None, None)) };
     }
     L.with(|l| {
         let (mut look, at, stamp) = l.get();
@@ -1026,9 +1098,12 @@ pub fn look() -> Look {
             let square = style["square"].as_bool() == Some(true) || setting <= 0.0;
             let name = |t: &str, list: &[&'static str]| -> &'static str { list.iter().find(|x| **x == t).copied().unwrap_or("") };
             let fx = style["fx"].as_str().unwrap_or(if style["glitch"].as_bool() == Some(true) { "cyber" } else { "" });
+            // (Frutiger Aero → Bubble animations off: menus, notifications and the lock come and
+            // go the plain way, the look stays)
+            let fx = if fx == "aero" && th["aero"]["effects"].as_bool() == Some(false) { "" } else { fx };
             look = Look { round: setting * style["radiusScale"].as_f64().unwrap_or(1.0) as f32 - 10.0, square, chamfer: style["chamfer"].as_bool() == Some(true), wavy: th["wavyLines"].as_bool() == Some(true),
                 outline: style["outline"][0].as_f64().unwrap_or(0.0) as f32, outline_role: { let r = name(style["outlineRole"].as_str().unwrap_or("rule"), &["accent", "accentSoft", "ink", "text", "rule"]); if r.is_empty() { "rule" } else { r } },
-                fx: name(fx, &["liquid", "terminal", "paper", "fjord", "doodle", "cyber", "concrete", "industrial", "luxe", "fluid", "christmas"]),
+                fx: name(fx, &["liquid", "terminal", "paper", "fjord", "doodle", "cyber", "concrete", "industrial", "luxe", "fluid", "christmas", "aero"]),
                 fx_in: style["fxIn"].as_f64().unwrap_or(420.0) as f32, fx_out: style["fxOut"].as_f64().unwrap_or(560.0) as f32,
                 hard_shadow: style["hardShadow"].as_f64().unwrap_or(0.0) as f32,
                 material: {
@@ -1044,8 +1119,9 @@ pub fn look() -> Look {
                 blobs: style["blobs"].as_bool() == Some(true),
                 liquid: style["liquid"].as_bool() == Some(true),
                 festive: style["festive"].as_bool() == Some(true),
+                aero: style["aero"].as_bool() == Some(true),
                 smooth: if square || th["continuousCorners"].as_bool() == Some(false) { 0.0 } else { th["cornerSmoothing"].as_f64().unwrap_or(0.6).clamp(0.0, 1.0) as f32 }, lean };
-            if lean { look.fx = ""; look.blobs = false; look.liquid = false; look.festive = false; look.hard_shadow = 0.0; }
+            if lean { look.fx = ""; look.blobs = false; look.liquid = false; look.festive = false; look.aero = false; look.hard_shadow = 0.0; }
         }
         l.set((look, Some(std::time::Instant::now()), t));
         look
@@ -1179,6 +1255,10 @@ fn bubbles_here(pm: &PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32) -> bool 
 
 thread_local! { static IN_MENU: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 thread_local! { static BUBBLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; static GLASSY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+thread_local! {
+    /// the accent the Aero gloss glows with (set with the palette)
+    pub static AERO_ACCENT: std::cell::Cell<Color> = const { std::cell::Cell::new(Color::BLACK) };
+}
 /// while it's held, boxes drawn are bubbles (the Fluid style's cards, tiles and buttons: Painter::pill)
 pub struct Bubbly(bool, bool, bool);
 impl Drop for Bubbly { fn drop(&mut self) { BUBBLY.with(|b| b.set(self.0)); GLASSY.with(|b| b.set(self.1)); IN_MENU.with(|b| b.set(self.2)); BLOB_SCROLLS.with(|b| b.set(false)); BLOB_CANVAS.with(|c| c.set(None)); LAST_BLOB.with(|l| l.set(None)); } }
@@ -1722,7 +1802,7 @@ pub fn frame_line(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, thick: f32
 
 /// what's above and below a list that scrolls, kept while the list is drawn and put back after:
 /// a row half out of its list never shows over what's around it (a clip, for everything drawn)
-pub struct Outside { y0: usize, y1: usize, top: Vec<u8>, bottom: Vec<u8> }
+pub struct Outside { y0: usize, y1: usize, top: Vec<u8>, bottom: Vec<u8>, tap: Option<crate::finish::TapOutside> }
 
 impl Outside {
     /// the canvas's rows above `y0` and from `y1` down (pixels), as they are now
@@ -1731,13 +1811,15 @@ impl Outside {
         let (y0, y1) = ((y0.round().max(0.0) as usize).min(h), (y1.round().max(0.0) as usize).min(h));
         let d = pm.as_ref();
         let d = d.data();
-        Outside { y0, y1, top: d[..y0 * w * 4].to_vec(), bottom: d[y1 * w * 4..].to_vec() }
+        // (a carried glass menu's recipe: where those pixels look is kept with them)
+        Outside { y0, y1, top: d[..y0 * w * 4].to_vec(), bottom: d[y1 * w * 4..].to_vec(), tap: crate::finish::tap_keep(w, h, y0, y1) }
     }
     /// put back (only between `x0` and `x1`: what else was drawn beside the list since stays)
     pub fn back(&self, pm: &mut PixmapMut, x0: f32, x1: f32) {
         let (w, h) = (pm.width() as usize, pm.height() as usize);
         let (a, b) = ((x0.floor().max(0.0) as usize).min(w), (x1.ceil().max(0.0) as usize).min(w));
         if a >= b { return; }
+        if let Some(t) = &self.tap { crate::finish::tap_back(t, a, b); }
         let d = pm.data_mut();
         for y in (0..self.y0).chain(self.y1..h) {
             let src = if y < self.y0 { &self.top[y * w * 4..] } else { &self.bottom[(y - self.y1) * w * 4..] };
@@ -1846,6 +1928,7 @@ impl Motion {
 }
 
 /// one colour on its way to another (a ColorAnimation): `k` from 0 (a) to 1 (b)
+pub fn lerp_f(a: f32, b: f32, k: f32) -> f32 { a + (b - a) * k }
 pub fn lerp(a: Color, b: Color, k: f32) -> Color {
     let k = k.clamp(0.0, 1.0);
     Color::from_rgba(a.red() + (b.red() - a.red()) * k, a.green() + (b.green() - a.green()) * k, a.blue() + (b.blue() - a.blue()) * k, a.alpha() + (b.alpha() - a.alpha()) * k).unwrap_or(b)
@@ -1894,13 +1977,15 @@ pub fn outline(text: Color, accent: Color) -> (f32, Color) {
 /// style's own effect, nor Dynamic, which has its own way out of the bar's module)
 pub fn menu_anim_for(page: &str) -> Anim {
     let a = menu_anim();
-    if matches!(a, Anim::Fx(_)) || menu_dynamic() { return a; }
+    if matches!(a, Anim::Fx(_)) || menu_dynamic() || reduced_motion() { return a; }
     match crate::menu_bar_edge(page) { Some(e) => Anim::Grow(e), None => a }
 }
 
 pub fn menu_anim() -> Anim {
     // (a style with its own effect draws menus its way instead)
     if let Some(k) = crate::fx::kind() { return Anim::Fx(k); }
+    // (Reduce motion: menus fade, nothing zooms or swings)
+    if reduced_motion() { return Anim::Fade; }
     match crate::settings::get("theme.menuAnim").as_str().unwrap_or("zoom") { "pop" => Anim::Pop, "slide" => Anim::Slide, "drop" => Anim::Drop, "fade" => Anim::Fade, "unfold" => Anim::Unfold, _ => Anim::Zoom }
 }
 
@@ -1919,6 +2004,53 @@ pub fn menu_timing() -> (f32, f32) {
 
 /// (animations on, how long a change's fade takes in ms): from the settings, read again when
 /// the file changes (asked every frame by what's moving)
+/// The shell's motion, in one place (every animation reads its numbers from here):
+/// - on/off (Animations), speed (Speed: durations ÷ it);
+/// - intensity (Animations → Intensity: how far bounces overshoot and how far things travel,
+///   0 = no overshoot, 1 as made, 1.5 livelier);
+/// - reduced (Accessibility → Reduce motion: no bounce, no zoom or swing, style effects become a
+///   plain fade, travel cut to a short way; animations stay on, only gentler).
+/// Read again only when the settings file changes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MotionPrefs { pub on: bool, pub speed: f32, pub intensity: f32, pub reduced: bool }
+static MOTION_PREFS: std::sync::Mutex<(Option<std::time::SystemTime>, Option<MotionPrefs>)> = std::sync::Mutex::new((None, None));
+pub fn motion() -> MotionPrefs {
+    let t = crate::settings::stamp().map(|s| s.0);
+    let mut c = MOTION_PREFS.lock().unwrap_or_else(|e| e.into_inner());
+    if let (true, Some(m)) = (c.0 == t, c.1) { return m; }
+    let v = crate::prefs::load();
+    let th = &v["theme"];
+    let reduced = th["a11y"]["motion"].as_bool() == Some(true);
+    let m = MotionPrefs {
+        on: th["animations"].as_bool() != Some(false) && !crate::settings::lean(),
+        speed: th["animSpeed"].as_f64().unwrap_or(1.0).max(0.2) as f32,
+        intensity: if reduced { 0.0 } else { th["animIntensity"].as_f64().unwrap_or(1.0).clamp(0.0, 1.5) as f32 },
+        reduced,
+    };
+    *c = (t, Some(m));
+    m
+}
+/// Accessibility → Reduce motion
+pub fn reduced_motion() -> bool { motion().reduced }
+/// how far things overshoot and travel (0 with Reduce motion)
+pub fn intensity() -> f32 { motion().intensity }
+/// an overshoot as made (`over`, e.g. 1.70158 for an ease-out-back) at the user's intensity
+pub fn bounce(over: f32) -> f32 { over * intensity() }
+/// how far something travels as made (`px`) at the user's intensity: a quarter of it with Reduce motion
+pub fn travel(px: f32) -> f32 { let m = motion(); if m.reduced { px * 0.25 } else { px * (0.6 + 0.4 * m.intensity.min(1.0)) * if m.intensity > 1.0 { 1.0 + (m.intensity - 1.0) * 0.5 } else { 1.0 } } }
+/// ease-out-back with the user's intensity (no overshoot at 0, a plain ease-out-cubic then)
+pub fn out_back(t: f32, over: f32) -> f32 { let c = bounce(over); let u = t.clamp(0.0, 1.0) - 1.0; 1.0 + (c + 1.0) * u * u * u + c * u * u }
+/// a damped spring from 0 to 1 at `t` seconds: `freq` Hz, `damping` 0..1 (1 = no overshoot).
+/// Reduce motion and intensity 0 make it critically damped (no overshoot)
+pub fn spring(t: f32, freq: f32, damping: f32) -> f32 {
+    let z = if intensity() <= 0.0 { 1.0 } else { (1.0 - (1.0 - damping.clamp(0.05, 1.0)) * intensity().min(1.5)).clamp(0.05, 1.0) };
+    let w = std::f32::consts::TAU * freq.max(0.01);
+    let t = t.max(0.0);
+    if z >= 0.999 { return 1.0 - (1.0 + w * t) * (-w * t).exp(); }
+    let wd = w * (1.0 - z * z).sqrt();
+    1.0 - (-z * w * t).exp() * ((wd * t).cos() + z * w / wd * (wd * t).sin())
+}
+
 fn anim_prefs() -> (bool, f32, f32) {
     use std::sync::Mutex;
     static C: Mutex<(Option<std::time::SystemTime>, bool, f32, bool, f32)> = Mutex::new((None, true, 140.0, false, 1.0));
@@ -1967,12 +2099,12 @@ pub const BLUR_FROM: f32 = 0.9;
 /// middle) and how far down it's moved (pixels at scale `s`). The picture and the blur behind it
 /// both go by this, so the blur doesn't stand out around a menu still growing
 pub fn anim_box(anim: Anim, t: f32, s: f32, h: f32) -> (f32, f32, f32) {
-    let back_out = |t: f32| { let (c1, c3, u) = (1.5f32, 2.5f32, t - 1.0); 1.0 + c3 * u * u * u + c1 * u * u };
+    let back_out = |t: f32| out_back(t, 1.5);
     match anim {
         Anim::Zoom => { let z = 0.94 + 0.06 * t; (z, z, 0.0) }
         Anim::Pop => { let z = 0.84 + 0.16 * back_out(t); (z, z, 0.0) }
-        Anim::Slide => (1.0, 1.0, (1.0 - t) * 40.0 * s),
-        Anim::Drop => (1.0, 1.0, -(1.0 - t) * 40.0 * s),
+        Anim::Slide => (1.0, 1.0, (1.0 - t) * travel(40.0) * s),
+        Anim::Drop => (1.0, 1.0, -(1.0 - t) * travel(40.0) * s),
         Anim::Fade => (1.0, 1.0, 0.0),
         Anim::Unfold => (0.96 + 0.04 * t, t.max(0.006), 0.0),
         // (the start menu: up out of the taskbar)
@@ -2166,6 +2298,9 @@ impl Fade {
     /// an animation frame while a fade runs: the canvas filled with it. None: no fade running
     /// (draw the menu); else whether another frame is wanted
     pub fn frame(&mut self, canvas: &mut [u8], w: usize, ms: f32) -> Option<bool> {
+        // (a carried menu's recipe being worked out, finish::carry_probe: the menu itself is
+        // wanted, over the plain copy; see `present`)
+        if crate::finish::carry_capturing() { return None; }
         if self.from.is_none() || self.shown.len() != canvas.len() { return None; }
         let more = self.blend(canvas, w * 4, ms);
         if !more { self.from = None; }
@@ -2175,6 +2310,13 @@ impl Fade {
     /// the menu freshly drawn into `canvas`: shown, fading there from what it showed if it
     /// changed and `allow` (animations on, not scrolling or typing). Whether another frame is wanted
     pub fn present(&mut self, canvas: &mut [u8], w: usize, allow: bool, ms: f32) -> bool {
+        // (a carried menu's recipe being worked out: these two draws are looked at, not shown.
+        // Taken for a change, the draw over black was faded to from what the menu showed, so it
+        // came back as that picture, wallpaper and all, when the pointer had rested a quarter of
+        // a second before the menu was picked up: carried, the menu had the wallpaper in it twice,
+        // washed out and far too bright. And the draw over white was left as "what it shows", to
+        // fade from when the menu was put down)
+        if crate::finish::carry_capturing() { return false; }
         let row = w * 4;
         if row == 0 || self.shown.len() != canvas.len() { self.shown = canvas.to_vec(); self.from = None; return false; }
         if self.shown == canvas {
@@ -2226,6 +2368,30 @@ mod fade_test {
         let mut canvas = a.clone();
         assert!(!f.present(&mut canvas, w, true, 100.0));
         assert_eq!(canvas, a);
+    }
+
+    // a carried glass menu's recipe is worked out from two draws nobody sees (finish::carry_probe):
+    // they come back as drawn, and what the menu shows is still what it showed
+    #[test]
+    fn probe_draws_are_not_faded() {
+        let (w, h) = (8usize, 4usize);
+        let shown = vec![150u8; w * h * 4];
+        let mut f = super::Fade::default();
+        f.present(&mut shown.clone(), w, true, 100.0);
+        std::thread::sleep(std::time::Duration::from_millis(300));   // (the pointer at rest: a change would fade)
+        crate::finish::carry_probe(1);
+        let mut black = vec![0u8; w * h * 4];
+        let more = f.present(&mut black, w, true, 100.0);
+        let mut again = vec![7u8; w * h * 4];
+        let framed = f.frame(&mut again, w, 100.0);
+        crate::finish::carry_probe(0);
+        assert!(!more && black.iter().all(|v| *v == 0), "the draw over black comes back as drawn");
+        assert_eq!(framed, None);
+        assert_eq!(f.shown(), &shown[..], "what the menu shows is untouched");
+        // (and without a probe the same change does fade: the test tests something)
+        let mut black = vec![0u8; w * h * 4];
+        assert!(f.present(&mut black, w, true, 100.0));
+        assert!(black[0] > 100);
     }
 }
 
@@ -2676,7 +2842,11 @@ mod jig_tests {
 }
 
 /// Effects → Transparency: things may be see-through (Liquid glass always is)
-pub fn see_through() -> bool { look().liquid || crate::settings::current()["theme"]["transparency"].as_bool() != Some(false) }
+pub fn see_through() -> bool {
+    let v = crate::settings::current();
+    // (Accessibility → Reduce transparency: solid panels; Liquid glass stays glass, only frostier)
+    look().liquid || (v["theme"]["transparency"].as_bool() != Some(false) && v["theme"]["a11y"]["solid"].as_bool() != Some(true))
+}
 /// Effects → Blur behind panels on (and something can be seen through)
 pub fn blur_on() -> bool { crate::settings::current()["theme"]["blur"].as_bool() == Some(true) && see_through() }
 
@@ -2787,5 +2957,82 @@ mod text_font_test {
             let f = text_font_file("No Such Font Family 12345", weight).expect("fonts are installed, yet none was picked");
             assert!(writes(&f), "{f} was picked but can't be written with");
         }
+    }
+}
+
+#[cfg(test)]
+mod motion_test {
+    #[test]
+    fn spring_settles_at_one() {
+        for z in [0.3f32, 0.7, 1.0] {
+            // (with no settings file intensity reads 1)
+            let end = super::spring(3.0, 4.0, z);
+            assert!((end - 1.0).abs() < 0.01, "damping {z}: ends at {end}");
+            assert!(super::spring(0.0, 4.0, z).abs() < 1e-4);
+        }
+    }
+}
+
+
+/// Logos the shell draws itself (the logos' font has none for them): one char of Unicode's
+/// private plane 16 each, drawn here the size and place the font's own logos are (a box `px`
+/// square, a fifth of it under the line).
+pub const LOGO_EXHERBO: char = '\u{10fe00}';
+
+/// one of the shell's own logos at `px`, as the font would give it: how it sits, and its
+/// coverage (a byte a pixel)
+fn own_logo(ch: char, px: f32) -> Option<(Metrics, Vec<u8>)> {
+    use tiny_skia::{BlendMode, FillRule, Paint, PathBuilder, Pixmap, Rect, Transform};
+    if ch != LOGO_EXHERBO { return None; }
+    let n = px.round().max(4.0) as u32;
+    let mut pm = Pixmap::new(n, n)?;
+    let t = Transform::from_scale(n as f32 / 100.0, n as f32 / 100.0);
+    let mut ink = Paint::default(); ink.set_color(Color::WHITE); ink.anti_alias = true;
+    let mut cut = Paint::default(); cut.set_color(Color::WHITE); cut.anti_alias = true; cut.blend_mode = BlendMode::DestinationOut;
+    let oval = |cx: f32, cy: f32, rx: f32, ry: f32| Rect::from_ltrb(cx - rx, cy - ry, cx + rx, cy + ry).and_then(PathBuilder::from_oval);
+    let shape = |pts: &[(f32, f32)]| { let mut b = PathBuilder::new(); b.move_to(pts[0].0, pts[0].1); for q in &pts[1..] { b.line_to(q.0, q.1); } b.close(); b.finish() };
+    // Exherbo's zebrapig, head on: a pig's head with a zebra's stripes
+    let mut lay = |path: Option<tiny_skia::Path>, paint: &Paint| { if let Some(p) = path { pm.fill_path(&p, paint, FillRule::Winding, t, None); } };
+    // the ears, then the head over them
+    for k in [1.0f32, -1.0] { let x = |v: f32| 50.0 + k * v; lay(shape(&[(x(-45.0), 9.0), (x(-10.0), 23.0), (x(-35.0), 46.0)]), &ink); }
+    lay(oval(50.0, 56.0, 37.0, 35.0), &ink);
+    // the stripes: one down the brow, two beside it, two in from each cheek
+    lay(shape(&[(45.0, 18.0), (55.0, 18.0), (51.5, 43.0), (48.5, 43.0)]), &cut);
+    for k in [1.0f32, -1.0] {
+        let x = |v: f32| 50.0 + k * v;
+        lay(shape(&[(x(-22.0), 22.0), (x(-13.0), 21.0), (x(-12.0), 40.0)]), &cut);
+        lay(shape(&[(x(-40.0), 50.0), (x(-40.0), 60.0), (x(-22.0), 58.0)]), &cut);
+        lay(shape(&[(x(-38.0), 66.0), (x(-34.0), 76.0), (x(-21.0), 69.0)]), &cut);
+        // an eye
+        lay(oval(x(-16.0), 49.0, 5.0, 5.5), &cut);
+    }
+    // the snout: a ring, and its nostrils
+    lay(oval(50.0, 70.0, 19.0, 13.5), &cut);
+    lay(oval(50.0, 70.0, 14.5, 9.5), &ink);
+    for k in [1.0f32, -1.0] { lay(oval(50.0 + k * 6.0, 70.0, 3.0, 4.0), &cut); }
+    let cover: Vec<u8> = pm.data().chunks_exact(4).map(|c| c[3]).collect();
+    let low = -(px * 0.2).round();
+    Some((Metrics { xmin: 0, ymin: low as i32, width: n as usize, height: n as usize, advance_width: px, advance_height: 0.0,
+        bounds: fontdue::OutlineBounds { xmin: 0.0, ymin: low, width: n as f32, height: n as f32 } }, cover))
+}
+
+#[cfg(test)]
+mod own_logo_test {
+    /// MONO_LOGO_OUT=dir: the logo written there as PNGs at a few sizes, to look at
+    #[test]
+    fn the_exherbo_logo_is_drawn_like_a_font_logo() {
+        for px in [14.0f32, 24.0, 28.0, 64.0, 200.0] {
+            let (m, cover) = super::own_logo(super::LOGO_EXHERBO, px).expect("drawn");
+            assert_eq!((m.width, m.height), (px.round() as usize, px.round() as usize));
+            assert_eq!(cover.len(), m.width * m.height);
+            let inked = cover.iter().filter(|&&c| c > 128).count() as f32 / cover.len() as f32;
+            assert!((0.3..0.7).contains(&inked), "{px}: {inked}");
+            if let Some(dir) = std::env::var_os("MONO_LOGO_OUT") {
+                let mut pm = tiny_skia::Pixmap::new(m.width as u32, m.height as u32).unwrap();
+                for (i, c) in cover.iter().enumerate() { pm.data_mut()[i * 4..i * 4 + 4].copy_from_slice(&[*c, *c, *c, 255]); }
+                pm.save_png(std::path::Path::new(&dir).join(format!("exherbo-{px}.png"))).unwrap();
+            }
+        }
+        assert!(super::own_logo('\u{f30d}', 24.0).is_none());
     }
 }

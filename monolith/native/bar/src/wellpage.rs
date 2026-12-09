@@ -24,7 +24,7 @@ pub fn day(back: i64) -> (String, String) {
         const D: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
         const M: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
         let key = format!("{:04}-{:02}-{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday);
-        let said = match back { 0 => "Today".to_string(), 1 => "Yesterday".to_string(), _ => format!("{} {} {}", D[tm.tm_wday.clamp(0, 6) as usize], tm.tm_mday, M[tm.tm_mon.clamp(0, 11) as usize]) };
+        let said = match back { 0 => "Today".to_string(), 1 => "Yesterday".to_string(), _ => format!("{} {} {}", crate::i18n::tr(D[tm.tm_wday.clamp(0, 6) as usize]), tm.tm_mday, crate::i18n::tr(M[tm.tm_mon.clamp(0, 11) as usize])) };
         (key, said)
     }
 }

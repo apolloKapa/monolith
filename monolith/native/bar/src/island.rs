@@ -630,9 +630,13 @@ const PAD: f32 = 12.0; // Theme.islandPad
 
 // ── the shapes as the shell's Theme has them (Roundness and the style) ──
 /// Theme.islandRadius: an island's lower corners when open, a short full bar's (half of it)
-fn island_radius() -> f32 { let r = crate::draw::radius(); if crate::draw::look().square { 0.0 } else { r + r.min(12.0) } }
+fn island_radius() -> f32 { let r = crate::draw::radius(); if crate::draw::look().square { 0.0 } else if let Some(o) = own_round() { o } else { r + r.min(12.0) } }
+/// the bar's own roundness (Bar → Its own roundness: bar.radius; under 0 or not there, the theme's)
+pub fn own_round() -> Option<f32> { crate::settings::current()["bar"]["radius"].as_f64().filter(|r| *r >= 0.0).map(|r| r as f32) }
+/// a short Fill bar's corners away from its edge: half the island's, or the bar's own roundness
+fn fill_r() -> f32 { if crate::draw::look().square { 0.0 } else { own_round().unwrap_or_else(|| island_radius() / 2.0) } }
 /// Theme.barRound: a floating bar's or the island's corners at height `h`
-pub fn bar_round(h: f32) -> f32 { let r = crate::draw::radius(); if crate::draw::look().square { 0.0 } else { (h / 2.0).min(r + 8f32.min(r * 2.0 / 3.0)) } }
+pub fn bar_round(h: f32) -> f32 { let r = crate::draw::radius(); if crate::draw::look().square { 0.0 } else if let Some(o) = own_round() { (h / 2.0).min(o) } else { (h / 2.0).min(r + 8f32.min(r * 2.0 / 3.0)) } }
 /// the room inside the bar: more as its corners get rounder (Theme.inset(islandRadius, islandPad))
 fn pad() -> f32 { crate::draw::inset(island_radius(), PAD) }
 /// the island's ears: the concave curve each side joining it to the screen's edge (logical; none in
@@ -640,10 +644,12 @@ fn pad() -> f32 { crate::draw::inset(island_radius(), PAD) }
 pub fn ear(spec: &Spec) -> f32 {
     let l = crate::draw::look();
     if spec.style != "island" || l.square || l.chamfer { return 0.0; }
+    // (its own roundness: the curve as big as its corners; none on a square bar)
+    if let Some(o) = own_round() { return if o < 0.5 { 0.0 } else { o.clamp(4.0, 20.0).min(spec.height as f32 / 2.0) }; }
     (crate::draw::radius() * 5.0 / 3.0).clamp(4.0, 20.0).min(spec.height as f32 / 2.0)
 }
 /// a Fill bar's corners away from the edge: round when it doesn't reach the screen's sides (logical)
-pub fn fill_round(spec: &Spec) -> f32 { if short(spec) { island_radius() / 2.0 } else { 0.0 } }
+pub fn fill_round(spec: &Spec) -> f32 { if short(spec) { fill_r() } else { 0.0 } }
 /// a full-width style that doesn't reach the screen's sides (its lower corners round then)
 /// the bar's outline (Bar → Outline): "style" (the style's own, on the styles that have one),
 /// "off", "accent", "text" or "subtle", and its width (logical). With Frame, one picked for the
@@ -817,7 +823,15 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
             hits.push((x / s, (x + w) / s, Hit::Net));
             w
         }
-        "updates" => glyph(p, pm, "system_update_alt", false, text, Hit::Power, hits),
+        // (Monolith's updates: the arrow up, in the accent with a dot when a newer one is out; a click
+        // opens Settings → Updates & about. Not the tray-with-an-arrow icon: at the bar's size it
+        // read as a missing letter's box)
+        "updates" => {
+            let waiting = crate::updates::WAITING.load(std::sync::atomic::Ordering::Relaxed);
+            let w = glyph(p, pm.as_deref_mut(), "upgrade", false, if waiting { accent } else { text }, Hit::Updates, hits);
+            if waiting { if let Some(pm) = pm.as_deref_mut() { Painter::pill(pm, x + 22.0 * s, mid - 9.0 * s, 5.0 * s, 5.0 * s, 2.5 * s, accent); } }
+            w
+        }
         "notifications" => {
             let unread = d.notes > 0;
             // (Bar → Notifications: hidden when there are none; the number beside the bell)
@@ -1245,9 +1259,162 @@ pub fn bg_look(p: &Painter, spec: &Spec, s: f32) -> (Color, f32, f32, bool) {
         "modular" => (fill, r, 0.0, false),
         "solid" => (fill, r, 0.0, true),
         "island" => (fill, r, r, true),
-        "fill" if short(spec) => { let r = island_radius() / 2.0 * s; (fill, r, r, true) }
+        "fill" if short(spec) => { let r = fill_r() * s; (fill, r, r, true) }
         _ => (fill, 0.0, 0.0, true),
     }
+}
+
+/// a piece of what's on the bar: `x0..x1` of its picture (the room up to half way to its
+/// neighbours, so the pieces are the whole picture), the module in it, where the module itself
+/// is (`a..z`), and which of that kind it is from the left
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Piece { pub x0: f32, pub x1: f32, pub a: f32, pub z: f32, pub hit: Hit, pub nth: u8 }
+
+/// what's on a bar `w` long, cut into its modules (from what a draw says of where each is)
+pub fn pieces(hits: &[(f32, f32, Hit)], w: f32) -> Vec<Piece> {
+    let mut v: Vec<(f32, f32, Hit)> = hits.iter().copied().filter(|h| h.1 > h.0).collect();
+    v.sort_by(|p, q| p.0.total_cmp(&q.0));
+    let mut out: Vec<Piece> = Vec::new();
+    for (a, z, hit) in v {
+        // (one inside another, the workspaces side by side: one piece)
+        if let Some(l) = out.last_mut() { if a < l.z - 0.5 { l.z = l.z.max(z); continue; } }
+        let nth = out.iter().filter(|p| p.hit == hit).count() as u8;
+        out.push(Piece { x0: a, x1: z, a, z, hit, nth });
+    }
+    let n = out.len();
+    for i in 0..n {
+        out[i].x0 = if i == 0 { 0.0 } else { (out[i - 1].z + out[i].a) / 2.0 };
+        out[i].x1 = if i + 1 == n { w } else { (out[i].z + out[i + 1].a) / 2.0 };
+    }
+    out
+}
+
+/// a piece to draw this frame: columns `x0..x1` of the new picture (`new`) or the old one, each
+/// `shift` further along the canvas, only between `clip`, this strong
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Glide { pub new: bool, pub x0: f32, pub x1: f32, pub shift: f32, pub clip: (f32, f32), pub alpha: f32 }
+
+/// The bar growing or shrinking to a new length (`k` 0 to 1): where each thing on it is now. A
+/// module that's on both glides from where it was to where it will be, so it goes with the end of
+/// the bar it sits at. One that's new comes in beside its neighbour as room opens for it, and one
+/// that's gone fades where it was. `x_old` and `x_new`: where the old and the new picture's left
+/// edges are on the canvas. (Everything stood at its new place from the first frame, the bar
+/// catching up round it: the modules jumped)
+pub fn glide(old: &[Piece], x_old: f32, new: &[Piece], x_new: f32, k: f32) -> Vec<Glide> {
+    let k = k.clamp(0.0, 1.0);
+    let pair: Vec<Option<usize>> = new.iter().map(|n| old.iter().position(|o| o.hit == n.hit && o.nth == n.nth)).collect();
+    // how far a module on both is from its place at the end
+    let off = |j: usize| pair[j].map_or(0.0, |i| ((x_old + old[i].a) - (x_new + new[j].a)) * (1.0 - k));
+    let (lo_of, hi_of) = (|j: usize| x_new + new[j].z + off(j), |j: usize| x_new + new[j].a + off(j));
+    let mut out = Vec::new();
+    for (i, o) in old.iter().enumerate() {
+        if pair.contains(&Some(i)) { continue; }
+        // (its neighbours that stay, in the old order: it goes with the nearer end's, between them)
+        let stays = |m: usize| pair.iter().position(|p| *p == Some(m)).map(|j| (m, j));
+        let (left, right) = ((0..i).rev().find_map(stays), (i + 1..old.len()).find_map(stays));
+        let d = left.or(right).map_or(0.0, |(m, j)| hi_of(j) - (x_old + old[m].a));
+        out.push(Glide { new: false, x0: o.a, x1: o.z, shift: x_old + d, clip: (left.map_or(f32::MIN, |(_, j)| lo_of(j)), right.map_or(f32::MAX, |(_, j)| hi_of(j))), alpha: (1.0 - k) * (1.0 - k) });
+    }
+    for (j, n) in new.iter().enumerate() {
+        if pair[j].is_some() { continue; }
+        let (left, right) = ((0..j).rev().find(|&m| pair[m].is_some()), (j + 1..new.len()).find(|&m| pair[m].is_some()));
+        let d = left.or(right).map_or(0.0, off);
+        out.push(Glide { new: true, x0: n.x0, x1: n.x1, shift: x_new + d, clip: (left.map_or(f32::MIN, lo_of), right.map_or(f32::MAX, hi_of)), alpha: k });
+    }
+    for (j, n) in new.iter().enumerate() {
+        if pair[j].is_some() { out.push(Glide { new: true, x0: n.x0, x1: n.x1, shift: x_new + off(j), clip: (f32::MIN, f32::MAX), alpha: 1.0 }); }
+    }
+    out
+}
+
+/// that piece laid on the canvas (`cw` by `ch` px) from its picture (`sw` by `sh`), `oy` rows down,
+/// inside `clip` (the bar's body)
+#[allow(clippy::too_many_arguments)]
+pub fn glide_put(canvas: &mut [u8], cw: i32, ch: i32, src: &[u8], sw: i32, sh: i32, g: &Glide, oy: i32, clip: (i32, i32)) {
+    if src.len() < (sw * sh * 4) as usize || canvas.len() < (cw * ch * 4) as usize { return; }
+    let fa = (g.alpha.clamp(0.0, 1.0) * 256.0) as u32;
+    if fa == 0 { return; }
+    let (x0, x1, shift) = ((g.x0.round() as i32).max(0), (g.x1.round() as i32).min(sw), g.shift.round() as i32);
+    let lo = clip.0.max(0).max(if g.clip.0 <= -1e9 { i32::MIN } else { g.clip.0.round() as i32 });
+    let hi = clip.1.min(cw).min(if g.clip.1 >= 1e9 { i32::MAX } else { g.clip.1.round() as i32 });
+    for row in 0..sh {
+        let ty = oy + row;
+        if ty < 0 || ty >= ch { continue; }
+        for col in x0..x1 {
+            let tx = shift + col;
+            if tx < lo || tx >= hi { continue; }
+            let si = ((row * sw + col) * 4) as usize;
+            let sa = src[si + 3] as u32 * fa >> 8;
+            if sa == 0 { continue; }
+            let di = ((ty * cw + tx) * 4) as usize;
+            for c in 0..4 { canvas[di + c] = ((src[si + c] as u32 * fa >> 8) + (canvas[di + c] as u32 * (255 - sa) / 255)).min(255) as u8; }
+        }
+    }
+}
+
+#[cfg(test)]
+mod glide_test {
+    use super::*;
+    // a song starts: the bar grows from 400 to 700 px about its middle. The clock (left end) and the
+    // power button (right end) go out with the ends, the song's title comes in between
+    #[test]
+    fn modules_go_with_the_bar() {
+        let old = pieces(&[(20.0, 100.0, Hit::Clock), (300.0, 330.0, Hit::Sound), (340.0, 380.0, Hit::Power)], 400.0);
+        let new = pieces(&[(20.0, 100.0, Hit::Clock), (130.0, 420.0, Hit::Media), (600.0, 630.0, Hit::Sound), (640.0, 680.0, Hit::Power)], 700.0);
+        assert_eq!((old[0].x0, old[2].x1, new[3].x1), (0.0, 400.0, 700.0));
+        assert_eq!(old[1].x0, old[0].x1, "the pieces are the whole picture");
+        // (the canvas is 700 wide: the old bar sat at 150, the new one sits at 0)
+        let at = |k: f32, hit: Hit| { let g = glide(&old, 150.0, &new, 0.0, k); let p = new.iter().find(|p| p.hit == hit).unwrap(); let m = g.iter().find(|m| m.new && m.x0 == p.x0).copied().unwrap(); (p.a + m.shift, m) };
+        assert_eq!(at(0.0, Hit::Clock).0, 170.0, "starts where it stood");
+        assert_eq!(at(0.0, Hit::Power).0, 490.0);
+        assert_eq!(at(1.0, Hit::Clock).0, 20.0, "ends where it belongs");
+        assert_eq!(at(1.0, Hit::Power).0, 640.0);
+        let (mid, _) = at(0.5, Hit::Clock);
+        assert!(mid > 20.0 && mid < 170.0, "and is on its way between: {mid}");
+        // the title: faint at first, held between the clock and the sound button as they part
+        let (_, m) = at(0.25, Hit::Media);
+        assert!(m.alpha > 0.0 && m.alpha < 0.5);
+        let (clock_end, sound_start) = (at(0.25, Hit::Clock).0 + 80.0, at(0.25, Hit::Sound).0);
+        assert_eq!(m.clip, (clock_end, sound_start));
+        assert_eq!(at(1.0, Hit::Media).1.alpha, 1.0);
+        // the song stops: the same backwards, the title fading where it was
+        let back = glide(&new, 0.0, &old, 150.0, 0.0);
+        let gone = back.iter().find(|m| !m.new).unwrap();
+        assert_eq!((gone.x0, gone.x1, gone.shift, gone.alpha), (130.0, 420.0, 0.0, 1.0));
+        assert!(glide(&new, 0.0, &old, 150.0, 1.0).iter().all(|m| m.new || m.alpha == 0.0));
+    }
+}
+
+/// the island's background: `wf` long from `x0`, `hf` tall, hanging from its edge of the canvas
+/// (its ears each end, inside `wf`). The bar's own, and the one it has while it grows or shrinks
+/// to a new length (main.rs, the bar's morph): the same picture, so nothing changes look on the way
+pub fn island_bg(pm: &mut PixmapMut, spec: &Spec, x0: f32, wf: f32, hf: f32, s: f32, fill: Color) {
+    let (w, h) = (pm.width(), pm.height());
+    let r = bar_round(hf / s) * s;
+    let e = ear(spec) * s;
+    let (bx, bw) = (x0 + e, wf - 2.0 * e);
+    if bw < 2.0 { return; }
+    // (hanging from the edge: the corners there square, the others round)
+    // (one shape, its edge's corners past the surface: drawn twice, a see-through fill darkened)
+    // (Liquid glass: the same shape as glass bending the wallpaper, its ears frosted, the
+    // fill a tint over it)
+    if crate::draw::look().liquid && crate::finish::glass_live() {
+        // (the canvas the glass had put back after: in Settings' preview of the bar, the cards
+        // drawn after it were taken for another picture and came out flat)
+        let was = crate::finish::glass_canvas_now();
+        crate::finish::glass_canvas(w, h);
+        let gy = if spec.bottom { 0.0 } else { -r };
+        crate::draw::capped(r.max(0.0), || { crate::finish::glass_card(pm, bx, gy, bw, hf + r, r, 1.0, None); });
+        crate::finish::glass_canvas_back(was);
+        let ey = if spec.bottom { hf - e } else { 0.0 };
+        ear_px(pm, x0, ey, e.floor(), false, !spec.bottom, Color::WHITE);
+        ear_px(pm, x0 + wf - e.floor(), ey, e.floor(), true, !spec.bottom, Color::WHITE);
+        crate::finish::glass_atop(pm, x0, ey, e.floor(), e.ceil());
+        crate::finish::glass_atop(pm, x0 + wf - e.floor(), ey, e.floor(), e.ceil());
+    }
+    if spec.bottom { rbox(pm, bx, 0.0, bw, hf + r, r, fill); } else { rbox(pm, bx, -r, bw, hf + r, r, fill); }
+    ear_px(pm, x0, if spec.bottom { hf - e } else { 0.0 }, e.ceil(), false, !spec.bottom, fill);
+    ear_px(pm, x0 + wf - e.ceil(), if spec.bottom { hf - e } else { 0.0 }, e.ceil(), true, !spec.bottom, fill);
 }
 
 /// the bar, with its background or (`bg` false) only what's on it: a style change crossfades
@@ -1289,22 +1456,10 @@ pub fn paint_with(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, sp
             // (one shape, its edge's corners past the surface: drawn twice, a see-through fill darkened)
             // (Liquid glass: the same shape as glass bending the wallpaper, its ears frosted, the
             // fill a tint over it)
-            if crate::draw::look().liquid && crate::finish::glass_live() {
-                crate::finish::glass_canvas(w, h);
-                let gy = if spec.bottom { 0.0 } else { -r };
-                crate::draw::capped(r.max(0.0), || { crate::finish::glass_card(&mut pm, bx, gy, bw, hf + r, r, 1.0, None); });
-                let ey = if spec.bottom { hf - e } else { 0.0 };
-                ear_px(&mut pm, 0.0, ey, e.floor(), false, !spec.bottom, Color::WHITE);
-                ear_px(&mut pm, wf - e.floor(), ey, e.floor(), true, !spec.bottom, Color::WHITE);
-                crate::finish::glass_atop(&mut pm, 0.0, ey, e.floor(), e.ceil());
-                crate::finish::glass_atop(&mut pm, wf - e.floor(), ey, e.floor(), e.ceil());
-            }
-            if spec.bottom { rbox(&mut pm, bx, 0.0, bw, hf + r, r, fill); } else { rbox(&mut pm, bx, -r, bw, hf + r, r, fill); }
-            ear_px(&mut pm, 0.0, if spec.bottom { hf - e } else { 0.0 }, e.ceil(), false, !spec.bottom, fill);
-            ear_px(&mut pm, wf - e.ceil(), if spec.bottom { hf - e } else { 0.0 }, e.ceil(), true, !spec.bottom, fill);
+            island_bg(&mut pm, spec, 0.0, wf, hf, s, fill);
         }
         "fill" if short(spec) => {
-            let r = island_radius() / 2.0 * s;
+            let r = fill_r() * s;
             if spec.bottom { rbox(&mut pm, 0.0, 0.0, wf, hf + r, r, fill); } else { rbox(&mut pm, 0.0, -r, wf, hf + r, r, fill); }
         }
         _ => Painter::pill(&mut pm, 0.0, 0.0, wf, hf, 0.0, fill),

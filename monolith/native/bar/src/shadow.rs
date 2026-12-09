@@ -173,6 +173,28 @@ fn cover_slow(m: &Mask, gw: usize, gh: usize, k: f32, p: f32) -> Vec<f32> {
 pub fn paint_mask(out: &mut [u8], bw: u32, bh: u32, k: f32, p: f32, l: &Look, alpha: f32, m: &Mask) {
     let _t = crate::prof::Part::new(&crate::prof::SHADOW_NS);
     let (gw, gh) = (bw as usize, bh as usize);
+    // (a hard shadow a logical px a pixel, all of it on whole pixels: the shape's own alpha moved,
+    // less the shape over it, in whole numbers straight from the mask. Through the soft one's
+    // coverage in floats it was half of a Lumen clock's frame in Doodle and Concrete, 60 a second)
+    if l.hard && k == 1.0 && p.fract() == 0.0 && l.dx.fract() == 0.0 && l.dy.fract() == 0.0 && out.len() >= gw * gh * 4 {
+        let a = ((l.alpha * alpha.clamp(0.0, 1.0)).clamp(0.0, 1.0) * 255.0).round() as u32;
+        let (pi, dx, dy) = (p as i64, l.dx as i64, l.dy as i64);
+        let (b, g, r) = (l.rgb.2 as u32, l.rgb.1 as u32, l.rgb.0 as u32);
+        let at = |x: i64, y: i64| -> u32 { if x < 0 || y < 0 || x >= m.w as i64 || y >= m.h as i64 { 0 } else { m.a[y as usize * m.w + x as usize] as u32 } };
+        for y in 0..gh {
+            let row = &mut out[y * gw * 4..(y + 1) * gw * 4];
+            let (my, uy) = (y as i64 - pi, y as i64 - pi + dy);
+            if my < 0 || my >= m.h as i64 { row.fill(0); continue; }
+            for (x, px) in row.chunks_exact_mut(4).enumerate() {
+                let c = at(x as i64 - pi, my);
+                if c == 0 { px.fill(0); continue; }
+                let u = at(x as i64 - pi + dx, uy);
+                let v = (c * (255 - u) / 255 * a + 127) / 255;
+                px.copy_from_slice(&[(b * v / 255) as u8, (g * v / 255) as u8, (r * v / 255) as u8, v as u8]);
+            }
+        }
+        return;
+    }
     // (how much of each of its pixels the shape covers, where it casts: the look's distance on)
     let mut cov = cover(m, gw, gh, k, p);
     if !l.hard { soften(&mut cov, gw, gh, (l.blur / 2.0 / k).max(0.3)); }
@@ -328,6 +350,17 @@ pub fn own_layers() -> bool {
 /// bottom, left) and exclusive zone
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Place { pub anchor: Anchor, pub size: (u32, u32), pub margin: (i32, i32, i32, i32), pub zone: i32 }
+
+/// where a layer surface told to be at `p` has its top left on a `screen` (logical px), as the
+/// compositor places it: in the room other things keep clear (`kept`: top, right, bottom, left)
+/// unless it asked to ignore that (zone -1); against an edge it's anchored to, else in the middle
+pub fn origin(p: &Place, screen: (i32, i32), kept: (i32, i32, i32, i32)) -> (i32, i32) {
+    let (x0, y0, bw, bh) = if p.zone == -1 { (0, 0, screen.0, screen.1) } else { (kept.3, kept.0, screen.0 - kept.3 - kept.1, screen.1 - kept.0 - kept.2) };
+    let axis = |start: bool, end: bool, s: i32, m0: i32, m1: i32, b: i32| if s == 0 { m0 } else if start && !end { m0 } else if end && !start { b - s - m1 } else { b / 2 - s / 2 };
+    let a = p.anchor;
+    (x0 + axis(a.contains(Anchor::LEFT), a.contains(Anchor::RIGHT), p.size.0 as i32, p.margin.3, p.margin.1, bw),
+     y0 + axis(a.contains(Anchor::TOP), a.contains(Anchor::BOTTOM), p.size.1 as i32, p.margin.0, p.margin.2, bh))
+}
 
 /// what a shadow's own surface is told so its picture lands `at` in its parent: anchors, size,
 /// margins, and the clear room before the picture (logical; along an axis the parent is centred on,
@@ -734,6 +767,22 @@ mod place_test {
         if end { return bounds - s - m1; }
         bounds / 2 - s / 2
     }
+    /// a menu's own place, for the glass: where the compositor puts it
+    #[test]
+    fn a_layer_is_where_the_compositor_puts_it() {
+        let at = |anchor, size, margin, zone| origin(&Place { anchor, size, margin, zone }, (1920, 1080), (45, 0, 0, 0));
+        assert_eq!(at(Anchor::TOP | Anchor::LEFT, (300, 400), (120, 0, 0, 640), -1), (640, 120));
+        assert_eq!(at(Anchor::empty(), (400, 300), (0, 0, 0, 0), -1), (760, 390));
+        assert_eq!(at(Anchor::RIGHT, (400, 1000), (0, 10, 0, 0), -1), (1510, 40));
+        assert_eq!(at(Anchor::BOTTOM | Anchor::LEFT, (300, 400), (0, 0, 20, 50), -1), (50, 660));
+        // (keeping to the room the bar leaves: below it)
+        assert_eq!(at(Anchor::TOP | Anchor::LEFT, (300, 400), (10, 0, 0, 20), 0), (20, 55));
+        for (a, s, m) in [(Anchor::TOP | Anchor::LEFT, (300u32, 400u32), (120, 0, 0, 640)), (Anchor::empty(), (400, 300), (0, 0, 0, 0)), (Anchor::RIGHT, (400, 1000), (0, 10, 0, 0))] {
+            let o = at(a, s, m, -1);
+            assert_eq!(o.0, put(1920, a.contains(Anchor::LEFT), a.contains(Anchor::RIGHT), s.0 as i32, m.3, m.1));
+            assert_eq!(o.1, put(1080, a.contains(Anchor::TOP), a.contains(Anchor::BOTTOM), s.1 as i32, m.0, m.2));
+        }
+    }
     /// however the parent is anchored, the shadow's picture lands where it should under it
     #[test]
     fn a_shadow_is_put_under_its_parent() {
@@ -987,5 +1036,32 @@ mod paint_test {
         assert_eq!(a(p + 20.0, p - l.dy + 20.0), 0);
         assert!(a(p + w / 2.0, p - l.dy + h + 4.0) > 40, "under its bottom edge: {}", a(p + w / 2.0, p - l.dy + h + 4.0));
         assert!(a(p - 3.0, p + h / 2.0) > 10);
+    }
+}
+
+#[cfg(test)]
+mod hard_fast_test {
+    use super::*;
+    /// the whole-pixel hard shadow gives what the general path's formula gives, within rounding
+    #[test]
+    fn hard_shadow_fast_path_matches() {
+        let (w, h) = (90usize, 60usize);
+        let pic: Vec<u8> = (0..w * h).flat_map(|i| { let (x, y) = (i % w, i / w); let a = if (x as i32 - 40).pow(2) + (y as i32 - 30).pow(2) < 500 || (x > 60 && y % 7 < 3) { 255u8 } else if x % 11 == 0 { 120 } else { 0 }; [a / 2, a / 3, a, a] }).collect();
+        let m = mask_of(&pic, w, h, 1);
+        for (dx, dy) in [(4.0, 4.0), (3.0, 6.0), (0.0, 5.0)] {
+            let l = Look { rgb: (30, 20, 10), alpha: 1.0, blur: 0.0, dx, dy, hard: true };
+            let p = pad(&l);
+            let (bw, bh) = ((w as f32 + 2.0 * p) as u32, (h as f32 + 2.0 * p) as u32);
+            let mut out = vec![0u8; (bw * bh * 4) as usize];
+            paint_mask(&mut out, bw, bh, 1.0, p, &l, 0.8, &m);
+            let cov = cover(&m, bw as usize, bh as usize, 1.0, p);
+            for y in 0..bh as usize { for x in 0..bw as usize {
+                let ux = x as f32 - p + dx; let uy = y as f32 - p + dy;
+                let under = if ux >= 0.0 && uy >= 0.0 && (ux as usize) < m.w && (uy as usize) < m.h { m.a[uy as usize * m.w + ux as usize] as f32 / 255.0 } else { 0.0 };
+                let want = (cov[y * bw as usize + x].min(1.0) * (1.0 - under) * 0.8 * 255.0).round() as i32;
+                let got = out[(y * bw as usize + x) * 4 + 3] as i32;
+                assert!((want - got).abs() <= 2, "({x},{y}) d=({dx},{dy}): want {want} got {got}");
+            } }
+        }
     }
 }

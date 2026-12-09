@@ -40,9 +40,14 @@ impl Updates {
         self.next = Instant::now() + Duration::from_secs(every * 60);
         if v["updates"]["check"].as_bool() == Some(false) { return; }
         let Some(dir) = shell_dir() else { return };
+        // (installed by Nix: updated with the flake, never by itself)
+        if dir.canonicalize().is_ok_and(|d| d.starts_with("/nix/store")) { return; }
         std::thread::spawn(move || check(&dir));
     }
 }
+
+/// a newer Monolith is out (the last check found one): the bar's Monolith updates module lights up
+pub static WAITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Settings is open on its About page (set by the window as it draws)
 pub static ABOUT_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -52,7 +57,8 @@ fn check(dir: &std::path::Path) {
     let text = String::from_utf8_lossy(&o.stdout).to_string();
     let lines: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
     // (up to date: the waiting update's changelog forgotten; offline (2): left as it was)
-    let Some(head) = lines.first().and_then(|l| l.strip_prefix('@')) else { if o.status.code() == Some(0) { crate::pages::upcoming_found(false); } return };
+    let Some(head) = lines.first().and_then(|l| l.strip_prefix('@')) else { if o.status.code() == Some(0) { WAITING.store(false, std::sync::atomic::Ordering::Relaxed); crate::pages::upcoming_found(false); } return };
+    WAITING.store(true, std::sync::atomic::Ordering::Relaxed);
     // (what the update brings: fetched for Settings → About's changelog)
     crate::pages::upcoming_found(true);
     let mut parts = head.split(' ');
@@ -63,7 +69,7 @@ fn check(dir: &std::path::Path) {
     // (not while you're on Settings → About, which shows it with the Update button: counted as told)
     if ABOUT_OPEN.load(std::sync::atomic::Ordering::Relaxed) { return; }
     let mine = std::fs::read_to_string(dir.join("../version.txt")).unwrap_or_default().trim().to_string();
-    let title = if !ver.is_empty() && !["new", "git"].contains(&ver) && ver != mine { format!("A new version of Monolith ({ver})") } else { "A new version of Monolith".into() };
+    let title = if !ver.is_empty() && !["new", "git"].contains(&ver) && ver != mine { crate::i18n::trf("A new version of Monolith ({})", &[&ver]) } else { "A new version of Monolith".into() };
     // (each change's title: the line up to its tab, the rest of its description after it)
     let log: Vec<&str> = lines[1..].iter().map(|l| l.split('\t').next().unwrap_or(l)).collect();
     let body = match log.len() { 0 => "Open Settings → About to see it".to_string(), 1 => format!("1 change: {}", log[0]), n => format!("{n} changes, the latest: {}", log[n - 1]) };

@@ -47,3 +47,23 @@ mod tests {
         assert!(st.is_empty() || !st.contains(") Z "), "{st}");
     }
 }
+
+/// a helper whose words the shell reads (pactl subscribe's "Event 'change' on sink", nmcli's
+/// "connected"): its messages in English whatever the session's language, its text still UTF-8
+/// (SSIDs, device names). Under es_BO, pactl printed "Evento 'cambiar' en destino" and the volume
+/// and balance pop-ups never came (#22). LC_ALL would win over LC_MESSAGES, so it goes; gettext's
+/// LANGUAGE is ignored once messages are "C"
+pub fn plain_words(c: &mut std::process::Command) -> &mut std::process::Command {
+    c.env_remove("LC_ALL").env("LC_MESSAGES", "C")
+}
+
+#[cfg(test)]
+mod plain_words_test {
+    #[test]
+    fn messages_come_in_english() {
+        let mut c = std::process::Command::new("sh");
+        c.args(["-c", "echo \"$LC_ALL|$LC_MESSAGES\""]).env("LC_ALL", "es_BO.UTF-8");
+        let out = super::plain_words(&mut c).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "|C");
+    }
+}

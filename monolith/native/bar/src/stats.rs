@@ -99,7 +99,7 @@ pub fn date() -> String {
         let now = libc::time(std::ptr::null_mut());
         let mut tm: libc::tm = std::mem::zeroed();
         libc::localtime_r(&now, &mut tm);
-        format!("{}, {} {}", DAYS[tm.tm_wday.clamp(0, 6) as usize], tm.tm_mday, MONTHS[tm.tm_mon.clamp(0, 11) as usize])
+        format!("{}, {} {}", crate::i18n::tr(DAYS[tm.tm_wday.clamp(0, 6) as usize]), tm.tm_mday, crate::i18n::tr(MONTHS[tm.tm_mon.clamp(0, 11) as usize]))
     }
 }
 
@@ -111,7 +111,7 @@ pub fn clock_parts() -> ((u32, u32, u32), String, String) {
         let now = libc::time(std::ptr::null_mut());
         let mut tm: libc::tm = std::mem::zeroed();
         libc::localtime_r(&now, &mut tm);
-        ((tm.tm_hour as u32, tm.tm_min as u32, tm.tm_sec as u32), DAYS[tm.tm_wday.clamp(0, 6) as usize].into(), format!("{} {}", tm.tm_mday, MON[tm.tm_mon.clamp(0, 11) as usize]))
+        ((tm.tm_hour as u32, tm.tm_min as u32, tm.tm_sec as u32), crate::i18n::tr(DAYS[tm.tm_wday.clamp(0, 6) as usize]).into(), format!("{} {}", tm.tm_mday, crate::i18n::tr(MON[tm.tm_mon.clamp(0, 11) as usize])))
     }
 }
 

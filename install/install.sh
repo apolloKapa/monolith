@@ -28,8 +28,11 @@ export REPO_SLUG MONOLITH_BRANCH
 die() { printf '\e[31m[ ERROR ]\e[0m %s\n' "$1" >&2; exit 1; }
 
 [ "$EUID" -eq 0 ] && die "Run the installer as your normal user, not root (it asks for sudo when needed)."
-command -v pacman &>/dev/null || command -v emerge &>/dev/null || command -v dnf &>/dev/null \
-    || die "Monolith's installer supports Arch-based distros (pacman), Gentoo-based distros (Portage) and Fedora-based distros (dnf)."
+# NixOS: everything is declared in the system's configuration; Monolith comes as a flake there
+[ -e /etc/NIXOS ] \
+    && die "This is NixOS: Monolith is installed declaratively there, from its flake (see nix/README.md in the repository), not with this installer."
+command -v pacman &>/dev/null || command -v emerge &>/dev/null || command -v dnf &>/dev/null || command -v xbps-install &>/dev/null \
+    || die "Monolith's installer supports Arch-based distros (pacman), Gentoo-based distros (Portage), Fedora-based distros (dnf) and Void Linux (xbps). NixOS has its own way (a flake)."
 # Fedora Atomic (Silverblue, Kinoite, Bazzite...): the system is an image, dnf can't change it
 [ -e /run/ostree-booted ] \
     && die "This is an image-based system (Fedora Atomic: Silverblue, Kinoite, Bazzite...), which Monolith's installer can't install packages on. Fedora Workstation or another Fedora with dnf works."
@@ -50,6 +53,7 @@ if [ ! -d "$PROJECT_ROOT/monolith/shell" ]; then
     if ! command -v git &>/dev/null; then
         if command -v pacman &>/dev/null; then sudo pacman -Syu --noconfirm --needed git
         elif command -v emerge &>/dev/null; then sudo emerge --ask=n --noreplace dev-vcs/git
+        elif command -v xbps-install &>/dev/null; then sudo xbps-install -Sy git
         else sudo dnf install -y git-core; fi
     fi
     if [ -d "$CACHE_REPO/.git" ]; then

@@ -155,7 +155,7 @@ _pm_sync_upgrade() {
 PM_SYNCED=false
 pm_sync() {
     [ "$PM_SYNCED" = true ] && return 0
-    echo -e "\n\e[36m[ INFO ]\e[0m $(t "installer.deps.syncing")"
+    echo -e "\n\e[36m[ INFO ]\e[0m $(t "installer.deps.syncing" "cmd=pacman -Syu")"
     _pm_sync_upgrade -Sy && PM_SYNCED=true
 }
 
@@ -195,7 +195,7 @@ pm_bootstrap_helper() {
 }
 
 pm_full_upgrade() {
-    echo -e "\n\e[36m[ INFO ]\e[0m $(t "installer.deps.syncing")"
+    echo -e "\n\e[36m[ INFO ]\e[0m $(t "installer.deps.syncing" "cmd=pacman -Syyu")"
     _pm_sync_upgrade -Syy && PM_SYNCED=true
 }
 

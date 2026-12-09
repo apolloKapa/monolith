@@ -124,8 +124,9 @@ pub fn serve(tx: Sender<Ev>) {
 
 /// polkit's helper, where the distribution keeps it (only there: the password goes to it, so no
 /// setting or environment variable can name another program)
+/// (NixOS: its setuid copy in /run/wrappers, the only one that can check a password there)
 fn helper_path() -> Option<String> {
-    ["/usr/lib/polkit-1/polkit-agent-helper-1", "/usr/libexec/polkit-agent-helper-1", "/usr/lib64/polkit-1/polkit-agent-helper-1", "/usr/libexec/polkit-1/polkit-agent-helper-1"]
+    ["/run/wrappers/bin/polkit-agent-helper-1", "/usr/lib/polkit-1/polkit-agent-helper-1", "/usr/libexec/polkit-agent-helper-1", "/usr/lib64/polkit-1/polkit-agent-helper-1", "/usr/libexec/polkit-1/polkit-agent-helper-1"]
         .into_iter().find(|p| std::path::Path::new(p).exists()).map(String::from)
 }
 
@@ -220,6 +221,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let dx = q.shake.map_or(0.0, |t| { let k = (t.elapsed().as_secs_f32() / 0.42).min(1.0); (k * std::f32::consts::PI * 6.0).sin() * 12.0 * (1.0 - k) });
     let hair = p.colors.hair;
     Painter::outlined(&mut pm, dx * s, 0.0, wf * s, hf * s, 18.0 * s, p.colors.card(), s, crate::draw::rim(hair, p.colors.card()));
+    crate::finish::glass_pane(&mut pm, (dx + 1.0) * s, s, (wf - 2.0) * s, (hf - 2.0) * s, 17.0 * s);
     let (x0, cw) = (16.0 + dx, wf - 32.0);
     let mut y = 16.0;
     Painter::pill(&mut pm, x0 * s, y * s, 44.0 * s, 44.0 * s, 14.0 * s, accent);

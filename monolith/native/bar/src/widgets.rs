@@ -50,6 +50,10 @@ pub fn on_lock(kind: &str) -> bool { kind != "apps" }
 /// a kind the desktop shows
 pub fn on_desktop(kind: &str) -> bool { kind != "fingerprint" }
 
+/// widgets from a list of items as the settings keep them (the widget editor's, being arranged: the
+/// desktop's, or the lock screen's)
+pub fn from_items(items: &serde_json::Value, lock: bool) -> Vec<Spec> { parse(items, lock) }
+
 fn parse(items: &serde_json::Value, lock: bool) -> Vec<Spec> {
     items.as_array().into_iter().flatten().filter_map(|i| {
         let kind = i["type"].as_str()?.to_string();

@@ -28,9 +28,12 @@ detect_init_system() {
 # (a third argument "later": set to start at boot, not started now. The login screen is: started
 # in the middle of the install it took the screen from the installer, which went on unseen)
 # runit's folders: Artix's (/etc/runit/sv, switched on in /etc/runit/runsvdir/default, which is
-# what runs) or Void's (/etc/sv, into /var/service)
+# what runs) or Void's (/etc/sv, into /var/service; a Void that hasn't booted yet, set up from a
+# chroot, has no /var/service: its default runlevel's folder then, as Void's handbook says)
 runit_dirs() {
-    if [ -d /etc/runit/sv ]; then echo "/etc/runit/sv /etc/runit/runsvdir/default"; else echo "/etc/sv /var/service"; fi
+    if [ -d /etc/runit/sv ]; then echo "/etc/runit/sv /etc/runit/runsvdir/default"
+    elif [ -d /var/service ]; then echo "/etc/sv /var/service"
+    else echo "/etc/sv /etc/runit/runsvdir/default"; fi
 }
 
 # the first of these service names this system has (Gentoo's Bluetooth is "bluetooth", Artix's
@@ -212,6 +215,13 @@ setup_services() {
         fi
     fi
 
+    # runit (Void): D-Bus and elogind (the seat niri and the login screen run on, and who may
+    # suspend or shut down) aren't switched on by a base install; Void's handbook says to
+    if [ "$init_sys" = runit ]; then
+        local s
+        for s in dbus elogind; do enable_system_service "$(service_pick "$init_sys" "$s")" "$init_sys"; done
+    fi
+
     enable_user_service "easyeffects" "$init_sys"
     # NetworkManager next to another network service (OpenRC: dhcpcd, or netifrc's net.eth0 and
     # the like) and the two fight over the connection. Not started now then: it takes over at the
@@ -222,12 +232,23 @@ setup_services() {
     if [ "$init_sys" = openrc ] && ! rc-update show default 2>/dev/null | grep -qE '^[[:space:]]*NetworkManager[[:space:]]'; then
         others=$(rc-update show default 2>/dev/null | awk '{print $1}' | grep -E '^(dhcpcd|net\.[^l].*|net\.l[^o].*|connman|wpa_supplicant)$' | tr '\n' ' ')
     fi
+    # (Void: dhcpcd and wpa_supplicant are what a fresh install is online with)
+    local rsv ron
+    read -r rsv ron <<< "$(runit_dirs)"
+    if [ "$init_sys" = runit ] && [ ! -e "$ron/NetworkManager" ]; then
+        local o
+        for o in dhcpcd wpa_supplicant connmand; do [ -e "$ron/$o" ] && others+="$o "; done
+    fi
     if [ -n "$others" ]; then
         enable_system_service "NetworkManager" "$init_sys" later
         echo -e "  \e[33m[ WARN ]\e[0m NetworkManager (the network menu's) is set to start at boot, alongside ${others% }."
         echo -e "         Two network services fight over the connection: take the other one out with"
         local o
-        for o in $others; do echo -e "         \e[1msudo rc-update del $o default\e[0m"; done
+        if [ "$init_sys" = runit ]; then
+            for o in $others; do echo -e "         \e[1msudo rm $ron/$o\e[0m"; done
+        else
+            for o in $others; do echo -e "         \e[1msudo rc-update del $o default\e[0m"; done
+        fi
         echo -e "         (NetworkManager then keeps you online)"
     else
         enable_system_service "NetworkManager" "$init_sys"

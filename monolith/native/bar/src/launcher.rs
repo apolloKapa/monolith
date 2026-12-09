@@ -116,7 +116,7 @@ fn says(action: &str) -> String {
             let rest: Vec<&str> = words.iter().skip(1).map(String::as_str).collect();
             return monolith_says(&rest);
         }
-        return format!("Run {}", words.first().map(|w| w.rsplit('/').next().unwrap_or(w).to_string()).unwrap_or_default());
+        return crate::i18n::trf("Run {}", &[&(words.first().map(|w| w.rsplit('/').next().unwrap_or(w).to_string()).unwrap_or_default())]);
     }
     cap(&first.replace('-', " "))
 }
@@ -234,7 +234,7 @@ fn clipboard() -> Vec<Entry> {
     String::from_utf8_lossy(&o.stdout).lines().take(300).filter_map(|line| {
         let (_, text) = line.split_once('\t')?;
         let (name, glyph) = match text.strip_prefix("[[ binary data ").and_then(|t| t.strip_suffix(" ]]")) {
-            Some(what) => (format!("Picture · {what}"), "\u{e3f4}"),
+            Some(what) => (crate::i18n::trf("Picture · {}", &[&(what)]), "\u{e3f4}"),
             None => (text.split_whitespace().collect::<Vec<_>>().join(" "), "\u{e14f}"),
         };
         Some(Entry { cats: String::new(), id: String::new(), name, sub: String::new(), keywords: String::new(), icon: String::new(), glyph: Some((glyph.into(), 1)), act: Do::Clip(line.to_string()) })

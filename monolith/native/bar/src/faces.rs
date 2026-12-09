@@ -193,8 +193,9 @@ pub(crate) fn outline(p: &Painter) -> Color { alpha(p.colors.accent, 0.5) }
 pub fn greeting(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, n: &Now) {
     let hr = n.hms.0;
     let part = if hr < 5 { "Good night" } else if hr < 12 { "Good morning" } else if hr < 18 { "Good afternoon" } else { "Good evening" };
-    let t1 = format!("{part}, {}", n.user);
-    let t2 = if n.notes > 0 { format!("{} notifications waiting", n.notes) } else { "Nothing waiting".into() };
+    // (each part in the language picked: the whole sentence was looked up, and never found)
+    let t1 = format!("{}, {}", crate::i18n::tr(part), n.user);
+    let t2 = if n.notes > 0 { crate::i18n::trf("{} notifications waiting", &[&n.notes]) } else { crate::i18n::tr("Nothing waiting").to_string() };
     // (Text.Fit: as big as its line's height allows, smaller when it's too wide)
     let fit = |p: &mut Painter, t: &str, boxh: f32| { let px = boxh / 1.32; let tw = p.width_k(t, px, 3); if tw > w { px * w / tw } else { px } };
     let (px1, px2) = (fit(p, &t1, h * 0.58), fit(p, &t2, h * 0.3));
@@ -540,7 +541,7 @@ pub fn wellbeing(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, d:
             Painter::pill(pm, x0 * k, y * k, cw * k, 7.0 * k, r, alpha(p.colors.text, 0.12));
             Painter::pill(pm, x0 * k, y * k, (cw * part).max(7.0) * k, 7.0 * k, r, col);
         }
-        let t = if d.total > d.goal { format!("Over your {} goal by {}", fmt_short(d.goal), fmt_short(d.total - d.goal)) } else { format!("{} left of your {} goal", fmt_short(d.goal - d.total), fmt_short(d.goal)) };
+        let t = if d.total > d.goal { crate::i18n::trf("Over your {} goal by {}", &[&(fmt_short(d.goal)), &(fmt_short(d.total - d.goal))]) } else { format!("{} left of your {} goal", fmt_short(d.goal - d.total), fmt_short(d.goal)) };
         p.text(pm, &t, x0 * k, (y + 16.0) * k, 10.0 * k, sub, false);
         y += 22.0 + 8.0;
     }
@@ -982,7 +983,7 @@ pub fn weather_full(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32,
     let fpx = sized(0.085, 10.0, 14.0);
     let (_, fd) = p.metrics(fpx, 0);
     let feels_base = h - pad + fd;
-    p.text_at(pm, &format!("Feels like {}°", wt.feels.round()), lx, feels_base, fpx, sub, 0);
+    p.text_at(pm, &crate::i18n::trf("Feels like {}°", &[&(wt.feels.round())]), lx, feels_base, fpx, sub, 0);
     let tpx = sized(0.3, 24.0, 64.0);
     let (fa, _) = p.metrics(fpx, 0);
     let (_, td) = p.metrics(tpx, 3);
@@ -1045,8 +1046,8 @@ pub const PICK: u8 = 11;
 pub(crate) fn wrap_words(p: &mut Painter, t: &str, px: f32, room: f32, k: u8) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut cur = String::new();
-    for w in t.split_whitespace() {
-        let next = if cur.is_empty() { w.to_string() } else { format!("{cur} {w}") };
+    for (sp, w) in crate::i18n::units(t) {
+        let next = crate::i18n::join(&cur, (sp, w));
         if p.width_k(&next, px, k) <= room || cur.is_empty() { cur = next; } else { out.push(std::mem::take(&mut cur)); cur = w.to_string(); }
     }
     if !cur.is_empty() { out.push(cur); }
@@ -1102,7 +1103,7 @@ thread_local! {
 
 /// cubic out, and "back" out (past 1, then back: `over` how far) for 0..1
 fn out_cubic(k: f32) -> f32 { 1.0 - (1.0 - k.clamp(0.0, 1.0)).powi(3) }
-fn out_back(k: f32, over: f32) -> f32 { let t = k.clamp(0.0, 1.0) - 1.0; 1.0 + (over + 1.0) * t * t * t + over * t * t }
+fn out_back(k: f32, over: f32) -> f32 { crate::draw::out_back(k, over) }
 fn in_cubic(k: f32) -> f32 { k.clamp(0.0, 1.0).powi(3) }
 
 /// Lyrics, one line at a time (the shell's LyricPop): the line being sung alone in the middle in

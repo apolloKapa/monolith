@@ -150,6 +150,13 @@ pub struct Edit {
 /// pictures chosen in a file dialog (on its own thread): the item, the option, the file
 pub static PICKED: std::sync::Mutex<Vec<(String, String, String)>> = std::sync::Mutex::new(Vec::new());
 
+impl Edit {
+    /// the widgets being arranged are live where they sit, on widget surfaces of their own (the
+    /// desktop's own widgets, or the lock screen's shown as the desktop's while they're arranged),
+    /// moved and redrawn as they're arranged: the editor draws only what goes over them
+    pub fn hosted(&self) -> bool { true }
+}
+
 fn load_items(lock: bool) -> Vec<Value> { crate::prefs::load()[if lock { "lock" } else { "widgets" }]["items"].as_array().cloned().unwrap_or_default() }
 
 /// a widget on its screen: its box's top-left and size (turned), its own size and angle, the

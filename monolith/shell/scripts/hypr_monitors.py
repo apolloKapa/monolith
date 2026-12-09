@@ -5,7 +5,10 @@
     hypr_monitors.py set NAME KEY VALUE    KEY: mode ("WxH@R"), position ("X Y"), scale, off ("1"/"0"),
                                            transform (0 to 7: turned by quarters, 4 and up mirrored),
                                            mirror (another screen's name: show the same; "" its own),
-                                           underscan (HDMI scaling: how much smaller, in %; 0 off)
+                                           underscan (HDMI scaling: how much smaller, in %; 0 off),
+                                           hdr ("1"/"0": the screen in HDR, 10 bits a colour),
+                                           sdrbrightness (how bright everything that isn't HDR is
+                                           while the screen is: 1.0 as it comes)
 
 HDMI scaling needs aquamarine (Hyprland's display library) with Monolith's underscan patch
 (monolith/patches): the borders go to ~/.config/aquamarine/underscan, which it reads when a
@@ -116,6 +119,11 @@ def niri_shape(m, saved_state=None, patched=False):
             "current_mode": cur, "mirror_of": "" if mirror in ("none", "") else mirror,
             "underscan": float(s.get("underscan", 0) or 0), "underscan_max": umax, "underscan_ok": patched,
             "underscan_driver": us_driver(m["name"]),
+            # (HDR: can the screen and its connector do it; is it in HDR now, whoever asked (a rule
+            # of your own config too); how bright the rest is drawn then)
+            "hdr_ok": bool((m.get("hardwareDetails") or {}).get("hdr")),
+            "hdr": m.get("colorManagementPreset") in ("hdr", "hdredid"),
+            "sdr_brightness": float(s.get("sdrbrightness") or m.get("sdrBrightness") or 1.0),
             "logical": None if off else {"x": m.get("x", 0), "y": m.get("y", 0), "width": lw, "height": lh, "scale": sc,
                                          "transform": m.get("transform", 0)}}
 
@@ -135,6 +143,18 @@ def fix(s):
         s["mode"] = "preferred"
     if s.get("position") in (None, "", "-1 -1"):
         s["position"] = "auto"
+
+
+def colour(s, lua):
+    """A screen's HDR, as the end of its rule: 10 bits a colour and the HDR preset, and how bright
+    what isn't HDR is drawn if that was changed. Nothing when it's off: the rule says nothing about
+    colour then, so Hyprland's own (or your config's) stands."""
+    if not s.get("hdr"):
+        return ""
+    sdr = s.get("sdrbrightness")
+    if lua:
+        return ', bitdepth = 10, cm = "hdr"' + (", sdrbrightness = %s" % sdr if sdr else "")
+    return ", bitdepth, 10, cm, hdr" + (", sdrbrightness, %s" % sdr if sdr else "")
 
 
 def write(state):
@@ -161,10 +181,10 @@ def write(state):
         if lua:
             # (disabled = false said outright: hl.monitor merges the rules for a screen, so one
             # your config turns off would stay off)
-            out.append('hl.monitor({ output = "%s", mode = "%s", position = "%s", scale = %s, transform = %d, disabled = false })'
-                       % (name, s["mode"], pos, s["scale"], s.get("transform", 0)))
+            out.append('hl.monitor({ output = "%s", mode = "%s", position = "%s", scale = %s, transform = %d, disabled = false%s })'
+                       % (name, s["mode"], pos, s["scale"], s.get("transform", 0), colour(s, True)))
         else:
-            out.append("monitor = %s, %s, %s, %s, transform, %d" % (name, s["mode"], pos, s["scale"], s.get("transform", 0)))
+            out.append("monitor = %s, %s, %s, %s, transform, %d%s" % (name, s["mode"], pos, s["scale"], s.get("transform", 0), colour(s, False)))
     write_underscan(state)
     hf.migrate()
     hf.write("monitors", "\n".join(out) + "\n")
@@ -264,6 +284,20 @@ def main():
                         o.pop("mirror", None)
             else:
                 s.pop("mirror", None)
+        elif key == "hdr":
+            if value in ("1", "true"):
+                s["hdr"] = True
+            else:
+                s.pop("hdr", None)
+        elif key == "sdrbrightness":
+            try:
+                b = max(0.5, min(3.0, round(float(value), 2)))
+            except ValueError:
+                b = 1.0
+            if abs(b - 1.0) < 0.005:
+                s.pop("sdrbrightness", None)
+            else:
+                s["sdrbrightness"] = b
         elif key == "underscan":
             try:
                 pct = max(0.0, min(15.0, round(float(value), 1)))

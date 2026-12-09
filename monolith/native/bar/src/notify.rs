@@ -49,9 +49,14 @@ pub fn joined() -> Option<(tiny_skia::Color, f32)> { JOIN.with(|c| c.get()) }
 fn ear_room() -> f32 { joined().map_or(0.0, |j| j.1.ceil()) }
 /// the popups' surface: the cards and, at a side, the strip between them and the screen's edge
 /// (a card sliding off goes out over it, off the screen itself); joined to the bar, room for the ears
-pub fn width() -> u32 { W + if side() != 0 { EDGE } else { 0 } + 2 * ear_room() as u32 }
+pub fn width() -> u32 { W + if side() != 0 { EDGE + BLEED } else { 2 * BLEED } + 2 * ear_room() as u32 }
+/// room round the cards inside their surface, at the sides that aren't the screen's edge and under
+/// the last card: a style's way in or out may reach past a card's own place (Aero swells before it
+/// pops), and was cut off at the surface's edges, on every side
+pub const BLEED: u32 = 30;
+pub const BLEED_B: u32 = 12;
 /// where the cards start in that surface
-pub fn x0() -> f32 { if side() < 0 { EDGE as f32 } else { ear_room() } }
+pub fn x0() -> f32 { if side() < 0 { EDGE as f32 } else { BLEED as f32 + ear_room() } }
 
 /// a card as the joined one is drawn: the bar's shape and colour under it (thrown.rs's copy)
 pub fn draw_joined(p: &mut Painter, pm: &mut PixmapMut, n: &Note, w: f32, ch: f32, s: f32, col: tiny_skia::Color) {
@@ -113,7 +118,107 @@ pub fn leaving(id: u32) -> bool { MOTION.with(|m| m.borrow().0.get(&id).is_some_
 pub fn gone(notes: &[Note]) -> Vec<u32> {
     MOTION.with(|m| { let m = m.borrow(); notes.iter().filter(|n| m.0.get(&n.id).is_some_and(|x| x.gone.is_some_and(|g| g.elapsed().as_secs_f32() * 1000.0 >= LEAVE_MS * crate::draw::anim_scale()))).map(|n| n.id).collect() })
 }
-fn out_back(t: f32) -> f32 { let c1 = 1.2f32; let c3 = c1 + 1.0; 1.0 + c3 * (t - 1.0).powi(3) + c1 * (t - 1.0).powi(2) }
+fn out_back(t: f32) -> f32 { crate::draw::out_back(t, 1.2) }
+
+/// A notification's way in and out in a style's own manner (its look's fx): where its card (drawn
+/// at 0,0 on its own layer) is laid, and how faint. `t` is how far in it is (0..1), `away` how far
+/// gone (0..1), the card's place `x`,`y` and size `w`,`h` in points, `s` the scale. None: the
+/// shell's usual drop (Material). Every one stays within the card's own place give or take a little
+/// travel, so nothing is cut off at the screen's edge; overshoots and sways follow the intensity
+fn style_motion(fx: &str, t: f32, away: f32, x: f32, y: f32, w: f32, h: f32, s: f32, side: f32) -> Option<(tiny_skia::Transform, f32)> {
+    use std::f32::consts::{PI, TAU};
+    use tiny_skia::Transform as T;
+    let amp = crate::draw::intensity().min(1.5);
+    let ease = |u: f32| 1.0 - (1.0 - u).powi(3);
+    let smooth = |u: f32| u * u * (3.0 - 2.0 * u);
+    // (scaled, turned or stretched about a point of the card: (px, py) as fractions of it)
+    let about = |px: f32, py: f32, sx: f32, sy: f32, deg: f32, dx: f32, dy: f32| {
+        let (cx, cy) = ((x + w * px) * s, (y + h * py) * s);
+        T::from_translate((x + dx) * s, (y + dy) * s).post_translate(-cx, -cy).post_scale(sx, sy).post_rotate(deg).post_translate(cx, cy)
+    };
+    let out = away * away;
+    let m = match fx {
+        // Frutiger Aero: floats up into place like a bubble, swelling a touch past its size and
+        // settling, a little sway; going, it swells and pops away
+        "aero" => {
+            let z = (0.82 + 0.18 * crate::draw::out_back(t, 1.6)) * (1.0 + 0.1 * away);
+            // (going, it swells about a point nearer the screen's side it's at: no further that
+            // way than the strip it stands in from the edge, the rest into the room on its other side)
+            let px = if away > 0.0 { 0.5 + 0.2 * side } else { 0.5 };
+            let up = (1.0 - ease(t)) * crate::draw::travel(h * 0.08).min(h * 0.08);
+            let sway = (t * TAU).sin() * 4.0 * (1.0 - t) * amp.min(1.0);
+            (about(px, 0.5, z, z, 0.0, sway, up), (t * 2.2).clamp(0.0, 1.0) * (1.0 - out))
+        }
+        // Liquid glass: a drop landing, wobbling like jelly as it settles; drawn back in going
+        "liquid" => {
+            let z = 0.92 + 0.08 * ease(t) - 0.06 * away;
+            let j = 0.05 * amp * (t * 2.5 * PI).sin() * (1.0 - t);
+            (about(0.5, 0.5, z * (1.0 + j), z * (1.0 - j), 0.0, 0.0, 0.0), (t * 2.5).clamp(0.0, 1.0) * (1.0 - out))
+        }
+        // Terminal: printed a line at a time from the top; going, the picture of an old screen
+        // switching off (squeezed to a line, then to a dot)
+        "terminal" => {
+            let sy_in = ((t * 6.0).ceil() / 6.0).max(1.0 / 6.0);
+            let (sy, sx) = if away > 0.0 { ((1.0 - away / 0.6).max(0.02), if away > 0.6 { (1.0 - (away - 0.6) / 0.4).max(0.0) } else { 1.0 }) } else { (sy_in, 1.0) };
+            (about(0.5, if away > 0.0 { 0.5 } else { 0.0 }, sx, sy, 0.0, 0.0, 0.0), if away >= 1.0 { 0.0 } else { 1.0 })
+        }
+        // Paper: dropped onto the desk, turning flat as it lands; going, it slides off askew
+        "paper" => {
+            let u = ease(t);
+            let deg = -5.0 * amp * (1.0 - u) + 7.0 * out;
+            (about(0.0, 0.0, 1.0, 1.0, deg, 0.0, -(1.0 - u) * crate::draw::travel(18.0) + out * 30.0), (t * 2.0).clamp(0.0, 1.0) * (1.0 - out))
+        }
+        // Fjord: frosts over, settling from a breath larger; going, it thaws away
+        "fjord" => {
+            let z = 1.0 + 0.04 * (1.0 - ease(t)) - 0.02 * away;
+            (about(0.5, 0.5, z, z, 0.0, 0.0, 0.0), smooth(t) * (1.0 - away))
+        }
+        // Doodle: wobbles in like a sticker slapped on; going, it's flicked away
+        "doodle" => {
+            let deg = 5.0 * amp * (t * 3.0 * PI).sin() * (1.0 - t) - 8.0 * out;
+            let z = (0.9 + 0.1 * crate::draw::out_back(t, 1.4)) * (1.0 - 0.15 * out);
+            (about(0.5, 0.5, z, z, deg, 0.0, 0.0), (t * 3.0).clamp(0.0, 1.0) * (1.0 - out))
+        }
+        // Cyberpunk: glitches into place, jumping sideways and flickering; the same going
+        "cyber" => {
+            let k = if away > 0.0 { away } else { (1.0 - t / 0.5).max(0.0) };
+            let n = ((t + away) * 37.0).floor();
+            let jit = ((n * 12.9898).sin() * 43758.547).fract() - 0.5;
+            let flick = if k > 0.0 && (n as i32) % 3 == 0 { 0.35 } else { 1.0 };
+            (about(0.5, 0.5, 1.0, 1.0 - 0.6 * out, 0.0, jit * 16.0 * k * amp.max(0.3), 0.0), (t * 4.0).clamp(0.0, 1.0) * flick * (1.0 - out))
+        }
+        // Concrete: comes down hard and lands with a small bounce; going, it drops
+        "concrete" => {
+            let fall = |u: f32| { let u = u.min(1.0); if u < 0.7 { (u / 0.7).powi(2) } else { let b = (u - 0.7) / 0.3; 1.0 - 0.06 * amp * (b * PI).sin() } };
+            (about(0.5, 0.5, 1.0, 1.0, 0.0, 0.0, -(1.0 - fall(t)) * crate::draw::travel(h * 0.5 + 16.0) + out * 24.0), (t * 5.0).clamp(0.0, 1.0) * (1.0 - out))
+        }
+        // Industrial: slides in on a rail from its side and stops dead; going, back the same way
+        "industrial" => {
+            let dir = if side == 0.0 { 0.0 } else { side };
+            let off = (1.0 - smooth(t)) + smooth(away);
+            let (dx, dy) = if dir == 0.0 { (0.0, -off * crate::draw::travel(h * 0.6)) } else { (dir * off * crate::draw::travel(w * 0.35), 0.0) };
+            (about(0.5, 0.5, 1.0, 1.0, 0.0, dx, dy), (t * 3.0).clamp(0.0, 1.0) * (1.0 - away))
+        }
+        // Fluid: poured in, stretching down from its top and settling; drains up going
+        "fluid" => {
+            let sp = crate::draw::spring(t * 0.6, 2.2, 0.45);
+            let sy = (0.35 + 0.65 * sp) * (1.0 - 0.7 * out);
+            (about(0.5, 0.0, 1.0 + 0.04 * (1.0 - sp.min(1.0)), sy.max(0.05), 0.0, 0.0, 0.0), (t * 3.0).clamp(0.0, 1.0) * (1.0 - out))
+        }
+        // Christmas: hung like an ornament, swinging from its top and coming to rest; it falls going
+        "christmas" => {
+            let deg = 7.0 * amp * (t * 3.0 * PI).cos() * (1.0 - t).powf(1.5) + 10.0 * out;
+            (about(0.5, 0.0, 1.0, 1.0, deg, 0.0, -(1.0 - ease(t)) * crate::draw::travel(14.0) + out * 30.0), (t * 2.5).clamp(0.0, 1.0) * (1.0 - out))
+        }
+        // Luxe: a slow, even rise into place, no overshoot; going, it rises on and fades
+        "luxe" => {
+            let u = 1.0 - (1.0 - t).powi(5);
+            (about(0.5, 0.5, 1.0, 1.0, 0.0, 0.0, (1.0 - u) * crate::draw::travel(12.0) - away * 10.0), smooth(t) * (1.0 - away))
+        }
+        _ => return None,
+    };
+    Some(m)
+}
 
 #[derive(Clone, Debug)]
 pub struct Note {
@@ -304,7 +409,12 @@ pub fn draw_card(p: &mut Painter, pm: &mut PixmapMut, n: &Note, x: f32, y: f32, 
     } else if popup {
         // (the hairline edge, its inside cleared, then the card: one layer of see-through)
         let hair = p.colors.hair;
-        Painter::outlined(pm, x * s, y * s, w * s, ch * s, 16.0 * s, p.colors.card(), s, crate::draw::rim(hair, p.colors.card()));
+        // (Liquid glass: the card is a pane of it, the wallpaper behind it bent and kept dark (or
+        // light) enough for its words, its colour a tint; else see-through with a hairline)
+        let card = p.colors.card();
+        let tint = tiny_skia::Color::from_rgba(card.red(), card.green(), card.blue(), 0.3).unwrap_or(card);
+        let glass = crate::draw::look().liquid && crate::finish::glass_live() && crate::finish::glass_card(pm, x * s, y * s, w * s, ch * s, 16.0 * s, 1.0, Some(tint)).is_some();
+        if !glass { Painter::outlined(pm, x * s, y * s, w * s, ch * s, 16.0 * s, card, s, crate::draw::rim(hair, card)); }
     } else {
         Painter::pill(pm, x * s, y * s, w * s, ch * s, 16.0 * s, p.colors.m("surface_container_high", (26, 26, 26), 1.0));
     }
@@ -400,7 +510,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, notes: 
             // arriving: down from above, a little past and back, fading in
             let t = if in_ms > 0.0 { (e.born.elapsed().as_secs_f32() * 1000.0 / in_ms).clamp(0.0, 1.0) } else { 1.0 };
             let drop = out_back(t);
-            let dy = -(1.0 - drop) * (ch * 0.6 + 24.0);
+            let dy = -(1.0 - drop) * crate::draw::travel(ch * 0.6 + 24.0);
             // leaving: off towards the screen's edge (the right), fading
             let away = e.gone.map_or(0.0, |g| if out_ms > 0.0 { (g.elapsed().as_secs_f32() * 1000.0 / out_ms).clamp(0.0, 1.0) } else { 1.0 });
             let away = away * away * away;
@@ -432,10 +542,18 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, notes: 
                     joined_body(&mut layer.as_mut(), 0.0, 0.0, cw * s, chh * s, r, col);
                     BARE.with(|b| b.set(true));
                 }
-                let mut b = draw_card(p, &mut layer.as_mut(), n, 0.0, 0.0, cw, chh, s, true, hover == Some(n.id));
+                let mut b = { let _g = crate::finish::glass_sub(dx, cy, (lw.max(1), lh.max(1))); draw_card(p, &mut layer.as_mut(), n, 0.0, 0.0, cw, chh, s, true, hover == Some(n.id)) };
                 BARE.with(|b| b.set(false));
-                let paint = tiny_skia::PixmapPaint { opacity: a, ..Default::default() };
-                pm.draw_pixmap((dx * s).round() as i32, (cy * s).round() as i32, layer.as_ref(), &paint, tiny_skia::Transform::identity(), None);
+                // (each style's own way in and out, Material's the drop above; see style_motion)
+                let styled = if lead || crate::draw::reduced_motion() { None } else {
+                    let t_in = if in_ms > 0.0 { (e.born.elapsed().as_secs_f32() * 1000.0 / in_ms).clamp(0.0, 1.0) } else { 1.0 };
+                    let away = e.gone.map_or(0.0, |g| if out_ms > 0.0 { (g.elapsed().as_secs_f32() * 1000.0 / out_ms).clamp(0.0, 1.0) } else { 1.0 });
+                    style_motion(crate::draw::look().fx, t_in, away, x0(), HEAD + e.y, cw, chh, s, side)
+                };
+                let aero = styled.is_some();
+                let (tf, a) = styled.unwrap_or((tiny_skia::Transform::from_translate((dx * s).round(), (cy * s).round()), a));
+                let paint = tiny_skia::PixmapPaint { opacity: a, quality: if aero { tiny_skia::FilterQuality::Bilinear } else { tiny_skia::FilterQuality::Nearest }, ..Default::default() };
+                pm.draw_pixmap(0, 0, layer.as_ref(), &paint, tf, None);
                 if e.gone.is_none() { for bx in &mut b { bx.0 += dx; bx.1 += cy; } boxes.extend(b); }
             }
             y += ch + GAP;

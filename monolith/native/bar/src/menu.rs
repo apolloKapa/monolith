@@ -25,6 +25,9 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return Vec::new() };
     let (wf, hf) = (w as f32, h as f32);
     Painter::outlined(&mut pm, 0.0, 0.0, wf, hf, 16.0 * s, p.colors.panel, s, crate::draw::rim(p.colors.edge, p.colors.panel));
+    // (Liquid glass: the menu's own box is glass like every other menu's, frosted as Glass frost
+    // says. It had only its see-through fill: the wallpaper showed sharp through it)
+    crate::finish::glass_pane(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, 15.0 * s);
     let mut rows = Vec::new();
     let mut y = pad() * s;
     for (i, e) in entries.iter().enumerate() {
@@ -178,6 +181,9 @@ pub fn paint_desk(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, pr
     let (wf, hf) = (w as f32, h as f32);
     let lw = wf / s;
     Painter::outlined(&mut pm, 0.0, 0.0, wf, hf, 18.0 * s, p.colors.panel, s, crate::draw::rim(p.colors.edge, p.colors.panel));
+    // (Liquid glass: the menu's own box is glass like every other menu's, frosted as Glass frost
+    // says. It had only its see-through fill: the wallpaper showed sharp through it)
+    crate::finish::glass_pane(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, 17.0 * s);
     let (text, dim, accent) = (p.colors.text, p.colors.dim, p.colors.accent);
     let tint = |c: tiny_skia::Color, a: f32| { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x };
     let mut rows = Vec::new();
@@ -205,6 +211,8 @@ pub fn paint_desk(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, pr
             let room = (tw - 10.0) * s;
             let w0 = p.width_k(word, px, 5);
             if w0 > room { px *= (room / w0).max(0.75); }
+            // (still wider, as some languages' words are: cut short with dots; it ran over the next tile)
+            let word = &p.fit(word, px, 5, room);
             let ww = p.width_k(word, px, 5);
             let face = |p: &mut Painter, pm: &mut PixmapMut, body: tiny_skia::Color, ink: tiny_skia::Color, wink: tiny_skia::Color| {
                 Painter::pill(pm, x * s, y * s, tw * s, TILE * s, 12.0 * s, body);
@@ -334,6 +342,9 @@ pub fn paint_list(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, pr
     // (solid: it lies over the menu's own rows, which would show through it)
     let body = { let f = p.colors.frame; crate::draw::c(f.0, f.1, f.2, 255) };
     Painter::outlined(&mut pm, 0.0, 0.0, wf, hf, 16.0 * s, body, s, crate::draw::rim(p.colors.edge, body));
+    // (Liquid glass: the menu's own box is glass like every other menu's, frosted as Glass frost
+    // says. It had only its see-through fill: the wallpaper showed sharp through it)
+    crate::finish::glass_pane(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, 15.0 * s);
     let (box_c, on_box) = (p.colors.m("primary_container", (60, 60, 60), 1.0), p.colors.m("on_primary_container", (230, 230, 230), 1.0));
     let mut rows = Vec::new();
     let mut y = 6.0;

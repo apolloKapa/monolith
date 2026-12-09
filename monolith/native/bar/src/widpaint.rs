@@ -224,9 +224,11 @@ fn widgets(ui: &mut Ui, e: &mut Edit, name: &str, ctx: &crate::widgets::Ctx, zon
     let hover_i = match e.hover { Some(Hit::Item(i)) | Some(Hit::Edge(i, _)) | Some(Hit::Twist(i)) => Some(i), _ => None };
     let held = match e.drag { Some(Drag::Move { i, .. }) | Some(Drag::Resize { i, .. }) | Some(Drag::Twist { i, .. }) => Some(i), _ => None };
     let mut top: Option<(usize, Geo)> = None;
+    let hosted = e.hosted();
     for (i, g) in e.on(name) {
         let (pw, ph) = ((g.w * s).round().max(1.0) as u32, (g.h * s).round().max(1.0) as u32);
-        if e.cache.get(i).and_then(|c| c.as_ref()).is_none_or(|c| c.0 != pw || c.1 != ph) {
+        // (the desktop's own widget is there, live, under the editor: nothing drawn of it here)
+        if !hosted && e.cache.get(i).and_then(|c| c.as_ref()).is_none_or(|c| c.0 != pw || c.1 != ph) {
             if let (Some(spec), Some(mut px)) = (spec_of(&e.items[i], g.w, g.h), Pixmap::new(pw, ph)) {
                 crate::widgets::paint(ui.p, px.data_mut(), pw, ph, s, &spec, ctx);
                 // (with its shadow or glow, as it'll be on the desktop)
@@ -245,7 +247,7 @@ fn widgets(ui: &mut Ui, e: &mut Edit, name: &str, ctx: &crate::widgets::Ctx, zon
             if e.selected == Some(i) { top = Some((i, g)); }
             continue;
         }
-        if let Some(Some((fw, _, px))) = e.cache.get(i) {
+        if let Some(Some((fw, _, px))) = e.cache.get(i).filter(|_| !hosted) {
             // (how far its shadow reaches past it)
             let room = (px.width() as i32 - *fw as i32) / 2;
             let own = [own[0] - room as f32 / s, own[1] - room as f32 / s, own[2], own[3]];
@@ -915,6 +917,9 @@ enum Part { Opts, Bar, Tool, Add, Presets, Ghost, List }
 const ORDER: [Part; 7] = [Part::Opts, Part::Bar, Part::Tool, Part::Add, Part::Presets, Part::Ghost, Part::List];
 
 /// how a panel is laid now: moved by so much (gliding to where it goes), its size, how solid
+/// how dark the screen behind the widgets is made while they're arranged
+pub const VEIL: f32 = 70.0 / 255.0;
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Laid { dx: f32, dy: f32, sc: f32, a: f32 }
 
@@ -958,7 +963,9 @@ fn pal_of(p: &Painter) -> Pal {
 /// the scene on `ui` (the whole of it, or a part: what falls outside the picture isn't drawn)
 fn scene(ui: &mut Ui, e: &mut Edit, name: &str, ctx: &crate::widgets::Ctx, lw: f32, lh: f32, zones: &mut Vec<Zone>) {
     let s = ui.s;
-    ui.pm.fill(crate::draw::c(0, 0, 0, 70));
+    // (the desktop's own widgets arranged: the dimming is under them (the editor's veil surface);
+    // the lock screen's drawn here: on a dimmed scene)
+    if e.hosted() { ui.pm.fill(tiny_skia::Color::TRANSPARENT); } else { ui.pm.fill(crate::draw::c(0, 0, 0, (VEIL * 255.0) as u8)); }
     // (the grid: its lines are exactly where widgets snap)
     if e.snap() {
         let g = e.grid();
@@ -984,7 +991,7 @@ fn scene_parts(e: &Edit, name: &str, lw: f32, lh: f32, gens: &mut std::collectio
         let id = e.items[i]["id"].as_str().unwrap_or("").to_string();
         // (its picture is to be drawn again: counted, so its part is)
         let n = gens.entry(id.clone()).or_insert(0);
-        if e.cache.get(i).and_then(|c| c.as_ref()).is_none() { *n += 1; }
+        if !e.hosted() && e.cache.get(i).and_then(|c| c.as_ref()).is_none() { *n += 1; }
         let n = *n;
         let sel = e.selected == Some(i);
         let k = key(&|h| { i.hash(h); id.hash(h); n.hash(h); bits(h, &[g.x, g.y, g.bw, g.bh, g.w, g.h, g.a]); (sel, hover_i == Some(i), held == Some(i), sel && twisting, e.hover == Some(Hit::Twist(i))).hash(h); });
@@ -1141,6 +1148,8 @@ impl Stage {
 
     /// closed and faded away: nothing of it shows any more
     pub fn gone(&self) -> bool { self.veil <= 0.003 }
+    /// how solid the editor is now (0..1: fading in or out)
+    pub fn veil(&self) -> f32 { self.veil }
 
     /// a panel put, or, with no box, sent away. Drawn anew when what it shows (`key`) changed or
     /// something on it is still moving

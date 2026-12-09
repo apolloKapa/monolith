@@ -191,9 +191,11 @@ pub fn compute(v: &Value, dir: &Path) -> Made {
     let s2 = c("surface2", hx("#32363e"));
     let oled = style["oled"].as_bool() == Some(true);
     let liquid = style["liquid"].as_bool() == Some(true);
-    let transparent = liquid || theme["transparency"].as_bool() != Some(false);
+    // (Accessibility → Reduce transparency: every panel solid; Liquid glass stays glass, frostier)
+    let solid = theme["a11y"]["solid"].as_bool() == Some(true);
+    let transparent = liquid || (theme["transparency"].as_bool() != Some(false) && !solid);
     let panel_opacity = if transparent { theme["panelOpacity"].as_f64().unwrap_or(1.0) } else { 1.0 };
-    let see = (if liquid { 0.08 } else if style["opaque"].as_bool() == Some(false) { 0.74 } else { 1.0 }) * panel_opacity;
+    let see = (if liquid { 0.08 } else if style["opaque"].as_bool() == Some(false) && !solid { 0.74 } else { 1.0 }) * panel_opacity;
     let named = colors.is_some();
     let card = (if oled { hx("#000000") } else { m("surface_container_low", base_c.mix(s0, 0.55)) }).alpha(see);
     let container = (if oled { hx("#0d0d0d") } else { m("surface_container", if named { c("mantle", s0) } else { s0 }) }).alpha(if liquid { 0.14 } else { 1.0 });
@@ -205,10 +207,12 @@ pub fn compute(v: &Value, dir: &Path) -> Made {
     let text = m("on_surface", c("text", hx("#e3e2e9")));
     let subtext = m("on_surface_variant", c("subtext0", hx("#a9aab4")));
     let accent = m("primary", c("mauve", hx("#b6c4ff")));
-    let on_accent = m("on_primary", if accent.lum() > 0.5 { accent.mix(hx("#000000"), 0.78) } else { hx("#ffffff") });
-    let accent_container = m("primary_container", s1.mix(accent, 0.35));
+    // (a style may name the ink on its accent itself: Frutiger Aero's dark ink on its glossy blue)
+    let on_accent = m("on_primary", C::of(&style["onAccent"]).unwrap_or(if accent.lum() > 0.5 { accent.mix(hx("#000000"), 0.78) } else { hx("#ffffff") }));
+    // (a style may name these two itself: Frutiger Aero's are a full, glossy blue, not a pale mix)
+    let accent_container = m("primary_container", C::of(&style["accentContainer"]).unwrap_or(s1.mix(accent, 0.35)));
     let on_accent_container = m("on_primary_container", text);
-    let selected = m("secondary_container", s1.mix(accent, 0.22));
+    let selected = m("secondary_container", C::of(&style["selected"]).unwrap_or(s1.mix(accent, 0.22)));
     let danger = m("error", c("red", hx("#ffb4ab")));
     let fills = json!({ "frame": frame.hex(), "card": card.hex(), "container": container.hex(), "containerHigh": container_high.hex(),
         "control": control.hex(), "selected": selected.hex(), "accentContainer": accent_container.hex(), "see": see,

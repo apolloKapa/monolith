@@ -156,7 +156,13 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let Some(mut pm) = PixmapMut::from_bytes(canvas, w, h) else { return };
     let (wf, hf) = (w as f32 / s, h as f32 / s);
     let hair = p.colors.hair;
-    Painter::outlined(&mut pm, 0.0, 0.0, wf * s, hf * s, 18.0 * s, p.colors.card(), s, crate::draw::rim(hair, p.colors.card()));
+    // (Liquid glass: glass like every menu's own box, clear or tinted and frosted as the Glass
+    // settings say. It was a pane under a flat coat of the card's colour: a grey slab, no glass to it)
+    let card = p.colors.card();
+    if crate::draw::look().liquid && crate::finish::glass_live() {
+        Painter::outlined(&mut pm, 0.0, 0.0, wf * s, hf * s, 18.0 * s, p.colors.panel, s, crate::draw::rim(p.colors.edge, p.colors.panel));
+        crate::finish::glass_pane(&mut pm, s, s, (wf - 2.0) * s, (hf - 2.0) * s, 17.0 * s);
+    } else { Painter::outlined(&mut pm, 0.0, 0.0, wf * s, hf * s, 18.0 * s, card, s, crate::draw::rim(hair, card)); }
     let mid = hf / 2.0;
     let ic = if let Some(i) = icon { i } else if layout.is_some() { "keyboard" } else if l.brightness { if l.volume < 0.34 { "brightness_low" } else if l.volume < 0.67 { "brightness_medium" } else { "brightness_high" } }
         else if l.muted || l.volume <= 0.001 { "volume_off" } else { "volume_up" };

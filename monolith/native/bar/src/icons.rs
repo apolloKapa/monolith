@@ -34,6 +34,47 @@ pub struct Icons {
     order: Vec<String>,
     style: String,
     found: HashMap<String, Option<Pixmap>>,
+    /// the ink the kept pictures were made for (see `retone`)
+    ink: (u8, u8, u8),
+}
+
+// The shell's text colour, for icons that are one flat colour (set as the palette is read).
+static INK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x00ff_ffff);
+pub fn set_ink(r: u8, g: u8, b: u8) { INK.store(((r as u32) << 16) | ((g as u32) << 8) | b as u32, std::sync::atomic::Ordering::Relaxed); }
+fn ink() -> (u8, u8, u8) { let v = INK.load(std::sync::atomic::Ordering::Relaxed); ((v >> 16) as u8, (v >> 8) as u8, v as u8) }
+
+/// what an icon that follows the colour scheme (`currentColor`, ColorScheme-Text: YAMIS, Breeze) is told its colour is
+fn style_for(ink: (u8, u8, u8)) -> String {
+    let hex = format!("#{:02x}{:02x}{:02x}", ink.0, ink.1, ink.2);
+    format!("svg {{ color: {hex}; }} .ColorScheme-Text, .ColorScheme-ButtonText {{ color: {hex}; }}")
+}
+
+/// An icon that is one flat white (a white-on-clear icon pack such as YAMIS, whose colour is
+/// written into its files) can't be seen on a light style's panels, nor a flat black one on a
+/// dark style's: such an icon is drawn in the shell's text colour `ink` (R, G, B) instead, its
+/// shape and soft edges kept. Icons with any colour or shading of their own are left alone.
+/// The picture is premultiplied, blue first. True when it was recoloured.
+pub fn retone(pm: &mut Pixmap, ink: (u8, u8, u8)) -> bool {
+    let ink_lum = 0.2126 * ink.0 as f32 + 0.7152 * ink.1 as f32 + 0.0722 * ink.2 as f32;
+    // (a mid-grey ink goes with either: nothing to do)
+    let want_white = if ink_lum < 110.0 { true } else if ink_lum > 150.0 { false } else { return false };
+    let (mut seen, mut flat) = (0u32, 0u32);
+    for q in pm.data().chunks_exact(4) {
+        let a = q[3] as u32;
+        if a <= 40 { continue; }
+        seen += 1;
+        let un = |v: u8| (v as u32 * 255 / a).min(255) as i32;
+        let (b, g, r) = (un(q[0]), un(q[1]), un(q[2]));
+        let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
+        if mx - mn < 22 && (if want_white { mn > 205 } else { mx < 56 }) { flat += 1; }
+    }
+    if seen < 12 || (flat as f32) < seen as f32 * 0.99 { return false; }
+    for q in pm.data_mut().chunks_exact_mut(4) {
+        let a = q[3] as u32;
+        if a == 0 { continue; }
+        q[0] = (ink.2 as u32 * a / 255) as u8; q[1] = (ink.1 as u32 * a / 255) as u8; q[2] = (ink.0 as u32 * a / 255) as u8;
+    }
+    true
 }
 
 // (kept between one launcher and the next: reading the theme and decoding every icon again was
@@ -43,7 +84,7 @@ thread_local! { static KEPT: std::cell::RefCell<Option<Icons>> = const { std::ce
 impl Drop for Icons {
     fn drop(&mut self) {
         if self.order.is_empty() { return; }
-        let me = Icons { themes: std::mem::take(&mut self.themes), order: std::mem::take(&mut self.order), style: std::mem::take(&mut self.style), found: std::mem::take(&mut self.found) };
+        let me = Icons { themes: std::mem::take(&mut self.themes), order: std::mem::take(&mut self.order), style: std::mem::take(&mut self.style), found: std::mem::take(&mut self.found), ink: self.ink };
         // (one kept at most: the one already there is let go once the slot is free, emptied so
         // it doesn't try to keep itself)
         if let Ok(Some(mut old)) = KEPT.try_with(|k| k.borrow_mut().replace(me)) { old.order.clear(); }
@@ -51,14 +92,17 @@ impl Drop for Icons {
 }
 
 impl Icons {
-    pub fn new(text_hex: &str) -> Self {
-        let style = format!("svg {{ color: {text_hex}; }} .ColorScheme-Text, .ColorScheme-ButtonText {{ color: {text_hex}; }}");
+    /// (`_text_hex`: what callers took the text's colour to be; several passed plain white, and
+    /// their icons from a pack that follows the colour scheme stayed white on a light style: the
+    /// dock's, the taskbar's, notifications'. Every list follows the shell's text colour now, and
+    /// follows it when the style changes: see `get`)
+    pub fn new(_text_hex: &str) -> Self {
+        let style = style_for(ink());
         let theme = current();
         if let Some(k) = KEPT.with(|k| k.borrow_mut().take()) {
             if k.style == style && k.order.first() == Some(&theme) { return k; }
         }
-        let mut me = Icons { themes: HashMap::new(), order: Vec::new(), found: HashMap::new(),
-            style: format!("svg {{ color: {text_hex}; }} .ColorScheme-Text, .ColorScheme-ButtonText {{ color: {text_hex}; }}") };
+        let mut me = Icons { themes: HashMap::new(), order: Vec::new(), found: HashMap::new(), ink: ink(), style };
         // the theme, what it inherits (in order, each once), hicolor last
         let mut queue = vec![current()];
         while let Some(t) = queue.first().cloned() {
@@ -101,9 +145,12 @@ impl Icons {
 
     /// an icon `px` big, its colours swapped for the bar's buffers (B, G, R, A)
     pub fn get(&mut self, name: &str, px: u32) -> Option<&Pixmap> {
+        // (the style went light or dark: the one-colour icons are made again in the new ink)
+        let ink = ink();
+        if self.ink != ink { self.ink = ink; self.style = style_for(ink); self.found.clear(); }
         let key = format!("{name}@{px}");
         if !self.found.contains_key(&key) {
-            let pm = self.file(name, px).and_then(|f| render(&f, px, &self.style));
+            let pm = self.file(name, px).and_then(|f| render(&f, px, &self.style)).map(|mut pm| { retone(&mut pm, ink); pm });
             self.found.insert(key.clone(), pm);
         }
         self.found.get(&key).and_then(|p| p.as_ref())
@@ -168,4 +215,54 @@ fn render(path: &PathBuf, px: u32, style: &str) -> Option<Pixmap> {
     // (the buffers are B, G, R, A)
     for px in pm.data_mut().chunks_exact_mut(4) { px.swap(0, 2); }
     Some(pm)
+}
+
+#[cfg(test)]
+mod tone_test {
+    use super::*;
+    fn pic(f: impl Fn(u32, u32) -> [u8; 4]) -> Pixmap {
+        let mut p = Pixmap::new(32, 32).unwrap();
+        for y in 0..32 { for x in 0..32 { let i = ((y * 32 + x) * 4) as usize; p.data_mut()[i..i + 4].copy_from_slice(&f(x, y)); } }
+        p
+    }
+    /// a flat white icon (soft edges and all) turns dark on a light style and stays as it is on a
+    /// dark one; an icon with colour in it is never touched
+    #[test]
+    fn white_icons_take_the_ink_on_light_styles() {
+        let white = |x: u32, y: u32| { if (8..24).contains(&x) && (8..24).contains(&y) { let a = if x == 8 || x == 23 { 128u8 } else { 255 }; [a, a, a, a] } else { [0, 0, 0, 0] } };
+        let mut p = pic(white);
+        assert!(retone(&mut p, (6, 38, 56)));
+        let q = &p.data()[(16 * 32 + 16) * 4..][..4];
+        assert_eq!(q, &[56, 38, 6, 255], "blue first, the ink");
+        let e = &p.data()[(16 * 32 + 8) * 4..][..4];
+        assert_eq!(e[3], 128, "a soft edge keeps how solid it is");
+        assert!(e[0] <= 128 && e[2] < 8);
+        let mut p = pic(white);
+        assert!(!retone(&mut p, (230, 230, 240)), "white on a dark style: left alone");
+        let colourful = |x: u32, y: u32| if (8..24).contains(&x) && (8..24).contains(&y) { if x < 16 { [255, 255, 255, 255] } else { [200, 80, 20, 255] } } else { [0, 0, 0, 0] };
+        let mut p = pic(colourful);
+        let before = p.data().to_vec();
+        assert!(!retone(&mut p, (6, 38, 56)));
+        assert_eq!(p.data(), &before[..]);
+        // (and a flat black one on a dark style)
+        let black = |x: u32, y: u32| if (8..24).contains(&x) && (8..24).contains(&y) { [0, 0, 0, 255] } else { [0, 0, 0, 0] };
+        let mut p = pic(black);
+        assert!(retone(&mut p, (230, 230, 240)));
+        assert_eq!(&p.data()[(16 * 32 + 16) * 4..][..4], &[240, 230, 230, 255]);
+    }
+
+    /// `MONO_ICON=/path/to/icon.svg MONO_ICON_OUT=dir cargo test --release icons::tone_test::a_real -- --ignored`:
+    /// a real icon as a light style draws it (light.png) and as a dark one does (dark.png)
+    #[test]
+    #[ignore]
+    fn a_real_icon_both_ways() {
+        let (Some(f), Some(out)) = (std::env::var_os("MONO_ICON"), std::env::var_os("MONO_ICON_OUT")) else { return };
+        for (name, ink) in [("light", (3u8, 36u8, 58u8)), ("dark", (229u8, 225u8, 233u8))] {
+            let mut p = render(&PathBuf::from(&f), 96, &style_for(ink)).unwrap();
+            let did = retone(&mut p, ink);
+            eprintln!("{name}: recoloured {did}");
+            for q in p.data_mut().chunks_exact_mut(4) { q.swap(0, 2); }
+            p.save_png(std::path::Path::new(&out).join(format!("{name}.png"))).unwrap();
+        }
+    }
 }

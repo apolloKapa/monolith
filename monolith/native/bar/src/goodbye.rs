@@ -126,7 +126,8 @@ pub enum Style { Glow, Quiet, Tv, Iris, Blinds, Pixels }
 
 impl Style {
     pub const ALL: [Style; 6] = [Style::Glow, Style::Quiet, Style::Tv, Style::Iris, Style::Blinds, Style::Pixels];
-    pub fn now() -> Style { Style::from(crate::settings::get("theme.goodbyeStyle").as_str().unwrap_or("")) }
+    /// (Reduce motion: the quiet one, a plain fade)
+    pub fn now() -> Style { if crate::draw::reduced_motion() { return Style::from("quiet"); } Style::from(crate::settings::get("theme.goodbyeStyle").as_str().unwrap_or("")) }
     pub fn from(name: &str) -> Style { match name { "quiet" => Style::Quiet, "tv" => Style::Tv, "iris" => Style::Iris, "blinds" => Style::Blinds, "pixels" => Style::Pixels, _ => Style::Glow } }
     /// it goes to black its own way, the whole picture changing each frame (not the black layer's fade)
     pub fn own_close(self) -> bool { matches!(self, Style::Tv | Style::Iris | Style::Blinds | Style::Pixels) }

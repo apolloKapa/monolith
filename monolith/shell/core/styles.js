@@ -17,6 +17,7 @@
 //   sounds              its own interface sound pack (sounds/<pack>), played instead of yours
 //   blobs               menus' cards, tiles and buttons as soft, slowly moving bubbles (Fluid)
 //   festive             lights along the bar, snow on the menus and the dock, snowfall (Christmas)
+//   aero                glossy domed panels and controls, sky and water light (Frutiger Aero)
 //   colors              its palette (base, mantle, crust, surface0–2, overlay0–2, text, subtext0–1, accents)
 // A style changes the whole shell, not only its colours (Cyberpunk, Liquid glass and the materials);
 // the light ones were removed in 2.9.66, keeping Material (the default), Fjord, Doodle and Terminal;
@@ -392,6 +393,46 @@ var list = [
    "peach": "#e99d62",
    "red": "#d83a48",
    "maroon": "#9b2232"
+  }
+ },
+ {
+  "name": "Frutiger Aero",
+  "id": "aero",
+  "opaque": false,
+  "radiusScale": 1.4,
+  "pill": true,
+  "font": "Google Sans Flex",
+  "aero": true,
+  "fx": "aero",
+  "fxIn": 600,
+  "fxOut": 420,
+  "onAccent": "#03243a",
+  "accentContainer": "#3db2f3",
+  "selected": "#67c3f6",
+  "desc": "Glossy gel buttons and sky-blue glass: bubbles, sunlight and fresh green",
+  "colors": {
+   "base": "#8ecbf6",
+   "mantle": "#b5defa",
+   "crust": "#eaf7ff",
+   "surface0": "#c6e6fb",
+   "surface1": "#a9d8f8",
+   "surface2": "#74b9ea",
+   "overlay0": "#4f9fd0",
+   "overlay1": "#3b88bb",
+   "overlay2": "#2a6f9f",
+   "text": "#03243a",
+   "subtext0": "#1b4a68",
+   "subtext1": "#123c58",
+   "blue": "#1596e8",
+   "sapphire": "#12b4d8",
+   "teal": "#10a89a",
+   "mauve": "#1ea7ee",
+   "pink": "#e2649f",
+   "green": "#3cb83a",
+   "yellow": "#e9b81c",
+   "peach": "#ef8a2c",
+   "red": "#e2463a",
+   "maroon": "#b02d26"
   }
  },
  {

@@ -83,6 +83,10 @@ native_build() {
     if [ "$PM_NAME" = dnf ]; then
         dnf_install gcc pkgconf-pkg-config pam-devel libxkbcommon-devel >/dev/null || return 1
     fi
+    # (Void keeps them in -devel packages too; on musl Void this is the only way to the shell)
+    if [ "$PM_NAME" = xbps ]; then
+        xbps_install gcc pkg-config pam-devel libxkbcommon-devel >/dev/null || return 1
+    fi
     target="${XDG_CACHE_HOME:-$HOME/.cache}/monolith-native-build"
     echo "  native shell: building it (a few minutes)..."
     # (pipefail: the build's own result, not tail's; an older binary left in the target folder

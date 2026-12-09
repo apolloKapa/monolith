@@ -73,7 +73,7 @@ pub fn share_out(name: &str, path: &str) -> Result<String, String> {
     let saved = std::process::Command::new("date").arg("-Iseconds").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
     let out = json!({ "monolith": "profile", "name": name, "saved": saved, "wallpaper": true, "data": snapshot(true) });
     let text = serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?;
-    std::fs::write(path, text).map_err(|_| format!("Couldn't write {path}"))?;
+    std::fs::write(path, text).map_err(|_| crate::i18n::trf("Couldn't write {}", &[&path]))?;
     Ok(format!("Exported “{name}” to {}", path.replacen(&home(), "~", 1)))
 }
 
@@ -93,7 +93,7 @@ pub fn save(name: &str, with_wall: bool) -> Result<(), String> {
 /// switched to a profile: its look, your own things as they are
 pub fn apply(name: &str) -> Result<(), String> {
     let file = list().into_iter().find(|(n, _)| n == name).map(|x| x.1).unwrap_or_else(|| file_of(name));
-    let j: Value = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).ok_or_else(|| format!("Couldn't read “{name}”"))?;
+    let j: Value = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).ok_or_else(|| crate::i18n::trf("Couldn't read “{}”", &[&name]))?;
     let Some(data) = j.get("data").filter(|d| d.is_object()) else { return Err(format!("“{name}” isn't a profile")) };
     let h = home();
     let mut next = map_text(data, &|t| if t == "~" { h.clone() } else if let Some(r) = t.strip_prefix("~/") { format!("{h}/{r}") } else { t.to_string() });

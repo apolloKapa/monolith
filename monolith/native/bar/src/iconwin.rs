@@ -727,7 +727,7 @@ impl App {
         let files = chosen.iter().filter(|i| own(i)).count();
         let entries = if sure {
             let n = deskicons::trash_count();
-            vec![off(format!("Delete {n} {} for good?", if n == 1 { "item" } else { "items" })), e(menu::I_EMPTY_YES, "Delete them"), e(menu::I_KEEP, "Keep them")]
+            vec![off(if n == 1 { crate::i18n::trf("Delete {} item for good?", &[&n]) } else { crate::i18n::trf("Delete {} items for good?", &[&n]) }), e(menu::I_EMPTY_YES, "Delete them"), e(menu::I_KEEP, "Keep them")]
         } else if chosen.len() == 1 && first.kind == Kind::Trash {
             let mut v = vec![e(menu::I_OPEN, "Open")];
             if self.icons.trash_full { v.push(e(menu::I_EMPTY, "Empty the Trash")); }

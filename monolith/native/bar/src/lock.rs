@@ -172,7 +172,10 @@ pub const OFF: u8 = 33;
 
 /// what's behind the pieces: the desktop as it was (`a`) blurring (`b`) and turning into the lock's
 /// backdrop (`c`), out = a·(1−k)² + b·k(1−k) + c·k; or the backdrop alone
-pub enum Ground<'a> { Mix(&'a [u8], &'a [u8], &'a [u8], f32), Flat(&'a [u8]) }
+pub enum Ground<'a> { Mix(&'a [u8], &'a [u8], &'a [u8], f32), Flat(&'a [u8]),
+    /// the desktop (sharp, blurred) turning into the backdrop by a lock transition (locktrans.rs) at k,
+    /// its edge's light, the intensity
+    Trans(&'a [u8], &'a [u8], &'a [u8], f32, crate::locktrans::Trans, [f32; 3], f32) }
 
 /// a piece on its way in or out: where its corner is now (px, parts of a pixel too), how big it
 /// is drawn (1 = as it is) and how solid
@@ -290,6 +293,7 @@ pub fn compose(dst: &mut [u8], dw: usize, dh: usize, ground: &Ground, pieces: &[
     let n = dst.len();
     let ground = match ground {
         Ground::Mix(a, b, c, _) if a.len() != n || b.len() != n || c.len() != n => &Ground::Flat(c),
+        Ground::Trans(a, b, c, ..) if a.len() != n || b.len() != n || c.len() != n => &Ground::Flat(c),
         g => g,
     };
     if let Ground::Flat(c) = ground { if c.len() != n { return; } }
@@ -306,6 +310,7 @@ pub fn compose(dst: &mut [u8], dw: usize, dh: usize, ground: &Ground, pieces: &[
                 let (a, b, c) = (&a[from..from + band.len()], &b[from..from + band.len()], &c[from..from + band.len()]);
                 for i in 0..band.len() { band[i] = ((a[i] as u32 * wa + b[i] as u32 * wb + c[i] as u32 * wc) >> 8) as u8; }
             }
+            Ground::Trans(a, b, c, k, tr, light, inten) => crate::locktrans::band(band, dw, dh, y0, a, b, c, *k, *tr, *light, *inten),
         }
         for pc in pieces { place_rows(band, dw, y0, y1, pc); }
         if let Some(k) = dim { for d in band.chunks_exact_mut(4) { d.copy_from_slice(&scale(px(d), k).to_le_bytes()); } }

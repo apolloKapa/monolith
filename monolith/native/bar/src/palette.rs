@@ -111,8 +111,17 @@ pub fn load() -> Colors {
     let rgba = |(r, g, b): (u8, u8, u8), a: u8| c(r, g, b, a);
     // (how see-through panels are: Transparency and Panel opacity, as the style has it. The lists'
     // and menus' fill was a fixed 80 %: see-through, unblurred, with transparency off)
+    // (Accessibility → Reduce transparency: panels solid; Increase contrast: the dimmer text as
+    // strong as the main text, outlines stronger)
+    let a11y = crate::settings::current()["theme"]["a11y"].clone();
+    let solid = a11y["solid"].as_bool() == Some(true);
+    let more = a11y["contrast"].as_bool() == Some(true);
     let see = v["shell"]["see"].as_f64().unwrap_or(0.75).clamp(0.0, 1.0) as f32;
+    let _ = solid;
+    let var = if more { on } else { var };
     let _ = light;
+    // (one-colour icons are drawn in the text's colour: icons.rs retone)
+    crate::icons::set_ink(on.0, on.1, on.2);
     Colors {
         panel: rgba(surface, (see * 255.0).round() as u8),
         edge: rgba(on, 26),
@@ -129,9 +138,16 @@ pub fn load() -> Colors {
         card: v["shell"]["card"].as_str().and_then(hex).unwrap_or_else(|| mix(surface, role("surface_container_high", (26, 26, 26)), 0.55)),
         see,
         hair: match v["shell"]["hairline"].as_str().and_then(hex) {
-            Some((r, g, b)) => c(r, g, b, (v["shell"]["hairlineAlpha"].as_f64().unwrap_or(0.55).clamp(0.0, 1.0) * 255.0).round() as u8),
+            Some((r, g, b)) => c(r, g, b, ((v["shell"]["hairlineAlpha"].as_f64().unwrap_or(0.55) * if more { 1.8 } else { 1.0 }).clamp(0.0, 1.0) * 255.0).round() as u8),
             None => match v["colors"]["outline_variant"]["default"]["color"].as_str().and_then(hex) { Some((r, g, b)) => c(r, g, b, 140), None => c(255, 255, 255, 20) },
         },
-        roles: v["colors"].as_object().map(|o| o.iter().filter_map(|(k, x)| Some((k.clone(), hex(x["default"]["color"].as_str()?)?))).collect()).unwrap_or_default(),
+        roles: {
+            let mut r: std::collections::HashMap<String, (u8, u8, u8)> = v["colors"].as_object().map(|o| o.iter().filter_map(|(k, x)| Some((k.clone(), hex(x["default"]["color"].as_str()?)?))).collect()).unwrap_or_default();
+            if more {
+                r.insert("on_surface_variant".into(), on);
+                if let Some(o) = r.get("outline").copied() { r.insert("outline_variant".into(), o); }
+            }
+            r
+        },
     }
 }

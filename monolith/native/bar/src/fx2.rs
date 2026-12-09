@@ -234,6 +234,26 @@ pub fn cyber(src: &[u8], dst: &mut [u8], w: usize, h: usize, p: f32, going: bool
     let t = tk as f32 / 30.0;
     let drain = smooth(0.0, 0.55, p);
     let red8 = [0, 1, 2].map(|c| red[c] * 255.0);
+    // (the shards' pattern doesn't move: worked out once for this size, not every pixel every
+    // frame; that was 13.6 ms of a big menu's frame)
+    thread_local! { static SHARDS: std::cell::RefCell<(usize, usize, u32, Vec<f32>)> = const { std::cell::RefCell::new((0, 0, 0, Vec::new())) }; }
+    SHARDS.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.0 != w || c.1 != h || c.2 != s.to_bits() || c.3.len() != w * h {
+            let mut v = Vec::with_capacity(w * h);
+            for y in 0..h {
+                let py = y as f32 / s;
+                for x in 0..w {
+                    let px = x as f32 / s;
+                    let (gx, gy) = ((px + py * 0.55) / 22.0, py / 22.0);
+                    let tri = if gx.fract() <= gy.fract() { 1 } else { 0 };
+                    v.push(hash(gx.floor() as i32 * 2 + tri, gy.floor() as i32 * 2, 7) * 0.55 + hash((px / 96.0) as i32 + 41, (py / 64.0) as i32 + 41, 8) * 0.2 + (1.0 - x as f32 / w as f32) * 0.25);
+                }
+            }
+            *c = (w, h, s.to_bits(), v);
+        }
+    });
+    SHARDS.with(|c| { let c = c.borrow(); let shards = &c.3;
     for y in 0..h {
         let d = &mut dst[y * row..(y + 1) * row];
         let v = y as f32 / h as f32;
@@ -242,6 +262,9 @@ pub fn cyber(src: &[u8], dst: &mut [u8], w: usize, h: usize, p: f32, going: bool
         let tear = if hash(rw + 5, tk, 6) >= 0.72 { ((hash(rw, tk, 6) - 0.5) * 0.16 * p * w as f32) as i32 } else { 0 };
         let wave = 0.04 * (v * 23.0 + t * 9.0).sin();
         let py = y as f32 / s;
+        // (the static and the specks come in blocks of 2 and 3 px: each block's worked out once)
+        let (cy2, cy3) = ((py / 2.0) as i32, (py / 3.0) as i32);
+        let (mut ck, mut cv, mut sk, mut sv) = (i32::MIN, 0.0f32, i32::MIN, 0.0f32);
         for x in 0..w {
             let o = &mut d[x * 4..x * 4 + 4];
             let sx = x as i32 + tear;
@@ -252,15 +275,15 @@ pub fn cyber(src: &[u8], dst: &mut [u8], w: usize, h: usize, p: f32, going: bool
             // crystalline shards: a slanted grid cut into triangles, bigger patches, and a front
             // rolling in from one side
             let px = x as f32 / s;
-            let (gx, gy) = ((px + py * 0.55) / 22.0, py / 22.0);
-            let tri = if gx.fract() <= gy.fract() { 1 } else { 0 };
-            let n = hash(gx.floor() as i32 * 2 + tri, gy.floor() as i32 * 2, 7) * 0.55 + hash((px / 96.0) as i32 + 41, (py / 64.0) as i32 + 41, 8) * 0.2 + (1.0 - x as f32 / w as f32) * 0.25 + wave;
+            let n = shards[y * w + x] + wave;
             let dd = (p * 1.45 - 0.25) - n;
             if dd > 0.0 {
                 // eaten: black, with red static crackling in it, then gone
                 let fade = (1.0 - dd * 3.5).clamp(0.0, 1.0);
                 if fade <= 0.0 { o.fill(0); continue; }
-                let crackle = if hash((px / 2.0) as i32 + tk, (py / 2.0) as i32, 9) >= 0.9 { 1.0 } else { 0.0 };
+                let kx = (px / 2.0) as i32;
+                if kx != ck { ck = kx; cv = if hash(kx + tk, cy2, 9) >= 0.9 { 1.0 } else { 0.0 }; }
+                let crackle = cv;
                 for ch in 0..3 { o[ch] = (red8[ch] * crackle * a / 255.0 * fade) as u8; }
                 o[3] = (a * fade) as u8;
                 continue;
@@ -268,7 +291,9 @@ pub fn cyber(src: &[u8], dst: &mut [u8], w: usize, h: usize, p: f32, going: bool
             // what's left drains to the wall's red; the shard edge just ahead of it, red-hot
             let lum = (src[i + 2] as f32 * 0.299 + src[i + 1] as f32 * 0.587 + src[i] as f32 * 0.114) / 255.0;
             let edge = smooth(-0.09, 0.0, dd);
-            let speck = if hash((px / 3.0) as i32 + tk.wrapping_mul(3), (py / 3.0) as i32, 10) >= 1.0 - 0.18 * p { 0.7 } else { 0.0 };
+            let kx = (px / 3.0) as i32;
+            if kx != sk { sk = kx; sv = if hash(kx + tk.wrapping_mul(3), cy3, 10) >= 1.0 - 0.18 * p { 0.7 } else { 0.0 }; }
+            let speck = sv;
             for ch in 0..3 {
                 let c = src[i + ch] as f32 + (red8[ch] * (lum * 1.7 + 0.1 * a / 255.0) - src[i + ch] as f32) * drain;
                 let c = c + ((red8[ch] + 30.0 * edge) * a / 255.0 - c) * edge;
@@ -277,6 +302,7 @@ pub fn cyber(src: &[u8], dst: &mut [u8], w: usize, h: usize, p: f32, going: bool
             o[3] = a as u8;
         }
     }
+    });
 }
 
 /// Doodle (fx_doodle.frag): a pencil runs round its outline, then it's scribbled in along a
@@ -356,6 +382,118 @@ pub fn doodle(src: &[u8], dst: &mut [u8], w: usize, h: usize, p: f32, going: boo
             }
             for ch in 0..3 { o[ch] = (src[i + ch] as f32 * inside * (1.0 - ink_k) + ink[ch] * ink_k).min(255.0) as u8; }
             o[3] = (a * inside * (1.0 - ink_k) + 255.0 * ink_k).min(255.0) as u8;
+        }
+    }
+}
+
+/// Frutiger Aero: the menu opens as a glass bubble blown out from the top middle (where it comes
+/// out of the bar): a round lens of it that grows until it holds the whole menu, its rim glossy
+/// with a thin film's colours (aqua, green, a touch of pink, as on a soap bubble) and bending what's
+/// under it, little bubbles rising inside as it fills; going, the bubble draws back in and pops
+pub fn aero(src: &[u8], dst: &mut [u8], w: usize, h: usize, p: f32, going: bool, s: f32) {
+    let row = w * 4;
+    if !going && p >= 1.0 { dst[..h * row].copy_from_slice(&src[..h * row]); return; }
+    let (wf, hf) = (w as f32, h as f32);
+    let (cx, cy) = (wf / 2.0, -12.0 * s);
+    let far = ((wf / 2.0).powi(2) + (hf - cy).powi(2)).sqrt() + 4.0 * s;
+    // (in: quick, then easing to rest with a touch of overshoot at the intensity set; out: back in, faster at the end)
+    let k = if going { 1.0 - p * p } else { crate::draw::out_back(p, 0.9).max(0.0) };
+    let rad = k * far;
+    let band = (26.0 * s).min(rad * 0.4).max(1.0);
+    let fade = if going { 1.0 - smooth(0.82, 1.0, p) } else { 1.0 };
+    let col = colors();
+    // (the film's colours round the rim, canvas order B, G, R)
+    let film = |ang: f32| -> [f32; 3] {
+        let t = (ang * 1.5 + p * 2.0).sin() * 0.5 + 0.5;
+        let aqua = [0.95f32, 0.85, 0.35];
+        let green = [0.55f32, 0.95, 0.55];
+        let pink = [0.85f32, 0.6, 1.0];
+        let a = if t < 0.5 { (aqua, green, t * 2.0) } else { (green, pink, (t - 0.5) * 2.0) };
+        [0, 1, 2].map(|c| a.0[c] + (a.1[c] - a.0[c]) * a.2)
+    };
+    let _ = col;
+    for y in 0..h {
+        let d = &mut dst[y * row..(y + 1) * row];
+        let dy = y as f32 + 0.5 - cy;
+        if dy.abs() >= rad { d.fill(0); continue; }
+        let half = (rad * rad - dy * dy).sqrt();
+        let inner = (rad - band).max(0.0);
+        let ih = if dy.abs() < inner { (inner * inner - dy * dy).sqrt() } else { 0.0 };
+        let (ox0, ox1) = (((cx - half).floor().max(0.0)) as usize, ((cx + half).ceil().min(wf)) as usize);
+        let (ix0, ix1) = (((cx - ih).ceil().max(0.0)) as usize, ((cx + ih).floor().min(wf)) as usize);
+        d[..ox0 * 4].fill(0);
+        d[ox1 * 4..].fill(0);
+        // (the inside: the menu as it is)
+        if ix1 > ix0 {
+            if fade >= 0.999 { d[ix0 * 4..ix1 * 4].copy_from_slice(&src[y * row + ix0 * 4..y * row + ix1 * 4]); } else { row_mul(&mut d[ix0 * 4..ix1 * 4], &src[y * row + ix0 * 4..y * row + ix1 * 4], (fade * 256.0) as u32); }
+        }
+        // (the rim: bent, lit, coloured)
+        for x in ox0..ox1 {
+            if x >= ix0 && x < ix1 { continue; }
+            let dx = x as f32 + 0.5 - cx;
+            let dist = (dx * dx + dy * dy).sqrt();
+            let o = &mut d[x * 4..x * 4 + 4];
+            if dist > rad + 0.5 { o.fill(0); continue; }
+            let cov = (rad + 0.5 - dist).clamp(0.0, 1.0);
+            let t = ((rad - dist) / band).clamp(0.0, 1.0); // 0 at the rim, 1 inside
+            // (a lens: the edge reads from further in)
+            let pull = (1.0 - t).powi(2) * band * 0.8;
+            let (sx, sy) = if dist > 0.5 { (x as f32 - dx / dist * pull, y as f32 - dy / dist * pull) } else { (x as f32, y as f32) };
+            let (sx, sy) = ((sx.max(0.0) as usize).min(w - 1), (sy.max(0.0) as usize).min(h - 1));
+            let i = sy * row + sx * 4;
+            let own = src[i + 3] as f32 / 255.0;
+            let ang = dy.atan2(dx);
+            let f = film(ang);
+            let shine = (1.0 - t).powi(3) * 0.8 + (-(((dist - (rad - band * 0.35)) / (band * 0.12)).powi(2))).exp() * 0.25;
+            let a = (own.max(shine * 0.7) * cov * fade).min(1.0);
+            for c in 0..3 {
+                let base = src[i + c] as f32;
+                o[c] = ((base + f[c] * 255.0 * shine * 0.8).min(255.0 * own.max(shine * 0.7)) * cov * fade).min(255.0 * a) as u8;
+            }
+            o[3] = (a * 255.0) as u8;
+        }
+    }
+    // (bubbles rising inside as it fills; going, a ring as it pops)
+    if let Some(mut pm) = tiny_skia::PixmapMut::from_bytes(&mut dst[..h * row], w as u32, h as u32) {
+        let tint = [0.95, 0.85, 0.4];
+        if !going {
+            let vis = smooth(0.15, 0.35, p) * (1.0 - smooth(0.7, 1.0, p));
+            for i in 0..9 {
+                let (hx, hy, hr) = (hash(i, 1, 41), hash(i, 2, 41), hash(i, 3, 41));
+                let bx = hx * wf;
+                let by = hf * (1.05 - hy * 0.3) - p * hf * (0.6 + 0.4 * hr);
+                let br = (4.0 + hr * 9.0) * s;
+                if ((bx - cx).powi(2) + (by - cy).powi(2)).sqrt() < rad - br { crate::aero::bubble(&mut pm, bx, by, br, vis, tint); }
+            }
+        } else if p > 0.75 {
+            let a = (1.0 - (p - 0.75) / 0.25).clamp(0.0, 1.0);
+            let _ = vnoise(0.0, 0.0, 0);
+            crate::aero::bubble(&mut pm, cx, (cy + rad * 0.5).max(10.0 * s), (rad * 0.5 + 20.0 * s * (p - 0.75) * 4.0).max(2.0), a * 0.8, tint);
+        }
+    }
+    let _ = tick;
+    let _ = mul;
+}
+
+#[cfg(test)]
+mod timing {
+    /// each effect's frame at a big menu's size (1000×700), coming and going: `cargo test --release
+    /// fx2_frame_times -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn fx2_frame_times() {
+        let (w, h) = (1000usize, 700usize);
+        let src: Vec<u8> = (0..w * h * 4).map(|i| if i % 4 == 3 { 255 } else { (i * 7 % 251) as u8 }).collect();
+        let mut dst = vec![0u8; w * h * 4];
+        let all: [(&str, fn(&[u8], &mut [u8], usize, usize, f32, bool, f32)); 6] = [("industrial", super::industrial), ("luxe", super::luxe), ("concrete", super::concrete), ("cyber", super::cyber), ("doodle", super::doodle), ("aero", super::aero)];
+        for (name, f) in all {
+            for going in [false, true] {
+                // (one frame first: what's made once for a size isn't a frame's cost)
+                f(&src, &mut dst, w, h, 0.5, going, 1.0);
+                let t = std::time::Instant::now();
+                for k in 0..10 { f(&src, &mut dst, w, h, 0.1 + 0.08 * k as f32, going, 1.0); }
+                eprintln!("{name:>10} {}: {:.2} ms a frame", if going { "out" } else { "in " }, t.elapsed().as_secs_f64() * 100.0);
+            }
         }
     }
 }
