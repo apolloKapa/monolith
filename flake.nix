@@ -10,13 +10,16 @@
     in
     {
       packages = each (pkgs: rec {
-        monolith = pkgs.callPackage ./nix/package.nix { src = self; };
+        monolith = pkgs.callPackage ./nix/package.nix { };
         default = monolith;
       });
 
       overlays.default = final: _prev: {
-        monolith = final.callPackage ./nix/package.nix { src = self; };
+        monolith = final.callPackage ./nix/package.nix { };
       };
+
+      # a whole NixOS with Monolith, booted in a virtual machine (nix/test.nix)
+      checks.x86_64-linux.vm = import ./nix/test.nix { pkgs = nixpkgs.legacyPackages.x86_64-linux; inherit self; };
 
       nixosModules.default = import ./nix/module.nix self;
       nixosModules.monolith = self.nixosModules.default;

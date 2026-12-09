@@ -2472,6 +2472,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                 if a.newer && !a.log.is_empty() { sub_t += &format!("  ·  {} {} since", a.log.len(), if a.log.len() == 1 { "change" } else { "changes" }); }
                 if !a.checked.is_empty() { sub_t += &format!("  ·  checked {}", a.checked); }
                 if a.state == "offline" { sub_t += "  ·  check your connection"; }
+                if a.newer && crate::helper::packaged() { sub_t += &format!("  ·  {}", crate::i18n::tr("It comes with your system's update")); }
                 let tx = x + 18.0 + 52.0 + 14.0;
                 p.text_k(pm, &head, tx * s, (mid - 10.0) * s, 19.0 * s, ink, 3);
                 p.text_k(pm, &sub_t, tx * s, (mid + 13.0) * s, 12.0 * s, fade(ink, 0.75), 0);

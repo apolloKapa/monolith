@@ -405,6 +405,8 @@ thread_local! {
     static ART: std::cell::RefCell<Option<Pixmap>> = const { std::cell::RefCell::new(None) };
 }
 pub fn set_art(px: Option<&Pixmap>) { ART.with(|a| *a.borrow_mut() = px.cloned()); }
+/// the playing song's cover lent to a drawing (the control center's media card)
+pub fn with_art<R>(f: impl FnOnce(Option<&Pixmap>) -> R) -> R { ART.with(|a| f(a.borrow().as_ref())) }
 
 /// the workspaces' style when none was picked: stockings under the Christmas style, else pills
 pub fn ws_default() -> &'static str { if crate::draw::look().fx == "christmas" { "stockings" } else { "pills" } }

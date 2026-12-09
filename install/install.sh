@@ -97,6 +97,7 @@ source "$MODULES_DIR/mango.sh"
 source "$MODULES_DIR/hdmi.sh"
 source "$MODULES_DIR/niripatches.sh"
 source "$MODULES_DIR/ui.sh"
+source "$MODULES_DIR/wizard.sh"
 source "$MODULES_DIR/strings.sh"
 
 # read the install state first (later steps create the state folder)
@@ -129,9 +130,16 @@ if [ "$UPDATE_ONLY" = true ]; then
     OPT_REPLACE_SHELLS=false   # (an update never uninstalls anything)
     WALLPAPERS=none
     IS_REINSTALL=false
-    printf "\n%sUpdating Monolith%s %s -> %s (%s)\n" "$BOLD" "$RESET" "${OLD_VERSION:-?}" "$TARGET_VERSION" "$TARGET_COMMIT"
+    # (an update: the full-screen display for its progress and its finish page, no questions)
+    if ! wizard_start "install:Update"$'\x1d'"done:Done" 0; then
+        printf "\n%sUpdating Monolith%s %s -> %s (%s)\n" "$BOLD" "$RESET" "${OLD_VERSION:-?}" "$TARGET_VERSION" "$TARGET_COMMIT"
+    fi
 else
-    run_installer_ui
+    # the full-screen wizard (modules/wizard.sh, tui.py); the plain menu when it can't be shown
+    if ! { wizard_start && wizard_run; }; then
+        wizard_stop
+        run_installer_ui
+    fi
 fi
 
 # --- install ------------------------------------------------------------------------------------
@@ -151,6 +159,13 @@ STEP_TOTAL=${#STEP_PLAN[@]}
 # take hours) left the next package asking again, halfway through, maybe with no one there. Kept
 # fresh every minute until the installer ends
 if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null; then
+    # (in the full-screen display the password has its own page; when sudo still wants one after
+    # it, or the page was left, it's asked in the plain terminal as before)
+    if [ "$WIZ_ON" = true ] && ! sudo -n true 2>/dev/null; then
+        wiz_password; _pw=$?
+        if [ "$_pw" -eq 2 ] || [ "$_pw" -eq 3 ]; then wizard_stop; echo "Nothing was changed."; exit 0; fi
+        sudo -n true 2>/dev/null || wizard_stop
+    fi
     sudo -n true 2>/dev/null || printf '\n%sMonolith needs your password once, to install its packages.%s\n' "$BOLD" "$RESET"
     sudo -v || die "Monolith needs sudo to install its packages."
     ( while kill -0 "$$" 2>/dev/null; do sudo -n true 2>/dev/null; sleep 60; done ) &
@@ -159,8 +174,10 @@ if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null; then
 fi
 
 # from here on in the panel (progress, the steps, what it's doing), when the terminal can show it
-if [ "$UPDATE_ONLY" = true ]; then progress_begin "Updating Monolith ${OLD_VERSION:-?} → $TARGET_VERSION"
-else progress_begin "Installing Monolith $TARGET_VERSION"; fi
+if [ "$UPDATE_ONLY" = true ]; then progress_begin "Updating Monolith ${OLD_VERSION:-?} → $TARGET_VERSION" "$(T "Updating Monolith {} → {}" "${OLD_VERSION:-?}" "$TARGET_VERSION")"
+else progress_begin "Installing Monolith $TARGET_VERSION" "$(T "Installing Monolith {}" "$TARGET_VERSION")"; fi
+# (the display couldn't take the install over: closed, the plain bars instead)
+[ "$PROG_WIZ" = true ] || wizard_stop
 
 step "Packages"
 install_dependencies "$PROJECT_ROOT" "$INSTALL_STATE"
@@ -178,7 +195,11 @@ step "Monolith shell"
 # and the build both failed (Gentoo without clang, or updating before the release's build was
 # uploaded) there was no shell at all, an empty screen
 if ! install_native "$PROJECT_ROOT" && [ ! -x "$NATIVE_BIN" ]; then
+    _wiz=$WIZ_ON
     progress_end
+    [ "$_wiz" = true ] && wizard_failed "Its new shell could not be downloaded or built. The shell you have stays as it was." \
+        "$(T "What went wrong is in {}" "${PROG_LOG/#$HOME/\~}")" "Try again later with: monolith install --update"
+    wizard_stop
     declare -f tui_end >/dev/null && tui_end
     printf '\n%s%sMonolith was not updated: its new shell could not be downloaded or built.%s\n' "$BOLD" "$C_RED" "$RESET"
     printf 'The shell you have stays as it was. What went wrong is in %s\n' "${PROG_LOG:-the output above}"
@@ -264,6 +285,8 @@ fi
 step "Settings"
 [ "$IS_REINSTALL" = true ] && rm -f "$SETTINGS_FILE" "$HOME/.config/monolith/next.json"
 init_settings "$PROJECT_ROOT" "$(get_wallpaper_dir)"
+# (the language picked on the installer's first page: Monolith's language too)
+wizard_save_language
 # (the login screen's background, picked in the installer's menu)
 [ "$OPT_SDDM" = true ] && sddm_save_look
 # another shell (Serpantinum) on this PC: leave it and its app colours alone
@@ -292,8 +315,9 @@ elif [ -n "${MANGO_INSTANCE_SIGNATURE:-}" ] && [ "$SHELL_WAS_RUNNING" = true ] &
     MONOLITH_STARTED=true
 fi
 
+_wiz=$PROG_WIZ
 progress_end
-if [ "$TUI_ON" = true ]; then
+if [ "$TUI_ON" = true ] || { [ "$_wiz" = true ] && [ "$WIZ_ON" = true ]; }; then
     # (the finish screen in the panel, updates too: Later / Restart now)
     draw_completion_screen
 elif [ "$UPDATE_ONLY" = true ]; then

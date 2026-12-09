@@ -95,8 +95,47 @@ def mango_keys():
     return True
 
 
+def niri_keys_file():
+    """The file niri's shortcuts are changed in, and whether it's the whole config. Monolith's own
+    config has them in config/keybinds.kdl, included from config.kdl. A config of your own (kept at
+    install), or one put into a single file for an older niri that can't `include`, has no such
+    file, or has one niri never reads: there the shortcuts are the `binds { }` block of config.kdl
+    itself. (Before, a change was written to the file niri doesn't read, and with no file at all
+    the script ended without an answer: "That didn't work".)"""
+    try:
+        main = open(NIRI_MAIN, encoding="utf-8").read()
+    except OSError:
+        return NIRI_KEYS, False
+    if os.path.isfile(NIRI_KEYS) and re.search(r'^\s*include\s+"(?:\./)?config/keybinds\.kdl"', main, flags=re.M):
+        return NIRI_KEYS, False
+    return NIRI_MAIN, True
+
+
+# (WHOLE: the keys file is the whole niri config, so only the lines inside its binds block count)
+WHOLE = False
 if MANGO:
     NIRI_KEYS = mango_keymap()
+elif not HYPR:
+    NIRI_KEYS, WHOLE = niri_keys_file()
+
+
+def bind_rows(lines):
+    """The lines that are inside a `binds { }` block (None: every line, the file is only keys)."""
+    if not WHOLE:
+        return None
+    rows, depth = set(), 0
+    for i, l in enumerate(lines):
+        bare = re.sub(r'"(?:[^"\\]|\\.)*"', '""', l).split("//", 1)[0]
+        if not depth:
+            if re.match(r"^\s*binds\s*\{", bare):
+                depth = bare.count("{") - bare.count("}")
+            continue
+        depth += bare.count("{") - bare.count("}")
+        if depth <= 0:
+            depth = 0
+            continue
+        rows.add(i)
+    return rows
 
 MODS = ["Super", "Ctrl", "Alt", "Shift"]
 MODIN = {"MOD": "Super", "SUPER": "Super", "WIN": "Super", "LOGO": "Super", "META": "Super", "MOD4": "Super",
@@ -297,8 +336,10 @@ OFF = re.compile(r"^(\s*)(?://|--|#)\s*off:\s?(.*)$")
 
 def off_lines(lines):
     """the commented-out shortcuts: [(line index, the line as it was, uncommented)]"""
-    found = []
+    found, rows = [], bind_rows(lines)
     for i, line in enumerate(lines):
+        if rows is not None and i not in rows:
+            continue
         m = OFF.match(line)
         if m:
             found.append((i, m.group(1) + m.group(2)))
@@ -313,7 +354,11 @@ def off_n(key):
 
 def niri_items():
     items, sec, n = [], "", 0
-    for line in open(NIRI_KEYS, encoding="utf-8"):
+    lines = open(NIRI_KEYS, encoding="utf-8").read().split("\n")
+    rows = bind_rows(lines)
+    for i, line in enumerate(lines):
+        if rows is not None and i not in rows:
+            continue
         h = SECTION.match(line)
         if h:
             sec = h.group(1)
@@ -355,6 +400,12 @@ def niri_edit(fn):
     res = fn(old.split("\n"))
     if isinstance(res, str):
         out({"ok": False, "error": res})
+    if WHOLE and not os.path.exists(NIRI_KEYS + ".before-settings"):
+        # (your own config, about to be changed from Settings for the first time: a copy of it as it was)
+        try:
+            shutil.copyfile(NIRI_KEYS, NIRI_KEYS + ".before-settings")
+        except OSError:
+            pass
     open(NIRI_KEYS, "w", encoding="utf-8").write("\n".join(res))
     if MANGO:
         if not mango_keys():
@@ -375,8 +426,9 @@ def niri_find(lines, key):
             return None, None
         i, line = off[n]
         return i, NIRI_BIND.match(line)
+    rows = bind_rows(lines)
     for i, line in enumerate(lines):
-        if line.strip().startswith("//"):
+        if line.strip().startswith("//") or (rows is not None and i not in rows):
             continue
         m = NIRI_BIND.match(line)
         if m and same(m.group(2), key):
@@ -780,7 +832,10 @@ def niri_config_items():
     files = sorted(glob.glob(os.path.join(root, "**", "*.kdl"), recursive=True))
     items = []
     for path in files:
-        if os.path.realpath(path) == os.path.realpath(NIRI_KEYS):
+        if os.path.realpath(path) == os.path.realpath(NIRI_KEYS) and not WHOLE:
+            continue
+        # (a keybinds.kdl that niri doesn't read: not niri's keys)
+        if WHOLE and os.path.realpath(path) == os.path.realpath(os.path.join(root, "config", "keybinds.kdl")):
             continue
         try:
             text = open(path, encoding="utf-8").read()
@@ -788,11 +843,13 @@ def niri_config_items():
             continue
         tag = "Your niri config (" + os.path.relpath(path, root) + ")"
         for body in kdl_blocks(text, "binds"):
+            # (a brace inside a command's text, "echo ${HOME}", isn't the end of the shortcut)
+            body = re.sub(r'"(?:[^"\\]|\\.)*"', lambda q: q.group(0).replace("{", "\x01").replace("}", "\x02"), body)
             for m in re.finditer(r'([A-Za-z0-9_+]+)((?:\s+[a-z-]+=(?:"[^"]*"|\S+))*)\s*\{([^{}]*)\}', body):
                 pk = parse_key(m.group(1))
                 if not pk:
                     continue
-                act = " ".join(m.group(3).split()).rstrip(";").strip()
+                act = " ".join(m.group(3).split()).rstrip(";").strip().replace("\x01", "{").replace("\x02", "}")
                 try:
                     words = shlex.split(act.split(";")[0])
                 except ValueError:
@@ -996,6 +1053,9 @@ def main():
                     if depth <= 0:
                         end = i
                         break
+            if end is None and WHOLE:
+                # (a config with no shortcuts of its own yet: a block for them, at its end)
+                return lines + ["", "binds {", head, line, "}", ""]
             if end is None:
                 return "No binds block in the keybinds file"
             lines[end:end] = ["", head, line]
@@ -1005,4 +1065,13 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    # (whatever goes wrong is said, in words: a file that can't be written, one that isn't there.
+    # It used to end without an answer, and Settings could only say "That didn't work")
+    try:
+        main()
+    except PermissionError as e:
+        out({"ok": False, "error": "Can't write %s (it isn't yours to change: check who owns it)" % (e.filename or "the keybinds file")})
+    except FileNotFoundError as e:
+        out({"ok": False, "error": "No keybinds file: %s" % (e.filename or "?")})
+    except Exception as e:  # noqa: BLE001
+        out({"ok": False, "error": "%s: %s" % (type(e).__name__, e)})

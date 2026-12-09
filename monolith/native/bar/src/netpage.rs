@@ -33,6 +33,10 @@ pub struct Data {
     pub bt_adapter: bool,
     pub bt_on: bool,
     pub bt: Vec<Bt>,
+    /// the network part has been read at all (before that nothing is known: "Looking…", not
+    /// "Wi-Fi is off"), and the Bluetooth part
+    pub read: bool,
+    pub bt_read: bool,
 }
 
 impl Data {
@@ -55,7 +59,14 @@ fn fields(line: &str) -> Vec<String> {
     v
 }
 
-pub fn read() -> Data {
+pub fn read() -> Data { read_steps(true, &mut |_, _| {}) }
+
+/// the same, saying what it has as it goes: after the connections (step 1, a tenth of a second),
+/// after the Wi-Fi list (2), and whole at the end. It was one piece: five nmcli calls, one of
+/// them a new scan (seconds, on some cards), then bluetoothctl with up to a second a call, and
+/// nothing shown until all of it was done. `rescan`: the list may be scanned anew (not on the
+/// first read of an opening: what NetworkManager has is shown first)
+pub fn read_steps(rescan: bool, step: &mut dyn FnMut(&Data, u8)) -> Data {
     let mut d = Data::default();
     d.devices = out("nmcli", &["-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "dev"]).lines().filter(|l| !l.is_empty()).map(|l| {
         let p = fields(l);
@@ -71,20 +82,25 @@ pub fn read() -> Data {
             d.ips.push((dev.clone(), p.get(1).cloned().unwrap_or_default().split('/').next().unwrap_or("").to_string()));
         }
     }
+    d.read = true;
+    step(&d, 1);
     if d.wifi_dev().is_some() && d.wifi_on {
         let saved: Vec<String> = out("nmcli", &["-t", "-f", "NAME,TYPE", "connection"]).lines().filter_map(|l| { let p = fields(l); (p.get(1).map(String::as_str) == Some("802-11-wireless")).then(|| p[0].clone()) }).collect();
-        let mut nets: Vec<Net> = out("nmcli", &["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "dev", "wifi", "list", "--rescan", "auto"]).lines().filter(|l| !l.is_empty()).map(|l| {
+        let list = |how: &str| -> Vec<Net> { out("nmcli", &["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "dev", "wifi", "list", "--rescan", how]).lines().filter(|l| !l.is_empty()).map(|l| {
             let p = fields(l);
             let g = |i: usize| p.get(i).cloned().unwrap_or_default();
             let sec = g(3).trim().to_string();
             Net { active: g(0) == "*", ssid: g(1), strength: g(2).parse().unwrap_or(0), secure: !sec.is_empty() && sec != "--", security: if sec == "--" { String::new() } else { sec }, saved: saved.contains(&g(1)) }
-        }).collect();
+        }).collect() };
+        // (what NetworkManager knows already; nothing there: scanned after all)
+        let mut nets = if rescan { list("auto") } else { let l = list("no"); if l.is_empty() { list("auto") } else { l } };
         nets.sort_by(|a, b| b.active.cmp(&a.active).then(b.saved.cmp(&a.saved)).then(b.strength.cmp(&a.strength)));
         let mut seen = std::collections::HashSet::new();
         nets.retain(|n| !n.ssid.is_empty() && seen.insert(n.ssid.clone()));
         d.nets = nets;
         d.listed = true;
     }
+    step(&d, 2);
     // Bluetooth (an adapter at all, then bluetoothctl, given up on after a second)
     d.bt_adapter = std::fs::read_dir("/sys/class/bluetooth").map(|mut r| r.next().is_some()).unwrap_or(false);
     if d.bt_adapter {
@@ -114,14 +130,28 @@ pub fn read() -> Data {
             d.bt.sort_by(|a, b| b.connected.cmp(&a.connected).then(b.paired.cmp(&a.paired)));
         }
     }
+    d.bt_read = true;
     d
 }
 
 /// read now and every 5 s while `open`
 pub fn watch(tx: Sender<Data>, open: Arc<AtomicBool>) {
     std::thread::spawn(move || {
+        // (each part shown as soon as it's read; a part not read yet in this round keeps what the
+        // round before had, so nothing on the page comes and goes)
+        let mut last: Option<Data> = None;
         while open.load(Ordering::Relaxed) {
-            if tx.send(read()).is_err() { return; }
+            let (was, txs) = (last.clone(), tx.clone());
+            let d = read_steps(last.is_some(), &mut |part: &Data, stage: u8| {
+                let mut p = part.clone();
+                if let Some(l) = &was {
+                    if stage < 2 { p.nets = l.nets.clone(); p.listed = l.listed; }
+                    p.bt_adapter = l.bt_adapter; p.bt_on = l.bt_on; p.bt = l.bt.clone(); p.bt_read = l.bt_read;
+                }
+                let _ = txs.send(p);
+            });
+            if tx.send(d.clone()).is_err() { return; }
+            last = Some(d);
             for _ in 0..50 { if !open.load(Ordering::Relaxed) { return; } std::thread::sleep(Duration::from_millis(100)); }
         }
     });
@@ -162,7 +192,9 @@ fn alpha(col: Color, a: f32) -> Color { let mut x = col; x.set_alpha((x.alpha() 
 fn word(s: u32) -> &'static str { if s > 70 { "Strong signal" } else if s > 40 { "Good signal" } else { "Weak signal" } }
 fn bars(s: u32) -> &'static str { if s > 75 { "signal_wifi_4_bar" } else if s > 50 { "network_wifi_3_bar" } else if s > 25 { "network_wifi_2_bar" } else { "network_wifi_1_bar" } }
 fn state_word(s: &str) -> String {
-    match s { "connected" => "Connected".into(), "unavailable" => "Cable unplugged".into(), "disconnected" => "Not connected".into(),
+    // (in your language: joined into a line with the adapter's name, they were never looked up,
+    // so "Connected" stood beside "Conectado")
+    match s { "connected" => crate::i18n::tr("Connected").into(), "unavailable" => crate::i18n::tr("Cable unplugged").into(), "disconnected" => crate::i18n::tr("Not connected").into(),
         _ => { let mut c = s.chars(); c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default() } }
 }
 
@@ -288,6 +320,9 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, d: &
         *y += 32.0;
     };
     match st.tab {
+        // (not read yet, the first moment of the first opening: said so. It drew what it had,
+        // nothing, as if that were the truth: "No Wi-Fi here", "Wi-Fi is off")
+        0 | 1 if !d.read => empty(p, pm, &mut y, "progress_activity", "Looking…", "", None, hits),
         0 => {
             match d.wifi_dev() {
                 None => empty(p, pm, &mut y, "wifi_off", "No Wi-Fi here", "This computer has no Wi-Fi adapter, or its driver isn't loaded.", None, hits),
@@ -296,7 +331,7 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, d: &
                     let ic = if !d.wifi_on { "wifi_off" } else { act.map_or("wifi_find", |n| bars(n.strength)) };
                     let title = if !d.wifi_on { "Wi-Fi is off".to_string() } else { act.map_or("Not connected".into(), |n| n.ssid.clone()) };
                     let sub_t = if !d.wifi_on { "Turn it on to see the networks around you".to_string() } else { act.map_or("Pick a network below to get online".into(), |n| {
-                        ["Connected".to_string(), word(n.strength).to_string(), d.ip(&dev.name)].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("  ·  ") }) };
+                        [crate::i18n::tr("Connected").to_string(), crate::i18n::tr(word(n.strength)).to_string(), d.ip(&dev.name)].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("  ·  ") }) };
                     hero(p, pm, &mut y, ic, &title, &sub_t, d.wifi_on, d.wifi_on && act.is_some(), true, Hit::Switch, hits);
                     if !d.wifi_on {
                         empty(p, pm, &mut y, "wifi_off", "Wi-Fi is off", "Turn it on and the networks around you show up here.", Some(("Turn on Wi-Fi", "wifi", Hit::TurnOn)), hits);
@@ -405,6 +440,7 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, d: &
                 hero(p, pm, &mut y, "lan", &title, &sub_t, on, on, e.state != "unavailable", Hit::Wired(e.name.clone(), !on), hits);
             }
         }
+        _ if !d.bt_read => empty(p, pm, &mut y, "progress_activity", "Looking…", "", None, hits),
         _ => {
             if !d.bt_adapter { empty(p, pm, &mut y, "bluetooth_disabled", "No Bluetooth here", "This computer has no Bluetooth adapter, or its service isn't running.", None, hits); }
             else {

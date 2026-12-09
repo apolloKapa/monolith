@@ -1220,10 +1220,10 @@ pub fn glass_ctx(name: &str, path: Option<std::path::PathBuf>, screen: (u32, u32
         std::thread::spawn(move || {
             let (w, h) = (screen.0.max(4), screen.1.max(4));
             // (a video's still made here when there's none: only the wallpaper picker made them)
-            let read = crate::wall::render(&path, w, h).or_else(|| {
+            let read = crate::wall::render_big(&path, w, h).or_else(|| {
                 if !path.to_string_lossy().contains("/live-thumbs/") { return None; }
                 let video = crate::wall::live_for(&name)?;
-                if crate::wall::make_still(&video, &path) { crate::wall::render(&path, w, h) } else { None }
+                if crate::wall::make_still(&video, &path) { crate::wall::render_big(&path, w, h) } else { None }
             });
             let Some(mut px) = read else {
                 let mut g = BACKDROPS.lock().unwrap_or_else(|e| e.into_inner());

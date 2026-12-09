@@ -194,7 +194,7 @@ impl Sounds {
             "tone" => self.file(&tone, vol, ""),
             _ => {
                 let own = if style == "file" { n["soundFile"].as_str().unwrap_or("").to_string() } else { String::new() };
-                let f = if !own.is_empty() && !urgent { own } else if urgent { "/usr/share/sounds/freedesktop/stereo/dialog-warning.oga".into() } else { "/usr/share/sounds/freedesktop/stereo/message.oga".into() };
+                let f = if !own.is_empty() && !urgent { own } else if urgent { crate::helper::data_file("sounds/freedesktop/stereo/dialog-warning.oga") } else { crate::helper::data_file("sounds/freedesktop/stereo/message.oga") };
                 self.file(&f, vol, &tone);
             }
         }

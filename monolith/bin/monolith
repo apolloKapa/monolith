@@ -21,6 +21,7 @@
 #   monolith install [--update]                   update Monolith, or change the install's choices
 #   monolith remove [--yes]                       take Monolith off this computer (asks first)
 #   monolith migrate                              point an older niri config at this shell
+#   monolith niri-config                          Monolith's niri config into ~/.config/niri (yours backed up)
 #   monolith native [on | check]                  the shell's program (on: this checkout's build, installed)
 # Works on niri and on Hyprland (start it from hyprland.conf: exec-once = monolith start --login).
 here=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
@@ -31,10 +32,19 @@ shots="$HOME/Pictures/Screenshots"
 # (niri started without systemd, from a bash whose .bashrc stops at its first line when not interactive)
 case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) PATH="$HOME/.local/bin:$PATH"; export PATH ;; esac
 
+# Monolith as a system package (NixOS: this file is in the Nix store): nothing here can be
+# changed, updates come with the system, and no installer ran in this home (see first_login)
+packaged() { case "$here" in /nix/store/*) return 0 ;; esac; return 1; }
+
 # (what's meant for the shell goes to it: see native_ipc. Not running: said)
 ipc() {
     if native_up; then native_ipc "$@"
-    else notify-send -a Monolith "Monolith isn't running" "monolith start starts it" 2>/dev/null; return 1; fi
+    else
+        notify-send -a Monolith "Monolith isn't running" "monolith start starts it" 2>/dev/null
+        # (typed in a terminal: said there too; with the shell down there's nothing to show a notification)
+        [ -t 2 ] && echo "Monolith isn't running: monolith start starts it" >&2
+        return 1
+    fi
 }
 # Every running copy of the shell, by pid: the program and its keeper, and an old Quickshell copy
 # from an older version still running when this one is installed (stopped with the rest)
@@ -49,6 +59,8 @@ shell_pids() {
 # and data it uses
 native_flag="${XDG_CONFIG_HOME:-$HOME/.config}/monolith/native"
 native_bin() {
+    # (a system package's own: NixOS's, beside this command in the Nix store)
+    if packaged && [ -x "$here/../../bin/monolith-bar" ]; then echo "$(cd "$here/../../bin" && pwd)/monolith-bar"; return 0; fi
     for b in "$HOME/.local/bin/monolith-bar" "$here/native/bar/target/release/monolith-bar" "$HOME/dotfiles/monolith/native/bar/target/release/monolith-bar"; do
         [ -x "$b" ] && { echo "$b"; return 0; }
     done
@@ -244,6 +256,112 @@ start() {
     if on_hyprland || on_mango; then setsid -f sh "$self" native-run >/dev/null 2>&1 < /dev/null
     else niri msg action spawn -- sh "$self" native-run; fi
 }
+# What the installer does in a home, for a system package (NixOS), where no installer runs: done
+# by `monolith start --login`, each part once.
+#   niri's config    Monolith's, into ~/.config/niri (niri reads the system's /etc/niri until
+#                    then, and takes this one over at once): see niri_first. In the home it can
+#                    be changed: Settings → Displays and → Keybinds write to it.
+#   wallpapers       the system's starter ones (/etc/monolith/wallpapers) into the wallpapers
+#                    folder, when it has no pictures. Never again after that: deleted ones stay gone.
+#   kitty            Monolith's kitty.conf when you have none (the colours made from the wallpaper)
+#   fastfetch        Monolith's presets
+niri_seed() {
+    src="$here/niri"
+    # (the system's: Monolith's with this system's keyboard layout, see nix/module.nix)
+    grep -qs '"monolith" "start"' /etc/niri/config/autostart.kdl && src=/etc/niri
+    [ -f "$src/config.kdl" ] || return 1
+    # made beside it and moved in whole: niri reads the config the moment config.kdl appears, and
+    # a half-copied one (its included files still on their way) is an error across the screen
+    new="$niri_conf.monolith-new"
+    rm -rf "$new"
+    mkdir -p "$(dirname "$niri_conf")" "$new" || return 1
+    cp -rL "$src/." "$new/" && chmod -R u+w "$new" || { rm -rf "$new"; return 1; }
+    # (workspaces 1-10 on the main screen, a second screen's own set: as the installer writes them)
+    if command -v bash >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 && [ -f "$here/install/modules/niri.sh" ]; then
+        bash -c '. "$1"; json=$(niri_outputs_json) || exit 0; generate_niri_workspaces "$json" > "$2.new" && [ -s "$2.new" ] && mv "$2.new" "$2"; rm -f "$2.new"' _ \
+            "$here/install/modules/niri.sh" "$new/config/workspaces.kdl" 2>/dev/null
+    fi
+    # (an older niri than the config is written for: what it doesn't know is left out. One niri
+    # wouldn't take even then isn't put there: the system's stays the one in use)
+    if command -v niri >/dev/null 2>&1 && ! niri validate -c "$new/config.kdl" >/dev/null 2>&1; then
+        python3 "$here/install/modules/niri_fit.py" "$new" >/dev/null 2>&1
+        niri validate -c "$new/config.kdl" >/dev/null 2>&1 || { rm -rf "$new"; return 1; }
+    fi
+    if [ -d "$niri_conf" ]; then
+        # (a folder without a config.kdl: the included files first, config.kdl last)
+        mkdir -p "$niri_conf/config" && cp -r "$new/config/." "$niri_conf/config/" && mv "$new/config.kdl" "$niri_conf/config.kdl"
+        rm -rf "$new"
+    else
+        mv "$new" "$niri_conf"
+    fi
+    [ -f "$niri_conf/config.kdl" ]
+}
+# niri's config at the first login, where the system's niri setup is Monolith's (NixOS:
+# programs.monolith.niriConfig, the default). As the installer does it on other distros:
+# Monolith's goes into ~/.config/niri, and a config of your own that was there is kept in
+# ~/.config/niri_backup (niri writes a config.kdl the first time it runs with none, so most
+# people who tried niri before have one; with it niri had no Monolith keys). Once: put your
+# own back afterwards and it stays. Left alone: one that names Monolith already, and one that's
+# a link (kept by home-manager or the like).
+niri_first() {
+    [ -e "$state/niri.seeded" ] && return 0
+    grep -qs '"monolith" "start"' /etc/niri/config/autostart.kdl || return 0
+    if [ ! -e "$niri_conf/config.kdl" ]; then
+        niri_seed || return 0
+    elif [ -L "$niri_conf" ] || [ -L "$niri_conf/config.kdl" ] || grep -rqs 'monolith' "$niri_conf/config.kdl" "$niri_conf/config" 2>/dev/null; then
+        :
+    else
+        bak="${niri_conf}_backup/$(date +%Y%m%d_%H%M%S)"
+        mkdir -p "${niri_conf}_backup" && mv "$niri_conf" "$bak" || return 0
+        if niri_seed; then
+            # (what its startup lines would have started at login: the clipboard's history)
+            if command -v wl-paste >/dev/null 2>&1 && command -v cliphist >/dev/null 2>&1 && ! pgrep -u "$(id -u)" -x wl-paste >/dev/null; then
+                niri msg action spawn -- sh -c 'wl-paste --type text --watch cliphist store' 2>/dev/null
+                niri msg action spawn -- sh -c 'wl-paste --type image --watch cliphist store' 2>/dev/null
+            fi
+            (sleep 8; notify-send -a Monolith "niri uses Monolith's config now" "Its keys and layout are Monolith's (Mod+Space: everything). Your own config is kept in $bak. To keep your own instead: programs.monolith.niriConfig = false; in your NixOS configuration.") >/dev/null 2>&1 &
+        else
+            mv "$bak" "$niri_conf"
+        fi
+    fi
+    : > "$state/niri.seeded"
+}
+first_login() {
+    packaged || return 0
+    state="${XDG_STATE_HOME:-$HOME/.local/state}/monolith"
+    mkdir -p "$state" 2>/dev/null || return 0
+    on_hyprland || on_mango || niri_first
+    if [ ! -e "$state/wallpapers.seeded" ] && [ -d /etc/monolith/wallpapers ]; then
+        dir=$("$(native_bin)" get wallpaper.dir 2>/dev/null | tr -d '"')
+        case "$dir" in /*) ;; *) dir="$HOME/Pictures/Wallpapers" ;; esac
+        if [ -z "$(find "$dir" -maxdepth 1 -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' -o -iname '*.gif' \) 2>/dev/null | head -n 1)" ]; then
+            mkdir -p "$dir" && cp -rL --no-preserve=mode /etc/monolith/wallpapers/. "$dir/" 2>/dev/null
+        fi
+        : > "$state/wallpapers.seeded"
+    fi
+    if [ ! -e "$state/home.seeded" ]; then
+        conf="${XDG_CONFIG_HOME:-$HOME/.config}"
+        if [ ! -e "$conf/kitty/kitty.conf" ] && [ -f "$here/kitty/kitty.conf" ]; then
+            mkdir -p "$conf/kitty" && cp -L --no-preserve=mode "$here/kitty/kitty.conf" "$conf/kitty/kitty.conf"
+        fi
+        python3 "$here/shell/scripts/fastfetch.py" seed >/dev/null 2>&1
+        : > "$state/home.seeded"
+    fi
+    return 0
+}
+# `monolith start --login` once a session, for a system package: there it's run by niri's config
+# (spawn-at-startup) AND by the system's own unit (NixOS: systemd's monolith.service, which starts
+# the shell whatever niri's config says). The first one does the login; the other finds this.
+# (The session's own name, a new one each login, in the runtime folder, which is emptied at logout.)
+login_once() {
+    packaged || return 0
+    rt="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+    id=$(printf '%s' "${NIRI_SOCKET:-${HYPRLAND_INSTANCE_SIGNATURE:-${MANGO_INSTANCE_SIGNATURE:-}}}" | tr -c 'A-Za-z0-9._-' '_')
+    [ -n "$id" ] && [ -d "$rt" ] || return 0
+    mkdir -p "$rt/monolith" 2>/dev/null
+    mkdir "$rt/monolith/login-$id" 2>/dev/null
+}
+
 # any copy of the shell (an installed one, a checkout)
 # (its own helpers first: watchers it started kept running once it had gone, one more each restart)
 stop() {
@@ -327,6 +445,25 @@ keep_clipboard() {
         tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | grep -qx "WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-wayland-1}" && return 0
     done
     setsid -f wl-clip-persist --clipboard regular >/dev/null 2>&1 < /dev/null
+}
+
+# the clipboard's history (Monolith's clipboard menu, the launcher's "clip"): cliphist keeps it,
+# fed by wl-paste for as long as the session runs. Only Monolith's niri config started that (its
+# autostart lines): on Hyprland, on mango and on niri with a config of your own nothing did, and
+# the clipboard menu stayed empty. Started here when this session has none (a moment after the
+# login, so a config that starts it itself has done so by then)
+clipboard_history() {
+    command -v wl-paste >/dev/null 2>&1 && command -v cliphist >/dev/null 2>&1 || return 0
+    [ -n "$WAYLAND_DISPLAY" ] || return 0
+    (
+        sleep "${1:-4}"
+        for p in $(pgrep -x -u "$(id -u)" wl-paste); do
+            tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q -- '--watch' || continue
+            tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | grep -qx "WAYLAND_DISPLAY=$WAYLAND_DISPLAY" && exit 0
+        done
+        setsid -f wl-paste --type text --watch cliphist store >/dev/null 2>&1 < /dev/null
+        setsid -f wl-paste --type image --watch cliphist store >/dev/null 2>&1 < /dev/null
+    ) >/dev/null 2>&1 &
 }
 
 # sound, where nothing else starts it: without systemd (Gentoo's or Artix's OpenRC, runit, dinit,
@@ -427,11 +564,15 @@ start_sound() {
 
 case "$1" in
     start)
+        if [ "$2" = "--login" ]; then login_once || exit 0; fi
         t0=$(date +%s)
         session_bus
         [ "$2" = "--login" ] && start_sound
+        # (before the shell: the wallpapers are there when it looks for one)
+        [ "$2" = "--login" ] && first_login
         start
         keep_clipboard
+        clipboard_history
         [ "$2" = "--login" ] && (reclaim_notifications "$t0") >/dev/null 2>&1 &
         [ "$2" = "--login" ] && (reclaim_shell) >/dev/null 2>&1 &
         [ "$2" = "--login" ] && (sleep 2; python3 "$here/shell/scripts/startup.py" run) &
@@ -590,6 +731,13 @@ case "$1" in
     get) b=$(native_bin) || { echo "Monolith's shell isn't installed" >&2; exit 1; }; exec "$b" get "$2" ;;
     # (installer: its name before 0.6.6, which older copies' updaters and people's habits still call)
     install|installer)
+        if packaged; then
+            echo "Monolith is part of this system's configuration here (NixOS), so there's no installer to run."
+            echo "  update:   nix flake update monolith   in your configuration's folder, then  sudo nixos-rebuild switch"
+            echo "  options:  programs.monolith.* in your configuration (nix/README.md in Monolith's repository)"
+            echo "  niri:     monolith niri-config   puts Monolith's niri config in ~/.config/niri (yours is backed up)"
+            exit 0
+        fi
         shift
         # the copy installed with Monolith, else this checkout's
         for i in "$HOME/.local/share/monolith/install/install.sh" "$here/../install/install.sh"; do
@@ -600,6 +748,10 @@ case "$1" in
     # Monolith off this computer (install/uninstall.sh asks first and says what goes)
     # (uninstall: its name before 0.6.6, still answered)
     remove|uninstall)
+        if packaged; then
+            echo "Monolith is part of this system's configuration here (NixOS): take programs.monolith.enable out of it and rebuild."
+            exit 0
+        fi
         shift
         for i in "$HOME/.local/share/monolith/install/uninstall.sh" "$here/../install/uninstall.sh"; do
             # (a copy run from outside the folder it deletes)
@@ -610,7 +762,7 @@ case "$1" in
     # Monolith as the shell on Hyprland too (or not): changes ~/.config/hypr, with a backup
     hyprland)
         mod=""
-        for i in "$HOME/.local/share/monolith/install/modules/hyprland.sh" "$here/../install/modules/hyprland.sh"; do
+        for i in "$here/install/modules/hyprland.sh" "$HOME/.local/share/monolith/install/modules/hyprland.sh" "$here/../install/modules/hyprland.sh"; do
             [ -f "$i" ] && { mod="$i"; break; }
         done
         [ -n "$mod" ] || { echo "Monolith's installer files aren't here; run: monolith install" >&2; exit 1; }
@@ -629,7 +781,7 @@ case "$1" in
         # (the module is bash's: run by it, whatever /bin/sh is here)
         if [ -z "$MONOLITH_BASH" ] && command -v bash >/dev/null 2>&1; then MONOLITH_BASH=1; export MONOLITH_BASH; exec bash "$0" "$@"; fi
         mod=""
-        for i in "$HOME/.local/share/monolith/install/modules/mango.sh" "$here/../install/modules/mango.sh"; do
+        for i in "$here/install/modules/mango.sh" "$HOME/.local/share/monolith/install/modules/mango.sh" "$here/../install/modules/mango.sh"; do
             [ -f "$i" ] && { mod="$i"; break; }
         done
         [ -n "$mod" ] || { echo "Monolith's installer files aren't here; run: monolith install" >&2; exit 1; }
@@ -666,5 +818,17 @@ print(fit[0] if fit else min(order, key=lambda k: w[k]) if order else "full")' "
         exec fastfetch -c "$cfg" "$@"
         ;;
     migrate) migrate ;;
-    *) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' ;;
+    # Monolith's niri config in ~/.config/niri, where there's another one (or none): for a system
+    # package (NixOS), whose first login leaves a config of your own alone. Yours is kept beside it.
+    niri-config)
+        [ -f "$here/niri/config.kdl" ] || { echo "Monolith's niri config isn't part of this install: monolith install sets niri up" >&2; exit 1; }
+        if [ -e "$niri_conf" ]; then
+            bak="${niri_conf}_backup/$(date +%Y%m%d_%H%M%S)"
+            mkdir -p "${niri_conf}_backup" && mv "$niri_conf" "$bak" || { echo "Couldn't move $niri_conf out of the way" >&2; exit 1; }
+            echo "Your niri config is kept in $bak"
+        fi
+        niri_seed || { echo "Couldn't write $niri_conf" >&2; exit 1; }
+        echo "Monolith's niri config is in $niri_conf (niri takes it at once; log out and in for its startup lines)"
+        ;;
+    *) sed -n '2,/^[^#]/p' "$0" | grep '^#' | sed 's/^# \{0,1\}//' ;;
 esac

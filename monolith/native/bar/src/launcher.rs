@@ -148,6 +148,9 @@ fn keys() -> Vec<Entry> {
     // (mango: its keys are made from its own copy of the niri keymap, the one Settings changes;
     // before that copy is made, from niri's, or the keymap Monolith installs)
     let mut files = vec![format!("{home}/.config/niri/config/keybinds.kdl"), format!("{home}/.config/niri/config.kdl")];
+    // (a keybinds.kdl that niri's config doesn't include (a config of your own, or one put in a
+    // single file for an older niri): not niri's keys, the shortcuts in it were listed all the same)
+    if std::fs::read_to_string(&files[1]).is_ok_and(|t| !t.lines().any(|l| { let l = l.trim(); l.starts_with("include") && l.contains("config/keybinds.kdl") })) { files.remove(0); }
     let mango = crate::mango::here();
     if mango {
         let conf = std::env::var("XDG_CONFIG_HOME").ok().filter(|c| !c.is_empty()).unwrap_or_else(|| format!("{home}/.config"));

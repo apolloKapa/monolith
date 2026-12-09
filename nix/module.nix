@@ -1,20 +1,70 @@
 # Monolith on NixOS: `programs.monolith.enable = true;` sets up what the installer sets up on other
 # distros: the shell and the programs it runs, niri as the desktop (with Monolith's niri setup as the
-# system's default config), sound, network, Bluetooth, power profiles, the lock screen's PAM
-# service, fonts and portals. Your own ~/.config/niri/config.kdl, if you have one, is used instead of
-# the default one: add  spawn-at-startup "monolith" "start" "--login"  to it then.
+# system's default config), a login screen (SDDM with Monolith's theme, unless you have another
+# display manager), starter wallpapers, sound, network, Bluetooth, power profiles, the lock screen's
+# PAM service, fonts and portals.
+#
+# What the installer does in a home (niri's config in ~/.config/niri where Settings can change it,
+# the wallpapers in ~/Pictures/Wallpapers, kitty's config) is done by `monolith start --login` at
+# the first login: see first_login in monolith/bin/monolith.
+# Your own ~/.config/niri/config.kdl, if you have one, is used as it is: add
+#   spawn-at-startup "monolith" "start" "--login"
+# to it then (or run `monolith niri-config` to change to Monolith's; yours is backed up).
 self:
-{ config, lib, pkgs, ... }:
+{ config, lib, pkgs, options, ... }:
 
 let
   cfg = config.programs.monolith;
 
-  # a package by its attribute path, or nothing when this nixpkgs doesn't have it (names change
-  # between releases; a renamed one is left out rather than stopping the whole system build)
+  # a package by its attribute path, or nothing when this nixpkgs doesn't have it or won't build
+  # it: names change between releases, and a release marks packages insecure, unfree or broken
+  # (LibreWolf is "insecure" on a stable NixOS once its version is past its end of life). One such
+  # package is left out rather than stopping the whole system from building.
   opt = path:
-    let r = builtins.tryEval (lib.attrByPath (lib.splitString "." path) null pkgs);
-    in if r.success && r.value != null && lib.isDerivation r.value then [ r.value ] else [ ];
-  any = paths: lib.take 1 (lib.concatMap opt paths);
+    let
+      r = builtins.tryEval (
+        let v = lib.attrByPath (lib.splitString "." path) null pkgs;
+        in if v != null && lib.isDerivation v then builtins.seq v.drvPath v else null
+      );
+    in if r.success && r.value != null then [ r.value ] else [ ];
+  # the first of these that's there (the later names aren't looked at: an old name of a package
+  # that has moved warns when it's read)
+  any = paths:
+    if paths == [ ] then [ ]
+    else let r = opt (lib.head paths); in if r != [ ] then r else any (lib.tail paths);
+
+  # an option of this NixOS that's on (false when this NixOS doesn't have it). The first path
+  # that exists is the one read: a newer name before the older one it replaced, which warns
+  isOn = paths:
+    let here = lib.filter (p: lib.hasAttrByPath p options) paths;
+    in here != [ ] && lib.attrByPath (lib.head here) false config == true;
+  # another login screen is set up: Monolith's is left out then
+  otherLogin = lib.any isOn [
+    [ [ "services" "displayManager" "gdm" "enable" ] [ "services" "xserver" "displayManager" "gdm" "enable" ] ]
+    [ [ "services" "greetd" "enable" ] ]
+    [ [ "services" "displayManager" "ly" "enable" ] ]
+    [ [ "services" "displayManager" "cosmic-greeter" "enable" ] ]
+  ];
+
+  # Monolith's niri setup with this system's keyboard layout (services.xserver.xkb), as the
+  # installer puts the PC's own layout in on other distros
+  xkb = config.services.xserver.xkb;
+  safe = v: lib.all (c: lib.elem c (lib.stringToCharacters "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789,_()-")) (lib.stringToCharacters v);
+  niriSetup = pkgs.runCommand "monolith-niri-setup" { } ''
+    cp -r ${cfg.package}/share/monolith/niri $out
+    chmod -R u+w $out
+    # (config.kdl too: with an older niri the package has everything in that one file)
+    for f in $out/config/input.kdl $out/config.kdl; do
+    ${lib.optionalString (xkb.layout != "" && safe xkb.layout) ''
+      sed -i 's|^\([[:space:]]*\)layout "[^"]*"|\1layout "${xkb.layout}"|' $f
+      ${lib.optionalString (xkb.variant != "" && safe xkb.variant) ''
+        grep -q '^[[:space:]]*variant ' $f || sed -i 's|^\([[:space:]]*\)layout "${xkb.layout}"|&\n\1variant "${xkb.variant}"|' $f
+      ''}
+    ''}
+    done
+  '';
+
+  wallpapers = pkgs.callPackage ./wallpapers.nix { };
 
   # the shell's scripts (Python 3 with the modules they import)
   python = pkgs.python3.withPackages (ps: with ps; [ websockets jeepney pillow ]);
@@ -59,6 +109,33 @@ in
       '';
     };
 
+    wallpapers = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Monolith's starter wallpapers (three pictures and a live one, about 16 MB). They're copied to
+        ~/Pictures/Wallpapers at the first login, when that folder has no pictures yet.
+      '';
+    };
+
+    loginScreen = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        A login screen: SDDM with Monolith's theme (your wallpaper, colours and picture from the
+        desktop). Left out when another display manager is enabled (GDM, greetd, ly, COSMIC's).
+      '';
+    };
+
+    hyprland = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Hyprland too (programs.hyprland). Monolith becomes its shell when you run
+        `monolith hyprland on` there once (it changes ~/.config/hypr, with a backup).
+      '';
+    };
+
     browser = lib.mkOption {
       type = lib.types.bool;
       default = true;
@@ -68,7 +145,40 @@ in
 
   config = lib.mkIf cfg.enable {
     programs.niri.enable = lib.mkDefault true;
-    environment.etc."niri" = lib.mkIf cfg.niriConfig { source = "${cfg.package}/share/monolith/niri"; };
+    environment.etc."niri" = lib.mkIf cfg.niriConfig { source = niriSetup; };
+    programs.hyprland.enable = lib.mkIf cfg.hyprland (lib.mkDefault true);
+
+    # The shell at login, whatever niri's config says. Monolith's niri setup starts it itself
+    # (spawn-at-startup), but niri reads ~/.config/niri/config.kdl before /etc/niri, and writes
+    # one of its own the first time it runs with none: with it there was no shell, no wallpaper
+    # and nothing that would say why. This starts it through niri (so it runs as what niri
+    # starts, with the session's environment); `monolith start --login` does its login part once
+    # a session, whichever of the two comes first, and sets the home up at the first login.
+    systemd.user.services.monolith = lib.mkIf config.programs.niri.enable {
+      description = "Monolith, the desktop shell (started at login on niri)";
+      wantedBy = [ "graphical-session.target" ];
+      after = [ "graphical-session.target" ];
+      unitConfig.ConditionEnvironment = "NIRI_SOCKET";
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${lib.getExe' config.programs.niri.package "niri"} msg action spawn -- ${cfg.package}/bin/monolith start --login";
+      };
+    };
+
+    environment.etc."monolith/wallpapers" = lib.mkIf cfg.wallpapers { source = wallpapers; };
+
+    # the login screen, when nothing else is one. The theme is part of the package
+    # (share/sddm/themes/monolith); your look is handed to it through /var/lib/monolith/login,
+    # which the shell writes to (scripts/login_sync.py) and SDDM reads
+    services.displayManager.sddm = lib.mkIf (cfg.loginScreen && !otherLogin) {
+      enable = lib.mkDefault true;
+      wayland.enable = lib.mkDefault true;
+      theme = lib.mkDefault "monolith";
+    };
+    systemd.tmpfiles.rules = lib.mkIf cfg.loginScreen [
+      "d /var/lib/monolith 0755 root root -"
+      "d /var/lib/monolith/login 2775 root users -"
+    ];
 
     environment.systemPackages = [ cfg.package ] ++ runtime;
 

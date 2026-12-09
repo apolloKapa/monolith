@@ -104,6 +104,26 @@ def systemd_autostarts():
         return False
 
 
+def for_this_desktop(e, desktop=None):
+    """Whether an entry is meant for this desktop: OnlyShowIn= must name it, NotShowIn= must not
+    (XDG_CURRENT_DESKTOP, a list). NotShowIn wasn't looked at: the copy Monolith itself writes to
+    keep KDE's xwaylandvideobridge out of niri, mango and Hyprland (NotShowIn=niri;…) was started
+    all the same wherever systemd doesn't do the autostart (Void, Gentoo, Artix)."""
+    cur = desktop if desktop is not None else os.environ.get("XDG_CURRENT_DESKTOP", "")
+    names = {n.strip().lower() for n in cur.split(":") if n.strip()}
+    if os.environ.get("NIRI_SOCKET"):
+        names.add("niri")
+    if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        names.add("hyprland")
+    if os.environ.get("MANGO_INSTANCE_SIGNATURE"):
+        names.add("mango")
+    only = {n.strip().lower() for n in e.get("OnlyShowIn", "").split(";") if n.strip()}
+    never = {n.strip().lower() for n in e.get("NotShowIn", "").split(";") if n.strip()}
+    if only and not (only & names):
+        return False
+    return not (never & names)
+
+
 def cmd_run():
     if systemd_autostarts():
         return
@@ -111,7 +131,7 @@ def cmd_run():
         e = entry(f)
         if not is_on(e) or not e.get("Exec"):
             continue
-        if e.get("OnlyShowIn") or e.get("TryExec") and not any(os.access(os.path.join(p, e["TryExec"]), os.X_OK) for p in os.environ.get("PATH", "").split(":")):
+        if not for_this_desktop(e) or e.get("TryExec") and not any(os.access(os.path.join(p, e["TryExec"]), os.X_OK) for p in os.environ.get("PATH", "").split(":")):
             continue
         args = [a for a in shlex.split(e["Exec"]) if not (len(a) == 2 and a[0] == "%")]
         try:

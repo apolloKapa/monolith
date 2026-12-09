@@ -182,14 +182,14 @@ fn mime() -> &'static Mime {
     M.get_or_init(|| {
         let (mut by_ext, mut generic) = (HashMap::new(), HashMap::new());
         // (weight:type:pattern, the heaviest first; only plain "*.ext" patterns)
-        for l in std::fs::read_to_string("/usr/share/mime/globs2").unwrap_or_default().lines() {
+        for l in std::fs::read_to_string(crate::helper::data_file("mime/globs2")).unwrap_or_default().lines() {
             let mut p = l.splitn(3, ':');
             let (Some(_), Some(ty), Some(glob)) = (p.next(), p.next(), p.next()) else { continue };
             let Some(ext) = glob.strip_prefix("*.") else { continue };
             if ext.contains(['*', '?', '[']) { continue; }
             by_ext.entry(ext.to_lowercase()).or_insert_with(|| ty.to_string());
         }
-        for l in std::fs::read_to_string("/usr/share/mime/generic-icons").unwrap_or_default().lines() {
+        for l in std::fs::read_to_string(crate::helper::data_file("mime/generic-icons")).unwrap_or_default().lines() {
             if let Some((ty, icon)) = l.split_once(':') { generic.insert(ty.to_string(), icon.to_string()); }
         }
         Mime { by_ext, generic }

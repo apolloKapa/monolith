@@ -164,6 +164,9 @@ fn read(conn: &Connection, k: &mut Known, icons: &mut crate::icons::Icons) -> Op
     let (title, status, name, theme) = (s("Title"), s("Status"), s("IconName"), s("IconThemePath"));
     // (who it is, the same each time the app starts: its Id, else its title, else its icon's name)
     let id = [s("Id"), title.clone(), name.clone()].into_iter().find(|x| !x.trim().is_empty()).unwrap_or_else(|| k.bus.clone());
+    // (KDE's xwaylandvideobridge: its icon is no app of yours either, and in these sessions the
+    // bridge itself is stopped: niri::stop_video_bridge)
+    if [&id, &title, &name].iter().any(|x| crate::niri::helper_window(x)) || title.eq_ignore_ascii_case("xwayland video bridge") { crate::niri::stop_video_bridge(); return None; }
     let menu = p.get_property::<OwnedObjectPath>("Menu").ok().map(|m| m.to_string()).filter(|m| m != "/");
     let item_is_menu = p.get_property::<bool>("ItemIsMenu").unwrap_or(false);
     let pixmap_list = p.get_property::<Vec<(i32, i32, Vec<u8>)>>("IconPixmap").ok();

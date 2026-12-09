@@ -488,7 +488,17 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let cx = right_x + (right_w - cw) / 2.0;
     crate::draw::capped(crate::draw::theme_corner(56.0, 6.0) * s, || Painter::pill(pm, cx * s, (by + 18.0) * s, cw * s, cw * s, 16.0 * s, control));
     let playing = d.media.as_ref();
-    glyph(p, pm, if playing.is_some() { "music_note" } else { "music_off" }, cx + cw / 2.0, by + 18.0 + cw / 2.0, 48.0, faint, s);
+    // (the song's cover in its square, as the bar and the Media page show it: the card only had
+    // the note. The cover the shell holds already, island's; its corners the square's)
+    let covered = playing.is_some() && crate::island::with_art(|art| match art {
+        Some(a) => {
+            let r = crate::draw::capped(crate::draw::theme_corner(56.0, 6.0) * s, || crate::draw::corner_now(16.0 * s, cw * s, cw * s));
+            crate::wfaces::cover(pm, a, cx * s, (by + 18.0) * s, cw * s, cw * s, r, 1.0);
+            true
+        }
+        None => false,
+    });
+    if !covered { glyph(p, pm, if playing.is_some() { "music_note" } else { "music_off" }, cx + cw / 2.0, by + 18.0 + cw / 2.0, 48.0, faint, s); }
     let title = playing.map(|m| if m.1.is_empty() { "Unknown".to_string() } else { m.1.clone() }).unwrap_or_else(|| "Nothing playing".into());
     let artist = playing.map(|m| m.2.clone()).unwrap_or_else(|| "Play something and it shows up here".into());
     let mid_x = right_x + right_w / 2.0;

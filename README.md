@@ -24,7 +24,11 @@ Once it's installed, **`monolith install`** opens the installer again to update,
 
 ### What the installer does
 
-It opens a menu (arrow keys or j/k, Enter, q to quit):
+It opens full screen and walks you through a few pages (arrow keys or h/j/k/l, Enter, Esc to go back, q to quit): **Language**, Welcome, Desktop, Extras, Packages, a review of everything it's about to do, your password, then the install with its steps and what it's doing, and a finish page. The language you pick (16 of them) is the installer's and becomes Monolith's too. Nothing on the PC is changed before the review page's Install.
+
+It needs python3 (it installs it when it's missing) and a terminal that isn't tiny. Without them, or with `MONOLITH_CLASSIC_UI=1`, you get the older one-page menu with the same options; `MONOLITH_PLAIN=1` gives plain text. `bash install/preview.sh` shows the pages with made-up data and installs nothing.
+
+The choices:
 
 | Option | Default | What it is |
 |---|---|---|
@@ -94,7 +98,7 @@ NixOS is set up from its configuration, so there Monolith is a flake with a modu
 
    `my-pc` is your machine's name (what `hostname` prints).
 
-3. Rebuild, then log out and pick **niri** at the login screen:
+3. Rebuild and restart. Monolith's login screen comes up; log in to **niri** there:
 
    ```sh
    sudo nixos-rebuild switch --flake /etc/nixos#my-pc
@@ -104,13 +108,17 @@ NixOS is set up from its configuration, so there Monolith is a flake with a modu
 
 4. To update later: `nix flake update monolith` in the folder with your `flake.nix`, then the same rebuild. Settings → Updates doesn't update it on NixOS.
 
-What `programs.monolith.enable` does: it installs the shell, the `monolith` command and every program the shell runs; switches niri on with Monolith's niri setup as the system default (if you already have `~/.config/niri/config.kdl`, niri uses yours: add `spawn-at-startup "monolith" "start" "--login"` to it); and turns on PipeWire, NetworkManager, Bluetooth, UPower, power-profiles-daemon, polkit, the portals, fonts and the lock screen's PAM service, each in a way your own settings override.
+What `programs.monolith.enable` does: it installs the shell, the `monolith` command and every program the shell runs; switches niri on with Monolith's niri setup as the system default (with your system's keyboard layout); sets up a login screen (SDDM with Monolith's theme, unless you have GDM, greetd, ly or COSMIC's); brings starter wallpapers; and turns on PipeWire, NetworkManager, Bluetooth, UPower, power-profiles-daemon, polkit, the portals, fonts and the lock screen's PAM service, each in a way your own settings override.
 
-Options: `programs.monolith.niriConfig = false;` keeps your own niri setup as it is, `programs.monolith.browser = false;` leaves LibreWolf out, `programs.monolith.package` takes another build.
+At your first login Monolith sets your home up, as the installer does on other distros: its niri config goes to `~/.config/niri` (where Settings → Displays and → Keybinds can change it), the wallpapers to `~/Pictures/Wallpapers`, and kitty gets its config.
+
+**If niri ran on this PC before**, you have a `~/.config/niri/config.kdl` already (niri writes one the first time it runs with none), and niri uses that: no Monolith keys, and the shell doesn't start. Run `monolith niri-config` once: it puts Monolith's niri config there and keeps yours in `~/.config/niri_backup/`. Or add `spawn-at-startup "monolith" "start" "--login"` to your own.
+
+Options: `programs.monolith.niriConfig = false;` keeps your own niri setup as it is, `programs.monolith.loginScreen = false;` leaves the login screen alone, `programs.monolith.wallpapers = false;` brings no wallpapers, `programs.monolith.browser = false;` leaves LibreWolf out, `programs.monolith.hyprland = true;` adds Hyprland (run `monolith hyprland on` there once), `programs.monolith.package` takes another build.
 
 To have a look first without changing your system, `nix build github:apolloKapa/monolith` builds the shell into `./result`.
 
-Different from the other distros for now: the module sets up niri only (not Hyprland or mango), and the SDDM login theme isn't installed. The package builds and a whole NixOS system with the module evaluates (nixos-unstable), but it hasn't been run on a real NixOS machine by me yet, so [tell me](https://github.com/apolloKapa/monolith/issues) how it goes. More in [nix/README.md](nix/README.md).
+Different from the other distros: mango isn't set up by the module, and the patched builds of niri (HDMI scaling, niri extras) aren't offered. A whole NixOS with the module is booted in a virtual machine as a test (`nix build .#checks.x86_64-linux.vm`): the login, niri with Monolith's keys, the shell starting by itself, the wallpapers and the `monolith` command. More in [nix/README.md](nix/README.md).
 
 ### Uninstall
 

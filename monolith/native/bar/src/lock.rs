@@ -135,7 +135,7 @@ fn blur(px: &mut [u8], w: usize, h: usize, r: usize, passes: usize) {
 pub fn backdrop(path: Option<&PathBuf>, w: u32, h: u32, frame: (u8, u8, u8)) -> Option<Pixmap> {
     let mut out = Pixmap::new(w, h)?;
     let (sw, sh) = ((w / 10).max(8), (h / 10).max(8));
-    let small = path.and_then(|p| crate::wall::render(p, sw, sh));
+    let small = path.and_then(|p| crate::wall::render_big(p, sw, sh));
     match small {
         Some(mut px) => {
             blur(&mut px, sw as usize, sh as usize, 3, 2);

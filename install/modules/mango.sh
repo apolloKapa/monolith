@@ -49,6 +49,8 @@ _mango_conf() {
 # Monolith's files: start (at login, its environment, its menus' layer rules), keybinds, init
 _mango_write() {
     local m="$HOME/.local/bin/monolith" d="$MANGO_DIR/monolith" src
+    # (a system package's, NixOS's: by its name, which is on every PATH there)
+    [ -x "$m" ] || ! command -v monolith >/dev/null 2>&1 || m=monolith
     mkdir -p "$d"
     cat > "$d/start.conf" <<EOF
 # Monolith starting at login, and its environment. Rewritten on every update.

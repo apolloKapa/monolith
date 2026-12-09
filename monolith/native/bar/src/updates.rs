@@ -19,7 +19,9 @@ fn shell_dir() -> Option<PathBuf> { crate::helper::shell_dir() }
 pub fn update() {
     let Some(dir) = shell_dir() else { return };
     let script = dir.join("scripts/updates.sh");
-    let cmd = "sh \"$1\" update \"$2\"; echo; echo 'Done. You can close this window.'; read -r _";
+    // (a system package, NixOS's: updated with the system. Said, with the two commands that do it)
+    let cmd = if crate::helper::packaged() { "monolith install; echo; echo 'You can close this window.'; read -r _" }
+        else { "sh \"$1\" update \"$2\"; echo; echo 'Done. You can close this window.'; read -r _" };
     // (your terminal as words, the script and folder as arguments: nothing built into a shell line)
     let t = crate::launcher::terminal_argv();
     let Some((first, rest)) = t.split_first() else { return };

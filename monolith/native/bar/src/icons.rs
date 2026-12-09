@@ -140,7 +140,7 @@ impl Icons {
                 }
             }
         }
-        ["svg", "png", "xpm"].iter().map(|e| PathBuf::from(format!("/usr/share/pixmaps/{name}.{e}"))).find(|p| p.is_file() && !p.to_string_lossy().ends_with(".xpm"))
+        ["svg", "png", "xpm"].iter().map(|e| PathBuf::from(crate::helper::data_file(&format!("pixmaps/{name}.{e}")))).find(|p| p.is_file() && !p.to_string_lossy().ends_with(".xpm"))
     }
 
     /// an icon `px` big, its colours swapped for the bar's buffers (B, G, R, A)

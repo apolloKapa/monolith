@@ -227,13 +227,22 @@ setup_niri_config() {
     generate_niri_workspaces "$json" > "$NIRI_DIR/config/workspaces.kdl"
 
     if command -v niri &>/dev/null && ! niri validate -c "$NIRI_DIR/config.kdl" >/dev/null 2>&1; then
-        # older niri versions can't `include`: merge everything into one config.kdl
-        flatten_niri_config
+        # An older niri: it refuses the WHOLE config for one option it doesn't know (and then runs
+        # its built-in one: no Monolith keys, no shell). What it doesn't know is left out, and
+        # with a niri that can't `include`, everything goes into one config.kdl (niri_fit.py)
+        local fit="" fit_dir
+        fit_dir="$(dirname "${BASH_SOURCE[0]}")"
+        if command -v python3 &>/dev/null && [ -f "$fit_dir/niri_fit.py" ]; then
+            fit="$(python3 "$fit_dir/niri_fit.py" "$NIRI_DIR" 2>&1 | head -n 3 | tr '\n' ' ')"
+        else
+            flatten_niri_config
+            fit="this niri can't split its config into files, so it's all in config.kdl"
+        fi
         if ! niri validate -c "$NIRI_DIR/config.kdl" >/dev/null 2>&1; then
             echo -e "  ${C_RED}niri:${RESET} the generated config doesn't validate, run: niri validate"
             return 0
         fi
-        echo -e "  ${C_YELLOW}niri:${RESET} this niri can't split its config into files, so it's all in config.kdl"
+        [ -n "$fit" ] && echo -e "  ${C_YELLOW}niri:${RESET} $fit"
     fi
     echo -e "  ${C_GREEN}niri:${RESET} config written to $NIRI_DIR"
 }

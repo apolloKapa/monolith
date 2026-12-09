@@ -104,7 +104,7 @@ impl State {
 
     fn window(&mut self, w: &Value) {
         let Some(id) = w["id"].as_u64() else { return };
-        if helper_window(w["app_id"].as_str().unwrap_or("")) { self.windows.remove(&id); self.tiles.remove(&id); self.sizes.remove(&id); return; }
+        if helper_window(w["app_id"].as_str().unwrap_or("")) { stop_video_bridge(); self.windows.remove(&id); self.tiles.remove(&id); self.sizes.remove(&id); return; }
         self.windows.insert(id, (w["title"].as_str().unwrap_or("").to_string(), w["workspace_id"].as_u64(), w["app_id"].as_str().unwrap_or("").to_string()));
         self.tiles.insert(id, tile_of(w));
         if let Some(sz) = tile_size(&w["layout"]) { self.sizes.insert(id, sz); }
@@ -269,35 +269,68 @@ pub fn keep_out_video_bridge() {
         let home = std::env::var("HOME").unwrap_or_default();
         let cfg = std::env::var("XDG_CONFIG_HOME").ok().filter(|s| !s.is_empty()).unwrap_or(format!("{home}/.config"));
         let mut names: Vec<String> = Vec::new();
-        for dir in [format!("{cfg}/autostart"), "/etc/xdg/autostart".into()] {
+        // (the system's entries: every folder of XDG_CONFIG_DIRS. Only /etc/xdg was looked in, and
+        // NixOS keeps none there: /run/current-system/sw/etc/xdg)
+        let mut sys: Vec<String> = std::env::var("XDG_CONFIG_DIRS").unwrap_or_default().split(':').filter(|d| !d.is_empty()).map(|d| format!("{}/autostart", d.trim_end_matches('/'))).collect();
+        if !sys.iter().any(|d| d == "/etc/xdg/autostart") { sys.push("/etc/xdg/autostart".into()); }
+        let mut from: std::collections::HashMap<String, String> = Default::default();
+        for dir in std::iter::once(format!("{cfg}/autostart")).chain(sys.iter().cloned()) {
             for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
                 let n = e.file_name().to_string_lossy().to_string();
-                if n.to_ascii_lowercase().contains("xwaylandvideobridge") && n.ends_with(".desktop") && !names.contains(&n) { names.push(n); }
+                if n.to_ascii_lowercase().contains("xwaylandvideobridge") && n.ends_with(".desktop") && !names.contains(&n) { from.insert(n.clone(), format!("{dir}/{n}")); names.push(n); }
             }
         }
         for n in &names {
             let mine = format!("{cfg}/autostart/{n}");
-            let text = std::fs::read_to_string(&mine).or_else(|_| std::fs::read_to_string(format!("/etc/xdg/autostart/{n}"))).unwrap_or_default();
+            let text = std::fs::read_to_string(&mine).or_else(|_| std::fs::read_to_string(from.get(n).cloned().unwrap_or_default())).unwrap_or_default();
             if text.is_empty() { continue; }
             if let Some(t) = not_show_in(&text, &["niri", "Niri", "mango", "Hyprland"]) {
                 let _ = std::fs::create_dir_all(format!("{cfg}/autostart"));
                 let _ = std::fs::write(&mine, t);
             }
         }
-        // (running now: stopped; looked for again for a minute, autostart can come later)
-        let uid = unsafe { libc::getuid() };
+        // (running now: stopped; looked for again for a minute, autostart can come later. After
+        // that, whenever its window or its tray icon turns up: stop_video_bridge)
         for _ in 0..12 {
-            for e in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
-                let Ok(pid) = e.file_name().to_string_lossy().parse::<i32>() else { continue };
-                let Ok(cmd) = std::fs::read(format!("/proc/{pid}/cmdline")) else { continue };
-                let argv0 = String::from_utf8_lossy(cmd.split(|b| *b == 0).next().unwrap_or_default()).to_string();
-                if argv0.rsplit('/').next() != Some("xwaylandvideobridge") { continue; }
-                let owner = std::fs::metadata(format!("/proc/{pid}")).map(|m| std::os::unix::fs::MetadataExt::uid(&m)).ok();
-                if owner == Some(uid) { unsafe { libc::kill(pid, libc::SIGTERM); } }
-            }
+            stop_bridge_now();
             std::thread::sleep(Duration::from_secs(5));
         }
     });
+}
+
+/// the bridge's window or tray icon turned up, whenever in the session (started late, by an app,
+/// by hand, after the first minute's watch): stopped, in these sessions only. At most once every
+/// few seconds, off the shell's thread
+pub fn stop_video_bridge() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    if !crate::hypr::here() && std::env::var_os("NIRI_SOCKET").is_none() && !crate::mango::here() { return; }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    if now.saturating_sub(LAST.swap(now, Ordering::Relaxed)) < 3 { return; }
+    std::thread::spawn(|| { stop_bridge_now(); std::thread::sleep(Duration::from_secs(2)); stop_bridge_now(); });
+}
+
+/// whether a process is the bridge, by what it was started as or the file it runs. Not by the
+/// exact name alone: on NixOS the program is wrapped and runs as ".xwaylandvideobridge-wrapped",
+/// which the exact name never matched (the black window stayed)
+fn bridge_name(argv0: &str, exe: &str) -> bool {
+    let base = |p: &str| p.rsplit('/').next().unwrap_or("").to_ascii_lowercase();
+    let is = |n: String| n == "xwaylandvideobridge" || n == ".xwaylandvideobridge-wrapped" || n == "xwaylandvideobridge-wrapped";
+    is(base(argv0)) || is(base(exe.trim_end_matches(" (deleted)")))
+}
+
+/// every xwaylandvideobridge of yours asked to end
+fn stop_bridge_now() {
+    let uid = unsafe { libc::getuid() };
+    for e in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let Ok(pid) = e.file_name().to_string_lossy().parse::<i32>() else { continue };
+        let Ok(cmd) = std::fs::read(format!("/proc/{pid}/cmdline")) else { continue };
+        let argv0 = String::from_utf8_lossy(cmd.split(|b| *b == 0).next().unwrap_or_default()).to_string();
+        let exe = std::fs::read_link(format!("/proc/{pid}/exe")).map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+        if !bridge_name(&argv0, &exe) { continue; }
+        let owner = std::fs::metadata(format!("/proc/{pid}")).map(|m| std::os::unix::fs::MetadataExt::uid(&m)).ok();
+        if owner == Some(uid) { unsafe { libc::kill(pid, libc::SIGTERM); } }
+    }
 }
 
 /// a .desktop file's text with these desktops added to its NotShowIn= (in [Desktop Entry]), or
@@ -326,6 +359,9 @@ mod bridge_tests {
         assert!(not_show_in(&b, &["niri", "Niri", "mango"]).is_none());
         let c = not_show_in("[Desktop Entry]\nNotShowIn=GNOME\nName=X\n", &["niri"]).unwrap();
         assert_eq!(c, "[Desktop Entry]\nNotShowIn=GNOME;niri;\nName=X\n");
+        assert!(bridge_name("xwaylandvideobridge", "") && bridge_name("/usr/bin/xwaylandvideobridge", "/usr/bin/xwaylandvideobridge"));
+        assert!(bridge_name("/nix/store/abc-xwaylandvideobridge-0.4/bin/.xwaylandvideobridge-wrapped", "") && bridge_name("x", "/nix/store/abc/bin/.xwaylandvideobridge-wrapped"));
+        assert!(!bridge_name("firefox", "/usr/lib/firefox/firefox") && !bridge_name("vim", "/usr/bin/vim"));
         assert!(helper_window("org.kde.xwaylandvideobridge") && helper_window("XwaylandVideoBridge") && !helper_window("firefox"));
     }
 }

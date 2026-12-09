@@ -16,10 +16,17 @@ HYPR_MODULES="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 # config's keys stay; another shell's become Monolith's, merge_keys.py). Kept in the keybinds
 # file, so an update keeps the choice. Set by the installer's menu.
 HYPR_KEYS="${HYPR_KEYS:-}"
-# Monolith's folder helper: the installed shell's copy, or the repo's
+# The `monolith` command as a config calls it: the installed one by its full path (a session's PATH
+# may lack ~/.local/bin). A system package's (NixOS) by its name: it's on every PATH there, and
+# its own path changes with every update.
+hypr_monolith_cmd() {
+    if [ -x "$HOME/.local/bin/monolith" ] || ! command -v monolith >/dev/null 2>&1; then echo "$HOME/.local/bin/monolith"; else echo monolith; fi
+}
+# Monolith's folder helper: the copy beside these modules (an installed shell's, or a system
+# package's), the installed shell's, or the repo's
 hypr_files() {
     local f
-    for f in "$HOME/.local/share/monolith/shell/scripts/hypr_files.py" "$HYPR_MODULES/../../monolith/shell/scripts/hypr_files.py"; do
+    for f in "$HYPR_MODULES/../../shell/scripts/hypr_files.py" "$HOME/.local/share/monolith/shell/scripts/hypr_files.py" "$HYPR_MODULES/../../monolith/shell/scripts/hypr_files.py"; do
         [ -f "$f" ] && { python3 "$f" "$@"; return; }
     done
     return 1
@@ -58,7 +65,8 @@ hypr_switched() {
 
 # start (Monolith at login, its environment) and keybinds (in sections), in Monolith's folder
 _hypr_write() {
-    local kind="$1" c m="$HOME/.local/bin/monolith" src
+    local kind="$1" c m src
+    m="$(hypr_monolith_cmd)"
     [ "$kind" = lua ] && c="--" || c="#"
     src="$(hypr_keys_source)"
     if [ "$kind" = lua ]; then
@@ -102,7 +110,8 @@ EOF
 }
 # the keys you changed in Settings, put back on the freshly made keybinds (shell/scripts/keys.py)
 _hypr_my_changes() {
-    local k="$HOME/.local/share/monolith/shell/scripts/keys.py"
+    local k="$HYPR_MODULES/../../shell/scripts/keys.py"
+    [ -f "$k" ] || k="$HOME/.local/share/monolith/shell/scripts/keys.py"
     [ -f "$k" ] || k="$HYPR_MODULES/../../monolith/shell/scripts/keys.py"
     if [ -f "$k" ] && [ -f "$HOME/.config/monolith/keys-hyprland.json" ]; then python3 "$k" hypr-apply --hyprland; else cat; fi
 }
@@ -114,7 +123,7 @@ _hypr_turn_off() {
     if [ "$kind" = lua ]; then c="-- "; ext="lua"; else c="# "; ext="conf"; fi
     # another shell's keys and start-up lines (its bar, notifications, wallpaper) go first, whatever
     # shell it is (the keys come back as Monolith's in Monolith's file)
-    [ -n "$(hypr_keys_source)" ] && python3 "$HYPR_MODULES/merge_keys.py" hypr "$HYPR_DIR" "$(hypr_keys_source)" "$HOME/.local/bin/monolith" "$kind" >/dev/null 2>&1
+    [ -n "$(hypr_keys_source)" ] && python3 "$HYPR_MODULES/merge_keys.py" hypr "$HYPR_DIR" "$(hypr_keys_source)" "$(hypr_monolith_cmd)" "$kind" >/dev/null 2>&1
     # Monolith's own key layout: every other key goes too (it would fire alongside), except mouse
     # drags and gestures; whole statements, never half of one (that would break the config)
     if [ "$(_hypr_keys_choice)" = monolith ]; then

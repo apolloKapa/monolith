@@ -444,6 +444,17 @@ pub fn decode(path: &PathBuf) -> Option<Pixmap> {
 }
 
 /// the picture `w` x `h`, cropped to fill, in the buffers' order (B, G, R, A)
+/// `render` for a screen-sized picture, one at a time. A wallpaper is read whole before it's cut
+/// to the screen (a 24 MP photo is 96 MB, whatever the screen), and at the start the screen's
+/// wallpaper, the glass's copy of it and the lock screen's were all read at once, each on its own
+/// thread: three whole photos in memory for a moment, a peak of 190 MB on a full-HD screen. In
+/// turn, the peak is one photo
+pub fn render_big(path: &PathBuf, w: u32, h: u32) -> Option<Vec<u8>> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    render(path, w, h)
+}
+
 pub fn render(path: &PathBuf, w: u32, h: u32) -> Option<Vec<u8>> {
     let src = decode(path)?;
     let mut out = Pixmap::new(w, h)?;

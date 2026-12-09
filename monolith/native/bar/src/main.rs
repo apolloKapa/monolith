@@ -1359,6 +1359,8 @@ struct App {
     /// each surface's frame pacing: when its last frame was asked to be told about (until the
     /// compositor shows it), whether another draw was asked for meanwhile, the surface
     pace: std::collections::HashMap<wayland_client::backend::ObjectId, (Option<Instant>, bool, wl_surface::WlSurface, u32)>,
+    /// the surfaces drawn in this round of the loop (hold): their pictures aren't even sent yet
+    pace_now: Vec<wayland_client::backend::ObjectId>,
     /// drawing for an animation's frame (never held)
     in_frame: bool,
     /// a menu is being drawn for its moving lines alone (scan_frame), nothing on it changed
@@ -1386,7 +1388,7 @@ struct App {
     /// each surface's last frame drawn for (the compositor's time): its other callbacks for that
     /// same frame skipped. A draw between frames asks for one more; each was drawn, so they piled up
     /// (the Network page went to 370 draws a second, over one a frame)
-    frame_seen: std::collections::HashMap<wayland_client::backend::ObjectId, u32>,
+    frame_seen: std::collections::HashMap<wayland_client::backend::ObjectId, (u32, u8)>,
     /// a menu being moved with Super held: (which: 0 hub, 1 Settings, 2 launcher; its name; where
     /// it was pressed on it; its top and left; moved yet), and the last Super-press (page, when)
     /// a menu held with Super: (which, its page, how far the pointer has gone since the press,
@@ -1917,6 +1919,7 @@ fn main() {
         alt: Default::default(),
         alt_win: None,
         pace: Default::default(),
+        pace_now: Vec::new(),
         in_frame: false,
         scan_call: false,
         refresh_wait: false,
@@ -2135,6 +2138,8 @@ fn main() {
             if m.art.as_deref() != app.media_art.as_ref().map(|a| a.0.as_str()) {
                 app.media_art = m.art.as_ref().and_then(|a| widgets::art(a, 240).map(|px| (a.clone(), px)));
                 island::set_art(app.media_art.as_ref().map(|a| &a.1));
+                // (the control center's media card shows it: drawn again with the new cover)
+                if app.hub.as_ref().is_some_and(|h| h.tab == 0 && h.p.closing.is_none()) { app.draw_hub(); }
             }
             // (a new song, and a lyrics widget showing: its lyrics looked for)
             let key = format!("{}\u{1}{}", m.artist, m.title);
@@ -2710,6 +2715,8 @@ fn main() {
         if app.levels_due { app.draw_levels(); }
         // (a menu's key came with another menu open: the new one is made now, the journey starts)
         if app.morph_from.is_some() { app.morph_resolve(); }
+        // (this round's pictures go to the screen now: the wait for its answer starts here)
+        app.pace_sent();
         // (text changed by something other than a key, a field cleared by its ×, a password taken
         // off the lock screen: its letters leaving are drawn too)
         if !app.typing_on && typed::moving() { app.typing_kick(); }
@@ -4687,8 +4694,8 @@ impl App {
         let video_turn = b.wall.live.as_ref().is_some_and(|l| l.gpu.is_some()) || b.wall.live_old.iter().any(|l| l.leave_out);
         let from = b.wall.shown.clone().filter(|o| *o != path && !video_turn && wall::transition(&settings::current()).is_some());
         std::thread::spawn(move || {
-            let Some(px) = wall::render(&path, w, h) else { return };
-            let old = from.and_then(|o| wall::render(&o, w, h));
+            let Some(px) = wall::render_big(&path, w, h) else { return };
+            let old = from.and_then(|o| wall::render_big(&o, w, h));
             let _ = tx.send((name, path, w, h, px, old));
         });
     }
@@ -5370,7 +5377,7 @@ impl App {
         h.p.first_draw();
         let progress = if dynamic { match &mut h.dynm { Some(d) => d.step(closing), None => if closing { 0.9985 } else { 0.0005 } } } else { h.p.progress(hub::OPEN_MS, hub::CLOSE_MS) };
         if closing && progress <= 0.0 { h.p.gone(); self.hub = None; mediapage::forget(); self.media_feed_sync(self.media_shown); return; }
-        if h.tab == 6 && !closing && !self.media_feed.load(Ordering::Relaxed) { self.media_feed_sync(self.media_shown); }
+        if (h.tab == 6 || h.tab == 0) && !closing && !self.media_feed.load(Ordering::Relaxed) { self.media_feed_sync(self.media_shown); }
         let Some(h) = &mut self.hub else { return };
         if h.ht.goal() <= 0.0 { h.ht = draw::Tween::at(h.p.size.1 as f32); }
         // (what the threads read for Overview and Monitor, in)
@@ -9117,14 +9124,25 @@ impl App {
     /// undoes what they don't take); what went wrong said on its row. Whether it went
     fn keys_py(&mut self, key: &str, args: &[&str]) -> bool {
         let Some(d) = makepal::shell_dir() else { return false };
-        let out = std::process::Command::new("python3").arg(d.join("scripts/keys.py")).args(args).stderr(std::process::Stdio::null()).output().map(|o| o.stdout).unwrap_or_default();
+        let ran = std::process::Command::new("python3").arg(d.join("scripts/keys.py")).args(args).output();
+        let out = ran.as_ref().map(|o| o.stdout.clone()).unwrap_or_default();
         let v: serde_json::Value = serde_json::from_slice(&out).unwrap_or_default();
         if v["ok"].as_bool() == Some(true) {
             if let Some(w) = &mut self.settings_win { w.st.bind_msg = None; w.st.refresh(); }
             self.draw_settings();
             return true;
         }
-        let err = v["error"].as_str().unwrap_or("That didn't work").to_string();
+        // (no answer at all: why, in words. It only said "That didn't work", which told nobody
+        // whether Python was missing or what the script had tripped over)
+        let why = || match &ran {
+            Err(_) => "Python (python3) isn't installed, and the shortcuts are changed with it".to_string(),
+            Ok(o) => {
+                let said = String::from_utf8_lossy(&o.stderr);
+                let last = said.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().chars().take(140).collect::<String>();
+                if last.is_empty() { "That didn't work".to_string() } else { format!("That didn't work: {last}") }
+            }
+        };
+        let err = v["error"].as_str().map(String::from).unwrap_or_else(why);
         // (another shortcut has those keys: it can give them up, unless it's in your own config)
         let can = err.contains("is already used in") && !err.contains("your own config");
         let keys = args.get(if args.first() == Some(&"change") { 2 } else { 1 }).copied().unwrap_or("").to_string();
@@ -10360,7 +10378,8 @@ impl App {
         let i = &prefs::load()["idle"];
         // (the Media menu open too: with no media widget anywhere and idle's "Not while playing"
         // off, it said "Nothing is playing" whatever played)
-        let menu = self.hub.as_ref().is_some_and(|h| h.tab == 6 && h.p.closing.is_none())
+        // (and the control center's first page, for its media card's cover)
+        let menu = self.hub.as_ref().is_some_and(|h| (h.tab == 6 || h.tab == 0) && h.p.closing.is_none())
             || self.notelist.as_ref().is_some_and(|n| n.side && n.p.closing.is_none());
         let want = shown || menu || (i["enabled"].as_bool() == Some(true) && i["mediaPauses"].as_bool() != Some(false));
         if want != self.media_feed.load(Ordering::Relaxed) {
@@ -13567,8 +13586,22 @@ impl CompositorHandler for App {
     fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &wl_surface::WlSurface, time: u32) {
         if self.typing_asked.as_ref().is_some_and(|a| &a.0 == surface) { self.typing_asked = None; }
         // (another callback for a frame already drawn for: one draw a frame)
-        if self.frame_seen.insert(surface.id(), time) == Some(time) { return; }
-        // (surfaces come and go: forgotten now and then, at worst one frame drawn twice)
+        // (An answer with the same time as the last one was simply left out. But a bar draws in a
+        // fraction of a millisecond: its NEXT frame's answer can come back inside the same
+        // millisecond, with the same time. Left out, nothing was ever asked again (the bar still
+        // waited for that answer), and from then on nothing on that bar animated: no gliding
+        // workspace mark, no hover highlight, until the shell was restarted. About one start in
+        // three here. Such an answer now waits for the next frame instead: asked for again)
+        let seen = self.frame_seen.entry(surface.id()).or_insert((time.wrapping_add(1), 0));
+        if seen.0 == time {
+            seen.1 = seen.1.saturating_add(1);
+            // (never more than a few times for one time: a compositor whose clock stands still)
+            if seen.1 <= 6 {
+                surface.frame(&self.qh, FrameCallbackData(surface.clone()));
+                surface.commit();
+                return;
+            }
+        } else { *seen = (time, 0); }
         if self.frame_seen.len() > 256 { self.frame_seen.clear(); }
         self.in_frame = true;
         self.redraw_surface(surface);
@@ -13694,7 +13727,17 @@ impl App {
     fn hold(&mut self, s: &wl_surface::WlSurface) -> bool {
         // (a carried menu's recipe: drawn to be looked at now, whatever frame is waited for)
         if finish::carry_capturing() { return false; }
+        // (drawn already in this round of the loop, the picture not even sent yet: this one waits
+        // for it like any other. The wait was counted from when that draw STARTED: on a slow
+        // processor or a big screen one picture of Settings takes longer than the whole wait, so
+        // nothing ever waited. A touchpad sends a hundred scroll steps a second; each was drawn
+        // whole, one after the other with no word to the screen in between, every picture in
+        // new memory (the last ones not given back yet): the menu froze, the shell took over a
+        // gigabyte and died. The wait now starts when the round's pictures are sent: pace_sent)
+        let fresh = self.pace_now.contains(&s.id());
         let e = self.pace.entry(s.id()).or_insert_with(|| (None, false, s.clone(), 0));
+        if fresh && !self.in_frame && e.0.is_some() { e.1 = true; return true; }
+        if !fresh { self.pace_now.push(s.id()); }
         if self.in_frame {
             // (a frame's own draw is this frame's picture too: what's asked for after it (the
             // pointer's next step, a millisecond later) waits for the next frame like any other.
@@ -13722,6 +13765,19 @@ impl App {
         e.3 = e.3.wrapping_add(1);
         s.frame(&self.qh, PaceFrame(s.clone(), e.3));
         false
+    }
+
+    /// the round's pictures are on their way to the screen (the loop is about to send them): the
+    /// wait for the screen's answer starts now, not when their drawing started, and a draw that
+    /// waits for one is looked at again when that wait is over
+    fn pace_sent(&mut self) {
+        if self.pace_now.is_empty() { return; }
+        let now = Instant::now();
+        let mut waits = false;
+        for id in std::mem::take(&mut self.pace_now) {
+            if let Some(e) = self.pace.get_mut(&id) { if e.0.is_some() { e.0 = Some(now); waits |= e.1; } }
+        }
+        if waits { let _ = self.handle.insert_source(Timer::from_duration(PACE_WAIT + Duration::from_millis(1)), |_, _, app: &mut App| { app.pace_flush(); TimeoutAction::Drop }); }
     }
 
     /// a frame on screen: the draw that waited for it, if any
@@ -13801,7 +13857,10 @@ impl App {
     /// draws still waiting on frames that never came (a surface off screen); gone surfaces forgotten
     fn pace_flush(&mut self) {
         self.pace.retain(|_, e| e.2.is_alive());
-        let late: Vec<wl_surface::WlSurface> = self.pace.values_mut().filter(|e| e.1 && e.0.is_none_or(|t| t.elapsed() >= PACE_WAIT)).map(|e| { e.0 = None; e.1 = false; e.2.clone() }).collect();
+        // (not one drawn in this very round: its wait starts when the round ends, pace_sent)
+        let now = std::mem::take(&mut self.pace_now);
+        let late: Vec<wl_surface::WlSurface> = self.pace.values_mut().filter(|e| e.1 && e.0.is_none_or(|t| t.elapsed() >= PACE_WAIT) && !now.contains(&e.2.id())).map(|e| { e.0 = None; e.1 = false; e.2.clone() }).collect();
+        self.pace_now = now;
         // (a draw that waited the whole time: the screen never said the last picture was shown.
         // Counted in the log (every 50th): many of these in a row is a menu moving in jerks)
         if !late.is_empty() {

@@ -8,7 +8,7 @@
 
 DNF_MAP_FILE="$PM_MODULES_DIR/dnf-map.txt"
 
-PM_BOOTSTRAP_TOOLS=(fzf jq curl git pciutils unzip fontconfig)
+PM_BOOTSTRAP_TOOLS=(fzf jq curl git pciutils unzip fontconfig python3)   # (python3: the full-screen installer, tui.py)
 PM_EXTRA_PKGS=()
 PM_SDDM_EXTRA_PKGS=()
 

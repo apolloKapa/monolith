@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-PM_BOOTSTRAP_TOOLS=(fzf jq curl git pciutils unzip fontconfig base-devel)
+PM_BOOTSTRAP_TOOLS=(fzf jq curl git pciutils unzip fontconfig base-devel python)   # (python: the full-screen installer, tui.py)
 
 # Artix: a service's start script is a package of its own, one for each init (networkmanager-openrc,
 # sddm-runit, bluez-dinit...): without it the service can't be switched on (no login screen at

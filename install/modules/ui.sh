@@ -119,6 +119,7 @@ cleanup_terminal() {
     # (the install stopped halfway, an error or Ctrl+C: its last lines, and where the rest is)
     local stopped=$PROG_ON
     progress_end
+    declare -f wizard_stop >/dev/null && wizard_stop
     tui_end
     printf "\e[?25h\e[?7h" 2>/dev/null || true
     stty echo icanon 2>/dev/null || true
@@ -371,8 +372,9 @@ read_key() {
 }
 
 # the login screen: Monolith's SDDM theme, the display manager that's there now, Wayland or X11
-manage_sddm_menu() {
-    local current_dm=""
+# the login screen (display manager) this PC starts now, in CURRENT_DM ("" when none)
+current_login_manager() {
+    local current_dm="" dm
     local dms=("gdm" "gdm3" "lightdm" "sddm" "lxdm" "lxdm-gtk3" "ly")
     for dm in "${dms[@]}"; do
         if systemctl is-enabled "$dm.service" &>/dev/null || systemctl is-active "$dm.service" &>/dev/null; then
@@ -393,7 +395,12 @@ manage_sddm_menu() {
             done
         fi
     fi
+    CURRENT_DM=$current_dm
+}
 
+manage_sddm_menu() {
+    current_login_manager
+    local current_dm=$CURRENT_DM
     local keep_cur=$MENU_CUR
     MENU_CUR=0
     while true; do
@@ -747,7 +754,10 @@ steps_write() {
     printf '%s' "$out" > "$PROG_DIR/steps.new" && mv -f "$PROG_DIR/steps.new" "$PROG_DIR/steps"
 }
 
-progress_begin() {   # progress_begin TITLE
+# progress_begin TITLE: the install's output into the log from here on, the screen showing the
+# steps instead. In the full-screen display when it's up (PROG_WIZ), else the panel drawn here
+PROG_WIZ=false
+progress_begin() {
     tui_ok || return 0
     if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null && ! sudo -n true 2>/dev/null; then return 0; fi
     mkdir -p "${PROG_LOG%/*}" && : > "$PROG_LOG" || return 0
@@ -756,6 +766,13 @@ progress_begin() {   # progress_begin TITLE
     PROG_TTY=$(tty 2>/dev/null); PROG_TTY=${PROG_TTY#/dev/}
     now_s; PROG_T0=$NOW
     : > "$PROG_DIR/steps"
+    if [ "${WIZ_ON:-false}" = true ] && ui_send progress "${2:-$1}" "$PROG_LOG" "$PROG_TTY" "$(IFS=$'\x1d'; printf '%s' "${STEP_PLAN[*]}")"; then
+        PROG_WIZ=true
+        exec 3>&1 4>&2 >>"$PROG_LOG" 2>&1
+        PROG_ON=true
+        PROG_PID=""
+        return 0
+    fi
     tui_begin
     exec 3>&1 4>&2 >>"$PROG_LOG" 2>&1
     PROG_ON=true
@@ -765,7 +782,8 @@ progress_begin() {   # progress_begin TITLE
 progress_end() {
     [ "$PROG_ON" = true ] || return 0
     PROG_ON=false
-    kill "$PROG_PID" 2>/dev/null; wait "$PROG_PID" 2>/dev/null
+    PROG_WIZ=false
+    if [ -n "$PROG_PID" ]; then kill "$PROG_PID" 2>/dev/null; wait "$PROG_PID" 2>/dev/null; fi
     exec 1>&3 2>&4 3>&- 4>&-
     rm -rf "$PROG_DIR"
 }
@@ -843,6 +861,13 @@ step() {
         STEP_DONE+=("$1"); STEP_TIMES+=("$NOW")
         steps_write
         printf '\n==> %s\n' "$1"
+        if [ "$PROG_WIZ" = true ] && ! ui_send step "$1" >&3 2>&4; then
+            # (the full-screen display stopped halfway: the install goes on in the panel)
+            PROG_WIZ=false
+            tui_begin >&3
+            ( trap - EXIT INT TERM; progress_loop ) >&3 2>/dev/null &
+            PROG_PID=$!
+        fi
         return 0
     fi
     local w=30 from=$(( (STEP_N - 1) * 30 / total )) to=$(( STEP_N * 30 / total )) f i bar
@@ -887,48 +912,12 @@ completion_lines() {
         for k in "${FAILED_PKGS[@]}"; do DONE_LINES+=("  ${C_YELLOW}• ${k}${RESET}"); done
         DONE_LINES+=("")
     fi
-    local msgs=()
-    if [ "$UPDATE_ONLY" = true ]; then
-        msgs+=("A restart makes sure everything (keybinds, login screen, services) uses the new version.")
-    elif [ "$DESKTOP" = mango ] && [ "$MONOLITH_STARTED" = true ]; then
-        msgs+=("Monolith is running again on mango, updated."
-               "Your keys are in the welcome tour (monolith welcome). \`monolith mango off\` puts your old config back.")
-    elif [ "$DESKTOP" = mango ]; then
-        if command -v mango >/dev/null 2>&1; then
-            msgs+=("Log out and pick Mango on the login screen: Monolith starts there, with the same keys as on niri."
-                   "Your own keys go in ~/.config/mango/monolith/my-keys.conf. \`monolith mango off\` undoes the switch.")
-        else
-            msgs+=("${BOLD}${C_YELLOW}mango isn't installed${RESET} (it couldn't be installed from your distribution's packages). Install mango (mangowm), then run \`monolith mango on\`.")
-        fi
-    elif [ "$DESKTOP" = hyprland ] && [ "$MONOLITH_STARTED" = true ]; then
-        msgs+=("Monolith is running again on Hyprland, updated."
-               "Your keys are in the welcome tour (monolith welcome). \`monolith hyprland off\` puts your old config back.")
-    elif [ "$DESKTOP" = hyprland ]; then
-        msgs+=("Log out of Hyprland and back in: Monolith starts there instead of your old shell."
-               "Your keys are in the welcome tour (monolith welcome). \`monolith hyprland off\` undoes the switch.")
-    elif [ "$MONOLITH_STARTED" = true ]; then
-        msgs+=("Monolith is running now. Next time you log in, pick niri for Monolith's keybinds and layout."
-               "Super+Space opens the hub: search, settings and everything else.")
-    else
-        msgs+=("Log in to niri and Monolith starts by itself."
-               "Super+Space opens the hub: search, settings and everything else.")
-    fi
-    # niri chosen, Hyprland here too: Hyprland is left as it was (its own default config)
-    if [ "$UPDATE_ONLY" != true ] && [ "$DESKTOP" = niri ] && hypr_present && ! hypr_switched; then
-        msgs+=("${BOLD}Monolith is set up on niri only.${RESET} Hyprland is left as it was, so logging in to it shows Hyprland's own default config. To use Monolith there too: \`monolith hyprland on\` (backs up ~/.config/hypr first).")
-    fi
-    # niri can't draw without a GPU: a black screen at login (a VM without 3D acceleration)
-    if [ "$DESKTOP" = niri ] && ! gpu_node_here; then
-        if vm_here; then
-            msgs+=("${BOLD}${C_YELLOW}This virtual machine has no 3D acceleration:${RESET} niri needs it, and logging in to niri shows a black screen without it. Turn on 3D acceleration in the VM's settings (GNOME Boxes: Preferences → 3D acceleration; VirtualBox: Display → Enable 3D acceleration; virt-manager: Video Virtio with 3D, OpenGL display), then restart the VM.")
-        else
-            msgs+=("${BOLD}${C_YELLOW}No graphics driver found${RESET} (nothing in /dev/dri): niri needs one, and logging in to niri shows a black screen without it. Install your GPU's driver, then restart.")
-        fi
-    elif [ "$DESKTOP" = niri ] && vm_here; then
-        msgs+=("In a virtual machine: if niri shows a black screen, turn on 3D acceleration in the VM's settings.")
-    fi
-    [ "$UPDATE_ONLY" = true ] || msgs+=("Run \`monolith install\` any time to update or change these choices.")
-    for line in "${msgs[@]}"; do
+    completion_msgs
+    local i
+    for i in "${!DONE_TEXT[@]}"; do
+        [ "${DONE_KIND[$i]}" = warn ] && [[ "${DONE_TEXT[$i]}" == "These packages failed"* ]] && continue
+        line="$(tfill "${DONE_TEXT[$i]}")"
+        case "${DONE_KIND[$i]}" in warn) line="${C_YELLOW}⚠ ${line}${RESET}" ;; good) line="${T_ON}✓${RESET} ${line}" ;; esac
         wrap "$line" "$inner"
         for k in "${WRAP[@]}"; do DONE_LINES+=("$k"); done
         DONE_LINES+=("")
@@ -940,6 +929,22 @@ do_reboot() { declare -f enable_later_services >/dev/null && enable_later_servic
 # The finish screen: in the panel (Later / Restart now) after the install ran in it, else printed
 draw_completion_screen() {
     local w=84
+    if [ "${WIZ_ON:-false}" = true ] && wizard_done; then
+        local pick=$DONE_PICK
+        cleanup_terminal
+        if [ "$UPDATE_ONLY" = true ]; then
+            printf '%s%sMonolith is up to date (%s).%s\n' "$BOLD" "$C_GREEN" "$TARGET_VERSION" "$RESET"
+        else
+            printf '%s%sMonolith %s is installed.%s\n' "$BOLD" "$C_GREEN" "$TARGET_VERSION" "$RESET"
+        fi
+        [ ${#FAILED_PKGS[@]} -gt 0 ] && printf '%sThese packages failed to install: %s%s\n' "$C_RED" "${FAILED_PKGS[*]}" "$RESET"
+        printf '%sWhat the install printed: %s%s\n' "$DIM" "$PROG_LOG" "$RESET"
+        if [ "$pick" = reboot ]; then do_reboot
+        elif [ "$UPDATE_ONLY" = true ] && command -v notify-send >/dev/null 2>&1; then
+            notify-send -a "Monolith" "Monolith updated to $TARGET_VERSION" "Restart later so keybinds, login screen and services pick it up." 2>/dev/null || true
+        fi
+        return 0
+    fi
     if [ "$TUI_ON" = true ]; then
         term_size
         (( w > TC - 2 )) && w=$(( TC - 2 ))

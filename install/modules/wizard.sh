@@ -1,0 +1,571 @@
+#!/usr/bin/env bash
+# The installer's full-screen pages. install/tui.py draws them and reads the keys; this file says
+# what's on each and what a pick does. One request a line down a named pipe, one answer back:
+#
+#   ui_send FIELD…          a request (fields joined by \x1f); the answer in UI_PICK, UI_ARG, UI_ARG2
+#   row KIND ID LABEL VALUE VKIND DESC EXTRA      a row of the page being built (UI_ROWS)
+#   form ID STEP TITLE SUB OPTS                   shows the rows; what was picked in UI_PICK/UI_ARG
+#   T "…{}…" VALUE…         a sentence with values in it, so it can be shown in another language
+#
+# All of it is in English here; tui.py translates what it shows (install/i18n). When python3
+# isn't there, the terminal can't do it, or the display stops halfway, the installer goes on with
+# the plain menu (ui.sh): wizard_run returns 1, WIZ_ON is false.
+
+WIZ_ON=false
+WIZ_DIR=""
+WIZ_PID=""
+INSTALL_LANG="${INSTALL_LANG:-}"
+LANG_PICKED=false
+WIZ_PW_PLAIN=false
+WIZ_MODE=install          # install, update or reinstall (what the last page's button says)
+WIZ_STEPS="lang:Language"$'\x1d'"welcome:Welcome"$'\x1d'"desktop:Desktop"$'\x1d'"extras:Extras"$'\x1d'"packages:Packages"$'\x1d'"review:Review"$'\x1d'"install:Install"$'\x1d'"done:Done"
+
+T() { local IFS=$'\x1e'; printf '%s' "$*"; }
+# a T sentence filled in, in English (the plain screens)
+tfill() {
+    local IFS=$'\x1e' parts out a
+    read -r -a parts <<<"$1"
+    out=${parts[0]}
+    for a in "${parts[@]:1}"; do out=${out/\{\}/$a}; done
+    printf '%s' "$out"
+}
+
+# the language to start in: Monolith's own when it's set, else the system's
+wizard_lang_guess() {
+    command -v python3 >/dev/null 2>&1 || { echo en; return; }
+    python3 - "$HOME/.config/monolith/next.json" "${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}" 2>/dev/null <<'PY' || echo en
+import json, sys
+have = ["en", "el", "tr", "es", "cs", "it", "fr", "de", "pt", "pl", "nl", "ro", "uk", "ja", "ko", "zh-CN"]
+lang = ""
+try:
+    lang = json.load(open(sys.argv[1])).get("general", {}).get("language", "")
+except Exception:
+    pass
+if lang not in have:
+    loc = sys.argv[2].split(".")[0].replace("_", "-")
+    lang = "zh-CN" if loc.lower().startswith("zh") else loc.split("-")[0].lower()
+print(lang if lang in have else "en")
+PY
+}
+
+# the display started and answering: 0. No python, no terminal for it, MONOLITH_PLAIN or
+# MONOLITH_CLASSIC_UI set: 1, and the plain menu is used
+wizard_start() {
+    [ "$WIZ_ON" = true ] && return 0
+    [ -z "${MONOLITH_CLASSIC_UI:-}" ] || return 1
+    tui_ok || return 1
+    command -v python3 >/dev/null 2>&1 && command -v mkfifo >/dev/null 2>&1 || return 1
+    local py="$INSTALL_DIR/tui.py"
+    [ -f "$py" ] || return 1
+    WIZ_DIR=$(mktemp -d 2>/dev/null) || return 1
+    chmod 700 "$WIZ_DIR"
+    mkfifo -m 600 "$WIZ_DIR/req" "$WIZ_DIR/rep" 2>/dev/null || { rm -rf "$WIZ_DIR"; return 1; }
+    # (read-write on both: opening one end of a pipe alone waits for the other, for ever if the
+    # display never starts)
+    exec {UI_W}<>"$WIZ_DIR/req" {UI_RD}<>"$WIZ_DIR/rep" || { rm -rf "$WIZ_DIR"; return 1; }
+    python3 "$py" --req "$WIZ_DIR/req" --rep "$WIZ_DIR/rep" --i18n "$INSTALL_DIR/i18n" \
+        --shell-i18n "$PROJECT_ROOT/monolith/shell/i18n" --ppid $$ < /dev/tty > /dev/tty 2> "$WIZ_DIR/err" &
+    WIZ_PID=$!
+    WIZ_ON=true
+    [ -n "$INSTALL_LANG" ] || INSTALL_LANG="$(wizard_lang_guess)"
+    if ! ui_send hello; then return 1; fi
+    ui_send init "version=${TARGET_VERSION:-} (${TARGET_COMMIT:-})" "lang=$INSTALL_LANG" "steps=${1:-$WIZ_STEPS}" "intro=${2:-1}" || return 1
+    return 0
+}
+
+# the display closed and the terminal as it was
+wizard_stop() {
+    [ "$WIZ_ON" = true ] || return 0
+    WIZ_ON=false
+    if [ -n "$WIZ_PID" ] && kill -0 "$WIZ_PID" 2>/dev/null; then
+        printf 'quit\n' >&"$UI_W" 2>/dev/null
+        local i
+        for i in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$WIZ_PID" 2>/dev/null || break; sleep 0.05; done
+        kill "$WIZ_PID" 2>/dev/null
+        wait "$WIZ_PID" 2>/dev/null
+    fi
+    exec {UI_W}>&- {UI_RD}<&- 2>/dev/null
+    # (what it said when it stopped by itself, kept for whoever looks into it)
+    if [ -s "$WIZ_DIR/err" ]; then mkdir -p "$HOME/.cache/monolith" 2>/dev/null && cp -f "$WIZ_DIR/err" "$HOME/.cache/monolith/installer-display.log" 2>/dev/null; fi
+    [ -n "$WIZ_DIR" ] && rm -rf "$WIZ_DIR"
+    WIZ_DIR=""; WIZ_PID=""
+    # (whatever state it left the terminal in, should it have stopped by itself)
+    printf '\e[0m\e[?7h\e[?25h\e[?1049l' > /dev/tty 2>/dev/null || true
+    stty sane 2>/dev/null < /dev/tty || true
+}
+
+ui_send() {
+    [ "$WIZ_ON" = true ] || return 1
+    local IFS=$'\x1f' line
+    line="$*"
+    line=${line//$'\n'/ }
+    printf '%s\n' "$line" >&"$UI_W" 2>/dev/null || { wizard_stop; return 1; }
+    UI_REPLY=""
+    # (an answer can take as long as someone looks at a page: waited for a second at a time, for
+    # as long as the display is alive)
+    while ! IFS= read -r -t 1 -u "$UI_RD" UI_REPLY; do
+        kill -0 "$WIZ_PID" 2>/dev/null || { wizard_stop; return 1; }
+    done
+    IFS=$'\x1f' read -r UI_PICK UI_ARG UI_ARG2 <<<"$UI_REPLY"
+    [ "$UI_PICK" != error ]
+}
+
+UI_ROWS=()
+rows_reset() { UI_ROWS=(); }
+row() { local IFS=$'\x1d' r; r="$*"; UI_ROWS+=("${r//$'\n'/ }"); }
+form() { ui_send form "$1" "$2" "$3" "${4:-}" "${5:-}" "${UI_ROWS[@]}"; }
+
+onoff() { [ "$1" = true ] && echo on || echo off; }
+
+# leave? 0 when yes (nothing has been changed yet at any point the wizard asks this)
+wiz_leave() {
+    rows_reset
+    row text "" "Nothing has been changed on this PC."
+    row btn stay "Stay" "" primary "Back to where you were."
+    row btn leave "Leave" "" plain "Close the installer."
+    form leave "${1:-welcome}" "Leave the installer?" || return 0
+    [ "$UI_PICK" = pick ] && [ "$UI_ARG" = leave ]
+}
+
+# --- the pages: 0 on, 2 back, 3 leave, 4 straight to the last page, 1 the display is gone ------
+wiz_lang() {
+    while true; do
+        ui_send langpage "$INSTALL_LANG" || return 1
+        case "$UI_PICK" in
+            pick)
+                local code=$UI_ARG
+                [ "$code" = "@next" ] && code=$UI_ARG2
+                if [ -n "$code" ] && [ "$code" != "$INSTALL_LANG" ]; then INSTALL_LANG=$code; LANG_PICKED=true; fi
+                ui_send lang "$INSTALL_LANG" || return 1
+                return 0 ;;
+            back) ;;
+            quit) return 3 ;;
+        esac
+    done
+}
+
+wiz_welcome() {
+    local cpu=${CPU_INFO// Processor/} gpu=${GPU_INFO#Advanced Micro Devices, Inc. } pm
+    # (what's left of the card's id when its name was cut at the colon: " [1002")
+    gpu=$(sed -E 's/ *\[[0-9a-f]{4}$//' <<<"$gpu")
+    case "$PM_NAME" in pacman) pm="pacman and the AUR" ;; portage) pm="Portage" ;; dnf) pm="dnf" ;; xbps) pm="xbps" ;; *) pm=$PM_NAME ;; esac
+    while true; do
+        rows_reset
+        row text "" "Monolith is a desktop shell for niri, Hyprland and mango: the bar, the menus, the settings, the lock screen and everything around them."
+        row gap
+        row kv "" "Version" "$TARGET_VERSION ($TARGET_COMMIT)"
+        [ -n "$OLD_VERSION" ] && row kv "" "Installed now" "$OLD_VERSION"
+        row kv "" "User" "$USER_NAME"
+        row kv "" "System" "$OS_NAME"
+        row kv "" "Processor" "$cpu"
+        row kv "" "Graphics" "$gpu"
+        row kv "" "Packages from" "$pm"
+        row gap
+        row good "" "Nothing on this PC is changed until you say so on the last page."
+        if [ "$INSTALL_STATE" = current ]; then
+            row btn update "Update" "" primary "Bring Monolith up to date. Your settings and your choices stay as they are."
+            row btn setup "Change the setup" "" plain "Go through the choices again: desktop, login screen, wallpapers, packages."
+            row btn reinstall "Reinstall" "" danger "Install again from scratch, with fresh settings. Yours are backed up first."
+        else
+            row btn start "Start" "" primary "Go through a few choices, then install."
+        fi
+        row btn exit "Exit" "" plain "Leave without changing anything."
+        form welcome welcome "Welcome to Monolith" "A really good Linux shell :3" || return 1
+        case "$UI_PICK" in
+            back) return 2 ;;
+            quit) return 3 ;;
+            pick) case "$UI_ARG" in
+                    start) WIZ_MODE=install; IS_REINSTALL=false; return 0 ;;
+                    setup) WIZ_MODE=update; IS_REINSTALL=false; return 0 ;;
+                    reinstall) WIZ_MODE=reinstall; IS_REINSTALL=true; return 0 ;;
+                    update) WIZ_MODE=update; IS_REINSTALL=false; return 4 ;;
+                    exit) return 3 ;;
+                esac ;;
+        esac
+    done
+}
+
+# is this desktop here already? (compositor_present asks about $DESKTOP)
+desktop_here() { local keep=$DESKTOP rc; DESKTOP=$1; compositor_present; rc=$?; DESKTOP=$keep; return $rc; }
+
+wiz_desktop() {
+    local d tag extra void_no_hypr=false
+    [ "$PM_NAME" = xbps ] && ! desktop_here hyprland && void_no_hypr=true
+    while true; do
+        rows_reset
+        for d in niri hyprland mango; do
+            tag="Will be installed"; extra=warn
+            desktop_here "$d" && { tag="Installed"; extra=""; }
+            [ "$d" = hyprland ] && [ "$void_no_hypr" = true ] && { tag="Void has no package for it"; extra=off; }
+            case $d in
+                niri) row card niri "niri" "$([ "$DESKTOP" = niri ] && echo 1)" "$tag" "A scrolling desktop: windows side by side on an endless strip. Monolith's own keys and layout." "$extra" ;;
+                hyprland) row card hyprland "Hyprland" "$([ "$DESKTOP" = hyprland ] && echo 1)" "$tag" "A tiling desktop with rich animations. Monolith runs as its shell." "$extra" ;;
+                mango) row card mango "mango" "$([ "$DESKTOP" = mango ] && echo 1)" "$tag" "A light, fast tiling desktop. Monolith runs as its shell, with the same keys as on niri." "$extra" ;;
+            esac
+        done
+        row gap
+        if [ "$DESKTOP" = hyprland ]; then
+            row item hyprkeys "Keybinds" "$([ "$HYPR_KEYS" = monolith ] && echo "Monolith's" || echo "Keep mine")" word \
+                "$([ "$HYPR_KEYS" = monolith ] && echo "Monolith's keys, the same as on niri. Your other Hyprland keys are turned off." || echo "Your own Hyprland keybinds stay as they are.")"
+        elif [ "$DESKTOP" = niri ]; then
+            row item niri_mode "niri config" "$([ "$NIRI_MODE" = replace ] && echo "Monolith's" || echo "Keep mine")" word \
+                "$([ "$NIRI_MODE" = replace ] && echo "Monolith's keybinds, screens and workspaces for niri. Your config is backed up first." || echo "Your niri config stays. Monolith only adds what it needs.")"
+        fi
+        if ! compositor_present; then
+            local pk; pk="$(compositor_packages | sed 's/ $//; s/ /, /g')"
+            row warn "" "$(T "{} isn't installed on this PC. Monolith installs it too ({}). Your other desktops and their shells are left as they are." "$(compositor_name)" "$pk")"
+        else
+            row text "" "$(T "Your {} config is backed up before anything is changed." "$(compositor_name)")"
+        fi
+        row btn next "Next" "" primary "On to the extras."
+        row btn back "Back" "" plain "Back to the welcome page."
+        form desktop desktop "Desktop" "Which desktop Monolith is set up on. Enter picks the one you're on." || return 1
+        case "$UI_PICK" in
+            back) return 2 ;;
+            quit) return 3 ;;
+            pick) case "$UI_ARG" in
+                    niri|hyprland|mango)
+                        if [ "$DESKTOP" != "$UI_ARG" ]; then
+                            DESKTOP=$UI_ARG
+                            # (which other shells are on this desktop: those, and only those, offered for removal)
+                            other_shells_refresh
+                            WIZ_PKG_KEY=""
+                        fi ;;
+                    hyprkeys) HYPR_KEYS=$([ "$HYPR_KEYS" = monolith ] && echo mine || echo monolith) ;;
+                    niri_mode) NIRI_MODE=$([ "$NIRI_MODE" = replace ] && echo keep || echo replace) ;;
+                    next) return 0 ;;
+                    back) return 2 ;;
+                esac ;;
+        esac
+    done
+}
+
+wiz_extras() {
+    declare -f current_login_manager >/dev/null && current_login_manager
+    local dm=${CURRENT_DM:-}
+    while true; do
+        rows_reset
+        row head "" "Apps and looks"
+        row item keybind_apps "Apps for the keybinds" "" "$(onoff "$OPT_KEYBIND_APPS")" \
+            "kitty, LibreWolf, Thunar and Mission Center: the terminal, browser, files and task manager the keybinds open."
+        local wp
+        case "$WALLPAPERS" in full) wp="Full pack" ;; random) wp="3 and a live one" ;; *) wp="None" ;; esac
+        row item wallpapers "Wallpapers" "$wp" word \
+            "3 random wallpapers and a live one, the full pack (about 1.1 GB with the live ones), or none."
+        if [ -n "${OTHER_SHELLS_FOUND:-}" ]; then
+            row item replace "$(T "Other shells ({})" "$OTHER_SHELLS_FOUND")" "$([ "$OPT_REPLACE_SHELLS" = true ] && echo Remove || echo Keep)" word \
+                "$([ "$OPT_REPLACE_SHELLS" = true ] && echo "Uninstalled, their files backed up, their keybinds become Monolith's." || echo "They stay installed, kept out of Monolith's sessions.")"
+        fi
+        [ -n "${OTHER_SHELLS_ELSEWHERE:-}" ] && row text "" "$(T "Left as they are (on another desktop): {}" "$OTHER_SHELLS_ELSEWHERE")"
+        row gap
+        row head "" "Login screen"
+        row item sddm "Monolith's login screen" "" "$(onoff "$OPT_SDDM")" \
+            "SDDM with Monolith's theme: your wallpaper and colours, a clock, your picture. What you see when the PC starts."
+        if [ "$OPT_SDDM" = true ]; then
+            if [ -n "$dm" ] && [ "$dm" != sddm ]; then
+                row item rdm "$(T "Turn off {}" "$dm")" "$([ "$REPLACE_DM" = true ] && echo Yes || echo No)" word \
+                    "$(T "Only one login screen can run: {} is switched off so Monolith's can start instead." "$dm")"
+            fi
+            local look
+            case "$SDDM_LOOK" in mono) look="Monochrome" ;; colours) look="Your colours" ;; black) look="Black" ;; *) look="Your wallpaper" ;; esac
+            row item look "Background" "$look" word \
+                "Your wallpaper, blurred. Monochrome: it in greys. Your colours: soft light in your theme's colours. Black: a dim glow of your accent."
+            row item anim "Moving background" "" "$(onoff "$SDDM_ANIM")" \
+                "The background drifts and zooms very slowly. Off: it stays still."
+            row item way "Runs on" "$([ "$SDDM_WAYLAND" = true ] && echo Wayland || echo X11)" word \
+                "Wayland is newer and smoother. X11 works on more graphics drivers: pick it if the login screen stays black."
+        fi
+        if [ "$DESKTOP" != mango ]; then
+            row gap
+            row head "" "Rebuilds (take a while)"
+            row item hdmi "HDMI scaling for TVs" "" "$(onoff "$OPT_HDMI")" \
+                "$(T "For a TV that cuts off the edges of the picture: rebuilds {} with Monolith's patch, then Settings → Displays can shrink the picture to fit." "$(hdmi_target)")"
+            if [ "$DESKTOP" = niri ]; then
+                row item niriextras "niri extras" "" "$(onoff "$OPT_NIRI_EXTRAS")" \
+                    "Minimise buttons, windows tiled when dragged to a screen's edge, shown on both screens while dragged across. niri is built from source for them: the first build can take 10 minutes or more."
+            fi
+        fi
+        row btn next "Next" "" primary "On to the packages."
+        row btn back "Back" "" plain "Back to the desktop."
+        form extras extras "Extras" "What else Monolith sets up. Enter changes the one you're on." || return 1
+        case "$UI_PICK" in
+            back) return 2 ;;
+            quit) return 3 ;;
+            pick) case "$UI_ARG" in
+                    keybind_apps) OPT_KEYBIND_APPS=$([ "$OPT_KEYBIND_APPS" = true ] && echo false || echo true); WIZ_PKG_KEY="" ;;
+                    wallpapers) case "$WALLPAPERS" in random) WALLPAPERS=full ;; full) WALLPAPERS=none ;; *) WALLPAPERS=random ;; esac ;;
+                    replace) OPT_REPLACE_SHELLS=$([ "$OPT_REPLACE_SHELLS" = true ] && echo false || echo true) ;;
+                    sddm)
+                        OPT_SDDM=$([ "$OPT_SDDM" = true ] && echo false || echo true); WIZ_PKG_KEY=""
+                        [ "$OPT_SDDM" = true ] && [ -n "$dm" ] && [ "$dm" != sddm ] && REPLACE_DM=true ;;
+                    rdm) REPLACE_DM=$([ "$REPLACE_DM" = true ] && echo false || echo true) ;;
+                    look) case "$SDDM_LOOK" in wallpaper) SDDM_LOOK=mono ;; mono) SDDM_LOOK=colours ;; colours) SDDM_LOOK=black ;; *) SDDM_LOOK=wallpaper ;; esac ;;
+                    anim) SDDM_ANIM=$([ "$SDDM_ANIM" = true ] && echo false || echo true) ;;
+                    way) SDDM_WAYLAND=$([ "$SDDM_WAYLAND" = true ] && echo false || echo true) ;;
+                    hdmi) OPT_HDMI=$([ "$OPT_HDMI" = true ] && echo false || echo true) ;;
+                    niriextras) OPT_NIRI_EXTRAS=$([ "$OPT_NIRI_EXTRAS" = true ] && echo false || echo true) ;;
+                    next) return 0 ;;
+                    back) return 2 ;;
+                esac ;;
+        esac
+    done
+}
+
+# the packages Monolith wants with these choices: WIZ_PKGS (still to install first), which are
+# missing (WIZ_MISSING) and, on Gentoo, which it prebuilds (WIZ_HASBIN; WIZ_BIN_KNOWN). Worked
+# out again only when a choice that changes the list did
+WIZ_PKG_KEY=""
+declare -A WIZ_MISSING=() WIZ_HASBIN=()
+WIZ_PKGS=()
+WIZ_BIN_KNOWN=false
+wiz_pkg_gather() {
+    local key="$DESKTOP $OPT_KEYBIND_APPS $OPT_SDDM"
+    [ "$key" = "$WIZ_PKG_KEY" ] && return 0
+    ui_send busy "Looking at what's installed" || return 1
+    local names=() p missing_raw got=()
+    mapfile -t names < <(all_target_packages "$PROJECT_ROOT" | awk '!seen[$0]++')
+    missing_raw=$(pm_missing_pkgs "${names[@]}")
+    WIZ_MISSING=(); WIZ_HASBIN=(); WIZ_PKGS=(); WIZ_BIN_KNOWN=false
+    while IFS= read -r p; do [[ -n "$p" ]] && WIZ_MISSING["$p"]=1; done <<<"$missing_raw"
+    for p in "${names[@]}"; do [[ -n "${WIZ_MISSING[$p]:-}" ]] && WIZ_PKGS+=("$p"); done
+    for p in "${names[@]}"; do [[ -z "${WIZ_MISSING[$p]:-}" ]] && WIZ_PKGS+=("$p"); done
+    if [ "$PM_NAME" = portage ] && declare -f pm_binary_pkgs >/dev/null; then
+        ui_send busy "Checking which packages Gentoo prebuilds" || return 1
+        mapfile -t got < <(pm_binary_pkgs "${WIZ_PKGS[@]}")
+        if [ ${#got[@]} -gt 0 ]; then
+            WIZ_BIN_KNOWN=true
+            for p in "${got[@]}"; do WIZ_HASBIN["$p"]=1; done
+        fi
+    fi
+    WIZ_PKG_KEY=$key
+}
+wiz_no_bin() { [ "$WIZ_BIN_KNOWN" = true ] && [ -z "${WIZ_HASBIN[$1]:-}" ]; }
+
+wiz_packages() {
+    wiz_pkg_gather || return 1
+    local modes sub p m ok rows=() changed kv
+    if [ "$PM_NAME" = portage ]; then
+        modes="c=Compile,b=Binary,x=Off"
+        sub="Binary: Gentoo's prebuilt package when its version and USE flags match, else compiled. Off: Monolith doesn't install it."
+    else
+        modes="c=Install,x=Off"
+        sub="Everything Monolith installs. Off: it isn't installed (what the shell needs can't be turned off)."
+    fi
+    for p in "${WIZ_PKGS[@]}"; do
+        pick_of_r "$p"; m=$REPLY
+        wiz_no_bin "$p" && [ "$m" = b ] && m=c
+        if pkg_needed "$p"; then ok="!"
+        elif [ "$PM_NAME" = portage ]; then ok="cbx"; wiz_no_bin "$p" && ok="cx"
+        else ok="cx"; [ "$m" = b ] && m=c; fi
+        rows+=("$p"$'\x1d'"$([ -n "${WIZ_MISSING[$p]:-}" ] && echo m || echo i)"$'\x1d'"$m"$'\x1d'"$ok")
+    done
+    ui_send pkgs "Packages" "$sub" "$modes" "${rows[@]}" || return 1
+    changed=$UI_ARG
+    if [ -n "$changed" ] && [ "$UI_PICK" != quit ]; then
+        local IFS=$'\x1d'
+        for kv in $changed; do
+            p=${kv%%=*}; m=${kv##*=}
+            pkg_needed "$p" && continue
+            case $m in c|b|x) PKG_PICK["$p"]=$m ;; esac
+        done
+        unset IFS
+        picks_save
+    fi
+    case "$UI_PICK" in done) return 0 ;; back) return 2 ;; quit) return 3 ;; esac
+    return 0
+}
+
+wiz_review() {
+    wiz_pkg_gather || return 1
+    local p m n_new=0 n_here=0 n_off=0 dname label
+    for p in "${WIZ_PKGS[@]}"; do
+        pick_of_r "$p"; m=$REPLY
+        if [ "$m" = x ] && ! pkg_needed "$p"; then n_off=$(( n_off + 1 ))
+        elif [ -n "${WIZ_MISSING[$p]:-}" ]; then n_new=$(( n_new + 1 ))
+        else n_here=$(( n_here + 1 )); fi
+    done
+    dname="$(compositor_name)"
+    case "$WIZ_MODE" in update) label="Update" ;; reinstall) label="Reinstall" ;; *) label="Install" ;; esac
+    while true; do
+        rows_reset
+        row kv "" "Monolith" "$TARGET_VERSION ($TARGET_COMMIT)"
+        if compositor_present; then row kv "" "Desktop" "$dname"
+        else row kv "" "Desktop" "$(T "{} (will be installed)" "$dname")" warn; fi
+        if [ "$DESKTOP" = hyprland ]; then row kv "" "Keybinds" "$([ "$HYPR_KEYS" = monolith ] && echo "Monolith's" || echo "Keep mine")"
+        elif [ "$DESKTOP" = niri ]; then row kv "" "niri config" "$([ "$NIRI_MODE" = replace ] && echo "Monolith's" || echo "Keep mine")"; fi
+        row kv "" "Packages" "$(T "{} to install, {} here already, {} off" "$n_new" "$n_here" "$n_off")"
+        row kv "" "Apps for the keybinds" "$([ "$OPT_KEYBIND_APPS" = true ] && echo On || echo Off)"
+        if [ "$OPT_SDDM" = true ]; then
+            local look
+            case "$SDDM_LOOK" in mono) look="Monochrome" ;; colours) look="Your colours" ;; black) look="Black" ;; *) look="Your wallpaper" ;; esac
+            row kv "" "Login screen" "$(T "{}, on {}" "$look" "$([ "$SDDM_WAYLAND" = true ] && echo Wayland || echo X11)")"
+        else row kv "" "Login screen" "Off"; fi
+        case "$WALLPAPERS" in full) row kv "" "Wallpapers" "Full pack" ;; random) row kv "" "Wallpapers" "3 and a live one" ;; *) row kv "" "Wallpapers" "None" ;; esac
+        [ -n "${OTHER_SHELLS_FOUND:-}" ] && row kv "" "$(T "Other shells ({})" "$OTHER_SHELLS_FOUND")" "$([ "$OPT_REPLACE_SHELLS" = true ] && echo Remove || echo Keep)"
+        [ "$DESKTOP" != mango ] && [ "$OPT_HDMI" = true ] && row kv "" "HDMI scaling for TVs" "On"
+        [ "$DESKTOP" = niri ] && [ "$OPT_NIRI_EXTRAS" = true ] && row kv "" "niri extras" "On"
+        row gap
+        if [ "$WIZ_MODE" = reinstall ]; then
+            row warn "" "Reinstall: your Monolith settings are backed up, then made fresh."
+        elif [ "$WIZ_MODE" = update ]; then
+            row good "" "Your settings stay as they are."
+        fi
+        row text "" "It asks for your password once, to install packages. Then it runs by itself."
+        row btn install "$label" "" primary "Start now."
+        row btn back "Back" "" plain "Change something first."
+        form review review "Ready" "This is what happens when you go on." || return 1
+        case "$UI_PICK" in
+            back) return 2 ;;
+            quit) return 3 ;;
+            pick) case "$UI_ARG" in
+                    back) return 2 ;;
+                    install)
+                        wiz_password; case $? in 0) return 0 ;; 1) return 1 ;; 3) return 3 ;; esac ;;
+                esac ;;
+        esac
+    done
+}
+
+# the password, asked on a page of its own and checked there (sudo -S -v): 0 it's in (or none is
+# needed), 2 back, 3 leave, 1 the display is gone
+wiz_password() {
+    [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1 || return 0
+    sudo -n true 2>/dev/null && return 0
+    [ "$WIZ_PW_PLAIN" = true ] && return 0
+    ui_send auth "Your password" "Monolith needs it once, to install its packages and set up the login screen. It goes to sudo and nowhere else." || return 1
+    # (plain: this sudo can't be asked from a page; the terminal asks, install.sh)
+    case "$UI_PICK" in ok) return 0 ;; plain) WIZ_PW_PLAIN=true; return 0 ;; quit) return 3 ;; *) return 2 ;; esac
+}
+
+# The wizard: 0 with every choice made (install.sh goes on), 1 when the display is gone (the plain
+# menu takes over); leaving closes the installer here
+wizard_run() {
+    local pages=(lang welcome desktop extras packages review) i=0 quick=false
+    while (( i < ${#pages[@]} )); do
+        "wiz_${pages[$i]}"
+        case $? in
+            0) i=$(( i + 1 )); [ "${pages[$i]:-}" = review ] || quick=false ;;
+            2) if [ "$quick" = true ]; then i=1; quick=false; elif (( i > 0 )); then i=$(( i - 1 )); fi ;;
+            4) i=5; quick=true ;;
+            3) if wiz_leave "${pages[$i]}"; then wizard_stop; exit 0; fi
+               [ "$WIZ_ON" = true ] || return 1 ;;
+            *) return 1 ;;
+        esac
+    done
+    ui_send busy "Starting" || return 1
+    return 0
+}
+
+# --- while it installs, and after --------------------------------------------------------------
+# what the finish page says: DONE_KIND (text, warn, good) and DONE_TEXT (T sentences), the same
+# for the full-screen page and the plain one
+completion_msgs() {
+    DONE_KIND=(); DONE_TEXT=()
+    local k
+    msg() { DONE_KIND+=("$1"); DONE_TEXT+=("$2"); }
+    if [ ${#FAILED_PKGS[@]} -gt 0 ]; then
+        msg warn "$(T "These packages failed to install: {}" "${FAILED_PKGS[*]}")"
+    fi
+    if [ "$UPDATE_ONLY" = true ]; then
+        msg text "A restart makes sure everything (keybinds, login screen, services) uses the new version."
+    elif [ "$DESKTOP" = mango ] && [ "$MONOLITH_STARTED" = true ]; then
+        msg good "Monolith is running again on mango, updated."
+        msg text "Your keys are in the welcome tour (monolith welcome). \`monolith mango off\` puts your old config back."
+    elif [ "$DESKTOP" = mango ]; then
+        if command -v mango >/dev/null 2>&1; then
+            msg text "Log out and pick Mango on the login screen: Monolith starts there, with the same keys as on niri."
+            msg text "Your own keys go in ~/.config/mango/monolith/my-keys.conf. \`monolith mango off\` undoes the switch."
+        else
+            msg warn "mango isn't installed (it couldn't be installed from your distribution's packages). Install mango (mangowm), then run \`monolith mango on\`."
+        fi
+    elif [ "$DESKTOP" = hyprland ] && [ "$MONOLITH_STARTED" = true ]; then
+        msg good "Monolith is running again on Hyprland, updated."
+        msg text "Your keys are in the welcome tour (monolith welcome). \`monolith hyprland off\` puts your old config back."
+    elif [ "$DESKTOP" = hyprland ]; then
+        msg text "Log out of Hyprland and back in: Monolith starts there instead of your old shell."
+        msg text "Your keys are in the welcome tour (monolith welcome). \`monolith hyprland off\` undoes the switch."
+    elif [ "$MONOLITH_STARTED" = true ]; then
+        msg good "Monolith is running now. Next time you log in, pick niri for Monolith's keybinds and layout."
+        msg text "Super+Space opens the hub: search, settings and everything else."
+    else
+        msg text "Log in to niri and Monolith starts by itself."
+        msg text "Super+Space opens the hub: search, settings and everything else."
+    fi
+    # niri chosen, Hyprland here too: Hyprland is left as it was (its own default config)
+    if [ "$UPDATE_ONLY" != true ] && [ "$DESKTOP" = niri ] && hypr_present && ! hypr_switched; then
+        msg text "Monolith is set up on niri only. Hyprland is left as it was, so logging in to it shows Hyprland's own default config. To use Monolith there too: \`monolith hyprland on\` (it backs up ~/.config/hypr first)."
+    fi
+    # niri can't draw without a GPU: a black screen at login (a VM without 3D acceleration)
+    if [ "$DESKTOP" = niri ] && ! gpu_node_here; then
+        if vm_here; then
+            msg warn "This virtual machine has no 3D acceleration: niri needs it, and logging in to niri shows a black screen without it. Turn on 3D acceleration in the VM's settings (GNOME Boxes: Preferences → 3D acceleration; VirtualBox: Display → Enable 3D acceleration; virt-manager: Video Virtio with 3D, OpenGL display), then restart the VM."
+        else
+            msg warn "No graphics driver found (nothing in /dev/dri): niri needs one, and logging in to niri shows a black screen without it. Install your GPU's driver, then restart."
+        fi
+    elif [ "$DESKTOP" = niri ] && vm_here; then
+        msg text "In a virtual machine: if niri shows a black screen, turn on 3D acceleration in the VM's settings."
+    fi
+    [ "$UPDATE_ONLY" = true ] || msg text "Run \`monolith install\` any time to update or change these choices."
+    unset -f msg
+}
+
+# the finish page in the full-screen display: 0 with DONE_PICK later or reboot; 1 when it couldn't
+wizard_done() {
+    [ "$WIZ_ON" = true ] || return 1
+    completion_msgs
+    local i title sub
+    if [ "$UPDATE_ONLY" = true ]; then title="Monolith is up to date"; else title="Monolith is installed"; fi
+    sub="$TARGET_VERSION ($TARGET_COMMIT)"
+    ui_send endprogress || return 1
+    rows_reset
+    for i in "${!DONE_TEXT[@]}"; do row "${DONE_KIND[$i]}" "" "${DONE_TEXT[$i]}"; row gap; done
+    row btn later "Later" "" primary "Close the installer and keep going. Restart whenever you like."
+    row btn reboot "Restart now" "" plain "Restart the computer now, so everything starts with the new version."
+    while true; do
+        form done done "$title" "$sub" "cursor=later" || return 1
+        case "$UI_PICK" in
+            pick) case "$UI_ARG" in later|reboot) DONE_PICK=$UI_ARG; return 0 ;; esac ;;
+            quit) DONE_PICK=later; return 0 ;;
+        esac
+    done
+}
+
+# the install stopped: said on a page (the lines given), closed with a key; then the plain text
+wizard_failed() {
+    [ "$WIZ_ON" = true ] || return 1
+    ui_send endprogress fail || return 1
+    rows_reset
+    local l
+    for l in "$@"; do row warn "" "$l"; row gap; done
+    row btn close "Close" "" primary "Close the installer."
+    form failed done "Monolith wasn't installed" "" || return 1
+    return 0
+}
+
+# the language picked, into Monolith's settings (general.language): the shell speaks it from its
+# first start. Only when one was picked here, or the settings have none yet
+wizard_save_language() {
+    [ -n "$INSTALL_LANG" ] || return 0
+    command -v python3 >/dev/null 2>&1 || return 0
+    local f="$HOME/.config/monolith/next.json"
+    mkdir -p "$(dirname "$f")"
+    python3 - "$f" "$INSTALL_LANG" "$LANG_PICKED" <<'PY' || true
+import json, os, sys
+path, lang, picked = sys.argv[1:4]
+try:
+    data = json.load(open(path))
+except Exception:
+    data = {}
+general = data.get("general") if isinstance(data.get("general"), dict) else {}
+if picked == "true" or "language" not in general:
+    # (English on a system in English: left to follow the system, as the shell's own default)
+    if not (picked != "true" and lang == "en"):
+        general["language"] = lang
+        data["general"] = general
+        tmp = path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(data, f, indent=2)
+            f.write("\n")
+        os.replace(tmp, path)
+PY
+}
