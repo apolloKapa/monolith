@@ -3,64 +3,199 @@
 //! (a tenth of a second or so a write), so the monitors are written one after another and only
 //! the newest wish is sent (a held key asks many times). The new level is told at once, for the
 //! pop-up, before the slow writing.
+//!
+//! Settings → Displays sets one screen at a time (`Ask::One`): the built-in screen is the
+//! backlight, any other is its monitor over DDC, found by the connector's name (DP-1, HDMI-A-1:
+//! what the compositor calls the screen too). On a laptop the monitors are only looked for when
+//! that page asks (`Ask::Look`): the keys need the backlight alone, and looking takes a second.
 
 use std::process::Command;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use calloop::channel::Sender;
 
-pub enum Ask { Up, Down, Set(u32) }
+pub enum Ask { Up, Down, Set(u32), One(String, u32), Look }
 
-enum Mode { Backlight(u32), Ddc(Vec<(String, u32)>), None }
+/// what the worker tells the shell: a level (0..1) to show in the pop-up, one changed quietly
+/// (from Settings: no pop-up over it), the screens found (Settings draws its row again)
+pub enum Told { Level(f32), Quiet(f32), Seen }
+
+/// why a screen has no brightness to set
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Why { Looking, NoBrightnessctl, NoBacklight, NoDdcutil, NoAnswer }
+
+/// a monitor that takes DDC: its connector's name, its I2C bus, its brightness and the most it takes
+#[derive(Clone)]
+struct Ddc { name: String, bus: String, v: u32, most: u32 }
+
+#[derive(Default)]
+struct Seen { back: Option<u32>, ddc: Option<Vec<(String, u32)>>, brightnessctl: bool, ddcutil: bool }
+
+static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
+static ASK: Mutex<Option<std::sync::mpsc::Sender<Ask>>> = Mutex::new(None);
+
+/// the worker's door, kept so Settings can ask too
+pub fn keep(tx: std::sync::mpsc::Sender<Ask>) { *ASK.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx); }
+pub fn ask(a: Ask) { if let Some(tx) = ASK.lock().unwrap_or_else(|e| e.into_inner()).as_ref() { let _ = tx.send(a); } }
+
+/// a laptop's own panel, by its connector's name
+pub fn built_in(name: &str) -> bool { ["eDP", "LVDS", "DSI"].iter().any(|p| name.starts_with(p)) }
+
+/// how bright a screen is (0…100), or why that can't be set
+pub fn level(name: &str) -> Result<u32, Why> {
+    let g = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(s) = g.as_ref() else { return Err(Why::Looking) };
+    if built_in(name) {
+        return s.back.ok_or(if s.brightnessctl { Why::NoBacklight } else { Why::NoBrightnessctl });
+    }
+    match &s.ddc {
+        None => Err(Why::Looking),
+        Some(l) => l.iter().find(|m| m.0 == name).map(|m| m.1).ok_or(if s.ddcutil { Why::NoAnswer } else { Why::NoDdcutil }),
+    }
+}
 
 fn out(cmd: &str, args: &[&str]) -> Option<String> {
     let o = Command::new(cmd).args(args).output().ok()?;
     o.status.success().then(|| String::from_utf8_lossy(&o.stdout).to_string())
 }
 
-fn find() -> Mode {
-    if let Some(v) = out("brightnessctl", &["-c", "backlight", "-m"]).and_then(|s| s.lines().next()?.split(',').nth(3)?.trim_end_matches('%').parse().ok()) {
-        return Mode::Backlight(v);
-    }
-    let Some(detect) = out("ddcutil", &["detect", "--brief"]) else { return Mode::None };
-    let mut list = Vec::new();
-    for block in detect.split("\n\n") {
-        if !block.lines().any(|l| l.starts_with("Display ")) { continue; }
-        let Some(bus) = block.lines().find_map(|l| l.trim().strip_prefix("I2C bus:")).and_then(|b| b.trim().strip_prefix("/dev/i2c-")).map(String::from) else { continue };
-        // its brightness now ("VCP 10 C 50 100")
-        let v = out("ddcutil", &["--bus", &bus, "getvcp", "10", "--brief"]).and_then(|s| s.split_whitespace().nth(3)?.parse().ok()).unwrap_or(50);
-        list.push((bus, v));
-    }
-    if list.is_empty() { Mode::None } else { Mode::Ddc(list) }
+fn has(cmd: &str) -> bool {
+    Command::new(cmd).arg("--version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok()
 }
 
-/// the worker: asks in, levels (0..1) out
-pub fn run(asks: Receiver<Ask>, tx: Sender<f32>) {
+fn backlight() -> Option<u32> {
+    out("brightnessctl", &["-c", "backlight", "-m"]).and_then(|s| s.lines().next()?.split(',').nth(3)?.trim_end_matches('%').parse().ok())
+}
+
+/// "card1-DP-1" → "DP-1"
+fn connector(text: &str) -> String {
+    let t = text.trim();
+    match t.strip_prefix("card").and_then(|r| r.split_once('-')) {
+        Some((n, rest)) if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) => rest.to_string(),
+        _ => t.to_string(),
+    }
+}
+
+/// the monitors in `ddcutil detect --brief`'s words that take DDC: (connector, bus)
+fn parse_detect(detect: &str) -> Vec<(String, String)> {
+    let mut list = Vec::new();
+    for block in detect.split("\n\n") {
+        // ("Invalid display": a TV that doesn't answer, a screen that is off)
+        if !block.lines().any(|l| l.starts_with("Display ")) { continue; }
+        let field = |keys: &[&str]| block.lines().find_map(|l| { let l = l.trim(); keys.iter().find_map(|k| l.strip_prefix(k)) }).map(|v| v.trim().to_string());
+        let Some(bus) = field(&["I2C bus:"]).and_then(|b| b.strip_prefix("/dev/i2c-").map(String::from)) else { continue };
+        let name = field(&["DRM connector:", "DRM_connector:"]).map(|c| connector(&c)).unwrap_or_default(); // (ddcutil's own words, old and new)
+        list.push((name, bus));
+    }
+    list
+}
+
+/// "VCP 10 C 50 100" → (50, 100)
+fn parse_vcp(said: &str) -> Option<(u32, u32)> {
+    let mut w = said.split_whitespace().skip(3);
+    let v = w.next()?.parse().ok()?;
+    Some((v, w.next().and_then(|m| m.parse().ok()).filter(|m| *m > 0).unwrap_or(100)))
+}
+
+fn monitors() -> Vec<Ddc> {
+    let Some(detect) = out("ddcutil", &["detect", "--brief"]) else { return Vec::new() };
+    parse_detect(&detect).into_iter().map(|(name, bus)| {
+        let (v, most) = out("ddcutil", &["--bus", &bus, "getvcp", "10", "--brief"]).and_then(|s| parse_vcp(&s)).unwrap_or((50, 100));
+        Ddc { name, bus, v: (v * 100 + most / 2) / most, most }
+    }).collect()
+}
+
+fn write_ddc(m: &Ddc) {
+    let raw = (m.v * m.most + 50) / 100;
+    let _ = Command::new("ddcutil").args(["--bus", &m.bus, "--noverify", "setvcp", "10", &raw.to_string()]).output();
+}
+
+fn write_back(v: u32) {
+    let _ = Command::new("brightnessctl").args(["-c", "backlight", "set", &format!("{v}%")]).output();
+}
+
+/// the worker: asks in, what happened out
+pub fn run(asks: Receiver<Ask>, tx: Sender<Told>) {
     std::thread::spawn(move || {
-        let mut mode = find();
+        let mut back = backlight();
+        // (no backlight: a desktop PC, whose keys set the monitors. Looked for now, so the first
+        // key doesn't wait for it)
+        let mut ddc: Option<Vec<Ddc>> = if back.is_none() { Some(monitors()) } else { None };
+        let mut looked = Instant::now();
+        let tools = (has("brightnessctl"), has("ddcutil"));
+        let publish = |back: &Option<u32>, ddc: &Option<Vec<Ddc>>| {
+            *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = Some(Seen { back: *back, ddc: ddc.as_ref().map(|l| l.iter().map(|m| (m.name.clone(), m.v)).collect()), brightnessctl: tools.0, ddcutil: tools.1 });
+        };
+        publish(&back, &ddc);
+        let _ = tx.send(Told::Seen);
         loop {
             let Ok(first) = asks.recv() else { return };
-            // (a held key: all the asks waiting, as one)
+            // (a held key, a dragged slider: all the asks waiting, as one)
             let mut wish: Vec<Ask> = vec![first];
             loop { match asks.recv_timeout(Duration::from_millis(15)) { Ok(a) => wish.push(a), Err(RecvTimeoutError::Timeout) => break, Err(_) => return } }
-            let step = |v: u32, a: &Ask| -> u32 { match a { Ask::Up => (v + 5).min(100), Ask::Down => v.saturating_sub(5), Ask::Set(n) => (*n).min(100) } };
-            match &mut mode {
-                Mode::Backlight(v) => {
-                    for a in &wish { *v = step(*v, a).max(1); }
-                    let _ = tx.send(*v as f32 / 100.0);
-                    let _ = Command::new("brightnessctl").args(["-c", "backlight", "set", &format!("{v}%")]).output();
-                }
-                Mode::Ddc(list) => {
-                    for (_, v) in list.iter_mut() { for a in &wish { *v = step(*v, a); } }
-                    let avg = list.iter().map(|(_, v)| *v).sum::<u32>() as f32 / list.len() as f32;
-                    let _ = tx.send(avg / 100.0);
-                    for (bus, v) in list.iter() {
-                        let _ = Command::new("ddcutil").args(["--bus", bus, "--noverify", "setvcp", "10", &v.to_string()]).output();
-                    }
-                }
-                Mode::None => { mode = find(); }
+            let step = |v: u32, a: &Ask| -> u32 { match a { Ask::Up => (v + 5).min(100), Ask::Down => v.saturating_sub(5), Ask::Set(n) => (*n).min(100), _ => v } };
+            // Settings' page opened: the monitors looked for (again after a while: one plugged
+            // in since, or its own buttons used)
+            if wish.iter().any(|a| matches!(a, Ask::Look)) && (ddc.is_none() || looked.elapsed() > Duration::from_secs(20)) {
+                if back.is_none() { back = backlight(); }
+                ddc = Some(monitors());
+                looked = Instant::now();
+                publish(&back, &ddc);
+                let _ = tx.send(Told::Seen);
             }
+            // one screen, from Settings: the newest wish for each
+            let mut ones: Vec<(String, u32)> = Vec::new();
+            for a in &wish { if let Ask::One(n, v) = a { ones.retain(|o| o.0 != *n); ones.push((n.clone(), (*v).min(100))); } }
+            for (name, v) in ones {
+                if built_in(&name) {
+                    if back.is_some() { let v = v.max(1); back = Some(v); publish(&back, &ddc); let _ = tx.send(Told::Quiet(v as f32 / 100.0)); write_back(v); }
+                    continue;
+                }
+                let list = ddc.get_or_insert_with(monitors);
+                let Some(i) = list.iter().position(|m| m.name == name) else { continue };
+                list[i].v = v;
+                let one = list[i].clone();
+                if back.is_none() { let _ = tx.send(Told::Quiet(list.iter().map(|m| m.v).sum::<u32>() as f32 / list.len() as f32 / 100.0)); }
+                publish(&back, &ddc);
+                write_ddc(&one);
+            }
+            // the keys, the control center's slider: every screen there is to set
+            if !wish.iter().any(|a| matches!(a, Ask::Up | Ask::Down | Ask::Set(_))) { continue; }
+            if let Some(v) = &mut back {
+                for a in &wish { *v = step(*v, a).max(1); }
+                let now = *v;
+                let _ = tx.send(Told::Level(now as f32 / 100.0));
+                publish(&back, &ddc);
+                write_back(now);
+                continue;
+            }
+            let list = ddc.get_or_insert_with(Vec::new);
+            // (none found: one may have been turned on since)
+            if list.is_empty() { *list = monitors(); looked = Instant::now(); publish(&back, &ddc); continue; }
+            for m in list.iter_mut() { for a in &wish { m.v = step(m.v, a); } }
+            let _ = tx.send(Told::Level(list.iter().map(|m| m.v).sum::<u32>() as f32 / list.len() as f32 / 100.0));
+            let all = list.clone();
+            publish(&back, &ddc);
+            for m in &all { write_ddc(m); }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_monitors_that_answer_are_found_by_their_connector() {
+        let said = "Invalid display\n   I2C bus:          /dev/i2c-8\n   DRM connector:    card0-HDMI-A-1\n   Monitor:          SAM:SAMSUNG:\n\nDisplay 1\n   I2C bus:          /dev/i2c-11\n   DRM connector:    card0-DP-1\n   drm_connector_id: 457\n   Monitor:          GSM:LG:1\n\nDisplay 2\n   I2C bus:          /dev/i2c-12\n   DRM_connector:    card12-DP-2\n   Monitor:          SAM:LC27:2\n";
+        assert_eq!(parse_detect(said), vec![("DP-1".to_string(), "11".to_string()), ("DP-2".to_string(), "12".to_string())]);
+        assert_eq!(connector("card1-eDP-1"), "eDP-1");
+        assert_eq!(connector("DP-3"), "DP-3");
+        assert_eq!(parse_vcp("VCP 10 C 50 100"), Some((50, 100)));
+        assert_eq!(parse_vcp("VCP 10 C 120 255"), Some((120, 255)));
+        assert_eq!(parse_vcp("VCP 10 ERR"), None);
+        assert!(built_in("eDP-1") && built_in("LVDS-1") && !built_in("DP-1") && !built_in("HDMI-A-1"));
+    }
 }

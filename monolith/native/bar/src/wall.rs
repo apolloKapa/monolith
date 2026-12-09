@@ -450,9 +450,15 @@ pub fn decode(path: &PathBuf) -> Option<Pixmap> {
 /// thread: three whole photos in memory for a moment, a peak of 190 MB on a full-HD screen. In
 /// turn, the peak is one photo
 pub fn render_big(path: &PathBuf, w: u32, h: u32) -> Option<Vec<u8>> {
-    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _turn = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let _turn = turn();
     render(path, w, h)
+}
+
+/// the turn itself, for more than one reading in a row (a wallpaper change reads the new picture,
+/// the one it fades from, and makes the glass's copy: `render`, not `render_big`, while it's held)
+pub fn turn() -> std::sync::MutexGuard<'static, ()> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    ONE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 pub fn render(path: &PathBuf, w: u32, h: u32) -> Option<Vec<u8>> {

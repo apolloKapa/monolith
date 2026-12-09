@@ -666,7 +666,9 @@ use std::sync::Arc;
 pub struct Backdrop { pub w: usize, pub h: usize, pub px: Vec<u8> }
 
 /// (`failed`: when its picture couldn't be read: tried again 3 s on, not never)
-struct Kept { path: std::path::PathBuf, screen: (u32, u32), dark: bool, frost: u32, look: Material, bd: Option<Arc<Backdrop>>, failed: Option<std::time::Instant> }
+/// (`stale`: `bd` is still the copy from before (another wallpaper, another frost), shown until
+/// this one's is made)
+struct Kept { path: std::path::PathBuf, screen: (u32, u32), dark: bool, frost: u32, look: Material, bd: Option<Arc<Backdrop>>, failed: Option<std::time::Instant>, stale: bool }
 /// Settings → Style & colours → Glass frost, in px of blur (0: clear glass)
 fn frost_px() -> u32 { (crate::settings::current()["theme"]["glass"]["frost"].as_f64().unwrap_or(0.1).clamp(0.0, 1.0) * 14.0).round() as u32 }
 static BACKDROPS: std::sync::Mutex<Option<HashMap<String, Kept>>> = std::sync::Mutex::new(None);
@@ -711,6 +713,12 @@ pub fn glass_stamp() -> String {
     let probe = PROBE.with(|p| p.borrow().as_ref().map_or(0, |p| p.1));
     CTX.with(|c| c.borrow().as_ref().map_or(String::new(), |c| if probe == 0 { format!("g{} {} {}", glass_gen(), c.ox, c.oy) } else { format!("g{} {} {} probe{probe}", glass_gen(), c.ox, c.oy) }))
 }
+/// what's drawn from here on is shown that far (logical px) from where it's drawn: a menu drawn at
+/// its full height and then set lower in its surface, as it glides to another height. The glass
+/// bends the wallpaper that is behind where it's SHOWN (it bent what was behind where it was
+/// drawn, so the wallpaper in the menu slid up or down for the glide and jumped back after it)
+pub fn glass_nudge(dx: f32, dy: f32) { CTX.with(|c| if let Some(c) = c.borrow_mut().as_mut() { c.ox += dx; c.oy += dy; }) }
+
 /// the wallpapers' copies and the panes kept, let go (the style isn't Liquid glass any more)
 pub fn glass_free() {
     let had = BACKDROPS.lock().unwrap_or_else(|e| e.into_inner()).take().is_some_and(|m| !m.is_empty());
@@ -1215,19 +1223,39 @@ pub fn glass_ctx(name: &str, path: Option<std::path::PathBuf>, screen: (u32, u32
     // every card on every menu was drawn the slow way with no wallpaper to bend, for good)
     let fresh = shelf.get(name).is_some_and(|e| e.path == path && e.screen == screen && e.dark == dark && e.frost == frost && e.look == look && !e.failed.is_some_and(|t| t.elapsed().as_secs() >= 3));
     if !fresh {
-        shelf.insert(name.to_string(), Kept { path: path.clone(), screen, dark, frost, look, bd: None, failed: None });
+        // (another wallpaper, or the glass set another way: the copy there is stays until the new
+        // one is made. With none for that moment, every pane went grey, the frame's colour over
+        // the compositor's blur, for as long as the new wallpaper took to read: up to a second
+        // with a big photo, on each change of wallpaper)
+        let before = shelf.get(name).filter(|e| e.screen == screen).and_then(|e| e.bd.clone());
+        let carried = before.is_some();
+        // (another picture, not the same one frosted or tinted anew: the wallpaper is about to
+        // read it for the screen. A video's still is read by nobody else)
+        let wait_wall = carried && shelf.get(name).is_some_and(|e| e.path != path) && !path.to_string_lossy().contains("/live-thumbs/");
+        shelf.insert(name.to_string(), Kept { path: path.clone(), screen, dark, frost, look, bd: before, failed: None, stale: carried });
         let name = name.to_string();
         std::thread::spawn(move || {
             let (w, h) = (screen.0.max(4), screen.1.max(4));
+            // (a wallpaper changed: the wallpaper's own reading goes first and makes this copy
+            // too (glass_from). This thread reads the picture itself only if that didn't happen:
+            // a video's still, a frost changed, the first time)
+            let wanted = || BACKDROPS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&name)).is_some_and(|e| e.path == path && e.screen == screen && e.dark == dark && e.frost == frost && e.look == look && (e.bd.is_none() || e.stale));
+            // (the shell starts the wallpaper's reading at once when the picker changes it, within
+            // a second when the setting was changed from outside: that long it's waited for. The
+            // glass shows the wallpaper it had meanwhile, as the screen does)
+            if wait_wall { for _ in 0..24 { std::thread::sleep(std::time::Duration::from_millis(50)); if !wanted() { return; } } }
+            let turn = crate::wall::turn();
+            if !wanted() { return; }
             // (a video's still made here when there's none: only the wallpaper picker made them)
-            let read = crate::wall::render_big(&path, w, h).or_else(|| {
+            let read = crate::wall::render(&path, w, h).or_else(|| {
                 if !path.to_string_lossy().contains("/live-thumbs/") { return None; }
                 let video = crate::wall::live_for(&name)?;
-                if crate::wall::make_still(&video, &path) { crate::wall::render_big(&path, w, h) } else { None }
+                if crate::wall::make_still(&video, &path) { crate::wall::render(&path, w, h) } else { None }
             });
+            drop(turn);
             let Some(mut px) = read else {
                 let mut g = BACKDROPS.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(e) = g.get_or_insert_with(Default::default).get_mut(&name) { if e.path == path && e.bd.is_none() { e.failed = Some(std::time::Instant::now()); } }
+                if let Some(e) = g.get_or_insert_with(Default::default).get_mut(&name) { if e.path == path && (e.bd.is_none() || e.stale) { e.failed = Some(std::time::Instant::now()); } }
                 return;
             };
             let (w, h) = (w as usize, h as usize);
@@ -1241,16 +1269,50 @@ pub fn glass_ctx(name: &str, path: Option<std::path::PathBuf>, screen: (u32, u32
             let bd = Arc::new(Backdrop { w, h, px: packed });
             let mut g = BACKDROPS.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(e) = g.get_or_insert_with(Default::default).get_mut(&name) {
-                if e.path == path && e.screen == screen && e.dark == dark && e.frost == frost && e.look == look { e.bd = Some(bd); GLASS_GEN.fetch_add(1, AtOrd::Relaxed); }
+                if e.path == path && e.screen == screen && e.dark == dark && e.frost == frost && e.look == look { e.bd = Some(bd); e.stale = false; GLASS_GEN.fetch_add(1, AtOrd::Relaxed); }
             }
         });
-        return GlassCtx;
+        if !carried { return GlassCtx; }
     }
     let Some(bd) = shelf.get(name).and_then(|e| e.bd.clone()) else { return GlassCtx };
     // (a carried menu's recipe being worked out: one plain colour behind it, see carry_probe)
     let bd = PROBE.with(|p| p.borrow().as_ref().map(|p| p.0.clone())).unwrap_or(bd);
     CTX.with(|c| *c.borrow_mut() = Some(Ctx { bd, ox: origin.0 as f32, oy: origin.1 as f32, s: scale.max(0.5), canvas: std::cell::Cell::new(None) }));
     GlassCtx
+}
+
+/// The glass's copy of a screen's wallpaper made from the wallpaper as it was just read for the
+/// screen itself (`px`: B, G, R, A, `w` x `h`, the screen's size or a whole multiple of it), when
+/// that screen's glass is waiting for this very picture. Called by the wallpaper's own thread
+pub fn glass_from(name: &str, path: &std::path::Path, px: &[u8], w: u32, h: u32) {
+    let want = BACKDROPS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(name))
+        .filter(|e| e.path == path && (e.bd.is_none() || e.stale)).map(|e| (e.screen, e.dark, e.frost, e.look));
+    let Some((screen, dark, frost, look)) = want else { return };
+    let (sw, sh) = (screen.0.max(4) as usize, screen.1.max(4) as usize);
+    let (w, h) = (w as usize, h as usize);
+    if px.len() < w * h * 4 || sw == 0 || sh == 0 || w % sw != 0 || h % sh != 0 || w / sw != h / sh { return; }
+    let k = w / sw;
+    let mut copy = if k == 1 { px[..w * h * 4].to_vec() } else {
+        // (a HiDPI screen: each of the copy's pixels the average of the k x k it stands for)
+        let mut out = vec![0u8; sw * sh * 4];
+        let n = (k * k) as u32;
+        for y in 0..sh { for x in 0..sw {
+            let mut acc = [0u32; 4];
+            for dy in 0..k { let row = ((y * k + dy) * w + x * k) * 4; for dx in 0..k { for c in 0..4 { acc[c] += px[row + dx * 4 + c] as u32; } } }
+            let o = (y * sw + x) * 4;
+            for c in 0..4 { out[o + c] = ((acc[c] + n / 2) / n) as u8; }
+        } }
+        out
+    };
+    adapt(&mut copy, sw, sh, &look);
+    let mut packed = Vec::with_capacity(sw * sh * 3);
+    for p in copy.chunks_exact(4) { packed.extend_from_slice(&p[..3]); }
+    drop(copy);
+    let bd = Arc::new(Backdrop { w: sw, h: sh, px: packed });
+    let mut g = BACKDROPS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(e) = g.get_or_insert_with(Default::default).get_mut(name) {
+        if e.path == path && e.screen == screen && e.dark == dark && e.frost == frost && e.look == look { e.bd = Some(bd); e.stale = false; e.failed = None; GLASS_GEN.fetch_add(1, AtOrd::Relaxed); }
+    }
 }
 
 /// a bevel pixel: how much of it is the pane, how it reads the copy (255: the nearest px; 1: smoothly;
@@ -2347,7 +2409,7 @@ mod carry_test {
         } }
         let real = Arc::new(Backdrop { w: bw, h: bh, px });
         let name = "carry-test-screen";
-        BACKDROPS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(name.into(), Kept { path: "/none".into(), screen: (bw as u32, bh as u32), dark: true, frost: 0, look: Material { dark: true, blur: 0, text_y: 550, ratio: 45, tint: 18, clear: false }, bd: Some(real.clone()), failed: None });
+        BACKDROPS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(name.into(), Kept { path: "/none".into(), screen: (bw as u32, bh as u32), dark: true, frost: 0, look: Material { dark: true, blur: 0, text_y: 550, ratio: 45, tint: 18, clear: false }, bd: Some(real.clone()), failed: None, stale: false });
         let o0 = (120, 90);
         carry_probe(1);
         let a = scene(&real, o0);

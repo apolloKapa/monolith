@@ -1679,32 +1679,47 @@ pub fn music_cover(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, 
     vec![(0.0, 0.0, w / s, h / s, crate::faces::PLAY)]
 }
 
+/// The song's cover behind a lyrics widget, as its "Song cover behind the lyrics" says: "blur" a
+/// wash of its colours (the cover drawn tiny, then stretched), "picture" the cover itself, filling
+/// the widget; dimmed either way so the words read on it. Over the widget's card (`carded`) the
+/// wash lets the card show through, as the Lyrics card always had it; with no card under it (Simple
+/// lyrics, Karaoke) it is the whole background, solid. Made once per cover, size and kind, not
+/// each frame the lyrics move (a few kept: one a lyrics widget)
+pub fn lyric_cover(pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now, mode: &str, carded: bool) {
+    if !matches!(mode, "blur" | "picture") { return; }
+    let Some(a) = n.art.filter(|_| !n.media.title.is_empty()) else { return };
+    let r = (crate::faces::plate_r(n.o, crate::draw::theme_corner(80.0, 16.0), w / s, h / s) * s).min(w / 2.0).min(h / 2.0);
+    type Key = (usize, u32, u32, u32, u32, u32, bool, bool);
+    thread_local! { static BACK: std::cell::RefCell<Vec<(Key, Pixmap)>> = const { std::cell::RefCell::new(Vec::new()) }; }
+    let sharp = mode == "picture";
+    let key: Key = (a.data().as_ptr() as usize, a.width(), a.height(), pm.width(), pm.height(), (r * 4.0) as u32, sharp, carded);
+    let kept = BACK.with(|b| b.borrow().iter().find(|b| b.0 == key).map(|b| b.1.clone()));
+    let back = kept.or_else(|| {
+        let mut out = Pixmap::new(pm.width(), pm.height())?;
+        let mut om = out.as_mut();
+        if sharp {
+            cover(&mut om, a, 0.0, 0.0, w, h, r, 1.0);
+            Painter::pill(&mut om, 0.0, 0.0, w, h, r, c(0, 0, 0, 122));
+        } else {
+            let mut tiny = Pixmap::new(12, 12)?;
+            let k = 12.0 / a.width().min(a.height()) as f32;
+            tiny.draw_pixmap(0, 0, a.as_ref(), &PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, Transform::from_scale(k, k), None);
+            let mid = crate::wall::render_pixmap(&tiny, 48, 48)?;
+            cover(&mut om, &mid, 0.0, 0.0, w, h, r, if carded { 0.6 } else { 1.0 });
+            Painter::pill(&mut om, 0.0, 0.0, w, h, r, c(0, 0, 0, 102));
+        }
+        BACK.with(|b| { let mut b = b.borrow_mut(); if b.len() >= 4 { b.remove(0); } b.push((key, out.clone())); });
+        Some(out)
+    });
+    if let Some(b) = back { pm.draw_pixmap(0, 0, b.as_ref(), &PixmapPaint::default(), Transform::identity(), None); }
+}
+
 /// the song's words on a card, its cover blurred behind them (MusicLyrics)
 #[allow(clippy::too_many_arguments)]
 pub fn music_lyrics(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now, ly: Option<(&crate::lyrics::Lyrics, Option<usize>)>) -> crate::faces::Buttons {
     let base = crate::draw::theme_corner(80.0, 16.0);
     plate(p, pm, 0.0, 0.0, w, h, s, n, base);
-    let r = (crate::faces::plate_r(n.o, base, w / s, h / s) * s).min(w / 2.0).min(h / 2.0);
-    if let Some(a) = n.art.filter(|_| !n.media.title.is_empty()) {
-        // (blurred: the cover drawn tiny, then stretched over the card; made once per cover and
-        // size, not each frame the lyrics glide)
-        thread_local! { static BACK: std::cell::RefCell<Option<((usize, u32, u32, u32, u32, u32), Pixmap)>> = const { std::cell::RefCell::new(None) }; }
-        let key = (a.data().as_ptr() as usize, a.width(), a.height(), pm.width(), pm.height(), (r * 4.0) as u32);
-        let kept = BACK.with(|b| b.borrow().as_ref().filter(|b| b.0 == key).map(|b| b.1.clone()));
-        let back = kept.or_else(|| {
-            let mut tiny = Pixmap::new(12, 12)?;
-            let k = 12.0 / a.width().min(a.height()) as f32;
-            tiny.draw_pixmap(0, 0, a.as_ref(), &PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, Transform::from_scale(k, k), None);
-            let mid = crate::wall::render_pixmap(&tiny, 48, 48)?;
-            let mut out = Pixmap::new(pm.width(), pm.height())?;
-            let mut om = out.as_mut();
-            cover(&mut om, &mid, 0.0, 0.0, w, h, r, 0.6);
-            Painter::pill(&mut om, 0.0, 0.0, w, h, r, c(0, 0, 0, 102));
-            BACK.with(|b| *b.borrow_mut() = Some((key, out.clone())));
-            Some(out)
-        });
-        if let Some(b) = back { pm.draw_pixmap(0, 0, b.as_ref(), &PixmapPaint::default(), Transform::identity(), None); }
-    }
+    lyric_cover(pm, w, h, s, n, opt_str(n.o, "lyricsCover", "blur"), true);
     crate::faces::lyric_lines(p, pm, w, h, s, n, ly, opt_str(n.o, "lyricsAlignment", "left"), opt_num(n.o, "lyricsLines", 2.0) as usize)
 }
 

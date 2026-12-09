@@ -218,6 +218,8 @@ fn paint_face(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: 
     let now = crate::faces::Now { hms, user: &user, notes: c.notes, media: c.media, art: c.art, hover: c.hover, avatar: c.avatar, volume: c.volume, levels: c.levels , hold: c.hold, o: &spec.opts, frost: c.frost, sys: c.sys, weather: c.weather, feed: c.feed, editing: c.editing, fp: c.fp };
     let o = &spec.opts;
     use crate::wfaces as wf_;
+    // (Simple lyrics, Karaoke: the song's cover behind the words, when asked for)
+    if spec.kind == "media" && matches!(spec.face.as_str(), "simpleLyrics" | "karaoke") { wf_::lyric_cover(&mut pm, wf, hf, s, &now, o["lyricsCover"].as_str().unwrap_or("off"), false); }
     match (spec.kind.as_str(), spec.face.as_str()) {
         ("clock", "lumen") => crate::faces::lumen(p, &mut pm, wf, hf, &now),
         ("clock", "cyber") => crate::wcyber::clock(p, &mut pm, wf, hf, s, &now),

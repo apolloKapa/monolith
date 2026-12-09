@@ -890,6 +890,26 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
         };
         defapps().insert(format!("rot:{name}"), (TURNS[turn].0.to_string(), intern_opts(TURNS.iter().map(|t| (t.0.to_string(), t.1.to_string())).collect())));
         out.push(intern_row(Row { page: "Display", key: intern(&format!("disprot:{block}")), def: Lit::S("normal"), icon: "screen_rotation", title: "Rotation", desc: "Turns the picture for a screen that stands on its side or hangs upside down", ctl: Ctl::DynChoice(intern(&format!("rot:{name}"))), show: Show::Always }));
+        // (how bright this screen is: a laptop's backlight, a monitor's own brightness set over
+        // its cable (DDC/CI), as its buttons do. What can't be set says why)
+        match crate::bright::level(&name) {
+            Ok(b) => {
+                defapps().insert(format!("bright:{name}"), (b.to_string(), &[]));
+                out.push(intern_row(Row { page: "Display", key: intern(&format!("bright:{name}")), def: Lit::N(100.0), icon: "brightness_medium", title: "Brightness", desc: if crate::bright::built_in(&name) { "This screen's backlight" } else { "The monitor's own brightness, as its buttons set it" },
+                    ctl: Ctl::Number { from: if crate::bright::built_in(&name) { 1.0 } else { 0.0 }, to: 100.0, step: 5.0, scale: 1.0, unit: "%", zero: "" }, show: Show::Always }));
+            }
+            Err(why) => {
+                use crate::bright::Why;
+                let said = match why {
+                    Why::Looking => crate::i18n::tr("Looking…"),
+                    Why::NoBrightnessctl => crate::i18n::tr("Needs brightnessctl, which isn't installed: the backlight is set with it"),
+                    Why::NoBacklight => crate::i18n::tr("No backlight was found for this screen"),
+                    Why::NoDdcutil => crate::i18n::tr("Needs ddcutil, which isn't installed: a monitor's own brightness is set with it"),
+                    Why::NoAnswer => crate::i18n::tr("This screen doesn't take brightness commands over its cable (DDC). Many TVs don't; on a monitor it can be turned on in its own menu"),
+                };
+                out.push(intern_row(Row { page: "Display", key: "", def: Lit::Null, icon: "brightness_medium", title: "Brightness", desc: intern(&said), ctl: Ctl::Info, show: Show::Always }));
+            }
+        }
         // (HDR, Hyprland's, on a screen that has it and shows its own picture: 10 bits a colour
         // and the HDR preset in its rule. niri and mango have none yet)
         if crate::hypr::here() && o["hdr_ok"].as_bool() == Some(true) && mirror.is_empty() {
@@ -1229,6 +1249,7 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if let Some(n) = r.key.strip_prefix("dispsize:").and_then(|b| b.strip_prefix("output \"")).and_then(|b| b.strip_suffix('"')) { return Value::String(defapps().get(&format!("sizes:{n}")).map_or(String::new(), |x| x.0.clone())); }
     if let Some(n) = r.key.strip_prefix("disprot:").and_then(|b| b.strip_prefix("output \"")).and_then(|b| b.strip_suffix('"')) { return Value::String(defapps().get(&format!("rot:{n}")).map_or(String::new(), |x| x.0.clone())); }
     if let Some(n) = r.key.strip_prefix("hyprhdr:") { return (defapps().get(&format!("hdr:{n}")).is_some_and(|x| x.0 == "1")).into(); }
+    if let Some(n) = r.key.strip_prefix("bright:") { return num(defapps().get(&format!("bright:{n}")).and_then(|x| x.0.parse::<f64>().ok()).unwrap_or(50.0)); }
     if let Some(n) = r.key.strip_prefix("hyprsdr:") { return num(defapps().get(&format!("sdr:{n}")).and_then(|x| x.0.parse::<f64>().ok()).unwrap_or(1.0)); }
     if let Some(n) = r.key.strip_prefix("hyprmirror:") { return Value::String(defapps().get(&format!("mirror:{n}")).map_or(String::new(), |x| x.0.clone())); }
     // (the keyboard languages in use, by code: shown as their names; the dropdown shows the first)
@@ -1738,6 +1759,7 @@ impl Prefs {
     }
 
     pub fn new(at: &str) -> Prefs {
+        DISPLAY_SHOWN.store(false, std::sync::atomic::Ordering::Relaxed);
         let cats = cats_now();
         let tab = place(at).map(|(_, t)| t.0).or_else(|| cats.iter().find(|c| c.id == at).map(|c| c.tabs[0].0)).unwrap_or(cats[0].tabs[0].0);
         let open_cat = cats.iter().position(|c| c.tabs.iter().any(|t| t.0 == tab));
@@ -1773,6 +1795,7 @@ impl Prefs {
         if self.file() == "Workspaces" { workspaces_load(); }
         if self.file() == "Display" && !self.arr.dirty { self.arr.load(); }
         if self.file() == "Display" { underscan_load(); }
+        if (self.file() == "Display") != DISPLAY_SHOWN.swap(self.file() == "Display", std::sync::atomic::Ordering::Relaxed) && self.file() == "Display" { crate::bright::ask(crate::bright::Ask::Look); }
         all.extend(dyn_rows(self.file()));
         let specs = niri_specs(&all);
         if self.file() == "DefaultApps" { defapps_load(); }
@@ -3429,6 +3452,12 @@ fn prefs_on(key: &str) -> bool { get(&load(), key).as_bool() == Some(true) }
 
 /// the screens, in `niri msg -j outputs`' shape (Hyprland's by scripts/hypr_monitors.py)
 /// a screen's HDR switch or its brightness as just set, shown before the compositor is read back
+/// a screen's brightness as just set (shown at once; the monitor takes a moment)
+pub fn bright_said(name: &str, v: f64) { defapps().insert(format!("bright:{name}"), (format!("{}", v.round()), &[])); }
+
+/// whether the page shown last was the screens' (the monitors are looked for as it opens)
+static DISPLAY_SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn hdr_said(name: &str, hdr: Option<bool>, sdr: Option<f64>) {
     if let Some(h) = hdr { defapps().insert(format!("hdr:{name}"), (if h { "1" } else { "0" }.to_string(), &[])); }
     if let Some(b) = sdr { defapps().insert(format!("sdr:{name}"), (format!("{b}"), &[])); }

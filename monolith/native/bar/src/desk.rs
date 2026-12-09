@@ -69,16 +69,46 @@ thread_local! {
 /// an app's icon, its middle at (cx, cy), `px` across times `zoom` (it grows under the pointer:
 /// taken from a bigger picture then, so it stays sharp), turned `deg` degrees
 pub fn draw_app_icon(pm: &mut PixmapMut, a: &App, cx: f32, cy: f32, px: f32, zoom: f32, deg: f32) {
+    use tiny_skia::{BlendMode, FilterQuality, PixmapPaint, Transform};
+    // (where it sits at rest: on whole pixels)
+    let (rx, ry) = ((cx - px / 2.0).round(), (cy - px / 2.0).round());
     if (zoom - 1.0).abs() < 0.004 && deg == 0.0 {
-        if let Some(ic) = icon_of(a, px.round() as u32) { crate::draw::blit_over(pm, &ic, (cx - px / 2.0).round() as i32, (cy - px / 2.0).round() as i32, None); }
+        if let Some(ic) = icon_of(a, px.round() as u32) { crate::draw::blit_over(pm, &ic, rx as i32, ry as i32, None); }
         return;
     }
-    let src = if zoom > 1.0 { (px * 1.3).ceil() } else { px.round() };
-    let Some(ic) = icon_of(a, src as u32) else { return };
-    let k = px * zoom / ic.width().max(1) as f32;
-    let half = ic.width() as f32 * k / 2.0;
-    let tr = tiny_skia::Transform::from_scale(k, k).post_translate(cx - half, cy - half).post_rotate_at(deg, cx, cy);
-    pm.draw_pixmap(0, 0, ic.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, tr, None);
+    if deg != 0.0 {
+        let src = if zoom > 1.0 { (px * 1.3).ceil() } else { px.round() };
+        let Some(ic) = icon_of(a, src as u32) else { return };
+        let k = px * zoom / ic.width().max(1) as f32;
+        let half = ic.width() as f32 * k / 2.0;
+        let tr = Transform::from_scale(k, k).post_translate(cx - half, cy - half).post_rotate_at(deg, cx, cy);
+        pm.draw_pixmap(0, 0, ic.as_ref(), &PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() }, tr, None);
+        return;
+    }
+    // Growing under the pointer, giving when pressed. It grows and shrinks about the very middle
+    // it rests on, and starts from the very picture it rests as. (It was drawn from a bigger
+    // picture made smaller, about a middle that wasn't on whole pixels: the first frame of a
+    // hover, and the last of its end, showed another drawing of the icon half a pixel aside. A
+    // little jump each time the pointer came or went, if you looked closely.) On its way to its
+    // full size it turns into the bigger picture, which is the sharp one there
+    let (mx, my) = (rx + px.round() / 2.0, ry + px.round() / 2.0);
+    let Some(rest) = icon_of(a, px.round() as u32) else { return };
+    let lay = |pm: &mut PixmapMut, ic: &Pixmap, mx: f32, my: f32, opacity: f32, blend: BlendMode| {
+        let k = px * zoom / ic.width().max(1) as f32;
+        let half = ic.width() as f32 * k / 2.0;
+        pm.draw_pixmap(0, 0, ic.as_ref(), &PixmapPaint { opacity, blend_mode: blend, quality: FilterQuality::Bilinear }, Transform::from_scale(k, k).post_translate(mx - half, my - half), None);
+    };
+    let f = ((zoom - 1.0) / 0.08).clamp(0.0, 1.0);
+    if f <= 0.0 { lay(pm, &rest, mx, my, 1.0, BlendMode::SourceOver); return; }
+    let Some(big) = icon_of(a, (px * 1.3).ceil() as u32) else { lay(pm, &rest, mx, my, 1.0, BlendMode::SourceOver); return; };
+    if f >= 1.0 { lay(pm, &big, mx, my, 1.0, BlendMode::SourceOver); return; }
+    // (part one, part the other: mixed aside, where adding them is exact, then laid on)
+    let side = (px * zoom).ceil() as u32 + 2;
+    let Some(mut tmp) = Pixmap::new(side, side) else { return };
+    let (ox, oy) = ((mx - side as f32 / 2.0).floor(), (my - side as f32 / 2.0).floor());
+    lay(&mut tmp.as_mut(), &rest, mx - ox, my - oy, 1.0 - f, BlendMode::Plus);
+    lay(&mut tmp.as_mut(), &big, mx - ox, my - oy, f, BlendMode::Plus);
+    crate::draw::blit_over(pm, &tmp, ox as i32, oy as i32, None);
 }
 
 pub fn icon_of(a: &App, px: u32) -> Option<Pixmap> {
@@ -387,3 +417,27 @@ pub fn media_layout(p: &mut Painter, canvas: Option<(&mut [u8], u32, u32)>, s: f
 
 /// the weather's unit as shown: °C, or °F (General → Temperature units). The weather is asked for in it
 pub fn unit() -> &'static str { if crate::settings::get("weather.unit").as_str() == Some("imperial") { "°F" } else { "°C" } }
+
+#[cfg(test)]
+mod icon_tests {
+    use super::*;
+
+    /// the most two drawings of an icon differ in any one colour of any one pixel
+    fn apart(a: &Pixmap, b: &Pixmap) -> u8 { a.data().iter().zip(b.data()).map(|(x, y)| x.abs_diff(*y)).max().unwrap_or(0) }
+
+    #[test]
+    fn an_icon_grows_from_how_it_rests() {
+        let a = App { id: "x".into(), icon: "application-x-executable".into(), ..Default::default() };
+        // (no icon theme on this machine: nothing to draw)
+        if icon_of(&a, 31).is_none() { return; }
+        let draw = |zoom: f32| { let mut pm = Pixmap::new(64, 64).unwrap(); draw_app_icon(&mut pm.as_mut(), &a, 32.3, 31.6, 31.0, zoom, 0.0); pm };
+        let rest = draw(1.0);
+        assert!(rest.data().iter().any(|v| *v != 0), "nothing drawn");
+        // the first frame of a hover, and of a press, is all but the icon at rest
+        assert!(apart(&rest, &draw(1.005)) <= 24, "a jump as it starts to grow: {}", apart(&rest, &draw(1.005)));
+        assert!(apart(&rest, &draw(0.995)) <= 24, "a jump as it starts to give: {}", apart(&rest, &draw(0.995)));
+        // and no frame of the way up is far from the one before
+        let mut last = rest;
+        for k in 1..=40 { let now = draw(1.0 + 0.08 * k as f32 / 40.0); assert!(apart(&last, &now) <= 40, "a jump at step {k}: {}", apart(&last, &now)); last = now; }
+    }
+}

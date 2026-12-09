@@ -87,7 +87,15 @@ impl Drop for Icons {
         let me = Icons { themes: std::mem::take(&mut self.themes), order: std::mem::take(&mut self.order), style: std::mem::take(&mut self.style), found: std::mem::take(&mut self.found), ink: self.ink };
         // (one kept at most: the one already there is let go once the slot is free, emptied so
         // it doesn't try to keep itself)
-        if let Ok(Some(mut old)) = KEPT.try_with(|k| k.borrow_mut().replace(me)) { old.order.clear(); }
+        // (a thread that is ending has no slot any more: let go for good. Handed over all the
+        // same, it was dropped by the refusal, tried to keep itself again, and so on without end:
+        // the stack ran out and the whole program died with the thread)
+        let mut me = Some(me);
+        match KEPT.try_with(|k| me.take().and_then(|m| k.borrow_mut().replace(m))) {
+            Ok(Some(mut old)) => old.order.clear(),
+            Ok(None) => {}
+            Err(_) => if let Some(m) = me.as_mut() { m.order.clear(); },
+        }
     }
 }
 

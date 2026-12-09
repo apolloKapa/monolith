@@ -980,6 +980,10 @@ struct WidgetWin {
     vis: wfaces::VisKeep,
     vis_levels: Vec<f32>,
     vis_at: Instant,
+    /// a lyrics widget: its words were still on their way when it was last drawn (its own: one
+    /// flag for all of them, and a second lyrics widget at rest stopped the first one's letters
+    /// mid-word until the next word's moment)
+    lyric_moving: bool,
     shadow_at: Instant,
     shadow_wait: bool,
     /// turned by so many degrees (its Angle), in a box this big (its own size when upright)
@@ -1800,7 +1804,8 @@ fn main() {
     let (mp_tx, mp_rx) = channel::channel::<(mediapage::Player, sound::Data)>();
     let (net_done_tx, net_done_rx) = channel::channel::<(String, bool, bool, i32, String)>();
     let (bright_tx, bright_asks) = std::sync::mpsc::channel::<bright::Ask>();
-    let (bright_lvl_tx, bright_lvl_rx) = channel::channel::<f32>();
+    let (bright_lvl_tx, bright_lvl_rx) = channel::channel::<bright::Told>();
+    bright::keep(bright_tx.clone());
     bright::run(bright_asks, bright_lvl_tx);
 
     mem_mark("before App");
@@ -2333,12 +2338,19 @@ fn main() {
 
     // the brightness changed (the keys, through `monolith brightness`)
     ev.handle().insert_source(bright_lvl_rx, |e, _, app: &mut App| {
-        if let channel::Event::Msg(v) = e {
-            app.osd_was = app.brightness;
-            app.brightness = Some(v);
-            // (dragged in the control center: no pop-up over it)
-            if app.hub.is_none() { app.show_osd(osd::Level { volume: v, muted: false, brightness: true }); }
-            app.draw_hub();
+        match e {
+            channel::Event::Msg(bright::Told::Level(v)) => {
+                app.osd_was = app.brightness;
+                app.brightness = Some(v);
+                // (dragged in the control center: no pop-up over it)
+                if app.hub.is_none() { app.show_osd(osd::Level { volume: v, muted: false, brightness: true }); }
+                app.draw_hub();
+                app.bright_seen();
+            }
+            // (one screen set in Settings: no pop-up over the slider being dragged)
+            channel::Event::Msg(bright::Told::Quiet(v)) => { app.brightness = Some(v); app.draw_hub(); }
+            channel::Event::Msg(bright::Told::Seen) => app.bright_seen(),
+            _ => {}
         }
     }).expect("brightness source");
 
@@ -3904,6 +3916,10 @@ impl App {
         }
         if !dk.configured { return; }
         let key = format!("{apps:?}|{spec:?}|{ed:?}|{zoom:?}|{k}|{away}|{:?}|{}|{}|{:?}|{}", self.task_hover, self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default(), finish::glass_stamp(), shadow::look_in(&self.painter.colors), self.start_hover);
+        // (and whether it's on its way: starting to slide out it's still where it was, the same
+        // picture as at rest, and taken for drawn it asked for no frames: looked at again only
+        // once its moment off the edge strip was up, it was gone in one step, no slide)
+        let key = format!("{key}|{shown}|{sliding}");
         // (the start button's logo picked in Settings: drawn again with it)
         let key = format!("{key}|{}", desk::distro_logo());
         if dk.drawn == key && dk.click.0.is_none() { return; }
@@ -4694,8 +4710,15 @@ impl App {
         let video_turn = b.wall.live.as_ref().is_some_and(|l| l.gpu.is_some()) || b.wall.live_old.iter().any(|l| l.leave_out);
         let from = b.wall.shown.clone().filter(|o| *o != path && !video_turn && wall::transition(&settings::current()).is_some());
         std::thread::spawn(move || {
-            let Some(px) = wall::render_big(&path, w, h) else { return };
-            let old = from.and_then(|o| wall::render_big(&o, w, h));
+            // (one whole photo read at a time: wall::turn. And Liquid glass's copy of the wallpaper
+            // made from this very reading, so the glass changes as the wallpaper does. It read the
+            // photo a second time, after this: the menus were grey, or still showed the wallpaper
+            // from before, for as long as that took)
+            let turn = wall::turn();
+            let Some(px) = wall::render(&path, w, h) else { return };
+            let old = from.and_then(|o| wall::render(&o, w, h));
+            finish::glass_from(&name, &path, &px, w, h);
+            drop(turn);
             let _ = tx.send((name, path, w, h, px, old));
         });
     }
@@ -5408,6 +5431,7 @@ impl App {
         let mut refit: Option<u32> = None;
         let gh = (h.ht.now().round() as u32).clamp(1, h.p.size.1);
         let goy = (h.p.size.1 - gh) / 2;
+        if box_now.is_none() && gh < h.p.size.1 { finish::glass_nudge(0.0, goy as f32); }
         // (what moves on it said again by this frame's drawing: begun here for every page (only the
         // first three pages began it, so on the others it stayed set and they drew every frame))
         let was_moving = { let mut m = h.motion.borrow_mut(); let was = m.moving; m.begin(); if gliding { m.moving = true; } was };
@@ -9150,6 +9174,14 @@ impl App {
         false
     }
 
+    /// the screens' brightness found, or changed by the keys: Settings → Displays shows it
+    fn bright_seen(&mut self) {
+        let Some(w) = &mut self.settings_win else { return };
+        if w.st.file() != "Display" || w.st.slide.is_some() { return; }
+        w.st.refresh();
+        self.draw_settings();
+    }
+
     fn bind_said(&mut self, key: &str, keys: &str, msg: String, can_replace: bool) {
         if let Some(w) = &mut self.settings_win {
             if let Some(i) = w.st.rows.iter().position(|r| r.key == key) { w.st.bind_msg = Some((i, keys.to_string(), msg, can_replace)); }
@@ -9387,6 +9419,13 @@ impl App {
                 prefs::hdr_said(&key[8..], Some(on), None);
                 if let Some(d) = makepal::shell_dir() { let _ = std::process::Command::new("python3").arg(d.join("scripts/hypr_monitors.py")).args(["set", &key[8..], "hdr", if on { "1" } else { "0" }]).status(); }
                 let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(1500)), |_, _, app: &mut App| { if let Some(w) = &mut app.settings_win { w.st.refresh(); } app.draw_settings(); TimeoutAction::Drop });
+                self.draw_settings();
+                return;
+            }
+            // (how bright one screen is: its backlight, or the monitor itself over its cable)
+            prefs::Do::Write(key, value) if key.starts_with("bright:") => {
+                let _ = self.bright.send(bright::Ask::One(key[7..].to_string(), value.as_f64().unwrap_or(50.0).round().clamp(0.0, 100.0) as u32));
+                prefs::bright_said(&key[7..], value.as_f64().unwrap_or(50.0));
                 self.draw_settings();
                 return;
             }
@@ -10344,7 +10383,7 @@ impl App {
             let blur = (widgets::glass(&spec) && rot == 0.0).then(|| self.blur.as_ref().map(|m| m.get_background_effect(layer.wl_surface(), &self.qh, ()))).flatten();
             layer.commit();
             let w_shadow = self.make_shadow(&layer);
-            self.widgets.push(WidgetWin { vis: Default::default(), vis_levels: Vec::new(), vis_at: Instant::now(), shadow_at: Instant::now(), shadow_wait: false, rot, boxed, spec, output: b.output.clone(), layer, blur, pool: None, scale: b.scale, configured: false, buttons: Vec::new(), hover: None, drawn: String::new(), frame_asked: false, drawn_at: Instant::now(), sweep_wait: false, shadow: w_shadow, last: Vec::new(), conf_size: (0, 0), raised: false });
+            self.widgets.push(WidgetWin { lyric_moving: false, vis: Default::default(), vis_levels: Vec::new(), vis_at: Instant::now(), shadow_at: Instant::now(), shadow_wait: false, rot, boxed, spec, output: b.output.clone(), layer, blur, pool: None, scale: b.scale, configured: false, buttons: Vec::new(), hover: None, drawn: String::new(), frame_asked: false, drawn_at: Instant::now(), sweep_wait: false, shadow: w_shadow, last: Vec::new(), conf_size: (0, 0), raised: false });
         }
         // (taken away)
         for w in old { self.glass_at.remove(&w.layer.wl_surface().id()); if let Some(b) = w.blur { b.destroy(); } if let Some(s) = w.shadow { s.destroy(); } }
@@ -10589,6 +10628,8 @@ impl App {
         let flip_ink = self.widgets.get(i).and_then(|w| {
             let s = &w.spec;
             if matches!(s.face.as_str(), "dot" | "cyber") || s.kind == "image" { return None; }
+            // (lyrics on the song's cover: that's what is under the words, not the wallpaper)
+            if s.kind == "media" && matches!(s.face.as_str(), "simpleLyrics" | "karaoke") && matches!(s.opts["lyricsCover"].as_str(), Some("blur" | "picture")) && self.media_art.is_some() { return None; }
             let carded = wspec::carded(&s.kind, &s.face);
             let bg = s.opts["background"].as_str().unwrap_or(if carded { "blur" } else { "clear" });
             let cardless = !carded || bg == "clear" || (bg == "normal" && s.opts["bgOpacity"].as_f64().unwrap_or(1.0) < 0.35);
@@ -10644,7 +10685,8 @@ impl App {
         // (what it shows: nothing new, no drawing)
         let (hms, _, _) = stats::clock_parts();
         let key = match (w.spec.kind.as_str(), w.spec.face.as_str()) {
-            ("media", "lyrics" | "simpleLyrics" | "karaoke") => format!("{}|{:?}|{:?}|{:?}|{}|{words_in}|{:?}", self.media.title, self.lyrics.state, line, w.hover, self.lyrics.lines.len(), w.spec.opts),
+            // (and the cover, which may come a moment after the song's name: it's behind the words)
+            ("media", "lyrics" | "simpleLyrics" | "karaoke") => format!("{}|{:?}|{:?}|{:?}|{}|{words_in}|{:?}|{:?}", self.media.title, self.lyrics.state, line, w.hover, self.lyrics.lines.len(), w.spec.opts, self.media_art.as_ref().map(|a| &a.0)),
             ("media", "round") => format!("{:?}|{:?}|{:?}|{:.2}", self.media.title, self.levels, self.media_art.is_some(), self.spin),
             ("visualizer", _) => format!("{:?}", w.vis_levels),
             ("media", "cover") => format!("{:?}|{:?}|{:?}", self.media.title, self.media.artist, self.media_art.as_ref().map(|a| &a.0)),
@@ -10667,11 +10709,13 @@ impl App {
         let key = format!("{key}|{}|{sail_w:.3}", self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default());
         // (the lyrics scrolling to the next line: drawn every frame until they're there)
         let lyrics = w.spec.kind == "media" && matches!(w.spec.face.as_str(), "lyrics" | "simpleLyrics" | "karaoke");
-        let scrolling = (lyrics && faces::LYRIC_MOVING.load(std::sync::atomic::Ordering::Relaxed)) || (flip && wclocks::MOVING.load(std::sync::atomic::Ordering::Relaxed)) || batt;
+        let scrolling = (lyrics && w.lyric_moving) || (flip && wclocks::MOVING.load(std::sync::atomic::Ordering::Relaxed)) || batt;
         // (set again by the battery's look as it's drawn: still moving or not)
         if batt_face { wfaces::BATT_MOVING.store(false, std::sync::atomic::Ordering::Relaxed); }
         let key = format!("{key}|{}|{}|{:?}|{}|{flip_ink:?}|{}", finish::glass_stamp(), settings::get("widgets.shadow"), shadow::look_in(&self.painter.colors), draw::see_through(), wink::GEN.load(Ordering::Relaxed));
         if key == w.drawn && !scrolling { return; }
+        // (said anew by this widget's own drawing; one that draws no words says nothing)
+        if lyrics { faces::LYRIC_MOVING.store(false, std::sync::atomic::Ordering::Relaxed); }
         let sc = w.scale;
         let turned = w.rot != 0.0;
         let (fw, fh) = (w.spec.w as i32 * sc, w.spec.h as i32 * sc);
@@ -10751,7 +10795,8 @@ impl App {
         }
         // (Smooth sailing: each widget rises in a little after the one before)
         if sail_w < 1.0 { slide_rows(canvas, pw as usize, ph as usize, ((1.0 - sail_w) * 24.0 * sc as f32).round() as usize, true, sail_w); }
-        let live = live || (lyrics && faces::LYRIC_MOVING.load(std::sync::atomic::Ordering::Relaxed));
+        if lyrics { w.lyric_moving = faces::LYRIC_MOVING.load(std::sync::atomic::Ordering::Relaxed); }
+        let live = live || (lyrics && w.lyric_moving);
         // (a flip clock turning a card: known once it's drawn)
         let live = live || (flip && wclocks::MOVING.load(std::sync::atomic::Ordering::Relaxed)) || (batt_face && !covered && wfaces::BATT_MOVING.load(std::sync::atomic::Ordering::Relaxed));
         // (one drawn over and over, the lumen clock's hand, the turning record, a line gliding:

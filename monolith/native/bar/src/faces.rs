@@ -1168,14 +1168,14 @@ fn lyric_pop(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &No
     let text = text_of(cur);
     if text.is_empty() { crate::faces::LYRIC_MOVING.store(moving, std::sync::atomic::Ordering::Relaxed); return; }
     if mode == "typewriter" {
-        // (typed out: its letters in as the words are sung, over the line's own time, a caret after)
+        // (typed out: each word's letters in from the moment it's sung, as fast as someone types
+        // (70 ms a letter, quicker when the next word comes sooner), the caret waiting where the
+        // singer does. It was the whole line at one even speed from its first word to its last:
+        // a word held, or a breath mid-line, and the letters were a word or two ahead or behind)
         let at = n.media.pos as f32 - opt_num(n.o, "lyricsOffset", 0.0) as f32;
         let words = cur.map(|i| crate::lyrics::words_of(l, i)).unwrap_or_default();
-        let start = words.first().map_or(0.0, |w| w.t);
-        let end = words.last().map_or(start, |w| w.t) + 0.35;
         let total = text.chars().count();
-        let k = if anim { ((at - start) / (end - start).max(0.1)).clamp(0.0, 1.0) } else { 1.0 };
-        let shown = ((total as f32) * k).ceil() as usize;
+        let shown = if anim { typed_letters(&words, at, total) } else { total };
         if shown < total { moving = true; }
         let rows = rows_of(p, &text);
         let (a, d) = p.metrics(px, 3);
@@ -1245,6 +1245,23 @@ fn lyric_pop(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &No
         }
     }
     crate::faces::LYRIC_MOVING.store(moving, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// how many of a line's `total` letters the Typed style has in at `at` (seconds into the song):
+/// each word from its own moment, 70 ms a letter and done before the next word starts
+pub(crate) fn typed_letters(words: &[crate::lyrics::Word], at: f32, total: usize) -> usize {
+    if words.is_empty() { return total; }
+    let lens: Vec<f32> = words.iter().map(|w| (w.text.chars().count() + w.space as usize) as f32).collect();
+    let all: f32 = lens.iter().sum::<f32>().max(1.0);
+    let mut inn = 0.0;
+    for (k, w) in words.iter().enumerate() {
+        if at < w.t { break; }
+        let gap = words.get(k + 1).map_or(f32::MAX, |x| x.t - w.t);
+        let d = (lens[k] * 0.07).min(gap).max(0.001);
+        inn += lens[k] * ((at - w.t) / d).min(1.0);
+    }
+    // (the line's own count of letters: its words' may differ by a space)
+    (((inn / all) * total as f32).ceil() as usize).min(total)
 }
 
 /// Lyrics, karaoke: two lines, the one being sung and the next; the words light up in the accent
@@ -1603,5 +1620,37 @@ mod bench {
         assert!(rest.data() != always.data());
         // (straight down, where the loudest band is: 160 from the middle, past a bar at rest)
         assert!(!lit(&rest, 180, 340) && lit(&always, 180, 340));
+    }
+}
+
+#[cfg(test)]
+mod typed_tests {
+    use crate::lyrics::Word;
+    fn w(t: f32, text: &str, space: bool) -> Word { Word { t, text: text.into(), space } }
+    /// the Typed style follows each word: nothing of a word before it's sung, all of the ones
+    /// before it however long the singer waited, and the last one typed out at a typist's speed
+    #[test]
+    fn typed_follows_each_word() {
+        // "I don't know" (12 letters): I at 10.0, don't at 10.5, know at 13.0 (held, then a breath)
+        let ws = [w(10.0, "I", true), w(10.5, "don't", true), w(13.0, "know", false)];
+        let n = |at: f32| super::typed_letters(&ws, at, 12);
+        assert_eq!(n(9.9), 0);
+        // (the first word and its space, then the caret waits for the second)
+        assert_eq!(n(10.2), 2);
+        assert_eq!(n(10.49), 2);
+        // (the second being typed: 6 letters over 0.42 s)
+        assert!((3..=5).contains(&n(10.6)), "{}", n(10.6));
+        // (typed, and the singer holds it for two seconds: no letter of the third word yet. One
+        // even speed over the line had "kn" in by now)
+        assert_eq!(n(11.0), 8);
+        assert_eq!(n(12.9), 8);
+        assert!(n(13.05) > 8 && n(13.05) < 12);
+        assert_eq!(n(13.4), 12);
+        // (words closer together than typing takes: each done as the next starts)
+        let fast = [w(1.0, "ab", true), w(1.05, "cd", true), w(1.1, "ef", false)];
+        assert_eq!(super::typed_letters(&fast, 1.05, 8), 3);
+        assert_eq!(super::typed_letters(&fast, 1.1, 8), 6);
+        // (a line with no words to time: all of it)
+        assert_eq!(super::typed_letters(&[], 5.0, 7), 7);
     }
 }

@@ -247,7 +247,9 @@ pub fn options_for(t: &str, face: &str, opts: &Value) -> Vec<Opt> {
         v.extend([ch("lyricsAlignment", "Alignment", if id == "karaoke" { "center" } else { "left" }, &[("left", "Left"), ("center", "Centre"), ("right", "Right")]),
             tg("showNoLyrics", "Say when there are no lyrics", true),
             col("lyricsColor", "Lyrics colour"), col("lyricsSungColor", "Colour of the line being sung"),
-            sl("lyricsOffset", "Timing: later (+) or earlier (−), seconds", 0.0, -3.0, 3.0, 0.1)]);
+            sl("lyricsOffset", "Timing: later (+) or earlier (−), seconds", 0.0, -3.0, 3.0, 0.1),
+            // (the song's cover as the widget's background: the card's has it blurred, as it always did)
+            ch("lyricsCover", "Song cover behind the lyrics", if id == "lyrics" { "blur" } else { "off" }, &[("off", "Off"), ("blur", "Blurred"), ("picture", "Picture")])]);
     }
     if t == "media" && id == "full" { v.extend([tg("showBars", "Visualiser behind it", true), tg("continuous", "Smooth visualiser", false)]); }
     if t == "clock" && matches!(id, "analog" | "materialAnalog" | "lumen") { v.push(tg("showSeconds", "Seconds hand", true)); }

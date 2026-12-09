@@ -485,6 +485,51 @@ fn best_words(lines: &[(f32, String)], uploads: &[Vec<Timed>]) -> Option<Borrowe
     best.map(|x| x.1)
 }
 
+/// Their lines fall where ours do: the same recording, timed by someone else. Most of their lines
+/// start within a second or so of a line of ours that begins with the same word (two timings of
+/// one recording differ by how early each tapper is, a few tenths; another cut, or one sped up,
+/// drifts off within half a minute; a video with an intro is seconds off from the start)
+fn same_timeline(lines: &[(f32, String)], th: &[Timed]) -> bool {
+    let first = |t: &str| letters(t.split_whitespace().next().unwrap_or(""));
+    let ours: Vec<(f32, Vec<char>)> = lines.iter().filter(|l| !l.1.trim().is_empty()).map(|l| (l.0, first(&l.1))).collect();
+    let theirs: Vec<(f32, Vec<char>)> = th.iter().filter(|l| !l.text.trim().is_empty()).map(|l| (l.start, first(&l.text))).collect();
+    if ours.len() < 6 || theirs.len() < 6 { return false; }
+    let hit = theirs.iter().filter(|(t, w)| !w.is_empty() && ours.iter().any(|(o, ow)| (o - t).abs() <= 1.2 && ow == w)).count();
+    hit as f32 >= 0.6 * theirs.len() as f32
+}
+
+/// a word-timed upload shown as it is: its own lines and their words (a line whose times aren't
+/// sung ones keeps its place, its words worked out), a rest marked where it waits five seconds
+/// or more for the next line
+fn adopt(th: &[Timed]) -> (Vec<(f32, String)>, Vec<Vec<Word>>) {
+    let (mut lines, mut words) = (Vec::new(), Vec::new());
+    for (i, l) in th.iter().enumerate() {
+        let text = l.text.trim();
+        if text.is_empty() { continue; }
+        let next = after_timed(th, i);
+        let ws: Vec<Word> = if sung(l, next) { l.toks.iter().map(|(t, w)| Word { t: *t, text: w.trim().to_string(), space: w.ends_with(char::is_whitespace) }).collect() } else { Vec::new() };
+        // (the line as its words spell it, so the two never differ by a letter)
+        let shown = if ws.is_empty() { text.to_string() } else { ws.iter().map(|w| if w.space { format!("{} ", w.text) } else { w.text.clone() }).collect::<String>().trim().to_string() };
+        lines.push((l.start, shown));
+        words.push(ws);
+        if l.end.is_finite() && l.end > l.start && next.is_none_or(|n| n - l.end >= 5.0) { lines.push((l.end, String::new())); words.push(Vec::new()); }
+    }
+    (lines, words)
+}
+
+/// The best of some uploads to show as it is in place of our lines: one worth it (`quality`)
+/// that is on our lines' timeline (`same_timeline`); the better timed first
+fn best_whole(lines: &[(f32, String)], uploads: &[Vec<Timed>]) -> Option<(Vec<(f32, String)>, Vec<Vec<Word>>)> {
+    let mut best: Option<(i32, &Vec<Timed>)> = None;
+    for th in uploads {
+        let (junk, fill, rushed) = quality(th);
+        if junk > WORTH.0 || rushed > WORTH.1 || !same_timeline(lines, th) { continue; }
+        let mark = ((fill - rushed - junk) * 100.0) as i32;
+        if best.as_ref().is_none_or(|b| mark > b.0) { best = Some((mark, th)); }
+    }
+    best.map(|b| adopt(b.1))
+}
+
 /// every line's words settled (the real times where there are some, the rest worked out at the
 /// pace the real ones show), so nothing is worked out again while drawing
 fn settle(l: &mut Lyrics) {
@@ -553,6 +598,12 @@ pub fn fetch(m: &crate::widgets::Media, tell: &mut dyn FnMut(Lyrics)) {
         let near = found.iter().filter(|x| x["syncedLyrics"].as_str().is_some_and(|s| !s.trim().is_empty()))
             .filter_map(|x| { let d = (x["duration"].as_f64()? - m.len).abs(); (d <= 2.0).then_some((x["hasWordSync"].as_bool() != Some(true), d, x)) })
             .min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        // (none: ours a little longer than every upload, up to 8 s. A song saved from a video
+        // runs on in silence after the music, and lrclib's "as long as ours" is 2 s either way,
+        // so such a song had no lyrics at all. The nearest in length; never a shorter cut of ours)
+        let near = near.or_else(|| found.iter().filter(|x| x["syncedLyrics"].as_str().is_some_and(|s| !s.trim().is_empty()))
+            .filter_map(|x| { let d = m.len - x["duration"].as_f64()?; (d > 2.0 && d <= 8.0).then_some((x["hasWordSync"].as_bool() != Some(true), d, x)) })
+            .min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))));
         if let Some((_, _, x)) = near {
             (out.lines, out.words) = parse_full(x["syncedLyrics"].as_str().unwrap_or(""));
             if out.plain.is_empty() { out.plain = x["plainLyrics"].as_str().unwrap_or("").to_string(); }
@@ -560,10 +611,24 @@ pub fn fetch(m: &crate::widgets::Media, tell: &mut dyn FnMut(Lyrics)) {
         }
     }
     if out.lines.is_empty() { tell(out); return; }
-    for x in &found { if x["hasWordSync"].as_bool() == Some(true) { uploads.push(parse_lyricsfile(x["lyricsfile"].as_str().unwrap_or(""))); } }
+    for x in &found {
+        if x["hasWordSync"].as_bool() != Some(true) { continue; }
+        // (lrclib hands the same word timing out with every upload of a song: read once)
+        let th = parse_lyricsfile(x["lyricsfile"].as_str().unwrap_or(""));
+        if !uploads.contains(&th) { uploads.push(th); }
+    }
     if let Some(b) = best_words(&out.lines, &uploads) {
         if out.words.len() < out.lines.len() { out.words.resize(out.lines.len(), Vec::new()); }
         for (i, w) in b.words.into_iter().enumerate() { if out.words[i].is_empty() { out.words[i] = w; } }
+    }
+    // (our lines got few word times or none from them: the upload as long as ours was written
+    // out differently (its lines cut elsewhere, other words heard) from the one timed word by
+    // word. That one shown as it is, when it's the same recording: a careless upload that
+    // happened to be our length (a video's, silence after the song) had its lines 0.3 to 0.9 s
+    // early and its words guessed, with a careful timing of the song right beside it)
+    let (have, all) = timed(&out);
+    if (have as f32) < 0.5 * all as f32 {
+        if let Some((lines, words)) = best_whole(&out.lines, &uploads) { out.lines = lines; out.words = words; }
     }
     settle(&mut out);
     tell(out);
@@ -820,6 +885,48 @@ mod word_tests {
         println!("{songs} songs, {covered} of {lines_all} lines given borrowed words");
         say("worked out", &guess);
         say("borrowed", &lent);
+    }
+
+    fn tl(start: f32, end: f32, words: &[(&str, f32)]) -> Timed {
+        Timed { start, end, text: words.iter().map(|w| w.0).collect::<Vec<_>>().join(" "), toks: words.iter().enumerate().map(|(k, (w, t))| (*t, if k + 1 < words.len() { format!("{w} ") } else { w.to_string() })).collect() }
+    }
+
+    /// The upload as long as ours cuts its lines elsewhere and hears other words than the one
+    /// timed word by word, so nothing can be borrowed line for line; it is the same recording
+    /// all the same (their lines start where ours do, a tap apart), and theirs is shown as it
+    /// is. Not when theirs is another cut (seconds off) or runs at another speed
+    #[test]
+    fn a_word_timed_upload_of_the_same_recording_is_shown_whole() {
+        // (theirs: eight long lines, 6 s apart from 20 s, words spread unevenly)
+        let firsts = ["I", "These", "More", "Was", "Gimme", "Who", "Never", "Always"];
+        let th: Vec<Timed> = firsts.iter().enumerate().map(|(k, f)| {
+            let t = 20.0 + 6.0 * k as f32;
+            tl(t, t + 5.2, &[(f, t), ("really", t + 0.5), ("know", t + 0.9), ("what", t + 1.3), ("it", t + 2.4), ("was,", t + 2.6), ("but", t + 3.4), ("not", t + 3.9), ("this", t + 4.4)])
+        }).collect();
+        assert!(quality(&th).0 <= WORTH.0 && quality(&th).2 <= WORTH.1, "{:?}", quality(&th));
+        // (ours: the same song written as two short lines each, other words in the second, 0.7 s early)
+        let ours: Vec<(f32, String)> = firsts.iter().enumerate().flat_map(|(k, f)| {
+            let t = 20.0 + 6.0 * k as f32 - 0.7;
+            [(t, format!("{f} surely knew")), (t + 3.2, "And nothing else".to_string())]
+        }).collect();
+        assert!(best_words(&ours, std::slice::from_ref(&th)).is_none_or(|b| b.direct + b.again < 8));
+        assert!(same_timeline(&ours, &th));
+        let (lines, words) = best_whole(&ours, std::slice::from_ref(&th)).expect("shown whole");
+        assert_eq!(lines.len(), 9, "{lines:?}");
+        assert_eq!(lines[0], (20.0, "I really know what it was, but not this".to_string()));
+        assert_eq!(words[0].iter().map(|w| w.t).collect::<Vec<_>>(), vec![20.0, 20.5, 20.9, 21.3, 22.4, 22.6, 23.4, 23.9, 24.4]);
+        assert!(words[0][0].space && !words[0][8].space);
+        // (after its last line, a rest)
+        assert_eq!(lines[8], (67.2, String::new()));
+        // (a video with a 7 s intro: ours is 7 s on throughout. Not the same timeline)
+        let late: Vec<(f32, String)> = ours.iter().map(|l| (l.0 + 7.0, l.1.clone())).collect();
+        assert!(!same_timeline(&late, &th) && best_whole(&late, std::slice::from_ref(&th)).is_none());
+        // (ours sped up by a fifth: off within a few lines)
+        let fast: Vec<(f32, String)> = ours.iter().map(|l| (l.0 / 1.2, l.1.clone())).collect();
+        assert!(!same_timeline(&fast, &th));
+        // (other words altogether at the same moments: not the same song)
+        let other: Vec<(f32, String)> = ours.iter().map(|l| (l.0, "La la la".to_string())).collect();
+        assert!(!same_timeline(&other, &th));
     }
 
     /// One song's lines (a search answer and the id of the upload playing) given word times
