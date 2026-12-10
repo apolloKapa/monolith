@@ -77,7 +77,11 @@ fn oss() {
 }
 
 fn sndio() {
+    // (no sound device: sndioctl -m ends at once. Asked again after 3 s, then less and less
+    // often, up to a minute: it was a process every 3 s all day on a PC without sound)
+    let mut wait = 3u64;
     loop {
+        let started = std::time::Instant::now();
         let mut cmd = Command::new("sndioctl");
         cmd.arg("-m").stdout(Stdio::piped()).stderr(Stdio::null());
         if let Ok(mut child) = cmd.spawn() {
@@ -95,6 +99,7 @@ fn sndio() {
             let _ = child.kill();
             let _ = child.wait();
         }
-        std::thread::sleep(Duration::from_secs(3));
+        wait = if started.elapsed() > Duration::from_secs(30) { 3 } else { (wait * 2).min(60) };
+        std::thread::sleep(Duration::from_secs(wait));
     }
 }

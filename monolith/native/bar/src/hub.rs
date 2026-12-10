@@ -29,6 +29,9 @@ pub struct Data {
 
 /// a command's answer, given up on after a second (bluetoothctl with no Bluetooth waits for good)
 fn run(cmd: &str, args: &[&str]) -> Option<String> {
+    // (not installed: nothing started. The BSDs have no nmcli or powerprofilesctl, and each
+    // opening of the quick menu started both to find that out)
+    if !crate::launcher::on_path(cmd) { return None; }
     let mut child = crate::reap::plain_words(&mut Command::new(cmd)).args(args).stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
     let start = std::time::Instant::now();

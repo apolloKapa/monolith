@@ -253,13 +253,18 @@ command -v update-desktop-database >/dev/null && update-desktop-database "$DATA/
 done_ "fonts, icon packs and launcher entries removed"
 # what it added to the shells' startup files: its own files, and only its own marked lines
 rm -f "$CONF/environment.d/60-monolith-path.conf" "$CONF/fish/conf.d/monolith.fish" "$CONF/fish/conf.d/monolith-fastfetch.fish"
-for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
+for rc in "$HOME/.bashrc" "$HOME/.zshrc" "$HOME/.kshrc" "$HOME/.profile"; do
     [ -f "$rc" ] || continue
     if grep -q 'added by Monolith\|^# >>> monolith fastfetch' "$rc"; then
         sed -i -e '/# added by Monolith$/d' -e '/^# >>> monolith fastfetch/,/^# <<< monolith fastfetch <<</d' "$rc"
     fi
 done
 done_ "its lines taken out of your shell's startup files"
+# foot's config and colours, when they're Monolith's (a foot.ini of your own stays)
+if grep -qs '^# foot config from Monolith' "$CONF/foot/foot.ini"; then rm -f "$CONF/foot/foot.ini"; fi
+if [ -f "$CONF/foot/colors.ini" ] && { [ ! -s "$CONF/foot/colors.ini" ] || grep -q '^# Monolith' "$CONF/foot/colors.ini"; }; then
+    grep -qs 'colors.ini' "$CONF/foot/foot.ini" || rm -f "$CONF/foot/colors.ini"
+fi
 # (OpenBSD: the lines in ~/.profile that start Monolith on the first console)
 if [ -f "$HOME/.profile" ] && grep -q '^# >>> monolith autostart' "$HOME/.profile"; then
     sed -i '/^# >>> monolith autostart/,/^# <<< monolith autostart <<</d' "$HOME/.profile" && done_ "Monolith no longer starts from ~/.profile"

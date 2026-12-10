@@ -41,6 +41,12 @@ pub enum Show { Always, Is(&'static str, Lit, Lit), Not(&'static str, Lit, Lit),
     /// whatever the old page's rule was, worked out from the settings
     When(fn(&Value) -> bool) }
 
+/// sway has no opacity of its own for windows not focused
+fn not_sway(_: &Value) -> bool { !crate::sway::here() }
+
+/// Frutiger Aero or Aqua Aero (Aqua is Frutiger Aero under the sea: the same settings, and its own)
+fn aero_like(v: &Value) -> bool { matches!(v["theme"]["style"].as_str(), Some("aero" | "aqua")) }
+
 #[derive(Clone, Copy, Debug)]
 pub enum Ctl {
     Toggle,
@@ -132,12 +138,17 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Styles", key: "theme.christmas.lights", def: Lit::B(true), icon: "light", title: "Lights", desc: "A string of lights twinkling along the bar", ctl: Ctl::Toggle, show: Show::Is("theme.style", Lit::S("material"), Lit::S("christmas")) },
     Row { page: "Styles", key: "theme.christmas.snow", def: Lit::B(true), icon: "snowflake", title: "Snow", desc: "Snow on the menus and the dock, and falling in the menus", ctl: Ctl::Toggle, show: Show::Is("theme.style", Lit::S("material"), Lit::S("christmas")) },
     Row { page: "Styles", key: "theme.christmas.knit", def: Lit::B(true), icon: "texture", title: "Knitted pattern", desc: "The menus' background knitted like a winter jumper: reindeer, snowflakes and pines", ctl: Ctl::Toggle, show: Show::Is("theme.style", Lit::S("material"), Lit::S("christmas")) },
-    Row { page: "Styles", key: "theme.aero.gloss", def: Lit::N(1.0), icon: "flare", title: "Reflections", desc: "How glossy panels, cards and buttons are", ctl: Ctl::Number { from: 0.0, to: 1.5, step: 0.05, scale: 1.0, unit: "×", zero: "Off" }, show: Show::Is("theme.style", Lit::S("material"), Lit::S("aero")) },
+    Row { page: "Styles", key: "theme.aqua.fish", def: Lit::B(true), icon: "water", title: "Fish", desc: "Fish swimming behind the menus, seaweed swaying along their bottom and bubbles rising through them", ctl: Ctl::Toggle, show: Show::Is("theme.style", Lit::S("material"), Lit::S("aqua")) },
+    Row { page: "Styles", key: "theme.aqua.light", def: Lit::B(true), icon: "waves", title: "Water light", desc: "Sunlight rippling through the menus as under a water surface", ctl: Ctl::Toggle, show: Show::Is("theme.style", Lit::S("material"), Lit::S("aqua")) },
+    Row { page: "Styles", key: "theme.aero.gloss", def: Lit::N(1.0), icon: "flare", title: "Reflections", desc: "How glossy panels, cards and buttons are", ctl: Ctl::Number { from: 0.0, to: 1.5, step: 0.05, scale: 1.0, unit: "×", zero: "Off" }, show: Show::When(aero_like) },
     Row { page: "Styles", key: "theme.aero.bubbles", def: Lit::B(true), icon: "bubble_chart", title: "Floating bubbles", desc: "A few glass bubbles drift up over your wallpaper, under your windows", ctl: Ctl::Toggle, show: Show::Is("theme.style", Lit::S("material"), Lit::S("aero")) },
-    Row { page: "Styles", key: "theme.aero.effects", def: Lit::B(true), icon: "animation", title: "Bubble animations", desc: "Menus are blown open like a bubble, notifications float in, and the lock screen comes in bubbles. Off: the plain animations", ctl: Ctl::Toggle, show: Show::Is("theme.style", Lit::S("material"), Lit::S("aero")) },
-    Row { page: "Styles", key: "theme.aero.rays", def: Lit::B(true), icon: "wb_sunny", title: "Light rays", desc: "Soft sunlight slanting across the wallpaper, slowly shifting", ctl: Ctl::Toggle, show: Show::Is("theme.style", Lit::S("material"), Lit::S("aero")) },
-    Row { page: "Styles", key: "theme.aero.shimmer", def: Lit::B(false), icon: "water", title: "Moving light", desc: "Light rippling over the wallpaper as on water (an animated background)", ctl: Ctl::Toggle, show: Show::Is("theme.style", Lit::S("material"), Lit::S("aero")) },
-    Row { page: "Styles", key: "theme.aero.fps", def: Lit::N(30.0), icon: "speed", title: "Ambient smoothness", desc: "How many times a second the bubbles and light move. Nothing is drawn while a window covers the screen", ctl: Ctl::Choice(&[(Lit::N(15.0), "Battery saver"), (Lit::N(30.0), "Normal"), (Lit::N(60.0), "Smooth")]), show: Show::Is("theme.style", Lit::S("material"), Lit::S("aero")) },
+    // (Aqua Aero's own, off as made: its menus have bubbles of their own, and the wallpaper's
+    // looked like those had got out of them)
+    Row { page: "Styles", key: "theme.aqua.bubbles", def: Lit::B(false), icon: "bubble_chart", title: "Floating bubbles", desc: "A few glass bubbles drift up over your wallpaper, under your windows", ctl: Ctl::Toggle, show: Show::Is("theme.style", Lit::S("material"), Lit::S("aqua")) },
+    Row { page: "Styles", key: "theme.aero.effects", def: Lit::B(true), icon: "animation", title: "Bubble animations", desc: "Menus are blown open like a bubble, notifications float in, and the lock screen comes in bubbles. Off: the plain animations", ctl: Ctl::Toggle, show: Show::When(aero_like) },
+    Row { page: "Styles", key: "theme.aero.rays", def: Lit::B(true), icon: "wb_sunny", title: "Light rays", desc: "Soft sunlight slanting across the wallpaper, slowly shifting", ctl: Ctl::Toggle, show: Show::When(aero_like) },
+    Row { page: "Styles", key: "theme.aero.shimmer", def: Lit::B(false), icon: "water", title: "Moving light", desc: "Light rippling over the wallpaper as on water (an animated background)", ctl: Ctl::Toggle, show: Show::When(aero_like) },
+    Row { page: "Styles", key: "theme.aero.fps", def: Lit::N(30.0), icon: "speed", title: "Ambient smoothness", desc: "How many times a second the bubbles and light move. Nothing is drawn while a window covers the screen", ctl: Ctl::Choice(&[(Lit::N(15.0), "Battery saver"), (Lit::N(30.0), "Normal"), (Lit::N(60.0), "Smooth")]), show: Show::When(aero_like) },
     Row { page: "Styles", key: "theme.fluid.waves", def: Lit::B(true), icon: "waves", title: "Waves", desc: "Waves of your accent colour flow in the menus' corners", ctl: Ctl::Toggle, show: Show::Is("theme.style", Lit::S("material"), Lit::S("fluid")) },
     Row { page: "Access", key: "theme.a11y.contrast", def: Lit::B(false), icon: "contrast", title: "Increase contrast", desc: "Text and controls stand out more: glass and see-through panels keep a 7:1 contrast with their words instead of 4.5:1, and outlines get stronger", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Access", key: "theme.a11y.solid", def: Lit::B(false), icon: "opacity", title: "Reduce transparency", desc: "Glass is frostier and see-through panels more solid, so less of what's behind them shows", ctl: Ctl::Toggle, show: Show::Always },
@@ -219,6 +230,8 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Windows", key: "windows.frameBar", def: Lit::B(false), icon: "toolbar", title: "Frame the bar", desc: "The bar and the mini bars", ctl: Ctl::Toggle, show: Show::Not("windows.frameTheme", Lit::S("off"), Lit::S("off")) },
     Row { page: "Windows", key: "niri-on:layout/focus-ring", def: Lit::B(false), icon: "center_focus_strong", title: "Focus ring", desc: "A ring outside the focused window (on top of the border)", ctl: Ctl::Toggle, show: Show::Niri },
     Row { page: "Windows", key: "niri:window-rule|geometry-corner-radius", def: Lit::N(0.0), icon: "rounded_corner", title: "Window corners", desc: "How round the windows are", ctl: Ctl::Number { from: 0.0, to: 100.0, step: 1.0, scale: 1.0, unit: "px", zero: "" }, show: Show::Niri },
+    Row { page: "Windows", key: "windows.opacity", def: Lit::N(1.0), icon: "opacity", title: "Window opacity", desc: "How solid app windows are. Below 100 % you see the wallpaper through them", ctl: Ctl::Number { from: 0.3, to: 1.0, step: 0.05, scale: 1.0, unit: "%", zero: "" }, show: Show::Always },
+    Row { page: "Windows", key: "windows.opacityUnfocused", def: Lit::N(1.0), icon: "opacity", title: "Other windows' opacity", desc: "The windows you're not using", ctl: Ctl::Number { from: 0.3, to: 1.0, step: 0.05, scale: 1.0, unit: "%", zero: "" }, show: Show::When(not_sway) },
     Row { page: "Windows", key: "niri-off:recent-windows", def: Lit::B(true), icon: "tab", title: "Window switcher", desc: "Alt+Tab (Alt+Shift+Tab back) shows every window, most recent first, with live previews; let go of Alt to switch. Off: Alt+Tab just goes back to the last window", ctl: Ctl::Toggle, show: Show::Niri },
     Row { page: "Windows", key: "alttab.theme", def: Lit::B(true), icon: "palette", title: "In the theme's look", desc: "The chosen window is outlined in your accent colour, with your corners; it follows the wallpaper and theme", ctl: Ctl::Toggle, show: Show::All(&[Show::Niri, Show::NiriLacks("recent-windows|off")]) },
     Row { page: "Windows", key: "niri:recent-windows/previews|max-height", def: Lit::N(480.0), icon: "photo_size_select_large", title: "Preview size", desc: "How big each window's preview is", ctl: Ctl::Choice(&[(Lit::N(320.0), "Small"), (Lit::N(480.0), "Medium"), (Lit::N(640.0), "Large")]), show: Show::All(&[Show::Niri, Show::NiriLacks("recent-windows|off")]) },
@@ -1362,7 +1375,7 @@ fn niri_specs(rows: &[&Row]) -> Vec<String> {
     out
 }
 
-fn niri_dir() -> String { format!("{}/niri", std::env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| format!("{}/.config", std::env::var("HOME").unwrap_or_default()))) }
+pub fn niri_dir() -> String { format!("{}/niri", std::env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| format!("{}/.config", std::env::var("HOME").unwrap_or_default()))) }
 
 /// niri's config read (scripts/niri_conf.py: the values named, null for those it doesn't have)
 pub fn niri_read(specs: &[String]) -> serde_json::Map<String, Value> {
@@ -2420,11 +2433,14 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     // settings too, so a change shows at once when animations are off)
     // (Cyberpunk's static crawls on the window: its background drawn again on each step, 50 ms)
     // (no more: the background is kept without its moving lines, laid on each draw: scan below)
-    let scan = crate::draw::look().chamfer && crate::draw::animations_on();
+    // (and Aqua Aero's sea: laid on the same way, from below)
+    let scan = (crate::draw::look().chamfer || crate::aqua::keeps()) && crate::draw::animations_on();
     // (Christmas: the snow falls through the window too: its background drawn again as it does.
     // Kept, the flakes on it hung still while those on the cards fell)
     let bg_key = if crate::finish::knit_on() { format!("{bg_key} knit") } else { bg_key };
     let bg_key = if crate::finish::snow_on() && crate::draw::animations_on() { format!("{bg_key} snow {}", (crate::draw::clock_s() * 30.0) as u64) } else { bg_key };
+    // (Aqua Aero: its two settings change the background, still or not)
+    let bg_key = if crate::draw::look().aqua { format!("{bg_key} aqua {} {}", crate::aqua::fish_on(), crate::aqua::light_on()) } else { bg_key };
     let bg_key = if crate::finish::lava_on() { format!("{bg_key} lava {} {}", crate::settings::current()["theme"]["lava"], if crate::draw::animations_on() { crate::draw::clock_s().to_bits() } else { 0 }) } else { bg_key };
     let cached = st.chrome.as_ref().is_some_and(|c| c.0 == bg_key && c.1.len() == canvas.len());
     if cached { if let Some(c) = &st.chrome { canvas.copy_from_slice(&c.1); } } else { canvas.fill(0); }
@@ -2477,7 +2493,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         // (kept from here when the lines move: they go over this, under the title and the list)
         if scan { st.chrome = Some((bg_key.clone(), pm.as_ref().data().to_vec())); }
     }
-    if scan { crate::finish::cyber_scan(&mut pm, fw * s, fw * s, (wl - 2.0 * fw) * s, (hl - 2.0 * fw) * s, s, accent); }
+    if scan && crate::draw::look().chamfer { crate::finish::cyber_scan(&mut pm, fw * s, fw * s, (wl - 2.0 * fw) * s, (hl - 2.0 * fw) * s, s, accent); }
+    if scan && crate::draw::look().aqua { crate::aqua::water(&mut pm, fw * s, fw * s, (wl - 2.0 * fw) * s, (hl - 2.0 * fw) * s, crate::draw::corner_now((22.0 - fw) * s, (wl - 2.0 * fw) * s, (hl - 2.0 * fw) * s), s, accent); }
     if !cached || scan {
         // the title
         // (in from the corner sideways, always at the same height)
@@ -3582,6 +3599,13 @@ fn hypr_has(key: &str) -> bool {
         || matches!(key, "niri:layout/border|width" | "niri-onoff:layout/border" | "niri:cursor|xcursor-size")
 }
 
+/// Hyprland options set through hypr_input.py (its own list of the ones it takes)
+pub fn hypr_set_opts(pairs: &[(&str, String)]) -> bool {
+    let mut a = vec!["set"];
+    for (k, v) in pairs { a.push(k); a.push(v); }
+    hypr_script("hypr_input.py", &a).is_some_and(|o| o.contains("\"ok\": true"))
+}
+
 fn hypr_script(name: &str, args: &[&str]) -> Option<String> {
     let d = crate::makepal::shell_dir()?;
     let mut c = if name.ends_with(".sh") { std::process::Command::new("sh") } else { std::process::Command::new("python3") };
@@ -4474,6 +4498,8 @@ fn sway_lines(m: &serde_json::Map<String, Value>) -> Vec<String> {
     let w = |k: &str| m.get(k).and_then(sway_word);
     if let Some(g) = w("layout|gaps") { out.push(format!("gaps inner {g}")); }
     if crate::sway::fx() { if let Some(r) = w("window-rule|geometry-corner-radius") { out.push(format!("corner_radius {r}")); } }
+    // (Settings → Windows → Window opacity: every window as it opens; sway has no unfocused one)
+    if let Some(o) = m.get("windows|opacity").and_then(Value::as_f64).filter(|o| *o < 1.0) { out.push(format!("for_window [all] opacity {:.2}", o.clamp(0.1, 1.0))); }
     // (a border: its width, or none when it's turned off)
     let width = w("layout/border|width").unwrap_or_else(|| "2".into());
     match b("layout/border|on") {
@@ -4534,6 +4560,14 @@ fn sway_keep(changes: &[(&str, Value)]) -> bool {
         }
     }
     for c in now { crate::sway::run(c); }
+    ok
+}
+
+/// Window opacity on sway: kept (for the windows still to open), and every open window now
+pub fn sway_opacity(f: f64) -> bool {
+    let f = f.clamp(0.1, 1.0);
+    let ok = sway_keep(&[("windows|opacity", if f < 1.0 { Value::from(f) } else { Value::Null })]);
+    crate::sway::run(format!("[all] opacity {f:.2}"));
     ok
 }
 

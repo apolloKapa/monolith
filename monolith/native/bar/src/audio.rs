@@ -79,9 +79,11 @@ pub fn get(mic: bool) -> Option<(f32, bool)> {
         }
         Backend::Sndio => {
             let n = sndio_name(mic);
-            let level: f32 = out("sndioctl", &["-n", &format!("{n}.level")])?.parse().ok()?;
-            let muted = out("sndioctl", &["-n", &format!("{n}.mute")]).is_some_and(|m| m == "1");
-            Some((level, muted))
+            // (both in one go: a line each)
+            let o = out("sndioctl", &["-n", &format!("{n}.level"), &format!("{n}.mute")])?;
+            let mut l = o.lines();
+            let level: f32 = l.next()?.trim().parse().ok()?;
+            Some((level, l.next().is_some_and(|m| m.trim() == "1")))
         }
         Backend::Oss => {
             let n = oss_name(mic);

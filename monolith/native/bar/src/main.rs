@@ -13,6 +13,8 @@ mod bsdsys;
 mod wink;
 mod locktrans;
 mod aero;
+mod aqua;
+mod winalpha;
 mod aeroamb;
 mod balance;
 mod bus;
@@ -2697,7 +2699,7 @@ fn main() {
         let moving = draw::blobs_on();
         // (Christmas: the snow falls through the smaller menus too, the bell's list, the sound and
         // system cards, the wallpapers, the AppImages. They were drawn once and their snow stood still)
-        let snow = moving && finish::snow_on();
+        let snow = moving && finish::menu_weather();
         let (notes, sys, sound, picker, appimg) = (
             snow && app.notelist.as_ref().is_some_and(|n| n.p.closing.is_none() && n.p.configured),
             snow && app.sysdrop.as_ref().is_some_and(|n| n.p.closing.is_none() && n.p.configured),
@@ -2719,25 +2721,32 @@ fn main() {
         // come: a menu not drawn in a while (a frame's answer lost) is drawn, which asks anew.
         // Whatever the pointer's buttons are said to be doing: Hyprland can keep a release to
         // itself, and the lines stood still from then until the pointer was over something)
-        let lines_only = finish::scan_live() && !draw::look().blobs && !finish::snow_on() && !finish::lava_on();
+        // (Aqua Aero's sea is laid on the same way: the big three menus drawn whole for it 16 times
+        // a second went at 10 frames a second and held everything else up)
+        let lines_only = finish::kept_live() && !draw::look().blobs && !finish::snow_on() && !finish::lava_on();
+        let ptr_down = draw::PTR_DOWN.load(Ordering::Relaxed);
         if lines_only {
             let lost = |p: &Panel| idle(p) && p.scan_seen.elapsed() > Duration::from_millis(400);
             if app.hub.as_ref().is_some_and(|h| lost(&h.p)) { app.draw_hub(); }
             if app.launcher.as_ref().is_some_and(|l| lost(&l.p)) { app.draw_launcher(); }
             if app.settings_win.as_ref().is_some_and(|w| lost(&w.p)) { app.draw_settings(); }
-        } else if moving && !draw::PTR_DOWN.load(Ordering::Relaxed) {
+        } else if moving && !ptr_down {
             if app.hub.as_ref().is_some_and(|h| idle(&h.p)) { app.draw_hub(); }
             if app.launcher.as_ref().is_some_and(|l| idle(&l.p)) { app.draw_launcher(); }
             if app.settings_win.as_ref().is_some_and(|w| idle(&w.p)) { app.draw_settings(); }
+        }
+        // (the smaller menus are drawn whole for it: they're quick)
+        if moving && !ptr_down {
             if notes { app.draw_notes(); }
             if sys { app.draw_sys(); }
             if sound { app.draw_sound(); }
             if picker { app.draw_picker(); }
             if appimg { app.draw_appimages(); }
         }
+        let small_open = notes || sys || sound || picker || appimg;
         // (20 times a second only while a menu's bubbles or lava move; else a look now and then:
         // it woke the shell 20 times a second all day for nothing)
-        TimeoutAction::ToDuration(Duration::from_millis(if moving && menu_open && !lines_only { 60 } else if moving || draw::look().liquid { 250 } else { 1000 }))
+        TimeoutAction::ToDuration(Duration::from_millis(if moving && ((menu_open && !lines_only) || small_open) { 60 } else if moving || draw::look().liquid { 250 } else { 1000 }))
     }).expect("lights timer");
     // (Smooth sailing decided before anything is drawn: else the bar showed, went, and glided in)
     app.sail_start();
@@ -2947,6 +2956,7 @@ impl App {
             return;
         }
         self.refresh_wait = false;
+        winalpha::sync();
         self.frames_sync();
         self.panel_frames_sync();
         if hypr::here() { let want = self.menus_open(); self.hypr_mouse.tick(want); }
@@ -5480,7 +5490,7 @@ impl App {
         // (on its way out of the module the menu's own surface is clear: no blur behind it until it's there)
         let fade_a = if dynamic { if progress >= 1.0 { 1.0 } else { 0.0 } } else { h.p.alpha() };
         { let anim = if dynamic { draw::Anim::Fade } else { h.p.anim }; blur_follow(&mut h.p, &self.compositor, progress, fade_a, anim); }
-        let scan_live = finish::scan_live();
+        let scan_live = finish::kept_live();
         let _lines_at = finish::scan_clock();
         let keep = h.p.scan_begin(self.scan_call) && scan_live;
         let Ok((buffer, canvas)) = h.p.pool.buffer_exact(w, hh, w * 4, wl_shm::Format::Argb8888) else { return };
@@ -9124,7 +9134,7 @@ impl App {
         let (pw, ph) = (prefs::W as i32 * sc, w.h as i32 * sc);
         if w.p.pool.len() < (pw * ph * 4) as usize { w.p.pool.resize((pw * ph * 4) as usize * 2).ok(); }
         let fade_a = w.p.alpha(); { let anim = w.p.anim; blur_follow(&mut w.p, &self.compositor, progress, fade_a, anim); }
-        let scan_live = finish::scan_live();
+        let scan_live = finish::kept_live();
         let _lines_at = finish::scan_clock();
         let keep = w.p.scan_begin(self.scan_call) && scan_live;
         let Ok((buffer, canvas)) = w.p.pool.buffer_exact(pw, ph, pw * 4, wl_shm::Format::Argb8888) else { return };
@@ -12325,7 +12335,7 @@ impl App {
         let _ptr = draw::pointer_ctx(l.p.layer.wl_surface().id().protocol_id(), sc as f32, (0.0, 0.0));
         let (w, h) = (l.p.size.0 as i32 * sc, l.p.size.1 as i32 * sc);
         let fade_a = l.p.alpha(); { let anim = l.p.anim; blur_follow(&mut l.p, &self.compositor, progress, fade_a, anim); }
-        let scan_live = finish::scan_live();
+        let scan_live = finish::kept_live();
         let _lines_at = finish::scan_clock();
         let keep = l.p.scan_begin(self.scan_call) && scan_live;
         let Ok((buffer, canvas)) = l.p.pool.buffer_exact(w, h, w * 4, wl_shm::Format::Argb8888) else { return };
@@ -14011,9 +14021,17 @@ impl App {
         if p.scan_turn != turn { return; }
         // (that draw is for something on it, though it's made from here)
         if waiting { p.touched = Instant::now(); }
-        let still = !waiting && p.closing.is_none() && p.configured && !p.more && p.fresh == 0 && p.lin().0 >= 1.0 && !draw::jiggling() && finish::scan_live();
+        let still = !waiting && p.closing.is_none() && p.configured && !p.more && p.fresh == 0 && p.lin().0 >= 1.0 && !draw::jiggling() && finish::kept_live();
         let quick = still && p.scan.ready();
         if still && !quick && p.touched.elapsed() >= SCAN_QUIET { p.scan_build = true; }
+        // (Aqua Aero's sea goes at Frutiger Aero's Ambient smoothness, not every frame of the
+        // screen: the next frame is waited for, nothing made meanwhile)
+        if quick && crate::aqua::keeps() && p.scan.painted.is_some_and(|t| t.elapsed().as_secs_f32() < crate::aqua::frame_gap()) {
+            let qh = self.qh.clone();
+            s.frame(&qh, ScanFrame(s.clone(), turn));
+            s.commit();
+            return;
+        }
         let was = std::mem::replace(&mut self.in_frame, true);
         if !(quick && self.scan_paint(which)) {
             self.scan_call = true;

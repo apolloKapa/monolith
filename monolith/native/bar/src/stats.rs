@@ -49,7 +49,7 @@ impl Stats {
                 self.last = (idle, total);
             }
             if let Some(c) = crate::bsdsys::cpu_temp() { self.temp = c; }
-            if let Some((used, t)) = crate::bsdsys::mem_kb() {
+            if let Some((used, t)) = crate::bsdsys::mem_kb_kept() {
                 if t > 0 { self.mem = (100 * used / t) as u32; self.mem_used = used * 1024; self.mem_total = t * 1024; }
             }
         }

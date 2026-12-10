@@ -56,7 +56,7 @@ KNOWN = {
     "input.trackpad.accel_speed": 0.0, "input.trackpad.accel_profile": "adaptive",
     "cursor.theme": "none", "cursor.size": 0,
     "decorations.border_width": 0, "decorations.corner_radius": 10, "decorations.border_color": "#333333",
-    "decorations.border_color_focused": "#333333", "decorations.shadow": True,
+    "decorations.border_color_focused": "#333333", "decorations.shadow": True, "decorations.opacity": 1.0, "decorations.opacity_focused": 1.0,
     "snap.gap": 12.0, "snap.outer_gap": 12.0,
     "effects.animation_speed": 0.5,
 }

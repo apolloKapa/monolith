@@ -100,7 +100,7 @@ pub fn paint_top(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, ctx
     // background (Fluid's waves, the lava, a material): made once for a look, copied after
     let lk = crate::draw::look();
     let back_key = format!("{w} {h} {s} {:?} {:?} {} {} {} {} {} {} {}", p.colors.accent, p.colors.drop_fill(), crate::draw::style_now()["id"].as_str().unwrap_or(""),
-        crate::finish::glass_stamp(), crate::finish::waves_on(), crate::finish::knit_on(), crate::finish::snow_on(), lk.material, crate::draw::radius());
+        crate::finish::glass_stamp(), crate::finish::waves_on(), crate::finish::knit_on(), crate::finish::menu_weather(), lk.material, crate::draw::radius());
     let made = BACK.with(|b| { let b = b.borrow(); match b.as_ref() { Some((k, bytes)) if *k == back_key && bytes.len() == canvas.len() => { canvas.copy_from_slice(bytes); true } _ => false } });
     if !made {
         canvas.fill(0);

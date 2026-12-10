@@ -419,14 +419,129 @@ pub fn about_clean() {
 pub fn about_open() {
     if about(|a| std::mem::replace(&mut a.asked, true)) { return; }
     std::thread::spawn(|| {
-        let cmd = r#". /etc/os-release; echo "os=$PRETTY_NAME"; echo "kernel=$(uname -r)"; echo "cpu=$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | sed 's/^ *//')"; echo "gpu=$(lspci 2>/dev/null | grep -i -m1 -E 'vga|3d|display' | sed 's/.*: //; s/ (rev.*//')"; echo "mem=$(awk '/MemTotal/{printf "%.0f GB", $2/1048576}' /proc/meminfo)"; echo "niri=$(if [ -n "$HYPRLAND_INSTANCE_SIGNATURE" ]; then hyprctl version 2>/dev/null | head -1 | cut -d' ' -f1-2; else niri --version 2>/dev/null | cut -d' ' -f1-2; fi)""#;
-        let out = std::process::Command::new("sh").args(["-c", cmd]).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
-        let info = out.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        // (Linux reads /proc and /sys; OpenBSD and FreeBSD answer through sysctl, dmesg and pciconf)
+        let cmd = r#"for f in /etc/os-release /usr/lib/os-release /var/run/os-release; do [ -r "$f" ] && { . "$f"; break; }; done
+echo "os=${PRETTY_NAME:-$(uname -sr)}"
+echo "kernel=$(uname -sr)"
+if [ "$(uname -s)" = Linux ]; then
+  cpu=$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2-)
+  [ -n "$cpu" ] || cpu=$(grep -m1 -E '^(Hardware|Model)' /proc/cpuinfo | cut -d: -f2-)
+  n=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)
+  mem=$(awk '/MemTotal/{printf "%.0f", $2*1024}' /proc/meminfo)
+  gpu=$(lspci 2>/dev/null | grep -i -E ' (vga|3d|display)' | sed 's/^[^:]*:[^:]*: //; s/ (rev [^)]*)$//' | head -3 | tr '\n' '|')
+  d=/sys/devices/virtual/dmi/id
+  host="$(cat $d/sys_vendor 2>/dev/null) $(cat $d/product_name 2>/dev/null)"
+  board="$(cat $d/board_vendor 2>/dev/null) $(cat $d/board_name 2>/dev/null)"
+  [ -r /proc/device-tree/model ] && host=$(tr -d '\0' < /proc/device-tree/model)
+  boot=$(( $(date +%s) - $(cut -d. -f1 /proc/uptime) ))
+else
+  cpu=$(sysctl -n hw.model 2>/dev/null); n=$(sysctl -n hw.ncpuonline 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null)
+  mem=$(sysctl -n hw.physmem 2>/dev/null)
+  host="$(sysctl -n hw.vendor 2>/dev/null) $(sysctl -n hw.product 2>/dev/null)"
+  [ -n "${host# }" ] || host="$(kenv -q smbios.system.maker 2>/dev/null) $(kenv -q smbios.system.product 2>/dev/null)"
+  board="$(kenv -q smbios.planar.maker 2>/dev/null) $(kenv -q smbios.planar.product 2>/dev/null)"
+  gpu=$(pciconf -lv 2>/dev/null | awk -F"'" '/^[a-z]/{v="";d=""} /^ *vendor /{v=$2} /^ *device /{d=$2} /^ *class *= display/{printf "%s %s|", v, d}')
+  [ -n "$gpu" ] || gpu=$(dmesg 2>/dev/null | grep -E '^(vga|amdgpu|radeondrm|inteldrm|nvidia)[0-9]+ at ' | sed -n 's/^[^"]*"\([^"]*\)".*/\1/p' | sort -u | head -3 | tr '\n' '|')
+  bt=$(sysctl -n kern.boottime 2>/dev/null); b=$(echo "$bt" | sed -n 's/.*sec = \([0-9]*\).*/\1/p'); boot=${b:-$bt}
+fi
+# (the graphics driver's own name is exact: lspci says "RX 9070/9070 XT/9070 GRE")
+T=; command -v timeout >/dev/null 2>&1 && T="timeout 5"
+vk=$($T vulkaninfo --summary 2>/dev/null | sed -n 's/^[[:space:]]*deviceName *= *//p' | grep -v -i -E 'llvmpipe|lavapipe|software' | sed 's/ (.*//' | sort -u | head -3 | tr '\n' '|')
+[ -n "$vk" ] || vk=$($T glxinfo -B 2>/dev/null | sed -n 's/.*renderer string: //p' | grep -v -i llvmpipe | sed 's/ (.*//' | head -1)
+[ -n "$vk" ] && gpu=$vk
+echo "cpu=$cpu"; echo "threads=$n"; echo "mem=$mem"; echo "gpu=$gpu"; echo "host=$host"; echo "board=$board"; echo "boot=$boot"
+for b in $DESK_BIN; do command -v "$b" >/dev/null 2>&1 || continue
+  case $b in hyprctl) v=$(hyprctl version 2>/dev/null | head -1);; mango) v=$(mango -v 2>&1 | head -1);; *) v=$($b --version 2>/dev/null | head -1);; esac
+  echo "desk=$v"; break; done"#;
+        let desk = crate::winalpha::desktop();
+        let bins = match desk { "hyprland" => "hyprctl Hyprland", "mango" => "mango", "driftwm" => "driftwm", "sway" => "sway", _ => "niri" };
+        let out = std::process::Command::new("sh").args(["-c", cmd]).env("DESK_BIN", bins).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+        let mut info: std::collections::HashMap<String, String> = out.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.to_string(), v.trim().to_string())).collect();
+        tidy_specs(&mut info, desk);
         about(|a| a.info = info);
         redraw();
     });
     about_clean();
     about_check();
+}
+/// the raw facts made readable: the processor and graphics names without their trademark marks
+/// and code names, memory in GiB, the computer's maker and model (not a placeholder the maker left
+/// in), the desktop's own name and version
+fn tidy_specs(info: &mut std::collections::HashMap<String, String>, desk: &str) {
+    let squash = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+    if let Some(c) = info.get("cpu").cloned() {
+        let mut c = c.replace("(R)", "").replace("(r)", "").replace("(TM)", "").replace("(tm)", "");
+        if let Some(i) = c.find(" @ ") { c.truncate(i); }
+        for cut in [" with Radeon Graphics", " w/ Radeon", " Processor", " CPU"] { if let Some(i) = c.find(cut) { c.replace_range(i..i + cut.len(), ""); } }
+        // ("8-Core", "Eight-Core": the threads say it)
+        let c = c.split_whitespace().filter(|w| !w.to_ascii_lowercase().ends_with("-core")).collect::<Vec<_>>().join(" ");
+        info.insert("cpu".into(), c);
+    }
+    if let Some(g) = info.get("gpu").cloned() {
+        let all: Vec<String> = g.split('|').map(gpu_name).filter(|n| !n.is_empty()).collect();
+        info.insert("gpu".into(), all.join("|"));
+    }
+    if let Some(b) = info.get("mem").and_then(|m| m.parse::<f64>().ok()) { info.insert("mem".into(), format!("{:.1} GiB", b / 1073741824.0)); }
+    let junk = |t: &str| { let l = t.to_ascii_lowercase(); t.trim().is_empty() || ["o.e.m", "default string", "system product name", "system manufacturer", "to be filled", "not applicable", "unknown", "type1productconfigid"].iter().any(|j| l.contains(j)) };
+    let host = info.get("host").map(|h| squash(h)).filter(|h| !junk(h)).or_else(|| info.get("board").map(|h| squash(h)).filter(|h| !junk(h)));
+    match host {
+        // ("ASUS ASUS TUF…": a maker said twice)
+        Some(h) => { let w: Vec<&str> = h.split_whitespace().collect(); let h = if w.len() > 1 && w[1].starts_with(w[0]) { w[1..].join(" ") } else { h }; info.insert("host".into(), h.replace("ASUSTeK COMPUTER INC.", "ASUS").replace("Micro-Star International Co., Ltd.", "MSI").replace("Gigabyte Technology Co., Ltd.", "Gigabyte")); }
+        None => { info.remove("host"); }
+    }
+    let name = match desk { "hyprland" => "Hyprland", "mango" => "mango", "driftwm" => "DriftWM", "sway" => "sway", _ => "niri" };
+    let ver = info.get("desk").and_then(|d| d.split_whitespace().map(|w| w.trim_start_matches('v')).find(|w| w.chars().next().is_some_and(|c| c.is_ascii_digit())).map(|w| w.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-').collect::<String>()));
+    info.insert("desk".into(), match ver { Some(v) => format!("{name} {v}"), None => name.into() });
+}
+/// a graphics card's name as lspci, pciconf or dmesg give it, made short: "AMD Radeon RX 9070 XT"
+fn gpu_name(raw: &str) -> String {
+    let r = raw.trim();
+    if r.is_empty() { return String::new(); }
+    let vendor = if r.contains("NVIDIA") || r.contains("nVidia") { "NVIDIA" } else if r.contains("AMD") || r.contains("ATI") || r.contains("Advanced Micro") { "AMD" } else if r.contains("Intel") { "Intel" } else { "" };
+    // (the last [...] is the product's own name; [AMD/ATI] is the maker's)
+    if let (Some(a), Some(b)) = (r.rfind('['), r.rfind(']')) {
+        let inner = &r[a + 1..b];
+        if b > a && inner != "AMD/ATI" && !inner.is_empty() { return format!("{vendor} {inner}").trim().to_string(); }
+    }
+    let mut t = r.to_string();
+    for (long, short) in [("Advanced Micro Devices, Inc. [AMD/ATI]", "AMD"), ("Advanced Micro Devices, Inc.", "AMD"), ("NVIDIA Corporation", "NVIDIA"), ("Intel Corporation", "Intel"), ("Corporation", "")] { t = t.replace(long, short); }
+    t.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+/// how long the computer has been on: "3 days, 4 hours" / "2 hours, 5 min"
+fn uptime(boot: &str) -> Option<String> {
+    let b: u64 = boot.trim().parse().ok()?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    let up = now.checked_sub(b)?;
+    let (d, h, m) = (up / 86400, up % 86400 / 3600, up % 3600 / 60);
+    let day = |n: u64| crate::i18n::trf(if n == 1 { "{} day" } else { "{} days" }, &[&n]);
+    let hour = |n: u64| crate::i18n::trf(if n == 1 { "{} hour" } else { "{} hours" }, &[&n]);
+    let min = |n: u64| crate::i18n::trf("{} min", &[&n]);
+    Some(if d > 0 { format!("{}, {}", day(d), hour(h)) } else if h > 0 { format!("{}, {}", hour(h), min(m)) } else { min(m) })
+}
+/// Monolith's mark (the site's favicon): a standing slab with its orange edge, on a dark tile
+fn monolith_mark(pm: &mut PixmapMut, x: f32, y: f32, size: f32, s: f32) {
+    let k = size / 32.0;
+    Painter::pill(pm, x * s, y * s, size * s, size * s, 7.0 * k * s, crate::draw::c(0x0b, 0x0b, 0x0c, 255));
+    Painter::pill(pm, (x + 11.0 * k) * s, (y + 5.0 * k) * s, 10.0 * k * s, 22.0 * k * s, 0.0, crate::draw::c(0xec, 0xe7, 0xdc, 255));
+    Painter::pill(pm, (x + 11.0 * k) * s, (y + 5.0 * k) * s, 2.0 * k * s, 22.0 * k * s, 0.0, crate::draw::c(0xe8, 0x67, 0x2f, 255));
+}
+/// the About card's spec lines: (label, value), the ones known
+fn spec_rows(a: &About) -> Vec<(&'static str, String)> {
+    let g = |k: &str| a.info.get(k).filter(|v| !v.trim().is_empty()).cloned();
+    let mut rows: Vec<(&'static str, String)> = Vec::new();
+    if let Some(h) = g("host") { rows.push(("Computer", h)); }
+    if let Some(c) = g("cpu") {
+        let c = match g("threads") { Some(n) => format!("{c} ({})", crate::i18n::trf("{} threads", &[&n])), None => c };
+        rows.push(("CPU", c));
+    }
+    match g("gpu") { Some(gs) => for (i, one) in gs.split('|').filter(|x| !x.is_empty()).enumerate() { rows.push((if i == 0 { "GPU" } else { "" }, one.to_string())); }, None => {} }
+    if let Some(m) = g("mem") { rows.push(("Memory", m)); }
+    let sc = screens();
+    if !sc.is_empty() { rows.push(("Screens", sc.iter().map(|(n, w, h)| format!("{w} × {h} ({n})")).collect::<Vec<_>>().join(" · "))); }
+    if let Some(d) = g("desk") { rows.push(("Desktop", d)); }
+    if let Some(u) = g("boot").and_then(|b| uptime(&b)) { rows.push(("Uptime", u)); }
+    if a.info.is_empty() { rows.push(("", "…".into())); }
+    rows
 }
 pub fn about_now() -> About { about(|a| a.clone()) }
 pub fn about_ask(on: bool) { about(|a| a.asking = on); }
@@ -2392,28 +2507,52 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
         "look:themes" => return Some(theme_cards_all(p, pm, x, y, w, s, st, hits)),
         "look:icons" => return Some(theme_cards(p, pm, false, x, y, w, s, st, hits)),
         "look:cursors" => return Some(theme_cards(p, pm, true, x, y, w, s, st, hits)),
-        // this PC: what it is, line by line (a Card, 214 high)
+        // About, at the very bottom: Monolith's mark and version, then this computer: its distro
+        // (logo and name, the kernel under it) and its specs, line by line
         "about:pc" => {
             about_open();
+            let a = about_now();
+            let rows = spec_rows(&a);
+            let pad = 20.0;
+            let (head, band, rh) = (56.0, 44.0, 24.0);
+            let rows_y = pad + head + 33.0 + band + 14.0;
+            let total = rows_y + rows.len() as f32 * rh + pad - 6.0;
             if let Some(pm) = pm {
                 let (container, _, _, text, sub, accent) = tones(p);
                 let (ow, oc) = crate::draw::outline(text, accent);
-                crate::prefs::boxed(pm, x, y, w, 214.0, 20.0, container, ow, oc, s);
-                let pad = 14.0;
-                crate::cc::glyph_f(p, pm, "computer", x + pad + 8.5, y + pad - 2.0 + 11.0, 17.0, accent, s, true);
-                p.text_k(pm, "This PC", (x + pad + 17.0 + 7.0) * s, (y + pad - 2.0 + 11.0) * s, 12.0 * s, text, 5);
-                let a = about_now();
-                for (i, (label, key)) in [("System", "os"), ("Kernel", "kernel"), ("CPU", "cpu"), ("GPU", "gpu"), ("Memory", "mem"), ("Compositor", "niri"), ("Shell", "shell")].iter().enumerate() {
-                    let ly = y + pad - 2.0 + 18.0 + 10.0 + i as f32 * 22.0 + 11.0;
-                    p.text_k(pm, label, (x + pad) * s, ly * s, 12.0 * s, sub, 0);
-                    let val = if *key == "shell" { crate::i18n::trf("Monolith {} (native)", &[&(version())]) } else { a.info.get(*key).cloned().unwrap_or_else(|| "…".into()) };
-                    let mut val = val;
-                    let room = (w - 2.0 * pad - 140.0) * s;
-                    val = p.fit(&val, 12.0 * s, 0, room);
-                    p.text_k(pm, &val, (x + pad + 140.0) * s, ly * s, 12.0 * s, text, 0);
+                crate::prefs::boxed(pm, x, y, w, total, 20.0, container, ow, oc, s);
+                let (lx, ty) = (x + pad, y + pad);
+                monolith_mark(pm, lx, ty, head, s);
+                let tx = lx + head + 16.0;
+                p.text_k(pm, "Monolith", tx * s, (ty + 18.0) * s, 22.0 * s, text, 5);
+                let line = format!("{} · {}", crate::i18n::trf("Version {}", &[&(version())]), crate::i18n::tr("A desktop shell written from scratch in Rust"));
+                let line = p.fit(&line, 12.0 * s, 0, (x + w - pad - tx) * s);
+                p.text_k(pm, &line, tx * s, (ty + 43.0) * s, 12.0 * s, sub, 0);
+                // (a line between Monolith and the computer)
+                let ly = ty + head + 16.0;
+                Painter::pill(pm, lx * s, ly * s, (w - 2.0 * pad) * s, (1.0 * s).max(1.0), 0.0, fade(sub, 0.25));
+                // the distro: its logo, its name, the kernel
+                let by = ly + 17.0;
+                let g = crate::desk::distro_auto();
+                let gs = g.to_string();
+                p.logos_ready(&[g], 38.0 * s);
+                let gw = p.width_k(&gs, 38.0 * s, 4);
+                p.text_k(pm, &gs, (lx + 22.0) * s - gw / 2.0, (by + band / 2.0) * s, 38.0 * s, accent, 4);
+                let nx = lx + 58.0;
+                let os = a.info.get("os").cloned().unwrap_or_else(|| "…".into());
+                let os = p.fit(&os, 16.0 * s, 5, (x + w - pad - nx) * s);
+                p.text_k(pm, &os, nx * s, (by + 12.0) * s, 16.0 * s, text, 5);
+                if let Some(k) = a.info.get("kernel") { let k = p.fit(k, 12.0 * s, 0, (x + w - pad - nx) * s); p.text_k(pm, &k, nx * s, (by + 33.0) * s, 12.0 * s, sub, 0); }
+                // the specs
+                let col = 120.0_f32.min(w * 0.3);
+                for (i, (label, val)) in rows.iter().enumerate() {
+                    let my = y + rows_y + i as f32 * rh + rh / 2.0;
+                    if !label.is_empty() { p.text_k(pm, label, lx * s, my * s, 12.0 * s, sub, 0); }
+                    let val = p.fit(val, 12.5 * s, 0, (w - 2.0 * pad - col) * s);
+                    p.text_k(pm, &val, (lx + col) * s, my * s, 12.5 * s, text, 0);
                 }
             }
-            return Some(214.0);
+            return Some(total);
         }
         // the version: up to date or a new one, with what's new and the buttons
         "about:update" => {
@@ -2676,6 +2815,32 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
         return Some(list.len() as f32 * 52.0 - 8.0);
     }
     None
+}
+
+#[cfg(test)]
+mod specs_test {
+    use super::*;
+    /// the About card's names, as Linux and the BSDs give them, made short and plain
+    #[test]
+    fn spec_names_read_plainly() {
+        assert_eq!(gpu_name("Advanced Micro Devices, Inc. [AMD/ATI] Navi 48 [Radeon RX 9070/9070 XT/9070 GRE]"), "AMD Radeon RX 9070/9070 XT/9070 GRE");
+        assert_eq!(gpu_name("NVIDIA Corporation AD104 [GeForce RTX 4070]"), "NVIDIA GeForce RTX 4070");
+        assert_eq!(gpu_name("Intel Corporation Raptor Lake-S GT1 [UHD Graphics 770]"), "Intel UHD Graphics 770");
+        assert_eq!(gpu_name("Intel Corporation HD Graphics 620"), "Intel HD Graphics 620");
+        assert_eq!(gpu_name("AMD Radeon RX 9070 XT"), "AMD Radeon RX 9070 XT");
+        let mut i: std::collections::HashMap<String, String> = [("cpu", " AMD Ryzen 7 7800X3D 8-Core Processor"), ("mem", "16381542400"), ("host", "ASUS System Product Name"), ("board", "ASUSTeK COMPUTER INC. ROG STRIX X670E-A GAMING WIFI"), ("desk", "mango 0.19.13(release)"), ("gpu", "a [Radeon X]|")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        tidy_specs(&mut i, "mango");
+        assert_eq!(i["cpu"], "AMD Ryzen 7 7800X3D");
+        assert_eq!(i["mem"], "15.3 GiB");
+        assert_eq!(i["host"], "ASUS ROG STRIX X670E-A GAMING WIFI");
+        assert_eq!(i["desk"], "mango 0.19.13");
+        assert_eq!(i["gpu"], "Radeon X");
+        let mut i: std::collections::HashMap<String, String> = [("cpu", "Intel(R) Core(TM) i5-8250U CPU @ 1.60GHz"), ("host", " "), ("board", " "), ("desk", "")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        tidy_specs(&mut i, "driftwm");
+        assert_eq!(i["cpu"], "Intel Core i5-8250U");
+        assert!(!i.contains_key("host"));
+        assert_eq!(i["desk"], "DriftWM");
+    }
 }
 
 #[cfg(test)]

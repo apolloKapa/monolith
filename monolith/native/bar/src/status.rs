@@ -55,6 +55,7 @@ fn net_nmcli() -> String {
         let on = |k: &str| devs.iter().any(|d| d.kind == k && d.state == "connected");
         return if on("ethernet") { "lan" } else if on("wifi") { "wifi" } else { "signal_disconnected" }.into();
     }
+    if !crate::launcher::on_path("nmcli") { return "signal_disconnected".into(); }
     let out = crate::reap::plain_words(Command::new("nmcli").args(["-t", "-f", "TYPE,STATE", "device"])).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
     if out.lines().any(|l| l == "ethernet:connected") { "lan".into() } else if out.lines().any(|l| l == "wifi:connected") { "wifi".into() } else { "signal_disconnected".into() }
 }

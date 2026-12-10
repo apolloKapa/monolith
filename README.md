@@ -3,7 +3,11 @@ MONOLITH IS IN BETA AT THE MOMENT!
 
 **A really good Linux shell :3**
 
-My Linux desktop (Arch, Gentoo, Fedora, Void, Alpine, Chimera or NixOS; OpenBSD and FreeBSD too): [niri](https://github.com/YaLTeR/niri) or [Hyprland](https://hyprland.org) (sway, mango and DriftWM too) running **Monolith**, my desktop shell, plus my niri config, keybinds and helper scripts.
+> **What Monolith is:** a desktop shell, one program written from scratch in Rust (`monolith-bar`) that draws the bar, the dock, every menu, Settings, the desktop widgets, notifications, the lock screen and the wallpaper itself, straight to Wayland. It runs on top of a compositor: niri, Hyprland, sway, mango or DriftWM.
+>
+> **What it isn't:** it is **not a window manager or compositor** (windows are niri's, Hyprland's and so on), and it is **not a Quickshell config**. Versions before 7.0.0 (2026) were a Quickshell/QML shell; that was replaced completely, and Monolith now needs neither Quickshell nor Qt. Anything describing it as a Quickshell shell is about the old version.
+
+My Linux desktop (Arch, Artix, Gentoo, Fedora, Void, Alpine, Chimera or NixOS; OpenBSD and FreeBSD too): [niri](https://github.com/YaLTeR/niri) or [Hyprland](https://hyprland.org) (sway, mango and DriftWM too) running **Monolith**, my desktop shell, plus my niri config, keybinds and helper scripts.
 
 The shell is one Rust program, `monolith-bar`: the bar, the dock, every menu, Settings, the desktop widgets, notifications, the lock screen and the wallpaper. Since 7.0.0 it's written from scratch in Rust (it draws everything itself, straight to Wayland); it replaced the earlier Quickshell/QML shell, and needs neither Quickshell nor Qt. What changed in each version is in [the changelog](monolith/native/bar/CHANGELOG.md), which Settings → General → Updates & about shows too.
 
@@ -11,7 +15,7 @@ The shell is one Rust program, `monolith-bar`: the bar, the dock, every menu, Se
 
 ## Install
 
-One command, on Arch or an Arch-based distro (CachyOS, EndeavourOS, ...), on Gentoo, on Fedora (Workstation or another
+One command, on Arch or an Arch-based distro (CachyOS, EndeavourOS, Artix, ...), on Gentoo, on Fedora (Workstation or another
 Fedora with dnf; not the image-based Silverblue/Kinoite/Bazzite), on Void Linux (glibc or musl), on Alpine Linux, on Chimera Linux or on FreeBSD, as your normal user:
 
 ```sh
@@ -19,6 +23,8 @@ curl -fsSL https://raw.githubusercontent.com/apolloKapa/monolith/main/install/ge
 ```
 
 **Alpine** needs bash and curl for that command first: `doas apk add bash curl`. The installer turns on the community repository, uses doas when there's no sudo, puts GNU's coreutils, grep, sed and findutils in place of busybox's, sets up D-Bus, elogind and NetworkManager with OpenRC (if Alpine's own `networking` service is on, it says how to take it out, so the two don't fight), and builds the shell (musl) and what Alpine doesn't package (matugen, cliphist, wl-clip-persist, cava, qt6ct, wooz) from source.
+
+**Artix Linux** (OpenRC, runit, dinit or s6) takes the same command. The installer adds Arch Linux's [extra] repository the way Artix's wiki says to (`artix-archlinux-support`, after Artix's own repositories: matugen, songrec, wmctrl and Mission Center are only there), installs each service's start script for your init (`networkmanager-openrc`, `sddm-runit`, ...) and switches the services on with it.
 
 **Chimera Linux** needs bash and curl first too: `doas apk add bash curl` (you need to be in the wheel group, which Chimera's doas lets in). The installer turns on Chimera's user repository (`chimera-repo-user`), puts GNU sed in front of Chimera's own (its other tools are FreeBSD's, with the GNU options the scripts use), enables NetworkManager and the login screen with dinit (D-Bus, elogind and PipeWire already run there), and builds the shell (musl) and matugen from source. Chimera has niri and sway (as SwayFX); it has no Hyprland or mango packages, so the installer offers those only when they're already installed.
 

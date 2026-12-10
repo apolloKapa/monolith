@@ -11,7 +11,8 @@
                                      the accent for selections). --palette-qt: Qt has the shell's
                                      colours already (the qt target), so it's left alone.
 
-kitty: ~/.config/kitty/colors.conf (kitty.conf includes it), reloaded in open windows.
+kitty: ~/.config/kitty/colors.conf (kitty.conf includes it), reloaded in open windows; foot
+       (where kitty can't run) the same in ~/.config/foot/colors.ini, when its foot.ini includes it.
 gtk:   GTK 3 (Thunar, …): a theme of our own, adw-gtk3 in the shell's colours, in
        ~/.local/share/themes/Monolith-a and Monolith-b. Each change goes into the one not in use and
        the GTK theme is switched to it: GTK 3 apps re-read their theme when its name changes (they
@@ -109,6 +110,35 @@ def kitty(c, mode):
     if os.path.exists(conf) and not re.search(r"^\s*include\s+(\./|~/\.config/kitty/)?colors\.conf", open(conf).read(), re.M):
         open(conf, "a").write("\n# Monolith's colours (Settings -> App colours)\ninclude colors.conf\n")
     subprocess.run(["pkill", "-USR1", "-x", "kitty"], stderr=subprocess.DEVNULL)
+    foot(bg, fg, c, norm, bright)
+
+
+def foot_section():
+    """foot 1.24 renamed [colors] to [colors-dark]; older ones only know [colors]"""
+    try:
+        out = subprocess.run(["foot", "--version"], capture_output=True, text=True, timeout=5).stdout
+        m = re.search(r"(\d+)\.(\d+)", out)
+        return "colors-dark" if m and (int(m.group(1)), int(m.group(2))) >= (1, 24) else "colors"
+    except (OSError, subprocess.SubprocessError):
+        return "colors"
+
+
+def foot(bg, fg, c, norm, bright):
+    """foot (OpenBSD's and FreeBSD's terminal: their kitty can't run on Wayland): the same colours
+    as kitty, in ~/.config/foot/colors.ini (Monolith's foot.ini includes it). Read as a window opens.
+    Only where foot is installed and its config is Monolith's or includes the file"""
+    conf = CONF + "/foot/foot.ini"
+    if not os.path.exists(conf) or "colors.ini" not in open(conf).read():
+        return
+    h = lambda v: v.lstrip("#")[:6]
+    lines = ["# Monolith: the shell's colours (Settings -> App colours). Rewritten on every change.",
+             "[" + foot_section() + "]", "background=" + h(bg), "foreground=" + h(fg),
+             "cursor=%s %s" % (h(bg), h(c["primary"])),
+             "selection-background=" + h(c["primary_container"]), "selection-foreground=" + h(c["on_primary_container"]),
+             "urls=" + h(c["tertiary"])]
+    lines += ["regular%d=%s" % (i, h(v)) for i, v in enumerate(norm)]
+    lines += ["bright%d=%s" % (i, h(v)) for i, v in enumerate(bright)]
+    open(CONF + "/foot/colors.ini", "w").write("\n".join(lines) + "\n")
 
 
 def gtk_colours(c):
@@ -363,6 +393,9 @@ def main():
             elif t == "qt":
                 qt(c, False)
             elif t == "kitty":
+                fp = CONF + "/foot/colors.ini"
+                if os.path.exists(fp) and open(fp).read().startswith("# Monolith"):
+                    open(fp, "w").write("")
                 p = CONF + "/kitty/colors.conf"
                 if os.path.exists(p) and open(p).read().startswith("# Monolith"):
                     os.remove(p)

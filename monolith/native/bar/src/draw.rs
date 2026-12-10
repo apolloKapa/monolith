@@ -1059,6 +1059,8 @@ pub struct Look { pub round: f32, pub square: bool, pub chamfer: bool, pub wavy:
     pub festive: bool,
     /// Frutiger Aero: glossy domed panels, cards and controls (aero.rs)
     pub aero: bool,
+    /// Aqua Aero (Frutiger Aero under the sea): fish, seaweed and water light in the menus (aqua.rs)
+    pub aqua: bool,
     /// game mode stripping the shell down: the style's effects off (it's drawn plain)
     pub lean: bool }
 
@@ -1084,7 +1086,7 @@ pub fn style_value(key: &str) -> serde_json::Value { style_now()[key].clone() }
 pub fn look() -> Look {
     use std::cell::Cell;
     thread_local! {
-        static L: Cell<(Look, Option<std::time::Instant>, Option<std::time::SystemTime>)> = const { Cell::new((Look { round: 0.0, square: false, chamfer: false, wavy: false, outline: 0.0, outline_role: "rule", fx: "", fx_in: 420.0, fx_out: 560.0, hard_shadow: 0.0, material: "", mat_strength: 1.0, grain: false, edge_light: false, smooth: 0.0, blobs: false, liquid: false, festive: false, aero: false, lean: false }, None, None)) };
+        static L: Cell<(Look, Option<std::time::Instant>, Option<std::time::SystemTime>)> = const { Cell::new((Look { round: 0.0, square: false, chamfer: false, wavy: false, outline: 0.0, outline_role: "rule", fx: "", fx_in: 420.0, fx_out: 560.0, hard_shadow: 0.0, material: "", mat_strength: 1.0, grain: false, edge_light: false, smooth: 0.0, blobs: false, liquid: false, festive: false, aero: false, aqua: false, lean: false }, None, None)) };
     }
     L.with(|l| {
         let (mut look, at, stamp) = l.get();
@@ -1123,8 +1125,9 @@ pub fn look() -> Look {
                 liquid: style["liquid"].as_bool() == Some(true),
                 festive: style["festive"].as_bool() == Some(true),
                 aero: style["aero"].as_bool() == Some(true),
+                aqua: style["aqua"].as_bool() == Some(true),
                 smooth: if square || th["continuousCorners"].as_bool() == Some(false) { 0.0 } else { th["cornerSmoothing"].as_f64().unwrap_or(0.6).clamp(0.0, 1.0) as f32 }, lean };
-            if lean { look.fx = ""; look.blobs = false; look.liquid = false; look.festive = false; look.aero = false; look.hard_shadow = 0.0; }
+            if lean { look.fx = ""; look.blobs = false; look.liquid = false; look.festive = false; look.aero = false; look.aqua = false; look.hard_shadow = 0.0; }
         }
         l.set((look, Some(std::time::Instant::now()), t));
         look
@@ -1238,7 +1241,7 @@ pub(crate) fn box_sdf(px: f32, py: f32, mx: f32, my: f32, hx: f32, hy: f32, r: f
 /// the middle, `half`: a capsule stays one) and its superellipse's exponent (2: a circle)
 /// the menus' bubbles move (the style has them, animations on): menus are drawn again 20 times a
 /// second for them, and fade nothing over that
-pub fn blobs_on() -> bool { (look().blobs || look().chamfer || crate::finish::snow_on() || crate::finish::lava_on()) && animations_on() }
+pub fn blobs_on() -> bool { (look().blobs || look().chamfer || crate::finish::menu_weather() || crate::finish::lava_on()) && animations_on() }
 
 /// a box here is drawn as the Fluid style's bubble: cards, tiles and buttons on a menu's page, not
 /// its own box (at the canvas's edge), nor lines, tracks and dots (under 70 px across). A card's

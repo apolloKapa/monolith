@@ -838,6 +838,16 @@ case "$1" in
             [ -O "$XDG_RUNTIME_DIR" ] || { echo "$XDG_RUNTIME_DIR isn't yours: can't start the desktop" >&2; exit 1; }
             chmod 700 "$XDG_RUNTIME_DIR"; export XDG_RUNTIME_DIR
         fi
+        # (OpenBSD and FreeBSD start a console login in the C locale: no UTF-8, and every foot
+        # window opened with a warning about it, other apps mangling anything not English. Text
+        # in UTF-8 when nothing else was picked; the language and formats stay as they were)
+        case "$(uname -s)" in
+            OpenBSD | FreeBSD)
+                case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
+                    *[Uu][Tt][Ff]-8* | *[Uu][Tt][Ff]8*) ;;
+                    *) [ -z "${LC_ALL:-}" ] && { LC_CTYPE=C.UTF-8; export LC_CTYPE; } ;;
+                esac ;;
+        esac
         what="${2:-}"
         if [ -z "$what" ]; then
             # (the desktop the installer set Monolith up on, from its record)

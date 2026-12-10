@@ -85,6 +85,7 @@ deploy_dotfiles_extras() {
     install_icon_packs "$project_root"
     ensure_bin_on_path
     setup_kitty_config "$project_root"
+    setup_foot_config "$project_root"
     setup_kitty_fastfetch
     # the Fastfetchlings presets (Settings -> Appearance): the bundled ones that are missing, and
     # the Monolith one in use when you have no fastfetch config of your own
@@ -106,6 +107,26 @@ setup_kitty_config() {
     elif ! grep -qsE '^[[:space:]]*include[[:space:]]+(~/\.config/kitty/|\./)?colors\.conf' "$conf"; then
         printf '\n# Added by the Monolith installer: colours from your wallpaper\ninclude colors.conf\n' >> "$conf"
         echo -e "  ${C_GREEN}kitty:${RESET} Monolith's colours added to $conf"
+    fi
+}
+
+# foot: the terminal where kitty can't run (OpenBSD's kitty is X11 only, FreeBSD's needs Linux
+# emulation; pm_fix_keys puts it on the terminal key there). Without a foot.ini it opened at
+# foot's own 8 pt, tiny next to everything else: Monolith's, as kitty's (JetBrains Mono 14,
+# scaled with the screen), and the wallpaper's colours (app_colours.py writes colors.ini). One of
+# your own: kept as it is.
+setup_foot_config() {
+    local project_root="$1"
+    command -v foot &>/dev/null || return 0
+    local dir="${XDG_CONFIG_HOME:-$HOME/.config}/foot"
+    local conf="$dir/foot.ini" src="$project_root/config/foot/foot.ini"
+    [ -f "$src" ] || return 0
+    mkdir -p "$dir"
+    # (foot warns in every window about an include that isn't there)
+    [ -e "$dir/colors.ini" ] || : > "$dir/colors.ini"
+    if [ ! -e "$conf" ]; then
+        cp "$src" "$conf"
+        echo -e "  ${C_GREEN}foot:${RESET} config installed ($conf)"
     fi
 }
 
@@ -136,7 +157,7 @@ setup_kitty_fastfetch() {
                     "        command fastfetch \$argv" \
                     "    end" \
                     "end" \
-                    "if status is-interactive; and set -q KITTY_WINDOW_ID" "    fastfetch" "end" \
+                    "if status is-interactive; and begin; set -q KITTY_WINDOW_ID; or string match -q 'foot*' -- \$TERM; end" "    fastfetch" "end" \
                     > "$ff"
                 echo -e "  ${C_GREEN}kitty:${RESET} fastfetch shows when kitty opens, sized to the terminal ($ff)"
             fi
@@ -148,11 +169,30 @@ setup_kitty_fastfetch() {
             grep -qs '^# >>> monolith fastfetch' "$rc" && { had=true; sed -i '/^# >>> monolith fastfetch/,/^# <<< monolith fastfetch <<</d' "$rc"; }
             if { [ "$fresh" = true ] || [ "$had" = true ]; } && ! grep -qs 'fastfetch' "$rc"; then
                 printf '\n%s\n' "# >>> monolith fastfetch (added by the Monolith installer: fastfetch when kitty opens) >>>
-if [[ \$- == *i* && -n \"\$KITTY_WINDOW_ID\" ]]; then
+if [[ \$- == *i* && ( -n \"\$KITTY_WINDOW_ID\" || \$TERM == foot* ) ]]; then
     if [ -x ~/.local/bin/monolith ]; then ~/.local/bin/monolith fastfetch; else fastfetch; fi
 fi
 # <<< monolith fastfetch <<<" >> "$rc"
                 echo -e "  ${C_GREEN}kitty:${RESET} fastfetch shows when kitty opens (end of $rc)"
+            fi
+            ;;
+        ksh|mksh|sh)
+            # (OpenBSD's own shell: ksh reads ~/.kshrc when ENV names it, from ~/.profile)
+            rc="$HOME/.kshrc"
+            local had=false
+            grep -qs '^# >>> monolith fastfetch' "$rc" && { had=true; sed -i '/^# >>> monolith fastfetch/,/^# <<< monolith fastfetch <<</d' "$rc"; }
+            if { [ "$fresh" = true ] || [ "$had" = true ]; } && ! grep -qs 'fastfetch' "$rc"; then
+                printf '\n%s\n' "# >>> monolith fastfetch (added by the Monolith installer: fastfetch when the terminal opens) >>>
+case \$- in *i*)
+    if [ -n \"\$KITTY_WINDOW_ID\" ] || case \$TERM in foot*) true ;; *) false ;; esac; then
+        if [ -x ~/.local/bin/monolith ]; then ~/.local/bin/monolith fastfetch; else fastfetch; fi
+    fi ;;
+esac
+# <<< monolith fastfetch <<<" >> "$rc"
+                if ! grep -qs '^[[:space:]]*\(export[[:space:]]\+\)\?ENV=' "$HOME/.profile"; then
+                    printf '\n%s\n' 'export ENV=$HOME/.kshrc # added by Monolith' >> "$HOME/.profile"
+                fi
+                echo -e "  ${C_GREEN}terminal:${RESET} fastfetch shows when the terminal opens (end of $rc)"
             fi
             ;;
         *) return 0 ;;

@@ -5,7 +5,7 @@
 //! Rows a page has beyond these come after. A switch stands above the settings it switches.
 
 pub static ORDER: &[(&str, &[&str])] = &[
-    ("About", &["*Monolith ", "@about:pc", "@about:update", "@about:changelog", "---", "Check automatically", "Check every", "---", "Experimental features", "@about:exp", "---", "Welcome tour", "Keybinds", "@small:Clean up", "…", "@about:recheck"]),
+    ("About", &["*Monolith ", "@about:update", "@about:changelog", "---", "Check automatically", "Check every", "---", "Experimental features", "@about:exp", "---", "Welcome tour", "Keybinds", "@small:Clean up", "…", "@about:recheck", "---", "@about:pc"]),
     ("Access", &["@text:Make Monolith easier to read and calmer to watch. These work with every style.", "Increase contrast", "Reduce transparency", "Reduce motion"]),
     ("Animations", &["#The shell (menus, the bar, pop-ups)", "~Point at the preview to play it", "@anim:preview", "Animations", "Smooth sailing", "=theme.animSpeed", "=theme.animIntensity", "#Windows (niri)", "Window animations", "Overall speed", "Ready-made sets", "…"]),
     ("Appearance", &["Dark or light", "Apps follow dark or light", "---", "Font", "@look:fontpreview", "---", "Icons", "@look:icons", "---", "Cursor", "@look:cursors"]),
@@ -36,7 +36,7 @@ pub static ORDER: &[(&str, &[&str])] = &[
     ("SysMon", &["Clicking the bar's stats", "What the bar shows", "#Warnings", "Warn me", "Try it", "Video memory over", "Memory over", "CPU hotter than", "GPU hotter than"]),
     ("Wallpaper", &["@wall:now", "---", "Wallpaper folder", "Pick a wallpaper", "---", "Transition", "Transition length", "#Live wallpapers", "~Your own videos and GIFs. Wallpaper Engine's have their own settings (the Wallpaper Engine tab)", "Frame rate limit", "Quality", "Fit to the screen", "Playback speed", "---", "Sound", "Volume", "---", "Pause when covered", "Pause under", "Pause on battery", "…"]),
     ("WallPlaylist", &["Change the wallpaper by itself", "When", "Every", "From", "Order", "A different one on each screen", "---", "Next wallpaper", "Add a time", "Favourites"]),
-    ("Windows", &["Gaps", "---", "Borders", "Border width", "=border:active:mode", "=border:active:solid", "=border:active:a", "=border:active:b", "=border:active:angle", "=border:inactive:mode", "=border:inactive:solid", "=border:inactive:a", "=border:inactive:b", "=border:inactive:angle", "Frame theme", "Framed windows", "Make room for frames", "Frame desktop widgets", "Frame the dock", "Frame the bar", "---", "Focus ring", "Window corners", "Window animations", "#Alt+Tab", "Window switcher", "In the theme's look", "Preview size", "Show after"]),
+    ("Windows", &["Gaps", "---", "Borders", "Border width", "=border:active:mode", "=border:active:solid", "=border:active:a", "=border:active:b", "=border:active:angle", "=border:inactive:mode", "=border:inactive:solid", "=border:inactive:a", "=border:inactive:b", "=border:inactive:angle", "Frame theme", "Framed windows", "Make room for frames", "Frame desktop widgets", "Frame the dock", "Frame the bar", "---", "Focus ring", "Window corners", "Window opacity", "Other windows' opacity", "Window animations", "#Alt+Tab", "Window switcher", "In the theme's look", "Preview size", "Show after"]),
     ("Workspaces", &["@text:How many workspaces each screen keeps. They're always there, even when empty, and go back to their screen when it's turned off and on. 0: as many as you use (they come and go).", "…"]),
     ("WorkspaceSwitch", &["@ws:intro", "@ws:stage", "Style", "Speed", "Feel"]),
 ];

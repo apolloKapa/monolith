@@ -12,6 +12,7 @@ everything you wrote) as it is. niri reloads the file by itself.
                                                  match) that set SECTION (border, focus-ring,
                                                  shadow) turned on or off with the layout's
     niri_conf.py rules DIR SECTION set KEY VAL   the same rules' KEY in SECTION, where they set one
+    niri_conf.py opacity DIR FOCUSED UNFOCUSED   Monolith's window opacity rules (0.1..1; both 1: none)
 
 A KEY can also be a small block (`window-open { duration-ms 150; curve "ease-out-expo"; }`):
 set writes it on one line, replacing it whether it was on one line or spread over several, and
@@ -225,8 +226,48 @@ def rules(target, section, args):
                 f.write("\n".join(lines) + "\n")
 
 
+OPACITY_START = "// >>> monolith window opacity (Settings -> Windows; changed there) >>>"
+OPACITY_END = "// <<< monolith window opacity <<<"
+
+
+def opacity(target, focused, unfocused):
+    """Settings -> Windows -> Window opacity: two window rules of Monolith's, between markers at the
+    end of the file with niri's window rules (a later rule wins in niri), one for every window and
+    one for those not focused. Both 1: taken out. Monolith's own Settings is left alone (its glass
+    is see-through already)."""
+    f = min(1.0, max(0.1, float(focused)))
+    u = min(1.0, max(0.1, float(unfocused)))
+    files = config_files(target)
+    # (the file that has Monolith's rules already, else the one with window rules, else config.kdl)
+    pick = next((x for x in files if OPACITY_START in "\n".join(read_lines(x))), None) \
+        or next((x for x in files if any(re.match(r"^\s*window-rule\s*\{", strip_comment(l)) for l in read_lines(x))), None) \
+        or files[0]
+    for file in files:
+        lines = read_lines(file)
+        if OPACITY_START not in lines and file != pick:
+            continue
+        if OPACITY_START in lines:
+            i = lines.index(OPACITY_START)
+            j = lines.index(OPACITY_END, i) if OPACITY_END in lines[i:] else i
+            # (with the blank line put before it)
+            if i > 0 and lines[i - 1] == "":
+                i -= 1
+            del lines[i:j + 1]
+        if file == pick and (f < 1.0 or u < 1.0):
+            num = lambda x: ("%.2f" % x).rstrip("0").rstrip(".")
+            lines += ["", OPACITY_START,
+                      "window-rule {", '    exclude app-id="^monolith-settings$"', "    opacity " + num(f), "}",
+                      "window-rule {", "    match is-focused=false", '    exclude app-id="^monolith-settings$"', "    opacity " + num(u), "}",
+                      OPACITY_END]
+        with open(file, "w") as fh:
+            fh.write("\n".join(lines) + "\n")
+
+
 def main():
     cmd, target = sys.argv[1:3]
+    if cmd == "opacity":
+        opacity(target, sys.argv[3], sys.argv[4])
+        return
     if cmd == "rules":
         rules(target, sys.argv[3], sys.argv[4:])
         return

@@ -9,8 +9,14 @@
 use crate::draw::{curve, Painter, ENTER};
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, PixmapMut, Rect, Stroke, LineCap, Transform};
 
-/// the words for each action: icon, what's happening, a word or two
+/// the words for each action: icon, what's happening, a word or two (in the language picked:
+/// they stayed English, #28)
 pub fn words(action: &str) -> (&'static str, &'static str, &'static str) {
+    let (icon, title, sub) = english(action);
+    (icon, crate::i18n::tr(title), crate::i18n::tr(sub))
+}
+
+fn english(action: &str) -> (&'static str, &'static str, &'static str) {
     match action {
         "reboot" => ("restart_alt", "Restarting", "Back in a moment"),
         "logout" => ("logout", "Logging out", "Closing everything"),

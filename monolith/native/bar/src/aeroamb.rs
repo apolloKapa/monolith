@@ -20,7 +20,8 @@ pub fn want() -> Option<Want> {
     if !crate::draw::look().aero || crate::settings::lean() { return None; }
     let a = crate::aero::prefs();
     let w = Want {
-        bubbles: a["bubbles"].as_bool() != Some(false),
+        // (Aqua Aero: its own switch, off unless turned on)
+        bubbles: if crate::draw::look().aqua { crate::settings::current()["theme"]["aqua"]["bubbles"].as_bool() == Some(true) } else { a["bubbles"].as_bool() != Some(false) },
         rays: a["rays"].as_bool() != Some(false),
         shimmer: a["shimmer"].as_bool() == Some(true),
         fps: a["fps"].as_f64().unwrap_or(30.0).clamp(5.0, 60.0) as f32,

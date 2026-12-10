@@ -10,7 +10,45 @@ fn out(cmd: &str, args: &[&str]) -> Option<String> {
     o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
 }
 
-pub fn sysctl(name: &str) -> Option<String> { out("sysctl", &["-n", name]) }
+/// A sysctl's value. Ones that never change while it runs (the host, the release, the memory
+/// fitted, when it started) are asked once: each answer is a process started, and the quick menu
+/// asked for them all at every opening
+pub fn sysctl(name: &str) -> Option<String> {
+    const FIXED: [&str; 9] = ["kern.boottime", "kern.hostname", "kern.osrelease", "kern.ostype", "kern.version", "hw.physmem", "hw.pagesize", "hw.model", "hw.ncpu"];
+    if !FIXED.contains(&name) { return out("sysctl", &["-n", name]); }
+    static KEPT: std::sync::Mutex<Vec<(&'static str, Option<String>)>> = std::sync::Mutex::new(Vec::new());
+    let mut g = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, v)) = g.iter().find(|(k, _)| *k == name) { return v.clone(); }
+    let v = out("sysctl", &["-n", name]);
+    if let Some(k) = FIXED.iter().find(|k| **k == name) { g.push((k, v.clone())); }
+    v
+}
+
+/// an answer kept for `ttl` (each is processes started: Linux reads a file for it)
+fn kept<T: Clone>(slot: &std::sync::Mutex<Option<(std::time::Instant, T)>>, ttl: std::time::Duration, f: impl FnOnce() -> T) -> T {
+    let mut g = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, v)) = g.as_ref() { if at.elapsed() < ttl { return v.clone(); } }
+    let v = f();
+    *g = Some((std::time::Instant::now(), v.clone()));
+    v
+}
+
+/// The charger: in or not; None without a battery. Asked every second (the plug sound): one
+/// process (OpenBSD's apm -a, FreeBSD's hw.acpi.acline), and none for a minute once there's
+/// no battery. It was the whole of apm() each time, four processes a second all day
+pub fn mains() -> Option<bool> {
+    static NONE_SINCE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    {
+        let g = NONE_SINCE.lock().unwrap_or_else(|e| e.into_inner());
+        if g.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(60)) { return None; }
+    }
+    if apm().is_none() { *NONE_SINCE.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now()); return None; }
+    #[cfg(target_os = "freebsd")]
+    let v = sysctl("hw.acpi.acline").map(|a| a.trim() == "1");
+    #[cfg(not(target_os = "freebsd"))]
+    let v = out("apm", &["-a"]).map(|a| a.trim() == "1");
+    v
+}
 
 /// the battery, as apm(8) says: level 0..1, charging, the charger in, minutes left (None: unknown)
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -19,7 +57,7 @@ pub struct Apm { pub level: f32, pub charging: bool, pub mains: bool, pub mins: 
 /// None without a battery (apm -b 4: absent; 255: unknown). One flag a call: the order apm prints
 /// several in isn't the order they're given
 #[cfg(target_os = "freebsd")]
-pub fn apm() -> Option<Apm> {
+fn apm_read() -> Option<Apm> {
     // (hw.acpi.battery.life: percent; .state: 1 discharging, 2 charging, 7 none; .time: minutes
     // left, -1 unknown; hw.acpi.acline: the charger)
     let life: f32 = sysctl("hw.acpi.battery.life")?.parse().ok()?;
@@ -31,9 +69,21 @@ pub fn apm() -> Option<Apm> {
 }
 
 #[cfg(not(target_os = "freebsd"))]
-pub fn apm() -> Option<Apm> {
+fn apm_read() -> Option<Apm> {
     let one = |f: &str| out("apm", &[f]);
     from_apm(&one("-b")?, &one("-l")?, one("-a").as_deref(), one("-m").as_deref())
+}
+
+/// the memory (mem_kb), kept 5 s: it moves slowly, and each reading is a process or two (vmstat)
+pub fn mem_kb_kept() -> Option<(u64, u64)> {
+    static LAST: std::sync::Mutex<Option<(std::time::Instant, Option<(u64, u64)>)>> = std::sync::Mutex::new(None);
+    kept(&LAST, std::time::Duration::from_secs(5), mem_kb)
+}
+
+/// the battery (apm_read), kept 10 s: the bar, the widgets and the wallpaper's battery saver each asked
+pub fn apm() -> Option<Apm> {
+    static LAST: std::sync::Mutex<Option<(std::time::Instant, Option<Apm>)>> = std::sync::Mutex::new(None);
+    kept(&LAST, std::time::Duration::from_secs(10), apm_read)
 }
 
 pub fn from_apm(state: &str, pct: &str, ac: Option<&str>, mins: Option<&str>) -> Option<Apm> {

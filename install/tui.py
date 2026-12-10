@@ -1563,7 +1563,7 @@ class App:
             pk["top"] = cur - page + 1
         pk["top"] = max(0, min(pk["top"], max(0, n - page)))
         optw = sum(width(tr(m[1])) + 3 for m in modes)
-        stw = max(width(tr("to install")), width(tr("installed"))) + 2
+        stw = max(width(tr("New")), width(tr("Installed"))) + 2
         namew = max(12, cw_ - optw - stw - 8)
         for i in range(pk["top"], min(n, pk["top"] + page)):
             r = view[i]
@@ -1573,7 +1573,7 @@ class App:
             if on:
                 fr.fill(x0, yy, cw_, 1, bg)
                 fr.put(x0, yy, self.glyph("▌", "|"), PINK, bg)
-            st = tr("to install") if r["missing"] else tr("installed")
+            st = tr("New") if r["missing"] else tr("Installed")
             fr.put(x0 + 2, yy, clip(st, stw), YELLOW if r["missing"] else DIM, bg)
             fr.put(x0 + 2 + stw + 1, yy, clip(r["name"], namew), TEXT if on else mix(TEXT, MUTED, 0.4), bg, 1 if on else 0)
             x = x0 + cw_ - optw - 1

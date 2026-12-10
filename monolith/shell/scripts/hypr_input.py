@@ -32,7 +32,7 @@ import hypr_files as hf  # noqa: E402
 # and set live, then cut back when the file was read)
 KEYS = {"input:scroll_factor": (0.1, 5.0, False), "input:sensitivity": (-1.0, 1.0, False),
         "input:repeat_delay": (50, 3000, True), "input:repeat_rate": (1, 200, True),
-        "general:gaps_in": (0, 100, True), "general:gaps_out": (0, 200, True), "decoration:rounding": (0, 100, True),
+        "general:gaps_in": (0, 100, True), "general:gaps_out": (0, 200, True), "decoration:rounding": (0, 100, True), "decoration:active_opacity": (0.1, 1.0, False), "decoration:inactive_opacity": (0.1, 1.0, False),
         "decoration:blur:size": (1, 20, True), "decoration:blur:passes": (1, 8, True),
         # (the pointer hidden after this many seconds without moving; 0 never)
         "cursor:inactive_timeout": (0, 3600, False)}

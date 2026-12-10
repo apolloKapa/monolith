@@ -145,6 +145,9 @@ pub fn panel(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32,
     if lk.chamfer { cyber(pm, x, y, w, h, s, accent); }
     if lk.festive { knit(pm, x, y, w, h, s); festive(pm, x, y, w, h, s); }
     if lk.aero { crate::aero::gloss(pm, x, y, w, h, crate::draw::corner_now(r, w, h), s, 0.7, accent); }
+    // (Aqua Aero's sea in the glass, over its gloss and under what's on it; a menu that lays it on
+    // by itself (Settings, scan_later) gets it from there)
+    if lk.aqua && !SCAN_LATER.with(|c| c.get()) { crate::aqua::water(pm, x, y, w, h, crate::draw::corner_now(r, w, h), s, accent); }
     if lk.material.is_empty() && !lk.grain && !lk.edge_light { return; }
     let r = crate::draw::corner_now(r, w, h);
     let (cw, ch) = (pm.width() as i32, pm.height() as i32);
@@ -1690,7 +1693,7 @@ pub fn scan_live() -> bool { crate::draw::look().chamfer && crate::draw::animati
 /// How a menu's moving lines are drawn. Live: as they are now. The other three are for ScanKeep:
 /// without them, and with the panel all the lines' white or all the bar's accent under what's on it
 #[derive(Clone, Copy, PartialEq)]
-pub enum ScanMode { Live, Plain, White, Accent }
+pub enum ScanMode { Live, Plain, White, Accent, Black }
 thread_local! {
     static SCAN_MODE: std::cell::Cell<ScanMode> = const { std::cell::Cell::new(ScanMode::Live) };
     /// the panels whose lines moved in what was just drawn (ScanKeep::build: one, or it isn't kept)
@@ -1701,6 +1704,21 @@ thread_local! {
 struct ScanModeWas(ScanMode);
 impl Drop for ScanModeWas { fn drop(&mut self) { SCAN_MODE.with(|c| c.set(self.0)); } }
 fn scan_mode(m: ScanMode) -> ScanModeWas { ScanModeWas(SCAN_MODE.with(|c| c.replace(m))) }
+/// how what's being drawn is drawn (Live, or one of a kept menu's pictures: ScanKeep::build)
+pub fn scan_mode_now() -> ScanMode { SCAN_MODE.with(|c| c.get()) }
+/// a panel whose background moves (kept menus: one each)
+pub fn scan_rect(x: f32, y: f32, w: f32, h: f32, s: f32) { SCAN_RECTS.with(|r| r.borrow_mut().push([x, y, w, h, s])); }
+/// the moving things' clock (ms): still while a menu is drawn whole and compared (scan_clock)
+pub fn scan_now_ms() -> u64 { SCAN_AT.with(|c| c.get()).unwrap_or_else(crate::draw::clock_ms) }
+#[cfg(test)]
+pub fn scan_at_for_tests(ms: Option<u64>) { SCAN_AT.with(|c| c.set(ms)); }
+#[cfg(test)]
+pub struct ScanModeGuard(#[allow(dead_code)] ScanModeWas);
+#[cfg(test)]
+pub fn scan_mode_for_tests(m: ScanMode) -> ScanModeGuard { ScanModeGuard(scan_mode(m)) }
+/// something on a kept menu moves by itself (Cyberpunk's lines, Aqua Aero's sea): the quick menu,
+/// the launcher and Settings are kept for it and made from what's kept each frame
+pub fn kept_live() -> bool { scan_live() || crate::aqua::keeps() }
 
 /// where the lines are at a moment: how far the light rows have crawled, the scan bar's leading
 /// edge and its height (logical px; no edge: between two sweeps, or nothing moves)
@@ -1797,6 +1815,10 @@ pub struct ScanKeep {
     /// the panel the lines are on (x, y, w, h in the picture's px, its scale); the picture's width
     rect: [f32; 5], w: usize,
     ok: bool,
+    /// Aqua Aero's sea, laid on each frame instead of the lines (`accent` holds the black picture)
+    sea: Option<crate::aqua::Keep>,
+    /// when the last frame was made (the sea goes at Frutiger Aero's Ambient smoothness)
+    pub painted: Option<std::time::Instant>,
     /// the bar's rows in the frame last made from this (None: none made yet)
     shown: Option<(usize, usize)>,
     /// the menu is being drawn whole again: kept on if that turns out the same (still_same)
@@ -1840,7 +1862,9 @@ impl ScanKeep {
     pub fn build(&mut self, canvas: &mut [u8], w: usize, mut paint: impl FnMut(&mut [u8])) -> bool {
         self.clear();
         SCAN_RECTS.with(|r| r.borrow_mut().clear());
-        for (mode, keep) in [(ScanMode::Plain, &mut self.plain), (ScanMode::White, &mut self.white), (ScanMode::Accent, &mut self.accent)] {
+        let aqua = crate::aqua::keeps();
+        let _ = crate::aqua::take_kept();
+        for (mode, keep) in [(ScanMode::Plain, &mut self.plain), (ScanMode::White, &mut self.white), (if aqua { ScanMode::Black } else { ScanMode::Accent }, &mut self.accent)] {
             let _m = scan_mode(mode);
             paint(canvas);
             keep.clear();
@@ -1851,6 +1875,8 @@ impl ScanKeep {
         if w == 0 || rects.len() != 3 || rects[1] != rects[0] || rects[2] != rects[0] { paint(canvas); return false; }
         self.rect = rects[0];
         self.w = w;
+        self.sea = if aqua { crate::aqua::take_kept() } else { None };
+        if aqua && self.sea.is_none() { paint(canvas); return false; }
         self.ok = true;
         if self.paint(canvas).is_none() { self.clear(); paint(canvas); return false; }
         if std::env::var_os("MONOLITH_SCAN_CHECK").is_some() {
@@ -1878,6 +1904,14 @@ impl ScanKeep {
         let row = self.w * 4;
         if !self.ok || row == 0 || canvas.len() != self.plain.len() || self.white.len() != self.plain.len() || self.accent.len() != self.plain.len() { return None; }
         let rows = canvas.len() / row;
+        self.painted = Some(std::time::Instant::now());
+        if let Some(sea) = &self.sea {
+            // (Aqua Aero: the picture without the sea, the sea laid on through what's over it)
+            canvas.copy_from_slice(&self.plain);
+            let band = crate::aqua::lay_kept(sea, canvas, &self.white, &self.accent, self.w);
+            let was = self.shown.replace(band);
+            return Some(match was { None => (0, rows), Some(b) if b.1 > b.0 && band.1 > band.0 => (b.0.min(band.0), b.1.max(band.1)), Some(b) if b.1 > b.0 => b, _ => band });
+        }
         let [_, y, _, h, s] = self.rect;
         let at = scan_at(h / s, true);
         let (y0, y1) = ((y.floor() as i32).clamp(0, rows as i32) as usize, ((y + h).ceil() as i32).clamp(0, rows as i32) as usize);
@@ -1979,6 +2013,9 @@ fn cyber_marks(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, s: f32, accen
 fn xmas() -> serde_json::Value { crate::settings::current()["theme"]["christmas"].clone() }
 /// snow on panels and falling in menus (Settings → Style & colours → Snow; the Christmas style)
 pub fn snow_on() -> bool { crate::draw::look().festive && xmas()["snow"].as_bool() != Some(false) }
+/// something moving in the menus' background (Christmas's snow, Aqua Aero's fish and water
+/// light): menus are drawn again for it, the small ones too
+pub fn menu_weather() -> bool { snow_on() || crate::aqua::moving() }
 /// the lights along the bar (… → Lights)
 pub fn lights_on() -> bool { crate::draw::look().festive && xmas()["lights"].as_bool() != Some(false) }
 

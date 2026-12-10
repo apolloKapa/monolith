@@ -289,9 +289,18 @@ def back_to_text(name):
         write_target(name)
 
 
+def no_pretty_name(body):
+    """Systems without an os-release (OpenBSD): fastfetch has no pretty name for them, and the distro
+    line came out empty. Its plain name there instead ("OpenBSD"; the kernel line has the version)"""
+    if any(os.path.exists(p) for p in ("/etc/os-release", "/usr/lib/os-release", "/var/run/os-release")):
+        return body
+    # (each os module: from its "type" to the next module's)
+    return re.sub(r'"type"\s*:\s*"os".*?(?="type"\s*:|\Z)', lambda m: m.group(0).replace("{pretty-name", "{name"), body, flags=re.S)
+
+
 def write_target(name):
     os.makedirs(os.path.dirname(TARGET), exist_ok=True)
-    body = coloured(open(path(name)).read())
+    body = no_pretty_name(coloured(open(path(name)).read()))
     open(TARGET, "w").write(HEADER % (name, path(name)) + body)
     write_fits(body)
 
@@ -308,13 +317,18 @@ def fit_path(key):
     return CONF + "/fastfetch/monolith-" + key + ".jsonc"
 
 
+ANSI = re.compile(r"\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
+
+
 def measure(cfg):
     """How many columns fastfetch's output takes with this config (its text, no colours)."""
     try:
         out = subprocess.run(["fastfetch", "-c", cfg, "--pipe", "true"], capture_output=True, text=True, timeout=20).stdout
     except (OSError, subprocess.SubprocessError):
         return 0
-    return max((len(plain(l).rstrip()) for l in out.splitlines()), default=0)
+    # (fastfetch before 2.72 leaves the colour codes in its keys in, --pipe or not (OpenBSD's 2.69):
+    # they counted as text, every layout came out far too wide, and the narrowest was always picked)
+    return max((len(ANSI.sub("", plain(l)).rstrip()) for l in out.splitlines()), default=0)
 
 
 def write_fits(body):
