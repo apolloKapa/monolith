@@ -162,7 +162,7 @@ wiz_welcome() {
     local cpu=${CPU_INFO// Processor/} gpu=${GPU_INFO#Advanced Micro Devices, Inc. } pm
     # (what's left of the card's id when its name was cut at the colon: " [1002")
     gpu=$(sed -E 's/ *\[[0-9a-f]{4}$//' <<<"$gpu")
-    case "$PM_NAME" in pacman) pm="pacman and the AUR" ;; portage) pm="Portage" ;; dnf) pm="dnf" ;; xbps) pm="xbps" ;; apk) pm="apk" ;; *) pm=$PM_NAME ;; esac
+    case "$PM_NAME" in pacman) pm="pacman and the AUR" ;; portage) pm="Portage" ;; dnf) pm="dnf" ;; xbps) pm="xbps" ;; apk) pm="apk" ;; fbsd) pm="pkg" ;; pkg) pm="pkg_add" ;; *) pm=$PM_NAME ;; esac
     while true; do
         rows_reset
         row text "" "Monolith is a desktop shell for niri, Hyprland, sway, mango and DriftWM: the bar, the menus, the settings, the lock screen and everything around them."
@@ -201,16 +201,26 @@ wiz_welcome() {
 
 # is this desktop here already? (compositor_present asks about $DESKTOP)
 desktop_here() { local keep=$DESKTOP rc; DESKTOP=$1; compositor_present; rc=$?; DESKTOP=$keep; return $rc; }
+# not installed, and this system has no package for it (Hyprland on Void, OpenBSD and Chimera;
+# mango on Chimera): shown, not offered. DriftWM is sorted out on its own (drift_installable)
+desktop_missing() {
+    local main
+    case "$1" in hyprland) main=hyprland ;; mango) main=mangowm ;; sway) main=sway ;; niri) main=niri ;; *) return 1 ;; esac
+    desktop_here "$1" && return 1
+    # (only where a package map says it: Arch's AUR and Gentoo's overlays aren't asked here)
+    case "$PM_NAME" in xbps | pkg | fbsd | apk | dnf) ;; *) return 1 ;; esac
+    ! pm_has_pkg "$main"
+}
+os_label() { case "$PM_NAME" in xbps) echo Void ;; pkg) echo OpenBSD ;; fbsd) echo FreeBSD ;; apk) [ "${APK_CHIMERA:-false}" = true ] && echo Chimera || echo Alpine ;; *) echo "This system" ;; esac; }
 
 wiz_desktop() {
-    local d tag extra void_no_hypr=false drift_said=false
-    [ "$PM_NAME" = xbps ] && ! desktop_here hyprland && void_no_hypr=true
+    local d tag extra drift_said=false
     while true; do
         rows_reset
         for d in niri hyprland sway mango driftwm; do
             tag="Will be installed"; extra=warn
             desktop_here "$d" && { tag="Installed"; extra=""; }
-            [ "$d" = hyprland ] && [ "$void_no_hypr" = true ] && { tag="Void has no package for it"; extra=off; }
+            desktop_missing "$d" && { tag="$(os_label) has no package for it"; extra=off; }
             [ "$d" = driftwm ] && ! drift_installable && { tag="Install it first"; extra=warn; }
             case $d in
                 niri) row card niri "niri" "$([ "$DESKTOP" = niri ] && echo 1)" "$tag" "A scrolling desktop: windows side by side on an endless strip. Monolith's own keys and layout." "$extra" ;;
@@ -262,7 +272,7 @@ wiz_desktop() {
                     swaykeys) SWAY_KEYS=$([ "$SWAY_KEYS" = monolith ] && echo own || echo monolith) ;;
                     driftkeys) DRIFT_KEYS=$([ "$DRIFT_KEYS" = monolith ] && echo own || echo monolith) ;;
                     niri|hyprland|mango|sway)
-                        if [ "$DESKTOP" != "$UI_ARG" ]; then
+                        if [ "$DESKTOP" != "$UI_ARG" ] && ! desktop_missing "$UI_ARG"; then
                             DESKTOP=$UI_ARG
                             # (which other shells are on this desktop: those, and only those, offered for removal)
                             other_shells_refresh

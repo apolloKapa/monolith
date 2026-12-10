@@ -25,7 +25,8 @@ fn cyber() -> bool { !crate::draw::look().fx.is_empty() }
 /// the first sound player there is (as scripts/play.sh picks)
 fn which_player() -> &'static str {
     static P: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
-    P.get_or_init(|| ["pw-play", "paplay", "ffplay", "aplay"].into_iter().find(|b| std::process::Command::new("sh").args(["-c", &format!("command -v {b}")]).output().is_ok_and(|o| o.status.success())).unwrap_or("nothing"))
+    P.get_or_init(|| crate::makepal::shell_dir().and_then(|d| std::process::Command::new("sh").arg(d.join("scripts/play.sh")).arg("which").output().ok())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty()).map(|s| &*Box::leak(s.into_boxed_str())).unwrap_or("nothing"))
 }
 
 /// a row's icon when it follows what's picked (else the row's own)
@@ -2029,7 +2030,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             return part(p, pm, &format!("text:{t}"), x, y, w, s, st, hits);
         }
         "ws:intro" => {
-            let t = crate::i18n::trf("How workspaces move when you switch between them. Point at the preview to play it.{} The effects (Ripples, Frost, Pencil, Phosphor line, Fold, Dust, Shutter, Sheen, Glitch) slide the workspaces up and down with light over them going the same way; any of them goes with any style.", &[&(if crate::hypr::here() { "" } else { " niri itself only slides workspaces up and down, so the others are drawn by Monolith over your wallpaper: Fade (the new workspace fades in), Slide and fade (it fades in as niri slides it) and Slide sideways (it's uncovered from one side to the other; the old workspace can't be shown leaving). niri's other animations are in Speeds & windows." })]);
+            let t = crate::i18n::trf("How workspaces move when you switch between them. Point at the preview to play it.{} The effects (Ripples, Frost, Pencil, Phosphor line, Fold, Dust, Shutter, Sheen, Glitch) slide the workspaces up and down with light over them going the same way; any of them goes with any style.", &[&(if crate::hypr::here() || std::env::var_os("NIRI_SOCKET").is_none() { "" } else { " niri itself only slides workspaces up and down, so the others are drawn by Monolith over your wallpaper: Fade (the new workspace fades in), Slide and fade (it fades in as niri slides it) and Slide sideways (it's uncovered from one side to the other; the old workspace can't be shown leaving). niri's other animations are in Speeds & windows." })]);
             return part(p, pm, &format!("text:{t}"), x, y, w, s, st, hits);
         }
         // "Style", and Back to default once another than Island is picked

@@ -49,7 +49,7 @@ impl Nm {
 
 fn net_nmcli() -> String {
     // (OpenBSD: no NetworkManager; ifconfig says which card is up)
-    if cfg!(target_os = "openbsd") {
+    if cfg!(any(target_os = "openbsd", target_os = "freebsd")) {
         let o = Command::new("ifconfig").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
         let (devs, ..) = crate::netpage::ifconfig_read(&o);
         let on = |k: &str| devs.iter().any(|d| d.kind == k && d.state == "connected");

@@ -71,7 +71,7 @@ WALLPAPERS=random
 
 OPT_SDDM=true
 # another login screen theme is set up already (e.g. Serpantinum's): leave it unless asked
-_sddm_theme="$(grep -hs '^Current=' /etc/sddm.conf /etc/sddm.conf.d/*.conf 2>/dev/null | tail -1 | cut -d= -f2)"
+_sddm_theme="$(grep -hs '^Current=' /etc/sddm.conf /etc/sddm.conf.d/*.conf /usr/local/etc/sddm.conf /usr/local/etc/sddm.conf.d/*.conf 2>/dev/null | tail -1 | cut -d= -f2)"
 [ -n "$_sddm_theme" ] && [ "$_sddm_theme" != monolith ] && OPT_SDDM=false
 unset _sddm_theme
 # (OpenBSD has no sddm: the desktop starts from the console, `monolith session`)
@@ -707,8 +707,12 @@ run_installer_ui() {
             desktop) case "$DESKTOP" in niri) DESKTOP=hyprland ;; hyprland) DESKTOP=sway ;; sway) DESKTOP=mango ;; mango) DESKTOP=driftwm ;; *) DESKTOP=niri ;; esac
                 # (DriftWM: offered where it's installed, or the AUR has it)
                 if [ "$DESKTOP" = driftwm ] && ! drift_installable; then DESKTOP=niri; fi
-                # (Void doesn't package Hyprland: offered only when it's there already)
-                if [ "$DESKTOP" = hyprland ] && [ "$PM_NAME" = xbps ] && ! command -v Hyprland >/dev/null 2>&1; then DESKTOP=mango; fi
+                # (one this system has no package for, Hyprland on Void say: offered only when it's there already)
+                local _n
+                for _n in 1 2 3 4; do
+                    declare -f desktop_missing >/dev/null && desktop_missing "$DESKTOP" || break
+                    case "$DESKTOP" in hyprland) DESKTOP=sway ;; sway) DESKTOP=mango ;; mango) DESKTOP=niri ;; *) break ;; esac
+                done
                 # (which other shells are on this desktop: those, and only those, offered for removal)
                 other_shells_refresh ;;
             hyprkeys) HYPR_KEYS=$([ "$HYPR_KEYS" = monolith ] && echo mine || echo monolith) ;;

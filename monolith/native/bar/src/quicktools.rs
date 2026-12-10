@@ -168,8 +168,9 @@ impl Calc<'_> {
         Some(b)
     }
     fn unary(&mut self) -> Option<f64> {
-        if self.eat('-') { return Some(-self.unary()?); }
-        if self.eat('+') { return self.unary(); }
+        // (a sign covers the power after it: -2^2 is -4, not 4)
+        if self.eat('-') { return Some(-self.power()?); }
+        if self.eat('+') { return self.power(); }
         let mut v = self.atom()?;
         while self.eat('%') { v /= 100.0; }
         Some(v)
@@ -862,6 +863,9 @@ mod tests {
     #[test]
     fn sums() {
         assert_eq!(compute("2+3×4", true, "0"), "14");
+        assert_eq!(compute("-2^2", true, "0"), "-4");
+        assert_eq!(compute("2^-1", true, "0"), "0.5");
+        assert_eq!(compute("-(3)", true, "0"), "-3");
         assert_eq!(compute("2^10", true, "0"), "1024");
         assert_eq!(compute("sin(30)", true, "0"), "0.5");
         assert_eq!(compute("√(16)+50%", true, "0"), "4.5");

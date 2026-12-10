@@ -211,7 +211,7 @@ fetch_live_wallpapers() {
         dest="$live_dir/$name"
         count=$((count + 1))
         render_wallpaper_progress "$count" "$total" "Installing live wallpapers"
-        if [ -f "$dest" ] && [ "$(stat -c %s "$dest" 2>/dev/null)" = "$size" ]; then
+        if [ -f "$dest" ] && [ "$(wc -c < "$dest" 2>/dev/null | tr -d " ")" = "$size" ]; then
             continue
         fi
         if curl -fsSL --connect-timeout 15 --retry 3 -o "$dest.part" "$base/$name" \

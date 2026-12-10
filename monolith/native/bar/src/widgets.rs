@@ -30,7 +30,10 @@ pub fn load_lock() -> (Vec<Spec>, Option<(f64, f64)>, String) {
     let v: serde_json::Value = std::fs::read_to_string(format!("{home}/.config/monolith/next.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     let l = &v["lock"];
     let at = l["password"]["x"].as_f64().zip(l["password"]["y"].as_f64());
-    (parse(&l["items"], true), at, l["passwordScreen"].as_str().unwrap_or("").to_string())
+    // ("Media on the lock screen" off: its media widgets left off; the switch did nothing)
+    let mut items = parse(&l["items"], true);
+    if l["media"].as_bool() == Some(false) { items.retain(|i| i.kind != "media"); }
+    (items, at, l["passwordScreen"].as_str().unwrap_or("").to_string())
 }
 
 /// a look this shell draws

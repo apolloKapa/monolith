@@ -8,7 +8,7 @@
 
 mod reap;
 mod audio;
-#[cfg(target_os = "openbsd")]
+#[cfg(any(target_os = "openbsd", target_os = "freebsd"))]
 mod bsdsys;
 mod wink;
 mod locktrans;
@@ -1146,7 +1146,7 @@ struct Popups {
     hover: Option<u32>,
 }
 
-enum Ipc { Goodbye(Option<String>), LockFx(Option<String>), List(launcher::Kind), Hub, Cc(usize), Page(String), WallNext, DeskMax, DeskShow, DeskIconUp, DeskBars, AutoHide, AppImages, Capture(bool, bool, bool), WidEdit(bool), PinFile(String), EditFile(String), Record, Timer(u32), Welcome, DockEdit, DeskPreview(Option<(i32, i32, i32, i32)>), DeskMenu(String, i32, i32, bool, bool, String), Lock, Brightness(bright::Ask), Wallpapers, Settings }
+enum Ipc { Goodbye(Option<String>), LockFx(Option<String>), List(launcher::Kind), Hub, Cc(usize), Page(String), WallNext, DeskMax, DeskShow, DeskIconUp, DeskBars, AutoHide, AppImages, Capture(bool, bool, bool), WidEdit(bool), PinFile(String), EditFile(String), Record, Timer(u32), Welcome, DockEdit, DeskPreview(Option<(i32, i32, i32, i32)>), DeskMenu(String, i32, i32, bool, bool, String), Lock, Brightness(bright::Ask), Wallpapers, Settings, Search(String) }
 
 /// a side of a screen that opens a menu when the pointer rests on it (App::edge_sync)
 struct EdgeSensor { name: String, edge: String, page: String, layer: LayerSurface, viewport: Option<WpViewport>, pool: SlotPool }
@@ -2210,6 +2210,14 @@ fn main() {
             app.draw_widgets();
             app.refresh();
             if app.picker.is_some() { app.draw_picker(); }
+            // (and what else is open with text in it: the launchers' lists (a copied line in
+            // Japanese came out blank until the list was opened again), the notifications, the hub,
+            // Settings)
+            if app.launcher.is_some() { app.draw_launcher(); }
+            if app.popups.is_some() { app.draw_popups(); }
+            if app.notelist.is_some() { app.draw_notes(); }
+            if app.hub.is_some() { app.draw_hub(); }
+            if app.settings_win.is_some() { app.draw_settings(); }
         }
     }).expect("spare fonts source");
     ev.handle().insert_source(lyrics_rx, |e, _, app: &mut App| {
@@ -2446,8 +2454,10 @@ fn main() {
                 // (`msg capture photo|video region|screen [edit]`)
                 b if b.starts_with("capture") => { let w: Vec<&str> = b.split_whitespace().collect(); Ipc::Capture(w.contains(&"video"), w.contains(&"screen"), w.contains(&"edit")) }
                 b if b.starts_with("page ") => Ipc::Page(b[5..].trim().to_string()),
+                // (`msg search <text>`: the launcher, open, with the text typed in: `monolith search`)
+                b if b.starts_with("search ") => Ipc::Search(b[7..].to_string()),
                 b if b.starts_with("settings ") => Ipc::Page(format!("settings {}", b[9..].trim())),
-                b if b.starts_with("brightness ") => match b[11..].trim().parse() { Ok(n) => Ipc::Brightness(bright::Ask::Set(n)), Err(_) => continue },
+                b if b.starts_with("brightness ") => match b[11..].trim().trim_end_matches('%').trim().parse() { Ok(n) => Ipc::Brightness(bright::Ask::Set(n)), Err(_) => continue },
                 _ => continue,
             };
             if ipc_tx.send(m).is_err() { return; }
@@ -2512,6 +2522,7 @@ fn main() {
                     Ipc::AppImages => app.toggle_appimages(&out),
                     Ipc::Wallpapers => app.toggle_picker(&out), Ipc::Settings => { if app.settings_win.as_ref().is_some_and(|w| w.p.closing.is_none()) { app.close_settings(); } else { app.open_settings(&out, ""); } }
                     Ipc::Page(p) => app.open_page(&out, &p),
+                    Ipc::Search(q) => app.launcher_search(&out, &q),
                     _ => {} }
                 app.by_key = false;
             }
@@ -7655,7 +7666,9 @@ impl App {
         if go.is_empty() { return; }
         let line = self.lyric_now();
         let started = Instant::now();
+        let quiet = self.media.title.is_empty();
         let Some(we) = &mut self.widedit else { return };
+        we.e.quiet = quiet;
         let vol = self.status.volume.map(|(v, m)| if m { 0.0 } else { v }).unwrap_or(0.0);
         // (as the placed ones show it: the song where it is by now, its lyric line, its sound)
         let media_now = if self.media.playing { let at = self.media.pos + self.media_at.elapsed().as_secs_f64(); widgets::Media { pos: if self.media.len > 0.0 { at.min(self.media.len) } else { at }, ..self.media.clone() } } else { self.media.clone() };
@@ -8143,8 +8156,9 @@ impl App {
         let Some(pool) = &mut w.pool else { return };
         let Ok((buffer, canvas)) = pool.buffer_exact(pw, ph, pw * 4, wl_shm::Format::Argb8888) else { return };
         w.hits = welcome::paint(&mut self.painter, canvas, pw as u32, ph as u32, w.scale as f32, &mut w.tour, &v, w.hover.as_ref());
-        // (nothing changed and nothing moving: the frame on screen stays, nothing is sent)
-        if w.tour.skip { return; }
+        // (nothing changed and nothing moving: the frame on screen stays, nothing is sent; nor is
+        // the frame asked for, so it isn't waited for either)
+        if w.tour.skip { if let Some(e) = self.pace.get_mut(&surf.id()) { e.0 = None; e.1 = false; } return; }
         let s = w.layer.wl_surface();
         s.set_buffer_scale(w.scale);
         // (only what changed is sent on: the card and the motes, once the rest is still)
@@ -12230,6 +12244,15 @@ impl App {
                 // the taskbar elsewhere, not floating over room nothing's in)
                 let m = 14 + if keeps || !bar_here { 0 } else { room };
                 match edge { "top" => p.layer.set_margin(m, 0, 0, 0), "left" => p.layer.set_margin(0, 0, 0, m), "right" => p.layer.set_margin(0, m, 0, 0), _ => p.layer.set_margin(0, 0, m, 0) }
+                // (where it is on the screen, for the blur behind it, as the other menus: it had
+                // none, the desktop sharp through it under Liquid Glass)
+                let screen = self.outputs.info(output).and_then(|i| i.logical_size).map(|(w, h)| (w.max(1), h.max(1)))
+                    .or_else(|| self.bars.iter().find(|b| &b.output == output).map(|b| (b.wall.size.0 as i32, b.wall.size.1 as i32)));
+                if let Some((sw, sh)) = screen {
+                    let (w, h) = (st.size().0 as i32, st.size().1 as i32);
+                    let at = match edge { "top" => ((sw - w) / 2, m), "left" => (m, (sh - h) / 2), "right" => (sw - w - m, (sh - h) / 2), _ => ((sw - w) / 2, sh - h - m) };
+                    self.glass_at.insert(p.layer.wl_surface().id(), at);
+                }
                 p.layer.commit();
                 p
             }
@@ -12406,6 +12429,21 @@ impl App {
         self.draw_launcher();
     }
 
+    /// the launcher open (not toggled shut) with `q` typed in it, as if typed
+    fn launcher_search(&mut self, output: &wl_output::WlOutput, q: &str) {
+        let open = self.launcher.as_ref().is_some_and(|l| l.p.closing.is_none() && l.kind == launcher::Kind::Apps);
+        if !open { self.toggle_launcher(output, launcher::Kind::Apps); }
+        let Some(l) = &mut self.launcher else { return };
+        l.query = crate::secure::cap(q.to_string(), 400);
+        l.sel = 0; l.top = 0; l.keyed = false;
+        if l.lay.is_some() || l.start.is_some() {
+            l.results = launcher::query_apps(&mut l.apps, l.base, &mut l.emojis, &l.query);
+            self.painter.emoji_font(l.query.trim_start().starts_with(':'));
+            if l.query.trim().is_empty() { if let Some(y) = &l.lay { y.in_cat(&mut l.results); } }
+        } else { l.results = launcher::search(&l.apps, &l.query); }
+        self.draw_launcher();
+    }
+
     fn launcher_key(&mut self, e: &KeyEvent) {
         let (ctrl, shift) = (self.ctrl, self.mods4[3]);
         let mut changed = false;
@@ -12445,7 +12483,9 @@ impl App {
             },
         }
         if changed {
-            if l.lay.is_some() {
+            // (the start menu too: its field offers > run, : emoji, / files and sums, and it
+            // searched app names only, "Nothing matches that" for all of them)
+            if l.lay.is_some() || l.start.is_some() {
                 l.results = launcher::query_apps(&mut l.apps, l.base, &mut l.emojis, &l.query);
                 self.painter.emoji_font(l.query.trim_start().starts_with(':'));
                 // (nothing typed: the category tab's apps)
@@ -13874,8 +13914,8 @@ impl App {
         let fresh = self.pace_now.contains(&s.id());
         let e = self.pace.entry(s.id()).or_insert_with(|| (None, false, s.clone(), 0));
         if fresh && !self.in_frame && e.0.is_some() { e.1 = true; return true; }
-        if !fresh { self.pace_now.push(s.id()); }
         if self.in_frame {
+            if !fresh { self.pace_now.push(s.id()); }
             // (a frame's own draw is this frame's picture too: what's asked for after it (the
             // pointer's next step, a millisecond later) waits for the next frame like any other.
             // It used to be drawn at once, a second whole picture for the same frame of the
@@ -13897,6 +13937,11 @@ impl App {
             }
             return true;
         }
+        // (only a draw that goes ahead counts as this round's: pace_sent starts its wait again. A
+        // held one was counted too, so its wait started again every round and never ran out: a
+        // frame that was asked for but not sent (the tour, nothing new to show) held it for good,
+        // the welcome tour stuck on its first page whatever was pressed)
+        if !fresh { self.pace_now.push(s.id()); }
         e.0 = Some(Instant::now());
         e.1 = false;
         e.3 = e.3.wrapping_add(1);
@@ -14508,7 +14553,7 @@ impl SeatHandler for App {
             self.pointer = self.seats.get_pointer(qh, &seat).ok();
             self.cursor_dev = match (&self.cursor_mgr, &self.pointer) { (Some(m), Some(p)) => Some(m.get_pointer(p, qh, ())), _ => None };
             self.cursor_now = None;
-            if let Some(p) = &self.pointer { self.rel_ptr = self.rel.get_relative_pointer(p, qh).ok(); }
+            // (its own movements: only while something is held, rel_sync)
         }
         // (held keys repeat by the shell's own timer, at the rate the compositor gives: without it
         // nothing repeated (Hyprland sends no repeats of its own), Backspace held took one letter)
@@ -14622,8 +14667,8 @@ impl smithay_client_toolkit::seat::relative_pointer::RelativePointerHandler for 
     }
 }
 
-impl PointerHandler for App {
-    fn pointer_frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
+impl App {
+    fn pointer_frame_all(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
         // (Hyprland: a menu opened or closed by this, its window bindings off or back at once)
         let _menus_before = self.menus_open();
         // (a left click on something that can be clicked: "click", if what it did had no sound of
@@ -15761,6 +15806,26 @@ impl PointerHandler for App {
     }
 }
 
+impl PointerHandler for App {
+    fn pointer_frame(&mut self, c: &Connection, qh: &QueueHandle<Self>, p: &wl_pointer::WlPointer, events: &[PointerEvent]) {
+        self.pointer_frame_all(c, qh, p, events);
+        self.rel_sync();
+    }
+}
+
+impl App {
+    /// the pointer's own movements (relative motion) asked for only while a menu or a pin is held
+    /// and moved with it. Always on, they were a third message more for every movement of the
+    /// mouse: DriftWM keeps no more than 4 KB waiting for a program in one of its frames, and
+    /// panning its canvas with a fast mouse went past that, and dropped the shell
+    fn rel_sync(&mut self) {
+        let want = self.moving.is_some() || self.pins.iter().any(|p| p.grab.is_some());
+        if want && self.rel_ptr.is_none() {
+            if let Some(p) = &self.pointer { self.rel_ptr = self.rel.get_relative_pointer(p, &self.qh).ok(); }
+        } else if !want { if let Some(r) = self.rel_ptr.take() { r.destroy(); } }
+    }
+}
+
 impl SessionLockHandler for App {
     fn locked(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
         if let Some(t) = &self.locked_tx { let _ = t.send(()); }
@@ -16037,9 +16102,9 @@ fn battery_now() -> Option<(f32, bool)> {
     static LAST: Mutex<Option<(Instant, Option<(f32, bool)>)>> = Mutex::new(None);
     let mut g = LAST.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((at, v)) = g.as_ref() { if at.elapsed() < Duration::from_secs(20) { return *v; } }
-    #[cfg(target_os = "openbsd")]
+    #[cfg(any(target_os = "openbsd", target_os = "freebsd"))]
     let v = crate::bsdsys::apm().map(|a| (a.level, a.charging));
-    #[cfg(not(target_os = "openbsd"))]
+    #[cfg(not(any(target_os = "openbsd", target_os = "freebsd")))]
     let v = std::fs::read_dir("/sys/class/power_supply").ok().and_then(|rd| rd.flatten().find_map(|e| {
         let p = e.path();
         if std::fs::read_to_string(p.join("type")).ok()?.trim() != "Battery" { return None; }

@@ -3,6 +3,89 @@
 What changed in each version of Monolith, newest first. The shell shows this in
 Settings → Updates & about.
 
+## 7.5.5 (10 December 2026)
+- OpenBSD: Shut down and Restart in Monolith's menus did nothing. OpenBSD lets only root and its `_shutdown` group run shutdown(8); the installer adds you to that group now (it allows nothing else), taking effect from your next login.
+- OpenBSD: Monolith didn't start after installing, as there is no login screen of its own there and starting it from `~/.profile` was left to you (in the README). The installer adds those lines now: it starts when you log in on the first console, with the desktop you picked; `monolith remove` takes them out.
+
+- DriftWM: Settings → Keybinds is the full editor now, as on niri, Hyprland and mango: change a shortcut's keys, add one, take one away. It only listed the keys before, with a button to open the config file. The changes go into DriftWM's own copy of Monolith's keymap (~/.config/driftwm/monolith/keymap.kdl), and DriftWM's config is made again from it, which DriftWM reads by itself; one it doesn't accept is undone. Your own keys (my-config.toml) are listed first, since they win, and stay yours to change there; DriftWM's own keys (zoom, panning) are listed too, and a shortcut of Monolith's can take one over.
+
+- DriftWM: thin white boxes across the wallpaper are gone. They were DriftWM's outlines of where your other screens' views are on its canvas, on by default; Monolith turns them off (set `[output.outline]` in your my-config.toml to have them).
+- DriftWM: no faded "ghost" pointer on your other screens. DriftWM draws one where the pointer is on its canvas; Monolith turns it off (set `inactive_opacity` under `[cursor]` in your my-config.toml to have it).
+- DriftWM: Super+M, Super+Shift+E and Ctrl+Alt+Delete quit DriftWM at once, with no question (niri asks first), so one slip ended the session and left you at the login screen. They open Monolith's power menu now, where Log out is one of the choices.
+
+- DriftWM: moving the canvas around crashed the shell, again and again. DriftWM keeps no more than 4 KB of messages waiting for a program while it draws a frame, and every movement of a fast mouse sent the shell three of them, one of which (the pointer's own movement, for moving a menu or a pin held with Super) it only needs while one is held. It asks for that one only then now, about half as much to keep.
+
+- OpenBSD: sound. The volume slider, mute and the volume keys did nothing, and Monolith's own sounds were silent. PipeWire's and PulseAudio's tools come along there as other packages' dependencies without either running, and Monolith used them: its watch for volume changes (pactl) even started PulseAudio by itself, after which it took PipeWire's wpctl for the volume. Now on sndio, OpenBSD's own sound, it uses sndio: sndioctl for the volume and for following changes (the bar and the volume popup follow the keys), aucat for its sounds, and the installer puts the volume keys on sndioctl. PipeWire or PulseAudio are used only while they run. Its sounds pick a player the same way everywhere (a server's player only while that server runs).
+
+- Hyprland: a key of your own stopped working after an update. With Monolith's key layout, every update turned off again every key in your own Hyprland files (hyprland.lua…), also the ones you added after installing ("-- monolith-off:" in front of them). That now happens only when Monolith's layout is first taken on. A key of yours there also takes that key from Monolith's file, as one in my-keys does (before, both ran on it).
+- A key of your own that runs `monolith …` did nothing where the desktop's PATH has no ~/.local/bin (often so when a login screen starts it). Hyprland now gets ~/.local/bin on its PATH, and a command typed in Settings → Keyboard shortcuts that starts with `monolith` is written with the command's full path, on every desktop.
+
+- FreeBSD support (15 and later): the installer installs with pkg (sudo, or doas), offers niri, Hyprland, mango and sway (as SwayFX) with sddm, links GNU's tools for Monolith's scripts, turns on D-Bus, seatd and powerd, adds the graphics card's driver to kld_list, and builds the shell. The shell reads the battery, the processors, the memory and the uptime from sysctl, the network from ifconfig, sets the brightness with backlight and the volume with mixer (OSS, FreeBSD's own sound; it follows changes from the keys too), plays its sounds with aucat, shuts down with shutdown -p, and checks the lock screen's password through a small set-user-ID helper (FreeBSD's PAM reads passwords only as root).
+- Chimera Linux support: the apk backend knows Chimera (its names, its user repository, GNU sed in front of its FreeBSD-made tools, dinit's services in /usr/lib/dinit.d) and builds the shell there (musl, clang). Chimera has niri and sway; Hyprland and mango, which it doesn't package, are shown as such in the installer and can't be picked (as Hyprland on Void and OpenBSD).
+- Installer: a desktop the system has no package for isn't offered (it used to be special-cased for Hyprland on Void only).
+
+- Installer: white instead of green (titles, the current step, buttons, picks), and its panels' corners fixed: a panel's colour showed half a character past its border all round, and as square patches behind the round corners. It now stays inside the border.
+
+- Control center: Airplane mode no longer shows as on for a PC with no radios to turn off (no NetworkManager, no Bluetooth adapter: a desktop on a cable).
+- The CPU temperature on FreeBSD and OpenBSD (their sensors through sysctl), and "—" instead of "0°" where there is no sensor to read (a virtual machine, no driver loaded).
+
+- Widget editor: the help line under its toolbar is on a pill of its own; bare, it ran into the words of a widget under it (the greeting), and its white text vanished on a light look.
+
+- Installer: the window's sides are the same grey as its corners (bright at the top, they made the corners look broken), and in a short terminal the Desktop page shows the cards' names instead of the bottom edge of one card (rows of cards scroll one at a time).
+
+- Settings: keys too long for their box are written tighter (Super+Shift+Slash) or end in "…", instead of losing letters with no sign ("Super + Shift + Slas"); a screen without a make or model is named without a stray "·" after it, and without "at 0 Hz"; the Workspace switching page's words about niri only show on niri; the Profiles keybind example no longer shows niri's syntax under another desktop's name.
+
+- `monolith settings` (no page) works like Mod+S: Settings opens where you left it, or closes when it's open. It always jumped to Appearance before.
+
+- `monolith version` says the version (it printed the help), and a command `monolith` doesn't know says so and fails, instead of printing the help as if asked for it.
+
+- Control center: Gaming's "Strip the shell down" mentions Hyprland only on Hyprland, and Wellbeing names an app with no app entry by its id's last part ("Wooz", not "dev.negrel.wooz").
+
+- Emoji in text (notifications, song and window titles) are drawn, from the system's plain emoji font (Noto Emoji), instead of as empty boxes.
+- Notifications: a long app name stops before the × with "…" (it ran under it), and a word too long for a line (a link, an app's id) is broken across lines instead of running out past the card.
+
+- `monolith search <text>` (and `monolith hub search <text>`) opens the launcher with the text typed in (the text was dropped), through a new `msg search <text>`; and text too long for a search field (the launchers, the start menu, Settings and its lists, the dock's app picker) shows its end after "…" instead of running under the × and out past the field.
+
+- Control center: a long song title or artist is cut with "…" to the media card; it ran out over the tiles beside it and past the card.
+
+- Side panel (Mod+V) on a short screen: the "all caught up" picture no longer stands out over the Notifications heading and the music card above it; with little room it's one line, or nothing.
+
+- Settings › Idle › "Media on the lock screen" works: turned off, the lock screen leaves out its media widgets (the switch did nothing).
+
+- Letters the shell's font hasn't (Japanese, emoji…) in the clipboard list, the launchers, notifications, the hub and Settings show up the first time; they were blank until that view was opened again.
+
+- Wallpaper picker: hidden files (".name") and empty files in the wallpapers folder aren't listed; they showed as blank cards (first in the list), and a fresh install could pick one as its wallpaper.
+
+- Notification buttons stay in their card: when an app's buttons are too wide together, the widest share the room and end in "…"; the last one ran past the card's edge, cut mid-word.
+
+- Desktop mode's start menu wears the style like the launcher: Liquid Glass's frosted pane (the desktop showed sharp through it), Cyberpunk's cut corner and scan lines, the style's edge; it was the same flat card under every style.
+
+- Calculators (the launcher's and the Tools page's): a minus sign covers the power after it, so -2^2 is -4 (it was 4); and in the launcher a big answer like 10^300 is shown in full instead of "inf".
+
+- Launcher files mode (/ or ~): a folder's list leaves out hidden files (typing "~/" showed 40 dotfiles and nothing else); typing a dot finds them ("~/.co" finds .config, which it never could); and a search from / or /usr looks through a few hundred folders at most, skipping /proc, /sys and /dev, instead of reading 800 folders for every letter typed.
+
+- `monolith help` no longer ends with three lines of a note about OpenBSD's shell, and says it works on niri, Hyprland, mango, DriftWM and sway (it said niri and Hyprland).
+
+- `monolith brightness 40%` works with the shell running (the % made it ignored; without the shell it worked); `monolith capture-in abc` says it wants seconds instead of failing its wait and taking the picture at once.
+
+- Screenshot and recording overlay under Liquid Glass: its toolbar, hint and size label get the frosted backdrop the menus have (they were all but see-through, the dock's icons sharp under the buttons), and the chosen Photo/Video and Area/Screen words are readable (they were nearly invisible on their light pill).
+
+- Side panel music card: a live stream (no length) ends its time line with "--:--" as the other music cards do; it said 0:00.
+
+- The welcome tour goes past its first page: Begin, Enter and the arrows moved it on, but the screen kept showing the first page (only Esc did anything you could see); and its buttons answer a click: after the intro, Begin, the language and "Skip the tour" weren't clickable at all (only keys worked), and the Japanese, Korean and Chinese names on the language page were blank boxes. A draw that waited for the screen kept restarting its wait whenever nothing new had been sent, so it waited for good.
+
+- Style cards (Settings › Appearance and the welcome tour): the chosen one in the shell's own colours (Liquid Glass, Material) is a card with a ring like the rest; under Liquid Glass it was solid pink with its name all but invisible.
+
+- Under Liquid Glass, words written in the panel's colour on a light fill are solid: Settings' chosen chips (the text languages, the bar's stats, the capture tools), the hovered Undo of the bar's arranger, the bar battery's number and charging bolt, and the × on the dock's and taskbar's remove badges while arranging (plain red dots before). They were drawn at the panel's few per cent and all but vanished.
+
+- Desktop mode's start menu does what its search field offers: sums, "> command" to run, ": emoji" and "/ files" (or ~). It searched app names only and said "Nothing matches that" to all of them.
+
+- Settings search finds words typed run together: "popup" finds the pop-up settings, "rightclick" the right-click menu.
+
+- `monolith edit-image` / `pin-image` say so when the picture isn't there (they did nothing without a word), and `monolith timer` wants whole minutes (words started a zero-minute timer).
+
+- Widget editor: a music widget with nothing playing says what it is ("Music · when something plays") instead of being a bare outline.
+
 ## 7.5.4 (10 December 2026)
 - OpenBSD: the terminal key (Super+C) opened nothing. OpenBSD's kitty is built for X11 only, so on niri or mango it can't open a window (and it needs OpenGL 3.1, which older Intel graphics don't have). The installer puts foot there instead, a terminal made for Wayland that runs on any graphics.
 - OpenBSD: the installer copied no wallpapers at all with its usual choice (10 random and 2 live), as the random pick used `shuf`, which OpenBSD doesn't have; the picker and the desktop had nothing to show. It uses GNU's (`gshuf`) there now, and works without either.

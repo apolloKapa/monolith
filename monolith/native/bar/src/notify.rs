@@ -367,10 +367,22 @@ fn col_w(w: f32) -> f32 { w - 2.0 * pad() - 52.0 }
 fn wrap_n(p: &mut Painter, text: &str, px: f32, room: f32, max: usize, k: u8) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     let mut cur = String::new();
-    let words: Vec<&str> = text.split_whitespace().collect();
+    // (a word wider than the line, a link or an app's id, broken where it fills the line: it ran
+    // out past the card's edge)
+    let mut words: Vec<String> = Vec::new();
+    for w in text.split_whitespace() {
+        let mut rest = w.to_string();
+        while p.width_k(&rest, px, k) > room && rest.chars().count() > 1 {
+            let mut head = String::new();
+            for ch in rest.chars() { if !head.is_empty() && p.width_k(&format!("{head}{ch}"), px, k) > room { break; } head.push(ch); }
+            rest = rest[head.len()..].to_string();
+            words.push(head);
+        }
+        if !rest.is_empty() { words.push(rest); }
+    }
     let mut i = 0;
     while i < words.len() {
-        let next = if cur.is_empty() { words[i].to_string() } else { format!("{cur} {}", words[i]) };
+        let next = if cur.is_empty() { words[i].clone() } else { format!("{cur} {}", words[i]) };
         if p.width_k(&next, px, k) <= room || cur.is_empty() { cur = next; i += 1; } else { lines.push(std::mem::take(&mut cur)); if lines.len() == max { break; } }
     }
     if !cur.is_empty() && lines.len() < max { lines.push(cur); }
@@ -455,7 +467,9 @@ pub fn draw_card(p: &mut Painter, pm: &mut PixmapMut, n: &Note, x: f32, y: f32, 
     let cx = x + pad() + 52.0;
     let cw = col_w(w);
     let app = if n.app.is_empty() { "Notification" } else { &n.app };
-    p.text_k(pm, app, cx * s, (by + 12.0) * s, 11.0 * s, sub, 0);
+    // (up to the ×, cut with "…": a long one ran under it)
+    let app = wrap_n(p, app, 11.0 * s, (cw - 32.0).max(20.0) * s, 1, 0).into_iter().next().unwrap_or_default();
+    p.text_k(pm, &app, cx * s, (by + 12.0) * s, 11.0 * s, sub, 0);
     let (xx, xy) = (cx + cw - 24.0, by);
     if hover_close { Painter::pill(pm, xx * s, xy * s, 24.0 * s, 24.0 * s, 8.0 * s, alpha(text, 0.08)); }
     let g = crate::glyphs::icon("close").to_string();
@@ -478,11 +492,26 @@ pub fn draw_card(p: &mut Painter, pm: &mut PixmapMut, n: &Note, x: f32, y: f32, 
     // its buttons
     let mut ax = cx;
     let ay = ty + 3.0 + 4.0;
-    for (key, label) in n.actions.iter().filter(|a| a.0 != "default").take(3) {
-        let lw = p.width_k(label, 11.0 * s, 0) / s;
-        let bw = lw + 24.0;
+    // (kept in the card: too wide together, the widest share what's left and are cut with "…";
+    // the last one ran out past the card's edge)
+    let acts: Vec<&(String, String)> = n.actions.iter().filter(|a| a.0 != "default").take(3).collect();
+    let mut widths: Vec<f32> = acts.iter().map(|a| p.width_k(&a.1, 11.0 * s, 0) / s + 24.0).collect();
+    let room = (x + w - pad() - cx - 6.0 * (widths.len().max(1) - 1) as f32).max(0.0);
+    if widths.iter().sum::<f32>() > room {
+        let mut sorted = widths.clone();
+        sorted.sort_by(|a, b| a.total_cmp(b));
+        let (mut left, mut many, mut cap) = (room, sorted.len() as f32, room);
+        for v in &sorted { let fair = left / many; if *v <= fair { left -= v; many -= 1.0; } else { cap = fair; break; } }
+        for v in &mut widths { *v = v.min(cap).max(24.0); }
+    }
+    for ((key, label), bw) in acts.into_iter().map(|a| (&a.0, &a.1)).zip(widths) {
+        let mut label = label.clone();
+        if p.width_k(&label, 11.0 * s, 0) / s > bw - 24.0 {
+            while label.chars().count() > 1 && p.width_k(&format!("{label}…"), 11.0 * s, 0) / s > bw - 24.0 { label.pop(); }
+            label = format!("{}…", label.trim_end());
+        }
         Painter::pill(pm, ax * s, ay * s, bw * s, 30.0 * s, 10.0 * s, selected);
-        p.text_k(pm, label, (ax + 12.0) * s, (ay + 15.0) * s, 11.0 * s, text, 0);
+        p.text_k(pm, &label, (ax + 12.0) * s, (ay + 15.0) * s, 11.0 * s, text, 0);
         boxes.push((ax, ay, bw, 30.0, n.id, Some(key.clone())));
         ax += bw + 6.0;
     }

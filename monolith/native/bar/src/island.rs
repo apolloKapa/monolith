@@ -286,7 +286,7 @@ fn apps(p: &mut Painter, mut pm: Option<&mut PixmapMut>, spec: &Spec, d: &Data, 
             let b = (cell * 0.4).round();
             let (bx, by) = (x + cell - b + 2.0 * s, y - 2.0 * s);
             if let Some(pm) = pm.as_deref_mut() {
-                let (bg, fg) = if pinned { (p.colors.m("error", (160, 160, 160), 1.0), p.colors.card()) } else { (accent, on_accent) };
+                let (bg, fg) = if pinned { (p.colors.m("error", (160, 160, 160), 1.0), { let mut c = p.colors.card(); c.set_alpha(1.0); c }) } else { (accent, on_accent) };
                 Painter::pill(pm, bx, by, b, b, b / 2.0, bg);
                 crate::cc::glyph_f(p, pm, if pinned { "close" } else { "push_pin" }, bx + b / 2.0, by + b / 2.0, b * 0.7, fg, 1.0, true);
             }
@@ -780,7 +780,7 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
         "stats" => {
             // each: its icon (15 px, dimmed; Bar → System stats → Icons) and number, room kept for
             // "99%" so it doesn't jitter
-            let all = [("cpu", "memory", format!("{}%", d.cpu)), ("mem", "data_usage", format!("{}%", d.mem)), ("temp", "thermostat", format!("{}°", d.temp.round())), ("gpu", "videogame_asset", format!("{}%", d.gpu)),
+            let all = [("cpu", "memory", format!("{}%", d.cpu)), ("mem", "data_usage", format!("{}%", d.mem)), ("temp", "thermostat", crate::stats::temp_text(d.temp, "°")), ("gpu", "videogame_asset", format!("{}%", d.gpu)),
                 ("vram", "developer_board", format!("{}%", d.vram)), ("gtemp", "device_thermostat", format!("{}°", d.gtemp.round()))];
             let items: Vec<_> = all.iter().filter(|a| spec.stats.iter().any(|w| w == a.0)).collect();
             let (icons, gap) = (spec.on("stats.icons", true), spec.num("stats.gap", 6.0) * s);
@@ -1135,10 +1135,11 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
                             let tx = cx + (cw - tw) / 2.0;
                             p.text_k(pm, &pct, tx, mid, px, tone, 3);
                             if let Some(mut layer) = Pixmap::new(pm.width(), pm.height()) {
-                                p.text_k(&mut layer.as_mut(), &pct, tx, mid, px, frame, 3);
+                                // (the bar's colour solid: at its opacity, a few per cent under Liquid Glass, the number was gone)
+                                p.text_k(&mut layer.as_mut(), &pct, tx, mid, px, { let mut f = frame; f.set_alpha(1.0); f }, 3);
                                 crate::draw::blit_clip(pm, &layer, cx + 2.5 * s, mid - ch / 2.0 + 2.5 * s, fw, ch - 5.0 * s);
                             }
-                        } else if charging { p.text_k(pm, &icon("bolt").to_string(), cx + cw / 2.0 - 6.0 * s, mid, 12.0 * s, frame, 6); }
+                        } else if charging { p.text_k(pm, &icon("bolt").to_string(), cx + cw / 2.0 - 6.0 * s, mid, 12.0 * s, { let mut f = frame; f.set_alpha(1.0); f }, 6); }
                     }
                     cx += cw + 3.0 * s;
                     first = false;
@@ -1690,7 +1691,7 @@ fn module_v(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, y: f32,
             cy - y
         }
         "stats" => {
-            let all = [("cpu", "memory", format!("{}%", d.cpu)), ("mem", "data_usage", format!("{}%", d.mem)), ("temp", "thermostat", format!("{}°", d.temp.round())), ("gpu", "videogame_asset", format!("{}%", d.gpu)),
+            let all = [("cpu", "memory", format!("{}%", d.cpu)), ("mem", "data_usage", format!("{}%", d.mem)), ("temp", "thermostat", crate::stats::temp_text(d.temp, "°")), ("gpu", "videogame_asset", format!("{}%", d.gpu)),
                 ("vram", "developer_board", format!("{}%", d.vram)), ("gtemp", "device_thermostat", format!("{}°", d.gtemp.round()))];
             let items: Vec<_> = all.iter().filter(|a| spec.stats.iter().any(|w| w == a.0)).collect();
             if items.is_empty() { return 0.0; }

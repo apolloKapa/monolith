@@ -371,10 +371,10 @@ def user_files(cfg_dir, ext):
     return out
 
 
-def my_keys(cfg_dir, lua, variables):
+def my_keys(cfg_dir, lua, variables, path=None):
     """The keys in your own my-keys file (in Monolith's folder; never changed by Monolith):
-    Monolith leaves those keys to you."""
-    path = os.path.join(cfg_dir, FOLDER, "my-keys" + (".lua" if lua else ".conf"))
+    Monolith leaves those keys to you. (path: another file's keys, read the same way)"""
+    path = path or os.path.join(cfg_dir, FOLDER, "my-keys" + (".lua" if lua else ".conf"))
     taken = set()
     try:
         lines = open(path, encoding="utf-8").read().split("\n")
@@ -459,7 +459,12 @@ def mouse_binds(cfg_dir, lua):
 def layout_hypr(cfg_dir, keymap, monolith, fmt):
     """Monolith's own key layout, in sections, without the keys you set in my-keys."""
     lua = fmt == "lua"
-    taken = my_keys(cfg_dir, lua, {"mainMod": "SUPER"} if lua else {})
+    variables = config_variables(cfg_dir, lua)
+    taken = my_keys(cfg_dir, lua, variables)
+    # (a key you added in your own config files since (hyprland.lua...), outside my-keys, is
+    # yours too: Monolith's would run alongside it. The ones Monolith turned off don't count)
+    for path in user_files(cfg_dir, ".lua" if lua else ".conf"):
+        taken |= my_keys(cfg_dir, lua, variables, path)
     binds = hk.translate(keymap, monolith)
     keys = hk.render(binds, lua, skip=taken)
     print("\n".join(hk.scroll_delay(keymap, lua) + (hk.helpers(keys) if lua else []) + keys + mouse_binds(cfg_dir, lua)))
@@ -589,17 +594,26 @@ def stock_binds(lua):
     return got
 
 
+def config_variables(cfg_dir, lua):
+    """Lua: names like mainMod; a classic config: $names. A Lua config's mainMod is SUPER unless set."""
+    variables = {"mainMod": "SUPER"} if lua else {}
+    for path in user_files(cfg_dir, ".lua" if lua else ".conf"):
+        try:
+            text = open(path, encoding="utf-8").read()
+        except OSError:
+            continue
+        for line in text.split("\n"):
+            m = re.match(r'^\s*(?:local\s+)?(?:_G\.)?(\w+)\s*=\s*(?:_G\.\w+\s+or\s+)?"([^"]*)"', line) if lua else re.match(r"^\s*\$(\w+)\s*=\s*(\S+)", line)
+            if m:
+                variables[m.group(1) if lua else "$" + m.group(1)] = m.group(2)
+    return variables
+
+
 def merge_hypr(cfg_dir, keymap, monolith, fmt):
     lua = fmt == "lua"
     ext = ".lua" if lua else ".conf"
     files = user_files(cfg_dir, ext)
-    # (Lua: names like mainMod; a classic config: $names. A Lua config's mainMod is SUPER unless set)
-    variables = {"mainMod": "SUPER"} if lua else {}
-    for path in files:
-        for line in open(path, encoding="utf-8"):
-            m = re.match(r'^\s*(?:local\s+)?(?:_G\.)?(\w+)\s*=\s*(?:_G\.\w+\s+or\s+)?"([^"]*)"', line) if lua else re.match(r"^\s*\$(\w+)\s*=\s*(\S+)", line)
-            if m:
-                variables[m.group(1) if lua else "$" + m.group(1)] = m.group(2)
+    variables = config_variables(cfg_dir, lua)
     used, have, out = set(), set(), []
     # (Monolith's own keys, and Hyprland's example binds: one of those on a key Monolith has is off)
     mine_keys = {sig(b[0], b[1]) for b in hk.translate(keymap, monolith)}

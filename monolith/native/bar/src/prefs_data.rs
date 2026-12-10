@@ -371,7 +371,7 @@ pub static INDEX: &[(&str, &str, &str)] = &[
     ("Profiles", "Save these settings as a profile", ""),
     ("Profiles", "Include the wallpaper", "Off: the profile leaves the wallpaper alone when you switch to it"),
     ("Profiles", "Share a profile", "Export the look you're on to a file for someone, or import theirs into your profiles. Only the look goes in: nothing about who you are"),
-    ("Profiles", "From a keybind", "monolith profile <name>   (e.g. in niri: Mod+F9 { spawn \"monolith\" \"profile\" \"Gaming\"; })"),
+    ("Profiles", "From a keybind", "monolith profile <name>   (e.g. a shortcut in Keyboard shortcuts › Apps that runs: monolith profile Gaming)"),
     ("Profiles", "Back up to a file", "All your Monolith settings in one .json (to keep, or to take to another PC)"),
     ("Profiles", "Bring back from a file", "A backup, a profile or a next.json. What you have now is saved as a profile first"),
     ("QuickAccess", "Quick access", "Rest the pointer on a screen edge: a mini bar of tools slides out there. Drag it out (or click a tool) to open it fully, drag it back to fold it"),

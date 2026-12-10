@@ -173,7 +173,9 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &
             let d = 22.0 * s * bk;
             let (bx, by) = at(xs + cell - d + 4.0 * s, y - 4.0 * s);
             let (bx, by) = (bx.max(0.0), by);
-            let (bg, fg) = if pinned { (p.colors.m("error", (160, 160, 160), 1.0), p.colors.card()) } else { (p.colors.accent, p.colors.m("on_primary", (0, 0, 0), 1.0)) };
+            // (the × in the card's colour, solid: at the panel's opacity, a few per cent under Liquid
+            // Glass, it was gone and the badge a plain red dot)
+            let (bg, fg) = if pinned { (p.colors.m("error", (160, 160, 160), 1.0), { let mut c = p.colors.card(); c.set_alpha(1.0); c }) } else { (p.colors.accent, p.colors.m("on_primary", (0, 0, 0), 1.0)) };
             Painter::pill(&mut pm, bx, by.max(0.0), d, d, d / 2.0, bg);
             crate::cc::glyph_f(p, &mut pm, if pinned { "close" } else { "push_pin" }, (bx + d / 2.0) / s, (by.max(0.0) + d / 2.0) / s, 15.0 * bk, fg, s, true);
             hits.push(((x_slot + cell - d) / s - 2.0, (x_slot + cell) / s + 6.0, if pinned { Hit::Unpin(i) } else { Hit::Pin(i) }));

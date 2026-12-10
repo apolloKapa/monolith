@@ -110,7 +110,7 @@ compositor_packages() { case "${DESKTOP:-niri}" in hyprland) echo "hyprland xdg-
 # has it: the AUR (Arch), GURU (Gentoo), Void. Alpine has none and Fedora only third-party COPRs:
 # plain sway there (square corners). SwayFX replaces sway (the same `sway` and `swaymsg`), so sway
 # is taken out just before it's installed, and put back if SwayFX can't be
-swayfx_offered() { case "${PM_NAME:-}" in pacman | portage | xbps) return 0 ;; *) return 1 ;; esac; }
+swayfx_offered() { case "${PM_NAME:-}" in pacman | portage | xbps | fbsd) return 0 ;; *) return 1 ;; esac; }
 swayfx_here() { command -v sway >/dev/null 2>&1 && sway --version 2>/dev/null | grep -qi swayfx; }
 sway_pkg() { if swayfx_offered; then echo swayfx; else echo sway; fi; }
 # (before SwayFX goes in: plain sway out of its way)
@@ -122,6 +122,7 @@ sway_make_room() {
         # (Gentoo: out of the world set; SwayFX's blocker then takes it out as SwayFX goes in)
         portage) sudo emerge --ask=n --deselect gui-wm/sway >/dev/null 2>&1 || true ;;
         xbps) sudo xbps-remove -Fy sway >/dev/null 2>&1 || true ;;
+        fbsd) sudo pkg delete -fy sway >/dev/null 2>&1 || true ;;
     esac
 }
 
@@ -274,7 +275,7 @@ check_supported_os() {
     fi
 
     # (OpenBSD has no os-release: its backend knows it)
-    if [ "$PM_NAME" = pkg ] && pm_supports_os; then
+    if { [ "$PM_NAME" = pkg ] || [ "$PM_NAME" = fbsd ]; } && pm_supports_os; then
         return 0
     fi
     if [ -f "${OS_RELEASE:-/etc/os-release}" ]; then

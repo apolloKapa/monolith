@@ -22,10 +22,11 @@ native_put() {
 native_download() {
     local version="$1" dir url ok=1
     [ "$(uname -m)" = x86_64 ] || return 1
-    # (the release's build is Linux's: OpenBSD builds its own below)
+    # (the release's build is Linux's: OpenBSD and FreeBSD build their own below)
     [ "$(uname -s)" = Linux ] || return 1
-    # (and a glibc one: musl systems (Alpine, musl Void) build their own)
+    # (and a glibc one: musl systems (Alpine, Chimera, musl Void) build their own)
     [ -f /etc/alpine-release ] && return 1
+    [ "${APK_CHIMERA:-false}" = true ] && return 1
     [ -n "$version" ] || return 1
     dir="$(mktemp -d)" || return 1
     # (MONOLITH_NATIVE_URL: somewhere else to download from, for tests)
@@ -92,8 +93,17 @@ native_build() {
         xbps_install gcc pkg-config pam-devel libxkbcommon-devel >/dev/null || return 1
     fi
     # (Alpine: the same, its names; the shell is always built here, musl)
-    if [ "$PM_NAME" = apk ]; then
+    if [ "$PM_NAME" = apk ] && [ "${APK_CHIMERA:-false}" = true ]; then
+        # (Chimera: -devel, and its compiler is clang (base-devel installs none))
+        apk_install clang pkgconf linux-pam-devel libxkbcommon-devel >/dev/null || return 1
+    elif [ "$PM_NAME" = apk ]; then
         apk_install build-base pkgconf linux-pam-dev libxkbcommon-dev >/dev/null || return 1
+    fi
+    # (FreeBSD: rust's package brings cargo; PAM is the base system's (OpenPAM), whose password
+    # check needs root there: monolith-auth, built below, does it)
+    if [ "$PM_NAME" = fbsd ]; then
+        fbsd_install rust pkgconf libxkbcommon >/dev/null || return 1
+        fbsd_build_auth_helper "$project_root" || echo "  native shell: monolith-auth couldn't be built; the lock screen can't check a password"
     fi
     # (OpenBSD: rust's package brings cargo; xkbcommon comes with the X sets. No PAM there: the lock
     # asks BSD Auth through monolith-auth, built below)

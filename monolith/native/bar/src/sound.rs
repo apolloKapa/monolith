@@ -30,9 +30,10 @@ impl Data {
 }
 
 fn json(args: &[&str]) -> serde_json::Value {
+    if !crate::audio::pulse_ok() { return serde_json::Value::Null; }
     Command::new("pactl").arg("-f").arg("json").args(args).output().ok().and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or_default()
 }
-fn text(args: &[&str]) -> String { Command::new("pactl").args(args).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default() }
+fn text(args: &[&str]) -> String { if !crate::audio::pulse_ok() { return String::new(); } Command::new("pactl").args(args).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default() }
 fn vol(v: &serde_json::Value) -> f32 {
     let n: Vec<f32> = v["volume"].as_object().into_iter().flat_map(|o| o.values()).filter_map(|c| c["value_percent"].as_str()?.trim_end_matches('%').parse::<f32>().ok()).collect();
     if n.is_empty() { 0.0 } else { n.iter().sum::<f32>() / n.len() as f32 / 100.0 }

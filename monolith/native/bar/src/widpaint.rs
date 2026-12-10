@@ -260,6 +260,11 @@ fn widgets(ui: &mut Ui, e: &mut Edit, name: &str, ctx: &crate::widgets::Ctx, zon
         let sel = e.selected == Some(i);
         let hot = sel || hover_i == Some(i) || held == Some(i);
         ui.outline(own, g.turn(), if hot { c.accent } else { alpha(c.text, 0.3) }, if sel { 2.0 } else { 1.5 });
+        // (a music widget with nothing playing is empty: a bare outline nobody could place)
+        if e.quiet && g.turn().is_none() && e.items[i]["type"].as_str() == Some("media") && own[2] > 120.0 && own[3] > 40.0 {
+            let t = ui.fit("Music · when something plays", 13.0, 0, own[2] - 24.0);
+            ui.text_c(&t, own[0] + own[2] / 2.0, own[1] + own[3] / 2.0, 13.0, alpha(c.text, 0.55), 0);
+        }
         zones.push(Zone { r: own, turn: g.turn(), hit: Hit::Item(i) });
         edge_zones(zones, i, &g);
         if hot && !sel { corners(ui, &g); }
@@ -729,8 +734,8 @@ fn tool_lay(p: &mut Painter, s: f32, e: &mut Edit, name: &str, lw: f32) -> Tool 
 }
 /// the toolbar's box with the line under it
 fn tool_box(t: &Tool, lw: f32) -> [f32; 4] {
-    let x0 = t.bx.min((lw - t.hw) / 2.0 - 2.0).floor();
-    let x1 = (t.bx + t.total).max((lw + t.hw) / 2.0 + 3.0).ceil();
+    let x0 = t.bx.min((lw - t.hw) / 2.0 - 13.0).floor();
+    let x1 = (t.bx + t.total).max((lw + t.hw) / 2.0 + 14.0).ceil();
     [x0, t.by, x1 - x0, 52.0 + 30.0]
 }
 
@@ -756,8 +761,12 @@ fn toolbar(ui: &mut Ui, e: &mut Edit, t: &Tool, lw: f32, zones: &mut Vec<Zone>) 
             x += ui.button(zones, x, by + 7.0, 38.0, if short && label != "Done" { "" } else { label }, icon, *lit, hov == Some(*hit), *hit) + 8.0;
         }
     }
-    ui.text(t.hint, (lw - t.hw) / 2.0 + 1.0, by + 52.0 + 17.0, 11.5, crate::draw::c(0, 0, 0, 110), 0);
-    ui.text(t.hint, (lw - t.hw) / 2.0, by + 52.0 + 16.0, 11.5, crate::draw::c(255, 255, 255, 255), 0);
+    // (the line on a pill of the frame's colour: bare, it ran into a widget's words under it, the
+    // greeting's; and white text vanished on a light look)
+    let (hx, hy) = (((lw - t.hw) / 2.0 - 12.0).floor(), by + 52.0 + 4.0);
+    ui.rect(hx, hy, (t.hw + 24.0).ceil(), 24.0, 12.0, c.hair);
+    ui.rect(hx + 1.0, hy + 1.0, (t.hw + 24.0).ceil() - 2.0, 22.0, 11.0, c.frame);
+    ui.text(t.hint, (lw - t.hw) / 2.0, by + 52.0 + 16.0, 11.5, c.text, 0);
 }
 
 /// adding: every kind as a preview card along the bottom, by category. A click adds it near the

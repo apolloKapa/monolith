@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# (FreeBSD keeps sddm's settings and themes under /usr/local)
+if [ "$(uname -s)" = FreeBSD ]; then SDDM_ETC=/usr/local/etc; SDDM_SHARE=/usr/local/share/sddm; else SDDM_ETC=/etc; SDDM_SHARE=/usr/share/sddm; fi
 # SDDM login screen: theme + display manager setup.
 
 resolve_sddm_backend() {
@@ -75,7 +77,7 @@ sddm_cursor_theme() {
 # a link to /var/lib/monolith/login), the fonts and SDDM's settings stay as they are. Without this
 # a fix to the login screen (its 12-hour clock in 7.1.9) only came with a full `monolith install`
 sddm_refresh_theme() {
-    local src="$1/sddm/themes/monolith" dest="${MONOLITH_SDDM_THEME_DIR:-/usr/share/sddm/themes/monolith}" f mode n=0
+    local src="$1/sddm/themes/monolith" dest="${MONOLITH_SDDM_THEME_DIR:-$SDDM_SHARE/themes/monolith}" f mode n=0
     [ -f "$dest/Main.qml" ] && [ -d "$src" ] || return 0
     for f in Main.qml metadata.desktop theme.conf Xsetup; do
         [ -f "$src/$f" ] || continue
@@ -136,16 +138,16 @@ setup_sddm() {
         done
     fi
 
-    sudo rm -rf /usr/share/sddm/themes/monolith
-    sudo rm -f /etc/sddm.conf.d/10-monolith.conf
+    sudo rm -rf $SDDM_SHARE/themes/monolith
+    sudo rm -f $SDDM_ETC/sddm.conf.d/10-monolith.conf
 
-    if [ "$is_update" != true ] && [ -f /etc/sddm.conf ]; then
-        sudo cp -a /etc/sddm.conf "/etc/sddm.conf.backup.$(date +%Y%m%d_%H%M%S)" 2>/dev/null || true
-        sudo rm -f /etc/sddm.conf
+    if [ "$is_update" != true ] && [ -f $SDDM_ETC/sddm.conf ]; then
+        sudo cp -a $SDDM_ETC/sddm.conf "$SDDM_ETC/sddm.conf.backup.$(date +%Y%m%d_%H%M%S)" 2>/dev/null || true
+        sudo rm -f $SDDM_ETC/sddm.conf
     fi
 
     local sddm_theme_src="$project_root/sddm/themes/monolith"
-    local sddm_theme_dest="/usr/share/sddm/themes/monolith"
+    local sddm_theme_dest="$SDDM_SHARE/themes/monolith"
 
     if [ -d "$sddm_theme_src" ]; then
         sudo mkdir -p "$sddm_theme_dest"
@@ -165,13 +167,13 @@ setup_sddm() {
         sudo ln -sfn /var/lib/monolith/login/theme.conf.user "$sddm_theme_dest/theme.conf.user"
     fi
 
-    sudo mkdir -p /etc/sddm.conf.d
+    sudo mkdir -p $SDDM_ETC/sddm.conf.d
 
     if [ "$sddm_display_server" = "wayland" ]; then
-        cat <<EOF | sudo tee /etc/sddm.conf.d/10-monolith.conf > /dev/null
+        cat <<EOF | sudo tee $SDDM_ETC/sddm.conf.d/10-monolith.conf > /dev/null
 [Theme]
 Current=monolith
-ThemeDir=/usr/share/sddm/themes
+ThemeDir=$SDDM_SHARE/themes
 
 [General]
 DisplayServer=wayland
@@ -182,10 +184,10 @@ InputMethod=
 CompositorCommand=$sddm_compositor_cmd
 EOF
     else
-        cat <<EOF | sudo tee /etc/sddm.conf.d/10-monolith.conf > /dev/null
+        cat <<EOF | sudo tee $SDDM_ETC/sddm.conf.d/10-monolith.conf > /dev/null
 [Theme]
 Current=monolith
-ThemeDir=/usr/share/sddm/themes
+ThemeDir=$SDDM_SHARE/themes
 
 [General]
 DisplayServer=x11
@@ -200,7 +202,7 @@ EOF
     local cursor_out cursor_theme cursor_size
     if cursor_out=$(sddm_cursor_theme); then
         { read -r cursor_theme; read -r cursor_size; } <<< "$cursor_out"
-        sudo sed -i "/^\[Theme\]/a CursorTheme=$cursor_theme\nCursorSize=$cursor_size" /etc/sddm.conf.d/10-monolith.conf
+        sudo sed -i "/^\[Theme\]/a CursorTheme=$cursor_theme\nCursorSize=$cursor_size" $SDDM_ETC/sddm.conf.d/10-monolith.conf
     fi
 
     if declare -f pm_enable_display_manager >/dev/null; then

@@ -26,7 +26,9 @@
 #   monolith driftwm on|off|keys monolith|own    Monolith as the shell on DriftWM (its config made from yours)
 #   monolith sway on|off|keys monolith|own       Monolith as the shell on sway (one line added to your config)
 #   monolith native [on | check]                  the shell's program (on: this checkout's build, installed)
-# Works on niri and on Hyprland (start it from hyprland.conf: exec-once = monolith start --login).
+#   monolith version                              the version installed
+# Works on niri, Hyprland, mango, DriftWM and sway (on Hyprland, from hyprland.conf: exec-once = monolith start --login).
+
 # (OpenBSD's sh, ksh, has aliases of its own: "stop" is kill -STOP, which broke this script's stop()
 # function. None of them is wanted here; the script is read a command at a time, so they go first)
 unalias -a 2>/dev/null || true
@@ -94,9 +96,12 @@ native_up() { native_on && [ -n "$(pgrep -u "$(id -u)" -x monolith-bar)" ]; }
 # else is said not to be something Monolith does
 native_ipc() {
     case "$1 $2" in
-        "settings open") "$(native_bin)" msg settings "${3:-appearance}" ;;
+        # (no page: as Mod+S does, where it was left (or closed when it's open); it always
+        # opened Appearance before, whatever page was in use)
+        "settings open") if [ -n "${3:-}" ]; then "$(native_bin)" msg settings "$3"; else "$(native_bin)" msg settings; fi ;;
         "hub toggle"|"hub open") "$(native_bin)" msg page "${3:-search}" ;;
-        "hub search") "$(native_bin)" msg launcher ;;
+        # (the text typed into it: it was dropped, and the launcher opened empty)
+        "hub search") if [ -n "${3:-}" ]; then "$(native_bin)" msg "search $3"; else "$(native_bin)" msg launcher; fi ;;
         "hub close") ;;
         "store set") "$(native_bin)" set "$3" "$4" ;;
         "store get") "$(native_bin)" get "$3" ;;
@@ -579,8 +584,9 @@ start_sound_now() {
 }
 start_sound() {
     [ -d /run/systemd/system ] && return 0
-    # (OpenBSD: sound is sndiod's, a system service; PipeWire there only comes along with packages)
-    [ "$(uname -s)" = OpenBSD ] && return 0
+    # (OpenBSD: sound is sndiod's, a system service; FreeBSD: OSS, the kernel's. PipeWire there only
+    # comes along with packages, and started it would stand between the shell and the sound card)
+    case "$(uname -s)" in OpenBSD | FreeBSD) return 0 ;; esac
     command -v pipewire >/dev/null || return 0
     # (one at a time: two at once stopped each other's. No lock to be had: without one)
     local lock="${XDG_RUNTIME_DIR:-/tmp}/monolith-sound.lock"
@@ -641,7 +647,8 @@ case "$1" in
         if native_up; then native_msg "$name"; exit; fi
         notify-send -a Monolith "Monolith isn't running" "monolith start starts it" 2>/dev/null
         ;;
-    hub) ipc hub toggle "$(page_for "${2:-search}")" ;;
+    # (hub search <text>: the text typed in, as monolith search <text>; it was dropped)
+    hub) if [ "$(page_for "${2:-search}")" = search ] && [ -n "${3:-}" ]; then ipc hub search "$3"; else ipc hub toggle "$(page_for "${2:-search}")"; fi ;;
     # Meta+T on niri: maximise or back (the shell: in Desktop mode a floating window keeps its
     # border and gaps and floats again after); without the shell, niri's own way
     # (monolith desk show: Desktop mode's show desktop, every window out of the way and back)
@@ -649,7 +656,7 @@ case "$1" in
           ipc desk maximize 2>/dev/null \
             || { niri msg -j focused-window | jq -e .is_floating >/dev/null && niri msg action toggle-window-floating; niri msg action maximize-column; } ;;
     search) ipc hub search "$2" ;;
-    settings) ipc settings open "${2:-appearance}" ;;
+    settings) ipc settings open "${2:-}" ;;
     appimages) ipc appimages open ;;
     # (the native shell's own lock screen when it's the one running)
     lock) ipc lock lock ;;
@@ -755,17 +762,24 @@ case "$1" in
         ;;
     dock) ipc dock edit ;;
     widgets) ipc widgets edit "${2:-desktop}" ;;
-    timer) ipc tasks timer "${2:-0}" ;;
+    timer) case "${2:-0}" in *[!0-9]*) echo "monolith timer: minutes as a whole number, like 25" >&2; exit 1 ;; esac; ipc tasks timer "${2:-0}" ;;
     record-menu) ipc capture start video region false ;;
     wallpaper) ipc wallpaper "${2:-next}" ${3:+"$3"} ;;
     profile) if [ -n "$2" ]; then ipc profile apply "$2"; else ipc profile list; fi ;;
-    capture-in) ipc capture delayed "${2:-3}" photo "$([ "$3" = screen ] && echo screen || echo region)" ;;
-    edit-image) ipc capture editFile "$(realpath "$2")" ;;
-    pin-image) ipc capture pinFile "$(realpath "$2")" ;;
+    # (seconds as a number: "abc" failed its sleep and took the picture at once)
+    capture-in) case "${2:-3}" in *[!0-9.]*|.|'') echo "monolith capture-in: seconds as a number, like 5" >&2; exit 1 ;; esac
+        ipc capture delayed "${2:-3}" photo "$([ "$3" = screen ] && echo screen || echo region)" ;;
+    # (a picture that isn't there: said so; it did nothing without a word)
+    edit-image) [ -f "${2:-}" ] || { echo "monolith edit-image: no such picture: ${2:-(none given)}" >&2; exit 1; }; ipc capture editFile "$(realpath "$2")" ;;
+    # (a picture that isn't there: said so; it did nothing without a word)
+    pin-image) [ -f "${2:-}" ] || { echo "monolith pin-image: no such picture: ${2:-(none given)}" >&2; exit 1; }; ipc capture pinFile "$(realpath "$2")" ;;
     record) ipc tasks record "$([ "$2" = region ] && echo true || echo false)" ;;
     # (straight to the settings file, the shell running or not; it picks the change up itself)
-    set) b=$(native_bin) || { echo "Monolith's shell isn't installed" >&2; exit 1; }; exec "$b" set "$2" "$3" ;;
-    get) b=$(native_bin) || { echo "Monolith's shell isn't installed" >&2; exit 1; }; exec "$b" get "$2" ;;
+    # (a missing name or value: said, it did nothing without a word)
+    set) [ -n "$2" ] && [ $# -ge 3 ] || { echo "usage: monolith set <setting> <json>   e.g. monolith set bar.gap 8" >&2; exit 1; }
+        b=$(native_bin) || { echo "Monolith's shell isn't installed" >&2; exit 1; }; exec "$b" set "$2" "$3" ;;
+    get) [ -n "$2" ] || { echo "usage: monolith get <setting>   e.g. monolith get bar.gap" >&2; exit 1; }
+        b=$(native_bin) || { echo "Monolith's shell isn't installed" >&2; exit 1; }; exec "$b" get "$2" ;;
     # (installer: its name before 0.6.6, which older copies' updaters and people's habits still call)
     install|installer)
         if packaged; then
@@ -950,5 +964,9 @@ print(fit[0] if fit else min(order, key=lambda k: w[k]) if order else "full")' "
         niri_seed || { echo "Couldn't write $niri_conf" >&2; exit 1; }
         echo "Monolith's niri config is in $niri_conf (niri takes it at once; log out and in for its startup lines)"
         ;;
-    *) sed -n '2,/^[^#]/p' "$0" | grep '^#' | sed 's/^# \{0,1\}//' ;;
+    version|--version|-v) echo "Monolith $(xargs < "$here/version.txt" 2>/dev/null || echo unknown)" ;;
+    help|--help|-h|"") sed -n '2,/^$/p' "$0" | grep '^#' | sed 's/^# \{0,1\}//' ;;
+    # (a word it doesn't know: said so, and the list, on stderr, and a failure for scripts; it
+    # printed the list as if asked for it)
+    *) echo "monolith: no command \"$1\"" >&2; sed -n '2,/^$/p' "$0" | grep '^#' | sed 's/^# \{0,1\}//' >&2; exit 1 ;;
 esac

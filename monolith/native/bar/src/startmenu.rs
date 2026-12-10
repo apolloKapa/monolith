@@ -136,10 +136,16 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
     let sub = p.colors.m("on_surface_variant", (160, 160, 160), 1.0);
     let high = p.colors.m("surface_container_high", (26, 26, 26), 1.0);
     let card = p.colors.card();
-    // the panel: the card colour over the blur, the style's edge
-    Painter::pill(&mut pm, 0.0, dy * s, wf * s, (hf - dy) * s, 16.0 * s, alpha(accent, 0.5));
-    clear(&mut pm, s, dy * s + s, wf * s - 2.0 * s, (hf - dy) * s - 2.0 * s, 15.0 * s);
-    Painter::pill(&mut pm, s, dy * s + s, wf * s - 2.0 * s, (hf - dy) * s - 2.0 * s, 15.0 * s, card);
+    // the panel: as the launcher's, the card with the style's edge and its finish (Liquid Glass's
+    // frosted pane, the lava, the waves); it was a flat card with a fixed accent edge, the desktop
+    // sharp through it whatever the style
+    let edge = { let (ow, oc) = crate::draw::outline(text, accent); if ow > 0.0 { oc } else { p.colors.hair } };
+    crate::cc::edged(&mut pm, 0.0, dy, wf, hf - dy, 16.0, s, card, edge);
+    let (px, py, pw, ph) = (s, dy * s + s, wf * s - 2.0 * s, (hf - dy) * s - 2.0 * s);
+    crate::finish::panel(&mut pm, px, py, pw, ph, 15.0 * s, s, accent);
+    crate::finish::glass_pane(&mut pm, px, py, pw, ph, 15.0 * s);
+    crate::finish::lava(&mut pm, px, py, pw, ph, accent, crate::draw::clock_s());
+    crate::finish::waves(&mut pm, px, py, pw, ph, accent, crate::draw::clock_s(), 0.8);
     let mut out = Vec::new();
     // the search field
     let (fx, fy, fw) = (pad(), dy + pad() + 1.0, wf - 2.0 * pad());
@@ -149,7 +155,8 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
     let tx = fx + 14.0 + 20.0 + 12.0;
     // (what's typed arrives letter by letter, the caret gliding after it: typed.rs)
     let tid = crate::draw::mid("typed-start", 0);
-    let end = p.typed(&mut pm, tid, v.query, tx * s, mid * s, 16.0 * s, text, 0);
+    let shown = crate::typed::fit_end(p, v.query, 16.0 * s, (fx + fw - 16.0 - tx) * s);
+    let end = p.typed(&mut pm, tid, &shown, tx * s, mid * s, 16.0 * s, text, 0);
     let ha = crate::typed::hint(tid, v.query.is_empty());
     if ha > 0.01 { p.text(&mut pm, "Search apps   ·   > run   ·   : emoji   ·   / files", tx * s, mid * s, 16.0 * s, crate::typed::faded(sub, ha), false); }
     Painter::pill(&mut pm, end, (mid - 10.0) * s, 2.0 * s, 20.0 * s, s, text);
@@ -274,6 +281,3 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
     out
 }
 
-fn clear(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32) {
-    crate::draw::Painter::clear_box(pm, x, y, w, h, r);
-}

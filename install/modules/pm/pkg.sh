@@ -75,7 +75,7 @@ SH
     case ":$PATH:" in *":$PKG_GNUBIN:"*) ;; *) export PATH="$PKG_GNUBIN:$PATH" ;; esac
 }
 
-# The terminal key on foot, not kitty: OpenBSD's kitty is built for X11 only (no Wayland), so on
+# The terminal key on foot, not kitty, and the volume keys on sndio: OpenBSD's kitty is built for X11 only (no Wayland), so on
 # niri or mango it can't open a window, and it needs OpenGL 3.1, which older Intel graphics lack.
 # foot is Wayland's own and draws on the processor. Called after the keymaps are put in place
 # (install.sh): every copy Monolith keeps of them, and the keys mango was given from them
@@ -84,6 +84,21 @@ pm_fix_keys() {
     for f in "$HOME/.local/share/monolith/install/niri-keybinds.kdl" "$conf/niri/config/keybinds.kdl" "$conf/mango/monolith/keymap.kdl"; do
         [ -f "$f" ] && grep -q 'spawn "kitty"' "$f" || continue
         sed -i -e 's/spawn "kitty"/spawn "foot"/' -e 's/Open a Terminal: kitty/Open a Terminal: foot/' "$f"
+    done
+    # (the volume keys on sndio, OpenBSD's sound: wpctl is PipeWire's, which doesn't run there)
+    for f in "$HOME/.local/share/monolith/install/niri-keybinds.kdl" "$conf/niri/config/keybinds.kdl" "$conf/mango/monolith/keymap.kdl"; do
+        [ -f "$f" ] && grep -q 'wpctl set-' "$f" || continue
+        sed -i -e 's|"wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"|"sndioctl -q output.mute=!"|' \
+            -e 's|"wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"|"sndioctl -q output.level=-0.05"|' \
+            -e 's|"wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+"|"sndioctl -q output.level=+0.05"|' \
+            -e 's|"wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle"|"sndioctl -q input.mute=!"|' "$f"
+    done
+    for f in "$conf"/mango/monolith/*.conf; do
+        [ -f "$f" ] && grep -q 'wpctl set-' "$f" || continue
+        sed -i -e 's|wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle|sndioctl -q output.mute=!|' \
+            -e 's|wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-|sndioctl -q output.level=-0.05|' \
+            -e 's|wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+|sndioctl -q output.level=+0.05|' \
+            -e 's|wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle|sndioctl -q input.mute=!|' "$f"
     done
     for f in "$conf"/mango/monolith/*.conf; do
         [ -f "$f" ] && grep -q 'spawn,kitty$' "$f" && sed -i 's/spawn,kitty$/spawn,foot/' "$f"

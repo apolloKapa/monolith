@@ -592,7 +592,7 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
         static RESTORE: &[Btn] = &[Btn { label: "Open…", icon: "folder_open", act: "profile.import", primary: false, danger: false }];
         out.extend([
             row(Row { page: "Profiles", key: "", def: Lit::Null, icon: "share", title: "Share a profile", desc: "Export the look you're on to a file for someone, or import theirs into your profiles. Only the look goes in: nothing about who you are", ctl: Ctl::Buttons(SHARE), show: Show::Always }),
-            row(Row { page: "Profiles", key: "", def: Lit::Null, icon: "keyboard", title: "From a keybind", desc: "monolith profile <name>   (e.g. in niri: Mod+F9 { spawn \"monolith\" \"profile\" \"Gaming\"; })", ctl: Ctl::Info, show: Show::Always }),
+            row(Row { page: "Profiles", key: "", def: Lit::Null, icon: "keyboard", title: "From a keybind", desc: "monolith profile <name>   (e.g. a shortcut in Keyboard shortcuts › Apps that runs: monolith profile Gaming)", ctl: Ctl::Info, show: Show::Always }),
             row(Row { page: "Profiles", key: "", def: Lit::Null, icon: "", title: "Backup", desc: "", ctl: Ctl::Head, show: Show::Always }),
             row(Row { page: "Profiles", key: "", def: Lit::Null, icon: "upload_file", title: "Back up to a file", desc: "All your Monolith settings in one .json (to keep, or to take to another PC)", ctl: Ctl::Buttons(BACKUP), show: Show::Always }),
             row(Row { page: "Profiles", key: "", def: Lit::Null, icon: "restore_page", title: "Bring back from a file", desc: "A backup, a profile or a next.json. What you have now is saved as a profile first", ctl: Ctl::Buttons(RESTORE), show: Show::Always }),
@@ -744,15 +744,15 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
         }
         return out;
     }
-    // (sway and DriftWM: their keys are in their own config, edited there; Settings opens it and lists
-    // what they have now. Niri's keys file isn't theirs: editing it here changed nothing)
-    if page == "Keybinds" && (crate::sway::here() || crate::drift::here()) {
+    // (sway: its keys are in its own config, edited there; Settings opens it and lists what it has
+    // now. Niri's keys file isn't its: editing it here changed nothing. DriftWM's are made from a
+    // keymap of its own, which the usual editor below changes: scripts/keys.py)
+    if page == "Keybinds" && crate::sway::here() {
         let q = KEYS_FIND.lock().map(|f| f.trim().to_lowercase()).unwrap_or_default();
         let mut out = vec![
             intern_row(Row { page: "Keybinds", key: "", def: Lit::Null, icon: "edit_note", title: "Change your keybinds",
-                desc: if crate::drift::here() { "DriftWM's keys are in ~/.config/driftwm/monolith/my-config.toml, under [keybindings]. Save the file, then Apply: DriftWM's config is made again from it" }
-                      else { "sway's keys are the bindsym lines in your sway config. Save the file, then Reload: sway reads it again" },
-                ctl: if crate::sway::here() { Ctl::Buttons(&[Btn { label: "Reload", icon: "refresh", act: "wmkeys:reload", primary: false, danger: false }, Btn { label: "Open folder", icon: "folder_open", act: "wmkeys:folder", primary: false, danger: false }, Btn { label: "Open the file", icon: "open_in_new", act: "wmkeys:file", primary: true, danger: false }]) } else { Ctl::Buttons(&[Btn { label: "Apply", icon: "refresh", act: "wmkeys:reload", primary: false, danger: false }, Btn { label: "Open folder", icon: "folder_open", act: "wmkeys:folder", primary: false, danger: false }, Btn { label: "Open the file", icon: "open_in_new", act: "wmkeys:file", primary: true, danger: false }]) }, show: Show::Always }),
+                desc: "sway's keys are the bindsym lines in your sway config. Save the file, then Reload: sway reads it again",
+                ctl: Ctl::Buttons(&[Btn { label: "Reload", icon: "refresh", act: "wmkeys:reload", primary: false, danger: false }, Btn { label: "Open folder", icon: "folder_open", act: "wmkeys:folder", primary: false, danger: false }, Btn { label: "Open the file", icon: "open_in_new", act: "wmkeys:file", primary: true, danger: false }]), show: Show::Always }),
             intern_row(Row { page: "Keybinds", key: "keys:find", def: Lit::S(""), icon: "search", title: "", desc: "", ctl: Ctl::Field { placeholder: "Find a shortcut: what it does, or its keys (super b)" }, show: Show::Always }),
         ];
         for (keys, what) in crate::launcher::wm_keys() {
@@ -876,7 +876,8 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
     let mut names: Vec<String> = v.as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default();
     names.sort();
     if names.is_empty() { return out; }
-    let label = |n: &str| { let o = &v[n]; format!("{n}  ·  {}", format!("{} {}", o["make"].as_str().unwrap_or(""), o["model"].as_str().unwrap_or("")).trim()) };
+    // (a screen without a make and model, a virtual one: its name alone, no "·" after it)
+    let label = |n: &str| { let o = &v[n]; let m = format!("{} {}", o["make"].as_str().unwrap_or(""), o["model"].as_str().unwrap_or("")); let m = m.trim(); if m.is_empty() { n.to_string() } else { format!("{n}  ·  {m}") } };
     let picked = { let p = DISPLAY_PICK.lock().map(|x| x.clone()).unwrap_or_default(); if names.contains(&p) { p } else { names[0].clone() } };
     defapps().insert("displays".into(), (picked.clone(), intern_opts(names.iter().map(|n| (n.clone(), label(n))).collect())));
     out.push(intern_row(Row { page: "Display", key: "display:pick", def: Lit::Null, icon: "desktop_windows", title: "Display", desc: "The screen to set up", ctl: Ctl::DynChoice("displays"), show: Show::Always }));
@@ -890,7 +891,7 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
     let mirror = o["mirror_of"].as_str().unwrap_or("").to_string();
     let card = |t: &'static str| intern_row(Row { page: "Display", key: "", def: Lit::Null, icon: "", title: "", desc: "", ctl: Ctl::Custom(t), show: Show::Always });
     out.push(card("disp:card:start"));
-    let state = if !mirror.is_empty() && on { crate::i18n::trf("Showing the same as {}", &[&(mirror)]) } else if let Some((w, h, r)) = cur { format!("{w} × {h} at {} Hz, scale {}", (r as f64 / 1000.0).round(), (scale * 100.0).round() / 100.0) } else { "Off".into() };
+    let state = if !mirror.is_empty() && on { crate::i18n::trf("Showing the same as {}", &[&(mirror)]) } else if let Some((w, h, r)) = cur { if r == 0 { format!("{w} × {h}, scale {}", (scale * 100.0).round() / 100.0) } else { format!("{w} × {h} at {} Hz, scale {}", (r as f64 / 1000.0).round(), (scale * 100.0).round() / 100.0) } } else { "Off".into() };
     out.push(intern_row(Row { page: "Display", key: intern(&format!("niri-off:{block}")), def: Lit::B(true), icon: "monitor", title: intern(&label(&name)), desc: intern(&state),
         // (DriftWM can't switch a screen off: it refuses, "out of scope" in its own words. Its name, no switch)
         ctl: if crate::drift::here() { Ctl::Info } else { Ctl::Toggle }, show: Show::Always }));
@@ -1896,9 +1897,12 @@ impl Prefs {
             let words: Vec<&str> = q.split_whitespace().collect();
             let lower = |t: &str| t.to_lowercase();
             let starts_word = |t: &str, w: &str| t.split(|c: char| !c.is_alphanumeric()).any(|x| x.starts_with(w));
+            // (and run together: "popup" finds "pop-up", "rightclick" "Right-click menu")
+            let compact = |t: &str| t.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+            let q_compact = compact(&q);
             let title_tier = |t: &str| -> Option<u8> {
                 let t = lower(t);
-                if !words.iter().all(|w| t.contains(w)) { return None; }
+                if !words.iter().all(|w| t.contains(w)) { return (q_compact.chars().count() >= 4 && compact(&t).contains(&q_compact)).then_some(3); }
                 Some(if t.starts_with(&q) { 1 } else if words.iter().all(|w| starts_word(&t, w)) { 2 } else { 3 })
             };
             let desc_hit = |d: &str| { let d = lower(d); words.iter().all(|w| starts_word(&d, w)) };
@@ -2510,7 +2514,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         boxed(&mut pm, fx, fy, fw, 40.0, 10.0, container, ow + (2.0 - ow) * fk, lerp(oc, accent, fk), s);
         // (what's typed arrives letter by letter, the caret gliding after it: typed.rs)
         let tid = id("typed-find", 0);
-        let qe = p.typed(&mut pm, tid, &st.query, (fx + 14.0) * s, (fy + 20.0) * s, 12.0 * s, text, 0) / s;
+        let shown = crate::typed::fit_end(p, &st.query, 12.0 * s, (fw - 14.0 - 36.0) * s);
+        let qe = p.typed(&mut pm, tid, &shown, (fx + 14.0) * s, (fy + 20.0) * s, 12.0 * s, text, 0) / s;
         let ha = crate::typed::hint(tid, st.query.is_empty());
         if ha > 0.01 { p.text_k(&mut pm, "Search settings", (fx + 14.0) * s, (fy + 20.0) * s, 11.0 * s, crate::typed::faded(sub, ha), 0); }
         if st.searching { Painter::pill(&mut pm, (qe + 1.0 - ha) * s, (fy + 11.0) * s, 1.5 * s, 18.0 * s, 0.0, accent); }
@@ -2924,7 +2929,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                         let picked = on.contains(id);
                         // (picked as the segmented choices are: on the text colour)
                         Painter::pill(&mut pm, x * s, yy * s, w * s, 32.0 * s, 16.0 * s, if picked { text } else if st.hover == Some(Hit::Multi(i, k)) { crate::draw::lerp(highest, text, 0.1) } else { highest });
-                        p.text_k(&mut pm, l, (x + 13.0) * s, (yy + 16.0) * s, 12.0 * s, if picked { card } else { text }, if picked { 5 } else { 0 });
+                        p.text_k(&mut pm, l, (x + 13.0) * s, (yy + 16.0) * s, 12.0 * s, if picked { solid(card) } else { text }, if picked { 5 } else { 0 });
                         hits.push((x, yy, w, 32.0, Hit::Multi(i, k)));
                         x += w + 6.0;
                     }
@@ -2936,7 +2941,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                             let prim = hit == Hit::ArrApply;
                             Painter::pill(&mut pm, bx * s, (mid - 18.0) * s, 90.0 * s, 36.0 * s, 10.0 * s, if prim { accent } else if st.hover == Some(hit.clone()) { text } else { highest });
                             let tw = p.width(label, 13.0 * s) / s;
-                            p.text_k(&mut pm, label, (bx + (90.0 - tw) / 2.0) * s, mid * s, 13.0 * s, if prim { on_accent } else if st.hover == Some(hit.clone()) { card } else { text }, 0);
+                            p.text_k(&mut pm, label, (bx + (90.0 - tw) / 2.0) * s, mid * s, 13.0 * s, if prim { on_accent } else if st.hover == Some(hit.clone()) { solid(card) } else { text }, 0);
                             hits.push((bx, mid - 18.0, 90.0, 36.0, hit));
                         }
                     }
@@ -3146,8 +3151,15 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     let bg = if rec || conflict.is_some() { accent } else if st.hover == Some(Hit::Open(i)) || st.hover == Some(Hit::Replace(i)) { crate::draw::lerp(container, text, 0.08) } else { container };
                     Painter::pill(&mut pm, cx * s, (mid - 18.0) * s, chip_w * s, 36.0 * s, 10.0 * s, bg);
                     let fg = if rec || conflict.is_some() { on_accent } else if off { sub } else { text };
+                    // (keys too long for the chip: tighter first (Super+Shift+Slash), then cut with "…";
+                    // letters were cut off with no sign of it: "Super + Shift + Slas")
+                    let room = chip_w - 24.0;
                     let mut t = label;
-                    while !t.is_empty() && p.width(&t, 12.5 * s) / s > chip_w - 24.0 { t.pop(); }
+                    if p.width(&t, 12.5 * s) / s > room { t = t.replace(" + ", "+"); }
+                    if p.width(&t, 12.5 * s) / s > room {
+                        while !t.is_empty() && p.width(&format!("{t}…"), 12.5 * s) / s > room { t.pop(); }
+                        t.push('…');
+                    }
                     let tw = p.width(&t, 12.5 * s) / s;
                     p.text_k(&mut pm, &t, (cx + (chip_w - tw) / 2.0) * s, mid * s, 12.5 * s, fg, if rec { 5 } else { 0 });
                     hits.push((cx, mid - 18.0, chip_w, 36.0, if conflict.is_some() { Hit::Replace(i) } else { Hit::Open(i) }));
@@ -3315,7 +3327,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
                     // (what's typed, or what to do; a line under it)
                     glyph_f(p, &mut t, "search", 22.0, oy + 17.0, 16.0, sub, s, false);
                     let tid = id("typed-pop", 0);
-                    let qe = p.typed(&mut t, tid, &st.pop_q, 38.0 * s, (oy + 17.0) * s, 12.0 * s, text, 0) / s;
+                    let shown = crate::typed::fit_end(p, &st.pop_q, 12.0 * s, (lw - 38.0 - 16.0) * s);
+                    let qe = p.typed(&mut t, tid, &shown, 38.0 * s, (oy + 17.0) * s, 12.0 * s, text, 0) / s;
                     let ha = crate::typed::hint(tid, st.pop_q.is_empty());
                     if ha > 0.01 { p.text_k(&mut t, "Type to search", 38.0 * s, (oy + 17.0) * s, 12.0 * s, crate::typed::faded(sub, ha), 0); }
                     if ha < 0.99 { Painter::pill(&mut t, (qe + 1.0) * s, (oy + 9.0) * s, 1.5 * s, 16.0 * s, 0.0, crate::typed::faded(accent, 1.0 - ha)); }
@@ -4326,7 +4339,10 @@ fn gallery_height(src: &str) -> f32 {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn gallery_card(p: &mut Painter, pm: &mut PixmapMut, c: &Card, x: f32, y: f32, w: f32, h: f32, s: f32, picked: bool, hover: bool, now: (tiny_skia::Color, tiny_skia::Color, tiny_skia::Color, tiny_skia::Color, tiny_skia::Color)) {
     let col = |v: (u8, u8, u8)| crate::draw::c(v.0, v.1, v.2, 255);
-    let (base, surf, text, sub, acc) = match c.own { Some(o) => (col(o[0]), col(o[1]), col(o[2]), col(o[3]), col(o[4])), None => now };
+    // (the shell's own colours: its card solid. At the panel's opacity (a few per cent under
+    // Liquid Glass) the accent ring of the one picked showed through all of it: a pink card with
+    // its name all but gone)
+    let (base, surf, text, sub, acc) = match c.own { Some(o) => (col(o[0]), col(o[1]), col(o[2]), col(o[3]), col(o[4])), None => { let mut b = now.0; b.set_alpha(1.0); (b, now.1, now.2, now.3, now.4) } };
     // (its own corners, whatever the shell's are now: drawn as a path here, not through the look)
     let r = if c.round <= 0.0 { 0.0 } else { (7.0 * c.round).clamp(2.0, 18.0) };
     let shape = |pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: tiny_skia::Color| {
@@ -4728,3 +4744,7 @@ mod wm_words_tests {
         assert_eq!(super::wm_words(a).desc, a.desc);
     }
 }
+
+/// a colour fully opaque: words in the card's colour on a light pill. At the panel's opacity
+/// (a few per cent under Liquid Glass) they were gone
+fn solid(c: tiny_skia::Color) -> tiny_skia::Color { let mut x = c; x.set_alpha(1.0); x }

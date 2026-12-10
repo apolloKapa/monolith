@@ -1,0 +1,125 @@
+# Arch package name -> FreeBSD package (pkg). "-" nothing to install (in the base system, or not
+# needed there), "none" FreeBSD doesn't have it (said once), "a|b" the first one there. Names checked
+# against FreeBSD 15.1's amd64 packages (latest).
+fzf                       fzf
+jq                        jq
+curl                      curl
+git                       git
+pciutils                  pciutils
+unzip                     unzip
+fontconfig                fontconfig
+base-devel                pkgconf              # (cc and make are in the base system)
+bash                      bash
+python                    python3
+mpv                       mpv
+kitty                     foot                 # (FreeBSD's kitty pulls in the Linux layer, linux_base, which needs linux64 loaded: foot, pm_fix_keys)
+cava                      cava
+zbar                      zbar
+tesseract                 tesseract
+tesseract-data-eng        tesseract-data
+songrec                   songrec
+pavucontrol               pavucontrol
+alsa-utils                -                    # (OSS is FreeBSD's sound: mixer(8), in the base system)
+wl-clipboard              wl-clipboard
+fd                        fd-find
+ripgrep                   ripgrep
+cliphist                  cliphist
+wl-clip-persist           none
+socat                     socat
+inotify-tools             inotify-tools
+pamixer                   -
+brightnessctl             -                    # (backlight(8), in the base system)
+ddcutil                   none
+acpi                      -                    # (acpiconf and the hw.acpi sysctls)
+iw                        -                    # (ifconfig)
+bluez                     none                 # (FreeBSD's Bluetooth is its own: hccontrol)
+bluez-utils               -
+libnotify                 libnotify
+networkmanager            none                 # (ifconfig, rc.conf, wpa_supplicant)
+lm_sensors                -                    # (sysctl dev.cpu.N.temperature)
+bc                        -                    # (in the base system)
+matugen                   none
+pipewire                  pipewire
+wireplumber               wireplumber
+pipewire-pulse            -
+pipewire-alsa             -
+libpulse                  pulseaudio           # (pactl)
+imagemagick               ImageMagick7
+wget                      wget
+file                      -                    # (in the base system)
+psmisc                    -
+procps-ng                 -                    # (pgrep, pkill in the base system)
+ttf-jetbrains-mono        jetbrains-mono
+ffmpeg                    ffmpeg
+python-websockets         py312-websockets|py311-websockets
+python-jeepney            py312-jeepney|py311-jeepney
+python-pillow             py312-pillow|py311-pillow
+grim                      grim
+playerctl                 playerctl
+satty                     satty
+xdg-desktop-portal-gtk    xdg-desktop-portal-gtk
+slurp                     slurp
+wmctrl                    none
+power-profiles-daemon     -                    # (powerd)
+easyeffects               none
+lsp-plugins-lv2           lsp-plugins-lv2
+qt5-wayland               none
+qt5-quickcontrols         none
+qt5-quickcontrols2        none
+qt5-graphicaleffects      none
+qt6-wayland               qt6-wayland
+qt5ct                     qt5ct
+qt6ct                     qt6ct
+adwaita-icon-theme        adwaita-icon-theme
+gpu-screen-recorder       none
+wf-recorder               wf-recorder
+adw-gtk-theme             -
+wl-gammarelay-rs          wl-gammarelay-rs
+wlsunset                  wlsunset
+upower                    upower
+fastfetch                 fastfetch
+nano                      nano
+zenity                    zenity
+qadwaitadecorations-qt6   -
+xdg-utils                 xdg-utils
+niri                      niri
+xwayland-satellite        xwayland-satellite
+xdg-desktop-portal-gnome  xdg-desktop-portal-gnome
+hyprland                  hyprland
+xdg-desktop-portal-hyprland xdg-desktop-portal-hyprland
+mangowm                   mango
+xdg-desktop-portal-wlr    xdg-desktop-portal-wlr
+swaylock                  swaylock
+sway                      sway
+swayfx                    swayfx
+thunar                    thunar
+tumbler                   none
+ffmpegthumbnailer         ffmpegthumbnailer
+mission-center            none
+librewolf                 librewolf
+librewolf-bin             librewolf
+wooz                      none
+wooz-git                  none
+noto-fonts-cjk            noto-sans-sc
+noto-fonts-emoji          noto-emoji
+breeze                    -
+sddm                      sddm
+qt6-declarative           qt6-declarative
+qt6-svg                   qt6-svg
+weston                    none
+xorg-server               xorg-server
+gdm                       none
+lightdm                   none
+lxdm                      none
+lxdm-gtk3                 none
+gdm3                      none
+ly                        none
+greetd                    none
+emptty                    none
+rust                      rust
+clang                     -
+dbus                      dbus
+elogind                   -
+polkit                    polkit
+seatd                     seatd
+coreutils                 coreutils

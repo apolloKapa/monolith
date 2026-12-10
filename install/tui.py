@@ -46,7 +46,7 @@ BG_TOP, BG_BOT = 0x111214, 0x111214
 PANEL, PANEL_HI = 0x17181B, 0x23252A
 BORDER, BORDER_HI = 0x2E3036, 0x6B7080
 TEXT, MUTED, DIM = 0xECECEC, 0xA3A6AD, 0x60646C
-ACCENT = 0xB9D98C
+ACCENT = 0xF2F2F2   # white: the installer's one colour (titles, the current step, buttons, picks)
 PINK, VIOLET, CYAN = ACCENT, ACCENT, 0xCDD2DA
 GREEN, YELLOW, RED = 0x9FD49A, 0xE6CF7E, 0xF08A8A
 INK = 0x121314
@@ -354,13 +354,16 @@ class Frame:
             return
         tl, tr, bl, br = ("+", "+", "+", "+") if safe else ("╭", "╮", "╰", "╯")
         hz, vt = ("-", "|") if safe else ("─", "│")
+        # (the panel's colour inside the border only: a border line runs through the middle of its
+        # cell, so a coloured cell there showed the panel half a cell past the line, and square
+        # patches behind the round corners. The border's cells keep what's behind them)
         if bg is not None:
-            self.fill(x, y, w, h, bg)
-        self.put(x, y, tl + hz * (w - 2) + tr, fg, bg)
-        self.put(x, y + h - 1, bl + hz * (w - 2) + br, fg, bg)
+            self.fill(x + 1, y + 1, w - 2, h - 2, bg)
+        self.put(x, y, tl + hz * (w - 2) + tr, fg)
+        self.put(x, y + h - 1, bl + hz * (w - 2) + br, fg)
         for yy in range(y + 1, y + h - 1):
-            self.put(x, yy, vt, fg, bg)
-            self.put(x + w - 1, yy, vt, fg, bg)
+            self.put(x, yy, vt, fg)
+            self.put(x + w - 1, yy, vt, fg)
 
     def fade(self, x, y, w, h, t):
         """that part of the picture faded towards its paper (1 = as drawn, 0 = gone)"""
@@ -1211,9 +1214,10 @@ class App:
         """a pane floating over the sky, around content at x, y, w, h: a touch lighter than
         the night, light along its top edge"""
         x, y, w, h = x - 3, y - 1, w + 6, h + 2
-        for yy in range(max(0, y), min(fr.h, y + h)):
+        # (the pane's colour inside its border only: see Frame.box)
+        for yy in range(max(0, y + 1), min(fr.h, y + h - 1)):
             row = fr.rows[yy]
-            for xx in range(max(0, x), min(fr.w, x + w)):
+            for xx in range(max(0, x + 1), min(fr.w, x + w - 1)):
                 row[xx] = (" ", TEXT, mix(row[xx][2], PANEL, 0.72), 0)
         safe = self.term.safe
         tl, tr_, bl, br = ("+", "+", "+", "+") if safe else ("╭", "╮", "╰", "╯")
@@ -1230,12 +1234,13 @@ class App:
             if 0 <= yb < fr.h:
                 ch = bl if i == 0 else br if i == w - 1 else hz
                 fr.rows[yb][xx] = (ch, mix(fr.rows[yb][xx][2], BORDER, 0.8), fr.rows[yb][xx][2], 0)
+        # (its sides the same grey as its top, bottom and corners: they were bright at the top and
+        # faded down, so a dim corner met a bright line and looked broken)
         for yy in range(y + 1, y + h - 1):
             if 0 <= yy < fr.h:
-                k = (yy - y) / max(1, h - 1)
-                for xx, c in ((x, PINK), (x + w - 1, CYAN)):
+                for xx in (x, x + w - 1):
                     if 0 <= xx < fr.w:
-                        fr.rows[yy][xx] = (vt, mix(fr.rows[yy][xx][2], mix(c, BORDER, min(1.0, k * 2.2)), 0.6 if k < 0.45 else 0.8), fr.rows[yy][xx][2], 0)
+                        fr.rows[yy][xx] = (vt, mix(fr.rows[yy][xx][2], BORDER, 0.8), fr.rows[yy][xx][2], 0)
 
     def hints(self, fr, pairs):
         x0, _, cw_, _ = self.area(fr)
@@ -1333,7 +1338,7 @@ class App:
                 while i < len(rows) and rows[i].kind == "card":
                     group.append(rows[i])
                     i += 1
-                blocks.append(self.cards_block(fr, group, x0, cw_, p))
+                blocks.extend(self.cards_block(fr, group, x0, cw_, p))
                 continue
             if r.kind == "cell":
                 group = []
@@ -1391,6 +1396,9 @@ class App:
                     p.scroll = max(0, top - 1)
                 if top + hgt + 1 > p.scroll + body_h:
                     p.scroll = top + hgt + 1 - body_h
+                # (taller than the view: its top shown, not its bottom edge)
+                if hgt + 1 > body_h:
+                    p.scroll = top
             p.scroll = max(0, min(p.scroll, total - body_h))
         else:
             p.scroll = 0
@@ -1483,13 +1491,18 @@ class App:
         cols = max(1, min(n, (cw_ + gap) // (14 + gap)))
         each = (cw_ - gap * (cols - 1)) // cols
         body = [wrap(self.tr(c.desc.split(L)[0]), each - 4) for c in group]
-        hgt = min(9, 4 + max(len(b) for b in body))
+        # (a short terminal: one line of each card's words, so a row of cards still fits)
+        hgt = min(9 if fr.h >= 30 else 5, 4 + max(len(b) for b in body))
         rows = (n + cols - 1) // cols
 
-        def draw(y0):
+        # (a block per row of cards: as one block, a short terminal scrolled to the bottom of the
+        # whole group and showed one card's bottom edge alone)
+        def draw(y0, row):
             for i, c in enumerate(group):
+                if i // cols != row:
+                    continue
                 x = x0 + (i % cols) * (each + gap)
-                yy = y0 + (i // cols) * (hgt + 1)
+                yy = y0
                 on, sel, off = c.id == p.focus, c.value == "1", c.extra == "off"
                 bg = CARD_ON if on else CARD_OFF
                 edge = PINK if on else (VIOLET if sel else BORDER)
@@ -1504,7 +1517,8 @@ class App:
                     fr.put(x + 2, yy + 2, clip(tag, each - 4), YELLOW if c.extra in ("warn", "off") else CYAN, bg)
                 for k, ln in enumerate(body[i][:hgt - 4]):
                     fr.put(x + 2, yy + 3 + k, ln, DIM if off else MUTED, bg)
-        return (rows * hgt + rows - 1, draw, [c.id for c in group])
+        return [(hgt + (1 if r < rows - 1 else 0), (lambda y0, r=r: draw(y0, r)), [c.id for i, c in enumerate(group) if i // cols == r])
+                for r in range(rows)]
 
     def cells_block(self, fr, group, x0, cw_, grid, p):
         each = max(10, min(26, (cw_ - 2 * (grid - 1)) // grid))

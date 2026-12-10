@@ -40,7 +40,7 @@ impl Stats {
             }
         }
         // (OpenBSD: kern.cp_time's ticks, and the memory from sysctl / vmstat)
-        #[cfg(target_os = "openbsd")]
+        #[cfg(any(target_os = "openbsd", target_os = "freebsd"))]
         {
             if let Some((busy, total)) = crate::bsdsys::cpu_ticks() {
                 let idle = total - busy;
@@ -48,6 +48,7 @@ impl Stats {
                 if lt > 0 && total > lt { self.cpu = (100 * (total - lt).saturating_sub(idle - li.min(idle)) / (total - lt)) as u32; }
                 self.last = (idle, total);
             }
+            if let Some(c) = crate::bsdsys::cpu_temp() { self.temp = c; }
             if let Some((used, t)) = crate::bsdsys::mem_kb() {
                 if t > 0 { self.mem = (100 * used / t) as u32; self.mem_used = used * 1024; self.mem_total = t * 1024; }
             }
@@ -130,3 +131,6 @@ pub fn clock_parts() -> ((u32, u32, u32), String, String) {
 
 /// the date as the control center writes it ("Friday 27 November")
 pub fn long_date() -> String { date().replacen(", ", " ", 1) }
+
+/// a CPU temperature for show: "—" with no sensor to read (a VM, no driver; kept at 0)
+pub fn temp_text(c: f32, unit: &str) -> String { if c > 0.5 { format!("{}{unit}", c.round()) } else { "—".into() } }

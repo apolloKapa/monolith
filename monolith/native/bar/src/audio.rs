@@ -1,12 +1,12 @@
 //! The volume, on whatever the system's sound is: PipeWire (wpctl), PulseAudio (pactl), or sndio
-//! (sndioctl: OpenBSD's own, in its base system). The rest of the shell speaks wpctl's and pactl's
+//! (sndioctl: OpenBSD's own, in its base system), or OSS (mixer: FreeBSD's own). The rest of the shell speaks wpctl's and pactl's
 //! words; on a system without them those are carried over to the one it has here.
 
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Backend { Wp, Pa, Sndio, None }
+pub enum Backend { Wp, Pa, Sndio, Oss, None }
 
 fn on_path(cmd: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(cmd).is_file()))
@@ -16,14 +16,25 @@ fn on_path(cmd: &str) -> bool {
 pub fn backend() -> Backend {
     static B: OnceLock<Backend> = OnceLock::new();
     *B.get_or_init(|| {
-        // (OpenBSD: sndio is the system's sound, and PipeWire's tools come along as a dependency of
-        // other packages without PipeWire running. They're used only when it runs)
-        if cfg!(target_os = "openbsd") && on_path("sndioctl") && !running("pipewire") && !running("pulseaudio") { return Backend::Sndio; }
+        // (OpenBSD: sndio is the system's sound, and PipeWire's and PulseAudio's tools come along as
+        // dependencies of other packages without either running. Each is used only when it runs:
+        // wpctl with no PipeWire, the volume did nothing)
+        if cfg!(target_os = "openbsd") && on_path("sndioctl") {
+            return if running("pipewire") && on_path("wpctl") { Backend::Wp } else if running("pulseaudio") && on_path("pactl") { Backend::Pa } else { Backend::Sndio };
+        }
+        // (FreeBSD: OSS is the system's sound, mixer(8) its volume; PipeWire only when it runs)
+        if cfg!(target_os = "freebsd") && on_path("mixer") {
+            return if running("pipewire") && on_path("wpctl") { Backend::Wp } else if running("pulseaudio") && on_path("pactl") { Backend::Pa } else { Backend::Oss };
+        }
         if on_path("wpctl") { Backend::Wp } else if on_path("pactl") { Backend::Pa } else if on_path("sndioctl") { Backend::Sndio } else { Backend::None }
     })
 }
 
-#[cfg_attr(not(target_os = "openbsd"), allow(dead_code))]
+/// PipeWire or PulseAudio is the sound here: pactl may be asked. (Not on sndio: pactl, asked
+/// anything, starts PulseAudio by itself where it's installed, and it took the sound card)
+pub fn pulse_ok() -> bool { matches!(backend(), Backend::Wp | Backend::Pa) }
+
+#[cfg_attr(not(any(target_os = "openbsd", target_os = "freebsd")), allow(dead_code))]
 fn running(name: &str) -> bool {
     Command::new("pgrep").args(["-x", "-u", &unsafe { libc::getuid() }.to_string(), name]).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
 }
@@ -36,6 +47,21 @@ fn run(cmd: &str, args: &[&str]) { let _ = Command::new(cmd).args(args).stdin(St
 
 /// sndio's names for the output and the microphone
 fn sndio_name(mic: bool) -> &'static str { if mic { "input" } else { "output" } }
+
+/// OSS's control for the output (vol) and the microphone (mic, else rec): the first the card has
+fn oss_name(mic: bool) -> String {
+    if !mic { return "vol".into(); }
+    let all = out("mixer", &["-o"]).unwrap_or_default();
+    for n in ["mic", "rec", "igain"] { if all.lines().any(|l| l.starts_with(&format!("{n}.volume="))) { return n.into(); } }
+    "mic".into()
+}
+
+/// mixer -o's "vol.volume=0.75:0.80": the louder side; "vol.mute=on"
+pub fn from_mixer(text: &str, n: &str) -> Option<(f32, bool)> {
+    let line = |k: &str| text.lines().find_map(|l| l.trim().strip_prefix(&format!("{n}.{k}=")).map(str::to_string));
+    let level = line("volume")?.split(':').filter_map(|x| x.trim().parse::<f32>().ok()).fold(None, |m: Option<f32>, x| Some(m.map_or(x, |m| m.max(x))))?;
+    Some((level, line("mute").is_some_and(|m| m == "on" || m == "1")))
+}
 
 /// the level (0..1, more past 100 %) and whether it's muted: the output, or the microphone
 pub fn get(mic: bool) -> Option<(f32, bool)> {
@@ -57,6 +83,10 @@ pub fn get(mic: bool) -> Option<(f32, bool)> {
             let muted = out("sndioctl", &["-n", &format!("{n}.mute")]).is_some_and(|m| m == "1");
             Some((level, muted))
         }
+        Backend::Oss => {
+            let n = oss_name(mic);
+            from_mixer(&out("mixer", &["-o", &n])?, &n)
+        }
         Backend::None => None,
     }
 }
@@ -68,6 +98,7 @@ pub fn set(mic: bool, v: f32) {
         Backend::Wp => run("wpctl", &["set-volume", if mic { "@DEFAULT_AUDIO_SOURCE@" } else { "@DEFAULT_AUDIO_SINK@" }, &format!("{v:.2}")]),
         Backend::Pa => run("pactl", &[if mic { "set-source-volume" } else { "set-sink-volume" }, if mic { "@DEFAULT_SOURCE@" } else { "@DEFAULT_SINK@" }, &format!("{}%", (v * 100.0).round())]),
         Backend::Sndio => run("sndioctl", &["-q", &format!("{}.level={:.3}", sndio_name(mic), v.min(1.0))]),
+        Backend::Oss => run("mixer", &[&format!("{}.volume={:.2}", oss_name(mic), v.min(1.0))]),
         Backend::None => {}
     }
 }
@@ -79,13 +110,14 @@ pub fn mute(mic: bool, on: Option<bool>) {
         Backend::Wp => run("wpctl", &["set-mute", if mic { "@DEFAULT_AUDIO_SOURCE@" } else { "@DEFAULT_AUDIO_SINK@" }, word]),
         Backend::Pa => run("pactl", &[if mic { "set-source-mute" } else { "set-sink-mute" }, if mic { "@DEFAULT_SOURCE@" } else { "@DEFAULT_SINK@" }, word]),
         Backend::Sndio => run("sndioctl", &["-q", &format!("{}.mute={}", sndio_name(mic), match on { Some(true) => "1", Some(false) => "0", None => "!" })]),
+        Backend::Oss => run("mixer", &[&format!("{}.mute={}", oss_name(mic), match on { Some(true) => "1", Some(false) => "0", None => "^" })]),
         Backend::None => {}
     }
 }
 
 /// a step up or down (5 % is 0.05), from where it is
 pub fn step(mic: bool, by: f32) {
-    if let Some((now, _)) = get(mic) { set(mic, (now + by).clamp(0.0, if backend() == Backend::Sndio { 1.0 } else { 1.5 })); }
+    if let Some((now, _)) = get(mic) { set(mic, (now + by).clamp(0.0, if matches!(backend(), Backend::Sndio | Backend::Oss) { 1.0 } else { 1.5 })); }
 }
 
 /// what a wpctl or pactl line asks for

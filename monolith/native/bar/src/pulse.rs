@@ -26,6 +26,12 @@ pub fn listen() -> Receiver<String> {
 }
 
 fn run() {
+    // (sndio, OpenBSD's: pactl would start PulseAudio by itself. sndioctl -m says each change
+    // instead, "output[0].level=0.502", passed on in pactl's words so the OSD and the bar follow it)
+    if !crate::audio::pulse_ok() {
+        match crate::audio::backend() { crate::audio::Backend::Sndio => sndio(), crate::audio::Backend::Oss => oss(), _ => {} }
+        return;
+    }
     loop {
         // (it ends when the shell does: left behind, one a restart, they filled the sound server's
         // room for clients and nothing new could listen)
@@ -40,6 +46,49 @@ fn run() {
                 for line in BufReader::new(out).lines() {
                     let Ok(line) = line else { break };
                     LISTENERS.lock().unwrap_or_else(|e| e.into_inner()).retain(|tx| tx.send(line.clone()).is_ok());
+                }
+            }
+            RUNNING.store(false, Ordering::Relaxed);
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        std::thread::sleep(Duration::from_secs(3));
+    }
+}
+
+/// OSS (FreeBSD's mixer) tells no one of a change: looked at once a second, and a change passed on
+fn oss() {
+    RUNNING.store(true, Ordering::Relaxed);
+    let mut last = String::new();
+    loop {
+        if let Ok(o) = Command::new("mixer").arg("-o").stdin(Stdio::null()).stderr(Stdio::null()).output() {
+            let now = String::from_utf8_lossy(&o.stdout).to_string();
+            if !last.is_empty() && now != last {
+                let changed = |n: &str| now.lines().filter(|l| l.starts_with(n)).ne(last.lines().filter(|l| l.starts_with(n)));
+                let mut said = Vec::new();
+                if changed("vol.") { said.push("Event 'change' on sink #0"); }
+                if changed("mic.") || changed("rec.") || changed("igain.") { said.push("Event 'change' on source #0"); }
+                for w in said { LISTENERS.lock().unwrap_or_else(|e| e.into_inner()).retain(|tx| tx.send(w.to_string()).is_ok()); }
+            }
+            last = now;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+fn sndio() {
+    loop {
+        let mut cmd = Command::new("sndioctl");
+        cmd.arg("-m").stdout(Stdio::piped()).stderr(Stdio::null());
+        if let Ok(mut child) = cmd.spawn() {
+            if let Some(out) = child.stdout.take() {
+                RUNNING.store(true, Ordering::Relaxed);
+                for line in BufReader::new(out).lines() {
+                    let Ok(line) = line else { break };
+                    // ("output[0].level=0.502", a channel each; "output.level" where it's one control)
+                    let said = if line.starts_with("output.") || line.starts_with("output[") { "Event 'change' on sink #0" }
+                        else if line.starts_with("input.") || line.starts_with("input[") { "Event 'change' on source #0" } else { continue };
+                    LISTENERS.lock().unwrap_or_else(|e| e.into_inner()).retain(|tx| tx.send(said.to_string()).is_ok());
                 }
             }
             RUNNING.store(false, Ordering::Relaxed);

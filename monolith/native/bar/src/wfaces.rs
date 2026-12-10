@@ -495,9 +495,9 @@ pub fn battery() -> Batt {
     let mut g = LAST.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((at, v)) = g.as_ref() { if at.elapsed().as_secs() < 20 { return v.clone(); } }
     let read = |p: &std::path::Path, f: &str| std::fs::read_to_string(p.join(f)).ok().map(|s| s.trim().to_string());
-    #[cfg_attr(target_os = "openbsd", allow(unused_variables))]
+    #[cfg_attr(any(target_os = "openbsd", target_os = "freebsd"), allow(unused_variables))]
     let num = |p: &std::path::Path, f: &str| read(p, f).and_then(|s| s.parse::<f64>().ok());
-    #[cfg(target_os = "openbsd")]
+    #[cfg(any(target_os = "openbsd", target_os = "freebsd"))]
     {
         let v = crate::bsdsys::apm().map(|a| Batt { present: true, level: a.level, charging: a.charging || (a.mains && a.level >= 0.99), full: a.mains && a.level >= 0.99,
             secs: a.mins.map_or(0, |m| m * 60), name: "Battery".into() }).unwrap_or(Batt { name: "No battery".into(), ..Default::default() });
@@ -1902,7 +1902,8 @@ pub fn music_card(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n
     }
     if has && m.len > 0.0 { out.push((bx / s, by / s - 6.0, bw / s, 5.0 * z / s + 12.0, SEEK)); }
     let stamp = |t: f64| { let t = t.max(0.0) as u64; format!("{}:{:02}", t / 60, t % 60) };
-    let (a, b) = (if has { stamp(m.pos) } else { "0:00".into() }, if has { stamp(m.len) } else { "0:00".into() });
+    let (a, b) = (if has { stamp(m.pos) } else { "0:00".into() }, if has && m.len > 0.0 { stamp(m.len) } else if has { "--:--".into() } else { "0:00".into() });
+    // (no length, a live stream: "--:--" as the full card has it; it said 0:00, ended before it began)
     let ty = 133.0 * z + lh(p, 11.0 * z, 0) / 2.0;
     p.text_k(pm, &a, bx, ty, 11.0 * z, subc, 0);
     let bwid = p.width_k(&b, 11.0 * z, 0);

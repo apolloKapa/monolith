@@ -33,8 +33,11 @@ BIN="$HOME/.local/bin"
 SHELL_HOME="$DATA/monolith"
 NIRI_DIR="$CONF/niri"
 HYPR_DIR="$CONF/hypr"
-SDDM_CONF="/etc/sddm.conf.d/10-monolith.conf"
-SDDM_THEME="/usr/share/sddm/themes/monolith"
+# (FreeBSD keeps sddm's settings and themes under /usr/local)
+SDDM_ETC=/etc; SDDM_SHARE=/usr/share/sddm
+[ "$(uname -s)" = FreeBSD ] && { SDDM_ETC=/usr/local/etc; SDDM_SHARE=/usr/local/share/sddm; }
+SDDM_CONF="$SDDM_ETC/sddm.conf.d/10-monolith.conf"
+SDDM_THEME="$SDDM_SHARE/themes/monolith"
 
 # a yes/no question; $2 is the answer when Enter alone is pressed (or with --yes)
 ask() {
@@ -116,13 +119,13 @@ if [ "$login_theme" = true ]; then
         [ -e "$SDDM_THEME" ] && sudo rm -rf "$SDDM_THEME" && done_ "login screen theme removed (SDDM goes back to its own)"
         sudo rm -f "$SDDM_CONF"
         # (the installer moved an /etc/sddm.conf aside; the oldest copy is the one from before Monolith)
-        if [ ! -e /etc/sddm.conf ]; then
-            first="$(ls /etc/sddm.conf.backup.* 2>/dev/null | sort | head -n 1)"
-            [ -n "$first" ] && sudo mv "$first" /etc/sddm.conf && done_ "/etc/sddm.conf put back as it was before Monolith"
+        if [ ! -e "$SDDM_ETC/sddm.conf" ]; then
+            first="$(ls "$SDDM_ETC"/sddm.conf.backup.* 2>/dev/null | sort | head -n 1)"
+            [ -n "$first" ] && sudo mv "$first" "$SDDM_ETC/sddm.conf" && done_ "$SDDM_ETC/sddm.conf put back as it was before Monolith"
         fi
         sudo rm -rf /var/lib/monolith
         [ -e /etc/pam.d/monolith ] && sudo rm -f /etc/pam.d/monolith && done_ "lock screen sign-in file removed (/etc/pam.d/monolith)"
-        # (OpenBSD: the lock screen's password helper)
+        # (OpenBSD and FreeBSD: the lock screen's password helper)
         [ -e /usr/local/libexec/monolith-auth ] && sudo rm -f /usr/local/libexec/monolith-auth && done_ "lock screen password helper removed (/usr/local/libexec/monolith-auth)"
     else
         warn "skipped (no password given): remove these by hand later:"
@@ -257,6 +260,10 @@ for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
     fi
 done
 done_ "its lines taken out of your shell's startup files"
+# (OpenBSD: the lines in ~/.profile that start Monolith on the first console)
+if [ -f "$HOME/.profile" ] && grep -q '^# >>> monolith autostart' "$HOME/.profile"; then
+    sed -i '/^# >>> monolith autostart/,/^# <<< monolith autostart <<</d' "$HOME/.profile" && done_ "Monolith no longer starts from ~/.profile"
+fi
 # fastfetch: the config from before Monolith back (the installer kept it as .pre-monolith)
 if [ -f "$CONF/fastfetch/config.jsonc.pre-monolith" ]; then
     mv -f "$CONF/fastfetch/config.jsonc.pre-monolith" "$CONF/fastfetch/config.jsonc" && done_ "fastfetch's config from before Monolith put back"
@@ -286,5 +293,5 @@ if [ -n "$patched" ]; then
 fi
 echo "${G}${B}Monolith is removed.${X} Log out and pick another desktop at the login screen."
 echo "${D}The packages it installed are still there (they may be used by other things); remove the ones you don't want with your package manager.${X}"
-# (OpenBSD: the GNU tool links and the doas stand-in, last: the lines above may have used them)
+# (OpenBSD, FreeBSD, Chimera: the GNU tool links and the doas stand-in, last: the lines above may have used them)
 rm -rf "$DATA/monolith-gnubin"

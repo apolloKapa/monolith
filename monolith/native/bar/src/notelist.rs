@@ -157,6 +157,11 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         let (t1, t2) = ("You're all caught up", if dnd { "Do not disturb is on." } else { "New notifications wait here." });
         // (the column: a 68 circle, a gap, the title, the line under; centred)
         let total = 68.0 + 8.0 + 2.0 + 8.0 + 21.0 + 8.0 + 17.0;
+        // (too little room for it (the side panel on a short screen): the first line alone, or
+        // nothing; the circle stood out over the heading and the card above)
+        if lh < total {
+            if lh >= 24.0 { let tw = p.width_k(t1, 13.0 * s, 5); p.text_k(&mut pm, t1, wf / 2.0 * s - tw / 2.0, cy * s, 13.0 * s, sub, 5); }
+        } else {
         let top = cy - total / 2.0;
         Painter::pill(&mut pm, (wf / 2.0 - 34.0) * s, top * s, 68.0 * s, 68.0 * s, 34.0 * s, p.colors.m("surface_container", (5, 5, 5), 1.0));
         let g = icon(if dnd { "do_not_disturb_on" } else { "notifications_paused" }).to_string();
@@ -167,6 +172,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         p.text_k(&mut pm, t1, wf / 2.0 * s - tw / 2.0, y1 * s, 16.0 * s, text, 5);
         let tw = p.width_k(t2, 13.0 * s, 0);
         p.text_k(&mut pm, t2, wf / 2.0 * s - tw / 2.0, (y1 + 10.5 + 8.0 + 8.5) * s, 13.0 * s, sub, 0);
+        }
     } else if let Some(mut layer) = tiny_skia::Pixmap::new(w, h) {
         // (the cards in a layer cut to the list, so one half scrolled away is cut cleanly)
         {

@@ -90,7 +90,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, st: &mu
     let tx = fx + 42.0;
     // (what's typed arrives letter by letter, the caret gliding after it: typed.rs)
     let tid = crate::draw::mid("typed-dockpick", 0);
-    let end = p.typed(&mut pm, tid, &st.query, tx * s, (fy + fh / 2.0) * s, 13.5 * s, text, 0) / s;
+    let shown = crate::typed::fit_end(p, &st.query, 13.5 * s, (fx + fw - 40.0 - tx) * s);
+    let end = p.typed(&mut pm, tid, &shown, tx * s, (fy + fh / 2.0) * s, 13.5 * s, text, 0) / s;
     let ha = crate::typed::hint(tid, st.query.is_empty());
     if ha > 0.01 { p.text_k(&mut pm, "Search apps", tx * s, (fy + fh / 2.0) * s, 13.5 * s, crate::typed::faded(sub, ha), 0); }
     // (the caret, blinking, and still while it moves; and a × to clear what's typed)

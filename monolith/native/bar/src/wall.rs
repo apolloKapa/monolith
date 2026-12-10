@@ -227,7 +227,7 @@ pub fn on_battery() -> bool {
     let mut g = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((at, v)) = *g { if at.elapsed() < std::time::Duration::from_secs(10) { return v; } }
     let mut on = false;
-    #[cfg(target_os = "openbsd")]
+    #[cfg(any(target_os = "openbsd", target_os = "freebsd"))]
     { on = crate::bsdsys::apm().is_some_and(|a| !a.mains && !a.charging); }
     if let Ok(rd) = std::fs::read_dir("/sys/class/power_supply") {
         let read = |p: &std::path::Path, f: &str| std::fs::read_to_string(p.join(f)).map(|x| x.trim().to_string()).unwrap_or_default();

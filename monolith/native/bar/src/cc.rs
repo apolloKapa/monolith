@@ -268,7 +268,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     }
     if v.tab == 7 {
         if let Some((d, back, names, hov, wh)) = &v.well {
-            let name = |id: &str| names.iter().find(|(k, _)| k.eq_ignore_ascii_case(id) || k.to_lowercase().ends_with(&format!(".{}", id.to_lowercase()))).map(|(_, n)| n.clone()).unwrap_or_else(|| id.to_string());
+            let name = |id: &str| names.iter().find(|(k, _)| k.eq_ignore_ascii_case(id) || k.to_lowercase().ends_with(&format!(".{}", id.to_lowercase()))).map(|(_, n)| n.clone()).unwrap_or_else(|| pretty_id(id));
             *wh.borrow_mut() = crate::wellpage::draw(p, pm, y0 + NAV_Y, s, wf, d, *back, &name, *hov);
         }
         page_in(pm, &head_bg, y0 + NAV_Y, s, pg_k);
@@ -398,7 +398,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         ("do_not_disturb_on", "Do not disturb", String::new(), v.dnd),
         ("nightlight", "Night light", if v.night { "On".into() } else { "Off".into() }, v.night),
         ("coffee", "Stay awake", String::new(), v.awake),
-        ("airplanemode_active", "Airplane mode", String::new(), !wifi && !bt),
+        // (on only with a radio there to be off: no NetworkManager and no Bluetooth adapter is not airplane mode)
+        ("airplanemode_active", "Airplane mode", String::new(), (d.wifi.is_some() || d.bluetooth.is_some()) && !wifi && !bt),
         (if prof == "performance" { "bolt" } else if prof == "power-saver" { "energy_savings_leaf" } else { "balance" }, "Power mode", prof_name, prof == "performance"),
         ("keyboard", "Keyboard", if !v.layout.is_empty() { v.layout.to_string() } else if d.layout.is_empty() { "—".into() } else { d.layout.clone() }, false),
         (if v.recording.is_some() { "stop_circle" } else { "screen_record" }, if v.recording.is_some() { "Recording" } else { "Record" },
@@ -504,6 +505,14 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let mid_x = right_x + right_w / 2.0;
     let bot = by + mh - 16.0;
     let btn_y = bot - 44.0;
+    // (cut with "…" to the card: a long title ran out over the tiles beside it and past the card)
+    let fit = |p: &mut Painter, t: &str, px: f32, k: u8, room: f32| -> String {
+        let mut t = t.to_string();
+        if p.width_k(&t, px * s, k) / s <= room { return t; }
+        while p.width_k(&format!("{t}…"), px * s, k) / s > room && t.chars().count() > 1 { t.pop(); }
+        format!("{t}…")
+    };
+    let (title, artist) = (fit(p, &title, 17.0, 5, right_w - 40.0), fit(p, &artist, 13.0, 0, right_w - 40.0));
     centered(p, pm, &title, mid_x, btn_y - 4.0 - 6.0 - 4.0 - 8.0 - 4.0 - 8.5 - 25.0, 17.0, text, 5, s);
     centered(p, pm, &artist, mid_x, btn_y - 4.0 - 6.0 - 4.0 - 8.0 - 4.0 - 8.5, 13.0, sub, 0, s);
     let has = playing.is_some();
@@ -717,7 +726,7 @@ pub fn uptime() -> String {
 
 /// seconds since it started: /proc/uptime, or OpenBSD's kern.boottime
 pub fn up_secs() -> Option<f64> {
-    #[cfg(target_os = "openbsd")]
+    #[cfg(any(target_os = "openbsd", target_os = "freebsd"))]
     return crate::bsdsys::uptime_secs();
     #[allow(unreachable_code)]
     std::fs::read_to_string("/proc/uptime").ok().and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok())
@@ -1020,18 +1029,18 @@ pub fn info() -> Vec<(String, String)> {
     let os = std::fs::read_to_string("/etc/os-release").or_else(|_| std::fs::read_to_string("/usr/lib/os-release")).unwrap_or_default();
     let pretty = os.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=")).map(|v| v.trim_matches(|c| c == '"' || c == '\'').to_string()).unwrap_or_default();
     let host = std::fs::read_to_string("/etc/hostname").map(|s| s.trim().to_string()).unwrap_or_default();
-    #[cfg_attr(target_os = "openbsd", allow(unused_variables))]
+    #[cfg_attr(any(target_os = "openbsd", target_os = "freebsd"), allow(unused_variables))]
     let kernel = std::fs::read_to_string("/proc/sys/kernel/osrelease").map(|s| s.trim().to_string()).unwrap_or_default();
     let cpu = std::fs::read_to_string("/proc/cpuinfo").ok().and_then(|s| s.lines().find(|l| l.starts_with("model name")).and_then(|l| l.split(':').nth(1)).map(|v| v.trim().to_string())).unwrap_or_default();
     let mem = std::fs::read_to_string("/proc/meminfo").ok().and_then(|s| s.lines().find(|l| l.starts_with("MemTotal")).and_then(|l| l.split_whitespace().nth(1)?.parse::<f64>().ok())).map(|kb| format!("{:.0} GB", kb / 1048576.0)).unwrap_or_default();
     // (OpenBSD: no os-release, no /proc; uname and sysctl say it)
-    #[cfg(target_os = "openbsd")]
+    #[cfg(any(target_os = "openbsd", target_os = "freebsd"))]
     let (host, pretty, kernel, cpu, mem) = {
         use crate::bsdsys::sysctl;
         let host = if host.is_empty() { sysctl("kern.hostname").unwrap_or_default() } else { host };
         let rel = sysctl("kern.osrelease").unwrap_or_default();
         let mem = sysctl("hw.physmem").and_then(|b| b.parse::<f64>().ok()).map(|b| format!("{:.0} GB", b / 1073741824.0)).unwrap_or(mem);
-        (host, if pretty.is_empty() { format!("OpenBSD {rel}") } else { pretty }, sysctl("kern.version").and_then(|v| v.lines().next().map(|l| l.trim().to_string())).unwrap_or(rel), sysctl("hw.model").unwrap_or(cpu), mem)
+        (host, if pretty.is_empty() { format!("{} {rel}", sysctl("kern.ostype").unwrap_or_else(|| "BSD".into())) } else { pretty }, sysctl("kern.version").and_then(|v| v.lines().next().map(|l| l.trim().to_string())).unwrap_or(rel), sysctl("hw.model").unwrap_or(cpu), mem)
     };
     vec![("host".into(), host), ("os".into(), pretty), ("kernel".into(), kernel), ("cpu".into(), cpu), ("mem".into(), mem)]
 }
@@ -1131,7 +1140,7 @@ fn gaming(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, v: &Vi
     let cw = (pw - 20.0) / 3.0;
     if let Some(st) = v.extra.stats {
         let tertiary = p.colors.m("tertiary", (192, 192, 192), 1.0);
-        for (i, (ic, title, value, detail, hk, tint)) in [("memory", "CPU", format!("{}%", st.cpu), format!("{}°C", st.temp.round()), 0usize, accent),
+        for (i, (ic, title, value, detail, hk, tint)) in [("memory", "CPU", format!("{}%", st.cpu), crate::stats::temp_text(st.temp, "°C"), 0usize, accent),
             ("videogame_asset", "GPU", format!("{}%", st.gpu), format!("{}°C   ·   {} MHz   ·   {} W", st.gpu_temp.round(), st.gpu_clock.round(), st.gpu_watts.round()), 1, tertiary)].iter().enumerate() {
             let cx = x0 + i as f32 * (cw + 10.0);
             let (ix, iy) = card(p, pm, cx, y, cw, 170.0, s, ic, title);
@@ -1159,7 +1168,10 @@ fn gaming(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, v: &Vi
     y += 170.0 + 10.0;
     // the settings: as tall as their words, side by side
     let rows: Vec<(Vec<String>, f32)> = GAME_SETTINGS.iter().map(|(_, _, d)| {
-        let l = wrap(p, d, 11.0 * s, (cw - 62.0 - 12.0 - 52.0 - 14.0) * s, 0);
+        // ("(Hyprland's too)" only on Hyprland: cut off the translated words' last bracket elsewhere)
+        let t = crate::i18n::tr(d);
+        let t = if d.ends_with("(Hyprland's too)") && !crate::hypr::here() { t.rfind(" (").filter(|_| t.ends_with(')')).map_or(t, |i| &t[..i]) } else { t };
+        let l = wrap(p, t, 11.0 * s, (cw - 62.0 - 12.0 - 52.0 - 14.0) * s, 0);
         let h = (17.0 + 2.0 + l.len() as f32 * 14.5 + 24.0).max(64.0);
         (l, h)
     }).collect();
@@ -1445,5 +1457,26 @@ pub fn wavy_thin(pm: &mut PixmapMut, x: f32, mid: f32, w: f32, s: f32, col: Colo
         paint.set_color(col);
         paint.anti_alias = true;
         pm.stroke_path(&path, &paint, &Stroke { width: 3.0 * s, line_cap: LineCap::Round, ..Default::default() }, Transform::identity(), None);
+    }
+}
+
+/// an app's id with no app entry to name it: a reverse-domain one's last part, capitalised
+/// ("dev.negrel.wooz" → "Wooz"); any other as it is
+fn pretty_id(id: &str) -> String {
+    let parts: Vec<&str> = id.split('.').collect();
+    if parts.len() < 3 || parts.iter().any(|p| p.is_empty()) { return id.to_string(); }
+    let last = parts[parts.len() - 1];
+    let mut c = last.chars();
+    c.next().map_or_else(String::new, |f| f.to_uppercase().collect::<String>() + c.as_str())
+}
+
+#[cfg(test)]
+mod pretty_tests {
+    #[test]
+    fn ids() {
+        assert_eq!(super::pretty_id("dev.negrel.wooz"), "Wooz");
+        assert_eq!(super::pretty_id("org.gnome.Nautilus"), "Nautilus");
+        assert_eq!(super::pretty_id("firefox"), "firefox");
+        assert_eq!(super::pretty_id("steam_app_123"), "steam_app_123");
     }
 }

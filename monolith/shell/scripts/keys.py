@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Keyboard shortcuts (Settings -> Devices -> Keyboard shortcuts): list them, change a key, remove
-one, add one, on niri and on Hyprland.
+one, add one, on niri, Hyprland, mango and DriftWM.
 
     keys.py list                       JSON: {"compositor", "items": [{key, label, section, title, action}]}
     keys.py change OLD NEW [--replace] OLD/NEW like "Super+Shift+S". A NEW that another shortcut has is
@@ -50,16 +50,72 @@ MODULES = next((d for d in (os.path.join(HOME, ".local", "share", "monolith", "i
                 if os.path.isfile(os.path.join(d, "mango_keys.py"))), None)
 
 
-def mango_keymap():
-    """The keymap mango's keys come from: its own copy, made the first time it's needed."""
-    if not os.path.exists(MANGO_MAP):
+def own_keymap(path):
+    """The keymap a desktop's keys come from (mango's, DriftWM's): its own copy, made the first
+    time it's needed from niri's, or Monolith's."""
+    if not os.path.exists(path):
         for src in (NIRI_KEYS, os.path.join(MODULES or "", "..", "niri-keybinds.kdl"),
                     os.path.join(MODULES or "", "..", "..", "config", "niri", "config", "keybinds.kdl")):
             if os.path.isfile(src):
-                os.makedirs(os.path.dirname(MANGO_MAP), exist_ok=True)
-                shutil.copyfile(src, MANGO_MAP)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                shutil.copyfile(src, path)
                 break
-    return MANGO_MAP
+    return path
+
+
+def mango_keymap():
+    return own_keymap(MANGO_MAP)
+
+
+# DriftWM: the same, its keys made from a niri keymap (install/modules/drift_keys.py), here inside
+# its whole config (scripts/drift_conf.py makes config.toml, and DriftWM reads it again by itself).
+# Settings changes shortcuts in DriftWM's own copy, ~/.config/driftwm/monolith/keymap.kdl
+DRIFT = not HYPR and not MANGO and (bool(os.environ.get("DRIFTWM_SOCKET")) or "--driftwm" in sys.argv or any(
+    p.strip().lower() == "driftwm" for p in os.environ.get("XDG_CURRENT_DESKTOP", "").split(":")))
+DRIFT_DIR = os.path.join(CONF, "driftwm")
+DRIFT_MAP = os.path.join(DRIFT_DIR, "monolith", "keymap.kdl")
+
+
+def drift_keys():
+    """DriftWM's config made again with the keymap's keys. Its error when it couldn't be (DriftWM
+    didn't accept it), else None."""
+    try:
+        r = subprocess.run(["python3", os.path.join(os.path.dirname(os.path.abspath(__file__)), "drift_conf.py"), "build"],
+                           capture_output=True, text=True, timeout=30)
+        got = json.loads(r.stdout or "{}")
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return "DriftWM's config couldn't be made"
+    return None if got.get("ok") else (got.get("error") or "DriftWM's config couldn't be made")
+
+
+def drift_config_items(own=None):
+    """DriftWM's keys that aren't Monolith's: yours (monolith/my-config.toml, they win over
+    Monolith's) and DriftWM's own ones Monolith leaves (its zoom, panning, bookmarks). A key of
+    DriftWM's own can still be given to a shortcut here: Monolith's wins over it."""
+    sys.path.insert(0, MODULES or "")
+    try:
+        from drift_keys import DEFAULTS, user_keys
+    except ImportError:
+        return []
+    mine, mod_key = user_keys(os.path.join(DRIFT_DIR, "monolith", "my-config.toml"))
+    items = []
+    for group, tag, yours in ((mine, "Your DriftWM config (monolith/my-config.toml)", True), (DEFAULTS, "DriftWM's own", False)):
+        if own is not None and yours != own:
+            continue
+        for trig, act in group.items():
+            parts = [x.strip() for x in trig.split("+") if x.strip()]
+            if not parts:
+                continue
+            mods = " ".join(("SUPER" if mod_key.lower() in ("super", "logo") else mod_key.upper()) if x.lower() == "mod" else x.upper() for x in parts[:-1])
+            pk = parse_key(conf_key(mods or "NONE", parts[-1], {}))
+            if not pk:
+                continue
+            words = act.split(None, 1)
+            title = describe_cmd(words[1]) if words[0] == "spawn" and len(words) > 1 else act.replace("-", " ").capitalize()
+            it = {"key": "+".join(pk[0] + [pk[1]]), "label": label(*pk), "section": tag, "title": title, "action": act}
+            it["mine" if yours else "free"] = True
+            items.append(it)
+    return items
 
 
 def mango_keys():
@@ -115,6 +171,8 @@ def niri_keys_file():
 WHOLE = False
 if MANGO:
     NIRI_KEYS = mango_keymap()
+elif DRIFT:
+    NIRI_KEYS = own_keymap(DRIFT_MAP)
 elif not HYPR:
     NIRI_KEYS, WHOLE = niri_keys_file()
 
@@ -412,6 +470,12 @@ def niri_edit(fn):
             open(NIRI_KEYS, "w", encoding="utf-8").write(old)
             out({"ok": False, "error": "mango's keys couldn't be made from that, so nothing changed"})
         out({"ok": True})
+    if DRIFT:
+        err = drift_keys()
+        if err:
+            open(NIRI_KEYS, "w", encoding="utf-8").write(old)
+            out({"ok": False, "error": "DriftWM didn't accept that, so nothing changed (" + err + ")"})
+        out({"ok": True})
     if not niri_valid():
         open(NIRI_KEYS, "w", encoding="utf-8").write(old)
         out({"ok": False, "error": "niri didn't accept that, so nothing changed"})
@@ -436,10 +500,20 @@ def niri_find(lines, key):
     return None, None
 
 
+def app_cmd(cmd):
+    """A command typed in: "monolith …" by the command's full path, as Monolith's own keys have
+    it (a desktop started from a login manager often has no ~/.local/bin on its PATH, and the key
+    did nothing)."""
+    m = re.match(r"^\s*monolith(\s|$)", cmd)
+    if m and os.access(MONOLITH, os.X_OK):
+        return MONOLITH + cmd[m.end() - len(m.group(1)):]
+    return cmd
+
+
 def niri_action(action):
     t = action.get("type")
     if t == "app":
-        return 'spawn-sh "%s"' % action["cmd"].replace("\\", "\\\\").replace('"', '\\"')
+        return 'spawn-sh "%s"' % app_cmd(action["cmd"]).replace("\\", "\\\\").replace('"', '\\"')
     if t == "monolith":
         return "spawn " + " ".join('"%s"' % w for w in [MONOLITH] + action["sub"].split())
     if t == "workspace":
@@ -610,7 +684,7 @@ def hypr_change(ops):
 def hypr_action(action, lua):
     t = action.get("type")
     if t == "app":
-        cmd = action["cmd"]
+        cmd = app_cmd(action["cmd"])
         return ('hl.dsp.exec_cmd("%s")' % cmd.replace("\\", "\\\\").replace('"', '\\"')) if lua else "exec, " + cmd
     if t == "monolith":
         cmd = MONOLITH + " " + action["sub"]
@@ -903,7 +977,10 @@ def items():
         return hypr_all_items()
     # (Monolith's keys file first, then everything else bound: a key listed once, where it's first found)
     out, keys = [], set()
-    for group in (niri_items(), mango_config_items() if MANGO else niri_config_items()):
+    # (DriftWM: a key in your config wins over Monolith's, so yours come first there)
+    groups = ((drift_config_items(True), niri_items(), drift_config_items(False)) if DRIFT
+              else (niri_items(), mango_config_items() if MANGO else niri_config_items()))
+    for group in groups:
         for it in group:
             k = it["key"].lower()
             if k in keys and not it.get("off"):
@@ -915,7 +992,8 @@ def items():
 
 def taken_by(key, skip=None):
     for it in items():
-        if it.get("off"):
+        # (DriftWM's own keys: Monolith's shortcut wins over one, nothing to take away)
+        if it.get("off") or it.get("free"):
             continue
         if same(it["key"], key) and not (skip and same(it["key"], skip)):
             return it
@@ -923,7 +1001,7 @@ def taken_by(key, skip=None):
 
 
 def main():
-    a = [x for x in sys.argv[1:] if x not in ("--hyprland", "--replace")]
+    a = [x for x in sys.argv[1:] if x not in ("--hyprland", "--replace", "--driftwm")]
     replace = "--replace" in sys.argv
 
     def holder(key, skip=None):
@@ -941,7 +1019,7 @@ def main():
     cmd = a[0] if a else "list"
     if cmd == "list":
         try:
-            out({"ok": True, "compositor": "hyprland" if HYPR else "mango" if MANGO else "niri", "items": items()})
+            out({"ok": True, "compositor": "hyprland" if HYPR else "mango" if MANGO else "driftwm" if DRIFT else "niri", "items": items()})
         except OSError as e:
             out({"ok": False, "error": "No keybinds file: " + str(e.filename), "items": []})
     if cmd == "monolith-list":

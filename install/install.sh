@@ -32,9 +32,10 @@ die() { printf '\e[31m[ ERROR ]\e[0m %s\n' "$1" >&2; exit 1; }
 [ -e /etc/NIXOS ] \
     && die "This is NixOS: Monolith is installed declaratively there, from its flake (see nix/README.md in the repository), not with this installer."
 command -v pacman &>/dev/null || command -v emerge &>/dev/null || command -v dnf &>/dev/null || command -v xbps-install &>/dev/null \
-    || { [ -f /etc/alpine-release ] && command -v apk &>/dev/null; } \
+    || { { [ -f /etc/alpine-release ] || grep -qsx 'ID="\?chimera"\?' /etc/os-release; } && command -v apk &>/dev/null; } \
     || { [ "$(uname -s)" = OpenBSD ] && command -v pkg_add &>/dev/null; } \
-    || die "Monolith's installer supports Arch-based distros (pacman), Gentoo-based distros (Portage), Fedora-based distros (dnf), Void Linux (xbps), Alpine Linux (apk) and OpenBSD (pkg_add). NixOS has its own way (a flake)."
+    || { [ "$(uname -s)" = FreeBSD ] && command -v pkg &>/dev/null; } \
+    || die "Monolith's installer supports Arch-based distros (pacman), Gentoo-based distros (Portage), Fedora-based distros (dnf), Void Linux (xbps), Alpine Linux and Chimera Linux (apk), OpenBSD (pkg_add) and FreeBSD (pkg). NixOS has its own way (a flake)."
 # Fedora Atomic (Silverblue, Kinoite, Bazzite...): the system is an image, dnf can't change it
 [ -e /run/ostree-booted ] \
     && die "This is an image-based system (Fedora Atomic: Silverblue, Kinoite, Bazzite...), which Monolith's installer can't install packages on. Fedora Workstation or another Fedora with dnf works."

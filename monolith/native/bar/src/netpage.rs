@@ -70,7 +70,7 @@ pub fn read_steps(rescan: bool, step: &mut dyn FnMut(&Data, u8)) -> Data {
     let mut d = Data::default();
     // (OpenBSD: no NetworkManager; what ifconfig says, to look at. Joining a network there is
     // root's: `doas ifconfig <dev> join <name> wpakey <key>`, or /etc/hostname.<dev>)
-    if cfg!(target_os = "openbsd") {
+    if cfg!(any(target_os = "openbsd", target_os = "freebsd")) {
         let _ = rescan;
         let (devices, ips, nets) = ifconfig_read(&out("ifconfig", &["-A"]));
         d.wifi_on = devices.iter().any(|v| v.kind == "wifi");
@@ -419,7 +419,7 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, d: &
                                         let mut buttons: Vec<(&str, &str, bool, Hit)> = Vec::new();
                                         if !n.active { buttons.push(("Connect", "", true, Hit::Connect(n.ssid.clone()))); }
                                         // (OpenBSD: joining and leaving are root's (ifconfig); shown, not changed)
-                                        if n.active && !cfg!(target_os = "openbsd") { buttons.push(("Disconnect", "link_off", false, Hit::Disconnect)); }
+                                        if n.active && !cfg!(any(target_os = "openbsd", target_os = "freebsd")) { buttons.push(("Disconnect", "link_off", false, Hit::Disconnect)); }
                                         if n.saved { buttons.push(("Forget", "delete", false, Hit::Forget(n.ssid.clone()))); }
                                         for (label, ic, primary, hit) in buttons {
                                             let lw = p.width_k(label, 13.0 * s, 5) / s;

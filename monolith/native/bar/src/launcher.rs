@@ -494,7 +494,8 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
     let hint = match v.kind { Kind::Apps => "Search your apps", Kind::Clipboard => "Search what you copied", Kind::Emoji => "Search emojis", Kind::Power => "Lock, log out, restart…", Kind::Keys => "Search your keybinds", Kind::Windows => "Go to a window" };
     // (what's typed arrives letter by letter and the cursor glides after it: typed.rs)
     let tid = crate::draw::mid("typed-list", v.kind as usize);
-    let end = p.typed(&mut pm, tid, v.query, tx, mid, 15.0 * s, text, 0);
+    let shown = crate::typed::fit_end(p, v.query, 15.0 * s, fx + fw - 20.0 * s - tx);
+    let end = p.typed(&mut pm, tid, &shown, tx, mid, 15.0 * s, text, 0);
     let ha = crate::typed::hint(tid, v.query.is_empty());
     if ha > 0.01 { p.text(&mut pm, hint, tx + 6.0 * s, mid, 15.0 * s, crate::typed::faded(dim, ha), false); }
     Painter::pill(&mut pm, end + 2.0 * s * (1.0 - ha), mid - 10.0 * s, 2.0 * s, 20.0 * s, 1.0 * s, p.colors.accent);
@@ -788,18 +789,27 @@ pub fn query_apps(apps: &mut Vec<Entry>, base: usize, emojis: &mut Option<Vec<En
         let p = std::path::Path::new(&path);
         if p.is_dir() {
             if let Ok(rd) = std::fs::read_dir(p) {
-                let mut names: Vec<(String, bool)> = rd.flatten().map(|f| (f.file_name().to_string_lossy().to_string(), f.path().is_dir())).collect();
+                // (hidden ones left out: they sorted first, "~/" was 40 dotfiles; "~/.co" finds them)
+                let mut names: Vec<(String, bool)> = rd.flatten().map(|f| (f.file_name().to_string_lossy().to_string(), f.path().is_dir())).filter(|n| !n.0.starts_with('.')).collect();
                 names.sort_by_key(|n| n.0.to_lowercase());
                 for (n, d) in names.into_iter().take(40) { found.push(format!("{}/{n}{}", path.trim_end_matches('/'), if d { "/" } else { "" })); }
             }
         } else if let (Some(dir), Some(b)) = (p.parent(), p.file_name()) {
             let b = b.to_string_lossy().to_lowercase();
             let mut stack = vec![(dir.to_path_buf(), 0)];
+            // (looked for as you type: a few hundred folders at most, and not the kernel's own
+            // (/proc, /sys, /dev); from / or /usr it read 800 folders a letter, the launcher stuck)
+            let mut reads = 0;
+            let dots = b.starts_with('.');
             while let Some((d, depth)) = stack.pop() {
+                if reads >= 250 { break; }
+                if ["/proc", "/sys", "/dev", "/run"].iter().any(|x| d == std::path::Path::new(x)) { continue; }
+                reads += 1;
                 let Ok(rd) = std::fs::read_dir(&d) else { continue };
                 for f in rd.flatten() {
                     let name = f.file_name().to_string_lossy().to_string();
-                    if name.starts_with('.') { continue; }
+                    // (hidden ones only when that's what's typed: "~/.co" finds .config)
+                    if name.starts_with('.') && !dots { continue; }
                     let is_dir = f.path().is_dir();
                     if name.to_lowercase().contains(&b) { found.push(format!("{}{}", f.path().display(), if is_dir { "/" } else { "" })); }
                     if is_dir && depth < 2 { stack.push((f.path(), depth + 1)); }
@@ -842,8 +852,9 @@ fn calc(q: &str) -> Option<String> {
         Some(b)
     }
     fn unary(s: &[char], i: &mut usize) -> Option<f64> {
-        if *i < s.len() && s[*i] == '-' { *i += 1; return Some(-unary(s, i)?); }
-        if *i < s.len() && s[*i] == '+' { *i += 1; return unary(s, i); }
+        // (a sign covers the power after it: -2^2 is -4, not 4)
+        if *i < s.len() && s[*i] == '-' { *i += 1; return Some(-power(s, i)?); }
+        if *i < s.len() && s[*i] == '+' { *i += 1; return power(s, i); }
         if *i < s.len() && s[*i] == '(' { *i += 1; let v = expr(s, i)?; if *i < s.len() && s[*i] == ')' { *i += 1; } return Some(v); }
         let st = *i;
         while *i < s.len() && (s[*i].is_ascii_digit() || s[*i] == '.') { *i += 1; }
@@ -852,7 +863,8 @@ fn calc(q: &str) -> Option<String> {
     let mut i = 0;
     let v = expr(&s, &mut i)?;
     if i != s.len() || !v.is_finite() { return None; }
-    let r = (v * 1e10).round() / 1e10;
+    // (rounded to 10 places; a big one as it is: rounding it ran past the largest number, "inf")
+    let r = if v.abs() < 1e15 { (v * 1e10).round() / 1e10 } else { v };
     Some(if r.fract() == 0.0 && r.abs() < 1e15 { format!("{}", r as i64) } else { format!("{r}") })
 }
 
@@ -931,7 +943,10 @@ pub fn paint_apps(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut
     crate::cc::glyph_f(p, &mut pm, "search", fx + 26.0 * s, mid, 20.0, p.colors.accent, s, false);
     let tx = fx + 46.0 * s;
     let tid = crate::draw::mid("typed-launcher", 0);
-    let end = p.typed(&mut pm, tid, v.query, tx, mid, 16.0 * s, text, 0);
+    // (longer than the field: its end, after "…", so what's typed and the caret stay in it; it ran
+    // out past the field and the launcher's edge)
+    let shown = crate::typed::fit_end(p, v.query, 16.0 * s, fx + fw - 20.0 * s - tx);
+    let end = p.typed(&mut pm, tid, &shown, tx, mid, 16.0 * s, text, 0);
     let ha = crate::typed::hint(tid, v.query.is_empty());
     if ha > 0.01 { p.text(&mut pm, "Search apps   ·   > run   ·   : emoji   ·   / files", tx, mid, 16.0 * s, crate::typed::faded(dim, ha), false); }
     Painter::pill(&mut pm, end + 1.0 * s - 3.0 * s * ha, mid - 10.0 * s, 2.0 * s, 20.0 * s, 1.0 * s, p.colors.accent);
@@ -1057,4 +1072,24 @@ pub fn paint_apps(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut
         for b in pm.data_mut().iter_mut() { *b = (*b as u32 * k / 255) as u8; }
     }
     hits
+}
+
+#[cfg(test)]
+mod calc_test {
+    use super::calc;
+    #[test]
+    fn sums_come_out_right() {
+        assert_eq!(calc("2+2*3").as_deref(), Some("8"));
+        assert_eq!(calc("2^10").as_deref(), Some("1024"));
+        assert_eq!(calc("-2^2").as_deref(), Some("-4"));
+        assert_eq!(calc("2^-1").as_deref(), Some("0.5"));
+        assert_eq!(calc("(1+2)*-3").as_deref(), Some("-9"));
+        assert_eq!(calc("1/3").as_deref(), Some("0.3333333333"));
+        assert_eq!(calc("1,5*2").as_deref(), Some("3"));
+        assert_eq!(calc("10^300").map(|r| r.len()), Some(301));
+        assert_eq!(calc("1/0"), None);
+        assert_eq!(calc("5-"), None);
+        assert_eq!(calc("hello"), None);
+        assert_eq!(calc("42"), None);
+    }
 }

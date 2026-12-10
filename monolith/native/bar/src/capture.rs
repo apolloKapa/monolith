@@ -155,6 +155,40 @@ impl Cap {
 }
 
 fn alpha(c: tiny_skia::Color, a: f32) -> tiny_skia::Color { let mut x = c; x.set_alpha((x.alpha() * a).clamp(0.0, 1.0)); x }
+/// a colour at alpha `a` (the selected switch's word: the frame's colour solid, readable on the
+/// light pill; at the panel's opacity it was gone under Liquid Glass)
+fn alpha_to(c: tiny_skia::Color, a: f32) -> tiny_skia::Color { let mut x = c; x.set_alpha(a.clamp(0.0, 1.0)); x }
+
+/// Liquid Glass's frosted pane under a pill (device px): the frozen screen behind it blurred, cut
+/// to the pill's shape. Its fill is a few per cent there (the glass carries it), and the overlay
+/// has none of the menus' glass: the bar was see-through, the dock's icons sharp under its buttons.
+/// (shrunk 8 times, blurred, drawn back: cheap enough for every frame of a drag)
+fn frost(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32) {
+    use tiny_skia::{FilterQuality, Mask};
+    let (pw, ph) = (pm.width() as i32, pm.height() as i32);
+    let (x0, y0) = ((x.floor() as i32).clamp(0, pw), (y.floor() as i32).clamp(0, ph));
+    let (x1, y1) = (((x + w).ceil() as i32).clamp(0, pw), ((y + h).ceil() as i32).clamp(0, ph));
+    let (rw, rh) = (x1 - x0, y1 - y0);
+    if rw <= 0 || rh <= 0 { return; }
+    let Some(mut region) = Pixmap::new(rw as u32, rh as u32) else { return };
+    {
+        let src = pm.as_ref();
+        let src = src.data();
+        let dst = region.data_mut();
+        for row in 0..rh as usize {
+            let a = ((y0 as usize + row) * pw as usize + x0 as usize) * 4;
+            dst[row * rw as usize * 4..(row + 1) * rw as usize * 4].copy_from_slice(&src[a..a + rw as usize * 4]);
+        }
+    }
+    let k = 8.0;
+    let (sw, sh) = (((rw as f32) / k).ceil().max(1.0) as u32, ((rh as f32) / k).ceil().max(1.0) as u32);
+    let Some(mut small) = Pixmap::new(sw, sh) else { return };
+    small.draw_pixmap(0, 0, region.as_ref(), &PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() }, Transform::from_scale(1.0 / k, 1.0 / k), None);
+    crate::lock::blur(small.data_mut(), sw as usize, sh as usize, 2, 2);
+    let Some(mut mask) = Mask::new(pw as u32, ph as u32) else { return };
+    crate::draw::pill_mask(&mut mask, x, y, w, h, r);
+    pm.draw_pixmap(0, 0, small.as_ref(), &PixmapPaint { quality: FilterQuality::Bilinear, ..Default::default() }, Transform::from_row(k, 0.0, 0.0, k, x0 as f32, y0 as f32), Some(&mask));
+}
 
 /// a screen's overlay: its frozen picture, dimmed but for the area; the bar where it belongs
 /// a screen's frozen picture at its buffer's size, plain and dimmed: made once, so drawing the
@@ -230,6 +264,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, cap: &C
                 let t = format!("{} × {}", r[2].round(), r[3].round());
                 let tw = p.width(&t, 11.0 * s) / s + 16.0;
                 let ty = if r[1] > 34.0 { r[1] - 30.0 } else { r[1] + r[3] + 6.0 };
+                if crate::draw::look().liquid { frost(&mut pm, r[0] * s, ty * s, tw * s, 24.0 * s, 12.0 * s); }
                 Painter::pill(&mut pm, r[0] * s, ty * s, tw * s, 24.0 * s, 12.0 * s, frame);
                 p.text_k(&mut pm, &t, (r[0] + 8.0) * s, (ty + 12.0) * s, 11.0 * s, text, 5);
             } else {
@@ -259,10 +294,13 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, cap: &C
     let bw = 10.0 + seg_w + 14.0 + 1.0 + 10.0 + tool_ws.iter().sum::<f32>() + 6.0 * tools.len() as f32 + 10.0 + 1.0 + 10.0 + 46.0 + 10.0;
     let bh = 78.0;
     let (bx, by) = ((lw - bw) / 2.0, lh - 36.0 - bh);
+    let glassy = crate::draw::look().liquid;
+    if glassy { frost(&mut pm, bx * s, by * s, bw * s, bh * s, 20.0 * s); }
     Painter::pill(&mut pm, bx * s, by * s, bw * s, bh * s, 20.0 * s, frame);
     // the hint over it
     let hint = if cap.mode == Mode::Screen { "Click a screen" } else { "Drag to pick an area   ·   F for the whole screen   ·   Esc to cancel" };
     let hw = p.width(hint, 11.5 * s) / s + 24.0;
+    if glassy { frost(&mut pm, ((lw - hw) / 2.0) * s, (by - 40.0) * s, hw * s, 30.0 * s, 15.0 * s); }
     Painter::pill(&mut pm, ((lw - hw) / 2.0) * s, (by - 40.0) * s, hw * s, 30.0 * s, 15.0 * s, frame);
     p.text_k(&mut pm, hint, ((lw - hw) / 2.0 + 12.0) * s, (by - 25.0) * s, 11.5 * s, text, 0);
     // photo / video, an area / a screen
@@ -276,7 +314,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, cap: &C
             if *on { Painter::pill(&mut pm, ox * s, (sy + 3.0) * s, ow * s, 24.0 * s, 7.0 * s, text); }
             else if cap.hover == Some(*hit) { Painter::pill(&mut pm, ox * s, (sy + 3.0) * s, ow * s, 24.0 * s, 7.0 * s, alpha(text, 0.12)); }
             let tw = p.width(label, 11.5 * s) / s;
-            p.text_k(&mut pm, label, (ox + (ow - tw) / 2.0) * s, (sy + 15.0) * s, 11.5 * s, if *on { frame } else { text }, if *on { 5 } else { 0 });
+            p.text_k(&mut pm, label, (ox + (ow - tw) / 2.0) * s, (sy + 15.0) * s, 11.5 * s, if *on { alpha_to(frame, 1.0) } else { text }, if *on { 5 } else { 0 });
             hits.push((ox, sy + 3.0, ow, 24.0, *hit));
         }
     }

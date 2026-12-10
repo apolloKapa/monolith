@@ -101,6 +101,9 @@ pub fn check(user: &str, password: &str) -> bool {
 #[cfg(not(target_os = "openbsd"))]
 fn check_pam(user: &str, password: &str) -> bool {
     if user.is_empty() { return false; }
+    // (FreeBSD: PAM checks a password only as root, the hashes being root's: the helper does)
+    #[cfg(target_os = "freebsd")]
+    if let Some(ok) = check_helper(password) { return ok; }
     let (Ok(service), Ok(u), Ok(pw)) = (std::ffi::CString::new(service()), std::ffi::CString::new(user), std::ffi::CString::new(password)) else { return false };
     let answers = Answers { user: u.clone(), password: pw };
     let conv = pam::Conv { conv: Some(converse), appdata: &answers as *const Answers as *mut libc::c_void };
@@ -123,30 +126,38 @@ fn check_pam(user: &str, password: &str) -> bool {
 /// installer builds and makes set-group-ID auth. It is handed the password on its input and checks
 /// it for the user who runs it, never a name it's given (so it can't be used to try passwords on
 /// someone else's account); its exit status is the answer
-#[cfg(target_os = "openbsd")]
+/// (FreeBSD: the same helper, set-user-ID root there, PAM's answer; see native/freebsd)
+#[cfg(any(target_os = "openbsd", target_os = "freebsd"))]
 const AUTH_HELPERS: [&str; 2] = ["/usr/local/libexec/monolith-auth", "/usr/libexec/monolith-auth"];
 
 #[cfg_attr(feature = "locktest", allow(dead_code))]
 #[cfg(target_os = "openbsd")]
 fn check_pam(user: &str, password: &str) -> bool {
+    if user.is_empty() { return false; }
+    check_helper(password).unwrap_or_else(|| {
+        eprintln!("lock: no monolith-auth helper ({}): the password can't be checked; run the installer again", AUTH_HELPERS[0]);
+        false
+    })
+}
+
+/// the helper's answer; None without one
+#[cfg_attr(feature = "locktest", allow(dead_code))]
+#[cfg(any(target_os = "openbsd", target_os = "freebsd"))]
+fn check_helper(password: &str) -> Option<bool> {
     use std::io::Write;
     use std::process::{Command, Stdio};
-    if user.is_empty() { return false; }
-    let Some(helper) = AUTH_HELPERS.iter().find(|p| std::path::Path::new(p).is_file()) else {
-        eprintln!("lock: no monolith-auth helper ({}): the password can't be checked; run the installer again", AUTH_HELPERS[0]);
-        return false;
-    };
-    let Ok(mut c) = Command::new(helper).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return false };
+    let helper = AUTH_HELPERS.iter().find(|p| std::path::Path::new(p).is_file())?;
+    let Ok(mut c) = Command::new(helper).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return Some(false) };
     let mut pw = password.as_bytes().to_vec();
     pw.push(b'\n');
     let wrote = c.stdin.take().is_some_and(|mut i| i.write_all(&pw).is_ok());
     for b in pw.iter_mut() { unsafe { std::ptr::write_volatile(b, 0) }; }
     let ok = c.wait().is_ok_and(|s| s.success());
-    wrote && ok
+    Some(wrote && ok)
 }
 
 /// a few passes of a box blur over a small picture, across then down (any channel order)
-fn blur(px: &mut [u8], w: usize, h: usize, r: usize, passes: usize) {
+pub(crate) fn blur(px: &mut [u8], w: usize, h: usize, r: usize, passes: usize) {
     let mut tmp = vec![0u8; px.len()];
     for _ in 0..passes {
         for y in 0..h { for x in 0..w { for c in 0..4 {

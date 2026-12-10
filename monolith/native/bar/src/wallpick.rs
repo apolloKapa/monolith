@@ -58,7 +58,12 @@ pub fn list() -> Vec<PathBuf> {
         let Ok(rd) = std::fs::read_dir(folder) else { return };
         for f in rd.flatten() {
             let p = f.path();
+            // (hidden ones (".name") aren't the user's pictures: a thumbnail cache, an editor's
+            // backup; they came first, as blank cards)
+            if f.file_name().to_string_lossy().starts_with('.') { continue; }
             if p.is_dir() { if deeper { more.push(p); } continue; }
+            // (an empty file isn't a picture: a blank card, and a fresh install could pick it)
+            if std::fs::metadata(&p).is_ok_and(|m| m.len() == 0) { continue; }
             let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
             if p.is_file() && (["jpg", "jpeg", "png", "webp"].contains(&ext.as_str()) || VIDEO_EXTS.contains(&ext.as_str())) { out.push(p); }
         }

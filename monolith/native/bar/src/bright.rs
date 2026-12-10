@@ -71,6 +71,10 @@ fn backlight() -> Option<u32> {
     if cfg!(target_os = "openbsd") {
         return out("wsconsctl", &["-n", "display.brightness"]).and_then(|s| parse_wscons(&s));
     }
+    // (FreeBSD: backlight(8), its base system's, a laptop's panel; -q says only the number)
+    if cfg!(target_os = "freebsd") {
+        return out("backlight", &["-q"]).and_then(|s| s.trim().parse::<f32>().ok()).map(|v| v.round().clamp(0.0, 100.0) as u32);
+    }
     out("brightnessctl", &["-c", "backlight", "-m"]).and_then(|s| s.lines().next()?.split(',').nth(3)?.trim_end_matches('%').parse().ok())
 }
 
@@ -129,6 +133,10 @@ fn write_back(v: u32) {
         let _ = Command::new("wsconsctl").arg(format!("display.brightness={v}")).output();
         return;
     }
+    if cfg!(target_os = "freebsd") {
+        let _ = Command::new("backlight").arg(v.to_string()).output();
+        return;
+    }
     let _ = Command::new("brightnessctl").args(["-c", "backlight", "set", &format!("{v}%")]).output();
 }
 
@@ -140,8 +148,8 @@ pub fn run(asks: Receiver<Ask>, tx: Sender<Told>) {
         // key doesn't wait for it)
         let mut ddc: Option<Vec<Ddc>> = if back.is_none() { Some(monitors()) } else { None };
         let mut looked = Instant::now();
-        // (OpenBSD: wsconsctl, always there, stands for brightnessctl)
-        let tools = (cfg!(target_os = "openbsd") || has("brightnessctl"), has("ddcutil"));
+        // (OpenBSD: wsconsctl, always there, stands for brightnessctl; FreeBSD: backlight)
+        let tools = (cfg!(any(target_os = "openbsd", target_os = "freebsd")) || has("brightnessctl"), has("ddcutil"));
         let publish = |back: &Option<u32>, ddc: &Option<Vec<Ddc>>| {
             *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = Some(Seen { back: *back, ddc: ddc.as_ref().map(|l| l.iter().map(|m| (m.name.clone(), m.v)).collect()), brightnessctl: tools.0, ddcutil: tools.1 });
         };

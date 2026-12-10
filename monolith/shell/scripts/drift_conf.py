@@ -14,6 +14,8 @@ again by itself when it changes. So Monolith keeps everything in ~/.config/drift
   my-config.toml   your config, as it was before Monolith (the one to edit: it's never changed)
   settings.json    what Settings set (Displays aside: DriftWM takes those live)
   keys             which keys: "monolith" (Monolith's layout, as on niri) or "own" (DriftWM's)
+  keymap.kdl       Monolith's keys in niri's words, as Settings changed them (made the first time
+                   a shortcut is changed there; until then niri's, or Monolith's own)
 and config.toml is made from them: yours, then Monolith's start line, its wallpaper (DriftWM's own
 background off), its keys and Settings' values. Your own keys always win. A config.toml changed by
 hand since it was made is kept beside it (monolith/config.toml.edited) before it's made again.
@@ -37,6 +39,7 @@ CONFIG = os.path.join(DIR, "config.toml")
 USER = os.path.join(MINE, "my-config.toml")
 SETTINGS = os.path.join(MINE, "settings.json")
 KEYS = os.path.join(MINE, "keys")
+KEYMAP = os.path.join(MINE, "keymap.kdl")
 BUILT = os.path.join(MINE, "built.sha256")
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODULES = next((d for d in (os.path.join(HOME, ".local", "share", "monolith", "install", "modules"),
@@ -85,8 +88,9 @@ def monolith_cmd():
 
 
 def keymap():
-    """Monolith's niri keymap (the shortcuts Settings changed are in niri's own copy)."""
-    for f in (os.path.join(CONF, "niri", "config", "keybinds.kdl"),
+    """Monolith's niri keymap: DriftWM's own copy, the one Settings changes shortcuts in
+    (scripts/keys.py), else niri's (the shortcuts Settings changed on niri are in it)."""
+    for f in (KEYMAP, os.path.join(CONF, "niri", "config", "keybinds.kdl"),
               os.path.join(MODULES or "", "..", "niri-keybinds.kdl"),
               os.path.join(MODULES or "", "..", "..", "config", "niri", "config", "keybinds.kdl")):
         if os.path.isfile(f):
@@ -199,6 +203,18 @@ def made(mode):
     c["autostart"] = auto
     env = c.get("env") if isinstance(c.get("env"), dict) else {}
     env.setdefault("QT_QPA_PLATFORMTHEME", "qt6ct")
+    # (DriftWM outlines where the other screens' views are on its canvas, a thin white box across
+    # the wallpaper; off, unless your config sets it)
+    out_t = c.get("output") if isinstance(c.get("output"), dict) else {}
+    outline = out_t.get("outline") if isinstance(out_t.get("outline"), dict) else {}
+    outline.setdefault("thickness", 0)
+    out_t["outline"] = outline
+    c["output"] = out_t
+    # (the "ghost cursor": a faded pointer DriftWM draws on the other screens, where the pointer
+    # is on its canvas; off, unless your config sets it)
+    cur = c.get("cursor") if isinstance(c.get("cursor"), dict) else {}
+    cur.setdefault("inactive_opacity", 0.0)
+    c["cursor"] = cur
     # (Monolith draws the wallpaper on the background layer: DriftWM's own would be over it)
     bg = c.get("background") if isinstance(c.get("background"), dict) else {}
     bg["type"] = "none"

@@ -97,8 +97,10 @@ def action(name, args):
         return "center-window"
     if name == "switch-layout":
         return "switch-layout " + (args[0] if args else "next")
+    # (niri asks before it quits; DriftWM's quit is at once, so one slip of Super+M ended the
+    # session, back at the login screen. Monolith's power menu asks: Log out is one of its choices)
     if name == "quit":
-        return "quit"
+        return "spawn " + MONOLITH + " msg toggle power"
     # (niri's overview: the whole canvas at once)
     if name == "toggle-overview":
         return "zoom-to-fit"

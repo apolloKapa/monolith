@@ -10,8 +10,18 @@
 # Alpine's ls, sed, grep… are busybox's: GNU's (coreutils, findutils, grep, sed, gawk, util-linux)
 # come as packages and take their place.
 
+#
+# Chimera Linux: apk too (apk v3), with its own names (chimera-map.txt) and its main and user
+# repositories. Its tools are FreeBSD's (chimerautils), with GNU's options the scripts use, except
+# sed -i: GNU sed (gsed) is linked as sed in the gnubin folder. Its compiler is clang (base-devel);
+# its services are dinit's (service.sh), its seat elogind's; root is doas's (the wheel group).
+
+APK_CHIMERA=false
+grep -qsxE 'ID="?chimera"?' "${OS_RELEASE:-/etc/os-release}" && APK_CHIMERA=true
 APK_MAP_FILE="$PM_MODULES_DIR/apk-map.txt"
+[ "$APK_CHIMERA" = true ] && APK_MAP_FILE="$PM_MODULES_DIR/chimera-map.txt"
 APK_GNUBIN="${XDG_DATA_HOME:-$HOME/.local/share}/monolith-gnubin"
+APK_OS="Alpine Linux"; [ "$APK_CHIMERA" = true ] && APK_OS="Chimera Linux"
 
 PM_BOOTSTRAP_TOOLS=(fzf jq curl git pciutils unzip fontconfig python)   # (python: the installer's own messages)
 # (the GNU tools the scripts are written with; D-Bus, a login session (elogind) and polkit with it;
@@ -19,6 +29,8 @@ PM_BOOTSTRAP_TOOLS=(fzf jq curl git pciutils unzip fontconfig python)   # (pytho
 # screen checks the password with)
 PM_EXTRA_PKGS=(dbus elogind polkit coreutils findutils grep sed gawk util-linux diffutils procps-ng psmisc
                bash ncurses seatd xwayland mesa-dri-gallium font-dejavu linux-pam)
+# (Chimera: D-Bus, elogind and turnstile run from the start; GNU sed for its -i)
+[ "$APK_CHIMERA" = true ] && { PM_BOOTSTRAP_TOOLS+=(sed bash); PM_EXTRA_PKGS=(polkit sed util-linux bash ncurses xwayland mesa-dri-gallium font-dejavu linux-pam); }
 PM_SDDM_EXTRA_PKGS=()
 
 declare -gA APK_MAP=()
@@ -27,10 +39,19 @@ while read -r _name _rest; do
 done < <(sed -e 's/#.*//' "$APK_MAP_FILE" | awk 'NF>1{n=$1; $1=""; sub(/^ /,""); print n, $0}')
 unset _name _rest
 
-# Alpine, or a distro made from it (postmarketOS)
+# Alpine, or a distro made from it (postmarketOS); Chimera
 pm_supports_os() {
     local f="${OS_RELEASE:-/etc/os-release}"
+    [ "$APK_CHIMERA" = true ] && return 0
     grep -qsE '^ID(_LIKE)?="?[^"]*\b(alpine|postmarketos)\b' "$f" || command -v apk &>/dev/null
+}
+
+# (Chimera: GNU sed as sed, first on the PATH; the monolith command puts that folder first too)
+apk_gnubin() {
+    [ "$APK_CHIMERA" = true ] || return 0
+    command -v gsed >/dev/null 2>&1 || return 0
+    mkdir -p "$APK_GNUBIN" && ln -sf "$(command -v gsed)" "$APK_GNUBIN/sed"
+    case ":$PATH:" in *":$APK_GNUBIN:"*) ;; *) export PATH="$APK_GNUBIN:$PATH" ;; esac
 }
 
 # root through doas when there's no sudo: sudo's words carried over (-n kept; -v is a check)
@@ -64,10 +85,16 @@ SH
 apk_need_root() {
     [ "$(id -u)" -eq 0 ] && return 0
     command -v sudo >/dev/null 2>&1 && return 0
-    command -v doas >/dev/null 2>&1 && { [ -f /etc/doas.conf ] || [ -d /etc/doas.d ]; } && return 0
+    command -v doas >/dev/null 2>&1 && { [ -f /etc/doas.conf ] || [ -d /etc/doas.d ]; } \
+        && { [ "$APK_CHIMERA" != true ] || id -Gn | tr ' ' '\n' | grep -qx wheel; } && return 0
     printf '\n\e[31m[ ERROR ]\e[0m Monolith installs its packages with sudo or doas, and neither is set up here.\n' >&2
-    printf 'As root (su -), run:  apk add doas && echo "permit persist :wheel" > /etc/doas.d/wheel.conf\n' >&2
-    printf 'and make sure you are in the wheel group (addgroup %s wheel). Then run the installer again.\n' "$(id -un)" >&2
+    if [ "$APK_CHIMERA" = true ]; then
+        printf 'Chimera lets the wheel group use doas: as root (su -), run:  usermod -a -G wheel %s\n' "$(id -un)" >&2
+        printf 'then log in again and run the installer again.\n' >&2
+    else
+        printf 'As root (su -), run:  apk add doas && echo "permit persist :wheel" > /etc/doas.d/wheel.conf\n' >&2
+        printf 'and make sure you are in the wheel group (addgroup %s wheel). Then run the installer again.\n' "$(id -un)" >&2
+    fi
     exit 1
 }
 apk_root_shim
@@ -173,6 +200,13 @@ apk_install() {
 pm_prepare_repos() {
     apk_need_root
     apk_root_shim
+    # (Chimera: its user repository too, where niri, librewolf and more are; a package turns it on)
+    if [ "$APK_CHIMERA" = true ]; then
+        apk_pkg_installed chimera-repo-user || sudo apk add chimera-repo-user >/dev/null 2>&1 || true
+        sudo apk update >/dev/null 2>&1 || true
+        apk_gnubin
+        return 0
+    fi
     # (the community repository: most of what Monolith wants is there. setup-alpine leaves it
     # commented out unless asked; it's the one next to main, same version)
     local f=/etc/apk/repositories main
@@ -193,10 +227,11 @@ pm_prepare_repos() {
 pm_bootstrap_install() {
     apk_split "$@"
     apk_install "${APK_PKGS[@]}"
+    apk_gnubin
 }
 
-# no AUR helper here
-pm_bootstrap_helper() { return 0; }
+# no AUR helper here (Chimera: gsed linked, it may have been there already)
+pm_bootstrap_helper() { apk_gnubin; return 0; }
 
 pm_full_upgrade() {
     echo -e "\n\e[36m[ INFO ]\e[0m $(t "installer.deps.syncing" "cmd=apk upgrade")"
@@ -211,9 +246,11 @@ pm_install_batch() {
         echo -e "\e[36m[ INFO ]\e[0m Installing ${#APK_PKGS[@]} packages with apk\n"
         apk_install "${APK_PKGS[@]}" || true
     fi
-    for s in "${APK_NONE[@]}"; do echo -e "\e[33m[ WARN ]\e[0m $s isn't available for Alpine Linux"; done
+    for s in "${APK_NONE[@]}"; do echo -e "\e[33m[ WARN ]\e[0m $s isn't available for $APK_OS"; done
     for s in "${srcs[@]}"; do apk_src_installed "$s" || apk_build_src "$s" "${SAFE_JOBS:-2}" || true; done
     for s in "${flatpaks[@]}"; do apk_flatpak "$s" || true; done
+    # (Chimera: GNU sed may have come in this batch)
+    apk_gnubin
     # (what Alpine has no package for was said above, once: not tried again one by one and called a failure)
     local left=() p
     for p in $(pm_missing_pkgs "$@"); do [ "$(apk_spec "$p")" = none ] || left+=("$p"); done
@@ -225,8 +262,8 @@ pm_install_pkg() {
     spec="$(apk_spec "$1")"
     case "$spec" in
         "") return 0 ;;
-        none) echo "$1 isn't available for Alpine Linux"; return 1 ;;
-        unknown:*) echo "No Alpine package known for $1"; return 1 ;;
+        none) echo "$1 isn't available for $APK_OS"; return 1 ;;
+        unknown:*) echo "No $APK_OS package known for $1"; return 1 ;;
         src:*) apk_build_src "${spec#src:}" "${2:-2}" ;;
         flatpak:*) apk_flatpak "${spec#flatpak:}" ;;
         *) apk_split "$1"; apk_install "${APK_PKGS[@]}" && pm_is_installed "$1" ;;
@@ -253,7 +290,8 @@ apk_build_src() {
     case "$name" in
         matugen)
             # (a Rust crate: cargo builds the newest release; --locked, with the versions it was tested with)
-            apk_install build-base rust cargo pkgconf >/dev/null || return 1
+            if [ "$APK_CHIMERA" = true ]; then apk_install clang rust cargo pkgconf >/dev/null || return 1
+            else apk_install build-base rust cargo pkgconf >/dev/null || return 1; fi
             CARGO_BUILD_JOBS="$jobs" cargo install --locked --root "$root" matugen && rc=0
             ;;
         wl-clip-persist)

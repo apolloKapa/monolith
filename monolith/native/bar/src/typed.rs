@@ -213,6 +213,15 @@ pub fn faded(c: Color, a: f32) -> Color { Color::from_rgba(c.red(), c.green(), c
 
 /// how much of a field's hint shows (1: all of it): it fades out as the first letter comes and
 /// back in when the last one goes
+/// what's typed as a field `room` wide (device pixels) shows it: all of it when it fits, else its
+/// end after "…", so the last letters and the caret stay in the field (it ran out past the field)
+pub fn fit_end<'a>(p: &mut crate::draw::Painter, t: &'a str, px: f32, room: f32) -> std::borrow::Cow<'a, str> {
+    if p.width(t, px) <= room { return t.into(); }
+    let mut c: Vec<char> = t.chars().collect();
+    while c.len() > 1 && p.width(&format!("…{}", c.iter().collect::<String>()), px) > room { c.remove(0); }
+    format!("…{}", c.into_iter().collect::<String>()).into()
+}
+
 pub fn hint(id: u64, empty: bool) -> f32 {
     let secs = draw::ms(HINT_MS);
     if secs <= 0.0 { return empty as u8 as f32; }

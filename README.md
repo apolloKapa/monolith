@@ -3,7 +3,7 @@ MONOLITH IS IN BETA AT THE MOMENT!
 
 **A really good Linux shell :3**
 
-My Linux desktop (Arch, Gentoo, Fedora, Void, Alpine or NixOS; OpenBSD too): [niri](https://github.com/YaLTeR/niri) or [Hyprland](https://hyprland.org) (sway, mango and DriftWM too) running **Monolith**, my desktop shell, plus my niri config, keybinds and helper scripts.
+My Linux desktop (Arch, Gentoo, Fedora, Void, Alpine, Chimera or NixOS; OpenBSD and FreeBSD too): [niri](https://github.com/YaLTeR/niri) or [Hyprland](https://hyprland.org) (sway, mango and DriftWM too) running **Monolith**, my desktop shell, plus my niri config, keybinds and helper scripts.
 
 The shell is one Rust program, `monolith-bar`: the bar, the dock, every menu, Settings, the desktop widgets, notifications, the lock screen and the wallpaper. Since 7.0.0 it's written from scratch in Rust (it draws everything itself, straight to Wayland); it replaced the earlier Quickshell/QML shell, and needs neither Quickshell nor Qt. What changed in each version is in [the changelog](monolith/native/bar/CHANGELOG.md), which Settings → General → Updates & about shows too.
 
@@ -12,13 +12,17 @@ The shell is one Rust program, `monolith-bar`: the bar, the dock, every menu, Se
 ## Install
 
 One command, on Arch or an Arch-based distro (CachyOS, EndeavourOS, ...), on Gentoo, on Fedora (Workstation or another
-Fedora with dnf; not the image-based Silverblue/Kinoite/Bazzite), on Void Linux (glibc or musl) or on Alpine Linux, as your normal user:
+Fedora with dnf; not the image-based Silverblue/Kinoite/Bazzite), on Void Linux (glibc or musl), on Alpine Linux, on Chimera Linux or on FreeBSD, as your normal user:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/apolloKapa/monolith/main/install/get.sh | bash
 ```
 
 **Alpine** needs bash and curl for that command first: `doas apk add bash curl`. The installer turns on the community repository, uses doas when there's no sudo, puts GNU's coreutils, grep, sed and findutils in place of busybox's, sets up D-Bus, elogind and NetworkManager with OpenRC (if Alpine's own `networking` service is on, it says how to take it out, so the two don't fight), and builds the shell (musl) and what Alpine doesn't package (matugen, cliphist, wl-clip-persist, cava, qt6ct, wooz) from source.
+
+**Chimera Linux** needs bash and curl first too: `doas apk add bash curl` (you need to be in the wheel group, which Chimera's doas lets in). The installer turns on Chimera's user repository (`chimera-repo-user`), puts GNU sed in front of Chimera's own (its other tools are FreeBSD's, with the GNU options the scripts use), enables NetworkManager and the login screen with dinit (D-Bus, elogind and PipeWire already run there), and builds the shell (musl) and matugen from source. Chimera has niri and sway (as SwayFX); it has no Hyprland or mango packages, so the installer offers those only when they're already installed.
+
+**FreeBSD** (15 or later, amd64) needs bash, curl and sudo first. As root (`su -`): `pkg install -y bash curl sudo`, then `echo "%wheel ALL=(ALL:ALL) ALL" > /usr/local/etc/sudoers.d/wheel` and `pw groupmod wheel -m yourname`. Then the command above, as your normal user. FreeBSD has niri, Hyprland, mango, sway (as SwayFX) and sddm. The installer links GNU's coreutils, sed, grep, find and awk under their usual names for Monolith's scripts (FreeBSD's own stay as they are for everything else), turns on D-Bus, seatd and powerd, adds your graphics card's driver (amdgpu or i915kms from drm-kmod; NVIDIA's you add yourself) to `kld_list`, adds you to the `video` group (the screen and the backlight) and the `operator` group (shutting down and restarting from Monolith's menus), and builds the shell with the rust package. Sound is FreeBSD's own (OSS): the volume, mute and the volume keys use `mixer`, and Monolith's sounds play with sndio's `aucat`. The lock screen checks your password through a small set-user-ID helper (`/usr/local/libexec/monolith-auth`, built from `monolith/native/freebsd/monolith-auth.c`), since FreeBSD's PAM can only read passwords as root; it only ever checks the password of the user who runs it. The network menu shows what `ifconfig` says (joining a network is root's there, in `rc.conf`), Bluetooth isn't there (FreeBSD's is its own), and brightness is `backlight`'s.
 
 **OpenBSD** (8.0 or later, amd64) uses the same installer, from a clone: see [Install on OpenBSD](#install-on-openbsd) below.
 
@@ -81,15 +85,9 @@ What's different from Linux:
 - **Packages** come from `pkg_add`. Apps OpenBSD doesn't package (Mission Center, cava, matugen, SongRec, Bluetooth, NetworkManager) are left out and said so. The network menu shows your cards, the Wi-Fi network you're on and your addresses (from `ifconfig`); joining a network is root's there (`doas ifconfig iwm0 join NAME wpakey KEY`, or `/etc/hostname.iwm0`). OpenBSD has no Bluetooth, and no GPU readings for the stats.
 - **The shell's program is built on your PC** with the `rust` package (a few minutes): the ready-made build is Linux's.
 - **The lock screen** checks your password with BSD Auth through a small helper, `/usr/local/libexec/monolith-auth` (set-group-ID `auth`, as OpenBSD's own screen lockers are; it only checks the password of the user who runs it).
-- **Services**: D-Bus (`messagebus`), `apmd` (battery, sleep) and `seatd` are turned on with rcctl, and you're added to the `_seatd` group (it counts from your next login).
+- **Services**: D-Bus (`messagebus`), `apmd` (battery, sleep) and `seatd` are turned on with rcctl, and you're added to the `_seatd` group and the `_shutdown` group (for Shut down and Restart in the menus; it allows nothing else). Both count from your next login.
 - **Your password** is asked in the terminal after the review page, not on the installer's own page: doas only takes it from the terminal.
-- **No login screen**: log in on the text console and run `monolith session` (niri, or mango when that's what you picked). Stop xenodm first if it runs (`doas rcctl disable xenodm`). To start it by itself when you log in on the first console, add this to `~/.profile`:
-
-  ```sh
-  if [ "$(tty)" = /dev/ttyC0 ] && [ -z "$WAYLAND_DISPLAY" ] && [ -x "$HOME/.local/bin/monolith" ]; then
-      exec "$HOME/.local/bin/monolith" session niri
-  fi
-  ```
+- **No login screen**: Monolith starts when you log in on the first text console (the installer adds a few lines to `~/.profile` for it; `monolith remove` takes them out). The other consoles (Ctrl+Alt+F2 and on) stay plain, a way in if the desktop won't start; `monolith session` starts it by hand there. Stop xenodm first if it runs (`doas rcctl disable xenodm`).
 - **Brightness** of a laptop's screen (keys, control center, Settings → Displays) goes through `wsconsctl display.brightness`, which works for the user logged in on the console.
 - **Sound** is sndio's or PipeWire's, whichever runs. The GNU tools the scripts use come as packages and are linked under their usual names in `~/.local/share/monolith-gnubin`.
 

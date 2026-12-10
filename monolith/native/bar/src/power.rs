@@ -28,7 +28,7 @@ fn commands(what: &str, systemd: bool) -> Vec<(&'static str, Vec<&'static str>)>
         _ => {
             v.push(("openrc-shutdown", vec!["-p", "now"])); v.push(("poweroff", vec![]));
             // (OpenBSD: -p powers off, -h only halts; root's or the operator group's)
-            if cfg!(target_os = "openbsd") { v.push(("shutdown", vec!["-p", "now"])); }
+            if cfg!(any(target_os = "openbsd", target_os = "freebsd")) { v.push(("shutdown", vec!["-p", "now"])); }
             v.push(("shutdown", vec!["-h", "now"]));
         }
     }

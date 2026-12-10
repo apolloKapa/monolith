@@ -106,7 +106,7 @@ fn without_variations(bytes: &mut [u8]) -> bool {
 }
 
 /// a character worth looking for in another font: one that's drawn (not a space, a control or a
-/// joiner) and not an emoji (those have their own font and pictures)
+/// joiner); emoji too, in their plain outline font (only the emoji list has the colour pictures)
 /// a character that's there but never seen: a control one, a direction mark, a joiner, a
 /// variation selector. An app's text can be full of them (Discord wraps every name and channel in
 /// direction marks); written with the text font they came out as its "no such letter" box
@@ -118,7 +118,10 @@ pub(crate) fn unseen(ch: char) -> bool {
 
 fn spare_worth(ch: char) -> bool {
     let c = ch as u32;
-    !(ch.is_whitespace() || ch.is_control() || c < 0xa0 || c >= 0x1f000 || (0x200b..=0x200f).contains(&c) || (0x2060..=0x206f).contains(&c) || (0xfe00..=0xfe0f).contains(&c) || (0xe000..=0xf8ff).contains(&c))
+    // (emoji too, U+1F000 to U+1FAFF, from a plain outline font (Noto Emoji): they were left out and
+    // showed as empty boxes in notifications, song and window titles. Not the skin-tone marks
+    // (U+1F3FB-F: a second shape after the emoji) nor the tags and such past U+1FAFF)
+    !(ch.is_whitespace() || ch.is_control() || c < 0xa0 || c >= 0x1fb00 || (0x1f3fb..=0x1f3ff).contains(&c) || (0x200b..=0x200f).contains(&c) || (0x2060..=0x206f).contains(&c) || (0xfe00..=0xfe0f).contains(&c) || (0xe000..=0xf8ff).contains(&c))
 }
 
 /// A weight's own file beside the font's: the shell's fonts are drawn at the weight their file
@@ -2878,8 +2881,9 @@ mod text_font_test {
 
     #[test]
     fn only_drawn_characters_are_looked_for_elsewhere() {
-        assert!(spare_worth('→') && spare_worth('日') && spare_worth('é'));
-        assert!(!spare_worth(' ') && !spare_worth('a') && !spare_worth('\u{200d}') && !spare_worth('\u{fe0f}') && !spare_worth('😀'));
+        // (emoji too: outside the emoji list they came out as boxes; not a skin-tone mark)
+        assert!(spare_worth('→') && spare_worth('日') && spare_worth('é') && spare_worth('😀') && spare_worth('🎉'));
+        assert!(!spare_worth(' ') && !spare_worth('a') && !spare_worth('\u{200d}') && !spare_worth('\u{fe0f}') && !spare_worth('\u{1f3fb}') && !spare_worth('\u{e0067}'));
     }
 
     #[test]

@@ -3,6 +3,8 @@
 detect_init_system() {
     # (OpenBSD: rc.d, run with rcctl)
     [ "$(uname -s)" = OpenBSD ] && { echo rcctl; return; }
+    # (FreeBSD: rc.d, switched on in rc.conf with sysrc, run with service)
+    [ "$(uname -s)" = FreeBSD ] && { echo fbsdrc; return; }
     # what runs as PID 1 says it for sure (Artix: whichever of OpenRC, runit, dinit or s6 it was
     # installed with, the others' folders possibly there too); the folders and commands otherwise
     case "$(cat /proc/1/comm 2>/dev/null)" in
@@ -47,7 +49,8 @@ service_pick() {
         case "$init_sys" in
             openrc) [ -e "/etc/init.d/$n" ] && { echo "$n"; return; } ;;
             runit) [ -d "$sv/$n" ] && { echo "$n"; return; } ;;
-            dinit) [ -e "/etc/dinit.d/$n" ] && { echo "$n"; return; } ;;
+            # (Chimera keeps the system's services in /usr/lib/dinit.d)
+            dinit) { [ -e "/etc/dinit.d/$n" ] || [ -e "/usr/lib/dinit.d/$n" ]; } && { echo "$n"; return; } ;;
             s6) { [ -d "/etc/s6/sv/$n" ] || [ -d "/etc/s6/sv/$n-srv" ]; } && { echo "$n"; return; } ;;
             *) echo "$1"; return ;;
         esac
@@ -102,8 +105,11 @@ enable_system_service() {
             if [ "$now" = true ]; then
                 sudo dinitctl enable "$svc" 2>/dev/null || sudo dinitctl start "$svc" 2>/dev/null || true
             elif [ -d /etc/dinit.d/boot.d ]; then
-                # (at boot only: what `dinitctl enable` does, without the starting)
-                [ -e "/etc/dinit.d/boot.d/$svc" ] || sudo ln -s "../$svc" "/etc/dinit.d/boot.d/$svc" 2>/dev/null || true
+                # (at boot only: what `dinitctl enable` does, without the starting; the service
+                # file is in /etc/dinit.d, or in /usr/lib/dinit.d on Chimera)
+                local f="../$svc"
+                [ ! -e "/etc/dinit.d/$svc" ] && [ -e "/usr/lib/dinit.d/$svc" ] && f="/usr/lib/dinit.d/$svc"
+                [ -e "/etc/dinit.d/boot.d/$svc" ] || sudo ln -s "$f" "/etc/dinit.d/boot.d/$svc" 2>/dev/null || true
             else
                 sudo dinitctl enable "$svc" 2>/dev/null || true
             fi
@@ -118,6 +124,11 @@ enable_system_service() {
                     SVC_LATER+=("$svc")
                 fi
             fi
+            ;;
+        fbsdrc)
+            [ -e "/etc/rc.d/$svc" ] || [ -e "/usr/local/etc/rc.d/$svc" ] || return 0
+            sudo sysrc "${svc}_enable=YES" >/dev/null 2>&1 || true
+            [ "$now" = true ] && { sudo service "$svc" start >/dev/null 2>&1 || true; }
             ;;
         rcctl)
             [ -e "/etc/rc.d/$svc" ] || return 0
@@ -165,6 +176,11 @@ disable_system_service() {
                 sudo sv down "$svc" >/dev/null 2>&1 || true
                 sudo rm -f "$on/$svc" 2>/dev/null || true
             fi
+            ;;
+        fbsdrc)
+            { [ -e "/etc/rc.d/$svc" ] || [ -e "/usr/local/etc/rc.d/$svc" ]; } || return 0
+            sudo service "$svc" stop >/dev/null 2>&1 || true
+            sudo sysrc "${svc}_enable=NO" >/dev/null 2>&1 || true
             ;;
         rcctl)
             [ -e "/etc/rc.d/$svc" ] || return 0
@@ -242,9 +258,33 @@ setup_services() {
         # (apmd: the CPU's speed set by the load, as power-profiles-daemon's "balanced")
         [ -n "$(rcctl get apmd flags 2>/dev/null)" ] || sudo rcctl set apmd flags -A >/dev/null 2>&1 || true
         # (seatd: the seat's users are the _seatd group's; you join it, taking effect at your next login)
-        if grep -q '^_seatd:' /etc/group 2>/dev/null && ! id -Gn | tr ' ' '\n' | grep -qx _seatd; then
-            sudo usermod -G _seatd "$(id -un)" 2>/dev/null || true
-        fi
+        # (shutting down and restarting from Monolith's menus: shutdown(8) is root's and the
+        # _shutdown group's, and that group allows nothing else; you join it too)
+        local g
+        for g in _seatd _shutdown; do
+            if grep -q "^$g:" /etc/group 2>/dev/null && ! id -Gn | tr ' ' '\n' | grep -qx "$g"; then
+                sudo usermod -G "$g" "$(id -un)" 2>/dev/null || true
+            fi
+        done
+        openbsd_autostart
+        return 0
+    fi
+
+    # FreeBSD: D-Bus, the seat the desktops run on (seatd), the CPU's speed set by the load (powerd),
+    # and the graphics driver for the card (drm-kmod's: amdgpu, i915kms), loaded at every boot.
+    # Its network is its own (rc.conf): nothing else here
+    if [ "$init_sys" = fbsdrc ]; then
+        local s
+        for s in dbus seatd powerd; do enable_system_service "$s" fbsdrc; done
+        fbsd_gpu_driver
+        # (video: the graphics card and the backlight; operator: shutting down and restarting from
+        # Monolith's menus, shutdown(8) being root's and operator's. From your next login)
+        local g
+        for g in video operator; do
+            if grep -q "^$g:" /etc/group 2>/dev/null && ! id -Gn | tr ' ' '\n' | grep -qx "$g"; then
+                sudo pw groupmod "$g" -m "$(id -un)" 2>/dev/null || true
+            fi
+        done
         return 0
     fi
 
@@ -292,4 +332,47 @@ setup_services() {
     if compgen -G "/sys/class/bluetooth/*" >/dev/null; then
         enable_system_service "$(service_pick "$init_sys" bluetooth bluetoothd)" "$init_sys"
     fi
+}
+
+# FreeBSD: the kernel's graphics driver for the card here (drm-kmod), in rc.conf's kld_list, and
+# loaded now. AMD: amdgpu; Intel: i915kms. A radeonkms already there (a card older than GCN, which
+# amdgpu doesn't take) is kept. NVIDIA's is its own package (nvidia-drm-kmod): said, not done
+fbsd_gpu_driver() {
+    local pci drv=""
+    pci=$(pciconf -lv 2>/dev/null | awk '/^vgapci/ {v=1; next} v && /vendor/ {print; v=0}')
+    case "$pci" in
+        *"Advanced Micro Devices"* | *AMD* | *ATI*) drv=amdgpu ;;
+        *Intel*) drv=i915kms ;;
+        *NVIDIA* | *nvidia*)
+            echo -e "  \e[33m[ WARN ]\e[0m NVIDIA graphics: install nvidia-drm-kmod and add nvidia-drm to kld_list in /etc/rc.conf (see the FreeBSD Handbook)"
+            return 0 ;;
+        *) return 0 ;;
+    esac
+    case " $(sysrc -n kld_list 2>/dev/null) " in *" $drv "* | *" radeonkms "*) return 0 ;; esac
+    sudo sysrc "kld_list+=$drv" >/dev/null 2>&1 || true
+    sudo kldload "$drv" >/dev/null 2>&1 || true
+}
+
+# OpenBSD has no login screen of Monolith's: the desktop starts when you log in on the first
+# console (ttyC0), from ~/.profile, as the README said to do by hand. The other consoles
+# (Ctrl+Alt+F2 on) stay plain, a way in if the desktop won't start. Added once, between markers
+# `monolith remove` takes out; the desktop is the one picked (niri or mango)
+openbsd_autostart() {
+    local prof="$HOME/.profile" wm=niri
+    [ "${DESKTOP:-niri}" = mango ] && wm=mango
+    if grep -q '^# >>> monolith autostart' "$prof" 2>/dev/null; then
+        # (picked again: the desktop it starts follows)
+        sed -i "s|monolith\" session [a-z]*\$|monolith\" session $wm|" "$prof"
+        return 0
+    fi
+    [ -f "$prof" ] && cp -n "$prof" "$prof.before-monolith"
+    cat >> "$prof" <<EOF
+
+# >>> monolith autostart (Monolith on the first console; \`monolith remove\` takes it out) >>>
+if [ "\$(tty)" = /dev/ttyC0 ] && [ -z "\$WAYLAND_DISPLAY" ] && [ -x "\$HOME/.local/bin/monolith" ]; then
+    exec "\$HOME/.local/bin/monolith" session $wm
+fi
+# <<< monolith autostart <<<
+EOF
+    echo -e "  ${C_GREEN}autostart:${RESET} Monolith starts when you log in on the first console (in ~/.profile)"
 }

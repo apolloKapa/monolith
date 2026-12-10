@@ -452,7 +452,10 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, t: &mut
     let sheen_on = false && moving && t.step == 0 && !intro && now > INTRO + 1500.0 && sheen_at < 1300.0;
     let finale = t.step == STEPS - 1 && moving && since(t.done_at, 1700.0) < 1.0;
     let key = look_key(p, w, h, s);
-    let sig = format!("{key}|{}|{:?}|{:?}|{}|{}|{}|{sheen_on}|{finale}", t.step, hover, crate::settings::stamp(), crate::i18n::lang(), crate::pages::pictures_gen(),
+    // (the intro in it too: its last frame keeps no places to click, and the first after it,
+    // nothing else having moved, was the same picture, never drawn: Begin, the language and Skip
+    // didn't answer a click at all)
+    let sig = format!("{key}|{}|{:?}|{:?}|{}|{}|{}|{sheen_on}|{finale}|{intro}", t.step, hover, crate::settings::stamp(), crate::i18n::lang(), crate::pages::pictures_gen(),
         if t.step == 3 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) } else { 0 });
     let anim = intro || fade < 1.0 || t.closing.is_some() || t.turn.is_some() || t.was_moving || sheen_on || finale || t.demo.is_some()
         || since(Some(t.entered), 900.0) < 1.0 || crate::finish::lava_on()

@@ -74,6 +74,12 @@ _hypr_write() {
 -- Monolith starting at login, and its environment. Rewritten on every update.
 -- Qt apps (and the shell) take their icons and colours from qt6ct
 hl.env("QT_QPA_PLATFORMTHEME", "qt6ct")
+-- ~/.local/bin on the PATH, where the monolith command is: a key of your own that runs
+-- "monolith settings" finds it (a login manager's session often starts without it)
+local home, path = os.getenv("HOME") or "", os.getenv("PATH") or "/usr/local/bin:/usr/bin:/bin"
+if home ~= "" and not (":" .. path .. ":"):find(":" .. home .. "/.local/bin:", 1, true) then
+  hl.env("PATH", home .. "/.local/bin:" .. path)
+end
 -- no switching a screen into HDR when a fullscreen app asks for it (Hyprland's own default, with
 -- its experimental-HDR warning). Want it? hl.config({ render = { cm_auto_hdr = 1 } }) in my-keys
 hl.config({ render = { cm_auto_hdr = 0 } })
@@ -125,8 +131,11 @@ _hypr_turn_off() {
     # shell it is (the keys come back as Monolith's in Monolith's file)
     [ -n "$(hypr_keys_source)" ] && python3 "$HYPR_MODULES/merge_keys.py" hypr "$HYPR_DIR" "$(hypr_keys_source)" "$(hypr_monolith_cmd)" "$kind" >/dev/null 2>&1
     # Monolith's own key layout: every other key goes too (it would fire alongside), except mouse
-    # drags and gestures; whole statements, never half of one (that would break the config)
-    if [ "$(_hypr_keys_choice)" = monolith ]; then
+    # drags and gestures; whole statements, never half of one (that would break the config).
+    # Only when that layout is taken on (the first switch, or a change from your keys to it): a
+    # key you added since is yours, and an update turned it off again (Monolith's keys leave it
+    # free instead: merge_keys.py layout)
+    if [ "$(_hypr_keys_choice)" = monolith ] && [ "${HYPR_KEEP_ADDED:-false}" != true ]; then
         python3 "$HYPR_MODULES/merge_keys.py" hypr-off-all "$HYPR_DIR" "$kind" >/dev/null 2>&1
     fi
     # (no keymap to merge with: Serpantinum's lines, the old way)
@@ -159,9 +168,10 @@ hypr_switch() {
     if hypr_switched; then
         # (an older version's files move into the folder; Monolith's are written again, so an
         # update brings its fixes, and a changed key choice applies too)
-        local choice; choice="$(_hypr_keys_choice)"
+        local choice keep=false; choice="$(_hypr_keys_choice)"
+        [ "$choice" = monolith ] && [ "$(hypr_keys_saved)" = monolith ] && keep=true
         hypr_files migrate
-        HYPR_KEYS="$choice" _hypr_turn_off "$kind"
+        HYPR_KEEP_ADDED="$keep" HYPR_KEYS="$choice" _hypr_turn_off "$kind"
         HYPR_KEYS="$choice" _hypr_write "$kind"
         echo -e "  ${C_CYAN}Hyprland:${RESET} Monolith's files are up to date (${HYPR_DIR/#$HOME/\~}/monolith/)"
         return 0
