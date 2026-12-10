@@ -13404,10 +13404,6 @@ impl App {
             let bx = spec.place(sw, sh, b.width as f32)[0] + island::ear(spec);
             Some((col, ear, bx, bx + b.width as f32 - 2.0 * island::ear(spec)))
         });
-        match join {
-            Some((col, ..)) => notify::draw_joined(&mut self.painter, &mut pic.as_mut(), &note, notify::W as f32, ch, s, col),
-            None => { notify::draw_card(&mut self.painter, &mut pic.as_mut(), &note, 0.0, 0.0, notify::W as f32, ch, s, true, false); }
-        }
         // (where the popups are on the screen: the side and the height Notifications has them at.
         // It was taken to be the top right corner, 16 down: anywhere else, and under a bar at
         // the top, a card picked up jumped there)
@@ -13415,7 +13411,15 @@ impl App {
         let (pw, ph) = (notify::width() as f32, p.height as f32);
         let ox = if p.anchor.contains(Anchor::RIGHT) { sw - pw } else if p.anchor.contains(Anchor::LEFT) { 0.0 } else { ((sw - pw) / 2.0).round() };
         let oy = if p.anchor.contains(Anchor::TOP) { p.room.0 as f32 } else if p.anchor.contains(Anchor::BOTTOM) { sh - p.room.1 as f32 - ph } else { ((sh - ph) / 2.0).round() };
-        let mut card = thrown::Card::new(id, pic, notify::W as f32, ch, (ox + notify::x0(), oy + notify::HEAD + y));
+        let home = (ox + notify::x0(), oy + notify::HEAD + y);
+        // (Liquid glass: the copy is a pane of it too, the wallpaper behind its place bent into it.
+        // Without, the card was its faint tint alone and all but vanished once picked up)
+        let _glass = self.glass_card_at(&output, home, &pic);
+        match join {
+            Some((col, ..)) => notify::draw_joined(&mut self.painter, &mut pic.as_mut(), &note, notify::W as f32, ch, s, col),
+            None => { notify::draw_card(&mut self.painter, &mut pic.as_mut(), &note, 0.0, 0.0, notify::W as f32, ch, s, true, false); }
+        }
+        let mut card = thrown::Card::new(id, pic, notify::W as f32, ch, home);
         if join.is_some() {
             // (and as a card of its own, for when it's torn off the bar)
             if let Some(mut free) = tiny_skia::Pixmap::new((notify::W as f32 * s).ceil() as u32, (ch * s).ceil() as u32 + 2) {
@@ -13425,6 +13429,14 @@ impl App {
         }
         card.join = join;
         Some((output, scale, card))
+    }
+
+    /// Liquid glass for a card's picture drawn on its own (a thrown one), its top left at `home`
+    /// (logical px on its screen): the picture is its canvas
+    fn glass_card_at(&self, output: &wl_output::WlOutput, home: (f32, f32), pic: &tiny_skia::Pixmap) -> finish::GlassCtx {
+        let g = self.glass_for(output, Some((home.0.round() as i32, home.1.round() as i32)), pic.width() as f32);
+        finish::glass_canvas(pic.width(), pic.height());
+        g
     }
 
     /// the same for a card in the notifications' list (one that shows)
@@ -13438,6 +13450,7 @@ impl App {
         let home = (n.left as f32 + rx, surf_y + n.shown.1 + ry);
         let s = scale as f32;
         let mut pic = tiny_skia::Pixmap::new((rw * s).ceil() as u32, (rh * s).ceil() as u32 + 2)?;
+        let _glass = self.glass_card_at(&output, home, &pic);
         notify::draw_card(&mut self.painter, &mut pic.as_mut(), &note, 0.0, 0.0, rw, rh, s, false, false);
         let mut card = thrown::Card::new(id, pic, rw, rh, home);
         card.from_list = true;

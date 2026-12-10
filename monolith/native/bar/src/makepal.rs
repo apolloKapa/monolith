@@ -321,12 +321,18 @@ fn matugen_kept(path: &str, mode: &str) -> bool {
     let (k, out) = (kept(path, mode), format!("{}/next-palette.json", state_dir()));
     if std::fs::metadata(&k).is_ok_and(|m| m.len() > 0) {
         let tmp = format!("{out}.kept");
-        if std::fs::copy(&k, &tmp).is_ok() && std::fs::rename(&tmp, &out).is_ok() { return true; }
+        if std::fs::copy(&k, &tmp).is_ok() && std::fs::rename(&tmp, &out).is_ok() { made_from(&k); return true; }
     }
     let ok = matugen(path, mode);
-    if ok { let _ = std::fs::create_dir_all(format!("{}/matugen", state_dir())); let _ = std::fs::copy(&out, &k); }
+    if ok { let _ = std::fs::create_dir_all(format!("{}/matugen", state_dir())); let _ = std::fs::copy(&out, &k); made_from(&k); }
     ok
 }
+/// which picture (and dark or light) next-palette.json was made from: at the start it's made again
+/// when that isn't today's wallpaper (one changed while the shell was away, or restarting, kept the
+/// last picture's colours until the next change)
+fn from_file() -> String { format!("{}/next-palette.from", state_dir()) }
+fn made_from(k: &str) { let _ = std::fs::write(from_file(), k); }
+fn palette_is_from(path: &str, mode: &str) -> bool { std::fs::read_to_string(from_file()).is_ok_and(|s| s.trim() == kept(path, mode)) }
 /// the other of dark and light made ahead, in the background, so a switch to it is at once
 fn warm(path: String, mode: String) {
     std::thread::spawn(move || {
@@ -520,14 +526,15 @@ fn run(last: &Mutex<Last>, wake: Option<&calloop::ping::Ping>) {
     let path = v["wallpaper"]["path"].as_str().unwrap_or("").to_string();
     let mode = v["theme"]["mode"].as_str().unwrap_or("dark").to_string();
     // the wallpaper's colours: a new picture or dark/light (at the start, only if there are none)
-    let key = format!("{path}|{mode}");
+    // (the picture's time and size in it too: a picture changed in place, the same name, made again)
+    let key = if path.is_empty() { format!("|{mode}") } else { kept(&path, &mode) };
     let pal_file = format!("{}/next-palette.json", state_dir());
     if l.first {
         l.first = false;
         l.wall = key.clone();
         let empty = std::fs::metadata(&pal_file).map(|m| m.len() == 0).unwrap_or(true);
         // (or made by an older Monolith, before a grey picture's colours were grey: none kept under today's key)
-        let stale = !path.is_empty() && !std::fs::metadata(kept(&path, &mode)).is_ok_and(|m| m.len() > 0);
+        let stale = !path.is_empty() && (!std::fs::metadata(kept(&path, &mode)).is_ok_and(|m| m.len() > 0) || !palette_is_from(&path, &mode));
         if (empty || stale) && !path.is_empty() { matugen_kept(&path, &mode); }
     } else if key != l.wall && !path.is_empty() {
         l.wall = key.clone();

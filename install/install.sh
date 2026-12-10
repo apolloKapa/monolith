@@ -58,7 +58,11 @@ if [ ! -d "$PROJECT_ROOT/monolith/shell" ]; then
         elif command -v emerge &>/dev/null; then sudo emerge --ask=n --noreplace dev-vcs/git
         elif command -v xbps-install &>/dev/null; then sudo xbps-install -Sy git
         elif command -v apk &>/dev/null; then { command -v sudo >/dev/null && sudo apk add git; } || doas apk add git
-        else sudo dnf install -y git-core; fi
+        # (FreeBSD: it fell through to dnf here, "sudo: dnf: command not found", and the download failed)
+        elif [ "$(uname -s)" = FreeBSD ] && command -v pkg &>/dev/null; then { command -v sudo >/dev/null && sudo pkg install -y git; } || doas pkg install -y git
+        elif [ "$(uname -s)" = OpenBSD ]; then doas pkg_add git
+        elif command -v dnf &>/dev/null; then sudo dnf install -y git-core; fi
+        command -v git &>/dev/null || die "Monolith needs git to download itself, and it couldn't be installed. Install git, then run this again."
     fi
     if [ -d "$CACHE_REPO/.git" ]; then
         echo "Updating $REPO_SLUG ($MONOLITH_BRANCH)..."

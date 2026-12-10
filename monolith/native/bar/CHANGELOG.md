@@ -3,6 +3,12 @@
 What changed in each version of Monolith, newest first. The shell shows this in
 Settings → Updates & about.
 
+## 7.5.6 (10 December 2026)
+- FreeBSD: the installer stopped at once on a FreeBSD without git ("sudo: dnf: command not found", then "Couldn't download apolloKapa/monolith"): it got git with Fedora's dnf there. It uses pkg now (and pkg_add on OpenBSD), and says so plainly when git can't be had. The README's (and the site's) first step as root is one line now, with git in it and no name to fill in.
+- The wallpaper's colours (Matugen) sometimes stayed the last picture's: a wallpaper changed while the shell was starting or away kept the old colours until the next change. At the start the colours are made again when they aren't the wallpaper's, and a picture changed in place (the same file name) counts as a new one.
+- Liquid Glass: a notification picked up to throw away was all but invisible (its faint tint alone, no glass behind it). The card in the hand is a pane of glass like the one in the stack.
+- DriftWM: the left-right arrows stayed on the pointer over empty space after passing a window's edge. That's DriftWM's: it keeps its resize cursor over a layer (the shell's wallpaper) and ignores the shell's own; a fix for DriftWM is written; until DriftWM has it, moving the pointer over a window and off again puts the arrow back.
+
 ## 7.5.5 (10 December 2026)
 - OpenBSD: Shut down and Restart in Monolith's menus did nothing. OpenBSD lets only root and its `_shutdown` group run shutdown(8); the installer adds you to that group now (it allows nothing else), taking effect from your next login.
 - OpenBSD: Monolith didn't start after installing, as there is no login screen of its own there and starting it from `~/.profile` was left to you (in the README). The installer adds those lines now: it starts when you log in on the first console, with the desktop you picked; `monolith remove` takes them out.
