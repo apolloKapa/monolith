@@ -12,7 +12,7 @@ base-devel                -                    # (cc and make are in the base sy
 bash                      bash
 python                    python%3
 mpv                       mpv
-kitty                     kitty
+kitty                     foot                 # the terminal there: OpenBSD's kitty is X11-only (pm_fix_keys)
 cava                      none
 zbar                      zbar
 tesseract                 tesseract

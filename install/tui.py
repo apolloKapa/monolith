@@ -1478,13 +1478,18 @@ class App:
     def cards_block(self, fr, group, x0, cw_, p):
         n = len(group)
         gap = 2
-        each = max(14, (cw_ - gap * (n - 1)) // n)
+        # (as many side by side as fit at 14 wide or more; the rest on the next row: a narrow
+        # terminal ran them past the panel's edge)
+        cols = max(1, min(n, (cw_ + gap) // (14 + gap)))
+        each = (cw_ - gap * (cols - 1)) // cols
         body = [wrap(self.tr(c.desc.split(L)[0]), each - 4) for c in group]
         hgt = min(9, 4 + max(len(b) for b in body))
+        rows = (n + cols - 1) // cols
 
-        def draw(yy):
+        def draw(y0):
             for i, c in enumerate(group):
-                x = x0 + i * (each + gap)
+                x = x0 + (i % cols) * (each + gap)
+                yy = y0 + (i // cols) * (hgt + 1)
                 on, sel, off = c.id == p.focus, c.value == "1", c.extra == "off"
                 bg = CARD_ON if on else CARD_OFF
                 edge = PINK if on else (VIOLET if sel else BORDER)
@@ -1499,7 +1504,7 @@ class App:
                     fr.put(x + 2, yy + 2, clip(tag, each - 4), YELLOW if c.extra in ("warn", "off") else CYAN, bg)
                 for k, ln in enumerate(body[i][:hgt - 4]):
                     fr.put(x + 2, yy + 3 + k, ln, DIM if off else MUTED, bg)
-        return (hgt, draw, [c.id for c in group])
+        return (rows * hgt + rows - 1, draw, [c.id for c in group])
 
     def cells_block(self, fr, group, x0, cw_, grid, p):
         each = max(10, min(26, (cw_ - 2 * (grid - 1)) // grid))

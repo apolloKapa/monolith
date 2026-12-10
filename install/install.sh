@@ -235,6 +235,8 @@ ensure_local_bin_path
 install_desktop_entry "$PROJECT_ROOT"
 deploy_dotfiles_extras "$PROJECT_ROOT"
 setup_pam_service
+# (OpenBSD: the terminal key on foot, in the keymap the desktops' keys are made from)
+declare -f pm_fix_keys >/dev/null && pm_fix_keys
 
 if [ "$DESKTOP" = hyprland ]; then
     # Monolith as Hyprland's shell (backs up ~/.config/hypr; `monolith hyprland off` undoes it)
@@ -245,6 +247,7 @@ elif [ "$DESKTOP" = mango ]; then
     # Monolith as mango's shell (backs up ~/.config/mango; `monolith mango off` undoes it)
     step "mango"
     mango_switch || true
+    declare -f pm_fix_keys >/dev/null && pm_fix_keys
     upgrade_local_bin_commands
 elif [ "$DESKTOP" = driftwm ]; then
     # Monolith as DriftWM's shell (backs up ~/.config/driftwm; `monolith driftwm off` undoes it)
@@ -265,6 +268,7 @@ upgrade_rofi_binds "$NIRI_DIR/config/keybinds.kdl"
 upgrade_local_bin_commands
 # keeping your own niri config: your keys stay, another shell's become Monolith's
 [ "$NIRI_MODE" = keep ] && merge_niri_keys "$PROJECT_ROOT"
+declare -f pm_fix_keys >/dev/null && pm_fix_keys
 fi
 # HDMI scaling (aquamarine on Hyprland, niri on niri, patched): chosen in the menu, or patched
 # again after an upgrade replaced it

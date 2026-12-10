@@ -57,7 +57,7 @@ pkg_gnubin() {
     mkdir -p "$PKG_GNUBIN" || return 1
     local t g
     for t in stat date cp mv ls ln readlink realpath sha256sum nproc timeout install du df head tail sort cut tr wc \
-             mktemp touch chmod basename dirname seq printf env tee od numfmt base64 tac sed grep find xargs awk; do
+             mktemp touch chmod basename dirname seq printf env tee od numfmt base64 tac shuf sed grep find xargs awk; do
         case "$t" in awk) g=gawk ;; *) g="g$t" ;; esac
         if command -v "$g" >/dev/null 2>&1; then ln -sf "$(command -v "$g")" "$PKG_GNUBIN/$t"; fi
     done
@@ -73,6 +73,22 @@ perl -MPOSIX=setsid -e 'fork and exit 0; setsid(); exec @ARGV or exit 127' -- "$
 SH
     chmod 755 "$PKG_GNUBIN/setsid"
     case ":$PATH:" in *":$PKG_GNUBIN:"*) ;; *) export PATH="$PKG_GNUBIN:$PATH" ;; esac
+}
+
+# The terminal key on foot, not kitty: OpenBSD's kitty is built for X11 only (no Wayland), so on
+# niri or mango it can't open a window, and it needs OpenGL 3.1, which older Intel graphics lack.
+# foot is Wayland's own and draws on the processor. Called after the keymaps are put in place
+# (install.sh): every copy Monolith keeps of them, and the keys mango was given from them
+pm_fix_keys() {
+    local f conf="${XDG_CONFIG_HOME:-$HOME/.config}"
+    for f in "$HOME/.local/share/monolith/install/niri-keybinds.kdl" "$conf/niri/config/keybinds.kdl" "$conf/mango/monolith/keymap.kdl"; do
+        [ -f "$f" ] && grep -q 'spawn "kitty"' "$f" || continue
+        sed -i -e 's/spawn "kitty"/spawn "foot"/' -e 's/Open a Terminal: kitty/Open a Terminal: foot/' "$f"
+    done
+    for f in "$conf"/mango/monolith/*.conf; do
+        [ -f "$f" ] && grep -q 'spawn,kitty$' "$f" && sed -i 's/spawn,kitty$/spawn,foot/' "$f"
+    done
+    return 0
 }
 
 # doas set up? OpenBSD ships no /etc/doas.conf: without one nothing can be installed

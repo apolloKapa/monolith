@@ -48,6 +48,15 @@ get_wallpaper_dir() {
     echo "$user_pics/Wallpapers"
 }
 
+# a random $1 of the lines it's given: shuf, else GNU's gshuf (OpenBSD), else awk (no GNU tools at
+# all). On OpenBSD a missing shuf gave no wallpapers whatsoever, the random picks coming back empty
+pick_random() {
+    if command -v shuf >/dev/null 2>&1; then shuf -n "$1"
+    elif command -v gshuf >/dev/null 2>&1; then gshuf -n "$1"
+    else awk -v n="$1" 'BEGIN { srand() } { l[NR] = $0 } END { for (i = NR; i > 1; i--) { j = int(rand() * i) + 1; t = l[i]; l[i] = l[j]; l[j] = t } for (i = 1; i <= NR && i <= n; i++) print l[i] }'
+    fi
+}
+
 # $1: "full" (every picture and live wallpaper), or how many random pictures, $2 how many random
 # live ones ("true"/"false": the full pack / the old 3 + 1, from before the counts)
 install_wallpapers() {
@@ -133,7 +142,7 @@ install_wallpapers() {
             local random_pics=()
             while IFS= read -r pic; do
                 [[ -n "$pic" ]] && random_pics+=("$pic")
-            done < <(find "$src_dir" -type f \( -iname "*.jpg" -o -iname "*.jpeg" -o -iname "*.png" -o -iname "*.gif" -o -iname "*.webp" \) 2>/dev/null | shuf -n "$pics")
+            done < <(find "$src_dir" -type f \( -iname "*.jpg" -o -iname "*.jpeg" -o -iname "*.png" -o -iname "*.gif" -o -iname "*.webp" \) 2>/dev/null | pick_random "$pics")
 
             local total=${#random_pics[@]}
             local count=0
@@ -183,7 +192,7 @@ install_live_wallpapers() {
     if [ "$want" != all ]; then
         # a random pick only for a Live folder without videos (an update doesn't add more)
         find "$live_dir" -maxdepth 1 -type f \( -iname '*.mp4' -o -iname '*.webm' -o -iname '*.mkv' -o -iname '*.mov' \) | grep -q . && return 0
-        mapfile -t rows < <(printf '%s\n' "${rows[@]}" | shuf -n "$want")
+        mapfile -t rows < <(printf '%s\n' "${rows[@]}" | pick_random "$want")
     fi
 
     fetch_live_wallpapers "$base" "$live_dir" "${rows[@]}"
