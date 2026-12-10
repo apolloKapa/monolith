@@ -73,6 +73,26 @@ fn windows() -> Vec<Entry> {
         }
         return out;
     }
+    // (DriftWM: its windows from its socket, picked through `driftwm msg`; its ids one less)
+    if crate::drift::here() {
+        let mut list = crate::drift::windows();
+        list.sort_by_key(|w| !w.3);
+        for (id, app, title, _) in list {
+            if crate::niri::helper_window(&app) { continue; }
+            out.push(mk(title, app, Do::Cmd(vec!["driftwm".into(), "msg".into(), "focus".into(), "--id".into(), id.saturating_sub(1).to_string()])));
+        }
+        return out;
+    }
+    // (sway: its windows from its tree, picked through swaymsg)
+    if crate::sway::here() {
+        let mut list = crate::sway::windows();
+        list.sort_by_key(|w| !w.3);
+        for (id, app, title, _) in list {
+            if crate::niri::helper_window(&app) { continue; }
+            out.push(mk(title, app, Do::Cmd(vec!["swaymsg".into(), format!("[con_id={id}] focus")])));
+        }
+        return out;
+    }
     // (mango: its windows from its socket, picked through mmsg)
     if crate::mango::here() {
         let mut list = crate::mango::windows();
@@ -122,6 +142,12 @@ fn says(action: &str) -> String {
 }
 
 /// the keybinds: niri's config (keybinds.kdl and config.kdl), Hyprland's from hyprctl
+/// the keys sway or DriftWM has now: (its keys, what it does), for Settings' list
+pub fn wm_keys() -> Vec<(String, String)> {
+    if !crate::sway::here() && !crate::drift::here() { return Vec::new(); }
+    keys().into_iter().map(|e| (e.sub, e.name)).collect()
+}
+
 fn keys() -> Vec<Entry> {
     let mut out = Vec::new();
     let mk = |keys: String, what: String| Entry { cats: String::new(), id: String::new(), name: what, sub: keys, keywords: String::new(), icon: String::new(), glyph: Some(("\u{e312}".into(), 1)), act: Do::Nothing };
@@ -139,6 +165,44 @@ fn keys() -> Vec<Entry> {
                         .or_else(|| mono.then(|| monolith_says(&arg.split_whitespace().skip(1).collect::<Vec<_>>())))
                         .unwrap_or_else(|| format!("{} {}", b["dispatcher"].as_str().unwrap_or(""), b["arg"].as_str().unwrap_or("")).trim().to_string());
                     out.push(mk(k.join("+"), desc));
+                }
+            }
+        }
+        return out;
+    }
+    // (sway: the keys in its config as it read it, $variables filled in)
+    if crate::sway::here() {
+        for (keys, cmd) in crate::sway::bindings() {
+            let k: Vec<String> = keys.split('+').map(|p| match p.to_lowercase().as_str() {
+                "mod4" | "super" | "logo" => "Super".into(), "mod1" | "alt" => "Alt".into(), "ctrl" | "control" => "Ctrl".into(), "shift" => "Shift".into(),
+                _ => { let mut c = p.chars(); c.next().map_or(String::new(), |f| f.to_uppercase().collect::<String>() + c.as_str()) }
+            }).collect();
+            let words: Vec<&str> = cmd.split_whitespace().collect();
+            let run = words.first().is_some_and(|w| *w == "exec");
+            let mono = run && words.get(1).is_some_and(|w| *w == "monolith" || w.ends_with("/monolith"));
+            let desc = if mono { monolith_says(&words[2..]) } else if run { words[1..].join(" ") } else { cmd.clone() };
+            out.push(mk(k.join("+"), desc));
+        }
+        return out;
+    }
+    // (DriftWM: its keys as it has them now, its own and the config's, from its socket)
+    if crate::drift::here() {
+        if let Ok(o) = Command::new("driftwm").args(["msg", "--json", "bindings"]).output() {
+            if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&o.stdout) {
+                let b = &v["Ok"]["Bindings"];
+                let modk = match b["mod_key"].as_str().unwrap_or("super") { "alt" => "Alt", "mod3" => "Mod3", _ => "Super" };
+                for k in b["keys"].as_array().into_iter().flatten() {
+                    let (Some(t), Some(a)) = (k["trigger"].as_str(), k["action"].as_str()) else { continue };
+                    let keys: Vec<String> = t.split('+').map(|p| match p.to_lowercase().as_str() {
+                        "mod" => modk.to_string(), "super" | "logo" => "Super".into(), "ctrl" | "control" => "Ctrl".into(), "alt" => "Alt".into(), "shift" => "Shift".into(),
+                        _ => { let mut c = p.chars(); c.next().map_or(String::new(), |f| f.to_uppercase().collect::<String>() + c.as_str()) }
+                    }).collect();
+                    let words: Vec<&str> = a.split_whitespace().collect();
+                    // (a command of Monolith's said as Monolith says it; DriftWM's actions as they're named)
+                    let run = words.first().is_some_and(|w| *w == "spawn" || *w == "exec");
+                    let mono = run && words.get(1).is_some_and(|w| *w == "monolith" || w.ends_with("/monolith"));
+                    let desc = if mono { monolith_says(&words[2..]) } else if run { words[1..].join(" ") } else { a.replace('-', " ") };
+                    out.push(mk(keys.join("+"), desc));
                 }
             }
         }
@@ -263,6 +327,8 @@ fn emoji() -> Vec<Entry> {
 fn power() -> Vec<Entry> {
     let e = |name: &str, sub: &str, g: &str, act: Do| Entry { cats: String::new(), id: String::new(), name: name.into(), sub: sub.into(), keywords: String::new(), icon: String::new(), glyph: Some((g.into(), 1)), act };
     let quit = if crate::mango::here() { vec!["mmsg".into(), "dispatch".into(), "quit".into()] }
+        else if crate::drift::here() { vec!["driftwm".into(), "msg".into(), "action".into(), "quit".into()] }
+        else if crate::sway::here() { vec!["swaymsg".into(), "exit".into()] }
         else if crate::hypr::here() { vec!["hyprctl".into(), "dispatch".into(), "hl.dsp.exit()".into()] } else { vec!["niri".into(), "msg".into(), "action".into(), "quit".into(), "--skip-confirmation".into()] };
     vec![
         e("Lock", "Your session stays as it is", "\u{e897}", Do::Lock),

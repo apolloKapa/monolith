@@ -1,0 +1,124 @@
+# Arch package name -> OpenBSD package (pkg_add). "-" nothing to install (in the base system, or not
+# needed there), "none" OpenBSD doesn't have it (said once), "a|b" the first one there. Names checked
+# against OpenBSD 8.0's amd64 packages.
+fzf                       fzf
+jq                        jq
+curl                      curl
+git                       git
+pciutils                  -                    # (pcidump is in the base system)
+unzip                     unzip--
+fontconfig                -                    # (in the X sets)
+base-devel                -                    # (cc and make are in the base system)
+bash                      bash
+python                    python%3
+mpv                       mpv
+kitty                     kitty
+cava                      none
+zbar                      zbar
+tesseract                 tesseract
+tesseract-data-eng        -                    # (tesseract's package has English)
+songrec                   none
+pavucontrol               pavucontrol
+alsa-utils                -                    # (sndio is OpenBSD's sound: sndioctl, in the base system)
+wl-clipboard              wl-clipboard
+fd                        fd
+ripgrep                   ripgrep
+cliphist                  cliphist
+wl-clip-persist           none
+socat                     socat
+inotify-tools             -                    # (no inotify: the shell looks at folders itself)
+pamixer                   -
+brightnessctl             -                    # (wsconsctl display.brightness)
+ddcutil                   none
+acpi                      -                    # (apm, in the base system)
+iw                        -                    # (ifconfig)
+bluez                     none                 # (OpenBSD has no Bluetooth stack)
+bluez-utils               -
+libnotify                 libnotify
+networkmanager            none                 # (ifconfig, hostname.if)
+lm_sensors                -                    # (sysctl hw.sensors)
+bc                        -                    # (in the base system)
+matugen                   none
+pipewire                  pipewire
+wireplumber               wireplumber
+pipewire-pulse            -
+pipewire-alsa             -
+libpulse                  pulseaudio           # (pactl)
+imagemagick               ImageMagick
+wget                      wget
+file                      -                    # (in the base system)
+psmisc                    -
+procps-ng                 -                    # (pgrep, pkill in the base system)
+ttf-jetbrains-mono        jetbrains-mono
+ffmpeg                    ffmpeg
+python-websockets         py3-websockets
+python-jeepney            py3-jeepney
+python-pillow             py3-Pillow
+grim                      grim
+playerctl                 playerctl
+satty                     none
+xdg-desktop-portal-gtk    xdg-desktop-portal-gtk
+slurp                     slurp
+wmctrl                    wmctrl
+power-profiles-daemon     -                    # (apmd: apm -A / -H / -L)
+easyeffects               none
+lsp-plugins-lv2           none
+qt5-wayland               none
+qt5-quickcontrols         none
+qt5-quickcontrols2        none
+qt5-graphicaleffects      none
+qt6-wayland               qt6-qtwayland
+qt5ct                     qt5ct
+qt6ct                     qt6ct
+adwaita-icon-theme        adwaita-icon-theme
+gpu-screen-recorder       none
+wf-recorder               wf-recorder
+adw-gtk-theme             -
+wl-gammarelay-rs          none
+wlsunset                  none
+upower                    upower
+fastfetch                 fastfetch
+nano                      nano
+zenity                    zenity
+qadwaitadecorations-qt6   -
+xdg-utils                 xdg-utils
+niri                      niri
+xwayland-satellite        xwayland-satellite
+xdg-desktop-portal-gnome  xdg-desktop-portal-gtk
+hyprland                  none                 # (not in OpenBSD's packages)
+xdg-desktop-portal-hyprland none
+mangowm                   mango
+xdg-desktop-portal-wlr    xdg-desktop-portal-wlr
+swaylock                  swaylock
+sway                      sway
+thunar                    thunar
+tumbler                   tumbler
+ffmpegthumbnailer         ffmpegthumbnailer
+mission-center            none
+librewolf                 librewolf
+librewolf-bin             librewolf
+wooz                      none
+wooz-git                  none
+noto-fonts-cjk            noto-cjk
+noto-fonts-emoji          noto-emoji
+breeze                    breeze
+sddm                      none                 # (no sddm: start the desktop from the console, see `monolith session`)
+qt6-declarative           qt6-qtdeclarative
+qt6-svg                   qt6-qtsvg
+weston                    none
+xorg-server               -
+gdm                       none
+lightdm                   none
+lxdm                      none
+lxdm-gtk3                 none
+gdm3                      none
+ly                        none
+greetd                    none
+emptty                    none
+rust                      rust
+clang                     -
+dbus                      dbus
+elogind                   -
+polkit                    polkit
+seatd                     seatd
+coreutils                 coreutils

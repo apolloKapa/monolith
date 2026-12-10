@@ -99,6 +99,8 @@ xdg-desktop-portal-hyprland none
 mangowm                   src:mango            # built with Void's wlroots 0.20 and scenefx 0.5
 xdg-desktop-portal-wlr    xdg-desktop-portal-wlr
 swaylock                  swaylock
+sway                      sway
+swayfx                    swayfx
 thunar                    Thunar
 tumbler                   tumbler
 ffmpegthumbnailer         ffmpegthumbnailer

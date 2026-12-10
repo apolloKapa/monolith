@@ -22,8 +22,28 @@
 #   monolith remove [--yes]                       take Monolith off this computer (asks first)
 #   monolith migrate                              point an older niri config at this shell
 #   monolith niri-config                          Monolith's niri config into ~/.config/niri (yours backed up)
+#   monolith session [niri | mango | driftwm | sway]  the desktop, from the text console (OpenBSD: no login screen)
+#   monolith driftwm on|off|keys monolith|own    Monolith as the shell on DriftWM (its config made from yours)
+#   monolith sway on|off|keys monolith|own       Monolith as the shell on sway (one line added to your config)
 #   monolith native [on | check]                  the shell's program (on: this checkout's build, installed)
 # Works on niri and on Hyprland (start it from hyprland.conf: exec-once = monolith start --login).
+# (OpenBSD's sh, ksh, has aliases of its own: "stop" is kill -STOP, which broke this script's stop()
+# function. None of them is wanted here; the script is read a command at a time, so they go first)
+unalias -a 2>/dev/null || true
+# (OpenBSD: the GNU tools and setsid the scripts were written with, from the links the installer
+# made, first on the PATH; for the shell and everything it starts too. Alpine without sudo: the
+# installer's sudo, done by doas, there too. The folder is only made on those two)
+_g="${XDG_DATA_HOME:-$HOME/.local/share}/monolith-gnubin"
+case ":$PATH:" in *":$_g:"*) ;; *) [ -d "$_g" ] && PATH="$_g:$PATH" && export PATH ;; esac
+# a process's environment and command line, one entry a line (Linux's /proc; OpenBSD's ps -e)
+proc_env() {
+    if [ -r "/proc/$1/environ" ]; then tr '\0' '\n' < "/proc/$1/environ" 2>/dev/null
+    else ps -eww -o command= -p "$1" 2>/dev/null | tr ' ' '\n'; fi
+}
+proc_cmd() {
+    if [ -r "/proc/$1/cmdline" ]; then tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null
+    else ps -ww -o command= -p "$1" 2>/dev/null; fi
+}
 here=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 niri_conf="${XDG_CONFIG_HOME:-$HOME/.config}/niri"
 shots="$HOME/Pictures/Screenshots"
@@ -127,7 +147,7 @@ $(tail -n 15 "$log")"
             *) set -- "$t" -e ;;
         esac
         # (started by the compositor, so it's a window there whatever started this)
-        if on_hyprland || on_mango; then setsid -f "$@" sh -c 'printf "%s\n\n" "$1"; exec "${SHELL:-/bin/sh}" -i' _ "$msg" >/dev/null 2>&1 < /dev/null
+        if on_hyprland || on_mango || on_drift || on_sway; then setsid -f "$@" sh -c 'printf "%s\n\n" "$1"; exec "${SHELL:-/bin/sh}" -i' _ "$msg" >/dev/null 2>&1 < /dev/null
         else niri msg action spawn -- "$@" sh -c 'printf "%s\n\n" "$1"; exec "${SHELL:-/bin/sh}" -i' _ "$msg" 2>/dev/null; fi
         return
     done
@@ -173,7 +193,7 @@ native_run() {
     done
 }
 compositor_alive() {
-    if on_hyprland; then hyprctl version >/dev/null 2>&1; elif on_mango; then mmsg get version >/dev/null 2>&1; else niri msg version >/dev/null 2>&1; fi
+    if on_hyprland; then hyprctl version >/dev/null 2>&1; elif on_mango; then mmsg get version >/dev/null 2>&1; elif on_drift; then driftwm msg state >/dev/null 2>&1; elif on_sway; then swaymsg -t get_version >/dev/null 2>&1; else niri msg version >/dev/null 2>&1; fi
 }
 # a menu by its keybind name, in the native shell: what it has, and a word about the rest
 native_msg() {
@@ -207,6 +227,10 @@ running() { [ -n "$(shell_pids)" ]; }
 on_hyprland() { [ -n "$HYPRLAND_INSTANCE_SIGNATURE" ]; }
 # mango (mangowm): its IPC socket's path, set for everything it starts
 on_mango() { [ -n "$MANGO_INSTANCE_SIGNATURE" ]; }
+# DriftWM: it names itself in XDG_CURRENT_DESKTOP for everything it starts
+on_drift() { case ":${XDG_CURRENT_DESKTOP:-}:" in *:driftwm:* | *:DriftWM:*) return 0 ;; esac; [ -n "${DRIFTWM_SOCKET:-}" ]; }
+# sway: its IPC socket's path, set for everything it starts (the others first: they can run in it)
+on_sway() { [ -n "${SWAYSOCK:-}" ] && [ -S "$SWAYSOCK" ] && ! on_hyprland && ! on_mango && ! on_drift && [ -z "${NIRI_SOCKET:-}" ]; }
 # A session D-Bus for mango where the login has none. mango's own login entry starts it bare
 # (Exec=mango; niri's and Hyprland's go through dbus-run-session), so without systemd's user bus
 # there was none at all: no notifications, no tray, no media keys, no portals (file pickers,
@@ -215,7 +239,7 @@ on_mango() { [ -n "$MANGO_INSTANCE_SIGNATURE" ]; }
 # to mango so everything it starts from now on has it, and ended with mango. A bus that's there
 # already (systemd's, or a login through dbus-run-session) is left as it is.
 session_bus() {
-    on_mango || return 0
+    on_mango || on_drift || return 0
     local rt="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" bus d
     bus="$rt/bus"
     if [ -z "$DBUS_SESSION_BUS_ADDRESS" ]; then
@@ -225,15 +249,17 @@ session_bus() {
                 /org/freedesktop/DBus org.freedesktop.DBus.GetId >/dev/null 2>&1; then rm -f "$bus"; fi
         if [ ! -S "$bus" ]; then
             setsid -f sh -c 'dbus-daemon --session --nofork --nopidfile --address="unix:path=$1" & d=$!
-                # (until mango goes: its socket closes this watch; then the bus, and what it started, end)
-                while [ -S "$2" ]; do mmsg watch keyboardlayout >/dev/null 2>&1 || sleep 5; [ -S "$2" ] && sleep 2; done
-                kill "$d" 2>/dev/null' _ "$bus" "$MANGO_INSTANCE_SIGNATURE" >/dev/null 2>&1 < /dev/null
+                # (until the compositor goes: mango closes its watch; DriftWM'"'"'s socket goes. Then the
+                # bus, and what it started, end)
+                while [ -S "$2" ]; do if [ "$3" = mango ]; then mmsg watch keyboardlayout >/dev/null 2>&1 || sleep 5; else sleep 5; fi; [ -S "$2" ] && sleep 2; done
+                kill "$d" 2>/dev/null' _ "$bus" "$(if on_mango; then echo "$MANGO_INSTANCE_SIGNATURE"; else echo "${DRIFTWM_SOCKET:-$rt/driftwm/ipc-${WAYLAND_DISPLAY##*/}.sock}"; fi)" "$(on_mango && echo mango || echo driftwm)" >/dev/null 2>&1 < /dev/null
             for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -S "$bus" ] && break; sleep 0.1; done
         fi
         [ -S "$bus" ] || return 0
         export DBUS_SESSION_BUS_ADDRESS="unix:path=$bus"
-        # (mango's own environment: what its keybinds start has the bus too)
-        mmsg dispatch "setoption,env,DBUS_SESSION_BUS_ADDRESS,unix:path=$bus" >/dev/null 2>&1
+        # (mango's own environment: what its keybinds start has the bus too. DriftWM has no way to be
+        # told: what its keys start finds the bus at its usual place)
+        on_mango && mmsg dispatch "setoption,env,DBUS_SESSION_BUS_ADDRESS,unix:path=$bus" >/dev/null 2>&1
     fi
     # (what the bus starts by itself, the portals above all, needs to know the session it's in)
     if command -v dbus-update-activation-environment >/dev/null 2>&1; then
@@ -253,7 +279,7 @@ start() {
         return 1
     fi
     self=$(readlink -f "$0")
-    if on_hyprland || on_mango; then setsid -f sh "$self" native-run >/dev/null 2>&1 < /dev/null
+    if on_hyprland || on_mango || on_drift || on_sway; then setsid -f sh "$self" native-run >/dev/null 2>&1 < /dev/null
     else niri msg action spawn -- sh "$self" native-run; fi
 }
 # What the installer does in a home, for a system package (NixOS), where no installer runs: done
@@ -330,7 +356,7 @@ first_login() {
     packaged || return 0
     state="${XDG_STATE_HOME:-$HOME/.local/state}/monolith"
     mkdir -p "$state" 2>/dev/null || return 0
-    on_hyprland || on_mango || niri_first
+    on_hyprland || on_mango || on_drift || on_sway || niri_first
     if [ ! -e "$state/wallpapers.seeded" ] && [ -d /etc/monolith/wallpapers ]; then
         dir=$("$(native_bin)" get wallpaper.dir 2>/dev/null | tr -d '"')
         case "$dir" in /*) ;; *) dir="$HOME/Pictures/Wallpapers" ;; esac
@@ -356,7 +382,9 @@ first_login() {
 login_once() {
     packaged || return 0
     rt="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
-    id=$(printf '%s' "${NIRI_SOCKET:-${HYPRLAND_INSTANCE_SIGNATURE:-${MANGO_INSTANCE_SIGNATURE:-}}}" | tr -c 'A-Za-z0-9._-' '_')
+    id=$(printf '%s' "${NIRI_SOCKET:-${HYPRLAND_INSTANCE_SIGNATURE:-${MANGO_INSTANCE_SIGNATURE:-${DRIFTWM_SOCKET:-${SWAYSOCK:-}}}}}" | tr -c 'A-Za-z0-9._-' '_')
+    # (DriftWM: its socket's name is the session's)
+    [ -z "$id" ] && on_drift && id=$(printf 'driftwm-%s' "${WAYLAND_DISPLAY##*/}" | tr -c 'A-Za-z0-9._-' '_')
     [ -n "$id" ] && [ -d "$rt" ] || return 0
     mkdir -p "$rt/monolith" 2>/dev/null
     mkdir "$rt/monolith/login-$id" 2>/dev/null
@@ -364,7 +392,7 @@ login_once() {
 
 # any copy of the shell (an installed one, a checkout)
 # (its own helpers first: watchers it started kept running once it had gone, one more each restart)
-stop() {
+stop_shell() {
     # (the native shell's keeper first, so the native shell's going isn't taken for a crash)
     pkill -u "$(id -u)" -f '^(/bin/)?sh [^ ]*/monolith native-run$' 2>/dev/null
     for p in $(shell_pids); do pkill -P "$p" 2>/dev/null; kill "$p" 2>/dev/null; done
@@ -442,7 +470,7 @@ keep_clipboard() {
     # (one of this session's, not a nested session's or the last login's still on its way out)
     local p
     for p in $(pgrep -x -u "$(id -u)" wl-clip-persist); do
-        tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | grep -qx "WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-wayland-1}" && return 0
+        proc_env "$p" | grep -qx "WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-wayland-1}" && return 0
     done
     setsid -f wl-clip-persist --clipboard regular >/dev/null 2>&1 < /dev/null
 }
@@ -458,8 +486,8 @@ clipboard_history() {
     (
         sleep "${1:-4}"
         for p in $(pgrep -x -u "$(id -u)" wl-paste); do
-            tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q -- '--watch' || continue
-            tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | grep -qx "WAYLAND_DISPLAY=$WAYLAND_DISPLAY" && exit 0
+            proc_cmd "$p" | grep -q -- '--watch' || continue
+            proc_env "$p" | grep -qx "WAYLAND_DISPLAY=$WAYLAND_DISPLAY" && exit 0
         done
         setsid -f wl-paste --type text --watch cliphist store >/dev/null 2>&1 < /dev/null
         setsid -f wl-paste --type image --watch cliphist store >/dev/null 2>&1 < /dev/null
@@ -478,7 +506,7 @@ sound_pids() { pgrep -u "$(id -u)" -x "$1"; }
 sound_env() {
     local p
     p=$(sound_pids pipewire | head -n 1)
-    [ -n "$p" ] && tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | sed -n "s/^$1=//p" | head -n 1
+    [ -n "$p" ] && proc_env "$p" | sed -n "s/^$1=//p" | head -n 1
 }
 # what's wrong with the sound that's running (nothing said: it's whole)
 sound_why() {
@@ -551,6 +579,8 @@ start_sound_now() {
 }
 start_sound() {
     [ -d /run/systemd/system ] && return 0
+    # (OpenBSD: sound is sndiod's, a system service; PipeWire there only comes along with packages)
+    [ "$(uname -s)" = OpenBSD ] && return 0
     command -v pipewire >/dev/null || return 0
     # (one at a time: two at once stopped each other's. No lock to be had: without one)
     local lock="${XDG_RUNTIME_DIR:-/tmp}/monolith-sound.lock"
@@ -581,8 +611,13 @@ case "$1" in
         if [ "$2" = "--login" ] && on_mango; then
             (said=$("$0" mango tidy 2>/dev/null); [ -n "$said" ] && { sleep 4; notify-send -a Monolith "mango's config" "$said" 2>/dev/null; }) >/dev/null 2>&1 &
         fi
+        # (DriftWM: its config made again from yours (my-config.toml) and Monolith's, in case either
+        # changed; DriftWM reads it again by itself. A config it refuses is said once)
+        if [ "$2" = "--login" ] && on_drift && [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/driftwm/monolith/keys" ]; then
+            (said=$(python3 "$here/shell/scripts/drift_conf.py" build 2>&1); case "$said" in *'"ok": true'*) ;; *) sleep 4; notify-send -a Monolith "DriftWM's config" "$said" 2>/dev/null ;; esac) >/dev/null 2>&1 &
+        fi
         ;;
-    stop) stop ;;
+    stop) stop_shell ;;
     # the sound looked at as at login (and put right if it's broken), saying what it found
     sound-check)
         if [ -d /run/systemd/system ]; then echo "systemd runs PipeWire here (systemctl --user status pipewire wireplumber)"; exit 0; fi
@@ -590,7 +625,7 @@ case "$1" in
         ;;
     restart|reload)
         t0=$(date +%s)
-        stop
+        stop_shell
         # wait for it to be gone, or `start` sees it still running and does nothing
         for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
             running || break
@@ -654,10 +689,12 @@ case "$1" in
             exec "$(native_bin)" msg capture photo "$([ $full = 1 ] && echo screen || echo region)" "$([ $edit = 1 ] && echo edit)"
         fi
         # --full alone (or the shell not running): the compositor's own, saved and copied
-        if ! on_hyprland && ! on_mango; then [ $full = 1 ] && exec niri msg action screenshot-screen; exec niri msg action screenshot; fi
+        if ! on_hyprland && ! on_mango && ! on_drift && ! on_sway; then [ $full = 1 ] && exec niri msg action screenshot-screen; exec niri msg action screenshot; fi
         mkdir -p "$shots"; f="$shots/Screenshot from $(date '+%Y-%m-%d %H-%M-%S').png"
         if [ $full = 1 ]; then
             if on_mango; then mon=$(mmsg get all-monitors | python3 -c 'import json,sys; print(next(m["name"] for m in json.load(sys.stdin)["monitors"] if m.get("active")))')
+            elif on_sway; then mon=$(swaymsg -t get_outputs | python3 -c 'import json,sys; print(next(o["name"] for o in json.load(sys.stdin) if o.get("focused")))')
+            elif on_drift; then mon=$(driftwm msg --json state | python3 -c 'import json,sys; print(next(o["name"] for o in json.load(sys.stdin)["Ok"]["State"]["outputs"] if o.get("active")))')
             else mon=$(hyprctl monitors -j | python3 -c 'import json,sys; print(next(m["name"] for m in json.load(sys.stdin) if m.get("focused")))'); fi
             grim -o "$mon" "$f" || exit 1
         else area=$(slurp) || exit 0; grim -g "$area" "$f" || exit 1; fi
@@ -777,6 +814,35 @@ case "$1" in
         esac
         ;;
     # Monolith as the shell on mango (mangowm) too (or not): changes ~/.config/mango, with a backup
+    # the desktop started from the text console, where there's no login screen (OpenBSD): the
+    # runtime folder Wayland needs (OpenBSD makes none), a D-Bus session, then niri, or mango when
+    # Monolith is set up there (or named: monolith session niri|mango)
+    session)
+        if [ -z "${XDG_RUNTIME_DIR:-}" ] || [ ! -d "$XDG_RUNTIME_DIR" ]; then
+            XDG_RUNTIME_DIR="/tmp/run-$(id -u)"
+            mkdir -p -m 700 "$XDG_RUNTIME_DIR" 2>/dev/null
+            [ -O "$XDG_RUNTIME_DIR" ] || { echo "$XDG_RUNTIME_DIR isn't yours: can't start the desktop" >&2; exit 1; }
+            chmod 700 "$XDG_RUNTIME_DIR"; export XDG_RUNTIME_DIR
+        fi
+        what="${2:-}"
+        if [ -z "$what" ]; then
+            # (the desktop the installer set Monolith up on, from its record)
+            what=$(sed -n 's/^SELECTED_COMPOSITORS="\{0,1\}\([a-z]*\).*/\1/p' "${XDG_STATE_HOME:-$HOME/.local/state}/monolith/version" 2>/dev/null | head -n 1)
+            case "$what" in niri | mango | driftwm | sway) ;; *) what=niri ;; esac
+            command -v "$what" >/dev/null 2>&1 || { command -v niri >/dev/null 2>&1 && what=niri || what=mango; }
+        fi
+        case "$what" in
+            niri) if command -v niri-session >/dev/null 2>&1 && [ "$(uname -s)" = OpenBSD ]; then exec niri-session
+                  else exec dbus-run-session -- niri --session; fi ;;
+            mango) exec dbus-run-session -- mango ;;
+            # (its own session script where there's one: the login environment, systemd's user
+            # session; else itself on a D-Bus of its own)
+            driftwm) if command -v driftwm-session >/dev/null 2>&1 && [ "$(uname -s)" != OpenBSD ]; then exec driftwm-session
+                     else exec dbus-run-session -- driftwm; fi ;;
+            sway) exec dbus-run-session -- sway ;;
+            *) echo "monolith session [niri | mango | driftwm | sway]" >&2; exit 1 ;;
+        esac
+        ;;
     mango)
         # (the module is bash's: run by it, whatever /bin/sh is here)
         if [ -z "$MONOLITH_BASH" ] && command -v bash >/dev/null 2>&1; then MONOLITH_BASH=1; export MONOLITH_BASH; exec bash "$0" "$@"; fi
@@ -795,6 +861,60 @@ case "$1" in
             *) echo "monolith mango on   use Monolith as the shell on mango (backs up ~/.config/mango)"
                echo "monolith mango off  put mango's config back as it was"
                if mango_switched; then echo "(now: on)"; else echo "(now: off)"; fi ;;
+        esac
+        ;;
+    # Monolith as the shell on DriftWM too (or not): makes ~/.config/driftwm/config.toml from yours
+    # (kept as monolith/my-config.toml) and Monolith's, with a backup of the folder
+    driftwm)
+        if [ -z "$MONOLITH_BASH" ] && command -v bash >/dev/null 2>&1; then MONOLITH_BASH=1; export MONOLITH_BASH; exec bash "$0" "$@"; fi
+        mod=""
+        for i in "$here/install/modules/drift.sh" "$HOME/.local/share/monolith/install/modules/drift.sh" "$here/../install/modules/drift.sh"; do
+            [ -f "$i" ] && { mod="$i"; break; }
+        done
+        [ -n "$mod" ] || { echo "Monolith's installer files aren't here; run: monolith install" >&2; exit 1; }
+        C_GREEN=$'\e[32m'; C_YELLOW=$'\e[33m'; C_RED=$'\e[31m'; C_CYAN=$'\e[36m'; RESET=$'\e[0m'
+        . "$mod"
+        case "$2" in
+            on) case "${3:-}" in --own-keys) drift_switch own ;; *) drift_switch ;; esac ;;
+            off) drift_undo ;;
+            keys)
+                case "${3:-}" in
+                    monolith | own) drift_switched || { echo "Monolith isn't set up on DriftWM: monolith driftwm on" >&2; exit 1; }
+                                    drift_build --keys "$3" && echo "DriftWM's keys: $([ "$3" = own ] && echo "its own, with Monolith's shell keys where they're free" || echo "Monolith's, as on niri")" ;;
+                    *) echo "monolith driftwm keys monolith|own  (now: $(python3 "$(_drift_conf)" keys 2>/dev/null))" ;;
+                esac ;;
+            *) echo "monolith driftwm on [--own-keys]   use Monolith as the shell on DriftWM (backs up ~/.config/driftwm)"
+               echo "monolith driftwm keys monolith|own  Monolith's key layout, or DriftWM's own keys"
+               echo "monolith driftwm off                put DriftWM's config back as it was"
+               if drift_switched; then echo "(now: on)"; else echo "(now: off)"; fi ;;
+        esac
+        ;;
+    # Monolith as the shell on sway too (or not): one line at the end of your sway config loads its
+    # folder (start, keys); the bars and shells it started are turned off, kept as comments
+    sway)
+        if [ -z "$MONOLITH_BASH" ] && command -v bash >/dev/null 2>&1; then MONOLITH_BASH=1; export MONOLITH_BASH; exec bash "$0" "$@"; fi
+        mod=""
+        for i in "$here/install/modules/sway.sh" "$HOME/.local/share/monolith/install/modules/sway.sh" "$here/../install/modules/sway.sh"; do
+            [ -f "$i" ] && { mod="$i"; break; }
+        done
+        [ -n "$mod" ] || { echo "Monolith's installer files aren't here; run: monolith install" >&2; exit 1; }
+        C_GREEN=$'\e[32m'; C_YELLOW=$'\e[33m'; C_RED=$'\e[31m'; C_CYAN=$'\e[36m'; RESET=$'\e[0m'
+        . "$mod"
+        case "$2" in
+            on) case "${3:-}" in --own-keys) sway_switch own ;; *) sway_switch ;; esac || exit 1
+                if on_sway; then swaymsg reload >/dev/null 2>&1; fi ;;
+            off) sway_undo || exit 1
+                 if on_sway; then swaymsg reload >/dev/null 2>&1; fi ;;
+            keys)
+                case "${3:-}" in
+                    monolith | own) sway_switched || { echo "Monolith isn't set up on sway: monolith sway on" >&2; exit 1; }
+                                    sway_switch "$3" && { if on_sway; then swaymsg reload >/dev/null 2>&1; fi; echo "sway's keys: $([ "$3" = own ] && echo "yours, with Monolith's shell keys where they're free" || echo "Monolith's, as on niri")"; } ;;
+                    *) echo "monolith sway keys monolith|own  (now: $(cat "$SWAY_DIR/monolith/keys" 2>/dev/null || echo off))" ;;
+                esac ;;
+            *) echo "monolith sway on [--own-keys]   use Monolith as the shell on sway (backs up ~/.config/sway)"
+               echo "monolith sway keys monolith|own  Monolith's key layout, or your own sway keys"
+               echo "monolith sway off                take Monolith's part out of sway's config"
+               if sway_switched; then echo "(now: on)"; else echo "(now: off)"; fi ;;
         esac
         ;;
     # fastfetch that fits the terminal: the preset as it is, with a small logo, or without one,

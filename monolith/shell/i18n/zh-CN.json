@@ -2844,5 +2844,14 @@
  "seconds": "秒",
  "day": "日",
  "days": "日",
- "it": "它"
+ "it": "它",
+ "Change your keybinds": "更改快捷键",
+ "Open the file": "打开文件",
+ "sway's keys are the bindsym lines in your sway config. Save the file, then Reload: sway reads it again": "sway 的按键是 sway 配置中的 bindsym 行。保存文件后点“重新加载”，sway 会重新读取",
+ "DriftWM's keys are in ~/.config/driftwm/monolith/my-config.toml, under [keybindings]. Save the file, then Apply: DriftWM's config is made again from it": "DriftWM 的按键在 ~/.config/driftwm/monolith/my-config.toml 的 [keybindings] 下。保存文件后点“应用”，会据此重新生成 DriftWM 的配置",
+ "DriftWM's keys": "DriftWM 按键",
+ "Applied: DriftWM uses them now": "已应用：DriftWM 现在使用它们",
+ "DriftWM's config": "DriftWM 配置",
+ "Brighter highlights and more colours in games and videos made for it. The screen goes dark for a moment when it changes": "在为其制作的游戏和视频中，高光更亮、色彩更多。切换时屏幕会暗一下",
+ "This screen can show HDR, but sway only does it with its Vulkan renderer. Start sway with WLR_RENDERER=vulkan (in its login entry), and the switch is here": "这块屏幕支持 HDR，但 sway 只有在 Vulkan 渲染器下才支持。在登录项里用 WLR_RENDERER=vulkan 启动 sway，开关就会出现在这里"
 }

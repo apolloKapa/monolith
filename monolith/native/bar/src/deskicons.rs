@@ -418,6 +418,7 @@ pub fn thumb(key: String, path: PathBuf, px: u32) {
 
 /// The Desktop folder and the Trash watched (inotify), once: a word to the shell a moment after
 /// something changes in either (a file copied in changes many times: one word for the lot)
+#[cfg(target_os = "linux")]
 pub fn watch() {
     static ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if ON.swap(true, std::sync::atomic::Ordering::Relaxed) { return; }
@@ -445,6 +446,27 @@ pub fn watch() {
             if !tell(Msg::Changed) { break; }
         }
         unsafe { libc::close(fd); }
+    });
+}
+
+/// (no inotify: the BSDs. The two folders' listings looked at every 2 s, a word when either changed)
+#[cfg(not(target_os = "linux"))]
+pub fn watch() {
+    static ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if ON.swap(true, std::sync::atomic::Ordering::Relaxed) { return; }
+    std::thread::spawn(|| {
+        let look = || -> Vec<(std::ffi::OsString, Option<std::time::SystemTime>, u64)> {
+            let mut v: Vec<_> = [folder(), trash_dir()].iter().flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten())
+                .map(|e| { let m = e.metadata().ok(); (e.file_name(), m.as_ref().and_then(|m| m.modified().ok()), m.map_or(0, |m| m.len())) }).collect();
+            v.sort();
+            v
+        };
+        let mut seen = look();
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let now = look();
+            if now != seen { seen = now; if !tell(Msg::Changed) { break; } }
+        }
     });
 }
 

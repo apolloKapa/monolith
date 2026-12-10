@@ -99,7 +99,24 @@ pub fn tr<'a>(s: &'a str) -> &'a str {
     if s.is_empty() { return s; }
     ensure();
     let Ok(c) = CAT.read() else { return s };
-    match c.as_ref().filter(|c| !c.map.is_empty()).and_then(|c| c.map.get(s)) { Some(t) => t, None => s }
+    let Some(cat) = c.as_ref().filter(|c| !c.map.is_empty()) else { return s };
+    match cat.map.get(s) { Some(t) => t, None => renamed(cat, s).unwrap_or(s) }
+}
+
+/// a text Settings says with the desktop's name in place of niri's ("DriftWM can't mirror screens
+/// yet"): the niri one's translation, the name put back in it. Kept once made
+fn renamed(cat: &Cat, s: &str) -> Option<&'static str> {
+    static MADE: std::sync::Mutex<Option<std::collections::HashMap<String, &'static str>>> = std::sync::Mutex::new(None);
+    let wm = crate::prefs::wm_name()?;
+    if !s.contains(wm) { return None; }
+    let mut g = MADE.lock().unwrap_or_else(|e| e.into_inner());
+    let m = g.get_or_insert_with(Default::default);
+    let key = format!("{}\u{1}{s}", cat.code);
+    if let Some(t) = m.get(&key) { return Some(t); }
+    let t = cat.map.get(&s.replace(wm, "niri"))?;
+    let made: &'static str = Box::leak(t.replace("niri", wm).into_boxed_str());
+    m.insert(key, made);
+    Some(made)
 }
 
 /// `s` translated, then each `{}` in it filled from `args` in turn

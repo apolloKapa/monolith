@@ -495,7 +495,16 @@ pub fn battery() -> Batt {
     let mut g = LAST.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((at, v)) = g.as_ref() { if at.elapsed().as_secs() < 20 { return v.clone(); } }
     let read = |p: &std::path::Path, f: &str| std::fs::read_to_string(p.join(f)).ok().map(|s| s.trim().to_string());
+    #[cfg_attr(target_os = "openbsd", allow(unused_variables))]
     let num = |p: &std::path::Path, f: &str| read(p, f).and_then(|s| s.parse::<f64>().ok());
+    #[cfg(target_os = "openbsd")]
+    {
+        let v = crate::bsdsys::apm().map(|a| Batt { present: true, level: a.level, charging: a.charging || (a.mains && a.level >= 0.99), full: a.mains && a.level >= 0.99,
+            secs: a.mins.map_or(0, |m| m * 60), name: "Battery".into() }).unwrap_or(Batt { name: "No battery".into(), ..Default::default() });
+        *g = Some((std::time::Instant::now(), v.clone()));
+        return v;
+    }
+    #[allow(unreachable_code)]
     let mut found: Vec<(bool, Batt)> = std::fs::read_dir("/sys/class/power_supply").ok().map(|rd| rd.flatten().filter_map(|e| {
         let p = e.path();
         if read(&p, "type")? != "Battery" { return None; }
@@ -924,7 +933,7 @@ pub(crate) fn pic_for(path: &str, fill: bool, shape: u8, fw: f32, fh: f32) -> Op
         PICS.with(|c| {
             let mut c = c.borrow_mut();
             if let Some(hit) = c.iter().find(|e| e.0 == key) { return hit.1.clone(); }
-            let made = crate::wall::decode(&std::path::PathBuf::from(path)).and_then(|src| {
+            let made = crate::wall::decode_for(&std::path::PathBuf::from(path), fw.ceil().max(1.0) as u32, fh.ceil().max(1.0) as u32).and_then(|src| {
                 let (sw, sh) = (src.width() as f32, src.height() as f32);
                 // (a disc: filled, what doesn't fit cut off; else the whole picture inside the box)
                 let k = if round { (fw / sw).max(fh / sh) } else { (fw / sw).min(fh / sh) };

@@ -1,0 +1,147 @@
+//! The volume, on whatever the system's sound is: PipeWire (wpctl), PulseAudio (pactl), or sndio
+//! (sndioctl: OpenBSD's own, in its base system). The rest of the shell speaks wpctl's and pactl's
+//! words; on a system without them those are carried over to the one it has here.
+
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Backend { Wp, Pa, Sndio, None }
+
+fn on_path(cmd: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(cmd).is_file()))
+}
+
+/// the one here (looked for once)
+pub fn backend() -> Backend {
+    static B: OnceLock<Backend> = OnceLock::new();
+    *B.get_or_init(|| {
+        // (OpenBSD: sndio is the system's sound, and PipeWire's tools come along as a dependency of
+        // other packages without PipeWire running. They're used only when it runs)
+        if cfg!(target_os = "openbsd") && on_path("sndioctl") && !running("pipewire") && !running("pulseaudio") { return Backend::Sndio; }
+        if on_path("wpctl") { Backend::Wp } else if on_path("pactl") { Backend::Pa } else if on_path("sndioctl") { Backend::Sndio } else { Backend::None }
+    })
+}
+
+#[cfg_attr(not(target_os = "openbsd"), allow(dead_code))]
+fn running(name: &str) -> bool {
+    Command::new("pgrep").args(["-x", "-u", &unsafe { libc::getuid() }.to_string(), name]).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+}
+
+fn out(cmd: &str, args: &[&str]) -> Option<String> {
+    let o = Command::new(cmd).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
+}
+fn run(cmd: &str, args: &[&str]) { let _ = Command::new(cmd).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status(); }
+
+/// sndio's names for the output and the microphone
+fn sndio_name(mic: bool) -> &'static str { if mic { "input" } else { "output" } }
+
+/// the level (0..1, more past 100 %) and whether it's muted: the output, or the microphone
+pub fn get(mic: bool) -> Option<(f32, bool)> {
+    match backend() {
+        Backend::Wp => {
+            let s = out("wpctl", &["get-volume", if mic { "@DEFAULT_AUDIO_SOURCE@" } else { "@DEFAULT_AUDIO_SINK@" }])?;
+            Some((s.split_whitespace().nth(1)?.parse().ok()?, s.contains("MUTED")))
+        }
+        Backend::Pa => {
+            let (d, what) = if mic { ("@DEFAULT_SOURCE@", "source") } else { ("@DEFAULT_SINK@", "sink") };
+            let v = out("pactl", &[&format!("get-{what}-volume"), d])?;
+            let pct: Vec<f32> = v.split_whitespace().filter_map(|w| w.strip_suffix('%')?.parse::<f32>().ok()).collect();
+            let level = if pct.is_empty() { return None } else { pct.iter().sum::<f32>() / pct.len() as f32 / 100.0 };
+            Some((level, out("pactl", &[&format!("get-{what}-mute"), d]).is_some_and(|m| m.ends_with("yes"))))
+        }
+        Backend::Sndio => {
+            let n = sndio_name(mic);
+            let level: f32 = out("sndioctl", &["-n", &format!("{n}.level")])?.parse().ok()?;
+            let muted = out("sndioctl", &["-n", &format!("{n}.mute")]).is_some_and(|m| m == "1");
+            Some((level, muted))
+        }
+        Backend::None => None,
+    }
+}
+
+/// set the level (0..1; sndio's stops at 1)
+pub fn set(mic: bool, v: f32) {
+    let v = v.max(0.0);
+    match backend() {
+        Backend::Wp => run("wpctl", &["set-volume", if mic { "@DEFAULT_AUDIO_SOURCE@" } else { "@DEFAULT_AUDIO_SINK@" }, &format!("{v:.2}")]),
+        Backend::Pa => run("pactl", &[if mic { "set-source-volume" } else { "set-sink-volume" }, if mic { "@DEFAULT_SOURCE@" } else { "@DEFAULT_SINK@" }, &format!("{}%", (v * 100.0).round())]),
+        Backend::Sndio => run("sndioctl", &["-q", &format!("{}.level={:.3}", sndio_name(mic), v.min(1.0))]),
+        Backend::None => {}
+    }
+}
+
+/// muted, or not: `Some(on)`, or turned over with None
+pub fn mute(mic: bool, on: Option<bool>) {
+    let word = match on { Some(true) => "1", Some(false) => "0", None => "toggle" };
+    match backend() {
+        Backend::Wp => run("wpctl", &["set-mute", if mic { "@DEFAULT_AUDIO_SOURCE@" } else { "@DEFAULT_AUDIO_SINK@" }, word]),
+        Backend::Pa => run("pactl", &[if mic { "set-source-mute" } else { "set-sink-mute" }, if mic { "@DEFAULT_SOURCE@" } else { "@DEFAULT_SINK@" }, word]),
+        Backend::Sndio => run("sndioctl", &["-q", &format!("{}.mute={}", sndio_name(mic), match on { Some(true) => "1", Some(false) => "0", None => "!" })]),
+        Backend::None => {}
+    }
+}
+
+/// a step up or down (5 % is 0.05), from where it is
+pub fn step(mic: bool, by: f32) {
+    if let Some((now, _)) = get(mic) { set(mic, (now + by).clamp(0.0, if backend() == Backend::Sndio { 1.0 } else { 1.5 })); }
+}
+
+/// what a wpctl or pactl line asks for
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Act { Set(bool, f32), Step(bool, f32), Mute(bool, Option<bool>) }
+
+pub fn act(a: Act) {
+    match a { Act::Set(m, v) => set(m, v), Act::Step(m, by) => step(m, by), Act::Mute(m, on) => mute(m, on) }
+}
+
+/// wpctl's words (`set-volume @DEFAULT_AUDIO_SINK@ 0.40`, `… 5%+`, `set-mute … toggle`)
+pub fn from_wpctl(args: &[String]) -> Option<Act> {
+    let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (&verb, &dev, &v) = (a.first()?, a.get(1)?, a.get(2)?);
+    let mic = dev.contains("SOURCE");
+    let pct = |p: &str| p.parse::<f32>().ok().map(|x| x / 100.0);
+    match verb {
+        "set-volume" => Some(if let Some(p) = v.strip_suffix("%+") { Act::Step(mic, pct(p)?) }
+            else if let Some(p) = v.strip_suffix("%-") { Act::Step(mic, -pct(p)?) }
+            else if let Some(p) = v.strip_suffix('%') { Act::Set(mic, pct(p)?) }
+            else { Act::Set(mic, v.parse().ok()?) }),
+        "set-mute" => Some(Act::Mute(mic, match v { "1" => Some(true), "0" => Some(false), _ => None })),
+        _ => None,
+    }
+}
+
+/// pactl's words (`set-sink-volume @DEFAULT_SINK@ 40%`, `… +5%`, `set-source-mute … toggle`)
+pub fn from_pactl(args: &[String]) -> Option<Act> {
+    let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (&verb, _, &v) = (a.first()?, a.get(1)?, a.get(2)?);
+    let mic = verb.contains("source");
+    let pct = |p: &str| p.parse::<f32>().ok().map(|x| x / 100.0);
+    if verb.ends_with("-volume") {
+        return Some(if let Some(p) = v.strip_prefix('+').and_then(|p| p.strip_suffix('%')) { Act::Step(mic, pct(p)?) }
+            else if let Some(p) = v.strip_prefix('-').and_then(|p| p.strip_suffix('%')) { Act::Step(mic, -pct(p)?) }
+            else { Act::Set(mic, pct(v.strip_suffix('%')?)?) });
+    }
+    if verb.ends_with("-mute") { return Some(Act::Mute(mic, match v { "1" | "true" | "yes" => Some(true), "0" | "false" | "no" => Some(false), _ => None })); }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Act;
+    // (parsing only: nothing is run, the volume of the machine the tests run on is never touched)
+    #[test]
+    fn words_are_read() {
+        let w = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        assert_eq!(super::from_wpctl(&w("set-volume @DEFAULT_AUDIO_SINK@ 0.40")), Some(Act::Set(false, 0.40)));
+        assert_eq!(super::from_wpctl(&w("set-volume @DEFAULT_AUDIO_SINK@ 5%+")), Some(Act::Step(false, 0.05)));
+        assert_eq!(super::from_wpctl(&w("set-volume @DEFAULT_AUDIO_SOURCE@ 5%-")), Some(Act::Step(true, -0.05)));
+        assert_eq!(super::from_wpctl(&w("set-mute @DEFAULT_AUDIO_SOURCE@ toggle")), Some(Act::Mute(true, None)));
+        assert_eq!(super::from_wpctl(&w("status")), None);
+        assert_eq!(super::from_pactl(&w("set-sink-volume @DEFAULT_SINK@ 40%")), Some(Act::Set(false, 0.40)));
+        assert_eq!(super::from_pactl(&w("set-sink-volume @DEFAULT_SINK@ +5%")), Some(Act::Step(false, 0.05)));
+        assert_eq!(super::from_pactl(&w("set-source-mute @DEFAULT_SOURCE@ toggle")), Some(Act::Mute(true, None)));
+        assert_eq!(super::from_pactl(&w("list sinks")), None);
+    }
+}

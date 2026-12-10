@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 
 detect_init_system() {
+    # (OpenBSD: rc.d, run with rcctl)
+    [ "$(uname -s)" = OpenBSD ] && { echo rcctl; return; }
     # what runs as PID 1 says it for sure (Artix: whichever of OpenRC, runit, dinit or s6 it was
     # installed with, the others' folders possibly there too); the folders and commands otherwise
     case "$(cat /proc/1/comm 2>/dev/null)" in
@@ -12,7 +14,7 @@ detect_init_system() {
     esac
     if [[ -d /run/systemd/system ]] || command -v systemctl &>/dev/null; then
         echo "systemd"
-    elif command -v openrc-init &>/dev/null || [[ -d /run/openrc ]]; then
+    elif command -v openrc-init &>/dev/null || [[ -d /run/openrc ]] || { [ -f /etc/alpine-release ] && command -v rc-update &>/dev/null; }; then
         echo "openrc"
     elif command -v dinit &>/dev/null || [[ -d /etc/dinit.d ]]; then
         echo "dinit"
@@ -117,6 +119,11 @@ enable_system_service() {
                 fi
             fi
             ;;
+        rcctl)
+            [ -e "/etc/rc.d/$svc" ] || return 0
+            sudo rcctl enable "$svc" 2>/dev/null || true
+            [ "$now" = true ] && { sudo rcctl start "$svc" >/dev/null 2>&1 || true; }
+            ;;
         s6)
             if command -v s6 >/dev/null 2>&1; then
                 # Artix's s6 (s6-frontend), as its package hook does it: by the service's name,
@@ -158,6 +165,11 @@ disable_system_service() {
                 sudo sv down "$svc" >/dev/null 2>&1 || true
                 sudo rm -f "$on/$svc" 2>/dev/null || true
             fi
+            ;;
+        rcctl)
+            [ -e "/etc/rc.d/$svc" ] || return 0
+            sudo rcctl stop "$svc" >/dev/null 2>&1 || true
+            sudo rcctl disable "$svc" 2>/dev/null || true
             ;;
         s6)
             if command -v s6 >/dev/null 2>&1; then
@@ -222,15 +234,31 @@ setup_services() {
         for s in dbus elogind; do enable_system_service "$(service_pick "$init_sys" "$s")" "$init_sys"; done
     fi
 
+    # OpenBSD: D-Bus (messagebus), the power daemon (apmd: battery, sleep, the CPU's speed) and the
+    # seat niri and mango run on (seatd). Its network is its own (hostname.if): nothing else here
+    if [ "$init_sys" = rcctl ]; then
+        local s
+        for s in messagebus apmd seatd; do enable_system_service "$s" rcctl; done
+        # (apmd: the CPU's speed set by the load, as power-profiles-daemon's "balanced")
+        [ -n "$(rcctl get apmd flags 2>/dev/null)" ] || sudo rcctl set apmd flags -A >/dev/null 2>&1 || true
+        # (seatd: the seat's users are the _seatd group's; you join it, taking effect at your next login)
+        if grep -q '^_seatd:' /etc/group 2>/dev/null && ! id -Gn | tr ' ' '\n' | grep -qx _seatd; then
+            sudo usermod -G _seatd "$(id -un)" 2>/dev/null || true
+        fi
+        return 0
+    fi
+
     enable_user_service "easyeffects" "$init_sys"
     # NetworkManager next to another network service (OpenRC: dhcpcd, or netifrc's net.eth0 and
     # the like) and the two fight over the connection. Not started now then: it takes over at the
     # next boot, once you've taken the other one out (said how)
-    local others=""
+    local others="" nm
+    # (its name: NetworkManager, or networkmanager on Alpine)
+    nm="$(service_pick "$init_sys" NetworkManager networkmanager)"
     # (iwd isn't one: NetworkManager can use it for Wi-Fi. NetworkManager already set to start:
-    # sorted out before)
-    if [ "$init_sys" = openrc ] && ! rc-update show default 2>/dev/null | grep -qE '^[[:space:]]*NetworkManager[[:space:]]'; then
-        others=$(rc-update show default 2>/dev/null | awk '{print $1}' | grep -E '^(dhcpcd|net\.[^l].*|net\.l[^o].*|connman|wpa_supplicant)$' | tr '\n' ' ')
+    # sorted out before. Every runlevel looked at: Alpine's own, networking, is in boot)
+    if [ "$init_sys" = openrc ] && ! rc-update show 2>/dev/null | grep -qiE '^[[:space:]]*networkmanager[[:space:]]'; then
+        others=$(rc-update show 2>/dev/null | awk '$3 != "" {print $1 "@" $3}' | grep -E '^(dhcpcd|net\.[^l][^@]*|net\.l[^o][^@]*|connman|wpa_supplicant|networking)@' | tr '\n' ' ')
     fi
     # (Void: dhcpcd and wpa_supplicant are what a fresh install is online with)
     local rsv ron
@@ -240,18 +268,18 @@ setup_services() {
         for o in dhcpcd wpa_supplicant connmand; do [ -e "$ron/$o" ] && others+="$o "; done
     fi
     if [ -n "$others" ]; then
-        enable_system_service "NetworkManager" "$init_sys" later
-        echo -e "  \e[33m[ WARN ]\e[0m NetworkManager (the network menu's) is set to start at boot, alongside ${others% }."
+        enable_system_service "$nm" "$init_sys" later
+        echo -e "  \e[33m[ WARN ]\e[0m NetworkManager (the network menu's) is set to start at boot, alongside $(echo "${others% }" | sed 's/@[^ ]*//g')."
         echo -e "         Two network services fight over the connection: take the other one out with"
         local o
         if [ "$init_sys" = runit ]; then
             for o in $others; do echo -e "         \e[1msudo rm $ron/$o\e[0m"; done
         else
-            for o in $others; do echo -e "         \e[1msudo rc-update del $o default\e[0m"; done
+            for o in $others; do echo -e "         \e[1msudo rc-update del ${o%@*} ${o#*@}\e[0m"; done
         fi
         echo -e "         (NetworkManager then keeps you online)"
     else
-        enable_system_service "NetworkManager" "$init_sys"
+        enable_system_service "$nm" "$init_sys"
     fi
     # (Fedora 41 and later: tuned-ppd stands in for power-profiles-daemon, same D-Bus interface)
     if [ -e /usr/lib/systemd/system/tuned-ppd.service ] && [ ! -e /usr/lib/systemd/system/power-profiles-daemon.service ]; then

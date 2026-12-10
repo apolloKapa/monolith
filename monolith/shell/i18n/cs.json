@@ -2844,5 +2844,14 @@
  "seconds": "sekundy",
  "day": "den",
  "days": "dny",
- "it": "to"
+ "it": "to",
+ "Change your keybinds": "Změnit klávesové zkratky",
+ "Open the file": "Otevřít soubor",
+ "sway's keys are the bindsym lines in your sway config. Save the file, then Reload: sway reads it again": "Klávesy sway jsou řádky bindsym ve vaší konfiguraci sway. Uložte soubor a klikněte na Načíst znovu: sway ji přečte znovu",
+ "DriftWM's keys are in ~/.config/driftwm/monolith/my-config.toml, under [keybindings]. Save the file, then Apply: DriftWM's config is made again from it": "Klávesy DriftWM jsou v ~/.config/driftwm/monolith/my-config.toml, v části [keybindings]. Uložte soubor a klikněte na Použít: konfigurace DriftWM se z něj vytvoří znovu",
+ "DriftWM's keys": "Klávesy DriftWM",
+ "Applied: DriftWM uses them now": "Použito: DriftWM je nyní používá",
+ "DriftWM's config": "Konfigurace DriftWM",
+ "Brighter highlights and more colours in games and videos made for it. The screen goes dark for a moment when it changes": "Jasnější světla a více barev ve hrách a videích, která jsou pro to udělaná. Při změně obrazovka na chvíli ztmavne",
+ "This screen can show HDR, but sway only does it with its Vulkan renderer. Start sway with WLR_RENDERER=vulkan (in its login entry), and the switch is here": "Tato obrazovka umí HDR, ale sway ho dělá jen se svým rendererem Vulkan. Spusťte sway s WLR_RENDERER=vulkan (v jeho položce přihlášení) a přepínač bude zde"
 }

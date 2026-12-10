@@ -318,12 +318,22 @@ fn other_owner(conn: &zbus::blocking::Connection) -> Option<(u32, bool)> {
     let owner = dbus.get_name_owner(IFACE.try_into().ok()?).ok()?;
     if conn.unique_name().is_some_and(|me| me.as_str() == owner.as_str()) { return None; }
     let pid = dbus.get_connection_unix_process_id(zbus::names::BusName::Unique(owner.into_inner())).ok()?;
+    #[cfg(target_os = "linux")]
     let env = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
+    // (no /proc: ps -e shows a process's environment after its command line)
+    #[cfg(not(target_os = "linux"))]
+    let env: Vec<u8> = std::process::Command::new("ps").args(["-eww", "-o", "command=", "-p", &pid.to_string()]).output().map(|o| o.stdout.iter().map(|b| if *b == b' ' { 0 } else { *b }).collect()).unwrap_or_default();
     Some((pid, env.split(|b| *b == 0).any(|kv| kv.starts_with(b"DBUS_STARTER_BUS_TYPE="))))
+}
+/// a process's program name (/proc, else ps)
+fn comm(pid: u32) -> Option<String> {
+    if let Ok(c) = std::fs::read_to_string(format!("/proc/{pid}/comm")) { return Some(c.trim().to_string()); }
+    let o = std::process::Command::new("ps").args(["-o", "comm=", "-p", &pid.to_string()]).output().ok()?;
+    Some(String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|c| !c.is_empty())
 }
 fn owner_name(conn: &zbus::blocking::Connection) -> Option<String> {
     let (pid, _) = other_owner(conn)?;
-    Some(std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?.trim().to_string())
+    Some(comm(pid)?)
 }
 
 /// every few seconds: the name someone else's, by D-Bus's own doing, is taken back (the daemon
@@ -331,7 +341,7 @@ fn owner_name(conn: &zbus::blocking::Connection) -> Option<String> {
 fn guard(conn: &zbus::blocking::Connection) {
     loop {
         if let Some((pid, true)) = other_owner(conn) {
-            let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+            let name = comm(pid).unwrap_or_default();
             eprintln!("notifications: {} (pid {pid}) was started by D-Bus while the shell was away; stopped, the shell takes them", name.trim());
             unsafe { libc::kill(pid as i32, libc::SIGTERM); }
         }

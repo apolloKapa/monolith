@@ -1,0 +1,328 @@
+#!/usr/bin/env bash
+# apk backend (Alpine Linux, musl). The rest of the installer speaks Arch package names; apk-map.txt
+# turns them into Alpine's (main + community). What Alpine doesn't package is built here into
+# /usr/local (matugen, wl-clip-persist with cargo; cliphist with Go; wooz, cava, qt6ct from their
+# source), Mission Center comes from Flathub. Services are OpenRC's (service.sh). The shell itself
+# is built here: the release's build is a glibc one.
+#
+# Root: sudo when it's installed, else doas (Alpine's own: setup-alpine sets it up for the user it
+# makes), with sudo's words carried over by a small stand-in in ~/.local/share/monolith-gnubin.
+# Alpine's ls, sed, grep… are busybox's: GNU's (coreutils, findutils, grep, sed, gawk, util-linux)
+# come as packages and take their place.
+
+APK_MAP_FILE="$PM_MODULES_DIR/apk-map.txt"
+APK_GNUBIN="${XDG_DATA_HOME:-$HOME/.local/share}/monolith-gnubin"
+
+PM_BOOTSTRAP_TOOLS=(fzf jq curl git pciutils unzip fontconfig python)   # (python: the installer's own messages)
+# (the GNU tools the scripts are written with; D-Bus, a login session (elogind) and polkit with it;
+# seatd for a compositor's access to the screen; Xwayland; mesa's drivers; PAM, which the lock
+# screen checks the password with)
+PM_EXTRA_PKGS=(dbus elogind polkit coreutils findutils grep sed gawk util-linux diffutils procps-ng psmisc
+               bash ncurses seatd xwayland mesa-dri-gallium font-dejavu linux-pam)
+PM_SDDM_EXTRA_PKGS=()
+
+declare -gA APK_MAP=()
+while read -r _name _rest; do
+    [ -n "$_name" ] && APK_MAP["$_name"]="$_rest"
+done < <(sed -e 's/#.*//' "$APK_MAP_FILE" | awk 'NF>1{n=$1; $1=""; sub(/^ /,""); print n, $0}')
+unset _name _rest
+
+# Alpine, or a distro made from it (postmarketOS)
+pm_supports_os() {
+    local f="${OS_RELEASE:-/etc/os-release}"
+    grep -qsE '^ID(_LIKE)?="?[^"]*\b(alpine|postmarketos)\b' "$f" || command -v apk &>/dev/null
+}
+
+# root through doas when there's no sudo: sudo's words carried over (-n kept; -v is a check)
+apk_root_shim() {
+    command -v sudo >/dev/null 2>&1 && [ "$(command -v sudo)" != "$APK_GNUBIN/sudo" ] && return 0
+    command -v doas >/dev/null 2>&1 || return 0
+    mkdir -p "$APK_GNUBIN"
+    cat > "$APK_GNUBIN/sudo" <<'SH'
+#!/bin/sh
+# Monolith on Alpine without sudo: sudo's words done by doas (-n kept; -v is a check; -E, -H, -S dropped)
+n=""; u=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -n) n="-n"; shift ;;
+        -v) shift; exec doas $n true ;;
+        -u) u="-u $2"; shift 2 ;;
+        -E|-H|-S|-k) shift ;;
+        --) shift; break ;;
+        -*) shift ;;
+        *) break ;;
+    esac
+done
+[ $# -eq 0 ] && exec doas $n true
+exec doas $n $u "$@"
+SH
+    chmod 755 "$APK_GNUBIN/sudo"
+    case ":$PATH:" in *":$APK_GNUBIN:"*) ;; *) export PATH="$APK_GNUBIN:$PATH" ;; esac
+}
+
+# neither sudo nor doas set up: nothing can be installed
+apk_need_root() {
+    [ "$(id -u)" -eq 0 ] && return 0
+    command -v sudo >/dev/null 2>&1 && return 0
+    command -v doas >/dev/null 2>&1 && { [ -f /etc/doas.conf ] || [ -d /etc/doas.d ]; } && return 0
+    printf '\n\e[31m[ ERROR ]\e[0m Monolith installs its packages with sudo or doas, and neither is set up here.\n' >&2
+    printf 'As root (su -), run:  apk add doas && echo "permit persist :wheel" > /etc/doas.d/wheel.conf\n' >&2
+    printf 'and make sure you are in the wheel group (addgroup %s wheel). Then run the installer again.\n' "$(id -un)" >&2
+    exit 1
+}
+apk_root_shim
+
+# Arch name -> what Alpine calls it ("" nothing to install; "src:x", "flatpak:id", "none";
+# "unknown:x" when the map doesn't know it)
+apk_spec() {
+    local name="$1"
+    if [[ -v APK_MAP["$name"] ]]; then
+        local v="${APK_MAP[$name]}"
+        [ "$v" = "-" ] && v=""
+        printf '%s' "$v"
+    else
+        printf 'unknown:%s' "$name"
+    fi
+}
+
+apk_pkg_installed() { apk info -e "$1" &>/dev/null; }
+
+# a built tool: on the PATH, or in /usr/local/bin where Monolith puts it
+apk_src_installed() { command -v "$1" &>/dev/null || [ -x "/usr/local/bin/$1" ]; }
+
+apk_flatpak_installed() { command -v flatpak &>/dev/null && flatpak info "$1" &>/dev/null; }
+
+apk_word_installed() {
+    local alt
+    local IFS='|'
+    for alt in $1; do apk_pkg_installed "$alt" && return 0; done
+    return 1
+}
+
+pm_has_pkg() { local s; s="$(apk_spec "$1")"; [[ "$s" != unknown:* && "$s" != none ]]; }
+
+pm_is_installed() {
+    local spec w
+    spec="$(apk_spec "$1")"
+    case "$spec" in
+        unknown:* | none) return 1 ;;
+        "") return 0 ;;
+        src:*) apk_src_installed "${spec#src:}"; return ;;
+        flatpak:*) apk_flatpak_installed "${spec#flatpak:}"; return ;;
+    esac
+    for w in $spec; do apk_word_installed "$w" || return 1; done
+    return 0
+}
+
+pm_missing_pkgs() {
+    local p
+    for p in "$@"; do pm_is_installed "$p" || echo "$p"; done
+}
+
+# "a|b": the first one the repositories have (asked once each)
+declare -gA APK_AVAIL=()
+apk_available() {
+    if [[ ! -v APK_AVAIL["$1"] ]]; then
+        if [ -n "$(apk search -x -q "$1" 2>/dev/null | head -n 1)" ]; then APK_AVAIL["$1"]=1; else APK_AVAIL["$1"]=0; fi
+    fi
+    [ "${APK_AVAIL[$1]}" = 1 ]
+}
+apk_pick() {
+    local w="$1" alt
+    [[ "$w" == *"|"* ]] || { echo "$w"; return; }
+    local IFS='|'
+    for alt in $w; do apk_available "$alt" && { echo "$alt"; return; }; done
+    echo "${w%%|*}"
+}
+
+# what these package names come to: Alpine packages (APK_PKGS), tools to build (APK_SRCS),
+# Flathub apps (APK_FLATPAKS); what Alpine can't have at all is said (APK_NONE)
+apk_split() {
+    APK_PKGS=(); APK_SRCS=(); APK_FLATPAKS=(); APK_NONE=()
+    local p spec w
+    for p in "$@"; do
+        spec="$(apk_spec "$p")"
+        case "$spec" in
+            "" | unknown:*) ;;
+            none) APK_NONE+=("$p") ;;
+            src:*) APK_SRCS+=("${spec#src:}") ;;
+            flatpak:*) APK_FLATPAKS+=("${spec#flatpak:}") ;;
+            *)
+                for w in $spec; do
+                    apk_word_installed "$w" && continue
+                    APK_PKGS+=("$(apk_pick "$w")")
+                done
+                ;;
+        esac
+    done
+}
+
+# (one transaction; a package the repositories don't have stops apk as a whole: then each on its
+# own, so the rest still goes in)
+apk_install() {
+    local want=() q
+    for q in "$@"; do apk_pkg_installed "$q" || want+=("$q"); done
+    set -- "${want[@]}"
+    [ $# -gt 0 ] || return 0
+    sudo apk add "$@" && return 0
+    local p rc=0
+    for p in "$@"; do sudo apk add "$p" >/dev/null 2>&1 || { echo -e "\e[33m[ WARN ]\e[0m couldn't install $p"; rc=1; }; done
+    return $rc
+}
+
+pm_prepare_repos() {
+    apk_need_root
+    apk_root_shim
+    # (the community repository: most of what Monolith wants is there. setup-alpine leaves it
+    # commented out unless asked; it's the one next to main, same version)
+    local f=/etc/apk/repositories main
+    if [ -f "$f" ] && ! grep -qE '^[^#]*/community/?$' "$f"; then
+        main=$(grep -E '^[^#]*/main/?$' "$f" | head -n 1)
+        if [ -n "$main" ]; then
+            echo -e "\e[36m[ INFO ]\e[0m turning on Alpine's community repository"
+            if grep -qE "^#[[:space:]]*${main%/main*}/community/?$" "$f"; then
+                sudo sed -i -E "s|^#[[:space:]]*(${main%/main*}/community/?)$|\1|" "$f"
+            else
+                echo "${main%/main*}/community" | sudo tee -a "$f" >/dev/null
+            fi
+        fi
+    fi
+    sudo apk update >/dev/null 2>&1 || true
+}
+
+pm_bootstrap_install() {
+    apk_split "$@"
+    apk_install "${APK_PKGS[@]}"
+}
+
+# no AUR helper here
+pm_bootstrap_helper() { return 0; }
+
+pm_full_upgrade() {
+    echo -e "\n\e[36m[ INFO ]\e[0m $(t "installer.deps.syncing" "cmd=apk upgrade")"
+    sudo apk upgrade -U || true
+}
+
+PM_BATCH_LEFT=()
+pm_install_batch() {
+    apk_split "$@"
+    local srcs=("${APK_SRCS[@]}") flatpaks=("${APK_FLATPAKS[@]}") s
+    if [ ${#APK_PKGS[@]} -gt 0 ]; then
+        echo -e "\e[36m[ INFO ]\e[0m Installing ${#APK_PKGS[@]} packages with apk\n"
+        apk_install "${APK_PKGS[@]}" || true
+    fi
+    for s in "${APK_NONE[@]}"; do echo -e "\e[33m[ WARN ]\e[0m $s isn't available for Alpine Linux"; done
+    for s in "${srcs[@]}"; do apk_src_installed "$s" || apk_build_src "$s" "${SAFE_JOBS:-2}" || true; done
+    for s in "${flatpaks[@]}"; do apk_flatpak "$s" || true; done
+    # (what Alpine has no package for was said above, once: not tried again one by one and called a failure)
+    local left=() p
+    for p in $(pm_missing_pkgs "$@"); do [ "$(apk_spec "$p")" = none ] || left+=("$p"); done
+    PM_BATCH_LEFT=("${left[@]}")
+}
+
+pm_install_pkg() {
+    local spec
+    spec="$(apk_spec "$1")"
+    case "$spec" in
+        "") return 0 ;;
+        none) echo "$1 isn't available for Alpine Linux"; return 1 ;;
+        unknown:*) echo "No Alpine package known for $1"; return 1 ;;
+        src:*) apk_build_src "${spec#src:}" "${2:-2}" ;;
+        flatpak:*) apk_flatpak "${spec#flatpak:}" ;;
+        *) apk_split "$1"; apk_install "${APK_PKGS[@]}" && pm_is_installed "$1" ;;
+    esac
+}
+
+# a Flathub app, for you (for everyone when there's no session bus to do it for you)
+apk_flatpak() {
+    local id="$1"
+    apk_flatpak_installed "$id" && return 0
+    command -v flatpak &>/dev/null || apk_install flatpak || return 1
+    flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo \
+        && flatpak install --user -y --noninteractive flathub "$id" && return 0
+    sudo flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo \
+        && sudo flatpak install --system -y --noninteractive flathub "$id"
+}
+
+# --- what Alpine doesn't package, built from its source -------------------------------------------
+apk_build_src() {
+    local name="$1" jobs="${2:-2}" build root rc=1
+    build="${XDG_CACHE_HOME:-$HOME/.cache}/monolith-src/$name"
+    root="$build/root"
+    rm -rf "$build" && mkdir -p "$root/bin" || return 1
+    case "$name" in
+        matugen)
+            # (a Rust crate: cargo builds the newest release; --locked, with the versions it was tested with)
+            apk_install build-base rust cargo pkgconf >/dev/null || return 1
+            CARGO_BUILD_JOBS="$jobs" cargo install --locked --root "$root" matugen && rc=0
+            ;;
+        wl-clip-persist)
+            # (not on crates.io: from its repository)
+            apk_install build-base rust cargo pkgconf wayland-dev git >/dev/null || return 1
+            CARGO_BUILD_JOBS="$jobs" cargo install --locked --root "$root" --git https://github.com/Linus789/wl-clip-persist wl-clip-persist && rc=0
+            ;;
+        cliphist)
+            apk_install go >/dev/null || return 1
+            GOBIN="$root/bin" GOPATH="$build/go" GOFLAGS=-modcacherw go install go.senan.xyz/cliphist@latest && rc=0
+            ;;
+        wooz)
+            apk_install build-base meson ninja pkgconf wayland-dev wayland-protocols git >/dev/null || return 1
+            git clone --depth 1 https://github.com/negrel/wooz.git "$build/src" \
+                && meson setup "$build/build" "$build/src" --prefix "$root" --bindir bin --buildtype release \
+                && ninja -C "$build/build" && ninja -C "$build/build" install && rc=0
+            ;;
+        cava)
+            # (its newest release; PipeWire and PulseAudio input, FFTW for the bars)
+            apk_install build-base autoconf automake libtool pkgconf git fftw-dev iniparser-dev pipewire-dev \
+                pulseaudio-dev alsa-lib-dev >/dev/null || return 1
+            local tag
+            tag=$(git ls-remote --tags --refs https://github.com/karlstav/cava.git 2>/dev/null \
+                | sed -n 's|.*refs/tags/\([0-9][0-9.]*\)$|\1|p' | sort -V | tail -n 1)
+            git clone --depth 1 ${tag:+--branch "$tag"} https://github.com/karlstav/cava.git "$build/src" \
+                && ( cd "$build/src" && ./autogen.sh >/dev/null && ./configure --prefix="$root" >/dev/null \
+                    && make -j "$jobs" >/dev/null && make install >/dev/null ) && rc=0
+            ;;
+        qt6ct)
+            # (Qt's theme settings for Qt 6 apps: the trialuser02 project, which Arch's qt6ct is)
+            apk_install build-base cmake samurai git qt6-qtbase-dev qt6-qtbase-private-dev qt6-qttools-dev >/dev/null || return 1
+            git clone --depth 1 https://www.opencode.net/trialuser/qt6ct.git "$build/src" 2>/dev/null \
+                || git clone --depth 1 https://github.com/trialuser02/qt6ct.git "$build/src" || { rm -rf "$build"; return 1; }
+            # (Alpine's Qt names its tools' places per build type only (IMPORTED_LOCATION_RELWITHDEBINFO):
+            # qt6ct asks for the plain one and finds nothing. LOCATION gives whichever there is)
+            sed -i 's/\(Qt6::[a-z]*\) IMPORTED_LOCATION)/\1 LOCATION)/' "$build/src/CMakeLists.txt"
+            local lrel=""
+            [ -x /usr/lib/qt6/bin/lrelease ] && lrel=/usr/lib/qt6/bin/lrelease
+            PATH="/usr/lib/qt6/bin:$PATH" cmake -S "$build/src" -B "$build/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local \
+                ${lrel:+-DQT_LRELEASE_EXECUTABLE="$lrel"} >/dev/null \
+                && cmake --build "$build/build" -j "$jobs" >/dev/null && sudo cmake --install "$build/build" >/dev/null && rc=0
+            rm -rf "$build"
+            [ $rc = 0 ] && [ -x /usr/local/bin/qt6ct ]
+            return
+            ;;
+        *) rm -rf "$build"; return 1 ;;
+    esac
+    [ $rc = 0 ] && [ -x "$root/bin/$name" ] && sudo install -m 755 "$root/bin/$name" "/usr/local/bin/$name" || rc=1
+    rm -rf "$build"
+    return $rc
+}
+
+# the login screen's display server: Alpine's sddm runs its greeter on X (xorg-server), or on weston
+pm_sddm_pkgs() {
+    if [ "${SDDM_WAYLAND:-false}" = true ]; then echo weston; else echo xorg-server; fi
+}
+
+# Taking out another login manager: only when nothing else needs it (switched off is enough then)
+pm_remove_pkg() {
+    local spec w
+    spec="$(apk_spec "$1")"
+    case "$spec" in "" | none | unknown:* | src:* | flatpak:*) return 0 ;; esac
+    for w in $spec; do
+        w="${w%%|*}"
+        apk_pkg_installed "$w" || continue
+        # ("x was required by:" and nothing after it: nothing needs it)
+        [ -z "$(apk info -r "$w" 2>/dev/null | sed '1d;/^$/d')" ] || continue
+        sudo apk del "$w" >/dev/null 2>&1 || true
+    done
+}
+
+pm_remove_conflicting_pkg() { return 0; }

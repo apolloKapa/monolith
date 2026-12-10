@@ -62,7 +62,16 @@ pub fn watch(tx: Sender<Data>, open: Arc<AtomicBool>) {
 }
 
 /// something set (off the main thread)
-pub fn act(args: Vec<String>) { std::thread::spawn(move || { let _ = Command::new("pactl").args(&args).status(); }); }
+pub fn act(args: Vec<String>) {
+    std::thread::spawn(move || {
+        // (no pactl, as on OpenBSD: the volume words done on the sound here)
+        if !matches!(crate::audio::backend(), crate::audio::Backend::Wp | crate::audio::Backend::Pa) {
+            if let Some(a) = crate::audio::from_pactl(&args) { crate::audio::act(a); }
+            return;
+        }
+        let _ = Command::new("pactl").args(&args).status();
+    });
+}
 
 /// what a level is: the output, the microphone, an app (its stream)
 #[derive(Clone, Copy, PartialEq, Debug)]

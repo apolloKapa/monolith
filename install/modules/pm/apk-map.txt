@@ -1,0 +1,134 @@
+# Arch package name -> Alpine package(s) (main + community). "-": nothing to install; "none": Alpine
+# has no package for it (said once); "src:x": built here (pm/apk.sh); "flatpak:id": from Flathub.
+# Checked against Alpine 3.25 (apk search -x).
+fzf                       fzf
+jq                        jq
+curl                      curl
+git                       git
+pciutils                  pciutils
+unzip                     unzip
+fontconfig                fontconfig
+base-devel                build-base
+mpv                       mpv                  # libmpv.so comes with it
+kitty                     kitty
+cava                      src:cava                # not packaged for Alpine; built from its source
+zbar                      zbar
+tesseract                 tesseract-ocr
+tesseract-data-eng        tesseract-ocr-data-eng
+songrec                   songrec
+pavucontrol               pavucontrol
+alsa-utils                alsa-utils
+wl-clipboard              wl-clipboard
+fd                        fd
+ripgrep                   ripgrep
+cliphist                  src:cliphist            # not packaged for Alpine; built with Go
+wl-clip-persist           src:wl-clip-persist     # not packaged for Alpine; built with cargo
+socat                     socat
+inotify-tools             inotify-tools
+pamixer                   pamixer
+brightnessctl             brightnessctl
+ddcutil                   ddcutil
+acpi                      acpi
+iw                        iw
+bluez                     bluez
+bluez-utils               -                    # bluetoothctl is in bluez
+libnotify                 libnotify
+networkmanager            networkmanager networkmanager-cli networkmanager-wifi   # nmcli is a package of its own on Alpine
+lm_sensors                lm-sensors
+bc                        bc
+matugen                   src:matugen             # not packaged for Alpine; built with cargo
+pipewire                  pipewire
+wireplumber               wireplumber
+pipewire-pulse            pipewire-pulse
+pipewire-alsa             pipewire-alsa
+libpulse                  libpulse
+python                    python3
+imagemagick               imagemagick
+wget                      wget
+file                      file
+psmisc                    psmisc
+procps-ng                 procps-ng
+ffmpeg                    ffmpeg
+python-websockets         py3-websockets
+python-jeepney            py3-jeepney
+python-pillow             py3-pillow
+grim                      grim
+playerctl                 playerctl
+satty                     satty
+xdg-desktop-portal-gtk    xdg-desktop-portal-gtk
+slurp                     slurp
+wmctrl                    none
+power-profiles-daemon     power-profiles-daemon
+easyeffects               easyeffects
+lsp-plugins-lv2           lsp-plugins-lv2
+qt5-wayland               qt5-qtwayland
+qt5-quickcontrols         qt5-qtquickcontrols
+qt5-quickcontrols2        qt5-qtquickcontrols2
+qt5-graphicaleffects      qt5-qtgraphicaleffects
+qt6-wayland               qt6-qtwayland
+qt5ct                     none
+qt6ct                     src:qt6ct                # not packaged for Alpine; built from its source
+adwaita-icon-theme        adwaita-icon-theme
+gpu-screen-recorder       none
+wf-recorder               wf-recorder
+adw-gtk-theme             adw-gtk3
+wl-gammarelay-rs          none
+wlsunset                  wlsunset
+upower                    upower
+fastfetch                 fastfetch
+nano                      nano
+zenity                    zenity
+qadwaitadecorations-qt6   -                    # not packaged for Alpine; Qt apps keep Qt's own title bars in Desktop mode
+xdg-utils                 xdg-utils
+niri                      niri
+xwayland-satellite        xwayland-satellite
+xdg-desktop-portal-gnome  xdg-desktop-portal-gnome
+hyprland                  hyprland
+xdg-desktop-portal-hyprland -                    # not packaged for Alpine; Hyprland works with the wlroots portal (below)
+mangowm                   mangowm
+xdg-desktop-portal-wlr    xdg-desktop-portal-wlr
+swaylock                  swaylock
+sway                      sway
+thunar                    thunar
+tumbler                   tumbler
+ffmpegthumbnailer         ffmpegthumbnailer
+mission-center            flatpak:io.missioncenter.MissionCenter
+librewolf                 librewolf
+librewolf-bin             librewolf
+wooz                      src:wooz
+ttf-jetbrains-mono        -                    # comes with Monolith (monolith/fonts, installed for you)
+noto-fonts-cjk            font-noto-cjk
+breeze                    breeze
+sddm                      sddm
+qt6-declarative           qt6-qtdeclarative
+qt6-svg                   qt6-qtsvg
+weston                    weston
+xorg-server               xorg-server
+gdm                       gdm
+lightdm                   lightdm
+lxdm                      lxdm
+lxdm-gtk3                 none
+gdm3                      none
+ly                        none
+greetd                    greetd
+emptty                    emptty
+rust                      rust cargo
+clang                     clang
+dbus                      dbus
+elogind                   elogind
+polkit                    polkit polkit-elogind
+# (Alpine's own: what the backend adds on Alpine (PM_EXTRA_PKGS), as they're called there)
+coreutils                 coreutils
+findutils                 findutils
+grep                      grep
+sed                       sed
+gawk                      gawk
+util-linux                util-linux
+diffutils                 diffutils
+bash                      bash
+ncurses                   ncurses
+seatd                     seatd
+xwayland                  xwayland
+mesa-dri-gallium          mesa-dri-gallium
+font-dejavu               font-dejavu
+linux-pam                 linux-pam

@@ -68,6 +68,17 @@ pub fn read() -> Data { read_steps(true, &mut |_, _| {}) }
 /// first read of an opening: what NetworkManager has is shown first)
 pub fn read_steps(rescan: bool, step: &mut dyn FnMut(&Data, u8)) -> Data {
     let mut d = Data::default();
+    // (OpenBSD: no NetworkManager; what ifconfig says, to look at. Joining a network there is
+    // root's: `doas ifconfig <dev> join <name> wpakey <key>`, or /etc/hostname.<dev>)
+    if cfg!(target_os = "openbsd") {
+        let _ = rescan;
+        let (devices, ips, nets) = ifconfig_read(&out("ifconfig", &["-A"]));
+        d.wifi_on = devices.iter().any(|v| v.kind == "wifi");
+        d.devices = devices; d.ips = ips; d.nets = nets;
+        d.read = true; d.bt_read = true;
+        step(&d, 1);
+        return d;
+    }
     d.devices = out("nmcli", &["-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "dev"]).lines().filter(|l| !l.is_empty()).map(|l| {
         let p = fields(l);
         let g = |i: usize| p.get(i).cloned().unwrap_or_default();
@@ -407,7 +418,8 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, d: &
                                         let mut bx = px + pw2;
                                         let mut buttons: Vec<(&str, &str, bool, Hit)> = Vec::new();
                                         if !n.active { buttons.push(("Connect", "", true, Hit::Connect(n.ssid.clone()))); }
-                                        if n.active { buttons.push(("Disconnect", "link_off", false, Hit::Disconnect)); }
+                                        // (OpenBSD: joining and leaving are root's (ifconfig); shown, not changed)
+                                        if n.active && !cfg!(target_os = "openbsd") { buttons.push(("Disconnect", "link_off", false, Hit::Disconnect)); }
                                         if n.saved { buttons.push(("Forget", "delete", false, Hit::Forget(n.ssid.clone()))); }
                                         for (label, ic, primary, hit) in buttons {
                                             let lw = p.width_k(label, 13.0 * s, 5) / s;
@@ -495,4 +507,64 @@ pub fn balanced(p: &mut Painter, t: &str, px: f32, room: f32) -> Vec<String> {
         if crate::faces::wrap_pub(p, t, px, mid, 0).len() <= first.len() { hi = mid; } else { lo = mid; }
     }
     crate::faces::wrap_pub(p, t, px, hi, 0)
+}
+
+/// OpenBSD's ifconfig: the network cards (ethernet, wifi: the ones with a "media:" line), their
+/// state, the network a Wi-Fi card is on (as the one Wi-Fi net, "active"), and their addresses
+pub fn ifconfig_read(text: &str) -> (Vec<Dev>, Vec<(String, String)>, Vec<Net>) {
+    let (mut devs, mut ips, mut nets) = (Vec::new(), Vec::new(), Vec::new());
+    let mut cur: Option<(String, String, bool, String, u32, Option<String>)> = None; // name, kind, active, ssid, signal, ip
+    let done = |c: Option<(String, String, bool, String, u32, Option<String>)>, devs: &mut Vec<Dev>, ips: &mut Vec<(String, String)>, nets: &mut Vec<Net>| {
+        let Some((name, kind, active, ssid, signal, ip)) = c else { return };
+        if kind.is_empty() { return; }
+        let on = active && (kind != "wifi" || !ssid.is_empty());
+        if let Some(ip) = ip { ips.push((name.clone(), ip)); }
+        if kind == "wifi" && on { nets.push(Net { ssid: ssid.clone(), strength: signal, secure: true, security: String::new(), active: true, saved: false }); }
+        devs.push(Dev { name, kind, state: if on { "connected" } else { "disconnected" }.into(), conn: if on { ssid } else { String::new() } });
+    };
+    for l in text.lines() {
+        if !l.starts_with(char::is_whitespace) {
+            done(cur.take(), &mut devs, &mut ips, &mut nets);
+            let Some((name, _)) = l.split_once(':') else { continue };
+            cur = Some((name.to_string(), String::new(), false, String::new(), 0, None));
+            continue;
+        }
+        let Some(c) = cur.as_mut() else { continue };
+        let l = l.trim();
+        if let Some(m) = l.strip_prefix("media: ") {
+            c.1 = if m.starts_with("IEEE802.11") { "wifi" } else if m.starts_with("Ethernet") { "ethernet" } else { "" }.into();
+        } else if let Some(st) = l.strip_prefix("status: ") {
+            c.2 = st == "active";
+        } else if let Some(w) = l.strip_prefix("ieee80211: ") {
+            let words: Vec<&str> = w.split_whitespace().collect();
+            // ("join home chan 6 … 64%", or "nwid home …"; a name with spaces comes quoted)
+            if let Some(i) = words.iter().position(|x| *x == "join" || *x == "nwid") {
+                let rest = words[i + 1..].join(" ");
+                c.3 = if let Some(q) = rest.strip_prefix('"') { q.split('"').next().unwrap_or("").to_string() } else { words.get(i + 1).unwrap_or(&"").to_string() };
+            }
+            c.4 = words.iter().find_map(|x| x.strip_suffix('%').and_then(|n| n.parse().ok())).or_else(|| words.iter().find_map(|x| x.strip_suffix("dBm").and_then(|n| n.parse::<i32>().ok()).map(|d| ((d + 100) * 2).clamp(0, 100) as u32))).unwrap_or(0);
+        } else if let Some(a) = l.strip_prefix("inet ") {
+            if c.5.is_none() { c.5 = a.split_whitespace().next().map(String::from); }
+        }
+    }
+    done(cur.take(), &mut devs, &mut ips, &mut nets);
+    (devs, ips, nets)
+}
+
+#[cfg(test)]
+mod ifconfig_tests {
+    #[test]
+    fn openbsd_cards_and_their_networks() {
+        let t = "lo0: flags=2008049<UP,LOOPBACK,RUNNING,MULTICAST,LRO> mtu 32768\n\tindex 4 priority 0 llprio 3\n\tgroups: lo\n\tinet 127.0.0.1 netmask 0xff000000\n\
+em0: flags=8843<UP,BROADCAST,RUNNING,SIMPLEX,MULTICAST> mtu 1500\n\tlladdr 52:54:00:12:34:56\n\tmedia: Ethernet autoselect (1000baseT full-duplex)\n\tstatus: active\n\tinet 10.0.2.15 netmask 0xffffff00 broadcast 10.0.2.255\n\
+iwm0: flags=808843<UP,BROADCAST,RUNNING,SIMPLEX,MULTICAST,AUTOCONF4> mtu 1500\n\tgroups: wlan egress\n\tmedia: IEEE802.11 autoselect (HT-MCS7 mode 11n)\n\tstatus: active\n\tieee80211: join \"My Home\" chan 6 bssid 00:11:22:33:44:55 64% wpakey wpaprotos wpa2\n\tinet 192.168.1.5 netmask 0xffffff00\n\
+iwx0: flags=8802<BROADCAST,SIMPLEX,MULTICAST> mtu 1500\n\tmedia: IEEE802.11 autoselect\n\tstatus: no network\n\tieee80211: nwid \"\"\n\
+pflog0: flags=141<UP,RUNNING,PROMISC> mtu 33136\n\tgroups: pflog\n";
+        let (d, ips, nets) = super::ifconfig_read(t);
+        let k: Vec<(&str, &str, &str, &str)> = d.iter().map(|v| (v.name.as_str(), v.kind.as_str(), v.state.as_str(), v.conn.as_str())).collect();
+        assert_eq!(k, vec![("em0", "ethernet", "connected", ""), ("iwm0", "wifi", "connected", "My Home"), ("iwx0", "wifi", "disconnected", "")]);
+        assert_eq!(ips, vec![("em0".to_string(), "10.0.2.15".to_string()), ("iwm0".into(), "192.168.1.5".into())]);
+        assert_eq!(nets.len(), 1);
+        assert_eq!((nets[0].ssid.as_str(), nets[0].strength), ("My Home", 64));
+    }
 }

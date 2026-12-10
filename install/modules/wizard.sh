@@ -16,7 +16,8 @@ WIZ_DIR=""
 WIZ_PID=""
 INSTALL_LANG="${INSTALL_LANG:-}"
 LANG_PICKED=false
-WIZ_PW_PLAIN=false
+# (a backend whose root can't take a password from a page (OpenBSD's doas) set it true already)
+WIZ_PW_PLAIN=${WIZ_PW_PLAIN:-false}
 WIZ_MODE=install          # install, update or reinstall (what the last page's button says)
 WIZ_STEPS="lang:Language"$'\x1d'"welcome:Welcome"$'\x1d'"desktop:Desktop"$'\x1d'"extras:Extras"$'\x1d'"packages:Packages"$'\x1d'"review:Review"$'\x1d'"install:Install"$'\x1d'"done:Done"
 
@@ -117,6 +118,19 @@ form() { ui_send form "$1" "$2" "$3" "${4:-}" "${5:-}" "${UI_ROWS[@]}"; }
 
 onoff() { [ "$1" = true ] && echo on || echo off; }
 
+# a choice row's next value (Right, Enter), or the one before (Left: the display sends "back"):
+# wiz_next <current> <values…>
+wiz_next() {
+    local cur=$1 i n; shift; n=$#
+    local -a o=("$@")
+    for (( i = 0; i < n; i++ )); do [ "${o[$i]}" = "$cur" ] && break; done
+    [ "$i" -ge "$n" ] && { echo "${o[0]}"; return; }
+    if [ "${UI_ARG2:-}" = back ]; then echo "${o[$(( (i + n - 1) % n ))]}"; else echo "${o[$(( (i + 1) % n ))]}"; fi
+}
+
+# the wallpaper choice's name
+wp_name() { case "$WALLPAPERS" in full) echo "All" ;; more) echo "20 + 5 live" ;; random) echo "10 + 2 live" ;; *) echo "None" ;; esac; }
+
 # leave? 0 when yes (nothing has been changed yet at any point the wizard asks this)
 wiz_leave() {
     rows_reset
@@ -148,10 +162,10 @@ wiz_welcome() {
     local cpu=${CPU_INFO// Processor/} gpu=${GPU_INFO#Advanced Micro Devices, Inc. } pm
     # (what's left of the card's id when its name was cut at the colon: " [1002")
     gpu=$(sed -E 's/ *\[[0-9a-f]{4}$//' <<<"$gpu")
-    case "$PM_NAME" in pacman) pm="pacman and the AUR" ;; portage) pm="Portage" ;; dnf) pm="dnf" ;; xbps) pm="xbps" ;; *) pm=$PM_NAME ;; esac
+    case "$PM_NAME" in pacman) pm="pacman and the AUR" ;; portage) pm="Portage" ;; dnf) pm="dnf" ;; xbps) pm="xbps" ;; apk) pm="apk" ;; *) pm=$PM_NAME ;; esac
     while true; do
         rows_reset
-        row text "" "Monolith is a desktop shell for niri, Hyprland and mango: the bar, the menus, the settings, the lock screen and everything around them."
+        row text "" "Monolith is a desktop shell for niri, Hyprland, sway, mango and DriftWM: the bar, the menus, the settings, the lock screen and everything around them."
         row gap
         row kv "" "Version" "$TARGET_VERSION ($TARGET_COMMIT)"
         [ -n "$OLD_VERSION" ] && row kv "" "Installed now" "$OLD_VERSION"
@@ -189,28 +203,42 @@ wiz_welcome() {
 desktop_here() { local keep=$DESKTOP rc; DESKTOP=$1; compositor_present; rc=$?; DESKTOP=$keep; return $rc; }
 
 wiz_desktop() {
-    local d tag extra void_no_hypr=false
+    local d tag extra void_no_hypr=false drift_said=false
     [ "$PM_NAME" = xbps ] && ! desktop_here hyprland && void_no_hypr=true
     while true; do
         rows_reset
-        for d in niri hyprland mango; do
+        for d in niri hyprland sway mango driftwm; do
             tag="Will be installed"; extra=warn
             desktop_here "$d" && { tag="Installed"; extra=""; }
             [ "$d" = hyprland ] && [ "$void_no_hypr" = true ] && { tag="Void has no package for it"; extra=off; }
+            [ "$d" = driftwm ] && ! drift_installable && { tag="Install it first"; extra=warn; }
             case $d in
                 niri) row card niri "niri" "$([ "$DESKTOP" = niri ] && echo 1)" "$tag" "A scrolling desktop: windows side by side on an endless strip. Monolith's own keys and layout." "$extra" ;;
                 hyprland) row card hyprland "Hyprland" "$([ "$DESKTOP" = hyprland ] && echo 1)" "$tag" "A tiling desktop with rich animations. Monolith runs as its shell." "$extra" ;;
                 mango) row card mango "mango" "$([ "$DESKTOP" = mango ] && echo 1)" "$tag" "A light, fast tiling desktop. Monolith runs as its shell, with the same keys as on niri." "$extra" ;;
+                sway) row card sway "sway" "$([ "$DESKTOP" = sway ] && echo 1)" "$tag" "A tiling desktop, i3's way, steady and light. Monolith runs as its shell." "$extra" ;;
+                driftwm) row card driftwm "DriftWM" "$([ "$DESKTOP" = driftwm ] && echo 1)" "$tag" "An endless canvas you pan and zoom around, made for touchpads. Monolith runs as its shell." "$extra" ;;
             esac
         done
         row gap
         if [ "$DESKTOP" = hyprland ]; then
             row item hyprkeys "Keybinds" "$([ "$HYPR_KEYS" = monolith ] && echo "Monolith's" || echo "Keep mine")" word \
                 "$([ "$HYPR_KEYS" = monolith ] && echo "Monolith's keys, the same as on niri. Your other Hyprland keys are turned off." || echo "Your own Hyprland keybinds stay as they are.")"
+        elif [ "$DESKTOP" = sway ]; then
+            row item swaykeys "Keybinds" "$([ "$SWAY_KEYS" = monolith ] && echo "Monolith's" || echo "Keep mine")" word \
+                "$([ "$SWAY_KEYS" = monolith ] && echo "Monolith's keys, the same as on niri. Your other sway keys stay." || echo "Your sway keys stay; Monolith adds its shell's keys where they're free, and your menu key opens its launcher.")"
+        elif [ "$DESKTOP" = driftwm ]; then
+            row item driftkeys "Keybinds" "$([ "$DRIFT_KEYS" = monolith ] && echo "Monolith's" || echo "DriftWM's")" word \
+                "$([ "$DRIFT_KEYS" = monolith ] && echo "Monolith's keys, the same as on niri; DriftWM's own stay where Monolith has none. Keys in your config win." || echo "DriftWM's own keys; Monolith adds its shell's keys where they're free. Keys in your config win.")"
         elif [ "$DESKTOP" = niri ]; then
             row item niri_mode "niri config" "$([ "$NIRI_MODE" = replace ] && echo "Monolith's" || echo "Keep mine")" word \
                 "$([ "$NIRI_MODE" = replace ] && echo "Monolith's keybinds, screens and workspaces for niri. Your config is backed up first." || echo "Your niri config stays. Monolith only adds what it needs.")"
         fi
+        if [ "$DESKTOP" = sway ]; then
+            if swayfx_offered; then row text "" "sway comes as SwayFX: the same sway, with round window corners. It takes the place of plain sway."
+            else row text "" "$(T "SwayFX (sway with round corners) isn't packaged for {}: plain sway is installed, with square window corners." "${OS_NAME:-this system}")"; fi
+        fi
+        [ "$drift_said" = true ] && row warn "" "$(T "DriftWM isn't packaged for {}. Install it first (github.com/malbiruk/driftwm: from source, or its Nix flake), then run the installer again." "${OS_NAME:-this system}")"
         if ! compositor_present; then
             local pk; pk="$(compositor_packages | sed 's/ $//; s/ /, /g')"
             row warn "" "$(T "{} isn't installed on this PC. Monolith installs it too ({}). Your other desktops and their shells are left as they are." "$(compositor_name)" "$pk")"
@@ -224,7 +252,16 @@ wiz_desktop() {
             back) return 2 ;;
             quit) return 3 ;;
             pick) case "$UI_ARG" in
-                    niri|hyprland|mango)
+                    driftwm)
+                        # (no package for it here: said how to get it, not picked)
+                        if ! drift_installable; then
+                            drift_said=true
+                        elif [ "$DESKTOP" != driftwm ]; then
+                            DESKTOP=driftwm; other_shells_refresh; WIZ_PKG_KEY=""
+                        fi ;;
+                    swaykeys) SWAY_KEYS=$([ "$SWAY_KEYS" = monolith ] && echo own || echo monolith) ;;
+                    driftkeys) DRIFT_KEYS=$([ "$DRIFT_KEYS" = monolith ] && echo own || echo monolith) ;;
+                    niri|hyprland|mango|sway)
                         if [ "$DESKTOP" != "$UI_ARG" ]; then
                             DESKTOP=$UI_ARG
                             # (which other shells are on this desktop: those, and only those, offered for removal)
@@ -248,10 +285,8 @@ wiz_extras() {
         row head "" "Apps and looks"
         row item keybind_apps "Apps for the keybinds" "" "$(onoff "$OPT_KEYBIND_APPS")" \
             "kitty, LibreWolf, Thunar and Mission Center: the terminal, browser, files and task manager the keybinds open."
-        local wp
-        case "$WALLPAPERS" in full) wp="Full pack" ;; random) wp="3 and a live one" ;; *) wp="None" ;; esac
-        row item wallpapers "Wallpapers" "$wp" word \
-            "3 random wallpapers and a live one, the full pack (about 1.1 GB with the live ones), or none."
+        row item wallpapers "Wallpapers" "$(wp_name)" word \
+            "10 random wallpapers and 2 live ones (about 80 MB), 20 and 5 (about 200 MB), all of them (about 1.1 GB), or none."
         if [ -n "${OTHER_SHELLS_FOUND:-}" ]; then
             row item replace "$(T "Other shells ({})" "$OTHER_SHELLS_FOUND")" "$([ "$OPT_REPLACE_SHELLS" = true ] && echo Remove || echo Keep)" word \
                 "$([ "$OPT_REPLACE_SHELLS" = true ] && echo "Uninstalled, their files backed up, their keybinds become Monolith's." || echo "They stay installed, kept out of Monolith's sessions.")"
@@ -275,7 +310,7 @@ wiz_extras() {
             row item way "Runs on" "$([ "$SDDM_WAYLAND" = true ] && echo Wayland || echo X11)" word \
                 "Wayland is newer and smoother. X11 works on more graphics drivers: pick it if the login screen stays black."
         fi
-        if [ "$DESKTOP" != mango ]; then
+        if [ "$(hdmi_target)" != none ]; then
             row gap
             row head "" "Rebuilds (take a while)"
             row item hdmi "HDMI scaling for TVs" "" "$(onoff "$OPT_HDMI")" \
@@ -293,13 +328,13 @@ wiz_extras() {
             quit) return 3 ;;
             pick) case "$UI_ARG" in
                     keybind_apps) OPT_KEYBIND_APPS=$([ "$OPT_KEYBIND_APPS" = true ] && echo false || echo true); WIZ_PKG_KEY="" ;;
-                    wallpapers) case "$WALLPAPERS" in random) WALLPAPERS=full ;; full) WALLPAPERS=none ;; *) WALLPAPERS=random ;; esac ;;
+                    wallpapers) WALLPAPERS=$(wiz_next "$WALLPAPERS" random more full none) ;;
                     replace) OPT_REPLACE_SHELLS=$([ "$OPT_REPLACE_SHELLS" = true ] && echo false || echo true) ;;
                     sddm)
                         OPT_SDDM=$([ "$OPT_SDDM" = true ] && echo false || echo true); WIZ_PKG_KEY=""
                         [ "$OPT_SDDM" = true ] && [ -n "$dm" ] && [ "$dm" != sddm ] && REPLACE_DM=true ;;
                     rdm) REPLACE_DM=$([ "$REPLACE_DM" = true ] && echo false || echo true) ;;
-                    look) case "$SDDM_LOOK" in wallpaper) SDDM_LOOK=mono ;; mono) SDDM_LOOK=colours ;; colours) SDDM_LOOK=black ;; *) SDDM_LOOK=wallpaper ;; esac ;;
+                    look) SDDM_LOOK=$(wiz_next "$SDDM_LOOK" wallpaper mono colours black) ;;
                     anim) SDDM_ANIM=$([ "$SDDM_ANIM" = true ] && echo false || echo true) ;;
                     way) SDDM_WAYLAND=$([ "$SDDM_WAYLAND" = true ] && echo false || echo true) ;;
                     hdmi) OPT_HDMI=$([ "$OPT_HDMI" = true ] && echo false || echo true) ;;
@@ -391,6 +426,8 @@ wiz_review() {
         row kv "" "Monolith" "$TARGET_VERSION ($TARGET_COMMIT)"
         if compositor_present; then row kv "" "Desktop" "$dname"
         else row kv "" "Desktop" "$(T "{} (will be installed)" "$dname")" warn; fi
+        if [ "$DESKTOP" = sway ]; then row kv "" "Keybinds" "$([ "$SWAY_KEYS" = monolith ] && echo "Monolith's" || echo "Keep mine")"; fi
+        if [ "$DESKTOP" = driftwm ]; then row kv "" "Keybinds" "$([ "$DRIFT_KEYS" = monolith ] && echo "Monolith's" || echo "DriftWM's")"; fi
         if [ "$DESKTOP" = hyprland ]; then row kv "" "Keybinds" "$([ "$HYPR_KEYS" = monolith ] && echo "Monolith's" || echo "Keep mine")"
         elif [ "$DESKTOP" = niri ]; then row kv "" "niri config" "$([ "$NIRI_MODE" = replace ] && echo "Monolith's" || echo "Keep mine")"; fi
         row kv "" "Packages" "$(T "{} to install, {} here already, {} off" "$n_new" "$n_here" "$n_off")"
@@ -400,9 +437,9 @@ wiz_review() {
             case "$SDDM_LOOK" in mono) look="Monochrome" ;; colours) look="Your colours" ;; black) look="Black" ;; *) look="Your wallpaper" ;; esac
             row kv "" "Login screen" "$(T "{}, on {}" "$look" "$([ "$SDDM_WAYLAND" = true ] && echo Wayland || echo X11)")"
         else row kv "" "Login screen" "Off"; fi
-        case "$WALLPAPERS" in full) row kv "" "Wallpapers" "Full pack" ;; random) row kv "" "Wallpapers" "3 and a live one" ;; *) row kv "" "Wallpapers" "None" ;; esac
+        row kv "" "Wallpapers" "$(wp_name)"
         [ -n "${OTHER_SHELLS_FOUND:-}" ] && row kv "" "$(T "Other shells ({})" "$OTHER_SHELLS_FOUND")" "$([ "$OPT_REPLACE_SHELLS" = true ] && echo Remove || echo Keep)"
-        [ "$DESKTOP" != mango ] && [ "$OPT_HDMI" = true ] && row kv "" "HDMI scaling for TVs" "On"
+        [ "$(hdmi_target)" != none ] && [ "$OPT_HDMI" = true ] && row kv "" "HDMI scaling for TVs" "On"
         [ "$DESKTOP" = niri ] && [ "$OPT_NIRI_EXTRAS" = true ] && row kv "" "niri extras" "On"
         row gap
         if [ "$WIZ_MODE" = reinstall ]; then
@@ -468,6 +505,26 @@ completion_msgs() {
     fi
     if [ "$UPDATE_ONLY" = true ]; then
         msg text "A restart makes sure everything (keybinds, login screen, services) uses the new version."
+    elif [ "$DESKTOP" = sway ] && [ "$MONOLITH_STARTED" = true ]; then
+        msg good "Monolith is running again on sway, updated."
+        msg text "Your keys are in the welcome tour (monolith welcome). \`monolith sway off\` takes Monolith's part out of your sway config."
+    elif [ "$DESKTOP" = sway ]; then
+        if command -v sway >/dev/null 2>&1; then
+            msg text "Log out and pick sway on the login screen: Monolith starts there."
+            msg text "Your sway config stays yours: Monolith's part is one line at its end. \`monolith sway off\` takes it out."
+        else
+            msg warn "sway isn't installed (it couldn't be installed from your distribution's packages). Install sway, then run \`monolith sway on\`."
+        fi
+    elif [ "$DESKTOP" = driftwm ] && [ "$MONOLITH_STARTED" = true ]; then
+        msg good "Monolith is running again on DriftWM, updated."
+        msg text "Your keys are in the welcome tour (monolith welcome). \`monolith driftwm off\` puts your old config back."
+    elif [ "$DESKTOP" = driftwm ]; then
+        if command -v driftwm >/dev/null 2>&1; then
+            msg text "Log out and pick DriftWM on the login screen: Monolith starts there."
+            msg text "Your DriftWM config is now ~/.config/driftwm/monolith/my-config.toml: edit that one. \`monolith driftwm off\` undoes the switch."
+        else
+            msg warn "DriftWM isn't installed (it couldn't be installed). Install DriftWM, then run \`monolith driftwm on\`."
+        fi
     elif [ "$DESKTOP" = mango ] && [ "$MONOLITH_STARTED" = true ]; then
         msg good "Monolith is running again on mango, updated."
         msg text "Your keys are in the welcome tour (monolith welcome). \`monolith mango off\` puts your old config back."
@@ -484,6 +541,10 @@ completion_msgs() {
     elif [ "$DESKTOP" = hyprland ]; then
         msg text "Log out of Hyprland and back in: Monolith starts there instead of your old shell."
         msg text "Your keys are in the welcome tour (monolith welcome). \`monolith hyprland off\` undoes the switch."
+    elif [ "$PM_NAME" = pkg ] && [ "$MONOLITH_STARTED" != true ]; then
+        # (OpenBSD: no login screen; and seatd's group counts from the next login)
+        msg text "Log out, log in again on the text console and run \`monolith session\` to start the desktop."
+        msg text "Super+Space opens the hub: search, settings and everything else."
     elif [ "$MONOLITH_STARTED" = true ]; then
         msg good "Monolith is running now. Next time you log in, pick niri for Monolith's keybinds and layout."
         msg text "Super+Space opens the hub: search, settings and everything else."

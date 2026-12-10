@@ -74,6 +74,8 @@ OPT_SDDM=true
 _sddm_theme="$(grep -hs '^Current=' /etc/sddm.conf /etc/sddm.conf.d/*.conf 2>/dev/null | tail -1 | cut -d= -f2)"
 [ -n "$_sddm_theme" ] && [ "$_sddm_theme" != monolith ] && OPT_SDDM=false
 unset _sddm_theme
+# (OpenBSD has no sddm: the desktop starts from the console, `monolith session`)
+[ "${PM_NAME:-}" = pkg ] && OPT_SDDM=false
 REPLACE_DM=false
 SDDM_WAYLAND="$PM_SDDM_WAYLAND_DEFAULT"
 # the login screen's background (sddm.sh: sddm_save_look): your wallpaper, monochrome, your colours
@@ -94,10 +96,14 @@ PY
 
 USER_NAME="${USER:-$(whoami)}"
 OS_NAME=$(grep '^PRETTY_NAME=' "${OS_RELEASE:-/etc/os-release}" 2>/dev/null | cut -d= -f2 | tr -d "\"'")
-[[ -z "$OS_NAME" ]] && OS_NAME="Linux"
+# (a BSD has no os-release, /proc/cpuinfo or lspci: its name and release, sysctl's hw.model, and
+# the graphics driver's line from the boot messages)
+[[ -z "$OS_NAME" ]] && { [ "$(uname -s)" = Linux ] && OS_NAME="Linux" || OS_NAME="$(uname -s) $(uname -r)"; }
 CPU_INFO=$(grep -m 1 'model name' /proc/cpuinfo 2>/dev/null | cut -d: -f2 | xargs || true)
+[[ -z "$CPU_INFO" ]] && CPU_INFO=$(sysctl -n hw.model 2>/dev/null | xargs || true)
 [[ -z "$CPU_INFO" ]] && CPU_INFO="unknown"
 GPU_INFO=$(lspci -nn 2>/dev/null | grep -iE 'vga|3d|display' | head -1 | cut -d: -f3 | sed -E 's/ \(rev [0-9a-f]+\)//g; s/\[[0-9a-f:]+\]//g' | xargs)
+[[ -z "$GPU_INFO" ]] && GPU_INFO=$( { cat /var/run/dmesg.boot 2>/dev/null || dmesg 2>/dev/null; } | grep -m 1 -E '^(inteldrm|amdgpu|radeondrm|drm)[0-9]+ at .*"' | sed -E 's/^[^"]*"([^"]*)".*/\1/')
 [[ -z "$GPU_INFO" ]] && GPU_INFO="unknown"
 
 # --- the screen ------------------------------------------------------------------------------
@@ -606,7 +612,7 @@ ask_compositor() {
         menu_add text "Monolith runs on it, so it has to be installed too ($(compositor_packages | sed 's/ $//; s/ /, /g'))."
         menu_add gap
         menu_add btn "Install $name" "" "Install $name with Monolith; your other desktops and their shells are left as they are." yes
-        menu_add btn "Pick another desktop" "" "Back to the menu, to pick niri, Hyprland or mango." back
+        menu_add btn "Pick another desktop" "" "Back to the menu, to pick niri, Hyprland, sway, mango or DriftWM." back
         menu_show "$name isn't installed" 84
         case "$MENU_PICK" in
             yes) MENU_CUR=$keep_cur; return 0 ;;
@@ -632,14 +638,22 @@ run_installer_ui() {
         menu_add head "Setup"
         local dname ddesc
         case "$DESKTOP" in
-            hyprland) dname=Hyprland; ddesc="Monolith runs as Hyprland's shell (your Hyprland config is backed up first). Enter switches to mango." ;;
-            mango) dname=mango; ddesc="Monolith runs as mango's shell, with Monolith's keys (your mango config is backed up first). Enter switches to niri." ;;
+            hyprland) dname=Hyprland; ddesc="Monolith runs as Hyprland's shell (your Hyprland config is backed up first). Enter switches to the next desktop." ;;
+            sway) dname=sway; ddesc="Monolith runs as sway's shell (your sway config is backed up first; Monolith adds one line to it). Enter switches to the next desktop." ;;
+            mango) dname=mango; ddesc="Monolith runs as mango's shell, with Monolith's keys (your mango config is backed up first). Enter switches to the next desktop." ;;
+            driftwm) dname=DriftWM; ddesc="Monolith runs as DriftWM's shell (your DriftWM config is backed up first). Enter switches to niri." ;;
             *) dname=niri; ddesc="Monolith on niri: a scrolling desktop with Monolith's own keybinds and layout. Enter switches to Hyprland." ;;
         esac
         compositor_present || ddesc="$dname isn't installed yet: Monolith asks before installing it. ${ddesc}"
         menu_add item "Desktop" "$(v_word "$dname")" "$ddesc" desktop
         if [ "$DESKTOP" = mango ]; then
             :
+        elif [ "$DESKTOP" = sway ]; then
+            menu_add item "Keybinds" "$([ "$SWAY_KEYS" = monolith ] && v_word "Monolith's" || v_word "Keep mine")" \
+                "$([ "$SWAY_KEYS" = monolith ] && echo "Monolith's keys, the same as on niri. Your other sway keys stay." || echo "Your sway keys stay; Monolith adds its shell's keys where they're free, and your menu key opens its launcher.")" swaykeys
+        elif [ "$DESKTOP" = driftwm ]; then
+            menu_add item "Keybinds" "$([ "$DRIFT_KEYS" = monolith ] && v_word "Monolith's" || v_word "DriftWM's")" \
+                "$([ "$DRIFT_KEYS" = monolith ] && echo "Monolith's keys, the same as on niri; DriftWM's own stay where Monolith has none. Keys in your config win." || echo "DriftWM's own keys; Monolith adds its shell's keys where they're free. Keys in your config win.")" driftkeys
         elif [ "$DESKTOP" = hyprland ]; then
             menu_add item "Keybinds" "$([ "$HYPR_KEYS" = monolith ] && v_word "Monolith's" || v_word "Keep mine")" \
                 "$([ "$HYPR_KEYS" = monolith ] && echo "Monolith's keys, the same as on niri (your other Hyprland keys are turned off)." || echo "Your own Hyprland keybinds stay as they are.")" hyprkeys
@@ -657,9 +671,9 @@ run_installer_ui() {
         menu_add item "Login screen" "$(v_on "$OPT_SDDM")" \
             "Monolith's login screen (SDDM), with your wallpaper and colours. Enter for its options." sddm
         local wp
-        case "$WALLPAPERS" in full) wp="Full pack" ;; random) wp="3 + 1 live" ;; *) wp="None" ;; esac
+        wp=$(wp_name)
         menu_add item "Wallpapers" "$(v_word "$wp")" \
-            "3 random wallpapers and a live one, the full pack (about 1.1 GB with the live ones), or none. Enter goes through them." wallpapers
+            "10 random wallpapers and 2 live ones (about 80 MB), 20 and 5 (about 200 MB), all of them (about 1.1 GB), or none. Enter goes through them." wallpapers
         # (shells on other desktops: said so, and left alone)
         [ -n "${OTHER_SHELLS_ELSEWHERE:-}" ] && menu_add text "  Left as they are (on another desktop): $OTHER_SHELLS_ELSEWHERE"
         if [ -n "${OTHER_SHELLS_FOUND:-}" ]; then
@@ -669,7 +683,7 @@ run_installer_ui() {
 
         menu_add gap
         menu_add head "Rebuilds (take a while)"
-        [ "$DESKTOP" = mango ] || menu_add item "HDMI scaling for TVs" "$(v_on "$OPT_HDMI")" \
+        [ "$(hdmi_target)" = none ] || menu_add item "HDMI scaling for TVs" "$(v_on "$OPT_HDMI")" \
             "For a TV that cuts off the edges of the picture: rebuilds $(hdmi_target) with Monolith's patch, then Settings → Displays can shrink the picture to fit." hdmi
         if [ "$DESKTOP" = niri ]; then
             menu_add text "  niri extras add what niri lacks for Desktop mode: minimise buttons, windows"
@@ -690,12 +704,16 @@ run_installer_ui() {
         menu_show "Monolith installer" 84
         case "$MENU_PICK" in
             "") ;;
-            desktop) case "$DESKTOP" in niri) DESKTOP=hyprland ;; hyprland) DESKTOP=mango ;; *) DESKTOP=niri ;; esac
+            desktop) case "$DESKTOP" in niri) DESKTOP=hyprland ;; hyprland) DESKTOP=sway ;; sway) DESKTOP=mango ;; mango) DESKTOP=driftwm ;; *) DESKTOP=niri ;; esac
+                # (DriftWM: offered where it's installed, or the AUR has it)
+                if [ "$DESKTOP" = driftwm ] && ! drift_installable; then DESKTOP=niri; fi
                 # (Void doesn't package Hyprland: offered only when it's there already)
                 if [ "$DESKTOP" = hyprland ] && [ "$PM_NAME" = xbps ] && ! command -v Hyprland >/dev/null 2>&1; then DESKTOP=mango; fi
                 # (which other shells are on this desktop: those, and only those, offered for removal)
                 other_shells_refresh ;;
             hyprkeys) HYPR_KEYS=$([ "$HYPR_KEYS" = monolith ] && echo mine || echo monolith) ;;
+            swaykeys) SWAY_KEYS=$([ "$SWAY_KEYS" = monolith ] && echo own || echo monolith) ;;
+            driftkeys) DRIFT_KEYS=$([ "$DRIFT_KEYS" = monolith ] && echo own || echo monolith) ;;
             hdmi) OPT_HDMI=$([ "$OPT_HDMI" = true ] && echo false || echo true) ;;
             niriextras) OPT_NIRI_EXTRAS=$([ "$OPT_NIRI_EXTRAS" = true ] && echo false || echo true) ;;
             replace) OPT_REPLACE_SHELLS=$([ "$OPT_REPLACE_SHELLS" = true ] && echo false || echo true) ;;
@@ -704,7 +722,7 @@ run_installer_ui() {
             niri) NIRI_MODE=$([ "$NIRI_MODE" = replace ] && echo keep || echo replace) ;;
             sddm) manage_sddm_menu ;;
             wallpapers)
-                case "$WALLPAPERS" in random) WALLPAPERS=full ;; full) WALLPAPERS=none ;; *) WALLPAPERS=random ;; esac ;;
+                WALLPAPERS=$(wiz_next "$WALLPAPERS" random more full none) ;;
             install) ask_compositor || continue; IS_REINSTALL=false; cleanup_terminal; clear; return 0 ;;
             reinstall) ask_compositor || continue; IS_REINSTALL=true; cleanup_terminal; clear; return 0 ;;
             exit) cleanup_terminal; clear; exit 0 ;;

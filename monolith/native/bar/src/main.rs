@@ -7,6 +7,9 @@
 //!   monolith-bar msg launcher|hub  open or close one (for a keybind)
 
 mod reap;
+mod audio;
+#[cfg(target_os = "openbsd")]
+mod bsdsys;
 mod wink;
 mod locktrans;
 mod aero;
@@ -78,6 +81,9 @@ mod dynmenu;
 mod morph;
 mod typed;
 mod mango;
+mod drift;
+mod sway;
+mod outpower;
 mod mangoout;
 mod hyprmouse;
 mod hyprdesk;
@@ -1675,12 +1681,21 @@ fn lock_marker() -> std::path::PathBuf { crate::secure::runtime_dir().join("mono
 
 /// whether the program at the other end of the socket runs as you (only you can tell the shell
 /// what to do: lock, open things, change the brightness)
+#[cfg(target_os = "linux")]
 fn peer_is_me(s: &UnixStream) -> bool {
     use std::os::unix::io::AsRawFd;
     let mut cred = libc::ucred { pid: 0, uid: u32::MAX, gid: 0 };
     let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
     let r = unsafe { libc::getsockopt(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, &mut cred as *mut _ as *mut libc::c_void, &mut len) };
     r == 0 && cred.uid == unsafe { libc::getuid() }
+}
+/// (the BSDs: getpeereid, which asks the same of the socket)
+#[cfg(not(target_os = "linux"))]
+fn peer_is_me(s: &UnixStream) -> bool {
+    use std::os::unix::io::AsRawFd;
+    let (mut uid, mut gid): (libc::uid_t, libc::gid_t) = (libc::uid_t::MAX, 0);
+    let r = unsafe { libc::getpeereid(s.as_raw_fd(), &mut uid, &mut gid) };
+    r == 0 && uid == unsafe { libc::getuid() }
 }
 
 fn main() {
@@ -2240,7 +2255,7 @@ fn main() {
     // read through a script)
     std::thread::spawn(draw::edges_load);
     // (niri: an X11 app's own maximise and minimise buttons, heard by the shell: xbuttons.rs)
-    if hypr::here() { hypr::listen(tx); } else if mango::here() { mango::listen(tx); } else { xbuttons::listen(tx.clone()); niri::listen(tx); }
+    if hypr::here() { hypr::listen(tx); } else if mango::here() { mango::listen(tx); } else if drift::here() { drift::listen(tx); } else if sway::here() { sway::listen(tx); } else { xbuttons::listen(tx.clone()); niri::listen(tx); }
     // (mango keeps its tag slide in its own config: told at start which way and how long, so it
     // goes the way the shell's effect and the workspace keys do)
     if mango::here() { wsfx::apply(); }
@@ -2716,7 +2731,15 @@ fn main() {
     // (Smooth sailing decided before anything is drawn: else the bar showed, went, and glided in)
     app.sail_start();
     loop {
-        ev.dispatch(None, &mut app).expect("dispatch");
+        if let Err(e) = ev.dispatch(None, &mut app) {
+            // (the compositor closed the connection: why, when it said (a protocol error, the object
+            // and the message), read back from the connection; "Broken pipe" alone says nothing)
+            match conn.protocol_error() {
+                Some(pe) => eprintln!("the compositor closed the connection: protocol error {} on {}@{}: {}", pe.code, pe.object_interface, pe.object_id, pe.message),
+                None => eprintln!("the compositor closed the connection with no protocol error given (it dropped the shell: a full socket, or it was busy)"),
+            }
+            panic!("dispatch: {e:?}");
+        }
         // (letters the shell's font hasn't, wanted in this round's drawing: their fonts found and
         // read on a thread, the drawing goes on without them meanwhile)
         if let Some((chars, own, have)) = app.painter.spare_wants() {
@@ -3056,6 +3079,7 @@ impl App {
     fn screens(&self, on: bool) {
         if hypr::here() { hypr::screens(on); }
         else if mango::here() { mango::screens(on); }
+        else if drift::here() || sway::here() { outpower::screens(on); }
         else { crate::reap::bg(std::process::Command::new("niri").args(["msg", "action", if on { "power-on-monitors" } else { "power-off-monitors" }]).spawn()); }
     }
 
@@ -4716,8 +4740,10 @@ impl App {
             // from before, for as long as that took)
             let turn = wall::turn();
             let Some(px) = wall::render(&path, w, h) else { return };
-            let old = from.and_then(|o| wall::render(&o, w, h));
+            // (the glass's copy first, its blurs let go, and only then the picture it fades from: the
+            // two never in memory together. Both after the new picture they were five screens' worth)
             finish::glass_from(&name, &path, &px, w, h);
+            let old = from.and_then(|o| wall::render(&o, w, h));
             drop(turn);
             let _ = tx.send((name, path, w, h, px, old));
         });
@@ -4898,7 +4924,9 @@ impl App {
         if small && b.wall.live_view.is_none() { b.wall.live_view = viewporter.map(|v| v.get_viewport(b.wall.layer.wl_surface(), &qh, ())); }
         if small && b.wall.live_view.is_none() { let _ = lv.back.send(px); return; }
         if let Some(vp) = &b.wall.live_view { vp.set_destination(b.wall.size.0 as i32, b.wall.size.1 as i32); }
-        if b.wall.live_pool.is_none() { b.wall.live_pool = SlotPool::new(px.len() * 3, &self.shm).ok(); }
+        // (room for two frames: one shown, one being filled, as the frames wait for the screen. The pool
+        // grows by itself if the compositor ever holds both; three were kept from the start)
+        if b.wall.live_pool.is_none() { b.wall.live_pool = SlotPool::new(px.len() * 2, &self.shm).ok(); }
         let Some(pool) = b.wall.live_pool.as_mut() else { let _ = lv.back.send(px); return };
         let Ok((buffer, canvas)) = pool.buffer_exact(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Xrgb8888) else { let _ = lv.back.send(px); return };
         canvas.copy_from_slice(&px);
@@ -4987,7 +5015,7 @@ impl App {
     /// Desktop mode: the desktop shown (every window in view minimised), or those windows back
     fn show_desktop(&mut self) {
         if !prefs::desk_on(&prefs::load()) { return; }
-        if hypr::here() { hyprdesk::show_desktop(); } else if mango::here() { mango::show_desktop(); } else if niri_here() { self.deskwin.show_desktop(); self.desk_due(); }
+        if hypr::here() { hyprdesk::show_desktop(); } else if mango::here() { mango::show_desktop(); } else if drift::here() { drift::show_desktop(); } else if sway::here() { sway::show_desktop(); } else if niri_here() { self.deskwin.show_desktop(); self.desk_due(); }
     }
 
     fn show_osd(&mut self, level: osd::Level) { self.flash_osd(level, None); }
@@ -6549,7 +6577,7 @@ impl App {
                 hub::profile_set(next.into());
                 self.hub_data.profile = next.into();
             }
-            Tile(7) => if mango::here() { mango::next_layout() } else if hypr::here() { hub::act("hyprctl", vec!["switchxkblayout".into(), "all".into(), "next".into()]) } else { hub::act("niri", vec!["msg".into(), "action".into(), "switch-layout".into(), "next".into()]) },
+            Tile(7) => if mango::here() { mango::next_layout() } else if drift::here() { drift::next_layout() } else if sway::here() { sway::next_layout() } else if hypr::here() { hub::act("hyprctl", vec!["switchxkblayout".into(), "all".into(), "next".into()]) } else { hub::act("niri", vec!["msg".into(), "action".into(), "switch-layout".into(), "next".into()]) },
             // (Lock at a click; the rest held a second, as the shell asks)
             Power(0) => self.power_action(0),
             Power(i) => { if let Some(h) = &mut self.hub { h.hold = Some((i, Instant::now())); h.hint = None; } }
@@ -6574,7 +6602,7 @@ impl App {
                 if self.kill_armed.is_some_and(|t| t.elapsed() < Duration::from_secs(4)) {
                     self.kill_armed = None;
                     // (the focused window's program, as the shell's GameMode.killFocused)
-                    let pid = if hypr::here() { hypr::focused_pid() } else if mango::here() { mango::focused_pid() } else { std::process::Command::new("niri").args(["msg", "-j", "focused-window"]).output().ok()
+                    let pid = if hypr::here() { hypr::focused_pid() } else if mango::here() { mango::focused_pid() } else if drift::here() { drift::focused_pid() } else if sway::here() { sway::focused_pid() } else { std::process::Command::new("niri").args(["msg", "-j", "focused-window"]).output().ok()
                         .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok()).and_then(|v| v["pid"].as_u64()) };
                     if let Some(pid) = pid.filter(|p| *p > 1 && *p != std::process::id() as u64) {
                         crate::reap::bg(std::process::Command::new("kill").args(["-9", &pid.to_string()]).spawn());
@@ -6875,6 +6903,9 @@ impl App {
         // the style changed, and everything drawn again in them)
         self.painter.rest();
         if self.picker.is_none() { wallpick::kept_idle(); }
+        // (the workspace effect's wallpapers, unused for a while: let go, made again at the next switch.
+        // ws_stamp forgotten so a switch makes them again before it starts)
+        if self.ws_anims.is_empty() && self.ws_covers.drop_idle() { self.ws_stamp = Default::default(); }
         if self.painter.fonts_changed() { self.redraw_bars(); self.draw_widgets(); if self.hub.is_some() { self.draw_hub(); } if self.launcher.is_some() { self.draw_launcher(); } if let Some(w) = &mut self.settings_win { w.st.chrome = None; } if self.settings_win.is_some() { self.draw_settings(); } }
         // (blur behind panels only while something shows through them: see blur_wanted)
         let blur = blur_wanted();
@@ -6964,6 +6995,8 @@ impl App {
         match self.niri.window_of(&a.id) {
             Some(w) if hypr::here() => hypr::focus_window(w),
             Some(w) if mango::here() => mango::focus_window(w),
+            Some(w) if drift::here() => drift::focus_window(w),
+            Some(w) if sway::here() => sway::focus_window(w),
             _ => { launcher::start(&a.id); }
         }
     }
@@ -9252,8 +9285,18 @@ impl App {
                     let moves: Vec<(String, String, serde_json::Value)> = value.as_array().into_iter().flatten().filter_map(|s| Some((s["name"].as_str()?.to_string(), "position".to_string(), serde_json::Value::String(format!("x={} y={}", s["x"].as_i64()?, s["y"].as_i64()?))))).collect();
                     prefs::mango_screens(&moves);
                 }
+                // (DriftWM: the same, in its config's [[outputs]])
+                if drift::here() {
+                    let moves: Vec<(String, String, serde_json::Value)> = value.as_array().into_iter().flatten().filter_map(|s| Some((s["name"].as_str()?.to_string(), "position".to_string(), serde_json::Value::String(format!("x={} y={}", s["x"].as_i64()?, s["y"].as_i64()?))))).collect();
+                    prefs::drift_screens(&moves);
+                }
+                // (sway: kept in Monolith's settings.conf, and set now)
+                if sway::here() {
+                    let moves: Vec<(String, String, serde_json::Value)> = value.as_array().into_iter().flatten().filter_map(|s| Some((s["name"].as_str()?.to_string(), "position".to_string(), serde_json::Value::String(format!("x={} y={}", s["x"].as_i64()?, s["y"].as_i64()?))))).collect();
+                    prefs::sway_screens(&moves);
+                }
                 for s in value.as_array().into_iter().flatten() {
-                    if mango::here() { break; }
+                    if mango::here() || drift::here() || sway::here() { break; }
                     let (Some(n), Some(x), Some(y)) = (s["name"].as_str(), s["x"].as_i64(), s["y"].as_i64()) else { continue };
                     if n.contains('"') || n.contains('\\') { continue; }
                     prefs::niri_write(&format!("niri:output \"{n}\"|position"), &serde_json::Value::String(format!("x={x} y={y}")));
@@ -9413,6 +9456,13 @@ impl App {
                 let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(1200)), |_, _, app: &mut App| { if let Some(w) = &mut app.settings_win { w.st.refresh(); } app.draw_settings(); TimeoutAction::Drop });
                 return;
             }
+            // (HDR on a sway screen: kept in sway's settings file and sent; read back after)
+            prefs::Do::Write(key, value) if key.starts_with("swayhdr:") => {
+                prefs::sway_hdr(&key[8..], value.as_bool() == Some(true));
+                let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(1500)), |_, _, app: &mut App| { if let Some(w) = &mut app.settings_win { w.st.refresh(); } app.draw_settings(); TimeoutAction::Drop });
+                self.draw_settings();
+                return;
+            }
             // (HDR on a screen: its rule written, read back once the screen has changed over)
             prefs::Do::Write(key, value) if key.starts_with("hyprhdr:") => {
                 let on = value.as_bool() == Some(true);
@@ -9494,6 +9544,8 @@ impl App {
                     prefs::niri_write("niri-str:input/keyboard/xkb|layout", &serde_json::Value::String(l.join(",")));
                     // (and on now: the switch goes to the first again)
                     if hypr::here() { crate::reap::bg(std::process::Command::new("hyprctl").args(["switchxkblayout", "all", "0"]).stdout(std::process::Stdio::null()).spawn()); }
+                    else if drift::here() { drift::action("switch-layout 0"); }
+                    else if sway::here() { sway::first_layout(); }
                     else if !mango::here() { crate::reap::bg(std::process::Command::new("niri").args(["msg", "action", "switch-layout", "0"]).spawn()); }
                 }
                 if let Some(w) = &mut self.settings_win { w.st.refresh(); }
@@ -9600,6 +9652,14 @@ impl App {
                 // (mango: one colour a side, focus_color and border_color)
                 if mango::here() {
                     if what == "a" { if let Some(c) = prefs::mango_colour_out(&a) { prefs::mango_set(&[(if side == "active" { "focus_color" } else { "border_color" }, c)]); } }
+                } else
+                // (sway: one colour a side too, its client.focused / client.unfocused)
+                if sway::here() {
+                    if what == "a" && prefs::mango_colour_out(&a).is_some() { prefs::sway_border(side == "active", &a); }
+                } else
+                // (DriftWM: one colour a side too)
+                if drift::here() {
+                    if what == "a" { if let Some(c) = prefs::mango_colour_out(&a).map(|_| a.clone()) { prefs::drift_set(&[(if side == "active" { "decorations.border_color_focused" } else { "decorations.border_color" }, serde_json::Value::from(c))]); } }
                 } else
                 // (Hyprland: its own borders file, scripts/hypr_borders.py, the width kept)
                 if let (true, Some(d)) = (hypr::here(), makepal::shell_dir()) {
@@ -9800,7 +9860,7 @@ impl App {
                     _ => value,
                 };
                 // (the microphone's level, an icon pack, a city: not settings of Monolith's own)
-                if key == "wpctl:source" { let _ = std::process::Command::new("wpctl").args(["set-volume", "@DEFAULT_AUDIO_SOURCE@", &format!("{:.2}", value.as_f64().unwrap_or(1.0))]).status(); if let Some(w) = &mut self.settings_win { w.st.refresh(); } self.draw_settings(); return; }
+                if key == "wpctl:source" { if crate::audio::backend() == crate::audio::Backend::Wp { let _ = std::process::Command::new("wpctl").args(["set-volume", "@DEFAULT_AUDIO_SOURCE@", &format!("{:.2}", value.as_f64().unwrap_or(1.0))]).status(); } else { crate::audio::set(true, value.as_f64().unwrap_or(1.0) as f32); } if let Some(w) = &mut self.settings_win { w.st.refresh(); } self.draw_settings(); return; }
                 if key == "icons:theme" {
                     if let (Some(d), Some(name)) = (makepal::shell_dir(), value.as_str()) { if !name.is_empty() { let _ = std::process::Command::new("sh").arg(d.join("scripts/icon_theme.sh")).arg(name).status(); } }
                     if let Some(w) = &mut self.settings_win { w.st.refresh(); } self.draw_settings(); return;
@@ -9894,6 +9954,8 @@ impl App {
                         if hypr::here() { if let Some(d) = makepal::shell_dir() { crate::reap::bg(std::process::Command::new("sh").arg(d.join("scripts/hypr_cursor.sh")).arg(name).arg(size.to_string()).spawn()); } }
                         // (mango: its cursor_theme and cursor_size, and GTK's, by scripts/mango_conf.py)
                         else if mango::here() { prefs::mango_set(&[("cursor_theme", name.to_string()), ("cursor_size", size.to_string())]); }
+                        else if drift::here() { prefs::drift_set(&[("cursor.theme", serde_json::Value::from(name.to_string())), ("cursor.size", serde_json::Value::from(size))]); }
+                        else if sway::here() { prefs::sway_cursor(name, size as f64); }
                         else {
                             prefs::niri_write("niri:cursor|xcursor-theme", &serde_json::Value::String(format!("\"{name}\"")));
                             crate::reap::bg(std::process::Command::new("gsettings").args(["set", "org.gnome.desktop.interface", "cursor-theme", name]).spawn());
@@ -9980,8 +10042,9 @@ impl App {
                     if on <= 1 { crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "Displays", "That's the only screen that's on: it stays on"]).spawn()); return; }
                 }
                 // (a slider dragged on Hyprland: set live, shown at once, written when it's let go)
-                if prefs::is_niri_key(key) && (hypr::here() || mango::here()) && self.settings_win.as_ref().is_some_and(|w| w.st.slide.is_some()) {
-                    if mango::here() { prefs::mango_live(key, &value); } else { prefs::hypr_live(key, &value); }
+                if prefs::is_niri_key(key) && (hypr::here() || mango::here() || drift::here() || sway::here()) && self.settings_win.as_ref().is_some_and(|w| w.st.slide.is_some()) {
+                    // (DriftWM: nothing live; its file is written once, when the slider's let go)
+                    if mango::here() { prefs::mango_live(key, &value); } else if hypr::here() { prefs::hypr_live(key, &value); }
                     if let Some(w) = &mut self.settings_win { w.st.niri_shown(key, &value); }
                     self.slide_pending = Some((key, value));
                     self.draw_settings();
@@ -10047,6 +10110,31 @@ impl App {
                     "look.addfonts" => pages::themes_add("fonts"),
                     "look.addicons" => pages::themes_add("icons"),
                     "look.addcursors" => pages::themes_add("cursors"),
+                    // (sway / DriftWM: their keys' file, or its folder, opened)
+                    "wmkeys:reload" => {
+                        if sway::here() { sway::run("reload".into()); }
+                        // (DriftWM: its config.toml made again from my-config.toml and Monolith's part;
+                        // DriftWM reads it again by itself. One it refuses: said, nothing changed)
+                        else if let Some(d) = crate::makepal::shell_dir() {
+                            let script = d.join("scripts/drift_conf.py");
+                            std::thread::spawn(move || {
+                                let out = std::process::Command::new("python3").arg(&script).arg("build").output();
+                                let said = out.map(|o| format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))).unwrap_or_default();
+                                let (title, body) = if said.contains("\"ok\": true") { (crate::i18n::tr("DriftWM's keys").to_string(), crate::i18n::tr("Applied: DriftWM uses them now").to_string()) } else { (crate::i18n::tr("DriftWM's config").to_string(), said.trim().to_string()) };
+                                let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", &title, &body]).status();
+                            });
+                        }
+                    }
+                    a if a.starts_with("wmkeys:") => {
+                        let home = std::env::var("HOME").unwrap_or_default();
+                        let conf = std::env::var("XDG_CONFIG_HOME").ok().filter(|x| !x.is_empty()).unwrap_or_else(|| format!("{home}/.config"));
+                        let file = if drift::here() { format!("{conf}/driftwm/monolith/my-config.toml") } else {
+                            // (sway: the config it was started with: yours, ~/.config/sway/config)
+                            [format!("{conf}/sway/config"), format!("{home}/.sway/config")].into_iter().find(|f| std::path::Path::new(f).is_file()).unwrap_or_else(|| format!("{conf}/sway/config"))
+                        };
+                        let target = if a == "wmkeys:file" && std::path::Path::new(&file).is_file() { file } else { std::path::Path::new(&file).parent().map(|d| d.display().to_string()).unwrap_or(file) };
+                        crate::reap::bg(std::process::Command::new("xdg-open").arg(&target).spawn());
+                    }
                     "open:github" => { crate::reap::bg(std::process::Command::new("xdg-open").arg("https://github.com/apolloKapa/monolith").spawn()); }
                     a if a.starts_with("clean:") => {
                         // (in your terminal: what it'd remove is shown and asked about there)
@@ -10579,7 +10667,7 @@ impl App {
     /// a window lies wholly over this widget: nothing of it shows (niri, and Hyprland's tiled
     /// windows; mango: not known, no)
     fn widget_covered(&self, i: usize) -> bool {
-        if mango::here() { return false; }
+        if mango::here() || drift::here() || sway::here() { return false; }
         let Some(w) = self.widgets.get(i) else { return false };
         let (Some(&(x, y)), Some(b)) = (self.glass_at.get(&w.layer.wl_surface().id()), self.bars.iter().find(|b| b.output == w.output)) else { return false };
         self.niri.hides(&b.name, x as f64, y as f64, w.spec.w as f64, w.spec.h as f64, hypr::here())
@@ -11870,6 +11958,8 @@ impl App {
                 for w in &a.wins {
                     if hypr::here() { hypr::close_window(*w); }
                     else if mango::here() { mango::close_window(*w); }
+                    else if drift::here() { drift::close_window(*w); }
+                    else if sway::here() { sway::close_window(*w); }
                     else { crate::reap::bg(std::process::Command::new("niri").args(["msg", "action", "close-window", "--id", &w.to_string()]).spawn()); }
                 }
             }
@@ -12490,6 +12580,8 @@ impl App {
     fn fullscreen_now(&self) -> bool {
         if hypr::here() { return fullscreen_now(); }
         if mango::here() { return mango::fullscreen_now(); }
+        if drift::here() { return drift::fullscreen_now(); }
+        if sway::here() { return sway::fullscreen_now(); }
         self.bars.iter().any(|b| self.quick_fullscreen(&b.name))
     }
 
@@ -15254,7 +15346,7 @@ impl PointerHandler for App {
                         }
                         if let (Some((desk::Hit::Sound, out)), Some(bx)) = (&found, mod_x(desk::Hit::Sound)) { let out = out.clone(); self.toggle_sound(&out, bx); continue; }
                         match found {
-                            Some((desk::Hit::Workspace(wid), _)) => { island::ws_tap(wid); if hypr::here() { hypr::focus_workspace(wid) } else if mango::here() { mango::focus_workspace(wid) } else { niri::focus_workspace(wid) } }
+                            Some((desk::Hit::Workspace(wid), _)) => { island::ws_tap(wid); if hypr::here() { hypr::focus_workspace(wid) } else if mango::here() { mango::focus_workspace(wid) } else if drift::here() { drift::focus_workspace(wid) } else if sway::here() { sway::focus_workspace(wid) } else { niri::focus_workspace(wid) } }
                             Some((desk::Hit::Clock, out)) => self.bar_page(&out, 4),
                             Some((desk::Hit::Net, out)) => self.bar_page(&out, 5),
                             Some((desk::Hit::Stats | desk::Hit::Notes | desk::Hit::Sound, out)) => self.toggle_hub(&out),
@@ -15300,6 +15392,8 @@ impl PointerHandler for App {
                             Some((desk::Hit::Title, out)) => self.toggle_launcher(&out, launcher::Kind::Windows),
                             Some((desk::Hit::Keyboard, _)) => {
                                 if mango::here() { mango::next_layout(); }
+                                else if drift::here() { drift::next_layout(); }
+                                else if sway::here() { sway::next_layout(); }
                                 else if hypr::here() { crate::reap::bg(std::process::Command::new("hyprctl").args(["switchxkblayout", "all", "next"]).stdout(std::process::Stdio::null()).spawn()); }
                                 else { crate::reap::bg(std::process::Command::new("niri").args(["msg", "action", "switch-layout", "next"]).spawn()); }
                             }
@@ -15531,7 +15625,7 @@ impl PointerHandler for App {
                             let l: Vec<&niri::Workspace> = self.niri.workspaces.iter().filter(|w| w.output.as_deref() == Some(screen.as_str())).collect();
                             if let Some(i) = l.iter().position(|w| w.active) {
                                 let to = i as i64 + if up { -1 } else { 1 };
-                                if to >= 0 && (to as usize) < l.len() { let wid = l[to as usize].id; if hypr::here() { hypr::focus_workspace(wid) } else if mango::here() { mango::focus_workspace(wid) } else { niri::focus_workspace(wid) } }
+                                if to >= 0 && (to as usize) < l.len() { let wid = l[to as usize].id; if hypr::here() { hypr::focus_workspace(wid) } else if mango::here() { mango::focus_workspace(wid) } else if drift::here() { drift::focus_workspace(wid) } else if sway::here() { sway::focus_workspace(wid) } else { niri::focus_workspace(wid) } }
                             }
                         }
                         Some((desk::Hit::Sound, _)) if sp.on("sound.scroll", true) => {
@@ -15943,6 +16037,9 @@ fn battery_now() -> Option<(f32, bool)> {
     static LAST: Mutex<Option<(Instant, Option<(f32, bool)>)>> = Mutex::new(None);
     let mut g = LAST.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((at, v)) = g.as_ref() { if at.elapsed() < Duration::from_secs(20) { return *v; } }
+    #[cfg(target_os = "openbsd")]
+    let v = crate::bsdsys::apm().map(|a| (a.level, a.charging));
+    #[cfg(not(target_os = "openbsd"))]
     let v = std::fs::read_dir("/sys/class/power_supply").ok().and_then(|rd| rd.flatten().find_map(|e| {
         let p = e.path();
         if std::fs::read_to_string(p.join("type")).ok()?.trim() != "Battery" { return None; }
@@ -15959,8 +16056,8 @@ fn battery_now() -> Option<(f32, bool)> {
 /// niri: neither Hyprland nor mango (niri's own commands, its Desktop mode windows, its outputs)
 /// the compositor animates a workspace switch itself (Hyprland, mango): the shell only draws light
 /// over it. On niri the switch can be at once, with the wallpaper over it taken away by the effect
-fn ws_own() -> bool { hypr::here() || mango::here() }
-fn niri_here() -> bool { !hypr::here() && !mango::here() }
+fn ws_own() -> bool { hypr::here() || mango::here() || drift::here() || sway::here() }
+fn niri_here() -> bool { !hypr::here() && !mango::here() && !drift::here() && !sway::here() }
 
 fn key_sound(e: &KeyEvent, mods: bool) {
     if matches!(e.keysym, Keysym::BackSpace | Keysym::Delete) { sounds::key(true); }

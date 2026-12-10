@@ -22,6 +22,10 @@ native_put() {
 native_download() {
     local version="$1" dir url ok=1
     [ "$(uname -m)" = x86_64 ] || return 1
+    # (the release's build is Linux's: OpenBSD builds its own below)
+    [ "$(uname -s)" = Linux ] || return 1
+    # (and a glibc one: musl systems (Alpine, musl Void) build their own)
+    [ -f /etc/alpine-release ] && return 1
     [ -n "$version" ] || return 1
     dir="$(mktemp -d)" || return 1
     # (MONOLITH_NATIVE_URL: somewhere else to download from, for tests)
@@ -87,11 +91,49 @@ native_build() {
     if [ "$PM_NAME" = xbps ]; then
         xbps_install gcc pkg-config pam-devel libxkbcommon-devel >/dev/null || return 1
     fi
+    # (Alpine: the same, its names; the shell is always built here, musl)
+    if [ "$PM_NAME" = apk ]; then
+        apk_install build-base pkgconf linux-pam-dev libxkbcommon-dev >/dev/null || return 1
+    fi
+    # (OpenBSD: rust's package brings cargo; xkbcommon comes with the X sets. No PAM there: the lock
+    # asks BSD Auth through monolith-auth, built below)
+    if [ "$PM_NAME" = pkg ]; then
+        # (rust's package takes about 1.5 GB in /usr/local; OpenBSD's automatic disk layout gives a
+        # small disk a small /usr/local)
+        if ! pkg_installed rust; then
+            local free_kb
+            free_kb=$(df -k /usr/local 2>/dev/null | awk 'NR==2{print $4}')
+            if [ -n "$free_kb" ] && [ "$free_kb" -lt 1800000 ]; then
+                echo "  native shell: Rust needs about 1.8 GB free in /usr/local, and it has $((free_kb / 1024)) MB. Make room there (or grow it), then run the installer again."
+                return 1
+            fi
+        fi
+        pkg_install rust >/dev/null || return 1
+        pkg_build_auth_helper "$project_root" || echo "  native shell: monolith-auth couldn't be built; the lock screen can't check a password"
+    fi
     target="${XDG_CACHE_HOME:-$HOME/.cache}/monolith-native-build"
-    echo "  native shell: building it (a few minutes)..."
+    echo "  native shell: building it (a few minutes on a recent PC, longer on an older one)..."
     # (pipefail: the build's own result, not tail's; an older binary left in the target folder
     # isn't taken for a new one)
-    if (cd "$src" && set -o pipefail && CARGO_TARGET_DIR="$target" cargo build --release --locked 2>&1 | tail -n 3); then
+    # (OpenBSD: a login's memory for a program is 1.5 GB by default (login.conf's datasize), less
+    # than rustc needs for the shell's one-unit LTO build. Raised to what the class allows; when that
+    # is under 4 GB, the build is made in pieces without LTO, which needs far less)
+    local lowmem=false
+    if [ "$PM_NAME" = pkg ]; then
+        ulimit -d "$(ulimit -H -d)" 2>/dev/null || true
+        local d; d=$(ulimit -d)
+        [ "$d" != unlimited ] && [ "$d" -lt 4194304 ] 2>/dev/null && lowmem=true
+    fi
+    # (a PC with under 6 GB of memory (an older laptop): the same lighter build, as one-unit LTO
+    # there takes the better part of an hour and can run it out of memory)
+    local mem_kb=0
+    if [ -r /proc/meminfo ]; then mem_kb=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
+    else mem_kb=$(( $(sysctl -n hw.physmem 2>/dev/null || echo 0) / 1024 )); fi
+    [ "${mem_kb:-0}" -gt 0 ] && [ "$mem_kb" -lt 6291456 ] && lowmem=true
+    [ "$lowmem" = true ] && echo "  (a lighter build for this PC's memory; on an older processor it can still take 15 minutes or more)"
+    if (cd "$src" && set -o pipefail \
+        && if [ "$lowmem" = true ]; then export CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16; fi \
+        && CARGO_TARGET_DIR="$target" cargo build --release --locked 2>&1 | tail -n 3); then
         [ -x "$target/release/monolith-bar" ] && native_put "$target/release/monolith-bar" && return 0
     fi
     return 1

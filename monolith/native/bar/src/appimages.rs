@@ -5,6 +5,7 @@
 //! window (from the file manager, the browser's downloads) is set up the same way.
 
 use std::io::{BufRead, BufReader};
+#[cfg(target_os = "linux")]
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -46,12 +47,11 @@ pub fn watch() {
         let f = folder();
         let _ = std::fs::create_dir_all(&f);
         let _ = run(&["sync", &f]);
-        let child = unsafe {
-            Command::new("inotifywait").args(["-m", "-q", "-e", "close_write,moved_to,moved_from,delete", "--format", "%f"]).arg(&f)
-                .stdout(Stdio::piped()).stderr(Stdio::null())
-                .pre_exec(|| { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM); Ok(()) })
-                .spawn()
-        };
+        let mut cmd = Command::new("inotifywait");
+        cmd.args(["-m", "-q", "-e", "close_write,moved_to,moved_from,delete", "--format", "%f"]).arg(&f).stdout(Stdio::piped()).stderr(Stdio::null());
+        #[cfg(target_os = "linux")]
+        unsafe { cmd.pre_exec(|| { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM); Ok(()) }); }
+        let child = cmd.spawn();
         match child {
             Ok(mut c) => {
                 let Some(out) = c.stdout.take() else { return };

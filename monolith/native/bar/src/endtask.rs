@@ -9,6 +9,21 @@ use std::collections::{HashMap, HashSet};
 #[derive(Clone, Debug)]
 struct Proc { ppid: i32, uid: u32, exe: String, comm: String }
 
+/// (no /proc, as on OpenBSD: ps says the same, the program's path from its first word when it's one)
+#[cfg(not(target_os = "linux"))]
+fn procs() -> HashMap<i32, Proc> {
+    let mut out = HashMap::new();
+    let Ok(o) = std::process::Command::new("ps").args(["-axww", "-o", "pid=,ppid=,uid=,comm=,args="]).output() else { return out };
+    for l in String::from_utf8_lossy(&o.stdout).lines() {
+        let mut w = l.split_whitespace();
+        let (Some(pid), Some(ppid), Some(uid), Some(comm)) = (w.next().and_then(|x| x.parse().ok()), w.next().and_then(|x| x.parse().ok()), w.next().and_then(|x| x.parse().ok()), w.next()) else { continue };
+        let exe = w.next().filter(|a| a.starts_with('/')).unwrap_or("").to_string();
+        out.insert(pid, Proc { ppid, uid, exe, comm: comm.to_string() });
+    }
+    out
+}
+
+#[cfg(target_os = "linux")]
 fn procs() -> HashMap<i32, Proc> {
     let mut out = HashMap::new();
     for e in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
@@ -96,6 +111,10 @@ fn window_pids(wins: &[u64]) -> Vec<i32> {
         }
     } else if crate::mango::here() {
         out = crate::mango::window_pids(wins);
+    } else if crate::drift::here() {
+        out = crate::drift::window_pids(wins);
+    } else if crate::sway::here() {
+        out = crate::sway::window_pids(wins);
     } else {
         for c in ask(&["niri", "msg", "-j", "windows"]).and_then(|v| v.as_array().cloned()).unwrap_or_default() {
             if c["id"].as_u64().is_some_and(|i| wins.contains(&i)) { if let Some(p) = c["pid"].as_i64() { out.push(p as i32); } }

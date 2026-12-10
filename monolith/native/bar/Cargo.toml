@@ -22,9 +22,14 @@ wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
 wayland-client = "0.31.15"
 wayland-backend = "0.3.17"
 wayland-scanner = "0.31.11"
+# (the screens off on DriftWM and sway: wlr-output-power-management; already in the lock through the toolkit)
+wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
 zune-core = "0.5"
 zune-jpeg = "0.5.15"
+# (wallpapers decoded at the size they're shown: its decoder scales by 1/2, 1/4 or 1/8 while it reads,
+# so a 24-megapixel photo for a full-HD screen never exists whole in memory)
+jpeg-decoder = { version = "0.3.2", default-features = false }
 
 [profile.release]
 opt-level = 3

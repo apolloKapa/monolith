@@ -100,6 +100,8 @@ mangowm                   gui-wm/mangowm                      # (guru)
 scenefx                   gui-libs/scenefx                    # (guru)
 xdg-desktop-portal-wlr    gui-libs/xdg-desktop-portal-wlr
 swaylock                  gui-apps/swaylock
+sway                      gui-wm/sway
+swayfx                    gui-wm/swayfx                       # (guru) sway with round corners; replaces sway
 thunar                    xfce-base/thunar
 tumbler                   xfce-base/tumbler                  # Thunar's image/video previews
 ffmpegthumbnailer         media-video/ffmpegthumbnailer

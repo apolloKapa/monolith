@@ -3,7 +3,7 @@ MONOLITH IS IN BETA AT THE MOMENT!
 
 **A really good Linux shell :3**
 
-My Linux desktop (Arch, Gentoo, Fedora, Void or NixOS): [niri](https://github.com/YaLTeR/niri) or [Hyprland](https://hyprland.org) running **Monolith**, my desktop shell, plus my niri config, keybinds and helper scripts.
+My Linux desktop (Arch, Gentoo, Fedora, Void, Alpine or NixOS; OpenBSD too): [niri](https://github.com/YaLTeR/niri) or [Hyprland](https://hyprland.org) (sway, mango and DriftWM too) running **Monolith**, my desktop shell, plus my niri config, keybinds and helper scripts.
 
 The shell is one Rust program, `monolith-bar`: the bar, the dock, every menu, Settings, the desktop widgets, notifications, the lock screen and the wallpaper. Since 7.0.0 it's written from scratch in Rust (it draws everything itself, straight to Wayland); it replaced the earlier Quickshell/QML shell, and needs neither Quickshell nor Qt. What changed in each version is in [the changelog](monolith/native/bar/CHANGELOG.md), which Settings → General → Updates & about shows too.
 
@@ -12,11 +12,15 @@ The shell is one Rust program, `monolith-bar`: the bar, the dock, every menu, Se
 ## Install
 
 One command, on Arch or an Arch-based distro (CachyOS, EndeavourOS, ...), on Gentoo, on Fedora (Workstation or another
-Fedora with dnf; not the image-based Silverblue/Kinoite/Bazzite) or on Void Linux (glibc or musl), as your normal user:
+Fedora with dnf; not the image-based Silverblue/Kinoite/Bazzite), on Void Linux (glibc or musl) or on Alpine Linux, as your normal user:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/apolloKapa/monolith/main/install/get.sh | bash
 ```
+
+**Alpine** needs bash and curl for that command first: `doas apk add bash curl`. The installer turns on the community repository, uses doas when there's no sudo, puts GNU's coreutils, grep, sed and findutils in place of busybox's, sets up D-Bus, elogind and NetworkManager with OpenRC (if Alpine's own `networking` service is on, it says how to take it out, so the two don't fight), and builds the shell (musl) and what Alpine doesn't package (matugen, cliphist, wl-clip-persist, cava, qt6ct, wooz) from source.
+
+**OpenBSD** (8.0 or later, amd64) uses the same installer, from a clone: see [Install on OpenBSD](#install-on-openbsd) below.
 
 **NixOS** doesn't use that command: Monolith is a flake with a NixOS module there. See [Install on NixOS](#install-on-nixos) below.
 
@@ -24,7 +28,7 @@ Once it's installed, **`monolith install`** opens the installer again to update,
 
 ### What the installer does
 
-It opens full screen and walks you through a few pages (arrow keys or h/j/k/l, Enter, Esc to go back, q to quit): **Language**, Welcome, Desktop, Extras, Packages, a review of everything it's about to do, your password, then the install with its steps and what it's doing, and a finish page. The language you pick (16 of them) is the installer's and becomes Monolith's too. Nothing on the PC is changed before the review page's Install.
+It opens full screen and walks you through a few pages (arrow keys or h/j/k/l, Enter, Esc to go back, q to quit; a choice with more than two options shows `‹ ›`, and Left and Right go back and forth through them): **Language**, Welcome, Desktop, Extras, Packages, a review of everything it's about to do, your password, then the install with its steps and what it's doing, and a finish page. The language you pick (16 of them) is the installer's and becomes Monolith's too. Nothing on the PC is changed before the review page's Install.
 
 It needs python3 (it installs it when it's missing) and a terminal that isn't tiny. Without them, or with `MONOLITH_CLASSIC_UI=1`, you get the older one-page menu with the same options; `MONOLITH_PLAIN=1` gives plain text. `bash install/preview.sh` shows the pages with made-up data and installs nothing.
 
@@ -32,12 +36,12 @@ The choices:
 
 | Option | Default | What it is |
 |---|---|---|
-| Desktop | niri (Hyprland when you run it from Hyprland) | Monolith on niri, with its own keybinds and layout, or as Hyprland's shell (see [Running on Hyprland](#running-on-hyprland)) |
+| Desktop | niri (Hyprland when you run it from Hyprland) | Monolith on niri, with its own keybinds and layout, or as the shell of Hyprland, sway, mango or DriftWM (see [Running on Hyprland](#running-on-hyprland), [sway](#running-on-sway), [DriftWM](#running-on-driftwm)); the page says which are installed, and installs the one you pick when it isn't |
 | niri config / Keybinds | Monolith's | on niri: Monolith's niri config below (yours is backed up to `~/.config/niri_backup/`), or "keep mine". On Hyprland: Monolith's keys or "keep mine" |
 | Packages | | everything it's about to install, one by one: install it or not (on Gentoo also compiled or Gentoo's binary) |
 | Apps for the keybinds | ON | kitty, LibreWolf, Thunar and Mission Center: the terminal, browser, files and task manager the keybinds open |
 | Login screen | ON | Monolith's SDDM theme, with options to replace your current display manager and use Wayland for SDDM |
-| Wallpapers | 3 random + 1 live | 3 random pictures and 1 live wallpaper / the full pack (about 1.1 GB) / none, from the [wallpapers](https://github.com/apolloKapa/wallpapers) repo (live ones go into `Wallpapers/Live`; `WALLPAPER_REPO=` to use another) |
+| Wallpapers | 10 + 2 live | 10 random pictures and 2 live wallpapers (about 80 MB) / 20 and 5 (about 200 MB) / all of them (about 1.1 GB) / none, from the [wallpapers](https://github.com/apolloKapa/wallpapers) repo (live ones go into `Wallpapers/Live`; `WALLPAPER_REPO=` to use another) |
 | Other shells | Remove (shown when one is found) | another shell on this PC (Noctalia, Caelestia, Waybar, ...) is uninstalled, its files backed up to `~/.local/share/monolith/replaced/`, and its keybinds become Monolith's; or "Keep": it stays installed, kept out of Monolith's sessions |
 | HDMI scaling for TVs | OFF | for a TV that cuts off the picture's edges: rebuilds niri (or Hyprland's aquamarine) with Monolith's patch, then Settings → Displays can shrink the picture to fit |
 | niri extras | OFF | what niri lacks for Desktop mode: minimise buttons, windows tiled when dragged to a screen's edge, shown on both screens while dragged across. Rebuilds niri and xwayland-satellite with Monolith's patches (10+ minutes) |
@@ -64,6 +68,30 @@ Then it:
 fastfetch always gets Monolith's look; the config that was there before is kept as `~/.config/fastfetch/config.jsonc.pre-monolith`. The installer also makes kitty show it when it opens: fish gets `~/.config/fish/conf.d/monolith-fastfetch.fish`, bash/zsh a marked block at the end of `~/.bashrc`/`~/.zshrc` (skipped if your shell already runs fastfetch; remove it and updates won't add it back).
 
 There's no telemetry in the installer or the shell.
+
+### Install on OpenBSD
+
+OpenBSD packages niri and mango (not Hyprland), so Monolith runs on those two there. It needs a few things done as root first, since OpenBSD ships without them:
+
+1. doas set up for your user: as root (`su -`), `echo "permit persist :wheel" > /etc/doas.conf`, and your user in the `wheel` group.
+2. bash and git: `doas pkg_add bash git`
+3. then, as your user: `git clone https://github.com/apolloKapa/monolith ~/monolith && ~/monolith/install.sh`
+
+What's different from Linux:
+- **Packages** come from `pkg_add`. Apps OpenBSD doesn't package (Mission Center, cava, matugen, SongRec, Bluetooth, NetworkManager) are left out and said so. The network menu shows your cards, the Wi-Fi network you're on and your addresses (from `ifconfig`); joining a network is root's there (`doas ifconfig iwm0 join NAME wpakey KEY`, or `/etc/hostname.iwm0`). OpenBSD has no Bluetooth, and no GPU readings for the stats.
+- **The shell's program is built on your PC** with the `rust` package (a few minutes): the ready-made build is Linux's.
+- **The lock screen** checks your password with BSD Auth through a small helper, `/usr/local/libexec/monolith-auth` (set-group-ID `auth`, as OpenBSD's own screen lockers are; it only checks the password of the user who runs it).
+- **Services**: D-Bus (`messagebus`), `apmd` (battery, sleep) and `seatd` are turned on with rcctl, and you're added to the `_seatd` group (it counts from your next login).
+- **Your password** is asked in the terminal after the review page, not on the installer's own page: doas only takes it from the terminal.
+- **No login screen**: log in on the text console and run `monolith session` (niri, or mango when that's what you picked). Stop xenodm first if it runs (`doas rcctl disable xenodm`). To start it by itself when you log in on the first console, add this to `~/.profile`:
+
+  ```sh
+  if [ "$(tty)" = /dev/ttyC0 ] && [ -z "$WAYLAND_DISPLAY" ] && [ -x "$HOME/.local/bin/monolith" ]; then
+      exec "$HOME/.local/bin/monolith" session niri
+  fi
+  ```
+- **Brightness** of a laptop's screen (keys, control center, Settings → Displays) goes through `wsconsctl display.brightness`, which works for the user logged in on the console.
+- **Sound** is sndio's or PipeWire's, whichever runs. The GNU tools the scripts use come as packages and are linked under their usual names in `~/.local/share/monolith-gnubin`.
 
 ### Install on NixOS
 
@@ -293,6 +321,33 @@ With Hyprland chosen, the menu's **Keybinds** line picks the keys: **keep mine**
 Log in to Hyprland again and Monolith starts. `monolith hyprland off` puts the backed-up config back.
 
 Settings works on Hyprland too: Displays, Keyboard & mouse, Windows (gaps, borders, corners), Animations and Keyboard shortcuts change Hyprland's config, and sliders change it live while you drag. Settings Hyprland has no equivalent for aren't shown. Zoom (`Mod+Ctrl+scroll`) uses Hyprland's own.
+
+## Running on sway
+
+The shell also runs on [sway](https://swaywm.org). It notices by itself (sway sets `SWAYSOCK`) and talks to sway's IPC socket: the bar shows sway's workspaces, and window lists, focusing and closing windows, Show desktop (an empty workspace of its own; pressed again, back), keyboard layouts, turning screens off when idle and the keyboard shortcuts list (from sway's config as it read it) all work.
+
+Pick **sway** on the installer's desktop page, or run `monolith sway on` later. Your config stays yours:
+
+- `~/.config/sway` is backed up to `~/.config/sway.before-monolith` (with no config of your own, sway's `/etc/sway/config` is the start)
+- the bars and other shells it started (`bar { … }` blocks, `exec waybar` and the like) and sway's own wallpaper line are turned off: commented out, marked `# monolith-off:`
+- one line at the end loads Monolith's folder, `~/.config/sway/monolith/` (start, keys, look, settings), and sway checks the result before it's kept
+- with Monolith's keys, the lines of your config for keys Monolith binds too are turned off (marked `# monolith-key-off:`): sway shows every key bound twice on its red "errors in your config" bar
+- windows get the look Monolith has on niri, as you set it there (gaps, the border on or off, its width and colours), with no title bars. Plain sway can't round window corners; [SwayFX](https://github.com/WillPower3309/swayfx), sway's fork that can, is noticed by itself and gets your corner radius too (Settings → Windows → Window corners shows there only)
+- keys: **Monolith's** (the same layout as on niri; your other keys stay) or **keep mine** (Monolith adds its shell's keys where they're free, and your menu key opens its launcher): `monolith sway keys monolith|own`
+
+Settings works on sway too: Displays, Keyboard & mouse, Windows (gaps, borders, border colours, corners on SwayFX) and the cursor change sway at once and are kept in `~/.config/sway/monolith/settings.conf`. **HDR** (sway 1.12 and later): Displays has its switch for a screen sway can show it on, which takes sway's Vulkan renderer (start sway with `WLR_RENDERER=vulkan`, in its login entry); a screen that has HDR while sway runs on OpenGL says so. Settings sway has no equivalent for (animations) aren't shown. Keyboard shortcuts are changed in sway's config: Settings → Keyboard shortcuts lists the ones sway has, opens the file, and reloads sway. `monolith sway off` takes Monolith's part out again; `monolith session sway` starts sway from a text console. Without systemd (Gentoo with OpenRC, Void, Alpine), the login screen starts sway with no D-Bus session, so screen sharing can't work: the installer says so and gives the one line that fixes it (`Exec=dbus-run-session -- sway` in sway's `.desktop` file).
+
+## Running on DriftWM
+
+The shell also runs on [DriftWM](https://github.com/malbiruk/driftwm), an endless canvas you pan and zoom around. It notices by itself (DriftWM sets `XDG_CURRENT_DESKTOP=driftwm`) and talks to DriftWM's socket. DriftWM has no workspaces, so the bar's workspaces are its **bookmarks** (four places on the canvas, `Mod+1`…`4`): the one you're at is lit, and a window counts as on the bookmark it's nearest. Window lists, focusing and closing windows, Show desktop (the view goes far off and comes back), switching keyboard layout, turning screens off when idle and the keyboard shortcuts list (DriftWM's own keys, as it has them) all work.
+
+Pick **DriftWM** on the installer's desktop page (on Arch it's installed from the AUR; elsewhere install it first, then run the installer), or run `monolith driftwm on` later. It:
+
+- backs up `~/.config/driftwm` to `~/.config/driftwm.before-monolith`
+- moves your `config.toml` to `~/.config/driftwm/monolith/my-config.toml`: that's the one you edit from now on. DriftWM reads one file only, so `config.toml` is made from yours plus Monolith's start line and keys, and checked with `driftwm --check-config` before it's written
+- keys: **Monolith's** (the same layout as on niri; DriftWM's own stay where Monolith has none) or **DriftWM's** (Monolith adds its shell's keys where they're free): `monolith driftwm keys monolith|own`. Keys in your config always win
+
+Settings works on DriftWM too: Displays (kept in its `[[outputs]]`), Keyboard & mouse, Windows (gaps, borders) and the cursor change DriftWM's config, which it reads again by itself; sliders write when you let go. Settings DriftWM has no equivalent for aren't shown. Keyboard shortcuts are changed in `my-config.toml` (`[keybindings]`): Settings → Keyboard shortcuts lists the ones DriftWM has, opens the file, and Apply makes DriftWM's config again from it. `monolith driftwm off` puts your own config back as `config.toml`.
 
 ## Keybinds
 

@@ -1,9 +1,9 @@
 //! Welcome to Monolith: shown the first time Monolith starts, with `monolith welcome`, or from
 //! Settings → General → Updates & about.
 //!
-//! The whole screen, over your wallpaper (soft, under a deep veil, a glow along a horizon). It
-//! opens on a monolith rising out of a line of light in time with the chime; the light rings out
-//! along the horizon as it lands, and the greeting rises in under it. After that, chapters down
+//! The whole screen, over your wallpaper (soft, under a deep veil). It opens on a monolith (one
+//! flat block of the accent) rising out of a thin line in time with the chime, and the greeting
+//! rises in under it; no glows, rings or colour fades (they looked made by a generator). After that, chapters down
 //! the left (a line fills as you go; any of them can be clicked) and each chapter on a stage to
 //! their right, its parts rising in one after the other:
 //!
@@ -136,7 +136,8 @@ fn since(at: Option<Instant>, len: f32) -> f32 { at.map_or(1.0, |t| if ms(len) <
 
 /// the wallpaper soft as the backdrop (drawn small, then big)
 pub fn backdrop(screen: &str) -> Option<Pixmap> {
-    let src = crate::wall::decode(&crate::wall::path_for(screen)?)?;
+    // (read at an eighth when it's a JPEG: a whole 33-megapixel photo was read for this 96 x 54)
+    let src = crate::wall::decode_for(&crate::wall::path_for(screen)?, 96, 54)?;
     let mut px = crate::wall::render_pixmap(&src, 96, 54)?;
     for p in px.data_mut().chunks_exact_mut(4) { p.swap(0, 2); }
     Some(px)
@@ -202,7 +203,8 @@ fn build_bg(p: &Painter, wall: Option<&[u8]>, w: u32, h: u32) -> Vec<u8> {
     let (su, ac, te) = ([su[2], su[1], su[0]], [ac[2], ac[1], ac[0]], [te[2], te[1], te[0]]);
     let (hx, hy, hrx, hry) = (wf * 0.5, hf * 1.04, wf * 0.78, hf * 0.5);
     let (tx, ty, tr_) = (wf * 0.1, hf * 0.05, wf * 0.42);
-    let glow_k = if light { 0.10 } else { 0.17 };
+    // (no light of the accent in it: the welcome is flat, no glows)
+    let glow_k = 0.0;
     for (y, row) in px.chunks_exact_mut(w as usize * 4).enumerate() {
         let fy = y as f32 / hf;
         let veil = if light { 0.70 + 0.16 * fy } else { 0.74 + 0.18 * fy };
@@ -218,7 +220,7 @@ fn build_bg(p: &Painter, wall: Option<&[u8]>, w: u32, h: u32) -> Vec<u8> {
             let gh = gh * gh * glow_k;
             let dxt = (x as f32 - tx) / tr_;
             let gt = (1.0 - (dxt * dxt + dyt * dyt)).max(0.0);
-            let gt = gt * gt * 0.06;
+            let gt = gt * gt * 0.0;
             for ch in 0..3 {
                 let base = o[ch] as f32 * (1.0 - v) + su[ch] * v;
                 let lit = base + (ac[ch] - base) * gh + (te[ch] - base) * gt;
@@ -257,7 +259,10 @@ fn over(dst: &mut PixmapMut, src: &Pixmap, ox: i32, oy: i32, k: f32) {
 /// A soft light round a rounded box, fading out over `spread`: only the ring that shows is gone
 /// over, from `inner` inside the box's edge outwards
 #[allow(clippy::too_many_arguments)]
+#[allow(unused_variables)]
 fn glow(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, spread: f32, inner: f32, col: Color, s: f32) {
+    // (no glows any more: it looked made by a generator. Kept so its callers stay as they are)
+    if !col.is_opaque() || col.is_opaque() { return; }
     if col.alpha() <= 0.004 || spread <= 0.0 || w <= 0.0 || h <= 0.0 { return; }
     let (x, y, w, h, sp, inn) = (x * s, y * s, w * s, h * s, spread * s, inner * s);
     let r = (r * s).min(w / 2.0).min(h / 2.0).max(0.0);
@@ -327,14 +332,12 @@ fn fill_grad(pm: &mut PixmapMut, path: &tiny_skia::Path, y0: f32, y1: f32, stops
 fn monolith(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, s: f32, accent: Color, deep: Color, glow_a: f32, sheen: f32, a: f32) {
     if a <= 0.004 { return; }
     let r = if crate::draw::look().square { 0.0 } else { (w * 0.16).min(14.0) };
-    glow(pm, x, y, w, h, r, w * 0.6, 2.0, with_alpha(accent, glow_a * a), s);
+    let _ = (glow_a, deep);
     let Some(path) = rounded(x * s, y * s, w * s, h * s, r * s) else { return };
-    fill_grad(pm, &path, y * s, (y + h) * s, vec![tiny_skia::GradientStop::new(0.0, alpha(lighter(accent, 0.35), a)), tiny_skia::GradientStop::new(0.55, alpha(accent, a)), tiny_skia::GradientStop::new(1.0, alpha(deep, a))]);
-    // (a thin bright edge down its left side: it stands in a light)
-    if let Some(edge) = rounded((x + w * 0.08) * s, (y + r * 0.6) * s, (w * 0.06).max(1.5) * s, (h - r * 1.2) * s, 2.0 * s) {
-        fill_grad(pm, &edge, y * s, (y + h) * s, vec![tiny_skia::GradientStop::new(0.0, alpha(Color::WHITE, 0.55 * a)), tiny_skia::GradientStop::new(1.0, alpha(Color::WHITE, 0.0))]);
-    }
-    if sheen > 0.0 && sheen < 1.0 {
+    // (one flat colour: no fade, no bright edge, no sheen running up it)
+    let mut paint = tiny_skia::Paint::default(); paint.anti_alias = true; paint.set_color(alpha(accent, a));
+    pm.fill_path(&path, &paint, tiny_skia::FillRule::Winding, Transform::identity(), None);
+    if false && sheen > 0.0 && sheen < 1.0 {
         let band = h * 0.35;
         let by = y + h - (h + band) * sheen;
         let (t0, t1) = (by.max(y), (by + band).min(y + h));
@@ -356,12 +359,9 @@ fn monolith(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, s: f32, accent: 
 /// a line of light (logical): brightest in the middle, gone at its ends, a soft glow round it
 fn light_line(pm: &mut PixmapMut, cx: f32, y: f32, half: f32, s: f32, accent: Color, a: f32) {
     if half < 1.0 || a <= 0.004 { return; }
-    glow(pm, cx - half * 0.7, y - 1.0, half * 1.4, 2.0, 1.0, 26.0, 1.0, with_alpha(accent, 0.55 * a), s);
-    if let Some(sh) = tiny_skia::LinearGradient::new(tiny_skia::Point::from_xy((cx - half) * s, 0.0), tiny_skia::Point::from_xy((cx + half) * s, 0.0),
-        vec![tiny_skia::GradientStop::new(0.0, alpha(Color::WHITE, 0.0)), tiny_skia::GradientStop::new(0.5, alpha(Color::WHITE, 0.95 * a)), tiny_skia::GradientStop::new(1.0, alpha(Color::WHITE, 0.0))], tiny_skia::SpreadMode::Pad, Transform::identity()) {
-        let mut paint = tiny_skia::Paint::default(); paint.shader = sh;
-        if let Some(r) = tiny_skia::Rect::from_xywh((cx - half) * s, (y - 0.75) * s, 2.0 * half * s, 1.5 * s) { pm.fill_rect(r, &paint, Transform::identity(), None); }
-    }
+    // (a plain thin line: no glow, no fade to its ends)
+    let mut paint = tiny_skia::Paint::default(); paint.set_color(alpha(accent, 0.5 * a.min(1.0)));
+    if let Some(r) = tiny_skia::Rect::from_xywh((cx - half) * s, (y - 0.5) * s, 2.0 * half * s, 1.0 * s) { pm.fill_rect(r, &paint, Transform::identity(), None); }
 }
 
 /// the colours the chapters are drawn in
@@ -448,7 +448,8 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, t: &mut
     match hover { Some(Hit::Moves(m)) => { if t.demo.is_none_or(|d| d.0 != *m) { t.demo = Some((m, Instant::now())); } } _ => t.demo = None }
     // (the first page's sheen: up the monolith every 6.5 s, for 1.3 s)
     let sheen_at = (now - INTRO) % 6500.0;
-    let sheen_on = moving && t.step == 0 && !intro && now > INTRO + 1500.0 && sheen_at < 1300.0;
+    // (no sheen any more: nothing to redraw for)
+    let sheen_on = false && moving && t.step == 0 && !intro && now > INTRO + 1500.0 && sheen_at < 1300.0;
     let finale = t.step == STEPS - 1 && moving && since(t.done_at, 1700.0) < 1.0;
     let key = look_key(p, w, h, s);
     let sig = format!("{key}|{}|{:?}|{:?}|{}|{}|{}|{sheen_on}|{finale}", t.step, hover, crate::settings::stamp(), crate::i18n::lang(), crate::pages::pictures_gen(),
@@ -660,7 +661,7 @@ fn chapter(p: &mut Painter, pm: &mut PixmapMut, s: f32, t: &mut Tour, step: usiz
             let pulse = if intro { seg(clock, HIT, HIT + 900.0) } else { 1.0 };
             let land = (std::f32::consts::PI * seg(clock, HIT - 120.0, HIT + 520.0)).sin().max(0.0) * if intro { 1.0 } else { 0.0 };
             // (its reflection on the floor of light under the horizon)
-            let ra = 0.16 * rise_k;
+            let ra = 0.0 * rise_k;
             if let Some(path) = rounded((cx - mw / 2.0) * s, (hy + 3.0) * s, mw * s, (mh * 0.55 * rise_k) * s, 4.0 * s) {
                 fill_grad(pm, &path, (hy + 3.0) * s, (hy + 3.0 + mh * 0.55) * s, vec![tiny_skia::GradientStop::new(0.0, alpha(c.accent, ra)), tiny_skia::GradientStop::new(1.0, alpha(c.accent, 0.0))]);
             }
@@ -691,7 +692,7 @@ fn chapter(p: &mut Painter, pm: &mut PixmapMut, s: f32, t: &mut Tour, step: usiz
             }
             light_line(pm, cx, hy, line_half, s, c.accent, line_a * (1.0 + 0.6 * land).min(1.4));
             // (the ring of light that runs out along the horizon as it lands)
-            if intro && pulse > 0.0 && pulse < 1.0 {
+            if false && intro && pulse > 0.0 && pulse < 1.0 {
                 let pr = out_cubic(pulse);
                 let rx = lw * 0.5 * pr;
                 let ry = 26.0 * pr + 4.0;
@@ -986,7 +987,7 @@ fn chapter(p: &mut Painter, pm: &mut PixmapMut, s: f32, t: &mut Tour, step: usiz
             }
         }
         6 => {
-            let comp = if crate::hypr::here() { "Hyprland" } else if crate::mango::here() { "mango" } else { "niri" };
+            let comp = if crate::hypr::here() { "Hyprland" } else if crate::mango::here() { "mango" } else if crate::drift::here() { "DriftWM" } else if crate::sway::here() { "sway" } else { "niri" };
             let y = head(p, pm, c, g, 6, "Keys", &trf("The keys worth knowing (yours, from {}'s config), and a few things to try.", &[&comp]), ent, s);
             let cols = if g.sw > 820.0 { 2 } else { 1 };
             let gap = 28.0;

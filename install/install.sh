@@ -32,7 +32,9 @@ die() { printf '\e[31m[ ERROR ]\e[0m %s\n' "$1" >&2; exit 1; }
 [ -e /etc/NIXOS ] \
     && die "This is NixOS: Monolith is installed declaratively there, from its flake (see nix/README.md in the repository), not with this installer."
 command -v pacman &>/dev/null || command -v emerge &>/dev/null || command -v dnf &>/dev/null || command -v xbps-install &>/dev/null \
-    || die "Monolith's installer supports Arch-based distros (pacman), Gentoo-based distros (Portage), Fedora-based distros (dnf) and Void Linux (xbps). NixOS has its own way (a flake)."
+    || { [ -f /etc/alpine-release ] && command -v apk &>/dev/null; } \
+    || { [ "$(uname -s)" = OpenBSD ] && command -v pkg_add &>/dev/null; } \
+    || die "Monolith's installer supports Arch-based distros (pacman), Gentoo-based distros (Portage), Fedora-based distros (dnf), Void Linux (xbps), Alpine Linux (apk) and OpenBSD (pkg_add). NixOS has its own way (a flake)."
 # Fedora Atomic (Silverblue, Kinoite, Bazzite...): the system is an image, dnf can't change it
 [ -e /run/ostree-booted ] \
     && die "This is an image-based system (Fedora Atomic: Silverblue, Kinoite, Bazzite...), which Monolith's installer can't install packages on. Fedora Workstation or another Fedora with dnf works."
@@ -54,6 +56,7 @@ if [ ! -d "$PROJECT_ROOT/monolith/shell" ]; then
         if command -v pacman &>/dev/null; then sudo pacman -Syu --noconfirm --needed git
         elif command -v emerge &>/dev/null; then sudo emerge --ask=n --noreplace dev-vcs/git
         elif command -v xbps-install &>/dev/null; then sudo xbps-install -Sy git
+        elif command -v apk &>/dev/null; then { command -v sudo >/dev/null && sudo apk add git; } || doas apk add git
         else sudo dnf install -y git-core; fi
     fi
     if [ -d "$CACHE_REPO/.git" ]; then
@@ -94,6 +97,8 @@ source "$MODULES_DIR/migrate.sh"
 source "$MODULES_DIR/replace.sh"
 source "$MODULES_DIR/hyprland.sh"
 source "$MODULES_DIR/mango.sh"
+source "$MODULES_DIR/drift.sh"
+source "$MODULES_DIR/sway.sh"
 source "$MODULES_DIR/hdmi.sh"
 source "$MODULES_DIR/niripatches.sh"
 source "$MODULES_DIR/ui.sh"
@@ -110,6 +115,10 @@ bootstrap_installer_deps
 DESKTOP="$(guess_desktop)"
 # Hyprland's keys: what Monolith set up last time, else your own
 HYPR_KEYS="$(hypr_keys_saved)"; HYPR_KEYS="${HYPR_KEYS:-mine}"
+# (DriftWM: Monolith's keys, or its own with Monolith's shell keys added; as last time)
+DRIFT_KEYS="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/driftwm/monolith/keys" 2>/dev/null)"; case "$DRIFT_KEYS" in own) ;; *) DRIFT_KEYS=monolith ;; esac
+# (sway: the same choice; Monolith's keys unless you kept yours last time)
+SWAY_KEYS="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/sway/monolith/keys" 2>/dev/null)"; case "$SWAY_KEYS" in own) ;; *) SWAY_KEYS=monolith ;; esac
 
 
 # HDMI scaling (the compositor's display code patched): what was chosen before, else off
@@ -147,7 +156,7 @@ fi
 STEP_PLAN=("Packages")
 [ "$OPT_REPLACE_SHELLS" = true ] && STEP_PLAN+=("Other shells")
 STEP_PLAN+=("Monolith shell")
-case "$DESKTOP" in hyprland) STEP_PLAN+=("Hyprland") ;; mango) STEP_PLAN+=("mango") ;; *) STEP_PLAN+=("niri") ;; esac
+case "$DESKTOP" in hyprland) STEP_PLAN+=("Hyprland") ;; mango) STEP_PLAN+=("mango") ;; driftwm) STEP_PLAN+=("DriftWM") ;; sway) STEP_PLAN+=("sway") ;; *) STEP_PLAN+=("niri") ;; esac
 [ "$OPT_HDMI" = true ] && [ "$(hdmi_target)" = aquamarine ] && ! hdmi_patched && STEP_PLAN+=("HDMI scaling")
 [ "$(hdmi_target)" = niri ] && niri_patches_wanted && ! niri_all_patched && STEP_PLAN+=("niri patches")
 [ "$OPT_SDDM" = true ] && STEP_PLAN+=("Login screen")
@@ -237,6 +246,16 @@ elif [ "$DESKTOP" = mango ]; then
     step "mango"
     mango_switch || true
     upgrade_local_bin_commands
+elif [ "$DESKTOP" = driftwm ]; then
+    # Monolith as DriftWM's shell (backs up ~/.config/driftwm; `monolith driftwm off` undoes it)
+    step "DriftWM"
+    drift_switch "$DRIFT_KEYS" || true
+    upgrade_local_bin_commands
+elif [ "$DESKTOP" = sway ]; then
+    # Monolith as sway's shell (backs up ~/.config/sway; `monolith sway off` undoes it)
+    step "sway"
+    sway_switch "$SWAY_KEYS" || true
+    upgrade_local_bin_commands
 else
 step "niri"
 setup_niri_config "$PROJECT_ROOT" "$NIRI_MODE"
@@ -267,6 +286,8 @@ fi
 # an older config (the classic shell's monolithd, its zoom script) moves over to this shell
 "$BIN_DIR/monolith" migrate
 
+# (OpenBSD: no sddm to set up, whatever was picked)
+[ "$PM_NAME" = pkg ] && OPT_SDDM=false
 if [ "$OPT_SDDM" = true ]; then
     step "Login screen"
     setup_sddm "$PROJECT_ROOT" "$INSTALL_STATE" "$IS_REINSTALL"
@@ -276,7 +297,12 @@ fi
 
 if [ "$WALLPAPERS" != none ]; then
     step "Wallpapers"
-    install_wallpapers "$([ "$WALLPAPERS" = full ] && echo true || echo false)"
+    # (random: 10 pictures and 2 live ones; more: 20 and 5; full: all of them)
+    case "$WALLPAPERS" in
+        full) install_wallpapers full ;;
+        more) install_wallpapers 20 5 ;;
+        *) install_wallpapers 10 2 ;;
+    esac
 else
     # (an update: live wallpapers that couldn't be downloaded before)
     retry_live_wallpapers || true
@@ -311,6 +337,14 @@ elif [ -n "$HYPRLAND_INSTANCE_SIGNATURE" ] && [ "$SHELL_WAS_RUNNING" = true ] &&
     MONOLITH_STARTED=true
 # (mango with Monolith as its shell: the same)
 elif [ -n "${MANGO_INSTANCE_SIGNATURE:-}" ] && [ "$SHELL_WAS_RUNNING" = true ] && mango_switched; then
+    "$BIN_DIR/monolith" start >/dev/null 2>&1 < /dev/null
+    MONOLITH_STARTED=true
+# (DriftWM with Monolith as its shell: the same)
+elif [ "${XDG_CURRENT_DESKTOP:-}" = driftwm ] && [ "$SHELL_WAS_RUNNING" = true ] && drift_switched; then
+    "$BIN_DIR/monolith" start >/dev/null 2>&1 < /dev/null
+    MONOLITH_STARTED=true
+# (sway with Monolith as its shell: the same)
+elif [ -n "${SWAYSOCK:-}" ] && [ "$SHELL_WAS_RUNNING" = true ] && sway_switched; then
     "$BIN_DIR/monolith" start >/dev/null 2>&1 < /dev/null
     MONOLITH_STARTED=true
 fi

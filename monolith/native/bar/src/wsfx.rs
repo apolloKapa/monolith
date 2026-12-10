@@ -101,6 +101,10 @@ pub fn apply() {
         crate::reap::bg(std::process::Command::new("python3").arg(dir.join("scripts/hypr_anims.py")).args(["apply", &c]).spawn());
         return;
     }
+    // (DriftWM: a "workspace" is a place on its canvas, and it glides the view there itself)
+    if crate::drift::here() { return; }
+    // (sway switches workspaces at once: nothing to set; the effects are over that switch)
+    if crate::sway::here() { return; }
     // (mango slides its tags itself: how long, and which way (sideways for "Slide sideways", else
     // up and down, as niri's workspaces go); the effects are light over that slide)
     if crate::mango::here() {
@@ -130,26 +134,42 @@ pub fn hypr_catch_up() {
 }
 
 /// a wallpaper at the screen's size (for Fade and the wipe), by screen: (its path, the picture)
+/// Let go after two minutes without a switch (a whole screen's picture each, 33 MB at 4K) and made
+/// again at the next one: read at the screen's size, that's a moment, not the whole photo
 #[derive(Default)]
-pub struct Covers { m: HashMap<String, (std::path::PathBuf, Pixmap)> }
+pub struct Covers { m: HashMap<String, (std::path::PathBuf, Pixmap)>, used: std::cell::Cell<Option<std::time::Instant>> }
+
+/// how long the covers are kept with no workspace switch
+const COVERS_KEPT: std::time::Duration = std::time::Duration::from_secs(120);
 
 impl Covers {
     /// the screen's, made when it isn't there or the wallpaper changed (w × h: the screen's pixels)
     pub fn get(&mut self, screen: &str, w: u32, h: u32) -> Option<&Pixmap> {
         let path = crate::wall::path_for(screen)?;
         let fresh = self.m.get(screen).is_some_and(|c| c.0 == path && c.1.width() == w && c.1.height() == h);
+        self.used.set(Some(std::time::Instant::now()));
         if !fresh {
-            let src = crate::wall::decode(&path)?;
-            let mut px = crate::wall::render_pixmap(&src, w.max(1), h.max(1))?;
-            // (the buffers are B, G, R, A)
-            for p in px.data_mut().chunks_exact_mut(4) { p.swap(0, 2); }
+            // (already B, G, R, A, the buffers' order; read only as big as the screen needs)
+            let (w, h) = (w.max(1), h.max(1));
+            let px = Pixmap::from_vec(crate::wall::render(&path, w, h)?, tiny_skia::IntSize::from_wh(w, h)?)?;
             self.m.insert(screen.to_string(), (path, px));
         }
         self.m.get(screen).map(|c| &c.1)
     }
     /// the one made already (drawing: no settings read per frame)
-    pub fn peek(&self, screen: &str) -> Option<&Pixmap> { self.m.get(screen).map(|c| &c.1) }
+    pub fn peek(&self, screen: &str) -> Option<&Pixmap> {
+        if self.m.contains_key(screen) { self.used.set(Some(std::time::Instant::now())); }
+        self.m.get(screen).map(|c| &c.1)
+    }
     pub fn clear(&mut self) { self.m.clear(); }
+    /// (every second) let them go when no switch has used them for a while; true: something went
+    pub fn drop_idle(&mut self) -> bool {
+        if self.m.is_empty() || self.used.get().is_some_and(|t| t.elapsed() < COVERS_KEPT) { return false; }
+        if self.used.get().is_none() { self.used.set(Some(std::time::Instant::now())); return false; }
+        self.m.clear();
+        self.used.set(None);
+        true
+    }
 }
 
 fn out_cubic(t: f32) -> f32 { 1.0 - (1.0 - t).powi(3) }

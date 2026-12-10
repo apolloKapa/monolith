@@ -48,11 +48,19 @@ impl Nm {
 }
 
 fn net_nmcli() -> String {
+    // (OpenBSD: no NetworkManager; ifconfig says which card is up)
+    if cfg!(target_os = "openbsd") {
+        let o = Command::new("ifconfig").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+        let (devs, ..) = crate::netpage::ifconfig_read(&o);
+        let on = |k: &str| devs.iter().any(|d| d.kind == k && d.state == "connected");
+        return if on("ethernet") { "lan" } else if on("wifi") { "wifi" } else { "signal_disconnected" }.into();
+    }
     let out = crate::reap::plain_words(Command::new("nmcli").args(["-t", "-f", "TYPE,STATE", "device"])).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
     if out.lines().any(|l| l == "ethernet:connected") { "lan".into() } else if out.lines().any(|l| l == "wifi:connected") { "wifi".into() } else { "signal_disconnected".into() }
 }
 
 fn volume() -> Option<(f32, bool)> {
+    if crate::audio::backend() != crate::audio::Backend::Wp { return crate::audio::get(false); }
     let o = Command::new("wpctl").args(["get-volume", "@DEFAULT_AUDIO_SINK@"]).output().ok()?;
     let s = String::from_utf8_lossy(&o.stdout);
     Some((s.split_whitespace().nth(1)?.parse().ok()?, s.contains("MUTED")))

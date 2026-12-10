@@ -2844,5 +2844,14 @@
  "seconds": "сек.",
  "day": "день",
  "days": "дні",
- "it": "це"
+ "it": "це",
+ "Change your keybinds": "Змінити сполучення клавіш",
+ "Open the file": "Відкрити файл",
+ "sway's keys are the bindsym lines in your sway config. Save the file, then Reload: sway reads it again": "Клавіші sway — це рядки bindsym у вашій конфігурації sway. Збережіть файл, потім Перезавантажити: sway прочитає її знову",
+ "DriftWM's keys are in ~/.config/driftwm/monolith/my-config.toml, under [keybindings]. Save the file, then Apply: DriftWM's config is made again from it": "Клавіші DriftWM у ~/.config/driftwm/monolith/my-config.toml, у розділі [keybindings]. Збережіть файл, потім Застосувати: конфігурацію DriftWM буде створено з нього знову",
+ "DriftWM's keys": "Клавіші DriftWM",
+ "Applied: DriftWM uses them now": "Застосовано: DriftWM уже їх використовує",
+ "DriftWM's config": "Конфігурація DriftWM",
+ "Brighter highlights and more colours in games and videos made for it. The screen goes dark for a moment when it changes": "Яскравіші відблиски й більше кольорів в іграх і відео, створених для цього. Під час зміни екран на мить темніє",
+ "This screen can show HDR, but sway only does it with its Vulkan renderer. Start sway with WLR_RENDERER=vulkan (in its login entry), and the switch is here": "Цей екран підтримує HDR, але sway робить це лише з рендерером Vulkan. Запустіть sway з WLR_RENDERER=vulkan (у його записі входу), і перемикач буде тут"
 }

@@ -227,6 +227,8 @@ pub fn on_battery() -> bool {
     let mut g = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((at, v)) = *g { if at.elapsed() < std::time::Duration::from_secs(10) { return v; } }
     let mut on = false;
+    #[cfg(target_os = "openbsd")]
+    { on = crate::bsdsys::apm().is_some_and(|a| !a.mains && !a.charging); }
     if let Ok(rd) = std::fs::read_dir("/sys/class/power_supply") {
         let read = |p: &std::path::Path, f: &str| std::fs::read_to_string(p.join(f)).map(|x| x.trim().to_string()).unwrap_or_default();
         let all: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
@@ -398,7 +400,10 @@ pub fn play(src: PathBuf, w: u32, h: u32, turn: u32, name: String, tx: calloop::
             {
                 // (a bigger pipe: a picture is megabytes)
                 use std::os::fd::AsRawFd;
+                #[cfg(target_os = "linux")]
                 unsafe { libc::fcntl(out.as_raw_fd(), libc::F_SETPIPE_SZ, 1 << 20); }
+                #[cfg(not(target_os = "linux"))]
+                let _ = out.as_raw_fd();
             }
             match child2.lock() { Ok(mut slot) => { if stop2.load(Ordering::SeqCst) { let _ = c.kill(); let _ = c.wait(); return; } *slot = Some(c); } Err(_) => { let _ = c.kill(); return; } }
             let mut shown = 0u64;
@@ -421,6 +426,7 @@ pub fn play(src: PathBuf, w: u32, h: u32, turn: u32, name: String, tx: calloop::
 
 pub fn decode(path: &PathBuf) -> Option<Pixmap> {
     let bytes = std::fs::read(path).ok()?;
+    let _turn = if big(&bytes) { Some(turn()) } else { None };
     if bytes.starts_with(&[0x89, b'P', b'N', b'G']) { return Pixmap::decode_png(&bytes).ok(); }
     // (anything but a PNG or JPEG (WebP, AVIF, GIF, BMP…): made a PNG once by ffmpeg, kept. Read
     // as a JPEG it failed, and Liquid glass, with no wallpaper to bend, drew every card the slow way)
@@ -456,13 +462,95 @@ pub fn render_big(path: &PathBuf, w: u32, h: u32) -> Option<Vec<u8>> {
 
 /// the turn itself, for more than one reading in a row (a wallpaper change reads the new picture,
 /// the one it fades from, and makes the glass's copy: `render`, not `render_big`, while it's held)
-pub fn turn() -> std::sync::MutexGuard<'static, ()> {
+/// Held by one thread at a time; a thread that holds it already gets an empty one (a reading
+/// inside a reading: `decode` takes the turn itself for a big picture)
+pub fn turn() -> Turn {
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    ONE.lock().unwrap_or_else(|e| e.into_inner())
+    if HELD.with(|h| h.get()) { return Turn(None); }
+    let g = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    HELD.with(|h| h.set(true));
+    Turn(Some(g))
+}
+
+thread_local! { static HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+/// the turn while it's held (let go when dropped)
+pub struct Turn(Option<std::sync::MutexGuard<'static, ()>>);
+impl Drop for Turn {
+    fn drop(&mut self) { if self.0.is_some() { HELD.with(|h| h.set(false)); } }
+}
+
+/// a picture's size from its first bytes (PNG's header, a JPEG's frame), None for anything else
+fn size_of(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) && bytes.len() >= 24 {
+        return Some((u32::from_be_bytes(bytes[16..20].try_into().ok()?), u32::from_be_bytes(bytes[20..24].try_into().ok()?)));
+    }
+    if !bytes.starts_with(&[0xFF, 0xD8]) { return None; }
+    let mut i = 2;
+    while i + 9 < bytes.len() {
+        if bytes[i] != 0xFF { return None; }
+        let m = bytes[i + 1];
+        if m == 0xFF { i += 1; continue; }
+        let len = u16::from_be_bytes([bytes[i + 2], bytes[i + 3]]) as usize;
+        // (SOF0..SOF15 but DHT, JPG and DAC: the frame, its height then its width)
+        if (0xC0..=0xCF).contains(&m) && ![0xC4, 0xC8, 0xCC].contains(&m) {
+            return Some((u16::from_be_bytes([bytes[i + 7], bytes[i + 8]]) as u32, u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]) as u32));
+        }
+        i += 2 + len;
+    }
+    None
+}
+
+/// Big pictures (over 8 megapixels, or of a kind whose size isn't known here) are read one at a
+/// time, whoever reads them: the screen's wallpaper, the glass's copy, the workspace effect's,
+/// the welcome tour's backdrop and a photo widget each read the same photo, at the same moment at
+/// the start or on a change, and a progressive JPEG costs its whole size to read however small
+/// it's wanted (86 MB for a 28-megapixel one): four of them at once was a peak of 260 MB
+fn big(bytes: &[u8]) -> bool { size_of(bytes).is_none_or(|(w, h)| w as u64 * h as u64 > 8_000_000) }
+
+/// A JPEG read at the smallest of its built-in scales (1/8, 1/4, 1/2, whole) that still covers
+/// `w` x `h` on both sides, as RGBA: a 6000 x 4000 photo for a 1920 x 1080 screen is read as
+/// 3000 x 2000 (24 MB, not 96), for a thumbnail as 750 x 500. Never smaller than what's shown, so the
+/// picture is only ever scaled down after, as before. None: not a JPEG this decoder reads (CMYK,
+/// broken), or no scale is saved: the whole reading does it then
+fn decode_scaled(bytes: &[u8], w: u32, h: u32) -> Option<Pixmap> {
+    let mut d = jpeg_decoder::Decoder::new(std::io::Cursor::new(bytes));
+    d.read_info().ok()?;
+    let info = d.info()?;
+    let (sw, sh) = (info.width as u32, info.height as u32);
+    // (the cover crop shows a w x h window of the picture scaled by k = max(w/sw, h/sh): any read
+    // whose two sides are both at least w and h covers it without being enlarged)
+    let s = [8u32, 4, 2].into_iter().find(|&s| sw.div_ceil(s) >= w.max(1) && sh.div_ceil(s) >= h.max(1))?;
+    let (ow, oh) = d.scale(sw.div_ceil(s).min(u16::MAX as u32) as u16, sh.div_ceil(s).min(u16::MAX as u32) as u16).ok()?;
+    if (ow as u32) < w || (oh as u32) < h { return None; }
+    let px = d.decode().ok()?;
+    let info = d.info()?;
+    let (ow, oh) = (info.width as u32, info.height as u32);
+    let n = (ow * oh) as usize;
+    let mut out = Vec::with_capacity(n * 4);
+    match info.pixel_format {
+        jpeg_decoder::PixelFormat::RGB24 if px.len() >= n * 3 => for c in px.chunks_exact(3).take(n) { out.extend_from_slice(&[c[0], c[1], c[2], 255]); },
+        jpeg_decoder::PixelFormat::L8 if px.len() >= n => for &l in px.iter().take(n) { out.extend_from_slice(&[l, l, l, 255]); },
+        _ => return None,
+    }
+    drop(px);
+    Pixmap::from_vec(out, IntSize::from_wh(ow, oh)?)
+}
+
+/// the picture to be shown at `w` x `h` (cropped to fill, or fitted inside: either way no bigger
+/// than that): a JPEG read only as big as that needs, anything else whole
+pub fn decode_for(path: &PathBuf, w: u32, h: u32) -> Option<Pixmap> {
+    let bytes = std::fs::read(path).ok()?;
+    let _turn = if big(&bytes) { Some(turn()) } else { None };
+    if bytes.starts_with(&[0xFF, 0xD8]) {
+        if let Some(p) = decode_scaled(&bytes, w, h) { return Some(p); }
+    }
+    drop(bytes);
+    decode(path)
 }
 
 pub fn render(path: &PathBuf, w: u32, h: u32) -> Option<Vec<u8>> {
-    let src = decode(path)?;
+    let src = decode_for(path, w, h)?;
     let mut out = Pixmap::new(w, h)?;
     let k = (w as f32 / src.width() as f32).max(h as f32 / src.height() as f32);
     let (dx, dy) = ((w as f32 - src.width() as f32 * k) / 2.0, (h as f32 - src.height() as f32 * k) / 2.0);
@@ -733,4 +821,58 @@ pub fn own_fps(p: &std::path::Path) -> Option<f64> {
         });
     }
     None
+}
+
+#[cfg(test)]
+mod scaled_tests {
+    use std::path::PathBuf;
+    /// MONOLITH_TEST_JPEG=<a big photo> cargo test --release -- --ignored --nocapture scaled:
+    /// the screen-sized picture read at a scale is the picture read whole (to a few levels), and
+    /// the peak memory it took
+    #[test]
+    #[ignore]
+    fn scaled_read_is_the_whole_read() {
+        let Some(p) = std::env::var_os("MONOLITH_TEST_JPEG").map(PathBuf::from) else { return };
+        let hwm = || std::fs::read_to_string("/proc/self/status").ok().and_then(|s| s.lines().find(|l| l.starts_with("VmHWM")).map(|l| l.to_string())).unwrap_or_default();
+        let (w, h) = (1920u32, 1080u32);
+        let t = std::time::Instant::now();
+        let scaled = super::render(&p, w, h).expect("scaled");
+        eprintln!("scaled: {:?} {}", t.elapsed(), hwm());
+        let t = std::time::Instant::now();
+        let src = super::decode(&p).expect("whole");
+        let whole = super::render_pixmap(&src, w, h).expect("whole render");
+        eprintln!("whole:  {:?} {}", t.elapsed(), hwm());
+        let mut whole = whole.take();
+        for px in whole.chunks_exact_mut(4) { px.swap(0, 2); }
+        let diff: u64 = scaled.iter().zip(&whole).map(|(a, b)| (*a as i32 - *b as i32).unsigned_abs() as u64).sum();
+        let mean = diff as f64 / scaled.len() as f64;
+        eprintln!("mean difference {mean:.2} levels");
+        assert!(mean < 3.0, "{mean}");
+    }
+}
+
+#[cfg(test)]
+mod turn_tests {
+    #[test]
+    fn sizes_are_read_and_the_turn_is_taken_once_per_thread() {
+        // (a PNG header and a baseline JPEG's frame)
+        let mut png = vec![0x89, b'P', b'N', b'G', 13, 10, 26, 10, 0, 0, 0, 13, b'I', b'H', b'D', b'R'];
+        png.extend_from_slice(&4000u32.to_be_bytes()); png.extend_from_slice(&3000u32.to_be_bytes());
+        assert_eq!(super::size_of(&png), Some((4000, 3000)));
+        assert!(super::big(&png));
+        let jpg = [0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 0, 0, 0xFF, 0xC2, 0, 11, 8, 0x04, 0x38, 0x07, 0x80, 3, 0, 0, 0, 0];
+        assert_eq!(super::size_of(&jpg), Some((1920, 1080)));
+        assert!(!super::big(&jpg));
+        // (held, then asked again on the same thread: no wait)
+        let a = super::turn();
+        let b = super::turn();
+        assert!(a.0.is_some() && b.0.is_none());
+        drop(b);
+        // (another thread waits for it, and gets it once it's let go)
+        let t = std::thread::spawn(|| { let x = super::turn(); x.0.is_some() });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!t.is_finished());
+        drop(a);
+        assert!(t.join().unwrap());
+    }
 }

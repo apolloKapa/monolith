@@ -29,7 +29,7 @@ OLD_VERSION=""; INSTALL_STATE=new
 [ "$KIND" = current ] && { INSTALL_STATE=current; OLD_VERSION="7.4.0"; }
 USER_NAME=you; OS_NAME="Example Linux"; CPU_INFO="Example CPU 8-Core"; GPU_INFO="Example Graphics"
 PM_NAME=pacman; [ "$KIND" = gentoo ] && PM_NAME=portage
-DESKTOP=niri; HYPR_KEYS=mine; NIRI_MODE=replace; OPT_KEYBIND_APPS=true; WALLPAPERS=random
+DESKTOP=niri; HYPR_KEYS=mine; DRIFT_KEYS=monolith; SWAY_KEYS=monolith; NIRI_MODE=replace; OPT_KEYBIND_APPS=true; WALLPAPERS=random
 OPT_SDDM=true; REPLACE_DM=true; SDDM_LOOK=wallpaper; SDDM_ANIM=true; SDDM_WAYLAND=true
 OPT_HDMI=false; OPT_NIRI_EXTRAS=false; IS_REINSTALL=false; UPDATE_ONLY=false; MONOLITH_STARTED=false
 OTHER_SHELLS_FOUND="Waybar"; OTHER_SHELLS_ELSEWHERE=""; OPT_REPLACE_SHELLS=true
@@ -38,8 +38,11 @@ CURRENT_DM=gdm
 current_login_manager() { :; }
 other_shells_refresh() { case $DESKTOP in niri) OTHER_SHELLS_FOUND="Waybar" ;; *) OTHER_SHELLS_FOUND="" ;; esac; OPT_REPLACE_SHELLS=$([ -n "$OTHER_SHELLS_FOUND" ] && echo true || echo false); }
 compositor_present() { [ "${DESKTOP:-niri}" = niri ]; }
-compositor_name() { case "${DESKTOP:-niri}" in hyprland) echo Hyprland ;; mango) echo mango ;; *) echo niri ;; esac; }
-compositor_packages() { case "${DESKTOP:-niri}" in hyprland) echo "hyprland xdg-desktop-portal-hyprland " ;; mango) echo "mangowm xdg-desktop-portal-wlr " ;; *) echo "niri xwayland-satellite " ;; esac; }
+compositor_name() { case "${DESKTOP:-niri}" in hyprland) echo Hyprland ;; mango) echo mango ;; driftwm) echo DriftWM ;; sway) echo sway ;; *) echo niri ;; esac; }
+compositor_packages() { case "${DESKTOP:-niri}" in hyprland) echo "hyprland xdg-desktop-portal-hyprland " ;; mango) echo "mangowm xdg-desktop-portal-wlr " ;; driftwm) echo "driftwm xwayland-satellite xdg-desktop-portal-wlr " ;; sway) echo "swayfx xdg-desktop-portal-wlr " ;; *) echo "niri xwayland-satellite " ;; esac; }
+# (DriftWM: from the AUR on Arch, so offered; on Gentoo it'd have to be installed first)
+drift_installable() { [ "$PM_NAME" = pacman ]; }
+swayfx_offered() { case "$PM_NAME" in pacman | portage | xbps) return 0 ;; *) return 1 ;; esac; }
 hdmi_target() { case "${DESKTOP:-niri}" in hyprland) echo aquamarine ;; mango) echo none ;; *) echo niri ;; esac; }
 hypr_present() { return 1; }; hypr_switched() { return 1; }; gpu_node_here() { return 0; }; vm_here() { return 1; }
 PKGS=(niri xwayland-satellite qt6-wayland python matugen jq git wl-clipboard pipewire wireplumber grim procps-ng

@@ -88,6 +88,7 @@ pub fn wanted(kind: &str) -> bool {
 }
 
 fn read() -> Option<Level> {
+    if crate::audio::backend() != crate::audio::Backend::Wp { let (volume, muted) = crate::audio::get(false)?; return Some(Level { volume, muted, brightness: false }); }
     let o = Command::new("wpctl").args(["get-volume", "@DEFAULT_AUDIO_SINK@"]).output().ok()?;
     let s = String::from_utf8_lossy(&o.stdout);
     Some(Level { volume: s.split_whitespace().nth(1)?.parse().ok()?, muted: s.contains("MUTED"), brightness: false })

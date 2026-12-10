@@ -334,7 +334,7 @@ pub fn user(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now
     let (h1, h2, h3, sp) = (cd.u * 0.22, cd.u * 0.12, cd.u * 0.11, cd.u * 0.03);
     let top = cd.y + (cd.h - (h1 + h2 + h3 + 2.0 * sp)) / 2.0;
     let host = std::fs::read_to_string("/etc/hostname").map(|s| s.trim().to_string()).ok().filter(|h| !h.is_empty()).unwrap_or("local".into());
-    let up = std::fs::read_to_string("/proc/uptime").ok().and_then(|t| t.split_whitespace().next()?.parse::<f64>().ok()).map_or(String::new(), |t| crate::faces::fmt(t as u64));
+    let up = crate::cc::up_secs().map_or(String::new(), |t| crate::faces::fmt(t as u64));
     text(p, pm, &cd, &n.user.to_uppercase(), x, top, room, h1, cd.ink, cd.bold, true, 0);
     text(p, pm, &cd, &crate::i18n::trf("NODE // {}", &[&(host.to_uppercase())]), x, top + h1 + sp, room, h2, cd.neon, cd.bold, false, 0);
     text(p, pm, &cd, &crate::i18n::trf("UPTIME {}", &[&(up.to_uppercase())]), x, top + h1 + h2 + 2.0 * sp, room, h3, cd.dim, cd.semi, false, 0);

@@ -712,7 +712,15 @@ fn controls_fluid(p: &mut Painter, pm: &mut PixmapMut, v: &View, s: f32, y0: f32
 
 /// how long the computer has been up ("5 h 18 min")
 pub fn uptime() -> String {
-    std::fs::read_to_string("/proc/uptime").ok().and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok()).map(|t| crate::faces::fmt(t as u64)).unwrap_or_default()
+    up_secs().map(|t| crate::faces::fmt(t as u64)).unwrap_or_default()
+}
+
+/// seconds since it started: /proc/uptime, or OpenBSD's kern.boottime
+pub fn up_secs() -> Option<f64> {
+    #[cfg(target_os = "openbsd")]
+    return crate::bsdsys::uptime_secs();
+    #[allow(unreachable_code)]
+    std::fs::read_to_string("/proc/uptime").ok().and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok())
 }
 
 /// a level with wavy lines off, as the shell's Slider: a thick track in the control colour, filled
@@ -1012,9 +1020,19 @@ pub fn info() -> Vec<(String, String)> {
     let os = std::fs::read_to_string("/etc/os-release").or_else(|_| std::fs::read_to_string("/usr/lib/os-release")).unwrap_or_default();
     let pretty = os.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=")).map(|v| v.trim_matches(|c| c == '"' || c == '\'').to_string()).unwrap_or_default();
     let host = std::fs::read_to_string("/etc/hostname").map(|s| s.trim().to_string()).unwrap_or_default();
+    #[cfg_attr(target_os = "openbsd", allow(unused_variables))]
     let kernel = std::fs::read_to_string("/proc/sys/kernel/osrelease").map(|s| s.trim().to_string()).unwrap_or_default();
     let cpu = std::fs::read_to_string("/proc/cpuinfo").ok().and_then(|s| s.lines().find(|l| l.starts_with("model name")).and_then(|l| l.split(':').nth(1)).map(|v| v.trim().to_string())).unwrap_or_default();
     let mem = std::fs::read_to_string("/proc/meminfo").ok().and_then(|s| s.lines().find(|l| l.starts_with("MemTotal")).and_then(|l| l.split_whitespace().nth(1)?.parse::<f64>().ok())).map(|kb| format!("{:.0} GB", kb / 1048576.0)).unwrap_or_default();
+    // (OpenBSD: no os-release, no /proc; uname and sysctl say it)
+    #[cfg(target_os = "openbsd")]
+    let (host, pretty, kernel, cpu, mem) = {
+        use crate::bsdsys::sysctl;
+        let host = if host.is_empty() { sysctl("kern.hostname").unwrap_or_default() } else { host };
+        let rel = sysctl("kern.osrelease").unwrap_or_default();
+        let mem = sysctl("hw.physmem").and_then(|b| b.parse::<f64>().ok()).map(|b| format!("{:.0} GB", b / 1073741824.0)).unwrap_or(mem);
+        (host, if pretty.is_empty() { format!("OpenBSD {rel}") } else { pretty }, sysctl("kern.version").and_then(|v| v.lines().next().map(|l| l.trim().to_string())).unwrap_or(rel), sysctl("hw.model").unwrap_or(cpu), mem)
+    };
     vec![("host".into(), host), ("os".into(), pretty), ("kernel".into(), kernel), ("cpu".into(), cpu), ("mem".into(), mem)]
 }
 

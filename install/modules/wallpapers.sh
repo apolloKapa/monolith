@@ -48,8 +48,13 @@ get_wallpaper_dir() {
     echo "$user_pics/Wallpapers"
 }
 
+# $1: "full" (every picture and live wallpaper), or how many random pictures, $2 how many random
+# live ones ("true"/"false": the full pack / the old 3 + 1, from before the counts)
 install_wallpapers() {
-    local full_pack="${1:-true}"
+    local full_pack=false pics="${1:-full}" lives="${2:-1}"
+    case "$pics" in full|true) full_pack=true ;; false) pics=3; lives=1 ;; esac
+    [[ "$pics" =~ ^[0-9]+$ ]] || pics=10
+    [[ "$lives" =~ ^[0-9]+$ ]] || lives=2
     local wallpaper_dir
     wallpaper_dir=$(get_wallpaper_dir)
     # Monolith's own pack; Serpantinum's public one if it can't be downloaded
@@ -123,12 +128,12 @@ install_wallpapers() {
     else
         if [ -n "$(ls -A "$wallpaper_dir" 2>/dev/null | grep -iE '\.(jpg|jpeg|png|gif|webp)$')" ]; then
             # (it used to skip this silently: the installer seemed to do nothing)
-            echo -e "  ${C_YELLOW}wallpapers:${RESET} $wallpaper_dir already has pictures, so no random ones were added. Pick \"full pack\" in the installer's menu to get all of them."
+            echo -e "  ${C_YELLOW}wallpapers:${RESET} $wallpaper_dir already has pictures, so no random ones were added. Pick \"All wallpapers\" in the installer's menu to get all of them."
         else
             local random_pics=()
             while IFS= read -r pic; do
                 [[ -n "$pic" ]] && random_pics+=("$pic")
-            done < <(find "$src_dir" -type f \( -iname "*.jpg" -o -iname "*.jpeg" -o -iname "*.png" -o -iname "*.gif" -o -iname "*.webp" \) 2>/dev/null | shuf -n 3)
+            done < <(find "$src_dir" -type f \( -iname "*.jpg" -o -iname "*.jpeg" -o -iname "*.png" -o -iname "*.gif" -o -iname "*.webp" \) 2>/dev/null | shuf -n "$pics")
 
             local total=${#random_pics[@]}
             local count=0
@@ -144,8 +149,12 @@ install_wallpapers() {
         fi
     fi
 
-    # the full pack gets every live wallpaper, the random pick one of them
-    install_live_wallpapers "$clone_dir" "$wallpaper_dir/Live" "$([ "$full_pack" = true ] && echo all || echo 1)"
+    # the full pack gets every live wallpaper, a random pick that many of them
+    if [ "$full_pack" = true ]; then
+        install_live_wallpapers "$clone_dir" "$wallpaper_dir/Live" all
+    elif [ "$lives" -gt 0 ]; then
+        install_live_wallpapers "$clone_dir" "$wallpaper_dir/Live" "$lives"
+    fi
 }
 
 # Live wallpapers: the videos listed in <clone>/live/files.tsv (name, size, sha256), downloaded

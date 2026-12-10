@@ -264,7 +264,7 @@ pub fn helper_window(app_id: &str) -> bool {
 /// Monolith sets none, and on Fedora (KDE spins, Nobara, Bazzite ship it) it stayed a black
 /// window nothing could close
 pub fn keep_out_video_bridge() {
-    if !crate::hypr::here() && std::env::var_os("NIRI_SOCKET").is_none() && !crate::mango::here() { return; }
+    if !crate::hypr::here() && std::env::var_os("NIRI_SOCKET").is_none() && !crate::mango::here() && !crate::drift::here() && !crate::sway::here() { return; }
     std::thread::spawn(|| {
         let home = std::env::var("HOME").unwrap_or_default();
         let cfg = std::env::var("XDG_CONFIG_HOME").ok().filter(|s| !s.is_empty()).unwrap_or(format!("{home}/.config"));
@@ -304,7 +304,7 @@ pub fn keep_out_video_bridge() {
 pub fn stop_video_bridge() {
     use std::sync::atomic::{AtomicU64, Ordering};
     static LAST: AtomicU64 = AtomicU64::new(0);
-    if !crate::hypr::here() && std::env::var_os("NIRI_SOCKET").is_none() && !crate::mango::here() { return; }
+    if !crate::hypr::here() && std::env::var_os("NIRI_SOCKET").is_none() && !crate::mango::here() && !crate::drift::here() && !crate::sway::here() { return; }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     if now.saturating_sub(LAST.swap(now, Ordering::Relaxed)) < 3 { return; }
     std::thread::spawn(|| { stop_bridge_now(); std::thread::sleep(Duration::from_secs(2)); stop_bridge_now(); });

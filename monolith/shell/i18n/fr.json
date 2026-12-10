@@ -2844,5 +2844,14 @@
  "seconds": "secondes",
  "day": "jour",
  "days": "jours",
- "it": "cela"
+ "it": "cela",
+ "Change your keybinds": "Modifier vos raccourcis",
+ "Open the file": "Ouvrir le fichier",
+ "sway's keys are the bindsym lines in your sway config. Save the file, then Reload: sway reads it again": "Les touches de sway sont les lignes bindsym de votre configuration sway. Enregistrez le fichier, puis Recharger : sway la relit",
+ "DriftWM's keys are in ~/.config/driftwm/monolith/my-config.toml, under [keybindings]. Save the file, then Apply: DriftWM's config is made again from it": "Les touches de DriftWM sont dans ~/.config/driftwm/monolith/my-config.toml, sous [keybindings]. Enregistrez le fichier, puis Appliquer : la configuration de DriftWM est refaite à partir de lui",
+ "DriftWM's keys": "Touches de DriftWM",
+ "Applied: DriftWM uses them now": "Appliqué : DriftWM les utilise maintenant",
+ "DriftWM's config": "Configuration de DriftWM",
+ "Brighter highlights and more colours in games and videos made for it. The screen goes dark for a moment when it changes": "Des lumières plus vives et plus de couleurs dans les jeux et vidéos faits pour. L'écran s'assombrit un instant au changement",
+ "This screen can show HDR, but sway only does it with its Vulkan renderer. Start sway with WLR_RENDERER=vulkan (in its login entry), and the switch is here": "Cet écran peut afficher le HDR, mais sway ne le fait qu'avec son moteur de rendu Vulkan. Lancez sway avec WLR_RENDERER=vulkan (dans son entrée de connexion) et l'interrupteur sera ici"
 }

@@ -71,7 +71,8 @@ pub fn under(path: &PathBuf, screen: (u32, u32), (x, y, w, h): (f32, f32, f32, f
 
 /// the grid of a picture, cropped to the screen's shape from its middle as "fill" shows it
 fn make(path: &PathBuf, screen: (u32, u32)) -> Option<Grid> {
-    let pm = crate::wall::decode(path)?;
+    // (read only as big as the screen: the grid is of what the screen shows)
+    let pm = crate::wall::decode_for(path, screen.0.max(1), screen.1.max(1))?;
     Some(grid_of(pm.data(), pm.width() as usize, pm.height() as usize, screen))
 }
 

@@ -39,6 +39,19 @@ impl Stats {
                 }
             }
         }
+        // (OpenBSD: kern.cp_time's ticks, and the memory from sysctl / vmstat)
+        #[cfg(target_os = "openbsd")]
+        {
+            if let Some((busy, total)) = crate::bsdsys::cpu_ticks() {
+                let idle = total - busy;
+                let (li, lt) = self.last;
+                if lt > 0 && total > lt { self.cpu = (100 * (total - lt).saturating_sub(idle - li.min(idle)) / (total - lt)) as u32; }
+                self.last = (idle, total);
+            }
+            if let Some((used, t)) = crate::bsdsys::mem_kb() {
+                if t > 0 { self.mem = (100 * used / t) as u32; self.mem_used = used * 1024; self.mem_total = t * 1024; }
+            }
+        }
         // the GPU's busy share (AMD's gpu_busy_percent; the busiest card)
         self.gpu = std::fs::read_dir("/sys/class/drm").ok().map(|d| d.flatten().filter_map(|e| std::fs::read_to_string(e.path().join("device/gpu_busy_percent")).ok()?.trim().parse::<u32>().ok()).max().unwrap_or(0)).unwrap_or(0);
         // the CPU package sensor (k10temp / zenpower on AMD, coretemp on Intel), found once

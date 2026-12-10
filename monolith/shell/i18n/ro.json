@@ -2844,5 +2844,14 @@
  "seconds": "secunde",
  "day": "zi",
  "days": "zile",
- "it": "el"
+ "it": "el",
+ "Change your keybinds": "Schimbă scurtăturile",
+ "Open the file": "Deschide fișierul",
+ "sway's keys are the bindsym lines in your sway config. Save the file, then Reload: sway reads it again": "Tastele sway sunt liniile bindsym din configurația sway. Salvează fișierul, apoi Reîncarcă: sway îl citește din nou",
+ "DriftWM's keys are in ~/.config/driftwm/monolith/my-config.toml, under [keybindings]. Save the file, then Apply: DriftWM's config is made again from it": "Tastele DriftWM sunt în ~/.config/driftwm/monolith/my-config.toml, la [keybindings]. Salvează fișierul, apoi Aplică: configurația DriftWM e refăcută din el",
+ "DriftWM's keys": "Tastele DriftWM",
+ "Applied: DriftWM uses them now": "Aplicat: DriftWM le folosește acum",
+ "DriftWM's config": "Configurația DriftWM",
+ "Brighter highlights and more colours in games and videos made for it. The screen goes dark for a moment when it changes": "Lumini mai strălucitoare și mai multe culori în jocuri și videoclipuri făcute pentru asta. Ecranul se întunecă o clipă la schimbare",
+ "This screen can show HDR, but sway only does it with its Vulkan renderer. Start sway with WLR_RENDERER=vulkan (in its login entry), and the switch is here": "Acest ecran poate afișa HDR, dar sway o face doar cu renderer-ul său Vulkan. Pornește sway cu WLR_RENDERER=vulkan (în intrarea sa de autentificare) și comutatorul va fi aici"
 }

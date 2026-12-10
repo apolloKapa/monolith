@@ -98,13 +98,51 @@ compositor_present() {
     case "${DESKTOP:-niri}" in
         hyprland) command -v Hyprland >/dev/null 2>&1 || command -v hyprland >/dev/null 2>&1 || command -v start-hyprland >/dev/null 2>&1 ;;
         mango) command -v mango >/dev/null 2>&1 ;;
+        driftwm) command -v driftwm >/dev/null 2>&1 ;;
+        sway) command -v sway >/dev/null 2>&1 ;;
         *) command -v niri >/dev/null 2>&1 ;;
     esac
 }
-compositor_name() { case "${DESKTOP:-niri}" in hyprland) echo Hyprland ;; mango) echo mango ;; *) echo niri ;; esac; }
-compositor_packages() { case "${DESKTOP:-niri}" in hyprland) echo "hyprland xdg-desktop-portal-hyprland " ;; mango) echo "mangowm xdg-desktop-portal-wlr " ;; *) echo "niri xwayland-satellite " ;; esac; }
+compositor_name() { case "${DESKTOP:-niri}" in hyprland) echo Hyprland ;; mango) echo mango ;; driftwm) echo DriftWM ;; sway) echo sway ;; *) echo niri ;; esac; }
+compositor_packages() { case "${DESKTOP:-niri}" in hyprland) echo "hyprland xdg-desktop-portal-hyprland " ;; mango) echo "mangowm xdg-desktop-portal-wlr " ;; driftwm) drift_packages ;; sway) echo "$(sway_pkg) xdg-desktop-portal-wlr " ;; *) echo "niri xwayland-satellite " ;; esac; }
+
+# sway is set up as SwayFX, sway with round corners (Monolith's corner radius), where the distro
+# has it: the AUR (Arch), GURU (Gentoo), Void. Alpine has none and Fedora only third-party COPRs:
+# plain sway there (square corners). SwayFX replaces sway (the same `sway` and `swaymsg`), so sway
+# is taken out just before it's installed, and put back if SwayFX can't be
+swayfx_offered() { case "${PM_NAME:-}" in pacman | portage | xbps) return 0 ;; *) return 1 ;; esac; }
+swayfx_here() { command -v sway >/dev/null 2>&1 && sway --version 2>/dev/null | grep -qi swayfx; }
+sway_pkg() { if swayfx_offered; then echo swayfx; else echo sway; fi; }
+# (before SwayFX goes in: plain sway out of its way)
+sway_make_room() {
+    swayfx_here && return 0
+    command -v sway >/dev/null 2>&1 || return 0
+    case "${PM_NAME:-}" in
+        pacman) sudo pacman -Rdd --noconfirm sway >/dev/null 2>&1 || true ;;
+        # (Gentoo: out of the world set; SwayFX's blocker then takes it out as SwayFX goes in)
+        portage) sudo emerge --ask=n --deselect gui-wm/sway >/dev/null 2>&1 || true ;;
+        xbps) sudo xbps-remove -Fy sway >/dev/null 2>&1 || true ;;
+    esac
+}
+
+# DriftWM: packaged only in the AUR (Arch: installed through yay or paru, as other AUR packages
+# are), so elsewhere it's offered once it's installed; X11 apps go through xwayland-satellite,
+# screen sharing through the wlroots portal
+drift_installable() { command -v driftwm >/dev/null 2>&1 || [ "${PM_NAME:-}" = pacman ]; }
+drift_packages() { [ "${PM_NAME:-}" = pacman ] && printf 'driftwm '; echo "xwayland-satellite xdg-desktop-portal-wlr "; }
 
 guess_desktop() {
+    # (sway: when this runs inside it, or Monolith was set up there before)
+    if [ -n "${SWAYSOCK:-}" ] && [ -z "${NIRI_SOCKET:-}" ] && [ -z "$HYPRLAND_INSTANCE_SIGNATURE" ] && [ -z "${MANGO_INSTANCE_SIGNATURE:-}" ] && [ "${XDG_CURRENT_DESKTOP:-}" != driftwm ]; then
+        echo sway; return
+    fi
+    if declare -f sway_switched >/dev/null && sway_switched && [ -z "${NIRI_SOCKET:-}" ] && [ -z "$HYPRLAND_INSTANCE_SIGNATURE" ] && [ -z "${MANGO_INSTANCE_SIGNATURE:-}" ] && [ "${XDG_CURRENT_DESKTOP:-}" != driftwm ]; then
+        echo sway; return
+    fi
+    # (DriftWM: when this runs inside it, or Monolith was set up there before)
+    if [ "${XDG_CURRENT_DESKTOP:-}" = driftwm ] || { declare -f drift_switched >/dev/null && drift_switched && [ -z "${MANGO_INSTANCE_SIGNATURE:-}" ] && [ -z "$HYPRLAND_INSTANCE_SIGNATURE" ] && [ -z "${NIRI_SOCKET:-}" ]; }; then
+        echo driftwm; return
+    fi
     # (mango: when this runs inside it, or Monolith was set up there before)
     if [ -n "${MANGO_INSTANCE_SIGNATURE:-}" ] || { declare -f mango_switched >/dev/null && mango_switched && [ -z "$HYPRLAND_INSTANCE_SIGNATURE" ] && [ -z "${NIRI_SOCKET:-}" ]; }; then
         echo mango; return
@@ -191,6 +229,8 @@ all_target_packages() {
     # (Hyprland as the desktop: no niri, its Xwayland helper or its portal; Hyprland brings its own)
     local skip=" "
     { [ "$DESKTOP" = hyprland ] || [ "$DESKTOP" = mango ]; } && skip=" niri xwayland-satellite xdg-desktop-portal-gnome "
+    [ "$DESKTOP" = driftwm ] && skip=" niri xdg-desktop-portal-gnome "
+    [ "$DESKTOP" = sway ] && skip=" niri xwayland-satellite xdg-desktop-portal-gnome "
     if [ "$OPT_KEYBIND_APPS" = true ]; then
         for p in "${KEYBIND_PKGS[@]}"; do [[ "$skip" == *" $p "* ]] || resolve_pkg "$p"; done
     elif [ "$DESKTOP" = niri ]; then
@@ -198,6 +238,10 @@ all_target_packages() {
     fi
     # (mango as the desktop: mango itself, Xwayland in it, and the screen-sharing portal)
     [ "$DESKTOP" = mango ] && printf '%s\n' mangowm xdg-desktop-portal-wlr
+    # (DriftWM as the desktop: it (from the AUR on Arch), Xwayland's helper and the portal)
+    [ "$DESKTOP" = driftwm ] && drift_packages | tr ' ' '\n' | sed '/^$/d'
+    # (sway as the desktop: sway itself (Xwayland built in) and the wlroots portal)
+    [ "$DESKTOP" = sway ] && printf '%s\n' "$(sway_pkg)" xdg-desktop-portal-wlr
     # (Hyprland as the desktop: Hyprland itself, and its portal)
     [ "$DESKTOP" = hyprland ] && printf '%s\n' hyprland xdg-desktop-portal-hyprland
     if [ "$OPT_SDDM" = true ]; then sddm_packages; fi
@@ -229,6 +273,10 @@ check_supported_os() {
         exit 1
     fi
 
+    # (OpenBSD has no os-release: its backend knows it)
+    if [ "$PM_NAME" = pkg ] && pm_supports_os; then
+        return 0
+    fi
     if [ -f "${OS_RELEASE:-/etc/os-release}" ]; then
         local DETECTED_OS
         DETECTED_OS=$(awk -F= '/^ID=/{gsub(/"/, "", $2); print $2}' "${OS_RELEASE:-/etc/os-release}")
@@ -399,6 +447,7 @@ install_dependencies() {
         if declare -f pm_prepare_downloads >/dev/null; then pm_prepare_downloads "${MISSING_PKGS[@]}" || true; fi
 
         if declare -f pm_install_batch >/dev/null; then
+            [[ " ${MISSING_PKGS[*]} " == *" swayfx "* ]] && sway_make_room
             pm_install_batch "${MISSING_PKGS[@]}"
             MISSING_PKGS=("${PM_BATCH_LEFT[@]}")
         fi
@@ -408,8 +457,12 @@ install_dependencies() {
             echo -e "\e[34m::\e[0m \e[1m$(t "installer.deps.installing_pkg" "pkg=$pkg")\e[0m"
             echo -e "\e[36m=================================================================\e[0m"
 
+            [ "$pkg" = swayfx ] && sway_make_room
             if pm_install_pkg "$pkg" "$SAFE_JOBS"; then
                 echo -e "\n\e[32m[ OK ] $(t "installer.deps.install_ok" "pkg=$pkg")\e[0m"
+            elif [ "$pkg" = swayfx ] && ! command -v sway >/dev/null 2>&1 && pm_install_pkg sway "$SAFE_JOBS"; then
+                # (SwayFX couldn't be installed: plain sway back, so there's a desktop to log in to)
+                echo -e "\n\e[33m[ WARN ] SwayFX couldn't be installed, so plain sway is (windows with square corners)\e[0m"
             else
                 echo -e "\n\e[31m[ FAILED ] $(t "installer.deps.install_failed" "pkg=$pkg")\e[0m"
                 FAILED_PKGS+=("$pkg")

@@ -21,6 +21,7 @@ pub fn user() -> String {
 
 /// the PAM service: Monolith's own ("monolith", made by the installer), else the system's login
 /// (without one PAM refused every password and the screen could never be unlocked)
+#[cfg(not(target_os = "openbsd"))]
 fn service() -> &'static str {
     if ["/etc/pam.d/monolith", "/usr/lib/pam.d/monolith", "/usr/etc/pam.d/monolith"].iter().any(|p| std::path::Path::new(p).is_file()) { "monolith" } else { "login" }
 }
@@ -28,6 +29,7 @@ fn service() -> &'static str {
 /// libpam, called directly: the four calls the lock needs. (A binding crate generated these at build
 /// time with libclang, which made clang a build requirement everywhere, and hours of building on
 /// Gentoo.) The structs and numbers are Linux-PAM's <security/_pam_types.h>, a stable ABI.
+#[cfg(not(target_os = "openbsd"))]
 mod pam {
     use libc::{c_char, c_int, c_void};
     pub const SUCCESS: c_int = 0;
@@ -52,9 +54,11 @@ mod pam {
 }
 
 /// what PAM's questions are answered with: the name for a shown prompt, the password for a hidden one
+#[cfg(not(target_os = "openbsd"))]
 struct Answers { user: std::ffi::CString, password: std::ffi::CString }
 
 /// PAM's conversation: one answer per message, in memory PAM frees (malloc'd); notices get none
+#[cfg(not(target_os = "openbsd"))]
 extern "C" fn converse(n: libc::c_int, msgs: *mut *const pam::Message, out: *mut *mut pam::Response, data: *mut libc::c_void) -> libc::c_int {
     if n <= 0 || msgs.is_null() || out.is_null() || data.is_null() { return pam::CONV_ERR; }
     unsafe {
@@ -94,6 +98,7 @@ pub fn check(user: &str, password: &str) -> bool {
 }
 
 #[cfg_attr(feature = "locktest", allow(dead_code))]
+#[cfg(not(target_os = "openbsd"))]
 fn check_pam(user: &str, password: &str) -> bool {
     if user.is_empty() { return false; }
     let (Ok(service), Ok(u), Ok(pw)) = (std::ffi::CString::new(service()), std::ffi::CString::new(user), std::ffi::CString::new(password)) else { return false };
@@ -111,6 +116,33 @@ fn check_pam(user: &str, password: &str) -> bool {
     let mut bytes = answers.password.into_bytes();
     for b in bytes.iter_mut() { unsafe { std::ptr::write_volatile(b, 0) }; }
     ok
+}
+
+/// OpenBSD: BSD Auth (auth_userokay) answers, and only a program of the "auth" group may ask it
+/// (its login scripts are that group's). The shell isn't one: monolith-auth is, a few lines of C the
+/// installer builds and makes set-group-ID auth. It is handed the password on its input and checks
+/// it for the user who runs it, never a name it's given (so it can't be used to try passwords on
+/// someone else's account); its exit status is the answer
+#[cfg(target_os = "openbsd")]
+const AUTH_HELPERS: [&str; 2] = ["/usr/local/libexec/monolith-auth", "/usr/libexec/monolith-auth"];
+
+#[cfg_attr(feature = "locktest", allow(dead_code))]
+#[cfg(target_os = "openbsd")]
+fn check_pam(user: &str, password: &str) -> bool {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    if user.is_empty() { return false; }
+    let Some(helper) = AUTH_HELPERS.iter().find(|p| std::path::Path::new(p).is_file()) else {
+        eprintln!("lock: no monolith-auth helper ({}): the password can't be checked; run the installer again", AUTH_HELPERS[0]);
+        return false;
+    };
+    let Ok(mut c) = Command::new(helper).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return false };
+    let mut pw = password.as_bytes().to_vec();
+    pw.push(b'\n');
+    let wrote = c.stdin.take().is_some_and(|mut i| i.write_all(&pw).is_ok());
+    for b in pw.iter_mut() { unsafe { std::ptr::write_volatile(b, 0) }; }
+    let ok = c.wait().is_ok_and(|s| s.success());
+    wrote && ok
 }
 
 /// a few passes of a box blur over a small picture, across then down (any channel order)

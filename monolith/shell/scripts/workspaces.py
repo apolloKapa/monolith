@@ -20,7 +20,9 @@ another (main 1..N, the next N+1..). Hyprland reloads its config by itself.
 import json
 import os
 import shutil
+import subprocess
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hypr_files as hf  # noqa: E402
@@ -72,6 +74,58 @@ def apply_niri(screens):
         for k in range(1, n + 1):
             out.append(f"workspace {kdl_str(prefix + str(k))} {{ open-on-output {kdl_str(name)}; }}")
     write(NIRI_FILE, "\n".join(out) + "\n")
+    niri_order(screens)
+
+
+def niri_msg(*args):
+    try:
+        return subprocess.run(["niri", "msg", *args], capture_output=True, text=True, timeout=3).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def niri_order(screens):
+    """niri puts each workspace a reload brings at the top of its screen, so 1..N came out
+    upside down (the bar's first was the last, Super+1 went to it): once niri has them, each is
+    moved to its place, 1 first. niri takes a number as a place, not a name, and places count on
+    the screen in focus: each screen is focused for its turn, and the focus put back after"""
+    if not os.environ.get("NIRI_SOCKET"):
+        return
+    plan = []
+    for i, (out, n) in enumerate(screens):
+        n = max(0, min(20, int(n)))
+        prefix = "" if i == 0 else f"d{i + 1}-"
+        if n:
+            plan.append((out, [prefix + str(k) for k in range(1, n + 1)]))
+    if not plan:
+        return
+    want = {w for _, names in plan for w in names}
+
+    def spaces():
+        try:
+            return json.loads(niri_msg("-j", "workspaces") or "[]")
+        except ValueError:
+            return []
+    for _ in range(30):
+        if want <= {w.get("name") for w in spaces()}:
+            break
+        time.sleep(0.1)
+    else:
+        return
+    focused = next((w.get("output") for w in spaces() if w.get("is_focused")), None)
+    for out, names in plan:
+        moved = False
+        for k, name in enumerate(names, 1):
+            have = spaces()
+            w = next((w for w in have if w.get("name") == name and w.get("output") == out), None)
+            if not w or w.get("idx") == k:
+                continue
+            if not moved and focused != out:
+                niri_msg("action", "focus-monitor", out)
+            moved = True
+            niri_msg("action", "move-workspace-to-index", "--reference", str(w["idx"]), str(k))
+        if moved and focused and focused != out:
+            niri_msg("action", "focus-monitor", focused)
 
 
 def apply_hypr(screens):

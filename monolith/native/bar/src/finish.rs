@@ -1139,11 +1139,17 @@ pub fn adapt(px: &mut Vec<u8>, w: usize, h: usize, m: &Material) {
             for i in 0..3 { let v = lum + (p[i] as f32 - lum) * 1.15; p[i] = (v + (tint[i] - v) * mix).clamp(0.0, 255.0) as u8; }
         }
         // (three passes of a box this wide come to about `blur` px of soft blur)
-        if m.blur > 0 { *px = box_blur(px, w, h, (m.blur as usize).div_ceil(2).max(1)); }
+        if m.blur > 0 { box_blur_in(px, &mut Vec::new(), w, h, (m.blur as usize).div_ceil(2).max(1)); }
         return;
     }
-    let fine = box_blur(px, w, h, (m.blur as usize).div_ceil(2).max(1));
-    let wide = box_blur(&fine, w, h, 14);
+    // (blurred where they lie, with one scratch picture between them: the copy, the fine blur, the
+    // wide blur and each blur's own scratch were four screen-sized pictures at once, now three)
+    let mut scratch = Vec::new();
+    let mut fine = std::mem::take(px);
+    box_blur_in(&mut fine, &mut scratch, w, h, (m.blur as usize).div_ceil(2).max(1));
+    let mut wide = fine.clone();
+    box_blur_in(&mut wide, &mut scratch, w, h, 14);
+    drop(scratch);
     // (the busier it is (the fine blur unlike the wide one), the more of the wide one)
     let to_lin: Vec<f32> = (0..256).map(|i| lin(i as f32 / 255.0)).collect();
     let mut out = fine;
@@ -1180,9 +1186,13 @@ pub fn adapt(px: &mut Vec<u8>, w: usize, h: usize, m: &Material) {
     *px = out;
 }
 
-fn box_blur(src: &[u8], w: usize, h: usize, r: usize) -> Vec<u8> {
-    let mut a = src.to_vec();
-    let mut b = vec![0u8; a.len()];
+/// three passes of a box blur `r` wide over the picture where it lies (colour channels; alpha
+/// as it was), `scratch` the picture between the passes (grown to fit, kept for the next blur)
+fn box_blur_in(a: &mut [u8], scratch: &mut Vec<u8>, w: usize, h: usize, r: usize) {
+    if w == 0 || h == 0 || a.len() < w * h * 4 { return; }
+    scratch.clear();
+    scratch.resize(a.len(), 0);
+    let b = scratch.as_mut_slice();
     for _ in 0..3 {
         // across, then down
         for y in 0..h { for c in 0..3 {
@@ -1204,7 +1214,6 @@ fn box_blur(src: &[u8], w: usize, h: usize, r: usize) -> Vec<u8> {
             }
         } }
     }
-    a
 }
 
 /// panes drawn while the returned value is held bend this screen's wallpaper (`name`, its
@@ -2477,5 +2486,48 @@ mod carry_test {
         let t = std::time::Instant::now();
         for k in 0..100 { rec.frame_by(&mut out, (k % 50, k % 30), 1); }
         eprintln!("  the copy of the base alone: {:.2} ms", t.elapsed().as_secs_f64() * 1000.0 / 100.0);
+    }
+}
+
+#[cfg(test)]
+mod blur_in_tests {
+    /// the blur as it was (a copy and a scratch of its own each time): the one in place must give
+    /// the very same picture
+    fn box_blur_old(src: &[u8], w: usize, h: usize, r: usize) -> Vec<u8> {
+        let mut a = src.to_vec();
+        let mut b = vec![0u8; a.len()];
+        for _ in 0..3 {
+            for y in 0..h { for c in 0..3 {
+                let mut acc: u32 = 0; let n = (2 * r + 1) as u32;
+                for k in 0..=2 * r { let xx = k.saturating_sub(r).min(w - 1); acc += a[(y * w + xx) * 4 + c] as u32; }
+                for x in 0..w {
+                    b[(y * w + x) * 4 + c] = (acc / n) as u8;
+                    let out = x.saturating_sub(r); let inn = (x + r + 1).min(w - 1);
+                    acc = acc + a[(y * w + inn) * 4 + c] as u32 - a[(y * w + out) * 4 + c] as u32;
+                }
+            } }
+            for x in 0..w { for c in 0..3 {
+                let mut acc: u32 = 0; let n = (2 * r + 1) as u32;
+                for k in 0..=2 * r { let yy = k.saturating_sub(r).min(h - 1); acc += b[(yy * w + x) * 4 + c] as u32; }
+                for y in 0..h {
+                    a[(y * w + x) * 4 + c] = (acc / n) as u8;
+                    let out = y.saturating_sub(r); let inn = (y + r + 1).min(h - 1);
+                    acc = acc + b[(inn * w + x) * 4 + c] as u32 - b[(out * w + x) * 4 + c] as u32;
+                }
+            } }
+        }
+        a
+    }
+    #[test]
+    fn the_blur_in_place_is_the_blur_it_was() {
+        let (w, h) = (97, 61);
+        let mut x = 7u32;
+        let src: Vec<u8> = (0..w * h * 4).map(|_| { x = x.wrapping_mul(1664525).wrapping_add(1013904223); (x >> 24) as u8 }).collect();
+        let mut scratch = Vec::new();
+        for r in [1usize, 3, 14] {
+            let mut got = src.clone();
+            super::box_blur_in(&mut got, &mut scratch, w, h, r);
+            assert_eq!(got, box_blur_old(&src, w, h, r), "r = {r}");
+        }
     }
 }

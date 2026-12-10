@@ -25,7 +25,12 @@ fn commands(what: &str, systemd: bool) -> Vec<(&'static str, Vec<&'static str>)>
     match what {
         "suspend" => { v.push(("zzz", vec![])); v.push(("pm-suspend", vec![])); }
         "reboot" => { v.push(("openrc-shutdown", vec!["-r", "now"])); v.push(("reboot", vec![])); v.push(("shutdown", vec!["-r", "now"])); }
-        _ => { v.push(("openrc-shutdown", vec!["-p", "now"])); v.push(("poweroff", vec![])); v.push(("shutdown", vec!["-h", "now"])); }
+        _ => {
+            v.push(("openrc-shutdown", vec!["-p", "now"])); v.push(("poweroff", vec![]));
+            // (OpenBSD: -p powers off, -h only halts; root's or the operator group's)
+            if cfg!(target_os = "openbsd") { v.push(("shutdown", vec!["-p", "now"])); }
+            v.push(("shutdown", vec!["-h", "now"]));
+        }
     }
     v
 }

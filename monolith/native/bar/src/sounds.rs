@@ -203,6 +203,9 @@ impl Sounds {
 
 /// the charger: in or not (a laptop's mains supply); None without one
 pub fn on_mains() -> Option<bool> {
+    #[cfg(target_os = "openbsd")]
+    return crate::bsdsys::apm().map(|a| a.mains);
+    #[allow(unreachable_code)]
     let rd = std::fs::read_dir("/sys/class/power_supply").ok()?;
     for e in rd.flatten() {
         let p = e.path();

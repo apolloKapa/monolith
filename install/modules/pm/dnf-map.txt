@@ -101,6 +101,7 @@ xdg-desktop-portal-hyprland xdg-desktop-portal-hyprland
 mangowm                   src:mango
 xdg-desktop-portal-wlr    xdg-desktop-portal-wlr
 swaylock                  swaylock
+sway                      sway
 thunar                    Thunar
 tumbler                   tumbler
 ffmpegthumbnailer         ffmpegthumbnailer

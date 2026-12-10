@@ -48,7 +48,9 @@ fn run(cmd: &str, args: &[&str]) -> Option<String> {
 
 fn read() -> Data {
     let mut d = Data::default();
-    if let Some(v) = run("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"]) {
+    if crate::audio::backend() != crate::audio::Backend::Wp {
+        if let Some((v, m)) = crate::audio::get(false) { d.volume = v; d.muted = m; }
+    } else if let Some(v) = run("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"]) {
         d.volume = v.split_whitespace().nth(1).and_then(|x| x.parse().ok()).unwrap_or(0.0);
         d.muted = v.contains("MUTED");
     }
@@ -57,7 +59,9 @@ fn read() -> Data {
         let p: Vec<&str> = m.splitn(3, '\t').collect();
         if p.len() == 3 && !p[1].is_empty() { d.media = Some((p[0] == "Playing", p[1].into(), p[2].into())); }
     }
-    if let Some(v) = run("wpctl", &["get-volume", "@DEFAULT_AUDIO_SOURCE@"]) {
+    if crate::audio::backend() != crate::audio::Backend::Wp {
+        if let Some((v, m)) = crate::audio::get(true) { d.mic = v; d.mic_muted = m; }
+    } else if let Some(v) = run("wpctl", &["get-volume", "@DEFAULT_AUDIO_SOURCE@"]) {
         d.mic = v.split_whitespace().nth(1).and_then(|x| x.parse().ok()).unwrap_or(0.0);
         d.mic_muted = v.contains("MUTED");
     }
@@ -88,6 +92,11 @@ pub fn watch(tx: Sender<Data>, open: Arc<AtomicBool>) {
 
 /// something done (off the main thread: the panel never waits on a command)
 pub fn act(cmd: &'static str, args: Vec<String>) {
+    // (no PipeWire: the volume words done on the sound here, sndio's or PulseAudio's)
+    if cmd == "wpctl" && crate::audio::backend() != crate::audio::Backend::Wp {
+        if let Some(a) = crate::audio::from_wpctl(&args) { std::thread::spawn(move || crate::audio::act(a)); }
+        return;
+    }
     std::thread::spawn(move || { let _ = Command::new(cmd).args(&args).status(); });
 }
 

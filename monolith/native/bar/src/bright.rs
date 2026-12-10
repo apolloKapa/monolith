@@ -66,6 +66,11 @@ fn has(cmd: &str) -> bool {
 }
 
 fn backlight() -> Option<u32> {
+    // (OpenBSD: the console's display, through wscons; the user who logged in on the console owns
+    // it, so no root needed. "display.brightness=62.50%")
+    if cfg!(target_os = "openbsd") {
+        return out("wsconsctl", &["-n", "display.brightness"]).and_then(|s| parse_wscons(&s));
+    }
     out("brightnessctl", &["-c", "backlight", "-m"]).and_then(|s| s.lines().next()?.split(',').nth(3)?.trim_end_matches('%').parse().ok())
 }
 
@@ -112,7 +117,18 @@ fn write_ddc(m: &Ddc) {
     let _ = Command::new("ddcutil").args(["--bus", &m.bus, "--noverify", "setvcp", "10", &raw.to_string()]).output();
 }
 
+/// wsconsctl's brightness ("62.50%", or with its name in front) as a whole percent
+fn parse_wscons(said: &str) -> Option<u32> {
+    let t = said.lines().next()?.trim();
+    let t = t.rsplit('=').next()?.trim().trim_end_matches('%');
+    t.parse::<f32>().ok().filter(|v| (0.0..=100.0).contains(v)).map(|v| v.round() as u32)
+}
+
 fn write_back(v: u32) {
+    if cfg!(target_os = "openbsd") {
+        let _ = Command::new("wsconsctl").arg(format!("display.brightness={v}")).output();
+        return;
+    }
     let _ = Command::new("brightnessctl").args(["-c", "backlight", "set", &format!("{v}%")]).output();
 }
 
@@ -124,7 +140,8 @@ pub fn run(asks: Receiver<Ask>, tx: Sender<Told>) {
         // key doesn't wait for it)
         let mut ddc: Option<Vec<Ddc>> = if back.is_none() { Some(monitors()) } else { None };
         let mut looked = Instant::now();
-        let tools = (has("brightnessctl"), has("ddcutil"));
+        // (OpenBSD: wsconsctl, always there, stands for brightnessctl)
+        let tools = (cfg!(target_os = "openbsd") || has("brightnessctl"), has("ddcutil"));
         let publish = |back: &Option<u32>, ddc: &Option<Vec<Ddc>>| {
             *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = Some(Seen { back: *back, ddc: ddc.as_ref().map(|l| l.iter().map(|m| (m.name.clone(), m.v)).collect()), brightnessctl: tools.0, ddcutil: tools.1 });
         };
@@ -196,6 +213,9 @@ mod tests {
         assert_eq!(parse_vcp("VCP 10 C 50 100"), Some((50, 100)));
         assert_eq!(parse_vcp("VCP 10 C 120 255"), Some((120, 255)));
         assert_eq!(parse_vcp("VCP 10 ERR"), None);
+        assert_eq!(parse_wscons("display.brightness=62.50%\n"), Some(63));
+        assert_eq!(parse_wscons("100.00%"), Some(100));
+        assert_eq!(parse_wscons("wsconsctl: /dev/ttyC0: Permission denied"), None);
         assert!(built_in("eDP-1") && built_in("LVDS-1") && !built_in("DP-1") && !built_in("HDMI-A-1"));
     }
 }

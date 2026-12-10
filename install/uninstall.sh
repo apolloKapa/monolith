@@ -60,14 +60,18 @@ warn() { echo "  ${Y}!${X} $*"; }
 installed=false
 for p in "$SHELL_HOME" "$BIN/monolith" "$BIN/monolith-bar" "$STATE/monolith"; do [ -e "$p" ] || [ -L "$p" ] && installed=true; done
 login_theme=false
-{ [ -e "$SDDM_THEME" ] || [ -e "$SDDM_CONF" ] || [ -e /etc/pam.d/monolith ] || [ -d /var/lib/monolith ]; } && login_theme=true
+{ [ -e "$SDDM_THEME" ] || [ -e "$SDDM_CONF" ] || [ -e /etc/pam.d/monolith ] || [ -e /usr/local/libexec/monolith-auth ] || [ -d /var/lib/monolith ]; } && login_theme=true
 niri_backup="$(ls -d "${NIRI_DIR}_backup"/backup_* 2>/dev/null | sort | head -n 1)"
 mango_on=false
 [ -f "$CONF/mango/monolith/init.conf" ] && mango_on=true
+drift_on=false
+[ -f "$CONF/driftwm/monolith/keys" ] && drift_on=true
+sway_on=false
+[ -f "$CONF/sway/monolith/keys" ] && sway_on=true
 hypr_on=false
 { [ -f "$HYPR_DIR/monolith/init.lua" ] || [ -f "$HYPR_DIR/monolith/init.conf" ] || [ -f "$HYPR_DIR/monolith.lua" ] || [ -f "$HYPR_DIR/monolith.conf" ]; } && hypr_on=true
 
-if [ "$installed" = false ] && [ "$login_theme" = false ] && [ "$hypr_on" = false ] && [ "$mango_on" = false ]; then
+if [ "$installed" = false ] && [ "$login_theme" = false ] && [ "$hypr_on" = false ] && [ "$mango_on" = false ] && [ "$drift_on" = false ] && [ "$sway_on" = false ]; then
     echo "Monolith doesn't seem to be installed for $USER (nothing of it in ~/.local or the login screen)."
     exit 0
 fi
@@ -84,6 +88,8 @@ echo "  • its colours in GTK, Qt and kitty (and fastfetch's config from before
 [ -d "$NIRI_DIR" ] && echo "  • niri: your config stays as it is; only Monolith's startup line and keybinds come out of it"
 [ "$hypr_on" = true ] && echo "  • Hyprland: your config stays as it is; only Monolith's part comes out (and lines it turned off are on again)"
 [ "$mango_on" = true ] && echo "  • mango: your config stays as it is; only Monolith's part comes out (and lines it turned off are on again)"
+[ "$drift_on" = true ] && echo "  • DriftWM: your own config (monolith/my-config.toml) becomes config.toml again"
+[ "$sway_on" = true ] && echo "  • sway: your config stays as it is; only Monolith's line and folder come out (and lines it turned off are on again)"
 echo
 echo "Kept: your wallpapers, your AppImages and the packages Monolith installed (niri, kitty, …)."
 echo "Your settings (~/.config/monolith) are kept unless you say otherwise below."
@@ -107,7 +113,7 @@ echo
 if [ "$login_theme" = true ]; then
     echo "${B}Login screen${X}"
     if sudo -v 2>/dev/null; then
-        sudo rm -rf "$SDDM_THEME" && done_ "login screen theme removed (SDDM goes back to its own)"
+        [ -e "$SDDM_THEME" ] && sudo rm -rf "$SDDM_THEME" && done_ "login screen theme removed (SDDM goes back to its own)"
         sudo rm -f "$SDDM_CONF"
         # (the installer moved an /etc/sddm.conf aside; the oldest copy is the one from before Monolith)
         if [ ! -e /etc/sddm.conf ]; then
@@ -116,9 +122,11 @@ if [ "$login_theme" = true ]; then
         fi
         sudo rm -rf /var/lib/monolith
         [ -e /etc/pam.d/monolith ] && sudo rm -f /etc/pam.d/monolith && done_ "lock screen sign-in file removed (/etc/pam.d/monolith)"
+        # (OpenBSD: the lock screen's password helper)
+        [ -e /usr/local/libexec/monolith-auth ] && sudo rm -f /usr/local/libexec/monolith-auth && done_ "lock screen password helper removed (/usr/local/libexec/monolith-auth)"
     else
         warn "skipped (no password given): remove these by hand later:"
-        note "sudo rm -rf $SDDM_THEME /var/lib/monolith; sudo rm -f $SDDM_CONF /etc/pam.d/monolith"
+        note "sudo rm -rf $SDDM_THEME /var/lib/monolith; sudo rm -f $SDDM_CONF /etc/pam.d/monolith /usr/local/libexec/monolith-auth"
     fi
     echo
 fi
@@ -146,6 +154,29 @@ if [ "$mango_on" = true ]; then
         [ -d "$CONF/mango.before-monolith" ] && note "your mango config from before Monolith is still in ~/.config/mango.before-monolith, if you ever want it"
     else
         warn "mango: Monolith's part is in $CONF/mango/monolith; remove it and the line that loads it from config.conf"
+    fi
+fi
+# DriftWM: your own config back as config.toml, Monolith's folder out (the backup from before
+# Monolith stays where it is)
+if [ "$drift_on" = true ]; then
+    mod=""
+    for m in "$SHELL_HOME/install/modules/drift.sh" "$(dirname "$0")/modules/drift.sh"; do [ -f "$m" ] && { mod="$m"; break; }; done
+    if [ -n "$mod" ]; then
+        ( C_GREEN=$G; C_YELLOW=$Y; C_RED=$R; C_CYAN=$C; RESET=$X; . "$mod"; DRIFT_BACKUP="/nonexistent/monolith-keep-current"; drift_undo >/dev/null ) && done_ "Your own DriftWM config is config.toml again"
+        [ -d "$CONF/driftwm.before-monolith" ] && note "your DriftWM config from before Monolith is still in ~/.config/driftwm.before-monolith, if you ever want it"
+    else
+        warn "DriftWM: your own config is $CONF/driftwm/monolith/my-config.toml; copy it over config.toml"
+    fi
+fi
+# sway: Monolith's line and folder out of your config, the lines it turned off on again
+if [ "$sway_on" = true ]; then
+    mod=""
+    for m in "$SHELL_HOME/install/modules/sway.sh" "$(dirname "$0")/modules/sway.sh"; do [ -f "$m" ] && { mod="$m"; break; }; done
+    if [ -n "$mod" ]; then
+        ( C_GREEN=$G; C_YELLOW=$Y; C_RED=$R; C_CYAN=$C; RESET=$X; . "$mod"; sway_undo >/dev/null ) && done_ "Monolith's part taken out of your sway config"
+        [ -d "$CONF/sway.before-monolith" ] && note "your sway config from before Monolith is still in ~/.config/sway.before-monolith, if you ever want it"
+    else
+        warn "sway: Monolith's part is in $CONF/sway/monolith; remove it and the include line at the end of your sway config"
     fi
 fi
 # niri: your config as it is now, only Monolith's lines out (the backup from before Monolith stays where it is)
@@ -255,3 +286,5 @@ if [ -n "$patched" ]; then
 fi
 echo "${G}${B}Monolith is removed.${X} Log out and pick another desktop at the login screen."
 echo "${D}The packages it installed are still there (they may be used by other things); remove the ones you don't want with your package manager.${X}"
+# (OpenBSD: the GNU tool links and the doas stand-in, last: the lines above may have used them)
+rm -rf "$DATA/monolith-gnubin"

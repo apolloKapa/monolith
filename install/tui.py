@@ -40,15 +40,19 @@ LANGS = [("en", "English", "English"), ("el", "Ελληνικά", "Greek"), ("tr
          ("uk", "Українська", "Ukrainian"), ("ja", "日本語", "Japanese"), ("ko", "한국어", "Korean"),
          ("zh-CN", "简体中文", "Chinese")]
 
-# the colours: a night sky, light in pink, violet and blue
-BG_TOP, BG_BOT = 0x100D1A, 0x07060C
-PANEL, PANEL_HI = 0x17131F, 0x2A2140
-BORDER, BORDER_HI = 0x3A3152, 0x9C86E0
-TEXT, MUTED, DIM = 0xECE8F5, 0xA29BB8, 0x625A7C
-PINK, VIOLET, CYAN = 0xFF8CDC, 0xBE8CFF, 0x6EC8FF
-GREEN, YELLOW, RED = 0x8CE6A0, 0xF2D27A, 0xFF7A90
-INK = 0x140F1E
-GRAD = (PINK, VIOLET, CYAN)
+# the colours: neutral greys and one flat accent (the website's soft green); no gradients, no
+# glow. (PINK and VIOLET are the accent's names from before, kept so the drawing code reads the same)
+BG_TOP, BG_BOT = 0x111214, 0x111214
+PANEL, PANEL_HI = 0x17181B, 0x23252A
+BORDER, BORDER_HI = 0x2E3036, 0x6B7080
+TEXT, MUTED, DIM = 0xECECEC, 0xA3A6AD, 0x60646C
+ACCENT = 0xB9D98C
+PINK, VIOLET, CYAN = ACCENT, ACCENT, 0xCDD2DA
+GREEN, YELLOW, RED = 0x9FD49A, 0xE6CF7E, 0xF08A8A
+INK = 0x121314
+GRAD = (ACCENT, ACCENT)
+# (the focused row's and buttons' fills, the cards' fills)
+SEL_BG, BTN_BG, CARD_ON, CARD_OFF = 0x2A2D33, 0x202227, 0x262930, 0x1A1B1F
 
 
 def mix(a, b, t):
@@ -59,10 +63,8 @@ def mix(a, b, t):
 
 
 def grad(stops, t):
-    t = 0.0 if t < 0 else 1.0 if t > 1 else t
-    n = len(stops) - 1
-    i = min(n - 1, int(t * n))
-    return mix(stops[i], stops[i + 1], t * n - i)
+    """flat: the first colour (the installer has no colour fades any more)"""
+    return stops[0]
 
 
 def ease(t):
@@ -723,7 +725,8 @@ class App:
             if len(lines[li]) > 1:
                 go(li, (ci - 1) % len(lines[li]))
             elif row.kind == "item" and row.vkind in ("on", "off", "word"):
-                self.reply("pick" + F + row.id)
+                # (Left: the choice before, Right and Enter the next one)
+                self.reply("pick" + F + row.id + F + "back")
         elif k in ("right", "l"):
             if len(lines[li]) > 1:
                 go(li, (ci + 1) % len(lines[li]))
@@ -1040,50 +1043,8 @@ class App:
         return plain if self.term.safe else fancy
 
     def sky(self, fr):
-        w, h = fr.w, fr.h
-        want = max(8, w * h // 110)
-        if len(self.stars) != want or getattr(self, "sky_size", None) != (w, h):
-            rnd = random.Random(7)
-            self.stars = [(rnd.randrange(w), rnd.randrange(h), rnd.uniform(0, 6.28), rnd.uniform(0.3, 1.3), rnd.random()) for _ in range(want)]
-            self.sky_size = (w, h)
-        t = self.now - self.t0
-        if self.term.true and h >= 20:
-            # light along the ground, drifting: pink, violet and blue
-            band = min(9, h // 4)
-            tt = t if self.anim else 0.0
-            for i in range(band):
-                y = h - 1 - i
-                fall = (1 - i / band) ** 2
-                row = fr.rows[y]
-                base = row[0][2]
-                for x in range(w):
-                    u = x / w
-                    wave = 0.5 + 0.5 * math.sin(u * 7.0 + tt * 0.35 + math.sin(u * 3.1 - tt * 0.22) * 1.7)
-                    hue = (u * 0.9 + 0.12 * math.sin(tt * 0.17 + u * 4.0)) % 1.0
-                    a = 0.30 * fall * (0.35 + 0.65 * wave)
-                    row[x] = (" ", TEXT, mix(base, grad(GRAD, hue), a), 0)
-        for x, y, ph, sp, kind in self.stars:
-            b = 0.5 + 0.5 * math.sin(ph + t * sp) if self.anim else 0.6
-            base = fr.rows[y][x][2]
-            col = mix(base, (CYAN if kind < 0.3 else VIOLET if kind < 0.6 else TEXT), 0.10 + 0.40 * b * b)
-            ch = self.glyph("·" if kind < 0.8 else "∙", ".")
-            if b > 0.93 and kind > 0.9:
-                ch = self.glyph("✦", "*")
-            fr.rows[y][x] = (ch, col, base, 0)
-        # what's left of a burst: sparks drifting up
-        live = []
-        for s in self.sparks:
-            age = self.now - s[4]
-            if age > s[5]:
-                continue
-            x, y = s[0] + s[2] * age * 20, s[1] - s[3] * age * 12
-            live.append(s)
-            xi, yi = int(x), int(y)
-            if 0 <= xi < w and 0 <= yi < h:
-                base = fr.rows[yi][xi][2]
-                k = 1 - age / s[5]
-                fr.rows[yi][xi] = (self.glyph("•" if s[6] > 0.5 else "✦", "*"), mix(base, grad(GRAD, s[6]), k), base, 0)
-        self.sparks = live
+        """the background: plain (it had stars, light drifting along the ground and sparks)"""
+        self.sparks = []
 
     def slab(self, fr, x, y, w, h, lit=1.0, t=None, red=False, line=True):
         """the monolith: w by h cells standing on a line of light; `lit` of it (from the ground
@@ -1091,7 +1052,7 @@ class App:
         if w < 2 or h < 1:
             return
         t = (self.now - self.t0) if t is None else t
-        stops = (RED, YELLOW, PINK) if red else (CYAN, VIOLET, PINK)
+        stops = (RED,) if red else (ACCENT,)
         full = lit * h
         for r in range(h):                       # r = 0 at the top
             from_ground = h - 1 - r
@@ -1102,12 +1063,8 @@ class App:
                     continue
                 base = fr.rows[yy][xx][2]
                 side = c >= w - max(1, w // 4)
-                col = grad(stops, r / max(1, h - 1))
-                if self.anim:
-                    pos = ((t * 0.45) % 1.0) * (h + w + 8) - 4
-                    d = (from_ground + c * 0.5) - pos
-                    col = mix(col, 0xFFFFFF, 0.30 * math.exp(-d * d / 3.0))
-                col = mix(col, INK, 0.45 if side else 0.0)
+                col = stops[0]
+                col = mix(col, INK, 0.35 if side else 0.0)
                 dark = mix(base, BORDER, 0.55 if not side else 0.35)
                 if k >= 1:
                     fr.rows[yy][xx] = (" ", TEXT, col, 0)
@@ -1124,9 +1081,8 @@ class App:
             for i in range(span):
                 xx = x - 4 + i
                 if 0 <= xx < fr.w:
-                    d = abs(i - (span - 1) / 2) / (span / 2)
                     base = fr.rows[gy][xx][2]
-                    fr.rows[gy][xx] = (self.glyph("━", "="), mix(base, grad(stops, i / max(1, span - 1)), max(0.0, 1 - d) ** 0.7 * (0.35 + 0.65 * lit)), base, 1)
+                    fr.rows[gy][xx] = (self.glyph("─", "-"), BORDER_HI, base, 0)
 
     def draw(self):
         term = self.term
@@ -1222,14 +1178,13 @@ class App:
                 fr.put(4, y, self.glyph("✓", "+"), GREEN, None, 1)
                 fr.put(7, y, clip(self.tr(label), rw - 9), MUTED)
             elif i == ci:
-                k = 0.75 + 0.25 * math.sin(t * 3.2) if self.anim else 1.0
-                fr.put(4, y, self.glyph("◆", "#"), mix(VIOLET, PINK, k), None, 1)
+                fr.put(4, y, self.glyph("◆", "#"), ACCENT, None, 1)
                 fr.grad(7, y, clip(self.tr(label), rw - 9), (PINK, VIOLET))
             else:
                 fr.put(4, y, self.glyph("◇", "o"), DIM)
                 fr.put(7, y, clip(self.tr(label), rw - 9), DIM)
             if i < len(self.steps) - 1 and y + 1 < h - 3:
-                fr.put(4, y + 1, self.glyph("│", "|"), mix(BG_TOP, grad(GRAD, i / max(1, len(self.steps) - 1)), 0.75) if i < ci else mix(BG_TOP, DIM, 0.6))
+                fr.put(4, y + 1, self.glyph("│", "|"), mix(BG_TOP, ACCENT, 0.6) if i < ci else mix(BG_TOP, DIM, 0.6))
             y += 2
         lang = next((l[2] if self.term.safe else l[1] for l in LANGS if l[0] == self.i18n.lang), "English")
         fr.put(4, h - 2, clip(lang, rw - 6), DIM)
@@ -1270,8 +1225,7 @@ class App:
                 continue
             ch = tl if i == 0 else tr_ if i == w - 1 else hz
             if 0 <= y < fr.h:
-                k = 0.55 + 0.25 * math.sin(i * 0.09 - t * 0.8)
-                fr.rows[y][xx] = (ch, mix(fr.rows[y][xx][2], grad(GRAD, i / max(1, w - 1)), k), fr.rows[y][xx][2], 0)
+                fr.rows[y][xx] = (ch, mix(fr.rows[y][xx][2], BORDER, 0.8), fr.rows[y][xx][2], 0)
             yb = y + h - 1
             if 0 <= yb < fr.h:
                 ch = bl if i == 0 else br if i == w - 1 else hz
@@ -1314,9 +1268,8 @@ class App:
         for i in range(-span // 2, span // 2 + 1):
             xx = cx + i
             if 0 <= xx < w:
-                d = abs(i) / max(1, span / 2)
                 base = fr.rows[gy][xx][2]
-                fr.rows[gy][xx] = (self.glyph("━", "="), mix(base, grad(GRAD, (i + span / 2) / max(1, span)), max(0.0, 1 - d) ** 0.6), base, 1)
+                fr.rows[gy][xx] = (self.glyph("─", "-"), BORDER_HI, base, 0)
         if rise > 0:
             hh = max(1, int(round(sh * rise)))
             self.slab(fr, cx - sw // 2, gy - hh, sw, hh, 1.0, t, line=False)
@@ -1478,7 +1431,7 @@ class App:
         bg = None
         if on:
             k = ease((self.now - self.pulse) / 0.18) if self.anim else 1.0
-            bg = mix(PANEL, 0x3A2C58, 0.4 + 0.6 * k)
+            bg = mix(PANEL, SEL_BG, 0.4 + 0.6 * k)
             fr.fill(x, y, w, 1, bg)
             fr.put(x, y, self.glyph("▌", "|"), PINK, bg)
         label = tr(r.label)
@@ -1490,11 +1443,19 @@ class App:
             val, col = tr(r.value) + self.glyph(" ›", " >"), CYAN
         else:
             val, col = tr(r.value), CYAN
-            if on and r.vkind == "word":
-                val = self.glyph("‹ ", "< ") + val + self.glyph(" ›", " >")
+        # (a choice of several: its arrows always there, so it shows there's more to pick; bright
+        # on the row you're on)
+        arrows = r.vkind == "word"
+        if arrows:
+            lt, rt = self.glyph("‹ ", "< "), self.glyph(" ›", " >")
+            val = lt + val + rt
         vw = width(val)
         fr.put(x + 2, y, clip(label, max(4, w - vw - 6)), TEXT if on else mix(TEXT, MUTED, 0.35), bg, 1 if on else 0)
         fr.put(x + w - vw - 2, y, val, col, bg, 1 if on else 0)
+        if arrows:
+            ac = PINK if on else mix(MUTED, PANEL, 0.35)
+            fr.put(x + w - vw - 2, y, lt, ac, bg, 1 if on else 0)
+            fr.put(x + w - 2 - width(rt), y, rt, ac, bg, 1 if on else 0)
 
     def button(self, fr, b, label, x, y, on):
         w = width(label) + 2
@@ -1510,7 +1471,7 @@ class App:
             fr.put(x + 1, y, label, INK, None, 1)
         else:
             col = {"primary": PINK, "danger": RED}.get(style, MUTED)
-            fr.fill(x, y, w, 1, 0x3A2C58 if style == "primary" else 0x241E32)
+            fr.fill(x, y, w, 1, SEL_BG if style == "primary" else BTN_BG)
             fr.put(x + 1, y, label, col, None, 1 if style == "primary" else 0)
         return x + w
 
@@ -1525,7 +1486,7 @@ class App:
             for i, c in enumerate(group):
                 x = x0 + i * (each + gap)
                 on, sel, off = c.id == p.focus, c.value == "1", c.extra == "off"
-                bg = 0x33264E if on else 0x1D1829
+                bg = CARD_ON if on else CARD_OFF
                 edge = PINK if on else (VIOLET if sel else BORDER)
                 if off:
                     edge, bg = mix(PANEL, BORDER, 0.5), PANEL
@@ -1547,7 +1508,7 @@ class App:
             for i, c in enumerate(group):
                 x = x0 + i * (each + 2)
                 on = c.id == p.focus
-                bg = 0x3A2C58 if on else 0x211B2E
+                bg = SEL_BG if on else PANEL_HI
                 fr.fill(x, yy, each, 1, bg)
                 if on:
                     fr.put(x, yy, self.glyph("▌", "|"), PINK, bg)
@@ -1589,7 +1550,7 @@ class App:
             r = view[i]
             yy = y + i - pk["top"]
             on = i == cur
-            bg = 0x3A2C58 if on else None
+            bg = SEL_BG if on else None
             if on:
                 fr.fill(x0, yy, cw_, 1, bg)
                 fr.put(x0, yy, self.glyph("▌", "|"), PINK, bg)
@@ -1649,7 +1610,7 @@ class App:
         if self.anim and self.now - au["shake"] < 0.35:
             sx = int(round(math.sin((self.now - au["shake"]) * 40) * 2 * (1 - (self.now - au["shake"]) / 0.35)))
         edge = RED if au["msg"] and not au["pw"] and au["bad"] else BORDER_HI
-        fr.box(x0 + sx, y, bw, 3, edge, 0x0F0C17, self.term.safe)
+        fr.box(x0 + sx, y, bw, 3, edge, 0x0E0F11, self.term.safe)
         dots = self.glyph("•", "*") * min(len(au["pw"]), bw - 6)
         xx = fr.put(x0 + sx + 2, y + 1, dots, PINK, None, 1)
         if au["check"] is None and int((self.now - self.t0) * 2) % 2 == 0:
@@ -1745,7 +1706,7 @@ class App:
         # what it's doing: the last of what the install prints
         lh = y0 + ch - y
         if lh >= 4:
-            fr.box(x, y, w, lh, mix(PANEL, BORDER, 0.7), 0x0F0C17, self.term.safe)
+            fr.box(x, y, w, lh, mix(PANEL, BORDER, 0.7), 0x0E0F11, self.term.safe)
             fr.put(x + 2, y, " " + tr("What it's doing") + " ", VIOLET)
             inner = lh - 2
             lines = pg["lines"][-inner:]
