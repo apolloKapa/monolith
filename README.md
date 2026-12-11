@@ -1,5 +1,6 @@
 # Monolith
 MONOLITH IS IN BETA AT THE MOMENT!
+# MONOLITHS OFFICIAL WEBSITE: https://monolith-shell.apollonkapa.workers.dev/
 
 **Pick your distro. Pick your window manager. Keep your desktop :3**
 
