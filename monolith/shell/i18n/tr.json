@@ -2875,5 +2875,9 @@
  "Version {}": "Sürüm {}",
  "A desktop shell written from scratch in Rust": "Rust ile sıfırdan yazılmış bir masaüstü kabuğu",
  "CPU": "CPU",
- "GPU": "GPU"
+ "GPU": "GPU",
+ "Information": "Bilgi",
+ "Umbriel's keys": "Umbriel tuşları",
+ "Applied: Umbriel uses them now": "Uygulandı: Umbriel artık bunları kullanıyor",
+ "Umbriel's config": "Umbriel yapılandırması"
 }

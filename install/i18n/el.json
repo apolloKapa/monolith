@@ -10,7 +10,6 @@
  "Leave": "Έξοδος",
  "Close the installer.": "Κλείσε το πρόγραμμα εγκατάστασης.",
  "Leave the installer?": "Έξοδος από την εγκατάσταση;",
- "Monolith is a desktop shell for niri, Hyprland, sway, mango and DriftWM: the bar, the menus, the settings, the lock screen and everything around them.": "Το Monolith είναι ένα περιβάλλον για τα niri, Hyprland, sway, mango και DriftWM: η μπάρα, τα μενού, οι ρυθμίσεις, η οθόνη κλειδώματος και ό,τι τα περιβάλλει.",
  "Version": "Έκδοση",
  "Installed now": "Εγκατεστημένη τώρα",
  "User": "Χρήστης",
@@ -187,5 +186,15 @@
  "Your sway config stays yours: Monolith's part is one line at its end. `monolith sway off` takes it out.": "Η ρύθμιση του sway μένει δική σου: το κομμάτι του Monolith είναι μία γραμμή στο τέλος της. Το `monolith sway off` τη βγάζει.",
  "sway isn't installed (it couldn't be installed from your distribution's packages). Install sway, then run `monolith sway on`.": "Το sway δεν είναι εγκατεστημένο (δεν μπόρεσε να εγκατασταθεί από τα πακέτα της διανομής σου). Εγκατάστησε το sway και τρέξε `monolith sway on`.",
  "sway comes as SwayFX: the same sway, with round window corners. It takes the place of plain sway.": "Το sway εγκαθίσταται ως SwayFX: το ίδιο sway, με στρογγυλές γωνίες στα παράθυρα. Παίρνει τη θέση του απλού sway.",
- "SwayFX (sway with round corners) isn't packaged for {}: plain sway is installed, with square window corners.": "Το SwayFX (sway με στρογγυλές γωνίες) δεν υπάρχει ως πακέτο για {}: εγκαθίσταται το απλό sway, με τετράγωνες γωνίες."
+ "SwayFX (sway with round corners) isn't packaged for {}: plain sway is installed, with square window corners.": "Το SwayFX (sway με στρογγυλές γωνίες) δεν υπάρχει ως πακέτο για {}: εγκαθίσταται το απλό sway, με τετράγωνες γωνίες.",
+ "Monolith is a desktop shell for niri, Hyprland, sway, mango, DriftWM and Umbriel: the bar, the menus, the settings, the lock screen and everything around them.": "Το Monolith είναι ένα περιβάλλον για τα niri, Hyprland, sway, mango, DriftWM και Umbriel: η μπάρα, τα μενού, οι ρυθμίσεις, η οθόνη κλειδώματος και ό,τι τα περιβάλλει.",
+ "Scrolling, tiling and floating layouts in one, with blur and smooth animations. Monolith runs as its shell.": "Κυλιόμενες, πλακιδιωτές και αιωρούμενες διατάξεις σε ένα, με θόλωση και ομαλά εφέ κίνησης. Το Monolith τρέχει ως το περιβάλλον του.",
+ "Umbriel's": "Του Umbriel",
+ "Monolith's keys, the same as on niri; Umbriel's own stay where Monolith has none. Keys in your config win.": "Τα πλήκτρα του Monolith, ίδια με του niri· του Umbriel μένουν όπου το Monolith δεν έχει δικά του. Τα πλήκτρα της ρύθμισής σου υπερισχύουν.",
+ "Umbriel's own keys; Monolith adds its shell's keys where they're free. Keys in your config win.": "Τα δικά του πλήκτρα του Umbriel· το Monolith προσθέτει τα δικά του όπου είναι ελεύθερα. Τα πλήκτρα της ρύθμισής σου υπερισχύουν.",
+ "Umbriel isn't packaged for {}. Install it first (github.com/noctalia-dev/umbriel: from source, or its Nix flake), then run the installer again.": "Το Umbriel δεν έχει πακέτο για {}. Εγκατάστησέ το πρώτα (github.com/noctalia-dev/umbriel: από τον πηγαίο κώδικα ή το Nix flake του) και τρέξε ξανά τον εγκαταστάτη.",
+ "Monolith is running again on Umbriel, updated.": "Το Monolith τρέχει ξανά στο Umbriel, ενημερωμένο.",
+ "Log out and pick Umbriel on the login screen: Monolith starts there.": "Αποσυνδέσου και διάλεξε Umbriel στην οθόνη σύνδεσης: εκεί ξεκινά το Monolith.",
+ "Your Umbriel config is now ~/.config/umbriel/monolith/my-config.toml: edit that one. `monolith umbriel off` undoes the switch.": "Η ρύθμιση του Umbriel είναι τώρα το ~/.config/umbriel/monolith/my-config.toml: επεξεργάσου αυτό. Το `monolith umbriel off` αναιρεί την αλλαγή.",
+ "Umbriel isn't installed (it couldn't be installed). Install Umbriel, then run `monolith umbriel on`.": "Το Umbriel δεν είναι εγκατεστημένο (δεν μπόρεσε να εγκατασταθεί). Εγκατάστησε το Umbriel και τρέξε `monolith umbriel on`."
 }

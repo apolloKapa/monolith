@@ -5,7 +5,8 @@
 //! Rows a page has beyond these come after. A switch stands above the settings it switches.
 
 pub static ORDER: &[(&str, &[&str])] = &[
-    ("About", &["*Monolith ", "@about:update", "@about:changelog", "---", "Check automatically", "Check every", "---", "Experimental features", "@about:exp", "---", "Welcome tour", "Keybinds", "@small:Clean up", "…", "@about:recheck", "---", "@about:pc"]),
+    ("About", &["*Monolith ", "@about:update", "@about:changelog", "---", "Check automatically", "Check every", "---", "Experimental features", "@about:exp", "---", "Welcome tour", "Keybinds", "@small:Clean up", "…", "@about:recheck"]),
+    ("Info", &["@about:pc"]),
     ("Access", &["@text:Make Monolith easier to read and calmer to watch. These work with every style.", "Increase contrast", "Reduce transparency", "Reduce motion"]),
     ("Animations", &["#The shell (menus, the bar, pop-ups)", "~Point at the preview to play it", "@anim:preview", "Animations", "Smooth sailing", "=theme.animSpeed", "=theme.animIntensity", "#Windows (niri)", "Window animations", "Overall speed", "Ready-made sets", "…"]),
     ("Appearance", &["Dark or light", "Apps follow dark or light", "---", "Font", "@look:fontpreview", "---", "Icons", "@look:icons", "---", "Cursor", "@look:cursors"]),

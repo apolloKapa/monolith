@@ -83,6 +83,17 @@ fn windows() -> Vec<Entry> {
         }
         return out;
     }
+    // (Umbriel: its windows from its socket, picked through `umbriel msg`)
+    if crate::umbriel::here() {
+        let mut list = crate::umbriel::windows();
+        list.sort_by_key(|w| !w.3);
+        for (id, app, title, _) in list {
+            if crate::niri::helper_window(&app) { continue; }
+            let Some(name) = crate::umbriel::window_name(id) else { continue };
+            out.push(mk(title, app, Do::Cmd(vec!["umbriel".into(), "msg".into(), "window-focus".into(), name])));
+        }
+        return out;
+    }
     // (sway: its windows from its tree, picked through swaymsg)
     if crate::sway::here() {
         let mut list = crate::sway::windows();
@@ -142,9 +153,9 @@ fn says(action: &str) -> String {
 }
 
 /// the keybinds: niri's config (keybinds.kdl and config.kdl), Hyprland's from hyprctl
-/// the keys sway or DriftWM has now: (its keys, what it does), for Settings' list
+/// the keys sway, DriftWM or Umbriel has now: (its keys, what it does), for Settings' list
 pub fn wm_keys() -> Vec<(String, String)> {
-    if !crate::sway::here() && !crate::drift::here() { return Vec::new(); }
+    if !crate::sway::here() && !crate::drift::here() && !crate::umbriel::here() { return Vec::new(); }
     keys().into_iter().map(|e| (e.sub, e.name)).collect()
 }
 
@@ -204,6 +215,28 @@ fn keys() -> Vec<Entry> {
                     let desc = if mono { monolith_says(&words[2..]) } else if run { words[1..].join(" ") } else { a.replace('-', " ") };
                     out.push(mk(keys.join("+"), desc));
                 }
+            }
+        }
+        return out;
+    }
+    // (Umbriel: its keys as it has them now, from the config it runs (`umbriel config get`):
+    // "Mod+Shift+Q" = "window-close", or a table with its action)
+    if crate::umbriel::here() {
+        let get = |k: &str| Command::new("umbriel").args(["config", "get", k, "--json"]).output().ok().and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok()).map(|v| v["value"].clone()).unwrap_or_default();
+        let modk = match get("general.mod_key").as_str().unwrap_or("Super").to_lowercase().as_str() { "alt" => "Alt", "ctrl" | "control" => "Ctrl", "shift" => "Shift", _ => "Super" };
+        if let Some(binds) = get("keybinds").as_object() {
+            for (t, v) in binds {
+                let Some(a) = v.as_str().or_else(|| v["action"].as_str()) else { continue };
+                let keys: Vec<String> = t.split('+').map(|p| match p.to_lowercase().as_str() {
+                    "mod" => modk.to_string(), "super" | "logo" => "Super".into(), "ctrl" | "control" => "Ctrl".into(), "alt" => "Alt".into(), "shift" => "Shift".into(),
+                    _ => { let mut c = p.chars(); c.next().map_or(String::new(), |f| f.to_uppercase().collect::<String>() + c.as_str()) }
+                }).collect();
+                let words: Vec<&str> = a.split_whitespace().collect();
+                // (a command of Monolith's said as Monolith says it; Umbriel's actions as they're named)
+                let run = words.first().is_some_and(|w| *w == "spawn" || *w == "spawn-floating");
+                let mono = run && words.get(1).is_some_and(|w| *w == "monolith" || w.ends_with("/monolith"));
+                let desc = if mono { monolith_says(&words[2..]) } else if run { words[1..].join(" ") } else { a.replace('-', " ") };
+                out.push(mk(keys.join("+"), desc));
             }
         }
         return out;
@@ -329,6 +362,7 @@ fn power() -> Vec<Entry> {
     let quit = if crate::mango::here() { vec!["mmsg".into(), "dispatch".into(), "quit".into()] }
         else if crate::drift::here() { vec!["driftwm".into(), "msg".into(), "action".into(), "quit".into()] }
         else if crate::sway::here() { vec!["swaymsg".into(), "exit".into()] }
+        else if crate::umbriel::here() { vec!["umbriel".into(), "msg".into(), "session-quit".into(), "skip-confirmation".into()] }
         else if crate::hypr::here() { vec!["hyprctl".into(), "dispatch".into(), "hl.dsp.exit()".into()] } else { vec!["niri".into(), "msg".into(), "action".into(), "quit".into(), "--skip-confirmation".into()] };
     vec![
         e("Lock", "Your session stays as it is", "\u{e897}", Do::Lock),

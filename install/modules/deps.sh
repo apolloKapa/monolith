@@ -99,12 +99,13 @@ compositor_present() {
         hyprland) command -v Hyprland >/dev/null 2>&1 || command -v hyprland >/dev/null 2>&1 || command -v start-hyprland >/dev/null 2>&1 ;;
         mango) command -v mango >/dev/null 2>&1 ;;
         driftwm) command -v driftwm >/dev/null 2>&1 ;;
+        umbriel) command -v umbriel >/dev/null 2>&1 ;;
         sway) command -v sway >/dev/null 2>&1 ;;
         *) command -v niri >/dev/null 2>&1 ;;
     esac
 }
-compositor_name() { case "${DESKTOP:-niri}" in hyprland) echo Hyprland ;; mango) echo mango ;; driftwm) echo DriftWM ;; sway) echo sway ;; *) echo niri ;; esac; }
-compositor_packages() { case "${DESKTOP:-niri}" in hyprland) echo "hyprland xdg-desktop-portal-hyprland " ;; mango) echo "mangowm xdg-desktop-portal-wlr " ;; driftwm) drift_packages ;; sway) echo "$(sway_pkg) xdg-desktop-portal-wlr " ;; *) echo "niri xwayland-satellite " ;; esac; }
+compositor_name() { case "${DESKTOP:-niri}" in hyprland) echo Hyprland ;; mango) echo mango ;; driftwm) echo DriftWM ;; umbriel) echo Umbriel ;; sway) echo sway ;; *) echo niri ;; esac; }
+compositor_packages() { case "${DESKTOP:-niri}" in hyprland) echo "hyprland xdg-desktop-portal-hyprland " ;; mango) echo "mangowm xdg-desktop-portal-wlr " ;; driftwm) drift_packages ;; umbriel) umb_packages ;; sway) echo "$(sway_pkg) xdg-desktop-portal-wlr " ;; *) echo "niri xwayland-satellite " ;; esac; }
 
 # sway is set up as SwayFX, sway with round corners (Monolith's corner radius), where the distro
 # has it: the AUR (Arch), GURU (Gentoo), Void. Alpine has none and Fedora only third-party COPRs:
@@ -132,7 +133,16 @@ sway_make_room() {
 drift_installable() { command -v driftwm >/dev/null 2>&1 || [ "${PM_NAME:-}" = pacman ]; }
 drift_packages() { [ "${PM_NAME:-}" = pacman ] && printf 'driftwm '; echo "xwayland-satellite xdg-desktop-portal-wlr "; }
 
+# Umbriel: in Arch's own repositories (its own screen-sharing portal and Xwayland come with it), new elsewhere: offered there
+# once it's installed (from source, or its Nix flake)
+umb_installable() { command -v umbriel >/dev/null 2>&1 || [ "${PM_NAME:-}" = pacman ]; }
+umb_packages() { [ "${PM_NAME:-}" = pacman ] && echo "umbriel "; return 0; }
+
 guess_desktop() {
+    # (Umbriel: when this runs inside it, or Monolith was set up there before)
+    if [ -n "${UMBRIEL_SOCKET:-}" ] || { declare -f umb_switched >/dev/null && umb_switched && [ -z "${NIRI_SOCKET:-}" ] && [ -z "$HYPRLAND_INSTANCE_SIGNATURE" ] && [ -z "${MANGO_INSTANCE_SIGNATURE:-}" ] && [ -z "${SWAYSOCK:-}" ] && [ "${XDG_CURRENT_DESKTOP:-}" != driftwm ]; }; then
+        echo umbriel; return
+    fi
     # (sway: when this runs inside it, or Monolith was set up there before)
     if [ -n "${SWAYSOCK:-}" ] && [ -z "${NIRI_SOCKET:-}" ] && [ -z "$HYPRLAND_INSTANCE_SIGNATURE" ] && [ -z "${MANGO_INSTANCE_SIGNATURE:-}" ] && [ "${XDG_CURRENT_DESKTOP:-}" != driftwm ]; then
         echo sway; return
@@ -231,6 +241,7 @@ all_target_packages() {
     local skip=" "
     { [ "$DESKTOP" = hyprland ] || [ "$DESKTOP" = mango ]; } && skip=" niri xwayland-satellite xdg-desktop-portal-gnome "
     [ "$DESKTOP" = driftwm ] && skip=" niri xdg-desktop-portal-gnome "
+    [ "$DESKTOP" = umbriel ] && skip=" niri xwayland-satellite xdg-desktop-portal-gnome "
     [ "$DESKTOP" = sway ] && skip=" niri xwayland-satellite xdg-desktop-portal-gnome "
     if [ "$OPT_KEYBIND_APPS" = true ]; then
         for p in "${KEYBIND_PKGS[@]}"; do [[ "$skip" == *" $p "* ]] || resolve_pkg "$p"; done
@@ -241,6 +252,8 @@ all_target_packages() {
     [ "$DESKTOP" = mango ] && printf '%s\n' mangowm xdg-desktop-portal-wlr
     # (DriftWM as the desktop: it (from the AUR on Arch), Xwayland's helper and the portal)
     [ "$DESKTOP" = driftwm ] && drift_packages | tr ' ' '\n' | sed '/^$/d'
+    # (Umbriel as the desktop: it, with its own portal and Xwayland (Arch))
+    [ "$DESKTOP" = umbriel ] && umb_packages | tr ' ' '\n' | sed '/^$/d'
     # (sway as the desktop: sway itself (Xwayland built in) and the wlroots portal)
     [ "$DESKTOP" = sway ] && printf '%s\n' "$(sway_pkg)" xdg-desktop-portal-wlr
     # (Hyprland as the desktop: Hyprland itself, and its portal)

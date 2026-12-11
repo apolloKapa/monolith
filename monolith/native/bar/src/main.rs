@@ -48,6 +48,8 @@ mod check;
 mod helper;
 mod makepal;
 mod niriconf;
+mod deskother;
+mod wlrtop;
 mod deskwin;
 mod xbuttons;
 mod wengine;
@@ -84,6 +86,7 @@ mod morph;
 mod typed;
 mod mango;
 mod drift;
+mod umbriel;
 mod sway;
 mod outpower;
 mod mangoout;
@@ -2265,7 +2268,7 @@ fn main() {
     // read through a script)
     std::thread::spawn(draw::edges_load);
     // (niri: an X11 app's own maximise and minimise buttons, heard by the shell: xbuttons.rs)
-    if hypr::here() { hypr::listen(tx); } else if mango::here() { mango::listen(tx); } else if drift::here() { drift::listen(tx); } else if sway::here() { sway::listen(tx); } else { xbuttons::listen(tx.clone()); niri::listen(tx); }
+    if hypr::here() { hypr::listen(tx); } else if mango::here() { mango::listen(tx); } else if drift::here() { drift::listen(tx); } else if umbriel::here() { umbriel::listen(tx); } else if sway::here() { sway::listen(tx); } else { xbuttons::listen(tx.clone()); niri::listen(tx); }
     // (mango keeps its tag slide in its own config: told at start which way and how long, so it
     // goes the way the shell's effect and the workspace keys do)
     if mango::here() { wsfx::apply(); }
@@ -3101,6 +3104,7 @@ impl App {
         if hypr::here() { hypr::screens(on); }
         else if mango::here() { mango::screens(on); }
         else if drift::here() || sway::here() { outpower::screens(on); }
+        else if umbriel::here() { umbriel::act(if on { "dpms-on" } else { "dpms-off" }, serde_json::json!({})); }
         else { crate::reap::bg(std::process::Command::new("niri").args(["msg", "action", if on { "power-on-monitors" } else { "power-off-monitors" }]).spawn()); }
     }
 
@@ -5036,7 +5040,7 @@ impl App {
     /// Desktop mode: the desktop shown (every window in view minimised), or those windows back
     fn show_desktop(&mut self) {
         if !prefs::desk_on(&prefs::load()) { return; }
-        if hypr::here() { hyprdesk::show_desktop(); } else if mango::here() { mango::show_desktop(); } else if drift::here() { drift::show_desktop(); } else if sway::here() { sway::show_desktop(); } else if niri_here() { self.deskwin.show_desktop(); self.desk_due(); }
+        if hypr::here() { hyprdesk::show_desktop(); } else if mango::here() { mango::show_desktop(); } else if drift::here() { drift::show_desktop(); } else if umbriel::here() { umbriel::show_desktop(); } else if sway::here() { sway::show_desktop(); } else if niri_here() { self.deskwin.show_desktop(); self.desk_due(); }
     }
 
     fn show_osd(&mut self, level: osd::Level) { self.flash_osd(level, None); }
@@ -6598,7 +6602,7 @@ impl App {
                 hub::profile_set(next.into());
                 self.hub_data.profile = next.into();
             }
-            Tile(7) => if mango::here() { mango::next_layout() } else if drift::here() { drift::next_layout() } else if sway::here() { sway::next_layout() } else if hypr::here() { hub::act("hyprctl", vec!["switchxkblayout".into(), "all".into(), "next".into()]) } else { hub::act("niri", vec!["msg".into(), "action".into(), "switch-layout".into(), "next".into()]) },
+            Tile(7) => if mango::here() { mango::next_layout() } else if drift::here() { drift::next_layout() } else if umbriel::here() { umbriel::next_layout() } else if sway::here() { sway::next_layout() } else if hypr::here() { hub::act("hyprctl", vec!["switchxkblayout".into(), "all".into(), "next".into()]) } else { hub::act("niri", vec!["msg".into(), "action".into(), "switch-layout".into(), "next".into()]) },
             // (Lock at a click; the rest held a second, as the shell asks)
             Power(0) => self.power_action(0),
             Power(i) => { if let Some(h) = &mut self.hub { h.hold = Some((i, Instant::now())); h.hint = None; } }
@@ -6623,7 +6627,7 @@ impl App {
                 if self.kill_armed.is_some_and(|t| t.elapsed() < Duration::from_secs(4)) {
                     self.kill_armed = None;
                     // (the focused window's program, as the shell's GameMode.killFocused)
-                    let pid = if hypr::here() { hypr::focused_pid() } else if mango::here() { mango::focused_pid() } else if drift::here() { drift::focused_pid() } else if sway::here() { sway::focused_pid() } else { std::process::Command::new("niri").args(["msg", "-j", "focused-window"]).output().ok()
+                    let pid = if hypr::here() { hypr::focused_pid() } else if mango::here() { mango::focused_pid() } else if drift::here() { drift::focused_pid() } else if umbriel::here() { umbriel::focused_pid() } else if sway::here() { sway::focused_pid() } else { std::process::Command::new("niri").args(["msg", "-j", "focused-window"]).output().ok()
                         .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok()).and_then(|v| v["pid"].as_u64()) };
                     if let Some(pid) = pid.filter(|p| *p > 1 && *p != std::process::id() as u64) {
                         crate::reap::bg(std::process::Command::new("kill").args(["-9", &pid.to_string()]).spawn());
@@ -6932,6 +6936,10 @@ impl App {
         let blur = blur_wanted();
         // (mango: that blur and Desktop mode's windows are rules in its config)
         if mango::here() { niriconf::mango_sync(&settings::raw(), blur); }
+        // (sway and mango: Settings on niri carried over, once)
+        if self.ticks > 2 { prefs::seed_from_niri(); }
+        // (Desktop mode's windows on mango, sway and Umbriel: when its settings change)
+        deskother::sync(&settings::raw());
         if blur != self.bar_blur {
             self.bar_blur = blur;
             for bar in &mut self.bars { bar.drawn.clear(); if let Some(d) = &mut bar.dock { d.drawn.clear(); } for m in &mut bar.minis { m.drawn.clear(); } }
@@ -7013,10 +7021,14 @@ impl App {
         let Some(a) = b.apps.get(i).cloned() else { return };
         if niri_here() && (self.deskwin.activate(&a.id) || self.niri.apps().0.iter().find(|o| deskwin::DeskWin::same_app(o, &a.id)).is_some_and(|o| { let o = o.clone(); self.deskwin.activate(&o) })) { return; }
         if hypr::here() && hyprdesk::want(&prefs::load()).on && hyprdesk::activate(&a.id) { return; }
+        // (mango, sway, Umbriel: the window in front minimised, a minimised one brought back)
+        let shown = self.niri.focused.filter(|f| self.niri.windows_of(&a.id).contains(f));
+        if let Some(w) = shown.or_else(|| self.niri.window_of(&a.id)) { if deskother::activate(w) { return; } }
         match self.niri.window_of(&a.id) {
             Some(w) if hypr::here() => hypr::focus_window(w),
             Some(w) if mango::here() => mango::focus_window(w),
             Some(w) if drift::here() => drift::focus_window(w),
+            Some(w) if umbriel::here() => umbriel::focus_window(w),
             Some(w) if sway::here() => sway::focus_window(w),
             _ => { launcher::start(&a.id); }
         }
@@ -9314,13 +9326,18 @@ impl App {
                     let moves: Vec<(String, String, serde_json::Value)> = value.as_array().into_iter().flatten().filter_map(|s| Some((s["name"].as_str()?.to_string(), "position".to_string(), serde_json::Value::String(format!("x={} y={}", s["x"].as_i64()?, s["y"].as_i64()?))))).collect();
                     prefs::drift_screens(&moves);
                 }
+                // (Umbriel: in its config's [output.NAME] tables, which it reads again by itself)
+                if umbriel::here() {
+                    let moves: Vec<(String, String, serde_json::Value)> = value.as_array().into_iter().flatten().filter_map(|s| Some((s["name"].as_str()?.to_string(), "position".to_string(), serde_json::Value::String(format!("x={} y={}", s["x"].as_i64()?, s["y"].as_i64()?))))).collect();
+                    prefs::umbriel_screens(&moves);
+                }
                 // (sway: kept in Monolith's settings.conf, and set now)
                 if sway::here() {
                     let moves: Vec<(String, String, serde_json::Value)> = value.as_array().into_iter().flatten().filter_map(|s| Some((s["name"].as_str()?.to_string(), "position".to_string(), serde_json::Value::String(format!("x={} y={}", s["x"].as_i64()?, s["y"].as_i64()?))))).collect();
                     prefs::sway_screens(&moves);
                 }
                 for s in value.as_array().into_iter().flatten() {
-                    if mango::here() || drift::here() || sway::here() { break; }
+                    if mango::here() || drift::here() || sway::here() || umbriel::here() { break; }
                     let (Some(n), Some(x), Some(y)) = (s["name"].as_str(), s["x"].as_i64(), s["y"].as_i64()) else { continue };
                     if n.contains('"') || n.contains('\\') { continue; }
                     prefs::niri_write(&format!("niri:output \"{n}\"|position"), &serde_json::Value::String(format!("x={x} y={y}")));
@@ -9569,6 +9586,7 @@ impl App {
                     // (and on now: the switch goes to the first again)
                     if hypr::here() { crate::reap::bg(std::process::Command::new("hyprctl").args(["switchxkblayout", "all", "0"]).stdout(std::process::Stdio::null()).spawn()); }
                     else if drift::here() { drift::action("switch-layout 0"); }
+                    else if umbriel::here() {}
                     else if sway::here() { sway::first_layout(); }
                     else if !mango::here() { crate::reap::bg(std::process::Command::new("niri").args(["msg", "action", "switch-layout", "0"]).spawn()); }
                 }
@@ -9681,6 +9699,10 @@ impl App {
                 if sway::here() {
                     if what == "a" && prefs::mango_colour_out(&a).is_some() { prefs::sway_border(side == "active", &a); }
                 } else
+                // (Umbriel: one colour a side too, its colors.border)
+                if umbriel::here() {
+                    if what == "a" && prefs::mango_colour_out(&a).is_some() { prefs::umbriel_set(&[(if side == "active" { "colors.border.focused" } else { "colors.border.unfocused" }, serde_json::Value::from(a.clone()))]); }
+                } else
                 // (DriftWM: one colour a side too)
                 if drift::here() {
                     if what == "a" { if let Some(c) = prefs::mango_colour_out(&a).map(|_| a.clone()) { prefs::drift_set(&[(if side == "active" { "decorations.border_color_focused" } else { "decorations.border_color" }, serde_json::Value::from(c))]); } }
@@ -9713,6 +9735,14 @@ impl App {
             }
             prefs::Do::Write(key, value) if key.starts_with("wscount:") => {
                 let name = &key[8..];
+                // (Umbriel: that screen's count in its config, which it reads again by itself)
+                if umbriel::here() {
+                    prefs::umbriel_screens(&[(name.to_string(), "workspaces".to_string(), value.clone())]);
+                    prefs::workspaces_load();
+                    if let Some(w) = &mut self.settings_win { w.st.refresh(); }
+                    self.draw_settings();
+                    return;
+                }
                 let (screens, counts) = prefs::workspaces().lock().map(|w| w.clone()).unwrap_or_default();
                 let list: Vec<serde_json::Value> = screens.iter().map(|n| { let c = if n == name { value.as_f64().unwrap_or(0.0) } else { counts[n.as_str()].as_f64().unwrap_or(0.0) }; serde_json::json!([n, c.round() as i64]) }).collect();
                 if let Some(d) = makepal::shell_dir() {
@@ -9979,6 +10009,7 @@ impl App {
                         // (mango: its cursor_theme and cursor_size, and GTK's, by scripts/mango_conf.py)
                         else if mango::here() { prefs::mango_set(&[("cursor_theme", name.to_string()), ("cursor_size", size.to_string())]); }
                         else if drift::here() { prefs::drift_set(&[("cursor.theme", serde_json::Value::from(name.to_string())), ("cursor.size", serde_json::Value::from(size))]); }
+                        else if umbriel::here() { prefs::umbriel_set(&[("input.cursor.theme", serde_json::Value::from(name.to_string())), ("input.cursor.size", serde_json::Value::from(size))]); }
                         else if sway::here() { prefs::sway_cursor(name, size as f64); }
                         else {
                             prefs::niri_write("niri:cursor|xcursor-theme", &serde_json::Value::String(format!("\"{name}\"")));
@@ -10066,7 +10097,7 @@ impl App {
                     if on <= 1 { crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "Displays", "That's the only screen that's on: it stays on"]).spawn()); return; }
                 }
                 // (a slider dragged on Hyprland: set live, shown at once, written when it's let go)
-                if prefs::is_niri_key(key) && (hypr::here() || mango::here() || drift::here() || sway::here()) && self.settings_win.as_ref().is_some_and(|w| w.st.slide.is_some()) {
+                if prefs::is_niri_key(key) && (hypr::here() || mango::here() || drift::here() || sway::here() || umbriel::here()) && self.settings_win.as_ref().is_some_and(|w| w.st.slide.is_some()) {
                     // (DriftWM: nothing live; its file is written once, when the slider's let go)
                     if mango::here() { prefs::mango_live(key, &value); } else if hypr::here() { prefs::hypr_live(key, &value); }
                     if let Some(w) = &mut self.settings_win { w.st.niri_shown(key, &value); }
@@ -10139,12 +10170,16 @@ impl App {
                         if sway::here() { sway::run("reload".into()); }
                         // (DriftWM: its config.toml made again from my-config.toml and Monolith's part;
                         // DriftWM reads it again by itself. One it refuses: said, nothing changed)
+                        // (Umbriel: the same, with its own script)
                         else if let Some(d) = crate::makepal::shell_dir() {
-                            let script = d.join("scripts/drift_conf.py");
+                            let umb = umbriel::here();
+                            let script = d.join(if umb { "scripts/umbriel_conf.py" } else { "scripts/drift_conf.py" });
                             std::thread::spawn(move || {
                                 let out = std::process::Command::new("python3").arg(&script).arg("build").output();
                                 let said = out.map(|o| format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))).unwrap_or_default();
-                                let (title, body) = if said.contains("\"ok\": true") { (crate::i18n::tr("DriftWM's keys").to_string(), crate::i18n::tr("Applied: DriftWM uses them now").to_string()) } else { (crate::i18n::tr("DriftWM's config").to_string(), said.trim().to_string()) };
+                                let (title, body) = if umb {
+                                    if said.contains("\"ok\": true") { (crate::i18n::tr("Umbriel's keys").to_string(), crate::i18n::tr("Applied: Umbriel uses them now").to_string()) } else { (crate::i18n::tr("Umbriel's config").to_string(), said.trim().to_string()) }
+                                } else if said.contains("\"ok\": true") { (crate::i18n::tr("DriftWM's keys").to_string(), crate::i18n::tr("Applied: DriftWM uses them now").to_string()) } else { (crate::i18n::tr("DriftWM's config").to_string(), said.trim().to_string()) };
                                 let _ = std::process::Command::new("notify-send").args(["-a", "Monolith", &title, &body]).status();
                             });
                         }
@@ -10152,7 +10187,7 @@ impl App {
                     a if a.starts_with("wmkeys:") => {
                         let home = std::env::var("HOME").unwrap_or_default();
                         let conf = std::env::var("XDG_CONFIG_HOME").ok().filter(|x| !x.is_empty()).unwrap_or_else(|| format!("{home}/.config"));
-                        let file = if drift::here() { format!("{conf}/driftwm/monolith/my-config.toml") } else {
+                        let file = if drift::here() { format!("{conf}/driftwm/monolith/my-config.toml") } else if umbriel::here() { format!("{conf}/umbriel/monolith/my-config.toml") } else {
                             // (sway: the config it was started with: yours, ~/.config/sway/config)
                             [format!("{conf}/sway/config"), format!("{home}/.sway/config")].into_iter().find(|f| std::path::Path::new(f).is_file()).unwrap_or_else(|| format!("{conf}/sway/config"))
                         };
@@ -10691,7 +10726,7 @@ impl App {
     /// a window lies wholly over this widget: nothing of it shows (niri, and Hyprland's tiled
     /// windows; mango: not known, no)
     fn widget_covered(&self, i: usize) -> bool {
-        if mango::here() || drift::here() || sway::here() { return false; }
+        if mango::here() || drift::here() || sway::here() || umbriel::here() { return false; }
         let Some(w) = self.widgets.get(i) else { return false };
         let (Some(&(x, y)), Some(b)) = (self.glass_at.get(&w.layer.wl_surface().id()), self.bars.iter().find(|b| b.output == w.output)) else { return false };
         self.niri.hides(&b.name, x as f64, y as f64, w.spec.w as f64, w.spec.h as f64, hypr::here())
@@ -11983,6 +12018,7 @@ impl App {
                     if hypr::here() { hypr::close_window(*w); }
                     else if mango::here() { mango::close_window(*w); }
                     else if drift::here() { drift::close_window(*w); }
+                    else if umbriel::here() { umbriel::close_window(*w); }
                     else if sway::here() { sway::close_window(*w); }
                     else { crate::reap::bg(std::process::Command::new("niri").args(["msg", "action", "close-window", "--id", &w.to_string()]).spawn()); }
                 }
@@ -12631,6 +12667,7 @@ impl App {
         if hypr::here() { return fullscreen_now(); }
         if mango::here() { return mango::fullscreen_now(); }
         if drift::here() { return drift::fullscreen_now(); }
+        if umbriel::here() { return umbriel::fullscreen_now(); }
         if sway::here() { return sway::fullscreen_now(); }
         self.bars.iter().any(|b| self.quick_fullscreen(&b.name))
     }
@@ -14090,6 +14127,9 @@ impl OutputHandler for App {
     fn new_output(&mut self, _: &Connection, qh: &QueueHandle<Self>, output: wl_output::WlOutput) {
         self.add_bar(qh, output.clone());
         prefs::mango_settle_soon();
+        // (a monitor plugged in or switched on: its brightness as you'd set it, once it answers.
+        // Not for the first ones, at the start: the worker does those itself)
+        if self.ticks > 0 { let _ = self.bright.send(bright::Ask::Restore); }
         if let Some(l) = &mut self.lock {
             if let Some(session) = &l.session {
                 let scale = self.outputs.info(&output).map(|i| i.scale_factor).unwrap_or(1).max(1);
@@ -15422,7 +15462,7 @@ impl App {
                         }
                         if let (Some((desk::Hit::Sound, out)), Some(bx)) = (&found, mod_x(desk::Hit::Sound)) { let out = out.clone(); self.toggle_sound(&out, bx); continue; }
                         match found {
-                            Some((desk::Hit::Workspace(wid), _)) => { island::ws_tap(wid); if hypr::here() { hypr::focus_workspace(wid) } else if mango::here() { mango::focus_workspace(wid) } else if drift::here() { drift::focus_workspace(wid) } else if sway::here() { sway::focus_workspace(wid) } else { niri::focus_workspace(wid) } }
+                            Some((desk::Hit::Workspace(wid), _)) => { island::ws_tap(wid); if hypr::here() { hypr::focus_workspace(wid) } else if mango::here() { mango::focus_workspace(wid) } else if drift::here() { drift::focus_workspace(wid) } else if umbriel::here() { umbriel::focus_workspace(wid) } else if sway::here() { sway::focus_workspace(wid) } else { niri::focus_workspace(wid) } }
                             Some((desk::Hit::Clock, out)) => self.bar_page(&out, 4),
                             Some((desk::Hit::Net, out)) => self.bar_page(&out, 5),
                             Some((desk::Hit::Stats | desk::Hit::Notes | desk::Hit::Sound, out)) => self.toggle_hub(&out),
@@ -15469,6 +15509,7 @@ impl App {
                             Some((desk::Hit::Keyboard, _)) => {
                                 if mango::here() { mango::next_layout(); }
                                 else if drift::here() { drift::next_layout(); }
+                                else if umbriel::here() { umbriel::next_layout(); }
                                 else if sway::here() { sway::next_layout(); }
                                 else if hypr::here() { crate::reap::bg(std::process::Command::new("hyprctl").args(["switchxkblayout", "all", "next"]).stdout(std::process::Stdio::null()).spawn()); }
                                 else { crate::reap::bg(std::process::Command::new("niri").args(["msg", "action", "switch-layout", "next"]).spawn()); }
@@ -15701,7 +15742,7 @@ impl App {
                             let l: Vec<&niri::Workspace> = self.niri.workspaces.iter().filter(|w| w.output.as_deref() == Some(screen.as_str())).collect();
                             if let Some(i) = l.iter().position(|w| w.active) {
                                 let to = i as i64 + if up { -1 } else { 1 };
-                                if to >= 0 && (to as usize) < l.len() { let wid = l[to as usize].id; if hypr::here() { hypr::focus_workspace(wid) } else if mango::here() { mango::focus_workspace(wid) } else if drift::here() { drift::focus_workspace(wid) } else if sway::here() { sway::focus_workspace(wid) } else { niri::focus_workspace(wid) } }
+                                if to >= 0 && (to as usize) < l.len() { let wid = l[to as usize].id; if hypr::here() { hypr::focus_workspace(wid) } else if mango::here() { mango::focus_workspace(wid) } else if drift::here() { drift::focus_workspace(wid) } else if umbriel::here() { umbriel::focus_workspace(wid) } else if sway::here() { sway::focus_workspace(wid) } else { niri::focus_workspace(wid) } }
                             }
                         }
                         Some((desk::Hit::Sound, _)) if sp.on("sound.scroll", true) => {
@@ -15884,7 +15925,7 @@ impl Dispatch<ExtIdleNotificationV1, IdleWhat> for App {
             (ext_idle_notification_v1::Event::Resumed, IdleWhat::Dim) => app.dim_screens(false),
             (ext_idle_notification_v1::Event::Idled, IdleWhat::Lock) => { app.dim_screens(false); app.lock_now(); }
             (ext_idle_notification_v1::Event::Idled, IdleWhat::ScreenOff) => app.screens(false),
-            (ext_idle_notification_v1::Event::Resumed, IdleWhat::ScreenOff) => app.screens(true),
+            (ext_idle_notification_v1::Event::Resumed, IdleWhat::ScreenOff) => { app.screens(true); let _ = app.bright.send(bright::Ask::Restore); }
             (ext_idle_notification_v1::Event::Idled, IdleWhat::Quiet) => app.wb_idle = true,
             (ext_idle_notification_v1::Event::Resumed, IdleWhat::Quiet) => app.wb_idle = false,
             (ext_idle_notification_v1::Event::Idled, IdleWhat::Suspend) => { app.lock_quick(); power::act("suspend"); }
@@ -16152,8 +16193,8 @@ fn battery_now() -> Option<(f32, bool)> {
 /// niri: neither Hyprland nor mango (niri's own commands, its Desktop mode windows, its outputs)
 /// the compositor animates a workspace switch itself (Hyprland, mango): the shell only draws light
 /// over it. On niri the switch can be at once, with the wallpaper over it taken away by the effect
-fn ws_own() -> bool { hypr::here() || mango::here() || drift::here() || sway::here() }
-fn niri_here() -> bool { !hypr::here() && !mango::here() && !drift::here() && !sway::here() }
+fn ws_own() -> bool { hypr::here() || mango::here() || drift::here() || sway::here() || umbriel::here() }
+fn niri_here() -> bool { !hypr::here() && !mango::here() && !drift::here() && !sway::here() && !umbriel::here() }
 
 fn key_sound(e: &KeyEvent, mods: bool) {
     if matches!(e.keysym, Keysym::BackSpace | Keysym::Delete) { sounds::key(true); }

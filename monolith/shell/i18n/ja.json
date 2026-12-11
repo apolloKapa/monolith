@@ -2875,5 +2875,9 @@
  "Version {}": "バージョン {}",
  "A desktop shell written from scratch in Rust": "Rust でゼロから書かれたデスクトップシェル",
  "CPU": "CPU",
- "GPU": "GPU"
+ "GPU": "GPU",
+ "Information": "情報",
+ "Umbriel's keys": "Umbriel のキー",
+ "Applied: Umbriel uses them now": "適用しました：Umbriel が使用中です",
+ "Umbriel's config": "Umbriel の設定"
 }

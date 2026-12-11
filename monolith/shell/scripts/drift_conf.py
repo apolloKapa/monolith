@@ -303,8 +303,74 @@ def mode_now():
     return m if m in ("monolith", "own") else "monolith"
 
 
+def seed(mine):
+    """Once: what Settings showed on niri (scripts/niri_seed.py), where Monolith keeps your
+    borders, cursor, keyboard, mouse, gaps and screens. Only what isn't set here yet, in Settings on
+    DriftWM or in your own config. (Screens switched off on niri stay on: DriftWM can't switch one off.)"""
+    if mine.get("seeded"):
+        return False
+    mine["seeded"] = True
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import niri_seed
+        n = niri_seed.read(os.path.join(CONF, "niri"))
+    except Exception:
+        return True
+    try:
+        yours = load_toml(USER) if os.path.isfile(USER) else {}
+    except Exception:
+        yours = {}
+    def put_new(k, v):
+        if v is not None and k not in mine and get(yours, k) is None:
+            mine[k] = v
+    if "gap" in n:
+        put_new("snap.gap", float(n["gap"]))
+        put_new("snap.outer_gap", float(n["gap"]))
+    put_new("decorations.corner_radius", n.get("radius"))
+    put_new("decorations.border_width", (n.get("border_width") or 2) if n.get("border_on") else 0)
+    put_new("decorations.border_color_focused", (n.get("border_active") or "")[:7] or None)
+    put_new("decorations.border_color", (n.get("border_inactive") or "")[:7] or None)
+    put_new("cursor.theme", n.get("cursor_theme"))
+    put_new("cursor.size", n.get("cursor_size"))
+    put_new("input.keyboard.layout", n.get("kb_layout"))
+    put_new("input.keyboard.options", n.get("kb_options"))
+    put_new("input.keyboard.repeat_delay", n.get("repeat_delay"))
+    put_new("input.keyboard.repeat_rate", n.get("repeat_rate"))
+    put_new("input.keyboard.num_lock", n.get("numlock"))
+    if "mouse_speed" in n:
+        put_new("input.mouse.accel_speed", float(n["mouse_speed"]))
+    put_new("input.mouse.accel_profile", n.get("mouse_profile"))
+    put_new("input.mouse.natural_scroll", n.get("mouse_natural"))
+    put_new("input.trackpad.tap_to_click", n.get("touchpad_tap"))
+    put_new("input.trackpad.natural_scroll", n.get("touchpad_natural"))
+    put_new("input.trackpad.disable_while_typing", n.get("touchpad_dwt"))
+    put_new("effects.animation_speed", 0.5 if n.get("animations", True) else 1.0)
+    screens = mine.setdefault("outputs", {})
+    for name, o in n.get("outputs", {}).items():
+        cur = screens.setdefault(name, {})
+        # (DriftWM takes whole hertz: "2560x1440@239.970" is 240)
+        m = o.get("mode")
+        if m and "@" in m:
+            size, hz = m.split("@", 1)
+            try:
+                m = "%s@%d" % (size, round(float(hz)))
+            except ValueError:
+                m = None
+        for f, v in (("mode", m), ("scale", o.get("scale")), ("transform", o.get("transform")), ("position", o.get("position"))):
+            if v is not None and screen_ok(f, v):
+                cur.setdefault(f, v)
+        if not cur:
+            del screens[name]
+    return True
+
+
 def build(mode=None):
     os.makedirs(MINE, exist_ok=True)
+    # (the first time: Settings on niri carried over)
+    mine = load_json(SETTINGS, {})
+    if seed(mine):
+        with open(SETTINGS, "w", encoding="utf-8") as f:
+            json.dump(mine, f, indent=1)
     if mode:
         with open(KEYS, "w", encoding="utf-8") as f:
             f.write(mode + "\n")

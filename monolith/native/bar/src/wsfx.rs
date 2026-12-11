@@ -103,6 +103,8 @@ pub fn apply() {
     }
     // (DriftWM: a "workspace" is a place on its canvas, and it glides the view there itself)
     if crate::drift::here() { return; }
+    // (Umbriel slides its workspaces itself)
+    if crate::umbriel::here() { return; }
     // (sway switches workspaces at once: nothing to set; the effects are over that switch)
     if crate::sway::here() { return; }
     // (mango slides its tags itself: how long, and which way (sideways for "Slide sideways", else

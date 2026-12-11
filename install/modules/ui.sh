@@ -612,7 +612,7 @@ ask_compositor() {
         menu_add text "Monolith runs on it, so it has to be installed too ($(compositor_packages | sed 's/ $//; s/ /, /g'))."
         menu_add gap
         menu_add btn "Install $name" "" "Install $name with Monolith; your other desktops and their shells are left as they are." yes
-        menu_add btn "Pick another desktop" "" "Back to the menu, to pick niri, Hyprland, sway, mango or DriftWM." back
+        menu_add btn "Pick another desktop" "" "Back to the menu, to pick niri, Hyprland, sway, mango, DriftWM or Umbriel." back
         menu_show "$name isn't installed" 84
         case "$MENU_PICK" in
             yes) MENU_CUR=$keep_cur; return 0 ;;
@@ -641,6 +641,7 @@ run_installer_ui() {
             hyprland) dname=Hyprland; ddesc="Monolith runs as Hyprland's shell (your Hyprland config is backed up first). Enter switches to the next desktop." ;;
             sway) dname=sway; ddesc="Monolith runs as sway's shell (your sway config is backed up first; Monolith adds one line to it). Enter switches to the next desktop." ;;
             mango) dname=mango; ddesc="Monolith runs as mango's shell, with Monolith's keys (your mango config is backed up first). Enter switches to the next desktop." ;;
+            umbriel) dname=Umbriel; ddesc="Monolith runs as Umbriel's shell (your Umbriel config is backed up first). Enter switches to the next desktop." ;;
             driftwm) dname=DriftWM; ddesc="Monolith runs as DriftWM's shell (your DriftWM config is backed up first). Enter switches to niri." ;;
             *) dname=niri; ddesc="Monolith on niri: a scrolling desktop with Monolith's own keybinds and layout. Enter switches to Hyprland." ;;
         esac
@@ -654,6 +655,9 @@ run_installer_ui() {
         elif [ "$DESKTOP" = driftwm ]; then
             menu_add item "Keybinds" "$([ "$DRIFT_KEYS" = monolith ] && v_word "Monolith's" || v_word "DriftWM's")" \
                 "$([ "$DRIFT_KEYS" = monolith ] && echo "Monolith's keys, the same as on niri; DriftWM's own stay where Monolith has none. Keys in your config win." || echo "DriftWM's own keys; Monolith adds its shell's keys where they're free. Keys in your config win.")" driftkeys
+        elif [ "$DESKTOP" = umbriel ]; then
+            menu_add item "Keybinds" "$([ "$UMB_KEYS" = monolith ] && v_word "Monolith's" || v_word "Umbriel's")" \
+                "$([ "$UMB_KEYS" = monolith ] && echo "Monolith's keys, the same as on niri; Umbriel's own stay where Monolith has none. Keys in your config win." || echo "Umbriel's own keys; Monolith adds its shell's keys where they're free. Keys in your config win.")" umbkeys
         elif [ "$DESKTOP" = hyprland ]; then
             menu_add item "Keybinds" "$([ "$HYPR_KEYS" = monolith ] && v_word "Monolith's" || v_word "Keep mine")" \
                 "$([ "$HYPR_KEYS" = monolith ] && echo "Monolith's keys, the same as on niri (your other Hyprland keys are turned off)." || echo "Your own Hyprland keybinds stay as they are.")" hyprkeys
@@ -704,8 +708,9 @@ run_installer_ui() {
         menu_show "Monolith installer" 84
         case "$MENU_PICK" in
             "") ;;
-            desktop) case "$DESKTOP" in niri) DESKTOP=hyprland ;; hyprland) DESKTOP=sway ;; sway) DESKTOP=mango ;; mango) DESKTOP=driftwm ;; *) DESKTOP=niri ;; esac
-                # (DriftWM: offered where it's installed, or the AUR has it)
+            desktop) case "$DESKTOP" in niri) DESKTOP=hyprland ;; hyprland) DESKTOP=sway ;; sway) DESKTOP=mango ;; mango) DESKTOP=umbriel ;; umbriel) DESKTOP=driftwm ;; *) DESKTOP=niri ;; esac
+                # (Umbriel and DriftWM: offered where they're installed, or Arch has them)
+                if [ "$DESKTOP" = umbriel ] && ! umb_installable; then DESKTOP=driftwm; fi
                 if [ "$DESKTOP" = driftwm ] && ! drift_installable; then DESKTOP=niri; fi
                 # (one this system has no package for, Hyprland on Void say: offered only when it's there already)
                 local _n
@@ -718,6 +723,7 @@ run_installer_ui() {
             hyprkeys) HYPR_KEYS=$([ "$HYPR_KEYS" = monolith ] && echo mine || echo monolith) ;;
             swaykeys) SWAY_KEYS=$([ "$SWAY_KEYS" = monolith ] && echo own || echo monolith) ;;
             driftkeys) DRIFT_KEYS=$([ "$DRIFT_KEYS" = monolith ] && echo own || echo monolith) ;;
+            umbkeys) UMB_KEYS=$([ "$UMB_KEYS" = monolith ] && echo own || echo monolith) ;;
             hdmi) OPT_HDMI=$([ "$OPT_HDMI" = true ] && echo false || echo true) ;;
             niriextras) OPT_NIRI_EXTRAS=$([ "$OPT_NIRI_EXTRAS" = true ] && echo false || echo true) ;;
             replace) OPT_REPLACE_SHELLS=$([ "$OPT_REPLACE_SHELLS" = true ] && echo false || echo true) ;;

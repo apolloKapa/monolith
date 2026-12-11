@@ -71,7 +71,9 @@ fn look() -> Option<Vec<Value>> {
         }
     }
     let mut focus = Value::Null;
-    let windows: Vec<Value> = clients["clients"].as_array().into_iter().flatten().filter(|c| c["is_minimized"].as_bool() != Some(true)).map(|c| {
+    // (minimised ones too, on no workspace: Desktop mode's taskbar keeps them, a click brings one back)
+    let windows: Vec<Value> = clients["clients"].as_array().into_iter().flatten().map(|c| {
+        let min = c["is_minimized"].as_bool() == Some(true);
         let id = c["id"].as_u64().unwrap_or(0);
         let f = c["is_focused"].as_bool() == Some(true);
         if f { focus = json!(id); }
@@ -80,8 +82,8 @@ fn look() -> Option<Vec<Value>> {
         let (mx, my) = mon.map_or((0.0, 0.0), |m| (m["x"].as_f64().unwrap_or(0.0), m["y"].as_f64().unwrap_or(0.0)));
         let tag = c["tags"].as_array().and_then(|a| a.first()).and_then(|t| t.as_u64()).unwrap_or(1);
         let at = (c["x"].as_f64().unwrap_or(0.0) - mx, c["y"].as_f64().unwrap_or(0.0) - my);
-        let layout = json!({ "tile_pos_in_workspace_view": [at.0, at.1], "tile_size": [c["width"], c["height"]] });
-        json!({ "id": id, "title": c["title"], "workspace_id": ws_id(mi, tag), "is_focused": f, "app_id": c["appid"], "layout": layout,
+        let layout = if min { json!({ "tile_size": [c["width"], c["height"]] }) } else { json!({ "tile_pos_in_workspace_view": [at.0, at.1], "tile_size": [c["width"], c["height"]] }) };
+        json!({ "id": id, "title": c["title"], "workspace_id": if min { Value::Null } else { json!(ws_id(mi, tag)) }, "is_focused": f, "app_id": c["appid"], "layout": layout,
                 "is_floating": c["is_floating"], "focus_history": if f { 0 } else { 1 } })
     }).collect();
     let layout = ask_json("get keyboardlayout").and_then(|v| v["layout"].as_str().map(String::from)).unwrap_or_default();
@@ -136,6 +138,12 @@ pub fn focus_window(id: u64) { dispatch("focusid".into(), Some(id)); }
 /// a window closed (asked to, as its own close button does)
 pub fn close_window(id: u64) { dispatch("killclient".into(), Some(id)); }
 
+/// every window as mango tells it (all-clients)
+pub fn clients() -> Vec<Value> { ask_json("get all-clients").and_then(|v| v["clients"].as_array().cloned()).unwrap_or_default() }
+
+/// a dispatcher on a window, waited for (Desktop mode does several in order)
+pub fn dispatch_now(what: &str, id: u64) { let _ = ask(&format!("dispatch {what} client,{id}")); }
+
 /// the screens off (idle) or on again
 pub fn screens(on: bool) {
     std::thread::spawn(move || {
@@ -156,14 +164,22 @@ pub fn show_desktop() {
         let mut hidden = HIDDEN.lock().unwrap_or_else(|e| e.into_inner());
         if shown.is_empty() {
             let back: Vec<u64> = std::mem::take(&mut *hidden);
-            for id in back.iter().rev() { let _ = ask(&format!("dispatch focusid client,{id}")); }
+            for id in back.iter().rev() {
+                if let Some(c) = clients.iter().find(|c| c["id"].as_u64() == Some(*id) && c["is_minimized"].as_bool() == Some(true)) {
+                    crate::wlrtop::set_minimized(c["appid"].as_str().unwrap_or(""), c["title"].as_str().unwrap_or(""), false);
+                }
+                let _ = ask(&format!("dispatch focusid client,{id}"));
+            }
             return;
         }
         // (the focused one last: brought back last, on top)
         let mut ids: Vec<(bool, u64)> = shown.iter().filter_map(|c| Some((c["is_focused"].as_bool() == Some(true), c["id"].as_u64()?))).collect();
         ids.sort_by_key(|x| !x.0);
         *hidden = ids.iter().map(|x| x.1).collect();
-        for (_, id) in &ids { let _ = ask(&format!("dispatch minimized client,{id}")); }
+        // (mango minimises only as a taskbar asks it to, over Wayland)
+        for (_, id) in &ids {
+            if let Some(c) = clients.iter().find(|c| c["id"].as_u64() == Some(*id)) { crate::wlrtop::set_minimized(c["appid"].as_str().unwrap_or(""), c["title"].as_str().unwrap_or(""), true); }
+        }
     });
 }
 

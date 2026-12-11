@@ -2875,5 +2875,9 @@
  "Version {}": "Verze {}",
  "A desktop shell written from scratch in Rust": "Desktopový shell napsaný od nuly v Rustu",
  "CPU": "CPU",
- "GPU": "GPU"
+ "GPU": "GPU",
+ "Information": "Informace",
+ "Umbriel's keys": "Klávesy Umbriel",
+ "Applied: Umbriel uses them now": "Použito: Umbriel je nyní používá",
+ "Umbriel's config": "Konfigurace Umbriel"
 }

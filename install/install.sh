@@ -103,6 +103,7 @@ source "$MODULES_DIR/replace.sh"
 source "$MODULES_DIR/hyprland.sh"
 source "$MODULES_DIR/mango.sh"
 source "$MODULES_DIR/drift.sh"
+source "$MODULES_DIR/umbriel.sh"
 source "$MODULES_DIR/sway.sh"
 source "$MODULES_DIR/hdmi.sh"
 source "$MODULES_DIR/niripatches.sh"
@@ -122,6 +123,8 @@ DESKTOP="$(guess_desktop)"
 HYPR_KEYS="$(hypr_keys_saved)"; HYPR_KEYS="${HYPR_KEYS:-mine}"
 # (DriftWM: Monolith's keys, or its own with Monolith's shell keys added; as last time)
 DRIFT_KEYS="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/driftwm/monolith/keys" 2>/dev/null)"; case "$DRIFT_KEYS" in own) ;; *) DRIFT_KEYS=monolith ;; esac
+# (Umbriel: the same choice)
+UMB_KEYS="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/umbriel/monolith/keys" 2>/dev/null)"; case "$UMB_KEYS" in own) ;; *) UMB_KEYS=monolith ;; esac
 # (sway: the same choice; Monolith's keys unless you kept yours last time)
 SWAY_KEYS="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/sway/monolith/keys" 2>/dev/null)"; case "$SWAY_KEYS" in own) ;; *) SWAY_KEYS=monolith ;; esac
 
@@ -161,7 +164,7 @@ fi
 STEP_PLAN=("Packages")
 [ "$OPT_REPLACE_SHELLS" = true ] && STEP_PLAN+=("Other shells")
 STEP_PLAN+=("Monolith shell")
-case "$DESKTOP" in hyprland) STEP_PLAN+=("Hyprland") ;; mango) STEP_PLAN+=("mango") ;; driftwm) STEP_PLAN+=("DriftWM") ;; sway) STEP_PLAN+=("sway") ;; *) STEP_PLAN+=("niri") ;; esac
+case "$DESKTOP" in hyprland) STEP_PLAN+=("Hyprland") ;; mango) STEP_PLAN+=("mango") ;; driftwm) STEP_PLAN+=("DriftWM") ;; umbriel) STEP_PLAN+=("Umbriel") ;; sway) STEP_PLAN+=("sway") ;; *) STEP_PLAN+=("niri") ;; esac
 [ "$OPT_HDMI" = true ] && [ "$(hdmi_target)" = aquamarine ] && ! hdmi_patched && STEP_PLAN+=("HDMI scaling")
 [ "$(hdmi_target)" = niri ] && niri_patches_wanted && ! niri_all_patched && STEP_PLAN+=("niri patches")
 [ "$OPT_SDDM" = true ] && STEP_PLAN+=("Login screen")
@@ -259,6 +262,11 @@ elif [ "$DESKTOP" = driftwm ]; then
     step "DriftWM"
     drift_switch "$DRIFT_KEYS" || true
     upgrade_local_bin_commands
+elif [ "$DESKTOP" = umbriel ]; then
+    # Monolith as Umbriel's shell (backs up ~/.config/umbriel; `monolith umbriel off` undoes it)
+    step "Umbriel"
+    umb_switch "$UMB_KEYS" || true
+    upgrade_local_bin_commands
 elif [ "$DESKTOP" = sway ]; then
     # Monolith as sway's shell (backs up ~/.config/sway; `monolith sway off` undoes it)
     step "sway"
@@ -350,6 +358,10 @@ elif [ -n "${MANGO_INSTANCE_SIGNATURE:-}" ] && [ "$SHELL_WAS_RUNNING" = true ] &
     MONOLITH_STARTED=true
 # (DriftWM with Monolith as its shell: the same)
 elif [ "${XDG_CURRENT_DESKTOP:-}" = driftwm ] && [ "$SHELL_WAS_RUNNING" = true ] && drift_switched; then
+    "$BIN_DIR/monolith" start >/dev/null 2>&1 < /dev/null
+    MONOLITH_STARTED=true
+# (Umbriel with Monolith as its shell: the same)
+elif [ -n "${UMBRIEL_SOCKET:-}" ] && [ "$SHELL_WAS_RUNNING" = true ] && umb_switched; then
     "$BIN_DIR/monolith" start >/dev/null 2>&1 < /dev/null
     MONOLITH_STARTED=true
 # (sway with Monolith as its shell: the same)

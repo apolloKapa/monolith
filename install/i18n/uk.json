@@ -10,7 +10,6 @@
  "Leave": "Вийти",
  "Close the installer.": "Закрити встановлювач.",
  "Leave the installer?": "Вийти зі встановлювача?",
- "Monolith is a desktop shell for niri, Hyprland, sway, mango and DriftWM: the bar, the menus, the settings, the lock screen and everything around them.": "Monolith — це оболонка робочого столу для niri, Hyprland, sway, mango і DriftWM: панель, меню, налаштування, екран блокування і все навколо них.",
  "Version": "Версія",
  "Installed now": "Встановлено зараз",
  "User": "Користувач",
@@ -187,5 +186,15 @@
  "Your sway config stays yours: Monolith's part is one line at its end. `monolith sway off` takes it out.": "Ваша конфігурація sway лишається вашою: частина Monolith — це один рядок у її кінці. `monolith sway off` прибирає його.",
  "sway isn't installed (it couldn't be installed from your distribution's packages). Install sway, then run `monolith sway on`.": "sway не встановлено (його не вдалося встановити з пакетів вашого дистрибутива). Встановіть sway, потім виконайте `monolith sway on`.",
  "sway comes as SwayFX: the same sway, with round window corners. It takes the place of plain sway.": "sway встановлюється як SwayFX: той самий sway, із заокругленими кутами вікон. Він замінює звичайний sway.",
- "SwayFX (sway with round corners) isn't packaged for {}: plain sway is installed, with square window corners.": "SwayFX (sway із заокругленими кутами) не має пакета для {}: встановлюється звичайний sway, з прямими кутами вікон."
+ "SwayFX (sway with round corners) isn't packaged for {}: plain sway is installed, with square window corners.": "SwayFX (sway із заокругленими кутами) не має пакета для {}: встановлюється звичайний sway, з прямими кутами вікон.",
+ "Monolith is a desktop shell for niri, Hyprland, sway, mango, DriftWM and Umbriel: the bar, the menus, the settings, the lock screen and everything around them.": "Monolith — це оболонка робочого столу для niri, Hyprland, sway, mango, DriftWM і Umbriel: панель, меню, налаштування, екран блокування і все навколо них.",
+ "Scrolling, tiling and floating layouts in one, with blur and smooth animations. Monolith runs as its shell.": "Прокручування, плитки й плаваючі вікна в одному, з розмиттям і плавними анімаціями. Monolith працює як його оболонка.",
+ "Umbriel's": "Клавіші Umbriel",
+ "Monolith's keys, the same as on niri; Umbriel's own stay where Monolith has none. Keys in your config win.": "Клавіші Monolith, такі самі, як у niri; власні клавіші Umbriel лишаються там, де Monolith своїх не має. Клавіші з вашої конфігурації мають перевагу.",
+ "Umbriel's own keys; Monolith adds its shell's keys where they're free. Keys in your config win.": "Власні клавіші Umbriel; Monolith додає клавіші своєї оболонки там, де вони вільні. Клавіші з вашої конфігурації мають перевагу.",
+ "Umbriel isn't packaged for {}. Install it first (github.com/noctalia-dev/umbriel: from source, or its Nix flake), then run the installer again.": "Для {} немає пакета Umbriel. Спершу встановіть його (github.com/noctalia-dev/umbriel: з вихідного коду або через Nix flake), потім знову запустіть інсталятор.",
+ "Monolith is running again on Umbriel, updated.": "Monolith знову працює в Umbriel, оновлений.",
+ "Log out and pick Umbriel on the login screen: Monolith starts there.": "Вийдіть із сеансу й виберіть Umbriel на екрані входу: там запуститься Monolith.",
+ "Your Umbriel config is now ~/.config/umbriel/monolith/my-config.toml: edit that one. `monolith umbriel off` undoes the switch.": "Ваша конфігурація Umbriel тепер ~/.config/umbriel/monolith/my-config.toml: редагуйте її. `monolith umbriel off` скасовує перехід.",
+ "Umbriel isn't installed (it couldn't be installed). Install Umbriel, then run `monolith umbriel on`.": "Umbriel не встановлено (його не вдалося встановити). Встановіть Umbriel, потім виконайте `monolith umbriel on`."
 }

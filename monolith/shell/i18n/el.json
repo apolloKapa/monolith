@@ -2875,5 +2875,9 @@
  "Version {}": "Έκδοση {}",
  "A desktop shell written from scratch in Rust": "Ένα κέλυφος επιφάνειας εργασίας γραμμένο από την αρχή σε Rust",
  "CPU": "CPU",
- "GPU": "GPU"
+ "GPU": "GPU",
+ "Information": "Πληροφορίες",
+ "Umbriel's keys": "Πλήκτρα του Umbriel",
+ "Applied: Umbriel uses them now": "Εφαρμόστηκε: το Umbriel τα χρησιμοποιεί τώρα",
+ "Umbriel's config": "Ρυθμίσεις του Umbriel"
 }

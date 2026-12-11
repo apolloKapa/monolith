@@ -10,7 +10,6 @@
  "Leave": "Wyjdź",
  "Close the installer.": "Zamknij instalator.",
  "Leave the installer?": "Wyjść z instalatora?",
- "Monolith is a desktop shell for niri, Hyprland, sway, mango and DriftWM: the bar, the menus, the settings, the lock screen and everything around them.": "Monolith to powłoka pulpitu dla niri, Hyprland, sway, mango i DriftWM: pasek, menu, ustawienia, ekran blokady i wszystko wokół nich.",
  "Version": "Wersja",
  "Installed now": "Zainstalowana teraz",
  "User": "Użytkownik",
@@ -187,5 +186,15 @@
  "Your sway config stays yours: Monolith's part is one line at its end. `monolith sway off` takes it out.": "Twoja konfiguracja sway pozostaje twoja: część Monolith to jedna linia na jej końcu. `monolith sway off` ją usuwa.",
  "sway isn't installed (it couldn't be installed from your distribution's packages). Install sway, then run `monolith sway on`.": "sway nie jest zainstalowany (nie udało się go zainstalować z pakietów twojej dystrybucji). Zainstaluj sway, a potem uruchom `monolith sway on`.",
  "sway comes as SwayFX: the same sway, with round window corners. It takes the place of plain sway.": "sway instaluje się jako SwayFX: ten sam sway, z zaokrąglonymi rogami okien. Zastępuje zwykły sway.",
- "SwayFX (sway with round corners) isn't packaged for {}: plain sway is installed, with square window corners.": "SwayFX (sway z zaokrąglonymi rogami) nie ma pakietu dla {}: instalowany jest zwykły sway, z kwadratowymi rogami."
+ "SwayFX (sway with round corners) isn't packaged for {}: plain sway is installed, with square window corners.": "SwayFX (sway z zaokrąglonymi rogami) nie ma pakietu dla {}: instalowany jest zwykły sway, z kwadratowymi rogami.",
+ "Monolith is a desktop shell for niri, Hyprland, sway, mango, DriftWM and Umbriel: the bar, the menus, the settings, the lock screen and everything around them.": "Monolith to powłoka pulpitu dla niri, Hyprland, sway, mango, DriftWM i Umbriel: pasek, menu, ustawienia, ekran blokady i wszystko wokół nich.",
+ "Scrolling, tiling and floating layouts in one, with blur and smooth animations. Monolith runs as its shell.": "Układy przewijane, kafelkowe i pływające w jednym, z rozmyciem i płynnymi animacjami. Monolith działa jako jego powłoka.",
+ "Umbriel's": "Skróty Umbriel",
+ "Monolith's keys, the same as on niri; Umbriel's own stay where Monolith has none. Keys in your config win.": "Skróty Monolith, takie same jak w niri; własne skróty Umbriel zostają tam, gdzie Monolith nie ma swoich. Skróty z twojej konfiguracji mają pierwszeństwo.",
+ "Umbriel's own keys; Monolith adds its shell's keys where they're free. Keys in your config win.": "Własne skróty Umbriel; Monolith dodaje skróty swojej powłoki tam, gdzie są wolne. Skróty z twojej konfiguracji mają pierwszeństwo.",
+ "Umbriel isn't packaged for {}. Install it first (github.com/noctalia-dev/umbriel: from source, or its Nix flake), then run the installer again.": "Umbriel nie ma pakietu dla {}. Najpierw go zainstaluj (github.com/noctalia-dev/umbriel: ze źródeł lub przez flake Nix), potem uruchom instalator ponownie.",
+ "Monolith is running again on Umbriel, updated.": "Monolith znów działa w Umbriel, zaktualizowany.",
+ "Log out and pick Umbriel on the login screen: Monolith starts there.": "Wyloguj się i wybierz Umbriel na ekranie logowania: tam uruchomi się Monolith.",
+ "Your Umbriel config is now ~/.config/umbriel/monolith/my-config.toml: edit that one. `monolith umbriel off` undoes the switch.": "Twoja konfiguracja Umbriel to teraz ~/.config/umbriel/monolith/my-config.toml: edytuj ten plik. `monolith umbriel off` cofa zmianę.",
+ "Umbriel isn't installed (it couldn't be installed). Install Umbriel, then run `monolith umbriel on`.": "Umbriel nie jest zainstalowany (nie udało się go zainstalować). Zainstaluj Umbriel, a potem uruchom `monolith umbriel on`."
 }

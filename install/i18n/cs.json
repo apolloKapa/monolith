@@ -10,7 +10,6 @@
  "Leave": "Odejít",
  "Close the installer.": "Zavřít instalátor.",
  "Leave the installer?": "Odejít z instalátoru?",
- "Monolith is a desktop shell for niri, Hyprland, sway, mango and DriftWM: the bar, the menus, the settings, the lock screen and everything around them.": "Monolith je desktopový shell pro niri, Hyprland, sway, mango a DriftWM: lišta, nabídky, nastavení, zamykací obrazovka a všechno kolem nich.",
  "Version": "Verze",
  "Installed now": "Nyní nainstalováno",
  "User": "Uživatel",
@@ -189,5 +188,15 @@
  "Your sway config stays yours: Monolith's part is one line at its end. `monolith sway off` takes it out.": "Tvoje konfigurace sway zůstává tvoje: část Monolithu je jeden řádek na jejím konci. `monolith sway off` ho odebere.",
  "sway isn't installed (it couldn't be installed from your distribution's packages). Install sway, then run `monolith sway on`.": "sway není nainstalovaný (nepodařilo se ho nainstalovat z balíčků tvé distribuce). Nainstaluj sway a pak spusť `monolith sway on`.",
  "sway comes as SwayFX: the same sway, with round window corners. It takes the place of plain sway.": "sway se instaluje jako SwayFX: stejný sway, s kulatými rohy oken. Nahradí obyčejný sway.",
- "SwayFX (sway with round corners) isn't packaged for {}: plain sway is installed, with square window corners.": "SwayFX (sway s kulatými rohy) pro {} není zabalený: instaluje se obyčejný sway, s hranatými rohy oken."
+ "SwayFX (sway with round corners) isn't packaged for {}: plain sway is installed, with square window corners.": "SwayFX (sway s kulatými rohy) pro {} není zabalený: instaluje se obyčejný sway, s hranatými rohy oken.",
+ "Monolith is a desktop shell for niri, Hyprland, sway, mango, DriftWM and Umbriel: the bar, the menus, the settings, the lock screen and everything around them.": "Monolith je desktopový shell pro niri, Hyprland, sway, mango, DriftWM a Umbriel: lišta, nabídky, nastavení, zamykací obrazovka a všechno kolem nich.",
+ "Scrolling, tiling and floating layouts in one, with blur and smooth animations. Monolith runs as its shell.": "Posuvné, dlaždicové i plovoucí rozvržení v jednom, s rozmazáním a plynulými animacemi. Monolith běží jako jeho shell.",
+ "Umbriel's": "Klávesy Umbriel",
+ "Monolith's keys, the same as on niri; Umbriel's own stay where Monolith has none. Keys in your config win.": "Klávesy Monolithu, stejné jako v niri; vlastní klávesy Umbriel zůstávají tam, kde Monolith žádné nemá. Klávesy ve tvé konfiguraci mají přednost.",
+ "Umbriel's own keys; Monolith adds its shell's keys where they're free. Keys in your config win.": "Vlastní klávesy Umbriel; Monolith přidá klávesy svého shellu tam, kde jsou volné. Klávesy ve tvé konfiguraci mají přednost.",
+ "Umbriel isn't packaged for {}. Install it first (github.com/noctalia-dev/umbriel: from source, or its Nix flake), then run the installer again.": "Umbriel pro {} nemá balíček. Nejdřív ho nainstaluj (github.com/noctalia-dev/umbriel: ze zdrojového kódu nebo přes Nix flake) a pak spusť instalátor znovu.",
+ "Monolith is running again on Umbriel, updated.": "Monolith zase běží v Umbriel, aktualizovaný.",
+ "Log out and pick Umbriel on the login screen: Monolith starts there.": "Odhlas se a na přihlašovací obrazovce vyber Umbriel: tam se Monolith spustí.",
+ "Your Umbriel config is now ~/.config/umbriel/monolith/my-config.toml: edit that one. `monolith umbriel off` undoes the switch.": "Tvoje konfigurace Umbriel je teď ~/.config/umbriel/monolith/my-config.toml: uprav tu. `monolith umbriel off` přepnutí vrátí.",
+ "Umbriel isn't installed (it couldn't be installed). Install Umbriel, then run `monolith umbriel on`.": "Umbriel není nainstalovaný (nepodařilo se ho nainstalovat). Nainstaluj Umbriel a pak spusť `monolith umbriel on`."
 }

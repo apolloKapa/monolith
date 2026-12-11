@@ -18,7 +18,7 @@ pub fn wanted() -> Option<(f64, f64)> {
 
 /// the desktop being run (what the values are written for)
 pub fn desktop() -> &'static str {
-    if crate::hypr::here() { "hyprland" } else if crate::mango::here() { "mango" } else if crate::drift::here() { "driftwm" } else if crate::sway::here() { "sway" } else { "niri" }
+    if crate::hypr::here() { "hyprland" } else if crate::mango::here() { "mango" } else if crate::drift::here() { "driftwm" } else if crate::umbriel::here() { "umbriel" } else if crate::sway::here() { "sway" } else { "niri" }
 }
 
 /// Called with every refresh: written (on a thread of its own) when something changed
@@ -43,6 +43,7 @@ fn apply(desk: &str, f: f64, u: f64) {
         }
         "mango" => { let _ = crate::prefs::mango_set(&[("focused_opacity", num(f)), ("unfocused_opacity", num(u))]); }
         "driftwm" => { let _ = crate::prefs::drift_set(&[("decorations.opacity_focused", Value::from(f)), ("decorations.opacity", Value::from(u))]); }
+        "umbriel" => { let _ = crate::prefs::umbriel_set(&[("monolith.opacity.focused", Value::from(f)), ("monolith.opacity.unfocused", Value::from(u))]); }
         "sway" => { let _ = crate::prefs::sway_opacity(f); }
         _ => {
             let Some(dir) = crate::makepal::shell_dir() else { return };

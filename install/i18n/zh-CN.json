@@ -10,7 +10,6 @@
  "Leave": "离开",
  "Close the installer.": "关闭安装程序。",
  "Leave the installer?": "要离开安装程序吗？",
- "Monolith is a desktop shell for niri, Hyprland, sway, mango and DriftWM: the bar, the menus, the settings, the lock screen and everything around them.": "Monolith 是为 niri、Hyprland、sway、mango 和 DriftWM 打造的桌面外壳：状态栏、菜单、设置、锁屏，以及围绕它们的一切。",
  "Version": "版本",
  "Installed now": "当前已安装",
  "User": "用户",
@@ -187,5 +186,15 @@
  "Your sway config stays yours: Monolith's part is one line at its end. `monolith sway off` takes it out.": "你的 sway 配置仍归你所有：Monolith 的部分只是末尾的一行。`monolith sway off` 会把它移除。",
  "sway isn't installed (it couldn't be installed from your distribution's packages). Install sway, then run `monolith sway on`.": "sway 未安装（无法从发行版的软件包安装）。请安装 sway，然后运行 `monolith sway on`。",
  "sway comes as SwayFX: the same sway, with round window corners. It takes the place of plain sway.": "sway 以 SwayFX 安装：同样的 sway，窗口带圆角。它会替换普通 sway。",
- "SwayFX (sway with round corners) isn't packaged for {}: plain sway is installed, with square window corners.": "{} 没有 SwayFX（带圆角的 sway）的软件包：将安装普通 sway，窗口为直角。"
+ "SwayFX (sway with round corners) isn't packaged for {}: plain sway is installed, with square window corners.": "{} 没有 SwayFX（带圆角的 sway）的软件包：将安装普通 sway，窗口为直角。",
+ "Monolith is a desktop shell for niri, Hyprland, sway, mango, DriftWM and Umbriel: the bar, the menus, the settings, the lock screen and everything around them.": "Monolith 是为 niri、Hyprland、sway、mango、DriftWM 和 Umbriel 打造的桌面外壳：状态栏、菜单、设置、锁屏，以及围绕它们的一切。",
+ "Scrolling, tiling and floating layouts in one, with blur and smooth animations. Monolith runs as its shell.": "滚动、平铺和浮动布局合而为一，带模糊和流畅动画。Monolith 作为它的外壳运行。",
+ "Umbriel's": "Umbriel 的",
+ "Monolith's keys, the same as on niri; Umbriel's own stay where Monolith has none. Keys in your config win.": "Monolith 的按键，与 niri 上相同；Monolith 没有的地方保留 Umbriel 自己的按键。配置文件中的按键优先。",
+ "Umbriel's own keys; Monolith adds its shell's keys where they're free. Keys in your config win.": "Umbriel 自己的按键；Monolith 在空闲处加入其外壳的按键。配置文件中的按键优先。",
+ "Umbriel isn't packaged for {}. Install it first (github.com/noctalia-dev/umbriel: from source, or its Nix flake), then run the installer again.": "{} 没有 Umbriel 的软件包。请先安装它（github.com/noctalia-dev/umbriel：从源码或其 Nix flake），然后重新运行安装程序。",
+ "Monolith is running again on Umbriel, updated.": "Monolith 已在 Umbriel 上重新运行，已更新。",
+ "Log out and pick Umbriel on the login screen: Monolith starts there.": "注销后在登录界面选择 Umbriel：Monolith 会在那里启动。",
+ "Your Umbriel config is now ~/.config/umbriel/monolith/my-config.toml: edit that one. `monolith umbriel off` undoes the switch.": "你的 Umbriel 配置现在是 ~/.config/umbriel/monolith/my-config.toml：请编辑这个文件。`monolith umbriel off` 可撤销切换。",
+ "Umbriel isn't installed (it couldn't be installed). Install Umbriel, then run `monolith umbriel on`.": "Umbriel 未安装（无法安装）。请安装 Umbriel，然后运行 `monolith umbriel on`。"
 }

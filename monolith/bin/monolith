@@ -22,12 +22,13 @@
 #   monolith remove [--yes]                       take Monolith off this computer (asks first)
 #   monolith migrate                              point an older niri config at this shell
 #   monolith niri-config                          Monolith's niri config into ~/.config/niri (yours backed up)
-#   monolith session [niri | mango | driftwm | sway]  the desktop, from the text console (OpenBSD: no login screen)
+#   monolith session [niri | mango | driftwm | sway | umbriel]  the desktop, from the text console (OpenBSD: no login screen)
 #   monolith driftwm on|off|keys monolith|own    Monolith as the shell on DriftWM (its config made from yours)
+#   monolith umbriel on|off|keys monolith|own    Monolith as the shell on Umbriel (its config made from yours)
 #   monolith sway on|off|keys monolith|own       Monolith as the shell on sway (one line added to your config)
 #   monolith native [on | check]                  the shell's program (on: this checkout's build, installed)
 #   monolith version                              the version installed
-# Works on niri, Hyprland, mango, DriftWM and sway (on Hyprland, from hyprland.conf: exec-once = monolith start --login).
+# Works on niri, Hyprland, mango, DriftWM, sway and Umbriel (on Hyprland, from hyprland.conf: exec-once = monolith start --login).
 
 # (OpenBSD's sh, ksh, has aliases of its own: "stop" is kill -STOP, which broke this script's stop()
 # function. None of them is wanted here; the script is read a command at a time, so they go first)
@@ -152,7 +153,7 @@ $(tail -n 15 "$log")"
             *) set -- "$t" -e ;;
         esac
         # (started by the compositor, so it's a window there whatever started this)
-        if on_hyprland || on_mango || on_drift || on_sway; then setsid -f "$@" sh -c 'printf "%s\n\n" "$1"; exec "${SHELL:-/bin/sh}" -i' _ "$msg" >/dev/null 2>&1 < /dev/null
+        if on_hyprland || on_mango || on_drift || on_sway || on_umbriel; then setsid -f "$@" sh -c 'printf "%s\n\n" "$1"; exec "${SHELL:-/bin/sh}" -i' _ "$msg" >/dev/null 2>&1 < /dev/null
         else niri msg action spawn -- "$@" sh -c 'printf "%s\n\n" "$1"; exec "${SHELL:-/bin/sh}" -i' _ "$msg" 2>/dev/null; fi
         return
     done
@@ -198,7 +199,7 @@ native_run() {
     done
 }
 compositor_alive() {
-    if on_hyprland; then hyprctl version >/dev/null 2>&1; elif on_mango; then mmsg get version >/dev/null 2>&1; elif on_drift; then driftwm msg state >/dev/null 2>&1; elif on_sway; then swaymsg -t get_version >/dev/null 2>&1; else niri msg version >/dev/null 2>&1; fi
+    if on_hyprland; then hyprctl version >/dev/null 2>&1; elif on_mango; then mmsg get version >/dev/null 2>&1; elif on_drift; then driftwm msg state >/dev/null 2>&1; elif on_umbriel; then umbriel workspaces >/dev/null 2>&1; elif on_sway; then swaymsg -t get_version >/dev/null 2>&1; else niri msg version >/dev/null 2>&1; fi
 }
 # a menu by its keybind name, in the native shell: what it has, and a word about the rest
 native_msg() {
@@ -234,8 +235,10 @@ on_hyprland() { [ -n "$HYPRLAND_INSTANCE_SIGNATURE" ]; }
 on_mango() { [ -n "$MANGO_INSTANCE_SIGNATURE" ]; }
 # DriftWM: it names itself in XDG_CURRENT_DESKTOP for everything it starts
 on_drift() { case ":${XDG_CURRENT_DESKTOP:-}:" in *:driftwm:* | *:DriftWM:*) return 0 ;; esac; [ -n "${DRIFTWM_SOCKET:-}" ]; }
+# Umbriel: its IPC socket's path, set for everything it starts; it names itself in XDG_CURRENT_DESKTOP too
+on_umbriel() { [ -n "${UMBRIEL_SOCKET:-}" ] && return 0; case ":${XDG_CURRENT_DESKTOP:-}:" in *:Umbriel:* | *:umbriel:*) return 0 ;; esac; return 1; }
 # sway: its IPC socket's path, set for everything it starts (the others first: they can run in it)
-on_sway() { [ -n "${SWAYSOCK:-}" ] && [ -S "$SWAYSOCK" ] && ! on_hyprland && ! on_mango && ! on_drift && [ -z "${NIRI_SOCKET:-}" ]; }
+on_sway() { [ -n "${SWAYSOCK:-}" ] && [ -S "$SWAYSOCK" ] && ! on_hyprland && ! on_mango && ! on_drift && ! on_umbriel && [ -z "${NIRI_SOCKET:-}" ]; }
 # A session D-Bus for mango where the login has none. mango's own login entry starts it bare
 # (Exec=mango; niri's and Hyprland's go through dbus-run-session), so without systemd's user bus
 # there was none at all: no notifications, no tray, no media keys, no portals (file pickers,
@@ -284,7 +287,7 @@ start() {
         return 1
     fi
     self=$(readlink -f "$0")
-    if on_hyprland || on_mango || on_drift || on_sway; then setsid -f sh "$self" native-run >/dev/null 2>&1 < /dev/null
+    if on_hyprland || on_mango || on_drift || on_sway || on_umbriel; then setsid -f sh "$self" native-run >/dev/null 2>&1 < /dev/null
     else niri msg action spawn -- sh "$self" native-run; fi
 }
 # What the installer does in a home, for a system package (NixOS), where no installer runs: done
@@ -361,7 +364,7 @@ first_login() {
     packaged || return 0
     state="${XDG_STATE_HOME:-$HOME/.local/state}/monolith"
     mkdir -p "$state" 2>/dev/null || return 0
-    on_hyprland || on_mango || on_drift || on_sway || niri_first
+    on_hyprland || on_mango || on_drift || on_sway || on_umbriel || niri_first
     if [ ! -e "$state/wallpapers.seeded" ] && [ -d /etc/monolith/wallpapers ]; then
         dir=$("$(native_bin)" get wallpaper.dir 2>/dev/null | tr -d '"')
         case "$dir" in /*) ;; *) dir="$HOME/Pictures/Wallpapers" ;; esac
@@ -387,7 +390,7 @@ first_login() {
 login_once() {
     packaged || return 0
     rt="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
-    id=$(printf '%s' "${NIRI_SOCKET:-${HYPRLAND_INSTANCE_SIGNATURE:-${MANGO_INSTANCE_SIGNATURE:-${DRIFTWM_SOCKET:-${SWAYSOCK:-}}}}}" | tr -c 'A-Za-z0-9._-' '_')
+    id=$(printf '%s' "${NIRI_SOCKET:-${HYPRLAND_INSTANCE_SIGNATURE:-${MANGO_INSTANCE_SIGNATURE:-${DRIFTWM_SOCKET:-${SWAYSOCK:-${UMBRIEL_SOCKET:-}}}}}}" | tr -c 'A-Za-z0-9._-' '_')
     # (DriftWM: its socket's name is the session's)
     [ -z "$id" ] && on_drift && id=$(printf 'driftwm-%s' "${WAYLAND_DISPLAY##*/}" | tr -c 'A-Za-z0-9._-' '_')
     [ -n "$id" ] && [ -d "$rt" ] || return 0
@@ -622,6 +625,10 @@ case "$1" in
         if [ "$2" = "--login" ] && on_drift && [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/driftwm/monolith/keys" ]; then
             (said=$(python3 "$here/shell/scripts/drift_conf.py" build 2>&1); case "$said" in *'"ok": true'*) ;; *) sleep 4; notify-send -a Monolith "DriftWM's config" "$said" 2>/dev/null ;; esac) >/dev/null 2>&1 &
         fi
+        # (Umbriel: the same, its config made again from yours and Monolith's; it reads it again itself)
+        if [ "$2" = "--login" ] && on_umbriel && [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/umbriel/monolith/keys" ]; then
+            (said=$(python3 "$here/shell/scripts/umbriel_conf.py" build 2>&1); case "$said" in *'"ok": true'*) ;; *) sleep 4; notify-send -a Monolith "Umbriel's config" "$said" 2>/dev/null ;; esac) >/dev/null 2>&1 &
+        fi
         ;;
     stop) stop_shell ;;
     # the sound looked at as at login (and put right if it's broken), saying what it found
@@ -696,11 +703,12 @@ case "$1" in
             exec "$(native_bin)" msg capture photo "$([ $full = 1 ] && echo screen || echo region)" "$([ $edit = 1 ] && echo edit)"
         fi
         # --full alone (or the shell not running): the compositor's own, saved and copied
-        if ! on_hyprland && ! on_mango && ! on_drift && ! on_sway; then [ $full = 1 ] && exec niri msg action screenshot-screen; exec niri msg action screenshot; fi
+        if ! on_hyprland && ! on_mango && ! on_drift && ! on_sway && ! on_umbriel; then [ $full = 1 ] && exec niri msg action screenshot-screen; exec niri msg action screenshot; fi
         mkdir -p "$shots"; f="$shots/Screenshot from $(date '+%Y-%m-%d %H-%M-%S').png"
         if [ $full = 1 ]; then
             if on_mango; then mon=$(mmsg get all-monitors | python3 -c 'import json,sys; print(next(m["name"] for m in json.load(sys.stdin)["monitors"] if m.get("active")))')
             elif on_sway; then mon=$(swaymsg -t get_outputs | python3 -c 'import json,sys; print(next(o["name"] for o in json.load(sys.stdin) if o.get("focused")))')
+            elif on_umbriel; then mon=$(umbriel outputs --json | python3 -c 'import json,sys; v=json.load(sys.stdin); v=v.get("ok", v) if isinstance(v, dict) else v; print(next(o["name"] for o in v if o.get("focused")))')
             elif on_drift; then mon=$(driftwm msg --json state | python3 -c 'import json,sys; print(next(o["name"] for o in json.load(sys.stdin)["Ok"]["State"]["outputs"] if o.get("active")))')
             else mon=$(hyprctl monitors -j | python3 -c 'import json,sys; print(next(m["name"] for m in json.load(sys.stdin) if m.get("focused")))'); fi
             grim -o "$mon" "$f" || exit 1
@@ -852,7 +860,7 @@ case "$1" in
         if [ -z "$what" ]; then
             # (the desktop the installer set Monolith up on, from its record)
             what=$(sed -n 's/^SELECTED_COMPOSITORS="\{0,1\}\([a-z]*\).*/\1/p' "${XDG_STATE_HOME:-$HOME/.local/state}/monolith/version" 2>/dev/null | head -n 1)
-            case "$what" in niri | mango | driftwm | sway) ;; *) what=niri ;; esac
+            case "$what" in niri | mango | driftwm | sway | umbriel) ;; *) what=niri ;; esac
             command -v "$what" >/dev/null 2>&1 || { command -v niri >/dev/null 2>&1 && what=niri || what=mango; }
         fi
         case "$what" in
@@ -864,7 +872,9 @@ case "$1" in
             driftwm) if command -v driftwm-session >/dev/null 2>&1 && [ "$(uname -s)" != OpenBSD ]; then exec driftwm-session
                      else exec dbus-run-session -- driftwm; fi ;;
             sway) exec dbus-run-session -- sway ;;
-            *) echo "monolith session [niri | mango | driftwm | sway]" >&2; exit 1 ;;
+            # (its own launcher: the login shell's environment, and a D-Bus session when there's none)
+            umbriel) if command -v start-umbriel >/dev/null 2>&1; then exec start-umbriel; else exec dbus-run-session -- umbriel; fi ;;
+            *) echo "monolith session [niri | mango | driftwm | sway | umbriel]" >&2; exit 1 ;;
         esac
         ;;
     mango)
@@ -911,6 +921,32 @@ case "$1" in
                echo "monolith driftwm keys monolith|own  Monolith's key layout, or DriftWM's own keys"
                echo "monolith driftwm off                put DriftWM's config back as it was"
                if drift_switched; then echo "(now: on)"; else echo "(now: off)"; fi ;;
+        esac
+        ;;
+    # Monolith as the shell on Umbriel too (or not): makes ~/.config/umbriel/config.toml from yours
+    # (kept as monolith/my-config.toml) and Monolith's, with a backup of the folder
+    umbriel)
+        if [ -z "$MONOLITH_BASH" ] && command -v bash >/dev/null 2>&1; then MONOLITH_BASH=1; export MONOLITH_BASH; exec bash "$0" "$@"; fi
+        mod=""
+        for i in "$here/install/modules/umbriel.sh" "$HOME/.local/share/monolith/install/modules/umbriel.sh" "$here/../install/modules/umbriel.sh"; do
+            [ -f "$i" ] && { mod="$i"; break; }
+        done
+        [ -n "$mod" ] || { echo "Monolith's installer files aren't here; run: monolith install" >&2; exit 1; }
+        C_GREEN=$'\e[32m'; C_YELLOW=$'\e[33m'; C_RED=$'\e[31m'; C_CYAN=$'\e[36m'; RESET=$'\e[0m'
+        . "$mod"
+        case "$2" in
+            on) case "${3:-}" in --own-keys) umb_switch own ;; *) umb_switch ;; esac ;;
+            off) umb_undo ;;
+            keys)
+                case "${3:-}" in
+                    monolith | own) umb_switched || { echo "Monolith isn't set up on Umbriel: monolith umbriel on" >&2; exit 1; }
+                                    umb_build --keys "$3" && echo "Umbriel's keys: $([ "$3" = own ] && echo "its own, with Monolith's shell keys where they're free" || echo "Monolith's, as on niri")" ;;
+                    *) echo "monolith umbriel keys monolith|own  (now: $(python3 "$(_umb_conf)" keys 2>/dev/null))" ;;
+                esac ;;
+            *) echo "monolith umbriel on [--own-keys]   use Monolith as the shell on Umbriel (backs up ~/.config/umbriel)"
+               echo "monolith umbriel keys monolith|own  Monolith's key layout, or Umbriel's own keys"
+               echo "monolith umbriel off                put Umbriel's config back as it was"
+               if umb_switched; then echo "(now: on)"; else echo "(now: off)"; fi ;;
         esac
         ;;
     # Monolith as the shell on sway too (or not): one line at the end of your sway config loads its

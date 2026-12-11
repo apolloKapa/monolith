@@ -1,0 +1,303 @@
+//! Umbriel (noctalia-dev/umbriel): scrolling, dwindle, master and stacking layouts, workspaces of
+//! each screen's own. Its IPC socket (UMBRIEL_SOCKET, else $XDG_RUNTIME_DIR/umbriel-$WAYLAND_DISPLAY.sock)
+//! answers one JSON request per line, `{"ok": …}` or `{"err": "…"}`, and on `subscribe` sends a
+//! whole snapshot of a family (windows, workspaces, outputs, keyboard_layout) each time it changes.
+//! As for DriftWM and mango, a fresh look goes out as niri's events would.
+//!
+//! Umbriel names windows and workspaces with strings. Here a window gets a number the first time
+//! it's seen (kept for as long as the shell runs), and a workspace is its screen's place in the
+//! list times 100 plus its own place on that screen, as on mango and DriftWM.
+
+use std::collections::{BTreeMap, HashMap};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use calloop::channel::Sender;
+use serde_json::{json, Value};
+
+fn socket() -> Option<String> {
+    if let Some(s) = std::env::var("UMBRIEL_SOCKET").ok().filter(|s| !s.is_empty()) { return Some(s); }
+    let rt = std::env::var("XDG_RUNTIME_DIR").ok()?;
+    let wd = std::env::var("WAYLAND_DISPLAY").ok().filter(|s| !s.is_empty())?;
+    let name = wd.rsplit('/').next().unwrap_or(&wd).to_string();
+    Some(format!("{rt}/umbriel-{name}.sock"))
+}
+
+/// whether the shell is running on Umbriel (it says so in XDG_CURRENT_DESKTOP or sets
+/// UMBRIEL_SOCKET, and its socket is there)
+pub fn here() -> bool {
+    static HERE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *HERE.get_or_init(|| {
+        let named = std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.split(':').any(|p| p.eq_ignore_ascii_case("umbriel")));
+        (named || std::env::var_os("UMBRIEL_SOCKET").is_some()) && socket().is_some_and(|s| std::path::Path::new(&s).exists())
+    })
+}
+
+/// one request, its answer's `ok` part (None: no answer, or an `err`)
+fn ask(req: &Value) -> Option<Value> {
+    let mut s = UnixStream::connect(socket()?).ok()?;
+    let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+    s.write_all(format!("{req}\n").as_bytes()).ok()?;
+    let mut line = String::new();
+    BufReader::new(s).read_line(&mut line).ok()?;
+    let v: Value = serde_json::from_str(line.trim()).ok()?;
+    if std::env::var_os("MONOLITH_BAR_DEBUG").is_some() && v.get("err").is_some() { eprintln!("umbriel {req}: {v}"); }
+    v.as_object().filter(|o| o.contains_key("ok")).map(|o| o["ok"].clone())
+}
+
+/// one of Umbriel's actions with its fields (`window-close` and `{"window": "…"}`), on a thread:
+/// nothing waits for it
+pub fn act(action: &str, fields: Value) {
+    let mut req = json!({ "cmd": "action", "action": action });
+    if let (Some(r), Some(f)) = (req.as_object_mut(), fields.as_object()) { for (k, v) in f { r.insert(k.clone(), v.clone()); } }
+    std::thread::spawn(move || { let _ = ask(&req); });
+}
+
+/// the numbers windows go by here, from Umbriel's names for them
+static IDS: Mutex<(BTreeMap<String, u64>, u64)> = Mutex::new((BTreeMap::new(), 0));
+
+fn win_id(name: &str) -> u64 {
+    let mut g = IDS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(n) = g.0.get(name) { return *n; }
+    g.1 += 1;
+    let n = g.1;
+    g.0.insert(name.to_string(), n);
+    n
+}
+
+/// a window's name in Umbriel, from its number here
+pub fn window_name(id: u64) -> Option<String> { win_name(id) }
+
+fn win_name(id: u64) -> Option<String> {
+    IDS.lock().unwrap_or_else(|e| e.into_inner()).0.iter().find(|(_, v)| **v == id).map(|(k, _)| k.clone())
+}
+
+/// what the stream said last, family by family
+#[derive(Default, Clone)]
+struct State { windows: Value, workspaces: Value, outputs: Value, layout: Value }
+
+static LAST: Mutex<Option<State>> = Mutex::new(None);
+
+fn now() -> State {
+    if let Some(s) = LAST.lock().unwrap_or_else(|e| e.into_inner()).clone() { return s; }
+    State { windows: ask(&json!({ "cmd": "windows" })).unwrap_or(Value::Null), workspaces: ask(&json!({ "cmd": "workspaces" })).unwrap_or(Value::Null),
+            outputs: ask(&json!({ "cmd": "outputs" })).unwrap_or(Value::Null), layout: Value::Null }
+}
+
+/// the screens in a steady order (by name): (name, x, y)
+fn screens(outputs: &Value) -> Vec<(String, f64, f64)> {
+    let mut l: Vec<(String, f64, f64)> = outputs.as_array().into_iter().flatten().filter(|o| o["enabled"].as_bool() != Some(false))
+        .map(|o| (o["name"].as_str().unwrap_or("").to_string(), o["position"]["x"].as_f64().unwrap_or(0.0), o["position"]["y"].as_f64().unwrap_or(0.0))).collect();
+    l.sort_by(|a, b| a.0.cmp(&b.0));
+    l
+}
+
+/// a workspace's number here: its screen's place times 100 plus its own place there (None: on
+/// no screen now)
+fn ws_num(ws: &Value, scr: &[(String, f64, f64)]) -> Option<u64> {
+    let out = ws["output"].as_str()?;
+    let i = scr.iter().position(|s| s.0 == out).unwrap_or(0) as u64;
+    Some((i + 1) * 100 + ws["index"].as_u64()?)
+}
+
+/// Umbriel's state as niri's events
+fn events(st: &State) -> Vec<Value> {
+    let scr = screens(&st.outputs);
+    let mut nums: HashMap<String, u64> = HashMap::new();
+    let mut workspaces = Vec::new();
+    for w in st.workspaces.as_array().into_iter().flatten() {
+        let Some(n) = ws_num(w, &scr) else { continue };
+        if let Some(id) = w["id"].as_str() { nums.insert(id.to_string(), n); }
+        let name = if w["named"].as_bool() == Some(true) { w["name"].clone() } else { Value::Null };
+        let active = w["focused_window"].as_str().filter(|s| !s.is_empty()).map(win_id);
+        workspaces.push(json!({ "id": n, "idx": w["index"], "name": name, "output": w["output"], "is_active": w["active"], "is_focused": w["focused"],
+                                "is_urgent": w["urgent"], "active_window_id": active }));
+    }
+    let mut focus = Value::Null;
+    let mut windows = Vec::new();
+    // (a menu of Monolith's holding the keyboard: no window is "active" then, but the focused
+    // workspace still has its focused one, the window the keys go back to: that one, as on niri)
+    let any_active = st.windows.as_array().into_iter().flatten().any(|w| w["active"].as_bool() == Some(true));
+    let here_ws = st.workspaces.as_array().into_iter().flatten().find(|w| w["focused"].as_bool() == Some(true)).and_then(|w| w["id"].as_str()).map(str::to_string);
+    for w in st.windows.as_array().into_iter().flatten() {
+        let Some(name) = w["id"].as_str().filter(|s| !s.is_empty()) else { continue };
+        // (minimised ones on no workspace's view, still listed: Desktop mode's taskbar keeps them,
+        // and a click brings one back)
+        let min = w["minimized"].as_bool() == Some(true);
+        let id = win_id(name);
+        let f = !min && (w["active"].as_bool() == Some(true)
+            || (!any_active && w["focused"].as_bool() == Some(true) && here_ws.is_some() && w["workspace"].as_str() == here_ws.as_deref()));
+        if f { focus = json!(id); }
+        let ws = if min { None } else { w["workspace"].as_str().and_then(|k| nums.get(k)).copied() };
+        // (its box on its screen: Umbriel gives it in the whole layout's coordinates)
+        let (ox, oy) = w["output"].as_str().and_then(|o| scr.iter().find(|s| s.0 == o)).map_or((0.0, 0.0), |s| (s.1, s.2));
+        let (x, y, ww, hh) = (w["x"].as_f64().unwrap_or(0.0), w["y"].as_f64().unwrap_or(0.0), w["w"].as_f64().unwrap_or(0.0), w["h"].as_f64().unwrap_or(0.0));
+        windows.push(json!({ "id": id, "title": w["title"], "app_id": w["app_id"], "workspace_id": ws, "is_focused": f, "is_floating": w["floating"],
+                             "is_urgent": w["urgent"], "pid": w["pid"], "focus_history": if f { 0 } else { 1 },
+                             "layout": { "tile_pos_in_workspace_view": [x - ox, y - oy], "tile_size": [ww, hh] } }));
+    }
+    let names = st.layout["names"].clone();
+    let names = if names.is_array() { names } else { json!([]) };
+    vec![
+        json!({ "WorkspacesChanged": { "workspaces": workspaces } }),
+        json!({ "WindowsChanged": { "windows": windows } }),
+        json!({ "WindowFocusChanged": { "id": focus } }),
+        json!({ "KeyboardLayoutsChanged": { "keyboard_layouts": { "names": names, "current_idx": st.layout["current_index"].as_u64().unwrap_or(0) } } }),
+    ]
+}
+
+pub fn listen(tx: Sender<Value>) {
+    std::thread::spawn(move || {
+        let mut sent: Vec<String> = Vec::new();
+        loop {
+            if let Some(mut s) = socket().and_then(|p| UnixStream::connect(p).ok()) {
+                let req = json!({ "cmd": "subscribe", "events": ["workspaces", "windows", "outputs", "keyboard_layout"] });
+                if s.write_all(format!("{req}\n").as_bytes()).is_ok() {
+                    let mut st = State::default();
+                    for line in BufReader::new(s).lines() {
+                        let Ok(line) = line else { break };
+                        let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+                        let data = v["data"].clone();
+                        match v["event"].as_str() {
+                            Some("windows") => st.windows = data,
+                            Some("workspaces") => st.workspaces = data,
+                            Some("outputs") => st.outputs = data,
+                            Some("keyboard_layout") => st.layout = data,
+                            _ => continue,
+                        }
+                        *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(st.clone());
+                        // (the first snapshots come one family at a time: the workspaces wait for the screens)
+                        if st.workspaces.is_null() || st.outputs.is_null() { continue; }
+                        let evs = events(&st);
+                        if sent.len() != evs.len() { sent = vec![String::new(); evs.len()]; }
+                        for (k, e) in evs.into_iter().enumerate() {
+                            let t = e.to_string();
+                            if sent[k] == t { continue; }
+                            sent[k] = t;
+                            if tx.send(e).is_err() { return; }
+                        }
+                    }
+                }
+            }
+            *LAST.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    });
+}
+
+/// to a workspace: by its place on its screen
+pub fn focus_workspace(id: u64) {
+    std::thread::spawn(move || {
+        let st = now();
+        let scr = screens(&st.outputs);
+        let Some(w) = st.workspaces.as_array().into_iter().flatten().find(|w| ws_num(w, &scr) == Some(id)) else { return };
+        let req = json!({ "cmd": "action", "action": "workspace-switch", "workspace": w["index"], "output": w["output"] });
+        let _ = ask(&req);
+    });
+}
+
+pub fn focus_window(id: u64) { if let Some(w) = win_name(id) { act("window-focus", json!({ "window": w })); } }
+
+/// a window closed (asked to, as its own close button does)
+pub fn minimize_window(id: u64) { if let Some(w) = win_name(id) { act("window-minimize", json!({ "window": w })); } }
+/// whether this window's minimised now, and whether it's the focused one
+pub fn window_state(id: u64) -> Option<(bool, bool)> {
+    let name = win_name(id)?;
+    let st = ask(&json!({ "cmd": "windows" }))?;
+    let w = st["windows"].as_array().or(st.as_array())?.iter().find(|w| w["id"].as_str() == Some(name.as_str()))?.clone();
+    Some((w["minimized"].as_bool() == Some(true), w["active"].as_bool() == Some(true) || w["focused"].as_bool() == Some(true)))
+}
+/// a value of Umbriel's config for now (until it exits), or (None) back to the file's
+pub fn override_conf(key: &str, value: Option<&str>) {
+    let mut c = std::process::Command::new("umbriel");
+    // (a TOML value: words in quotes)
+    match value { Some(v) => { c.args(["config", "set", key, &format!("\"{v}\"")]); } None => { c.args(["config", "unset", key]); } }
+    let _ = c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+}
+
+pub fn close_window(id: u64) { if let Some(w) = win_name(id) { act("window-close", json!({ "window": w })); } }
+
+/// the next keyboard layout
+pub fn next_layout() { act("keyboard-layout-next", json!({})); }
+
+/// Desktop mode's Show desktop: Umbriel's own (minimises what shows; again, brings it back)
+pub fn show_desktop() { act("workspace-toggle-show-desktop", json!({})); }
+
+/// the focused window's process (game mode's End the focused program)
+pub fn focused_pid() -> Option<u64> {
+    ask(&json!({ "cmd": "focused-window" }))?["pid"].as_i64().filter(|p| *p > 1).map(|p| p as u64)
+}
+
+/// whether a window shows fullscreen now
+pub fn fullscreen_now() -> bool {
+    now().windows.as_array().is_some_and(|l| l.iter().any(|w| w["fullscreen"].as_bool() == Some(true) && w["visible"].as_bool() == Some(true)))
+}
+
+/// the processes of these windows (End task)
+pub fn window_pids(ids: &[u64]) -> Vec<i32> {
+    let names: Vec<String> = ids.iter().filter_map(|i| win_name(*i)).collect();
+    let l = ask(&json!({ "cmd": "windows" })).unwrap_or(Value::Null);
+    l.as_array().into_iter().flatten().filter(|w| w["id"].as_str().is_some_and(|n| names.iter().any(|x| x == n)))
+        .filter_map(|w| w["pid"].as_i64().filter(|p| *p > 1).map(|p| p as i32)).collect()
+}
+
+/// the windows as (id, app id, title, focused): the launcher's list of them
+pub fn windows() -> Vec<(u64, String, String, bool)> {
+    let l = ask(&json!({ "cmd": "windows" })).unwrap_or(Value::Null);
+    l.as_array().into_iter().flatten().filter_map(|w| {
+        let name = w["id"].as_str().filter(|s| !s.is_empty())?;
+        Some((win_id(name), w["app_id"].as_str().unwrap_or("").to_string(), w["title"].as_str().unwrap_or("").to_string(), w["active"].as_bool() == Some(true)))
+    }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn umbriel_state_reads_as_niri_events() {
+        let st = super::State {
+            outputs: json!([{ "name": "DP-2", "enabled": true, "position": { "x": 2560, "y": 0 } }, { "name": "DP-1", "enabled": true, "position": { "x": 0, "y": 0 } }]),
+            workspaces: json!([
+                { "id": "ws-a", "name": "1", "named": false, "index": 1, "output": "DP-1", "active": true, "focused": true, "urgent": false, "focused_window": "w-1" },
+                { "id": "ws-b", "name": "chat", "named": true, "index": 2, "output": "DP-1", "active": false, "focused": false, "urgent": false, "focused_window": "" },
+                { "id": "ws-c", "name": "1", "named": false, "index": 1, "output": "DP-2", "active": true, "focused": false, "urgent": false, "focused_window": "" }
+            ]),
+            windows: json!([
+                { "id": "w-1", "app_id": "kitty", "title": "a", "workspace": "ws-a", "output": "DP-1", "active": true, "floating": false, "x": 10, "y": 20, "w": 800, "h": 600, "pid": 42 },
+                { "id": "w-2", "app_id": "foot", "title": "b", "workspace": "ws-c", "output": "DP-2", "active": false, "floating": true, "x": 2660, "y": 50, "w": 400, "h": 300, "pid": 43 },
+                { "id": "w-3", "app_id": "gone", "title": "c", "workspace": "ws-a", "output": "DP-1", "active": false, "minimized": true }
+            ]),
+            layout: json!({ "names": ["English (US)", "Greek"], "current_index": 1 }),
+        };
+        let ev = super::events(&st);
+        let ws = ev[0]["WorkspacesChanged"]["workspaces"].as_array().unwrap();
+        // (DP-1 sorts first: 101, 102; DP-2: 201)
+        assert_eq!(ws.iter().map(|w| w["id"].as_u64().unwrap()).collect::<Vec<_>>(), [101, 102, 201]);
+        assert_eq!(ws[1]["name"], "chat");
+        assert!(ws[0]["name"].is_null());
+        let wins = ev[1]["WindowsChanged"]["windows"].as_array().unwrap();
+        // (the minimised one listed too, on no workspace: the taskbar keeps it)
+        assert_eq!(wins.len(), 3);
+        assert_eq!(wins[0]["workspace_id"], 101);
+        assert_eq!(wins[1]["workspace_id"], 201);
+        assert!(wins[2]["workspace_id"].is_null());
+        // (its box from its own screen's corner)
+        assert_eq!(wins[1]["layout"]["tile_pos_in_workspace_view"], json!([100.0, 50.0]));
+        let a = super::win_id("w-1");
+        assert_eq!(ev[2]["WindowFocusChanged"]["id"], a);
+        assert_eq!(ws[0]["active_window_id"], a);
+        assert_eq!(super::win_name(a).as_deref(), Some("w-1"));
+        assert_eq!(ev[3]["KeyboardLayoutsChanged"]["keyboard_layouts"]["current_idx"], 1);
+        // (a menu holding the keyboard: no window active, the focused workspace's own is focused;
+        // the other screen's focused window isn't)
+        let mut menu = super::State { outputs: st.outputs.clone(), workspaces: st.workspaces.clone(), windows: st.windows.clone(), layout: st.layout.clone() };
+        for w in menu.windows.as_array_mut().unwrap() { w["active"] = json!(false); w["focused"] = json!(true); }
+        let ev = super::events(&menu);
+        assert_eq!(ev[2]["WindowFocusChanged"]["id"], a);
+        let wins = ev[1]["WindowsChanged"]["windows"].as_array().unwrap();
+        assert_eq!(wins.iter().filter(|w| w["is_focused"] == true).count(), 1);
+    }
+}

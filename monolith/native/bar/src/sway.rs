@@ -27,7 +27,7 @@ fn socket() -> Option<String> { std::env::var("SWAYSOCK").ok().filter(|s| !s.is_
 pub fn here() -> bool {
     static HERE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *HERE.get_or_init(|| {
-        if crate::hypr::here() || crate::mango::here() || crate::drift::here() || std::env::var_os("NIRI_SOCKET").is_some() { return false; }
+        if crate::hypr::here() || crate::mango::here() || crate::drift::here() || crate::umbriel::here() || std::env::var_os("NIRI_SOCKET").is_some() { return false; }
         socket().is_some_and(|s| std::path::Path::new(&s).exists())
     })
 }
@@ -230,6 +230,23 @@ pub fn focus_workspace(id: u64) {
 pub fn focus_window(id: u64) { if id > 0 { run(format!("[con_id={id}] focus")); } }
 
 pub fn close_window(id: u64) { if id > 0 { run(format!("[con_id={id}] kill")); } }
+
+/// a window's state: (put away in the scratchpad, focused, floating)
+pub fn window_state(id: u64) -> Option<(bool, bool, bool)> {
+    let t = tree()?;
+    let mut l = Vec::new();
+    walk(&t, None, None, &mut l);
+    l.iter().find(|(n, ..)| n["id"].as_u64() == Some(id)).map(|(n, ws, _)| (ws.is_none(), n["focused"] == true, n["type"] == "floating_con"))
+}
+/// every window's id, and whether it floats
+pub fn window_ids() -> Vec<(u64, bool)> {
+    let Some(t) = tree() else { return Vec::new() };
+    let mut l = Vec::new();
+    walk(&t, None, None, &mut l);
+    l.iter().filter(|(_, ws, _)| ws.is_some()).filter_map(|(n, ..)| Some((n["id"].as_u64()?, n["type"] == "floating_con"))).collect()
+}
+/// a command run and waited for
+pub fn run_now(cmd: &str) { let _ = ask(RUN, cmd); }
 
 pub fn next_layout() { run("input type:keyboard xkb_switch_layout next".into()); }
 

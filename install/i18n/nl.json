@@ -10,7 +10,6 @@
  "Leave": "Verlaten",
  "Close the installer.": "Het installatieprogramma sluiten.",
  "Leave the installer?": "Het installatieprogramma verlaten?",
- "Monolith is a desktop shell for niri, Hyprland, sway, mango and DriftWM: the bar, the menus, the settings, the lock screen and everything around them.": "Monolith is een desktopshell voor niri, Hyprland, sway, mango en DriftWM: de balk, de menu's, de instellingen, het vergrendelscherm en alles eromheen.",
  "Version": "Versie",
  "Installed now": "Nu geïnstalleerd",
  "User": "Gebruiker",
@@ -187,5 +186,15 @@
  "Your sway config stays yours: Monolith's part is one line at its end. `monolith sway off` takes it out.": "Je sway-configuratie blijft van jou: het deel van Monolith is één regel aan het eind. `monolith sway off` haalt die weg.",
  "sway isn't installed (it couldn't be installed from your distribution's packages). Install sway, then run `monolith sway on`.": "sway is niet geïnstalleerd (het kon niet uit de pakketten van je distributie worden geïnstalleerd). Installeer sway en voer daarna `monolith sway on` uit.",
  "sway comes as SwayFX: the same sway, with round window corners. It takes the place of plain sway.": "sway komt als SwayFX: dezelfde sway, met ronde vensterhoeken. Het neemt de plaats in van gewone sway.",
- "SwayFX (sway with round corners) isn't packaged for {}: plain sway is installed, with square window corners.": "SwayFX (sway met ronde hoeken) is niet verpakt voor {}: gewone sway wordt geïnstalleerd, met vierkante hoeken."
+ "SwayFX (sway with round corners) isn't packaged for {}: plain sway is installed, with square window corners.": "SwayFX (sway met ronde hoeken) is niet verpakt voor {}: gewone sway wordt geïnstalleerd, met vierkante hoeken.",
+ "Monolith is a desktop shell for niri, Hyprland, sway, mango, DriftWM and Umbriel: the bar, the menus, the settings, the lock screen and everything around them.": "Monolith is een desktopshell voor niri, Hyprland, sway, mango, DriftWM en Umbriel: de balk, de menu's, de instellingen, het vergrendelscherm en alles eromheen.",
+ "Scrolling, tiling and floating layouts in one, with blur and smooth animations. Monolith runs as its shell.": "Scrollende, tegelende en zwevende indelingen in één, met vervaging en vloeiende animaties. Monolith draait als de shell ervan.",
+ "Umbriel's": "Die van Umbriel",
+ "Monolith's keys, the same as on niri; Umbriel's own stay where Monolith has none. Keys in your config win.": "De toetsen van Monolith, dezelfde als op niri; die van Umbriel blijven waar Monolith er geen heeft. Toetsen in je configuratie winnen.",
+ "Umbriel's own keys; Monolith adds its shell's keys where they're free. Keys in your config win.": "De eigen toetsen van Umbriel; Monolith voegt die van zijn shell toe waar ze vrij zijn. Toetsen in je configuratie winnen.",
+ "Umbriel isn't packaged for {}. Install it first (github.com/noctalia-dev/umbriel: from source, or its Nix flake), then run the installer again.": "Umbriel is niet verpakt voor {}. Installeer het eerst (github.com/noctalia-dev/umbriel: vanaf de broncode of de Nix-flake) en start de installer daarna opnieuw.",
+ "Monolith is running again on Umbriel, updated.": "Monolith draait weer op Umbriel, bijgewerkt.",
+ "Log out and pick Umbriel on the login screen: Monolith starts there.": "Meld je af en kies Umbriel op het inlogscherm: daar start Monolith.",
+ "Your Umbriel config is now ~/.config/umbriel/monolith/my-config.toml: edit that one. `monolith umbriel off` undoes the switch.": "Je Umbriel-configuratie is nu ~/.config/umbriel/monolith/my-config.toml: bewerk die. `monolith umbriel off` maakt de overstap ongedaan.",
+ "Umbriel isn't installed (it couldn't be installed). Install Umbriel, then run `monolith umbriel on`.": "Umbriel is niet geïnstalleerd (het kon niet worden geïnstalleerd). Installeer Umbriel en voer daarna `monolith umbriel on` uit."
 }

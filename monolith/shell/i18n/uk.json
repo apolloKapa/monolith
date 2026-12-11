@@ -2875,5 +2875,9 @@
  "Version {}": "Версія {}",
  "A desktop shell written from scratch in Rust": "Оболонка робочого столу, написана з нуля на Rust",
  "CPU": "CPU",
- "GPU": "GPU"
+ "GPU": "GPU",
+ "Information": "Інформація",
+ "Umbriel's keys": "Клавіші Umbriel",
+ "Applied: Umbriel uses them now": "Застосовано: Umbriel уже їх використовує",
+ "Umbriel's config": "Конфігурація Umbriel"
 }

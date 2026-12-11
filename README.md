@@ -3,11 +3,11 @@ MONOLITH IS IN BETA AT THE MOMENT!
 
 **A really good Linux shell :3**
 
-> **What Monolith is:** a desktop shell, one program written from scratch in Rust (`monolith-bar`) that draws the bar, the dock, every menu, Settings, the desktop widgets, notifications, the lock screen and the wallpaper itself, straight to Wayland. It runs on top of a compositor: niri, Hyprland, sway, mango or DriftWM.
+> **What Monolith is:** a desktop shell, one program written from scratch in Rust (`monolith-bar`) that draws the bar, the dock, every menu, Settings, the desktop widgets, notifications, the lock screen and the wallpaper itself, straight to Wayland. It runs on top of a compositor: niri, Hyprland, sway, mango, DriftWM or Umbriel.
 >
 > **What it isn't:** it is **not a window manager or compositor** (windows are niri's, Hyprland's and so on), and it is **not a Quickshell config**. Versions before 7.0.0 (2026) were a Quickshell/QML shell; that was replaced completely, and Monolith now needs neither Quickshell nor Qt. Anything describing it as a Quickshell shell is about the old version.
 
-My Linux desktop (Arch, Artix, Gentoo, Fedora, Void, Alpine, Chimera or NixOS; OpenBSD and FreeBSD too): [niri](https://github.com/YaLTeR/niri) or [Hyprland](https://hyprland.org) (sway, mango and DriftWM too) running **Monolith**, my desktop shell, plus my niri config, keybinds and helper scripts.
+My Linux desktop (Arch, Artix, Gentoo, Fedora, Void, Alpine, Chimera or NixOS; OpenBSD and FreeBSD too): [niri](https://github.com/YaLTeR/niri) or [Hyprland](https://hyprland.org) (sway, mango, DriftWM and Umbriel too) running **Monolith**, my desktop shell, plus my niri config, keybinds and helper scripts.
 
 The shell is one Rust program, `monolith-bar`: the bar, the dock, every menu, Settings, the desktop widgets, notifications, the lock screen and the wallpaper. Since 7.0.0 it's written from scratch in Rust (it draws everything itself, straight to Wayland); it replaced the earlier Quickshell/QML shell, and needs neither Quickshell nor Qt. What changed in each version is in [the changelog](monolith/native/bar/CHANGELOG.md), which Settings → General → Updates & about shows too.
 
@@ -52,7 +52,7 @@ The choices:
 
 | Option | Default | What it is |
 |---|---|---|
-| Desktop | niri (Hyprland when you run it from Hyprland) | Monolith on niri, with its own keybinds and layout, or as the shell of Hyprland, sway, mango or DriftWM (see [Running on Hyprland](#running-on-hyprland), [sway](#running-on-sway), [DriftWM](#running-on-driftwm)); the page says which are installed, and installs the one you pick when it isn't |
+| Desktop | niri (Hyprland when you run it from Hyprland) | Monolith on niri, with its own keybinds and layout, or as the shell of Hyprland, sway, mango, DriftWM or Umbriel (see [Running on Hyprland](#running-on-hyprland), [sway](#running-on-sway), [DriftWM](#running-on-driftwm), [Umbriel](#running-on-umbriel)); the page says which are installed, and installs the one you pick when it isn't |
 | niri config / Keybinds | Monolith's | on niri: Monolith's niri config below (yours is backed up to `~/.config/niri_backup/`), or "keep mine". On Hyprland: Monolith's keys or "keep mine" |
 | Packages | | everything it's about to install, one by one: install it or not (on Gentoo also compiled or Gentoo's binary) |
 | Apps for the keybinds | ON | kitty, LibreWolf, Thunar and Mission Center: the terminal, browser, files and task manager the keybinds open |
@@ -358,6 +358,18 @@ Pick **DriftWM** on the installer's desktop page (on Arch it's installed from th
 - keys: **Monolith's** (the same layout as on niri; DriftWM's own stay where Monolith has none) or **DriftWM's** (Monolith adds its shell's keys where they're free): `monolith driftwm keys monolith|own`. Keys in your config always win
 
 Settings works on DriftWM too: Displays (kept in its `[[outputs]]`), Keyboard & mouse, Windows (gaps, borders) and the cursor change DriftWM's config, which it reads again by itself; sliders write when you let go. Settings DriftWM has no equivalent for aren't shown. Keyboard shortcuts are changed in `my-config.toml` (`[keybindings]`): Settings → Keyboard shortcuts lists the ones DriftWM has, opens the file, and Apply makes DriftWM's config again from it. `monolith driftwm off` puts your own config back as `config.toml`.
+
+## Running on Umbriel
+
+The shell also runs on [Umbriel](https://github.com/noctalia-dev/umbriel), a compositor with scrolling, tiling and floating layouts in one. It notices by itself (Umbriel sets `UMBRIEL_SOCKET` and `XDG_CURRENT_DESKTOP=Umbriel`) and talks to Umbriel's socket. The bar shows Umbriel's own workspaces, each screen's; window lists, focusing and closing windows, Show desktop, switching keyboard layout, turning screens off when idle, window opacity and the keyboard shortcuts list all work. Umbriel's own key cheatsheet no longer opens at every start (Monolith's is `Mod+Shift+/`); `show_cheatsheet = true` in your config brings it back.
+
+Pick **Umbriel** on the installer's desktop page (on Arch it's installed from the official repositories, with its own screen-sharing portal; elsewhere install it first, then run the installer), or run `monolith umbriel on` later. It:
+
+- backs up `~/.config/umbriel` to `~/.config/umbriel.before-monolith`
+- moves your `config.toml` to `~/.config/umbriel/monolith/my-config.toml`: that's the one you edit from now on. A config of yours replaces the one Umbriel comes with as a whole, so `config.toml` is made from yours (or Umbriel's own, while you have none) plus Monolith's start line and keys, and checked with `umbriel config validate` before it's written. Noctalia's start line and its keys are left out
+- keys: **Monolith's** (the same layout as on niri; Umbriel's own stay where Monolith has none) or **Umbriel's** (Monolith adds its shell's keys where they're free, and takes over the ones that started Noctalia): `monolith umbriel keys monolith|own`. Keys in your config always win
+
+Settings works on Umbriel too: Displays (kept as `[output.NAME]` tables), Keyboard & mouse, Windows (gaps, borders, border colours, corners, opacity), animations on or off and the cursor change Umbriel's config, which it reads again by itself. Settings Umbriel has no equivalent for aren't shown. Settings → Keyboard shortcuts changes Monolith's keys there as on niri, and lists your own and Umbriel's. `monolith umbriel off` puts your own config back as `config.toml`; `monolith session umbriel` starts it from a text console.
 
 ## Keybinds
 

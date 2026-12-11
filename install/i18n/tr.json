@@ -10,7 +10,6 @@
  "Leave": "Ayrıl",
  "Close the installer.": "Kurulum programını kapat.",
  "Leave the installer?": "Kurulumdan ayrılınsın mı?",
- "Monolith is a desktop shell for niri, Hyprland, sway, mango and DriftWM: the bar, the menus, the settings, the lock screen and everything around them.": "Monolith; niri, Hyprland, sway, mango ve DriftWM için bir masaüstü kabuğudur: çubuk, menüler, ayarlar, kilit ekranı ve bunların çevresindeki her şey.",
  "Version": "Sürüm",
  "Installed now": "Şu an kurulu",
  "User": "Kullanıcı",
@@ -187,5 +186,15 @@
  "Your sway config stays yours: Monolith's part is one line at its end. `monolith sway off` takes it out.": "sway yapılandırman senin kalır: Monolith'in kısmı sonundaki tek bir satırdır. `monolith sway off` onu çıkarır.",
  "sway isn't installed (it couldn't be installed from your distribution's packages). Install sway, then run `monolith sway on`.": "sway kurulu değil (dağıtımının paketlerinden kurulamadı). sway'i kur, sonra `monolith sway on` komutunu çalıştır.",
  "sway comes as SwayFX: the same sway, with round window corners. It takes the place of plain sway.": "sway, SwayFX olarak gelir: aynı sway, pencere köşeleri yuvarlak. Düz sway'in yerini alır.",
- "SwayFX (sway with round corners) isn't packaged for {}: plain sway is installed, with square window corners.": "SwayFX (köşeleri yuvarlak sway) {} için paketlenmemiş: düz sway kurulur, pencere köşeleri köşeli olur."
+ "SwayFX (sway with round corners) isn't packaged for {}: plain sway is installed, with square window corners.": "SwayFX (köşeleri yuvarlak sway) {} için paketlenmemiş: düz sway kurulur, pencere köşeleri köşeli olur.",
+ "Monolith is a desktop shell for niri, Hyprland, sway, mango, DriftWM and Umbriel: the bar, the menus, the settings, the lock screen and everything around them.": "Monolith; niri, Hyprland, sway, mango, DriftWM ve Umbriel için bir masaüstü kabuğudur: çubuk, menüler, ayarlar, kilit ekranı ve bunların çevresindeki her şey.",
+ "Scrolling, tiling and floating layouts in one, with blur and smooth animations. Monolith runs as its shell.": "Kaydırmalı, döşemeli ve yüzen düzenler bir arada; bulanıklık ve akıcı animasyonlarla. Monolith onun kabuğu olarak çalışır.",
+ "Umbriel's": "Umbriel'in",
+ "Monolith's keys, the same as on niri; Umbriel's own stay where Monolith has none. Keys in your config win.": "Monolith'in tuşları, niri'dekiyle aynı; Monolith'in tuşu olmayan yerlerde Umbriel'inkiler kalır. Yapılandırmandaki tuşlar önceliklidir.",
+ "Umbriel's own keys; Monolith adds its shell's keys where they're free. Keys in your config win.": "Umbriel'in kendi tuşları; Monolith boş olan yerlere kabuğunun tuşlarını ekler. Yapılandırmandaki tuşlar önceliklidir.",
+ "Umbriel isn't packaged for {}. Install it first (github.com/noctalia-dev/umbriel: from source, or its Nix flake), then run the installer again.": "Umbriel'in {} için paketi yok. Önce onu kur (github.com/noctalia-dev/umbriel: kaynaktan ya da Nix flake ile), sonra kurulumu yeniden çalıştır.",
+ "Monolith is running again on Umbriel, updated.": "Monolith Umbriel'de yeniden çalışıyor, güncellendi.",
+ "Log out and pick Umbriel on the login screen: Monolith starts there.": "Oturumu kapat ve giriş ekranında Umbriel'i seç: Monolith orada başlar.",
+ "Your Umbriel config is now ~/.config/umbriel/monolith/my-config.toml: edit that one. `monolith umbriel off` undoes the switch.": "Umbriel yapılandırman artık ~/.config/umbriel/monolith/my-config.toml: onu düzenle. `monolith umbriel off` geçişi geri alır.",
+ "Umbriel isn't installed (it couldn't be installed). Install Umbriel, then run `monolith umbriel on`.": "Umbriel kurulu değil (kurulamadı). Umbriel'i kur, sonra `monolith umbriel on` komutunu çalıştır."
 }

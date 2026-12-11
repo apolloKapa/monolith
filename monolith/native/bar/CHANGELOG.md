@@ -3,6 +3,16 @@
 What changed in each version of Monolith, newest first. The shell shows this in
 Settings → Updates & about.
 
+## 7.5.8 (11 December 2026)
+- Umbriel support: Monolith runs as the shell of [Umbriel](https://github.com/noctalia-dev/umbriel) (scrolling, tiling and floating layouts in one). Pick it in the installer (Arch installs it from its own repositories) or run `monolith umbriel on`: your config is backed up and kept as `~/.config/umbriel/monolith/my-config.toml`, Umbriel's config is made from it with Monolith's keys (or Umbriel's own, `monolith umbriel keys own`), and Noctalia's start line and keys are left out. The bar shows Umbriel's workspaces and windows; Settings changes its screens, keyboard and mouse, gaps, borders, corners, window opacity, animations, cursor and keyboard shortcuts; Information names it.
+- Settings → General → Information: a tab of its own for Monolith and your computer (it was at the bottom of Updates & about), with Monolith's real logo, the block-letter wordmark the installer and fastfetch show, in your theme's colours.
+- Desktop mode works on mango, sway and Umbriel. Open windows float when it comes on and go back into their tiles when it's off, and new ones open floating. They get title bars: Umbriel's and sway's own, on mango the apps' own. A click on an app in the taskbar minimises its window and brings it back. Minimised windows stay on the taskbar, and Show desktop on mango hides the windows again (it did nothing there).
+- Another desktop starts from what you set on niri: DriftWM, sway and Umbriel take your screens (mode, scale, rotation, position, and on sway and Umbriel which are off), borders, cursor, keyboard layout, mouse and touchpad, gaps and corners; mango takes your screens and number of workspaces. Only what isn't set there yet; it's done once.
+- Settings → Displays: switching a screen off on sway, DriftWM and Umbriel did the opposite (it stayed on). The animations switch on Umbriel was reversed the same way.
+- Umbriel: each screen's number of workspaces, as on niri (Settings → Workspaces).
+- Brightness: each monitor's level is kept, and set back when the monitor forgets it: after standby, plugged in again, or at the next login on any desktop.
+- Settings: switches take a click again with a sensitive mouse; a few pixels of movement while clicking counted as a drag, and the switch didn't change.
+
 ## 7.5.7 (11 December 2026)
 - About, at the very bottom of Settings → General → Updates & about: Monolith's logo and version, then your computer: your distro's logo and name, the kernel, and its specs (computer model, processor, graphics, memory, screens, desktop and how long it's been on). It replaces the small "This PC" card at the top, and reads the specs on OpenBSD and FreeBSD too.
 - Settings → Windows → Window opacity, and Other windows' opacity (#29): app windows see-through, the focused one and the rest, on niri, Hyprland, mango and DriftWM (sway: one opacity for every window, it has no other). Both at 100 %, nothing in your desktop's config changes.

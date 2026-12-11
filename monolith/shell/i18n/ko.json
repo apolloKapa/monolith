@@ -2875,5 +2875,9 @@
  "Version {}": "버전 {}",
  "A desktop shell written from scratch in Rust": "Rust로 처음부터 만든 데스크톱 셸",
  "CPU": "CPU",
- "GPU": "GPU"
+ "GPU": "GPU",
+ "Information": "정보",
+ "Umbriel's keys": "Umbriel 키",
+ "Applied: Umbriel uses them now": "적용됨: 이제 Umbriel이 사용합니다",
+ "Umbriel's config": "Umbriel 설정"
 }

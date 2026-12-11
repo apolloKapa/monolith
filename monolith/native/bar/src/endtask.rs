@@ -115,6 +115,8 @@ fn window_pids(wins: &[u64]) -> Vec<i32> {
         out = crate::drift::window_pids(wins);
     } else if crate::sway::here() {
         out = crate::sway::window_pids(wins);
+    } else if crate::umbriel::here() {
+        out = crate::umbriel::window_pids(wins);
     } else {
         for c in ask(&["niri", "msg", "-j", "windows"]).and_then(|v| v.as_array().cloned()).unwrap_or_default() {
             if c["id"].as_u64().is_some_and(|i| wins.contains(&i)) { if let Some(p) = c["pid"].as_i64() { out.push(p as i32); } }

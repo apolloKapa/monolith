@@ -10,7 +10,6 @@
  "Leave": "終了する",
  "Close the installer.": "インストーラーを閉じます。",
  "Leave the installer?": "インストーラーを終了しますか？",
- "Monolith is a desktop shell for niri, Hyprland, sway, mango and DriftWM: the bar, the menus, the settings, the lock screen and everything around them.": "Monolith は niri、Hyprland、sway、mango、DriftWM のためのデスクトップシェルです。バー、メニュー、設定、ロック画面、そしてその周りのすべて。",
  "Version": "バージョン",
  "Installed now": "現在インストール済み",
  "User": "ユーザー",
@@ -187,5 +186,15 @@
  "Your sway config stays yours: Monolith's part is one line at its end. `monolith sway off` takes it out.": "sway の設定はあなたのものです。Monolith の部分は末尾の 1 行だけです。`monolith sway off` で取り除けます。",
  "sway isn't installed (it couldn't be installed from your distribution's packages). Install sway, then run `monolith sway on`.": "sway がインストールされていません（ディストリビューションのパッケージからインストールできませんでした）。sway をインストールしてから `monolith sway on` を実行してください。",
  "sway comes as SwayFX: the same sway, with round window corners. It takes the place of plain sway.": "sway は SwayFX として入ります。同じ sway で、ウィンドウの角が丸くなります。通常の sway と置き換わります。",
- "SwayFX (sway with round corners) isn't packaged for {}: plain sway is installed, with square window corners.": "SwayFX（角の丸い sway）は {} 向けのパッケージがありません。通常の sway が入り、ウィンドウの角は四角です。"
+ "SwayFX (sway with round corners) isn't packaged for {}: plain sway is installed, with square window corners.": "SwayFX（角の丸い sway）は {} 向けのパッケージがありません。通常の sway が入り、ウィンドウの角は四角です。",
+ "Monolith is a desktop shell for niri, Hyprland, sway, mango, DriftWM and Umbriel: the bar, the menus, the settings, the lock screen and everything around them.": "Monolith は niri、Hyprland、sway、mango、DriftWM、Umbriel のためのデスクトップシェルです。バー、メニュー、設定、ロック画面、そしてその周りのすべて。",
+ "Scrolling, tiling and floating layouts in one, with blur and smooth animations. Monolith runs as its shell.": "スクロール、タイル、フローティングのレイアウトをひとつに。ぼかしとなめらかなアニメーション付き。Monolith がそのシェルとして動きます。",
+ "Umbriel's": "Umbriel のもの",
+ "Monolith's keys, the same as on niri; Umbriel's own stay where Monolith has none. Keys in your config win.": "Monolith のキー（niri と同じ）。Monolith にキーがない所は Umbriel のキーが残ります。設定ファイルのキーが優先です。",
+ "Umbriel's own keys; Monolith adds its shell's keys where they're free. Keys in your config win.": "Umbriel 自身のキー。空いている所に Monolith がシェルのキーを追加します。設定ファイルのキーが優先です。",
+ "Umbriel isn't packaged for {}. Install it first (github.com/noctalia-dev/umbriel: from source, or its Nix flake), then run the installer again.": "Umbriel は {} 向けのパッケージがありません。先にインストールしてから（github.com/noctalia-dev/umbriel：ソースから、または Nix flake）、インストーラーをもう一度実行してください。",
+ "Monolith is running again on Umbriel, updated.": "Monolith が Umbriel で再び動いています（更新済み）。",
+ "Log out and pick Umbriel on the login screen: Monolith starts there.": "ログアウトしてログイン画面で Umbriel を選んでください。そこで Monolith が起動します。",
+ "Your Umbriel config is now ~/.config/umbriel/monolith/my-config.toml: edit that one. `monolith umbriel off` undoes the switch.": "Umbriel の設定は ~/.config/umbriel/monolith/my-config.toml になりました。こちらを編集してください。`monolith umbriel off` で切り替えを元に戻せます。",
+ "Umbriel isn't installed (it couldn't be installed). Install Umbriel, then run `monolith umbriel on`.": "Umbriel がインストールされていません（インストールできませんでした）。Umbriel をインストールしてから `monolith umbriel on` を実行してください。"
 }

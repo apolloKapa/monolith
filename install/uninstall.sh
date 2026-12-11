@@ -71,10 +71,12 @@ drift_on=false
 [ -f "$CONF/driftwm/monolith/keys" ] && drift_on=true
 sway_on=false
 [ -f "$CONF/sway/monolith/keys" ] && sway_on=true
+umb_on=false
+[ -f "$CONF/umbriel/monolith/keys" ] && umb_on=true
 hypr_on=false
 { [ -f "$HYPR_DIR/monolith/init.lua" ] || [ -f "$HYPR_DIR/monolith/init.conf" ] || [ -f "$HYPR_DIR/monolith.lua" ] || [ -f "$HYPR_DIR/monolith.conf" ]; } && hypr_on=true
 
-if [ "$installed" = false ] && [ "$login_theme" = false ] && [ "$hypr_on" = false ] && [ "$mango_on" = false ] && [ "$drift_on" = false ] && [ "$sway_on" = false ]; then
+if [ "$installed" = false ] && [ "$login_theme" = false ] && [ "$hypr_on" = false ] && [ "$mango_on" = false ] && [ "$drift_on" = false ] && [ "$sway_on" = false ] && [ "$umb_on" = false ]; then
     echo "Monolith doesn't seem to be installed for $USER (nothing of it in ~/.local or the login screen)."
     exit 0
 fi
@@ -92,6 +94,7 @@ echo "  • its colours in GTK, Qt and kitty (and fastfetch's config from before
 [ "$hypr_on" = true ] && echo "  • Hyprland: your config stays as it is; only Monolith's part comes out (and lines it turned off are on again)"
 [ "$mango_on" = true ] && echo "  • mango: your config stays as it is; only Monolith's part comes out (and lines it turned off are on again)"
 [ "$drift_on" = true ] && echo "  • DriftWM: your own config (monolith/my-config.toml) becomes config.toml again"
+[ "$umb_on" = true ] && echo "  • Umbriel: your own config (monolith/my-config.toml) becomes config.toml again"
 [ "$sway_on" = true ] && echo "  • sway: your config stays as it is; only Monolith's line and folder come out (and lines it turned off are on again)"
 echo
 echo "Kept: your wallpapers, your AppImages and the packages Monolith installed (niri, kitty, …)."
@@ -169,6 +172,18 @@ if [ "$drift_on" = true ]; then
         [ -d "$CONF/driftwm.before-monolith" ] && note "your DriftWM config from before Monolith is still in ~/.config/driftwm.before-monolith, if you ever want it"
     else
         warn "DriftWM: your own config is $CONF/driftwm/monolith/my-config.toml; copy it over config.toml"
+    fi
+fi
+# Umbriel: your own config back as config.toml, Monolith's folder out (the backup from before
+# Monolith stays where it is)
+if [ "$umb_on" = true ]; then
+    mod=""
+    for m in "$SHELL_HOME/install/modules/umbriel.sh" "$(dirname "$0")/modules/umbriel.sh"; do [ -f "$m" ] && { mod="$m"; break; }; done
+    if [ -n "$mod" ]; then
+        ( C_GREEN=$G; C_YELLOW=$Y; C_RED=$R; C_CYAN=$C; RESET=$X; . "$mod"; UMB_BACKUP="/nonexistent/monolith-keep-current"; umb_undo >/dev/null ) && done_ "Your own Umbriel config is config.toml again"
+        [ -d "$CONF/umbriel.before-monolith" ] && note "your Umbriel config from before Monolith is still in ~/.config/umbriel.before-monolith, if you ever want it"
+    else
+        warn "Umbriel: your own config is $CONF/umbriel/monolith/my-config.toml; copy it over config.toml"
     fi
 fi
 # sway: Monolith's line and folder out of your config, the lines it turned off on again

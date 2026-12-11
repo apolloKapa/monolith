@@ -5,7 +5,7 @@
 use crate::prefs::{Cat, Ctl, Lit, Row, Show};
 
 pub static CATS: &[Cat] = &[
-    Cat { id: "general", title: "General", icon: "person", desc: "Who you are, the weather, profiles and updates", gap: false, tabs: &[("general", "You & weather", "General"), ("profiles", "Profiles & backup", "Profiles"), ("about", "Updates & about", "About")] },
+    Cat { id: "general", title: "General", icon: "person", desc: "Who you are, the weather, profiles and updates", gap: false, tabs: &[("general", "You & weather", "General"), ("profiles", "Profiles & backup", "Profiles"), ("about", "Updates & about", "About"), ("info", "Information", "Info")] },
     Cat { id: "theme", title: "Appearance", icon: "palette", desc: "How everything looks: style, colours, fonts, effects", gap: false, tabs: &[("style", "Style & colours", "Styles"), ("appearance", "Dark mode, font & icons", "Appearance"), ("effects", "Effects", "Effects"), ("access", "Accessibility", "Access"), ("colours", "Other apps' colours", "Colours"), ("fastfetch", "Fastfetchlings", "Fastfetch")] },
     Cat { id: "wallpaper", title: "Wallpaper", icon: "wallpaper", desc: "Your wallpaper, and changing it by itself", gap: false, tabs: &[("wallpaper", "Wallpaper", "Wallpaper"), ("playlist", "Playlist", "WallPlaylist")] },
     Cat { id: "animations", title: "Animations", icon: "animation", desc: "How fast things move, and how workspaces switch", gap: false, tabs: &[("animations", "Speeds & windows", "Animations"), ("menuopen", "Menu opening", "MenuOpening"), ("wsswitch", "Workspace switching", "WorkspaceSwitch")] },

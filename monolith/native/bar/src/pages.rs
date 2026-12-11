@@ -454,7 +454,7 @@ for b in $DESK_BIN; do command -v "$b" >/dev/null 2>&1 || continue
   case $b in hyprctl) v=$(hyprctl version 2>/dev/null | head -1);; mango) v=$(mango -v 2>&1 | head -1);; *) v=$($b --version 2>/dev/null | head -1);; esac
   echo "desk=$v"; break; done"#;
         let desk = crate::winalpha::desktop();
-        let bins = match desk { "hyprland" => "hyprctl Hyprland", "mango" => "mango", "driftwm" => "driftwm", "sway" => "sway", _ => "niri" };
+        let bins = match desk { "hyprland" => "hyprctl Hyprland", "mango" => "mango", "driftwm" => "driftwm", "umbriel" => "umbriel", "sway" => "sway", _ => "niri" };
         let out = std::process::Command::new("sh").args(["-c", cmd]).env("DESK_BIN", bins).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
         let mut info: std::collections::HashMap<String, String> = out.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.to_string(), v.trim().to_string())).collect();
         tidy_specs(&mut info, desk);
@@ -489,7 +489,7 @@ fn tidy_specs(info: &mut std::collections::HashMap<String, String>, desk: &str) 
         Some(h) => { let w: Vec<&str> = h.split_whitespace().collect(); let h = if w.len() > 1 && w[1].starts_with(w[0]) { w[1..].join(" ") } else { h }; info.insert("host".into(), h.replace("ASUSTeK COMPUTER INC.", "ASUS").replace("Micro-Star International Co., Ltd.", "MSI").replace("Gigabyte Technology Co., Ltd.", "Gigabyte")); }
         None => { info.remove("host"); }
     }
-    let name = match desk { "hyprland" => "Hyprland", "mango" => "mango", "driftwm" => "DriftWM", "sway" => "sway", _ => "niri" };
+    let name = match desk { "hyprland" => "Hyprland", "mango" => "mango", "driftwm" => "DriftWM", "umbriel" => "Umbriel", "sway" => "sway", _ => "niri" };
     let ver = info.get("desk").and_then(|d| d.split_whitespace().map(|w| w.trim_start_matches('v')).find(|w| w.chars().next().is_some_and(|c| c.is_ascii_digit())).map(|w| w.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-').collect::<String>()));
     info.insert("desk".into(), match ver { Some(v) => format!("{name} {v}"), None => name.into() });
 }
@@ -518,12 +518,45 @@ fn uptime(boot: &str) -> Option<String> {
     let min = |n: u64| crate::i18n::trf("{} min", &[&n]);
     Some(if d > 0 { format!("{}, {}", day(d), hour(h)) } else if h > 0 { format!("{}, {}", hour(h), min(m)) } else { min(m) })
 }
-/// Monolith's mark (the site's favicon): a standing slab with its orange edge, on a dark tile
-fn monolith_mark(pm: &mut PixmapMut, x: f32, y: f32, size: f32, s: f32) {
-    let k = size / 32.0;
-    Painter::pill(pm, x * s, y * s, size * s, size * s, 7.0 * k * s, crate::draw::c(0x0b, 0x0b, 0x0c, 255));
-    Painter::pill(pm, (x + 11.0 * k) * s, (y + 5.0 * k) * s, 10.0 * k * s, 22.0 * k * s, 0.0, crate::draw::c(0xec, 0xe7, 0xdc, 255));
-    Painter::pill(pm, (x + 11.0 * k) * s, (y + 5.0 * k) * s, 2.0 * k * s, 22.0 * k * s, 0.0, crate::draw::c(0xe8, 0x67, 0x2f, 255));
+/// Monolith's logo: its wordmark in block letters, as the installer and fastfetch show it
+const WORDMARK: [&str; 6] = [
+    "███╗   ███╗ ██████╗ ███╗   ██╗ ██████╗ ██╗     ██╗████████╗██╗  ██╗",
+    "████╗ ████║██╔═══██╗████╗  ██║██╔═══██╗██║     ██║╚══██╔══╝██║  ██║",
+    "██╔████╔██║██║   ██║██╔██╗ ██║██║   ██║██║     ██║   ██║   ███████║",
+    "██║╚██╔╝██║██║   ██║██║╚██╗██║██║   ██║██║     ██║   ██║   ██╔══██║",
+    "██║ ╚═╝ ██║╚██████╔╝██║ ╚████║╚██████╔╝███████╗██║   ██║   ██║  ██║",
+    "╚═╝     ╚═╝ ╚═════╝ ╚═╝  ╚═══╝ ╚═════╝ ╚══════╝╚═╝   ╚═╝   ╚═╝  ╚═╝",
+];
+fn wordmark_cols() -> usize { WORDMARK.iter().map(|l| l.chars().count()).max().unwrap_or(1) }
+/// the wordmark drawn cell by cell (`cw` wide, twice as tall, as a terminal's): the blocks filled,
+/// the box lines (its shadow) as thin double lines; the top half in `top`, the bottom in `bottom`
+/// (fastfetch's $1 and $2: the primary and tertiary colours)
+fn wordmark(pm: &mut PixmapMut, x: f32, y: f32, cw: f32, top: tiny_skia::Color, bottom: tiny_skia::Color, s: f32) {
+    let ch = cw * 2.0;
+    let t = (cw * 0.16 * s).max(1.0);
+    for (r, line) in WORDMARK.iter().enumerate() {
+        let col = if r < 3 { top } else { bottom };
+        for (c, g) in line.chars().enumerate() {
+            let (cx, cy) = ((x + c as f32 * cw) * s, (y + r as f32 * ch) * s);
+            let (w, h) = (cw * s, ch * s);
+            // (the double lines: two across, two down, about the cell's middle)
+            let (xl, xr) = (cx + w * 0.30, cx + w * 0.70);
+            let (yt, yb) = (cy + h * 0.38, cy + h * 0.62);
+            let hl = |pm: &mut PixmapMut, a: f32, b: f32, yy: f32| Painter::pill(pm, a, yy - t / 2.0, (b - a).max(t), t, 0.0, col);
+            let vl = |pm: &mut PixmapMut, a: f32, b: f32, xx: f32| Painter::pill(pm, xx - t / 2.0, a, t, (b - a).max(t), 0.0, col);
+            match g {
+                // (on whole pixels: no seams between blocks)
+                '█' => { let (x0, y0, x1, y1) = (cx.round(), cy.round(), (cx + w).round(), (cy + h).round()); Painter::pill(pm, x0, y0, x1 - x0, y1 - y0, 0.0, col) }
+                '═' => { hl(pm, cx, cx + w, yt); hl(pm, cx, cx + w, yb); }
+                '║' => { vl(pm, cy, cy + h, xl); vl(pm, cy, cy + h, xr); }
+                '╔' => { hl(pm, xl, cx + w, yt); vl(pm, yt, cy + h, xl); hl(pm, xr, cx + w, yb); vl(pm, yb, cy + h, xr); }
+                '╗' => { hl(pm, cx, xr, yt); vl(pm, yt, cy + h, xr); hl(pm, cx, xl, yb); vl(pm, yb, cy + h, xl); }
+                '╚' => { vl(pm, cy, yb, xl); hl(pm, xl, cx + w, yb); vl(pm, cy, yt, xr); hl(pm, xr, cx + w, yt); }
+                '╝' => { vl(pm, cy, yb, xr); hl(pm, cx, xr, yb); vl(pm, cy, yt, xl); hl(pm, cx, xl, yt); }
+                _ => {}
+            }
+        }
+    }
 }
 /// the About card's spec lines: (label, value), the ones known
 fn spec_rows(a: &About) -> Vec<(&'static str, String)> {
@@ -2507,14 +2540,15 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
         "look:themes" => return Some(theme_cards_all(p, pm, x, y, w, s, st, hits)),
         "look:icons" => return Some(theme_cards(p, pm, false, x, y, w, s, st, hits)),
         "look:cursors" => return Some(theme_cards(p, pm, true, x, y, w, s, st, hits)),
-        // About, at the very bottom: Monolith's mark and version, then this computer: its distro
+        // General → Information: Monolith's wordmark and version, then this computer: its distro
         // (logo and name, the kernel under it) and its specs, line by line
         "about:pc" => {
             about_open();
             let a = about_now();
             let rows = spec_rows(&a);
             let pad = 20.0;
-            let (head, band, rh) = (56.0, 44.0, 24.0);
+            let cw = ((w - 2.0 * pad) / wordmark_cols() as f32).min(8.0);
+            let (head, band, rh) = (cw * 12.0 + 28.0, 44.0, 24.0);
             let rows_y = pad + head + 33.0 + band + 14.0;
             let total = rows_y + rows.len() as f32 * rh + pad - 6.0;
             if let Some(pm) = pm {
@@ -2522,12 +2556,12 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                 let (ow, oc) = crate::draw::outline(text, accent);
                 crate::prefs::boxed(pm, x, y, w, total, 20.0, container, ow, oc, s);
                 let (lx, ty) = (x + pad, y + pad);
-                monolith_mark(pm, lx, ty, head, s);
-                let tx = lx + head + 16.0;
-                p.text_k(pm, "Monolith", tx * s, (ty + 18.0) * s, 22.0 * s, text, 5);
+                let top = p.colors.m("primary", (200, 200, 255), 1.0);
+                let bottom = p.colors.m("tertiary", (200, 160, 220), 1.0);
+                wordmark(pm, lx, ty, cw, top, bottom, s);
                 let line = format!("{} · {}", crate::i18n::trf("Version {}", &[&(version())]), crate::i18n::tr("A desktop shell written from scratch in Rust"));
-                let line = p.fit(&line, 12.0 * s, 0, (x + w - pad - tx) * s);
-                p.text_k(pm, &line, tx * s, (ty + 43.0) * s, 12.0 * s, sub, 0);
+                let line = p.fit(&line, 12.0 * s, 0, (w - 2.0 * pad) * s);
+                p.text_k(pm, &line, lx * s, (ty + cw * 12.0 + 18.0) * s, 12.0 * s, sub, 0);
                 // (a line between Monolith and the computer)
                 let ly = ty + head + 16.0;
                 Painter::pill(pm, lx * s, ly * s, (w - 2.0 * pad) * s, (1.0 * s).max(1.0), 0.0, fade(sub, 0.25));

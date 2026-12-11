@@ -1224,7 +1224,7 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
         "dock.radius" => return get(v, "dock.radius").as_f64().is_some_and(|x| x >= 0.0).into(),
         "bar.radius" => return get(v, "bar.radius").as_f64().is_some_and(|x| x >= 0.0).into(),
         // (mango has no screenshot folder of its own: Monolith keeps it)
-        "niri-shotdir" if crate::mango::here() || crate::drift::here() || crate::sway::here() => return Value::String(get(v, "capture.folder").as_str().unwrap_or("").to_string()),
+        "niri-shotdir" if crate::mango::here() || crate::drift::here() || crate::sway::here() || crate::umbriel::here() => return Value::String(get(v, "capture.folder").as_str().unwrap_or("").to_string()),
         "niri-shotdir" => {
             let p = raw("-|screenshot-path").unwrap_or_default();
             let home = std::env::var("HOME").unwrap_or_default();
@@ -1383,6 +1383,7 @@ pub fn niri_read(specs: &[String]) -> serde_json::Map<String, Value> {
     if crate::hypr::here() { return hypr_read(specs); }
     if crate::mango::here() { return mango_read(specs); }
     if crate::drift::here() { return drift_read(specs); }
+    if crate::umbriel::here() { return umbriel_read(specs); }
     if crate::sway::here() { return sway_read(specs); }
     let Some(dir) = crate::makepal::shell_dir() else { return Default::default() };
     std::process::Command::new("python3").arg(dir.join("scripts/niri_conf.py")).arg("json").arg(niri_dir()).args(specs)
@@ -1394,6 +1395,7 @@ pub fn niri_write(key: &str, val: &Value) -> bool {
     if crate::hypr::here() { return hypr_write(key, val); }
     if crate::mango::here() { return mango_write(key, val); }
     if crate::drift::here() { return drift_write(key, val); }
+    if crate::umbriel::here() { return umbriel_write(key, val); }
     if crate::sway::here() { return sway_write(key, val); }
     let Some(dir) = crate::makepal::shell_dir() else { return false };
     let script = dir.join("scripts/niri_conf.py");
@@ -1456,7 +1458,7 @@ fn shown(v: &Value, niri: &serde_json::Map<String, Value>, s: &Show) -> bool {
         Show::Is(k, d, l) => matches(&cur(k, d), l),
         Show::Not(k, d, l) => !matches(&cur(k, d), l),
         Show::All(l) => l.iter().all(|x| shown(v, niri, x)),
-        Show::Niri => !crate::hypr::here() && !crate::mango::here() && !crate::drift::here() && !crate::sway::here(),
+        Show::Niri => !crate::hypr::here() && !crate::mango::here() && !crate::drift::here() && !crate::sway::here() && !crate::umbriel::here(),
         Show::Hypr => crate::hypr::here(),
         Show::Mango => crate::mango::here(),
         Show::NiriHas(k) => niri.get(*k).is_some_and(|x| !x.is_null()),
@@ -1501,7 +1503,7 @@ pub fn rows_of(v: &Value, niri: &serde_json::Map<String, Value>, page: &str) -> 
         return with_lines(crate::pages::sound_rows(&all, v).into_iter().filter(|r| shown(v, niri, &r.show)).collect());
     }
     let extra: Vec<&'static Row> = CUSTOM.iter().filter(|r| r.page == page && (r.key.is_empty() || !made.iter().any(|g| g.key == r.key))).collect();
-    let have: Vec<&'static Row> = made.into_iter().chain(extra).chain(dyn_rows(page)).filter(|r| if crate::hypr::here() { hypr_has(r.key) && hypr_shown(v, niri, r) } else if crate::mango::here() { mango_has(r.key) && mango_shown(v, niri, r) } else if crate::drift::here() { drift_has(r.key) && mango_shown(v, niri, r) } else if crate::sway::here() { sway_has(r.key) && mango_shown(v, niri, r) } else { shown(v, niri, &r.show) }).filter(|r| crate::pages::keep(r.key, niri)).collect();
+    let have: Vec<&'static Row> = made.into_iter().chain(extra).chain(dyn_rows(page)).filter(|r| if crate::hypr::here() { hypr_has(r.key) && hypr_shown(v, niri, r) } else if crate::mango::here() { mango_has(r.key) && mango_shown(v, niri, r) } else if crate::drift::here() { drift_has(r.key) && mango_shown(v, niri, r) } else if crate::umbriel::here() { umbriel_has(r.key) && mango_shown(v, niri, r) } else if crate::sway::here() { sway_has(r.key) && mango_shown(v, niri, r) } else { shown(v, niri, &r.show) }).filter(|r| crate::pages::keep(r.key, niri)).collect();
     let rows = with_lines(in_order(page, have));
     rows.into_iter().map(wm_words).collect()
 }
@@ -1509,7 +1511,7 @@ pub fn rows_of(v: &Value, niri: &serde_json::Map<String, Value>, page: &str) -> 
 /// a row as said on mango: "niri" in its words (headings, what it does, its choices) is mango
 /// the desktop Monolith runs on when it isn't niri, by its name (None: niri)
 pub fn wm_name() -> Option<&'static str> {
-    if crate::hypr::here() { Some("Hyprland") } else if crate::mango::here() { Some("mango") } else if crate::drift::here() { Some("DriftWM") } else if crate::sway::here() { Some("sway") } else { None }
+    if crate::hypr::here() { Some("Hyprland") } else if crate::mango::here() { Some("mango") } else if crate::drift::here() { Some("DriftWM") } else if crate::umbriel::here() { Some("Umbriel") } else if crate::sway::here() { Some("sway") } else { None }
 }
 
 /// a row's words on another desktop: "niri" said as that desktop's name ("niri can't mirror screens
@@ -1990,7 +1992,9 @@ impl Prefs {
         let Some((i, x0, on, _, moved)) = self.tdrag else { return false };
         let dx = x - x0;
         let f = ((on as u8 as f32) + dx / 24.0).clamp(0.0, 1.0);
-        self.tdrag = Some((i, x0, on, f, moved || dx.abs() > 3.0));
+        // (a click's own wobble isn't a drag: a sensitive mouse moves a few pixels as it's clicked,
+        // and the switch then did nothing. Under 10 of the knob's 24 px it's still a click)
+        self.tdrag = Some((i, x0, on, f, moved || dx.abs() > 10.0));
         true
     }
     /// the switch let go: dragged, it's on if its knob is past the middle; not dragged, a click
@@ -3532,8 +3536,14 @@ pub fn workspaces_load() {
         outputs().as_object().cloned().unwrap_or_default().iter().map(|(n, o)| (o["logical"]["x"].as_i64().unwrap_or(i64::MAX), n.clone())).collect()
     };
     screens.sort();
-    let counts = crate::makepal::shell_dir().and_then(|d| std::process::Command::new("python3").arg(d.join("scripts/workspaces.py")).arg("read").stderr(std::process::Stdio::null()).output().ok())
-        .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).unwrap_or(Value::Null);
+    // (Umbriel: each screen's count in its config's [output.NAME] tables, none for made-as-used)
+    let counts = if crate::umbriel::here() {
+        let conf: Value = umbriel_script(&["read"]).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        Value::Object(conf["outputs"].as_object().into_iter().flatten().filter_map(|(n, o)| Some((n.clone(), Value::from(o["workspaces"].as_i64()?)))).collect())
+    } else {
+        crate::makepal::shell_dir().and_then(|d| std::process::Command::new("python3").arg(d.join("scripts/workspaces.py")).arg("read").stderr(std::process::Stdio::null()).output().ok())
+            .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).unwrap_or(Value::Null)
+    };
     *workspaces().lock().unwrap_or_else(|e| e.into_inner()) = (screens.into_iter().map(|s| s.1).collect(), counts);
 }
 
@@ -3556,7 +3566,7 @@ pub fn hdr_said(name: &str, hdr: Option<bool>, sdr: Option<f64>) {
 pub fn outputs() -> Value {
     // (mango: asked over Wayland, wlr-output-management; its own IPC has no list of sizes and rates)
     // (DriftWM too: the same protocol)
-    if crate::mango::here() || crate::drift::here() || crate::sway::here() { return crate::mangoout::outputs(); }
+    if crate::mango::here() || crate::drift::here() || crate::sway::here() || crate::umbriel::here() { return crate::mangoout::outputs(); }
     let out = if crate::hypr::here() {
         crate::makepal::shell_dir().and_then(|d| std::process::Command::new("python3").arg(d.join("scripts/hypr_monitors.py")).arg("read").stderr(std::process::Stdio::null()).output().ok())
     } else {
@@ -3894,7 +3904,8 @@ pub fn drift_screens(changes: &[(String, String, Value)]) -> bool {
     for (name, what, val) in changes {
         let text = val.as_str().unwrap_or("").trim_matches('"').trim().to_string();
         let v = match what.as_str() {
-            "off" => { if val.as_bool() == Some(true) && !crate::mangoout::switch_off(name) { return false; } continue; }
+            // (the switch shows the screen on: false is off)
+            "off" => { if val.as_bool() == Some(false) && !crate::mangoout::switch_off(name) { return false; } continue; }
             // ("2560x1440@143.912": DriftWM takes whole hertz)
             "mode" => {
                 let Some((size, hz)) = text.split_once('@') else { return false };
@@ -4491,6 +4502,91 @@ fn sway_input(kind: &str, what: &str, v: &str) -> String { format!("input type:{
 
 fn onoff(b: bool) -> &'static str { if b { "enabled" } else { "disabled" } }
 
+/// What Settings showed on niri, where Monolith keeps your borders, cursor, keyboard, mouse,
+/// gaps and screens (scripts/niri_seed.py)
+fn niri_seed() -> Value {
+    crate::makepal::shell_dir().and_then(|d| std::process::Command::new("python3").arg(d.join("scripts/niri_seed.py")).arg(niri_dir()).stderr(std::process::Stdio::null()).output().ok())
+        .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).filter(Value::is_object).unwrap_or_default()
+}
+
+/// Once, on sway and mango: the desktop starts from Settings on niri, where it'd otherwise have
+/// its own borders, cursor, keyboard layout and every screen at its preferred mode. Only what isn't
+/// set there yet. (DriftWM's and Umbriel's scripts do the same as they make their configs; mango's
+/// look is done by its installer step, its screens here.) Called at every tick: runs once, on a thread
+pub fn seed_from_niri() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    if !(crate::sway::here() || crate::mango::here()) || crate::hypr::here() { return; }
+    ONCE.call_once(|| { std::thread::spawn(|| { if crate::sway::here() { sway_seed(); } else { mango_seed_screens(); } }); });
+}
+
+fn sway_seed() {
+    let saved = sway_saved();
+    if saved.contains_key("seeded") { return; }
+    let n = niri_seed();
+    if n.as_object().is_none_or(|o| o.is_empty()) { return; }
+    let mut ch: Vec<(String, Value)> = vec![("seeded".into(), Value::Bool(true))];
+    let mut add = |k: &str, v: Option<Value>| { if let Some(v) = v.filter(|v| !v.is_null()) { if !saved.contains_key(k) { ch.push((k.to_string(), v)); } } };
+    add("layout|gaps", n.get("gap").cloned());
+    add("window-rule|geometry-corner-radius", n.get("radius").cloned());
+    add("layout/border|on", n.get("border_on").cloned());
+    add("layout/border|width", n.get("border_width").cloned());
+    add("border:active", n.get("border_active").and_then(|c| c.as_str()).map(|c| Value::from(&c[..c.len().min(7)])));
+    add("border:inactive", n.get("border_inactive").and_then(|c| c.as_str()).map(|c| Value::from(&c[..c.len().min(7)])));
+    add("cursor|xcursor-theme", n.get("cursor_theme").cloned());
+    add("cursor|xcursor-size", n.get("cursor_size").cloned());
+    add("input/keyboard/xkb|layout", n.get("kb_layout").cloned());
+    add("input/keyboard/xkb|options", n.get("kb_options").cloned());
+    add("input/keyboard|repeat-delay", n.get("repeat_delay").cloned());
+    add("input/keyboard|repeat-rate", n.get("repeat_rate").cloned());
+    add("input/keyboard|numlock", n.get("numlock").cloned());
+    add("input/mouse|accel-speed", n.get("mouse_speed").cloned());
+    add("input/mouse|flat", n.get("mouse_profile").and_then(|p| p.as_str()).map(|p| Value::Bool(p == "flat")));
+    add("input/mouse|natural-scroll", n.get("mouse_natural").cloned());
+    add("input/touchpad|tap", n.get("touchpad_tap").cloned());
+    add("input/touchpad|natural-scroll", n.get("touchpad_natural").cloned());
+    add("input/touchpad|dwt", n.get("touchpad_dwt").cloned());
+    add("input/touchpad|accel-speed", n.get("touchpad_speed").cloned());
+    for (name, o) in n["outputs"].as_object().into_iter().flatten() {
+        let mut e = serde_json::Map::new();
+        if o["off"] == true { e.insert("off".into(), Value::Bool(true)); }
+        if let Some((size, hz)) = o["mode"].as_str().and_then(|m| m.split_once('@')) { if let Ok(hz) = hz.parse::<f64>() { e.insert("mode".into(), Value::from(format!("{size}@{hz:.3}Hz"))); } }
+        if let Some(p) = o["position"].as_array() { if let (Some(x), Some(y)) = (p.first().and_then(Value::as_i64), p.get(1).and_then(Value::as_i64)) { e.insert("x".into(), x.into()); e.insert("y".into(), y.into()); } }
+        if let Some(sc) = o["scale"].as_f64() { e.insert("scale".into(), sc.into()); }
+        if let Some(t) = o["transform"].as_str() { e.insert("transform".into(), t.into()); }
+        if !e.is_empty() { add(&format!("output {name}"), Some(Value::Object(e))); }
+    }
+    let refs: Vec<(&str, Value)> = ch.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+    sway_keep(&refs);
+}
+
+/// mango's screens as niri had them, when Settings hasn't set any there yet
+fn mango_seed_screens() {
+    let d = std::path::PathBuf::from(std::env::var("XDG_CONFIG_HOME").ok().filter(|x| !x.is_empty()).unwrap_or_else(|| format!("{}/.config", std::env::var("HOME").unwrap_or_default()))).join("mango/monolith");
+    let mark = d.join("niri-screens.done");
+    if mark.exists() || !d.is_dir() { return; }
+    let _ = std::fs::write(&mark, "Monolith set mango's screens from niri's once; delete this file to do it again\n");
+    let saved: Value = mango_script(&["read"]).and_then(|t| serde_json::from_str::<Value>(&t).ok()).map(|v| v["monitors"].clone()).unwrap_or_default();
+    if saved.as_array().is_some_and(|a| !a.is_empty()) || saved.as_object().is_some_and(|o| !o.is_empty()) { return; }
+    let n = niri_seed();
+    let live = outputs();
+    let mut ch: Vec<(String, String, Value)> = Vec::new();
+    for (name, o) in n["outputs"].as_object().into_iter().flatten() {
+        if !live[name.as_str()].is_object() { continue; }
+        if let Some(m) = o["mode"].as_str() { ch.push((name.clone(), "mode".into(), Value::from(m))); }
+        if let Some(sc) = o["scale"].as_f64() { ch.push((name.clone(), "scale".into(), Value::from(sc))); }
+        if let Some(t) = o["transform"].as_str() { ch.push((name.clone(), "transform".into(), Value::from(t))); }
+        if let Some(p) = o["position"].as_array() { if let (Some(x), Some(y)) = (p.first().and_then(Value::as_i64), p.get(1).and_then(Value::as_i64)) { ch.push((name.clone(), "position".into(), Value::from(format!("x={x} y={y}")))); } }
+        // (the switch's way: false is off)
+        if o["off"] == true { ch.push((name.clone(), "off".into(), Value::Bool(false))); }
+    }
+    if !ch.is_empty() { mango_screens(&ch); }
+    // (workspaces: mango gives every screen the same number; the main screen's on niri, when
+    // Settings hasn't set one on mango)
+    let conf: Value = mango_script(&["read"]).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let most = n["workspaces"].as_object().into_iter().flatten().filter_map(|(_, c)| c.as_i64()).max();
+    if conf["tag_num"].as_str().is_none_or(|t| t.trim().is_empty()) { if let Some(c) = most { mango_tags(Some(&c.clamp(1, 31).to_string())); } }
+}
+
 /// the commands for what's kept: (for the config file, sent now too)
 fn sway_lines(m: &serde_json::Map<String, Value>) -> Vec<String> {
     let mut out = Vec::new();
@@ -4667,7 +4763,8 @@ pub fn sway_screens(changes: &[(String, String, Value)]) -> bool {
         let mut o = keep.iter().find(|x| x.0 == k).map(|x| x.1.clone()).or_else(|| saved.get(&k).cloned()).unwrap_or_else(|| serde_json::json!({}));
         let text = val.as_str().unwrap_or("").trim_matches('"').trim().to_string();
         match what.as_str() {
-            "off" => o["off"] = Value::Bool(val.as_bool() == Some(true)),
+            // (the switch shows the screen on: false is off)
+            "off" => o["off"] = Value::Bool(val.as_bool() == Some(false)),
             "mode" => {
                 let Some((size, hz)) = text.split_once('@') else { return false };
                 let Ok(hz) = hz.parse::<f64>() else { return false };
@@ -4692,6 +4789,17 @@ pub fn sway_screens(changes: &[(String, String, Value)]) -> bool {
     }
     let pairs: Vec<(&str, Value)> = keep.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
     sway_keep(&pairs)
+}
+
+/// the border sway's windows have outside Desktop mode, as Settings set it ("none", "pixel 2")
+pub fn sway_border_now() -> String {
+    let m = sway_saved();
+    let width = m.get("layout/border|width").and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|t| t.parse().ok()))).unwrap_or(2.0);
+    match m.get("layout/border|on").and_then(Value::as_bool) {
+        Some(true) => format!("pixel {width}"),
+        None if m.contains_key("layout/border|width") => format!("pixel {width}"),
+        _ => "none".into(),
+    }
 }
 
 /// a border colour from Settings (one a side on sway)
@@ -4762,6 +4870,160 @@ mod sway_live_tests {
         assert_eq!(r["layout/border|on"], serde_json::Value::Bool(true));
     }
 }
+
+// ── Umbriel: the niri rows read and written as its config's values ──
+// (scripts/umbriel_conf.py keeps them in ~/.config/umbriel/monolith/settings.json and makes
+// config.toml again, which Umbriel reads again by itself; `umbriel config validate` checks it
+// first, and a value it refuses isn't kept. The screens come from wlr-output-management, as on mango)
+
+/// a niri setting's Umbriel value (dotted, as in its config)
+fn umbriel_opt(spec: &str) -> Option<&'static str> {
+    Some(match spec {
+        "layout/border|width" => "appearance.border_width",
+        "layout/border|active-color" => "colors.border.focused",
+        "layout/border|inactive-color" => "colors.border.unfocused",
+        "window-rule|geometry-corner-radius" => "appearance.corner_radius",
+        "input/keyboard|repeat-delay" => "input.keyboard.repeat_delay",
+        "input/keyboard|repeat-rate" => "input.keyboard.repeat_rate",
+        "input/keyboard|numlock" => "input.keyboard.numlock_toggle",
+        "input/keyboard/xkb|layout" => "input.keyboard.layout",
+        "input/keyboard/xkb|options" => "input.keyboard.options",
+        "input/mouse|accel-speed" => "input.mouse.sensitivity",
+        "input/mouse|accel-profile" => "input.mouse.accel_profile",
+        "input/mouse|natural-scroll" => "input.mouse.natural_scroll",
+        "input/touchpad|tap" => "input.touchpad.tap",
+        "input/touchpad|natural-scroll" => "input.touchpad.natural_scroll",
+        "input/touchpad|dwt" => "input.touchpad.disable_while_typing",
+        "input/touchpad|accel-speed" => "input.touchpad.sensitivity",
+        "cursor|xcursor-size" => "input.cursor.size",
+        "cursor|xcursor-theme" => "input.cursor.theme",
+        _ => return None,
+    })
+}
+
+/// whether a row means something on Umbriel (a niri one only if it has the like)
+fn umbriel_has(key: &str) -> bool {
+    // (its animations are on or off as a whole; borders one colour a side; Alt+Tab Monolith's)
+    if key.starts_with("anim:") || matches!(key, "border:active:mode" | "border:inactive:mode" | "border:active:angle" | "border:inactive:angle") { return false; }
+    if !is_niri_key(key) { return true; }
+    let spec = key.split_once(':').map_or("", |x| x.1);
+    umbriel_opt(spec).is_some() || spec.starts_with("output \"") || matches!(key, "niri:layout|gaps" | "niri-flat:input/mouse" | "niri-off:animations" | "niri-onoff:layout/border" | "niri-shotdir")
+}
+
+fn umbriel_script(args: &[&str]) -> Option<String> { hypr_script("umbriel_conf.py", args) }
+
+/// values kept in Monolith's Umbriel settings (JSON each), its config made again
+pub fn umbriel_set(pairs: &[(&str, Value)]) -> bool {
+    let vals: Vec<String> = pairs.iter().map(|(_, v)| v.to_string()).collect();
+    let mut a = vec!["set"];
+    for ((k, _), v) in pairs.iter().zip(&vals) { a.push(k); a.push(v); }
+    umbriel_script(&a).is_some_and(|o| o.contains("\"ok\": true"))
+}
+
+fn umbriel_read(specs: &[String]) -> serde_json::Map<String, Value> {
+    let mut m = serde_json::Map::new();
+    let conf: Value = umbriel_script(&["read"]).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let outs = if specs.iter().any(|s| s.starts_with("output \"")) { outputs() } else { Value::Null };
+    let width = conf["appearance.border_width"].as_f64().unwrap_or(0.0);
+    for spec in specs {
+        let x = match spec.as_str() {
+            "layout|gaps" => conf["layout.gap"].as_f64().map_or(Value::Null, |g| Value::String(format!("{}", g.round()))),
+            "layout/border|width" => if width > 0.0 { Value::String(format!("{width}")) } else { Value::Null },
+            "layout/border|on" => if width > 0.0 { Value::Bool(true) } else { Value::Null },
+            "animations|off" => if conf["animation.enabled"].as_bool() == Some(false) { Value::Bool(true) } else { Value::Null },
+            "input/mouse|accel-profile" => if conf["input.mouse.accel_profile"].as_str() == Some("flat") { Value::String("\"flat\"".into()) } else { Value::Null },
+            s if s.starts_with("output \"") => {
+                let (name, what) = s[8..].split_once("\"|").unwrap_or(("", ""));
+                if what == "off" && outs[name].is_object() && !outs[name]["logical"].is_object() { Value::Bool(true) } else { Value::Null }
+            }
+            s => match umbriel_opt(s).map(|k| &conf[k]) {
+                Some(Value::Bool(b)) => if *b { Value::Bool(true) } else { Value::Null },
+                Some(Value::Number(n)) => Value::String(n.to_string()),
+                Some(Value::String(t)) if !t.is_empty() && t != "none" => Value::String(format!("\"{t}\"")),
+                _ => Value::Null,
+            },
+        };
+        m.insert(spec.clone(), x);
+    }
+    m
+}
+
+fn umbriel_write(key: &str, val: &Value) -> bool {
+    let on = val.as_bool() == Some(true);
+    let spec = key.split_once(':').map_or("", |x| x.1);
+    match key {
+        "niri:layout|gaps" => return umbriel_set(&[("layout.gap", Value::from(val.as_f64().or_else(|| val.as_str().and_then(|t| t.trim_matches('"').parse().ok())).unwrap_or(16.0).round() as i64))]),
+        "niri-flat:input/mouse" => return umbriel_set(&[("input.mouse.accel_profile", Value::from(if on { "flat" } else { "adaptive" }))]),
+        // (the switch shows animations on: true is on)
+        "niri-off:animations" => return umbriel_set(&[("animation.enabled", Value::from(on))]),
+        "niri-onoff:layout/border" => return umbriel_set(&[("appearance.border_width", Value::from(if on { 2 } else { 0 }))]),
+        "niri-shotdir" => {
+            let d = val.as_str().unwrap_or("").trim().trim_end_matches('/').to_string();
+            if d.contains('\n') { return false; }
+            crate::settings::write("capture.folder", Value::String(d));
+            return true;
+        }
+        _ => {}
+    }
+    if let Some(o) = umbriel_opt(spec) {
+        let v = match (o, val) {
+            ("input.keyboard.layout", _) => Value::from(val.as_str().unwrap_or("").trim_matches('"').split(',').map(|x| x.trim()).filter(|x| !x.is_empty() && x.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).collect::<Vec<_>>().join(",")),
+            // (niri's toggles: true on, null off)
+            (_, Value::Null) => Value::Bool(false),
+            (_, Value::String(t)) => {
+                let t = t.trim_matches('"').to_string();
+                match t.parse::<f64>() { Ok(n) => Value::from(n), Err(_) => Value::from(t) }
+            }
+            (_, v) => v.clone(),
+        };
+        if v.as_str().is_some_and(|t| t.contains('\n')) { return false; }
+        return umbriel_set(&[(o, v)]);
+    }
+    if let Some(rest) = spec.strip_prefix("output \"") {
+        let (name, what) = rest.split_once("\"|").unwrap_or((rest.trim_end_matches('"'), "off"));
+        let what = if key.starts_with("niri-off:") { "off" } else { what };
+        return umbriel_screens(&[(name.to_string(), what.to_string(), val.clone())]);
+    }
+    false
+}
+
+/// Screens changed on Umbriel (Settings → Displays): kept in its config's [output.NAME] tables,
+/// which it applies as it reads the file. Off is its "enabled = false" there
+pub fn umbriel_screens(changes: &[(String, String, Value)]) -> bool {
+    let mut args: Vec<String> = vec!["screen".into()];
+    for (name, what, val) in changes {
+        let text = val.as_str().unwrap_or("").trim_matches('"').trim().to_string();
+        let (field, v) = match what.as_str() {
+            // (the switch shows the screen on: true is on, false off)
+            "off" => ("enabled", Value::Bool(val.as_bool() == Some(true))),
+            // ("2560x1440@143.912": Umbriel takes the rate as it is)
+            "mode" => {
+                let Some((size, hz)) = text.split_once('@') else { return false };
+                let Ok(hz) = hz.parse::<f64>() else { return false };
+                ("mode", Value::from(format!("{size}@{}", (hz * 1000.0).round() / 1000.0)))
+            }
+            "scale" => match val.as_f64().or_else(|| text.parse().ok()) { Some(x) if x > 0.0 => ("scale", Value::from(x)), _ => return false },
+            "transform" => ("transform", Value::from(if text.is_empty() { "normal".to_string() } else { text })),
+            // ("x=1920 y=0")
+            "position" => {
+                let n = |k: &str| text.split_whitespace().find_map(|p| p.strip_prefix(k)).and_then(|x| x.parse::<i64>().ok());
+                let (Some(x), Some(y)) = (n("x="), n("y=")) else { return false };
+                ("position", serde_json::json!([x, y]))
+            }
+            // (how many it keeps; Auto (0): made as they're used)
+            "workspaces" => {
+                let n = val.as_f64().or_else(|| text.parse().ok()).unwrap_or(0.0).round() as i64;
+                ("workspaces", if n <= 0 { Value::from("dynamic") } else { Value::from(n.min(64)) })
+            }
+            _ => return false,
+        };
+        args.push(name.clone()); args.push(field.into()); args.push(v.to_string());
+    }
+    if args.len() == 1 { return true; }
+    let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    umbriel_script(&a).is_some_and(|o| o.contains("\"ok\": true"))
+}
+
 
 #[cfg(test)]
 mod wm_words_tests {

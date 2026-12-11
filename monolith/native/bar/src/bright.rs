@@ -16,7 +16,35 @@ use std::time::{Duration, Instant};
 
 use calloop::channel::Sender;
 
-pub enum Ask { Up, Down, Set(u32), One(String, u32), Look }
+pub enum Ask { Up, Down, Set(u32), One(String, u32), Look, Restore }
+
+/// each monitor's brightness as you last set it here, kept in a file: a monitor that forgets it
+/// (back from standby, on again, another desktop logged in to) is set back to it. Only what you set
+/// through Monolith: the monitor's own buttons aren't undone while it stays on
+fn kept_file() -> std::path::PathBuf {
+    let state = std::env::var("XDG_STATE_HOME").ok().filter(|x| !x.is_empty()).unwrap_or_else(|| format!("{}/.local/state", std::env::var("HOME").unwrap_or_default()));
+    std::path::PathBuf::from(state).join("monolith/brightness.json")
+}
+fn kept() -> std::collections::BTreeMap<String, u32> {
+    std::fs::read_to_string(kept_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+fn keep_levels(list: &[Ddc]) {
+    let mut k = kept();
+    for m in list { k.insert(m.name.clone(), m.v); }
+    let f = kept_file();
+    if let Some(d) = f.parent() { let _ = std::fs::create_dir_all(d); }
+    let tmp = f.with_extension("json.new");
+    if serde_json::to_string(&k).ok().is_some_and(|t| std::fs::write(&tmp, t).is_ok()) { let _ = std::fs::rename(&tmp, &f); }
+}
+/// the monitors whose level isn't the one kept: set back (true: one was)
+fn restore(list: &mut [Ddc]) -> bool {
+    let k = kept();
+    let mut any = false;
+    for m in list.iter_mut() {
+        if let Some(&want) = k.get(&m.name) { if want != m.v { m.v = want; write_ddc(m); any = true; } }
+    }
+    any
+}
 
 /// what the worker tells the shell: a level (0..1) to show in the pop-up, one changed quietly
 /// (from Settings: no pop-up over it), the screens found (Settings draws its row again)
@@ -147,6 +175,8 @@ pub fn run(asks: Receiver<Ask>, tx: Sender<Told>) {
         // (no backlight: a desktop PC, whose keys set the monitors. Looked for now, so the first
         // key doesn't wait for it)
         let mut ddc: Option<Vec<Ddc>> = if back.is_none() { Some(monitors()) } else { None };
+        // (a desktop just started: monitors that forgot their level since, set back)
+        if let Some(l) = &mut ddc { restore(l); }
         let mut looked = Instant::now();
         // (OpenBSD: wsconsctl, always there, stands for brightnessctl; FreeBSD: backlight)
         let tools = (cfg!(any(target_os = "openbsd", target_os = "freebsd")) || has("brightnessctl"), has("ddcutil"));
@@ -170,6 +200,17 @@ pub fn run(asks: Receiver<Ask>, tx: Sender<Told>) {
                 publish(&back, &ddc);
                 let _ = tx.send(Told::Seen);
             }
+            // a screen added or switched on again: given a moment to wake, then each set back
+            if wish.iter().any(|a| matches!(a, Ask::Restore)) {
+                std::thread::sleep(Duration::from_secs(3));
+                if back.is_none() || ddc.is_some() {
+                    let mut l = monitors();
+                    looked = Instant::now();
+                    if restore(&mut l) { let _ = tx.send(Told::Seen); }
+                    ddc = Some(l);
+                    publish(&back, &ddc);
+                }
+            }
             // one screen, from Settings: the newest wish for each
             let mut ones: Vec<(String, u32)> = Vec::new();
             for a in &wish { if let Ask::One(n, v) = a { ones.retain(|o| o.0 != *n); ones.push((n.clone(), (*v).min(100))); } }
@@ -185,6 +226,7 @@ pub fn run(asks: Receiver<Ask>, tx: Sender<Told>) {
                 if back.is_none() { let _ = tx.send(Told::Quiet(list.iter().map(|m| m.v).sum::<u32>() as f32 / list.len() as f32 / 100.0)); }
                 publish(&back, &ddc);
                 write_ddc(&one);
+                keep_levels(std::slice::from_ref(&one));
             }
             // the keys, the control center's slider: every screen there is to set
             if !wish.iter().any(|a| matches!(a, Ask::Up | Ask::Down | Ask::Set(_))) { continue; }
@@ -204,6 +246,7 @@ pub fn run(asks: Receiver<Ask>, tx: Sender<Told>) {
             let all = list.clone();
             publish(&back, &ddc);
             for m in &all { write_ddc(m); }
+            keep_levels(&all);
         }
     });
 }

@@ -990,7 +990,7 @@ fn chapter(p: &mut Painter, pm: &mut PixmapMut, s: f32, t: &mut Tour, step: usiz
             }
         }
         6 => {
-            let comp = if crate::hypr::here() { "Hyprland" } else if crate::mango::here() { "mango" } else if crate::drift::here() { "DriftWM" } else if crate::sway::here() { "sway" } else { "niri" };
+            let comp = if crate::hypr::here() { "Hyprland" } else if crate::mango::here() { "mango" } else if crate::drift::here() { "DriftWM" } else if crate::umbriel::here() { "Umbriel" } else if crate::sway::here() { "sway" } else { "niri" };
             let y = head(p, pm, c, g, 6, "Keys", &trf("The keys worth knowing (yours, from {}'s config), and a few things to try.", &[&comp]), ent, s);
             let cols = if g.sw > 820.0 { 2 } else { 1 };
             let gap = 28.0;

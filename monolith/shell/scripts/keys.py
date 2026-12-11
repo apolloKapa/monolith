@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Keyboard shortcuts (Settings -> Devices -> Keyboard shortcuts): list them, change a key, remove
-one, add one, on niri, Hyprland, mango and DriftWM.
+one, add one, on niri, Hyprland, mango, DriftWM and Umbriel.
 
     keys.py list                       JSON: {"compositor", "items": [{key, label, section, title, action}]}
     keys.py change OLD NEW [--replace] OLD/NEW like "Super+Shift+S". A NEW that another shortcut has is
@@ -74,35 +74,53 @@ DRIFT = not HYPR and not MANGO and (bool(os.environ.get("DRIFTWM_SOCKET")) or "-
     p.strip().lower() == "driftwm" for p in os.environ.get("XDG_CURRENT_DESKTOP", "").split(":")))
 DRIFT_DIR = os.path.join(CONF, "driftwm")
 DRIFT_MAP = os.path.join(DRIFT_DIR, "monolith", "keymap.kdl")
+# Umbriel: just like DriftWM (install/modules/umbriel_keys.py, scripts/umbriel_conf.py), its own
+# copy ~/.config/umbriel/monolith/keymap.kdl
+UMB = not HYPR and not MANGO and not DRIFT and (bool(os.environ.get("UMBRIEL_SOCKET")) or "--umbriel" in sys.argv or any(
+    p.strip().lower() == "umbriel" for p in os.environ.get("XDG_CURRENT_DESKTOP", "").split(":")))
+# (the desktop whose whole config Monolith makes, keys and all: its name, folder, script, key module)
+TOMLWM = (("DriftWM", DRIFT_DIR, "drift_conf.py", "drift_keys") if DRIFT
+          else ("Umbriel", os.path.join(CONF, "umbriel"), "umbriel_conf.py", "umbriel_keys") if UMB else None)
 
 
 def drift_keys():
-    """DriftWM's config made again with the keymap's keys. Its error when it couldn't be (DriftWM
-    didn't accept it), else None."""
+    """DriftWM's (or Umbriel's) config made again with the keymap's keys. Its error when it
+    couldn't be (the desktop didn't accept it), else None."""
+    name, _, script, _ = TOMLWM
     try:
-        r = subprocess.run(["python3", os.path.join(os.path.dirname(os.path.abspath(__file__)), "drift_conf.py"), "build"],
+        r = subprocess.run(["python3", os.path.join(os.path.dirname(os.path.abspath(__file__)), script), "build"],
                            capture_output=True, text=True, timeout=30)
         got = json.loads(r.stdout or "{}")
     except (OSError, subprocess.SubprocessError, ValueError):
-        return "DriftWM's config couldn't be made"
-    return None if got.get("ok") else (got.get("error") or "DriftWM's config couldn't be made")
+        return name + "'s config couldn't be made"
+    return None if got.get("ok") else (got.get("error") or name + "'s config couldn't be made")
 
 
 def drift_config_items(own=None):
     """DriftWM's keys that aren't Monolith's: yours (monolith/my-config.toml, they win over
     Monolith's) and DriftWM's own ones Monolith leaves (its zoom, panning, bookmarks). A key of
     DriftWM's own can still be given to a shortcut here: Monolith's wins over it."""
+    name, wdir, _, mod = TOMLWM
     sys.path.insert(0, MODULES or "")
     try:
-        from drift_keys import DEFAULTS, user_keys
+        km = __import__(mod)
     except ImportError:
         return []
-    mine, mod_key = user_keys(os.path.join(DRIFT_DIR, "monolith", "my-config.toml"))
+    mine, mod_key = km.user_keys(os.path.join(wdir, "monolith", "my-config.toml"))
+    # (Umbriel's own keys that start Noctalia: Monolith's take them over, so not listed as free)
+    gone = getattr(km, "REPLACEABLE", None)
     items = []
-    for group, tag, yours in ((mine, "Your DriftWM config (monolith/my-config.toml)", True), (DEFAULTS, "DriftWM's own", False)):
+    for group, tag, yours in ((mine, "Your %s config (monolith/my-config.toml)" % name, True), (km.DEFAULTS, "%s's own" % name, False)):
         if own is not None and yours != own:
             continue
         for trig, act in group.items():
+            # (a key written as a table: its action)
+            if isinstance(act, dict):
+                act = act.get("action", "")
+            if not isinstance(act, str) or not act.strip():
+                continue
+            if not yours and gone is not None and re.search(gone, act):
+                continue
             parts = [x.strip() for x in trig.split("+") if x.strip()]
             if not parts:
                 continue
@@ -171,8 +189,8 @@ def niri_keys_file():
 WHOLE = False
 if MANGO:
     NIRI_KEYS = mango_keymap()
-elif DRIFT:
-    NIRI_KEYS = own_keymap(DRIFT_MAP)
+elif TOMLWM:
+    NIRI_KEYS = own_keymap(os.path.join(TOMLWM[1], "monolith", "keymap.kdl"))
 elif not HYPR:
     NIRI_KEYS, WHOLE = niri_keys_file()
 
@@ -470,11 +488,11 @@ def niri_edit(fn):
             open(NIRI_KEYS, "w", encoding="utf-8").write(old)
             out({"ok": False, "error": "mango's keys couldn't be made from that, so nothing changed"})
         out({"ok": True})
-    if DRIFT:
+    if TOMLWM:
         err = drift_keys()
         if err:
             open(NIRI_KEYS, "w", encoding="utf-8").write(old)
-            out({"ok": False, "error": "DriftWM didn't accept that, so nothing changed (" + err + ")"})
+            out({"ok": False, "error": TOMLWM[0] + " didn't accept that, so nothing changed (" + err + ")"})
         out({"ok": True})
     if not niri_valid():
         open(NIRI_KEYS, "w", encoding="utf-8").write(old)
@@ -978,7 +996,7 @@ def items():
     # (Monolith's keys file first, then everything else bound: a key listed once, where it's first found)
     out, keys = [], set()
     # (DriftWM: a key in your config wins over Monolith's, so yours come first there)
-    groups = ((drift_config_items(True), niri_items(), drift_config_items(False)) if DRIFT
+    groups = ((drift_config_items(True), niri_items(), drift_config_items(False)) if TOMLWM
               else (niri_items(), mango_config_items() if MANGO else niri_config_items()))
     for group in groups:
         for it in group:
@@ -1019,7 +1037,7 @@ def main():
     cmd = a[0] if a else "list"
     if cmd == "list":
         try:
-            out({"ok": True, "compositor": "hyprland" if HYPR else "mango" if MANGO else "driftwm" if DRIFT else "niri", "items": items()})
+            out({"ok": True, "compositor": "hyprland" if HYPR else "mango" if MANGO else "driftwm" if DRIFT else "umbriel" if UMB else "niri", "items": items()})
         except OSError as e:
             out({"ok": False, "error": "No keybinds file: " + str(e.filename), "items": []})
     if cmd == "monolith-list":

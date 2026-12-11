@@ -10,7 +10,6 @@
  "Leave": "Ieși",
  "Close the installer.": "Închide instalatorul.",
  "Leave the installer?": "Ieși din instalator?",
- "Monolith is a desktop shell for niri, Hyprland, sway, mango and DriftWM: the bar, the menus, the settings, the lock screen and everything around them.": "Monolith este un shell de desktop pentru niri, Hyprland, sway, mango și DriftWM: bara, meniurile, setările, ecranul de blocare și tot ce ține de ele.",
  "Version": "Versiune",
  "Installed now": "Instalată acum",
  "User": "Utilizator",
@@ -187,5 +186,15 @@
  "Your sway config stays yours: Monolith's part is one line at its end. `monolith sway off` takes it out.": "Configurația ta sway rămâne a ta: partea Monolith este o linie la sfârșitul ei. `monolith sway off` o scoate.",
  "sway isn't installed (it couldn't be installed from your distribution's packages). Install sway, then run `monolith sway on`.": "sway nu este instalat (nu a putut fi instalat din pachetele distribuției tale). Instalează sway, apoi rulează `monolith sway on`.",
  "sway comes as SwayFX: the same sway, with round window corners. It takes the place of plain sway.": "sway vine ca SwayFX: același sway, cu colțuri rotunjite la ferestre. Ia locul sway-ului obișnuit.",
- "SwayFX (sway with round corners) isn't packaged for {}: plain sway is installed, with square window corners.": "SwayFX (sway cu colțuri rotunjite) nu are pachet pentru {}: se instalează sway obișnuit, cu colțuri drepte."
+ "SwayFX (sway with round corners) isn't packaged for {}: plain sway is installed, with square window corners.": "SwayFX (sway cu colțuri rotunjite) nu are pachet pentru {}: se instalează sway obișnuit, cu colțuri drepte.",
+ "Monolith is a desktop shell for niri, Hyprland, sway, mango, DriftWM and Umbriel: the bar, the menus, the settings, the lock screen and everything around them.": "Monolith este un shell de desktop pentru niri, Hyprland, sway, mango, DriftWM și Umbriel: bara, meniurile, setările, ecranul de blocare și tot ce ține de ele.",
+ "Scrolling, tiling and floating layouts in one, with blur and smooth animations. Monolith runs as its shell.": "Aranjamente cu derulare, în mozaic și plutitoare într-unul singur, cu estompare și animații fluide. Monolith rulează ca shell-ul lui.",
+ "Umbriel's": "Cele ale Umbriel",
+ "Monolith's keys, the same as on niri; Umbriel's own stay where Monolith has none. Keys in your config win.": "Tastele Monolith, aceleași ca în niri; cele ale Umbriel rămân unde Monolith nu are. Tastele din configurația ta au întâietate.",
+ "Umbriel's own keys; Monolith adds its shell's keys where they're free. Keys in your config win.": "Tastele proprii ale Umbriel; Monolith adaugă tastele shell-ului său unde sunt libere. Tastele din configurația ta au întâietate.",
+ "Umbriel isn't packaged for {}. Install it first (github.com/noctalia-dev/umbriel: from source, or its Nix flake), then run the installer again.": "Umbriel nu are pachet pentru {}. Instalează-l întâi (github.com/noctalia-dev/umbriel: din sursă sau cu flake-ul Nix), apoi rulează din nou instalatorul.",
+ "Monolith is running again on Umbriel, updated.": "Monolith rulează din nou pe Umbriel, actualizat.",
+ "Log out and pick Umbriel on the login screen: Monolith starts there.": "Deconectează-te și alege Umbriel pe ecranul de autentificare: Monolith pornește acolo.",
+ "Your Umbriel config is now ~/.config/umbriel/monolith/my-config.toml: edit that one. `monolith umbriel off` undoes the switch.": "Configurația ta Umbriel este acum ~/.config/umbriel/monolith/my-config.toml: editeaz-o pe aceea. `monolith umbriel off` anulează trecerea.",
+ "Umbriel isn't installed (it couldn't be installed). Install Umbriel, then run `monolith umbriel on`.": "Umbriel nu este instalat (nu a putut fi instalat). Instalează Umbriel, apoi rulează `monolith umbriel on`."
 }

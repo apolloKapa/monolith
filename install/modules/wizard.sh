@@ -165,7 +165,7 @@ wiz_welcome() {
     case "$PM_NAME" in pacman) pm="pacman and the AUR" ;; portage) pm="Portage" ;; dnf) pm="dnf" ;; xbps) pm="xbps" ;; apk) pm="apk" ;; fbsd) pm="pkg" ;; pkg) pm="pkg_add" ;; *) pm=$PM_NAME ;; esac
     while true; do
         rows_reset
-        row text "" "Monolith is a desktop shell for niri, Hyprland, sway, mango and DriftWM: the bar, the menus, the settings, the lock screen and everything around them."
+        row text "" "Monolith is a desktop shell for niri, Hyprland, sway, mango, DriftWM and Umbriel: the bar, the menus, the settings, the lock screen and everything around them."
         row gap
         row kv "" "Version" "$TARGET_VERSION ($TARGET_COMMIT)"
         [ -n "$OLD_VERSION" ] && row kv "" "Installed now" "$OLD_VERSION"
@@ -214,19 +214,21 @@ desktop_missing() {
 os_label() { case "$PM_NAME" in xbps) echo Void ;; pkg) echo OpenBSD ;; fbsd) echo FreeBSD ;; apk) [ "${APK_CHIMERA:-false}" = true ] && echo Chimera || echo Alpine ;; *) echo "This system" ;; esac; }
 
 wiz_desktop() {
-    local d tag extra drift_said=false
+    local d tag extra drift_said=false umb_said=false
     while true; do
         rows_reset
-        for d in niri hyprland sway mango driftwm; do
+        for d in niri hyprland sway mango driftwm umbriel; do
             tag="Will be installed"; extra=warn
             desktop_here "$d" && { tag="Installed"; extra=""; }
             desktop_missing "$d" && { tag="$(os_label) has no package for it"; extra=off; }
             [ "$d" = driftwm ] && ! drift_installable && { tag="Install it first"; extra=warn; }
+            [ "$d" = umbriel ] && ! umb_installable && { tag="Install it first"; extra=warn; }
             case $d in
                 niri) row card niri "niri" "$([ "$DESKTOP" = niri ] && echo 1)" "$tag" "A scrolling desktop: windows side by side on an endless strip. Monolith's own keys and layout." "$extra" ;;
                 hyprland) row card hyprland "Hyprland" "$([ "$DESKTOP" = hyprland ] && echo 1)" "$tag" "A tiling desktop with rich animations. Monolith runs as its shell." "$extra" ;;
                 mango) row card mango "mango" "$([ "$DESKTOP" = mango ] && echo 1)" "$tag" "A light, fast tiling desktop. Monolith runs as its shell, with the same keys as on niri." "$extra" ;;
                 sway) row card sway "sway" "$([ "$DESKTOP" = sway ] && echo 1)" "$tag" "A tiling desktop, i3's way, steady and light. Monolith runs as its shell." "$extra" ;;
+                umbriel) row card umbriel "Umbriel" "$([ "$DESKTOP" = umbriel ] && echo 1)" "$tag" "Scrolling, tiling and floating layouts in one, with blur and smooth animations. Monolith runs as its shell." "$extra" ;;
                 driftwm) row card driftwm "DriftWM" "$([ "$DESKTOP" = driftwm ] && echo 1)" "$tag" "An endless canvas you pan and zoom around, made for touchpads. Monolith runs as its shell." "$extra" ;;
             esac
         done
@@ -240,6 +242,9 @@ wiz_desktop() {
         elif [ "$DESKTOP" = driftwm ]; then
             row item driftkeys "Keybinds" "$([ "$DRIFT_KEYS" = monolith ] && echo "Monolith's" || echo "DriftWM's")" word \
                 "$([ "$DRIFT_KEYS" = monolith ] && echo "Monolith's keys, the same as on niri; DriftWM's own stay where Monolith has none. Keys in your config win." || echo "DriftWM's own keys; Monolith adds its shell's keys where they're free. Keys in your config win.")"
+        elif [ "$DESKTOP" = umbriel ]; then
+            row item umbkeys "Keybinds" "$([ "$UMB_KEYS" = monolith ] && echo "Monolith's" || echo "Umbriel's")" word \
+                "$([ "$UMB_KEYS" = monolith ] && echo "Monolith's keys, the same as on niri; Umbriel's own stay where Monolith has none. Keys in your config win." || echo "Umbriel's own keys; Monolith adds its shell's keys where they're free. Keys in your config win.")"
         elif [ "$DESKTOP" = niri ]; then
             row item niri_mode "niri config" "$([ "$NIRI_MODE" = replace ] && echo "Monolith's" || echo "Keep mine")" word \
                 "$([ "$NIRI_MODE" = replace ] && echo "Monolith's keybinds, screens and workspaces for niri. Your config is backed up first." || echo "Your niri config stays. Monolith only adds what it needs.")"
@@ -249,6 +254,7 @@ wiz_desktop() {
             else row text "" "$(T "SwayFX (sway with round corners) isn't packaged for {}: plain sway is installed, with square window corners." "${OS_NAME:-this system}")"; fi
         fi
         [ "$drift_said" = true ] && row warn "" "$(T "DriftWM isn't packaged for {}. Install it first (github.com/malbiruk/driftwm: from source, or its Nix flake), then run the installer again." "${OS_NAME:-this system}")"
+        [ "$umb_said" = true ] && row warn "" "$(T "Umbriel isn't packaged for {}. Install it first (github.com/noctalia-dev/umbriel: from source, or its Nix flake), then run the installer again." "${OS_NAME:-this system}")"
         if ! compositor_present; then
             local pk; pk="$(compositor_packages | sed 's/ $//; s/ /, /g')"
             row warn "" "$(T "{} isn't installed on this PC. Monolith installs it too ({}). Your other desktops and their shells are left as they are." "$(compositor_name)" "$pk")"
@@ -269,6 +275,13 @@ wiz_desktop() {
                         elif [ "$DESKTOP" != driftwm ]; then
                             DESKTOP=driftwm; other_shells_refresh; WIZ_PKG_KEY=""
                         fi ;;
+                    umbriel)
+                        if ! umb_installable; then
+                            umb_said=true
+                        elif [ "$DESKTOP" != umbriel ]; then
+                            DESKTOP=umbriel; other_shells_refresh; WIZ_PKG_KEY=""
+                        fi ;;
+                    umbkeys) UMB_KEYS=$([ "$UMB_KEYS" = monolith ] && echo own || echo monolith) ;;
                     swaykeys) SWAY_KEYS=$([ "$SWAY_KEYS" = monolith ] && echo own || echo monolith) ;;
                     driftkeys) DRIFT_KEYS=$([ "$DRIFT_KEYS" = monolith ] && echo own || echo monolith) ;;
                     niri|hyprland|mango|sway)
@@ -438,6 +451,7 @@ wiz_review() {
         else row kv "" "Desktop" "$(T "{} (will be installed)" "$dname")" warn; fi
         if [ "$DESKTOP" = sway ]; then row kv "" "Keybinds" "$([ "$SWAY_KEYS" = monolith ] && echo "Monolith's" || echo "Keep mine")"; fi
         if [ "$DESKTOP" = driftwm ]; then row kv "" "Keybinds" "$([ "$DRIFT_KEYS" = monolith ] && echo "Monolith's" || echo "DriftWM's")"; fi
+        if [ "$DESKTOP" = umbriel ]; then row kv "" "Keybinds" "$([ "$UMB_KEYS" = monolith ] && echo "Monolith's" || echo "Umbriel's")"; fi
         if [ "$DESKTOP" = hyprland ]; then row kv "" "Keybinds" "$([ "$HYPR_KEYS" = monolith ] && echo "Monolith's" || echo "Keep mine")"
         elif [ "$DESKTOP" = niri ]; then row kv "" "niri config" "$([ "$NIRI_MODE" = replace ] && echo "Monolith's" || echo "Keep mine")"; fi
         row kv "" "Packages" "$(T "{} to install, {} here already, {} off" "$n_new" "$n_here" "$n_off")"
@@ -524,6 +538,16 @@ completion_msgs() {
             msg text "Your sway config stays yours: Monolith's part is one line at its end. \`monolith sway off\` takes it out."
         else
             msg warn "sway isn't installed (it couldn't be installed from your distribution's packages). Install sway, then run \`monolith sway on\`."
+        fi
+    elif [ "$DESKTOP" = umbriel ] && [ "$MONOLITH_STARTED" = true ]; then
+        msg good "Monolith is running again on Umbriel, updated."
+        msg text "Your keys are in the welcome tour (monolith welcome). \`monolith umbriel off\` puts your old config back."
+    elif [ "$DESKTOP" = umbriel ]; then
+        if command -v umbriel >/dev/null 2>&1; then
+            msg text "Log out and pick Umbriel on the login screen: Monolith starts there."
+            msg text "Your Umbriel config is now ~/.config/umbriel/monolith/my-config.toml: edit that one. \`monolith umbriel off\` undoes the switch."
+        else
+            msg warn "Umbriel isn't installed (it couldn't be installed). Install Umbriel, then run \`monolith umbriel on\`."
         fi
     elif [ "$DESKTOP" = driftwm ] && [ "$MONOLITH_STARTED" = true ]; then
         msg good "Monolith is running again on DriftWM, updated."

@@ -2875,5 +2875,9 @@
  "Version {}": "Versie {}",
  "A desktop shell written from scratch in Rust": "Een desktopshell, vanaf nul geschreven in Rust",
  "CPU": "CPU",
- "GPU": "GPU"
+ "GPU": "GPU",
+ "Information": "Informatie",
+ "Umbriel's keys": "Toetsen van Umbriel",
+ "Applied: Umbriel uses them now": "Toegepast: Umbriel gebruikt ze nu",
+ "Umbriel's config": "Configuratie van Umbriel"
 }

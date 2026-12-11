@@ -21,7 +21,7 @@
 HDMI_STATE_FILE="$HOME/.local/state/monolith/hdmi-scaling"
 
 # what gets the patch on this desktop
-hdmi_target() { case "${DESKTOP:-niri}" in hyprland) echo aquamarine ;; mango | driftwm | sway) echo none ;; *) echo niri ;; esac; }
+hdmi_target() { case "${DESKTOP:-niri}" in hyprland) echo aquamarine ;; mango | driftwm | sway | umbriel) echo none ;; *) echo niri ;; esac; }
 
 # the installed one is patched (it names the file it reads)
 hdmi_patched() {

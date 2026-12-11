@@ -2875,5 +2875,9 @@
  "Version {}": "版本 {}",
  "A desktop shell written from scratch in Rust": "用 Rust 从零写成的桌面外壳",
  "CPU": "CPU",
- "GPU": "GPU"
+ "GPU": "GPU",
+ "Information": "信息",
+ "Umbriel's keys": "Umbriel 按键",
+ "Applied: Umbriel uses them now": "已应用：Umbriel 现在使用它们",
+ "Umbriel's config": "Umbriel 配置"
 }
