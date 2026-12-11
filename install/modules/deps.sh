@@ -136,7 +136,8 @@ drift_packages() { [ "${PM_NAME:-}" = pacman ] && printf 'driftwm '; echo "xwayl
 # Umbriel: in Arch's own repositories (its own screen-sharing portal and Xwayland come with it), new elsewhere: offered there
 # once it's installed (from source, or its Nix flake)
 umb_installable() { command -v umbriel >/dev/null 2>&1 || [ "${PM_NAME:-}" = pacman ]; }
-umb_packages() { [ "${PM_NAME:-}" = pacman ] && echo "umbriel "; return 0; }
+# (xdg-desktop-portal-wlr: screen sharing there, see umb_portals in umbriel.sh)
+umb_packages() { [ "${PM_NAME:-}" = pacman ] && printf 'umbriel '; echo "xdg-desktop-portal-wlr "; }
 
 guess_desktop() {
     # (Umbriel: when this runs inside it, or Monolith was set up there before)
@@ -387,11 +388,14 @@ configure_qt_icon_theme() {
         fi
     done
 
-    local env_dir="$config_home/environment.d"
-    local env_file="$env_dir/monolith-qt.conf"
-    if [ -z "${QT_QPA_PLATFORMTHEME:-}" ] && ! grep -rqs '^QT_QPA_PLATFORMTHEME=' "$env_dir" 2>/dev/null; then
-        mkdir -p "$env_dir"
-        printf 'QT_QPA_PLATFORMTHEME=qt6ct\n' > "$env_file"
+    # (Qt apps follow qt6ct only in Monolith's sessions: each desktop's config sets it (niri's
+    # env.kdl, Hyprland's, mango's, DriftWM's and Umbriel's own, sway's start part and keys), and
+    # `monolith start`. Older installs set it for every login in environment.d, which took KDE
+    # Plasma's and others' own theming away: that file of Monolith's taken out, when it's still as
+    # Monolith wrote it)
+    local old_env="$config_home/environment.d/monolith-qt.conf"
+    if [ -f "$old_env" ] && [ "$(cat "$old_env")" = "QT_QPA_PLATFORMTHEME=qt6ct" ]; then
+        rm -f "$old_env"
     fi
 }
 

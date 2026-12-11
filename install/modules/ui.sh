@@ -224,8 +224,9 @@ panel_draw() {
         for l in "${LOGO_GL[@]}"; do
             buf+=$'\e['"${r};${ll}H${BOLD}${l}"; r=$(( r + 1 ))
         done
-        local tag="A really good Linux shell :3"
-        buf+=$'\e['"$(( r + 1 ));$(( (TC - ${#tag}) / 2 + 1 ))H${DIM}${tag}${RESET}"
+        local tag="Pick your distro. Pick your window manager. Keep your desktop :3"
+        # (a terminal too narrow for it: left out, not wrapped into the menu under it)
+        (( ${#tag} + 2 <= TC )) && buf+=$'\e['"$(( r + 1 ));$(( (TC - ${#tag}) / 2 + 1 ))H${DIM}${tag}${RESET}"
         top=$(( top + 8 ))
     fi
     # the top edge, with its title
@@ -934,7 +935,10 @@ completion_lines() {
     DONE_LINES=("")
     if [ "$UPDATE_ONLY" = true ]; then grad_build "Monolith is up to date: $TARGET_VERSION ($TARGET_COMMIT)."
     else grad_build "Monolith $TARGET_VERSION ($TARGET_COMMIT) is installed."; fi
-    DONE_LINES+=("${BOLD}${GL}" "${DIM}A really good Linux shell :3${RESET}" "")
+    # (the slogan only where the panel has room for it: cut off with "…" it says nothing)
+    local tag="Pick your distro. Pick your window manager. Keep your desktop :3"
+    if (( ${#tag} <= inner )); then DONE_LINES+=("${BOLD}${GL}" "${DIM}${tag}${RESET}" "")
+    else DONE_LINES+=("${BOLD}${GL}" ""); fi
     if [ ${#FAILED_PKGS[@]} -gt 0 ]; then
         DONE_LINES+=("${BOLD}${C_RED}These packages failed to install:${RESET}")
         for k in "${FAILED_PKGS[@]}"; do DONE_LINES+=("  ${C_YELLOW}• ${k}${RESET}"); done

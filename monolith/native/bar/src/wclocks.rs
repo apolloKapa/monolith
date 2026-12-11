@@ -205,7 +205,7 @@ pub fn orbit(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &No
         let t = format!("{:02}:{:02}", hh, mm);
         let px = side * 0.16;
         let tw = p.width_k(&t, px, 3);
-        p.text_k(pm, &t, cx - tw / 2.0, cy, px, main, 3);
+        crate::digitfade::text_k(p, pm, 0, &t, cx - tw / 2.0, cy, px, main, 3);
         if side / s >= 150.0 {
             let d = crate::stats::date();
             let dpx = side * 0.055;
@@ -238,17 +238,24 @@ pub fn binary(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &N
     shadowed(pm, 1.5 * s, 6.0 * s, 0.5, |pm| {
         for (i, d) in digits.iter().enumerate() {
             let x = x0 + (i as f32 + (i / 2) as f32 * 0.6 + 0.5) * cell;
+            // (a digit changing: each dot that turns on or off fades over)
+            let ch = char::from_digit(*d, 10).unwrap_or('0');
+            let was = crate::digitfade::step(0, i, ch).map(|(w, u)| (w.to_digit(10).unwrap_or(0), u));
+            let lit = if i / 2 == 0 { accent } else { main };
             for b in 0..4u32 {
                 let on = d & (8 >> b) != 0;
                 let y = y0 + (b as f32 + 0.5) * cell;
-                if on { circle(pm, x, y, cell * 0.34, if i / 2 == 0 { accent } else { main }); }
-                else { circle(pm, x, y, cell * 0.34, alpha(main, 0.16)); }
+                let k = match was {
+                    Some((w, u)) if (w & (8 >> b) != 0) != on => { let (oa, _, na, _) = crate::digitfade::fade(u); if on { na } else { oa } }
+                    _ => if on { 1.0 } else { 0.0 },
+                };
+                circle(pm, x, y, cell * 0.34, crate::draw::lerp(alpha(main, 0.16), lit, k));
             }
             if label {
                 let t = d.to_string();
                 let px = cell * 0.5;
                 let tw = p.width_k(&t, px, 3);
-                p.text_k(pm, &t, x - tw / 2.0, y0 + cell * 4.0 + cell * foot * 2.0, px, subc, 3);
+                crate::digitfade::text_k(p, pm, 1 + i as u32, &t, x - tw / 2.0, y0 + cell * 4.0 + cell * foot * 2.0, px, subc, 3);
             }
         }
     });
@@ -272,7 +279,7 @@ pub fn day(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now)
     let bar_y = h - pad - bar_h * 2.2;
     shadowed(pm, 1.5 * s, 6.0 * s, 0.5, |pm| {
         let tl = lh(p, tpx, 3);
-        p.text_k(pm, &t, pad, pad + tl / 2.0, tpx, main, 3);
+        crate::digitfade::text_k(p, pm, 0, &t, pad, pad + tl / 2.0, tpx, main, 3);
         // (the part of the day and how much has gone, right of the time: as much as fits)
         let tw = p.width_k(&t, tpx, 3);
         let ipx = (tpx * 0.32).max(9.0 * s);

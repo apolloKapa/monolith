@@ -1,7 +1,7 @@
 # Monolith
 MONOLITH IS IN BETA AT THE MOMENT!
 
-**A really good Linux shell :3**
+**Pick your distro. Pick your window manager. Keep your desktop :3**
 
 > **What Monolith is:** a desktop shell, one program written from scratch in Rust (`monolith-bar`) that draws the bar, the dock, every menu, Settings, the desktop widgets, notifications, the lock screen and the wallpaper itself, straight to Wayland. It runs on top of a compositor: niri, Hyprland, sway, mango, DriftWM or Umbriel.
 >
@@ -292,7 +292,7 @@ Notifications pop up out of the bar or stack at a screen corner, can be swiped (
 
 ### Also
 
-The dock (pinned and open apps, right-click menu, a drag-and-drop editor), the volume and brightness pop-up, quick access on the screen edges (a calculator, a drawing pad, a converter, notes, a timer, usage), night light, idle lock and screens off, a polkit agent (the password box when an app needs admin rights), the system tray, Alt+Tab with window previews on Hyprland, and the AppImages window (`Mod+I`: drop an AppImage on it and it becomes a normal app). The first start shows a short welcome tour (`monolith welcome` shows it again).
+The dock (pinned and open apps, right-click menu, a drag-and-drop editor), the volume and brightness pop-up, quick access on the screen edges (a calculator, a drawing pad, a converter, notes, a timer, usage), night light, idle lock and screens off, a polkit agent (the password box when an app needs admin rights), the system tray, Alt+Tab with window previews on Hyprland, sway and Umbriel, and the AppImages window (`Mod+I`: drop an AppImage on it and it becomes a normal app). The first start shows a short welcome tour (`monolith welcome` shows it again).
 
 ---
 

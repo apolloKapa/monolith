@@ -116,7 +116,25 @@ pub fn icon_of(a: &App, px: u32) -> Option<Pixmap> {
         let mut c = c.borrow_mut();
         if c.is_none() { *c = Some(crate::icons::Icons::new("#ffffff")); }
         let ic = c.as_mut()?;
-        ic.get(&a.icon, px).cloned().or_else(|| ic.get(&a.id.to_lowercase(), px).cloned()).or_else(|| ic.get("application-x-executable", px).cloned())
+        // (no icon by the name it came with (an open window's is its app id, which many apps'
+        // icons aren't named after): the one its desktop file names. Only the app id was tried, so
+        // such an app had the plain "program" icon in the dock, open or pinned from there)
+        if let Some(pm) = ic.get(&a.icon, px) { return Some(pm.clone()); }
+        if let Some(pm) = file_icon(&a.id).and_then(|n| ic.get(&n, px)) { return Some(pm.clone()); }
+        ic.get(&a.id.to_lowercase(), px).cloned().or_else(|| ic.get("application-x-executable", px).cloned())
+    })
+}
+
+/// the icon an app's desktop file names (launcher::desktop_icon), remembered: asked at every
+/// drawing. One not found is looked for again after a while (the app may be installed since)
+fn file_icon(id: &str) -> Option<String> {
+    thread_local! { static SEEN: std::cell::RefCell<std::collections::HashMap<String, (Option<String>, std::time::Instant)>> = std::cell::RefCell::new(Default::default()); }
+    SEEN.with(|s| {
+        let mut s = s.borrow_mut();
+        if let Some((icon, at)) = s.get(id) { if icon.is_some() || at.elapsed() < std::time::Duration::from_secs(20) { return icon.clone(); } }
+        let icon = crate::launcher::desktop_icon(id);
+        s.insert(id.to_string(), (icon.clone(), std::time::Instant::now()));
+        icon
     })
 }
 
@@ -214,7 +232,8 @@ pub fn clock_layout(p: &mut Painter, canvas: Option<(&mut [u8], u32, u32)>, s: f
             // (the bar's pills: BarClock's bold digits)
             let k = if pill_px >= 38.0 { 0 } else { 5 };
             let tw = p.width_k(&t, fpx, k);
-            p.text_k(pm, &t, x + (dw - tw) / 2.0, mid, fpx, if i == 0 { p.colors.ink } else { text }, k);
+            let ink = if i == 0 { p.colors.ink } else { text };
+            crate::digitfade::text_k(p, pm, i as u32, &t, x + (dw - tw) / 2.0, mid, fpx, ink, k);
         }
         x += dw + 3.0 * s;
     }

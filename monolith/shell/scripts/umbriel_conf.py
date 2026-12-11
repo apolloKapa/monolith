@@ -59,9 +59,36 @@ KNOWN = {
     "appearance.border_width": 2, "appearance.corner_radius": 10, "appearance.shadow.enabled": True,
     "colors.border.focused": "#7aa3ffff", "colors.border.unfocused": "#292933ff",
     "layout.gap": 8, "animation.enabled": True,
+    # (Settings → Animations → Workspace switching: "" leaves Umbriel's own as it is; "slide" its
+    # slide on that spring, "fade" a crossfade that many ms long (Monolith's shader), "off" at once)
+    "monolith.ws.style": "", "monolith.ws.curve": "spring:1,900", "monolith.ws.ms": 300,
     # (window opacity: two window rules, the focused window and the others)
     "monolith.opacity.focused": 1.0, "monolith.opacity.unfocused": 1.0,
+    # (a tap of Super by itself opens Monolith's launcher: Settings → Menus & launcher)
+    "monolith.super_tap": True,
 }
+
+# the crossfade between two workspaces (Umbriel's "reveal": both whole screens, mixed)
+FADE = os.path.join(MINE, "fade.glsl")
+FADE_GLSL = """// Made by Monolith: workspaces fade into each other (Settings → Animations → Workspace switching).
+vec4 animation(vec2 uv) {
+  return mix(umbriel_sample(uv), umbriel_sample_incoming(uv), umbriel_clamped_progress);
+}
+"""
+
+
+def shader():
+    """The fade's shader beside the config (Umbriel finds it from the file that names it)."""
+    try:
+        with open(FADE, encoding="utf-8") as f:
+            if f.read() == FADE_GLSL:
+                return
+    except OSError:
+        pass
+    os.makedirs(MINE, exist_ok=True)
+    with open(FADE, "w", encoding="utf-8") as f:
+        f.write(FADE_GLSL)
+
 
 SCREEN = ("mode", "scale", "transform", "position", "enabled", "workspaces")
 
@@ -264,6 +291,11 @@ def made(mode):
             if norm(k, mod_key) not in have:
                 kept[k] = v
         keys = kept
+        # (Super by itself left free, when that's switched off: Monolith's launcher key on it
+        # taken out; one of your own there stays)
+        if load_json(SETTINGS, {}).get("monolith.super_tap") is False:
+            lone = norm("Mod", mod_key)
+            keys = {k: v for k, v in keys.items() if not (norm(k, mod_key) == lone and re.search(r"\bmsg toggle launcher\b", str(v.get("action", "") if isinstance(v, dict) else v)))}
     if keys:
         c["keybinds"] = keys
     # what Settings set
@@ -271,6 +303,25 @@ def made(mode):
     for k, v in mine.items():
         if k in KNOWN and not k.startswith("monolith."):
             put(c, k, v)
+    # (workspace switching, as Settings has it)
+    ws = mine.get("monolith.ws.style")
+    if ws in ("slide", "fade", "off"):
+        a = c.get("animation") if isinstance(c.get("animation"), dict) else {}
+        w = {"enabled": ws != "off"}
+        if ws == "slide":
+            curve = mine.get("monolith.ws.curve")
+            w.update(style="slide", curve=curve if isinstance(curve, str) and re.fullmatch(r"spring:[0-9.]+,[0-9]+", curve) else "spring:1,900")
+        elif ws == "fade":
+            ms = mine.get("monolith.ws.ms")
+            w.update(style="reveal", effect="monolith_fade", curve="easeout",
+                     duration_ms=int(ms) if isinstance(ms, (int, float)) and not isinstance(ms, bool) and 50 <= ms <= 3000 else 300)
+            e = c.get("effects") if isinstance(c.get("effects"), dict) else {}
+            p = e.get("preset") if isinstance(e.get("preset"), dict) else {}
+            p["monolith_fade"] = {"kind": "animation", "shader": "monolith/fade.glsl"}
+            e["preset"] = p
+            c["effects"] = e
+        a["workspaces"] = w
+        c["animation"] = a
     # (window opacity: two rules at the end, so they win; Monolith's Settings window stays solid,
     # it's glass of its own)
     f, u = mine.get("monolith.opacity.focused"), mine.get("monolith.opacity.unfocused")
@@ -320,7 +371,8 @@ def check(text):
         try:
             v = json.loads(r.stdout)
         except ValueError:
-            return None if r.returncode == 0 else (r.stderr or r.stdout).strip().splitlines()[-1:] or "umbriel config validate failed"
+            last = (r.stderr or r.stdout).strip().splitlines()[-1:]
+            return None if r.returncode == 0 else (last[0] if last else "umbriel config validate failed")
         errs = [d for d in v.get("diagnostics") or [] if d.get("severity") == "error"]
         if v.get("valid") is False or errs:
             d = (errs or v.get("diagnostics") or [{}])[0]
@@ -425,8 +477,11 @@ def seed(mine):
             val = float(t) if isinstance(d, float) else int(float(t)) if isinstance(d, int) and not isinstance(d, bool) else t
         except ValueError:
             continue
-        if k.startswith("colors.") and re.fullmatch(r"#[0-9a-fA-F]{6}", t):
-            val = t + "ff"
+        # (colours only as hex: niri also takes names like "red", Umbriel doesn't)
+        if k.startswith("colors."):
+            if not re.fullmatch(r"#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?", t):
+                continue
+            val = t + "ff" if len(t) == 7 else t
         put_new(k, val)
     for spec, k in SEED_FLAGS.items():
         if spec in v:
@@ -434,7 +489,11 @@ def seed(mine):
     # (borders: niri's "off" (or no "on") is none; its width otherwise)
     on = v.get("layout/border|on") is not None or (v.get("layout/border|off") is None and v.get("layout/border|width") is not None)
     w = text(v.get("layout/border|width"))
-    put_new("appearance.border_width", (int(float(w)) if w else 2) if on else 0)
+    try:
+        width = max(0, int(float(w))) if w else 2
+    except ValueError:
+        width = 2
+    put_new("appearance.border_width", width if on else 0)
     put_new("animation.enabled", v.get("animations|off") is None)
     put_new("input.focus.follows_mouse", "sloppy" if v.get("input|focus-follows-mouse") is not None else "off")
     screens = mine.setdefault("outputs", {})
@@ -485,9 +544,22 @@ def seed_workspaces(mine):
 def build(mode=None):
     os.makedirs(MINE, exist_ok=True)
     # (the first time: Settings on niri carried over)
-    mine = load_json(SETTINGS, {})
-    if seed(mine) | seed_workspaces(mine):
+    before = load_json(SETTINGS, {})
+    mine = json.loads(json.dumps(before))
+    seeded = seed(mine) | seed_workspaces(mine)
+    if seeded:
         save(mine)
+    r = make(mode)
+    if not r["ok"] and seeded:
+        # (something carried over from niri that Umbriel refuses: your settings as they were,
+        # marked done so it isn't tried again, and built without it)
+        before["seeded"] = before["seeded_workspaces"] = True
+        save(before)
+        r = make(None)
+    return r
+
+
+def make(mode=None):
     if mode:
         with open(KEYS, "w", encoding="utf-8") as f:
             f.write(mode + "\n")
@@ -497,6 +569,8 @@ def build(mode=None):
     except Exception as e:  # (a config of yours tomllib can't read: said, nothing written)
         return {"ok": False, "error": "my-config.toml: %s" % e}
     text = text_of(c, mode)
+    if "monolith_fade" in text:
+        shader()
     err = check(text)
     if err:
         return {"ok": False, "error": err}

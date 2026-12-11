@@ -98,7 +98,7 @@ fn screens(outputs: &Value) -> Vec<(String, f64, f64)> {
 /// no screen now)
 fn ws_num(ws: &Value, scr: &[(String, f64, f64)]) -> Option<u64> {
     let out = ws["output"].as_str()?;
-    let i = scr.iter().position(|s| s.0 == out).unwrap_or(0) as u64;
+    let i = scr.iter().position(|s| s.0 == out)? as u64;
     Some((i + 1) * 100 + ws["index"].as_u64()?)
 }
 
@@ -206,8 +206,19 @@ pub fn minimize_window(id: u64) { if let Some(w) = win_name(id) { act("window-mi
 pub fn window_state(id: u64) -> Option<(bool, bool)> {
     let name = win_name(id)?;
     let st = ask(&json!({ "cmd": "windows" }))?;
-    let w = st["windows"].as_array().or(st.as_array())?.iter().find(|w| w["id"].as_str() == Some(name.as_str()))?.clone();
-    Some((w["minimized"].as_bool() == Some(true), w["active"].as_bool() == Some(true) || w["focused"].as_bool() == Some(true)))
+    let list = st["windows"].as_array().or(st.as_array())?;
+    let w = list.iter().find(|w| w["id"].as_str() == Some(name.as_str()))?.clone();
+    // (in front: the active one, or with none active (a menu of Monolith's has the keys) the
+    // focused one of the focused workspace, as events() has it. Every workspace has a focused
+    // window of its own: one on another screen or workspace isn't in front)
+    let any_active = list.iter().any(|w| w["active"].as_bool() == Some(true));
+    let here_ws = ask(&json!({ "cmd": "workspaces" })).and_then(|v| {
+        let l = v["workspaces"].as_array().or(v.as_array())?.clone();
+        l.iter().find(|w| w["focused"].as_bool() == Some(true)).and_then(|w| w["id"].as_str()).map(str::to_string)
+    });
+    let front = w["active"].as_bool() == Some(true)
+        || (!any_active && w["focused"].as_bool() == Some(true) && here_ws.is_some() && w["workspace"].as_str() == here_ws.as_deref());
+    Some((w["minimized"].as_bool() == Some(true), front))
 }
 /// a value of Umbriel's config for now (until it exits), or (None) back to the file's
 pub fn override_conf(key: &str, value: Option<&str>) {

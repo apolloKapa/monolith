@@ -16,6 +16,19 @@ fn qt_adwaita() -> bool {
         .status().is_ok_and(|s| s.success())
 }
 
+/// niri's config (your own, kept at install) names no Qt theme: Monolith's file does then, so Qt
+/// apps take qt6ct's look, the shell's colours. Monolith's own niri config says it in env.kdl.
+/// Only in niri's config, for this session: never for other desktops' logins (KDE Plasma's)
+fn qt_theme_unset() -> bool {
+    let dir = niri_dir();
+    let mut files = vec![format!("{dir}/config.kdl")];
+    for e in std::fs::read_dir(format!("{dir}/config")).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.extension().is_some_and(|x| x == "kdl") && p.file_name().is_some_and(|n| n != "monolith-shell.kdl") { files.push(p.to_string_lossy().into_owned()); }
+    }
+    !files.iter().any(|f| std::fs::read_to_string(f).is_ok_and(|t| t.lines().any(|l| { let l = l.trim_start(); !l.starts_with("//") && l.contains("QT_QPA_PLATFORMTHEME") })))
+}
+
 /// what monolith-shell.kdl should say
 pub fn text(v: &Value) -> String {
     let passes = v["theme"]["blurStrength"].as_f64().unwrap_or(3.0);
@@ -30,7 +43,12 @@ pub fn text(v: &Value) -> String {
             t += &format!("window-rule {{\n    match app-id=r#\"(?i)^{}$\"#\n    default-column-width {{ fixed {}; }}\n    default-window-height {{ fixed {}; }}\n}}\n", regex_escape(id), w.round(), h.round());
         }
     }
-    if on && v["desktop"]["titlebars"].as_bool() != Some(false) && qt_adwaita() { t += "\nenvironment {\n    QT_WAYLAND_DECORATION \"adwaita\"\n}\n"; }
+    // (one block: niri takes a single `environment` a file, and joins the files' ones)
+    let mut env: Vec<&str> = Vec::new();
+    if on && v["desktop"]["titlebars"].as_bool() != Some(false) && qt_adwaita() { env.push("    QT_WAYLAND_DECORATION \"adwaita\"\n"); }
+    // (Qt apps take qt6ct's look, Monolith's colours, in this session)
+    if qt_theme_unset() { env.push("    QT_QPA_PLATFORMTHEME \"qt6ct\"\n"); }
+    if !env.is_empty() { t += &format!("\nenvironment {{\n{}}}\n", env.concat()); }
     t
 }
 

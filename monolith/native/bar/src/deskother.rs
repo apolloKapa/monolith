@@ -15,8 +15,9 @@ use std::sync::Mutex;
 struct Want { on: bool, floating: bool, titlebars: bool }
 
 static LAST: Mutex<Option<Want>> = Mutex::new(None);
-/// the windows Monolith floated (put back into tiles when Desktop mode goes off), kept in a file
-/// so a restarted shell still knows them
+/// the windows that floated on their own before Desktop mode came on (they stay floating when it
+/// goes off; every other floating window goes back into a tile, ones opened while it was on too),
+/// kept in a file while it's on so a restarted shell still knows them
 static FLOATED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
 fn floated_file() -> std::path::PathBuf {
@@ -32,9 +33,9 @@ fn floated_load(list: &mut Vec<u64>) {
     let v: Value = std::fs::read_to_string(floated_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     if v["session"].as_str() == Some(session().as_str()) { *list = v["ids"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect(); }
 }
-fn floated_save(list: &[u64]) {
+fn floated_save(list: &[u64], on: bool) {
     let f = floated_file();
-    if list.is_empty() { let _ = std::fs::remove_file(&f); return; }
+    if !on { let _ = std::fs::remove_file(&f); return; }
     if let Some(d) = f.parent() { let _ = std::fs::create_dir_all(d); }
     let _ = std::fs::write(&f, serde_json::json!({ "session": session(), "ids": list }).to_string());
 }
@@ -97,15 +98,20 @@ fn sway_sync(w: &Want, was: &Want) {
     if w.floating && !was.floating {
         // (each at a window's size, in the middle: floated as they were, they kept their tile's
         // size, the screen's whole width)
-        let ids: Vec<u64> = crate::sway::window_ids().into_iter().filter(|(_, fl)| !fl).map(|(id, _)| id).collect();
-        for id in &ids { crate::sway::run_now(&format!("[con_id={id}] floating enable")); floated.push(*id); }
+        let all = crate::sway::window_ids();
+        *floated = all.iter().filter(|(_, fl)| *fl).map(|(id, _)| *id).collect();
+        let ids: Vec<u64> = all.into_iter().filter(|(_, fl)| !fl).map(|(id, _)| id).collect();
+        for id in &ids { crate::sway::run_now(&format!("[con_id={id}] floating enable")); }
         // (sized once they all float and have settled: sized at once, a window kept its tile's size)
         if !ids.is_empty() { std::thread::sleep(std::time::Duration::from_millis(300)); }
         for id in &ids { crate::sway::run_now(&format!("[con_id={id}] resize set width 60 ppt height 70 ppt, move position center")); }
     } else if !w.floating && was.floating {
-        for id in std::mem::take(&mut *floated) { crate::sway::run_now(&format!("[con_id={id}] floating disable")); }
+        // (every floating window back into a tile, the ones opened meanwhile too; not the ones
+        // that floated before)
+        let keep = std::mem::take(&mut *floated);
+        for (id, fl) in crate::sway::window_ids() { if fl && !keep.contains(&id) { crate::sway::run_now(&format!("[con_id={id}] floating disable")); } }
     }
-    floated_save(&floated);
+    floated_save(&floated, w.floating);
     if w.titlebars != was.titlebars {
         let b = if w.titlebars { "normal".to_string() } else { crate::prefs::sway_border_now() };
         crate::sway::run_now(&format!("[tiling] border {b}"));
@@ -119,18 +125,22 @@ fn mango_sync(w: &Want, was: &Want) {
     floated_load(&mut floated);
     let clients = crate::mango::clients();
     if w.floating && !was.floating {
+        *floated = clients.iter().filter(|c| c["is_floating"].as_bool() == Some(true)).filter_map(|c| c["id"].as_u64()).collect();
         for c in &clients {
             let Some(id) = c["id"].as_u64() else { continue };
             if c["is_floating"].as_bool() == Some(true) || c["is_fullscreen"].as_bool() == Some(true) { continue; }
             crate::mango::dispatch_now("togglefloating", id);
-            floated.push(id);
         }
     } else if !w.floating && was.floating {
-        for id in std::mem::take(&mut *floated) {
-            if clients.iter().any(|c| c["id"].as_u64() == Some(id) && c["is_floating"].as_bool() == Some(true)) { crate::mango::dispatch_now("togglefloating", id); }
+        // (every floating window back into a tile, the ones opened meanwhile too; not the ones
+        // that floated before)
+        let keep = std::mem::take(&mut *floated);
+        for c in &clients {
+            let Some(id) = c["id"].as_u64() else { continue };
+            if c["is_floating"].as_bool() == Some(true) && !keep.contains(&id) { crate::mango::dispatch_now("togglefloating", id); }
         }
     }
-    floated_save(&floated);
+    floated_save(&floated, w.floating);
 }
 
 /// a click on an app's taskbar icon, for this window of it: minimised when it's the one in front,

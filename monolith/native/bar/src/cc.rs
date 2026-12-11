@@ -1292,13 +1292,15 @@ fn calendar(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, pw: f32, v: &
     let h12 = crate::settings::current()["bar"]["clock"]["hour12"].as_bool().unwrap_or(false);
     if h12 {
         let t = format!("{}:{:02}", if hms.0 % 12 == 0 { 12 } else { hms.0 % 12 }, hms.1);
-        p.text_k(pm, &t, (cx - 2.0) * s, (cy + 42.0) * s, 64.0 * s, text, 0);
+        // (its digits fade as they change, the menu drawn each frame meanwhile)
+        crate::digitfade::scoped(Some(crate::digitfade::HUB), || crate::digitfade::text_k(p, pm, 0, &t, (cx - 2.0) * s, (cy + 42.0) * s, 64.0 * s, text, 0));
         let tw = p.width_k(&t, 64.0 * s, 0) / s;
         // (sitting low, on the line of the big digits)
         p.text_k(pm, if hms.0 < 12 { "AM" } else { "PM" }, (cx - 2.0 + tw + 8.0) * s, (cy + 58.0) * s, 20.0 * s, sub, 0);
     } else {
-        p.text_k(pm, &format!("{:02}:{:02}", hms.0, hms.1), (cx - 2.0) * s, (cy + 42.0) * s, 64.0 * s, text, 0);
+        crate::digitfade::scoped(Some(crate::digitfade::HUB), || crate::digitfade::text_k(p, pm, 1, &format!("{:02}:{:02}", hms.0, hms.1), (cx - 2.0) * s, (cy + 42.0) * s, 64.0 * s, text, 0));
     }
+    if crate::digitfade::moving() { v.motion.borrow_mut().moving = true; }
     cy += 84.0 + 2.0;
     p.text_k(pm, &format!("{} {} {}", today.2, crate::i18n::tr(MONTHS[today.1 as usize]), today.0), cx * s, (cy + 10.5) * s, 16.0 * s, text, 0);
     let leap = (today.0 % 4 == 0 && today.0 % 100 != 0) || today.0 % 400 == 0;

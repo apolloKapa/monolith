@@ -55,7 +55,10 @@ pub fn set_minimized(app: &str, title: &str, min: bool) -> bool {
     // (the list, then each one's details)
     for _ in 0..2 { if q.roundtrip(&mut st).is_err() { return false; } }
     let same = |t: &&Top| t.h.is_some() && t.app.eq_ignore_ascii_case(app);
-    let pick = st.tops.iter().filter(same).find(|t| t.title == title && t.minimized != min)
+    // (to minimise: the one in front first, among ones with the title (two terminals both titled
+    // "~"); to bring back, a minimised one with it)
+    let pick = (if min { st.tops.iter().filter(same).find(|t| t.title == title && t.activated && !t.minimized) } else { None })
+        .or_else(|| st.tops.iter().filter(same).find(|t| t.title == title && t.minimized != min))
         .or_else(|| st.tops.iter().filter(same).find(|t| if min { t.activated && !t.minimized } else { t.minimized }));
     let done = match pick.and_then(|t| t.h.as_ref()) {
         Some(h) => { if min { h.set_minimized(); } else { h.unset_minimized(); } true }

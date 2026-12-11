@@ -292,12 +292,21 @@ pub fn stretched(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, n: &Now, m
             continue;
         }
         // (a 9 is a 6 upside down)
-        let (d, flip) = if ch == '9' { ('6', true) } else { (ch, false) };
-        if let Some(path) = digit_path(d, x, y, dw, tall, pen) {
-            let path = if flip { path.clone().transform(Transform::from_rotate_at(180.0, x + dw / 2.0, y + tall / 2.0)).unwrap_or(path) } else { path };
-            digit += 1;
-            let col = if mode == "digits" { solid(opt_col(p, n.o, &format!("digit{digit}"), main)) } else { ink };
-            stroke(pm, &path, col, pen);
+        let shape = |ch: char, dy: f32| -> Option<tiny_skia::Path> {
+            let (d, flip) = if ch == '9' { ('6', true) } else { (ch, false) };
+            let path = digit_path(d, x, y + dy, dw, tall, pen)?;
+            Some(if flip { path.clone().transform(Transform::from_rotate_at(180.0, x + dw / 2.0, y + dy + tall / 2.0)).unwrap_or(path) } else { path })
+        };
+        digit += 1;
+        let col = if mode == "digits" { solid(opt_col(p, n.o, &format!("digit{digit}"), main)) } else { ink };
+        // (changing: the old digit fades out rising a little, the new one fades in)
+        match crate::digitfade::step(0, i, ch) {
+            None => if let Some(path) = shape(ch, 0.0) { stroke(pm, &path, col, pen); },
+            Some((was, u)) => {
+                let (oa, lift, na, drop) = crate::digitfade::fade(u);
+                if oa > 0.0 { if let Some(path) = shape(was, -lift * tall * 0.35) { stroke(pm, &path, alpha(col, oa), pen); } }
+                if na > 0.0 { if let Some(path) = shape(ch, drop * tall * 0.35) { stroke(pm, &path, alpha(col, na), pen); } }
+            }
         }
         x += dw + gap;
     }

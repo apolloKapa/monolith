@@ -621,6 +621,43 @@ pub fn desktop_file(id: &str) -> Option<(String, std::path::PathBuf)> {
     loose
 }
 
+/// a value of a desktop file's [Desktop Entry] group
+fn entry_value(text: &str, key: &str) -> Option<String> {
+    let mut inside = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') { inside = line == "[Desktop Entry]"; continue; }
+        if !inside { continue; }
+        if let Some((k, v)) = line.split_once('=') { if k.trim() == key { return Some(v.trim().to_string()).filter(|v| !v.is_empty()); } }
+    }
+    None
+}
+
+/// the icon an app's desktop file names, by a window's app id: the file found by its name (as
+/// desktop_file), else the one that says the window is its own (StartupWMClass: "Code" for
+/// code-oss.desktop, a browser's web app, a game). None: no such file, or it names no icon
+pub fn desktop_icon(id: &str) -> Option<String> {
+    if let Some(icon) = desktop_file(id).and_then(|f| entry_value(&std::fs::read_to_string(f.1).ok()?, "Icon")) { return Some(icon); }
+    class_file(id).and_then(|(_, text)| entry_value(&text, "Icon"))
+}
+
+/// the desktop file that says a window is its own (StartupWMClass), by the window's app id: its
+/// name and what it holds
+fn class_file(id: &str) -> Option<(String, String)> {
+    let want = id.trim_end_matches(".desktop");
+    if want.is_empty() { return None; }
+    for d in dirs() {
+        let Ok(rd) = std::fs::read_dir(format!("{d}/applications")) else { continue };
+        for f in rd.flatten() {
+            let name = f.file_name().to_string_lossy().to_string();
+            let Some(stem) = name.strip_suffix(".desktop") else { continue };
+            let Ok(text) = std::fs::read_to_string(f.path()) else { continue };
+            if text.contains("StartupWMClass") && entry_value(&text, "StartupWMClass").is_some_and(|c| c.eq_ignore_ascii_case(want)) { return Some((stem.to_string(), text)); }
+        }
+    }
+    None
+}
+
 /// an app's own actions, from its desktop file's "Desktop Action" groups (a browser's New Window
 /// and New Private Window, a file manager's…): each one's name and its command
 pub fn actions(file: &std::path::Path) -> Vec<(String, String)> {
@@ -647,7 +684,11 @@ pub fn run_entry(exec: &str, terminal: bool) { crate::sounds::play("launch"); ru
 pub fn run_exec(exec: &str) { crate::sounds::play("launch"); run(exec, false); }
 
 pub fn start(id: &str) -> bool {
-    match apps().into_iter().find(|e| e.id.eq_ignore_ascii_case(id)) { Some(e) => { launch(&e); true } None => false }
+    let all = apps();
+    if let Some(e) = all.iter().find(|e| e.id.eq_ignore_ascii_case(id)) { launch(e); return true; }
+    // (pinned from its open window, under the window's app id, which no file is named after: the
+    // file that says such windows are its own)
+    match class_file(id).and_then(|(stem, _)| all.iter().find(|e| e.id == stem)) { Some(e) => { launch(e); true } None => false }
 }
 
 #[cfg(test)]

@@ -281,6 +281,9 @@ session_bus() {
 }
 start() {
     running && return
+    # (Qt apps the shell starts take qt6ct's look, Monolith's colours: in Monolith's sessions only,
+    # never for other desktops' logins (KDE Plasma's own theming))
+    [ -n "${QT_QPA_PLATFORMTHEME:-}" ] || export QT_QPA_PLATFORMTHEME=qt6ct
     if ! native_on; then
         tell "the shell isn't installed" "Its program (monolith-bar) isn't in ~/.local/bin: the installer couldn't download or build it. Run \`monolith install --update\` in this terminal to install it."
         echo "Monolith's shell (monolith-bar) isn't installed: monolith install --update" >&2
@@ -288,7 +291,7 @@ start() {
     fi
     self=$(readlink -f "$0")
     if on_hyprland || on_mango || on_drift || on_sway || on_umbriel; then setsid -f sh "$self" native-run >/dev/null 2>&1 < /dev/null
-    else niri msg action spawn -- sh "$self" native-run; fi
+    else niri msg action spawn -- env "QT_QPA_PLATFORMTHEME=$QT_QPA_PLATFORMTHEME" sh "$self" native-run; fi
 }
 # What the installer does in a home, for a system package (NixOS), where no installer runs: done
 # by `monolith start --login`, each part once.
@@ -650,6 +653,12 @@ case "$1" in
         (reclaim_notifications "$t0") >/dev/null 2>&1 &
         ;;
     msg)
+        # (Alt+Tab where the desktop has no switcher of its own: `monolith msg alttab`, `… back`.
+        # Nothing said when the shell is down: it's a key held and pressed again and again)
+        if [ "$2" = alttab ]; then
+            if native_up; then if [ "$3" = back ]; then "$(native_bin)" msg alttab back; else "$(native_bin)" msg alttab; fi; fi
+            exit
+        fi
         name="$3"
         if native_up; then native_msg "$name"; exit; fi
         notify-send -a Monolith "Monolith isn't running" "monolith start starts it" 2>/dev/null

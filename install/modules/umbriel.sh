@@ -12,8 +12,8 @@
 #             over the keys that start Noctalia (the launcher, volume, brightness and media keys).
 # Either way a key you bound yourself in my-config.toml wins.
 
-UMB_DIR="$HOME/.config/umbriel"
-UMB_BACKUP="$HOME/.config/umbriel.before-monolith"
+UMB_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/umbriel"
+UMB_BACKUP="${XDG_CONFIG_HOME:-$HOME/.config}/umbriel.before-monolith"
 UMB_MODULES="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 
 umb_present() { command -v umbriel >/dev/null 2>&1; }
@@ -39,6 +39,38 @@ umb_build() {
     return 1
 }
 
+# Screen sharing: the portal (xdg-desktop-portal) picks its screen-capture backend from a file named
+# after the desktop, umbriel-portals.conf. Without one it takes the general portals.conf (yours, or
+# the system's), which names none that works on Umbriel: browsers and Discord then offer no screen
+# to share. Umbriel takes wlroots' capture, so xdg-desktop-portal-wlr's. Written in your config
+# folder, where it wins over a general portals.conf of yours; the system's own file for Umbriel,
+# when it has one, is what's written. A file of your own there is left alone.
+UMB_PORTALS_MARK="# Made by Monolith (monolith umbriel on): screen sharing on Umbriel. \`monolith umbriel off\` removes it."
+umb_portals() {
+    local d="${XDG_CONFIG_HOME:-$HOME/.config}/xdg-desktop-portal" f s sys=""
+    f="$d/umbriel-portals.conf"
+    if [ -e "$f" ] && ! grep -qsF "# Made by Monolith" "$f"; then return 0; fi
+    for s in /etc/xdg/xdg-desktop-portal /etc/xdg-desktop-portal /usr/local/share/xdg-desktop-portal /usr/share/xdg-desktop-portal; do
+        [ -f "$s/umbriel-portals.conf" ] && { sys="$s/umbriel-portals.conf"; break; }
+    done
+    mkdir -p "$d" || return 0
+    {
+        echo "$UMB_PORTALS_MARK"
+        if [ -n "$sys" ]; then
+            echo "# (as $sys has it)"
+            cat "$sys"
+        else
+            printf '%s\n' "[preferred]" "default=gtk" \
+                "org.freedesktop.impl.portal.ScreenCast=wlr" "org.freedesktop.impl.portal.Screenshot=wlr" \
+                "org.freedesktop.impl.portal.Secret=gnome-keyring" "org.freedesktop.impl.portal.Inhibit=none"
+        fi
+    } > "$f.monolith-new" && mv "$f.monolith-new" "$f"
+}
+umb_portals_off() {
+    local f="${XDG_CONFIG_HOME:-$HOME/.config}/xdg-desktop-portal/umbriel-portals.conf"
+    if grep -qsF "# Made by Monolith" "$f"; then rm -f "$f"; fi
+}
+
 umb_switch() {
     local mode="${1:-}"
     if ! umb_present; then
@@ -46,6 +78,7 @@ umb_switch() {
         return 1
     fi
     mkdir -p "$UMB_DIR"
+    umb_portals
     if umb_switched; then
         # (an update: the config made again, so it brings Monolith's fixes)
         umb_build ${mode:+--keys "$mode"} || return 1
@@ -81,8 +114,9 @@ umb_switch() {
 
 # put Umbriel's config back as it was before Monolith took over
 umb_undo() {
+    umb_portals_off
     if [ -d "$UMB_BACKUP" ]; then
-        local keep="$HOME/.config/umbriel.with-monolith"
+        local keep="${XDG_CONFIG_HOME:-$HOME/.config}/umbriel.with-monolith"
         rm -rf "$keep"
         mv "$UMB_DIR" "$keep" || return 1
         if [ -f "$UMB_BACKUP/.was-empty" ]; then rm -rf "$UMB_BACKUP"; mkdir -p "$UMB_DIR"

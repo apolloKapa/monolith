@@ -103,8 +103,14 @@ pub fn apply() {
     }
     // (DriftWM: a "workspace" is a place on its canvas, and it glides the view there itself)
     if crate::drift::here() { return; }
-    // (Umbriel slides its workspaces itself)
-    if crate::umbriel::here() { return; }
+    // (Umbriel moves its workspaces itself: its slide at the speed and feel picked, a crossfade
+    // for Fade and under the effects that are the switch, or not at all. Nothing was told to it
+    // before, so what you picked here changed nothing there)
+    if crate::umbriel::here() {
+        let want = umbriel_want(&style, &speed, &feel);
+        std::thread::spawn(move || { crate::prefs::umbriel_set(&umbriel_pairs(&want)); });
+        return;
+    }
     // (sway switches workspaces at once: nothing to set; the effects are over that switch)
     if crate::sway::here() { return; }
     // (mango slides its tags itself: how long, and which way (sideways for "Slide sideways", else
@@ -121,6 +127,37 @@ pub fn apply() {
     let val = if instant { "{ off; }".to_string() } else { format!("{{ spring damping-ratio={ratio:.1} stiffness={stiff} epsilon=0.0001; }}") };
     let nd = format!("{}/niri", std::env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| format!("{}/.config", std::env::var("HOME").unwrap_or_default())));
     let _ = std::process::Command::new("python3").arg(dir.join("scripts/niri_conf.py")).args(["set", &nd, "animations", "workspace-switch", &val]).status();
+}
+
+/// Umbriel's workspace switch for a setting: "slide", "fade" or "off", the slide's spring
+/// (damping, stiffness) and the fade's length
+fn umbriel_want(style: &str, speed: &str, feel: &str) -> (&'static str, String, u64) {
+    let i = ["relaxed", "normal", "fast", "fastest"].iter().position(|s| *s == speed).unwrap_or(1);
+    let ratio = if feel == "bouncy" { "0.6" } else { "1" };
+    // (Reduce motion: a fade at most, as everywhere)
+    let kind = if style == "off" { "off" } else if style == "fade" || crate::draw::reduced_motion() || kind_of(style, true).is_some_and(|k| k.reveal()) { "fade" } else { "slide" };
+    (kind, format!("spring:{ratio},{}", [450, 900, 1500, 2500][i]), [420, 300, 220, 150][i])
+}
+
+fn umbriel_pairs(want: &(&'static str, String, u64)) -> [(&'static str, serde_json::Value); 3] {
+    [("monolith.ws.style", serde_json::Value::from(want.0)), ("monolith.ws.curve", serde_json::Value::from(want.1.clone())), ("monolith.ws.ms", serde_json::Value::from(want.2))]
+}
+
+/// at the shell's start on Umbriel: a setting Umbriel's config doesn't have yet (made on another
+/// desktop, or before Umbriel was told at all) is handed over. Never changed from the default:
+/// Umbriel's own is left as it is
+pub fn umbriel_catch_up() {
+    if !crate::umbriel::here() { return; }
+    let (style, speed, feel) = setting();
+    std::thread::spawn(move || {
+        let conf = crate::prefs::umbriel_conf_now();
+        let told = conf["monolith.ws.style"].as_str().unwrap_or("");
+        if told.is_empty() && (style.as_str(), speed.as_str(), feel.as_str()) == ("slidevert", "normal", "smooth") { return; }
+        let want = umbriel_want(&resolved(&style), &speed, &feel);
+        if told != want.0 || conf["monolith.ws.curve"].as_str() != Some(want.1.as_str()) || conf["monolith.ws.ms"].as_u64() != Some(want.2) {
+            crate::prefs::umbriel_set(&umbriel_pairs(&want));
+        }
+    });
 }
 
 /// at the shell's start on Hyprland: an effect that's the switch itself while Hyprland's file still

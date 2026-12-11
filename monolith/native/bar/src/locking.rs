@@ -387,6 +387,9 @@ impl App {
             let x = ((spec.x * lw as f64) as f32).clamp(0.0, (lw - bw).max(0.0));
             let y = ((spec.y * lh as f64) as f32).clamp(0.0, (lh - bh).max(0.0));
             let sweeps = anim && spec.kind == "clock" && spec.face == "lumen";
+            // (a clock whose digits are changing: drawn again each frame while they fade)
+            let fades = anim && spec.kind == "clock" && crate::digitfade::moving();
+            live |= fades;
             let scans = anim && spec.kind == "fingerprint" && (fp.st == 1 || fp.t < 0.7);
             live |= sweeps || scans;
             // (what it shows, to the second or the minute: nothing new, no drawing)
@@ -404,7 +407,7 @@ impl App {
             };
             // (a hand that sweeps is drawn again 60 times a second, however often the screen is)
             let step = if sweeps && !scans { widgets::sweep_step((fit.w.min(fit.h) as i32 * sc) as f32) } else { Duration::from_millis(15) };
-            if ls.faces.get(j).is_some_and(|f| f.key == key && (!(sweeps || scans) || f.painted.elapsed() < step)) { continue; }
+            if ls.faces.get(j).is_some_and(|f| f.key == key && (!(sweeps || scans || fades) || f.painted.elapsed() < step)) { continue; }
             let (pw, ph) = ((fit.w as i32 * sc) as u32, (fit.h as i32 * sc) as u32);
             let (lpw, lph) = ((bw as i32 * sc) as u32, (bh as i32 * sc) as u32);
             let old = if j < ls.faces.len() { Some(std::mem::replace(&mut ls.faces[j].pix, Pixmap::new(1, 1).unwrap())) } else { None };
@@ -414,7 +417,7 @@ impl App {
             let ctx = widgets::Ctx { fp, sys, weather, feed: &self.history, editing: false, frost: false, media: &media, art: self.media_art.as_ref().map(|a| &a.1), hover: None, notes: self.history.len(), volume: vol, avatar: self.avatar.as_ref(), lyrics: Some((&self.lyrics, line)), levels: &self.levels, hold: None };
             if rot != 0.0 {
                 if let Some(mut face) = Pixmap::new(pw.max(1), ph.max(1)) {
-                    widgets::paint(&mut self.painter, face.data_mut(), pw.max(1), ph.max(1), s, &fit, &ctx);
+                    crate::digitfade::scoped((spec.kind == "clock").then(|| crate::digitfade::lock(&name, j)), || widgets::paint(&mut self.painter, face.data_mut(), pw.max(1), ph.max(1), s, &fit, &ctx));
                     pix.fill(tiny_skia::Color::TRANSPARENT);
                     pix.draw_pixmap((lpw as i32 - pw as i32) / 2, (lph as i32 - ph as i32) / 2, face.as_ref(), &PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, Transform::from_rotate_at(rot, lpw as f32 / 2.0, lph as f32 / 2.0), None);
                 }
@@ -428,7 +431,7 @@ impl App {
             // (its shadow or glow, as on the desktop: drawn in its picture, with room round it)
             // (the picture it had, when it's still the size: no new one made for every frame)
             let Some(mut face) = (if (lpw.max(1), lph.max(1)) == (pw.max(1), ph.max(1)) { Some(pix) } else { Pixmap::new(pw.max(1), ph.max(1)) }) else { continue };
-            widgets::paint(&mut self.painter, face.data_mut(), pw.max(1), ph.max(1), s, &fit, &ctx);
+            crate::digitfade::scoped((spec.kind == "clock").then(|| crate::digitfade::lock(&name, j)), || widgets::paint(&mut self.painter, face.data_mut(), pw.max(1), ph.max(1), s, &fit, &ctx));
             let (pix, room) = match widgets::with_shadow(&self.painter, &face, &fit, s) { Some(b) => b, None => (face, 0) };
             let layer = Layer { pix, x: (x * s).round() as i32 - room, y: (y * s).round() as i32 - room, key, painted: Instant::now() };
             dirty.push(layer.rect());
@@ -789,7 +792,7 @@ impl App {
             if let Ok(mut c) = l.fp_child.lock() { if let Some(mut c) = c.take() { let _ = c.kill(); let _ = c.wait(); } }
             if let Some(t) = l.fp_token.take() { self.handle.remove(t); }
         }
-        self.lock = None;
+        self.lock = None; crate::digitfade::forget(crate::digitfade::lock("", 0));
         widgets::forget_shadows();
     }
 
@@ -802,7 +805,7 @@ impl App {
         if let Ok(mut c) = l.fp_child.lock() { if let Some(mut c) = c.take() { let _ = c.kill(); let _ = c.wait(); } }
         if let Some(t) = l.fp_token.take() { self.handle.remove(t); }
         let _ = std::fs::remove_file(crate::lock_marker());
-        self.lock = None;
+        self.lock = None; crate::digitfade::forget(crate::digitfade::lock("", 0));
         widgets::forget_shadows();
         // (the desktop's widgets weren't drawn behind it: as they are now)
         for i in 0..self.widgets.len() { self.draw_widget(i); }

@@ -184,7 +184,7 @@ wiz_welcome() {
             row btn start "Start" "" primary "Go through a few choices, then install."
         fi
         row btn exit "Exit" "" plain "Leave without changing anything."
-        form welcome welcome "Welcome to Monolith" "A really good Linux shell :3" || return 1
+        form welcome welcome "Welcome to Monolith" "Pick your distro. Pick your window manager. Keep your desktop :3" || return 1
         case "$UI_PICK" in
             back) return 2 ;;
             quit) return 3 ;;

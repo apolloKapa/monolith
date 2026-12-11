@@ -233,8 +233,10 @@ def write_part(d, monolith, mode, keymap):
     with open(os.path.join(part, "start.conf"), "w", encoding="utf-8") as f:
         f.write("# Made by Monolith (`monolith sway on`); `monolith sway off` takes it out.\n"
                 "# Apps started from sway learn where the desktop is; then Monolith's shell.\n"
+                "# (Qt apps take qt6ct's look in this session only: sway has no setting of its own for it)\n"
                 "exec sh -c 'command -v dbus-update-activation-environment >/dev/null && "
-                "dbus-update-activation-environment WAYLAND_DISPLAY SWAYSOCK XDG_CURRENT_DESKTOP; true'\n"
+                "dbus-update-activation-environment WAYLAND_DISPLAY SWAYSOCK XDG_CURRENT_DESKTOP "
+                "QT_QPA_PLATFORMTHEME=${QT_QPA_PLATFORMTHEME:-qt6ct}; true'\n"
                 "exec %s start --login\n" % monolith)
     # (Monolith's look, as on niri; settings.conf, read after it, holds what Settings changes)
     with open(os.path.join(part, "look.conf"), "w", encoding="utf-8") as f:

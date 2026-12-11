@@ -197,7 +197,8 @@ def translate(path, monolith, mode, mine=None):
                 acts = re.findall(r"niri msg action ([a-z-]+)", cmd)
                 got = action(acts[-1], []) if acts else None
             else:
-                got = "exec " + cmd
+                # (apps from the keys take qt6ct's look: sway can't set it for what it starts)
+                got = "exec " + (cmd if re.match(r"^\S*monolith\b", cmd) or "QT_QPA_PLATFORMTHEME" in cmd else "env QT_QPA_PLATFORMTHEME=qt6ct " + cmd)
                 shell = True
         else:
             got = action(name, args)
@@ -220,6 +221,13 @@ def translate(path, monolith, mode, mine=None):
         if re.search(r"repeat\s*=\s*false", props or ""):
             flags.append("--no-repeat")
         out.append("bindsym %s%s %s" % ("".join(f + " " for f in flags), t, got))
+    # Alt+Tab: sway has no window switcher, so Monolith's (the card Hyprland has: every window,
+    # most recent first; letting go of Alt goes to the one picked). A key of yours there stays
+    for t, word in (("Mod1+Tab", "alttab"), ("Mod1+Shift+Tab", "alttab back")):
+        s = sig(t)
+        if s not in seen and s not in yours:
+            seen.add(s)
+            out.append("bindsym %s exec %s msg %s" % (t, monolith, word))
     return out
 
 

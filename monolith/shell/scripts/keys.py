@@ -109,6 +109,12 @@ def drift_config_items(own=None):
     mine, mod_key = km.user_keys(os.path.join(wdir, "monolith", "my-config.toml"))
     # (Umbriel's own keys that start Noctalia: Monolith's take them over, so not listed as free)
     gone = getattr(km, "REPLACEABLE", None)
+    # (a key in your config that is Umbriel's own as it comes, or starts Noctalia: the config is
+    # made with Monolith's there (umbriel_conf.made), so it's listed as Umbriel's, not yours)
+    stock = getattr(km, "stock", None)
+    if stock is not None and hasattr(km, "norm"):
+        defaults = {km.norm(k, mod_key): (k, v) for k, v in km.DEFAULTS.items()}
+        mine = {k: v for k, v in mine.items() if not stock(k, v, defaults, mod_key)}
     items = []
     for group, tag, yours in ((mine, "Your %s config (monolith/my-config.toml)" % name, True), (km.DEFAULTS, "%s's own" % name, False)):
         if own is not None and yours != own:
@@ -293,6 +299,9 @@ def describe_cmd(cmd):
         if t:
             return MENU.get(t.group(1), t.group(1).capitalize())
         first = sub.split()[0] if sub else ""
+        # (Alt+Tab where the desktop has no switcher of its own: Umbriel, sway)
+        if sub.split()[:2] == ["msg", "alttab"]:
+            return "Switch windows" + (" (backwards)" if sub.split()[2:] == ["back"] else "")
         if sub.split()[:2] == ["desk", "show"]:
             return "Show the desktop (Desktop mode)"
         return {"lock": "Lock the screen", "restart": "Restart the shell", "appimages": "AppImages", "desk": "Maximise (floating windows too)",

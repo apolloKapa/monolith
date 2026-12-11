@@ -30,7 +30,7 @@ pub static ORDER: &[(&str, &[&str])] = &[
     ("Notifications", &["Do not disturb", "---", "How long they stay", "While an app is fullscreen", "Thrown away", "Try it", "---", "Style", "Where at the side"]),
     ("Osd", &["Show a pop-up", "---", "Horizontal position", "Vertical position", "Direction", "---", "Volume", "Brightness", "Keyboard layout", "Caps Lock", "Num Lock", "Airplane mode"]),
     ("QuickAccess", &["Quick access", "---", "Edges", "Touching the edge", "Size when open", "Open on the last tool", "Edge thickness", "---", "Wait before it shows", "Wait before it goes", "Slide speed", "---", "Off in Game mode", "Disable during fullscreen applications", "Only on an empty workspace", "@small:Tools (in this order)", "#Whiteboard keys", "All whiteboard keys"]),
-    ("Search", &["Terminal app", "---", "Usage ranking", "Forget what it learned", "---", "Width", "Height", "---", "All apps as a grid", "Grid columns", "Category tabs", "Results shown", "What you can type", "@small:Favourites", "Favourite apps", "Where the favourites are", "Favourites per row", "Favourites per row (beside the apps)", "@small:Hidden apps", "Hide apps from the launcher"]),
+    ("Search", &["Terminal app", "Super key opens the launcher", "---", "Usage ranking", "Forget what it learned", "---", "Width", "Height", "---", "All apps as a grid", "Grid columns", "Category tabs", "Results shown", "What you can type", "@small:Favourites", "Favourite apps", "Where the favourites are", "Favourites per row", "Favourites per row (beside the apps)", "@small:Hidden apps", "Hide apps from the launcher"]),
     ("Software", &["@small:Start at login", "=startup:find", "@su:list", "@small:AppImages", "The AppImages window", "AppImage folder", "Set up AppImages put in the folder", "@ai:list"]),
     ("SoundEffects", &["Sound effects", "Volume", "How they're played", "#Sound pack", "Use the style's sounds", "Your sounds folder", "A notification arriving", "Its sound", "Tone", "Your own sound", "Its volume", "Sound while fullscreen"]),
     ("Styles", &["##Style", "The shell's look", "@look:styles", "---", "Roundness", "Wavy lines", "Continuous corners", "Corner smoothing", "---", "Lights", "Snow", "Knitted pattern", "Reflections", "Floating bubbles", "Bubble animations", "Light rays", "Moving light", "Ambient smoothness", "Waves", "Glass", "Glass frost", "##Lava lamp", "Lava lamp", "Lava colours", "Lava's own colours", "Lava blobs", "Lava blob size", "Lava speed", "Lava strength", "Lava softness", "Lava stickiness", "##^Colours", "Where the colours come from", "Edit colours", "@edit:whole", "@edit:shell", "@edit:apps", "---", "=look:themefilter", "@look:themes"]),
@@ -40,6 +40,7 @@ pub static ORDER: &[(&str, &[&str])] = &[
     ("Windows", &["Gaps", "---", "Borders", "Border width", "=border:active:mode", "=border:active:solid", "=border:active:a", "=border:active:b", "=border:active:angle", "=border:inactive:mode", "=border:inactive:solid", "=border:inactive:a", "=border:inactive:b", "=border:inactive:angle", "Frame theme", "Framed windows", "Make room for frames", "Frame desktop widgets", "Frame the dock", "Frame the bar", "---", "Focus ring", "Window corners", "Window opacity", "Other windows' opacity", "Window animations", "#Alt+Tab", "Window switcher", "In the theme's look", "Preview size", "Show after"]),
     ("Workspaces", &["@text:How many workspaces each screen keeps. They're always there, even when empty, and go back to their screen when it's turned off and on. 0: as many as you use (they come and go).", "…"]),
     ("WorkspaceSwitch", &["@ws:intro", "@ws:stage", "Style", "Speed", "Feel"]),
+    ("Login", &["@login:intro", "@login:stage", "Background", "Moving background"]),
 ];
 
 pub fn of(page: &str) -> &'static [&'static str] { ORDER.iter().find(|o| o.0 == page).map_or(&[], |o| o.1) }
@@ -126,6 +127,7 @@ pub static CTLS: &[(&str, &str, u8, f32, &[(&str, &str)])] = &[
     ("WallPlaylist", "From", b'D', 240.0, &[]),
     ("WallPlaylist", "Order", b'S', 220.0, &[]),
     ("Windows", "Preview size", b'D', 220.0, &[]),
+    ("Login", "Background", b'D', 220.0, &[]),
     ("WorkspaceSwitch", "Style", b'D', 220.0, &[]),
     ("WorkspaceSwitch", "Speed", b'D', 220.0, &[]),
     ("WorkspaceSwitch", "Feel", b'S', 220.0, &[]),

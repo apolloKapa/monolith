@@ -1282,9 +1282,10 @@ class App:
         k = int(len(name) * ease((t - 1.0) / 0.7))
         if k > 0:
             fr.grad(cx - len(name) // 2, gy + 2, name[:k])
-        tag = self.tr("A really good Linux shell :3")
+        tag = self.tr("Pick your distro. Pick your window manager. Keep your desktop :3")
         a = ease((t - 1.6) / 0.6)
-        if a > 0:
+        # (a terminal too narrow for it: left out)
+        if a > 0 and width(tag) + 2 <= w:
             fr.put(cx - width(tag) // 2, gy + 4, tag, mix(fr.rows[min(h - 1, gy + 4)][0][2], MUTED, a))
         fr.fade(0, 0, w, h, 1 - ease((t - 2.35) / 0.25))
 

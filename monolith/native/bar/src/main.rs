@@ -49,6 +49,7 @@ mod helper;
 mod makepal;
 mod niriconf;
 mod deskother;
+mod digitfade;
 mod wlrtop;
 mod deskwin;
 mod xbuttons;
@@ -1063,7 +1064,9 @@ struct LauncherWin { p: Panel, kind: launcher::Kind, icons: icons::Icons, apps: 
     /// the app launcher laid out as the shell's search page (favourites, the grid); how many of
     /// `apps` are apps (after them: a command, emojis, files or a sum's answer while typed), the
     /// emojis once `:` was typed, and whether the arrows moved the grid's selection
-    lay: Option<launcher::Lay>, base: usize, emojis: Option<Vec<launcher::Entry>>, keyed: bool }
+    lay: Option<launcher::Lay>, base: usize, emojis: Option<Vec<launcher::Entry>>, keyed: bool,
+    /// a window picked on Hyprland: gone to once this list is off the screen (launch_or_after)
+    then: Option<launcher::Entry> }
 
 /// what game mode changed (put back when it ends; also kept in the settings as gaming.session)
 #[derive(Clone)]
@@ -1151,7 +1154,9 @@ struct Popups {
     hover: Option<u32>,
 }
 
-enum Ipc { Goodbye(Option<String>), LockFx(Option<String>), List(launcher::Kind), Hub, Cc(usize), Page(String), WallNext, DeskMax, DeskShow, DeskIconUp, DeskBars, AutoHide, AppImages, Capture(bool, bool, bool), WidEdit(bool), PinFile(String), EditFile(String), Record, Timer(u32), Welcome, DockEdit, DeskPreview(Option<(i32, i32, i32, i32)>), DeskMenu(String, i32, i32, bool, bool, String), Lock, Brightness(bright::Ask), Wallpapers, Settings, Search(String) }
+enum Ipc { Goodbye(Option<String>), LockFx(Option<String>), List(launcher::Kind), Hub, Cc(usize), Page(String), WallNext, DeskMax, DeskShow, DeskIconUp, DeskBars, AutoHide, AppImages, Capture(bool, bool, bool), WidEdit(bool), PinFile(String), EditFile(String), Record, Timer(u32), Welcome, DockEdit, DeskPreview(Option<(i32, i32, i32, i32)>), DeskMenu(String, i32, i32, bool, bool, String), Lock, Brightness(bright::Ask), Wallpapers, Settings, Search(String),
+    /// Alt+Tab where the desktop has no switcher of its own (`monolith msg alttab`, `… back`): a step
+    AltTab(i32) }
 
 /// a side of a screen that opens a menu when the pointer rests on it (App::edge_sync)
 struct EdgeSensor { name: String, edge: String, page: String, layer: LayerSurface, viewport: Option<WpViewport>, pool: SlotPool }
@@ -1788,6 +1793,7 @@ fn main() {
     // (started under a fullscreen app: the bar and the dock stay under it)
     hypr::start_under_fullscreen();
     wsfx::hypr_catch_up();
+    wsfx::umbriel_catch_up();
     let (globals, queue): (GlobalList, _) = registry_queue_init::<App>(&conn).expect("registry");
     let qh = queue.handle();
     let mut ev: EventLoop<'static, App> = EventLoop::try_new().expect("event loop");
@@ -2305,7 +2311,8 @@ fn main() {
                 // (the config read again put Hyprland's effects back: off again while game mode has them off)
                 if settings::lean() { hypr::lean(true); }
             }
-            if hypr::here() { let f = app.niri.focused_id(); app.alt.touch(f); }
+            // (Alt+Tab's order, most recent first: wherever the switcher is Monolith's)
+            if !niri_here() { let f = app.niri.focused_id(); app.alt.touch(f); }
             // (the keyboard's layout switched: its name flashed, as the shell does)
             if before.1 > 0 && before != (app.niri.layout_idx, app.niri.layouts.len()) {
                 let name = app.niri.layout();
@@ -2439,6 +2446,7 @@ fn main() {
                 "widgets lock" => Ipc::WidEdit(true),
                 "record" => Ipc::Record,
                 "welcome" => Ipc::Welcome,
+                "alttab" => Ipc::AltTab(1), "alttab back" => Ipc::AltTab(-1),
                 "dock edit" | "taskbar edit" => Ipc::DockEdit,
                 // (scripts/desk-windows.lua, Desktop mode on Hyprland: the outline of where a
                 // window lands, and a title bar's right click)
@@ -2513,6 +2521,7 @@ fn main() {
             if let Ipc::DeskBars = m { if hypr::here() { let v = prefs::load(); app.hyprdesk.sync(&v, &app.painter.colors, true); } return; }
             if let Ipc::WallNext = m { let sc: Vec<String> = app.bars.iter().map(|b| b.name.clone()).collect(); app.playlist.next_now(&sc); return; }
             if let Ipc::Brightness(a) = m { let _ = app.bright.send(a); return; }
+            if let Ipc::AltTab(d) = m { if app.lock.is_none() && app.capture.is_none() { app.alt_step(d); } return; }
             // (no menu over the capture: it took the keyboard from it)
             if app.lock.is_some() || app.capture.is_some() { return; }
             if let Some(out) = app.focused_output() {
@@ -4237,7 +4246,8 @@ impl App {
             let k = m.spec.scale;
             let key = match kind {
                 MiniKind::Workspaces => format!("{ws:?}|{looks:?}|{stamp}"),
-                MiniKind::Clock => format!("{hms:?}{d1}{d2}{weather:?}|{stamp}"),
+                // (its digits still fading: drawn again, a new key each frame)
+                MiniKind::Clock => format!("{hms:?}{d1}{d2}{weather:?}|{stamp}|{}", if digitfade::moving() { draw::clock_ms() } else { 0 }),
                 MiniKind::Media => format!("{playing_title}|{turn:.0}|{:?}|{}|{stamp}", levels, media_art.is_some()),
                 MiniKind::Any => format!("{data:?}|{levels:?}|{stamp}"),
             };
@@ -4269,7 +4279,7 @@ impl App {
             } else { match kind {
                 MiniKind::Media => { desk::media_layout(&mut self.painter, Some((canvas, w as u32, h as u32)), ps, &playing_title, media_art, turn, &levels); vec![(0.0, surf.0 as f64, desk::Hit::Media)] }
                 MiniKind::Workspaces => desk::paint_workspaces(&mut self.painter, canvas, w as u32, h as u32, ps, &ws, &looks).into_iter().map(|(a, z, h)| (a as f64 * kk, z as f64 * kk, h)).collect(),
-                MiniKind::Clock => { desk::clock_layout(&mut self.painter, Some((canvas, w as u32, h as u32)), ps, hms, (&d1, &d2), if mods.iter().any(|x| x == "weather") { weather.as_ref() } else { None }); vec![(0.0, surf.0 as f64, desk::Hit::Clock)] }
+                MiniKind::Clock => { digitfade::scope(Some(digitfade::mini(i * 64 + mini_n))); let _ = desk::clock_layout(&mut self.painter, Some((canvas, w as u32, h as u32)), ps, hms, (&d1, &d2), if mods.iter().any(|x| x == "weather") { weather.as_ref() } else { None }); digitfade::scope(None); vec![(0.0, surf.0 as f64, desk::Hit::Clock)] }
                 MiniKind::Any => island::paint_mini(&mut self.painter, canvas, w as u32, h as u32, ps, &isl_spec, &mods, &data, &tray, &levels).into_iter().map(|(a, z, h)| (a as f64 * kk, z as f64 * kk, h)).collect(),
             } };
             // (one that's a single thing (the clock, the song, the workspaces' row): all of it lit a little)
@@ -4296,7 +4306,7 @@ impl App {
                 if vert { let a = (k_slide * 256.0) as u32; for b in canvas.iter_mut() { *b = ((*b as u32 * a) >> 8) as u8; } }
                 else { slide_rows(canvas, w as usize, h as usize, ((1.0 - k_slide) * h as f32).round() as usize, m.spec.place.starts_with("bottom"), k_slide); }
             }
-            if (clicked || sliding || fading || (matches!(kind, MiniKind::Workspaces) && ws_moving)) && !m.frame_asked { m.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
+            if (clicked || sliding || fading || (matches!(kind, MiniKind::Workspaces) && ws_moving) || (matches!(kind, MiniKind::Clock) && digitfade::moving())) && !m.frame_asked { m.frame_asked = true; s.frame(&self.qh, FrameCallbackData(s.clone())); }
             m.blur.update(&self.compositor, blur_on && !m.away_set && k_slide > 0.001, canvas, w, sc);
             if let Some(shd) = &mut m.shadow {
                 let l = shadow::look_in(&self.painter.colors).filter(|_| !m.away_set).map(|mut l| { if !l.hard { l.dx = 0.0; l.dy = 0.0; } l });
@@ -5396,6 +5406,7 @@ impl App {
     }
 
     fn close_hub(&mut self) {
+        digitfade::forget(digitfade::HUB);
         if let Some(h) = &mut self.hub {
             if h.p.closing.is_none() { h.p.closing = Some(Instant::now()); sounds::play("close"); h.hover = None; h.ping_feed.store(false, Ordering::Relaxed); h.net_feed.store(false, Ordering::Relaxed); h.mp_feed.store(false, Ordering::Relaxed); self.hub_feed.store(false, Ordering::Relaxed); self.draw_hub(); }
         }
@@ -7410,7 +7421,8 @@ impl App {
             let lay = sidepanel::lay(!media_now.title.is_empty());
             let hover_b = match &n.hover { Some(notelist::Hit::Media(b)) => Some(*b), _ => None };
             let ctx = widgets::Ctx { fp: Default::default(), sys: sys_of(&self.stats), weather: self.status.weather.as_ref(), feed: &hs, editing: false, frost: n.p.blur.is_some(), hold: None, media: &media_now, art: self.media_art.as_ref().map(|a| &a.1), hover: hover_b, notes: hs.len(), volume: vol, avatar: self.avatar.as_ref(), lyrics: None, levels: &[] };
-            let key = sidepanel::top_key(&media_now, ctx.art, ctx.weather, n.hover.as_ref(), sc as f32, n.p.size.1) + &format!("|{:?}|{:?}|{}|{}", self.painter.colors.accent, self.painter.colors.text, draw::style_now()["id"].as_str().unwrap_or(""), finish::glass_stamp());
+            // (its clock's digits still fading: a new picture each frame)
+            let key = sidepanel::top_key(&media_now, ctx.art, ctx.weather, n.hover.as_ref(), sc as f32, n.p.size.1) + &format!("|{}", if digitfade::moving() { draw::clock_ms() } else { 0 }) + &format!("|{:?}|{:?}|{}|{}", self.painter.colors.accent, self.painter.colors.text, draw::style_now()["id"].as_str().unwrap_or(""), finish::glass_stamp());
             // (Fluid: the cards feel the pointer, so they're drawn every frame; the faces on them
             // and the background are kept in sidepanel.rs, so that's a few bubbles and three copies)
             let jelly = draw::look().blobs && draw::animations_on();
@@ -7443,7 +7455,7 @@ impl App {
         let s = n.p.layer.wl_surface().clone();
         s.set_buffer_scale(sc);
         s.damage_buffer(0, 0, w, h);
-        if n.p.closing.is_some() || progress < 1.0 || busy || notelist::moving() || n.glide.moving() || draw::jiggling() { s.frame(&self.qh, FrameCallbackData(s.clone())); }
+        if n.p.closing.is_some() || progress < 1.0 || busy || notelist::moving() || n.glide.moving() || draw::jiggling() || digitfade::moving() { s.frame(&self.qh, FrameCallbackData(s.clone())); }
         n.p.shadow_frame(None, n.p.beside_alpha(), &self.painter.colors);
         if buffer.attach_to(&s).is_ok() { n.p.layer.commit(); }
         let _ = hl;
@@ -8006,7 +8018,9 @@ impl App {
         if buffer.attach_to(s).is_ok() { w.p.layer.commit(); }
     }
 
-    // ── Alt+Tab on Hyprland ──
+    // ── Alt+Tab: on Hyprland by its global shortcuts (Alt let go is one of them); on the other
+    // desktops with no switcher of their own (Umbriel, sway) the desktop's Alt+Tab key runs
+    // `monolith msg alttab`, the card takes the keyboard, and Alt let go is seen there ──
 
     fn global_key(&mut self, name: &str, pressed: bool) {
         match (name, pressed) {
@@ -8026,8 +8040,9 @@ impl App {
         self.alt.step(d, wins, f);
         if !was && self.alt.active {
             // (there at once; a wait can be set (alttab.hyprDelay, ms): then a quick Alt+Tab just goes back to the last window)
-            let delay = settings::get("alttab.hyprDelay").as_u64().unwrap_or(0);
-            let show = settings::get("alttab.hyprShow").as_bool() != Some(false);
+            // (off Hyprland the card is how Alt let go is seen: always there, at once)
+            let delay = if hypr::here() { settings::get("alttab.hyprDelay").as_u64().unwrap_or(0) } else { 0 };
+            let show = !hypr::here() || settings::get("alttab.hyprShow").as_bool() != Some(false);
             if show && delay == 0 { self.alt_show(); }
             else if show {
                 let _ = self.handle.insert_source(calloop::timer::Timer::from_duration(Duration::from_millis(delay)), |_, _, app: &mut App| { if app.alt.active { app.alt_show(); } calloop::timer::TimeoutAction::Drop });
@@ -8046,9 +8061,44 @@ impl App {
             Some(aw) if aw.pic.is_some() && aw.configured && draw::anim_speed() > 0.0 => { if aw.closing.is_none() { aw.closing = Some(Instant::now()); } }
             _ => self.alt_win = None,
         }
-        if let Some(id) = pick { hypr::focus_window(id); }
+        if hypr::here() { if let Some(id) = pick { hypr::focus_window(id); } }
+        else {
+            // (the keyboard given back first, the window gone to a moment after: asked while the
+            // card holds the keyboard, a desktop hands it back to the window you came from as the
+            // card goes, #33's trap)
+            if let Some(aw) = &self.alt_win { aw.layer.set_keyboard_interactivity(KeyboardInteractivity::None); aw.layer.commit(); }
+            if let Some(id) = pick {
+                let _ = self.handle.insert_source(calloop::timer::Timer::from_duration(Duration::from_millis(40)), move |_, _, _: &mut App| { focus_any(id); calloop::timer::TimeoutAction::Drop });
+            }
+        }
         self.draw_alt();
     }
+
+    /// Escape in the card: nothing picked, you stay where you were
+    fn alt_cancel(&mut self) {
+        self.alt.active = false; self.alt.list.clear(); self.alt.since = None;
+        match &mut self.alt_win {
+            Some(aw) if aw.pic.is_some() && aw.configured && draw::anim_speed() > 0.0 => { aw.layer.set_keyboard_interactivity(KeyboardInteractivity::None); aw.layer.commit(); if aw.closing.is_none() { aw.closing = Some(Instant::now()); } }
+            _ => self.alt_win = None,
+        }
+        self.draw_alt();
+    }
+
+    /// the card has the keyboard (off Hyprland): its keys. Tab and the arrows step (a desktop that
+    /// keeps Alt+Tab for its own key sends the step itself, and never this), Enter picks, Escape leaves
+    fn alt_key(&mut self, e: &KeyEvent) {
+        match e.keysym {
+            Keysym::Tab if self.mods4[3] => self.alt_step(-1),
+            Keysym::ISO_Left_Tab | Keysym::Left | Keysym::Up => self.alt_step(-1),
+            Keysym::Tab | Keysym::Right | Keysym::Down => self.alt_step(1),
+            Keysym::Return | Keysym::KP_Enter => self.alt_done(),
+            Keysym::Escape => self.alt_cancel(),
+            _ => {}
+        }
+    }
+
+    /// the card's surface has the keyboard
+    fn alt_has_keys(&self) -> bool { self.alt.active && self.alt_win.as_ref().is_some_and(|a| a.closing.is_none() && self.kb_on.as_ref() == Some(a.layer.wl_surface())) }
 
     fn alt_show(&mut self) {
         // (one still fading out from the last time: that one goes)
@@ -8062,7 +8112,8 @@ impl App {
         let layer = self.layer_shell.create_layer_surface(&self.qh, surface, Layer::Overlay, Some("monolith-native-alttab"), Some(&o));
         layer.set_size(w, h);
         layer.set_exclusive_zone(-1);
-        layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        // (Hyprland tells Alt let go itself; elsewhere the card has to hold the keyboard to see it)
+        layer.set_keyboard_interactivity(if hypr::here() { KeyboardInteractivity::None } else { KeyboardInteractivity::Exclusive });
         layer.commit();
         self.alt_win = Some(AltWin { layer, pool: None, size: (w, h), scale: b.scale, configured: false, geo, hits: Vec::new(), opened: None, closing: None, ring: None, first_row: 0, pic: None, frame_asked: false });
         // (each window's picture: the one from the last time shown at once, a new one taken in
@@ -8072,8 +8123,11 @@ impl App {
         let room = geo.pic();
         let (fw, fh) = ((room.0 * b.scale as f32) as u32, (room.1 * b.scale as f32) as u32);
         let r = (alttab::ROUND - alttab::INSET) * b.scale as f32;
+        // (each window's name for `grim -T`: Hyprland tells it apart; Umbriel's own window id is
+        // it; sway says it in its tree)
+        let sway_names = if sway::here() { sway::window_idents() } else { Default::default() };
         for win in self.alt.list.iter().take(3 * geo.across) {
-            let Some(ident) = self.tl_addr.get(&win.id).cloned() else { continue };
+            let Some(ident) = self.tl_addr.get(&win.id).cloned().or_else(|| if umbriel::here() { umbriel::window_name(win.id) } else { sway_names.get(&win.id).cloned() }) else { continue };
             let (tx, id) = (self.shot_tx.clone(), win.id);
             std::thread::spawn(move || { if let Some(px) = alttab::shot(&ident, fw, fh, r) { let _ = tx.send((id, px)); } });
         }
@@ -10758,6 +10812,8 @@ impl App {
         let sweeps = !covered && self.widgets.get(i).is_some_and(|w| w.spec.kind == "clock" && w.spec.face == "lumen");
         let live = live || sweeps || waves || batt;
         let flip = !covered && self.widgets.get(i).is_some_and(|w| w.spec.kind == "clock" && w.spec.face == "flip");
+        // (a clock whose digits are changing: drawn every frame while they fade)
+        let a_clock = !covered && self.widgets.get(i).is_some_and(|w| w.spec.kind == "clock");
         faces::SWEEP.store(sweeps, std::sync::atomic::Ordering::Relaxed);
         let date = stats::date();
         // (a lyrics widget's line by its own Timing, and how many words are in: word by word)
@@ -10856,7 +10912,7 @@ impl App {
         let key = format!("{key}|{}|{sail_w:.3}", self.palette_stamp.map(|t| format!("{t:?}")).unwrap_or_default());
         // (the lyrics scrolling to the next line: drawn every frame until they're there)
         let lyrics = w.spec.kind == "media" && matches!(w.spec.face.as_str(), "lyrics" | "simpleLyrics" | "karaoke");
-        let scrolling = (lyrics && w.lyric_moving) || (flip && wclocks::MOVING.load(std::sync::atomic::Ordering::Relaxed)) || batt;
+        let scrolling = (lyrics && w.lyric_moving) || (flip && wclocks::MOVING.load(std::sync::atomic::Ordering::Relaxed)) || batt || (a_clock && digitfade::moving());
         // (set again by the battery's look as it's drawn: still moving or not)
         if batt_face { wfaces::BATT_MOVING.store(false, std::sync::atomic::Ordering::Relaxed); }
         let key = format!("{key}|{}|{}|{:?}|{}|{flip_ink:?}|{}", finish::glass_stamp(), settings::get("widgets.shadow"), shadow::look_in(&self.painter.colors), draw::see_through(), wink::GEN.load(Ordering::Relaxed));
@@ -10927,11 +10983,11 @@ impl App {
             // (its own picture, then turned about the middle of the box it takes)
             canvas.fill(0);
             if let (Some(mut face), Some(mut pm)) = (tiny_skia::Pixmap::new(fw as u32, fh as u32), tiny_skia::PixmapMut::from_bytes(canvas, pw as u32, ph as u32)) {
-                w.buttons = widgets::paint(&mut self.painter, face.data_mut(), fw as u32, fh as u32, sc as f32, &w.spec, &ctx);
+                w.buttons = digitfade::scoped(a_clock.then(|| digitfade::widget(i)), || widgets::paint(&mut self.painter, face.data_mut(), fw as u32, fh as u32, sc as f32, &w.spec, &ctx));
                 pm.draw_pixmap((pw - fw) / 2, (ph - fh) / 2, face.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() },
                     tiny_skia::Transform::from_rotate_at(w.rot, pw as f32 / 2.0, ph as f32 / 2.0), None);
             }
-        } else { w.buttons = widgets::paint(&mut self.painter, canvas, pw as u32, ph as u32, sc as f32, &w.spec, &ctx); }
+        } else { w.buttons = digitfade::scoped(a_clock.then(|| digitfade::widget(i)), || widgets::paint(&mut self.painter, canvas, pw as u32, ph as u32, sc as f32, &w.spec, &ctx)); }
         if let Some(was) = ink_was { let c = &mut self.painter.colors; let (on, var); (c.text, c.dim, c.faint, c.text_hex, on, var) = was; for (k, v) in [("on_surface", on), ("on_surface_variant", var)] { match v { Some(v) => { c.roles.insert(k.into(), v); } None => { c.roles.remove(k); } } } }
         // (a card for each notification: what's frosted follows how many there are)
         if w.spec.kind == "notifications" {
@@ -10945,7 +11001,7 @@ impl App {
         if lyrics { w.lyric_moving = faces::LYRIC_MOVING.load(std::sync::atomic::Ordering::Relaxed); }
         let live = live || (lyrics && w.lyric_moving);
         // (a flip clock turning a card: known once it's drawn)
-        let live = live || (flip && wclocks::MOVING.load(std::sync::atomic::Ordering::Relaxed)) || (batt_face && !covered && wfaces::BATT_MOVING.load(std::sync::atomic::Ordering::Relaxed));
+        let live = live || (flip && wclocks::MOVING.load(std::sync::atomic::Ordering::Relaxed)) || (batt_face && !covered && wfaces::BATT_MOVING.load(std::sync::atomic::Ordering::Relaxed)) || (a_clock && digitfade::moving());
         // (one drawn over and over, the lumen clock's hand, the turning record, a line gliding:
         // only the strips that differ from its last picture are damaged. The whole picture was,
         // each frame, and the compositor took all of it in again and put it together anew, for a
@@ -12006,7 +12062,9 @@ impl App {
             menu::A_NEW => { if !a.desktop.as_ref().is_some_and(|d| launcher::start(d)) { launcher::start(&a.id); } }
             menu::A_PIN => {
                 let pin_id = a.desktop.clone().unwrap_or_else(|| a.id.clone());
-                pinned_edit(|l| l.push(serde_json::json!({ "id": pin_id, "name": a.name, "icon": a.icon })));
+                // (an open window's "icon" is its app id: the one its desktop file names is kept)
+                let icon = if a.icon == a.id { launcher::desktop_icon(&a.id).unwrap_or_else(|| a.icon.clone()) } else { a.icon.clone() };
+                pinned_edit(|l| l.push(serde_json::json!({ "id": pin_id, "name": a.name, "icon": icon })));
                 self.reload_pinned();
             }
             menu::A_UNPIN => {
@@ -12321,7 +12379,7 @@ impl App {
         };
         let icons = icons::Icons::new(&self.painter.colors.text_hex);
         let base = apps.len();
-        self.launcher = Some(LauncherWin { p, kind, icons, apps, results, query: String::new(), sel: 0, top: 0, glide: draw::Glide::default(), fav_glide: draw::Glide::default(), ptr: None, hover: None, rows: Vec::new(), start, lay, base, emojis: None, keyed: false });
+        self.launcher = Some(LauncherWin { p, kind, icons, apps, results, query: String::new(), sel: 0, top: 0, glide: draw::Glide::default(), fav_glide: draw::Glide::default(), ptr: None, hover: None, rows: Vec::new(), start, lay, base, emojis: None, keyed: false, then: None });
         // (the apps' icons loaded a few at a time while it's open, 2 ms each 8 ms: scrolled to rows
         // not shown yet, their icons were read and drawn then, a 7-20 ms frame)
         if kind == launcher::Kind::Apps {
@@ -12360,9 +12418,13 @@ impl App {
         l.p.first_draw();
         let progress = l.p.progress(150.0, 110.0);
         if l.p.closing.is_some() && progress <= 0.0 {
+            let then = l.then.take();
             l.p.gone();
             self.launcher = None;
             self.painter.emoji_font(false);
+            // (the window picked in it, on Hyprland: now that the list has let the keyboard go)
+            // (a moment after: the list's end has to reach Hyprland before the command does)
+            if let Some(e) = then { std::thread::spawn(move || { std::thread::sleep(Duration::from_millis(40)); launcher::launch(&e); }); }
             #[cfg(target_env = "gnu")]
             unsafe { libc::malloc_trim(0); }
             return;
@@ -12509,7 +12571,8 @@ impl App {
             Keysym::Return | Keysym::KP_Enter => {
                 if l.start.is_some() && l.query.is_empty() { return; }
                 if self.pin_pick { let e = l.results.get(l.sel).map(|&i| l.apps[i].clone()); self.close_launcher(); if let Some(e) = e { self.pin_entry(&e); } return; }
-                let lock = l.results.get(l.sel).is_some_and(|&i| { if l.lay.is_some() { launcher::count_launch(&l.apps[i]); } launcher::launch(&l.apps[i]) });
+                let picked = l.results.get(l.sel).map(|&i| l.apps[i].clone());
+                let lock = picked.is_some_and(|e| { if l.lay.is_some() { launcher::count_launch(&e); } launch_or_after(l, e) });
                 self.close_launcher();
                 if lock { self.lock_now(); }
                 return;
@@ -14655,6 +14718,7 @@ impl KeyboardHandler for App {
         // (typing shows at once: no fade on every letter)
         self.snap_at = Instant::now();
         if self.lock.is_some() { self.lock_key(&e); }
+        else if self.alt_has_keys() { self.alt_key(&e); }
         else if self.capture.is_some() { self.capture_key(&e); }
         else if self.mini_edit.is_some() { if matches!(e.keysym, Keysym::Escape | Keysym::Return | Keysym::KP_Enter) { self.mini_edit_end(); } }
         else if self.icon_renaming() { self.icon_rename_key(&e); }
@@ -14684,7 +14748,12 @@ impl KeyboardHandler for App {
     fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
         self.key_released(e);
     }
-    fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, m: Modifiers, _: RawModifiers, _: u32) { self.ctrl = m.ctrl; self.mods4 = [m.logo, m.ctrl, m.alt, m.shift]; }
+    fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, m: Modifiers, _: RawModifiers, _: u32) {
+        self.ctrl = m.ctrl; self.mods4 = [m.logo, m.ctrl, m.alt, m.shift];
+        // (Alt+Tab's card has the keyboard and Alt is let go: the window picked. Said right after
+        // the keyboard comes to it too, so Alt let go before the card was there isn't missed)
+        if !m.alt && self.alt_has_keys() { self.alt_done(); }
+    }
 }
 
 impl App {
@@ -15378,7 +15447,7 @@ impl App {
                                 let picked = self.launcher.as_ref().and_then(|l| if i >= launcher::FAV_BASE { l.apps.get(i - launcher::FAV_BASE).cloned() } else { l.results.get(i).map(|&a| l.apps[a].clone()) });
                                 if self.pin_pick { self.close_launcher(); if let Some(e) = picked { self.pin_entry(&e); } continue; }
                                 let shell_page = self.launcher.as_ref().is_some_and(|l| l.lay.is_some());
-                                let lock = picked.as_ref().is_some_and(|e| { if shell_page { launcher::count_launch(e); } launcher::launch(e) });
+                                let lock = picked.is_some_and(|e| { if shell_page { launcher::count_launch(&e); } match self.launcher.as_mut() { Some(l) => launch_or_after(l, e), None => launcher::launch(&e) } });
                                 self.close_launcher();
                                 if lock { self.lock_now(); }
                             }
@@ -16187,6 +16256,26 @@ fn battery_now() -> Option<(f32, bool)> {
     }));
     *g = Some((Instant::now(), v));
     v
+}
+
+/// a window brought to the front, whatever the desktop (Alt+Tab's pick)
+fn focus_any(id: u64) {
+    if hypr::here() { hypr::focus_window(id); }
+    else if mango::here() { mango::focus_window(id); }
+    else if drift::here() { drift::focus_window(id); }
+    else if umbriel::here() { umbriel::focus_window(id); }
+    else if sway::here() { sway::focus_window(id); }
+    else { crate::reap::bg(std::process::Command::new("niri").args(["msg", "action", "focus-window", "--id", &id.to_string()]).spawn()); }
+}
+
+/// A thing picked in the launcher: done now. But a window picked on Hyprland (Super+Tab's list) is
+/// gone to once the list has closed. Asked while the list still holds the keyboard, Hyprland
+/// shows the window's workspace and can't give it the keyboard; then the list closes, Hyprland
+/// hands the keyboard back to the window you were in, and you're on the workspace you came from:
+/// picking a window on another workspace did nothing (#33)
+fn launch_or_after(l: &mut LauncherWin, e: launcher::Entry) -> bool {
+    if hypr::here() && l.kind == launcher::Kind::Windows && matches!(e.act, launcher::Do::Cmd(_)) { l.then = Some(e); return false; }
+    launcher::launch(&e)
 }
 
 /// a key typed in one of Monolith's fields: its sound (printable keys, and Backspace/Delete)

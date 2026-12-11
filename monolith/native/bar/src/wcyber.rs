@@ -143,23 +143,85 @@ pub fn clock(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &No
     let px = (th / tight * 92.0).min(bw / (adv_big + adv_small * 0.4 + 6.0) * 96.0).max(10.0);
     let split = (u * 0.012).max(1.5);
     let mid = ty + th / 2.0;
-    p.text_k(pm, &t, bx - split, mid, px, alpha(hot, 0.55), bold);
-    p.text_k(pm, &t, bx + split, mid, px, alpha(edge, 0.55), bold);
-    // (the digits themselves: one colour, a colour each, or a gradient over them)
+    // (a digit changing: the time glitches. Torn into slices pushed sideways, its colours split
+    // wider, the old and the new digit flickering in turn until it locks: digitfade::glitch)
+    let mut going: Option<f32> = None;
+    let shown: String = t.chars().enumerate().map(|(i, ch)| match crate::digitfade::step(0, i, ch) {
+        Some((was, v)) => { going = Some(going.map_or(v, |g: f32| g.min(v))); (ch, Some(was)) }
+        None => (ch, None),
+    }).collect::<Vec<_>>().into_iter().map(|(ch, was)| match (was, going) {
+        (Some(was), Some(v)) => if crate::digitfade::glitch(v, n.hms.1 * 60 + n.hms.0, 1).0 { ch } else { was },
+        _ => ch,
+    }).collect();
     let (a, de) = p.metrics(px, bold);
     let base = (mid + (a + de) / 2.0).round();
-    let end = if opt_str(n.o, "colorMode", "solid") == "solid" { p.text_at(pm, &t, bx, base, px, neon, bold) } else {
-        match tiny_skia::Pixmap::new(pm.width(), pm.height()) {
-            Some(mut layer) => {
-                let e = crate::wfaces::inked(p, &mut layer.as_mut(), n, &t, bx, base, px, bold, neon, 0, 0.0, 0.0);
-                crate::wfaces::tint(p, &mut layer.as_mut(), n);
-                pm.draw_pixmap(0, 0, layer.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
-                e
+    let draw_time = |p: &mut Painter, pm: &mut PixmapMut, t: &str, split: f32| -> f32 {
+        p.text_k(pm, t, bx - split, mid, px, alpha(hot, 0.55), bold);
+        p.text_k(pm, t, bx + split, mid, px, alpha(edge, 0.55), bold);
+        // (the digits themselves: one colour, a colour each, or a gradient over them)
+        if opt_str(n.o, "colorMode", "solid") == "solid" { p.text_at(pm, t, bx, base, px, neon, bold) } else {
+            match tiny_skia::Pixmap::new(pm.width(), pm.height()) {
+                Some(mut layer) => {
+                    let e = crate::wfaces::inked(p, &mut layer.as_mut(), n, t, bx, base, px, bold, neon, 0, 0.0, 0.0);
+                    crate::wfaces::tint(p, &mut layer.as_mut(), n);
+                    pm.draw_pixmap(0, 0, layer.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+                    e
+                }
+                None => p.text_at(pm, t, bx, base, px, neon, bold),
             }
-            None => p.text_at(pm, &t, bx, base, px, neon, bold),
         }
     };
-    p.text_at(pm, &secs, end + px * 0.06, base, px * 0.4, alpha(edge, 0.9), bold);
+    let end = match (going, tiny_skia::Pixmap::new(pm.width(), pm.height())) {
+        (Some(v), Some(mut layer)) => {
+            let (_, shifts, wider) = crate::digitfade::glitch(v, n.hms.1 * 60 + n.hms.0, 9);
+            let e = crate::digitfade::scoped(None, || draw_time(p, &mut layer.as_mut(), &shown, split + wider * px));
+            tear(pm, &layer, ty, ty + th, &shifts, px);
+            e
+        }
+        _ => crate::digitfade::scoped(None, || draw_time(p, pm, &shown, split)),
+    };
+    // (the seconds: each fading as it changes)
+    let mut sx = end + px * 0.06;
+    let spx = px * 0.4;
+    for (i, ch) in secs.chars().enumerate() {
+        let mut b = [0u8; 4];
+        let now = &*ch.encode_utf8(&mut b);
+        let col = alpha(edge, 0.9);
+        match crate::digitfade::step(1, i, ch) {
+            None => { sx = p.text_at(pm, now, sx, base, spx, col, bold); }
+            Some((was, v)) => {
+                let (oa, lift, na, drop) = crate::digitfade::fade(v);
+                let mut b2 = [0u8; 4];
+                if oa > 0.0 { p.text_at(pm, was.encode_utf8(&mut b2), sx, base - lift * spx, spx, alpha(col, oa), bold); }
+                let e = sx + p.width_k(now, spx, bold);
+                if na > 0.0 { p.text_at(pm, now, sx, base + drop * spx, spx, alpha(col, na), bold); }
+                sx = e;
+            }
+        }
+    }
+}
+
+/// `layer` laid over `pm`, the rows from `y0` to `y1` cut into as many slices as `shifts`, each
+/// pushed sideways by its shift (a share of `px`)
+fn tear(pm: &mut PixmapMut, layer: &tiny_skia::Pixmap, y0: f32, y1: f32, shifts: &[f32], px: f32) {
+    let (w, h) = (pm.width() as usize, pm.height() as usize);
+    if layer.width() as usize != w || layer.height() as usize != h { return; }
+    let (a, b) = (y0.max(0.0) as usize, (y1.ceil().max(0.0) as usize).min(h));
+    let band = ((b.saturating_sub(a)) as f32 / shifts.len().max(1) as f32).max(1.0);
+    let src = layer.data();
+    let dst = pm.data_mut();
+    for y in 0..h {
+        let dx = if y >= a && y < b { shifts.get(((y - a) as f32 / band) as usize).map_or(0, |s| (s * px).round() as i32) } else { 0 };
+        for x in 0..w {
+            let sx = x as i32 - dx;
+            if sx < 0 || sx >= w as i32 { continue; }
+            let si = (y * w + sx as usize) * 4;
+            let sa = src[si + 3] as u32;
+            if sa == 0 { continue; }
+            let di = (y * w + x) * 4;
+            for k in 0..4 { dst[di + k] = (src[si + k] as u32 + dst[di + k] as u32 * (255 - sa) / 255) as u8; }
+        }
+    }
 }
 
 pub fn date(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now) {

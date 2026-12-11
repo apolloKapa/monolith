@@ -47,6 +47,9 @@ struct Time { hh: String, hh2: String, mm: String, ss: String, ap: &'static str,
 pub fn draw(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, mid: f32, s: f32, room: f32, o: &Opts, hms: (u32, u32, u32), date: (&str, &str), bar: Option<usize>) -> f32 {
     // (a clock shown in Settings, the preview's or a theme's card: Settings is drawn again each second)
     if pm.is_some() && bar.is_none() { SAMPLED.store(true, std::sync::atomic::Ordering::Relaxed); }
+    // (its digits fade as they change; a preview's stay still. Each theme its own places: one
+    // picked anew starts settled)
+    crate::digitfade::scope(bar.filter(|_| pm.is_some()).map(|b| crate::digitfade::bar(b) ^ ((o.theme.len() as u64) << 32) ^ ((o.stack as u64) << 36)));
     let (text, sub, accent) = (p.colors.text, p.colors.dim, p.colors.accent);
     let hr = if o.h12 { if hms.0 % 12 == 0 { 12 } else { hms.0 % 12 } } else { hms.0 };
     let t = Time { hh: if o.h12 { hr.to_string() } else { format!("{hr:02}") }, hh2: format!("{hr:02}"), mm: format!("{:02}", hms.1), ss: format!("{:02}", hms.2), ap: if hms.0 < 12 { "AM" } else { "PM" }, h: hms.0, m: hms.1, sec: hms.2 };
@@ -71,13 +74,13 @@ pub fn draw(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, mid: f32, s
                 let lh = px * 0.82 * 1.25;
                 let w = parts.iter().map(|l| p.width_k(l, px, 3)).fold(0.0f32, f32::max);
                 let top = mid - lh * parts.len() as f32 / 2.0;
-                if let Some(pm) = pm.as_deref_mut() { for (i, l) in parts.iter().enumerate() { let lw = p.width_k(l, px, 3); p.text_k(pm, l, cx + (w - lw) / 2.0, top + lh * (i as f32 + 0.5), px, text, 3); } }
+                if let Some(pm) = pm.as_deref_mut() { for (i, l) in parts.iter().enumerate() { let lw = p.width_k(l, px, 3); crate::digitfade::text_k(p, pm, i as u32, l, cx + (w - lw) / 2.0, top + lh * (i as f32 + 0.5), px, text, 3); } }
                 w
             } else {
                 let mut line = parts.join(":");
                 if o.h12 { line.push(' '); line.push_str(t.ap); }
                 let px = if stacked_date { 16.0 } else { 14.0 } * s;
-                if let Some(pm) = pm.as_deref_mut() { p.text_k(pm, &line, cx, mid, px, text, 3); }
+                if let Some(pm) = pm.as_deref_mut() { crate::digitfade::text_k(p, pm, 0, &line, cx, mid, px, text, 3); }
                 p.width_k(&line, px, 3)
             }
         }
@@ -99,6 +102,7 @@ pub fn draw(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, mid: f32, s
         cx += p.width(&line, 11.0 * s);
     }
     let _ = accent;
+    crate::digitfade::scope(None);
     cx - x
 }
 
@@ -132,7 +136,7 @@ fn pills(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, mid: f32, s: f
                 if let Some(pm) = pm.as_deref_mut() {
                     Painter::pill(pm, cx, y, pw, h, h / 2.0, if *strong { accent } else { alpha(text, 0.11) });
                     let tw = p.width_k(label, px, 3);
-                    p.text_k(pm, label, cx + (pw - tw) / 2.0, y + h / 2.0, px, if *strong { on_accent } else { text }, 3);
+                    crate::digitfade::text_k(p, pm, (ri * 2 + i) as u32, label, cx + (pw - tw) / 2.0, y + h / 2.0, px, if *strong { on_accent } else { text }, 3);
                 }
                 cx += pw;
             }
@@ -151,7 +155,7 @@ fn pills(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, mid: f32, s: f
         if let Some(pm) = pm.as_deref_mut() {
             Painter::pill(pm, cx, mid - h / 2.0, w, h, h / 2.0, if *strong { accent } else { alpha(text, 0.11) });
             let tw = p.width_k(label, px, 3);
-            p.text_k(pm, label, cx + (w - tw) / 2.0, mid, px, if *strong { on_accent } else { text }, 3);
+            crate::digitfade::text_k(p, pm, i as u32, label, cx + (w - tw) / 2.0, mid, px, if *strong { on_accent } else { text }, 3);
         }
         cx += w;
     }
@@ -167,9 +171,21 @@ fn segments(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, mid: f32, s
     let th = (h * 0.13).round().max(2.0 * s);
     let top = mid - h / 2.0;
     const ON: [&str; 10] = ["abcdef", "bc", "abdeg", "abcdg", "bcfg", "acdfg", "acdefg", "abc", "abcdefg", "abcdfg"];
-    let digit = |pm: &mut PixmapMut, x: f32, d: usize| {
+    // (`was`: the digit it's changing from, and how far: segments going out fade down, coming in
+    // fade up, in the middle of the change)
+    let digit = |pm: &mut PixmapMut, x: f32, d: usize, was: Option<(usize, f32)>| {
         let on = ON[d.min(9)];
-        let seg = |pm: &mut PixmapMut, k: char, sx: f32, sy: f32, sw: f32, sh: f32| Painter::pill(pm, x + sx, top + sy, sw, sh, sw.min(sh) / 2.0, if on.contains(k) { lit } else { unlit });
+        let shade = |k: char| -> Color {
+            let now = on.contains(k);
+            match was {
+                Some((w, u)) if ON[w.min(9)].contains(k) != now => {
+                    let (oa, _, na, _) = crate::digitfade::fade(u);
+                    crate::draw::lerp(unlit, lit, if now { na } else { oa })
+                }
+                _ => if now { lit } else { unlit },
+            }
+        };
+        let seg = |pm: &mut PixmapMut, k: char, sx: f32, sy: f32, sw: f32, sh: f32| Painter::pill(pm, x + sx, top + sy, sw, sh, sw.min(sh) / 2.0, shade(k));
         seg(pm, 'a', th * 0.6, 0.0, w - th * 1.2, th);
         seg(pm, 'g', th * 0.6, (h - th) / 2.0, w - th * 1.2, th);
         seg(pm, 'd', th * 0.6, h - th, w - th * 1.2, th);
@@ -189,7 +205,10 @@ fn segments(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, mid: f32, s
         }
         for (j, ch) in v.chars().enumerate() {
             if j > 0 { cx += 2.0 * s; }
-            if let Some(pm) = pm.as_deref_mut() { digit(pm, cx, ch.to_digit(10).unwrap_or(0) as usize); }
+            if let Some(pm) = pm.as_deref_mut() {
+                let was = crate::digitfade::step(i as u32, j, ch).map(|(w, u)| (w.to_digit(10).unwrap_or(0) as usize, u));
+                digit(pm, cx, ch.to_digit(10).unwrap_or(0) as usize, was);
+            }
             cx += w;
         }
     }
@@ -218,7 +237,7 @@ fn hand_s() -> f32 { crate::draw::ms(260.0) }
 pub fn moving() -> bool {
     let (_, whole) = flip_s();
     let hand = hand_s();
-    FLIPS.with(|f| f.borrow().values().any(|c| c.2.elapsed().as_secs_f32() < whole)) || HANDS.with(|h| h.borrow().values().any(|c| c.2.elapsed().as_secs_f32() < hand))
+    FLIPS.with(|f| f.borrow().values().any(|c| c.2.elapsed().as_secs_f32() < whole)) || HANDS.with(|h| h.borrow().values().any(|c| c.2.elapsed().as_secs_f32() < hand)) || crate::digitfade::moving()
 }
 
 /// where a flip is `u` flap-falls into it: the old top half's fall (Some: 0 standing … 90 edge on)
@@ -364,27 +383,41 @@ fn dots(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, mid: f32, s: f3
     let cell = (room * 0.92 / 7.0).floor().max(2.0) * s;
     let d = cell * 0.86;
     let top = mid - cell * 3.5;
-    let word = |pm: Option<&mut PixmapMut>, x: f32, t: &str, col: Color| -> f32 {
+    // (`tag`: which part of the time; a digit that changes trades its dots, digitfade::dot)
+    let word = |pm: Option<&mut PixmapMut>, x: f32, t: &str, col: Color, tag: u32| -> f32 {
         let mut pm = pm;
         let mut cx = x;
         for (k, ch) in t.chars().enumerate() {
             let Some((_, g)) = DOTS.iter().find(|g| g.0 == ch) else { continue };
             if k > 0 { cx += cell; }
             if let Some(pm) = pm.as_deref_mut() {
-                for (row, line) in g.iter().enumerate() { for (c, b) in line.chars().enumerate() { if b == '#' { Painter::pill(pm, cx + c as f32 * cell + (cell - d) / 2.0, top + row as f32 * cell + (cell - d) / 2.0, d, d, d / 2.0, col); } } }
+                let going = crate::digitfade::step(tag, k, ch).and_then(|(was, u)| DOTS.iter().find(|g| g.0 == was).map(|o| (o.1, u)));
+                for (row, line) in g.iter().enumerate() { for (c, b) in line.chars().enumerate() {
+                    let (dx, dy) = (cx + c as f32 * cell + cell / 2.0, top + row as f32 * cell + cell / 2.0);
+                    match going {
+                        None => if b == '#' { Painter::pill(pm, dx - d / 2.0, dy - d / 2.0, d, d, d / 2.0, col); },
+                        Some((old, u)) => {
+                            let was_on = old.get(row).and_then(|l| l.as_bytes().get(c)).is_some_and(|x| *x == b'#');
+                            if let Some((size, drop, a)) = crate::digitfade::dot(was_on, b == '#', row, c, u) {
+                                let dd = d * size;
+                                Painter::pill(pm, dx - dd / 2.0, dy + drop * cell - dd / 2.0, dd, dd, dd / 2.0, alpha(col, a));
+                            }
+                        }
+                    }
+                } }
             }
             cx += g[0].len() as f32 * cell;
         }
         cx - x
     };
     let mut cx = x;
-    cx += word(pm.as_deref_mut(), cx, &t.hh2, text) + cell;
-    cx += word(pm.as_deref_mut(), cx, ":", red) + cell;
-    cx += word(pm.as_deref_mut(), cx, &t.mm, text);
+    cx += word(pm.as_deref_mut(), cx, &t.hh2, text, 0) + cell;
+    cx += word(pm.as_deref_mut(), cx, ":", red, 9) + cell;
+    cx += word(pm.as_deref_mut(), cx, &t.mm, text, 1);
     if o.seconds {
         cx += cell;
-        cx += word(pm.as_deref_mut(), cx, ":", red) + cell;
-        cx += word(pm.as_deref_mut(), cx, &t.ss, text);
+        cx += word(pm.as_deref_mut(), cx, ":", red, 9) + cell;
+        cx += word(pm.as_deref_mut(), cx, &t.ss, text, 2);
     }
     cx += meridiem(p, pm, cx, mid, s, o, t, cell);
     cx - x
@@ -493,10 +526,17 @@ fn binary(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, mid: f32, s: 
             if j > 0 { cx += 2.0 * s; }
             let (d, bits) = (ch.to_digit(10).unwrap_or(0), if j == 0 { *tens_bits } else { 4 });
             if let Some(pm) = pm.as_deref_mut() {
+                // (a bit that changes fades between lit and unlit)
+                let was = crate::digitfade::step(i as u32, j, ch).map(|(w, u)| (w.to_digit(10).unwrap_or(0), u));
                 for row in 0..4u32 {
                     let bit = 3 - row;
                     if bit >= bits { continue; }
-                    Painter::pill(pm, cx, top + row as f32 * (dot + 2.0 * s), dot, dot, dot / 2.0, if (d >> bit) & 1 == 1 { lit } else { unlit });
+                    let now = (d >> bit) & 1 == 1;
+                    let col = match was {
+                        Some((w, u)) if ((w >> bit) & 1 == 1) != now => { let (oa, _, na, _) = crate::digitfade::fade(u); crate::draw::lerp(unlit, lit, if now { na } else { oa }) }
+                        _ => if now { lit } else { unlit },
+                    };
+                    Painter::pill(pm, cx, top + row as f32 * (dot + 2.0 * s), dot, dot, dot / 2.0, col);
                 }
             }
             cx += dot;

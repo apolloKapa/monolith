@@ -1585,6 +1585,10 @@ pub fn has_fx(_: &Value) -> bool { cyber() }
 /// the ways workspaces can switch, with the style's own effect when it has one (or it's the one picked)
 pub fn ws_styles(v: &Value) -> Vec<(&'static str, String)> {
     let mut out: Vec<(&'static str, String)> = vec![("slidevert", "Slide up and down".into()), ("slide", "Slide sideways".into()), ("slidefadevert", "Slide and fade".into()), ("fade", "Fade".into())];
+    // (Umbriel moves its workspaces one way, along its own axis, and a fade there is of the whole
+    // screen, bar and all: no sideways slide, no slide with a fade. One picked on another desktop
+    // stays in the list, and slides)
+    if crate::umbriel::here() { let now = word(v, "animations.workspaceSwitch.style", "slidevert"); out.retain(|(k, _)| !matches!(*k, "slide" | "slidefadevert") || *k == now); }
     // (every effect, whatever the style; "the style's own" only while it's the one picked, from before)
     if word(v, "animations.workspaceSwitch.style", "slidevert") == "fx" {
         let own = crate::wsfx::style_effect(crate::draw::style_now()["fx"].as_str().unwrap_or(""));
@@ -2180,6 +2184,49 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
         "ws:intro" => {
             let t = crate::i18n::trf("How workspaces move when you switch between them. Point at the preview to play it.{} The effects (Ripples, Frost, Pencil, Phosphor line, Fold, Dust, Shutter, Sheen, Glitch) slide the workspaces up and down with light over them going the same way; any of them goes with any style.", &[&(if crate::hypr::here() || std::env::var_os("NIRI_SOCKET").is_none() { "" } else { " niri itself only slides workspaces up and down, so the others are drawn by Monolith over your wallpaper: Fade (the new workspace fades in), Slide and fade (it fades in as niri slides it) and Slide sideways (it's uncovered from one side to the other; the old workspace can't be shown leaving). niri's other animations are in Speeds & windows." })]);
             return part(p, pm, &format!("text:{t}"), x, y, w, s, st, hits);
+        }
+        "login:intro" => {
+            let t = if crate::prefs::login_theme(&st.v) { "The screen where you type your password after the computer starts (SDDM, with Monolith's theme). It follows your desktop by itself: your wallpaper, colours, font, picture and clock. Changes here show the next time you log in." }
+                else { "Monolith's login screen isn't set up on this computer. `monolith install` offers it (it needs SDDM, and your password once to put the theme in place). Another login theme you installed yourself is left alone." };
+            return part(p, pm, &format!("text:{}", crate::i18n::trf(t, &[])), x, y, w, s, st, hits);
+        }
+        // the background picked, as the login screen has it (the pictures login_sync.py makes)
+        "login:stage" => {
+            if !crate::prefs::login_theme(&st.v) { return Some(0.0); }
+            let look = word(&st.v, "login.background", "wallpaper");
+            let file = crate::prefs::login_dir().join(match look.as_str() { "mono" => "wallpaper-mono.jpg", "colours" => "backdrop.jpg", "black" => "backdrop-black.jpg", _ => "wallpaper.jpg" });
+            let (pw, ph) = ((w.min(420.0) * s).round().max(1.0) as u32, (w.min(420.0) * 9.0 / 16.0 * s).round().max(1.0) as u32);
+            if let Some(pm) = pm {
+                type Kept = Option<(std::path::PathBuf, Option<std::time::SystemTime>, u32, Option<tiny_skia::Pixmap>)>;
+                thread_local! { static PIC: std::cell::RefCell<Kept> = const { std::cell::RefCell::new(None) }; }
+                let stamp = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
+                PIC.with(|c| {
+                    let mut c = c.borrow_mut();
+                    if !c.as_ref().is_some_and(|k| k.0 == file && k.1 == stamp && k.2 == pw) {
+                        let pic = crate::wall::render(&file, pw, ph).and_then(|px| tiny_skia::Pixmap::from_vec(px, tiny_skia::IntSize::from_wh(pw, ph)?));
+                        *c = Some((file.clone(), stamp, pw, pic));
+                    }
+                    let (x0, y0) = ((x * s).round(), ((y + 4.0) * s).round());
+                    match c.as_ref().and_then(|k| k.3.as_ref()) {
+                        Some(pic) => {
+                            blit_round(pm, pic, x0, y0, 12.0 * s);
+                            // (the clock and the password box, sketched: where they sit on it)
+                            let (_, _, _, _, _, accent) = tones(p);
+                            let white = tiny_skia::Color::from_rgba8(255, 255, 255, 235);
+                            let tw = p.width_k("12:00", 30.0 * s, 5);
+                            p.text_k(pm, "12:00", x0 + (pw as f32 - tw) / 2.0, y0 + ph as f32 * 0.36, 30.0 * s, white, 5);
+                            let (bw, bh) = (pw as f32 * 0.34, 16.0 * s);
+                            Painter::pill(pm, x0 + (pw as f32 - bw) / 2.0, y0 + ph as f32 * 0.62, bw, bh, bh / 2.0, fade(tiny_skia::Color::from_rgba8(20, 20, 24, 255), 0.72));
+                            Painter::pill(pm, x0 + (pw as f32 - bw) / 2.0 + bw - bh, y0 + ph as f32 * 0.62, bh, bh, bh / 2.0, accent);
+                        }
+                        None => {
+                            let sub = tones(p).4;
+                            p.text_k(pm, &crate::i18n::trf("No picture yet: it is made the next time your wallpaper or colours change.", &[]), x * s, (y + 13.0) * s, 13.0 * s, sub, 0);
+                        }
+                    }
+                });
+            }
+            return Some(ph as f32 / s + 12.0);
         }
         // "Style", and Back to default once another than Island is picked
         "bar:stylehead" => {

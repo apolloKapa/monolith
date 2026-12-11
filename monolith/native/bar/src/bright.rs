@@ -28,9 +28,12 @@ fn kept_file() -> std::path::PathBuf {
 fn kept() -> std::collections::BTreeMap<String, u32> {
     std::fs::read_to_string(kept_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
+/// a monitor's name in the file: its connector's, or when ddcutil names none (NVIDIA's own
+/// driver) its I2C bus, so two such monitors don't share one level
+fn kept_key(m: &Ddc) -> String { if m.name.is_empty() { format!("i2c-{}", m.bus) } else { m.name.clone() } }
 fn keep_levels(list: &[Ddc]) {
     let mut k = kept();
-    for m in list { k.insert(m.name.clone(), m.v); }
+    for m in list { k.insert(kept_key(m), m.v); }
     let f = kept_file();
     if let Some(d) = f.parent() { let _ = std::fs::create_dir_all(d); }
     let tmp = f.with_extension("json.new");
@@ -41,7 +44,7 @@ fn restore(list: &mut [Ddc]) -> bool {
     let k = kept();
     let mut any = false;
     for m in list.iter_mut() {
-        if let Some(&want) = k.get(&m.name) { if want != m.v { m.v = want; write_ddc(m); any = true; } }
+        if let Some(&want) = k.get(&kept_key(m)) { if want != m.v { m.v = want; write_ddc(m); any = true; } }
     }
     any
 }

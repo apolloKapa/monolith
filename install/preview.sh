@@ -39,7 +39,7 @@ current_login_manager() { :; }
 other_shells_refresh() { case $DESKTOP in niri) OTHER_SHELLS_FOUND="Waybar" ;; *) OTHER_SHELLS_FOUND="" ;; esac; OPT_REPLACE_SHELLS=$([ -n "$OTHER_SHELLS_FOUND" ] && echo true || echo false); }
 compositor_present() { [ "${DESKTOP:-niri}" = niri ]; }
 compositor_name() { case "${DESKTOP:-niri}" in hyprland) echo Hyprland ;; mango) echo mango ;; driftwm) echo DriftWM ;; umbriel) echo Umbriel ;; sway) echo sway ;; *) echo niri ;; esac; }
-compositor_packages() { case "${DESKTOP:-niri}" in hyprland) echo "hyprland xdg-desktop-portal-hyprland " ;; mango) echo "mangowm xdg-desktop-portal-wlr " ;; umbriel) echo "umbriel " ;; driftwm) echo "driftwm xwayland-satellite xdg-desktop-portal-wlr " ;; sway) echo "swayfx xdg-desktop-portal-wlr " ;; *) echo "niri xwayland-satellite " ;; esac; }
+compositor_packages() { case "${DESKTOP:-niri}" in hyprland) echo "hyprland xdg-desktop-portal-hyprland " ;; mango) echo "mangowm xdg-desktop-portal-wlr " ;; umbriel) echo "umbriel xdg-desktop-portal-wlr " ;; driftwm) echo "driftwm xwayland-satellite xdg-desktop-portal-wlr " ;; sway) echo "swayfx xdg-desktop-portal-wlr " ;; *) echo "niri xwayland-satellite " ;; esac; }
 # (DriftWM: from the AUR on Arch, so offered; on Gentoo it'd have to be installed first)
 umb_installable() { [ "$PM_NAME" = pacman ]; }
 drift_installable() { [ "$PM_NAME" = pacman ]; }

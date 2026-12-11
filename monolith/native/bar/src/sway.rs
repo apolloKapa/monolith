@@ -238,6 +238,13 @@ pub fn window_state(id: u64) -> Option<(bool, bool, bool)> {
     walk(&t, None, None, &mut l);
     l.iter().find(|(n, ..)| n["id"].as_u64() == Some(id)).map(|(n, ws, _)| (ws.is_none(), n["focused"] == true, n["type"] == "floating_con"))
 }
+/// every window's name for a picture of it alone (`grim -T`: sway 1.11 says it in its tree)
+pub fn window_idents() -> std::collections::HashMap<u64, String> {
+    let Some(t) = tree() else { return Default::default() };
+    let mut l = Vec::new();
+    walk(&t, None, None, &mut l);
+    l.iter().filter_map(|(n, ..)| Some((n["id"].as_u64()?, n["foreign_toplevel_identifier"].as_str().filter(|x| !x.is_empty())?.to_string()))).collect()
+}
 /// every window's id, and whether it floats
 pub fn window_ids() -> Vec<(u64, bool)> {
     let Some(t) = tree() else { return Vec::new() };

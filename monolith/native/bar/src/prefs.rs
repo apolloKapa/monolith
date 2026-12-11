@@ -247,6 +247,9 @@ pub static CUSTOM: &[Row] = &[
     // they change, main.rs: Hyprland's cursor:inactive_timeout, niri's hide-after-inactive-ms)
     Row { page: "Input", key: "input.hidePointer", def: Lit::B(false), icon: "visibility_off", title: "Hide the pointer when it's still", desc: "It goes away after a moment without moving and comes back as soon as the mouse moves", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Input", key: "input.hidePointerAfter", def: Lit::N(3.0), icon: "timer", title: "Hide after", desc: "How long the pointer stays still before it goes", ctl: Ctl::Number { from: 0.5, to: 60.0, step: 0.5, scale: 1.0, unit: "s", zero: "" }, show: Show::Is("input.hidePointer", Lit::B(false), Lit::B(true)) },
+    // (Umbriel alone binds a modifier by itself: a tap of Super opens the launcher there, as
+    // Umbriel's own config has it for its shell. A switch, for those it gets in the way of)
+    Row { page: "Search", key: "niri-flag:umbriel|super-tap", def: Lit::B(true), icon: "keyboard_command_key", title: "Super key opens the launcher", desc: "A tap of the Super key by itself opens and closes the launcher (Super + Space and Super + Z always do)", ctl: Ctl::Toggle, show: Show::When(on_umbriel) },
     Row { page: "Input", key: "niri-flag:input/touchpad|tap", def: Lit::B(false), icon: "touch_app", title: "Tap to click", desc: "", ctl: Ctl::Toggle, show: Show::Niri },
     Row { page: "Input", key: "niri-flag:input/touchpad|natural-scroll", def: Lit::B(false), icon: "swap_vert", title: "Natural scrolling (touchpad)", desc: "", ctl: Ctl::Toggle, show: Show::Niri },
     Row { page: "Input", key: "niri-flag:input/touchpad|dwt", def: Lit::B(false), icon: "keyboard_hide", title: "Off while typing", desc: "", ctl: Ctl::Toggle, show: Show::Niri },
@@ -287,7 +290,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Styles", key: "look:themefilter", def: Lit::S(""), icon: "", title: "", desc: "", ctl: Ctl::Field { placeholder: "Find a colour theme" }, show: Show::Always },
     Row { page: "Colours", key: "apps.kitty", def: Lit::B(false), icon: "terminal", title: "Kitty", desc: "The terminal's background, text and 16 colours (open windows change at once)", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Colours", key: "apps.gtk", def: Lit::B(false), icon: "web_asset", title: "GTK apps", desc: "GTK 3 and GTK 4 / libadwaita apps: accent, window and card colours (apps pick it up when they open)", ctl: Ctl::Toggle, show: Show::Always },
-    Row { page: "Colours", key: "apps.qt", def: Lit::B(false), icon: "widgets", title: "Qt apps", desc: "Qt apps through qt6ct and qt5ct (needs QT_QPA_PLATFORMTHEME=qt6ct, which Monolith's niri config sets)", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Colours", key: "apps.qt", def: Lit::B(false), icon: "widgets", title: "Qt apps", desc: "Qt apps through qt6ct and qt5ct (needs QT_QPA_PLATFORMTHEME=qt6ct, which Monolith sets in its own sessions)", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "DefaultApps", key: "defapp:browser", def: Lit::S(""), icon: "language", title: "Web browser", desc: "Links and web pages", ctl: Ctl::DynChoice("defapp:browser"), show: Show::Always },
     Row { page: "DefaultApps", key: "defapp:files", def: Lit::S(""), icon: "folder_open", title: "File manager", desc: "Folders, and \"Show in folder\"", ctl: Ctl::DynChoice("defapp:files"), show: Show::Always },
     Row { page: "DefaultApps", key: "defapp:editor", def: Lit::S(""), icon: "edit_note", title: "Text editor", desc: "Plain text, notes, logs, scripts and settings files", ctl: Ctl::DynChoice("defapp:editor"), show: Show::Always },
@@ -366,6 +369,10 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "BarLayout", key: "", def: Lit::Null, icon: "tune", title: "What it hears", desc: "Input, sensitivity, frequencies and the equaliser are cava's settings, shared with the desktop visualiser widgets (their settings in the widget editor)", ctl: Ctl::Info, show: Show::Always },
     Row { page: "Desktop", key: "", def: Lit::Null, icon: "dashboard_customize", title: "Desktop widgets", desc: "Drag, resize, add or take away the widgets on your desktops", ctl: Ctl::Button { label: "Edit the desktop", act: "widgets.desktop" }, show: Show::Always },
     Row { page: "Idle", key: "", def: Lit::Null, icon: "dashboard_customize", title: "Arrange the lock screen", desc: "Widgets and where the password box sits (drag them in the editor)", ctl: Ctl::Button { label: "Edit", act: "widgets.lock" }, show: Show::When(arrange_one) },
+    // (the login screen, SDDM with Monolith's theme: what's behind it. The theme follows the desktop
+    // by itself (makepal.rs → scripts/login_sync.py); these two were only in the installer's menu)
+    Row { page: "Login", key: "login.background", def: Lit::S("wallpaper"), icon: "wallpaper", title: "Background", desc: "What's behind the login screen", ctl: Ctl::Choice(&[(Lit::S("wallpaper"), "Your wallpaper"), (Lit::S("mono"), "Wallpaper in greys"), (Lit::S("colours"), "Your colours"), (Lit::S("black"), "Black")]), show: Show::When(login_theme) },
+    Row { page: "Login", key: "login.animated", def: Lit::B(true), icon: "animation", title: "Moving background", desc: "The background drifts and zooms slowly; off, it stays still", ctl: Ctl::Toggle, show: Show::When(login_theme) },
     Row { page: "WorkspaceSwitch", key: "animations.workspaceSwitch.speed", def: Lit::S("normal"), icon: "speed", title: "Speed", desc: "How quickly a switch is over", ctl: Ctl::Choice(&[(Lit::S("relaxed"), "Relaxed"), (Lit::S("normal"), "Normal"), (Lit::S("fast"), "Fast"), (Lit::S("fastest"), "Fastest")]), show: Show::Not("animations.workspaceSwitch.style", Lit::S("slidevert"), Lit::S("off")) },
     Row { page: "WorkspaceSwitch", key: "animations.workspaceSwitch.feel", def: Lit::S("smooth"), icon: "waves", title: "Feel", desc: "Bouncy goes a little past and settles back", ctl: Ctl::Choice(&[(Lit::S("smooth"), "Smooth"), (Lit::S("bouncy"), "Bouncy")]),
         show: Show::All(&[Show::Not("animations.workspaceSwitch.style", Lit::S("slidevert"), Lit::S("off")), Show::Not("animations.workspaceSwitch.style", Lit::S("slidevert"), Lit::S("fade")), Show::Not("animations.workspaceSwitch.style", Lit::S("slidevert"), Lit::S("slide"))]) },
@@ -1469,6 +1476,11 @@ fn shown(v: &Value, niri: &serde_json::Map<String, Value>, s: &Show) -> bool {
 
 /// how many screens there are (rows that are only for several)
 pub static SCREENS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+fn on_umbriel(_: &Value) -> bool { crate::umbriel::here() }
+/// where the login screen's pictures and colours are kept (the installer makes it, yours to write)
+pub fn login_dir() -> std::path::PathBuf { std::env::var_os("MONOLITH_LOGIN_DIR").map(Into::into).unwrap_or_else(|| "/var/lib/monolith/login".into()) }
+/// Monolith's login screen is set up here (its folder is there)
+pub fn login_theme(_: &Value) -> bool { login_dir().is_dir() }
 fn many_screens(_: &Value) -> bool { SCREENS.load(std::sync::atomic::Ordering::Relaxed) > 1 }
 /// (Theme.material: the one picked, else the style's own)
 fn has_material(v: &Value) -> bool {
@@ -4564,7 +4576,6 @@ fn mango_seed_screens() {
     let d = std::path::PathBuf::from(std::env::var("XDG_CONFIG_HOME").ok().filter(|x| !x.is_empty()).unwrap_or_else(|| format!("{}/.config", std::env::var("HOME").unwrap_or_default()))).join("mango/monolith");
     let mark = d.join("niri-screens.done");
     if mark.exists() || !d.is_dir() { return; }
-    let _ = std::fs::write(&mark, "Monolith set mango's screens from niri's once; delete this file to do it again\n");
     let saved: Value = mango_script(&["read"]).and_then(|t| serde_json::from_str::<Value>(&t).ok()).map(|v| v["monitors"].clone()).unwrap_or_default();
     if saved.as_array().is_some_and(|a| !a.is_empty()) || saved.as_object().is_some_and(|o| !o.is_empty()) { return; }
     let n = niri_seed();
@@ -4572,14 +4583,29 @@ fn mango_seed_screens() {
     let mut ch: Vec<(String, String, Value)> = Vec::new();
     for (name, o) in n["outputs"].as_object().into_iter().flatten() {
         if !live[name.as_str()].is_object() { continue; }
-        if let Some(m) = o["mode"].as_str() { ch.push((name.clone(), "mode".into(), Value::from(m))); }
+        // (niri's mode may have no refresh rate ("2560x1440"): mango's needs one, the highest the
+        // screen has at that size)
+        if let Some(m) = o["mode"].as_str() {
+            let m = if m.contains('@') { Some(m.to_string()) } else {
+                let (w, h) = m.split_once('x').map_or((0, 0), |(w, h)| (w.parse::<i64>().unwrap_or(0), h.parse::<i64>().unwrap_or(0)));
+                live[name.as_str()]["modes"].as_array().into_iter().flatten()
+                    .filter(|x| x["width"].as_i64() == Some(w) && x["height"].as_i64() == Some(h))
+                    .filter_map(|x| x["refresh_rate"].as_f64()).fold(None, |a: Option<f64>, r| Some(a.map_or(r, |a| a.max(r))))
+                    .map(|r| format!("{w}x{h}@{:.3}", r / 1000.0))
+            };
+            if let Some(m) = m { ch.push((name.clone(), "mode".into(), Value::from(m))); }
+        }
         if let Some(sc) = o["scale"].as_f64() { ch.push((name.clone(), "scale".into(), Value::from(sc))); }
         if let Some(t) = o["transform"].as_str() { ch.push((name.clone(), "transform".into(), Value::from(t))); }
         if let Some(p) = o["position"].as_array() { if let (Some(x), Some(y)) = (p.first().and_then(Value::as_i64), p.get(1).and_then(Value::as_i64)) { ch.push((name.clone(), "position".into(), Value::from(format!("x={x} y={y}")))); } }
         // (the switch's way: false is off)
         if o["off"] == true { ch.push((name.clone(), "off".into(), Value::Bool(false))); }
     }
-    if !ch.is_empty() { mango_screens(&ch); }
+    // (one change mango's screens refuse: the others without it, one at a time)
+    if !ch.is_empty() && !mango_screens(&ch) {
+        for c in &ch { if !mango_screens(std::slice::from_ref(c)) { eprintln!("monolith: niri's screen setting {} {} = {} not taken over on mango", c.0, c.1, c.2); } }
+    }
+    let _ = std::fs::write(&mark, "Monolith set mango's screens from niri's once; delete this file to do it again\n");
     // (workspaces: mango gives every screen the same number; the main screen's on niri, when
     // Settings hasn't set one on mango)
     let conf: Value = mango_script(&["read"]).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
@@ -4897,6 +4923,7 @@ fn umbriel_opt(spec: &str) -> Option<&'static str> {
         "input/touchpad|accel-speed" => "input.touchpad.sensitivity",
         "cursor|xcursor-size" => "input.cursor.size",
         "cursor|xcursor-theme" => "input.cursor.theme",
+        "umbriel|super-tap" => "monolith.super_tap",
         _ => return None,
     })
 }
@@ -4919,6 +4946,9 @@ pub fn umbriel_set(pairs: &[(&str, Value)]) -> bool {
     for ((k, _), v) in pairs.iter().zip(&vals) { a.push(k); a.push(v); }
     umbriel_script(&a).is_some_and(|o| o.contains("\"ok\": true"))
 }
+
+/// Monolith's Umbriel settings as they are (what `umbriel_conf.py read` says)
+pub fn umbriel_conf_now() -> Value { umbriel_script(&["read"]).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default() }
 
 fn umbriel_read(specs: &[String]) -> serde_json::Map<String, Value> {
     let mut m = serde_json::Map::new();

@@ -98,10 +98,23 @@ pub(crate) fn inked(p: &mut Painter, pm: &mut PixmapMut, n: &Now, s: &str, x: f3
     let mode = opt_str(n.o, "colorMode", "solid");
     if strength > 0.0 { p.text_shadow(pm, s, x, base, px, Color::TRANSPARENT, k, strength, dy, (px * 0.18).clamp(3.0, 40.0)); }
     let (mut cx, mut i) = (x, first);
-    for ch in s.chars() {
+    for (at, ch) in s.chars().enumerate() {
         let cc = if mode == "gradient" { Color::WHITE } else if mode == "digits" && ch.is_ascii_digit() { i += 1; opt_col(p, n.o, &format!("digit{i}"), col) } else { col };
         let mut b = [0u8; 4];
-        cx = p.text_at(pm, ch.encode_utf8(&mut b), cx, base, px, cc, k);
+        let now = &*ch.encode_utf8(&mut b);
+        // (a clock's digit changing: the old one fades out rising, the new one fades in; `first`
+        // tells this part of the clock from its others)
+        match crate::digitfade::step(first as u32, at, ch) {
+            None => { cx = p.text_at(pm, now, cx, base, px, cc, k); }
+            Some((was, u)) => {
+                let (oa, lift, na, drop) = crate::digitfade::fade(u);
+                let mut b2 = [0u8; 4];
+                if oa > 0.0 { p.text_at(pm, was.encode_utf8(&mut b2), cx, base - lift * px, px, alpha(cc, oa), k); }
+                let end = cx + p.width_k(now, px, k);
+                if na > 0.0 { p.text_at(pm, now, cx, base + drop * px, px, alpha(cc, na), k); }
+                cx = end;
+            }
+        }
     }
     cx
 }
@@ -266,8 +279,22 @@ pub fn clock_material(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, _s: f
         let mine = main;
         let col = if mode == "gradient" { Color::WHITE } else if mode == "digits" { opt_col(p, n.o, &format!("digit{}", i + 1), mine) } else { mine };
         let t = d.to_string();
-        for (drop, a) in [(0.045, 0.14), (0.022, 0.26)] { p.text_at(pm, &t, x, base + px * drop, px, c(0, 0, 0, (a * 255.0) as u8), k); }
-        p.text_at(pm, &t, x, base, px, col, k);
+        // (changing: the old digit fades out rising, the new one in, each over its own shadow)
+        let going = crate::digitfade::step(0, i, d);
+        let draw = |p: &mut Painter, pm: &mut PixmapMut, t: &str, x: f32, base: f32, a: f32| {
+            for (drop, sa) in [(0.045, 0.14), (0.022, 0.26)] { p.text_at(pm, t, x, base + px * drop, px, c(0, 0, 0, (sa * a * 255.0) as u8), k); }
+            p.text_at(pm, t, x, base, px, alpha(col, a), k);
+        };
+        match going {
+            None => draw(p, pm, &t, x, base, 1.0),
+            Some((was, u)) => {
+                let (oa, lift, na, drop) = crate::digitfade::fade(u);
+                let wb = boxes[was.to_digit(10).unwrap_or(0) as usize];
+                let wx = x0 + (i % 2) as f32 * cw + (cw - wb.1 * px / probe) / 2.0 - wb.0 * px / probe;
+                if oa > 0.0 { draw(p, pm, &was.to_string(), wx, base - lift * px, oa); }
+                if na > 0.0 { draw(p, pm, &t, x, base + drop * px, na); }
+            }
+        }
     }
     tint(p, pm, n);
 }

@@ -267,6 +267,13 @@ def translate(path, monolith, mode, mine=None):
         sig = norm("Mod", mod_key)
         if sig not in taken and sig not in seen:
             out["Mod"] = "spawn " + monolith + " msg toggle launcher"
+    # Alt+Tab: Umbriel has no window switcher, so Monolith's (the card Hyprland has: every window,
+    # most recent first; letting go of Alt goes to the one picked). A key of yours there stays
+    for chord, word in (("Alt+Tab", "alttab"), ("Alt+Shift+Tab", "alttab back")):
+        sig = norm(chord, mod_key)
+        if sig is not None and sig not in taken and sig not in seen:
+            seen.add(sig)
+            out[chord] = "spawn %s msg %s" % (monolith, word)
     return {"keybinds": out}
 
 

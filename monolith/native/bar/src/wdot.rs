@@ -65,15 +65,29 @@ fn fit_cell(t: &str, w: f32, h: f32) -> f32 { (w / columns(t).max(1) as f32).min
 fn text_w(t: &str, cell: f32) -> f32 { (columns(t) as f32 * cell).ceil() }
 
 /// `t` in dots, its top-left at (x, y); the dots not lit in `off` (none when it's see-through)
-fn dots(pm: &mut PixmapMut, t: &str, x: f32, y: f32, cell: f32, col: Color, off: Color) {
+fn dots(pm: &mut PixmapMut, t: &str, x: f32, y: f32, cell: f32, col: Color, off: Color) { dots_as(pm, t, x, y, cell, col, off, None) }
+
+/// the same, a clock's (`tag`: which part of it): a character that changes trades its dots, the
+/// old ones dropping away, the new ones popping in from the top (digitfade::dot)
+#[allow(clippy::too_many_arguments)]
+fn dots_as(pm: &mut PixmapMut, t: &str, x: f32, y: f32, cell: f32, col: Color, off: Color, tag: Option<u32>) {
     let r = cell * 0.78 / 2.0;
     let mut x0 = 0usize;
-    for g in t.chars().filter_map(glyph) {
+    for (k, ch) in t.chars().enumerate() {
+        let Some(g) = glyph(ch) else { continue };
+        let going = tag.and_then(|tg| crate::digitfade::step(tg, k, ch)).and_then(|(was, u)| glyph(was).map(|w| (w, u)));
         for (row, line) in g.iter().enumerate() {
             for (cl, b) in line.bytes().enumerate() {
                 let on = b == b'#';
-                if !on && off.alpha() <= 0.0 { continue; }
-                dot(pm, x + (x0 + cl) as f32 * cell + cell / 2.0, y + row as f32 * cell + cell / 2.0, r, if on { col } else { off });
+                let (cx, cy) = (x + (x0 + cl) as f32 * cell + cell / 2.0, y + row as f32 * cell + cell / 2.0);
+                let Some((old, u)) = going else {
+                    if !on && off.alpha() <= 0.0 { continue; }
+                    dot(pm, cx, cy, r, if on { col } else { off });
+                    continue;
+                };
+                let was_on = old.get(row).and_then(|l| l.as_bytes().get(cl)).is_some_and(|b| *b == b'#');
+                if off.alpha() > 0.0 && !(was_on && on) { dot(pm, cx, cy, r, off); }
+                if let Some((size, drop, a)) = crate::digitfade::dot(was_on, on, row, cl, u) { dot(pm, cx, cy + drop * cell, r * size, crate::digitfade::alpha(col, a)); }
             }
         }
         x0 += g[0].len() + 1;
@@ -122,7 +136,7 @@ pub fn clock(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &No
     let hm = if crate::faces::hour12(n.o) { format!("{}:{:02}", match n.hms.0 % 12 { 0 => 12, x => x }, n.hms.1) } else { format!("{:02}:{:02}", n.hms.0, n.hms.1) };
     let cell = fit_cell(&hm, w - 2.0 * pad, (h - 2.0 * pad) * if show_date { 0.66 } else { 1.0 });
     let (bw, bh) = (text_w(&hm, cell), (7.0 * cell).ceil());
-    dots(pm, &hm, (w - bw) / 2.0, if show_date { pad } else { (h - bh) / 2.0 }, cell, cd.ink, if opt_on(n.o, "offDots", true) { cd.off } else { Color::TRANSPARENT });
+    dots_as(pm, &hm, (w - bw) / 2.0, if show_date { pad } else { (h - bh) / 2.0 }, cell, cd.ink, if opt_on(n.o, "offDots", true) { cd.off } else { Color::TRANSPARENT }, Some(0));
     if show_date {
         let d = crate::wfaces::today();
         let day = format!("{} {} {}", &crate::wfaces::DAYS[d.wday][..3], d.mday, &crate::wfaces::MONTHS[d.mon][..3]).to_uppercase();

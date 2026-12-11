@@ -267,6 +267,7 @@ rm -f "$DATA/applications/monolith-appimages.desktop" "$DATA/applications/monoli
 command -v update-desktop-database >/dev/null && update-desktop-database "$DATA/applications" >/dev/null 2>&1
 done_ "fonts, icon packs and launcher entries removed"
 # what it added to the shells' startup files: its own files, and only its own marked lines
+[ "$(cat "$CONF/environment.d/monolith-qt.conf" 2>/dev/null)" = "QT_QPA_PLATFORMTHEME=qt6ct" ] && rm -f "$CONF/environment.d/monolith-qt.conf"
 rm -f "$CONF/environment.d/60-monolith-path.conf" "$CONF/fish/conf.d/monolith.fish" "$CONF/fish/conf.d/monolith-fastfetch.fish"
 for rc in "$HOME/.bashrc" "$HOME/.zshrc" "$HOME/.kshrc" "$HOME/.profile"; do
     [ -f "$rc" ] || continue

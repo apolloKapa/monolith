@@ -78,7 +78,7 @@ fn part(p: &mut Painter, pm: &mut PixmapMut, s: f32, kind: &'static str, face: &
         let mut f = f.borrow_mut();
         if f.get(kind).is_none_or(|e| e.0 != key || e.1.width() != pw.max(1) || e.1.height() != ph.max(1)) {
             let Some(mut pic) = tiny_skia::Pixmap::new(pw.max(1), ph.max(1)) else { return Vec::new() };
-            let hits = crate::widgets::paint(p, pic.data_mut(), pw, ph, s, &widget(kind, face, w, h), ctx);
+            let hits = crate::digitfade::scoped((kind == "clock").then(|| crate::digitfade::panel(0)), || crate::widgets::paint(p, pic.data_mut(), pw, ph, s, &widget(kind, face, w, h), ctx));
             f.insert(kind, (key.to_string(), pic, hits));
         }
         let Some((_, pic, hits)) = f.get(kind) else { return Vec::new() };
