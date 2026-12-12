@@ -3,6 +3,10 @@
 What changed in the newest versions of Monolith, newest first: the latest and the 4 before it
 (older ones aren't kept). The shell shows this in Settings → Updates & about.
 
+## 8.0.1 (12 December 2026)
+- Bedrock: a window with Bedrock's title bar took every click higher than its bar's bottom edge, across the whole screen: pressing on the desktop or another window above that line picked it up and moved it. The bar now only takes its own strip.
+- Bedrock, Desktop mode: dragging a maximised window by the app's own title bar (Discord, Chrome, VS Code, Obsidian) brings it back to its size under the pointer, where you held it. It kept its full size and jumped so its top-left corner was at the pointer.
+
 ## 8.0.0 (12 December 2026)
 - New: Bedrock, Monolith's own compositor, is the installer's default desktop (the first one on the Desktop page). It's downloaded, or built on your PC when the download doesn't run there, and added to the login screen; your other desktops stay on it too. Updates keep the desktop you're on. `monolith remove` takes Bedrock out again (your Bedrock settings stay).
 - The installer sets up every desktop it offers, on any Linux: DriftWM and Umbriel are built from their source where the distro has no package for them (Fedora, Void, Alpine, Chimera; DriftWM on Gentoo), and mango too on Fedora and Chimera. The libraries they need that a distro lacks or has too old (wlroots 0.20 on Fedora 43, scenefx on Chimera) are built along with them into a folder of their own, `/usr/local/lib/monolith-wm`, away from the system's. The Desktop page says "Built here" for these. Before, DriftWM and Umbriel said "Install it first" everywhere but Arch, and mango couldn't be picked on Chimera.
@@ -11,7 +15,7 @@ What changed in the newest versions of Monolith, newest first: the latest and th
 - Bedrock: tap Super on its own to open the launcher (the start menu in Desktop mode). Super with any other key works as before.
 - Bedrock, Desktop mode: windows snap like on KDE Plasma. Drag one to the left or right edge of the screen for that half, to a corner for a quarter, or to the top to maximise it; a soft box in your accent colour shows where it will go before you let go. Drag it away again and it gets its size back. Settings → Desktop mode → Snap to the edges switches it off.
 - Bedrock, Desktop mode: Settings → Desktop mode → Title bar style: Monolith, Square (wide buttons, a red Close, as on Windows), Coloured dots (on the left), Round, Pill or Minimal.
-- Bedrock, Desktop mode: a title bar's double click has to be quick to maximise (Settings → Desktop mode → Double-click speed, 180 ms to start with). Two slower clicks no longer maximise the window.
+- Bedrock, Desktop mode: a title bar's double click has to be quick to maximise (Settings → Desktop mode → Double-click speed, 0.3 s to start with). Two slower clicks no longer maximise the window.
 - Bedrock: Super with the mouse moves or resizes a window only while a Super key is really held down. Bedrock could take Super as held after it was let go, and every drag then moved the window under the pointer, wherever it was grabbed.
 - Quick access in the Frame style, opened near the top or bottom of an edge: it keeps a clear stretch of the frame's line from the screen's round corner. Pushed up against the corner, the two curves met in a kink.
 - Widget settings: a drop-down (a font, a style, any long list) opens at the choice it has, in the middle of the list. It opened at the top every time, so the one just picked was out of sight.

@@ -43,14 +43,28 @@ use crate::{
 pub struct WindowElement(pub Window);
 
 impl WindowElement {
+    /// on Bedrock's title bar, a point as the window's own: the bar's own strip, as wide as the
+    /// window. (Before, anything higher than the bar's bottom edge was the bar, however far off
+    /// to the side or above: a click on the desktop or another window above that line picked
+    /// this window up and moved it, 12-12)
+    pub fn on_bar(&self, p: Point<f64, Logical>) -> bool {
+        let geo = SpaceElement::geometry(&self.0);
+        let (x0, y0) = (geo.loc.x as f64, geo.loc.y as f64);
+        p.y >= y0 && p.y < y0 + HEADER_BAR_HEIGHT as f64 && p.x >= x0 && p.x < x0 + geo.size.w as f64
+    }
+
     pub fn surface_under(
         &self,
         location: Point<f64, Logical>,
         window_type: WindowSurfaceType,
     ) -> Option<(PointerFocusTarget, Point<i32, Logical>)> {
         let state = self.decoration_state();
-        if state.is_ssd && location.y < HEADER_BAR_HEIGHT as f64 {
+        if state.is_ssd && self.on_bar(location) {
             return Some((PointerFocusTarget::SSD(SSD(self.clone())), Point::default()));
+        }
+        // (above or beside the bar: not this window's)
+        if state.is_ssd && location.y < HEADER_BAR_HEIGHT as f64 {
+            return None;
         }
         let offset = if state.is_ssd {
             Point::from((0, HEADER_BAR_HEIGHT))
@@ -386,7 +400,7 @@ impl SpaceElement for WindowElement {
     }
     fn is_in_input_region(&self, point: &Point<f64, Logical>) -> bool {
         if self.decoration_state().is_ssd {
-            point.y < HEADER_BAR_HEIGHT as f64
+            self.on_bar(*point)
                 || SpaceElement::is_in_input_region(
                     &self.0,
                     &(*point - Point::from((0.0, HEADER_BAR_HEIGHT as f64))),

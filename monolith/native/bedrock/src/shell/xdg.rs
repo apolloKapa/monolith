@@ -489,6 +489,16 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             return;
         }
 
+        // (Desktop mode: an app's own title bar dragged (Discord, Chrome, VS Code) goes the way
+        // Bedrock's own do: maximised or snapped, back to its size under the pointer where it was
+        // held. The stock way put the window's corner at the pointer: it jumped to its top-left)
+        if self.wm.desk.on {
+            let loc = self.space.element_location(&window).unwrap_or_default().to_f64();
+            let at = start_data.location - loc;
+            self.wm_title_drag(&window, seat, serial, at);
+            return;
+        }
+
         let mut initial_window_location = self.space.element_location(&window).unwrap();
 
         // If surface is maximized then unmaximize it
