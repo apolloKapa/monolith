@@ -54,6 +54,7 @@ portage_src_installed() {
     case "$1" in
         wooz) command -v wooz &>/dev/null || [ -x "$HOME/.local/bin/wooz" ] ;;
         wl-gammarelay-rs) command -v wl-gammarelay-rs &>/dev/null || [ -x "$HOME/.local/bin/wl-gammarelay-rs" ] ;;
+        driftwm) command -v driftwm &>/dev/null || [ -x /usr/local/bin/driftwm ] ;;
         *) return 1 ;;
     esac
 }
@@ -334,6 +335,11 @@ portage_build_src() {
     build="${XDG_CACHE_HOME:-$HOME/.cache}/monolith-src/$name"
     mkdir -p "$HOME/.local/bin"
     case "$name" in
+        driftwm)
+            # (a compositor, built in /usr/local with what it needs: wmsrc.sh)
+            wm_build_src driftwm "${SAFE_JOBS:-2}"
+            return
+            ;;
         wooz)
             portage_atom_installed dev-build/meson || sudo emerge --ask=n --noreplace dev-build/meson
             sudo emerge --ask=n --noreplace dev-libs/wayland dev-libs/wayland-protocols >/dev/null || true

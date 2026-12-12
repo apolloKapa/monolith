@@ -7,6 +7,7 @@
 #   bash install/preview.sh current    as on a PC that has Monolith (Update / Change / Reinstall)
 #   bash install/preview.sh gentoo     Gentoo's package page (Compile / Binary / Off)
 #   bash install/preview.sh fail       the install stopping halfway
+#   bash install/preview.sh unavailable  desktops this system can't have, shown as Unavailable
 #   MONOLITH_NO_ANIM=1 …               without the animations; --lang CODE starts in a language
 INSTALL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$INSTALL_DIR")"
@@ -20,6 +21,13 @@ done
 BOLD=$'\e[1m'; RESET=$'\e[0m'
 tui_ok() { [ -t 0 ] && [ -t 1 ] && [ "${TERM:-dumb}" != dumb ]; }
 source "$INSTALL_DIR/modules/wizard.sh"
+# (the apps to pick: their names and texts; nothing in it runs anything. Offered as on Arch)
+BIN_DIR=/nonexistent
+source "$INSTALL_DIR/modules/files.sh"
+source "$INSTALL_DIR/modules/deps.sh"
+APP_PICKS_FILE=/nonexistent/app-picks
+source "$INSTALL_DIR/modules/apps.sh"
+app_installed() { case "$2" in kitty | firefox | thunar) return 0 ;; esac; return 1; }
 trap 'wizard_stop' EXIT
 trap 'wizard_stop; exit 130' INT TERM
 
@@ -29,7 +37,8 @@ OLD_VERSION=""; INSTALL_STATE=new
 [ "$KIND" = current ] && { INSTALL_STATE=current; OLD_VERSION="7.4.0"; }
 USER_NAME=you; OS_NAME="Example Linux"; CPU_INFO="Example CPU 8-Core"; GPU_INFO="Example Graphics"
 PM_NAME=pacman; [ "$KIND" = gentoo ] && PM_NAME=portage
-DESKTOP=niri; HYPR_KEYS=mine; DRIFT_KEYS=monolith; UMB_KEYS=monolith; SWAY_KEYS=monolith; NIRI_MODE=replace; OPT_KEYBIND_APPS=true; WALLPAPERS=random
+pm_has_pkg() { return 0; }; APP_AVAIL=(); apps_load
+DESKTOP=bedrock; HYPR_KEYS=mine; DRIFT_KEYS=monolith; UMB_KEYS=monolith; SWAY_KEYS=monolith; NIRI_MODE=replace; WALLPAPERS=random
 OPT_SDDM=true; REPLACE_DM=true; SDDM_LOOK=wallpaper; SDDM_ANIM=true; SDDM_WAYLAND=true
 OPT_HDMI=false; OPT_NIRI_EXTRAS=false; IS_REINSTALL=false; UPDATE_ONLY=false; MONOLITH_STARTED=false
 OTHER_SHELLS_FOUND="Waybar"; OTHER_SHELLS_ELSEWHERE=""; OPT_REPLACE_SHELLS=true
@@ -38,17 +47,29 @@ CURRENT_DM=gdm
 current_login_manager() { :; }
 other_shells_refresh() { case $DESKTOP in niri) OTHER_SHELLS_FOUND="Waybar" ;; *) OTHER_SHELLS_FOUND="" ;; esac; OPT_REPLACE_SHELLS=$([ -n "$OTHER_SHELLS_FOUND" ] && echo true || echo false); }
 compositor_present() { [ "${DESKTOP:-niri}" = niri ]; }
-compositor_name() { case "${DESKTOP:-niri}" in hyprland) echo Hyprland ;; mango) echo mango ;; driftwm) echo DriftWM ;; umbriel) echo Umbriel ;; sway) echo sway ;; *) echo niri ;; esac; }
-compositor_packages() { case "${DESKTOP:-niri}" in hyprland) echo "hyprland xdg-desktop-portal-hyprland " ;; mango) echo "mangowm xdg-desktop-portal-wlr " ;; umbriel) echo "umbriel xdg-desktop-portal-wlr " ;; driftwm) echo "driftwm xwayland-satellite xdg-desktop-portal-wlr " ;; sway) echo "swayfx xdg-desktop-portal-wlr " ;; *) echo "niri xwayland-satellite " ;; esac; }
-# (DriftWM: from the AUR on Arch, so offered; on Gentoo it'd have to be installed first)
-umb_installable() { [ "$PM_NAME" = pacman ]; }
-drift_installable() { [ "$PM_NAME" = pacman ]; }
+# (Bedrock: not installed yet, offered first, Linux)
+bedrock_present() { return 1; }
+bedrock_installable() { return 0; }
+bedrock_packages() { echo "seatd libinput libdisplay-info mesa pixman libxkbcommon libdrm wayland xorg-xwayland xdg-desktop-portal-wlr "; }
+compositor_name() { case "${DESKTOP:-niri}" in bedrock) echo Bedrock ;; hyprland) echo Hyprland ;; mango) echo mango ;; driftwm) echo DriftWM ;; umbriel) echo Umbriel ;; sway) echo sway ;; *) echo niri ;; esac; }
+compositor_packages() { case "${DESKTOP:-niri}" in bedrock) bedrock_packages ;; hyprland) echo "hyprland xdg-desktop-portal-hyprland " ;; mango) echo "mangowm xdg-desktop-portal-wlr " ;; umbriel) echo "umbriel xdg-desktop-portal-wlr " ;; driftwm) echo "driftwm xwayland-satellite xdg-desktop-portal-wlr " ;; sway) echo "swayfx xdg-desktop-portal-wlr " ;; *) echo "niri xwayland-satellite " ;; esac; }
+# (DriftWM and Umbriel: from the AUR on Arch, built from their source on the other Linux systems)
+umb_installable() { return 0; }
+drift_installable() { return 0; }
+desktop_built() { return 1; }
+# (`preview.sh unavailable`: as on a system without Hyprland or Umbriel (Chimera, say): shown as
+# Unavailable, not picked)
+if [ "$KIND" = unavailable ]; then
+    desktop_missing() { [ "$1" = hyprland ]; }
+    umb_installable() { return 1; }
+    KIND=install
+fi
 swayfx_offered() { case "$PM_NAME" in pacman | portage | xbps) return 0 ;; *) return 1 ;; esac; }
-hdmi_target() { case "${DESKTOP:-niri}" in hyprland) echo aquamarine ;; mango) echo none ;; *) echo niri ;; esac; }
+hdmi_target() { case "${DESKTOP:-niri}" in hyprland) echo aquamarine ;; mango | bedrock) echo none ;; *) echo niri ;; esac; }
 hypr_present() { return 1; }; hypr_switched() { return 1; }; gpu_node_here() { return 0; }; vm_here() { return 1; }
 PKGS=(niri xwayland-satellite qt6-wayland python matugen jq git wl-clipboard pipewire wireplumber grim procps-ng
       slurp cliphist brightnessctl playerctl ffmpeg mpv imagemagick networkmanager bluez upower power-profiles-daemon
-      fontconfig noto-fonts noto-fonts-cjk noto-fonts-emoji kitty librewolf thunar mission-center sddm qt6-svg
+      fontconfig noto-fonts noto-fonts-cjk noto-fonts-emoji kitty librewolf 7zip poppler udisks2 mission-center sddm qt6-svg
       qt6-multimedia xdg-desktop-portal-gtk wf-recorder cava ddcutil libnotify polkit unzip curl)
 declare -A PKG_PICK=()
 all_target_packages() { printf '%s\n' $(compositor_packages) "${PKGS[@]:2}"; }
@@ -70,7 +91,7 @@ wizard_run || { wizard_stop; echo "The display stopped."; cat "${WIZ_DIR:-/dev/n
 LOG=$(mktemp); trap 'wizard_stop; rm -f "$LOG"' EXIT
 STEP_PLAN=("Packages")
 [ "$OPT_REPLACE_SHELLS" = true ] && STEP_PLAN+=("Other shells")
-STEP_PLAN+=("Monolith shell" "$(compositor_name)")
+STEP_PLAN+=("Monolith shell" "Apps" "$(compositor_name)")
 [ "$OPT_SDDM" = true ] && STEP_PLAN+=("Login screen")
 [ "$WALLPAPERS" != none ] && STEP_PLAN+=("Wallpapers")
 STEP_PLAN+=("Settings" "Services")

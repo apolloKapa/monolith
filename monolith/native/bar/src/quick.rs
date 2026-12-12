@@ -94,6 +94,11 @@ pub struct Geo {
     /// the open tool's size
     pub cw: f32, pub ch: f32,
     pub opening: f32,
+    /// the Frame style's border along this edge (logical; 0 without one): the bar comes out of
+    /// the frame's inside edge, not from under it at the screen's
+    pub inset: f32,
+    /// out of a Frame: the frame's line (colour, width) instead of the style's outline (width 0: none)
+    pub line: Option<(Color, f32)>,
 }
 
 /// the surface's depth while the bar's folded (the rail, its spring, room for the pull)
@@ -123,12 +128,85 @@ fn alpha(c: Color, a: f32) -> Color { let mut x = c; x.set_alpha((x.alpha() * a)
 /// the bar's own box in the surface (logical: x, y, w, h), without the curves
 pub fn body_box(edge: &str, g: &Geo) -> (f32, f32, f32, f32) {
     let t = g.thick + g.out_by.max(0.0);
-    let off = g.out_by.min(0.0);
+    let off = g.out_by.min(0.0) + g.inset;
     match edge {
         "left" => (off, g.mid - g.long / 2.0, t, g.long),
         "right" => (g.deep - t - off, g.mid - g.long / 2.0, t, g.long),
         "top" => (g.mid - g.long / 2.0, off, g.long, t),
         _ => (g.mid - g.long / 2.0, g.deep - t - off, g.long, t),
+    }
+}
+
+/// a bar only partly out of a Frame: the shape of what's out, and how flat its curves are
+struct Sink { base: f32, vis: f32, q: f32, body: Option<tiny_skia::Path> }
+
+fn sinking(edge: &str, g: &Geo, b: (f32, f32, f32, f32)) -> Option<Sink> {
+    if g.inset <= 0.0 { return None; }
+    // (the frame's inside edge, from the screen's: its width, the line in it)
+    let fw = g.inset + g.line.map_or(0.0, |l| l.1);
+    let vis = match edge {
+        "left" => b.0 + b.2 - fw,
+        "right" => g.deep - fw - b.0,
+        "top" => b.1 + b.3 - fw,
+        _ => g.deep - fw - b.1,
+    }.max(0.0);
+    let (r, e) = (radius(), ear());
+    // (out or on its way alike, so it never changes look on the way: whole curves while there's
+    // room for them, flattening with it after. Switching to this only once it moved, its first
+    // steps still had the old curves' line a pixel past the frame's)
+    if r + e <= 0.0 { return None; }
+    let base = match edge { "left" | "top" => fw, _ => g.deep - fw };
+    Some(Sink { base, vis, q: (vis / (r + e)).min(1.0), body: None })
+}
+
+impl Sink {
+    fn px(&self, edge: &str, b: (f32, f32, f32, f32), s: f32) -> (f32, f32, f32) {
+        let vertical = edge == "left" || edge == "right";
+        let (u0, u1) = if vertical { (b.1, b.1 + b.3) } else { (b.0, b.0 + b.2) };
+        (self.base * s, u0 * s, u1 * s)
+    }
+    /// what's outside the shape let go (its buttons sank into the frame too), the frame's strip
+    /// there, the curves into it and the frame's line round it all
+    fn finish(self, pm: &mut PixmapMut, edge: &str, b: (f32, f32, f32, f32), g: &Geo, s: f32, fill: Color, outline: (Color, f32)) {
+        let (base, u0, u1) = self.px(edge, b, s);
+        let (r, e) = (radius() * s, ear() * s);
+        let body = self.body;
+        let mut paint = tiny_skia::Paint::default();
+        paint.anti_alias = true;
+        let mut pb = tiny_skia::PathBuilder::new();
+        if let Some(rr) = tiny_skia::Rect::from_xywh(b.0 * s, b.1 * s, b.2 * s, b.3 * s) { pb.push_rect(rr); }
+        if let Some(bd) = &body { pb.push_path(bd); }
+        if let Some(outside) = pb.finish() {
+            paint.blend_mode = tiny_skia::BlendMode::Clear;
+            pm.fill_path(&outside, &paint, tiny_skia::FillRule::EvenOdd, tiny_skia::Transform::identity(), None);
+        }
+        let (wf, hf) = (pm.width() as f32, pm.height() as f32);
+        let depth = (g.deep * s - base).abs();
+        let ev = e * self.q;
+        match edge {
+            "left" => {
+                Painter::pill_plain(pm, 0.0, 0.0, base, hf, 0.0, fill);
+                crate::island::ear_oval_px(pm, base, u0 - e, ev, e, true, false, fill);
+                crate::island::ear_oval_px(pm, base, u1, ev, e, true, true, fill);
+            }
+            "right" => {
+                Painter::pill_plain(pm, base, 0.0, depth, hf, 0.0, fill);
+                crate::island::ear_oval_px(pm, base - ev, u0 - e, ev, e, false, false, fill);
+                crate::island::ear_oval_px(pm, base - ev, u1, ev, e, false, true, fill);
+            }
+            "top" => {
+                Painter::pill_plain(pm, 0.0, 0.0, wf, base, 0.0, fill);
+                crate::island::ear_oval_px(pm, u0 - e, base, e, ev, false, true, fill);
+                crate::island::ear_oval_px(pm, u1, base, e, ev, true, true, fill);
+            }
+            _ => {
+                Painter::pill_plain(pm, 0.0, base, wf, depth, 0.0, fill);
+                crate::island::ear_oval_px(pm, u0 - e, base - ev, e, ev, false, false, fill);
+                crate::island::ear_oval_px(pm, u1, base - ev, e, ev, true, false, fill);
+            }
+        }
+        let (lc, lw) = g.line.filter(|l| l.1 > 0.0).unwrap_or(outline);
+        if lw > 0.0 { crate::island::joined_line(pm, edge, base, u0, u1, self.vis * s, r, e, self.q, lw * s, lc); }
     }
 }
 
@@ -193,9 +271,25 @@ pub fn paint(p: &mut Painter, pm: &mut PixmapMut, s: f32, edge: &str, g: &Geo, s
     let on_acc = c.m("on_primary", (0, 0, 0), 1.0);
     let b = body_box(edge, g);
     // the outline (the style's), then the fill over it a line in
-    let (ow, oc) = crate::draw::outline(text, accent);
+    let (ow, oc) = match g.line { Some((c, w)) => (w, c), None => crate::draw::outline(text, accent) };
     let fill = c.frame();
-    if ow > 0.0 {
+    // (out of a Frame and only partly out (sliding in or away): drawn as the dock draws its way out,
+    // its far corners and the curves at its foot flattened together into the frame's edge. Its
+    // own shape's curves sat at its outer side, inside the frame as it sank: cut there, a hook and
+    // a gap in the frame's line)
+    let mut sink = sinking(edge, g, b);
+    if let Some(k) = &mut sink {
+        let (base, u0, u1) = k.px(edge, b, s);
+        k.body = crate::island::joined_body(edge, base, u0, u1, k.vis * s, radius() * s, k.q);
+    }
+    if let Some(k) = &sink {
+        if let Some(body) = &k.body {
+            let mut paint = tiny_skia::Paint::default();
+            paint.set_color(fill);
+            paint.anti_alias = true;
+            pm.fill_path(body, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
+        }
+    } else if ow > 0.0 {
         shape(pm, edge, b, radius(), ear(), oc, s);
         let inset = |b: (f32, f32, f32, f32)| match edge {
             "left" => (b.0, b.1 + ow, b.2 - ow, b.3 - 2.0 * ow),
@@ -209,6 +303,31 @@ pub fn paint(p: &mut Painter, pm: &mut PixmapMut, s: f32, edge: &str, g: &Geo, s
         shape(pm, edge, bi, (radius() - ow).max(0.0), (ear() - ow).max(0.0), fill, s);
     } else {
         shape(pm, edge, b, radius(), ear(), fill, s);
+    }
+    // (out of a Frame: the frame's border behind it filled with the frame's colour, the frame's
+    // line in it, along the bar and its curves: it comes out of the frame as one piece. Over its
+    // outline, which ran on into the frame where its sides meet the edge)
+    if g.inset > 0.0 && sink.is_none() {
+        // (the curves' own line takes over from the frame's halfway along them: there it fades
+        // out into the edge, the frame's line on under it)
+        let e = ear() * 0.4;
+        let band = match edge {
+            "left" => (0.0, b.1 - e, g.inset, b.3 + 2.0 * e),
+            "right" => (g.deep - g.inset, b.1 - e, g.inset, b.3 + 2.0 * e),
+            "top" => (b.0 - e, 0.0, b.2 + 2.0 * e, g.inset),
+            _ => (b.0 - e, g.deep - g.inset, b.2 + 2.0 * e, g.inset),
+        };
+        Painter::pill_plain(pm, band.0 * s, band.1 * s, band.2 * s, band.3 * s, 0.0, fill);
+        // (and along the bar itself the frame's line's own width more, which it starts on: the
+        // tips of its outline lie there)
+        let d = g.inset + g.line.map_or(0.0, |l| l.1);
+        let body = match edge {
+            "left" => (0.0, b.1, d, b.3),
+            "right" => (g.deep - d, b.1, d, b.3),
+            "top" => (b.0, 0.0, b.2, d),
+            _ => (b.0, g.deep - d, b.2, d),
+        };
+        Painter::pill_plain(pm, body.0 * s, body.1 * s, body.2 * s, body.3 * s, 0.0, fill);
     }
     hits.push((b.0, b.1, b.2, b.3, Hit::Body));
 
@@ -267,6 +386,7 @@ pub fn paint(p: &mut Painter, pm: &mut PixmapMut, s: f32, edge: &str, g: &Geo, s
         };
         Painter::pill(pm, gx * s, gy * s, gw * s, gh * s, 2.0 * s, track);
     }
+    if let Some(k) = sink { k.finish(pm, edge, b, g, s, fill, (oc, ow)); }
     hits
 }
 

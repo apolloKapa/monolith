@@ -288,6 +288,12 @@ apk_build_src() {
     root="$build/root"
     rm -rf "$build" && mkdir -p "$root/bin" || return 1
     case "$name" in
+        mango | driftwm | umbriel)
+            # (compositors, built in /usr/local with what they need: wmsrc.sh)
+            rm -rf "$build"
+            wm_build_src "$name" "$jobs"
+            return
+            ;;
         matugen)
             # (a Rust crate: cargo builds the newest release; --locked, with the versions it was tested with)
             if [ "$APK_CHIMERA" = true ]; then apk_install clang rust cargo pkgconf >/dev/null || return 1

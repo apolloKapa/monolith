@@ -23,7 +23,11 @@ pub fn user() -> String {
 /// (without one PAM refused every password and the screen could never be unlocked)
 #[cfg(not(target_os = "openbsd"))]
 fn service() -> &'static str {
-    if ["/etc/pam.d/monolith", "/usr/lib/pam.d/monolith", "/usr/etc/pam.d/monolith"].iter().any(|p| std::path::Path::new(p).is_file()) { "monolith" } else { "login" }
+    // (FreeBSD: not its "login", whose first rule is pam_self: "you are the account you ask
+    // for" passes whoever asks about themselves, so any password unlocked the screen. "system"
+    // is the password alone)
+    let other = if cfg!(target_os = "freebsd") { "system" } else { "login" };
+    if ["/etc/pam.d/monolith", "/usr/lib/pam.d/monolith", "/usr/etc/pam.d/monolith"].iter().any(|p| std::path::Path::new(p).is_file()) { "monolith" } else { other }
 }
 
 /// libpam, called directly: the four calls the lock needs. (A binding crate generated these at build

@@ -2879,5 +2879,13 @@
  "Information": "Informații",
  "Umbriel's keys": "Tastele Umbriel",
  "Applied: Umbriel uses them now": "Aplicat: Umbriel le folosește acum",
- "Umbriel's config": "Configurația Umbriel"
+ "Umbriel's config": "Configurația Umbriel",
+ "up {}": "pornit de {}",
+ "Search apps   ·   > run   ·   : emoji   ·   / files": "Caută aplicații   ·   > rulează   ·   : emoji   ·   / fișiere",
+ "Grey selections": "Selecții gri",
+ "What's picked or under the pointer in Qt and GTK apps (Luciole, Dolphin, Thunar…) in a soft grey instead of your accent colour": "Ce e selectat sau sub cursor în aplicațiile Qt și GTK (Luciole, Dolphin, Thunar…) într-un gri discret în loc de culoarea de accent",
+ "Copy as Nix": "Copiază ca Nix",
+ "Your settings as NixOS's programs.monolith.settings, copied to paste into your configuration": "Setările tale ca programs.monolith.settings pentru NixOS, copiate pentru a fi lipite în configurație",
+ "Copied as Nix": "Copiat ca Nix",
+ "Paste it into your NixOS configuration: it's put into your settings at each login": "Lipește-l în configurația NixOS: se aplică la fiecare autentificare"
 }

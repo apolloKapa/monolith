@@ -2879,5 +2879,15 @@
  "Information": "Información",
  "Umbriel's keys": "Teclas de Umbriel",
  "Applied: Umbriel uses them now": "Aplicado: Umbriel ya las usa",
- "Umbriel's config": "Configuración de Umbriel"
+ "Umbriel's config": "Configuración de Umbriel",
+ "up {}": "activo {}",
+ "Search apps   ·   > run   ·   : emoji   ·   / files": "Buscar aplicaciones   ·   > ejecutar   ·   : emoji   ·   / archivos",
+ "Grey selections": "Selecciones en gris",
+ "What's picked or under the pointer in Qt and GTK apps (Luciole, Dolphin, Thunar…) in a soft grey instead of your accent colour": "Lo seleccionado o bajo el puntero en las apps Qt y GTK (Luciole, Dolphin, Thunar…) en un gris suave en vez de tu color de acento",
+ "Copy as Nix": "Copiar como Nix",
+ "Your settings as NixOS's programs.monolith.settings, copied to paste into your configuration": "Tus ajustes como programs.monolith.settings de NixOS, copiados para pegarlos en tu configuración",
+ "Copied as Nix": "Copiado como Nix",
+ "Paste it into your NixOS configuration: it's put into your settings at each login": "Pégalo en tu configuración de NixOS: se aplica a tus ajustes en cada inicio de sesión",
+ "Super key opens the launcher": "La tecla Super abre el lanzador",
+ "A tap of the Super key by itself opens and closes the launcher (Super + Space and Super + Z always do)": "Pulsar solo la tecla Super abre y cierra el lanzador (Super + Espacio y Super + Z siempre lo hacen)"
 }

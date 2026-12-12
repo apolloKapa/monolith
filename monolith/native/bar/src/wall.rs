@@ -426,21 +426,26 @@ pub fn play(src: PathBuf, w: u32, h: u32, turn: u32, name: String, tx: calloop::
 
 pub fn decode(path: &PathBuf) -> Option<Pixmap> {
     let bytes = std::fs::read(path).ok()?;
+    if too_big(&bytes) { return None; }
     let _turn = if big(&bytes) { Some(turn()) } else { None };
     if bytes.starts_with(&[0x89, b'P', b'N', b'G']) { return Pixmap::decode_png(&bytes).ok(); }
     // (anything but a PNG or JPEG (WebP, AVIF, GIF, BMP…): made a PNG once by ffmpeg, kept. Read
     // as a JPEG it failed, and Liquid glass, with no wallpaper to bend, drew every card the slow way)
     if !bytes.starts_with(&[0xFF, 0xD8]) {
+        // (only a picture, read as the kind its first bytes say it is: see `picture_kind`)
+        let kind = picture_kind(&bytes)?;
         let stamp = std::fs::metadata(path).ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
         let out = PathBuf::from(format!("{}/.cache/monolith/decoded/{:x}.png", std::env::var("HOME").unwrap_or_default(), md5::compute(format!("{}|{stamp}", path.display()))));
         if !out.is_file() {
             if let Some(d) = out.parent() { let _ = std::fs::create_dir_all(d); }
             let tmp = out.with_extension("part.png");
-            let ok = std::process::Command::new("ffmpeg").args(["-loglevel", "error", "-y", "-i"]).arg(path).args(["-frames:v", "1"]).arg(&tmp)
+            let ok = std::process::Command::new("ffmpeg").args(["-nostdin", "-loglevel", "error", "-y", "-protocol_whitelist", "file", "-f", kind, "-i"]).arg(path).args(["-frames:v", "1"]).arg(&tmp)
                 .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
             if !ok || std::fs::rename(&tmp, &out).is_err() { let _ = std::fs::remove_file(&tmp); return None; }
         }
-        return Pixmap::decode_png(&std::fs::read(&out).ok()?).ok();
+        let made = std::fs::read(&out).ok()?;
+        if too_big(&made) { return None; }
+        return Pixmap::decode_png(&made).ok();
     }
     let opts = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
     let mut d = JpegDecoder::new_with_options(ZCursor::new(&bytes), opts);
@@ -478,6 +483,38 @@ thread_local! { static HELD: std::cell::Cell<bool> = const { std::cell::Cell::ne
 pub struct Turn(Option<std::sync::MutexGuard<'static, ()>>);
 impl Drop for Turn {
     fn drop(&mut self) { if self.0.is_some() { HELD.with(|h| h.set(false)); } }
+}
+
+/// What kind of picture a file is, by its first bytes, as the name of the one ffmpeg reader for
+/// it; None for anything that isn't a picture. A file was handed to ffmpeg to work out by itself,
+/// and the picture a notification or a player names comes from another program: any of ffmpeg's
+/// readers could be reached that way (playlists that name other files and addresses, containers,
+/// every video format), each one more code for a crafted file to break. Now only a picture is
+/// read, by the reader for its kind and no other, and from this computer's files only
+pub(crate) fn picture_kind(b: &[u8]) -> Option<&'static str> {
+    if b.len() >= 12 && &b[..4] == b"RIFF" && &b[8..12] == b"WEBP" { return Some("webp_pipe"); }
+    if b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a") { return Some("gif"); }
+    if b.starts_with(b"BM") && b.len() >= 26 { return Some("bmp_pipe"); }
+    if b.starts_with(&[b'I', b'I', 42, 0]) || b.starts_with(&[b'M', b'M', 0, 42]) { return Some("tiff_pipe"); }
+    if b.starts_with(&[0xFF, 0x0A]) || b.starts_with(&[0, 0, 0, 0x0C, b'J', b'X', b'L', b' ']) { return Some("jpegxl_pipe"); }
+    if b.starts_with(b"qoif") { return Some("qoi_pipe"); }
+    // (AVIF and HEIC: a still picture in an ISO container, read by the mov reader)
+    if b.len() >= 12 && &b[4..8] == b"ftyp" && [&b"avif"[..], b"avis", b"heic", b"heix", b"mif1", b"msf1"].contains(&&b[8..12]) { return Some("mov"); }
+    None
+}
+
+/// `picture_kind`, PNG and JPEG too (a picture from the web handed to ffmpeg to make a small one of)
+pub(crate) fn picture_kind_any(b: &[u8]) -> Option<&'static str> {
+    if b.starts_with(&[0x89, b'P', b'N', b'G']) { return Some("png_pipe"); }
+    if b.starts_with(&[0xFF, 0xD8, 0xFF]) { return Some("jpeg_pipe"); }
+    picture_kind(b)
+}
+
+/// a picture too large to read whole: over 120 megapixels (480 MB once read), or a side past
+/// 32768. A small file can claim any size (a 60000 x 60000 PNG of one colour is a few kilobytes
+/// and 14 GB read): one named by a notification took the shell down with it
+pub(crate) fn too_big(bytes: &[u8]) -> bool {
+    size_of(bytes).is_some_and(|(w, h)| w > 32768 || h > 32768 || w as u64 * h as u64 > 120_000_000)
 }
 
 /// a picture's size from its first bytes (PNG's header, a JPEG's frame), None for anything else
@@ -541,6 +578,7 @@ fn decode_scaled(bytes: &[u8], w: u32, h: u32) -> Option<Pixmap> {
 /// than that): a JPEG read only as big as that needs, anything else whole
 pub fn decode_for(path: &PathBuf, w: u32, h: u32) -> Option<Pixmap> {
     let bytes = std::fs::read(path).ok()?;
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) && too_big(&bytes) { return None; }
     let _turn = if big(&bytes) { Some(turn()) } else { None };
     if bytes.starts_with(&[0xFF, 0xD8]) {
         if let Some(p) = decode_scaled(&bytes, w, h) { return Some(p); }
@@ -874,5 +912,64 @@ mod turn_tests {
         assert!(!t.is_finished());
         drop(a);
         assert!(t.join().unwrap());
+    }
+}
+
+#[cfg(test)]
+mod untrusted_tests {
+    use super::*;
+
+    /// only pictures are handed to ffmpeg, each to the reader for its kind
+    #[test]
+    fn only_pictures_are_read() {
+        assert_eq!(picture_kind(b"RIFF\x10\0\0\0WEBPVP8 "), Some("webp_pipe"));
+        assert_eq!(picture_kind(b"GIF89a\x01\0\x01\0"), Some("gif"));
+        assert_eq!(picture_kind(b"\0\0\0\x1cftypavif\0\0\0\0"), Some("mov"));
+        // (a playlist that names other files and addresses, a script, a video container: not pictures)
+        assert_eq!(picture_kind(b"#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\nfile:///etc/passwd\n"), None);
+        assert_eq!(picture_kind(b"ffconcat version 1.0\nfile /etc/passwd\n"), None);
+        assert_eq!(picture_kind(b"\x1aE\xdf\xa3\x01\0\0\0\0\0\0\x1fB\x86\x81\x01"), None);
+        assert_eq!(picture_kind(b"\0\0\0\x20ftypisom\0\0\x02\0"), None);
+        assert_eq!(picture_kind(b""), None);
+        assert_eq!(picture_kind_any(&[0x89, b'P', b'N', b'G', 13, 10, 26, 10]), Some("png_pipe"));
+        assert_eq!(picture_kind_any(&[0xFF, 0xD8, 0xFF, 0xE0]), Some("jpeg_pipe"));
+    }
+
+    /// a small file that claims an enormous picture is refused before it's read
+    #[test]
+    fn a_picture_too_large_is_refused() {
+        let png = |w: u32, h: u32| { let mut b = vec![0x89, b'P', b'N', b'G', 13, 10, 26, 10, 0, 0, 0, 13, b'I', b'H', b'D', b'R']; b.extend(w.to_be_bytes()); b.extend(h.to_be_bytes()); b.extend([8, 6, 0, 0, 0]); b };
+        assert!(too_big(&png(60000, 60000)));
+        assert!(too_big(&png(40000, 10)));
+        assert!(!too_big(&png(7680, 4320)));
+        assert!(!too_big(&png(11648, 8736)));
+        let dir = std::env::temp_dir().join(format!("monolith-bomb-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("bomb.png");
+        std::fs::write(&f, png(60000, 60000)).unwrap();
+        assert!(decode(&f).is_none());
+        assert!(decode_for(&f, 64, 64).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// the other kinds of picture still open (where there's an ffmpeg to make and read them),
+    /// and a playlist named like one doesn't
+    #[test]
+    fn other_pictures_still_open() {
+        let have = std::process::Command::new("ffmpeg").arg("-version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
+        if !have { return; }
+        let dir = std::env::temp_dir().join(format!("monolith-kinds-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for ext in ["webp", "gif", "bmp"] {
+            let f = dir.join(format!("p.{ext}"));
+            let made = std::process::Command::new("ffmpeg").args(["-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=red:size=64x48", "-frames:v", "1"]).arg(&f).status().is_ok_and(|s| s.success());
+            if !made { continue; }
+            let pm = decode(&f).unwrap_or_else(|| panic!("a real .{ext} didn't open"));
+            assert_eq!((pm.width(), pm.height()), (64, 48), "{ext}");
+        }
+        let f = dir.join("list.webp");
+        std::fs::write(&f, "#EXTM3U\n#EXTINF:1,\n/etc/hostname\n").unwrap();
+        assert!(decode(&f).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

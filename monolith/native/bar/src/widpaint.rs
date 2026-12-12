@@ -195,7 +195,7 @@ fn turn_pt(x: f32, y: f32, turn: Option<(f32, f32, f32)>) -> (f32, f32) {
 }
 fn num(v: &Value) -> f64 { v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok())).unwrap_or(0.0) }
 /// a value as the lists name it
-fn val_str(v: &Value) -> String {
+pub(crate) fn val_str(v: &Value) -> String {
     match v { Value::String(s) => s.clone(), Value::Number(n) => { let f = n.as_f64().unwrap_or(0.0); if f.fract() == 0.0 { format!("{}", f as i64) } else { format!("{f}") } } Value::Bool(b) => b.to_string(), _ => String::new() }
 }
 

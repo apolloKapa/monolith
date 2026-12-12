@@ -233,6 +233,13 @@ const FLIP_WHOLE: f32 = 1.0 + 0.8 + 0.28 + 0.28;
 /// a hand's turn to its new place (the shell's shortMs)
 fn hand_s() -> f32 { crate::draw::ms(260.0) }
 
+/// a card flipping or a hand turning (not a digit fading)
+pub fn moving_own() -> bool {
+    let (_, whole) = flip_s();
+    let hand = hand_s();
+    FLIPS.with(|f| f.borrow().values().any(|c| c.2.elapsed().as_secs_f32() < whole)) || HANDS.with(|h| h.borrow().values().any(|c| c.2.elapsed().as_secs_f32() < hand))
+}
+
 /// a card flipping or a hand turning on some bar: another frame wanted
 pub fn moving() -> bool {
     let (_, whole) = flip_s();

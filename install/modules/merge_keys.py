@@ -216,11 +216,12 @@ def merge_niri(cfg_dir, keymap, monolith, add_keys=True):
             continue
         cmd = hk.command_of(words, monolith)
         sub = re.sub(r"^\S*monolith\s+", "", cmd) if cmd and "monolith" in cmd else None
+        # (only a command your own config already runs skips Monolith's key for it: the ones
+        # added here don't. Counted, the launcher got Super+Z but not Super+Space, the wallpapers
+        # Super+Alt+W but not Super+W, the clipboard Super+Alt+C but not Super+Alt+V (#37))
         if sub and sub in have:
             continue
         used.add(k)
-        if sub:
-            have.add(sub)
         add.append("    " + (line.strip() if not cmd else re.sub(r'spawn "monolith"', 'spawn "%s"' % monolith, line.strip())))
     if add and add_keys:
         target = next((p for p in files if re.search(r"^\s*binds\s*\{", open(p, encoding="utf-8").read(), re.M)), None)
@@ -741,11 +742,12 @@ def merge_hypr(cfg_dir, keymap, monolith, fmt):
             continue
         cmd = got[1][6:] if got[1].startswith("exec, ") else None
         sub = re.sub(r"^\S*monolith\s+", "", cmd) if cmd and "monolith" in cmd else None
+        # (only a command your own config already runs skips Monolith's key for it: the ones
+        # added here don't. Counted, the launcher got Super+Z but not Super+Space, the wallpapers
+        # Super+Alt+W but not Super+W, the clipboard Super+Alt+C but not Super+Alt+V (#37))
         if sub and sub in have:
             continue
         used.add(s)
-        if sub:
-            have.add(sub)
         add.append(b)
         counts["added"] += 1
     cm = "--" if lua else "#"

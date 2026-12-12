@@ -23,7 +23,10 @@ pub struct Spec { pub enabled: bool, pub cell: f32, pub spacing: f32, pub opacit
     pub icon_look: String, pub icon_tint: Option<(u8, u8, u8)>, pub glass: bool,
     /// Desktop mode's start button first in the dock (Dock → Start button): None off, Some(grid)
     /// the app grid instead of the distribution's logo
-    pub start: Option<bool> }
+    pub start: Option<bool>,
+    /// one piece with the Frame style's border (set by the shell, not a setting): it comes out of
+    /// the frame's inside edge, in the frame's colour, square where it meets it
+    pub joined: bool }
 
 impl Spec {
     pub fn load() -> Spec {
@@ -32,6 +35,7 @@ impl Spec {
         let n = |k: &str, def: f64| d[k].as_f64().unwrap_or(def);
         Spec {
             enabled: d["enabled"].as_bool() != Some(false),
+            joined: false,
             cell: n("size", 56.0).clamp(24.0, 128.0) as f32,
             spacing: n("spacing", 4.0).clamp(0.0, 40.0) as f32,
             opacity: n("opacity", 1.0).clamp(0.0, 1.0) as f32,
@@ -94,21 +98,27 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, spec: &
     let at = |a: f32, c: f32| if vert { (c, a) } else { (a, c) };
     let sz = |a: f32, c: f32| if vert { (c, a) } else { (a, c) };
     let r = if spec.radius >= 0.0 { (spec.radius * s).min(wf.min(hf) / 2.0) } else { (wf.min(hf) / 2.0).min(22.0 * s) };
-    let card = alpha(p.colors.card(), spec.opacity);
+    let card = if spec.joined { alpha(p.colors.frame(), spec.opacity.max(0.98)) } else { alpha(p.colors.card(), spec.opacity) };
     let edge = p.colors.hair;
+    // (one piece with the frame: the frame's colour, its edge side square, past the edge it meets)
+    if spec.joined {
+        let (x, y, w2, h2) = match spec.edge.as_str() { "top" => (0.0, 0.0, wf, hf / 2.0), "left" => (0.0, 0.0, wf / 2.0, hf), "right" => (wf / 2.0, 0.0, wf / 2.0, hf), _ => (0.0, hf / 2.0, wf, hf / 2.0) };
+        Painter::pill(&mut pm, 0.0, 0.0, wf, hf, r, card);
+        Painter::pill_plain(&mut pm, x, y, w2, h2, 0.0, card);
+    }
     // (its own liquid glass, Dock → Glass: the capsule a pane of glass bending the wallpaper, the
     // style's fill a light tint on it)
-    let own_glass = spec.glass && {
+    let own_glass = spec.glass && !spec.joined && {
         let tint = Color::from_rgba(card.red(), card.green(), card.blue(), card.alpha().min(0.22)).unwrap_or(card);
         crate::finish::glass_card(&mut pm, 0.0, 0.0, wf, hf, r, 1.0, Some(tint)).is_some()
     };
-    if own_glass {
+    if own_glass || spec.joined {
     } else if spec.border && spec.opacity > 0.02 {
         Painter::pill(&mut pm, 0.0, 0.0, wf, hf, r, edge);
         crate::notify::clear_inside(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, r - s);
         Painter::pill(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, r - s, card);
     } else if spec.opacity > 0.0 { Painter::pill(&mut pm, 0.0, 0.0, wf, hf, r, card); }
-    if spec.opacity > 0.02 && !own_glass { crate::finish::panel(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, (r - s).max(0.0), s, p.colors.accent); }
+    if spec.opacity > 0.02 && !own_glass && !spec.joined { crate::finish::panel(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, (r - s).max(0.0), s, p.colors.accent); }
     crate::finish::glass_pane(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, (r - s).max(0.0));
     let cell = spec.cell * s;
     let hi = p.colors.m("surface_container_high", (26, 26, 26), 1.0);

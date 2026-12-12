@@ -64,8 +64,10 @@ KNOWN = {
     "monolith.ws.style": "", "monolith.ws.curve": "spring:1,900", "monolith.ws.ms": 300,
     # (window opacity: two window rules, the focused window and the others)
     "monolith.opacity.focused": 1.0, "monolith.opacity.unfocused": 1.0,
-    # (a tap of Super by itself opens Monolith's launcher: Settings → Menus & launcher)
-    "monolith.super_tap": True,
+    # (a tap of Super by itself opens Monolith's launcher: Settings → Menus & launcher. Off unless
+    # switched on: on, the launcher opened whenever Super was let go without a key, and keys
+    # pressed with Super opened it by mistake (#32))
+    "monolith.super_tap": False,
 }
 
 # the crossfade between two workspaces (Umbriel's "reveal": both whole screens, mixed)
@@ -291,9 +293,9 @@ def made(mode):
             if norm(k, mod_key) not in have:
                 kept[k] = v
         keys = kept
-        # (Super by itself left free, when that's switched off: Monolith's launcher key on it
+        # (Super by itself left free unless that's switched on: Monolith's launcher key on it
         # taken out; one of your own there stays)
-        if load_json(SETTINGS, {}).get("monolith.super_tap") is False:
+        if load_json(SETTINGS, {}).get("monolith.super_tap") is not True:
             lone = norm("Mod", mod_key)
             keys = {k: v for k, v in keys.items() if not (norm(k, mod_key) == lone and re.search(r"\bmsg toggle launcher\b", str(v.get("action", "") if isinstance(v, dict) else v)))}
     if keys:

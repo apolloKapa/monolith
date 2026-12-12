@@ -194,7 +194,7 @@ DisplayServer=x11
 InputMethod=
 
 [X11]
-# the login screen on one monitor only (the 1440p one, else the biggest): see the theme's Xsetup
+# the login screen on one monitor only (the biggest; none changed in a VM): see the theme's Xsetup
 DisplayCommand=$sddm_theme_dest/Xsetup
 EOF
     fi

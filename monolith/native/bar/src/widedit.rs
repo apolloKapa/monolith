@@ -617,7 +617,7 @@ impl Edit {
                 else if let Some((_, fx, fy)) = &self.pw { self.drag = Some(Drag::Password(x - fx * sw, y - fy * sh)); self.selected = None; }
             }
             Some(Hit::Bar) | Some(Hit::Panel) | Some(Hit::Tool) | Some(Hit::Strip) | Some(Hit::DropList) | Some(Hit::DropItem(_)) => {}
-            Some(Hit::Look(i)) => { if let Some(z) = zone { self.drop = Some(DropList { what: DropWhat::Look(i), at: z.r, screen: screen.into(), scroll: 0.0, filter: String::new() }); } }
+            Some(Hit::Look(i)) => { if let Some(z) = zone { self.drop = Some(DropList { what: DropWhat::Look(i), at: z.r, screen: screen.into(), scroll: 0.0, filter: String::new() }); self.drop_at_current(); } }
             Some(Hit::Picture(i)) => { if let Some(it) = self.items.get(i) { return Act::Pick(it["id"].as_str().unwrap_or("").into(), "imagePath".into()); } }
             Some(Hit::Turn(i)) => { let a = wspec::rot(&self.items[i]["opts"]); self.angle_to(i, (a / 90.0).round() * 90.0 + 90.0, None); }
             Some(Hit::Tune) => { self.opts_open = !self.opts_open; self.opt_scroll = 0.0; }
@@ -626,7 +626,7 @@ impl Edit {
             Some(Hit::Slide(k)) => { if let Some(z) = zone { self.drag = Some(Drag::Slide { k, x0: z.r[0], len: z.r[2] }); self.slide_to(k, z.r[0], z.r[2], x); } }
             Some(Hit::Less(k)) => self.slide_step(k, -1.0),
             Some(Hit::More(k)) => self.slide_step(k, 1.0),
-            Some(Hit::Drop(k)) => { if let Some(z) = zone { self.drop = Some(DropList { what: DropWhat::Opt(k), at: z.r, screen: screen.into(), scroll: 0.0, filter: String::new() }); } }
+            Some(Hit::Drop(k)) => { if let Some(z) = zone { self.drop = Some(DropList { what: DropWhat::Opt(k), at: z.r, screen: screen.into(), scroll: 0.0, filter: String::new() }); self.drop_at_current(); } }
             Some(Hit::Choice(k, j)) => { if let Some(i) = self.selected { if let Some(Opt { key, ctl: Ctl::Choice(_, l), .. }) = self.options(i).get(k).cloned() { if let Some((v, _)) = l.get(j) { self.set_opt(i, &key, json!(v)); } } } }
             Some(Hit::Colour(k, j)) => { if let Some(i) = self.selected { if let Some(o) = self.options(i).get(k).cloned() { if let Some((v, _)) = wspec::COLOURS.get(j) { self.set_opt(i, &o.key, json!(v)); } } } }
             Some(Hit::Field(k)) => {
@@ -655,7 +655,7 @@ impl Edit {
             Some(Hit::Add) => { self.adding = !self.adding; self.presets_open = false; }
             Some(Hit::Presets) => { self.presets_open = !self.presets_open; self.adding = false; }
             Some(Hit::Grid) => { let on = self.snap(); crate::settings::write("widgets.snap", json!(!on)); }
-            Some(Hit::GridSize) => { if let Some(z) = zone { self.drop = Some(DropList { what: DropWhat::Grid, at: z.r, screen: screen.into(), scroll: 0.0, filter: String::new() }); } }
+            Some(Hit::GridSize) => { if let Some(z) = zone { self.drop = Some(DropList { what: DropWhat::Grid, at: z.r, screen: screen.into(), scroll: 0.0, filter: String::new() }); self.drop_at_current(); } }
             Some(Hit::Distances) => { let on = self.distances(); crate::settings::write("widgets.distances", json!(!on)); }
             Some(Hit::Reset) => {
                 if self.reset_armed.is_some_and(|t| t.elapsed().as_secs() < 4) { let s = self.focused.clone(); self.reset(&s); self.reset_armed = None; }
@@ -671,6 +671,22 @@ impl Edit {
         Act::None
     }
 
+    /// a drop-down just opened: scrolled to the choice it has now, in the middle of what shows
+    /// (it opened at the top each time: a font picked far down the list was out of sight again)
+    fn drop_at_current(&mut self) {
+        let items = self.drop_items();
+        let Some(what) = self.drop.as_ref().map(|d| d.what.clone()) else { return };
+        let cur = match what {
+            DropWhat::Look(i) => self.items.get(i).map(|it| wspec::face_id(it["type"].as_str().unwrap_or(""), it["face"].as_str().unwrap_or("")).to_string()).unwrap_or_default(),
+            DropWhat::Grid => format!("{}", self.grid() as i32),
+            DropWhat::Opt(k) => self.selected.and_then(|i| self.options(i).get(k).map(|o| crate::widpaint::val_str(&self.value(i, o)))).unwrap_or_default(),
+        };
+        let Some(j) = items.iter().position(|x| x.0 == cur) else { return };
+        let rows = items.len().clamp(1, 9) as f32;
+        // (34 a row, as the list draws them; drawn, it's kept inside what the list can scroll)
+        let top = (j as f32 - (rows - 1.0) / 2.0).max(0.0) * 34.0;
+        if let Some(d) = &mut self.drop { d.scroll = top; }
+    }
     fn drop_pick(&mut self, j: usize) {
         let items = self.drop_items();
         let Some(d) = self.drop.take() else { return };

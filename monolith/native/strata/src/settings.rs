@@ -1,0 +1,237 @@
+//! What Strata remembers between runs: ~/.config/strata/settings.json.
+
+use std::collections::BTreeMap;
+
+use serde_json::{Value, json};
+
+use crate::dir::SortBy;
+use crate::theme::Colours;
+use crate::util;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum View {
+    Icons,
+    List,
+    /// small icons, the names in columns
+    Compact,
+}
+
+impl View {
+    pub fn key(self) -> &'static str {
+        match self {
+            View::Icons => "icons",
+            View::List => "list",
+            View::Compact => "compact",
+        }
+    }
+    pub fn from_key(k: &str) -> View {
+        match k {
+            "list" => View::List,
+            "compact" => View::Compact,
+            _ => View::Icons,
+        }
+    }
+}
+
+/// how a folder is shown: the default (Settings), or a folder's own (`per_folder`)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Look {
+    pub view: View,
+    pub zoom: f32,
+    pub sort: SortBy,
+    pub descending: bool,
+}
+
+impl Look {
+    pub fn of(s: &Settings) -> Look {
+        Look { view: s.view, zoom: s.zoom, sort: s.sort, descending: s.descending }
+    }
+    pub fn put(&self, s: &mut Settings) {
+        s.view = self.view;
+        s.zoom = self.zoom;
+        s.sort = self.sort;
+        s.descending = self.descending;
+    }
+}
+
+/// the buttons the top bar can have, in their order (the path and the menu are always there)
+pub const TOOLS: [(&str, &str); 11] = [
+    ("back", "Back"),
+    ("forward", "Forward"),
+    ("up", "Up a folder"),
+    ("home", "Home"),
+    ("reload", "Read again"),
+    ("search", "Search"),
+    ("newfolder", "New folder"),
+    ("newtab", "New tab"),
+    ("terminal", "Terminal here"),
+    ("view", "Icons or a list"),
+    ("split", "Two folders side by side"),
+];
+pub const TOOLS_SHOWN: [&str; 6] = ["back", "forward", "up", "search", "view", "split"];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    pub view: View,
+    /// the icons' size in the icon view (the list's rows follow it)
+    pub zoom: f32,
+    pub hidden: bool,
+    pub sort: SortBy,
+    pub descending: bool,
+    pub folders_first: bool,
+    pub previews: bool,
+    pub colours: Colours,
+    pub sidebar: f32,
+    pub sidebar_shown: bool,
+    pub info: bool,
+    /// 0 smaller files, 1 balanced, 2 best quality
+    pub quality: u8,
+    /// converting what is inside a folder: the other files come along
+    pub rest: bool,
+    pub single_click: bool,
+    /// drives mounted by themselves when plugged in (`strata --automount`, udisks.rs)
+    pub automount: bool,
+    /// …and the computer's other drives at login
+    pub automount_internal: bool,
+    /// …and a window for each drive plugged in
+    pub automount_open: bool,
+    /// only the drives picked are mounted by themselves (their file system's id → its name, kept
+    /// to show one that isn't plugged in)
+    pub automount_pick: bool,
+    pub automount_only: BTreeMap<String, String>,
+    /// Ctrl+F looks in the folders inside too
+    pub deep_search: bool,
+    /// the list says how much each folder holds (added up all the way down)
+    pub folder_sizes: bool,
+    /// the side bar shows the folders as a tree, not the places
+    pub side_tree: bool,
+    /// each folder remembers how it is shown (view, size, sort)
+    pub per_folder: bool,
+    /// the tabs open at the last close come back
+    pub restore_tabs: bool,
+    /// the top bar's buttons that are shown
+    pub tools: Vec<String>,
+    /// what the status bar says about the selection
+    pub status_size: bool,
+    pub status_bytes: bool,
+    pub status_type: bool,
+    pub status_date: bool,
+    /// 0 "Today 14:02", 1 2026-12-11 14:02, 2 11 December 2026 14:02, 3 the system's own
+    pub date_style: u8,
+    /// a camera or phone plugged in: its photos, offered to be copied into Pictures
+    pub autorun_photos: bool,
+    /// a video DVD or Blu-ray: played
+    pub autorun_video: bool,
+    /// a drive with a program of its own to run (autorun.sh): asked about
+    pub autorun_program: bool,
+    /// the keys changed from what they are at first: a command's name, its keys ("Ctrl+Shift+Z",
+    /// several with ", ", none: "")
+    pub keys: BTreeMap<String, String>,
+    /// while a folder's own look is in use, what is saved as the default (see app.rs)
+    pub saved_look: Option<Look>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { view: View::Icons, zoom: 64.0, hidden: false, sort: SortBy::Name, descending: false, folders_first: true, previews: true, colours: Colours::Auto, sidebar: 190.0, sidebar_shown: true, info: false, quality: 1, rest: true, single_click: false, automount: false, automount_internal: false, automount_open: false, automount_pick: false, automount_only: BTreeMap::new(), deep_search: true, folder_sizes: true, side_tree: false, per_folder: false, restore_tabs: false, tools: TOOLS_SHOWN.iter().map(|s| s.to_string()).collect(), status_size: true, status_bytes: false, status_type: true, status_date: false, date_style: 0, autorun_photos: true, autorun_video: false, autorun_program: true, keys: BTreeMap::new(), saved_look: None }
+    }
+}
+
+fn file() -> std::path::PathBuf {
+    util::config_dir().join("strata/settings.json")
+}
+
+impl Settings {
+    pub fn load() -> Settings {
+        let d = Settings::default();
+        let Some(j) = std::fs::read_to_string(file()).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { return d };
+        let b = |k: &str, def: bool| j[k].as_bool().unwrap_or(def);
+        Settings {
+            view: View::from_key(j["view"].as_str().unwrap_or("icons")),
+            zoom: (j["zoom"].as_f64().unwrap_or(d.zoom as f64) as f32).clamp(32.0, 256.0),
+            hidden: b("hidden", d.hidden),
+            sort: SortBy::from_key(j["sort"].as_str().unwrap_or("name")),
+            descending: b("descending", d.descending),
+            folders_first: b("foldersFirst", d.folders_first),
+            previews: b("previews", d.previews),
+            colours: Colours::from_key(j["colours"].as_str().unwrap_or("auto")),
+            sidebar: (j["sidebar"].as_f64().unwrap_or(d.sidebar as f64) as f32).clamp(120.0, 420.0),
+            sidebar_shown: b("sidebarShown", d.sidebar_shown),
+            info: b("info", d.info),
+            quality: j["quality"].as_u64().unwrap_or(1).min(2) as u8,
+            rest: b("rest", d.rest),
+            single_click: b("singleClick", d.single_click),
+            automount: b("automount", d.automount),
+            automount_internal: b("automountInternal", d.automount_internal),
+            automount_open: b("automountOpen", d.automount_open),
+            automount_pick: b("automountPick", d.automount_pick),
+            automount_only: j["automountOnly"].as_object().map(|o| o.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect()).unwrap_or_default(),
+            deep_search: b("deepSearch", d.deep_search),
+            folder_sizes: b("folderSizes", d.folder_sizes),
+            side_tree: b("sideTree", d.side_tree),
+            per_folder: b("perFolder", d.per_folder),
+            restore_tabs: b("restoreTabs", d.restore_tabs),
+            tools: j["tools"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or(d.tools),
+            status_size: b("statusSize", d.status_size),
+            status_bytes: b("statusBytes", d.status_bytes),
+            status_type: b("statusType", d.status_type),
+            status_date: b("statusDate", d.status_date),
+            date_style: j["dateStyle"].as_u64().unwrap_or(0).min(3) as u8,
+            autorun_photos: b("autorunPhotos", d.autorun_photos),
+            autorun_video: b("autorunVideo", d.autorun_video),
+            autorun_program: b("autorunProgram", d.autorun_program),
+            keys: j["keys"].as_object().map(|o| o.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect()).unwrap_or_default(),
+            saved_look: None,
+        }
+    }
+
+    pub fn save(&self) {
+        // (tests and offscreen screenshots change settings without keeping them)
+        if cfg!(test) {
+            return;
+        }
+        // (a folder's own look on show: the default is what is kept)
+        let look = self.saved_look.unwrap_or(Look::of(self));
+        let j = json!({
+            "view": look.view.key(),
+            "zoom": look.zoom,
+            "hidden": self.hidden,
+            "sort": look.sort.key(),
+            "descending": look.descending,
+            "foldersFirst": self.folders_first,
+            "previews": self.previews,
+            "colours": self.colours.key(),
+            "sidebar": self.sidebar,
+            "sidebarShown": self.sidebar_shown,
+            "info": self.info,
+            "quality": self.quality,
+            "rest": self.rest,
+            "singleClick": self.single_click,
+            "automount": self.automount,
+            "automountInternal": self.automount_internal,
+            "automountOpen": self.automount_open,
+            "automountPick": self.automount_pick,
+            "automountOnly": self.automount_only,
+            "deepSearch": self.deep_search,
+            "folderSizes": self.folder_sizes,
+            "sideTree": self.side_tree,
+            "perFolder": self.per_folder,
+            "restoreTabs": self.restore_tabs,
+            "tools": self.tools,
+            "statusSize": self.status_size,
+            "statusBytes": self.status_bytes,
+            "statusType": self.status_type,
+            "statusDate": self.status_date,
+            "dateStyle": self.date_style,
+            "autorunPhotos": self.autorun_photos,
+            "autorunVideo": self.autorun_video,
+            "autorunProgram": self.autorun_program,
+            "keys": self.keys,
+        });
+        let f = file();
+        if let Some(d) = f.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let _ = std::fs::write(f, serde_json::to_string_pretty(&j).unwrap_or_default() + "\n");
+    }
+}

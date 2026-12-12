@@ -18,22 +18,38 @@ use calloop::channel::Sender;
 use serde_json::{json, Value};
 
 fn socket() -> Option<String> {
-    if let Some(s) = std::env::var("UMBRIEL_SOCKET").ok().filter(|s| !s.is_empty()) { return Some(s); }
+    let (env, prefix) = if bedrock() { ("BEDROCK_SOCKET", "bedrock") } else { ("UMBRIEL_SOCKET", "umbriel") };
+    if let Some(s) = std::env::var(env).ok().filter(|s| !s.is_empty()) { return Some(s); }
     let rt = std::env::var("XDG_RUNTIME_DIR").ok()?;
     let wd = std::env::var("WAYLAND_DISPLAY").ok().filter(|s| !s.is_empty())?;
     let name = wd.rsplit('/').next().unwrap_or(&wd).to_string();
-    Some(format!("{rt}/umbriel-{name}.sock"))
+    Some(format!("{rt}/{prefix}-{name}.sock"))
 }
 
-/// whether the shell is running on Umbriel (it says so in XDG_CURRENT_DESKTOP or sets
-/// UMBRIEL_SOCKET, and its socket is there)
+/// whether the shell is running on Bedrock, Monolith's own compositor (it says so in
+/// XDG_CURRENT_DESKTOP or sets BEDROCK_SOCKET). Bedrock answers Umbriel's requests on its own
+/// socket, so everything here works on it as it is; its settings are its own (not Umbriel's
+/// config.toml): `real()` tells the two apart
+pub fn bedrock() -> bool {
+    static B: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *B.get_or_init(|| {
+        std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.split(':').any(|p| p.eq_ignore_ascii_case("bedrock")))
+            || std::env::var("BEDROCK_SOCKET").is_ok_and(|s| !s.is_empty())
+    })
+}
+
+/// whether the shell is running on Umbriel or Bedrock (it says so in XDG_CURRENT_DESKTOP or sets
+/// UMBRIEL_SOCKET / BEDROCK_SOCKET, and its socket is there): their windows and workspaces
 pub fn here() -> bool {
     static HERE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *HERE.get_or_init(|| {
         let named = std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.split(':').any(|p| p.eq_ignore_ascii_case("umbriel")));
-        (named || std::env::var_os("UMBRIEL_SOCKET").is_some()) && socket().is_some_and(|s| std::path::Path::new(&s).exists())
+        (named || std::env::var_os("UMBRIEL_SOCKET").is_some() || bedrock()) && socket().is_some_and(|s| std::path::Path::new(&s).exists())
     })
 }
+
+/// Umbriel itself (not Bedrock): its config.toml, its `umbriel config` command
+pub fn real() -> bool { here() && !bedrock() }
 
 /// one request, its answer's `ok` part (None: no answer, or an `err`)
 fn ask(req: &Value) -> Option<Value> {
@@ -222,6 +238,7 @@ pub fn window_state(id: u64) -> Option<(bool, bool)> {
 }
 /// a value of Umbriel's config for now (until it exits), or (None) back to the file's
 pub fn override_conf(key: &str, value: Option<&str>) {
+    if bedrock() { return; }
     let mut c = std::process::Command::new("umbriel");
     // (a TOML value: words in quotes)
     match value { Some(v) => { c.args(["config", "set", key, &format!("\"{v}\"")]); } None => { c.args(["config", "unset", key]); } }

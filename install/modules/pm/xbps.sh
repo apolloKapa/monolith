@@ -195,25 +195,10 @@ xbps_build_src() {
                 && meson setup "$build/build" "$build/src" --prefix "$root" --bindir bin --buildtype release \
                 && ninja -C "$build/build" && ninja -C "$build/build" install && rc=0
             ;;
-        mango)
-            # (mango, the compositor: Void has wlroots 0.20 and scenefx 0.5. More than one program:
-            # mango, mmsg, its login entry, its config in /etc/mango, its portal file, so its own
-            # install puts them in /usr/local)
-            xbps_install gcc meson ninja pkg-config git wayland-devel wayland-protocols wlroots0.20-devel scenefx-devel \
-                libinput-devel libdrm-devel libxkbcommon-devel pixman-devel pcre2-devel cJSON-devel pango-devel \
-                libglvnd-devel libxcb-devel xcb-util-wm-devel xorg-server-xwayland >/dev/null 2>&1
-            if ! pkg-config --atleast-version=0.20.0 wlroots-0.20 2>/dev/null || ! pkg-config --atleast-version=0.5.0 scenefx-0.5 2>/dev/null; then
-                echo "mango needs wlroots 0.20 and scenefx 0.5, which couldn't be installed."
-                rm -rf "$build"; return 1
-            fi
-            local tag
-            tag=$(git ls-remote --tags --refs https://github.com/mangowm/mango.git 2>/dev/null \
-                | sed -n 's|.*refs/tags/\([0-9][0-9.]*\)$|\1|p' | sort -V | tail -n 1)
-            git clone --depth 1 ${tag:+--branch "$tag"} https://github.com/mangowm/mango.git "$build/src" \
-                && meson setup "$build/build" "$build/src" --prefix /usr/local --sysconfdir /etc --buildtype release \
-                && ninja -j "$jobs" -C "$build/build" && sudo ninja -C "$build/build" install >/dev/null && rc=0
+        mango | driftwm | umbriel)
+            # (compositors, built in /usr/local with what they need: wmsrc.sh)
             rm -rf "$build"
-            [ $rc = 0 ] && [ -x /usr/local/bin/mango ]
+            wm_build_src "$name" "$jobs"
             return
             ;;
         *) rm -rf "$build"; return 1 ;;

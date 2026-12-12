@@ -133,6 +133,8 @@ impl Icons {
 
     fn file(&mut self, name: &str, size: u32) -> Option<PathBuf> {
         if name.starts_with('/') { return std::path::Path::new(name).is_file().then(|| PathBuf::from(name)); }
+        // (a name, not a way out of the theme's folders)
+        if name.split('/').any(|part| part == "..") { return None; }
         let bases = bases();
         for t in self.order.clone() {
             let Some(theme) = self.theme(&t) else { continue };
@@ -203,7 +205,11 @@ fn parse(text: &str) -> Theme {
 pub fn file(path: &PathBuf, px: u32) -> Option<Pixmap> { render(path, px, "") }
 
 fn render(path: &PathBuf, px: u32, style: &str) -> Option<Pixmap> {
+    // (an icon another program names by its path (a tray item, a notification): an ordinary file
+    // of an icon's size, not one that fills the memory read or drawn)
+    if !std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() <= 32 * 1024 * 1024) { return None; }
     let bytes = std::fs::read(path).ok()?;
+    if crate::wall::too_big(&bytes) { return None; }
     let mut pm = if path.extension().is_some_and(|e| e == "svg") {
         let opt = resvg::usvg::Options { style_sheet: Some(style.to_string()), ..Default::default() };
         let tree = resvg::usvg::Tree::from_data(&bytes, &opt).ok()?;

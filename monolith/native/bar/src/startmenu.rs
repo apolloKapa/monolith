@@ -195,7 +195,7 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
     let cw = (st.fav_w() - 16.0) / st.fav_cols as f32;
     // (on a layer cut to the page, moved up by how far they're scrolled)
     let fy = v.fav_y.clamp(0.0, st.fav_room().1);
-    if let Some(mut layer) = tiny_skia::Pixmap::new((st.fav_w() * s).ceil().max(1.0) as u32, (ph * s).ceil().max(1.0) as u32) {
+    if let Some(mut layer) = crate::draw::scratch((st.fav_w() * s).ceil().max(1.0) as u32, (ph * s).ceil().max(1.0) as u32) {
         let mut lm = layer.as_mut();
         for (k, &i) in st.favs.iter().enumerate() {
             let (c, r) = (k % st.fav_cols, k / st.fav_cols);
@@ -235,7 +235,7 @@ pub fn paint(p: &mut Painter, icons: &mut crate::icons::Icons, canvas: &mut [u8]
     }
     // (drawn into a layer cut to the page, so a half row at the bottom is cut cleanly)
     let (pw, phh) = (pm.width(), pm.height());
-    if let Some(mut layer) = tiny_skia::Pixmap::new(pw, phh) {
+    if let Some(mut layer) = crate::draw::scratch(pw, phh) {
         let mut lm = layer.as_mut();
         for (k, &(x, y, tw, th, i)) in page.iter().enumerate() {
             if v.query.is_empty() {

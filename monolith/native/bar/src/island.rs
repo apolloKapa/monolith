@@ -164,8 +164,13 @@ impl Spec {
     pub fn low(&self) -> bool { self.side == 0 && self.bottom }
     /// its edge, in a word
     pub fn edge(&self) -> &'static str { match self.side { 1 => "left", 2 => "right", _ => if self.bottom { "bottom" } else { "top" } } }
-    /// how far from its edge one down a side sits (it floats there, whatever its style)
-    pub fn side_gap(&self) -> u32 { self.margin.max(8) }
+    /// how far from its edge one down a side sits (it floats there, whatever its style; a Frame
+    /// one is the frame's side itself, against the edge)
+    pub fn side_gap(&self) -> u32 { if self.style == "frame" { 0 } else { self.margin.max(8) } }
+    /// the Frame's border width and its inside corners (logical px; Settings → Bar)
+    pub fn frame_wr(&self) -> (f32, f32) {
+        (self.opts["frameWidth"].as_f64().unwrap_or(8.0).clamp(2.0, 40.0) as f32, self.opts["frameRadius"].as_f64().unwrap_or(20.0).clamp(0.0, 60.0) as f32)
+    }
 
     /// the bar's length on a screen this wide, holding modules this wide (Theme.barWidth)
     /// the bar's box on a screen that big (logical: x, y, w, h), `len` long along its edge
@@ -370,6 +375,9 @@ fn flip_dx(d: &Data, name: &str, x: f32) -> f32 {
 /// a mini bar's own lights (it's painted apart from the bar): begun before it's painted, asked after
 pub fn hover_begin() { HOVER.with(|h| h.borrow_mut().begin()); }
 pub fn hover_fading() -> bool { HOVER.with(|h| h.borrow().moving) }
+/// something on the bar moving besides its clock's digits changing (those alone: only their
+/// corner is drawn again, #43)
+pub fn moving_besides_digits() -> bool { crate::barclock::moving_own() || FLIP.with(|f| f.borrow().moving) || HOVER.with(|h| h.borrow().moving) || WS_MOVE.with(|w| w.borrow().values().any(|m| m.2.elapsed().as_secs_f32() * 1000.0 < m.3)) }
 pub fn hover_moving() -> bool { crate::barclock::moving() || FLIP.with(|f| f.borrow().moving) || HOVER.with(|h| h.borrow().moving) || WS_MOVE.with(|w| w.borrow().values().any(|m| m.2.elapsed().as_secs_f32() * 1000.0 < m.3)) }
 
 thread_local! {
@@ -705,10 +713,13 @@ fn outline_ring(pm: &mut PixmapMut, wpx: f32, col: Color, solid: [bool; 4]) {
                 cov[y as usize * w + x as usize]
             };
             // (the shape worn away by the line's width, round: what's left of it is the inside)
-            let k = wpx.ceil() as i64;
+            // (a pixel `d` from one outside is d - ½ from the shape's edge, its middle: in the line
+            // when that's under the width. Counted from d itself, every line was half a pixel thin:
+            // a 1 px one half as bright as the frame's corners, stroked whole, where they met)
+            let k = wpx.ceil() as i64 + 1;
             let disk: Vec<(i64, i64, f32)> = (-k..=k).flat_map(|dy| (-k..=k).map(move |dx| (dx, dy))).filter_map(|(dx, dy)| {
                 let d = ((dx * dx + dy * dy) as f32).sqrt();
-                (d < wpx + 0.5).then_some((dx, dy, (wpx + 0.5 - d).min(1.0)))
+                (d > 0.0 && d < wpx + 1.0).then_some((dx, dy, (wpx + 1.0 - d).min(1.0)))
             }).collect();
             let mut ring = vec![0.0f32; w * h];
             for y in 0..h as i64 {
@@ -734,6 +745,82 @@ fn outline_ring(pm: &mut PixmapMut, wpx: f32, col: Color, solid: [bool; 4]) {
         }
     });
 }
+/// the outline taken off the bar's columns before `x0` and from `x1` on (Frame: the frame's own
+/// corners carry it there): the line's rows along the inner edge (`low`: the bar's top edge, it's at
+/// the bottom) painted the bar's fill again
+fn clear_line_cols(pm: &mut PixmapMut, x0: i32, x1: i32, fill: Color, ew: f32, low: bool) {
+    let (w, h) = (pm.width() as i32, pm.height() as i32);
+    let rows = (ew.ceil() as i32 + 1).min(h);
+    let ys: Vec<i32> = if low { (0..rows).collect() } else { (h - rows..h).collect() };
+    let c = fill.premultiply().to_color_u8();
+    // (in the order tiny-skia writes the fill: its colours are already the screen's)
+    let px = [c.red(), c.green(), c.blue(), c.alpha()];
+    let data = pm.data_mut();
+    for y in ys {
+        for x in (0..x0.clamp(0, w)).chain(x1.clamp(0, w)..w) {
+            let k = ((y * w + x) * 4) as usize;
+            data[k..k + 4].copy_from_slice(&px);
+        }
+    }
+}
+/// Frame: the start of the frame's inside corners where they meet the bar, drawn on the bar (the
+/// strips beside it draw the rest of the same curves; the line runs just inside the frame, next to
+/// the open middle, on the bar and the strips alike, so it goes on round the corner unbroken)
+fn frame_join(pm: &mut PixmapMut, spec: &Spec, s: f32, col: Color, ew: f32) {
+    let (fw, fr) = spec.frame_wr();
+    let at = match spec.side { 1 => 2, 2 => 3, _ => spec.bottom as u8 };
+    let span = if at < 2 { pm.width() as f32 } else { pm.height() as f32 };
+    frame_corners(pm, at, 0.0, span, fw, fr, s, col, ew);
+}
+/// the frame's two inside corners on a piece of it along one edge (`at`: 0 top, 1 bottom, 2 left,
+/// 3 right; the bar, or the strip along the far edge), as much of them as is on it: `off` how far
+/// along the edge the piece starts, `span` the screen's length along it (pixels)
+#[allow(clippy::too_many_arguments)]
+pub fn frame_corners(pm: &mut PixmapMut, at: u8, off: f32, span: f32, fw: f32, fr: f32, s: f32, col: Color, ew: f32) {
+    if col.alpha() <= 0.003 || ew <= 0.0 { return; }
+    let (w, h) = (pm.width() as f32, pm.height() as f32);
+    let (g, r) = (ew / 2.0, fr * s);
+    let (a, b) = (fw * s - g - off, span - (fw * s - g) - off);
+    let k = 0.5523 * r;
+    let mut pb = tiny_skia::PathBuilder::new();
+    // (each corner: from its end on a side strip to its end along this piece)
+    let mut corner = |p: (f32, f32), q: (f32, f32), cp: (f32, f32), cq: (f32, f32)| {
+        pb.move_to(p.0, p.1);
+        pb.cubic_to(p.0 + cp.0 * k, p.1 + cp.1 * k, q.0 + cq.0 * k, q.1 + cq.1 * k, q.0, q.1);
+    };
+    match at {
+        0 => {
+            let y = h - g;
+            corner((a, y + r), (a + r, y), (0.0, -1.0), (-1.0, 0.0));
+            corner((b, y + r), (b - r, y), (0.0, -1.0), (1.0, 0.0));
+        }
+        1 => {
+            let y = g;
+            corner((a, y - r), (a + r, y), (0.0, 1.0), (-1.0, 0.0));
+            corner((b, y - r), (b - r, y), (0.0, 1.0), (1.0, 0.0));
+        }
+        2 => {
+            let x = w - g;
+            corner((x + r, a), (x, a + r), (-1.0, 0.0), (0.0, -1.0));
+            corner((x + r, b), (x, b - r), (-1.0, 0.0), (0.0, 1.0));
+        }
+        _ => {
+            let x = g;
+            corner((x - r, a), (x, a + r), (1.0, 0.0), (0.0, -1.0));
+            corner((x - r, b), (x, b - r), (1.0, 0.0), (0.0, 1.0));
+        }
+    }
+    if let Some(path) = pb.finish() {
+        let mut paint = tiny_skia::Paint::default();
+        paint.set_color(col);
+        paint.anti_alias = true;
+        pm.stroke_path(&path, &paint, &tiny_skia::Stroke { width: whole_stroke(ew), ..Default::default() }, tiny_skia::Transform::identity(), None);
+    }
+}
+/// a line's width for tiny-skia's stroke: 1 px and under it draws as a "hairline", its own way,
+/// half a pixel off a wider line's place (the frame's corners at 1 px: two curves a pixel apart
+/// where one piece of the frame met the next). A hair over, drawn as any other line
+pub fn whole_stroke(w: f32) -> f32 { if w > 0.0 && w <= 1.0 { 1.0 + 1.0 / 512.0 } else { w } }
 fn short(spec: &Spec) -> bool { !(spec.len_mode == "percent" && spec.len >= 0.999) }
 /// a box with exactly corner `r` (pixels), whatever Roundness adds elsewhere
 fn rbox(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color) {
@@ -742,17 +829,25 @@ fn rbox(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color) 
 /// an ear: the corner square at (x, y), `e` across, less the quarter circle that curves the bar's
 /// side into the edge (`right` the right one, `up` hanging from the top)
 pub fn ear_px(pm: &mut PixmapMut, x: f32, y0: f32, e: f32, right: bool, up: bool, col: Color) {
-    if e < 0.5 { return; }
+    ear_oval_px(pm, x, y0, e, e, right, up, col);
+}
+
+/// an ear `ew` wide and `eh` tall (a quarter of an oval): a joined piece's foot flattened as it
+/// sinks into the frame, its curves as wide as ever and only less tall
+pub fn ear_oval_px(pm: &mut PixmapMut, x: f32, y0: f32, ew: f32, eh: f32, right: bool, up: bool, col: Color) {
+    if ew < 0.5 || eh < 0.05 { return; }
     let (cw, ch) = (pm.width() as i32, pm.height() as i32);
     let cp = col.premultiply().to_color_u8();
     let src = [cp.red() as u32, cp.green() as u32, cp.blue() as u32, cp.alpha() as u32];
     // (the circle's middle: away from the body, on the far side from the edge)
-    let (mx, my) = (if right { x + e } else { x }, if up { y0 + e } else { y0 });
+    let (mx, my) = (if right { x + ew } else { x }, if up { y0 + eh } else { y0 });
     let data = pm.data_mut();
-    for py in (y0.floor() as i32).max(0)..((y0 + e).ceil() as i32).min(ch) {
-        for px in (x.floor() as i32).max(0)..((x + e).ceil() as i32).min(cw) {
+    let small = ew.min(eh);
+    for py in (y0.floor() as i32).max(0)..((y0 + eh).ceil() as i32).min(ch) {
+        for px in (x.floor() as i32).max(0)..((x + ew).ceil() as i32).min(cw) {
             let (fx, fy) = (px as f32 + 0.5, py as f32 + 0.5);
-            let d = ((fx - mx).powi(2) + (fy - my).powi(2)).sqrt() - e;
+            // (how far outside the oval, in pixels near enough: the circle's own sum when round)
+            let d = if ew == eh { ((fx - mx).powi(2) + (fy - my).powi(2)).sqrt() - ew } else { ((((fx - mx) / ew).powi(2) + ((fy - my) / eh).powi(2)).sqrt() - 1.0) * small };
             let cov = (d + 0.5).clamp(0.0, 1.0);
             if cov <= 0.0 { continue; }
             let k = ((py * cw + px) * 4) as usize;
@@ -822,7 +917,8 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
                 w += 6.0 * s + p.width(&t, small);
             }
             w += 7.0 * s;
-            hits.push((x / s, (x + w) / s, Hit::Net));
+            // (its own: it opens the Network page on its Bluetooth tab, not on Wi-Fi)
+            hits.push((x / s, (x + w) / s, Hit::Bt));
             w
         }
         // (Monolith's updates: the arrow up, in the accent with a dot when a newer one is out; a click
@@ -884,6 +980,19 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
             let _ = mh;
             let o = crate::barclock::Opts::load(&spec.opts);
             let w = crate::barclock::draw(p, pm.as_deref_mut(), x + 9.0 * s, mid, s, spec.height as f32 - 14.0, &o, d.hms, (&d.date.0, &d.date.1), (d.bar_id != usize::MAX).then_some(d.bar_id)) + 18.0 * s;
+            // (as wide as the widest it's been this minute: the digits aren't all as wide, and the
+            // seconds changing it each second made the island glide to its new width each second,
+            // half a second of frames, the bar and the dock drawn 16 times a second at rest (#43))
+            let w = {
+                thread_local! { static WIDEST: std::cell::RefCell<std::collections::HashMap<usize, (String, f32)>> = std::cell::RefCell::new(std::collections::HashMap::new()); }
+                let key = format!("{} {} {} {} {s} {:?}", d.hms.0, d.hms.1, d.date.0, d.date.1, spec.opts);
+                WIDEST.with(|m| {
+                    let mut m = m.borrow_mut();
+                    let e = m.entry(d.bar_id).or_insert_with(|| (key.clone(), w));
+                    if e.0 != key { *e = (key, w); } else { e.1 = e.1.max(w); }
+                    e.1
+                })
+            };
             hits.push((x / s, (x + w) / s, Hit::Clock));
             w
         }
@@ -1071,8 +1180,6 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
             let vw = spec.num("vis.width", 46.0).max(n as f32 * 2.0 + (n - 1) as f32 * gap);
             let vh = spec.num("vis.height", 16.0).min(spec.height as f32 - 14.0).max(4.0);
             if let Some(pm) = pm.as_deref_mut() {
-                let vals: Vec<f32> = crate::cava::resample(levels, n).iter().map(|v| (v * spec.num("vis.scale", 1.0)).min(1.0)).collect();
-                let quiet = vals.iter().all(|v| *v < 0.01);
                 let pick = |w: &str| match w {
                     "text" => Some(text), "white" => Some(Color::WHITE), "black" => Some(Color::BLACK),
                     "primary" => Some(p.colors.m("primary", (160, 160, 160), 1.0)),
@@ -1088,9 +1195,17 @@ fn module(p: &mut Painter, mut pm: Option<&mut PixmapMut>, name: &str, x: f32, m
                     dim_quiet: spec.on("vis.dynamic", true),
                     blend: col2,
                 };
-                // (silent: the resting bars a little dimmer)
-                let col = alpha(col, if quiet { 0.55 } else { 1.0 });
-                crate::desk::bars_look(pm, x / s + 9.0, mid / s, vw, vh, &vals, gap, spec.num("vis.rest", 2.0), col, s, spec.word("vis.anchor", "bottom").as_str(), &opts);
+                let (rest, anchor, scale) = (spec.num("vis.rest", 2.0), spec.word("vis.anchor", "bottom"), spec.num("vis.scale", 1.0));
+                let (x0, m0) = (x / s + 9.0, mid / s);
+                let draw = move |pm: &mut PixmapMut, levels: &[f32]| {
+                    let vals: Vec<f32> = crate::cava::resample(levels, n).iter().map(|v| (v * scale).min(1.0)).collect();
+                    // (silent: the resting bars a little dimmer)
+                    let col = alpha(col, if vals.iter().all(|v| *v < 0.01) { 0.55 } else { 1.0 });
+                    crate::desk::bars_look(pm, x0, m0, vw, vh, &vals, gap, rest, col, s, anchor.as_str(), &opts);
+                };
+                // (a bar drawn apart: noted, drawn over it with each new set of levels in its box alone)
+                if crate::digitfade::recording() { crate::digitfade::note_vis(std::rc::Rc::new(draw), (x + 9.0 * s - 3.0 * s, mid - (vh / 2.0 + 5.0) * s, x + (9.0 + vw + 3.0) * s, mid + (vh / 2.0 + 5.0) * s)); }
+                else { draw(pm, levels); }
             }
             hits.push((x / s, (x + (vw + 18.0) * s) / s, Hit::Media));
             (vw + 18.0) * s
@@ -1472,6 +1587,17 @@ pub fn paint_with(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, sp
     if bg && picked && ew > 0.0 && !matches!(spec.style.as_str(), "solid" | "modular") {
         let wide = spec.style != "island" && !(spec.style == "fill" && short(spec));
         outline_ring(&mut pm, ew, edge, [!spec.bottom, spec.bottom, wide, wide]);
+        // (Frame: the frame's side strips carry the line on, round their inside corners, from
+        // the border's width and the corner in from each side: the bar's own stops there, it ran
+        // on straight to the screen's edge past the curve)
+        if spec.style == "frame" {
+            let (fw, fr) = spec.frame_wr();
+            // (its line kept up to and through the pixel the corner's curve ends in: cut at the
+            // nearest edge, that one was cleared and the curve only partly in it, a dim gap)
+            let cut = fw * s - ew / 2.0 + fr * s;
+            clear_line_cols(&mut pm, cut.floor() as i32, (wf - cut).ceil() as i32, fill, ew, spec.bottom);
+            frame_join(&mut pm, spec, s, edge, ew);
+        }
     }
     // (the Christmas style: lights hung along the bar, under its edge on the screen's side)
     if bg && crate::draw::look().festive && spec.style != "modular" {
@@ -1800,7 +1926,18 @@ pub fn paint_side(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, sp
     let (fill, _, _, _) = bg_look(p, spec, s);
     let (edge, ew, _) = outline_of(p, spec, s);
     let r = bar_round(wf / s) * s;
-    if edge.alpha() <= 0.003 || ew <= 0.0 { rbox(&mut pm, 0.0, 0.0, wf, hf, r, fill); } else {
+    if spec.style == "frame" {
+        // (Frame down a side: the frame's side, against the edge and the full height; its line
+        // along the inside only, between the corners the top and bottom strips round off)
+        Painter::pill_plain(&mut pm, 0.0, 0.0, wf, hf, 0.0, fill);
+        if edge.alpha() > 0.003 && ew > 0.0 {
+            let (fw, fr) = spec.frame_wr();
+            let cut = fw * s - ew / 2.0 + fr * s;
+            let x = if spec.side == 1 { wf - ew } else { 0.0 };
+            if hf > 2.0 * cut { Painter::pill_plain(&mut pm, x, cut, ew, hf - 2.0 * cut, 0.0, edge); }
+            frame_join(&mut pm, spec, s, edge, ew);
+        }
+    } else if edge.alpha() <= 0.003 || ew <= 0.0 { rbox(&mut pm, 0.0, 0.0, wf, hf, r, fill); } else {
         rbox(&mut pm, 0.0, 0.0, wf, hf, r, edge);
         crate::notify::clear_inside(&mut pm, ew, ew, wf - 2.0 * ew, hf - 2.0 * ew, (r - ew).max(0.0));
         rbox(&mut pm, ew, ew, wf - 2.0 * ew, hf - 2.0 * ew, (r - ew).max(0.0), fill);
@@ -1892,5 +2029,126 @@ mod desk_tests {
         assert_eq!(super::shift_for(Some((0, 60.0)), 4, 1, 42.0), -42.0);
         assert_eq!(super::shift_for(Some((0, 60.0)), 4, 2, 42.0), 0.0);
         assert_eq!(super::shift_for(Some((3, -100.0)), 4, 1, 42.0), 42.0);
+    }
+}
+
+/// the frame's line carried round something that comes out of the frame along `edge` (pixels):
+/// along the frame's inside edge (`base`, across the whole surface), up the curve into its side at
+/// `u0`, round its far corners (radius `r`, `depth` out of the frame), down its other side at `u1`
+/// and the curve back (radius `e`), on along the edge. Just inside the shape, `w` wide, as the
+/// frame's own line is just inside the frame.
+#[allow(clippy::too_many_arguments)]
+/// `q`: how tall its curves are for their width (1: round; less as it sinks into the frame, so a
+/// shallow piece is a wide soft bump, not a little step with tiny corners)
+#[allow(clippy::too_many_arguments)]
+pub fn joined_line(pm: &mut PixmapMut, edge: &str, base: f32, u0: f32, u1: f32, depth: f32, r: f32, e: f32, q: f32, w: f32, col: Color) {
+    if w <= 0.0 || u1 <= u0 { return; }
+    let o = -w / 2.0;
+    let len = if edge == "left" || edge == "right" { pm.height() as f32 } else { pm.width() as f32 };
+    // (never under the line's width: the inner edge of a smaller turn went inside out)
+    let r = r.min((u1 - u0) / 2.0).max(0.0).max(w);
+    let q = q.clamp(0.0, 1.0);
+    // (all but in: the frame's line straight across)
+    let flat = depth < 0.25;
+    // (along the edge u, out of the frame v: the surface's x, y for each edge)
+    let at = |u: f32, v: f32| -> (f32, f32) {
+        match edge { "top" => (u, base + v), "left" => (base + v, u), "right" => (base - v, u), _ => (u, base - v) }
+    };
+    let mut pts: Vec<(f32, f32)> = Vec::new();
+    let arc = |pts: &mut Vec<(f32, f32)>, cu: f32, cv: f32, ru: f32, rv: f32, a0: f32, a1: f32| {
+        let n = 16;
+        for i in 0..=n {
+            let a = a0 + (a1 - a0) * i as f32 / n as f32;
+            pts.push((cu + ru * a.cos(), cv + rv.max(0.0) * a.sin()));
+        }
+    };
+    use std::f32::consts::{FRAC_PI_2, PI};
+    pts.push((-w, o));
+    if !flat {
+        let (ev, rv) = (e * q, r * q);
+        // (the curve up into its first side: around a middle out beside it, the empty side of it)
+        arc(&mut pts, u0 - e, ev, e - o, ev - o, -FRAC_PI_2, 0.0);
+        // (up its side, round the far corners, down the other side)
+        arc(&mut pts, u0 + r, depth - rv, r + o, rv + o, PI, FRAC_PI_2);
+        arc(&mut pts, u1 - r, depth - rv, r + o, rv + o, FRAC_PI_2, 0.0);
+        arc(&mut pts, u1 + e, ev, e - o, ev - o, PI, 3.0 * FRAC_PI_2);
+    }
+    pts.push((len + w, o));
+    let mut pb = tiny_skia::PathBuilder::new();
+    for (k, (u, v)) in pts.into_iter().enumerate() {
+        let (x, y) = at(u, v);
+        if k == 0 { pb.move_to(x, y); } else { pb.line_to(x, y); }
+    }
+    let Some(path) = pb.finish() else { return };
+    let mut paint = tiny_skia::Paint::default();
+    paint.set_color(col);
+    paint.anti_alias = true;
+    let stroke = tiny_skia::Stroke { width: whole_stroke(w), line_join: tiny_skia::LineJoin::Round, ..Default::default() };
+    pm.stroke_path(&path, &paint, &stroke, tiny_skia::Transform::identity(), None);
+}
+
+/// a joined piece's body (the dock out of the frame): its sides straight out of the frame's inside
+/// edge at `base`, from `u0` to `u1` along it, `depth` out, its far corners `r` round; the shape its
+/// line goes round (joined_line), its curves into the frame aside
+pub fn joined_body(edge: &str, base: f32, u0: f32, u1: f32, depth: f32, r: f32, q: f32) -> Option<tiny_skia::Path> {
+    if u1 <= u0 || depth <= 0.0 { return None; }
+    let r = r.min((u1 - u0) / 2.0).max(0.0);
+    let rv = (r * q.clamp(0.0, 1.0)).min(depth);
+    let at = |u: f32, v: f32| -> (f32, f32) {
+        match edge { "top" => (u, base + v), "left" => (base + v, u), "right" => (base - v, u), _ => (u, base - v) }
+    };
+    use std::f32::consts::{FRAC_PI_2, PI};
+    let mut pts = vec![(u0, -1.0)];
+    for (cu, a0, a1) in [(u0 + r, PI, FRAC_PI_2), (u1 - r, FRAC_PI_2, 0.0)] {
+        for i in 0..=16 {
+            let a = a0 + (a1 - a0) * i as f32 / 16.0;
+            pts.push((cu + r * a.cos(), depth - rv + rv * a.sin()));
+        }
+    }
+    pts.push((u1, -1.0));
+    let mut pb = tiny_skia::PathBuilder::new();
+    for (k, (u, v)) in pts.into_iter().enumerate() {
+        let (x, y) = at(u, v);
+        if k == 0 { pb.move_to(x, y); } else { pb.line_to(x, y); }
+    }
+    pb.close();
+    pb.finish()
+}
+
+/// a bar's clock and visualiser drawn apart from it (#43) look as the bar drawn at once, and a
+/// new set of levels drawn in the visualiser's box alone is the bar drawn at once with them
+#[cfg(test)]
+mod apart_test {
+    use super::*;
+    #[test]
+    fn parts_drawn_apart_are_the_same_bar() {
+        let v = serde_json::json!({"bar": {"style": "island", "modules": {"left": ["clock", "visualizer"], "center": [], "right": []}, "vis": {"always": true, "bars": 12}, "clock": {"seconds": true}}});
+        let spec = Spec::of(&v);
+        let d = Data { hms: (10, 0, 37), media: "A song".into(), bar_id: 5, ..Default::default() };
+        let (w, h) = (900u32, spec.height.max(30));
+        let n = (w * h * 4) as usize;
+        let mut p = Painter::new();
+        let lv = |k: usize| (0..24).map(|i| ((i * 37 + k * 11) % 10) as f32 / 10.0).collect::<Vec<f32>>();
+        let at_once = |p: &mut Painter, levels: &[f32]| { let mut c = vec![0u8; n]; paint(p, &mut c, w, h, 1.0, &spec, &d, &[], levels); c };
+        let _ = at_once(&mut p, &lv(0));
+        let a = at_once(&mut p, &lv(0));
+        crate::digitfade::record();
+        let mut b = vec![0u8; n];
+        paint(&mut p, &mut b, w, h, 1.0, &spec, &d, &[], &lv(0));
+        let rec = crate::digitfade::recorded();
+        assert_eq!(rec.vis.len(), 1, "the visualiser noted");
+        assert!(!rec.calls.is_empty(), "the clock noted");
+        let base = b.clone();
+        rec.replay(&mut p, &mut PixmapMut::from_bytes(&mut b, w, h).unwrap(), &lv(0));
+        let differ = |x: &[u8], y: &[u8]| x.iter().zip(y).filter(|(a, b)| (**a as i32 - **b as i32).abs() > 2).count();
+        assert!(differ(&a, &b) < 8, "{} bytes differ", differ(&a, &b));
+        // (new levels: the boxes laid back, the parts drawn again)
+        let areas = rec.areas(w, h);
+        let mut last = b.clone();
+        for &(x0, y0, x1, y1) in &areas { for y in y0..y1 { let o = (y * w * 4) as usize; last[o + x0 as usize * 4..o + x1 as usize * 4].copy_from_slice(&base[o + x0 as usize * 4..o + x1 as usize * 4]); } }
+        rec.replay(&mut p, &mut PixmapMut::from_bytes(&mut last, w, h).unwrap(), &lv(3));
+        let c = at_once(&mut p, &lv(3));
+        assert!(differ(&c, &last) < 8, "{} bytes differ with new levels", differ(&c, &last));
+        assert!(differ(&a, &c) > 20, "the levels did change the picture");
     }
 }

@@ -449,11 +449,13 @@ manage_sddm_menu() {
 
 draw_banner() { :; }   # (the logo is drawn above the panel now)
 
-# The packages Monolith wants, and how each is installed: a ▶ on the one you're on (↑/↓), ←/→
-# to change it. Gentoo: Compile, Binary (Gentoo's prebuilt package when its version and USE
-# match, else compiled) or Off; elsewhere Install or Off (the packages there come prebuilt).
-# Off: Monolith doesn't install it (one it needs can't be turned off). c / b / x set the one
-# you're on, C / B / X all of them. Kept in ~/.config/monolith/package-picks (deps.sh).
+# The Packages page: first the apps Monolith's keys open, one of each group (●: the one picked;
+# ←/→, Space or Enter picks the one you're on), then the packages Monolith installs, in groups by
+# what they're for, and how each is installed: ←/→ changes it. Gentoo: Compile, Binary (Gentoo's
+# prebuilt package when its version and USE match, else compiled) or Off; elsewhere Install or
+# Off. Off: Monolith doesn't install it (one it needs can't be turned off). c / b / x set the one
+# you're on, C / B / X all of them. Kept in ~/.config/monolith/package-picks (deps.sh) and
+# app-picks (apps.sh).
 show_package_overview() {
     local names=()
     mapfile -t names < <(all_target_packages "$PROJECT_ROOT" | awk '!seen[$0]++')
@@ -463,19 +465,15 @@ show_package_overview() {
     while IFS= read -r p; do
         [[ -n "$p" ]] && is_missing["$p"]=1
     done <<< "$missing_raw"
-    # still to install first, then the rest
-    local list=() p
-    for p in "${names[@]}"; do [[ -n "${is_missing[$p]}" ]] && list+=("$p"); done
-    for p in "${names[@]}"; do [[ -z "${is_missing[$p]}" ]] && list+=("$p"); done
 
     # Gentoo: which of them it prebuilds at all (its binhost index); the rest can only compile (°)
     declare -A has_bin=()
-    local bin_known=false
+    local bin_known=false p
     if [ "$PM_NAME" = portage ] && declare -f pm_binary_pkgs >/dev/null; then
         PL=("" "${DIM}Checking which packages Gentoo prebuilds…${RESET}" "")
         panel_draw "Packages" "" 64
         local got=()
-        mapfile -t got < <(pm_binary_pkgs "${list[@]}")
+        mapfile -t got < <(pm_binary_pkgs "${names[@]}")
         if [ ${#got[@]} -gt 0 ]; then
             bin_known=true
             for p in "${got[@]}"; do has_bin["$p"]=1; done
@@ -483,13 +481,33 @@ show_package_overview() {
     fi
     no_bin() { $bin_known && [ -z "${has_bin[$1]}" ]; }
 
+    # the page's lines: H:title|about (a heading), A:group:option (an app), P:package
+    local list=() g o
+    declare -A app_here=()
+    for g in "${APP_GROUPS[@]}"; do
+        list+=("H:$(app_group_title "$g")|$(app_group_about "$g")")
+        for o in $(app_options "$g") none; do
+            list+=("A:$g:$o")
+            [ "$o" != none ] && app_installed "$g" "$o" && app_here["$g:$o"]=1
+        done
+    done
+    pkg_groups_prepare
+    declare -A by=()
+    for p in "${names[@]}"; do [[ -n "${is_missing[$p]}" ]] && { pkg_group_r "$p"; by[$REPLY]+="$p "; }; done
+    for p in "${names[@]}"; do [[ -z "${is_missing[$p]}" ]] && { pkg_group_r "$p"; by[$REPLY]+="$p "; }; done
+    for g in "${PKG_GROUPS[@]}"; do
+        [ -n "${by[$g]:-}" ] || continue
+        list+=("H:$(pkg_group_title "$g")|$(pkg_group_about "$g")")
+        for p in ${by[$g]}; do list+=("P:$p"); done
+    done
+
     local modes labels
     if [ "$PM_NAME" = portage ]; then modes=(c b x); labels=(Compile Binary Off)
     else modes=(c x); labels=(Install Off); fi
     local mcolor=("$T_ON" "$T_ACC2" "$C_RED")
     [ "$PM_NAME" = portage ] || mcolor=("$T_ON" "$C_RED")
 
-    local total=${#list[@]} cur=0 top=0 msg="" i j k
+    local total=${#list[@]} cur=1 top=0 msg="" i k
     set_pick() {   # set_pick name mode
         if pkg_needed "$1"; then
             msg="$1 is important: the shell needs it to start, so it's always installed$([ "$PM_NAME" = portage ] && echo ", as a binary")"
@@ -498,36 +516,67 @@ show_package_overview() {
         if [ "$2" = b ] && no_bin "$1"; then msg="Gentoo doesn't prebuild $1: it's compiled"; PKG_PICK["$1"]=c; return; fi
         PKG_PICK["$1"]="$2"
     }
+    # (the next line that isn't a heading, that way)
+    step_to() {   # step_to from direction
+        local n=$(( $1 + $2 ))
+        while (( n >= 0 && n < total )); do [[ "${list[$n]}" != H:* ]] && { cur=$n; return; }; n=$(( n + $2 )); done
+    }
     while true; do
         term_size
         local page=$(( TR - 12 )); (( page < 3 )) && page=3
         (( cur < 0 )) && cur=0; (( cur >= total )) && cur=$(( total - 1 ))
         (( cur < top )) && top=$cur
         (( cur >= top + page )) && top=$(( cur - page + 1 ))
+        # (a heading just above the top line: shown with its group)
+        (( top > 0 )) && [[ "${list[$(( top - 1 ))]}" == H:* ]] && (( cur - top + 1 < page )) && top=$(( top - 1 ))
         # the counts
-        local nc=0 nb=0 nx=0 n_missing=0 m
-        for p in "${list[@]}"; do
-            pick_of_r "$p"; m=$REPLY; [ "$m" = b ] && no_bin "$p" && m=c
-            case $m in c) ((++nc)) ;; b) ((++nb)) ;; x) ((++nx)) ;; esac
-            [[ -n "${is_missing[$p]}" ]] && ((++n_missing))
+        local nc=0 nb=0 nx=0 n_missing=0 n_pk=0 m e
+        for e in "${list[@]}"; do
+            case "$e" in
+                P:*) p=${e#P:}; n_pk=$(( n_pk + 1 ))
+                     pick_of_r "$p"; m=$REPLY; [ "$m" = b ] && no_bin "$p" && m=c
+                     case $m in c) ((++nc)) ;; b) ((++nb)) ;; x) ((++nx)) ;; esac
+                     [[ -n "${is_missing[$p]}" ]] && [ "$m" != x ] && ((++n_missing)) ;;
+                A:*) g=${e#A:}; o=${g#*:}; g=${g%%:*}
+                     [ "$(app_pick "$g")" = "$o" ] && [ "$o" != none ] && { n_pk=$(( n_pk + 1 )); [ -z "${app_here[$g:$o]:-}" ] && ((++n_missing)); } ;;
+            esac
         done
         PL=()
         local counts
         if [ "$PM_NAME" = portage ]; then
             counts="${T_ON}${nc} compile${RESET} · ${T_ACC2}${nb} binary${RESET} · ${C_RED}${nx} off${RESET}"
-            PL+=("${BOLD}${total} packages${RESET}: ${C_YELLOW}${n_missing} to install${RESET}, $(( total - n_missing )) installed     ${counts}")
-            PL+=("${DIM}Binary: Gentoo's prebuilt package when version and USE match, else compiled. ° not prebuilt.${RESET}")
+            PL+=("${BOLD}${n_pk} packages${RESET}: ${C_YELLOW}${n_missing} to install${RESET}     ${counts}")
+            PL+=("${DIM}One app of each kind for the keys, then the rest. Binary: Gentoo's prebuilt package when version and USE match. ° not prebuilt.${RESET}")
         else
             counts="${T_ON}${nc} install${RESET} · ${C_RED}${nx} off${RESET}"
-            PL+=("${BOLD}${total} packages${RESET}: ${C_YELLOW}${n_missing} to install${RESET}, $(( total - n_missing )) installed     ${counts}")
-            PL+=("${DIM}Off: Monolith doesn't install it (what it needs can't be off).${RESET}")
+            PL+=("${BOLD}${n_pk} packages${RESET}: ${C_YELLOW}${n_missing} to install${RESET}     ${counts}")
+            PL+=("${DIM}One app of each kind for the keys, then the rest. Off: Monolith doesn't install it (what it needs can't be off).${RESET}")
         fi
         PL+=("")
         for (( i = top; i < top + page && i < total; i++ )); do
-            p=${list[$i]}
-            pick_of_r "$p"; m=$REPLY
-            local mark="  " st name opts=""
+            e=${list[$i]}
+            local mark="  " st name opts="" nm
             [ "$i" -eq "$cur" ] && mark="${BOLD}${T_ACC}▶${RESET} "
+            case "$e" in
+                H:*)
+                    local h=${e#H:}
+                    fit "${h#*|}" 80; PL+=("${BOLD}${T_ACC}${h%%|*}${RESET}  ${DIM}${FT}${RESET}")
+                    continue ;;
+                A:*)
+                    g=${e#A:}; o=${g#*:}; g=${g%%:*}
+                    local on=false; [ "$(app_pick "$g")" = "$o" ] && on=true
+                    if [ "$o" = none ]; then st="          "; name="None"
+                    else name="$(app_name "$g" "$o")"
+                        if [[ -n "${app_here[$g:$o]:-}" ]]; then st="${DIM}installed ${RESET}"; else st="${C_YELLOW}to install${RESET}"; fi
+                    fi
+                    fit "$name" 34; nm=$FT
+                    if [ "$on" = true ]; then PL+=("${mark}${st}  ${T_ON}●${RESET} ${BOLD}${nm}${RESET}  ${T_ON}picked${RESET}")
+                    elif [ "$i" -eq "$cur" ]; then PL+=("${mark}${st}  ${DIM}○${RESET} ${BOLD}${nm}${RESET}")
+                    else PL+=("${mark}${st}  ${DIM}○ ${nm}${RESET}"); fi
+                    continue ;;
+            esac
+            p=${e#P:}
+            pick_of_r "$p"; m=$REPLY
             if [[ -n "${is_missing[$p]}" ]]; then st="${C_YELLOW}to install${RESET}"; else st="${DIM}installed ${RESET}"; fi
             name="$p"; no_bin "$p" && name="$name°"
             # (one Gentoo doesn't prebuild, saved as Binary before: it's compiled)
@@ -550,7 +599,7 @@ show_package_overview() {
                     opts+=" ${DIM} ${labels[$k]} ${RESET}"
                 fi
             done
-            local nm; fit "$name" 28; nm=$FT
+            fit "$name" 28; nm=$FT
             if [ "$i" -eq "$cur" ]; then
                 PL+=("${mark}${st}  ${BOLD}${nm}${RESET}${opts}")
             else
@@ -558,41 +607,58 @@ show_package_overview() {
             fi
         done
         PL+=("")
+        e=${list[$cur]}
         if [ -n "$msg" ]; then PL+=("${C_YELLOW}${msg}${RESET}")
-        else PL+=("${DIM}$(( cur + 1 ))/${total}   ←/→ how it's installed   $([ "$PM_NAME" = portage ] && echo "c/b/x" || echo "c/x") this one, $([ "$PM_NAME" = portage ] && echo "C/B/X" || echo "C/X") all${RESET}"); fi
+        elif [[ "$e" == A:* ]]; then PL+=("${DIM}←/→, Space or Enter picks this one   ⏎ on the picked one: back${RESET}")
+        else PL+=("${DIM}←/→ how it's installed   $([ "$PM_NAME" = portage ] && echo "c/b/x" || echo "c/x") this one, $([ "$PM_NAME" = portage ] && echo "C/B/X" || echo "C/X") all${RESET}"); fi
         msg=""
-        panel_draw "Packages" "↑↓ package   ←→ change   ⏎ back" 104
+        panel_draw "Packages" "↑↓ move   ←→ change   ⏎ back" 104
         local key; key=$(read_key)
-        p=${list[$cur]}
-        pick_of_r "$p"; m=$REPLY
+        e=${list[$cur]}
+        # an app: picked
+        if [[ "$e" == A:* ]]; then
+            g=${e#A:}; o=${g#*:}; g=${g%%:*}
+            case "$key" in
+                RIGHT|[lL]|LEFT|[hH]|SPACE|c) app_set "$g" "$o"; continue ;;
+                ENTER) if [ "$(app_pick "$g")" != "$o" ]; then app_set "$g" "$o"; continue; fi ;;
+                x) msg="Pick another one, or None"; continue ;;
+            esac
+        fi
+        p=${e#P:}
         local idx=0
-        for k in "${!modes[@]}"; do [ "${modes[$k]}" = "$m" ] && idx=$k; done
+        if [[ "$e" == P:* ]]; then
+            pick_of_r "$p"; m=$REPLY
+            for k in "${!modes[@]}"; do [ "${modes[$k]}" = "$m" ] && idx=$k; done
+        fi
         case "$key" in
-            UP|[kK]) cur=$(( cur - 1 )) ;;
-            DOWN|[jJ]) cur=$(( cur + 1 )) ;;
-            SPACE) cur=$(( cur + page )) ;;
+            UP|[kK]) step_to "$cur" -1 ;;
+            DOWN|[jJ]) step_to "$cur" 1 ;;
+            SPACE) step_to $(( cur + page - 1 )) 1 ;;
             RIGHT|[lL]|LEFT|[hH])
+                [[ "$e" == P:* ]] || continue
                 local step=1; [[ "$key" == LEFT || "$key" == [hH] ]] && step=$(( ${#modes[@]} - 1 ))
                 local nxt=$(( (idx + step) % ${#modes[@]} ))
                 # (no Binary on what Gentoo doesn't prebuild: straight past it)
                 [ "${modes[$nxt]}" = b ] && no_bin "$p" && nxt=$(( (nxt + step) % ${#modes[@]} ))
                 set_pick "$p" "${modes[$nxt]}" ;;
-            c) set_pick "$p" c ;;
-            b) [ "$PM_NAME" = portage ] && set_pick "$p" b ;;
-            x) set_pick "$p" x ;;
+            c) [[ "$e" == P:* ]] && set_pick "$p" c ;;
+            b) [[ "$e" == P:* ]] && [ "$PM_NAME" = portage ] && set_pick "$p" b ;;
+            x) [[ "$e" == P:* ]] && set_pick "$p" x ;;
             C|B|X)
                 local want=${key,,}
                 [ "$want" = b ] && [ "$PM_NAME" != portage ] && continue
                 local skipped=0
-                for p in "${list[@]}"; do
+                for e in "${list[@]}"; do
+                    [[ "$e" == P:* ]] || continue
+                    p=${e#P:}
                     pkg_needed "$p" && continue
                     if [ "$want" = b ] && no_bin "$p"; then PKG_PICK["$p"]=c; skipped=$((skipped + 1)); continue; fi
                     PKG_PICK["$p"]="$want"
                 done
                 [ "$want" = x ] && msg="all off but what Monolith needs"
                 [ "$want" = b ] && [ "$skipped" -gt 0 ] && msg="$skipped Gentoo doesn't prebuild (°) stay Compile; the binaries' dependencies come prebuilt too" ;;
-            g) cur=0 ;;
-            G) cur=$(( total - 1 )) ;;
+            g) step_to -1 1 ;;
+            G) step_to "$total" -1 ;;
             ESC|[qQ]|ENTER) break ;;
         esac
     done
@@ -604,6 +670,8 @@ on_off() { [ "$1" = true ] && printf "%s[ON]%s" "$C_GREEN" "$RESET" || printf "%
 # The desktop picked isn't installed: asked whether to install it (0) or go back and pick another (1)
 ask_compositor() {
     compositor_present && return 0
+    # (Bedrock: Monolith's own, installed with it; nothing to ask)
+    [ "$DESKTOP" = bedrock ] && return 0
     local name keep_cur=$MENU_CUR
     name="$(compositor_name)"
     MENU_CUR=0
@@ -613,7 +681,7 @@ ask_compositor() {
         menu_add text "Monolith runs on it, so it has to be installed too ($(compositor_packages | sed 's/ $//; s/ /, /g'))."
         menu_add gap
         menu_add btn "Install $name" "" "Install $name with Monolith; your other desktops and their shells are left as they are." yes
-        menu_add btn "Pick another desktop" "" "Back to the menu, to pick niri, Hyprland, sway, mango, DriftWM or Umbriel." back
+        menu_add btn "Pick another desktop" "" "Back to the menu, to pick Bedrock, niri, Hyprland, sway, mango, DriftWM or Umbriel." back
         menu_show "$name isn't installed" 84
         case "$MENU_PICK" in
             yes) MENU_CUR=$keep_cur; return 0 ;;
@@ -639,14 +707,16 @@ run_installer_ui() {
         menu_add head "Setup"
         local dname ddesc
         case "$DESKTOP" in
+            bedrock) dname=Bedrock; ddesc="Monolith's own compositor: Tiling, Hyprland-style and Drift layouts in one (Super+Shift+P). Installed with Monolith; your other desktops stay on the login screen. Enter switches to niri." ;;
             hyprland) dname=Hyprland; ddesc="Monolith runs as Hyprland's shell (your Hyprland config is backed up first). Enter switches to the next desktop." ;;
             sway) dname=sway; ddesc="Monolith runs as sway's shell (your sway config is backed up first; Monolith adds one line to it). Enter switches to the next desktop." ;;
             mango) dname=mango; ddesc="Monolith runs as mango's shell, with Monolith's keys (your mango config is backed up first). Enter switches to the next desktop." ;;
             umbriel) dname=Umbriel; ddesc="Monolith runs as Umbriel's shell (your Umbriel config is backed up first). Enter switches to the next desktop." ;;
-            driftwm) dname=DriftWM; ddesc="Monolith runs as DriftWM's shell (your DriftWM config is backed up first). Enter switches to niri." ;;
+            driftwm) dname=DriftWM; ddesc="Monolith runs as DriftWM's shell (your DriftWM config is backed up first). Enter switches to Bedrock." ;;
             *) dname=niri; ddesc="Monolith on niri: a scrolling desktop with Monolith's own keybinds and layout. Enter switches to Hyprland." ;;
         esac
-        compositor_present || ddesc="$dname isn't installed yet: Monolith asks before installing it. ${ddesc}"
+        [ "$DESKTOP" = bedrock ] || compositor_present || ddesc="$dname isn't installed yet: Monolith asks before installing it. ${ddesc}"
+        declare -f desktop_built >/dev/null && desktop_built "$DESKTOP" && ddesc="$dname isn't packaged here: Monolith builds it from its source (a few minutes). ${ddesc#*: Monolith asks before installing it. }"
         menu_add item "Desktop" "$(v_word "$dname")" "$ddesc" desktop
         if [ "$DESKTOP" = mango ]; then
             :
@@ -666,13 +736,11 @@ run_installer_ui() {
             menu_add item "niri config" "$([ "$NIRI_MODE" = replace ] && v_word "Monolith's" || v_word "Keep mine")" \
                 "$([ "$NIRI_MODE" = replace ] && echo "Monolith's keybinds, screens and workspaces for niri. Your config is backed up first." || echo "Your niri config stays; Monolith only adds what it needs.")" niri
         fi
-        menu_add item "Packages" "$(v_word "Choose…")" \
-            "What Monolith installs, and how: $([ "$PM_NAME" = portage ] && echo "compiled, as Gentoo's binary, or not at all" || echo "installed or not"), one by one." packages
+        menu_add item "Packages" "$(v_word "$(app_name terminal "$(app_pick terminal)"), $(app_name browser "$(app_pick browser)"), $(app_name files "$(app_pick files)")…")" \
+            "The apps Monolith's keys open (terminal, browser, file manager, task manager), then what else it installs, and how: $([ "$PM_NAME" = portage ] && echo "compiled, as Gentoo's binary, or not at all" || echo "installed or not")." packages
 
         menu_add gap
         menu_add head "Extras"
-        menu_add item "Apps for the keybinds" "$(v_on "$OPT_KEYBIND_APPS")" \
-            "kitty, LibreWolf, Thunar and Mission Center: the terminal, browser, files and task manager the keybinds open." keybind_apps
         menu_add item "Login screen" "$(v_on "$OPT_SDDM")" \
             "Monolith's login screen (SDDM), with your wallpaper and colours. Enter for its options." sddm
         local wp
@@ -682,8 +750,8 @@ run_installer_ui() {
         # (shells on other desktops: said so, and left alone)
         [ -n "${OTHER_SHELLS_ELSEWHERE:-}" ] && menu_add text "  Left as they are (on another desktop): $OTHER_SHELLS_ELSEWHERE"
         if [ -n "${OTHER_SHELLS_FOUND:-}" ]; then
-            menu_add item "Other shells ($OTHER_SHELLS_FOUND)" "$([ "$OPT_REPLACE_SHELLS" = true ] && v_word Remove || v_word Keep)" \
-                "$([ "$OPT_REPLACE_SHELLS" = true ] && echo "Uninstalled, their files backed up, their keybinds become Monolith's." || echo "They stay installed, kept out of Monolith's sessions.")" replace
+            menu_add item "Other shells" "$([ "$OPT_REPLACE_SHELLS" = true ] && v_word Remove || v_word Keep)" \
+                "$OTHER_SHELLS_FOUND: $([ "$OPT_REPLACE_SHELLS" = true ] && echo "uninstalled, their files backed up, their keybinds become Monolith's." || echo "they stay installed, kept out of Monolith's sessions.")" replace
         fi
 
         menu_add gap
@@ -709,10 +777,11 @@ run_installer_ui() {
         menu_show "Monolith installer" 84
         case "$MENU_PICK" in
             "") ;;
-            desktop) case "$DESKTOP" in niri) DESKTOP=hyprland ;; hyprland) DESKTOP=sway ;; sway) DESKTOP=mango ;; mango) DESKTOP=umbriel ;; umbriel) DESKTOP=driftwm ;; *) DESKTOP=niri ;; esac
-                # (Umbriel and DriftWM: offered where they're installed, or Arch has them)
+            desktop) case "$DESKTOP" in bedrock) DESKTOP=niri ;; niri) DESKTOP=hyprland ;; hyprland) DESKTOP=sway ;; sway) DESKTOP=mango ;; mango) DESKTOP=umbriel ;; umbriel) DESKTOP=driftwm ;; *) DESKTOP=bedrock ;; esac
+                # (Umbriel and DriftWM: offered where they're installed, or Arch has them; Bedrock on Linux)
                 if [ "$DESKTOP" = umbriel ] && ! umb_installable; then DESKTOP=driftwm; fi
-                if [ "$DESKTOP" = driftwm ] && ! drift_installable; then DESKTOP=niri; fi
+                if [ "$DESKTOP" = driftwm ] && ! drift_installable; then DESKTOP=bedrock; fi
+                if [ "$DESKTOP" = bedrock ] && ! bedrock_installable; then DESKTOP=niri; fi
                 # (one this system has no package for, Hyprland on Void say: offered only when it's there already)
                 local _n
                 for _n in 1 2 3 4; do
@@ -729,7 +798,6 @@ run_installer_ui() {
             niriextras) OPT_NIRI_EXTRAS=$([ "$OPT_NIRI_EXTRAS" = true ] && echo false || echo true) ;;
             replace) OPT_REPLACE_SHELLS=$([ "$OPT_REPLACE_SHELLS" = true ] && echo false || echo true) ;;
             packages) show_package_overview ;;
-            keybind_apps) OPT_KEYBIND_APPS=$([ "$OPT_KEYBIND_APPS" = true ] && echo false || echo true) ;;
             niri) NIRI_MODE=$([ "$NIRI_MODE" = replace ] && echo keep || echo replace) ;;
             sddm) manage_sddm_menu ;;
             wallpapers)

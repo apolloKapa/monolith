@@ -103,3 +103,7 @@ fn sndio() {
         std::thread::sleep(Duration::from_secs(wait));
     }
 }
+
+/// (tests: a line said to every listener as if pactl had)
+#[cfg(test)]
+pub fn say(line: &str) { LISTENERS.lock().unwrap_or_else(|e| e.into_inner()).retain(|tx| tx.send(line.to_string()).is_ok()); }

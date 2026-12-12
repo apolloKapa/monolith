@@ -1,7 +1,13 @@
 # The native shell (monolith/native/bar), built for each release and attached to it as
 # monolith-bar-x86_64-linux (+ .sha256), which the installer downloads (install/modules/native.sh).
+# Strata, the file manager (monolith/native/strata), the same way: strata-x86_64-linux (+ .sha256),
+# downloaded by install/modules/files.sh.
 # Built on an older Ubuntu so the one program runs on any current glibc (Arch, Gentoo, ...); it
 # links only glibc, libxkbcommon and PAM.
+# Bedrock, the compositor (monolith/native/bedrock): bedrock-x86_64-linux (+ .sha256), downloaded by
+# install/modules/bedrock.sh. Built on Arch: it links the system's input, seat and graphics libraries
+# (libinput, libseat, libdisplay-info, gbm), which Ubuntu 22.04 has too old. Where the build doesn't
+# start (an older library, musl) the installer builds it there instead.
 name: Native shell
 
 on:
@@ -48,3 +54,48 @@ jobs:
           strip monolith-bar-x86_64-linux
           sha256sum monolith-bar-x86_64-linux > monolith-bar-x86_64-linux.sha256
           gh release upload "$TAG" monolith-bar-x86_64-linux monolith-bar-x86_64-linux.sha256 --clobber -R "$GITHUB_REPOSITORY"
+      - name: Build Strata
+        working-directory: monolith/native/strata
+        run: cargo build --release --locked
+      - name: Check Strata runs
+        working-directory: monolith/native/strata
+        run: ./target/release/strata --version
+      - name: Attach Strata to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd monolith/native/strata/target/release
+          cp strata strata-x86_64-linux
+          strip strata-x86_64-linux
+          sha256sum strata-x86_64-linux > strata-x86_64-linux.sha256
+          gh release upload "$TAG" strata-x86_64-linux strata-x86_64-linux.sha256 --clobber -R "$GITHUB_REPOSITORY"
+
+  bedrock:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - name: Tools and libraries
+        run: |
+          pacman -Syu --noconfirm --needed base-devel git github-cli rust \
+            seatd libinput libdisplay-info mesa pixman libxkbcommon libdrm wayland systemd-libs
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ env.TAG }}
+      - name: Build Bedrock
+        working-directory: monolith/native/bedrock
+        run: cargo build --release --locked
+      - name: Check Bedrock runs
+        working-directory: monolith/native/bedrock
+        run: ./target/release/bedrock --version
+      - name: Attach Bedrock to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          cd monolith/native/bedrock/target/release
+          cp bedrock bedrock-x86_64-linux
+          strip bedrock-x86_64-linux
+          sha256sum bedrock-x86_64-linux > bedrock-x86_64-linux.sha256
+          gh release upload "$TAG" bedrock-x86_64-linux bedrock-x86_64-linux.sha256 --clobber -R "$GITHUB_REPOSITORY"

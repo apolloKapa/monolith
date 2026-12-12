@@ -39,7 +39,12 @@ fn vol(v: &serde_json::Value) -> f32 {
     if n.is_empty() { 0.0 } else { n.iter().sum::<f32>() / n.len() as f32 / 100.0 }
 }
 
+#[cfg(test)]
+static READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 pub fn read() -> Data {
+    #[cfg(test)]
+    READS.fetch_add(1, Ordering::Relaxed);
     let dev = |v: &serde_json::Value| Dev { name: v["name"].as_str().unwrap_or("").into(), desc: v["description"].as_str().unwrap_or("").into(), vol: vol(v), muted: v["mute"].as_bool() == Some(true) };
     let sinks: Vec<Dev> = json(&["list", "sinks"]).as_array().into_iter().flatten().map(dev).collect();
     let src_name = text(&["get-default-source"]);
@@ -52,12 +57,33 @@ pub fn read() -> Data {
     Data { sinks, sink, source, streams }
 }
 
-/// read now and every second while `open`
+/// read now, then again whenever the sound server says something changed, while `open`. (It was
+/// read every second: five pactl runs a second while the panel was open, #43.) With no word from
+/// the sound server (no `pactl subscribe`: sndio, OSS, not up yet) it's looked at each second
 pub fn watch(tx: Sender<Data>, open: Arc<AtomicBool>) {
     std::thread::spawn(move || {
+        let said = crate::pulse::listen();
+        // (sinks, sources, their streams, the defaults; not clients coming and going, nor what
+        // records: those don't change what the panel shows)
+        let relevant = |l: &str| (l.contains(" sink") || l.contains(" source") || l.contains(" server") || l.contains(" card")) && !l.contains("source-output");
+        let mut last: Option<Data> = None;
+        let mut want = true;
+        let mut read_at = std::time::Instant::now();
         while open.load(Ordering::Relaxed) {
-            if tx.send(read()).is_err() { return; }
-            for _ in 0..10 { if !open.load(Ordering::Relaxed) { return; } std::thread::sleep(Duration::from_millis(100)); }
+            // (and every 15 s whatever was said; each second when nothing can be)
+            let every = Duration::from_secs(if crate::pulse::running() { 15 } else { 1 });
+            if want || read_at.elapsed() >= every {
+                let d = read();
+                (want, read_at) = (false, std::time::Instant::now());
+                if last.as_ref() != Some(&d) { last = Some(d.clone()); if tx.send(d).is_err() { return; } }
+            }
+            // (100 ms at a time, so a closed panel ends this soon. A slider dragged elsewhere says
+            // a lot at once: read once for the lot, a moment after the first word)
+            match said.recv_timeout(Duration::from_millis(100)) {
+                Ok(l) if relevant(&l) => { std::thread::sleep(Duration::from_millis(60)); while said.try_recv().is_ok() {} want = true; }
+                Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => std::thread::sleep(Duration::from_millis(100)),
+            }
         }
     });
 }
@@ -224,4 +250,31 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         for b in pm.data_mut().iter_mut() { *b = (*b as u32 * k / 255) as u8; }
     }
     hits
+}
+
+/// against the session's own sound server (it only reads): the open panel reads once, then not
+/// again while nothing changes (it read each second, #43)
+#[cfg(test)]
+mod watch_test {
+    use super::*;
+    #[test]
+    #[ignore]
+    fn reads_on_change_only() {
+        let (tx, _rx) = calloop::channel::channel::<Data>();
+        let open = Arc::new(AtomicBool::new(true));
+        watch(tx, open.clone());
+        std::thread::sleep(Duration::from_secs(4));
+        let reads = READS.load(Ordering::Relaxed);
+        // (what doesn't change the panel: no read; a sink's change, said many times: one read)
+        crate::pulse::say("Event 'new' on client #999");
+        crate::pulse::say("Event 'change' on source-output #998");
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(READS.load(Ordering::Relaxed), reads, "a client or a recording isn't read for");
+        for _ in 0..20 { crate::pulse::say("Event 'change' on sink #997"); }
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(READS.load(Ordering::Relaxed), reads + 1, "one read for a burst");
+        open.store(false, Ordering::Relaxed);
+        eprintln!("reads {reads}, pulse running {}", crate::pulse::running());
+        assert!(reads <= 2, "read {reads} times in 4 s");
+    }
 }

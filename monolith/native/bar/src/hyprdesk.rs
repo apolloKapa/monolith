@@ -66,7 +66,7 @@ pub fn want(v: &Value) -> Want {
         floating: d["floating"].as_bool() != Some(false),
         titlebars: d["titlebars"].as_bool() != Some(false),
         no_bar, sizes,
-        double_ms: d["doubleClickMs"].as_u64().unwrap_or(180).clamp(100, 700),
+        double_ms: d["doubleClickMs"].as_u64().unwrap_or(300).clamp(100, 700),
     }
 }
 

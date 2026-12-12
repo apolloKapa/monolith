@@ -90,7 +90,9 @@ fn windows() -> Vec<Entry> {
         for (id, app, title, _) in list {
             if crate::niri::helper_window(&app) { continue; }
             let Some(name) = crate::umbriel::window_name(id) else { continue };
-            out.push(mk(title, app, Do::Cmd(vec!["umbriel".into(), "msg".into(), "window-focus".into(), name])));
+            // (Bedrock answers Umbriel's actions on its own socket, through its own command)
+            let prog = if crate::umbriel::bedrock() { "bedrock" } else { "umbriel" };
+            out.push(mk(title, app, Do::Cmd(vec![prog.into(), "msg".into(), "window-focus".into(), name])));
         }
         return out;
     }
@@ -221,7 +223,8 @@ fn keys() -> Vec<Entry> {
     }
     // (Umbriel: its keys as it has them now, from the config it runs (`umbriel config get`):
     // "Mod+Shift+Q" = "window-close", or a table with its action)
-    if crate::umbriel::here() {
+    // (Bedrock: its keys are Monolith's keymap's, read below as on niri)
+    if crate::umbriel::real() {
         let get = |k: &str| Command::new("umbriel").args(["config", "get", k, "--json"]).output().ok().and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok()).map(|v| v["value"].clone()).unwrap_or_default();
         let modk = match get("general.mod_key").as_str().unwrap_or("Super").to_lowercase().as_str() { "alt" => "Alt", "ctrl" | "control" => "Ctrl", "shift" => "Shift", _ => "Super" };
         if let Some(binds) = get("keybinds").as_object() {
@@ -362,6 +365,7 @@ fn power() -> Vec<Entry> {
     let quit = if crate::mango::here() { vec!["mmsg".into(), "dispatch".into(), "quit".into()] }
         else if crate::drift::here() { vec!["driftwm".into(), "msg".into(), "action".into(), "quit".into()] }
         else if crate::sway::here() { vec!["swaymsg".into(), "exit".into()] }
+        else if crate::umbriel::bedrock() { vec!["bedrock".into(), "msg".into(), "quit".into()] }
         else if crate::umbriel::here() { vec!["umbriel".into(), "msg".into(), "session-quit".into(), "skip-confirmation".into()] }
         else if crate::hypr::here() { vec!["hyprctl".into(), "dispatch".into(), "hl.dsp.exit()".into()] } else { vec!["niri".into(), "msg".into(), "action".into(), "quit".into(), "--skip-confirmation".into()] };
     vec![
@@ -452,8 +456,12 @@ pub fn terminal_argv() -> Vec<String> {
         .or_else(|| read("settings.json")["launcher"]["terminalCommand"].as_str().filter(|s| !s.is_empty()).map(String::from))
         .unwrap_or_else(|| "kitty -e".into());
     let mut v = exec_argv(&t);
-    // ("kitty" alone: it needs -e before the program)
-    if v.len() == 1 && v[0] == "kitty" { v.push("-e".into()); }
+    // (a terminal named alone: the word it needs before the program, else "alacritty sh -c …"
+    // fails with "unrecognized subcommand")
+    if v.len() == 1 {
+        let name = std::path::Path::new(&v[0]).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        v.extend(run_flag(&name).iter().map(|x| x.to_string()));
+    }
     // (that terminal isn't installed, kitty when none was chosen: the first one that is. A button
     // that opens a terminal did nothing at all without it)
     if v.first().is_none_or(|c| !on_path(c)) {
@@ -462,6 +470,17 @@ pub fn terminal_argv() -> Vec<String> {
         if let Some(k) = KNOWN.iter().find(|k| on_path(k[0])) { v = k.iter().map(|x| x.to_string()).collect(); }
     }
     v
+}
+
+/// what a terminal wants between its name and the program it runs (foot: nothing)
+pub fn run_flag(terminal: &str) -> &'static [&'static str] {
+    match terminal {
+        "kitty" | "alacritty" | "ghostty" | "konsole" | "kgx" | "xterm" | "uxterm" | "urxvt" | "st" | "tilix" | "lxterminal" | "qterminal" | "sakura" | "rio" | "cosmic-term" | "deepin-terminal" | "terminology" => &["-e"],
+        "wezterm" => &["start", "--"],
+        "gnome-terminal" | "ptyxis" | "mate-terminal" => &["--"],
+        "xfce4-terminal" | "terminator" => &["-x"],
+        _ => &[],
+    }
 }
 
 /// a program by that name can be run: a path to a file, or a name found on PATH
@@ -1166,5 +1185,15 @@ mod calc_test {
         assert_eq!(calc("5-"), None);
         assert_eq!(calc("hello"), None);
         assert_eq!(calc("42"), None);
+    }
+}
+
+#[cfg(test)]
+mod terminal_tests {
+    #[test]
+    fn a_terminal_named_alone_gets_its_flag() {
+        assert_eq!(super::run_flag("alacritty"), ["-e"]);
+        assert_eq!(super::run_flag("wezterm"), ["start", "--"]);
+        assert!(super::run_flag("foot").is_empty());
     }
 }

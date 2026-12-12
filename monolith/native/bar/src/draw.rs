@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use fontdue::{Font, FontSettings, Metrics};
-use tiny_skia::{Color, PixmapMut};
+use tiny_skia::{Color, Pixmap, PixmapMut};
 
 
 /// a colour for this buffer (red and blue swapped)
@@ -1136,6 +1136,30 @@ pub fn look() -> Look {
 
 /// a box's corner as it's drawn (`r` its base, Roundness and the style applied): for what has to
 /// match a drawn shape, a menu's blur behind it
+/// a box's shape as a mask, cut exactly as a card's (its corner as Roundness makes it, continuous
+/// corners, the Cyberpunk style's cut corner): what's drawn over a card (a widget's level, filling
+/// it) stays inside its edge. A round mask over Cyberpunk's cut card left a gap at one corner and
+/// poked out past the cut at the other
+pub fn box_mask(m: &mut tiny_skia::Mask, x: f32, y: f32, w: f32, h: f32, r: f32) {
+    if !(w > 0.0 && h > 0.0) { return; }
+    let lk = look();
+    let r = corner(r.max(0.0).min(w / 2.0).min(h / 2.0), w, h, &lk);
+    let (hx, hy) = (w / 2.0, h / 2.0);
+    let (mx, my) = (x + hx, y + hy);
+    let cut = lk.chamfer && r > 1.5;
+    let r = if cut { (w.min(h) * 0.24).clamp(4.0, 18.0).min(r * 1.4) } else { r };
+    let sn = smooth_corner(r, hx.min(hy), lk.smooth);
+    let (mw, mh) = (m.width() as i32, m.height() as i32);
+    let (x0, x1) = ((x.floor() as i32).max(0), ((x + w).ceil() as i32).min(mw));
+    let (y0, y1) = ((y.floor() as i32).max(0), ((y + h).ceil() as i32).min(mh));
+    let data = m.data_mut();
+    for py in y0..y1 {
+        for px in x0..x1 {
+            let d = box_sdf(px as f32 + 0.5, py as f32 + 0.5, mx, my, hx, hy, r, cut, sn);
+            data[(py * mw + px) as usize] = ((0.5 - d).clamp(0.0, 1.0) * 255.0) as u8;
+        }
+    }
+}
 pub fn corner_now(r: f32, w: f32, h: f32) -> f32 { corner(r.max(0.0).min(w / 2.0).min(h / 2.0), w, h, &look()) }
 
 /// the shell's Theme.radius: Roundness as the style takes it (0 when square)
@@ -1839,6 +1863,9 @@ impl Outside {
 pub const ENTER: [f32; 4] = [0.05, 0.7, 0.1, 1.0];
 /// going: it gathers, then goes
 pub const EXIT: [f32; 4] = [0.3, 0.0, 0.8, 0.15];
+/// going away and coming to rest out there: it gathers, then settles (EXIT stopped dead at its
+/// fastest: the bar hiding hit the edge)
+pub const AWAY: [f32; 4] = [0.45, 0.0, 0.25, 1.0];
 /// a move between two resting places
 pub const STANDARD: [f32; 4] = [0.2, 0.0, 0.0, 1.0];
 /// a move that goes a touch past and settles
@@ -1869,9 +1896,12 @@ impl Tween {
     pub fn goal(&self) -> f32 { self.to }
     /// where it set off from
     pub fn start(&self) -> f32 { self.from }
-    pub fn now(&self) -> f32 {
+    pub fn now(&self) -> f32 { self.now_at(std::time::Instant::now()) }
+    /// where it is at `when` (one moment for everything drawn in a frame: the bar and the frame's
+    /// strips, each read a moment apart, were a pixel or two apart where they meet)
+    pub fn now_at(&self, when: std::time::Instant) -> f32 {
         if self.secs <= 0.0 { return self.to; }
-        let t = self.at.elapsed().as_secs_f32() / self.secs;
+        let t = when.saturating_duration_since(self.at).as_secs_f32() / self.secs;
         if t >= 1.0 { self.to } else { self.from + (self.to - self.from) * curve(self.curve, t) }
     }
     pub fn moving(&self) -> bool { self.secs > 0.0 && self.at.elapsed().as_secs_f32() < self.secs && self.from != self.to }
@@ -3041,5 +3071,51 @@ mod own_logo_test {
             }
         }
         assert!(super::own_logo('\u{f30d}', 24.0).is_none());
+    }
+}
+
+// ── scratch pictures: a frame's layers, kept between frames ──
+
+thread_local! {
+    /// pictures handed back (each the size it was), and when one was last asked for
+    static SCRATCH: std::cell::RefCell<(Vec<Pixmap>, Option<std::time::Instant>)> = const { std::cell::RefCell::new((Vec::new(), None)) };
+}
+
+/// a layer for this frame, cleared: one of the same size handed back before, else a new one.
+/// Made new each frame, a panel-sized one was mapped and unmapped by the allocator every frame
+/// (hundreds of page faults a frame, per layer: #42). Back to the pool when it's dropped
+pub struct Scratch(Option<Pixmap>);
+impl std::ops::Deref for Scratch { type Target = Pixmap; fn deref(&self) -> &Pixmap { self.0.as_ref().expect("scratch") } }
+impl std::ops::DerefMut for Scratch { fn deref_mut(&mut self) -> &mut Pixmap { self.0.as_mut().expect("scratch") } }
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if let Some(p) = self.0.take() {
+            SCRATCH.with(|s| { let mut s = s.borrow_mut(); s.0.push(p); while s.0.len() > 6 { s.0.remove(0); } });
+        }
+    }
+}
+pub fn scratch(w: u32, h: u32) -> Option<Scratch> {
+    let found = SCRATCH.with(|s| {
+        let mut s = s.borrow_mut();
+        s.1 = Some(std::time::Instant::now());
+        let i = s.0.iter().rposition(|p| p.width() == w && p.height() == h)?;
+        Some(s.0.swap_remove(i))
+    });
+    match found {
+        Some(mut p) => { p.data_mut().fill(0); Some(Scratch(Some(p))) }
+        None => Pixmap::new(w, h).map(|p| Scratch(Some(p))),
+    }
+}
+/// the pool let go once nothing's asked for one for a few seconds (asked once a second)
+pub fn scratch_idle() {
+    let freed = SCRATCH.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.0.is_empty() || s.1.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(3)) { return false; }
+        s.0.clear();
+        true
+    });
+    if freed {
+        #[cfg(target_env = "gnu")]
+        unsafe { libc::malloc_trim(0); }
     }
 }

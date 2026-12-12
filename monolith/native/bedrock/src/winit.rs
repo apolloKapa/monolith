@@ -1,0 +1,557 @@
+use std::{
+    sync::{atomic::Ordering, Mutex},
+    time::Duration,
+};
+
+#[cfg(feature = "egl")]
+use smithay::backend::renderer::ImportEgl;
+#[cfg(feature = "debug")]
+use smithay::{
+    backend::{allocator::Fourcc, renderer::ImportMem},
+    reexports::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle},
+};
+
+use smithay::{
+    backend::{
+        allocator::dmabuf::Dmabuf,
+        egl::EGLDevice,
+        renderer::{
+            damage::{Error as OutputDamageTrackerError, OutputDamageTracker},
+            element::AsRenderElements,
+            gles::GlesRenderer,
+            ImportDma, ImportMemWl,
+        },
+        winit::{self, WinitEvent, WinitGraphicsBackend},
+        SwapBuffersError,
+    },
+    delegate_dmabuf,
+    input::{
+        keyboard::LedState,
+        pointer::{CursorImageAttributes, CursorImageStatus},
+    },
+    output::{Mode, Output, PhysicalProperties, Subpixel},
+    reexports::{
+        calloop::EventLoop,
+        wayland_protocols::wp::presentation_time::server::wp_presentation_feedback,
+        wayland_server::{protocol::wl_surface, Display},
+        winit::platform::pump_events::PumpStatus,
+    },
+    utils::{IsAlive, Scale, Transform},
+    wayland::{
+        compositor,
+        dmabuf::{
+            DmabufFeedback, DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier,
+        },
+        presentation::Refresh,
+    },
+};
+use tracing::{error, info, warn};
+
+use crate::state::{take_presentation_feedback, update_primary_scanout_output, AnvilState, Backend};
+use crate::{drawing::*, render::*};
+
+pub const OUTPUT_NAME: &str = "winit";
+
+/// tests only (BEDROCK_TEST_SECOND_SCREEN): the second screen unplugged (1) or plugged in again
+/// (2), as a monitor switched off and on (`msg test-unplug` / `msg test-plug`)
+static PASSES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub static TEST_PLUG: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub struct WinitData {
+    backend: WinitGraphicsBackend<GlesRenderer>,
+    damage_tracker: OutputDamageTracker,
+    dmabuf_state: (DmabufState, DmabufGlobal, Option<DmabufFeedback>),
+    full_redraw: u8,
+    #[cfg(feature = "debug")]
+    pub fps: fps_ticker::Fps,
+}
+
+impl DmabufHandler for AnvilState<WinitData> {
+    fn dmabuf_state(&mut self) -> &mut DmabufState {
+        &mut self.backend_data.dmabuf_state.0
+    }
+
+    fn dmabuf_imported(&mut self, _global: &DmabufGlobal, dmabuf: Dmabuf, notifier: ImportNotifier) {
+        if self
+            .backend_data
+            .backend
+            .renderer()
+            .import_dmabuf(&dmabuf, None)
+            .is_ok()
+        {
+            let _ = notifier.successful::<AnvilState<WinitData>>();
+        } else {
+            notifier.failed();
+        }
+    }
+}
+delegate_dmabuf!(AnvilState<WinitData>);
+
+impl Backend for WinitData {
+    // (worked out from the host's pointer places, on_pointer_move_absolute_windowed)
+    const HAS_RELATIVE_MOTION: bool = true;
+    fn capture(
+        state: &mut AnvilState<WinitData>,
+        output: &Output,
+    ) -> Result<(Vec<u8>, smithay::utils::Size<i32, smithay::utils::Buffer>), String> {
+        crate::screencopy::capture_gles(state.backend_data.backend.renderer(), &state.space, output)
+    }
+    fn seat_name(&self) -> String {
+        String::from("winit")
+    }
+    fn reset_buffers(&mut self, _output: &Output) {
+        self.full_redraw = 4;
+    }
+    fn early_import(&mut self, _surface: &wl_surface::WlSurface) {}
+    fn update_led_state(&mut self, _led_state: LedState) {}
+}
+
+pub fn run_winit() {
+    let mut event_loop = EventLoop::try_new().unwrap();
+    let mut display = Display::new().unwrap();
+    // (libwayland keeps 4 KB for an app that's busy and drops it when that fills: the shell
+    // starting up, slow for a moment while a fast mouse moved over it, was cut off. 1 MB each)
+    display.backend().handle().set_default_max_buffer_size(1 << 20);
+    let mut display_handle = display.handle();
+
+    #[cfg_attr(not(feature = "egl"), allow(unused_mut))]
+    let (mut backend, mut winit) = match winit::init::<GlesRenderer>() {
+        Ok(ret) => ret,
+        Err(err) => {
+            error!("Failed to initialize Winit backend: {}", err);
+            return;
+        }
+    };
+    let size = backend.window_size();
+
+    let mode = Mode {
+        size,
+        refresh: 60_000,
+    };
+    let output = Output::new(
+        OUTPUT_NAME.to_string(),
+        PhysicalProperties {
+            size: (0, 0).into(),
+            subpixel: Subpixel::Unknown,
+            make: "Smithay".into(),
+            model: "Winit".into(),
+        },
+    );
+    let _global = output.create_global::<AnvilState<WinitData>>(&display.handle());
+    // (tests only: a second, unshown screen to the right, for moving windows between screens)
+    let second = std::env::var("BEDROCK_TEST_SECOND_SCREEN").is_ok().then(|| {
+        let o2 = Output::new("test-2".into(), PhysicalProperties { size: (0, 0).into(), subpixel: Subpixel::Unknown, make: "Test".into(), model: "Second".into() });
+        let g = o2.create_global::<AnvilState<WinitData>>(&display.handle());
+        { let (t2, at) = test_second_place(size.w); o2.change_current_state(Some(mode), Some(t2), None, Some(at.into())); }
+        o2.set_preferred(mode);
+        (o2, g)
+    });
+    let first_at: (i32, i32) = if second.is_some() && std::env::var("BEDROCK_TEST_SECOND_ABOVE").is_ok() { (0, size.h) } else { (0, 0) };
+    output.change_current_state(Some(mode), Some(Transform::Flipped180), None, Some(first_at.into()));
+    output.set_preferred(mode);
+
+    #[cfg(feature = "debug")]
+    #[allow(deprecated)]
+    let fps_image =
+        image::io::Reader::with_format(std::io::Cursor::new(FPS_NUMBERS_PNG), image::ImageFormat::Png)
+            .decode()
+            .unwrap();
+    #[cfg(feature = "debug")]
+    let fps_texture = backend
+        .renderer()
+        .import_memory(
+            &fps_image.to_rgba8(),
+            Fourcc::Abgr8888,
+            (fps_image.width() as i32, fps_image.height() as i32).into(),
+            false,
+        )
+        .expect("Unable to upload FPS texture");
+    #[cfg(feature = "debug")]
+    let mut fps_element = FpsElement::new(fps_texture);
+
+    let render_node = EGLDevice::device_for_display(backend.renderer().egl_context().display())
+        .and_then(|device| device.try_get_render_node());
+
+    let dmabuf_default_feedback = match render_node {
+        Ok(Some(node)) => {
+            let dmabuf_formats = backend.renderer().dmabuf_formats();
+            let dmabuf_default_feedback = DmabufFeedbackBuilder::new(node.dev_id(), dmabuf_formats)
+                .build()
+                .unwrap();
+            Some(dmabuf_default_feedback)
+        }
+        Ok(None) => {
+            warn!("failed to query render node, dmabuf will use v3");
+            None
+        }
+        Err(err) => {
+            warn!(?err, "failed to egl device for display, dmabuf will use v3");
+            None
+        }
+    };
+
+    // if we failed to build dmabuf feedback we fall back to dmabuf v3
+    // Note: egl on Mesa requires either v4 or wl_drm (initialized with bind_wl_display)
+    let dmabuf_state = if let Some(default_feedback) = dmabuf_default_feedback {
+        let mut dmabuf_state = DmabufState::new();
+        let dmabuf_global = dmabuf_state.create_global_with_default_feedback::<AnvilState<WinitData>>(
+            &display.handle(),
+            &default_feedback,
+        );
+        (dmabuf_state, dmabuf_global, Some(default_feedback))
+    } else {
+        let dmabuf_formats = backend.renderer().dmabuf_formats();
+        let mut dmabuf_state = DmabufState::new();
+        let dmabuf_global =
+            dmabuf_state.create_global::<AnvilState<WinitData>>(&display.handle(), dmabuf_formats);
+        (dmabuf_state, dmabuf_global, None)
+    };
+
+    #[cfg(feature = "egl")]
+    if backend.renderer().bind_wl_display(&display.handle()).is_ok() {
+        info!("EGL hardware-acceleration enabled");
+    };
+
+    let data = {
+        let damage_tracker = OutputDamageTracker::from_output(&output);
+
+        WinitData {
+            backend,
+            damage_tracker,
+            dmabuf_state,
+            full_redraw: 0,
+            #[cfg(feature = "debug")]
+            fps: fps_ticker::Fps::default(),
+        }
+    };
+    let mut state = AnvilState::init(display, event_loop.handle(), data, true);
+    state
+        .shm_state
+        .update_formats(state.backend_data.backend.renderer().shm_formats());
+    state.space.map_output(&output, first_at);
+    if let Some((o2, _)) = &second {
+        state.space.map_output(o2, test_second_place(size.w).1);
+    }
+    state.fixup_screens();
+    state.place_pointer_on_main(false);
+
+    #[cfg(feature = "xwayland")]
+    state.start_xwayland();
+
+    info!("Initialization completed, starting the main loop.");
+
+    let mut pointer_element = PointerElement::default();
+
+    let mut second = second;
+    // (resting as the real screens do, crate::redraw: drawn when something says it changed,
+    // something moves, the scene isn't as it was, or every IDLE_POLL. The harness tests the wakes)
+    let mut resting = false;
+    let mut rest_at = std::time::Instant::now();
+    let mut scene = 0u64;
+    let mut pass_log = std::time::Instant::now();
+    while state.running.load(Ordering::SeqCst) {
+        match TEST_PLUG.swap(0, Ordering::SeqCst) {
+            1 => {
+                if let Some((o2, g)) = second.take() {
+                    crate::udev::close_layers(&o2);
+                    state.space.unmap_output(&o2);
+                    state.display_handle.remove_global::<AnvilState<WinitData>>(g);
+                    info!("test: second screen unplugged");
+                }
+            }
+            2 if second.is_none() => {
+                let o2 = Output::new("test-2".into(), PhysicalProperties { size: (0, 0).into(), subpixel: Subpixel::Unknown, make: "Test".into(), model: "Second".into() });
+                let g = o2.create_global::<AnvilState<WinitData>>(&state.display_handle);
+                { let (t2, at) = test_second_place(size.w); o2.change_current_state(Some(mode), Some(t2), None, Some(at.into())); }
+                o2.set_preferred(mode);
+                state.space.map_output(&o2, test_second_place(size.w).1);
+                second = Some((o2, g));
+                info!("test: second screen plugged in");
+            }
+            _ => {}
+        }
+        let status = winit.dispatch_new_events(|event| match event {
+            WinitEvent::Resized { size, .. } => {
+                // We only have one output
+                let output = state.space.outputs().next().unwrap().clone();
+                let above = state.space.outputs().nth(1).is_some() && std::env::var("BEDROCK_TEST_SECOND_ABOVE").is_ok();
+                state.space.map_output(&output, (0, if above { size.h } else { 0 }));
+                let mode = Mode {
+                    size,
+                    refresh: 60_000,
+                };
+                output.change_current_state(Some(mode), None, None, None);
+                output.set_preferred(mode);
+                state.fixup_screens();
+            }
+            WinitEvent::Input(event) => {
+                crate::redraw::dirty();
+                state.process_input_event_windowed(event, OUTPUT_NAME)
+            }
+            _ => crate::redraw::dirty(),
+        });
+
+        if let PumpStatus::Exit(_) = status {
+            state.running.store(false, Ordering::SeqCst);
+            break;
+        }
+
+        // drawing logic
+        if !resting || rest_at.elapsed() >= crate::redraw::IDLE_POLL {
+            let looked = resting;
+            let moving = state.wm.animating() || state.commits_held(&output);
+            let pass_start = std::time::Instant::now();
+            let now = state.clock.now();
+            let frame_target = now
+                + output
+                    .current_mode()
+                    .map(|mode| Duration::from_secs_f64(1_000f64 / mode.refresh as f64))
+                    .unwrap_or_default();
+            state.pre_repaint(&output, frame_target);
+
+            let backend = &mut state.backend_data.backend;
+
+            // draw the cursor as relevant
+            // reset the cursor if the surface is no longer alive
+            let mut reset = false;
+            if let CursorImageStatus::Surface(ref surface) = state.cursor_status {
+                reset = !surface.alive();
+            }
+            if reset {
+                state.cursor_status = CursorImageStatus::default_named();
+            }
+            let cursor_visible = !matches!(state.cursor_status, CursorImageStatus::Surface(_));
+
+            pointer_element.set_status(state.cursor_status.clone());
+
+            #[cfg(feature = "debug")]
+            let fps = state.backend_data.fps.avg().round() as u32;
+            #[cfg(feature = "debug")]
+            fps_element.update_fps(fps);
+
+            let full_redraw = &mut state.backend_data.full_redraw;
+            *full_redraw = full_redraw.saturating_sub(1);
+            let space = &mut state.space;
+            let damage_tracker = &mut state.backend_data.damage_tracker;
+            let show_window_preview = state.show_window_preview;
+
+            let dnd_icon = state.dnd_icon.as_ref();
+
+            let scale = Scale::from(output.current_scale().fractional_scale());
+            let cursor_hotspot = if let CursorImageStatus::Surface(ref surface) = state.cursor_status {
+                compositor::with_states(surface, |states| {
+                    states
+                        .data_map
+                        .get::<Mutex<CursorImageAttributes>>()
+                        .unwrap()
+                        .lock()
+                        .unwrap()
+                        .hotspot
+                })
+            } else {
+                (0, 0).into()
+            };
+            let cursor_pos = state.pointer.current_location();
+
+            #[cfg(feature = "debug")]
+            let mut renderdoc = state.renderdoc.as_mut();
+
+            let age = if *full_redraw > 0 {
+                0
+            } else {
+                backend.buffer_age().unwrap_or(0)
+            };
+            #[cfg(feature = "debug")]
+            let window_handle = backend
+                .window()
+                .window_handle()
+                .map(|handle| {
+                    if let RawWindowHandle::Wayland(handle) = handle.as_raw() {
+                        handle.surface.as_ptr()
+                    } else {
+                        std::ptr::null_mut()
+                    }
+                })
+                .unwrap_or_else(|_| std::ptr::null_mut());
+            // (the drawing alone timed: bind and submit wait for the host's vsync)
+            let mut drew_for = std::time::Duration::ZERO;
+            let render_res = backend.bind().and_then(|(renderer, mut fb)| {
+                let drew_from = std::time::Instant::now();
+                #[cfg(feature = "debug")]
+                if let Some(renderdoc) = renderdoc.as_mut() {
+                    renderdoc.start_frame_capture(renderer.egl_context().get_context_handle(), window_handle);
+                }
+
+                let mut elements = Vec::<CustomRenderElements<GlesRenderer>>::new();
+
+                elements.extend(
+                    pointer_element.render_elements(
+                        renderer,
+                        (cursor_pos - cursor_hotspot.to_f64())
+                            .to_physical(scale)
+                            .to_i32_round(),
+                        scale,
+                        1.0,
+                    ),
+                );
+
+                // draw the dnd icon if any
+                if let Some(icon) = dnd_icon {
+                    let dnd_icon_pos = (cursor_pos + icon.offset.to_f64())
+                        .to_physical(scale)
+                        .to_i32_round();
+                    if icon.surface.alive() {
+                        elements.extend(AsRenderElements::<GlesRenderer>::render_elements(
+                            &smithay::desktop::space::SurfaceTree::from_surface(&icon.surface),
+                            renderer,
+                            dnd_icon_pos,
+                            scale,
+                            1.0,
+                        ));
+                    }
+                }
+
+                #[cfg(feature = "debug")]
+                elements.push(CustomRenderElements::Fps(fps_element.clone()));
+
+                let res = render_output(
+                    &output,
+                    space,
+                    elements,
+                    renderer,
+                    &mut fb,
+                    damage_tracker,
+                    age,
+                    show_window_preview,
+                )
+                .map_err(|err| match err {
+                    OutputDamageTrackerError::Rendering(err) => err.into(),
+                    _ => unreachable!(),
+                });
+                drew_for = drew_from.elapsed();
+
+                res
+            });
+
+            match render_res {
+                Ok(render_output_result) => {
+                    let has_rendered = render_output_result.damage.is_some();
+                    if looked && has_rendered {
+                        crate::redraw::missed();
+                        if std::env::var_os("BEDROCK_REDRAW_LOG").is_some() {
+                            info!("redraw: missed damage {:?}", render_output_result.damage.as_ref().map(|d| d.iter().take(4).map(|r| (r.loc.x, r.loc.y, r.size.w, r.size.h)).collect::<Vec<_>>()));
+                        }
+                    }
+                    resting = crate::redraw::rest(has_rendered, moving);
+                    rest_at = std::time::Instant::now();
+                    if std::env::var_os("BEDROCK_REDRAW_LOG").is_some() {
+                        PASSES.fetch_add(1, Ordering::Relaxed);
+                    }
+                    if let Some(damage) = render_output_result.damage {
+                        if let Err(err) = backend.submit(Some(damage)) {
+                            warn!("Failed to submit buffer: {}", err);
+                        }
+                    }
+
+                    #[cfg(feature = "debug")]
+                    if let Some(renderdoc) = renderdoc.as_mut() {
+                        renderdoc.end_frame_capture(
+                            backend.renderer().egl_context().get_context_handle(),
+                            backend
+                                .window()
+                                .window_handle()
+                                .map(|handle| {
+                                    if let RawWindowHandle::Wayland(handle) = handle.as_raw() {
+                                        handle.surface.as_ptr()
+                                    } else {
+                                        std::ptr::null_mut()
+                                    }
+                                })
+                                .unwrap_or_else(|_| std::ptr::null_mut()),
+                        );
+                    }
+
+                    backend.window().set_cursor_visible(cursor_visible);
+
+                    let states = render_output_result.states;
+                    // (which screen each surface is shown on: without it every client was sent its
+                    // next frame only once a second, the throttle's, and drew at 1 fps here)
+                    update_primary_scanout_output(&state.space, &output, &state.dnd_icon, &state.cursor_status, &states);
+                    if has_rendered {
+                        let mut output_presentation_feedback =
+                            take_presentation_feedback(&output, &state.space, &states);
+                        output_presentation_feedback.presented(
+                            frame_target,
+                            output
+                                .current_mode()
+                                .map(|mode| {
+                                    Refresh::fixed(Duration::from_secs_f64(1_000f64 / mode.refresh as f64))
+                                })
+                                .unwrap_or(Refresh::Unknown),
+                            0,
+                            wp_presentation_feedback::Kind::Vsync,
+                        )
+                    }
+
+                    // Send frame events so that client start drawing their next frame
+                    state.post_repaint(&output, frame_target, None, &states);
+                }
+                Err(SwapBuffersError::ContextLost(err)) => {
+                    #[cfg(feature = "debug")]
+                    if let Some(renderdoc) = renderdoc.as_mut() {
+                        renderdoc.discard_frame_capture(
+                            backend.renderer().egl_context().get_context_handle(),
+                            backend
+                                .window()
+                                .window_handle()
+                                .map(|handle| {
+                                    if let RawWindowHandle::Wayland(handle) = handle.as_raw() {
+                                        handle.surface.as_ptr()
+                                    } else {
+                                        std::ptr::null_mut()
+                                    }
+                                })
+                                .unwrap_or_else(|_| std::ptr::null_mut()),
+                        );
+                    }
+
+                    error!("Critical Rendering Error: {}", err);
+                    state.running.store(false, Ordering::SeqCst);
+                }
+                Err(err) => warn!("Rendering error: {}", err),
+            }
+            let _ = pass_start;
+            crate::redraw::trace_frame(&output.name(), drew_for, moving);
+        }
+
+        let result = event_loop.dispatch(Some(Duration::from_millis(1)), &mut state);
+        if result.is_err() {
+            state.running.store(false, Ordering::SeqCst);
+        } else {
+            crate::watchdog::beat();
+            let moving = state.wm_tick();
+            state.space.refresh();
+            state.popups.cleanup();
+            let now = state.scene_sig();
+            if crate::redraw::take() || moving || now != scene {
+                scene = now;
+                resting = false;
+            }
+            display_handle.flush_clients().unwrap();
+        }
+        // (BEDROCK_REDRAW_LOG: passes per 5 s in the log, to measure resting)
+        if std::env::var_os("BEDROCK_REDRAW_LOG").is_some() && pass_log.elapsed() >= Duration::from_secs(5) {
+            info!("redraw: {} passes in 5 s", PASSES.swap(0, Ordering::Relaxed));
+            pass_log = std::time::Instant::now();
+        }
+
+        #[cfg(feature = "debug")]
+        state.backend_data.fps.tick();
+    }
+}
+
+/// tests only: where the second screen goes. Right of the first; with BEDROCK_TEST_SECOND_ABOVE,
+/// above it and turned round (a PC with its second screen over the main one, upside down)
+fn test_second_place(w: i32) -> (Transform, (i32, i32)) {
+    if std::env::var("BEDROCK_TEST_SECOND_ABOVE").is_ok() { (Transform::_180, (0, 0)) } else { (Transform::Normal, (w, 0)) }
+}

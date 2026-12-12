@@ -3,9 +3,7 @@
 // Only what Monolith needs: add your own apps below, e.g.
 //   spawn-at-startup "steam" "-silent"
 
-// clipboard history (Monolith's clipboard panel reads it)
-spawn-at-startup "bash" "-c" "wl-paste --type text --watch cliphist store"
-spawn-at-startup "bash" "-c" "wl-paste --type image --watch cliphist store"
+// (the clipboard's history: `monolith start --login` starts what feeds it, on every desktop)
 
 // (sound without systemd, Gentoo's and Artix's: `monolith start --login` starts PipeWire)
 

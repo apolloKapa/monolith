@@ -3,7 +3,7 @@
 //! devices: connect, disconnect, pair, forget; looking for new ones). Read with nmcli and
 //! bluetoothctl every 5 s while it's open; connecting on a thread, its failure in the shell's words.
 
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -177,11 +177,34 @@ pub struct State { pub tab: usize, pub open: Option<String>, pub asking: bool, p
 pub enum Hit { Tab(usize), Switch, Rescan, Row(String), Expand(String), Eye, Connect(String), Forget(String), Disconnect, Wired(String, bool), BtRow(String), BtSwitch, Discover, TurnOn }
 
 /// connecting (on a thread): nmcli's code and what it said
+/// The password goes to nmcli on its input (`--ask`: its own prompt, answered here), never on
+/// its command line: a command line is there for every user of the computer to read (ps) for as
+/// long as the program runs, up to the 45 seconds a connection may take
 pub fn connect(ssid: &str, pw: &str) -> (i32, String) {
+    use std::io::Write;
     // (its words read by `trouble`: in English whatever the session's language)
-    let o = if pw.is_empty() { crate::reap::plain_words(&mut Command::new("nmcli")).args(["-w", "45", "dev", "wifi", "connect", ssid]).output() }
-        else { crate::reap::plain_words(&mut Command::new("sh")).args(["-c", "if [ \"$(nmcli -g connection.type connection show id \"$1\" 2>/dev/null)\" = 802-11-wireless ]; then nmcli connection delete id \"$1\" >/dev/null 2>&1; fi; exec nmcli -w 45 dev wifi connect \"$1\" password \"$2\"", "sh", ssid, pw]).output() };
-    match o { Ok(o) => (o.status.code().unwrap_or(1), String::from_utf8_lossy(&o.stderr).to_string()), Err(e) => (1, e.to_string()) }
+    if pw.is_empty() {
+        let o = crate::reap::plain_words(&mut Command::new("nmcli")).args(["-w", "45", "dev", "wifi", "connect", ssid]).output();
+        return match o { Ok(o) => (o.status.code().unwrap_or(1), String::from_utf8_lossy(&o.stderr).to_string()), Err(e) => (1, e.to_string()) };
+    }
+    // (a saved one of that name, with the password that didn't work: gone first)
+    let _ = crate::reap::plain_words(&mut Command::new("sh")).args(["-c", "if [ \"$(nmcli -g connection.type connection show id \"$1\" 2>/dev/null)\" = 802-11-wireless ]; then nmcli connection delete id \"$1\" >/dev/null 2>&1; fi", "sh", ssid])
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    let child = crate::reap::plain_words(&mut Command::new("nmcli")).args(["--ask", "-w", "45", "dev", "wifi", "connect", ssid])
+        .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn();
+    let mut child = match child { Ok(c) => c, Err(e) => return (1, e.to_string()) };
+    // (one line, then its input ends: asked a second time (a wrong password), nmcli gives up)
+    if let Some(mut i) = child.stdin.take() { let _ = writeln!(i, "{pw}"); }
+    match child.wait_with_output() {
+        Ok(o) => {
+            let code = o.status.code().unwrap_or(1);
+            let mut said = String::from_utf8_lossy(&o.stderr).to_string();
+            // (given up at its second prompt, it says nothing: the password it was, as `trouble` reads it)
+            if code != 0 && said.trim().is_empty() { said = "Error: Secrets were required, but not provided.".into(); }
+            (code, said)
+        }
+        Err(e) => (1, e.to_string()),
+    }
 }
 
 /// what went wrong, as the shell says it; whether to ask for the password again

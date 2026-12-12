@@ -346,6 +346,8 @@ impl Gl {
 struct State {
     compositor: Option<(u32, u32)>, layer_shell: Option<(u32, u32)>, viewporter: Option<(u32, u32)>,
     outputs: Vec<(u32, *mut Proxy, String)>,
+    /// screens unplugged (switched off) since last looked at: their globals' names
+    removed: Vec<u32>,
 }
 
 /// one screen's surface's news (its listeners' data)
@@ -362,7 +364,10 @@ unsafe extern "C" fn reg_global(data: *mut c_void, _r: *mut Proxy, name: u32, if
         _ => {}
     }
 }
-unsafe extern "C" fn reg_remove(_d: *mut c_void, _r: *mut Proxy, _n: u32) {}
+unsafe extern "C" fn reg_remove(data: *mut c_void, _r: *mut Proxy, name: u32) {
+    let st = &mut *(data as *mut State);
+    if st.outputs.iter().any(|o| o.0 == name) { st.removed.push(name); }
+}
 static REG_LISTENER: [unsafe extern "C" fn(); 2] = unsafe { [std::mem::transmute::<*const (), unsafe extern "C" fn()>(reg_global as *const ()), std::mem::transmute::<*const (), unsafe extern "C" fn()>(reg_remove as *const ())] };
 
 unsafe extern "C" fn out_geometry(_d: *mut c_void, _o: *mut Proxy, _x: i32, _y: i32, _pw: i32, _ph: i32, _sp: i32, _mk: *const c_char, _md: *const c_char, _t: i32) {}
@@ -426,6 +431,8 @@ type Anim = (f32, f64, bool, Option<std::time::Instant>);
 /// a screen the video plays on
 struct Screen {
     id: u32, ev: *mut Ev, surface: *mut Proxy, ls: *mut Proxy, viewport: Option<*mut Proxy>,
+    /// the screen's wl_output global it's on (gone with it when the monitor's switched off)
+    out: u32,
     win: *mut c_void, esurf: *mut c_void, sw: i32, sh: i32, scale: i32, bw: i32, bh: i32,
     anim: Option<Anim>, leaving: bool, shown: bool, ready: bool, opaque: bool, waiting: bool, paused: bool, sound: bool,
     /// its picture has to come from the texture again (it was drawn straight on, or it's new)
@@ -446,7 +453,7 @@ fn buf_size(sw: i32, sh: i32, scale: i32, q: f64, vp: bool) -> (i32, i32) {
 /// a surface on screen `name`'s background layer, the whole screen, taking no input, with EGL on it
 unsafe fn add_screen(c: &Ctx, id: u32, name: &str, scale: i32, quality: f64, anim: Option<Anim>) -> Result<Screen, String> {
     let (wl, m) = (&c.wl, c.wl.marshal);
-    let Some(output) = (&*c.st).outputs.iter().find(|o| o.2 == name).map(|o| o.1) else { return Err(format!("no screen {name}")) };
+    let Some((out, output)) = (&*c.st).outputs.iter().find(|o| o.2 == name && !o.1.is_null()).map(|o| (o.0, o.1)) else { return Err(format!("no screen {name}")) };
     let ev: *mut Ev = Box::into_raw(Box::default());
     let surface = m(c.compositor, 0, wl.surface_iface, (wl.get_version)(c.compositor), 0, null_mut::<c_void>());
     let region = m(c.compositor, 1, wl.region_iface, (wl.get_version)(c.compositor), 0, null_mut::<c_void>());
@@ -471,7 +478,7 @@ unsafe fn add_screen(c: &Ctx, id: u32, name: &str, scale: i32, quality: f64, ani
     let esurf = (c.egl.create_window_surface)(c.dpy, c.config, win, null());
     if esurf.is_null() || (c.egl.make_current)(c.dpy, esurf, esurf, c.ctx) == 0 { return Err("EGL surface failed".into()) }
     (c.egl.swap_interval)(c.dpy, 0);
-    Ok(Screen { id, ev, surface, ls, viewport, win, esurf, sw, sh, scale, bw, bh, anim, leaving: false, shown: false, ready: false, opaque: false, waiting: false, paused: false, sound: false, stale: true, drawn: 0, wait_since: None })
+    Ok(Screen { id, ev, surface, ls, viewport, out, win, esurf, sw, sh, scale, bw, bh, anim, leaving: false, shown: false, ready: false, opaque: false, waiting: false, paused: false, sound: false, stale: true, drawn: 0, wait_since: None })
 }
 
 /// a screen's surface gone
@@ -607,7 +614,26 @@ unsafe fn run(screen: &str, file: &str, cfg: &serde_json::Value) -> Result<(), S
         if r > 0 && p[0].revents & libc::POLLIN != 0 { (wl.read_events)(display); } else { (wl.cancel_read)(display); }
         if (wl.dispatch_pending)(display) < 0 { break 'run Err("Wayland connection lost".into()); }
         if p[0].revents & (libc::POLLERR | libc::POLLHUP) != 0 { break 'run Err("Wayland connection lost".into()); }
-        // (a screen gone (unplugged): its surface let go)
+        // (a monitor switched off or unplugged: its screen's surface let go, its output forgotten
+        // (it kept its name, and the monitor back again got the video on the dead one: nothing
+        // played); one plugged in after the start: bound, so its name is known)
+        let removed: Vec<u32> = std::mem::take(&mut (*c.st).removed);
+        if !removed.is_empty() {
+            let mut k = 0;
+            while k < screens.len() {
+                if removed.contains(&screens[k].out) { let sc = screens.remove(k); say(&format!("gone {}", sc.id)); drop_screen(&c, sc); } else { k += 1; }
+            }
+            for o in (&*c.st).outputs.iter().filter(|o| removed.contains(&o.0) && !o.1.is_null()) { m(o.1, 0, null(), 4, 1); }
+            (&mut *c.st).outputs.retain(|o| !removed.contains(&o.0));
+        }
+        let fresh: Vec<usize> = (&*c.st).outputs.iter().enumerate().filter(|(_, o)| o.1.is_null()).map(|(i, _)| i).collect();
+        for i in fresh {
+            let o = bind((&*c.st).outputs[i].0, wl.output_iface, 4);
+            (&mut *c.st).outputs[i].1 = o;
+            (wl.add_listener)(o, OUT_LISTENER.as_ptr() as *const c_void, c.st as *mut c_void);
+            // (its name, before the shell asks for a surface on it)
+            (wl.roundtrip)(display);
+        }
         let mut k = 0;
         while k < screens.len() {
             if (*screens[k].ev).closed { let sc = screens.remove(k); say(&format!("gone {}", sc.id)); drop_screen(&c, sc); } else {

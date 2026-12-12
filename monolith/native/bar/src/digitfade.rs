@@ -52,6 +52,13 @@ pub fn dur() -> f32 { if crate::draw::animations_on() { crate::draw::ms(420.0) }
 /// the character `ch` drawn at place `idx` of part `tag` of the clock being drawn: None when it's
 /// settled, else what it was and how far along the change is (0 … 1)
 pub fn step(tag: u32, idx: usize, ch: char) -> Option<(char, f32)> {
+    // (a clock drawing its change itself (dots, flaps, a glitch): what's being recorded can't be
+    // drawn again from text alone)
+    if SCOPE.with(|s| s.get()).is_some() { REC.with(|r| if let Some(r) = r.borrow_mut().as_mut() { r.other = true; }); }
+    step_in(tag, idx, ch)
+}
+
+fn step_in(tag: u32, idx: usize, ch: char) -> Option<(char, f32)> {
     let id = SCOPE.with(|s| s.get())?;
     let d = dur();
     SLOTS.with(|m| {
@@ -94,7 +101,20 @@ pub fn alpha(c: tiny_skia::Color, a: f32) -> tiny_skia::Color { let mut x = c; x
 /// ends (as text_k)
 #[allow(clippy::too_many_arguments)]
 pub fn text_k(p: &mut crate::draw::Painter, pm: &mut tiny_skia::PixmapMut, tag: u32, s: &str, x: f32, mid: f32, px: f32, col: tiny_skia::Color, k: u8) -> f32 {
-    if SCOPE.with(|c| c.get()).is_none() { return p.text_k(pm, s, x, mid, px, col, k); }
+    let Some(scope) = SCOPE.with(|c| c.get()) else { return p.text_k(pm, s, x, mid, px, col, k) };
+    // (recording the picture without its digits: each place's change noted, nothing drawn; the
+    // call kept, to be drawn over that picture, now and on each frame of the change)
+    let base = REC.with(|r| r.borrow().as_ref().is_some_and(|r| r.base));
+    if base {
+        let mut cx = x;
+        for (i, ch) in s.chars().enumerate() {
+            let _ = step_in(tag, i, ch);
+            let mut b = [0u8; 4];
+            cx += p.width_k(ch.encode_utf8(&mut b), px, k);
+        }
+        REC.with(|r| if let Some(r) = r.borrow_mut().as_mut() { r.calls.push(Call { scope, tag, s: s.to_string(), x, mid, px, col, k, end: cx }); });
+        return cx;
+    }
     let mut cx = x;
     for (i, ch) in s.chars().enumerate() {
         let mut b = [0u8; 4];
@@ -113,6 +133,113 @@ pub fn text_k(p: &mut crate::draw::Painter, pm: &mut tiny_skia::PixmapMut, tag: 
         }
     }
     cx
+}
+
+/// one clock text drawn while recording (text_k's arguments, where it ended)
+#[derive(Clone)]
+pub struct Call { scope: u64, tag: u32, s: String, x: f32, mid: f32, px: f32, col: tiny_skia::Color, k: u8, end: f32 }
+
+/// a picture's clock texts, drawn apart from it (#43: a bar's seconds changing drew the whole bar
+/// again for each frame of the 420 ms change, about 25 a second; now only the digits' corner)
+#[derive(Clone, Default)]
+pub struct Rec { pub calls: Vec<Call>, /// a clock that draws its change itself: not drawn from these alone
+    pub other: bool, base: bool,
+    /// the bar's visualiser, likewise: how to draw it for given levels, and the box it's in (px)
+    pub vis: Vec<(VisDraw, (f32, f32, f32, f32))> }
+
+/// a visualiser drawn for the levels it's given
+pub type VisDraw = std::rc::Rc<dyn Fn(&mut tiny_skia::PixmapMut, &[f32])>;
+
+/// pictures being recorded apart: what draws fast-changing parts asks, to note itself instead
+pub fn recording() -> bool { REC.with(|r| r.borrow().as_ref().is_some_and(|r| r.base)) }
+/// a visualiser noted, to be drawn over the picture with each new set of levels
+pub fn note_vis(f: VisDraw, rect: (f32, f32, f32, f32)) { REC.with(|r| if let Some(r) = r.borrow_mut().as_mut() { r.vis.push((f, rect)); }); }
+
+thread_local! {
+    static REC: RefCell<Option<Rec>> = const { RefCell::new(None) };
+}
+
+/// from here, the clock texts drawn are noted and left out of the picture (drawn after with `replay`)
+pub fn record() { REC.with(|r| *r.borrow_mut() = Some(Rec { base: true, ..Default::default() })); }
+/// what was noted since `record`
+pub fn recorded() -> Rec { REC.with(|r| r.borrow_mut().take()).unwrap_or_default() }
+
+impl Rec {
+    /// the texts drawn, each as its clock shows it now (a change on its way: that far along)
+    pub fn replay(&self, p: &mut crate::draw::Painter, pm: &mut tiny_skia::PixmapMut, levels: &[f32]) {
+        for (f, _) in &self.vis { f(pm, levels); }
+        for c in &self.calls { scoped(Some(c.scope), || { text_k(p, pm, c.tag, &c.s, c.x, c.mid, c.px, c.col, c.k); }); }
+    }
+    /// every box that changes from frame to frame: the digits' reach and each visualiser's box
+    pub fn areas(&self, w: u32, h: u32) -> Vec<(u32, u32, u32, u32)> {
+        let cl = |v: f32, m: u32| v.clamp(0.0, m as f32);
+        let mut out: Vec<(u32, u32, u32, u32)> = self.reach(w, h).into_iter().collect();
+        for (_, (x0, y0, x1, y1)) in &self.vis {
+            let b = (cl(x0.floor(), w) as u32, cl(y0.floor(), h) as u32, cl(x1.ceil(), w) as u32, cl(y1.ceil(), h) as u32);
+            if b.2 > b.0 && b.3 > b.1 { out.push(b); }
+        }
+        out
+    }
+    /// the pixels they can reach, whatever they show (a digit rising out or coming up from below
+    /// included): x0, y0, x1, y1 inside `w`×`h`; None with no texts
+    pub fn reach(&self, w: u32, h: u32) -> Option<(u32, u32, u32, u32)> {
+        let mut r: Option<(f32, f32, f32, f32)> = None;
+        for c in &self.calls {
+            // (a glyph's ink: up to about its size above and below the middle with the lift, a
+            // little past its advance on both sides)
+            let (x0, x1) = (c.x - c.px * 0.25 - 2.0, c.end + c.px * 0.25 + 2.0);
+            let (y0, y1) = (c.mid - c.px - 2.0, c.mid + c.px + 2.0);
+            r = Some(match r { None => (x0, y0, x1, y1), Some(o) => (o.0.min(x0), o.1.min(y0), o.2.max(x1), o.3.max(y1)) });
+        }
+        let (x0, y0, x1, y1) = r?;
+        let cl = |v: f32, m: u32| v.clamp(0.0, m as f32);
+        let (x0, y0, x1, y1) = (cl(x0.floor(), w) as u32, cl(y0.floor(), h) as u32, cl(x1.ceil(), w) as u32, cl(y1.ceil(), h) as u32);
+        (x1 > x0 && y1 > y0).then_some((x0, y0, x1, y1))
+    }
+}
+
+#[cfg(test)]
+mod rec_test {
+    use super::*;
+    /// a picture recorded without its digits and drawn with them is the picture drawn at once, on
+    /// every frame of a change; and the digits stay inside their reach
+    #[test]
+    fn digits_apart_are_the_same_picture() {
+        let mut p = crate::draw::Painter::new();
+        let (w, h) = (220u32, 48u32);
+        let col = tiny_skia::Color::from_rgba8(230, 230, 240, 255);
+        let draw = |p: &mut crate::draw::Painter, pm: &mut tiny_skia::PixmapMut, t: &str| {
+            pm.fill(tiny_skia::Color::from_rgba8(20, 20, 30, 255));
+            scope(Some(bar(7)));
+            text_k(p, pm, 0, t, 40.0, 24.0, 22.0, col, 3);
+            scope(None);
+        };
+        let mut whole = tiny_skia::Pixmap::new(w, h).unwrap();
+        draw(&mut p, &mut whole.as_mut(), "09:30:36");
+        // (the next second: recorded apart, then drawn together)
+        let mut base = tiny_skia::Pixmap::new(w, h).unwrap();
+        record();
+        draw(&mut p, &mut base.as_mut(), "09:30:37");
+        let rec = recorded();
+        assert_eq!(rec.calls.len(), 1);
+        assert!(!rec.other);
+        let plain = base.clone();
+        let mut apart = base.clone();
+        rec.replay(&mut p, &mut apart.as_mut(), &[]);
+        // (the same, drawn at once by a second clock that saw the same change at the same time)
+        let mut at_once = tiny_skia::Pixmap::new(w, h).unwrap();
+        at_once.fill(tiny_skia::Color::from_rgba8(20, 20, 30, 255));
+        scope(Some(bar(7)));
+        text_k(&mut p, &mut at_once.as_mut(), 0, "09:30:37", 40.0, 24.0, 22.0, col, 3);
+        scope(None);
+        let differ = apart.data().iter().zip(at_once.data()).filter(|(a, b)| (**a as i32 - **b as i32).abs() > 2).count();
+        assert!(differ < 8, "{differ} bytes differ");
+        let (x0, y0, x1, y1) = rec.reach(w, h).unwrap();
+        for y in 0..h { for x in 0..w {
+            let i = ((y * w + x) * 4) as usize;
+            if apart.data()[i..i + 4] != plain.data()[i..i + 4] { assert!(x >= x0 && x < x1 && y >= y0 && y < y1, "ink at {x},{y} outside {x0},{y0}..{x1},{y1}"); }
+        } }
+    }
 }
 
 /// the Dot clocks' own change, for one dot of a digit's grid at (`row`, `col`): the old digit's dots

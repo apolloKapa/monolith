@@ -146,8 +146,9 @@ def gtk_colours(c):
     dark = luminance(c["surface"]) < 0.2
     shade = "rgba(0,0,0,0.36)" if dark else "rgba(0,0,0,0.07)"
     border = c.get("outline_variant", c["surface_container_highest"])
-    sel = mix(c["surface_container_low"], c["primary"], 0.32)
-    sel_off = mix(c["surface_container_low"], c["primary"], 0.2)
+    tint = mix(c["surface_container_low"], c["on_surface"], 0.5) if grey_selection() else c["primary"]
+    sel = mix(c["surface_container_low"], tint, 0.32)
+    sel_off = mix(c["surface_container_low"], tint, 0.2)
     return {
         "accent_color": c["primary"], "accent_bg_color": c["primary"], "accent_fg_color": c["on_primary"],
         "window_bg_color": c["surface"], "window_fg_color": c["on_surface"],
@@ -276,11 +277,26 @@ def gtk(c, mode, on=True):
         set_gtk_theme(base + ("-dark" if mode != "light" else ""))
 
 
+def grey_selection():
+    """Settings → Colours → Grey selections: what's picked or under the pointer in apps a soft grey,
+    not the accent (#35: a pink hover in Luciole)"""
+    try:
+        return json.load(open(CONF + "/monolith/next.json")).get("apps", {}).get("greySelection") is True
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def qt(c, on=True):
+    link = c["primary"]
+    if grey_selection():
+        c = dict(c)
+        dark = luminance(c["surface"]) < 0.2
+        c["primary"] = mix(c["surface_container_highest"], c["on_surface"], 0.12 if dark else 0.06)
+        c["on_primary"] = c["on_surface"]
     # QPalette roles, in the order qt6ct/qt5ct expect
     roles = [c["on_surface"], c["surface_container_high"], c["surface_container_highest"], c["surface_container_high"],
              c["surface_container_lowest"], c["surface_container"], c["on_surface"], "#ffffff", c["on_surface"],
-             c["surface_container_low"], c["surface"], "#000000", c["primary"], c["on_primary"], c["primary"],
+             c["surface_container_low"], c["surface"], "#000000", c["primary"], c["on_primary"], link,
              c["tertiary"], c["surface_container"], "#000000", c["surface_container_highest"], c["on_surface"], c["outline"]]
     disabled = [mix(x, c["surface"], 0.5) for x in roles]
     for app in ("qt6ct", "qt5ct"):

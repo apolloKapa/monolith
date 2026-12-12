@@ -281,7 +281,12 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     if v.tab == 6 {
         if let Some((mv, mh)) = &v.media {
             let pos = v.motion.borrow_mut().to(crate::draw::mid("mediatab", 0), mv.tab as f32, 260.0, crate::draw::OUT_CUBIC);
-            crate::mediapage::draw(p, pm, y0 + NAV_Y, s, (wf, hf), mv, &mut mh.borrow_mut(), pos);
+            // (its controls as this picture has them: forgotten only here, where it's drawn. Forgotten
+            // with every frame, a frame that only blends two pictures left none, and with the page
+            // drawn once a second the equaliser's controls were mostly not there to press)
+            let mut hh = mh.borrow_mut();
+            hh.clear();
+            crate::mediapage::draw(p, pm, y0 + NAV_Y, s, (wf, hf), mv, &mut hh, pos);
         }
         page_in(pm, &head_bg, y0 + NAV_Y, s, pg_k);
         if progress < 0.999 {
@@ -294,12 +299,14 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         // (the Network page draws itself, into its own hits; cut at the page's bottom)
         if let Some((d, st, nh, nhov)) = v.net {
             let ph = hf - (y0 + NAV_Y) - 10.0;
-            if let Some(mut layer) = tiny_skia::Pixmap::new(pm.width(), pm.height()) {
+            if let Some(mut layer) = crate::draw::scratch(pm.width(), pm.height()) {
                 // (a tab picked: the highlight glides to it and its page slides in from that side; the
                 // page before isn't shown under it, the two ran through each other)
                 let pos = v.motion.borrow_mut().to(crate::draw::mid("nettab", 0), st.tab as f32, 260.0, crate::draw::OUT_CUBIC);
                 let off = pos - st.tab as f32;
-                crate::netpage::draw(p, &mut layer.as_mut(), y0 + NAV_Y, s, wf - 2.0 * PAD, d, st, nhov, &mut nh.borrow_mut(), true, pos);
+                let mut hh = nh.borrow_mut();
+                hh.clear();
+                crate::netpage::draw(p, &mut layer.as_mut(), y0 + NAV_Y, s, wf - 2.0 * PAD, d, st, nhov, &mut hh, true, pos);
                 if off.abs() > 0.004 {
                     let cut = y0 + NAV_Y + 46.0;
                     crate::draw::blit_clip(pm, &layer, 0.0, (y0 + NAV_Y) * s, pm.width() as f32, 46.0 * s);
@@ -342,8 +349,9 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     hits.push((ax, ay, 44.0, 44.0, Hit::Avatar));
     let hr = crate::stats::clock_parts().0 .0;
     let hello = if hr < 5 { "Good night" } else if hr < 12 { "Good morning" } else if hr < 18 { "Good afternoon" } else { "Good evening" };
-    p.text_k(pm, &format!("{hello}, {}", v.user), (ax + 44.0 + 12.0) * s, (ny + 17.5) * s, 16.0 * s, text, 5);
-    let line2 = if v.uptime.is_empty() { v.date.to_string() } else { format!("{}  ·  up {}", v.date, v.uptime) };
+    // (the greeting in your language: whole, with your name in it, it had no translation (#44))
+    p.text_k(pm, &format!("{}, {}", crate::i18n::tr(hello), v.user), (ax + 44.0 + 12.0) * s, (ny + 17.5) * s, 16.0 * s, text, 5);
+    let line2 = if v.uptime.is_empty() { v.date.to_string() } else { format!("{}  ·  {}", v.date, crate::i18n::trf("up {}", &[&v.uptime])) };
     p.text_k(pm, &line2, (ax + 44.0 + 12.0) * s, (ny + 37.0) * s, 12.0 * s, sub, 0);
     }
     // the tabs
@@ -537,7 +545,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     let pw = (right_w - 4.0 * 8.0) / 5.0;
     let danger = p.colors.m("error", (255, 180, 171), 1.0);
     let on_error = p.colors.m("on_error", (255, 255, 255), 1.0);
-    for (i, (ic, label)) in [("lock", "Lock"), ("bedtime", "Sleep"), ("logout", "Log out"), ("restart_alt", "Restart"), ("power_settings_new", "Off")].iter().enumerate() {
+    for (i, (ic, label)) in [("lock", "Lock"), ("bedtime", "Sleep"), ("logout", "Log out"), ("restart_alt", "Restart"), ("power_settings_new", "Shut down")].iter().enumerate() {
         let x = right_x + i as f32 * (pw + 8.0);
         let hov = v.hover == Some(Hit::Power(i));
         let hk = mo.to(id("ccpw", i), hov as u8 as f32, 150.0, OUT_CUBIC);
@@ -549,10 +557,12 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         let say = if i > 0 && (level > 0.0 || v.hint == Some(i)) && level < 1.0 { "Hold…" } else { label };
         let ink = if i == 4 { danger } else { text };
         glyph_f(p, pm, ic, x + pw / 2.0, py + 24.0, 22.0, ink, s, hov);
-        centered(p, pm, say, x + pw / 2.0, py + 46.0, 11.0, if i == 4 { danger } else { sub }, 0, s);
+        // (smaller when your language's word is wider than the button: "Herunterfahren")
+        let fit = (11.0 * ((pw - 8.0) * s / p.width_k(say, 11.0 * s, 0).max(1.0)).min(1.0)).max(8.0);
+        centered(p, pm, say, x + pw / 2.0, py + 46.0, fit, if i == 4 { danger } else { sub }, 0, s);
         // (held: the error colour sweeping across, the face in its ink over it)
         if level > 0.0 {
-            if let Some(mut layer) = tiny_skia::Pixmap::new(pm.width(), pm.height()) {
+            if let Some(mut layer) = crate::draw::scratch(pm.width(), pm.height()) {
                 let mut lm = layer.as_mut();
                 // (the red in the button's shape as it is: pressed, it's a little smaller)
                 let (fx, fy, fw, fh) = (x + pw * (1.0 - sc) / 2.0, py + 32.0 * (1.0 - sc), pw * sc, 64.0 * sc);
@@ -597,7 +607,7 @@ fn controls_fluid(p: &mut Painter, pm: &mut PixmapMut, v: &View, s: f32, y0: f32
     let px = (30.0 * (316.0 / widest.max(1.0)).min(1.0)).max(16.0);
     p.text_k(pm, hello, 44.0 * s, (y0 + 72.0) * s, px * s, text, 3);
     p.text_k(pm, v.user, 44.0 * s, (y0 + 72.0 + px * 1.3) * s, px * s, text, 3);
-    let line2 = if v.uptime.is_empty() { v.date.to_string() } else { format!("{}  ·  up {}", v.date, v.uptime) };
+    let line2 = if v.uptime.is_empty() { v.date.to_string() } else { format!("{}  ·  {}", v.date, crate::i18n::trf("up {}", &[&v.uptime])) };
     p.text_k(pm, &line2, 44.0 * s, (y0 + 72.0 + px * 1.3 + px * 0.6 + 16.0) * s, 11.5 * s, sub, 0);
     // the tabs, in a column
     let (tx, ty, tw, row) = (40.0, y0 + 200.0, 150.0, 44.0);
@@ -694,7 +704,7 @@ fn controls_fluid(p: &mut Painter, pm: &mut PixmapMut, v: &View, s: f32, y0: f32
     // the power buttons, round (sleep, log out, restart and off are held)
     let (py, ph) = (y0 + 522.0, 66.0);
     let pw = (lw - 4.0 * 8.0) / 5.0;
-    for (i, label) in ["Lock", "Sleep", "Log out", "Restart", "Off"].iter().enumerate() {
+    for (i, label) in ["Lock", "Sleep", "Log out", "Restart", "Shut down"].iter().enumerate() {
         let x = lx + i as f32 * (pw + 8.0);
         let hk = mo.to(id("ccpw", i), (v.hover == Some(Hit::Power(i))) as u8 as f32, 150.0, OUT_CUBIC);
         let dk = mo.to(id("ccpd", i), (v.pressed == Some(Hit::Power(i))) as u8 as f32, 160.0, OUT_CUBIC);
@@ -708,7 +718,7 @@ fn controls_fluid(p: &mut Painter, pm: &mut PixmapMut, v: &View, s: f32, y0: f32
         centered(p, pm, say, x + pw / 2.0, py + ph / 2.0, 11.0, ink, 5, s);
         // (held: the error colour sweeping across, its word in its ink over it)
         if level > 0.0 {
-            if let Some(mut layer) = tiny_skia::Pixmap::new(pm.width(), pm.height()) {
+            if let Some(mut layer) = crate::draw::scratch(pm.width(), pm.height()) {
                 let mut lm = layer.as_mut();
                 blob(&mut lm, fx * s, fy * s, fw * s, fh * s, fh * 0.47 * s, danger);
                 centered(p, &mut lm, say, x + pw / 2.0, py + ph / 2.0, 11.0, on_error, 5, s);

@@ -33,7 +33,7 @@ fn which_player() -> &'static str {
 pub fn icon(page: &str, title: &str, v: &Value) -> Option<&'static str> {
     match (page, title) {
         ("Notifications", "Thrown away") => Some(match word(v, "notifications.throw", "theme").as_str() { "fall" => "sports_baseball", "slide" => "swipe_right", "rip" => "content_cut", _ => "auto_awesome" }),
-        ("Menus", "Menus come out of the bar") => Some(if word(v, "bar.position", "top") == "bottom" { "vertical_align_top" } else { "vertical_align_bottom" }),
+        ("Menus", "Menus come out of the bar") => Some(if bar_edge(v) == "bottom" { "vertical_align_top" } else { "vertical_align_bottom" }),
         _ => None,
     }
 }
@@ -140,7 +140,7 @@ pub fn desc(page: &str, title: &str, v: &Value) -> Option<String> {
         },
         ("Notifications", "While an app is fullscreen") => match word(v, "notifications.fullscreen", "other").as_str() { "show" => "They pop up over it as usual", "other" => "They pop up on another screen (with one screen, or all fullscreen: they wait). Urgent ones always show", _ => "They wait, then one summary comes up when you leave fullscreen. Urgent ones always show" }.into(),
         ("Notifications", "Thrown away") => match word(v, "notifications.throw", "theme").as_str() { "fall" => "Swipe one away and it falls down the screen like a thrown ball: as fast as you flicked it, spinning, bouncing off the sides".to_string(), "slide" => "Swipe one away and it slides off to the side".to_string(), "rip" => "Island: pull one and it stretches out of the bar, harder the further you pull, until it rips off; let go and it flies off the way you flung it. Elsewhere it slides off".to_string(), _ => if cyber() { "Swipe one away and it goes the way your style makes things go".to_string() } else { "Swipe one away and it goes the way your style makes things go (this one has no effect of its own, so it slides off)".to_string() } },
-        ("Notifications", "Style") => if matches!(word(v, "bar.position", "top").as_str(), "left" | "right") { "With the bar down a side there's no bar along the top to come out of: they drop in at the top of the screen".into() } else if matches!(word(v, "notifications.style", "island").as_str(), "side" | "corner") { "Side: cards stack at an edge or corner of the screen, like before".into() } else { "Island: they drop out of the bar at the top (a card under a floating bar)".into() },
+        ("Notifications", "Style") => if matches!(bar_edge(v).as_str(), "left" | "right") { "With the bar down a side there's no bar along the top to come out of: they drop in at the top of the screen".into() } else if matches!(word(v, "notifications.style", "island").as_str(), "side" | "corner") { "Side: cards stack at an edge or corner of the screen, like before".into() } else { "Island: they drop out of the bar at the top (a card under a floating bar)".into() },
         ("Desktop", "Desktop widgets") => { let it = get(v, "widgets.items"); let n = it.as_array().map(|a| a.len()).or_else(|| it.as_object().map(|o| o.len())).unwrap_or(5); format!("{n} on your desktops. Opens the editor on the screen you're on") }
         ("Desktop", "Picture widget's picture") => { let f = word(v, "widgets.imagePath", ""); let home = std::env::var("HOME").unwrap_or_default(); format!("{}. For picture widgets without their own (pick one per widget in the editor, or drop a picture on it)", if f.is_empty() { "None yet".to_string() } else if !home.is_empty() && f.starts_with(&home) { format!("~{}", &f[home.len()..]) } else { f }) }
         ("WallPlaylist", "Change the wallpaper by itself") | ("WallPlaylist", "From") | ("WallPlaylist", "Favourites") => {
@@ -318,7 +318,7 @@ fn fetch_upcoming() -> Option<String> {
     let safe = |v: &str| v.chars().all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c)) && !v.contains("..");
     let slug = val("REPO_SLUG").filter(|v| safe(v)).unwrap_or_else(|| "apolloKapa/monolith".into());
     let branch = val("MONOLITH_BRANCH").filter(|v| safe(v)).unwrap_or_else(|| "main".into());
-    let o = std::process::Command::new("curl").args(["-fsSL", "--max-time", "20", &format!("https://raw.githubusercontent.com/{slug}/{branch}/monolith/native/bar/CHANGELOG.md")]).output().ok()?;
+    let o = std::process::Command::new("curl").args(["-fsSL", "--proto", "=https", "--max-time", "20", &format!("https://raw.githubusercontent.com/{slug}/{branch}/monolith/native/bar/CHANGELOG.md")]).output().ok()?;
     o.status.success().then(|| String::from_utf8_lossy(&o.stdout).to_string())
 }
 
@@ -335,9 +335,22 @@ thread_local! {
     static CL_ROWS: std::cell::RefCell<Option<((Vec<usize>, bool, Vec<usize>, u32, u32), std::rc::Rc<Vec<ClRow>>)>> = const { std::cell::RefCell::new(None) };
 }
 
+/// how many versions the changelog keeps: the one you have and the 4 before it (and, an update
+/// waiting, what it brings above them). Older ones are gone, here and from CHANGELOG.md
+const VERSIONS_KEPT: usize = 5;
+
 /// the changelog to show: the update's when one is waiting (with the versions it brings first),
-/// else this build's; and how many of the first versions come with the update
+/// else this build's; and how many of the first versions come with the update. Either way only
+/// up to the one you have and the 4 before it
 fn changelog_shown() -> (Vec<&'static Version>, usize) {
+    let (mut log, coming) = changelog_all();
+    let have = version();
+    let at = log.iter().position(|v| v.number == have).unwrap_or(coming);
+    log.truncate(at.max(coming) + VERSIONS_KEPT);
+    (log, coming)
+}
+
+fn changelog_all() -> (Vec<&'static Version>, usize) {
     use std::sync::OnceLock;
     let mine = changelog();
     // (one kept from an earlier look: read once at the start)
@@ -387,7 +400,7 @@ pub fn changes_toggle(what: &str) {
     if what == "all" { u.1 = !u.1; return; }
     if let Ok(i) = what.parse::<usize>() { if !u.0.remove(&i) { u.0.insert(i); } }
 }
-const VERSIONS_FEW: usize = 4;
+const VERSIONS_FEW: usize = VERSIONS_KEPT;
 
 /// a small arrow, up or down (the icon font has no "less" one)
 fn chevron(pm: &mut tiny_skia::PixmapMut, cx: f32, cy: f32, up: bool, col: tiny_skia::Color, s: f32) {
@@ -961,9 +974,9 @@ pub const MENUS: &[(&str, &str, &str)] = &[("search", "Launcher (Search)", "sear
 pub const FLOAT_PLACES: &[(&str, &str)] = &[("center", "Middle of the screen"), ("top-center", "Top, under the bar"), ("bottom", "Bottom"), ("left", "Left side"), ("right", "Right side"), ("top-left", "Top left corner"), ("top-right", "Top right corner"), ("bottom-left", "Bottom left corner"), ("bottom-right", "Bottom right corner")];
 /// the bar's places for a menu (the bar's own edge left out of the screen's sides)
 pub fn bar_places(v: &Value) -> Vec<(&'static str, String, String)> {
-    let side = matches!(word(v, "bar.position", "top").as_str(), "left" | "right");
-    let grows = if word(v, "bar.position", "top") == "bottom" { "up" } else if side { "in" } else { "down" };
-    let edge = word(v, "bar.position", "top");
+    let side = matches!(bar_edge(v).as_str(), "left" | "right");
+    let grows = if bar_edge(v) == "bottom" { "up" } else if side { "in" } else { "down" };
+    let edge = bar_edge(v);
     let frame = if word(v, "bar.style", "") == "frame" { ", through the frame" } else { "" };
     let mut out = vec![("off", "Off: menus float".to_string(), "Menus open where the floating setting below says".to_string()),
         ("start", (if side { "From the bar, top" } else { "From the bar, left" }).to_string(), crate::i18n::trf("Grows {} out of the bar at its {} end", &[&(grows), &(if side { "top" } else { "left" })])),
@@ -974,6 +987,12 @@ pub fn bar_places(v: &Value) -> Vec<(&'static str, String, String)> {
     }
     out
 }
+/// the edge the bar is at now: in Desktop mode the taskbar's (its own setting, the dock's edge by
+/// default), else the bar's. The Menus page drew and named the bar at the top while Desktop mode's
+/// taskbar was at the bottom, where the menus really came out of
+pub fn bar_edge(v: &Value) -> String {
+    if crate::prefs::desk_on(v) { crate::island::Spec::desk_edge(v).to_string() } else { word(v, "bar.position", "top") }
+}
 /// a menu's own two choices as kept (out of the bar, where it floats): "same" / "" when it follows the defaults
 pub fn menu_own(v: &Value, id: &str) -> (String, String) {
     let outs = ["off", "start", "center", "end", "left", "right", "bottom"];
@@ -982,6 +1001,43 @@ pub fn menu_own(v: &Value, id: &str) -> (String, String) {
     let fl = if !own.is_empty() && own != "top" && !own.starts_with("bar-") { own.clone() } else { String::new() };
     let bar = if own_bar == "same" || outs.contains(&own_bar.as_str()) { own_bar } else if own == "top" { "center".into() } else if let Some(b) = own.strip_prefix("bar-") { b.to_string() } else if !fl.is_empty() { "off".into() } else { "same".into() };
     (bar, fl)
+}
+/// the bar's thickness in the little screens (parts of the screen across, down)
+pub const PREVIEW_BAR: (f32, f32) = (0.07, 0.13);
+/// where a menu opens, for the little screen by its row: the bar's edge, the menu's box on a
+/// screen 1 × 1 (x, y, w, h), and whether it comes out of the bar (joined to it) or floats
+pub fn menu_preview(v: &Value, id: &str) -> (String, (f32, f32, f32, f32), bool) {
+    let edge = bar_edge(v);
+    let (b, f) = menu_own(v, id);
+    let bar_now = if b == "same" { bar_default(v) } else { b };
+    // (the bar's thickness and the menu's size, in the screen's own parts across and down)
+    let (tx, ty) = PREVIEW_BAR;
+    let (w, h) = (0.3, 0.44);
+    let side = matches!(edge.as_str(), "left" | "right");
+    // (the room the bar leaves)
+    let (l0, t0, r0, b0) = (if edge == "left" { tx } else { 0.0 }, if edge == "top" { ty } else { 0.0 }, if edge == "right" { 1.0 - tx } else { 1.0 }, if edge == "bottom" { 1.0 - ty } else { 1.0 });
+    if bar_now != "off" {
+        let along = |at: &str, lo: f32, hi: f32, size: f32| match at { "start" => lo + 0.04, "end" => hi - size - 0.04, _ => (lo + hi - size) / 2.0 };
+        let r = match bar_now.as_str() {
+            "start" | "center" | "end" if side => { let y = along(&bar_now, 0.0, 1.0, h); if edge == "left" { (tx, y, w, h) } else { (1.0 - tx - w, y, w, h) } }
+            "start" | "center" | "end" => { let x = along(&bar_now, 0.0, 1.0, w); if edge == "bottom" { (x, 1.0 - ty - h, w, h) } else { (x, ty, w, h) } }
+            // (out of a side of the screen the bar isn't on)
+            "left" => (l0, (t0 + b0 - h) / 2.0, w, h),
+            "right" => (r0 - w, (t0 + b0 - h) / 2.0, w, h),
+            _ => ((l0 + r0 - w) / 2.0, b0 - h, w, h),
+        };
+        return (edge, r, true);
+    }
+    let at = if f.is_empty() { word(v, "menus.position", "center") } else { f };
+    let (mx, my) = (0.05, 0.08);
+    let (xl, xm, xr) = (l0 + mx, (l0 + r0 - w) / 2.0, r0 - mx - w);
+    let (yt, ym, yb) = (t0 + my, (t0 + b0 - h) / 2.0, b0 - my - h);
+    let (x, y) = match at.as_str() {
+        "top-center" | "top" => (xm, yt), "bottom" => (xm, yb), "left" => (xl, ym), "right" => (xr, ym),
+        "top-left" => (xl, yt), "top-right" => (xr, yt), "bottom-left" => (xl, yb), "bottom-right" => (xr, yb),
+        _ => (xm, ym),
+    };
+    (edge, (x, y, w, h), false)
 }
 pub fn bar_default(v: &Value) -> String {
     let b = word(v, "menus.barPlace", "");
@@ -1680,6 +1736,39 @@ fn mini_key(key: &str) -> Option<(usize, &str)> { let rest = key.strip_prefix("m
 
 /// one mini bar's card: its name and bin, its modules as chips to reorder or take out, every
 /// module as a chip to add, and room left for its controls (drawn by their rows after it)
+/// Mini bars: a big button for each screen, the one whose mini bars are below lit
+fn mini_screens(p: &mut Painter, mut pm: Option<&mut PixmapMut>, x: f32, y: f32, w: f32, s: f32, st: &Prefs, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> f32 {
+    let screens = crate::prefs::mini_screens();
+    if screens.is_empty() { return 0.0; }
+    let picked = crate::prefs::mini_pick(&screens);
+    let (container, high, _highest, text, sub, accent) = tones(p);
+    let acc_box = p.colors.m("primary_container", (60, 60, 80), 1.0);
+    let on_acc_box = p.colors.m("on_primary_container", (230, 230, 240), 1.0);
+    let (gap, h) = (12.0, 96.0);
+    let n = screens.len() as f32;
+    let bw = ((w - gap * (n - 1.0)) / n).max(120.0);
+    for (k, (name, what)) in screens.iter().enumerate() {
+        let bx = x + k as f32 * (bw + gap);
+        let on = *name == picked;
+        let hit = Hit::Set("mini:screen", crate::prefs::intern(name));
+        let count = st.v["bar"]["minis"].as_array().map_or(0, |a| a.iter().filter(|m| m["screen"].as_str().is_none_or(|x| x.is_empty() || x == name)).count());
+        if let Some(pm) = pm.as_deref_mut() {
+            let hov = st.hover.as_ref() == Some(&hit);
+            let (ow, oc) = crate::draw::outline(text, accent);
+            crate::prefs::boxed(pm, bx, y, bw, h, 20.0, if on { acc_box } else if hov { high } else { container }, if on { 0.0 } else { ow }, oc, s);
+            let (fg, fg2) = if on { (on_acc_box, on_acc_box) } else { (text, sub) };
+            crate::cc::glyph_f(p, pm, "desktop_windows", bx + 20.0 + 16.0, y + h / 2.0, 32.0, if on { on_acc_box } else { accent }, s, on);
+            let tx = bx + 20.0 + 32.0 + 16.0;
+            p.text_k(pm, name, tx * s, (y + h / 2.0 - 14.0) * s, 15.0 * s, fg, 5);
+            p.text_k(pm, what, tx * s, (y + h / 2.0 + 6.0) * s, 11.0 * s, fg2, 0);
+            let c = if count == 1 { "1 mini bar".to_string() } else { crate::i18n::trf("{} mini bars", &[&count]) };
+            p.text_k(pm, &c, tx * s, (y + h / 2.0 + 24.0) * s, 11.0 * s, fg2, 0);
+        }
+        hits.push((bx, y, bw, h, hit));
+    }
+    h
+}
+
 fn mini_card(p: &mut Painter, pm: Option<&mut PixmapMut>, i: usize, x: f32, y: f32, w: f32, s: f32, st: &Prefs, hits: &mut Vec<(f32, f32, f32, f32, Hit)>) -> f32 {
     let m = &st.v["bar"]["minis"][i];
     let mods: Vec<String> = m["modules"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
@@ -2370,6 +2459,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             return Some(d.mics.len() as f32 * 56.0 - 8.0);
         }
         k if k.starts_with("mini:card:") => { let i: usize = k[10..].parse().unwrap_or(0); return Some(mini_card(p, pm, i, x, y, w, s, st, hits)); }
+        "mini:screens" => return Some(mini_screens(p, pm, x, y, w, s, st, hits)),
         "snd:packs" => return Some(sound_packs(p, pm, x, y, w, s, st, hits)),
         "su:list" => return Some(startup_list(p, pm, x, y, w, s, st, hits)),
         "bind:apps" => return Some(bind_apps(p, pm, x, y, w, s, st, hits)),
@@ -2409,7 +2499,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
             } else { SINCE.with(|c| c.set(None)); }
             if let Some(pm) = pm {
                 let (_, high, highest, text, sub, accent) = tones(p);
-                let bottom = word(&st.v, "bar.position", "top") == "bottom";
+                let bottom = bar_edge(&st.v) == "bottom";
                 crate::prefs::boxed(pm, x, y, w, 170.0, 20.0, stage_fill(p, &st.v), 1.0, fade(text, 0.06), s);
                 let by = if bottom { y + 170.0 - 12.0 - 10.0 } else { y + 10.0 };
                 Painter::pill(pm, (x + (w - 150.0) / 2.0) * s, by * s, 150.0 * s, 12.0 * s, 6.0 * s, highest);
@@ -2926,6 +3016,12 @@ mod specs_test {
 
 #[cfg(test)]
 mod changelog_test {
+    /// the built-in changelog keeps only the newest versions (the one released and the 4 before)
+    #[test]
+    fn the_changelog_keeps_five_versions() {
+        let n = parse_changelog(include_str!("../CHANGELOG.md")).len();
+        assert!(n <= super::VERSIONS_KEPT + 1, "CHANGELOG.md has {n} versions: keep the newest {} (and an unreleased one)", super::VERSIONS_KEPT);
+    }
     use super::*;
     /// the changelog built in reads as versions, newest first, each with its changes
     #[test]

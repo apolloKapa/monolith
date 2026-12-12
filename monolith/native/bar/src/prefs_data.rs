@@ -253,6 +253,7 @@ pub static INDEX: &[(&str, &str, &str)] = &[
     ("DesktopMode", "Windows float", "Windows open floating, like on a desktop, and the ones already open float too (they go back into their tiles when Desktop mode is off). Each app's windows open as big as you last made them"),
     ("DesktopMode", "Remembered window sizes", ""),
     ("DesktopMode", "Title bars", ""),
+    ("DesktopMode", "Title bar colour", "The window's own colour, so the bar runs into it, or the theme's. See-through and blurred when the theme's Transparency is on"),
     ("DesktopMode", "Title bars on every window", ""),
     ("DesktopMode", "Double-click speed", ""),
     ("DesktopMode", "No title bar for", "Apps that draw their own bar (browsers, GNOME apps, Discord…), by app id, separated by commas. * matches anything"),

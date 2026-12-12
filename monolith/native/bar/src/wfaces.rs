@@ -412,7 +412,8 @@ fn wave_fill(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, value: 
     pb.close();
     let Some(path) = pb.finish() else { return };
     let Some(mut mask) = tiny_skia::Mask::new(pm.width(), pm.height()) else { return };
-    crate::faces::round_mask(&mut mask, x, y, w, h, r.min(w / 2.0).min(h / 2.0));
+    // (the card's own shape: exactly its corner, as the plate under it is drawn)
+    crate::draw::exact(|| crate::draw::box_mask(&mut mask, x, y, w, h, r.min(w / 2.0).min(h / 2.0)));
     let (from, to) = (lighter_col(col, 1.0 / 1.05), lighter_col(col, 1.18));
     let (a, b) = if horizontal { ((x, y), (x + w, y)) } else { ((x, y + h), (x, y)) };
     let mut paint = Paint { anti_alias: true, ..Default::default() };
@@ -420,14 +421,59 @@ fn wave_fill(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, value: 
     pm.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), Some(&mask));
 }
 
+/// a usage card's liquid: its level gliding from one reading to the next, its surface's wave and
+/// when it was last stirred
+struct Flow { from: f32, to: f32, since: std::time::Instant, phase: f32, at: std::time::Instant, stirred: std::time::Instant }
+thread_local! {
+    /// each reading's liquid (CPU, memory, temperature, disk), as its cards show it
+    static FLOW: std::cell::RefCell<std::collections::HashMap<&'static str, Flow>> = Default::default();
+}
+fn flow_key(kind: &str) -> &'static str { match kind { "cpu" => "cpu", "ram" => "ram", "temp" => "temp", _ => "disk" } }
+/// how long the level takes to a new reading (s), and how long the surface rolls after one (its
+/// last 0.7 s slowing to a stop: a reading every two seconds keeps it rolling)
+fn flow_times() -> (f32, f32) { (crate::draw::ms(800.0).max(0.001), 2.6) }
+/// a usage card's liquid is moving: the card is drawn by frames until it's still
+pub fn metric_moving(kind: &str) -> bool {
+    if !crate::draw::animations_on() { return false; }
+    let (dur, roll) = flow_times();
+    FLOW.with(|f| f.borrow().get(flow_key(kind)).is_some_and(|e| e.since.elapsed().as_secs_f32() < dur || (e.stirred.elapsed().as_secs_f32() < roll && e.to > 0.01 && e.to < 0.99)))
+}
+/// a usage card's level as it's shown now and its wave's phase: the liquid rises from empty when
+/// the card comes, glides to each new reading (0.8 s, easing out) and its surface rolls for a
+/// moment after one, as the shell's WaveFill did. (It was a still picture that jumped to each
+/// reading: nothing of it ever moved)
+fn metric_flow(value: f32, kind: &str, n: &Now) -> (f32, f32) {
+    let value = value.clamp(0.0, 1.0);
+    if !crate::draw::animations_on() || n.editing { return (value, 0.8); }
+    let (dur, roll) = flow_times();
+    let ease = |x: f32| 1.0 - (1.0 - x.clamp(0.0, 1.0)).powi(5);
+    let now = std::time::Instant::now();
+    FLOW.with(|f| {
+        let mut f = f.borrow_mut();
+        let e = f.entry(flow_key(kind)).or_insert(Flow { from: 0.0, to: value, since: now, phase: 0.8, at: now, stirred: now });
+        if (e.to - value).abs() > 0.001 {
+            let k = ease(e.since.elapsed().as_secs_f32() / dur);
+            e.from += (e.to - e.from) * k; e.to = value; e.since = now; e.stirred = now;
+        }
+        let level = e.from + (e.to - e.from) * ease(e.since.elapsed().as_secs_f32() / dur);
+        // (the surface rolls once every 1.8 s, slowing to a stop at the end)
+        let speed = ((roll - e.stirred.elapsed().as_secs_f32()) / 0.7).clamp(0.0, 1.0);
+        e.phase = (e.phase + std::f32::consts::TAU / 1.8 * now.duration_since(e.at).as_secs_f32().min(0.1) * speed) % std::f32::consts::TAU;
+        e.at = now;
+        (level, e.phase)
+    })
+}
+
 /// one reading as a card that fills up with it (MetricCard)
 pub fn metric_card(p: &mut Painter, pm: &mut PixmapMut, w: f32, h: f32, s: f32, n: &Now, kind: &str) {
-    let m = metric(p, n, kind);
+    let mut m = metric(p, n, kind);
+    let (level, phase) = metric_flow(m.value, kind, n);
+    m.value = level;
     let small = h / s < 100.0 || w / s < 140.0;
     let base = crate::draw::theme_corner(80.0, if small { 10.0 } else { 12.0 });
     plate(p, pm, 0.0, 0.0, w, h, s, n, base);
     let r = crate::faces::plate_r(n.o, base, w / s, h / s) * s;
-    wave_fill(pm, 0.0, 0.0, w, h, r, m.value, m.col, false, if small { 4.0 } else { 5.0 } * s, 0.8);
+    wave_fill(pm, 0.0, 0.0, w, h, r, m.value, m.col, false, if small { 4.0 } else { 5.0 } * s, phase);
     let surface = h * (1.0 - m.value.clamp(0.0, 1.0));
     let sunk = |y: f32| m.value > 0.01 && surface < y;
     let text = p.colors.text;

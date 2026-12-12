@@ -7,7 +7,7 @@ use std::process::Command;
 
 use tiny_skia::{Color, Pixmap, PixmapMut, Transform};
 
-use crate::cc::{glyph, glyph_f, toggle, wavy};
+use crate::cc::{glyph, glyph_f, toggle};
 use crate::draw::Painter;
 
 pub const W: u32 = (720.0 + 2.0 * 11.0) as u32 + 1;
@@ -209,16 +209,149 @@ pub struct View<'a> {
     pub tab: usize,
     pub lyrics: &'a crate::lyrics::Lyrics,
     pub line: Option<usize>,
-    pub levels: &'a [f32],
     pub balance: f64,
     pub out_open: bool,
     pub hover: Option<&'a Hit>,
+    /// the control held down (a button shrinks a little under it, a knob grows)
+    pub pressed: Option<&'a Hit>,
+    /// what moves by itself on it (the control center's own clock: hovers ease in and out; with
+    /// animations off they're there at once, #45)
+    pub motion: &'a std::cell::RefCell<crate::draw::Motion>,
+    /// which showing of the page this is: each one comes in anew (its parts one after another)
+    pub visit: u32,
+}
+
+thread_local! {
+    /// the song shown last and since when (a new one: its cover crossfades in, its words tint in),
+    /// and the record of the one before, fading out
+    static TRACK: std::cell::RefCell<(String, Option<std::time::Instant>, Option<Pixmap>)> = const { std::cell::RefCell::new((String::new(), None, None)) };
+    /// the record's turn (degrees) and when it was last turned: it turns while a song plays and
+    /// stays where it stopped when it's paused
+    static TURN: std::cell::Cell<(f32, Option<std::time::Instant>)> = const { std::cell::Cell::new((0.0, None)) };
+}
+
+/// the record is turning (a song plays, the page shows a record): the panel keeps drawing frames.
+/// (A flag, not the page's Motion: that's borrowed while the page draws)
+pub fn turning() -> bool { TURN.with(|t| t.get().1.is_some()) }
+/// the page is gone: the record stops (and no frames are asked for it)
+pub fn stop_turning() { TURN.with(|t| { let (a, _) = t.get(); t.set((a, None)); }); }
+
+/// the record the cover is on, `d` across (px already scaled): the cover cut round, its grooves,
+/// the label in the middle with the tone's ring and the hole. Square styles keep a square cover
+fn record(art: Option<&Pixmap>, d: f32, square: bool, round: f32, tone: Color, label: Color, text: Color) -> Option<Pixmap> {
+    use tiny_skia::{Paint, PathBuilder, Stroke};
+    let side = d.ceil().max(1.0) as u32;
+    let mut pic = Pixmap::new(side, side)?;
+    let (c, r) = (d / 2.0, d / 2.0);
+    let mut mask = tiny_skia::Mask::new(side, side)?;
+    if square { crate::draw::pill_mask(&mut mask, 0.0, 0.0, d, d, round); } else if let Some(path) = PathBuilder::from_circle(c, c, r) { mask.fill_path(&path, tiny_skia::FillRule::Winding, true, Transform::identity()); }
+    let mut paint = Paint::default();
+    paint.anti_alias = true;
+    // (the vinyl under it: what shows with no cover)
+    paint.set_color(crate::draw::c(17, 17, 21, 255));
+    pic.fill_rect(tiny_skia::Rect::from_xywh(0.0, 0.0, d, d)?, &paint, Transform::identity(), Some(&mask));
+    if let Some(a) = art {
+        let k = d / a.width().min(a.height()).max(1) as f32;
+        let (ox, oy) = ((d - a.width() as f32 * k) / 2.0, (d - a.height() as f32 * k) / 2.0);
+        pic.draw_pixmap(0, 0, a.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bicubic, ..Default::default() }, Transform::from_row(k, 0.0, 0.0, k, ox, oy), Some(&mask));
+    }
+    if square { return Some(pic); }
+    // (the grooves: faint rings, a light one and a dark one beside it so they show on any cover)
+    for f in [0.93f32, 0.81, 0.69, 0.57] {
+        for (dr, col) in [(0.0, alpha(text, 0.07)), (1.0, crate::draw::c(0, 0, 0, 30))] {
+            if let Some(path) = PathBuilder::from_circle(c, c, r * f - dr) {
+                paint.set_color(col);
+                pic.stroke_path(&path, &paint, &Stroke { width: 1.0, ..Default::default() }, Transform::identity(), None);
+            }
+        }
+    }
+    // (the label: about a quarter of the record, the panel's colour, the tone's ring, the hole)
+    let lr = d * 0.13;
+    if let Some(path) = PathBuilder::from_circle(c, c, lr) {
+        paint.set_color(label);
+        pic.fill_path(&path, &paint, tiny_skia::FillRule::Winding, Transform::identity(), None);
+    }
+    if let Some(path) = PathBuilder::from_circle(c, c, lr - 0.75 * d / 202.0) {
+        paint.set_color(alpha(tone, 0.45));
+        pic.stroke_path(&path, &paint, &Stroke { width: 1.5 * d / 202.0, ..Default::default() }, Transform::identity(), None);
+    }
+    if let Some(path) = PathBuilder::from_circle(c, c, 4.0 * d / 202.0) {
+        paint.set_color(crate::draw::c(0, 0, 0, 200));
+        pic.fill_path(&path, &paint, tiny_skia::FillRule::Winding, Transform::identity(), None);
+    }
+    Some(pic)
+}
+
+/// the cover, small and soft: blurred well past recognition, a little more colourful (the panel's
+/// material, item 3 of #45)
+fn soft(a: &Pixmap, w: u32, h: u32) -> Option<Pixmap> {
+    let mut small = Pixmap::new(w.max(1), h.max(1))?;
+    let k = (w as f32 / a.width().max(1) as f32).max(h as f32 / a.height().max(1) as f32);
+    let (ox, oy) = ((w as f32 - a.width() as f32 * k) / 2.0, (h as f32 - a.height() as f32 * k) / 2.0);
+    small.draw_pixmap(0, 0, a.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, Transform::from_row(k, 0.0, 0.0, k, ox, oy), None);
+    let r = (w.min(h) / 9).max(2) as usize;
+    for _ in 0..3 { box_blur(small.data_mut(), w as usize, h as usize, r); }
+    for px in small.data_mut().chunks_exact_mut(4) {
+        let (b, g, rr) = (px[0] as f32, px[1] as f32, px[2] as f32);
+        let l = 0.114 * b + 0.587 * g + 0.299 * rr;
+        for i in 0..3 { px[i] = (l + (px[i] as f32 - l) * 1.2).clamp(0.0, px[3] as f32) as u8; }
+    }
+    Some(small)
+}
+
+/// a box blur `r` wide each way, along the rows then the columns (premultiplied, edges held)
+fn box_blur(d: &mut [u8], w: usize, h: usize, r: usize) {
+    let mut tmp = vec![0u8; d.len()];
+    let pass = |src: &[u8], dst: &mut [u8], n: usize, lines: usize, at: &dyn Fn(usize, usize) -> usize| {
+        let div = (2 * r + 1) as u32;
+        for l in 0..lines {
+            for ch in 0..4 {
+                let get = |i: isize| src[at(l, i.clamp(0, n as isize - 1) as usize) + ch] as u32;
+                let mut sum: u32 = (-(r as isize)..=r as isize).map(get).sum();
+                for i in 0..n {
+                    dst[at(l, i) + ch] = (sum / div) as u8;
+                    sum = sum + get(i as isize + r as isize + 1) - get(i as isize - r as isize);
+                }
+            }
+        }
+    };
+    pass(d, &mut tmp, w, h, &|l, i| (l * w + i) * 4);
+    pass(&tmp, d, h, w, &|l, i| (i * w + l) * 4);
+}
+
+/// `f` drawn at `k` of its strength (0 … 1, the page coming in): straight onto `pm` once it's all
+/// there, else on a layer of its own laid over at that strength, only inside `clip`
+fn staged(pm: &mut PixmapMut, k: f32, clip: (f32, f32, f32, f32), f: impl FnOnce(&mut PixmapMut)) {
+    if k >= 0.999 { f(pm); return; }
+    // (not in yet: still drawn aside, its controls are there to press)
+    if let Some(mut l) = crate::draw::scratch(pm.width(), pm.height()) {
+        f(&mut l.as_mut());
+        crate::draw::blit_shift(pm, &l, clip, 0.0, k);
+    }
+}
+
+/// a slider as the seek line: a thin track, the fill in the tone, a knob with a soft halo
+/// (`grow`: the knob under the pointer or held)
+#[allow(clippy::too_many_arguments)]
+fn line_slider(pm: &mut PixmapMut, x: f32, mid: f32, w: f32, frac: f32, s: f32, tone: Color, track: Color, grow: f32) {
+    let fx = x + w * frac.clamp(0.0, 1.0);
+    Painter::pill_plain(pm, x * s, (mid - 2.0) * s, w * s, 4.0 * s, 2.0 * s, track);
+    if fx > x + 0.5 { Painter::pill_plain(pm, x * s, (mid - 2.0) * s, (fx - x) * s, 4.0 * s, 2.0 * s, tone); }
+    let kd = 11.0 * grow;
+    let hd = kd + 8.0;
+    Painter::pill_plain(pm, (fx - hd / 2.0) * s, (mid - hd / 2.0) * s, hd * s, hd * s, hd / 2.0 * s, alpha(tone, 0.22));
+    Painter::pill_plain(pm, (fx - kd / 2.0) * s, (mid - kd / 2.0) * s, kd * s, kd * s, kd / 2.0 * s, tone);
 }
 
 /// the page from `top`, its backdrop on the panel `(pw, ph)`; returns its controls
 /// `tab_pos`: where the tabs' highlight is now, in tabs (it glides to the one picked)
+/// (#45: the cover on a record, the panel made from the cover, the transport quiet and the tone
+/// kept for what it says (the seek knob, the tab picked, the line sung), one radius per kind,
+/// and a motion layer: hovers, presses, the play button's pop, the parts coming in one after
+/// another, a new song's cover crossfading. All of it once, nothing that keeps drawing)
 #[allow(clippy::too_many_arguments)]
 pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, f32), v: &View, hits: &mut Vec<(f32, f32, f32, f32, Hit)>, tab_pos: f32) {
+    use crate::draw::{mid as id, OUT_BACK, OUT_CUBIC};
     let text = p.colors.text;
     let sub = p.colors.m("on_surface_variant", (160, 160, 160), 1.0);
     let faint = alpha(text, 0.45);
@@ -226,55 +359,105 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
     let control = p.colors.m("surface_container_highest", (42, 42, 42), 1.0);
     let tone = v.tone;
     let on_tone = { let l = (tone.red().max(tone.green()).max(tone.blue()) + tone.red().min(tone.green()).min(tone.blue())) / 2.0; if l > 0.6 { crate::draw::c(0x15, 0x16, 0x1a, 255) } else { crate::draw::c(255, 255, 255, 255) } };
+    // (a light look: dark ink, the soft cards a touch of shade instead of a dark wash)
+    let light = text.red() + text.green() + text.blue() < 1.2;
+    let look = crate::draw::look();
     let x0 = 11.0;
     let pw = panel.0 - 22.0;
-    // (nothing playing: the message where the song would be; the tabs under it stay, the equaliser
-    // and the output don't need a song. They were hidden, and Mod+V had nothing to show)
+    let (cw_px, ch_px) = (pm.width() as f32, pm.height() as f32);
+    let mut mo = v.motion.borrow_mut();
+    // (coming in: each part a little after the one before, 250 ms each; none with animations off)
+    let mut inn = |n: usize, delay: f32| mo.arrive(id(&format!("mpin{}", v.visit), n), 0.0, 1.0, delay, 250.0, OUT_CUBIC);
+    let k_in = [inn(0, 0.0), inn(1, 40.0), inn(2, 80.0), inn(3, 100.0), inn(4, 120.0), inn(5, 160.0)];
+    drop(inn);
     let idle = v.media.title.is_empty();
-    if idle {
-        let lines = crate::netpage::balanced(p, "Play something in any app (a music player, a browser, a video) and it shows up here", 13.0 * s, (pw - 64.0) * s);
-        let total = 72.0 + 10.0 + 27.0 + 8.0 + lines.len() as f32 * 17.0;
-        let mut y = top + (TOP_H + 8.0 - total) / 2.0;
-        let cx = x0 + pw / 2.0;
-        // (the Fluid style: the message on a big soft bubble of its own)
-        if crate::draw::look().blobs {
-            let a = p.colors.accent;
-            let bw = pw - 40.0;
-            Painter::pill(pm, (cx - bw / 2.0) * s, (y - 16.0) * s, bw * s, (total + 32.0) * s, 40.0 * s, tiny_skia::Color::from_rgba(a.red(), a.green(), a.blue(), 0.07).unwrap_or(a));
+    // (a new song: when it came; the record before it kept to fade out)
+    let song = format!("{}\u{1}{}\u{1}{:?}", v.media.title, v.media.artist, v.art.map(|a| (a.data().as_ptr() as usize, a.width())));
+    let since = TRACK.with(|t| {
+        let mut t = t.borrow_mut();
+        if t.0 != song {
+            let first = t.0.is_empty();
+            t.0 = song.clone();
+            t.1 = (!first).then(std::time::Instant::now);
+            t.2 = COVER.with(|c| c.borrow().as_ref().map(|c| c.1.clone()));
         }
-        Painter::pill(pm, (cx - 36.0) * s, y * s, 72.0 * s, 72.0 * s, 18.0 * s, container);
-        glyph(p, pm, "music_off", cx, y + 36.0, 36.0, sub, s);
-        y += 72.0 + 10.0;
-        let t = "Nothing is playing";
-        let tw = p.width_k(t, 20.0 * s, 5) / s;
-        p.text_k(pm, t, (cx - tw / 2.0) * s, (y + 13.5) * s, 20.0 * s, text, 5);
-        y += 27.0 + 8.0;
-        for l in lines { let lw = p.width_k(&l, 13.0 * s, 0) / s; p.text_k(pm, &l, (cx - lw / 2.0) * s, (y + 8.5) * s, 13.0 * s, sub, 0); y += 17.0; }
+        t.1
+    });
+    let dur = |ms: f32| crate::draw::ms(ms).max(0.001);
+    let k_track = since.map_or(1.0, |t| (t.elapsed().as_secs_f32() / dur(300.0)).min(1.0));
+    let k_words = since.map_or(1.0, |t| (t.elapsed().as_secs_f32() / dur(400.0)).min(1.0));
+    if k_track < 1.0 || k_words < 1.0 { mo.moving = true; }
+    if idle {
+        staged(pm, k_in[0], (0.0, top * s, cw_px, (top + TOP_H + 8.0) * s), |pm| {
+            let lines = crate::netpage::balanced(p, "Play something in any app (a music player, a browser, a video) and it shows up here", 13.0 * s, (pw - 64.0) * s);
+            let total = 72.0 + 10.0 + 27.0 + 8.0 + lines.len() as f32 * 17.0;
+            let mut y = top + (TOP_H + 8.0 - total) / 2.0;
+            let cx = x0 + pw / 2.0;
+            if look.blobs {
+                let a = p.colors.accent;
+                let bw = pw - 40.0;
+                Painter::pill(pm, (cx - bw / 2.0) * s, (y - 16.0) * s, bw * s, (total + 32.0) * s, 40.0 * s, tiny_skia::Color::from_rgba(a.red(), a.green(), a.blue(), 0.07).unwrap_or(a));
+            }
+            Painter::pill(pm, (cx - 36.0) * s, y * s, 72.0 * s, 72.0 * s, 36.0 * s, container);
+            glyph(p, pm, "music_off", cx, y + 36.0, 36.0, sub, s);
+            y += 72.0 + 10.0;
+            let t = "Nothing is playing";
+            let tw = p.width_k(t, 20.0 * s, 5) / s;
+            p.text_k(pm, t, (cx - tw / 2.0) * s, (y + 13.5) * s, 20.0 * s, text, 5);
+            y += 27.0 + 8.0;
+            for l in lines { let lw = p.width_k(&l, 13.0 * s, 0) / s; p.text_k(pm, &l, (cx - lw / 2.0) * s, (y + 8.5) * s, 13.0 * s, sub, 0); y += 17.0; }
+        });
     }
     let cut = |p: &mut Painter, t: &str, px: f32, k: u8, room: f32| { let mut x = t.to_string(); if p.width_k(&x, px, k) <= room { return x; } while p.width_k(&format!("{x}…"), px, k) > room && x.chars().count() > 1 { x.pop(); } format!("{x}…") };
+    let (tx, ty) = (x0 + 8.0, top + 8.0);
+    let cs = TOP_H - 8.0;
     if !idle {
-    // the wash: the tone fading down from the top
-    // (kept from one picture to the next: both were made anew with every picture, the 24 px
-    // cover stretched over the whole menu and a second picture the menu's size for the tone,
-    // 8 of the 12 ms a picture of this menu took with a song playing. Now they're made when the
-    // cover, the menu's size or the colours change, and laid over the panel as they are)
+    // the panel's material: the cover, blurred and a little more colourful, under a veil of the
+    // panel's own colour (lighter at the top), in the page's box; the record's glow in the tone.
+    // Made when the cover, the size or the colours change, then laid over as it is
     let (gx, gy, gw, gh) = (x0 - 4.0, top - 4.0, pw + 8.0, page_h(true) + 8.0);
     let art_id = v.art.map(|a| (a.data().as_ptr() as usize, a.width(), a.height()));
-    let key = format!("{art_id:?} {} {} {panel:?} {s} {top} {:?} {:?} {:?}", pm.width(), pm.height(), tone.to_color_u8(), v.media.title, v.media.album);
+    let card = p.colors.card;
+    let see = p.colors.see;
+    let key = format!("{art_id:?} {} {} {panel:?} {s} {top} {:?} {card:?} {see} {}", pm.width(), pm.height(), tone.to_color_u8(), look.square);
     BACK.with(|b| {
         let mut b = b.borrow_mut();
         if b.as_ref().is_none_or(|k| k.0 != key) {
             *b = Pixmap::new(pm.width(), pm.height()).map(|mut back| {
                 let mut bm = back.as_mut();
-                // (no cover stretched behind the menu any more: a 24 px picture made that big always
-                // looked pixelated. Only the tone's glow)
-                // (the tone's glow: the page's box, rounded, from its top to 55 % down)
-                if let Some(mut layer) = Pixmap::new(bm.width(), bm.height()) {
+                let mut mask = tiny_skia::Mask::new(bm.width(), bm.height());
+                if let Some(m) = &mut mask { crate::draw::pill_mask(m, gx * s, gy * s, gw * s, gh * s, 28.0 * s); }
+                if let Some(layer) = Pixmap::new(bm.width(), bm.height()) {
+                    let mut layer = layer;
                     let mut lm = layer.as_mut();
-                    let fade = gh * 0.55;
-                    for i in 0..(fade as i32) { Painter::pill_plain(&mut lm, gx * s, (gy + i as f32) * s, gw * s, s, 0.0, alpha(tone, 0.10 * (1.0 - i as f32 / fade))); }
-                    let mut mask = tiny_skia::Mask::new(bm.width(), bm.height());
-                    if let Some(m) = &mut mask { crate::draw::pill_mask(m, gx * s, gy * s, gw * s, gh * s, 24.0 * s); }
+                    // (as see-through as the panel is, never less than a tint: under Liquid Glass the
+                    // panel's own fill is next to nothing, the cover still colours it)
+                    let strength = see.max(if look.liquid { 0.35 } else { 0.0 });
+                    if let Some(a) = v.art {
+                        let (bw, bh) = (((gw * s) / 4.0).ceil() as u32, ((gh * s) / 4.0).ceil() as u32);
+                        if let Some(sm) = soft(a, bw, bh) {
+                            let k = gw * s / bw as f32;
+                            lm.draw_pixmap(0, 0, sm.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, opacity: strength, ..Default::default() }, Transform::from_row(k, 0.0, 0.0, k, gx * s, gy * s), None);
+                        }
+                        // (the veil: the panel's colour, 62 % at the top to 92 % at the bottom)
+                        let rows = (gh * s).ceil() as i32;
+                        for i in 0..rows {
+                            let f = i as f32 / rows.max(1) as f32;
+                            let a = (0.62 + 0.30 * f) * strength;
+                            Painter::pill_plain(&mut lm, gx * s, gy * s + i as f32, gw * s, 1.0, 0.0, crate::draw::c(card.0, card.1, card.2, (a * 255.0) as u8));
+                        }
+                    } else {
+                        // (no cover: the tone's wash from the top, as before)
+                        let fade = gh * 0.55;
+                        for i in 0..(fade as i32) { Painter::pill_plain(&mut lm, gx * s, (gy + i as f32) * s, gw * s, s, 0.0, alpha(tone, 0.10 * (1.0 - i as f32 / fade))); }
+                    }
+                    // (the record's glow: round, in the tone, a little below it)
+                    let (ccx, ccy) = ((tx + cs / 2.0) * s, (ty + cs / 2.0 + 6.0) * s);
+                    for k in (1..=12).rev() {
+                        let e = k as f32 * 2.2;
+                        let r = (cs / 2.0 + e) * s;
+                        Painter::pill_plain(&mut lm, ccx - r, ccy - r, 2.0 * r, 2.0 * r, if look.square { 20.0 * s } else { r }, alpha(tone, 0.10 / 12.0 * 1.6));
+                    }
                     bm.draw_pixmap(0, 0, layer.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), mask.as_ref());
                 }
                 (key.clone(), back)
@@ -282,114 +465,140 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
         }
         if let Some((_, back)) = b.as_ref() { over(pm.data_mut(), back.data()); }
     });
-    // the cover, the words, the seek line, the controls
-    let (tx, ty) = (x0 + 8.0, top + 8.0);
-    let cs = TOP_H - 8.0;
-    // (its glow in the cover's colour, a little below it)
-    for k in (1..=10).rev() {
-        let e = k as f32 * 2.0;
-        Painter::pill(pm, (tx - e) * s, (ty + 6.0 - e) * s, (cs + 2.0 * e) * s, (cs + 2.0 * e) * s, (20.0 + e) * s, alpha(tone, 0.55 * 0.06));
-    }
-    Painter::pill(pm, tx * s, ty * s, cs * s, cs * s, 20.0 * s, control);
-    match v.art {
-        Some(a) => {
-            // (the cover at its size here with its round corners: made once for a cover, then
-            // only laid down. A mask the whole menu's size was made for it with every picture)
-            let side = (cs * s).ceil().max(1.0) as u32;
-            let key = format!("{art_id:?} {side} {s}");
-            COVER.with(|c| {
-                let mut c = c.borrow_mut();
-                if c.as_ref().is_none_or(|k| k.0 != key) {
-                    *c = Pixmap::new(side, side).map(|mut pic| {
-                        let mut mask = tiny_skia::Mask::new(side, side);
-                        if let Some(m) = &mut mask { crate::draw::pill_mask(m, 0.0, 0.0, cs * s, cs * s, 20.0 * s); }
-                        let k = cs * s / a.width().min(a.height()) as f32;
-                        pic.as_mut().draw_pixmap(0, 0, a.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, Transform::from_row(k, 0.0, 0.0, k, 0.0, 0.0), mask.as_ref());
-                        (key.clone(), pic)
-                    });
-                }
-                if let Some((_, pic)) = c.as_ref() { pm.draw_pixmap((tx * s).round() as i32, (ty * s).round() as i32, pic.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), None); }
-            });
-        }
-        None => glyph(p, pm, "music_note", tx + cs / 2.0, ty + cs / 2.0, 64.0, faint, s),
-    }
+    // the record (or a square cover, square styles)
+    staged(pm, k_in[0], ((tx - 30.0) * s, (ty - 30.0) * s, (tx + cs + 30.0) * s, (ty + cs + 36.0) * s), |pm| {
+        let d = (cs * s).ceil();
+        let key = format!("{art_id:?} {d} {:?} {card:?} {}", tone.to_color_u8(), look.square);
+        COVER.with(|c| {
+            let mut c = c.borrow_mut();
+            if c.as_ref().is_none_or(|k| k.0 != key) {
+                *c = record(v.art, d, look.square, 20.0 * s, tone, crate::draw::c(card.0, card.1, card.2, 255), text).map(|pic| (key.clone(), pic));
+            }
+            let at = ((tx * s).round() as i32, (ty * s).round() as i32);
+            // (a record turns while the song plays, a turn every 8 s; a square cover stays still)
+            let turn = if look.square { 0.0 } else {
+                let (mut a, last) = TURN.with(|t| t.get());
+                let now = std::time::Instant::now();
+                if v.media.playing {
+                    if let Some(l) = last { a = (a + now.duration_since(l).as_secs_f32().min(0.25) * 45.0) % 360.0; }
+                    TURN.with(|t| t.set((a, Some(now))));
+                } else { TURN.with(|t| t.set((a, None))); }
+                a
+            };
+            let place = Transform::from_translate(at.0 as f32, at.1 as f32).pre_concat(Transform::from_rotate_at(turn, d / 2.0, d / 2.0));
+            let quality = if turn == 0.0 { tiny_skia::FilterQuality::Nearest } else { tiny_skia::FilterQuality::Bilinear };
+            // (a new song: the one before fades out as this one comes in)
+            if k_track < 1.0 {
+                TRACK.with(|t| if let Some(prev) = t.borrow().2.as_ref() { pm.draw_pixmap(0, 0, prev.as_ref(), &tiny_skia::PixmapPaint { opacity: 1.0 - k_track, quality, ..Default::default() }, place, None); });
+            }
+            if let Some((_, pic)) = c.as_ref() { pm.draw_pixmap(0, 0, pic.as_ref(), &tiny_skia::PixmapPaint { opacity: k_track, quality, ..Default::default() }, place, None); }
+        });
+        if v.art.is_none() { glyph(p, pm, "music_note", tx + cs / 2.0, ty + cs / 2.0, if look.square { 64.0 } else { 22.0 }, faint, s); }
+    });
     let cx = tx + cs + 22.0;
     let cw = x0 + pw - 8.0 - cx;
-    let title = cut(p, &v.media.title, 26.0 * s, 3, cw * s);
-    p.text_k(pm, &title, cx * s, (ty + 17.0) * s, 26.0 * s, text, 3);
-    let artist = [v.media.artist.clone(), v.media.album.clone()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("  ·  ");
-    let artist = cut(p, if artist.is_empty() { "Unknown artist" } else { &artist }, 15.0 * s, 0, cw * s);
-    p.text_k(pm, &artist, cx * s, (ty + 34.0 + 2.0 + 10.0) * s, 15.0 * s, sub, 0);
-    // the chips: where it plays, which player
-    let mut chx = cx;
-    let chy = ty + 34.0 + 2.0 + 20.0 + 2.0 + 8.0;
-    let out_name = v.sound.current().map(|d| d.desc.clone()).unwrap_or_else(|| "No output".into());
-    for (ic, t, more, hit) in [("speaker", out_name, false, Hit::Output), ("graphic_eq", if v.player.name.is_empty() { "A player".into() } else { v.player.name.clone() }, v.player.count > 1, Hit::Player)] {
-        let t = cut(p, &t, 12.0 * s, 0, 190.0 * s);
-        let tw = p.width_k(&t, 12.0 * s, 0) / s;
-        let w = 15.0 + 6.0 + tw + if more { 6.0 + 14.0 } else { 0.0 } + 20.0;
-        Painter::pill(pm, chx * s, chy * s, w * s, 28.0 * s, 10.0 * s, alpha(text, if v.hover == Some(&hit) { 0.12 } else { 0.06 }));
-        glyph(p, pm, ic, chx + 10.0 + 7.5, chy + 14.0, 15.0, tone, s);
-        p.text_k(pm, &t, (chx + 10.0 + 21.0) * s, (chy + 14.0) * s, 12.0 * s, text, 0);
-        if more { glyph(p, pm, "unfold_more", chx + 10.0 + 21.0 + tw + 6.0 + 7.0, chy + 14.0, 14.0, sub, s); }
-        hits.push((chx, chy, w, 28.0, hit));
-        chx += w + 6.0;
-    }
-    // (the seek line and the times sit above the controls, at the bottom of the column)
-    let ctl_y = ty + cs - 64.0;
-    let times_y = ctl_y - 2.0 - 16.0;
-    let seek_y = times_y - 2.0 - 18.0;
-    let frac = if v.media.len > 0.0 { (v.pos / v.media.len).clamp(0.0, 1.0) as f32 } else { 0.0 };
-    wavy(pm, cx, seek_y + 9.0, cw, frac, s, tone, alpha(text, 0.2));
-    hits.push((cx, seek_y - 6.0, cw, 30.0, Hit::Seek));
-    p.text_k(pm, &fmt(v.pos), cx * s, (times_y + 8.0) * s, 12.0 * s, sub, 0);
-    if v.media.len > 0.0 { let r = format!("-{}", fmt(v.media.len - v.pos)); let rw = p.width_k(&r, 12.0 * s, 0) / s; p.text_k(pm, &r, (cx + cw - rw) * s, (times_y + 8.0) * s, 12.0 * s, sub, 0); }
-    let row_w = 40.0 + 46.0 + 64.0 + 46.0 + 40.0 + 4.0 * 10.0;
-    let mut bx = cx + (cw - row_w) / 2.0;
-    let mid = ctl_y + 32.0;
-    for (ic, w, side, hit, on) in [("shuffle", 40.0, true, Hit::Shuffle, v.player.shuffle == Some(true)), ("skip_previous", 46.0, false, Hit::Prev, false), (if v.media.playing { "pause" } else { "play_arrow" }, 64.0, false, Hit::Play, false),
-        ("skip_next", 46.0, false, Hit::Next, false), (if v.player.looping.as_deref() == Some("Track") { "repeat_one" } else { "repeat" }, 40.0, true, Hit::Repeat, v.player.looping.as_deref().is_some_and(|l| l != "None"))] {
-        if hit == Hit::Play {
-            Painter::pill(pm, bx * s, (mid - 32.0) * s, 64.0 * s, 64.0 * s, 32.0 * s, tone);
-            glyph_f(p, pm, ic, bx + 32.0, mid, 34.0, on_tone, s, true);
-        } else {
-            if v.hover == Some(&hit) { Painter::pill(pm, bx * s, (mid - w / 2.0) * s, w * s, w * s, 10.0 * s, alpha(text, 0.1)); }
-            let usable = if side { if hit == Hit::Shuffle { v.player.shuffle.is_some() } else { v.player.looping.is_some() } } else { true };
-            glyph_f(p, pm, ic, bx + w / 2.0, mid, if side { 20.0 } else { 28.0 }, if on { tone } else if usable { text } else { faint }, s, !side);
-            if side && on { Painter::pill(pm, (bx + w / 2.0 - 2.0) * s, (mid + w / 2.0 - 7.0) * s, 4.0 * s, 4.0 * s, 2.0 * s, tone); }
+    // the words and the chips (a new song's tint in over 400 ms)
+    let wk = crate::digitfade::ease(k_words);
+    staged(pm, k_in[1], (cx * s, ty * s, (x0 + pw) * s, (ty + 96.0) * s), |pm| {
+        let title = cut(p, &v.media.title, 26.0 * s, 3, cw * s);
+        p.text_k(pm, &title, cx * s, (ty + 17.0) * s, 26.0 * s, alpha(text, 0.35 + 0.65 * wk), 3);
+        let artist = [v.media.artist.clone(), v.media.album.clone()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("  ·  ");
+        let artist = cut(p, if artist.is_empty() { "Unknown artist" } else { &artist }, 15.0 * s, 0, cw * s);
+        p.text_k(pm, &artist, cx * s, (ty + 46.0) * s, 15.0 * s, alpha(sub, 0.35 + 0.65 * wk), 0);
+        let mut chx = cx;
+        let chy = ty + 64.0;
+        let out_name = v.sound.current().map(|d| d.desc.clone()).unwrap_or_else(|| "No output".into());
+        for (n, (ic, t, more, hit)) in [("speaker", out_name, false, Hit::Output), ("graphic_eq", if v.player.name.is_empty() { "A player".into() } else { v.player.name.clone() }, v.player.count > 1, Hit::Player)].into_iter().enumerate() {
+            let t = cut(p, &t, 12.0 * s, 0, 190.0 * s);
+            let tw = p.width_k(&t, 12.0 * s, 0) / s;
+            let w = 15.0 + 6.0 + tw + if more { 6.0 + 14.0 } else { 0.0 } + 20.0;
+            let hk = mo.to(id("mchip", n), (v.hover == Some(&hit)) as u8 as f32, 150.0, OUT_CUBIC);
+            Painter::pill(pm, chx * s, chy * s, w * s, 28.0 * s, 13.0 * s, alpha(text, 0.06 + 0.06 * hk));
+            glyph(p, pm, ic, chx + 10.0 + 7.5, chy + 14.0, 15.0, sub, s);
+            p.text_k(pm, &t, (chx + 10.0 + 21.0) * s, (chy + 14.0) * s, 12.0 * s, text, 0);
+            if more { glyph(p, pm, "unfold_more", chx + 10.0 + 21.0 + tw + 6.0 + 7.0, chy + 14.0, 14.0, sub, s); }
+            hits.push((chx, chy, w, 28.0, hit));
+            chx += w + 6.0;
         }
-        hits.push((bx, mid - w / 2.0, w, w, hit));
-        bx += w + 10.0;
+    });
+    // the seek line: the text column's width, the times at its two ends, the knob in the tone
+    let mid = ty + cs - 28.0;
+    let seek_mid = mid - 26.0 - 22.0;
+    staged(pm, k_in[3], (cx * s, (seek_mid - 16.0) * s, (x0 + pw) * s, (seek_mid + 16.0) * s), |pm| {
+        let frac = if v.media.len > 0.0 { (v.pos / v.media.len).clamp(0.0, 1.0) as f32 } else { 0.0 };
+        let lt = fmt(v.pos);
+        let rt = if v.media.len > 0.0 { format!("-{}", fmt(v.media.len - v.pos)) } else { String::new() };
+        // (the times' room as wide as the widest they'll be, so the line doesn't shift as they tick)
+        let room = p.width_k(&format!("-{}", fmt(v.media.len.max(v.pos)).replace(|c: char| c.is_ascii_digit(), "0")), 11.0 * s, 0) / s + 10.0;
+        p.text_k(pm, &lt, cx * s, seek_mid * s, 11.0 * s, sub, 0);
+        if !rt.is_empty() { let rw = p.width_k(&rt, 11.0 * s, 0) / s; p.text_k(pm, &rt, (cx + cw - rw) * s, seek_mid * s, 11.0 * s, sub, 0); }
+        let (lx, lw) = (cx + room, cw - 2.0 * room);
+        let grow = mo.to(id("mknob", 0), if v.pressed == Some(&Hit::Seek) { 1.25 } else if v.hover == Some(&Hit::Seek) { 1.15 } else { 1.0 }, 150.0, OUT_BACK);
+        line_slider(pm, lx, seek_mid, lw, frac, s, tone, alpha(text, 0.13), grow);
+        hits.push((lx, seek_mid - 12.0, lw, 24.0, Hit::Seek));
+    });
+    // the transport: quiet buttons in the text's colour, the play button a little bigger
+    staged(pm, k_in[2], (cx * s, (mid - 34.0) * s, (x0 + pw) * s, (mid + 34.0) * s), |pm| {
+        let row = [("shuffle", 34.0, Hit::Shuffle), ("skip_previous", 38.0, Hit::Prev), (if v.media.playing { "pause" } else { "play_arrow" }, 52.0, Hit::Play), ("skip_next", 38.0, Hit::Next),
+            (if v.player.looping.as_deref() == Some("Track") { "repeat_one" } else { "repeat" }, 34.0, Hit::Repeat)];
+        let gap = 14.0;
+        let row_w: f32 = row.iter().map(|r| r.1).sum::<f32>() + gap * 4.0;
+        let mut bx = cx + (cw - row_w) / 2.0;
+        // (the play button's pop when it's pressed: from 1.10 back to its size)
+        let pop = mo.to(id("mpop", 0), 1.0, 510.0, OUT_BACK);
+        for (i, (ic, w, hit)) in row.into_iter().enumerate() {
+            let hk = mo.to(id("mptr", i), (v.hover == Some(&hit)) as u8 as f32, 150.0, OUT_CUBIC);
+            let pk = mo.to(id("mprs", i), (v.pressed == Some(&hit)) as u8 as f32, 160.0, OUT_CUBIC);
+            let side = matches!(hit, Hit::Shuffle | Hit::Repeat);
+            let k = (1.0 + 0.03 * hk) * (1.0 - 0.06 * pk) * if hit == Hit::Play { pop } else { 1.0 };
+            let c0 = bx + w / 2.0;
+            let d = w * k;
+            let on = match hit { Hit::Shuffle => v.player.shuffle == Some(true), Hit::Repeat => v.player.looping.as_deref().is_some_and(|l| l != "None"), _ => false };
+            let usable = match hit { Hit::Shuffle => v.player.shuffle.is_some(), Hit::Repeat => v.player.looping.is_some(), _ => true };
+            if side {
+                if hk > 0.004 { Painter::pill(pm, (c0 - d / 2.0) * s, (mid - d / 2.0) * s, d * s, d * s, 13.0 * s, alpha(text, 0.08 * hk)); }
+                glyph_f(p, pm, ic, c0, mid, 20.0 * k, if on { tone } else if usable { sub } else { faint }, s, false);
+                if on { Painter::pill(pm, (c0 - 2.0) * s, (mid + d / 2.0 - 5.0) * s, 4.0 * s, 4.0 * s, 2.0 * s, tone); }
+            } else {
+                let (fill, r) = if hit == Hit::Play { (0.12, 18.0) } else { (0.09, 13.0) };
+                Painter::pill(pm, (c0 - d / 2.0) * s, (mid - d / 2.0) * s, d * s, d * s, r * k * s, alpha(text, fill + 0.05 * hk));
+                glyph_f(p, pm, ic, c0, mid, if hit == Hit::Play { 30.0 } else { 22.0 } * k, text, s, true);
+            }
+            hits.push((bx, mid - w / 2.0, w, w, hit));
+            bx += w + gap;
+        }
+    });
     }
-    }
-    // the tabs
+    // the tabs: pills, the one picked filled with the tone and gliding there
     let tby = top + TOP_H + 18.0;
     let (tbx, tbw) = (x0 + 8.0, pw - 16.0);
-    Painter::pill(pm, tbx * s, tby * s, tbw * s, 40.0 * s, 10.0 * s, alpha(text, 0.06));
-    let seg = (tbw - 8.0) / 3.0;
-    let sx = tbx + 4.0 + seg * tab_pos;
-    // (the picked tab's highlight: the tone faintly over the panel, a line of it round that. Its
-    // inside used to be cleared to nothing before the faint fill, panel and all: a hole in the
-    // menu, what's behind it seen through the tab, and sharp, since nothing that faint is blurred)
-    Painter::pill_plain(pm, (sx + 1.0) * s, (tby + 5.0) * s, (seg - 2.0) * s, 30.0 * s, 9.0 * s, alpha(tone, 0.22));
-    // (its edge with the very corners of the fill inside it: Roundness and continuous corners
-    // too. Stroked as a plain rounded rectangle, the two parted at the corners)
-    Painter::ring_plain(pm, sx * s, (tby + 4.0) * s, seg * s, 32.0 * s, 10.0 * s, s, alpha(tone, 0.45));
-    for (i, (ic, label)) in [("equalizer", "Equaliser"), ("tune", "Audio"), ("lyrics", "Lyrics")].iter().enumerate() {
-        let on = i == v.tab;
-        let k = if on { 3 } else { 0 };
-        let lw = p.width_k(label, 13.0 * s, k) / s;
-        let lx = tbx + 4.0 + seg * i as f32 + (seg - (17.0 + 7.0 + lw)) / 2.0;
-        glyph_f(p, pm, ic, lx + 8.5, tby + 20.0, 17.0, if on { tone } else { sub }, s, on);
-        p.text_k(pm, label, (lx + 24.0) * s, (tby + 20.0) * s, 13.0 * s, if on { text } else { sub }, k);
-        hits.push((tbx + 4.0 + seg * i as f32, tby + 4.0, seg, 32.0, Hit::Tab(i)));
-    }
+    staged(pm, k_in[4], (tbx * s, tby * s, (tbx + tbw) * s, (tby + 40.0) * s), |pm| {
+        Painter::pill(pm, tbx * s, tby * s, tbw * s, 40.0 * s, 20.0 * s, alpha(text, 0.05));
+        let seg = (tbw - 8.0) / 3.0;
+        let sx = tbx + 4.0 + seg * tab_pos;
+        Painter::pill_plain(pm, sx * s, (tby + 4.0) * s, seg * s, 32.0 * s, 16.0 * s, tone);
+        for (i, (ic, label)) in [("equalizer", "Equaliser"), ("tune", "Audio"), ("lyrics", "Lyrics")].iter().enumerate() {
+            // (how much of the highlight is under it now: its label turns as the highlight passes)
+            let under = (1.0 - (tab_pos - i as f32).abs()).clamp(0.0, 1.0);
+            let hk = mo.to(id("mtab", i), (v.hover == Some(&Hit::Tab(i)) && i != v.tab) as u8 as f32, 150.0, OUT_CUBIC);
+            if hk > 0.004 { Painter::pill(pm, (tbx + 4.0 + seg * i as f32) * s, (tby + 4.0) * s, seg * s, 32.0 * s, 16.0 * s, alpha(text, 0.06 * hk)); }
+            let col = crate::draw::lerp(sub, on_tone, under);
+            let k = if i == v.tab { 3 } else { 0 };
+            let lw = p.width_k(label, 13.0 * s, k) / s;
+            let lx = tbx + 4.0 + seg * i as f32 + (seg - (17.0 + 7.0 + lw)) / 2.0;
+            glyph_f(p, pm, ic, lx + 8.5, tby + 20.0, 17.0, col, s, i == v.tab);
+            p.text_k(pm, label, (lx + 24.0) * s, (tby + 20.0) * s, 13.0 * s, col, k);
+            hits.push((tbx + 4.0 + seg * i as f32, tby + 4.0, seg, 32.0, Hit::Tab(i)));
+        }
+    });
     // the tab's body
     let (bx0, by0, bw, bh) = (x0 + 10.0, tby + 40.0 + 14.0, pw - 20.0, TAB_H - 18.0);
+    let card_fill = if light { crate::draw::c(0, 0, 0, 14) } else { crate::draw::c(0, 0, 0, 64) };
     // (a tab picked: its body slides in from that side, drawn by itself and laid in; the body
     // before isn't shown under it, the two ran through each other)
     let off = tab_pos - v.tab as f32;
-    let mut side = if off.abs() > 0.004 { tiny_skia::Pixmap::new(pm.width(), pm.height()) } else { None };
+    let k_body = k_in[5];
+    let mut side = if off.abs() > 0.004 || k_body < 0.999 { crate::draw::scratch(pm.width(), pm.height()) } else { None };
     let whole = pm;
     let mut body = |pm: &mut PixmapMut| {
     match v.tab {
@@ -404,66 +613,51 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
                 let tw = p.width_k(name, 12.0 * s, if on { 3 } else { 0 }) / s;
                 let w = tw + 24.0;
                 if px + w > bx0 + bw { break; }
-                Painter::pill(pm, px * s, (by0 + 2.0) * s, w * s, 30.0 * s, 10.0 * s, if on { alpha(tone, 0.22) } else { alpha(text, if v.hover == Some(&Hit::Preset(i)) { 0.12 } else { 0.06 }) });
+                let hk = mo.to(id("mpre", i), (v.hover == Some(&Hit::Preset(i))) as u8 as f32, 150.0, OUT_CUBIC);
+                Painter::pill(pm, px * s, (by0 + 2.0) * s, w * s, 30.0 * s, 13.0 * s, if on { alpha(tone, 0.22) } else { alpha(text, 0.05 + 0.06 * hk) });
                 p.text_k(pm, name, (px + 12.0) * s, (by0 + 17.0) * s, 12.0 * s, if on { text } else { sub }, if on { 3 } else { 0 });
                 hits.push((px, by0 + 2.0, w, 30.0, Hit::Preset(i)));
                 px += w + 6.0;
             }
-            let ry = by0 + 34.0 + 16.0;
-            let rh = bh - 34.0 - 16.0;
-            // (the sound behind the bands, faint)
-            if v.media.playing && !v.levels.is_empty() {
-                let vals = crate::cava::resample(v.levels, 40);
-                let w1 = (bw - 4.0 * 39.0) / 40.0;
-                for (i, l) in vals.iter().enumerate() {
-                    let hh = l * (rh - 42.0) * 0.96;
-                    Painter::pill(pm, (bx0 + i as f32 * (w1 + 4.0)) * s, (ry + rh - 42.0 - hh) * s, w1 * s, hh.max(0.5) * s, (w1 / 2.0).min(hh / 2.0) * s, alpha(tone, 0.22));
-                }
-            }
+            let ry = by0 + 34.0 + 18.0;
+            let rh = bh - 34.0 - 18.0;
             let band_w = bw / 10.0;
-            let track_h = rh - 42.0;
+            let track_h = rh - 36.0;
             let mid = ry + track_h / 2.0;
             let op = if e.enabled { 1.0 } else { 0.45 };
             let reach = eq_reach(track_h);
+            // (the grid: +12, +6, 0, −6, −12 dB, faint; the middle one a little less so)
+            for g in [-12.0f32, -6.0, 0.0, 6.0, 12.0] {
+                let gy = mid - g / 12.0 * reach;
+                Painter::pill_plain(pm, bx0 * s, (gy - 0.5) * s, bw * s, s, 0.0, alpha(text, if g == 0.0 { 0.09 } else { 0.04 }));
+            }
             for i in 0..10 {
                 let (set, g) = (e.gains[i], v.eq_shown[i]);
                 let cxb = bx0 + band_w * i as f32 + band_w / 2.0;
                 let pos = mid - (g / 12.0).clamp(-1.0, 1.0) * reach;
-                Painter::pill(pm, (cxb - 2.0) * s, ry * s, 4.0 * s, track_h * s, 2.0 * s, alpha(text, 0.2 * op));
-                if (pos - mid).abs() > 0.5 {
-                    // (a wave from the middle to the knob, as the shell's vertical WavyBar)
-                    let len = (pos - mid).abs();
-                    let dir = if pos < mid { -1.0 } else { 1.0 };
-                    let edge = 10.0f32.min(len / 2.0);
-                    let mut pb = tiny_skia::PathBuilder::new();
-                    let mut t = 0.0f32;
-                    loop {
-                        let tt = t.min(len);
-                        let k = 1.0f32.min(tt / edge.max(0.01)).min((len - tt) / edge.max(0.01));
-                        let xw = cxb + 3.2 * k * (tt * std::f32::consts::TAU / 32.0).sin();
-                        let yw = mid + dir * tt;
-                        if t == 0.0 { pb.move_to(xw * s, yw * s); } else { pb.line_to(xw * s, yw * s); }
-                        if tt >= len { break; }
-                        t += 2.0;
-                    }
-                    if let Some(path) = pb.finish() {
+                Painter::pill_plain(pm, (cxb - 1.0) * s, ry * s, 2.0 * s, track_h * s, s, alpha(text, 0.08 * op));
+                // (the fill from the middle to the knob, the tone fading towards the middle)
+                let (y0, y1) = (pos.min(mid), pos.max(mid));
+                if y1 - y0 > 0.5 {
+                    let (from, to) = if pos < mid { (y1, y0) } else { (y0, y1) };
+                    if let (Some(rect), Some(sh)) = (tiny_skia::Rect::from_xywh((cxb - 3.0) * s, y0 * s, 6.0 * s, (y1 - y0) * s),
+                        tiny_skia::LinearGradient::new(tiny_skia::Point::from_xy(0.0, from * s), tiny_skia::Point::from_xy(0.0, to * s), vec![tiny_skia::GradientStop::new(0.0, alpha(tone, 0.30 * op)), tiny_skia::GradientStop::new(1.0, alpha(tone, op))], tiny_skia::SpreadMode::Pad, Transform::identity())) {
                         let mut paint = tiny_skia::Paint::default();
+                        paint.shader = sh;
                         paint.anti_alias = true;
-                        paint.set_color(alpha(tone, op));
-                        pm.stroke_path(&path, &paint, &tiny_skia::Stroke { width: 4.0 * s, line_cap: tiny_skia::LineCap::Round, ..Default::default() }, Transform::identity(), None);
+                        pm.fill_rect(rect, &paint, Transform::identity(), None);
                     }
                 }
-                Painter::pill(pm, (cxb - 10.0) * s, (mid - 0.5) * s, 20.0 * s, s, 0.0, alpha(text, 0.25 * op));
-                let kd = if v.hover == Some(&Hit::Band(i)) { 24.0 } else { 20.0 };
-                Painter::pill(pm, (cxb - kd / 2.0) * s, (pos - kd / 2.0) * s, kd * s, kd * s, kd / 2.0 * s, alpha(tone, op));
-                Painter::pill(pm, (cxb - kd / 2.0 + 3.0) * s, (pos - kd / 2.0 + 3.0) * s, (kd - 6.0) * s, (kd - 6.0) * s, (kd / 2.0 - 3.0) * s, p.colors.frame());
-                let g = set;
-                let gt = format!("{}{}", if g > 0.0 { "+" } else { "" }, if g.fract() == 0.0 { format!("{}", g as i32) } else { format!("{g:.1}") });
-                let gw = p.width_k(&gt, 12.0 * s, 3) / s;
-                p.text_k(pm, &gt, (cxb - gw / 2.0) * s, (ry + track_h + 8.0 + 7.5) * s, 12.0 * s, alpha(if g == 0.0 { sub } else { text }, op), 3);
+                let hk = mo.to(id("mband", i), (v.hover == Some(&Hit::Band(i)) || v.pressed == Some(&Hit::Band(i))) as u8 as f32, 150.0, OUT_BACK);
+                let kd = 9.0 + 5.0 * hk;
+                if hk > 0.01 { let hd = kd + 8.0; Painter::pill_plain(pm, (cxb - hd / 2.0) * s, (pos - hd / 2.0) * s, hd * s, hd * s, hd / 2.0 * s, alpha(tone, 0.22 * hk * op)); }
+                Painter::pill_plain(pm, (cxb - kd / 2.0) * s, (pos - kd / 2.0) * s, kd * s, kd * s, kd / 2.0 * s, alpha(tone, op));
+                let gt = format!("{}{}", if set > 0.0 { "+" } else { "" }, if set.fract() == 0.0 { format!("{}", set as i32) } else { format!("{set:.1}") });
+                let gw = p.width_k(&gt, 10.0 * s, 3) / s;
+                p.text_k(pm, &gt, (cxb - gw / 2.0) * s, (ry + track_h + 8.0 + 6.0) * s, 10.0 * s, alpha(if set == 0.0 { sub } else { text }, op), 3);
                 let ft = if FREQS[i] >= 1000 { format!("{}k", FREQS[i] / 1000) } else { FREQS[i].to_string() };
-                let fw = p.width_k(&ft, 11.0 * s, 0) / s;
-                p.text_k(pm, &ft, (cxb - fw / 2.0) * s, (ry + track_h + 25.0 + 7.0) * s, 11.0 * s, alpha(faint, op), 0);
+                let fw = p.width_k(&ft, 9.0 * s, 0) / s;
+                p.text_k(pm, &ft, (cxb - fw / 2.0) * s, (ry + track_h + 22.0 + 6.0) * s, 9.0 * s, alpha(text, 0.45 * op), 0);
                 hits.push((bx0 + band_w * i as f32, ry, band_w, track_h, Hit::Band(i)));
             }
             // (it can't work here: the reason, over it)
@@ -483,83 +677,121 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
             }
         }
         1 => {
-            let lx = bx0 + 108.0;
-            let lw = bw - 108.0;
+            // (each row a soft card: its name, its control, its value at the right)
+            let (ch, gap) = (60.0, 12.0);
+            let (lx, vw) = (bx0 + 112.0, 70.0);
+            let cxr = bx0 + bw - 16.0;
             let mut y = by0;
-            let line = |p: &mut Painter, pm: &mut PixmapMut, y: f32, h: f32, label: &str| { p.text_k(pm, label, bx0 * s, (y + h / 2.0) * s, 13.0 * s, text, 3); };
-            // the output: a box that opens the list
-            line(p, pm, y, 36.0, "Output");
-            Painter::pill(pm, lx * s, y * s, lw * s, 36.0 * s, 10.0 * s, if v.hover == Some(&Hit::Output) || v.out_open { control } else { p.colors.m("surface_container_high", (26, 26, 26), 1.0) });
+            let row = |p: &mut Painter, pm: &mut PixmapMut, y: f32, label: &str| {
+                Painter::pill(pm, bx0 * s, y * s, bw * s, ch * s, 16.0 * s, card_fill);
+                p.text_k(pm, label, (bx0 + 18.0) * s, (y + ch / 2.0) * s, 13.0 * s, text, 3);
+            };
+            // the output: a chip with its own chevron, opening the list
+            row(p, pm, y, "Output");
+            let (ox, ow) = (lx, cxr - lx);
+            let hk = mo.to(id("mout", 0), (v.hover == Some(&Hit::Output) || v.out_open) as u8 as f32, 150.0, OUT_CUBIC);
+            Painter::pill(pm, ox * s, (y + 12.0) * s, ow * s, 36.0 * s, 12.0 * s, alpha(text, 0.05 + 0.05 * hk));
             let cur = v.sound.current().map(|d| d.desc.clone()).unwrap_or_else(|| "No output".into());
-            let ct = cut(p, &cur, 13.0 * s, 0, (lw - 50.0) * s);
-            p.text_k(pm, &ct, (lx + 14.0) * s, (y + 18.0) * s, 13.0 * s, text, 0);
-            glyph(p, pm, if v.out_open { "expand_less" } else { "expand_more" }, lx + lw - 22.0, y + 18.0, 20.0, sub, s);
-            hits.push((lx, y, lw, 36.0, Hit::Output));
-            let list_y = y + 40.0;
-            y += 36.0 + 16.0;
-            line(p, pm, y, 34.0, "Volume");
+            glyph(p, pm, "speaker", ox + 20.0, y + 30.0, 17.0, sub, s);
+            let ct = cut(p, &cur, 13.0 * s, 0, (ow - 74.0) * s);
+            p.text_k(pm, &ct, (ox + 38.0) * s, (y + 30.0) * s, 13.0 * s, text, 0);
+            glyph(p, pm, if v.out_open { "expand_less" } else { "expand_more" }, ox + ow - 20.0, y + 30.0, 20.0, sub, s);
+            hits.push((ox, y + 12.0, ow, 36.0, Hit::Output));
+            let list_y = y + 12.0 + 40.0;
+            y += ch + gap;
+            // the volume and the balance: the seek line's slider, their values at the right
             let vol = v.sound.current().map_or(0.0, |d| d.vol);
             let muted = v.sound.current().is_some_and(|d| d.muted);
-            let r = crate::cc::slider(p, pm, lx, y, lw, 34.0, s, if muted { "volume_off" } else { "volume_up" }, vol, muted);
-            hits.push((r.0, r.1, r.2, r.3, Hit::Volume));
-            hits.push((lx, y, 34.0, 34.0, Hit::VolIcon));
-            y += 34.0 + 16.0;
-            line(p, pm, y, 34.0, "Balance");
-            let r = crate::cc::slider(p, pm, lx, y, lw, 34.0, s, "balance", ((v.balance + 1.0) / 2.0) as f32, false);
-            hits.push((r.0, r.1, r.2, r.3, Hit::Balance));
-            hits.push((lx, y, 34.0, 34.0, Hit::BalIcon));
-            let ly = y + 34.0 + 3.0 + 8.0;
-            p.text_k(pm, "Left", lx * s, ly * s, 11.0 * s, faint, 0);
-            let mid_t = if v.balance.abs() < 0.02 { "Centre".to_string() } else { format!("{}% {}", (v.balance.abs() * 100.0).round(), if v.balance < 0.0 { "left" } else { "right" }) };
-            let mw = p.width_k(&mid_t, 11.0 * s, 0) / s;
-            p.text_k(pm, &mid_t, (lx + (lw - mw) / 2.0) * s, ly * s, 11.0 * s, sub, 0);
-            let rw = p.width_k("Right", 11.0 * s, 0) / s;
-            p.text_k(pm, "Right", (lx + lw - rw) * s, ly * s, 11.0 * s, faint, 0);
-            // (the outputs' list over what's under it)
+            let bal_t = if v.balance.abs() < 0.02 { "Centre".to_string() } else { format!("{}% {}", (v.balance.abs() * 100.0).round(), if v.balance < 0.0 { "L" } else { "R" }) };
+            for (n, (label, ic, frac, value, hit, icon_hit)) in [("Volume", if muted { "volume_off" } else { "volume_up" }, vol, if muted { "Muted".to_string() } else { format!("{} %", (vol * 100.0).round()) }, Hit::Volume, Hit::VolIcon),
+                ("Balance", "balance", ((v.balance + 1.0) / 2.0) as f32, bal_t, Hit::Balance, Hit::BalIcon)].into_iter().enumerate() {
+                row(p, pm, y, label);
+                let my = y + ch / 2.0;
+                let ihk = mo.to(id("micon", n), (v.hover == Some(&icon_hit)) as u8 as f32, 150.0, OUT_CUBIC);
+                if ihk > 0.004 { Painter::pill(pm, (lx - 2.0) * s, (my - 15.0) * s, 30.0 * s, 30.0 * s, 13.0 * s, alpha(text, 0.08 * ihk)); }
+                glyph(p, pm, ic, lx + 13.0, my, 18.0, if muted && n == 0 { faint } else { sub }, s);
+                hits.push((lx - 2.0, my - 15.0, 30.0, 30.0, icon_hit));
+                let (sx, sw) = (lx + 40.0, cxr - vw - lx - 40.0);
+                let grow = mo.to(id("mknob", n + 1), if v.pressed == Some(&hit) { 1.25 } else if v.hover == Some(&hit) { 1.15 } else { 1.0 }, 150.0, OUT_BACK);
+                // (the balance: from its middle, either way)
+                if hit == Hit::Balance {
+                    let fx = sx + sw * frac.clamp(0.0, 1.0);
+                    let cxm = sx + sw / 2.0;
+                    Painter::pill_plain(pm, sx * s, (my - 2.0) * s, sw * s, 4.0 * s, 2.0 * s, alpha(text, 0.13));
+                    Painter::pill_plain(pm, (cxm - 1.0) * s, (my - 6.0) * s, 2.0 * s, 12.0 * s, s, alpha(text, 0.25));
+                    if (fx - cxm).abs() > 0.5 { Painter::pill_plain(pm, fx.min(cxm) * s, (my - 2.0) * s, (fx - cxm).abs() * s, 4.0 * s, 2.0 * s, tone); }
+                    let kd = 11.0 * grow;
+                    let hd = kd + 8.0;
+                    Painter::pill_plain(pm, (fx - hd / 2.0) * s, (my - hd / 2.0) * s, hd * s, hd * s, hd / 2.0 * s, alpha(tone, 0.22));
+                    Painter::pill_plain(pm, (fx - kd / 2.0) * s, (my - kd / 2.0) * s, kd * s, kd * s, kd / 2.0 * s, tone);
+                } else {
+                    line_slider(pm, sx, my, sw, frac, s, if muted { faint } else { tone }, alpha(text, 0.13), grow);
+                }
+                hits.push((sx, y + 8.0, sw, ch - 16.0, hit));
+                let tw = p.width_k(&value, 12.0 * s, 0) / s;
+                p.text_k(pm, &value, (cxr - tw) * s, my * s, 12.0 * s, sub, 0);
+                y += ch + gap;
+            }
+            // (the outputs' list over what's under it: the tone only on the one playing)
             if v.out_open {
                 let n = v.sound.sinks.len() as f32;
                 let lh = n * 36.0 + 8.0;
-                crate::cc::edged(pm, lx, list_y, lw, lh, 12.0, s, p.colors.frame(), alpha(p.colors.accent, 0.5));
+                crate::cc::edged(pm, ox, list_y, ow, lh, 14.0, s, p.colors.frame(), alpha(text, 0.12));
                 for (i, d) in v.sound.sinks.iter().enumerate() {
                     let ry = list_y + 4.0 + i as f32 * 36.0;
                     let on = Some(&d.name) == v.sound.sink.as_ref();
-                    if on || v.hover == Some(&Hit::OutPick(i)) { Painter::pill(pm, (lx + 4.0) * s, ry * s, (lw - 8.0) * s, 36.0 * s, 8.0 * s, if on { p.colors.m("secondary_container", (79, 79, 79), 1.0) } else { control }); }
-                    let t = cut(p, &d.desc, 13.0 * s, if on { 5 } else { 0 }, (lw - 30.0) * s);
-                    p.text_k(pm, &t, (lx + 14.0) * s, (ry + 18.0) * s, 13.0 * s, text, if on { 5 } else { 0 });
-                    hits.insert(0, (lx + 4.0, ry, lw - 8.0, 36.0, Hit::OutPick(i)));
+                    if on { Painter::pill(pm, (ox + 4.0) * s, ry * s, (ow - 8.0) * s, 36.0 * s, 12.0 * s, alpha(tone, 0.12)); }
+                    else if v.hover == Some(&Hit::OutPick(i)) { Painter::pill(pm, (ox + 4.0) * s, ry * s, (ow - 8.0) * s, 36.0 * s, 12.0 * s, alpha(text, 0.06)); }
+                    let t = cut(p, &d.desc, 13.0 * s, if on { 5 } else { 0 }, (ow - 60.0) * s);
+                    p.text_k(pm, &t, (ox + 14.0) * s, (ry + 18.0) * s, 13.0 * s, text, if on { 5 } else { 0 });
+                    if on { glyph(p, pm, "check", ox + ow - 24.0, ry + 18.0, 18.0, tone, s); }
+                    hits.insert(0, (ox + 4.0, ry, ow - 8.0, 36.0, Hit::OutPick(i)));
                 }
             }
         }
         _ => {
             let l = v.lyrics;
             if !l.lines.is_empty() {
-                // (the line playing at 44 % of the height, its neighbours smaller and fainter)
+                // (the line sung at 44 % of the height in the tone, its neighbours smaller and
+                // fainter; the block fading out at its top and bottom instead of cut off there)
                 let cur = v.line.unwrap_or(0);
                 let mut rows: Vec<(usize, Vec<String>, f32, f32)> = Vec::new();
                 for i in cur.saturating_sub(6)..(cur + 7).min(l.lines.len()) {
                     let d = (i as i64 - cur as i64).unsigned_abs() as f32;
-                    let px = if i == cur { 23.0 } else { 16.0 };
+                    let px = if i == cur { 22.0 } else { 15.0 };
                     let t = if l.lines[i].1.is_empty() { "♪".to_string() } else { l.lines[i].1.clone() };
                     let r = crate::netpage::balanced(p, &t, px * s, bw * s);
-                    let hh = r.len() as f32 * px * 1.32 + 12.0;
+                    let hh = r.len() as f32 * px * 1.34 + 12.0;
                     rows.push((i, r, hh, d));
                 }
                 let cy_cur: f32 = rows.iter().take_while(|r| r.0 < cur).map(|r| r.2).sum::<f32>() + rows.iter().find(|r| r.0 == cur).map_or(0.0, |r| r.2 / 2.0);
                 let mut y = by0 + bh * 0.44 - cy_cur;
-                let mut layer = Pixmap::new(pm.width(), pm.height());
+                let mut layer = crate::draw::scratch(pm.width(), pm.height());
                 if let Some(layer) = &mut layer {
                     let mut lm = layer.as_mut();
                     for (i, r, hh, d) in &rows {
                         let on = *i == cur;
-                        let px = if on { 23.0 } else { 16.0 };
-                        let op = (1.0 - d * 0.2).max(0.22);
+                        let px = if on { 22.0 } else { 15.0 };
+                        let col = if on { tone } else { alpha(text, if *d <= 1.0 { 0.66 } else { 0.42 }) };
                         let mut ly = y + 6.0;
                         for t in r {
-                            let tw = p.width_k(t, px * s, if on { 3 } else { 0 }) / s;
-                            p.text_k(&mut lm, t, (bx0 + (bw - tw) / 2.0) * s, (ly + px * 0.66) * s, px * s, alpha(if on { text } else { sub }, op), if on { 3 } else { 0 });
-                            ly += px * 1.32;
+                            let tw = p.width_k(t, px * s, if on { 5 } else { 0 }) / s;
+                            p.text_k(&mut lm, t, (bx0 + (bw - tw) / 2.0) * s, (ly + px * 0.66) * s, px * s, col, if on { 5 } else { 0 });
+                            ly += px * 1.34;
                         }
                         y += hh;
+                    }
+                    // (the fade: 40 px at the top and the bottom of the body)
+                    let (w, fh) = (lm.width() as usize, (40.0 * s) as usize);
+                    let (top_px, bot_px) = ((by0 * s).max(0.0) as usize, ((by0 + bh) * s) as usize);
+                    let hgt = lm.height() as usize;
+                    let data = lm.data_mut();
+                    for k in 0..fh {
+                        let a = ((k as f32 + 0.5) / fh as f32 * 256.0) as u32;
+                        for yy in [top_px + k, bot_px.saturating_sub(k + 1)] {
+                            if yy >= hgt { continue; }
+                            for b in &mut data[yy * w * 4..(yy + 1) * w * 4] { *b = (*b as u32 * a >> 8) as u8; }
+                        }
                     }
                     crate::draw::blit_clip(pm, &layer, 0.0, by0 * s, pm.width() as f32, bh * s);
                 }
@@ -579,7 +811,8 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
                     let lw = p.width_k(label, 13.0 * s, 5) / s;
                     let bwid = (18.0 + 6.0 + lw + 32.0).max(96.0);
                     let bxx = bx0 + (bw - bwid) / 2.0;
-                    Painter::pill(pm, bxx * s, y * s, bwid * s, 40.0 * s, 10.0 * s, control);
+                    let hk = mo.to(id("mpick", 0), (v.hover == Some(&Hit::PickLyrics)) as u8 as f32, 150.0, OUT_CUBIC);
+                    Painter::pill(pm, bxx * s, y * s, bwid * s, 40.0 * s, 14.0 * s, crate::draw::lerp(control, alpha(text, 0.2), 0.3 * hk));
                     let ix = bxx + (bwid - (18.0 + 6.0 + lw)) / 2.0;
                     glyph(p, pm, "folder_open", ix + 9.0, y + 20.0, 18.0, text, s);
                     p.text_k(pm, label, (ix + 24.0) * s, (y + 20.0) * s, 13.0 * s, text, 5);
@@ -590,7 +823,8 @@ pub fn draw(p: &mut Painter, pm: &mut PixmapMut, top: f32, s: f32, panel: (f32, 
     }
     };
     match side.as_mut() { Some(t) => body(&mut t.as_mut()), None => body(whole) }
-    if let Some(t) = &side { crate::draw::blit_shift(whole, t, (x0 * s, (by0 - 6.0) * s, (x0 + pw) * s, whole.height() as f32), -off * 28.0 * s, 1.0 - off.abs().min(1.0)); }
+    let _ = ch_px;
+    if let Some(t) = &side { crate::draw::blit_shift(whole, t, (x0 * s, (by0 - 6.0) * s, (x0 + pw) * s, whole.height() as f32), -off * 28.0 * s, (1.0 - off.abs().min(1.0)) * k_body); }
 }
 
 #[cfg(test)]
@@ -647,5 +881,30 @@ mod over_test {
         a.as_mut().draw_pixmap(0, 0, top.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
         super::over(b.data_mut(), top.data());
         for (x, y) in a.data().iter().zip(b.data()) { assert!((*x as i32 - *y as i32).abs() <= 1, "{x} {y}"); }
+    }
+}
+
+/// the whole page drawn offscreen, the pointer on each control in turn: the page's own clock (the
+/// control center's Motion) asked for while the page draws, no borrow of it left held (#45)
+#[cfg(test)]
+mod draw_test {
+    use super::*;
+    #[test]
+    fn page_draws_with_hovers() {
+        let mut p = crate::draw::Painter::new();
+        let mut pix = Pixmap::new(742, 640).unwrap();
+        let media = crate::widgets::Media { playing: true, title: "A song".into(), artist: "Someone".into(), len: 200.0, ..Default::default() };
+        let (player, sound, eq, lyrics) = (Player::default(), crate::sound::Data::default(), Eq::default(), crate::lyrics::Lyrics::default());
+        let motion = std::cell::RefCell::new(crate::draw::Motion::default());
+        for h in [None, Some(Hit::Play), Some(Hit::Next), Some(Hit::Shuffle)] {
+            for tab in 0..3 {
+                let v = View { media: &media, pos: 40.0, art: None, tone: Color::from_rgba8(200, 120, 140, 255), player: &player, sound: &sound, eq: &eq, eq_shown: [0.0; 10],
+                    tab, lyrics: &lyrics, line: None, balance: 0.0, out_open: false, hover: h.as_ref(), pressed: None, motion: &motion, visit: 0 };
+                let mut hits = Vec::new();
+                draw(&mut p, &mut pix.as_mut(), 0.0, 1.0, (742.0, 640.0), &v, &mut hits, tab as f32);
+                assert!(hits.iter().any(|x| x.4 == Hit::Play), "the play button's there");
+                assert!(motion.try_borrow_mut().is_ok(), "the clock let go after the page");
+            }
+        }
     }
 }

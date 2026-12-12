@@ -192,6 +192,16 @@ def other_shell(cmd):
     return bool(re.search(r"\b(waybar|swaync|mako|dunst|swaybg|swww|hyprpaper|mpvpaper|qs|quickshell|ags|eww|fuzzel|swayosd-server)\b", cmd)) and "monolith" not in cmd
 
 
+def desktop_mode():
+    """Monolith's Desktop mode on (its settings, next.json)."""
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    v = load_json(os.path.join(base, "monolith", "next.json"), {})
+    d = v.get("desktop") if isinstance(v.get("desktop"), dict) else {}
+    x = v.get("experimental") if isinstance(v.get("experimental"), dict) else {}
+    on = d.get("enabled") is True
+    return on and x.get("enabled", on) is True
+
+
 def made(mode):
     user = load_toml(USER) if os.path.isfile(USER) else {}
     c = copy.deepcopy(user)
@@ -210,6 +220,13 @@ def made(mode):
     outline.setdefault("thickness", 0)
     out_t["outline"] = outline
     c["output"] = out_t
+    # (DriftWM tells every app to draw its own title bar ("client"): kitty and GTK apps showed a
+    # white bar across the top that niri (prefer-no-csd) never has. "minimal": none, DriftWM's own
+    # corners and shadow kept. In Monolith's Desktop mode apps keep their own title bars, as on
+    # niri; your config's default_mode wins either way)
+    deco = c.get("decorations") if isinstance(c.get("decorations"), dict) else {}
+    deco.setdefault("default_mode", "client" if desktop_mode() else "minimal")
+    c["decorations"] = deco
     # (the "ghost cursor": a faded pointer DriftWM draws on the other screens, where the pointer
     # is on its canvas; off, unless your config sets it)
     cur = c.get("cursor") if isinstance(c.get("cursor"), dict) else {}
@@ -259,6 +276,20 @@ def made(mode):
                 outs.append(e)
             e.update({k: v for k, v in fields.items() if k in SCREEN})
         c["outputs"] = outs
+    # (a tap of modifiers alone bound to switch layout, "alt+shift", and xkb's own toggle on the
+    # same pair: the toggle eats the modifiers, so the tap never fires and DriftWM says so at login.
+    # The tap is kept, the toggle on its pair left out)
+    TOGGLE = {frozenset(("alt", "shift")): "grp:alt_shift_toggle", frozenset(("ctrl", "shift")): "grp:ctrl_shift_toggle",
+              frozenset(("ctrl", "alt")): "grp:ctrl_alt_toggle"}
+    taps = set()
+    for k, v in (c.get("keybindings") or {}).items():
+        if isinstance(k, str) and isinstance(v, str) and v.startswith("switch-layout"):
+            pair = frozenset(p.strip().lower().replace("control", "ctrl") for p in k.split("+"))
+            if pair in TOGGLE:
+                taps.add(TOGGLE[pair])
+    kb = (c.get("input") or {}).get("keyboard") if isinstance(c.get("input"), dict) else None
+    if taps and isinstance(kb, dict) and isinstance(kb.get("options"), str):
+        kb["options"] = ",".join(o for o in kb["options"].split(",") if o.strip() and o.strip() not in taps)
     return c
 
 

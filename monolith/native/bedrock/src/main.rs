@@ -1,0 +1,81 @@
+//! Bedrock: the Wayland compositor for the Monolith desktop.
+//!
+//!   bedrock                 start (inside another desktop: in a window; on a TTY: the whole screen)
+//!   bedrock --winit         in a window of the desktop it's started in
+//!   bedrock --tty-udev      on the screens themselves (a TTY, a login manager's session)
+//!   bedrock msg ACTION…     one of its actions: mode-next, mode drift, workspace 2, spawn kitty…
+//!   bedrock ipc CMD         a request: windows, workspaces, outputs, mode, subscribe…
+
+fn usage() {
+    #[allow(clippy::disallowed_macros)]
+    {
+        println!("Bedrock {}: the Wayland compositor for the Monolith desktop", env!("CARGO_PKG_VERSION"));
+        println!();
+        println!("  bedrock                 start it (in a window inside another desktop, else on the screens)");
+        println!("  bedrock --winit         in a window of the desktop it's started in");
+        println!("  bedrock --tty-udev      on the screens themselves");
+        println!("  bedrock msg ACTION...   one of its actions (mode-next, mode drift, workspace 2, spawn kitty...)");
+        println!("  bedrock ipc CMD         a request (windows, workspaces, outputs, mode, subscribe...)");
+        println!();
+        println!("Settings: {}", bedrock::config::path().display());
+        println!("Super+Shift+P switches the mode: Scrolling, Tiling, Canvas.");
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("msg" | "ipc" | "action") => std::process::exit(bedrock::ipc::client(&args)),
+        Some("--help" | "-h" | "help") => return usage(),
+        Some("--version" | "-V") => {
+            #[allow(clippy::disallowed_macros)]
+            {
+                println!("bedrock {}", env!("CARGO_PKG_VERSION"));
+            }
+            return;
+        }
+        _ => {}
+    }
+
+    if let Ok(env_filter) = tracing_subscriber::EnvFilter::try_from_default_env() {
+        tracing_subscriber::fmt().compact().with_env_filter(env_filter).init();
+    } else {
+        tracing_subscriber::fmt()
+            .compact()
+            .with_env_filter(tracing_subscriber::EnvFilter::new("info,smithay=warn"))
+            .init();
+    }
+    profiling::register_thread!("Main Thread");
+
+    // (what Bedrock starts knows where it is)
+    std::env::set_var("XDG_CURRENT_DESKTOP", "Bedrock");
+    std::env::set_var("XDG_SESSION_DESKTOP", "Bedrock");
+    std::env::set_var("XDG_SESSION_TYPE", "wayland");
+
+    let nested = std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some();
+    let backend = match args.first().map(String::as_str) {
+        Some(b) => b.to_string(),
+        None if nested => "--winit".into(),
+        None => "--tty-udev".into(),
+    };
+    match backend.as_str() {
+        "--winit" => {
+            tracing::info!("Bedrock {} in a window", env!("CARGO_PKG_VERSION"));
+            // (in a window only when asked: BEDROCK_WATCHDOG=1)
+            if std::env::var("BEDROCK_WATCHDOG").is_ok_and(|v| v == "1") {
+                bedrock::watchdog::start();
+            }
+            bedrock::winit::run_winit();
+        }
+        "--tty-udev" => {
+            tracing::info!("Bedrock {} on the screens", env!("CARGO_PKG_VERSION"));
+            bedrock::watchdog::start();
+            bedrock::udev::run_udev();
+        }
+        other => {
+            tracing::error!("Unknown option: {other}");
+            usage();
+            std::process::exit(2);
+        }
+    }
+}

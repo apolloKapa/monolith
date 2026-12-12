@@ -4,11 +4,11 @@ MONOLITH IS IN BETA AT THE MOMENT!
 
 **Pick your distro. Pick your window manager. Keep your desktop :3**
 
-> **What Monolith is:** a desktop shell, one program written from scratch in Rust (`monolith-bar`) that draws the bar, the dock, every menu, Settings, the desktop widgets, notifications, the lock screen and the wallpaper itself, straight to Wayland. It runs on top of a compositor: niri, Hyprland, sway, mango, DriftWM or Umbriel.
+> **What Monolith is:** a desktop shell, one program written from scratch in Rust (`monolith-bar`) that draws the bar, the dock, every menu, Settings, the desktop widgets, notifications, the lock screen and the wallpaper itself, straight to Wayland. It runs on top of a compositor: **Bedrock**, its own (the installer's default), or niri, Hyprland, sway, mango, DriftWM or Umbriel.
 >
-> **What it isn't:** it is **not a window manager or compositor** (windows are niri's, Hyprland's and so on), and it is **not a Quickshell config**. Versions before 7.0.0 (2026) were a Quickshell/QML shell; that was replaced completely, and Monolith now needs neither Quickshell nor Qt. Anything describing it as a Quickshell shell is about the old version.
+> **What it isn't:** the shell itself is **not a window manager** (windows are Bedrock's, niri's, Hyprland's and so on), and it is **not a Quickshell config**. Versions before 7.0.0 (2026) were a Quickshell/QML shell; that was replaced completely, and Monolith now needs neither Quickshell nor Qt. Anything describing it as a Quickshell shell is about the old version.
 
-My Linux desktop (Arch, Artix, Gentoo, Fedora, Void, Alpine, Chimera or NixOS; OpenBSD and FreeBSD too): [niri](https://github.com/YaLTeR/niri) or [Hyprland](https://hyprland.org) (sway, mango, DriftWM and Umbriel too) running **Monolith**, my desktop shell, plus my niri config, keybinds and helper scripts.
+My Linux desktop (Arch, Artix, Gentoo, Fedora, Void, Alpine, Chimera or NixOS; OpenBSD and FreeBSD too): [Bedrock](monolith/native/bedrock), Monolith's own compositor, or [niri](https://github.com/YaLTeR/niri) or [Hyprland](https://hyprland.org) (sway, mango, DriftWM and Umbriel too) running **Monolith**, my desktop shell, plus my niri config, keybinds and helper scripts.
 
 The shell is one Rust program, `monolith-bar`: the bar, the dock, every menu, Settings, the desktop widgets, notifications, the lock screen and the wallpaper. Since 7.0.0 it's written from scratch in Rust (it draws everything itself, straight to Wayland); it replaced the earlier Quickshell/QML shell, and needs neither Quickshell nor Qt. What changed in each version is in [the changelog](monolith/native/bar/CHANGELOG.md), which Settings → General → Updates & about shows too.
 
@@ -55,8 +55,7 @@ The choices:
 |---|---|---|
 | Desktop | niri (Hyprland when you run it from Hyprland) | Monolith on niri, with its own keybinds and layout, or as the shell of Hyprland, sway, mango, DriftWM or Umbriel (see [Running on Hyprland](#running-on-hyprland), [sway](#running-on-sway), [DriftWM](#running-on-driftwm), [Umbriel](#running-on-umbriel)); the page says which are installed, and installs the one you pick when it isn't |
 | niri config / Keybinds | Monolith's | on niri: Monolith's niri config below (yours is backed up to `~/.config/niri_backup/`), or "keep mine". On Hyprland: Monolith's keys or "keep mine" |
-| Packages | | everything it's about to install, one by one: install it or not (on Gentoo also compiled or Gentoo's binary) |
-| Apps for the keybinds | ON | kitty, LibreWolf, Thunar and Mission Center: the terminal, browser, files and task manager the keybinds open |
+| Packages | kitty, LibreWolf, Strata, Mission Center | the apps Monolith's keys open, one of each kind: **Terminal** (Mod+C: kitty, foot, Alacritty, Ghostty, WezTerm, Konsole), **Web browser** (Mod+B and links: LibreWolf, Firefox, Brave, Brave Origin, Chromium, Zen, Vivaldi), **File manager** (Mod+E and folders: Strata, Monolith's own (`monolith/native/strata`: your colours and icon set, and it converts files: MP3, MP4, FLAC, ZIP, 7z, …), Thunar, Dolphin, Nautilus, Nemo, PCManFM-Qt), **Task manager** (Mod+Escape: Mission Center, GNOME's or KDE's System Monitor, btop), or None (the one you have stays). Then everything else it installs, in groups by what it's for: **Needed** (the shell can't start without them, always installed), the apps' helpers, desktop, sound, screenshots and clipboard, network and power, fonts and looks, tools, login screen. Each of those can be left out (on Gentoo also compiled or Gentoo's binary). Only what your distro has is offered (Flathub where it doesn't package an app) |
 | Login screen | ON | Monolith's SDDM theme, with options to replace your current display manager and use Wayland for SDDM |
 | Wallpapers | 10 + 2 live | 10 random pictures and 2 live wallpapers (about 80 MB) / 20 and 5 (about 200 MB) / all of them (about 1.1 GB) / none, from the [wallpapers](https://github.com/apolloKapa/wallpapers) repo (live ones go into `Wallpapers/Live`; `WALLPAPER_REPO=` to use another) |
 | Other shells | Remove (shown when one is found) | another shell on this PC (Noctalia, Caelestia, Waybar, ...) is uninstalled, its files backed up to `~/.local/share/monolith/replaced/`, and its keybinds become Monolith's; or "Keep": it stays installed, kept out of Monolith's sessions |
@@ -153,7 +152,7 @@ At your first login Monolith sets your home up, as the installer does on other d
 
 **If niri ran on this PC before**, you have a `~/.config/niri/config.kdl` already (niri writes one the first time it runs with none), and niri uses that: no Monolith keys, and the shell doesn't start. Run `monolith niri-config` once: it puts Monolith's niri config there and keeps yours in `~/.config/niri_backup/`. Or add `spawn-at-startup "monolith" "start" "--login"` to your own.
 
-Options: `programs.monolith.niriConfig = false;` keeps your own niri setup as it is, `programs.monolith.loginScreen = false;` leaves the login screen alone, `programs.monolith.wallpapers = false;` brings no wallpapers, `programs.monolith.browser = false;` leaves LibreWolf out, `programs.monolith.hyprland = true;` adds Hyprland (run `monolith hyprland on` there once), `programs.monolith.package` takes another build.
+Options: `programs.monolith.niriConfig = false;` keeps your own niri setup as it is, `programs.monolith.loginScreen = false;` leaves the login screen alone, `programs.monolith.wallpapers = false;` brings no wallpapers, `programs.monolith.browser = false;` leaves LibreWolf out, `programs.monolith.fileManager = "thunar";` (or `"none"`) takes Thunar instead of Strata, `programs.monolith.hyprland = true;` adds Hyprland (run `monolith hyprland on` there once), `programs.monolith.package` takes another build.
 
 To have a look first without changing your system, `nix build github:apolloKapa/monolith` builds the shell into `./result`.
 
@@ -237,7 +236,7 @@ Settings → Desktop → Desktop mode turns Monolith into a classic desktop: the
 | Section | What's in it |
 |---|---|
 | General | you and the weather (your city or your connection's location), **profiles & backup** (save all settings under a name and switch, e.g. `monolith profile Gaming`; back up to a file and bring it back), updates and about (the changelog, and what a waiting update brings before you install it) |
-| Appearance | 13 styles that restyle the whole shell (Material, Liquid glass, Frutiger Aero, Terminal, Paper, Fjord, Doodle, Cyberpunk, Concrete, Industrial, Fluid, Christmas, Luxe) and 124 colour themes, or colours from the wallpaper; dark or light (apps can follow), font, icons, cursor, effects (blur, opacity, shadows, grain, panel finishes), other apps' colours (kitty, GTK, Qt), Fastfetchlings (the terminal greeting: fastfetch presets with live previews) |
+| Appearance | 14 styles that restyle the whole shell (Material, Liquid glass, Frutiger Aero, Aqua Aero, Terminal, Paper, Fjord, Doodle, Cyberpunk, Concrete, Industrial, Fluid, Christmas, Luxe) and 124 colour themes, or colours from the wallpaper; dark or light (apps can follow), font, icons, cursor, effects (blur, opacity, shadows, grain, panel finishes), other apps' colours (kitty, GTK, Qt), Fastfetchlings (the terminal greeting: fastfetch presets with live previews) |
 | Language | the whole shell in 16 languages: English, Čeština, Deutsch, Ελληνικά, Español, Français, Italiano, 日本語, 한국어, Nederlands, Polski, Português, Română, Türkçe, Українська and 简体中文 (General → Language, or the welcome tour) |
 | Wallpaper | the wallpaper and the **playlist** |
 | Animations | overall speed, windows, how menus open, how workspaces switch |
@@ -380,10 +379,10 @@ Settings works on Umbriel too: Displays (kept as `[output.NAME]` tables), Keyboa
 
 | Key | Action |
 |---|---|
-| `Mod+C` | terminal (kitty) |
-| `Mod+B` | browser (LibreWolf) |
-| `Mod+E` | files (Thunar) |
-| `Mod+Escape` | Mission Center |
+| `Mod+C` | terminal (the one picked, or Settings → Search → Terminal app) |
+| `Mod+B` | web browser (the one links open in: Settings → Default apps) |
+| `Mod+E` | files (Strata, or the file manager folders open in) |
+| `Mod+Escape` | task manager (the one picked; Mission Center by default) |
 | `Mod+Z` / `Mod+Space` | the launcher: search apps, files (`/`, `~`), emojis (`:`), commands (`>`) |
 | `Mod+.` | emojis |
 | `Mod+Tab` | windows (the switcher) |

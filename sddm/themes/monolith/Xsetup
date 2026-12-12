@@ -1,30 +1,43 @@
 #!/bin/sh
 # Xsetup - run as root before the login dialog appears (SDDM's DisplayCommand).
-# Monolith: show the login screen on one monitor only, the 2560x1440 one (falling back to
-# the biggest screen), and switch the others off until you've logged in. niri sets up all
-# monitors again for the desktop.
+# Monolith: show the login screen on one monitor only, the one whose own (preferred) mode is the
+# biggest, at that mode, and switch the others off until you've logged in. The desktop sets up
+# all monitors again.
+#
+# (It used to set 2560x1440 on any screen that listed it. A virtual machine's screen lists nearly
+# every size, so the VM's display was switched to 2560x1440 at every login screen, and GNOME
+# Boxes' window went away with it (#38). Each screen now keeps its own mode, and in a virtual
+# machine nothing is changed at all.)
 
 # a pointer over the bare screen too (some X servers show none until a window sets one)
 command -v xsetroot >/dev/null 2>&1 && xsetroot -cursor_name left_ptr
 
 command -v xrandr >/dev/null 2>&1 || exit 0
 
-# connected outputs, each with the modes it supports
+# a virtual machine: its one screen as the VM's window has it
+if command -v systemd-detect-virt >/dev/null 2>&1; then
+    systemd-detect-virt -q --vm && exit 0
+fi
+case "$(cat /sys/class/dmi/id/sys_vendor /sys/class/dmi/id/product_name 2>/dev/null)" in
+    *QEMU*|*KVM*|*VirtualBox*|*innotek*|*VMware*|*Parallels*|*Bochs*|*"Standard PC"*) exit 0 ;;
+esac
+xrandr --query | grep -q '^Virtual-[0-9]* connected' && exit 0
+
+# connected outputs
 outputs=$(xrandr --query | awk '/ connected/ {print $1}')
 [ -n "$outputs" ] || exit 0
+# one screen: nothing to choose
+[ "$(printf '%s\n' "$outputs" | wc -l)" -gt 1 ] || exit 0
 
-main=$(xrandr --query | awk '/ connected/ {o=$1} /^ +2560x1440/ && o {print o; exit}')
-if [ -z "$main" ]; then
-    # no 1440p screen: the one with the most pixels
-    main=$(xrandr --query | awk '/ connected/ {o=$1; getline; split($1, r, "x"); if (r[1]*r[2] > best) {best=r[1]*r[2]; m=o}} END {print m}')
-fi
+# the main one: the screen whose preferred mode (marked +) has the most pixels
+main=$(xrandr --query | awk '
+    / connected/ {o=$1; next}
+    / disconnected/ {o=""; next}
+    o && /^ +[0-9]+x[0-9]+/ && /\+/ {split($1, r, "x"); p=r[1]*r[2]; if (p > best) {best=p; m=o}; o=""}
+    END {print m}')
 [ -n "$main" ] || exit 0
 
-if xrandr --query | awk -v o="$main" '$1==o {f=1; next} / connected| disconnected/ {f=0} f && /^ +2560x1440/ {found=1} END {exit !found}'; then
-    xrandr --output "$main" --mode 2560x1440 --primary --pos 0x0
-else
-    xrandr --output "$main" --auto --primary --pos 0x0
-fi
+xrandr --output "$main" --auto --primary --pos 0x0
 for o in $outputs; do
     [ "$o" = "$main" ] || xrandr --output "$o" --off
 done

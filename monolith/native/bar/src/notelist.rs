@@ -173,7 +173,7 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         let tw = p.width_k(t2, 13.0 * s, 0);
         p.text_k(&mut pm, t2, wf / 2.0 * s - tw / 2.0, (y1 + 10.5 + 8.0 + 8.5) * s, 13.0 * s, sub, 0);
         }
-    } else if let Some(mut layer) = tiny_skia::Pixmap::new(w, h) {
+    } else if let Some(mut layer) = crate::draw::scratch(w, h) {
         // (the cards in a layer cut to the list, so one half scrolled away is cut cleanly)
         {
             let mut lm = layer.as_mut();

@@ -95,18 +95,36 @@ fn smooth(a: f32, b: f32, x: f32) -> f32 { let t = ((x - a) / (b - a)).clamp(0.0
 thread_local! {
     /// each material's noise, worked out at half size and filled in between, over the biggest panel
     /// asked for so far (bigger asked: worked out again that big)
-    static NOISE: RefCell<HashMap<u8, std::rc::Rc<(u32, u32, Vec<(f32, f32)>)>>> = RefCell::new(HashMap::new());
+    /// (one number a pixel: each material moves only one of its pair, the other stays put (see
+    /// `pair`). Kept as pairs it was 8 bytes a pixel, ~20 MB for a full-screen panel (#40))
+    static NOISE: RefCell<HashMap<u8, std::rc::Rc<(u32, u32, Vec<f32>)>>> = RefCell::new(HashMap::new());
+}
+
+/// a material's noise number as the pair `shaped` takes: black lacquer's is added, the others' multiply
+#[inline]
+fn pair(kind: u8, v: f32) -> (f32, f32) { if kind > 2 { (1.0, v) } else { (v, 0.0) } }
+#[inline]
+fn one(kind: u8, n: (f32, f32)) -> f32 { if kind > 2 { n.1 } else { n.0 } }
+
+/// the materials' noise let go: the style has none any more (made again if one comes back)
+pub fn noise_free() {
+    let had = NOISE.with(|n| { let had = !n.borrow().is_empty(); n.borrow_mut().clear(); had });
+    TONES.with(|t| t.borrow_mut().clear());
+    if had {
+        #[cfg(target_env = "gnu")]
+        unsafe { libc::malloc_trim(0); }
+    }
 }
 
 /// a material's noise covering at least `w` × `h` (logical px)
-fn noise_map(kind: u8, w: u32, h: u32) -> std::rc::Rc<(u32, u32, Vec<(f32, f32)>)> {
+fn noise_map(kind: u8, w: u32, h: u32) -> std::rc::Rc<(u32, u32, Vec<f32>)> {
     if let Some(m) = NOISE.with(|n| n.borrow().get(&kind).cloned()) { if m.0 >= w && m.1 >= h { return m; } }
     // (a little bigger than asked: a menu growing doesn't make it again each step)
     let (w, h) = ((w + 128).max(1200), (h + 128).max(800));
     let (hw, hh) = (w.div_ceil(2) + 1, h.div_ceil(2) + 1);
-    let mut half = vec![(1.0f32, 0.0f32); (hw * hh) as usize];
-    for j in 0..hh { for i in 0..hw { half[(j * hw + i) as usize] = noise(kind, i as f32 * 2.0, j as f32 * 2.0); } }
-    let mut out = vec![(1.0f32, 0.0f32); (w * h) as usize];
+    let mut half = vec![0.0f32; (hw * hh) as usize];
+    for j in 0..hh { for i in 0..hw { half[(j * hw + i) as usize] = one(kind, noise(kind, i as f32 * 2.0, j as f32 * 2.0)); } }
+    let mut out = vec![0.0f32; (w * h) as usize];
     for y in 0..h {
         let (fy, j) = ((y % 2) as f32 * 0.5, (y / 2).min(hh - 2));
         for x in 0..w {
@@ -114,7 +132,7 @@ fn noise_map(kind: u8, w: u32, h: u32) -> std::rc::Rc<(u32, u32, Vec<(f32, f32)>
             let at = |a: u32, b: u32| half[(b * hw + a) as usize];
             let (a, b, c, d) = (at(i, j), at(i + 1, j), at(i, j + 1), at(i + 1, j + 1));
             let l = |p: f32, q: f32, t: f32| p + (q - p) * t;
-            out[(y * w + x) as usize] = (l(l(a.0, b.0, fx), l(c.0, d.0, fx), fy), l(l(a.1, b.1, fx), l(c.1, d.1, fx), fy));
+            out[(y * w + x) as usize] = l(l(a, b, fx), l(c, d, fx), fy);
         }
     }
     let rc = std::rc::Rc::new((w, h, out));
@@ -126,7 +144,7 @@ fn noise_map(kind: u8, w: u32, h: u32) -> std::rc::Rc<(u32, u32, Vec<(f32, f32)>
 #[cfg(test)]
 fn tones(kind: u8, w: u32, h: u32) -> Vec<(f32, f32)> {
     let m = noise_map(kind, w, h);
-    (0..h).flat_map(|y| { let m = m.clone(); (0..w).map(move |x| shaped(kind, m.2[(y * m.0 + x) as usize], x as f32, y as f32, w as f32, h as f32)) }).collect()
+    (0..h).flat_map(|y| { let m = m.clone(); (0..w).map(move |x| shaped(kind, pair(kind, m.2[(y * m.0 + x) as usize]), x as f32, y as f32, w as f32, h as f32)) }).collect()
 }
 
 /// the corner a pixel is inside of (the panel's rounded shape, with Roundness and the style)
@@ -218,7 +236,7 @@ pub fn panel(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32,
             if let Some(t) = &tn {
                 let (lx, ly) = ((((fx - x) / s) as u32).min(lw - 1), (((fy - y) / s) as u32).min(lh - 1));
                 let k0 = kind.unwrap_or(1);
-                let (m, add) = shaped(k0, t.2[(ly * t.0 + lx) as usize], lx as f32, ly as f32, lw as f32, lh as f32);
+                let (m, add) = shaped(k0, pair(k0, t.2[(ly * t.0 + lx) as usize]), lx as f32, ly as f32, lw as f32, lh as f32);
                 // (as much of it as Texture says)
                 let (m, add) = (1.0 + (m - 1.0) * strength, add * strength);
                 // (the texture's light and dark as strong on a dark panel as on a mid one: as a plain

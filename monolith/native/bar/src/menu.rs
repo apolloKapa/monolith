@@ -14,6 +14,12 @@ const SEP: f32 = 11.0;
 /// the menus' margin: 8, more as Roundness makes their corners cut in (the desktop menu's tiles
 /// and its last row ran into the curve)
 fn pad() -> f32 { crate::draw::pad_in(18.0, W as f32, 2000.0, 8.0) }
+/// how far in from the sides a row's highlight keeps: 6, more with Roundness. Only pushed down
+/// from the corners, the first and last rows' highlight stuck out past the curve at the sides
+/// (a tray app's menu at high Roundness)
+fn side() -> f32 { (pad() - 2.0).max(6.0) }
+/// the list's margin (a widget's looks), as `pad` for its smaller corner
+fn list_pad() -> f32 { crate::draw::pad_in(16.0, W as f32, 2000.0, 6.0) }
 
 pub fn height(entries: &[Entry]) -> u32 {
     (pad() * 2.0 + entries.iter().map(|e| if e.separator { SEP } else { ROW }).sum::<f32>()).ceil().max(40.0) as u32
@@ -33,22 +39,24 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
     for (i, e) in entries.iter().enumerate() {
         if e.separator {
             // (waving with wavy lines on, as the shell's dividers)
-            crate::draw::divider(&mut pm, 14.0 * s, y + SEP * s / 2.0 - 0.5 * s, wf - 28.0 * s, s, p.colors.soft);
+            let dx = side() + 8.0;
+            crate::draw::divider(&mut pm, dx * s, y + SEP * s / 2.0 - 0.5 * s, wf - 2.0 * dx * s, s, p.colors.soft);
             y += SEP * s;
             continue;
         }
         let rh = ROW * s;
-        if hover == Some(i) && e.enabled { Painter::pill(&mut pm, 6.0 * s, y, wf - 12.0 * s, rh, 10.0 * s, p.colors.softer); }
-        let mut x = (16.0 + e.depth.saturating_sub(0) as f32 * 14.0) * s;
+        let sx = side();
+        if hover == Some(i) && e.enabled { Painter::pill(&mut pm, sx * s, y, wf - 2.0 * sx * s, rh, 10.0 * s, p.colors.softer); }
+        let mut x = (sx + 10.0 + e.depth as f32 * 14.0) * s;
         if let Some(on) = e.toggle {
             if on { p.text(&mut pm, "\u{e5ca}", x - 4.0 * s, y + rh / 2.0, 18.0 * s, p.colors.accent, true); }
             x += 20.0 * s;
         }
         let col = if e.enabled { p.colors.text } else { p.colors.faint };
         let mut label = e.label.clone();
-        while p.width(&label, 13.5 * s) > wf - x - 14.0 * s && label.chars().count() > 2 { label.pop(); label.pop(); label.push('…'); }
+        while p.width(&label, 13.5 * s) > wf - x - (sx + 8.0) * s && label.chars().count() > 2 { label.pop(); label.pop(); label.push('…'); }
         p.text(&mut pm, &label, x, y + rh / 2.0, 13.5 * s, col, false);
-        if e.enabled { rows.push((6.0, y / s, (wf - 12.0 * s) / s, ROW, i)); }
+        if e.enabled { rows.push((sx, y / s, wf / s - 2.0 * sx, ROW, i)); }
         y += rh;
     }
     if progress < 0.999 {
@@ -223,7 +231,7 @@ pub fn paint_desk(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, pr
             // (held: the error colour sweeping across it, the face in its ink over it, as the
             // control center's power buttons)
             if level > 0.0 {
-                if let Some(mut layer) = tiny_skia::Pixmap::new(pm.width(), pm.height()) {
+                if let Some(mut layer) = crate::draw::scratch(pm.width(), pm.height()) {
                     face(p, &mut layer.as_mut(), danger, on_error, on_error);
                     crate::draw::blit_clip(&mut pm, &layer, x * s, y * s, (tw * level).max(0.5) * s, TILE * s);
                 }
@@ -289,7 +297,7 @@ pub fn paint_desk(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, pr
         crate::cc::glyph_f(p, &mut pm, row_icon(e.id), 26.0, y + rh / 2.0, 19.0, if danger { red } else if hov || on { accent } else { dim }, s, e.id == A_UNFAV || on);
         p.text(&mut pm, label, 48.0 * s, (y + rh / 2.0) * s, 13.5 * s, if danger { red } else { text }, false);
         if level > 0.0 {
-            if let Some(mut layer) = tiny_skia::Pixmap::new(pm.width(), pm.height()) {
+            if let Some(mut layer) = crate::draw::scratch(pm.width(), pm.height()) {
                 let mut lm = layer.as_mut();
                 Painter::pill(&mut lm, 6.0 * s, y * s, wf - 12.0 * s, rh * s, 11.0 * s, danger_c);
                 crate::cc::glyph_f(p, &mut lm, row_icon(e.id), 26.0, y + rh / 2.0, 19.0, on_error, s, true);
@@ -330,7 +338,7 @@ fn round_line(pm: &mut PixmapMut, x: f32, y: f32, w: f32, h: f32, r: f32, thick:
 const LIST_ROW: f32 = 38.0;
 const LIST_GAP: f32 = 2.0;
 
-pub fn list_height(n: usize) -> u32 { (12.0 + n as f32 * LIST_ROW + n.saturating_sub(1) as f32 * LIST_GAP).ceil() as u32 }
+pub fn list_height(n: usize) -> u32 { (2.0 * list_pad() + n as f32 * LIST_ROW + n.saturating_sub(1) as f32 * LIST_GAP).ceil() as u32 }
 
 /// the list at `progress` (ui/Dropdown.qml's): the one chosen on the accent's soft colour and
 /// ticked, the pointer's row lit; each row's box (logical) and its entry
@@ -347,16 +355,17 @@ pub fn paint_list(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, pr
     crate::finish::glass_pane(&mut pm, s, s, wf - 2.0 * s, hf - 2.0 * s, 15.0 * s);
     let (box_c, on_box) = (p.colors.m("primary_container", (60, 60, 60), 1.0), p.colors.m("on_primary_container", (230, 230, 230), 1.0));
     let mut rows = Vec::new();
-    let mut y = 6.0;
+    let lp = list_pad();
+    let mut y = lp;
     for (i, e) in entries.iter().enumerate() {
         let on = e.toggle == Some(true);
-        if on { Painter::pill(&mut pm, 6.0 * s, y * s, (lw - 12.0) * s, LIST_ROW * s, 10.0 * s, box_c); }
-        else if hover == Some(i) { Painter::pill(&mut pm, 6.0 * s, y * s, (lw - 12.0) * s, LIST_ROW * s, 10.0 * s, p.colors.soft); }
+        if on { Painter::pill(&mut pm, lp * s, y * s, (lw - 2.0 * lp) * s, LIST_ROW * s, 10.0 * s, box_c); }
+        else if hover == Some(i) { Painter::pill(&mut pm, lp * s, y * s, (lw - 2.0 * lp) * s, LIST_ROW * s, 10.0 * s, p.colors.soft); }
         let mut label = e.label.clone();
-        while p.width_k(&label, 13.0 * s, if on { 5 } else { 0 }) > (lw - 12.0 - 44.0) * s && label.chars().count() > 2 { label.pop(); label.pop(); label.push('…'); }
-        p.text_k(&mut pm, &label, 18.0 * s, (y + LIST_ROW / 2.0) * s, 13.0 * s, if on { on_box } else { p.colors.text }, if on { 5 } else { 0 });
-        if on { crate::cc::glyph(p, &mut pm, "check", lw - 6.0 - 10.0 - 9.0, y + LIST_ROW / 2.0, 18.0, on_box, s); }
-        rows.push((6.0, y, lw - 12.0, LIST_ROW, i));
+        while p.width_k(&label, 13.0 * s, if on { 5 } else { 0 }) > (lw - 2.0 * lp - 44.0) * s && label.chars().count() > 2 { label.pop(); label.pop(); label.push('…'); }
+        p.text_k(&mut pm, &label, (lp + 12.0) * s, (y + LIST_ROW / 2.0) * s, 13.0 * s, if on { on_box } else { p.colors.text }, if on { 5 } else { 0 });
+        if on { crate::cc::glyph(p, &mut pm, "check", lw - lp - 10.0 - 9.0, y + LIST_ROW / 2.0, 18.0, on_box, s); }
+        rows.push((lp, y, lw - 2.0 * lp, LIST_ROW, i));
         y += LIST_ROW + LIST_GAP;
     }
     if progress < 0.999 {

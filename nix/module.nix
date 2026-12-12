@@ -85,9 +85,12 @@ let
   # left out without a word; found by evaluating the module, 2026-12-09)
   ++ any [ "libsForQt5.qtwayland" "libsForQt5.qt5.qtwayland" "qt5.qtwayland" ]
   ++ any [ "tesseract" "tesseract5" ]
-  ++ any [ "thunar" "xfce.thunar" ]
-  ++ any [ "tumbler" "xfce.tumbler" ]
+  # the file manager Mod+E and folders open: Strata with what it converts and previews with
+  # (ffmpeg and ImageMagick are above), or Thunar with its previews
+  ++ lib.optionals (cfg.fileManager == "strata") ([ strata ] ++ any [ "_7zz" "p7zip" ] ++ any [ "poppler-utils" "poppler_utils" ])
+  ++ lib.optionals (cfg.fileManager == "thunar") (any [ "thunar" "xfce.thunar" ] ++ any [ "tumbler" "xfce.tumbler" ])
   ++ lib.optionals cfg.browser (opt "librewolf");
+  strata = self.packages.${pkgs.stdenv.hostPlatform.system}.strata;
 in
 {
   options.programs.monolith = {
@@ -136,6 +139,26 @@ in
       '';
     };
 
+    fileManager = lib.mkOption {
+      type = lib.types.enum [ "strata" "thunar" "none" ];
+      default = "strata";
+      description = ''
+        The file manager Mod+E and folders open: Strata, Monolith's own (your colours and icon
+        set, and it converts files: MP3, MP4, FLAC, ZIP, …), Thunar, or none (the one you have).
+      '';
+    };
+
+    settings = lib.mkOption {
+      type = (pkgs.formats.json { }).type;
+      default = { };
+      example = lib.literalExpression ''{ theme.style = "frame"; bar.position = "top"; general.language = "es"; }'';
+      description = ''
+        Monolith's settings, as in ~/.config/monolith/next.json: put into each user's settings at
+        every login, over what's there, so these are what you get; anything not set here stays as
+        Settings leaves it. Settings → About → Copy as Nix gives the text for the settings you have
+        now, to paste here.
+      '';
+    };
     browser = lib.mkOption {
       type = lib.types.bool;
       default = true;
@@ -166,6 +189,8 @@ in
     };
 
     environment.etc."monolith/wallpapers" = lib.mkIf cfg.wallpapers { source = wallpapers; };
+    # (programs.monolith.settings: read by `monolith start --login`, see system_settings there)
+    environment.etc."monolith/settings.json" = lib.mkIf (cfg.settings != { }) { text = builtins.toJSON cfg.settings; };
 
     # the login screen, when nothing else is one. The theme is part of the package
     # (share/sddm/themes/monolith); your look is handed to it through /var/lib/monolith/login,
@@ -199,7 +224,12 @@ in
     services.upower.enable = lib.mkDefault true;
     services.power-profiles-daemon.enable = lib.mkDefault true;
     services.gvfs.enable = lib.mkDefault true;
-    services.tumbler.enable = lib.mkDefault true;
+    services.tumbler.enable = lib.mkIf (cfg.fileManager == "thunar") (lib.mkDefault true);
+    # (drives in Strata's side list: mounted and ejected through udisks)
+    services.udisks2.enable = lib.mkIf (cfg.fileManager == "strata") (lib.mkDefault true);
+    xdg.mime.defaultApplications = lib.mkIf (cfg.fileManager != "none") {
+      "inode/directory" = lib.mkDefault (if cfg.fileManager == "strata" then "strata.desktop" else "thunar.desktop");
+    };
     hardware.i2c.enable = lib.mkDefault true; # ddcutil: external screens' brightness
 
     xdg.portal = {

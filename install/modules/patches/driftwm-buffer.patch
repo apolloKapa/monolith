@@ -1,0 +1,39 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 2ca9a40..25f4218 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -541,6 +541,7 @@ dependencies = [
+  "wayland-protocols",
+  "wayland-protocols-misc",
+  "wayland-protocols-wlr",
++ "wayland-server",
+  "xcursor",
+ ]
+ 
+diff --git a/Cargo.toml b/Cargo.toml
+index 22ce562..d51de54 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -9,6 +9,8 @@ description = "A trackpad-first infinite canvas Wayland compositor"
+ repository = "https://github.com/malbiruk/driftwm"
+ 
+ [dependencies]
++# (the per-client outgoing buffer may grow past 4 KB: Display::set_default_max_buffer_size)
++wayland-server = { version = "0.31", default-features = false, features = ["libwayland_1_23"] }
+ # Cargo.lock holds winit at 0.31.0-beta.2: this smithay rev does not build
+ # against beta.3, which `^0.31.0-beta.2` otherwise resolves to.
+ smithay = { git = "https://github.com/Smithay/smithay.git", rev = "4cf0b62028039661477d482ec4758b687d8f4392", default-features = false, features = [
+diff --git a/src/main.rs b/src/main.rs
+index 6adae94..d8f3369 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -167,6 +167,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+     signals::listen(&event_loop.handle());
+ 
+     let display = smithay::reexports::wayland_server::Display::<DriftWm>::new()?;
++    // A client's outgoing buffer is 4 KB by default, and a client whose events pass that within
++    // one dispatch (a high-rate mouse's motions while a frame renders) is dropped. Let it grow.
++    display.handle().set_default_max_buffer_size(1 << 20);
+ 
+     let mut data = DriftWm::new(
+         display.handle(),

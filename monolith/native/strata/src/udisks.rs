@@ -1,0 +1,477 @@
+//! Drives through udisks, on the system bus: mounting one and letting it go with polkit allowed to
+//! ask for the password (through the desktop's password dialog: Monolith's own, or the desktop's
+//! agent), and `strata --automount`, which mounts drives as they are plugged in (Settings → Drives).
+//!
+//! (udisksctl --no-user-interaction was used: it never lets polkit ask, so a drive that needs the
+//! password, an internal one, only ever got "Not authorized")
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use zbus::blocking::{Connection, Proxy};
+use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+
+use crate::settings::Settings;
+use crate::util;
+
+const BUS: &str = "org.freedesktop.UDisks2";
+const ROOT: &str = "/org/freedesktop/UDisks2";
+const FS: &str = "org.freedesktop.UDisks2.Filesystem";
+const BLOCK: &str = "org.freedesktop.UDisks2.Block";
+/// the session bus name the drive mounting helper holds: one at a time
+const HELPER: &str = "org.monolith.Strata.Automount";
+
+type Props = HashMap<String, OwnedValue>;
+type Objects = HashMap<OwnedObjectPath, HashMap<String, Props>>;
+
+/// a file system udisks knows, with what decides whether it is mounted by itself
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Fs {
+    pub path: String,
+    pub device: String,
+    /// its other names (/dev/mapper/…, /dev/dm-0): lsblk may give either
+    pub also: Vec<String>,
+    pub name: String,
+    pub mounted: Option<PathBuf>,
+    /// a stick, a card, a disk on USB
+    pub removable: bool,
+    /// udisks says leave it alone, the system has it (fstab, crypttab), or it is the firmware's or
+    /// Windows' own (EFI, recovery, reserved)
+    pub leave: bool,
+    /// the same drive each time it's plugged in: its file system's id (else its name and size)
+    pub id: String,
+}
+
+fn val<'a>(p: &'a Props, k: &str) -> Option<&'a Value<'static>> {
+    p.get(k).map(|v| &**v)
+}
+
+fn flag(p: &Props, k: &str) -> bool {
+    matches!(val(p, k), Some(Value::Bool(true)))
+}
+
+fn text(p: &Props, k: &str) -> String {
+    match val(p, k) {
+        Some(Value::Str(s)) => s.to_string(),
+        Some(Value::ObjectPath(s)) => s.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// a byte string (udisks' paths: "ay", ending in a 0)
+fn bytes_of(v: &Value) -> String {
+    let Value::Array(a) = v else { return String::new() };
+    let b: Vec<u8> = a.inner().iter().filter_map(|x| if let Value::U8(c) = x { Some(*c) } else { None }).take_while(|c| *c != 0).collect();
+    String::from_utf8_lossy(&b).into_owned()
+}
+
+fn bytes(p: &Props, k: &str) -> String {
+    val(p, k).map(bytes_of).unwrap_or_default()
+}
+
+fn many_bytes(p: &Props, k: &str) -> Vec<String> {
+    match val(p, k) {
+        Some(Value::Array(a)) => a.inner().iter().map(bytes_of).filter(|s| !s.is_empty()).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// (partitions that are not places for files: EFI, BIOS boot, Windows' reserved and recovery ones,
+/// as places.rs leaves out of the side bar)
+const NOT_FOR_FILES: &[&str] = &[
+    "c12a7328-f81f-11d2-ba4b-00a0c93ec93b",
+    "21686148-6449-6e6f-744e-656564454649",
+    "e3c9e316-0b5c-4db8-817d-f92df00215ae",
+    "de94bba4-06d1-4d40-a16a-bfd50179d6ac",
+    "0657fd6d-a4ab-43c4-84e5-0933c84b4f4f",
+    "0xef",
+    "0x27",
+];
+
+fn connect() -> Result<Connection, String> {
+    let c = Connection::system().map_err(|_| "Drives need udisks (the system bus isn't there)".to_string())?;
+    // (not running and not startable: the BSDs, a container)
+    let dbus = zbus::blocking::fdo::DBusProxy::new(&c).map_err(|e| e.to_string())?;
+    let name = zbus::names::BusName::try_from(BUS).map_err(|e| e.to_string())?;
+    let here = dbus.name_has_owner(name.clone()).unwrap_or(false) || dbus.list_activatable_names().is_ok_and(|v| v.iter().any(|n| n.as_str() == BUS));
+    if !here {
+        return Err("Mounting needs udisks (udisks2), which isn't installed".into());
+    }
+    Ok(c)
+}
+
+/// is udisks there to mount with? (Settings greys the drive switches out when not)
+pub fn available() -> bool {
+    connect().is_ok()
+}
+
+fn objects(c: &Connection) -> Result<Objects, String> {
+    let p = Proxy::new(c, BUS, ROOT, "org.freedesktop.DBus.ObjectManager").map_err(|e| e.to_string())?;
+    p.call("GetManagedObjects", &()).map_err(|e| said(&e))
+}
+
+/// the file systems udisks knows
+fn filesystems(c: &Connection) -> Result<Vec<Fs>, String> {
+    let objs = objects(c)?;
+    let mut out = Vec::new();
+    for (path, ifaces) in &objs {
+        let (Some(block), Some(fs)) = (ifaces.get(BLOCK), ifaces.get(FS)) else { continue };
+        let drive = text(block, "Drive");
+        let d = objs.iter().find(|(p, _)| p.as_str() == drive).and_then(|(_, i)| i.get("org.freedesktop.UDisks2.Drive"));
+        let removable = d.is_some_and(|d| flag(d, "Removable") || flag(d, "MediaRemovable") || flag(d, "Ejectable") || ["usb", "sdio", "ieee1394"].contains(&text(d, "ConnectionBus").as_str()));
+        let part = ifaces.get("org.freedesktop.UDisks2.Partition").map(|p| text(p, "Type").to_lowercase()).unwrap_or_default();
+        // (in /etc/fstab or crypttab: the system's to mount, as it says)
+        let configured = matches!(val(block, "Configuration"), Some(Value::Array(a)) if !a.is_empty());
+        let label = text(block, "IdLabel");
+        let size = match val(block, "Size") {
+            Some(Value::U64(n)) => *n,
+            _ => 0,
+        };
+        let uuid = text(block, "IdUUID");
+        let id = if uuid.is_empty() { format!("{label}:{size}") } else { uuid };
+        let device = bytes(block, "PreferredDevice");
+        let mut also = vec![bytes(block, "Device")];
+        also.extend(many_bytes(block, "Symlinks"));
+        out.push(Fs {
+            path: path.to_string(),
+            device: if device.is_empty() { also[0].clone() } else { device },
+            also,
+            name: if label.is_empty() { format!("{} drive", util::size_text(size)) } else { label },
+            mounted: many_bytes(fs, "MountPoints").into_iter().next().map(PathBuf::from),
+            removable,
+            id,
+            leave: flag(block, "HintIgnore") || configured || text(block, "IdUsage") != "filesystem" || NOT_FOR_FILES.contains(&part.as_str()),
+        });
+    }
+    out.sort_by(|a, b| a.device.cmp(&b.device));
+    Ok(out)
+}
+
+fn find(c: &Connection, device: &str) -> Result<Fs, String> {
+    let all = filesystems(c)?;
+    let real = std::fs::canonicalize(device).ok();
+    all.into_iter()
+        .find(|f| f.device == device || f.also.iter().any(|a| a == device) || real.as_ref().is_some_and(|r| Path::new(&f.also[0]) == r))
+        .ok_or_else(|| format!("udisks doesn't know {device}"))
+}
+
+/// what udisks or polkit said, in words
+fn said(e: &zbus::Error) -> String {
+    if let zbus::Error::MethodError(name, msg, _) = e {
+        let n = name.as_str();
+        let m = msg.clone().unwrap_or_default();
+        return match n.rsplit('.').next().unwrap_or("") {
+            "NotAuthorizedDismissed" => "Cancelled".into(),
+            "NotAuthorized" | "NotAuthorizedCanObtain" => "Not allowed: the password wasn't given (a password dialog is needed, as Monolith's)".into(),
+            "DeviceBusy" => "The drive is in use".into(),
+            "Cancelled" => "Cancelled".into(),
+            _ if m.is_empty() => n.to_string(),
+            // ("Error mounting /dev/sdb1: wrong fs type…": the part after the colon)
+            _ => m.split_once(": ").map(|x| x.1.to_string()).unwrap_or(m),
+        };
+    }
+    e.to_string()
+}
+
+fn mount_at(c: &Connection, path: &str) -> Result<PathBuf, String> {
+    let p = Proxy::new(c, BUS, path, FS).map_err(|e| e.to_string())?;
+    // (no options: polkit may ask for the password through the session's agent, and this waits
+    // for it as long as it takes)
+    let opts: HashMap<&str, Value> = HashMap::new();
+    match p.call::<_, _, String>("Mount", &(opts,)) {
+        Ok(at) => Ok(PathBuf::from(at)),
+        Err(e) => {
+            // (mounted meanwhile, by the helper or another app: where it is)
+            if matches!(&e, zbus::Error::MethodError(n, _, _) if n.as_str().ends_with("AlreadyMounted")) {
+                if let Some(at) = filesystems(c).ok().and_then(|v| v.into_iter().find(|f| f.path == path)).and_then(|f| f.mounted) {
+                    return Ok(at);
+                }
+            }
+            Err(said(&e))
+        }
+    }
+}
+
+/// a drive mounted; where it now is
+pub fn mount(device: &str) -> Result<PathBuf, String> {
+    let c = connect()?;
+    let f = find(&c, device)?;
+    if let Some(at) = f.mounted {
+        return Ok(at);
+    }
+    mount_at(&c, &f.path)
+}
+
+pub fn unmount(device: &str) -> Result<(), String> {
+    let c = connect()?;
+    let f = find(&c, device)?;
+    let p = Proxy::new(&c, BUS, f.path.as_str(), FS).map_err(|e| e.to_string())?;
+    let opts: HashMap<&str, Value> = HashMap::new();
+    p.call::<_, _, ()>("Unmount", &(opts,)).map_err(|e| said(&e))
+}
+
+// ---- mounting drives by themselves ------------------------------------------------------
+
+/// Should the helper mount this one? Drives plugged in (and those already in at login) when
+/// "plugged in" is on; the computer's own other drives only at login, when that is on.
+pub fn wanted(f: &Fs, s: &Settings, at_login: bool) -> bool {
+    if f.mounted.is_some() || f.leave {
+        return false;
+    }
+    if s.automount_pick && !s.automount_only.contains_key(&f.id) {
+        return false;
+    }
+    if f.removable { s.automount } else { at_login && s.automount_internal }
+}
+
+/// a drive that can be picked to mount by itself (Settings → Drives)
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pickable {
+    pub id: String,
+    pub name: String,
+    pub removable: bool,
+    /// where it is mounted now ("" if not)
+    pub at: String,
+}
+
+/// the drives udisks would mount (not the system's own)
+pub fn pickable() -> Vec<Pickable> {
+    let Ok(c) = connect() else { return Vec::new() };
+    let mut v: Vec<Pickable> = filesystems(&c)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|f| !f.leave)
+        .map(|f| Pickable { id: f.id, name: f.name, removable: f.removable, at: f.mounted.map(|m| util::tilde(&m)).unwrap_or_default() })
+        .collect();
+    v.dedup_by(|a, b| a.id == b.id);
+    v
+}
+
+/// what a drive just mounted holds that something is done about (Settings → Drives): a camera's
+/// or phone's photos (DCIM: Strata offers to copy them), a video disc (played), a program of its
+/// own (asked about). True: it was taken care of (no plain window for it too)
+pub fn media(at: &std::path::Path, s: &Settings) -> bool {
+    match what_is_on(at) {
+        Some(On::Photos) if s.autorun_photos => {
+            if let Ok(exe) = std::env::current_exe() {
+                let _ = util::spawn_detached(std::process::Command::new(exe).arg("--import").arg(at));
+            }
+            true
+        }
+        Some(On::Video(disc)) if s.autorun_video => {
+            let started = if util::has("mpv") {
+                let url = if disc == "BDMV" { "bd://" } else { "dvd://" };
+                let dev = if disc == "BDMV" { "--bluray-device" } else { "--dvd-device" };
+                util::spawn_detached(std::process::Command::new("mpv").arg(url).arg(format!("{dev}={}", at.display()))).is_ok()
+            } else if util::has("vlc") {
+                util::spawn_detached(std::process::Command::new("vlc").arg(at)).is_ok()
+            } else {
+                false
+            };
+            if !started {
+                notify("A video disc is in", "Playing it needs mpv or VLC");
+            }
+            started
+        }
+        Some(On::Program(_)) if s.autorun_program => {
+            if let Ok(exe) = std::env::current_exe() {
+                let _ = util::spawn_detached(std::process::Command::new(exe).arg("--autorun").arg(at));
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub enum On {
+    Photos,
+    /// VIDEO_TS (DVD) or BDMV (Blu-ray)
+    Video(&'static str),
+    Program(std::path::PathBuf),
+}
+
+pub fn what_is_on(at: &std::path::Path) -> Option<On> {
+    let has = |n: &str| at.join(n).is_dir() || at.join(n.to_lowercase()).is_dir();
+    if has("DCIM") {
+        return Some(On::Photos);
+    }
+    for d in ["VIDEO_TS", "BDMV"] {
+        if has(d) {
+            return Some(On::Video(d));
+        }
+    }
+    // (the names the autorun spec gives, run with a question)
+    for n in [".autorun", "autorun", "autorun.sh"] {
+        let p = at.join(n);
+        if p.is_file() {
+            return Some(On::Program(p));
+        }
+    }
+    None
+}
+
+fn notify(title: &str, body: &str) {
+    if util::has("notify-send") {
+        let _ = std::process::Command::new("notify-send").args(["-a", "Strata", "-i", "drive-removable-media", title, body]).stdin(std::process::Stdio::null()).status();
+    }
+}
+
+/// `strata --automount`: runs while one of the switches is on (started at login from
+/// ~/.config/autostart, and by Settings when a switch is turned on), and ends by itself when they
+/// are all off
+pub fn helper() -> Result<(), String> {
+    // (one at a time: a second one goes away)
+    let session = Connection::session().map_err(|e| e.to_string())?;
+    if session.request_name_with_flags(HELPER, zbus::fdo::RequestNameFlags::DoNotQueue.into()).is_err() {
+        return Ok(());
+    }
+    let c = connect()?;
+    let rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .sender(BUS)
+        .and_then(|b| b.interface("org.freedesktop.DBus.ObjectManager"))
+        .and_then(|b| b.path(ROOT))
+        .map_err(|e| e.to_string())?
+        .build();
+    let mut changes = zbus::blocking::MessageIterator::for_match_rule(rule, &c, Some(256)).map_err(|e| e.to_string())?;
+    // (the switches turned off while nothing is plugged in: it still goes away)
+    std::thread::spawn(|| {
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(20));
+            let s = Settings::load();
+            if !s.automount && !s.automount_internal {
+                std::process::exit(0);
+            }
+        }
+    });
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut at_login = true;
+    loop {
+        let s = Settings::load();
+        if !s.automount && !s.automount_internal {
+            return Ok(());
+        }
+        let all = filesystems(&c)?;
+        // (taken out: forgotten, so it is mounted again when it comes back. One let go but still
+        // in: left alone)
+        seen.retain(|p| all.iter().any(|f| &f.path == p));
+        for f in &all {
+            if !seen.insert(f.path.clone()) || !wanted(f, &s, at_login) {
+                continue;
+            }
+            match mount_at(&c, &f.path) {
+                Ok(at) => {
+                    if f.removable {
+                        notify(&format!("{} is ready", f.name), &at.to_string_lossy());
+                    }
+                    if f.removable && !media(&at, &s) && s.automount_open {
+                        if let Ok(exe) = std::env::current_exe() {
+                            let _ = util::spawn_detached(std::process::Command::new(exe).arg(&at));
+                        }
+                    }
+                }
+                Err(e) if e != "Cancelled" => notify(&format!("{} couldn't be mounted", f.name), &e),
+                Err(_) => {}
+            }
+        }
+        at_login = false;
+        // the next change: a drive plugged in or taken out (several come together: a moment for
+        // the rest)
+        match changes.next() {
+            Some(_) => std::thread::sleep(std::time::Duration::from_millis(400)),
+            None => return Ok(()),
+        }
+    }
+}
+
+fn autostart_file() -> PathBuf {
+    util::config_dir().join("autostart/strata-automount.desktop")
+}
+
+/// the switches as they are now: the helper started at login (and now), or not
+pub fn sync(s: &Settings) {
+    if cfg!(test) {
+        return;
+    }
+    let f = autostart_file();
+    if s.automount || s.automount_internal {
+        let Ok(exe) = std::env::current_exe() else { return };
+        let entry = format!(
+            "[Desktop Entry]\nType=Application\nName=Strata drive mounting\nComment=Mounts drives by themselves (Strata → Settings → Drives)\nExec=\"{}\" --automount\nIcon=strata\nNoDisplay=true\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+            exe.to_string_lossy().replace('"', "\\\"")
+        );
+        if let Some(d) = f.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        if std::fs::read_to_string(&f).ok().as_deref() != Some(entry.as_str()) {
+            let _ = std::fs::write(&f, entry);
+        }
+        let _ = util::spawn_detached(std::process::Command::new(exe).arg("--automount"));
+    } else {
+        let _ = std::fs::remove_file(&f);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fs(removable: bool, mounted: bool, leave: bool) -> Fs {
+        Fs { path: "/x".into(), device: "/dev/sdb1".into(), also: vec!["/dev/sdb1".into()], name: "Stick".into(), mounted: mounted.then(|| PathBuf::from("/run/media/me/Stick")), removable, leave, id: "1234-ABCD".into() }
+    }
+
+    #[test]
+    fn what_mounts_by_itself() {
+        let mut s = Settings::default();
+        assert!(!wanted(&fs(true, false, false), &s, true), "off by default");
+        s.automount = true;
+        assert!(wanted(&fs(true, false, false), &s, false), "a stick plugged in");
+        assert!(wanted(&fs(true, false, false), &s, true), "a stick already in at login");
+        assert!(!wanted(&fs(true, true, false), &s, false), "mounted already");
+        assert!(!wanted(&fs(true, false, true), &s, false), "udisks or fstab says leave it");
+        assert!(!wanted(&fs(false, false, false), &s, true), "internal ones have their own switch");
+        s.automount_internal = true;
+        assert!(wanted(&fs(false, false, false), &s, true), "internal ones at login");
+        assert!(!wanted(&fs(false, false, false), &s, false), "…and only then");
+        s.automount_pick = true;
+        assert!(!wanted(&fs(true, false, false), &s, false), "only the ones picked: not this one");
+        s.automount_only.insert("1234-ABCD".into(), "Stick".into());
+        assert!(wanted(&fs(true, false, false), &s, false), "picked");
+        s.automount = false;
+        assert!(!wanted(&fs(true, false, false), &s, false), "picked, but plugged-in mounting is off");
+    }
+
+    /// (reads this computer's drives from udisks, mounts nothing: `cargo test -- --ignored real_drives`)
+    #[test]
+    #[ignore]
+    fn real_drives() {
+        let c = connect().unwrap();
+        let s = Settings { automount: true, automount_internal: true, ..Settings::default() };
+        for f in filesystems(&c).unwrap() {
+            println!("{:<16} {:<22} removable={:<5} leave={:<5} mounted={:<28} would mount at login: {}", f.device, f.name, f.removable, f.leave, f.mounted.as_ref().map(|m| m.display().to_string()).unwrap_or("-".into()), wanted(&f, &s, true));
+        }
+    }
+
+    #[test]
+    fn what_drives_hold() {
+        let d = std::env::temp_dir().join(format!("strata-media-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("cam/DCIM/100CANON")).unwrap();
+        std::fs::create_dir_all(d.join("dvd/VIDEO_TS")).unwrap();
+        std::fs::create_dir_all(d.join("stick")).unwrap();
+        std::fs::write(d.join("stick/autorun.sh"), "#!/bin/sh\n").unwrap();
+        std::fs::create_dir_all(d.join("plain")).unwrap();
+        assert_eq!(what_is_on(&d.join("cam")), Some(On::Photos));
+        assert_eq!(what_is_on(&d.join("dvd")), Some(On::Video("VIDEO_TS")));
+        assert_eq!(what_is_on(&d.join("stick")), Some(On::Program(d.join("stick/autorun.sh"))));
+        assert_eq!(what_is_on(&d.join("plain")), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn byte_strings() {
+        let v = Value::from(vec![b'/', b'd', b'e', b'v', 0u8]);
+        assert_eq!(bytes_of(&v), "/dev");
+    }
+}

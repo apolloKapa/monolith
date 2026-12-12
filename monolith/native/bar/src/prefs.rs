@@ -41,6 +41,14 @@ pub enum Show { Always, Is(&'static str, Lit, Lit), Not(&'static str, Lit, Lit),
     /// whatever the old page's rule was, worked out from the settings
     When(fn(&Value) -> bool) }
 
+/// NixOS: its settings can live in the system's configuration (Copy as Nix)
+fn on_nixos(_: &Value) -> bool { std::path::Path::new("/etc/NIXOS").exists() }
+
+/// Bedrock, Monolith's own compositor (it draws the title bars itself)
+fn on_bedrock(_: &Value) -> bool { crate::umbriel::bedrock() }
+/// Hyprland (its hyprbars plugin) or Bedrock: a double click on a title bar maximises
+fn hypr_or_bedrock(_: &Value) -> bool { crate::hypr::here() || crate::umbriel::bedrock() }
+
 /// sway has no opacity of its own for windows not focused
 fn not_sway(_: &Value) -> bool { !crate::sway::here() }
 
@@ -249,7 +257,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Input", key: "input.hidePointerAfter", def: Lit::N(3.0), icon: "timer", title: "Hide after", desc: "How long the pointer stays still before it goes", ctl: Ctl::Number { from: 0.5, to: 60.0, step: 0.5, scale: 1.0, unit: "s", zero: "" }, show: Show::Is("input.hidePointer", Lit::B(false), Lit::B(true)) },
     // (Umbriel alone binds a modifier by itself: a tap of Super opens the launcher there, as
     // Umbriel's own config has it for its shell. A switch, for those it gets in the way of)
-    Row { page: "Search", key: "niri-flag:umbriel|super-tap", def: Lit::B(true), icon: "keyboard_command_key", title: "Super key opens the launcher", desc: "A tap of the Super key by itself opens and closes the launcher (Super + Space and Super + Z always do)", ctl: Ctl::Toggle, show: Show::When(on_umbriel) },
+    Row { page: "Search", key: "niri-flag:umbriel|super-tap", def: Lit::B(false), icon: "keyboard_command_key", title: "Super key opens the launcher", desc: "A tap of the Super key by itself opens and closes the launcher (Super + Space and Super + Z always do)", ctl: Ctl::Toggle, show: Show::When(on_umbriel) },
     Row { page: "Input", key: "niri-flag:input/touchpad|tap", def: Lit::B(false), icon: "touch_app", title: "Tap to click", desc: "", ctl: Ctl::Toggle, show: Show::Niri },
     Row { page: "Input", key: "niri-flag:input/touchpad|natural-scroll", def: Lit::B(false), icon: "swap_vert", title: "Natural scrolling (touchpad)", desc: "", ctl: Ctl::Toggle, show: Show::Niri },
     Row { page: "Input", key: "niri-flag:input/touchpad|dwt", def: Lit::B(false), icon: "keyboard_hide", title: "Off while typing", desc: "", ctl: Ctl::Toggle, show: Show::Niri },
@@ -291,6 +299,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Colours", key: "apps.kitty", def: Lit::B(false), icon: "terminal", title: "Kitty", desc: "The terminal's background, text and 16 colours (open windows change at once)", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Colours", key: "apps.gtk", def: Lit::B(false), icon: "web_asset", title: "GTK apps", desc: "GTK 3 and GTK 4 / libadwaita apps: accent, window and card colours (apps pick it up when they open)", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Colours", key: "apps.qt", def: Lit::B(false), icon: "widgets", title: "Qt apps", desc: "Qt apps through qt6ct and qt5ct (needs QT_QPA_PLATFORMTHEME=qt6ct, which Monolith sets in its own sessions)", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "Colours", key: "apps.greySelection", def: Lit::B(false), icon: "format_color_reset", title: "Grey selections", desc: "What's picked or under the pointer in Qt and GTK apps (Luciole, Dolphin, Thunar…) in a soft grey instead of your accent colour", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "DefaultApps", key: "defapp:browser", def: Lit::S(""), icon: "language", title: "Web browser", desc: "Links and web pages", ctl: Ctl::DynChoice("defapp:browser"), show: Show::Always },
     Row { page: "DefaultApps", key: "defapp:files", def: Lit::S(""), icon: "folder_open", title: "File manager", desc: "Folders, and \"Show in folder\"", ctl: Ctl::DynChoice("defapp:files"), show: Show::Always },
     Row { page: "DefaultApps", key: "defapp:editor", def: Lit::S(""), icon: "edit_note", title: "Text editor", desc: "Plain text, notes, logs, scripts and settings files", ctl: Ctl::DynChoice("defapp:editor"), show: Show::Always },
@@ -328,6 +337,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "BarLayout", key: "bar.clock.weekday", def: Lit::B(false), icon: "event", title: "Day of the week", desc: "Its name with the date", ctl: Ctl::Toggle, show: Show::Is("bar.clock.date", Lit::B(false), Lit::B(true)) },
     Row { page: "BarLayout", key: "sysmon.dropdown", def: Lit::B(true), icon: "monitoring", title: "A click opens", desc: "The system monitor under it, or the control center's Monitor tab", ctl: Ctl::Choice(&[(Lit::B(true), "Dropdown"), (Lit::B(false), "Control center")]), show: Show::Always },
     Row { page: "About", key: "", def: Lit::Null, icon: "waving_hand", title: "Welcome tour", desc: "The first-launch setup again", ctl: Ctl::Button { label: "Show it", act: "welcome" }, show: Show::Always },
+    Row { page: "About", key: "", def: Lit::Null, icon: "content_copy", title: "Copy as Nix", desc: "Your settings as NixOS's programs.monolith.settings, copied to paste into your configuration", ctl: Ctl::Button { label: "Copy", act: "nix.copy" }, show: Show::When(on_nixos) },
     Row { page: "About", key: "", def: Lit::Null, icon: "keyboard_command_key", title: "Keybinds", desc: "Every keybind is on the Keys page", ctl: Ctl::Button { label: "Open", act: "keys" }, show: Show::Always },
     Row { page: "Colours", key: "", def: Lit::Null, icon: "dark_mode", title: "Dark or light apps", desc: "Apps that only follow dark or light: Appearance → Dark mode, font & icons", ctl: Ctl::Button { label: "Open", act: "go:appearance" }, show: Show::Always },
     Row { page: "Dock", key: "", def: Lit::Null, icon: "desktop_windows", title: "Desktop mode is on", desc: "The dock is the taskbar's apps while it's on (pinned apps and the icons' look still come from here)", ctl: Ctl::Button { label: "Open", act: "go:desktopmode" }, show: Show::Is("desktop.enabled", Lit::B(false), Lit::B(true)) },
@@ -387,7 +397,10 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Dock", key: "", def: Lit::Null, icon: "edit", title: "Edit the dock", desc: "Reorder (drag), unpin (×) and add apps (+). Or hold an app in the dock for a moment", ctl: Ctl::Button { label: "Edit", act: "dock.edit" }, show: Show::Always },
     Row { page: "QuickAccess", key: "quick:edges", def: Lit::S("all"), icon: "border_outer", title: "Edges", desc: "Where it can come out (not along the bar's own edge; on the dock's edge, only away from the dock)", ctl: Ctl::Choice(&[(Lit::S("all"), "All four"), (Lit::S("left"), "Left"), (Lit::S("right"), "Right"), (Lit::S("top"), "Top"), (Lit::S("bottom"), "Bottom"), (Lit::S("sides"), "Left and right"), (Lit::S("topbottom"), "Top and bottom")]), show: Show::Always },
     Row { page: "DesktopMode", key: "", def: Lit::Null, icon: "build", title: "Title bars on every window", desc: "Hyprland draws none itself: they're its hyprbars plugin, which Monolith builds from Hyprland's own plugins the first time Desktop mode is on and again after Hyprland updates (a minute or so, no password). Build: now, in a terminal, to see what it says", ctl: Ctl::Button { label: "Build", act: "desk.buildbars" }, show: Show::Hypr },
-    Row { page: "DesktopMode", key: "desktop.doubleClickMs", def: Lit::N(180.0), icon: "ads_click", title: "Double-click speed", desc: "How quick the two clicks on a title bar have to be to maximise the window", ctl: Ctl::Number { from: 100.0, to: 700.0, step: 10.0, scale: 1.0, unit: "ms", zero: "" }, show: Show::Hypr },
+    Row { page: "DesktopMode", key: "desktop.doubleClickMs", def: Lit::N(300.0), icon: "ads_click", title: "Double-click speed", desc: "How quick the two clicks on a title bar have to be to maximise the window", ctl: Ctl::Number { from: 100.0, to: 700.0, step: 10.0, scale: 1.0, unit: "ms", zero: "" }, show: Show::When(hypr_or_bedrock) },
+    Row { page: "DesktopMode", key: "desktop.titlebarStyle", def: Lit::S("monolith"), icon: "web_asset", title: "Title bar style", desc: "How the window buttons look", ctl: Ctl::Choice(&[(Lit::S("monolith"), "Monolith"), (Lit::S("square"), "Square"), (Lit::S("dots"), "Coloured dots"), (Lit::S("round"), "Round"), (Lit::S("pill"), "Pill"), (Lit::S("minimal"), "Minimal")]), show: Show::All(&[Show::When(on_bedrock), Show::Not("desktop.titlebars", Lit::B(true), Lit::B(false))]) },
+    Row { page: "DesktopMode", key: "desktop.titlebarColor", def: Lit::S("window"), icon: "palette", title: "Title bar colour", desc: "The window's own colour, so the bar runs into it, or the theme's. See-through and blurred when the theme's Transparency is on", ctl: Ctl::Choice(&[(Lit::S("window"), "The window's"), (Lit::S("theme"), "The theme's")]), show: Show::All(&[Show::When(on_bedrock), Show::Not("desktop.titlebars", Lit::B(true), Lit::B(false))]) },
+    Row { page: "DesktopMode", key: "desktop.snap", def: Lit::B(true), icon: "view_column", title: "Snap to the edges", desc: "Drag a window to the left or right edge for half the screen, a corner for a quarter, the top to maximise it. Drag it away and it gets its size back", ctl: Ctl::Toggle, show: Show::When(on_bedrock) },
     Row { page: "DesktopMode", key: "desk:nobar", def: Lit::S(""), icon: "web_asset_off", title: "No title bar for", desc: "Apps that draw their own bar (browsers, GNOME apps, Discord…), by app id, separated by commas. * matches anything", ctl: Ctl::Field { placeholder: "firefox, org.gnome.*" }, show: Show::Hypr },
     Row { page: "Animations", key: "anim:preset", def: Lit::S(""), icon: "auto_awesome", title: "Ready-made sets", desc: "One set for every animation at once (the ones below follow)", ctl: Ctl::Choice(&[(Lit::S("monolith"), "Monolith"), (Lit::S("snappy"), "Snappy"), (Lit::S("smooth"), "Smooth"), (Lit::S("bouncy"), "Bouncy"), (Lit::S("niri"), "niri"), (Lit::S(""), "Yours")]), show: Show::All(&[Show::Niri, Show::NiriLacks("animations|off")]) },
     Row { page: "Capture", key: "", def: Lit::Null, icon: "keyboard", title: "Keybinds", desc: "Print: the capture menu (freezes the screen; pick an area, then save, copy, edit, read the text or a QR code, or record it)  ·  Ctrl+Print: the whole screen at once  ·  Shift+Print: the menu, Enter opens the editor  ·  Alt+Print: the whole screen in the menu, Enter opens the editor", ctl: Ctl::Info, show: Show::Always },
@@ -755,7 +768,14 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
             ctl: Ctl::Buttons(&[Btn { label: "Move them", icon: "open_with", act: "mini.move", primary: false, danger: false }, Btn { label: "Add a mini bar", icon: "add", act: "mini.add", primary: true, danger: false }]), show: Show::Always })];
         const PLACES: &[(Lit, &str)] = &[(Lit::S("top-left"), "Top left corner"), (Lit::S("top"), "Top, in the middle"), (Lit::S("top-right"), "Top right corner"), (Lit::S("left"), "Left side"), (Lit::S("right"), "Right side"), (Lit::S("bottom-left"), "Bottom left corner"), (Lit::S("bottom"), "Bottom, in the middle"), (Lit::S("bottom-right"), "Bottom right corner")];
         const SHOWS: &[(Lit, &str)] = &[(Lit::S("bar"), "Like the bar"), (Lit::S("always"), "Always"), (Lit::S("dodge"), "Dodge windows"), (Lit::S("edge"), "Only when you touch the edge")];
+        // (more than one screen: a big button for each at the top, the screen whose mini bars these
+        // are; a new one goes on it. Ones made before there was a choice are on every screen)
+        let screens = mini_screens();
+        let picked = mini_pick(&screens);
+        if screens.len() > 1 { out.insert(1, intern_row(Row { page: "MiniBars", key: "", def: Lit::Null, icon: "", title: "", desc: "", ctl: Ctl::Custom("mini:screens"), show: Show::Always })); }
         for i in 0..n {
+            let on = v["bar"]["minis"][i]["screen"].as_str().filter(|x| !x.is_empty());
+            if screens.len() > 1 && on.is_some_and(|x| x != picked) { continue; }
             out.push(intern_row(Row { page: "MiniBars", key: "", def: Lit::Null, icon: "", title: "", desc: "", ctl: Ctl::Custom(intern(&format!("mini:card:{i}"))), show: Show::Always }));
             out.push(intern_row(Row { page: "MiniBars", key: intern(&format!("mini:{i}:place")), def: Lit::S("top-right"), icon: "", title: "Where it sits", desc: "", ctl: Ctl::Choice(PLACES), show: Show::Always }));
             out.push(intern_row(Row { page: "MiniBars", key: intern(&format!("mini:{i}:show")), def: Lit::S("bar"), icon: "", title: "When it shows", desc: "", ctl: Ctl::Choice(SHOWS), show: Show::Always }));
@@ -859,7 +879,7 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
         let mut own_float: Vec<(String, String)> = vec![(String::new(), "Same as the default".into())];
         own_float.extend(crate::pages::FLOAT_PLACES.iter().map(|p| (p.0.to_string(), p.1.to_string())));
         let (ob, of) = (leak_opts(own_bar), leak_opts(own_float));
-        let mut out = vec![intern_row(Row { page: "Menus", key: "menus:barplace", def: Lit::Null, icon: if v["bar"]["position"].as_str() == Some("bottom") { "vertical_align_top" } else { "vertical_align_bottom" }, title: "Menus come out of the bar", desc: "Like macOS: pick From the bar and every menu grows out of the bar there (or slides in from a side of the screen). Off: menus float where Floating says. Each menu can have its own below", ctl: Ctl::DynChoice("menus:bar"), show: Show::Always })];
+        let mut out = vec![intern_row(Row { page: "Menus", key: "menus:barplace", def: Lit::Null, icon: if crate::pages::bar_edge(&v) == "bottom" { "vertical_align_top" } else { "vertical_align_bottom" }, title: "Menus come out of the bar", desc: "Like macOS: pick From the bar and every menu grows out of the bar there (or slides in from a side of the screen). Off: menus float where Floating says. Each menu can have its own below", ctl: Ctl::DynChoice("menus:bar"), show: Show::Always })];
         for (id, title, icon) in crate::pages::MENUS {
             let (b, f) = crate::pages::menu_own(&v, id);
             defapps().insert(format!("menus:ob:{id}"), (b, ob));
@@ -915,6 +935,10 @@ fn dyn_rows(page: &str) -> Vec<&'static Row> {
     out.push(intern_row(Row { page: "Display", key: intern(&format!("niri-off:{block}")), def: Lit::B(true), icon: "monitor", title: intern(&label(&name)), desc: intern(&state),
         // (DriftWM can't switch a screen off: it refuses, "out of scope" in its own words. Its name, no switch)
         ctl: if crate::drift::here() { Ctl::Info } else { Ctl::Toggle }, show: Show::Always }));
+    // (Bedrock: the screen the mouse starts on at login, one of them)
+    if crate::umbriel::bedrock() && on {
+        out.push(intern_row(Row { page: "Display", key: intern(&format!("mainscreen:{name}")), def: Lit::B(false), icon: "star", title: "Main monitor", desc: "The mouse starts here when you log in. Only one screen is the main one; none picked, it's the biggest", ctl: Ctl::Toggle, show: Show::Always }));
+    }
     if let Some((cw, ch, cr)) = cur {
         // (the sizes, biggest first; the rates at this size, fastest first)
         let mut sizes: Vec<(u64, u64)> = Vec::new();
@@ -1027,6 +1051,24 @@ thread_local! { static CARD_H: std::cell::Cell<f32> = const { std::cell::Cell::n
 
 /// the screen Monitors sets up (picked from its list)
 pub static DISPLAY_PICK: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+/// Mini bars: the screen picked at the top of the page
+pub static MINI_PICK: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+/// the screens that are on: name, and its make and model (or size) to show under it
+pub fn mini_screens() -> Vec<(String, String)> {
+    let v = outputs();
+    let mut out: Vec<(String, String)> = v.as_object().map(|m| m.iter().filter(|(_, o)| o["current_mode"].is_u64() || o["current_mode"].is_null() && o["logical"].is_object()).map(|(n, o)| {
+        let mm = format!("{} {}", o["make"].as_str().unwrap_or(""), o["model"].as_str().unwrap_or("")).trim().to_string();
+        let size = o["logical"]["width"].as_u64().zip(o["logical"]["height"].as_u64()).map(|(w, h)| format!("{w} × {h}")).unwrap_or_default();
+        (n.clone(), if mm.is_empty() { size } else { mm })
+    }).collect()).unwrap_or_default();
+    out.sort();
+    out
+}
+/// the screen picked on the Mini bars page (the first, none picked yet)
+pub fn mini_pick(screens: &[(String, String)]) -> String {
+    let p = MINI_PICK.lock().map(|x| x.clone()).unwrap_or_default();
+    if screens.iter().any(|s| s.0 == p) { p } else { screens.first().map(|s| s.0.clone()).unwrap_or_default() }
+}
 
 /// HDMI scaling's state (scripts/underscan.py read), read with the Display page
 pub fn underscan() -> &'static Mutex<Value> { static U: OnceLock<Mutex<Value>> = OnceLock::new(); U.get_or_init(|| Mutex::new(Value::Null)) }
@@ -1312,6 +1354,7 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if let Some(n) = r.key.strip_prefix("dispsize:").and_then(|b| b.strip_prefix("output \"")).and_then(|b| b.strip_suffix('"')) { return Value::String(defapps().get(&format!("sizes:{n}")).map_or(String::new(), |x| x.0.clone())); }
     if let Some(n) = r.key.strip_prefix("disprot:").and_then(|b| b.strip_prefix("output \"")).and_then(|b| b.strip_suffix('"')) { return Value::String(defapps().get(&format!("rot:{n}")).map_or(String::new(), |x| x.0.clone())); }
     if let Some(n) = r.key.strip_prefix("swayhdr:") { return (defapps().get(&format!("hdr:{n}")).is_some_and(|x| x.0 == "1")).into(); }
+    if let Some(n) = r.key.strip_prefix("mainscreen:") { return Value::Bool(main_screen().as_deref() == Some(n)); }
     if let Some(n) = r.key.strip_prefix("hyprhdr:") { return (defapps().get(&format!("hdr:{n}")).is_some_and(|x| x.0 == "1")).into(); }
     if let Some(n) = r.key.strip_prefix("bright:") { return num(defapps().get(&format!("bright:{n}")).and_then(|x| x.0.parse::<f64>().ok()).unwrap_or(50.0)); }
     if let Some(n) = r.key.strip_prefix("hyprsdr:") { return num(defapps().get(&format!("sdr:{n}")).and_then(|x| x.0.parse::<f64>().ok()).unwrap_or(1.0)); }
@@ -1382,6 +1425,36 @@ fn niri_specs(rows: &[&Row]) -> Vec<String> {
     out
 }
 
+/// Bedrock's main screen (Settings → Displays → Main monitor): its main-screen file, else the
+/// biggest screen on, as Bedrock picks it then
+pub fn main_screen_file() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var("XDG_CONFIG_HOME").ok().filter(|x| !x.is_empty()).unwrap_or_else(|| format!("{}/.config", std::env::var("HOME").unwrap_or_default()))).join("bedrock/main-screen")
+}
+pub fn main_screen() -> Option<String> {
+    if let Some(n) = std::fs::read_to_string(main_screen_file()).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) { return Some(n); }
+    let v = outputs();
+    let mut best: Option<(i64, String)> = None;
+    for (n, o) in v.as_object()? {
+        if !o["current_mode"].is_u64() { continue; }
+        let area = (o["logical"]["width"].as_f64().unwrap_or(0.0) * o["logical"]["height"].as_f64().unwrap_or(0.0)) as i64;
+        if best.as_ref().is_none_or(|(a, bn)| area > *a || (area == *a && n < bn)) { best = Some((area, n.clone())); }
+    }
+    best.map(|b| b.1)
+}
+/// a screen made the main one (or not): kept for the next login, the mouse put there now
+pub fn set_main_screen(name: &str, on: bool) {
+    let f = main_screen_file();
+    if on {
+        if let Some(d) = f.parent() { let _ = std::fs::create_dir_all(d); }
+        let tmp = f.with_extension("new");
+        if std::fs::write(&tmp, format!("{name}\n")).and_then(|_| std::fs::rename(&tmp, &f)).is_ok() {
+            crate::umbriel::act(&format!("main-screen {name}"), serde_json::json!({}));
+        }
+    } else if std::fs::read_to_string(&f).is_ok_and(|t| t.trim() == name) {
+        let _ = std::fs::remove_file(&f);
+    }
+}
+
 pub fn niri_dir() -> String { format!("{}/niri", std::env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| format!("{}/.config", std::env::var("HOME").unwrap_or_default()))) }
 
 /// niri's config read (scripts/niri_conf.py: the values named, null for those it doesn't have)
@@ -1390,6 +1463,11 @@ pub fn niri_read(specs: &[String]) -> serde_json::Map<String, Value> {
     if crate::hypr::here() { return hypr_read(specs); }
     if crate::mango::here() { return mango_read(specs); }
     if crate::drift::here() { return drift_read(specs); }
+    if crate::umbriel::bedrock() {
+        // (its screens only: whether each is off, as Umbriel's)
+        let specs: Vec<String> = specs.iter().filter(|s| s.starts_with("output \"")).cloned().collect();
+        return if specs.is_empty() { Default::default() } else { umbriel_read(&specs) };
+    }
     if crate::umbriel::here() { return umbriel_read(specs); }
     if crate::sway::here() { return sway_read(specs); }
     let Some(dir) = crate::makepal::shell_dir() else { return Default::default() };
@@ -1402,6 +1480,15 @@ pub fn niri_write(key: &str, val: &Value) -> bool {
     if crate::hypr::here() { return hypr_write(key, val); }
     if crate::mango::here() { return mango_write(key, val); }
     if crate::drift::here() { return drift_write(key, val); }
+    if crate::umbriel::bedrock() {
+        let spec = key.split_once(':').map_or("", |x| x.1);
+        if let Some(rest) = spec.strip_prefix("output \"") {
+            let (name, what) = rest.split_once("\"|").unwrap_or((rest.trim_end_matches('"'), "off"));
+            let what = if key.starts_with("niri-off:") { "off" } else { what };
+            return umbriel_screens(&[(name.to_string(), what.to_string(), val.clone())]);
+        }
+        return false;
+    }
     if crate::umbriel::here() { return umbriel_write(key, val); }
     if crate::sway::here() { return sway_write(key, val); }
     let Some(dir) = crate::makepal::shell_dir() else { return false };
@@ -1476,7 +1563,7 @@ fn shown(v: &Value, niri: &serde_json::Map<String, Value>, s: &Show) -> bool {
 
 /// how many screens there are (rows that are only for several)
 pub static SCREENS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
-fn on_umbriel(_: &Value) -> bool { crate::umbriel::here() }
+fn on_umbriel(_: &Value) -> bool { crate::umbriel::real() }
 /// where the login screen's pictures and colours are kept (the installer makes it, yours to write)
 pub fn login_dir() -> std::path::PathBuf { std::env::var_os("MONOLITH_LOGIN_DIR").map(Into::into).unwrap_or_else(|| "/var/lib/monolith/login".into()) }
 /// Monolith's login screen is set up here (its folder is there)
@@ -1515,7 +1602,7 @@ pub fn rows_of(v: &Value, niri: &serde_json::Map<String, Value>, page: &str) -> 
         return with_lines(crate::pages::sound_rows(&all, v).into_iter().filter(|r| shown(v, niri, &r.show)).collect());
     }
     let extra: Vec<&'static Row> = CUSTOM.iter().filter(|r| r.page == page && (r.key.is_empty() || !made.iter().any(|g| g.key == r.key))).collect();
-    let have: Vec<&'static Row> = made.into_iter().chain(extra).chain(dyn_rows(page)).filter(|r| if crate::hypr::here() { hypr_has(r.key) && hypr_shown(v, niri, r) } else if crate::mango::here() { mango_has(r.key) && mango_shown(v, niri, r) } else if crate::drift::here() { drift_has(r.key) && mango_shown(v, niri, r) } else if crate::umbriel::here() { umbriel_has(r.key) && mango_shown(v, niri, r) } else if crate::sway::here() { sway_has(r.key) && mango_shown(v, niri, r) } else { shown(v, niri, &r.show) }).filter(|r| crate::pages::keep(r.key, niri)).collect();
+    let have: Vec<&'static Row> = made.into_iter().chain(extra).chain(dyn_rows(page)).filter(|r| if crate::hypr::here() { hypr_has(r.key) && hypr_shown(v, niri, r) } else if crate::mango::here() { mango_has(r.key) && mango_shown(v, niri, r) } else if crate::drift::here() { drift_has(r.key) && mango_shown(v, niri, r) } else if crate::umbriel::bedrock() { (!is_niri_key(r.key) || r.key.split_once(':').is_some_and(|x| x.1.starts_with("output \"") && !x.1.ends_with("|workspaces"))) && mango_shown(v, niri, r) } else if crate::umbriel::here() { umbriel_has(r.key) && mango_shown(v, niri, r) } else if crate::sway::here() { sway_has(r.key) && mango_shown(v, niri, r) } else { shown(v, niri, &r.show) }).filter(|r| crate::pages::keep(r.key, niri)).collect();
     let rows = with_lines(in_order(page, have));
     rows.into_iter().map(wm_words).collect()
 }
@@ -1523,7 +1610,7 @@ pub fn rows_of(v: &Value, niri: &serde_json::Map<String, Value>, page: &str) -> 
 /// a row as said on mango: "niri" in its words (headings, what it does, its choices) is mango
 /// the desktop Monolith runs on when it isn't niri, by its name (None: niri)
 pub fn wm_name() -> Option<&'static str> {
-    if crate::hypr::here() { Some("Hyprland") } else if crate::mango::here() { Some("mango") } else if crate::drift::here() { Some("DriftWM") } else if crate::umbriel::here() { Some("Umbriel") } else if crate::sway::here() { Some("sway") } else { None }
+    if crate::hypr::here() { Some("Hyprland") } else if crate::mango::here() { Some("mango") } else if crate::drift::here() { Some("DriftWM") } else if crate::umbriel::bedrock() { Some("Bedrock") } else if crate::umbriel::here() { Some("Umbriel") } else if crate::sway::here() { Some("sway") } else { None }
 }
 
 /// a row's words on another desktop: "niri" said as that desktop's name ("niri can't mirror screens
@@ -2812,7 +2899,9 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
         let colour = crate::pages::colour_slot(r.key);
         let bare = crate::pages::before(r.key);
         let slot_left = match &place { Some(pl) => px0 + pl.x, None => px0 + pw - 14.0 - ctl_w - if plus.is_some() { 48.0 } else { 0.0 } - if colour.is_some() { 130.0 } else { 0.0 } - if bare.is_some() { 42.0 } else { 0.0 } - if r.key.starts_with("menuown:") { 216.0 } else { 0.0 } };
-        let text_right = (if changed { slot_left - 40.0 } else { slot_left }) - 12.0;
+        // (a menu's row: a little screen showing where that menu opens, before its two choices)
+        let preview = r.key.strip_prefix("menuown:").filter(|_| place.is_none());
+        let text_right = (if changed { slot_left - 40.0 } else { slot_left }) - 12.0 - if preview.is_some() { 76.0 } else { 0.0 };
         let text_room = (text_right - (px0 + 62.0)).max(80.0);
         // (what keys.py said of a change here, in place of the description)
         let said = st.bind_msg.as_ref().filter(|m| m.0 == i).map(|m| m.2.clone());
@@ -2855,6 +2944,26 @@ pub fn paint(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, progres
             let bk = st.motion.to(id("rowb", rid), hov as u8 as f32, 260.0, OUT_BACK);
             bubble(p, &mut pm, crate::pages::icon(r.page, r.title, &st.v).unwrap_or(r.icon), px0 + 31.0, y + ctl_mid, 38.0, 14.0, highest, text, s, -6.0 * bk, 1.0 + 0.1 * bk);
             let t0 = y + (rh - pre - texts_h) / 2.0;
+            if let Some(mid) = preview {
+                let (edge, (mx, my, mw, mh), joined) = crate::pages::menu_preview(&st.v, mid);
+                let (sw, sh) = (62.0, 38.0);
+                let (sx, sy) = (text_right + 12.0, y + ctl_mid - sh / 2.0);
+                Painter::pill(&mut pm, sx * s, sy * s, sw * s, sh * s, 5.0 * s, alpha(container, op));
+                // (the bar along its edge)
+                // (in the screen's inner box, 2 px in from its rim: as thick as menu_preview counts it)
+                let (iw0, ih0) = (sw - 4.0, sh - 4.0);
+                let (tx, ty) = (crate::pages::PREVIEW_BAR.0 * iw0, crate::pages::PREVIEW_BAR.1 * ih0);
+                let (bx, by, bw, bh) = match edge.as_str() { "bottom" => (0.0, ih0 - ty, iw0, ty), "left" => (0.0, 0.0, tx, ih0), "right" => (iw0 - tx, 0.0, tx, ih0), _ => (0.0, 0.0, iw0, ty) };
+                let ink = lerp(highest, sub, 0.75);
+                Painter::pill(&mut pm, (sx + 2.0 + bx) * s, (sy + 2.0 + by) * s, bw * s, bh * s, 1.5 * s, alpha(ink, op));
+                // (the menu: glides to where a new choice puts it)
+                let gx = st.motion.to(id("mpvx", rid), mx, 260.0, OUT_CUBIC);
+                let gy = st.motion.to(id("mpvy", rid), my, 260.0, OUT_CUBIC);
+                let (ix, iy) = (sx + 2.0 + gx * (sw - 4.0), sy + 2.0 + gy * (sh - 4.0));
+                let (iw, ih) = (mw * (sw - 4.0), mh * (sh - 4.0));
+                Painter::pill(&mut pm, ix * s, iy * s, iw * s, ih * s, if joined { 1.5 } else { 2.5 } * s, alpha(accent, op * if joined { 0.9 } else { 1.0 }));
+                crate::prefs::boxed(&mut pm, sx, sy, sw, sh, 5.0, tiny_skia::Color::TRANSPARENT, 1.0, alpha(lerp(highest, sub, 0.25), op), s);
+            }
             let mut title = r.title.to_string();
             let title_room = (text_room - if changed { 14.0 } else { 0.0 }) * s;
             title = p.fit(&title, 13.0 * s, 5, title_room);
@@ -3549,7 +3658,7 @@ pub fn workspaces_load() {
     };
     screens.sort();
     // (Umbriel: each screen's count in its config's [output.NAME] tables, none for made-as-used)
-    let counts = if crate::umbriel::here() {
+    let counts = if crate::umbriel::real() {
         let conf: Value = umbriel_script(&["read"]).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         Value::Object(conf["outputs"].as_object().into_iter().flatten().filter_map(|(n, o)| Some((n.clone(), Value::from(o["workspaces"].as_i64()?)))).collect())
     } else {
@@ -4941,6 +5050,7 @@ fn umbriel_script(args: &[&str]) -> Option<String> { hypr_script("umbriel_conf.p
 
 /// values kept in Monolith's Umbriel settings (JSON each), its config made again
 pub fn umbriel_set(pairs: &[(&str, Value)]) -> bool {
+    if crate::umbriel::bedrock() { return false; }
     let vals: Vec<String> = pairs.iter().map(|(_, v)| v.to_string()).collect();
     let mut a = vec!["set"];
     for ((k, _), v) in pairs.iter().zip(&vals) { a.push(k); a.push(v); }
@@ -5020,6 +5130,9 @@ fn umbriel_write(key: &str, val: &Value) -> bool {
 /// Screens changed on Umbriel (Settings → Displays): kept in its config's [output.NAME] tables,
 /// which it applies as it reads the file. Off is its "enabled = false" there
 pub fn umbriel_screens(changes: &[(String, String, Value)]) -> bool {
+    // (Bedrock: told over wlr-output-management; it applies them at once and keeps them in its
+    // outputs.toml)
+    if crate::umbriel::bedrock() { return crate::mangoout::configure(changes); }
     let mut args: Vec<String> = vec!["screen".into()];
     for (name, what, val) in changes {
         let text = val.as_str().unwrap_or("").trim_matches('"').trim().to_string();

@@ -31,9 +31,13 @@ native_download() {
     dir="$(mktemp -d)" || return 1
     # (MONOLITH_NATIVE_URL: somewhere else to download from, for tests)
     url="${MONOLITH_NATIVE_URL:-https://github.com/$REPO_SLUG/releases/download/v$version}"
+    # (a program that will run as you: fetched over https only, wherever a redirect points.
+    # MONOLITH_NATIVE_URL, a test's own server, is taken as it is)
+    local proto="--proto =https"
+    [ -n "${MONOLITH_NATIVE_URL:-}" ] && proto=""
     if command -v curl >/dev/null 2>&1 \
-        && curl -fsSL --retry 2 --connect-timeout 10 -o "$dir/$NATIVE_ASSET" "$url/$NATIVE_ASSET" 2>/dev/null \
-        && curl -fsSL --retry 2 --connect-timeout 10 -o "$dir/$NATIVE_ASSET.sha256" "$url/$NATIVE_ASSET.sha256" 2>/dev/null; then
+        && curl -fsSL $proto --retry 2 --connect-timeout 10 -o "$dir/$NATIVE_ASSET" "$url/$NATIVE_ASSET" 2>/dev/null \
+        && curl -fsSL $proto --retry 2 --connect-timeout 10 -o "$dir/$NATIVE_ASSET.sha256" "$url/$NATIVE_ASSET.sha256" 2>/dev/null; then
         ok=0
     elif command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1 \
         && gh release download "v$version" -R "$REPO_SLUG" -p "$NATIVE_ASSET" -p "$NATIVE_ASSET.sha256" -D "$dir" >/dev/null 2>&1; then

@@ -67,6 +67,7 @@ which puts Monolith's config there (yours is kept in `~/.config/niri_backup/`), 
 | `programs.monolith.loginScreen` | `true` | SDDM with Monolith's theme, unless another display manager is on |
 | `programs.monolith.wallpapers` | `true` | the starter wallpapers |
 | `programs.monolith.browser` | `true` | LibreWolf, which Mod+B opens |
+| `programs.monolith.fileManager` | `"strata"` | the file manager Mod+E and folders open: `"strata"` (Monolith's own), `"thunar"` or `"none"` |
 | `programs.monolith.hyprland` | `false` | Hyprland too; run `monolith hyprland on` there once to make Monolith its shell |
 | `programs.monolith.package` | the flake's | another build of Monolith |
 

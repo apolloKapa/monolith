@@ -25,7 +25,7 @@ struct Mode { w: i32, h: i32, refresh: i32 }
 struct Head { name: String, make: String, model: String, modes: Vec<ObjectId>, enabled: bool, current: Option<ObjectId>, x: i32, y: i32, transform: u32, scale: f64, proxy: Option<ZwlrOutputHeadV1> }
 
 #[derive(Default)]
-struct St { heads: Vec<(ObjectId, Head)>, modes: HashMap<ObjectId, Mode>, done: bool, serial: u32, applied: Option<bool> }
+struct St { heads: Vec<(ObjectId, Head)>, modes: HashMap<ObjectId, Mode>, mode_proxies: HashMap<ObjectId, ZwlrOutputModeV1>, done: bool, serial: u32, applied: Option<bool> }
 
 impl Dispatch<ZwlrOutputConfigurationV1, ()> for St {
     fn event(s: &mut St, _: &ZwlrOutputConfigurationV1, e: zwlr_output_configuration_v1::Event, _: &(), _: &Connection, _: &QueueHandle<St>) {
@@ -64,7 +64,7 @@ impl Dispatch<ZwlrOutputHeadV1, ()> for St {
             E::Name { name } => h.name = name,
             E::Make { make } => h.make = make,
             E::Model { model } => h.model = model,
-            E::Mode { mode } => h.modes.push(mode.id()),
+            E::Mode { mode } => { h.modes.push(mode.id()); s.mode_proxies.insert(mode.id(), mode); }
             E::Enabled { enabled } => { h.enabled = enabled != 0; if !h.enabled { h.current = None; } }
             E::CurrentMode { mode } => h.current = Some(mode.id()),
             E::Position { x, y } => { h.x = x; h.y = y; }
@@ -117,6 +117,66 @@ pub fn outputs() -> Value {
             "current_mode": if h.enabled { cur.map(Value::from).unwrap_or(Value::Null) } else { Value::Null }, "mirror_of": "", "logical": logical }));
     }
     Value::Object(out)
+}
+
+/// Screens changed through output management (Bedrock: Settings → Displays). Each change is
+/// (screen, what, value) as the page gives it: off (true: on), mode ("2560x1440@143.912"), scale,
+/// transform, position ("x=1920 y=0"). Every other screen asked to stay as it is. True when the
+/// compositor took it
+pub fn configure(changes: &[(String, String, Value)]) -> bool {
+    use wayland_client::protocol::wl_output::Transform as T;
+    let Ok(conn) = Connection::connect_to_env() else { return false };
+    let Ok((globals, mut q)) = registry_queue_init::<St>(&conn) else { return false };
+    let qh = q.handle();
+    let Ok(mgr) = globals.bind::<ZwlrOutputManagerV1, _, _>(&qh, 1..=4, ()) else { return false };
+    let mut st = St::default();
+    for _ in 0..8 {
+        if q.roundtrip(&mut st).is_err() { return false; }
+        if st.done { break; }
+    }
+    let cfg = mgr.create_configuration(st.serial, &qh, ());
+    for (_, h) in &st.heads {
+        let Some(p) = &h.proxy else { continue };
+        let mine: Vec<&(String, String, Value)> = changes.iter().filter(|(n, _, _)| *n == h.name).collect();
+        let on = mine.iter().rev().find(|(_, w, _)| w == "off").map_or(h.enabled, |(_, _, v)| v.as_bool() == Some(true));
+        if !on { cfg.disable_head(p); continue; }
+        let ch = cfg.enable_head(p, &qh, ());
+        for (_, what, val) in mine {
+            let text = val.as_str().unwrap_or("").trim_matches('"').trim().to_string();
+            match what.as_str() {
+                "mode" => {
+                    let Some((size, hz)) = text.split_once('@') else { continue };
+                    let Some((w, hh)) = size.split_once('x') else { continue };
+                    let (Ok(w), Ok(hh), Ok(hz)) = (w.parse::<i32>(), hh.parse::<i32>(), hz.parse::<f64>()) else { continue };
+                    let want = (hz * 1000.0).round() as i32;
+                    let best = h.modes.iter().filter_map(|id| st.modes.get(id).map(|m| (id, m))).filter(|(_, m)| m.w == w && m.h == hh).min_by_key(|(_, m)| (m.refresh - want).abs());
+                    match best.and_then(|(id, _)| st.mode_proxies.get(id)) {
+                        Some(m) => ch.set_mode(m),
+                        None => ch.set_custom_mode(w, hh, want),
+                    }
+                }
+                "scale" => if let Some(x) = val.as_f64().or_else(|| text.parse().ok()).filter(|x| *x > 0.0) { ch.set_scale(x) },
+                "transform" => ch.set_transform(match text.as_str() {
+                    "90" => T::_90, "180" => T::_180, "270" => T::_270, "flipped" => T::Flipped,
+                    "flipped-90" => T::Flipped90, "flipped-180" => T::Flipped180, "flipped-270" => T::Flipped270, _ => T::Normal,
+                }),
+                "position" => {
+                    let n = |k: &str| text.split_whitespace().find_map(|p| p.strip_prefix(k)).and_then(|x| x.parse::<i32>().ok());
+                    if let (Some(x), Some(y)) = (n("x="), n("y=")) { ch.set_position(x, y); }
+                }
+                _ => {}
+            }
+        }
+    }
+    cfg.apply();
+    for _ in 0..40 {
+        if q.roundtrip(&mut st).is_err() { return false; }
+        if st.applied.is_some() { break; }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    cfg.destroy();
+    let _ = conn.flush();
+    st.applied == Some(true)
 }
 
 /// A screen switched off through output management: that screen alone turned off, every other

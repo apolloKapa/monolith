@@ -34,6 +34,8 @@ pub struct Part {
     old: Pic,
     new: Pic,
     scale: i32,
+    /// the bar's own colour (its picture's commonest opaque pixel, as the picture's bytes are)
+    fill: Option<[u8; 4]>,
 }
 
 pub struct Fall {
@@ -65,7 +67,8 @@ impl Fall {
 impl Part {
     #[allow(clippy::too_many_arguments)]
     pub fn new(screen: String, layer: LayerSurface, bbox: [i32; 4], from: [f32; 4], to: [f32; 4], old: Pic, new: Pic, scale: i32) -> Part {
-        Part { screen, layer, pool: None, configured: false, bbox, from, to, old, new, scale }
+        let fill = commonest(&old).or_else(|| commonest(&new));
+        Part { screen, layer, pool: None, configured: false, bbox, from, to, old, new, scale, fill }
     }
 
     /// a frame: the box `t` of its way down, attached; the caller commits. False: nothing drawn
@@ -79,11 +82,63 @@ impl Part {
         let (bx, k) = shape(self.from, self.to, t);
         let sf = s as f32;
         let at = [(bx[0] - self.bbox[0] as f32) * sf, (bx[1] - self.bbox[1] as f32) * sf, bx[2] * sf, bx[3] * sf];
-        crate::morph::frame(canvas, w as usize, h as usize, &self.old, Some(&self.new), at, k, EDGE * sf);
+        // (turning, from across an edge to down a side or back: a picture stretched to the other
+        // shape was all streaks. The box turns in the bar's colour instead, the old picture fading
+        // out of it as it is, the new one fading in)
+        let turning = (self.from[2] >= self.from[3]) != (self.to[2] >= self.to[3]);
+        match self.fill.filter(|_| turning) {
+            Some(fill) => turn_frame(canvas, w as usize, h as usize, &self.old, &self.new, at, t, fill, sf),
+            None => crate::morph::frame(canvas, w as usize, h as usize, &self.old, Some(&self.new), at, k, EDGE * sf),
+        }
         let surf = self.layer.wl_surface();
         surf.set_buffer_scale(s);
         surf.damage_buffer(0, 0, w, h);
         buffer.attach_to(surf).is_ok()
+    }
+}
+
+/// a picture's commonest opaque pixel (its background), sampled
+fn commonest(p: &Pic) -> Option<[u8; 4]> {
+    if p.w == 0 || p.h == 0 || p.px.len() < p.w * p.h * 4 { return None; }
+    let mut n: std::collections::HashMap<[u8; 4], u32> = std::collections::HashMap::new();
+    for px in p.px.chunks_exact(4).step_by(7) { if px[3] == 255 { *n.entry([px[0], px[1], px[2], px[3]]).or_default() += 1; } }
+    n.into_iter().max_by_key(|e| e.1).map(|e| e.0)
+}
+
+/// the turning box at `at` (pixels): filled in `fill`, round, the old picture in it as it is
+/// over the first third of the way, the new one over the last
+#[allow(clippy::too_many_arguments)]
+fn turn_frame(canvas: &mut [u8], cw: usize, ch: usize, old: &Pic, new: &Pic, at: [f32; 4], t: f32, fill: [u8; 4], s: f32) {
+    let [x, y, w, h] = at;
+    if w < 2.0 || h < 2.0 || canvas.len() < cw * ch * 4 { return; }
+    if let Some(mut pm) = tiny_skia::PixmapMut::from_bytes(canvas, cw as u32, ch as u32) {
+        let col = tiny_skia::Color::from_rgba8(fill[0], fill[1], fill[2], fill[3]);
+        crate::draw::Painter::pill_plain(&mut pm, x, y, w, h, (w.min(h) * 0.3).min(24.0 * s), col);
+    }
+    let ko = (1.0 - t / 0.35).clamp(0.0, 1.0);
+    let kn = ((t - 0.65) / 0.35).clamp(0.0, 1.0);
+    blit(canvas, cw, ch, old, at, ko);
+    blit(canvas, cw, ch, new, at, kn);
+}
+
+/// a picture over the canvas at the box's top left, as it is (cut off at the box), `a` faint
+fn blit(canvas: &mut [u8], cw: usize, ch: usize, p: &Pic, at: [f32; 4], a: f32) {
+    if a <= 0.004 || p.w == 0 || p.h == 0 || p.px.len() < p.w * p.h * 4 { return; }
+    let ai = (a * 256.0) as u32;
+    let (x0, y0) = (at[0].round() as i64, at[1].round() as i64);
+    let x1 = ((at[0] + at[2]).round() as i64).min(x0 + p.w as i64).min(cw as i64);
+    let y1 = ((at[1] + at[3]).round() as i64).min(y0 + p.h as i64).min(ch as i64);
+    for py in y0.max(0)..y1 {
+        for px in x0.max(0)..x1 {
+            let si = (((py - y0) as usize) * p.w + (px - x0) as usize) * 4;
+            let di = (py as usize * cw + px as usize) * 4;
+            let sa = p.px[si + 3] as u32 * ai >> 8;
+            if sa == 0 { continue; }
+            for c in 0..4 {
+                let sv = p.px[si + c] as u32 * ai >> 8;
+                canvas[di + c] = (sv + canvas[di + c] as u32 * (255 - sa) / 255).min(255) as u8;
+            }
+        }
     }
 }
 

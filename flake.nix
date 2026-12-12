@@ -11,11 +11,14 @@
     {
       packages = each (pkgs: rec {
         monolith = pkgs.callPackage ./nix/package.nix { };
+        # Monolith's file manager (programs.monolith.fileManager = "strata", the default)
+        strata = pkgs.callPackage ./nix/strata.nix { };
         default = monolith;
       });
 
       overlays.default = final: _prev: {
         monolith = final.callPackage ./nix/package.nix { };
+        strata = final.callPackage ./nix/strata.nix { };
       };
 
       # a whole NixOS with Monolith, booted in a virtual machine (nix/test.nix)

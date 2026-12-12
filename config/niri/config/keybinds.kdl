@@ -4,10 +4,10 @@
 binds {
     // ── Apps ────────────────────────────────────────────────────────
     // Programs on a key
-    Mod+C hotkey-overlay-title="Open a Terminal: kitty" { spawn "kitty"; }
-    Mod+B { spawn "librewolf"; }
-    Mod+E { spawn "thunar"; }
-    Mod+Escape { spawn "missioncenter"; }
+    Mod+C hotkey-overlay-title="Open a Terminal" { spawn "monolith" "terminal"; }
+    Mod+B hotkey-overlay-title="Web browser" { spawn "monolith" "browser"; }
+    Mod+E hotkey-overlay-title="Files" { spawn "monolith" "files"; }
+    Mod+Escape hotkey-overlay-title="Task manager" { spawn "monolith" "tasks"; }
 
     // ── Monolith ────────────────────────────────────────────────────
     // The launcher, control center, settings and the shell's other menus

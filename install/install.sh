@@ -94,6 +94,8 @@ source "$MODULES_DIR/deps.sh"
 source "$MODULES_DIR/service.sh"
 source "$MODULES_DIR/deploy.sh"
 source "$MODULES_DIR/native.sh"
+source "$MODULES_DIR/files.sh"
+source "$MODULES_DIR/apps.sh"
 source "$MODULES_DIR/niri.sh"
 source "$MODULES_DIR/pam.sh"
 source "$MODULES_DIR/sddm.sh"
@@ -102,8 +104,10 @@ source "$MODULES_DIR/migrate.sh"
 source "$MODULES_DIR/replace.sh"
 source "$MODULES_DIR/hyprland.sh"
 source "$MODULES_DIR/mango.sh"
+source "$MODULES_DIR/wmsrc.sh"
 source "$MODULES_DIR/drift.sh"
 source "$MODULES_DIR/umbriel.sh"
+source "$MODULES_DIR/bedrock.sh"
 source "$MODULES_DIR/sway.sh"
 source "$MODULES_DIR/hdmi.sh"
 source "$MODULES_DIR/niripatches.sh"
@@ -163,8 +167,8 @@ fi
 # the steps it will take, in order (the install panel's list; the plain bars' count)
 STEP_PLAN=("Packages")
 [ "$OPT_REPLACE_SHELLS" = true ] && STEP_PLAN+=("Other shells")
-STEP_PLAN+=("Monolith shell")
-case "$DESKTOP" in hyprland) STEP_PLAN+=("Hyprland") ;; mango) STEP_PLAN+=("mango") ;; driftwm) STEP_PLAN+=("DriftWM") ;; umbriel) STEP_PLAN+=("Umbriel") ;; sway) STEP_PLAN+=("sway") ;; *) STEP_PLAN+=("niri") ;; esac
+STEP_PLAN+=("Monolith shell" "Apps")
+case "$DESKTOP" in bedrock) STEP_PLAN+=("Bedrock") ;; hyprland) STEP_PLAN+=("Hyprland") ;; mango) STEP_PLAN+=("mango") ;; driftwm) STEP_PLAN+=("DriftWM") ;; umbriel) STEP_PLAN+=("Umbriel") ;; sway) STEP_PLAN+=("sway") ;; *) STEP_PLAN+=("niri") ;; esac
 [ "$OPT_HDMI" = true ] && [ "$(hdmi_target)" = aquamarine ] && ! hdmi_patched && STEP_PLAN+=("HDMI scaling")
 [ "$(hdmi_target)" = niri ] && niri_patches_wanted && ! niri_all_patched && STEP_PLAN+=("niri patches")
 [ "$OPT_SDDM" = true ] && STEP_PLAN+=("Login screen")
@@ -239,6 +243,8 @@ fi
 pkill -f 'quickshell -p [^ ]*/shell/shell\.qml' 2>/dev/null || true
 command -v monolithd >/dev/null 2>&1 && monolithd stop >/dev/null 2>&1 || true
 deploy_shell "$PROJECT_ROOT"
+step "Apps"
+install_apps "$PROJECT_ROOT"
 ensure_local_bin_path
 install_desktop_entry "$PROJECT_ROOT"
 deploy_dotfiles_extras "$PROJECT_ROOT"
@@ -246,7 +252,22 @@ setup_pam_service
 # (OpenBSD: the terminal key on foot, in the keymap the desktops' keys are made from)
 declare -f pm_fix_keys >/dev/null && pm_fix_keys
 
-if [ "$DESKTOP" = hyprland ]; then
+# (the desktop's own package, at the end of its step: built after all (Arch: from its source when
+# the AUR package failed), it's no failure; still not there, it's said with the ones that failed)
+wm_settle() {
+    local kept=() x
+    for x in "${FAILED_PKGS[@]}"; do [ "$x" = "$1" ] || kept+=("$x"); done
+    FAILED_PKGS=("${kept[@]}")
+    compositor_present || FAILED_PKGS+=("$1")
+}
+
+if [ "$DESKTOP" = bedrock ]; then
+    # Bedrock, Monolith's own compositor: installed (downloaded, else built), on the login screen,
+    # Monolith's keys made for it. It starts Monolith by itself; other desktops are left as they are
+    step "Bedrock"
+    bedrock_install "$PROJECT_ROOT" "$TARGET_VERSION" || true
+    upgrade_local_bin_commands
+elif [ "$DESKTOP" = hyprland ]; then
     # Monolith as Hyprland's shell (backs up ~/.config/hypr; `monolith hyprland off` undoes it)
     step "Hyprland"
     hypr_safe_switch || true
@@ -254,17 +275,26 @@ if [ "$DESKTOP" = hyprland ]; then
 elif [ "$DESKTOP" = mango ]; then
     # Monolith as mango's shell (backs up ~/.config/mango; `monolith mango off` undoes it)
     step "mango"
+    # (Arch: an AUR package that didn't build; built from its source instead)
+    compositor_present || { [ "$PM_NAME" = pacman ] && wm_build_src mango; } || true
+    wm_settle mangowm
     mango_switch || true
     declare -f pm_fix_keys >/dev/null && pm_fix_keys
     upgrade_local_bin_commands
 elif [ "$DESKTOP" = driftwm ]; then
     # Monolith as DriftWM's shell (backs up ~/.config/driftwm; `monolith driftwm off` undoes it)
     step "DriftWM"
+    # (Arch: an AUR package that didn't build; built from its source instead)
+    compositor_present || { [ "$PM_NAME" = pacman ] && wm_build_src driftwm; } || true
+    wm_settle driftwm
     drift_switch "$DRIFT_KEYS" || true
     upgrade_local_bin_commands
 elif [ "$DESKTOP" = umbriel ]; then
     # Monolith as Umbriel's shell (backs up ~/.config/umbriel; `monolith umbriel off` undoes it)
     step "Umbriel"
+    # (Arch: an AUR package that didn't build; built from its source instead)
+    compositor_present || { [ "$PM_NAME" = pacman ] && wm_build_src umbriel; } || true
+    wm_settle umbriel
     umb_switch "$UMB_KEYS" || true
     upgrade_local_bin_commands
 elif [ "$DESKTOP" = sway ]; then
@@ -283,6 +313,8 @@ upgrade_local_bin_commands
 [ "$NIRI_MODE" = keep ] && merge_niri_keys "$PROJECT_ROOT"
 declare -f pm_fix_keys >/dev/null && pm_fix_keys
 fi
+# (the desktop chosen, so the next update starts from it)
+mkdir -p "$(dirname "$DESKTOP_SAVED_FILE")" && echo "$DESKTOP" > "$DESKTOP_SAVED_FILE"
 # HDMI scaling (aquamarine on Hyprland, niri on niri, patched): chosen in the menu, or patched
 # again after an upgrade replaced it
 # (on niri it's one of niri's patches: all of them in one build, with the extras, below)
@@ -344,6 +376,11 @@ write_version_state "$PROJECT_ROOT"
 # spawn-at-startup at login, so a fresh install has to start the shell itself. In any other
 # session (Hyprland with Serpantinum, ...) Monolith waits until you log into niri.
 if [ -n "$WAYLAND_DISPLAY" ] && [ -n "$NIRI_SOCKET" ] && { [ "$UPDATE_ONLY" != true ] || [ "$SHELL_WAS_RUNNING" = true ]; }; then
+    "$BIN_DIR/monolith" start >/dev/null 2>&1 < /dev/null
+    MONOLITH_STARTED=true
+# (Bedrock, Monolith's own: the shell this install stopped comes back straight away. A new
+# Bedrock itself waits for the next login)
+elif [ -n "${BEDROCK_SOCKET:-}" ] && [ "$SHELL_WAS_RUNNING" = true ]; then
     "$BIN_DIR/monolith" start >/dev/null 2>&1 < /dev/null
     MONOLITH_STARTED=true
 # Hyprland with Monolith as its shell: the shell this install stopped comes back straight away (it

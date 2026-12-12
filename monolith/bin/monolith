@@ -20,19 +20,30 @@
 #   monolith set <setting> <json> | get <setting>
 #   monolith install [--update]                   update Monolith, or change the install's choices
 #   monolith remove [--yes]                       take Monolith off this computer (asks first)
+#   monolith new wm                               Monolith on this PC's other desktops too (a menu; their shells removed or kept)
 #   monolith migrate                              point an older niri config at this shell
 #   monolith niri-config                          Monolith's niri config into ~/.config/niri (yours backed up)
-#   monolith session [niri | mango | driftwm | sway | umbriel]  the desktop, from the text console (OpenBSD: no login screen)
+#   monolith session [niri | mango | driftwm | sway | umbriel | bedrock]  the desktop, from the text console (OpenBSD: no login screen)
 #   monolith driftwm on|off|keys monolith|own    Monolith as the shell on DriftWM (its config made from yours)
 #   monolith umbriel on|off|keys monolith|own    Monolith as the shell on Umbriel (its config made from yours)
 #   monolith sway on|off|keys monolith|own       Monolith as the shell on sway (one line added to your config)
 #   monolith native [on | check]                  the shell's program (on: this checkout's build, installed)
 #   monolith version                              the version installed
-# Works on niri, Hyprland, mango, DriftWM, sway and Umbriel (on Hyprland, from hyprland.conf: exec-once = monolith start --login).
+# Works on niri, Hyprland, mango, DriftWM, sway, Umbriel and Bedrock (on Hyprland, from hyprland.conf: exec-once = monolith start --login).
 
 # (OpenBSD's sh, ksh, has aliases of its own: "stop" is kill -STOP, which broke this script's stop()
 # function. None of them is wanted here; the script is read a command at a time, so they go first)
 unalias -a 2>/dev/null || true
+
+# monolith clip-store: what feeds the clipboard's history (wl-paste --watch runs it for every
+# copy, the copied thing on its input). A password copied from a password manager is not kept: it
+# says so itself (x-kde-passwordManagerHint: KeePassXC, KDE's and others set it), and was stored
+# all the same, there to read in the clipboard menu long after the manager had cleared the
+# clipboard. Up here, before the rest of the script is read: it runs at every copy
+if [ "${1:-}" = clip-store ]; then
+    case "$(wl-paste --list-types 2>/dev/null)" in *x-kde-passwordManagerHint*) cat >/dev/null; exit 0 ;; esac
+    exec cliphist store
+fi
 # (OpenBSD: the GNU tools and setsid the scripts were written with, from the links the installer
 # made, first on the PATH; for the shell and everything it starts too. Alpine without sudo: the
 # installer's sudo, done by doas, there too. The folder is only made on those two)
@@ -92,6 +103,42 @@ native_bin() {
     return 1
 }
 native_on() { native_bin >/dev/null; }
+
+# --- the apps the keys open (Mod+C terminal, Mod+B browser, Mod+E files, Mod+Escape tasks) ---
+# a .desktop id started as the launcher does (gio, else gtk-launch, else its Exec line)
+launch_desktop() {
+    id="$1"; shift
+    [ -n "$id" ] || return 1
+    for d in "${XDG_DATA_HOME:-$HOME/.local/share}" $(printf '%s' "${XDG_DATA_DIRS:-/usr/local/share:/usr/share}" | tr ':' ' ') \
+        "${XDG_DATA_HOME:-$HOME/.local/share}/flatpak/exports/share" /var/lib/flatpak/exports/share; do
+        f="$d/applications/$id"
+        [ -f "$f" ] || continue
+        command -v gio >/dev/null 2>&1 && exec gio launch "$f" "$@"
+        command -v gtk-launch >/dev/null 2>&1 && exec gtk-launch "$id" "$@"
+        cmd="$(sed -n 's/^Exec=//p' "$f" | head -n 1 | sed -e 's/ *%[fFuUdDnNickvm]//g' -e 's/%%/%/g')"
+        [ -n "$cmd" ] && exec sh -c "$cmd \"\$@\"" sh "$@"
+    done
+    return 1
+}
+# the terminal's command to run a program in: Settings → Search → Terminal app, else the first one here
+terminal_cmd() {
+    t="$( b=$(native_bin) && "$b" get search.terminal 2>/dev/null )"
+    case "$t" in '"'*'"') t="${t#\"}"; t="${t%\"}" ;; *) t="" ;; esac
+    # (a terminal named alone: the word it needs before a program, else `alacritty htop` fails)
+    case "$t" in
+        kitty|alacritty|ghostty|konsole|kgx|xterm|uxterm|urxvt|st|tilix|lxterminal|qterminal|sakura|rio|cosmic-term|deepin-terminal|terminology) t="$t -e" ;;
+        wezterm) t="wezterm start --" ;;
+        gnome-terminal|ptyxis|mate-terminal) t="$t --" ;;
+        xfce4-terminal|terminator) t="$t -x" ;;
+    esac
+    if [ -n "$t" ] && command -v "${t%% *}" >/dev/null 2>&1; then echo "$t"; return 0; fi
+    for t in "kitty -e" "foot" "alacritty -e" "ghostty -e" "wezterm start --" "konsole -e" "gnome-terminal --" "ptyxis --" "kgx -e" "xfce4-terminal -x" "xterm -e"; do
+        command -v "${t%% *}" >/dev/null 2>&1 && { echo "$t"; return 0; }
+    done
+    return 1
+}
+# the pick the installer kept for a group (~/.config/monolith/app-picks)
+app_pick() { awk -v g="$1" '$1 == g { print $2; exit }' "${XDG_CONFIG_HOME:-$HOME/.config}/monolith/app-picks" 2>/dev/null; }
 native_up() { native_on && [ -n "$(pgrep -u "$(id -u)" -x monolith-bar)" ]; }
 # the shell's commands (what the keybinds and scripts call), handed to the running shell; anything
 # else is said not to be something Monolith does
@@ -199,7 +246,7 @@ native_run() {
     done
 }
 compositor_alive() {
-    if on_hyprland; then hyprctl version >/dev/null 2>&1; elif on_mango; then mmsg get version >/dev/null 2>&1; elif on_drift; then driftwm msg state >/dev/null 2>&1; elif on_umbriel; then umbriel workspaces >/dev/null 2>&1; elif on_sway; then swaymsg -t get_version >/dev/null 2>&1; else niri msg version >/dev/null 2>&1; fi
+    if on_hyprland; then hyprctl version >/dev/null 2>&1; elif on_mango; then mmsg get version >/dev/null 2>&1; elif on_drift; then driftwm msg state >/dev/null 2>&1; elif on_bedrock; then bedrock ipc version >/dev/null 2>&1; elif on_umbriel; then umbriel workspaces >/dev/null 2>&1; elif on_sway; then swaymsg -t get_version >/dev/null 2>&1; else niri msg version >/dev/null 2>&1; fi
 }
 # a menu by its keybind name, in the native shell: what it has, and a word about the rest
 native_msg() {
@@ -236,7 +283,11 @@ on_mango() { [ -n "$MANGO_INSTANCE_SIGNATURE" ]; }
 # DriftWM: it names itself in XDG_CURRENT_DESKTOP for everything it starts
 on_drift() { case ":${XDG_CURRENT_DESKTOP:-}:" in *:driftwm:* | *:DriftWM:*) return 0 ;; esac; [ -n "${DRIFTWM_SOCKET:-}" ]; }
 # Umbriel: its IPC socket's path, set for everything it starts; it names itself in XDG_CURRENT_DESKTOP too
-on_umbriel() { [ -n "${UMBRIEL_SOCKET:-}" ] && return 0; case ":${XDG_CURRENT_DESKTOP:-}:" in *:Umbriel:* | *:umbriel:*) return 0 ;; esac; return 1; }
+on_umbriel() { [ -n "${UMBRIEL_SOCKET:-}" ] && return 0; case ":${XDG_CURRENT_DESKTOP:-}:" in *:Umbriel:* | *:umbriel:*) return 0 ;; esac; on_bedrock; }
+# Bedrock, Monolith's own compositor: it answers Umbriel's requests (on its own socket), so it goes
+# where Umbriel does; not its config.toml nor its `umbriel` command (real_umbriel)
+on_bedrock() { [ -n "${BEDROCK_SOCKET:-}" ] && return 0; case ":${XDG_CURRENT_DESKTOP:-}:" in *:Bedrock:* | *:bedrock:*) return 0 ;; esac; return 1; }
+real_umbriel() { on_umbriel && ! on_bedrock; }
 # sway: its IPC socket's path, set for everything it starts (the others first: they can run in it)
 on_sway() { [ -n "${SWAYSOCK:-}" ] && [ -S "$SWAYSOCK" ] && ! on_hyprland && ! on_mango && ! on_drift && ! on_umbriel && [ -z "${NIRI_SOCKET:-}" ]; }
 # A session D-Bus for mango where the login has none. mango's own login entry starts it bare
@@ -352,10 +403,7 @@ niri_first() {
         mkdir -p "${niri_conf}_backup" && mv "$niri_conf" "$bak" || return 0
         if niri_seed; then
             # (what its startup lines would have started at login: the clipboard's history)
-            if command -v wl-paste >/dev/null 2>&1 && command -v cliphist >/dev/null 2>&1 && ! pgrep -u "$(id -u)" -x wl-paste >/dev/null; then
-                niri msg action spawn -- sh -c 'wl-paste --type text --watch cliphist store' 2>/dev/null
-                niri msg action spawn -- sh -c 'wl-paste --type image --watch cliphist store' 2>/dev/null
-            fi
+            clipboard_history 0
             (sleep 8; notify-send -a Monolith "niri uses Monolith's config now" "Its keys and layout are Monolith's (Mod+Space: everything). Your own config is kept in $bak. To keep your own instead: programs.monolith.niriConfig = false; in your NixOS configuration.") >/dev/null 2>&1 &
         else
             mv "$bak" "$niri_conf"
@@ -363,8 +411,50 @@ niri_first() {
     fi
     : > "$state/niri.seeded"
 }
+# NixOS's programs.monolith.settings (/etc/monolith/settings.json): put into your settings at each
+# login, over what's there, so what the .nix file says is what you get; the rest stays as Settings
+# left it. Settings → About → Copy as Nix writes that text from the settings you have now (#27)
+system_settings() {
+    [ -f /etc/monolith/settings.json ] || return 0
+    python3 - /etc/monolith/settings.json "${XDG_CONFIG_HOME:-$HOME/.config}/monolith/next.json" <<'PY' >/dev/null 2>&1
+import json, os, sys
+src, dst = sys.argv[1], sys.argv[2]
+try:
+    want = json.load(open(src))
+except (OSError, ValueError):
+    sys.exit(0)
+if not isinstance(want, dict) or not want:
+    sys.exit(0)
+try:
+    have = json.load(open(dst))
+except FileNotFoundError:
+    have = {}
+except (OSError, ValueError):
+    sys.exit(0)  # a file that can't be read as settings is left alone
+if not isinstance(have, dict):
+    sys.exit(0)
+def merge(a, b):
+    for k, v in b.items():
+        if isinstance(v, dict) and isinstance(a.get(k), dict):
+            merge(a[k], v)
+        else:
+            a[k] = v
+before = json.dumps(have, sort_keys=True)
+merge(have, want)
+if json.dumps(have, sort_keys=True) == before:
+    sys.exit(0)
+os.makedirs(os.path.dirname(dst), exist_ok=True)
+tmp = dst + ".nix-tmp"
+fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w") as f:
+    json.dump(have, f, indent=2)
+    f.write("\n")
+os.replace(tmp, dst)
+PY
+}
 first_login() {
     packaged || return 0
+    system_settings
     state="${XDG_STATE_HOME:-$HOME/.local/state}/monolith"
     mkdir -p "$state" 2>/dev/null || return 0
     on_hyprland || on_mango || on_drift || on_sway || on_umbriel || niri_first
@@ -393,7 +483,7 @@ first_login() {
 login_once() {
     packaged || return 0
     rt="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
-    id=$(printf '%s' "${NIRI_SOCKET:-${HYPRLAND_INSTANCE_SIGNATURE:-${MANGO_INSTANCE_SIGNATURE:-${DRIFTWM_SOCKET:-${SWAYSOCK:-${UMBRIEL_SOCKET:-}}}}}}" | tr -c 'A-Za-z0-9._-' '_')
+    id=$(printf '%s' "${NIRI_SOCKET:-${HYPRLAND_INSTANCE_SIGNATURE:-${MANGO_INSTANCE_SIGNATURE:-${DRIFTWM_SOCKET:-${SWAYSOCK:-${UMBRIEL_SOCKET:-${BEDROCK_SOCKET:-}}}}}}}" | tr -c 'A-Za-z0-9._-' '_')
     # (DriftWM: its socket's name is the session's)
     [ -z "$id" ] && on_drift && id=$(printf 'driftwm-%s' "${WAYLAND_DISPLAY##*/}" | tr -c 'A-Za-z0-9._-' '_')
     [ -n "$id" ] && [ -d "$rt" ] || return 0
@@ -496,12 +586,26 @@ clipboard_history() {
     [ -n "$WAYLAND_DISPLAY" ] || return 0
     (
         sleep "${1:-4}"
+        # (this session's watchers. The plain "cliphist store" ones, what Monolith's niri config
+        # started until 8.0.0, give way to Monolith's own, the same with passwords left out;
+        # any other watcher is yours and is the history's feed as before)
+        old="" mine=false other=false
         for p in $(pgrep -x -u "$(id -u)" wl-paste); do
-            proc_cmd "$p" | grep -q -- '--watch' || continue
-            proc_env "$p" | grep -qx "WAYLAND_DISPLAY=$WAYLAND_DISPLAY" && exit 0
+            c=$(proc_cmd "$p")
+            case "$c" in *--watch*) ;; *) continue ;; esac
+            proc_env "$p" | grep -qx "WAYLAND_DISPLAY=$WAYLAND_DISPLAY" || continue
+            case "$c" in
+                *clip-store*) mine=true ;;
+                *"--watch cliphist store"*) old="$old $p" ;;
+                *) other=true ;;
+            esac
         done
-        setsid -f wl-paste --type text --watch cliphist store >/dev/null 2>&1 < /dev/null
-        setsid -f wl-paste --type image --watch cliphist store >/dev/null 2>&1 < /dev/null
+        [ -n "$old" ] && kill $old 2>/dev/null
+        $mine && exit 0
+        [ -z "$old" ] && $other && exit 0
+        self=$(readlink -f "$0")
+        setsid -f wl-paste --type text --watch sh "$self" clip-store >/dev/null 2>&1 < /dev/null
+        setsid -f wl-paste --type image --watch sh "$self" clip-store >/dev/null 2>&1 < /dev/null
     ) >/dev/null 2>&1 &
 }
 
@@ -595,10 +699,13 @@ start_sound() {
     case "$(uname -s)" in OpenBSD | FreeBSD) return 0 ;; esac
     command -v pipewire >/dev/null || return 0
     # (one at a time: two at once stopped each other's. No lock to be had: without one)
-    local lock="${XDG_RUNTIME_DIR:-/tmp}/monolith-sound.lock"
-    [ -d "$(dirname "$lock")" ] || lock="/tmp/monolith-sound-$(id -u).lock"
-    if command -v flock >/dev/null && ( : 9>"$lock" ) 2>/dev/null; then
-        ( flock -w 15 9; start_sound_now ) 9>"$lock"
+    # (in your own runtime folder only, opened without emptying it. It was /tmp/monolith-sound.lock
+    # when there was no runtime folder: a name anyone on the computer can make first, as a link
+    # to a file of yours, which opening it this way then emptied. No runtime folder: no lock)
+    local lock=""
+    [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ] && [ -O "$XDG_RUNTIME_DIR" ] && lock="$XDG_RUNTIME_DIR/monolith-sound.lock"
+    if [ -n "$lock" ] && [ ! -L "$lock" ] && command -v flock >/dev/null && ( : 9>>"$lock" ) 2>/dev/null; then
+        ( flock -w 15 9; start_sound_now ) 9>>"$lock"
     else
         start_sound_now
     fi
@@ -628,8 +735,31 @@ case "$1" in
         if [ "$2" = "--login" ] && on_drift && [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/driftwm/monolith/keys" ]; then
             (said=$(python3 "$here/shell/scripts/drift_conf.py" build 2>&1); case "$said" in *'"ok": true'*) ;; *) sleep 4; notify-send -a Monolith "DriftWM's config" "$said" 2>/dev/null ;; esac) >/dev/null 2>&1 &
         fi
+        # (Bedrock: screen sharing through xdg-desktop-portal-wlr (Bedrock has its screencopy),
+        # what to share picked in Monolith's picker (`monolith share-pick`). Only made when not
+        # there: yours are kept)
+        if [ "$2" = "--login" ] && on_bedrock; then
+            c="${XDG_CONFIG_HOME:-$HOME/.config}"
+            if [ ! -f "$c/xdg-desktop-portal/bedrock-portals.conf" ]; then
+                mkdir -p "$c/xdg-desktop-portal"
+                printf '%s\n' "# Made by Monolith: screen sharing on Bedrock (xdg-desktop-portal-wlr, Monolith's picker)." \
+                    "[preferred]" "default=gtk" "org.freedesktop.impl.portal.ScreenCast=wlr" "org.freedesktop.impl.portal.Screenshot=wlr" \
+                    "org.freedesktop.impl.portal.Secret=gnome-keyring" "org.freedesktop.impl.portal.Inhibit=none" > "$c/xdg-desktop-portal/bedrock-portals.conf"
+            fi
+            if [ ! -f "$c/xdg-desktop-portal-wlr/Bedrock" ]; then
+                mkdir -p "$c/xdg-desktop-portal-wlr"
+                printf '%s\n' "# Made by Monolith: on Bedrock, what to share is picked in Monolith's picker." \
+                    "[screencast]" "chooser_type=dmenu" "chooser_cmd=$here/bin/monolith share-pick" "max_fps=60" > "$c/xdg-desktop-portal-wlr/Bedrock"
+            fi
+        fi
+        # (Bedrock: Monolith's keys made for it from the niri keymap, then read again)
+        if [ "$2" = "--login" ] && on_bedrock; then
+            for k in "$here/install/modules/bedrock_keys.py" "$here/../install/modules/bedrock_keys.py"; do
+                [ -f "$k" ] && { python3 "$k" >/dev/null 2>&1 && bedrock msg reload-config >/dev/null 2>&1; break; }
+            done &
+        fi
         # (Umbriel: the same, its config made again from yours and Monolith's; it reads it again itself)
-        if [ "$2" = "--login" ] && on_umbriel && [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/umbriel/monolith/keys" ]; then
+        if [ "$2" = "--login" ] && real_umbriel && [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/umbriel/monolith/keys" ]; then
             (said=$(python3 "$here/shell/scripts/umbriel_conf.py" build 2>&1); case "$said" in *'"ok": true'*) ;; *) sleep 4; notify-send -a Monolith "Umbriel's config" "$said" 2>/dev/null ;; esac) >/dev/null 2>&1 &
         fi
         ;;
@@ -672,8 +802,74 @@ case "$1" in
           ipc desk maximize 2>/dev/null \
             || { niri msg -j focused-window | jq -e .is_floating >/dev/null && niri msg action toggle-window-floating; niri msg action maximize-column; } ;;
     search) ipc hub search "$2" ;;
+    # Screen sharing's picker (the portal's chooser, xdg-desktop-portal-wlr's chooser_cmd): what to
+    # share comes in one per line ("Monitor: DP-1 …", "Window: title (app)"), the line picked goes
+    # out; nothing out: nothing shared. Each screen pictured small (grim) for its card
+    share-pick)
+        d=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/monolith-share.XXXXXX") || exit 1
+        trap 'rm -rf "$d"' EXIT
+        cat > "$d/list"
+        k=0
+        while IFS= read -r l; do
+            case "$l" in "Monitor: "*) n=${l#Monitor: }; n=${n%% *}; command -v grim >/dev/null 2>&1 && timeout 3 grim -s 0.25 -o "$n" "$d/$k.png" 2>/dev/null ;; esac
+            k=$((k + 1))
+        done < "$d/list"
+        # (the shell not running: nothing shared, rather than a screen no one picked)
+        native_up && "$(native_bin)" msg "sharepick $d" >/dev/null 2>&1 || exit 0
+        i=0
+        while [ ! -f "$d/answer" ] && [ $i -lt 1200 ]; do sleep 0.1; i=$((i + 1)); done
+        [ -f "$d/answer" ] && head -n 1 "$d/answer" | grep -v '^$'
+        exit 0 ;;
     settings) ipc settings open "${2:-}" ;;
     appimages) ipc appimages open ;;
+    # the file manager (Mod+E): the one folders open in (Settings → Default apps), else the first
+    # one here. Strata by its full path too: a key's spawn may not have ~/.local/bin in its PATH
+    files)
+        dir="${2:-$HOME}"
+        if command -v xdg-mime >/dev/null 2>&1 && [ -n "$(xdg-mime query default inode/directory 2>/dev/null)" ]; then
+            exec xdg-open "$dir"
+        fi
+        [ -x "$HOME/.local/bin/strata" ] && exec "$HOME/.local/bin/strata" "$dir"
+        for fm in strata thunar dolphin nautilus nemo caja pcmanfm-qt pcmanfm; do
+            command -v "$fm" >/dev/null 2>&1 && exec "$fm" "$dir"
+        done
+        exec xdg-open "$dir" ;;
+    # a terminal window (Mod+C), or a program in one: `monolith terminal htop`
+    terminal)
+        shift
+        t="$(terminal_cmd)" || { echo "no terminal found: pick one in Settings → Search → Terminal app" >&2; exit 1; }
+        # (no program: the terminal alone; wezterm's "start --" and the like only go with one)
+        [ $# -eq 0 ] && exec ${t%% *}
+        exec $t "$@" ;;
+    # the web browser links open in (Settings → Default apps → Web browser), else the one installed: Mod+B
+    browser)
+        shift
+        id="$(xdg-settings get default-web-browser 2>/dev/null)"
+        [ -n "$id" ] || id="$(xdg-mime query default x-scheme-handler/https 2>/dev/null)"
+        launch_desktop "$id" "$@"
+        for b in librewolf firefox brave brave-browser brave-origin chromium zen zen-browser vivaldi-stable vivaldi; do
+            command -v "$b" >/dev/null 2>&1 && exec "$b" "$@"
+        done
+        for id in io.gitlab.librewolf-community.desktop org.mozilla.firefox.desktop com.brave.Browser.desktop org.chromium.Chromium.desktop app.zen_browser.zen.desktop com.vivaldi.Vivaldi.desktop; do
+            launch_desktop "$id" "$@"
+        done
+        [ $# -gt 0 ] && exec xdg-open "$1"
+        echo "no web browser found" >&2; exit 1 ;;
+    # the task manager picked in the installer (Mod+Escape), else the first one here
+    tasks)
+        pick="$(app_pick tasks)"
+        for o in "$pick" mission-center gnome-system-monitor plasma-systemmonitor btop; do
+            case "$o" in
+                mission-center) command -v missioncenter >/dev/null 2>&1 && exec missioncenter
+                    launch_desktop io.missioncenter.MissionCenter.desktop ;;
+                gnome-system-monitor) command -v gnome-system-monitor >/dev/null 2>&1 && exec gnome-system-monitor ;;
+                plasma-systemmonitor) command -v plasma-systemmonitor >/dev/null 2>&1 && exec plasma-systemmonitor ;;
+                btop) command -v btop >/dev/null 2>&1 && t="$(terminal_cmd)" && exec $t btop ;;
+            esac
+        done
+        command -v htop >/dev/null 2>&1 && t="$(terminal_cmd)" && exec $t htop
+        t="$(terminal_cmd)" && exec $t top
+        exit 1 ;;
     # (the native shell's own lock screen when it's the one running)
     lock) ipc lock lock ;;
     native-run) native_run ;;
@@ -717,6 +913,7 @@ case "$1" in
         if [ $full = 1 ]; then
             if on_mango; then mon=$(mmsg get all-monitors | python3 -c 'import json,sys; print(next(m["name"] for m in json.load(sys.stdin)["monitors"] if m.get("active")))')
             elif on_sway; then mon=$(swaymsg -t get_outputs | python3 -c 'import json,sys; print(next(o["name"] for o in json.load(sys.stdin) if o.get("focused")))')
+            elif on_bedrock; then mon=$(bedrock ipc outputs | python3 -c 'import json,sys; print(next(o["name"] for o in json.load(sys.stdin) if o.get("focused")))')
             elif on_umbriel; then mon=$(umbriel outputs --json | python3 -c 'import json,sys; v=json.load(sys.stdin); v=v.get("ok", v) if isinstance(v, dict) else v; print(next(o["name"] for o in v if o.get("focused")))')
             elif on_drift; then mon=$(driftwm msg --json state | python3 -c 'import json,sys; print(next(o["name"] for o in json.load(sys.stdin)["Ok"]["State"]["outputs"] if o.get("active")))')
             else mon=$(hyprctl monitors -j | python3 -c 'import json,sys; print(next(m["name"] for m in json.load(sys.stdin) if m.get("focused")))'); fi
@@ -813,6 +1010,20 @@ case "$1" in
         done
         echo "No installer found." >&2; exit 1
         ;;
+    # Monolith on the other desktops of this PC it isn't set up on yet (install/new-wm.sh: a menu
+    # of them, and whether each one's shell goes)
+    new)
+        case "${2:-}" in
+            wm | wms | desktop | desktops) ;;
+            *) echo "monolith new wm   set Monolith up on the other desktops (window managers) of this PC" >&2; exit 1 ;;
+        esac
+        if packaged; then echo "Monolith is part of this system's configuration here (NixOS): its desktops are set there (programs.monolith)."; exit 0; fi
+        shift 2
+        for i in "$HOME/.local/share/monolith/install/new-wm.sh" "$here/../install/new-wm.sh"; do
+            [ -f "$i" ] && exec bash "$i" "$@"
+        done
+        echo "Monolith's installer files aren't here; run: monolith install" >&2; exit 1
+        ;;
     # Monolith off this computer (install/uninstall.sh asks first and says what goes)
     # (uninstall: its name before 0.6.6, still answered)
     remove|uninstall)
@@ -852,7 +1063,8 @@ case "$1" in
         if [ -z "${XDG_RUNTIME_DIR:-}" ] || [ ! -d "$XDG_RUNTIME_DIR" ]; then
             XDG_RUNTIME_DIR="/tmp/run-$(id -u)"
             mkdir -p -m 700 "$XDG_RUNTIME_DIR" 2>/dev/null
-            [ -O "$XDG_RUNTIME_DIR" ] || { echo "$XDG_RUNTIME_DIR isn't yours: can't start the desktop" >&2; exit 1; }
+            # (a folder of yours, not a link someone left there to one)
+            [ -d "$XDG_RUNTIME_DIR" ] && [ ! -L "$XDG_RUNTIME_DIR" ] && [ -O "$XDG_RUNTIME_DIR" ] || { echo "$XDG_RUNTIME_DIR isn't yours: can't start the desktop" >&2; exit 1; }
             chmod 700 "$XDG_RUNTIME_DIR"; export XDG_RUNTIME_DIR
         fi
         # (OpenBSD and FreeBSD start a console login in the C locale: no UTF-8, and every foot
@@ -869,7 +1081,7 @@ case "$1" in
         if [ -z "$what" ]; then
             # (the desktop the installer set Monolith up on, from its record)
             what=$(sed -n 's/^SELECTED_COMPOSITORS="\{0,1\}\([a-z]*\).*/\1/p' "${XDG_STATE_HOME:-$HOME/.local/state}/monolith/version" 2>/dev/null | head -n 1)
-            case "$what" in niri | mango | driftwm | sway | umbriel) ;; *) what=niri ;; esac
+            case "$what" in niri | mango | driftwm | sway | umbriel | bedrock) ;; *) what=niri ;; esac
             command -v "$what" >/dev/null 2>&1 || { command -v niri >/dev/null 2>&1 && what=niri || what=mango; }
         fi
         case "$what" in
@@ -883,7 +1095,9 @@ case "$1" in
             sway) exec dbus-run-session -- sway ;;
             # (its own launcher: the login shell's environment, and a D-Bus session when there's none)
             umbriel) if command -v start-umbriel >/dev/null 2>&1; then exec start-umbriel; else exec dbus-run-session -- umbriel; fi ;;
-            *) echo "monolith session [niri | mango | driftwm | sway | umbriel]" >&2; exit 1 ;;
+            # (Bedrock, Monolith's own: it starts Monolith itself when it's there)
+            bedrock) exec dbus-run-session -- bedrock ;;
+            *) echo "monolith session [niri | mango | driftwm | sway | umbriel | bedrock]" >&2; exit 1 ;;
         esac
         ;;
     mango)

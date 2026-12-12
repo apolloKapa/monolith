@@ -73,7 +73,9 @@ fn settings(name: &str) -> serde_json::Value {
 }
 
 /// the temperature unit picked (General → Temperature units): imperial is °F and mph
-fn imperial() -> bool { settings("next.json")["weather"]["unit"].as_str() == Some("imperial") }
+/// (from the settings the shell keeps, read again only when the file changed: it was read and
+/// parsed whole once a second to see whether this one word had changed (#43))
+fn imperial() -> bool { crate::settings::raw()["weather"]["unit"].as_str() == Some("imperial") }
 
 fn weather() -> Option<crate::desk::Weather> {
     let next = settings("next.json");

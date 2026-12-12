@@ -86,11 +86,16 @@ xdg-desktop-portal-gnome  xdg-desktop-portal-gnome
 hyprland                  hyprland
 xdg-desktop-portal-hyprland -                    # not packaged for Alpine; Hyprland works with the wlroots portal (below)
 mangowm                   mangowm
+driftwm                   src:driftwm           # not packaged: built from its source (wmsrc.sh)
+umbriel                   src:umbriel           # not packaged: built with Alpine's wlroots 0.20 (wmsrc.sh)
 xdg-desktop-portal-wlr    xdg-desktop-portal-wlr
 swaylock                  swaylock
 sway                      sway
 thunar                    thunar
 tumbler                   tumbler
+7zip                      7zip|p7zip                         # Strata: zip/7z/rar
+poppler                   poppler-utils                      # Strata: PDF previews
+udisks2                   udisks2                            # Strata: drives
 ffmpegthumbnailer         ffmpegthumbnailer
 mission-center            flatpak:io.missioncenter.MissionCenter
 librewolf                 librewolf
@@ -127,8 +132,38 @@ util-linux                util-linux
 diffutils                 diffutils
 bash                      bash
 ncurses                   ncurses
-seatd                     seatd
+seatd                     seatd libseat-dev
 xwayland                  xwayland
 mesa-dri-gallium          mesa-dri-gallium
 font-dejavu               font-dejavu
 linux-pam                 linux-pam
+
+# --- the apps the keys open, picked on the Packages page (apps.sh) ---
+foot                      foot
+alacritty                 alacritty
+ghostty                   none
+wezterm                   wezterm
+konsole                   konsole
+firefox                   firefox
+brave-bin                 flatpak:com.brave.Browser
+brave-origin-bin          none
+chromium                  chromium
+zen-browser-bin           flatpak:app.zen_browser.zen
+vivaldi                   flatpak:com.vivaldi.Vivaldi
+dolphin                   dolphin
+nautilus                  nautilus
+nemo                      nemo
+pcmanfm-qt                pcmanfm-qt
+gnome-system-monitor      gnome-system-monitor
+plasma-systemmonitor      plasma-systemmonitor
+btop                      btop
+
+# --- Bedrock, Monolith's compositor (bedrock.sh): its libraries, with their headers (it's built here) ---
+libinput                  libinput-dev eudev-dev
+libdisplay-info           libdisplay-info-dev
+mesa                      mesa-gbm mesa-dev
+pixman                    pixman-dev
+libxkbcommon              libxkbcommon-dev
+libdrm                    libdrm-dev
+wayland                   wayland-dev
+xorg-xwayland             xwayland

@@ -46,10 +46,19 @@ Rectangle {
     FontLoader { id: sym; source: "font/MonolithSymbols-Rounded.ttf" }
     readonly property string font: cfg("font", "") || (sans.status === FontLoader.Ready ? sans.name : "sans-serif")
 
+    // (each icon by its place in the font, as the shell's glyphs.rs has them, not by its name:
+    // drawn by name, an icon the font hadn't loaded yet (or couldn't) showed as its name in words,
+    // "arrow_forward" across the password field. Hidden until the font is there)
+    readonly property var glyphs: ({
+        "arrow_forward": 0xe5c8, "progress_activity": 0xe9d0, "desktop_windows": 0xe30c, "bedtime": 0xe1f9,
+        "restart_alt": 0xf053, "power_settings_new": 0xe8ac, "expand_more": 0xe5cf, "check": 0xe5ca,
+        "keyboard_capslock": 0xe318
+    })
     component Sym: Text {
         property string name
         property real size: 22 * root.s
-        text: name
+        text: root.glyphs[name] !== undefined ? String.fromCodePoint(root.glyphs[name]) : name
+        visible: sym.status === FontLoader.Ready
         font.family: sym.name
         font.pixelSize: size
         color: c.sub
@@ -522,7 +531,7 @@ Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
             }
             Sym {
-                visible: cb.trail !== ""
+                visible: cb.trail !== "" && sym.status === FontLoader.Ready
                 name: cb.trail
                 size: 20 * root.s
                 color: ma.containsMouse || cb.lit ? c.text : c.sub

@@ -766,9 +766,22 @@ class App:
         rows = []
         for r in f[4:]:
             x = r.split(R)
-            if len(x) >= 4:
-                rows.append({"name": x[0], "missing": x[1] == "m", "mode": x[2], "was": x[2], "ok": x[3], "fixed": x[3].startswith("!")})
-        self.pk = {"title": title, "sub": sub, "modes": ms, "rows": rows, "cur": 0, "top": 0, "msg": "", "find": None, "typing": False}
+            # (a group's heading: H, title, what it's for. An app to pick, one of a group: A, group,
+            # option, name, m new / i installed / - nothing, 1 picked. Else a package: [P,] name,
+            # m new / i installed, mode, the modes it can have, ! for one that can't be changed)
+            if x[0] == "H" and len(x) >= 3:
+                rows.append({"kind": "h", "name": x[1], "sub": x[2]})
+            elif x[0] == "A" and len(x) >= 6:
+                rows.append({"kind": "a", "group": x[1], "opt": x[2], "name": x[3], "missing": x[4] == "m", "none": x[4] == "-",
+                             "sel": x[5] == "1", "was_sel": x[5] == "1", "fixed": False, "mode": "c", "was": "c", "ok": "c"})
+            else:
+                if x[0] == "P":
+                    x = x[1:]
+                if len(x) >= 4:
+                    rows.append({"kind": "p", "name": x[0], "missing": x[1] == "m", "mode": x[2], "was": x[2], "ok": x[3], "fixed": x[3].startswith("!")})
+        # ("open": the group of apps showing all its choices; the others show the picked one alone)
+        self.pk = {"title": title, "sub": sub, "modes": ms, "rows": rows, "cur": 0, "top": 0, "msg": "", "find": None, "typing": False, "open": None}
+        self.pk["cur"] = self.pk_step(self.pk_view(), -1, 1)
         self.page = Page("packages", "packages", title, sub, "", [])
         self.mode_after_intro("form")
         self.waiting = True
@@ -776,10 +789,46 @@ class App:
     def pk_view(self):
         pk = self.pk
         q = (pk["find"] or "").lower()
-        return [r for r in pk["rows"] if q in r["name"].lower()] if q else pk["rows"]
+        if q:
+            return [r for r in pk["rows"] if r["kind"] != "h" and q in r["name"].lower()]
+        # (a group of apps closed: its picked one alone under its heading; opened, every choice)
+        return [r for r in pk["rows"] if r["kind"] != "a" or r["sel"] or r["group"] == pk.get("open")]
+
+    def pk_others(self, r):
+        """how many other choices r's group has"""
+        return sum(1 for x in self.pk["rows"] if x["kind"] == "a" and x["group"] == r["group"] and x is not r)
+
+    def pk_follow(self, r):
+        """the cursor put on r again, after the list changed (a group opened or closed)"""
+        view = self.pk_view()
+        for i, x in enumerate(view):
+            if x is r:
+                self.pk["cur"] = i
+                return
+
+    def pk_step(self, view, cur, d):
+        """the row d places on from cur, past the headings (cur itself when there's none that way)"""
+        i = cur + d
+        while 0 <= i < len(view):
+            if view[i]["kind"] != "h":
+                return i
+            i += d
+        return cur if 0 <= cur < len(view) and view[cur]["kind"] != "h" else max(0, min(len(view) - 1, cur))
+
+    def pk_pick(self, r):
+        """an app picked: the one of its group"""
+        for x in self.pk["rows"]:
+            if x["kind"] == "a" and x["group"] == r["group"]:
+                x["sel"] = x is r
 
     def pk_set(self, r, m):
         pk = self.pk
+        if r["kind"] == "a":
+            if m == "x":
+                pk["msg"] = "Pick another one, or None"
+                return False
+            self.pk_pick(r)
+            return True
         if r["fixed"]:
             pk["msg"] = "{} is important: the shell needs it to start, so it's always installed" + A + r["name"]
             return False
@@ -814,18 +863,43 @@ class App:
                 return
         cur = pk["cur"]
         r = view[cur] if 0 <= cur < n else None
-        if k in ("up", "k"):
-            pk["cur"] = max(0, cur - 1)
-        elif k in ("down", "j"):
-            pk["cur"] = min(n - 1, cur + 1)
+        if r is not None and r["kind"] == "h":
+            r = None
+        if k in ("up", "k", "down", "j"):
+            pk["cur"] = self.pk_step(view, cur, -1 if k in ("up", "k") else 1)
+            # (out of an open group of apps: it closes, its picked one stays)
+            if pk["open"] is not None:
+                nr = view[pk["cur"]] if 0 <= pk["cur"] < n else None
+                if nr is None or nr["kind"] != "a" or nr["group"] != pk["open"]:
+                    pk["open"] = None
+                    if nr is not None:
+                        self.pk_follow(nr)
         elif k == "pgup":
-            pk["cur"] = max(0, cur - 10)
-        elif k in ("pgdn", " "):
-            pk["cur"] = min(n - 1, cur + 10)
+            pk["cur"] = self.pk_step(view, max(0, cur - 10) + 1, -1)
+        elif k == "pgdn":
+            pk["cur"] = self.pk_step(view, min(n - 1, cur + 10) - 1, 1)
         elif k in ("home", "g"):
-            pk["cur"] = 0
+            pk["cur"] = self.pk_step(view, -1, 1)
         elif k in ("end", "G"):
-            pk["cur"] = max(0, n - 1)
+            pk["cur"] = self.pk_step(view, n, -1)
+        elif r is not None and r["kind"] == "a" and k in ("enter", " "):
+            # (an app: Enter or Space on the picked one shows the group's other choices, or hides
+            # them again; on another one, picks it and closes the group)
+            if not r["sel"]:
+                self.pk_pick(r)
+                pk["open"] = None
+            else:
+                pk["open"] = None if pk["open"] == r["group"] else r["group"]
+            self.pk_follow(r)
+        elif r is not None and r["kind"] == "a" and k in ("left", "right", "h", "l"):
+            # (←→: the group's next or last choice picked, open or not)
+            group = [x for x in pk["rows"] if x["kind"] == "a" and x["group"] == r["group"]]
+            at = next((i for i, x in enumerate(group) if x["sel"]), 0)
+            nxt = group[(at + (1 if k in ("right", "l") else -1)) % len(group)]
+            self.pk_pick(nxt)
+            self.pk_follow(nxt if pk["open"] != r["group"] else r)
+        elif k == " ":
+            pk["cur"] = self.pk_step(view, min(n - 1, cur + 10) - 1, 1)
         elif k in ("left", "right", "h", "l") and r:
             if r["fixed"]:
                 self.pk_set(r, r["mode"])
@@ -842,7 +916,7 @@ class App:
         elif len(k) == 1 and k.lower() in codes and k.isupper():
             m, skipped = k.lower(), 0
             for x in pk["rows"]:
-                if x["fixed"]:
+                if x["fixed"] or x["kind"] != "p":
                     continue
                 if m in x["ok"]:
                     x["mode"] = m
@@ -859,7 +933,8 @@ class App:
                 pk["find"] = None
                 pk["cur"] = 0
                 return
-            changed = [x["name"] + "=" + x["mode"] for x in pk["rows"] if x["mode"] != x["was"]]
+            changed = [x["name"] + "=" + x["mode"] for x in pk["rows"] if x["kind"] == "p" and x["mode"] != x["was"]]
+            changed += ["@" + x["group"] + "=" + x["opt"] for x in pk["rows"] if x["kind"] == "a" and x["sel"] and not x["was_sel"]]
             self.reply(("done" if k == "enter" else "back") + F + R.join(changed))
         elif k in ("q", "Q", "ctrl-c"):
             self.reply("quit")
@@ -1487,18 +1562,22 @@ class App:
     def cards_block(self, fr, group, x0, cw_, p):
         n = len(group)
         gap = 2
-        # (as many side by side as fit at 14 wide or more; the rest on the next row: a narrow
-        # terminal ran them past the panel's edge)
-        cols = max(1, min(n, (cw_ + gap) // (14 + gap)))
+        # (as many side by side as fit at 28 wide or more, so a card's name, its tag and its words
+        # read whole; the rest on the next rows: at 14 wide every tag and word was cut short)
+        cols = max(1, min(n, (cw_ + gap) // (28 + gap)))
         each = (cw_ - gap * (cols - 1)) // cols
         body = [wrap(self.tr(c.desc.split(L)[0]), each - 4) for c in group]
-        # (a short terminal: one line of each card's words, so a row of cards still fits)
-        hgt = min(9 if fr.h >= 30 else 5, 4 + max(len(b) for b in body))
+        # (tall enough for all of each card's words; a short terminal: one line of them, so a row
+        # of cards still fits)
         rows = (n + cols - 1) // cols
+        # (each row as tall as its own longest card)
+        cap = 12 if fr.h >= 30 else 5
+        hgts = [min(cap, 4 + max(len(body[i]) for i in range(len(group)) if i // cols == r)) for r in range(rows)]
 
         # (a block per row of cards: as one block, a short terminal scrolled to the bottom of the
         # whole group and showed one card's bottom edge alone)
         def draw(y0, row):
+            hgt = hgts[row]
             for i, c in enumerate(group):
                 if i // cols != row:
                     continue
@@ -1518,7 +1597,7 @@ class App:
                     fr.put(x + 2, yy + 2, clip(tag, each - 4), YELLOW if c.extra in ("warn", "off") else CYAN, bg)
                 for k, ln in enumerate(body[i][:hgt - 4]):
                     fr.put(x + 2, yy + 3 + k, ln, DIM if off else MUTED, bg)
-        return [(hgt + (1 if r < rows - 1 else 0), (lambda y0, r=r: draw(y0, r)), [c.id for i, c in enumerate(group) if i // cols == r])
+        return [(hgts[r] + (1 if r < rows - 1 else 0), (lambda y0, r=r: draw(y0, r)), [c.id for i, c in enumerate(group) if i // cols == r])
                 for r in range(rows)]
 
     def cells_block(self, fr, group, x0, cw_, grid, p):
@@ -1546,9 +1625,10 @@ class App:
         n = len(view)
         modes = pk["modes"]
         mcol = {"c": GREEN, "b": CYAN, "x": RED}
-        counts = {m[0]: sum(1 for r in pk["rows"] if r["mode"] == m[0]) for m in modes}
-        missing = sum(1 for r in pk["rows"] if r["missing"] and r["mode"] != "x")
-        x = fr.put(x0, y, tr("{} packages" + A + str(len(pk["rows"]))), TEXT, None, 1)
+        prow = [r for r in pk["rows"] if r["kind"] == "p"]
+        counts = {m[0]: sum(1 for r in prow if r["mode"] == m[0]) for m in modes}
+        missing = sum(1 for r in prow if r["missing"] and r["mode"] != "x") + sum(1 for r in pk["rows"] if r["kind"] == "a" and r["sel"] and r["missing"])
+        x = fr.put(x0, y, tr("{} packages" + A + str(len(prow) + sum(1 for r in pk["rows"] if r["kind"] == "a" and r["sel"] and not r["none"]))), TEXT, None, 1)
         x = fr.put(x + 2, y, tr("{} to install" + A + str(missing)), YELLOW)
         for code, name in modes:
             x = fr.put(x + 3, y, "%d %s" % (counts[code], tr(name)), mcol.get(code, MUTED))
@@ -1571,9 +1651,34 @@ class App:
             yy = y + i - pk["top"]
             on = i == cur
             bg = SEL_BG if on else None
+            if r["kind"] == "h":
+                # a group's heading: its name, then what it's for, along a rule
+                xx = fr.put(x0, yy, tr(r["name"]), VIOLET, None, 1)
+                sub = tr(r["sub"])
+                if sub:
+                    xx = fr.put(xx + 2, yy, clip(sub, max(0, cw_ - (xx - x0) - 4)), MUTED)
+                if xx < x0 + cw_ - 1:
+                    fr.put(xx + 1, yy, self.glyph("─", "-") * (x0 + cw_ - xx - 1), mix(PANEL, BORDER, 0.7))
+                continue
             if on:
                 fr.fill(x0, yy, cw_, 1, bg)
                 fr.put(x0, yy, self.glyph("▌", "|"), PINK, bg)
+            if r["kind"] == "a":
+                # an app to pick, one of its group: ● the picked one
+                if not r["none"]:
+                    st = tr("New") if r["missing"] else tr("Installed")
+                    fr.put(x0 + 2, yy, clip(st, stw), YELLOW if r["missing"] and r["sel"] else DIM, bg)
+                dot = self.glyph("●", "*") if r["sel"] else self.glyph("○", "o")
+                xx = fr.put(x0 + 2 + stw + 1, yy, dot, GREEN if r["sel"] else DIM, bg, 1)
+                fr.put(xx + 1, yy, clip(tr(r["name"]), namew - 2), TEXT if (on or r["sel"]) else mix(TEXT, MUTED, 0.4), bg, 1 if (on or r["sel"]) else 0)
+                if r["sel"]:
+                    # (closed: how many more there are to pick from; open: this is the one)
+                    if pk["open"] == r["group"] or pk["find"]:
+                        lab = tr("picked")
+                    else:
+                        lab = tr("{} more" + A + str(self.pk_others(r))) + " " + self.glyph("▸", ">")
+                    fr.put(x0 + cw_ - width(lab) - 2, yy, lab, GREEN, bg, 1 if on else 0)
+                continue
             st = tr("New") if r["missing"] else tr("Installed")
             fr.put(x0 + 2, yy, clip(st, stw), YELLOW if r["missing"] else DIM, bg)
             fr.put(x0 + 2 + stw + 1, yy, clip(r["name"], namew), TEXT if on else mix(TEXT, MUTED, 0.4), bg, 1 if on else 0)
@@ -1601,11 +1706,23 @@ class App:
                 fr.put(x0 + cw_ + 1, y + k, self.glyph("┃" if ty <= k < ty + th else "│", "|"), VIOLET if ty <= k < ty + th else mix(PANEL, BORDER, 0.6))
         by = y0 + ch - 3
         fr.put(x0, by, self.glyph("─", "-") * cw_, mix(PANEL, BORDER, 0.7))
+        cr = view[cur] if 0 <= cur < n else None
         if pk["msg"]:
             fr.put(x0 + 1, by + 1, clip(tr(pk["msg"]), cw_ - 2), YELLOW)
+        elif cr is not None and cr["kind"] == "a":
+            arrows = "←→" if not self.term.safe else "left/right"
+            if not cr["sel"]:
+                say = tr("Enter picks this one")
+            elif pk["open"] == cr["group"]:
+                say = tr("Enter hides the others")
+            else:
+                say = tr("Enter shows the others, {} picks the next one" + A + arrows)
+            fr.put(x0 + 1, by + 1, clip(say, cw_ - 2), mix(CYAN, TEXT, 0.35))
         else:
             keys = "/".join(m[0] for m in modes)
-            fr.put(x0 + 1, by + 1, clip("%d/%d   %s" % (cur + 1 if n else 0, n, tr("{} sets this one, {} all of them" + A + keys + A + keys.upper())), cw_ - 2), mix(CYAN, TEXT, 0.35))
+            pos = sum(1 for r in view[:cur + 1] if r["kind"] != "h")
+            tot = sum(1 for r in view if r["kind"] != "h")
+            fr.put(x0 + 1, by + 1, clip("%d/%d   %s" % (pos if n else 0, tot, tr("{} sets this one, {} all of them" + A + keys + A + keys.upper())), cw_ - 2), mix(CYAN, TEXT, 0.35))
         self.hints(fr, [("↑↓" if not self.term.safe else "up/down", "package"), ("←→" if not self.term.safe else "left/right", "change"), ("/", "find"), ("⏎" if not self.term.safe else "Enter", "done"), ("esc", "back")])
 
     def draw_auth(self, fr):

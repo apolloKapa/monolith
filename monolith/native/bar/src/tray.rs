@@ -187,7 +187,10 @@ fn read(conn: &Connection, k: &mut Known, icons: &mut crate::icons::Icons) -> Op
 
 /// the pixels an app sends (ARGB32, big-endian), the size nearest the one drawn, as B, G, R, A
 fn pixels(list: &[(i32, i32, Vec<u8>)]) -> Option<Pixmap> {
-    let (w, h, data) = list.iter().filter(|(w, h, d)| *w > 0 && *h > 0 && d.len() >= (*w * *h * 4) as usize)
+    // (a size an icon can have, and its pixels all there. The sizes were multiplied as they came:
+    // 32768 x 32768 wraps round to nothing, passed as "all there", and the shell went down
+    // asking for 4 GB: any app on the session bus could do that)
+    let (w, h, data) = list.iter().filter(|(w, h, d)| (1..=1024).contains(w) && (1..=1024).contains(h) && d.len() as u64 >= *w as u64 * *h as u64 * 4)
         .min_by_key(|(w, _, _)| ((*w as i64) - ICON_PX as i64).abs() + if (*w as u32) < ICON_PX { 1000 } else { 0 })?;
     let mut src = Pixmap::new(*w as u32, *h as u32)?;
     for (i, px) in src.data_mut().chunks_exact_mut(4).enumerate() {
@@ -237,4 +240,23 @@ fn walk(v: &Value, depth: u8, out: &mut Vec<Entry>) {
     };
     if separator || !label.is_empty() { out.push(Entry { id: *id, label, enabled, separator, toggle, depth }); }
     if let Value::Array(children) = &f[2] { for c in children.iter() { walk(c, depth + 1, out); } }
+}
+
+#[cfg(test)]
+mod pixel_tests {
+    use super::*;
+
+    /// an icon's sizes are what an app says they are: ones that multiply past 32 bits (and so
+    /// looked like "no pixels needed") are refused, not asked 4 GB for
+    #[test]
+    fn sizes_that_wrap_are_refused() {
+        assert!(pixels(&[(32768, 32768, vec![0u8; 16])]).is_none());
+        assert!(pixels(&[(65536, 65536, Vec::new())]).is_none());
+        assert!(pixels(&[(i32::MAX, 2, vec![0u8; 64])]).is_none());
+        assert!(pixels(&[(4096, 4096, vec![0u8; 16])]).is_none());
+        assert!(pixels(&[(-1, 22, vec![0u8; 16])]).is_none());
+        assert!(pixels(&[(2, 2, vec![255u8; 15])]).is_none());
+        let ok = pixels(&[(2, 2, vec![255u8; 16])]).expect("a real icon");
+        assert_eq!((ok.width(), ok.height()), (ICON_PX, ICON_PX));
+    }
 }

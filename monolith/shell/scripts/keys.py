@@ -708,6 +708,40 @@ def hypr_change(ops):
     out({"ok": True})
 
 
+def user_bound(mine, lua):
+    """The keys you bound yourself: in Hyprland's config (and what it pulls in) and in my-keys."""
+    keys = []
+    try:
+        keys += [i["key"] for i in hypr_config_items()]
+    except Exception:
+        pass
+    try:
+        c = "--" if lua else "#"
+        for line in open(mine, encoding="utf-8").read().split("\n"):
+            got = hypr_line_key(line, lua) if not line.strip().startswith(c) else None
+            if got:
+                keys.append(got[0])
+    except OSError:
+        pass
+    return keys
+
+
+def drop_taken(text, lua, taken):
+    """Monolith's lines on keys you bound yourself left out: yours run, not both. A change made
+    in Settings (replayed at each update) put Monolith's Open Settings on Super+comma where a
+    line of the user's already was: one press ran both, Settings opened and closed at once."""
+    if not taken:
+        return text
+    c = "--" if lua else "#"
+    out = []
+    for line in text.split("\n"):
+        got = hypr_line_key(line, lua) if not line.strip().startswith(c) else None
+        if got and any(same(got[0], k) for k in taken):
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
 def hypr_action(action, lua):
     t = action.get("type")
     if t == "app":
@@ -1059,8 +1093,9 @@ def main():
                                    for sub in MONO for t in [describe_cmd("monolith " + sub)]]})
     if cmd == "hypr-apply":
         text = sys.stdin.read()
-        _, _, lua = hypr_paths()
-        sys.stdout.write(apply_ops(text, lua, load_over()["ops"]))
+        _, mine, lua = hypr_paths()
+        text = apply_ops(text, lua, load_over()["ops"])
+        sys.stdout.write(drop_taken(text, lua, user_bound(mine, lua)))
         return
     if cmd == "change":
         old, new = a[1], a[2]

@@ -99,11 +99,16 @@ xdg-desktop-portal-gnome  xdg-desktop-portal-gnome
 hyprland                  hyprland@hyprland   # the sdegler/hyprland COPR (Fedora 44 and later; Fedora has no Hyprland)
 xdg-desktop-portal-hyprland xdg-desktop-portal-hyprland
 mangowm                   src:mango
+driftwm                   src:driftwm           # not packaged: built from its source (wmsrc.sh)
+umbriel                   src:umbriel           # not packaged: built from its source (wmsrc.sh)
 xdg-desktop-portal-wlr    xdg-desktop-portal-wlr
 swaylock                  swaylock
 sway                      sway
 thunar                    Thunar
 tumbler                   tumbler
+7zip                      7zip|p7zip                         # Strata: zip/7z/rar
+poppler                   poppler-utils                      # Strata: PDF previews
+udisks2                   udisks2                            # Strata: drives
 ffmpegthumbnailer         ffmpegthumbnailer
 mission-center            flatpak:io.missioncenter.MissionCenter
 librewolf                 librewolf@librewolf  # LibreWolf's own repository (repo.librewolf.net)
@@ -133,3 +138,33 @@ emptty                    emptty
 # --- building Monolith's shell here (native.sh), when the release has no build for it ---
 rust                      rust cargo
 clang                     clang clang-devel
+
+# --- the apps the keys open, picked on the Packages page (apps.sh) ---
+foot                      foot
+alacritty                 alacritty
+wezterm                   flatpak:org.wezfurlong.wezterm
+konsole                   konsole
+firefox                   firefox
+brave-bin                 brave-browser@brave
+brave-origin-bin          brave-origin@brave
+chromium                  chromium
+zen-browser-bin           flatpak:app.zen_browser.zen
+vivaldi                   flatpak:com.vivaldi.Vivaldi
+dolphin                   dolphin
+nautilus                  nautilus
+nemo                      nemo
+pcmanfm-qt                pcmanfm-qt
+gnome-system-monitor      gnome-system-monitor
+plasma-systemmonitor      plasma-systemmonitor
+btop                      btop
+
+# --- Bedrock, Monolith's compositor (bedrock.sh): its libraries, with their headers (it's built here) ---
+seatd                     libseat libseat-devel
+libinput                  libinput libinput-devel systemd-devel
+libdisplay-info           libdisplay-info libdisplay-info-devel
+mesa                      mesa-libgbm mesa-libgbm-devel mesa-libEGL-devel
+pixman                    pixman pixman-devel
+libxkbcommon              libxkbcommon libxkbcommon-devel
+libdrm                    libdrm libdrm-devel
+wayland                   libwayland-server wayland-devel
+xorg-xwayland             xorg-x11-server-Xwayland

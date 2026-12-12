@@ -1,0 +1,24 @@
+#!/bin/sh
+# Bedrock from the login screen: your login profile's environment (read once, as Umbriel's
+# start-umbriel does), your cursor, a session bus when there is none; then Bedrock.
+if [ "${BEDROCK_LOGIN_REENTRY:-}" != 1 ] && [ -z "${WAYLAND_DISPLAY:-}" ] && [ -x "${SHELL:-}" ]; then
+    case "${SHELL##*/}" in
+        fish) BEDROCK_LOGIN_REENTRY=1 exec "$SHELL" -l -c 'exec $argv' "$0" "$@" ;;
+        bash | zsh | sh | dash | ksh) BEDROCK_LOGIN_REENTRY=1 exec "$SHELL" -l -c 'exec "$@"' "$SHELL" "$0" "$@" ;;
+    esac
+fi
+unset BEDROCK_LOGIN_REENTRY
+# (its log kept: ~/.local/state/bedrock/bedrock.log, the one before as bedrock.old.log)
+logs="${XDG_STATE_HOME:-$HOME/.local/state}/bedrock"
+if mkdir -p "$logs" 2>/dev/null; then
+    [ -f "$logs/bedrock.log" ] && mv -f "$logs/bedrock.log" "$logs/bedrock.old.log"
+    exec >>"$logs/bedrock.log" 2>&1
+    echo "== Bedrock login $(date '+%F %T')"
+fi
+# (your cursor, as in Umbriel's config)
+export XCURSOR_THEME="${XCURSOR_THEME:-Breeze_Light}" XCURSOR_SIZE="${XCURSOR_SIZE:-22}"
+export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Bedrock XDG_SESSION_DESKTOP=Bedrock
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v dbus-run-session >/dev/null 2>&1; then
+    exec dbus-run-session -- "$HOME/.local/bin/bedrock" "$@"
+fi
+exec "$HOME/.local/bin/bedrock" "$@"

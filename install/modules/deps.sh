@@ -46,7 +46,7 @@ SUPPORTED_DISTROS=(
 )
 
 REQUIRED_PKGS=(
-    "kitty" "cava" "zbar" "tesseract" "tesseract-data-eng" "songrec" "pavucontrol" "alsa-utils"
+    "cava" "zbar" "tesseract" "tesseract-data-eng" "songrec" "pavucontrol" "alsa-utils"
     "wl-clipboard" "fd" "ripgrep"
     "cliphist" "wl-clip-persist" "jq" "socat" "inotify-tools" "pamixer" "brightnessctl" "ddcutil" "acpi" "iw"
     "bluez" "bluez-utils" "libnotify" "networkmanager" "lm_sensors" "bc" "matugen"
@@ -68,17 +68,15 @@ REQUIRED_PKGS=(
     "curl"               # the weather, lyrics, the GitHub widget, downloads (in Arch's base; not everywhere)
 )
 
-# what niri + the Monolith keybinds/autostart call
-# ("a|b": use a from the repos, else b from the AUR)
+# what niri + the Monolith keybinds/autostart call ("a|b": use a from the repos, else b from the
+# AUR). The apps the keys open (terminal, browser, file manager, task manager) are picked: apps.sh
 KEYBIND_PKGS=(
     "niri" "xwayland-satellite" "xdg-desktop-portal-gnome"
     "jq" "cliphist" "wl-clipboard" "playerctl" "brightnessctl"
     "grim" "slurp" "swaylock" "wireplumber"
-    "kitty" "thunar" "tumbler" "ffmpegthumbnailer" "mission-center" "librewolf|librewolf-bin" "wooz|wooz-git"
+    "wooz|wooz-git"
     "noto-fonts-cjk" "breeze"
 )
-
-OPT_KEYBIND_APPS=true
 
 # the desktop Monolith runs on: niri (its own setup) or Hyprland (Monolith takes over as its shell,
 # see hyprland.sh). Guessed: Hyprland if you're in it now, or Monolith already runs there, or it's
@@ -100,12 +98,13 @@ compositor_present() {
         mango) command -v mango >/dev/null 2>&1 ;;
         driftwm) command -v driftwm >/dev/null 2>&1 ;;
         umbriel) command -v umbriel >/dev/null 2>&1 ;;
+        bedrock) bedrock_present ;;
         sway) command -v sway >/dev/null 2>&1 ;;
         *) command -v niri >/dev/null 2>&1 ;;
     esac
 }
-compositor_name() { case "${DESKTOP:-niri}" in hyprland) echo Hyprland ;; mango) echo mango ;; driftwm) echo DriftWM ;; umbriel) echo Umbriel ;; sway) echo sway ;; *) echo niri ;; esac; }
-compositor_packages() { case "${DESKTOP:-niri}" in hyprland) echo "hyprland xdg-desktop-portal-hyprland " ;; mango) echo "mangowm xdg-desktop-portal-wlr " ;; driftwm) drift_packages ;; umbriel) umb_packages ;; sway) echo "$(sway_pkg) xdg-desktop-portal-wlr " ;; *) echo "niri xwayland-satellite " ;; esac; }
+compositor_name() { case "${DESKTOP:-niri}" in bedrock) echo Bedrock ;; hyprland) echo Hyprland ;; mango) echo mango ;; driftwm) echo DriftWM ;; umbriel) echo Umbriel ;; sway) echo sway ;; *) echo niri ;; esac; }
+compositor_packages() { case "${DESKTOP:-niri}" in bedrock) bedrock_packages ;; hyprland) echo "hyprland xdg-desktop-portal-hyprland " ;; mango) echo "mangowm xdg-desktop-portal-wlr " ;; driftwm) drift_packages ;; umbriel) umb_packages ;; sway) echo "$(sway_pkg) xdg-desktop-portal-wlr " ;; *) echo "niri xwayland-satellite " ;; esac; }
 
 # sway is set up as SwayFX, sway with round corners (Monolith's corner radius), where the distro
 # has it: the AUR (Arch), GURU (Gentoo), Void. Alpine has none and Fedora only third-party COPRs:
@@ -128,18 +127,34 @@ sway_make_room() {
 }
 
 # DriftWM: packaged only in the AUR (Arch: installed through yay or paru, as other AUR packages
-# are), so elsewhere it's offered once it's installed; X11 apps go through xwayland-satellite,
-# screen sharing through the wlroots portal
-drift_installable() { command -v driftwm >/dev/null 2>&1 || [ "${PM_NAME:-}" = pacman ]; }
-drift_packages() { [ "${PM_NAME:-}" = pacman ] && printf 'driftwm '; echo "xwayland-satellite xdg-desktop-portal-wlr "; }
+# are); on the other Linux systems built from its source (wmsrc.sh: the maps say src:driftwm), and
+# on the BSDs offered once it's there. X11 apps go through xwayland-satellite, screen sharing
+# through the wlroots portal
+wm_buildable() { declare -f wm_src_possible >/dev/null 2>&1 && wm_src_possible; }
+drift_installable() { command -v driftwm >/dev/null 2>&1 || wm_buildable; }
+drift_packages() { command -v driftwm >/dev/null 2>&1 || ! wm_buildable || printf 'driftwm '; echo "xwayland-satellite xdg-desktop-portal-wlr "; }
 
-# Umbriel: in Arch's own repositories (its own screen-sharing portal and Xwayland come with it), new elsewhere: offered there
-# once it's installed (from source, or its Nix flake)
-umb_installable() { command -v umbriel >/dev/null 2>&1 || [ "${PM_NAME:-}" = pacman ]; }
+# Umbriel: in Arch's own repositories (its own screen-sharing portal and Xwayland come with it),
+# Gentoo's GURU; on the other Linux systems built from its source (wmsrc.sh), on the BSDs offered
+# once it's there
+umb_installable() { command -v umbriel >/dev/null 2>&1 || wm_buildable; }
 # (xdg-desktop-portal-wlr: screen sharing there, see umb_portals in umbriel.sh)
-umb_packages() { [ "${PM_NAME:-}" = pacman ] && printf 'umbriel '; echo "xdg-desktop-portal-wlr "; }
+umb_packages() { command -v umbriel >/dev/null 2>&1 || ! wm_buildable || printf 'umbriel '; echo "xdg-desktop-portal-wlr "; }
+
+# the desktop Monolith was set up on last time (the installer writes it at the end)
+DESKTOP_SAVED_FILE="${XDG_STATE_HOME:-$HOME/.local/state}/monolith/desktop"
+desktop_saved() { local d; d="$(cat "$DESKTOP_SAVED_FILE" 2>/dev/null)"; case "$d" in bedrock | niri | hyprland | sway | mango | driftwm | umbriel) echo "$d" ;; esac; }
 
 guess_desktop() {
+    # (Bedrock: when this runs inside it. It answers Umbriel's requests too, so asked first)
+    if [ -n "${BEDROCK_SOCKET:-}" ] || [ "${XDG_CURRENT_DESKTOP:-}" = Bedrock ]; then
+        echo bedrock; return
+    fi
+    # (what it was set up on last time, while that's still there)
+    local saved; saved="$(desktop_saved)"
+    if [ -n "$saved" ] && desktop_here_now "$saved"; then echo "$saved"; return; fi
+    # (inside niri: niri)
+    if [ -n "${NIRI_SOCKET:-}" ]; then echo niri; return; fi
     # (Umbriel: when this runs inside it, or Monolith was set up there before)
     if [ -n "${UMBRIEL_SOCKET:-}" ] || { declare -f umb_switched >/dev/null && umb_switched && [ -z "${NIRI_SOCKET:-}" ] && [ -z "$HYPRLAND_INSTANCE_SIGNATURE" ] && [ -z "${MANGO_INSTANCE_SIGNATURE:-}" ] && [ -z "${SWAYSOCK:-}" ] && [ "${XDG_CURRENT_DESKTOP:-}" != driftwm ]; }; then
         echo umbriel; return
@@ -160,10 +175,28 @@ guess_desktop() {
         echo mango; return
     fi
     if [ -n "$HYPRLAND_INSTANCE_SIGNATURE" ] || hypr_switched \
-        || { hypr_present && ! command -v niri >/dev/null 2>&1; }; then echo hyprland; else echo niri; fi
+        || { hypr_present && ! command -v niri >/dev/null 2>&1 && [ "${INSTALL_STATE:-}" != fresh ]; }; then echo hyprland; return; fi
+    # (Monolith set up before, on niri (from before the choice was saved): niri still)
+    if [ "${INSTALL_STATE:-fresh}" != fresh ]; then echo niri; return; fi
+    # (a new install: Bedrock, Monolith's own, where it runs (Linux); niri elsewhere)
+    if declare -f bedrock_installable >/dev/null && bedrock_installable; then echo bedrock; else echo niri; fi
 }
+# (is desktop $1 installed? compositor_present asks about $DESKTOP)
+desktop_here_now() { local keep=${DESKTOP:-} rc; DESKTOP=$1; compositor_present; rc=$?; DESKTOP=$keep; return $rc; }
 
 FAILED_PKGS=()
+PM_BATCH_TRIED=false
+# a package this system has only as a build from its source ("src:" in its map)
+pkg_is_src() {
+    local spec=""
+    case "${PM_NAME:-}" in
+        dnf) spec="$(dnf_spec "$1")" ;;
+        xbps) spec="$(xbps_spec "$1")" ;;
+        apk) spec="$(apk_spec "$1")" ;;
+        portage) spec="$(portage_atoms "$1")" ;;
+    esac
+    [[ "$spec" == src:* ]]
+}
 
 # reads a package list file (one per line, # comments allowed)
 read_pkg_list() {
@@ -244,11 +277,9 @@ all_target_packages() {
     [ "$DESKTOP" = driftwm ] && skip=" niri xdg-desktop-portal-gnome "
     [ "$DESKTOP" = umbriel ] && skip=" niri xwayland-satellite xdg-desktop-portal-gnome "
     [ "$DESKTOP" = sway ] && skip=" niri xwayland-satellite xdg-desktop-portal-gnome "
-    if [ "$OPT_KEYBIND_APPS" = true ]; then
-        for p in "${KEYBIND_PKGS[@]}"; do [[ "$skip" == *" $p "* ]] || resolve_pkg "$p"; done
-    elif [ "$DESKTOP" = niri ]; then
-        echo niri
-    fi
+    # (Bedrock: its own Xwayland, the wlroots portal for sharing)
+    [ "$DESKTOP" = bedrock ] && skip=" niri xwayland-satellite xdg-desktop-portal-gnome "
+    for p in "${KEYBIND_PKGS[@]}"; do [[ "$skip" == *" $p "* ]] || resolve_pkg "$p"; done
     # (mango as the desktop: mango itself, Xwayland in it, and the screen-sharing portal)
     [ "$DESKTOP" = mango ] && printf '%s\n' mangowm xdg-desktop-portal-wlr
     # (DriftWM as the desktop: it (from the AUR on Arch), Xwayland's helper and the portal)
@@ -257,9 +288,13 @@ all_target_packages() {
     [ "$DESKTOP" = umbriel ] && umb_packages | tr ' ' '\n' | sed '/^$/d'
     # (sway as the desktop: sway itself (Xwayland built in) and the wlroots portal)
     [ "$DESKTOP" = sway ] && printf '%s\n' "$(sway_pkg)" xdg-desktop-portal-wlr
+    # (Bedrock as the desktop: what it needs (it's installed on its own step, downloaded or built))
+    [ "$DESKTOP" = bedrock ] && bedrock_packages | tr ' ' '\n' | sed '/^$/d'
     # (Hyprland as the desktop: Hyprland itself, and its portal)
     [ "$DESKTOP" = hyprland ] && printf '%s\n' hyprland xdg-desktop-portal-hyprland
     if [ "$OPT_SDDM" = true ]; then sddm_packages; fi
+    # (the apps picked for the keys, and their helpers: apps.sh)
+    declare -f app_packages >/dev/null && app_packages
     for p in "${PM_EXTRA_PKGS[@]}"; do echo "$p"; done
     # (Artix: the services' start scripts, their own packages there)
     if declare -f pm_service_pkgs >/dev/null; then
@@ -268,11 +303,77 @@ all_target_packages() {
     fi
 }
 
+# the group a package is shown in on the Packages page (what it's for). The ones the shell needs
+# first; the apps picked are shown as the picks (apps), their helpers on their own (helpers)
+# (pkg_group_r sets REPLY, no subshell: the page asks it for each package; pkg_groups_prepare first)
+PKG_LOGIN_LIST=" "
+pkg_groups_prepare() {
+    PKG_LOGIN_LIST=" "
+    [ "${OPT_SDDM:-false}" = true ] && PKG_LOGIN_LIST=" $(sddm_packages | tr '\n' ' ') "
+    return 0
+}
+pkg_group() { pkg_group_r "$1"; echo "$REPLY"; }
+pkg_group_r() {
+    local p="$1"
+    if pkg_needed "$p"; then REPLY=needed; return; fi
+    if declare -f app_package_of >/dev/null && app_package_of "$p"; then REPLY=apps; return; fi
+    case "$p" in
+        tumbler | ffmpegthumbnailer | 7zip | poppler | udisks2) REPLY=helpers; return ;;
+    esac
+    [[ "$PKG_LOGIN_LIST" == *" $p "* ]] && { REPLY=login; return; }
+    REPLY=other
+    case "$p" in
+        niri | xwayland-satellite | xdg-desktop-portal* | hyprland | mangowm | driftwm | umbriel | sway | swayfx \
+            | swaylock | wooz* | wmctrl | qt5-wayland | qt6-wayland | qadwaitadecorations-qt6 \
+            | xorg-xwayland | xwayland | libinput | libdisplay-info | mesa* | pixman | libxkbcommon | libdrm \
+            | wayland | drm-kmod) REPLY=desktop ;;
+        polkit* | dbus* | seatd | elogind | sndio | gsed | gnugrep | findutils | gawk | coreutils | diffutils) REPLY=system ;;
+        pipewire* | wireplumber | libpulse | pavucontrol | alsa-utils | pamixer | easyeffects | lsp-plugins-lv2 \
+            | cava | songrec | playerctl | mpv) REPLY=sound ;;
+        grim | slurp | satty | gpu-screen-recorder | wf-recorder | cliphist | wl-clip-persist | wl-clipboard \
+            | zbar | tesseract*) REPLY=screen ;;
+        networkmanager | bluez* | iw | power-profiles-daemon | upower | acpi | brightnessctl | ddcutil \
+            | lm_sensors | wl-gammarelay-rs | wlsunset) REPLY=hardware ;;
+        ttf-* | fontconfig | noto-fonts* | adwaita-icon-theme | adw-gtk-theme | qt5ct | qt6ct | breeze \
+            | matugen | qt5-* | qt6-*) REPLY=looks ;;
+        jq | socat | inotify-tools | bc | fd | ripgrep | file | psmisc | procps-ng | wget | curl | git | python \
+            | python-* | imagemagick | ffmpeg | unzip | libnotify | xdg-utils | zenity | fastfetch | nano) REPLY=tools ;;
+        *) REPLY=other ;;
+    esac
+}
+# the groups, in the page's order, with their titles and what they're for
+PKG_GROUPS=(needed helpers desktop sound screen hardware looks tools system login other)
+pkg_group_title() {
+    case "$1" in
+        needed) echo "Needed" ;; helpers) echo "For the apps you picked" ;; desktop) echo "Desktop" ;; sound) echo "Sound and media" ;;
+        screen) echo "Screenshots and clipboard" ;; hardware) echo "Network, Bluetooth and power" ;;
+        looks) echo "Fonts and looks" ;; tools) echo "Tools the shell uses" ;; login) echo "Login screen" ;;
+        system) echo "System services" ;;
+        *) echo "Other" ;;
+    esac
+}
+pkg_group_about() {
+    case "$1" in
+        needed) echo "The shell can't start without these, so they're always installed." ;;
+        helpers) echo "Previews, archives, PDFs and drives in the file manager." ;;
+        desktop) echo "The desktop Monolith runs on, and what it needs." ;;
+        sound) echo "Volume, the sound panel, music controls and song recognition." ;;
+        screen) echo "Screenshots, recording, the clipboard history, text from the screen." ;;
+        hardware) echo "Wi-Fi, Bluetooth, batteries, brightness, night light." ;;
+        looks) echo "Fonts, icons, and your colours on GTK and Qt apps." ;;
+        tools) echo "Small programs the shell's widgets and scripts run." ;;
+        login) echo "Monolith's login screen." ;;
+        system) echo "Background services: the admin password prompt (polkit), D-Bus, seatd." ;;
+        *) echo "Anything else Monolith uses that fits none of the groups above." ;;
+    esac
+}
+
 # the ones to install: those not set to Off (what Monolith needs stays in)
 target_packages() {
     local p
     while IFS= read -r p; do
-        [ "$(pick_of "$p")" = x ] && ! pkg_needed "$p" && continue
+        # (an app picked for the keys is installed: it's left out by picking None)
+        [ "$(pick_of "$p")" = x ] && ! pkg_needed "$p" && ! { declare -f app_package_of >/dev/null && app_package_of "$p"; } && continue
         echo "$p"
     done < <(all_target_packages "$@")
 }
@@ -468,6 +569,7 @@ install_dependencies() {
             [[ " ${MISSING_PKGS[*]} " == *" swayfx "* ]] && sway_make_room
             pm_install_batch "${MISSING_PKGS[@]}"
             MISSING_PKGS=("${PM_BATCH_LEFT[@]}")
+            PM_BATCH_TRIED=true
         fi
 
         for pkg in "${MISSING_PKGS[@]}"; do
@@ -476,6 +578,13 @@ install_dependencies() {
             echo -e "\e[36m=================================================================\e[0m"
 
             [ "$pkg" = swayfx ] && sway_make_room
+            # (a program built from its source was tried in the batch already: a second build would
+            # take as long and fail the same way)
+            if [ "$PM_BATCH_TRIED" = true ] && pkg_is_src "$pkg"; then
+                echo -e "\n\e[31m[ FAILED ] $(t "installer.deps.install_failed" "pkg=$pkg")\e[0m"
+                FAILED_PKGS+=("$pkg")
+                continue
+            fi
             if pm_install_pkg "$pkg" "$SAFE_JOBS"; then
                 echo -e "\n\e[32m[ OK ] $(t "installer.deps.install_ok" "pkg=$pkg")\e[0m"
             elif [ "$pkg" = swayfx ] && ! command -v sway >/dev/null 2>&1 && pm_install_pkg sway "$SAFE_JOBS"; then

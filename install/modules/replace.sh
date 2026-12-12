@@ -50,7 +50,7 @@ found_shells() {
 }
 
 # the desktops a shell runs on: the compositors whose config starts it (Hyprland's, niri's,
-# mango's), else the ones it's made for (Serpantinum: Hyprland); "any" for one started some other
+# mango's, sway's, DriftWM's, Umbriel's), else the ones it's made for (Serpantinum: Hyprland); "any" for one started some other
 # way that isn't made for one
 shell_desktops() {
     local want="$1" row name pkgs dirs cmd home out=""
@@ -60,8 +60,8 @@ shell_desktops() {
         # (what names it in a config: its command, or its name's first word)
         local first; first="$(echo "$name" | cut -d' ' -f1 | tr 'A-Z' 'a-z')"
         local d kind
-        for kind in hyprland niri mango; do
-            case "$kind" in hyprland) d="${XDG_CONFIG_HOME:-$HOME/.config}/hypr" ;; niri) d="${XDG_CONFIG_HOME:-$HOME/.config}/niri" ;; mango) d="${XDG_CONFIG_HOME:-$HOME/.config}/mango" ;; esac
+        for kind in hyprland niri mango sway driftwm umbriel; do
+            case "$kind" in hyprland) d="${XDG_CONFIG_HOME:-$HOME/.config}/hypr" ;; *) d="${XDG_CONFIG_HOME:-$HOME/.config}/$kind" ;; esac
             [ -d "$d" ] || continue
             # (Monolith's own files there don't count, nor lines it turned off)
             if grep -rIi --exclude-dir=monolith --exclude='*monolith*' --exclude='*.before-*' -e "$first" ${cmd:+-e "$cmd"} "$d" 2>/dev/null | grep -viq 'monolith-off'; then out+="$kind "; fi

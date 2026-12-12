@@ -94,6 +94,9 @@ sway                      sway
 swayfx                    swayfx
 thunar                    thunar
 tumbler                   none
+7zip                      7-zip|p7zip                        # Strata: zip/7z/rar
+poppler                   poppler-utils                      # Strata: PDF previews
+udisks2                   none                               # Strata: drives
 ffmpegthumbnailer         ffmpegthumbnailer
 mission-center            none
 librewolf                 librewolf
@@ -123,3 +126,23 @@ elogind                   -
 polkit                    polkit
 seatd                     seatd
 coreutils                 coreutils
+
+# --- the apps the keys open, picked on the Packages page (apps.sh) ---
+foot                      foot
+alacritty                 alacritty
+ghostty                   ghostty
+wezterm                   wezterm
+konsole                   konsole
+firefox                   firefox
+brave-bin                 none
+brave-origin-bin          none
+chromium                  none
+zen-browser-bin           none
+vivaldi                   none
+dolphin                   dolphin
+nautilus                  nautilus
+nemo                      nemo
+pcmanfm-qt                pcmanfm-qt
+gnome-system-monitor      gnome-system-monitor
+plasma-systemmonitor      plasma6-plasma-systemmonitor
+btop                      btop

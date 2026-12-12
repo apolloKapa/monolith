@@ -141,9 +141,22 @@ impl App {
         let (out, scale) = (b.output.clone(), b.scale.max(1));
         let (mut x0, mut y0, mut x1, mut y1) = (0, 0, b.wall.size.0 as i32, b.wall.size.1 as i32);
         // (the room the taskbar keeps for itself, when it's always there)
+        let mut kept = "";
         if let Some(sp) = self.island.as_ref().filter(|sp| !sp.hidden.contains(&b.name) && sp.show != "edge" && sp.show != "dodge") {
             let r = sp.reserve().max(b.zone_min);
+            kept = sp.edge();
             match sp.edge() { "left" => x0 += r, "right" => x1 -= r, "bottom" => y1 -= r, _ => y0 += r }
+        }
+        // (the Frame style's border round the screen, on the other edges: the icons inside it.
+        // They were placed from the screen's edge, so the corner icon's box (Home) went under the
+        // frame and its rounded corner)
+        if let Some(sp) = self.island.as_ref().filter(|sp| sp.style == "frame" && !sp.hidden.contains(&b.name)) {
+            // (the bar's own edge only when it keeps no room there (it hides): its room holds the frame)
+            let fw = sp.frame_wr().0.ceil() as i32;
+            if kept != "left" { x0 += fw; }
+            if kept != "right" { x1 -= fw; }
+            if kept != "top" { y0 += fw; }
+            if kept != "bottom" { y1 -= fw; }
         }
         let (cw, ch) = deskicons::cell(o.size);
         let grid = ((((x1 - x0) - 2 * deskicons::EDGE).max(0) as u32 / cw).max(1), (((y1 - y0) - 2 * deskicons::EDGE).max(0) as u32 / ch).max(1));

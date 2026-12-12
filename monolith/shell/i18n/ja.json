@@ -2879,5 +2879,13 @@
  "Information": "情報",
  "Umbriel's keys": "Umbriel のキー",
  "Applied: Umbriel uses them now": "適用しました：Umbriel が使用中です",
- "Umbriel's config": "Umbriel の設定"
+ "Umbriel's config": "Umbriel の設定",
+ "up {}": "起動から {}",
+ "Search apps   ·   > run   ·   : emoji   ·   / files": "アプリを検索   ·   > 実行   ·   : 絵文字   ·   / ファイル",
+ "Grey selections": "グレーの選択",
+ "What's picked or under the pointer in Qt and GTK apps (Luciole, Dolphin, Thunar…) in a soft grey instead of your accent colour": "Qt と GTK のアプリ（Luciole、Dolphin、Thunar…）で選択中やポインター下の項目をアクセント色ではなく柔らかいグレーで表示",
+ "Copy as Nix": "Nix としてコピー",
+ "Your settings as NixOS's programs.monolith.settings, copied to paste into your configuration": "設定を NixOS の programs.monolith.settings としてコピーし、構成に貼り付けられます",
+ "Copied as Nix": "Nix としてコピーしました",
+ "Paste it into your NixOS configuration: it's put into your settings at each login": "NixOS の構成に貼り付けてください。ログインのたびに設定に反映されます"
 }

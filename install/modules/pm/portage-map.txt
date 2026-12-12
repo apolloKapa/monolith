@@ -97,6 +97,8 @@ xdg-desktop-portal-gnome  sys-apps/xdg-desktop-portal-gnome
 hyprland                  gui-wm/hyprland                     # (hyproverlay)
 xdg-desktop-portal-hyprland gui-libs/xdg-desktop-portal-hyprland # (hyproverlay)
 mangowm                   gui-wm/mangowm                      # (guru)
+driftwm                   src:driftwm                         # not packaged: built from its source (wmsrc.sh)
+umbriel                   gui-wm/umbriel                      # (guru)
 scenefx                   gui-libs/scenefx                    # (guru)
 xdg-desktop-portal-wlr    gui-libs/xdg-desktop-portal-wlr
 swaylock                  gui-apps/swaylock
@@ -104,6 +106,9 @@ sway                      gui-wm/sway
 swayfx                    gui-wm/swayfx                       # (guru) sway with round corners; replaces sway
 thunar                    xfce-base/thunar
 tumbler                   xfce-base/tumbler                  # Thunar's image/video previews
+7zip                      app-arch/7zip                      # Strata: zip/7z/rar
+poppler                   app-text/poppler                   # Strata: PDF previews
+udisks2                   sys-fs/udisks                      # Strata: drives
 ffmpegthumbnailer         media-video/ffmpegthumbnailer
 mission-center            sys-apps/mission-center             # (guru)
 librewolf                 www-client/librewolf                # (librewolf)
@@ -137,3 +142,31 @@ wlsunset                  gui-apps/wlsunset                   # (guru)
 upower                    sys-power/upower
 qadwaitadecorations-qt6   x11-themes/QAdwaitaDecorations
 xdg-utils                 x11-misc/xdg-utils
+
+# --- the apps the keys open, picked on the Packages page (apps.sh) ---
+foot                      gui-terms/foot
+alacritty                 gui-terms/alacritty
+ghostty                   gui-terms/ghostty
+wezterm                   x11-terms/wezterm                  # (testing)
+konsole                   kde-apps/konsole
+firefox                   www-client/firefox
+zen-browser-bin           www-client/zen-bin                 # (guru)
+vivaldi                   www-client/vivaldi
+dolphin                   kde-apps/dolphin
+nautilus                  gnome-base/nautilus
+nemo                      gnome-extra/nemo
+pcmanfm-qt                x11-misc/pcmanfm-qt
+gnome-system-monitor      gnome-extra/gnome-system-monitor
+plasma-systemmonitor      kde-plasma/plasma-systemmonitor
+btop                      sys-process/btop
+
+# --- Bedrock, Monolith's compositor (bedrock.sh): its libraries (headers come with them) ---
+seatd                     sys-auth/seatd
+libinput                  dev-libs/libinput
+libdisplay-info           media-libs/libdisplay-info
+mesa                      media-libs/mesa
+pixman                    x11-libs/pixman
+libxkbcommon              x11-libs/libxkbcommon
+libdrm                    x11-libs/libdrm
+wayland                   dev-libs/wayland
+xorg-xwayland             x11-base/xwayland

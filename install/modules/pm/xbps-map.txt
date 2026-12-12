@@ -97,12 +97,17 @@ xdg-desktop-portal-gnome  xdg-desktop-portal-gnome
 hyprland                  none                 # Void doesn't package Hyprland (its own choice); niri or mango
 xdg-desktop-portal-hyprland none
 mangowm                   src:mango            # built with Void's wlroots 0.20 and scenefx 0.5
+driftwm                   src:driftwm           # not packaged: built from its source (wmsrc.sh)
+umbriel                   src:umbriel           # not packaged: built with Void's wlroots 0.20 (wmsrc.sh)
 xdg-desktop-portal-wlr    xdg-desktop-portal-wlr
 swaylock                  swaylock
 sway                      sway
 swayfx                    swayfx
 thunar                    Thunar
 tumbler                   tumbler
+7zip                      7zip|p7zip                         # Strata: zip/7z/rar
+poppler                   poppler-utils|poppler              # Strata: PDF previews
+udisks2                   udisks2                            # Strata: drives
 ffmpegthumbnailer         ffmpegthumbnailer
 mission-center            flatpak:io.missioncenter.MissionCenter
 librewolf                 flatpak:io.gitlab.librewolf-community
@@ -135,3 +140,34 @@ clang                     clang
 dbus                      dbus
 elogind                   elogind
 polkit                    polkit
+
+# --- the apps the keys open, picked on the Packages page (apps.sh) ---
+foot                      foot
+alacritty                 alacritty
+ghostty                   ghostty
+wezterm                   wezterm
+konsole                   konsole
+firefox                   firefox
+brave-bin                 flatpak:com.brave.Browser
+brave-origin-bin          none
+chromium                  chromium
+zen-browser-bin           flatpak:app.zen_browser.zen
+vivaldi                   flatpak:com.vivaldi.Vivaldi
+dolphin                   dolphin
+nautilus                  nautilus
+nemo                      nemo
+pcmanfm-qt                pcmanfm-qt
+gnome-system-monitor      gnome-system-monitor
+plasma-systemmonitor      plasma-systemmonitor
+btop                      btop
+
+# --- Bedrock, Monolith's compositor (bedrock.sh): its libraries, with their headers (it's built here) ---
+seatd                     seatd libseat-devel
+libinput                  libinput-devel eudev-libudev-devel
+libdisplay-info           libdisplay-info-devel
+mesa                      MesaLib-devel
+pixman                    pixman-devel
+libxkbcommon              libxkbcommon-devel
+libdrm                    libdrm-devel
+wayland                   wayland-devel
+xorg-xwayland             xorg-server-xwayland

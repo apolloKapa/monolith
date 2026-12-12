@@ -170,7 +170,22 @@ def inside(appimage):
             if os.path.isfile(p):
                 icon = os.path.realpath(p)
                 break
+    # (the icon is a file of the AppImage's own: a link in it that points out of it (.DirIcon ->
+    # a file of yours, an Icon=/some/path) is not followed. It was copied into your icons folder,
+    # readable by everyone on the computer, whatever it was)
+    if icon and not os.path.realpath(icon).startswith(os.path.realpath(root) + os.sep):
+        icon = None
     return tmp, own, icon
+
+
+def one_line(text):
+    """a value for one line of a desktop entry: an AppImage's own entry can't add lines to yours"""
+    return " ".join(str(text).split())
+
+
+def exec_quoted(path):
+    """a file's path as an Exec word: quoted, with the characters a quoted word must escape (and % doubled)"""
+    return '"%s"' % re.sub(r'([\\"`$])', r"\\\1", path).replace("%", "%%")
 
 
 def install_icon(src, name):
@@ -224,12 +239,12 @@ def add(folder, path, keep=False):
         lines = ["[Desktop Entry]", "Type=Application"]
         for k in CARRY:
             if k == "Name":
-                lines.append("Name=" + name)
+                lines.append("Name=" + one_line(name))
             elif own.get(k):
-                lines.append(k + "=" + own[k])
+                lines.append(k + "=" + one_line(own[k]))
         if not own.get("Categories"):
             lines.append("Categories=Utility;")
-        lines += ['Exec="%s" %%U' % path.replace('"', '\\"'), "TryExec=" + path, "Icon=" + icon, MARK + "=" + path]
+        lines += ["Exec=%s %%U" % exec_quoted(path), "TryExec=" + path, "Icon=" + icon, MARK + "=" + path]
         os.makedirs(APPS, exist_ok=True)
         with open(entry, "w", encoding="utf-8") as fh:
             fh.write("\n".join(lines) + "\n")

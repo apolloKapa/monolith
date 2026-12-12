@@ -573,7 +573,9 @@ pub fn paint_shape(out: &mut [u8], bw: u32, bh: u32, k: f32, w: f32, h: f32, r: 
     // (the picture is already set this far down and across: the shadow's box sits in its middle,
     // the menu's own box back by as much)
     let (mx, my) = (p + hx, p + hy);
-    let r = r.min(hx).min(hy).max(0.0);
+    // (a bar at an edge runs on past it: its corners as round as its whole height, not half, as
+    // it's drawn. Half made the shadow's corners squarer than the bar's: a pale wedge between)
+    let r = if edge.is_some() { r.min(hx).min(h) } else { r.min(hx).min(hy) }.max(0.0);
     let sigma = (l.blur / 2.0).max(0.5);
     let a = (l.alpha * alpha.clamp(0.0, 1.0)).clamp(0.0, 1.0);
     // (the box the shadow is cast by, where the menu itself is: only outside it is drawn)

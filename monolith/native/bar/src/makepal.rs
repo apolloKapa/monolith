@@ -546,7 +546,8 @@ fn run(last: &Mutex<Last>, wake: Option<&calloop::ping::Ping>) {
     let file = format!("{}/shell-palette.json", state_dir());
     let on_disk = read_json(&file);
     let targets: Vec<&str> = ["kitty", "gtk", "qt"].into_iter().filter(|t| v["apps"][*t].as_bool() == Some(true)).collect();
-    let tkey = targets.join(",");
+    // (Grey selections switched: written again too)
+    let tkey = format!("{}{}", targets.join(","), if v["apps"]["greySelection"].as_bool() == Some(true) { " grey" } else { "" });
     let scripts = dir.join("scripts");
     // (written when it means something else: what's in the file now is compared, not its text)
     if on_disk != made.palette {
@@ -565,8 +566,9 @@ fn run(last: &Mutex<Last>, wake: Option<&calloop::ping::Ping>) {
     }
     crate::niriconf::sync(&v, &made.accent, &made.danger, made.corner, &scripts);
     // other apps dark or light with the shell (Appearance → Apps follow dark or light)
-    if l.apps_mode != made.apps_mode {
-        l.apps_mode = made.apps_mode.clone();
+    let mode_key = format!("{}{}", made.apps_mode, if v["apps"]["greySelection"].as_bool() == Some(true) { " grey" } else { "" });
+    if l.apps_mode != mode_key {
+        l.apps_mode = mode_key;
         if v["theme"]["appsFollow"].as_bool() != Some(false) {
             let mut c = Command::new("python3");
             c.arg(scripts.join("app_colours.py")).arg("mode").arg(if made.apps_mode == "light" { "light" } else { "dark" });

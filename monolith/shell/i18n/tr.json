@@ -2879,5 +2879,13 @@
  "Information": "Bilgi",
  "Umbriel's keys": "Umbriel tuşları",
  "Applied: Umbriel uses them now": "Uygulandı: Umbriel artık bunları kullanıyor",
- "Umbriel's config": "Umbriel yapılandırması"
+ "Umbriel's config": "Umbriel yapılandırması",
+ "up {}": "{} süredir açık",
+ "Search apps   ·   > run   ·   : emoji   ·   / files": "Uygulama ara   ·   > çalıştır   ·   : emoji   ·   / dosyalar",
+ "Grey selections": "Gri seçimler",
+ "What's picked or under the pointer in Qt and GTK apps (Luciole, Dolphin, Thunar…) in a soft grey instead of your accent colour": "Qt ve GTK uygulamalarında (Luciole, Dolphin, Thunar…) seçilen ya da işaretçinin altındaki öğeler vurgu rengi yerine yumuşak bir griyle",
+ "Copy as Nix": "Nix olarak kopyala",
+ "Your settings as NixOS's programs.monolith.settings, copied to paste into your configuration": "Ayarların NixOS'un programs.monolith.settings biçiminde, yapılandırmana yapıştırmak için kopyalanır",
+ "Copied as Nix": "Nix olarak kopyalandı",
+ "Paste it into your NixOS configuration: it's put into your settings at each login": "NixOS yapılandırmana yapıştır: her oturum açışta ayarlarına uygulanır"
 }

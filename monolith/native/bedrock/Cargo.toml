@@ -1,0 +1,58 @@
+[package]
+name = "bedrock"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Bedrock: the Wayland compositor for the Monolith desktop. Three ways to arrange windows: Tiling, Hyprland-style and DriftWM-style, switched with Super+Shift+P."
+publish = false
+
+[[bin]]
+name = "bedrock"
+path = "src/main.rs"
+
+[dependencies]
+bitflags = "2.2.1"
+image = { version = "0.25.1", default-features = false, features = ["png"] }
+rand = "0.8"
+tracing = { version = "0.1.37", features = ["max_level_trace", "release_max_level_info"] }
+tracing-subscriber = { version = "0.3.16", features = ["env-filter"] }
+thiserror = "1"
+xcursor = "0.3.3"
+xkbcommon = "0.8.0"
+smithay-drm-extras = { path = "vendor/smithay-drm-extras" }
+profiling = "1.0"
+serde = { version = "1", features = ["derive"] }
+libc = "0.2"
+serde_json = "1"
+toml = "0.8"
+# (Desktop mode's title bars: drawn on the CPU, the text with Monolith's font)
+fontdue = "0.9.5"
+tiny-skia = { version = "0.12.0", default-features = false, features = ["std", "simd"] }
+# (libwayland 1.23+: a bigger buffer for each app, set in udev.rs/winit.rs)
+wayland-server = { version = "0.31", features = ["libwayland_1_23"] }
+x11rb = { version = "0.13.0", default-features = false, features = ["composite"] }
+
+[dependencies.smithay]
+version = "0.7.0"
+default-features = false
+features = [
+  "desktop", "wayland_frontend", "use_system_lib",
+  "backend_egl", "backend_winit", "backend_drm", "backend_libinput", "backend_udev", "backend_gbm",
+  "backend_vulkan", "backend_session_libseat", "renderer_gl", "renderer_pixman", "renderer_multi",
+  "xwayland", "x11rb_event_source",
+]
+
+[features]
+default = ["egl", "winit", "udev", "xwayland"]
+egl = []
+winit = []
+udev = []
+xwayland = []
+debug = []
+renderer_sync = []
+profile-with-puffin = []
+profile-with-tracy = []
+profile-with-tracy-mem = []
+
+[profile.release]
+debug = 1

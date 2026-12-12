@@ -130,9 +130,13 @@ if [ "$login_theme" = true ]; then
         [ -e /etc/pam.d/monolith ] && sudo rm -f /etc/pam.d/monolith && done_ "lock screen sign-in file removed (/etc/pam.d/monolith)"
         # (OpenBSD and FreeBSD: the lock screen's password helper)
         [ -e /usr/local/libexec/monolith-auth ] && sudo rm -f /usr/local/libexec/monolith-auth && done_ "lock screen password helper removed (/usr/local/libexec/monolith-auth)"
+        # (Bedrock's login-screen entry, when Monolith's installer made it)
+        for f in /usr/share/wayland-sessions/bedrock.desktop /usr/local/share/wayland-sessions/bedrock.desktop; do
+            grep -qs "Made by Monolith's installer (Bedrock)" "$f" && sudo rm -f "$f" && done_ "Bedrock taken off the login screen ($f)"
+        done
     else
         warn "skipped (no password given): remove these by hand later:"
-        note "sudo rm -rf $SDDM_THEME /var/lib/monolith; sudo rm -f $SDDM_CONF /etc/pam.d/monolith /usr/local/libexec/monolith-auth"
+        note "sudo rm -rf $SDDM_THEME /var/lib/monolith; sudo rm -f $SDDM_CONF /etc/pam.d/monolith /usr/local/libexec/monolith-auth /usr/share/wayland-sessions/bedrock.desktop"
     fi
     echo
 fi
@@ -264,6 +268,23 @@ rm -rf "$DATA/fonts/monolith"
 command -v fc-cache >/dev/null && fc-cache -f >/dev/null 2>&1
 for d in "$DATA"/icons/*/; do [ -f "$d/.monolith-icon-pack" ] && rm -rf "$d"; done
 rm -f "$DATA/applications/monolith-appimages.desktop" "$DATA/applications/monolith-settings.desktop"
+# Strata, the file manager: the program, its entry, icon and "show in folder" service (only when
+# it's Strata's), and folders opening in it. Its settings (~/.config/strata: your own converters) stay
+pkill -u "$(id -u)" -x strata 2>/dev/null
+rm -f "$BIN/strata" "$BIN"/.strata.* "$DATA/applications/strata.desktop" "$DATA/icons/hicolor/scalable/apps/strata.svg"
+grep -qs "strata --service" "$DATA/dbus-1/services/org.freedesktop.FileManager1.service" && rm -f "$DATA/dbus-1/services/org.freedesktop.FileManager1.service"
+[ -f "$CONF/mimeapps.list" ] && sed -i '/^inode\/directory=strata\.desktop;\?$/d' "$CONF/mimeapps.list"
+# (its drive mounting at login, when Settings → Drives had it on)
+rm -f "$CONF/autostart/strata-automount.desktop"
+rm -rf "$CACHE/strata" "$CACHE/monolith-strata-build"
+# Bedrock, Monolith's compositor: the program and its start script (a Bedrock session running now
+# keeps going till you log out), the keys Monolith made for it and its screen-sharing files.
+# Your own ~/.config/bedrock/config.toml stays
+rm -f "$BIN/bedrock" "$BIN"/.bedrock.* "$BIN/start-bedrock" "$CONF/bedrock/monolith.toml"
+for f in "$CONF/xdg-desktop-portal/bedrock-portals.conf" "$CONF/xdg-desktop-portal-wlr/Bedrock"; do
+    grep -qs "Made by Monolith" "$f" && rm -f "$f"
+done
+rm -rf "$CACHE/monolith-bedrock-build"
 command -v update-desktop-database >/dev/null && update-desktop-database "$DATA/applications" >/dev/null 2>&1
 done_ "fonts, icon packs and launcher entries removed"
 # what it added to the shells' startup files: its own files, and only its own marked lines
@@ -311,6 +332,14 @@ if [ -n "$patched" ]; then
     elif command -v emerge >/dev/null; then note "remove /etc/portage/patches/*/{niri,aquamarine}*/monolith-* then: sudo emerge --oneshot ${patched/ and / }"
     elif command -v dnf >/dev/null; then note "sudo dnf distro-sync ${patched/ and / }"
     fi
+fi
+# desktops the installer built from their source (no package for them here): kept, like the
+# packages, as you may go on using them; where they are said, to take them out by hand
+built=""
+for w in driftwm umbriel mango; do [ -x "/usr/local/bin/$w" ] && built="$built${built:+, }$w"; done
+if [ -n "$built" ]; then
+    note "built from source by Monolith and kept (still on the login screen): $built, in /usr/local"
+    note "to remove one: delete its files in /usr/local/bin and /usr/local/share/wayland-sessions; /usr/local/lib/monolith-wm once none is left"
 fi
 echo "${G}${B}Monolith is removed.${X} Log out and pick another desktop at the login screen."
 echo "${D}The packages it installed are still there (they may be used by other things); remove the ones you don't want with your package manager.${X}"

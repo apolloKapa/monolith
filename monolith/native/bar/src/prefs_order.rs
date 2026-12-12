@@ -5,7 +5,7 @@
 //! Rows a page has beyond these come after. A switch stands above the settings it switches.
 
 pub static ORDER: &[(&str, &[&str])] = &[
-    ("About", &["*Monolith ", "@about:update", "@about:changelog", "---", "Check automatically", "Check every", "---", "Experimental features", "@about:exp", "---", "Welcome tour", "Keybinds", "@small:Clean up", "…", "@about:recheck"]),
+    ("About", &["*Monolith ", "@about:update", "@about:changelog", "---", "Check automatically", "Check every", "---", "Experimental features", "@about:exp", "---", "Welcome tour", "Keybinds", "Copy as Nix", "@small:Clean up", "…", "@about:recheck"]),
     ("Info", &["@about:pc"]),
     ("Access", &["@text:Make Monolith easier to read and calmer to watch. These work with every style.", "Increase contrast", "Reduce transparency", "Reduce motion"]),
     ("Animations", &["#The shell (menus, the bar, pop-ups)", "~Point at the preview to play it", "@anim:preview", "Animations", "Smooth sailing", "=theme.animSpeed", "=theme.animIntensity", "#Windows (niri)", "Window animations", "Overall speed", "Ready-made sets", "…"]),
@@ -13,9 +13,9 @@ pub static ORDER: &[(&str, &[&str])] = &[
     ("Apps", &["Apps in the launcher"]),
     ("BarLayout", &["Desktop mode is on", "#Style and place", "Position", "#When it shows", "When it shows", "#Size and spacing", "Space from the edge", "Border width", "Border's inside corners", "Frame outline", "Outline width", "Height", "Its own roundness", "Roundness", "Length", "Share of the screen", "Length in pixels", "At least this long", "#Look", "Bar opacity", "Modules on their own pills", "Space between modules", "Space between left, middle and right", "Screens with a bar", "Seconds", "Hours over minutes", "12-hour time", "Date", "Date layout", "Day of the week", "Switching animation", "Space between them", "Look", "Bars", "Width", "Height", "Gap between bars", "Grows from", "Bar ends", "How tall loud parts get", "Height when silent", "Movement", "Fade towards the edges", "Quiet bars are dimmer", "Colour", "Blend into", "Show with nothing playing", "What it hears", "System stats", "A click opens", "Now playing peek", "Volume number"]),
     ("Capture", &["Save and copy as soon as you let go", "Copy when saving", "Screenshot folder", "Preview after a shot", "Preview corner", "Preview stays for", "File type", "Quality", "---", "Editor", "Tools in the capture menu", "Delay in the Capture page", "Text languages", "---", "Recordings", "Keybinds", "In the capture menu"]),
-    ("Colours", &["Kitty", "GTK apps", "Qt apps", "---", "Dark or light apps", "Reapply colours"]),
+    ("Colours", &["Kitty", "GTK apps", "Qt apps", "Grey selections", "---", "Dark or light apps", "Reapply colours"]),
     ("DefaultApps", &["@text:The app that opens each kind of file or link, for every app and the file manager. Only apps that say they can open it are listed.", "Web browser", "File manager", "Text editor", "Video player", "Music player", "Image viewer", "PDF viewer", "Email", "Archive manager"]),
-    ("DesktopMode", &["Desktop mode", "---", "Where the taskbar goes", "Apps on the taskbar", "Start button", "Taskbar size", "---", "Windows float", "Remembered window sizes", "---", "Title bars", "Title bars on every window", "Double-click speed", "No title bar for", "---", "Icons on the desktop", "Icon size", "Home on the desktop", "Trash on the desktop", "---", "Show desktop", "Minimising", "---", "Your bar and dock"]),
+    ("DesktopMode", &["Desktop mode", "---", "Where the taskbar goes", "Apps on the taskbar", "Start button", "Taskbar size", "---", "Windows float", "Remembered window sizes", "---", "Title bars", "Title bar style", "Title bar colour", "Title bars on every window", "Double-click speed", "Snap to the edges", "No title bar for", "---", "Icons on the desktop", "Icon size", "Home on the desktop", "Trash on the desktop", "---", "Show desktop", "Minimising", "---", "Your bar and dock"]),
     ("Desktop", &["Desktop widgets", "---", "GitHub widget", "Picture widget's picture", "Shadows under widgets", "---", "From a keybind"]),
     ("Devices", &["@small:Microphone", "Microphone level", "@dev:mics", "@small:Camera", "Look through the camera"]),
     ("Dock", &["Desktop mode is on", "Dock", "#Where it sits", "Position", "=dock.margin", "#When it shows", "When it shows", "Hides after", "Keep windows clear of it", "Above fullscreen apps", "#Apps", "Open apps that aren't pinned", "Unpinned open apps", "Open apps only on their screen", "Most apps shown", "Start button", "Edit the dock", "Pinned apps", "#Size and look", "Size", "Space between apps", "Magnify on hover", "Open-window dots", "Glass", "Icons", "Tint colour", "Dock opacity", "Outline", "---", "Its own roundness", "=dock:radiuspx"]),
@@ -70,6 +70,8 @@ pub static CTLS: &[(&str, &str, u8, f32, &[(&str, &str)])] = &[
     ("DesktopMode", "Apps on the taskbar", b'D', 230.0, &[]),
     ("DesktopMode", "Start button", b'D', 230.0, &[]),
     ("DesktopMode", "Icon size", b'D', 230.0, &[]),
+    ("DesktopMode", "Title bar style", b'D', 230.0, &[]),
+    ("DesktopMode", "Title bar colour", b'D', 230.0, &[]),
     ("DesktopMode", "No title bar for", b'F', 300.0, &[]),
     ("Desktop", "GitHub widget", b'F', 220.0, &[]),
     ("Desktop", "Shadows under widgets", b'D', 220.0, &[]),

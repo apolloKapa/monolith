@@ -232,15 +232,22 @@ pub fn listen(tx: Sender<Value>) {
         // frame at 60 Hz) when they've been still. 160 asks a second all day, each the whole list
         // of windows made up by Hyprland, for frames round windows nobody was moving)
         let mut moved_at = std::time::Instant::now();
-        let pause = |moved_at: std::time::Instant| Duration::from_millis(if moved_at.elapsed() < Duration::from_secs(2) { 6 } else { 16 });
+        // (still for 10 s: every 50 ms, a quarter of the asks (#43); a window opening, closing or
+        // being focused (Hyprland's events) makes it quick again at once, and a drag is followed
+        // within 50 ms of its start)
+        let pause = |moved_at: std::time::Instant| { let e = moved_at.elapsed(); Duration::from_millis(if e < Duration::from_secs(2) { 6 } else if e < Duration::from_secs(10) { 16 } else { 50 }) };
         loop {
             let asked = d.swap(false, Ordering::Relaxed);
+            if asked { moved_at = std::time::Instant::now(); }
             // (windows framed: only where the windows are, looked at every few ms (one small ask);
             // the whole look when that changed, or now and then. At 33 ms the frames trailed the
             // window as it was dragged or resized)
             if !asked && FOLLOW.load(Ordering::Relaxed) {
                 let Some(c) = ask("j/clients") else { std::thread::sleep(Duration::from_millis(40)); continue };
-                if c == last_clients && full_at.elapsed() < Duration::from_millis(500) { std::thread::sleep(pause(moved_at)); continue; }
+                // (the whole look now and then all the same: every half second while things move,
+                // every 2 s when they've been still a while)
+                let every = if moved_at.elapsed() < Duration::from_secs(10) { 500 } else { 2000 };
+                if c == last_clients && full_at.elapsed() < Duration::from_millis(every) { std::thread::sleep(pause(moved_at)); continue; }
                 if c != last_clients { moved_at = std::time::Instant::now(); }
                 last_clients = c;
             }

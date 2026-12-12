@@ -2879,5 +2879,13 @@
  "Information": "Informacje",
  "Umbriel's keys": "Klawisze Umbriel",
  "Applied: Umbriel uses them now": "Zastosowano: Umbriel już ich używa",
- "Umbriel's config": "Konfiguracja Umbriel"
+ "Umbriel's config": "Konfiguracja Umbriel",
+ "up {}": "działa {}",
+ "Search apps   ·   > run   ·   : emoji   ·   / files": "Szukaj aplikacji   ·   > uruchom   ·   : emoji   ·   / pliki",
+ "Grey selections": "Szare zaznaczenia",
+ "What's picked or under the pointer in Qt and GTK apps (Luciole, Dolphin, Thunar…) in a soft grey instead of your accent colour": "Zaznaczone elementy i te pod wskaźnikiem w aplikacjach Qt i GTK (Luciole, Dolphin, Thunar…) w łagodnej szarości zamiast koloru akcentu",
+ "Copy as Nix": "Kopiuj jako Nix",
+ "Your settings as NixOS's programs.monolith.settings, copied to paste into your configuration": "Twoje ustawienia jako programs.monolith.settings dla NixOS, skopiowane do wklejenia w konfiguracji",
+ "Copied as Nix": "Skopiowano jako Nix",
+ "Paste it into your NixOS configuration: it's put into your settings at each login": "Wklej to do konfiguracji NixOS: zostanie zastosowane przy każdym logowaniu"
 }

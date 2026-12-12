@@ -231,6 +231,9 @@ pub fn kept_idle() {
     }
     if old {
         KEPT.with(|k| *k.borrow_mut() = None);
+        // (Wallpaper Engine's previews with them (#41): fetched again from their files on disk)
+        // (the list too, so opening it again loads it, previews and all, from the search kept on disk)
+        crate::wengine::forget();
         #[cfg(target_env = "gnu")]
         unsafe { libc::malloc_trim(0); }
     }

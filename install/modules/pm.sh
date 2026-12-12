@@ -30,6 +30,8 @@ fi
 
 PM_EXTRA_PKGS=()
 PM_SDDM_EXTRA_PKGS=()
-PM_SDDM_WAYLAND_DEFAULT=false
+# (the login screen on Wayland to start with (weston, or kwin where it's there); FreeBSD's is on X11,
+# its own module says so)
+PM_SDDM_WAYLAND_DEFAULT=true
 
 source "$PM_MODULES_DIR/$PM_NAME.sh"

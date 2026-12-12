@@ -2879,5 +2879,13 @@
  "Information": "信息",
  "Umbriel's keys": "Umbriel 按键",
  "Applied: Umbriel uses them now": "已应用：Umbriel 现在使用它们",
- "Umbriel's config": "Umbriel 配置"
+ "Umbriel's config": "Umbriel 配置",
+ "up {}": "已运行 {}",
+ "Search apps   ·   > run   ·   : emoji   ·   / files": "搜索应用   ·   > 运行   ·   : 表情   ·   / 文件",
+ "Grey selections": "灰色选中",
+ "What's picked or under the pointer in Qt and GTK apps (Luciole, Dolphin, Thunar…) in a soft grey instead of your accent colour": "在 Qt 和 GTK 应用（Luciole、Dolphin、Thunar…）中，选中项或指针下的项目以柔和的灰色显示，而非强调色",
+ "Copy as Nix": "复制为 Nix",
+ "Your settings as NixOS's programs.monolith.settings, copied to paste into your configuration": "将你的设置复制为 NixOS 的 programs.monolith.settings，以便粘贴到配置中",
+ "Copied as Nix": "已复制为 Nix",
+ "Paste it into your NixOS configuration: it's put into your settings at each login": "粘贴到你的 NixOS 配置中：每次登录时都会应用到你的设置"
 }

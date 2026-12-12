@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Strata
+GenericName=File Manager
+Comment=Browse, manage and convert your files
+Exec=strata %U
+Icon=strata
+Terminal=false
+Categories=System;FileTools;FileManager;Utility;
+MimeType=inode/directory;
+StartupWMClass=strata
+Keywords=files;folders;browser;explorer;convert;

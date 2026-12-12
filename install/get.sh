@@ -12,7 +12,7 @@ main() {
     trap 'rm -rf "$dir"' EXIT
     mkdir -p "$dir/install"
     # public repo: plain download; private repo: through the GitHub CLI login (gh auth login)
-    if ! curl -fsSL "https://raw.githubusercontent.com/${slug}/${branch}/install/install.sh" -o "$dir/install/install.sh" 2>/dev/null; then
+    if ! curl -fsSL --proto '=https' "https://raw.githubusercontent.com/${slug}/${branch}/install/install.sh" -o "$dir/install/install.sh" 2>/dev/null; then
         if command -v gh >/dev/null && gh auth status >/dev/null 2>&1; then
             gh api "repos/${slug}/contents/install/install.sh?ref=${branch}" -H "Accept: application/vnd.github.raw" > "$dir/install/install.sh"
         else

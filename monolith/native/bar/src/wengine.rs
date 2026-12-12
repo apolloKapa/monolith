@@ -345,6 +345,9 @@ pub struct WsData {
     asked: u64,
 }
 pub static WS: Mutex<Option<WsData>> = Mutex::new(None);
+/// the browsed pictures and their list let go (the picker closed a while): opened again, the
+/// search kept on disk is shown and its previews read again from their files
+pub fn forget() { ws(|d| if !d.busy { d.thumbs.clear(); d.items.clear(); d.page = 0; d.last = 1; d.phase = "idle"; }); }
 pub fn ws<R>(f: impl FnOnce(&mut WsData) -> R) -> R { let mut g = WS.lock().unwrap_or_else(|e| e.into_inner()); f(g.get_or_insert_with(|| WsData { phase: "idle", last: 1, ..Default::default() })) }
 
 fn ws_dir() -> PathBuf { home().join(".cache/monolith/workshop") }
@@ -401,6 +404,10 @@ pub fn load(fresh: bool, q: Search) {
                 d.items = v["items"].as_array().into_iter().flatten().filter_map(item_from).collect();
                 if !d.items.is_empty() { d.stale = true; d.phase = "done"; d.page = 1; shown = d.items.clone(); }
             }
+            // (the last search's pictures let go: kept, every page and search of the session stayed
+            // in memory, 360 KB each (#41). The ones this search shows again are kept)
+            let WsData { thumbs, items, .. } = d;
+            thumbs.retain(|id, _| items.iter().any(|i| &i.id == id));
         }
         (if fresh { 1 } else { d.page + 1 }, d.asked, shown)
     };
@@ -450,8 +457,11 @@ fn thumbs(list: Vec<WsItem>, n: u64) {
                 let tmp = ws_dir().join(format!("{}.jpg.part.jpg", it.id));
                 let url = format!("{}?imw=640&imh=360&ima=fit&impolicy=Letterbox&imcolor=%23000000&letterbox=false", it.preview);
                 let src_s = src.to_string_lossy().to_string();
-                if curl(&["--max-filesize", "30000000", "-o", &src_s, &url]).0 == 0 {
-                    let ok = std::process::Command::new("ffmpeg").args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i"]).arg(&src)
+                // (anyone on Steam uploads these: read only as the kind of picture its first bytes
+                // say, from this file alone: wall::picture_kind)
+                let kind = |f: &std::path::Path| { use std::io::Read; let mut head = [0u8; 32]; let n = std::fs::File::open(f).and_then(|mut x| x.read(&mut head)).unwrap_or(0); crate::wall::picture_kind_any(&head[..n]) };
+                if curl(&["--max-filesize", "30000000", "-o", &src_s, &url]).0 == 0 && kind(&src).is_some() {
+                    let ok = std::process::Command::new("ffmpeg").args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-protocol_whitelist", "file", "-f", kind(&src).unwrap_or("image2"), "-i"]).arg(&src)
                         .args(["-frames:v", "1", "-vf", "thumbnail=30,scale='min(640,iw)':-2", "-q:v", "4"]).arg(&tmp)
                         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
                     if ok { let _ = std::fs::rename(&tmp, &jpg); }
