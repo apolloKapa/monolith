@@ -96,6 +96,13 @@ impl Backend for WinitData {
     ) -> Result<(Vec<u8>, smithay::utils::Size<i32, smithay::utils::Buffer>), String> {
         crate::screencopy::capture_gles(state.backend_data.backend.renderer(), &state.space, output)
     }
+    fn capture_window(
+        state: &mut AnvilState<WinitData>,
+        w: &crate::shell::WindowElement,
+        max: (i32, i32),
+    ) -> Result<(Vec<u8>, smithay::utils::Size<i32, smithay::utils::Buffer>), String> {
+        crate::screencopy::capture_window_gles(state.backend_data.backend.renderer(), w, max)
+    }
     fn seat_name(&self) -> String {
         String::from("winit")
     }
@@ -529,10 +536,12 @@ pub fn run_winit() {
             state.running.store(false, Ordering::SeqCst);
         } else {
             crate::watchdog::beat();
+            let own = std::time::Instant::now();
             let moving = state.wm_tick();
             state.space.refresh();
             state.popups.cleanup();
             let now = state.scene_sig();
+            crate::redraw::loop_stats(own.elapsed());
             if crate::redraw::take() || moving || now != scene {
                 scene = now;
                 resting = false;

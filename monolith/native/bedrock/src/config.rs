@@ -138,6 +138,14 @@ pub struct InputConf {
     pub touchpad: PointerConf,
 }
 
+/// input.toml: what Settings → Input set for the mouse and the touchpad
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+struct InputSaved {
+    mouse: PointerConf,
+    touchpad: PointerConf,
+}
+
 /// a pointer device's settings (none set: libinput's own)
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
@@ -242,6 +250,14 @@ pub fn load() -> Config {
     // [output.NAME] tables here, since they were set later)
     for (name, o) in saved_outputs() {
         c.output.insert(name, o);
+    }
+    // (the mouse and touchpad as set in Settings → Input: input.toml, over config.toml's
+    // [input.mouse] / [input.touchpad], as outputs.toml is for the screens)
+    if let Some(i) = std::fs::read_to_string(p.with_file_name("input.toml")).ok().and_then(|t| toml::from_str::<InputSaved>(&t).ok()) {
+        for (mine, saved) in [(&mut c.input.mouse, i.mouse), (&mut c.input.touchpad, i.touchpad)] {
+            if saved.accel_profile.is_some() { mine.accel_profile = saved.accel_profile; }
+            if saved.speed.is_some() { mine.speed = saved.speed; }
+        }
     }
     let mp = p.with_file_name("monolith.toml");
     if let Ok(text) = std::fs::read_to_string(&mp) {
@@ -497,5 +513,19 @@ mod round_tests {
             let _ = c.look.corner_radius.fixed();
             eprintln!("outputs {:?}", c.output.keys().collect::<Vec<_>>());
         }
+    }
+}
+
+#[cfg(test)]
+mod input_saved_tests {
+    use super::*;
+    #[test]
+    fn input_toml_as_settings_writes_it() {
+        let t = "# Settings → Input (Monolith)\n\n[mouse]\naccel_profile = \"adaptive\"\nspeed = 0.35\n\n[touchpad]\nspeed = -0.2\n";
+        let i: InputSaved = toml::from_str(t).unwrap();
+        assert_eq!(i.mouse.accel_profile.as_deref(), Some("adaptive"));
+        assert_eq!(i.mouse.speed, Some(0.35));
+        assert_eq!(i.touchpad.speed, Some(-0.2));
+        assert_eq!(i.touchpad.accel_profile, None);
     }
 }

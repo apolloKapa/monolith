@@ -118,10 +118,17 @@ fn alpha(c: tiny_skia::Color, a: f32) -> tiny_skia::Color { let mut x = c; x.set
 /// rounded by `radius`; in the canvas' byte order
 pub fn shot(ident: &str, w: u32, h: u32, radius: f32) -> Option<tiny_skia::Pixmap> {
     use std::io::Read;
-    let mut c = std::process::Command::new("grim").args(["-t", "ppm", "-T", ident, "-"]).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
-    let mut buf = Vec::new();
-    c.stdout.take()?.read_to_end(&mut buf).ok()?;
-    let _ = c.wait();
+    // (Bedrock draws the window itself, already about the size asked: its IPC window-shot. It has
+    // no per-window capture for grim, so the card showed only icons there)
+    let buf = if crate::umbriel::bedrock() {
+        crate::umbriel::window_shot(ident, w, h)?
+    } else {
+        let mut c = std::process::Command::new("grim").args(["-t", "ppm", "-T", ident, "-"]).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
+        let mut buf = Vec::new();
+        c.stdout.take()?.read_to_end(&mut buf).ok()?;
+        let _ = c.wait();
+        buf
+    };
     let mut src = crate::capture::ppm(&buf)?;
     // (halved while it's over twice too big: a smooth picture, not a sampled one)
     let k = (w as f32 / src.width() as f32).min(h as f32 / src.height() as f32).min(1.0);

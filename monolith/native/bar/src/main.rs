@@ -1750,8 +1750,12 @@ fn bar_settings() -> (Vec<(String, String)>, Vec<String>) {
 /// settings.json's dock.apps, as the shell's dock took them
 fn default_pinned() -> Vec<serde_json::Value> {
     let v: serde_json::Value = std::fs::read_to_string(format!("{}/.config/monolith/settings.json", std::env::var("HOME").unwrap_or_default())).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    // (only apps that are installed: the repo's defaults (kitty, Thunar, LibreWolf) were pinned
+    // whenever the installer didn't put your picks there, LibreWolf on a PC without it)
+    let have: std::collections::HashSet<String> = launcher::apps().into_iter().map(|e| e.id).collect();
     v["dock"]["apps"].as_array().into_iter().flatten().filter_map(|a| {
         let id = a["desktop_id"].as_str().filter(|x| !x.is_empty())?;
+        if !have.contains(id.trim_end_matches(".desktop")) { return None; }
         Some(serde_json::json!({ "id": id, "name": a["name"].as_str().unwrap_or(id), "icon": a["icon"].as_str().unwrap_or("") }))
     }).collect()
 }
@@ -3590,6 +3594,18 @@ impl App {
                         };
                         if lw2 > 0.0 && lh2 > 0.0 { draw::Painter::pill_plain(&mut pm, lx, ly, lw2, lh2, 0.0, lc); }
                         island::frame_corners(&mut pm, far, off, span, fw, fr, sc, lc, l);
+                    }
+                }
+                // (the bar sliding: where it is now along its edge stays clear on the side strips.
+                // They lie over the bar, and their fill under the corner covered its ends: the clock's
+                // first digit was cut off all through the slide, 12-12)
+                let o = out_px * sc;
+                if near && f.side < 2 && o > 0.0 {
+                    let r = match f.pos { 0 => tiny_skia::Rect::from_xywh(0.0, 0.0, wf, o), 1 => tiny_skia::Rect::from_xywh(0.0, hf - o, wf, o), 2 => tiny_skia::Rect::from_xywh(0.0, 0.0, o, hf), _ => tiny_skia::Rect::from_xywh(wf - o, 0.0, o, hf) };
+                    if let Some(r) = r {
+                        let mut clear = tiny_skia::Paint::default();
+                        clear.blend_mode = tiny_skia::BlendMode::Clear;
+                        pm.fill_rect(r, &clear, tiny_skia::Transform::identity(), None);
                     }
                 }
             }
@@ -10790,6 +10806,10 @@ impl App {
                 // last change, so a slider being dragged writes its config once)
                 if key == "input.hidePointer" || key == "input.hidePointerAfter" { self.pointer_hide_sync(key, Some(&value)); }
                 if key == "theme.appsFollow" && value.as_bool() == Some(true) { self.makepal.reapply_apps(); }
+                // (switched off: your own dark or light setting back, in GTK and every desktop's GTK apps)
+                if key == "theme.appsFollow" && value.as_bool() == Some(false) {
+                    if let Some(d) = makepal::shell_dir() { crate::reap::bg(std::process::Command::new("python3").arg(d.join("scripts/app_colours.py")).args(["off", "mode"]).spawn()); }
+                }
                 // (an app's colours switched off: its own back, AppColours.switchOff)
                 if let (Some(t), Some(false)) = (key.strip_prefix("apps.").filter(|t| *t != "greySelection"), value.as_bool()) {
                     if let Some(d) = makepal::shell_dir() { let _ = std::process::Command::new("python3").arg(d.join("scripts/app_colours.py")).args(["off", t]).status(); }
@@ -12594,7 +12614,12 @@ impl App {
         let (sw, sh) = (b.wall.size.0 as f64, b.wall.size.1 as f64);
         let (pw, ph) = (l.p.size.0 as f64, l.p.size.1 as f64);
         let (edge, keeps, room) = self.island.as_ref().map_or(("bottom", true, 0), |s| (s.edge(), s.show != "edge" && s.show != "dodge", s.reserve()));
-        let m = (14 + if keeps || b.hidden { 0 } else { room }) as f64;
+        // (its margin is 14 from the room the taskbar keeps when it keeps it (the compositor puts it
+        // past the bar), from the bar's own edge when it doesn't: either way, on the screen, the bar's
+        // room further in. Without the kept room counted it was a bar's height off: the menus opened
+        // over the start menu's power button, and an app's menu away from the pointer)
+        let _ = keeps;
+        let m = (14 + if b.hidden { 0 } else { room }) as f64;
         Some(match edge { "top" => ((sw - pw) / 2.0, m), "left" => (m, (sh - ph) / 2.0), "right" => (sw - m - pw, (sh - ph) / 2.0), _ => ((sw - pw) / 2.0, sh - m - ph) })
     }
 
@@ -12652,7 +12677,54 @@ impl App {
 
     /// the menu open is the launcher's menu of an app (it goes by itself; the launcher stays)
     fn launcher_menu_open(&self) -> bool {
-        self.menu.as_ref().is_some_and(|m| m.p.closing.is_none() && m.key.starts_with("app:")) && self.app_menu.as_ref().is_some_and(|a| a.entry.is_some())
+        self.menu.as_ref().is_some_and(|m| m.p.closing.is_none() && (m.key.starts_with("app:") && self.app_menu.as_ref().is_some_and(|a| a.entry.is_some()) || m.key == "pwr:"))
+    }
+
+    /// The start menu's power button: a little menu over it (Lock, Sleep, Log out, Restart, Shut
+    /// down), as Windows' and KDE's start menus have. It opened the launcher's whole power list in
+    /// the start menu's place before. Whether it opened (the start menu not laid out yet: no)
+    fn open_power_menu(&mut self) -> bool {
+        if self.lock.is_some() { return false; }
+        let key = "pwr:".to_string();
+        // (clicked again while it's open: it goes)
+        if self.menu.as_ref().is_some_and(|m| m.p.closing.is_none() && m.key == key) { self.close_menu(); return true; }
+        let Some(btn) = self.launcher.as_ref().and_then(|l| l.rows.iter().find(|r| r.4 == startmenu::RAIL_BASE + 4).copied()) else { return false };
+        let Some((lx, ly)) = self.launcher_place() else { return false };
+        let Some(output) = self.launcher.as_ref().map(|l| l.p.output.clone()) else { return false };
+        let Some((sw, sh)) = self.bars.iter().find(|b| b.output == output).map(|b| (b.wall.size.0 as i32, b.wall.size.1 as i32)) else { return false };
+        let e = |id: i32, label: &str| tray::Entry { id, label: label.into(), enabled: true, separator: false, toggle: None, depth: 0 };
+        let sep = || tray::Entry { id: 0, label: String::new(), enabled: false, separator: true, toggle: None, depth: 0 };
+        let entries = vec![e(menu::LOCK, "Lock"), e(menu::P_SLEEP, "Sleep"), e(menu::P_LOGOUT, "Log out"), sep(), e(menu::P_REBOOT, "Restart"), e(menu::P_OFF, "Shut down")];
+        if let Some(m) = &mut self.menu { if m.p.closing.is_none() { m.p.closing = Some(Instant::now()); } }
+        self.draw_menu();
+        let size = (menu::W, menu::desk_height(&entries));
+        // (over the button, its left edge with the button's; under it where there's no room above)
+        let (bx, by, bh) = ((lx + btn.0 as f64).round() as i32, (ly + btn.1 as f64).round() as i32, btn.3.round() as i32);
+        let left = bx.clamp(8, (sw - size.0 as i32 - 8).max(8));
+        let top = if by - size.1 as i32 - 6 >= 8 { by - size.1 as i32 - 6 } else { by + bh + 6 }.clamp(8, (sh - size.1 as i32 - 8).max(8));
+        let mut p = self.make_panel(&output, "monolith-native-menu", Layer::Overlay, Anchor::TOP | Anchor::LEFT, size, (0, 0), KeyboardInteractivity::None);
+        p.layer.set_exclusive_zone(-1);
+        p.anim = draw::Anim::Drop;
+        p.layer.set_margin(top, 0, 0, left);
+        self.glass_at.insert(p.layer.wl_surface().id(), (left, top));
+        p.layer.commit();
+        sounds::play("menu");
+        self.menu = Some(MenuWin { p, key, entries, rows: Vec::new(), hover: None, hold: None, hint: None });
+        true
+    }
+
+    /// a pick in the start menu's power menu: locked at once; the rest after the goodbye, as the
+    /// control center's power buttons
+    fn power_menu_pick(&mut self, id: i32) {
+        self.close_launcher();
+        match id {
+            menu::LOCK => self.lock_now(),
+            menu::P_SLEEP => self.goodbye_start("suspend"),
+            menu::P_LOGOUT => self.goodbye_start("logout"),
+            menu::P_REBOOT => self.goodbye_start("reboot"),
+            menu::P_OFF => self.goodbye_start("poweroff"),
+            _ => {}
+        }
     }
 
     /// the launcher's apps read again (a favourite added or taken off, an app hidden), the list
@@ -12887,7 +12959,7 @@ impl App {
         let progress_now = progress;
         let progress = if still_mode == draw::Still::Make { 1.0 } else { progress };
         m.rows = if list { menu::paint_list(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, &m.entries, m.hover) }
-            else if m.key.starts_with("desk:") || m.key.starts_with("wmenu:") || m.key.starts_with("app:") || m.key.starts_with("icons:") { menu::paint_desk(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, &m.entries, m.hover, m.hold.map(|(i, t)| (i, t.elapsed().as_secs_f32().min(1.0))), m.hint.map(|h| h.0)) }
+            else if m.key.starts_with("desk:") || m.key.starts_with("wmenu:") || m.key.starts_with("app:") || m.key.starts_with("icons:") || m.key == "pwr:" { menu::paint_desk(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, &m.entries, m.hover, m.hold.map(|(i, t)| (i, t.elapsed().as_secs_f32().min(1.0))), m.hint.map(|h| h.0)) }
             else { menu::paint(&mut self.painter, canvas, w as u32, h as u32, sc as f32, progress, &m.entries, m.hover) };
         if still_mode == draw::Still::Make { let v = canvas.to_vec(); if m.p.fresh == 2 { m.p.fresh = 0; m.p.opened = Instant::now(); } draw::still_apply(&v, canvas, w as u32, h as u32, progress_now, fade_a, fx_anim, 1.0); m.p.still = Some(v); m.p.fade.reset(); } else { m.p.still = None; if still_mode == draw::Still::Paint { m.p.more = m.p.fade.present(canvas, w as usize, m.p.timing.0 > 0.0 && self.snap_at.elapsed() > Duration::from_millis(150), draw::fade_ms()); } }
         }
@@ -12951,7 +13023,7 @@ impl App {
         let m = self.menu.as_ref()?;
         let (x, y) = (x as f32, y as f32);
         // (a tray menu's rows run its whole width; the desktop's tiles stand side by side)
-        let side = m.key.starts_with("desk:") || m.key.starts_with("wmenu:") || m.key.starts_with("app:");
+        let side = m.key.starts_with("desk:") || m.key.starts_with("wmenu:") || m.key.starts_with("app:") || m.key == "pwr:";
         m.rows.iter().find(|r| y >= r.1 && y <= r.1 + r.3 && (!side || (x >= r.0 && x <= r.0 + r.2))).map(|r| r.4)
     }
 
@@ -13019,6 +13091,10 @@ impl App {
                     .or_else(|| self.bars.iter().find(|b| &b.output == output).map(|b| (b.wall.size.0 as i32, b.wall.size.1 as i32)));
                 if let Some((sw, sh)) = screen {
                     let (w, h) = (st.size().0 as i32, st.size().1 as i32);
+                    // (on the screen: the taskbar's room further in whether it keeps it (the
+                    // compositor counts it) or not (the margin does). Its kept room was left out:
+                    // the blur behind it and the menus opened from it were a bar's height off)
+                    let m = 14 + if bar_here { room } else { 0 };
                     let at = match edge { "top" => ((sw - w) / 2, m), "left" => (m, (sh - h) / 2), "right" => (sw - w - m, (sh - h) / 2), _ => ((sw - w) / 2, sh - h - m) };
                     self.glass_at.insert(p.layer.wl_surface().id(), at);
                 }
@@ -13171,6 +13247,8 @@ impl App {
         let Some(l) = &self.launcher else { return };
         let out = l.p.output.clone();
         if i >= startmenu::RAIL_BASE {
+            // (the power button: its little menu over it, as on Windows and KDE; the start menu stays)
+            if i - startmenu::RAIL_BASE == 4 && self.open_power_menu() { return; }
             self.close_launcher();
             match i - startmenu::RAIL_BASE {
                 0 => { crate::reap::bg(std::process::Command::new("xdg-open").arg(std::env::var("HOME").unwrap_or_default()).spawn()); }
@@ -13237,6 +13315,9 @@ impl App {
                 if l.start.is_some() && l.query.is_empty() { return; }
                 if self.pin_pick { let e = l.results.get(l.sel).map(|&i| l.apps[i].clone()); self.close_launcher(); if let Some(e) = e { self.pin_entry(&e); } return; }
                 let picked = l.results.get(l.sel).map(|&i| l.apps[i].clone());
+                // (the power list's sleep, log out, restart and off: the goodbye first, as the
+                // control center's buttons have it; picked here they happened at once)
+                if let Some(act) = picked.as_ref().and_then(|e| bye_action(l.kind, e)) { self.close_launcher(); self.goodbye_start(act); return; }
                 let lock = picked.is_some_and(|e| { if l.lay.is_some() { launcher::count_launch(&e); } launch_or_after(l, e) });
                 self.close_launcher();
                 if lock { self.lock_now(); }
@@ -16143,6 +16224,7 @@ impl App {
                                 Some((key, id)) if key.starts_with("desk:") => self.desk_menu_pick(&key["desk:".len()..], id),
                                 Some((key, id)) if key.starts_with("wmenu:") => { self.close_menu(); self.widget_menu_pick(&key["wmenu:".len()..], id); }
                                 Some((key, id)) if key.starts_with("app:") => self.app_menu_pick(id),
+                                Some((key, id)) if key == "pwr:" => self.power_menu_pick(id),
                                 Some((key, id)) if key.starts_with("icons:") => self.icon_menu_pick(id),
                                 Some((key, id)) => if let Some(tx) = &self.tray_ev { let _ = tx.send(tray::Ev::Click { key, id }); },
                                 None => {}
@@ -16187,6 +16269,7 @@ impl App {
                                 // (a favourite: its app; else the result there)
                                 let picked = self.launcher.as_ref().and_then(|l| if i >= launcher::FAV_BASE { l.apps.get(i - launcher::FAV_BASE).cloned() } else { l.results.get(i).map(|&a| l.apps[a].clone()) });
                                 if self.pin_pick { self.close_launcher(); if let Some(e) = picked { self.pin_entry(&e); } continue; }
+                                if let Some(act) = picked.as_ref().and_then(|e| self.launcher.as_ref().and_then(|l| bye_action(l.kind, e))) { self.close_launcher(); self.goodbye_start(act); continue; }
                                 let shell_page = self.launcher.as_ref().is_some_and(|l| l.lay.is_some());
                                 let lock = picked.is_some_and(|e| { if shell_page { launcher::count_launch(&e); } match self.launcher.as_mut() { Some(l) => launch_or_after(l, e), None => launcher::launch(&e) } });
                                 self.close_launcher();
@@ -17024,6 +17107,12 @@ fn focus_any(id: u64) {
 /// shows the window's workspace and can't give it the keyboard; then the list closes, Hyprland
 /// hands the keyboard back to the window you were in, and you're on the workspace you came from:
 /// picking a window on another workspace did nothing (#33)
+/// a pick in the power list that says goodbye first: its action's word (Lock: none, it locks)
+fn bye_action(kind: launcher::Kind, e: &launcher::Entry) -> Option<&'static str> {
+    if kind != launcher::Kind::Power { return None; }
+    match e.name.as_str() { "Suspend" => Some("suspend"), "Log out" => Some("logout"), "Restart" => Some("reboot"), "Shut down" => Some("poweroff"), _ => None }
+}
+
 fn launch_or_after(l: &mut LauncherWin, e: launcher::Entry) -> bool {
     if hypr::here() && l.kind == launcher::Kind::Windows && matches!(e.act, launcher::Do::Cmd(_)) { l.then = Some(e); return false; }
     launcher::launch(&e)

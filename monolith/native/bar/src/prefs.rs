@@ -1268,6 +1268,9 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if let Some(b) = r.key.strip_prefix("niri-off:") { return (!has(&format!("{b}|off"))).into(); }
     if let Some(b) = r.key.strip_prefix("niri-flat:") { return (raw(&format!("{b}|accel-profile")).as_deref() == Some("flat")).into(); }
     match r.key {
+        // (on only when panels are see-through: it was on by default with the panels at full
+        // opacity, so it showed on with nothing see-through, and switching it off changed nothing)
+        "theme.transparency" => return (get(v, "theme.transparency").as_bool() != Some(false) && get(v, "theme.panelOpacity").as_f64().unwrap_or(1.0) < 0.995).into(),
         // (a tint: any colour is on)
         "dock.iconTint" => return get(v, "dock.iconTint").as_str().is_some_and(|x| !x.is_empty()).into(),
         "dock.radius" => return get(v, "dock.radius").as_f64().is_some_and(|x| x >= 0.0).into(),
@@ -1425,6 +1428,51 @@ fn niri_specs(rows: &[&Row]) -> Vec<String> {
     out
 }
 
+/// Settings → Input rows Bedrock takes (input.toml beside its config.toml)
+const BEDROCK_INPUT: &[&str] = &["niri:input/mouse|accel-speed", "niri-flat:input/mouse", "niri:input/touchpad|accel-speed"];
+
+fn bedrock_input_file() -> std::path::PathBuf { main_screen_file().with_file_name("input.toml") }
+
+/// input.toml read: {"mouse": {"accel_profile", "speed"}, "touchpad": {…}} (only the lines
+/// Monolith writes: [mouse] / [touchpad], key = "text" or a number)
+fn bedrock_input_load() -> Value {
+    let mut v = serde_json::json!({ "mouse": {}, "touchpad": {} });
+    let mut sec = String::new();
+    for l in std::fs::read_to_string(bedrock_input_file()).unwrap_or_default().lines() {
+        let l = l.trim();
+        if l.starts_with('#') || l.is_empty() { continue; }
+        if let Some(n) = l.strip_prefix('[').and_then(|x| x.strip_suffix(']')) { sec = n.trim().to_string(); continue; }
+        let Some((k, x)) = l.split_once('=') else { continue };
+        if sec != "mouse" && sec != "touchpad" { continue; }
+        let (k, x) = (k.trim(), x.trim());
+        let val = if let Some(t) = x.strip_prefix('"').and_then(|t| t.strip_suffix('"')) { Value::from(t) } else if let Ok(n) = x.parse::<f64>() { Value::from(n) } else { continue };
+        v[sec.as_str()][k] = val;
+    }
+    v
+}
+
+/// input.toml written, and Bedrock told to read it again (the mice connected take it at once)
+fn bedrock_input_save(v: &Value) -> bool {
+    let mut out = String::from("# Settings → Input (Monolith): the mouse and the touchpad. Over config.toml's [input.mouse] / [input.touchpad]\n");
+    for sec in ["mouse", "touchpad"] {
+        let Some(m) = v[sec].as_object().filter(|m| !m.is_empty()) else { continue };
+        out.push_str(&format!("\n[{sec}]\n"));
+        for (k, x) in m {
+            match x {
+                Value::String(t) => out.push_str(&format!("{k} = \"{t}\"\n")),
+                Value::Number(n) => out.push_str(&format!("{k} = {}\n", n.as_f64().unwrap_or(0.0))),
+                _ => {}
+            }
+        }
+    }
+    let f = bedrock_input_file();
+    if let Some(d) = f.parent() { let _ = std::fs::create_dir_all(d); }
+    let tmp = f.with_extension("new");
+    if std::fs::write(&tmp, out).and_then(|_| std::fs::rename(&tmp, &f)).is_err() { return false; }
+    crate::umbriel::act("reload-config", serde_json::json!({}));
+    true
+}
+
 /// Bedrock's main screen (Settings → Displays → Main monitor): its main-screen file, else the
 /// biggest screen on, as Bedrock picks it then
 pub fn main_screen_file() -> std::path::PathBuf {
@@ -1464,9 +1512,21 @@ pub fn niri_read(specs: &[String]) -> serde_json::Map<String, Value> {
     if crate::mango::here() { return mango_read(specs); }
     if crate::drift::here() { return drift_read(specs); }
     if crate::umbriel::bedrock() {
-        // (its screens only: whether each is off, as Umbriel's)
-        let specs: Vec<String> = specs.iter().filter(|s| s.starts_with("output \"")).cloned().collect();
-        return if specs.is_empty() { Default::default() } else { umbriel_read(&specs) };
+        // (its screens: whether each is off, as Umbriel's; the mouse and touchpad: input.toml)
+        let outs: Vec<String> = specs.iter().filter(|s| s.starts_with("output \"")).cloned().collect();
+        let mut m = if outs.is_empty() { Default::default() } else { umbriel_read(&outs) };
+        let inp = bedrock_input_load();
+        for s in specs {
+            let x = match s.as_str() {
+                "input/mouse|accel-speed" => inp["mouse"]["speed"].as_f64().map_or(Value::Null, |n| Value::String(format!("{n}"))),
+                "input/touchpad|accel-speed" => inp["touchpad"]["speed"].as_f64().map_or(Value::Null, |n| Value::String(format!("{n}"))),
+                // (a mouse is flat on Bedrock unless set otherwise)
+                "input/mouse|accel-profile" => if inp["mouse"]["accel_profile"].as_str() == Some("adaptive") { Value::Null } else { Value::String("\"flat\"".into()) },
+                _ => continue,
+            };
+            m.insert(s.clone(), x);
+        }
+        return m;
     }
     if crate::umbriel::here() { return umbriel_read(specs); }
     if crate::sway::here() { return sway_read(specs); }
@@ -1487,7 +1547,14 @@ pub fn niri_write(key: &str, val: &Value) -> bool {
             let what = if key.starts_with("niri-off:") { "off" } else { what };
             return umbriel_screens(&[(name.to_string(), what.to_string(), val.clone())]);
         }
-        return false;
+        let mut inp = bedrock_input_load();
+        match key {
+            "niri:input/mouse|accel-speed" => inp["mouse"]["speed"] = Value::from((val.as_f64().unwrap_or(0.0).clamp(-1.0, 1.0) * 100.0).round() / 100.0),
+            "niri:input/touchpad|accel-speed" => inp["touchpad"]["speed"] = Value::from((val.as_f64().unwrap_or(0.0).clamp(-1.0, 1.0) * 100.0).round() / 100.0),
+            "niri-flat:input/mouse" => inp["mouse"]["accel_profile"] = Value::from(if val.as_bool() == Some(true) { "flat" } else { "adaptive" }),
+            _ => return false,
+        }
+        return bedrock_input_save(&inp);
     }
     if crate::umbriel::here() { return umbriel_write(key, val); }
     if crate::sway::here() { return sway_write(key, val); }
@@ -1602,7 +1669,7 @@ pub fn rows_of(v: &Value, niri: &serde_json::Map<String, Value>, page: &str) -> 
         return with_lines(crate::pages::sound_rows(&all, v).into_iter().filter(|r| shown(v, niri, &r.show)).collect());
     }
     let extra: Vec<&'static Row> = CUSTOM.iter().filter(|r| r.page == page && (r.key.is_empty() || !made.iter().any(|g| g.key == r.key))).collect();
-    let have: Vec<&'static Row> = made.into_iter().chain(extra).chain(dyn_rows(page)).filter(|r| if crate::hypr::here() { hypr_has(r.key) && hypr_shown(v, niri, r) } else if crate::mango::here() { mango_has(r.key) && mango_shown(v, niri, r) } else if crate::drift::here() { drift_has(r.key) && mango_shown(v, niri, r) } else if crate::umbriel::bedrock() { (!is_niri_key(r.key) || r.key.split_once(':').is_some_and(|x| x.1.starts_with("output \"") && !x.1.ends_with("|workspaces"))) && mango_shown(v, niri, r) } else if crate::umbriel::here() { umbriel_has(r.key) && mango_shown(v, niri, r) } else if crate::sway::here() { sway_has(r.key) && mango_shown(v, niri, r) } else { shown(v, niri, &r.show) }).filter(|r| crate::pages::keep(r.key, niri)).collect();
+    let have: Vec<&'static Row> = made.into_iter().chain(extra).chain(dyn_rows(page)).filter(|r| if crate::hypr::here() { hypr_has(r.key) && hypr_shown(v, niri, r) } else if crate::mango::here() { mango_has(r.key) && mango_shown(v, niri, r) } else if crate::drift::here() { drift_has(r.key) && mango_shown(v, niri, r) } else if crate::umbriel::bedrock() { (!is_niri_key(r.key) || BEDROCK_INPUT.contains(&r.key) || r.key.split_once(':').is_some_and(|x| x.1.starts_with("output \"") && !x.1.ends_with("|workspaces"))) && mango_shown(v, niri, r) } else if crate::umbriel::here() { umbriel_has(r.key) && mango_shown(v, niri, r) } else if crate::sway::here() { sway_has(r.key) && mango_shown(v, niri, r) } else { shown(v, niri, &r.show) }).filter(|r| crate::pages::keep(r.key, niri)).collect();
     let rows = with_lines(in_order(page, have));
     rows.into_iter().map(wm_words).collect()
 }

@@ -77,6 +77,8 @@ pub const RESTART: i32 = 9;
 pub const P_LOGOUT: i32 = 11;
 pub const P_REBOOT: i32 = 12;
 pub const P_OFF: i32 = 13;
+/// the start menu's power menu: sleep (it has the others above too)
+pub const P_SLEEP: i32 = 14;
 pub fn is_power(id: i32) -> bool { matches!(id % TILE_BASE, P_LOGOUT | P_REBOOT | P_OFF) }
 /// a tile's entry: its item's own id and this (any item can be a tile at the top or a row)
 pub const TILE_BASE: i32 = 1000;
@@ -165,7 +167,7 @@ pub const I_KEEP: i32 = 49;
 
 /// a row's icon
 fn row_icon(id: i32) -> &'static str {
-    match id { NIGHT => "nightlight", AWAKE => "coffee", LOCK => "lock", RESTART | P_REBOOT => "restart_alt", P_LOGOUT => "logout", P_OFF => "power_settings_new", 1 => "wallpaper", 3 => "widgets", 10 => "desktop_windows", 6 => "palette", 7 => "settings", W_MOVE => "open_with", W_ADD => "add", W_REMOVE => "delete",
+    match id { NIGHT => "nightlight", AWAKE => "coffee", LOCK => "lock", RESTART | P_REBOOT => "restart_alt", P_SLEEP => "bedtime", P_LOGOUT => "logout", P_OFF => "power_settings_new", 1 => "wallpaper", 3 => "widgets", 10 => "desktop_windows", 6 => "palette", 7 => "settings", W_MOVE => "open_with", W_ADD => "add", W_REMOVE => "delete",
         I_OPEN => "open_in_new", I_FOLDER => "folder_open", I_RENAME => "edit", I_COPY => "content_copy", I_TRASH | I_EMPTY | I_EMPTY_YES => "delete", I_NEW_FOLDER => "folder", I_SORT => "apps", I_KEEP => "close",
         A_NEW => "open_in_new", A_PIN => "keep", A_UNPIN => "keep_off", A_CLOSE => "close", A_END => "dangerous", A_FAV | A_UNFAV => "star", A_HIDE => "visibility_off", k if (A_ACT..A_ACT + 16).contains(&k) => "bolt", _ => "chevron_right" }
 }

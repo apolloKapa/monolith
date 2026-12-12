@@ -9,6 +9,27 @@ name="$1"
 here=$(cd "$(dirname "$0")/../.." && pwd)
 cfg="${XDG_CONFIG_HOME:-$HOME/.config}"
 
+# your icon settings from before Monolith first changed them, noted once: `monolith remove` puts
+# them back. kdeglobals is KDE Plasma's own, so without this Plasma kept Monolith's pack, which
+# the uninstaller deletes: no icons on Plasma after it
+st="${XDG_STATE_HOME:-$HOME/.local/state}/monolith"
+before="$st/icons-before"
+ini_get() {   # file section key: its value, or nothing
+    [ -f "$1" ] || return 0
+    awk -v s="[$2]" -v k="$3" '/^\[.*\]$/ { in_s = ($0 == s); next } in_s && index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }' "$1"
+}
+if [ ! -f "$before" ] && mkdir -p "$st" 2>/dev/null; then
+    {
+        printf 'gsettings\t%s\n' "$(gsettings get org.gnome.desktop.interface icon-theme 2>/dev/null | tr -d "'")"
+        for q in qt6ct qt5ct; do printf '%s\t%s\n' "$q" "$(ini_get "$cfg/$q/$q.conf" Appearance icon_theme)"; done
+        for g in gtk-3.0 gtk-4.0; do printf '%s\t%s\n' "$g" "$(ini_get "$cfg/$g/settings.ini" Settings gtk-icon-theme-name)"; done
+        printf 'kdeglobals\t%s\n' "$(ini_get "$cfg/kdeglobals" Icons Theme)"
+    } > "$before.new" && mv "$before.new" "$before"
+fi
+
+# (and the pack set here last: only places still showing it are put back, never a later choice of yours)
+mkdir -p "$st" 2>/dev/null && printf '%s\n' "$name" > "$st/icons-set"
+
 gsettings set org.gnome.desktop.interface icon-theme "$name" 2>/dev/null
 
 # key=value in [section] of an ini file: replaced, added under the section, or a new section

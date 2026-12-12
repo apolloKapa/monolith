@@ -61,9 +61,15 @@ impl<BackendData: Backend> XwmHandler for AnvilState<BackendData> {
 
     fn map_window_request(&mut self, _xwm: XwmId, window: X11Surface) {
         window.set_mapped(true).unwrap();
+        // (asked for fullscreen before it showed (_NET_WM_STATE set before the map, as most games
+        // and Wine do): fullscreen as it comes. It came up as a small floating window)
+        let wants_full = window.is_fullscreen();
         let window = WindowElement(Window::new_x11_window(window));
         window.set_ssd(false);
-        self.wm_add(window);
+        self.wm_add(window.clone());
+        if wants_full {
+            self.wm_set_fullscreen(&window, true);
+        }
     }
 
     fn property_notify(&mut self, _xwm: XwmId, window: X11Surface, property: smithay::xwayland::xwm::WmWindowProperty) {

@@ -141,7 +141,7 @@ pub struct Wm {
     /// when Bedrock started (what starts with it waits for XWayland, at most a few seconds)
     pub born: Instant,
     /// the screens as they were last placed for (names, sizes, usable parts)
-    pub screens_sig: String,
+    pub screens_sig: u64,
     /// windows' corners now (px): the config's, or Monolith's Roundness (looked at each second)
     pub corner: f64,
     pub corner_at: Instant,
@@ -192,7 +192,7 @@ impl Wm {
             ipc_at: Instant::now(),
             autostarted: false,
             born: Instant::now(),
-            screens_sig: String::new(),
+            screens_sig: 0,
             corner: 10.0,
             corner_at: Instant::now(),
             desk: Default::default(),
@@ -654,8 +654,13 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         #[cfg(feature = "xwayland")]
         if let Some(x) = w.0.x11_surface() {
             let size = if p.sized { p.rect.size } else { x.geometry().size };
-            if x.is_fullscreen() != fullscreen { let _ = x.set_fullscreen(fullscreen); }
-            let _ = x.configure(Rectangle::new(p.rect.loc, size));
+            let want = Rectangle::new(p.rect.loc, size);
+            let flip = x.is_fullscreen() != fullscreen;
+            if flip { let _ = x.set_fullscreen(fullscreen); }
+            // (told only when its box changes: it was told again at every relayout (a focus change,
+            // the bar's room as the pointer went over it), and X11 games and Wine take each for a
+            // resize, so a fullscreen game "resized randomly" as the pointer moved over the bar)
+            if flip || x.geometry() != want { let _ = x.configure(want); }
         }
     }
 
@@ -703,11 +708,19 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     /// changed. Whether something still moves (another frame wanted)
     pub fn wm_tick(&mut self) -> bool {
         // (the screens or their usable parts changed (one added, a bar's room): all placed anew)
-        let sig: String = self
-            .outputs()
-            .iter()
-            .map(|o| format!("{}:{:?}:{:?};", o.name(), self.space.output_geometry(o), layer_map_for_output(o).non_exclusive_zone()))
-            .collect();
+        // (a hash of each screen's name, place and usable part: it was a string formatted anew on
+        // every pass of the loop, a thousand and more a second with video playing)
+        let sig: u64 = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            for o in self.space.outputs() {
+                o.name().hash(&mut h);
+                self.space.output_geometry(o).map(|g| (g.loc.x, g.loc.y, g.size.w, g.size.h)).hash(&mut h);
+                let z = layer_map_for_output(o).non_exclusive_zone();
+                (z.loc.x, z.loc.y, z.size.w, z.size.h).hash(&mut h);
+            }
+            h.finish()
+        };
         if sig != self.wm.screens_sig {
             self.wm.screens_sig = sig;
             self.relayout();
@@ -1064,12 +1077,18 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         for v in ["XDG_CURRENT_DESKTOP=Bedrock", "XDG_SESSION_DESKTOP=Bedrock", "XDG_SESSION_TYPE=wayland"] {
             names.push(v.to_string());
         }
-        for v in ["XCURSOR_THEME", "XCURSOR_SIZE"] {
+        for v in ["XCURSOR_THEME", "XCURSOR_SIZE", "ELECTRON_OZONE_PLATFORM_HINT"] {
             if let Ok(x) = std::env::var(v) {
                 names.push(format!("{v}={x}"));
             }
         }
         let mut c = std::process::Command::new("dbus-update-activation-environment");
+        // (systemd: its user manager told too. The portals are its services there, started with its
+        // environment, not the bus's: without this they knew no Wayland display and no Bedrock,
+        // and screen sharing found no screens (seen on Arch))
+        if std::path::Path::new("/run/systemd/system").exists() {
+            c.arg("--systemd");
+        }
         c.args(&names).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null());
         match c.spawn() {
             // (waited for on a thread: never a zombie, never the compositor waiting)
@@ -1395,6 +1414,8 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             "reload-config" => {
                 let c = config::load();
                 let before = self.wm.mode;
+                // (mice and touchpads: Settings' speed and acceleration now, not at the next plug-in)
+                self.backend_data.pointer_settings(&c.input);
                 self.wm.apply_config(c);
                 // (the mode as it is now: the file's is only where Bedrock starts)
                 self.wm.mode = before;

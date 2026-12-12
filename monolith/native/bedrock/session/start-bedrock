@@ -21,4 +21,27 @@ export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Bedrock XDG_SESSION_DESKTOP=
 if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v dbus-run-session >/dev/null 2>&1; then
     exec dbus-run-session -- "$HOME/.local/bin/bedrock" "$@"
 fi
+# (systemd: the session's end told to the user manager, as Plasma and GNOME do through
+# graphical-session.target. The screen-sharing portals are its services and outlive a logout
+# whenever it does (an app still running, or a login again within seconds): the next session,
+# KDE Plasma's or Bedrock's own, got the old portal, still Bedrock's and on its display gone, and
+# sharing found no screens till a restart (seen on Arch). Stopped here, and Bedrock's
+# names taken out of its environment while they're still Bedrock's)
+if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+    bye() {
+        systemctl --user stop 'xdg-desktop-portal*.service' >/dev/null 2>&1
+        if systemctl --user show-environment 2>/dev/null | grep -qx 'XDG_CURRENT_DESKTOP=Bedrock'; then
+            systemctl --user unset-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP \
+                XDG_SESSION_TYPE BEDROCK_SOCKET ELECTRON_OZONE_PLATFORM_HINT XCURSOR_THEME XCURSOR_SIZE >/dev/null 2>&1
+        fi
+    }
+    "$HOME/.local/bin/bedrock" "$@" &
+    pid=$!
+    # (a signal to end the session: passed on, and Bedrock waited for again before the tidy-up)
+    trap 'kill -TERM "$pid" 2>/dev/null' HUP TERM INT
+    wait "$pid"; code=$?
+    while kill -0 "$pid" 2>/dev/null; do wait "$pid"; code=$?; done
+    bye
+    exit "$code"
+fi
 exec "$HOME/.local/bin/bedrock" "$@"

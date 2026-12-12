@@ -95,14 +95,17 @@ def build(path, monolith):
             continue
         seen.add(c.lower())
         lines.append('"%s" = "%s"' % (c, a.replace("\\", "\\\\").replace('"', '\\"')))
-    # Alt+Tab: Bedrock's own (cycle-windows): straight to the window before, no card; pressed
-    # again with Alt held, further back. Monolith's switcher card stays on Super+Tab. Yours wins
-    for c, act in (("Alt+Tab", "cycle-windows next"), ("Alt+Shift+Tab", "cycle-windows prev")):
+    # Alt+Tab: Monolith's card (each window's picture, its icon and title; Bedrock draws the
+    # pictures, IPC window-shot). It takes the keyboard and sees Alt let go itself; a quick tap
+    # goes straight back to the window before. Was Bedrock's cycle-windows, with no card. Yours wins
+    mono = monolith if monolith == "monolith" else command_of(["spawn", monolith], monolith) or "monolith"
+    for c, act in (("Alt+Tab", "spawn %s msg alttab" % mono), ("Alt+Shift+Tab", "spawn %s msg alttab back" % mono)):
         if c.lower() not in seen:
             seen.add(c.lower())
             lines.append('"%s" = "%s"' % (c, act))
     # Super tapped alone (pressed and let go, nothing else between): Monolith's launcher (the start
-    # menu in Desktop mode), as on KDE and Umbriel. Every Super+key stays as it is
+    # menu in Desktop mode), as on KDE and Umbriel; Bedrock acts on it in Desktop mode only.
+    # Every Super+key stays as it is
     if "super" not in seen:
         seen.add("super")
         lines.append('"Super" = "spawn %s msg toggle launcher"' % (monolith if monolith == "monolith" else command_of(["spawn", monolith], monolith) or "monolith"))

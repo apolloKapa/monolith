@@ -51,6 +51,13 @@ fn main() {
     std::env::set_var("XDG_CURRENT_DESKTOP", "Bedrock");
     std::env::set_var("XDG_SESSION_DESKTOP", "Bedrock");
     std::env::set_var("XDG_SESSION_TYPE", "wayland");
+    // (Electron apps as Wayland apps, unless you set it yourself: Discord as Arch and most others
+    // start it ran through XWayland, and sharing the screen sent one frozen picture with the sound
+    // going on (it could only capture XWayland's own screen). As a Wayland app it shares through
+    // the portal. This session's apps only: other desktops never see it)
+    if std::env::var_os("ELECTRON_OZONE_PLATFORM_HINT").is_none() {
+        std::env::set_var("ELECTRON_OZONE_PLATFORM_HINT", "auto");
+    }
 
     let nested = std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some();
     let backend = match args.first().map(String::as_str) {

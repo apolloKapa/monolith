@@ -37,6 +37,8 @@ HYPR_DIR="$CONF/hypr"
 SDDM_ETC=/etc; SDDM_SHARE=/usr/share/sddm
 [ "$(uname -s)" = FreeBSD ] && { SDDM_ETC=/usr/local/etc; SDDM_SHARE=/usr/local/share/sddm; }
 SDDM_CONF="$SDDM_ETC/sddm.conf.d/10-monolith.conf"
+# (read now: Monolith's state folder is gone by the time Strata's folders setting is undone)
+folders_was="$(head -n 1 "$STATE/monolith/folders-before" 2>/dev/null)"
 SDDM_THEME="$SDDM_SHARE/themes/monolith"
 
 # a yes/no question; $2 is the answer when Enter alone is pressed (or with --yes)
@@ -229,24 +231,139 @@ for f in "$CONF"/systemd/user/*.d/monolith-off.conf; do
     rm -f "$f"; rmdir "$(dirname "$f")" 2>/dev/null; n=$((n + 1))
 done
 [ "$n" -gt 0 ] && { command -v systemctl >/dev/null && systemctl --user daemon-reload 2>/dev/null; done_ "$n other shell service(s) start in niri and Hyprland again"; }
-n=0
-for f in "$CONF"/autostart/*.desktop; do
-    [ -f "$f" ] || continue
-    grep -q '^NotShowIn=.*niri;Niri;Hyprland;' "$f" || continue
-    sed -i -e 's/niri;Niri;Hyprland;//' -e '/^NotShowIn=$/d' "$f"; n=$((n + 1))
+# (autostart entries Monolith kept out of its desktops: other shells' (migrate.sh) and KDE's
+# xwaylandvideobridge (the shell). Its desktops come out of NotShowIn=, in whatever order and mix
+# they were added (only "niri;Niri;Hyprland;" was taken out, the bridge's "niri;Niri;mango;Hyprland;"
+# never). A copy of the system's entry that's then the same as it is deleted: a copy left in
+# ~/.config/autostart overrides the system's own on every desktop, KDE Plasma's too. Nothing else
+# in ~/.config/autostart is touched)
+rx=""
+for m in "$SHELL_HOME/install/modules/migrate.sh" "$(dirname "$0")/modules/migrate.sh"; do
+    [ -f "$m" ] && { rx="$(sed -n "s/^OTHER_SHELLS_RX='\(.*\)'$/\1/p" "$m" | head -n 1)"; [ -n "$rx" ] && break; }
 done
-[ "$n" -gt 0 ] && done_ "$n other shell autostart entr$([ "$n" = 1 ] && echo y || echo ies) start in niri and Hyprland again"
+n="$(MONOLITH_RX="$rx" python3 - "$CONF/autostart" "${XDG_CONFIG_DIRS:-/etc/xdg}" 2>/dev/null <<'PY'
+import os, re, sys
+auto, dirs = sys.argv[1], [d for d in sys.argv[2].split(":") if d] + ["/etc/xdg"]
+rx = os.environ.get("MONOLITH_RX", "")
+ours = {"niri", "Niri", "Hyprland", "mango"}
+n = 0
+for name in sorted(os.listdir(auto)) if os.path.isdir(auto) else []:
+    f = os.path.join(auto, name)
+    if not name.endswith(".desktop") or not os.path.isfile(f):
+        continue
+    text = open(f, encoding="utf-8", errors="replace").read()
+    ex = next((l[5:] for l in text.splitlines() if l.startswith("Exec=")), "")
+    bridge = "xwaylandvideobridge" in name.lower() or "xwaylandvideobridge" in ex.lower()
+    shell = bool(rx) and "monolith" not in ex and re.search(r"(^|[^a-z0-9])(%s)([^a-z0-9]|$)|(qs|quickshell) +(-c|--config)" % rx, ex, re.I)
+    if not (bridge or shell):
+        continue
+    out, changed = [], False
+    for l in text.split("\n"):
+        if l.startswith("NotShowIn="):
+            have = [x for x in l[10:].split(";") if x]
+            keep = [x for x in have if x not in ours]
+            if keep != have:
+                changed = True
+                if keep:
+                    out.append("NotShowIn=" + ";".join(keep) + ";")
+                continue
+        out.append(l)
+    if not changed:
+        continue
+    new = "\n".join(out)
+    sysf = next((os.path.join(d.rstrip("/"), "autostart", name) for d in dirs if os.path.isfile(os.path.join(d.rstrip("/"), "autostart", name))), None)
+    if sysf and open(sysf, encoding="utf-8", errors="replace").read().strip() == new.strip():
+        os.remove(f)
+    else:
+        open(f, "w", encoding="utf-8").write(new)
+    n += 1
+print(n)
+PY
+)"
+[ "${n:-0}" -gt 0 ] 2>/dev/null && done_ "$n autostart entr$([ "$n" = 1 ] && echo y || echo ies) Monolith kept out of its desktops start there again (copies of the system's taken away)"
 echo
 
 echo "${B}Monolith itself${X}"
 # (its colours out of the apps it coloured, while its scripts are still here)
 if [ -f "$SHELL_HOME/shell/scripts/app_colours.py" ] && command -v python3 >/dev/null; then
-    python3 "$SHELL_HOME/shell/scripts/app_colours.py" off gtk qt kitty >/dev/null 2>&1 && done_ "its colours taken out of GTK and Qt"
+    python3 "$SHELL_HOME/shell/scripts/app_colours.py" off gtk qt kitty mode >/dev/null 2>&1 && done_ "its colours taken out of GTK and Qt"
+fi
+# (your icon pack back: in GTK, Qt and KDE Plasma's own kdeglobals, where Monolith's Settings set
+# one. Only where it still shows the one Monolith set, or one of Monolith's packs, which go below:
+# a pack you picked since in Plasma stays. Nothing noted (set up before this was kept): a place
+# naming one of Monolith's packs goes back to the desktop's own default, not to a missing pack)
+if command -v python3 >/dev/null; then
+    said="$(python3 - "$STATE/monolith" "$CONF" "$DATA/icons" 2>/dev/null <<'PY'
+import configparser, os, subprocess, sys
+st, conf, icons = sys.argv[1:4]
+packs = {d for d in (os.listdir(icons) if os.path.isdir(icons) else []) if os.path.isfile(os.path.join(icons, d, ".monolith-icon-pack"))}
+def read(p):
+    try: return dict(l.rstrip("\n").split("\t", 1) for l in open(p) if "\t" in l)
+    except OSError: return {}
+before = read(os.path.join(st, "icons-before"))
+try: last = open(os.path.join(st, "icons-set")).read().strip()
+except OSError: last = ""
+mine = packs | ({last} if last else set())
+places = {"gsettings": None, "qt6ct": (conf + "/qt6ct/qt6ct.conf", "Appearance", "icon_theme"), "qt5ct": (conf + "/qt5ct/qt5ct.conf", "Appearance", "icon_theme"),
+          "gtk-3.0": (conf + "/gtk-3.0/settings.ini", "Settings", "gtk-icon-theme-name"), "gtk-4.0": (conf + "/gtk-4.0/settings.ini", "Settings", "gtk-icon-theme-name"),
+          "kdeglobals": (conf + "/kdeglobals", "Icons", "Theme")}
+def ini_edit(path, sec, key, val):
+    # (only that one line changed or taken out: the rest of the file as it is)
+    lines = open(path, encoding="utf-8", errors="replace").read().split("\n")
+    out, in_s, done = [], False, False
+    for l in lines:
+        t = l.strip()
+        if t.startswith("[") and t.endswith("]"):
+            in_s = t == "[%s]" % sec
+        elif in_s and not done and l.startswith(key + "="):
+            done = True
+            if val: out.append("%s=%s" % (key, val))
+            continue
+        out.append(l)
+    text = "\n".join(out)
+    # (nothing left but empty sections: the file was Monolith's alone, and goes, with its empty folders)
+    if all(not l.strip() or (l.strip().startswith("[") and l.strip().endswith("]")) for l in text.split("\n")):
+        os.remove(path)
+        for d in (os.path.join(os.path.dirname(path), "colors"), os.path.dirname(path)):
+            try: os.rmdir(d)
+            except OSError: pass
+        return
+    open(path, "w", encoding="utf-8").write(text)
+n = 0
+for name, where in places.items():
+    if where is None:
+        try: now = subprocess.run(["gsettings", "get", "org.gnome.desktop.interface", "icon-theme"], capture_output=True, text=True).stdout.strip().strip("'")
+        except OSError: continue
+    else:
+        path, sec, key = where
+        if not os.path.isfile(path): continue
+        cp = configparser.RawConfigParser(strict=False); cp.optionxform = str
+        try: cp.read(path)
+        except configparser.Error: continue
+        now = cp.get(sec, key) if cp.has_option(sec, key) else ""
+    if not now or now not in mine: continue
+    old = before.get(name, "")
+    if old in packs: old = ""
+    if where is None:
+        subprocess.run(["gsettings", "set", "org.gnome.desktop.interface", "icon-theme", old] if old else ["gsettings", "reset", "org.gnome.desktop.interface", "icon-theme"], stderr=subprocess.DEVNULL)
+    else:
+        ini_edit(path, sec, key, old)
+    n += 1
+print(n)
+PY
+)"
+    [ "${said:-0}" -gt 0 ] 2>/dev/null && done_ "your icon pack from before Monolith put back ($said place(s): GTK, Qt, KDE Plasma)"
 fi
 # (kitty's colours file, when it's Monolith's: emptied, so the include in kitty.conf still finds it)
 if head -n 1 "$CONF/kitty/colors.conf" 2>/dev/null | grep -q '^# Monolith'; then
     : > "$CONF/kitty/colors.conf" && done_ "its colours taken out of kitty"
 fi
+# (and gone, when no kitty.conf takes it in: it was Monolith's alone)
+if [ -f "$CONF/kitty/colors.conf" ] && [ ! -s "$CONF/kitty/colors.conf" ] && ! grep -qs 'colors\.conf' "$CONF/kitty/kitty.conf"; then
+    rm -f "$CONF/kitty/colors.conf"; rmdir "$CONF/kitty" 2>/dev/null
+fi
+# (qt6ct/qt5ct folders Monolith made, left empty by the colours taken out above)
+for q in qt6ct qt5ct; do rmdir "$CONF/$q/colors" "$CONF/$q" 2>/dev/null; done
 # the shell stops (only this user's: the Quickshell one, or the native one)
 stopped=false
 for p in $(pgrep -u "$(id -u)" -f 'quickshell -p [^ ]*/shell/shell\.qml' 2>/dev/null); do pkill -P "$p" 2>/dev/null; kill "$p" 2>/dev/null && stopped=true; done
@@ -273,7 +390,19 @@ rm -f "$DATA/applications/monolith-appimages.desktop" "$DATA/applications/monoli
 pkill -u "$(id -u)" -x strata 2>/dev/null
 rm -f "$BIN/strata" "$BIN"/.strata.* "$DATA/applications/strata.desktop" "$DATA/icons/hicolor/scalable/apps/strata.svg"
 grep -qs "strata --service" "$DATA/dbus-1/services/org.freedesktop.FileManager1.service" && rm -f "$DATA/dbus-1/services/org.freedesktop.FileManager1.service"
-[ -f "$CONF/mimeapps.list" ] && sed -i '/^inode\/directory=strata\.desktop;\?$/d' "$CONF/mimeapps.list"
+if [ -f "$CONF/mimeapps.list" ] && grep -q '^inode/directory=strata\.desktop;\?$' "$CONF/mimeapps.list"; then
+    sed -i '/^inode\/directory=strata\.desktop;\?$/d' "$CONF/mimeapps.list"
+    # (the one you had for folders before, back in its place (noted by the installer); none: your
+    # desktop's own default, Dolphin on KDE Plasma)
+    was="$folders_was"
+    if [ -n "$was" ] && [ "$was" != "strata.desktop" ] && [ "$was" != "strata.desktop;" ]; then
+        if grep -q '^\[Default Applications\]' "$CONF/mimeapps.list"; then
+            sed -i "/^\[Default Applications\]/a inode/directory=$was" "$CONF/mimeapps.list"
+        else
+            printf '\n[Default Applications]\ninode/directory=%s\n' "$was" >> "$CONF/mimeapps.list"
+        fi
+    fi
+fi
 # (its drive mounting at login, when Settings → Drives had it on)
 rm -f "$CONF/autostart/strata-automount.desktop"
 rm -rf "$CACHE/strata" "$CACHE/monolith-strata-build"

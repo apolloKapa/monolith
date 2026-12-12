@@ -287,7 +287,9 @@ impl<BackendData: Backend> AnvilState<BackendData> {
 
         self.suppressed_keys = suppressed_keys;
         // (a tap of Super: its action, the key itself handed on as it was)
-        if std::mem::take(&mut self.super_tap_fire) && matches!(action, KeyAction::None) {
+        // (only in Desktop mode, as the start menu: on the tiling layouts Super is held for keys,
+        // and a tap opening the launcher got in the way)
+        if std::mem::take(&mut self.super_tap_fire) && matches!(action, KeyAction::None) && self.wm.desk.on {
             if let Some(a) = self.wm.super_tap.clone() {
                 return KeyAction::Wm(a);
             }

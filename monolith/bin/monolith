@@ -751,6 +751,19 @@ case "$1" in
                 printf '%s\n' "# Made by Monolith: on Bedrock, what to share is picked in Monolith's picker." \
                     "[screencast]" "chooser_type=dmenu" "chooser_cmd=$here/bin/monolith share-pick" "max_fps=60" > "$c/xdg-desktop-portal-wlr/Bedrock"
             fi
+            # (portals still running from before this login (an earlier session's, or started before
+            # Bedrock told the bus and systemd about this one) know another display or none: screen
+            # sharing showed no screens, or one frame and then nothing. They're started again, fresh,
+            # as they're next asked for)
+            (sleep 1
+             if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+                 systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP DISPLAY >/dev/null 2>&1
+                 systemctl --user try-restart 'xdg-desktop-portal*.service' >/dev/null 2>&1
+             else
+                 # (by the whole command: their names are longer than pkill -x sees; the GTK and
+                 # document portals left alone)
+                 pkill -u "$(id -u)" -f '^(/[^ ]*/)?xdg-desktop-portal(-wlr)?( |$)' >/dev/null 2>&1
+             fi) >/dev/null 2>&1 &
         fi
         # (Bedrock: Monolith's keys made for it from the niri keymap, then read again)
         if [ "$2" = "--login" ] && on_bedrock; then

@@ -210,8 +210,21 @@ Rectangle {
     MouseArea { anchors.fill: parent; onClicked: pwd.forceActiveFocus() }
 
     // ── coming in: the clock first, then the password, then the corners ──
+    // (started once the picture is on the screen: at boot the first frame comes a second or two
+    // after this is made (the GPU, the screen's mode), and the coming in was over before anything
+    // showed. Now: frames reaching the screen, the wallpaper in (or none coming), then a short
+    // wait for the monitor to wake to the new mode; never more than 4 s from the start)
     property real k: 0
-    NumberAnimation on k { from: 0; to: 1; duration: 1100; easing.type: Easing.Linear }
+    property bool drawn: false
+    NumberAnimation on k { id: intro; running: false; from: 0; to: 1; duration: 1100; easing.type: Easing.Linear }
+    function comeIn() { if (!intro.running && root.k === 0) intro.start(); }
+    Connections {
+        target: root.Window.window
+        function onFrameSwapped() { if (!root.drawn) { root.drawn = true; settle.start(); } }
+    }
+    Timer { id: settle; interval: 700; onTriggered: if (wall.status !== Image.Loading) root.comeIn(); else wallWait.start() }
+    Timer { id: wallWait; interval: 100; repeat: true; onTriggered: if (wall.status !== Image.Loading) { stop(); root.comeIn(); } }
+    Timer { interval: 4000; running: true; onTriggered: root.comeIn() }
     function part(from, len) { const t = Math.max(0, Math.min(1, (k - from) / len)); return 1 - Math.pow(1 - t, 3); }
 
     QtObject { id: now; property date date: new Date() }

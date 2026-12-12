@@ -1295,6 +1295,8 @@ pub trait Backend {
     fn reset_buffers(&mut self, output: &Output);
     fn early_import(&mut self, surface: &WlSurface);
     fn update_led_state(&mut self, led_state: LedState);
+    /// the mice and touchpads connected: their settings applied again (Settings changed them)
+    fn pointer_settings(&mut self, _input: &crate::config::InputConf) {}
     /// a screen drawn off the screen for a screen capture: its RGBA pixels and size
     fn capture(
         state: &mut AnvilState<Self>,
@@ -1302,6 +1304,17 @@ pub trait Backend {
     ) -> Result<(Vec<u8>, smithay::utils::Size<i32, smithay::utils::Buffer>), String>
     where
         Self: Sized;
+    /// one window drawn alone, at most `max` across and down: its RGBA pixels and size
+    fn capture_window(
+        _state: &mut AnvilState<Self>,
+        _w: &crate::shell::WindowElement,
+        _max: (i32, i32),
+    ) -> Result<(Vec<u8>, smithay::utils::Size<i32, smithay::utils::Buffer>), String>
+    where
+        Self: Sized,
+    {
+        Err("not here".into())
+    }
     /// every screen connected, on or off, with what it can show (wlr-output-management)
     fn screens(state: &AnvilState<Self>) -> Vec<crate::outman::ScreenInfo>
     where

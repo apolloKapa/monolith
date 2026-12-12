@@ -207,6 +207,33 @@ fn answer<B: Backend>(state: &mut AnvilState<B>, req: &Value) -> Result<Value, S
         "layers" => Ok(state.ipc_layers()),
         "workspaces" => Ok(state.ipc_workspaces()),
         "windows" => Ok(state.ipc_windows()),
+        // (one window's picture, for Monolith's Alt+Tab card: drawn off the screen at most w × h,
+        // written as a PPM in the runtime folder (yours alone) and its path answered; the caller
+        // deletes it. Nothing while the screen is locked)
+        "window-shot" => {
+            if state.is_locked() {
+                return Err("locked".into());
+            }
+            let id = req["id"].as_str().and_then(|s| s.strip_prefix("win-")).and_then(|n| n.parse::<u64>().ok()).ok_or("window-shot: which window (id \"win-N\")?")?;
+            let max = (req["w"].as_i64().unwrap_or(480).clamp(16, 4096) as i32, req["h"].as_i64().unwrap_or(270).clamp(16, 4096) as i32);
+            let w = state.wm.windows.get(&id).cloned().ok_or("no such window")?;
+            let (px, size) = B::capture_window(state, &w, max)?;
+            let mut out = format!("P6\n{} {}\n255\n", size.w, size.h).into_bytes();
+            out.reserve(px.len() / 4 * 3);
+            for p in px.chunks_exact(4) {
+                // (see-through parts over black, as grim gives them)
+                let a = p[3] as u32;
+                out.extend([(p[0] as u32 * a / 255) as u8, (p[1] as u32 * a / 255) as u8, (p[2] as u32 * a / 255) as u8]);
+            }
+            let dir = std::env::var("XDG_RUNTIME_DIR").map_err(|_| "no runtime folder")?;
+            static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let path = format!("{dir}/bedrock-shot-{}-{}.ppm", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path).map_err(|e| e.to_string())?;
+            f.write_all(&out).map_err(|e| e.to_string())?;
+            Ok(json!({ "path": path, "w": size.w, "h": size.h }))
+        }
         "keyboard_layout" | "keyboard-layout" => Ok(state.ipc_keyboard()),
         "mode" => Ok(json!({ "mode": state.wm.mode.name() })),
         "version" => Ok(json!({ "name": "bedrock", "version": env!("CARGO_PKG_VERSION") })),

@@ -2,7 +2,8 @@
 """App colours (Settings -> App colours): apps take the shell's colours (as the shell shows them).
 
     app_colours.py apply TARGET...   write the colours for these targets: kitty gtk qt
-    app_colours.py off TARGET        take them away again (your own settings stay)
+    app_colours.py off TARGET...     take them away again (your own settings stay); `off mode`
+                                     puts your dark/light settings back (see mode)
     app_colours.py mode dark|light [--palette-qt]
                                      dark or light for every app (Appearance → Apps follow dark or
                                      light), even with the colours above off: GTK 3 apps get
@@ -212,6 +213,11 @@ def gtk_theme_now():
 
 
 def set_gtk_theme(name):
+    # (the theme before Monolith's own, the first time one of its slots goes on)
+    if name in SLOTS and gtk_theme_now() not in SLOTS:
+        before_note("gtk-theme", gtk_theme_now())
+        for v in ("gtk-3.0", "gtk-4.0"):
+            before_note("gtk-ini-" + v, ini_get(CONF + "/" + v + "/settings.ini", "Settings", "gtk-theme-name"))
     subprocess.run(["gsettings", "set", "org.gnome.desktop.interface", "gtk-theme", name], stderr=subprocess.DEVNULL)
     for v in ("gtk-3.0", "gtk-4.0"):
         ini_set(CONF + "/" + v + "/settings.ini", "Settings", "gtk-theme-name", name)
@@ -254,14 +260,22 @@ def gtk3_theme(c, mode):
 
 
 def set_block(path, block):
+    # (nothing to write and no file: none made)
+    if not block and not os.path.exists(path):
+        return
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    text = open(path).read() if os.path.exists(path) else ""
-    text = re.sub(re.escape(START) + r".*?" + re.escape(END) + r"\n?", "", text, flags=re.S)
+    was = open(path).read() if os.path.exists(path) else ""
+    text = re.sub(re.escape(START) + r".*?" + re.escape(END) + r"\n?", "", was, flags=re.S)
     # the block the earlier shell wrote, replaced the same way
     text = re.sub(r"/\* >>> Monolith colours.*?/\* <<< Monolith colours <<< \*/\n?", "", text, flags=re.S)
     if block:
         text = block + "\n" + text
-    open(path, "w").write(text)
+    elif not text.strip() and text != was:
+        # (only Monolith's block was in it: the file goes)
+        os.remove(path)
+        return
+    if text != was:
+        open(path, "w").write(text)
 
 
 def gtk(c, mode, on=True):
@@ -272,9 +286,23 @@ def gtk(c, mode, on=True):
     if on:
         gtk3_theme(c, mode)
     elif gtk_theme_now() in SLOTS:
-        # back to plain adw-gtk3 (or Adwaita) in the mode
-        base = "adw-gtk3" if theme_dir("adw-gtk3") else "Adwaita"
-        set_gtk_theme(base + ("-dark" if mode != "light" else ""))
+        had, name = before_take("gtk-theme")
+        if had and name and name not in SLOTS:
+            # (yours from before, as it was: the desktop setting and each settings.ini)
+            subprocess.run(["gsettings", "set", "org.gnome.desktop.interface", "gtk-theme", name], stderr=subprocess.DEVNULL)
+            for v in ("gtk-3.0", "gtk-4.0"):
+                had_ini, old = before_take("gtk-ini-" + v)
+                path = CONF + "/" + v + "/settings.ini"
+                if not had_ini:
+                    continue
+                if old is None:
+                    ini_unset(path, "Settings", "gtk-theme-name")
+                else:
+                    ini_set(path, "Settings", "gtk-theme-name", old)
+        else:
+            # (none noted: set up before this was kept) back to plain adw-gtk3 (or Adwaita) in the mode
+            base = "adw-gtk3" if theme_dir("adw-gtk3") else "Adwaita"
+            set_gtk_theme(base + ("-dark" if mode != "light" else ""))
 
 
 def grey_selection():
@@ -287,6 +315,23 @@ def grey_selection():
 
 
 def qt(c, on=True):
+    if not on:
+        # (taking it away needs no colours: the palette may be gone by then)
+        for app in ("qt6ct", "qt5ct"):
+            d = CONF + "/" + app
+            scheme = d + "/colors/Monolith.conf"
+            cfg_path = d + "/" + app + ".conf"
+            if os.path.exists(scheme):
+                os.remove(scheme)
+            # (qt6ct's palette as it was before: it pointed at the file just deleted)
+            if ini_get(cfg_path, "Appearance", "color_scheme_path") == scheme:
+                for k in ("color_scheme_path", "custom_palette"):
+                    had, old = before_take(app + ":" + k)
+                    if had and old is not None:
+                        ini_set(cfg_path, "Appearance", k, old)
+                    else:
+                        ini_unset(cfg_path, "Appearance", k)
+        return
     link = c["primary"]
     if grey_selection():
         c = dict(c)
@@ -303,10 +348,9 @@ def qt(c, on=True):
         d = CONF + "/" + app
         scheme = d + "/colors/Monolith.conf"
         cfg_path = d + "/" + app + ".conf"
-        if not on:
-            if os.path.exists(scheme):
-                os.remove(scheme)
-            continue
+        if os.path.exists(cfg_path) and ini_get(cfg_path, "Appearance", "color_scheme_path") != scheme:
+            for k in ("color_scheme_path", "custom_palette"):
+                before_note(app + ":" + k, ini_get(cfg_path, "Appearance", k))
         os.makedirs(d + "/colors", exist_ok=True)
         open(scheme, "w").write("[ColorScheme]\nactive_colors=%s\ndisabled_colors=%s\ninactive_colors=%s\n"
                                 % (", ".join(roles), ", ".join(disabled), ", ".join(roles)))
@@ -319,7 +363,7 @@ def qt(c, on=True):
         cp.set("Appearance", "color_scheme_path", scheme)
         cp.set("Appearance", "custom_palette", "true")
         with open(cfg_path, "w") as f:
-            cp.write(f, space_around_delimiters=False)
+            write_ini(cp, f)
 
 
 # plain greys for Qt in either mode (only the accent comes from the palette)
@@ -332,6 +376,78 @@ GREYS = {
               "surface_container": "#d9d9de", "surface_container_high": "#ececf0", "surface_container_highest": "#ffffff",
               "on_surface": "#1b1b1f", "outline": "#777981"},
 }
+
+
+# what was there before Monolith's colours took over (your GTK theme, qt6ct's palette): noted the
+# first time, put back exactly when they're switched off (Settings, or `monolith remove`). They were
+# set to plain adw-gtk3 / Adwaita instead, on every desktop (KDE's GTK apps too), and qt6ct was left
+# pointing at a deleted colour file
+BEFORE = STATE + "/colours-before.json"
+
+
+def before_load():
+    try:
+        return json.load(open(BEFORE))
+    except (OSError, ValueError):
+        return {}
+
+
+def before_note(key, value):
+    b = before_load()
+    if key in b:
+        return
+    b[key] = value
+    os.makedirs(STATE, exist_ok=True)
+    json.dump(b, open(BEFORE, "w"))
+
+
+def before_take(key):
+    """the value noted, and forgotten (absent: (False, None))"""
+    b = before_load()
+    if key not in b:
+        return False, None
+    v = b.pop(key)
+    json.dump(b, open(BEFORE, "w"))
+    return True, v
+
+
+def write_ini(cp, f):
+    """configparser's text without the blank line it ends a file with: a file of yours is left as it was"""
+    import io
+    buf = io.StringIO()
+    cp.write(buf, space_around_delimiters=False)
+    f.write(buf.getvalue().rstrip("\n") + "\n")
+
+
+def ini_get(path, section, key):
+    cp = configparser.RawConfigParser()
+    cp.optionxform = str
+    try:
+        cp.read(path)
+        return cp.get(section, key) if cp.has_option(section, key) else None
+    except configparser.Error:
+        return None
+
+
+def ini_unset(path, section, key):
+    cp = configparser.RawConfigParser()
+    cp.optionxform = str
+    if not os.path.exists(path):
+        return
+    try:
+        cp.read(path)
+    except configparser.Error:
+        return
+    if cp.has_option(section, key):
+        cp.remove_option(section, key)
+        if not cp.has_section(section) or not cp.options(section):
+            cp.remove_section(section)
+        # (nothing left: the file Monolith made goes too)
+        if not cp.sections():
+            os.remove(path)
+            return
+        with open(path, "w") as f:
+            write_ini(cp, f)
 
 
 def ini_set(path, section, key, value):
@@ -347,13 +463,35 @@ def ini_set(path, section, key, value):
     cp.set(section, key, value)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as f:
-        cp.write(f, space_around_delimiters=False)
+        write_ini(cp, f)
+
+
+def gs_get(key):
+    try:
+        return subprocess.run(["gsettings", "get", "org.gnome.desktop.interface", key], capture_output=True, text=True).stdout.strip().strip("'")
+    except OSError:
+        return ""
+
+
+def mine_set(key, value):
+    """what Monolith set last (always rewritten): `off mode` puts yours back only where it's still this"""
+    b = before_load()
+    b["mine-" + key] = value
+    os.makedirs(STATE, exist_ok=True)
+    json.dump(b, open(BEFORE, "w"))
 
 
 def follow(mode, palette_qt, own_gtk=False):
     dark = mode != "light"
     gs = ["gsettings", "set", "org.gnome.desktop.interface"]
-    subprocess.run(gs + ["color-scheme", "prefer-dark" if dark else "prefer-light"], stderr=subprocess.DEVNULL)
+    # (yours from before, noted once: `monolith remove` and switching this off put them back.
+    # GTK apps on every desktop read these, KDE Plasma's too)
+    before_note("color-scheme", gs_get("color-scheme"))
+    for v in ("gtk-3.0", "gtk-4.0"):
+        before_note("gtk-dark-" + v, ini_get(CONF + "/" + v + "/settings.ini", "Settings", "gtk-application-prefer-dark-theme"))
+    scheme = "prefer-dark" if dark else "prefer-light"
+    subprocess.run(gs + ["color-scheme", scheme], stderr=subprocess.DEVNULL)
+    mine_set("color-scheme", scheme)
     # GTK 3 only changes with its theme: adw-gtk3 / Adwaita in the right variant (a theme of
     # your own, anything else, is left as it is)
     cur = gtk_theme_now()
@@ -376,8 +514,10 @@ def follow(mode, palette_qt, own_gtk=False):
         if base == "adw-gtk3" and not any(os.path.isdir(d + "/adw-gtk3") for d in ("/usr/share/themes", HOME + "/.themes", HOME + "/.local/share/themes")):
             base = "Adwaita"
         set_gtk_theme(base + ("-dark" if dark else ""))
+        mine_set("gtk-theme", base + ("-dark" if dark else ""))
     for v in ("gtk-3.0", "gtk-4.0"):
         ini_set(CONF + "/" + v + "/settings.ini", "Settings", "gtk-application-prefer-dark-theme", "1" if dark else "0")
+    mine_set("gtk-dark", "1" if dark else "0")
     # Qt: a plain palette in the mode (unless the shell's own colours are already there)
     if not palette_qt:
         try:
@@ -391,6 +531,46 @@ def follow(mode, palette_qt, own_gtk=False):
         qt(c)
 
 
+def unfollow():
+    """`off mode`: dark or light set back to yours, where it's still what Monolith set (a change you
+    made since, in KDE Plasma's settings or anywhere, stays)"""
+    b = before_load()
+    def take(key):
+        had, v = before_take(key)
+        return had, v
+    gs = ["gsettings", "set", "org.gnome.desktop.interface"]
+    had, old = take("color-scheme")
+    if had and old and gs_get("color-scheme") == b.get("mine-color-scheme"):
+        subprocess.run(gs + ["color-scheme", old], stderr=subprocess.DEVNULL)
+    mine_theme = b.get("mine-gtk-theme")
+    if mine_theme and gtk_theme_now() == mine_theme:
+        had, name = before_take("gtk-theme")
+        if had and name and name not in SLOTS:
+            subprocess.run(gs + ["gtk-theme", name], stderr=subprocess.DEVNULL)
+            for v in ("gtk-3.0", "gtk-4.0"):
+                had_ini, old = before_take("gtk-ini-" + v)
+                if not had_ini:
+                    continue
+                path = CONF + "/" + v + "/settings.ini"
+                if old is None:
+                    ini_unset(path, "Settings", "gtk-theme-name")
+                else:
+                    ini_set(path, "Settings", "gtk-theme-name", old)
+    for v in ("gtk-3.0", "gtk-4.0"):
+        had, old = before_take("gtk-dark-" + v)
+        path = CONF + "/" + v + "/settings.ini"
+        if not had or ini_get(path, "Settings", "gtk-application-prefer-dark-theme") != b.get("mine-gtk-dark"):
+            continue
+        if old is None:
+            ini_unset(path, "Settings", "gtk-application-prefer-dark-theme")
+        else:
+            ini_set(path, "Settings", "gtk-application-prefer-dark-theme", old)
+    b = before_load()
+    for k in [k for k in b if k.startswith("mine-")]:
+        b.pop(k)
+    json.dump(b, open(BEFORE, "w")) if os.path.exists(BEFORE) else None
+
+
 def main():
     if len(sys.argv) < 3:
         sys.exit(__doc__)
@@ -398,7 +578,14 @@ def main():
     if cmd == "mode":
         follow(targets[0], "--palette-qt" in targets, "--own-gtk" in targets)
         return
-    c, mode = palette()
+    if cmd == "off":
+        # (the palette may be gone or broken by now: taking things away doesn't need it)
+        try:
+            c, mode = palette()
+        except (OSError, ValueError, AttributeError):
+            c, mode = {}, "dark"
+    else:
+        c, mode = palette()
     if cmd == "apply":
         for t in targets:
             {"kitty": lambda: kitty(c, mode), "gtk": lambda: gtk(c, mode), "qt": lambda: qt(c)}.get(t, lambda: None)()
@@ -408,6 +595,8 @@ def main():
                 gtk(c, mode, False)
             elif t == "qt":
                 qt(c, False)
+            elif t == "mode":
+                unfollow()
             elif t == "kitty":
                 fp = CONF + "/foot/colors.ini"
                 if os.path.exists(fp) and open(fp).read().startswith("# Monolith"):

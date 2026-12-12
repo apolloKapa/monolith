@@ -236,7 +236,14 @@ PY
 app_write() {
     mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}"
     case "$1" in
-        files) xdg-mime default "$2" inode/directory 2>/dev/null ;;
+        files)
+            # (the one you had set for folders, noted once: `monolith remove` puts it back. Your
+            # mimeapps.list is every desktop's, KDE Plasma's too)
+            local mime="${XDG_CONFIG_HOME:-$HOME/.config}/mimeapps.list" note="${XDG_STATE_HOME:-$HOME/.local/state}/monolith/folders-before"
+            if [ ! -f "$note" ] && mkdir -p "${note%/*}" 2>/dev/null; then
+                sed -n '/^\[Default Applications\]/,/^\[/{s/^inode\/directory=//p}' "$mime" 2>/dev/null | head -n 1 > "$note"
+            fi
+            xdg-mime default "$2" inode/directory 2>/dev/null ;;
         browser) xdg-settings set default-web-browser "$2" 2>/dev/null \
                      || xdg-mime default "$2" x-scheme-handler/http x-scheme-handler/https text/html 2>/dev/null ;;
         terminal) python3 - "${XDG_CONFIG_HOME:-$HOME/.config}/monolith/next.json" "$2" <<'PY'

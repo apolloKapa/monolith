@@ -142,6 +142,8 @@ pub struct UdevData {
     pointer_image: crate::cursor::Cursor,
     debug_flags: DebugFlags,
     keyboards: Vec<smithay::reexports::input::Device>,
+    /// mice and touchpads: Settings' changes applied to them as they come (input.toml)
+    pointers: Vec<smithay::reexports::input::Device>,
 }
 
 impl UdevData {
@@ -195,6 +197,16 @@ impl Backend for UdevData {
         let primary = state.backend_data.primary_gpu;
         let mut r = state.backend_data.gpus.single_renderer(&primary).map_err(|e| e.to_string())?;
         crate::screencopy::capture_gles(r.as_mut(), &state.space, output)
+    }
+
+    fn capture_window(
+        state: &mut AnvilState<UdevData>,
+        w: &crate::shell::WindowElement,
+        max: (i32, i32),
+    ) -> Result<(Vec<u8>, smithay::utils::Size<i32, smithay::utils::Buffer>), String> {
+        let primary = state.backend_data.primary_gpu;
+        let mut r = state.backend_data.gpus.single_renderer(&primary).map_err(|e| e.to_string())?;
+        crate::screencopy::capture_window_gles(r.as_mut(), w, max)
     }
 
     fn screens(state: &AnvilState<UdevData>) -> Vec<crate::outman::ScreenInfo> {
@@ -325,6 +337,12 @@ impl Backend for UdevData {
             keyboard.led_update(led_state.into());
         }
     }
+
+    fn pointer_settings(&mut self, input: &crate::config::InputConf) {
+        for d in self.pointers.iter_mut() {
+            pointer_settings(d, input);
+        }
+    }
 }
 
 pub fn run_udev() {
@@ -382,6 +400,7 @@ pub fn run_udev() {
         fps_texture: None,
         debug_flags: DebugFlags::empty(),
         keyboards: Vec::new(),
+        pointers: Vec::new(),
     };
     let mut state = AnvilState::init(display, event_loop.handle(), data, true);
 
@@ -416,6 +435,7 @@ pub fn run_udev() {
                 // (a mouse or touchpad: your settings for it, [input.mouse] / [input.touchpad])
                 if device.has_capability(DeviceCapability::Pointer) {
                     pointer_settings(device, &data.wm.config.input);
+                    data.backend_data.pointers.push(device.clone());
                 }
                 if device.has_capability(DeviceCapability::Keyboard) {
                     if let Some(led_state) = data.seat.get_keyboard().map(|keyboard| keyboard.led_state()) {
@@ -427,6 +447,7 @@ pub fn run_udev() {
                 if device.has_capability(DeviceCapability::Keyboard) {
                     data.backend_data.keyboards.retain(|item| item != device);
                 }
+                data.backend_data.pointers.retain(|item| item != device);
             }
 
             crate::redraw::dirty();
@@ -659,6 +680,7 @@ pub fn run_udev() {
             // the windows, panels, focus or pointer aren't where they were: a change made some
             // way that said nothing (an X11 window mapped, a timer in the WM))
             let now = state.scene_sig();
+            crate::redraw::loop_stats(own.elapsed());
             let said = crate::redraw::take();
             if said || moving || now != scene {
                 scene = now;
@@ -1937,13 +1959,16 @@ fn pointer_settings(device: &mut smithay::reexports::input::Device, input: &crat
     use smithay::reexports::input::AccelProfile;
     let touchpad = device.config_tap_finger_count() > 0;
     let c = if touchpad { &input.touchpad } else { &input.mouse };
-    if let Some(p) = c.accel_profile.as_deref() {
-        let profile = if p.eq_ignore_ascii_case("flat") { AccelProfile::Flat } else { AccelProfile::Adaptive };
-        let _ = device.config_accel_set_profile(profile);
+    // (a mouse: no acceleration unless you set it, as games and most people want it; a touchpad
+    // keeps libinput's own. Applied again when Settings changes it: what's no longer set goes
+    // back to that)
+    let profile = c.accel_profile.as_deref().or(if touchpad { None } else { Some("flat") });
+    match profile {
+        Some(p) if p.eq_ignore_ascii_case("flat") => { let _ = device.config_accel_set_profile(AccelProfile::Flat); }
+        Some(_) => { let _ = device.config_accel_set_profile(AccelProfile::Adaptive); }
+        None => { if let Some(p) = device.config_accel_default_profile() { let _ = device.config_accel_set_profile(p); } }
     }
-    if let Some(v) = c.speed {
-        let _ = device.config_accel_set_speed(v.clamp(-1.0, 1.0));
-    }
+    let _ = device.config_accel_set_speed(c.speed.unwrap_or(0.0).clamp(-1.0, 1.0));
     if let Some(v) = c.natural_scroll {
         let _ = device.config_scroll_set_natural_scroll_enabled(v);
     }

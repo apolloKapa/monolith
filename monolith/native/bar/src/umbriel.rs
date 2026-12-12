@@ -63,6 +63,19 @@ fn ask(req: &Value) -> Option<Value> {
     v.as_object().filter(|o| o.contains_key("ok")).map(|o| o["ok"].clone())
 }
 
+/// Bedrock: a window's picture (window-shot), at most w × h; the PPM's bytes (its file deleted)
+pub fn window_shot(name: &str, w: u32, h: u32) -> Option<Vec<u8>> {
+    let v = ask(&json!({ "cmd": "window-shot", "id": name, "w": w, "h": h }))?;
+    let path = v["path"].as_str()?.to_string();
+    // (only a file of Bedrock's in the runtime folder is read and deleted)
+    let dir = std::env::var("XDG_RUNTIME_DIR").ok()?;
+    let p = std::path::Path::new(&path);
+    if p.parent() != Some(std::path::Path::new(&dir)) || !p.file_name()?.to_string_lossy().starts_with("bedrock-shot-") { return None; }
+    let bytes = std::fs::read(p).ok();
+    let _ = std::fs::remove_file(p);
+    bytes
+}
+
 /// one of Umbriel's actions with its fields (`window-close` and `{"window": "…"}`), on a thread:
 /// nothing waits for it
 pub fn act(action: &str, fields: Value) {

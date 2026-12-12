@@ -3,6 +3,22 @@
 What changed in the newest versions of Monolith, newest first: the latest and the 4 before it
 (older ones aren't kept). The shell shows this in Settings → Updates & about.
 
+## 8.0.2 (12 December 2026)
+- Screen sharing on systemd distros (Arch, Fedora, …): after logging out of Bedrock, the next session (Bedrock's or KDE Plasma's) found no screens to share, or sent one frozen picture, until a restart. The sharing portal outlived the session, still set up for Bedrock and its display that was gone. Bedrock now hands its session to systemd when it starts, restarts the portals then, and stops them as it ends.
+- `monolith remove` leaves your other desktops (KDE Plasma, GNOME, …) as they were before Monolith: your icon pack comes back in KDE Plasma's settings, GTK and Qt (Plasma kept Monolith's pack, which the remover deletes: no icons), your GTK theme and dark or light setting too (they went to plain Adwaita), qt6ct its own palette, Dolphin (or whichever you had) opens folders again instead of nothing, and the autostart copies Monolith made (KDE's Xwayland video bridge, other shells' entries) are undone. Files and folders Monolith made only for itself go too. Something you changed since in Plasma stays as you set it.
+- Switching Monolith's app colours, or Apps follow dark or light, off in Settings puts back your GTK theme, dark or light setting and qt6ct palette from before too.
+- Alt+Tab on Bedrock shows Monolith's card, with a picture of each window (Bedrock draws them), its icon and title; a quick Alt+Tab still goes straight back to the last window. It only cycled the windows, with no card.
+- Bedrock: Settings → Keyboard & mouse has Mouse speed, No acceleration and Touchpad speed again, applied at once. A mouse has no acceleration unless you turn it on.
+- Bedrock: the Super key alone opens the start menu only in Desktop mode.
+- Bedrock: an X11 game is no longer told its size again at every focus change or move of the bar (some took each one for a resize), and one that asks for fullscreen before it shows starts fullscreen.
+- Bedrock: Electron apps get the Wayland hint in its sessions, and each pass of its main loop does less work.
+- The start menu's power button opens a small menu (Lock, Sleep, Log out, Restart, Shut down), as on Windows and KDE Plasma. Its choices, and those in the power list, play the shutting-down animation.
+- The Frame style's bar no longer shows cut off at the screen's edge while it slides away (Super+A).
+- Transparency shows on only when the panels really are see-through. It was on by default with the panels at full opacity, so it seemed to do nothing either way; turning it on now makes them see-through (75 %).
+- The taskbar's first apps are only ones you have: LibreWolf, Thunar and kitty were pinned whenever the installer hadn't put your picks there.
+- Wallpapers install much faster: the pictures are fetched six at a time, straight from GitHub, without downloading the whole pack's history first.
+- The login screen's intro slides in once the screen shows it; it had already played before the first picture appeared.
+
 ## 8.0.1 (12 December 2026)
 - Bedrock: a window with Bedrock's title bar took every click higher than its bar's bottom edge, across the whole screen: pressing on the desktop or another window above that line picked it up and moved it. The bar now only takes its own strip.
 - Bedrock, Desktop mode: dragging a maximised window by the app's own title bar (Discord, Chrome, VS Code, Obsidian) brings it back to its size under the pointer, where you held it. It kept its full size and jumped so its top-left corner was at the pointer.
@@ -78,18 +94,3 @@ What changed in the newest versions of Monolith, newest first: the latest and th
 - Umbriel: each screen's number of workspaces, as on niri (Settings → Workspaces).
 - Brightness: each monitor's level is kept, and set back when the monitor forgets it: after standby, plugged in again, or at the next login on any desktop.
 - Settings: switches take a click again with a sensitive mouse; a few pixels of movement while clicking counted as a drag, and the switch didn't change.
-
-## 7.5.7 (11 December 2026)
-- About, at the very bottom of Settings → General → Updates & about: Monolith's logo and version, then your computer: your distro's logo and name, the kernel, and its specs (computer model, processor, graphics, memory, screens, desktop and how long it's been on). It replaces the small "This PC" card at the top, and reads the specs on OpenBSD and FreeBSD too.
-- Settings → Windows → Window opacity, and Other windows' opacity (#29): app windows see-through, the focused one and the rest, on niri, Hyprland, mango and DriftWM (sway: one opacity for every window, it has no other). Both at 100 %, nothing in your desktop's config changes.
-- The shutdown, restart, log-out and sleep animation speaks your language (#28).
-- New style: Aqua Aero, Frutiger Aero under the sea (Settings → Styles, next to Frutiger Aero). Aqua glass, and the menus are a little aquarium behind it: tropical fish swim across them at their own depths (in the glass: under the text, seen through the cards), seaweed sways along the bottom of the bigger ones, bubbles rise, and sunlight ripples through the top as under a water surface. Fish and Water light are its own settings; everything of Frutiger Aero (Reflections, bubble animations, light rays) is there too, and its floating bubbles over the wallpaper are a switch of their own, off as made. The quick menu, the launcher and Settings keep their picture and only lay the moving sea on each frame (at Ambient smoothness, 30 a second as made), the way Cyberpunk's lines go: drawn whole for it, they went at about 10 frames a second and held the rest of the shell up.
-- OpenBSD and FreeBSD: switching menus no longer starts a stream of helper programs. The battery and charger answers are kept (apm ran about four times a second all day), fixed system values are asked once, memory every 5 seconds, the sound level in one call (and less often when there's no sound device), and nmcli or powerprofilesctl aren't tried where they aren't installed. About half the processor time it took before.
-- OpenBSD and FreeBSD terminal: foot gets Monolith's font size, padding and colours, fastfetch greets in foot and in ksh, its layout is measured right, the distro line works without os-release, and the session gets a UTF-8 text locale when there's none.
-- Installer: on the Packages page each package says "New" (it will be installed) or "Installed" (already there), in every language; it said "to install" and "installed".
-
-## 7.5.6 (10 December 2026)
-- FreeBSD: the installer stopped at once on a FreeBSD without git ("sudo: dnf: command not found", then "Couldn't download apolloKapa/monolith"): it got git with Fedora's dnf there. It uses pkg now (and pkg_add on OpenBSD), and says so plainly when git can't be had. The README's (and the site's) first step as root is one line now, with git in it and no name to fill in.
-- The wallpaper's colours (Matugen) sometimes stayed the last picture's: a wallpaper changed while the shell was starting or away kept the old colours until the next change. At the start the colours are made again when they aren't the wallpaper's, and a picture changed in place (the same file name) counts as a new one.
-- Liquid Glass: a notification picked up to throw away was all but invisible (its faint tint alone, no glass behind it). The card in the hand is a pane of glass like the one in the stack.
-- DriftWM: the left-right arrows stayed on the pointer over empty space after passing a window's edge. That's DriftWM's: it keeps its resize cursor over a layer (the shell's wallpaper) and ignores the shell's own; a fix for DriftWM is written; until DriftWM has it, moving the pointer over a window and off again puts the arrow back.

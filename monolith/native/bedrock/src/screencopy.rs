@@ -213,3 +213,32 @@ pub fn capture_gles(renderer: &mut GlesRenderer, space: &Space<WindowElement>, o
     let bytes = renderer.map_texture(&map).map_err(|e| e.to_string())?.to_vec();
     Ok((bytes, size))
 }
+
+/// one window drawn alone, off the screen, at most `max` pixels across and down (Monolith's
+/// Alt+Tab previews: `bedrock` IPC window-shot). Its own picture, without Bedrock's border, title
+/// bar or rounding; its RGBA pixels and size
+pub fn capture_window_gles(renderer: &mut GlesRenderer, w: &WindowElement, max: (i32, i32)) -> Result<(Vec<u8>, Size<i32, BufferCoords>), String> {
+    use smithay::backend::renderer::element::{surface::WaylandSurfaceRenderElement, AsRenderElements};
+    use smithay::desktop::space::SpaceElement;
+    use smithay::utils::{Point, Scale, Transform};
+    let geo = SpaceElement::geometry(&w.0);
+    if geo.size.w <= 0 || geo.size.h <= 0 {
+        return Err("window not drawn yet".into());
+    }
+    // (made to fit, never bigger than the window itself)
+    let k = (max.0 as f64 / geo.size.w as f64).min(max.1 as f64 / geo.size.h as f64).clamp(0.05, 1.0);
+    let scale = Scale::from(k);
+    let size: Size<i32, Physical> = (((geo.size.w as f64 * k).round() as i32).max(1), ((geo.size.h as f64 * k).round() as i32).max(1)).into();
+    // (the window's own box at the corner: what's round it (a GTK shadow) left out)
+    let at: Point<i32, Physical> = Point::<i32, Logical>::from((-geo.loc.x, -geo.loc.y)).to_physical_precise_round(scale);
+    let elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> = AsRenderElements::<GlesRenderer>::render_elements(&w.0, renderer, at, scale, 1.0);
+    let bsize: Size<i32, BufferCoords> = (size.w, size.h).into();
+    let mut tex: GlesTexture = Offscreen::<GlesTexture>::create_buffer(renderer, Fourcc::Abgr8888, bsize).map_err(|e| e.to_string())?;
+    let mut fb = renderer.bind(&mut tex).map_err(|e| e.to_string())?;
+    // (the elements take their size from the scale they're drawn at: the picture's, not 1)
+    let mut tracker = OutputDamageTracker::new(size, k, Transform::Normal);
+    tracker.render_output(renderer, &mut fb, 0, &elements, [0.0, 0.0, 0.0, 0.0]).map_err(|e| format!("{e:?}"))?;
+    let map = renderer.copy_framebuffer(&fb, Rectangle::from_size(bsize), Fourcc::Abgr8888).map_err(|e| e.to_string())?;
+    let bytes = renderer.map_texture(&map).map_err(|e| e.to_string())?.to_vec();
+    Ok((bytes, bsize))
+}

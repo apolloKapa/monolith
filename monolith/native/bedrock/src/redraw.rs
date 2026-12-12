@@ -97,6 +97,28 @@ pub fn trace_frame(output: &str, took: Duration, moving: bool) {
 }
 
 /// the main loop's own work after its events (moving windows along, the scene's look): said when slow
+/// BEDROCK_REDRAW_LOG: the main loop's own work per pass (the WM's tick, the space, the scene's
+/// signature), summed and said every 5 s with the passes, to measure what each pass costs
+pub fn loop_stats(took: Duration) {
+    use std::sync::atomic::AtomicU64;
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("BEDROCK_REDRAW_LOG").is_some()) {
+        return;
+    }
+    static N: AtomicU64 = AtomicU64::new(0);
+    static NS: AtomicU64 = AtomicU64::new(0);
+    static SINCE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    N.fetch_add(1, Ordering::Relaxed);
+    NS.fetch_add(took.as_nanos() as u64, Ordering::Relaxed);
+    let mut g = SINCE.lock().unwrap_or_else(|e| e.into_inner());
+    let t = g.get_or_insert_with(std::time::Instant::now);
+    if t.elapsed() >= Duration::from_secs(5) {
+        let (n, ns) = (N.swap(0, Ordering::Relaxed), NS.swap(0, Ordering::Relaxed));
+        tracing::info!("loop: {n} passes in 5 s, their own work {:.1} ms in all ({:.1} µs each)", ns as f64 / 1e6, if n > 0 { ns as f64 / n as f64 / 1e3 } else { 0.0 });
+        *t = std::time::Instant::now();
+    }
+}
+
 pub fn trace_loop(took: Duration) {
     if FRAME_TRACE.load(Ordering::Relaxed) && took >= SLOW {
         tracing::info!("frames: the main loop's own work took {:.2} ms", took.as_secs_f64() * 1000.0);
