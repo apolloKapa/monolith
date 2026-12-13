@@ -2887,5 +2887,11 @@
  "Copy as Nix": "Копіювати як Nix",
  "Your settings as NixOS's programs.monolith.settings, copied to paste into your configuration": "Ваші налаштування як programs.monolith.settings для NixOS, скопійовані, щоб вставити в конфігурацію",
  "Copied as Nix": "Скопійовано як Nix",
- "Paste it into your NixOS configuration: it's put into your settings at each login": "Вставте це в конфігурацію NixOS: застосовується при кожному вході"
+ "Paste it into your NixOS configuration: it's put into your settings at each login": "Вставте це в конфігурацію NixOS: застосовується при кожному вході",
+ "Goodbye's words": "Слова прощання",
+ "Their colour: the style's own (white, TV's green), white, your accent or a colour of yours": "Їхній колір: власний колір стилю (білий, у TV зелений), білий, твій акцентний колір або твій власний",
+ "Your colour": "Твій колір",
+ "As #rrggbb": "У форматі #rrggbb",
+ "Other desktops": "Інші стільниці",
+ "Install another desktop or set Monolith up on one you have; your settings come along": "Встановіть іншу стільницю або налаштуйте Monolith на наявній; ваші налаштування перейдуть разом"
 }

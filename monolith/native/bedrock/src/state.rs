@@ -1291,6 +1291,9 @@ pub fn take_presentation_feedback(
 pub trait Backend {
     const HAS_RELATIVE_MOTION: bool = false;
     const HAS_GESTURES: bool = false;
+    /// a session of its own (from the login screen), not a window in another desktop: only then
+    /// are the user manager's names and the screen-sharing portals Bedrock's to change
+    const OWN_SESSION: bool = false;
     fn seat_name(&self) -> String;
     fn reset_buffers(&mut self, output: &Output);
     fn early_import(&mut self, surface: &WlSurface);
@@ -1301,6 +1304,7 @@ pub trait Backend {
     fn capture(
         state: &mut AnvilState<Self>,
         output: &Output,
+        pointer: Option<crate::screencopy::PointerShot>,
     ) -> Result<(Vec<u8>, smithay::utils::Size<i32, smithay::utils::Buffer>), String>
     where
         Self: Sized;

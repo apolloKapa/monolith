@@ -469,13 +469,7 @@ pub fn part(p: &mut Painter, pm: Option<&mut PixmapMut>, kind: &str, x: f32, y: 
                         "solid" => { edged(pm, mx + 5.0, my + 5.0, mw - 10.0, 13.0, 6.5, t.frame, 1.0, alpha(t.text, 0.08), s); bits(pm, mx + 6.0, my + 6.0, mw - 12.0, 11.0, "all"); }
                         _ => { for (part, px_, pw_) in [("left", 5.0, 38.0), ("middle", (mw - 30.0) / 2.0, 30.0), ("right", mw - 35.0, 30.0)] { edged(pm, mx + px_, my + 5.0, pw_, 13.0, 6.5, t.frame, 1.0, alpha(t.text, 0.08), s); bits(pm, mx + px_ + 1.0, my + 6.0, pw_ - 2.0, 11.0, part); } }
                     }
-                    if on {
-                        // (its corner as far in as the card's: on its little screen's corner)
-                        let (kx, ky) = (cx + cw - pad - 16.0, cy + pad - 6.0);
-                        Painter::pill(pm, (kx - 11.0) * s, (ky - 11.0) * s, 22.0 * s, 22.0 * s, 11.0 * s, t.acc_box);
-                        Painter::pill(pm, (kx - 9.0) * s, (ky - 9.0) * s, 18.0 * s, 18.0 * s, 9.0 * s, t.accent);
-                        glyph_f(p, pm, "check", kx, ky, 14.0, t.on_accent, s, false);
-                    }
+                    // (the one picked: its outline alone. A tick in a disc sat over its little screen's corner too)
                     let tx = cx + pad.max(12.0);
                     p.text_k(pm, name, tx * s, ny * s, 12.0 * s, if on { t.on_acc_box } else { t.text }, 5);
                     for (k, l) in wrap(p, desc, 9.0 * s, (cw - 2.0 * pad.max(12.0)) * s).iter().take(2).enumerate() { p.text_k(pm, l, tx * s, (ny + 16.0 + k as f32 * 12.0) * s, 9.0 * s, t.sub, 0); }

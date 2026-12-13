@@ -317,6 +317,7 @@ def grey_selection():
 def qt(c, on=True):
     if not on:
         # (taking it away needs no colours: the palette may be gone by then)
+        luciole_safe(c, False)
         for app in ("qt6ct", "qt5ct"):
             d = CONF + "/" + app
             scheme = d + "/colors/Monolith.conf"
@@ -332,6 +333,7 @@ def qt(c, on=True):
                     else:
                         ini_unset(cfg_path, "Appearance", k)
         return
+    luciole_safe(c)
     link = c["primary"]
     if grey_selection():
         c = dict(c)
@@ -364,6 +366,88 @@ def qt(c, on=True):
         cp.set("Appearance", "custom_palette", "true")
         with open(cfg_path, "w") as f:
             write_ini(cp, f)
+
+
+# Luciole (Noctalia's file manager): neither GTK nor Qt, it reads its own palette file and saves
+# a change in it live. With none it used its built-in one, whose hover is a strong pink (#35, #46)
+LUCIOLE_ROLES = ["primary", "on_primary", "primary_container", "on_primary_container", "secondary", "on_secondary",
+                 "secondary_container", "on_secondary_container", "tertiary", "on_tertiary", "tertiary_container",
+                 "on_tertiary_container", "error", "on_error", "error_container", "on_error_container", "surface",
+                 "surface_container_low", "surface_container", "surface_container_high", "surface_container_highest",
+                 "on_surface", "on_surface_variant", "outline_variant", "shadow", "scrim"]
+LUCIOLE_MARK = "# Monolith: the shell's colours (Settings → Colours). Written again when they change."
+
+
+def luciole_files():
+    """the palette files of the Lucioles installed: the usual one, and a Snap's own config"""
+    import shutil
+    out = []
+    if shutil.which("luciole") or os.path.isdir(CONF + "/luciole"):
+        out.append(CONF + "/luciole/colors.toml")
+    snap = HOME + "/snap/luciole/current/.config/luciole"
+    if os.path.isdir(snap):
+        out.append(snap + "/colors.toml")
+    return out
+
+
+def luciole_safe(c, on=True):
+    """luciole(), its failure kept to itself: a folder it can't write (a read-only Nix or
+    home-manager link) stopped every Qt app getting its colours, and turning them off too"""
+    try:
+        luciole(c, on)
+    except Exception as e:
+        print(f"Luciole colours not written: {e}", file=sys.stderr)
+
+
+def luciole(c, on=True):
+    """~/.config/luciole/colors.toml in the shell's colours; under the pointer a soft grey with Grey
+    selections, else a light wash of the accent. A file of your own is kept beside it and put back
+    when this goes"""
+    for path in luciole_files():
+        keep = path + ".before-monolith"
+        mine = os.path.exists(path) and open(path, errors="replace").read().startswith(LUCIOLE_MARK)
+        if not on:
+            if mine:
+                os.remove(path)
+                if os.path.exists(keep):
+                    os.rename(keep, path)
+            continue
+        if not c.get("surface") or not c.get("on_surface"):
+            continue
+        dark = luminance(c["surface"]) < 0.4
+        acc = c.get("primary", c["on_surface"])
+        full = dict(c)
+        # (the roles a plain palette hasn't, from the ones it has)
+        full.setdefault("on_primary", "#000000" if luminance(acc) > 0.4 else "#ffffff")
+        for k in ("secondary", "tertiary"):
+            full.setdefault(k, acc)
+            full.setdefault("on_" + k, full["on_primary"])
+        for k in ("primary", "secondary", "tertiary"):
+            full.setdefault(k + "_container", mix(c["surface_container_high"], full[k], 0.35))
+            full.setdefault("on_" + k + "_container", c["on_surface"])
+        full.setdefault("error", "#ffb4ab" if dark else "#ba1a1a")
+        full.setdefault("on_error", "#690005" if dark else "#ffffff")
+        full.setdefault("error_container", "#93000a" if dark else "#ffdad6")
+        full.setdefault("on_error_container", "#ffdad6" if dark else "#410002")
+        full.setdefault("on_surface_variant", mix(c["on_surface"], c["surface"], 0.25))
+        full.setdefault("outline_variant", mix(c.get("outline", c["on_surface"]), c["surface"], 0.5))
+        full.setdefault("shadow", "#000000")
+        full.setdefault("scrim", "#000000")
+        if grey_selection():
+            hover = mix(c["surface_container_highest"], c["on_surface"], 0.12 if dark else 0.06)
+        else:
+            hover = mix(c["surface_container_high"], acc, 0.22)
+        lines = [LUCIOLE_MARK, "[colors]"] + ['%s = "%s"' % (k, full[k]) for k in LUCIOLE_ROLES if full.get(k)]
+        lines += ['hover = "%s"' % hover, 'on_hover = "%s"' % c["on_surface"]]
+        body = "\n".join(lines[2:]) + "\n"
+        text = "\n".join(lines[:2]) + "\n" + body + "\n[dark]\n" + body + "\n[light]\n" + body
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if os.path.exists(path) and not mine and not os.path.exists(keep):
+            os.rename(path, keep)
+        if not (mine and open(path).read() == text):
+            tmp = path + ".monolith-tmp"
+            open(tmp, "w").write(text)
+            os.rename(tmp, path)
 
 
 # plain greys for Qt in either mode (only the accent comes from the palette)

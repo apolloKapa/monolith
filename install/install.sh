@@ -313,6 +313,15 @@ upgrade_local_bin_commands
 [ "$NIRI_MODE" = keep ] && merge_niri_keys "$PROJECT_ROOT"
 declare -f pm_fix_keys >/dev/null && pm_fix_keys
 fi
+# the other desktops Monolith is set up on: their files written again too, with the keys picked for
+# each last time, so an update brings their fixes. Only the desktop picked here was, before: an
+# update from Umbriel left Hyprland's keys as an old version wrote them, with the first key of
+# each action alone (Super+Z, not Super+Space; #37, #48)
+if [ "$DESKTOP" != hyprland ] && hypr_switched && hypr_present; then step "Hyprland (Monolith is set up there too)"; hypr_safe_switch || true; fi
+if [ "$DESKTOP" != mango ] && mango_switched; then step "mango (Monolith is set up there too)"; mango_switch || true; fi
+if [ "$DESKTOP" != driftwm ] && drift_switched; then step "DriftWM (Monolith is set up there too)"; drift_switch "$DRIFT_KEYS" || true; fi
+if [ "$DESKTOP" != umbriel ] && umb_switched; then step "Umbriel (Monolith is set up there too)"; umb_switch "$UMB_KEYS" || true; fi
+if [ "$DESKTOP" != sway ] && sway_switched; then step "sway (Monolith is set up there too)"; sway_switch "$SWAY_KEYS" || true; fi
 # (the desktop chosen, so the next update starts from it)
 mkdir -p "$(dirname "$DESKTOP_SAVED_FILE")" && echo "$DESKTOP" > "$DESKTOP_SAVED_FILE"
 # HDMI scaling (aquamarine on Hyprland, niri on niri, patched): chosen in the menu, or patched

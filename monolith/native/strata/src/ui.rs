@@ -668,6 +668,13 @@ fn item_menu(ui: &mut Ui, pane: &mut Pane, sh: &mut Sh, id: PaneId) {
         sh.act(Action::Extract(paths.clone(), dir.clone()));
         ui.close();
     }
+    // (fonts: into your fonts folder, for the apps; not shown when they're all there already)
+    if sel.iter().all(|e| !e.is_dir && crate::fonts::is_font(&e.path)) && !sel.iter().all(|e| crate::fonts::installed(&e.path)) {
+        if ui.button(if one { "Install font" } else { "Install fonts" }).clicked() {
+            sh.act(Action::InstallFonts(paths.clone()));
+            ui.close();
+        }
+    }
     if sel.iter().all(|e| e.is_dir) {
         ui.menu_button("Convert what is inside", |ui| {
             let found = sh.inside_of(&paths, ui.ctx()).cloned();

@@ -2887,5 +2887,11 @@
  "Copy as Nix": "Nix olarak kopyala",
  "Your settings as NixOS's programs.monolith.settings, copied to paste into your configuration": "Ayarların NixOS'un programs.monolith.settings biçiminde, yapılandırmana yapıştırmak için kopyalanır",
  "Copied as Nix": "Nix olarak kopyalandı",
- "Paste it into your NixOS configuration: it's put into your settings at each login": "NixOS yapılandırmana yapıştır: her oturum açışta ayarlarına uygulanır"
+ "Paste it into your NixOS configuration: it's put into your settings at each login": "NixOS yapılandırmana yapıştır: her oturum açışta ayarlarına uygulanır",
+ "Goodbye's words": "Vedanın yazıları",
+ "Their colour: the style's own (white, TV's green), white, your accent or a colour of yours": "Renkleri: stilin kendi rengi (beyaz, TV'de yeşil), beyaz, vurgu rengin veya kendi rengin",
+ "Your colour": "Kendi rengin",
+ "As #rrggbb": "#rrggbb biçiminde",
+ "Other desktops": "Diğer masaüstleri",
+ "Install another desktop or set Monolith up on one you have; your settings come along": "Başka bir masaüstü kurun veya Monolith'i mevcut bir masaüstünde ayarlayın; ayarlarınız da gelir"
 }

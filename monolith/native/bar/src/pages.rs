@@ -42,7 +42,7 @@ pub fn icon(page: &str, title: &str, v: &Value) -> Option<&'static str> {
 pub fn desc_of(key: &str, val: &Value) -> Option<String> {
     match key {
         "border:active:mode" | "border:inactive:mode" => Some(if val.as_str() == Some("fade") { "Fades from one colour to the other" } else { "One colour" }.into()),
-        "anim:preset" => Some(match val.as_str().unwrap_or("") { "monolith" => "Monolith's: quick and calm", "snappy" => "Snappy: short and fast", "smooth" => "Smooth: slower and gliding", "bouncy" => "Bouncy: things overshoot a little and settle", "niri" => "niri's own defaults", _ => "Yours: changed one by one below" }.into()),
+        "anim:preset" => Some(match val.as_str().unwrap_or("") { "monolith" => "Monolith's: quick and calm", "snappy" => "Snappy: short and fast", "smooth" => "Smooth: slower and gliding", "bouncy" => "Bouncy: things overshoot a little and settle", "niri" => return Some(format!("{}'s own defaults", crate::prefs::wm_name().unwrap_or("niri"))), _ => "Yours: changed one by one below" }.into()),
         _ => None,
     }
 }
@@ -1558,6 +1558,10 @@ pub fn anim_flush() {
     let list = ANIM_PENDING.lock().map(|mut l| std::mem::take(&mut *l)).unwrap_or_default();
     if crate::mango::here() {
         for (name, val) in list { crate::prefs::mango_anim(&name, val.as_deref()); }
+        return;
+    }
+    if crate::umbriel::bedrock() {
+        for (name, val) in list { crate::prefs::bedrock_anim(&name, val.as_deref()); }
         return;
     }
     let Some(d) = crate::helper::shell_dir() else { return };

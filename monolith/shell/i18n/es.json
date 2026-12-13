@@ -2889,5 +2889,11 @@
  "Copied as Nix": "Copiado como Nix",
  "Paste it into your NixOS configuration: it's put into your settings at each login": "Pégalo en tu configuración de NixOS: se aplica a tus ajustes en cada inicio de sesión",
  "Super key opens the launcher": "La tecla Super abre el lanzador",
- "A tap of the Super key by itself opens and closes the launcher (Super + Space and Super + Z always do)": "Pulsar solo la tecla Super abre y cierra el lanzador (Super + Espacio y Super + Z siempre lo hacen)"
+ "A tap of the Super key by itself opens and closes the launcher (Super + Space and Super + Z always do)": "Pulsar solo la tecla Super abre y cierra el lanzador (Super + Espacio y Super + Z siempre lo hacen)",
+ "Goodbye's words": "Palabras de la despedida",
+ "Their colour: the style's own (white, TV's green), white, your accent or a colour of yours": "Su color: el del estilo (blanco, verde en TV), blanco, tu color de acento o uno tuyo",
+ "Your colour": "Tu color",
+ "As #rrggbb": "Como #rrggbb",
+ "Other desktops": "Otros escritorios",
+ "Install another desktop or set Monolith up on one you have; your settings come along": "Instala otro escritorio o configura Monolith en uno que ya tengas; tus ajustes vienen contigo"
 }

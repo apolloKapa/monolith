@@ -2887,5 +2887,11 @@
  "Copy as Nix": "Kopírovat jako Nix",
  "Your settings as NixOS's programs.monolith.settings, copied to paste into your configuration": "Vaše nastavení jako programs.monolith.settings pro NixOS, zkopírované pro vložení do konfigurace",
  "Copied as Nix": "Zkopírováno jako Nix",
- "Paste it into your NixOS configuration: it's put into your settings at each login": "Vložte to do konfigurace NixOS: použije se při každém přihlášení"
+ "Paste it into your NixOS configuration: it's put into your settings at each login": "Vložte to do konfigurace NixOS: použije se při každém přihlášení",
+ "Goodbye's words": "Slova rozloučení",
+ "Their colour: the style's own (white, TV's green), white, your accent or a colour of yours": "Jejich barva: vlastní barva stylu (bílá, u TV zelená), bílá, vaše zvýrazňující barva nebo vaše vlastní",
+ "Your colour": "Vaše barva",
+ "As #rrggbb": "Jako #rrggbb",
+ "Other desktops": "Další prostředí",
+ "Install another desktop or set Monolith up on one you have; your settings come along": "Nainstalujte další prostředí nebo v tom, které máte, nastavte Monolith; vaše nastavení půjdou s vámi"
 }

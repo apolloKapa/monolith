@@ -65,6 +65,8 @@ pub struct Card {
     pub free_pic: Option<Pixmap>,
     /// Rip off the bar: held, it stretches and rips off in the hand
     pub rip: bool,
+    /// seconds since it was let go, as its frames add up (a slide's fade)
+    flown: f32,
     /// torn off the bar: when, where the hand had it then (the jump to the hand made up over a
     /// moment) and where along the bar it tore (the bit of bar snapping back: its middle, width)
     pub torn: Option<(Instant, f32, f32, f32)>,
@@ -73,7 +75,7 @@ pub struct Card {
 impl Card {
     pub fn new(id: u32, pic: Pixmap, w: f32, h: f32, home: (f32, f32)) -> Card {
         Card { id, pic, w, h, home, phase: Phase::Held, dx: 0.0, px: home.0, py: home.1, vx: 0.0, vy: 0.0, spin: 0.0, rot: 0.0, travelled: 0.0,
-            theta: 0.0, omega: 0.0, last_dx: 0.0, ptr_v: 0.0, ptr_a: 0.0, since: Instant::now(), back_from: 0.0, fade: 1.0, frames: 0, from_list: false, scattered: false, dangle: true, join: None, top_x: None, free_pic: None, rip: false, torn: None }
+            theta: 0.0, omega: 0.0, last_dx: 0.0, ptr_v: 0.0, ptr_a: 0.0, since: Instant::now(), back_from: 0.0, fade: 1.0, frames: 0, from_list: false, scattered: false, dangle: true, join: None, top_x: None, free_pic: None, rip: false, torn: None, flown: 0.0 }
     }
     /// held or springing back: hanging off the stack
     pub fn hanging(&self) -> bool { matches!(self.phase, Phase::Held | Phase::Back) }
@@ -109,6 +111,7 @@ impl Card {
             self.tear();
             self.theta = 0.0;
             self.travelled = 0.0;
+            self.flown = 0.0;
             self.vx = vx;
             self.since = Instant::now();
             self.px = x; self.py = y; self.rot = 0.0; self.spin = 0.0;
@@ -129,6 +132,7 @@ impl Card {
         self.rot = self.theta;
         let turning = self.omega * 180.0 / PI;
         self.travelled = 0.0;
+        self.flown = 0.0;
         self.vx = vx;
         self.since = Instant::now();
         match mode {
@@ -140,6 +144,9 @@ impl Card {
                 self.phase = Phase::Fall;
             }
             "theme" => { self.vy = 0.0; self.rot = 0.0; self.spin = 0.0; self.phase = Phase::Wall; }
+            // (Rip off the bar, a card not joined to it (cards at the side): flung off flat, as a
+            // ripped one flies. It slid off before, gone before it was seen)
+            "rip" => { self.vy = -80.0; self.rot = 0.0; self.spin = (vx * 0.012).clamp(-40.0, 40.0); self.phase = Phase::Fly; }
             _ => { self.vy = 0.0; self.spin = 0.0; self.phase = Phase::Slide; }
         }
     }
@@ -221,6 +228,8 @@ impl Card {
             Phase::Fall | Phase::Slide => {
                 let falls = self.phase == Phase::Fall;
                 if falls { self.vy += G * dt; self.rot += self.spin * dt; }
+                // (sliding: it slows as it goes, as something pushed along a table)
+                if !falls { self.vx *= (-dt * 2.5).exp(); }
                 self.px += self.vx * dt;
                 self.py += self.vy * dt;
                 self.travelled += (self.vx * dt).abs();
@@ -234,9 +243,12 @@ impl Card {
                     if mid + half > screen.0 && self.vx > 0.0 { self.px = screen.0 - half - self.w / 2.0; self.vx = -self.vx * 0.6; self.spin = -self.spin * 0.7; }
                     if self.py > screen.1 + self.w.max(self.h) { return Step::Gone; }
                 } else {
-                    // (sliding off, it fades as it goes, from where it was let go)
-                    self.fade = (1.0 - self.travelled / (self.w * 1.1)).max(0.0);
-                    if self.fade <= 0.01 || self.px > screen.0 || self.px + self.w < 0.0 { return Step::Gone; }
+                    // (sliding off, it fades as it goes, over a set time: by the way it had come,
+                    // a quick flick took it a card's width in a tenth of a second, gone unseen)
+                    self.flown += dt;
+                    let t = if scale > 0.0 { self.flown / (0.5 * scale) } else { 1.0 };
+                    self.fade = (1.0 - t * t).clamp(0.0, 1.0);
+                    if t >= 1.0 || self.px > screen.0 || self.px + self.w < 0.0 { return Step::Gone; }
                 }
                 Step::Go
             }

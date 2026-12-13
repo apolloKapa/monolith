@@ -2889,5 +2889,11 @@
  "Copied as Nix": "Copied as Nix",
  "Paste it into your NixOS configuration: it's put into your settings at each login": "Paste it into your NixOS configuration: it's put into your settings at each login",
  "Super key opens the launcher": "Super key opens the launcher",
- "A tap of the Super key by itself opens and closes the launcher (Super + Space and Super + Z always do)": "A tap of the Super key by itself opens and closes the launcher (Super + Space and Super + Z always do)"
+ "A tap of the Super key by itself opens and closes the launcher (Super + Space and Super + Z always do)": "A tap of the Super key by itself opens and closes the launcher (Super + Space and Super + Z always do)",
+ "Goodbye's words": "Goodbye's words",
+ "Their colour: the style's own (white, TV's green), white, your accent or a colour of yours": "Their colour: the style's own (white, TV's green), white, your accent or a colour of yours",
+ "Your colour": "Your colour",
+ "As #rrggbb": "As #rrggbb",
+ "Other desktops": "Other desktops",
+ "Install another desktop or set Monolith up on one you have; your settings come along": "Install another desktop or set Monolith up on one you have; your settings come along"
 }

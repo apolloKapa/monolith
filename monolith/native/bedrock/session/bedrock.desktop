@@ -1,6 +1,6 @@
 [Desktop Entry]
 Name=Bedrock
-Comment=Monolith's own Wayland compositor: Tiling, Hyprland-style and Drift modes (Super+Shift+P)
+Comment=Monolith's own Wayland compositor: Tiling, Hyprland-style and Drift modes (Super+Alt+P)
 Exec=bedrock
 Type=Application
 DesktopNames=Bedrock

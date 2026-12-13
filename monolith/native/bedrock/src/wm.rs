@@ -28,6 +28,29 @@ use crate::{
 struct WinId(u64);
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
+/// a bind that works even while a fullscreen app holds every key (keyboard-shortcuts-inhibit):
+/// taking a screenshot, nothing else
+pub fn always_bound(action: &str) -> bool {
+    action.trim().strip_prefix("spawn").is_some_and(|c| {
+        let w: Vec<&str> = c.split_whitespace().collect();
+        w.windows(2).any(|p| p[0].rsplit('/').next() == Some("monolith") && p[1] == "screenshot")
+            || w.first().is_some_and(|x| matches!(x.rsplit('/').next(), Some("grim" | "flameshot" | "spectacle")))
+    })
+}
+
+#[cfg(test)]
+mod always_bound_tests {
+    #[test]
+    fn only_screenshots_get_through() {
+        assert!(super::always_bound("spawn monolith screenshot"));
+        assert!(super::always_bound("spawn /home/x/.local/bin/monolith screenshot --full --edit"));
+        assert!(super::always_bound("spawn grim -o DP-1 shot.png"));
+        assert!(!super::always_bound("spawn monolith launcher"));
+        assert!(!super::always_bound("close"));
+        assert!(!super::always_bound("spawn kitty"));
+    }
+}
+
 pub fn win_id(w: &WindowElement) -> u64 {
     w.user_data().insert_if_missing(|| WinId(NEXT_ID.fetch_add(1, Ordering::Relaxed)));
     w.user_data().get::<WinId>().unwrap().0
@@ -42,6 +65,8 @@ pub struct Anim {
     /// the speed it set off with (a glide sent somewhere else on its way keeps going: no jerk),
     /// in parts of the whole way a second
     v0: f64,
+    /// how long it takes (ms): a glide's, or a workspace switch's
+    ms: f64,
 }
 
 /// a critically damped spring (as niri's): from 0 to 1, setting off at speed v0 (parts a second),
@@ -133,11 +158,19 @@ pub struct Wm {
     pub active_color: [f32; 4],
     pub inactive_color: [f32; 4],
     pub anim_ms: u64,
+    /// each kind's own time (ms; 0: that one off): a window opening, closing (its picture
+    /// fading), and the windows sliding at a workspace switch. Gliding and resizing: anim_ms
+    pub open_ms: u64,
+    pub close_ms: u64,
+    pub ws_ms: u64,
     pub ipc: crate::ipc::Ipc,
     pub ipc_dirty: bool,
     pub ipc_at: Instant,
     /// the last mode said on screen, and when (a notification each switch)
     pub autostarted: bool,
+    /// the session's names told to the bus and systemd (and, on systemd, the portals left from
+    /// before stopped): set by share_env's thread. What starts with Bedrock waits for it
+    pub env_told: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// when Bedrock started (what starts with it waits for XWayland, at most a few seconds)
     pub born: Instant,
     /// the screens as they were last placed for (names, sizes, usable parts)
@@ -187,10 +220,14 @@ impl Wm {
             active_color: [0.54, 0.71, 0.98, 1.0],
             inactive_color: [0.27, 0.28, 0.35, 1.0],
             anim_ms: 400,
+            open_ms: 400,
+            close_ms: 240,
+            ws_ms: 400,
             ipc: crate::ipc::Ipc::default(),
             ipc_dirty: true,
             ipc_at: Instant::now(),
             autostarted: false,
+            env_told: None,
             born: Instant::now(),
             screens_sig: 0,
             corner: 10.0,
@@ -218,7 +255,14 @@ impl Wm {
         self.look = Look { gap_in: c.look.gap_in.max(0), gap_out: c.look.gap_out.max(0), border: c.look.border.clamp(0, 20) };
         self.active_color = config::color(&c.look.border_active, [0.54, 0.71, 0.98, 1.0]);
         self.inactive_color = config::color(&c.look.border_inactive, [0.27, 0.28, 0.35, 1.0]);
-        self.anim_ms = c.look.animation_ms.min(2000);
+        // (Settings → Animations: animations.toml, over [look] animation_ms; each kind its own)
+        let a = &c.animations;
+        let base = c.look.animation_ms.min(2000);
+        let pick = |x: Option<u64>, d: u64| if a.off { 0 } else { x.unwrap_or(d).min(3000) };
+        self.anim_ms = pick(a.move_ms, base);
+        self.open_ms = pick(a.open_ms, base);
+        self.close_ms = pick(a.close_ms, base * 6 / 10);
+        self.ws_ms = pick(a.workspace_ms, base);
         self.corner = c.look.corner_radius.fixed().or_else(config::monolith_corners).unwrap_or(10.0);
         self.binds = config::binds(&c);
         self.super_tap = config::super_tap(&c);
@@ -259,18 +303,18 @@ impl Wm {
     }
 
     fn progress(&self, a: &Anim) -> f64 {
-        if self.anim_ms == 0 {
+        if a.ms <= 0.0 {
             return 1.0;
         }
-        spring(a.start.elapsed().as_secs_f64(), self.anim_ms as f64, a.v0).0
+        spring(a.start.elapsed().as_secs_f64(), a.ms, a.v0).0
     }
 
     /// how fast a glide moves now (logical px a second)
     fn velocity(&self, a: &Anim) -> Point<f64, Logical> {
-        if self.anim_ms == 0 {
+        if a.ms <= 0.0 {
             return (0.0, 0.0).into();
         }
-        let v = spring(a.start.elapsed().as_secs_f64(), self.anim_ms as f64, a.v0).1;
+        let v = spring(a.start.elapsed().as_secs_f64(), a.ms, a.v0).1;
         (a.to.to_f64() - a.from).upscale(v)
     }
 
@@ -281,10 +325,15 @@ impl Wm {
 
     /// 0 → 1 over the animation time, eased out (quick, then settling)
     fn eased(&self, start: Instant) -> f64 {
-        if self.anim_ms == 0 {
+        Self::eased_ms(start, self.anim_ms)
+    }
+
+    /// the same over `ms` (a window opening: its own time)
+    fn eased_ms(start: Instant, ms: u64) -> f64 {
+        if ms == 0 {
             return 1.0;
         }
-        spring(start.elapsed().as_secs_f64(), self.anim_ms as f64, 0.0).0
+        spring(start.elapsed().as_secs_f64(), ms as f64, 0.0).0
     }
 
     /// a size change's size right now
@@ -434,7 +483,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         ws.wins.insert(at, win);
         ws.focus = Some(id);
         self.wm.stack.push(id);
-        if self.wm.anim_ms > 0 {
+        if self.wm.open_ms > 0 {
             self.wm.opening.insert(id, None);
         }
         // (the size it will get, before its first picture: the right size from the start)
@@ -477,13 +526,13 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         let id = win_id(w);
         // (its last picture fades where it was, at the zoom it was shown at: ghost.rs)
         let zoom = self.window_zoom(w);
-        if self.wm.anim_ms > 0 {
+        if self.wm.close_ms > 0 {
             let pic = w.decoration_state().last.take();
             if let (Some(at), Some(pic)) = (self.space.element_location(w), pic) {
                 let home = w.home();
                 let output = self.space.outputs().find(|o| home.as_deref() == Some(o.name().as_str())).cloned();
                 if let Some(o) = output {
-                    let ms = self.wm.anim_ms as f64 * 0.6;
+                    let ms = self.wm.close_ms as f64;
                     crate::ghost::on(&o).0.borrow_mut().push(crate::ghost::Ghost {
                         at,
                         size: SpaceElement::geometry(w).size,
@@ -678,6 +727,13 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             return;
         }
         match self.space.element_location(w) {
+            // (already sliding there by another animation (a workspace switch, its own speed):
+            // left to it. With window moving off, it was put straight in place at the next
+            // relayout, and the new workspace was there at once while the old one slid away)
+            Some(now) if self.wm.anim_ms == 0 && self.wm.anims.get(&id).is_some_and(|a| a.to == target) => {
+                let at = self.wm.shown_at(id, now);
+                self.space.map_element(w.clone(), at.to_i32_round(), false);
+            }
             Some(now) if self.wm.anim_ms > 0 && (now != target || self.wm.anims.get(&id).is_some_and(|a| a.to != target)) => {
                 let from = self.wm.shown_at(id, now);
                 if self.wm.anims.get(&id).is_none_or(|a| a.to != target) {
@@ -693,7 +749,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                         }
                         None => 0.0,
                     };
-                    self.wm.anims.insert(id, Anim { from, to: target, start: Instant::now(), v0 });
+                    self.wm.anims.insert(id, Anim { from, to: target, start: Instant::now(), v0, ms: self.wm.anim_ms as f64 });
                 }
                 self.space.map_element(w.clone(), from.to_i32_round(), false);
             }
@@ -916,7 +972,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
     /// key (Alt+Tab) keeps the keys when the mouse is nudged where it is
     /// a panel or menu that had the keys and is gone, hidden or no longer takes them: the keys
     /// back to the window (and to the screen the pointer is on)
-    fn layer_keys_back(&mut self) {
+    pub fn layer_keys_back(&mut self) {
         if self.is_locked() {
             return;
         }
@@ -1052,15 +1108,26 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         #[cfg(not(feature = "xwayland"))]
         let x_ready = true;
         if !self.wm.autostarted && self.socket_name.is_some() && (x_ready || self.wm.born.elapsed() > Duration::from_secs(4)) {
-            self.wm.autostarted = true;
-            self.share_env();
-            self.autostart();
+            // (the names told first, and waited for (at most 5 s): Monolith and the apps started
+            // before then could start a portal that knew the last session, or none)
+            let told = match &self.wm.env_told {
+                Some(t) => t.clone(),
+                None => {
+                    let t = self.share_env();
+                    self.wm.env_told = Some(t.clone());
+                    t
+                }
+            };
+            if told.load(std::sync::atomic::Ordering::SeqCst) || self.wm.born.elapsed() > Duration::from_secs(9) {
+                self.wm.autostarted = true;
+                self.autostart();
+            }
         }
     }
 
     /// the session's display names in Bedrock's own environment and the session bus's, so
     /// programs it didn't start (D-Bus services: portals, notifications, the secret service) find it
-    fn share_env(&self) {
+    fn share_env(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
         let mut names: Vec<String> = Vec::new();
         if let Some(s) = &self.socket_name {
             std::env::set_var("WAYLAND_DISPLAY", s);
@@ -1082,24 +1149,60 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 names.push(format!("{v}={x}"));
             }
         }
-        let mut c = std::process::Command::new("dbus-update-activation-environment");
-        // (systemd: its user manager told too. The portals are its services there, started with its
-        // environment, not the bus's: without this they knew no Wayland display and no Bedrock,
-        // and screen sharing found no screens (seen on Arch))
-        if std::path::Path::new("/run/systemd/system").exists() {
-            c.arg("--systemd");
-        }
-        c.args(&names).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null());
-        match c.spawn() {
-            // (waited for on a thread: never a zombie, never the compositor waiting)
-            Ok(mut ch) => {
-                std::thread::spawn(move || ch.wait());
+        let systemd = BackendData::OWN_SESSION && std::path::Path::new("/run/systemd/system").exists();
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = done.clone();
+        // (on a thread: the compositor never waits on the bus or systemd)
+        std::thread::spawn(move || {
+            let mut c = std::process::Command::new("dbus-update-activation-environment");
+            // (systemd: its user manager told too. The portals are its services there, started
+            // with its environment, not the bus's: without this they knew no Wayland display and
+            // no Bedrock, and screen sharing found no screens (seen on Arch))
+            if systemd {
+                c.arg("--systemd");
             }
-            Err(e) => tracing::warn!("dbus-update-activation-environment: {e}"),
-        }
+            c.args(&names).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null());
+            let told = match c.spawn() {
+                Ok(ch) => wait_for(ch, Duration::from_secs(3)),
+                Err(e) => { tracing::warn!("dbus-update-activation-environment: {e}"); false }
+            };
+            // (systemd: the portals are services of the user manager, which lives on from before
+            // this login (an earlier session's, KDE's, or started at boot before Bedrock told it
+            // anything). Stopped now, before Monolith or any app has started: each is started
+            // again, fresh and with this session's names, the first time it's asked for. They
+            // were restarted a second into the session before, and a screen share started then
+            // (by an app starting with the session, or the first one after boot) kept its first
+            // picture: the portal sending it had been stopped under it)
+            if systemd {
+                let mut c = std::process::Command::new("systemctl");
+                c.args(["--user", "stop", "xdg-desktop-portal.service", "xdg-desktop-portal-*.service"])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null());
+                let fresh = match c.spawn() {
+                    Ok(ch) => wait_for(ch, Duration::from_secs(4)),
+                    Err(e) => { tracing::warn!("systemctl: {e}"); false }
+                };
+                // (both done: what Bedrock starts is told so (autostart). Not done, or not in
+                // time: `monolith start --login` hands the names over and restarts the portals
+                // itself, as before. The flag was set up front, and with the helper missing or
+                // failing nothing told the portals the session's display)
+                if told && fresh {
+                    PORTALS_FRESH.store(true, std::sync::atomic::Ordering::SeqCst);
+                    tracing::info!("session names given to systemd; screen-sharing portals made fresh");
+                } else {
+                    tracing::warn!("session names or portals not done in time: Monolith does them itself");
+                }
+            }
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        done
     }
 
     fn autostart(&mut self) {
+        if PORTALS_FRESH.load(std::sync::atomic::Ordering::SeqCst) {
+            std::env::set_var("BEDROCK_PORTALS_FRESH", "1");
+        }
         let list = self.wm.config.general.autostart.clone().unwrap_or_else(|| {
             // (nothing set: Monolith's shell, when it's there, and its keys made for Bedrock first)
             let on_path = std::env::var_os("PATH")
@@ -1267,13 +1370,13 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     sc.wss[to].wins.push(w);
                 }
                 let next = self.wm.screens[s].wss[k].focus;
-                if let Some((w, at)) = was.filter(|_| self.wm.anim_ms > 0) {
+                if let Some((w, at)) = was.filter(|_| self.wm.ws_ms > 0) {
                     let name = self.wm.screens[s].name.clone();
                     let h = self.outputs().into_iter().find(|o| o.name() == name).and_then(|o| self.space.output_geometry(&o)).map_or(1080, |g| g.size.h);
                     let d = if to > k { 1 } else { -1 };
                     self.wm.leaving.insert(f);
                     self.wm.sending.insert(f);
-                    self.wm.anims.insert(f, Anim { from: at.to_f64(), to: at + Point::from((0, d * h * 2 / 3)), start: Instant::now(), v0: 0.0 });
+                    self.wm.anims.insert(f, Anim { from: at.to_f64(), to: at + Point::from((0, d * h * 2 / 3)), start: Instant::now(), v0: 0.0, ms: self.wm.ws_ms as f64 });
                     self.space.map_element(w, at, true);
                 }
                 self.relayout();
@@ -1551,7 +1654,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                     }
                     None => {}
                     Some(t0) => {
-                        let t = self.wm.eased(t0);
+                        let t = Wm::eased_ms(t0, self.wm.open_ms);
                         if t >= 1.0 {
                             self.wm.opening.remove(&id);
                         } else {
@@ -1662,7 +1765,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         self.wm.screen = s;
         let from_ws = self.wm.screens[s].active;
         // (the windows shown now, to slide away)
-        let leaving: Vec<(u64, WindowElement, Point<i32, Logical>)> = if from_ws != to && self.wm.anim_ms > 0 {
+        let leaving: Vec<(u64, WindowElement, Point<i32, Logical>)> = if from_ws != to && self.wm.ws_ms > 0 {
             self.wm.screens[s].wss[from_ws]
                 .wins
                 .iter()
@@ -1691,7 +1794,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         }
         // (the workspaces as a column, as on niri: going to a later one, the old slides up and
         // the new comes from below; to an earlier one, the other way)
-        if from_ws != to && self.wm.anim_ms > 0 {
+        if from_ws != to && self.wm.ws_ms > 0 {
             let name = self.wm.screens[s].name.clone();
             let h = self.outputs().into_iter().find(|o| o.name() == name).and_then(|o| self.space.output_geometry(&o)).map_or(1080, |g| g.size.h);
             let d = if to > from_ws { 1 } else { -1 };
@@ -1701,12 +1804,12 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                 // (a fullscreen one slides in too: drawn as any window till it's in place)
                 let Some(at) = self.space.element_location(&w) else { continue };
                 let from = at + Point::from((0, d * h));
-                self.wm.anims.insert(id, Anim { from: from.to_f64(), to: at, start, v0: 0.0 });
+                self.wm.anims.insert(id, Anim { from: from.to_f64(), to: at, start, v0: 0.0, ms: self.wm.ws_ms as f64 });
                 self.space.map_element(w, from, false);
             }
             for (id, w, at) in leaving {
                 self.wm.leaving.insert(id);
-                self.wm.anims.insert(id, Anim { from: at.to_f64(), to: at - Point::from((0, d * h)), start, v0: 0.0 });
+                self.wm.anims.insert(id, Anim { from: at.to_f64(), to: at - Point::from((0, d * h)), start, v0: 0.0, ms: self.wm.ws_ms as f64 });
                 self.space.map_element(w, at, false);
             }
         }
@@ -2700,6 +2803,25 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         }
     }
 }
+
+/// a helper waited for, at most `limit` (then left to finish on its own, and waited for later
+/// so it's never a zombie)
+/// waited for, `limit` at most: true when it ended in time and well (else left to end by itself)
+fn wait_for(mut ch: std::process::Child, limit: Duration) -> bool {
+    let until = Instant::now() + limit;
+    while Instant::now() < until {
+        if let Ok(Some(st)) = ch.try_wait() {
+            return st.success();
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::spawn(move || ch.wait());
+    false
+}
+
+/// the session's names reached systemd and the portals were made fresh (share_env): only then is
+/// `monolith start --login` told it needn't do either itself
+static PORTALS_FRESH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))

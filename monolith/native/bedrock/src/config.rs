@@ -20,7 +20,7 @@
 //!
 //! [keybinds]
 //! "Super+Return" = "spawn kitty"
-//! "Super+Shift+P" = "mode-next"
+//! "Super+Alt+P" = "mode-next"
 //! "Super+D" = "none"       # a default taken away
 //! ```
 
@@ -138,6 +138,18 @@ pub struct InputConf {
     pub touchpad: PointerConf,
 }
 
+/// animations.toml: the window animations as Settings → Animations set them (each in ms; 0: that
+/// one off; none: from [look] animation_ms). Its [niri] table is Settings' own (the cards as set)
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct AnimSaved {
+    pub off: bool,
+    pub open_ms: Option<u64>,
+    pub close_ms: Option<u64>,
+    pub move_ms: Option<u64>,
+    pub workspace_ms: Option<u64>,
+}
+
 /// input.toml: what Settings → Input set for the mouse and the touchpad
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
@@ -211,6 +223,9 @@ pub struct Config {
     pub look: LookConf,
     pub input: InputConf,
     pub keybinds: BTreeMap<String, String>,
+    /// Settings → Animations: animations.toml beside this file (not read from config.toml)
+    #[serde(skip)]
+    pub animations: AnimSaved,
     /// each screen's settings, by its name
     pub output: BTreeMap<String, OutputConf>,
     /// Monolith's keys (monolith.toml beside config.toml, made by Monolith at each login): over
@@ -258,6 +273,10 @@ pub fn load() -> Config {
             if saved.accel_profile.is_some() { mine.accel_profile = saved.accel_profile; }
             if saved.speed.is_some() { mine.speed = saved.speed; }
         }
+    }
+    // (the window animations as set in Settings → Animations: animations.toml)
+    if let Some(a) = std::fs::read_to_string(p.with_file_name("animations.toml")).ok().and_then(|t| toml::from_str::<AnimSaved>(&t).ok()) {
+        c.animations = a;
     }
     let mp = p.with_file_name("monolith.toml");
     if let Ok(text) = std::fs::read_to_string(&mp) {
@@ -380,6 +399,9 @@ pub fn default_binds(terminal: &str) -> Vec<(String, String)> {
     let mut v: Vec<(String, String)> = vec![
         ("Super+Return".into(), format!("spawn {terminal}")),
         ("Super+Q".into(), "close".into()),
+        // (Super+Alt+P: Super+Shift+P is "screens off" in Monolith's keys, which win over these, so
+        // on Monolith the mode had no key at all. Both here: plain Bedrock keeps Super+Shift+P too)
+        ("Super+Alt+P".into(), "mode-next".into()),
         ("Super+Shift+P".into(), "mode-next".into()),
         ("Alt+Tab".into(), "cycle-windows next".into()),
         ("Alt+Shift+Tab".into(), "cycle-windows prev".into()),
@@ -479,6 +501,7 @@ mod tests {
         assert_eq!(find("Super+V").unwrap(), "spawn monolith msg toggle sidebar");
         assert_eq!(find("Super+S").unwrap(), "spawn foot");
         assert_eq!(find("Super+Shift+P").unwrap(), "mode-next");
+        assert_eq!(find("Super+Alt+P").unwrap(), "mode-next");
     }
 
     #[test]
@@ -519,6 +542,14 @@ mod round_tests {
 #[cfg(test)]
 mod input_saved_tests {
     use super::*;
+    #[test]
+    fn animations_toml_as_settings_writes_it() {
+        let t = "# Settings\noff = false\nopen_ms = 180\nclose_ms = 0\nmove_ms = 354\n\n[niri]\nwindow-open = \"{ duration-ms 180; curve \\\"ease-out-expo\\\"; }\"\n";
+        let a: AnimSaved = toml::from_str(t).unwrap();
+        assert!(!a.off);
+        assert_eq!((a.open_ms, a.close_ms, a.move_ms, a.workspace_ms), (Some(180), Some(0), Some(354), None));
+    }
+
     #[test]
     fn input_toml_as_settings_writes_it() {
         let t = "# Settings → Input (Monolith)\n\n[mouse]\naccel_profile = \"adaptive\"\nspeed = 0.35\n\n[touchpad]\nspeed = -0.2\n";

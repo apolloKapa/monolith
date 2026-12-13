@@ -189,14 +189,16 @@ delegate_dmabuf!(AnvilState<UdevData>);
 impl Backend for UdevData {
     const HAS_RELATIVE_MOTION: bool = true;
     const HAS_GESTURES: bool = true;
+    const OWN_SESSION: bool = true;
 
     fn capture(
         state: &mut AnvilState<UdevData>,
         output: &Output,
+        pointer: Option<crate::screencopy::PointerShot>,
     ) -> Result<(Vec<u8>, smithay::utils::Size<i32, smithay::utils::Buffer>), String> {
         let primary = state.backend_data.primary_gpu;
         let mut r = state.backend_data.gpus.single_renderer(&primary).map_err(|e| e.to_string())?;
-        crate::screencopy::capture_gles(r.as_mut(), &state.space, output)
+        crate::screencopy::capture_gles(r.as_mut(), &state.space, output, pointer)
     }
 
     fn capture_window(

@@ -2887,5 +2887,11 @@
  "Copy as Nix": "Nix としてコピー",
  "Your settings as NixOS's programs.monolith.settings, copied to paste into your configuration": "設定を NixOS の programs.monolith.settings としてコピーし、構成に貼り付けられます",
  "Copied as Nix": "Nix としてコピーしました",
- "Paste it into your NixOS configuration: it's put into your settings at each login": "NixOS の構成に貼り付けてください。ログインのたびに設定に反映されます"
+ "Paste it into your NixOS configuration: it's put into your settings at each login": "NixOS の構成に貼り付けてください。ログインのたびに設定に反映されます",
+ "Goodbye's words": "お別れの文字",
+ "Their colour: the style's own (white, TV's green), white, your accent or a colour of yours": "文字の色: スタイルの色（白、TVは緑）、白、アクセントカラー、または好きな色",
+ "Your colour": "好きな色",
+ "As #rrggbb": "#rrggbb の形式で",
+ "Other desktops": "ほかのデスクトップ",
+ "Install another desktop or set Monolith up on one you have; your settings come along": "別のデスクトップをインストールするか、既存のデスクトップで Monolith を設定します。設定も引き継がれます"
 }

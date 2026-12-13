@@ -244,7 +244,7 @@ wiz_desktop() {
                 bedrock_installable || { tag="Unavailable"; extra=off; }
             fi
             case $d in
-                bedrock) row card bedrock "Bedrock" "$([ "$DESKTOP" = bedrock ] && echo 1)" "$tag" "Monolith's own compositor, made for it. Tiling, Hyprland-style and Drift layouts in one, switched with Super+Shift+P. Your other desktops stay on the login screen." "$extra" ;;
+                bedrock) row card bedrock "Bedrock" "$([ "$DESKTOP" = bedrock ] && echo 1)" "$tag" "Monolith's own compositor, made for it. Tiling, Hyprland-style and Drift layouts in one, switched with Super+Alt+P. Your other desktops stay on the login screen." "$extra" ;;
                 niri) row card niri "niri" "$([ "$DESKTOP" = niri ] && echo 1)" "$tag" "A scrolling desktop: windows side by side on an endless strip. Monolith's own keys and layout." "$extra" ;;
                 hyprland) row card hyprland "Hyprland" "$([ "$DESKTOP" = hyprland ] && echo 1)" "$tag" "A tiling desktop with rich animations. Monolith runs as its shell." "$extra" ;;
                 mango) row card mango "mango" "$([ "$DESKTOP" = mango ] && echo 1)" "$tag" "A light, fast tiling desktop. Monolith runs as its shell, with the same keys as on niri." "$extra" ;;
@@ -583,7 +583,7 @@ completion_msgs() {
     elif [ "$DESKTOP" = bedrock ]; then
         if bedrock_present; then
             msg text "Log out and pick Bedrock on the login screen: it starts Monolith by itself."
-            msg text "Super+Shift+P switches its layout: Tiling, Hyprland-style or Drift. Your other desktops are still on the login screen."
+            msg text "Super+Alt+P switches its layout: Tiling, Hyprland-style or Drift. Your other desktops are still on the login screen."
         else
             msg warn "Bedrock couldn't be downloaded or built (what went wrong is in the install log). Run the installer again, or pick another desktop."
         fi

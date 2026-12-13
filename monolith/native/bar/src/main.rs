@@ -7,6 +7,7 @@
 //!   monolith-bar msg launcher|hub  open or close one (for a keybind)
 
 mod reap;
+mod carry;
 mod audio;
 #[cfg(any(target_os = "openbsd", target_os = "freebsd"))]
 mod bsdsys;
@@ -524,6 +525,14 @@ struct Wall {
 struct WallFx { old: Vec<u8>, new: Vec<u8>, w: u32, h: u32, kind: &'static str, ms: f32, start: Instant, pool: SlotPool,
     /// frames drawn and the time they took (said at the end with MONOLITH_BAR_DEBUG)
     frames: u32, spent: Duration }
+
+/// the menus whose cover lets clicks through to the apps under it (make_panel): they stay open
+/// while you use other apps, and go with their key, Escape or their button. Not the ones that hold
+/// the keyboard the whole time they're open (the launcher, the wallpaper and dock pickers): an app
+/// clicked past them got the click and they kept every key typed, so they close on it as before
+const PASS_THROUGH: &[&str] = &["monolith-native-hub", "monolith-native-settings", "monolith-native-appimages",
+    "monolith-native-sidebar", "monolith-native-sound", "monolith-native-system",
+    "monolith-native-notifications-list", "monolith-native-peek"];
 
 /// a panel over the screen (the hub, the launcher): its surface, a see-through cover under it that
 /// takes a click outside, the compositor's blur, its own buffers. Gone when it closes
@@ -2557,6 +2566,13 @@ fn main() {
                 // (`msg capture photo|video region|screen [edit]`)
                 b if b.starts_with("capture") => { let w: Vec<&str> = b.split_whitespace().collect(); Ipc::Capture(w.contains(&"video"), w.contains(&"screen"), w.contains(&"edit")) }
                 b if b.starts_with("page ") => Ipc::Page(b[5..].trim().to_string()),
+                // (`monolith new wm`: your desktop settings here saved, for these desktops to start
+                // from the first time Monolith runs on them: carry.rs)
+                b if b.starts_with("carry-save ") => {
+                    let to: Vec<String> = b[11..].split_whitespace().map(str::to_string).collect();
+                    std::thread::spawn(move || { carry::save(&to); });
+                    continue;
+                }
                 // (`msg search <text>`: the launcher, open, with the text typed in: `monolith search`)
                 b if b.starts_with("search ") => Ipc::Search(b[7..].to_string()),
                 b if b.starts_with("settings ") => Ipc::Page(format!("settings {}", b[9..].trim())),
@@ -5771,6 +5787,14 @@ impl App {
         cover.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
         cover.set_exclusive_zone(-1);
         cover.set_keyboard_interactivity(KeyboardInteractivity::None);
+        // (the big menus stay open while you use other apps: their cover takes no clicks, so a
+        // click, a scroll or a drag (a file from the AppImages maker into an app) goes to what's
+        // under it. They go with their key again, Escape or their button. A click outside closed
+        // them before, and nothing could be dropped anywhere. The small menus (right-click, a
+        // window's), the screen-share picker and the password dialog still close or wait)
+        if PASS_THROUGH.contains(&ns) {
+            if let Ok(r) = Region::new(&self.compositor) { cover.wl_surface().set_input_region(Some(r.wl_region())); }
+        }
         cover.commit();
         let viewport = self.viewporter.get().ok().map(|v| v.get_viewport(cover.wl_surface(), &qh, ()));
         let ps = self.compositor.create_surface(&qh);
@@ -7424,6 +7448,12 @@ impl App {
         if mango::here() { niriconf::mango_sync(&settings::raw(), blur); }
         // (sway and mango: Settings on niri carried over, once)
         if self.ticks > 2 { prefs::seed_from_niri(); }
+        // (settings saved on another desktop for this one (`monolith new wm`): written once, after
+        // the niri carry-over above, so they win over it)
+        if self.ticks > 4 {
+            static CARRY: std::sync::Once = std::sync::Once::new();
+            CARRY.call_once(|| { std::thread::spawn(|| { std::thread::sleep(std::time::Duration::from_secs(2)); carry::apply_pending(); }); });
+        }
         // (Desktop mode's windows on mango, sway and Umbriel: when its settings change)
         deskother::sync(&settings::raw());
         if blur != self.bar_blur {
@@ -10094,6 +10124,9 @@ impl App {
             prefs::Do::Write("anim:preset", value) => {
                 if let (Some(set), true) = (prefs::ANIM_PRESETS.iter().find(|(n, _)| Some(*n) == value.as_str()), mango::here()) {
                     for k in pages::MANGO_ANIMS { prefs::mango_anim(k, set.1.iter().find(|(n, _)| n == k).map(|x| x.1)); }
+                } else if let (Some(set), true) = (prefs::ANIM_PRESETS.iter().find(|(n, _)| Some(*n) == value.as_str()), umbriel::bedrock()) {
+                    // (Bedrock: the set's times for the animations it has, in one write)
+                    for k in prefs::BEDROCK_ANIMS { prefs::bedrock_anim(k, set.1.iter().find(|(n, _)| n == k).map(|x| x.1)); }
                 } else if let (Some(set), Some(d)) = (prefs::ANIM_PRESETS.iter().find(|(n, _)| Some(*n) == value.as_str()), makepal::shell_dir()) {
                     let nd = format!("{}/niri", std::env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| format!("{}/.config", std::env::var("HOME").unwrap_or_default())));
                     let script = d.join("scripts/niri_conf.py");
@@ -10681,18 +10714,7 @@ impl App {
                 if key == "look:cursor" {
                     if let Some(name) = value.as_str().filter(|n| !n.is_empty() && n.chars().all(|c| c.is_alphanumeric() || " ._-+".contains(c))) {
                         pages::themes_set(None, Some(name));
-                        let size = prefs::niri_read(&["cursor|xcursor-size".to_string()]).get("cursor|xcursor-size").and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|t| t.parse().ok()))).unwrap_or(24.0).round() as i64;
-                        if hypr::here() { if let Some(d) = makepal::shell_dir() { crate::reap::bg(std::process::Command::new("sh").arg(d.join("scripts/hypr_cursor.sh")).arg(name).arg(size.to_string()).spawn()); } }
-                        // (mango: its cursor_theme and cursor_size, and GTK's, by scripts/mango_conf.py)
-                        else if mango::here() { prefs::mango_set(&[("cursor_theme", name.to_string()), ("cursor_size", size.to_string())]); }
-                        else if drift::here() { prefs::drift_set(&[("cursor.theme", serde_json::Value::from(name.to_string())), ("cursor.size", serde_json::Value::from(size))]); }
-                        else if umbriel::real() { prefs::umbriel_set(&[("input.cursor.theme", serde_json::Value::from(name.to_string())), ("input.cursor.size", serde_json::Value::from(size))]); }
-                        else if sway::here() { prefs::sway_cursor(name, size as f64); }
-                        else {
-                            prefs::niri_write("niri:cursor|xcursor-theme", &serde_json::Value::String(format!("\"{name}\"")));
-                            crate::reap::bg(std::process::Command::new("gsettings").args(["set", "org.gnome.desktop.interface", "cursor-theme", name]).spawn());
-                            crate::reap::bg(std::process::Command::new("gsettings").args(["set", "org.gnome.desktop.interface", "cursor-size", &size.to_string()]).spawn());
-                        }
+                        prefs::cursor_set(name);
                     }
                     if let Some(w) = &mut self.settings_win { w.st.refresh(); }
                     self.draw_settings();
@@ -11098,6 +11120,12 @@ impl App {
                     "colours.apply" => self.makepal.reapply_apps(),
                     "desktop.sizes.reset" => {  settings::unset("desktop.sizes"); self.makepal.request(); }
                     "sysmon.warn.test" => self.warn_test(),
+                    // (General → Other desktops: `monolith new wm` in a terminal, its own menu there)
+                    "newwm" => {
+                        let mut argv = launcher::terminal_argv();
+                        argv.extend(["monolith".to_string(), "new".to_string(), "wm".to_string()]);
+                        if let Some((cmd, rest)) = argv.split_first() { crate::reap::bg(std::process::Command::new(cmd).args(rest).spawn()); }
+                    }
                     "notify.test" => { crate::reap::bg(std::process::Command::new("notify-send").args(["-a", "Monolith", "This is how it looks", "Notifications pop up like this."]).spawn()); }
                     _ => {}
                 }
@@ -14435,7 +14463,7 @@ impl App {
         match held {
             Some(c) if go => {
                 let fast = speed.abs() * 1000.0;
-                let vx = dir * match mode { "fall" => fast.clamp(380.0, 2600.0), "rip" => fast.clamp(700.0, 2600.0), _ => fast.clamp(1100.0, 3200.0) };
+                let vx = dir * match mode { "fall" => fast.clamp(380.0, 2600.0), "rip" => fast.clamp(700.0, 2600.0), _ => fast.clamp(800.0, 2200.0) };
                 c.let_go(vx, -520.0, mode);
                 if list { notelist::taken(pp.id); }
                 self.note_thrown(pp.id);

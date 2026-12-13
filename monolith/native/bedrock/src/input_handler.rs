@@ -149,6 +149,10 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         let mut suppressed_keys = self.suppressed_keys.clone();
         let keyboard = self.seat.get_keyboard().unwrap();
         self.extras.idle.notify_activity(&self.seat);
+        // (a menu that had the keys and is gone (the launcher closed by a click outside it): the
+        // keys back to the window now, not at the next frame. Over a still fullscreen window no
+        // frame came, and what was typed next went to the closed menu, lost)
+        self.layer_keys_back();
 
         // (locked: the keys to the lock screen alone, no actions; a VT switch still works)
         if self.is_locked() {
@@ -251,8 +255,14 @@ impl<BackendData: Backend> AnvilState<BackendData> {
                             }),
                         );
                     }
-                    if !inhibited {
-                        let raw = handle.raw_latin_sym_or_raw_current_sym().unwrap_or(keysym);
+                    // (a screenshot's keys work over it all the same, as on KDE and GNOME: games (SDL,
+                    // Wine) ask for every key in fullscreen, and Print did nothing there)
+                    let raw = handle.raw_latin_sym_or_raw_current_sym().unwrap_or(keysym);
+                    let shot = inhibited.then(|| data.bind_for(modifiers, raw)).flatten().filter(|a| crate::wm::always_bound(a));
+                    if let Some(a) = shot {
+                        suppressed_keys.push(keysym);
+                        FilterResult::Intercept(KeyAction::Wm(a))
+                    } else if !inhibited {
                         let action = process_keyboard_shortcut(*modifiers, keysym)
                             .or_else(|| data.bind_for(modifiers, raw).map(KeyAction::Wm));
 
@@ -386,10 +396,22 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             let output = self.space.output_under(location).next().cloned();
             if let Some(output) = output.as_ref() {
                 let output_geo = self.space.output_geometry(output).unwrap();
-                if let Some(window) = output
-                    .user_data()
-                    .get::<FullscreenSurface>()
-                    .and_then(|f| f.get())
+                // (over a fullscreen window, a panel above it that takes keys (the share picker, the
+                // launcher) gets them when clicked, as it gets the click (surface_under). The
+                // fullscreen window was given them first, and typing went to the game)
+                let full = output.user_data().get::<FullscreenSurface>().and_then(|f| f.get());
+                if full.is_some() {
+                    let layers = layer_map_for_output(output);
+                    if let Some((layer, _, _)) = layer_hit(&layers, location - output_geo.loc.to_f64(), &[WlrLayer::Overlay])
+                        .filter(|(l, _, _)| l.cached_state().keyboard_interactivity != KeyboardInteractivity::None)
+                    {
+                        let layer = layer.clone();
+                        drop(layers);
+                        keyboard.set_focus(self, Some(layer.into()), serial);
+                        return;
+                    }
+                }
+                if let Some(window) = full
                 {
                     if let Some((_, _)) =
                         window.surface_under(location - output_geo.loc.to_f64(), WindowSurfaceType::ALL)
@@ -469,10 +491,23 @@ impl<BackendData: Backend> AnvilState<BackendData> {
         let layers = layer_map_for_output(output);
 
         let mut under = None;
-        if let Some((surface, loc)) = output
-            .user_data()
-            .get::<FullscreenSurface>()
-            .and_then(|f| f.get())
+        let full = output.user_data().get::<FullscreenSurface>().and_then(|f| f.get());
+        // (over a fullscreen window: the Overlay panels that take the keyboard (the screen-share
+        // picker, the launcher, a menu, a prompt) take the pointer too. They're drawn over it, but
+        // the window got every click and none could be picked. Panels that don't take the keys
+        // (Quick access's edge strip, notifications) leave a game its clicks, as before)
+        // (a menu holding all the keys open there (the launcher, the wallpaper picker): every
+        // Overlay surface under the pointer, its click-catching cover too. Else a click outside
+        // the launcher went to the game, the launcher never closed, and the next keys typed
+        // went into its search)
+        let modal = full.is_some() && modal_open(&layers);
+        let asking = full.as_ref().and_then(|_| {
+            layer_hit(&layers, pos - output_geo.loc.to_f64(), &[WlrLayer::Overlay])
+                .filter(|(l, _, _)| modal || l.cached_state().keyboard_interactivity != KeyboardInteractivity::None)
+        });
+        if let Some((_, surface, loc)) = asking {
+            under = Some((PointerFocusTarget::from(surface), loc + output_geo.loc));
+        } else if let Some((surface, loc)) = full
             .and_then(|w| w.surface_under(pos - output_geo.loc.to_f64(), WindowSurfaceType::ALL))
         {
             under = Some((surface, loc + output_geo.loc));
@@ -1463,6 +1498,15 @@ pub fn layer_hit(
         }
     }
     None
+}
+
+/// a menu that holds all the keys (Exclusive, the launcher) shown on this screen's Overlay layer
+pub fn modal_open(layers: &smithay::desktop::LayerMap) -> bool {
+    layers.layers().any(|l| {
+        l.layer() == WlrLayer::Overlay
+            && l.cached_state().keyboard_interactivity == KeyboardInteractivity::Exclusive
+            && smithay::backend::renderer::utils::with_renderer_surface_state(l.wl_surface(), |s| s.buffer().is_some()).unwrap_or(false)
+    })
 }
 
 /// a pointer position kept on the screens (`rects`: their places in the layout)

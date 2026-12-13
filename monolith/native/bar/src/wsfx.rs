@@ -103,6 +103,14 @@ pub fn apply() {
     }
     // (DriftWM: a "workspace" is a place on its canvas, and it glides the view there itself)
     if crate::drift::here() { return; }
+    // (Bedrock: niri's value, in its animations.toml as Settings → Animations writes it (its
+    // workspace time). It went to Umbriel's settings before (Bedrock answers as Umbriel), and the
+    // speed picked here changed nothing)
+    if crate::umbriel::bedrock() {
+        let val = niri_value(&style, &speed, &feel);
+        std::thread::spawn(move || { crate::prefs::bedrock_anim("workspace-switch", Some(&val)); });
+        return;
+    }
     // (Umbriel moves its workspaces itself: its slide at the speed and feel picked, a crossfade
     // for Fade and under the effects that are the switch, or not at all. Nothing was told to it
     // before, so what you picked here changed nothing there)
@@ -121,12 +129,18 @@ pub fn apply() {
         std::thread::spawn(move || { crate::prefs::mango_set(&[("animation_duration_tag", ms.to_string()), ("tag_animation_direction", sideways.to_string())]); });
         return;
     }
-    let stiff = match speed.as_str() { "relaxed" => 450, "fast" => 1500, "fastest" => 2500, _ => 900 };
-    let ratio = if feel == "bouncy" { 0.6 } else { 1.0 };
-    let instant = ["off", "fade", "slide"].contains(&style.as_str()) || kind_of(&style, false).is_some_and(|k| k.reveal());
-    let val = if instant { "{ off; }".to_string() } else { format!("{{ spring damping-ratio={ratio:.1} stiffness={stiff} epsilon=0.0001; }}") };
+    let val = niri_value(&style, &speed, &feel);
     let nd = format!("{}/niri", std::env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| format!("{}/.config", std::env::var("HOME").unwrap_or_default())));
     let _ = std::process::Command::new("python3").arg(dir.join("scripts/niri_conf.py")).args(["set", &nd, "animations", "workspace-switch", &val]).status();
+}
+
+/// niri's workspace-switch for a setting: off where it's drawn here over an instant switch, else
+/// a spring at that speed and feel
+fn niri_value(style: &str, speed: &str, feel: &str) -> String {
+    let stiff = match speed { "relaxed" => 450, "fast" => 1500, "fastest" => 2500, _ => 900 };
+    let ratio = if feel == "bouncy" { 0.6 } else { 1.0 };
+    let instant = ["off", "fade", "slide"].contains(&style) || kind_of(style, false).is_some_and(|k| k.reveal());
+    if instant { "{ off; }".to_string() } else { format!("{{ spring damping-ratio={ratio:.1} stiffness={stiff} epsilon=0.0001; }}") }
 }
 
 /// Umbriel's workspace switch for a setting: "slide", "fade" or "off", the slide's spring

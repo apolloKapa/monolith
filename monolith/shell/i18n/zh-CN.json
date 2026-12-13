@@ -2887,5 +2887,11 @@
  "Copy as Nix": "复制为 Nix",
  "Your settings as NixOS's programs.monolith.settings, copied to paste into your configuration": "将你的设置复制为 NixOS 的 programs.monolith.settings，以便粘贴到配置中",
  "Copied as Nix": "已复制为 Nix",
- "Paste it into your NixOS configuration: it's put into your settings at each login": "粘贴到你的 NixOS 配置中：每次登录时都会应用到你的设置"
+ "Paste it into your NixOS configuration: it's put into your settings at each login": "粘贴到你的 NixOS 配置中：每次登录时都会应用到你的设置",
+ "Goodbye's words": "告别文字",
+ "Their colour: the style's own (white, TV's green), white, your accent or a colour of yours": "文字颜色：样式自带（白色，TV 为绿色）、白色、强调色或你自己的颜色",
+ "Your colour": "你的颜色",
+ "As #rrggbb": "格式为 #rrggbb",
+ "Other desktops": "其他桌面",
+ "Install another desktop or set Monolith up on one you have; your settings come along": "安装另一个桌面，或在已有的桌面上设置 Monolith；您的设置会一并带上"
 }

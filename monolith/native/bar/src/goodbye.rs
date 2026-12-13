@@ -324,7 +324,6 @@ fn glow_card(p: &mut Painter, pm: &mut PixmapMut, s: f32, action: &str, at: &At,
     let accent = p.colors.accent;
     let text = p.colors.text;
     let frame = p.colors.frame();
-    let white = Color::WHITE;
     let t = at.ms / 1000.0;
     // the column: the badge (128), 20, the title (30 px), 20, the words: centred on the screen
     let col_h = 128.0 + 20.0 + 38.0 + 20.0 + 20.0;
@@ -368,7 +367,7 @@ fn glow_card(p: &mut Painter, pm: &mut PixmapMut, s: f32, action: &str, at: &At,
     let tp = at.piece(0.18);
     if tp > 0.0 {
         let y = top + 128.0 + 20.0 + 19.0 + (1.0 - tp) * 16.0;
-        let mut ink = white; ink.set_alpha(tp);
+        let mut ink = words_ink(Color::WHITE, p); ink.set_alpha(tp);
         let tw = p.width_k(title, 30.0 * s, 5);
         p.text_k(pm, title, cx * s - tw / 2.0, y * s, 30.0 * s, ink, 5);
         let n = if at.moving { (3 + (at.ms / 420.0) as usize) % 4 } else { 3 };
@@ -377,9 +376,26 @@ fn glow_card(p: &mut Painter, pm: &mut PixmapMut, s: f32, action: &str, at: &At,
     let sp = at.piece(0.32);
     if sp > 0.0 {
         let y = top + 128.0 + 20.0 + 38.0 + 20.0 + 10.0 + (1.0 - sp) * 12.0;
-        let mut ink = white; ink.set_alpha(0.72 * sp);
+        let mut ink = words_ink(Color::WHITE, p); ink.set_alpha(0.72 * sp);
         let sw = p.width_k(sub, 14.0 * s, 0);
         p.text_k(pm, sub, cx * s - sw / 2.0, y * s, 14.0 * s, ink, 0);
+    }
+}
+
+/// the words' colour (Settings → Animations → Goodbye's words): the style's own (white, TV's
+/// green), white, the accent, or a colour of your own. TV was always green (#28)
+fn words_ink(own: Color, p: &Painter) -> Color {
+    let hex = |t: &str| {
+        let t = t.trim().trim_start_matches('#');
+        if t.len() != 6 { return None; }
+        let v = u32::from_str_radix(t, 16).ok()?;
+        Some(Color::from_rgba8((v >> 16) as u8, (v >> 8) as u8, v as u8, 255))
+    };
+    match crate::settings::get("theme.goodbyeInk").as_str().unwrap_or("") {
+        "white" => Color::WHITE,
+        "accent" => { let mut c = p.colors.accent; c.set_alpha(1.0); c }
+        "own" => crate::settings::get("theme.goodbyeInkHex").as_str().and_then(hex).unwrap_or(own),
+        _ => own,
     }
 }
 
@@ -406,7 +422,7 @@ fn quiet_card(p: &mut Painter, pm: &mut PixmapMut, s: f32, action: &str, at: &At
         let gone = ease((out * 1.5 - (n - 1 - i) as f32 / n as f32 * 0.6) / 0.4);
         let a = k * (1.0 - gone);
         if a > 0.003 && ch != ' ' {
-            let mut ink = Color::WHITE; ink.set_alpha(a);
+            let mut ink = words_ink(Color::WHITE, p); ink.set_alpha(a);
             let y = cy - 14.0 + (1.0 - k) * 18.0 - gone * 10.0;
             p.text_k(pm, &st, x * s, y * s, size * s, ink, 0);
         }
@@ -426,7 +442,7 @@ fn quiet_card(p: &mut Painter, pm: &mut PixmapMut, s: f32, action: &str, at: &At
     }
     let sk = ease((ms - 700.0) / 600.0) * (1.0 - ease(out * 2.0));
     if sk > 0.003 {
-        let mut ink = Color::WHITE; ink.set_alpha(0.6 * sk);
+        let mut ink = words_ink(Color::WHITE, p); ink.set_alpha(0.6 * sk);
         let sw = p.width_k(sub, 15.0 * s, 0);
         p.text_k(pm, sub, cx * s - sw / 2.0, (cy + 48.0 + (1.0 - sk) * 8.0) * s, 15.0 * s, ink, 0);
     }
@@ -448,7 +464,7 @@ fn tv_card(p: &mut Painter, pm: &mut PixmapMut, s: f32, action: &str, at: &At) {
     let full: f32 = widths.iter().sum::<f32>() + gap * chars.len().saturating_sub(1) as f32;
     // typed: a letter each 55 ms from 0.25 s
     let typed = (((ms - 250.0) / 55.0).floor().max(0.0) as usize).min(chars.len());
-    let green = Color::from_rgba8(150, 255, 170, 255);
+    let green = words_ink(Color::from_rgba8(150, 255, 170, 255), p);
     let mut x = cx - full / 2.0;
     let y = cy - 18.0;
     // (a soft light behind the words, as a tube's glow)
@@ -552,13 +568,13 @@ fn iris_card(p: &mut Painter, pm: &mut PixmapMut, s: f32, action: &str, at: &At)
     if ik > 0.0 { let mut ink = p.colors.text; ink.set_alpha(ik); crate::cc::glyph(p, pm, icon, ix, iy, (34.0 + 10.0 * ik) * 1.0, ink, s); }
     let tk = at.piece(0.2);
     if tk > 0.0 {
-        let mut ink = Color::WHITE; ink.set_alpha(tk);
+        let mut ink = words_ink(Color::WHITE, p); ink.set_alpha(tk);
         let tw = p.width_k(title, 28.0 * s, 5);
         p.text_k(pm, title, cx * s - tw / 2.0, (cy + 58.0 + (1.0 - tk) * 12.0) * s, 28.0 * s, ink, 5);
     }
     let sk = at.piece(0.32);
     if sk > 0.0 {
-        let mut ink = Color::WHITE; ink.set_alpha(0.7 * sk);
+        let mut ink = words_ink(Color::WHITE, p); ink.set_alpha(0.7 * sk);
         let sw = p.width_k(sub, 14.0 * s, 0);
         p.text_k(pm, sub, cx * s - sw / 2.0, (cy + 90.0 + (1.0 - sk) * 8.0) * s, 14.0 * s, ink, 0);
     }
@@ -613,7 +629,7 @@ fn blinds_card(p: &mut Painter, pm: &mut PixmapMut, s: f32, action: &str, at: &A
         let track = 16.0 * (1.0 - k) + 1.5;
         let full = widths.iter().sum::<f32>() + track * chars.len().saturating_sub(1) as f32;
         let mut x = cx - full / 2.0;
-        let mut ink = Color::WHITE; ink.set_alpha(k);
+        let mut ink = words_ink(Color::WHITE, p); ink.set_alpha(k);
         for (c, cw) in chars.iter().zip(&widths) { p.text_k(pm, c, x * s, (cy - 6.0) * s, size * s, ink, 5); x += cw + track; }
     }
     let bk = at.piece(0.15);
@@ -624,7 +640,7 @@ fn blinds_card(p: &mut Painter, pm: &mut PixmapMut, s: f32, action: &str, at: &A
     }
     let sk = at.piece(0.3);
     if sk > 0.0 {
-        let mut ink = Color::WHITE; ink.set_alpha(0.65 * sk);
+        let mut ink = words_ink(Color::WHITE, p); ink.set_alpha(0.65 * sk);
         let sw = p.width_k(sub, 15.0 * s, 0);
         p.text_k(pm, sub, cx * s - sw / 2.0, (cy + 38.0 + (1.0 - sk) * 8.0) * s, 15.0 * s, ink, 0);
     }
@@ -671,7 +687,7 @@ fn pixels_card(p: &mut Painter, pm: &mut PixmapMut, s: f32, action: &str, at: &A
     if ik > 0.0 { let mut ink = p.colors.text; ink.set_alpha(ik); crate::cc::glyph(p, pm, icon, cx, cy - 46.0, 56.0, ink, s); }
     let tk = step(at.piece(0.15));
     if tk > 0.0 {
-        let mut ink = Color::WHITE; ink.set_alpha(tk);
+        let mut ink = words_ink(Color::WHITE, p); ink.set_alpha(tk);
         let tw = p.width_k(title, 26.0 * s, 5);
         p.text_k(pm, title, cx * s - tw / 2.0, (cy + 22.0) * s, 26.0 * s, ink, 5);
     }
@@ -692,7 +708,7 @@ fn pixels_card(p: &mut Painter, pm: &mut PixmapMut, s: f32, action: &str, at: &A
     }
     let sk = step(at.piece(0.32));
     if sk > 0.0 {
-        let mut ink = Color::WHITE; ink.set_alpha(0.6 * sk);
+        let mut ink = words_ink(Color::WHITE, p); ink.set_alpha(0.6 * sk);
         let sw = p.width_k(sub, 13.0 * s, 0);
         p.text_k(pm, sub, cx * s - sw / 2.0, (cy + 94.0) * s, 13.0 * s, ink, 0);
     }

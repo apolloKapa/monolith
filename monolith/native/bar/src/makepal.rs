@@ -253,7 +253,7 @@ pub fn compute(v: &Value, dir: &Path) -> Made {
         format!("surface={}", opaque.hex()), format!("onSurface={}", text.hex()), format!("onSurfaceVariant={}", subtext.hex()),
         format!("container={}", container_high.over(opaque).hex()), format!("error={}", danger.hex()), format!("outline={}", hairline.over(opaque).hex()),
         format!("accent2={}", accent_container.over(opaque).hex()), format!("accent3={}", selected.over(opaque).hex()),
-        format!("look={}", v["login"]["background"].as_str().unwrap_or("wallpaper")), format!("animated={}", v["login"]["animated"].as_bool() != Some(false)),
+        format!("look={}", v["login"]["background"].as_str().unwrap_or("wallpaper")), format!("animated={}", v["login"]["animated"].as_bool() != Some(false) && !in_vm()),
     ];
     // (Theme.corner(400, 6): Alt+Tab's corners)
     let old_radius = read_json(format!("{}/.config/monolith/settings.json", home()))["theme"]["borderRadius"].as_f64().unwrap_or(12.0);
@@ -621,4 +621,17 @@ mod own_colours {
         assert_eq!(n["colors"]["primary"]["light"]["color"], "#aa5500");
         assert_eq!(n["colors"]["surface"]["dark"]["color"], "#101010");
     }
+}
+
+/// running in a virtual machine (its firmware says so, or the CPU's hypervisor flag). The login
+/// screen stays still there: its moving background redraws the whole screen all the time, and a
+/// VM's 3D display (GNOME Boxes, virgl) went away mid-login again and again with it (#38, #47)
+pub fn in_vm() -> bool {
+    static VM: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *VM.get_or_init(|| {
+        let dmi = ["sys_vendor", "product_name", "board_vendor"].iter()
+            .map(|f| std::fs::read_to_string(format!("/sys/class/dmi/id/{f}")).unwrap_or_default()).collect::<Vec<_>>().join(" ");
+        ["QEMU", "KVM", "VirtualBox", "innotek", "VMware", "Parallels", "Bochs", "Standard PC", "Microsoft Corporation Virtual", "Xen", "BHYVE"].iter().any(|w| dmi.contains(w))
+            || std::fs::read_to_string("/proc/cpuinfo").is_ok_and(|c| c.lines().any(|l| l.starts_with("flags") && l.split_whitespace().any(|f| f == "hypervisor")))
+    })
 }

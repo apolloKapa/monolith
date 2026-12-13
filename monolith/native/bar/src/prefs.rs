@@ -219,6 +219,7 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Osd", key: "osd.show.caps", def: Lit::B(true), icon: "keyboard_capslock", title: "Caps Lock", desc: "", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Osd", key: "osd.show.num", def: Lit::B(true), icon: "pin", title: "Num Lock", desc: "", ctl: Ctl::Toggle, show: Show::Always },
     Row { page: "Osd", key: "osd.show.airplane", def: Lit::B(true), icon: "airplanemode_active", title: "Airplane mode", desc: "", ctl: Ctl::Toggle, show: Show::Always },
+    Row { page: "General", key: "", def: Lit::Null, icon: "swap_horiz", title: "Other desktops", desc: "Install another desktop or set Monolith up on one you have; your settings come along", ctl: Ctl::Button { label: "Open", act: "newwm" }, show: Show::When(not_packaged) },
     Row { page: "General", key: "general.language", def: Lit::S("auto"), icon: "language", title: "Language", desc: "Monolith's words. System language follows your login's (LANG)", ctl: Ctl::Choice(LANGUAGES), show: Show::Always },
     Row { page: "General", key: "weather.unit", def: Lit::S("metric"), icon: "thermostat", title: "Temperature units", desc: "", ctl: Ctl::Choice(&[(Lit::S("metric"), "°C, km/h"), (Lit::S("imperial"), "°F, mph")]), show: Show::Always },
     Row { page: "General", key: "weather.interval", def: Lit::N(20.0), icon: "update", title: "Weather refresh", desc: "How often the weather is fetched", ctl: Ctl::Number { from: 1.0, to: 60.0, step: 1.0, scale: 1.0, unit: "min", zero: "" }, show: Show::Always },
@@ -264,6 +265,8 @@ pub static CUSTOM: &[Row] = &[
     Row { page: "Input", key: "niri:input/touchpad|accel-speed", def: Lit::N(0.0), icon: "speed", title: "Touchpad speed", desc: "", ctl: Ctl::Number { from: -1.0, to: 1.0, step: 0.05, scale: 1.0, unit: "", zero: "" }, show: Show::Niri },
     Row { page: "Animations", key: "theme.smoothSailing", def: Lit::B(false), icon: "sailing", title: "Smooth sailing", desc: "When you log in, the bar glides in from its edge, the desktop's widgets rise in one after another and the dock comes up last (once per login; restarting the shell doesn't play it again)", ctl: Ctl::Toggle, show: Show::Not("theme.animations", Lit::B(true), Lit::B(false)) },
     Row { page: "Animations", key: "theme.goodbyeStyle", def: Lit::S("glow"), icon: "power_settings_new", title: "Goodbye", desc: "What plays when you shut down, restart, log out or go to sleep", ctl: Ctl::Choice(&[(Lit::S("glow"), "Glow"), (Lit::S("quiet"), "Quiet"), (Lit::S("tv"), "Old TV"), (Lit::S("iris"), "Iris"), (Lit::S("blinds"), "Blinds"), (Lit::S("pixels"), "Pixels")]), show: Show::Always },
+    Row { page: "Animations", key: "theme.goodbyeInk", def: Lit::S(""), icon: "format_color_text", title: "Goodbye's words", desc: "Their colour: the style's own (white, TV's green), white, your accent or a colour of yours", ctl: Ctl::Choice(&[(Lit::S(""), "The style's"), (Lit::S("white"), "White"), (Lit::S("accent"), "Accent"), (Lit::S("own"), "Your colour")]), show: Show::Always },
+    Row { page: "Animations", key: "theme.goodbyeInkHex", def: Lit::S("#ffffff"), icon: "colorize", title: "Your colour", desc: "As #rrggbb", ctl: Ctl::Field { placeholder: "#ffffff" }, show: Show::Is("theme.goodbyeInk", Lit::S(""), Lit::S("own")) },
     Row { page: "Animations", key: "", def: Lit::Null, icon: "play_circle", title: "Try the goodbye", desc: "Plays it now; nothing shuts down", ctl: Ctl::Button { label: "Preview", act: "goodbye.preview" }, show: Show::Always },
     Row { page: "Animations", key: "theme.animSpeed", def: Lit::N(1.0), icon: "speed", title: "Speed", desc: "How fast menus and pop-ups move", ctl: Ctl::Number { from: 0.25, to: 3.0, step: 0.05, scale: 1.0, unit: "×", zero: "" }, show: Show::Not("theme.animations", Lit::B(true), Lit::B(false)) },
     Row { page: "Animations", key: "theme.animIntensity", def: Lit::N(1.0), icon: "waves", title: "Intensity", desc: "How lively things move: how far bounces overshoot and how far things travel. 0 keeps every animation but with no overshoot", ctl: Ctl::Number { from: 0.0, to: 1.5, step: 0.05, scale: 1.0, unit: "×", zero: "" }, show: Show::Not("theme.animations", Lit::B(true), Lit::B(false)) },
@@ -1300,7 +1303,7 @@ pub fn value(v: &Value, niri: &serde_json::Map<String, Value>, r: &Row) -> Value
     if r.key == "anim:preset" {
         // (the set that matches niri's config now; "" when they were changed one by one)
         let norm = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
-        let kinds: &[&str] = if crate::mango::here() { crate::pages::MANGO_ANIMS } else { ANIM_KINDS };
+        let kinds: &[&str] = if crate::mango::here() { crate::pages::MANGO_ANIMS } else if crate::umbriel::bedrock() { BEDROCK_ANIMS } else { ANIM_KINDS };
         let found = ANIM_PRESETS.iter().find(|(_, vals)| kinds.iter().all(|k| {
             let have = niri.get(&format!("animations|{k}")).and_then(|x| x.as_str()).map(norm);
             match vals.iter().find(|(n, _)| n == k) { Some((_, want)) => have.as_deref() == Some(norm(want).as_str()), None => have.is_none() }
@@ -1435,6 +1438,74 @@ fn bedrock_input_file() -> std::path::PathBuf { main_screen_file().with_file_nam
 
 /// input.toml read: {"mouse": {"accel_profile", "speed"}, "touchpad": {…}} (only the lines
 /// Monolith writes: [mouse] / [touchpad], key = "text" or a number)
+/// Bedrock's window animations (Settings → Animations), by niri's names: opening, closing and
+/// gliding (moving and resizing as one). niri's others it hasn't. Its workspace switch is set
+/// on Workspace switching's page (wsfx.rs), as niri's is
+pub const BEDROCK_ANIMS: &[&str] = &["window-open", "window-close", "window-movement"];
+
+fn bedrock_anim_file() -> std::path::PathBuf { main_screen_file().with_file_name("animations.toml") }
+
+/// animations.toml read: whether they're off, and each one as niri writes it (its [niri] table,
+/// Settings' own: the cards as they were set)
+fn bedrock_anims_load() -> (bool, serde_json::Map<String, Value>) {
+    let (mut off, mut m, mut sec) = (false, serde_json::Map::new(), String::new());
+    for l in std::fs::read_to_string(bedrock_anim_file()).unwrap_or_default().lines() {
+        let l = l.trim();
+        if l.starts_with('#') || l.is_empty() { continue; }
+        if let Some(n) = l.strip_prefix('[').and_then(|x| x.strip_suffix(']')) { sec = n.trim().to_string(); continue; }
+        let Some((k, x)) = l.split_once('=') else { continue };
+        let (k, x) = (k.trim(), x.trim());
+        if sec.is_empty() && k == "off" { off = x == "true"; }
+        if sec == "niri" { if let Ok(Value::String(t)) = serde_json::from_str::<Value>(x) { m.insert(k.to_string(), Value::String(t)); } }
+    }
+    (off, m)
+}
+
+/// how long one of niri's animations takes, as Bedrock's time for it (ms; 0: off): a timed one its
+/// duration-ms; a spring the time it takes to settle (Bedrock's are springs that don't overshoot)
+pub fn bedrock_anim_ms(t: &str) -> Option<u64> {
+    let t = t.trim().trim_start_matches('{').trim_end_matches('}');
+    let words: Vec<&str> = t.split(|c: char| c == ';' || c.is_whitespace()).filter(|w| !w.is_empty()).collect();
+    if words.first() == Some(&"off") { return Some(0); }
+    if let Some(i) = words.iter().position(|w| *w == "duration-ms") { return words.get(i + 1)?.parse::<f64>().ok().map(|n| n.round().max(0.0) as u64); }
+    let stiff = words.iter().find_map(|w| w.strip_prefix("stiffness=")).and_then(|n| n.parse::<f64>().ok())?;
+    Some((10000.0 / stiff.max(1.0).sqrt()).round() as u64)
+}
+
+/// animations.toml written (Bedrock's times, and the cards as set), and Bedrock told
+fn bedrock_anims_save(off: bool, m: &serde_json::Map<String, Value>) -> bool {
+    let mut out = String::from("# Settings → Animations (Monolith): Bedrock's window animations, in ms (0: that one off).\n# Over config.toml's [look] animation_ms. [niri] is how Settings shows them.\n");
+    out.push_str(&format!("off = {off}\n"));
+    for (kind, key) in [("window-open", "open_ms"), ("window-close", "close_ms"), ("window-movement", "move_ms"), ("workspace-switch", "workspace_ms")] {
+        if let Some(ms) = m.get(kind).and_then(|x| x.as_str()).and_then(bedrock_anim_ms) { out.push_str(&format!("{key} = {ms}\n")); }
+    }
+    if !m.is_empty() {
+        out.push_str("\n[niri]\n");
+        for (k, x) in m { if let Some(t) = x.as_str() { out.push_str(&format!("{k} = {}\n", serde_json::to_string(t).unwrap_or_default())); } }
+    }
+    let f = bedrock_anim_file();
+    if let Some(d) = f.parent() { let _ = std::fs::create_dir_all(d); }
+    let tmp = f.with_extension("new");
+    if std::fs::write(&tmp, out).and_then(|_| std::fs::rename(&tmp, &f)).is_err() { return false; }
+    crate::umbriel::act("reload-config", serde_json::json!({}));
+    true
+}
+
+/// one of Bedrock's animations set as niri writes it (None: Bedrock's own again)
+pub fn bedrock_anim(kind: &str, text: Option<&str>) -> bool {
+    if !BEDROCK_ANIMS.contains(&kind) && kind != "workspace-switch" { return false; }
+    let (off, mut m) = bedrock_anims_load();
+    match text { Some(t) => { m.insert(kind.to_string(), Value::String(t.to_string())); } None => { m.remove(kind); } }
+    bedrock_anims_save(off, &m)
+}
+
+/// a row Bedrock takes (Settings shows it there)
+fn bedrock_has(key: &str) -> bool {
+    if let Some(rest) = key.strip_prefix("anim:") { return rest == "preset" || rest.split(':').next().is_some_and(|k| BEDROCK_ANIMS.contains(&k)); }
+    if key == "niri-off:animations" { return true; }
+    !is_niri_key(key) || BEDROCK_INPUT.contains(&key) || key.split_once(':').is_some_and(|x| x.1.starts_with("output \"") && !x.1.ends_with("|workspaces"))
+}
+
 fn bedrock_input_load() -> Value {
     let mut v = serde_json::json!({ "mouse": {}, "touchpad": {} });
     let mut sec = String::new();
@@ -1516,7 +1587,12 @@ pub fn niri_read(specs: &[String]) -> serde_json::Map<String, Value> {
         let outs: Vec<String> = specs.iter().filter(|s| s.starts_with("output \"")).cloned().collect();
         let mut m = if outs.is_empty() { Default::default() } else { umbriel_read(&outs) };
         let inp = bedrock_input_load();
+        let anims = if specs.iter().any(|s| s.starts_with("animations|")) { Some(bedrock_anims_load()) } else { None };
         for s in specs {
+            if let (Some(k), Some((off, a))) = (s.strip_prefix("animations|"), anims.as_ref()) {
+                m.insert(s.clone(), if k == "off" { if *off { Value::Bool(true) } else { Value::Null } } else { a.get(k).cloned().unwrap_or(Value::Null) });
+                continue;
+            }
             let x = match s.as_str() {
                 "input/mouse|accel-speed" => inp["mouse"]["speed"].as_f64().map_or(Value::Null, |n| Value::String(format!("{n}"))),
                 "input/touchpad|accel-speed" => inp["touchpad"]["speed"].as_f64().map_or(Value::Null, |n| Value::String(format!("{n}"))),
@@ -1546,6 +1622,10 @@ pub fn niri_write(key: &str, val: &Value) -> bool {
             let (name, what) = rest.split_once("\"|").unwrap_or((rest.trim_end_matches('"'), "off"));
             let what = if key.starts_with("niri-off:") { "off" } else { what };
             return umbriel_screens(&[(name.to_string(), what.to_string(), val.clone())]);
+        }
+        if key == "niri-off:animations" {
+            let (_, m) = bedrock_anims_load();
+            return bedrock_anims_save(val.as_bool() != Some(true), &m);
         }
         let mut inp = bedrock_input_load();
         match key {
@@ -1611,6 +1691,34 @@ pub fn niri_write(key: &str, val: &Value) -> bool {
 
 pub fn is_niri_key(k: &str) -> bool { k.starts_with("niri") }
 
+/// a desktop row this desktop takes (Settings shows it here): carry.rs writes only these
+pub fn backend_has(key: &str) -> bool {
+    if crate::hypr::here() { hypr_has(key) }
+    else if crate::mango::here() { mango_has(key) }
+    else if crate::drift::here() { drift_has(key) }
+    else if crate::umbriel::bedrock() { bedrock_has(key) }
+    else if crate::umbriel::here() { umbriel_has(key) }
+    else if crate::sway::here() { sway_has(key) }
+    else { true }
+}
+
+/// the pointer's look (Appearance → Cursor, and carry.rs): each desktop's own setting, at the size it has
+pub fn cursor_set(name: &str) {
+    if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || " ._-+".contains(c)) { return; }
+    let size = niri_read(&["cursor|xcursor-size".to_string()]).get("cursor|xcursor-size").and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|t| t.parse().ok()))).unwrap_or(24.0).round() as i64;
+    if crate::hypr::here() { if let Some(d) = crate::makepal::shell_dir() { crate::reap::bg(std::process::Command::new("sh").arg(d.join("scripts/hypr_cursor.sh")).arg(name).arg(size.to_string()).spawn()); } }
+    // (mango: its cursor_theme and cursor_size, and GTK's, by scripts/mango_conf.py)
+    else if crate::mango::here() { mango_set(&[("cursor_theme", name.to_string()), ("cursor_size", size.to_string())]); }
+    else if crate::drift::here() { drift_set(&[("cursor.theme", Value::from(name.to_string())), ("cursor.size", Value::from(size))]); }
+    else if crate::umbriel::real() { umbriel_set(&[("input.cursor.theme", Value::from(name.to_string())), ("input.cursor.size", Value::from(size))]); }
+    else if crate::sway::here() { sway_cursor(name, size as f64); }
+    else {
+        niri_write("niri:cursor|xcursor-theme", &Value::String(format!("\"{name}\"")));
+        crate::reap::bg(std::process::Command::new("gsettings").args(["set", "org.gnome.desktop.interface", "cursor-theme", name]).spawn());
+        crate::reap::bg(std::process::Command::new("gsettings").args(["set", "org.gnome.desktop.interface", "cursor-size", &size.to_string()]).spawn());
+    }
+}
+
 fn shown(v: &Value, niri: &serde_json::Map<String, Value>, s: &Show) -> bool {
     // (Desktop mode's rows: on only with Experimental features on, as everything of it)
     let cur = |k: &str, d: &Lit| { if k == "desktop.enabled" { return Value::Bool(desk_on(v)); } let x = get(v, k); if x.is_null() { d.json() } else { x.clone() } };
@@ -1631,6 +1739,8 @@ fn shown(v: &Value, niri: &serde_json::Map<String, Value>, s: &Show) -> bool {
 /// how many screens there are (rows that are only for several)
 pub static SCREENS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
 fn on_umbriel(_: &Value) -> bool { crate::umbriel::real() }
+/// Monolith installed by its installer (not NixOS's: its desktops are set in the configuration there)
+fn not_packaged(_: &Value) -> bool { !std::path::Path::new("/etc/NIXOS").exists() }
 /// where the login screen's pictures and colours are kept (the installer makes it, yours to write)
 pub fn login_dir() -> std::path::PathBuf { std::env::var_os("MONOLITH_LOGIN_DIR").map(Into::into).unwrap_or_else(|| "/var/lib/monolith/login".into()) }
 /// Monolith's login screen is set up here (its folder is there)
@@ -1669,7 +1779,7 @@ pub fn rows_of(v: &Value, niri: &serde_json::Map<String, Value>, page: &str) -> 
         return with_lines(crate::pages::sound_rows(&all, v).into_iter().filter(|r| shown(v, niri, &r.show)).collect());
     }
     let extra: Vec<&'static Row> = CUSTOM.iter().filter(|r| r.page == page && (r.key.is_empty() || !made.iter().any(|g| g.key == r.key))).collect();
-    let have: Vec<&'static Row> = made.into_iter().chain(extra).chain(dyn_rows(page)).filter(|r| if crate::hypr::here() { hypr_has(r.key) && hypr_shown(v, niri, r) } else if crate::mango::here() { mango_has(r.key) && mango_shown(v, niri, r) } else if crate::drift::here() { drift_has(r.key) && mango_shown(v, niri, r) } else if crate::umbriel::bedrock() { (!is_niri_key(r.key) || BEDROCK_INPUT.contains(&r.key) || r.key.split_once(':').is_some_and(|x| x.1.starts_with("output \"") && !x.1.ends_with("|workspaces"))) && mango_shown(v, niri, r) } else if crate::umbriel::here() { umbriel_has(r.key) && mango_shown(v, niri, r) } else if crate::sway::here() { sway_has(r.key) && mango_shown(v, niri, r) } else { shown(v, niri, &r.show) }).filter(|r| crate::pages::keep(r.key, niri)).collect();
+    let have: Vec<&'static Row> = made.into_iter().chain(extra).chain(dyn_rows(page)).filter(|r| if crate::hypr::here() { hypr_has(r.key) && hypr_shown(v, niri, r) } else if crate::mango::here() { mango_has(r.key) && mango_shown(v, niri, r) } else if crate::drift::here() { drift_has(r.key) && mango_shown(v, niri, r) } else if crate::umbriel::bedrock() { bedrock_has(r.key) && mango_shown(v, niri, r) } else if crate::umbriel::here() { umbriel_has(r.key) && mango_shown(v, niri, r) } else if crate::sway::here() { sway_has(r.key) && mango_shown(v, niri, r) } else { shown(v, niri, &r.show) }).filter(|r| crate::pages::keep(r.key, niri)).collect();
     let rows = with_lines(in_order(page, have));
     rows.into_iter().map(wm_words).collect()
 }
@@ -5254,3 +5364,51 @@ mod wm_words_tests {
 /// a colour fully opaque: words in the card's colour on a light pill. At the panel's opacity
 /// (a few per cent under Liquid Glass) they were gone
 fn solid(c: tiny_skia::Color) -> tiny_skia::Color { let mut x = c; x.set_alpha(1.0); x }
+
+#[cfg(test)]
+mod bedrock_anim_tests {
+    use super::*;
+    #[test]
+    fn niri_animations_become_bedrock_times() {
+        assert_eq!(bedrock_anim_ms("{ duration-ms 180; curve \"ease-out-expo\"; }"), Some(180));
+        assert_eq!(bedrock_anim_ms("{ off; }"), Some(0));
+        // (a spring: the time it takes to settle; stiffer is quicker)
+        assert_eq!(bedrock_anim_ms("{ spring damping-ratio=1.0 stiffness=800 epsilon=0.0001; }"), Some(354));
+        assert!(bedrock_anim_ms("{ spring damping-ratio=1.0 stiffness=1500 epsilon=0.0001; }") < bedrock_anim_ms("{ spring damping-ratio=1.0 stiffness=450 epsilon=0.0001; }"));
+        assert_eq!(bedrock_anim_ms("nonsense"), None);
+    }
+    #[test]
+    fn every_ready_made_set_gives_bedrock_a_time_for_what_it_has() {
+        for (name, set) in ANIM_PRESETS.iter().filter(|(n, _)| *n != "niri") {
+            for k in BEDROCK_ANIMS {
+                let t = set.iter().find(|(n, _)| n == k).map(|x| x.1).unwrap_or_else(|| panic!("{name} has no {k}"));
+                assert!(bedrock_anim_ms(t).is_some_and(|ms| ms > 0), "{name} {k}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod bedrock_anim_roundtrip {
+    use super::*;
+    #[test]
+    fn a_set_saved_reads_back_as_that_set() {
+        let d = std::env::temp_dir().join(format!("br-anim-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("bedrock")).unwrap();
+        unsafe { std::env::set_var("XDG_CONFIG_HOME", &d); }
+        let set = ANIM_PRESETS.iter().find(|(n, _)| *n == "snappy").unwrap();
+        let mut m = serde_json::Map::new();
+        for k in BEDROCK_ANIMS { m.insert(k.to_string(), Value::String(set.1.iter().find(|(n, _)| n == k).unwrap().1.to_string())); }
+        // (the workspace switch, set from its own page, kept along)
+        m.insert("workspace-switch".into(), Value::String("{ off; }".into()));
+        let _ = bedrock_anims_save(false, &m);
+        let (_, back) = bedrock_anims_load();
+        for k in BEDROCK_ANIMS { assert_eq!(back.get(*k), m.get(*k), "{k}"); }
+        // (and read as Settings reads it on Bedrock: the row says the set)
+        unsafe { std::env::set_var("BEDROCK_SOCKET", "/nonexistent"); }
+        let row = CUSTOM.iter().find(|r| r.key == "anim:preset").unwrap();
+        let niri = niri_read(&niri_specs(&[row]));
+        assert_eq!(value(&Value::Null, &niri, row), Value::String("snappy".into()), "{niri:?}");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+}

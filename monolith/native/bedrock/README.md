@@ -1,6 +1,6 @@
 # Bedrock
 
-Monolith's own Wayland compositor. One compositor, three ways to work, switched with **Super+Shift+P**:
+Monolith's own Wayland compositor. One compositor, three ways to work, switched with **Super+Alt+P**:
 
 | Mode | How windows open |
 |---|---|

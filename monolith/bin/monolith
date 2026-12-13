@@ -753,9 +753,10 @@ case "$1" in
             fi
             # (portals still running from before this login (an earlier session's, or started before
             # Bedrock told the bus and systemd about this one) know another display or none: screen
-            # sharing showed no screens, or one frame and then nothing. They're started again, fresh,
-            # as they're next asked for)
-            (sleep 1
+            # sharing showed no screens. They're started again, fresh, as they're next asked for.
+            # Bedrock does it itself on systemd before it starts anything (BEDROCK_PORTALS_FRESH):
+            # done here, a second into the session, it stopped a share already going (one frame))
+            [ "${BEDROCK_PORTALS_FRESH:-}" = 1 ] || (sleep 1
              if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
                  systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP DISPLAY >/dev/null 2>&1
                  systemctl --user try-restart 'xdg-desktop-portal*.service' >/dev/null 2>&1
@@ -794,6 +795,12 @@ case "$1" in
         session_bus
         start
         (reclaim_notifications "$t0") >/dev/null 2>&1 &
+        ;;
+    # (monolith new wm: your desktop settings saved by the shell, for these desktops to start from)
+    carry-save)
+        shift
+        native_up || exit 1
+        exec "$(native_bin)" msg "carry-save $(printf '%s\n' "$@" | grep -xE 'niri|hyprland|sway|mango|driftwm|umbriel|bedrock' | paste -sd ' ' -)"
         ;;
     msg)
         # (Alt+Tab where the desktop has no switcher of its own: `monolith msg alttab`, `… back`.

@@ -93,8 +93,9 @@ impl Backend for WinitData {
     fn capture(
         state: &mut AnvilState<WinitData>,
         output: &Output,
+        pointer: Option<crate::screencopy::PointerShot>,
     ) -> Result<(Vec<u8>, smithay::utils::Size<i32, smithay::utils::Buffer>), String> {
-        crate::screencopy::capture_gles(state.backend_data.backend.renderer(), &state.space, output)
+        crate::screencopy::capture_gles(state.backend_data.backend.renderer(), &state.space, output, pointer)
     }
     fn capture_window(
         state: &mut AnvilState<WinitData>,

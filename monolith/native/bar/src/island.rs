@@ -1521,8 +1521,8 @@ pub fn island_bg(pm: &mut PixmapMut, spec: &Spec, x0: f32, wf: f32, hf: f32, s: 
         // drawn after it were taken for another picture and came out flat)
         let was = crate::finish::glass_canvas_now();
         crate::finish::glass_canvas(w, h);
-        let gy = if spec.bottom { 0.0 } else { -r };
-        crate::draw::capped(r.max(0.0), || { crate::finish::glass_card(pm, bx, gy, bw, hf + r, r, 1.0, None); });
+        let gy = if spec.bottom { 0.0 } else { -2.0 * r };
+        crate::draw::capped(r.max(0.0), || { crate::finish::glass_card(pm, bx, gy, bw, hf + 2.0 * r, r, 1.0, None); });
         crate::finish::glass_canvas_back(was);
         let ey = if spec.bottom { hf - e } else { 0.0 };
         ear_px(pm, x0, ey, e.floor(), false, !spec.bottom, Color::WHITE);
@@ -1530,7 +1530,10 @@ pub fn island_bg(pm: &mut PixmapMut, spec: &Spec, x0: f32, wf: f32, hf: f32, s: 
         crate::finish::glass_atop(pm, x0, ey, e.floor(), e.ceil());
         crate::finish::glass_atop(pm, x0 + wf - e.floor(), ey, e.floor(), e.ceil());
     }
-    if spec.bottom { rbox(pm, bx, 0.0, bw, hf + r, r, fill); } else { rbox(pm, bx, -r, bw, hf + r, r, fill); }
+    // (its corners on the edge two radii past it: a smooth corner's curve runs on further than one
+    // radius, and its end dipped into the top rows beside each ear, a sliver the outline then
+    // went round, a little V each end)
+    if spec.bottom { rbox(pm, bx, 0.0, bw, hf + 2.0 * r, r, fill); } else { rbox(pm, bx, -2.0 * r, bw, hf + 2.0 * r, r, fill); }
     ear_px(pm, x0, if spec.bottom { hf - e } else { 0.0 }, e.ceil(), false, !spec.bottom, fill);
     ear_px(pm, x0 + wf - e.ceil(), if spec.bottom { hf - e } else { 0.0 }, e.ceil(), true, !spec.bottom, fill);
 }
@@ -1578,7 +1581,8 @@ pub fn paint_with(p: &mut Painter, canvas: &mut [u8], w: u32, h: u32, s: f32, sp
         }
         "fill" if short(spec) => {
             let r = fill_r() * s;
-            if spec.bottom { rbox(&mut pm, 0.0, 0.0, wf, hf + r, r, fill); } else { rbox(&mut pm, 0.0, -r, wf, hf + r, r, fill); }
+            // (its corners on the edge two radii past it, as the island's: a smooth corner runs on past one)
+            if spec.bottom { rbox(&mut pm, 0.0, 0.0, wf, hf + 2.0 * r, r, fill); } else { rbox(&mut pm, 0.0, -2.0 * r, wf, hf + 2.0 * r, r, fill); }
         }
         _ => Painter::pill(&mut pm, 0.0, 0.0, wf, hf, 0.0, fill),
     }

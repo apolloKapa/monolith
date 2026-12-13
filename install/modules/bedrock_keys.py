@@ -8,7 +8,8 @@ Bedrock (Monolith's own compositor) reads monolith.toml beneath your config.toml
 first, then Monolith's from here over them, then your config.toml's [keybinds] over both. So
 Monolith's shell keys (launcher, Settings, panels, screenshots, volume…) work as on niri, and the
 niri window actions Bedrock has (focus, move, workspaces, fullscreen, float, close) do its own.
-Bedrock's Super+Shift+P (the mode) stays unless the keymap takes it.
+Bedrock's Super+Alt+P (the mode) stays unless the keymap takes it (its Super+Shift+P is the keymap's
+"screens off").
 """
 import os
 import re

@@ -3,7 +3,7 @@ name = "bedrock"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
-description = "Bedrock: the Wayland compositor for the Monolith desktop. Three ways to arrange windows: Tiling, Hyprland-style and DriftWM-style, switched with Super+Shift+P."
+description = "Bedrock: the Wayland compositor for the Monolith desktop. Three ways to arrange windows: Tiling, Hyprland-style and DriftWM-style, switched with Super+Alt+P."
 publish = false
 
 [[bin]]

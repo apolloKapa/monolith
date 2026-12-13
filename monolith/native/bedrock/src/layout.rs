@@ -1,5 +1,5 @@
 //! Bedrock's window arrangement: every screen has its own workspaces, and the windows on one are
-//! arranged by the mode Bedrock is in. One mode for all of them, switched with Super+Shift+P:
+//! arranged by the mode Bedrock is in. One mode for all of them, switched with Super+Alt+P:
 //!
 //! - **Scrolling** (the default; `Mode::Tiling` in the code): Umbriel's scrolling strip. The first window on a workspace fills
 //!   it; the next ones open as columns beside it, half the screen wide, and the strip scrolls to

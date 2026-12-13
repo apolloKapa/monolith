@@ -2887,5 +2887,11 @@
  "Copy as Nix": "Nix로 복사",
  "Your settings as NixOS's programs.monolith.settings, copied to paste into your configuration": "설정을 NixOS의 programs.monolith.settings로 복사해 구성에 붙여넣을 수 있습니다",
  "Copied as Nix": "Nix로 복사됨",
- "Paste it into your NixOS configuration: it's put into your settings at each login": "NixOS 구성에 붙여넣으세요. 로그인할 때마다 설정에 적용됩니다"
+ "Paste it into your NixOS configuration: it's put into your settings at each login": "NixOS 구성에 붙여넣으세요. 로그인할 때마다 설정에 적용됩니다",
+ "Goodbye's words": "작별 인사 글자",
+ "Their colour: the style's own (white, TV's green), white, your accent or a colour of yours": "글자 색: 스타일 기본(흰색, TV는 초록), 흰색, 강조 색 또는 직접 고른 색",
+ "Your colour": "내 색",
+ "As #rrggbb": "#rrggbb 형식으로",
+ "Other desktops": "다른 데스크톱",
+ "Install another desktop or set Monolith up on one you have; your settings come along": "다른 데스크톱을 설치하거나 이미 있는 데스크톱에 Monolith를 설정합니다. 설정도 함께 옮겨집니다"
 }

@@ -707,7 +707,7 @@ run_installer_ui() {
         menu_add head "Setup"
         local dname ddesc
         case "$DESKTOP" in
-            bedrock) dname=Bedrock; ddesc="Monolith's own compositor: Tiling, Hyprland-style and Drift layouts in one (Super+Shift+P). Installed with Monolith; your other desktops stay on the login screen. Enter switches to niri." ;;
+            bedrock) dname=Bedrock; ddesc="Monolith's own compositor: Tiling, Hyprland-style and Drift layouts in one (Super+Alt+P). Installed with Monolith; your other desktops stay on the login screen. Enter switches to niri." ;;
             hyprland) dname=Hyprland; ddesc="Monolith runs as Hyprland's shell (your Hyprland config is backed up first). Enter switches to the next desktop." ;;
             sway) dname=sway; ddesc="Monolith runs as sway's shell (your sway config is backed up first; Monolith adds one line to it). Enter switches to the next desktop." ;;
             mango) dname=mango; ddesc="Monolith runs as mango's shell, with Monolith's keys (your mango config is backed up first). Enter switches to the next desktop." ;;

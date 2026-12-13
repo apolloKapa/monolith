@@ -25,7 +25,18 @@ use smithay::{
     wayland::shm::{with_buffer_contents_mut, BufferAccessError},
 };
 
+use std::sync::Mutex;
+
+use smithay::{
+    backend::renderer::element::{memory::MemoryRenderBuffer, AsRenderElements},
+    input::pointer::{CursorImageAttributes, CursorImageStatus},
+    utils::{IsAlive, Point, Scale, Transform},
+    wayland::compositor::with_states,
+};
+
 use crate::{
+    drawing::PointerElement,
+    render::CustomRenderElements,
     shell::WindowElement,
     state::{AnvilState, Backend, ClientState},
 };
@@ -33,6 +44,8 @@ use crate::{
 /// what a frame asked for: which screen, which part of it (in the buffer's pixels)
 pub struct FrameData {
     output: Option<Output>,
+    /// the pointer drawn in (the client's overlay_cursor: screen sharing asks for it)
+    cursor: bool,
     rect: Rectangle<i32, BufferCoords>,
     used: AtomicBool,
 }
@@ -84,10 +97,10 @@ impl<B: Backend + 'static> Dispatch<ZwlrScreencopyManagerV1, ()> for AnvilState<
         _dh: &DisplayHandle,
         data_init: &mut DataInit<'_, Self>,
     ) {
-        let (frame, output, region) = match request {
-            zwlr_screencopy_manager_v1::Request::CaptureOutput { frame, output, .. } => (frame, output, None),
-            zwlr_screencopy_manager_v1::Request::CaptureOutputRegion { frame, output, x, y, width, height, .. } => {
-                (frame, output, Some(Rectangle::<i32, Logical>::new((x, y).into(), (width, height).into())))
+        let (frame, output, region, cursor) = match request {
+            zwlr_screencopy_manager_v1::Request::CaptureOutput { frame, output, overlay_cursor } => (frame, output, None, overlay_cursor != 0),
+            zwlr_screencopy_manager_v1::Request::CaptureOutputRegion { frame, output, x, y, width, height, overlay_cursor } => {
+                (frame, output, Some(Rectangle::<i32, Logical>::new((x, y).into(), (width, height).into())), overlay_cursor != 0)
             }
             zwlr_screencopy_manager_v1::Request::Destroy => return,
             _ => return,
@@ -96,7 +109,7 @@ impl<B: Backend + 'static> Dispatch<ZwlrScreencopyManagerV1, ()> for AnvilState<
         let rect = out.as_ref().and_then(|o| buffer_rect(o, region));
         match (out, rect) {
             (Some(output), Some((_, rect))) if !state.is_locked() && !rect.is_empty() => {
-                let frame = data_init.init(frame, FrameData { output: Some(output), rect, used: AtomicBool::new(false) });
+                let frame = data_init.init(frame, FrameData { output: Some(output), cursor, rect, used: AtomicBool::new(false) });
                 frame.buffer(wl_shm::Format::Xrgb8888, rect.size.w as u32, rect.size.h as u32, rect.size.w as u32 * 4);
                 if frame.version() >= 3 {
                     frame.buffer_done();
@@ -105,7 +118,7 @@ impl<B: Backend + 'static> Dispatch<ZwlrScreencopyManagerV1, ()> for AnvilState<
             _ => {
                 let frame = data_init.init(
                     frame,
-                    FrameData { output: None, rect: Rectangle::default(), used: AtomicBool::new(true) },
+                    FrameData { output: None, cursor: false, rect: Rectangle::default(), used: AtomicBool::new(true) },
                 );
                 frame.failed();
             }
@@ -140,7 +153,8 @@ impl<B: Backend + 'static> Dispatch<ZwlrScreencopyFrameV1, FrameData> for AnvilS
             frame.failed();
             return;
         }
-        match B::capture(state, output) {
+        let pointer = if data.cursor { pointer_shot(state, output) } else { None };
+        match B::capture(state, output, pointer) {
             Ok((pixels, size)) => match fill(&buffer, &pixels, size, data.rect) {
                 Ok(()) => {
                     frame.flags(zwlr_screencopy_frame_v1::Flags::empty());
@@ -150,6 +164,7 @@ impl<B: Backend + 'static> Dispatch<ZwlrScreencopyFrameV1, FrameData> for AnvilS
                     let t = std::time::Duration::from(state.clock.now());
                     let secs = t.as_secs();
                     frame.ready((secs >> 32) as u32, secs as u32, t.subsec_nanos());
+                    served(output);
                 }
                 Err(e) => {
                     tracing::warn!("screencopy: {e}");
@@ -164,7 +179,88 @@ impl<B: Backend + 'static> Dispatch<ZwlrScreencopyFrameV1, FrameData> for AnvilS
     }
 }
 
-/// the part asked for, from the drawn screen (RGBA rows) into the client's buffer (XRGB)
+/// the pointer as a capture draws it: its look and where it is on the screen (logical, from the
+/// screen's corner)
+pub struct PointerShot {
+    status: CursorImageStatus,
+    at: Point<f64, Logical>,
+}
+
+/// the pointer for a capture of `output`: none when it's on another screen, hidden (a game's), or
+/// the screen is locked
+fn pointer_shot<B: Backend + 'static>(state: &AnvilState<B>, output: &Output) -> Option<PointerShot> {
+    let geo = state.space.output_geometry(output)?;
+    let at = state.pointer.current_location();
+    if !geo.to_f64().contains(at) || matches!(state.cursor_status, CursorImageStatus::Hidden) {
+        return None;
+    }
+    Some(PointerShot { status: state.cursor_status.clone(), at: at - geo.loc.to_f64() })
+}
+
+thread_local! {
+    /// the cursor theme, for captures (the backends keep their own for the screens)
+    static THEME: std::cell::RefCell<Option<crate::cursor::Cursor>> = const { std::cell::RefCell::new(None) };
+}
+
+/// the pointer's picture as the screen shows it: the theme's shape (an app's cursor-shape, or
+/// the arrow), or the app's own cursor surface; its tip at the pointer
+fn pointer_elements(renderer: &mut GlesRenderer, output: &Output, p: PointerShot) -> Vec<CustomRenderElements<GlesRenderer>> {
+    let scale = Scale::from(output.current_scale().fractional_scale());
+    let mut el = PointerElement::default();
+    let hotspot: Point<i32, Logical> = match &p.status {
+        CursorImageStatus::Surface(surface) => {
+            if !surface.alive() {
+                return Vec::new();
+            }
+            with_states(surface, |s| s.data_map.get::<Mutex<CursorImageAttributes>>().and_then(|a| a.lock().ok().map(|a| a.hotspot))).unwrap_or_default()
+        }
+        CursorImageStatus::Named(icon) => {
+            let Some((pixels, w, h, hot)) = THEME.with(|t| {
+                let mut t = t.borrow_mut();
+                let theme = t.get_or_insert_with(crate::cursor::Cursor::load);
+                theme.want(*icon);
+                let (_, img) = theme.frame_at(icon.name(), 1, std::time::Duration::ZERO);
+                Some((img.pixels_rgba.clone(), img.width as i32, img.height as i32, (img.xhot as i32, img.yhot as i32)))
+            }) else {
+                return Vec::new();
+            };
+            el.set_buffer(MemoryRenderBuffer::from_slice(&pixels, Fourcc::Argb8888, (w, h), 1, Transform::Normal, None));
+            hot.into()
+        }
+        CursorImageStatus::Hidden => return Vec::new(),
+    };
+    el.set_status(p.status.clone());
+    let at = (p.at - hotspot.to_f64()).to_physical(scale).to_i32_round();
+    el.render_elements(renderer, at, scale, 1.0)
+}
+
+/// frames given, said in the log every 10 s while a capture goes on (a screen share that
+/// showed one picture: whether Bedrock went on sending them, or what's after it stopped)
+fn served(output: &Output) {
+    use std::sync::Mutex;
+    use std::time::Instant;
+    static SEEN: Mutex<Option<(Instant, u64)>> = Mutex::new(None);
+    let Ok(mut seen) = SEEN.lock() else { return };
+    let now = Instant::now();
+    match seen.as_mut() {
+        // (a capture after a quiet minute and more: a new one, said as it starts)
+        Some((since, n)) if now.duration_since(*since).as_secs() < 60 => {
+            *n += 1;
+            let secs = now.duration_since(*since).as_secs_f64();
+            if secs >= 10.0 {
+                tracing::info!("screencopy: {} frames of {} in {:.0} s", *n, output.name(), secs);
+                *seen = Some((now, 0));
+            }
+        }
+        _ => {
+            tracing::info!("screencopy: capture of {} started", output.name());
+            *seen = Some((now, 1));
+        }
+    }
+}
+
+/// the part asked for, from the drawn screen (BGRA rows, as XRGB8888 is in memory) into the
+/// client's buffer
 fn fill(buffer: &WlBuffer, pixels: &[u8], size: Size<i32, BufferCoords>, rect: Rectangle<i32, BufferCoords>) -> Result<(), String> {
     let r = with_buffer_contents_mut(buffer, |ptr, len, d| {
         if d.width != rect.size.w || d.height != rect.size.h || d.stride < rect.size.w * 4 {
@@ -182,14 +278,7 @@ fn fill(buffer: &WlBuffer, pixels: &[u8], size: Size<i32, BufferCoords>, rect: R
         for y in 0..rect.size.h as usize {
             let sy = rect.loc.y as usize + y;
             let s = &pixels[sy * src_stride + rect.loc.x as usize * 4..][..rect.size.w as usize * 4];
-            let o = &mut dst[y * d.stride as usize..][..rect.size.w as usize * 4];
-            for (a, b) in s.chunks_exact(4).zip(o.chunks_exact_mut(4)) {
-                // (RGBA → BGRA in memory: XRGB8888)
-                b[0] = a[2];
-                b[1] = a[1];
-                b[2] = a[0];
-                b[3] = 0xff;
-            }
+            dst[y * d.stride as usize..][..rect.size.w as usize * 4].copy_from_slice(s);
         }
         Ok(())
     });
@@ -201,16 +290,28 @@ fn fill(buffer: &WlBuffer, pixels: &[u8], size: Size<i32, BufferCoords>, rect: R
 }
 
 /// a screen drawn as it's shown (without the pointer), its RGBA pixels and size
-pub fn capture_gles(renderer: &mut GlesRenderer, space: &Space<WindowElement>, output: &Output) -> Result<(Vec<u8>, Size<i32, BufferCoords>), String> {
+pub fn capture_gles(renderer: &mut GlesRenderer, space: &Space<WindowElement>, output: &Output, pointer: Option<PointerShot>) -> Result<(Vec<u8>, Size<i32, BufferCoords>), String> {
     let mode = output.current_mode().ok_or("no mode")?;
     let size: Size<i32, BufferCoords> = (mode.size.w, mode.size.h).into();
-    let (elements, clear) = crate::render::output_elements::<GlesRenderer>(output, space, std::iter::empty(), renderer, false);
+    let over = pointer.map(|p| pointer_elements(renderer, output, p)).unwrap_or_default();
+    let (elements, clear) = crate::render::output_elements::<GlesRenderer>(output, space, over, renderer, false);
     let mut tex: GlesTexture = Offscreen::<GlesTexture>::create_buffer(renderer, Fourcc::Abgr8888, size).map_err(|e| e.to_string())?;
     let mut fb = renderer.bind(&mut tex).map_err(|e| e.to_string())?;
     let mut tracker = OutputDamageTracker::from_output(output);
     tracker.render_output(renderer, &mut fb, 0, &elements, clear).map_err(|e| format!("{e:?}"))?;
+    // (read back as the client's buffer has it (B, G, R, X in memory): its rows copied as they
+    // are. The pixels were turned round one by one before, a quarter of a core and more for a
+    // 1440p screen share at 60 frames a second. A driver that can't read that order: as before)
+    if let Ok(map) = renderer.copy_framebuffer(&fb, Rectangle::from_size(size), Fourcc::Argb8888) {
+        if let Ok(b) = renderer.map_texture(&map) {
+            return Ok((b.to_vec(), size));
+        }
+    }
     let map = renderer.copy_framebuffer(&fb, Rectangle::from_size(size), Fourcc::Abgr8888).map_err(|e| e.to_string())?;
-    let bytes = renderer.map_texture(&map).map_err(|e| e.to_string())?.to_vec();
+    let mut bytes = renderer.map_texture(&map).map_err(|e| e.to_string())?.to_vec();
+    for p in bytes.chunks_exact_mut(4) {
+        p.swap(0, 2);
+    }
     Ok((bytes, size))
 }
 

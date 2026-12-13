@@ -2887,5 +2887,11 @@
  "Copy as Nix": "Copier en Nix",
  "Your settings as NixOS's programs.monolith.settings, copied to paste into your configuration": "Tes réglages en programs.monolith.settings pour NixOS, copiés pour les coller dans ta configuration",
  "Copied as Nix": "Copié en Nix",
- "Paste it into your NixOS configuration: it's put into your settings at each login": "Colle-le dans ta configuration NixOS : il est appliqué à chaque connexion"
+ "Paste it into your NixOS configuration: it's put into your settings at each login": "Colle-le dans ta configuration NixOS : il est appliqué à chaque connexion",
+ "Goodbye's words": "Mots de l'au revoir",
+ "Their colour: the style's own (white, TV's green), white, your accent or a colour of yours": "Leur couleur : celle du style (blanc, vert pour TV), blanc, ta couleur d'accent ou une couleur à toi",
+ "Your colour": "Ta couleur",
+ "As #rrggbb": "Sous la forme #rrggbb",
+ "Other desktops": "Autres bureaux",
+ "Install another desktop or set Monolith up on one you have; your settings come along": "Installez un autre bureau ou configurez Monolith sur un bureau existant ; vos réglages suivent"
 }

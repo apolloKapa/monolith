@@ -7,6 +7,7 @@ mod dragout;
 mod convert;
 mod dir;
 mod exif;
+mod fonts;
 mod git;
 mod icons;
 mod keys;

@@ -18,7 +18,7 @@ fn usage() {
         println!("  bedrock ipc CMD         a request (windows, workspaces, outputs, mode, subscribe...)");
         println!();
         println!("Settings: {}", bedrock::config::path().display());
-        println!("Super+Shift+P switches the mode: Scrolling, Tiling, Canvas.");
+        println!("Super+Alt+P switches the mode: Scrolling, Tiling, Canvas.");
     }
 }
 

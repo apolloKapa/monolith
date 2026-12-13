@@ -39,7 +39,7 @@ pub type PaneId = (usize, usize);
 
 /// "Moving 3 things" once it is over: "Moved 3 things"
 fn done_text(title: &str) -> String {
-    for (doing, done) in [("Moving", "Moved"), ("Copying", "Copied"), ("Deleting", "Deleted"), ("Converting", "Converted"), ("Extracting", "Extracted"), ("Restoring", "Put back"), ("Emptying", "Emptied"), ("Undoing", "Undone"), ("Making", "Made")] {
+    for (doing, done) in [("Moving", "Moved"), ("Copying", "Copied"), ("Deleting", "Deleted"), ("Converting", "Converted"), ("Extracting", "Extracted"), ("Installing", "Installed"), ("Restoring", "Put back"), ("Emptying", "Emptied"), ("Undoing", "Undone"), ("Making", "Made")] {
         if let Some(rest) = title.strip_prefix(doing) {
             return format!("{done}{rest}");
         }
@@ -380,6 +380,8 @@ pub enum Action {
     Convert(Vec<PathBuf>, Target, PathBuf),
     ConvertInside(Vec<PathBuf>, Kind, Target),
     Extract(Vec<PathBuf>, PathBuf),
+    /// .ttf / .otf files put in your fonts folder
+    InstallFonts(Vec<PathBuf>),
     Bookmark(PathBuf, bool),
     Mount(String),
     Unmount(String),
@@ -1176,6 +1178,10 @@ impl App {
             }
             Action::Extract(paths, dest) => {
                 let j = convert::extract(ctx, paths, dest);
+                self.job(j);
+            }
+            Action::InstallFonts(paths) => {
+                let j = crate::fonts::install(ctx, paths);
                 self.job(j);
             }
             Action::Bookmark(path, add) => {

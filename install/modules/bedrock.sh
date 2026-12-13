@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Bedrock, Monolith's own Wayland compositor (monolith/native/bedrock): the desktop picked first in
-# the installer. Tiling, Hyprland-style and Drift layouts in one (Super+Shift+P), and it starts
+# the installer. Tiling, Hyprland-style and Drift layouts in one (Super+Alt+P), and it starts
 # Monolith by itself. Linux only.
 #
 # Installed as Strata is (files.sh): the release's build (bedrock-x86_64-linux, checked against its
